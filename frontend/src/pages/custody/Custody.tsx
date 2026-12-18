@@ -26,6 +26,7 @@ import {
 import { todayISO, fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
+import { RowActions } from "../../components/RowActions";
 import { EmptyState } from "../../components/EmptyState";
 
 const STATUS_LABELS: Record<string, string> = {
@@ -335,23 +336,43 @@ export default function CustodyPage() {
           accounts={ledgerTree.data ?? []}
           usedIds={(custodies.data ?? []).map((c) => c.ledger_account)}
         />
+        {(custodies.data ?? []).length === 0 ? (
+          !custodies.error && <EmptyState title="لا توجد عهد بعد." description="اضغط «+ صرف عهدة» لتسجيل أول عهدة لموظف." />
+        ) : (
         <div className="table-wrap">
-        <table className="table">
+        <table className="table sticky-actions">
           <thead>
             <tr>
               <th>الموظف</th>
               <th>الغرض</th>
               <th>حساب الدليل</th>
-              <th>المبلغ</th>
-              <th>المتبقي</th>
-              <th>المستحق للموظف</th>
+              <th className="num">المبلغ</th>
+              <th className="num">المتبقي</th>
+              <th className="num">المستحق للموظف</th>
               <th>الحالة</th>
               <th>التاريخ</th>
-              <th></th>
+              <th>إجراءات</th>
             </tr>
           </thead>
           <tbody>
-            {(custodies.data ?? []).map((c) => (
+            {(custodies.data ?? []).map((c) => {
+              // الإجراء الأساسي ظاهر والباقي في «…»: العمود المثبّت ١٠rem،
+              // وزرّان جنبًا إلى جنب كانا يلتفّان ويطوّلان الصف.
+              const canSettle =
+                canPost && (c.status === "OPEN" || c.status === "PARTIALLY_SETTLED");
+              const canReverseIssue =
+                canReverse && c.status === "OPEN" && c.settlements.length === 0;
+              const settleAction = canSettle ? (
+                <Button variant="outline-secondary" size="sm" type="button" onClick={() => setSettleId(c.id)}>
+                  تسوية
+                </Button>
+              ) : null;
+              const reverseAction = canReverseIssue ? (
+                <Button variant="outline-danger" size="sm" type="button" onClick={() => reverseIssue(c.id)}>
+                  عكس الصرف
+                </Button>
+              ) : null;
+              return (
               <tr key={c.id} className={c.status === "REVERSED" ? "muted" : undefined}>
                 <td>{c.employee_name}</td>
                 <td>{c.purpose}</td>
@@ -367,24 +388,18 @@ export default function CustodyPage() {
                   )}
                 </td>
                 <td className="nowrap">{fmtDateDMY(c.issue_date)}</td>
-                <td>
-                  {canPost && (c.status === "OPEN" || c.status === "PARTIALLY_SETTLED") && (
-                    <button type="button" className="btn-small" onClick={() => setSettleId(c.id)}>
-                      تسوية
-                    </button>
-                  )}{" "}
-                  {canReverse && c.status === "OPEN" && c.settlements.length === 0 && (
-                    <button type="button" className="btn-small btn-danger" onClick={() => reverseIssue(c.id)}>
-                      عكس الصرف
-                    </button>
-                  )}
+                <td className="row-actions">
+                  <RowActions primary={settleAction ?? reverseAction}>
+                    {settleAction && reverseAction ? reverseAction : null}
+                  </RowActions>
                 </td>
               </tr>
-            ))}
+              );
+            })}
           </tbody>
         </table>
         </div>
-        {!custodies.error && (custodies.data ?? []).length === 0 && <EmptyState title="لا توجد عهد بعد." />}
+        )}
       </Card>
 
       {settleTarget && (
@@ -453,10 +468,7 @@ export default function CustodyPage() {
                 </label>
               </div>
             ))}
-            <button
-              type="button"
-              className="btn-small"
-              onClick={() =>
+            <Button plain className="btn-small" type="button" onClick={() =>
                 setSettleLines([
                   ...settleLines,
                   { expense_account: "", amount: "", receipt_ref: "", cost_center: "" },
@@ -464,7 +476,7 @@ export default function CustodyPage() {
               }
             >
               + سطر مصروف
-            </button>
+            </Button>
             <div className="form-grid">
               <label>
                 المرتجع نقدًا (إلى الخزينة)
@@ -480,22 +492,23 @@ export default function CustodyPage() {
               <Button plain type="submit" disabled={settling}>
                 {settling ? "جارٍ التسوية…" : "حفظ التسوية"}
               </Button>
-              <button type="button" className="btn-ghost" onClick={() => setSettleId(null)}>
+              <Button plain className="btn-ghost" type="button" onClick={() => setSettleId(null)}>
                 إلغاء
-              </button>
+              </Button>
             </div>
           </form>
           {settleTarget.settlements.length > 0 && (
+            <div className="table-wrap">
             <table className="table">
               <thead>
                 <tr>
                   <th>التاريخ</th>
                   <th>المصروف</th>
                   <th>المغطى</th>
-                  <th>المستحق</th>
-                  <th>المرتجع</th>
+                  <th className="num">المستحق</th>
+                  <th className="num">المرتجع</th>
                   <th>الحالة</th>
-                  <th></th>
+                  <th>إجراءات</th>
                 </tr>
               </thead>
               <tbody>
@@ -509,15 +522,16 @@ export default function CustodyPage() {
                     <td>{s.status === "REVERSED" ? "معكوسة" : "مرحّلة"}</td>
                     <td>
                       {canReverse && s.status !== "REVERSED" && (
-                        <button type="button" className="btn-small btn-danger" onClick={() => reverseSettlement(s.id)}>
+                        <Button plain className="btn-small btn-danger" type="button" onClick={() => reverseSettlement(s.id)}>
                           عكس
-                        </button>
+                        </Button>
                       )}
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
+            </div>
           )}
         </Card>
       )}

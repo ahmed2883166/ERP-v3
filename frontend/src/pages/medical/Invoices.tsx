@@ -18,6 +18,7 @@ import {
 } from "./shared";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
+import { RowActions } from "../../components/RowActions";
 import { EmptyState } from "../../components/EmptyState";
 
 export default function InvoicesPage() {
@@ -223,7 +224,9 @@ export default function InvoicesPage() {
           <EmptyState title="لا توجد فواتير بعد — تُنشأ من صفحة الزيارات." />
         ) : (
           <div className="table-wrap">
-            <table className="table">
+            {/* عمود الإجراءات مثبّت مع عمود الحالة (sticky-actions): الجدول
+                ٩ أعمدة، فكان زر «التفاصيل» يخرج عن الحافة على ١٢٨٠/١٣٦٦. */}
+            <table className="table sticky-actions">
               <thead>
                 <tr>
                   <th>رقم الفاتورة</th>
@@ -248,10 +251,14 @@ export default function InvoicesPage() {
                     <td className="num">{fmtMoney(inv.patient_share)}</td>
                     <td className="num">{fmtMoney(inv.insurance_share)}</td>
                     <td><StatusPill status={inv.status} labels={INVOICE_STATUS_AR} /></td>
-                    <td>
-                      <Button variant="outline-primary" size="sm" type="button" onClick={() => { setSelected(inv); setCollectAccount(""); }}>
-                        التفاصيل
-                      </Button>
+                    <td className="row-actions">
+                      <RowActions
+                        primary={
+                          <Button variant="outline-primary" size="sm" type="button" onClick={() => { setSelected(inv); setCollectAccount(""); }}>
+                            التفاصيل
+                          </Button>
+                        }
+                      />
                     </td>
                   </tr>
                 ))}

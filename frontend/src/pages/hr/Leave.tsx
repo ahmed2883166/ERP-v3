@@ -8,11 +8,23 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import {
+  Card,
+  CreateLink,
+  ErrorBox,
+  Loading,
+  PageHeader,
+  StatusBadge,
+  useLoad,
+  type BadgeTone,
+} from "../../components/ui";
 import { todayISO, fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
+import { ListFilters } from "../../components/ListFilters";
+import { RowActions } from "../../components/RowActions";
+import { TableEmpty } from "../../components/TableEmpty";
 
 // أنواع الإجازة في النظام: سنوية / مرضية / عارضة / بدون راتب.
 const KIND_LABELS: Record<string, string> = {
@@ -27,6 +39,27 @@ const STATUS_LABELS: Record<string, string> = {
   approved: "معتمدة",
   rejected: "مرفوضة",
 };
+
+/** شيبس فلتر الحالة — نفس تسميات الجدول حتى لا يختلف المصطلح. */
+const STATUS_OPTIONS = [
+  { value: "pending", label: "قيد المراجعة" },
+  { value: "approved", label: "معتمدة" },
+  { value: "rejected", label: "مرفوضة" },
+];
+
+/** لون شارة كل حالة: كهرماني للانتظار، أخضر للاعتماد، أحمر للرفض. */
+const STATUS_TONE: Record<string, BadgeTone> = {
+  pending: "amber",
+  approved: "green",
+  rejected: "red",
+};
+
+/** أيام الإجازة: نصف يوم يظهر 0.5 بلا كسور زائدة (معيار §4). */
+function fmtDays(value: number | null | undefined): string {
+  if (value == null || Number.isNaN(Number(value))) return "0";
+  return Number(value).toLocaleString("en-US", { maximumFractionDigits: 2 });
+}
+
 
 function today(): string {
   return todayISO();
@@ -44,6 +77,7 @@ export default function LeavePage() {
   const navigate = useNavigate();
 
   const [filterEmployee, setFilterEmployee] = useState("");
+  const [search, setSearch] = useState("");
   const [filterStatus, setFilterStatus] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -66,7 +100,7 @@ export default function LeavePage() {
         employee: filterEmployee || undefined,
         status: filterStatus || undefined,
       }),
-    [],
+    [filterEmployee, filterStatus],
   );
 
   const refresh = async () => {
@@ -125,6 +159,13 @@ export default function LeavePage() {
       setFormError(err instanceof Error ? err.message : "تعذّر حذف الطلب");
     }
   };
+
+  // بحث بالاسم/السبب على العميل — الحالة والموظف يفلترهما الخادم.
+  const rows = (requests.data ?? []).filter((r) => {
+    const needle = search.trim();
+    if (!needle) return true;
+    return (r.employee_name ?? "").includes(needle) || (r.reason ?? "").includes(needle);
+  });
 
   return (
     <div>
@@ -188,43 +229,41 @@ export default function LeavePage() {
         <div style={{ marginBottom: "0.75rem" }}>
           <CreateLink className="btn btn-primary" to="/hr/leave/new">+ جديد</CreateLink>
         </div>
-        <form
-          className="form-grid"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void refresh();
+        <ListFilters
+          search={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="ابحث باسم الموظف أو السبب…"
+          statusOptions={STATUS_OPTIONS}
+          status={filterStatus}
+          onStatusChange={setFilterStatus}
+          count={rows.length}
+          onClear={() => {
+            setSearch("");
+            setFilterStatus("");
+            setFilterEmployee("");
           }}
-        >
-          <label className="field">
-            <span>الموظف</span>
-            <select value={filterEmployee} onChange={(e) => setFilterEmployee(e.target.value)}>
-              <option value="">— الكل —</option>
+          extra={
+            <select
+              aria-label="فلتر الموظف"
+              value={filterEmployee}
+              onChange={(e) => setFilterEmployee(e.target.value)}
+              style={{ maxWidth: "14rem" }}
+            >
+              <option value="">كل الموظفين</option>
               {(employees.data ?? []).map((emp) => (
                 <option key={emp.id} value={String(emp.id)}>
                   {emp.code} — {emp.full_name_ar}
                 </option>
               ))}
             </select>
-          </label>
-          <label className="field">
-            <span>الحالة</span>
-            <select value={filterStatus} onChange={(e) => setFilterStatus(e.target.value)}>
-              <option value="">— الكل —</option>
-              {Object.entries(STATUS_LABELS).map(([v, l]) => (
-                <option key={v} value={v}>{l}</option>
-              ))}
-            </select>
-          </label>
-          <div className="form-actions">
-            <button className="btn btn-primary" type="submit">تصفية</button>
-          </div>
-        </form>
+          }
+        />
         {requests.loading ? (
           <Loading />
         ) : requests.error ? (
           <ErrorBox message={requests.error} />
         ) : (requests.data ?? []).length === 0 ? (
-          <EmptyState title="لا توجد طلبات إجازات." />
+          <EmptyState title="لا توجد طلبات إجازات بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -234,45 +273,67 @@ export default function LeavePage() {
                   <th>النوع</th>
                   <th>من</th>
                   <th>إلى</th>
-                  <th>الأيام</th>
+                  <th className="num">الأيام</th>
                   <th>السبب</th>
                   <th>الحالة</th>
                   <th>إجراءات</th>
                 </tr>
               </thead>
               <tbody>
-                {(requests.data ?? []).map((r) => (
+                {rows.length === 0 && <TableEmpty colSpan={8} text="لا توجد طلبات مطابقة للفلاتر." />}
+                {rows.map((r) => (
                   <tr key={r.id}>
                     <td>{r.employee_name ?? r.employee}</td>
                     <td>{KIND_LABELS[r.kind] ?? r.kind}</td>
                     <td className="nowrap">{fmtDateDMY(r.start_date)}</td>
                     <td className="nowrap">{fmtDateDMY(r.end_date)}</td>
-                    <td>{r.days}</td>
+                    <td className="num">{fmtDays(r.days)}</td>
                     <td>{r.reason ?? "—"}</td>
-                    <td>{STATUS_LABELS[r.status ?? ""] ?? r.status ?? "—"}</td>
                     <td>
-                      {r.status === "pending" && canApprove && (
-                        <>
-                          <Button variant="primary" size="sm" type="button" disabled={acting === r.id} onClick={() => {
-                              if (!window.confirm(`اعتماد إجازة ${r.employee_name ?? "الموظف"}؟ تُخصم من رصيده ولا تُعدَّل بعد الاعتماد.`)) return;
-                              void act(r.id, "approve");
-                            }}
-                          >
-                            اعتماد
-                          </Button>{" "}
-                          <Button variant="outline-danger" size="sm" type="button" disabled={acting === r.id} onClick={() => {
-                              if (!window.confirm(`رفض إجازة ${r.employee_name ?? "الموظف"}؟`)) return;
-                              void act(r.id, "reject");
-                            }}
-                          >
-                            رفض
-                          </Button>{" "}
-                        </>
-                      )}
-                      {canDelete && (
-                        <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(r)}>
-                          حذف
-                        </Button>
+                      <StatusBadge tone={STATUS_TONE[r.status ?? ""] ?? "grey"} dot>
+                        {STATUS_LABELS[r.status ?? ""] ?? r.status ?? "—"}
+                      </StatusBadge>
+                    </td>
+                    <td className="row-actions">
+                      {(canApprove || canDelete) && (
+                        <RowActions
+                          primary={
+                            r.status === "pending" && canApprove ? (
+                              <Button
+                                variant="outline-primary"
+                                size="sm"
+                                type="button"
+                                disabled={acting === r.id}
+                                onClick={() => {
+                                  if (!window.confirm(`اعتماد إجازة ${r.employee_name ?? "الموظف"}؟ تُخصم من رصيده ولا تُعدَّل بعد الاعتماد.`)) return;
+                                  void act(r.id, "approve");
+                                }}
+                              >
+                                اعتماد
+                              </Button>
+                            ) : undefined
+                          }
+                        >
+                          {r.status === "pending" && canApprove && (
+                            <Button
+                              variant="outline-danger"
+                              size="sm"
+                              type="button"
+                              disabled={acting === r.id}
+                              onClick={() => {
+                                if (!window.confirm(`رفض إجازة ${r.employee_name ?? "الموظف"}؟`)) return;
+                                void act(r.id, "reject");
+                              }}
+                            >
+                              رفض
+                            </Button>
+                          )}
+                          {canDelete && (
+                            <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(r)}>
+                              حذف
+                            </Button>
+                          )}
+                        </RowActions>
                       )}
                     </td>
                   </tr>

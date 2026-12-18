@@ -24,6 +24,7 @@ import { fmtDateDMY } from "../dates";
 import { DateInput } from "../components/DateInput";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
+import { DOCUMENT_STATUS_AR, labelOf } from "../labels";
 import {
   LedgerAccountCell,
   LedgerAccountField,
@@ -491,15 +492,17 @@ export default function CustomerAdvancesPage() {
             <table className="table">
               <thead>
                 <tr>
-                  <th>الدفعة</th><th>العميل</th><th>حساب الدليل</th><th>المبلغ</th><th>المعترف به</th>
-                  <th>المخصص</th><th>المردود</th><th>المتبقي</th><th>الحالة</th><th>إجراءات</th>
+                  <th>الدفعة</th><th>العميل</th><th>حساب الدليل</th><th className="num">المبلغ</th><th>المعترف به</th>
+                  <th>المخصص</th><th>المردود</th><th className="num">المتبقي</th><th>الحالة</th><th>إجراءات</th>
                 </tr>
               </thead>
               <tbody>
                 {(advances.data ?? []).map((adv) => {
+                  // حالة غير معروفة في خريطة الشاشة: تُعرض من خريطة التسميات
+                  // العربية الموحّدة قبل القيمة الإنجليزية الخام.
                   const badge =
                     STATUS_BADGE[adv.status] ??
-                    { label: adv.status, tone: "grey" as BadgeTone };
+                    { label: labelOf(DOCUMENT_STATUS_AR, adv.status), tone: "grey" as BadgeTone };
                   const remaining = Number(adv.remaining_amount);
                   const busy = busyId === adv.id;
                   const canConsume = canPost && adv.status !== "REVERSED" && remaining > 0;
@@ -621,7 +624,7 @@ export default function CustomerAdvancesPage() {
                       )}
                       {allocatingId === adv.id && (
                         <tr key={`${adv.id}-allocate`}>
-                          <td colSpan={9}>
+                          <td colSpan={9} className="num">
                             <div className="form-grid">
                               <label className="field">
                                 <span>الفاتورة *</span>
@@ -680,7 +683,7 @@ export default function CustomerAdvancesPage() {
                       )}
                       {refundingId === adv.id && (
                         <tr key={`${adv.id}-refund`}>
-                          <td colSpan={9}>
+                          <td colSpan={9} className="num">
                             <div className="form-grid">
                               <label className="field">
                                 <span>مبلغ الرد *</span>
@@ -723,7 +726,7 @@ export default function CustomerAdvancesPage() {
                       )}
                       {(adv.recognitions ?? []).length > 0 && (
                         <tr key={`${adv.id}-recognitions`}>
-                          <td colSpan={9}>
+                          <td colSpan={9} className="num">
                             <span className="muted small">الاعترافات: </span>
                             {(adv.recognitions ?? []).map((rec) => (
                               <span key={rec.id} className="small">
@@ -754,7 +757,7 @@ export default function CustomerAdvancesPage() {
                                 <table className="table">
                                   <thead>
                                     <tr>
-                                      <th>التاريخ</th><th>رقم الفاتورة</th><th>المبلغ</th>
+                                      <th>التاريخ</th><th>رقم الفاتورة</th><th className="num">المبلغ</th>
                                       <th>المصدر</th><th>خصّصه</th><th>ملاحظات</th><th>الحالة</th><th>إجراءات</th>
                                     </tr>
                                   </thead>
@@ -795,7 +798,7 @@ export default function CustomerAdvancesPage() {
                             ) : (
                               <div className="table-wrap">
                                 <table className="table">
-                                  <thead>
+                                  <thead className="num">
                                     <tr>
                                       <th>المبلغ</th><th>التاريخ</th><th>الخزينة</th>
                                       <th>ملاحظات</th><th>الحالة</th><th>إجراءات</th>

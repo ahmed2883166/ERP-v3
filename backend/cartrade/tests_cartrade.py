@@ -512,3 +512,21 @@ class CartradeTests(TestCase):
 
         bad = client.get("/api/cartrade/vehicles/", {"status": "NOPE"})
         self.assertEqual(bad.status_code, 400)
+
+    def test_active_reservation_serializes_empty_start_date_as_null(self):
+        """تاريخ بداية فارغ يخرج null في الـJSON لا النص "None"."""
+        from .serializers import VehicleSerializer
+
+        vehicle = self.vehicle("CH-NULLDATE")
+        reservation = reserve_vehicle(
+            vehicle,
+            customer=self.customer,
+            deposit_amount=Decimal("1000"),
+            reserved_until=datetime.date(2026, 1, 20),
+            treasury_account=self.cash,
+            user=self.user,
+        )
+        VehicleReservation.objects.filter(pk=reservation.pk).update(reserved_from=None)
+        data = VehicleSerializer(Vehicle.objects.prefetch_related("reservations__customer").get(pk=vehicle.pk)).data
+        self.assertIsNone(data["active_reservation"]["reserved_from"])
+        self.assertEqual(data["active_reservation"]["reserved_until"], "2026-01-20")

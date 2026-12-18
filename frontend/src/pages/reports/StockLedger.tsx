@@ -10,6 +10,7 @@ import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
 import { fmtDateDMY } from "../../dates";
+import { fmtQty } from "./format";
 import { fmtPeriodArLong } from "../../datesAr";
 import { monthStart, today, useLookups } from "../commercial";
 
@@ -192,11 +193,11 @@ export function StockLedgerPage() {
               </div>
               <div className="kpi">
                 <span>إجمالي الداخل</span>
-                <strong>{Number(report.totals.in_quantity).toFixed(3)}</strong>
+                <strong>{fmtQty(report.totals.in_quantity)}</strong>
               </div>
               <div className="kpi">
                 <span>إجمالي الخارج</span>
-                <strong>{Number(report.totals.out_quantity).toFixed(3)}</strong>
+                <strong>{fmtQty(report.totals.out_quantity)}</strong>
               </div>
               <div className="kpi">
                 <span>أصناف تحت الخطر (تكلفة أعلى من NRV)</span>
@@ -235,12 +236,12 @@ export function StockLedgerPage() {
                           )}
                         </td>
                         <td className="num">
-                          {row.direction === "in" ? Number(row.quantity).toFixed(3) : "—"}
+                          {row.direction === "in" ? fmtQty(row.quantity) : "—"}
                         </td>
                         <td className="num">
-                          {row.direction === "out" ? Number(row.quantity).toFixed(3) : "—"}
+                          {row.direction === "out" ? fmtQty(row.quantity) : "—"}
                         </td>
-                        <td className="num">{Number(row.balance_after).toFixed(3)}</td>
+                        <td className="num">{fmtQty(row.balance_after)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -291,10 +292,10 @@ export function StockLedgerPage() {
                   <tr key={`${row.product_id}-${row.warehouse_id ?? 0}`}>
                     <td>{row.product_name}</td>
                     <td>{row.warehouse_name || "—"}</td>
-                    <td className="num">{Number(row.ledger_quantity).toFixed(3)}</td>
-                    <td className="num">{Number(row.layers_quantity).toFixed(3)}</td>
+                    <td className="num">{fmtQty(row.ledger_quantity)}</td>
+                    <td className="num">{fmtQty(row.layers_quantity)}</td>
                     <td className="num">
-                      <StatusBadge tone="red">{Number(row.difference).toFixed(3)}</StatusBadge>
+                      <StatusBadge tone="red">{fmtQty(row.difference)}</StatusBadge>
                     </td>
                   </tr>
                 ))}
@@ -322,7 +323,7 @@ export function StockLedgerPage() {
                 {valuation.map((row) => (
                   <tr key={row.product_id}>
                     <td>{row.product_name}</td>
-                    <td className="num">{Number(row.quantity).toFixed(3)}</td>
+                    <td className="num">{fmtQty(row.quantity)}</td>
                     <td className="num">{fmtMoney(row.cost_value)}</td>
                     <td className="num">{row.nrv_per_unit ? fmtMoney(row.nrv_per_unit) : "—"}</td>
                     <td className="num">{row.nrv_value ? fmtMoney(row.nrv_value) : "—"}</td>
@@ -372,9 +373,9 @@ export function StockLedgerPage() {
                 row.warehouse_name || "—",
                 row.kind_label,
                 row.source_id || "—",
-                row.direction === "in" ? Number(row.quantity).toFixed(3) : "—",
-                row.direction === "out" ? Number(row.quantity).toFixed(3) : "—",
-                Number(row.balance_after).toFixed(3),
+                row.direction === "in" ? fmtQty(row.quantity) : "—",
+                row.direction === "out" ? fmtQty(row.quantity) : "—",
+                fmtQty(row.balance_after),
               ]),
               totalRow: [
                 "الإجمالي",
@@ -382,9 +383,9 @@ export function StockLedgerPage() {
                 "",
                 "",
                 "",
-                Number(report.totals.in_quantity).toFixed(3),
-                Number(report.totals.out_quantity).toFixed(3),
-                Number(report.totals.closing_quantity).toFixed(3),
+                fmtQty(report.totals.in_quantity),
+                fmtQty(report.totals.out_quantity),
+                fmtQty(report.totals.closing_quantity),
               ],
               numericFrom: 5,
             },
@@ -396,9 +397,9 @@ export function StockLedgerPage() {
                     rows: mismatches.map((row) => [
                       row.product_name,
                       row.warehouse_name || "—",
-                      Number(row.ledger_quantity).toFixed(3),
-                      Number(row.layers_quantity).toFixed(3),
-                      Number(row.difference).toFixed(3),
+                      fmtQty(row.ledger_quantity),
+                      fmtQty(row.layers_quantity),
+                      fmtQty(row.difference),
                     ]),
                     numericFrom: 2,
                   },
@@ -419,7 +420,7 @@ export function StockLedgerPage() {
                     ],
                     rows: valuation.map((row) => [
                       row.product_name,
-                      Number(row.quantity).toFixed(3),
+                      fmtQty(row.quantity),
                       fmtMoney(row.cost_value),
                       row.nrv_per_unit ? fmtMoney(row.nrv_per_unit) : "—",
                       row.nrv_value ? fmtMoney(row.nrv_value) : "—",

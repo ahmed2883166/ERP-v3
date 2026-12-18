@@ -8,11 +8,10 @@
 
 from decimal import Decimal
 
-from accounting.services import reverse_journal
 from django.test import TestCase
 
 from tax.models import VatReturn
-from tax.services import create_vat_return, settle_vat_return, submit_vat_return
+from tax.services import create_vat_return, reverse_vat_settlement, settle_vat_return, submit_vat_return
 from tax import tests as tax_tests
 from treasury.models import TreasuryAccount
 
@@ -45,9 +44,9 @@ class VatSettlementReversalTests(TestCase):
         balance_settled = TreasuryAccount.objects.get(pk=self.cash.pk).current_balance
         self.assertEqual(balance_settled - balance_before, Decimal("140.00"))
 
-        # عكس قيد التسوية من شاشة القيود: النقدية ترجع، فالالتزام رجع
-        # أيضًا، ويجب أن يرجع الإقرار قابلًا للتسوية.
-        reverse_journal(first_settlement, created_by=self.user, entry_date=self.month_end)
+        # عكس التسوية من مسارها: النقدية ترجع، فالالتزام رجع أيضًا، ويجب
+        # أن يرجع الإقرار قابلًا للتسوية.
+        reverse_vat_settlement(vat, user=self.user)
         vat.refresh_from_db()
         self.assertIsNone(vat.settlement_entry_id)
         self.assertEqual(TreasuryAccount.objects.get(pk=self.cash.pk).current_balance, balance_before)

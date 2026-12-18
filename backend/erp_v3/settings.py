@@ -422,8 +422,17 @@ if WEB_SESSION_AUTH:
     _session_default_age = _session_ttl_days * 86400 if _session_ttl_days > 0 else 10 * 365 * 86400
     SESSION_COOKIE_AGE = int(os.environ.get("SESSION_COOKIE_AGE", str(_session_default_age)))
     SESSION_COOKIE_HTTPONLY = True  # المقصد من التغيير: JavaScript لا يقرأ الكوكي
+    # SameSite=None يلزم فقط حين تكون الواجهة على أصل آخر بـHTTPS (نشر بـCaddy
+    # أو VITE_API_URL على نطاق). أما أصل التطوير المحلي (localhost/127.0.0.1)
+    # فالمتصفح يرفض كوكي None بلا Secure، فتضيع جلسة الدخول ويظهر الخطأ
+    # «شهادة الحماية (CSRF) مفقودة» — وهو ما كان يحدث لمن ينسخ .env.example
+    # كما هو ويشغّل Vite. الاثنان نفس الموقع (Site) باختلاف المنفذ، فيكفيهما Lax.
+    _cors_explicit = bool(_cors_origins) and _cors_origins != ["*"]
+    _dev_local_origins = DEBUG and all(
+        origin.startswith(("http://localhost:", "http://127.0.0.1:")) for origin in _cors_origins
+    )
     SESSION_COOKIE_SAMESITE = os.environ.get("SESSION_COOKIE_SAMESITE", "").strip() or (
-        "None" if _cors_origins and _cors_origins != ["*"] else "Lax"
+        "None" if _cors_explicit and not _dev_local_origins else "Lax"
     )
     # كوكي CSRF يجب أن يقرأه JavaScript ليرسله في X-CSRFToken (الكوكي نفسه
     # ليس سرًا؛ السر في أن موقعًا آخر لا يستطيع قراءته ولا إرسال الترويسة).

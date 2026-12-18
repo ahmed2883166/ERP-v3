@@ -699,10 +699,19 @@ def zakat_components_from_books(company, as_of):
         .annotate(debit=Sum("debit"), credit=Sum("credit"))
     )
     equity = lt_liab = provisions = fixed = lt_inv = Decimal("0")
+    # ربح السنة غير المقفلة: إيرادات − مصروفات حتى التاريخ. لا يجلس في
+    # حقوق الملكية إلا بعد الإقفال، فكان الوعاء الزكوي يتجاهل ربح السنة
+    # الجارية كلها. في سنة مقفلة تصفَّر الإيرادات والمصروفات بقيد الإقفال
+    # فيبقى الناتج صفرًا ولا يُحتسب الربح مرتين.
+    unclosed_profit = Decimal("0")
     for row in rows:
         debit = Decimal(row["debit"] or 0)
         credit = Decimal(row["credit"] or 0)
         code, kind, name = row["account__code"], row["account__kind"], row["account__name_ar"] or ""
+        if kind == ChartOfAccount.Kind.REVENUE:
+            unclosed_profit += credit - debit
+        elif kind == ChartOfAccount.Kind.EXPENSE:
+            unclosed_profit -= debit - credit
         if kind == ChartOfAccount.Kind.EQUITY:
             equity += credit - debit
         elif code in {"2300", "2320"}:
@@ -714,7 +723,8 @@ def zakat_components_from_books(company, as_of):
         elif code.startswith("15"):
             lt_inv += debit - credit
     return {
-        "equity": _money(equity),
+        "equity": _money(equity + unclosed_profit),
+        "unclosed_profit": _money(unclosed_profit),
         "long_term_liabilities": _money(lt_liab),
         "provisions": _money(provisions),
         "fixed_assets": _money(fixed),
@@ -762,8 +772,35 @@ def approve_zakat(obj: ZakatReturn, user=None):
     return obj
 
 
+def zakat_paid_total(obj: ZakatReturn) -> Decimal:
+    """إجمالي ما سُدّد من الإقرار — حركات سداده الفعّالة على الخزينة.
+
+    حالة القيد POSTED وحدها: سداد عُكس قيده لم يبقَ مسدَّدًا (EFFECTIVE_
+    STATUSES تضم REVERSED لأنها لمجاميع الأستاذ، لا لحالة السداد).
+    """
+    from accounting.models import JournalEntry
+    from treasury.models import TreasuryTransaction
+
+    total = Decimal("0")
+    for txn in TreasuryTransaction.objects.filter(
+        company=obj.company,
+        journal_entry__source_type="zakat_payment",
+        journal_entry__source_id=str(obj.pk),
+        journal_entry__status=JournalEntry.Status.POSTED,
+    ):
+        total += txn.amount if txn.kind == TreasuryTransaction.Kind.PAYMENT else -txn.amount
+    return _money(total)
+
+
 @transaction.atomic
-def pay_zakat(obj: ZakatReturn, treasury_account, user=None, confirm_negative_treasury=None):
+def pay_zakat(
+    obj: ZakatReturn,
+    treasury_account,
+    user=None,
+    confirm_negative_treasury=None,
+    payment_date=None,
+    amount=None,
+):
     """سداد الزكاة من حساب خزينة/بنك — يمرّ على post_treasury_transaction.
 
     القيد والرصيد لم يكونا يمرّان على الخزينة: كان قيدًا يدويًا وخصمًا
@@ -780,6 +817,27 @@ def pay_zakat(obj: ZakatReturn, treasury_account, user=None, confirm_negative_tr
         raise ValueError("لا مبلغ مستحق على الإقرار — لا سداد بلا استحقاق.")
     if treasury_account.company_id != obj.company_id:
         raise ValueError("حساب الخزينة لا يتبع نفس الشركة.")
+    # السداد بتاريخه الفعلي (لا تاريخ اليوم دائمًا): سداد زكاة أقيم في
+    # 31/12 وسُدّد في 5/1 يخص يناير لا ديسمبر.
+    from core.clock import today as clock_today
+
+    if payment_date in (None, ""):
+        payment_date = clock_today()
+    elif isinstance(payment_date, str):
+        import datetime as _dt
+
+        payment_date = _dt.date.fromisoformat(payment_date)
+    if payment_date > clock_today():
+        raise ValueError(f"تاريخ السداد ({payment_date}) مستقبلي — لا يُسدَّد مبلغ لم يُدفع بعد.")
+    outstanding = _money(obj.amount - zakat_paid_total(obj))
+    if outstanding <= 0:
+        raise ValueError("الإقرار مسدد بالكامل.")
+    # السداد الجزئي: يُسدَّد بعض المستحق ويبقى الباقي على الإقرار حتى يُكمَّل.
+    pay_amount = _money(amount) if amount not in (None, "") else outstanding
+    if pay_amount <= 0:
+        raise ValueError("مبلغ السداد يجب أن يكون أكبر من صفر.")
+    if pay_amount > outstanding:
+        raise ValueError(f"مبلغ السداد {pay_amount} أكبر من المتبقي على الإقرار ({outstanding}).")
     if obj.amount > 0:
         from accounting.services import get_or_create_account
         from treasury.models import TreasuryTransaction
@@ -789,8 +847,8 @@ def pay_zakat(obj: ZakatReturn, treasury_account, user=None, confirm_negative_tr
             company=obj.company,
             treasury_account=treasury_account,
             kind=TreasuryTransaction.Kind.PAYMENT,
-            amount=obj.amount,
-            transaction_date=timezone.localdate(),
+            amount=pay_amount,
+            transaction_date=payment_date,
             description=f"سداد زكاة عن الفترة {obj.period_start} إلى {obj.period_end}",
             counterpart_account=get_or_create_account(obj.company, "2220"),
             created_by=user,
@@ -800,7 +858,9 @@ def pay_zakat(obj: ZakatReturn, treasury_account, user=None, confirm_negative_tr
             journal_source_id=str(obj.pk),
         )
         obj.payment_entry = txn.journal_entry
-    obj.status = ZakatReturn.Status.PAID
+    # PAID عند اكتمال السداد فقط؛ الجزئي يبقى APPROVED بباقيه ليُكمَّل.
+    if _money(zakat_paid_total(obj)) >= _money(obj.amount):
+        obj.status = ZakatReturn.Status.PAID
     obj.save()
     return obj
 

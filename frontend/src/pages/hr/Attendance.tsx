@@ -8,11 +8,23 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import {
+  Card,
+  CreateLink,
+  ErrorBox,
+  Loading,
+  PageHeader,
+  StatusBadge,
+  useLoad,
+  type BadgeTone,
+} from "../../components/ui";
 import { todayISO, fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
+import { ListFilters } from "../../components/ListFilters";
+import { RowActions } from "../../components/RowActions";
+import { TableEmpty } from "../../components/TableEmpty";
 
 // ملاحظة: حالات الحضور في النظام هي حضور / غياب / إجازة / إجازة بدون راتب /
 // عطلة — ولا توجد حالة «متأخر» مستقلة؛ التأخير يُسجَّل في «دقائق التأخير».
@@ -23,6 +35,31 @@ const STATUS_LABELS: Record<string, string> = {
   unpaid_leave: "إجازة بدون راتب",
   holiday: "عطلة",
 };
+
+/** شيبس فلتر الحالة — نفس تسميات الجدول حتى لا يختلف المصطلح. */
+const STATUS_OPTIONS = [
+  { value: "present", label: "حضور" },
+  { value: "absent", label: "غياب" },
+  { value: "leave", label: "إجازة" },
+  { value: "unpaid_leave", label: "إجازة بدون راتب" },
+  { value: "holiday", label: "عطلة" },
+];
+
+/** لون شارة كل حالة بنفس دلالات البرنامج: أخضر حاضر، أحمر غائب، كهرماني إجازة. */
+const STATUS_TONE: Record<string, BadgeTone> = {
+  present: "green",
+  absent: "red",
+  leave: "amber",
+  unpaid_leave: "grey",
+  holiday: "blue",
+};
+
+/** ساعات/دقائق: 8 تظهر 8 و7.5 تظهر 7.5 — بلا كسور زائدة وبأرقام لاتينية (معيار §4). */
+function fmtHours(value: number | null | undefined): string {
+  if (value == null || Number.isNaN(Number(value))) return "0";
+  return Number(value).toLocaleString("en-US", { maximumFractionDigits: 2 });
+}
+
 
 function today(): string {
   return todayISO();
@@ -40,6 +77,8 @@ export default function AttendancePage() {
   const navigate = useNavigate();
 
   const [filterEmployee, setFilterEmployee] = useState("");
+  const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState("");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
@@ -67,7 +106,7 @@ export default function AttendancePage() {
         date_from: dateFrom || undefined,
         date_to: dateTo || undefined,
       }),
-    [],
+    [filterEmployee, dateFrom, dateTo],
   );
 
   const refresh = async () => {
@@ -126,6 +165,28 @@ export default function AttendancePage() {
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حذف السجل");
     }
+  };
+
+  // الفلاتر النصية والحالة على العميل: الخادم يفلتر بالموظف والفترة فقط،
+  // والبحث بالاسم والحالة لا يحتاج رحلة أخرى (القائمة صغيرة).
+  const rows = (records.data ?? []).filter((r) => {
+    if (statusFilter && r.status !== statusFilter) return false;
+    const needle = search.trim();
+    if (!needle) return true;
+    return (r.employee_name ?? "").includes(needle) || String(r.employee).includes(needle);
+  });
+
+  const startEdit = (r: AttendanceRecord) => {
+    setEditingId(r.id);
+    setEmployee(String(r.employee));
+    setWorkDate(r.work_date);
+    setStatus(r.status);
+    setWorkedHours(String(r.worked_hours ?? 0));
+    setOvertimeHours(String(r.overtime_hours ?? 0));
+    setFridayWorked(Boolean(r.friday_worked));
+    setLateMinutes(String(r.late_minutes ?? 0));
+    setNotes(r.notes ?? "");
+    window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
   return (
@@ -208,42 +269,48 @@ export default function AttendancePage() {
         <div style={{ marginBottom: "0.75rem" }}>
           <CreateLink className="btn btn-primary" to="/hr/attendance/new">+ جديد</CreateLink>
         </div>
-        <form
-          className="form-grid"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void refresh();
+        <ListFilters
+          search={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="ابحث باسم الموظف…"
+          statusOptions={STATUS_OPTIONS}
+          status={statusFilter}
+          onStatusChange={setStatusFilter}
+          showDates
+          dateFrom={dateFrom}
+          dateTo={dateTo}
+          onDateFromChange={setDateFrom}
+          onDateToChange={setDateTo}
+          count={rows.length}
+          onClear={() => {
+            setSearch("");
+            setStatusFilter("");
+            setFilterEmployee("");
+            setDateFrom("");
+            setDateTo("");
           }}
-        >
-          <label className="field">
-            <span>الموظف</span>
-            <select value={filterEmployee} onChange={(e) => setFilterEmployee(e.target.value)}>
-              <option value="">— الكل —</option>
+          extra={
+            <select
+              aria-label="فلتر الموظف"
+              value={filterEmployee}
+              onChange={(e) => setFilterEmployee(e.target.value)}
+              style={{ maxWidth: "14rem" }}
+            >
+              <option value="">كل الموظفين</option>
               {(employees.data ?? []).map((emp) => (
                 <option key={emp.id} value={String(emp.id)}>
                   {emp.code} — {emp.full_name_ar}
                 </option>
               ))}
             </select>
-          </label>
-          <label className="field">
-            <span>من تاريخ</span>
-            <DateInput value={dateFrom} onChange={(v) => setDateFrom(v)} />
-          </label>
-          <label className="field">
-            <span>إلى تاريخ</span>
-            <DateInput value={dateTo} onChange={(v) => setDateTo(v)} />
-          </label>
-          <div className="form-actions">
-            <button className="btn btn-primary" type="submit">تصفية</button>
-          </div>
-        </form>
+          }
+        />
         {records.loading ? (
           <Loading />
         ) : records.error ? (
           <ErrorBox message={records.error} />
         ) : (records.data ?? []).length === 0 ? (
-          <EmptyState title="لا توجد سجلات حضور مطابقة." />
+          <EmptyState title="لا توجد سجلات حضور بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -252,46 +319,49 @@ export default function AttendancePage() {
                   <th>التاريخ</th>
                   <th>الموظف</th>
                   <th>الحالة</th>
-                  <th>ساعات العمل</th>
-                  <th>إضافي</th>
-                  <th>تأخير (دقيقة)</th>
+                  <th className="num">ساعات العمل</th>
+                  <th className="num">إضافي</th>
+                  <th className="num">تأخير (دقيقة)</th>
                   <th>جمعة</th>
-                  <th></th>
+                  <th>إجراءات</th>
                 </tr>
               </thead>
               <tbody>
-                {(records.data ?? []).map((r) => (
+                {rows.length === 0 && <TableEmpty colSpan={8} text="لا توجد سجلات مطابقة للفلاتر." />}
+                {rows.map((r) => (
                   <tr key={r.id}>
                     <td className="nowrap">{fmtDateDMY(r.work_date)}</td>
                     <td>{r.employee_name ?? r.employee}</td>
-                    <td>{STATUS_LABELS[r.status] ?? r.status}</td>
-                    <td>{r.worked_hours ?? 0}</td>
-                    <td>{r.overtime_hours ?? 0}</td>
-                    <td>{r.late_minutes ?? 0}</td>
-                    <td>{r.friday_worked ? "نعم" : "لا"}</td>
                     <td>
-                      {canEdit && (
-                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => {
-                            setEditingId(r.id);
-                            setEmployee(String(r.employee));
-                            setWorkDate(r.work_date);
-                            setStatus(r.status);
-                            setWorkedHours(String(r.worked_hours ?? 0));
-                            setOvertimeHours(String(r.overtime_hours ?? 0));
-                            setFridayWorked(Boolean(r.friday_worked));
-                            setLateMinutes(String(r.late_minutes ?? 0));
-                            setNotes(r.notes ?? "");
-                            window.scrollTo({ top: 0, behavior: "smooth" });
-                          }}
-                        >
-                          تعديل
-                        </Button>
-                      )}{" "}
-                      {canDelete && (
-                        <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(r)}>
-                          حذف
-                        </Button>
-                      )}
+                      <StatusBadge tone={STATUS_TONE[r.status] ?? "grey"} dot>
+                        {STATUS_LABELS[r.status] ?? r.status}
+                      </StatusBadge>
+                    </td>
+                    <td className="num">{fmtHours(r.worked_hours)}</td>
+                    <td className="num">{fmtHours(r.overtime_hours)}</td>
+                    <td className="num">{fmtHours(r.late_minutes)}</td>
+                    <td>{r.friday_worked ? "نعم" : "لا"}</td>
+                    <td className="row-actions">
+                      <RowActions
+                        primary={
+                          canEdit ? (
+                            <Button
+                              variant="outline-secondary"
+                              size="sm"
+                              type="button"
+                              onClick={() => startEdit(r)}
+                            >
+                              تعديل
+                            </Button>
+                          ) : undefined
+                        }
+                      >
+                        {canDelete && (
+                          <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(r)}>
+                            حذف
+                          </Button>
+                        )}
+                      </RowActions>
                     </td>
                   </tr>
                 ))}

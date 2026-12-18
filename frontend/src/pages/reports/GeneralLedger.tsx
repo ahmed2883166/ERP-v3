@@ -18,6 +18,7 @@ import { DateInput } from "../../components/DateInput";
 
 import { fmtPeriodArLong } from "../../datesAr";
 import { Button } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
 interface LedgerLine {
   date: string;
   entry_number: string;
@@ -71,7 +72,7 @@ function LedgerTable({ lines }: { lines: LedgerLine[] }) {
           <th>البيان</th>
           <th>مدين</th>
           <th>دائن</th>
-          <th>الرصيد</th>
+          <th className="num">الرصيد</th>
         </tr>
       </thead>
       <tbody>
@@ -85,7 +86,7 @@ function LedgerTable({ lines }: { lines: LedgerLine[] }) {
             <td>{line.description || "—"}</td>
             <td className="num">{fmtMoney(line.debit)}</td>
             <td className="num">{fmtMoney(line.credit)}</td>
-            <td>
+            <td className="num">
               <strong>{fmtMoney(line.balance)}</strong>
             </td>
           </tr>
@@ -206,32 +207,33 @@ export function GeneralLedgerPage() {
         ) : rep.error ? (
           <ErrorBox message={rep.error} />
         ) : !report ? (
-          <p className="muted empty-hint">
-            اختر الحساب والفترة ثم اضغط «عرض».
-          </p>
+          <EmptyState
+            title="لا يوجد تقرير بعد."
+            description="اختر الحساب والفترة ثم اضغط «عرض»."
+          />
         ) : (
           <>
             <div className="kpi-row">
               <div className="kpi">
                 <span>رصيد افتتاحي</span>
-                <strong>{fmtMoney(report.opening_balance)}</strong>
+                <strong className="num">{fmtMoney(report.opening_balance)}</strong>
               </div>
               <div className="kpi">
                 <span>إجمالي مدين</span>
-                <strong>{fmtMoney(report.totals.debit)}</strong>
+                <strong className="num">{fmtMoney(report.totals.debit)}</strong>
               </div>
               <div className="kpi">
                 <span>إجمالي دائن</span>
-                <strong>{fmtMoney(report.totals.credit)}</strong>
+                <strong className="num">{fmtMoney(report.totals.credit)}</strong>
               </div>
               <div className="kpi kpi--accent">
                 <span>رصيد ختامي</span>
-                <strong>{fmtMoney(report.closing_balance)}</strong>
+                <strong className="num">{fmtMoney(report.closing_balance)}</strong>
               </div>
             </div>
             {printError && <ErrorBox message={printError} />}
             {report.lines.length === 0 ? (
-              <p className="muted">لا حركات في هذه الفترة.</p>
+              <EmptyState title="لا حركات في هذه الفترة." description="غيّر الفترة أو الحساب." />
             ) : (
               <div className="table-wrap ledger-scroll">
                 <table className="table ledger-table">
@@ -242,7 +244,7 @@ export function GeneralLedgerPage() {
                       <th>البيان</th>
                       <th>مدين</th>
                       <th>دائن</th>
-                      <th className="balance">الرصيد</th>
+                      <th className="num balance">الرصيد</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -262,7 +264,7 @@ export function GeneralLedgerPage() {
                         <td className={isZero(line.credit) ? "num is-empty" : "num"}>
                           {isZero(line.credit) ? "–" : fmtMoney(line.credit)}
                         </td>
-                        <td className="balance">{fmtMoney(line.balance)}</td>
+                        <td className="num balance">{fmtMoney(line.balance)}</td>
                       </tr>
                     ))}
                   </tbody>

@@ -410,13 +410,14 @@ export default function ChequesPage() {
           ) : (clearInvoices.data ?? []).length === 0 ? (
             <EmptyState title="لا توجد فواتير مفتوحة لهذا الشريك — سيُسجَّل التحصيل بلا تخصيص." />
           ) : (
+            <div className="table-wrap">
             <table className="table">
               <thead>
                 <tr>
-                  <th></th>
+                  <th>تخصيص</th>
                   <th>الفاتورة</th>
-                  <th>المتبقي</th>
-                  <th>المبلغ المخصَّص</th>
+                  <th className="num">المتبقي</th>
+                  <th className="num">المبلغ المخصَّص</th>
                 </tr>
               </thead>
               <tbody>
@@ -459,6 +460,7 @@ export default function ChequesPage() {
                 })}
               </tbody>
             </table>
+            </div>
           )}
           <p>
             مجموع التخصيصات:{" "}
@@ -542,12 +544,12 @@ export default function ChequesPage() {
                   <th>النوع</th>
                   <th>الشريك</th>
                   <th>البنك</th>
-                  <th>المبلغ</th>
+                  <th className="num">المبلغ</th>
                   {/* تاريخان في عمود واحد ورقم القيد تحت الحالة: عشرة
                       أعمدة + أزرار كانت تدفع الجدول 150 بكسل خارج الكارت. */}
                   <th>الإصدار / الاستحقاق</th>
                   <th>الحالة</th>
-                  <th></th>
+                  <th>إجراءات</th>
                 </tr>
               </thead>
               <tbody>
@@ -580,13 +582,10 @@ export default function ChequesPage() {
                     </td>
                     <td className="row-actions">
                       <PrintDocumentButton docType="cheque" id={c.id} />{" "}
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-outline-secondary"
-                        onClick={() => setAttachFor(attachFor?.id === c.id ? null : c)}
+                      <Button variant="secondary" size="sm" type="button" onClick={() => setAttachFor(attachFor?.id === c.id ? null : c)}
                       >
                         {attachFor?.id === c.id ? "إخفاء" : "مرفقات"}
-                      </button>{" "}
+                      </Button>{" "}
                       <RowActions
                         primary={
                           <>

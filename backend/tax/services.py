@@ -1153,12 +1153,35 @@ def vat_account_balance(company):
     return (totals["credit"] or Decimal("0")) - (totals["debit"] or Decimal("0"))
 
 
+def vat_settled_total(vat_return) -> Decimal:
+    """إجمالي ما سُدّد من الإقرار: حركات تسويته المرحّلة على الخزينة.
+
+    التسوية الجزئية تُرحَّل كحركة خزينة موسومة vat_settlement بمصدر
+    الإقرار، فمجموعها الفعّال هو المسدَّد فعلًا. بلا هذا المجموع كان
+    الإقرار لا يعرف أنه سُدّد بعضه فيرفض أي تسوية تانية أو يقبل تكرار
+    السداد كاملًا.
+    """
+    from accounting.models import JournalEntry
+    from treasury.models import TreasuryTransaction
+
+    total = Decimal("0")
+    for txn in TreasuryTransaction.objects.filter(
+        company=vat_return.company,
+        journal_entry__source_type="vat_settlement",
+        journal_entry__source_id=str(vat_return.pk),
+        journal_entry__status=JournalEntry.Status.POSTED,
+    ).select_related("journal_entry"):
+        total += txn.amount if txn.kind == TreasuryTransaction.Kind.PAYMENT else -txn.amount
+    return _to_cents(total)
+
+
 @transaction.atomic
 def settle_vat_return(
     vat_return: VatReturn,
     *,
     treasury_account,
     settlement_date,
+    amount=None,
     user=None,
     confirm_negative_treasury=None,
     allow_credit_refund=False,
@@ -1221,11 +1244,26 @@ def settle_vat_return(
         raise ValueError(
             f"الرصيد المتاح للاسترداد في 2100 ({-available}) لا يغطي مبلغ الاسترداد ({-net}) — لا يُسترد أكثر مما استُحق."
         )
-    if net > 0 and available < net:
-        raise ValueError(
-            f"رصيد ضريبة القيمة المضافة (2100) المتاح {available} لا يغطي مبلغ التسوية {net} — "
-            "راجع الإقرار والقيود قبل السداد."
-        )
+    # التسوية الجزئية: المتاح قد يغطي بعض المستحق فقط (رصيد 2100 أقل من
+    # صافي الإقرار). كان ذلك يمنع أي سداد ويترك الإقرار SUBMITTED للأبد
+    # بلا مسار. الآن يُسدَّد المتاح ويبقى الباقي مستحقًا على الإقرار.
+    already_settled = vat_settled_total(vat_return) if net > 0 else Decimal("0")
+    outstanding = _to_cents(net - already_settled) if net > 0 else _to_cents(-net)
+    if net > 0:
+        if outstanding <= 0:
+            raise ValueError("هذا الإقرار سُوّي بالفعل.")
+        pay_amount = _to_cents(Decimal(str(amount))) if amount not in (None, "") else outstanding
+        if pay_amount <= 0:
+            raise ValueError("مبلغ التسوية يجب أن يكون أكبر من صفر.")
+        if pay_amount > outstanding:
+            raise ValueError(f"مبلغ التسوية {pay_amount} أكبر من المتبقي على الإقرار ({outstanding}).")
+        if available < pay_amount:
+            raise ValueError(
+                f"رصيد ضريبة القيمة المضافة (2100) المتاح {available} لا يغطي مبلغ التسوية {pay_amount} — "
+                "سدّد المتاح (تسوية جزئية) أو راجع الإقرار والقيود."
+            )
+    else:
+        pay_amount = outstanding
 
     from treasury.models import TreasuryTransaction
     from treasury.services import post_treasury_transaction
@@ -1240,7 +1278,7 @@ def settle_vat_return(
         company=vat_return.company,
         treasury_account=treasury_account,
         kind=(TreasuryTransaction.Kind.PAYMENT if net > 0 else TreasuryTransaction.Kind.RECEIPT),
-        amount=abs(net),
+        amount=pay_amount,
         transaction_date=settlement_date,
         description=f"تسوية إقرار القيمة المضافة {vat_return.period_key}",
         counterpart_account=get_account(vat_return.company, "2100"),
@@ -1253,8 +1291,11 @@ def settle_vat_return(
         journal_source_id=str(vat_return.pk),
     )
     entry = txn.journal_entry
-    vat_return.settlement_entry = entry
-    vat_return.save(update_fields=["settlement_entry"])
+    # التسوية الكاملة وحدها تُغلق الإقرار؛ الجزئية تبقيه SUBMITTED بباقيه
+    # حتى تُكمَّل بتسوية تالية.
+    if net < 0 or _to_cents(vat_settled_total(vat_return)) >= _to_cents(net):
+        vat_return.settlement_entry = entry
+        vat_return.save(update_fields=["settlement_entry"])
     _sync_vat_return(passed, vat_return)
     log_action(
         user=user,
@@ -1313,6 +1354,41 @@ def _earlier_unfiled_vat_month(company, period_start, months_back=24):
         months |= {m.strftime("%Y-%m") for m in rows if m is not None}
     pending = sorted(m for m in months if m not in filed)
     return pending[0] if pending else None
+
+
+@transaction.atomic
+def reverse_vat_settlement(vat_return: VatReturn, *, user=None) -> VatReturn:
+    """عكس تسوية إقرار مقدَّم: حركة الخزينة وقيدها والتسوية اليدوية معًا.
+
+    عكس حركة التسوية من شاشة الخزينة كان يردّ النقد ويرجّع 2100 دائنًا
+    ويترك الإقرار حاملًا settlement_entry معكوسًا فيرفض أي تسوية تانية.
+    المسار الصحيح واحد: من شاشة الإقرار، فتُعكس الحركة وقيدها معًا
+    (from_document) وتُصفَّر التسوية اليدوية ويعود الإقرار قابلًا للتسوية.
+    """
+    from accounting.models import JournalEntry
+    from treasury.models import TreasuryTransaction
+    from treasury.services import reverse_treasury_transaction
+
+    locked = _lock_vat_return(vat_return)
+    if locked.settlement_entry_id is None:
+        raise ValueError("الإقرار غير مسوَّى — لا تسوية تُعكس.")
+    if locked.settlement_entry.status != JournalEntry.Status.POSTED:
+        raise ValueError("قيد التسوية معكوس بالفعل.")
+    txn = TreasuryTransaction.objects.filter(journal_entry_id=locked.settlement_entry_id).first()
+    if txn is None:
+        raise ValueError("تسوية الإقرار بلا حركة خزينة — راجع سجل التدقيق.")
+    reverse_treasury_transaction(txn, created_by=user, from_document=True)
+    locked.refresh_from_db()
+    log_action(
+        user=user,
+        company=locked.company,
+        action="reverse",
+        resource_type="vat_return",
+        object_id=locked.pk,
+        label=locked.period_key,
+        details={"settlement_reversal": str(locked.settlement_entry_id), "treasury_transaction": txn.pk},
+    )
+    return locked
 
 
 @transaction.atomic

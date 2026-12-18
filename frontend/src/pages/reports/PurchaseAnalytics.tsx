@@ -18,6 +18,7 @@ import { fmtPeriodArLong } from "../../datesAr";
 import { fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
 import { EmptyState } from "../../components/EmptyState";
+import { Button } from "../../components/Button";
 
 type Tab = "supplier" | "product" | "variance" | "ontime" | "top";
 
@@ -88,13 +89,15 @@ export default function PurchaseAnalyticsPage() {
 
 <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", marginTop: "0.75rem" }}>
           {TABS.map((t) => (
-            <button type="button"
+            <Button
+              plain
+              type="button"
               key={t.key}
               className={`btn ${tab === t.key ? "btn-primary" : ""}`}
               onClick={() => setTab(t.key)}
             >
               {t.label}
-            </button>
+            </Button>
           ))}
         </div>
       </Card>

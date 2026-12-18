@@ -607,13 +607,10 @@ export default function TreasuryPage() {
                 <li key={a.id}>
                   {a.code} — {a.name_ar} (
                   {labelOf(TREASURY_KIND_AR, a.kind)}){" "}
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-outline-primary"
-                    onClick={() => void adoptLedgerAccounts({ account: a.id })}
+                  <Button variant="outline-primary" size="sm" type="button" onClick={() => void adoptLedgerAccounts({ account: a.id })}
                   >
                     أضِفه ك{labelOf(TREASURY_KIND_AR, a.kind)}
-                  </button>
+                  </Button>
                 </li>
               ))}
             </ul>
@@ -644,7 +641,7 @@ export default function TreasuryPage() {
                   <th>النوع</th>
                   <th>حساب الدليل</th>
                   <th>العملة</th>
-                  <th>الرصيد الحالي</th>
+                  <th className="num">الرصيد الحالي</th>
                 </tr>
               </thead>
               <tbody>
@@ -948,7 +945,7 @@ export default function TreasuryPage() {
                     <th>التاريخ</th>
                     <th>من</th>
                     <th>إلى</th>
-                    <th>المبلغ</th>
+                    <th className="num">المبلغ</th>
                     <th>الحالة</th>
                     <th>إجراءات</th>
                   </tr>
@@ -1020,7 +1017,7 @@ export default function TreasuryPage() {
                 <tr>
                   <th>التاريخ</th>
                   <th>النوع</th>
-                  <th>المبلغ</th>
+                  <th className="num">المبلغ</th>
                   <th>البيان</th>
                 </tr>
               </thead>
@@ -1060,8 +1057,8 @@ export default function TreasuryPage() {
                   <th>أكّدها</th>
                   <th>القيد</th>
                   <th>الحساب</th>
-                  <th>الرصيد قبل</th>
-                  <th>الرصيد بعد</th>
+                  <th className="num">الرصيد قبل</th>
+                  <th className="num">الرصيد بعد</th>
                 </tr>
               </thead>
               <tbody>
@@ -1103,9 +1100,9 @@ export default function TreasuryPage() {
                       <th>التاريخ</th>
                       <th>الحساب</th>
                       <th>النوع</th>
-                      <th>المبلغ الأجنبي</th>
-                      <th>سعر الصرف</th>
-                      <th>المبلغ الأساسي</th>
+                      <th className="num">المبلغ الأجنبي</th>
+                      <th className="num">سعر الصرف</th>
+                      <th className="num">المبلغ الأساسي</th>
                       <th>الحالة</th>
                       <th>إجراء</th>
                     </tr>
@@ -1118,7 +1115,7 @@ export default function TreasuryPage() {
                         <td>{d.kind_display}</td>
                         <td className="nowrap">{d.amount_fc} {d.currency_code}</td>
                         <td className="nowrap">{d.exchange_rate}</td>
-                        <td className="nowrap">{fmtMoney(d.base_amount)}</td>
+                        <td className="nowrap num">{fmtMoney(d.base_amount)}</td>
                         <td>{d.status_display}</td>
                         <td className="nowrap">
                           {canPostTx && d.status === "DRAFT" && (
@@ -1179,11 +1176,11 @@ export default function TreasuryPage() {
                       <tr>
                         <th>الحساب</th>
                         <th>العملة</th>
-                        <th>الرصيد الأجنبي</th>
-                        <th>القيمة الدفترية</th>
-                        <th>سعر الإقفال</th>
-                        <th>القيمة المعدّلة</th>
-                        <th>الفرق</th>
+                        <th className="num">الرصيد الأجنبي</th>
+                        <th className="num">القيمة الدفترية</th>
+                        <th className="num">سعر الإقفال</th>
+                        <th className="num">القيمة المعدّلة</th>
+                        <th className="num">الفرق</th>
                         <th>غير قابل للتقييم</th>
                       </tr>
                     </thead>
@@ -1196,11 +1193,11 @@ export default function TreasuryPage() {
                             <td>{r.treasury_account}</td>
                             <td>{r.currency}</td>
                             <td className="nowrap">{r.fc_balance}</td>
-                            <td className="nowrap">{fmtMoney(r.book_value)}</td>
+                            <td className="nowrap num">{fmtMoney(r.book_value)}</td>
                             <td className="nowrap">{r.rate}</td>
-                            <td className="nowrap">{fmtMoney(r.revalued)}</td>
-                            <td className="nowrap">{fmtMoney(r.difference)}</td>
-                            <td className="nowrap">
+                            <td className="nowrap num">{fmtMoney(r.revalued)}</td>
+                            <td className="nowrap num">{fmtMoney(r.difference)}</td>
+                            <td className="nowrap num">
                               {Number(r.unrevalued_base ?? 0) !== 0 ? fmtMoney(r.unrevalued_base) : "—"}
                             </td>
                           </tr>

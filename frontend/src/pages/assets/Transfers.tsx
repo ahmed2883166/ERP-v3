@@ -271,7 +271,7 @@ export default function TransfersPage() {
                       <th>الفرع الحالي</th>
                       <th>الموقع الحالي</th>
                       <th>الأمين الحالي</th>
-                      <th>القيمة الدفترية</th>
+                      <th className="num">القيمة الدفترية</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -344,10 +344,10 @@ export default function TransfersPage() {
                 <td>
                   {m.status === "OPEN" && canPost && (
                     <>
-                      <button type="button" onClick={() => doAction(m, "complete")}>
+                      <Button variant="primary" size="sm" type="button" onClick={() => doAction(m, "complete")}>
                         إكمال النقل
-                      </button>{" "}
-                      <button type="button"
+                      </Button>{" "}
+                      <Button variant="outline-danger" size="sm" type="button"
                         onClick={() => {
                           if (
                             !window.confirm(
@@ -360,7 +360,7 @@ export default function TransfersPage() {
                         }}
                       >
                         إلغاء
-                      </button>
+                      </Button>
                     </>
                   )}
                 </td>

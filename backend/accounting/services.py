@@ -1507,6 +1507,26 @@ def _sync_documents_with_reversal(root, *, applied, reversal_entry, user=None):
             label=f"شيك {cheque.cheque_number} — {cheque.amount}",
             details={"journal_reversal": reversal_entry.number, "reversed": applied},
         )
+    # زكاة: عكس قيد السداد كان يلغي القيد من الدفتر ويترك الإقرار «مسددًا»
+    # بلا مسار لإعادة السداد. عكسه يرجّع الإقرار «معتمدًا» بلا قيد سداد،
+    # فيُسدَّد من جديد؛ وعكس العكس يعيده «مسددًا».
+    from integrations.models import ZakatReturn
+
+    zakat_return = ZakatReturn.objects.select_for_update().filter(payment_entry=root).first()
+    if zakat_return is not None:
+        linked = True
+        zakat_return.payment_entry = None if applied else root
+        zakat_return.status = ZakatReturn.Status.APPROVED if applied else ZakatReturn.Status.PAID
+        zakat_return.save(update_fields=["payment_entry", "status"])
+        log_action(
+            user=user,
+            company=root.company,
+            action="reverse",
+            resource_type="zakat_return",
+            object_id=zakat_return.pk,
+            label=str(zakat_return.period_end),
+            details={"journal_reversal": reversal_entry.number, "paid": not applied},
+        )
     vat_return = VatReturn.objects.select_for_update().filter(settlement_entry=root).first()
     if vat_return is not None:
         linked = True
@@ -1514,6 +1534,34 @@ def _sync_documents_with_reversal(root, *, applied, reversal_entry, user=None):
         # الإقرار قابلًا للتسوية من جديد، وعكس العكس يعيدها.
         vat_return.settlement_entry = None if applied else root
         vat_return.save(update_fields=["settlement_entry"])
+        # قيد التسوية اليدوية جزء من التسوية نفسها: عكس قيد التسوية
+        # وحده كان يترك قيد التسوية اليدوية فعّالًا في الدفتر بينما
+        # الإقرار لم يعد مسوَّى (1,400 في الدفتر مقابل صافي 1,500).
+        adjustment_entry = (
+            JournalEntry.objects.select_for_update()
+            .filter(
+                company=root.company,
+                source_type="vat_adjustment",
+                source_id=str(vat_return.pk),
+                status=JournalEntry.Status.POSTED,
+            )
+            .first()
+        )
+        if adjustment_entry is not None and applied:
+            reverse_journal(adjustment_entry, created_by=user, _document_reversal=True)
+            vat_return.adjustment = Decimal("0")
+            vat_return.adjustment_reason = ""
+            # الصافي المخزَّن يتبع التسوية: صفره بلا إعادة حسابه كان يبقي
+            # 860 مستحقة على 2100 صار رصيده −140.
+            from tax.services import vat_net_payable
+
+            vat_return.net_payable = vat_net_payable(
+                vat_return.output_tax,
+                vat_return.input_tax,
+                vat_return.opening_balance,
+                vat_return.adjustment + vat_return.other_movements,
+            )
+            vat_return.save(update_fields=["adjustment", "adjustment_reason", "net_payable"])
         log_action(
             user=user,
             company=root.company,
@@ -1526,6 +1574,39 @@ def _sync_documents_with_reversal(root, *, applied, reversal_entry, user=None):
     if linked:
         root.status = JournalEntry.Status.REVERSED if applied else JournalEntry.Status.POSTED
         root.save(update_fields=["status"])
+
+
+# مستندات تملك قيدها بلا حركة خزينة (قيد مصروفات تسوية عهدة، قيد مصروف
+# صندوق نثريات، قيد سداد زكاة، قيد تسوية إقرار ضريبة): عكس القيد وحده من
+# اليومية يلغي أثر الدفتر ويترك المستند قائمًا بحالته — مصروف مسجَّل في
+# المستند والدفتر ألغاه، أو إقرار «مسدد» وقيد سداده معكوس بلا إعادة سداد —
+# فينفصل المستند عن الدفتر بلا مسار إصلاح. القاعدة نفسها المطبَّقة على حركات
+# الخزينة: يُعكس المستند من شاشته، وهو وحده يمرّر _document_reversal.
+_DOCUMENT_OWNED_JOURNALS = (
+    ("custody", "custodysettlement", "expense_journal", "شاشة العهد (تسويات العهدة)"),
+    ("petty_cash", "pettycashexpense", "journal", "شاشة النثريات (مصروفات الصندوق)"),
+    ("tax", "vatreturn", "settlement_entry", "شاشة إقرار القيمة المضافة (عكس التسوية)"),
+)
+
+_document_owned_journals_cache = None
+
+
+def document_owned_journal_screen(entry):
+    """شاشة المستند الذي يملك هذا القيد، أو None لقيد بلا مستند مالك."""
+    if entry is None:
+        return None
+    global _document_owned_journals_cache
+    if _document_owned_journals_cache is None:
+        from django.apps import apps
+
+        _document_owned_journals_cache = tuple(
+            (apps.get_model(app_label, model_name), field, screen)
+            for app_label, model_name, field, screen in _DOCUMENT_OWNED_JOURNALS
+        )
+    for model, field, screen in _document_owned_journals_cache:
+        if model._default_manager.filter(**{field: entry.pk}).exists():
+            return screen
+    return None
 
 
 @transaction.atomic
@@ -1592,6 +1673,27 @@ def reverse_journal(
     entry = JournalEntry.objects.select_for_update().get(pk=entry.pk)
     if entry.status != JournalEntry.Status.POSTED:
         raise ValueError("لا يمكن عكس قيد غير مرحّل.")
+    # قيد مرحّل وعليه قيد عكس قائم: سبق عكسه ثم أُعيد (عُكس عكسُه). عكسُه
+    # الآن هو عكسُ قيد الإعادة، لا إنشاء عكس ثانٍ لنفس الأصل — الثاني
+    # يصطدم بقيد التفرد (عكس واحد لكل قيد) وينفجر IntegrityError ويترك
+    # المستند (شيك ارتدّ، ثم أُلغي ارتداده، ثم ارتدّ ثانية) معلّقًا.
+    existing_reversal = JournalEntry.objects.filter(reversal_of=entry).order_by("-pk").first()
+    if existing_reversal is not None:
+        undo = (
+            JournalEntry.objects.filter(reversal_of=existing_reversal, status=JournalEntry.Status.POSTED)
+            .order_by("-pk")
+            .first()
+        )
+        if undo is None:
+            raise ValueError("هذا القيد معكوس بالفعل — لا يُعكس مرتين.")
+        return reverse_journal(
+            undo,
+            created_by=created_by,
+            entry_date=entry_date,
+            confirm_negative_treasury=confirm_negative_treasury,
+            _asset_replacement_reversal=_asset_replacement_reversal,
+            _document_reversal=_document_reversal,
+        )
     if depth % 2 == 1 and cheque is not None and cheque.journal_entry_id != root_id:
         raise ValueError("لا يمكن إعادة أثر تحصيل شيك قديم بعد تحصيله مرة أخرى. صحّح التحصيل الحالي من سجل الشيكات.")
     root = entry if root_id == entry.pk else JournalEntry.objects.get(pk=root_id)
@@ -1609,6 +1711,23 @@ def reverse_journal(
         raise ValueError(
             f"هذا القيد لحركة خزينة ناتجة عن مستند — اعكس المستند من {owned_screen} ليُعكس المستند وحركته وقيده معًا."
         )
+    # قيد التسوية اليدوية لإقرار القيمة المضافة يُرحَّل مع تسوية الإقرار:
+    # عكسه وحده يترك الإقرار «مسوَّى» بقيد تسوية صافي 1,500 بينما الدفتر
+    # صار 1,400. يُعكس مع التسوية من شاشة الإقرار (أو بعكس قيد التسوية).
+    if root.source_type == "vat_adjustment" and not _document_reversal:
+        raise ValueError(
+            "هذا قيد التسوية اليدوية لإقرار القيمة المضافة — لا يُعكس وحده من دفتر اليومية؛ "
+            "اعكس تسوية الإقرار من شاشة الإقرار لتعود التسوية والتسوية اليدوية معًا."
+        )
+    # قيد يملكه مستند (مصروف تسوية عهدة، مصروف صندوق نثريات): عكسه من هنا
+    # يلغي أثره في الدفتر ويترك المستند قائمًا، فينفصل المستند عن الأستاذ.
+    if not _document_reversal:
+        journal_owner_screen = document_owned_journal_screen(root)
+        if journal_owner_screen is not None:
+            raise ValueError(
+                f"هذا القيد يخص مستندًا — اعكس المستند من {journal_owner_screen} ليُعكس المستند وقيده معًا، "
+                "لا من دفتر اليومية."
+            )
     # قيدا استبدال مكوّن أصل (شراء الجديد وتقاعد القديم) لا يُعكسان
     # منفردين من دفتر اليومية: عكس أحدهما وحده يحرّك حساب الأصل
     # 1400 دون مزامنة سجل الاستبدال وحالتي المكوّنين وتكلفة السجل،

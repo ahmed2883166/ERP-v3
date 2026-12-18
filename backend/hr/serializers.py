@@ -7,8 +7,10 @@ from django.db.models import Q
 from core.clock import today as clock_today
 from core.country_features import CountryFeatureError, assert_item_country, is_feature_available
 from rest_framework import serializers
+from rest_framework.exceptions import PermissionDenied
 
 from core.serializers import CompanyScopedRelatedFieldsMixin
+from permissions.services import user_has_permission_in_request
 
 from .models import (
     AttendanceRecord,
@@ -132,7 +134,78 @@ class JobPositionSerializer(ValidatedModelSerializer):
         read_only_fields = ["company"]
 
 
-class EmployeeSerializer(ValidatedModelSerializer):
+class PayrollFieldsHiddenMixin:
+    """يحذف حقول أجر الموظف من الرد لمن لا يملك مشاهدة المرتبات.
+
+    شاشة المرتبات صلاحية مستقلة (hr:view_payroll، قرار 16/12). صلاحية عرض
+    الموظفين تفتح الملف — الإدارة والمسمى والفرع والحضور — لا الراتب ولا
+    الرقم القومي ولا الحساب البنكي (بند 18/12 LM-003). الحقول تُحذف من الرد
+    نفسه، لا تُخفى في الواجهة فقط، فلا تُسرب ولو قرأ المستخدم الاستجابة.
+    """
+
+    PAYROLL_ONLY_FIELDS: tuple = ()
+    # حقول أجر/حساب لا تُكتب بلا مشاهدة المرتبات: من لا يرى المرتب لا يوجّه
+    # راتب موظف لحساب بنكي آخر ولا يغيّر أجر تأمينه (بند 18/12 LM-003).
+    PAYROLL_WRITE_FIELDS: tuple = ()
+
+    def _company_for(self, obj):
+        company = getattr(obj, "company", None)
+        if company is not None:
+            return company
+        # مسلسلات بلا حقل شركة مباشر: الشركة من الموظف أو المرشح.
+        for attr in ("employee", "candidate"):
+            related = getattr(obj, attr, None)
+            company = getattr(related, "company", None) if related is not None else None
+            if company is not None:
+                return company
+        return None
+
+    def _can_view_payroll(self, obj=None):
+        request = self.context.get("request")
+        if request is None:
+            return False
+        company = self._company_for(obj) if obj is not None else None
+        if company is None:
+            company = getattr(getattr(request, "user", None), "company", None)
+        if company is None:
+            return False
+        return user_has_permission_in_request(request, company, "hr", "view_payroll")
+
+    def assert_payroll_writable(self, attrs, instance=None):
+        """يمنع كتابة حقول الأجر/الحساب بلا صلاحية مشاهدة المرتبات."""
+        if not self.PAYROLL_WRITE_FIELDS or self._can_view_payroll(instance):
+            return
+        blocked = [field for field in self.PAYROLL_WRITE_FIELDS if field in attrs]
+        if blocked:
+            raise PermissionDenied(
+                "تعديل "
+                + "، ".join(blocked)
+                + " يحتاج صلاحية مشاهدة المرتبات (hr:view_payroll) — بيانات الأجر والحساب البنكي لا تُكتب بلا رؤيتها."
+            )
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if not self._can_view_payroll(instance):
+            for field in self.PAYROLL_ONLY_FIELDS:
+                data.pop(field, None)
+        return data
+
+
+class EmployeeSerializer(PayrollFieldsHiddenMixin, ValidatedModelSerializer):
+    PAYROLL_ONLY_FIELDS = (
+        "national_id",
+        "basic_salary",
+        "insurance_wage",
+        "insurance_wage_warning",
+        "bank_name",
+        "bank_account",
+    )
+    # الراتب الأساسي خارج قائمة الكتابة المحظورة عمدًا: إنشاء موظف يحتاجه،
+    # وتعديله محظور أصلًا (يتم بإجراء تغيير الراتب). فصاحب hr:create بلا
+    # hr:view_payroll ينشئ موظفًا براتب يكتبه مرة واحدة، ثم لا يراه ولا
+    # يغيّره — متسق مع قرار فصل مشاهدة المرتبات عن إدارة ملف الموظف.
+    PAYROLL_WRITE_FIELDS = ("national_id", "insurance_wage", "bank_name", "bank_account")
+
     # كود جهاز البصمة اختياري في النموذج (blank=True)، والشاشة ترسله فارغًا
     # عندما يتركه المستخدم خاليًا. DRF يجعل أي حقل داخل UniqueConstraint
     # مطلوبًا، فيرفض طلبًا لا يحمل الحقل أصلًا بـ«هذا الحقل مطلوب» — نعلنه
@@ -149,7 +222,7 @@ class EmployeeSerializer(ValidatedModelSerializer):
         """التحذير يظهر في شهر المراجعة فقط — لا تحذير متكرر طول السنة."""
         from .services import insurance_wage_gap
 
-        if obj is None or obj.pk is None:
+        if obj is None or obj.pk is None or not self._can_view_payroll(obj):
             return None
         gap = insurance_wage_gap(obj)
         if gap is None or not gap["is_review_month"]:
@@ -221,6 +294,7 @@ class EmployeeSerializer(ValidatedModelSerializer):
         """
         attrs = super().validate(attrs)
         instance = self.instance
+        self.assert_payroll_writable(attrs, instance)
         company = attrs.get("company") or getattr(instance, "company", None)
         if company is None:
             request = self.context.get("request")
@@ -284,7 +358,10 @@ class EmployeeSerializer(ValidatedModelSerializer):
         return super().update(instance, validated_data)
 
 
-class EmployeeContractSerializer(ValidatedModelSerializer):
+class EmployeeContractSerializer(PayrollFieldsHiddenMixin, ValidatedModelSerializer):
+    # راتب العقد رقم أجر: يُعرض لمشاهدي المرتبات وحدهم.
+    PAYROLL_ONLY_FIELDS = ("salary",)
+
     class Meta:
         model = EmployeeContract
         fields = [
@@ -1393,8 +1470,10 @@ class RecruitmentInterviewSerializer(ValidatedModelSerializer):
         read_only_fields = ["created_at"]
 
 
-class RecruitmentOfferSerializer(ValidatedModelSerializer):
+class RecruitmentOfferSerializer(PayrollFieldsHiddenMixin, ValidatedModelSerializer):
     candidate_name = serializers.CharField(source="candidate.full_name", read_only=True)
+    # الراتب المعروض للمرشح رقم أجر: يُعرض لمشاهدي المرتبات وحدهم.
+    PAYROLL_ONLY_FIELDS = ("salary",)
 
     class Meta:
         model = RecruitmentOffer
@@ -1749,7 +1828,17 @@ class BusinessTripSerializer(ValidatedModelSerializer):
         return attrs
 
 
-class EmployeeFamilyMemberSerializer(_CompanyEmployeeValidatedSerializer):
+class EmployeeFamilyMemberSerializer(PayrollFieldsHiddenMixin, _CompanyEmployeeValidatedSerializer):
+    # الرقم القومي لفرادى الأسرة بيانات هوية شخصية: لا يُعرض ولا يُكتب بلا
+    # صلاحية مشاهدة المرتبات، مثل رقم الموظف نفسه (قرار مراجعة 18/12).
+    PAYROLL_ONLY_FIELDS = ("national_id",)
+    PAYROLL_WRITE_FIELDS = ("national_id",)
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        self.assert_payroll_writable(attrs, self.instance)
+        return attrs
+
     class Meta:
         model = EmployeeFamilyMember
         fields = [
@@ -1766,7 +1855,10 @@ class EmployeeFamilyMemberSerializer(_CompanyEmployeeValidatedSerializer):
         read_only_fields = ["created_at"]
 
 
-class EmployeeInsuranceEventSerializer(_CompanyEmployeeValidatedSerializer):
+class EmployeeInsuranceEventSerializer(PayrollFieldsHiddenMixin, _CompanyEmployeeValidatedSerializer):
+    # لقطة أجر التأمين رقم أجر: تُعرض لمشاهدي المرتبات وحدهم.
+    PAYROLL_ONLY_FIELDS = ("insurance_wage_snapshot",)
+
     class Meta:
         model = EmployeeInsuranceEvent
         fields = [

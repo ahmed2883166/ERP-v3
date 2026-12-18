@@ -30,6 +30,7 @@ from core.permissions import (
     fill_branch,
 )
 from permissions.permissions import ModulePermission
+from permissions.services import user_has_permission_in_request
 
 from .audit_trail import HrAuditMixin, hr_audit_fields
 from .models import (
@@ -432,9 +433,12 @@ class EmployeeViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, views
         "partial_update": ("hr", "edit"),
         "destroy": ("hr", "delete"),
         "change_salary": ("hr", "edit"),
+        # رصيد الإجازات بالأيام بيانات موارد بشرية؛ أما مكافأة نهاية الخدمة
+        # والكشف السنوي فأرقام مالية مشتقة من الراتب — صلاحية مشاهدة المرتبات
+        # (بند 18/12 LM-003).
         "leave_balance": HR_READ,
-        "end_of_service": HR_READ,
-        "annual_ledger": HR_READ,
+        "end_of_service": HR_PAYROLL_READ,
+        "annual_ledger": HR_PAYROLL_READ,
         "export": HR_READ,
     }
 
@@ -478,22 +482,18 @@ class EmployeeViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, views
         from openpyxl.utils import get_column_letter
 
         queryset = self.get_queryset().order_by("code")
+        # عمود الراتب يخص مشاهدي المرتبات وحدهم (بند 18/12 LM-003): تصدير
+        # قائمة الموظفين يبقى متاحًا بصلاحية العرض، بلا أرقام أجور.
+        include_salary = user_has_permission_in_request(request, self.get_company(), "hr", "view_payroll")
         workbook = Workbook()
         sheet = workbook.active
         sheet.title = "الموظفون"
         sheet.sheet_view.rightToLeft = True
-        sheet.append(
-            [
-                "الكود",
-                "الاسم",
-                "الإدارة",
-                "المسمى الوظيفي",
-                "الفرع",
-                "تاريخ التعيين",
-                "الراتب الأساسي",
-                "الحالة",
-            ]
-        )
+        headers = ["الكود", "الاسم", "الإدارة", "المسمى الوظيفي", "الفرع", "تاريخ التعيين"]
+        if include_salary:
+            headers.append("الراتب الأساسي")
+        headers.append("الحالة")
+        sheet.append(headers)
         for cell in sheet[1]:
             cell.font = Font(bold=True)
             cell.alignment = Alignment(horizontal="center", vertical="center")
@@ -502,27 +502,32 @@ class EmployeeViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, views
         status_labels = {value: label for value, label in Employee.Status.choices}
         exported = 0
         for employee in queryset:
-            sheet.append(
-                [
-                    employee.code,
-                    employee.full_name_ar,
-                    employee.department.name_ar if employee.department_id else "—",
-                    employee.position.name_ar if employee.position_id else "—",
-                    employee.branch.name if employee.branch_id else "—",
-                    employee.hire_date.isoformat() if employee.hire_date else "—",
-                    float(employee.basic_salary or 0),
-                    status_labels.get((employee.status or "").lower(), employee.status or "—"),
-                ]
-            )
+            row = [
+                employee.code,
+                employee.full_name_ar,
+                employee.department.name_ar if employee.department_id else "—",
+                employee.position.name_ar if employee.position_id else "—",
+                employee.branch.name if employee.branch_id else "—",
+                employee.hire_date.isoformat() if employee.hire_date else "—",
+            ]
+            if include_salary:
+                row.append(float(employee.basic_salary or 0))
+            row.append(status_labels.get((employee.status or "").lower(), employee.status or "—"))
+            sheet.append(row)
             # أسماء الموظفين والأكواد بيانات مستخدم: خلية تبدأ بـ«=» أو «+»
             # تُثبَّت نصًا حتى لا تُنفَّذ كصيغة عند فتح الملف.
             neutralise_formula_cells(sheet[sheet.max_row])
             exported += 1
-        for index, width in enumerate([14, 34, 22, 24, 20, 14, 16, 14], start=1):
+        widths = [14, 34, 22, 24, 20, 14]
+        if include_salary:
+            widths.append(16)
+        widths.append(14)
+        for index, width in enumerate(widths, start=1):
             sheet.column_dimensions[get_column_letter(index)].width = width
-        for row in sheet.iter_rows(min_row=2, min_col=7, max_col=7):
-            for cell in row:
-                cell.number_format = "#,##0.00"
+        if include_salary:
+            for row in sheet.iter_rows(min_row=2, min_col=7, max_col=7):
+                for cell in row:
+                    cell.number_format = "#,##0.00"
         buffer = io.BytesIO()
         # تصدير الموظفين يحمل رواتبهم: حدث تدقيق واحد للطلب كله (من نزّل،
         # ومتى، وكام صفًا، وفي أي نطاق) — مثل تصدير import_export وملف البنك.
@@ -537,9 +542,9 @@ class EmployeeViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, views
                 "rows": queryset.count(),
                 "search": request.query_params.get("search", ""),
                 "status": request.query_params.get("status", ""),
-                # التصدير يحمل عمود الراتب الأساسي: يُسجَّل في الحدث حتى يُعرف
-                # من نزّل رواتب الموظفين لا مجرد من نزّل قائمة أسماء.
-                "includes_salary": True,
+                # هل حمل الملف عمود الراتب؟ يُسجَّل في الحدث حتى يُعرف من
+                # نزّل رواتب الموظفين لا مجرد من نزّل قائمة أسماء.
+                "includes_salary": include_salary,
             },
         )
         workbook.save(buffer)
@@ -586,6 +591,10 @@ class EmployeeViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, views
     def change_salary(self, request, pk=None):
         """تغيير الراتب الأساسي عبر سجل تاريخي موثّق."""
         employee = self.get_object()
+        # تغيير الراتب قرار أجر: يحتاج مشاهدة المرتبات لا تعديل ملف الموظف
+        # وحده (بند 18/12 LM-003) — والرد يعيد الراتب القديم والجديد.
+        if not user_has_permission_in_request(request, employee.company, "hr", "view_payroll"):
+            raise PermissionDenied("تغيير الراتب يحتاج صلاحية مشاهدة المرتبات (hr:view_payroll).")
         new_salary = request.data.get("new_salary")
         effective_date = request.data.get("effective_date")
         change_type = request.data.get("change_type") or "adjustment"
@@ -2137,7 +2146,8 @@ class PayrollCycleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
         "partial_update": ("hr", "edit"),
         "destroy": ("hr", "delete"),
         "calculate": ("hr", "post"),
-        "preview": HR_READ,
+        # معاينة الدورة ترجع صافي كل موظف: بيانات مرتّبات لا عرض موارد بشرية.
+        "preview": HR_PAYROLL_READ,
         "send_to_review": ("hr", "post"),
         "approve": ("hr", "approve"),
         "post": ("hr", "post"),
@@ -2951,9 +2961,10 @@ class SalaryIncreaseDecisionViewSet(DocumentHistoryMixin, HrAuditMixin, CompanyS
         **_HR_CRUD_PERMISSIONS,
         "approve": ("hr", "approve"),
         "apply": ("hr", "post"),
-        "preview": HR_READ,
+        # المعاينة والسجل يحملان الراتب القديم والجديد لكل موظف.
+        "preview": HR_PAYROLL_READ,
         "contract_types": HR_READ,
-        "history": HR_READ,
+        "history": HR_PAYROLL_READ,
     }
 
     def get_queryset(self):
@@ -3072,6 +3083,9 @@ class EndOfServiceSettlementViewSet(
     serializer_class = EndOfServiceSettlementSerializer
     permission_map = {
         **_HR_CRUD_PERMISSIONS,
+        # التسوية تحمل لقطة الراتب والمكافأة والصافي: بيانات مرتّبات.
+        "list": HR_PAYROLL_READ,
+        "retrieve": HR_PAYROLL_READ,
         "create": ("hr", "create"),
         "post": ("hr", "post"),
         "pay": ("hr", "post"),

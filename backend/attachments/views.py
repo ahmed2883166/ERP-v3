@@ -21,7 +21,14 @@ from core.permissions import BranchScopedMixin, CompanyScopedMixin, can_view_all
 from permissions.services import user_has_permission_in_request
 
 from .models import ALLOWED_EXTENSIONS, ALLOWED_MODELS, MAX_SIZE_BYTES, Attachment
-from .scoping import DOCUMENT_SCOPES, WRITE_ACTIONS, document_branch, find_document, scope_for
+from .scoping import (
+    DOCUMENT_SCOPES,
+    WRITE_ACTIONS,
+    document_branch,
+    document_requires_payroll,
+    find_document,
+    scope_for,
+)
 from .serializers import AttachmentSerializer
 
 READ = ("attachments", "view")
@@ -87,8 +94,13 @@ class AttachmentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
             scope = DOCUMENT_SCOPES.get(f"{content_type.app_label}.{content_type.model}")
             if scope is None:
                 continue
-            if user_has_permission_in_request(self.request, company, scope.module, "view"):
-                readable.append(content_type.pk)
+            if not user_has_permission_in_request(self.request, company, scope.module, "view"):
+                continue
+            if document_requires_payroll(
+                content_type.app_label, content_type.model
+            ) and not user_has_permission_in_request(self.request, company, "hr", "view_payroll"):
+                continue
+            readable.append(content_type.pk)
         self.request._attachment_readable_ct_ids = readable
         return readable
 
@@ -233,6 +245,13 @@ class AttachmentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
         if not any(user_has_permission_in_request(request, company, scope.module, action) for action in WRITE_ACTIONS):
             return Response(
                 {"detail": "لا تملك صلاحية تعديل هذا المستند لإرفاق ملف عليه."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        if document_requires_payroll(app_label, model_name) and not user_has_permission_in_request(
+            request, company, "hr", "view_payroll"
+        ):
+            return Response(
+                {"detail": "مرفقات الموظف (عقده وخطابه البنكي) تحتاج صلاحية مشاهدة المرتبات (hr:view_payroll)."},
                 status=status.HTTP_403_FORBIDDEN,
             )
         attachment = Attachment.objects.create(

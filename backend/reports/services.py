@@ -670,6 +670,19 @@ def _opening_balance_as_of(company, partner_type, partner, as_of_date):
     return (partner.opening_balance or Decimal("0")) - future_delta
 
 
+def _age_bucket(age_days):
+    """شريحة عمر الذمة: جارية حتى تاريخ الاستحقاق ثم 1-30/31-60/61-90/+90."""
+    if age_days <= 0:
+        return "current"
+    if age_days <= 30:
+        return "1_30"
+    if age_days <= 60:
+        return "31_60"
+    if age_days <= 90:
+        return "61_90"
+    return "over_90"
+
+
 def _opening_remaining_as_of(company, source_type, partner, as_of_date, opening_consumed, opening_balance=None):
     """الرصيد الافتتاحي المتبقي كما في تاريخ التقرير — صفر قبل السريان."""
     effective = _opening_effective_date(company, source_type, partner)
@@ -956,12 +969,20 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
         entry[bucket] += bal
         entry["total"] += bal
 
-    # الرصيد الافتتاحي المتبقي للعملاء — في شريحة 90+ يومًا.
+    # الرصيد الافتتاحي المتبقي للعملاء — بشريحة عمره الفعلي من تاريخ
+    # سريانه (تاريخ قيد الافتتاح، أو تاريخ إنشاء العميل بلا قيد)، لا في
+    # شريحة +90 دائمًا: رصيد افتتاحي حديث كان يظهر متأخرًا فيضخّم
+    # المتأخر ويخفي أن أعماره لم تستحق بعد.
 
     for cust_id, opening in opening_remaining.items():
         if opening <= 0:
             continue
-        buckets["over_90"] += opening
+        effective = opening_effective.get(cust_id)
+        if effective is None:
+            created = getattr(customers_by_id.get(cust_id), "created_at", None)
+            effective = created.date() if created else None
+        bucket = _age_bucket((as_of_date - effective).days if effective is not None else 0)
+        buckets[bucket] += opening
         cust = customers_by_id.get(cust_id)
         entry = per_customer.setdefault(
             cust_id,
@@ -976,7 +997,7 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
                 "total": Decimal("0"),
             },
         )
-        entry["over_90"] += opening
+        entry[bucket] += opening
         entry["total"] += opening
 
     # مستخلصات المقاولات المعتمدة غير المحصَّلة: ذمم على عميل المشروع
@@ -1467,11 +1488,17 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
         entry[bucket] += bal
         entry["total"] += bal
 
-    # الرصيد الافتتاحي المتبقي للموردين — في شريحة 90+ يومًا.
+    # الرصيد الافتتاحي المتبقي للموردين — بشريحة عمره الفعلي من تاريخ
+    # سريانه، لا في شريحة +90 دائمًا (مرآة جانب العملاء).
     for sup_id, opening in opening_remaining.items():
         if opening <= 0:
             continue
-        buckets["over_90"] += opening
+        effective = opening_effective.get(sup_id)
+        if effective is None:
+            created = getattr(Supplier.objects.filter(company=company, pk=sup_id).first(), "created_at", None)
+            effective = created.date() if created else None
+        bucket = _age_bucket((as_of_date - effective).days if effective is not None else 0)
+        buckets[bucket] += opening
         supplier = Supplier.objects.filter(company=company, pk=sup_id).first()
         entry = per_supplier.setdefault(
             sup_id,
@@ -1486,7 +1513,7 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
                 "total": Decimal("0"),
             },
         )
-        entry["over_90"] += opening
+        entry[bucket] += opening
         entry["total"] += opening
 
     total = sum(buckets.values(), Decimal("0"))

@@ -561,25 +561,73 @@ def withholding_tax_report(company: Company, date_from, date_to, branch=None) ->
 VAT_RETURN_SOURCES = ("vat_settlement", "vat_adjustment")
 
 
+def _vat_prior_declared_outstanding(company, period_start, period_end) -> Decimal:
+    """المستحق القائم على إقرارات سابقة **لحظة أول يوم** في الفترة.
+
+    «المستحق» = صافي الإقرار ناقص ما سُدّد منه نقدًا قبل بداية الفترة، لا
+    صافي الإقرار كاملًا: خصم الكامل كان يُسقط من الافتتاحي مبلغًا سُدّد
+    فعلًا فينشأ رصيد دائن وهمي (إقرار 1,400 سُدّد منه 500 في فبراير كان
+    يُخرج افتتاحي فبراير -500 بدل صفر، فصافي فبراير 200 بدل 700).
+
+    صفوف المقاصة (بلا حساب خزينة) لا تُحتسب سدادًا نقديًا: لا حركة لها في
+    2100، ولها مسارها المستقل أدناه.
+    """
+    from django.db.models import Q, Sum
+
+    from accounting.models import JournalEntry
+
+    total = Decimal("0")
+    prior = VatReturn.objects.filter(company=company, period_end__lt=period_start, net_payable__gt=0).only(
+        "id", "net_payable", "status", "offset_settled_at"
+    )
+    for prior_return in prior:
+        # مقاصة قررها المحاسب قبل نهاية الفترة: استهلكت الرصيد الدائن في
+        # الشهر نفسه، فلا يُستبعد الالتزام (قاعدة قائمة قبل هذا الإصلاح،
+        # ومراجعتها في ورقة المقاصة المنفصلة).
+        if (
+            prior_return.status == VatReturn.Status.OFFSET
+            and prior_return.offset_settled_at is not None
+            and prior_return.offset_settled_at.date() <= period_end
+        ):
+            continue
+        paid_before = VatReturnPayment.objects.filter(
+            vat_return=prior_return,
+            cancelled_at__isnull=True,
+            treasury_account__isnull=False,
+            payment_date__lt=period_start,
+        ).filter(
+            Q(treasury_transaction__isnull=True)
+            | Q(treasury_transaction__journal_entry__status=JournalEntry.Status.POSTED)
+        ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
+        remaining = _to_cents(prior_return.net_payable) - _to_cents(paid_before)
+        if remaining > 0:
+            total += remaining
+    return _to_cents(total)
+
+
 def vat_opening_balance(company: Company, period_start, period_end=None) -> Decimal:
     """رصيد 2100 الافتتاحي للإقرار: حركات الحساب قبل أول يوم في الفترة.
 
-    مع period_end تُضاف حركات الإقرارات (سداد/استرداد/تسوية يدوية) الواقعة
-    داخل الفترة نفسها: سداد إقرار يناير في فبراير يخفض 2100 في فبراير،
-    فإغفاله يجعل إقرار فبراير يعيد إظهار المستحق المسدد أصلًا (1,000 + 300
-    بدل 300). ضريبة فواتير الفترة لا تدخل هنا لأنها تُحسب في الإقرار
-    بحساب الفترة، فإدخالها بالرصيد الافتتاحي يعدّها مرتين.
+    مع period_end تُضاف حركات الإقرارات الواقعة داخل الفترة نفسها بضابطين:
+
+    1. التسوية اليدوية (`vat_adjustment`) كما هي: حركة 2100 حقيقية داخل
+       الشهر وليست ضمن استبعاد الإقرارات السابقة.
+    2. استرداد رصيد دائن لإقرار سابق (`vat_settlement` لإقرار صافي سالب)
+       يُحتسب: الرصيد خرج نقدًا في الشهر، فإغفاله يجعل إقرار الشهر يدّعي
+       الرصيد الدائن مرة ثانية.
+
+    ولا يُضاف سداد إقرار سابق **مستحق** داخل الفترة: المستحق المستبعد
+    محسوب لحظة أول الفترة، فإضافة السداد بعده تخصمه مرتين وتنشئ رصيدًا
+    دائنًا وهميًا — عيب الافتتاحي عند سداد جزئي أو متأخر أو ملغى.
+
+    ثم يُستبعد المستحق القائم على إقرارات سابقة لحظة أول الفترة (لا
+    صافيها كاملًا): إقرار سابق مُعلن لا يُعاد إعلانه، والمُعلن منه هو
+    الباقي عليه فعلًا.
 
     موجب = رصيد دائن (مستحق علينا يُرحّل من شهور سابقة)، سالب = رصيد مدين
     (لنا). الرصيد الدائن المتبقي في 2100 آخر شهر هو نفسه الافتتاحي في الشهر
     التالي — لا استرداد تلقائي: الرصيد يُستهلك في الإقرارات التالية ولا يخرج
     نقدًا إلا بتسوية صريحة.
-
-    يُقرأ من الدفتر (لا من إقرار سابق) فلا يغيب عن الإقرار رصيد افتتاحي من
-    قيود يدوية أو تسويات أو أرصدة ترحيل قديمة: أي شيء يقف في 2100 قبل
-    الفترة هو بالضرورة رصيد افتتاحي لها — إلا ما أُعلن فعلًا في إقرار
-    سابق مقدَّم ولم يُسوَّ بعد، فهو مستحق قائم لا يُعاد إعلانه (انظر
-    الفقرة أدناه)، ولا ما سُوّي قبل الفترة فقد خرج من 2100.
     """
     from django.db.models import Sum
 
@@ -596,32 +644,31 @@ def vat_opening_balance(company: Company, period_start, period_end=None) -> Deci
     credit = totals["credit"] or Decimal("0")
     debit = totals["debit"] or Decimal("0")
     if period_end is not None:
-        inside = JournalLine.objects.filter(
+        inside_base = JournalLine.objects.filter(
             entry__company=company,
             entry__status__in=EFFECTIVE_STATUSES,
             entry__entry_date__gte=period_start,
             entry__entry_date__lte=period_end,
-            entry__source_type__in=VAT_RETURN_SOURCES,
             account=account,
-        ).aggregate(credit=Sum("credit"), debit=Sum("debit"))
-        credit += inside["credit"] or Decimal("0")
-        debit += inside["debit"] or Decimal("0")
-        # استبعاد ما أُعلن في إقرارات سابقة ولم يُسوَّ حتى نهاية الفترة:
-        # مستحق إقرار مقدَّم غير مسدد يقف في ٢١٠٠، وإدخاله افتتاحيًا يجعل
-        # إقرار الشهر التالي تراكميًا فيُعلن المبلغ مرتين (١٤٠ + ١٤٠ = ٢٨٠
-        # مقابل ٢٨٠ في ٢١٠٠ لإقرارين ٤٢٠)، فتُرفض تسوية أحدهما بحارس
-        # الرصيد. الرصيد الدائن (لنا) لا يُستبعد: هو وحده الذي يُرحّل
-        # إلى الشهر التالي ويُستهلك في مخرجاته.
-        declared_unpaid = VatReturn.objects.filter(
-            company=company,
-            period_end__lt=period_start,
-            net_payable__gt=0,
-        ).filter(
-            dj_models.Q(status=VatReturn.Status.SUBMITTED)
-            & (dj_models.Q(settlement_entry__isnull=True) | dj_models.Q(settlement_entry__entry_date__gt=period_end))
-            | dj_models.Q(status=VatReturn.Status.OFFSET, offset_settled_at__date__gt=period_end)
-        ).aggregate(total=Sum("net_payable"))["total"] or Decimal("0")
-        credit -= declared_unpaid
+        )
+        adjustments = inside_base.filter(entry__source_type="vat_adjustment").aggregate(
+            credit=Sum("credit"), debit=Sum("debit")
+        )
+        credit += adjustments["credit"] or Decimal("0")
+        debit += adjustments["debit"] or Decimal("0")
+        credit_return_ids = [
+            str(pk)
+            for pk in VatReturn.objects.filter(
+                company=company, period_end__lt=period_start, net_payable__lt=0
+            ).values_list("pk", flat=True)
+        ]
+        if credit_return_ids:
+            refunds = inside_base.filter(
+                entry__source_type="vat_settlement", entry__source_id__in=credit_return_ids
+            ).aggregate(credit=Sum("credit"), debit=Sum("debit"))
+            credit += refunds["credit"] or Decimal("0")
+            debit += refunds["debit"] or Decimal("0")
+        credit -= _vat_prior_declared_outstanding(company, period_start, period_end)
     return _to_cents(credit - debit)
 
 

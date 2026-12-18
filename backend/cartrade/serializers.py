@@ -6,6 +6,14 @@ from treasury.models import TreasuryAccount
 from .models import Vehicle, VehicleExpense, VehicleReservation
 
 
+def vehicle_label(vehicle):
+    """اسم مقروء للعربية: الماركة والموديل، وإلا رقم الشاسيه."""
+    if vehicle is None:
+        return ""
+    label = " ".join(part for part in [vehicle.make, vehicle.model_name] if part).strip()
+    return label or vehicle.chassis_number
+
+
 class VehicleSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     purchase_cost = serializers.DecimalField(max_digits=18, decimal_places=2, read_only=True)
     landed_cost_total = serializers.DecimalField(max_digits=18, decimal_places=2, read_only=True)
@@ -47,6 +55,12 @@ class VehicleSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
 
 class VehicleExpenseSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     display_number = serializers.CharField(read_only=True)
+    # الواجهة كانت تعرض معرّف العربية (2) بدل رقمها: القوائم تحتاج رمزًا مقروءًا.
+    vehicle_code = serializers.CharField(source="vehicle.chassis_number", read_only=True)
+    vehicle_label = serializers.SerializerMethodField()
+
+    def get_vehicle_label(self, obj):
+        return vehicle_label(obj.vehicle)
 
     class Meta:
         model = VehicleExpense
@@ -67,6 +81,14 @@ class VehicleExpenseSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
 
 class VehicleReservationSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     display_number = serializers.CharField(read_only=True)
+    # الحجوزات كانت تعرض «العميل: 2» و«العربية: 2» — معرّفات بدل الأسماء.
+    customer_name = serializers.CharField(source="customer.name", read_only=True)
+    customer_phone = serializers.CharField(source="customer.phone", read_only=True)
+    vehicle_code = serializers.CharField(source="vehicle.chassis_number", read_only=True)
+    vehicle_label = serializers.SerializerMethodField()
+
+    def get_vehicle_label(self, obj):
+        return vehicle_label(obj.vehicle)
 
     class Meta:
         model = VehicleReservation

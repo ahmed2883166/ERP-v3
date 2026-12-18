@@ -604,14 +604,14 @@ def annual_tax_adjustment(cycle, employee, current_base, current_tax, tax_config
             cycle__company=cycle.company,
             cycle__period_end__range=(year_start, year_end),
             cycle__period_end__lt=cycle.period_start,
-            cycle__status=PayrollCycle.Status.CALCULATED,
+            cycle__status__in=(PayrollCycle.Status.CALCULATED, PayrollCycle.Status.DRAFT),
             employee=employee,
         )
         .exclude(cycle=cycle)
         .exists()
     ):
         raise ValidationError(
-            "لهذا الموظف دورة مرتبات محسوبة وغير مرحّلة في نفس السنة الميلادية؛ "
+            "لهذا الموظف دورة مرتبات غير مرحّلة (مسودة أو محسوبة) في نفس السنة الميلادية؛ "
             "رحّلها (أو اعكسها) قبل التسوية الضريبية السنوية — التسوية على أرقام مرحلة فقط."
         )
     # كل أكواد الضريبة في السنة بإشارتها: TAX وTAX-BONUS وTAX-SETTLE.
@@ -1658,6 +1658,23 @@ def post_payroll_cycle(cycle_id, actor=None):
         raise ValidationError("توجد فروع مكررة في ترحيل دورة المرتبات؛ أوقف الترحيل وراجع النتائج.")
     if cycle.postings.filter(is_current=True, branch_id__in=branch_ids).exists():
         raise ValidationError("يوجد ترحيل حالي لهذه الدورة في أحد الفروع؛ لا يمكن الترحيل مرتين.")
+    # الترحيل بالترتيب الزمني: دورة أقدم من آخر دورة مرحّلة كانت تُرحَّل بعدها
+    # فتدخل استقطاعاتها بعد حساب تسوية سنوية، فتخرج السنة باستقطاع زائد.
+    newer_posted = (
+        PayrollCycle.objects.filter(
+            company=cycle.company,
+            period_end__gt=cycle.period_end,
+            status__in=(PayrollCycle.Status.POSTED, PayrollCycle.Status.PAID),
+        )
+        .exclude(pk=cycle.pk)
+        .order_by("period_end")
+        .first()
+    )
+    if newer_posted is not None:
+        raise ValidationError(
+            f"فيه دورة أحدث مرحّلة ({newer_posted.period_start} — {newer_posted.period_end})؛ "
+            "رحّل بالترتيب الزمني أو اعكس الأحدث الأول."
+        )
 
     def _snapshot_account(line, key):
         """حساب من لقطة السطر (وقت الاحتساب) — لا الحساب الحالي للعنصر."""

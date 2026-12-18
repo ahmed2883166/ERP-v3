@@ -194,7 +194,7 @@ export function InventoryNrvPanel() {
           <EmptyState title="لا توجد تقييمات NRV بعد." />
         ) : (
           <div className="table-wrap">
-            <table className="table">
+            <table className="table sticky-actions">
               <thead>
                 <tr>
                   <th>الرقم</th><th>التاريخ</th><th>المنتج</th><th>الفرع</th>

@@ -328,6 +328,7 @@ export default function StockCountsPage() {
                     {expandedId === s.id && (
                       <tr key={`${s.id}-lines`}>
                         <td colSpan={6}>
+                          <div className="table-wrap">
                           <table className="table">
                             <thead>
                               <tr>
@@ -372,6 +373,7 @@ export default function StockCountsPage() {
                               ))}
                             </tbody>
                           </table>
+                          </div>
                           {s.status === "COUNTING" && (
                             <div className="form-actions">
                               <Button variant="primary" type="button" onClick={() => submitCounts(s)}>

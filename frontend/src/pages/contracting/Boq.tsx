@@ -251,7 +251,7 @@ export default function BoqPage() {
               <tfoot>
                 <tr>
                   <td colSpan={5}><strong>إجمالي المقايسة</strong></td>
-                  <td><strong>{fmtMoney(projectTotal)}</strong></td>
+                  <td className="num"><strong>{fmtMoney(projectTotal)}</strong></td>
                   <td />
                 </tr>
               </tfoot>

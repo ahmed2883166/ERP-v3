@@ -178,7 +178,7 @@ export default function InsuranceClaimsPage() {
           <LoadError error={list.error} onRetry={list.retry} />
         ) : (
           <div className="table-wrap">
-            <table className="table">
+            <table className="table sticky-actions">
               <thead>
                 <tr>
                   <th>الأصل</th><th>الحادث</th><th className="num">القيمة الدفترية</th><th className="num">خسارة التلف</th>

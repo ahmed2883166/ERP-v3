@@ -516,6 +516,7 @@ describe("٥/١٥ — CrudPage يمسح الحقل الاختياري", () => {
       />,
     );
     await screen.findByText("شحنة");
+    // item 5/15: «تعديل» هو الإجراء الأساسي فيبقى ظاهرًا (والحذف وحده في «…»).
     fireEvent.click(screen.getByRole("button", { name: "تعديل" }));
     fireEvent.change(screen.getByLabelText("الوجهة"), { target: { value: "" } });
     fireEvent.click(screen.getByRole("button", { name: "حفظ التعديل" }));

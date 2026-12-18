@@ -182,8 +182,12 @@ class Command(BaseCommand):
 
         wanted = [s for s in options["only"].split(",") if s.strip()]
         ctx = {}
-        with transaction.atomic():
-            ctx = self._run_sections(ctx, wanted)
+        self._failed = []
+        # كل قسم في معاملته المستقلة: فشل قسم لا يُلغي ما قبله. كان الأمر كله
+        # في معاملة واحدة، فأي خطأ في قسم متأخر (مثلًا حارس فصل المهام في
+        # المرتبات) كان يُرجع الشركة والمستخدمين والفواتير كلها إلى الصفر —
+        # فيخرج الأمر بلا بيانات عرض أصلًا.
+        ctx = self._run_sections(ctx, wanted)
 
         self._summary(ctx)
 
@@ -225,9 +229,12 @@ class Command(BaseCommand):
                 continue
             self._step(label + " ...")
             try:
-                func(ctx)
-            except Exception as exc:  # noqa: BLE001 - رسالة عربية تقول أين توقفنا
-                raise CommandError("توقفت عند: " + label + " — " + str(exc)) from exc
+                with transaction.atomic():
+                    func(ctx)
+            except Exception as exc:  # noqa: BLE001 - قسم فاشل لا يوقف بقية الأقسام
+                self._failed.append((label, str(exc)))
+                self.stderr.write(self.style.WARNING("تخطّي القسم: " + label + " — " + str(exc)))
+                continue
             self._done.append(label)
         if ctx.get("company") is not None:
             self._clear_caches(ctx["company"])
@@ -1364,13 +1371,37 @@ class Command(BaseCommand):
 
         if FinancialApprovalRequest.objects.filter(company=company).exists():
             return
+        # الاعتماد يسبق الترحيل: الطلب يُنشأ على مستند **مسودة**. قسم المشتريات
+        # يرحّل كل فواتيره، فتُنشأ هنا فاتورة مسودة مخصّصة لطلب الاعتماد.
         invoice = (
-            PurchaseInvoice.objects.filter(company=company, status=PurchaseInvoice.Status.POSTED)
-            .order_by("-id")
-            .first()
+            PurchaseInvoice.objects.filter(company=company, status=PurchaseInvoice.Status.DRAFT).order_by("-id").first()
         )
         if invoice is None:
-            return
+            from decimal import Decimal
+
+            from purchasing.models import PurchaseInvoiceLine
+
+            supplier = ctx["suppliers"][0]
+            products = [p for p in ctx["products"][:10] if p.tracking_mode == "NONE"]
+            invoice = PurchaseInvoice.objects.create(
+                company=company,
+                branch=branch,
+                supplier=supplier,
+                number="PINV-79",
+                invoice_date=self._today - timedelta(days=2),
+                due_date=self._today + timedelta(days=28),
+                status=PurchaseInvoice.Status.DRAFT,
+                created_by=ctx["owner"],
+            )
+            for offset in range(2):
+                product = products[offset % len(products)]
+                PurchaseInvoiceLine.objects.create(
+                    invoice=invoice,
+                    product=product,
+                    quantity=Decimal("10"),
+                    unit_cost=product.purchase_price,
+                    line_total=(product.purchase_price * Decimal("10")).quantize(Decimal("0.01")),
+                )
         req = create_approval_request(
             company,
             doc_type=FinancialApprovalRequest.DocType.PURCHASE_INVOICE,
@@ -2230,7 +2261,10 @@ class Command(BaseCommand):
             rule_set=PayrollRuleSet.objects.filter(company=company, is_active=True).first(),
             created_by=ctx["sales"],
         )
-        calculate_payroll_cycle(cycle.pk, actor=owner)
+        # فصل المهام: من يحسب الدورة لا يعتمدها. المحاسب يحسب، والمالك يعتمد
+        # ويرحّل — وإلا رفض الحارس «لا يمكن لمن احتسب دورة المرتبات اعتمادها بنفسه».
+        accountant = (ctx.get("users") or {}).get("demo_accountant") or owner
+        calculate_payroll_cycle(cycle.pk, actor=accountant)
         cycle.refresh_from_db()
         approve_cycle(cycle.pk, actor=owner)
         post_payroll_cycle(cycle.pk, actor=owner)
@@ -2452,6 +2486,10 @@ class Command(BaseCommand):
         self.stdout.write(self.style.SUCCESS("تم زرع شركة العرض: " + (company.name if company else self._company_name)))
         if self._done:
             self.stdout.write("  الأقسام التي نُفِّذت: " + "، ".join(self._done))
+        if getattr(self, "_failed", None):
+            self.stdout.write(self.style.WARNING("  أقسام لم تُنفَّذ (فشلت وتم تخطّيها):"))
+            for label, message in self._failed:
+                self.stdout.write(self.style.WARNING("   - " + label + ": " + message))
         if company is not None:
             counts = {
                 "عملاء": Customer.objects.filter(company=company).count(),

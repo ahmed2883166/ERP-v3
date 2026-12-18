@@ -256,7 +256,7 @@ export default function PayrollComponentsPage() {
         ) : (
           <>
             <div className="table-wrap">
-              <table className="table">
+              <table className="table sticky-actions">
                 <thead>
                   <tr>
                     <th>الكود</th>

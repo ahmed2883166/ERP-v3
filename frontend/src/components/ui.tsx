@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Link, type LinkProps } from "react-router-dom";
+import { RowActions } from "./RowActions";
 import { apiDelete, apiGet, apiPatch, apiPost, peekApiCache } from "../api";
 import { humanizeError } from "../errors";
 import { canCreateAt } from "../createPerm";
@@ -638,40 +639,50 @@ export function CrudPage({
                     ))}
                     {(canEdit || canDelete) && (
                       <td>
-                        {canEdit && (
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-outline-secondary"
-                            onClick={() => {
-                              const next: Record<string, string> = {};
-                              for (const f of fields) {
-                                const value = r[f.key];
-                                next[f.key] = value == null ? "" : String(value);
-                              }
-                              setForm(next);
-                              setEditing(r);
-                            }}
-                          >
-                            تعديل
-                          </button>
-                        )}{" "}
-                        {canDelete && (
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-outline-danger"
-                            onClick={async () => {
-                              if (!window.confirm("حذف هذا السجل؟ لا يمكن التراجع.")) return;
-                              try {
-                                await apiDelete(`${endpoint}${r.id}/`);
-                                await load();
-                              } catch (e) {
-                                setError(e instanceof Error ? e.message : "تعذّر الحذف");
-                              }
-                            }}
-                          >
-                            حذف
-                          </button>
-                        )}
+                        {/* الإجراءات الثانوية (تعديل/حذف) في قائمة «…» بدل أزرار
+                            ظاهرة تدفع الجدول للخارج عند العرض الضيق. */}
+                        {/* قاعدة الجدول: الإجراء الأساسي ظاهر، والثانوي
+                            (حذف) في قائمة «…» — كان الاتنين جوّه «…» فاختفى
+                            «تعديل» وهو الإجراء الأساسي في شاشة CRUD. */}
+                        <RowActions
+                          primary={
+                            canEdit ? (
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-outline-secondary"
+                                onClick={() => {
+                                  const next: Record<string, string> = {};
+                                  for (const f of fields) {
+                                    const value = r[f.key];
+                                    next[f.key] = value == null ? "" : String(value);
+                                  }
+                                  setForm(next);
+                                  setEditing(r);
+                                }}
+                              >
+                                تعديل
+                              </button>
+                            ) : null
+                          }
+                        >
+                          {canDelete && (
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-outline-danger"
+                              onClick={async () => {
+                                if (!window.confirm("حذف هذا السجل؟ لا يمكن التراجع.")) return;
+                                try {
+                                  await apiDelete(`${endpoint}${r.id}/`);
+                                  await load();
+                                } catch (e) {
+                                  setError(e instanceof Error ? e.message : "تعذّر الحذف");
+                                }
+                              }}
+                            >
+                              حذف
+                            </button>
+                          )}
+                        </RowActions>
                       </td>
                     )}
                   </tr>

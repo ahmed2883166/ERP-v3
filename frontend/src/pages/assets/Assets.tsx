@@ -473,7 +473,7 @@ export default function RegisterPage() {
           <EmptyState title="لا توجد أصول بعد — اضغط «+ أصل جديد» لإنشاء أول أصل." />
         ) : (
           <div className="table-wrap">
-            <table className="table">
+            <table className="table sticky-actions">
               <thead>
                 <tr>
                   <th>الكود</th>

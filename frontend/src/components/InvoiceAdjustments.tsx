@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { useBusyGuard } from "../hooks/useBusyGuard";
 import { apiDelete, apiGet, apiPatch, apiPost, fmtMoney } from "../api";
 import { Card, ErrorBox } from "./ui";
+import { RowActions } from "./RowActions";
 
 export interface InvoiceAdjustmentItem {
   id: number;
@@ -208,9 +209,9 @@ export function AdjustmentItemsCard({
       </label>
       {items.length > 0 && (
         <div className="table-wrap">
-          <table className="table">
+          <table className="table sticky-actions">
             <thead>
-              <tr><th>{ownerLabel}</th><th>البند</th><th>النوع</th><th>القيمة</th><th>الحساب</th><th>ضريبة %</th>{showReturnPolicy && <th>عند المرتجع</th>}<th>افتراضي</th><th>نشط</th><th></th></tr>
+              <tr><th>{ownerLabel}</th><th>البند</th><th>النوع</th><th>القيمة</th><th>الحساب</th><th>ضريبة %</th>{showReturnPolicy && <th>عند المرتجع</th>}<th>افتراضي</th><th>نشط</th><th>إجراءات</th></tr>
             </thead>
             <tbody>
               {items.map((item) => (
@@ -226,25 +227,32 @@ export function AdjustmentItemsCard({
                   )}
                   <td>{item.apply_by_default ? "نعم" : "لا"}</td>
                   <td>{item.is_active ? "نعم" : "لا"}</td>
-                  <td style={{ whiteSpace: "nowrap" }}>
-                    <button type="button" className="btn btn-sm btn-outline-primary" onClick={() => {
-                      setEditingId(item.id);
-                      setForm({
-                        owner: String(item.customer ?? item.patient ?? ""), name: item.name,
-                        kind: item.kind, calc_type: item.calc_type, value: String(item.value),
-                        account: String(item.account), tax_rate: String(item.tax_rate),
-                        return_policy: item.return_policy ?? "REVERSE_PROPORTIONALLY",
-                        apply_by_default: item.apply_by_default, is_active: item.is_active,
-                        sort_order: String(item.sort_order),
-                      });
-                    }}>تعديل</button>{" "}
-                    <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => void run(() => apiPatch(`${endpoint}${item.id}/`, { is_active: !item.is_active }))}>
-                      {item.is_active ? "إيقاف" : "تفعيل"}
-                    </button>{" "}
-                    <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => {
-                      if (window.confirm(`حذف بند «${item.name}»؟`))
-                        void run(() => apiDelete(`${endpoint}${item.id}/`));
-                    }}>حذف</button>
+                  <td>
+                    {/* تعديل ظاهر، والإيقاف/الحذف في قائمة «…»: أزرار الصف
+                        كانت تدفع الجدول خارج الشاشة عند العرض الضيق. */}
+                    <RowActions
+                      primary={
+                        <button type="button" className="btn btn-sm btn-outline-primary" onClick={() => {
+                          setEditingId(item.id);
+                          setForm({
+                            owner: String(item.customer ?? item.patient ?? ""), name: item.name,
+                            kind: item.kind, calc_type: item.calc_type, value: String(item.value),
+                            account: String(item.account), tax_rate: String(item.tax_rate),
+                            return_policy: item.return_policy ?? "REVERSE_PROPORTIONALLY",
+                            apply_by_default: item.apply_by_default, is_active: item.is_active,
+                            sort_order: String(item.sort_order),
+                          });
+                        }}>تعديل</button>
+                      }
+                    >
+                      <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => void run(() => apiPatch(`${endpoint}${item.id}/`, { is_active: !item.is_active }))}>
+                        {item.is_active ? "إيقاف" : "تفعيل"}
+                      </button>
+                      <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => {
+                        if (window.confirm(`حذف بند «${item.name}»؟`))
+                          void run(() => apiDelete(`${endpoint}${item.id}/`));
+                      }}>حذف</button>
+                    </RowActions>
                   </td>
                 </tr>
               ))}

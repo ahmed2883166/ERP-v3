@@ -98,7 +98,7 @@ export default function PurchaseInvoiceDetailPage() {
                 {Number(doc.wht_amount ?? 0) > 0 && (
                   <tr><td>خصم المنبع</td><td className="num">{fmtMoney(doc.wht_amount ?? 0)}</td></tr>
                 )}
-                <tr><td><strong>الإجمالي</strong></td><td><strong>{fmtMoney(doc.total ?? 0)}</strong></td></tr>
+                <tr><td className="num"><strong>الإجمالي</strong></td><td><strong>{fmtMoney(doc.total ?? 0)}</strong></td></tr>
                 {doc.journal_number && <tr><td>قيد الترحيل</td><td>{doc.journal_number}</td></tr>}
               </tbody>
             </table>

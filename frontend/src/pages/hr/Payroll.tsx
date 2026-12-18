@@ -472,6 +472,7 @@ export default function PayrollPage() {
                           {expanded[r.id] && (
                             <tr>
                               <td colSpan={8}>
+                                <div className="table-wrap">
                                 <table className="table">
                                   <thead>
                                     <tr>
@@ -492,6 +493,7 @@ export default function PayrollPage() {
                                     ))}
                                   </tbody>
                                 </table>
+                                </div>
                               </td>
                             </tr>
                           )}

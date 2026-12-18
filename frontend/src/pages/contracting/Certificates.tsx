@@ -215,8 +215,8 @@ export default function CertificatesPage() {
                       <td>{c.number || c.id}</td>
                       <td className="nowrap">{fmtDateDMY(c.certificate_date)}</td>
                       <td>{c.contract_number ?? "—"}</td>
-                      <td className="nowrap">{fmtMoney(Number(c.amount))}</td>
-                      <td className="nowrap">{fmtMoney(Number(c.retention_amount ?? 0))}</td>
+                      <td className="num nowrap">{fmtMoney(Number(c.amount))}</td>
+                      <td className="num nowrap">{fmtMoney(Number(c.retention_amount ?? 0))}</td>
                       <td>
                         <StatusPill status={c.status} labels={CERT_STATUS_AR} />
                       </td>

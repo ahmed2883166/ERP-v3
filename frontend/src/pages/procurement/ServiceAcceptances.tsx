@@ -345,6 +345,7 @@ export default function ServiceAcceptancesPage() {
                     {expandedId === a.id && (
                       <tr key={`${a.id}-detail`}>
                         <td colSpan={7}>
+                          <div className="table-wrap">
                           <table className="table">
                             <thead>
                               <tr>
@@ -361,6 +362,7 @@ export default function ServiceAcceptancesPage() {
                               ))}
                             </tbody>
                           </table>
+                          </div>
                         </td>
                       </tr>
                     )}

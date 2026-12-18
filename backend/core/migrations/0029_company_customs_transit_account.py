@@ -5,16 +5,22 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('accounting', '0021_chartofaccount_control_role'),
-        ('core', '0028_company_require_cost_center'),
+        ("accounting", "0021_chartofaccount_control_role"),
+        ("core", "0028_company_require_cost_center"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='company',
-            name='customs_transit_account',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='+', to='accounting.chartofaccount', verbose_name='حساب الرسوم الجمركية العابر (أصل)'),
+            model_name="company",
+            name="customs_transit_account",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="+",
+                to="accounting.chartofaccount",
+                verbose_name="حساب الرسوم الجمركية العابر (أصل)",
+            ),
         ),
     ]

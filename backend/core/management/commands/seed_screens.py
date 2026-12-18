@@ -1374,9 +1374,7 @@ class Command(BaseCommand):
         # الاعتماد يسبق الترحيل: الطلب يُنشأ على مستند **مسودة**. قسم المشتريات
         # يرحّل كل فواتيره، فتُنشأ هنا فاتورة مسودة مخصّصة لطلب الاعتماد.
         invoice = (
-            PurchaseInvoice.objects.filter(company=company, status=PurchaseInvoice.Status.DRAFT)
-            .order_by("-id")
-            .first()
+            PurchaseInvoice.objects.filter(company=company, status=PurchaseInvoice.Status.DRAFT).order_by("-id").first()
         )
         if invoice is None:
             from decimal import Decimal

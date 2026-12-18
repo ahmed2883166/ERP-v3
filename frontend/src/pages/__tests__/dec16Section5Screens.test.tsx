@@ -516,7 +516,10 @@ describe("٥/١٥ — CrudPage يمسح الحقل الاختياري", () => {
       />,
     );
     await screen.findByText("شحنة");
-    fireEvent.click(screen.getByRole("button", { name: "تعديل" }));
+    // item 5/15: الإجراءات الثانوية انتقلت إلى قائمة «…» (RowActions) فبقى
+    // لازم نفتح القائمة قبل الضغط على «تعديل» — التحقق نفسه لم يتغير.
+    fireEvent.click(screen.getByTitle("إجراءات أخرى"));
+    fireEvent.click(await screen.findByRole("button", { name: "تعديل" }));
     fireEvent.change(screen.getByLabelText("الوجهة"), { target: { value: "" } });
     fireEvent.click(screen.getByRole("button", { name: "حفظ التعديل" }));
 

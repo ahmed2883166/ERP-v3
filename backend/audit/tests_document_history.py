@@ -38,7 +38,8 @@ class DocumentHistoryWiringTests(SimpleTestCase):
         (SupplierPaymentViewSet, "supplier_payment", ("purchasing", "view")),
         (JournalEntryViewSet, "journal_entry", ("accounting", "view")),
         (ProgressBillingViewSet, "progress_billing", ("contracting", "view")),
-        (SalaryIncreaseDecisionViewSet, "salary_increase_decision", ("hr", "view")),
+        # LM-003: السجل يعرض الراتب القديم والجديد، فقراءته بصلاحية الرواتب.
+        (SalaryIncreaseDecisionViewSet, "salary_increase_decision", ("hr", "view_payroll")),
         (BonusRunViewSet, "bonus_run", ("hr", "view")),
         (SalesOrderViewSet, "sales_order", ("retail", "view")),
         (MaterialIssueViewSet, "material_issue", ("contracting", "view")),

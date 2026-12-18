@@ -3177,9 +3177,9 @@ def _pos_effective_discount(resolved_items, used_overrides, invoice_discount, ad
         (-adjustment.signed_amount for adjustment in adjustments if (adjustment.signed_amount or 0) < 0),
         Decimal("0"),
     )
-    amount = (
-        line_discounts + Decimal(invoice_discount or 0) + manual + adjustment_discounts
-    ).quantize(CENT, rounding=ROUND_HALF_UP)
+    amount = (line_discounts + Decimal(invoice_discount or 0) + manual + adjustment_discounts).quantize(
+        CENT, rounding=ROUND_HALF_UP
+    )
     pct = Decimal("0")
     if gross > 0:
         pct = (amount / gross * Decimal("100")).quantize(CENT, rounding=ROUND_HALF_UP)
@@ -3198,9 +3198,7 @@ def _assert_pos_discount_within_policy(company, pct, amount):
     from approvals.models import FinancialApprovalRequest
     from approvals.services import check_discount_policy
 
-    blocked, cap_reason = check_discount_policy(
-        company, FinancialApprovalRequest.DocType.SALES_INVOICE, pct, amount
-    )
+    blocked, cap_reason = check_discount_policy(company, FinancialApprovalRequest.DocType.SALES_INVOICE, pct, amount)
     if not blocked:
         return
     raise ValueError(
@@ -3438,9 +3436,7 @@ def pos_sale(
     #     حدود سياسة خصم فاتورة البيع.
     reason = str(override_reason or "").strip()
     if overriding and len(reason) < 3:
-        raise ValueError(
-            "تعديل السعر أو الخصم في نقطة البيع يحتاج سببًا مكتوبًا (٣ أحرف على الأقل) يُسجَّل في سجل التدقيق."
-        )
+        raise ValueError("تعديل السعر أو الخصم في نقطة البيع يحتاج سببًا مكتوبًا (٣ أحرف على الأقل) يُسجَّل في سجل التدقيق.")
     invoice = SalesInvoice.objects.create(
         company=company,
         branch=branch,
@@ -3536,9 +3532,7 @@ def pos_sale(
     # الخصم وأي بوابة لاحقة (مرتجع/اعتماد) تقرأ المستند.
     invoice.manual_price_discount = manual_price_discount
     compute_invoice_totals(invoice)
-    invoice.save(
-        update_fields=["subtotal", "discount_total", "tax_total", "total", "manual_price_discount"]
-    )
+    invoice.save(update_fields=["subtotal", "discount_total", "tax_total", "total", "manual_price_discount"])
     log_action(
         user=created_by,
         company=company,

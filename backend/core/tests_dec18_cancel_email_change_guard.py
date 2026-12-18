@@ -19,7 +19,7 @@ from rest_framework.test import APIClient
 
 from core.models import User
 from permissions.models import Permission, Role, RolePermission
-from permissions.services import assign_role, seed_default_roles
+from permissions.services import assign_role
 from retail.tests import make_company
 
 
@@ -72,9 +72,7 @@ class CancelEmailChangeGuardTests(TestCase):
 
     def test_branch_user_cannot_cancel_company_level_account(self):
         """حساب على مستوى الشركة (بلا فرع) لا يديره مستخدم مقيّد بفرع."""
-        shared = User.objects.create_user(
-            username="shared", password="pass12345", company=self.company, branch=None
-        )
+        shared = User.objects.create_user(username="shared", password="pass12345", company=self.company, branch=None)
         self._pending_change(shared, email="shared@example.com")
 
         resp = self._cancel(self.users_manager, shared)

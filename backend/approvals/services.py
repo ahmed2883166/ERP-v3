@@ -111,9 +111,7 @@ def sales_invoice_discount(invoice):
     # بنود الخصم بعملة الفاتورة: تحويلها للأساسي _ضرب_ في السعر، لا
     # قسمة عليه. القسمة كانت تُظهر خصم 100 دولار بسعر 50 كأنه 2 جنيه،
     # فيمر خصم كبير تحت حد الاعتماد المالي بلا اعتماد.
-    amount_base = _to_cents(
-        (invoice.discount_total or Decimal("0")) + (line_discount_fc + manual_fc) * rate
-    )
+    amount_base = _to_cents((invoice.discount_total or Decimal("0")) + (line_discount_fc + manual_fc) * rate)
     return pct, amount_base
 
 

@@ -4,15 +4,14 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('retail', '0056_stockadjustment_reversal'),
+        ("retail", "0056_stockadjustment_reversal"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='possession',
-            name='z_report',
-            field=models.JSONField(blank=True, default=dict, verbose_name='لقطة تقرير Z'),
+            model_name="possession",
+            name="z_report",
+            field=models.JSONField(blank=True, default=dict, verbose_name="لقطة تقرير Z"),
         ),
     ]

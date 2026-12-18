@@ -4,14 +4,15 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('retail', '0054_salesinvoiceline_pos_split_group_and_more'),
+        ("retail", "0054_salesinvoiceline_pos_split_group_and_more"),
     ]
 
     operations = [
         migrations.AddIndex(
-            model_name='salespayment',
-            index=models.Index(fields=['treasury_account', 'method', 'created_at'], name='retail_sale_treasur_69d0dd_idx'),
+            model_name="salespayment",
+            index=models.Index(
+                fields=["treasury_account", "method", "created_at"], name="retail_sale_treasur_69d0dd_idx"
+            ),
         ),
     ]

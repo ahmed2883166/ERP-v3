@@ -46,9 +46,7 @@ class PosManualPriceAndDiscountGuardTests(TestCase):
     @classmethod
     def setUpTestData(cls):
         cls.company, cls.branch, cls.user = make_company()
-        cls.customer = create_customer_with_opening(
-            company=cls.company, name="عميل نقطة بيع", opening_balance=0
-        )
+        cls.customer = create_customer_with_opening(company=cls.company, name="عميل نقطة بيع", opening_balance=0)
         cls.cash = TreasuryAccount.objects.create(
             company=cls.company,
             name="درج الفرع",
@@ -116,9 +114,7 @@ class PosManualPriceAndDiscountGuardTests(TestCase):
 
     def test_line_discount_without_reason_is_rejected(self):
         with self.assertRaisesMessage(ValueError, "سببًا مكتوبًا"):
-            self._sale(
-                items=[{"product": self.product, "quantity": Decimal("2"), "discount_amount": Decimal("10")}]
-            )
+            self._sale(items=[{"product": self.product, "quantity": Decimal("2"), "discount_amount": Decimal("10")}])
         self.assertTrue(self._no_invoice())
 
     def test_short_reason_is_rejected(self):
@@ -133,9 +129,7 @@ class PosManualPriceAndDiscountGuardTests(TestCase):
 
     def test_override_with_reason_is_posted_and_audited(self):
         """السبب وفرق السعر يُسجَّلان في تدقيق الإنشاء، لا يضيعان في الطلب."""
-        invoice = self._sale(
-            price_overrides=self._override("90"), override_reason="عرض خاص بموافقة المدير"
-        )
+        invoice = self._sale(price_overrides=self._override("90"), override_reason="عرض خاص بموافقة المدير")
 
         self.assertEqual(invoice.status, SalesInvoice.Status.POSTED)
         log = AuditLog.objects.filter(
@@ -205,7 +199,6 @@ class PosManualPriceAndDiscountGuardTests(TestCase):
         self.assertEqual(resp.status_code, 400, resp.content)
         self.assertIn("البيع مرفوض", str(resp.data))
 
-
     # ------------------------------------- بنود العميل المرنة والحد
     def _customer_deduction(self, percent):
         return SalesInvoiceAdjustmentItem.objects.create(
@@ -268,9 +261,7 @@ class PosManualPriceAndDiscountGuardTests(TestCase):
         self.assertEqual(amount, Decimal("10.00"))
         self.assertEqual(pct, Decimal("5.00"))
         # وسقف ٣% على المستند المخزَّن يرفض: الخصم المخزَّن يُقرأ لا يُتجاهل.
-        DiscountApprovalPolicy.objects.create(
-            company=self.company, sales_max_discount_pct=Decimal("3"), is_active=True
-        )
+        DiscountApprovalPolicy.objects.create(company=self.company, sales_max_discount_pct=Decimal("3"), is_active=True)
         from approvals.services import check_discount_policy
 
         blocked, _reason = check_discount_policy(self.company, "SALES_INVOICE", pct, amount)

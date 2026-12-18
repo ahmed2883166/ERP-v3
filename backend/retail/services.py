@@ -1705,8 +1705,12 @@ def _reload_locked_sales_invoice(invoice):
     locked = SalesInvoice.objects.select_for_update().filter(pk=invoice.pk).first()
     if locked is None:
         raise ValueError("فاتورة البيع غير موجودة؛ ربما حُذفت بالفعل.")
-    invoice.__dict__.update(locked.__dict__)
+    for field in SalesInvoice._meta.concrete_fields:
+        setattr(invoice, field.attname, getattr(locked, field.attname))
+    # لا نشارك ModelState الخاص بكائن الاستعلام مع الكائن الذي يملكه المستدعي.
     invoice._state.fields_cache.clear()
+    if hasattr(invoice, "_prefetched_objects_cache"):
+        invoice._prefetched_objects_cache.clear()
 
 
 @transaction.atomic
@@ -1819,7 +1823,7 @@ def cancel_approved_sales_invoice(invoice: SalesInvoice, *, user=None, reason=""
     delivered = sum((line.delivered_quantity or Decimal("0")) for line in invoice.lines.all())
     if delivered > 0:
         raise ValueError("سُجِّل تسليم على الفاتورة — لا يمكن إلغاؤها؛ اعكس الفاتورة بدل ذلك.")
-    _release_order_invoiced(invoice)
+    _release_order_invoiced(invoice, actor=user)
     previous_status = invoice.status
     invoice.status = SalesInvoice.Status.CANCELLED
     invoice.rejection_reason = reason[:500]
@@ -2380,7 +2384,7 @@ _ORDER_RESERVING_INVOICE_STATUSES = (
 )
 
 
-def _order_conversion_ledger(order, order_lines):
+def _order_conversion_ledger(order, order_lines, *, ambiguous=None):
     """الحجز من مسودات التحويل، والخصم المعترف به من الفواتير المرحلة فقط.
 
     قفل الأمر مسؤولية المستدعي. الربط اليدوي بالرأس ليس دليل تحويل.
@@ -2420,31 +2424,58 @@ def _order_conversion_ledger(order, order_lines):
             matches = by_product.get(row.product_id, [])
             original_id = row.sales_order_line_id if explicit else (matches[0] if len(matches) == 1 else None)
             if original_id not in by_id or by_id[original_id].product_id != row.product_id:
-                raise ValueError("تعذّر إثبات بند الحجز في تحويل قديم. راجع أمر البيع والفواتير المرتبطة قبل الفوترة.")
+                if ambiguous is None:
+                    raise ValueError(
+                        "تعذّر إثبات بند الحجز في تحويل قديم. راجع أمر البيع والفواتير المرتبطة قبل الفوترة."
+                    )
+                ambiguous.add(invoice.pk)
+                break
             proven.append((original_id, row))
-        ledger[invoice.pk] = (invoice, proven, explicit)
+        else:
+            if proven:
+                ledger[invoice.pk] = (invoice, proven, explicit)
+            elif ambiguous is not None:
+                ambiguous.add(invoice.pk)
+            else:
+                raise ValueError("فاتورة تحويل قديمة بلا بنود تثبت الحجز. راجعها قبل استكمال الفوترة.")
     return ledger
 
 
 def _order_conversion_discount_balances(ledger, *, exclude=None):
-    """خصومات حجوزات معلقة وخصومات معترف بها، كلٌ على حدة."""
+    """خصومات حجوزات معلقة وخصومات معترف بها، كلٌ على حدة بالعملة الأساسية للأمر."""
+    from currency.services import convert_to_base
+
     held_document = recognized_document = Decimal("0")
     held_line, recognized_line = {}, {}
     for existing, rows, _explicit in ledger.values():
         if existing.pk == exclude:
             continue
-        if existing.currency_id not in (None, existing.company.currency_id) or existing.exchange_rate != 1:
-            raise ValueError("فاتورة تحويل قديمة بعملة مختلفة عن الأمر. راجعها قبل استكمال الفوترة.")
+        foreign = existing.currency_id not in (None, existing.company.currency_id)
+        rate = Decimal("1")
         if existing.status == SalesInvoice.Status.POSTED:
-            if existing.journal_entry_id is None or existing.journal_entry.status != "POSTED":
+            entry = existing.journal_entry
+            if entry is None or entry.status != "POSTED":
                 raise ValueError("فاتورة تحويل مرحلة بلا قيد فعّال. راجعها قبل استكمال الفوترة.")
+            if foreign:
+                # التاريخي قد يكون سُجّل قبل تجميد السعر على رأس الفاتورة.
+                # لا نقرأ سعرًا حاليًا أو نقدّر سعرًا لقيد بلا دليل.
+                rate = (
+                    entry.exchange_rate if entry.currency_id == existing.currency_id else _invoice_posted_rate(existing)
+                )
             recognized_document += existing.discount_total
             line_amounts = recognized_line
         else:
+            if foreign:
+                rate = existing.exchange_rate
             held_document += existing.discount_total
             line_amounts = held_line
+        if rate is None or not rate.is_finite() or rate <= 0:
+            raise ValueError("سعر الصرف الأصلي لفاتورة تحويل قديمة غير مثبت. راجع قيدها قبل استكمال الفوترة.")
+        # خصم الترويسة محفوظ أصلًا بالأساسي؛ خصم البند محفوظ بعملة الفاتورة.
         for original_id, row in rows:
-            line_amounts[original_id] = line_amounts.get(original_id, Decimal("0")) + row.discount_amount
+            line_amounts[original_id] = line_amounts.get(original_id, Decimal("0")) + convert_to_base(
+                row.discount_amount, rate
+            )
     return held_document, recognized_document, held_line, recognized_line
 
 
@@ -2456,39 +2487,55 @@ def _order_reserved_quantities(ledger):
     return quantities
 
 
-def _release_order_invoiced(invoice):
-    """حرّر حجز نفس التحويل فقط، تحت قفل الأمر ودون قيد أو مساس بربط يدوي."""
+def _release_order_invoiced(invoice, *, actor=None):
+    """حرّر الحجز المثبت فقط. غموض التاريخ لا يوقف إلغاء/عكس/حذف الفاتورة."""
+    invoice.order_reservation_warning = None
     if not invoice.sales_order_id:
         return
     order = SalesOrder.objects.select_for_update().get(pk=invoice.sales_order_id)
-    if not invoice.lines.filter(sales_order_line__isnull=False).exists():
-        from audit.models import AuditLog
-
-        if not AuditLog.objects.filter(
-            company_id=order.company_id,
-            action=AuditLog.Action.CREATE,
-            resource_type="sales_invoice",
-            object_id=invoice.pk,
-            details__source="sales_order",
-            details__order=order.number,
-        ).exists():
-            return
-    order_lines = list(order.lines.order_by("pk"))
-    ledger = _order_conversion_ledger(order, order_lines)
+    lines = list(order.lines.order_by("pk"))
+    ambiguous = set()
+    ledger = _order_conversion_ledger(order, lines, ambiguous=ambiguous)
     entry = ledger.get(invoice.pk)
-    if entry is None:
-        return
-    _snapshot, lines, explicit = entry
-    by_id = {line.pk: line for line in order_lines}
     reserved = _order_reserved_quantities(ledger)
+    by_id = {line.pk: line for line in lines}
+
+    def warn():
+        message = "تم تنفيذ إجراء الفاتورة، لكن لم يُحرَّر حجز أمر البيع لأن مصدر الكمية غير مثبت. راجع سجل الأمر قبل إعادة الفوترة."
+        invoice.order_reservation_warning = message
+        log_action(
+            user=actor,
+            company=order.company,
+            branch=order.branch,
+            action="warn",
+            resource_type="sales_order",
+            object_id=order.pk,
+            label=display_number(order),
+            details={
+                "code": "ORDER_RESERVATION_UNRESOLVED",
+                "invoice_id": invoice.pk,
+                "invoice_number": display_number(invoice),
+                "warning": message,
+            },
+        )
+
+    if entry is None:
+        # لا ننسب فائض حجز قديم إلى ربط يدوي، ولا نخفضه تخمينًا.
+        if invoice.pk in ambiguous or any(
+            line.invoiced_quantity > reserved.get(line.pk, Decimal("0")) for line in lines
+        ):
+            warn()
+        return
+    _snapshot, proven_lines, explicit = entry
     affected = {}
-    for original_id, row in lines:
+    for original_id, row in proven_lines:
         affected[original_id] = affected.get(original_id, Decimal("0")) + row.quantity
     for original_id in affected:
         original = by_id[original_id]
         proven_qty = reserved.get(original_id, Decimal("0"))
         if original.invoiced_quantity < proven_qty or (not explicit and original.invoiced_quantity != proven_qty):
-            raise ValueError("تعذّر إثبات الكمية المحجوزة لهذا التحويل. راجع سجل الأمر قبل تحرير الحجز.")
+            warn()
+            return
     for original_id, quantity in affected.items():
         original = by_id[original_id]
         original.invoiced_quantity -= quantity
@@ -2583,7 +2630,7 @@ def delete_sales_invoice_draft(invoice, *, created_by=None):
     from services.services import release_services_for_invoice
 
     release_services_for_invoice(invoice, actor=created_by, draft_invoice=True)
-    _release_order_invoiced(invoice)
+    _release_order_invoiced(invoice, actor=created_by)
     log_action(
         user=created_by,
         company=invoice.company,
@@ -2854,7 +2901,7 @@ def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None, reason="") 
             _assert_treasury_for_document(locked, invoice.branch, label="الفاتورة")
             locked.current_balance -= payment.amount
             locked.save(update_fields=["current_balance"])
-    _release_order_invoiced(invoice)
+    _release_order_invoiced(invoice, actor=created_by)
     previous_status = invoice.status
     invoice.status = SalesInvoice.Status.REVERSED
     invoice.save(update_fields=["status"])

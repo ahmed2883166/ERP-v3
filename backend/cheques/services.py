@@ -226,13 +226,18 @@ def create_cheque(
     if branch is not None and branch.company_id != company.pk:
         raise ValueError("الفرع لا ينتمي إلى هذه الشركة.")
     # التكرار في نطاق البنك المسحوب عليه: رقمان متطابقان من بنكين
-    # مختلفين شيكان مختلفان ولا يصح رفض الثاني.
-    if Cheque.objects.filter(
-        company=company,
-        kind=kind,
-        bank_name=bank_name,
-        cheque_number=cheque_number,
-    ).exists():
+    # مختلفين شيكان مختلفان ولا يصح رفض الثاني. الشيك الملغى لا يحجز
+    # رقمه: رقمه يعود متاحًا لشيك جديد.
+    if (
+        Cheque.objects.filter(
+            company=company,
+            kind=kind,
+            bank_name=bank_name,
+            cheque_number=cheque_number,
+        )
+        .exclude(status=Cheque.Status.CANCELLED)
+        .exists()
+    ):
         raise ValueError("رقم الشيك مكرر لنفس النوع والبنك في هذه الشركة.")
     if related_invoice_id is not None:
         _validate_invoice_link(kind, related_invoice_id, company=company)
@@ -259,7 +264,11 @@ def create_cheque(
                 created_by=created_by,
             )
     except IntegrityError as exc:
-        if Cheque.objects.filter(company=company, kind=kind, cheque_number=cheque_number).exists():
+        if (
+            Cheque.objects.filter(company=company, kind=kind, cheque_number=cheque_number)
+            .exclude(status=Cheque.Status.CANCELLED)
+            .exists()
+        ):
             raise ValueError("رقم الشيك مكرر لنفس النوع في هذه الشركة.") from exc
         raise ValueError("تعذّر حفظ الشيك — تحقق من بياناته.") from exc
     log_action(
@@ -574,7 +583,7 @@ def clear_cheque(
 
 
 @transaction.atomic
-def bounce_cheque(cheque, *, user=None, active_branch=None):
+def bounce_cheque(cheque, *, user=None, active_branch=None, reason="", bounce_date=None):
     """ارتداد شيك.
 
     - لم يُحصَّل بعد (بانتظار/مستحق): يُعلَّم مرتدًا بلا أي قيد.
@@ -591,6 +600,19 @@ def bounce_cheque(cheque, *, user=None, active_branch=None):
     Cheque.objects.select_for_update().get(pk=cheque.pk)
     cheque.refresh_from_db()
     _assert_cheque_in_scope(cheque, active_branch)
+    # الارتداد إجراء مالي يغيّر مصير ورقة الدفع: يُسجَّل بسبب مكتوب وتاريخ
+    # عمل (كانا يُسجَّلان بزر واحد بلا تبرير ولا تاريخ يختاره المستخدم).
+    # الإلزام عند حد الواجهة (ChequeActionSerializer) — الخدمة تسجّل ما
+    # يُمرَّر وتقبل النداء البرمجي بلا سبب (اختبارات/سكربتات قديمة).
+    reason = (reason or "").strip()
+    if bounce_date is None:
+        bounce_date = timezone.localdate()
+    elif isinstance(bounce_date, str):
+        from django.utils.dateparse import parse_date
+
+        bounce_date = parse_date(bounce_date)
+        if bounce_date is None:
+            raise ValueError("تاريخ الارتداد غير صحيح.")
     if cheque.status in (
         Cheque.Status.PENDING,
         Cheque.Status.UNDER_COLLECTION,
@@ -598,7 +620,9 @@ def bounce_cheque(cheque, *, user=None, active_branch=None):
     ):
         cheque.status = Cheque.Status.BOUNCED
         cheque.bounced_at = timezone.now()
-        cheque.save(update_fields=["status", "bounced_at"])
+        cheque.bounce_reason = reason[:255]
+        cheque.action_date = bounce_date
+        cheque.save(update_fields=["status", "bounced_at", "bounce_reason", "action_date"])
         log_action(
             user=user,
             company=cheque.company,
@@ -606,7 +630,7 @@ def bounce_cheque(cheque, *, user=None, active_branch=None):
             resource_type="cheque",
             object_id=cheque.pk,
             label=f"شيك {cheque.cheque_number} — {cheque.amount}",
-            details={"kind": cheque.kind, "cleared": False},
+            details={"kind": cheque.kind, "cleared": False, "reason": reason, "action_date": str(bounce_date)},
         )
         return cheque
     if cheque.status != Cheque.Status.CLEARED:
@@ -619,7 +643,9 @@ def bounce_cheque(cheque, *, user=None, active_branch=None):
     # نفعله هنا. الفشل بعدها يتراجع بالمعاملة كاملة.
     cheque.status = Cheque.Status.BOUNCED
     cheque.bounced_at = timezone.now()
-    cheque.save(update_fields=["status", "bounced_at"])
+    cheque.bounce_reason = reason[:255]
+    cheque.action_date = bounce_date
+    cheque.save(update_fields=["status", "bounced_at", "bounce_reason", "action_date"])
     # عكس المستند من مساره المخصص — لا reverse_journal + delete يدويًا:
     # العكس عبر المستند يردّ رصيد الخزينة (reverse_journal داخل المسار)
     # ويحفظ التخصيصات، فتعود أرصدة الفواتير والذمم كما كانت.
@@ -658,6 +684,8 @@ def bounce_cheque(cheque, *, user=None, active_branch=None):
         details={
             "kind": cheque.kind,
             "cleared": True,
+            "reason": reason,
+            "action_date": str(bounce_date),
             "reversed_entry": entry.number,
             "reversal_entry": reversal.number,
         },
@@ -666,20 +694,35 @@ def bounce_cheque(cheque, *, user=None, active_branch=None):
 
 
 @transaction.atomic
-def cancel_cheque(cheque, *, user=None, active_branch=None):
+def cancel_cheque(cheque, *, user=None, active_branch=None, reason="", cancel_date=None):
     """إلغاء شيك بانتظار الاستحقاق أو مستحق — بلا أي قيد."""
     # قفل صف الشيك وإعادة قراءته قبل فحص الحالة (نمط clear_cheque).
     Cheque.objects.select_for_update().get(pk=cheque.pk)
     cheque.refresh_from_db()
     _assert_cheque_in_scope(cheque, active_branch)
+    # الشيك المرتد يُلغى أيضًا: ورقة ارتدت ولن تُستخدم تُغلق بدل أن تبقى
+    # مرتدة بلا نهاية. المصفّى لا يُلغى (قيده قائم) — يُعكس أولًا.
     if cheque.status not in (
         Cheque.Status.PENDING,
         Cheque.Status.UNDER_COLLECTION,
         Cheque.Status.DUE,
+        Cheque.Status.BOUNCED,
     ):
         raise ValueError(f"لا يمكن إلغاء شيك حالته {cheque.get_status_display()}.")
+    # السبب يُلزَم به عند حد الواجهة (ChequeActionSerializer) ويُسجَّل هنا.
+    reason = (reason or "").strip()
+    if cancel_date is None:
+        cancel_date = timezone.localdate()
+    elif isinstance(cancel_date, str):
+        from django.utils.dateparse import parse_date
+
+        cancel_date = parse_date(cancel_date)
+        if cancel_date is None:
+            raise ValueError("تاريخ الإلغاء غير صحيح.")
     cheque.status = Cheque.Status.CANCELLED
-    cheque.save(update_fields=["status"])
+    cheque.cancel_reason = reason[:255]
+    cheque.action_date = cancel_date
+    cheque.save(update_fields=["status", "cancel_reason", "action_date"])
     log_action(
         user=user,
         company=cheque.company,
@@ -687,7 +730,12 @@ def cancel_cheque(cheque, *, user=None, active_branch=None):
         resource_type="cheque",
         object_id=cheque.pk,
         label=f"شيك {cheque.cheque_number} — {cheque.amount}",
-        details={"kind": cheque.kind, "partner": cheque.partner_name},
+        details={
+            "kind": cheque.kind,
+            "partner": cheque.partner_name,
+            "reason": reason,
+            "action_date": str(cancel_date),
+        },
     )
     return cheque
 
@@ -703,6 +751,15 @@ def due_cheques(company):
     return {
         "due_today": qs.filter(due_date=today),
         "overdue": qs.filter(due_date__lt=today),
+        # شيك مودع للتحصيل فات تاريخ استحقاقه: الإيداع لا يغيّر الحالة
+        # (يبقى UNDER_COLLECTION)، فكان يختفي من تقرير المتأخر تمامًا
+        # ويبقى بلا متابعة — وهو أول ما يحتاج سؤالًا للبنك. خانة مستقلة
+        # حتى لا يُحتسب مرتين مع «المودع للتحصيل».
+        "under_collection_overdue": Cheque.objects.filter(
+            company=company,
+            status=Cheque.Status.UNDER_COLLECTION,
+            due_date__lt=today,
+        ).select_related("customer", "supplier", "treasury_account"),
         # الشيكات المودعة للتحصيل: لا معلّقة ولا محصّلة — خانة ثالثة.
         "under_collection": Cheque.objects.filter(
             company=company,

@@ -206,7 +206,7 @@ const DRF_DETAIL_AR: Record<string, string> = {
 };
 
 export function localizeDetail(detail: string): string {
-  const text = detail.trim();
+  const text = detail.trim().replace(/^detail:\s*/i, "");
   const known = DRF_DETAIL_AR[text];
   if (known) return known;
   const method = /^Method "([A-Z]+)" not allowed\.$/.exec(text);
@@ -214,7 +214,7 @@ export function localizeDetail(detail: string): string {
   if (/^Unsupported media type/i.test(text)) return "نوع البيانات المرسل غير مدعوم.";
   if (/^Invalid page/i.test(text)) return "رقم الصفحة المطلوب غير صالح.";
   if (/^JSON parse error/i.test(text)) return "تعذّر قراءة بيانات الطلب.";
-  return detail;
+  return text;
 }
 
 async function handle<T>(res: Response): Promise<T> {
@@ -249,7 +249,9 @@ async function handle<T>(res: Response): Promise<T> {
         // أخطاء النموذج العامة (non_field_errors) تُعرض كنص مباشر —
         // اسم الحقل لا يعني شيئًا للمستخدم.
         parts.push(
-          k === "non_field_errors" ? text : `${fieldLabel(k)}: ${text}`,
+          k === "non_field_errors" || k === "detail"
+            ? localizeDetail(text)
+            : `${fieldLabel(k)}: ${text}`,
         );
       }
       if (parts.length) msg = parts.join(" | ");
@@ -577,7 +579,7 @@ export async function apiBlobUrl(path: string): Promise<string> {
     let msg = `خطأ ${res.status}`;
     try {
       const d = (await res.json()) as { detail?: string };
-      if (d && typeof d.detail === "string") msg = d.detail;
+      if (d && typeof d.detail === "string") msg = localizeDetail(d.detail);
     } catch {
       /* تجاهل — الرسالة الافتراضية كافية */
     }
@@ -605,7 +607,7 @@ export async function apiDownloadFrom(url: string, filename: string): Promise<vo
     let msg = `خطأ ${res.status}`;
     try {
       const d = (await res.json()) as { detail?: string };
-      if (d && typeof d.detail === "string") msg = d.detail;
+      if (d && typeof d.detail === "string") msg = localizeDetail(d.detail);
     } catch {
       /* تجاهل — الرسالة الافتراضية كافية */
     }
@@ -635,7 +637,7 @@ export async function apiDownload(
     let msg = `خطأ ${res.status}`;
     try {
       const d = (await res.json()) as { detail?: string };
-      if (d && typeof d.detail === "string") msg = d.detail;
+      if (d && typeof d.detail === "string") msg = localizeDetail(d.detail);
     } catch {
       /* تجاهل — الرسالة الافتراضية كافية */
     }
@@ -665,7 +667,7 @@ export async function apiDownloadServerNamed(
     let msg = `خطأ ${res.status}`;
     try {
       const d = (await res.json()) as { detail?: string };
-      if (d && typeof d.detail === "string") msg = d.detail;
+      if (d && typeof d.detail === "string") msg = localizeDetail(d.detail);
     } catch {
       /* تجاهل — الرسالة الافتراضية كافية */
     }

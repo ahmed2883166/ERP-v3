@@ -3,7 +3,7 @@ import { Link, useMatch, useNavigate } from "react-router-dom";
 import { apiDelete, apiGet, apiPost, apiPut, companyIdOf, fmtMoney, type Category, type Product } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
+import { Card, CreatePermissionNotice, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
@@ -196,10 +196,17 @@ export default function ProductsPage() {
         title={isNew ? "إضافة منتج" : "المنتجات"}
         subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "إدارة منتجات البيع بالتجزئة"}
       />
-      {isNew && (
+      {isNew && canCreate && (
         <div style={{ marginBottom: "0.75rem" }}>
           <Link className="btn btn-outline-secondary" to="/retail/products">← رجوع للقائمة</Link>
         </div>
+      )}
+      {isNew && !canCreate && (
+        <CreatePermissionNotice
+          subject="منتج"
+          permission="retail:create"
+          returnTo="/retail/products"
+        />
       )}
       {isNew && canCreate && (
         <Card title={editingId ? `تعديل المنتج #${editingId}` : "بيانات المنتج"}>

@@ -7,7 +7,7 @@ import {
   type MedicalPatient,
 } from "../../api";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import { Card, CreatePermissionNotice, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { BLOOD_TYPES, useMedicalLookups } from "./shared";
 import { DateInput } from "../../components/DateInput";
@@ -167,12 +167,19 @@ export default function PatientsPage() {
         title={isNew ? "إضافة مريض" : "المرضى"}
         subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "ملفات المرضى — البيانات والتأمين ونسبة التغطية وجهة اتصال الطوارئ"}
       />
-      {isNew && (
+      {isNew && canCreate && (
         <div style={{ marginBottom: "0.75rem" }}>
           <Link className="btn btn-outline-secondary" to="/medical/patients">← رجوع للقائمة</Link>
         </div>
       )}
 
+      {isNew && !canCreate && (
+        <CreatePermissionNotice
+          subject="مريض"
+          permission="medical:create"
+          returnTo="/medical/patients"
+        />
+      )}
       {(isNew || editing) && (editing ? canEdit : canCreate) && (
         <Card title={editing ? `تعديل المريض ${editing.name}` : "إضافة مريض"}>
           <form className="form-grid" onSubmit={submit}>

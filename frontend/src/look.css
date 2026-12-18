@@ -245,6 +245,25 @@ h4,
   margin-bottom: 0.9rem;
 }
 
+/* شريط منع الإنشاء يظل داخل عرض المحتوى حتى في الشاشات الضيقة. */
+.create-permission-notice,
+.create-permission-notice .card {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+}
+.create-permission-notice__message {
+  overflow-wrap: anywhere;
+}
+.create-permission-notice__back {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 /* ---------- الجداول ---------- */
 .table-wrap {
   border: 1px solid var(--border);

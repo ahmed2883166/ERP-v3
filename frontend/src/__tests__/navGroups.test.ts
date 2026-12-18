@@ -5,7 +5,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { MenuItem } from "../api";
-import { groupMenus } from "../nav";
+import { groupMenus, isMenuVisible } from "../nav";
 
 const menu = (module: string, path: string, label: string): MenuItem =>
   ({ key: path.replace(/\//g, "-"), label_ar: label, path, module }) as MenuItem;
@@ -51,6 +51,13 @@ function allPaths(groups: ReturnType<typeof groupMenus>): string[] {
 }
 
 describe("تجميع القائمة الجانبية", () => {
+  it("يخفي خريطة الأدوار عن صاحب صلاحية العرض فقط", () => {
+    const rolesMenu = MENUS.find((item) => item.path === "/permissions/roles");
+    expect(rolesMenu).toBeTruthy();
+    expect(isMenuVisible(rolesMenu!, (permission) => permission === "permissions:view")).toBe(false);
+    expect(isMenuVisible(rolesMenu!, (permission) => permission === "permissions:manage")).toBe(true);
+  });
+
   it("لا يترك أي بند نشط في قسم «أخرى»", () => {
     const groups = groupMenus(MENUS);
     const other = groups.find((g) => g.key === "other");

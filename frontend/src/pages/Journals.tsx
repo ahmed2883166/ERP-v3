@@ -15,7 +15,7 @@ import {
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, CreateLink, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { Card, CreateLink, CreatePermissionNotice, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { todayISO, fmtDateDMY } from "../dates";
 import { DOCUMENT_STATUS_AR, labelOf } from "../labels";
@@ -229,12 +229,19 @@ export default function JournalsPage() {
             : "قيود اليومية اليدوية وعكس القيود"
         }
       />
-      {isNew && (
+      {isNew && canPost && (
         <div style={{ marginBottom: "0.75rem" }}>
           <Link className="btn btn-outline-secondary" to="/accounting/journals">
             ← رجوع للقائمة
           </Link>
         </div>
+      )}
+      {isNew && !canPost && (
+        <CreatePermissionNotice
+          subject="قيد يومية"
+          permission="accounting:post"
+          returnTo="/accounting/journals"
+        />
       )}
       {isNew && canPost && (
         <Card title="بيانات القيد">

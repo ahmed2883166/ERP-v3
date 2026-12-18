@@ -20,7 +20,7 @@ import { docNumber } from "../../labels";
 import { DocumentChatter } from "../../components/DocumentChatter";
 import { AttachmentsCard } from "../../components/Attachments";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
-import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad, type BadgeTone, CreateLink } from "../../components/ui";
+import { Card, CreatePermissionNotice, ErrorBox, Loading, PageHeader, StatusBadge, useLoad, type BadgeTone, CreateLink } from "../../components/ui";
 import { Button } from "../../components/Button";
 import { usePermissions } from "../../permissions";
 import { todayISO } from "../../dates";
@@ -380,9 +380,10 @@ export function WaybillsPage() {
   const statuses = [["DRAFT","مسودة"],["CONFIRMED","مؤكدة"],["IN_TRANSIT","في الطريق"],["DELIVERED","مسلمة"],["INVOICED","مفوترة"],["SETTLED","مسوّاة"],["CANCELLED","ملغاة"]].map(([value,label])=>({value,label}));
   return <div>
     <PageHeader title={isNew ? "بوليصة جديدة" : "البوالص"} subtitle={isNew ? "املأ البيانات وأنشئ البوليصة — ترجع للقائمة تلقائيًا" : "اسم الشركة المشحون لها ظاهر بوضوح في كل بوليصة حتى لا تختلط بوالص الشركات."} />
-    {isNew && <div style={{marginBottom:"0.75rem"}}><Link className="btn btn-outline-secondary" to="/logistics/waybills">← رجوع للقائمة</Link></div>}
+    {isNew && canCreate && <div style={{marginBottom:"0.75rem"}}><Link className="btn btn-outline-secondary" to="/logistics/waybills">← رجوع للقائمة</Link></div>}
     <ErrorBox message={error} />{notice && <div className="success-box">{notice}</div>}
-    {isNew && <Card title="بيانات البوليصة">
+    {isNew && !canCreate && <CreatePermissionNotice subject="بوليصة" permission="logistics:create" returnTo="/logistics/waybills" />}
+    {isNew && canCreate && <Card title="بيانات البوليصة">
       <form onSubmit={create} className="form-grid">
         <WaybillFields form={form} setForm={setForm} common={common} />
         <Button plain type="submit" className="btn btn-primary" disabled={!canCreate}>إنشاء بوليصة</Button>

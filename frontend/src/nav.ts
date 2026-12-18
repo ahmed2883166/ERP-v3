@@ -604,6 +604,7 @@ export function isMenuVisible(
     return hasPerm("core:manage") || hasPerm("modules:view");
   // صفحة المستخدمين للإدارة فقط (core:manage) — لا تظهر لغير المدير.
   if (m.key === "users") return hasPerm("core:manage");
+  if (m.path === "/permissions/roles") return hasPerm("permissions:manage");
   if (pathNeedsViewPayroll(m.path)) return hasPerm("hr:view_payroll");
   if (m.module) return hasPerm(`${m.module}:view`);
   return true;

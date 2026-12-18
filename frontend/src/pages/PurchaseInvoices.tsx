@@ -14,6 +14,7 @@ import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import {
   Card,
+  CreatePermissionNotice,
   DocumentStatusBadge,
   ErrorBox,
   Loading,
@@ -353,12 +354,19 @@ export default function PurchaseInvoicesPage() {
             : "قائمة فواتير الموردين: اعتمد، رحّل، أو اعكس"
         }
       />
-      {isNew && (
+      {isNew && canCreate && (
         <div style={{ marginBottom: "0.75rem" }}>
           <Link className="btn btn-outline-secondary" to="/purchasing/invoices">
             ← رجوع للقائمة
           </Link>
         </div>
+      )}
+      {isNew && !canCreate && (
+        <CreatePermissionNotice
+          subject="فاتورة شراء"
+          permission="purchasing:create"
+          returnTo="/purchasing/invoices"
+        />
       )}
       {isNew && canCreate && (
         <Card title="بيانات الفاتورة">

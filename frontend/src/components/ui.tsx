@@ -25,6 +25,30 @@ export function Card({ title, children }: { title?: string; children: ReactNode 
   );
 }
 
+/** يشرح مسار الإنشاء المخفي عند غياب صلاحية الإنشاء، بدل ترك صفحة فارغة. */
+export function CreatePermissionNotice({
+  subject,
+  permission,
+  returnTo,
+}: {
+  subject: string;
+  permission: string;
+  returnTo: string;
+}) {
+  return (
+    <div className="create-permission-notice">
+      <Card title={`لا يمكن إنشاء ${subject}`}>
+        <p className="muted create-permission-notice__message" style={{ marginBottom: "0.75rem" }}>
+          صلاحيتك الحالية تسمح بالعرض فقط، ولا تسمح بإنشاء {subject}. اطلب من مدير الشركة صلاحية {permission} إن كنت تحتاجها.
+        </p>
+        <Link className="btn btn-primary create-permission-notice__back" to={returnTo}>
+          العودة إلى القائمة
+        </Link>
+      </Card>
+    </div>
+  );
+}
+
 /**
  * جدول موحّد على معيار البرنامج (انظر قسم «المعيار الموحد للجداول» في look.css).
  *

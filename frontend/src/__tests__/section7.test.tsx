@@ -69,6 +69,10 @@ describe("بند ٢ — تفاصيل DRF الإنجليزية الخام", () =>
       "ليس لديك صلاحية لتنفيذ هذا الإجراء.",
     );
     expect(localizeDetail("الفرع مغلق في هذه الفترة")).toBe("الفرع مغلق في هذه الفترة");
+    expect(localizeDetail("detail: You do not have permission to perform this action.")).toBe(
+      "ليس لديك صلاحية لتنفيذ هذا الإجراء.",
+    );
+    expect(localizeDetail("detail: server denial")).toBe("server denial");
   });
 });
 

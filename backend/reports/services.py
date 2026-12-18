@@ -22,6 +22,7 @@ from accounting.services import (
 )
 from core.models import Branch
 from hr.models import PayrollCycle, TaxTableVersion
+from hr.services import insurance_config_for
 from hr.tax_packs import get_tax_pack, pack_insurance_config
 from partners.models import Customer, Supplier
 from purchasing.models import (
@@ -3700,32 +3701,46 @@ def _statutory_lines(result):
 
 
 def _insurance_config(cycle, employee):
-    """إعدادات التأمينات المطبقة على موظف في دورة — من مجموعة قواعد الدورة
-    نفسها (المخزنة)، مع رجوع لحزمة البلد الافتراضية إن غابت."""
-    config = {}
-    if cycle.rule_set_id and isinstance(cycle.rule_set.configuration, dict):
-        config = cycle.rule_set.configuration
-    if cycle.company.country == "SA":
-        key = "insurance" if employee.is_saudi_national else "insurance_expat"
-        section = config.get(key) or {}
-    else:
-        section = config.get("insurance") or {}
-    if not section:
+    """إعدادات التأمينات المطبقة على موظف في دورة — من نفس دالة المحرك.
+
+    كل المفاتيح (الحدود والنسب والأخطار) من مصدر واحد: `insurance_config_for`
+    التي يقرأ منها الاحتساب. خلط مفاتيح مخزنة بمفاتيح حية كان يطبع في صف
+    واحد نسبة صاحب عمل ١١٫٧٥ ومبلغًا محسوبًا بشريحة أعلى — رقمين متناقضين.
+    """
+    stored = (
+        cycle.rule_set.configuration if cycle.rule_set_id and isinstance(cycle.rule_set.configuration, dict) else {}
+    )
+    section = insurance_config_for(
+        cycle.company,
+        employee,
+        on_date=cycle.period_end,
+        stored=stored,
+    )
+    required = ("min_base", "max_base", "employee_rate", "employer_rate")
+    if any(section.get(key) in (None, "") for key in required):
+        # حزمة بلا الأرقام الأساسية: الحزمة الافتراضية للبلد بدل صف ناقص.
         section = pack_insurance_config(
             cycle.company.country,
             is_saudi_national=employee.is_saudi_national,
+            on_date=cycle.period_end,
         )
-    return {
-        "min_base": Decimal(str(section["min_base"])),
-        "max_base": Decimal(str(section["max_base"])),
-        "employee_rate": Decimal(str(section["employee_rate"])),
-        "employer_rate": Decimal(str(section["employer_rate"])),
-    }
+    config = {key: Decimal(str(section[key])) for key in required}
+    for key in ("hazard_rate", "hazard_min_base", "hazard_max_base"):
+        if section.get(key) not in (None, ""):
+            config[key] = Decimal(str(section[key]))
+    return config
 
 
 def _capped_insurance_base(raw_base, cfg):
-    """الأجر الخاضع للتأمينات: الأجر التأميني مقيدًا بالحدين الأدنى والأقصى."""
+    """الأجر الخاضع للمعاش/ساند: مقيدًا بالحدين الأدنى والأقصى."""
     return min(max(raw_base, cfg["min_base"]), cfg["max_base"]).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def _capped_hazard_base(raw_base, cfg):
+    """أجر الأخطار المهنية: حدوده مستقلة عن المعاش (حد أدنى 400 في السعودية)."""
+    minimum = cfg.get("hazard_min_base") or cfg["min_base"]
+    maximum = cfg.get("hazard_max_base") or cfg["max_base"]
+    return min(max(raw_base, minimum), maximum).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
 def _tax_version_label(country, on_date):
@@ -3784,7 +3799,15 @@ def payroll_tax(company, date_from, date_to, branch=None) -> dict:
                     raw = lines["tax"][0].calculation_snapshot.get("taxable_base")
                     taxable = Decimal(str(raw)) if raw is not None else None
                 employees_seen.add(result.employee_id)
-                totals["gross"] += result.earnings_total
+                # سطور النتيجة تُقرأ مرة واحدة وتُستخدم للاستحقاقات وللتسوية.
+                result_lines = list(result.lines.all())
+                settlement_lines = [line for line in result_lines if line.code_snapshot == "TAX-SETTLE"]
+                refund = sum(
+                    (line.amount for line in settlement_lines if line.kind_snapshot == "earning"),
+                    Decimal("0"),
+                )
+                gross = result.earnings_total - refund
+                totals["gross"] += gross
                 totals["tax"] += tax_amount
                 totals["net_pay"] += result.net_pay
                 if taxable is not None:
@@ -3797,7 +3820,16 @@ def payroll_tax(company, date_from, date_to, branch=None) -> dict:
                         "period_start": str(cycle.period_start),
                         "period_end": str(cycle.period_end),
                         "tax_version": version,
-                        "gross": _money(result.earnings_total),
+                        "gross": _money(gross),
+                        "tax_settlement": _money(
+                            sum(
+                                (
+                                    line.amount if line.kind_snapshot == "deduction" else -line.amount
+                                    for line in settlement_lines
+                                ),
+                                Decimal("0"),
+                            )
+                        ),
                         "taxable_base": _money(taxable) if taxable is not None else None,
                         "tax": _money(tax_amount),
                         "net_pay": _money(result.net_pay),
@@ -3863,6 +3895,7 @@ def social_insurance(company, date_from, date_to, branch=None) -> dict:
                     raw_base = Decimal(str(raw))
                     break
             capped = _capped_insurance_base(raw_base, cfg) if raw_base is not None else None
+            hazard_capped = _capped_hazard_base(raw_base, cfg) if raw_base is not None else None
             employee_share = sum((l.amount for l in lines["employee_insurance"]), Decimal("0"))
             employer_share = sum((l.amount for l in lines["employer_insurance"]), Decimal("0"))
             employees_seen.add(result.employee_id)
@@ -3877,6 +3910,9 @@ def social_insurance(company, date_from, date_to, branch=None) -> dict:
                     "period_start": str(cycle.period_start),
                     "period_end": str(cycle.period_end),
                     "insurance_base": _money(capped) if capped is not None else None,
+                    # أجر الأخطار المهنية منفصل عن أجر المعاش/ساند (حدوده مستقلة).
+                    "hazard_base": _money(hazard_capped) if hazard_capped is not None else None,
+                    "hazard_rate": str(cfg.get("hazard_rate") or "0"),
                     "insurance_wage": _money(raw_base) if raw_base is not None else None,
                     "min_base": _money(cfg["min_base"]),
                     "max_base": _money(cfg["max_base"]),

@@ -28,8 +28,13 @@
     padding: 9mm 9mm 7mm; border: 1px solid #d0d5dd; position: relative;
     display: flex; flex-direction: column;
   }
-  .head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px;
-          border-bottom: 2px solid #1f4e79; padding-bottom: 8px; }
+  /* جدول بدل flex: wkhtmltopdf (WebKit قديم) بيرسم flex العربي متراكبًا،
+     فبيانات الشركة وسطر الفرع/تاريخ الصرف يركبوا فوق بعض. */
+  .head { display: table; width: 100%; table-layout: fixed; border-collapse: separate;
+    border-spacing: 12px 0; margin-bottom: 6px; }
+  .head > div { display: table-cell; vertical-align: top; }
+  .head > div:first-child { width: 58%; word-wrap: break-word; overflow-wrap: anywhere; }
+  .head > div:last-child { width: 42%; text-align: left; }
   .company-name { font-size: 17px; font-weight: 800; color: #1f4e79; }
   .company-meta { color: #475467; font-size: 11px; margin-top: 3px; }
   .doc-title { text-align: left; }
@@ -38,7 +43,12 @@
   .doc-title .status { display: inline-block; margin-top: 4px; font-size: 10.5px;
                        background: #ecfdf3; color: #067647; border: 1px solid #abefc6;
                        border-radius: 20px; padding: 1px 10px; }
-  .branch-line { margin-top: 8px; font-size: 11.5px; color: #344054; display: flex; gap: 18px; flex-wrap: wrap; }
+  /* جدول بدل inline-block: WebKit القديم بيرسم عناصر RTL الجانبية متراكبة. */
+  /* كل بند على سطر: wkhtmltopdf بيرسم خلايا RTL الجانبية متراكبة. */
+  .branch-line { display: block; clear: both; margin: 8px 0 2px; font-size: 11.5px;
+    color: #344054; line-height: 1.7; }
+  .branch-line span { display: block; white-space: nowrap; }
+  .branch-line .branch-address { white-space: normal; word-wrap: break-word; overflow-wrap: anywhere; }
   .branch-line b { color: #101828; }
   .grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px 14px; margin: 10px 0 4px;
           background: #f8fafc; border: 1px solid #e4e7ec; border-radius: 6px; padding: 8px 10px; }
@@ -107,7 +117,7 @@
   <div class="branch-line">
     <span>الفرع: <b>{{ p.employee.branch|default:"—" }}</b></span>
     <span>تاريخ الصرف: <b>{{ cycle.payment_date }}</b></span>
-    {% if p.employee.branch_address %}<span>عنوان الفرع: {{ p.employee.branch_address }}</span>{% endif %}
+    {% if p.employee.branch_address %}<span class="branch-address">عنوان الفرع: {{ p.employee.branch_address }}</span>{% endif %}
   </div>
 
   <div class="grid">
@@ -177,10 +187,32 @@
   </div>
   {% endif %}
 
+  {% if p.tax_adjustments %}
+  <table>
+    <caption>تسوية ضريبية (خصم/ردّ)</caption>
+    <thead>
+      <tr><th style="width:52%">البند</th><th style="width:28%">النوع</th><th class="num" style="width:20%">المبلغ</th></tr>
+    </thead>
+    <tbody>
+      {% for line in p.tax_adjustments %}
+      <tr>
+        <td>{{ line.name }}</td>
+        <td>{{ line.method|default:"—" }}</td>
+        <td class="num">{{ line.amount }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+    <tfoot>
+      <tr><td colspan="2">تسوية ضريبية (خصم/ردّ)</td><td class="num">{{ p.totals.tax_settlement }}</td></tr>
+    </tfoot>
+  </table>
+  {% endif %}
+
   <div class="totals">
     <div class="row"><span>الأساسي وقت الاحتساب</span><span dir="ltr">{{ p.totals.basic }}</span></div>
     <div class="row"><span>إجمالي الاستحقاقات</span><span dir="ltr">{{ p.totals.earnings }}</span></div>
     <div class="row"><span>إجمالي الاستقطاعات</span><span dir="ltr">{{ p.totals.deductions }}</span></div>
+    <div class="row"><span>تسوية ضريبية (خصم/ردّ)</span><span dir="ltr">{{ p.totals.tax_settlement }}</span></div>
     <div class="row net"><span>صافي المستحق</span><span>{{ p.totals.net }} {{ company.currency_symbol }}</span></div>
   </div>
 

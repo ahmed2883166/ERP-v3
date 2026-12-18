@@ -153,6 +153,38 @@ try {
         Say "مفيش كلمة سر مدير في الإجابات — تخطّينا إنشاء الحساب. أنشئه من داخل البرنامج أو من الأداة."
     }
 
+    # ————— النسخ الاحتياطي التلقائي: مهمة يومية ٢:٠٠ ص —————
+    # فشل التسجيل ما يفشّلش التثبيت: البرنامج شغال، بس العميل لازم يعرف بالعربي
+    # إن النسخ التلقائي مش متظبط وإيه اللي يعمله — مش خطأ صامت.
+    $scheduler = Join-Path $AppRoot "install-backup-scheduler.ps1"
+    $schedulerManual = 'powershell -ExecutionPolicy Bypass -File "' + $scheduler + '"'
+    if (-not (Test-Path -LiteralPath $scheduler -PathType Leaf)) {
+        Say "تنبيه: ملف تسجيل النسخ التلقائي مش موجود في الحزمة — النسخ التلقائي مش متظبط. أعد بناء الحزمة أو سجّله يدويًا."
+    } else {
+        $isAdmin = $false
+        try {
+            $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+        } catch { $isAdmin = $false }
+        if (-not $isAdmin) {
+            Say "تنبيه: النسخ الاحتياطي التلقائي ما اتظبطش — التثبيت بيشتغل بصلاحية مستخدم عادي، وتسجيل مهمة يومية محتاج صلاحية مسؤول."
+            Say ("سجّلها مرة واحدة من PowerShell مفتوح «كمسؤول»: " + $schedulerManual)
+        } else {
+            Say "تسجيل النسخ الاحتياطي التلقائي (يومي ٢:٠٠ ص) ..."
+            $psExe = "powershell.exe"
+            try { $psExe = (Get-Process -Id $PID).Path } catch { }
+            $reg = & $psExe -NoProfile -ExecutionPolicy Bypass -File $scheduler 2>&1
+            $registered = $false
+            try { $registered = [bool](Get-ScheduledTask -TaskName "ERP-v3 Scheduled Backups" -ErrorAction SilentlyContinue) } catch { $registered = $false }
+            if ($registered) {
+                Say "النسخ الاحتياطي التلقائي: مهمة يومية ٢:٠٠ ص مسجّلة."
+            } else {
+                Say "تنبيه: النسخ الاحتياطي التلقائي ما اتظبطش — المهمة اليومية مش موجودة بعد التسجيل. البرنامج شغال عادي، بس مفيش نسخة يومية تلقائية."
+                if ($reg) { Say ("تفاصيل: " + (($reg | Select-Object -Last 3) -join " ")) }
+                Say ("سجّلها بإيدك مرة واحدة من PowerShell «كمسؤول»: " + $schedulerManual)
+            }
+        }
+    }
+
     Say ""
     Say "تم. البرنامج جاهز للتشغيل."
     Say ("الرابط: http://127.0.0.1:" + $Port + "/")

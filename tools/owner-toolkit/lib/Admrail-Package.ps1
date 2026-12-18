@@ -316,7 +316,8 @@ function New-ErpClientPackage {
     }
     Copy-Item -LiteralPath $schedulerScript -Destination (Join-Path $OutDir "install-backup-scheduler.ps1") -Force
     Say "نسخ مجدول النسخ الاحتياطي: install-backup-scheduler.ps1"
-    foreach ($name in @("Admrail-Common.ps1", "Admrail-Postgres.ps1", "Admrail-Server.ps1", "Admrail-Client.ps1", "Admrail-ClientToolkit.ps1")) {
+    # وحدات النسخ كمان: من غيرها العميل مش قادر يسجّل المهمة ولا ياخد نسخة يدوية
+    foreach ($name in @("Admrail-Common.ps1", "Admrail-Postgres.ps1", "Admrail-Server.ps1", "Admrail-Client.ps1", "Admrail-ClientToolkit.ps1", "Admrail-Backup.ps1", "Admrail-BackupKeyNote.ps1")) {
         $source = Join-Path $toolkitLib $name
         if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw ("ملف الأداة ناقص: " + $source) }
         $libTarget = Join-Path $systemDir "lib"

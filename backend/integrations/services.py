@@ -76,7 +76,39 @@ def _invoice_snapshot(invoice):
     company = invoice.company
     customer = invoice.customer
     lines = list(invoice.lines.select_related("product").all())
+    lines.sort(key=lambda line: getattr(line, "pk", 0) or 0)
     return company, customer, lines
+
+
+def _line_discount_shares(invoice, lines):
+    """حصص كل سطر من خصم مستوى المستند — بنفس توزيع الفاتورة نفسه.
+
+    الترويسة تُحسب من `compute_doc_totals` (توزيع بأكبر البواقي ثم ضريبة
+    كل سطر على صافيه بعد حصته). بناء السطور من إجمالي السطر قبل الحصة
+    كان يجعل ضريبة السطر أكبر من حصة الترويسة، فتختلف الترويسة عن مجموع
+    السطور وتُرفض الوثيقة. الاستيراد من نفس الدالة يضمن توزيعًا واحدًا
+    لا نسختين تتباعدان.
+    """
+    from retail.services import _allocate_discount
+
+    totals = [line.line_total or Decimal("0") for line in lines]
+    subtotal = sum(totals, Decimal("0")).quantize(CENT, rounding=ROUND_HALF_UP)
+    # الخصم بعملة البنود نفسها: الأجنبي بخصمه الأجنبي (discount_total_fc)
+    # كما يفعل compute_invoice_totals. أخذ خصم العملة الأساسية على بنود
+    # بعملة أجنبية يعطي حصصًا أكبر من البند (مبالغ سالبة في مستند ضريبي).
+    # compute_invoice_totals يمرّر discount_total_fc دائمًا (بعملة البنود)،
+    # فنأخذ نفس الرقم: للعملة الأساسية يتساوى مع discount_total.
+    discount_fc = getattr(invoice, "discount_total_fc", None)
+    if discount_fc is None:
+        discount_fc = getattr(invoice, "discount_total", 0)
+    discount_total = Decimal(str(discount_fc or "0")).quantize(CENT, rounding=ROUND_HALF_UP)
+    if not totals or discount_total <= 0:
+        return [Decimal("0")] * len(lines)
+    # نفس حارس compute_doc_totals: خصم أكبر من الإجمالي خطأ بيانات، لا
+    # يُترجم إلى حصص سالبة تُرسل للهيئة.
+    if discount_total > subtotal:
+        raise ValueError("خصم المستند أكبر من إجمالي البنود — راجع الفاتورة قبل الإرسال.")
+    return _allocate_discount(totals, subtotal, discount_total)
 
 
 def ensure_record(invoice, authority=None) -> EInvoiceRecord:
@@ -155,8 +187,12 @@ def build_eta_payload(invoice, record) -> dict:
     totals = _document_totals(invoice)
     rate = invoice.exchange_rate or Decimal("1")
     invoice_lines = []
-    for line in lines:
-        net = _money(line.line_total)
+    shares = _line_discount_shares(invoice, lines)
+    for line, share in zip(lines, shares):
+        gross = _money(line.line_total)
+        # صافي السطر بعد حصته من خصم المستند: نفس أساس ضريبة الترويسة،
+        # فمجموع ضريبة السطور = ضريبة الترويسة (قاعدة ETA 26) بالبناء.
+        net = _money(gross - share)
         tax = _money(net * Decimal(line.tax_rate or 0) / Decimal(100))
         invoice_lines.append(
             {
@@ -166,19 +202,21 @@ def build_eta_payload(invoice, record) -> dict:
                 "unitType": "EA",
                 "quantity": _quantity_str(line.quantity),
                 "internalCode": line.product.sku or "",
-                "salesTotal": _decimal_str(net),
+                "salesTotal": _decimal_str(gross),
                 "total": _decimal_str(net + tax),
                 "valueDifference": 0,
                 "totalTaxableFees": 0,
                 "netTotal": _decimal_str(net),
-                "itemsDiscount": _decimal_str(line.discount_amount),
+                # salesTotal صافٍ من خصم البند أصلًا، فالمعروض على السطر
+                # هو حصة خصم المستند وحدها — جمع خصم البند هنا يخصمه مرتين.
+                "itemsDiscount": _decimal_str(share),
                 "unitValue": {
                     "currencySold": (invoice.currency.code if invoice.currency_id else company.currency.code),
                     # amountEGP بالعملة الأساسية دائمًا، والسعر المعلن بعملة
                     # الفاتورة: كان يضع سعر العملة الأجنبية في خانة الجنيه.
                     "amountEGP": _decimal_str(_money(line.unit_price) * rate),
                 },
-                "discount": {"rate": 0, "amount": _decimal_str(line.discount_amount)},
+                "discount": {"rate": 0, "amount": _decimal_str(share)},
                 "taxableItems": [
                     {
                         "taxType": "T1",
@@ -333,6 +371,9 @@ def build_zatca_payload(invoice, record) -> str:
     line_xml = []
     for idx, line in enumerate(lines, start=1):
         net = _money(line.line_total)
+        # ZATCA: ضريبة المستند تُقرَّب على مستوى المستند (§10) لا كمجموع
+        # سطور مقرّبة، فمبلغ السطر يبقى مبلغه كما هو بلا توزيع خصم المستند
+        # (الخصم يظهر في AllowanceTotalAmount على مستوى المستند).
         tax = _money(net * Decimal(line.tax_rate or 0) / Decimal(100))
         line_xml.append(
             f"""<cac:InvoiceLine><cbc:ID>{idx}</cbc:ID>

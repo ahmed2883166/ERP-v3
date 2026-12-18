@@ -131,8 +131,25 @@ def _copy_file(source: Path, target: Path) -> None:
     shutil.copy2(source, target)
 
 
+def env_path(root: Path) -> Path:
+    """مسار `.env` الفعلي لهذا الشكل.
+
+    وضع المصدر: `.env` في جذر التثبيت. وضع الحزمة المترجمة: `system/.env`
+    (المشغّل يضبط `ENV_FILE` هناك). البحث في المكانين يمنع فشل التحقق
+    ولقطة إصدار بلا أسرار عند أي عميل حقيقي.
+    """
+    direct = root / ".env"
+    if direct.is_file():
+        return direct
+    if detect_shape(root) == "client":
+        nested = root / "system" / ".env"
+        if nested.is_file():
+            return nested
+    return direct
+
+
 def env_sha256(root: Path) -> str:
-    env = root / ".env"
+    env = env_path(root)
     if not env.is_file():
         return ""
     return _sha256(env)
@@ -161,7 +178,8 @@ def inspect(install: Path) -> dict:
         "install": str(install),
         "shape": shape,
         "version": _read_version(install),
-        "env": bool((install / ".env").is_file()),
+        "env": bool(env_path(install).is_file()),
+        "env_path": str(env_path(install)),
         "env_sha256": env_sha256(install),
         "license": _license_files(install),
         "files": sum(1 for _ in iter_files(install, include_preserved=False)),
@@ -204,7 +222,7 @@ def _in_install_backup_dir(root: Path) -> Path:
     return root / "backend" / "backups"
 
 
-def snapshot(install: Path, versions: Path, *, keep: int = 3, label: str = "") -> dict:
+def snapshot(install: Path, versions: Path, *, keep: int = 3, label: str = "", protect: tuple[str, ...] = ()) -> dict:
     """لقطة للإصدار الحالي (كود + .env + ترخيص) خارج مجلد البرنامج."""
     shape = assert_install(install, role="التثبيت")
     _guard_versions(install, versions)
@@ -221,11 +239,15 @@ def snapshot(install: Path, versions: Path, *, keep: int = 3, label: str = "") -
         _copy_file(install / relative, target / "install" / relative)
         copied += 1
     # بيانات الهوية والإعداد الصغيرة: تُنسخ صريحًا (لا المرفقات ولا النسخ).
-    for name in (".env", ".env.local"):
-        source = install / name
-        if source.is_file():
-            _copy_file(source, target / "install" / name)
-            copied += 1
+    # المكان من الشكل نفسه: `.env` في الجذر للمصدر، و`system/.env` للحزمة.
+    env_file = env_path(install)
+    if env_file.is_file():
+        _copy_file(env_file, target / "install" / env_file.relative_to(install))
+        copied += 1
+    local_env = env_file.parent / ".env.local"
+    if local_env.is_file():
+        _copy_file(local_env, target / "install" / local_env.relative_to(install))
+        copied += 1
     license_dir = install / ("system/license" if shape == "client" else "license")
     if license_dir.is_dir():
         for path in sorted(license_dir.iterdir()):
@@ -244,7 +266,9 @@ def snapshot(install: Path, versions: Path, *, keep: int = 3, label: str = "") -
     }
     target.mkdir(parents=True, exist_ok=True)
     (target / VERSION_META).write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
-    pruned = prune(versions, keep=keep, protect=target.name)
+    # اللقطة الجديدة محمية، وكذلك أي إصدار جارٍ الرجوع إليه: التدوير لا يمسح
+    # اللقطة التي نرجّع بها في منتصف عملية الرجوع.
+    pruned = prune(versions, keep=keep, protect=(target.name, *protect))
     return {"snapshot": str(target), "files": copied, "meta": meta, "pruned": pruned}
 
 
@@ -380,7 +404,7 @@ def list_versions(versions: Path) -> dict:
     return {"versions": items, "count": len(items)}
 
 
-def prune(versions: Path, *, keep: int = 3, protect: str = "") -> list[str]:
+def prune(versions: Path, *, keep: int = 3, protect: str | tuple[str, ...] = ()) -> list[str]:
     """حذف الإصدارات الأقدم والاحتفاظ بأحدث keep."""
     if keep < 1:
         raise UpgradeError("عدد الإصدارات المحفوظة لازم يكون 1 على الأقل.")
@@ -393,9 +417,10 @@ def prune(versions: Path, *, keep: int = 3, protect: str = "") -> list[str]:
         if versions.is_dir()
         else []
     )
+    protected = {protect} if isinstance(protect, str) else set(protect)
     removed = []
     for path in entries[keep:]:
-        if path.name == protect:
+        if path.name in protected:
             continue
         shutil.rmtree(path, ignore_errors=True)
         removed.append(path.name)
@@ -421,6 +446,7 @@ def main(argv: list[str]) -> int:
     p.add_argument("--versions", required=True)
     p.add_argument("--keep", type=int, default=3)
     p.add_argument("--label", default="")
+    p.add_argument("--protect", action="append", default=[], help="اسم لقطة لا تُحذف في التدوير (قابلة للتكرار).")
 
     p = sub.add_parser("apply")
     p.add_argument("--install", required=True)
@@ -454,6 +480,7 @@ def main(argv: list[str]) -> int:
                 _resolved(Path(args.versions)),
                 keep=args.keep,
                 label=args.label,
+                protect=tuple(args.protect or ()),
             )
         elif args.command == "apply":
             payload = apply_update(

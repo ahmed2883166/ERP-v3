@@ -214,6 +214,42 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual([item["name"] for item in payload["versions"]], ["20260102-000000", "20260101-000000"])
 
 
+class PruneProtectionTests(unittest.TestCase):
+    """التدوير لا يمسح اللقطة الجاري الرجوع إليها."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.install = make_source_install(Path(self.tmp.name) / "install")
+        self.versions = Path(self.tmp.name) / "versions"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _make(self, name: str) -> Path:
+        target = self.versions / name
+        target.mkdir(parents=True)
+        (target / "upgrade.json").write_text("{}", encoding="utf-8")
+        return target
+
+    def test_snapshot_protects_rollback_target_from_pruning(self):
+        self.versions.mkdir()
+        rollback_target = self._make("20260101-000000")
+        self._make("20260102-000000")
+        self._make("20260103-000000")
+        # keep=1: التدوير كان سيمسح كل القديم، ومنهم لقطة الرجوع
+        erp_upgrade.snapshot(self.install, self.versions, keep=1, protect=(rollback_target.name,))
+        names = sorted(path.name for path in self.versions.iterdir())
+        self.assertIn(rollback_target.name, names, "لقطة الرجوع انمسحت في التدوير")
+        self.assertEqual(len(names), 2, names)
+
+    def test_prune_still_removes_unprotected_old(self):
+        self.versions.mkdir()
+        self._make("20260101-000000")
+        keep = self._make("20260102-000000")
+        removed = erp_upgrade.prune(self.versions, keep=1, protect=(keep.name,))
+        self.assertEqual(removed, ["20260101-000000"])
+
+
 class VerifyTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -249,6 +285,50 @@ class VerifyTests(unittest.TestCase):
         self.assertTrue(payload["env"])
         self.assertEqual(payload["license"], ["license.json"])
         self.assertTrue(payload["backup_dir_in_install"].endswith("backups"))
+
+
+class ClientShapeEnvTests(unittest.TestCase):
+    """تثبيت الحزمة يضع .env في system/ — التحديث لازم يلاقيه ويحفظه ويرجّعه."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.install = make_client_install(base / "install")
+        self.package = make_client_install(base / "package", version="3.1.0")
+        (self.package / "system" / ".env").unlink()
+        (self.package / "system" / "license" / "license.json").unlink()
+        (self.package / "system" / "data" / "media" / "photo.jpg").unlink()
+        self.versions = base / "versions"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_env_path_points_inside_system(self):
+        self.assertEqual(erp_upgrade.env_path(self.install), self.install / "system" / ".env")
+        self.assertTrue(erp_upgrade.env_sha256(self.install))
+
+    def test_verify_succeeds_for_client_install(self):
+        payload = erp_upgrade.verify(self.install, expected_env=erp_upgrade.env_sha256(self.install))
+        self.assertTrue(payload["ok"], payload["problems"])
+
+    def test_snapshot_keeps_system_env_and_restore_brings_it_back(self):
+        snapshot = erp_upgrade.snapshot(self.install, self.versions)
+        tree = Path(snapshot["snapshot"]) / "install"
+        self.assertTrue((tree / "system" / ".env").is_file(), "اللقطة لازم تحفظ system/.env")
+        self.assertFalse((tree / "system" / "data").exists(), "المرفقات لا تُنسخ في اللقطة")
+
+        erp_upgrade.apply_update(self.install, self.package)
+        self.assertEqual(
+            erp_upgrade.verify(self.install, expected_env=snapshot["meta"]["env_sha256"])["ok"],
+            True,
+            "التحديث على تثبيت حزمة لازم يعدّي الفحص",
+        )
+        (self.install / "system" / "erp-backend.exe").write_bytes(b"MZ broken")
+
+        erp_upgrade.restore(self.install, Path(snapshot["snapshot"]))
+        self.assertTrue((self.install / "system" / ".env").is_file(), "الرجوع لازم يرجّع system/.env")
+        self.assertEqual((self.install / "system" / "erp-backend.exe").read_bytes(), b"MZ fake exe")
+        self.assertTrue((self.install / "system" / "data" / "media" / "photo.jpg").is_file())
 
 
 if __name__ == "__main__":

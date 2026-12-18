@@ -30,6 +30,16 @@ class GuardTests(unittest.TestCase):
             return True
         return False
 
+    def test_inside_repo_other_path_refused(self):
+        """داخل المستودع: مسار واحد مسموح فقط (مخرج البناء الافتراضي)."""
+        for relative in ("docs", "frontend/src", "dist-package/other", "dist-package"):
+            with self.subTest(relative=relative):
+                self.assertTrue(self.refused(package_client.ROOT / relative))
+
+    def test_default_build_dir_allowed(self):
+        allowed = package_client.ROOT / "dist-package" / "ERP-v3"
+        self.assertEqual(package_client.assert_output_path(allowed), allowed.resolve())
+
     def test_drive_root_refused(self):
         self.assertTrue(self.refused(Path("/")))
 

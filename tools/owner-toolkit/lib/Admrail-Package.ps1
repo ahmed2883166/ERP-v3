@@ -214,6 +214,12 @@ function Assert-ClientPackageOutputPath {
     if ([string]::Equals($appRoot, $target, $comparison) -or $appRoot.StartsWith($target + "\", $comparison)) {
         throw ("المسار يحتوي مجلد البرنامج نفسه — المسح مرفوض: " + $target)
     }
+    # داخل مجلد البرنامج: مسار واحد مسموح فقط، وهو مخرج البناء الافتراضي.
+    $separator = [System.IO.Path]::DirectorySeparatorChar
+    $allowed = ([System.IO.Path]::GetFullPath((Join-Path (Join-Path $appRoot "dist-package") "ERP-v3"))).TrimEnd($separator)
+    if ($target.StartsWith($appRoot + $separator, $comparison) -and -not [string]::Equals($target, $allowed, $comparison)) {
+        throw ("داخل مجلد البرنامج مسار واحد مسموح فقط: " + $allowed + "`nأي مجلد آخر مرفوض: " + $target)
+    }
     if (Test-Path -LiteralPath $target -PathType Leaf) { throw ("المسار ملف لا مجلد: " + $target) }
     if (Test-Path -LiteralPath $target -PathType Container) {
         $children = @(Get-ChildItem -LiteralPath $target -Force -ErrorAction SilentlyContinue)

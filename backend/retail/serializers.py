@@ -1047,27 +1047,39 @@ class SalesInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixi
             raise serializers.ValidationError({"lines": reason})
 
     def _assert_document_discount_allowed(
-        self, discount_input, lines_data, *, company, customer, price_list, invoice_date
+        self,
+        discount_input,
+        lines_data,
+        *,
+        company,
+        customer,
+        price_list,
+        invoice_date,
+        existing_discount=Decimal("0"),
     ):
-        """خصم الفاتورة الكبير يخضع لنفس بوابة خصم البند: نفس الحد ونفس الصلاحية.
+        """خصم الفاتورة + خصومات البنود مجتمعة تخضع لنفس الحد ونفس الصلاحية.
 
         الخصم كان يُنقل من السطر إلى الترويسة فيمرّ بلا اعتماد (فاتورة 100
-        بخصم مستند 90 تُحفظ بإجمالي 10)، ورسالة رفض خصم البند نفسها كانت
-        تدلّ على هذا الباب. البوابة واحدة في المكانين.
+        بخصم مستند 90 تُحفظ بإجمالي 10). وبقي باب ثانٍ: كل خصم يُفحص وحده،
+        فبند بخصم 1,000 ومستند بخصم 1,000 على 10,000 = 20% بلا اعتماد.
+        الآن يُفحص المجموع (خصومات البنود + خصم المستند) مقابل قيمة البنود.
+
+        existing_discount: الخصم المحفوظ على المستند عند تعديل بنوده بلا
+        إرسال خصم — تقليص البنود بعد ضبط الخصم يرفع نسبته (10,000 بخصم
+        1,000 ثم بنود بـ1,100 = خصم 91%)، فيُعاد فحصه على القيمة الجديدة.
         """
-        if discount_input in (None, ""):
-            return
         request = self.context.get("request")
         user = getattr(request, "user", None)
         if not user or not user.is_authenticated:
             return
         try:
-            discount_value = Decimal(str(discount_input or 0))
+            document_discount = Decimal(
+                str(discount_input) if discount_input not in (None, "") else str(existing_discount or 0)
+            )
         except (TypeError, ValueError, ArithmeticError):
             return
-        if discount_value <= 0:
-            return
         gross = Decimal("0")
+        line_discount_total = Decimal("0")
         for line in lines_data:
             price = line.get("unit_price")
             if price is None:
@@ -1083,18 +1095,25 @@ class SalesInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixi
                     or 0
                 )
             gross += Decimal(str(line.get("quantity") or 0)) * Decimal(str(price))
-        limit_pct = _max_line_discount_pct(company)
-        if gross <= 0 or discount_value <= (gross * limit_pct / Decimal("100")):
+            line_discount_total += Decimal(str(line.get("discount_amount") or 0))
+        if document_discount <= 0 and line_discount_total <= 0:
             return
-        if not user_has_permission_in_request(request, company, "retail", "approve"):
-            raise serializers.ValidationError(
-                {
-                    "discount_total": (
-                        f"خصم فاتورة يتجاوز {limit_pct.normalize():f}% من قيمتها يحتاج صلاحية الاعتماد "
-                        "(retail:approve) — نفس حد خصم البند."
-                    )
-                }
-            )
+        limit_pct = _max_line_discount_pct(company)
+        if gross <= 0:
+            return
+        total_discount = document_discount + line_discount_total
+        if total_discount <= (gross * limit_pct / Decimal("100")):
+            return
+        if user_has_permission_in_request(request, company, "retail", "approve"):
+            return
+        raise serializers.ValidationError(
+            {
+                "discount_total": (
+                    f"إجمالي الخصم (خصومات البنود + خصم الفاتورة) يتجاوز {limit_pct.normalize():f}% من قيمة "
+                    "الفاتورة ويحتاج صلاحية الاعتماد (retail:approve)."
+                )
+            }
+        )
 
     def create(self, validated_data):
         lines_data = validated_data.pop("lines", [])
@@ -1296,19 +1315,28 @@ class SalesInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixi
         customer_changed = "customer" in validated_data and validated_data["customer"] != instance.customer
         # الخصم المُدخل بعملة الفاتورة — يُحفظ في discount_total_fc.
         discount_input = validated_data.pop("discount_total", None)
-        self._assert_document_discount_allowed(
-            discount_input,
-            lines_data
-            if lines_data is not None
-            else [
-                {"product": line.product, "quantity": line.quantity, "unit_price": line.unit_price}
-                for line in instance.lines.all()
-            ],
-            company=instance.company,
-            customer=validated_data.get("customer", instance.customer),
-            price_list=validated_data.get("price_list", instance.price_list),
-            invoice_date=validated_data.get("invoice_date", instance.invoice_date),
-        )
+        # تعديل بلا بنود وبلا خصم لا يغيّر النسب: لا يُعاد فحص خصم محفوظ
+        # سبق اعتماده. أما تعديل البنود (تقليصها) أو إرسال خصم فيُعاد الفحص.
+        if discount_input is not None or lines_data is not None:
+            self._assert_document_discount_allowed(
+                discount_input,
+                lines_data
+                if lines_data is not None
+                else [
+                    {
+                        "product": line.product,
+                        "quantity": line.quantity,
+                        "unit_price": line.unit_price,
+                        "discount_amount": line.discount_amount,
+                    }
+                    for line in instance.lines.all()
+                ],
+                company=instance.company,
+                customer=validated_data.get("customer", instance.customer),
+                price_list=validated_data.get("price_list", instance.price_list),
+                invoice_date=validated_data.get("invoice_date", instance.invoice_date),
+                existing_discount=instance.discount_total_fc if lines_data is not None else Decimal("0"),
+            )
         # تغيير العملة أو التاريخ بلا سعر صريح: سعر الصرف الفعّال،
         # وإن لم يوجد يُرفض التعديل.
         new_currency = validated_data.get("currency", instance.currency)

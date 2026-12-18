@@ -13,7 +13,7 @@ import {
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
+import { Card, CreatePermissionNotice, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { fmtDateDMY, fmtDateTimeDMY, todayISO } from "../dates";
 import { TREASURY_KIND_AR, labelOf } from "../labels";
@@ -670,6 +670,13 @@ export default function TreasuryPage() {
       </Card>
       )}
 
+      {isNewAccount && !canCreateAccount && (
+        <CreatePermissionNotice
+          subject="حساب خزينة"
+          permission="treasury:create"
+          returnTo="/treasury"
+        />
+      )}
       {isNewAccount && canCreateAccount && (
         <Card title="بيانات الحساب">
           <div style={{ marginBottom: "0.75rem" }}>

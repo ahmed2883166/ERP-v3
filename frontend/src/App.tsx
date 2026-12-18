@@ -1266,9 +1266,9 @@ export default function App() {
                   <Route path="/restaurant/orders" element={<RestaurantOrdersPage />} />
                   <Route path="/restaurant/orders/new" element={<RestaurantOrderNewPage />} />
                   <Route path="/restaurant/orders/:id" element={<RestaurantOrderDetailPage />} />
-                  <Route path="/permissions/roles" element={<RequirePerm perm="permissions:view"><RolesPage /></RequirePerm>} />
-                  <Route path="/permissions/roles/new" element={<RequirePerm perm="permissions:view"><RolesPage /></RequirePerm>} />
-                  <Route path="/permissions/roles/:id/edit" element={<RequirePerm perm="permissions:view"><RolesPage /></RequirePerm>} />
+                  <Route path="/permissions/roles" element={<RequirePerm perm="permissions:manage"><RolesPage /></RequirePerm>} />
+                  <Route path="/permissions/roles/new" element={<RequirePerm perm="permissions:manage"><RolesPage /></RequirePerm>} />
+                  <Route path="/permissions/roles/:id/edit" element={<RequirePerm perm="permissions:manage"><RolesPage /></RequirePerm>} />
                   <Route path="/core/companies" element={<RequirePerm perm="core:view"><CompaniesPage /></RequirePerm>} />
                   <Route path="/users" element={<RequirePerm perm="core:manage"><UsersPage /></RequirePerm>} />
                   <Route path="/email-log" element={<RequirePerm perm="core:manage"><EmailLogPage /></RequirePerm>} />

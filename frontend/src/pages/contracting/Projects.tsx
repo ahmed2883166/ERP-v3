@@ -6,7 +6,7 @@ import {
   type ContractingProject,
 } from "../../api";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import { Card, CreatePermissionNotice, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
 import {
   PROJECT_STATUS_AR,
   StatusPill,
@@ -138,12 +138,19 @@ export default function ProjectsPage() {
         title={isNew ? "مشروع جديد" : "المشاريع"}
         subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "مشاريع المقاولات — الميزانية والحالة وتقرير التكلفة لكل مشروع"}
       />
-      {isNew && (
+      {isNew && canCreate && (
         <div style={{ marginBottom: "0.75rem" }}>
           <Link className="btn btn-outline-secondary" to="/contracting/projects">← رجوع للقائمة</Link>
         </div>
       )}
 
+      {isNew && !canCreate && (
+        <CreatePermissionNotice
+          subject="مشروع"
+          permission="contracting:create"
+          returnTo="/contracting/projects"
+        />
+      )}
       {(isNew || editing) && (editing ? canEdit : canCreate) && (
         <Card title={editing ? `تعديل المشروع ${editing.name}` : "بيانات المشروع"}>
           <form className="form-grid" onSubmit={submit}>

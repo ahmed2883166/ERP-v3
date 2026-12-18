@@ -152,6 +152,41 @@ class VatOrderGuardTests(TestCase):
         mar.refresh_from_db()
         self.assertEqual(mar.status, "SUBMITTED")
 
+    def _reversed_as_treasury(self, entry, day):
+        """يعكس القيد كما يفعل مسار الخزينة: وسم treasury_reversal بمرجع الحركة."""
+        from accounting.models import JournalEntry
+
+        reversal = reverse_journal(entry, created_by=self.user, entry_date=day)
+        JournalEntry.objects.filter(pk=reversal.pk).update(source_type="treasury_reversal", source_id=str(entry.pk))
+        return reversal
+
+    def test_settlement_reversal_in_later_month_does_not_block(self):
+        """سداد إقرار في فبراير وعكسه في مارس: مارس ليس شهرًا ضريبيًا معلّقًا.
+
+        الاستبعاد بمرجع العكس لا بوسمه: الأصل قيد سداد (`vat_settlement`)
+        فلا ضريبة جديدة على 2100 من عكسه.
+        """
+        self._entry(Decimal("1400"), datetime.date(2026, 1, 20))
+        jan = create_vat_return(self.company, JAN[0], JAN[1], user=self.user)
+        submit_vat_return(jan, user=self.user)
+        settlement = self._entry(Decimal("1400"), datetime.date(2026, 2, 10), source_type="vat_settlement", debit=True)
+        self._reversed_as_treasury(settlement, datetime.date(2026, 3, 5))
+        mar = create_vat_return(self.company, MAR[0], MAR[1], user=self.user)
+        submit_vat_return(mar, user=self.user)
+        mar.refresh_from_db()
+        self.assertEqual(mar.status, "SUBMITTED")
+
+    def test_reversal_of_a_real_tax_movement_still_blocks(self):
+        """عكس حركة خزينة تحمل ضريبة فعلية يظل محسوبًا (لا إعفاء بالوسم)."""
+        self._entry(Decimal("1400"), datetime.date(2026, 1, 20), source_type="treasury_transaction")
+        jan = create_vat_return(self.company, JAN[0], JAN[1], user=self.user)
+        submit_vat_return(jan, user=self.user)
+        original = self._entry(Decimal("900"), datetime.date(2026, 1, 25), source_type="treasury_transaction")
+        self._reversed_as_treasury(original, datetime.date(2026, 3, 5))
+        mar = create_vat_return(self.company, MAR[0], MAR[1], user=self.user)
+        with self.assertRaisesMessage(ValueError, "قبل إقرار 2026-01"):
+            submit_vat_return(mar, user=self.user)
+
     def test_guard_query_count(self):
         """الحارس قراءتان ثابتتان: سطور 2100 + تواريخ العكس."""
         self._entry(Decimal("1400"), datetime.date(2026, 1, 20))

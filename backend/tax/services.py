@@ -1598,6 +1598,9 @@ def _earlier_unfiled_vat_month(company, period_start, months_back=24):
     - حركات سداد/تسوية/تعديل الإقرارات ليست ضريبة جديدة: تُستبعد بنوع
       مصدرها (وليس بنوع حركة الخزينة، وإلا اختفت ضريبة تُقيَّد داخل قيد
       خزينة كمسار المطعم).
+    - عكس السداد/التسوية (`treasury_reversal`) يُستبعد **بمرجعه** فقط:
+      إن كان القيد الأصلي نفسه من المصادر المستبعدة. عكس حركة خزينة تحمل
+      ضريبة فعلية يظل محسوبًا — وإلا صار كل عكس بابًا خلفيًا.
 
     قراءتان فقط: سطور 2100 في النافذة، وتواريخ عكس القيود المعنية.
     البحث محدود بـ24 شهرًا: ما قبلها خارج نطاق التقويم الضريبي العملي.
@@ -1619,7 +1622,7 @@ def _earlier_unfiled_vat_month(company, period_start, months_back=24):
     rows = list(
         vat_ledger_lines(company, window_start, period_start - datetime.timedelta(days=1))
         .exclude(entry__source_type__in=VAT_NON_TAX_MOVEMENT_SOURCES)
-        .values("entry_id", "entry__entry_date", "entry__reversal_of_id")
+        .values("entry_id", "entry__entry_date", "entry__reversal_of_id", "entry__source_type")
         .distinct()
     )
     if not rows:
@@ -1635,6 +1638,14 @@ def _earlier_unfiled_vat_month(company, period_start, months_back=24):
                 status=JournalEntry.Status.POSTED,
             ).values_list("reversal_of_id", "entry_date")
         )
+    # نوع مصدر القيود التي تشير إليها سطور العكس: عكس السداد يُستبعد
+    # بمرجعه لا بوسمه (الوسم treasury_reversal يلبسه أي عكس خزينة).
+    reversal_parent_ids = {row["entry__reversal_of_id"] for row in rows if row["entry__reversal_of_id"] is not None}
+    reversal_parent_sources = {}
+    if reversal_parent_ids:
+        reversal_parent_sources = dict(
+            JournalEntry.objects.filter(company=company, pk__in=reversal_parent_ids).values_list("pk", "source_type")
+        )
     original_days = {
         row["entry_id"]: row["entry__entry_date"]
         for row in rows
@@ -1647,6 +1658,10 @@ def _earlier_unfiled_vat_month(company, period_start, months_back=24):
             continue
         month = day.strftime("%Y-%m")
         if row["entry__reversal_of_id"] is not None:
+            # عكس سداد/تسوية إقرار: الأصل من المصادر المستبعدة، فلا ضريبة
+            # جديدة هنا. المرجع غير الموثّق (قيد أصلي غير موجود) لا يُعفى.
+            if reversal_parent_sources.get(row["entry__reversal_of_id"]) in VAT_NON_TAX_MOVEMENT_SOURCES:
+                continue
             # سطر عكس: لا أثر له إن كان أصله في الشهر نفسه (الاثنان
             # يتقاصّان)، ويُحسب إن كان الأصل في شهر أقدم أو خارج النافذة.
             original = original_days.get(row["entry__reversal_of_id"])

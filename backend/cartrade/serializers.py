@@ -29,8 +29,10 @@ class VehicleSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
                     "id": reservation.pk,
                     "display_number": reservation.display_number,
                     "customer_name": reservation.customer.name,
-                    "reserved_from": str(reservation.reserved_from),
-                    "reserved_until": str(reservation.reserved_until),
+                    # تاريخ فاضي يبقى null في الـJSON، لا النص "None":
+                    # أي شاشة أو تقرير يقرأ الحقل بعدين ما يشوفش «None» مطبوعة.
+                    "reserved_from": reservation.reserved_from.isoformat() if reservation.reserved_from else None,
+                    "reserved_until": reservation.reserved_until.isoformat() if reservation.reserved_until else None,
                     "deposit_amount": str(reservation.deposit_amount),
                 }
         return None

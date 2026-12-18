@@ -77,11 +77,14 @@ jobs:
           AdminPassword=$($env:ERP_ADMIN_PASSWORD)
           Port=$($env:ERP_PORT)
           "@
-          $ini | Out-File -FilePath build/package/templates/install-answer.ini -Encoding utf8
+          # المثبّت يقرأ install-answer.ini من جذر البرنامج (-AppRoot = جذر الريبو).
+          # كتابته داخل build/package/templates كانت تعني أن الملف لا يُقرأ أصلًا،
+          # فالرن يمرّ بحساب مدير افتراضي بلا كلمة سر ولا يُنشئه.
+          $ini | Out-File -FilePath install-answer.ini -Encoding utf8
           # لا تُطبع قيم المفاتيح: كلمة السر موجودة داخل DatabaseUrl نفسها
           # (postgresql://user:pass@host/db)، فالتمويه على «Password=» وحده
           # كان يسيبها ظاهرة في اللوج. نطبع أسماء المفاتيح فقط.
-          Get-Content build/package/templates/install-answer.ini | ForEach-Object {
+          Get-Content install-answer.ini | ForEach-Object {
             if ($_ -match '^\s*([A-Za-z]+)\s*=') { "$($Matches[1])=***" } else { '***' }
           } | Write-Host
 
@@ -97,7 +100,9 @@ jobs:
           # فبيوقف بـ«لازم عنوان قاعدة البيانات» — ده اللي حصل في الرن 50361960864.
           powershell -NoProfile -ExecutionPolicy Bypass -File build/package/templates/install-admrail.ps1 `
             -AppRoot "$env:GITHUB_WORKSPACE" `
-            -DatabaseUrl "postgresql://$($env:ERP_DB_USER):$($env:PGPASSWORD)@127.0.0.1:5432/$($env:ERP_DB_NAME)"
+            -DatabaseUrl "postgresql://$($env:ERP_DB_USER):$($env:PGPASSWORD)@127.0.0.1:5432/$($env:ERP_DB_NAME)" `
+            -AdminUsername "verify_owner" `
+            -AdminPassword $env:ERP_ADMIN_PASSWORD
           if ($LASTEXITCODE -ne 0) { Write-Error "install-admrail.ps1 exited $LASTEXITCODE"; exit 1 }
           Write-Host "installer exit code: 0"
 
@@ -127,6 +132,44 @@ jobs:
           }
           if (-not $ok) { Write-Error "the app did not answer on port $($env:ERP_PORT) within 120s"; exit 1 }
           Write-Host "app answered on 127.0.0.1:$($env:ERP_PORT)"
+
+      - name: Prove the admin account exists and the credentials work
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $body = @{ username = 'verify_owner'; password = $env:ERP_ADMIN_PASSWORD } | ConvertTo-Json
+          try {
+            $resp = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/api/auth/login/" `
+              -ContentType 'application/json' -Body $body -TimeoutSec 30
+          } catch {
+            Write-Error ("فشل الدخول بحساب المدير: " + $_.Exception.Message)
+            exit 1
+          }
+          $keys = ($resp.PSObject.Properties.Name -join ",")
+          $who = ""
+          try { $who = [string]$resp.user.username } catch { $who = "" }
+          if ($who -and $who -ne 'verify_owner') {
+            Write-Error ("الدخول رجع مستخدمًا مختلفًا: " + $who)
+            exit 1
+          }
+          if ($resp.token) {
+            Write-Host "الدخول نجح بحساب المدير وأعاد رمز جلسة."
+            exit 0
+          }
+          if ($resp.mfa_enrollment_required -or $resp.mfa_required) {
+            Write-Host ("كلمة سر المدير صحيحة، والحساب طالب خطوة MFA (" + $keys + ") — الحساب موجود والدخول يعمل.")
+            exit 0
+          }
+          Write-Error ("رد غير متوقع من مسار الدخول: " + $keys)
+          exit 1
+
+      - name: Remove the silent answers file (holds the admin password)
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path install-answer.ini) { Remove-Item install-answer.ini -Force }
+          if (Test-Path install-answer.ini) { Write-Error "ملف الإجابات لسه موجود — فيه كلمة سر المدير"; exit 1 }
+          Write-Host "حُذف install-answer.ini."
 
       - name: Summary
         shell: pwsh

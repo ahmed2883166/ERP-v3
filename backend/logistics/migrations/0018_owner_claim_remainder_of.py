@@ -5,15 +5,21 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('logistics', '0017_remove_ownerclaimsettlement_uq_owner_claim_settlement_posted'),
+        ("logistics", "0017_remove_ownerclaimsettlement_uq_owner_claim_settlement_posted"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='ownerclaim',
-            name='remainder_of',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='remainder_claims', to='logistics.ownerclaim', verbose_name='باقي المطالبة'),
+            model_name="ownerclaim",
+            name="remainder_of",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="remainder_claims",
+                to="logistics.ownerclaim",
+                verbose_name="باقي المطالبة",
+            ),
         ),
     ]

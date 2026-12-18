@@ -2165,6 +2165,7 @@ function Update-InstallTabText {
 
 function Invoke-Headless {
     param([string]$Mode)
+    $script:HeadlessFailed = $false
     if ($Mode -eq "Start") {
         try {
             $status = Get-ErpStatus
@@ -2176,12 +2177,13 @@ function Invoke-Headless {
             $url = Open-ErpBrowser
             Write-Host ("ERP-v3 يعمل: " + $url)
         } catch {
+            $script:HeadlessFailed = $true
             [void][System.Windows.Forms.MessageBox]::Show($_.Exception.Message, "تعذّر تشغيل ERP-v3", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error, [System.Windows.Forms.MessageBoxDefaultButton]::Button1, [System.Windows.Forms.MessageBoxOptions]::RtlReading)
         }
         return
     }
     if ($Mode -eq "Stop") {
-        try { Stop-ErpServer } catch { Write-Host $_.Exception.Message }
+        try { Stop-ErpServer } catch { $script:HeadlessFailed = $true; Write-Host $_.Exception.Message }
         return
     }
     if ($Mode -eq "SelfTest") {
@@ -2194,9 +2196,19 @@ function Invoke-Headless {
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
-if ($StartServer) { Invoke-Headless -Mode "Start"; exit 0 }
-if ($StopServer) { Invoke-Headless -Mode "Stop"; exit 0 }
-if ($SelfTest) { Invoke-Headless -Mode "SelfTest"; exit 0 }
+# قفل نسخة واحدة: نسختان متوازيتان على نفس التثبيت = قاعدة بيانات متضاربة
+$instanceLock = Enter-ToolkitSingleInstance -Name "owner-toolkit"
+if (-not $instanceLock) {
+    Write-Host "أداة المالك تعمل بالفعل على هذا التثبيت. أقفل النسخة التانية الأول." -ForegroundColor Yellow
+    exit 2
+}
+try {
+    if ($StartServer) { Invoke-Headless -Mode "Start"; exit (Get-HeadlessExitCode -Failed $script:HeadlessFailed) }
+    if ($StopServer) { Invoke-Headless -Mode "Stop"; exit (Get-HeadlessExitCode -Failed $script:HeadlessFailed) }
+    if ($SelfTest) { Invoke-Headless -Mode "SelfTest"; exit (Get-HeadlessExitCode -Failed $script:HeadlessFailed) }
+} finally {
+    Exit-ToolkitSingleInstance -Lock $instanceLock
+}
 
 try {
     $window = Build-ToolkitWindow

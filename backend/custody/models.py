@@ -142,7 +142,8 @@ class Custody(models.Model):
         posted = self.settlements.filter(status=CustodySettlement.Status.POSTED)
         covered = posted.aggregate(total=Sum("covered_expense"))["total"] or Decimal("0")
         returned = posted.aggregate(total=Sum("returned_amount"))["total"] or Decimal("0")
-        return covered + returned
+        shortage = posted.aggregate(total=Sum("shortage_amount"))["total"] or Decimal("0")
+        return covered + returned + shortage
 
     @property
     def remaining_balance(self) -> Decimal:
@@ -184,6 +185,12 @@ class CustodySettlement(models.Model):
     # المستحق للموظف (مصروفات موثقة زادت عن المتبقي) — حساب 2200.
     payable_amount = models.DecimalField("المستحق للموظف", **MONEY, default=Decimal("0"))
     returned_amount = models.DecimalField("المرتجع النقدي", **MONEY, default=Decimal("0"))
+    # العجز: جزء من العهدة لم يُغطَّ بمصروف موثّق ولم يُردّ نقدًا. يُحمَّل
+    # على الموظف ذمةً مدينة على حساب 1155 المستقل عن سلف الموظفين، بسبب
+    # مكتوب — بدونه تبقى العهدة معلّقة إلى الأبد وتمنع صرف عهدة جديدة.
+    # لا خصم تلقائي من المرتب: لا سجل سلفة مرتبط بالعجز بعد.
+    shortage_amount = models.DecimalField("العجز المحمّل على الموظف", **MONEY, default=Decimal("0"))
+    shortage_reason = models.CharField("سبب العجز", max_length=255, blank=True, default="")
     treasury_account = models.ForeignKey(
         "treasury.TreasuryAccount",
         on_delete=models.PROTECT,

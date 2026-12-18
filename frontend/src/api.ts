@@ -3927,6 +3927,9 @@ export interface CustodySettlement {
   covered_expense: number;
   payable_amount: number;
   returned_amount: number;
+  /** العجز المحمّل على الموظف (1150) وسببه. */
+  shortage_amount: number;
+  shortage_reason?: string;
   status: string;
   lines: CustodySettlementLine[];
 }

@@ -45,6 +45,8 @@ class CustodySettlementSerializer(CompanyScopedRelatedFieldsMixin, serializers.M
             "covered_expense",
             "payable_amount",
             "returned_amount",
+            "shortage_amount",
+            "shortage_reason",
             "treasury_account",
             "expense_journal",
             "return_transaction",
@@ -155,6 +157,9 @@ class CustodySettleSerializer(CompanyScopedRelatedFieldsMixin, serializers.Seria
     lines = CustodySettlementLineInputSerializer(many=True, required=False, default=list)
     # نص لأن الشاشة ترسل "" حين لا مرتجع؛ يُحوَّل إلى رقم في validate.
     returned_amount = serializers.CharField(required=False, allow_blank=True, default="")
+    # العجز المحمّل على الموظف (1155) — يحتاج سببًا مكتوبًا.
+    shortage_amount = serializers.CharField(required=False, allow_blank=True, default="")
+    shortage_reason = serializers.CharField(required=False, allow_blank=True, default="", max_length=255)
     treasury_account = serializers.PrimaryKeyRelatedField(
         queryset=TreasuryAccount.objects.all(), required=False, allow_null=True
     )
@@ -172,12 +177,32 @@ class CustodySettleSerializer(CompanyScopedRelatedFieldsMixin, serializers.Seria
             raise serializers.ValidationError("المرتجع النقدي لا يكون سالبًا.")
         return amount
 
+    def validate_shortage_amount(self, value):
+        text = (value or "").strip()
+        if not text:
+            return None
+        try:
+            amount = Decimal(text)
+        except Exception:
+            raise serializers.ValidationError("مبلغ العجز غير صحيح.") from None
+        if amount < 0:
+            raise serializers.ValidationError("مبلغ العجز لا يكون سالبًا.")
+        return amount
+
     def validate(self, attrs):
         returned = attrs.get("returned_amount")
+        shortage = attrs.get("shortage_amount")
+        reason = (attrs.get("shortage_reason") or "").strip()
         if returned and attrs.get("treasury_account") is None:
             raise serializers.ValidationError({"treasury_account": "المرتجع النقدي يحتاج حساب خزينة."})
-        if not attrs.get("lines") and not returned:
-            raise serializers.ValidationError({"lines": "أضف سطر مصروف واحدًا على الأقل أو مرتجعًا نقديًا."})
+        if shortage and not reason:
+            raise serializers.ValidationError(
+                {"shortage_reason": "سبب العجز مطلوب — العجز يُحمَّل على الموظف ذمةً مدينة (1155)."}
+            )
+        if reason and not shortage:
+            raise serializers.ValidationError({"shortage_amount": "سبب العجز مذكور بلا مبلغ عجز."})
+        if not attrs.get("lines") and not returned and not shortage:
+            raise serializers.ValidationError({"lines": "أضف سطر مصروف واحدًا على الأقل أو مرتجعًا نقديًا أو عجزًا محمّلًا."})
         return attrs
 
 

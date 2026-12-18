@@ -37,8 +37,9 @@ class LoanDisbursementDateTests(HrTestBase):
         self.assertEqual(loan.issue_date, datetime.date(2027, 1, 1))
 
     def test_installments_start_from_disbursement_date_not_issue_date(self):
-        # إصدار 1 يناير وصرف فعلي 15 مارس: أول قسط 15 مارس لا 1 يناير،
-        # فلا تظهر أقساط مستحقة قبل استلام الموظف السلفة.
+        # إصدار 1 يناير وصرف فعلي 15 مارس: أول قسط 15 أبريل (بعد شهر من
+        # الصرف، بند M-050) لا 1 يناير، فلا تظهر أقساط مستحقة قبل استلام
+        # الموظف السلفة ولا في شهر الصرف نفسه.
         emp = self._employee()
         self._fund("100000")
         loan = EmployeeLoan.objects.create(
@@ -60,9 +61,9 @@ class LoanDisbursementDateTests(HrTestBase):
         self.assertEqual(
             [row.due_date for row in created],
             [
-                datetime.date(2027, 3, 15),
                 datetime.date(2027, 4, 15),
                 datetime.date(2027, 5, 15),
+                datetime.date(2027, 6, 15),
             ],
         )
 

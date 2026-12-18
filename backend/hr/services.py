@@ -2961,14 +2961,17 @@ def disburse_loan(
             "outstanding_balance",
         )
     )
-    # أول قسط بتاريخ الصرف نفسه (السياسة القائمة)، وكل قسط تالٍ بعد
-    # شهر من تاريخ الصرف مع تقييد اليوم بنهاية الشهر القصير.
+    # أول قسط بعد شهر من تاريخ الصرف (بند 18/12 M-050): كان يستحق بتاريخ
+    # الصرف نفسه، فيُخصم من مرتب الشهر الذي استلم فيه الموظف السلفة — وأحيانًا
+    # من مرتب صُرف قبل خروج النقد — فيتكرر الخصم في شهر الصرف. الآن الشهر
+    # الذي صُرفت فيه السلفة لا يخصم منها شيئًا، وكل قسط تالٍ بعد شهر من
+    # تاريخ الصرف مع تقييد اليوم بنهاية الشهر القصير.
     created = []
     for index in range(loan.installment_count):
         created.append(
             LoanInstallment.objects.create(
                 loan=loan,
-                due_date=_add_months_clamped(disbursement_date, index),
+                due_date=_add_months_clamped(disbursement_date, index + 1),
                 amount=last_installment if index == loan.installment_count - 1 else installment_amount,
             )
         )

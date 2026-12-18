@@ -1,4 +1,4 @@
-# إيقاف ERP-v3 على الشبكة المحلية (Windows) — يوقف الحاويات ويبقي البيانات
+﻿# إيقاف ERP-v3 على الشبكة المحلية (Windows) — يوقف الحاويات ويبقي البيانات
 # الاستخدام: .\stop-lan.ps1
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot

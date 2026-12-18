@@ -1,4 +1,4 @@
-# فحص نسخة ويندوز على قاعدة PostgreSQL فارغة مخصصة للاختبار فقط.
+﻿# فحص نسخة ويندوز على قاعدة PostgreSQL فارغة مخصصة للاختبار فقط.
 param(
     [Parameter(Mandatory=$true)] [string]$DatabaseUrl,
     [string]$Dist = "$PSScriptRoot\out\erp_entry.dist",

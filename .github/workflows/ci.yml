@@ -49,6 +49,9 @@ jobs:
       - name: Package output guard tests
         # حارس مجلد الحزمة: مسح مجلد فيه برنامج أو بيانات يُرفض. لا يحتاج قاعدة بيانات.
         run: python build/package/test_guard.py
+      - name: Windows file encoding tests
+        # BOM للنصوص العربية وCRLF لملفات الأوامر — تشويه PowerShell 5.1 يفسد المسارات.
+        run: python tools/owner-toolkit/py/test_file_encoding.py
 
   # ————— فحوصات Django والهجرات —————
   checks:

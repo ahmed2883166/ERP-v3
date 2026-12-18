@@ -1,4 +1,4 @@
-<#
+﻿<#
   فاحص المتغيرات المحجوزة في PowerShell.
   يمسك أي إسناد أو تعريف لمعامل باسم متغير محجوز — وده اللي كسر النافذة:
   «Cannot overwrite variable Host because it is read-only or constant.»

@@ -38,9 +38,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { Write-Error "compileall failed"; exit 1 }
           Write-Host "compileall OK"
 
+      # powershell.exe (5.1) مش pwsh: pwsh بيقرا UTF-8 افتراضيًا فيخفي عيب
+      # الملفات العربية المحفوظة بلا BOM — وده بالظبط اللي بيقع عند العميل.
       - name: Backup script static parse (no execution)
-        shell: pwsh
+        shell: powershell
         run: |
+          $ErrorActionPreference = 'Stop'
+          Write-Host ("host: " + $PSVersionTable.PSVersion.ToString())
           $files = Get-ChildItem -Recurse -Filter *.ps1 -ErrorAction SilentlyContinue
           Write-Host ("ps1 files found: " + $files.Count)
           $bad = 0

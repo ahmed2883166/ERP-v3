@@ -223,6 +223,11 @@ def compute_doc_totals(lines, invoice_discount=Decimal("0")):
     الخصم على مستوى المستند يوزَّع على البنود بنسبة كل بند من الإجمالي،
     والضريبة تُحسب على صافي كل بند بعد حصته من الخصم.
     يعيد (subtotal, discount_total, tax_total, total).
+
+    دلالة الحقول موحدة في كل مستندات البيع (فاتورة/مرتجع/أمر/عرض):
+    subtotal = مجموع إجماليات البنود بعد خصم البند وقبل خصم المستند،
+    discount_total = خصم المستند وحده، وخصم البنود يُقرأ من
+    line_discount_total(document).
     """
     subtotal = Decimal("0")
     for line in lines:
@@ -1991,6 +1996,9 @@ def check_credit_limit(invoice: SalesInvoice, *, allow_over_limit=False, actor=N
     القاعدة: حد الائتمان صفر يعني بلا حد. التجاوز مرفوض افتراضيًا؛
     والتجاوز الصريح (allow_over_limit) مسموح فقط من المدير المعتمِد
     (الواجهة تتحقق من صلاحية retail:approve) ويُسجَّل في التدقيق.
+
+    الدفعات المقدمة القابلة للاستهلاك التلقائي تُخصم من التعرض: الترحيل
+    يُسوّيها مع 2140 بعد الفحص، فحسابها هنا يجعل الفحص يطابق ما سيُقيَّد.
     """
     if invoice.payment_method != SalesInvoice.PaymentMethod.CREDIT:
         return
@@ -2032,7 +2040,7 @@ def check_credit_limit(invoice: SalesInvoice, *, allow_over_limit=False, actor=N
             return
         raise ValueError(
             f"تجاوز حد الائتمان للعميل {customer.name}: المستحق الحالي "
-            f"{outstanding} + الفاتورة {invoice.total} = {new_total} "
+            f"{outstanding} + الفاتورة {net_invoice} = {new_total} "
             f"يتجاوز الحد {customer.credit_limit}."
         )
 
@@ -4303,13 +4311,49 @@ def convert_quotation_to_order(quotation: SalesQuotation, *, created_by=None, br
     return order
 
 
+def _requested_order_lines(all_lines, line_quantities):
+    """بنود الأمر وكمياتها في هذه الفاتورة — كل المتبقي أو المطلوب جزئيًا.
+
+    يرفض بندًا لا يخص الأمر، وكمية صفرًا أو سالبة، وكمية تتجاوز المتبقي
+    غير المفوتر — فلا تُحجز كمية مرتين ولا تُفوتر أكثر مما أُمر به.
+    """
+    remaining = {line.pk: line.quantity - line.invoiced_quantity for line in all_lines}
+    if not line_quantities:
+        return [(line, remaining[line.pk]) for line in all_lines if remaining[line.pk] > 0]
+    requested = []
+    for line in all_lines:
+        if line.pk not in line_quantities:
+            continue
+        quantity = Decimal(str(line_quantities[line.pk])).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
+        if quantity <= 0:
+            raise ValueError("كمية التحويل الجزئي يجب أن تكون أكبر من صفر — احذف البند بدلًا من تصفيره.")
+        if quantity > remaining[line.pk]:
+            raise ValueError(
+                f"الكمية المطلوبة من {line.product.name} ({quantity}) أكبر من المتبقي غير المفوتر "
+                f"({remaining[line.pk]})."
+            )
+        requested.append((line, quantity))
+    unknown = set(line_quantities) - {line.pk for line in all_lines}
+    if unknown:
+        raise ValueError("بند التحويل لا يخص هذا الأمر.")
+    if not requested:
+        raise ValueError("حدد كمية لبند واحد على الأقل من بنود الأمر.")
+    return requested
+
+
 @transaction.atomic
-def convert_order_to_invoice(order: SalesOrder, *, created_by=None, invoice_date=None, branch=None) -> SalesInvoice:
+def convert_order_to_invoice(
+    order: SalesOrder, *, created_by=None, invoice_date=None, branch=None, line_quantities=None
+) -> SalesInvoice:
     """إنشاء فاتورة مسودة من أمر بيع — بالكميات غير المُفوترة فقط.
 
     لا ترحيل هنا (الفاتورة مسودة)، فلا ازدواج في القيد أو المخزون.
 
     branch: الفرع النشط للطلب (None = كل الفروع) — أمر فرع آخر مرفوض.
+    line_quantities: تحويل جزئي — {معرّف بند الأمر: الكمية المطلوبة}.
+    None أو فراغ = فوترة كل المتبقي (السلوك القديم). الكمية المطلوبة
+    لا تتجاوز المتبقي على البند، والبند غير المذكور لا يُفوتَر في هذه
+    الفاتورة، فتُفوتر بقية الكمية في تحويل لاحق.
     """
     assert_document_branch(order, branch, label="أمر البيع")
     # قفل صف الأمر: تحويلان متزامنان كانا يُنشئان فاتورتين لنفس الكمية.
@@ -4325,24 +4369,38 @@ def convert_order_to_invoice(order: SalesOrder, *, created_by=None, invoice_date
     remaining = [line for line in all_lines if line.quantity - line.invoiced_quantity > 0]
     if not remaining:
         raise ValueError("كل بنود الأمر مُفوترة بالفعل.")
+    requested = _requested_order_lines(all_lines, line_quantities)
     # خصم المستند على الأمر يوزَّع على الفواتير بنسبة قيمة ما فُوتر:
-    # حصة هذه الفاتورة = الخصم الكلي − حصة ما سبق فوترته (مقربة)،
-    # فمجموع حصص الفواتير يساوي خصم الأمر بالمليم بلا ازدواج ولا بقايا.
+    # حصة هذه الفاتورة = حصة الكمية المفوترة بعد هذه الفاتورة − حصة ما
+    # سبق فوترته (كلتاهما مقربة)، فمجموع حصص الفواتير يساوي خصم الأمر
+    # بالمليم بلا ازدواج ولا بقايا — في التحويل الكلي والجزئي سواء.
     # القيمة = إجمالي البند (بعد خصم البند) بنسبة الكمية المفوترة منه.
     order_discount = (order.discount_total or Decimal("0")).quantize(CENT, rounding=ROUND_HALF_UP)
     total_value = sum((line.line_total or Decimal("0") for line in all_lines), Decimal("0"))
-    before_value = sum(
-        (
-            (line.line_total or Decimal("0")) * min(line.invoiced_quantity, line.quantity) / line.quantity
-            for line in all_lines
-            if line.quantity
-        ),
-        Decimal("0"),
-    )
+
+    def _value_of(quantities):
+        return sum(
+            (
+                (line.line_total or Decimal("0")) * quantity / line.quantity
+                for line, quantity in quantities
+                if line.quantity
+            ),
+            Decimal("0"),
+        )
+
+    before_value = _value_of([(line, min(line.invoiced_quantity, line.quantity)) for line in all_lines])
+    after_value = before_value + _value_of(requested)
+
+    def _share(value):
+        if total_value <= 0 or order_discount <= 0:
+            return Decimal("0")
+        return min(
+            max((order_discount * value / total_value).quantize(CENT, rounding=ROUND_HALF_UP), Decimal("0")),
+            order_discount,
+        )
+
     if total_value > 0 and order_discount > 0:
-        prior_share = (order_discount * before_value / total_value).quantize(CENT, rounding=ROUND_HALF_UP)
-        prior_share = min(max(prior_share, Decimal("0")), order_discount)
-        discount_share = order_discount - prior_share
+        discount_share = _share(after_value) - _share(before_value)
     else:
         discount_share = order_discount
     invoice = SalesInvoice.objects.create(
@@ -4359,8 +4417,7 @@ def convert_order_to_invoice(order: SalesOrder, *, created_by=None, invoice_date
         discount_total_fc=discount_share,
         created_by=created_by,
     )
-    for line in remaining:
-        qty = line.quantity - line.invoiced_quantity
+    for line, qty in requested:
         SalesInvoiceLine.objects.create(
             invoice=invoice,
             product=line.product,
@@ -4371,7 +4428,7 @@ def convert_order_to_invoice(order: SalesOrder, *, created_by=None, invoice_date
             if line.quantity
             else Decimal("0"),
         )
-        line.invoiced_quantity = line.quantity
+        line.invoiced_quantity = min(line.invoiced_quantity + qty, line.quantity)
         line.save(update_fields=["invoiced_quantity"])
     apply_sales_invoice_adjustments(invoice)
     compute_invoice_totals(invoice)

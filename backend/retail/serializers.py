@@ -12,6 +12,7 @@ from core.validation import line_tax_rate_error
 from partners.models import Customer
 from permissions.services import user_has_permission_in_request
 from treasury.models import TreasuryAccount
+from warehouses.models import StorageLocation, Warehouse
 
 from .accounts import PRODUCT_ACCOUNT_FIELDS, PRODUCT_ACCOUNT_KINDS, PRODUCT_ACCOUNT_LABELS
 from .models import (
@@ -2946,15 +2947,44 @@ class SalesInvoiceReasonSerializer(CompanyScopedRelatedFieldsMixin, serializers.
 
 
 class SalesInvoicePostSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
-    """ترحيل فاتورة بيع: تجاوز حد الائتمان Boolean صريح لا نص."""
+    """ترحيل فاتورة بيع: تجاوز حد الائتمان Boolean صريح، ومخزن/موقع الصرف.
+
+    المخزن اختياري: المفقود يُحلّ إلى المخزن الافتراضي للفرع. تمريره
+    يجعل بيع مخزن غير الافتراضي ممكنًا من الشاشة والـAPI — الرصيد
+    يُقرأ من مخزن الصرف لا من الافتراضي.
+    """
 
     allow_over_limit = serializers.BooleanField(required=False, default=False)
+    warehouse = serializers.PrimaryKeyRelatedField(queryset=Warehouse.objects.all(), required=False, allow_null=True)
+    location = serializers.PrimaryKeyRelatedField(
+        queryset=StorageLocation.objects.all(), required=False, allow_null=True
+    )
+
+
+class SalesOrderConvertLineSerializer(serializers.Serializer):
+    """كمية بند في تحويل جزئي: معرّف بند الأمر وكمية موجبة."""
+
+    line = serializers.IntegerField(min_value=1)
+    quantity = serializers.DecimalField(max_digits=14, decimal_places=3, min_value=Decimal("0.001"))
 
 
 class SalesOrderConvertSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
-    """تحويل أمر بيع إلى فاتورة: تاريخ الفاتورة اختياري ويقبل ""."""
+    """تحويل أمر بيع إلى فاتورة: تاريخ اختياري، وكميات بنود للتحويل الجزئي.
+
+    بلا lines = فوترة كل المتبقي (السلوك القديم). ومعها تُفوتر الكميات
+    المذكورة فقط، والبند غير المذكور يبقى قابلًا للفوترة لاحقًا.
+    """
 
     invoice_date = BlankableDateField()
+    lines = SalesOrderConvertLineSerializer(many=True, required=False, allow_null=True)
+
+    def validate_lines(self, value):
+        if not value:
+            return None
+        ids = [row["line"] for row in value]
+        if len(ids) != len(set(ids)):
+            raise serializers.ValidationError("بند مكرر في التحويل — اجمع كميته في سطر واحد.")
+        return value
 
 
 class CustomerAdvanceRecognizeSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
@@ -3061,6 +3091,12 @@ class PosSaleSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer)
     customer = serializers.PrimaryKeyRelatedField(queryset=Customer.objects.all(), required=False, allow_null=True)
     items = PosItemSerializer(many=True)
     payments = PosPaymentSerializer(many=True, required=False, allow_null=True)
+    # مخزن/موقع الصرف: المفقود يُحلّ إلى الافتراضي — والمحدد يجعل بيع
+    # نقطة البيع من مخزن غير الافتراضي ممكنًا.
+    warehouse = serializers.PrimaryKeyRelatedField(queryset=Warehouse.objects.all(), required=False, allow_null=True)
+    location = serializers.PrimaryKeyRelatedField(
+        queryset=StorageLocation.objects.all(), required=False, allow_null=True
+    )
     invoice_discount = serializers.DecimalField(
         max_digits=18, decimal_places=2, min_value=Decimal("0"), required=False, default=Decimal("0")
     )
@@ -3092,6 +3128,12 @@ class PosPreviewSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializ
         max_digits=18, decimal_places=2, min_value=Decimal("0"), required=False, default=Decimal("0")
     )
     price_overrides = PosPriceOverrideSerializer(many=True, required=False, allow_null=True)
+    # شاشة البيع ترسل مخزن/موقع الصرف للبيع والمعاينة معًا؛ المعاينة لا
+    # تكتب شيئًا فتقبلهما وتهملهما — رفضهما كان يكسر الشاشة.
+    warehouse = serializers.PrimaryKeyRelatedField(queryset=Warehouse.objects.all(), required=False, allow_null=True)
+    location = serializers.PrimaryKeyRelatedField(
+        queryset=StorageLocation.objects.all(), required=False, allow_null=True
+    )
 
     def validate_items(self, value):
         if not value:

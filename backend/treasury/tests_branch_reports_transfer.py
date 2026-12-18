@@ -132,7 +132,10 @@ class TreasuryBranchReportsTransferTests(TestCase):
             self.assertEqual(resp.status_code, 200, resp.content)
             rows = resp.data["results"] if isinstance(resp.data, dict) else resp.data
             self.assertEqual([r["id"] for r in rows], [transfer.pk])
-        # مستخدم فرع لا ينشئ تحويلًا لفرع آخر.
+        # التحويل بين الفروع مدعوم: مستخدم فرع أ يُحوّل من خزينته إلى
+        # خزينة فرع ب (M-108) — القيد على المصدر وحده.
+        self._receipt(self.cash_a, "1000")
+        before_b = TreasuryAccount.objects.get(pk=self.cash_b.pk).current_balance
         resp = self._client(self.user_a).post(
             "/api/treasury/transfers/",
             {
@@ -143,7 +146,23 @@ class TreasuryBranchReportsTransferTests(TestCase):
             },
             format="json",
         )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.cash_b.refresh_from_db()
+        self.assertEqual(self.cash_b.current_balance, before_b + Decimal("100"))
+
+        # لكن لا يُخرج مالًا من خزينة فرع آخر: المصدر خارج نطاقه.
+        resp = self._client(self.user_b).post(
+            "/api/treasury/transfers/",
+            {
+                "from_account": self.cash_a.pk,
+                "to_account": self.cash_b.pk,
+                "amount": "50",
+                "transfer_date": str(self.today),
+            },
+            format="json",
+        )
         self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("المصدر", resp.data["detail"])
         # فرع الاستقبال يرى التحويل لكن لا يعكسه؛ فرع الإرسال يعكس.
         resp = self._client(self.user_b).post(f"/api/treasury/transfers/{transfer.pk}/reverse/", {}, format="json")
         self.assertEqual(resp.status_code, 403, resp.content)

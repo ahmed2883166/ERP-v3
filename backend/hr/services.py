@@ -762,27 +762,51 @@ def calculate_payroll_cycle(cycle_id, actor=None):
         attendance_unpaid_dates = {
             record.work_date for record in attendance if record.status == AttendanceRecord.Status.UNPAID_LEAVE
         }
-        unpaid_dates = {
-            record.work_date
-            for record in attendance
-            if record.status in (AttendanceRecord.Status.ABSENT, AttendanceRecord.Status.UNPAID_LEAVE)
-        }
         approved_unpaid = [
-            (leave.start_date, leave.end_date)
+            (leave.start_date, leave.end_date, leave.days)
             for leave in approved_leaves_by_employee.get(employee.pk, [])
             if leave.kind == LeaveRequest.Kind.UNPAID
             and leave.start_date <= employment_end
             and leave.end_date >= employment_start
         ]
+        # نصيب عدم الأجر لكل تاريخ: الغياب المسجَّل (غياب/بلا أجر في
+        # الحضور) يوم كامل، والإجازة المعتمدة يوم كامل لكل تاريخ تقويمي
+        # تغطيه — **ما عدا** نصف يوم صريح على تاريخ واحد (أيام أقل من 1)
+        # فيُخصم نصيبه لا يومًا كاملًا. الإجازات متعددة الأيام والعابرة
+        # للشهور تبقى كما كانت: وحدة لكل تاريخ تغطيه بلا توزيع متوسط،
+        # وحقل «الأيام» قد يكون عدد أيام العمل (أقل من مدة التقويم) وهذا
+        # سلوك قائم لا يُعاد تفسيره.
+        unpaid_units_by_date = {}
+        for record in attendance:
+            if record.status in (AttendanceRecord.Status.ABSENT, AttendanceRecord.Status.UNPAID_LEAVE):
+                unpaid_units_by_date[record.work_date] = Decimal("1")
         approved_unpaid_dates = set()
-        for leave_start, leave_end in approved_unpaid:
+        leave_units_by_date = {}
+        for leave_start, leave_end, leave_days in approved_unpaid:
             day = max(leave_start, employment_start)
             final_day = min(leave_end, employment_end)
+            days_in_range = []
             while day <= final_day:
-                unpaid_dates.add(day)
-                approved_unpaid_dates.add(day)
+                days_in_range.append(day)
                 day += timedelta(days=1)
-        payable_days = max(Decimal("0"), base_payable_days - Decimal(len(unpaid_dates)))
+            if not days_in_range:
+                continue
+            approved_unpaid_dates.update(days_in_range)
+            share = Decimal("1")
+            if len(days_in_range) == 1 and leave_days is not None:
+                try:
+                    requested = Decimal(str(leave_days))
+                except (InvalidOperation, TypeError, ValueError):
+                    requested = Decimal("1")
+                if Decimal("0") < requested < Decimal("1"):
+                    share = requested
+            for leave_day in days_in_range:
+                leave_units_by_date[leave_day] = max(leave_units_by_date.get(leave_day, Decimal("0")), share)
+                # غياب كامل على نفس التاريخ يبقى يومًا كاملًا (الأولوية له).
+                unpaid_units_by_date[leave_day] = max(unpaid_units_by_date.get(leave_day, Decimal("0")), share)
+        unpaid_units = sum(unpaid_units_by_date.values(), Decimal("0"))
+        unpaid_leave_units = sum(leave_units_by_date.values(), Decimal("0"))
+        payable_days = max(Decimal("0"), base_payable_days - min(unpaid_units, base_payable_days))
         try:
             daily_divisor = Decimal(
                 str((cycle.rule_set.configuration if cycle.rule_set_id else {}).get("monthly_daily_divisor", 30))
@@ -804,8 +828,11 @@ def calculate_payroll_cycle(cycle_id, actor=None):
             or employee.employment_status == Employee.EmploymentStatus.UNPAID_LEAVE
         )
         unpaid_leave_dates = approved_unpaid_dates | attendance_unpaid_dates
+        # «شهر كامل بلا أجر» يُقاس بنصيب **الإجازة** على الشهر كله: شهر
+        # كل أيامه إجازة نصف يوم = 15 وحدة من 30، ليس شهرًا بلا أجر.
+        # الغياب المسجَّل (ABSENT) لا يُسقط التأمين من تلقاء نفسه.
         unpaid_leave_employee = static_unpaid_leave or (
-            calendar_days > 0 and Decimal(len(unpaid_leave_dates)) >= calendar_days
+            calendar_days > 0 and unpaid_leave_units >= Decimal(calendar_days)
         )
         if unpaid_leave_employee:
             basic_amount = Decimal("0.00")

@@ -245,11 +245,33 @@ class AttachmentModuleScopeTests(AttachmentScopeBase):
         resp = self.upload("hr.employee", self.employee.pk)
         self.assertIn(resp.status_code, (403, 404), resp.content)
 
+    def test_hr_view_without_payroll_cannot_read_employee_document(self):
+        # عقد الموظف والخطاب البنكي يحملان الأجر: hr:view وحدها لا تكفي.
+        hr_user = self.branch_user(
+            "hr-no-payroll",
+            self.branch,
+            [("hr", "view"), ("hr", "edit"), ("attachments", "view"), ("attachments", "create")],
+        )
+        self.client.force_authenticate(user=hr_user)
+        resp = self.client.get(f"/api/attachments/files/{self.contract.pk}/download/")
+        self.assertIn(resp.status_code, (403, 404), resp.content)
+        resp = self.client.get("/api/attachments/files/", format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertNotIn(self.contract.pk, [row["id"] for row in resp.data["results"]])
+        resp = self.upload("hr.employee", self.employee.pk, name="خطاب-بنكي.pdf")
+        self.assertIn(resp.status_code, (403, 404), resp.content)
+
     def test_hr_user_reads_employee_document(self):
         hr_user = self.branch_user(
             "hr-user",
             self.branch,
-            [("hr", "view"), ("hr", "edit"), ("attachments", "view"), ("attachments", "create")],
+            [
+                ("hr", "view"),
+                ("hr", "edit"),
+                ("hr", "view_payroll"),
+                ("attachments", "view"),
+                ("attachments", "create"),
+            ],
         )
         self.client.force_authenticate(user=hr_user)
         resp = self.client.get(f"/api/attachments/files/{self.contract.pk}/download/")

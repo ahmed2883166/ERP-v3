@@ -548,6 +548,7 @@ def _payroll_tax(payload):
             _money("gross", "الإجمالي"),
             _money("taxable_base", "الوعاء الخاضع"),
             _money("tax", "الضريبة"),
+            _money("tax_settlement", "تسوية ضريبية سنوية"),
             _money("net_pay", "الصافي"),
         ],
         rows=list(payload.get("rows") or []),

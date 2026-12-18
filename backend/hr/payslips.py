@@ -284,7 +284,7 @@ def payslip_rows(
     for result in results:
         employee = result.employee
         result_branch = result.branch or employee.branch
-        earnings, deductions, employer_share = [], [], []
+        earnings, deductions, employer_share, tax_adjustments = [], [], [], []
         loan_deducted = Decimal("0")
         for line in result.lines.all():
             item = {
@@ -295,7 +295,11 @@ def payslip_rows(
             }
             if line.code_snapshot.startswith("LOAN-"):
                 loan_deducted += line.amount
-            if line.kind_snapshot == "earning" and not line.display_only:
+            if line.code_snapshot == "TAX-SETTLE":
+                # رد الضريبة السنوي ليس استحقاقًا: يظهر بسطر مستقل باسمه.
+                item["name"] = "رد ضريبة سنوي" if line.kind_snapshot == "earning" else "تسوية ضريبة سنوية"
+                tax_adjustments.append(item)
+            elif line.kind_snapshot == "earning" and not line.display_only:
                 earnings.append(item)
             elif line.kind_snapshot == "deduction" and not line.display_only:
                 deductions.append(item)
@@ -323,12 +327,44 @@ def payslip_rows(
             {
                 "employee": employee_payload,
                 "earnings": earnings,
+                "tax_adjustments": tax_adjustments,
                 "deductions": deductions,
                 "employer_share": employer_share,
                 "totals": {
                     "basic": fmt_money(result.basic_salary_snapshot),
-                    "earnings": fmt_money(result.earnings_total),
-                    "deductions": fmt_money(result.employee_deductions_total),
+                    "earnings": fmt_money(
+                        result.earnings_total
+                        - sum(
+                            (
+                                line.amount
+                                for line in result.lines.filter(
+                                    code_snapshot="TAX-SETTLE", kind_snapshot="earning"
+                                )
+                            ),
+                            Decimal("0"),
+                        )
+                    ),
+                    "deductions": fmt_money(
+                        result.employee_deductions_total
+                        - sum(
+                            (
+                                line.amount
+                                for line in result.lines.filter(
+                                    code_snapshot="TAX-SETTLE", kind_snapshot="deduction"
+                                )
+                            ),
+                            Decimal("0"),
+                        )
+                    ),
+                    "tax_settlement": fmt_money(
+                        sum(
+                            (
+                                line.amount if line.kind_snapshot == "deduction" else -line.amount
+                                for line in result.lines.filter(code_snapshot="TAX-SETTLE")
+                            ),
+                            Decimal("0"),
+                        )
+                    ),
                     "net": fmt_money(result.net_pay),
                     "employer_share": fmt_money(result.employer_share_total),
                     "company_cost": fmt_money(result.company_cost),

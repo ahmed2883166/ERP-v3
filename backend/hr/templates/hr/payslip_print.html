@@ -177,10 +177,32 @@
   </div>
   {% endif %}
 
+  {% if p.tax_adjustments %}
+  <table>
+    <caption>تسوية ضريبية سنوية</caption>
+    <thead>
+      <tr><th style="width:52%">البند</th><th style="width:28%">النوع</th><th class="num" style="width:20%">المبلغ</th></tr>
+    </thead>
+    <tbody>
+      {% for line in p.tax_adjustments %}
+      <tr>
+        <td>{{ line.name }}</td>
+        <td>{{ line.method|default:"—" }}</td>
+        <td class="num">{{ line.amount }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+    <tfoot>
+      <tr><td colspan="2">تسوية ضريبية سنوية</td><td class="num">{{ p.totals.tax_settlement }}</td></tr>
+    </tfoot>
+  </table>
+  {% endif %}
+
   <div class="totals">
     <div class="row"><span>الأساسي وقت الاحتساب</span><span dir="ltr">{{ p.totals.basic }}</span></div>
     <div class="row"><span>إجمالي الاستحقاقات</span><span dir="ltr">{{ p.totals.earnings }}</span></div>
     <div class="row"><span>إجمالي الاستقطاعات</span><span dir="ltr">{{ p.totals.deductions }}</span></div>
+    <div class="row"><span>تسوية ضريبية سنوية</span><span dir="ltr">{{ p.totals.tax_settlement }}</span></div>
     <div class="row net"><span>صافي المستحق</span><span>{{ p.totals.net }} {{ company.currency_symbol }}</span></div>
   </div>
 

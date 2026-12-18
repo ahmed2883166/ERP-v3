@@ -3784,7 +3784,15 @@ def payroll_tax(company, date_from, date_to, branch=None) -> dict:
                     raw = lines["tax"][0].calculation_snapshot.get("taxable_base")
                     taxable = Decimal(str(raw)) if raw is not None else None
                 employees_seen.add(result.employee_id)
-                totals["gross"] += result.earnings_total
+                settlement_lines = [
+                    line for line in result.lines.all() if line.code_snapshot == "TAX-SETTLE"
+                ]
+                refund = sum(
+                    (line.amount for line in settlement_lines if line.kind_snapshot == "earning"),
+                    Decimal("0"),
+                )
+                gross = result.earnings_total - refund
+                totals["gross"] += gross
                 totals["tax"] += tax_amount
                 totals["net_pay"] += result.net_pay
                 if taxable is not None:
@@ -3797,7 +3805,16 @@ def payroll_tax(company, date_from, date_to, branch=None) -> dict:
                         "period_start": str(cycle.period_start),
                         "period_end": str(cycle.period_end),
                         "tax_version": version,
-                        "gross": _money(result.earnings_total),
+                        "gross": _money(gross),
+                        "tax_settlement": _money(
+                            sum(
+                                (
+                                    line.amount if line.kind_snapshot == "deduction" else -line.amount
+                                    for line in settlement_lines
+                                ),
+                                Decimal("0"),
+                            )
+                        ),
                         "taxable_base": _money(taxable) if taxable is not None else None,
                         "tax": _money(tax_amount),
                         "net_pay": _money(result.net_pay),

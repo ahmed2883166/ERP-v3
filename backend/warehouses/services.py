@@ -361,6 +361,34 @@ def _add_batch_quantity(batch, quantity, unit_cost):
     batch.save(update_fields=["quantity", "unit_cost"])
 
 
+def _batch_in_branch(*, company, branch, product, batch):
+    """تشغيلة الفرع المقابلة لنفس رقم التشغيلة — أو رفض صريح.
+
+    التحويل بين فرعين ينقل الكمية إلى تشغيلة مستقلة في فرع الوجهة
+    (معرّف مختلف، نفس الرقم). فبند يحمل تشغيلة فرع آخر لا تُستهلك
+    طبقاتها: تُحلّ تشغيلة الفرع نفسه برقم التشغيلة، وإن لم توجد فالكمية
+    غير موجودة في هذا الفرع فعلًا.
+    """
+    from retail.models import ProductBatch
+
+    counterpart = (
+        ProductBatch.objects.filter(
+            company=company,
+            branch=branch,
+            product=product,
+            batch_number=batch.batch_number,
+        )
+        .order_by("id")
+        .first()
+    )
+    if counterpart is None:
+        raise ValueError(
+            f"التشغيلة {batch.batch_number} من {product.name} غير موجودة في فرع مخزن المصدر — "
+            "لا يمكن تحريك كمية من تشغيلة تخص فرعًا آخر."
+        )
+    return counterpart
+
+
 def _reversal_unit_cost(*, transfer, line, reversal_source, reversal_line_costs, reversal_variance):
     """تكلفة وحدة بند التحويل العكسي.
 
@@ -477,12 +505,24 @@ def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> 
         if line.product.tracking_mode == Product.TrackingMode.BATCH and line.batch_id:
             batch_arg = line.batch
             if cross_branch:
+                # تشغيلة الفرع المستلم نسخة أخرى (معرّف مختلف) عن تشغيلة
+                # فرع المصدر ولو حملت رقم التشغيلة نفسه. بند عكسي بُني من
+                # تشغيلة الأصل لازم يستهلك تشغيلة فرع المصدر المقابلة —
+                # وإلا فُتّش عن طبقات في تشغيلة لا تخص الفرع فرُفض العكس
+                # بـ«عدم كفاية طبقات تكلفة التشغيلة» رغم وجود الكمية.
+                if batch_arg.branch_id != transfer.from_warehouse.branch_id:
+                    batch_arg = _batch_in_branch(
+                        company=transfer.company,
+                        branch=transfer.from_warehouse.branch,
+                        product=line.product,
+                        batch=batch_arg,
+                    )
                 dest_batch = get_or_create_batch(
                     company=transfer.company,
                     branch=transfer.to_warehouse.branch,
                     product=line.product,
-                    batch_number=line.batch.batch_number,
-                    expiry_date=line.batch.expiry_date,
+                    batch_number=batch_arg.batch_number,
+                    expiry_date=batch_arg.expiry_date,
                 )
             else:
                 dest_batch = line.batch
@@ -515,14 +555,16 @@ def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> 
             tracking = line.product.tracking_mode
             if tracking == Product.TrackingMode.BATCH:
                 if line.batch_id:
+                    # batch_arg: تشغيلة فرع المصدر فعلًا (قد تكون المقابلة
+                    # لتشغيلة البند عند تحويل عكسي بين فرعين).
                     consume_batch(
-                        line.batch,
+                        batch_arg,
                         line.quantity,
                         product=line.product,
                         branch=transfer.from_warehouse.branch,
                         company=transfer.company,
                     )
-                    _add_batch_quantity(dest_batch, line.quantity, line.batch.unit_cost)
+                    _add_batch_quantity(dest_batch, line.quantity, batch_arg.unit_cost)
                 else:
                     consumed = consume_batch_fifo(
                         company=transfer.company,

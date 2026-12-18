@@ -6622,6 +6622,36 @@ def ensure_transit_warehouse(company, branch):
     return warehouse
 
 
+def _batch_layers_present(*, company, branch, product, warehouse, batch):
+    """هل للتشغيلة طبقات تكلفة في هذا المخزن؟
+
+    رصيد تشغيلة بلا طبقات موسومة بها (مخزون قديم أُدخل يدويًا، أو طريقة
+    تكلفة لا تنشئ طبقات) يُنقل FIFO كما كان بدل رفض الشحن؛ والوسم على
+    طبقات الوجهة يبقى بالتشغيلة نفسها.
+    """
+    if batch is None:
+        return False
+    qs = StockCostLayer.objects.filter(company=company, branch=branch, product=product, batch=batch, quantity__gt=0)
+    qs = qs.filter(warehouse__isnull=True) if warehouse is None else qs.filter(warehouse=warehouse)
+    return qs.exists()
+
+
+def _shipped_source_batch(transfer, line, item):
+    """تشغيلة فرع المصدر التي وُسمت بها طبقات الشحن (تشغيلة العابر).
+
+    الشحن ينقل الطبقات إلى المخزن العابر موسومة بتشغيلة المصدر؛ الاستلام
+    يستهلك نفس التشغيلة حتى يخرج كل شريحة بتكلفتها. البحث بالمعرّف
+    المحفوظ على البند، وبالرقم في فرع المصدر كاحتياط لبند قديم.
+    """
+    rows = ProductBatch.objects.filter(company=transfer.company, product=line.product)
+    batch_id = item.get("batch_id")
+    if batch_id:
+        row = rows.filter(pk=batch_id).first()
+        if row is not None:
+            return row
+    return rows.filter(branch=transfer.from_branch, batch_number=item["batch_number"]).order_by("id").first()
+
+
 def _validate_transfer_serials(line) -> list:
     """سيريالات بند تحويل: بلا تكرار وعددها يساوي الكمية تمامًا.
 
@@ -6693,28 +6723,13 @@ def ship_stock_transfer(transfer: StockTransfer, *, created_by=None, shipped_dat
             raise ValueError(f"كمية بند {line.product.name} يجب أن تكون أكبر من صفر.")
         if line.product.tracking_mode == Product.TrackingMode.SERIAL:
             _validate_transfer_serials(line)
-        total = transfer_stock(
-            company=transfer.company,
-            from_branch=transfer.from_branch,
-            to_branch=transfer.to_branch,
-            product=line.product,
-            quantity=line.quantity,
-            source_type="stock_transfer",
-            source_id=transfer.number,
-            created_by=created_by,
-            from_warehouse=from_warehouse,
-            to_warehouse=transit,
-        )
-        # التكلفة انتقلت للمخزن العابر التابع لفرع الوجهة عند
-        # الشحن، فالقيد هنا؛ الاستلام داخل فرع الوجهة بلا قيد.
-        _post_transfer_journal(
-            transfer,
-            total,
-            shipped_date or transfer.transfer_date,
-            created_by,
-            entries=[(line.product, total)],
-        )
         tracking = line.product.tracking_mode
+        # التشغيلات تُستهلك من المصدر أولًا، ثم تُنقل كل شريحة وحدها إلى
+        # المخزن العابر موسومة بتشغيلتها. النقل بلا تشغيلة كان يترك طبقات
+        # العابر بلا وسم، فيصل الاستلام إلى الوجهة بطبقات لا تحمل تشغيلة
+        # ويبقى رصيد تشغيلة الوجهة بلا طبقات — فيُرفض البيع منها بـ«طبقات
+        # تكلفة التشغيلة غير كافية» رغم وجود الكمية.
+        consumed = []
         if tracking == Product.TrackingMode.BATCH:
             from .tracking import consume_batch, consume_batch_fifo
 
@@ -6734,8 +6749,49 @@ def ship_stock_transfer(transfer: StockTransfer, *, created_by=None, shipped_dat
                     product=line.product,
                     quantity=line.quantity,
                 )
+        moves = consumed or [(None, line.quantity)]
+        total = Decimal("0")
+        for index, (chunk_batch, chunk_quantity) in enumerate(moves, start=1):
+            total += transfer_stock(
+                company=transfer.company,
+                from_branch=transfer.from_branch,
+                to_branch=transfer.to_branch,
+                product=line.product,
+                quantity=chunk_quantity,
+                source_type="stock_transfer",
+                # مصدر مميّز لكل شريحة: تسوية قيمة طبقات الوجهة تُحسب لكل
+                # (source_type، source_id)، فمشاركة المصدر بين شريحتين
+                # كانت تُعيد ضبط مجموع الشريحة الأولى على قيمة الثانية.
+                source_id=(transfer.number if len(moves) == 1 else f"{transfer.number}#{index}"),
+                created_by=created_by,
+                from_warehouse=from_warehouse,
+                to_warehouse=transit,
+                batch=(
+                    chunk_batch
+                    if _batch_layers_present(
+                        company=transfer.company,
+                        branch=transfer.from_branch,
+                        product=line.product,
+                        warehouse=from_warehouse,
+                        batch=chunk_batch,
+                    )
+                    else None
+                ),
+                to_batch=chunk_batch,
+            )
+        # التكلفة انتقلت للمخزن العابر التابع لفرع الوجهة عند
+        # الشحن، فالقيد هنا؛ الاستلام داخل فرع الوجهة بلا قيد.
+        _post_transfer_journal(
+            transfer,
+            total,
+            shipped_date or transfer.transfer_date,
+            created_by,
+            entries=[(line.product, total)],
+        )
+        if tracking == Product.TrackingMode.BATCH:
             line.shipped_batches = [
                 {
+                    "batch_id": batch.pk,
                     "batch_number": batch.batch_number,
                     "expiry_date": batch.expiry_date.isoformat() if batch.expiry_date else None,
                     "quantity": str(qty),
@@ -6886,20 +6942,13 @@ def receive_stock_transfer(
     receipt.save(update_fields=["number"])
 
     for line, qty, entry in prepared:
-        transfer_stock(
-            company=transfer.company,
-            from_branch=transfer.to_branch,
-            to_branch=transfer.to_branch,
-            product=line.product,
-            quantity=qty,
-            source_type="stock_transfer_receipt",
-            source_id=receipt.number,
-            created_by=created_by,
-            from_warehouse=transfer.transit_warehouse,
-            to_warehouse=to_warehouse,
-        )
         tracking = line.product.tracking_mode
         received_serials = []
+        shipped_batches = []
+        # حركة استلام لكل تشغيلة مشحونة: تشغيلة العابر ← تشغيلة الوجهة،
+        # حتى تصل طبقات الوجهة موسومة بتشغيلتها وبتكلفتها هي — لا أقدم
+        # طبقة في المخزن العابر.
+        moves = []
         if tracking == Product.TrackingMode.BATCH:
             shipped_batches = [dict(item) for item in (line.shipped_batches or [])]
             remaining_qty = qty
@@ -6913,7 +6962,7 @@ def receive_stock_transfer(
                 expiry = item.get("expiry_date")
                 from .tracking import receive_batch
 
-                receive_batch(
+                dest_batch = receive_batch(
                     company=transfer.company,
                     branch=transfer.to_branch,
                     product=line.product,
@@ -6924,8 +6973,51 @@ def receive_stock_transfer(
                 )
                 item["received_quantity"] = str(Decimal(str(item.get("received_quantity", "0"))) + take)
                 remaining_qty -= take
+                moves.append((_shipped_source_batch(transfer, line, item), dest_batch, take))
             if remaining_qty > 0:
                 raise ValueError(f"تشغيلات {line.product.name} المشحونة لا تغطي الكمية المستلمة.")
+        if moves:
+            for index, (source_batch, dest_batch, take) in enumerate(moves, start=1):
+                transfer_stock(
+                    company=transfer.company,
+                    from_branch=transfer.to_branch,
+                    to_branch=transfer.to_branch,
+                    product=line.product,
+                    quantity=take,
+                    source_type="stock_transfer_receipt",
+                    # مصدر مميّز لكل شريحة — تسوية قيمة الطبقات تُحسب لكل
+                    # (source_type، source_id).
+                    source_id=(receipt.number if len(moves) == 1 else f"{receipt.number}#{index}"),
+                    created_by=created_by,
+                    from_warehouse=transfer.transit_warehouse,
+                    to_warehouse=to_warehouse,
+                    batch=(
+                        source_batch
+                        if _batch_layers_present(
+                            company=transfer.company,
+                            branch=transfer.to_branch,
+                            product=line.product,
+                            warehouse=transfer.transit_warehouse,
+                            batch=source_batch,
+                        )
+                        else None
+                    ),
+                    to_batch=dest_batch,
+                )
+        else:
+            transfer_stock(
+                company=transfer.company,
+                from_branch=transfer.to_branch,
+                to_branch=transfer.to_branch,
+                product=line.product,
+                quantity=qty,
+                source_type="stock_transfer_receipt",
+                source_id=receipt.number,
+                created_by=created_by,
+                from_warehouse=transfer.transit_warehouse,
+                to_warehouse=to_warehouse,
+            )
+        if tracking == Product.TrackingMode.BATCH:
             line.shipped_batches = shipped_batches
         elif tracking == Product.TrackingMode.SERIAL:
             shipped_serials = [str(s).strip() for s in (line.serial_numbers or []) if str(s).strip()]

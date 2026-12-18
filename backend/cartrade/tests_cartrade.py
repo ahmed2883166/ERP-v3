@@ -255,6 +255,34 @@ class CartradeTests(TestCase):
         self.assertTrue(r2.number)
         self.assertNotEqual(r1.number, r2.number)
 
+
+    def test_lists_expose_names_not_ids(self):
+        """قوائم المصاريف والحجوزات تعرض اسم العميل ورمز العربية بدل المعرّف الرقمي."""
+        from .serializers import VehicleExpenseSerializer, VehicleReservationSerializer
+
+        v = self.vehicle("CH9")
+        expense = add_vehicle_expense(
+            v,
+            kind="TRANSPORT",
+            amount=Decimal("1000"),
+            expense_date=datetime.date(2026, 1, 5),
+            user=self.user,
+        )
+        reservation = reserve_vehicle(
+            v,
+            customer=self.customer,
+            deposit_amount=Decimal("5000"),
+            reserved_until=datetime.date(2026, 1, 20),
+            treasury_account=self.cash,
+            user=self.user,
+        )
+        expense_data = VehicleExpenseSerializer(expense).data
+        self.assertEqual(expense_data["vehicle_code"], "CH9")
+        self.assertEqual(expense_data["vehicle_label"], "Mercedes Actros")
+        reservation_data = VehicleReservationSerializer(reservation).data
+        self.assertEqual(reservation_data["customer_name"], "عميل")
+        self.assertEqual(reservation_data["vehicle_code"], "CH9")
+
     def test_deposit_posts_to_customer_advances_not_subcontractor_retention(self):
         """عربون العربية التزام للعميل: يُرحَّل على 2140 لا على 2300 «ضمان مقاولي الباطن».
 

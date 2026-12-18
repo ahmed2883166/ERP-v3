@@ -660,7 +660,7 @@ function Show-BackupKeyNoteUi {
     $noteText = New-BackupKeyNoteText -Key $Key
     $dialog = New-Object System.Windows.Forms.Form
     $dialog.Text = "مفتاح النسخ الاحتياطي"
-    $dialog.ClientSize = New-Object System.Drawing.Size(640, 420)
+    $dialog.ClientSize = New-Object System.Drawing.Size(640, 480)
     $dialog.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterParent
     $dialog.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
     $dialog.MaximizeBox = $false
@@ -672,7 +672,8 @@ function Show-BackupKeyNoteUi {
     $layout = New-Object System.Windows.Forms.TableLayoutPanel
     $layout.Dock = [System.Windows.Forms.DockStyle]::Fill
     $layout.ColumnCount = 1
-    $layout.RowCount = 5
+    # صف لكل زر: العمود واحد هنا، فأي إضافتين في نفس الخلية بيتراكبوا فوق بعض.
+    $layout.RowCount = 6
     $layout.Padding = New-Object System.Windows.Forms.Padding(16)
     [void](Set-UiProp $layout 'RightToLeft' ([System.Windows.Forms.RightToLeft]::Yes))
 
@@ -717,7 +718,7 @@ function Show-BackupKeyNoteUi {
             Show-UiError $_.Exception.Message "ملاحظة المفتاح"
         }
     })
-    $layout.Controls.Add($save, 0, 2)
+    $layout.Controls.Add($save, 0, 3)
 
     # المفتاح نفسه يتكتب مرة واحدة في مسار يختاره المستخدم، والتحقق بعده فعلي:
     # قراءة الملف ومقارنة محتواه بالمفتاح، مش checkbox.
@@ -745,13 +746,13 @@ function Show-BackupKeyNoteUi {
             Show-UiError $_.Exception.Message "حفظ مفتاح النسخ"
         }
     })
-    $layout.Controls.Add($saveKey, 0, 3)
+    $layout.Controls.Add($saveKey, 0, 4)
 
     $close = New-UiButton -Text "إغلاق" -X 0 -Y 0
     $close.Anchor = [System.Windows.Forms.AnchorStyles]::Right
     $close.Margin = New-Object System.Windows.Forms.Padding(0, 8, 0, 0)
     $close.Add_Click({ $dialog.Close() })
-    $layout.Controls.Add($close, 0, 4)
+    $layout.Controls.Add($close, 0, 5)
 
     $script:__backupKeyNoteText = $noteText
     $dialog.Controls.Add($layout)

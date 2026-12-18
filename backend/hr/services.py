@@ -72,7 +72,13 @@ from .tax_data import (
     EGYPT_LAW_7_2024_EXEMPTION,
     EGYPT_LAW_7_2024_VALID_FROM,
 )
-from .tax_packs import contract_types_for_country, get_tax_pack, named_contract_type_codes, pack_insurance_config
+from .tax_packs import (
+    contract_types_for_country,
+    get_tax_pack,
+    insurance_pack_version,
+    named_contract_type_codes,
+    pack_insurance_config,
+)
 
 CENT = Decimal("0.01")
 
@@ -1730,6 +1736,14 @@ def pay_payroll_cycle(cycle_id, treasury_account_id, actor=None, branch_scope=No
     cycle = PayrollCycle.objects.select_for_update().select_related("company").get(pk=cycle_id)
     if cycle.status != PayrollCycle.Status.POSTED:
         raise ValidationError("يجب ترحيل استحقاق المرتبات محاسبيًا قبل الصرف.")
+    # صرف بتاريخ دفع مستقبلي كان يخرج النقد من الخزينة اليوم: الرصيد
+    # ينقص قبل يوم الصرف، وكشف الخزينة يخالف البنك. الصرف لا يسبق تاريخه.
+    today = clock_today()
+    if cycle.payment_date > today:
+        raise ValidationError(
+            f"تاريخ صرف الدورة ({cycle.payment_date}) في المستقبل — لا يُصرف قبل يوم الصرف. "
+            f"عدّل تاريخ الصرف إلى اليوم ({today}) أو أقدم، أو اصرف في يومه."
+        )
     postings = list(cycle.postings.filter(is_current=True).select_related("branch").order_by("branch__name"))
     # إعادة الصرف مسموحة بعد عكس كامل للصرف السابق (كل فرع له عكس)؛
     # صرف قائم بلا عكس يمنع الصرف المزدوج.
@@ -2189,16 +2203,69 @@ def seed_default_ruleset(company):
         name=f"قواعد افتراضية — {pack['name_ar']}",
         effective_from=effective_from,
         effective_to=None,
-        configuration={"insurance": dict(pack["insurance"])}
+        configuration={
+            "insurance": dict(pack["insurance"]),
+            "insurance_version": pack.get("insurance_version"),
+        }
         if company.country == "EG"
         else {
             "insurance": dict(pack["insurance"]),
             "insurance_expat": dict(pack["insurance_expat"]),
+            "insurance_version": pack.get("insurance_version"),
         },
         retirement_age=60,
         is_active=True,
     )
     return ruleset, True
+
+
+def insurance_pack_status(company):
+    """هل نسب التأمينات في مجموعة قواعد الشركة مطابقة للحزمة القانونية الحالية؟
+
+    الحزمة تُنسخ داخل مجموعة القواعد وقت بذر الشركة، فتحديث أرقام التأمينات
+    في الحزمة (رفع حد أقصى أو تغيير نسبة) لا يصل إلى شركة قائمة، بلا أي
+    إشارة. تُقارَن نسخة الحزمة المخزّنة بإصدارها الحالي؛ اختلافهما تنبيه
+    صريح بأن القواعد تحمل أرقامًا قديمة. مجموعة قواعد قديمة بلا نسخة
+    مخزّنة تُقارَن بأرقامها نفسها.
+    """
+    from .models import PayrollRuleSet
+
+    rule_set = PayrollRuleSet.objects.filter(company=company, is_active=True).order_by("-effective_from", "-id").first()
+    if rule_set is None:
+        return {"checked": False, "stale": False, "message": "", "rule_set": None}
+    configuration = rule_set.configuration if isinstance(rule_set.configuration, dict) else {}
+    try:
+        current_version = insurance_pack_version(company.country)
+        current_rates = pack_insurance_config(company.country)
+    except ValidationError:
+        return {"checked": False, "stale": False, "message": "", "rule_set": rule_set.pk}
+    stored_version = configuration.get("insurance_version")
+    stored_rates = configuration.get("insurance") or {}
+    if stored_version:
+        stale = str(stored_version) != str(current_version)
+    else:
+        # بلا نسخة مخزّنة: المقارنة بالأرقام نفسها، فلا يُنبَّه على قواعد
+        # مطابقة لمجرد أنها سبقت إضافة حقل النسخة.
+        stale = any(
+            str(stored_rates.get(key)) != str(current_rates.get(key))
+            for key in ("min_base", "max_base", "employee_rate", "employer_rate")
+        )
+    message = ""
+    if stale:
+        message = (
+            "نسب وحدود التأمينات في مجموعة القواعد هذه لم تعد مطابقة للحزمة القانونية الحالية "
+            f"({company.country} — إصدار {current_version or 'غير محدد'}). "
+            "أنشئ مجموعة قواعد جديدة تبدأ من تاريخ سريان الأرقام الجديدة، وإلا استمر احتساب "
+            "الاشتراكات على الأرقام القديمة."
+        )
+    return {
+        "checked": True,
+        "stale": stale,
+        "message": message,
+        "rule_set": rule_set.pk,
+        "stored_version": stored_version,
+        "current_version": current_version,
+    }
 
 
 def seed_default_components(company):
@@ -2632,6 +2699,14 @@ def disburse_loan(
         disbursement_date = disbursement_date.date()
     if disbursement_date < loan.issue_date:
         raise ValidationError("تاريخ الصرف الفعلي لا يسبق تاريخ إصدار السلفة.")
+    # تاريخ صرف مستقبلي كان يُخرج النقد من الخزينة اليوم بحركة مؤرخة بعد
+    # تاريخها: رصيد الخزينة وكشفها يخالفان الواقع حتى يأتي التاريخ، بلا
+    # أي أثر يذكّر بذلك. الصرف يُسجَّل بتاريخه الفعلي فقط.
+    if disbursement_date > today:
+        raise ValidationError(
+            f"تاريخ صرف السلفة ({disbursement_date}) في المستقبل — النقد لم يخرج بعد. "
+            f"سجّل الصرف بتاريخه الفعلي ({today}) أو أقدم."
+        )
     principal = money(loan.principal)
     installment_amount = money(loan.installment_amount)
     if principal <= 0 or installment_amount <= 0 or loan.installment_count < 1:

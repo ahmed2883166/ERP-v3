@@ -5,6 +5,8 @@
 """
 
 import datetime
+
+from django.test import override_settings
 from decimal import Decimal
 
 from accounting.models import JournalLine
@@ -123,6 +125,7 @@ class BonusConfirmedWithoutPaymentTests(HrTestBase):
         self.assertNotEqual(BonusRun.objects.get(pk=run_id).status, "included")
 
 
+@override_settings(TEST_TODAY=datetime.date(2027, 12, 31))
 class ZeroNetBranchTests(HrTestBase):
     """32: فرع بصافي صفر يعطّل صرف دورة الشركة كلها."""
 

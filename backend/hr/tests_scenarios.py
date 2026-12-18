@@ -2,6 +2,8 @@
 تسويات التزام جزئية، ومطابقة مجاميع المرتبات مع القيود."""
 
 import datetime
+
+from django.test import override_settings
 from decimal import Decimal
 
 from accounting.models import JournalLine
@@ -11,6 +13,7 @@ from hr.services import accumulated_annual_leave, available_liability_balance, d
 from hr.tests import HrTestBase
 
 
+@override_settings(TEST_TODAY=datetime.date(2027, 12, 31))
 class HrScenarioTests(HrTestBase):
     def test_eos_accumulated_leave_multi_year_bug013(self):
         emp = self._employee(code="E001", basic="30000", hire="2024-01-01")
@@ -22,9 +25,9 @@ class HrScenarioTests(HrTestBase):
             days=Decimal("5"),
             status=LeaveRequest.Status.APPROVED,
         )
-        # سنتا خدمة × 21 − 5 مستخدمة = 37 يومًا متراكمًا.
-        # ٢٠٢٥-١٢-٣١ آخر يوم خدمة شاملًا (بعد تصحيح نهاية الخدمة) — فالسنتان
-        # تفضلان سنتين بالظبط بدل سنتين ويوم.
+        # سنتا خدمة × 21 − 5 مستخدمة = 37 يومًا متراكمًا (آخر يوم خدمة
+        # شاملًا: 2025-12-31 هو نهاية السنتين بالضبط، و2026-01-01 بعده
+        # صار سنتين ويومًا).
         self.assertEqual(
             accumulated_annual_leave(emp, end_date=datetime.date(2025, 12, 31)),
             Decimal("37.00"),

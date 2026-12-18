@@ -5,6 +5,8 @@
 """
 
 import datetime
+
+from django.test import override_settings
 from decimal import Decimal
 
 from django.core.exceptions import ValidationError
@@ -39,6 +41,7 @@ from treasury.models import TreasuryTransaction
 FEB_2027 = (datetime.date(2027, 2, 1), datetime.date(2027, 2, 28))
 
 
+@override_settings(TEST_TODAY=datetime.date(2027, 12, 31))
 class PayrollDoublePaymentTests(HrTestBase):
     """HR-01: تسوية الالتزام ثم صرف الدورة كانا يصرفان الصافي مرتين."""
 
@@ -221,6 +224,7 @@ class EosDraftRecalcTests(HrTestBase):
         self.assertEqual(resp.status_code, 200, resp.content)
 
 
+@override_settings(TEST_TODAY=datetime.date(2027, 12, 31))
 class DisbursedLoanLockTests(HrTestBase):
     """HR-04: تعديل سلفة مصروفة كان يترك الأقساط تُرحَّل على حساب جديد."""
 
@@ -270,6 +274,7 @@ class DisbursedLoanLockTests(HrTestBase):
         self.assertEqual(resp.status_code, 200, resp.content)
 
 
+@override_settings(TEST_TODAY=datetime.date(2027, 12, 31))
 class MissedInstallmentCarryTests(HrTestBase):
     """HR-05: قسط في شهر إجازة بدون راتب كان يُسقط ولا يُحمَّل على دورة تالية."""
 
@@ -349,6 +354,7 @@ class MissedInstallmentCarryTests(HrTestBase):
         self.assertLessEqual(installment.amount - installment.paid_amount, installment.amount)
 
 
+@override_settings(TEST_TODAY=datetime.date(2027, 12, 31))
 class EosPostedUnpaidLoanCycleTests(HrTestBase):
     """HR-03: نهاية خدمة بعد دورة مرحّلة غير مصروفة كانت تخصم القسط مرتين."""
 
@@ -394,6 +400,7 @@ class EosPostedUnpaidLoanCycleTests(HrTestBase):
         self.assertEqual(resp.status_code, 400, resp.content)
 
 
+@override_settings(TEST_TODAY=datetime.date(2027, 12, 31))
 class EosLoanAccountTests(HrTestBase):
     """HR-09: تسوية نهاية الخدمة كانت تُقيّد السلف على 1150 دائمًا."""
 

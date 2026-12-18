@@ -843,6 +843,10 @@ class TaxTableVersionSerializer(ValidatedModelSerializer):
 
 
 class PayrollRuleSetSerializer(ValidatedModelSerializer):
+    # تنبيه قراءة فقط: الحزمة القانونية اتغيّرت والقواعد دي لسه على أرقامها
+    # القديمة (النسب تُنسخ عند البذر ولا تتحدّث تلقائيًا).
+    insurance_pack_warning = serializers.SerializerMethodField()
+
     class Meta:
         model = PayrollRuleSet
         fields = [
@@ -856,8 +860,16 @@ class PayrollRuleSetSerializer(ValidatedModelSerializer):
             "retirement_age",
             "is_active",
             "created_at",
+            "insurance_pack_warning",
         ]
         read_only_fields = ["company", "created_at"]
+
+    def get_insurance_pack_warning(self, obj):
+        from hr.services import insurance_pack_status
+
+        if obj.company_id is None:
+            return ""
+        return insurance_pack_status(obj.company).get("message", "")
 
     def validate(self, attrs):
         company = attrs.get("company", getattr(self.instance, "company", None))

@@ -6,6 +6,8 @@
 """
 
 import datetime
+
+from django.test import override_settings
 from decimal import Decimal
 
 from django.core.exceptions import ValidationError
@@ -18,6 +20,7 @@ from hr.tests import HrTestBase
 from treasury.services import reverse_treasury_transaction, treasury_transaction_owner_screen
 
 
+@override_settings(TEST_TODAY=datetime.date(2027, 12, 31))
 class CancelLoanDisbursementTests(HrTestBase):
     def _loan(self, reference="L-CANCEL"):
         return EmployeeLoan.objects.create(
@@ -106,6 +109,7 @@ class CancelLoanDisbursementTests(HrTestBase):
             cancel_loan_disbursement(loan, actor=self.user)
 
 
+@override_settings(TEST_TODAY=datetime.date(2027, 12, 31))
 class LoanDisbursementTreasuryReversalTests(HrTestBase):
     """عكس صرف السلفة من شاشة الخزينة: مرفوض برسالة واضحة، لا سلفة معلقة.
 

@@ -1,6 +1,8 @@
 """fixes15j: تاريخ صرف السلفة الفعلي + قفل تعديل الإجازة المعتمدة."""
 
 import datetime
+
+from django.test import override_settings
 from decimal import Decimal
 
 from hr.models import EmployeeLoan, LeaveRequest, PayrollCycle
@@ -8,6 +10,7 @@ from hr.services import disburse_loan
 from hr.tests import HrTestBase
 
 
+@override_settings(TEST_TODAY=datetime.date(2027, 12, 31))
 class LoanDisbursementDateTests(HrTestBase):
     def test_movement_and_journal_use_actual_disbursement_date(self):
         emp = self._employee()

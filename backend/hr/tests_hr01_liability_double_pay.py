@@ -4,7 +4,10 @@
 (46,944.54 بدل 23,472.27 في سيناريو المراجعة)، ويصبح 2200 مدينًا.
 """
 
+import datetime
 from decimal import Decimal
+
+from django.test import override_settings
 
 from hr.models import PayrollCycle
 from hr.services import available_liability_balance
@@ -25,6 +28,7 @@ def _settle(client, cash, cycle_id, amount):
     )
 
 
+@override_settings(TEST_TODAY=datetime.date(2027, 12, 31))
 class PayrollLiabilityDoublePayTests(HrTestBase):
     """صرف الدورة لا يُخرج نقدًا أكثر من الصافي المستحق."""
 

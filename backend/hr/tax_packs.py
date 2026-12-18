@@ -32,6 +32,9 @@ COUNTRY_PACKS = {
             "employee_rate": "11",
             "employer_rate": "18.75",
         },
+        # إصدار حزمة التأمينات: يتغيّر وحده حين تتغيّر الأرقام القانونية،
+        # فتُقارَن به مجموعة قواعد كل شركة قائمة ويظهر تنبيه إن كانت قديمة.
+        "insurance_version": "2026-01-01",
         # أنواع العقود التي يُبنى عليها نطاق قرار زيادة الراتب (قانون العمل
         # المصري). «أخرى» ليست فلترًا تلقائيًا: المستخدم يعلّم الموظفين بنفسه،
         # والاختيار محصور في من نوعه خارج الأنواع الثلاثة المسماة.
@@ -56,6 +59,8 @@ COUNTRY_PACKS = {
             "employee_rate": "9.75",
             "employer_rate": "11.75",
         },
+        # إصدار الحزمة الأساسية (شريحة المعاش تُحسب بتاريخ الدورة لا هنا).
+        "insurance_version": "2026-01-01",
         # غير سعودي: أخطار مهنية 2% من صاحب العمل فقط.
         "insurance_expat": {
             "min_base": "400",
@@ -150,3 +155,9 @@ def pack_insurance_config(country, is_saudi_national=True, on_date=None, is_new_
         config["employer_rate"] = str(Decimal(pension) + Decimal("2") + Decimal("0.75"))  # معاش + أخطار + ساند
         return config
     return dict(pack["insurance"])
+
+
+def insurance_pack_version(country):
+    """إصدار حزمة التأمينات لبلد (None إن لم توجد حزمة)."""
+    pack = COUNTRY_PACKS.get(country) or {}
+    return pack.get("insurance_version")

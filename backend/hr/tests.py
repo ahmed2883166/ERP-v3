@@ -4,7 +4,7 @@
 import datetime
 from decimal import Decimal
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from accounting.models import JournalEntry
@@ -234,6 +234,7 @@ class EmployeeApiTests(HrTestBase):
         self.assertEqual(resp.status_code, 400, resp.content)
 
 
+@override_settings(TEST_TODAY=datetime.date(2027, 12, 31))
 class PayrollCycleTests(HrTestBase):
     def test_full_cycle_flow_exact_numbers(self):
         # راتب 30000، أجر تأميني 30000 (يُقيد عند 16700):
@@ -469,6 +470,7 @@ class PayrollCycleTests(HrTestBase):
         self.assertEqual(resp.data["employee_deductions"], "7527.73")
 
 
+@override_settings(TEST_TODAY=datetime.date(2027, 12, 31))
 class SettlementTests(HrTestBase):
     def _posted_cycle(self):
         self._employee()

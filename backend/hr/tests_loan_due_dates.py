@@ -6,6 +6,8 @@
 """
 
 import datetime
+
+from django.test import override_settings
 from decimal import Decimal
 
 from core.services import create_fiscal_year
@@ -14,6 +16,7 @@ from hr.services import disburse_loan
 from hr.tests import HrTestBase
 
 
+@override_settings(TEST_TODAY=datetime.date(2028, 6, 30))
 class LoanDueDateMonthEndTests(HrTestBase):
     @classmethod
     def setUpTestData(cls):

@@ -5,7 +5,7 @@ import threading
 from decimal import Decimal
 
 from django.db import connection
-from django.test import TransactionTestCase
+from django.test import TransactionTestCase, override_settings
 
 from accounting.services import get_account
 from core.services import create_fiscal_year
@@ -15,6 +15,7 @@ from hr.tests import make_company
 from treasury.models import TreasuryAccount, TreasuryTransaction
 
 
+@override_settings(TEST_TODAY=datetime.date(2027, 12, 31))
 class LoanDisburseConcurrencyTests(TransactionTestCase):
     serialized_rollback = True
 

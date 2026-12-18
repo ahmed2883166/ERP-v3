@@ -2,6 +2,8 @@
 التزام المرتبات، وحارس على نتيجة المرتبات بعد الترحيل/الصرف."""
 
 import datetime
+
+from django.test import override_settings
 from decimal import Decimal
 
 from django.core.exceptions import ValidationError as DjangoValidationError
@@ -28,6 +30,7 @@ def _branch_limited_user(test, username, branch):
     return user
 
 
+@override_settings(TEST_TODAY=datetime.date(2027, 12, 31))
 class PayrollPayBranchScopeTests(HrTestBase):
     def test_pay_refuses_treasury_account_of_another_branch(self):
         self._employee(code="E001", basic="30000")

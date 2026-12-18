@@ -10,7 +10,7 @@
 import datetime
 from decimal import Decimal
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
@@ -60,6 +60,7 @@ def make_employee(company, branch, code):
     return employee
 
 
+@override_settings(TEST_TODAY=datetime.date(2027, 12, 31))
 class HrBranchScopeTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.admin, self.roles = make_company()

@@ -10,6 +10,7 @@
 """
 
 import calendar
+import logging
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 
@@ -42,6 +43,8 @@ from .models import (
 )
 
 ZERO = Decimal("0")
+
+logger = logging.getLogger(__name__)
 
 
 ACCRUED_EXPENSE_ROOT = "2120"
@@ -291,6 +294,13 @@ def pay_accrual(accrual, *, treasury_account, amount, payment_date, created_by=N
     payment_date = _as_date(payment_date, "تاريخ الدفع")
     if payment_date > timezone.localdate():
         raise ValidationError("تاريخ الدفع لا يمكن أن يكون في المستقبل.")
+    # دفع قبل تسجيل الاستحقاق: يُخرج نقدًا مقابل التزام لم يُثبت بعد
+    # فيصير 2120 مدينًا في فترة سابقة لتسجيل المصروف.
+    if payment_date < locked.record_date:
+        raise ValidationError(
+            f"تاريخ الدفع ({fmt_date_ar(payment_date)}) يسبق تاريخ تسجيل الاستحقاق "
+            f"({fmt_date_ar(locked.record_date)}) — لا يُدفع التزام قبل إثباته."
+        )
     _validate_treasury_account(locked.company, treasury_account)
     _assert_treasury_branch(treasury_account, branch)
     remaining = locked.remaining_balance
@@ -674,6 +684,13 @@ def run_amortization(company, year, month, user=None, *, branch=None):
                 total_amount += row.amount
         except ValidationError as exc:
             errors.append({"prepayment": prep.id, "error": str(exc)})
+        except Exception as exc:  # noqa: BLE001 — تشغيل جماعي لا يسقط بنصف ترحيل
+            # خطأ غير متوقع في مقدم واحد كان يوقف التشغيل بعد ترحيل ما قبله:
+            # المستخدم يرى 500 ولا يعرف ما رُحّل وما لم يُرحَّل، ويعيد
+            # التشغيل فيتخطى المرحّل بلا تقرير. الآن يُسجَّل الخطأ للمقدم
+            # نفسه ويستمر الباقي، فالتقرير يعرض كل شيء في رد واحد.
+            logger.exception("amortization run failed for prepayment %s", prep.id)
+            errors.append({"prepayment": prep.id, "error": f"خطأ غير متوقع: {exc}"})
     return {
         "year": year,
         "month": month,

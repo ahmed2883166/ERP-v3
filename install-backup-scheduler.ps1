@@ -109,8 +109,22 @@ if ($Check) {
         try {
             $info = Get-ScheduledTaskInfo -TaskName $spec.Name
             Write-Host ("✓ " + $spec.Label + ": الحالة " + $task.State + "، آخر تشغيل " + $info.LastRunTime + "، النتيجة " + $info.LastTaskResult + "، التالي " + $info.NextRunTime)
-            if ($info.LastTaskResult -ne 0) {
+            # 267011 = المهمة ما اشتغلتش بعد، 267009 = شغالة دلوقتي — دول مش أخطاء.
+            # من غير الاستثناء ده كل تثبيت جديد بيطلع «تلات مشاكل» والعميل بيتعلم يتجاهل الفحص.
+            $neverRan = $false
+            if ($info.LastTaskResult -eq 267011) { $neverRan = $true }
+            if ($info.LastTaskResult -eq 267009) { $neverRan = $true }
+            $lastRun = $info.LastRunTime
+            if (-not $lastRun) {
+                $neverRan = $true
+            } elseif (([datetime]$lastRun).Year -le 1999) {
+                $neverRan = $true
+            }
+            if ((-not $neverRan) -and ($info.LastTaskResult -ne 0)) {
                 $problems += ($spec.Label + ": آخر تشغيل رجع " + $info.LastTaskResult)
+            }
+            if ([string]$task.State -eq "Disabled") {
+                $problems += ($spec.Label + ": المهمة موقوفة (Disabled) — شغّل السكربت بدون -Check لإعادة تسجيلها")
             }
         } catch {
             $problems += ($spec.Label + ": تعذّرت قراءة حالة المهمة — " + $_.Exception.Message)
@@ -148,7 +162,13 @@ foreach ($spec in $specs) {
         continue
     }
     if ($state.StartsWith("broken")) {
-        Write-Host ("⚠ " + $spec.Label + ": الأمر " + $spec.Command + " ملفه موجود بس مش بيتحمّل (" + $state.Substring(8) + ") — هنسجّله برضه، بس راجع الحزمة.")
+        if ($spec.Required) {
+            # أمر إجباري مكسور = فشل تثبيت، مش تحذير بيتعدّى بصمت
+            Write-Host ("⚠ " + $spec.Label + ": الأمر " + $spec.Command + " ملفه موجود بس مش بيتحمّل (" + $state.Substring(8) + ") — فشل تثبيت: أمر إجباري مش بيتحمّل.")
+            $errors += ($spec.Label + ": الأمر " + $spec.Command + " مش بيتحمّل — " + $state.Substring(8))
+        } else {
+            Write-Host ("⚠ " + $spec.Label + ": الأمر " + $spec.Command + " ملفه موجود بس مش بيتحمّل (" + $state.Substring(8) + ") — هنسجّله برضه، بس راجع الحزمة.")
+        }
     }
     # كل مهمة لوحدها: فشل تسجيلها ما يمنعش تسجيل اللي بعدها
     try {

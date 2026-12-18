@@ -181,6 +181,7 @@ try {
             try { $psExe = (Get-Process -Id $PID).Path } catch { }
             $outFile = Join-Path ([System.IO.Path]::GetTempPath()) ("admrail-scheduler-" + [guid]::NewGuid().ToString("N") + ".log")
             $timedOut = $false
+            $schedulerExit = $null
             try {
                 # مهلة صريحة: سكربت ابن بيستنى إدخال مش هيعلّق التثبيت
                 $psi = New-Object System.Diagnostics.ProcessStartInfo
@@ -196,6 +197,8 @@ try {
                 if (-not $proc.WaitForExit(300000)) {
                     $timedOut = $true
                     try { $proc.Kill() } catch { }
+                } else {
+                    try { $schedulerExit = $proc.ExitCode } catch { $schedulerExit = $null }
                 }
                 $logText = ""
                 try { $logText = ((([string]$stdout.GetAwaiter().GetResult()) + " " + ([string]$stderr.GetAwaiter().GetResult())).Trim()) } catch { }
@@ -239,6 +242,10 @@ try {
                 $okList += $exp.Label
             }
             if ($okList.Count -gt 0) { Say ("مسجّل: " + ($okList -join " · ")) }
+            # كود خروج سكربت التسجيل: أمر إجباري ناقص أو مكسور أو تعذّر تسجيل = مشكلة، مش تحذير بيتعدّى
+            if (($null -ne $schedulerExit) -and ($schedulerExit -ne 0)) {
+                $problems += ("سكربت تسجيل المهام رجع كود " + $schedulerExit + " — راجع التحذيرات فوق")
+            }
             # تحذيرات سكربت التسجيل نفسه (أمر ملفه موجود بس مش بيتحمّل) بتتعرض دايمًا، مش بس عند الفشل
             if ($logText) {
                 $warnLines = @($logText -split "`r?`n" | Where-Object { $_.Trim().StartsWith([string][char]0x26A0) })

@@ -101,7 +101,8 @@ fi
 KEEP="$(crontab -l 2>/dev/null | grep -v -e 'erp-v3-backups' -e 'erp-v3-service-invoices' -e 'erp-v3-insurance-events' || true)"
 NEW="$KEEP"
 failed=0
-installed=()
+installed_count=0
+installed_names=""
 for i in 0 1 2; do
   name="${NAMES[$i]}"
   cmd="${COMMANDS[$i]}"
@@ -117,17 +118,26 @@ for i in 0 1 2; do
     continue
   fi
   case "$state" in
-    broken:*) echo "⚠ $name: الأمر $cmd ملفه موجود بس مش بيتحمّل (${state#broken: }) — هنسجّله برضه، بس راجع الحزمة." >&2 ;;
+    broken:*)
+      if [ "$req" = "1" ]; then
+        # أمر إجباري مكسور = فشل تثبيت، مش تحذير بيتعدّى بصمت
+        echo "⚠ $name: الأمر $cmd ملفه موجود بس مش بيتحمّل (${state#broken: }) — فشل تثبيت: أمر إجباري مش بيتحمّل." >&2
+        failed=1
+      else
+        echo "⚠ $name: الأمر $cmd ملفه موجود بس مش بيتحمّل (${state#broken: }) — هنسجّله برضه، بس راجع الحزمة." >&2
+      fi
+      ;;
   esac
   if [ -z "$NEW" ]; then
     NEW="${LINES[$i]}"
   else
     NEW="$NEW"$'\n'"${LINES[$i]}"
   fi
-  installed+=("${TAGS[$i]}")
+  installed_count=$((installed_count + 1))
+  installed_names="${installed_names:+$installed_names، }${NAMES[$i]}"
 done
 
-if [ ${#installed[@]} -eq 0 ]; then
+if [ "$installed_count" -eq 0 ]; then
   echo "✗ مفيش أي سطر اتسجّل — الـcrontab زي ما هو." >&2
   exit 1
 fi
@@ -136,9 +146,7 @@ if ! printf '%s\n' "$NEW" | crontab -; then
   exit 1
 fi
 
-echo "تم تثبيت مهام المجدول: فحص النسخ كل ساعة، وفواتير الخدمات المستحقة يومي ٣:٠٠ ص."
-if printf '%s\n' "${installed[@]}" | grep -qx 'erp-v3-insurance-events'; then
-  echo "وأحداث التأمين المستحقة يومي ٣:٣٠ ص."
-fi
+# نطبع اللي اتسجّل فعلاً بس — مفيش ادعاء بمهمة اتخطّت
+echo "تم تثبيت: $installed_names."
 echo "افحصها بـ: ./install-backup-scheduler.sh --check"
 exit "$failed"

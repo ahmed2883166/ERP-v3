@@ -19,7 +19,7 @@ from core.confirmations import reset_negative_treasury_confirmed, set_negative_t
 from partners.services import create_customer_with_opening
 from retail.costing import receive_stock
 from retail.models import Product, SalesInvoice, SalesReturn, SalesReturnLine
-from retail.services import post_sales_invoice, post_sales_return
+from retail.services import create_customer_receipt, post_sales_invoice, post_sales_return
 from retail.tests import make_company
 from treasury.models import TreasuryAccount
 from treasury.services import available_balance_as_of, post_treasury_transaction, post_treasury_transfer
@@ -194,6 +194,14 @@ class SalesReturnRefundGateTests(TestCase):
             account=get_account(self.company, "1000"),
             current_balance=Decimal("1000"),
         )
+        self.bank = TreasuryAccount.objects.create(
+            company=self.company,
+            branch=self.branch,
+            name="البنك",
+            kind=TreasuryAccount.Kind.BANK,
+            account=get_account(self.company, "1010"),
+            current_balance=Decimal("0"),
+        )
         invoice = SalesInvoice.objects.create(
             company=self.company,
             branch=self.branch,
@@ -206,6 +214,20 @@ class SalesReturnRefundGateTests(TestCase):
         )
         post_sales_invoice(invoice, created_by=self.user)
         self.invoice = invoice
+        # item 2/S3: سقف الرد النقدي = المحصَّل فعلًا على الفاتورة الآجلة.
+        # بلا تحصيل حقيقي صار الرد النقدي صفرًا، فما بقاش الاختبار يوصل
+        # لفحص الرصيد السالب. تحصيل 1,500 على البنك (لا الصندوق) يفتح
+        # السقف ويترك الصندوق عند 1,000 فيبقى اختبار التأكيد على حاله.
+        create_customer_receipt(
+            company=self.company,
+            branch=self.branch,
+            customer=self.customer,
+            treasury_account=self.bank,
+            amount=Decimal("1500"),
+            receipt_date=self.today,
+            allocations=[{"invoice": self.invoice.pk, "amount": Decimal("1500")}],
+            created_by=self.user,
+        )
 
     def _return(self, qty="12"):
         ret = SalesReturn.objects.create(

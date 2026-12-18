@@ -316,6 +316,20 @@ class SalesReturnRefundTests(Base):
         )
         post_sales_invoice(invoice, created_by=self.user)
         self.invoice = invoice
+        # item 2/S3: سقف الرد النقدي = المحصَّل فعلًا على الفاتورة الآجلة.
+        # بلا تحصيل صار الرد النقدي صفرًا فما بقاش الاختبار يوصل لفحص
+        # الرصيد السالب. تحصيل 1,500 على البنك (لا الصندوق) يفتح السقف
+        # ويترك الصندوق عند 1,000 فيبقى اختبار التأكيد على حاله.
+        create_customer_receipt(
+            company=self.company,
+            branch=self.branch,
+            customer=self.customer,
+            treasury_account=self.bank,
+            amount=Decimal("1500"),
+            receipt_date=self.today,
+            allocations=[{"invoice": self.invoice.pk, "amount": Decimal("1500")}],
+            created_by=self.user,
+        )
 
     def _return(self, qty="12"):
         ret = SalesReturn.objects.create(

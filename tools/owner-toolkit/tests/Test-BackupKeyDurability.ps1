@@ -278,6 +278,18 @@ try {
     }
 }
 
+
+Write-Host "تثبيت المهمة المجدولة: التحقق"
+if ($env:OS -eq "Windows_NT") {
+    Write-Host "  [تخطي] على ويندوز — الفحص الحقيقي في رن التثبيت"
+} else {
+    Check "غير ويندوز => رسالة عربية بلا استثناء" {
+        $r = Install-ErpBackupSchedule
+        ($r -and $r.Ok -eq $false -and $r.Message -match "ويندوز")
+    }
+    Check "فحص التسجيل على غير ويندوز = false" { (Test-ErpBackupScheduleRegistered) -eq $false }
+}
+
 Write-Host ""
 if ($script:Failures -eq 0) {
     Write-Host ("نجحت كل الفحوص: " + $script:Checks) -ForegroundColor Green

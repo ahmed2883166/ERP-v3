@@ -864,6 +864,18 @@ function Get-ErpBackupScheduleState {
     return $state
 }
 
+function Test-ErpBackupScheduleRegistered {
+    <#
+      هل المهمة المجدولة موجودة فعلًا بعد التسجيل؟
+      «السكربت خرج بصفر» مش دليل: ممكن يفشل في التسجيل ويكمل. الفحص بيقرأ
+      المهمة نفسها من Task Scheduler.
+    #>
+    param([string]$TaskName = "ERP-v3 Scheduled Backups")
+    if ($env:OS -ne "Windows_NT") { return $false }
+    if (-not (Get-Command Get-ScheduledTask -ErrorAction SilentlyContinue)) { return $false }
+    try { return [bool](Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) } catch { return $false }
+}
+
 function Install-ErpBackupSchedule {
     <# تثبيت مهمة النسخ اليومية بموافقة العميل #>
     param([scriptblock]$OnLine)
@@ -874,10 +886,20 @@ function Install-ErpBackupSchedule {
     $exe = "powershell.exe"
     try { $exe = (Get-Process -Id $PID).Path } catch { }
     $run = Invoke-Process -FilePath $exe -Arguments @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $scriptPath) -TimeoutSec 300
+    # الأمر اليدوي بنفس السكربت: بيتطبع في الرسالة عشان المستخدم يسجّلها بنفسه
+    $manual = "powershell -ExecutionPolicy Bypass -File """ + $scriptPath + """"
     if ($run.ExitCode -ne 0) {
-        return [pscustomobject]@{ Ok = $false; Message = ("فشل تثبيت المهمة: " + (($run.Error + " " + $run.Output).Trim())) }
+        $message = ("فشل تثبيت المهمة: " + (($run.Error + " " + $run.Output).Trim()) + " — سجّلها بإيدك مرة واحدة بالأمر: " + $manual)
+        Say $message
+        return [pscustomobject]@{ Ok = $false; Message = $message }
     }
-    Say "ثُبّتت نسخة احتياطية تلقائية يومية — تقدر تلغيها من الأداة في أي وقت."
+    # خروج بصفر مش دليل: لازم المهمة تكون موجودة في Task Scheduler
+    if (-not (Test-ErpBackupScheduleRegistered)) {
+        $message = ("المهمة المجدولة مش موجودة بعد التسجيل — النسخ التلقائي مش شغال. سجّلها بإيدك مرة واحدة بالأمر ده في PowerShell كمسؤول: " + $manual)
+        Say $message
+        return [pscustomobject]@{ Ok = $false; Message = $message }
+    }
+    Say "ثُبّتت نسخة احتياطية تلقائية كل ساعة — تقدر تلغيها من الأداة في أي وقت."
     return [pscustomobject]@{ Ok = $true; Message = "تم تثبيت المهمة." }
 }
 

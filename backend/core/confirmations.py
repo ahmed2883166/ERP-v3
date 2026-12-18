@@ -41,6 +41,27 @@ def reset_budget_overrun_confirmed(token) -> None:
     _confirm_budget_overrun.reset(token)
 
 
+def negative_treasury_flag_from_request(request):
+    """علم التأكيد كما أرسله العميل: None يعني «لم يُرسل» لا «رُفض».
+
+    تمرير False بدل None كان يلغي تأكيد الترويسة
+    X-Confirm-Negative-Treasury (وهي الطريقة التي تستخدمها الواجهة)،
+    وbool("false") = True كان يفتح الصرف السالب بنص "false".
+    """
+    data = getattr(request, "data", None) or {}
+    if hasattr(data, "get"):
+        raw = data.get("confirm_negative_treasury")
+    else:
+        raw = None
+    if raw is None:
+        return None
+    if raw is True:
+        return True
+    if raw is False:
+        return False
+    return str(raw).strip().lower() in _TRUE_VALUES
+
+
 def _request_confirms(request, header_name: str, field_name: str) -> bool:
     header = request.headers.get(header_name, "")
     if str(header).strip().lower() in _TRUE_VALUES:

@@ -33,9 +33,6 @@ VAT_CODE = "2100"  # ضريبة القيمة المضافة (مدخلات على
 ACCRUED_EXPENSE_CODE = "2120"  # مصروفات مستحقة (شحن/تأمين/رسوم/جمارك)
 COST_VARIANCE_CODE = "5100"  # فروقات التكلفة المعيارية (طريقة STD فقط)
 CUSTOMS_DIFFERENCE_CODE = "5990"  # فروقات تسوية ضريبية — لم يعد يُستخدم في قيد البيان
-# حساب عابر للرسم الجمركي: يُدين وقت البيان ويُقاصّ عند الاستلام بدل تكرار
-# الالتزام على 2120 (كان الرسم يُقيَّد دائنًا على 2120 مرتين: عند البيان وعند الاستلام).
-CUSTOMS_TRANSIT_CODE = "6100"  # مصروفات النقل والشحن — عابر للرسم حتى الاستلام
 
 COUNTER_FIELD = "trade_shipment"
 NUMBER_PREFIX = "SHP"
@@ -319,17 +316,22 @@ def receive_shipment(
 
 
 def _customs_transit_account(company):
-    """الحساب العابر للرسم الجمركي — يُرفض البيان برسالة تسمّي الربط الناقص.
+    """الحساب العابر للرسم الجمركي — أصل مربوط على الشركة، لا كود ثابت.
 
-    بلا حساب عابر مربوط، الرسم إما يتضاعف على 2120 أو يختفي من الدفاتر.
+    بلا ربط، الرسم إما يتضاعف على 2120 أو يمرّ على حساب مصروف فيشوّه قائمة
+    الدخل بين البيان والاستلام. الرفض يسمّي الربط الناقص.
     """
-    try:
-        return get_account(company, CUSTOMS_TRANSIT_CODE)
-    except Exception as exc:  # noqa: BLE001 - أي فشل ربط يعني حسابًا ناقصًا
+    account = getattr(company, "customs_transit_account", None)
+    if account is None:
         raise ValueError(
-            f"حساب الرسم الجمركي العابر غير مربوط في دليل الحسابات "
-            f"({CUSTOMS_TRANSIT_CODE} — مصروفات النقل والشحن). اربطه قبل ترحيل البيان."
-        ) from exc
+            "حساب الرسوم الجمركية العابر غير مربوط على الشركة. اربطه من إعدادات الشركة "
+            "(حساب أصل) قبل ترحيل البيان — بدونه الرسم يمرّ على حساب مصروف ويشوّه قائمة الدخل."
+        )
+    if account.company_id != company.pk:
+        raise ValueError("حساب الرسوم الجمركية العابر يخص شركة أخرى.")
+    if account.kind != account.Kind.ASSET:
+        raise ValueError("حساب الرسوم الجمركية العابر لازم يكون حساب أصل، مش مصروفًا أو التزامًا.")
+    return account
 
 
 def post_customs_declaration(declaration_id, *, company, actor=None, branch_scope=None) -> CustomsDeclaration:

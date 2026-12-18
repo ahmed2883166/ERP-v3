@@ -75,6 +75,17 @@ class Company(models.Model):
     # بند ٨٧ (مراجعة #229): إلزام مركز التكلفة على مستندات المصروف إعداد
     # شركة، مطفّي افتراضيًا — لا إجبار لمجرد وجود مراكز نشطة.
     require_cost_center_on_expense = models.BooleanField("إلزام مركز التكلفة على مستندات المصروف", default=False)
+    # حساب أصل عابر للرسوم الجمركية: يُدين وقت البيان ويُصفَّر عند الاستلام
+    # بالمبلغ المرحّل فعليًا. مربوط على الشركة (مش كود ثابت ولا حساب مصروف)
+    # عشان قائمة الدخل ما تتشوهش بين البيان والاستلام.
+    customs_transit_account = models.ForeignKey(
+        "accounting.ChartOfAccount",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="+",
+        verbose_name="حساب الرسوم الجمركية العابر (أصل)",
+    )
     default_cost_method = models.CharField(
         "طريقة تقييم المخزون الافتراضية",
         max_length=8,

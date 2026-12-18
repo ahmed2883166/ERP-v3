@@ -1066,6 +1066,31 @@ def _assert_leave_balance(leave):
             )
 
 
+def _assert_leave_outside_posted_payroll(leave):
+    """لا تُعتمد إجازة داخل فترة مرتبات مرحّلة أو مصروفة.
+
+    المرتبات المرحّلة حسبت خصم الغياب/الإجازة على أيامها؛ اعتماد إجازة
+    بعدها يغيّر رصيد الإجازة وأثرها على مرتب صُرف فعلًا بلا أي تسوية —
+    فيختلف كشف الموظف عن الدفاتر بصمت.
+    """
+    cycle = (
+        PayrollCycle.objects.filter(
+            company=leave.employee.company,
+            status__in=(PayrollCycle.Status.POSTED, PayrollCycle.Status.PAID),
+            period_start__lte=leave.end_date,
+            period_end__gte=leave.start_date,
+        )
+        .order_by("period_start")
+        .first()
+    )
+    if cycle is not None:
+        raise DRFValidationError(
+            f"فترة المرتبات {cycle.period_start} — {cycle.period_end} "
+            f"({'مصروفة' if cycle.status == PayrollCycle.Status.PAID else 'مرحّلة'}) — "
+            "لا تُعتمد إجازة داخلها بأثر رجعي. اعكس ترحيل المرتبات أو سجّل التسوية يدويًا."
+        )
+
+
 class LeaveRequestViewSet(_EmployeeRecordBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = LeaveRequest.objects.select_related("employee").all()
     serializer_class = LeaveRequestSerializer
@@ -1175,6 +1200,7 @@ class LeaveRequestViewSet(_EmployeeRecordBranchMixin, CompanyScopedMixin, viewse
             .exists()
         ):
             raise DRFValidationError("توجد إجازة معتمدة متداخلة مع هذه الفترة لنفس الموظف.")
+        _assert_leave_outside_posted_payroll(leave)
         _assert_leave_balance(leave)
         from_status = leave.status
         leave.status = LeaveRequest.Status.APPROVED

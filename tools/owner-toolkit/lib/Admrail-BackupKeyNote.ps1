@@ -65,16 +65,22 @@ function New-BackupKeyNoteText {
     param(
         [Parameter(Mandatory = $true)][string]$Key,
         [datetime]$CreatedAt = (Get-Date),
-        [string]$Machine = $env:COMPUTERNAME
+        [string]$Machine = $env:COMPUTERNAME,
+        [string]$KeyFilePath
     )
     $stamp = $CreatedAt.ToString("yyyy-MM-dd HH:mm")
+    # المفتاح الكامل ما يُكتبش هنا: الملاحظة على سطح المكتب نص صريح على نفس
+    # الجهاز اللي فيه النسخ. المفتاح الكامل في ملف المفاتيح المقفول فقط.
+    $masked = if ($Key.Length -gt 10) { $Key.Substring(0, 4) + "…" + $Key.Substring($Key.Length - 4) } else { "…" }
+    $keyFileLine = if ($KeyFilePath) { "المفتاح الكامل في الملف المقفول: " + $KeyFilePath } else { "المفتاح الكامل في مجلد المفاتيح (Documents\Admrail-Keys) — الملف المقفول." }
     $lines = @(
         "مفتاح النسخ الاحتياطي — Admrail ERP v3",
         ("تاريخ الإنشاء: " + $stamp),
         ("الجهاز: " + $Machine),
         "",
-        "المفتاح:",
-        $Key,
+        ("تعريف المفتاح (أول ٤ وآخر ٤ حروف): " + $masked),
+        $keyFileLine,
+        "المفتاح الكامل مش مكتوب في الملف ده عن قصد — الملف ده مجرد تذكير.",
         "",
         "تحذير: المفتاح ده بيفك كل النسخ الاحتياطية للبرنامج.",
         "خليه بعيد عن مجلد البرنامج، ومتحفظوش في نفس مكان النسخ،",
@@ -90,16 +96,21 @@ function Save-BackupKeyNote {
     param(
         [Parameter(Mandatory = $true)][string]$Key,
         [string]$Path,
-        [datetime]$CreatedAt = (Get-Date)
+        [datetime]$CreatedAt = (Get-Date),
+        [string]$KeyFilePath
     )
     if (-not $Path) { $Path = Get-BackupKeyNotePath }
     $dir = Split-Path -Parent $Path
     if ($dir -and -not (Test-Path -LiteralPath $dir -PathType Container)) {
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
     }
-    $text = New-BackupKeyNoteText -Key $Key -CreatedAt $CreatedAt
-    $utf8 = New-Object System.Text.UTF8Encoding($false)
-    [System.IO.File]::WriteAllText($Path, $text, $utf8)
+    $text = New-BackupKeyNoteText -Key $Key -CreatedAt $CreatedAt -KeyFilePath $KeyFilePath
+    # الملف ده هو سجل المفتاح الوحيد خارج البرنامج: كتابة ذرّية + قراءة تحقق
+    $null = Write-FileAtomic -Path $Path -Text $text -Verify {
+        param($written)
+        # الملاحظة تتحقق من محتواها لا من المفتاح: المفتاح مش مكتوب فيها
+        $written.Contains("مفتاح النسخ الاحتياطي") -and $written.Length -ge 20
+    }
     Protect-SecretFile -Path $Path
     Write-ToolkitLog ("حُفظت ملاحظة مفتاح النسخ في: " + $Path)
     return $Path

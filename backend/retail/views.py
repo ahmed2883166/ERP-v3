@@ -1719,6 +1719,7 @@ class StockAdjustmentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
         "partial_update": ("retail", "edit"),
         "destroy": ("retail", "delete"),
         "post": ("retail", "approve"),
+        "reverse": ("retail", "reverse"),
     }
 
     def get_queryset(self):

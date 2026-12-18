@@ -1493,6 +1493,20 @@ class StockAdjustment(NumberedDocumentMixin, models.Model):
         COUNT = "COUNT", "جرد (مطابقة بالفعلي)"
         ADJUSTMENT = "ADJUSTMENT", "تسوية يدوية"
 
+    class Reason(models.TextChoices):
+        """تصنيف سبب الفرق.
+
+        كل عجز كان يُقيَّد على 5200 فروقات جرد والسبب نص حر، فلا يمكن
+        فصل التلف عن عجز الجرد في التقارير. التصنيف حقل صريح على المستند
+        (ويظهر في بيان القيد وسجل التدقيق) فتُفلتر به التقارير.
+        """
+
+        COUNT = "COUNT", "عجز/فائض جرد"
+        DAMAGE = "DAMAGE", "تلف"
+        LOSS = "LOSS", "فاقد/سرقة"
+        CORRECTION = "CORRECTION", "تصحيح خطأ تسجيل"
+        OTHER = "OTHER", "أخرى"
+
     class Status(models.TextChoices):
         DRAFT = "DRAFT", "مسودة"
         POSTED = "POSTED", "مرحّل"
@@ -1510,6 +1524,23 @@ class StockAdjustment(NumberedDocumentMixin, models.Model):
         related_name="stock_adjustments",
     )
     kind = models.CharField("النوع", max_length=12, choices=Kind.choices, default=Kind.COUNT)
+    # سبب مصنّف للفرق: تلف/فاقد/عجز جرد/تصحيح — للتقارير لا للنص الحر.
+    reason_kind = models.CharField(
+        "سبب الفرق",
+        max_length=12,
+        choices=Reason.choices,
+        default=Reason.CORRECTION,
+    )
+    # مخزن التسوية: بعجزه يُخصم من هذا المخزن وحده ويُرفض إن لم يكفِ رصيده.
+    # بلا تحديد فالجرد على مستوى الفرع (عجز يوزَّع على مخازنه) — السلوك القائم.
+    warehouse = models.ForeignKey(
+        "warehouses.Warehouse",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="مخزن التسوية",
+        related_name="stock_adjustments",
+    )
     number = models.CharField("رقم التسوية", max_length=32, blank=True, default="")
     adjustment_date = models.DateField("التاريخ")
     status = models.CharField(
@@ -1535,6 +1566,22 @@ class StockAdjustment(NumberedDocumentMixin, models.Model):
         verbose_name="أنشأها",
     )
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    # الحقول التي لا تتغيّر بعد الترحيل: تغييرها يفصل المستند عن قيده
+    # ومخزونه (تسوية مرحّلة انتقلت لفرع آخر تختفي عن فرعها الأصلي).
+    _IMMUTABLE_WHEN_POSTED = ("branch_id", "adjustment_date", "kind", "reason_kind", "warehouse_id")
+
+    def save(self, *args, **kwargs):
+        if self.pk is not None:
+            stored = type(self).objects.filter(pk=self.pk).values("status", *self._IMMUTABLE_WHEN_POSTED).first()
+            if stored is not None and stored["status"] != self.Status.DRAFT:
+                changed = [field for field in self._IMMUTABLE_WHEN_POSTED if stored[field] != getattr(self, field)]
+                if changed:
+                    raise ValueError(
+                        f"تسوية {self.number or self.pk} مرحّلة — لا يمكن تغيير الفرع أو التاريخ "
+                        "أو النوع أو السبب أو المخزن بعد الترحيل. اعكس التسوية وأنشئ تسوية جديدة."
+                    )
+        super().save(*args, **kwargs)
 
     class Meta:
         verbose_name = "تسوية مخزون"
@@ -1583,6 +1630,19 @@ class StockAdjustmentLine(models.Model):
     class Meta:
         verbose_name = "بند تسوية مخزون"
         verbose_name_plural = "بنود تسويات المخزون"
+
+    def _assert_adjustment_is_draft(self):
+        status = StockAdjustment.objects.filter(pk=self.adjustment_id).values_list("status", flat=True).first()
+        if status is not None and status != StockAdjustment.Status.DRAFT:
+            raise ValueError("بنود تسوية مرحّلة لا تُعدَّل — اعكس التسوية وأنشئ تسوية جديدة.")
+
+    def save(self, *args, **kwargs):
+        self._assert_adjustment_is_draft()
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        self._assert_adjustment_is_draft()
+        return super().delete(*args, **kwargs)
 
     @property
     def difference(self) -> Decimal:

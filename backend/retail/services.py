@@ -2483,7 +2483,9 @@ def _invoice_returns_policy(invoice: SalesInvoice):
     returns = _invoice_returns(invoice)
     draft = [r for r in returns if r.status == SalesReturn.Status.DRAFT]
     if draft:
-        numbers = ", ".join(r.number for r in draft)
+        # المسودة بلا رقم (الرقم يُمنح عند الترحيل) فكانت الرسالة تخرج
+        # بأقواس فارغة ولا تدل على المستند المانع. يُذكر معرّفه بدلًا منه.
+        numbers = ", ".join(r.number or f"مسودة #{r.pk}" for r in draft)
         raise ValueError(f"الفاتورة بها مرتجع مسودة ({numbers}) — رحّل المرتجع أو احذفه أولًا قبل عكس الفاتورة.")
     posted = [r for r in returns if r.status == SalesReturn.Status.POSTED]
     if posted:
@@ -5347,6 +5349,11 @@ def post_stock_adjustment(
     رصيد مستقل؛ إرساله يشترط تحديد مخزنه صراحةً، وتتم المقارنة
     والتسوية على رصيد ذلك المخزن لا إجمالي الفرع.
     """
+    # مخزن التسوية من المستند (حقل صريح) ما لم يمرّر المستدعي مخزنًا:
+    # العجز يُخصم من هذا المخزن وحده ويُرفض إن لم يكفِ رصيده — بلا سحب
+    # صامت من الافتراضي أو من مخزن آخر.
+    if warehouse is None and getattr(adjustment, "warehouse_id", None):
+        warehouse = adjustment.warehouse
     if location is not None and warehouse is None:
         raise ValueError("حدّد المخزن صراحةً عند تحديد موقع التخزين.")
 
@@ -5511,14 +5518,24 @@ def post_stock_adjustment(
             )
         if diff > 0:
             # زيادة تشغيلة بتكلفتها الفعلية إن حُفظت، وإلا تكلفة المنتج.
+            # تكلفة صفر (صنف بلا سعر شراء ولا طبقات) كانت تُدخل مخزونًا
+            # بلا قيمة ولا قيد مقابل، ثم يُباع بتكلفة صفر فيتضخم الربح —
+            # فتُطلب تكلفة صريحة على البند أو تُرفض الزيادة.
             if locked_batch is not None and locked_batch.unit_cost > 0:
                 unit_cost = locked_batch.unit_cost
+            elif line.unit_cost and line.unit_cost > 0:
+                unit_cost = line.unit_cost
             else:
                 unit_cost = current_unit_cost(
                     adjustment.company,
                     adjustment.branch,
                     line.product,
                     warehouse=resolved_wh,
+                )
+            if unit_cost <= 0:
+                raise ValueError(
+                    f"تكلفة وحدة {line.product.name} غير معروفة (صفر) — أدخل تكلفة الوحدة على بند "
+                    "التسوية قبل الترحيل، وإلا دخل المخزون بلا قيمة ولا قيد مقابل."
                 )
             line.unit_cost = unit_cost
             line.save(update_fields=["unit_cost"])
@@ -5636,13 +5653,16 @@ def post_stock_adjustment(
         )
         journal_lines.extend(resolver.lines(loss_entries, field="inventory_account", side="credit"))
     if journal_lines:
+        reason_label = adjustment.get_reason_kind_display()
         entry = post_journal(
             company=adjustment.company,
             entry_date=adjustment.adjustment_date,
-            description=f"تسوية مخزون {adjustment.number}",
+            # رقم المستند وسببه المصنّف في البيان: مصدر القيد كان معرّفًا
+            # رقميًا داخليًا فيتعذّر تتبعه من اليومية إلى المستند.
+            description=f"تسوية مخزون {adjustment.number} — {reason_label}",
             lines=journal_lines,
             source_type="stock_adjustment",
-            source_id=str(adjustment.pk),
+            source_id=adjustment.number,
             created_by=created_by,
             branch=adjustment.branch,
         )
@@ -5685,11 +5705,7 @@ def post_stock_adjustment(
     return adjustment
 
 
-# ---------------------------------------------------------------------------
-# جلسات نقاط البيع والتقرير اليومي (Z)
-# ---------------------------------------------------------------------------
-
-
+@transaction.atomic
 def z_report(*, company, branch, report_date):
     """تقرير الإغلاق اليومي (Z): مبيعات اليوم والدفعات والمرتجعات."""
     invoices = SalesInvoice.objects.filter(
@@ -6459,6 +6475,7 @@ def approve_count_session(session: StockCountSession, *, created_by=None, reason
         company=session.company,
         branch=session.branch,
         kind=StockAdjustment.Kind.COUNT,
+        reason_kind=StockAdjustment.Reason.COUNT,
         number=number,
         adjustment_date=session.count_date,
         notes=f"جرد {session.number}" + (f" — {reason}" if reason else ""),

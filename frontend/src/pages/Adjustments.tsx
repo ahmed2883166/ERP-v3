@@ -47,6 +47,8 @@ export default function AdjustmentsPage() {
   // نوع التسوية: «جرد» يعني مطابقة بالفعلي، و«تسوية يدوية» تصحيح بلا جرد.
   // بدون الحقل كانت كل تسوية تُسجَّل «جرد» مهما كان سببها.
   const [kind, setKind] = useState("COUNT");
+  // سبب مصنّف للفرق: يفصل التلف/الفاقد عن عجز الجرد في التقارير.
+  const [reasonKind, setReasonKind] = useState("CORRECTION");
   const [notes, setNotes] = useState("");
   const [lines, setLines] = useState<AdjLineDraft[]>([{ product: "", counted_quantity: "" }]);
 
@@ -102,6 +104,7 @@ export default function AdjustmentsPage() {
         branch: branch ? Number(branch) : null,
         adjustment_date: adjustmentDate,
         kind,
+        reason_kind: reasonKind,
         notes: notes.trim() || null,
         lines: valid.map((l) => ({
           product: Number(l.product),
@@ -149,6 +152,16 @@ export default function AdjustmentsPage() {
                 <select value={kind} onChange={(e) => setKind(e.target.value)} required>
                   <option value="COUNT">جرد (مطابقة بالفعلي)</option>
                   <option value="ADJUSTMENT">تسوية يدوية</option>
+                </select>
+              </label>
+              <label className="field">
+                <span>سبب الفرق</span>
+                <select value={reasonKind} onChange={(e) => setReasonKind(e.target.value)}>
+                  <option value="CORRECTION">تصحيح خطأ تسجيل</option>
+                  <option value="DAMAGE">تلف</option>
+                  <option value="LOSS">فاقد/سرقة</option>
+                  <option value="COUNT">عجز/فائض جرد</option>
+                  <option value="OTHER">أخرى</option>
                 </select>
               </label>
               <label className="field">

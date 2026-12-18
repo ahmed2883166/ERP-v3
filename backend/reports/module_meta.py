@@ -59,6 +59,13 @@ MODULE_META = {
             "activity": "retail",
             "icon": "warehouse",
         },
+        {
+            "key": "batch-reconciliation",
+            "label_ar": "مطابقة المخزون والتشغيلات",
+            "path": "/reports/batch-reconciliation",
+            "activity": "retail",
+            "icon": "warehouse",
+        },
         # المرحلة 7 — القوائم المالية بسنة المقارنة + النسب المالية.
         {"key": "cash-flow", "label_ar": "التدفقات النقدية", "path": "/reports/cash-flow", "icon": "cash"},
         {

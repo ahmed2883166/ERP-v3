@@ -59,6 +59,11 @@ interface SalesTaxData {
   branch_scope_note_ar?: string;
 }
 
+/** عدد صحيح بأرقام لاتينية وفاصلة آلاف (معيار الأرقام: الكميات والأعداد بلا كسور). */
+function fmtInt(value: number | null | undefined): string {
+  return Number(value ?? 0).toLocaleString("en-US");
+}
+
 export function SalesTaxPage() {
   const { user } = useAuth();
   const companyId = companyIdOf(user);
@@ -149,13 +154,13 @@ export function SalesTaxPage() {
                 <tbody>
                   <tr>
                     <td>فواتير المبيعات</td>
-                    <td className="num">{report.output.sales_invoices}</td>
+                    <td className="num">{fmtInt(report.output.sales_invoices)}</td>
                     <td className="num">{fmtMoney(report.output.sales_subtotal)}</td>
                     <td className="num">{fmtMoney(report.output.sales_tax)}</td>
                   </tr>
                   <tr>
                     <td>مرتجعات المبيعات</td>
-                    <td className="num">{report.output.sales_returns}</td>
+                    <td className="num">{fmtInt(report.output.sales_returns)}</td>
                     <td>—</td>
                     <td className="num">− {fmtMoney(report.output.sales_returns_tax)}</td>
                   </tr>
@@ -170,13 +175,13 @@ export function SalesTaxPage() {
                   </tr>
                   <tr>
                     <td>فواتير الشراء</td>
-                    <td className="num">{report.input.purchase_invoices}</td>
+                    <td className="num">{fmtInt(report.input.purchase_invoices)}</td>
                     <td className="num">{fmtMoney(report.input.purchase_subtotal)}</td>
                     <td className="num">{fmtMoney(report.input.purchase_tax)}</td>
                   </tr>
                   <tr>
                     <td>مرتجعات الموردين</td>
-                    <td className="num">{report.input.purchase_returns}</td>
+                    <td className="num">{fmtInt(report.input.purchase_returns)}</td>
                     <td>—</td>
                     <td className="num">− {fmtMoney(report.input.purchase_returns_tax)}</td>
                   </tr>

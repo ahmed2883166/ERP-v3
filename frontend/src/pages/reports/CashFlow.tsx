@@ -9,6 +9,7 @@ import { ReportPrint } from "../../components/ReportPrint";
 import { fmtPeriodArLong } from "../../datesAr";
 import { monthStart, today } from "../commercial";
 import { ReportToolbar } from "../../components/ReportToolbar";
+import { fmtPct as fmtPctShared } from "./format";
 import { DateInput } from "../../components/DateInput";
 import { fmtDateDMY } from "../../dates";
 import { Button } from "../../components/Button";
@@ -60,10 +61,7 @@ const SECTIONS: { key: CashSectionKey; label: string }[] = [
 ];
 
 function fmtPct(v: string | null): string {
-  if (v == null) return "—";
-  const n = parseFloat(v);
-  if (Number.isNaN(n)) return "—";
-  return `${n > 0 ? "+" : ""}${n.toFixed(2)}%`;
+  return fmtPctShared(v);
 }
 
 export function CashFlowPage() {

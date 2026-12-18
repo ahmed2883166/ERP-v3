@@ -5,6 +5,7 @@ import { usePermissions } from "../permissions";
 import { Link } from "react-router-dom";
 import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad } from "../components/ui";
 import { Button } from "../components/Button";
+import { EmptyState } from "../components/EmptyState";
 
 type AccountSettings = {
   id: number;
@@ -316,7 +317,9 @@ function AccountForm({
         <Button variant="primary" type="button" disabled={saving} onClick={() => void submit()}>
           {saving ? "جارٍ الحفظ…" : editing ? "حفظ التعديل" : "إضافة الحساب"}
         </Button>
-        <button type="button" className="btn btn-outline-secondary" onClick={onClose}>إلغاء</button>
+        <Button variant="outline-secondary" type="button" onClick={onClose}>
+          إلغاء
+        </Button>
         {error ? <span className="text-danger">{error}</span> : null}
       </div>
     </div>
@@ -521,7 +524,9 @@ export default function ChartOfAccountsPage() {
               </div>
             ))}
             <div className="col-12">
-              <button type="button" className="btn btn-primary" disabled={!canEditSettings} onClick={() => void saveLinks()}>حفظ الربط</button>
+              <Button variant="primary" type="button" disabled={!canEditSettings} onClick={() => void saveLinks()}>
+                حفظ الربط
+              </Button>
               {saved ? <span className="ms-2">{saved}</span> : null}
               {saveError ? <span className="ms-2 text-danger">{saveError}</span> : null}
             </div>
@@ -586,7 +591,28 @@ export default function ChartOfAccountsPage() {
         ) : accounts.error ? (
           <ErrorBox message={accounts.error} />
         ) : rows.length === 0 ? (
-          <p className="muted">{all.length === 0 ? "لا توجد بيانات بعد." : "لا توجد حسابات مطابقة."}</p>
+          <EmptyState
+            title={all.length === 0 ? "لا توجد حسابات بعد." : "لا توجد حسابات مطابقة."}
+            description={
+              all.length === 0
+                ? "ابدأ بإضافة الحسابات الرئيسية من زر «+ حساب»."
+                : "جرّب كودًا أو اسمًا آخر، أو امسح الفلاتر."
+            }
+            action={
+              all.length === 0 ? undefined : (
+                <Button
+                  variant="outline-secondary"
+                  type="button"
+                  onClick={() => {
+                    setQuery("");
+                    setKind("");
+                  }}
+                >
+                  مسح الفلاتر
+                </Button>
+              )
+            }
+          />
         ) : (
           <div className="table-wrap page-height">
             <table className="table">
@@ -607,7 +633,8 @@ export default function ChartOfAccountsPage() {
                   return (
                     <tr key={a.id}>
                       <td style={{ paddingInlineStart: `${0.4 + depth * 1.1}rem` }}>
-                        <button
+                        <Button
+                          plain
                           type="button"
                           className={`tree-toggle${hasChildren ? "" : " is-leaf"}`}
                           aria-expanded={hasChildren ? open : undefined}
@@ -616,7 +643,7 @@ export default function ChartOfAccountsPage() {
                           onClick={() => hasChildren && toggle(a.id)}
                         >
                           {hasChildren ? (open ? "▾" : "▸") : "•"}
-                        </button>
+                        </Button>
                         {a.name_ar}
                       </td>
                       <td className="num">{a.code}</td>

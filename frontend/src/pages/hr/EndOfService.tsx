@@ -110,7 +110,7 @@ export default function EndOfServicePage() {
           <EmptyState title="لا توجد تسويات نهاية خدمة بعد." />
         ) : (
           <div className="table-wrap"><table className="table dense">
-            <thead><tr><th>الموظف</th><th>الانتهاء</th><th>الخدمة</th><th>المكافأة</th><th>بدل إجازات</th><th>خصم سلف</th><th>الصافي</th><th>الحالة</th><th>إجراءات</th></tr></thead>
+            <thead><tr><th>الموظف</th><th>الانتهاء</th><th>الخدمة</th><th className="num">المكافأة</th><th className="num">بدل إجازات</th><th className="num">خصم سلف</th><th className="num">الصافي</th><th>الحالة</th><th>إجراءات</th></tr></thead>
             <tbody>
               {(settlements.data ?? []).map((s) => (
                 <tr key={s.id}>
@@ -120,7 +120,7 @@ export default function EndOfServicePage() {
                   <td className="num">{fmtMoney(s.eos_amount)}</td>
                   <td className="nowrap">{fmtMoney(s.unused_leave_amount)} عن {s.unused_leave_days} يوم</td>
                   <td className="num">{fmtMoney(s.loan_deduction)}</td>
-                  <td><strong>{fmtMoney(s.net_amount)}</strong></td>
+                  <td className="num"><strong>{fmtMoney(s.net_amount)}</strong></td>
                   <td>{STATUS[s.status] ?? s.status}</td>
                   <td>
                     {s.status === "draft" && canPost && (

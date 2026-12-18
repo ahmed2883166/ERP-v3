@@ -1,12 +1,23 @@
-import { useState, type FormEvent } from "react";
+import { Fragment, useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import { apiGet, apiPost, companyIdOf, fmtMoney, type Department, type Employee } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import {
+  Card,
+  CreateLink,
+  ErrorBox,
+  Loading,
+  PageHeader,
+  StatusBadge,
+  useLoad,
+  type BadgeTone,
+} from "../../components/ui";
 import { DocumentHistoryPanel } from "../../components/DocumentHistory";
 import { Button } from "../../components/Button";
 import { TableEmpty } from "../../components/TableEmpty";
+import { ListFilters } from "../../components/ListFilters";
+import { RowActions } from "../../components/RowActions";
 
 // قرارات زيادة الراتب الجماعية (فجوة HR 6) — النطاق مربوط بنوع العقد.
 
@@ -40,6 +51,23 @@ const CONTRACT_LABELS: Record<string, string> = {
   permanent: "دائم", fixed: "محدد المدة", temporary: "مؤقت", part_time: "دوام جزئي",
 };
 
+/** شيبس فلتر الحالة — نفس تسميات الجدول. */
+const STATUS_OPTIONS = [
+  { value: "draft", label: "مسودة" },
+  { value: "approved", label: "معتمد" },
+  { value: "applied", label: "مُطبَّق" },
+  { value: "cancelled", label: "ملغي" },
+];
+
+/** لون شارة حالة القرار: رمادي للمسودة، أخضر للاعتماد، أزرق للتطبيق، أحمر للإلغاء. */
+const STATUS_TONE: Record<string, BadgeTone> = {
+  draft: "grey",
+  approved: "green",
+  applied: "blue",
+  cancelled: "red",
+};
+
+
 export default function SalaryIncreasesPage() {
   const [historyDoc, setHistoryDoc] = useState<{ id: number; number?: string | null; display_number?: string | null } | null>(null);
   const { user } = useAuth();
@@ -54,6 +82,9 @@ export default function SalaryIncreasesPage() {
   const [reloadKey, setReloadKey] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState("");
+  const [openLines, setOpenLines] = useState<number | null>(null);
 
   const decisions = useLoad<Decision[]>(() => apiGet(`/hr/salary-increase-decisions/?company=${companyId}`), [companyId, reloadKey]);
   const employees = useLoad<Employee[]>(() => apiGet(`/hr/employees/?company=${companyId}`), [companyId]);
@@ -179,6 +210,13 @@ export default function SalaryIncreasesPage() {
     );
   };
 
+  // بحث بالعنوان وفلتر الحالة على العميل — القائمة تُجلب للشركة كاملة.
+  const rows = (decisions.data ?? []).filter((d) => {
+    if (statusFilter && d.status !== statusFilter) return false;
+    const needle = search.trim();
+    return !needle || d.title.includes(needle);
+  });
+
   return (
     <div>
       <PageHeader
@@ -277,43 +315,96 @@ export default function SalaryIncreasesPage() {
         <div style={{ marginBottom: "0.75rem" }}>
           <CreateLink className="btn btn-primary" to="/hr/salary-increases/new">+ جديد</CreateLink>
         </div>
+        <ListFilters
+          search={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="ابحث بعنوان القرار…"
+          statusOptions={STATUS_OPTIONS}
+          status={statusFilter}
+          onStatusChange={setStatusFilter}
+          count={rows.length}
+          onClear={() => {
+            setSearch("");
+            setStatusFilter("");
+          }}
+        />
         {decisions.loading ? <Loading /> : decisions.error ? <ErrorBox message={decisions.error} /> : (
           <div className="table-wrap"><table className="table">
-            <thead><tr><th>العنوان</th><th>الزيادة</th><th>نوع العقد</th><th>النطاق</th><th>السريان</th><th>الحالة</th><th>إجراءات</th><th>سجل</th></tr></thead>
+            <thead><tr><th>العنوان</th><th className="num">الزيادة</th><th>نوع العقد</th><th>النطاق</th><th>السريان</th><th>الحالة</th><th>إجراءات</th></tr></thead>
             <tbody>
               {(decisions.data ?? []).length === 0 && (
-                <TableEmpty colSpan={8} text="لا توجد بيانات بعد." />
+                <TableEmpty colSpan={7} text="لا توجد بيانات بعد." />
               )}
-              {(decisions.data ?? []).map((d) => (
-                <tr key={d.id}>
-                  <td>{d.title}</td>
-                  <td className="num">{d.increase_type === "percent" ? `${d.value}%` : fmtMoney(d.value)}</td>
-                  <td>{contractTypeLabel(d.contract_type)}</td>
-                  <td>{SCOPE[d.scope] ?? d.scope}</td>
-                  <td>{d.effective_month}/{d.effective_year}</td>
-                  <td>{STATUS[d.status] ?? d.status}</td>
-                  <td>
-                    {d.status === "draft" && canApprove && (
-                      <button type="button" className="btn btn-sm" disabled={busy} onClick={() => {
-                        if (!window.confirm(`اعتماد قرار زيادة المرتبات «${d.title}»؟`)) return;
-                        void run(() => apiPost(`/hr/salary-increase-decisions/${d.id}/approve/`, {}));
-                      }}>اعتماد</button>
-                    )}{" "}
-                    {d.status === "approved" && canPost && (
-                      <Button variant="primary" size="sm" type="button" disabled={busy} onClick={() => { if (window.confirm("تطبيق القرار يحدّث رواتب المشمولين من شهر السريان ولا يُعاد. متابعة؟")) void run(() => apiPost(`/hr/salary-increase-decisions/${d.id}/apply/`, {})); }}>
-                        تطبيق
-                      </Button>
-                    )}
-                    {d.lines.length > 0 && (
-                      <div className="small muted">
-                        {d.lines.map((l) => `${l.employee_name}: ${fmtMoney(l.previous_salary)} ← ${fmtMoney(l.new_salary)}`).join("؛ ")}
-                      </div>
-                    )}
-                  </td>
-                  <td>
-                    <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setHistoryDoc(historyDoc?.id === d.id ? null : d)}>سجل</button>
-                  </td>
-                </tr>
+              {rows.length === 0 && (decisions.data ?? []).length > 0 && (
+                <TableEmpty colSpan={7} text="لا توجد قرارات مطابقة للفلاتر." />
+              )}
+              {rows.map((d) => (
+                <Fragment key={d.id}>
+                  <tr>
+                    <td>{d.title}</td>
+                    <td className="num">{d.increase_type === "percent" ? `${d.value}%` : fmtMoney(d.value)}</td>
+                    <td>{contractTypeLabel(d.contract_type)}</td>
+                    <td>{SCOPE[d.scope] ?? d.scope}</td>
+                    <td className="nowrap">{d.effective_month}/{d.effective_year}</td>
+                    <td>
+                      <StatusBadge tone={STATUS_TONE[d.status] ?? "grey"} dot>
+                        {STATUS[d.status] ?? d.status}
+                      </StatusBadge>
+                    </td>
+                    <td className="row-actions">
+                      <RowActions
+                        primary={
+                          d.status === "draft" && canApprove ? (
+                            <Button variant="outline-primary" size="sm" type="button" disabled={busy} onClick={() => {
+                              if (!window.confirm(`اعتماد قرار زيادة المرتبات «${d.title}»؟`)) return;
+                              void run(() => apiPost(`/hr/salary-increase-decisions/${d.id}/approve/`, {}));
+                            }}>اعتماد</Button>
+                          ) : d.status === "approved" && canPost ? (
+                            <Button variant="primary" size="sm" type="button" disabled={busy} onClick={() => { if (window.confirm("تطبيق القرار يحدّث رواتب المشمولين من شهر السريان ولا يُعاد. متابعة؟")) void run(() => apiPost(`/hr/salary-increase-decisions/${d.id}/apply/`, {})); }}>
+                              تطبيق
+                            </Button>
+                          ) : undefined
+                        }
+                      >
+                        {d.lines.length > 0 && (
+                          <Button
+                            variant="outline-secondary"
+                            size="sm"
+                            type="button"
+                            aria-expanded={openLines === d.id}
+                            onClick={() => setOpenLines(openLines === d.id ? null : d.id)}
+                          >
+                            الأسطر ({d.lines.length})
+                          </Button>
+                        )}
+                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => setHistoryDoc(historyDoc?.id === d.id ? null : d)}>سجل</Button>
+                      </RowActions>
+                    </td>
+                  </tr>
+                  {openLines === d.id && d.lines.length > 0 && (
+                    <tr>
+                      <td colSpan={7} style={{ background: "var(--surface-muted)" }}>
+                        <div
+                          className="small"
+                          style={{
+                            display: "grid",
+                            gap: "0.25rem",
+                            textAlign: "start",
+                            color: "var(--text)",
+                            borderInlineStart: "3px solid var(--accent)",
+                            paddingInlineStart: "0.6rem",
+                          }}
+                        >
+                          {d.lines.map((l) => (
+                            <div key={l.id}>
+                              {l.employee_name}: {fmtMoney(l.previous_salary)} ← {fmtMoney(l.new_salary)}
+                            </div>
+                          ))}
+                        </div>
+                      </td>
+                    </tr>
+                  )}
+                </Fragment>
               ))}
             </tbody>
           </table></div>

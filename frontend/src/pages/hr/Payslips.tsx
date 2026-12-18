@@ -19,7 +19,17 @@ import {
 import { useAuth } from "../../auth";
 import { fmtDateDMY } from "../../dates";
 import { usePermissions } from "../../permissions";
-import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad, type DataTableColumn } from "../../components/ui";
+import {
+  Card,
+  DataTable,
+  ErrorBox,
+  Loading,
+  PageHeader,
+  StatusBadge,
+  useLoad,
+  type BadgeTone,
+  type DataTableColumn,
+} from "../../components/ui";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
 
@@ -33,6 +43,16 @@ const STATUS_LABELS: Record<string, string> = {
 };
 
 const BANK_READY = new Set(["approved", "posted", "paid"]);
+
+/** لون شارة حالة الدورة — نفس تدرّج شاشة دورات المرتبات. */
+const STATUS_TONE: Record<string, BadgeTone> = {
+  draft: "grey",
+  calculated: "blue",
+  review: "amber",
+  approved: "green",
+  posted: "blue",
+  paid: "green",
+};
 
 /** عدد صحيح بأرقام لاتينية وبفاصل آلاف — معيار البرنامج §4 (بلا كسور). */
 function fmtCount(value: number | null | undefined): string {
@@ -225,9 +245,11 @@ export default function PayslipsPage() {
               </select>
             </label>
             {selected && (
-              <div className="muted">
-                الحالة: {selected.status_display ?? STATUS_LABELS[selected.status] ?? selected.status} · تاريخ الصرف:{" "}
-                {fmtDateDMY(selected.payment_date)}
+              <div className="muted" style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
+                <StatusBadge tone={STATUS_TONE[selected.status] ?? "grey"} dot>
+                  {selected.status_display ?? STATUS_LABELS[selected.status] ?? selected.status}
+                </StatusBadge>
+                <span>تاريخ الصرف: {fmtDateDMY(selected.payment_date)}</span>
               </div>
             )}
           </div>

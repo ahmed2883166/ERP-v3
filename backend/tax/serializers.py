@@ -184,6 +184,8 @@ class WhtSettlementLineSerializer(serializers.ModelSerializer):
 class WhtSettlementPaymentSerializer(serializers.ModelSerializer):
     treasury_name = serializers.CharField(source="treasury_account.name", read_only=True)
     entry_number = serializers.CharField(source="treasury_transaction.journal_entry.number", read_only=True)
+    is_cancelled = serializers.BooleanField(read_only=True)
+    cancelled_by_name = serializers.CharField(source="cancelled_by.username", read_only=True)
 
     class Meta:
         model = WhtSettlementPayment
@@ -198,6 +200,11 @@ class WhtSettlementPaymentSerializer(serializers.ModelSerializer):
             "note",
             "created_by",
             "created_at",
+            "cancelled_at",
+            "cancelled_by",
+            "cancelled_by_name",
+            "cancel_reason",
+            "is_cancelled",
         ]
         read_only_fields = fields
 

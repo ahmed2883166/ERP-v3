@@ -176,6 +176,50 @@ class ZakatReturnAdjustmentSerializer(serializers.ModelSerializer):
 class ZakatReturnSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     status_display = serializers.CharField(source="get_status_display", read_only=True)
     adjustment_lines = ZakatReturnAdjustmentSerializer(many=True, read_only=True)
+    paid_total = serializers.SerializerMethodField()
+    remaining_amount = serializers.SerializerMethodField()
+    payments = serializers.SerializerMethodField()
+
+    def get_paid_total(self, obj):
+        from .services import zakat_paid_total
+
+        return str(zakat_paid_total(obj))
+
+    def get_remaining_amount(self, obj):
+        from .services import zakat_paid_total
+
+        remaining = (obj.amount or 0) - zakat_paid_total(obj)
+        return str(remaining if remaining > 0 else Decimal("0"))
+
+    def get_payments(self, obj):
+        """دفعات السداد الفعّالة والمعكوسة — لشاشة الإلغاء.
+
+        الصف موجود دائمًا (القيد العكسي لا يحذف شيئًا)، والحالة تفرّق بين
+        دفعة حيّة وأخرى أُلغيت، فيرى المحاسب ما سُدّد فعلًا وما أُلغي.
+        """
+        from accounting.models import JournalEntry
+        from treasury.models import TreasuryTransaction
+
+        rows = (
+            TreasuryTransaction.objects.filter(
+                company=obj.company,
+                journal_entry__source_type="zakat_payment",
+                journal_entry__source_id=str(obj.pk),
+            )
+            .select_related("journal_entry", "treasury_account")
+            .order_by("transaction_date", "pk")
+        )
+        return [
+            {
+                "treasury_transaction": txn.pk,
+                "amount": str(txn.amount),
+                "payment_date": str(txn.transaction_date),
+                "treasury_name": txn.treasury_account.name,
+                "entry_number": txn.journal_entry.number if txn.journal_entry_id else "",
+                "is_cancelled": txn.journal_entry.status != JournalEntry.Status.POSTED,
+            }
+            for txn in rows
+        ]
 
     class Meta:
         model = ZakatReturn
@@ -203,6 +247,9 @@ class ZakatReturnSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
             "adjustment_lines",
             "status",
             "status_display",
+            "paid_total",
+            "remaining_amount",
+            "payments",
             "journal_entry",
             "payment_entry",
             "notes",

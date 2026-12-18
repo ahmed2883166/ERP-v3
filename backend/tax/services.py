@@ -1772,6 +1772,42 @@ def create_wht_settlement(company, period_start, period_end, user=None, notes=""
     return settlement
 
 
+def wht_settlement_paid_total(settlement) -> Decimal:
+    """المسدَّد على المستند من الدفعات الحيّة (غير الملغاة) — مصدر الحالة.
+
+    صف الدفعة يبقى بعد إلغائها للأثر، فلا يُقرأ المسدَّد من مجموع الصفوف
+    كلها: الملغاة خرج قيدها من الدفتر ولم يبقَ لها أثر مالي.
+    """
+    from .models import WhtSettlementPayment
+
+    total = WhtSettlementPayment.objects.filter(settlement=settlement, cancelled_at__isnull=True).aggregate(
+        total=dj_models.Sum("amount")
+    )["total"]
+    return _to_cents(total or Decimal("0"))
+
+
+def refresh_wht_settlement_state(settlement):
+    """إعادة اشتقاق المسدَّد والحالة من الدفعات الحيّة (تحت قفل المستند).
+
+    السداد والإلغاء يمرّان من هنا، فحالة المستند ومبلغه المسدَّد يتبعان
+    الدفعات الفعّالة دائمًا ولا تُكتبان يدويًا في مسار واحد دون الآخر.
+    """
+    from .models import WhtSettlement
+
+    paid = wht_settlement_paid_total(settlement)
+    withheld = _to_cents(settlement.total_withheld or Decimal("0"))
+    settlement.paid_amount = paid
+    if paid >= withheld and withheld > 0:
+        settlement.status = WhtSettlement.Status.PAID
+        if settlement.settled_at is None:
+            settlement.settled_at = timezone.now()
+    else:
+        settlement.status = WhtSettlement.Status.PARTIAL if paid > 0 else WhtSettlement.Status.DRAFT
+        settlement.settled_at = None
+    settlement.save(update_fields=["paid_amount", "status", "settled_at"])
+    return settlement
+
+
 @transaction.atomic
 def pay_wht_settlement(
     settlement,
@@ -1800,7 +1836,7 @@ def pay_wht_settlement(
     locked = WhtSettlement.objects.select_for_update().get(pk=settlement.pk)
     if locked.status == WhtSettlement.Status.PAID:
         raise ValueError("هذا المستند مسدد بالكامل.")
-    paid = _to_cents(locked.payments.aggregate(total=dj_models.Sum("amount"))["total"] or Decimal("0"))
+    paid = wht_settlement_paid_total(locked)
     remaining = _to_cents((locked.total_withheld or Decimal("0")) - paid)
     if remaining <= 0:
         raise ValueError("لا متبقي على هذا المستند.")
@@ -1838,13 +1874,7 @@ def pay_wht_settlement(
         created_by=user,
     )
     paid = _to_cents(paid + amount)
-    locked.paid_amount = paid
-    locked.status = (
-        WhtSettlement.Status.PAID if paid >= (locked.total_withheld or Decimal("0")) else WhtSettlement.Status.PARTIAL
-    )
-    if locked.status == WhtSettlement.Status.PAID and locked.settled_at is None:
-        locked.settled_at = timezone.now()
-    locked.save(update_fields=["paid_amount", "status", "settled_at"])
+    refresh_wht_settlement_state(locked)
     log_action(
         user=user,
         company=locked.company,
@@ -1862,3 +1892,60 @@ def pay_wht_settlement(
         },
     )
     return locked
+
+
+@transaction.atomic
+def cancel_wht_settlement_payment(payment, *, reason, user=None):
+    """إلغاء دفعة سداد تسوية خصم المنبع: عكس قيدها وإرجاع المتبقي.
+
+    بلا هذا المسار كان سداد التسوية بالخطأ لا يُصحَّح: حركة الخزينة
+    ترفض العكس (حركة مستند)، وعكس القيد من دفتر اليومية — لو مرّ —
+    يرد 2130 ويترك المستند «مسددًا» بلا مسار لإعادة السداد، فينفصل
+    المستند عن الأستاذ. الإلغاء يعكس الحركة والقيد معًا، ويوسم الصف
+    ملغى بالسبب ومَن ألغاه، ويعيد اشتقاق المسدَّد والحالة من الدفعات
+    الحيّة.
+    """
+    from accounting.models import JournalEntry
+    from treasury.services import reverse_treasury_transaction
+
+    from .models import WhtSettlement, WhtSettlementPayment
+
+    reason = str(reason or "").strip()
+    if not reason:
+        raise ValueError("إلغاء الدفعة يحتاج سببًا مكتوبًا يُسجَّل في سجل التدقيق.")
+    payment = WhtSettlementPayment.objects.select_for_update().get(pk=payment.pk)
+    if payment.cancelled_at is not None:
+        raise ValueError("هذه الدفعة ملغاة بالفعل.")
+    settlement = WhtSettlement.objects.select_for_update().get(pk=payment.settlement_id)
+    reversal_entry = None
+    txn = payment.treasury_transaction
+    if txn is not None and txn.journal_entry_id is not None:
+        reverse_treasury_transaction(txn, created_by=user, from_document=True)
+        reversal_entry = JournalEntry.objects.filter(
+            company=settlement.company, source_type="treasury_reversal", source_id=str(txn.pk)
+        ).first()
+    payment.cancelled_at = timezone.now()
+    payment.cancelled_by = user
+    payment.cancel_reason = reason[:300]
+    payment.reversal_entry = reversal_entry
+    payment.save(update_fields=["cancelled_at", "cancelled_by", "cancel_reason", "reversal_entry"])
+    refresh_wht_settlement_state(settlement)
+    log_action(
+        user=user,
+        company=settlement.company,
+        action="reverse",
+        resource_type="wht_settlement",
+        object_id=settlement.pk,
+        label=settlement.period_key,
+        details={
+            "event": "wht_settlement_payment_cancelled",
+            "payment": payment.pk,
+            "amount": str(payment.amount),
+            "reason": reason,
+            "paid_total": str(settlement.paid_amount),
+            "remaining": str(settlement.remaining_amount),
+            "payment_status": settlement.status,
+            "reversal_entry": reversal_entry.number if reversal_entry is not None else "",
+        },
+    )
+    return payment

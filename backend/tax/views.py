@@ -24,7 +24,7 @@ from core.permissions import (
 from reports.exporting import export_response
 from treasury.models import TreasuryAccount
 
-from .models import TaxCode, VatReturn, VatReturnPayment, WhtSettlement, WithholdingTaxRate
+from .models import TaxCode, VatReturn, VatReturnPayment, WhtSettlement, WhtSettlementPayment, WithholdingTaxRate
 from .serializers import (
     TaxCodeSerializer,
     VatReturnSerializer,
@@ -33,6 +33,7 @@ from .serializers import (
 )
 from .services import (
     cancel_vat_payment,
+    cancel_wht_settlement_payment,
     create_vat_return,
     create_wht_settlement,
     pay_wht_settlement,
@@ -574,6 +575,7 @@ class WhtSettlementViewSet(_CompanyWideSettingsMixin, CompanyScopedMixin, viewse
         "retrieve": READ,
         "create": MANAGE,
         "pay": MANAGE,
+        "cancel_payment": MANAGE,
         "destroy": MANAGE,
     }
 
@@ -630,6 +632,23 @@ class WhtSettlementViewSet(_CompanyWideSettingsMixin, CompanyScopedMixin, viewse
                 ),
                 note=request.data.get("note", ""),
             )
+        except (ValueError, ValidationError) as exc:
+            detail = exc.messages[0] if isinstance(exc, ValidationError) else str(exc)
+            return Response({"detail": detail}, status=status.HTTP_400_BAD_REQUEST)
+        instance.refresh_from_db()
+        return Response(self.get_serializer(instance).data)
+
+    @action(detail=True, methods=["post"], url_path="cancel-payment")
+    def cancel_payment(self, request, pk=None):
+        """إلغاء دفعة سداد: {payment_id, reason} — عكس قيدها وإرجاع المتبقي."""
+        self._assert_company_wide_settings("إلغاء دفعة تسوية خصم المنبع")
+        instance = self.get_object()
+        try:
+            payment = instance.payments.get(pk=request.data.get("payment_id"))
+        except (WhtSettlementPayment.DoesNotExist, TypeError, ValueError):
+            return Response({"detail": "الدفعة غير موجودة على هذا المستند."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            cancel_wht_settlement_payment(payment, reason=request.data.get("reason"), user=request.user)
         except (ValueError, ValidationError) as exc:
             detail = exc.messages[0] if isinstance(exc, ValidationError) else str(exc)
             return Response({"detail": detail}, status=status.HTTP_400_BAD_REQUEST)

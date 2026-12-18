@@ -26,6 +26,15 @@ interface ZakatAdjustmentLine {
   amount: string;
 }
 
+interface ZakatPayment {
+  treasury_transaction: number;
+  amount: string;
+  payment_date: string;
+  treasury_name: string;
+  entry_number: string;
+  is_cancelled: boolean;
+}
+
 interface ZakatReturn {
   id: number;
   period_start: string;
@@ -49,6 +58,9 @@ interface ZakatReturn {
   status: string;
   status_display: string;
   adjustment_lines?: ZakatAdjustmentLine[];
+  paid_total: string;
+  remaining_amount: string;
+  payments: ZakatPayment[];
 }
 
 interface TreasuryAccount { id: number; name: string }
@@ -285,6 +297,17 @@ export function ZakatPage() {
                       {r.status === "approved" && Number(r.amount) === 0 && (
                         <span className="muted">لا مستحق — لا سداد</span>
                       )}
+                      {/* إلغاء دفعة سداد: عكس حركتها وقيدها وإعادة الحالة من الدفعات الحيّة. */}
+                      {(r.payments ?? []).filter((p) => !p.is_cancelled).map((p) => (
+                        <button key={p.treasury_transaction} type="button" className="btn btn-sm btn-outline-danger ms-1" onClick={() => {
+                          const reason = (window.prompt(
+                            `سبب إلغاء دفعة ${fmtMoney(p.amount)} بتاريخ ${fmtDateDMY(p.payment_date)}؟ سيُرحَّل قيد عكسي ويرجع المبلغ إلى المتبقي.`,
+                            "",
+                          ) ?? "").trim();
+                          if (!reason) return;
+                          void act(() => apiPost(`/integrations/zakat-returns/${r.id}/cancel-payment/`, { treasury_transaction: p.treasury_transaction, reason }));
+                        }}>إلغاء دفعة {fmtMoney(p.amount)}</button>
+                      ))}
                     </td>
                   )}
                 </tr>

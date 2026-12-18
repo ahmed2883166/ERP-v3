@@ -893,24 +893,58 @@ def approve_claim(claim_id, *, company, actor=None):
         raise ValueError("المطالبة تحتاج مبلغًا موجبًا وسببًا موثقًا.")
     if claim.deduction_source == OwnerClaim.Source.INSURANCE:
         claim.owner = _lock_owner(claim.owner_id, claim.company)
-        balance = insurance_balance(claim.owner, claim.company)
-        if claim.amount > balance:
-            raise ValueError(f"رصيد التأمين/الادخار ({balance}) لا يكفي لهذه المطالبة ({claim.amount}).")
-        claim.journal_entry = post_journal(
-            company=claim.company,
-            entry_date=claim.claim_date,
-            description=f"خصم مطالبة من تأمين صاحب العربية {claim.owner.name}: {claim.reason}",
-            lines=[
-                {"account": get_or_create_account(claim.company, "2320"), "debit": claim.amount},
-                {"account": _claim_destination_account(claim.company, claim), "credit": claim.amount},
-            ],
-            source_type="owner_claim_insurance",
-            source_id=str(claim.pk),
-            created_by=actor,
-            branch=claim.branch,
-        )
-        claim.amount_applied = claim.amount
-        claim.status = OwnerClaim.Status.SETTLED
+        balance = money(insurance_balance(claim.owner, claim.company))
+        # المطالبة تُخصم من التأمين بقدر المتاح، لا كل شيء أو لا شيء: كان
+        # رصيد أقل من المطالبة يرفض الاعتماد كله، فيبقى الخصم معلّقًا على
+        # رصيد لا يزيد إلا بتسويات جديدة. الآن يُخصم المتاح من التأمين،
+        # والباقي يُسجَّل مطالبة مستقلة مصدرها التسوية (نفس المبلغ والسبب
+        # ومرجع المطالبة الأصلية) فتُخصم لاحقًا في تسوية صاحب العربية.
+        applied = money(min(claim.amount, max(balance, ZERO)))
+        if applied > 0:
+            claim.journal_entry = post_journal(
+                company=claim.company,
+                entry_date=claim.claim_date,
+                description=f"خصم مطالبة من تأمين صاحب العربية {claim.owner.name}: {claim.reason}",
+                lines=[
+                    {"account": get_or_create_account(claim.company, "2320"), "debit": applied},
+                    {"account": _claim_destination_account(claim.company, claim), "credit": applied},
+                ],
+                source_type="owner_claim_insurance",
+                source_id=str(claim.pk),
+                created_by=actor,
+                branch=claim.branch,
+            )
+        claim.amount_applied = applied
+        if applied >= claim.amount:
+            claim.status = OwnerClaim.Status.SETTLED
+        elif applied > 0:
+            claim.status = OwnerClaim.Status.PARTIAL
+        else:
+            # لا رصيد تأمين إطلاقًا: المطالبة كلها تتحول لمصدر التسوية
+            # (معتمدة بلا قيد ولا مطالبة باقي منفصلة) — لا PARTIAL بلا قيد
+            # وإلا استحال عكسها بحارس «بلا قيد مرحّل».
+            claim.status = OwnerClaim.Status.APPROVED
+            claim.deduction_source = OwnerClaim.Source.SETTLEMENT
+        if 0 < applied < claim.amount:
+            remainder = money(claim.amount - applied)
+            OwnerClaim.objects.create(
+                company=claim.company,
+                branch=claim.branch,
+                waybill=claim.waybill,
+                owner=claim.owner,
+                kind=claim.kind,
+                amount=remainder,
+                reason=f"{claim.reason} — باقي المطالبة #{claim.pk} بعد خصم {applied} من التأمين/الادخار",
+                deduction_source=OwnerClaim.Source.SETTLEMENT,
+                destination=claim.destination,
+                claim_date=claim.claim_date,
+                status=OwnerClaim.Status.APPROVED,
+                remainder_of=claim,
+                # اعتماد ذاتي مقروء: المنشئ هو منشئ الأصل، والمعتمد هو الفاعل.
+                created_by=claim.created_by,
+                approved_by=actor,
+                approved_at=timezone.now(),
+            )
     else:
         claim.status = OwnerClaim.Status.APPROVED
     claim.approved_by = actor
@@ -967,6 +1001,15 @@ def reverse_owner_claim(claim_id, *, company, actor=None):
         raise ValueError("المطالبة معكوسة بالفعل — لا يمكن عكسها مرة أخرى.")
     if claim.status in (OwnerClaim.Status.DRAFT, OwnerClaim.Status.REJECTED):
         raise ValueError("لا يمكن عكس مطالبة لم تُعتمد ولم يُرحَّل لها قيد.")
+    # مطالبة باقي حية على هذه المطالبة: عكسها وحدها يترك صاحب العربية مدينًا
+    # لمطالبة أُلغيت. تُعكس مطالبة الباقي أولًا (أو تُرفض/تُسوّى).
+    live_remainder = claim.remainder_claims.exclude(
+        status__in=(OwnerClaim.Status.REVERSED, OwnerClaim.Status.REJECTED)
+    ).first()
+    if live_remainder is not None:
+        raise ValueError(
+            f"لهذه المطالبة مطالبة باقي حية (#{live_remainder.pk}) — اعكس مطالبة الباقي أولًا ثم اعكس الأصلية."
+        )
     # amount_applied لمطالبة التأمين يأتي من اعتمادها نفسه لا من تسوية،
     # فحارس التسوية يقرأ المخصوم فعلًا من التسويات لمطالبات التسوية فقط.
     posted_settlement = OwnerClaimSettlement.objects.filter(
@@ -997,9 +1040,13 @@ def reverse_owner_claim(claim_id, *, company, actor=None):
                 "لا يمكن عكس المطالبة لأن رصيد التأمين/الادخار صُرف نقدًا بعدها "
                 f"({later_release.release_date}) — اعكس صرف التأمين أولًا."
             )
+        # مطالبة بصفر مخصوم (لا رصيد تأمين وقت الاعتماد) لا قيد لها: تُعكس
+        # بلا قيد بدل أن تبقى PARTIAL للأبد.
         if claim.journal_entry_id is None:
-            raise ValueError("مطالبة التأمين بلا قيد مرحّل — لا يوجد قيد لعكسه.")
-        reverse_journal(claim.journal_entry, created_by=actor, entry_date=claim.claim_date)
+            if money(claim.amount_applied) != ZERO:
+                raise ValueError("مطالبة التأمين بلا قيد مرحّل — لا يوجد قيد لعكسه.")
+        else:
+            reverse_journal(claim.journal_entry, created_by=actor, entry_date=claim.claim_date)
         claim.amount_applied = ZERO
     claim.status = OwnerClaim.Status.REVERSED
     claim.save(update_fields=["amount_applied", "status", "updated_at"])
@@ -1403,6 +1450,28 @@ def _allocation_items(raw_items, model, company, owner):
     return items
 
 
+class PartialDeductionConfirmationRequired(Exception):
+    """سقف المستحق لا يكفي كل الخصومات — يحتاج تأكيدًا صريحًا للخصم الجزئي.
+
+    ليس ValueError عمدًا: ValueError يُترجم 400 نصيًا فيضيع الهيكل، والواجهة
+    تحتاج قائمة البنود الناقصة ومبالغها لتعرضها في نافذة تأكيد وتعيد الطلب
+    مع العلم. يصل إلى معالج الاستثناءات الموحد فيرجع 409 بكود
+    ``partial_deduction_confirmation_required`` وقائمة النقص.
+    """
+
+    code = "partial_deduction_confirmation_required"
+
+    def __init__(self, shortfalls):
+        self.shortfalls = shortfalls
+        self.warnings = shortfalls
+        parts = [f"{item['name']}: مطلوب {item['requested']} والمطبق {item['applied']}" for item in shortfalls]
+        super().__init__(
+            "المستحق المتاح لا يكفي كل الخصومات المطلوبة — "
+            + "، ".join(parts)
+            + ". هل تُرحَّل التسوية بالخصم الجزئي ويبقى الباقي رصيدًا؟"
+        )
+
+
 @transaction.atomic
 def create_owner_settlement(
     *,
@@ -1417,8 +1486,21 @@ def create_owner_settlement(
     advance_items=None,
     notes="",
     actor=None,
+    allow_partial_deductions=False,
+    deduction_priority=None,
 ):
-    """تسوية مرحّلة ذرية؛ الخصومات الزائدة تبقى أرصدة موثقة لا تختفي."""
+    """تسوية مرحّلة ذرية؛ الخصومات الزائدة تبقى أرصدة موثقة لا تختفي.
+
+    سقف المستحق كان يقتطع الخصومات صامتًا بأولوية ثابتة (مطالبات ← عهد ←
+    دفعات) والباقي يبقى رصيدًا بلا إخبار أحد: التسوية تُرحَّل بمبالغ أقل من
+    المطلوب ويظن المستخدم أنها خُصمت كلها. الآن: أي بند لم يُخصم كاملًا
+    يوقف الترحيل بقائمة (المطلوب/المطبق/غير المطبق) بأسماء البنود، ولا يمرّ
+    إلا بتأكيد صريح (allow_partial_deductions أو ترويسة
+    X-Confirm-Partial-Deductions من نافذة التأكيد في الشاشة)، والترتيب
+    المختار يُسجَّل في التدقيق لأن ترتيبين مختلفين يوزّعان مبالغ مختلفة.
+    مرجع النقص الدائم هو تفاصيل السجل التدقيقي (`shortfalls`)، لأن
+    `deduction_shortfalls` على الاستجابة مؤقت ويضيع لو قُرئ المستند تاني.
+    """
     settlement_date = assert_not_future(settlement_date or timezone.localdate(), label="تاريخ تسوية صاحب العربية")
     ids = sorted({int(i) for i in (waybill_ids or [])})
     if not ids:
@@ -1490,15 +1572,52 @@ def create_owner_settlement(
     available = money(gross - withholding - owner_extras)
     if available < 0:
         raise ValueError("الاحتجاز ومصروفات صاحب العربية أكبر من مستحقه — راجع البوالص قبل التسوية.")
+    # أولوية الخصم: افتراضيًا مطالبات ← عهد ← دفعات، وقابلة للاختيار الصريح
+    # (ترتيب كامل للنطاقات الثلاثة بلا تكرار أو نقص).
+    order = ("claims", "custodies", "advances")
+    if deduction_priority is not None:
+        chosen = tuple(str(key).strip() for key in deduction_priority)
+        if sorted(chosen) != sorted(order):
+            raise ValueError("ترتيب أولوية الخصم يجب أن يشمل المطالبات والعهد والدفعات مرة واحدة لكل نوع.")
+        order = chosen
+    # التكرار مرفوض قبل هنا في _allocation_items، فكل بند يظهر مرة واحدة.
+    items_by_key = {"claims": claims, "custodies": custodies, "advances": advances}
     # تطبيق الخصومات المطلوبة حتى حد المستحق؛ الباقي يبقى رصيدًا صريحًا.
     applied = {"claims": [], "custodies": [], "advances": []}
     remaining_available = available
-    for key, items in (("claims", claims), ("custodies", custodies), ("advances", advances)):
-        for obj, requested in items:
+    for key in order:
+        for obj, requested in items_by_key[key]:
             amount = min(requested, remaining_available)
             if amount > 0:
                 applied[key].append((obj, money(amount)))
                 remaining_available = money(remaining_available - amount)
+
+    # بند لم يُخصم كاملًا: يُبلَّغ باسمه صراحةً لا صامتًا.
+    def _label(key, obj):
+        if key == "claims":
+            return obj.reason.strip() or f"مطالبة #{obj.pk}"
+        if key == "custodies":
+            return f"عهدة سائق {obj.driver.name} (#{obj.pk})"
+        return f"دفعة مقدمة (#{obj.pk})"
+
+    shortfalls = []
+    for key in order:
+        applied_map = {obj.pk: amount for obj, amount in applied[key]}
+        for obj, requested in items_by_key[key]:
+            got = applied_map.get(obj.pk, ZERO)
+            if got < requested:
+                shortfalls.append(
+                    {
+                        "kind": key,
+                        "id": obj.pk,
+                        "name": _label(key, obj),
+                        "requested": str(money(requested)),
+                        "applied": str(money(got)),
+                        "unapplied": str(money(requested - got)),
+                    }
+                )
+    if shortfalls and not allow_partial_deductions:
+        raise PartialDeductionConfirmationRequired(shortfalls)
     claims_total = sum((a for _o, a in applied["claims"]), ZERO)
     custody_total = sum((a for _o, a in applied["custodies"]), ZERO)
     advances_total = sum((a for _o, a in applied["advances"]), ZERO)
@@ -1621,6 +1740,7 @@ def create_owner_settlement(
             created_by=actor,
         )
         settlement.save(update_fields=["treasury_transaction", "updated_at"])
+    settlement.deduction_shortfalls = shortfalls
     _log(
         actor,
         company,
@@ -1628,7 +1748,15 @@ def create_owner_settlement(
         "owner_settlement",
         settlement,
         settlement.number,
-        {"owner": owner.pk, "waybills": ids, "net_paid": str(net_paid)},
+        {
+            "owner": owner.pk,
+            "waybills": ids,
+            "net_paid": str(net_paid),
+            # الترتيب المختار جزء من أثر التسوية: ترتيبان مختلفان يوزّعان
+            # المبالغ المتاحة على بنود مختلفة.
+            "deduction_priority": list(order),
+            "shortfalls": shortfalls,
+        },
     )
     return settlement
 
@@ -2009,6 +2137,12 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
             seen_invoices.add(wb.sales_invoice_id)
             invoices.append(wb.sales_invoice)
     payments = sales_invoice_payment_map(company, invoices)
+    # أعمار المستحق من نفس مصدر خريطة السداد (متبقي كل فاتورة سارية) لا من
+    # حساب موازٍ: الشاشة كانت تعرض إجمالي مستحق بلا أعمار، فلا يُعرف قديم
+    # الدين من حديثه. الشرائح على تاريخ الفاتورة حتى تاريخ التقرير
+    # (date_to) أو اليوم.
+    aging_as_of = date_to or clock_today()
+    aging_buckets = ("current", "days_1_30", "days_31_60", "days_61_90", "days_over_90")
     company_rows = {}
     for invoice in invoices:
         row = company_rows.setdefault(
@@ -2020,6 +2154,7 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
                 "returns": ZERO,
                 "collected": ZERO,
                 "outstanding": ZERO,
+                **{bucket: ZERO for bucket in aging_buckets},
             },
         )
         paid = payments.get(invoice.pk, {}).get("paid_amount", ZERO)
@@ -2029,7 +2164,21 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
         row["invoiced"] += net_total
         row["returns"] += returns_total
         row["collected"] += paid
-        row["outstanding"] += remaining if remaining is not None else max(net_total - paid, ZERO)
+        outstanding_amount = remaining if remaining is not None else max(net_total - paid, ZERO)
+        row["outstanding"] += outstanding_amount
+        if outstanding_amount:
+            age = (aging_as_of - invoice.invoice_date).days
+            if age <= 0:
+                bucket = "current"
+            elif age <= 30:
+                bucket = "days_1_30"
+            elif age <= 60:
+                bucket = "days_31_60"
+            elif age <= 90:
+                bucket = "days_61_90"
+            else:
+                bucket = "days_over_90"
+            row[bucket] += outstanding_amount
 
     owners = {}
     for wb in waybills:
@@ -2106,15 +2255,42 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
         )
         row["balance"] += custody.remaining
 
+    # أساس الفترة = تاريخ الاعتراف المحاسبي (تاريخ قيد الفاتورة السارية)،
+    # فتقارير الفترة تطابق قيودها. البوليصة المسلَّمة بلا فاتورة سارية لا
+    # إيراد معترف به لها بعد، فلا تُحسب في أساس الاعتراف (تظهر في أعمدة
+    # «مسلمة غير مفوترة»). وأساس التحميل (pickup_date) يُعرض جنبه للعمليات
+    # حتى يُفهم الفرق بدل ما يتخض منه القارئ.
+    def _recognition_period(wb):
+        invoice = wb.sales_invoice
+        if not invoice_is_effective(wb):
+            return None
+        entry = invoice.journal_entry
+        entry_date = getattr(entry, "entry_date", None) or getattr(entry, "date", None)
+        if entry_date is None:
+            return None
+        return entry_date.strftime("%Y-%m")
+
     period_rows = {}
+    load_period_rows = {}
     for wb in waybills:
-        if wb.status == Waybill.Status.CANCELLED or not wb.pickup_date:
+        if wb.status == Waybill.Status.CANCELLED:
             continue
-        period = wb.pickup_date.strftime("%Y-%m")
-        row = period_rows.setdefault(period, {"period": period, "waybills": 0, **{k: ZERO for k in money_keys}})
-        row["waybills"] += 1
-        for key_name in money_keys:
-            row[key_name] += metrics[wb.pk][key_name]
+        recognized = _recognition_period(wb)
+        if recognized is not None:
+            row = period_rows.setdefault(
+                recognized, {"period": recognized, "waybills": 0, **{k: ZERO for k in money_keys}}
+            )
+            row["waybills"] += 1
+            for key_name in money_keys:
+                row[key_name] += metrics[wb.pk][key_name]
+        if wb.pickup_date:
+            load_period = wb.pickup_date.strftime("%Y-%m")
+            load_row = load_period_rows.setdefault(
+                load_period, {"period": load_period, "waybills": 0, **{k: ZERO for k in money_keys}}
+            )
+            load_row["waybills"] += 1
+            for key_name in money_keys:
+                load_row[key_name] += metrics[wb.pk][key_name]
 
     by_status = grouped(
         lambda wb: metrics[wb.pk]["status"],
@@ -2142,18 +2318,29 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
         "by_owner": grouped(lambda wb: wb.owner_id, lambda wb: wb.owner.name),
         "by_route": grouped(lambda wb: f"{wb.origin}→{wb.destination}", lambda wb: f"{wb.origin} → {wb.destination}"),
         "by_status": by_status,
+        # أساس الاعتراف أولًا (يطابق القيود)، وأساس التحميل جنبه للعمليات.
         "profit_by_period": [
             {**row, **{k: str(money(row[k])) for k in money_keys}}
             for row in sorted(period_rows.values(), key=lambda r: r["period"])
+        ],
+        "profit_by_period_basis": "recognition",
+        "profit_by_load_period": [
+            {**row, **{k: str(money(row[k])) for k in money_keys}}
+            for row in sorted(load_period_rows.values(), key=lambda r: r["period"])
         ],
         "uninvoiced_delivered": uninvoiced,
         "uninvoiced_total": str(money(sum((Decimal(r["client_total"]) for r in uninvoiced), ZERO))),
         "uninvoiced_deferred_cost_total": str(money(sum((Decimal(r["deferred_cost"]) for r in uninvoiced), ZERO))),
         "uninvoiced_accrued_cost_total": str(money(sum((Decimal(r["accrued_cost"]) for r in uninvoiced), ZERO))),
         "shipper_receivables": [
-            {**row, **{k: str(money(row[k])) for k in ("invoiced", "returns", "collected", "outstanding")}}
+            {
+                **row,
+                **{k: str(money(row[k])) for k in ("invoiced", "returns", "collected", "outstanding", *aging_buckets)},
+            }
             for row in sorted(company_rows.values(), key=lambda r: r["name"])
         ],
+        # أساس الشرائح موثّق في الـpayload نفسه حتى تعرضه الشاشة بلا تخمين.
+        "shipper_receivables_aging_as_of": str(aging_as_of),
         "owner_balances": sorted(owner_balances, key=lambda r: r["name"]),
         # أقسام على مستوى الشركة لا تتبع الفرع المختار (تُعرض معنونة كذلك).
         "company_level_sections": ["owner_balances", "driver_custody_balances"],

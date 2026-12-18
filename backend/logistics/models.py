@@ -13,6 +13,9 @@ from .normalization import clean_city_name, normalize_city_name
 MONEY = {"max_digits": 14, "decimal_places": 2}
 
 
+ZERO = Decimal("0")
+
+
 class City(models.Model):
     """بلد/وجهة في قائمة الشركة — مصدر «من/إلى» في كل شاشات النقل.
 
@@ -919,6 +922,16 @@ class OwnerClaim(models.Model):
     )
     status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.DRAFT)
     claim_date = models.DateField("تاريخ المطالبة")
+    # مطالبة الباقي بعد خصم جزء من التأمين: رابط صريح للأصل حتى يسير
+    # العكس معها ولا يبقى صاحب العربية مدينًا لمطالبة أُلغيت.
+    remainder_of = models.ForeignKey(
+        "self",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="باقي المطالبة",
+        related_name="remainder_claims",
+    )
     journal_entry = models.ForeignKey(
         "accounting.JournalEntry", on_delete=models.PROTECT, null=True, blank=True, related_name="owner_claims"
     )
@@ -939,6 +952,10 @@ class OwnerClaim(models.Model):
 
     @property
     def remaining(self):
+        # الباقي انتقل لمطالبة مستقلة (remainder_of): الأصلية لا تُظهر
+        # متبقيًا وإلا تكرر المبلغ في أي واجهة تقرأ الخاصية.
+        if self.remainder_claims.exclude(status__in=(OwnerClaim.Status.REVERSED, OwnerClaim.Status.REJECTED)).exists():
+            return ZERO
         return self.amount - self.amount_applied
 
 
@@ -1388,7 +1405,10 @@ class TransportInvoiceAdjustment(models.Model):
 
     @property
     def signed_tax(self):
-        tax = (self.amount * self.tax_rate / Decimal("100")).quantize(Decimal("0.01"))
+        # سقف عند الاستخدام: صف قديم مخزَّن بنسبة > 100% لا يحسب ضريبة
+        # أكبر من المبلغ نفسه (والتصحيح عند أول تعديل يمرّ بالحارس).
+        rate = min(self.tax_rate or ZERO, Decimal("100"))
+        tax = (self.amount * rate / Decimal("100")).quantize(Decimal("0.01"))
         return tax if self.kind == TransportInvoiceAdjustmentItem.Kind.ADDITION else -tax
 
 

@@ -813,6 +813,19 @@ class OwnerAdvanceViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
         return Response(self.get_serializer(advance).data)
 
 
+def _partial_deductions_allowed(request, data):
+    """تأكيد الخصم الجزئي: من حقل الطلب أو من ترويسة نافذة التأكيد.
+
+    الحقل None يعني «لم يُرسل» — لا يُترجم إلى False صريح، وإلا صار كل
+    عميل لا يعرف الحقل ممنوعًا من الترحيل الجزئي بلا نافذة تأكيد.
+    """
+    value = data.get("allow_partial_deductions")
+    if value is not None:
+        return bool(value)
+    header = str(request.headers.get("X-Confirm-Partial-Deductions", "")).strip().lower()
+    return header in {"1", "true", "yes"}
+
+
 class OwnerSettlementViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
     queryset = (
         OwnerSettlement.objects.select_related("branch", "owner", "treasury_account")
@@ -864,9 +877,14 @@ class OwnerSettlementViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
             advance_items=data.get("advances"),
             notes=data.get("notes") or "",
             actor=request.user,
+            allow_partial_deductions=_partial_deductions_allowed(request, data),
+            deduction_priority=data.get("deduction_priority"),
         )
         fresh = self.get_queryset().get(pk=settlement.pk)
-        return Response(self.get_serializer(fresh).data, status=status.HTTP_201_CREATED)
+        payload = self.get_serializer(fresh).data
+        # البنود التي لم تُخصم كاملًا تُعاد صراحةً مع التسوية (لا صامتة).
+        payload["deduction_shortfalls"] = getattr(settlement, "deduction_shortfalls", [])
+        return Response(payload, status=status.HTTP_201_CREATED)
 
     @action(detail=True, methods=["post"])
     @_err

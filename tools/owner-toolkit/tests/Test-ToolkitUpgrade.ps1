@@ -270,6 +270,38 @@ try {
     try { $oldRestored = Undo-ErpInstall -Target $install -Version $oldSnapshot -PgAdminPassword "test" } catch { $oldRestored = $null }
     Check "الرجوع للقطة أقدم من الحد يشتغل (لم تُمسح في التدوير)" { ($null -ne $oldRestored) -and (Test-Path -LiteralPath $oldSnapshot) }
 
+    Write-Host "7) دورة Client كاملة: لقطة ← تحديث ← بصمة .env ← فشل ← رجوع"
+    $cycleInstall = Join-Path $tempRoot "client-cycle"
+    foreach ($folder in @("system", "system\license", "system\data\media")) {
+        New-Item -ItemType Directory -Force -Path (Join-Path $cycleInstall $folder) | Out-Null
+    }
+    Set-Content -LiteralPath (Join-Path $cycleInstall "system\client.json") -Value '{"exe":"erp-backend.exe"}' -Encoding UTF8
+    Set-Content -LiteralPath (Join-Path $cycleInstall "system\erp-backend.exe") -Value "MZ-old" -Encoding UTF8
+    Set-Content -LiteralPath (Join-Path $cycleInstall "system\.env") -Value "SECRET_KEY=client`nBACKUP_ENCRYPTION_KEY=k`nDATABASE_URL=postgres://erp:pass@127.0.0.1:5432/erp_v3" -Encoding UTF8
+    Set-Content -LiteralPath (Join-Path $cycleInstall "system\license\license.json") -Value '{"id":"client-1"}' -Encoding UTF8
+    Set-Content -LiteralPath (Join-Path $cycleInstall "system\data\media\a.pdf") -Value "%PDF" -Encoding UTF8
+    $envShaBefore = (Get-FileHash -LiteralPath (Join-Path $cycleInstall "system\.env") -Algorithm SHA256).Hash
+    $cyclePackage = Join-Path $tempRoot "client-cycle-package"
+    New-Item -ItemType Directory -Force -Path (Join-Path $cyclePackage "system") | Out-Null
+    Set-Content -LiteralPath (Join-Path $cyclePackage "system\client.json") -Value '{"exe":"erp-backend.exe"}' -Encoding UTF8
+    Set-Content -LiteralPath (Join-Path $cyclePackage "system\erp-backend.exe") -Value "MZ-new" -Encoding UTF8
+    $cycleResult = Update-ErpInstall -Target $cycleInstall -Source $cyclePackage -PgAdminPassword "test"
+    Check "تحديث Client نجح والكود اتغيّر" { ((Get-Content -LiteralPath (Join-Path $cycleInstall "system\erp-backend.exe") -Raw).Trim() -eq "MZ-new") }
+    Check "بصمة system\.env ما اتغيّرتش بعد التحديث" { (Get-FileHash -LiteralPath (Join-Path $cycleInstall "system\.env") -Algorithm SHA256).Hash -eq $envShaBefore }
+    Check "اللقطة فيها system\.env (أو نسخته المشفّرة)" {
+        (Test-Path -LiteralPath (Join-Path $cycleResult.Snapshot "install\system\.env")) -or (Test-Path -LiteralPath (Join-Path $cycleResult.Snapshot "install\system\.env.enc"))
+    }
+    # الحالة قبل المحاولة الفاشلة: الكود "MZ-new" (من التحديث الناجح فوق)
+    $exeBeforeFailure = (Get-Content -LiteralPath (Join-Path $cycleInstall "system\erp-backend.exe") -Raw).Trim()
+    $script:migrateExitCode = 1
+    $cycleError = $null
+    try { $null = Update-ErpInstall -Target $cycleInstall -Source $cyclePackage -PgAdminPassword "test" } catch { $cycleError = $_.Exception.Message }
+    $script:migrateExitCode = 0
+    Check "التحديث الفاشل رجّع تلقائيًا في وضع Client" { ($cycleError -match "رجعت شغالة") -and ((Get-Content -LiteralPath (Join-Path $cycleInstall "system\erp-backend.exe") -Raw).Trim() -eq $exeBeforeFailure) }
+    Check "الرجوع أعاد system\.env ببصمته" { (Test-Path -LiteralPath (Join-Path $cycleInstall "system\.env")) -and ((Get-FileHash -LiteralPath (Join-Path $cycleInstall "system\.env") -Algorithm SHA256).Hash -eq $envShaBefore) }
+    Check "الرجوع أعاد الترخيص" { (Get-Content -LiteralPath (Join-Path $cycleInstall "system\license\license.json") -Raw) -match "client-1" }
+    Check "المرفقات لم تُمس في الدورة" { Test-Path -LiteralPath (Join-Path $cycleInstall "system\data\media\a.pdf") }
+
     Write-Host "3) الحمايات"
     $clientRoot = Join-Path $tempRoot "client"
     New-Item -ItemType Directory -Force -Path (Join-Path $clientRoot "system") | Out-Null

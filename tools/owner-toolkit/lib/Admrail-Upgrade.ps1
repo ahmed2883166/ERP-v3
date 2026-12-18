@@ -94,7 +94,12 @@ function Get-ErpTargetLayout {
     }
     $system = Join-Path $root "system"
     if (Test-Path -LiteralPath (Join-Path $system "client.json") -PathType Leaf) {
-        return [pscustomobject]@{ Root = $root; Shape = "client"; AppRoot = $system; EnvPath = (Join-Path $system ".env") }
+        # نفس قاعدة erp_upgrade.py (env_path): `.env` في الجذر له الأولوية،
+        # ثم `system\.env`. القاعدتان متطابقتان عمدًا، وأي اختلاف بينهما يعني
+        # أن الأداة تنسخ ملفًا وتتحقق من آخر.
+        $clientEnv = Join-Path $root ".env"
+        if (-not (Test-Path -LiteralPath $clientEnv -PathType Leaf)) { $clientEnv = Join-Path $system ".env" }
+        return [pscustomobject]@{ Root = $root; Shape = "client"; AppRoot = $system; EnvPath = $clientEnv }
     }
     # الحزمة المترجمة قد تكون جذرها هو system نفسه
     if (Test-Path -LiteralPath (Join-Path $root "client.json") -PathType Leaf) {
@@ -170,6 +175,63 @@ function Get-ErpUpgradeHistory {
     return $payload
 }
 
+function Protect-ErpSnapshotSecrets {
+    <#
+      أسرار اللقطة: `.env` يُشفّر بمفتاح النسخ نفسه إن كان مضبوطًا، ثم تُقيَّد
+      صلاحيات مجلد اللقطات. لو التشفير غير متاح: تقييد صلاحيات + تحذير صريح
+      أن اللقطة غير مشفّرة (بدل ادعاء حماية غير موجودة).
+    #>
+    param([Parameter(Mandatory = $true)][string]$Snapshot, [scriptblock]$OnLine)
+    function Say([string]$Text) { if ($OnLine) { & $OnLine $Text }; Write-ToolkitLog $Text }
+    $result = [pscustomobject]@{ Encrypted = $false; Restricted = $false }
+    $envFile = Join-Path $Snapshot "install\.env"
+    if (Test-Path -LiteralPath $envFile -PathType Leaf) {
+        try {
+            $sealed = Join-Path $Snapshot "install\.env.enc"
+            $null = Invoke-ErpBackupHelper -Arguments @("encrypt", $envFile, $sealed) -TimeoutSec 300
+            if (Test-Path -LiteralPath $sealed -PathType Leaf) {
+                Remove-Item -LiteralPath $envFile -Force
+                $result.Encrypted = $true
+                Say "أسرار اللقطة اتشفّرت بمفتاح النسخ."
+            }
+        } catch {
+            Write-ToolkitLog ("تعذّر تشفير .env في اللقطة: " + $_.Exception.Message) "WARN"
+        }
+    }
+    try {
+        if ($env:OS -eq "Windows_NT") {
+            $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+            $null = & icacls $Snapshot /inheritance:r /grant:r ($user + ":(OI)(CI)F") "SYSTEM:(OI)(CI)F" 2>&1
+            $result.Restricted = ($LASTEXITCODE -eq 0)
+        } else {
+            & chmod 700 $Snapshot 2>$null
+            Get-ChildItem -LiteralPath $Snapshot -Recurse -File -Force -ErrorAction SilentlyContinue |
+                ForEach-Object { & chmod 600 $_.FullName 2>$null }
+            $result.Restricted = $true
+        }
+    } catch {
+        Write-ToolkitLog ("تعذّر تقييد صلاحيات مجلد اللقطات: " + $_.Exception.Message) "WARN"
+    }
+    if (-not $result.Encrypted) {
+        Say "تنبيه: اللقطة غير مشفّرة (مفتاح النسخ غير مضبوط) — الوصول إليها مقيّد على المستخدم الحالي فقط."
+    }
+    return $result
+}
+
+function Restore-ErpSnapshotSecrets {
+    <# فك تشفير .env من اللقطة إلى التثبيت المستهدف بعد الرجوع #>
+    param([Parameter(Mandatory = $true)][string]$Version, [Parameter(Mandatory = $true)]$Layout, [scriptblock]$OnLine)
+    function Say([string]$Text) { if ($OnLine) { & $OnLine $Text }; Write-ToolkitLog $Text }
+    $sealed = Join-Path $Version "install\.env.enc"
+    if (-not (Test-Path -LiteralPath $sealed -PathType Leaf)) { return $false }
+    $plain = if ($Layout.Shape -eq "client") { Join-Path $Layout.AppRoot ".env" } else { Join-Path $Layout.Root ".env" }
+    $null = Invoke-ErpBackupHelper -Arguments @("decrypt", $sealed, $plain) -TimeoutSec 300
+    $copied = Join-Path $Layout.Root (if ($Layout.Shape -eq "client") { "system\.env.enc" } else { ".env.enc" })
+    if (Test-Path -LiteralPath $copied -PathType Leaf) { Remove-Item -LiteralPath $copied -Force }
+    Say ("أُعيد .env من اللقطة المشفّرة إلى " + $plain)
+    return $true
+}
+
 function Update-ErpInstall {
     <#
       تحديث تثبيت قائم إلى إصدار جديد بلا فقدان بيانات العميل.
@@ -215,6 +277,7 @@ function Update-ErpInstall {
         "snapshot", "--install", $layout.Root, "--versions", $versionsRoot, "--keep", [string]$Keep, "--label", $Label
     )
     Say ("لقطة الإصدار: " + $snapshot.snapshot)
+    $null = Protect-ErpSnapshotSecrets -Snapshot $snapshot.snapshot -OnLine $OnLine
 
     # 4) ربط اللقطة بنسخة القاعدة **قبل** أي تغيير: أي رجوع لاحق يحتاجها
     $metaPath = Join-Path $snapshot.snapshot "upgrade.json"
@@ -234,8 +297,8 @@ function Update-ErpInstall {
     $verified = $null
     try {
         Say "نسخ الكود الجديد ..."
-        $applied = Invoke-ErpUpgradeHelper -Arguments @("apply", "--install", $layout.Root, "--source", $sourceRoot)
-        Say ("ملفات تغيّرت: " + $applied.copied + " — بلا تغيير: " + $applied.unchanged)
+        $applied = Invoke-ErpUpgradeHelper -Arguments @("apply", "--install", $layout.Root, "--source", $sourceRoot, "--delete-stale")
+        Say ("ملفات تغيّرت: " + $applied.copied + " — بلا تغيير: " + $applied.unchanged + " — حُذف من الإصدار القديم: " + $applied.deleted_count)
 
         $verified = Invoke-ErpUpgradeHelper -Arguments @("verify", "--install", $layout.Root, "--env-sha256", [string]$snapshot.meta.env_sha256)
         if (-not $verified.ok) {
@@ -243,6 +306,15 @@ function Update-ErpInstall {
         }
         foreach ($warning in @($verified.warnings)) {
             if (-not [string]::IsNullOrWhiteSpace([string]$warning)) { Say ("تنبيه: " + $warning) }
+        }
+
+        # فحص إقلاع حقيقي للكود الجديد قبل لمس قاعدة البيانات: كسر استيراد
+        # أو إعداد يظهر هنا، فيُرجَع الإصدار السابق بدل الفشل داخل migrate.
+        Say "فحص إقلاع الكود الجديد ..."
+        $boot = Invoke-ErpTargetManage -Layout $layout -Arguments @("check") -OnLine $OnLine
+        if ($null -eq $boot -or $boot.ExitCode -ne 0) {
+            $bootDetail = if ($boot) { (($boot.Error + " " + $boot.Output).Trim()) } else { "لا نتيجة" }
+            throw ("فحص إقلاع الكود الجديد فشل: " + $bootDetail)
         }
 
         Say "ترحيل قاعدة البيانات (migrate) ..."
@@ -380,6 +452,7 @@ function Undo-ErpInstall {
     # 3) الكود و.env والترخيص
     $restored = Invoke-ErpUpgradeHelper -Arguments @("restore", "--install", $layout.Root, "--version", $Version)
     Say ("ملفات أُعيدت: " + $restored.restored)
+    $null = Restore-ErpSnapshotSecrets -Version $Version -Layout $layout -OnLine $OnLine
 
     # 4) تبديل الاسمين: الحالية تُترك للمراجعة، والمستعادة تاخد مكانها
     if ($tempDb) {

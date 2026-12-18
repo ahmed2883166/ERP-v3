@@ -1309,6 +1309,21 @@ class SalesInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixi
             price_list=validated_data.get("price_list", instance.price_list),
             invoice_date=validated_data.get("invoice_date", instance.invoice_date),
         )
+        from .services import plan_order_conversion_edit
+
+        try:
+            source_lines = plan_order_conversion_edit(
+                instance,
+                lines_data,
+                discount_input,
+                source=validated_data.get("sales_order", instance.sales_order),
+                currency=validated_data.get("currency", instance.currency),
+                exchange_rate=validated_data.get("exchange_rate", instance.exchange_rate),
+                customer=validated_data.get("customer", instance.customer),
+                branch=validated_data.get("branch", instance.branch),
+            )
+        except ValueError as exc:
+            raise serializers.ValidationError(str(exc)) from exc
         # تغيير العملة أو التاريخ بلا سعر صريح: سعر الصرف الفعّال،
         # وإن لم يوجد يُرفض التعديل.
         new_currency = validated_data.get("currency", instance.currency)
@@ -1338,6 +1353,7 @@ class SalesInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixi
                     line = SalesInvoiceLine.objects.create(
                         invoice=instance,
                         product=product,
+                        sales_order_line=source_lines.get(product.pk) if source_lines is not None else None,
                         quantity=line_data["quantity"],
                         unit_price=line_data["unit_price"]
                         if line_data.get("unit_price") is not None
@@ -1634,8 +1650,11 @@ class SalesOrderSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin,
             order.save(update_fields=["subtotal", "discount_total", "tax_total", "total"])
         return order
 
+    @transaction.atomic
     def update(self, instance, validated_data):
         from .services import compute_order_totals
+
+        instance = SalesOrder.objects.select_for_update().get(pk=instance.pk)
 
         if instance.status not in (
             SalesOrder.Status.DRAFT,
@@ -2907,6 +2926,12 @@ class SalesOrderConvertSerializer(CompanyScopedRelatedFieldsMixin, serializers.S
 
     invoice_date = BlankableDateField()
     lines = SalesOrderConvertLineSerializer(many=True, required=False)
+
+    def validate_lines(self, rows):
+        ids = [row["line"] for row in rows]
+        if len(set(ids)) != len(ids):
+            raise serializers.ValidationError("بند أمر البيع مكرر في طلب الفوترة الجزئية.")
+        return rows
 
 
 class CustomerAdvanceRecognizeSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):

@@ -149,15 +149,16 @@ class EndOfServiceTests(TestCase):
         self.assertEqual(result["amount"], "0.00")
 
     def test_five_years_is_two_and_half_months(self):
-        # تعيين 2021-01-01 حتى 2026-01-01 = 5 سنوات → 2.5 شهر.
+        # تعيين 2021-01-01 حتى 2025-12-31 (آخر يوم خدمة شاملًا) = 5 سنوات
+        # بالضبط → 2.5 شهر. تاريخ 2026-01-01 بعده صار 5 سنوات ويومًا.
         emp = make_employee(self.company, self.branch, hire="2021-01-01", salary="10000")
-        result = end_of_service_amount(emp, end_date=datetime.date(2026, 1, 1))
+        result = end_of_service_amount(emp, end_date=datetime.date(2025, 12, 31))
         self.assertEqual(result["amount"], "25000.00")
         self.assertEqual(result["months_due"], "2.50")
 
     def test_eight_years_is_five_and_half_months(self):
         emp = make_employee(self.company, self.branch, hire="2018-01-01", salary="10000")
-        result = end_of_service_amount(emp, end_date=datetime.date(2026, 1, 1))
+        result = end_of_service_amount(emp, end_date=datetime.date(2025, 12, 31))
         # 5 سنوات أولى × 0.5 + 3 سنوات × 1 = 5.5 شهر.
         self.assertEqual(result["amount"], "55000.00")
 

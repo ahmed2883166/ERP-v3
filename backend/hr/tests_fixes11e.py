@@ -44,11 +44,12 @@ class LeaveDistributionTests(HrTestBase):
         employee = self._employee(code="L002", hire="2025-01-01")
         self._leave(employee, datetime.date(2025, 12, 30), datetime.date(2026, 1, 5), "7")
 
-        # حتى 2 يناير: الاستحقاق 21.06 تقريبًا، والمخصوم أيام عمل
-        # 30 و31 ديسمبر و1 يناير فقط (3)، لا الطلب كله ولا ما بعد EOS.
+        # حتى 2 يناير (آخر يوم خدمة شاملًا): سنة + يومان = استحقاق 21.12،
+        # والمخصوم أيام عمل 30 و31 ديسمبر و1 يناير فقط (3)، لا الطلب كله
+        # ولا ما بعد EOS.
         self.assertEqual(
             accumulated_annual_leave(employee, end_date=datetime.date(2026, 1, 2)),
-            Decimal("18.06"),
+            Decimal("18.12"),
         )
 
     def test_friday_and_recorded_holiday_are_not_leave_working_days(self):

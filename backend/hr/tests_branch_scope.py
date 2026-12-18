@@ -525,6 +525,7 @@ class HrBranchScopeTests(TestCase):
             self.assertTrue(issubclass(viewset, BranchScopedMixin), name)
 
 
+@override_settings(TEST_TODAY=datetime.date(2027, 12, 31))
 class PayrollLiabilitySettlementBranchScopeTests(TestCase):
     """تسوية التزام المرتبات: فرعها فرع حساب الخزينة الذي خرج منه المبلغ."""
 

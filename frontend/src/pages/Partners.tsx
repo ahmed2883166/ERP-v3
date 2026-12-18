@@ -285,7 +285,7 @@ function PartnerSection({
         </label>
         {editingId === null ? (
           <label className="field">
-            <span>تاريخ قيد الرصيد الافتتاحي</span>
+            <span>تاريخ ترحيل القيد الافتتاحي</span>
             <input
               type="date"
               value={openingDate}
@@ -299,7 +299,7 @@ function PartnerSection({
           // يُعرض معطّلًا: حقل تاريخ معطّل يظهر بترميز المتصفح الإنجليزي
           // mm/dd/yyyy في واجهة عربية.
           <div className="field">
-            <span>تاريخ قيد الرصيد الافتتاحي</span>
+            <span>تاريخ ترحيل القيد الافتتاحي</span>
             <span className="muted">—</span>
           </div>
         )}

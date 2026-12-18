@@ -6,6 +6,7 @@
 
 import importlib
 
+from django.apps import apps as django_apps
 from django.test import TestCase
 
 from accounting.models import ChartOfAccount
@@ -14,6 +15,10 @@ from retail.tests import make_company
 from treasury.models import TreasuryAccount
 
 MIGRATION = importlib.import_module("treasury.migrations.0011_backfill_ledger_treasury_accounts")
+
+# الهجرة تقرأ الموديلات من `apps` الممرَّر (الموديلات التاريخية وقت الترحيل).
+# في الاختبار قاعدة البيانات على آخر الهجرات، فسجل التطبيقات الحيّ يعطي نفس
+# الموديلات ونفس الأعمدة، ويُمرَّر هنا كما تمرّره هجرة Django نفسها.
 
 
 class BackfillTreasuryLinkTests(TestCase):
@@ -29,7 +34,7 @@ class BackfillTreasuryLinkTests(TestCase):
             company=self.company, code="1011", name_ar="بنك مصر", kind="asset", parent=bank
         )
 
-        MIGRATION.link_unlinked_treasury_accounts(None, None)
+        MIGRATION.link_unlinked_treasury_accounts(django_apps, None)
 
         created = TreasuryAccount.objects.get(company=self.company, account=sub)
         self.assertEqual(created.kind, TreasuryAccount.Kind.BANK)
@@ -41,14 +46,14 @@ class BackfillTreasuryLinkTests(TestCase):
 
     def test_running_twice_creates_nothing_new(self):
         get_account(self.company, "1010")
-        MIGRATION.link_unlinked_treasury_accounts(None, None)
+        MIGRATION.link_unlinked_treasury_accounts(django_apps, None)
         first = TreasuryAccount.objects.filter(company=self.company).count()
-        MIGRATION.link_unlinked_treasury_accounts(None, None)
+        MIGRATION.link_unlinked_treasury_accounts(django_apps, None)
         self.assertEqual(TreasuryAccount.objects.filter(company=self.company).count(), first)
 
     def test_company_without_cash_accounts_is_left_alone(self):
         ChartOfAccount.objects.filter(company=self.company, code__in=["1000", "1010"]).delete()
 
-        MIGRATION.link_unlinked_treasury_accounts(None, None)
+        MIGRATION.link_unlinked_treasury_accounts(django_apps, None)
 
         self.assertFalse(TreasuryAccount.objects.filter(company=self.company).exists())

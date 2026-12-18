@@ -57,18 +57,34 @@ def encrypt_value(plaintext: str) -> str:
     return _PREFIX + _fernet().encrypt(plaintext.encode()).decode()
 
 
+class FieldDecryptionError(ValueError):
+    """قيمة مشفّرة تعذّر فكّها: المفتاح خطأ أو القيمة تالفة.
+
+    لا تُعاد القيمة المشفّرة نفسها: عرض «enc:v1:…» في الشاشة كان يخفي
+    العطل، والبحث بالرقم القومي كان يفشل بلا سبب واضح.
+    """
+
+
 def decrypt_value(stored: str) -> str:
-    """فك تشفير قيمة مخزنة؛ غير المشفرة تُرجع كما هي."""
+    """فك تشفير قيمة مخزنة؛ غير المشفرة تُرجع كما هي.
+
+    المفتاح الخطأ أو القيمة التالفة ترفع FieldDecryptionError برسالة
+    تسمّي السبب والمفتاح المطلوب — الفشل الصامت السابق كان يعيد النص
+    المشفر نفسه فيظهر «enc:v1:…» للمستخدم ويضلّل البحث.
+    """
     if not stored:
         return ""
     if not stored.startswith(_PREFIX):
         return stored  # قيمة قديمة قبل التشفير.
     try:
         return _fernet().decrypt(stored[len(_PREFIX) :].encode()).decode()
-    except Exception:
-        # مفتاح مختلف أو قيمة تالفة: لا نكسر القراءة، نرجع المخزّن.
-        logger.exception("تعذّر فك تشفير قيمة مخزنة")
-        return stored
+    except Exception as exc:
+        logger.error("تعذّر فك تشفير قيمة مخزنة — المفتاح خطأ أو القيمة تالفة", exc_info=True)
+        raise FieldDecryptionError(
+            "تعذّر فك تشفير قيمة مشفّرة: مفتاح FIELD_ENCRYPTION_KEY لا يطابق المفتاح الذي شُفّرت به "
+            "أو القيمة تالفة. اضبط المفتاح الصحيح (FIELD_ENCRYPTION_KEY أو ملف field_encryption.key) "
+            "ثم أعد المحاولة، ولا تحفظ القيمة قبل ذلك حتى لا تفقد الأصل."
+        ) from exc
 
 
 def _blind_key() -> bytes:

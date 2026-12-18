@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 
 
 def fill_blind_index(apps, schema_editor):
-    from core.fields import blind_index, decrypt_value
+    from core.fields import FieldDecryptionError, blind_index, decrypt_value
 
     Employee = apps.get_model("hr", "Employee")
     table = Employee._meta.db_table
@@ -27,7 +27,12 @@ def fill_blind_index(apps, schema_editor):
         cursor.execute(f"SELECT id, national_id FROM {table}")  # noqa: S608 - اسم جدول من الموديل
         rows = cursor.fetchall()
         for pk, stored in rows:
-            plain = decrypt_value(stored or "")
+            # decrypt_value ترفع الآن عند المفتاح الخطأ أو القيمة التالفة
+            # بدل أن تعيد النص المشفر — الترحيل يتخطى الصف ويسجّله.
+            try:
+                plain = decrypt_value(stored or "")
+            except FieldDecryptionError:
+                plain = stored or ""
             if not plain or plain.startswith("enc:v1:"):
                 if stored:
                     logger.warning("تخطّي صف موظف %s: تعذّر فك تشفير الرقم القومي", pk)

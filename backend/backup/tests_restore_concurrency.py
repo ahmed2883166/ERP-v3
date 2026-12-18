@@ -74,37 +74,27 @@ class RestoreDatabaseNameTests(SimpleTestCase):
 
     def test_perform_restore_uses_two_distinct_names(self):
         """المسار الحقيقي يبني اسمين مختلفين للقاعدة المؤقتة والرجوع."""
-        used = []
+        seen = {}
 
-        def fake_restore_to_database(path, target_db):
-            used.append(target_db)
+        def fake_swap(target, tmp_db, prev_db):
+            seen.update(target=target, tmp_db=tmp_db, prev_db=prev_db)
 
-        class FakeConn:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *exc):
-                return False
-
-            def execute(self, sql, params=None):
-                used.append(sql)
+        def fake_restore(path, target_db, *, allow_plaintext=False):
+            seen["restored_into"] = target_db
 
         with (
             patch.object(services, "validate_backup", return_value=(True, "")),
-            patch.object(services, "_restore_plain_to_database", side_effect=fake_restore_to_database),
-            patch.object(services, "_maintenance_conn", FakeConn),
-            patch.object(services, "_drop_database_quiet"),
+            patch.object(services, "_restore_plain_to_database", side_effect=fake_restore),
+            patch.object(services, "_swap_databases", side_effect=fake_swap),
+            patch.object(services, "_prune_previous_databases"),
             patch.object(services, "db_settings", return_value={"NAME": "erp_v3"}),
         ):
             services._perform_restore_plain(Path("/tmp/plain.dump"), "b.dump", company_id=COMPANY_ID)
 
-        restore_names = [u for u in used if isinstance(u, str) and u.startswith("erp_v3_restore_")]
-        rename_sql = [u for u in used if isinstance(u, str) and "RENAME TO" in u]
-        self.assertEqual(len(restore_names), 1)
-        self.assertEqual(len(rename_sql), 2)
-        # الأولى: قاعدة العمل ← قاعدة الرجوع. الثانية: المؤقتة ← قاعدة العمل.
-        self.assertIn("erp_v3_prev_c7_", rename_sql[0])
-        self.assertIn(restore_names[0], rename_sql[1])
+        self.assertEqual(seen["restored_into"], seen["tmp_db"])
+        self.assertTrue(seen["tmp_db"].startswith("erp_v3_restore_c7_"))
+        self.assertTrue(seen["prev_db"].startswith("erp_v3_prev_c7_"))
+        self.assertNotEqual(seen["tmp_db"], seen["prev_db"])
 
 
 class RestoreSerializationTests(TransactionTestCase):
@@ -117,7 +107,7 @@ class RestoreSerializationTests(TransactionTestCase):
         entered, release = threading.Event(), threading.Event()
         calls, errors = [], []
 
-        def slow_restore(path, restored_from, *, company_id=None):
+        def slow_restore(path, restored_from, *, company_id=None, allow_plaintext=False):
             calls.append(restored_from)
             entered.set()
             release.wait(15)
@@ -156,7 +146,7 @@ class RestoreSerializationTests(TransactionTestCase):
     def test_restore_runs_again_after_the_first_finishes(self):
         calls = []
 
-        def fake_restore(path, restored_from, *, company_id=None):
+        def fake_restore(path, restored_from, *, company_id=None, allow_plaintext=False):
             calls.append(restored_from)
             return _fake_result(restored_from)
 
@@ -187,7 +177,7 @@ class RestoreSerializationTests(TransactionTestCase):
         إغلاق اتصال Django، محاولة استعادة ثانية تُرفض.
         """
 
-        def restore_that_closes_the_connection(path, restored_from, *, company_id=None):
+        def restore_that_closes_the_connection(path, restored_from, *, company_id=None, allow_plaintext=False):
             connection.close()
             with self.assertRaises(BackupError):
                 with services.restore_system_lock():

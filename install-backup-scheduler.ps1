@@ -1,6 +1,9 @@
 ﻿# تثبيت/فحص مجدول النسخ الاحتياطي على ويندوز (Task Scheduler).
+# المهمة دي فحص كل ساعة مش نسخة كل ساعة: بتنفّذ النسخ المستحقة من BackupSchedule
+# (اليومية ٢:٠٠ ص افتراضيًا)، وبتعيد المحاولة بعد ساعة عند الفشل — عشان كده
+# التريجر ساعي عن قصد، وتغييره لليومي بيقطع إعادة المحاولة ويأخّر أول نسخة.
 # الاستخدام من مجلد البرنامج:
-#   powershell -ExecutionPolicy Bypass -File install-backup-scheduler.ps1          # تثبيت مهمة كل ساعة
+#   powershell -ExecutionPolicy Bypass -File install-backup-scheduler.ps1          # تثبيت مهمة فحص كل ساعة
 #   powershell -ExecutionPolicy Bypass -File install-backup-scheduler.ps1 -Check   # فحص فقط
 param([switch]$Check)
 
@@ -28,4 +31,4 @@ $action = New-ScheduledTaskAction -Execute $python -Argument "manage.py run_sche
 $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(5) -RepetitionInterval (New-TimeSpan -Hours 1)
 $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 10)
 Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Settings $settings -Force | Out-Null
-Write-Host "تم تثبيت مهمة '$taskName' (كل ساعة، إعادة عند الفشل). افحصها بـ: install-backup-scheduler.ps1 -Check"
+Write-Host "تم تثبيت مهمة '$taskName' (فحص كل ساعة: بتنفّذ النسخ المستحقة وتعيد المحاولة بعد ساعة عند الفشل). افحصها بـ: install-backup-scheduler.ps1 -Check"

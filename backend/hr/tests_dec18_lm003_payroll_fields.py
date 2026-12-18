@@ -122,7 +122,9 @@ class PayrollPathsClosedTests(HrTestBase):
         role = Role.objects.create(company=self.company, code="hr-edit-no-payroll", name_ar="محرر بلا مرتبات")
         for code in ("core:view", "hr:view", "hr:edit"):
             module_code, action = code.split(":")
-            RolePermission.objects.create(role=role, permission=Permission.objects.get(module__code=module_code, action=action))
+            RolePermission.objects.create(
+                role=role, permission=Permission.objects.get(module__code=module_code, action=action)
+            )
         self.editor = make_user(self.company, self.branch, "editor-no-payroll", "viewer", self.roles)
         assign_role(self.editor, role, self.company, self.branch)
 
@@ -169,12 +171,16 @@ class PayrollPathsClosedTests(HrTestBase):
 
         self._as(self.user)
         admin_rows = self.client.get("/api/audit/logs/", {"resource_type": "employee"}).json()
-        admin_details = [json.dumps(row["details"], ensure_ascii=False) for row in admin_rows["results"] if row["details"]]
+        admin_details = [
+            json.dumps(row["details"], ensure_ascii=False) for row in admin_rows["results"] if row["details"]
+        ]
         self.assertTrue(any("basic_salary" in details for details in admin_details), admin_details[:2])
 
         self._as(self.viewer)
         viewer_rows = self.client.get("/api/audit/logs/", {"resource_type": "employee"}).json()
-        viewer_details = [json.dumps(row["details"], ensure_ascii=False) for row in viewer_rows["results"] if row["details"]]
+        viewer_details = [
+            json.dumps(row["details"], ensure_ascii=False) for row in viewer_rows["results"] if row["details"]
+        ]
         self.assertTrue(viewer_details)
         for details in viewer_details:
             self.assertNotIn("basic_salary", details)

@@ -43,16 +43,13 @@ def _scrub_payroll_details(value):
     """
     if isinstance(value, dict):
         return {
-            key: _scrub_payroll_details(item)
-            for key, item in value.items()
-            if key not in PAYROLL_SENSITIVE_DETAIL_KEYS
+            key: _scrub_payroll_details(item) for key, item in value.items() if key not in PAYROLL_SENSITIVE_DETAIL_KEYS
         }
     if isinstance(value, list):
         cleaned = []
         for item in value:
             if isinstance(item, dict) and (
-                item.get("field") in PAYROLL_SENSITIVE_DETAIL_KEYS
-                or item.get("key") in PAYROLL_SENSITIVE_DETAIL_KEYS
+                item.get("field") in PAYROLL_SENSITIVE_DETAIL_KEYS or item.get("key") in PAYROLL_SENSITIVE_DETAIL_KEYS
             ):
                 continue
             cleaned.append(_scrub_payroll_details(item))

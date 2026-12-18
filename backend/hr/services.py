@@ -586,8 +586,14 @@ def preview_payroll_cycle(cycle_id, actor=None):
         return payload
 
 
+@transaction.atomic
 def calculate_payroll_cycle(cycle_id, actor=None):
-    """احتساب دورة المرتبات ومكوناتها واستقطاعاتها للموظفين المشمولين."""
+    """احتساب دورة المرتبات ومكوناتها واستقطاعاتها للموظفين المشمولين.
+
+    معاملة واحدة: خطأ في موظف واحد (إعداد تأمينات ناقص) يُلغي الدورة كلها،
+    فلا تبقى سطور نتيجة لبقية الموظفين ولا أثر جزئي — سواء نُودي من الـAPI
+    أو من أمر إدارة أو مباشرة.
+    """
     cycle = PayrollCycle.objects.select_for_update(of=("self",)).select_related("company", "rule_set").get(pk=cycle_id)
     if cycle.status not in (
         PayrollCycle.Status.DRAFT,
@@ -726,6 +732,7 @@ def calculate_payroll_cycle(cycle_id, actor=None):
     net_by_employee = {}
     for employee in employees:
         assignments = assignments_by_employee.get(employee.pk, [])
+        _assert_insured_statutory_assignments(employee, assignments)
         employment_start = max(cycle.period_start, employee.hire_date)
         recorded_exit_dates = [
             value for value in (employee.pension_date, employee.termination_date) if value is not None
@@ -762,27 +769,51 @@ def calculate_payroll_cycle(cycle_id, actor=None):
         attendance_unpaid_dates = {
             record.work_date for record in attendance if record.status == AttendanceRecord.Status.UNPAID_LEAVE
         }
-        unpaid_dates = {
-            record.work_date
-            for record in attendance
-            if record.status in (AttendanceRecord.Status.ABSENT, AttendanceRecord.Status.UNPAID_LEAVE)
-        }
         approved_unpaid = [
-            (leave.start_date, leave.end_date)
+            (leave.start_date, leave.end_date, leave.days)
             for leave in approved_leaves_by_employee.get(employee.pk, [])
             if leave.kind == LeaveRequest.Kind.UNPAID
             and leave.start_date <= employment_end
             and leave.end_date >= employment_start
         ]
+        # نصيب عدم الأجر لكل تاريخ: الغياب المسجَّل (غياب/بلا أجر في
+        # الحضور) يوم كامل، والإجازة المعتمدة يوم كامل لكل تاريخ تقويمي
+        # تغطيه — **ما عدا** نصف يوم صريح على تاريخ واحد (أيام أقل من 1)
+        # فيُخصم نصيبه لا يومًا كاملًا. الإجازات متعددة الأيام والعابرة
+        # للشهور تبقى كما كانت: وحدة لكل تاريخ تغطيه بلا توزيع متوسط،
+        # وحقل «الأيام» قد يكون عدد أيام العمل (أقل من مدة التقويم) وهذا
+        # سلوك قائم لا يُعاد تفسيره.
+        unpaid_units_by_date = {}
+        for record in attendance:
+            if record.status in (AttendanceRecord.Status.ABSENT, AttendanceRecord.Status.UNPAID_LEAVE):
+                unpaid_units_by_date[record.work_date] = Decimal("1")
         approved_unpaid_dates = set()
-        for leave_start, leave_end in approved_unpaid:
+        leave_units_by_date = {}
+        for leave_start, leave_end, leave_days in approved_unpaid:
             day = max(leave_start, employment_start)
             final_day = min(leave_end, employment_end)
+            days_in_range = []
             while day <= final_day:
-                unpaid_dates.add(day)
-                approved_unpaid_dates.add(day)
+                days_in_range.append(day)
                 day += timedelta(days=1)
-        payable_days = max(Decimal("0"), base_payable_days - Decimal(len(unpaid_dates)))
+            if not days_in_range:
+                continue
+            approved_unpaid_dates.update(days_in_range)
+            share = Decimal("1")
+            if len(days_in_range) == 1 and leave_days is not None:
+                try:
+                    requested = Decimal(str(leave_days))
+                except (InvalidOperation, TypeError, ValueError):
+                    requested = Decimal("1")
+                if Decimal("0") < requested < Decimal("1"):
+                    share = requested
+            for leave_day in days_in_range:
+                leave_units_by_date[leave_day] = max(leave_units_by_date.get(leave_day, Decimal("0")), share)
+                # غياب كامل على نفس التاريخ يبقى يومًا كاملًا (الأولوية له).
+                unpaid_units_by_date[leave_day] = max(unpaid_units_by_date.get(leave_day, Decimal("0")), share)
+        unpaid_units = sum(unpaid_units_by_date.values(), Decimal("0"))
+        unpaid_leave_units = sum(leave_units_by_date.values(), Decimal("0"))
+        payable_days = max(Decimal("0"), base_payable_days - min(unpaid_units, base_payable_days))
         try:
             daily_divisor = Decimal(
                 str((cycle.rule_set.configuration if cycle.rule_set_id else {}).get("monthly_daily_divisor", 30))
@@ -804,8 +835,11 @@ def calculate_payroll_cycle(cycle_id, actor=None):
             or employee.employment_status == Employee.EmploymentStatus.UNPAID_LEAVE
         )
         unpaid_leave_dates = approved_unpaid_dates | attendance_unpaid_dates
+        # «شهر كامل بلا أجر» يُقاس بنصيب **الإجازة** على الشهر كله: شهر
+        # كل أيامه إجازة نصف يوم = 15 وحدة من 30، ليس شهرًا بلا أجر.
+        # الغياب المسجَّل (ABSENT) لا يُسقط التأمين من تلقاء نفسه.
         unpaid_leave_employee = static_unpaid_leave or (
-            calendar_days > 0 and Decimal(len(unpaid_leave_dates)) >= calendar_days
+            calendar_days > 0 and unpaid_leave_units >= Decimal(calendar_days)
         )
         if unpaid_leave_employee:
             basic_amount = Decimal("0.00")
@@ -4831,6 +4865,10 @@ def sync_insurance_state(employee, *, as_of=None, actor=None):
         wage = money(employee.insurance_wage or 0)
     else:  # pragma: no cover - إجراء غير معروف لا يغيّر شيئًا
         return False
+    if insured:
+        # يُسند حتى لو الحالة لم تتغيّر: موظف مؤمَّن عليه من قبل بلا بنود
+        # نظامية مُسندة (فُعّل تأمينه قبل وجود البنود) يحتاجها الآن.
+        _ensure_statutory_insurance_assignments(employee, as_of=due.event_date, actor=actor)
     if employee.is_insured == insured and money(employee.insurance_wage or 0) == wage:
         return False
     employee.is_insured = insured
@@ -4838,6 +4876,139 @@ def sync_insurance_state(employee, *, as_of=None, actor=None):
     employee.save(update_fields=("is_insured", "insurance_wage", "updated_at"))
     _log_insurance_event(employee, due, actor, applied=True)
     return True
+
+
+# قيم الـenum نفسها لا نصوصها: تغيير القيمة في الموديل كان يجعل الحارس
+# يمرّ بلا فحص بدل ما يفشل بصوت عالٍ.
+_STATUTORY_INSURANCE_LABELS = (
+    (PayrollComponent.Method.EMPLOYEE_INSURANCE, "تأمينات الموظف (INS-EMP)"),
+    (PayrollComponent.Method.EMPLOYER_INSURANCE, "تأمينات صاحب العمل (INS-EMPR)"),
+)
+
+
+def insurance_assignment_gaps(company, *, as_of=None, period_start=None, period_end=None):
+    """موظفون مؤمَّن عليهم بلا إسناد كامل للبنود النظامية.
+
+    يُستخدم من أمر الإدارة `insurance_assignment_gaps` قبل النشر: أي موظف
+    هنا يوقف احتساب مرتبات شركته (الحارس في calculate_payroll_cycle)، فيجب
+    أن يُصلح الإسناد أولًا. يعيد قائمة [(employee, [labels...])].
+
+    بلا فترة يقيس على تاريخ واحد (اليوم افتراضيًا). مع فترة دورة يقيس
+    بتقاطع الإسناد مع الفترة — نفس شرط الحارس — فدورة بأثر رجعي أو مستقبلية
+    لا يقلّل الأمر الإبلاغ عنها.
+    """
+    if period_start is not None or period_end is not None:
+        start = period_start or period_end
+        end = period_end or period_start
+        if start > end:
+            raise ValidationError("فترة التقرير غير صحيحة: البداية بعد النهاية.")
+    else:
+        start = end = as_of or timezone.localdate()
+    employees = Employee.objects.filter(company=company, is_insured=True).select_related("branch")
+    assignments = {}
+    for assignment in (
+        EmployeeComponent.objects.filter(
+            employee__in=employees,
+            is_active=True,
+            component__is_active=True,
+            effective_from__lte=end,
+        )
+        .filter(Q(effective_to__isnull=True) | Q(effective_to__gte=start))
+        .select_related("component")
+    ):
+        assignments.setdefault(assignment.employee_id, set()).add(assignment.component.method)
+    gaps = []
+    for employee in employees.order_by("code"):
+        present = assignments.get(employee.pk, set())
+        missing = [label for method, label in _STATUTORY_INSURANCE_LABELS if method not in present]
+        if missing:
+            gaps.append((employee, missing))
+    return gaps
+
+
+def _assert_insured_statutory_assignments(employee, assignments):
+    """موظف مؤمَّن عليه بلا إسناد نظامي: توقف صريح قبل أي احتساب أو ترحيل."""
+    if not employee.is_insured:
+        return
+    present = {assignment.component.method for assignment in assignments}
+    missing = [label for method, label in _STATUTORY_INSURANCE_LABELS if method not in present]
+    if missing:
+        raise ValidationError(
+            f"الموظف {employee.full_name_ar} ({employee.code}) مؤمَّن عليه ولا يوجد له إسناد: "
+            + "، ".join(missing)
+            + " — عرّف/أسند البند النظامي الناقص (شاشة بنود المرتبات) ثم أعد الاحتساب. "
+            "لا يُحتسب مرتب ولا يُرحَّل بلا تأمينات."
+        )
+
+
+@transaction.atomic
+def _ensure_statutory_insurance_assignments(employee, *, as_of, actor=None):
+    """تفعيل التأمين بعد إنشاء الموظف يُسند بنود التأمينات النظامية.
+
+    منع الازدواج بالتحقق من **طريقة** البند وإسناد سارٍ في تاريخ الحدث،
+    لا بمعرّف المكوّن: شركة عندها بندان بنفس الطريقة (بند قديم وآخر
+    جديد) كان ممكن يُسند لها بندان معًا فيُخصم التأمين مرتين. وغياب
+    البند النظامي للشركة رفض صريح لا تجاوز صامت: موظف مؤمَّن عليه بلا
+    بند تأمينات يُحتسب مرتبه بلا تأمينات بلا أي رسالة.
+    """
+    from .models import EmployeeComponent, PayrollComponent
+
+    planned = []
+    missing = []
+    for method, label in _STATUTORY_INSURANCE_LABELS:
+        component = (
+            PayrollComponent.objects.filter(company=employee.company, method=method, is_active=True)
+            .order_by("pk")
+            .first()
+        )
+        if component is None:
+            missing.append(label)
+            continue
+        planned.append((method, component))
+    # الربط المطلوب كله قبل أي كتابة: بند ناقص لا يترك البند الآخر وحيدًا.
+    if missing:
+        raise ValidationError(
+            "التأمين فُعّل للموظف "
+            f"{employee.full_name_ar} ({employee.code}) "
+            "ولا يوجد بند نظامي مُعرَّف للشركة: "
+            + "، ".join(missing)
+            + ". عرّف البند النظامي (شاشة بنود المرتبات) ثم أعد المحاولة — لا يُسند بند وحده ولا يُحتسب مرتب بلا تأمينات صامتًا."
+        )
+    created = []
+    for method, component in planned:
+        already = (
+            EmployeeComponent.objects.filter(
+                employee=employee,
+                is_active=True,
+                component__method=method,
+                component__is_active=True,
+                effective_from__lte=as_of,
+            )
+            .filter(Q(effective_to__isnull=True) | Q(effective_to__gte=as_of))
+            .exists()
+        )
+        if already:
+            continue
+        EmployeeComponent.objects.create(
+            employee=employee,
+            component=component,
+            value=None,
+            effective_from=as_of,
+            is_active=True,
+        )
+        created.append(component.code)
+    if created:
+        log_action(
+            user=actor,
+            company=employee.company,
+            action="create",
+            resource_type="employee",
+            object_id=employee.pk,
+            branch=employee.branch,
+            label=employee.full_name_ar,
+            details={"event": "statutory_components_assigned", "components": created, "as_of": str(as_of)},
+        )
+    return created
 
 
 def _log_insurance_event(employee, event, actor, applied):

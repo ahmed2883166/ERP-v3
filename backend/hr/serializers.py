@@ -674,6 +674,20 @@ class LeaveRequestSerializer(ValidatedModelSerializer):
             span = Decimal((end - start).days + 1)
             if declared > span:
                 raise serializers.ValidationError({"days": f"عدد الأيام ({days}) يتجاوز مدة الطلب ({span}) يومًا."})
+            # كسر غير مدعوم على مدى أطول من يوم: نصف اليوم مدعوم لتاريخ
+            # واحد فقط، والكسر على مدى طويل غامض (نصف أول يوم؟ أم مدى
+            # سُجّل بأيام العمل؟) وكان يستهلك رصيدًا شبه صفري بينما خصم
+            # المرتبات كامل. الحارس على الإدخال الجديد فقط — البيانات
+            # القديمة لا تُمسّ ولا يُعاد تفسير حقل الأيام.
+            if span > 1 and declared != declared.to_integral_value():
+                raise serializers.ValidationError(
+                    {
+                        "days": (
+                            f"عدد الأيام ({days}) كسري على مدى {span} يومًا. الكسر مدعوم لنصف يوم على تاريخ "
+                            "واحد فقط؛ لمدى أطول أدخل عدد أيام العمل كعدد صحيح."
+                        )
+                    }
+                )
             # عدد الأيام لا يتجاوز مدة الطلب. التقليل (30 يومًا بـdays=0.5)
             # يُقصّ في حساب الرصيد عبر min(days, أيام العمل) — راجع تقرير
             # البند 38: تسويته بقاعدة «أيام الإجازة = أيام العمل» تغيّر
@@ -782,7 +796,21 @@ class EmployeeLoanSerializer(ValidatedModelSerializer):
                 raise serializers.ValidationError(
                     "لا تُعدَّل بيانات السلفة المصروفة (الموظف/الأصل/الأقساط/تاريخ الإصدار/الحساب)؛ الأقساط المرحّلة مبنية عليها."
                 )
-        return super().update(instance, validated_data)
+        # قبل الصرف فقط، وعندما يتغير أساس الرصيد فعلًا (الأصل أو تاريخ
+        # الإصدار): تعديل الملاحظات أو غيره لا يعيد الرصيد إلى الأصل بعد
+        # أن خُصم منه قسط. سلفة ملغاة أو مسددة لا يُستعاد رصيدها أبدًا.
+        recompute = (
+            instance.status == EmployeeLoan.Status.ACTIVE
+            and not (instance.disbursed_at or instance.disbursement_transaction_id)
+            and any(name in validated_data for name in ("principal", "issue_date"))
+        )
+        instance = super().update(instance, validated_data)
+        if recompute:
+            issue_date = instance.issue_date
+            balance = Decimal("0") if issue_date is not None and issue_date > clock_today() else instance.principal
+            EmployeeLoan.objects.filter(pk=instance.pk).update(outstanding_balance=balance)
+            instance.outstanding_balance = balance
+        return instance
 
 
 class TaxTableSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):

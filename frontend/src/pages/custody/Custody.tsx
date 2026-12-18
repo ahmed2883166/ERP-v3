@@ -26,6 +26,7 @@ import {
 import { todayISO, fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
+import { RowActions } from "../../components/RowActions";
 import { EmptyState } from "../../components/EmptyState";
 
 const STATUS_LABELS: Record<string, string> = {
@@ -354,7 +355,24 @@ export default function CustodyPage() {
             </tr>
           </thead>
           <tbody>
-            {(custodies.data ?? []).map((c) => (
+            {(custodies.data ?? []).map((c) => {
+              // الإجراء الأساسي ظاهر والباقي في «…»: العمود المثبّت ١٠rem،
+              // وزرّان جنبًا إلى جنب كانا يلتفّان ويطوّلان الصف.
+              const canSettle =
+                canPost && (c.status === "OPEN" || c.status === "PARTIALLY_SETTLED");
+              const canReverseIssue =
+                canReverse && c.status === "OPEN" && c.settlements.length === 0;
+              const settleAction = canSettle ? (
+                <Button variant="outline-secondary" size="sm" type="button" onClick={() => setSettleId(c.id)}>
+                  تسوية
+                </Button>
+              ) : null;
+              const reverseAction = canReverseIssue ? (
+                <Button variant="outline-danger" size="sm" type="button" onClick={() => reverseIssue(c.id)}>
+                  عكس الصرف
+                </Button>
+              ) : null;
+              return (
               <tr key={c.id} className={c.status === "REVERSED" ? "muted" : undefined}>
                 <td>{c.employee_name}</td>
                 <td>{c.purpose}</td>
@@ -370,20 +388,14 @@ export default function CustodyPage() {
                   )}
                 </td>
                 <td className="nowrap">{fmtDateDMY(c.issue_date)}</td>
-                <td>
-                  {canPost && (c.status === "OPEN" || c.status === "PARTIALLY_SETTLED") && (
-                    <Button plain className="btn-small" type="button" onClick={() => setSettleId(c.id)}>
-                      تسوية
-                    </Button>
-                  )}{" "}
-                  {canReverse && c.status === "OPEN" && c.settlements.length === 0 && (
-                    <Button plain className="btn-small btn-danger" type="button" onClick={() => reverseIssue(c.id)}>
-                      عكس الصرف
-                    </Button>
-                  )}
+                <td className="row-actions">
+                  <RowActions primary={settleAction ?? reverseAction}>
+                    {settleAction && reverseAction ? reverseAction : null}
+                  </RowActions>
                 </td>
               </tr>
-            ))}
+              );
+            })}
           </tbody>
         </table>
         </div>

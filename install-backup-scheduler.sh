@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # تثبيت/فحص مهام المجدول على لينكس (cron).
 #
-# مهمتين مستقلتين على الأقل، كل واحدة على أمر Django لوحدها — عشان فشل أو إيقاف
-# واحدة ما يوقفش التانية:
+# ثلاث مهام مستقلة، كل واحدة على أمر Django لوحدها — عشان فشل أو إيقاف واحدة
+# ما يوقفش التانية:
 #   * erp-v3-backups            ← run_scheduled_backups          فحص كل ساعة
 #   * erp-v3-service-invoices   ← generate_due_service_invoices  يومي ٣:٠٠ ص
 #   * erp-v3-insurance-events   ← apply_due_insurance_events     يومي ٣:٣٠ ص (لو الأمر موجود)
@@ -10,9 +10,16 @@
 # سطر النسخ ساعي لأنه فحص واستحقاق مش نسخة كل ساعة: النسخ المستحقة بتتنفّذ
 # (اليومية ٢:٠٠ ص افتراضيًا)، والفشل بيتعاد بعد ساعة.
 #
+# وجود الأمر بيتأكد منه بـ manage.py help (مش وجود الملف بس)، وأمر مش موجود
+# ما بيتسجّلش ليه سطر. كل سطر بيتضاف لوحده: تعذّر سطر ما يمنعش الباقي.
+#
+# --check بيقيس الحالة الفعلية: الأمر موجود وبيتحمّل، السطر موجود، وكمان صحة
+# جدول النسخ نفسه (متأخر/فاشل/مفيش جدول مفعّل) — كود الخروج بيترجع مش بيتبلع.
+# --check بيخرج 1 لو فيه أي مشكلة.
+#
 #   ./install-backup-scheduler.sh           # تثبيت سطور cron
 #   ./install-backup-scheduler.sh --check   # فحص فقط
-set -euo pipefail
+set -uo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 PYTHON="$ROOT/.venv/bin/python"
 [ -x "$PYTHON" ] || PYTHON="python3"
@@ -22,50 +29,116 @@ LINE_BACKUP="0 * * * * cd $BACKEND && $PYTHON manage.py run_scheduled_backups >>
 LINE_INVOICES="0 3 * * * cd $BACKEND && $PYTHON manage.py generate_due_service_invoices >> /var/log/erp-v3-invoices.log 2>&1 # erp-v3-service-invoices"
 LINE_INSURANCE="30 3 * * * cd $BACKEND && $PYTHON manage.py apply_due_insurance_events >> /var/log/erp-v3-insurance.log 2>&1 # erp-v3-insurance-events"
 
-command_exists() {
-  # هل أمر Django ده موجود في الحزمة؟ (ملف تحت management/commands)
-  [ -n "$(find "$BACKEND" -type f -name "$1.py" -path '*/management/commands/*' -print -quit 2>/dev/null)" ]
+NAMES=("فحص النسخ" "فواتير الخدمات المستحقة" "أحداث التأمين المستحقة")
+TAGS=(erp-v3-backups erp-v3-service-invoices erp-v3-insurance-events)
+COMMANDS=(run_scheduled_backups generate_due_service_invoices apply_due_insurance_events)
+LINES=("$LINE_BACKUP" "$LINE_INVOICES" "$LINE_INSURANCE")
+REQUIRED=(1 1 0)
+
+command_state() {
+  # حالة أمر Django: ok / missing / "broken: <سبب>".
+  # المسار لازم يكون تحت commands/ مباشرة (foo.py أو foo/__init__.py) — مش مجلد فرعي.
+  # وبعدين الفحص الحقيقي: manage.py help <command>.
+  local cmd="$1" found out
+  found="$(find "$BACKEND" -type f \( -path "*/management/commands/$cmd.py" -o -path "*/management/commands/$cmd/__init__.py" \) -print -quit 2>/dev/null)"
+  if [ -z "$found" ]; then
+    echo "missing"
+    return
+  fi
+  if out="$(cd "$BACKEND" && "$PYTHON" manage.py help "$cmd" 2>&1)"; then
+    echo "ok"
+  elif printf '%s' "$out" | grep -q 'Unknown command'; then
+    echo "missing"
+  else
+    echo "broken: $(printf '%s' "$out" | grep -v '^[[:space:]]*$' | tail -n 1)"
+  fi
+}
+
+tag_present() {
+  crontab -l 2>/dev/null | grep -q -- "$1"
 }
 
 if [ "${1:-}" = "--check" ]; then
   missing=0
-  for tag in erp-v3-backups erp-v3-service-invoices; do
-    if ! crontab -l 2>/dev/null | grep -q "$tag"; then
-      echo "سطر cron '$tag' غير موجود — شغّل هذا السكربت بدون --check لتثبيته."
-      missing=1
+  for i in 0 1 2; do
+    name="${NAMES[$i]}"
+    tag="${TAGS[$i]}"
+    cmd="${COMMANDS[$i]}"
+    req="${REQUIRED[$i]}"
+    state="$(command_state "$cmd")"
+    if [ "$state" = "missing" ]; then
+      if [ "$req" = "1" ]; then
+        echo "✗ $name: الأمر $cmd مش موجود في الحزمة — أعد بناء الحزمة."
+        missing=1
+      else
+        echo "تخطي $name: الأمر $cmd لسه مش في الحزمة (بيتضاف في تحديث جاي)."
+      fi
+      continue
+    fi
+    case "$state" in
+      broken:*) echo "✗ $name: الأمر $cmd ملفه موجود بس مش بيتحمّل — ${state#broken: }"; missing=1 ;;
+    esac
+    if tag_present "$tag"; then
+      echo "✓ $name: سطر cron '$tag' موجود."
     else
-      echo "سطر cron '$tag' موجود."
+      echo "✗ $name: سطر cron '$tag' غير موجود — شغّل هذا السكربت بدون --check لتثبيته."
+      missing=1
     fi
   done
-  if command_exists apply_due_insurance_events; then
-    if ! crontab -l 2>/dev/null | grep -q "erp-v3-insurance-events"; then
-      echo "سطر cron 'erp-v3-insurance-events' غير موجود — شغّل هذا السكربت بدون --check لتثبيته."
-      missing=1
-    else
-      echo "سطر cron 'erp-v3-insurance-events' موجود."
-    fi
+  # صحة جدول النسخ نفسه — كود الخروج بيتحسب، مش بيتبلع
+  if out="$(cd "$BACKEND" && "$PYTHON" manage.py run_scheduled_backups --check 2>&1)"; then
+    echo "✓ جدول النسخ: الفحص تمام."
   else
-    echo "تخطي 'erp-v3-insurance-events': الأمر apply_due_insurance_events لسه مش في الحزمة (بيتضاف في تحديث جاي)."
+    code=$?
+    [ -n "$out" ] && printf '%s\n' "$out"
+    echo "✗ جدول النسخ: الفحص رجع كود $code — الجدول متوقف أو متأخر أو مش مفعّل."
+    missing=1
   fi
-  cd "$BACKEND" && "$PYTHON" manage.py run_scheduled_backups --check || true
-  exit $missing
+  exit "$missing"
 fi
 
 # نحافظ على أي سطر تاني في الـcrontab، ونستبدل سطورنا بس
 KEEP="$(crontab -l 2>/dev/null | grep -v -e 'erp-v3-backups' -e 'erp-v3-service-invoices' -e 'erp-v3-insurance-events' || true)"
-{
-  [ -n "$KEEP" ] && echo "$KEEP"
-  echo "$LINE_BACKUP"
-  echo "$LINE_INVOICES"
-  if command_exists apply_due_insurance_events; then
-    echo "$LINE_INSURANCE"
-  else
-    echo "تخطي 'erp-v3-insurance-events': الأمر apply_due_insurance_events لسه مش في الحزمة (بيتضاف في تحديث جاي) — هيتسجّل في أول تشغيل بعد التحديث." >&2
+NEW="$KEEP"
+failed=0
+installed=()
+for i in 0 1 2; do
+  name="${NAMES[$i]}"
+  cmd="${COMMANDS[$i]}"
+  req="${REQUIRED[$i]}"
+  state="$(command_state "$cmd")"
+  if [ "$state" = "missing" ]; then
+    if [ "$req" = "1" ]; then
+      echo "⚠ $name: الأمر $cmd مش موجود في الحزمة — سطره مش هيتسجّل. أعد بناء الحزمة." >&2
+      failed=1
+    else
+      echo "تخطي $name: الأمر $cmd لسه مش في الحزمة (بيتضاف في تحديث جاي) — هيتسجّل في أول تشغيل بعد التحديث." >&2
+    fi
+    continue
   fi
-} | crontab -
+  case "$state" in
+    broken:*) echo "⚠ $name: الأمر $cmd ملفه موجود بس مش بيتحمّل (${state#broken: }) — هنسجّله برضه، بس راجع الحزمة." >&2 ;;
+  esac
+  if [ -z "$NEW" ]; then
+    NEW="${LINES[$i]}"
+  else
+    NEW="$NEW"$'\n'"${LINES[$i]}"
+  fi
+  installed+=("${TAGS[$i]}")
+done
+
+if [ ${#installed[@]} -eq 0 ]; then
+  echo "✗ مفيش أي سطر اتسجّل — الـcrontab زي ما هو." >&2
+  exit 1
+fi
+if ! printf '%s\n' "$NEW" | crontab -; then
+  echo "✗ تعذّر تحديث الـcrontab — المهام مش متظبطة." >&2
+  exit 1
+fi
 
 echo "تم تثبيت مهام المجدول: فحص النسخ كل ساعة، وفواتير الخدمات المستحقة يومي ٣:٠٠ ص."
-if command_exists apply_due_insurance_events; then
+if printf '%s\n' "${installed[@]}" | grep -qx 'erp-v3-insurance-events'; then
   echo "وأحداث التأمين المستحقة يومي ٣:٣٠ ص."
 fi
 echo "افحصها بـ: ./install-backup-scheduler.sh --check"
+exit "$failed"

@@ -210,8 +210,11 @@ try {
             $okList = @()
             $problems = @()
             foreach ($exp in $expectations) {
-                $cmdFile = Get-ChildItem -LiteralPath (Join-Path $AppRoot "backend") -Recurse -File -Filter ($exp.Command + ".py") -ErrorAction SilentlyContinue |
-                    Where-Object { $_.FullName -match "[\\/]management[\\/]commands[\\/]" } |
+                # الأمر لازم يكون تحت commands/ مباشرة (foo.py أو foo/__init__.py) — مش مجلد فرعي
+                $escapedCommand = [regex]::Escape($exp.Command)
+                $commandPattern = "[\\/]management[\\/]commands[\\/]" + $escapedCommand + "(\.py|[\\/]__init__\.py)$"
+                $cmdFile = Get-ChildItem -LiteralPath (Join-Path $AppRoot "backend") -Recurse -File -ErrorAction SilentlyContinue |
+                    Where-Object { $_.FullName -match $commandPattern } |
                     Select-Object -First 1
                 if (-not $cmdFile) {
                     if ($exp.Required) {
@@ -236,6 +239,11 @@ try {
                 $okList += $exp.Label
             }
             if ($okList.Count -gt 0) { Say ("مسجّل: " + ($okList -join " · ")) }
+            # تحذيرات سكربت التسجيل نفسه (أمر ملفه موجود بس مش بيتحمّل) بتتعرض دايمًا، مش بس عند الفشل
+            if ($logText) {
+                $warnLines = @($logText -split "`r?`n" | Where-Object { $_.Trim().StartsWith([string][char]0x26A0) })
+                foreach ($warnLine in $warnLines) { Say ("  " + $warnLine.Trim()) }
+            }
             if ($problems.Count -gt 0) {
                 Say "تنبيه: مهام المجدول ما اتظبطتش كلها — البرنامج شغال عادي، بس دي مش متسجلة:"
                 foreach ($problem in $problems) { Say ("  - " + $problem) }

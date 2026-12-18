@@ -10,7 +10,6 @@ from decimal import Decimal
 from django.test import TestCase
 from rest_framework.test import APIClient
 
-from accounting.services import get_account
 from partners.services import create_customer_with_opening
 from retail.models import Product, SalesInvoice, SalesReturn
 from retail.services import post_sales_invoice, reverse_sales_invoice

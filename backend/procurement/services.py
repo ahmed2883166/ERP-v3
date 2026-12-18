@@ -528,6 +528,10 @@ def post_landed_cost(doc, user=None):
                     # وحدها، فلا ترتفع قيمة غير المفوتر بلا قيد.
                     layer.quantity -= take
                     layer.save(update_fields=["quantity"])
+                    # الطبقة المنفصلة تحمل تشغيلة الأصل وتاريخ استلامه:
+                    # إنشاءها بلا batch يجعل طبقات البند غير موسومة، فلا
+                    # يجد صرف التشغيلة تكلفتها ويأخذها من تشغيلة أخرى،
+                    # وبلا received_date يخرج ترتيب FIFO من تاريخ المستند.
                     layer = StockCostLayer.objects.create(
                         company=layer.company,
                         branch=layer.branch,
@@ -537,6 +541,8 @@ def post_landed_cost(doc, user=None):
                         unit_cost=Decimal(adj["new_unit_cost"]),
                         source_type=layer.source_type,
                         source_id=layer.source_id,
+                        batch=layer.batch,
+                        received_date=layer.received_date,
                     )
                     adj["layer_id"] = layer.pk
                 else:

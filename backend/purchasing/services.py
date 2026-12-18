@@ -1142,6 +1142,16 @@ def reverse_purchase_invoice(
             source_type="purchase_invoice_line",
             source_id=str(line.pk),
             created_by=user,
+            # مخزن الاستلام الأصلي من حركة الترحيل لا الافتراضي الحالي:
+            # لو تغيّر الافتراضي بعد الترحيل كان العكس يسحب من مخزن آخر
+            # أو يفشل والرصيد في مخزن الاستلام.
+            warehouse=_receipt_movement_warehouse(
+                company=invoice.company,
+                branch=invoice.branch,
+                product=line.product,
+                source_type="purchase_invoice_line",
+                source_id=line.pk,
+            ),
             # يوم عكس الفاتورة لا تاريخ الترحيل.
             movement_date=timezone.localdate(),
         )
@@ -1500,6 +1510,34 @@ def _price_variance_share(invoice_line, return_quantity, prior_quantity=Decimal(
     return (_cumulative(prior + return_quantity) - _cumulative(prior)).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
+def _receipt_movement_warehouse(*, company, branch, product, source_type, source_id):
+    """مخزن الاستلام كما سُجّل في حركة المخزون الأصلية — لا الافتراضي الحالي.
+
+    الافتراضي يتغيّر بعد الترحيل (مخزن جديد يُعلَّم افتراضيًا، أو تعطيل
+    القديم)، فالعكس الذي يحلّ المخزن من الافتراضي يسحب من مخزن آخر أو
+    يفشل والرصيد موجود في غيره. الحركة الأصلية هي المصدر الصحيح.
+    """
+    from retail.models import StockMovement
+
+    movement = (
+        StockMovement.objects.filter(
+            company=company,
+            branch=branch,
+            product=product,
+            source_type=source_type,
+            source_id=str(source_id),
+            kind=StockMovement.Kind.PURCHASE_RECEIPT,
+        )
+        .order_by("id")
+        .first()
+    )
+    if movement is None or movement.warehouse_id is None:
+        return None
+    from warehouses.models import Warehouse
+
+    return Warehouse.objects.filter(pk=movement.warehouse_id).first()
+
+
 @transaction.atomic
 def _grn_warehouse(invoice_line, company=None, branch=None):
     """مخزن إذن الاستلام الذي استلم بند الفاتورة.
@@ -1512,6 +1550,20 @@ def _grn_warehouse(invoice_line, company=None, branch=None):
     if grl is not None and grl.goods_receipt.warehouse_id:
         return grl.goods_receipt.warehouse
     if company is not None and branch is not None:
+        # إذن بلا مخزن أو فاتورة مباشرة: مخزن الاستلام كما سُجّل في حركة
+        # الترحيل، لا الافتراضي الحالي الذي قد يكون تغيّر بعده.
+        if invoice_line is not None:
+            source_type = "goods_receipt_line" if grl is not None else "purchase_invoice_line"
+            source_id = grl.pk if grl is not None else invoice_line.pk
+            recorded = _receipt_movement_warehouse(
+                company=company,
+                branch=branch,
+                product=invoice_line.product,
+                source_type=source_type,
+                source_id=source_id,
+            )
+            if recorded is not None:
+                return recorded
         return _resolve_warehouse(company, branch)
     return None
 
@@ -3935,7 +3987,19 @@ def reverse_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
             source_type="goods_receipt_line",
             source_id=str(line.pk),
             created_by=user,
-            warehouse=grn.warehouse,
+            # مخزن الاستلام الفعلي: إذن بلا مخزن يُقرأ من حركة الاستلام
+            # الأصلية قبل السقوط على الافتراضي — وإلا عكس الإذن يسحب من
+            # مخزن غير مخزن الاستلام.
+            warehouse=(
+                grn.warehouse
+                or _receipt_movement_warehouse(
+                    company=grn.company,
+                    branch=grn.branch,
+                    product=line.product,
+                    source_type="goods_receipt_line",
+                    source_id=line.pk,
+                )
+            ),
             # يوم عكس الإذن لا تاريخ الترحيل.
             movement_date=timezone.localdate(),
         )

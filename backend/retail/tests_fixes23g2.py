@@ -126,6 +126,7 @@ class Fixes23G2LockTests(TestCase):
 
     def test_stale_stock_adjustment_cannot_post_twice(self):
         adjustment = StockAdjustment.objects.create(
+            reason_kind=StockAdjustment.Reason.COUNT,
             company=self.company,
             branch=self.branch,
             number="ADJ-G2",

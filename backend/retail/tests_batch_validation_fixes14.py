@@ -187,6 +187,7 @@ class BatchShortageCostTests(TestCase):
         from retail.services import post_stock_adjustment
 
         adjustment = StockAdjustment.objects.create(
+            reason_kind=StockAdjustment.Reason.COUNT,
             company=self.company,
             branch=self.branch,
             number=number,

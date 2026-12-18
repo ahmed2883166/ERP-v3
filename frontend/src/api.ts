@@ -1259,6 +1259,7 @@ export interface StockRow {
   quantity: number;
   product?: number;
   branch?: number;
+  warehouse?: number | null;
   branch_name?: string;
   average_cost?: number;
 }
@@ -1937,6 +1938,9 @@ export interface StockAdjustment {
   branch?: number | null;
   branch_name?: string;
   kind?: string;
+  reason_kind?: string;
+  warehouse?: number | null;
+  warehouse_name?: string | null;
   lines: StockAdjustmentLine[];
 }
 

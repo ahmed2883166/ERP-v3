@@ -261,6 +261,7 @@ class StockCountTests(BundleBBase):
         body = {
             "branch": self.branch.pk,
             "adjustment_date": self.today,
+            "reason_kind": "COUNT",
             "lines": [{"product": self.product.pk, "counted_quantity": "9"}],
         }
         resp = self.client.post("/api/retail/adjustments/", body, format="json")

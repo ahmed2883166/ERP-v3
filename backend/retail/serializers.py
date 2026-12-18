@@ -2219,6 +2219,7 @@ class StockAdjustmentLineSerializer(CompanyScopedRelatedFieldsMixin, serializers
 class StockAdjustmentSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     number = serializers.SerializerMethodField()
     lines = StockAdjustmentLineSerializer(many=True)
+    warehouse_name = serializers.CharField(source="warehouse.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
 
     class Meta:
@@ -2229,6 +2230,9 @@ class StockAdjustmentSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
             "branch",
             "branch_name",
             "kind",
+            "reason_kind",
+            "warehouse",
+            "warehouse_name",
             "number",
             "adjustment_date",
             "status",
@@ -2237,7 +2241,92 @@ class StockAdjustmentSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
             "lines",
             "created_at",
         ]
-        read_only_fields = ["company", "number", "status", "journal_entry", "created_at"]
+        read_only_fields = [
+            "company",
+            "number",
+            "status",
+            "journal_entry",
+            "created_at",
+        ]
+
+    def _validate_scope(self, instance, attrs):
+        warehouse = attrs.get("warehouse", getattr(instance, "warehouse", None))
+        branch = attrs.get("branch", getattr(instance, "branch", None))
+        if warehouse is None:
+            return
+        if branch is None or warehouse.branch_id != branch.pk or warehouse.company_id != branch.company_id:
+            raise serializers.ValidationError({"warehouse": "المخزن لا ينتمي إلى شركة وفرع التسوية."})
+        if not warehouse.is_active or warehouse.is_transit:
+            raise serializers.ValidationError({"warehouse": "اختر مخزنًا نشطًا غير مخزن العبور."})
+        lines = attrs.get("lines")
+        has_batch = (
+            any(line.get("batch") is not None for line in lines)
+            if lines is not None
+            else instance is not None and instance.lines.filter(batch__isnull=False).exists()
+        )
+        if has_batch:
+            raise serializers.ValidationError(
+                {
+                    "warehouse": "رصيد التشغيلة على مستوى الفرع ولا يثبت رصيدها في مخزن بعينه. أجرِ جرد التشغيلة على مستوى الفرع."
+                }
+            )
+
+    def validate(self, attrs):
+        attrs = default_branch_for_create(self, super().validate(attrs))
+        self._validate_scope(self.instance, attrs)
+        if self.instance is not None and self.instance.status != StockAdjustment.Status.DRAFT:
+            raise serializers.ValidationError("لا يمكن تعديل تسوية غير مسودة.")
+        return attrs
+
+    @transaction.atomic
+    def update(self, instance, validated_data):
+        """تعديل مسودة: استبدال البنود وإعادة حساب الكمية الدفترية.
+
+        التحديث الافتراضي كان يسند البنود على الحقل فيرمي 500. المسودة
+        تُعدَّل ببنودها: تُحذف القديمة وتُنشأ الجديدة بنفس قواعد الإنشاء
+        (الدفتري = رصيد المخزن عند تحديد مخزن، أو رصيد التشغيلة، أو
+        إجمالي الفرع).
+        """
+        instance = StockAdjustment.objects.select_for_update().get(pk=instance.pk)
+        if instance.status != StockAdjustment.Status.DRAFT:
+            raise serializers.ValidationError("لا يمكن تعديل تسوية غير مسودة.")
+        self._validate_scope(instance, validated_data)
+        lines_data = validated_data.pop("lines", None)
+        if lines_data is None and any(
+            validated_data.get(key, getattr(instance, key)) != getattr(instance, key) for key in ("warehouse", "branch")
+        ):
+            raise serializers.ValidationError({"lines": "أعد إدخال الكميات المعدودة عند تغيير الفرع أو المخزن."})
+        with transaction.atomic():
+            instance = super().update(instance, validated_data)
+            if lines_data is None:
+                return instance
+            if not lines_data:
+                raise serializers.ValidationError("التسوية تحتاج بندًا واحدًا على الأقل.")
+            instance.lines.all().delete()
+            for line_data in lines_data:
+                product = line_data["product"]
+                batch = line_data.get("batch")
+                if batch is not None:
+                    system_quantity = batch.quantity
+                elif instance.warehouse_id:
+                    system_quantity = Stock.objects.filter(
+                        company=instance.company_id,
+                        branch=instance.branch_id,
+                        product=product,
+                        warehouse_id=instance.warehouse_id,
+                    ).aggregate(total=Sum("quantity"))["total"] or Decimal("0")
+                else:
+                    system_quantity = Stock.objects.filter(
+                        company=instance.company_id, branch=instance.branch_id, product=product
+                    ).aggregate(total=Sum("quantity"))["total"] or Decimal("0")
+                StockAdjustmentLine.objects.create(
+                    adjustment=instance,
+                    product=product,
+                    system_quantity=system_quantity,
+                    counted_quantity=line_data["counted_quantity"],
+                    batch=batch,
+                )
+        return instance
 
     def create(self, validated_data):
 
@@ -2261,6 +2350,15 @@ class StockAdjustmentSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
                     # يجعل الترحيل يُرفض دائمًا «تغيّر الرصيد الدفتري»
                     # متى كان للمنتج أكثر من تشغيلة.
                     system_quantity = batch.quantity
+                elif adjustment.warehouse_id:
+                    # مخزن صريح على التسوية: الدفتري رصيد ذلك المخزن وحده
+                    # (نفس نطاق المقارنة عند الترحيل)، لا إجمالي الفرع.
+                    system_quantity = Stock.objects.filter(
+                        company=company,
+                        branch=adjustment.branch,
+                        product=product,
+                        warehouse_id=adjustment.warehouse_id,
+                    ).aggregate(total=Sum("quantity"))["total"] or Decimal("0")
                 else:
                     system_quantity = Stock.objects.filter(
                         company=company, branch=adjustment.branch, product=product

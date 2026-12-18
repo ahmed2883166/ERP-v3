@@ -170,7 +170,10 @@ class BatchStockCountTests(TestCase):
 
     def _adjust(self, batch, *, system, counted):
         adjustment = StockAdjustment.objects.create(
-            company=self.company, branch=self.branch, adjustment_date=self.today
+            reason_kind=StockAdjustment.Reason.COUNT,
+            company=self.company,
+            branch=self.branch,
+            adjustment_date=self.today,
         )
         StockAdjustmentLine.objects.create(
             adjustment=adjustment,

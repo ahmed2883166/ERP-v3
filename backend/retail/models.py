@@ -7,7 +7,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
-from django.db import models
+from django.db import models, transaction
 from django.utils import timezone
 
 MONEY = {"max_digits": 14, "decimal_places": 2}
@@ -1494,12 +1494,55 @@ class StockTransferLine(models.Model):
         return self.shipped_quantity - self.received_quantity
 
 
+_POSTED_ADJUSTMENT_ERROR = "تسوية غير مسودة لا تُعدَّل ولا تُحذف. اعكس التسوية وأنشئ تسوية جديدة."
+_POSTED_ADJUSTMENT_LINE_ERROR = "بنود تسوية مرحّلة لا تُعدَّل — اعكس التسوية وأنشئ تسوية جديدة."
+
+
+class StockAdjustmentQuerySet(models.QuerySet):
+    def update(self, **kwargs):
+        protected = {name for field in self.model._IMMUTABLE_WHEN_POSTED for name in (field, field.removesuffix("_id"))}
+        if not (protected & kwargs.keys() or "status" in kwargs):
+            return super().update(**kwargs)
+        with transaction.atomic(using=self.db):
+            rows = list(self.select_for_update(of=("self",)).order_by("pk").values_list("pk", "status"))
+            if any(status != self.model.Status.DRAFT for _pk, status in rows) and protected & kwargs.keys():
+                raise ValueError(_POSTED_ADJUSTMENT_ERROR)
+            if "status" in kwargs and any(
+                status != self.model.Status.DRAFT and kwargs["status"] not in (status, "REVERSED")
+                for _pk, status in rows
+            ):
+                raise ValueError(_POSTED_ADJUSTMENT_ERROR)
+            return super(StockAdjustmentQuerySet, self.filter(pk__in=[pk for pk, _status in rows])).update(**kwargs)
+
+    def delete(self):
+        with transaction.atomic(using=self.db):
+            rows = list(self.select_for_update(of=("self",)).order_by("pk").values_list("pk", "status"))
+            if any(status != self.model.Status.DRAFT for _pk, status in rows):
+                raise ValueError(_POSTED_ADJUSTMENT_ERROR)
+            return super(StockAdjustmentQuerySet, self.filter(pk__in=[pk for pk, _status in rows])).delete()
+
+
 class StockAdjustment(NumberedDocumentMixin, models.Model):
     """تسوية/جرد مخزون — زيادة أو عجز عن الرصيد الدفتري، مع قيد للفرق."""
 
     class Kind(models.TextChoices):
         COUNT = "COUNT", "جرد (مطابقة بالفعلي)"
         ADJUSTMENT = "ADJUSTMENT", "تسوية يدوية"
+
+    class Reason(models.TextChoices):
+        """تصنيف سبب الفرق.
+
+        كل عجز كان يُقيَّد على 5200 فروقات جرد والسبب نص حر، فلا يمكن
+        فصل التلف عن عجز الجرد في التقارير. التصنيف حقل صريح على المستند
+        (ويظهر في بيان القيد وسجل التدقيق) فتُفلتر به التقارير.
+        """
+
+        UNSPECIFIED = "UNSPECIFIED", "غير محدد"
+        COUNT = "COUNT", "عجز/فائض جرد"
+        DAMAGE = "DAMAGE", "تلف"
+        LOSS = "LOSS", "فاقد/سرقة"
+        CORRECTION = "CORRECTION", "تصحيح خطأ تسجيل"
+        OTHER = "OTHER", "أخرى"
 
     class Status(models.TextChoices):
         DRAFT = "DRAFT", "مسودة"
@@ -1518,6 +1561,23 @@ class StockAdjustment(NumberedDocumentMixin, models.Model):
         related_name="stock_adjustments",
     )
     kind = models.CharField("النوع", max_length=12, choices=Kind.choices, default=Kind.COUNT)
+    # سبب مصنّف للفرق: تلف/فاقد/عجز جرد/تصحيح — للتقارير لا للنص الحر.
+    reason_kind = models.CharField(
+        "سبب الفرق",
+        max_length=12,
+        choices=Reason.choices,
+        default=Reason.UNSPECIFIED,
+    )
+    # مخزن التسوية: بعجزه يُخصم من هذا المخزن وحده ويُرفض إن لم يكفِ رصيده.
+    # بلا تحديد فالجرد على مستوى الفرع (عجز يوزَّع على مخازنه) — السلوك القائم.
+    warehouse = models.ForeignKey(
+        "warehouses.Warehouse",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="مخزن التسوية",
+        related_name="stock_adjustments",
+    )
     number = models.CharField("رقم التسوية", max_length=32, blank=True, default="")
     adjustment_date = models.DateField("التاريخ")
     status = models.CharField(
@@ -1544,6 +1604,45 @@ class StockAdjustment(NumberedDocumentMixin, models.Model):
     )
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
 
+    # الحقول التي لا تتغيّر بعد الترحيل: تغييرها يفصل المستند عن قيده
+    # ومخزونه (تسوية مرحّلة انتقلت لفرع آخر تختفي عن فرعها الأصلي).
+    _IMMUTABLE_WHEN_POSTED = (
+        "company_id",
+        "branch_id",
+        "adjustment_date",
+        "kind",
+        "reason_kind",
+        "warehouse_id",
+        "number",
+        "journal_entry_id",
+        "notes",
+    )
+
+    objects = StockAdjustmentQuerySet.as_manager()
+
+    @transaction.atomic
+    def save(self, *args, **kwargs):
+        if self.pk is not None:
+            stored = (
+                type(self)
+                .objects.select_for_update()
+                .filter(pk=self.pk)
+                .values("status", *self._IMMUTABLE_WHEN_POSTED)
+                .first()
+            )
+            if stored is not None and stored["status"] != self.Status.DRAFT:
+                changed = [field for field in self._IMMUTABLE_WHEN_POSTED if stored[field] != getattr(self, field)]
+                if changed or self.status not in (stored["status"], "REVERSED"):
+                    raise ValueError(_POSTED_ADJUSTMENT_ERROR)
+        super().save(*args, **kwargs)
+
+    @transaction.atomic
+    def delete(self, *args, **kwargs):
+        current = type(self).objects.select_for_update().get(pk=self.pk)
+        if current.status != self.Status.DRAFT:
+            raise ValueError(_POSTED_ADJUSTMENT_ERROR)
+        return super().delete(*args, **kwargs)
+
     class Meta:
         verbose_name = "تسوية مخزون"
         verbose_name_plural = "تسويات المخزون"
@@ -1559,6 +1658,56 @@ class StockAdjustment(NumberedDocumentMixin, models.Model):
 
     def __str__(self):
         return f"{self.number} — {self.get_kind_display()}"
+
+
+def _lock_draft_adjustment_parents(parent_ids, *, using):
+    parent_ids = set(parent_ids) - {None}
+    statuses = dict(
+        StockAdjustment.objects.using(using)
+        .select_for_update()
+        .filter(pk__in=parent_ids)
+        .order_by("pk")
+        .values_list("pk", "status")
+    )
+    if parent_ids != statuses.keys() or any(status != StockAdjustment.Status.DRAFT for status in statuses.values()):
+        raise ValueError(_POSTED_ADJUSTMENT_LINE_ERROR)
+
+
+class StockAdjustmentLineQuerySet(models.QuerySet):
+    def _locked_draft_lines(self, new_parent=None):
+        candidate = dict(self.order_by("pk").values_list("pk", "adjustment_id"))
+        _lock_draft_adjustment_parents([*candidate.values(), new_parent], using=self.db)
+        rows = dict(
+            self.filter(pk__in=candidate)
+            .select_for_update(of=("self",))
+            .order_by("pk")
+            .values_list("pk", "adjustment_id")
+        )
+        if any(candidate[pk] != parent for pk, parent in rows.items()):
+            raise ValueError("تغيّر مستند بند التسوية أثناء التعديل. أعد تحميله.")
+        return self.filter(pk__in=rows)
+
+    def update(self, **kwargs):
+        new_parent = kwargs.get("adjustment_id", kwargs.get("adjustment"))
+        new_parent = getattr(new_parent, "pk", new_parent)
+        if {"adjustment", "adjustment_id"} & kwargs.keys() and (
+            not isinstance(new_parent, int) or isinstance(new_parent, bool)
+        ):
+            raise ValueError("حدد معرّف مسودة التسوية صراحة عند نقل بند.")
+        with transaction.atomic(using=self.db):
+            return super(StockAdjustmentLineQuerySet, self._locked_draft_lines(new_parent)).update(**kwargs)
+
+    def delete(self):
+        with transaction.atomic(using=self.db):
+            return super(StockAdjustmentLineQuerySet, self._locked_draft_lines()).delete()
+
+    def bulk_create(self, objs, **kwargs):
+        if kwargs.get("update_conflicts"):
+            raise ValueError("تعديل بنود التسوية أثناء الإنشاء المجمع غير مدعوم.")
+        objs = list(objs)
+        with transaction.atomic(using=self.db):
+            _lock_draft_adjustment_parents([obj.adjustment_id for obj in objs], using=self.db)
+            return super().bulk_create(objs, **kwargs)
 
 
 class StockAdjustmentLine(models.Model):
@@ -1591,6 +1740,26 @@ class StockAdjustmentLine(models.Model):
     class Meta:
         verbose_name = "بند تسوية مخزون"
         verbose_name_plural = "بنود تسويات المخزون"
+
+    objects = StockAdjustmentLineQuerySet.as_manager()
+
+    def _lock_adjustments(self, *, deleting=False):
+        using = self._state.db or "default"
+        rows = type(self).objects.using(using).filter(pk=self.pk)
+        previous = rows.values_list("adjustment_id", flat=True).first() if self.pk is not None else None
+        _lock_draft_adjustment_parents([previous] if deleting else [previous, self.adjustment_id], using=using)
+        if self.pk is not None and rows.select_for_update().values_list("adjustment_id", flat=True).first() != previous:
+            raise ValueError("تغيّر مستند بند التسوية أثناء التعديل. أعد تحميله.")
+
+    @transaction.atomic
+    def save(self, *args, **kwargs):
+        self._lock_adjustments()
+        super().save(*args, **kwargs)
+
+    @transaction.atomic
+    def delete(self, *args, **kwargs):
+        self._lock_adjustments(deleting=True)
+        return super().delete(*args, **kwargs)
 
     @property
     def difference(self) -> Decimal:

@@ -185,6 +185,7 @@ class BatchLineAdjustmentTests(TestCase):
         resp = self.client.post(
             "/api/retail/adjustments/",
             {
+                "reason_kind": "COUNT",
                 "branch": self.branch.pk,
                 "adjustment_date": str(datetime.date.today()),
                 "lines": [{"product": self.product.pk, "batch": self.batch_a.pk, "counted_quantity": "8"}],

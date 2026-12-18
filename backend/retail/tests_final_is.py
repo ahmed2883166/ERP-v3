@@ -145,6 +145,7 @@ class FinalIsTests(TestCase):
         resp = self.client.post(
             "/api/retail/adjustments/",
             {
+                "reason_kind": "CORRECTION",
                 "branch": self.branch.pk,
                 "kind": "ADJUSTMENT",
                 "adjustment_date": str(datetime.date.today()),

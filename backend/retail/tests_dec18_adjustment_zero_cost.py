@@ -9,6 +9,7 @@ import datetime
 from decimal import Decimal
 
 from django.test import TestCase
+from rest_framework.test import APIClient
 
 from retail.models import Product, Stock, StockAdjustment, StockAdjustmentLine, StockCostLayer
 from retail.services import post_stock_adjustment
@@ -59,3 +60,39 @@ class AdjustmentZeroCostGainTests(TestCase):
         layer = StockCostLayer.objects.get(company=self.company, product=self.product)
         self.assertEqual(layer.unit_cost, Decimal("7"))
         self.assertEqual(layer.quantity, Decimal("5"))
+
+    def test_explicit_cost_from_api_is_saved_and_used(self):
+        client = APIClient()
+        client.force_authenticate(user=self.user)
+        response = client.post(
+            "/api/retail/adjustments/",
+            {
+                "branch": self.branch.pk,
+                "kind": "ADJUSTMENT",
+                "lines": [
+                    {"product": self.product.pk, "counted_quantity": "5", "unit_cost": "7.1250"},
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 201, response.content)
+        adjustment = StockAdjustment.objects.get(pk=response.data["id"])
+        self.assertEqual(adjustment.lines.get().unit_cost, Decimal("7.1250"))
+        post_stock_adjustment(adjustment, created_by=self.user)
+        self.assertEqual(
+            StockCostLayer.objects.get(company=self.company, product=self.product).unit_cost, Decimal("7.1250")
+        )
+
+    def test_negative_explicit_cost_is_rejected_on_create(self):
+        client = APIClient()
+        client.force_authenticate(user=self.user)
+        response = client.post(
+            "/api/retail/adjustments/",
+            {
+                "branch": self.branch.pk,
+                "lines": [{"product": self.product.pk, "counted_quantity": "5", "unit_cost": "-1"}],
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 400, response.content)
+        self.assertFalse(StockAdjustment.objects.filter(company=self.company).exists())

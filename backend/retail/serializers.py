@@ -2235,6 +2235,8 @@ class StockTransferSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMix
 
 
 class StockAdjustmentLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    # لا تُستعمل إلا كبديل للزيادة حين لا توجد تكلفة من المحرك.
+    unit_cost = serializers.DecimalField(max_digits=14, decimal_places=4, min_value=Decimal("0"), required=False)
     product_name = serializers.CharField(source="product.name", read_only=True)
 
     class Meta:
@@ -2250,7 +2252,7 @@ class StockAdjustmentLineSerializer(CompanyScopedRelatedFieldsMixin, serializers
             "difference_value",
             "batch",
         ]
-        read_only_fields = ["system_quantity", "unit_cost", "difference", "difference_value"]
+        read_only_fields = ["system_quantity", "difference", "difference_value"]
 
 
 class StockAdjustmentSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -2307,6 +2309,7 @@ class StockAdjustmentSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
                     product=product,
                     system_quantity=system_quantity,
                     counted_quantity=line_data["counted_quantity"],
+                    unit_cost=line_data.get("unit_cost", Decimal("0")),
                     batch=line_data.get("batch"),
                 )
         return adjustment

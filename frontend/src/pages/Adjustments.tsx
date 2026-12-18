@@ -27,6 +27,7 @@ interface AdjLineDraft {
   product: string;
   /** نص الحقل كما كتبه المستخدم: "" يعني «لم يُعدّ بعد» وليس صفرًا. */
   counted_quantity: string;
+  unit_cost?: string;
 }
 
 export default function AdjustmentsPage() {
@@ -91,6 +92,9 @@ export default function AdjustmentsPage() {
       if (raw === "") return setFormError(`السطر ${i + 1}: أدخل الكمية المعدودة.`);
       const qty = Number(raw);
       if (!Number.isFinite(qty) || qty < 0) return setFormError(`السطر ${i + 1}: الكمية المعدودة غير صحيحة.`);
+      const cost = l.unit_cost?.trim();
+      if (cost && (!/^\d{1,10}(?:\.\d{1,4})?$/.test(cost) || Number(cost) <= 0))
+        return setFormError(`السطر ${i + 1}: التكلفة البديلة يجب أن تكون أكبر من صفر وبحد أقصى أربع منازل عشرية.`);
     }
     const valid = lines.filter((l) => l.product);
     if (valid.length === 0) return setFormError("أضف سطرًا واحدًا على الأقل بمنتج.");
@@ -106,6 +110,7 @@ export default function AdjustmentsPage() {
         lines: valid.map((l) => ({
           product: Number(l.product),
           counted_quantity: Number(l.counted_quantity),
+          ...(l.unit_cost?.trim() ? { unit_cost: l.unit_cost.trim() } : {}),
         })),
       });
       setLines([{ product: "", counted_quantity: "" }]);
@@ -167,7 +172,7 @@ export default function AdjustmentsPage() {
               const diff = sys == null || counted == null ? null : counted - sys;
               return (
                 <div key={i} className="line-row">
-                  <select value={l.product} onChange={(e) => setLine(i, { product: e.target.value })}>
+                  <select value={l.product} onChange={(e) => setLine(i, { product: e.target.value, unit_cost: "" })}>
                     <option value="">— اختر المنتج —</option>
                     {(lookups.products.data ?? []).map((p) => (
                       <option key={p.id} value={String(p.id)}>{p.name}</option>
@@ -180,6 +185,15 @@ export default function AdjustmentsPage() {
                     placeholder="الكمية المعدودة"
                     value={l.counted_quantity}
                     onChange={(e) => setLine(i, { counted_quantity: e.target.value })}
+                  />
+                  <input
+                    type="number"
+                    min="0.0001"
+                    step="0.0001"
+                    placeholder="تكلفة الوحدة عند عدم توفرها"
+                    aria-label="تكلفة وحدة الزيادة البديلة"
+                    value={l.unit_cost ?? ""}
+                    onChange={(e) => setLine(i, { unit_cost: e.target.value })}
                   />
                   <span className="line-total">
                     {sys == null ? "رصيد النظام: —" : `رصيد النظام: ${sys}`}
@@ -203,6 +217,7 @@ export default function AdjustmentsPage() {
               رصيد النظام المعروض هنا = إجمالي رصيد الفرع في كل مخازنه، والتسوية من هذه الشاشة تُطبَّق على
               الفرع. التسوية المرتبطة بمخزن بعينه تُقارن برصيد ذلك المخزن وحده، لا بإجمالي الفرع.
             </p>
+            <p className="muted small">التكلفة البديلة للزيادة فقط، ويستخدمها النظام إذا لم يجد تكلفة معروفة للمخزون.</p>
             <p className="muted small">عند الترحيل يُرفض إذا تغيّر رصيد المخزون منذ إنشاء التسوية.</p>
             <ErrorBox message={formError} />
             <div className="form-actions">

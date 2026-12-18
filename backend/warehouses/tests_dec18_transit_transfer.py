@@ -10,10 +10,11 @@ from decimal import Decimal
 
 from django.test import TestCase
 
-from retail.models import Product
+from retail.costing import receive_stock
+from retail.models import Product, Stock, StockCostLayer
 from retail.tests import make_company
 from warehouses.models import Warehouse, WarehouseTransfer, WarehouseTransferLine
-from warehouses.services import post_warehouse_transfer
+from warehouses.services import post_warehouse_transfer, reverse_warehouse_transfer
 
 
 class TransitWarehouseTransferTests(TestCase):
@@ -57,3 +58,38 @@ class TransitWarehouseTransferTests(TestCase):
         transfer = self._transfer(self.transit, self.normal, "WT-TRN-2")
         with self.assertRaisesMessage(ValueError, "المخزن العابر"):
             post_warehouse_transfer(transfer, created_by=self.user)
+
+    def test_authorized_reverse_unwinds_a_posted_legacy_transfer_to_transit(self):
+        original = self._transfer(self.normal, self.transit, "WT-LEGACY-1")
+        original.status = WarehouseTransfer.Status.POSTED
+        original.save(update_fields=["status"])
+        original.lines.update(unit_cost=Decimal("10"))
+        receive_stock(
+            company=self.company,
+            branch=self.branch,
+            product=self.product,
+            quantity=Decimal("5"),
+            unit_cost=Decimal("10"),
+            source_type="warehouse_transfer",
+            source_id=original.number,
+            warehouse=self.transit,
+        )
+        reversed_doc = reverse_warehouse_transfer(original, created_by=self.user, reason="إخراج تحويل قديم من العابر")
+        self.assertEqual(reversed_doc.reverses_id, original.pk)
+        self.assertEqual(Stock.objects.get(product=self.product, warehouse=self.transit).quantity, Decimal("0"))
+        self.assertEqual(Stock.objects.get(product=self.product, warehouse=self.normal).quantity, Decimal("5"))
+        self.assertEqual(
+            StockCostLayer.objects.get(warehouse=self.normal, product=self.product).unit_cost, Decimal("10")
+        )
+        with self.assertRaisesMessage(ValueError, "المخزن العابر"):
+            reverse_warehouse_transfer(reversed_doc, created_by=self.user, reason="محاولة إنشاء رصيد عابر جديد")
+
+    def test_linking_a_draft_to_a_legacy_document_does_not_bypass_the_transit_guard(self):
+        original = self._transfer(self.normal, self.transit, "WT-LEGACY-2")
+        original.status = WarehouseTransfer.Status.POSTED
+        original.save(update_fields=["status"])
+        linked = self._transfer(self.transit, self.normal, "WT-LINK-1")
+        linked.reverses = original
+        linked.save(update_fields=["reverses"])
+        with self.assertRaisesMessage(ValueError, "المخزن العابر"):
+            post_warehouse_transfer(linked, created_by=self.user)

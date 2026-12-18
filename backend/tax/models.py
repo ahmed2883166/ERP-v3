@@ -456,7 +456,12 @@ class WhtSettlementLine(models.Model):
 
 
 class WhtSettlementPayment(models.Model):
-    """دفعة على مستند تسوية خصم المنبع: مدين 2130 / دائن الخزينة."""
+    """دفعة على مستند تسوية خصم المنبع: مدين 2130 / دائن الخزينة.
+
+    الدفعة تُلغى ولا تُحذف: قيدها يُعكس بقيد عكسي، والصف يبقى موسومًا
+    بالسبب ومَن ألغاه وقيد الإلغاء، فيبقى أثر السداد في السجل والتدقيق،
+    ويعود المتبقي على المستند بقدر ما أُلغي.
+    """
 
     settlement = models.ForeignKey(
         WhtSettlement,
@@ -480,6 +485,24 @@ class WhtSettlementPayment(models.Model):
         verbose_name="حركة الخزينة",
         related_name="wht_settlement_payment",
     )
+    reversal_entry = models.OneToOneField(
+        "accounting.JournalEntry",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="قيد إلغاء الدفعة",
+        related_name="wht_settlement_payment_reversal",
+    )
+    cancelled_at = models.DateTimeField("وقت الإلغاء", null=True, blank=True)
+    cancelled_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="ألغاها",
+        related_name="cancelled_wht_settlement_payments",
+    )
+    cancel_reason = models.CharField("سبب الإلغاء", max_length=300, blank=True)
     note = models.CharField("ملاحظة", max_length=300, blank=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -501,3 +524,10 @@ class WhtSettlementPayment(models.Model):
                 name="ck_wht_settlement_payment_amount_positive",
             ),
         ]
+
+    def __str__(self):
+        return f"دفعة {self.amount} — تسوية {self.settlement.period_key}"
+
+    @property
+    def is_cancelled(self) -> bool:
+        return self.cancelled_at is not None

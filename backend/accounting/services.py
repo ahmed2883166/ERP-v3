@@ -1521,13 +1521,29 @@ def _sync_documents_with_reversal(root, *, applied, reversal_entry, user=None):
     # زكاة: عكس قيد السداد كان يلغي القيد من الدفتر ويترك الإقرار «مسددًا»
     # بلا مسار لإعادة السداد. عكسه يرجّع الإقرار «معتمدًا» بلا قيد سداد،
     # فيُسدَّد من جديد؛ وعكس العكس يعيده «مسددًا».
+    # البحث بـ`payment_entry` وحده كان يخطئ السداد الجزئي: الحقل يحمل آخر
+    # دفعة لا الأولى، فعكس دفعة سابقة (٤٠٠ من ١٠٠٠ سُدّدت ٤٠٠+٦٠٠) لا يجد
+    # الإقرار فيبقى PAID وباقيه ٤٠٠ بلا مسار سداد. الحالة تُشتق الآن من
+    # مجموع الدفعات الحيّة، والقيد يُعرَف من وسمه (zakat_payment + رقم الإقرار).
     from integrations.models import ZakatReturn
+    from integrations.services import zakat_latest_payment_entry, zakat_paid_total
 
     zakat_return = ZakatReturn.objects.select_for_update().filter(payment_entry=root).first()
+    if zakat_return is None and root.source_type == "zakat_payment" and str(root.source_id or "").isdigit():
+        zakat_return = (
+            ZakatReturn.objects.select_for_update().filter(company=root.company, pk=int(root.source_id)).first()
+        )
     if zakat_return is not None:
         linked = True
-        zakat_return.payment_entry = None if applied else root
-        zakat_return.status = ZakatReturn.Status.APPROVED if applied else ZakatReturn.Status.PAID
+        # عكس العكس يعيد القيد إلى POSTED في آخر الدالة؛ يُقرأ الدليل هنا
+        # بالحالة بعد العكس لا قبلها، وإلا حسب المجموع ناقصًا فبقي الإقرار
+        # معتمدًا بعد إعادة السداد.
+        if not applied and root.status != JournalEntry.Status.POSTED:
+            root.status = JournalEntry.Status.POSTED
+            root.save(update_fields=["status"])
+        paid = zakat_paid_total(zakat_return)
+        zakat_return.payment_entry = zakat_latest_payment_entry(zakat_return)
+        zakat_return.status = ZakatReturn.Status.PAID if paid >= zakat_return.amount else ZakatReturn.Status.APPROVED
         zakat_return.save(update_fields=["payment_entry", "status"])
         log_action(
             user=user,
@@ -1536,7 +1552,11 @@ def _sync_documents_with_reversal(root, *, applied, reversal_entry, user=None):
             resource_type="zakat_return",
             object_id=zakat_return.pk,
             label=str(zakat_return.period_end),
-            details={"journal_reversal": reversal_entry.number, "paid": not applied},
+            details={
+                "journal_reversal": reversal_entry.number,
+                "paid": zakat_return.status == ZakatReturn.Status.PAID,
+                "paid_total": str(paid),
+            },
         )
     vat_return = VatReturn.objects.select_for_update().filter(settlement_entry=root).first()
     if vat_return is not None:
@@ -1729,6 +1749,14 @@ def reverse_journal(
         raise ValueError(
             "هذا قيد التسوية اليدوية لإقرار القيمة المضافة — لا يُعكس وحده من دفتر اليومية؛ "
             "اعكس تسوية الإقرار من شاشة الإقرار لتعود التسوية والتسوية اليدوية معًا."
+        )
+    # قيد سداد تسوية خصم المنبع يملكه مستند التسوية: عكسه من اليومية يردّ
+    # 2130 ويترك المستند «مسددًا» بمسدَّد لا يقابله قيد، فينفصل المستند عن
+    # الأستاذ بلا مسار إعادة سداد. يُلغى السداد من شاشة التسوية.
+    if root.source_type == "wht_settlement" and not _document_reversal:
+        raise ValueError(
+            "هذا قيد سداد تسوية خصم المنبع — لا يُعكس وحده من دفتر اليومية؛ "
+            "ألغِ الدفعة من شاشة تسوية خصم المنبع ليعود المستند وحركته وقيده معًا."
         )
     # قيد يملكه مستند (مصروف تسوية عهدة، مصروف صندوق نثريات): عكسه من هنا
     # يلغي أثره في الدفتر ويترك المستند قائمًا، فينفصل المستند عن الأستاذ.

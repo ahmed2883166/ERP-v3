@@ -35,6 +35,8 @@ interface WhtSettlementPayment {
   payment_date: string;
   treasury_name: string;
   entry_number: string | null;
+  is_cancelled: boolean;
+  cancel_reason: string;
 }
 
 interface WhtSettlement {
@@ -209,8 +211,34 @@ export function WithholdingPage() {
     }
   };
 
-  const paySettlement = async () => {
-    if (!selectedSettlement || !payTreasuryId || !payDate || !payAmount) return;
+  const cancelPayment = async (payment: WhtSettlementPayment) => {
+    if (!selectedSettlement || !canManage || settleBusy) return;
+    const reason = (
+      window.prompt(
+        `سبب إلغاء دفعة ${fmtMoney(payment.amount)} بتاريخ ${fmtDateDMY(payment.payment_date)}؟ سيُرحّل قيد عكسي ويرجع المبلغ إلى المتبقي.`,
+        "",
+      ) ?? ""
+    ).trim();
+    if (!reason) return;
+    setSettleError(null);
+    setSettleBusy(true);
+    try {
+      const obj = await apiPost<WhtSettlement>(`/tax/wht-settlements/${selectedSettlement.id}/cancel-payment/`, {
+        payment_id: payment.id,
+        reason,
+      });
+      setSelectedSettlement(obj);
+      setPayAmount(Number(obj.remaining_amount) > 0 ? obj.remaining_amount : "");
+      setSettleNote(`أُلغيت الدفعة — المتبقي ${fmtMoney(obj.remaining_amount)}.`);
+      setSettleRefreshKey((k) => k + 1);
+    } catch (err) {
+      setSettleError(err instanceof Error ? err.message : "تعذّر إلغاء الدفعة");
+    } finally {
+      setSettleBusy(false);
+    }
+  };
+
+  const paySettlement = async () => {    if (!selectedSettlement || !payTreasuryId || !payDate || !payAmount) return;
     const remaining = Number(selectedSettlement.remaining_amount);
     if (Number(payAmount) > remaining) {
       setSettleError(`المبلغ أكبر من المتبقي (${fmtMoney(selectedSettlement.remaining_amount)}).`);
@@ -458,6 +486,7 @@ export function WithholdingPage() {
                       <th>المبلغ</th>
                       <th>الخزينة</th>
                       <th>القيد</th>
+                      {canManage && <th>إجراء</th>}
                     </tr>
                   </thead>
                   <tbody>
@@ -467,6 +496,22 @@ export function WithholdingPage() {
                         <td className="num">{fmtMoney(p.amount)}</td>
                         <td>{p.treasury_name}</td>
                         <td>{p.entry_number ?? "—"}</td>
+                        {canManage && (
+                          <td className="row-actions">
+                            {p.is_cancelled ? (
+                              <span className="muted">ملغاة — {p.cancel_reason}</span>
+                            ) : (
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-outline-danger"
+                                disabled={settleBusy}
+                                onClick={() => cancelPayment(p)}
+                              >
+                                إلغاء الدفعة
+                              </button>
+                            )}
+                          </td>
+                        )}
                       </tr>
                     ))}
                   </tbody>

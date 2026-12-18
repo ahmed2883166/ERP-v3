@@ -54,6 +54,7 @@ from .services import (
     parse_iclock_attlog,
     resolve_device_token,
     approve_zakat,
+    cancel_zakat_payment,
     commit_punches,
     compute_zakat,
     get_attendance_settings,
@@ -588,6 +589,7 @@ class ZakatReturnViewSet(
         "destroy": TAX_MANAGE,
         "approve": TAX_MANAGE,
         "pay": TAX_MANAGE,
+        "cancel_payment": TAX_MANAGE,
         "report": TAX_READ,
         "from_books": TAX_READ,
         # سطور التعديل وخريطة الحسابات تغيّر رقم الإقرار: tax:manage.
@@ -671,6 +673,26 @@ class ZakatReturnViewSet(
                 payment_date=request.data.get("payment_date"),
                 amount=request.data.get("amount"),
             )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(ZakatReturnSerializer(obj).data)
+
+    @action(detail=True, methods=["post"], url_path="cancel-payment")
+    def cancel_payment(self, request, pk=None):
+        """إلغاء دفعة سداد: {treasury_transaction, reason} — عكسها وإرجاع المتبقي."""
+        from treasury.models import TreasuryTransaction
+
+        obj = self.get_object()
+        txn = (
+            TreasuryTransaction.objects.select_related("treasury_account")
+            .filter(company=obj.company, pk=request.data.get("treasury_transaction"))
+            .first()
+        )
+        if txn is None:
+            return Response({"detail": "حركة السداد غير موجودة على هذا الإقرار."}, status=status.HTTP_400_BAD_REQUEST)
+        assert_treasury_in_branch(txn.treasury_account, branch_from_request(request))
+        try:
+            obj = cancel_zakat_payment(obj, txn, reason=request.data.get("reason"), user=request.user)
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(ZakatReturnSerializer(obj).data)

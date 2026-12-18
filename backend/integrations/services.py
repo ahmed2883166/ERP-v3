@@ -1037,6 +1037,79 @@ def zakat_paid_total(obj: ZakatReturn) -> Decimal:
 
 
 @transaction.atomic
+def cancel_zakat_payment(obj, treasury_transaction, *, reason, user=None):
+    """إلغاء دفعة سداد زكاة: عكس حركتها وقيدها وإرجاع المتبقي على الإقرار.
+
+    مسار التصحيح الوحيد لدفعة سداد أُدخلت بالخطأ أو بمبلغ خاطئ: حركة
+    الخزينة لا تُعكس من شاشة الخزينة (حركة مستند)، وعكس قيدها من اليومية
+    يفصل الدفتر عن الإقرار. هنا يُعكس الاثنان معًا، ثم تُشتق حالة الإقرار
+    ومسدَّده من الدفعات الحيّة.
+    """
+    from accounting.models import JournalEntry
+    from audit.services import log_action
+    from treasury.models import TreasuryTransaction
+    from treasury.services import reverse_treasury_transaction
+
+    reason = str(reason or "").strip()
+    if not reason:
+        raise ValueError("إلغاء الدفعة يحتاج سببًا مكتوبًا يُسجَّل في سجل التدقيق.")
+    obj = ZakatReturn.objects.select_for_update().get(pk=obj.pk)
+    txn = TreasuryTransaction.objects.select_related("journal_entry").get(pk=treasury_transaction.pk)
+    if txn.company_id != obj.company_id:
+        raise ValueError("حركة الخزينة لا تتبع نفس الشركة.")
+    entry = txn.journal_entry
+    if entry is None or entry.source_type != "zakat_payment" or str(entry.source_id) != str(obj.pk):
+        raise ValueError("هذه الحركة ليست دفعة سداد على هذا الإقرار.")
+    if entry.status != JournalEntry.Status.POSTED:
+        raise ValueError("هذه الدفعة ملغاة بالفعل.")
+    reverse_treasury_transaction(txn, created_by=user, from_document=True)
+    paid = zakat_paid_total(obj)
+    obj.payment_entry = zakat_latest_payment_entry(obj)
+    obj.status = ZakatReturn.Status.PAID if paid >= obj.amount else ZakatReturn.Status.APPROVED
+    obj.save(update_fields=["payment_entry", "status"])
+    log_action(
+        user=user,
+        company=obj.company,
+        action="reverse",
+        resource_type="zakat_return",
+        object_id=obj.pk,
+        label=str(obj.period_end),
+        details={
+            "event": "zakat_payment_cancelled",
+            "treasury_transaction": txn.pk,
+            "amount": str(txn.amount),
+            "reason": reason,
+            "paid_total": str(paid),
+            "status": obj.status,
+        },
+    )
+    return obj
+
+
+def zakat_latest_payment_entry(obj: ZakatReturn):
+    """قيد آخر دفعة سداد **حيّة** على الإقرار، أو None.
+
+    ليس كل قيد موسوم `zakat_payment` دفعةً: قيد العكس يرث وسم الأصل ورقمه
+    (`reverse_journal` ينسخ المصدر)، فاشتراط وجود حركة خزينة هو ما يفصل
+    قيد الدفعة عن قيد عكسها. والأحدث هو المرجع لأن `payment_entry` حقل
+    واحد يحمل آخر دفعة، والحالة نفسها تُشتق من المجموع لا من هذا الحقل.
+    """
+    from accounting.models import JournalEntry
+
+    return (
+        JournalEntry.objects.filter(
+            company=obj.company,
+            source_type="zakat_payment",
+            source_id=str(obj.pk),
+            status=JournalEntry.Status.POSTED,
+            treasury_transaction__isnull=False,
+        )
+        .order_by("-pk")
+        .first()
+    )
+
+
+@transaction.atomic
 def pay_zakat(
     obj: ZakatReturn,
     treasury_account,

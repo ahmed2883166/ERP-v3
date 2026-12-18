@@ -37,7 +37,11 @@ class UnpaidShareMatrixTests(TestCase):
         roles = seed_default_roles(cls.company)
         cls.branch = cls.company.branches.filter(is_main=True).first()
         cls.user = User.objects.create_user(
-            username="hr-share-matrix", password="pass1234", role=User.Role.ADMIN, company=cls.company, branch=cls.branch
+            username="hr-share-matrix",
+            password="pass1234",
+            role=User.Role.ADMIN,
+            company=cls.company,
+            branch=cls.branch,
         )
         assign_role(cls.user, roles["admin"], cls.company, cls.branch)
         seed_company_hr_defaults(cls.company)

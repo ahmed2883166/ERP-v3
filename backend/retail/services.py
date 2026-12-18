@@ -1739,6 +1739,10 @@ def submit_sales_invoice(invoice: SalesInvoice, *, user=None) -> SalesInvoice:
 @transaction.atomic
 def approve_sales_invoice(invoice: SalesInvoice, *, user=None) -> SalesInvoice:
     """اعتماد فاتورة بانتظار الاعتماد — المدير/المحاسب فقط، وليس منشئها."""
+    # قفل صف الفاتورة وإعادة قراءة حالتها داخل المعاملة: اعتماد ورفض
+    # متزامنان كانا يقرآن PENDING معًا ثم يحفظان، فيفوز آخر حفظ ويبقى
+    # سجل الاعتماد على فاتورة مرفوضة (approved_by مع status=REJECTED).
+    invoice = SalesInvoice.objects.select_for_update().get(pk=invoice.pk)
     if invoice.status != SalesInvoice.Status.PENDING_APPROVAL:
         raise ValueError("لا يمكن اعتماد فاتورة ليست بانتظار الاعتماد.")
     _require_approver(user, invoice.company)
@@ -1768,6 +1772,8 @@ def approve_sales_invoice(invoice: SalesInvoice, *, user=None) -> SalesInvoice:
 @transaction.atomic
 def reject_sales_invoice(invoice: SalesInvoice, *, user=None, reason="") -> SalesInvoice:
     """رفض فاتورة بانتظار الاعتماد — سبب الرفض إلزامي ويظهر للموظف."""
+    # قفل الصف وإعادة القراءة: رفض متزامن مع اعتماد لا يكتب فوقه.
+    invoice = SalesInvoice.objects.select_for_update().get(pk=invoice.pk)
     if invoice.status != SalesInvoice.Status.PENDING_APPROVAL:
         raise ValueError("لا يمكن رفض فاتورة ليست بانتظار الاعتماد.")
     _require_approver(user, invoice.company)

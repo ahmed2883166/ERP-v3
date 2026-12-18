@@ -148,6 +148,86 @@ function Write-ClientPackageManifest {
     return $files.Count
 }
 
+function Get-PackageFolderName {
+    <# اسم مجلد الحزمة من اسم العميل — بلا حروف ممنوعة في أسماء المجلدات #>
+    param([string]$Customer)
+    $name = [string]$Customer
+    if ([string]::IsNullOrWhiteSpace($name) -or $name.Trim() -eq "بدون") { return "ERP-v3" }
+    foreach ($char in [System.IO.Path]::GetInvalidFileNameChars()) {
+        $name = $name.Replace([string]$char, "-")
+    }
+    $name = $name.Trim().TrimEnd(".").Trim()
+    if ([string]::IsNullOrWhiteSpace($name)) { return "ERP-v3" }
+    return ("ERP-v3-" + $name)
+}
+
+$script:PackageDataMarkers = @(
+    "backend", "data", "pgdata", "backups", "versions", "client.json",
+    "license", "media", "manage.py", ".venv", ".env"
+)
+
+function Test-ClientPackageOutputLooksLikePackage {
+    <# حزمة عميل سابقة: system\client.json أو VERSION.txt في الجذر #>
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path -PathType Container)) { return $false }
+    if (Test-Path -LiteralPath (Join-Path $Path "system\client.json") -PathType Leaf) { return $true }
+    if (Test-Path -LiteralPath (Join-Path $Path "VERSION.txt") -PathType Leaf) { return $true }
+    return $false
+}
+
+function Assert-ClientPackageOutputPath {
+    <#
+      حارس مجلد الحزمة: المجلد الناتج يُمسح ويُعاد بناؤه، فمسحه خطأً يعني
+      فقدان برنامج أو بيانات عميل. يُرفض: جذر قرص، مجلد نظام أو مستخدم،
+      أي مسار يحتوي مجلد البرنامج، وأي مجلد فيه backend/data/.env/pgdata/backups.
+      المجلد غير المعروف المليان ملفات يُرفض إلا بـ-AllowReplace.
+    #>
+    param([string]$Path, [switch]$AllowReplace)
+    if ([string]::IsNullOrWhiteSpace($Path)) { throw "مجلد حفظ الحزمة مطلوب." }
+    $target = [System.IO.Path]::GetFullPath($Path).TrimEnd("\")
+    $parent = Split-Path -Parent $target
+    if ([string]::IsNullOrWhiteSpace($parent) -or $parent -eq $target) {
+        throw ("ممنوع استخدام جذر قرص كمكان للحزمة: " + $target)
+    }
+    $comparison = [System.StringComparison]::OrdinalIgnoreCase
+    $protected = @()
+    foreach ($name in @("SystemRoot", "WINDIR", "ProgramFiles", "ProgramFiles(x86)", "ProgramData", "USERPROFILE", "HOME")) {
+        $value = [Environment]::GetEnvironmentVariable($name)
+        if (-not [string]::IsNullOrWhiteSpace($value)) {
+            $protected += ([System.IO.Path]::GetFullPath($value)).TrimEnd("\")
+        }
+    }
+    try {
+        foreach ($folder in @("Desktop", "DesktopDirectory", "MyDocuments", "Personal", "UserProfile")) {
+            $value = [Environment]::GetFolderPath($folder)
+            if (-not [string]::IsNullOrWhiteSpace($value)) {
+                $protected += ([System.IO.Path]::GetFullPath($value)).TrimEnd("\")
+            }
+        }
+    } catch { }
+    foreach ($item in $protected) {
+        if ([string]::Equals($item, $target, $comparison)) {
+            throw ("ممنوع المسح في مجلد نظام أو مجلد مستخدم: " + $target)
+        }
+    }
+    $appRoot = ([System.IO.Path]::GetFullPath((Get-AppRoot))).TrimEnd("\")
+    if ([string]::Equals($appRoot, $target, $comparison) -or $appRoot.StartsWith($target + "\", $comparison)) {
+        throw ("المسار يحتوي مجلد البرنامج نفسه — المسح مرفوض: " + $target)
+    }
+    if (Test-Path -LiteralPath $target -PathType Leaf) { throw ("المسار ملف لا مجلد: " + $target) }
+    if (Test-Path -LiteralPath $target -PathType Container) {
+        $children = @(Get-ChildItem -LiteralPath $target -Force -ErrorAction SilentlyContinue)
+        $dangerous = @($children | Where-Object { $script:PackageDataMarkers -contains $_.Name.ToLower() } | ForEach-Object { $_.Name })
+        if ($dangerous.Count -gt 0) {
+            throw ("المجلد فيه برنامج أو بيانات (" + ($dangerous -join "، ") + ") — لن يُمسح: " + $target)
+        }
+        if ($children.Count -gt 0 -and -not (Test-ClientPackageOutputLooksLikePackage -Path $target) -and -not $AllowReplace) {
+            throw ("المجلد موجود وفيه ملفات وليس حزمة سابقة — لن يُمسح: " + $target + "`nاختار مجلدًا جديدًا أو فاضيًا.")
+        }
+    }
+    return $target
+}
+
 function New-ErpClientPackage {
     <# يبني مجلد حزمة العميل ويفحصه. يرجع كائنًا فيه المسار والعدد والحجم والمشاكل #>
     param(
@@ -167,6 +247,7 @@ function New-ErpClientPackage {
         [string]$LicenseFile = "",
         [switch]$LicenseCheck,
         [switch]$Zip,
+        [switch]$Force,
         [scriptblock]$OnLine
     )
     function Say([string]$Text) { if ($OnLine) { & $OnLine $Text }; Write-ToolkitLog $Text }
@@ -205,8 +286,11 @@ function New-ErpClientPackage {
     }
     $hasStatic = Test-Path -LiteralPath $StaticDir -PathType Container
     if (-not $OutDir) { $OutDir = Join-Path $repoRoot "dist-package\ERP-v3" }
-    $OutDir = [System.IO.Path]::GetFullPath($OutDir)
-    if (Test-Path -LiteralPath $OutDir) { Remove-Item -LiteralPath $OutDir -Recurse -Force }
+    $OutDir = Assert-ClientPackageOutputPath -Path $OutDir -AllowReplace:$Force
+    if (Test-Path -LiteralPath $OutDir) {
+        Say ("مسح الحزمة السابقة: " + $OutDir)
+        Remove-Item -LiteralPath $OutDir -Recurse -Force
+    }
 
     Say "نسخ الخلفية المترجمة ..."
     Copy-PackageTree -Source $BuildDir -Destination (Join-Path $OutDir "system") -Label "الخلفية" -OnLine $OnLine

@@ -1115,11 +1115,17 @@ function Invoke-BuildPackageUi {
         }
         $customer = Show-InputDialog -Title "بناء حزمة عميل" -Prompt "اسم العميل (يظهر في VERSION.txt فقط):" -Default "بدون"
         $defaultOut = Join-Path ([Environment]::GetFolderPath("MyDocuments")) ("ERP-Client-" + (Get-Date -Format "yyyyMMdd-HHmm"))
-        $outDir = Show-InputDialog -Title "مكان حفظ الحزمة" -Prompt "مجلد حفظ الحزمة:" -Default $defaultOut -Note "سيُنشأ داخل هذا المجلد مجلد باسم العميل. لا يوضع داخل مجلد البرنامج."
-        if ([string]::IsNullOrWhiteSpace($outDir)) { return }
+        $parentDir = Show-InputDialog -Title "مكان حفظ الحزمة" -Prompt "المجلد الأب للحزمة:" -Default $defaultOut -Note "هيُنشأ داخله مجلد جديد للحزمة باسم العميل. المجلد اللي تختاره نفسه لا يُمسح."
+        if ([string]::IsNullOrWhiteSpace($parentDir)) { return }
+        $folderName = Get-PackageFolderName -Customer $customer
+        $outDir = Join-Path $parentDir.Trim().Trim('"') $folderName
+        if (Test-Path -LiteralPath $outDir -PathType Container) {
+            $typed = Show-InputDialog -Title "تأكيد إعادة البناء" -Prompt ("المجلد ده موجود وهيتم مسحه وإعادة بنائه:`n" + $outDir + "`n`nاكتب اسم المجلد للتأكيد:") -Note ("اكتب بالحرف: " + $folderName)
+            if ($typed -cne $folderName) { Show-UiInfo "أُلغي — لم يُمسح شيء." "بناء حزمة عميل"; return }
+        }
         $dbPassword = New-StrongPassword -Length 24
         Write-Ui ("كلمة سر مستخدم قاعدة البيانات لهذا العميل: " + (Hide-Secret $dbPassword) + " — الكاملة تظهر في نافذة النتيجة فقط.")
-        $result = New-ErpClientPackage -BuildDir $buildDir -OutDir $outDir.Trim() -Customer $customer -DbPassword $dbPassword -Zip -OnLine { param($line) Write-Ui $line }
+        $result = New-ErpClientPackage -BuildDir $buildDir -OutDir $outDir -Customer $customer -DbPassword $dbPassword -Zip -OnLine { param($line) Write-Ui $line }
         $lines = @(
             ("الحزمة: " + $result.Path),
             ("عدد الملفات: " + $result.Files + " - الحجم: " + $result.SizeMb + " ميجابايت"),

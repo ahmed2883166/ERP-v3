@@ -147,10 +147,12 @@ class SalesReturnWhtTests(TestCase):
         company, customer, invoice = self._invoice_and_return(quantity="1", return_quantity="0.5", wht_rate="3")
         self._assert_all_views(company, customer, invoice, Decimal("485.00"))
 
-    def test_cash_return_on_credit_invoice_does_not_reduce_receivable(self):
-        # فاتورة آجلة 10000 ومرتجع نقدي 4000 من الخزينة: القيد لم
-        # يمس 1100، فالمستحق 10000 في الأستاذ والكشف والأعمار
-        # وحالة السداد — لا 6000.
+    def test_cash_return_on_uncollected_credit_invoice_reduces_receivable(self):
+        # فاتورة آجلة 10000 **لم تُحصّل** ومرتجع نقدي 4000: لا شيء دخل
+        # الخزينة منها، فالرد النقدي صفر والمستحق ينزل إلى 6000 في
+        # الأستاذ والكشف والأعمار وحالة السداد.
+        # (كان الاختبار يثبّت السلوك المعكوس: 1100 يبقى 10000 بينما
+        # الشركة ترد 4000 نقدًا — العميل مطالب بالثمن وقد رُدّ له.)
         def cash(company):
             account = TreasuryAccount.objects.create(
                 company=company,
@@ -171,4 +173,8 @@ class SalesReturnWhtTests(TestCase):
             return account
 
         company, customer, invoice = self._invoice_and_return(quantity="10", return_quantity="4", treasury_account=cash)
-        self._assert_all_views(company, customer, invoice, Decimal("10000.00"))
+        self._assert_all_views(company, customer, invoice, Decimal("6000.00"))
+        invoice.refresh_from_db()
+        from retail.models import SalesReturn as _SR
+
+        self.assertEqual(_SR.objects.get(sales_invoice=invoice).refund_cash_amount, Decimal("0.00"))

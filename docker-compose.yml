@@ -13,7 +13,11 @@ services:
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      # PostgreSQL 18+ نقلت مكان البيانات: PGDATA = /var/lib/postgresql/19/docker
+      # وVOLUME = /var/lib/postgresql. الربط لازم يكون على /var/lib/postgresql،
+      # ولو رُبط على /var/lib/postgresql/data تبقى البيانات في حجم مجهول وتضيع
+      # مع `docker compose down` ثم `up` (قاعدة فاضية).
+      - pgdata:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-erp}"]
       interval: 5s

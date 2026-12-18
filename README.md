@@ -192,6 +192,13 @@
   تم التحقق من حزمة البناء: لا أي مرجع خارجي)، والخلفية وقاعدة البيانات محلية.
   بعد البناء الأول، يعمل النظام يوميًا بلا إنترنت.
 - **الإيقاف:** `.\stop-lan.ps1` أو `./stop-lan.sh` (البيانات تبقى في volume `pgdata` وتعود عند التشغيل).
+- **مكان البيانات داخل الحجم:** PostgreSQL 18+ غيّرت `PGDATA` إلى `/var/lib/postgresql/<الإصدار>/docker`
+  وغيّرت `VOLUME` إلى `/var/lib/postgresql`، فالملفان يربطان `pgdata` على
+  `/var/lib/postgresql`، والبيانات تُخزَّن داخله تحت `19/docker`. ربطها على
+  `/var/lib/postgresql/data` (الطريقة القديمة) يجعل القاعدة فارغة بعد `down` ثم `up`.
+  **إن كان تثبيت قائم سبق أن عمل بالربط القديم:** بياناته في حجم مجهول لا في `pgdata`.
+  افحص `docker volume ls`، وخُذ نسخة من القاعدة، ثم انقل محتوى `19/docker`
+  من الحجم القديم إلى `pgdata` قبل إعادة الإنشاء.
 - **إعادة البناء بعد تعديل الكود:** `docker compose up -d --build` (أو أعد تشغيل سكربت LAN).
 
 ### الوضع الثاني: السحابة (VPS) — للوصول من أي مكان
@@ -240,7 +247,7 @@ docker compose -f docker-compose.cloud.yml start backend
 0 2 * * * cd /root/erp-v3 && docker compose -f docker-compose.cloud.yml exec -T db pg_dump -U erp erp_v3 > /root/backups/backup-$(date +\%F).sql
 ```
 
-**إيقاف السحابة:** `docker compose -f docker-compose.cloud.yml down` (البيانات تبقى في volume `pgdata`).
+**إيقاف السحابة:** `docker compose -f docker-compose.cloud.yml down` (البيانات تبقى في volume `pgdata` — تُخزَّن داخله تحت `19/docker`، لأن PostgreSQL 18+ نقلت `PGDATA` إلى `/var/lib/postgresql/<الإصدار>/docker`؛ الربط على `/var/lib/postgresql` هو الصحيح).
 
 ### التطوير المحلي (بدون Docker)
 

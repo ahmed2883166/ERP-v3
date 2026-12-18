@@ -432,6 +432,11 @@ def book_items(company, treasury_account, start, end):
     lines = effective_journal_lines(company).filter(
         account=treasury_account.account, entry__entry_date__gte=start, entry__entry_date__lte=end
     )
+    # قيد افتتاح الحساب ليس بندًا قابلًا للمطابقة: هو رصيد بداية الكشف
+    # نفسه، ويدخل الرصيد الدفتري عبر book_balance. حين يقع تاريخه داخل شهر
+    # أول مطابقة كان يظهر «إيداعًا بالطريق» لا يقابله سطر كشف أبدًا فيستحيل
+    # إكمال المطابقة.
+    lines = lines.exclude(entry__source_type="treasury_opening")
     sibling_ids = _sibling_entry_ids(company, treasury_account)
     if sibling_ids:
         lines = lines.exclude(entry_id__in=sibling_ids)

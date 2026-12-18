@@ -31,6 +31,7 @@ from .serializers import (
     WithholdingTaxRateSerializer,
 )
 from .services import (
+    reverse_vat_settlement,
     create_vat_return,
     refresh_vat_return,
     seed_tax_codes,
@@ -262,6 +263,7 @@ class VatReturnViewSet(CountryFeatureViewMixin, _CompanyWideSettingsMixin, Compa
         "refresh": MANAGE,
         "submit": MANAGE,
         "settle": MANAGE,
+        "reverse_settlement": MANAGE,
         "offset": MANAGE,
     }
 
@@ -318,8 +320,14 @@ class VatReturnViewSet(CountryFeatureViewMixin, _CompanyWideSettingsMixin, Compa
             serializer.save()
             # نفس معادلة المعاينة وإعادة الحساب، ومنها الرصيد الافتتاحي:
             # حسابها هنا بلا الافتتاحي كان يحفظ صافيًا أقل من الصحيح.
+            # الحركات الأخرى على 2100 داخل الفترة جزء من الصافي كما في
+            # إعادة الحساب (services: adjustment + other_movements)؛
+            # إغفالها هنا كان يحفظ صافيًا أقل من الصحيح (1,500 بدل 2,000).
             locked.net_payable = vat_net_payable(
-                locked.output_tax, locked.input_tax, locked.opening_balance, locked.adjustment
+                locked.output_tax,
+                locked.input_tax,
+                locked.opening_balance,
+                locked.adjustment + locked.other_movements,
             )
             locked.save(update_fields=["net_payable"])
             # سطر تدقيق بالقيم القديمة والجديدة: تعديل مسودة بلا أثر كان
@@ -407,6 +415,9 @@ class VatReturnViewSet(CountryFeatureViewMixin, _CompanyWideSettingsMixin, Compa
                 instance,
                 treasury_account=account,
                 settlement_date=settlement_date,
+                # تسوية جزئية: مبلغ اختياري ≤ المتبقي على الإقرار. بلا
+                # مبلغ تُسوَّى كل المستحق كما كان.
+                amount=request.data.get("amount"),
                 user=request.user,
                 # تأكيد الرصيد السالب يُمرَّر من الطلب نفسه (كما في دفع
                 # المورّد): وسيط core.confirmations يقرأ الترويسة أو جسم
@@ -422,6 +433,18 @@ class VatReturnViewSet(CountryFeatureViewMixin, _CompanyWideSettingsMixin, Compa
             )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(instance).data)
+
+    @action(detail=True, methods=["post"])
+    def reverse_settlement(self, request, pk=None):
+        """عكس تسوية إقرار مقدَّم — الحركة والقيد والتسوية اليدوية معًا."""
+        self._assert_company_wide_settings("عكس تسوية إقرار القيمة المضافة")
+        instance = self.get_object()
+        try:
+            reverse_vat_settlement(instance, user=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        instance.refresh_from_db()
         return Response(self.get_serializer(instance).data)
 
     @action(detail=True, methods=["post"])

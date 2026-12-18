@@ -97,8 +97,8 @@ jobs:
           python manage.py makemigrations --check --dry-run
 
   # ————— اختبارات الخلفية: كل تطبيق في شظية واحدة —————
-  # ————— مصفوفة الشظايا: 12 لرأس كامل، 5 لمجموعة موديولات —————
-  # حد التوازي على الخطة المجانية ٢٠ job. رأس كامل = ١٥ job (يشغل الريبو لوحده)،
+  # ————— مصفوفة الشظايا: 13 لرأس كامل، 5 لمجموعة موديولات، 3 لمجموعة صغيرة —————
+  # حد التوازي على الخطة المجانية ٢٠ job. رأس كامل = ١٦ job (يشغل الريبو لوحده)،
   # مجموعة = ٩ job (٥ شظايا + lint + checks + frontend + المصفوفة) — فأربع
   # مجاميع تشتغل مع بعض. الشظايا الخمس بتدمج نفس التطبيقات بلا ازدواج ولا نقص.
   shard_matrix:
@@ -110,14 +110,14 @@ jobs:
     steps:
       - id: build
         run: |
-          python3 - "${{ github.event.inputs.shards || '12' }}" >> "$GITHUB_OUTPUT" <<'PY'
+          python3 - "${{ github.event.inputs.shards || '13' }}" >> "$GITHUB_OUTPUT" <<'PY'
           import json, sys
 
           full = [
               {"shard": 1, "of": 12, "apps": "accounting"},
               {"shard": 2, "of": 12, "apps": "modules treasury"},
               {"shard": 3, "of": 12, "apps": "approvals audit budgets"},
-              {"shard": 4, "of": 12, "apps": "attachments backup procurement retail cartrade"},
+              {"shard": 4, "of": 12, "apps": "backup"},
               {"shard": 5, "of": 12, "apps": "foreigntrade notifications partners reports"},
               {"shard": 6, "of": 12, "apps": "alerts contracting currency services"},
               {"shard": 7, "of": 12, "apps": "cost_centers hr price_lists restaurant"},
@@ -126,6 +126,7 @@ jobs:
               {"shard": 10, "of": 12, "apps": "core permissions reconciliation"},
               {"shard": 11, "of": 12, "apps": "assets custody tax"},
               {"shard": 12, "of": 12, "apps": "cheques import_export medical purchasing"},
+              {"shard": 13, "of": 13, "apps": "attachments procurement retail cartrade"},
           ]
           # دمج الشظايا الاثنتي عشرة في خمس متوازنة بالزمن المقاس لكل تطبيق.
           five = [
@@ -156,11 +157,26 @@ jobs:
                                             "assets custody tax "
                                             "cheques import_export medical purchasing"},
           ]
-          want = (sys.argv[1] or "12").strip()
-          matrix = {"3": three, "5": five}.get(want, full)
+          # عمّال متوازيين لكل تطبيق: backup = ١ لأن اختباراته بتستخدم مسارات
+          # /tmp/*.dump ثابتة والنسخ المتوازية بتغيّر اسم قاعدة الاختبار؛
+          # التطبيقات الثقيلة ٤؛ الباقي ٢. الشارد ياخد أقل قيمة بين تطبيقاته،
+          # فقاعدة «backup لوحده أو مع غيره» تشتغل مع أي عدد شظايا.
+          workers = {"accounting": 4, "modules": 4, "treasury": 4, "backup": 1}
+          total_apps = 40
+          want = (sys.argv[1] or "13").strip()
+          # 12 مرادف للـ13: نفس المصفوفة الكاملة بعد ما backup بقى لوحده.
+          matrix = {"3": three, "5": five, "12": full, "13": full}.get(want, full)
+          for entry in matrix:
+              entry["parallel"] = min(workers.get(app, 2) for app in entry["apps"].split())
+          # الترقيم والعدد من المصفوفة نفسها، مش من رقم مكتوب
+          for position, entry in enumerate(matrix, 1):
+              entry["shard"] = position
+              entry["of"] = len(matrix)
           covered = " ".join(m["apps"] for m in matrix).split()
           if len(covered) != len(set(covered)):
               raise SystemExit("ازدواج تطبيق بين الشظايا")
+          if len(set(covered)) != total_apps:
+              raise SystemExit("نقص تطبيق: " + str(total_apps - len(set(covered))) + " تطبيق مش مغطى")
           print("matrix=" + json.dumps({"include": matrix}))
           PY
 
@@ -216,8 +232,20 @@ jobs:
           /usr/lib/postgresql/19/bin/pg_dump --version
           pg_dump --version
       - name: Tests — shard ${{ matrix.shard }}/${{ matrix.of }}
+        # set +e: لازم نكتب الزمن في ملخص الرن حتى لو الاختبارات فشلت
         working-directory: backend
-        run: python manage.py test --noinput ${{ matrix.apps }}
+        run: |
+          set +e
+          start=$(date +%s)
+          python manage.py test --noinput --parallel ${{ matrix.parallel }} ${{ matrix.apps }}
+          code=$?
+          end=$(date +%s)
+          {
+            echo "### شارد ${{ matrix.shard }}/${{ matrix.of }}"
+            echo "- زمن الاختبارات: $((end-start)) ثانية"
+            echo "- عمّال متوازيين: ${{ matrix.parallel }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $code
 
   # ————— الواجهة: بناء + Vitest —————
   frontend:

@@ -66,6 +66,9 @@ const SalesByCustomerPage = lazy(() => import("./pages/Reports").then((m) => ({ 
 const SalesByPeriodPage = lazy(() => import("./pages/Reports").then((m) => ({ default: m.SalesByPeriodPage })));
 const SalesByProductPage = lazy(() => import("./pages/Reports").then((m) => ({ default: m.SalesByProductPage })));
 const StockReportPage = lazy(() => import("./pages/Reports").then((m) => ({ default: m.StockReportPage })));
+const BatchReconciliationPage = lazy(() =>
+  import("./pages/Reports").then((m) => ({ default: m.BatchReconciliationPage })),
+);
 const AnalyticalExpensesPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.AnalyticalExpensesPage })));
 const FxReclassReviewPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.FxReclassReviewPage })));
 const PurchasePriceVariancePage = lazy(() =>
@@ -1033,6 +1036,7 @@ export default function App() {
                   <Route path="/reports/sales-by-customer" element={<SalesByCustomerPage />} />
                   <Route path="/reports/sales-by-period" element={<SalesByPeriodPage />} />
                   <Route path="/reports/stock" element={<StockReportPage />} />
+                  <Route path="/reports/batch-reconciliation" element={<BatchReconciliationPage />} />
                   {/* المقارنة اندمجت داخل شاشتي قائمة الدخل والميزانية بخانة «سنة مقارنة»، فالروابط القديمة تحوّل للأصل. */}
                   <Route path="/reports/income-statement-comparison" element={<Navigate to="/reports/income-statement" replace />} />
                   <Route path="/reports/balance-sheet-comparison" element={<Navigate to="/reports/balance-sheet" replace />} />

@@ -20,6 +20,7 @@ from accounting.services import (
     journal_reversal_flips,
     trial_balance,
 )
+from core.models import Branch
 from hr.models import PayrollCycle, TaxTableVersion
 from hr.tax_packs import get_tax_pack, pack_insurance_config
 from partners.models import Customer, Supplier
@@ -38,6 +39,7 @@ from retail.models import (
     CustomerAdvanceRefund,
     CustomerReceipt,
     Product,
+    ProductBatch,
     SalesInvoice,
     SalesInvoiceLine,
     SalesReturn,
@@ -2424,6 +2426,71 @@ def stock_ledger(
         },
         "valuation": valuation,
         "at_risk_count": sum(1 for row in valuation if row["at_risk"]),
+    }
+
+
+def batch_reconciliation(company, branch_id=None) -> dict:
+    """مطابقة رصيد المخزون مع مجموع أرصدة التشغيلات — للأصناف المتتبعة بالتشغيلة.
+
+    كل صنف متتبع بالتشغيلة يجب أن يساوي مجموع أرصدة تشغيلاته رصيدَ
+    المخزون العام. أي فرق يعني إما حركة رجّعت الكمية للمخزون العام
+    ولمسّت التشغيلة (أو العكس)، فيظهر هنا قبل أن يتوقف البيع أو الصرف
+    المحدد بالتشغيلة على «رصيد تشغيلات غير كافٍ».
+    """
+    stocks = (
+        Stock.objects.filter(company=company, product__tracking_mode="BATCH")
+        .values("product_id", "branch_id")
+        .annotate(total=Sum("quantity"))
+    )
+    if branch_id:
+        stocks = stocks.filter(branch_id=branch_id)
+    batches = (
+        ProductBatch.objects.filter(company=company, product__tracking_mode="BATCH")
+        .values("product_id", "branch_id")
+        .annotate(total=Sum("quantity"))
+    )
+    if branch_id:
+        batches = batches.filter(branch_id=branch_id)
+    keys = {(row["product_id"], row["branch_id"]) for row in stocks} | {
+        (row["product_id"], row["branch_id"]) for row in batches
+    }
+    stock_totals = {(row["product_id"], row["branch_id"]): row["total"] or Decimal("0") for row in stocks}
+    batch_totals = {(row["product_id"], row["branch_id"]): row["total"] or Decimal("0") for row in batches}
+    products = {
+        p.pk: p
+        for p in Product.objects.filter(company=company, pk__in={key[0] for key in keys}).only("id", "name", "sku")
+    }
+    branches = {
+        b.pk: b for b in Branch.objects.filter(company=company, pk__in={key[1] for key in keys}).only("id", "name")
+    }
+    rows = []
+    for product_id, product_branch_id in sorted(keys, key=lambda key: (products[key[0]].name, key[1])):
+        stock_quantity = stock_totals.get((product_id, product_branch_id), Decimal("0"))
+        batch_quantity = batch_totals.get((product_id, product_branch_id), Decimal("0"))
+        difference = (stock_quantity - batch_quantity).quantize(Decimal("0.001"))
+        product = products[product_id]
+        branch = branches.get(product_branch_id)
+        rows.append(
+            {
+                "product_id": product_id,
+                "product_name": product.name,
+                "sku": product.sku,
+                "branch_id": product_branch_id,
+                "branch_name": branch.name if branch is not None else None,
+                "stock_quantity": str(stock_quantity),
+                "batch_quantity": str(batch_quantity),
+                "difference": str(difference),
+                "matched": difference == 0,
+            }
+        )
+    mismatches = [row for row in rows if not row["matched"]]
+    return {
+        "company": company.id,
+        "branch_id": branch_id,
+        "rows": rows,
+        "mismatch_count": len(mismatches),
+        "checked_count": len(rows),
+        "generated_at": timezone.localtime().isoformat(),
     }
 
 

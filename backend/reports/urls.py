@@ -27,6 +27,7 @@ from .views import (
     SalesTaxView,
     SocialInsuranceView,
     SubcontractorPayablesView,
+    BatchReconciliationView,
     StockReportView,
     TopSuppliersView,
     TrialBalanceComparisonView,
@@ -48,6 +49,11 @@ urlpatterns = [
     path("sales-by-customer/", SalesByCustomerView.as_view(), name="sales-by-customer"),
     path("sales-by-period/", SalesByPeriodView.as_view(), name="sales-by-period"),
     path("stock/", StockReportView.as_view(), name="stock-report"),
+    path(
+        "batch-reconciliation/",
+        BatchReconciliationView.as_view(),
+        name="batch-reconciliation",
+    ),
     # المرحلة 7 — القوائم المالية بسنة المقارنة + النسب المالية (من النواة).
     path("trial-balance/", TrialBalanceComparisonView.as_view(), name="trial-balance-comparison"),
     path("cash-flow/", CashFlowView.as_view(), name="cash-flow"),

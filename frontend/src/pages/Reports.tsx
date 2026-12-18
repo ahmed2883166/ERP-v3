@@ -1125,7 +1125,7 @@ export function StockReportPage() {
       ) : (
         <>
           <div className="total-bar">
-            إجمالي قيمة المخزون: <strong>{fmtMoney(rep.data?.total_value ?? 0)}</strong>
+            إجمالي قيمة المخزون: <strong>{rep.data?.total_value == null ? "— (تحتاج صلاحية عرض التكلفة)" : fmtMoney(rep.data.total_value)}</strong>
           </div>
           <div className="table-wrap">
             <table className="table">
@@ -1151,10 +1151,113 @@ export function StockReportPage() {
                     )}
                     <td>{r.quantity}</td>
                     <td>{r.branch_quantity ?? r.quantity}</td>
-                    <td className="num">{fmtMoney(r.unit_cost)}</td>
-                    <td className="num">{fmtMoney(r.value)}</td>
+                    <td className="num">{r.unit_cost == null ? "—" : fmtMoney(r.unit_cost)}</td>
+                    <td className="num">{r.value == null ? "—" : fmtMoney(r.value)}</td>
                     {stockCols.reorder && <td>{r.reorder_level ?? "—"}</td>}
                     {stockCols.low && <td>{r.low_stock ? <span className="badge badge-off">منخفض</span> : "—"}</td>}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+    </ReportShell>
+  );
+}
+
+
+/** مطابقة رصيد المخزون مع مجموع أرصدة التشغيلات (أصناف متتبعة بالتشغيلة).
+ *  أي فرق يعني حركة حرّكت المخزون العام ولم تمسّ رصيد التشغيلة أو العكس —
+ *  وهو ما يوقف البيع/الصرف المحدد بالتشغيلة لاحقًا. */
+export function BatchReconciliationPage() {
+  const { user } = useAuth();
+  const companyId = companyIdOf(user);
+  const [branch, setBranch] = useState("");
+  const [appliedBranch, setAppliedBranch] = useState("");
+  const branches = useLoad<{ id: number; name: string }[]>(
+    () => apiGet<{ id: number; name: string }[]>(`/core/branches/?company=${companyId}`),
+    [companyId],
+  );
+  const rep = useReport<{
+    rows: {
+      product_id: number;
+      product_name: string;
+      sku?: string | null;
+      branch_name?: string | null;
+      stock_quantity: string;
+      batch_quantity: string;
+      difference: string;
+      matched: boolean;
+    }[];
+    mismatch_count: number;
+    checked_count: number;
+  }>(
+    `/reports/batch-reconciliation/?company=${companyId}${appliedBranch ? `&branch=${appliedBranch}` : ""}`,
+    [companyId, appliedBranch],
+    { branch: appliedBranch || "all" },
+  );
+  const rows = rep.data?.rows ?? [];
+  return (
+    <ReportShell
+      title="مطابقة المخزون والتشغيلات"
+      exportUrl={`/reports/batch-reconciliation/?company=${companyId}${appliedBranch ? `&branch=${appliedBranch}` : ""}`}
+      exportBranch={appliedBranch || "all"}
+      subtitle="رصيد المخزون مقابل مجموع أرصدة التشغيلات — للأصناف المتتبعة بالتشغيلة"
+      filters={
+        <div className="form-grid-inline">
+          <label className="field">
+            <span>الفرع</span>
+            <select value={branch} onChange={(e) => setBranch(e.target.value)}>
+              <option value="">— كل الفروع —</option>
+              {(branches.data ?? []).map((b) => (
+                <option key={b.id} value={String(b.id)}>{b.name}</option>
+              ))}
+            </select>
+          </label>
+          <div className="form-actions">
+            <Button variant="primary" type="button" onClick={() => setAppliedBranch(branch)}>
+              عرض
+            </Button>
+          </div>
+        </div>
+      }
+    >
+      {rep.loading ? (
+        <Loading />
+      ) : rep.error ? (
+        <ErrorBox message={rep.error} />
+      ) : rows.length === 0 ? (
+        <EmptyState title="لا توجد أصناف متتبعة بالتشغيلة." />
+      ) : (
+        <>
+          <div className="total-bar">
+            {rep.data?.mismatch_count ? (
+              <span className="badge badge-off">{rep.data.mismatch_count} صنف/فرع برصيد غير مطابق</span>
+            ) : (
+              <span className="badge badge-on">كل الأرصدة مطابقة ({rep.data?.checked_count} صنف/فرع)</span>
+            )}
+          </div>
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>المنتج</th><th>الكود</th><th>الفرع</th>
+                  <th>رصيد المخزون</th><th>مجموع التشغيلات</th><th>الفرق</th><th>الحالة</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((r, i) => (
+                  <tr key={`${r.product_id}-${r.branch_name ?? ""}-${i}`}>
+                    <td>{r.product_name}</td>
+                    <td>{r.sku ?? "—"}</td>
+                    <td>{r.branch_name ?? "—"}</td>
+                    <td className="num">{r.stock_quantity}</td>
+                    <td className="num">{r.batch_quantity}</td>
+                    <td className="num">{r.difference}</td>
+                    <td>
+                      {r.matched ? <span className="badge badge-on">مطابق</span> : <span className="badge badge-off">فرق</span>}
+                    </td>
                   </tr>
                 ))}
               </tbody>

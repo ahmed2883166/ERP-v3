@@ -409,6 +409,20 @@ class StockReportView(_ReportView):
         return self._respond(request, "stock", payload)
 
 
+class BatchReconciliationView(_ReportView):
+    """مطابقة رصيد المخزون مع مجموع أرصدة التشغيلات (أصناف متتبعة بالتشغيلة)."""
+
+    required_activity = "retail"
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        branch = self._branch(request)
+        payload = services.batch_reconciliation(company, branch_id=branch.pk if branch else None)
+        return self._respond(request, "batch-reconciliation", payload)
+
+
 class DashboardSummaryView(_ReportView):
     """ملخص لوحة التحكم — أعداد وإجماليات فقط من الخادم، بلا تحميل
     قوائم كاملة في المتصفح. الفرع من الترويسة/?branch= كغيره."""

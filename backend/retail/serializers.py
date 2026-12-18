@@ -2304,6 +2304,47 @@ class StockAdjustmentSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
                 )
         return adjustment
 
+    def update(self, instance, validated_data):
+        """تعديل مسودة تسوية: بنودها تُستبدل، والدفتري يُعاد حسابه.
+
+        المسلسل بلا update كان يرمي NotImplementedError (500) عند تعديل
+        بنود تسوية عبر API. التعديل مقصور على المسودة: التسوية المرحّلة
+        لها قيد وحركات مخزون، وتصحيحها بتسوية معاكسة لا بتعديل بنودها.
+        """
+        lines_data = validated_data.pop("lines", None)
+        with transaction.atomic():
+            # الفحص على صف مقفول داخل المعاملة لا على نسخة قديمة خارجها:
+            # تعديل متزامن مع ترحيل كان يمرّ على حالة DRAFT قديمة فيعدّل
+            # بنود تسوية رُحّلت للتو.
+            locked = StockAdjustment.objects.select_for_update().get(pk=instance.pk)
+            if locked.status != StockAdjustment.Status.DRAFT:
+                raise serializers.ValidationError("لا يمكن تعديل بنود تسوية مرحّلة — أنشئ تسوية معاكسة.")
+            instance = locked
+            for field, value in validated_data.items():
+                setattr(instance, field, value)
+            instance.save()
+            if lines_data is not None:
+                if not lines_data:
+                    raise serializers.ValidationError("التسوية تحتاج بندًا واحدًا على الأقل.")
+                instance.lines.all().delete()
+                for line_data in lines_data:
+                    product = line_data["product"]
+                    batch = line_data.get("batch")
+                    if batch is not None:
+                        system_quantity = batch.quantity
+                    else:
+                        system_quantity = Stock.objects.filter(
+                            company=instance.company, branch=instance.branch, product=product
+                        ).aggregate(total=Sum("quantity"))["total"] or Decimal("0")
+                    StockAdjustmentLine.objects.create(
+                        adjustment=instance,
+                        product=product,
+                        system_quantity=system_quantity,
+                        counted_quantity=line_data["counted_quantity"],
+                        batch=batch,
+                    )
+        return instance
+
 
 # ---------------------------------------------------------------------------
 # جلسات نقاط البيع

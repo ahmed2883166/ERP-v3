@@ -454,6 +454,11 @@ class PayrollComponent(CompanyScopedModel):
         help_text="متغيّرات فقط: basic, insurance_wage, allowances, gross, days, hours, daily_rate…",
     )
     default_value = models.DecimalField("القيمة الافتراضية", max_digits=18, decimal_places=4, default=0)
+    # افتراضي النموذج «لا» يخص المسارات المباشرة (بذور/استيراد/سكربتات) التي
+    # كانت تُنشئ الاستحقاقات غير خاضعة للضريبة؛ مسار المستخدم (الشاشة والـAPI)
+    # يضع العلامة على كل استحقاق جديد ويترك الإعفاء قرارًا صريحًا — انظر
+    # PayrollComponentSerializer.validate. لم يُقلب افتراضي العمود حتى لا
+    # تتغيّر أرقام ضريبة بنود قائمة أُنشئت بالإعفاء.
     affects_taxable_base = models.BooleanField("يؤثر في الوعاء الضريبي", default=False)
     affects_insurance_base = models.BooleanField("يؤثر في أجر التأمين", default=False)
     pay_during_unpaid_leave = models.BooleanField("يُصرف أثناء الإجازة بدون راتب", default=False)

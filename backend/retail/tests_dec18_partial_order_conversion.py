@@ -71,6 +71,12 @@ class PartialOrderConversionTests(TestCase):
         with self.assertRaisesMessage(ValueError, "تتجاوز المتبقي"):
             convert_order_to_invoice(order, created_by=self.user, quantities={line.pk: Decimal("11")})
 
+    def test_empty_lines_list_is_rejected_not_invoiced_whole(self):
+        """lines: [] طلب صريح بلا بنود — يُرفض، ولا يسقط إلى «فوتر الأمر كله»."""
+        order, _line = self._order()
+        with self.assertRaisesMessage(ValueError, "لا بنود"):
+            convert_order_to_invoice(order, created_by=self.user, quantities={})
+
     def test_line_not_in_order_is_rejected(self):
         order, _line = self._order()
         with self.assertRaisesMessage(ValueError, "ليس من بنود هذا الأمر"):

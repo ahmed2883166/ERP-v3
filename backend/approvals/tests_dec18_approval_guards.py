@@ -45,9 +45,7 @@ class ApprovalGuardsTests(TestCase):
             username="guard-other", password="x", role=User.Role.ACCOUNTANT, company=self.company, branch=self.branch
         )
         assign_role(self.other, roles["accountant"], self.company, self.branch)
-        self.customer = create_customer_with_opening(
-            company=self.company, name="عميل حراس الاعتماد", opening_balance=0
-        )
+        self.customer = create_customer_with_opening(company=self.company, name="عميل حراس الاعتماد", opening_balance=0)
         self.invoice = SalesInvoice.objects.create(
             company=self.company,
             branch=self.branch,
@@ -89,9 +87,7 @@ class ApprovalGuardsTests(TestCase):
         )
 
     def test_self_approval_is_blocked_when_company_prevents_it(self):
-        req = self._request(
-            requested_by=self.creator, doc_type=DOC.SALES_INVOICE, document_id=self.invoice.pk
-        )
+        req = self._request(requested_by=self.creator, doc_type=DOC.SALES_INVOICE, document_id=self.invoice.pk)
         self.assertTrue(self.company.prevent_self_approval)
         with self.assertRaisesMessage(ValueError, "منشئ"):
             approve_approval_request(req, user=self.creator)
@@ -99,9 +95,7 @@ class ApprovalGuardsTests(TestCase):
     def test_self_approval_is_allowed_when_company_setting_is_off(self):
         self.company.prevent_self_approval = False
         self.company.save(update_fields=["prevent_self_approval"])
-        req = self._request(
-            requested_by=self.creator, doc_type=DOC.SALES_INVOICE, document_id=self.invoice.pk
-        )
+        req = self._request(requested_by=self.creator, doc_type=DOC.SALES_INVOICE, document_id=self.invoice.pk)
         approved = approve_approval_request(req, user=self.creator)
         self.assertEqual(approved.status, FinancialApprovalRequest.Status.APPROVED)
 

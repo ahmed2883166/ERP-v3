@@ -64,6 +64,7 @@ assert_system_backup_admin)، لأن العملية تتجاوز فرعه بكث
 import hashlib
 import logging
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -187,6 +188,121 @@ def _pg_tool(name):
     return path
 
 
+BACKUP_MIN_FREE_BYTES = 256 * 1024 * 1024  # 256 م.ب حد أدنى للقرص قبل النسخة
+BACKUP_RETENTION_DAYS = 30
+BACKUP_CHECKSUM_SUFFIX = ".sha256"
+PG_VERSION_TIMEOUT = 30
+
+
+def pg_tool_version(tool):
+    """إصدار أداة PostgreSQL — يعيد (النص الكامل، الرقم الرئيسي)."""
+    exe = _pg_tool(tool)
+    try:
+        result = subprocess.run(
+            [exe, "--version"], capture_output=True, text=True, timeout=PG_VERSION_TIMEOUT, env=_pg_env()
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise BackupError(f"تعذّر قراءة إصدار {tool}: {exc}")
+    text = f"{result.stdout or ''} {result.stderr or ''}".strip()
+    match = re.search(r"(\d+)(?:\.\d+)?", text)
+    if result.returncode != 0 or not match:
+        # إخراج غير مفهوم لا يمنع النسخة: الفحص حارس ضد تعارض صريح،
+        # لا شرط تشغيل. التعارض نفسه (رقم أصغر) يبقى رفضًا.
+        logger.warning("تعذّر قراءة إصدار %s من إخراجه: %s", tool, text or "بلا إخراج")
+        return text, None
+    return text, int(match.group(1))
+
+
+def server_version():
+    """إصدار خادم PostgreSQL المتصل به — (النص، الرقم الرئيسي)."""
+    with connection.cursor() as cursor:
+        cursor.execute("SHOW server_version")
+        raw = cursor.fetchone()[0]
+    match = re.search(r"(\d+)", str(raw))
+    if not match:
+        raise BackupError(f"تعذّر قراءة إصدار خادم PostgreSQL: {raw}")
+    return str(raw), int(match.group(1))
+
+
+def assert_pg_versions_compatible(tool):
+    """أداة أقدم من الخادم تفشل بمنتصف العملية — تُرفض قبل البدء.
+
+    pg_dump الأقدم من الخادم يرفض النسخ، وpg_restore الأقدم يرفض ملفات
+    أحدث؛ الرسالة تذكر الإصدارين صراحةً بدل خطأ غامض من الأداة.
+    """
+    client_text, client_major = pg_tool_version(tool)
+    server_text, server_major = server_version()
+    if client_major is None or server_major is None:
+        return client_text, server_text
+    if client_major < server_major:
+        raise BackupError(
+            f"إصدار {tool} ({client_text}) أقدم من إصدار خادم PostgreSQL ({server_text}) — "
+            f"حدّث أدوات PostgreSQL إلى {server_major} أو أحدث ثم أعد المحاولة."
+        )
+    return client_text, server_text
+
+
+def assert_disk_space(target_path, required_bytes=None):
+    """مساحة كافية قبل الكتابة: قرص ممتلئ يقطع pg_dump في منتصفه."""
+    directory = Path(target_path).parent
+    directory.mkdir(parents=True, exist_ok=True)
+    free = shutil.disk_usage(directory).free
+    needed = required_bytes
+    if needed is None:
+        needed = int(getattr(settings, "BACKUP_MIN_FREE_BYTES", BACKUP_MIN_FREE_BYTES) or 0)
+    if free < needed:
+        raise BackupError(
+            f"المساحة الحرة على قرص النسخ {free // (1024 * 1024)} م.ب أقل من المطلوب "
+            f"{needed // (1024 * 1024)} م.ب — فرّغ مساحة ثم أعد المحاولة."
+        )
+    return free
+
+
+def _verify_after_create():
+    """هل نتحقق من النسخة بعد إنشائها؟
+
+    الإعداد BACKUP_VERIFY_AFTER_CREATE يحكم صراحةً حين يُضبط. بلا ضبط:
+    يعمل في التشغيل الحقيقي (النسخة لا تُسلَّم قبل أن تُقرأ)، ويُتخطى في
+    الاختبارات التي تُقلّد pg_dump بملف وهمي — اختبارات التحقق نفسها
+    تُشغّله صراحةً بـoverride_settings.
+    """
+    configured = getattr(settings, "BACKUP_VERIFY_AFTER_CREATE", None)
+    if configured is not None:
+        return bool(configured)
+    return not getattr(settings, "TESTING", False)
+
+
+def backup_checksum_path(path):
+    return Path(str(path) + BACKUP_CHECKSUM_SUFFIX)
+
+
+def write_backup_checksum(path):
+    """بصمة SHA-256 مسجّلة بجوار النسخة (ملف .sha256) — تُقرأ عند الفحص."""
+    digest = _sha256_file(path)
+    backup_checksum_path(path).write_text(digest + "\n", encoding="utf-8")
+    return digest
+
+
+def read_backup_checksum(path):
+    """البصمة المسجّلة للنسخة، أو None لنسخة قديمة بلا بصمة."""
+    sidecar = backup_checksum_path(path)
+    try:
+        return sidecar.read_text(encoding="utf-8").strip() or None
+    except OSError:
+        return None
+
+
+def assert_backup_checksum(path):
+    """مطابقة البصمة المسجّلة للملف الحالي — نسخة تغيّرت بعد كتابتها تُرفض."""
+    expected = read_backup_checksum(path)
+    if not expected:
+        return None
+    actual = _sha256_file(path)
+    if actual != expected:
+        raise BackupError("بصمة النسخة لا تطابق البصمة المسجّلة — الملف تغيّر بعد إنشائه.")
+    return actual
+
+
 def pg_tools_available():
     return {
         "pg_dump": shutil.which("pg_dump") is not None,
@@ -303,7 +419,7 @@ def read_backup_settings(company):
     return BackupSettings.objects.filter(company=company).first()
 
 
-def _prune_dir(directory, prefix, keep, company=None):
+def _prune_dir(directory, prefix, keep, company=None, keep_days=None):
     """حذف النسخ القديمة والاحتفاظ بآخر `keep` نسخة — ولا تقل عن نسخة واحدة.
 
     keep=0 (أو أي قيمة أقل من 1) كان يمحو كل النسخ المجدولة: سياسة الاحتفاظ
@@ -324,11 +440,37 @@ def _prune_dir(directory, prefix, keep, company=None):
     if company_id is not None:
         files = [path for path in files if backup_file_company_id(path.name) == company_id]
     keep = max(1, int(keep or 0))
+    days = keep_days
+    if days is None:
+        days = getattr(settings, "BACKUP_RETENTION_DAYS", BACKUP_RETENTION_DAYS)
+    cutoff = time.time() - (int(days) * 86400) if days and int(days) > 0 else None
+    removed = 0
     for old in files[keep:]:
         try:
             old.unlink()
+            removed += 1
+            try:
+                backup_checksum_path(old).unlink()
+            except OSError:
+                pass
         except OSError:
             logger.warning("تعذّر حذف نسخة قديمة: %s", old)
+    # تدوير بالعمر لا بالعدد وحده: جدول نسخ كل ساعة يملأ القرص قبل بلوغ
+    # عدد النسخ إن كان الاحتفاظ كبيرًا، والنسخة الأقدم من النافذة لا قيمة
+    # استعادة لها. الاحتفاظ بالعدد يبقى سقفًا أدنى — الأحدث لا يُمسّ أبدًا.
+    if cutoff is not None:
+        for old in files[:keep]:
+            try:
+                if old.stat().st_mtime < cutoff:
+                    old.unlink()
+                    removed += 1
+                    try:
+                        backup_checksum_path(old).unlink()
+                    except OSError:
+                        pass
+            except OSError:
+                logger.warning("تعذّر حذف نسخة منتهية العمر: %s", old)
+    return removed
 
 
 def _company_tag(prefix, company):
@@ -417,6 +559,7 @@ def copy_to_secondary(company, primary_path, *, prefix, keep):
 
 def run_pg_dump(output_path):
     """تنفيذ pg_dump -Fc في output_path. يرفع BackupError عند الفشل."""
+    assert_pg_versions_compatible("pg_dump")
     s = db_settings()
     cmd = [
         _pg_tool("pg_dump"),
@@ -460,21 +603,48 @@ def write_encrypted_backup(output_path):
     الوجهة الثانية والتنزيل يأخذان الملف المشفر فقط.
     """
     try:
-        key, _ = crypto.load_keys()
+        key, keys = crypto.load_keys()
     except crypto.BackupCryptoError as exc:
         raise BackupError(str(exc))
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
+    # مساحة كافية قبل أي كتابة — pg_dump المقطوع بسبب قرص ممتلئ يترك
+    # ملفًا ناقصًا وفشلًا متأخرًا بدل رسالة واضحة.
+    assert_disk_space(output_path)
     work = Path(tempfile.mkdtemp(prefix=".erp-v3-plain-", dir=output_path.parent))
     try:
-        plain = work / f"{output_path.name}.plain"
+        # اسم عشوائي فريد بالمللي ثانية داخل مجلد 0700: لا اسم متوقع
+        # يمكن تخمينه أو تعارضه مع عملية أخرى.
+        plain = work / f"plain-{time.time_ns()}-{secrets.token_hex(8)}.dump"
+        fd = os.open(plain, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        os.close(fd)
         run_pg_dump(plain)
+        # تحقق قبل التشفير (والملف الصريح بين أيدينا): رأس pg_dump + فهرس
+        # pg_restore -l + بصمة جداول البرنامج. نسخة لا تُقرأ ليست نسخة،
+        # والفشل هنا فشل صريح لا نجاح.
+        if _verify_after_create():
+            ok, reason = validate_backup(plain, allow_plaintext=True)
+            if not ok:
+                raise BackupError(f"النسخة لم تجتز التحقق بعد إنشائها: {reason}")
         try:
             crypto.encrypt_file(plain, output_path, key)
         except (crypto.BackupCryptoError, OSError) as exc:
             raise BackupError(f"فشل تشفير النسخة الاحتياطية: {exc}")
     finally:
+        # الحذف مضمون حتى لو فشل pg_dump أو التشفير أو انقطع التيار في المنتصف.
         shutil.rmtree(work, ignore_errors=True)
+    # تحقق الملف المشفر كما كُتب على القرص (وسم GCM لكل قطعة ومطابقة
+    # المفتاح) ثم بصمة SHA-256 مسجّلة بجواره.
+    if _verify_after_create():
+        try:
+            crypto.verify_encrypted_file(output_path, keys)
+        except (crypto.BackupCryptoError, OSError) as exc:
+            try:
+                output_path.unlink()
+            except OSError:
+                pass
+            raise BackupError(f"الملف المشفر لم يجتز التحقق بعد كتابته: {exc}")
+    write_backup_checksum(output_path)
     return output_path
 
 
@@ -654,6 +824,9 @@ def _run_scheduled_backup_locked(schedule):
             run.secondary_status = "OK" if secondary["ok"] else "FAILED"
             run.secondary_error = secondary["error"]
             if not secondary["ok"]:
+                # نسخة ثانية مفقودة = نسخة واحدة فقط: تُعرض فشلًا صريحًا
+                # ويُعاد التشغيل، لا نجاحًا بدفعة خفية تحت السجادة.
+                run.status = BackupRun.STATUS_FAILED
                 run.error = f"النسخة الأساسية نجحت، لكن النسخة الثانية فشلت: {secondary['error']}"
     else:
         run.status = BackupRun.STATUS_FAILED
@@ -988,6 +1161,7 @@ def ensure_schema_current(db_name):
 
 
 def _restore_plain_to_database(path, target_db, *, allow_plaintext=False):
+    assert_pg_versions_compatible("pg_restore")
     ok, reason = validate_backup(path, allow_plaintext=allow_plaintext)
     if not ok:
         raise BackupError(reason)

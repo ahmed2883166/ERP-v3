@@ -178,6 +178,75 @@ def load_keys():
     return current, keys
 
 
+def key_file_path():
+    """مسار ملف المفتاح: BACKUP_ENCRYPTION_KEY_FILE أو backups/backup_encryption.key."""
+    configured = (getattr(settings, "BACKUP_ENCRYPTION_KEY_FILE", "") or "").strip()
+    if configured:
+        return Path(configured)
+    return Path(getattr(settings, "BASE_DIR", ".") or ".") / "backups" / "backup_encryption.key"
+
+
+def generate_key_text():
+    """مفتاح 32 بايت بصيغة base64 (نفس شكل المفتاح المقبول)."""
+    return base64.urlsafe_b64encode(os.urandom(32)).decode("ascii")
+
+
+def ensure_backup_key(*, path=None, env_path=None):
+    """يضمن وجود مفتاح نسخ صالح على القرص — ويعيد (النص، هل أُنشئ الآن).
+
+    التثبيت النظيف كان بلا مسار يجهّز المفتاح: غيابه يوقف أول نسخة
+    (وسياسة البرنامج ترفض أي نسخة غير مشفرة)، فلا بد من نقطة تجهيز
+    صريحة يناديها معالج الإعداد الأول أو أداة المالك. المفتاح الموجود
+    لا يُستبدل أبدًا (استبداله يمحو قابلية استعادة كل نسخة قديمة)؛
+    force=True للتدوير اليدوي فقط وبعد نقل القديم إلى
+    BACKUP_ENCRYPTION_KEY_PREVIOUS.
+    """
+    from_env = (getattr(settings, "BACKUP_ENCRYPTION_KEY", "") or "").strip()
+    if from_env:
+        # مفتاح البيئة هو الذي يقرأه البرنامج فعلًا، فوجود ملف آخر لا يعني مفتاحًا آخر.
+        _decode_key(from_env, "BACKUP_ENCRYPTION_KEY")
+        return from_env, False
+    target = Path(path) if path else key_file_path()
+    if target.exists():
+        existing = target.read_text(encoding="utf-8").strip()
+        if existing:
+            _decode_key(existing, "BACKUP_ENCRYPTION_KEY_FILE")
+            return existing, False
+    text = generate_key_text()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temp = target.with_name(target.name + ".tmp")
+    descriptor = os.open(temp, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        handle.write(text + "\n")
+    os.replace(temp, target)
+    record_key_file_in_env(target, env_path=env_path)
+    return text, True
+
+
+def record_key_file_in_env(key_path, *, env_path=None):
+    """يسجّل BACKUP_ENCRYPTION_KEY_FILE في .env حتى يقرأه البرنامج بعد إعادة التشغيل.
+
+    لا يُكتب المفتاح نفسه في .env — المسار فقط، والملف نفسه بصلاحية 0600.
+    """
+    target = Path(env_path) if env_path else Path(getattr(settings, "BASE_DIR", ".") or ".") / ".env"
+    try:
+        existing = target.read_text(encoding="utf-8") if target.exists() else ""
+    except OSError:
+        return False
+    if "BACKUP_ENCRYPTION_KEY" in existing:
+        return False
+    line = f"BACKUP_ENCRYPTION_KEY_FILE={key_path}\n"
+    try:
+        with open(target, "a", encoding="utf-8") as handle:
+            if existing and not existing.endswith("\n"):
+                handle.write("\n")
+            handle.write("# مفتاح تشفير النسخ الاحتياطية — لا تفقده: بدونه لا تُستعاد النسخ\n")
+            handle.write(line)
+    except OSError:
+        return False
+    return True
+
+
 def key_id(key):
     return hashlib.sha256(b"erp-v3-backup-key-id" + key).digest()[:8]
 

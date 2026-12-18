@@ -171,6 +171,10 @@ jobs:
           sudo rm -f /etc/apt/sources.list.d/microsoft* /etc/apt/sources.list.d/azure* /etc/apt/sources.list.d/packages_microsoft* || true
           sudo apt-get update
           sudo apt-get install -y postgresql-client-19
+          # عميل 19 بيتثبّت في /usr/lib/postgresql/19/bin، و/usr/bin/pg_dump بيفضل
+          # عميل الصورة (18) — فبنقدّم مسار 19 على PATH للخطوات اللي بعده.
+          echo "/usr/lib/postgresql/19/bin" >> "$GITHUB_PATH"
+          /usr/lib/postgresql/19/bin/pg_dump --version
           pg_dump --version
       - name: Tests — shard ${{ matrix.shard }}/8
         working-directory: backend

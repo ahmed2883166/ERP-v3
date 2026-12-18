@@ -142,8 +142,22 @@ jobs:
                                             "attachments backup procurement retail cartrade "
                                             "accounting"},
           ]
+          # ثلاث شظايا: دمج الاثنتي عشرة في تلاتة متوازنة بالزمن المقاس.
+          three = [
+              {"shard": 1, "of": 3, "apps": "accounting modules treasury "
+                                            "approvals audit budgets "
+                                            "attachments backup procurement retail cartrade"},
+              {"shard": 2, "of": 3, "apps": "foreigntrade notifications partners reports "
+                                            "alerts contracting currency services "
+                                            "cost_centers hr price_lists restaurant "
+                                            "accruals cash_commitments petty_cash printing"},
+              {"shard": 3, "of": 3, "apps": "integrations logistics warehouses "
+                                            "core permissions reconciliation "
+                                            "assets custody tax "
+                                            "cheques import_export medical purchasing"},
+          ]
           want = (sys.argv[1] or "12").strip()
-          matrix = five if want == "5" else full
+          matrix = {"3": three, "5": five}.get(want, full)
           covered = " ".join(m["apps"] for m in matrix).split()
           if len(covered) != len(set(covered)):
               raise SystemExit("ازدواج تطبيق بين الشظايا")

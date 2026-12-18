@@ -14,7 +14,7 @@ from audit.services import log_action
 from core.numbering import assign_number
 from retail.accounts import resolve_product_accounts
 from retail.costing import receive_stock
-from retail.models import SalesInvoice
+from retail.models import Product, SalesInvoice
 from retail.serializers import SalesInvoiceSerializer
 
 from .models import (
@@ -181,6 +181,23 @@ def receive_shipment(
             raise ValueError("مخزن الاستلام يجب أن يكون في فرع الشحنة.")
 
         entry_date = shipment.arrival_date or timezone.localdate()
+        # صنف متتبع بالتشغيلة: بند الشحنة لا يحمل رقم تشغيلة ولا تاريخ
+        # صلاحية، فالاستلام كان يزيد المخزون العام والطبقات ويترك رصيد
+        # التشغيلات صفرًا — مخزون فعلي بلا تتبع. يُرفض الاستلام كله قبل
+        # أي حركة بدل تسجيل رصيدين مختلفين.
+        tracked_lines = [
+            line.product.name
+            for line in shipment.lines.select_related("product").order_by("id")
+            if line.product.tracking_mode == Product.TrackingMode.BATCH
+        ]
+        if tracked_lines:
+            raise ValueError(
+                "أصناف متتبعة بالتشغيلة في الشحنة ("
+                + "، ".join(tracked_lines[:5])
+                + "): بند الشحنة لا يحمل رقم تشغيلة وتاريخ صلاحية، فالاستلام يزيد المخزون العام "
+                "ويترك رصيد التشغيلات صفرًا. استلمها بإذن استلام يحمل التشغيلة، أو أضف رقم التشغيلة "
+                "وتاريخ الصلاحية لبند الشحنة قبل الاستلام."
+            )
         inventory_by_account: dict = {}
         inventory_total = Decimal("0")
         variance_total = Decimal("0")

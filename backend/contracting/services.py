@@ -25,7 +25,8 @@ from core.posting_dates import assert_not_future
 from core.numbering import assert_posting_date_order, document_label
 from core.numbering import assign_number as _assign_number_shared
 from tax.services import assert_period_not_filed
-from retail.tracking import consume_tracked_stock
+from retail.tracking import consume_batch_fifo, consume_tracked_stock
+from retail.models import Product
 from retail.costing import (
     assert_stock_not_restored,
     consume_stock_detail,
@@ -189,6 +190,81 @@ def _assert_collection_documents(collection: BillingCollection, company) -> None
 def _assert_retention_release_documents(release: RetentionRelease, company) -> None:
     """مستخلص الإفراج من الشركة نفسها."""
     _require_company(company, release.billing, "مستخلص الإفراج")
+
+
+def _batch_chunks_from_layers(layer_breakdown):
+    """شرائح تشغيلات مستخرجة من تفصيل طبقات قديم (وثائق قبل حفظ التفصيل).
+
+    الطبقة تحمل معرّف تشغيلتها، فمجموع كميات طبقات التشغيلة نفسها هو
+    ما خرج منها. تُحفظ بالترتيب الذي ظهرت به الطبقات (ترتيب FIFO).
+    """
+    totals: dict = {}
+    order: list = []
+    for chunk in layer_breakdown or []:
+        batch_id = chunk.get("batch_id")
+        if batch_id is None:
+            continue
+        if batch_id not in totals:
+            totals[batch_id] = Decimal("0")
+            order.append(batch_id)
+        totals[batch_id] += Decimal(str(chunk["quantity"]))
+    return [{"batch_id": batch_id, "quantity": str(totals[batch_id])} for batch_id in order]
+
+
+def _document_batch_breakdown(document):
+    """تفصيل تشغيلات مستند صرف/مرتجع — المحفوظ، وإلا المستنتج من الطبقات."""
+    stored = list(document.batch_breakdown or [])
+    if stored:
+        return stored
+    return _batch_chunks_from_layers(document.layer_breakdown)
+
+
+def _batch_slice(chunks, *, offset, quantity, product):
+    """شريحة كمية من تفصيل تشغيلات المصدر بترتيب حفظه.
+
+    المرتجعات تستهلك من أول التفصيل تباعًا (offset = المرتجع التراكمي)،
+    فما يردّه المرتجع الثاني هو ما يلي شرائح الأول — لا توزيع عشوائي
+    ولا اختراع تشغيلة.
+    """
+    remaining = Decimal(str(quantity))
+    skip = Decimal(str(offset))
+    out = []
+    for chunk in chunks:
+        chunk_quantity = Decimal(str(chunk["quantity"]))
+        if skip >= chunk_quantity:
+            skip -= chunk_quantity
+            continue
+        available = chunk_quantity - skip
+        skip = Decimal("0")
+        take = min(available, remaining)
+        if take > 0:
+            out.append({"batch_id": chunk["batch_id"], "quantity": str(take)})
+            remaining -= take
+        if remaining <= 0:
+            break
+    if remaining > 0:
+        raise ValueError(
+            f"تفصيل تشغيلات {product.name} لا يغطي الكمية المطلوبة (باقي بلا تشغيلة {remaining}) — لا تُخترع تشغيلة."
+        )
+    return out
+
+
+def _apply_batch_delta(*, chunks, company, branch, product, sign, label):
+    """زيادة (sign=1) أو خصم (sign=-1) أرصدة تشغيلات بشرائح محفوظة."""
+    from retail.models import ProductBatch
+
+    for chunk in chunks:
+        batch = ProductBatch.objects.select_for_update().filter(pk=chunk["batch_id"]).first()
+        if batch is None:
+            raise ValueError(f"تشغيلة المستند غير موجودة ({chunk['batch_id']}) — {label} غير ممكن.")
+        if batch.company_id != company.pk or batch.branch_id != branch.pk or batch.product_id != product.pk:
+            raise ValueError(f"التشغيلة {batch.batch_number} لا تخص {product.name} في هذا الفرع — {label} غير ممكن.")
+        delta = Decimal(str(chunk["quantity"])) * Decimal(sign)
+        new_quantity = batch.quantity + delta
+        if new_quantity < 0:
+            raise ValueError(f"رصيد التشغيلة {batch.batch_number} لا يكفي ({batch.quantity}) لـ{label} ({-delta}).")
+        batch.quantity = new_quantity
+        batch.save(update_fields=["quantity"])
 
 
 def _assert_material_issue_documents(issue: MaterialIssue, company) -> None:
@@ -1477,12 +1553,30 @@ def post_material_issue(issue_id, *, company, actor=None, branch_scope=None) -> 
     )
     # مادة متتبعة: الصرف يمرّ على تشغيلات الفرع غير المنتهية أو سيريالاته
     # المتاحة — لا صرف من تشغيلة منتهية ولا سيريال يبقى متاحًا بعد خروجه.
-    issued_serials = consume_tracked_stock(
-        company=issue.company,
-        branch=issue.branch,
-        product=issue.product,
-        quantity=issue.quantity,
-    )
+    # شرائح التشغيلات تُحفظ على الصرفية: المرتجع والعكس يردّان الكمية
+    # للتشغيلة نفسها لا للمخزون العام وحده.
+    tracking = issue.product.tracking_mode
+    issued_batches = []
+    issued_serials = []
+    if tracking == Product.TrackingMode.BATCH:
+        issued_batches = [
+            {"batch_id": batch.pk, "quantity": str(taken)}
+            for batch, taken in consume_batch_fifo(
+                company=issue.company,
+                branch=issue.branch,
+                product=issue.product,
+                quantity=issue.quantity,
+                # صرف مواد لمشروع = صرف فعلي: لا يُصرف من تشغيلة منتهية.
+                skip_expired=True,
+            )
+        ]
+    elif tracking == Product.TrackingMode.SERIAL:
+        issued_serials = consume_tracked_stock(
+            company=issue.company,
+            branch=issue.branch,
+            product=issue.product,
+            quantity=issue.quantity,
+        )
     accounts = _accounts(issue.company)
     entry = post_journal(
         company=issue.company,
@@ -1501,9 +1595,20 @@ def post_material_issue(issue_id, *, company, actor=None, branch_scope=None) -> 
     issue.unit_cost = unit_cost
     issue.total_cost = total_cost
     issue.layer_breakdown = breakdown
+    issue.batch_breakdown = issued_batches
     issue.journal_entry = entry
     issue.status = MaterialIssue.Status.POSTED
-    issue.save(update_fields=("number", "unit_cost", "total_cost", "layer_breakdown", "journal_entry", "status"))
+    issue.save(
+        update_fields=(
+            "number",
+            "unit_cost",
+            "total_cost",
+            "layer_breakdown",
+            "batch_breakdown",
+            "journal_entry",
+            "status",
+        )
+    )
     if issued_serials:
         log_action(
             user=actor,
@@ -1545,6 +1650,12 @@ def reverse_material_issue(issue_id, *, company, actor=None, branch_scope=None) 
     _require_branch_scope(issue.branch, branch_scope, "صرفية المواد")
     if issue.status != MaterialIssue.Status.POSTED:
         raise ValueError("لا يوجد صرفية مرحّلة لعكسها.")
+    if issue.returned_quantity and issue.returned_quantity > 0:
+        # المرتجع المرحّل رد جزءًا من الكمية للمخزون أصلًا، فعكس الصرفية
+        # كاملة يرد ذلك الجزء مرة ثانية ويرفع الرصيد فوق الحقيقة.
+        raise ValueError(
+            "الصرفية عليها مرتجع مرحّل — اعكس المرتجع أولًا ثم اعكس الصرفية، وإلا رجعت الكمية مرتين للمخزون."
+        )
     if issue.journal_entry is None:
         raise ValueError("الصرفية بلا قيد مرحّل.")
     # قيود فرق التكلفة (5100) التي أنشأتها الصرفية تُعكس معها.
@@ -1592,6 +1703,17 @@ def reverse_material_issue(issue_id, *, company, actor=None, branch_scope=None) 
             source_id=issue.pk,
             created_by=actor,
             movement_date=timezone.localdate(),
+        )
+    # التشغيلات التي خرجت عند الصرف تعود برصيدها: المخزون العام كان
+    # يرجع وحده فتبقى التشغيلات ناقصة ويختلف الرصيدان.
+    if issue.product.tracking_mode == Product.TrackingMode.BATCH:
+        _apply_batch_delta(
+            chunks=_document_batch_breakdown(issue),
+            company=issue.company,
+            branch=issue.branch,
+            product=issue.product,
+            sign=1,
+            label="عكس الصرفية",
         )
     reverse_journal(issue.journal_entry, created_by=actor)
     issue.status = MaterialIssue.Status.REVERSED
@@ -1832,6 +1954,25 @@ def post_material_issue_return(return_id, *, company, actor=None, branch_scope=N
     )
     if restored:
         breakdown = restored
+    # التشغيلات تعود برصيدها مع الكمية: المرتجع كان يرد المخزون العام
+    # وحده فيبقى رصيد التشغيلات ناقصًا. الشرائح تُحفظ على المرتجع
+    # ليعكسها عكسه بعينها.
+    batch_chunks = []
+    if issue.product.tracking_mode == Product.TrackingMode.BATCH:
+        batch_chunks = _batch_slice(
+            _document_batch_breakdown(issue),
+            offset=issue.returned_quantity,
+            quantity=document.quantity,
+            product=issue.product,
+        )
+        _apply_batch_delta(
+            chunks=batch_chunks,
+            company=company,
+            branch=issue.branch,
+            product=issue.product,
+            sign=1,
+            label="مرتجع المواد",
+        )
     accounts = _accounts(company)
     entry = post_journal(
         company=company,
@@ -1848,10 +1989,13 @@ def post_material_issue_return(return_id, *, company, actor=None, branch_scope=N
     )
     _assign_number_shared(document, "material_issue_return_counter", "MIR")
     document.layer_breakdown = breakdown
+    document.batch_breakdown = batch_chunks
     document.total_cost = total_cost
     document.journal_entry = entry
     document.status = MaterialIssueReturn.Status.POSTED
-    document.save(update_fields=("number", "layer_breakdown", "total_cost", "journal_entry", "status"))
+    document.save(
+        update_fields=("number", "layer_breakdown", "batch_breakdown", "total_cost", "journal_entry", "status")
+    )
     issue.returned_quantity = issue.returned_quantity + document.quantity
     issue.save(update_fields=("returned_quantity",))
     return document
@@ -1912,6 +2056,16 @@ def reverse_material_issue_return(return_id, *, company, actor=None, branch_scop
             ),
             # يوم عكس المرتجع لا تاريخ الترحيل.
             movement_date=timezone.localdate(),
+        )
+    # نفس التشغيلات التي ردّها المرتجع تخرج من رصيدها عند عكسه.
+    if issue.product.tracking_mode == Product.TrackingMode.BATCH:
+        _apply_batch_delta(
+            chunks=_document_batch_breakdown(document),
+            company=company,
+            branch=issue.branch,
+            product=issue.product,
+            sign=-1,
+            label="عكس المرتجع",
         )
     reverse_journal(document.journal_entry, created_by=actor)
     document.status = MaterialIssueReturn.Status.REVERSED

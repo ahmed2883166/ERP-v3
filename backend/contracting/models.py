@@ -856,6 +856,11 @@ class MaterialIssue(NumberedDocumentMixin, models.Model):
     # شرائح الطبقات المستهلَكة عند الترحيل [{layer_id, quantity,
     # unit_cost}] — العكس يعيد الطبقات بعينها لا متوسطًا مخلوطًا.
     layer_breakdown = models.JSONField("تفصيل طبقات التكلفة", default=list, blank=True)
+    # شرائح التشغيلات التي خرجت من المخزون عند الترحيل [{batch_id,
+    # quantity}] — يحفظها الصرف لأن رصيد التشغيلة لا يتغيّر مع محرك
+    # التكلفة وحده: بلا حفظها كان المرتجع/العكس يرد الكمية للمخزون
+    # العام ولا يردّها للتشغيلة، فيختلف الرصيد عن مجموع التشغيلات.
+    batch_breakdown = models.JSONField("تفصيل التشغيلات المصروفة", default=list, blank=True)
     unit_cost = models.DecimalField("تكلفة الوحدة", max_digits=15, decimal_places=4, default=Decimal("0"))
     total_cost = models.DecimalField("إجمالي التكلفة", max_digits=15, decimal_places=2, default=Decimal("0"))
     issue_date = models.DateField("التاريخ")
@@ -948,6 +953,9 @@ class MaterialIssueReturn(NumberedDocumentMixin, models.Model):
     # الشرائح المُعادة فعليًا [{layer_id, quantity, unit_cost, warehouse_id}]
     # — تُحفظ للعكس ولتدقيق التكلفة، لا تُحسب مرة أخرى عند العكس.
     layer_breakdown = models.JSONField("تفصيل طبقات التكلفة", default=list, blank=True)
+    # التشغيلات التي أُعيدت فعليًا [{batch_id, quantity}] — عكس المرتجع
+    # يخصم هذه التشغيلات بعينها لا تشغيلة أخرى.
+    batch_breakdown = models.JSONField("تفصيل التشغيلات المُعادة", default=list, blank=True)
     total_cost = models.DecimalField("قيمة المرتجع", max_digits=15, decimal_places=2, default=Decimal("0"))
     return_date = models.DateField("تاريخ المرتجع")
     journal_entry = models.OneToOneField(

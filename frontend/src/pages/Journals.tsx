@@ -432,7 +432,7 @@ export default function JournalsPage() {
                       <tr>
                         <td>{j.number ?? j.id}</td>
                         <td className="nowrap">{fmtDateDMY(j.entry_date)}</td>
-                        <td style={{ whiteSpace: "nowrap" }}>
+                        <td className="cell-clip" title={j.description ?? "—"}>
                           {j.description ?? "—"}
                           {j.currency_code &&
                             Number(j.exchange_rate ?? 1) !== 1 && (
@@ -441,8 +441,10 @@ export default function JournalsPage() {
                               </div>
                             )}
                         </td>
-                        <td>{labelOf(DOCUMENT_STATUS_AR, j.status)}</td>
-                        <td>
+                        <td className="nowrap">
+                          <span className="badge">{labelOf(DOCUMENT_STATUS_AR, j.status)}</span>
+                        </td>
+                        <td style={{ overflow: "hidden", maxWidth: "16rem" }}>
                           <div className="journal-lines-cell">
                           {(j.lines ?? []).slice(0, 1).map((l, i) => {
                             // سطر واحد قصير لكل حساب: الطرف اللي فيه مبلغ فقط
@@ -458,19 +460,25 @@ export default function JournalsPage() {
                               !!j.currency_code &&
                               Number(j.exchange_rate ?? 1) !== 1 &&
                               fc > 0;
+                            const lineText = `${isDebit ? "مدين" : "دائن"} ${amount} — ${
+                              l.account_name ?? l.account
+                            }${showFc ? ` (${fmtMoney(fc)} ${j.currency_code})` : ""}${
+                              l.cost_center_code ? ` — مركز: ${l.cost_center_code}` : ""
+                            }`;
                             return (
                               <div
                                 key={i}
                                 className="small"
+                                title={lineText}
+                                style={{
+                                  minWidth: 0,
+                                  overflow: "hidden",
+                                  textOverflow: "ellipsis",
+                                  whiteSpace: "nowrap",
+                                  flex: "1 1 0",
+                                }}
                               >
-                                {isDebit ? "مدين" : "دائن"} {amount} —{" "}
-                                {l.account_name ?? l.account}
-                                {showFc
-                                  ? ` (${fmtMoney(fc)} ${j.currency_code})`
-                                  : ""}
-                                {l.cost_center_code
-                                  ? ` — مركز: ${l.cost_center_code}`
-                                  : ""}
+                                {lineText}
                               </div>
                             );
                           })}

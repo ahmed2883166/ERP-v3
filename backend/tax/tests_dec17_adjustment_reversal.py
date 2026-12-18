@@ -1,0 +1,88 @@
+"""بند ٢/٧ — عكس قيد التسوية اليدوية وإقرار القيمة المضافة (١٧ ديسمبر).
+
+عكس قيد التسوية اليدوية وحده كان يترك الإقرار «مسوَّى» بقيد تسوية على صافي
+1,500 بينما الدفتر صار 1,400. القاعدة: قيد التسوية اليدوية يُعكس مع تسوية
+الإقرار، لا منفردًا من اليومية.
+"""
+
+from decimal import Decimal
+
+from accounting.models import JournalEntry
+from accounting.services import reverse_journal
+from tax.services import create_vat_return, settle_vat_return, submit_vat_return
+from tax.tests import VatReturnTests
+
+
+class VatAdjustmentReversalTests(VatReturnTests):
+    def _settled_return_with_adjustment(self):
+        self._post_purchase(unit_cost="1000", tax_rate="14")
+        vat = create_vat_return(self.company, self.month_start, self.month_end, user=self.user)
+        vat.adjustment = Decimal("1000")
+        vat.adjustment_reason = "تسوية جرد ضريبي"
+        vat.save(update_fields=["adjustment", "adjustment_reason"])
+        submit_vat_return(vat, user=self.user)
+        vat.refresh_from_db()
+        settle_vat_return(
+            vat,
+            treasury_account=self.cash,
+            settlement_date=self.month_end,
+            user=self.user,
+            confirm_negative_treasury=True,
+        )
+        vat.refresh_from_db()
+        return vat
+
+    def test_adjustment_journal_cannot_be_reversed_alone(self):
+        vat = self._settled_return_with_adjustment()
+        adjustment_entry = (
+            JournalEntry.objects.filter(company=self.company, source_type="vat_adjustment", source_id=str(vat.pk))
+            .order_by("id")
+            .first()
+        )
+        with self.assertRaisesMessage(ValueError, "التسوية اليدوية"):
+            reverse_journal(adjustment_entry, created_by=self.user)
+        adjustment_entry.refresh_from_db()
+        self.assertEqual(adjustment_entry.status, JournalEntry.Status.POSTED)
+
+    def test_reversing_the_settlement_reverses_the_adjustment_too(self):
+        vat = self._settled_return_with_adjustment()
+        resp = self.client.post(f"/api/tax/vat-returns/{vat.pk}/reverse_settlement/", {}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        vat.refresh_from_db()
+        self.assertIsNone(vat.settlement_entry_id)
+        self.assertEqual(vat.adjustment, Decimal("0"))
+        self.assertEqual(vat.adjustment_reason, "")
+        adjustment_entry = (
+            JournalEntry.objects.filter(company=self.company, source_type="vat_adjustment", source_id=str(vat.pk))
+            .order_by("id")
+            .first()
+        )
+        self.assertEqual(adjustment_entry.status, JournalEntry.Status.REVERSED)
+
+    def test_settlement_movement_cannot_be_reversed_from_the_treasury_screen(self):
+        from treasury.models import TreasuryTransaction
+        from treasury.services import reverse_treasury_transaction
+
+        vat = self._settled_return_with_adjustment()
+        txn = TreasuryTransaction.objects.get(journal_entry_id=vat.settlement_entry_id)
+        with self.assertRaisesMessage(ValueError, "إقرار القيمة المضافة"):
+            reverse_treasury_transaction(txn, created_by=self.user)
+        vat.refresh_from_db()
+        self.assertIsNotNone(vat.settlement_entry_id)
+
+    def test_return_can_be_settled_again_after_the_reversal(self):
+        vat = self._settled_return_with_adjustment()
+        self.client.post(f"/api/tax/vat-returns/{vat.pk}/reverse_settlement/", {}, format="json")
+        vat.refresh_from_db()
+        # بعد عكس التسوية صار الإقرار رصيدًا دائنًا (−140) بعد تصفير التسوية
+        # اليدوية: المسار لم يبقَ مقفولًا بـ«سُوّي بالفعل»، بل يرفض لسبب
+        # صحيح (الرصيد الدائن يُرحّل للشهر التالي).
+        self.assertEqual(vat.net_payable, Decimal("-140.00"))
+        with self.assertRaisesMessage(ValueError, "رصيد دائن"):
+            settle_vat_return(
+                vat,
+                treasury_account=self.cash,
+                settlement_date=self.month_end,
+                user=self.user,
+                confirm_negative_treasury=True,
+            )

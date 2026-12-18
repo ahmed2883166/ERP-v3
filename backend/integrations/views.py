@@ -632,7 +632,13 @@ class ZakatReturnViewSet(
         if not treasury.is_active:
             return Response({"detail": "حساب الخزينة المختار غير نشط."}, status=status.HTTP_400_BAD_REQUEST)
         try:
-            obj = pay_zakat(obj, treasury, user=request.user)
+            obj = pay_zakat(
+                obj,
+                treasury,
+                user=request.user,
+                payment_date=request.data.get("payment_date"),
+                amount=request.data.get("amount"),
+            )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(ZakatReturnSerializer(obj).data)

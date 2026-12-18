@@ -338,14 +338,23 @@ class PettyCashHandoverTests(PettyCashTestBase):
         resp = self.client.post(f"/api/petty_cash/funds/{fund['id']}/handover/", body, format="json")
         self.assertEqual(resp.status_code, 400, resp.content)
 
-    def test_handover_records_shortage_without_posting(self):
+    def test_handover_posts_the_shortage_to_cash_differences(self):
+        """عجز التسليم يُرحَّل فورًا (تقرير ١٧ ديسمبر، بند ٢/١١).
+
+        كان الفرق يُسجَّل على التسليم وحده بلا قيد، فيُغلق الصندوق ويُردّ
+        للخزينة أكثر من النقد الموجود والعجز يختفي. الآن: 5790 مدين 500 /
+        1020 دائن 500، ورصيد الصندوق 9,500 كما عُدّ.
+        """
         fund = self._create_fund()
         body = {"to_employee": self.emp2.pk, "counted_amount": "9500"}
         resp = self.client.post(f"/api/petty_cash/funds/{fund['id']}/handover/", body, format="json")
         self.assertEqual(resp.status_code, 201, resp.content)
         self.assertEqual(Decimal(resp.data["difference"]), Decimal("-500"))
-        # بلا قيد: رصيد 1020 ما زال 10000 حتى يُسوَّى الفرق بجرد.
-        self.assertEqual(gl_balance(self.company, "1020"), Decimal("10000"))
+        self.assertEqual(gl_balance(self.company, "5790"), Decimal("500"))
+        self.assertEqual(gl_balance(self.company, "1020"), Decimal("9500"))
+        from petty_cash.models import PettyCashFund
+
+        self.assertEqual(PettyCashFund.objects.get(pk=fund["id"]).current_balance, Decimal("9500"))
 
 
 class PettyCashCloseTests(PettyCashTestBase):

@@ -158,6 +158,8 @@ try {
     # إن النسخ التلقائي مش متظبط وإيه اللي يعمله — مش خطأ صامت.
     $scheduler = Join-Path $AppRoot "install-backup-scheduler.ps1"
     $schedulerManual = 'powershell -ExecutionPolicy Bypass -File "' + $scheduler + '"'
+    $taskName = "ERP-v3 Scheduled Backups"
+    $expectedWorkDir = Join-Path $AppRoot "backend"
     if (-not (Test-Path -LiteralPath $scheduler -PathType Leaf)) {
         Say "تنبيه: ملف تسجيل النسخ التلقائي مش موجود في الحزمة — النسخ التلقائي مش متظبط. أعد بناء الحزمة أو سجّله يدويًا."
     } else {
@@ -169,19 +171,71 @@ try {
             Say "تنبيه: النسخ الاحتياطي التلقائي ما اتظبطش — التثبيت بيشتغل بصلاحية مستخدم عادي، وتسجيل مهمة يومية محتاج صلاحية مسؤول."
             Say ("سجّلها مرة واحدة من PowerShell مفتوح «كمسؤول»: " + $schedulerManual)
         } else {
+            # مهمة قديمة من تثبيت سابق: بنسجّل فوقها بـ-Force، فممكن «تنجح» وهي
+            # لسه شايلة مسار النسخة القديمة. المقارنة بمسار العمل هي اللي بتفرّق.
+            $oldWorkDir = ""
+            try {
+                $oldTask = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+                if ($oldTask -and $oldTask.Actions -and $oldTask.Actions.Count -gt 0) { $oldWorkDir = [string]$oldTask.Actions[0].WorkingDirectory }
+            } catch { $oldWorkDir = "" }
+            if ($oldWorkDir -and $oldWorkDir -ne $expectedWorkDir) {
+                Say ("تنبيه: فيه مهمة نسخ قديمة من مسار تاني (" + $oldWorkDir + ") — هنسجّل فوقها بمسار النسخة الحالية.")
+            }
             Say "تسجيل النسخ الاحتياطي التلقائي (يومي ٢:٠٠ ص) ..."
             $psExe = "powershell.exe"
             try { $psExe = (Get-Process -Id $PID).Path } catch { }
-            $reg = & $psExe -NoProfile -ExecutionPolicy Bypass -File $scheduler 2>&1
+            $outFile = Join-Path ([System.IO.Path]::GetTempPath()) ("admrail-scheduler-" + [guid]::NewGuid().ToString("N") + ".log")
+            $timedOut = $false
+            try {
+                # مهلة صريحة: سكربت ابن بيستنى إدخال مش هيعلّق التثبيت
+                $psi = New-Object System.Diagnostics.ProcessStartInfo
+                $psi.FileName = $psExe
+                $psi.Arguments = '-NoProfile -ExecutionPolicy Bypass -File "' + $scheduler + '"'
+                $psi.UseShellExecute = $false
+                $psi.RedirectStandardOutput = $true
+                $psi.RedirectStandardError = $true
+                $psi.CreateNoWindow = $true
+                $proc = [System.Diagnostics.Process]::Start($psi)
+                $stdout = $proc.StandardOutput.ReadToEndAsync()
+                $stderr = $proc.StandardError.ReadToEndAsync()
+                if (-not $proc.WaitForExit(300000)) {
+                    $timedOut = $true
+                    try { $proc.Kill() } catch { }
+                }
+                $logText = ""
+                try { $logText = ((([string]$stdout.GetAwaiter().GetResult()) + " " + ([string]$stderr.GetAwaiter().GetResult())).Trim()) } catch { }
+                if ($logText) { try { Set-Content -LiteralPath $outFile -Value $logText -Encoding UTF8 } catch { } }
+            } catch {
+                Say ("تنبيه: تعذّر تشغيل سكربت تسجيل النسخ التلقائي — " + $_.Exception.Message)
+            }
             $registered = $false
-            try { $registered = [bool](Get-ScheduledTask -TaskName "ERP-v3 Scheduled Backups" -ErrorAction SilentlyContinue) } catch { $registered = $false }
-            if ($registered) {
+            $newWorkDir = ""
+            try {
+                $newTask = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+                if ($newTask) {
+                    $registered = $true
+                    if ($newTask.Actions -and $newTask.Actions.Count -gt 0) { $newWorkDir = [string]$newTask.Actions[0].WorkingDirectory }
+                }
+            } catch { $registered = $false }
+            # المهمة لازم تشاور على مسار النسخة دي، مش على تثبيت قديم
+            if ($registered -and $newWorkDir -and ($newWorkDir -ne $expectedWorkDir)) { $registered = $false }
+            if ($timedOut) {
+                Say "تنبيه: تسجيل النسخ التلقائي أخد أكتر من ٥ دقايق واتوقف — النسخ التلقائي مش متظبط."
+                Say ("سجّلها بإيدك مرة واحدة من PowerShell «كمسؤول»: " + $schedulerManual)
+            } elseif ($registered) {
                 Say "النسخ الاحتياطي التلقائي: مهمة يومية ٢:٠٠ ص مسجّلة."
             } else {
-                Say "تنبيه: النسخ الاحتياطي التلقائي ما اتظبطش — المهمة اليومية مش موجودة بعد التسجيل. البرنامج شغال عادي، بس مفيش نسخة يومية تلقائية."
-                if ($reg) { Say ("تفاصيل: " + (($reg | Select-Object -Last 3) -join " ")) }
+                Say "تنبيه: النسخ الاحتياطي التلقائي ما اتظبطش — المهمة اليومية مش موجودة بمسار النسخة الحالية. البرنامج شغال عادي، بس مفيش نسخة يومية تلقائية."
+                if ($newWorkDir -and ($newWorkDir -ne $expectedWorkDir)) {
+                    Say ("المهمة الموجودة بتشاور على مسار تاني: " + $newWorkDir)
+                }
+                if (Test-Path -LiteralPath $outFile) {
+                    $tail = @(Get-Content -LiteralPath $outFile -ErrorAction SilentlyContinue | Select-Object -Last 3)
+                    if ($tail.Count -gt 0) { Say ("تفاصيل: " + ($tail -join " ")) }
+                }
                 Say ("سجّلها بإيدك مرة واحدة من PowerShell «كمسؤول»: " + $schedulerManual)
             }
+            if (Test-Path -LiteralPath $outFile) { Remove-Item -LiteralPath $outFile -Force -ErrorAction SilentlyContinue }
         }
     }
 

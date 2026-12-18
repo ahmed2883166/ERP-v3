@@ -1039,6 +1039,11 @@ function New-ErpBackup {
     # النداء مش إلزامي: وحدة ملاحظة المفتاح ممكن تكون مش محمّلة (تشغيل الوحدة لوحدها).
     if (Get-Command Assert-BackupKeyCopyUsable -ErrorAction SilentlyContinue) {
         $null = Assert-BackupKeyCopyUsable -Key $guardSource.Key -OnLine $OnLine
+    } else {
+        # تخطي صامت لتحقق المفتاح = انحدار تغليف مخفي. لازم يبان.
+        $skipMsg = "تحذير: وحدة ملاحظة المفتاح (Admrail-BackupKeyNote.ps1) مش محمّلة — تحقق وجود نسخة المفتاح اتخطى في النسخة دي."
+        Write-ToolkitLog $skipMsg "WARN"
+        if ($OnLine) { & $OnLine $skipMsg }
     }
     # مفتاح تشفير الحقول بيتحفظ مع المفاتيح، وتحذير صريح لو مش موجود
     $null = Save-ErpFieldKeySnapshot -OnLine $OnLine

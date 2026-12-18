@@ -1,4 +1,5 @@
 from rest_framework import viewsets
+from rest_framework.filters import SearchFilter
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
@@ -82,6 +83,19 @@ class VehicleViewSet(Base):
         "company", "branch", "product", "purchase_invoice_line__invoice", "sale_invoice_line__invoice"
     ).all()
     serializer_class = VehicleSerializer
+    # فلترة الخادم: كانت الشاشة تجيب كل العربيات وتفلتر في المتصفح، فمع ٢٠٠
+    # عربية يبقى التحميل زائدًا والترقيم بلا معنى.
+    filter_backends = [SearchFilter]
+    search_fields = ["chassis_number", "make", "model_name", "color", "engine_number"]
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        status = (self.request.query_params.get("status") or "").strip()
+        if not status:
+            return qs
+        if status not in Vehicle.Status.values:
+            raise ValidationError({"status": "حالة عربية غير معروفة."})
+        return qs.filter(status=status)
 
     @action(detail=True, methods=["post"])
     def receive(self, request, pk=None):

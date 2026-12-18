@@ -1,7 +1,8 @@
 from decimal import Decimal, ROUND_HALF_UP
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
 from django.utils import timezone
-from accounting.services import get_account, post_journal, reverse_journal
+from accounting.services import get_account, post_journal, resolve_tree_account, reverse_journal
 from audit.services import log_action
 from core.numbering import assign_number, assert_not_before_last_numbered
 from treasury.models import TreasuryTransaction
@@ -9,6 +10,18 @@ from treasury.services import post_treasury_transaction
 from .models import Vehicle, VehicleExpense, VehicleReservation, VehicleSupplier
 
 CENT = Decimal("0.01")
+
+# العربون التزام على الشركة تجاه العميل، لا ضمانًا لمقاول باطن:
+# كان يُرحَّل على 2300 «محجوز ضمان مقاولي الباطن» — حساب وحدة المقاولات —
+# فيختلط رصيد 2300 بين الموديولين. الجذر هنا هو نفس جذر دفعات العملاء في
+# المبيعات (retail.services.DEFERRED_REVENUE_CODE = 2140)، والشركة تختار
+# حسابًا فرعيًا تحته فيُحفظ على الحجز ويُستعمل في القبض والرد والتطبيق.
+CUSTOMER_ADVANCE_CODE = "2140"
+
+
+def deposit_account_for(company, chosen=None):
+    """حساب العربون: اختيار الشركة داخل شجرة 2140، أو جذرها."""
+    return resolve_tree_account(company, CUSTOMER_ADVANCE_CODE, chosen, label="عربون الحجز: ")
 
 
 def money(v):
@@ -284,7 +297,15 @@ def reverse_vehicle_expense(expense, user=None, branch_scope=None):
 
 @transaction.atomic
 def reserve_vehicle(
-    vehicle, *, customer, deposit_amount, reserved_until, treasury_account, user=None, branch_scope=None
+    vehicle,
+    *,
+    customer,
+    deposit_amount,
+    reserved_until,
+    treasury_account,
+    deposit_account=None,
+    user=None,
+    branch_scope=None,
 ):
     v = Vehicle.objects.select_for_update(of=("self",)).select_related("company", "branch").get(pk=vehicle.pk)
     scope(v, branch_scope)
@@ -302,7 +323,13 @@ def reserve_vehicle(
         treasury_account=treasury_account,
         created_by=user,
     )
-    doc.full_clean()
+    advance = deposit_account_for(v.company, deposit_account)
+    try:
+        doc.full_clean()
+    except DjangoValidationError as exc:
+        # خطأ تحقق النموذج (تاريخ نهاية قبل البداية) يصل للشاشة كرسالة عربية لا كخطأ خادم.
+        raise ValueError("؛ ".join(exc.messages)) from exc
+    doc.deposit_account = advance
     doc.save()
     assign_number(doc, "cartrade_reservation_counter", "VRES")
     txn = post_treasury_transaction(
@@ -312,7 +339,7 @@ def reserve_vehicle(
         amount=doc.deposit_amount,
         transaction_date=timezone.localdate(),
         description=f"عربون حجز عربية {v.chassis_number}",
-        counterpart_account=get_account(v.company, "2300"),
+        counterpart_account=advance,
         created_by=user,
         branch=v.branch,
         journal_source_type="cartrade_reservation",
@@ -345,7 +372,11 @@ def cancel_reservation(reservation, user=None, branch_scope=None):
         transaction_date=timezone.localdate(),
         description=f"رد عربون حجز عربية {doc.vehicle.chassis_number}",
         counterpart_lines=[
-            {"account": get_account(doc.company, "2300"), "debit": doc.deposit_amount, "credit": Decimal("0")}
+            {
+                "account": deposit_account_for(doc.company, doc.deposit_account),
+                "debit": doc.deposit_amount,
+                "credit": Decimal("0"),
+            }
         ],
         created_by=user,
         branch=doc.branch,
@@ -446,7 +477,11 @@ def sell_vehicle(
             entry_date=sale_date,
             description=f"تطبيق عربون حجز عربية {v.chassis_number}",
             lines=[
-                {"account": get_account(v.company, "2300"), "debit": deposit, "credit": Decimal("0")},
+                {
+                    "account": deposit_account_for(v.company, reservation.deposit_account),
+                    "debit": deposit,
+                    "credit": Decimal("0"),
+                },
                 {"account": get_account(v.company, "1100"), "debit": Decimal("0"), "credit": deposit},
             ],
             source_type="cartrade_reservation_apply",

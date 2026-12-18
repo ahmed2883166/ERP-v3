@@ -281,3 +281,124 @@ class CartradeTests(TestCase):
         reservation_data = VehicleReservationSerializer(reservation).data
         self.assertEqual(reservation_data["customer_name"], "عميل")
         self.assertEqual(reservation_data["vehicle_code"], "CH9")
+
+    def test_deposit_posts_to_customer_advances_not_subcontractor_retention(self):
+        """عربون العربية التزام للعميل: يُرحَّل على 2140 لا على 2300 «ضمان مقاولي الباطن».
+
+        قبل الإصلاح كان القيد: 1000 النقدية مدين / 2300 دائن — أي عربون عميل
+        على حساب وحدة المقاولات، فرصيد 2300 يبقى خليطًا بين موديولين.
+        الاختبار يثبت أن 2300 لا يتغيّر من أي حركة عربية (حجز · رد · تحويل لبيع).
+        """
+        from django.db.models import Sum
+
+        from accounting.models import ChartOfAccount, JournalLine
+
+        def balance(code):
+            account = ChartOfAccount.objects.filter(company=self.company, code=code).first()
+            if account is None:
+                return Decimal("0")
+            total = JournalLine.objects.filter(account=account, entry__status="POSTED").aggregate(
+                debit=Sum("debit"), credit=Sum("credit")
+            )
+            return (total["debit"] or Decimal("0")) - (total["credit"] or Decimal("0"))
+
+        # حجز: العربون دائن على حساب دفعات العملاء، وصفر على حساب المقاولات.
+        reserved = self.vehicle("CH-DEP1")
+        reservation = reserve_vehicle(
+            reserved,
+            customer=self.customer,
+            deposit_amount=Decimal("20000"),
+            reserved_until=datetime.date(2026, 1, 20),
+            treasury_account=self.cash,
+            user=self.user,
+        )
+        reservation.refresh_from_db()
+        self.assertEqual(reservation.deposit_account.code, "2140")
+        self.assertEqual(balance("2300"), Decimal("0.00"))
+        self.assertEqual(balance("2140"), Decimal("-20000.00"))
+
+        # رد العربون: يخرج من نفس الحساب الذي دخل عليه، والحسابان يعودان لصفر.
+        cancel_reservation(reservation, user=self.user)
+        self.assertEqual(balance("2300"), Decimal("0.00"))
+        self.assertEqual(balance("2140"), Decimal("0.00"))
+
+        # تحويل حجز لبيع: العربون يُطبَّق من 2140 على ذمة العميل، لا من 2300.
+        sold = self.vehicle("CH-DEP2")
+        second = reserve_vehicle(
+            sold,
+            customer=self.customer,
+            deposit_amount=Decimal("30000"),
+            reserved_until=datetime.date(2026, 1, 25),
+            treasury_account=self.cash,
+            user=self.user,
+        )
+        sell_vehicle(
+            sold,
+            customer=self.customer,
+            sale_price=Decimal("600000"),
+            sale_date=datetime.date(2026, 1, 5),
+            payment_method="CREDIT",
+            user=self.user,
+        )
+        second.refresh_from_db()
+        self.assertEqual(second.status, VehicleReservation.Status.CONVERTED)
+        self.assertEqual(balance("2300"), Decimal("0.00"))
+        self.assertEqual(balance("2140"), Decimal("0.00"))
+
+    def test_deposit_account_must_be_inside_customer_advance_tree(self):
+        """اختيار الشركة لحساب العربون محدود بشجرة 2140 — لا يُربط العربون بحساب مقاولات."""
+        from django.core.exceptions import ValidationError
+
+        vehicle = self.vehicle("CH-DEP3")
+        with self.assertRaises(ValidationError):
+            reserve_vehicle(
+                vehicle,
+                customer=self.customer,
+                deposit_amount=Decimal("1000"),
+                reserved_until=datetime.date(2026, 1, 20),
+                treasury_account=self.cash,
+                deposit_account=get_account(self.company, "2300"),
+                user=self.user,
+            )
+
+    def test_vehicle_list_filters_status_and_search_on_server(self):
+        """?status= و?search= يفلتران على الخادم لا في المتصفح."""
+        from rest_framework.test import APIClient
+
+        from modules.services import activate_module
+        from permissions.services import assign_role as assign_role_again
+        from permissions.services import seed_default_roles as seed_roles_again
+
+        # موديول العربيات يُفعّل للشركة أولًا، وإلا فحارس الصلاحيات يرد 403.
+        activate_module(self.company, "cartrade")
+        roles = seed_roles_again(self.company)
+        assign_role_again(self.user, roles["admin"], self.company, self.branch)
+        self.user = User.objects.get(pk=self.user.pk)
+
+        available = self.vehicle("CH-FLT-AVAIL")
+        sold = self.vehicle("CH-FLT-SOLD2")
+        sell_vehicle(
+            sold,
+            customer=self.customer,
+            sale_price=Decimal("600000"),
+            sale_date=datetime.date(2026, 1, 5),
+            payment_method="CREDIT",
+            user=self.user,
+        )
+        client = APIClient()
+        client.force_authenticate(user=self.user)
+
+        listed = client.get("/api/cartrade/vehicles/", {"status": "AVAILABLE"})
+        self.assertEqual(listed.status_code, 200)
+        rows = listed.json()
+        rows = rows.get("results", rows) if isinstance(rows, dict) else rows
+        self.assertEqual([row["chassis_number"] for row in rows], [available.chassis_number])
+
+        searched = client.get("/api/cartrade/vehicles/", {"search": "SOLD2"})
+        self.assertEqual(searched.status_code, 200)
+        found = searched.json()
+        found = found.get("results", found) if isinstance(found, dict) else found
+        self.assertEqual([row["chassis_number"] for row in found], [sold.chassis_number])
+
+        bad = client.get("/api/cartrade/vehicles/", {"status": "NOPE"})
+        self.assertEqual(bad.status_code, 400)

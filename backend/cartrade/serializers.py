@@ -1,4 +1,5 @@
 from rest_framework import serializers
+from accounting.models import ChartOfAccount
 from core.serializers import CompanyScopedRelatedFieldsMixin
 from partners.models import Customer, Supplier
 from tax.models import TaxCode
@@ -144,3 +145,7 @@ class ReserveSerializer(serializers.Serializer):
     deposit_amount = serializers.DecimalField(max_digits=18, decimal_places=2)
     reserved_until = serializers.DateField()
     treasury_account = serializers.PrimaryKeyRelatedField(queryset=TreasuryAccount.objects.all())
+    # حساب العربون اختياري: فارغ = جذر شجرة «إيرادات مقدمة من العملاء» (2140).
+    deposit_account = serializers.PrimaryKeyRelatedField(
+        queryset=ChartOfAccount.objects.all(), required=False, allow_null=True
+    )

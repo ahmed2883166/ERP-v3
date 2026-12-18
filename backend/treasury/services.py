@@ -96,6 +96,23 @@ def _treasury_balance_prefetch(company, day=None):
     ):
         future_out[row["from_account_id"]] += row["total"] or Decimal("0")
 
+    # تحويلات كل خزينة: تُحمَّل مرة واحدة للشركة، وإلا استعلمت
+    # available_balance_as_of تحويلات كل صف على حدة (L-031).
+    transfer_rows = list(
+        TreasuryTransfer.objects.filter(
+            Q(to_account__company=company) | Q(from_account__company=company),
+            status__in=[TreasuryTransfer.Status.POSTED, TreasuryTransfer.Status.REVERSED],
+        )
+        .filter(Q(transfer_date__gt=day) | Q(reversal_entry__isnull=False))
+        .select_related("reversal_entry")
+    )
+    transfers = defaultdict(list)
+    for transfer in transfer_rows:
+        transfers[transfer.from_account_id].append(transfer)
+        if transfer.to_account_id != transfer.from_account_id:
+            transfers[transfer.to_account_id].append(transfer)
+    transfer_flips = journal_reversal_flips([t.journal_entry_id for t in transfer_rows if t.journal_entry_id])
+
     return {
         "balances": balances,
         "candidates": candidates,
@@ -104,6 +121,8 @@ def _treasury_balance_prefetch(company, day=None):
         "adjustment_flips": adjustment_flips,
         "future_in": future_in,
         "future_out": future_out,
+        "transfers": transfers,
+        "transfer_flips": transfer_flips,
     }
 
 
@@ -191,19 +210,24 @@ def available_balance_as_of(account, day=None, prefetched=None):
     # الحركات. التحويل المعكوس لاحقًا كان فعّالًا في تاريخ أسبق لعكسه،
     # فاستثناؤه كله (reversal_entry__isnull) كان يجعل «المتاح كما في تاريخ»
     # ينسى تحويلًا وقع فعلًا في ذلك التاريخ.
-    transfers = list(
-        TreasuryTransfer.objects.filter(
-            Q(to_account=account) | Q(from_account=account),
-            status__in=[TreasuryTransfer.Status.POSTED, TreasuryTransfer.Status.REVERSED],
+    if prefetched is None:
+        transfers = list(
+            TreasuryTransfer.objects.filter(
+                Q(to_account=account) | Q(from_account=account),
+                status__in=[TreasuryTransfer.Status.POSTED, TreasuryTransfer.Status.REVERSED],
+            )
+            .filter(Q(transfer_date__gt=day) | Q(reversal_entry__isnull=False))
+            .select_related("reversal_entry")
         )
-        .filter(Q(transfer_date__gt=day) | Q(reversal_entry__isnull=False))
-        .select_related("reversal_entry")
-    )
+        transfer_flips = journal_reversal_flips([t.journal_entry_id for t in transfers if t.journal_entry_id])
+    else:
+        # محمَّلة مسبقًا لكل خزائن الشركة — لا استعلام لكل صف.
+        transfers = prefetched["transfers"].get(account.pk, [])
+        transfer_flips = prefetched["transfer_flips"]
     if transfers:
         # الفعّالية تُقرأ من سلسلة عكس قيد التحويل نفسه (journal_entry):
         # عُكس لاحقًا كان فعّالًا قبل تاريخ العكس، وعُكس ثم أُعيد عاد فعّالًا
         # من تاريخ الإعادة — نفس دلالة الحركات.
-        transfer_flips = journal_reversal_flips([t.journal_entry_id for t in transfers if t.journal_entry_id])
         today = clock_today()
         for transfer in transfers:
             effect = transfer.amount if transfer.to_account_id == account.pk else -transfer.amount

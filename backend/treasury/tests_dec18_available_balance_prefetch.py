@@ -80,3 +80,7 @@ class AvailableBalancePrefetchTests(TestCase):
             single = available_balance_as_of(account)
             loaded = available_balance_as_of(account, prefetched=prefetched)
             self.assertEqual(loaded, single, f"اختلاف في {account.name}")
+        # قيم صريحة: صندوق أ = 10,000 تمويل، والتحويل المستقبلي 1,500 لا
+        # يُخصم من متاح اليوم، والتحويل 700 عُكس فلا أثر له.
+        self.assertEqual(available_balance_as_of(self.cash_a, prefetched=prefetched), Decimal("10000"))
+        self.assertEqual(available_balance_as_of(self.cash_b, prefetched=prefetched), Decimal("0"))

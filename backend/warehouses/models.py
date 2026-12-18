@@ -259,6 +259,16 @@ class WarehouseTransferLine(models.Model):
         default=list,
         blank=True,
     )
+    # تواريخ طبقات المصدر التي استُهلكت في هذا البند وكمياتها:
+    # [{"quantity": "10.000", "received_date": "2026-10-19"}]. العكس
+    # يُرجع الكمية إلى مخزن المصدر بهذه التواريخ لا بتاريخ العكس، فيعود
+    # ترتيب FIFO كما كان قبل التحويل (البند M-092). فارغ للتحويلات
+    # القديمة أو لطريقة غير FIFO — والعكس حينها على السلوك السابق.
+    source_layer_dates = models.JSONField(
+        "تواريخ طبقات المصدر المستهلكة",
+        default=list,
+        blank=True,
+    )
 
     class Meta:
         verbose_name = "بند تحويل مخازن"

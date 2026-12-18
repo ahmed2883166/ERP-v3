@@ -1406,6 +1406,16 @@ class StockTransfer(NumberedDocumentMixin, models.Model):
     # علم فرق: أُغلق الاستلام بنقص عن المشحون — النقص باقٍ في
     # المخزن العابر ومُسجَّل على بنود الاستلام، لا يُمتص بصمت.
     has_discrepancy = models.BooleanField("يوجد فرق استلام (نقص)", default=False)
+    # تحويل عكسي: مستند جديد يرجّع الكمية من الوجهة إلى المصدر ومربوط
+    # بالأصل — التحويل المرحّل/المستلم لا يُحذف ولا يُعدَّل.
+    reverses = models.ForeignKey(
+        "self",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="يعكس التحويل",
+        related_name="reversals",
+    )
     notes = models.TextField("ملاحظات", blank=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -1527,6 +1537,16 @@ class StockAdjustment(NumberedDocumentMixin, models.Model):
         related_name="stock_adjustment",
     )
     notes = models.TextField("ملاحظات", blank=True)
+    # التسوية العكسية: مستند جديد يعكس أثر هذه التسوية في المخزون والقيد،
+    # مربوط بالأصل — لا حذف ولا تعديل لمستند مرحّل.
+    reverses = models.ForeignKey(
+        "self",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="يعكس التسوية",
+        related_name="reversals",
+    )
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,

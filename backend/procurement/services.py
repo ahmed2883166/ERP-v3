@@ -397,6 +397,24 @@ def compute_landed_allocations(doc) -> list:
             # فيُقدَّر المتبقي من الاستلام بما لا يتجاوز رصيد ذلك
             # المخزن وحده (لا مخزن آخر ولا مجموع الفرع).
             on_hand = stock.quantity if stock is not None else Decimal("0")
+            if on_hand > 0:
+                # بضاعة دخلت المخزن بعد تاريخ الفاتورة ليست من كميتها:
+                # بيع كامل ثم إعادة تموين كان يجعل الكمية الجديدة «متبقية»
+                # من هذه الفاتورة، فتُرسمل التكلفة الإضافية على بضاعة
+                # أخرى بدل تكلفة مبيعات البضاعة المبيعة (M-083).
+                from django.db.models import Sum as _Sum
+
+                from retail.models import StockMovement as _Movement
+
+                later_receipts = _Movement.objects.filter(
+                    company=doc.company,
+                    branch=doc.branch,
+                    warehouse_id=warehouse_id,
+                    product=product,
+                    kind=_Movement.Kind.PURCHASE_RECEIPT,
+                    movement_date__gt=invoice.invoice_date,
+                ).aggregate(total=_Sum("quantity"))["total"] or Decimal("0")
+                on_hand = max(on_hand - later_receipts, Decimal("0"))
             stock_key = stock.pk if stock is not None else (warehouse_id, product.pk)
             unclaimed = max(on_hand - claimed_stock_qty.get(stock_key, Decimal("0")), Decimal("0"))
             remaining = min(unclaimed, line.quantity)

@@ -500,6 +500,7 @@ def dispense_prescription(prescription_id, *, company, actor=None) -> Prescripti
         # سيريالاته المتاحة ويعلّمها مصروفة — لا صرف من تشغيلة منتهية
         # ولا سيريال يبقى «متاحًا» بعد خروجه للمريض.
         issued_serials[line.pk] = consume_tracked_stock(
+            on_date=dispensed_on,
             company=rx.company,
             branch=visit.branch,
             product=line.product,

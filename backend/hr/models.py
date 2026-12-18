@@ -1278,6 +1278,17 @@ class PayrollLiabilitySettlement(CompanyScopedModel):
         on_delete=models.PROTECT,
         related_name="liability_settlements",
     )
+    # حساب الالتزام المسدَّد: 2200 (صافي الموظفين) افتراضيًا للصفوف القديمة،
+    # و2110/2210 لسداد الجهة. الفصل يمنع احتساب سداد الضريبة على أنه صرف
+    # صافي، ويجعل تقرير التأمينات والضريبة يقرأ سدادهما وحده.
+    liability_account = models.ForeignKey(
+        "accounting.ChartOfAccount",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="payroll_liability_settlements",
+        verbose_name="حساب الالتزام المسدَّد",
+    )
     treasury_account = models.ForeignKey("treasury.TreasuryAccount", on_delete=models.PROTECT)
     amount = models.DecimalField("المبلغ", max_digits=18, decimal_places=4)
     settlement_date = models.DateField("تاريخ التسوية")

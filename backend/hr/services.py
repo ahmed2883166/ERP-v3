@@ -4886,14 +4886,24 @@ _STATUTORY_INSURANCE_LABELS = (
 )
 
 
-def insurance_assignment_gaps(company, *, as_of=None):
+def insurance_assignment_gaps(company, *, as_of=None, period_start=None, period_end=None):
     """موظفون مؤمَّن عليهم بلا إسناد كامل للبنود النظامية.
 
     يُستخدم من أمر الإدارة `insurance_assignment_gaps` قبل النشر: أي موظف
     هنا يوقف احتساب مرتبات شركته (الحارس في calculate_payroll_cycle)، فيجب
     أن يُصلح الإسناد أولًا. يعيد قائمة [(employee, [labels...])].
+
+    بلا فترة يقيس على تاريخ واحد (اليوم افتراضيًا). مع فترة دورة يقيس
+    بتقاطع الإسناد مع الفترة — نفس شرط الحارس — فدورة بأثر رجعي أو مستقبلية
+    لا يقلّل الأمر الإبلاغ عنها.
     """
-    as_of = as_of or timezone.localdate()
+    if period_start is not None or period_end is not None:
+        start = period_start or period_end
+        end = period_end or period_start
+        if start > end:
+            raise ValidationError("فترة التقرير غير صحيحة: البداية بعد النهاية.")
+    else:
+        start = end = as_of or timezone.localdate()
     employees = Employee.objects.filter(company=company, is_insured=True).select_related("branch")
     assignments = {}
     for assignment in (
@@ -4901,9 +4911,9 @@ def insurance_assignment_gaps(company, *, as_of=None):
             employee__in=employees,
             is_active=True,
             component__is_active=True,
-            effective_from__lte=as_of,
+            effective_from__lte=end,
         )
-        .filter(Q(effective_to__isnull=True) | Q(effective_to__gte=as_of))
+        .filter(Q(effective_to__isnull=True) | Q(effective_to__gte=start))
         .select_related("component")
     ):
         assignments.setdefault(assignment.employee_id, set()).add(assignment.component.method)

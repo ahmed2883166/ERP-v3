@@ -30,6 +30,14 @@ interface AdjLineDraft {
   unit_cost?: string;
 }
 
+const REASONS: Record<string, string> = {
+  CORRECTION: "تصحيح خطأ تسجيل",
+  DAMAGE: "تلف",
+  LOSS: "فاقد/سرقة",
+  COUNT: "عجز/فائض جرد",
+  OTHER: "أخرى",
+};
+
 export default function AdjustmentsPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
@@ -44,10 +52,14 @@ export default function AdjustmentsPage() {
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [branch, setBranch] = useDefaultBranch();
+  const [warehouse, setWarehouse] = useState("");
   const [adjustmentDate, setAdjustmentDate] = useState(today());
   // نوع التسوية: «جرد» يعني مطابقة بالفعلي، و«تسوية يدوية» تصحيح بلا جرد.
   // بدون الحقل كانت كل تسوية تُسجَّل «جرد» مهما كان سببها.
   const [kind, setKind] = useState("COUNT");
+  // سبب مصنّف للفرق: يفصل التلف/الفاقد عن عجز الجرد في التقارير.
+  const [reasonKind, setReasonKind] = useState("");
+  const [reasonMissing, setReasonMissing] = useState(false);
   const [notes, setNotes] = useState("");
   const [lines, setLines] = useState<AdjLineDraft[]>([{ product: "", counted_quantity: "" }]);
 
@@ -63,6 +75,19 @@ export default function AdjustmentsPage() {
         : Promise.resolve([] as StockRow[]),
     [companyId, branch],
   );
+  const warehouses = useLoad<{ id: number; name: string; branch: number; is_active: boolean }[]>(
+    () => isNew && companyId && branch
+      ? apiGet(`/warehouses/warehouses/?company=${companyId}&branch=${branch}&is_transit=0`)
+      : Promise.resolve([]),
+    [isNew, companyId, branch],
+  );
+  const scopedWarehouses = (warehouses.data ?? []).filter((row) => row.is_active && String(row.branch) === branch);
+  const changeScope = (nextBranch: string, nextWarehouse: string) => {
+    if (lines.some((line) => line.counted_quantity.trim()) && !window.confirm("تغيير المخزن أو الفرع يمسح الكميات المعدودة. هل تريد متابعة تغيير النطاق؟")) return;
+    setLines((previous) => previous.map((line) => ({ ...line, counted_quantity: "" })));
+    setBranch(nextBranch);
+    setWarehouse(nextWarehouse);
+  };
   const reload = async () => {
     adjustments.setData(await apiGet<StockAdjustment[]>(`/retail/adjustments/?company=${companyId}`));
   };
@@ -71,8 +96,8 @@ export default function AdjustmentsPage() {
   // رصيد النظام = مجموع كميات المنتج في كل المخازن/الفروع، لا أول صف مخزن
   // (أول صف كان يعرض رصيد مخزن واحد بينما التسوية تُقارن بإجمالي الرصيد).
   const systemQty = (productId: string): number | null => {
-    if (!productId) return null;
-    const rows = (stock.data ?? []).filter((r) => String(r.product) === productId);
+    if (!productId || stock.loading || stock.error) return null;
+    const rows = (stock.data ?? []).filter((r) => String(r.product) === productId && String(r.branch) === branch && (!warehouse || String(r.warehouse) === warehouse));
     if (rows.length === 0) return 0;
     return rows.reduce((sum, r) => sum + Number(r.quantity ?? 0), 0);
   };
@@ -84,6 +109,8 @@ export default function AdjustmentsPage() {
     e.preventDefault();
     if (!companyId) return;
     if (!branch) return setFormError("اختر الفرع.");
+    if (!reasonKind) return setReasonMissing(true);
+    if (warehouse && !scopedWarehouses.some((row) => String(row.id) === warehouse)) return setFormError("اختر مخزنًا صالحًا في الفرع أو اترك النطاق على الفرع كله.");
     // سطر بمنتج بلا كمية معدودة لا يُرسل صفرًا: الصفر شطب كامل للرصيد.
     for (let i = 0; i < lines.length; i += 1) {
       const l = lines[i];
@@ -106,6 +133,8 @@ export default function AdjustmentsPage() {
         branch: branch ? Number(branch) : null,
         adjustment_date: adjustmentDate,
         kind,
+        warehouse: warehouse ? Number(warehouse) : null,
+        reason_kind: reasonKind,
         notes: notes.trim() || null,
         lines: valid.map((l) => ({
           product: Number(l.product),
@@ -142,12 +171,20 @@ export default function AdjustmentsPage() {
             <div className="form-grid">
               <label className="field">
                 <span>الفرع *</span>
-                <select value={branch} onChange={(e) => setBranch(e.target.value)} required>
+                <select value={branch} onChange={(e) => changeScope(e.target.value, "")} required>
                   <option value="">— اختر الفرع —</option>
                   {(lookups.branches.data ?? []).map((b) => (
                     <option key={b.id} value={String(b.id)}>{b.name}</option>
                   ))}
                 </select>
+              </label>
+              <label className="field">
+                <span>نطاق المخزون</span>
+                <select value={warehouse} disabled={!branch || warehouses.loading} onChange={(e) => changeScope(branch, e.target.value)}>
+                  <option value="">الفرع كله</option>
+                  {scopedWarehouses.map((row) => <option key={row.id} value={String(row.id)}>{row.name}</option>)}
+                </select>
+                {warehouses.error && <small className="muted">تعذّر تحميل مخازن الفرع.</small>}
               </label>
               <label className="field">
                 <span>نوع التسوية *</span>
@@ -157,12 +194,34 @@ export default function AdjustmentsPage() {
                 </select>
               </label>
               <label className="field">
+                <span>سبب الفرق *</span>
+                <select
+                  value={reasonKind}
+                  onChange={(e) => {
+                    setReasonKind(e.target.value);
+                    if (e.target.value) setReasonMissing(false);
+                  }}
+                  onInvalid={(e) => {
+                    e.preventDefault();
+                    setReasonMissing(true);
+                    e.currentTarget.focus();
+                  }}
+                  aria-invalid={reasonMissing || undefined}
+                  aria-describedby={reasonMissing ? "adjustment-reason-error" : undefined}
+                  required
+                >
+                  <option value="">— اختر سبب الفرق —</option>
+                  {Object.entries(REASONS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                </select>
+                {reasonMissing && <small id="adjustment-reason-error" className="text-danger" role="alert">اختر سبب الفرق قبل حفظ التسوية.</small>}
+              </label>
+              <label className="field">
                 <span>التاريخ *</span>
                 <DateInput value={adjustmentDate} onChange={(v) => setAdjustmentDate(v)} required />
               </label>
             </div>
             <label className="field">
-              <span>سبب التسوية / ملاحظات</span>
+              <span>ملاحظات</span>
               <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} />
             </label>
             <h3 className="sub-title">البنود</h3>
@@ -214,8 +273,7 @@ export default function AdjustmentsPage() {
               + إضافة سطر
             </Button>
             <p className="muted small">
-              رصيد النظام المعروض هنا = إجمالي رصيد الفرع في كل مخازنه، والتسوية من هذه الشاشة تُطبَّق على
-              الفرع. التسوية المرتبطة بمخزن بعينه تُقارن برصيد ذلك المخزن وحده، لا بإجمالي الفرع.
+              {warehouse ? "الرصيد المعروض والتسوية يخصّان المخزن المحدد فقط." : "الرصيد المعروض يشمل كل مخازن الفرع، والتسوية تُطبَّق على مستوى الفرع."}
             </p>
             <p className="muted small">التكلفة البديلة للزيادة فقط، ويستخدمها النظام إذا لم يجد تكلفة معروفة للمخزون.</p>
             <p className="muted small">عند الترحيل يُرفض إذا تغيّر رصيد المخزون منذ إنشاء التسوية.</p>
@@ -257,7 +315,7 @@ export default function AdjustmentsPage() {
                   <tr key={a.id}>
                     <td>{a.number ?? a.id}</td>
                     <td className="nowrap">{fmtDateDMY(a.adjustment_date)}</td>
-                    <td>{a.branch_name ?? "—"}</td>
+                    <td>{a.branch_name ?? "—"}{a.warehouse_name && <div className="muted small">{a.warehouse_name}</div>}{a.reason_kind && <div className="muted small">{REASONS[a.reason_kind] ?? "غير محدد"}</div>}</td>
                     <td><DocStatusBadge status={a.status} label={statusAr(a.status)} /></td>
                     <td>
                       {(a.lines ?? []).length === 0

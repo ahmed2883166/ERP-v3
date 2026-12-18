@@ -205,6 +205,7 @@ class CommercialFlowTests(TestCase):
         body = {
             "branch": self.branch.pk,
             "adjustment_date": self.today,
+            "reason_kind": "COUNT",
             "lines": [{"product": self.product.pk, "counted_quantity": "8"}],
         }
         resp = self.client.post("/api/retail/adjustments/", body, format="json")
@@ -222,6 +223,7 @@ class CommercialFlowTests(TestCase):
         body2 = {
             "branch": self.branch.pk,
             "adjustment_date": self.today,
+            "reason_kind": "COUNT",
             "lines": [{"product": self.product.pk, "counted_quantity": "11"}],
         }
         self.client.force_authenticate(user=self.user)

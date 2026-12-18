@@ -1414,8 +1414,10 @@ _TRANSFER_LINE_LABELS = (
     ("serial_numbers", "السيريالات"),
 )
 
-_ADJUSTMENT_AUDIT_FIELDS = ("branch", "kind", "adjustment_date", "notes")
+_ADJUSTMENT_AUDIT_FIELDS = ("branch", "kind", "reason_kind", "warehouse", "adjustment_date", "notes")
 _ADJUSTMENT_HEADER_LABELS = {
+    "reason_kind": "سبب الفرق",
+    "warehouse": "مخزن التسوية",
     "branch": "الفرع",
     "kind": "النوع",
     "adjustment_date": "التاريخ",
@@ -1502,6 +1504,8 @@ def _adjustment_snapshot(adjustment) -> dict:
     return {
         "branch": adjustment.branch_id,
         "kind": adjustment.kind,
+        "reason_kind": adjustment.reason_kind,
+        "warehouse": adjustment.warehouse_id,
         "adjustment_date": str(adjustment.adjustment_date),
         "notes": adjustment.notes or "",
         "lines": [
@@ -1733,7 +1737,9 @@ class StockTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Model
 
 class StockAdjustmentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = (
-        StockAdjustment.objects.select_related("branch", "journal_entry").prefetch_related("lines__product").all()
+        StockAdjustment.objects.select_related("branch", "journal_entry", "warehouse")
+        .prefetch_related("lines__product")
+        .all()
     )
     serializer_class = StockAdjustmentSerializer
     permission_map = {
@@ -1749,11 +1755,12 @@ class StockAdjustmentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
     def get_queryset(self):
         return self.apply_branch_filter(super().get_queryset())
 
+    @transaction.atomic
     def destroy(self, request, *args, **kwargs):
         # المرحّلة لا تُحذف: القيد وحركات المخزون تبقى معلّقة بلا مستند
         # يفسرها. التسوية الخاطئة تُعالج بتسوية معاكسة، لا بمحو المستند.
-        instance = self.get_object()
-        if instance.status == StockAdjustment.Status.POSTED:
+        instance = StockAdjustment.objects.select_for_update().get(pk=self.get_object().pk)
+        if instance.status != StockAdjustment.Status.DRAFT:
             return Response(
                 {"detail": "لا يمكن حذف تسوية مرحّلة — لها قيد وحركات مخزون. أنشئ تسوية معاكسة بدل الحذف."},
                 status=status.HTTP_400_BAD_REQUEST,

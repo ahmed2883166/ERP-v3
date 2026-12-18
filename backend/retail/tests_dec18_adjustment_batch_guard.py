@@ -89,6 +89,7 @@ class StockAdjustmentBatchTrackingTests(TestCase):
     def _adjustment(self, product, system_quantity, counted_quantity, batch=None):
         self._seq += 1
         adjustment = StockAdjustment.objects.create(
+            reason_kind=StockAdjustment.Reason.COUNT,
             company=self.company,
             branch=self.branch,
             number=f"ADJ-BATCH-{self._seq}",

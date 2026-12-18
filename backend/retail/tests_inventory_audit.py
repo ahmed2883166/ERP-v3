@@ -126,6 +126,7 @@ class InventoryAuditTests(TestCase):
         resp = self.client.post(
             "/api/retail/adjustments/",
             {
+                "reason_kind": "CORRECTION",
                 "branch": self.branch.pk,
                 "kind": "ADJUSTMENT",
                 "adjustment_date": self.today,
@@ -336,6 +337,7 @@ class InventoryAuditTests(TestCase):
         resp = self.client.post(
             "/api/retail/adjustments/",
             {
+                "reason_kind": "CORRECTION",
                 "branch": self.branch.pk,
                 "kind": "ADJUSTMENT",
                 "adjustment_date": self.today,
@@ -376,6 +378,7 @@ class InventoryAuditTests(TestCase):
         resp = self.client.post(
             "/api/retail/adjustments/",
             {
+                "reason_kind": "CORRECTION",
                 "branch": self.branch.pk,
                 "kind": "ADJUSTMENT",
                 "adjustment_date": self.today,

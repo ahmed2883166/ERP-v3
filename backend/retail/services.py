@@ -161,6 +161,8 @@ def _next_number(company, counter_field: str, prefix: str) -> str:
 _STOCK_ADJUSTMENT_AUDIT_FIELDS = (
     "branch",
     "kind",
+    "reason_kind",
+    "warehouse",
     "number",
     "adjustment_date",
     "status",
@@ -5693,8 +5695,6 @@ def post_stock_adjustment(
     رصيد مستقل؛ إرساله يشترط تحديد مخزنه صراحةً، وتتم المقارنة
     والتسوية على رصيد ذلك المخزن لا إجمالي الفرع.
     """
-    if location is not None and warehouse is None:
-        raise ValueError("حدّد المخزن صراحةً عند تحديد موقع التخزين.")
 
     def _scope_id(value, label):
         raw_id = getattr(value, "pk", value)
@@ -5704,6 +5704,24 @@ def post_stock_adjustment(
             return int(raw_id)
         except (TypeError, ValueError):
             raise ValueError(f"{label} غير صحيح.") from None
+
+    locked = StockAdjustment.objects.select_for_update().get(pk=adjustment.pk)
+    adjustment.__dict__.update(locked.__dict__)
+    adjustment._state.fields_cache.clear()
+    if adjustment.status != StockAdjustment.Status.DRAFT:
+        raise ValueError("لا يمكن ترحيل تسوية ليست مسودة.")
+    if (
+        adjustment.reason_kind not in StockAdjustment.Reason.values
+        or adjustment.reason_kind == StockAdjustment.Reason.UNSPECIFIED
+    ):
+        raise ValueError("اختر سبب فرق التسوية قبل الترحيل.")
+    if adjustment.warehouse_id and warehouse is not None:
+        if _scope_id(warehouse, "المخزن") != adjustment.warehouse_id:
+            raise ValueError("مخزن الترحيل لا يطابق المخزن المحدد في مسودة التسوية.")
+    if warehouse is None and adjustment.warehouse_id:
+        warehouse = adjustment.warehouse_id
+    if location is not None and warehouse is None:
+        raise ValueError("حدّد المخزن صراحةً عند تحديد موقع التخزين.")
 
     explicit_warehouse = None
     if warehouse is not None:
@@ -5718,6 +5736,8 @@ def post_stock_adjustment(
             raise ValueError("المخزن غير موجود في شركة وفرع التسوية.")
         if not explicit_warehouse.is_active:
             raise ValueError(f"المخزن {explicit_warehouse.code} غير نشط.")
+        if adjustment.warehouse_id and explicit_warehouse.is_transit:
+            raise ValueError("لا يُستخدم مخزن العبور كمخزن تسوية محدد.")
     if location is not None:
         from warehouses.models import StorageLocation
 
@@ -5737,11 +5757,6 @@ def post_stock_adjustment(
         if not location.is_active:
             raise ValueError(f"موقع التخزين {location.code} غير نشط.")
 
-    locked = StockAdjustment.objects.select_for_update().get(pk=adjustment.pk)
-    adjustment.__dict__.update(locked.__dict__)
-    adjustment._state.fields_cache.clear()
-    if adjustment.status != StockAdjustment.Status.DRAFT:
-        raise ValueError("لا يمكن ترحيل تسوية ليست مسودة.")
     assert_not_before_last_numbered(
         adjustment.company,
         StockAdjustment,
@@ -5767,6 +5782,10 @@ def post_stock_adjustment(
         if line.product_id in locked_products:
             raise ValueError(
                 f"المنتج {line.product.name} في جلسة جرد مفتوحة — لا يمكن تسويته قبل اعتماد الجلسة أو إلغائها."
+            )
+        if adjustment.warehouse_id and line.batch_id:
+            raise ValueError(
+                "رصيد التشغيلة على مستوى الفرع ولا يثبت رصيدها في مخزن بعينه. أجرِ جرد التشغيلة على مستوى الفرع."
             )
         if line.product.tracking_mode == Product.TrackingMode.SERIAL:
             raise ValueError(
@@ -5993,10 +6012,11 @@ def post_stock_adjustment(
         )
         journal_lines.extend(resolver.lines(loss_entries, field="inventory_account", side="credit"))
     if journal_lines:
+        reason_label = adjustment.get_reason_kind_display()
         entry = post_journal(
             company=adjustment.company,
             entry_date=adjustment.adjustment_date,
-            description=f"تسوية مخزون {adjustment.number}",
+            description=f"تسوية مخزون {adjustment.number} — {reason_label}",
             lines=journal_lines,
             source_type="stock_adjustment",
             source_id=str(adjustment.pk),
@@ -6019,6 +6039,8 @@ def post_stock_adjustment(
         details={
             "kind": adjustment.kind,
             "reason": adjustment.notes,
+            "reason_kind": adjustment.reason_kind,
+            "warehouse_id": explicit_warehouse.pk if explicit_warehouse is not None else None,
             "warehouse": explicit_warehouse.code if explicit_warehouse is not None else "",
             "location": location.full_path if location is not None else "",
             "count_session": count_session.number if count_session is not None else "",
@@ -6816,6 +6838,7 @@ def approve_count_session(session: StockCountSession, *, created_by=None, reason
         company=session.company,
         branch=session.branch,
         kind=StockAdjustment.Kind.COUNT,
+        reason_kind=StockAdjustment.Reason.COUNT,
         number=number,
         adjustment_date=session.count_date,
         notes=f"جرد {session.number}" + (f" — {reason}" if reason else ""),

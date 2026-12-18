@@ -52,7 +52,11 @@ class AdjustmentMovementDateTests(TestCase):
 
     def _adjustment(self, product, *, system, counted, batch=None):
         adjustment = StockAdjustment.objects.create(
-            company=self.company, branch=self.branch, adjustment_date=DEC31, created_by=self.user
+            reason_kind=StockAdjustment.Reason.COUNT,
+            company=self.company,
+            branch=self.branch,
+            adjustment_date=DEC31,
+            created_by=self.user,
         )
         StockAdjustmentLine.objects.create(
             adjustment=adjustment,

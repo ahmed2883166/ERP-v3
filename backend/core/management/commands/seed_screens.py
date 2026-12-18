@@ -834,6 +834,7 @@ class Command(BaseCommand):
                 company=company,
                 branch=branch,
                 kind=StockAdjustment.Kind.ADJUSTMENT,
+                reason_kind=StockAdjustment.Reason.DAMAGE,
                 number="ADJ-1001",
                 adjustment_date=today - timedelta(days=5),
                 status=StockAdjustment.Status.DRAFT,

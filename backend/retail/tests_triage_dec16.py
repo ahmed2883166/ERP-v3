@@ -41,6 +41,7 @@ class ServiceProductAdjustmentTests(Base):
             is_service=True,
         )
         adjustment = StockAdjustment.objects.create(
+            reason_kind=StockAdjustment.Reason.COUNT,
             company=self.company,
             branch=self.branch,
             adjustment_date=datetime.date(2026, 12, 16),

@@ -371,7 +371,11 @@ class WarehouseSaleReturnTests(TestCase):
         from retail.models import StockAdjustment, StockAdjustmentLine
 
         adj = StockAdjustment.objects.create(
-            company=self.company, branch=self.branch, number="ADJ-W1", adjustment_date=self.today
+            reason_kind=StockAdjustment.Reason.COUNT,
+            company=self.company,
+            branch=self.branch,
+            number="ADJ-W1",
+            adjustment_date=self.today,
         )
         StockAdjustmentLine.objects.create(
             adjustment=adj, product=self.product, system_quantity=Decimal("10"), counted_quantity=Decimal("12")

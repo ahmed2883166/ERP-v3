@@ -90,6 +90,7 @@ class StockAdjustmentLocationTests(TestCase):
     def _adjustment(self, system_quantity, counted_quantity):
         self._adjustment_seq += 1
         adjustment = StockAdjustment.objects.create(
+            reason_kind=StockAdjustment.Reason.COUNT,
             company=self.company,
             branch=self.branch,
             number=f"ADJ-LOC-{self._adjustment_seq}",

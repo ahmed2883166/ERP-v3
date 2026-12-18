@@ -135,7 +135,11 @@ class FullInventoryCycleTests(TestCase):
 
         # 4) تسوية مخزون: نقص وحدة أخرى
         adjustment = StockAdjustment.objects.create(
-            company=self.company, branch=self.branch, adjustment_date=self.today, kind="DECREASE"
+            reason_kind=StockAdjustment.Reason.COUNT,
+            company=self.company,
+            branch=self.branch,
+            adjustment_date=self.today,
+            kind="DECREASE",
         )
         StockAdjustmentLine.objects.create(
             adjustment=adjustment,

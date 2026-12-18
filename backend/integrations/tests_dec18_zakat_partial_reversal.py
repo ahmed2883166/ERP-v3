@@ -55,7 +55,12 @@ class ZakatPaymentReversalTests(TestCase):
         self.zakat.save()
         approve_zakat(self.zakat, user=self.approver)
         self.zakat.refresh_from_db()
-        self.assertEqual(self.zakat.amount, Decimal("1000.00"))
+        # المبلغ محسوب من النسبة حسب أيام الفترة (354 يومًا للسنة الهجرية)،
+        # فبناخد المبلغ الفعلي بدل ما نفترض 2.5% صريحة.
+        self.total = self.zakat.amount
+        # دفعتان جزئيتان نسبيتان من المبلغ الفعلي (40% ثم الباقي).
+        self.p1 = (self.total * Decimal("0.4")).quantize(Decimal("0.01"))
+        self.p2 = self.total - self.p1
 
     def _pay(self, amount, day):
         pay_zakat(
@@ -75,39 +80,39 @@ class ZakatPaymentReversalTests(TestCase):
         return JournalEntry.objects.get(reversal_of=entry, status=JournalEntry.Status.POSTED)
 
     def test_reversing_first_partial_payment_reopens_the_return(self):
-        first = self._pay("400", 1)
-        second = self._pay("600", 2)
+        first = self._pay(str(self.p1), 1)
+        second = self._pay(str(self.p2), 2)
         self.assertEqual(self.zakat.status, ZakatReturn.Status.PAID)
         self.assertEqual(self.zakat.payment_entry_id, second.pk)
 
         reverse_journal(first, created_by=self.user)
 
         self.zakat.refresh_from_db()
-        self.assertEqual(zakat_paid_total(self.zakat), Decimal("600.00"))
+        self.assertEqual(zakat_paid_total(self.zakat), self.p2)
         # لم يبقَ مسددًا: باقيه 400 قائم.
         self.assertEqual(self.zakat.status, ZakatReturn.Status.APPROVED)
         # القيد المرجعي هو آخر دفعة قائمة لا قيد معكوس.
         self.assertEqual(self.zakat.payment_entry_id, second.pk)
 
         # إعادة سداد الباقي تمرّ وتُعيد الإقرار مسددًا.
-        self._pay("400", 3)
+        self._pay(str(self.p1), 3)
         self.assertEqual(self.zakat.status, ZakatReturn.Status.PAID)
-        self.assertEqual(zakat_paid_total(self.zakat), Decimal("1000.00"))
+        self.assertEqual(zakat_paid_total(self.zakat), self.total)
 
     def test_reversing_last_payment_moves_reference_to_earlier_one(self):
-        first = self._pay("400", 1)
-        second = self._pay("600", 2)
+        first = self._pay(str(self.p1), 1)
+        second = self._pay(str(self.p2), 2)
 
         reverse_journal(second, created_by=self.user)
 
         self.zakat.refresh_from_db()
-        self.assertEqual(zakat_paid_total(self.zakat), Decimal("400.00"))
+        self.assertEqual(zakat_paid_total(self.zakat), self.p1)
         self.assertEqual(self.zakat.status, ZakatReturn.Status.APPROVED)
         self.assertEqual(self.zakat.payment_entry_id, first.pk)
 
     def test_reversing_every_payment_clears_the_reference(self):
-        first = self._pay("400", 1)
-        second = self._pay("600", 2)
+        first = self._pay(str(self.p1), 1)
+        second = self._pay(str(self.p2), 2)
 
         reverse_journal(first, created_by=self.user)
         reverse_journal(second, created_by=self.user)
@@ -116,38 +121,38 @@ class ZakatPaymentReversalTests(TestCase):
         self.assertEqual(zakat_paid_total(self.zakat), Decimal("0.00"))
         self.assertEqual(self.zakat.status, ZakatReturn.Status.APPROVED)
         self.assertIsNone(self.zakat.payment_entry_id)
-        self.assertEqual(self.zakat.amount, Decimal("1000.00"))
+        self.assertEqual(self.zakat.amount, self.total)
         # الإقرار مفتوح كاملًا: السداد الكامل يمرّ من جديد.
-        self._pay("1000", 4)
+        self._pay(str(self.total), 4)
         self.assertEqual(self.zakat.status, ZakatReturn.Status.PAID)
 
     def test_undoing_the_reversal_restores_paid_status(self):
-        first = self._pay("400", 1)
-        self._pay("600", 2)
+        first = self._pay(str(self.p1), 1)
+        self._pay(str(self.p2), 2)
         reverse_journal(first, created_by=self.user)
         reversal = self._reversed_by(first)
 
         reverse_journal(reversal, created_by=self.user)
 
         self.zakat.refresh_from_db()
-        self.assertEqual(zakat_paid_total(self.zakat), Decimal("1000.00"))
+        self.assertEqual(zakat_paid_total(self.zakat), self.total)
         self.assertEqual(self.zakat.status, ZakatReturn.Status.PAID)
         self.assertIsNotNone(self.zakat.payment_entry_id)
 
     def test_books_stay_balanced_after_reversal_and_repayment(self):
         from accounting.models import JournalEntry, JournalLine
 
-        first = self._pay("400", 1)
-        self._pay("600", 2)
+        first = self._pay(str(self.p1), 1)
+        self._pay(str(self.p2), 2)
         reverse_journal(first, created_by=self.user)
-        self._pay("400", 3)
+        self._pay(str(self.p1), 3)
 
         for entry in JournalEntry.objects.filter(company=self.company):
             totals = JournalLine.objects.filter(entry=entry).aggregate(debit=Sum("debit"), credit=Sum("credit"))
             self.assertEqual(totals["debit"] or Decimal("0"), totals["credit"] or Decimal("0"), entry.number)
-        # 2220 (زكاة مستحقة) صفر بعد السداد الكامل، والبنك ناقص 1000.
+        # 2220 (زكاة مستحقة) صفر بعد السداد الكامل، والبنك ناقص المبلغ الإجمالي.
         self.bank.refresh_from_db()
-        self.assertEqual(self.bank.current_balance, Decimal("99000.00"))
+        self.assertEqual(self.bank.current_balance, Decimal("100000.00") - self.total)
 
     # ————— مسار الإلغاء من شاشة الزكاة (١٨ ديسمبر، بعد مراجعة الرئيسية) —————
     def _cancel_api(self, txn, reason="دفعة بالخطأ"):
@@ -157,23 +162,23 @@ class ZakatPaymentReversalTests(TestCase):
         return self.client.post(f"/api/integrations/zakat-returns/{self.zakat.pk}/cancel-payment/", body, format="json")
 
     def test_api_cancel_payment_reopens_and_repayment_passes(self):
-        first = self._pay("400", 1)
-        self._pay("600", 2)
+        first = self._pay(str(self.p1), 1)
+        self._pay(str(self.p2), 2)
         resp = self._cancel_api(first.treasury_transaction)
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data["status"], ZakatReturn.Status.APPROVED)
-        self.assertEqual(resp.data["paid_total"], "600.00")
-        self.assertEqual(resp.data["remaining_amount"], "400.00")
+        self.assertEqual(resp.data["paid_total"], str(self.p2))
+        self.assertEqual(resp.data["remaining_amount"], str(self.p1))
         self.assertEqual(len(resp.data["payments"]), 2)
         self.assertTrue(resp.data["payments"][0]["is_cancelled"])
         self.assertFalse(resp.data["payments"][1]["is_cancelled"])
 
         # السداد من جديد يعدّي ويُغلق الإقرار.
-        self._pay("400", 3)
+        self._pay(str(self.p1), 3)
         self.assertEqual(self.zakat.status, ZakatReturn.Status.PAID)
 
     def test_api_cancel_payment_requires_reason(self):
-        first = self._pay("1000", 1)
+        first = self._pay(str(self.total), 1)
         resp = self._cancel_api(first.treasury_transaction, reason=None)
         self.assertEqual(resp.status_code, 400, resp.content)
         self.assertIn("سبب", str(resp.data))
@@ -185,7 +190,7 @@ class ZakatPaymentReversalTests(TestCase):
         from treasury.models import TreasuryTransaction
         from treasury.services import post_treasury_transaction
 
-        first = self._pay("1000", 1)
+        first = self._pay(str(self.total), 1)
         other = post_treasury_transaction(
             company=self.company,
             treasury_account=self.bank,

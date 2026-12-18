@@ -28,9 +28,12 @@
   2. الاستعادة في قاعدة بيانات مؤقتة جديدة، والتحقق منها (جداول
      البرنامج موجودة + جدول django_migrations فيه صفوف).
   3. التبديل فقط بعد نجاح التحقق: إنهاء الاتصالات بالقاعدة الحالية،
-     إعادة تسمية الحالية إلى `<db>_prev_<وقت>` (نسخة أمان محفوظة لا
-     تُحذف)، ثم إعادة تسمية المؤقتة إلى اسم القاعدة. إن فشلت إعادة
-     التسمية الثانية، تُعاد الأولى فورًا فتبقى البيانات القديمة.
+     إعادة تسمية الحالية إلى `<db>_prev_c<شركة>_<عشوائي>` (نسخة أمان
+     محفوظة لا تُحذف)، ثم إعادة تسمية المؤقتة إلى اسم القاعدة. إن
+     فشلت إعادة التسمية الثانية، تُعاد الأولى فورًا فتبقى البيانات
+     القديمة. أسماء القواعد المؤقتة والرجوع تحمل معرّف الشركة وجزءًا
+     عشوائيًا، والاستعادة كلها تحت قفل عام واحد: استعادتان متزامنتان
+     لا تتزاحم على اسم واحد.
   4. تُغلق اتصالات Django بالقاعدة قبل التبديل وبعده، حتى لا يكتب
      السجل (أو أي استعلام) في القاعدة القديمة بعد إعادة تسميتها.
 
@@ -692,6 +695,61 @@ def prune_scheduled_backups(keep=7, company=None):
     يمحو احتياطي شركة أخرى مهما كان الاحتفاظ صغيرًا.
     """
     _prune_dir(backup_dir(), SCHEDULED_BACKUP_PREFIX, keep, company=company)
+    prune_manual_backups()
+
+
+# نسخ أداة المالك اليدوية: `erp-v3-<قاعدة>-<yyyyMMdd-HHmmss>.dump`
+# (Admrail-Backup.ps1). نمط الاسم مختلف عن نسخ البرنامج (فاصلات سفلية
+# ورمز عشوائي)، فتقليم نسخ البرنامج ما كان يراها أبدًا.
+MANUAL_BACKUP_PATTERN = re.compile(r"^erp-v3-.+-\d{8}-\d{6}\.dump$")
+MANUAL_BACKUP_KEEP = 1
+
+
+def is_manual_backup_filename(filename):
+    """True لاسم نسخة أداة المالك اليدوية (لا نسخة برنامج)."""
+    return bool(MANUAL_BACKUP_PATTERN.match(filename or ""))
+
+
+def prune_manual_backups(directory=None, keep=MANUAL_BACKUP_KEEP, keep_days=None):
+    """تقليم نسخ أداة المالك اليدوية بالعمر — الأحدث لا تُمسّ أبدًا.
+
+    `_prune_dir` يطابق بادئات نسخ البرنامج وحدها
+    (`erp-v3-auto-backup-*` و`erp-v3-scheduled-backup-*`)، فنسخ الأداة
+    (`erp-v3-<قاعدة>-<وقت>.dump`) كانت تتراكم إلى الأبد: ملف عمره ٤٠ يومًا
+    يبقى مهما ضُبطت BACKUP_RETENTION_DAYS.
+
+    السياسة: يُحذف ما تجاوز `keep_days`، ويُحتفظ بأحدث `keep` نسخة على
+    الأقل (آخر شبكة أمان)، وملفات البرنامج لا تُمسّ هنا. `keep_days` صفر
+    أو أقل (أو None) = احتفظ بالعدد وحده بلا حد عمر، مثل `_prune_dir`.
+    """
+    base = Path(directory) if directory else backup_dir()
+    if not base.exists():
+        return 0
+    files = sorted(
+        (path for path in base.glob("erp-v3-*.dump") if is_manual_backup_filename(path.name)),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    keep = max(1, int(keep or 0))
+    days = keep_days if keep_days is not None else getattr(settings, "BACKUP_RETENTION_DAYS", BACKUP_RETENTION_DAYS)
+    # keep_days <= 0 (أو None) = احتفظ بالعدد وحده بلا حد عمر — نفس معنى
+    # `_prune_dir`. إيقاف التقليم تمامًا يكون بعدم نداء الدالة من الإعداد،
+    # لا بقيمة خاصة تمرَّر هنا.
+    cutoff = time.time() - (int(days) * 86400) if days and int(days) > 0 else None
+    removed = 0
+    for old in files[keep:]:
+        try:
+            if cutoff is not None and old.stat().st_mtime >= cutoff:
+                continue
+            old.unlink()
+            removed += 1
+            try:
+                backup_checksum_path(old).unlink()
+            except OSError:
+                pass
+        except OSError:
+            logger.warning("تعذّر حذف نسخة أداة قديمة: %s", old)
+    return removed
 
 
 SCHEDULED_BACKUP_MAX_ATTEMPTS = 3
@@ -877,6 +935,9 @@ def _run_scheduled_backup_locked(schedule):
 
 def prune_auto_backups(keep=AUTO_BACKUP_KEEP, company=None):
     _prune_dir(backup_dir(), AUTO_BACKUP_PREFIX, keep, company=company)
+    # نسخ الأداة اليدوية تُقلم معها بالعمر: كل نسخة تلقائية أو مجدولة
+    # تنجح هي فرصة لتنظيف ما تجاوز نافذة الاحتفاظ.
+    prune_manual_backups()
 
 
 def list_auto_backups(company=None, include_untagged=False):
@@ -1035,6 +1096,100 @@ def _maintenance_conn(dbname="postgres"):
         port=int(s["PORT"]),
         autocommit=True,
     )
+
+
+# ---------------------------------------------------------------------------
+# قفل الاستعادة العام وأسماء القواعد الفريدة
+# ---------------------------------------------------------------------------
+
+# مفتاح واحد ثابت لكل عمليات الاستعادة: استعادتان لا تتزامنان أبدًا،
+# حتى لو جاءتا من جلستين مختلفتين أو من عملية أخرى على نفس السيرفر.
+RESTORE_SYSTEM_LOCK_KEY = "erp-v3-restore-system-wide"
+RESTORE_BUSY_MESSAGE = (
+    "استعادة أخرى جارية الآن على قاعدة البيانات هذه — انتظر انتهاءها ثم أعد المحاولة. "
+    "لم يُمسّ شيء في قاعدة البيانات الحالية."
+)
+# حد PostgreSQL لطول اسم القاعدة (63 بايت).
+DB_NAME_MAX_BYTES = 63
+# عدد قواعد الرجوع المحفوظة بعد نجاح الاستعادة: الأحدث وحدها.
+PREV_DATABASE_KEEP = 1
+
+
+@contextmanager
+def restore_system_lock():
+    """قفل عام يمنع استعادتين متزامنتين على مستوى القاعدة كلها.
+
+    قفل استشاري (pg_try_advisory_lock) على اتصال صيانة مستقل، لا على
+    اتصال Django: مسار التبديل يغلق اتصال Django عمدًا قبل إعادة
+    التسمية، وقفل الجلسة يُحرَّر مع إغلاق جلسته — فلو حُمل القفل على
+    اتصال Django لانفكّ في أخطر لحظة (بين بناء القاعدة المؤقتة
+    والتبديل). الاتصال المستقل يبقى مفتوحًا طوال العملية، ويُحرَّر القفل
+    صراحة في النهاية، أو تلقائيًا لو ماتت العملية أو انقطع اتصالها — فلا
+    يبقى الاستعادة مقفولة للأبد.
+
+    استعادة ثانية أثناء الأولى تُرفض فورًا بـBackupError برسالة صريحة،
+    بدل أن تتصادم معها على اسم قاعدة الاستعادة أو قاعدة الرجوع.
+    """
+    with _maintenance_conn() as conn:
+        acquired = conn.execute("SELECT pg_try_advisory_lock(hashtext(%s))", (RESTORE_SYSTEM_LOCK_KEY,)).fetchone()[0]
+        if not acquired:
+            logger.warning("رُفضت استعادة ثانية — استعادة أخرى جارية الآن")
+            raise BackupError(RESTORE_BUSY_MESSAGE)
+        try:
+            yield
+        finally:
+            try:
+                conn.execute("SELECT pg_advisory_unlock(hashtext(%s))", (RESTORE_SYSTEM_LOCK_KEY,))
+            except Exception:
+                # إغلاق الاتصال يحرر قفل الجلسة تلقائيًا في PostgreSQL.
+                logger.warning("تعذّر تحرير قفل الاستعادة صراحة", exc_info=True)
+
+
+def _restore_db_name(target, kind, *, company_id=None):
+    """اسم فريد لقاعدة الاستعادة أو الرجوع: معرّف الشركة + جزء عشوائي.
+
+    الاسم كان يُبنى من التوقيت بدقة الثانية (target_restore_TIMESTAMP)،
+    فطلبان في الثانية نفسها يبنيان الاسم نفسه: يتصادمان على قاعدة
+    الاستعادة المؤقتة أو على اسم قاعدة الرجوع، وقد يمحو أحدهما قاعدة
+    الآخر. الجزء العشوائي (64 بت) يجعل التصادم غير واقعي، ومعرّف الشركة
+    يبيّن مصدر الاستعادة في قائمة قواعد السيرفر.
+    """
+    tag = f"c{company_id}" if company_id is not None else "sys"
+    stamp = timezone.now().strftime("%Y%m%d_%H%M%S")
+    suffix = f"{kind}_{tag}_{stamp}_{secrets.token_hex(4)}"
+    base = target[: max(1, DB_NAME_MAX_BYTES - len(suffix) - 1)]
+    return f"{base}_{suffix}"
+
+
+def _previous_databases(target):
+    """أسماء قواعد الرجوع المتبقية للقاعدة `target` (مرتبة من الأقدم للأحدث)."""
+    prefix = f"{target}_prev_"
+    with _maintenance_conn() as conn:
+        rows = conn.execute("SELECT datname FROM pg_database").fetchall()
+    return sorted(row[0] for row in rows if str(row[0]).startswith(prefix))
+
+
+def _prune_previous_databases(target, keep=PREV_DATABASE_KEEP, *, protect=None):
+    """تنظيف قواعد الرجوع: يُحتفظ بأحدث `keep` قاعدة وحدها.
+
+    كل استعادة كانت تسيب قاعدة `*_prev_*` جديدة إلى الأبد، فتتراكم على
+    قرص السيرفر بلا حد. يُحذف الأقدم ويُحتفظ بالأحدث (شبكة الأمان الأخيرة)
+    وقاعدة `protect` (قاعدة الرجوع التي أنشأتها الاستعادة الحالية) لا تُمسّ.
+    """
+    keep = max(1, int(keep or 0))
+    existing = _previous_databases(target)
+    survivors = set(existing[-keep:])
+    if protect:
+        survivors.add(protect)
+    dropped = []
+    for name in existing:
+        if name in survivors:
+            continue
+        _drop_database_quiet(name)
+        dropped.append(name)
+    if dropped:
+        logger.info("حُذفت %s قاعدة رجوع قديمة", len(dropped))
+    return dropped
 
 
 def _terminate_backends(conn, dbname):
@@ -1219,43 +1374,60 @@ def perform_restore(path, *, actor):
 
     الملف المشفر يُفك ويُتحقق من سلامته ومطابقته للمفتاح أولًا؛ أي
     رفض يحدث قبل تحرير اتصال Django وقبل أي قاعدة مؤقتة أو تبديل.
+
+    العملية كلها تحت قفل عام واحد (restore_system_lock): استعادة ثانية
+    تصل أثناءها تُرفض برسالة صريحة ولا تلمس شيئًا.
     """
     assert_system_backup_admin(actor, getattr(actor, "company", None), action=ACTION_RESTORE)
-    with plain_backup(path) as (plain, was_encrypted):
-        result = _perform_restore_plain(plain, Path(path).name)
+    company_id = getattr(actor, "company_id", None)
+    with restore_system_lock():
+        with plain_backup(path) as (plain, was_encrypted):
+            # allow_plaintext: الملف المفكوك هنا نص صريح داخلي، والسياسة
+            # تخص الملف المسلَّم للمستخدم لا ناتج فك التشفير. بلا هذا
+            # العلم كانت الاستعادة من داخل البرنامج ترفض نسختها المشفرة
+            # نفسها على أنها «نسخة قديمة غير مشفرة» — فلا تعمل أبدًا
+            # بالإعداد الافتراضي.
+            result = _perform_restore_plain(
+                plain,
+                Path(path).name,
+                company_id=company_id,
+                allow_plaintext=was_encrypted,
+            )
     result["encrypted"] = was_encrypted
     result["legacy_unencrypted"] = not was_encrypted
     return result
 
 
-def _perform_restore_plain(path, restored_from):
-    ok, reason = validate_backup(path)
+def _perform_restore_plain(path, restored_from, *, company_id=None, allow_plaintext=False):
+    """الاستعادة الفعلية لملف نصي جاهز — تمهيدًا لتبديل القاعدة.
+
+    ``allow_plaintext`` يمرَّر من ``perform_restore`` بنتيجة فك التشفير:
+    الملف المفكوك نص صريح داخلي لا نسخة قديمة مسلَّمة، فرفضه برسالة
+    «نسخة قديمة غير مشفرة» كان يجعل الاستعادة من داخل البرنامج تفشل
+    دائمًا بالإعداد الافتراضي.
+    """
+    ok, reason = validate_backup(path, allow_plaintext=allow_plaintext)
     if not ok:
         raise BackupError(reason)
     target = db_settings()["NAME"]
-    stamp = timezone.now().strftime("%Y%m%d_%H%M%S")
-    tmp_db = f"{target}_restore_{stamp}"
-    prev_db = f"{target}_prev_{stamp}"
+    # أسماء فريدة (معرّف الشركة + توقيت + جزء عشوائي): طلبان في الثانية
+    # نفسها كانا يتصادمان على القاعدة المؤقتة أو قاعدة الرجوع، والتوقيت
+    # يبقى في الاسم ليعرف التقليم أي قاعدة رجوع أحدث.
+    tmp_db = _restore_db_name(target, "restore", company_id=company_id)
+    prev_db = _restore_db_name(target, "prev", company_id=company_id)
     # تحرير اتصال Django بالقاعدة الحالية قبل أي عملية تبديل.
     connection.close()
     swapped = False
     try:
-        _restore_plain_to_database(path, tmp_db)
-        with _maintenance_conn() as conn:
-            _terminate_backends(conn, target)
-            _terminate_backends(conn, tmp_db)
-            conn.execute('ALTER DATABASE "%s" RENAME TO "%s"' % (target.replace('"', '""'), prev_db.replace('"', '""')))
-            try:
-                conn.execute(
-                    'ALTER DATABASE "%s" RENAME TO "%s"' % (tmp_db.replace('"', '""'), target.replace('"', '""'))
-                )
-                swapped = True
-            except Exception:
-                # إعادة القديمة فورًا — لا يبقى البرنامج بلا قاعدة.
-                conn.execute(
-                    'ALTER DATABASE "%s" RENAME TO "%s"' % (prev_db.replace('"', '""'), target.replace('"', '""'))
-                )
-                raise BackupError("فشل تبديل قاعدة البيانات — بقيت البيانات القديمة.")
+        _restore_plain_to_database(path, tmp_db, allow_plaintext=allow_plaintext)
+        _swap_databases(target, tmp_db, prev_db)
+        swapped = True
+        # قاعدة الرجوع لا تتراكم: يُحتفظ بالأحدث وحدها، والأقدم يُنظّف
+        # بعد نجاح التبديل فقط — فشل التنظيف لا يُفشل استعادة تمت.
+        try:
+            _prune_previous_databases(target, keep=PREV_DATABASE_KEEP, protect=prev_db)
+        except Exception:
+            logger.warning("تعذّر تنظيف قواعد الرجوع القديمة", exc_info=True)
         connection.close()
         return {
             "database": target,
@@ -1266,6 +1438,25 @@ def _perform_restore_plain(path, restored_from):
         if not swapped:
             _drop_database_quiet(tmp_db)
         connection.close()
+
+
+def _swap_databases(target, tmp_db, prev_db):
+    """تبديل القاعدة الحالية بالمستعادة: الحالية ← قاعدة رجوع، والمؤقتة ← الاسم.
+
+    فشل إعادة التسمية الثانية يعيد الأولى فورًا، فلا يبقى البرنامج بلا
+    قاعدة. منفصلة عن ``_perform_restore_plain`` لتُختبر الاستعادة كاملة
+    إلى ما قبل التبديل بدون لمس قاعدة الاختبار نفسها.
+    """
+    with _maintenance_conn() as conn:
+        _terminate_backends(conn, target)
+        _terminate_backends(conn, tmp_db)
+        conn.execute('ALTER DATABASE "%s" RENAME TO "%s"' % (target.replace('"', '""'), prev_db.replace('"', '""')))
+        try:
+            conn.execute('ALTER DATABASE "%s" RENAME TO "%s"' % (tmp_db.replace('"', '""'), target.replace('"', '""')))
+        except Exception:
+            # إعادة القديمة فورًا — لا يبقى البرنامج بلا قاعدة.
+            conn.execute('ALTER DATABASE "%s" RENAME TO "%s"' % (prev_db.replace('"', '""'), target.replace('"', '""')))
+            raise BackupError("فشل تبديل قاعدة البيانات — بقيت البيانات القديمة.")
 
 
 # ---------------------------------------------------------------------------

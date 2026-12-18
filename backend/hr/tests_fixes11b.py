@@ -2,6 +2,8 @@
 9 الإضافي/الجمعة للحضور الفعلي فقط."""
 
 import datetime
+
+from django.test import override_settings
 from decimal import Decimal
 
 from django.core.exceptions import ValidationError
@@ -53,6 +55,7 @@ class EosReversalSnapshotTests(HrTestBase):
         self.assertEqual(emp.status, "active")
 
 
+@override_settings(TEST_TODAY=datetime.date(2027, 12, 31))
 class LoanInstallmentTests(HrTestBase):
     def test_non_divisible_principal_last_installment_takes_remainder(self):
         # 8) 10000 على 3 أقساط: المجموع = الأصل تمامًا.

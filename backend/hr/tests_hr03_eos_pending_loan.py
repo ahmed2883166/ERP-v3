@@ -6,6 +6,8 @@
 """
 
 import datetime
+
+from django.test import override_settings
 from decimal import Decimal
 
 from hr.models import EmployeeLoan
@@ -13,6 +15,7 @@ from hr.services import disburse_loan
 from hr.tests import HrTestBase
 
 
+@override_settings(TEST_TODAY=datetime.date(2027, 12, 31))
 class EosWithPostedPayrollLoanTests(HrTestBase):
     def _employee_with_disbursed_loan(self):
         employee = self._employee(code="E001", basic="30000", insurance_wage="30000", hire="2024-01-01")
@@ -27,7 +30,15 @@ class EosWithPostedPayrollLoanTests(HrTestBase):
             installment_amount=Decimal("1000"),
             outstanding_balance=Decimal("6000"),
         )
-        disburse_loan(loan, self.cash, actor=self.user, confirm_negative_treasury=True)
+        # صرف في تاريخ ماضٍ صريح: تاريخ اليوم المثبّت (2027-06-30) يجعل
+        # أقساط السلفة تبدأ بعده فلا يلتقطها قسط دورة يناير 2027.
+        disburse_loan(
+            loan,
+            self.cash,
+            actor=self.user,
+            confirm_negative_treasury=True,
+            disbursement_date=datetime.date(2026, 12, 1),
+        )
         return employee, loan
 
     def _create_eos(self, employee):

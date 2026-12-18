@@ -48,6 +48,8 @@ class SaudiEosTestBase(TestCase):
             currency=self.company.currency,
         )
 
+    # آخر يوم خدمة شاملًا: 2026-12-31 هو نهاية 7 سنوات بالضبط لمن عُيّن
+    # 2020-01-01 (2027-01-01 صار «7 سنوات + يوم» بعد تصحيح يوم النهاية).
     def _create(self, employee, termination_date="2026-12-31", reason="termination", unused_leave_days="0"):
         return self.client.post(
             "/api/hr/eos-settlements/",

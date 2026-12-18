@@ -7,6 +7,8 @@
 """
 
 import datetime
+
+from django.test import override_settings
 from decimal import Decimal
 
 from accounting.services import get_account, trial_balance
@@ -24,6 +26,7 @@ from treasury.services import post_treasury_transaction
 AS_OF = datetime.date(2027, 12, 31)
 
 
+@override_settings(TEST_TODAY=datetime.date(2027, 12, 31))
 class PayrollReconciliationTests(HrTestBase):
     def _gl(self, code):
         tb = trial_balance(self.company, date_to=AS_OF)

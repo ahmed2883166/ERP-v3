@@ -4,13 +4,17 @@
 الجديد، فيبقى 1150 مدينًا بعد تسوية السلفة.
 """
 
+import datetime
 from decimal import Decimal
+
+from django.test import override_settings
 
 from accounting.models import ChartOfAccount
 from hr.models import EmployeeLoan
 from hr.tests import HrTestBase
 
 
+@override_settings(TEST_TODAY=datetime.date(2027, 12, 31))
 class LoanEditAfterDisbursementTests(HrTestBase):
     def _disbursed_loan(self):
         employee = self._employee(code="E001", basic="30000", insurance_wage="30000")

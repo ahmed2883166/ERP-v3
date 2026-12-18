@@ -5,6 +5,8 @@
 """
 
 import datetime
+
+from django.test import override_settings
 import io
 from decimal import Decimal
 
@@ -92,6 +94,7 @@ class IbanValidationTests(HrTestBase):
         self.assertEqual(check_bank_reference(None)["status"], REFERENCE_EMPTY)
 
 
+@override_settings(TEST_TODAY=datetime.date(2027, 12, 31))
 class PayslipDataTests(HrTestBase):
     def _bank_employee(self, code="E002", iban=EG_IBAN, name="موظف بنكي"):
         employee = self._employee(code=code, basic="12000")

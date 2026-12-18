@@ -5,6 +5,8 @@
 """
 
 import datetime
+
+from django.test import override_settings
 from decimal import Decimal
 
 from accounting.services import get_account
@@ -103,6 +105,7 @@ class SalaryAuditTests(HrTestBase):
         self.assertEqual(Decimal(rows[0].details["value"]), Decimal("10"))
 
 
+@override_settings(TEST_TODAY=datetime.date(2027, 12, 31))
 class LoanAuditTests(HrTestBase):
     def test_loan_disbursement_is_logged_with_treasury_and_installments(self):
         self._fund()

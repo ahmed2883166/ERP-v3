@@ -5,6 +5,8 @@
 """
 
 import datetime
+
+from django.test import override_settings
 from decimal import Decimal
 
 from django.db.models import Sum
@@ -21,6 +23,7 @@ JAN_2027 = (datetime.date(2027, 1, 1), datetime.date(2027, 1, 31))
 FEB_2027 = (datetime.date(2027, 2, 1), datetime.date(2027, 2, 28))
 
 
+@override_settings(TEST_TODAY=datetime.date(2027, 12, 31))
 class _Base(HrTestBase):
     def _gl(self, code):
         rows = JournalLine.objects.filter(entry__company=self.company, account__code=code).aggregate(

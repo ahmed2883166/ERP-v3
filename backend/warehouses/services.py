@@ -432,6 +432,13 @@ def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> 
         raise ValueError("لا يمكن ترحيل تحويل ليس مسودة.")
     if transfer.from_warehouse_id == transfer.to_warehouse_id:
         raise ValueError("مخزن المصدر والوجهة هما نفس المخزن.")
+    # المخزن العابر مخصص للبضاعة في الطريق بين مخزنين (تحويل شحن/استلام)؛
+    # تحويل مخازن إليه أو منه يحبس الكمية في العابر بلا مسار استلام.
+    if transfer.from_warehouse.is_transit or transfer.to_warehouse.is_transit:
+        raise ValueError(
+            "المخزن العابر مخصص للبضاعة في الطريق — لا يُستخدم مصدرًا ولا وجهة في تحويل المخازن. "
+            "استخدم مسار الشحن والاستلام بين المخازن."
+        )
     if transfer.from_warehouse.branch_id != transfer.branch_id:
         raise ValueError("مخزن المصدر لا ينتمي إلى فرع التحويل.")
     lines = list(transfer.lines.select_related("product").all())

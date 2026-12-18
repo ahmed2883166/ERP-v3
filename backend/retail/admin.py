@@ -98,6 +98,18 @@ class StockAdjustmentAdmin(admin.ModelAdmin):
     list_display = ["number", "company", "branch", "kind", "status"]
     list_filter = ["company", "status"]
 
+    def get_readonly_fields(self, request, obj=None):
+        """مستند مرحّل: الفرع والنوع والتاريخ مقفولة في الإدارة كذلك.
+
+        تعديلها من هنا كان يترك الحركة والقيد في الفرع القديم والمستند
+        يقول الجديد — نفس الحارس المطلوب في الـAPI.
+        """
+        from retail.models import StockAdjustment
+
+        if obj is not None and obj.status != StockAdjustment.Status.DRAFT:
+            return ("company", "branch", "kind", "status", "adjustment_date", "number", "journal_entry")
+        return ()
+
 
 @admin.register(PosSession)
 class PosSessionAdmin(admin.ModelAdmin):

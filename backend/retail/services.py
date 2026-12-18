@@ -6000,6 +6000,18 @@ def _locked_stock_total(company, branch, product, *, warehouse=None) -> Decimal:
     return sum((row.quantity for row in rows), Decimal("0"))
 
 
+def _system_quantity_for_line(company, branch, product, batch=None, warehouse_id=None):
+    """الرصيد الدفتري للقطة البند: رصيد التشغيلة وحدها إن حُددت، وإلا رصيد
+    المخزن الصريح على التسوية إن حُدد، وإلا مجموع أرصدة الفرع — نفس نطاق
+    مقارنة الترحيل في كل حالة."""
+    if batch is not None:
+        return batch.quantity
+    rows = Stock.objects.filter(company=company, branch=branch, product=product)
+    if warehouse_id is not None:
+        rows = rows.filter(warehouse_id=warehouse_id)
+    return rows.aggregate(total=models_Sum("quantity"))["total"] or Decimal("0")
+
+
 @transaction.atomic
 def post_stock_adjustment(
     adjustment: StockAdjustment, *, created_by=None, count_session=None, warehouse=None, location=None

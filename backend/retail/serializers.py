@@ -2245,7 +2245,6 @@ class StockTransferSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMix
         return instance
 
     def create(self, validated_data):
-
         lines_data = validated_data.pop("lines", [])
         if not lines_data:
             raise serializers.ValidationError("التحويل يحتاج بندًا واحدًا على الأقل.")
@@ -2341,6 +2340,7 @@ class StockAdjustmentSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
         return attrs
 
     def create(self, validated_data):
+        from .services import _system_quantity_for_line
 
         lines_data = validated_data.pop("lines", [])
         if not lines_data:
@@ -2356,25 +2356,9 @@ class StockAdjustmentSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
                 # كان أول صف أصغر من المجموع فيُرفض الترحيل دائمًا برسالة
                 # «تغيّر الرصيد الدفتري منذ الجرد».
                 batch = line_data.get("batch")
-                if batch is not None:
-                    # بند تشغيلة: الدفتري رصيد التشغيلة وحدها (نفس ما
-                    # تقارنه الخدمة عند الترحيل) — إجمالي الفرع هنا كان
-                    # يجعل الترحيل يُرفض دائمًا «تغيّر الرصيد الدفتري»
-                    # متى كان للمنتج أكثر من تشغيلة.
-                    system_quantity = batch.quantity
-                elif adjustment.warehouse_id:
-                    # مخزن صريح على التسوية: الدفتري رصيد ذلك المخزن وحده
-                    # (نفس نطاق المقارنة عند الترحيل)، لا إجمالي الفرع.
-                    system_quantity = Stock.objects.filter(
-                        company=company,
-                        branch=adjustment.branch,
-                        product=product,
-                        warehouse_id=adjustment.warehouse_id,
-                    ).aggregate(total=Sum("quantity"))["total"] or Decimal("0")
-                else:
-                    system_quantity = Stock.objects.filter(
-                        company=company, branch=adjustment.branch, product=product
-                    ).aggregate(total=Sum("quantity"))["total"] or Decimal("0")
+                system_quantity = _system_quantity_for_line(
+                    company, adjustment.branch, product, batch, warehouse_id=adjustment.warehouse_id
+                )
                 StockAdjustmentLine.objects.create(
                     adjustment=adjustment,
                     product=product,
@@ -2386,45 +2370,51 @@ class StockAdjustmentSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
         return adjustment
 
     def update(self, instance, validated_data):
-        """تعديل مسودة تسوية: بنودها تُستبدل، والدفتري يُعاد حسابه.
+        """تعديل التسوية: بنودها ولقطاتها محمية (بند جديد 2026-12-18).
 
-        المسلسل بلا update كان يرمي NotImplementedError (500) عند تعديل
-        بنود تسوية عبر API. التعديل مقصور على المسودة: التسوية المرحّلة
-        لها قيد وحركات مخزون، وتصحيحها بتسوية معاكسة لا بتعديل بنودها.
+        - `lines` غير قابلة للتعديل بعد الإنشاء: الكتابة المتداخلة كانت
+          ترمي 500 من `RelatedManager.set()` وتترك `system_quantity` لقطة
+          قديمة — التصحيح بإنشاء تسوية معاكسة لا بتعديل اللقطات.
+        - مستند مرحّل: تغيير الفرع أو النوع مرفوض — الحركة والقيد في
+          الفرع القديم، فتغيير الرأس يجعل المستند يخالف أثره.
+        - مسودة بتغيير فرع: تُعاد لقطة `system_quantity` لكل بند من الفرع
+          الجديد، وإلا رُحّلت التسوية على فرع لم يُجرَد.
         """
-        lines_data = validated_data.pop("lines", None)
+        from .services import _system_quantity_for_line
+
+        if "lines" in validated_data:
+            raise serializers.ValidationError(
+                {"lines": "بنود التسوية لا تُعدَّل بعد الإنشاء — اعكس التسوية أو أنشئ تسوية معاكسة."}
+            )
+        old_branch = instance.branch
+        new_branch = validated_data.get("branch", instance.branch)
+        new_kind = validated_data.get("kind", instance.kind)
+        structural = new_branch != instance.branch or new_kind != instance.kind
+        if structural and instance.status != StockAdjustment.Status.DRAFT:
+            raise serializers.ValidationError(
+                {"branch": "لا يمكن تغيير فرع أو نوع تسوية مرحّلة — اعكس التسوية أو أنشئ معاكسة."}
+            )
         with transaction.atomic():
-            # الفحص على صف مقفول داخل المعاملة لا على نسخة قديمة خارجها:
-            # تعديل متزامن مع ترحيل كان يمرّ على حالة DRAFT قديمة فيعدّل
-            # بنود تسوية رُحّلت للتو.
-            locked = StockAdjustment.objects.select_for_update().get(pk=instance.pk)
-            if locked.status != StockAdjustment.Status.DRAFT:
-                raise serializers.ValidationError("لا يمكن تعديل بنود تسوية مرحّلة — أنشئ تسوية معاكسة.")
-            instance = locked
-            for field, value in validated_data.items():
-                setattr(instance, field, value)
-            instance.save()
-            if lines_data is not None:
-                if not lines_data:
-                    raise serializers.ValidationError("التسوية تحتاج بندًا واحدًا على الأقل.")
-                instance.lines.all().delete()
-                for line_data in lines_data:
-                    product = line_data["product"]
-                    batch = line_data.get("batch")
-                    if batch is not None:
-                        system_quantity = batch.quantity
-                    else:
-                        system_quantity = Stock.objects.filter(
-                            company=instance.company, branch=instance.branch, product=product
-                        ).aggregate(total=Sum("quantity"))["total"] or Decimal("0")
-                    StockAdjustmentLine.objects.create(
-                        adjustment=instance,
-                        product=product,
-                        system_quantity=system_quantity,
-                        counted_quantity=line_data["counted_quantity"],
-                        batch=batch,
+            adjustment = super().update(instance, validated_data)
+            if adjustment.branch_id != old_branch.pk:
+                # لقطة جديدة من الفرع الجديد — نفس منطق الإنشاء تمامًا.
+                for line in adjustment.lines.select_related("product", "batch"):
+                    locked_batch = line.batch
+                    if line.batch_id:
+                        # القفل ثم القراءة من الصف المقفول — لا من كائن
+                        # محمَّل قبل القفل (وإلا القفل بلا أثر على اللقطة).
+                        from retail.models import ProductBatch
+
+                        locked_batch = ProductBatch.objects.select_for_update().get(pk=line.batch_id)
+                    line.system_quantity = _system_quantity_for_line(
+                        adjustment.company,
+                        adjustment.branch,
+                        line.product,
+                        locked_batch,
+                        warehouse_id=adjustment.warehouse_id,
                     )
-        return instance
+                    line.save(update_fields=["system_quantity"])
+        return adjustment
 
 
 # ---------------------------------------------------------------------------

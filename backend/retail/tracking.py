@@ -196,7 +196,7 @@ def consume_batch(batch, quantity, *, product=None, branch=None, company=None):
     return locked
 
 
-def consume_batch_fifo(*, company, branch, product, quantity, skip_expired=False):
+def consume_batch_fifo(*, company, branch, product, quantity, skip_expired=False, on_date=None):
     """خصم كمية من تشغيلات المنتج بأقدم صلاحية أولًا (لمرتجع شراء/
     تحويل بلا تشغيلة محددة) — يعيد [(batch, qty)] المستهلكة.
 
@@ -204,6 +204,10 @@ def consume_batch_fifo(*, company, branch, product, quantity, skip_expired=False
     ولازم يقدروا يخرجوا بضاعة منتهية من المخزن (رد للمورد أو نقل بين
     مخزنين). ``skip_expired=True`` لمسارات الصرف/البيع (صرف دواء من روشتة،
     صرف مواد لمشروع) فلا تُصرف منتهية أبدًا.
+
+    on_date: تاريخ المستند الذي يحكم الانتهاء — مستند مؤرخ قبل انتهاء
+    التشغيلة يُصرف منها ولو أُدخل بعد انتهائها، ومؤرخ بعده يُستبعد. بلا
+    تاريخ يُحكم بتاريخ اليوم.
     """
     quantity = Decimal(str(quantity))
     remaining = quantity
@@ -221,7 +225,7 @@ def consume_batch_fifo(*, company, branch, product, quantity, skip_expired=False
     # فحص الكفاية قبل أي خصم: الرفض لا يغيّر رصيد أي تشغيلة
     # حتى لو استُدعي خارج معاملة ذرية.
     if skip_expired:
-        batches = [b for b in batches if not b.is_expired]
+        batches = [b for b in batches if not b.is_expired_on(on_date)]
     available = sum((b.quantity for b in batches), Decimal("0"))
     if available < quantity:
         raise ValueError(f"رصيد تشغيلات {product.name} غير كافٍ (المطلوب {quantity}، المتاح {available}).")
@@ -381,7 +385,7 @@ def move_serials(*, to_branch, serial_numbers, company, product, from_branch=Non
     return rows
 
 
-def consume_tracked_stock(*, company, branch, product, quantity):
+def consume_tracked_stock(*, company, branch, product, quantity, on_date=None):
     """صرف داخلي لكمية من منتج متتبع (صرف دواء من روشتة، صرف مواد لمشروع).
 
     المنتج المتتبع بالتشغيلة يُصرف من تشغيلات الفرع بأقدم صلاحية أولًا
@@ -398,7 +402,14 @@ def consume_tracked_stock(*, company, branch, product, quantity):
     if mode == Product.TrackingMode.BATCH:
         # صرف داخلي (دواء من روشتة، مواد لمشروع) ليس نقلًا ولا ردًّا للمورد:
         # لا يُصرف من تشغيلة منتهية.
-        consume_batch_fifo(company=company, branch=branch, product=product, quantity=quantity, skip_expired=True)
+        consume_batch_fifo(
+            company=company,
+            branch=branch,
+            product=product,
+            quantity=quantity,
+            skip_expired=True,
+            on_date=on_date,
+        )
         return []
     if mode == Product.TrackingMode.SERIAL:
         if quantity != quantity.to_integral_value():

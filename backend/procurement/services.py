@@ -14,7 +14,7 @@ from audit.services import log_action
 from core.numbering import assign_number, assert_not_before_last_numbered
 from core.services import assert_not_self_approval, next_number
 from purchasing.services import compute_totals
-from retail.costing import resolve_cost_method
+from retail.costing import COST8, resolve_cost_method
 from treasury.services import post_treasury_transaction
 
 from .models import (
@@ -397,6 +397,24 @@ def compute_landed_allocations(doc) -> list:
             # فيُقدَّر المتبقي من الاستلام بما لا يتجاوز رصيد ذلك
             # المخزن وحده (لا مخزن آخر ولا مجموع الفرع).
             on_hand = stock.quantity if stock is not None else Decimal("0")
+            if on_hand > 0:
+                # بضاعة دخلت المخزن بعد تاريخ الفاتورة ليست من كميتها:
+                # بيع كامل ثم إعادة تموين كان يجعل الكمية الجديدة «متبقية»
+                # من هذه الفاتورة، فتُرسمل التكلفة الإضافية على بضاعة
+                # أخرى بدل تكلفة مبيعات البضاعة المبيعة (M-083).
+                from django.db.models import Sum as _Sum
+
+                from retail.models import StockMovement as _Movement
+
+                later_receipts = _Movement.objects.filter(
+                    company=doc.company,
+                    branch=doc.branch,
+                    warehouse_id=warehouse_id,
+                    product=product,
+                    kind=_Movement.Kind.PURCHASE_RECEIPT,
+                    movement_date__gt=invoice.invoice_date,
+                ).aggregate(total=_Sum("quantity"))["total"] or Decimal("0")
+                on_hand = max(on_hand - later_receipts, Decimal("0"))
             stock_key = stock.pk if stock is not None else (warehouse_id, product.pk)
             unclaimed = max(on_hand - claimed_stock_qty.get(stock_key, Decimal("0")), Decimal("0"))
             remaining = min(unclaimed, line.quantity)
@@ -415,7 +433,7 @@ def compute_landed_allocations(doc) -> list:
                     old_avg = _avg_unit_cost(stock, product) if stock is not None else Decimal("0")
                 if stock is not None and stock.quantity > 0:
                     new_avg = ((stock.quantity * old_avg + unit_extra * remaining) / stock.quantity).quantize(
-                        COST4, rounding=ROUND_HALF_UP
+                        COST8, rounding=ROUND_HALF_UP
                     )
                 else:
                     new_avg = old_avg
@@ -719,7 +737,7 @@ def reverse_landed_cost(doc, user=None):
                 # نفس القاعدة على المتوسط: طرح نصيب المستند لا إعادة
                 # المتوسط القديم المطلق (يلو يمسح تعديلاً لاحقاً).
                 delta = alloc.new_unit_cost - alloc.old_unit_cost
-                stock.average_cost = max(Decimal("0"), stock.average_cost - delta).quantize(Decimal("0.0001"))
+                stock.average_cost = max(Decimal("0"), stock.average_cost - delta).quantize(COST8)
                 stock.average_cost_initialized = True
                 stock.save(update_fields=["average_cost", "average_cost_initialized"])
         if alloc.batch_number and alloc.batch_unit_delta:

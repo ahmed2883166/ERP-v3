@@ -266,7 +266,9 @@ class Stock(models.Model):
     )
     quantity = models.DecimalField("الكمية", max_digits=14, decimal_places=3, default=Decimal("0"))
     # متوسط التكلفة المرجح المتحرك لهذا المخزن (لطريقة AVG) — يُعاد حسابه عند كل استلام.
-    average_cost = models.DecimalField("متوسط التكلفة", max_digits=14, decimal_places=4, default=Decimal("0"))
+    # 8 منازل: التقريب للقرش يقع عند العرض/الترحيل فقط. أربع منازل كانت
+    # تُراكم فرق قرش بين مجموع تكلفة الصرف وقيمة المخزون المتبقي (L-040).
+    average_cost = models.DecimalField("متوسط التكلفة", max_digits=18, decimal_places=8, default=Decimal("0"))
     # متوسط صفر قد يكون صحيحًا (تخفيض NRV كامل) أو غير مهيأ (رصيد
     # قديم بلا متوسط فيُقيَّم بسعر الشراء) — العلم يفرّق بينهما.
     average_cost_initialized = models.BooleanField("متوسط التكلفة مهيأ", default=False)
@@ -1406,6 +1408,16 @@ class StockTransfer(NumberedDocumentMixin, models.Model):
     # علم فرق: أُغلق الاستلام بنقص عن المشحون — النقص باقٍ في
     # المخزن العابر ومُسجَّل على بنود الاستلام، لا يُمتص بصمت.
     has_discrepancy = models.BooleanField("يوجد فرق استلام (نقص)", default=False)
+    # تحويل عكسي: مستند جديد يرجّع الكمية من الوجهة إلى المصدر ومربوط
+    # بالأصل — التحويل المرحّل/المستلم لا يُحذف ولا يُعدَّل.
+    reverses = models.ForeignKey(
+        "self",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="يعكس التحويل",
+        related_name="reversals",
+    )
     notes = models.TextField("ملاحظات", blank=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -1527,6 +1539,16 @@ class StockAdjustment(NumberedDocumentMixin, models.Model):
         related_name="stock_adjustment",
     )
     notes = models.TextField("ملاحظات", blank=True)
+    # التسوية العكسية: مستند جديد يعكس أثر هذه التسوية في المخزون والقيد،
+    # مربوط بالأصل — لا حذف ولا تعديل لمستند مرحّل.
+    reverses = models.ForeignKey(
+        "self",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="يعكس التسوية",
+        related_name="reversals",
+    )
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,

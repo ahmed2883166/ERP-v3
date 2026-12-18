@@ -15,7 +15,7 @@ from partners.models import PaymentTerm
 from partners.services import create_customer_with_opening
 from permissions.services import assign_role, seed_default_roles
 from retail.models import Product, Stock
-from retail.services import customer_outstanding
+from retail.services import create_customer_advance, customer_outstanding
 from treasury.models import TreasuryAccount
 
 
@@ -132,6 +132,24 @@ class CustomerDiscountAndCreditTests(TestCase):
         resp = self._post_approved(resp.data["id"])
         self.assertEqual(resp.status_code, 400, resp.content)
         self.assertIn("حد الائتمان", str(resp.data))
+
+    def test_credit_limit_counts_allocatable_advance(self):
+        # دفعة مقدمة 150 تغطي جزءًا من فاتورة 200 وحد الائتمان 100:
+        # المستحق الصافي 50 فقط، فالبيع مغطى ولا يُرفض (M-087).
+        customer = self._customer(name="عميل", credit_limit=Decimal("100"))
+        create_customer_advance(
+            company=self.company,
+            branch=self.branch,
+            customer=customer,
+            treasury_account=self.cash,
+            amount=Decimal("150"),
+            advance_date=datetime.date.today(),
+            created_by=self.user,
+        )
+        resp = self._create_invoice(customer)
+        self.assertEqual(resp.status_code, 201, resp.content)
+        resp = self._post_approved(resp.data["id"])
+        self.assertEqual(resp.status_code, 200, resp.content)
 
     def test_credit_limit_override_with_approve_permission(self):
         customer = self._customer(name="عميل", credit_limit=Decimal("100"))

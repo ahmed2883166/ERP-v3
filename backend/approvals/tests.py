@@ -99,6 +99,17 @@ class ApprovalTests(TestCase):
     # ---------------------------------------------------------- مساعدات
     def _set_policy(self, **caps):
         resp = self.client.put("/api/approvals/policy/", caps, format="json")
+        if resp.status_code == 202:
+            # رفع حد الخصم يحتاج اعتماد مستخدم آخر (فصل مهام) — يعتمده
+            # المعتمِد ثم تُقرأ السياسة المطبقة.
+            from approvals.models import FinancialApprovalRequest
+            from approvals.services import approve_approval_request
+
+            approval = FinancialApprovalRequest.objects.get(pk=resp.data["approval_request"]["id"])
+            approve_approval_request(approval, user=self.approver)
+            resp = self.client.get("/api/approvals/policy/")
+            self.assertEqual(resp.status_code, 200, resp.content)
+            return resp.data
         self.assertEqual(resp.status_code, 200, resp.content)
         return resp.data
 

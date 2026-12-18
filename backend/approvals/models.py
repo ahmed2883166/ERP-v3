@@ -98,6 +98,9 @@ class FinancialApprovalRequest(models.Model):
         TREASURY_MOVEMENT = "TREASURY_MOVEMENT", "حركة خزينة"
         TREASURY_TRANSFER = "TREASURY_TRANSFER", "تحويل خزينة"
         ASSET_PURCHASE = "ASSET_PURCHASE", "شراء أصول"
+        # رفع حد الخصم يفتح صلاحية على الشركة كلها: يمر على نفس بوابة
+        # الاعتماد (فصل مهام) بدل أن يرفعه المستخدم وينتفع به بنفسه.
+        DISCOUNT_POLICY = "DISCOUNT_POLICY", "سياسة الخصم"
 
     class Status(models.TextChoices):
         DRAFT = "DRAFT", "مسودة"

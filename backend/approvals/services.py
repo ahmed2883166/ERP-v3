@@ -19,6 +19,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from django.db import connection, transaction
 from django.utils import timezone
+from django.utils.timezone import timedelta
 from rest_framework.exceptions import PermissionDenied
 
 from audit.services import audit_values, log_action, log_model_change
@@ -205,6 +206,13 @@ def resolve_document(company, doc_type: str, document_id: int):
             "amount": str(doc.amount),
         }
         return doc, snapshot, doc.amount, Decimal("0"), Decimal("0")
+    if doc_type == DOC.DISCOUNT_POLICY:
+        policy = DiscountApprovalPolicy.objects.filter(company=company, pk=document_id).first()
+        if policy is None:
+            raise ValueError("سياسة الخصم غير موجودة.")
+        snapshot = {"number": f"سياسة خصم #{policy.pk}", **discount_policy_snapshot(policy)}
+        # لا مبلغ ولا خصم على المستند: الطلب يغطي تغيير الحدود نفسها.
+        return policy, snapshot, Decimal("0"), Decimal("0"), Decimal("0")
     if doc_type == DOC.TREASURY_MOVEMENT:
         doc = (
             TreasuryTransaction.objects.filter(company=company, pk=document_id)
@@ -454,6 +462,11 @@ def enforce_discount_cap(invoice, doc_type: str) -> None:
 # ------------------------------------------------------- دورة طلب الاعتماد
 MAX_REQUESTED_AMOUNT_DIGITS = 15
 
+# مدة صلاحية الاعتماد الذي يفتح صلاحية (رفع حد خصم/تجاوز حد/استثناء سعر):
+# بعده الطلب «منتهي» ويحتاج المستند طلبًا جديدًا. اعتماد ترحيل المستند
+# نفسه (sign-off) لا ينتهي: مربوط بمستنده لا بزمن.
+APPROVAL_VALIDITY_DAYS = 30
+
 
 def parse_requested_amount(raw, *, total=None) -> Decimal:
     """المبلغ المطلوب من الطلب: Decimal صالح ومقرَّب للقرش.
@@ -642,6 +655,122 @@ def submit_approval_request(req: FinancialApprovalRequest, *, user=None):
     return req
 
 
+def request_discount_policy_change(company, proposed: dict, *, user=None, reason=""):
+    """طلب اعتماد لرفع حد خصم — يمر على بوابة فصل المهام.
+
+    رفع الحد ثم الانتفاع به بيد واحدة كان يمرّ بلا اعتماد (مسجل فقط):
+    يرفع الحد إلى 100%، يخصم ويرحّل، ثم يعيده. الرفع صار طلب اعتماد
+    يعتمده مستخدم آخر، والقيم المقترحة محفوظة في لقطة الطلب.
+    """
+    policy = DiscountApprovalPolicy.objects.filter(company=company).first()
+    if policy is None:
+        raise ValueError("لا توجد سياسة خصم لهذه الشركة — أنشئها أولًا.")
+    reason = str(reason or "").strip() or "رفع حد الخصم يحتاج اعتماد مستخدم آخر."
+    req = create_approval_request(
+        company,
+        doc_type=FinancialApprovalRequest.DocType.DISCOUNT_POLICY,
+        document_id=policy.pk,
+        user=user,
+        reason=reason,
+    )
+    req.snapshot = {
+        **(req.snapshot or {}),
+        "before": discount_policy_snapshot(policy),
+        "proposed": {key: str(value) if value is not None else None for key, value in proposed.items()},
+    }
+    req.status = FinancialApprovalRequest.Status.PENDING
+    req.save(update_fields=["snapshot", "status"])
+    return req
+
+
+def _policy_field_value(field, value):
+    """قيمة حقل سياسة الخصم من لقطة نصية: Decimal للحدود، bool للتفعيل."""
+    if field == "is_active":
+        return value in (True, "True", "true", 1, "1")
+    return None if value in (None, "") else Decimal(str(value))
+
+
+def _apply_discount_policy_change(req: FinancialApprovalRequest, proposed: dict) -> None:
+    """تطبيق حدود الخصم المعتمدة على السياسة (داخل معاملة الاعتماد).
+
+    proposed يُقرأ قبل إعادة كتابة لقطة الطلب بلقطة المستند الحالية.
+    """
+    if not proposed:
+        return
+    policy = DiscountApprovalPolicy.objects.select_for_update().filter(company=req.company, pk=req.document_id).first()
+    if policy is None:
+        return
+    before = discount_policy_snapshot(policy)
+    for field, value in proposed.items():
+        if field not in DISCOUNT_POLICY_AUDIT_FIELDS:
+            continue
+        setattr(policy, field, _policy_field_value(field, value))
+    policy.save()
+    log_discount_policy_change(policy, user=req.approved_by, before=before)
+
+
+def approval_is_expired(req: FinancialApprovalRequest, *, now=None) -> bool:
+    """هل انتهت صلاحية اعتماد يفتح صلاحية (٣٠ يومًا من تاريخ الاعتماد)؟
+
+    اعتماد ترحيل مستند نفسه (sign-off) لا ينتهي بمضي الوقت — مربوط
+    بمستنده. المدة تنطبق على الاعتمادات التي تفتح صلاحية على الشركة.
+    """
+    if req.doc_type != FinancialApprovalRequest.DocType.DISCOUNT_POLICY:
+        return False
+    if req.status != FinancialApprovalRequest.Status.APPROVED or req.approved_at is None:
+        return False
+    now = now or timezone.now()
+    return req.approved_at < (now - timedelta(days=APPROVAL_VALIDITY_DAYS))
+
+
+def expire_stale_approvals(company=None) -> int:
+    """تعليم الاعتمادات المنتهية EXPIRED وإرجاع السياسة لحدودها السابقة.
+
+    يُستدعى عند قراءة/تعديل سياسة الخصم وعند عرض الطلبات — بلا مهمة
+    مجدولة. يعيد عدد الطلبات التي انتهت.
+    """
+    cutoff = timezone.now() - timedelta(days=APPROVAL_VALIDITY_DAYS)
+    qs = FinancialApprovalRequest.objects.filter(
+        doc_type=FinancialApprovalRequest.DocType.DISCOUNT_POLICY,
+        status=FinancialApprovalRequest.Status.APPROVED,
+        approved_at__lt=cutoff,
+    )
+    if company is not None:
+        qs = qs.filter(company=company)
+    expired = 0
+    for candidate in list(qs):
+        with transaction.atomic():
+            req = _lock_approval_request(candidate)
+            if req.status != FinancialApprovalRequest.Status.APPROVED or not approval_is_expired(req):
+                continue
+            before = (req.snapshot or {}).get("before") or {}
+            policy = (
+                DiscountApprovalPolicy.objects.select_for_update()
+                .filter(company=req.company, pk=req.document_id)
+                .first()
+            )
+            if policy is not None and before:
+                current = discount_policy_snapshot(policy)
+                for field, value in before.items():
+                    if field in DISCOUNT_POLICY_AUDIT_FIELDS:
+                        setattr(policy, field, _policy_field_value(field, value))
+                policy.save()
+                log_discount_policy_change(policy, user=None, before=current)
+            req.status = FinancialApprovalRequest.Status.EXPIRED
+            req.save(update_fields=["status"])
+            log_action(
+                user=None,
+                company=req.company,
+                action="expire",
+                resource_type="financial_approval_request",
+                object_id=req.pk,
+                label=req.document_number,
+                details={"validity_days": APPROVAL_VALIDITY_DAYS},
+            )
+            expired += 1
+    return expired
+
+
 def _lock_approval_request(req: FinancialApprovalRequest) -> FinancialApprovalRequest:
     """إعادة جلب الطلب وقفله قبل قراءة حالته واتخاذ القرار.
 
@@ -675,6 +804,10 @@ def approve_approval_request(req: FinancialApprovalRequest, *, user=None):
     """
     original = req
     req = _lock_approval_request(req)
+    # لقطة الطلب تُعاد كتابتها بلقطة المستند أدناه، فتُقرأ القيم المقترحة
+    # (لطلب رفع حد الخصم) قبل ذلك.
+    policy_change = (req.snapshot or {}).get("proposed") or {}
+    policy_change_before = (req.snapshot or {}).get("before") or {}
     if req.status != FinancialApprovalRequest.Status.PENDING:
         raise ValueError("لا يمكن اعتماد طلب ليس بانتظار الاعتماد.")
     _require_approver(user, req.company)
@@ -713,6 +846,11 @@ def approve_approval_request(req: FinancialApprovalRequest, *, user=None):
     req.discount_pct = pct
     req.discount_amount = amount
     req.snapshot = snapshot
+    if req.doc_type == FinancialApprovalRequest.DocType.DISCOUNT_POLICY and policy_change:
+        # لقطة المستند لا تمحو حدود السياسة قبل/بعد: بها يُرجَع الحد
+        # عند انتهاء صلاحية الاعتماد.
+        req.snapshot = {**snapshot, "before": policy_change_before, "proposed": policy_change}
+        _apply_discount_policy_change(req, policy_change)
     req.status = FinancialApprovalRequest.Status.APPROVED
     req.approved_by = user
     req.approved_at = timezone.now()

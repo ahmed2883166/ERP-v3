@@ -1,5 +1,7 @@
 """واجهات الاعتمادات المالية: سياسة الخصم + طلبات الاعتماد العامة."""
 
+from decimal import Decimal, InvalidOperation
+
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -13,6 +15,7 @@ from .serializers import (
     FinancialApprovalRequestSerializer,
 )
 from .services import (
+    DISCOUNT_POLICY_AUDIT_FIELDS,
     approval_branch_q,
     cancel_approval_request,
     approval_request_snapshot,
@@ -42,6 +45,41 @@ DISCOUNT_POLICY_IGNORED_FIELDS = (
     "payment_max_discount_pct",
     "payment_max_discount_amount",
 )
+
+
+def _as_decimal(value):
+    """قيمة حد الخصم Decimal أو None (بلا حد)."""
+    if value in (None, ""):
+        return None
+    try:
+        return Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+
+
+def _raised_limits(policy, validated) -> dict:
+    """الحدود التي يرتفع بها الطلب عن السياسة الحالية.
+
+    الرفع = رقم أكبر، أو إزالة حد (None = بلا حد). الخفض والمساواة
+    والإبقاء على None ليس رفعًا.
+    """
+    raised = {}
+    for field in DISCOUNT_POLICY_AUDIT_FIELDS:
+        if field not in validated:
+            continue
+        new_value = validated[field]
+        old_value = getattr(policy, field)
+        if field == "is_active":
+            # تفعيل السياسة بعد تعطيلها يفعّل حدودًا كانت معطّلة، وهو
+            # تضييق لا رفع — ولا يحتاج اعتمادًا.
+            continue
+        new_dec = _as_decimal(new_value)
+        old_dec = _as_decimal(old_value)
+        if new_dec is None and old_dec is not None:
+            raised[field] = None
+        elif new_dec is not None and (old_dec is None or new_dec > old_dec):
+            raised[field] = new_dec
+    return raised
 
 
 class DiscountPolicyView(APIView):
@@ -85,6 +123,27 @@ class DiscountPolicyView(APIView):
         payload = {key: value for key, value in request.data.items() if key not in DISCOUNT_POLICY_IGNORED_FIELDS}
         serializer = DiscountApprovalPolicySerializer(policy, data=payload, partial=True)
         serializer.is_valid(raise_exception=True)
+        # رفع حد الخصم يفتح صلاحية على الشركة كلها: يمر على بوابة فصل
+        # المهام (اعتماد مستخدم آخر) بدل أن يرفعه المستخدم وينتفع به ثم
+        # يعيده. خفض الحد أو إنشاء أول سياسة (تضييق) لا يحتاج اعتمادًا.
+        raised = _raised_limits(policy, serializer.validated_data) if policy is not None else {}
+        if raised:
+            from .services import request_discount_policy_change
+
+            try:
+                approval = request_discount_policy_change(
+                    company, raised, user=request.user, reason=request.data.get("reason") or ""
+                )
+            except ValueError as exc:
+                return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+            return Response(
+                {
+                    "detail": "رفع حد الخصم يحتاج اعتماد مستخدم آخر — أُنشئ طلب اعتماد على السياسة.",
+                    "approval_request": FinancialApprovalRequestSerializer(approval).data,
+                    "proposed": raised,
+                },
+                status=status.HTTP_202_ACCEPTED,
+            )
         serializer.save(company=company, updated_by=request.user)
         log_discount_policy_change(serializer.instance, user=request.user, before=before)
         return Response(serializer.data)

@@ -560,6 +560,19 @@ def withholding_tax_report(company: Company, date_from, date_to, branch=None) ->
 # الفواتير التي تدخل بحساب الفترة لا بالرصيد الافتتاحي.
 VAT_RETURN_SOURCES = ("vat_settlement", "vat_adjustment")
 
+# حركات 2100 التي ليست ضريبة جديدة على مستندات: سداد إقرار، تسويته اليدوية،
+# حركة خزينة مرتبطة بسداد ضريبة. تُستبعد من حارس ترتيب التقديم وإلا صار كل
+# سداد «شهرًا غير مقدَّم» يمنع التقديم إلى الأبد.
+# أنواع المصدر التي تُنشئها **تسوية/سداد/تعديل الإقرار** نفسها، لا مستندًا
+# ضريبيًا: تُستبعد بمرجعها لا بنوع حركة الخزينة. استبعاد "treasury_transaction"
+# و"treasury_reversal" كان واسعًا وصامتًا: أي مستند يقيّد ضريبته داخل قيد
+# خزينة (كمسار المطعم) كان يختفي من الحارس بلا أثر.
+VAT_NON_TAX_MOVEMENT_SOURCES = (
+    "vat_settlement",
+    "vat_adjustment",
+    "wht_settlement",
+)
+
 
 def _vat_prior_declared_outstanding(company, period_start, period_end) -> Decimal:
     """المستحق القائم على إقرارات سابقة **لحظة أول يوم** في الفترة.
@@ -672,10 +685,13 @@ def vat_opening_balance(company: Company, period_start, period_end=None) -> Deci
     return _to_cents(credit - debit)
 
 
-def _vat_account_movements(company, period_start, period_end, source_types=None) -> Decimal:
-    """صافي حركات 2100 داخل الفترة (دائن − مدين) من القيود الفعّالة."""
-    from django.db.models import Sum
+def vat_ledger_lines(company, period_start, period_end, source_types=None):
+    """سطور 2100 داخل الفترة — **مصدر الوقائع الوحيد** للإقرار وللحارس معًا.
 
+    كل من يحكم على «هل في هذه الفترة حركة ضريبة» يقرأ من هنا: حساب
+    الضريبة المربوط للشركة، والقيود الفعّالة (مرحّلة + معكوسة). لو بنى
+    الحارس تجميعًا موازيًا لاختلف الاثنان يوم يتغير تعريف الحركة.
+    """
     from accounting.models import JournalLine
     from accounting.services import EFFECTIVE_STATUSES, get_or_create_account
 
@@ -688,7 +704,16 @@ def _vat_account_movements(company, period_start, period_end, source_types=None)
     )
     if source_types is not None:
         rows = rows.filter(entry__source_type__in=source_types)
-    totals = rows.aggregate(credit=Sum("credit"), debit=Sum("debit"))
+    return rows
+
+
+def _vat_account_movements(company, period_start, period_end, source_types=None) -> Decimal:
+    """صافي حركات 2100 داخل الفترة (دائن − مدين) من القيود الفعّالة."""
+    from django.db.models import Sum
+
+    totals = vat_ledger_lines(company, period_start, period_end, source_types).aggregate(
+        credit=Sum("credit"), debit=Sum("debit")
+    )
     return _to_cents((totals["credit"] or Decimal("0")) - (totals["debit"] or Decimal("0")))
 
 
@@ -1027,8 +1052,10 @@ def submit_vat_return(vat_return: VatReturn, user=None) -> VatReturn:
     earlier = _earlier_unfiled_vat_month(vat_return.company, vat_return.period_start)
     if earlier is not None:
         raise ValueError(
-            f"قدّم إقرار {earlier} الأول — فيه مستندات ضريبية مرحّلة لم تُعلن بعد، "
-            "وتقديم إقرار الشهر التالي قبلها يجعله تراكميًا فلا يُسوَّى."
+            f"لا يمكن تقديم إقرار {vat_return.period_key} قبل إقرار {earlier}: "
+            f"فيه حركة ضريبة على حساب الضريبة لم تُعلن بعد، وتقديم اللاحق قبلها يضم مبلغها "
+            "في رصيده الافتتاحي فيُعلن مرتين ولا يُسوَّى. (اتساق داخلي بين الإقرارات، "
+            "لا حكم على واجب التقديم نفسه.)"
         )
     # لا تقديم عن فترة لم تنتهِ: الشهر الجاري قد تدخله فواتير بعد التقديم
     # فلا يعود الإقرار يعبّر عن الفترة كلها، وسجل التقديم في التقويم
@@ -1557,45 +1584,102 @@ def cancel_vat_payment(payment: VatReturnPayment, *, reason, user=None) -> VatRe
 
 
 def _earlier_unfiled_vat_month(company, period_start, months_back=24):
-    """أقدم شهر قبل الفترة فيه ضريبة مرحّلة ولا إقرار مقدَّم له — أو None.
+    """أقدم شهر قبل الفترة فيه ضريبة **قائمة** على 2100 ولا إقرار مقدَّم له.
 
-    البحث محدود بـ24 شهرًا: ما قبلها خارج نطاق التقويم الضريبي العملي،
-    وحصر البحث يمنع مسحًا كاملًا للتاريخ عند كل تقديم.
+    حارس اتساق داخلي: تقديم شهر قبل سابقه يضم ضريبة السابق في افتتاحي
+    اللاحق، فيُعلن المبلغ مرتين ويبقى السابق بلا أرقام صحيحة. (ليس قاعدة
+    قانونية ولا إعفاءً من تقديم إقرار صفري — التقديم نفسه شأن التقويم.)
+
+    القاعدة: الشهر معلّق إذا كان فيه سطر على حساب الضريبة **لم يُلغَ داخل
+    الشهر نفسه**:
+    - قيد أُصل في يناير وعُكس في فبراير: يناير يبقى معلّقًا (لا يُشطب
+      بأثر رجعي) وفبراير يحمل أثر العكس.
+    - قيد وعكسه في الشهر نفسه: لا أثر، فلا يمنع.
+    - حركات سداد/تسوية/تعديل الإقرارات ليست ضريبة جديدة: تُستبعد بنوع
+      مصدرها (وليس بنوع حركة الخزينة، وإلا اختفت ضريبة تُقيَّد داخل قيد
+      خزينة كمسار المطعم).
+    - عكس السداد/التسوية (`treasury_reversal`) يُستبعد **بمرجعه** فقط:
+      إن كان القيد الأصلي نفسه من المصادر المستبعدة. عكس حركة خزينة تحمل
+      ضريبة فعلية يظل محسوبًا — وإلا صار كل عكس بابًا خلفيًا.
+
+    أربع قراءات ثابتة: الأشهر المُقدَّمة، سطور 2100 في النافذة، تواريخ عكس
+    القيود المعنية، ونوع مصدر القيود التي تشير إليها سطور العكس (لاستبعاد
+    عكس السداد بمرجعه). لا قراءة لكل قيد: العدد لا ينمو مع حجم الدفتر.
+    البحث محدود بـ24 شهرًا: ما قبلها خارج نطاق التقويم الضريبي العملي.
     """
-    from django.db.models.functions import TruncMonth
+    from accounting.models import JournalEntry
 
-    from purchasing.models import PurchaseInvoice, PurchaseReturn
-    from retail.models import SalesInvoice, SalesReturn
-
-    filed = set(
-        VatReturn.objects.filter(
+    # الأشهر المُقدَّمة من period_start لا من period_key: الصف المنشأ
+    # مباشرةً (اختبارات/استيراد) قد يحمل مفتاحًا فارغًا.
+    filed = {
+        start.strftime("%Y-%m")
+        for start in VatReturn.objects.filter(
             company=company,
             status__in=VAT_FILED_STATUSES,
             period_start__lt=period_start,
-        ).values_list("period_key", flat=True)
+        ).values_list("period_start", flat=True)
+        if start is not None
+    }
+    window_start = period_start - datetime.timedelta(days=31 * months_back)
+    rows = list(
+        vat_ledger_lines(company, window_start, period_start - datetime.timedelta(days=1))
+        .exclude(entry__source_type__in=VAT_NON_TAX_MOVEMENT_SOURCES)
+        .values("entry_id", "entry__entry_date", "entry__reversal_of_id", "entry__source_type")
+        .distinct()
     )
-    start = period_start - datetime.timedelta(days=31 * months_back)
-    months = set()
-    for model, date_field in (
-        (SalesInvoice, "invoice_date"),
-        (SalesReturn, "return_date"),
-        (PurchaseInvoice, "invoice_date"),
-        (PurchaseReturn, "return_date"),
-    ):
-        rows = (
-            model.objects.filter(
+    if not rows:
+        return None
+    # تواريخ عكس القيود الأصلية في النافذة (قراءة واحدة).
+    original_ids = {row["entry_id"] for row in rows if row["entry__reversal_of_id"] is None}
+    reversal_dates = {}
+    if original_ids:
+        reversal_dates = dict(
+            JournalEntry.objects.filter(
                 company=company,
-                status__in=("POSTED", "REVERSED"),
-                tax_total__gt=0,
-                **{f"{date_field}__gte": start, f"{date_field}__lt": period_start},
-            )
-            .annotate(month=TruncMonth(date_field))
-            .values_list("month", flat=True)
-            .distinct()
+                reversal_of_id__in=original_ids,
+                status=JournalEntry.Status.POSTED,
+            ).values_list("reversal_of_id", "entry_date")
         )
-        months |= {m.strftime("%Y-%m") for m in rows if m is not None}
-    pending = sorted(m for m in months if m not in filed)
-    return pending[0] if pending else None
+    # نوع مصدر القيود التي تشير إليها سطور العكس: عكس السداد يُستبعد
+    # بمرجعه لا بوسمه (الوسم treasury_reversal يلبسه أي عكس خزينة).
+    reversal_parent_ids = {row["entry__reversal_of_id"] for row in rows if row["entry__reversal_of_id"] is not None}
+    reversal_parent_sources = {}
+    if reversal_parent_ids:
+        reversal_parent_sources = dict(
+            JournalEntry.objects.filter(company=company, pk__in=reversal_parent_ids).values_list("pk", "source_type")
+        )
+    original_days = {
+        row["entry_id"]: row["entry__entry_date"]
+        for row in rows
+        if row["entry__reversal_of_id"] is None and row["entry__entry_date"] is not None
+    }
+    pending = set()
+    for row in rows:
+        day = row["entry__entry_date"]
+        if day is None:
+            continue
+        month = day.strftime("%Y-%m")
+        if row["entry__reversal_of_id"] is not None:
+            # عكس سداد/تسوية إقرار: الأصل من المصادر المستبعدة، فلا ضريبة
+            # جديدة هنا. المرجع غير الموثّق (قيد أصلي غير موجود) لا يُعفى.
+            if reversal_parent_sources.get(row["entry__reversal_of_id"]) in VAT_NON_TAX_MOVEMENT_SOURCES:
+                continue
+            # سطر عكس: لا أثر له إن كان أصله في الشهر نفسه (الاثنان
+            # يتقاصّان)، ويُحسب إن كان الأصل في شهر أقدم أو خارج النافذة.
+            original = original_days.get(row["entry__reversal_of_id"])
+            if original is not None and original.strftime("%Y-%m") == month:
+                continue
+            pending.add(month)
+            continue
+        reversed_on = reversal_dates.get(row["entry_id"])
+        if reversed_on is not None and reversed_on.strftime("%Y-%m") == month:
+            # قيد وعكسه في الشهر نفسه: لا أثر على الشهر.
+            continue
+        pending.add(month)
+    for month in sorted(pending):
+        if month not in filed:
+            return month
+    return None
 
 
 @transaction.atomic
@@ -1756,10 +1840,26 @@ def create_wht_settlement(company, period_start, period_end, user=None, notes=""
     period_key = f"{period_start:%Y-%m}"
     if WhtSettlement.objects.filter(company=company, period_key=period_key).exists():
         raise ValueError(f"يوجد مستند تسوية لشهر {period_key} بالفعل — لا يُنشأ مستندان لنفس الفترة.")
+    # لقطة قبل انتهاء الفترة تقفل الشهر على فاتورة تُرحَّل بعده: المستند
+    # واحد لكل شهر (قيد وحدة)، فلا مسار لإضافتها بعد الإنشاء — والفترة
+    # تُسوّى بعد انتهائها لا في أثنائها.
+    if period_end >= timezone.localdate():
+        raise ValueError(
+            f"فترة {period_key} لم تنتهِ بعد (آخر يوم {period_end}) — أنشئ مستند التسوية بعد انتهائها، "
+            "وإلا بقيت فاتورة تُرحَّل لاحقًا خارج المستند بلا مسار لإضافتها."
+        )
     report = withholding_tax_report(company, period_start, period_end)
     rows = report.get("suppliers") or []
     if not rows:
         raise ValueError("لا يوجد خصم منبع على فواتير شراء مرحّلة في هذه الفترة — لا شيء يُسوّى.")
+    # إجمالي صفري أو سالب (مرتجع وحده بلا فواتير) مستند بلا مضمون: لا
+    # يُسدَّد ولا يُطالب به، ويقفل الشهر على الفواتير التي تُرحَّل بعده.
+    net_total = _to_cents(sum((Decimal(str(row.get("wht_amount") or "0")) for row in rows), Decimal("0")))
+    if net_total <= 0:
+        raise ValueError(
+            f"إجمالي خصم المنبع في {period_key} صفر أو سالب ({net_total}) — لا مستند تسوية على صافي مرتجعات. "
+            "راجع فواتير الفترة ثم أنشئ المستند بعد ترحيلها."
+        )
     settlement = WhtSettlement.objects.create(
         company=company,
         period_key=period_key,

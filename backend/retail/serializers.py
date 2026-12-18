@@ -2340,6 +2340,51 @@ class StockAdjustmentSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
             raise serializers.ValidationError("لا يمكن تعديل تسوية غير مسودة.")
         return attrs
 
+    def create(self, validated_data):
+
+        lines_data = validated_data.pop("lines", [])
+        if not lines_data:
+            raise serializers.ValidationError("التسوية تحتاج بندًا واحدًا على الأقل.")
+        validated_data.setdefault("adjustment_date", timezone.localdate())
+        with transaction.atomic():
+            company = validated_data["company"]
+            adjustment = StockAdjustment.objects.create(**validated_data)
+            for line_data in lines_data:
+                product = line_data["product"]
+                # الدفتري = مجموع أرصدة الفرع (نفس نطاق مقارنة الترحيل في
+                # الخدمة) لا صف Stock واحد: منتج له رصيد في أكثر من مخزن
+                # كان أول صف أصغر من المجموع فيُرفض الترحيل دائمًا برسالة
+                # «تغيّر الرصيد الدفتري منذ الجرد».
+                batch = line_data.get("batch")
+                if batch is not None:
+                    # بند تشغيلة: الدفتري رصيد التشغيلة وحدها (نفس ما
+                    # تقارنه الخدمة عند الترحيل) — إجمالي الفرع هنا كان
+                    # يجعل الترحيل يُرفض دائمًا «تغيّر الرصيد الدفتري»
+                    # متى كان للمنتج أكثر من تشغيلة.
+                    system_quantity = batch.quantity
+                elif adjustment.warehouse_id:
+                    # مخزن صريح على التسوية: الدفتري رصيد ذلك المخزن وحده
+                    # (نفس نطاق المقارنة عند الترحيل)، لا إجمالي الفرع.
+                    system_quantity = Stock.objects.filter(
+                        company=company,
+                        branch=adjustment.branch,
+                        product=product,
+                        warehouse_id=adjustment.warehouse_id,
+                    ).aggregate(total=Sum("quantity"))["total"] or Decimal("0")
+                else:
+                    system_quantity = Stock.objects.filter(
+                        company=company, branch=adjustment.branch, product=product
+                    ).aggregate(total=Sum("quantity"))["total"] or Decimal("0")
+                StockAdjustmentLine.objects.create(
+                    adjustment=adjustment,
+                    product=product,
+                    system_quantity=system_quantity,
+                    counted_quantity=line_data["counted_quantity"],
+                    unit_cost=line_data.get("unit_cost", Decimal("0")),
+                    batch=line_data.get("batch"),
+                )
+        return adjustment
+
     def update(self, instance, validated_data):
         """تعديل مسودة تسوية: بنودها تُستبدل، والدفتري يُعاد حسابه.
 

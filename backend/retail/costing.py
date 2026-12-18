@@ -922,6 +922,7 @@ def consume_stock_detail(
     created_by=None,
     warehouse=None,
     location=None,
+    allow_inactive_warehouse=False,
     batch=None,
     movement_date=None,
 ):
@@ -943,6 +944,7 @@ def consume_stock_detail(
         created_by=created_by,
         warehouse=warehouse,
         location=location,
+        allow_inactive_warehouse=allow_inactive_warehouse,
         batch=batch,
         movement_date=movement_date,
     )

@@ -34,6 +34,7 @@ function Get-ClientConfig {
         port           = 8000
         serve_args     = @("serve", "--host", "0.0.0.0", "--port", "{port}")
         migrate_args   = @("migrate", "--noinput")
+        backup_args    = @("backup_now")
         run_migrations = $true
         license_check  = $true
         db_host        = "127.0.0.1"
@@ -211,6 +212,19 @@ function Start-ErpClient {
     if ($hosts) { Say ("عناوين الشبكة: " + ($hosts.Addresses -join "، ")) }
 
     if ($config.run_migrations) {
+        # نسخة قبل أي تغيير في المخطط: migrate لا رجوع فيه، والنسخة هي شبكة الأمان.
+        $pending = Invoke-ErpManage -Arguments (@($config.migrate_args) + @("--check")) -TimeoutSec 600
+        if ($pending -and $pending.ExitCode -ne 0) {
+            Say "يوجد تحديث للمخطط — نسخة احتياطية قبل التحديث ..."
+            $backupArgs = if ($config.PSObject.Properties.Name -contains "backup_args" -and $config.backup_args) { @($config.backup_args) } else { @("backup_now") }
+            $backup = Invoke-ErpManage -Arguments $backupArgs -TimeoutSec 1800
+            if (-not $backup -or $backup.ExitCode -ne 0) {
+                $detail = if ($backup) { (($backup.Error + " " + $backup.Output).Trim()) } else { "لا نتيجة" }
+                throw (New-ClientError "Migrate" ("تعذّر أخذ نسخة احتياطية قبل تحديث المخطط — لم يُنفَّذ التحديث.`n" + $detail))
+            }
+            $backupLine = (($backup.Output -split "`r?`n") | Where-Object { $_ -match "الملف:" } | Select-Object -First 1)
+            if ($backupLine) { Say ("نسخة قبل التحديث: " + ($backupLine -replace "^\s*الملف:\s*", "")) }
+        }
         Say "تحديث قاعدة البيانات ..."
         $migrate = Invoke-ErpManage -Arguments @($config.migrate_args) -TimeoutSec 1800
         if ($migrate.ExitCode -ne 0) {

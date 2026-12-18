@@ -15,6 +15,7 @@ $ToolkitRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $ToolkitRoot "lib\Admrail-Doctor.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-Installers.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-Package.ps1")
+. (Join-Path $ToolkitRoot "lib\Admrail-Upgrade.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-Client.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-License.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-LicenseMode.ps1")
@@ -449,6 +450,60 @@ function New-LicenseMenu {
     }
 }
 
+function Update-InstallMenu {
+    <# تحديث البرنامج لإصدار جديد أو الرجوع لإصدار سابق — بلا فقدان بيانات العميل #>
+    Write-Line ""
+    Write-Line "=== التحديث والرجوع ===" "Cyan"
+    $history = Get-ErpUpgradeHistory
+    Write-Line ("التثبيت: " + (Get-AppRoot))
+    Write-Line ("مجلد الإصدارات: " + $history.root)
+    Write-Line ("اللقطات المحفوظة: " + $history.count + " — الحد: " + (Get-ErpVersionKeep))
+    foreach ($version in $history.versions) {
+        $detail = ""
+        if ($version.meta) { $detail = ([string]$version.meta.label + " — " + [string]$version.meta.version) }
+        Write-Line ("  • " + $version.name + "  " + $detail)
+    }
+    Write-Line "1) تحديث من حزمة جديدة"
+    Write-Line "2) الرجوع لآخر لقطة إصدار"
+    Write-Line "3) تغيير عدد الإصدارات المحفوظة"
+    Write-Line "0) رجوع" "White"
+    $pick = Read-Host "اختر رقمًا"
+    switch ($pick) {
+        "1" {
+            $package = Read-Host "مسار مجلد الحزمة الجديدة (المجلد الذي فيه backend\manage.py)"
+            if ([string]::IsNullOrWhiteSpace($package)) { return }
+            $package = $package.Trim().Trim('"')
+            if (-not (Test-Path -LiteralPath $package -PathType Container)) { Write-Line "المجلد غير موجود." "Red"; return }
+            if (-not (Connect-AdminConsole)) { return }
+            $answer = Read-Host "قبل التحديث: نسخة قاعدة ولقطة إصدار. اكتب «تحديث» للمتابعة"
+            if ($answer -ne "تحديث") { Write-Line "أُلغي." "Yellow"; return }
+            $result = Update-ErpInstall -Target (Get-AppRoot) -Source $package -PgAdminPassword $script:PgAdminPassword -OnLine { param($l) Write-Line $l }
+            Write-Line ("اكتمل التحديث. الإصدار: " + $result.Version) "Green"
+            Write-Line ("نسخة القاعدة: " + $result.Backup)
+            Write-Line ("لقطة الرجوع: " + $result.Snapshot)
+        }
+        "2" {
+            if ($history.count -lt 1) { Write-Line "لا توجد لقطة إصدار للرجوع." "Yellow"; return }
+            $latest = $history.versions[0]
+            if (-not (Connect-AdminConsole)) { return }
+            $answer = Read-Host ("هيتم الرجوع إلى " + $latest.name + " (الكود والقاعدة معًا). اكتب «رجوع» للمتابعة")
+            if ($answer -ne "رجوع") { Write-Line "أُلغي." "Yellow"; return }
+            $result = Undo-ErpInstall -Target (Get-AppRoot) -Version $latest.path -PgAdminPassword $script:PgAdminPassword -OnLine { param($l) Write-Line $l }
+            Write-Line ("تم الرجوع. القاعدة: " + $result.Database + " — السابقة محفوظة باسم: " + $result.SetAsideDb) "Green"
+        }
+        "3" {
+            $text = Read-Host ("عدد الإصدارات المحفوظة [" + (Get-ErpVersionKeep) + "]")
+            $value = 0
+            if ([int]::TryParse($text, [ref]$value) -and $value -ge 1) {
+                Write-Line ("حُفظ: " + (Set-ErpVersionKeep -Keep $value)) "Green"
+            } else {
+                Write-Line "رقم غير صالح." "Red"
+            }
+        }
+        default { }
+    }
+}
+
 $running = $true
 while ($running) {
     Write-Line ""
@@ -472,6 +527,7 @@ while ($running) {
     Write-Line "18) بناء حزمة عميل (بدون سورس)" "White"
     Write-Line "19) املا البرنامج ببيانات تجريبية (للعرض)"
     Write-Line "20) الترخيص ووضعه (ترخيص / بدون ترخيص / مفتاح المرخّص / إصدار ترخيص)" "White"
+    Write-Line "21) تحديث البرنامج لإصدار جديد أو الرجوع لإصدار سابق" "White"
     Write-Line "0) خروج" "White"
     $choice = Read-Host "اختر رقمًا"
     try {
@@ -496,6 +552,7 @@ while ($running) {
             "18" { New-PackageMenu }
             "19" { New-DemoDataMenu }
             "20" { New-LicenseMenu }
+            "21" { Update-InstallMenu }
             "0" { $running = $false }
             default { Write-Line "اختيار غير معروف." "Yellow" }
         }

@@ -144,10 +144,11 @@ class WarehouseTransferLineSerializer(CompanyScopedRelatedFieldsMixin, serialize
             "product_name",
             "quantity",
             "unit_cost",
+            "reverses_line",
             "batch",
             "serial_numbers",
         ]
-        read_only_fields = ["unit_cost"]
+        read_only_fields = ["unit_cost", "reverses_line"]
 
     def validate(self, attrs):
         """بند التحويل يُفحص عند الحفظ لا عند الترحيل: كمية موجبة،
@@ -187,6 +188,21 @@ class WarehouseTransferLineSerializer(CompanyScopedRelatedFieldsMixin, serialize
         return attrs
 
 
+class WarehouseTransferReverseLineSerializer(serializers.Serializer):
+    line = serializers.IntegerField(min_value=1)
+    quantity = serializers.DecimalField(max_digits=14, decimal_places=3, min_value=Decimal("0.001"))
+
+
+class WarehouseTransferReverseSerializer(serializers.Serializer):
+    reason = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")
+    lines = WarehouseTransferReverseLineSerializer(many=True, required=False, allow_empty=False)
+
+    def validate_lines(self, lines):
+        if len({row["line"] for row in lines}) != len(lines):
+            raise serializers.ValidationError("لا تكرر نفس بند التحويل في طلب الإرجاع.")
+        return lines
+
+
 class WarehouseTransferSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     lines = WarehouseTransferLineSerializer(many=True)
     from_warehouse_name = serializers.CharField(source="from_warehouse.name", read_only=True)
@@ -196,6 +212,7 @@ class WarehouseTransferSerializer(CompanyScopedRelatedFieldsMixin, serializers.M
     # العكسي بدل أن يضغط المستخدم زرًا يرفضه الخادم دائمًا.
     reversal_number = serializers.SerializerMethodField()
     is_reversed = serializers.SerializerMethodField()
+    is_partially_reversed = serializers.SerializerMethodField()
 
     class Meta:
         model = WarehouseTransfer
@@ -216,6 +233,7 @@ class WarehouseTransferSerializer(CompanyScopedRelatedFieldsMixin, serializers.M
             "reverses",
             "reversal_number",
             "is_reversed",
+            "is_partially_reversed",
             "created_at",
         ]
         read_only_fields = ["company", "number", "status", "reverses", "created_at"]
@@ -235,11 +253,26 @@ class WarehouseTransferSerializer(CompanyScopedRelatedFieldsMixin, serializers.M
         return attrs
 
     def get_reversal_number(self, obj):
-        reversals = list(obj.reversals.all())
+        reversals = [row for row in obj.reversals.all() if row.status == WarehouseTransfer.Status.POSTED]
         return reversals[0].number if reversals else None
 
     def get_is_reversed(self, obj):
-        return bool(list(obj.reversals.all()))
+        reversals = [
+            row
+            for doc in obj.reversals.all()
+            if doc.status == WarehouseTransfer.Status.POSTED
+            for row in doc.lines.all()
+        ]
+        if any(row.reverses_line_id is None for row in reversals):
+            return True  # مستندات العكس القديمة كانت كاملة فقط.
+        return bool(reversals) and sum(row.quantity for row in reversals) == sum(
+            line.quantity for line in obj.lines.all()
+        )
+
+    def get_is_partially_reversed(self, obj):
+        return any(
+            doc.status == WarehouseTransfer.Status.POSTED for doc in obj.reversals.all()
+        ) and not self.get_is_reversed(obj)
 
     def create(self, validated_data):
         lines_data = validated_data.pop("lines", [])

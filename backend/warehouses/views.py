@@ -24,6 +24,7 @@ from .serializers import (
     WarehouseLookupSerializer,
     WarehouseSerializer,
     WarehouseTransferSerializer,
+    WarehouseTransferReverseSerializer,
 )
 from .services import (
     cancel_warehouse_transfer,
@@ -365,7 +366,7 @@ def _warehouse_transfer_changes(old, new) -> list:
 class WarehouseTransferViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = (
         WarehouseTransfer.objects.select_related("branch", "from_warehouse", "to_warehouse")
-        .prefetch_related("lines__product", "reversals")
+        .prefetch_related("lines__product", "reversals__lines")
         .all()
     )
     serializer_class = WarehouseTransferSerializer
@@ -515,9 +516,14 @@ class WarehouseTransferViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.M
         """
         transfer = self.get_object()
         self._assert_transfer_branch_scope(transfer)
-        reason = str(request.data.get("reason") or "").strip()
+        serializer = WarehouseTransferReverseSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        payload = serializer.validated_data
+        quantities = {row["line"]: row["quantity"] for row in payload["lines"]} if "lines" in payload else None
         try:
-            reversal = reverse_warehouse_transfer(transfer, created_by=request.user, reason=reason)
+            reversal = reverse_warehouse_transfer(
+                transfer, created_by=request.user, reason=payload["reason"], quantities=quantities
+            )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(

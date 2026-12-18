@@ -236,6 +236,14 @@ class WarehouseTransferLine(models.Model):
         verbose_name="المنتج",
         related_name="warehouse_transfer_lines",
     )
+    reverses_line = models.ForeignKey(
+        "self",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="returned_lines",
+        verbose_name="بند التحويل الأصلي",
+    )
     quantity = models.DecimalField("الكمية", max_digits=14, decimal_places=3)
     unit_cost = models.DecimalField(
         "تكلفة الوحدة المنقولة",

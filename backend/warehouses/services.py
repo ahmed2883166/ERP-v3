@@ -533,8 +533,7 @@ def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None, rev
                 )
             else:
                 dest_batch = line.batch
-        original_line = (reversal_lines or {}).get(line.pk)
-        trace = original_line.source_layer_dates if original_line else []
+        trace = (reversal_lines or {}).get(line.pk, [])
         # السجل القديم الذي يحفظ تواريخ فقط ليس دليلًا على الطبقات الفعلية.
         if not all("destination_layer_id" in row for row in trace):
             trace = []
@@ -730,7 +729,9 @@ def cancel_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -
 
 
 @transaction.atomic
-def reverse_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None, reason="") -> WarehouseTransfer:
+def reverse_warehouse_transfer(
+    transfer: WarehouseTransfer, *, created_by=None, reason="", quantities=None
+) -> WarehouseTransfer:
     """عكس تحويل مخازن مرحّل بمستند عكسي مربوط بالأصل.
 
     المستند العكسي بنودُه معكوسة الاتجاه (من مخزن الوجهة إلى مخزن
@@ -738,8 +739,8 @@ def reverse_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None, 
     التحويل الأصلي بعينها (source_type/source_id) لا من أقدم طبقة
     في الوجهة، فتعود الكمية بتكلفتها المنقولة نفسها.
 
-    يُرفض: تحويل غير مرحّل، تحويل معكوس من قبل، عكس بلا سبب، أو
-    تحويل صُرف جزء من كميته في الوجهة (الطبقات الأصلية لم تعد كافية).
+    بلا كميات صريحة يُعكس كل الباقي. الإرجاع الجزئي يخص طبقات البند
+    الموثق وحدها، ولا يستخدم طبقة مخزون أخرى إذا صُرفت الكمية.
     """
     locked = WarehouseTransfer.objects.select_for_update().get(pk=transfer.pk)
     transfer.__dict__.update(locked.__dict__)
@@ -748,45 +749,94 @@ def reverse_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None, 
         raise ValueError("التحويل ملغي — لا شيء يُعكس.")
     if locked.status != WarehouseTransfer.Status.POSTED:
         raise ValueError("لا يُعكس إلا تحويل مرحّل.")
-    if locked.reverses_id or WarehouseTransfer.objects.filter(reverses=locked).exists():
-        raise ValueError("هذا التحويل معكوس بالفعل — لا يُعكس مرتين.")
+    if locked.reverses_id:
+        raise ValueError("هذا تحويل عكسي — لا يُعكس من جديد.")
     if not (reason or "").strip():
         raise ValueError("سبب عكس التحويل مطلوب.")
+    if quantities is not None and not quantities:
+        raise ValueError("حدّد كميات الإرجاع لبند واحد على الأقل.")
+    if quantities is not None and locked.from_warehouse.branch_id != locked.to_warehouse.branch_id:
+        raise ValueError("الإرجاع الجزئي متاح داخل الفرع فقط؛ التحويل بين فرعين يحتاج تسوية القيود بينهما.")
     lines = list(locked.lines.select_related("product").order_by("pk"))
     if not lines:
         raise ValueError("التحويل بلا بنود.")
-    # طبقات التحويل الأصلي في مخزن الوجهة يجب أن تغطي كل بند بالكامل:
-    # صرف جزء من الكمية المنقولة يجعل العكس بلا تكلفة معروفة، والسقوط
-    # على سعر الشراء القديم يفسد تقييم الوجهة والتسوية بين الفرعين.
     from retail.models import StockCostLayer
 
-    for line in lines:
-        if resolve_cost_method(locked.company, line.product) != "FIFO":
-            continue
-        available = sum(
-            (
-                layer.quantity
-                for layer in StockCostLayer.objects.filter(
-                    company=locked.company,
-                    branch=locked.to_warehouse.branch,
-                    warehouse=locked.to_warehouse,
-                    product=line.product,
-                    source_type="warehouse_transfer",
-                    source_id=locked.number,
-                    quantity__gt=0,
-                )
-            ),
-            Decimal("0"),
-        )
-        if available < line.quantity:
-            raise ValueError(
-                f"طبقات التحويل الأصلي من {line.product.name} غير كافية للعكس "
-                f"(المتاح {available}، المطلوب {line.quantity}) — صُرف جزء من الكمية في مخزن الوجهة؛ "
-                "اعكس الحركات اللاحقة أولًا أو أنشئ تحويلًا عكسيًا يدويًا بالكمية المتاحة."
-            )
-    from django.utils import timezone
-
     from .models import WarehouseTransferLine
+
+    effective_returns = WarehouseTransferLine.objects.filter(
+        transfer__reverses=locked, transfer__status=WarehouseTransfer.Status.POSTED
+    )
+    if effective_returns.filter(reverses_line__isnull=True).exists():
+        raise ValueError("هذا التحويل معكوس بالفعل — لا يُعكس مرتين.")
+    returned = dict(
+        effective_returns.values("reverses_line").annotate(total=Sum("quantity")).values_list("reverses_line", "total")
+    )
+    if quantities is not None and set(quantities) - {line.pk for line in lines}:
+        raise ValueError("أحد بنود الإرجاع لا يخص التحويل الأصلي.")
+    selections = []
+    for line in lines:
+        remaining = line.quantity - returned.get(line.pk, Decimal("0"))
+        if quantities is not None and line.pk not in quantities:
+            continue
+        if quantities is None and not remaining:
+            continue
+        qty = remaining if quantities is None else quantities[line.pk]
+        if qty <= 0 or qty > remaining:
+            raise ValueError("كمية الإرجاع يجب أن تكون موجبة وألا تتجاوز المتبقي من بند التحويل.")
+        # لكل بند طبقات وجهة محددة، وليست كل طبقات الصنف أو التشغيلة.
+        trace = line.source_layer_dates
+        traced = bool(trace) and all("destination_layer_id" in row for row in trace)
+        fifo = resolve_cost_method(locked.company, line.product) == "FIFO"
+        if quantities is not None and (not traced or not fifo or line.serial_numbers):
+            raise ValueError("الإرجاع الجزئي متاح فقط لبند FIFO موثّق غير متتبع بالسيريال.")
+        available_trace = []
+        if traced and fifo:
+            destination = StockCostLayer.objects.filter(
+                company=locked.company,
+                branch=locked.to_warehouse.branch,
+                warehouse=locked.to_warehouse,
+                product=line.product,
+                source_type="warehouse_transfer",
+                source_id=locked.number,
+            ).in_bulk(row["destination_layer_id"] for row in trace)
+            needed = qty
+            # المحرك يعيد طبقة المصدر نفسها وتاريخ FIFO معها. تاريخ حركة
+            # المخزون يظل تاريخ مستند الإرجاع، لا تاريخ الطبقة الأصلية.
+            for row in trace:
+                layer = destination.get(row["destination_layer_id"])
+                if layer is None or layer.unit_cost != Decimal(row["unit_cost"]):
+                    continue
+                take = min(layer.quantity, Decimal(row["quantity"]), needed)
+                if take > 0:
+                    available_trace.append(dict(row, quantity=str(take)))
+                    needed -= take
+                if needed == 0:
+                    break
+            if needed:
+                raise ValueError(
+                    f"طبقات التحويل الأصلي من {line.product.name} غير كافية للعكس في مخزن الوجهة "
+                    f"(المتاح {qty - needed}، المطلوب {qty}) — راجع الحركات اللاحقة بعد التحويل."
+                )
+        elif fifo:
+            available = StockCostLayer.objects.filter(
+                company=locked.company,
+                branch=locked.to_warehouse.branch,
+                warehouse=locked.to_warehouse,
+                product=line.product,
+                source_type="warehouse_transfer",
+                source_id=locked.number,
+                quantity__gt=0,
+            ).aggregate(qty=Sum("quantity"))["qty"] or Decimal("0")
+            if available < qty:
+                raise ValueError(
+                    f"طبقات التحويل الأصلي من {line.product.name} غير كافية للعكس في مخزن الوجهة "
+                    f"(المتاح {available}، المطلوب {qty}) — راجع الحركات اللاحقة بعد التحويل."
+                )
+        selections.append((line, qty, available_trace))
+    if not selections:
+        raise ValueError("هذا التحويل معكوس بالفعل — لا يُعكس مرتين.")
+    from django.utils import timezone
 
     reversal = WarehouseTransfer.objects.create(
         company=locked.company,
@@ -802,15 +852,16 @@ def reverse_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None, 
         created_by=created_by,
     )
     reversal_lines = {}
-    for line in lines:
+    for line, quantity, trace in selections:
         reversal_line = WarehouseTransferLine.objects.create(
             transfer=reversal,
+            reverses_line=line,
             product=line.product,
-            quantity=line.quantity,
+            quantity=quantity,
             batch=line.batch,
             serial_numbers=list(line.serial_numbers or []),
         )
-        reversal_lines[reversal_line.pk] = line
+        reversal_lines[reversal_line.pk] = trace
     log_action(
         user=created_by,
         company=locked.company,

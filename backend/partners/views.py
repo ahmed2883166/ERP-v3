@@ -172,6 +172,7 @@ class CustomerViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelViewSet):
                 new_opening_balance=payload["new_opening_balance"],
                 reason=payload.get("reason") or "",
                 actor=request.user,
+                entry_date=payload.get("entry_date"),
             )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
@@ -186,12 +187,15 @@ class CustomerViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelViewSet):
         data = serializer.validated_data
         # كل الحقول المتحقَّق منها تمرّ للخدمة — النقل اليدوي كان يُسقط
         # is_active وأي حقل جديد بصمت.
-        extra = {key: value for key, value in data.items() if key not in ("name", "opening_balance")}
+        extra = {
+            key: value for key, value in data.items() if key not in ("name", "opening_balance", "opening_date")
+        }
         try:
             customer = create_customer_with_opening(
                 company=company,
                 name=data["name"],
                 opening_balance=data.get("opening_balance") or 0,
+                opening_date=data.get("opening_date"),
                 **extra,
             )
         except ValueError as exc:
@@ -251,6 +255,7 @@ class SupplierViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelViewSet):
                 new_opening_balance=payload["new_opening_balance"],
                 reason=payload.get("reason") or "",
                 actor=request.user,
+                entry_date=payload.get("entry_date"),
             )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
@@ -263,12 +268,15 @@ class SupplierViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelViewSet):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
-        extra = {key: value for key, value in data.items() if key not in ("name", "opening_balance")}
+        extra = {
+            key: value for key, value in data.items() if key not in ("name", "opening_balance", "opening_date")
+        }
         try:
             supplier = create_supplier_with_opening(
                 company=company,
                 name=data["name"],
                 opening_balance=data.get("opening_balance") or 0,
+                opening_date=data.get("opening_date"),
                 **extra,
             )
         except ValueError as exc:

@@ -5642,7 +5642,9 @@ def post_stock_adjustment(
             description=f"تسوية مخزون {adjustment.number}",
             lines=journal_lines,
             source_type="stock_adjustment",
-            source_id=str(adjustment.pk),
+            # مصدر القيد رقم المستند الظاهر لا المعرّف الرقمي: تتبّع القيد
+            # من اليومية إلى التسوية كان يحتاج رقمًا داخليًا لا يراه المستخدم.
+            source_id=adjustment.number,
             created_by=created_by,
             branch=adjustment.branch,
         )

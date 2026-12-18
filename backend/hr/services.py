@@ -242,6 +242,25 @@ def bonus_marginal_tax(monthly_base, prior_one_off, new_one_off, rule_configurat
     return money(annual_income_tax(with_new, tax) - annual_income_tax(without_new, tax))
 
 
+def employer_insurance_amount(insurance, insurance_base):
+    """حصة صاحب العمل مع فصل الأخطار المهنية عن المعاش/ساند.
+
+    الأخطار (٢%) تُحسب على الأجر الفعلي بحد أدنى مستقل (400) لا بحد المعاش
+    (1500)، فحد واحد للجميع كان يرفع الحصة على الأجور الصغيرة.
+    """
+    minimum = Decimal(str(insurance.get("min_base") or 0))
+    maximum = Decimal(str(insurance.get("max_base") or 0)) or Decimal("999999999")
+    rate = Decimal(str(insurance.get("employer_rate") or 0))
+    hazard_rate = Decimal(str(insurance.get("hazard_rate") or 0))
+    base = min(max(insurance_base, minimum), maximum)
+    if hazard_rate <= 0 or hazard_rate > rate:
+        return base * rate / Decimal("100")
+    hazard_min = Decimal(str(insurance.get("hazard_min_base") or 0))
+    hazard_max = Decimal(str(insurance.get("hazard_max_base") or 0)) or maximum
+    hazard_base = min(max(insurance_base, hazard_min), hazard_max)
+    return base * (rate - hazard_rate) / Decimal("100") + hazard_base * hazard_rate / Decimal("100")
+
+
 def component_base_amount(component, *, basic_salary, earnings, insurance_wage, rule_configuration):
     """قيمة أساس الاحتساب المختار على البند.
 
@@ -325,7 +344,10 @@ def calculate_component(
         if minimum < 0 or maximum < minimum or rate < 0 or rate > 100:
             raise ValidationError("إعدادات التأمينات غير صحيحة؛ راجع الحد الأدنى والأقصى والنسبة.")
         contribution_base = min(max(insurance_base, minimum), maximum)
-        amount = contribution_base * rate / Decimal("100")
+        if component.method == component.Method.EMPLOYER_INSURANCE:
+            amount = employer_insurance_amount(insurance, insurance_base)
+        else:
+            amount = contribution_base * rate / Decimal("100")
     elif component.method == component.Method.PROGRESSIVE_TAX:
         tax = rule_configuration.get("tax") or {}
         exemption = _config_decimal(tax, "annual_personal_exemption")
@@ -956,6 +978,7 @@ def calculate_payroll_cycle(cycle_id, actor=None):
         employer_share = Decimal("0")
         taxable_base = basic_amount
         insurance_base = employee.insurance_wage if employee.is_insured else Decimal("0")
+        declared_insurance_wage = insurance_base
         lines = [
             (
                 None,
@@ -1063,7 +1086,10 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                 if component.affects_taxable_base:
                     taxable_base += amount
                 if component.affects_insurance_base:
-                    insurance_base += amount
+                    # أجر التأمين المعلن على بطاقة الموظف هو الأساس؛ إضافة
+                    # بند معلّم فوقه كانت تضاعفه (10,000 + 2,000 = 12,000).
+                    if declared_insurance_wage <= 0:
+                        insurance_base += amount
             elif component.kind == component.Kind.DEDUCTION:
                 deductions += amount
             else:
@@ -1247,7 +1273,9 @@ def calculate_payroll_cycle(cycle_id, actor=None):
             employee_rate, employer_rate, min_base, max_base = _insurance_rates(cycle, employee)
             contribution_base = min(max(insurance_base, min_base), max_base)
             total_employee_share = money(contribution_base * employee_rate / Decimal("100"))
-            total_employer_share = money(contribution_base * employer_rate / Decimal("100"))
+            total_employer_share = money(
+                employer_insurance_amount(_insurance_configuration_for(cycle, employee) or {}, insurance_base)
+            )
             if unpaid_leave_employee:
                 # لا أجر: لا استقطاع من الموظف ولا مصروف على الشركة؛
                 # الحصتان تُرحّلان مديونية عليه مقابل التزام المصلحة.

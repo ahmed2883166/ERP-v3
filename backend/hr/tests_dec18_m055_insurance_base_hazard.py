@@ -1,0 +1,125 @@
+"""بند M-055 (مراجعة 18/12) — قاعدة تأمين مزدوجة وحد أدنى موحد للأخطار.
+
+١. أجر تأميني معلن 10,000 يشمل السكن، مع بند سكن معلّم «يؤثر في أجر
+   التأمين»: كانت القاعدة تصير 12,000 والخصم 1,170 بدل 975 بلا تحذير.
+٢. أجر 1,000: حصة صاحب العمل كانت 176.25 لأن حد الأخطار الأدنى استُخدم
+   1,500؛ الصحيح 166.25 (الأخطار ٢% على الأجر بحد أدنى 400).
+"""
+
+from decimal import Decimal
+
+from hr.models import PayrollComponent, PayrollResult
+from hr.services import calculate_component, calculate_payroll_cycle
+from hr.tax_packs import pack_insurance_config
+from hr.tests import HrTestBase
+
+FEB_2027 = ("2027-02-01", "2027-02-28")
+
+
+class InsuranceBaseAndHazardTests(HrTestBase):
+    def _housing(self, flagged=True):
+        return PayrollComponent.objects.create(
+            company=self.company,
+            code="HOUSING-INS",
+            name_ar="بدل سكن",
+            kind=PayrollComponent.Kind.EARNING,
+            method=PayrollComponent.Method.FIXED,
+            default_value=Decimal("2000"),
+            affects_insurance_base=flagged,
+        )
+
+    def _insurance_amounts(self, employee):
+        from hr.models import EmployeeComponent
+
+        component = self._housing()
+        EmployeeComponent.objects.create(
+            employee=employee,
+            component=component,
+            value=Decimal("2000"),
+            effective_from=employee.hire_date,
+        )
+        cycle = self._cycle(period=FEB_2027, payment="2027-03-05")
+        calculate_payroll_cycle(cycle, actor=self.user)
+        result = PayrollResult.objects.get(cycle=cycle, employee=employee)
+        return {line.code_snapshot: line.amount for line in result.lines.all()}
+
+    def test_declared_insurance_wage_is_not_doubled_by_a_flagged_component(self):
+        from hr.models import EmployeeComponent, PayrollResult
+
+        with_flag = self._employee(code="E801", basic="10000", insured=True, insurance_wage="10000")
+        control = self._employee(code="E802", basic="10000", insured=True, insurance_wage="10000")
+        component = self._housing()
+        EmployeeComponent.objects.create(
+            employee=with_flag,
+            component=component,
+            value=Decimal("2000"),
+            effective_from=with_flag.hire_date,
+        )
+        cycle = self._cycle(period=FEB_2027, payment="2027-03-05")
+        calculate_payroll_cycle(cycle, actor=self.user)
+
+        line = PayrollResult.objects.get(cycle=cycle, employee=with_flag).lines.get(code_snapshot="INS-EMP")
+        control_share = PayrollResult.objects.get(cycle=cycle, employee=control).lines.get(
+            code_snapshot="INS-EMP"
+        ).amount
+        # القاعدة هي الأجر التأميني المعلن (10,000) لا 12,000 بعد إضافة البدل.
+        self.assertEqual(Decimal(line.calculation_snapshot["insurance_base"]), Decimal("10000.00"))
+        self.assertEqual(line.amount, control_share, line.amount)
+
+    def test_hazard_contribution_uses_its_own_minimum(self):
+        insurance = pack_insurance_config("SA", is_saudi_national=True, on_date="2026-06-30")
+        component = PayrollComponent(
+            company=self.company,
+            code="INS-EMPR",
+            name_ar="تأمينات صاحب العمل",
+            kind=PayrollComponent.Kind.EMPLOYER_SHARE,
+            method=PayrollComponent.Method.EMPLOYER_INSURANCE,
+        )
+        amount = calculate_component(
+            component,
+            Decimal("0"),
+            Decimal("1000"),
+            Decimal("30"),
+            Decimal("0"),
+            30,
+            Decimal("0"),
+            {"insurance": insurance},
+            Decimal("1000"),
+            Decimal("1000"),
+            None,
+            {},
+        )
+        # معاش/ساند 9.75% × 1,500 = 146.25 + أخطار 2% × 1,000 = 20 = 166.25
+        self.assertEqual(amount, Decimal("166.25"))
+
+    def test_hazard_contribution_is_capped_at_the_hazard_maximum(self):
+        insurance = pack_insurance_config("SA", is_saudi_national=True, on_date="2026-06-30")
+        from hr.models import PayrollComponent
+        from hr.services import employer_insurance_amount
+
+        # أجر 60,000: المعاش/ساند على 45,000، والأخطار كذلك على سقفها.
+        amount = employer_insurance_amount(insurance, Decimal("60000"))
+        expected = Decimal("45000") * Decimal("9.75") / 100 + Decimal("45000") * Decimal("2") / 100
+        self.assertEqual(amount, expected)
+
+    def test_new_law_saudi_rate_still_splits_the_hazard(self):
+        insurance = pack_insurance_config(
+            "SA", is_saudi_national=True, on_date="2026-06-30", is_new_law=True
+        )
+        from hr.services import employer_insurance_amount
+
+        # النظام الجديد: النسبة الكلية لصاحب العمل تنقسم معاش/ساند + أخطار،
+        # والمجموع على أجر أعلى من الحدين = النسبة الكلية × الأجر.
+        amount = employer_insurance_amount(insurance, Decimal("10000"))
+        expected = Decimal("10000") * Decimal(str(insurance["employer_rate"])) / 100
+        self.assertEqual(amount, expected)
+
+    def test_egypt_employer_share_is_unchanged_by_the_hazard_split(self):
+        insurance = pack_insurance_config("EG", on_date="2026-06-30")
+        from hr.services import employer_insurance_amount
+
+        # مصر بلا أخطار منفصلة: الحصة = النسبة الكلية على القاعدة المقيدة.
+        self.assertEqual(
+            employer_insurance_amount(insurance, Decimal("10000")),
+            Decimal("10000") * Decimal(str(insurance["employer_rate"])) / 100,
+        )

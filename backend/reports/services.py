@@ -3724,8 +3724,15 @@ def _insurance_config(cycle, employee):
 
 
 def _capped_insurance_base(raw_base, cfg):
-    """الأجر الخاضع للتأمينات: الأجر التأميني مقيدًا بالحدين الأدنى والأقصى."""
+    """الأجر الخاضع للمعاش/ساند: مقيدًا بالحدين الأدنى والأقصى."""
     return min(max(raw_base, cfg["min_base"]), cfg["max_base"]).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def _capped_hazard_base(raw_base, cfg):
+    """أجر الأخطار المهنية: حدوده مستقلة عن المعاش (حد أدنى 400 في السعودية)."""
+    minimum = cfg.get("hazard_min_base") or cfg["min_base"]
+    maximum = cfg.get("hazard_max_base") or cfg["max_base"]
+    return min(max(raw_base, minimum), maximum).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
 def _tax_version_label(country, on_date):
@@ -3880,6 +3887,7 @@ def social_insurance(company, date_from, date_to, branch=None) -> dict:
                     raw_base = Decimal(str(raw))
                     break
             capped = _capped_insurance_base(raw_base, cfg) if raw_base is not None else None
+            hazard_capped = _capped_hazard_base(raw_base, cfg) if raw_base is not None else None
             employee_share = sum((l.amount for l in lines["employee_insurance"]), Decimal("0"))
             employer_share = sum((l.amount for l in lines["employer_insurance"]), Decimal("0"))
             employees_seen.add(result.employee_id)
@@ -3894,6 +3902,9 @@ def social_insurance(company, date_from, date_to, branch=None) -> dict:
                     "period_start": str(cycle.period_start),
                     "period_end": str(cycle.period_end),
                     "insurance_base": _money(capped) if capped is not None else None,
+                    # أجر الأخطار المهنية منفصل عن أجر المعاش/ساند (حدوده مستقلة).
+                    "hazard_base": _money(hazard_capped) if hazard_capped is not None else None,
+                    "hazard_rate": str(cfg.get("hazard_rate") or "0"),
                     "insurance_wage": _money(raw_base) if raw_base is not None else None,
                     "min_base": _money(cfg["min_base"]),
                     "max_base": _money(cfg["max_base"]),

@@ -22,6 +22,7 @@ import { fmtPeriodArLong } from "../../datesAr";
 import { Button } from "../../components/Button";
 function StatementTable({ lines }: { lines: StatementLine[] }) {
   return (
+    <div className="table-wrap">
     <table>
       <thead>
         <tr>
@@ -48,6 +49,7 @@ function StatementTable({ lines }: { lines: StatementLine[] }) {
         ))}
       </tbody>
     </table>
+    </div>
   );
 }
 

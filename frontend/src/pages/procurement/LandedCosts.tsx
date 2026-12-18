@@ -358,6 +358,7 @@ export default function LandedCostsPage() {
                           {(d.allocations ?? []).length === 0 ? (
                             <p className="muted">يظهر التوزيع بعد الترحيل.</p>
                           ) : (
+                            <div className="table-wrap">
                             <table className="table">
                               <thead>
                                 <tr>
@@ -382,6 +383,7 @@ export default function LandedCostsPage() {
                                 ))}
                               </tbody>
                             </table>
+                            </div>
                           )}
                         </td>
                       </tr>

@@ -664,6 +664,11 @@ def run_amortization(company, year, month, user=None, *, branch=None):
                 ).exists():
                     skipped.append({"prepayment": locked.id, "reason": "مستهلك بالفعل"})
                     continue
+                index = locked.index_for_month(year, month)
+                if index is not None and locked.amount_for_index(index) <= ZERO:
+                    # قسط صفري: لا قيد بلا مبلغ، ولا يمنع إقفال الشهر.
+                    skipped.append({"prepayment": locked.id, "reason": "قسط صفري — لا قيد"})
+                    continue
                 row = amortize_prepayment(locked, year, month, created_by=user, branch=branch)
                 posted.append({"prepayment": locked.id, "amount": str(row.amount), "journal": row.journal_entry.number})
                 total_amount += row.amount
@@ -707,8 +712,14 @@ def due_prepayment_amortization(company, up_to):
             month_end = _month_end(first.year, first.month)
             if month_end > up_to:
                 break
+            amount = prep.amount_for_index(index)
+            # قسط صفري (مقدم صغير جدًا كُسّر على شهور كثيرة) لا يُرحَّل ولا
+            # يمنع الإقفال: كان يبقى «مستحقًا» أبدًا فيُقفل الشهر على
+            # مانع لا يمكن إزالته، أو يُرحَّل قيدًا بلا مبلغ.
+            if amount <= ZERO:
+                continue
             if (first.year, first.month) not in posted:
-                due.append((month_end, prep.amount_for_index(index)))
+                due.append((month_end, amount))
         if due:
             rows.append(
                 {

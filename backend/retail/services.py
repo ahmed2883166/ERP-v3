@@ -27,7 +27,7 @@ from accounting.services import (
 from audit.services import log_action, log_model_change
 from core.models import Branch
 from core.permissions import assert_document_branch
-from core.numbering import assign_number, assert_not_before_last_numbered, display_number
+from core.numbering import assign_number, assert_not_before_last_numbered, claim_manual_number, display_number
 from core.services import assert_not_self_approval, next_number
 from core.validation import MAX_LINE_TAX_RATE
 
@@ -2091,8 +2091,27 @@ def post_sales_invoice(
 
     assert_approval_gate(invoice, FinancialApprovalRequest.DocType.SALES_INVOICE)
     # الرقم يُمنح هنا لا عند الإنشاء، وبتاريخ لا يسبق آخر فاتورة مرحّلة.
+    # رقم كتبه المستخدم بيده يُثبَّت هنا: فحص تكراره في الشركة لنفس نوع
+    # المستند وتقديم العدّاد عليه حتى لا يصطدم الرقم التلقائي التالي به.
+    claim_manual_number(invoice, "invoice_counter", "INV", label="فاتورة البيع")
+    # حارس ترتيب التواريخ يقارن بالمستندات التي أُرقّمت فعلًا بالترحيل:
+    # رقم يدوي مكتوب في مسودة لم تُرحّل لا يمنع ترحيل فاتورة أقدم منها.
     assert_not_before_last_numbered(
-        invoice.company, SalesInvoice, "invoice_date", invoice.invoice_date, label="فاتورة البيع", exclude_pk=invoice.pk
+        invoice.company,
+        SalesInvoice,
+        "invoice_date",
+        invoice.invoice_date,
+        label="فاتورة البيع",
+        exclude_pk=invoice.pk,
+        extra_filter=~models_Q(
+            status__in=[
+                SalesInvoice.Status.DRAFT,
+                SalesInvoice.Status.PENDING_APPROVAL,
+                SalesInvoice.Status.APPROVED,
+                SalesInvoice.Status.REJECTED,
+                SalesInvoice.Status.CANCELLED,
+            ]
+        ),
     )
     assign_number(invoice, "invoice_counter", "INV")
     # فحص حد الائتمان قبل أي خصم مخزون أو قيد.

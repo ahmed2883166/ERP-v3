@@ -23,6 +23,32 @@ class DisplayNumberMixin:
         return fields
 
 
+class DocumentNumberField(serializers.CharField):
+    """خانة رقم المستند: تُقرأ معروضةً («مسودة #١٢») وتُكتب يدويًا كنص خام.
+
+    القراءة تمر بـ``display_number`` كما كانت (المسودة بلا رقم تُعرض
+    «مسودة #المعرّف»، فلا خانة فارغة في أي شاشة)، والكتابة تقبل رقمًا
+    يدويًا اختياريًا؛ تفريغه يعني «خُذ الرقم التلقائي عند الترحيل».
+    """
+
+    def __init__(self, **kwargs):
+        kwargs.setdefault("required", False)
+        kwargs.setdefault("allow_blank", True)
+        kwargs.setdefault("max_length", 32)
+        kwargs.setdefault("trim_whitespace", True)
+        super().__init__(**kwargs)
+
+    def get_attribute(self, instance):
+        # الحقل يحتاج كائن المستند كله لا قيمة العمود وحدها: عرض المسودة
+        # يستعمل معرّفها («مسودة #١٢»).
+        return instance
+
+    def to_representation(self, instance):
+        from core.numbering import display_number
+
+        return display_number(instance)
+
+
 class BlankableDateField(serializers.DateField):
     """تاريخ اختياري يقبل "" كما ترسله الشاشات.
 

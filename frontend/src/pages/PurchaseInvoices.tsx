@@ -114,6 +114,10 @@ export default function PurchaseInvoicesPage() {
   );
   const [supplier, setSupplier] = useState("");
   const [branch, setBranch, defaultBranch] = useDefaultBranch();
+  // رقم فاتورة الشراء: خانة ظاهرة في الترويسة من أول لحظة (قرار ١٨/١٢).
+  // فارغة = الرقم التلقائي عند الترحيل؛ مكتوبة = تُفحص عند الترحيل وترفض
+  // لو مكررة. الكتابة اليدوية لمن يملك صلاحية الترحيل.
+  const [manualNumber, setManualNumber] = useState("");
   const [invoiceDate, setInvoiceDate] = useState(today());
   // تاريخ الاستحقاق: فارغ = يحدده الخادم من شروط دفع المورد.
   const [dueDate, setDueDate] = useState("");
@@ -300,6 +304,8 @@ export default function PurchaseInvoicesPage() {
         purchase_order: purchaseOrder ? Number(purchaseOrder) : null,
         goods_receipt: goodsReceipt ? Number(goodsReceipt) : null,
         invoice_date: invoiceDate,
+        // رقم مكتوب بيد المستخدم؛ فراغه يعني الرقم التلقائي عند الترحيل.
+        number: manualNumber.trim() || undefined,
         due_date: dueDate || null,
         currency: currency ? Number(currency) : null,
         wht_rate: whtRate ? Number(whtRate) : 0,
@@ -331,6 +337,7 @@ export default function PurchaseInvoicesPage() {
       setCurrency("");
       setWhtRate("");
       setPriceList("");
+      setManualNumber("");
       setNotes("");
       await reload();
       // الشاشتان منفصلتان: بعد الحفظ نرجع لقائمة فواتير الشراء.
@@ -438,6 +445,27 @@ export default function PurchaseInvoicesPage() {
                     </option>
                   ))}
                 </select>
+              </label>
+              <label className="field">
+                <span>رقم الفاتورة</span>
+                <input
+                  type="text"
+                  maxLength={32}
+                  placeholder="اتركه فارغًا ليأخذ الرقم التالي عند الترحيل"
+                  value={manualNumber}
+                  onChange={(e) => setManualNumber(e.target.value)}
+                  disabled={!canPost}
+                  title={
+                    canPost
+                      ? "رقم تكتبه بنفسك — يُفحص عند الترحيل ويُرفض لو مستخدم"
+                      : "كتابة الرقم يدويًا تحتاج صلاحية ترحيل فواتير الشراء"
+                  }
+                />
+                <small className="muted">
+                  {canPost
+                    ? "بصيغة PI-00042، أو اتركه فارغًا ليأخذ الرقم التالي تلقائيًا عند الترحيل."
+                    : "يُرقّم تلقائيًا عند الترحيل."}
+                </small>
               </label>
               <label className="field">
                 <span>التاريخ *</span>

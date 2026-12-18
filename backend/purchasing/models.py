@@ -5,6 +5,7 @@ from core.models import NumberedDocumentMixin
 from decimal import Decimal, ROUND_HALF_UP
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.db import models
 
 MONEY = {"max_digits": 14, "decimal_places": 2}
@@ -251,6 +252,18 @@ class PurchaseInvoice(NumberedDocumentMixin, models.Model):
 
     def __str__(self):
         return f"{self.number} — {self.supplier.name}"
+
+    def clean(self):
+        super().clean()
+        # نفس سد فاتورة البيع: رقم بصيغة غير صيغة الترقيم (PI-أرقام بالأصفار)
+        # يُرفض لأي كاتب يتجاوز المسلسل (لوحة الإدارة، الاستيراد، سكربت)،
+        # وعلى المسودة وحدها — المستند القديم/المستورد يظل قابلًا للترحيل.
+        if self.status == self.Status.DRAFT and (self.number or "").strip():
+            from core.numbering import manual_number_problem
+
+            problem = manual_number_problem("PI", self.number, "فاتورة الشراء")
+            if problem is not None:
+                raise ValidationError({"number": problem})
 
 
 class PurchaseInvoiceLine(NumberedDocumentMixin, models.Model):

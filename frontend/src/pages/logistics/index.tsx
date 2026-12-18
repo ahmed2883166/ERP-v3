@@ -604,6 +604,7 @@ export function OwnerSettlementsPage() {
   const custodies=useLoad<Row[]>(()=>owner?apiGet(`/logistics/driver-custodies/?company=${common.companyId ?? 0}&owner=${owner}`):Promise.resolve([]),[common.companyId,owner]);
   const advances=useLoad<Row[]>(()=>owner?apiGet(`/logistics/owner-advances/?company=${common.companyId ?? 0}&owner=${owner}`):Promise.resolve([]),[common.companyId,owner]);
   const settlements=useLoad<Row[]>(()=>apiGet(`/logistics/owner-settlements/?company=${common.companyId ?? 0}`),[common.companyId]);
+  const releases=useLoad<Row[]>(()=>owner?apiGet(`/logistics/insurance-releases/?company=${common.companyId ?? 0}&owner=${owner}`):Promise.resolve([]),[common.companyId,owner]);
   const reports=useLoad<Row>(()=>apiGet(`/logistics/reports/?company=${common.companyId ?? 0}`),[common.companyId]);
   const [custody,setCustody]=useState<Row>({waybill:"",driver:"",amount:"",custody_date:today(),treasury_account:""});
   const [advance,setAdvance]=useState<Row>({amount:"",advance_date:today(),treasury_account:""});
@@ -653,6 +654,14 @@ export function OwnerSettlementsPage() {
       <Select label="خزينة صرف التأمين" value={release.treasury_account} onChange={(v)=>setRelease({...release,treasury_account:v})} options={(common.treasury.data??[]).map((t)=>({id:t.id,name:t.name}))}/>
       <Button plain type="button" className="btn btn-outline-success" disabled={!canPost} onClick={()=>{const amount=requirePositive("مبلغ إفراج التأمين",release.amount);if(amount===null)return;if(!window.confirm(`صرف تأمين/ادخار بمبلغ ${money(amount)}؟ سيُرحَّل قيد خزينة.`))return;void run(()=>apiPost("/logistics/insurance-releases/",{owner:Number(owner),amount:release.amount,release_date:release.release_date,treasury_account:Number(release.treasury_account)}),"تم صرف التأمين/الادخار");}}>صرف التأمين</Button>
     </div></Card>
+    <Card title="قائمة صرف التأمين/الادخار">
+      <p className="muted small">الصرف المرحّل يُعكس من هنا: يردّ حركة الخزينة وقيدها ويعيد المستند «معكوسًا» فلا يُحسب في رصيد التأمين/الادخار.</p>
+      {!owner?<p className="muted">اختر صاحب العربية لعرض صرف التأمين/الادخار.</p>:
+        releases.loading?<Loading/>:(releases.data??[]).length===0?<p className="muted">لا صرف تأمين/ادخار لهذا الصاحب.</p>:
+        <div className="table-wrap"><table className="table"><thead><tr><th>التاريخ</th><th>المبلغ</th><th>الحالة</th><th>إجراءات</th></tr></thead><tbody>
+          {(releases.data??[]).map((r)=><tr key={r.id}><td>{fmtDateDMY(r.release_date)}</td><td className="num">{money(r.amount)}</td><td><StatusBadge tone={tone(r.status)}>{r.status_display}</StatusBadge></td><td>{canReverse&&r.status==="POSTED"&&<ReverseButton onClick={()=>{if(!window.confirm(`عكس صرف التأمين بمبلغ ${money(r.amount)}؟ سيُعكس قيد الخزينة. لا يمكن التراجع.`))return;void run(async()=>{await apiPost(`/logistics/insurance-releases/${r.id}/reverse/`,{});releases.setData(await apiGet(`/logistics/insurance-releases/?company=${common.companyId ?? 0}&owner=${owner}`));},"تم عكس صرف التأمين");}}/>}</td></tr>)}
+        </tbody></table></div>}
+    </Card>
     <Card title="عكس عهدة سائق أو دفعة مقدمة">
       <p className="muted small">العكس يردّ حركة الخزينة وقيدها ويعيد المستند «معكوسًا» فلا يُحسب في التسويات. المستند المخصوم في تسوية لا يُعكس — اعكس التسوية أولًا.</p>
       {!owner?<p className="muted">اختر صاحب العربية لعرض عهده ودفعاته المقدمة.</p>:<>

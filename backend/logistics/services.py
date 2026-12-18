@@ -50,6 +50,7 @@ from django.utils import timezone
 from accounting.models import ChartOfAccount, JournalEntry
 from accounting.services import (
     branch_line_q,
+    period_open_for,
     effective_journal_lines,
     get_or_create_account,
     journal_entry_is_effective,
@@ -571,6 +572,21 @@ def reverse_waybill_unbilled_revenue_for_invoice(invoice, *, actor=None):
 
 
 @transaction.atomic
+def first_open_entry_date(company, preferred):
+    """أول يوم مفتوح من تاريخ مفضّل: قيد لا يُرحَّل في فترة مقفلة.
+
+    عكس فاتورة مجمعة يعيد إثبات الإيراد غير المفوتر بتاريخ قيد العكس؛ لو
+    كانت فترته أُقفلت بعد ذلك، يُؤرَّخ القيد بأول يوم مفتوح — لا يُترك
+    الإيراد بلا إثبات ولا يُرحَّل في فترة مقفلة.
+    """
+    day = preferred
+    for _ in range(370):
+        if period_open_for(company, day):
+            return day
+        day += datetime.timedelta(days=1)
+    raise ValueError("لا توجد فترة محاسبية مفتوحة بعد تاريخ العكس — افتح الفترة ثم أعد إثبات الإيراد غير المفوتر.")
+
+
 def restore_waybill_unbilled_revenue_for_invoice(invoice, *, actor=None):
     """إعادة إثبات الإيراد غير المفوتر عند عكس فاتورة الشركة.
 
@@ -597,7 +613,7 @@ def restore_waybill_unbilled_revenue_for_invoice(invoice, *, actor=None):
         ]
         waybill.unbilled_revenue_journal = post_journal(
             company=waybill.company,
-            entry_date=reversal.entry_date,
+            entry_date=first_open_entry_date(waybill.company, reversal.entry_date),
             description=(f"إعادة إثبات إيراد نقل غير مفوتر — بوليصة {waybill.number} (عكس فاتورة {invoice.number})"),
             lines=lines,
             source_type="waybill_unbilled_revenue",

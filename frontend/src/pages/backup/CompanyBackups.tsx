@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { apiDownload, apiGet, apiPost, apiUploadForm } from "../../api";
-import { Card, ErrorBox, Loading, Notice, PageHeader, useLoad } from "../../components/ui";
+import { Card, ErrorBox, Loading, Notice, PageHeader, StatusBadge, useLoad } from "../../components/ui";
+import { EmptyState } from "../../components/EmptyState";
 import { useAuth } from "../../auth";
 import { Button } from "../../components/Button";
 import { fmtDateTimeDMY } from "../../dates";
@@ -153,16 +154,22 @@ export default function CompanyBackups() {
 
       <Card title="النسخ السابقة">
         {list.loading && <Loading />}
-        {!list.loading && rows.length === 0 && <p className="muted">لا توجد نسخ محفوظة بعد.</p>}
+        {!list.loading && rows.length === 0 && (
+          <EmptyState
+            title="لا توجد نسخ محفوظة بعد."
+            description="اضغط «نسخة احتياطية الآن» لتكوين أول نسخة لهذه الشركة."
+          />
+        )}
         {rows.length > 0 && (
+          <div className="table-wrap">
           <table className="table">
             <thead>
               <tr>
                 <th>الملف</th>
                 <th>التاريخ</th>
-                <th>الحجم</th>
-                <th>الصفوف</th>
-                <th>المرفقات</th>
+                <th className="num">الحجم</th>
+                <th className="num">الصفوف</th>
+                <th className="num">المرفقات</th>
                 <th>أنشأها</th>
                 <th>الحالة</th>
                 <th>إجراءات</th>
@@ -175,15 +182,17 @@ export default function CompanyBackups() {
                     {row.filename}
                   </td>
                   <td>{fmtDateTimeDMY(row.created_at)}</td>
-                  <td>{row.size_display}</td>
-                  <td>{row.rows_count.toLocaleString("ar-EG")}</td>
-                  <td>{row.files_count}</td>
+                  <td className="num">{row.size_display}</td>
+                  <td className="num">{row.rows_count.toLocaleString("en-US")}</td>
+                  <td className="num">{row.files_count.toLocaleString("en-US")}</td>
                   <td>{row.created_by_name || "—"}</td>
                   <td>
                     {row.status === "OK" ? (
-                      row.status_display
+                      <StatusBadge tone="green">{row.status_display}</StatusBadge>
                     ) : (
-                      <span title={row.error}>{row.status_display}</span>
+                      <span title={row.error}>
+                        <StatusBadge tone="red">{row.status_display}</StatusBadge>
+                      </span>
                     )}
                   </td>
                   <td>
@@ -207,6 +216,7 @@ export default function CompanyBackups() {
               ))}
             </tbody>
           </table>
+          </div>
         )}
       </Card>
 

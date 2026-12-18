@@ -1087,7 +1087,7 @@ export default function InvoicesPage() {
                       <th>الرقم</th>
                       <th>التاريخ</th>
                       <th>العميل</th>
-                      <th>الإجمالي</th>
+                      <th className="num">الإجمالي</th>
                       <th>الحالة</th>
                       {showActions && <th>إجراءات</th>}
                     </tr>
@@ -1200,7 +1200,7 @@ export default function InvoicesPage() {
                         </tr>
                         {expandedId === inv.id && (
                           <tr>
-                            <td colSpan={showActions ? 6 : 5}>
+                            <td colSpan={showActions ? 6 : 5} className="num">
                               <div className="invoice-detail">
                                 <p className="muted">
                                   أنشأها: {inv.created_by_name ?? "—"}
@@ -1248,13 +1248,14 @@ export default function InvoicesPage() {
                                       سبب الرفض: {inv.rejection_reason}
                                     </p>
                                   )}
+                                <div className="table-wrap">
                                 <table className="table">
                                   <thead>
                                     <tr>
                                       <th>المنتج</th>
-                                      <th>الكمية</th>
-                                      <th>السعر</th>
-                                      <th>الإجمالي</th>
+                                      <th className="num">الكمية</th>
+                                      <th className="num">السعر</th>
+                                      <th className="num">الإجمالي</th>
                                     </tr>
                                   </thead>
                                   <tbody>
@@ -1267,7 +1268,7 @@ export default function InvoicesPage() {
                                         </td>
                                         <td>{line.quantity}</td>
                                         <td className="num">{fmtMoney(line.unit_price ?? line.price ?? 0)}</td>
-                                        <td>
+                                        <td className="num">
                                           {fmtMoney(
                                             line.quantity *
                                               (line.unit_price ?? line.price ?? 0),
@@ -1277,6 +1278,7 @@ export default function InvoicesPage() {
                                     ))}
                                   </tbody>
                                 </table>
+                                </div>
                                 {inv.status === "PENDING_APPROVAL" &&
                                   canApprove && (
                                     <div
@@ -1302,7 +1304,8 @@ export default function InvoicesPage() {
                                     </div>
                                   )}
                                 {Number(inv.returned_amount ?? 0) > 0 && (
-                                  <table className="table table--compact" style={{ maxWidth: "22rem" }}>
+                                  <div className="table-wrap">
+                                  <table className="table" style={{ maxWidth: "22rem" }}>
                                     <tbody>
                                       <tr>
                                         <td>إجمالي الفاتورة</td>
@@ -1310,7 +1313,7 @@ export default function InvoicesPage() {
                                       </tr>
                                       <tr>
                                         <td>مرتجع من الفاتورة</td>
-                                        <td className="text-danger">{fmtMoney(inv.returned_amount ?? 0)}</td>
+                                        <td className="text-danger num">{fmtMoney(inv.returned_amount ?? 0)}</td>
                                       </tr>
                                       <tr>
                                         <td>المدفوع على الفاتورة</td>
@@ -1320,7 +1323,7 @@ export default function InvoicesPage() {
                                         <td>
                                           <strong>المستحق الصافي</strong>
                                         </td>
-                                        <td>
+                                        <td className="num">
                                           <strong>{fmtMoney(inv.remaining_amount ?? 0)}</strong>
                                         </td>
                                       </tr>
@@ -1332,6 +1335,7 @@ export default function InvoicesPage() {
                                       )}
                                     </tbody>
                                   </table>
+                                  </div>
                                 )}
                                 <DocumentChatter
                                   endpoint={`/retail/invoices/${inv.id}/history/`}

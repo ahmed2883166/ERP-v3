@@ -405,18 +405,21 @@ export default function PettyCashPage() {
             setFilterStatus("");
           }}
         />
+        {(funds.data ?? []).length === 0 ? (
+          <EmptyState title="لا توجد صناديق نثريات بعد." description="اضغط «+ صندوق نثريات» لإنشاء أول صندوق." />
+        ) : (
         <div className="table-wrap">
-        <table className="table">
+        <table className="table sticky-actions">
           <thead>
             <tr>
               <th>الصندوق</th>
               <th>الأمين</th>
               <th>المعتمد</th>
-              <th>الرصيد الحالي</th>
+              <th className="num">الرصيد الحالي</th>
               <th>المصروف</th>
               <th>يلزم تعبئته</th>
               <th>الحالة</th>
-              <th></th>
+              <th>إجراءات</th>
             </tr>
           </thead>
           <tbody>
@@ -430,18 +433,18 @@ export default function PettyCashPage() {
                 <td className="num">{fmtMoney(f.replenishment_needed)}</td>
                 <td>{STATUS_LABELS[f.status] ?? f.status}</td>
                 <td>
-                  <button type="button" className="btn-small" onClick={() => setSelectedId(f.id)}>
+                  <Button plain className="btn-small" type="button" onClick={() => setSelectedId(f.id)}>
                     التفاصيل
-                  </button>{" "}
+                  </Button>{" "}
                   {canPost && f.status === "ACTIVE" && (
-                    <button type="button" className="btn-small btn-danger" onClick={() => closeFund(f)}>
+                    <Button plain className="btn-small btn-danger" type="button" onClick={() => closeFund(f)}>
                       إغلاق
-                    </button>
+                    </Button>
                   )}{" "}
                   {canPost && f.status === "ACTIVE" && Boolean(f.funding_transaction) && (
-                    <button type="button" className="btn-small" onClick={() => void cancelFunding(f)}>
+                    <Button plain className="btn-small" type="button" onClick={() => void cancelFunding(f)}>
                       إلغاء التمويل
-                    </button>
+                    </Button>
                   )}
                 </td>
               </tr>
@@ -449,7 +452,7 @@ export default function PettyCashPage() {
           </tbody>
         </table>
         </div>
-        {(funds.data ?? []).length === 0 && <EmptyState title="لا توجد صناديق نثريات بعد." />}
+        )}
       </Card>
 
       {selected && (
@@ -563,15 +566,16 @@ export default function PettyCashPage() {
           )}
 
           <h4 style={{ marginTop: "1rem" }}>المصروفات</h4>
+          <div className="table-wrap">
           <table className="table">
             <thead>
               <tr>
                 <th>التاريخ</th>
                 <th>البيان</th>
                 <th>الحساب</th>
-                <th>المبلغ</th>
+                <th className="num">المبلغ</th>
                 <th>الحالة</th>
-                <th></th>
+                <th>إجراءات</th>
               </tr>
             </thead>
             <tbody>
@@ -584,25 +588,27 @@ export default function PettyCashPage() {
                   <td>{ex.status === "POSTED" ? "مرحّل" : "معكوس"}</td>
                   <td>
                     {canReverse && ex.status === "POSTED" && (
-                      <button type="button" className="btn-small btn-danger" onClick={() => reverseExpense(ex.id)}>
+                      <Button plain className="btn-small btn-danger" type="button" onClick={() => reverseExpense(ex.id)}>
                         عكس
-                      </button>
+                      </Button>
                     )}
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
-          {selected.expenses.length === 0 && <p className="muted">لا مصروفات بعد.</p>}
+          </div>
+          {selected.expenses.length === 0 && <EmptyState title="لا مصروفات على هذا الصندوق بعد." />}
 
           <h4 style={{ marginTop: "1rem" }}>التسويات (إعادة التعبئة)</h4>
+          <div className="table-wrap">
           <table className="table">
             <thead>
               <tr>
                 <th>التاريخ</th>
-                <th>المبلغ</th>
+                <th className="num">المبلغ</th>
                 <th>الحالة</th>
-                <th></th>
+                <th>إجراءات</th>
               </tr>
             </thead>
             <tbody>
@@ -613,18 +619,20 @@ export default function PettyCashPage() {
                   <td>{s.status === "POSTED" ? "مرحّلة" : "معكوسة"}</td>
                   <td>
                     {canReverse && s.status === "POSTED" && (
-                      <button type="button" className="btn-small btn-danger" onClick={() => reverseSettlement(s.id)}>
+                      <Button plain className="btn-small btn-danger" type="button" onClick={() => reverseSettlement(s.id)}>
                         عكس
-                      </button>
+                      </Button>
                     )}
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
+          </div>
           {selected.settlements.length === 0 && <p className="muted">لا تسويات بعد.</p>}
 
           <h4 style={{ marginTop: "1rem" }}>الجرد والتسليم</h4>
+          <div className="table-wrap">
           <table className="table">
             <thead>
               <tr>
@@ -632,7 +640,7 @@ export default function PettyCashPage() {
                 <th>النوع</th>
                 <th>المعدود</th>
                 <th>المتوقع</th>
-                <th>الفرق</th>
+                <th className="num">الفرق</th>
               </tr>
             </thead>
             <tbody>
@@ -656,6 +664,7 @@ export default function PettyCashPage() {
               ))}
             </tbody>
           </table>
+          </div>
           {selected.counts.length === 0 && selected.handovers.length === 0 && (
             <p className="muted">لا جرد ولا تسليم بعد.</p>
           )}

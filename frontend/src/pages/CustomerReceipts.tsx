@@ -20,6 +20,7 @@ import { DateInput } from "../components/DateInput";
 import { DocumentHistoryPanel } from "../components/DocumentHistory";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
+import { RowActions } from "../components/RowActions";
 
 export default function CustomerReceiptsPage() {
   const [historyDoc, setHistoryDoc] = useState<{ id: number; number?: string | null; display_number?: string | null } | null>(null);
@@ -237,9 +238,9 @@ export default function CustomerReceiptsPage() {
                           <th></th>
                           <th>الفاتورة</th>
                           <th>التاريخ</th>
-                          <th>الإجمالي</th>
-                          <th>المتبقي</th>
-                          <th>المبلغ المخصص</th>
+                          <th className="num">الإجمالي</th>
+                          <th className="num">المتبقي</th>
+                          <th className="num">المبلغ المخصص</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -338,7 +339,7 @@ export default function CustomerReceiptsPage() {
             <table className="table">
               <thead>
                 <tr>
-                  <th>الرقم</th><th>التاريخ</th><th>العميل</th><th>حساب الخزينة</th><th>المبلغ</th><th>الفواتير المسددة</th><th>ملاحظات</th><th>الحالة</th><th>إجراءات</th>
+                  <th>الرقم</th><th>التاريخ</th><th>العميل</th><th>حساب الخزينة</th><th className="num">المبلغ</th><th>الفواتير المسددة</th><th>ملاحظات</th><th>الحالة</th><th>إجراءات</th>
                 </tr>
               </thead>
               <tbody>
@@ -349,7 +350,7 @@ export default function CustomerReceiptsPage() {
                     <td>{r.customer_name ?? "—"}</td>
                     <td>{r.treasury_account_name ?? "—"}</td>
                     <td className="num">{fmtMoney(r.amount)}</td>
-                    <td>
+                    <td className="num">
                       {(r.allocations ?? []).length > 0
                         ? (r.allocations ?? [])
                             .map((a) => `${a.invoice_number ?? a.invoice}: ${fmtMoney(a.amount)}`)
@@ -365,15 +366,14 @@ export default function CustomerReceiptsPage() {
                       )}
                     </td>
                     <td>
-                      <div className="row-actions">
-                        <PrintDocumentButton docType="customer_receipt" id={r.id} />
-                        <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setHistoryDoc(historyDoc?.id === r.id ? null : r)}>سجل</button>
+                      <RowActions primary={<PrintDocumentButton docType="customer_receipt" id={r.id} />}>
+                        <Button variant="secondary" size="sm" type="button" onClick={() => setHistoryDoc(historyDoc?.id === r.id ? null : r)}>سجل</Button>
                         {canReverse && r.status !== "REVERSED" && (
                           <Button variant="outline-danger" size="sm" type="button" disabled={busyId === r.id} onClick={() => void reverseReceipt(r)}>
                             {busyId === r.id ? "جارٍ العكس…" : "عكس"}
                           </Button>
                         )}
-                      </div>
+                      </RowActions>
                     </td>
                   </tr>
                 ))}

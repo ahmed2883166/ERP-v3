@@ -396,14 +396,14 @@ function PartnerSection({
               <tr>
                 <th>الاسم</th>
                 <th>الهاتف</th>
-                <th>الرصيد الافتتاحي</th>
+                <th className="num">الرصيد الافتتاحي</th>
                 <th>شرط السداد</th>
                 {isCustomer && (
                   <>
                     <th>حد الائتمان</th>
-                    <th>المستحق</th>
+                    <th className="num">المستحق</th>
                     <th>حالة الحد</th>
-                    <th>الخصم</th>
+                    <th className="num">الخصم</th>
                   </>
                 )}
                 {(canEdit || canDelete) && <th>إجراءات</th>}
@@ -425,7 +425,7 @@ function PartnerSection({
                           {CREDIT_BADGE[p.credit_status ?? "ok"].label}
                         </StatusBadge>
                       </td>
-                      <td>
+                      <td className="num">
                         {Number(p.discount_percent ?? 0) > 0
                           ? `${p.discount_percent}%`
                           : Number(p.discount_fixed ?? 0) > 0

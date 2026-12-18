@@ -190,9 +190,18 @@ class Shipment(NumberedDocumentMixin, models.Model):
 
     @property
     def customs_duty(self) -> Decimal:
-        """الرسم الجمركي المستحق من البيان الجمركي (صفر بلا بيان)."""
+        """الرسم الجمركي المستحق من البيان الجمركي (صفر بلا بيان أو ببيان معكوس).
+
+        المسودة تُعرض في معاينة تكلفة الشحنة كما كانت قبل الإصلاح: هي
+        التزام متوقع، والمستخدم يحتاج رؤيته قبل الترحيل. المعاينة ليست
+        قيدًا: ترحيل البيان هو وحده ما يُقيّد، والاستلام يرفض بيانًا غير
+        مرحّل — فالرسم المسودة لا يدخل قيدًا فعليًا. المعكوس وحده صفر:
+        قيده أُلغي فلا التزام ولا تكلفة.
+        """
         declaration = getattr(self, "customs_declaration", None)
-        return money(declaration.duty_amount) if declaration is not None else Decimal("0")
+        if declaration is None or declaration.status == CustomsDeclaration.Status.REVERSED:
+            return Decimal("0")
+        return money(declaration.duty_amount)
 
     @property
     def landed_total(self) -> Decimal:
@@ -395,6 +404,9 @@ class CustomsDeclaration(models.Model):
     class Status(models.TextChoices):
         DRAFT = "DRAFT", "مسودة"
         POSTED = "POSTED", "مرحّل"
+        # عُكس قيده: الشحنة أُلغيت قبل الاستلام أو عُكس البيان صراحةً.
+        # بقاؤه POSTED بعد عكس قيده كان يقول «بيان سارٍ» وأثره صفر.
+        REVERSED = "REVERSED", "معكوس"
 
     shipment = models.OneToOneField(
         Shipment, on_delete=models.CASCADE, verbose_name="الشحنة", related_name="customs_declaration"

@@ -1617,6 +1617,7 @@ _DOCUMENT_OWNED_JOURNALS = (
     ("custody", "custodysettlement", "expense_journal", "شاشة العهد (تسويات العهدة)"),
     ("petty_cash", "pettycashexpense", "journal", "شاشة النثريات (مصروفات الصندوق)"),
     ("tax", "vatreturn", "settlement_entry", "شاشة إقرار القيمة المضافة (عكس التسوية)"),
+    ("foreigntrade", "customsdeclaration", "journal_entry", "شاشة التجارة الخارجية (البيان الجمركي)"),
 )
 
 _document_owned_journals_cache = None

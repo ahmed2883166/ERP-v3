@@ -9,7 +9,13 @@ from decimal import ROUND_HALF_UP, Decimal
 from django.db import transaction
 from django.utils import timezone
 
-from accounting.services import get_account, get_or_create_account, post_journal
+from accounting.services import (
+    get_account,
+    get_or_create_account,
+    period_open_for,
+    post_journal,
+    reverse_journal,
+)
 from audit.services import log_action
 from core.numbering import assign_number
 from retail.accounts import resolve_product_accounts
@@ -311,6 +317,12 @@ def post_customs_declaration(declaration_id, *, company, actor=None, branch_scop
     المستحقة، وسالب يخفّضها.
     """
     with transaction.atomic():
+        # ترتيب القفل موحّد مع الإلغاء (شحنة ← بيان): قراءة معرّف الشحنة
+        # بلا قفل، ثم قفل الشحنة، ثم قفل البيان.
+        shipment_id = CustomsDeclaration.objects.filter(pk=declaration_id).values_list("shipment_id", flat=True).first()
+        if shipment_id is None:
+            raise ValueError("البيان الجمركي غير موجود.")
+        shipment = _locked_shipment(shipment_id, company)
         declaration = (
             CustomsDeclaration.objects.select_for_update(of=("self",))
             .select_related("shipment")
@@ -325,6 +337,8 @@ def post_customs_declaration(declaration_id, *, company, actor=None, branch_scop
             raise ValueError("البيان الجمركي مرحّل بالفعل — لا ترحيل مرتين.")
         if declaration.shipment.received_at is not None:
             raise ValueError("البيان الجمركي يُعتمد قبل استلام الشحنة — الشحنة استُلمت بالفعل.")
+        if declaration.shipment.status == Shipment.Status.CANCELLED:
+            raise ValueError("الشحنة ملغاة — لا يُرحّل بيان جمركي عليها.")
         if declaration.vat_amount < 0 or declaration.duty_amount < 0:
             raise ValueError("مبالغ البيان الجمركي لا تكون سالبة.")
 
@@ -602,6 +616,50 @@ def cancel_shipment(shipment_id, *, company, actor=None, branch_scope=None) -> S
             raise ValueError("شحنة صدرت منها فاتورة لا تُلغى.")
         if shipment.status == Shipment.Status.CANCELLED:
             raise ValueError("الشحنة ملغاة بالفعل.")
+        # بيان جمركي مرحّل يبقى له قيد مفتوح: إلغاء الشحنة بدونه يترك
+        # ضريبة الاستحقاق والفرق الجمركي في الدفاتر بلا مستند. يُعكس
+        # قيد البيان مع الإلغاء، ولا يُمسّ بيان داخل فترة مقفلة.
+        # البيان يُقفل مع الشحنة بنفس ترتيب مسار الترحيل (شحنة ← بيان):
+        # ترحيل وإلغاء متزامنان كانا يمرّان فيُلغى شحنة وبيانها يُرحّل.
+        declaration = CustomsDeclaration.objects.select_for_update().filter(shipment=shipment).first()
+        if declaration is not None and declaration.status == CustomsDeclaration.Status.POSTED:
+            entry = declaration.journal_entry
+            # الحارس على تاريخ العكس الفعلي لا تاريخ الأصل: العكس يقع في
+            # الفترة الحالية (سياسة reverse_journal نفسها)، والأصل المقفل
+            # يُوسم في التدقيق ولا يمنع الإلغاء.
+            reverse_date = timezone.localdate()
+            if entry is not None and not period_open_for(company, reverse_date):
+                raise ValueError(
+                    f"فترة العكس {reverse_date} مقفلة — أعد فتح الفترة الحالية أو اعكس البيان "
+                    "بتسوية يدوية، ثم ألغِ الشحنة."
+                )
+            if entry is not None:
+                reverse_journal(
+                    entry,
+                    created_by=actor,
+                    entry_date=reverse_date,
+                    _document_reversal=True,
+                )
+            declaration.status = CustomsDeclaration.Status.REVERSED
+            declaration.save(update_fields=["status", "updated_at"])
+            _log(
+                actor,
+                company,
+                "reverse",
+                "trade_customs_declaration",
+                declaration,
+                f"عكس بيان جمركي {declaration.declaration_no or shipment.display_number}",
+                {
+                    "event": "trade_customs_reversed_on_cancel",
+                    "journal_entry": entry.pk if entry is not None else None,
+                    "original_entry_date": str(entry.entry_date) if entry is not None else None,
+                    # وسم لا منع: الأصل داخل فترة مقفلة والعكس وقع في فترة
+                    # مفتوحة — يحتاج المراجع أن يعرف ذلك من سجل التدقيق.
+                    "original_period_closed": bool(
+                        entry is not None and not period_open_for(company, entry.entry_date)
+                    ),
+                },
+            )
         shipment.status = Shipment.Status.CANCELLED
         shipment.save(update_fields=["status", "updated_at"])
         _log(

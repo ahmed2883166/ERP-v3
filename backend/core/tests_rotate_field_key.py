@@ -16,6 +16,9 @@ from retail.tests import make_company
 
 KEY_OLD = Fernet.generate_key().decode()
 KEY_NEW = Fernet.generate_key().decode()
+# مفتاح Fernet قد يبدأ بـ"-" (احتمال 1/64 لكل حرف base64url)، فيقرأه argparse
+# كخيار ويُسقط الاختبار عشوائيًا: "argument --new-key: expected one argument".
+# الصيغة --new-key=القيمة تحمل أي قيمة مهما بدأت.
 
 
 def _raw(model, pk, column="national_id"):
@@ -37,13 +40,13 @@ class RotateFieldKeyTests(TestCase):
 
     def test_dry_run_changes_nothing(self):
         before = _raw(type(self.employee), self.employee.pk)
-        call_command("rotate_field_encryption_key", "--new-key", KEY_NEW, stdout=open("/dev/null", "w"))
+        call_command("rotate_field_encryption_key", f"--new-key={KEY_NEW}", stdout=open("/dev/null", "w"))
         self.assertEqual(_raw(type(self.employee), self.employee.pk), before)
         # والمفتاح القديم لا يزال يفكّها.
         self.assertEqual(Fernet(KEY_OLD.encode()).decrypt(before[len(ENCRYPTED_PREFIX) :].encode()), b"29901011234567")
 
     def test_apply_reencrypts_every_value_with_the_new_key(self):
-        call_command("rotate_field_encryption_key", "--new-key", KEY_NEW, "--apply", stdout=open("/dev/null", "w"))
+        call_command("rotate_field_encryption_key", f"--new-key={KEY_NEW}", "--apply", stdout=open("/dev/null", "w"))
         model = type(self.employee)
         for column, expected in (("national_id", b"29901011234567"), ("bank_account", b"EG123456789")):
             stored = _raw(model, self.employee.pk, column)

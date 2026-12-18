@@ -412,7 +412,10 @@ export default function JournalsPage() {
               <EmptyState title="لا توجد قيود بعد." />
             ) : (
               <div className="table-wrap">
-                <table className="table">
+                {/* عمود الإجراءات مثبّت على الطرف (solo): الجدول أوسع من
+                    الكارت عند ١٢٨٠/١٣٦٦ فكانت أزرار الصف تخرج عن الحافة.
+                    العمود السابق «البنود» عريض، فممنوع تثبيته معه. */}
+                <table className="table sticky-actions-solo">
                   <thead>
                     <tr>
                       <th>الرقم</th>

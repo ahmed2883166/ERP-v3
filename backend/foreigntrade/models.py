@@ -458,6 +458,16 @@ class ShipmentSale(models.Model):
         verbose_name="فاتورة البيع",
         related_name="trade_sale",
     )
+    # مخزن الشحنة: الفاتورة تُصرف من نفس المخزن الذي استُلمت فيه، وإلا صُرفت
+    # من المخزون العام (بلا مخزن) واختلف رصيد المخزن عن أصل الشحنة.
+    warehouse = models.ForeignKey(
+        "warehouses.Warehouse",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="مخزن الشحنة",
+        related_name="trade_sales",
+    )
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,

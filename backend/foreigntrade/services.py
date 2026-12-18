@@ -177,6 +177,11 @@ def receive_shipment(
 
         totals = allocate_costs(shipment)
         target_warehouse = warehouse if warehouse is not None else shipment.warehouse
+        previous_warehouse_id = shipment.warehouse_id
+        if target_warehouse is not None and shipment.warehouse_id != target_warehouse.pk:
+            # المخزن الذي استُلمت فيه هو مخزن الشحنة: بلا تحديثه كان البيع
+            # يصرف من مخزن آخر (أو من مخزون بلا مخزن) ورصيد المخزن يختلف.
+            shipment.warehouse = target_warehouse
         if target_warehouse is not None and target_warehouse.branch_id != shipment.branch_id:
             raise ValueError("مخزن الاستلام يجب أن يكون في فرع الشحنة.")
 
@@ -282,7 +287,17 @@ def receive_shipment(
         shipment.received_at = timezone.now()
         shipment.received_by = actor if getattr(actor, "pk", None) else None
         shipment.journal_entry = entry
-        shipment.save(update_fields=["status", "received_at", "received_by", "journal_entry", "number", "updated_at"])
+        shipment.save(
+            update_fields=[
+                "status",
+                "received_at",
+                "received_by",
+                "journal_entry",
+                "number",
+                "warehouse",
+                "updated_at",
+            ]
+        )
         _log(
             actor,
             shipment.company,
@@ -295,6 +310,8 @@ def receive_shipment(
                 "journal_entry": entry.pk,
                 "landed_total": str(totals["landed_total"]),
                 "variance": str(variance_total),
+                "warehouse_from": previous_warehouse_id,
+                "warehouse_to": shipment.warehouse_id,
             },
         )
         return shipment
@@ -406,6 +423,9 @@ def create_invoice_from_shipment(
     invoice_date=None,
     branch_scope=None,
     notes="",
+    discount_total=None,
+    currency=None,
+    exchange_rate=None,
 ) -> SalesInvoice:
     """فاتورة بيع من شحنة مستلمة — بلا بيع أكثر من الكمية المتبقية.
 
@@ -425,6 +445,7 @@ def create_invoice_from_shipment(
 
     shipment_lines = {line.pk: line for line in shipment.lines.select_related("product")}
     invoice_lines = []
+    zero_price_reasons: list[dict] = []
     sale_snapshots = []
     for row in lines:
         line_id = row.get("shipment_line") or row.get("line")
@@ -441,14 +462,23 @@ def create_invoice_from_shipment(
         if quantity > line.remaining_quantity:
             raise ValueError(f"الكمية المطلوبة من «{line.product.name}» أكبر من المتبقي ({line.remaining_quantity}).")
         unit_price = row.get("unit_price")
-        if unit_price is None or Decimal(str(unit_price)) <= 0:
+        # سعر صفر مسموح **موثّقًا** (عينة/هدية): يُشترط سبب في سطر البند،
+        # والسعر السالب مرفوض دائمًا. الصفر بلا سبب يبقى مرفوضًا.
+        zero_reason = str(row.get("zero_price_reason") or "").strip()
+        if unit_price is None or Decimal(str(unit_price)) < 0:
             raise ValueError(f"حدد سعر بيع صحيحًا للصنف «{line.product.name}».")
+        if Decimal(str(unit_price)) == 0 and len(zero_reason) < 3:
+            raise ValueError(f"سعر الصنف «{line.product.name}» صفر — اكتب سبب البيع بسعر صفر (عينة/هدية) في البند.")
         # الشحنة قد تحمل الصنف نفسه في أكثر من سطر (تشغيلتان بسعر شراء أو
         # رسوم مختلفة)، والفاتورة تحمل كل صنف مرة واحدة (قيد
         # uniq_invoice_product): سطور الصنف الواحد بالسعر ونسبة الضريبة
         # نفسيهما تُجمع كمياتها في سطر واحد، وسعران مختلفان لصنف واحد في
         # فاتورة واحدة يُرفضان برسالة مفهومة لا بانفجار قيد التفرّد.
         key = (line.product_id, Decimal(str(unit_price)), Decimal(str(row.get("tax_rate") or 0)))
+        # سبب السعر الصفري يُحفظ مع البند نفسه (وصفًا) فلا يضيع بعد الرد.
+        zero_note = f"سعر صفر: {zero_reason}" if Decimal(str(unit_price)) == 0 else ""
+        if zero_note:
+            zero_price_reasons.append({"product": line.product.name, "reason": zero_reason})
         existing = next((item for item in invoice_lines if item[0] == line.product_id), None)
         if existing is not None and existing[1] != key:
             raise ValueError(
@@ -466,7 +496,11 @@ def create_invoice_from_shipment(
                         "product": line.product,
                         "quantity": quantity,
                         "unit_price": Decimal(str(unit_price)),
-                        "description": (line.description or line.product.name)[:255],
+                        "description": (
+                            f"{(line.description or line.product.name)[:200]} — {zero_note}"[:255]
+                            if zero_note
+                            else (line.description or line.product.name)[:255]
+                        ),
                         "tax_rate": Decimal(str(row.get("tax_rate") or 0)),
                         "discount_amount": Decimal("0"),
                     },
@@ -481,20 +515,37 @@ def create_invoice_from_shipment(
             }
         )
 
-    invoice = SalesInvoiceSerializer().create(
-        {
-            "company": shipment.company,
-            "branch": shipment.branch,
-            "customer": customer,
-            "invoice_date": invoice_date or timezone.localdate(),
-            "payment_method": SalesInvoice.PaymentMethod.CREDIT,
-            "discount_total": Decimal("0"),
-            "notes": notes or f"بيع من شحنة {shipment.display_number}",
-            "created_by": actor,
-            "lines": [payload for _product_id, _key, payload in invoice_lines],
-        }
+    payload = {
+        "company": shipment.company,
+        "branch": shipment.branch,
+        "customer": customer,
+        "invoice_date": invoice_date or timezone.localdate(),
+        "payment_method": SalesInvoice.PaymentMethod.CREDIT,
+        "discount_total": money(discount_total) if discount_total is not None else Decimal("0"),
+        "notes": notes or f"بيع من شحنة {shipment.display_number}",
+        "created_by": actor,
+        "lines": [row for _product_id, _key, row in invoice_lines],
+    }
+    # عملة أجنبية بلا سعر صرف صريح = تقييم ١:١ بصمت — يُرفض بدل الافتراض.
+    currency_obj = None
+    if currency is not None:
+        from core.models import Currency
+
+        # يقبل معرّف عملة (من الـAPI) أو كائن عملة: المحلل يحتاج الكائن.
+        currency_obj = currency if isinstance(currency, Currency) else Currency.objects.get(pk=currency)
+        company_currency_id = getattr(shipment.company, "currency_id", None)
+        if exchange_rate is None and company_currency_id is not None and currency_obj.pk != company_currency_id:
+            raise ValueError(
+                f"الفاتورة بعملة {currency_obj.code} وسعر الصرف غير محدد — مرّر سعر الصرف صراحةً "
+                "(لا يُفترض ١:١ لعملة أجنبية)."
+            )
+        payload["currency"] = currency_obj
+    if exchange_rate is not None:
+        payload["exchange_rate"] = exchange_rate
+    invoice = SalesInvoiceSerializer().create(payload)
+    sale = ShipmentSale.objects.create(
+        shipment=shipment, invoice=invoice, created_by=actor, warehouse=shipment.warehouse
     )
-    sale = ShipmentSale.objects.create(shipment=shipment, invoice=invoice, created_by=actor)
     for snapshot in sale_snapshots:
         ShipmentSaleLine.objects.create(sale=sale, **snapshot)
     _log(
@@ -504,7 +555,13 @@ def create_invoice_from_shipment(
         "trade_shipment_sale",
         sale,
         f"فاتورة من شحنة {shipment.display_number}",
-        {"event": "trade_shipment_invoiced", "invoice": invoice.pk, "shipment": shipment.pk},
+        {
+            "event": "trade_shipment_invoiced",
+            "invoice": invoice.pk,
+            "shipment": shipment.pk,
+            "warehouse": shipment.warehouse_id,
+            "zero_price_lines": zero_price_reasons,
+        },
     )
     return invoice
 

@@ -676,6 +676,13 @@ class RoutePriceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
         end = attrs.get("effective_to", getattr(self.instance, "effective_to", None))
         if start and end and end < start:
             raise serializers.ValidationError({"effective_to": "تاريخ انتهاء السعر قبل بدايته."})
+        # نطاق السعر: صفر أو سالب يعني بوليصة بسعر بلا معنى تُرحَّل بلا إيراد.
+        # الفحص على القيمة المُرسَلة فقط: صف قديم مخزَّن بسعر صفر يبقى قابلًا
+        # لتعديل اسمه أو تعطيله — البيانات القديمة ما تتحبسش.
+        sent = self.initial_data if hasattr(self.initial_data, "get") else {}
+        price = attrs.get("price", getattr(self.instance, "price", None))
+        if "price" in sent and price is not None and price <= 0:
+            raise serializers.ValidationError({"price": "سعر الخط يجب أن يكون أكبر من صفر."})
         self._reject_overlap(attrs, c, start, end)
         return attrs
 
@@ -1710,6 +1717,16 @@ class TripExpenseSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
     status_display = serializers.CharField(source="get_status_display", read_only=True)
     payment_source_display = serializers.CharField(source="get_payment_source_display", read_only=True)
     account_code = serializers.CharField(source="account.code", read_only=True)
+    owner_warning = serializers.SerializerMethodField()
+
+    def get_owner_warning(self, obj) -> str:
+        """تحذير ظاهر: التزام مستحق بلا صاحب لن يظهر في أي تسوية مع مالك."""
+        if obj.payment_source == TripExpense.PaymentSource.ACCRUED and obj.owner_id is None:
+            return (
+                "المصروف مستحق بلا صاحب عربية — للربط والتقارير فقط، ولا يُخصم في تسوية أي مالك؛ اربطه بصاحبه عند توفره."
+            )
+        return ""
+
     account_name = serializers.CharField(source="account.name_ar", read_only=True)
     treasury_account_name = serializers.CharField(source="treasury_account.name", read_only=True, default=None)
     trip_route = serializers.SerializerMethodField()
@@ -1721,6 +1738,8 @@ class TripExpenseSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
         required=False,
         allow_null=True,
     )
+
+    owner_name = serializers.CharField(source="owner.name", read_only=True)
 
     class Meta:
         model = TripExpense
@@ -1742,9 +1761,12 @@ class TripExpenseSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
             "odometer_km",
             "account",
             "account_code",
+            "owner",
+            "owner_name",
             "account_name",
             "payment_source",
             "payment_source_display",
+            "owner_warning",
             "treasury_account",
             "treasury_account_name",
             "journal_entry",
@@ -1777,6 +1799,13 @@ class TripExpenseSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
         odometer = attrs.get("odometer_km", getattr(self.instance, "odometer_km", None))
         if odometer is not None and odometer < 0:
             raise serializers.ValidationError({"odometer_km": "قراءة العداد لا تكون سالبة."})
+        # صاحب المصروف يخصّ المستحق فقط: «دفعه» على مصروف مدفوع من الخزينة
+        # ادعاء كاذب بأن أحدهم دفع. مصروف مستحق بلا صاحب صريح يأخذ صاحب
+        # عربية الرحلة، وإن كانت المركبة بلا صاحب يُسجّل بلا صاحب مع تحذير
+        # في `owner_warning` (لا يُقفل المسار على مركبات بلا صاحب).
+        payment_source = attrs.get("payment_source", TripExpense.PaymentSource.TREASURY)
+        if attrs.get("owner") and payment_source != TripExpense.PaymentSource.ACCRUED:
+            raise serializers.ValidationError({"owner": "صاحب المصروف يُحدَّد للمصروف المستحق فقط."})
         return attrs
 
     def create(self, validated_data):
@@ -1802,6 +1831,7 @@ class TripExpenseSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
             odometer_km=validated_data.get("odometer_km"),
             notes=validated_data.get("notes", ""),
             actor=actor,
+            owner=validated_data.get("owner"),
         )
         return expense
 

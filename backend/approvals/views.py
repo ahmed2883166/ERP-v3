@@ -162,6 +162,13 @@ class FinancialApprovalRequestViewSet(CompanyScopedMixin, viewsets.ModelViewSet)
             instance = FinancialApprovalRequest.objects.select_for_update().get(pk=self.get_object().pk)
             if instance.status != FinancialApprovalRequest.Status.DRAFT:
                 return Response({"detail": "لا يمكن تعديل طلب ليس في حالة مسودة."}, status=status.HTTP_400_BAD_REQUEST)
+            # المسودة ملك منشئها: معتمِد يعدّل مسودة غيره ثم يعتمدها يمرّر
+            # منع الاعتماد الذاتي بالاسم — القيم من يده والاسم اسم غيره.
+            if instance.requested_by_id not in (None, request.user.pk):
+                return Response(
+                    {"detail": "مسودة طلب الاعتماد ملك منشئها — لا يعدّلها غيره."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
             response = self._apply_update(request, instance)
         return response
 

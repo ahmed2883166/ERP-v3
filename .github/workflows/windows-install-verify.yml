@@ -87,7 +87,12 @@ jobs:
           # مسار البرنامج هو جذر الريبو: المثبّت يتحقق من وجود مجلد backend،
           # وبلا -AppRoot يستخدم مجلد السكربت نفسه (build/package/templates)
           # فيفشل قبل أن يبدأ — وده اللي حصل في الرن 50343472701.
-          powershell -NoProfile -ExecutionPolicy Bypass -File build/package/templates/install-admrail.ps1 -AppRoot "$env:GITHUB_WORKSPACE"
+          # -DatabaseUrl صريح: المثبّت بيقرأ install-answer.ini من جذر البرنامج
+          # (-AppRoot)، والملف اللي بنكتبه في build/package/templates ما بيوصلوش
+          # فبيوقف بـ«لازم عنوان قاعدة البيانات» — ده اللي حصل في الرن 50361960864.
+          powershell -NoProfile -ExecutionPolicy Bypass -File build/package/templates/install-admrail.ps1 `
+            -AppRoot "$env:GITHUB_WORKSPACE" `
+            -DatabaseUrl "postgresql://$($env:ERP_DB_USER):$($env:PGPASSWORD)@127.0.0.1:5432/$($env:ERP_DB_NAME)"
           if ($LASTEXITCODE -ne 0) { Write-Error "install-admrail.ps1 exited $LASTEXITCODE"; exit 1 }
           Write-Host "installer exit code: 0"
 

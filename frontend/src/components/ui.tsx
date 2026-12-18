@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import { Link, type LinkProps } from "react-router-dom";
 import { RowActions } from "./RowActions";
 import { apiDelete, apiGet, apiPatch, apiPost, peekApiCache } from "../api";
@@ -114,20 +114,45 @@ export function LoadError({
   );
 }
 
-/** عمود في DataTable: العنوان + كيف يُرسم، وهل الخلية رقمية (مبلغ) أو نصية. */
+// ============================================================
+// DataTable — النسخة الموحّدة (ديسمبر 2026)
+// تُلصق في frontend/src/components/ui.tsx بدل المكوّن الحالي؛ بقية ui.tsx كما هي.
+// ============================================================
+
+export type DataTableAlign = "start" | "center" | "end";
+export type DataTableEmphasis = "total" | "name";
+
+/** عمود في DataTable. العرض الافتراضي حسب النوع، وعمود الاسم/النص مرن. */
 export interface DataTableColumn<T> {
   key: string;
   header?: string;
   /** اسم بديل للعمود (بعض الشاشات تستخدم label بدل header). */
   label?: string;
-  /** خلية مبلغ: تُرسم بـ fmtMoney في الصفحة وتأخذ class="num". */
+  /** خلية مبلغ/رقم: class="num"، محاذاة يمين، أرقام جدولية، بلا التفاف. */
   numeric?: boolean;
-  /** خلية رقمية (اسم بديل لـ numeric في بعض الشاشات). */
+  /** اسم بديل لـ numeric في بعض الشاشات. */
   num?: boolean;
-  /** خلية نص طويل: حد أقصى 24rem مع كسر الكلمات (بلا قص). */
+  /** خلية تاريخ DD/MM/YYYY: اتجاه LTR ومحاذاة يمين. */
+  date?: boolean;
+  /** خلية نص طويل يلتف (الصف يكبر له وحده). */
   text?: boolean;
-  /** خلية نصية ملتفة (اسم بديل لـ text). */
+  /** اسم بديل لـ text. */
   wrap?: boolean;
+  /** محاذاة صريحة؛ الافتراضي: start للنص وright للأرقام. */
+  align?: DataTableAlign;
+  /**
+   * "total": أعلى صوت في الصف (أكبر، أثقل، على accent-soft) — ويشمل .num.
+   * "name": اسم هادئ أصغر، مع سطر ثانوي باهت تحته من secondary.
+   */
+  emphasis?: DataTableEmphasis;
+  /** السطر الثاني تحت الاسم (كود/SKU) عند emphasis="name". */
+  secondary?: (row: T) => ReactNode;
+  /** تلميح عرض العمود، مثال "11rem". بلا قيمة: الافتراضي حسب النوع. */
+  width?: string;
+  /** كلاسات إضافية على col/th/td، مثال "col-status" أو "col-code". */
+  className?: string;
+  /** سالب صراحةً؛ بلا قيمة يُكتشف من نص يبدأ بـ "-" أو "(". */
+  isNegative?: (row: T) => boolean;
   render?: (row: T) => ReactNode;
 }
 
@@ -135,66 +160,220 @@ export interface DataTableProps<T> {
   columns: DataTableColumn<T>[];
   rows: T[];
   rowKey?: (row: T, index: number) => string | number;
-  /** صف الإجماليات في tfoot — بنفس عدد الأعمدة (null لخلية فارغة). */
+  rowClassName?: (row: T, index: number) => string | undefined;
+  /** صف الإجماليات: مصفوفة بنفس عدد الأعمدة (null لخلية فارغة)،
+   *  وتأخذ كل خلية كلاسات عمودها تلقائيًا (num/total). */
   footer?: ReactNode | ReactNode[];
   emptyMessage?: string;
   /** اسم بديل لرسالة الجدول الفارغ. */
   empty?: string;
+  /** صفوف أكثف (34px بدل 38px). */
+  dense?: boolean;
+  /** تثبيت آخر عمود؛ الافتراضي: نعم إذا كان آخر عمود key="actions". */
+  stickyActions?: boolean;
+  caption?: string;
+  wrapClassName?: string;
 }
 
-/** الجدول الموحد للبرنامج (frontend/src/look.css — «معيار الجداول»):
- *  table-wrap + table.table، رأس ثابت، تمرير أفقي، خلايا .num/.text-cell،
- *  ورسالة واحدة للجدول الفارغ. أي جدول جديد يستخدمه ولا يعمل نمطًا خاصًا. */
+function isNumeric<T>(column: DataTableColumn<T>): boolean {
+  return Boolean(column.numeric || column.num || column.emphasis === "total");
+}
+
+/** كلمات تدل على نوع العمود حين لا تحدد الشاشة عرضًا ولا كلاس.
+ *  الهدف: أي جدول قديم بلا تلميحات ياخد عروضًا معقولة، ما ينقسمش بالتساوي. */
+const WIDTH_HINTS: Array<[RegExp, string]> = [
+  [/^(check|select|selected)$/i, "2.75rem"],
+  [/(^|_)(code|sku|ref|number|no|serial|id)($|_)/i, "6.5rem"],
+  [/(^|_)(date|day|due|created|updated)($|_)/i, "7rem"],
+  [/(^|_)(qty|quantity|count|days|qty_on_hand)($|_)/i, "5rem"],
+  [/(^|_)(total|grand_total|line_total|net|amount_due)($|_)/i, "9.5rem"],
+  [/(^|_)(price|amount|cost|money|balance|debit|credit|paid|remaining|discount|tax)($|_)/i, "8rem"],
+  [/(^|_)(status|state|type|kind|branch|warehouse)($|_)/i, "9.5rem"],
+  [/(^|_)(actions|action)($|_)/i, "8rem"],
+];
+
+function hintWidth<T>(column: DataTableColumn<T>): string | undefined {
+  const key = column.key.toLowerCase();
+  for (const [pattern, width] of WIDTH_HINTS) {
+    if (pattern.test(key)) return width;
+  }
+  return undefined;
+}
+
+function defaultWidth<T>(column: DataTableColumn<T>): string | undefined {
+  if (column.width) return column.width;
+  if (column.emphasis === "total") return "9.5rem";
+  if (column.emphasis === "name") return undefined; // العمود المرن
+  if (column.key === "actions") return "8rem";
+  if (column.key === "check") return "2.75rem";
+  if (column.date) return "7rem";
+  if (isNumeric(column)) return "7.5rem";
+  if (column.text || column.wrap) return undefined;
+  return hintWidth(column); // بلا تلميح: يبقى مرنًا (يأخذ الباقي)
+}
+
+/** عمود واحد على الأقل لازم يبقى مرنًا، وإلا الجدول المثبّت العرض يقسم
+ *  الأعمدة بالتساوي ويضغط الأرقام. لو كل الأعمدة ليها عرض ثابت، أول عمود
+ *  نصي (أو أول عمود مش رقمي) يبقى هو المرن. */
+function flexibleKey<T>(columns: DataTableColumn<T>[]): string | undefined {
+  const explicit = columns.find(
+    (c) => c.width === undefined && (c.emphasis === "name" || c.text || c.wrap),
+  );
+  if (explicit) return explicit.key;
+  const alreadyFlexible = columns.find((c) => defaultWidth(c) === undefined);
+  if (alreadyFlexible) return alreadyFlexible.key;
+  const firstText = columns.find((c) => !isNumeric(c) && c.key !== "actions" && c.key !== "check");
+  return (firstText ?? columns[0])?.key;
+}
+
+function columnClassName<T>(column: DataTableColumn<T>): string | undefined {
+  const classes = [
+    column.className,
+    isNumeric(column) ? "num" : undefined,
+    column.emphasis === "total" ? "total" : undefined,
+    column.emphasis === "name" ? "name" : undefined,
+    column.date ? "date" : undefined,
+    column.text || column.wrap ? "text-cell" : undefined,
+    column.key === "actions" ? "row-actions" : undefined,
+    column.key === "check" ? "col-check" : undefined,
+    column.align ? `align-${column.align}` : undefined,
+  ].filter(Boolean);
+  return classes.length ? classes.join(" ") : undefined;
+}
+
+function cellContent<T>(column: DataTableColumn<T>, row: T): ReactNode {
+  const primary = column.render
+    ? column.render(row)
+    : (((row as Record<string, unknown>)[column.key] as ReactNode) ?? "—");
+  if (column.emphasis !== "name") return primary;
+  const secondary = column.secondary?.(row);
+  return (
+    <span className="cell-name">
+      <span
+        className="cell-name__primary"
+        title={typeof primary === "string" ? primary : undefined}
+      >
+        {primary}
+      </span>
+      {secondary != null && secondary !== "" ? (
+        <span className="cell-name__secondary">{secondary}</span>
+      ) : null}
+    </span>
+  );
+}
+
+function negativeClass<T>(
+  column: DataTableColumn<T>,
+  row: T,
+  content: ReactNode,
+): string | undefined {
+  if (!isNumeric(column)) return undefined;
+  const negative =
+    column.isNegative?.(row) ??
+    (typeof content === "string" && /^[-−(]/.test(content.trim()));
+  return negative ? "is-negative" : undefined;
+}
+
+/** الجدول الموحّد: table-wrap + table.table، رأس ثابت، عرض ثابت بلا
+ *  تمرير أفقي، إجمالي بارز، اسم هادئ بسطرين، وإجراءات ثابتة أخيرًا. */
 export function DataTable<T>({
   columns,
   rows,
   rowKey,
+  rowClassName,
   footer,
   emptyMessage,
   empty,
+  dense,
+  stickyActions,
+  caption,
+  wrapClassName,
 }: DataTableProps<T>) {
   const emptyText = emptyMessage ?? empty ?? "لا توجد بيانات بعد.";
-  if (!rows || rows.length === 0) return <p className="table-empty">{emptyText}</p>;
+  const sticky =
+    stickyActions ?? columns[columns.length - 1]?.key === "actions";
+  const flexKey = flexibleKey(columns);
+  const tableClass = [
+    "table",
+    dense ? "table--dense" : undefined,
+    sticky ? "sticky-actions" : undefined,
+  ]
+    .filter(Boolean)
+    .join(" ");
+
   return (
-    <div className="table-wrap">
-      <table className="table">
+    <div className={wrapClassName ? `table-wrap ${wrapClassName}` : "table-wrap"}>
+      <table className={tableClass}>
+        {caption ? <caption>{caption}</caption> : null}
+        <colgroup>
+          {columns.map((column) => {
+            const width =
+              column.key === flexKey ? undefined : defaultWidth(column);
+            const style: CSSProperties | undefined = width
+              ? { width }
+              : undefined;
+            return (
+              <col key={column.key} className={column.className} style={style} />
+            );
+          })}
+        </colgroup>
         <thead>
           <tr>
             {columns.map((column) => (
-              <th key={column.key} className={column.numeric || column.num ? "num" : column.text || column.wrap ? "text-cell" : undefined}>
+              <th key={column.key} scope="col" className={columnClassName(column)}>
                 {column.header ?? column.label ?? column.key}
               </th>
             ))}
           </tr>
         </thead>
         <tbody>
-          {rows.map((row, index) => (
-            <tr key={rowKey ? rowKey(row, index) : index}>
-              {columns.map((column) => (
-                <td
-                  key={column.key}
-                  className={
-                    column.numeric || column.num
-                      ? "num"
-                      : column.text || column.wrap
-                        ? "text-cell"
-                        : undefined
-                  }
-                >
-                  {column.render
-                    ? column.render(row)
-                    : (((row as Record<string, unknown>)[column.key] as ReactNode) ?? "—")}
-                </td>
-              ))}
+          {rows && rows.length > 0 ? (
+            rows.map((row, index) => (
+              <tr
+                key={rowKey ? rowKey(row, index) : index}
+                className={rowClassName?.(row, index)}
+              >
+                {columns.map((column) => {
+                  const content = cellContent(column, row);
+                  const classes = [
+                    columnClassName(column),
+                    negativeClass(column, row, content),
+                  ]
+                    .filter(Boolean)
+                    .join(" ");
+                  return (
+                    <td
+                      key={column.key}
+                      className={classes || undefined}
+                      title={
+                        column.emphasis !== "name" &&
+                        typeof content === "string"
+                          ? content
+                          : undefined
+                      }
+                    >
+                      {content}
+                    </td>
+                  );
+                })}
+              </tr>
+            ))
+          ) : (
+            <tr>
+              <td className="table-empty-cell" colSpan={columns.length}>
+                {emptyText}
+              </td>
             </tr>
-          ))}
+          )}
         </tbody>
-        {footer ? (
+        {footer && rows && rows.length > 0 ? (
           <tfoot>
             {Array.isArray(footer) ? (
               <tr>
-                {footer.map((cell, index) => (
-                  <td key={index}>{cell}</td>
+                {columns.map((column, index) => (
+                  <td key={column.key} className={columnClassName(column)}>
+                    {footer[index] ?? null}
+                  </td>
                 ))}
               </tr>
             ) : (

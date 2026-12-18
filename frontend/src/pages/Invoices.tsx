@@ -44,9 +44,11 @@ import { fmtDateDMY, fmtDateTimeDMY } from "../dates";
 import { DateInput } from "../components/DateInput";
 import { today } from "./commercial";
 import { PAYMENT_METHOD_AR, labelOf } from "../labels";
-import { Button } from "../components/Button";
+import { Button, IconButton } from "../components/Button";
 import { RowActions } from "../components/RowActions";
 import { EmptyState } from "../components/EmptyState";
+import { DocumentTable } from "../components/DocumentTable";
+import { previewSalesInvoiceTotals } from "../invoiceTotals";
 
 interface DraftLine {
   product: string;
@@ -147,6 +149,9 @@ export default function InvoicesPage() {
   // تاريخ الاستحقاق: فارغ = يحدده الخادم من شروط دفع العميل.
   const [dueDate, setDueDate] = useState("");
   const [customer, setCustomer] = useState("");
+  const [customerDiscountPercent, setCustomerDiscountPercent] = useState("0");
+  const [customerDiscountFixed, setCustomerDiscountFixed] = useState("0");
+  const [customerDiscountEdited, setCustomerDiscountEdited] = useState(false);
   // ملاحظات حرة على المستند — الخادم يقبلها، والشاشة كانت بلا خانة لها.
   const [notes, setNotes] = useState("");
   // شاشة الإنشاء تبدأ بالفرع النشط من الترويسة (كانت «— اختر الفرع —»
@@ -234,6 +239,15 @@ export default function InvoicesPage() {
       }>(`/currency/list/?company=${companyId}`),
     [companyId],
   );
+  const exchangeRates = useLoad<{
+    id: number;
+    currency: number;
+    rate_date: string;
+    rate: string;
+  }[]>(
+    () => apiGet(`/currency/rates/?company=${companyId}`),
+    [companyId],
+  );
   const paymentTerms = useLoad<PaymentTerm[]>(
     () =>
       apiGet<PaymentTerm[]>(`/partners/payment-terms/?company=${companyId}`),
@@ -266,8 +280,48 @@ export default function InvoicesPage() {
   const selectedTerm = (paymentTerms.data ?? []).find(
     (t) => t.id === selectedCustomer?.payment_term,
   );
+  useEffect(() => {
+    setCustomerDiscountPercent(String(selectedCustomer?.discount_percent ?? 0));
+    setCustomerDiscountFixed(String(selectedCustomer?.discount_fixed ?? 0));
+    setCustomerDiscountEdited(false);
+  }, [selectedCustomer?.id]);
+  const discountPreviewCustomer = useMemo(
+    () => selectedCustomer ? {
+      ...selectedCustomer,
+      discount_percent: customerDiscountPercent,
+      discount_fixed: customerDiscountFixed,
+    } : undefined,
+    [selectedCustomer, customerDiscountPercent, customerDiscountFixed],
+  );
 
-  const total = lines.reduce((s, l) => s + l.quantity * l.price, 0);
+  const invoiceExchangeRate = useMemo(() => {
+    if (!currency) return 1;
+    const targetCurrency = Number(currency);
+    const rate = (exchangeRates.data ?? [])
+      .filter((row) => row.currency === targetCurrency && row.rate_date <= invoiceDate)
+      .sort((a, b) => b.rate_date.localeCompare(a.rate_date) || b.id - a.id)[0];
+    const value = Number(rate?.rate);
+    return Number.isFinite(value) && value > 0 ? value : null;
+  }, [currency, exchangeRates.data, invoiceDate]);
+  const totalsPreview = useMemo(
+    () =>
+      previewSalesInvoiceTotals({
+        lines,
+        products: products.data ?? [],
+        customer: discountPreviewCustomer,
+        adjustments: adjustmentSelection.items,
+        selectedAdjustments: adjustmentSelection.selected,
+        exchangeRate: invoiceExchangeRate,
+      }),
+    [
+      lines,
+      products.data,
+      discountPreviewCustomer,
+      adjustmentSelection.items,
+      adjustmentSelection.selected,
+      invoiceExchangeRate,
+    ],
+  );
 
   const setLine = (i: number, patch: Partial<DraftLine>) =>
     setLines((prev) =>
@@ -380,6 +434,16 @@ export default function InvoicesPage() {
       setFormError("أضف سطرًا واحدًا على الأقل بمنتج وكمية صحيحة.");
       return;
     }
+    const discountPercentValue = Number(customerDiscountPercent || 0);
+    const discountFixedValue = Number(customerDiscountFixed || 0);
+    if (!Number.isFinite(discountPercentValue) || discountPercentValue < 0 || discountPercentValue > 100) {
+      setFormError("نسبة خصم العميل بين 0 و100.");
+      return;
+    }
+    if (!Number.isFinite(discountFixedValue) || discountFixedValue < 0) {
+      setFormError("مبلغ خصم العميل الثابت لا يكون سالبًا.");
+      return;
+    }
     setFormError(null);
     setSaving(true);
     try {
@@ -389,6 +453,9 @@ export default function InvoicesPage() {
         due_date: dueDate || null,
         branch: branch ? Number(branch) : null,
         customer: customer ? Number(customer) : null,
+        ...(customerDiscountEdited && selectedCustomer
+          ? { discount_total: totalsPreview.discount }
+          : {}),
         payment_method: paymentMethod,
         treasury_account: treasuryAccount ? Number(treasuryAccount) : null,
         currency: currency ? Number(currency) : null,
@@ -414,6 +481,9 @@ export default function InvoicesPage() {
       ]);
       setCurrency("");
       setWhtRate("");
+      setCustomerDiscountPercent(String(selectedCustomer?.discount_percent ?? 0));
+      setCustomerDiscountFixed(String(selectedCustomer?.discount_fixed ?? 0));
+      setCustomerDiscountEdited(false);
       setInvoiceDate(today());
       setNotes("");
       await refresh();
@@ -611,6 +681,15 @@ export default function InvoicesPage() {
         }
       />
       {isNew && (
+        <div className="invoice-create-header" aria-label="حالة الفاتورة">
+          <div>
+            <span className="invoice-create-caption">رقم المستند</span>
+            <strong className="invoice-create-number">الرقم يتحدد عند الترحيل</strong>
+          </div>
+          <span className="invoice-create-status">مسودة</span>
+        </div>
+      )}
+      {isNew && (
         <div style={{ marginBottom: "0.75rem" }}>
           <Link className="btn btn-outline-secondary" to="/retail/invoices">
             ← رجوع للقائمة
@@ -620,17 +699,17 @@ export default function InvoicesPage() {
       {isNew && canCreate && (
         <Card title="بيانات الفاتورة">
           <form className="form-col" onSubmit={submit}>
-            <div className="form-grid">
-              <label className="field">
+            <div className="form-grid invoice-fields-grid">
+              <label className="field invoice-field-date">
                 <span>تاريخ الفاتورة</span>
                 <DateInput value={invoiceDate} onChange={(v) => setInvoiceDate(v)} required />
               </label>
-              <label className="field">
+              <label className="field invoice-field-due">
                 <span>تاريخ الاستحقاق</span>
                 <DateInput value={dueDate} onChange={(v) => setDueDate(v)} />
                 <small className="muted">فارغ = يُحسب من شروط الدفع المسجلة.</small>
               </label>
-              <label className="field">
+              <label className="field invoice-field-customer">
                 <span>العميل</span>
                 <select
                   value={customer}
@@ -644,7 +723,7 @@ export default function InvoicesPage() {
                   ))}
                 </select>
               </label>
-              <label className="field">
+              <label className="field invoice-field-branch">
                 <span>الفرع</span>
                 <select
                   value={branch}
@@ -658,7 +737,7 @@ export default function InvoicesPage() {
                   ))}
                 </select>
               </label>
-              <label className="field">
+              <label className="field invoice-field-payment">
                 <span>طريقة الدفع</span>
                 <select
                   value={paymentMethod}
@@ -674,7 +753,7 @@ export default function InvoicesPage() {
                   ))}
                 </select>
               </label>
-              <label className="field">
+              <label className="field invoice-field-currency">
                 <span>العملة</span>
                 <select
                   value={currency}
@@ -699,7 +778,7 @@ export default function InvoicesPage() {
                   </small>
                 )}
               </label>
-              <label className="field">
+              <label className="field invoice-field-withholding">
                 <span>خصم المنبع يخصمه العميل % (آجل فقط)</span>
                 <input
                   type="number"
@@ -724,30 +803,55 @@ export default function InvoicesPage() {
                   الفاتورة.
                 </div>
               )}
+              <label className="field invoice-field-customer-discount-percent">
+                <span>خصم العميل %</span>
+                <input
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="0.01"
+                  value={customerDiscountPercent}
+                  onChange={(e) => {
+                    setCustomerDiscountPercent(e.target.value);
+                    setCustomerDiscountEdited(true);
+                  }}
+                  disabled={!selectedCustomer}
+                />
+              </label>
+              <label className="field invoice-field-customer-discount-fixed">
+                <span>خصم العميل مبلغ ثابت</span>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={customerDiscountFixed}
+                  onChange={(e) => {
+                    setCustomerDiscountFixed(e.target.value);
+                    setCustomerDiscountEdited(true);
+                  }}
+                  disabled={!selectedCustomer}
+                />
+              </label>
+              <div className="muted small invoice-field-customer-discount-note">
+                {selectedCustomer
+                  ? "النسبة لها الأولوية؛ يُستخدم المبلغ الثابت إذا كانت النسبة 0%. المبلغ بعملة الفاتورة."
+                  : "اختر عميلًا لتفعيل خصم العميل."}
+              </div>
               {selectedCustomer && (
-                <div className="muted small" style={{ gridColumn: "1 / -1" }}>
-                  خصم العميل:{" "}
-                  {Number(selectedCustomer.discount_percent ?? 0) > 0
-                    ? `${selectedCustomer.discount_percent}% يُطبَّق تلقائيًا على الفاتورة`
-                    : Number(selectedCustomer.discount_fixed ?? 0) > 0
-                      ? `${fmtMoney(selectedCustomer.discount_fixed ?? 0)} يُطبَّق تلقائيًا على الفاتورة`
-                      : "لا يوجد"}
-                  {" — "}شرط السداد:{" "}
-                  {selectedTerm
+                <div className="muted small invoice-field-customer-meta">
+                  شرط السداد: {selectedTerm
                     ? `${selectedTerm.name} (${selectedTerm.days} يوم)`
                     : "نقدي"}
                   {selectedCustomer.credit_limit != null &&
                     Number(selectedCustomer.credit_limit) > 0 && (
                       <>
-                        {" — "}حد الائتمان:{" "}
-                        {fmtMoney(selectedCustomer.credit_limit)}
-                        {" — "}المستحق الحالي:{" "}
-                        {fmtMoney(selectedCustomer.outstanding ?? 0)}
+                        {" — "}حد الائتمان: {fmtMoney(selectedCustomer.credit_limit)}
+                        {" — "}المستحق الحالي: {fmtMoney(selectedCustomer.outstanding ?? 0)}
                       </>
                     )}
                 </div>
               )}
-              <label className="field">
+              <label className="field invoice-field-price-list">
                 <span>قائمة الأسعار (اختياري)</span>
                 <select
                   value={priceList}
@@ -763,7 +867,7 @@ export default function InvoicesPage() {
                   ))}
                 </select>
               </label>
-              <label className="field">
+              <label className="field invoice-field-cost-center">
                 <span>مركز التكلفة</span>
                 <select
                   value={costCenter}
@@ -779,7 +883,7 @@ export default function InvoicesPage() {
                     ))}
                 </select>
               </label>
-              <label className="field">
+              <label className="field invoice-field-treasury">
                 <span>حساب الخزينة / البنك</span>
                 <select
                   value={treasuryAccount}
@@ -803,130 +907,166 @@ export default function InvoicesPage() {
             </div>
 
             <h3 className="sub-title">البنود</h3>
-            {lines.map((l, i) => {
-              const product = (products.data ?? []).find(
-                (p) => String(p.id) === l.product,
-              );
-              return (
-                <div key={i} className="line-row">
-                  <label className="line-cell">
-                    <span className="line-cell-label">المنتج</span>
-                    <select
-                      value={l.product}
-                      onChange={(e) => pickProduct(i, e.target.value)}
-                    >
-                      <option value="">— اختر المنتج —</option>
-                    {(products.data ?? []).map((p) => (
-                      <option key={p.id} value={String(p.id)}>
-                        {p.name} — {fmtMoney(p.sale_price)}
-                      </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="line-cell">
-                    <span className="line-cell-label">الكمية</span>
-                    {/* min كان 0.0001 مع step 0.001: القيم الصحيحة (1، 2، 10)
-                        تُعدّ غير صالحة فيوقف المتصفح الحفظ. الصفر نفسه يرفضه
-                        التحقق عند الحفظ برسالة عربية. */}
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.001"
-                      placeholder="الكمية"
-                      value={l.quantity}
-                      onChange={(e) => {
-                      const qty = Number(e.target.value);
-                      setLine(i, { quantity: qty });
-                      // الكمية تغيّر شريحة السعر: تُحلّ من جديد للسطر غير
-                      // المعدّل يدويًا، فلا يبقى سعر شريحة الكمية القديمة.
-                      if (l.product && !l.price_manual) {
-                        void resolveLinePrice(l.product, qty).then((price) => {
-                          if (price != null) setLine(i, { price });
-                        });
-                      }
-                    }}
-                    />
-                  </label>
-                  {product && !product.is_service && (
-                    (() => {
-                      const available = stockAvailable.get(product.id) ?? 0;
-                      const warning = stockWarning(available, l.quantity);
-                      return (
-                        <span
-                          className={warning ? "text-danger small" : "muted small"}
-                          title="الرصيد المتاح في الفرع — تحذير فقط، لا يمنع الحفظ"
-                        >
-                          {warning ?? `المتاح ${available}`}
-                        </span>
-                      );
-                    })()
-                  )}
-                  <label className="line-cell">
-                    <span className="line-cell-label">السعر</span>
-                    <input
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    placeholder="السعر"
-                    value={l.price}
-                    disabled={!canApprove}
-                    title={
-                      canApprove
-                        ? undefined
-                        : "السعر يُحلّ من الكتالوج — تعديله يحتاج صلاحية اعتماد المبيعات (retail:approve)."
-                    }
-                    onChange={(e) => {
-                      const next = Number(e.target.value);
-                      setLine(i, {
-                        price: Number.isFinite(next) && next >= 0 ? next : 0,
-                        price_manual: true,
-                      });
-                    }}
-                    />
-                  </label>
-                  {product?.tracking_mode === "BATCH" && (
-                    <select
-                      value={l.batch}
-                      onChange={(e) => setLine(i, { batch: e.target.value })}
-                    >
-                      <option value="">— التشغيلة —</option>
-                      {(batches.data ?? [])
-                        .filter(
-                          (b) =>
-                            String(b.product) === l.product &&
-                            Number(b.quantity) > 0 &&
-                            !b.is_expired,
-                        )
-                        .map((b) => (
-                          <option key={b.id} value={String(b.id)}>
-                            {b.batch_number} — {b.quantity} (تنتهي{" "}
-                            {fmtDateDMY(b.expiry_date)})
-                          </option>
-                        ))}
-                    </select>
-                  )}
-                  {product?.tracking_mode === "SERIAL" && (
-                    <input
-                      placeholder="أرقام السيريال مفصولة بفاصلة"
-                      value={l.serial_numbers}
-                      onChange={(e) =>
-                        setLine(i, { serial_numbers: e.target.value })
-                      }
-                    />
-                  )}
-                  <span className="line-total">
-                    {fmtMoney(l.quantity * l.price)}
-                  </span>
-                  <Button variant="outline-secondary" size="sm" type="button" onClick={() =>
-                      setLines((prev) => prev.filter((_, idx) => idx !== i))
-                    }
-                    disabled={lines.length === 1}
-                  >
-                    حذف
-                  </Button>
-                </div>
-              );
-            })}
+            <DocumentTable
+              className="invoice-lines-table"
+              label="بنود فاتورة البيع"
+              columns={[
+                { key: "product", label: "المنتج" },
+                { key: "quantity", label: "الكمية" },
+                { key: "price", label: "السعر" },
+                { key: "total", label: "الإجمالي" },
+                { key: "action", label: "حذف" },
+              ]}
+            >
+                  {lines.map((l, i) => {
+                    const product = (products.data ?? []).find(
+                      (p) => String(p.id) === l.product,
+                    );
+                    const available = product && !product.is_service
+                      ? stockAvailable.get(product.id) ?? 0
+                      : null;
+                    const warning = available == null
+                      ? null
+                      : stockWarning(available, l.quantity);
+                    return (
+                      <tr key={i}>
+                        <td className="invoice-product-cell erp-table-product-cell">
+                          <div className="invoice-product-control">
+                            <select
+                              className="erp-table-product-name"
+                              aria-label="المنتج"
+                              value={l.product}
+                              title={warning ?? undefined}
+                              onChange={(e) => pickProduct(i, e.target.value)}
+                            >
+                              <option value="">— اختر المنتج —</option>
+                              {(products.data ?? []).map((p) => (
+                                <option key={p.id} value={String(p.id)}>
+                                  {p.name} — {fmtMoney(p.sale_price)}
+                                </option>
+                              ))}
+                            </select>
+                            {warning && (
+                              <span
+                                className="invoice-stock-warning"
+                                role="img"
+                                aria-label={warning}
+                                title={warning}
+                              >
+                                !
+                              </span>
+                            )}
+                          </div>
+                          {product?.tracking_mode === "BATCH" && (
+                            <details className="invoice-tracking-details erp-table-tracking-details">
+                              <summary>التشغيلة</summary>
+                              <select
+                                aria-label="التشغيلة"
+                                value={l.batch}
+                                onChange={(e) => setLine(i, { batch: e.target.value })}
+                              >
+                                <option value="">— اختر التشغيلة —</option>
+                                {(batches.data ?? [])
+                                  .filter(
+                                    (b) =>
+                                      String(b.product) === l.product &&
+                                      Number(b.quantity) > 0 &&
+                                      !b.is_expired,
+                                  )
+                                  .map((b) => (
+                                    <option key={b.id} value={String(b.id)}>
+                                      {b.batch_number} — {b.quantity} (تنتهي{" "}
+                                      {fmtDateDMY(b.expiry_date)})
+                                    </option>
+                                  ))}
+                              </select>
+                            </details>
+                          )}
+                          {product?.tracking_mode === "SERIAL" && (
+                            <details className="invoice-tracking-details erp-table-tracking-details">
+                              <summary>أرقام السيريال</summary>
+                              <input
+                                aria-label="أرقام السيريال مفصولة بفاصلة"
+                                placeholder="أرقام مفصولة بفاصلة"
+                                value={l.serial_numbers}
+                                onChange={(e) =>
+                                  setLine(i, { serial_numbers: e.target.value })
+                                }
+                              />
+                            </details>
+                          )}
+                        </td>
+                        <td className="invoice-number-cell erp-table-number-cell">
+                          <input
+                            className="erp-table-numeric"
+                            type="number"
+                            min="0"
+                            step="0.001"
+                            aria-label="الكمية"
+                            value={l.quantity}
+                            onChange={(e) => {
+                              const qty = Number(e.target.value);
+                              setLine(i, { quantity: qty });
+                              if (l.product && !l.price_manual) {
+                                void resolveLinePrice(l.product, qty).then((price) => {
+                                  if (price != null) setLine(i, { price });
+                                });
+                              }
+                            }}
+                          />
+                        </td>
+                        <td className="invoice-number-cell erp-table-number-cell">
+                          <input
+                            className="erp-table-numeric"
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            aria-label="السعر"
+                            value={l.price}
+                            disabled={!canApprove}
+                            title={
+                              canApprove
+                                ? undefined
+                                : "السعر يُحلّ من الكتالوج — تعديله يحتاج صلاحية اعتماد المبيعات (retail:approve)."
+                            }
+                            onChange={(e) => {
+                              const next = Number(e.target.value);
+                              setLine(i, {
+                                price: Number.isFinite(next) && next >= 0 ? next : 0,
+                                price_manual: true,
+                              });
+                            }}
+                          />
+                        </td>
+                        <td className="invoice-line-total-cell erp-table-total-value erp-table-numeric">
+                          {fmtMoney(l.quantity * l.price)}
+                        </td>
+                        <td className="invoice-line-action-cell erp-table-action-cell">
+                          <IconButton
+                            label="حذف السطر"
+                            size="sm"
+                            className="invoice-line-delete erp-table-delete"
+                            onClick={() =>
+                              setLines((prev) => prev.filter((_, idx) => idx !== i))
+                            }
+                            disabled={lines.length === 1}
+                          >
+                            <svg viewBox="0 0 16 16" aria-hidden="true">
+                              <path
+                                d="M5.5 2.5h5m-7 2h9m-8 0 .55 8h4.9l.55-8M6.5 6.5v4m3-4v4"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                strokeWidth="1.3"
+                              />
+                            </svg>
+                          </IconButton>
+                        </td>
+                      </tr>
+                    );
+                  })}
+            </DocumentTable>
             <Button variant="outline-secondary" type="button" onClick={() =>
                 setLines((prev) => [
                   ...prev,
@@ -947,14 +1087,58 @@ export default function InvoicesPage() {
               selected={adjustmentSelection.selected}
               setSelected={adjustmentSelection.setSelected}
             />
-            <div className="total-bar">
-              إجمالي البنود قبل الضريبة والخصم:{" "}
-              <strong>{fmtMoney(total)}</strong>
+            <div className="invoice-summary invoice-total-bar" aria-label="ملخص إجماليات الفاتورة">
+              <div className="invoice-summary-row">
+                <span>إجمالي البنود قبل الضريبة والخصم</span>
+                <strong>{fmtMoney(totalsPreview.subtotal)}</strong>
+              </div>
+              <div className="invoice-summary-row">
+                <span>الخصم</span>
+                <strong>− {fmtMoney(totalsPreview.discount)}</strong>
+              </div>
+              {totalsPreview.additions > 0 && (
+                <div className="invoice-summary-row">
+                  <span>إضافات العميل</span>
+                  <strong>+ {fmtMoney(totalsPreview.additions)}</strong>
+                </div>
+              )}
+              {totalsPreview.deductions > 0 && (
+                <div className="invoice-summary-row">
+                  <span>خصومات أخرى</span>
+                  <strong>− {fmtMoney(totalsPreview.deductions)}</strong>
+                </div>
+              )}
+              <div className="invoice-tax-breakdown">
+                <span className="invoice-summary-label">الضريبة</span>
+                {totalsPreview.taxes.length > 0 ? (
+                  totalsPreview.taxes.map((tax) => (
+                    <div key={tax.rate} className="invoice-summary-row invoice-tax-row">
+                      <span>الضريبة {tax.rate.toString()}%</span>
+                      <strong>{fmtMoney(tax.amount)}</strong>
+                    </div>
+                  ))
+                ) : (
+                  <div className="invoice-summary-row invoice-tax-row">
+                    <span>الضريبة 0%</span><strong>0.00</strong>
+                  </div>
+                )}
+                {totalsPreview.taxes.length > 1 && (
+                  <div className="invoice-summary-row invoice-tax-total">
+                    <span>إجمالي الضريبة</span>
+                    <strong>{fmtMoney(totalsPreview.taxTotal)}</strong>
+                  </div>
+                )}
+              </div>
+              {totalsPreview.exchangeRateMissing && (
+                <p className="invoice-summary-warning">
+                  لا يوجد سعر صرف مسجل في تاريخ الفاتورة؛ لا يمكن تأكيد الضريبة والإجمالي النهائي.
+                </p>
+              )}
+              <div className="invoice-summary-final">
+                <span>الإجمالي النهائي</span>
+                <strong>{totalsPreview.total == null ? "—" : fmtMoney(totalsPreview.total)}</strong>
+              </div>
             </div>
-            <p className="muted small">
-              الإجمالي المحفوظ في الفاتورة يضيف ضريبة البنود ويخصم خصم العميل
-              وبنود الإضافة/الخصم — وهو الإجمالي الظاهر في قائمة الفواتير.
-            </p>
             {/* الملاحظات آخر النموذج: كانت أول حقل قبل العميل والتاريخ
                 والفرع، فتقطع تدفق إدخال الفاتورة. */}
             <label className="field">

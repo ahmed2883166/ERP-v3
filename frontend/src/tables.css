@@ -11,6 +11,152 @@
    ٣) لا طبقة عرض موحّدة للأرقام، فتختلف المحاذاة من شاشة لأخرى.
    ============================================================ */
 
+:root {
+  --erp-table-product-text-size: 0.78rem;
+  --erp-table-total-text-size: 1.1rem;
+  --erp-table-control-height: 34px;
+  --erp-table-row-height: 48px;
+  --erp-table-quantity-column: 96px;
+  --erp-table-price-column: 112px;
+  --erp-table-tax-column: 82px;
+  --erp-table-discount-column: 88px;
+  --erp-table-total-column: 140px;
+  --erp-table-action-column: 48px;
+}
+@media (max-width: 700px) {
+  :root {
+    --erp-table-row-height: 44px;
+    --erp-table-control-height: 32px;
+    --erp-table-quantity-column: 76px;
+    --erp-table-price-column: 86px;
+    --erp-table-total-column: 96px;
+    --erp-table-action-column: 42px;
+  }
+}
+@media (max-width: 460px) {
+  :root {
+    --erp-table-quantity-column: 60px;
+    --erp-table-price-column: 68px;
+    --erp-table-total-column: 82px;
+    --erp-table-action-column: 36px;
+  }
+}
+
+.erp-table-product-name { font-size: var(--erp-table-product-text-size); }
+.erp-table-numeric {
+  direction: ltr;
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+.erp-table-total-value {
+  font-size: var(--erp-table-total-text-size);
+  font-weight: 700;
+}
+
+.erp-data-table-wrap {
+  width: 100%;
+  direction: rtl;
+  overflow: visible;
+  margin-bottom: 0.5rem;
+}
+.table.erp-data-table {
+  width: 100%;
+  min-width: 0;
+  max-width: 1000px;
+  table-layout: fixed;
+  margin: 0 0 0.5rem auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+.erp-table-col--product { width: auto; }
+.erp-table-col--quantity { width: var(--erp-table-quantity-column); }
+.erp-table-col--price { width: var(--erp-table-price-column); }
+.erp-table-col--tax { width: var(--erp-table-tax-column); }
+.erp-table-col--discount { width: var(--erp-table-discount-column); }
+.erp-table-col--total { width: var(--erp-table-total-column); }
+.erp-table-col--action { width: var(--erp-table-action-column); }
+.table.erp-data-table thead th {
+  position: static;
+  width: auto;
+  min-width: 0;
+  max-width: none;
+  padding: 0.45rem 0.55rem;
+  border-bottom: 1px solid var(--border-strong, var(--border));
+  background: var(--surface-muted);
+  color: var(--text);
+  font-size: 0.78rem;
+  font-weight: 700;
+  line-height: 1.35;
+  text-align: start;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+.table.erp-data-table .erp-table-head--quantity,
+.table.erp-data-table .erp-table-head--price,
+.table.erp-data-table .erp-table-head--tax,
+.table.erp-data-table .erp-table-head--discount,
+.table.erp-data-table .erp-table-head--total,
+.table.erp-data-table .erp-table-head--action { text-align: center; }
+.table.erp-data-table tbody td {
+  height: var(--erp-table-row-height);
+  min-height: var(--erp-table-row-height);
+  max-width: none;
+  padding: 0.35rem 0.5rem;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+  white-space: normal;
+  overflow: visible;
+  line-height: 1.4;
+}
+.table.erp-data-table tbody tr:nth-child(odd) { background: var(--surface); }
+.table.erp-data-table tbody tr:nth-child(even) { background: var(--surface-muted); }
+.table.erp-data-table tbody tr:hover { background: var(--surface-hover); }
+.table.erp-data-table tbody tr:last-child td { border-bottom: 0; }
+.erp-table-product-cell { min-width: 0; }
+.erp-table-product-cell > select {
+  width: 100%;
+  min-width: 0;
+  height: var(--erp-table-control-height);
+  padding: 0.3rem 0.5rem;
+  font-size: var(--erp-table-product-text-size);
+}
+.erp-table-number-cell { text-align: center !important; }
+.erp-table-number-cell input {
+  width: 100%;
+  max-width: 100%;
+  height: var(--erp-table-control-height);
+  padding: 0.25rem 0.4rem;
+  font-size: 0.84rem;
+}
+.erp-table-action-cell { text-align: center !important; }
+.erp-table-delete {
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
+  padding: 0.35rem;
+}
+.erp-table-delete svg { width: 15px; height: 15px; }
+.erp-table-tracking-details {
+  margin-top: 0.2rem;
+  color: var(--muted);
+  font-size: 0.74rem;
+}
+.erp-table-tracking-details summary { cursor: pointer; }
+.erp-table-tracking-details label { display: block; font-size: 0.72rem; }
+.erp-table-tracking-details input { width: 100%; max-width: 22rem; }
+.erp-data-table input[type="number"] {
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+.erp-data-table input[type="number"]::-webkit-inner-spin-button,
+.erp-data-table input[type="number"]::-webkit-outer-spin-button {
+  margin: 0;
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+
 /* ---------- منطقة الجدول: تمرير أفقي بدل ضغط الأعمدة ---------- */
 .table-wrap {
   /* التمرير الأفقي هو الحل الوحيد حين تكثر الأعمدة */
@@ -728,4 +874,492 @@ input[type="radio"]:disabled {
   padding-inline-start: 0.35rem;
   border-inline-start: 2px solid color-mix(in srgb, var(--accent) 35%, transparent);
   margin-bottom: 0.15rem;
+}
+
+/* ==========================================================================
+   المعيار الموحّد الجديد (ديسمبر ٢٠٢٦)
+   ========================================================================== */
+/* إلغاء ما يمنع العرض الثابت: العرض بقى من colgroup/الأعمدة القياسية،
+   والنص الطويل بيتقص بتلميح title (table-tooltips.ts) مش بحد أقصى عشوائي. */
+.table thead th { width: auto; min-width: 0; max-width: none; }
+.table tbody td, .table tfoot td { max-width: none; }
+.table.table--dense thead th, .table.table-dense thead th, .table.dense thead th {
+  width: auto; min-width: 0; max-width: none;
+}
+/* ============================================================
+   1) frontend/src/tables.css — معيار واحد لكل الجداول
+   يُحمَّل بعد look.css. كل جدول: <div class="table-wrap"><table class="table">
+   الألوان كلها من متغيرات الثيم الموجودة (فاتح + داكن)، بلا ألوان جديدة.
+   ============================================================ */
+
+:root {
+  /* 38px: يكفي زر/شارة 30px مع نفَس، وأقصر من 44px بنحو 14% صفوفًا أكثر. */
+  --row-h: 38px;
+}
+
+/* ---------- الحاوية ---------- */
+.table-wrap {
+  overflow: auto;                 /* عمودي للرأس الثابت؛ أفقي فقط لو زادت الأعمدة عن المعيار */
+  max-height: min(70vh, 760px);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  direction: rtl;
+  scrollbar-gutter: auto;         /* مع RTL الحجز يقتطع طرف العمود الأول */
+}
+
+.table-wrap--expanded { max-height: none; }
+
+/* ---------- الجدول: يملأ الحاوية، بلا تمرير أفقي عند 1280/1440 ---------- */
+table.table,
+.table {
+  width: 100%;
+  table-layout: fixed;            /* العرض من <col>/th؛ عمود الاسم المرن يأخذ الباقي */
+  border-collapse: separate;
+  border-spacing: 0;
+  margin: 0;
+  font-size: 0.87rem;
+  line-height: 1.35;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.table caption {
+  caption-side: top;
+  text-align: start;
+  padding: 0.6rem 0.7rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+/* عروض قياسية: عمود مرن واحد (الاسم/النص) والباقي بعرض ثابت قصير.
+   تُستخدم على <col> أو <th>: col-check/col-code/col-date/col-qty/
+   col-num/col-money/col-total/col-status/col-actions. */
+.table col.col-check,   .table th.col-check   { width: 2.75rem; }
+.table col.col-code,    .table th.col-code    { width: 6.5rem; }
+.table col.col-date,    .table th.col-date    { width: 7rem; }
+.table col.col-qty,     .table th.col-qty     { width: 5rem; }
+.table col.col-num,     .table th.col-num     { width: 7.5rem; }
+.table col.col-money,   .table th.col-money   { width: 8rem; }
+.table col.col-total,   .table th.col-total   { width: 9.5rem; }
+.table col.col-status,  .table th.col-status  { width: 9.5rem; }
+.table col.col-actions, .table th.col-actions { width: 8rem; }
+.table col.col-name,    .table th.col-name    { width: auto; }
+
+/* ---------- الرأس: ثابت، تباين أقوى من surface-muted على surface ---------- */
+.table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  padding: 0.55rem 0.6rem;
+  background: var(--border);
+  background: color-mix(in srgb, var(--border-strong) 70%, var(--surface-muted));
+  color: var(--text);
+  font-size: 0.8rem;
+  font-weight: 700;
+  line-height: 1.3;
+  text-align: start;
+  vertical-align: middle;
+  white-space: normal;
+  overflow-wrap: break-word;
+  border-bottom: 2px solid var(--border-strong);
+}
+
+.table thead th.col-check   { text-align: center; }
+.table thead th.col-actions { text-align: end; }
+
+/* ---------- الخلايا: ارتفاع واحد مدمج، يكبر فقط عند التفاف حقيقي ---------- */
+.table tbody td,
+.table tfoot td {
+  box-sizing: border-box;
+  height: var(--row-h);           /* في خلايا الجدول يعمل كحد أدنى: النص الملتف يمدّ الصف */
+  padding: 0.3rem 0.6rem;
+  vertical-align: middle;
+  text-align: start;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-bottom: 1px solid var(--border);
+  background-color: transparent;
+}
+
+/* تلوين الصفوف المتبادل: اختياري فقط (table--zebra). المعيار لا يستخدمه:
+   الفواصل + التمرير كافيان، و«شكل واحد» يعني ألا تختلف شاشة عن شاشة. */
+.table.table--zebra tbody tr:nth-child(even) td {
+  background: color-mix(in srgb, var(--surface-muted) 55%, var(--surface));
+}
+
+.table tbody tr:hover td,
+.table tbody tr:focus-within td { background: var(--surface-hover); }
+
+.table tbody tr.is-selected td,
+.table tbody tr:has(> td input[type="checkbox"]:checked) td {
+  background: var(--accent-soft);
+}
+
+.table tbody td[colspan] {
+  text-align: center;
+  color: var(--muted);
+  white-space: normal;
+}
+
+.table td .badge {
+  white-space: nowrap;
+  vertical-align: middle;
+}
+.table td .badge + .badge { margin-inline-start: 0.25rem; }
+
+.table a {
+  color: var(--accent-strong);
+  text-decoration: none;
+}
+.table a:hover { text-decoration: underline; }
+
+.table a:focus-visible,
+.table button:focus-visible,
+.table input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* ---------- خلية الاسم: هادئة، مستويان ---------- */
+/* الأساسي أصغر من نص الجدول (0.83 مقابل 0.87) وبوزن متوسط، والثانوي
+   (كود/SKU) أصغر وباهت تحته؛ السطران معًا داخل ارتفاع الصف القياسي. */
+.table td.name { padding-block: 0.25rem; }
+
+.cell-name { display: block; min-width: 0; }
+
+.cell-name__primary {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  white-space: normal;
+  overflow-wrap: break-word;
+  font-size: 0.83rem;
+  font-weight: 500;
+  line-height: 1.2;
+  color: var(--text);
+}
+.cell-name__primary a { color: inherit; }
+
+.cell-name__secondary {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.72rem;
+  font-weight: 400;
+  line-height: 1.15;
+  color: var(--muted);
+  text-align: start;              /* تحت الاسم من ناحية البداية (يمين في RTL) */
+}
+/* الاسم مسموح بسطرين (line-clamp) فلا يُقطع اسم عميل/منتج طويل،
+   وارتفاع الصف يزيد عندها فقط. */
+.table td.name { height: auto; min-height: var(--row-h); }
+
+.cell-muted  { color: var(--muted); font-size: 0.83rem; }
+.cell-strong { font-weight: 600; }
+
+.cell-code,
+.table td.date {
+  direction: ltr;
+  unicode-bidi: isolate;
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.cell-code { font-weight: 600; }
+
+.table .nowrap { white-space: nowrap; }
+
+/* نص طويل يلتف فعلًا: الصف يكبر له وحده */
+.table td.text-cell,
+.table th.text-cell {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: break-word;
+  line-height: 1.4;
+  padding-block: 0.45rem;
+}
+
+/* ---------- الأرقام: محاذاة يمين واحدة، أرقام جدولية، لا التفاف ---------- */
+.table th.num,
+.table th.money,
+.table th.qty { width: 7.5rem; }
+
+.table th.num, .table td.num,
+.table th.money, .table td.money,
+.table th.qty, .table td.qty {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.table td.num,
+.table td.money,
+.table td.qty {
+  direction: ltr;                 /* الإشارة والفواصل بترتيبها الصحيح */
+  unicode-bidi: isolate;
+}
+
+.table td.num.is-negative,
+.table td.money.is-negative,
+.table td.num[data-negative="true"] {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+/* محاذاة صريحة عند الحاجة (تتقدّم على محاذاة .num الافتراضية) */
+.table th.align-start,  .table td.align-start  { text-align: start; }
+.table th.align-center, .table td.align-center { text-align: center; }
+.table th.align-end,    .table td.align-end    { text-align: end; }
+
+/* ---------- الإجمالي: أعلى صوت في الصف ---------- */
+.table th.total {
+  width: 9.5rem;
+  background: color-mix(in srgb, var(--accent-soft) 55%, var(--surface-muted));
+  color: var(--accent-strong);
+}
+
+.table td.total {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-size: 1rem;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  border-inline-start: 1px solid var(--border-strong);
+}
+
+.table tbody tr:hover td.total {
+  background: color-mix(in srgb, var(--accent-soft) 70%, var(--surface-hover));
+}
+
+.table td.total.is-negative {
+  color: var(--danger);
+  background: var(--danger-soft);
+  background: color-mix(in srgb, var(--danger) 10%, var(--surface));
+}
+
+/* ---------- صف الإجماليات: ثابت أسفل الحاوية ---------- */
+.table tfoot td {
+  position: sticky;
+  bottom: 0;
+  z-index: 3;
+  height: calc(var(--row-h) + 2px);
+  background: var(--surface-muted);
+  color: var(--text);
+  font-weight: 700;
+  border-top: 2px solid var(--border-strong);
+  border-bottom: 0;
+}
+
+.table tfoot td.total {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-size: 1.05rem;
+  font-weight: 800;
+  border-top: 2px solid var(--accent);
+}
+
+.table tfoot td.total.is-negative {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 10%, var(--surface));
+  border-top-color: var(--danger);
+}
+
+/* ---------- الإجراءات: آخر عمود، زر أساسي + قائمة «...» ---------- */
+.table td.row-actions {
+  text-align: end;                /* الطرف الخارجي في RTL */
+  white-space: nowrap;
+  overflow: visible;              /* القائمة المنسدلة لا تُقصّ */
+  text-overflow: clip;
+}
+
+.table td:has(.dropdown-menu) { overflow: visible; }
+.table .row-actions button { vertical-align: middle; }
+.table .row-actions .dropdown-menu { z-index: 6; }
+
+/* تثبيت عمود الإجراءات عند الحافة اليسرى في RTL (inset-inline-end).
+   الترتيب: جسم ثابت 2، رأس/تذييل 3، ركن الإجراءات 4، قائمة مفتوحة 5. */
+.table.sticky-actions thead th:last-child,
+.table.sticky-actions tbody td:last-child,
+.table.sticky-actions tfoot td:last-child {
+  position: sticky;
+  inset-inline-end: 0;
+  border-inline-start: 1px solid var(--border);
+  box-shadow: 0.5rem 0 0.5rem -0.5rem color-mix(in srgb, var(--text) 18%, transparent);
+}
+
+.table.sticky-actions tbody td:last-child { z-index: 2; }
+.table.sticky-actions thead th:last-child { z-index: 4; }
+.table.sticky-actions tfoot td:last-child { z-index: 4; }
+
+.table:where(.sticky-actions) tbody td:last-child { background: var(--surface); }
+.table:where(.sticky-actions) tfoot td:last-child { background: var(--surface-muted); }
+
+.table.sticky-actions tbody td.row-actions:focus-within,
+.table.sticky-actions tbody td.row-actions:has(.dropdown-menu.show) { z-index: 5; }
+
+/* ---------- تحديد الصفوف ---------- */
+.table th.col-check,
+.table td.col-check { text-align: center; }
+
+.table input[type="checkbox"] {
+  width: 1rem;
+  height: 1rem;
+  margin: 0;
+  vertical-align: middle;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+/* ---------- فارغ / كثيف ---------- */
+.table-empty {
+  padding: 1.5rem 1rem;
+  text-align: center;
+  color: var(--muted);
+}
+
+.table td.table-empty-cell {
+  height: calc(var(--row-h) * 2.5);
+  text-align: center;
+  color: var(--muted);
+  white-space: normal;
+}
+
+.table--dense,
+.table-dense {                    /* الاسم القديم المستخدم في الشاشات */
+  --row-h: 34px;
+  font-size: 0.83rem;
+}
+.table--dense tbody td, .table-dense tbody td { padding-block: 0.22rem; }
+.table--dense td.total, .table-dense td.total { font-size: 0.95rem; }
+.table--dense .cell-name__primary,   .table-dense .cell-name__primary   { font-size: 0.8rem; }
+.table--dense .cell-name__secondary, .table-dense .cell-name__secondary { font-size: 0.7rem; }
+
+/* ---------- الثيم الداكن: نفس المتغيرات، رأس أثقل قليلًا ---------- */
+:root[data-theme="dark"] .table thead th {
+  background: color-mix(in srgb, var(--border-strong) 55%, var(--surface-muted));
+}
+:root[data-theme="dark"] .table td.total,
+:root[data-theme="dark"] .table tfoot td.total { color: var(--accent-strong); }
+
+/* ---------- الطباعة: مدمجة، بلا تمرير، رأس غير ثابت ---------- */
+.print-area .table-wrap {
+  overflow: visible;
+  max-height: none;
+  border: 0;
+  border-radius: 0;
+}
+
+.print-area .table { font-size: 0.76rem; }
+
+.print-area .table thead th {
+  position: static;
+  padding: 0.35rem 0.4rem;
+  background: var(--surface-muted);
+  color: var(--text);
+  border-bottom: 1.5px solid var(--border-strong);
+  print-color-adjust: exact;
+  -webkit-print-color-adjust: exact;
+}
+
+.print-area .table tbody td,
+.print-area .table tfoot td {
+  position: static;
+  height: auto;
+  min-height: 0;
+  padding: 0.22rem 0.4rem;
+}
+
+.print-area .table td.total,
+.print-area .table tfoot td.total {
+  font-size: 0.88rem;
+  print-color-adjust: exact;
+  -webkit-print-color-adjust: exact;
+}
+
+.print-area .cell-name__primary   { font-size: 0.76rem; }
+.print-area .cell-name__secondary { font-size: 0.68rem; }
+
+.print-area .table th.col-actions,
+.print-area .table td.row-actions,
+.print-area .table col.col-actions { display: none; }
+
+@media print {
+  .table-wrap {
+    overflow: visible;
+    max-height: none;
+    border: 0;
+    border-radius: 0;
+  }
+  .table thead { display: table-header-group; }
+  .table tfoot { display: table-footer-group; }
+  .table tr { break-inside: avoid; }
+  .table thead th,
+  .table tfoot td,
+  .table.sticky-actions thead th:last-child,
+  .table.sticky-actions tbody td:last-child,
+  .table.sticky-actions tfoot td:last-child {
+    position: static;
+    box-shadow: none;
+  }
+  .table th.col-actions,
+  .table td.row-actions,
+  .table col.col-actions { display: none; }
+}
+
+/* الجدول بقى بلا تمرير أفقي، فالتثبيت مش محتاج: نلغي تثبيت العمود الثاني
+   (الحالة) ونرجّع عرض عمود الإجراءات لعرضه القياسي من colgroup. */
+.table.sticky-actions th:nth-last-child(2),
+.table.sticky-actions td:nth-last-child(2),
+.table.sticky-actions-solo th:nth-last-child(2),
+.table.sticky-actions-solo td:nth-last-child(2) {
+  position: static;
+  border-inline-start: 0;
+  box-shadow: none;
+}
+.table.sticky-actions thead th:last-child,
+.table.sticky-actions tbody td:last-child,
+.table.sticky-actions tfoot td:last-child,
+.table.sticky-actions-solo thead th:last-child,
+.table.sticky-actions-solo tbody td:last-child,
+.table.sticky-actions-solo tfoot td:last-child {
+  width: auto;
+  min-width: 0;
+  max-width: none;
+}
+
+/* ---------- توحيد جدول المستندات (DocumentTable) مع نفس المعيار ----------
+   دفعة الفاتورتين جابت مفرداتها الخاصة (--erp-table-*) ومقاسها الخاص:
+   صف 48px، اسم 0.78rem، إجمالي 1.1rem، وتلوين صفوف متبادل. ده كان هيعمل
+   شكل تالت للجداول. هنا المقاسات بقت نفس المعيار (صف 38px، اسم 0.83rem،
+   إجمالي 1rem/800 بلون accent، بلا تلوين متبادل)، ومقاس المستند الأضيق
+   (max-width 1000px) زي ما هو. */
+:root {
+  --erp-table-row-height: var(--row-h);
+  --erp-table-product-text-size: 0.83rem;
+  --erp-table-total-text-size: 1rem;
+  --erp-table-control-height: 32px;
+}
+.table.erp-data-table thead th {
+  position: static;
+  padding: 0.5rem 0.6rem;
+  background: color-mix(in srgb, var(--border-strong) 70%, var(--surface-muted));
+  color: var(--text);
+  font-size: 0.8rem;
+  font-weight: 700;
+  line-height: 1.3;
+  border-bottom: 2px solid var(--border-strong);
+}
+.table.erp-data-table tbody tr:nth-child(odd),
+.table.erp-data-table tbody tr:nth-child(even) { background: transparent; }
+.table.erp-data-table tbody td { padding: 0.3rem 0.5rem; }
+.erp-table-product-name { font-size: 0.83rem; font-weight: 500; }
+.erp-table-total-value {
+  font-size: 1rem;
+  font-weight: 800;
+  color: var(--accent-strong);
 }

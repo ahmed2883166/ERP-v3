@@ -59,10 +59,6 @@ tag_present() {
 }
 
 if [ "${1:-}" = "--check" ]; then
-  skip_probe=0
-  if [ "${2:-}" = "--skip-schedule-probe" ]; then
-    skip_probe=1
-  fi
   missing=0
   for i in 0 1 2; do
     name="${NAMES[$i]}"
@@ -90,9 +86,7 @@ if [ "${1:-}" = "--check" ]; then
     fi
   done
   # صحة جدول النسخ نفسه — كود الخروج بيتحسب، مش بيتبلع
-  if [ "$skip_probe" = "1" ]; then
-    echo "تخطي فحص صحة جدول النسخ (--skip-schedule-probe): الحالة دي مفيهاش جدول نسخ متظبط أصلًا."
-  elif out="$(cd "$BACKEND" && "$PYTHON" manage.py run_scheduled_backups --check 2>&1)"; then
+  if out="$(cd "$BACKEND" && "$PYTHON" manage.py run_scheduled_backups --check 2>&1)"; then
     echo "✓ جدول النسخ: الفحص تمام."
   else
     code=$?

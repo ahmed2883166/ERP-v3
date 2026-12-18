@@ -29,8 +29,7 @@
 # الاستخدام من مجلد البرنامج:
 #   powershell -ExecutionPolicy Bypass -File install-backup-scheduler.ps1
 #   powershell -ExecutionPolicy Bypass -File install-backup-scheduler.ps1 -Check
-#   ... -Check -SkipScheduleProbe   # لما مفيش جدول نسخ متظبط أصلًا (زي CI)
-param([switch]$Check, [switch]$SkipScheduleProbe)
+param([switch]$Check)
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -166,17 +165,13 @@ if ($Check) {
             $problems += ($spec.Label + ": تعذّرت قراءة حالة المهمة — " + $_.Exception.Message)
         }
     }
-    if ($SkipScheduleProbe) {
-        Write-Host "تخطي فحص صحة جدول النسخ (SkipScheduleProbe): الحالة دي مفيهاش جدول نسخ متظبط أصلًا."
+    Push-Location $backend
+    try { $schedule = Invoke-Python -Arguments @("manage.py", "run_scheduled_backups", "--check") } finally { Pop-Location }
+    if ($schedule.Output.Trim()) { Write-Host $schedule.Output.Trim() }
+    if ($schedule.ExitCode -ne 0) {
+        $problems += ("جدول النسخ: الفحص رجع كود " + $schedule.ExitCode + " — الجدول متوقف أو متأخر أو مش مفعّل")
     } else {
-        Push-Location $backend
-        try { $schedule = Invoke-Python -Arguments @("manage.py", "run_scheduled_backups", "--check") } finally { Pop-Location }
-        if ($schedule.Output.Trim()) { Write-Host $schedule.Output.Trim() }
-        if ($schedule.ExitCode -ne 0) {
-            $problems += ("جدول النسخ: الفحص رجع كود " + $schedule.ExitCode + " — الجدول متوقف أو متأخر أو مش مفعّل")
-        } else {
-            Write-Host "✓ جدول النسخ: الفحص تمام."
-        }
+        Write-Host "✓ جدول النسخ: الفحص تمام."
     }
     if ($problems.Count -gt 0) {
         Write-Host "المشاكل:"

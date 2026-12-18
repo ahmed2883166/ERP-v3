@@ -230,6 +230,12 @@ class PrescriptionLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
         read_only_fields = ["unit_cost", "total_cost", "dispensed"]
 
     def validate(self, attrs):
+        # كمية صفر أو سالبة كانت تُنشأ على الروشتة ولا تُكتشف إلا عند
+        # الصرف برسالة «كمية السطر يجب أن تكون أكبر من صفر» — خطأ إدخال
+        # يتأخر اكتشافه إلى يوم الصرف. يُرفض من أصله هنا.
+        quantity = attrs.get("quantity", getattr(self.instance, "quantity", None))
+        if quantity is not None and quantity <= 0:
+            raise serializers.ValidationError({"quantity": "كمية السطر يجب أن تكون أكبر من صفر."})
         product = attrs.get("product", getattr(self.instance, "product", None))
         external = attrs.get("external", getattr(self.instance, "external", False))
         if product is not None and external:

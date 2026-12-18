@@ -35,6 +35,15 @@ class BankReconciliation(models.Model):
         max_digits=15,
         decimal_places=2,
     )
+    # رصيد بداية الفترة المعتمد صراحةً: يُستخدم حين لا توجد مطابقة مكتملة
+    # للشهر السابق، بدل مقارنة برصيد شهر أقدم أو رفض الشهر بلا مخرج.
+    opening_statement_balance = models.DecimalField(
+        "رصيد بداية الفترة المعتمد",
+        max_digits=15,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
     status = models.CharField(
         "الحالة",
         max_length=16,

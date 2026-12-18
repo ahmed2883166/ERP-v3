@@ -37,6 +37,9 @@ function PartnerSection({
   const [taxNumber, setTaxNumber] = useState("");
   const [address, setAddress] = useState("");
   const [openingBalance, setOpeningBalance] = useState("");
+  // تاريخ قيد الرصيد الافتتاحي: بلا تمريره يُرحَّل القيد بتاريخ اليوم،
+  // فتنزل أرصدة سنة سابقة في سنة الإدخال. اختياري، وللإنشاء فقط.
+  const [openingDate, setOpeningDate] = useState("");
   const [creditLimit, setCreditLimit] = useState("");
   const [discountPercent, setDiscountPercent] = useState("");
   const [discountFixed, setDiscountFixed] = useState("");
@@ -89,6 +92,7 @@ function PartnerSection({
     setTaxNumber("");
     setAddress("");
     setOpeningBalance("");
+    setOpeningDate("");
     setCreditLimit("");
     setDiscountPercent("");
     setDiscountFixed("");
@@ -108,6 +112,7 @@ function PartnerSection({
     setTaxNumber(p.tax_number ?? "");
     setAddress(p.address ?? "");
     setOpeningBalance(p.opening_balance != null ? String(p.opening_balance) : "");
+    setOpeningDate("");
     setCreditLimit(p.credit_limit != null ? String(p.credit_limit) : "");
     setDiscountPercent(p.discount_percent != null ? String(p.discount_percent) : "");
     setDiscountFixed(p.discount_fixed != null ? String(p.discount_fixed) : "");
@@ -181,6 +186,8 @@ function PartnerSection({
         address: address.trim(),
         payment_term: paymentTerm ? Number(paymentTerm) : null,
         opening_balance: editingId ? undefined : openingBalance ? Number(openingBalance) : 0,
+        // تاريخ القيد: يُرسل عند الإنشاء فقط، وفارغ = تاريخ اليوم في الخادم.
+        opening_date: editingId ? undefined : openingDate || null,
         credit_limit: isCustomer ? (creditLimit ? Number(creditLimit) : 0) : undefined,
         discount_percent: isCustomer ? (discountPercent ? Number(discountPercent) : 0) : undefined,
         discount_fixed: isCustomer ? (discountFixed ? Number(discountFixed) : 0) : undefined,
@@ -276,6 +283,26 @@ function PartnerSection({
             <small className="muted">للقراءة فقط عند التعديل — غيّره من «تعديل الرصيد الافتتاحي» أدناه.</small>
           )}
         </label>
+        {editingId === null ? (
+          <label className="field">
+            <span>تاريخ ترحيل القيد الافتتاحي</span>
+            <input
+              type="date"
+              value={openingDate}
+              onChange={(e) => setOpeningDate(e.target.value)}
+              title="تاريخ ترحيل قيد الرصيد الافتتاحي. فارغ = تاريخ اليوم."
+            />
+            <small className="muted">اتركه فارغًا لقيد بتاريخ اليوم.</small>
+          </label>
+        ) : (
+          // في وضع التعديل لا يُرسل التاريخ أصلًا (الحقل للإنشاء فقط)، فلا
+          // يُعرض معطّلًا: حقل تاريخ معطّل يظهر بترميز المتصفح الإنجليزي
+          // mm/dd/yyyy في واجهة عربية.
+          <div className="field">
+            <span>تاريخ ترحيل القيد الافتتاحي</span>
+            <span className="muted">—</span>
+          </div>
+        )}
         <label className="field">
           <span>شرط السداد</span>
           <select value={paymentTerm} onChange={(e) => setPaymentTerm(e.target.value)}>

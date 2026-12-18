@@ -11,7 +11,7 @@ from .models import (
     StatementLine,
     StatementMatchAllocation,
 )
-from .services import _summary_for_api, compute_summary
+from .services import _summary_for_api, compute_summary, statement_continuity
 
 
 class BankReconciliationSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -30,6 +30,7 @@ class BankReconciliationSerializer(CompanyScopedRelatedFieldsMixin, serializers.
             "month",
             "period",
             "statement_balance",
+            "opening_statement_balance",
             "status",
             "status_display",
             "book_balance",
@@ -86,16 +87,22 @@ class CarriedOutstandingSerializer(CompanyScopedRelatedFieldsMixin, serializers.
 
 class BankReconciliationDetailSerializer(BankReconciliationSerializer):
     summary = serializers.SerializerMethodField()
+    continuity = serializers.SerializerMethodField()
     carried_items = CarriedOutstandingSerializer(many=True, read_only=True)
 
     class Meta(BankReconciliationSerializer.Meta):
         fields = BankReconciliationSerializer.Meta.fields + [
             "summary",
+            "continuity",
             "carried_items",
         ]
 
     def get_summary(self, obj):
         return _summary_for_api(compute_summary(obj))
+
+    def get_continuity(self, obj):
+        """استمرارية رصيد الكشف — الشاشة تعرض الفجوة وتطلب التجاوز الصريح."""
+        return statement_continuity(obj)
 
 
 class StatementMatchAllocationSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):

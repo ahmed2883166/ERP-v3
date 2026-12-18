@@ -131,9 +131,22 @@ class PettyCashFundViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Model
                 0,
                 output_field=DecimalField(max_digits=15, decimal_places=2),
             ),
+            # فروق الجرد + فروق تسليم الأمين: الرصيد في الموديل يضم
+            # الاثنين، والاستعلام كان يضم الجرد وحده فيعرض الصندوق 5,000
+            # وعليه عجز تسليم 200 (M-082).
             _adjustments_total=Coalesce(
                 Subquery(
                     PettyCashCount.objects.filter(fund=OuterRef("pk"))
+                    .values("fund")
+                    .annotate(total=Sum("difference"))
+                    .values("total")[:1]
+                ),
+                0,
+                output_field=DecimalField(max_digits=15, decimal_places=2),
+            )
+            + Coalesce(
+                Subquery(
+                    PettyCashCustodianHandover.objects.filter(fund=OuterRef("pk"))
                     .values("fund")
                     .annotate(total=Sum("difference"))
                     .values("total")[:1]

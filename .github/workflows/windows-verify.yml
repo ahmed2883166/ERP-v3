@@ -1,0 +1,57 @@
+name: Windows verification (manual, isolated)
+
+# فحص يدوي فقط على ويندوز — بلا أي صلاحيات كتابة وبلا أسرار وبلا مخرجات قابلة للتوزيع.
+on:
+  workflow_dispatch:
+    inputs:
+      note:
+        description: "سبب التشغيل (نص حر، لا يُستخدم في أي أمر)"
+        required: false
+        default: "isolated verification"
+
+permissions:
+  contents: read
+
+jobs:
+  windows-smoke:
+    name: Windows runtime smoke
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout (read-only token)
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Host facts
+        shell: pwsh
+        run: |
+          $PSVersionTable | Out-String | Write-Host
+          (Get-CimInstance Win32_OperatingSystem).Caption
+          python --version
+          git --version
+
+      - name: Python syntax compile (no runtime, no DB)
+        shell: pwsh
+        run: |
+          python -m compileall -q backend/erp_v3 backend/core 2>&1 | Out-String | Write-Host
+          if ($LASTEXITCODE -ne 0) { Write-Error "compileall failed"; exit 1 }
+          Write-Host "compileall OK"
+
+      - name: Backup script static parse (no execution)
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem -Recurse -Filter *.ps1 -ErrorAction SilentlyContinue
+          Write-Host ("ps1 files found: " + $files.Count)
+          $bad = 0
+          foreach ($f in $files) {
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$errors)
+            if ($errors -and $errors.Count -gt 0) { $bad++; Write-Host ("PARSE-ERROR " + $f.FullName) }
+          }
+          Write-Host ("parsed with errors: " + $bad)
+          if ($bad -gt 0) { exit 1 }
+
+      - name: Summary
+        shell: pwsh
+        run: Write-Host "Isolated Windows verification finished. No artifacts were uploaded and no secrets were used."

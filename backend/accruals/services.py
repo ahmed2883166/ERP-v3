@@ -537,6 +537,40 @@ def _assert_not_future_month(year: int, month: int, *, label: str = "") -> None:
         )
 
 
+def _late_amortization_entry_date(company, period_end):
+    """تاريخ قيد إطفاء متأخر: تاريخ التنفيذ لا تاريخ الشهر المقفل.
+
+    شهر الإطفاء قد يكون داخل فترة مقفلة (أُقفلت قوائمها وتقاريرها).
+    ترحيل القسط بتاريخ الشهر نفسه كان يُرفض، فيبقى المصروف المقدم معلّقًا
+    للأبد. السياسة: القسط يُرحّل بتاريخ التنفيذ (اليوم) — أو أول يوم في
+    أول فترة مفتوحة لو كان اليوم نفسه داخل فترة مقفلة — مع بيان الشهر
+    الأصلي في الوصف، فلا يُعاد كتابة فترة مقفلة.
+
+    يعيد (entry_date, late) حيث late=True يعني أن القيد إطفاء متأخر.
+    """
+    if _date_is_in_open_period(company, period_end):
+        return period_end, False
+    today = timezone.localdate()
+    if _date_is_in_open_period(company, today):
+        return today, True
+    candidates = (
+        Period.objects.filter(
+            fiscal_year__company=company,
+            is_closed=False,
+            fiscal_year__is_closed=False,
+            start_date__gt=today,
+        )
+        .order_by("start_date", "id")
+        .values_list("start_date", flat=True)
+    )
+    for candidate in candidates:
+        if _date_is_in_open_period(company, candidate):
+            return candidate, True
+    raise ValidationError(
+        "شهر الإطفاء داخل فترة مقفلة، ولا توجد فترة مفتوحة لترحيل الإطفاء المتأخر فيها — افتح فترة أولًا."
+    )
+
+
 def _validate_year_month(year, month) -> tuple[int, int]:
     """تحقق صريح من السنة والشهر قبل أي استهلاك.
 
@@ -598,10 +632,16 @@ def amortize_prepayment(prepayment, year, month, *, created_by=None, branch=None
     if amount > remaining:
         raise ValidationError(f"قسط الشهر ({amount}) يتجاوز المتبقي من المصروف المقدم ({remaining}).")
     period_end = _month_end(year, month)
+    entry_date, late = _late_amortization_entry_date(locked.company, period_end)
+    description = (
+        f"إطفاء متأخر عن شهر {year}-{month:02d}: {locked.description}"
+        if late
+        else f"استهلاك مصروف مقدم {year}-{month:02d}: {locked.description}"
+    )
     journal = post_journal(
         company=locked.company,
-        entry_date=period_end,
-        description=f"استهلاك مصروف مقدم {year}-{month:02d}: {locked.description}",
+        entry_date=entry_date,
+        description=description,
         lines=[
             {"account": locked.expense_account, "debit": amount, "credit": ZERO},
             {
@@ -635,7 +675,7 @@ def amortize_prepayment(prepayment, year, month, *, created_by=None, branch=None
         resource_type="amortization",
         object_id=row.pk,
         label=locked.description,
-        details={"amount": str(amount), "month": f"{year}-{month:02d}"},
+        details={"amount": str(amount), "month": f"{year}-{month:02d}", "late": late, "entry_date": str(entry_date)},
     )
     return row
 

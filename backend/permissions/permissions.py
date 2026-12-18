@@ -36,6 +36,50 @@ _ALLOWLIST_PATH_SUFFIXES = ("/auth/me/", "/modules/available/")
 # علامة: الطلب على طريقة غير منفذة في الـ ViewSet (DRF يرد 405).
 _NOT_IMPLEMENTED = object()
 
+# اسم الإجراء بالعربي في رسالة الرفض — الرسالة تقرأها المستخدم، فلا
+# تكفي أسماء الأكواد الإنجليزية وحدها. والكود نفسه يُذكر ليعرف المدير
+# ماذا يمنح بالضبط.
+_ACTION_AR = {
+    "view": "العرض",
+    "create": "الإنشاء",
+    "edit": "التعديل",
+    "delete": "الحذف",
+    "post": "الترحيل",
+    "reverse": "العكس",
+    "approve": "الاعتماد",
+    "manage": "الإدارة",
+    "branch_all": "العمل على كل الفروع",
+    "view_payroll": "عرض بيانات الرواتب",
+    "download": "تحميل النسخ الاحتياطي",
+    "restore": "استعادة النسخ الاحتياطي",
+}
+
+
+def _permission_denied_message(module_code, action):
+    """رسالة رفض تسمّي الصلاحية المطلوبة ومن يمنحها.
+
+    الرسالة العامة السابقة («ليس لديك صلاحية تنفيذ هذا الإجراء»)
+    كانت تترك المستخدم بلا خطوة تالية: لا يعرف أي صلاحية ينقصه ولا
+    ممن يطلبها. وهنا تُسمّى الصلاحية بكودها لأن المدير يمنحها بالكود
+    من شاشة الأدوار.
+    """
+    code = f"{module_code}:{action}"
+    if action == "view_payroll":
+        # بيانات الرواتب مستثناة من دور «مشاهدة فقط» بقرار (١٦/١٢)؛
+        # قراءتها كعطل في الحساب خطأ، فالنص يقول إنها قرار إعدادات.
+        return f"شاشات المرتبات مستثناة من دور «مشاهدة فقط» بقرار من إعدادات الشركة — تحتاج صلاحية {code}."
+    label = _ACTION_AR.get(action, action)
+    return f"{label} يحتاج صلاحية {code} — اطلبها من مدير النظام."
+
+
+def _module_inactive_message(module_code):
+    """رسالة 403 لسببها الحقيقي: الوحدة معطّلة للشركة لا الصلاحية."""
+    from modules.models import Module
+
+    module = Module.objects.filter(code=module_code).first()
+    label = module.name_ar if module is not None else module_code
+    return f"وحدة «{label}» غير مفعّلة لهذه الشركة — فعّلها من شاشة الوحدات."
+
 
 class ModulePermission(BasePermission):
     """يتحقق أن المستخدم يملك (الموديول:الإجراء) المطلوب لهذا الإجراء."""
@@ -65,10 +109,18 @@ class ModulePermission(BasePermission):
         module_code, action = required
         company = self._company(request)
         if not self._module_active(company, module_code):
+            # تعطيل الوحدة ليس نقص صلاحية: الرسالة تقول السبب الحقيقي
+            # وإلا بحث المستخدم عن صلاحية لا تُصلح شيئًا.
+            self.message = _module_inactive_message(module_code)
             return False
         if user.is_superuser:
             return True
-        return user_has_permission_in_request(request, company, module_code, action)
+        if user_has_permission_in_request(request, company, module_code, action):
+            return True
+        # الرسالة تُحدد قبل الرفض: DRF يقرأ `message` من نسخة الصلاحية
+        # التي رفضت، فتصبح كل 403 تسمّي صلاحيتها بدل نص عام واحد.
+        self.message = _permission_denied_message(module_code, action)
+        return False
 
     @staticmethod
     def _required_pair(request, view):

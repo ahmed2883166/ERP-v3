@@ -581,6 +581,7 @@ def delete_approval_request_draft(req: FinancialApprovalRequest, *, user=None):
     req = _lock_approval_request(req)
     if req.status != FinancialApprovalRequest.Status.DRAFT:
         raise ValueError("لا يمكن حذف طلب ليس في حالة مسودة.")
+    _assert_draft_owner(req, user)
     log_model_change(
         instance=req,
         fields=APPROVAL_REQUEST_AUDIT_FIELDS,
@@ -603,6 +604,20 @@ def delete_approval_request_draft(req: FinancialApprovalRequest, *, user=None):
 
 
 @transaction.atomic
+def _assert_draft_owner(req: FinancialApprovalRequest, user):
+    """المسودة ملك منشئها: غيره لا يعدّلها ولا يرسلها ولا يحذفها.
+
+    بلا هذا الحارس أي حامل صلاحية يعدّل مسودة غيره ثم يرسلها، ومعتمِد
+    يعدّل مسودة غيره ثم يعتمدها — فيمرّ منع الاعتماد الذاتي بالاسم:
+    الطلب يحمل اسم منشئه والمعتمِد آخر، لكن القيم كلها من يد المعتمِد.
+    """
+    owner_id = req.requested_by_id
+    actor_id = getattr(user, "pk", None)
+    if owner_id is None or actor_id is None or owner_id == actor_id:
+        return
+    raise PermissionDenied("مسودة طلب الاعتماد ملك منشئها — لا يعدّلها ولا يرسلها ولا يحذفها غيره.")
+
+
 def submit_approval_request(req: FinancialApprovalRequest, *, user=None):
     """إرسال طلب مسودة للاعتماد."""
     original = req
@@ -611,6 +626,7 @@ def submit_approval_request(req: FinancialApprovalRequest, *, user=None):
     req = _lock_approval_request(req)
     if req.status != FinancialApprovalRequest.Status.DRAFT:
         raise ValueError("لا يمكن إرسال طلب ليس في حالة مسودة للاعتماد.")
+    _assert_draft_owner(req, user)
     req.status = FinancialApprovalRequest.Status.PENDING
     req.save(update_fields=["status"])
     log_action(

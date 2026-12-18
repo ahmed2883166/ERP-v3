@@ -172,11 +172,13 @@ class ReportTests(TestCase):
         )
         result = ar_aging(self.company, self.today)
         self.assertEqual(Decimal(result["total"]), Decimal("3000.00"))
-        self.assertEqual(Decimal(result["buckets"]["over_90"]), Decimal("3000.00"))
-        # الافتتاحي المتبقي متأخر بالتعريف.
-        self.assertEqual(Decimal(result["overdue"]), Decimal("3000.00"))
+        # L-034: الافتتاحي يُصنَّف بتاريخ سريانه الفعلي لا في +90 دائمًا.
+        # قيد الافتتاح اليوم ⇒ العمر صفر ⇒ شريحة جارية، وغير متأخر.
+        self.assertEqual(Decimal(result["buckets"]["current"]), Decimal("3000.00"))
+        self.assertEqual(Decimal(result["buckets"]["over_90"]), Decimal("0.00"))
+        self.assertEqual(Decimal(result["overdue"]), Decimal("0.00"))
         row = [c for c in result["customers"] if c["customer_id"] == cust.pk][0]
-        self.assertEqual(Decimal(row["overdue"]), Decimal("3000.00"))
+        self.assertEqual(Decimal(row["overdue"]), Decimal("0.00"))
         self.assertEqual(Decimal(row["total"]), Decimal("3000.00"))
         gl_1100 = sum(
             (row.debit - row.credit for row in effective_journal_lines(self.company).filter(account__code="1100")),
@@ -195,6 +197,19 @@ class ReportTests(TestCase):
         )
         result = ar_aging(self.company, self.today)
         self.assertEqual(Decimal(result["total"]), Decimal("0.00"))
+
+    def test_ar_aging_opening_balance_aged_by_its_effective_date(self):
+        """L-034: افتتاحي ساريًا من ٢٠٠ يوم يقع في +90، لا شريحة جارية."""
+        from accounting.models import JournalEntry
+
+        cust = create_customer_with_opening(company=self.company, name="عميل افتتاحي قديم", opening_balance=Decimal("5000"))
+        old_date = self.today - datetime.timedelta(days=200)
+        JournalEntry.objects.filter(source_type="customer_opening", source_id=str(cust.pk)).update(entry_date=old_date)
+
+        result = ar_aging(self.company, self.today)
+        self.assertEqual(Decimal(result["buckets"]["over_90"]), Decimal("5000.00"))
+        self.assertEqual(Decimal(result["buckets"]["current"]), Decimal("0.00"))
+        self.assertEqual(Decimal(result["overdue"]), Decimal("5000.00"))
 
     def test_sales_by_product(self):
         self._sell(qty="4")

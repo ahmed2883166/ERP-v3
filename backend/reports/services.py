@@ -1092,9 +1092,16 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
         if bal > 0 and due < as_of_date:
             overdue_total += bal
             per_customer_overdue[inv.customer_id] = per_customer_overdue.get(inv.customer_id, Decimal("0")) + bal
-    # الرصيد الافتتاحي في 90+ فهو متأخر بالتعريف.
+    # الرصيد الافتتاحي متأخر فقط لو تاريخ سريانه الفعلي سبق تاريخ التقرير
+    # (نفس قاعدة الفواتير: الاستحقاق = تاريخ السريان) — لا «متأخر بالتعريف».
     for cust_id, opening in opening_remaining.items():
-        if opening > 0:
+        if opening <= 0:
+            continue
+        effective = opening_effective.get(cust_id)
+        if effective is None:
+            created = getattr(customers_by_id.get(cust_id), "created_at", None)
+            effective = created.date() if created else None
+        if effective is not None and effective < as_of_date:
             overdue_total += opening
             per_customer_overdue[cust_id] = per_customer_overdue.get(cust_id, Decimal("0")) + opening
     # مستخلص مقاولات تاريخه قبل اليوم متأخر بالتعريف (تاريخ المستخلص

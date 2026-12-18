@@ -1133,6 +1133,11 @@ def reverse_purchase_invoice(
             unit_cost_base = (unit_cost_base + applied_tax / line.quantity).quantize(
                 Decimal("0.0001"), rounding=ROUND_HALF_UP
             )
+        if line.product.is_service:
+            # خدمة: لم تُستلم مخزنيًا عند الترحيل، فلا شيء يُسحب عند العكس؛
+            # عكس القيد وحده يعيد 5300/2000. المرور بمسار المخزون كان
+            # يرفض عكس فاتورة مختلطة فيها بند خدمة.
+            continue
         remove_receipt_layers(
             company=invoice.company,
             branch=invoice.branch,
@@ -1363,6 +1368,9 @@ def _validate_return_quantities(pr, lines):
     يشترها أصلًا. FIFO محمي جزئيًا بطبقة الاستلام، لكن السقف واحد
     لكل الطرق. بنود المرتجع الحالي على بند الفاتورة نفسه تُجمَع،
     وبنود الفاتورة تُقفل حتى لا يتجاوز ترحيلان متزامنان السقف معًا.
+    السقف يشمل بنود الخدمة أيضًا: الخدمة لا تُسحب من مخزون، لكن
+    إرجاع كمية أكبر مما اشتريناه يخفّض ذمة المورّد بما لم يُشترَ —
+    فيُقاس السقف على الكمية المفوترة لبند الفاتورة مهما كان نوعه.
     يعيد {pk بند المرتجع: بند الفاتورة أو None لمرتجع مستقل}.
     """
     resolved = {line.pk: _return_invoice_line(pr, line) for line in lines}
@@ -1502,13 +1510,45 @@ def _price_variance_share(invoice_line, return_quantity, prior_quantity=Decimal(
 
 @transaction.atomic
 def _grn_warehouse(invoice_line, company=None, branch=None):
-    """مخزن إذن الاستلام الذي استلم بند الفاتورة.
+    """المخزن الذي استُلمت فيه بضاعة بند الفاتورة فعلًا.
 
-    بلا إذن (أو إذن بلا مخزن): المخزن الافتراضي للفرع — وهو
-    المخزن الذي استلمت فيه الفاتورة المباشرة بضاعتها أصلًا، فلا
-    يبحث المرتجع عن طبقة الاستلام في مخزن آخر.
+    المصدر الأول حركة الاستلام نفسها (StockMovement) — نفس ما يفعل مسار
+    توزيع التكلفة الإضافية: المخزن الذي دخلته البضاعة وقت الاستلام يبقى
+    هو مخزنها ولو تغيّر المخزن الافتراضي للفرع بعدها. حلّ الافتراضي هنا
+    كان يبحث عن طبقة الفاتورة في المخزن الافتراضي الجديد فيرفض المرتجع
+    «كمية غير كافية» والكمية في مخزنها الأصلي، وعكس المرتجع كان يعيد
+    الكمية إلى مخزن لم تدخله قط.
+
+    وإلا: مخزن إذن الاستلام، وإلا الافتراضي (فاتورة قديمة/مباشرة قبل
+    تسجيل الحركة) — كما استلمت هي بضاعتها.
     """
+    from retail.models import StockMovement
+
     grl = invoice_line.goods_receipt_line if invoice_line is not None else None
+    if invoice_line is not None:
+        if grl is not None:
+            source_type, source_id = "goods_receipt_line", str(grl.pk)
+        else:
+            source_type, source_id = "purchase_invoice_line", str(invoice_line.pk)
+        if company is None:
+            company = invoice_line.invoice.company
+        if branch is None:
+            branch = invoice_line.invoice.branch
+        movement = (
+            StockMovement.objects.filter(
+                company=company,
+                branch=branch,
+                product_id=invoice_line.product_id,
+                kind=StockMovement.Kind.PURCHASE_RECEIPT,
+                source_type=source_type,
+                source_id=source_id,
+            )
+            .exclude(warehouse__isnull=True)
+            .order_by("id")
+            .first()
+        )
+        if movement is not None:
+            return movement.warehouse
     if grl is not None and grl.goods_receipt.warehouse_id:
         return grl.goods_receipt.warehouse
     if company is not None and branch is not None:
@@ -1688,8 +1728,21 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     variance_diff = Decimal("0")
     variance_prior_qty = {}
     nonrec_shortfall = Decimal("0")
+    service_return_base = Decimal("0")
     for line in lines:
         invoice_line = resolved_invoice_lines[line.pk]
+        if line.product.is_service:
+            # بند خدمة: لم يدخل مخزنًا قط، فلا كمية تُسحب ولا طبقة تُلغى.
+            # المرور بمسار المخزون كان يرفض مرتجع الخدمة بـ«الكمية
+            # المتاحة 0» فلا يبقى مخرج تصحيح إلا قيد يدوي. المرتجع يعكس
+            # المصروف (5300) والذمة (2000) فقط.
+            service_line_base = (line.quantity * line.unit_cost * rate).quantize(CENT, rounding=ROUND_HALF_UP)
+            service_nonrec_base = (line_non_recoverable_tax(line) * rate).quantize(CENT, rounding=ROUND_HALF_UP)
+            service_return_base += service_line_base + service_nonrec_base
+            line.removed_cost = Decimal("0")
+            line.removed_layers = []
+            line.save(update_fields=["removed_cost", "removed_layers"])
+            continue
         applied_share = None
         removed_layers = []
         # فرق سعر الاستلام عن متوسط المخزون (AVG) — يُملأ من محرك التكلفة.
@@ -1883,6 +1936,16 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     entry_lines.extend(
         ProductAccountResolver(pr.company).lines(removed_entries, field="inventory_account", side="credit")
     )
+    if service_return_base > 0:
+        # خدمات مرتجعة: عكس مصروفها (5300) — لا حساب مخزون، فبلا هذا
+        # السطر يبقى القيد غير متوازن أو يُحمَّل الفرق على المخزون.
+        entry_lines.append(
+            {
+                "account": get_or_create_account(pr.company, "5300"),
+                "debit": Decimal("0"),
+                "credit": service_return_base,
+            }
+        )
     # الضريبة المرتجعة تُقسَّم مثل الفاتورة: القابلة للاسترداد تُعكَس
     # من 2100، وغير القابلة للاسترداد (كانت مرسملة على 1200) تُعكَس
     # من 1200 — لا من 2100.
@@ -1909,7 +1972,14 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
         # فرق العملة المحقق: القيمة الدفترية للذمة مقابل المخزون
         # والضريبة المزالين بسعر الفاتورة الأصلي.
         fx_diff = (
-            ap_debit + wht_return_base - removed_total - nonrec_shortfall - return_rec_base - std_diff - variance_diff
+            ap_debit
+            + wht_return_base
+            - removed_total
+            - service_return_base
+            - nonrec_shortfall
+            - return_rec_base
+            - std_diff
+            - variance_diff
         ).quantize(CENT)
         if fx_diff > 0:
             entry_lines.append({"account": get_account(pr.company, "4710"), "debit": Decimal("0"), "credit": fx_diff})
@@ -1977,6 +2047,33 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
 
 
 @transaction.atomic
+def _return_line_warehouse(line, company, branch):
+    """المخزن الذي خرجت منه كمية بند المرتجع فعلًا.
+
+    من حركة المرتجع الأصلية (StockMovement) — تغيير المخزن الافتراضي بعد
+    ترحيل المرتجع لا يغيّر مخزنه. بلا حركة (مستند قديم): None فيحلّ
+    الافتراضي كما كان.
+    """
+    from retail.models import StockMovement
+
+    movement = (
+        StockMovement.objects.filter(
+            company=company,
+            branch=branch,
+            product_id=line.product_id,
+            # بلا تصفية بالنوع: المرتجع المستقل يُسجَّل حاليًا بنوع البيع
+            # الافتراضي للمحرك، والمصدر وحده يحدد الحركة.
+            source_type="purchase_return",
+            source_id=str(line.pk),
+        )
+        .exclude(warehouse__isnull=True)
+        .order_by("id")
+        .first()
+    )
+    return movement.warehouse if movement is not None else None
+
+
+@transaction.atomic
 def reverse_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     """عكس مرتجع مورّد: إعادة الكمية لطبقتها الأصلية وعكس قيد المرتجع."""
     pr = _adopt_locked(pr, PurchaseReturn.objects.select_for_update().get(pk=pr.pk))
@@ -2035,6 +2132,10 @@ def reverse_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
                 source_type="purchase_return_reversal",
                 source_id=str(line.pk),
                 created_by=user,
+                # مخزن المرتجع نفسه من حركته، لا الافتراضي الحالي: تغيير
+                # الافتراضي بعد ترحيل المرتجع كان يعيد الكمية إلى مخزن لم
+                # تخرج منه، ويترك مخزنها الأصلي ناقصًا.
+                warehouse=_return_line_warehouse(line, pr.company, pr.branch),
                 movement_date=reversal_date,
             )
         # إعادة التتبع: التشغيلة إلى رصيدها، والسيريالات إلى متاحة.

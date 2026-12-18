@@ -5,7 +5,7 @@ import functools
 import os
 
 from django.core.exceptions import ValidationError as DjangoValidationError
-from django.db.models import Q
+from django.db.models import Prefetch, Q
 from django.http import FileResponse
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
@@ -42,6 +42,7 @@ from .models import (
     OwnerAdvance,
     OwnerAgreement,
     OwnerClaim,
+    OwnerClaimSettlement,
     OwnerProfile,
     OwnerSettlement,
     RoutePrice,
@@ -94,6 +95,7 @@ from .services import (
     reverse_owner_advance,
     settle_owner_claim,
     reverse_owner_claim,
+    reverse_owner_claim_settlement,
     reverse_owner_settlement,
     reverse_trip_expense,
     transition_waybill,
@@ -580,7 +582,13 @@ class WaybillExtraChargeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.
 
 
 class OwnerClaimViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
-    queryset = OwnerClaim.objects.select_related("branch", "waybill__shipper", "owner").all()
+    queryset = OwnerClaim.objects.select_related("branch", "waybill__shipper", "owner").prefetch_related(
+        Prefetch(
+            "settlements",
+            queryset=OwnerClaimSettlement.objects.filter(status=OwnerClaimSettlement.Status.POSTED),
+            to_attr="_posted_shipper_settlements",
+        )
+    )
     serializer_class = OwnerClaimSerializer
     filter_backends = [SearchFilter]
     search_fields = ["owner__name", "waybill__number", "waybill__shipper__name", "reason"]
@@ -590,6 +598,7 @@ class OwnerClaimViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
         "reject": APPROVE,
         "reverse": REVERSE,
         "settle": APPROVE,
+        "reverse_settlement": REVERSE,
     }
 
     def get_queryset(self):
@@ -628,6 +637,36 @@ class OwnerClaimViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
     def reverse(self, request, pk=None):
         claim = reverse_owner_claim(self.get_object().pk, company=self.get_company(), actor=request.user)
         return Response(self.get_serializer(claim).data)
+
+    @action(detail=True, methods=["post"], url_path="reverse-settlement")
+    @_err
+    def reverse_settlement(self, request, pk=None):
+        """عكس سداد المطالبة للشركة المشحون لها — يعيد فتحها للسداد الصحيح."""
+        claim = self.get_object()
+        settlements = claim.settlements.filter(status=OwnerClaimSettlement.Status.POSTED)
+        settlement_id = request.data.get("settlement")
+        if settlement_id is not None:
+            try:
+                settlement_id = int(settlement_id)
+            except (TypeError, ValueError):
+                raise DRFValidationError({"settlement": "معرّف السداد غير صحيح."}) from None
+            settlements = settlements.filter(pk=settlement_id)
+        candidates = list(settlements[:2])
+        if not candidates:
+            raise DRFValidationError("المطالبة ليس لها تسوية قائمة لعكسها.")
+        if len(candidates) > 1:
+            raise DRFValidationError("حدد السداد المطلوب عكسه؛ للمطالبة أكثر من سداد قائم.")
+        settlement = candidates[0]
+        settlement = reverse_owner_claim_settlement(settlement.pk, company=self.get_company(), actor=request.user)
+        return Response(
+            {
+                "id": settlement.pk,
+                "claim": claim.pk,
+                "status": settlement.status,
+                "amount": str(settlement.amount),
+                "method": settlement.method,
+            }
+        )
 
     @action(detail=True, methods=["post"])
     @_err

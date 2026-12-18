@@ -74,6 +74,11 @@ class DocumentNumberMixin:
 
 class PurchaseOrderLineSerializer(NonNegativeLineMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     product_name = serializers.CharField(source="product.name", read_only=True)
+    # المتبقي للفوترة = كمية الأمر − المفوتر، لا − المستلم: بضاعة
+    # استُلمت بإذن ولم تُفوتر بعد كان «كمية − مستلم» صفرًا فلا تُفوتر
+    # أبدًا (بند ٣/٤). تُحسب من بنود فواتير الشراء المرحّلة المرتبطة بالبند.
+    invoiced_quantity = serializers.SerializerMethodField()
+    uninvoiced_quantity = serializers.SerializerMethodField()
 
     class Meta:
         model = PurchaseOrderLine
@@ -83,13 +88,39 @@ class PurchaseOrderLineSerializer(NonNegativeLineMixin, CompanyScopedRelatedFiel
             "product_name",
             "quantity",
             "received_quantity",
+            "invoiced_quantity",
+            "uninvoiced_quantity",
             "unit_cost",
             "tax_rate",
             "line_total",
         ]
-        read_only_fields = ["received_quantity", "line_total"]
+        read_only_fields = [
+            "received_quantity",
+            "invoiced_quantity",
+            "uninvoiced_quantity",
+            "line_total",
+        ]
         # التكلفة اختيارية: تُحلّ من قائمة أسعار الشراء عند الإنشاء.
         extra_kwargs = {"unit_cost": {"required": False}}
+
+    @staticmethod
+    def _invoiced(obj):
+        """المفوتر تراكميًا من بنود فواتير الشراء المرحّلة المرتبطة بالبند."""
+        annotated = getattr(obj, "invoiced_total", None)
+        if annotated is not None:
+            return Decimal(annotated)
+        # invoice_lines محمّلة مسبقًا في شاشة الأوامر (Prefetch)، وإلا
+        # استعلام واحد لهذا البند.
+        return sum(
+            (line.quantity for line in obj.invoice_lines.all() if line.invoice.status == PurchaseInvoice.Status.POSTED),
+            Decimal("0"),
+        )
+
+    def get_invoiced_quantity(self, obj):
+        return self._invoiced(obj)
+
+    def get_uninvoiced_quantity(self, obj):
+        return Decimal(obj.quantity) - self._invoiced(obj)
 
 
 class PurchaseOrderSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):

@@ -192,6 +192,31 @@ function fieldLabel(key: string): string {
   return FIELD_LABELS[key] ?? key;
 }
 
+/** تفاصيل DRF القياسية تصل إنجليزية خامًا في البانر («Not found.»).
+ *  تُعرَّب المعروفة وحدها، وأي نص عربي من الخادم يبقى كما هو (بند ٧/٢). */
+const DRF_DETAIL_AR: Record<string, string> = {
+  "Not found.": "العنصر غير موجود.",
+  "Authentication credentials were not provided.": "سجّل الدخول أولًا.",
+  "Invalid username/password.": "اسم المستخدم أو كلمة المرور غير صحيحة.",
+  "Invalid token.": "الاعتماد غير صالح — سجّل الدخول من جديد.",
+  "You do not have permission to perform this action.": "ليس لديك صلاحية لتنفيذ هذا الإجراء.",
+  "Request was throttled.": "طلبات كثيرة في وقت قصير — انتظر قليلًا ثم أعد المحاولة.",
+  "This field is required.": "هذا الحقل مطلوب.",
+  "Given token not valid for any token type": "الاعتماد غير صالح — سجّل الدخول من جديد.",
+};
+
+export function localizeDetail(detail: string): string {
+  const text = detail.trim();
+  const known = DRF_DETAIL_AR[text];
+  if (known) return known;
+  const method = /^Method "([A-Z]+)" not allowed\.$/.exec(text);
+  if (method) return `هذا الإجراء (${method[1]}) غير مسموح على هذا العنوان.`;
+  if (/^Unsupported media type/i.test(text)) return "نوع البيانات المرسل غير مدعوم.";
+  if (/^Invalid page/i.test(text)) return "رقم الصفحة المطلوب غير صالح.";
+  if (/^JSON parse error/i.test(text)) return "تعذّر قراءة بيانات الطلب.";
+  return detail;
+}
+
 async function handle<T>(res: Response): Promise<T> {
   if (res.status === 204) return undefined as T;
   // جلسة منتهية: إشعار واحد مركزي بدل رسالة خطأ في كل شاشة على حدة، ومرة
@@ -213,7 +238,7 @@ async function handle<T>(res: Response): Promise<T> {
   if (!res.ok) {
     const d = data as { detail?: string; code?: string } | null;
     let msg = `خطأ ${res.status}`;
-    if (d && typeof d.detail === "string") msg = d.detail;
+    if (d && typeof d.detail === "string") msg = localizeDetail(d.detail);
     if (res.status === 409 && d && typeof d.code === "string") {
       throw new ApiConfirmationError(msg, d.code);
     }
@@ -597,9 +622,13 @@ export async function apiDownloadFrom(url: string, filename: string): Promise<vo
   URL.revokeObjectURL(objectUrl);
 }
 
-export async function apiDownload(path: string, filename: string): Promise<void> {
+export async function apiDownload(
+  path: string,
+  filename: string,
+  opts?: { branch?: string | null },
+): Promise<void> {
   const res = await fetch(`${base()}${path}`, {
-    headers: authHeaders(),
+    headers: authHeaders(undefined, true, opts?.branch),
     credentials: "include",
   });
   if (!res.ok) {
@@ -1455,6 +1484,7 @@ export interface SalesInvoiceLine {
   product: number;
   product_name?: string;
   quantity: number;
+  remaining_return_quantity?: string;
   unit_price: number;
   tax_rate: number;
   discount_amount?: number;
@@ -1524,6 +1554,10 @@ export interface PurchaseOrderLine {
   product_name?: string;
   quantity: number;
   received_quantity?: number;
+  /** المفوتر تراكميًا من بنود فواتير شراء مرحّلة على هذا البند. */
+  invoiced_quantity?: string;
+  /** المتبقي للفوترة = الكمية − المفوتر (لا − المستلم). */
+  uninvoiced_quantity?: string;
   unit_cost?: number;
   tax_rate: number;
   line_total?: number;
@@ -2745,6 +2779,9 @@ export const hrApi = {
         `/hr/employee-loans/${id}/disburse/`,
         { treasury_account },
       ),
+    // إلغاء الصرف: عكس حركة الخزينة وقيدها وإلغاء الأقساط غير المخصومة.
+    cancelDisbursement: (id: number) =>
+      apiPost<{ loan: EmployeeLoan }>(`/hr/employee-loans/${id}/cancel_disbursement/`, {}),
   },
   taxTables: {
     list: () => apiGet<TaxTable[]>("/hr/tax-tables/"),
@@ -3541,6 +3578,9 @@ export const assetsApi = {
       `/assets/assets/${id}/acquire_invoice/`,
       body,
     ),
+    // إلغاء اقتناء نقدي: عكس حركة الخزينة وقيدها ووسم الأصل ملغى.
+    cancelAcquisition: (id: number) =>
+      apiPost<Asset>(`/assets/assets/${id}/cancel_acquisition/`, {}),
     dispose: (
       id: number,
       body: {

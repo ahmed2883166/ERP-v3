@@ -653,6 +653,12 @@ def calculate_payroll_cycle(cycle_id, actor=None):
             "department",
         )
     )
+    # الأحداث التأمينية المستحقة تُطبَّق قبل الاحتساب: حدث «إيقاف/تعديل أجر»
+    # حلّ تاريخه بعد آخر قراءة للملف كان يبقى غير مطبَّق، فيُحتسب الشهر
+    # بتأمينات على موظف موقوف أو بأجر تأميني قديم. القراءة بتاريخ نهاية
+    # الفترة لا بتاريخ اليوم: إعادة احتساب شهر قديم تُعيد حالته وقتها.
+    for employee in employees:
+        sync_insurance_state(employee, as_of=cycle.period_end, actor=actor)
     # إعادة الاحتساب تمسح النتائج السابقة: تُقرأ إجمالياتها أولًا ليظهر
     # في سجل التدقيق ما تغيّر بالضبط.
     previous = _payroll_results_snapshot(cycle)
@@ -1132,8 +1138,8 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                         )
                     )
         # تأمينات الشهر بلا أجر/بالأيام: الالتزام للمصلحة كامل دائمًا.
-        # الشركة تتحمل حصتها بنسبة أيام العمل فقط، والباقي مديونية على
-        # الموظف (لا مصروف) — وشهر بلا أجر: الحصتان عليه والشركة صفر.
+        # الشركة تتحمل حصتها كاملة في أيام الغياب، والباقي مديونية على
+        # الموظف في أيام الإجازة بدون أجر فقط — وشهر بلا أجر: الحصتان عليه.
         insurance_receivable = Decimal("0")
         if employee.is_insured and insurance_base > 0 and (unpaid_leave_employee or payable_days < daily_divisor):
             employee_rate, employer_rate, min_base, max_base = _insurance_rates(cycle, employee)
@@ -1148,8 +1154,14 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                 employer_share = max(Decimal("0"), employer_share - total_employer_share)
                 insurance_receivable = total_employee_share + total_employer_share
             else:
-                ratio = min(Decimal("1"), payable_days / base_payable_days) if base_payable_days else Decimal("1")
-                borne = money(total_employer_share * ratio)
+                # حصة صاحب العمل التزام عليه وحده (قانون التأمينات ١٤٨/٢٠١٩):
+                # الغياب يوقف أجر أيامه ولا ينقل عبء الحصة إلى الموظف. ما
+                # يُحمَّل عليه هو نصيب أيام الإجازة بدون أجر وحدها.
+                unpaid_days = Decimal(len(unpaid_leave_dates))
+                charged_ratio = (
+                    min(Decimal("1"), unpaid_days / base_payable_days) if base_payable_days else Decimal("0")
+                )
+                borne = money(total_employer_share * (Decimal("1") - charged_ratio))
                 insurance_receivable = total_employer_share - borne
                 if insurance_receivable > 0:
                     # سطر حصة صاحب العمل يُخفَّض للمحمَّل فعلًا
@@ -1157,7 +1169,8 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                         if line[1] == "INS-EMPR":
                             snapshot = dict(line[6])
                             snapshot["full_employer_share"] = str(total_employer_share)
-                            snapshot["borne_days_ratio"] = str(ratio)
+                            snapshot["borne_days_ratio"] = str(Decimal("1") - charged_ratio)
+                            snapshot["unpaid_leave_days"] = str(unpaid_days)
                             lines[index] = (
                                 line[0],
                                 line[1],
@@ -1177,7 +1190,11 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                         PayrollComponent.Kind.EMPLOYER_SHARE,
                         insurance_receivable,
                         False,
-                        {"unpaid_leave": unpaid_leave_employee, "payable_days": str(payable_days)},
+                        {
+                            "unpaid_leave": unpaid_leave_employee,
+                            "payable_days": str(payable_days),
+                            "unpaid_leave_days": str(Decimal(len(unpaid_leave_dates))),
+                        },
                     )
                 )
         # أقساط السلف: كل قسط استحق حتى نهاية الدورة ولم يُسدد — بما فيه
@@ -2844,6 +2861,41 @@ def company_retirement_age(company) -> int:
     return int(rule_set.retirement_age) if rule_set is not None else 60
 
 
+def fixed_allowances_for_date(employee, on_date):
+    """البدلات الثابتة السارية على الموظف في تاريخ ما.
+
+    البدل الثابت = عنصر استحقاق بطريقة «مبلغ ثابت» مسند للموظف وساري في
+    التاريخ. «الأجر» في قانون العمل ١٢/٢٠٠٣ (وفي نظام العمل السعودي)
+    يشمل البدلات المستمرة، لا الأساسي وحده.
+    """
+    total = Decimal("0")
+    assignments = (
+        EmployeeComponent.objects.filter(
+            employee=employee,
+            is_active=True,
+            component__is_active=True,
+            component__kind=PayrollComponent.Kind.EARNING,
+            component__method=PayrollComponent.Method.FIXED,
+            effective_from__lte=on_date,
+        )
+        .filter(Q(effective_to__isnull=True) | Q(effective_to__gte=on_date))
+        .select_related("component")
+    )
+    for assignment in assignments:
+        value = assignment.value if assignment.value is not None else assignment.component.default_value
+        total += Decimal(str(value or "0"))
+    return money(total)
+
+
+def last_wage_for_eos(employee, on_date):
+    """الأجر الأخير لمكافأة نهاية الخدمة وبدل الإجازة: الأساسي + البدلات الثابتة.
+
+    الأساسي وحده ليس أجرًا: البدلات المستمرة جزء منه قانونًا، فتجاهلها
+    كان يخفض المكافأة والبدل كلما زاد نصيب البدل من الأجر.
+    """
+    return money(salary_for_date(employee, on_date) + fixed_allowances_for_date(employee, on_date))
+
+
 def end_of_service_amount(employee, end_date=None, salary=None, reason=None) -> dict:
     """مكافأة نهاية الخدمة حسب دولة الشركة وسبب الانتهاء، على آخر راتب.
 
@@ -2918,7 +2970,9 @@ def end_of_service_amount(employee, end_date=None, salary=None, reason=None) -> 
                 f"مصر قانون 14/2025 م172: نصف شهر لأول 5 سنوات بعد سن التقاعد "
                 f"({retirement_age} سنة حسب قواعد الشركة) ثم شهر كامل"
             )
-    salary = Decimal(str(salary if salary is not None else (employee.basic_salary or "0")))
+    # الأجر الأخير = الأساسي + البدلات الثابتة السارية (قانون العمل ١٢/٢٠٠٣
+    # ونظام العمل السعودي: الأجر يشمل البدلات المستمرة).
+    salary = Decimal(str(salary if salary is not None else last_wage_for_eos(employee, end_date)))
     amount = (salary * months).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     return {
         "employee": employee.pk,
@@ -3520,6 +3574,10 @@ def cancel_loan_disbursement(loan, *, actor=None, confirm_negative_treasury=None
     لا تُلغى سلفة بدأ خصمها: قسط مسدد جزئيًا أو كليًا (أو مربوط بدورة
     مرتبات) يعني أن المرتب خُصم فعلًا، فإلغاء السلفة يمحو دينًا خُصم من
     أجر الموظف. تُسوّى في هذه الحالة بالمسار العادي (سداد/تسوية).
+
+    سلفة عُكست حركتها من قبل من شاشة الخزينة (قبل منع ذلك) النقد رجع
+    وقيدها انعكس فعلًا: يُكمل الإلغاء بلا عكس ثانٍ — يوسم الأقساط ملغاة
+    ويغلق السلفة، فلا تبقى معلقة بمستحق قائم وحالة نشطة.
     """
     from treasury.services import reverse_treasury_transaction
 
@@ -3543,12 +3601,22 @@ def cancel_loan_disbursement(loan, *, actor=None, confirm_negative_treasury=None
         raise ValidationError(
             "لا يمكن إلغاء صرف سلفة بدأ خصم أقساطها — سُوِّ السلفة بالمسار العادي (سداد/تسوية) بدل إلغاء الصرف."
         )
-    reverse_treasury_transaction(
-        loan.disbursement_transaction,
-        created_by=actor,
-        confirm_negative_treasury=confirm_negative_treasury,
-        from_document=True,
-    )
+    disbursement = loan.disbursement_transaction
+    entry = disbursement.journal_entry if disbursement.journal_entry_id else None
+    # نفس شرطي reverse_treasury_transaction: قيد غير مرحّل أو قيد عكس قائم
+    # يعني أن النقد رجع بالفعل، فلا عكس ثانٍ.
+    already_reversed = entry is None or entry.status != "POSTED"
+    if not already_reversed:
+        already_reversed = JournalEntry.objects.filter(
+            company=loan.company, source_type="treasury_reversal", source_id=str(disbursement.pk)
+        ).exists()
+    if not already_reversed:
+        reverse_treasury_transaction(
+            disbursement,
+            created_by=actor,
+            confirm_negative_treasury=confirm_negative_treasury,
+            from_document=True,
+        )
     # الأقساط تُوسم ملغاة ولا تُمسح: المحاسب لازم يشوف أن السلفة كان لها
     # خطة سداد أُلغيت مع الصرف. استعلامات الخصم تقرأ DUE/PARTIAL وحدها،
     # فالقسط الملغى لا يُخصم ولا يدخل في الرصيد.
@@ -3563,7 +3631,11 @@ def cancel_loan_disbursement(loan, *, actor=None, confirm_negative_treasury=None
         resource_type="employee_loan",
         object_id=loan.pk,
         label=f"إلغاء صرف سلفة {loan.reference}",
-        details={"principal": str(loan.principal), "employee": loan.employee_id},
+        details={
+            "principal": str(loan.principal),
+            "employee": loan.employee_id,
+            "treasury_reversal": "already_reversed" if already_reversed else "reversed",
+        },
     )
     return loan
 
@@ -3629,7 +3701,8 @@ def eos_settlement_snapshot(employee, *, termination_date, reason, unused_leave_
 
     الإنشاء والتعديل والترحيل كلهم يمرون من هنا، فلا يفترق المبلغ عن
     تاريخ الانتهاء وسببه ورصيد السلف والإجازات."""
-    salary = money(salary_for_date(employee, termination_date))
+    # الأجر الأخير = الأساسي + البدلات الثابتة السارية وقت الانتهاء.
+    salary = last_wage_for_eos(employee, termination_date)
     calc = end_of_service_amount(employee, end_date=termination_date, salary=salary, reason=reason)
     if unused_leave_days is None:
         # BUG-013: المتراكم عبر سنوات الخدمة، لا رصيد سنة الإنهاء فقط.
@@ -4606,6 +4679,41 @@ def record_insurance_event(employee, *, action, event_date, insurance_wage=None,
     return event
 
 
+def sync_insurance_state(employee, *, as_of=None, actor=None):
+    """تطبيق الأحداث التأمينية المستحقة على الحالة الحالية للموظف.
+
+    الحدث المستقبلي يُحفظ ولا يقلب الحالة قبل تاريخه (record_insurance_event)،
+    لكن كان يبقى غير مطبَّق أبدًا بعد حلوله: الموظف يظل مؤمَّنًا بعد «إيقاف»
+    وقع، أو بأجر تأميني قديم بعد «تعديل» وقع. الحالة الصحيحة هي حصيلة
+    أحدث حدث مستحق حتى التاريخ، فتُعاد من السجل عند كل استحقاق.
+    """
+    from .models import EmployeeInsuranceEvent
+
+    as_of = as_of or clock_today()
+    due = employee.insurance_events.filter(event_date__lte=as_of).order_by("event_date", "id").last()
+    if due is None:
+        return False
+    if due.action in (
+        EmployeeInsuranceEvent.Action.ENROLL,
+        EmployeeInsuranceEvent.Action.RESUME,
+        EmployeeInsuranceEvent.Action.WAGE_CHANGE,
+    ):
+        insured = True
+        wage = money(due.insurance_wage_snapshot)
+    elif due.action in (EmployeeInsuranceEvent.Action.SUSPEND, EmployeeInsuranceEvent.Action.TERMINATE):
+        insured = False
+        wage = money(employee.insurance_wage or 0)
+    else:  # pragma: no cover - إجراء غير معروف لا يغيّر شيئًا
+        return False
+    if employee.is_insured == insured and money(employee.insurance_wage or 0) == wage:
+        return False
+    employee.is_insured = insured
+    employee.insurance_wage = wage
+    employee.save(update_fields=("is_insured", "insurance_wage", "updated_at"))
+    _log_insurance_event(employee, due, actor, applied=True)
+    return True
+
+
 def _log_insurance_event(employee, event, actor, applied):
     """حدث تأميني: الإجراء وتاريخه وأجره، وهل غيّر الحالة الحالية."""
     log_action(
@@ -4727,11 +4835,13 @@ def employee_annual_ledger(employee, year=None):
     eos_end_date = min(year_end, employee.termination_date) if employee.termination_date else year_end
     if eos_end_date >= employee.hire_date:
         eos_at_year_end = end_of_service_amount(
-            employee, end_date=eos_end_date, salary=salary_for_date(employee, eos_end_date)
+            employee, end_date=eos_end_date, salary=last_wage_for_eos(employee, eos_end_date)
         )
         day_before_year = year_start - timedelta(days=1)
         eos_before = (
-            end_of_service_amount(employee, end_date=day_before_year, salary=salary_for_date(employee, day_before_year))
+            end_of_service_amount(
+                employee, end_date=day_before_year, salary=last_wage_for_eos(employee, day_before_year)
+            )
             if day_before_year >= employee.hire_date
             else {"amount": "0"}
         )

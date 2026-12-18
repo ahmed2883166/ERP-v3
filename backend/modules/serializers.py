@@ -52,6 +52,11 @@ class ModuleSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeriali
         company = self.context.get("company")
         if company is None:
             return False
+        # مجموعة الموديولات المفعّلة تُحسب مرة واحدة للقائمة: استعلام لكل
+        # موديول كان ٣٩ استعلامًا لشاشة واحدة.
+        active_module_ids = self.context.get("active_module_ids")
+        if active_module_ids is not None:
+            return obj.pk in active_module_ids
         return obj.company_activations.filter(company=company, is_active=True).exists()
 
     def to_representation(self, instance):
@@ -66,5 +71,5 @@ class ModuleSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeriali
         if company is not None and isinstance(data.get("menus"), list):
             from core.activity_scope import visible_menus_for_company
 
-            data["menus"] = visible_menus_for_company(company, data["menus"])
+            data["menus"] = visible_menus_for_company(company, data["menus"], activities=self.context.get("activities"))
         return data

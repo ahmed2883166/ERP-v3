@@ -105,6 +105,17 @@ def _confirmed(value):
 class TreasuryAccountViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
     pagination_class = None  # قائمة مرجعية صغيرة — بلا تصفح
     queryset = TreasuryAccount.objects.select_related("account", "company")
+
+    def get_serializer_context(self):
+        context = super().get_serializer_context()
+        company = self.get_company() if hasattr(self, "get_company") else None
+        if company is not None and self.action == "list":
+            from treasury.services import _treasury_balance_prefetch
+
+            # أرصدة كل الخزائن مرة واحدة بدل ~٦ استعلامات لكل صف.
+            context["_treasury_balance_prefetch"] = _treasury_balance_prefetch(company)
+        return context
+
     serializer_class = TreasuryAccountSerializer
     filter_backends = [SearchFilter]
     search_fields = ["name"]
@@ -510,6 +521,8 @@ class TreasuryTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mo
                     from_account=accounts["from_account"],
                     to_account=accounts["to_account"],
                     amount=data["amount"],
+                    amount_fc=data.get("amount_fc"),
+                    exchange_rate=data.get("exchange_rate"),
                     transfer_date=data["transfer_date"],
                     description=data.get("description") or "",
                     created_by=request.user,
@@ -521,6 +534,8 @@ class TreasuryTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mo
                 from_account=accounts["from_account"],
                 to_account=accounts["to_account"],
                 amount=data["amount"],
+                amount_fc=data.get("amount_fc"),
+                exchange_rate=data.get("exchange_rate"),
                 transfer_date=data["transfer_date"],
                 description=data.get("description") or "",
                 created_by=request.user,

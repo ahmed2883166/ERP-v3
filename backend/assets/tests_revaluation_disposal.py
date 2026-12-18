@@ -13,6 +13,7 @@ from django.test import TestCase
 from accounting.services import get_account
 from assets.models import Asset, AssetCategory
 from assets.services import (
+    _depreciation_charge,
     acquire_asset_cash,
     dispose_asset,
     next_asset_code,
@@ -93,7 +94,8 @@ class RevaluationDisposalScenarioTests(TestCase):
         disposal = dispose_asset(
             self.asset,
             disposal_date=self.day,
-            proceeds=Decimal("119940.48"),  # NBV بعد قسط جزئي يوم واحد 59.52
+            # proceeds follow the post-revaluation daily rate (120,000/60/28 = 71.43), item 5/8
+            proceeds=Decimal("120000") - _depreciation_charge(self.asset, None, self.day, self.day),
             treasury_account_id=self.cash.pk,
             user=self.user,
         )

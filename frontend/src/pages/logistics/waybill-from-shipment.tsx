@@ -7,6 +7,7 @@ import { Link } from "react-router-dom";
 import { apiGet, apiPost, companyIdOf, fmtMoney, type Branch, type Partner } from "../../api";
 import { useAuth } from "../../auth";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { useBusyGuard } from "../../hooks/useBusyGuard";
 import { TableEmpty } from "../../components/TableEmpty";
 import { resolveDefaultBranch } from "../../hooks/useDefaultBranch";
 
@@ -29,7 +30,11 @@ export function WaybillFromShipmentPage() {
     (v) => !form.owner || String(v.owner) === form.owner,
   );
 
-  const submit = async () => {
+  // بند ٧/٥: الضغط المزدوج كان ينشئ بوالص مكررة لنفس الشحنة.
+  const { busy, guard } = useBusyGuard();
+
+  const submit = () =>
+    guard(async () => {
     setError(null);
     setCreated(null);
     try {
@@ -47,7 +52,7 @@ export function WaybillFromShipmentPage() {
     } catch (e) {
       setError(e instanceof Error ? e.message : "تعذّر إنشاء البوليصة");
     }
-  };
+    });
 
   if (shipments.loading && !shipments.data) return <Loading />;
 
@@ -183,9 +188,9 @@ export function WaybillFromShipmentPage() {
           <button
             type="submit"
             className="btn btn-primary"
-            disabled={!form.shipment || !form.owner || !form.owner_price}
+            disabled={!form.shipment || !form.owner || !form.owner_price || busy}
           >
-            إنشاء البوليصة
+            {busy ? "جارٍ الإنشاء…" : "إنشاء البوليصة"}
           </button>
         </form>
         {form.owner && ownerVehicles.length === 0 && (

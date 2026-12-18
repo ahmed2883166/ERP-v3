@@ -25,6 +25,7 @@ function fileBase(path: string): string {
 export function ReportExport({
   path,
   query,
+  branch,
   disabled = false,
   formats = ["xlsx", "csv"],
 }: {
@@ -32,6 +33,7 @@ export function ReportExport({
   path: string;
   /** نفس فلاتر الشاشة المطبَّقة (بلا علامة ?). */
   query: string;
+  branch?: string;
   disabled?: boolean;
   formats?: ExportFormat[];
 }) {
@@ -43,10 +45,10 @@ export function ReportExport({
     setBusy(format);
     try {
       const params = query ? `${query}&export=${format}` : `export=${format}`;
-      await apiDownload(
-        `${path}?${params}`,
-        `${fileBase(path)}-${fileStamp()}.${format}`,
-      );
+      const url = `${path}?${params}`;
+      const filename = `${fileBase(path)}-${fileStamp()}.${format}`;
+      if (branch === undefined) await apiDownload(url, filename);
+      else await apiDownload(url, filename, { branch });
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "تعذّر تصدير التقرير");
     } finally {

@@ -106,30 +106,21 @@ export default function PosPage() {
 
   const barcodeRef = useRef<HTMLInputElement>(null);
 
-  const sessions = useLoad<PosSession[]>(
-    () => apiGet<PosSession[]>(`/retail/pos-sessions/?company=${companyId}`),
-    [companyId],
-  );
-  const openSessions = useMemo(
-    () => (sessions.data ?? []).filter((s) => s.status === "OPEN"),
-    [sessions.data],
-  );
-  // الجلسة المفتوحة كانت «أول جلسة OPEN في القائمة»: مع «كل الفروع» قد تكون
-  // جلسة فرع آخر فيذهب النقد والبيع لخزينة وفرع مختلفين. الآن: جلسة الفرع
-  // النشط إن وُجدت، وإن تعدّدت الجلسات المرشحة فلا اختيار صامت — يختار
-  // المستخدم صراحةً.
-  const [pickedSessionId, setPickedSessionId] = useState("");
   const activeBranch = getActiveBranch();
-  const openSession = useMemo(() => {
-    if (pickedSessionId) {
-      return openSessions.find((s) => String(s.id) === pickedSessionId) ?? null;
-    }
-    const scoped =
-      activeBranch && activeBranch !== "all"
-        ? openSessions.filter((s) => String(s.branch) === activeBranch)
-        : openSessions;
-    return scoped.length === 1 ? scoped[0] : null;
-  }, [openSessions, pickedSessionId, activeBranch]);
+  const sessionsUrl = `/retail/pos-sessions/?company=${companyId}`;
+  const loadSessions = () => apiGet<PosSession[]>(sessionsUrl, { branch: activeBranch ?? undefined });
+  const sessions = useLoad<PosSession[]>(loadSessions, [companyId, activeBranch]);
+  const openSessions = useMemo(
+    () => (sessions.data ?? []).filter((session) =>
+      session.status === "OPEN" && (!activeBranch || activeBranch === "all" || String(session.branch) === activeBranch),
+    ),
+    [sessions.data, activeBranch],
+  );
+  // نفس نطاق الفرع في المنتقي وفي الجلسة المستخدمة للبيع والإغلاق.
+  // في وضع كل الفروع، أكثر من جلسة مفتوحة يتطلب اختيارًا صريحًا.
+  const [pickedSessionId, setPickedSessionId] = useState("");
+  const pickedSession = openSessions.find((session) => String(session.id) === pickedSessionId);
+  const openSession = pickedSession ?? (openSessions.length === 1 ? openSessions[0] : null);
 
   const products = lookups.products.data ?? [];
   const searchResults = useMemo(() => {
@@ -340,7 +331,7 @@ export default function PosPage() {
         treasury_account: sessTreasury ? Number(sessTreasury) : null,
         opening_balance: Number(openingBalance) || 0,
       });
-      sessions.setData(await apiGet<PosSession[]>(`/retail/pos-sessions/?company=${companyId}`));
+      sessions.setData(await loadSessions());
     } catch (err) {
       setSessError(err instanceof Error ? err.message : "تعذّر فتح الجلسة");
     }
@@ -364,7 +355,7 @@ export default function PosPage() {
       );
       setClosedInfo(closed);
       setCountedCash("");
-      sessions.setData(await apiGet<PosSession[]>(`/retail/pos-sessions/?company=${companyId}`));
+      sessions.setData(await loadSessions());
     } catch (err) {
       setSessError(err instanceof Error ? err.message : "تعذّر إغلاق الجلسة");
     }
@@ -500,7 +491,7 @@ export default function PosPage() {
           <Loading />
         ) : sessions.error ? (
           <ErrorBox message={sessions.error} />
-        ) : openSessions.length > 1 && !pickedSessionId ? (
+        ) : openSessions.length > 1 && !pickedSession ? (
           <div className="form-grid">
             <label className="field">
               <span>أكثر من جلسة مفتوحة — اختر جلسة هذه الوردية *</span>

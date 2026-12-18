@@ -163,6 +163,72 @@ class ForeignPurchaseReturnSettlementTests(TestCase):
         self.assertEqual(stock_value(self.company, self.branch, self.product), Decimal("0.11"))
         self.assertEqual(StockCostLayer.objects.filter(company=self.company, product=self.product).count(), 3)
 
+    def test_foreign_return_can_infer_invoice_from_the_line(self):
+        from purchasing.services import reverse_purchase_return
+
+        rate = Decimal("50")
+        ExchangeRate.objects.filter(company=self.company, currency=self.usd, rate_date=self.day1).update(rate=rate)
+        invoice = PurchaseInvoice.objects.create(
+            company=self.company,
+            branch=self.branch,
+            supplier=self.supplier,
+            invoice_date=self.day1,
+            currency=self.usd,
+            exchange_rate=rate,
+        )
+        line = PurchaseInvoiceLine.objects.create(
+            invoice=invoice, product=self.product, quantity=Decimal("1000"), unit_cost=Decimal("1")
+        )
+        post_purchase_invoice(invoice, user=self.user)
+        pr = PurchaseReturn.objects.create(
+            company=self.company, branch=self.branch, supplier=self.supplier, return_date=self.day2
+        )
+        PurchaseReturnLine.objects.create(
+            purchase_return=pr, product=self.product, invoice_line=line, quantity=Decimal("400"), unit_cost=Decimal("1")
+        )
+        post_purchase_return(pr, user=self.user)
+        pr.refresh_from_db()
+        debit = effective_journal_lines(self.company).get(entry=pr.journal_entry, account__code="2000").debit
+        self.assertEqual(debit, Decimal("20000.00"))
+        self.assertEqual(self._gl("2000"), Decimal("-30000.00"))
+        self.assertEqual(pr.purchase_invoice_id, invoice.pk)
+        self.assertEqual(pr.journal_entry.currency_id, self.usd.pk)
+        reverse_purchase_return(pr, user=self.user)
+        self.assertEqual(self._gl("2000"), Decimal("-50000.00"))
+
+    def test_full_return_uses_the_rate_on_the_original_journal(self):
+        invoice = PurchaseInvoice.objects.create(
+            company=self.company,
+            branch=self.branch,
+            supplier=self.supplier,
+            invoice_date=self.day1,
+            currency=self.usd,
+            exchange_rate=Decimal("40"),
+        )
+        line = PurchaseInvoiceLine.objects.create(
+            invoice=invoice, product=self.product, quantity=Decimal("1000"), unit_cost=Decimal("1")
+        )
+        post_purchase_invoice(invoice, user=self.user)
+        ExchangeRate.objects.create(company=self.company, currency=self.usd, rate_date=self.day2, rate=Decimal("62"))
+        PurchaseInvoice.objects.filter(pk=invoice.pk).update(exchange_rate=Decimal("62"))
+        pr = PurchaseReturn.objects.create(
+            company=self.company, branch=self.branch, supplier=self.supplier, return_date=self.day2
+        )
+        PurchaseReturnLine.objects.create(
+            purchase_return=pr,
+            product=self.product,
+            invoice_line=line,
+            quantity=Decimal("1000"),
+            unit_cost=Decimal("1"),
+        )
+        post_purchase_return(pr, user=self.user)
+        pr.refresh_from_db()
+        self.assertEqual(
+            (pr.total, self._gl("2000"), self._gl("1200")), (Decimal("40000.00"), Decimal("0"), Decimal("0"))
+        )
+        self.assertEqual(self._gl("4710"), Decimal("0"))
+        self.assertEqual(self._gl("5710"), Decimal("0"))
+
     def test_pay_after_return_and_revaluation_clears_payable(self):
         invoice = PurchaseInvoice.objects.create(
             company=self.company,

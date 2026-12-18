@@ -113,4 +113,29 @@ describe("VatReturnPage — تأكيد التقديم والتسوية", () => {
       expect(apiPost).toHaveBeenCalledWith("/tax/vat-returns/6/settle/", expect.objectContaining({ treasury_account: 2 })),
     );
   }, 30000);
+  it("يطلب استرداد الرصيد الدائن فقط بعد تأكيد المحاسب", async () => {
+    vi.mocked(apiGet).mockImplementation(async (path) => path.includes("/tax/vat-returns/")
+      ? [{ ...submitted, net_payable: "-140.00" }]
+      : [{ id: 2, name: "خزينة الضريبة", current_balance: "100000.00" }]);
+    vi.mocked(window.confirm).mockReturnValue(true);
+    await openReturn("2026-10");
+    fireEvent.change(await screen.findByRole("combobox"), { target: { value: "2" } });
+    fireEvent.click(screen.getByRole("button", { name: "استرداد الرصيد الدائن" }));
+    await waitFor(() => expect(apiPost).toHaveBeenCalledWith(
+      "/tax/vat-returns/6/settle/", expect.objectContaining({ treasury_account: 2, allow_credit_refund: true }),
+    ));
+  });
+
+  it("يقفل الإقرار مقابل الرصيد الدائن بسبب مكتوب ومن غير خزينة", async () => {
+    vi.mocked(window.confirm).mockReturnValue(true);
+    vi.mocked(apiPost).mockResolvedValue({ ...submitted, status: "OFFSET", offset_reason: "عكس الفاتورة" });
+    await openReturn("2026-10");
+    const button = screen.getByRole("button", { name: "إقفال مقابل الرصيد الدائن" });
+    expect((button as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("سبب الإقفال"), { target: { value: "عكس الفاتورة" } });
+    fireEvent.click(button);
+    await waitFor(() => expect(apiPost).toHaveBeenCalledWith("/tax/vat-returns/6/offset/", { reason: "عكس الفاتورة" }));
+    expect(await screen.findByText(/سبب الإقفال: عكس الفاتورة/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "تسوية الإقرار" })).toBeNull();
+  });
 });

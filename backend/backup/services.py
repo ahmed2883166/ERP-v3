@@ -776,27 +776,45 @@ def plain_backup(path):
             looks_like_dump = False
         if looks_like_dump:
             raise BackupError(
-                "هذه نسخة قديمة غير مشفرة، والإعدادات ترفض استعادة النسخ غير المشفرة "
-                "(BACKUP_ALLOW_UNENCRYPTED_RESTORE=false)."
+                "هذه نسخة قديمة غير مشفرة، والسياسة الحالية ترفض استعادتها. "
+                "لو دي نسخة قديمة عندك، فعّل BACKUP_ALLOW_UNENCRYPTED_RESTORE على السيرفر "
+                "ثم أعد المحاولة — أو استخدم نسخة مشفرة أحدث."
             )
     yield p, False
 
 
-def validate_backup(path):
+def validate_backup(path, *, allow_plaintext=False):
     """التحقق أن الملف نسخة pg_dump مخصصة من قاعدة هذا البرنامج.
 
     الملف المشفر يُفك ويُتحقق من سلامته أولًا ثم يُفحص نصه الصريح.
-    تعيد (True, "") أو (False, سبب الرفض بالعربية).
+    ``allow_plaintext`` للنص المفكوك من نسخة مشفرة: السياسة تخص الملف
+    المسلَّم للمستخدم، لا الناتج الداخلي لفك التشفير.
+    تعيد (True, "") أو (False، سبب الرفض بالعربية).
     """
     p = Path(path)
     if p.exists() and crypto.is_encrypted_file(p):
         try:
             with plain_backup(p) as (plain, _):
-                return validate_backup(plain)
+                return validate_backup(plain, allow_plaintext=True)
         except BackupError as exc:
             return False, str(exc)
     if not p.exists():
         return False, "ملف النسخة غير موجود."
+    # التحقق والاستعادة كانا يختلفان: validate_backup يقبل نسخة غير مشفرة
+    # ثم ترفضها الاستعادة في plain_backup بعد استهلاك رمز الاستعادة وحذف
+    # الملف المحجوز. نرفضها هنا بنفس سبب الرفض وبلا استهلاك شيء.
+    if not allow_plaintext and not getattr(settings, "BACKUP_ALLOW_UNENCRYPTED_RESTORE", False):
+        try:
+            with open(p, "rb") as f:
+                looks_like_dump = f.read(len(BACKUP_MAGIC)) == BACKUP_MAGIC
+        except OSError:
+            looks_like_dump = False
+        if looks_like_dump:
+            return False, (
+                "هذه نسخة قديمة غير مشفرة، والسياسة الحالية ترفض استعادتها. "
+                "لو دي نسخة قديمة عندك، فعّل BACKUP_ALLOW_UNENCRYPTED_RESTORE على السيرفر "
+                "ثم أعد المحاولة — أو استخدم نسخة مشفرة أحدث."
+            )
     if p.stat().st_size == 0:
         return False, "ملف النسخة فارغ."
     try:
@@ -895,8 +913,8 @@ def restore_to_database(path, target_db):
 
     تُستخدم للتبديل وللاختبارات. عند أي فشل تُحذف القاعدة المؤقتة.
     """
-    with plain_backup(path) as (plain, _was_encrypted):
-        _restore_plain_to_database(plain, target_db)
+    with plain_backup(path) as (plain, was_encrypted):
+        _restore_plain_to_database(plain, target_db, allow_plaintext=was_encrypted)
 
 
 def applied_migrations(db_name):
@@ -969,8 +987,8 @@ def ensure_schema_current(db_name):
         migrate_database(db_name)
 
 
-def _restore_plain_to_database(path, target_db):
-    ok, reason = validate_backup(path)
+def _restore_plain_to_database(path, target_db, *, allow_plaintext=False):
+    ok, reason = validate_backup(path, allow_plaintext=allow_plaintext)
     if not ok:
         raise BackupError(reason)
     _drop_database_quiet(target_db)
@@ -1263,6 +1281,9 @@ def confirm_restore(user, token, password, confirmation):
     try:
         # بلا شركة عن قصد: القاعدة الجديدة قد لا تحمل الشركة أو المستخدم
         # نفسيهما، فسطر التدقيق يُحفظ بلا مفتاح خارجي ولا يُفشل الاستعادة.
+        # الفاعل يُحفظ في التفاصيل لا في المفتاح الخارجي: القاعدة الجديدة قد
+        # لا تحمل المستخدم نفسه، لكن حدث «اكتملت الاستعادة» بلا فاعل لا
+        # يُحاسب أحدًا — فمن بدأ الاستعادة يُثبت هنا بالمعرّف والاسم.
         log_action(
             user=None,
             company=None,
@@ -1274,6 +1295,8 @@ def confirm_restore(user, token, password, confirmation):
                 "database": result["database"],
                 "previous_database": result["previous_database"],
                 "company_id": company_id,
+                "actor_id": getattr(user, "pk", None),
+                "actor_username": getattr(user, "username", ""),
             },
         )
     except Exception:
@@ -1580,3 +1603,69 @@ def confirm_reset(user, token, password, confirmation):
     }
     summary["company_name"] = req.company_name
     return summary
+
+
+# ---------------------------------------------------- نسخ الشركات المفردة
+
+
+def company_backup_root(company):
+    """مجلد نسخ شركة واحدة — خارج مجلد البرنامج، تحت مجلد النسخ المعروف."""
+    root = Path(backup_dir()) / "companies" / f"c{company.pk}"
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def create_company_backup(company, *, actor=None, prefix="erp-v3-company"):
+    """تصدير شركة وحفظ الملف في مجلدها، مع صف فهرس في CompanyBackup.
+
+    الملف يُكتب في مجلد الشركة وحدها، والفهرس يحمل بصمته وحجمه وعدد
+    صفوفه. أي فشل أثناء التصدير يُسجَّل صفًّا فاشلًا (بلا ملف) حتى يراه
+    مالك النسخة في الشاشة، ثم يُرفع الخطأ للمستدعي.
+    """
+    from . import company_export
+    from .models import CompanyBackup
+
+    stamp = timezone.localtime().strftime("%Y%m%d_%H%M%S")
+    folder = company_backup_root(company)
+    path = folder / f"{prefix}-c{company.pk}-{stamp}.zip"
+    try:
+        manifest = company_export.export_company(company, path)
+    except Exception as exc:
+        CompanyBackup.objects.create(
+            company=company,
+            filename=path.name,
+            status=CompanyBackup.STATUS_FAILED,
+            error=str(exc)[:2000],
+            created_by=actor if getattr(actor, "pk", None) else None,
+        )
+        raise
+    record = CompanyBackup.objects.create(
+        company=company,
+        filename=path.name,
+        size_bytes=path.stat().st_size,
+        sha256=company_export.sha256_file(path),
+        rows_count=manifest["counts"]["rows"],
+        files_count=manifest["counts"]["files"],
+        created_by=actor if getattr(actor, "pk", None) else None,
+    )
+    log_action(
+        user=actor if getattr(actor, "pk", None) else None,
+        company=company,
+        action=ACTION_DOWNLOAD,
+        resource_type="backup",
+        object_id=record.pk,
+        label=f"نسخة شركة: {record.filename}",
+        details={"rows": record.rows_count, "files": record.files_count, "size": record.size_bytes},
+    )
+    return record, path
+
+
+def company_backup_file(record):
+    """مسار ملف النسخة المحفوظ لصف فهرس (بلا الخروج عن مجلد الشركة)."""
+    folder = company_backup_root(record.company)
+    path = (folder / record.filename).resolve()
+    if folder.resolve() not in path.parents:
+        raise BackupError("مسار ملف النسخة خارج مجلد الشركة.")
+    if not path.exists():
+        raise BackupError("ملف النسخة غير موجود على الخادم (رُبما حُذف من القرص).")
+    return path

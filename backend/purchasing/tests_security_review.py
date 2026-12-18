@@ -279,10 +279,10 @@ class SupplierOutstandingCompanyScopeTests(TestCase):
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(Decimal(resp.data["outstanding"]), Decimal("0"))
 
-    def test_superuser_may_still_pick_the_company(self):
+    def test_superuser_is_refused_on_disabled_module_like_anyone(self):
+        # module activation is a company licence, not a personal permission (deep review item 6/2)
         self.client.force_authenticate(user=self.superuser)
         resp = self.client.get(
             f"/api/purchasing/payments/outstanding/?supplier={self.other_supplier.pk}&company={self.other.pk}"
         )
-        self.assertEqual(resp.status_code, 200, resp.content)
-        self.assertEqual(Decimal(resp.data["outstanding"]), Decimal("0"))
+        self.assertEqual(resp.status_code, 403, resp.content)

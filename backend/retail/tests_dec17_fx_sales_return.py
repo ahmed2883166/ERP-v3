@@ -81,12 +81,12 @@ class ForeignCurrencySalesReturnTests(TestCase):
         post_sales_invoice(self.invoice, created_by=self.user)
         self.invoice.refresh_from_db()
 
-    def _return(self, quantity, number, day=DAY_3):
+    def _return(self, quantity, number, day=DAY_3, *, link_header=True):
         sales_return = SalesReturn.objects.create(
             company=self.company,
             branch=self.branch,
             customer=self.customer,
-            sales_invoice=self.invoice,
+            sales_invoice=self.invoice if link_header else None,
             number=number,
             return_date=day,
         )
@@ -99,6 +99,31 @@ class ForeignCurrencySalesReturnTests(TestCase):
             tax_rate=Decimal("0"),
         )
         return post_sales_return(sales_return, created_by=self.user)
+
+    def test_foreign_return_can_infer_invoice_from_the_line(self):
+        sales_return = self._return("400", "SR-FX-LINE", day=DAY_MID, link_header=False)
+        self.assertEqual(gl_balance(self.company, "1100"), Decimal("30000.00"))
+        sales_return.refresh_from_db()
+        self.assertEqual(sales_return.sales_invoice_id, self.invoice.pk)
+        self.assertEqual(sales_return.total, Decimal("20000.00"))
+        self.assertEqual(sales_return.total_fc, Decimal("400.00"))
+        reverse_sales_return(sales_return, created_by=self.user)
+        self.assertEqual(gl_balance(self.company, "1100"), Decimal("50000.00"))
+
+    def test_full_return_uses_the_rate_on_the_original_journal(self):
+        # سجل تحويل لاحق لا يغير القيد، وحتى لو انجرف حقل الفاتورة من
+        # استيراد قديم، لا يجوز للمرتجع أن يعيد تسعير البيع الفعلي.
+        ExchangeRate.objects.create(company=self.company, currency=self.usd, rate_date=DAY_MID, rate=Decimal("62"))
+        SalesInvoice.objects.filter(pk=self.invoice.pk).update(exchange_rate=Decimal("62"))
+        sales_return = self._return("1000", "SR-FX-POSTED-RATE", day=DAY_MID, link_header=False)
+        sales_return.refresh_from_db()
+        self.assertEqual(
+            (sales_return.total, sales_return.exchange_rate, gl_balance(self.company, "1100")),
+            (Decimal("50000.00"), Decimal("50"), Decimal("0.00")),
+        )
+        self.assertEqual(gl_balance(self.company, "4000"), Decimal("0.00"))
+        self.assertEqual(gl_balance(self.company, "4720"), Decimal("0.00"))
+        self.assertEqual(gl_balance(self.company, "5720"), Decimal("0.00"))
 
     def test_invoice_is_booked_at_the_invoice_rate(self):
         self.assertEqual(self.invoice.total_fc, Decimal("1000.00"))

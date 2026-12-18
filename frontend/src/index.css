@@ -339,7 +339,8 @@ h3 {
   z-index: 10;
 }
 .company-name {
-  flex: 0 1 auto;
+  /* بند ١٠٥: الاسم يأخذ المساحة المتاحة في الترويسة بدل ما ينضغط ويُقص. */
+  flex: 1 1 auto;
   min-width: 0;
   /* بند ١٠٥: كان القص بـellipsis على سطر واحد فيضيع جزء من اسم الشركة.
      سطران بحد أقصى، والاسم الكامل يبقى في title عند الوقوف عليه. */
@@ -367,8 +368,9 @@ h3 {
 .branch-switcher select {
   width: auto;
   min-width: 0;
-  /* بند ١٠٥: 190px كانت تقص اسم الفرع. */
-  max-width: 260px;
+  /* بند ١٠٥: 190px كانت تقص اسم الفرع. على الشاشات الواسعة يأخذ الفرع
+     عرضه الكامل بلا قص، والقص يبقى للمقاسات الضيقة وحدها. */
+  max-width: none;
   padding: 0.3rem 0.5rem;
   border: 1px solid var(--border);
   border-radius: 0.5rem;
@@ -774,6 +776,29 @@ textarea:focus {
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
   gap: 1rem;
 }
+/* صفوف النماذج بعدد أعمدة ثابت: كانت auto-fill تترك خانة وحيدة في الصف الأخير. */
+.form-grid-4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.form-grid-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.form-grid-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+@media (max-width: 1100px) {
+  .form-grid-4,
+  .form-grid-3 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 700px) {
+  .form-grid-4,
+  .form-grid-3,
+  .form-grid-2 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 .form-col {
   display: flex;
   flex-direction: column;
@@ -1031,22 +1056,84 @@ textarea:focus {
   margin: 0.4rem 0 0.75rem;
 }
 
+/* سطر البند: كل حقول السطر على خط واحد ومتحاذية من أسفل، وكل خانة على قد
+   محتواها (كمية ضيقة، سعر متوسط، اسم/وصف واسع) — لا خانة بعرض الصفحة. */
 .line-row {
-  display: grid;
-  grid-template-columns: 2fr 1fr 1fr auto auto;
-  gap: 0.6rem;
-  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  /* من أعلى: عنوان كل خانة يبدأ من نفس الخط فتتحاذى العناوين مع خاناتها. */
+  align-items: flex-start;
+  padding: 0.45rem 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-muted);
+}
+.line-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+}
+.line-field > span {
+  font-size: 0.75rem;
+  color: var(--muted);
+  line-height: 1.2;
+}
+.line-field input,
+.line-field select {
+  padding: 0.3rem 0.5rem;
+  font-size: 0.85rem;
+}
+.line-field--product {
+  flex: 1 1 14rem;
+  min-width: 11rem;
+}
+/* اسم المنتج في سطر المستند: خط عادي أصغر من الأرقام، مقروء بلا منافسة. */
+.line-field--product select {
+  font-size: 0.8rem;
+  font-weight: 500;
+}
+.line-field--wide {
+  flex: 1 1 16rem;
+  min-width: 12rem;
+}
+.line-field--qty input {
+  width: 5.5rem;
+}
+.line-field--price input {
+  width: 6.5rem;
+}
+.line-field--tax input {
+  width: 4.5rem;
+}
+.line-field--discount input {
+  width: 6rem;
+}
+.line-field--date {
+  flex: 0 0 9.5rem;
+}
+.line-field--total {
+  flex: 0 0 auto;
+  align-items: flex-end;
+  padding-bottom: 0.35rem;
 }
 .line-total {
   text-align: center;
   font-weight: 600;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 .total-bar {
   background: var(--surface-muted);
   border-radius: var(--radius-sm);
-  padding: 0.8rem 1.1rem;
-  font-size: 1.05rem;
+  padding: 0.6rem 1.1rem;
+  margin-top: 0.6rem;
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-start;
+  gap: 0.6rem;
+  flex-wrap: wrap;
 }
 .balance-bar {
   border-radius: var(--radius-sm);
@@ -1243,6 +1330,12 @@ textarea:focus {
   }
   .line-row {
     grid-template-columns: 1fr 1fr;
+  }
+}
+@media (max-width: 900px) {
+  .branch-switcher select {
+    max-width: 260px;
+    text-overflow: ellipsis;
   }
 }
 @media (max-width: 640px) {
@@ -2413,4 +2506,188 @@ textarea:focus {
     flex: 1 1 auto;
     width: auto;
   }
+}
+
+/* شريط الإجمالي: الرقم النهائي بطل، والتفاصيل تحته صغيرة وباهتة. */
+.total-bar__main {
+  display: flex;
+  align-items: baseline;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  width: 100%;
+  padding: 0.1rem 0 0.2rem;
+}
+.total-bar__sub {
+  display: flex;
+  gap: 0.9rem;
+  flex-wrap: wrap;
+  width: 100%;
+}
+
+/* ---------- هرم المبالغ وكثافة الحقول (معيار ديسمبر ٢٠٢٦) ----------
+   الرقم النهائي (الإجمالي/الصافي/المستحق/الرصيد) هو بطل الشاشة: أكبر وأغمق.
+   التفاصيل (قبل الضريبة، الضريبة، الخصم، أي مبلغ وسيط) أصغر وباهتة.
+   والقاعدة الحاكمة للحقول: كل خانة على قد محتواها، لا بعرض الصفحة. */
+.amount-hero {
+  font-size: 1.6rem;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  line-height: 1.15;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.amount-sub {
+  font-size: 0.85rem;
+  font-weight: 500;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+/* بلوك الضريبة: نسبة ومبلغ في تنسيق واحد مرتب، مقروء ولا ينافس الإجمالي. */
+.amount-tax {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  font-size: 0.95rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.amount-tax__label {
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.amount-tax__rate {
+  font-weight: 600;
+}
+.amount-tax__value {
+  font-weight: 600;
+  color: var(--text);
+  opacity: 0.75;
+}
+.amount-label {
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+/* ملخص بلا صناديق: كل حقل سطر، الاسم يمين والقيمة يسار، وفاصل خفيف بينها. */
+.kv-list {
+  display: flex;
+  flex-direction: column;
+}
+.kv-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.3rem 0;
+  border-top: 1px solid var(--border);
+}
+.kv-row:first-child {
+  border-top: 0;
+}
+.kv-row > .kv-label {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+.kv-row > .kv-value {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  text-align: end;
+}
+
+/* عرض كل خانة رقمية على قد رقمها — تُستخدم بدل w-100 على حقول الأرقام. */
+.field-num-xs {
+  width: 4.5rem;
+  max-width: 4.5rem;
+}
+.field-num-sm {
+  width: 5.5rem;
+  max-width: 5.5rem;
+}
+.field-num-md {
+  width: 8rem;
+  max-width: 8rem;
+}
+/* حقول صفوف البنود: أقصر من حقول الفورم العادية ليدخل أكبر عدد بنود بلا تمرير. */
+.field-sm {
+  padding: 0.3rem 0.5rem;
+  font-size: 0.85rem;
+}
+/* ملاحظات بسطرين كحد أقصى، لا صندوق كبير. */
+.notes-compact {
+  height: 3.4rem;
+  min-height: 0;
+  resize: vertical;
+}
+/* خصم البند في محرر فاتورة البيع: خانة على قد رقمها. */
+.line-cell--discount input {
+  width: 6rem;
+}
+/* ملاحظة الرصيد في سطر الفاتورة: تحت الخانة لا كعمود يزاحم حقول السطر. */
+.line-note {
+  flex: 1 1 100%;
+  order: 9;
+  font-size: 0.7rem;
+  line-height: 1.2;
+}
+
+/* كل حقل صندوق واحد: العنوان فوق الخانة داخل نفس الصندوق، فالعنوان يتحاذى
+   مع خانته مهما كان عرضها — لا صف عناوين منفصل. */
+.line-cell {
+  justify-content: flex-start;
+}
+.line-cell--action {
+  justify-content: flex-end;
+  padding-top: 1.1rem;
+}
+.line-cell--discount input {
+  width: 5.5rem;
+}
+/* عروض خانات سطر فاتورة البيع: كل خانة على قد محتواها. */
+.line-cell--qty input {
+  width: 5.5rem;
+}
+.line-cell--price input {
+  width: 7rem;
+}
+.line-cell--serial input {
+  width: 11rem;
+}
+.line-cell--total {
+  min-width: 5rem;
+  align-items: flex-start;
+}
+/* عروض خانات رأس المستند: كل خانة على قد محتواها، والصف ما يتزحلقش. */
+.field--xs input,
+.field--xs select {
+  max-width: 5.5rem;
+}
+.field--sm input,
+.field--sm select {
+  max-width: 8.5rem;
+}
+.field--md input,
+.field--md select {
+  max-width: 12rem;
+}
+/* بلوكات شاشة المستند: كل بلوك بعنوانه وحدوده الخفيفة، والمسافة بين البلوكات
+   لا داخل الخانات — الشاشة تبقى مرتبة بلا حشو على الفاضي. */
+.form-block {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  padding: 0.85rem 1rem 1rem;
+  margin-bottom: 1rem;
+}
+.form-block:last-of-type {
+  margin-bottom: 0.5rem;
+}
+.block-title {
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--muted);
+  margin: 0 0 0.7rem;
+  letter-spacing: 0.01em;
 }

@@ -49,6 +49,100 @@ def _to_cents(value: Decimal) -> Decimal:
     return Decimal(value).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
+def posted_invoice_exchange_rate(invoice):
+    """Read the original posting rate, not today's rate or changed metadata."""
+    journal = invoice.journal_entry if invoice.journal_entry_id else None
+    if journal is not None and journal.currency_id == invoice.currency_id:
+        return Decimal(str(journal.exchange_rate or "1"))
+    # Historic imports may not have a currency-marked original journal.
+    return Decimal(str(invoice.exchange_rate or "1"))
+
+
+def original_invoice_for_foreign_return(company, header_invoice, line_invoices):
+    """An FX return can have only one original invoice and one original rate."""
+    invoices = {invoice.pk: invoice for invoice in line_invoices}
+    if header_invoice is not None:
+        invoices[header_invoice.pk] = header_invoice
+    foreign = [invoice for invoice in invoices.values() if invoice.currency_id not in (None, company.currency_id)]
+    if not foreign:
+        return header_invoice
+    if len(invoices) != 1:
+        raise ValueError("المرتجع بعملة أجنبية يحتاج فاتورة أصلية واحدة — افصل بنود كل فاتورة في مرتجع مستقل.")
+    return foreign[0]
+
+
+def exchange_rate_usage(rate) -> dict:
+    """هل اعتمد شيء مُرحّل على سعر الصرف هذا؟
+
+    - إعادة تقييم عملة مرحّلة بتاريخ ≥ تاريخ السعر: السعر هو أساسها،
+      فتعديله يجعل المعاينة التالية تحسب فرقًا تصحيحيًا غير مقصود.
+    - مطابقة بنكية مكتملة لحساب بعملة السعر في شهر ≥ شهر السعر: تحويل
+      الافتتاحي يُقرأ من جدول الأسعار وقت العرض، فتعديله يغيّر لقطة
+      مكتملة بأثر رجعي.
+    """
+    from reconciliation.models import BankReconciliation
+
+    from .models import FxInvoiceRevaluation
+
+    revaluations = FxInvoiceRevaluation.objects.filter(
+        company=rate.company,
+        currency=rate.currency,
+        status=FxInvoiceRevaluation.Status.POSTED,
+        as_of_date__gte=rate.rate_date,
+    ).count()
+    # إعادة تقييم الحساب (الخزينة/البنك) قيدُ يومية لا صفّ في
+    # FxInvoiceRevaluation، فكان تعديل السعر بعدها يمر بلا حارس.
+    # قيد العملة موسوم بكودها في source_id، وقيد الخزينة غير المحققة
+    # بلا source_id ولا يحمل عملة على القيد — فيُحتسب أي قيد إعادة
+    # تقييم لاحق (تحفّظ مقصود: منع تعديل السعر أهم من حرية تعديله).
+    from accounting.models import JournalEntry
+
+    account_revaluations = (
+        JournalEntry.objects.filter(
+            company=rate.company,
+            source_type="fx_revaluation",
+            status=JournalEntry.Status.POSTED,
+            entry_date__gte=rate.rate_date,
+        )
+        .filter(Q(source_id__startswith=f"{rate.currency.code}:") | Q(source_id=""))
+        .count()
+    )
+    revaluations += account_revaluations
+    reconciliations = (
+        BankReconciliation.objects.filter(
+            company=rate.company,
+            status=BankReconciliation.Status.COMPLETED,
+            treasury_account__currency=rate.currency,
+        )
+        .filter(Q(year__gt=rate.rate_date.year) | Q(year=rate.rate_date.year, month__gte=rate.rate_date.month))
+        .count()
+    )
+    return {"revaluations": revaluations, "reconciliations": reconciliations}
+
+
+def assert_exchange_rate_editable(rate, *, deleting=False):
+    """سعر صرف اعتمدت عليه إعادة تقييم أو مطابقة مكتملة لا يُعدّل ولا يُحذف.
+
+    السعر تاريخي: كل ما حُسب به صار لقطة معتمدة. تعديله بأثر رجعي يغيّر
+    تحويلات لاحقة ومطابقات مكتملة بلا قيد ولا أثر ظاهر. البديل الصحيح
+    إدخال سعر جديد بتاريخ لاحق، لا تعديل القديم.
+    """
+    usage = exchange_rate_usage(rate)
+    if not (usage["revaluations"] or usage["reconciliations"]):
+        return
+    parts = []
+    if usage["revaluations"]:
+        parts.append(f"{usage['revaluations']} إعادة تقييم عملة مرحّلة")
+    if usage["reconciliations"]:
+        parts.append(f"{usage['reconciliations']} مطابقة بنكية مكتملة")
+    where = " و".join(parts)
+    verb = "لا يُحذف" if deleting else "لا يُعدّل"
+    raise ValueError(
+        f"سعر صرف {rate.currency.code} بتاريخ {fmt_date_ar(rate.rate_date)} اعتمدت عليه {where} — {verb} بأثر رجعي: "
+        "التعديل يغيّر تحويلات ومطابقات معتمدة بلا قيد. أدخل سعرًا جديدًا بتاريخ لاحق بدل تعديل القديم."
+    )
+
+
 def get_rate_for_date(company: Company, currency: Currency, on_date):
     """سعر الصرف الفعّال في تاريخ: أحدث سعر بتاريخ ≤ التاريخ، أو None."""
     if currency.pk == company.currency_id:
@@ -213,6 +307,36 @@ def _revaluation_line_querysets(company: Company, currency: Currency, as_of_date
     return fc_lines, base_lines
 
 
+def _assert_no_later_revaluation(company: Company, currency: Currency, as_of_date):
+    """لا إعادة تقييم بتاريخ يسبق إعادة تقييم مرحّلة لاحقة.
+
+    إعادة التقييم تُقرأ من فرق (الرصيد الأجنبي × السعر) − الرصيد
+    الأساسي المسجَّل. قيد لاحق مرحّل جعل الرصيد الأساسي عند تاريخه
+    مساويًا لقيمة ذلك التاريخ؛ فقيد رجعي قبله يضيف فرقًا على أساس
+    قديم، فيصير رصيد الحساب في تاريخ القيد اللاحق = قيمته + الفرق
+    الرجعي (1,000$: 52,000 في 31/12 تصبح 53,000 بعد تقييم رجعي
+    بتاريخ 30/11 بسعر 51). والقيد الرجعي يغيّر لقطة مرحّلة بأثر
+    رجعي بلا إعادة حسابها، فيُرفض صراحةً ويُطلب عكس اللاحق أولًا.
+    """
+    later = (
+        effective_journal_lines(company)
+        .filter(
+            entry__source_type="fx_revaluation",
+            entry__source_id__startswith=f"{currency.code}:",
+            entry__entry_date__gt=as_of_date,
+        )
+        .values("entry__entry_date")
+        .order_by("-entry__entry_date")
+        .first()
+    )
+    if later is not None:
+        raise ValueError(
+            f"سبق ترحيل إعادة تقييم لـ {currency.code} بتاريخ {fmt_date_ar(later['entry__entry_date'])} "
+            f"وهو بعد {fmt_date_ar(as_of_date)} — إعادة تقييم بتاريخ أسبق تُبطل ذلك القيد ولا تُقبل. "
+            "اعكس قيد إعادة التقييم اللاحق ثم أعد التقييم من التاريخ الأقدم تصاعديًا."
+        )
+
+
 def _assert_company_revaluation_is_attributable(company: Company, currency: Currency, as_of_date):
     """قيد إعادة تقييم قديم على مستوى الشركة بلا توزيع يمنع نطاق الفرع.
 
@@ -221,9 +345,25 @@ def _assert_company_revaluation_is_attributable(company: Company, currency: Curr
     بلا نصيبه تُرحّل الفرق كاملًا مرة ثانية. الرفض الصريح أمانة أن تُرحّل
     المبلغ مرتين. الجزء الذي لا فرع له يُستبعد لأنه لا يُنسب لأحد أصلًا.
     """
+    from accounting.models import JournalEntry
+
+    # قيد موزَّع على الفروع (فيه سطر موسوم بفرع) ليس قيدًا قديمًا بلا
+    # توزيع: جزؤه الذي لا فرع له يخص نطاق الشركة وحده ويُقيَّم معه،
+    # فلا يمنع معاينة الفرع. الحارس يخص القيود القديمة التي كل سطورها
+    # بلا فرع فقط — وإلا رُفضت إعادة التقييم الثانية دائمًا.
+    distributed_ids = set(
+        JournalEntry.objects.filter(
+            company=company,
+            source_type="fx_revaluation",
+            source_id__startswith=f"{currency.code}:",
+            lines__branch__isnull=False,
+        ).values_list("pk", flat=True)
+    )
     rows = (
         _revaluation_line_querysets(company, currency, as_of_date, company_level=True)[1]
         .filter(entry__source_type="fx_revaluation")
+        .exclude(entry__source_id__endswith=":split")
+        .exclude(entry_id__in=distributed_ids)
         .values("account__code")
         .annotate(debit=Sum("debit"), credit=Sum("credit"))
     )
@@ -293,6 +433,7 @@ def revaluation_preview(company: Company, currency: Currency, as_of_date, branch
     بفرعه، أو سطر بلا وسم وقيده بفرعه) — فلا يُرحّل محاسب فرع فرقًا
     رحّلته الشركة أصلًا ولا يقرأ أرصدة فرع آخر.
     """
+    _assert_no_later_revaluation(company, currency, as_of_date)
     rate = get_rate_for_date(company, currency, as_of_date)
     if rate is None:
         raise ValueError(f"لا يوجد سعر صرف لـ {currency.code} في {as_of_date} — أدخل سعر الصرف أولًا.")
@@ -418,9 +559,16 @@ def _post_revaluation_entry(company, currency, as_of_date, preview, entry_lines,
         description=f"إعادة تقييم {currency.code} بسعر {preview['rate']} في {fmt_date_ar(as_of_date)}",
         lines=entry_lines,
         source_type="fx_revaluation",
-        source_id=f"{currency.code}:{as_of_date}",
+        # الوسم :split يميّز قيدًا يعرف توزيع السطور على الفروع عن قيد
+        # قديم بلا توزيع (حارس النطاق في _assert_company_revaluation_is_attributable).
+        source_id=f"{currency.code}:{as_of_date}:split",
         created_by=user,
         branch=branch,
+        # قيد تقييم نظامي: الرصيد السالب قائم أصلًا، وإعادة التقييم تصحّح
+        # قيمته ولا تُنشئ السحب على المكشوف. حارس «تحت الصفر» كان يمنع
+        # ترحيل فرق العملة على بنك مكشوف فيبقى رصيده بقيمته القديمة
+        # (خسارة 1,000 غير مسجلة) — فلا معنى لسؤال المستخدم هنا.
+        confirm_negative_treasury=True,
     )
     log_action(
         user=user,

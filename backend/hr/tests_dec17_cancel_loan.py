@@ -10,10 +10,12 @@ from decimal import Decimal
 
 from django.core.exceptions import ValidationError
 
-from accounting.models import JournalLine
+from accounting.models import JournalEntry, JournalLine
+from accounting.services import journal_screen_reversal_allowed
 from hr.models import EmployeeLoan, LoanInstallment
 from hr.services import cancel_loan_disbursement, disburse_loan
 from hr.tests import HrTestBase
+from treasury.services import reverse_treasury_transaction, treasury_transaction_owner_screen
 
 
 class CancelLoanDisbursementTests(HrTestBase):
@@ -102,3 +104,85 @@ class CancelLoanDisbursementTests(HrTestBase):
         loan = self._loan("L-DRAFT")
         with self.assertRaisesMessage(ValidationError, "لم تُصرف"):
             cancel_loan_disbursement(loan, actor=self.user)
+
+
+class LoanDisbursementTreasuryReversalTests(HrTestBase):
+    """عكس صرف السلفة من شاشة الخزينة: مرفوض برسالة واضحة، لا سلفة معلقة.
+
+    قبل الإصلاح كان العكس ينجح من شاشة الخزينة (حركة السلفة لم تُكتشف
+    كمستند)، فيرد النقد ويبقى 1150 مدينًا 2,000 والسلفة نشطة بمستحق، ثم
+    يرفض مسار الإلغاء (#226) لأن الحركة معكوسة أصلًا — سلفة بلا إصلاح.
+    """
+
+    def _gl(self, code):
+        total = Decimal("0")
+        for line in JournalLine.objects.filter(entry__company=self.company, account__code=code):
+            total += line.debit - line.credit
+        return total
+
+    def _disbursed_loan(self, reference="L-TREASURY-REV"):
+        self._fund("100000")
+        loan = EmployeeLoan.objects.create(
+            employee=self._employee(),
+            company=self.company,
+            reference=reference,
+            issue_date=datetime.date(2026, 1, 1),
+            principal=Decimal("2000"),
+            installment_count=2,
+            installment_amount=Decimal("1000"),
+            outstanding_balance=Decimal("2000"),
+        )
+        disburse_loan(loan, self.cash, actor=self.user, disbursement_date=datetime.date(2027, 1, 2))
+        loan.refresh_from_db()
+        self.cash.refresh_from_db()
+        self.assertEqual(self.cash.current_balance, Decimal("98000.00"))
+        return loan
+
+    def test_treasury_screen_reversal_is_refused_and_points_at_the_loan_screen(self):
+        loan = self._disbursed_loan()
+        with self.assertRaisesMessage(ValueError, "اعكس أو ألغِ المستند من شاشات الموارد البشرية"):
+            reverse_treasury_transaction(loan.disbursement_transaction, created_by=self.user)
+        loan.refresh_from_db()
+        self.cash.refresh_from_db()
+        self.assertEqual(loan.status, EmployeeLoan.Status.ACTIVE)
+        self.assertEqual(loan.outstanding_balance, Decimal("2000"))
+        self.assertEqual(self.cash.current_balance, Decimal("98000.00"))
+        self.assertEqual(self._gl("1150"), Decimal("2000.00"))
+        self.assertEqual(loan.disbursement_transaction.journal_entry.status, "POSTED")
+
+    def test_journal_screen_gate_refuses_the_loan_disbursement_entry(self):
+        loan = self._disbursed_loan("L-TREASURY-REV-J")
+        self.assertIsNotNone(treasury_transaction_owner_screen(loan.disbursement_transaction))
+        self.assertFalse(journal_screen_reversal_allowed(loan.disbursement_transaction.journal_entry))
+
+    def test_cancel_completes_a_loan_already_reversed_from_treasury(self):
+        """سلفة عُكست حركتها من الخزينة قبل المنع: الإلغاء يغلقها بلا عكس ثانٍ."""
+        loan = self._disbursed_loan("L-TREASURY-REV-OLD")
+        # الحالة القديمة: النقد رجع وقيد الصرف انعكس، والسلفة بقيت نشطة.
+        reverse_treasury_transaction(loan.disbursement_transaction, created_by=self.user, from_document=True)
+        loan.refresh_from_db()
+        self.assertEqual(loan.status, EmployeeLoan.Status.ACTIVE)
+        self.assertEqual(loan.outstanding_balance, Decimal("2000"))
+        self.cash.refresh_from_db()
+        self.assertEqual(self.cash.current_balance, Decimal("100000.00"))
+        self.assertEqual(self._gl("1150"), Decimal("0.00"))
+
+        cancel_loan_disbursement(loan, actor=self.user)
+
+        loan.refresh_from_db()
+        self.cash.refresh_from_db()
+        self.assertEqual(loan.status, EmployeeLoan.Status.CANCELLED)
+        self.assertEqual(loan.outstanding_balance, Decimal("0"))
+        self.assertEqual(
+            set(LoanInstallment.objects.filter(loan=loan).values_list("status", flat=True)),
+            {LoanInstallment.Status.CANCELLED},
+        )
+        # لا حركة ولا قيد عكس ثانٍ: النقد والذمة كما هما.
+        self.assertEqual(self.cash.current_balance, Decimal("100000.00"))
+        self.assertEqual(self._gl("1150"), Decimal("0.00"))
+        self.assertEqual(
+            JournalEntry.objects.filter(
+                company=self.company, source_type="treasury_reversal", source_id=str(loan.disbursement_transaction_id)
+            ).count(),
+            1,
+        )

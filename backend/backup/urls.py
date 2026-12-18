@@ -3,6 +3,8 @@ from rest_framework.routers import DefaultRouter
 
 from .views import (
     AutoBackupDownloadView,
+    CompanyBackupViewSet,
+    CompanyRestoreUploadView,
     BackupDownloadView,
     BackupRestoreConfirmView,
     BackupRestoreView,
@@ -17,6 +19,7 @@ from .views import (
 router = DefaultRouter()
 router.register("schedules", BackupScheduleViewSet, basename="backup-schedules")
 router.register("runs", BackupRunViewSet, basename="backup-runs")
+router.register("company-backups", CompanyBackupViewSet, basename="company-backups")
 
 urlpatterns = [
     path("status/", BackupStatusView.as_view(), name="backup-status"),
@@ -27,5 +30,6 @@ urlpatterns = [
     path("restore/confirm/", BackupRestoreConfirmView.as_view(), name="backup-restore-confirm"),
     path("reset/request/", ResetRequestView.as_view(), name="backup-reset-request"),
     path("reset/confirm/", ResetConfirmView.as_view(), name="backup-reset-confirm"),
+    path("company-backups/upload-restore/", CompanyRestoreUploadView.as_view(), name="company-backup-upload-restore"),
     path("", include(router.urls)),
 ]

@@ -6,12 +6,13 @@
 مؤرخة الإصدار، دورات مرتبات ونتائجها وترحيلها وصرفها وتسوياتها.
 """
 
-from datetime import date
+from datetime import date, datetime, time, timedelta
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models import Q
+from django.utils import timezone
 
 from core.country_features import is_feature_available
 from core.fields import EncryptedCharField
@@ -175,6 +176,10 @@ class Employee(CompanyScopedModel):
     # مشفَّر عند التخزين (Fernet — انظر core/fields.py): القيمة في قاعدة
     # البيانات نص مشفر ببادئة "enc:v1:"، وتُفك عند القراءة تلقائيًا.
     national_id = EncryptedCharField("الرقم القومي / الهوية", max_length=40, blank=True)
+    # بصمة بحث للرقم القومي (HMAC-SHA256): التشفير غير حتمي فلا يُبحث في
+    # العمود المشفّر. تُملأ من national_id عند الحفظ، والبحث يطابقها تامًّا
+    # بلا فك تشفير أي صف.
+    national_id_bidx = models.CharField("بصمة الرقم القومي", max_length=64, blank=True, db_index=True, editable=False)
     is_insured = models.BooleanField("خاضع للتأمينات", default=False)
     is_gosi_new_law = models.BooleanField(
         "مشمول بالنظام الجديد لـ GOSI (أول تسجيل في 3 يوليو 2024 أو بعده)",
@@ -274,6 +279,16 @@ class Employee(CompanyScopedModel):
         ]
 
     def save(self, *args, **kwargs):
+        from core.fields import blind_index
+
+        # البصمة تُشتق من القيمة الصريحة في كل حفظ: لا تبقى قديمة بعد تعديل
+        # الرقم، ولا تُحسب في أي مسار كتابة آخر.
+        self.national_id_bidx = blind_index(self.national_id)
+        # حفظ انتقائي للرقم وحده كان يترك البصمة القديمة في القاعدة (الحقل
+        # غير مشمول في update_fields)، فيضيع البحث بالرقم الجديد.
+        update_fields = kwargs.get("update_fields")
+        if update_fields is not None and "national_id" in update_fields:
+            kwargs["update_fields"] = tuple(update_fields) + ("national_id_bidx",)
         if not self.currency_id and self.company_id:
             self.currency_id = self.company.currency_id
         if self.pk:
@@ -590,6 +605,32 @@ class AttendanceRecord(models.Model):
         "لا يمكن إضافة أو تعديل أو حذف الحضور داخل فترة مرتبات مرحّلة أو مصروفة — "
         "اعكس ترحيل دورة المرتبات (أو صرفها) أولًا ثم أعد المحاولة."
     )
+
+    PUNCH_DAY_VACATE_MESSAGE = (
+        "هذا اليوم له بصمات: حذفه أو نقله لا يبقى — مزوّج البصمات يعيد إنشاء اليوم الأصلي "
+        "عند أول استيراد تالٍ فيُمحى التصحيح. صحّح الحالة (غياب/إجازة) بدل الحذف أو النقل: "
+        "التصحيح اليدوي محفوظ ولا يُطمس."
+    )
+
+    def has_punches(self, employee_id=None, work_date=None):
+        """هل لهذا اليوم بصمات تُعيد إنشاءه لو حُذف السجل أو نُقل يومه/موظفه؟
+
+        المزوّج يجمّع البصمات بـ(الموظف، يوم البصمة المحلي)، فأي تفريغ لهذا
+        المفتاح (حذف السجل، أو تغيير التاريخ/الموظف) يترك اليوم الأصلي
+        فراغًا يعيد المزوّج ملأه بـ«حاضر» عند أول استيراد تالٍ.
+        """
+        from integrations.models import RawPunch
+
+        employee_id = self.employee_id if employee_id is None else employee_id
+        work_date = self.work_date if work_date is None else work_date
+        if not employee_id or not work_date:
+            return False
+        start = timezone.make_aware(datetime.combine(work_date, time.min))
+        return RawPunch.objects.filter(
+            employee_id=employee_id,
+            punched_at__gte=start,
+            punched_at__lt=start + timedelta(days=1),
+        ).exists()
 
     @staticmethod
     def _is_locked_by_paid_payroll(employee_id, work_date):

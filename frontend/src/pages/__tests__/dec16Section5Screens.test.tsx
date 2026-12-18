@@ -46,6 +46,7 @@ import {
   apiPatch,
   apiPost,
   resolvePrice,
+  setActiveBranch,
 } from "../../api";
 import {
   PricedLinesEditor,
@@ -64,6 +65,7 @@ import { ZakatPage } from "../integrations/Zakat";
 import { CrudPage } from "../../components/ui";
 import OpeningStockPage from "../OpeningStock";
 import DepreciationPage from "../assets/Depreciation";
+import { StockReportPage } from "../Reports";
 
 const get = vi.mocked(apiGet);
 const post = vi.mocked(apiPost);
@@ -227,7 +229,7 @@ describe("٥/٣ — مرتجع بيع من فاتورة", () => {
             branch: 1,
             status: "POSTED",
             lines: [
-              { id: 70, product: 11, quantity: 5, unit_price: 100, tax_rate: 14, discount_amount: 0, product_name: "أسمنت" },
+              { id: 70, product: 11, quantity: 5, remaining_return_quantity: "3.000", unit_price: 100, tax_rate: 14, discount_amount: 0, product_name: "أسمنت" },
             ],
           },
           { id: 8, number: "INV-8", status: "DRAFT", customer: 3, lines: [] },
@@ -254,6 +256,24 @@ describe("٥/٣ — مرتجع بيع من فاتورة", () => {
       expect((within(row).getByLabelText("الكمية") as HTMLInputElement).value).toBe("3");
     });
   });
+  it("يملأ المرتجع بالرصيد الباقي من الفاتورة دون الاعتماد على قائمة المرتجعات", async () => {
+    get.mockImplementation(async (path) => (path.startsWith("/retail/invoices/")
+      ? [{ id: 7, number: "INV-7", customer: 3, branch: 1, status: "POSTED", lines: [
+          { id: 70, product: 11, quantity: 5, remaining_return_quantity: "3.000", unit_price: 100, tax_rate: 0, product_name: "أسمنت" },
+          { id: 71, product: 11, quantity: 1, remaining_return_quantity: "0.000", unit_price: 100, tax_rate: 0, product_name: "أسمنت" },
+        ] }]
+      : []) as never);
+    const { container } = render(<MemoryRouter initialEntries={["/retail/returns/new"]}><SalesReturnsPage /></MemoryRouter>);
+    const option = await screen.findByRole("option", { name: /INV-7/ });
+    expect(get).toHaveBeenCalledWith(expect.stringContaining("include_returnable=1"), { cache: false });
+    fireEvent.change(option.closest("select")!, { target: { value: "7" } });
+    await waitFor(() => {
+      const rows = container.querySelectorAll<HTMLElement>(".line-row");
+      expect(rows).toHaveLength(1);
+      expect((within(rows[0]).getByLabelText("الكمية") as HTMLInputElement).value).toBe("3");
+    });
+  });
+
 });
 
 // ---------- ٥/٤: تخصيصات دفعة المورد ----------
@@ -655,4 +675,47 @@ describe("Partners — قائمة أسعار الشريك", () => {
       ),
     ).toBe(true);
   });
+});
+
+
+describe("تحسينات نطاق المستندات", () => {
+  it("يصدّر المخزون للفرع المعروض، بما فيه كل الفروع", async () => {
+    setActiveBranch("1");
+    vi.mocked(apiDownload).mockResolvedValue();
+    get.mockImplementation(async (path) => (path.startsWith("/core/branches/")
+      ? [{ id: 2, name: "الفرع الثاني" }]
+      : { rows: [], total_value: 0 }) as never);
+    try {
+      render(<StockReportPage />);
+      await screen.findByRole("option", { name: "الفرع الثاني" });
+      fireEvent.click(screen.getByRole("button", { name: "تصدير CSV" }));
+      await waitFor(() => expect(apiDownload).toHaveBeenCalledWith(
+        expect.stringContaining("export=csv"), expect.any(String), { branch: "all" },
+      ));
+      fireEvent.change(screen.getByLabelText("الفرع"), { target: { value: "2" } });
+      fireEvent.click(screen.getByRole("button", { name: "عرض" }));
+      fireEvent.click(screen.getByRole("button", { name: "تصدير Excel" }));
+      await waitFor(() => expect(apiDownload).toHaveBeenCalledWith(
+        expect.stringContaining("branch=2"), expect.any(String), { branch: "2" },
+      ));
+    } finally {
+      setActiveBranch(null);
+    }
+  });
+
+  it("يستبعد جلسة الفرع الآخر عند تفعيل فرع معين", async () => {
+    setActiveBranch("1");
+    get.mockImplementation(async (path) => (path.startsWith("/retail/pos-sessions/")
+      ? [{ id: 4, branch: 1, branch_name: "فرع الوردية", status: "OPEN", opening_balance: "100" },
+         { id: 6, branch: 2, branch_name: "الفرع الآخر", status: "OPEN", opening_balance: "200" }]
+      : []) as never);
+    try {
+      render(<MemoryRouter initialEntries={["/retail/pos"]}><PosPage /></MemoryRouter>);
+      expect(await screen.findByText(/جلسة مفتوحة — الفرع:/)).toBeTruthy();
+      expect(screen.queryByRole("option", { name: /الفرع الآخر/ })).toBeNull();
+    } finally {
+      setActiveBranch(null);
+    }
+  });
+
 });

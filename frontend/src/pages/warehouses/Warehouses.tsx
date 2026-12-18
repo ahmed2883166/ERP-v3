@@ -1,5 +1,6 @@
 // المخازن ومواقع التخزين: إنشاء/تعديل مخزن + تعيين الافتراضي + إدارة المواقع الهرمية.
 import { Fragment, useState, type FormEvent } from "react";
+import { useBusyGuard } from "../../hooks/useBusyGuard";
 import { useDefaultBranch } from "../../hooks/useDefaultBranch";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
@@ -49,6 +50,8 @@ export default function WarehousesPage() {
   const [locKind, setLocKind] = useState<"ZONE" | "SHELF" | "BIN">("SHELF");
   const [locParent, setLocParent] = useState("");
   const [locError, setLocError] = useState<string | null>(null);
+  // بند ٦٦: موقع المخزن كان يُنشأ مرتين بضغطتين.
+  const { busy: locBusy, guard: guardLoc } = useBusyGuard();
 
   const listUrl = () => {
     const q = new URLSearchParams({ company: String(companyId ?? "") });
@@ -119,6 +122,7 @@ export default function WarehousesPage() {
       return setLocError("أدخل كود الموقع واسمه.");
     }
     setLocError(null);
+    await guardLoc(async () => {
     try {
       await warehousesApi.createLocation({
         company: companyId,
@@ -136,6 +140,7 @@ export default function WarehousesPage() {
     } catch (err) {
       setLocError(err instanceof Error ? err.message : "تعذر إنشاء الموقع.");
     }
+    });
   };
 
   const branches = (lookups.branches.data ?? []) as Branch[];
@@ -333,8 +338,8 @@ export default function WarehousesPage() {
                                 </label>
                               </div>
                               {locError && <ErrorBox message={locError} />}
-                              <Button variant="primary" type="submit">
-                                إضافة الموقع
+                              <Button variant="primary" type="submit" disabled={locBusy}>
+                                {locBusy ? "جارٍ الإضافة…" : "إضافة الموقع"}
                               </Button>
                             </form>
                           )}

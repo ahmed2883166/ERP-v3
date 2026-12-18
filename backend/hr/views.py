@@ -19,7 +19,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from audit.history import DocumentHistoryMixin
-from audit.services import audit_values, log_model_change
+from audit.services import audit_values, log_action, log_model_change
 from core.country_features import CountryFeatureError, assert_item_country
 from core.permissions import (
     BranchScopedMixin,
@@ -329,14 +329,25 @@ class DepartmentViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, vie
     def get_queryset(self):
         return self.apply_branch_filter(super().get_queryset())
 
+    def perform_destroy(self, instance):
+        """حذف إدارة مركزية (بلا فرع) يحتاج صلاحية كل الفروع، كتعديلها."""
+        if instance.branch_id is None:
+            assert_company_wide_hr_config(self, "حذف", "إدارة على مستوى الشركة")
+        super().perform_destroy(instance)
+
     def perform_update(self, serializer):
         """لا نقل إدارة إلى فرع آخر ولا ربطها بإدارة فرع آخر لمستخدم فرعي.
 
         الإدارة تظهر في فرعها وحده؛ نقلها يعني إخراجها من نطاق من أنشأها
         وإدخالها في هيكل فرع لا يملكه. صاحب كل الفروع ينقل كما يشاء.
+        وإدارة بلا فرع (هيكل الشركة كلها) لا تُعدَّل ولا تُعطَّل إلا بصلاحية
+        كل الفروع — نفس قاعدة الدرجات والوظائف وقواعد المرتبات.
         """
         company = self.get_company()
         if not can_view_all_branches(self.request.user, company):
+            new_branch = serializer.validated_data.get("branch", serializer.instance.branch)
+            if serializer.instance.branch_id is None or new_branch is None:
+                assert_company_wide_hr_config(self, "تعديل", "إدارة على مستوى الشركة")
             new_branch = serializer.validated_data.get("branch")
             if new_branch is not None and new_branch.pk != serializer.instance.branch_id:
                 raise PermissionDenied("نقل إدارة إلى فرع آخر يحتاج صلاحية كل الفروع.")
@@ -443,12 +454,13 @@ class EmployeeViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, views
                 | Q(phone__icontains=term)
             )
             # الرقم القومي مشفَّر عند التخزين (Fernet — core/fields.py):
-            # icontains على العمود يقارن النص المشفر فيرجع صفرًا دائمًا.
-            # المطابقة على القيمة المفكوكة داخل نطاق المستخدم نفسه.
+            # icontains على العمود يقارن النص المشفر فيرجع صفرًا دائمًا، وكان
+            # البديل فك تشفير كل صفوف الشركة في كل بحث. الآن مطابقة تامة على
+            # بصمة الرقم (national_id_bidx) — صفر فك تشفير في البحث.
             if any(char.isdigit() for char in term):
-                matches |= Q(
-                    pk__in=[pk for pk, value in qs.values_list("pk", "national_id") if value and term in str(value)]
-                )
+                from core.fields import blind_index
+
+                matches |= Q(national_id_bidx=blind_index(term))
             qs = qs.filter(matches)
         return qs
 
@@ -486,6 +498,7 @@ class EmployeeViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, views
         from core.excel import neutralise_formula_cells
 
         status_labels = {value: label for value, label in Employee.Status.choices}
+        exported = 0
         for employee in queryset:
             sheet.append(
                 [
@@ -502,12 +515,31 @@ class EmployeeViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, views
             # أسماء الموظفين والأكواد بيانات مستخدم: خلية تبدأ بـ«=» أو «+»
             # تُثبَّت نصًا حتى لا تُنفَّذ كصيغة عند فتح الملف.
             neutralise_formula_cells(sheet[sheet.max_row])
+            exported += 1
         for index, width in enumerate([14, 34, 22, 24, 20, 14, 16, 14], start=1):
             sheet.column_dimensions[get_column_letter(index)].width = width
         for row in sheet.iter_rows(min_row=2, min_col=7, max_col=7):
             for cell in row:
                 cell.number_format = "#,##0.00"
         buffer = io.BytesIO()
+        # تصدير الموظفين يحمل رواتبهم: حدث تدقيق واحد للطلب كله (من نزّل،
+        # ومتى، وكام صفًا، وفي أي نطاق) — مثل تصدير import_export وملف البنك.
+        log_action(
+            user=request.user,
+            company=self.get_company(),
+            action="export",
+            resource_type="employee_export",
+            label=f"تصدير {queryset.count()} موظفًا إلى Excel",
+            branch=self.get_active_branch(),
+            details={
+                "rows": queryset.count(),
+                "search": request.query_params.get("search", ""),
+                "status": request.query_params.get("status", ""),
+                # التصدير يحمل عمود الراتب الأساسي: يُسجَّل في الحدث حتى يُعرف
+                # من نزّل رواتب الموظفين لا مجرد من نزّل قائمة أسماء.
+                "includes_salary": True,
+            },
+        )
         workbook.save(buffer)
         response = HttpResponse(
             buffer.getvalue(),
@@ -591,7 +623,18 @@ class EmployeeViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, views
                 return Response(
                     {"detail": "صيغة تاريخ نهاية الخدمة غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST
                 )
-        return Response(end_of_service_amount(employee, end_date=end_date, reason=request.query_params.get("reason")))
+        # الأجر الأخير = الأساسي + البدلات الثابتة (لا الأساسي وحده).
+        from .services import last_wage_for_eos
+
+        target = end_date or timezone.localdate()
+        return Response(
+            end_of_service_amount(
+                employee,
+                end_date=end_date,
+                salary=last_wage_for_eos(employee, target),
+                reason=request.query_params.get("reason"),
+            )
+        )
 
     @_service_error
     @action(detail=True, methods=["get"], url_path="annual-ledger")
@@ -959,6 +1002,10 @@ class AttendanceViewSet(_EmployeeRecordBranchMixin, CompanyScopedMixin, viewsets
         )
 
     def perform_destroy(self, instance):
+        # يوم له بصمات لا يُحذف: المزوّج يعيد إنشاءه حاضرًا عند أول استيراد
+        # تالٍ، فيُمحى الحذف وكأنه لم يكن. التصحيح يكون بتغيير الحالة.
+        if instance.has_punches():
+            raise DRFValidationError(AttendanceRecord.PUNCH_DAY_VACATE_MESSAGE)
         record_id, company, label = instance.pk, instance.employee.company, _attendance_label(instance)
         try:
             instance.delete()
@@ -1215,6 +1262,9 @@ class EmployeeLoanViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, CompanyScope
             disbursement_date=request.data.get("disbursement_date") or None,
             branch=branch_from_request(request),
         )
+        # الخدمة تعيد قراءة السلفة بقفل صف؛ نسخة الـview قديمة — بدون التحديث
+        # يرجّع الرد سلفة كأنها لم تُصرف (disbursement_transaction فارغ ورصيد صفر).
+        loan.refresh_from_db()
         return Response(
             {
                 "treasury_transaction_id": txn.pk,

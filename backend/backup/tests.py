@@ -217,7 +217,9 @@ class BackupTests(TestCase):
         self.addCleanup(lambda: tmp.unlink(missing_ok=True))
         return tmp
 
+    @override_settings(BACKUP_ALLOW_UNENCRYPTED_RESTORE=True)
     def test_validate_backup_accepts_own_dump(self):
+        # tests the restore path, not the encryption policy
         tmp = self._make_dump()
         ok, reason = validate_backup(tmp)
         self.assertTrue(ok, reason)

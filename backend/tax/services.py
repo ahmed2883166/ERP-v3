@@ -30,6 +30,7 @@ from .models import (
 )
 
 CENT = Decimal("0.01")
+VAT_FILED_STATUSES = (VatReturn.Status.SUBMITTED, VatReturn.Status.OFFSET)
 
 
 def assert_period_not_filed(company, entry_date, *, allow_vat_return=None):
@@ -43,7 +44,7 @@ def assert_period_not_filed(company, entry_date, *, allow_vat_return=None):
     """
     filed = VatReturn.objects.filter(
         company=company,
-        status=VatReturn.Status.SUBMITTED,
+        status__in=VAT_FILED_STATUSES,
         period_start__lte=entry_date,
         period_end__gte=entry_date,
     )
@@ -238,7 +239,12 @@ def vat_by_code(company: Company, period_start, period_end) -> dict:
     فتطابق المجاميع أرقام vat_preview تمامًا.
     """
     from purchasing.models import PurchaseInvoice, PurchaseReturn
-    from reports.services import _contracting_tax_totals, _medical_tax_totals, _posted_tax_totals
+    from reports.services import (
+        _contracting_tax_totals,
+        _medical_tax_totals,
+        _posted_tax_totals,
+        _restaurant_tax_totals,
+    )
     from retail.models import SalesInvoice, SalesReturn
 
     output = _code_breakdown(
@@ -290,6 +296,26 @@ def vat_by_code(company: Company, period_start, period_end) -> dict:
         )
         output["total_base"] = str(_to_cents(Decimal(output["total_base"]) + medical["subtotal"]))
         output["total_tax"] = str(_to_cents(Decimal(output["total_tax"]) + medical["tax"]))
+    # طلبات المطعم المدفوعة: ضريبتها على 2100 بلا كود ضريبي (نسبة البند
+    # نصًا)، فتظهر سطرًا مستقلًا كالمستخلصات والفواتير الطبية — وبلاها
+    # يدخل إقرار الشهر التالي بفارق رصيد 2100.
+    restaurant = _restaurant_tax_totals(company, period_start, period_end)
+    if restaurant["count"]:
+        output["rows"].append(
+            {
+                "tax_code_id": None,
+                "code": None,
+                "name": "طلبات مطعم",
+                "category": None,
+                "rate": None,
+                "is_recoverable": None,
+                "base": str(_to_cents(restaurant["subtotal"])),
+                "tax": str(_to_cents(restaurant["tax"])),
+                "invoices": restaurant["count"],
+            }
+        )
+        output["total_base"] = str(_to_cents(Decimal(output["total_base"]) + restaurant["subtotal"]))
+        output["total_tax"] = str(_to_cents(Decimal(output["total_tax"]) + restaurant["tax"]))
     output_tax = Decimal(output["total_tax"]) - sales_ret["tax"]
     input_tax = purch_split["recoverable"] - purch_ret_split["recoverable"]
     input_nonrec = purch_split["non_recoverable"] - purch_ret_split["non_recoverable"]
@@ -583,14 +609,50 @@ def vat_opening_balance(company: Company, period_start, period_end=None) -> Deci
         # إلى الشهر التالي ويُستهلك في مخرجاته.
         declared_unpaid = VatReturn.objects.filter(
             company=company,
-            status=VatReturn.Status.SUBMITTED,
             period_end__lt=period_start,
             net_payable__gt=0,
         ).filter(
-            dj_models.Q(settlement_entry__isnull=True) | dj_models.Q(settlement_entry__entry_date__gt=period_end)
+            dj_models.Q(status=VatReturn.Status.SUBMITTED)
+            & (dj_models.Q(settlement_entry__isnull=True) | dj_models.Q(settlement_entry__entry_date__gt=period_end))
+            | dj_models.Q(status=VatReturn.Status.OFFSET, offset_settled_at__date__gt=period_end)
         ).aggregate(total=Sum("net_payable"))["total"] or Decimal("0")
         credit -= declared_unpaid
     return _to_cents(credit - debit)
+
+
+def _vat_account_movements(company, period_start, period_end, source_types=None) -> Decimal:
+    """صافي حركات 2100 داخل الفترة (دائن − مدين) من القيود الفعّالة."""
+    from django.db.models import Sum
+
+    from accounting.models import JournalLine
+    from accounting.services import EFFECTIVE_STATUSES, get_or_create_account
+
+    rows = JournalLine.objects.filter(
+        entry__company=company,
+        entry__status__in=EFFECTIVE_STATUSES,
+        entry__entry_date__gte=period_start,
+        entry__entry_date__lte=period_end,
+        account=get_or_create_account(company, "2100"),
+    )
+    if source_types is not None:
+        rows = rows.filter(entry__source_type__in=source_types)
+    totals = rows.aggregate(credit=Sum("credit"), debit=Sum("debit"))
+    return _to_cents((totals["credit"] or Decimal("0")) - (totals["debit"] or Decimal("0")))
+
+
+def vat_other_movements(company, period_start, period_end, document_net) -> Decimal:
+    """حركات 2100 داخل الفترة التي لا تفسّرها المستندات ولا قيود الإقرار.
+
+    المخرجات/المدخلات تُحسب من المستندات، والرصيد الافتتاحي يضم قيود
+    الإقرار (سداد/استرداد/تسوية) الواقعة داخل الفترة. فقيد يدوي على 2100
+    (تسوية ضريبية مشروعة) كان يبقى خارج الإقرار كليًا ويظل في الحساب
+    بعد التسوية بلا تفسير في أي إقرار. الفرق هنا هو حركة الحساب الحقيقية
+    ناقص ما فُسِّر بالفواتير وقيود الإقرار، فيدخل الإقرار ويصفّر التسويةُ
+    الحسابَ كاملًا.
+    """
+    ledger = _vat_account_movements(company, period_start, period_end)
+    returns_moves = _vat_account_movements(company, period_start, period_end, VAT_RETURN_SOURCES)
+    return _to_cents(ledger - returns_moves - Decimal(document_net or 0))
 
 
 def vat_net_payable(output_tax, input_tax, opening_balance, adjustment=Decimal("0")) -> Decimal:
@@ -620,9 +682,13 @@ def vat_preview(company: Company, period_start, period_end) -> dict:
     output = Decimal(str(summary["output"]["net_output_tax"]))
     input_tax = Decimal(str(summary["input"]["net_input_tax"]))
     opening = vat_opening_balance(company, period_start, period_end)
-    # الصافي = الرصيد الافتتاحي + مخرجات − مدخلات: هو نفسه رصيد 2100 آخر
-    # الفترة، فتسويته تصفّر الحساب بلا بقية.
-    net = vat_net_payable(output, input_tax, opening)
+    # حركات 2100 التي لا تفسّرها الفواتير ولا قيود الإقرار (قيود يدوية:
+    # تسويات ضريبية مشروعة) تدخل الإقرار صراحةً، وإلا بقيت في الحساب
+    # بعد التسوية بلا تفسير في أي إقرار.
+    other = vat_other_movements(company, period_start, period_end, _to_cents(output) - _to_cents(input_tax))
+    # الصافي = الرصيد الافتتاحي + مخرجات − مدخلات + حركات أخرى: هو نفسه
+    # رصيد 2100 آخر الفترة، فتسويته تصفّر الحساب بلا بقية.
+    net = vat_net_payable(output, input_tax, opening, other)
     return {
         "period_start": str(period_start),
         "period_end": str(period_end),
@@ -630,6 +696,7 @@ def vat_preview(company: Company, period_start, period_end) -> dict:
         "opening_balance": str(opening),
         "output_tax": str(_to_cents(output)),
         "input_tax": str(_to_cents(input_tax)),
+        "other_movements": str(other),
         "net_payable": str(net),
         # رصيد دائن آخر الفترة: يُرحّل افتتاحيًا للشهر التالي ولا يُسترد تلقائيًا.
         "carry_forward": str(_to_cents(-net) if net < 0 else Decimal("0.00")),
@@ -676,15 +743,23 @@ def create_vat_return(company: Company, period_start, period_end, user=None) -> 
                     "opening_balance": Decimal(preview["opening_balance"]),
                     "output_tax": Decimal(preview["output_tax"]),
                     "input_tax": Decimal(preview["input_tax"]),
+                    "other_movements": Decimal(preview["other_movements"]),
                     "net_payable": Decimal(preview["net_payable"]),
                     "created_by": user,
                 },
             )
-    except IntegrityError:
+    except IntegrityError as exc:
         # إنشاءان متزامنان للفترة نفسها: فاز أحدهما بقيد الوحدة
         # (company, period_key) — الثاني يأخذ المسار البديل لا نسخة ثانية.
         obj = VatReturn.objects.filter(company=company, period_key=preview["period_key"]).first()
         created = False
+        if obj is None:
+            # فشل الإنشاء لسبب آخر (قيد أو بيانات ناقصة) — الرسالة العربية
+            # الصريحة بدل AttributeError غامض على obj=None.
+            raise ValueError(
+                f"تعذّر إنشاء إقرار {preview['period_key']}: فشل الحفظ لتعارض في البيانات. "
+                "راجع شاشة الإقرارات وأعد المحاولة، ولو تكرر أبلغ الدعم."
+            ) from exc
     if not created:
         raise ValueError(
             f"يوجد إقرار بالفعل عن {preview['period_key']} (حالته: {obj.get_status_display()}). "
@@ -747,7 +822,13 @@ def _recompute_vat_figures(locked: VatReturn) -> dict:
     locked.opening_balance = Decimal(preview["opening_balance"])
     locked.output_tax = Decimal(preview["output_tax"])
     locked.input_tax = Decimal(preview["input_tax"])
-    locked.net_payable = vat_net_payable(locked.output_tax, locked.input_tax, locked.opening_balance, locked.adjustment)
+    locked.other_movements = Decimal(preview["other_movements"])
+    locked.net_payable = vat_net_payable(
+        locked.output_tax,
+        locked.input_tax,
+        locked.opening_balance,
+        locked.adjustment + locked.other_movements,
+    )
     return preview
 
 
@@ -767,7 +848,7 @@ def refresh_vat_return(vat_return: VatReturn) -> VatReturn:
         raise ValueError("لا يمكن تحديث إقرار مقدَّم.")
     net_before = locked.net_payable
     _recompute_vat_figures(locked)
-    locked.save(update_fields=["opening_balance", "output_tax", "input_tax", "net_payable"])
+    locked.save(update_fields=["opening_balance", "output_tax", "input_tax", "other_movements", "net_payable"])
     _sync_vat_return(vat_return, locked)
     log_action(
         user=None,
@@ -945,6 +1026,7 @@ def submit_vat_return(vat_return: VatReturn, user=None) -> VatReturn:
             "opening_balance",
             "output_tax",
             "input_tax",
+            "other_movements",
             "net_payable",
             "status",
             "submitted_by",
@@ -994,20 +1076,30 @@ def submit_vat_return(vat_return: VatReturn, user=None) -> VatReturn:
 
 
 def tax_code_usage(code):
-    """استخدام الكود في مستندات مرحّلة وأصناف — أساس حارس تعديله/حذفه.
+    """استخدام الكود في مستندات مرحّلة **ومسودات** وأصناف — أساس حارس تعديله/حذفه.
 
     نسبة الضريبة المخزنة على سطر الفاتورة هي مصدر حساب الضريبة، لكن
     «قابلية الاسترداد» تُقرأ من بطاقة الكود الحية عند إعداد الإقرار
     (reports._purchase_tax_split). فتغييرها — أو حذف الكود (SET_NULL
     على سطور الشراء) — يعيد تصنيف ضريبة فواتير مرحّلة ويغيّر إقرارات
     شهور أُعدّت، بلا قيد ولا أثر.
-    """
-    from purchasing.models import PurchaseInvoiceLine
-    from retail.models import Product, SalesInvoiceLine
 
+    المسودات داخلة كذلك: سطر مسودة يحمل الكود يترحّل لاحقًا بمعالجة
+    الكود وقت الترحيل، فحذف الكود أو قلب قابليته للاسترداد بين إنشاء
+    المسودة وترحيلها يغيّر تصنيف ضريبتها بعد أن اعتُمدت في الشاشة.
+    """
+    from purchasing.models import PurchaseInvoice, PurchaseInvoiceLine
+    from retail.models import Product, SalesInvoice, SalesInvoiceLine
+
+    draft_purchase = (PurchaseInvoice.Status.DRAFT,)
+    draft_sales = (SalesInvoice.Status.DRAFT, SalesInvoice.Status.PENDING_APPROVAL)
     return {
         "purchase_lines": PurchaseInvoiceLine.objects.filter(tax_code=code, invoice__status="POSTED").count(),
         "sales_lines": SalesInvoiceLine.objects.filter(tax_code=code, invoice__status="POSTED").count(),
+        "draft_purchase_lines": PurchaseInvoiceLine.objects.filter(
+            tax_code=code, invoice__status__in=draft_purchase
+        ).count(),
+        "draft_sales_lines": SalesInvoiceLine.objects.filter(tax_code=code, invoice__status__in=draft_sales).count(),
         "products": Product.objects.filter(tax_code=code).count(),
     }
 
@@ -1015,10 +1107,20 @@ def tax_code_usage(code):
 def assert_tax_code_treatment_editable(code, *, changes_treatment):
     """يمنع تغيير معالجة كود مستخدم، أو حذفه، بأثر رجعي على إقرارات سابقة."""
     usage = tax_code_usage(code)
-    used = usage["purchase_lines"] + usage["sales_lines"] + usage["products"]
+    used = (
+        usage["purchase_lines"]
+        + usage["sales_lines"]
+        + usage["draft_purchase_lines"]
+        + usage["draft_sales_lines"]
+        + usage["products"]
+    )
     if not used:
         return
-    where = f"{usage['purchase_lines']} سطر شراء و{usage['sales_lines']} سطر بيع مرحّل و{usage['products']} صنف"
+    where = (
+        f"{usage['purchase_lines']} سطر شراء و{usage['sales_lines']} سطر بيع مرحّل "
+        f"و{usage['draft_purchase_lines']} سطر شراء مسودة و{usage['draft_sales_lines']} سطر بيع مسودة "
+        f"و{usage['products']} صنف"
+    )
     if changes_treatment:
         raise ValueError(
             f"الكود مستخدم في {where} — تغيير «قابلية الاسترداد» أو «الفئة» يعيد تصنيف ضريبة "
@@ -1185,7 +1287,7 @@ def _earlier_unfiled_vat_month(company, period_start, months_back=24):
     filed = set(
         VatReturn.objects.filter(
             company=company,
-            status=VatReturn.Status.SUBMITTED,
+            status__in=VAT_FILED_STATUSES,
             period_start__lt=period_start,
         ).values_list("period_key", flat=True)
     )

@@ -38,6 +38,7 @@ function ReportShell({
   children,
   filters,
   exportUrl,
+  exportBranch,
   onPrint,
   printDisabled = false,
 }: {
@@ -47,6 +48,7 @@ function ReportShell({
   filters: ReactNode;
   /** مسار التقرير مع فلاتر الشاشة المطبَّقة — لأزرار التصدير. */
   exportUrl: string;
+  exportBranch?: string;
   /** زر الطباعة/PDF — يظهر في التولبار الموحّد فوق النتيجة. */
   onPrint?: () => void;
   printDisabled?: boolean;
@@ -62,6 +64,7 @@ function ReportShell({
         <ReportToolbar
           path={exportPath}
           query={exportQuery ?? ""}
+          branch={exportBranch}
           onPrint={onPrint}
           disabled={printDisabled}
         />
@@ -1091,6 +1094,7 @@ export function StockReportPage() {
     <ReportShell
       title="تقرير المخزون"
       exportUrl={`/reports/stock/?company=${companyId}${appliedBranch ? `&branch=${appliedBranch}` : ""}`}
+      exportBranch={appliedBranch || "all"}
       subtitle="قيمة المخزون حسب المنتج والفرع والمخزن"
       filters={
         <div className="form-grid-inline">

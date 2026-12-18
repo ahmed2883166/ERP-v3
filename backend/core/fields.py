@@ -15,6 +15,8 @@ base64 — يُولَّد بـ `Fernet.generate_key()`). وإن لم يُضبط�
 """
 
 import base64
+import hashlib
+import hmac
 import logging
 
 from django.conf import settings
@@ -67,6 +69,29 @@ def decrypt_value(stored: str) -> str:
         # مفتاح مختلف أو قيمة تالفة: لا نكسر القراءة، نرجع المخزّن.
         logger.exception("تعذّر فك تشفير قيمة مخزنة")
         return stored
+
+
+def _blind_key() -> bytes:
+    """مفتاح بصمة البحث: مشتق من مفتاح التشفير (أو SECRET_KEY بديلًا)."""
+    raw = (getattr(settings, "FIELD_ENCRYPTION_KEY", "") or "").strip()
+    if raw:
+        material = raw.encode()
+    else:
+        material = settings.SECRET_KEY.encode()
+    return hashlib.sha256(b"erp-v3-blind-index:" + material).digest()
+
+
+def blind_index(value: str) -> str:
+    """بصمة حتمية (HMAC-SHA256) لبحث المساواة على قيمة مشفّرة.
+
+    التشفير هنا غير حتمي (Fernet)، فلا يمكن مقارنة العمود المشفّر ولا
+    البحث فيه. البصمة تُحسب من القيمة الصريحة ولا تُفك: مطابقة تامة فقط،
+    ولا كشف للقيمة (HMAC بمفتاح سري).
+    """
+    text = (value or "").strip()
+    if not text:
+        return ""
+    return hmac.new(_blind_key(), text.encode(), hashlib.sha256).hexdigest()
 
 
 class EncryptedCharField(models.TextField):

@@ -565,6 +565,11 @@ def release_subcontractor_retention(
     held = subcontractor_retention_held(locked_contract)
     if amount > held:
         raise ValueError(f"المبلغ ({amount}) يتجاوز المحجوز القائم للعقد ({held}).")
+    # المستند بلا فرع يسقط على قيد NOT NULL برسالة 500؛ الرفض المفهوم أولى.
+    if locked_contract.project.branch_id is None:
+        raise ValueError("مشروع العقد بلا فرع — حدّد فرع المشروع قبل صرف المحجوز.")
+    # صرف بتاريخ مستقبلي يُقيّد نقدية والتزامًا في فترة لم تحدث.
+    release_date = assert_not_future(release_date, label="تاريخ صرف محجوز مقاول الباطن")
     assert_posting_date_order(
         company,
         SubcontractorRetentionRelease,
@@ -1213,6 +1218,13 @@ def collect_billing(
     # تحصيل بتاريخ مستقبلي يُرحَّل بقيد مؤرخ مستقبلًا فتتغير نقدية وذمة
     # فترة لم تحدث (بند ٣/٧).
     collection_date = assert_not_future(collection_date, label="تاريخ تحصيل المستخلص")
+    # التحصيل حق أنشأه المستخلص: تاريخه لا يسبق تاريخ المستخلص، وإلا ظهرت
+    # نقدية تحصيل في فترة قبل وجود المستند الذي أنشأ الحق (بند ٤١).
+    if billing.billing_date and collection_date < billing.billing_date:
+        raise ValueError(
+            f"تاريخ التحصيل ({collection_date}) يسبق تاريخ المستخلص ({billing.billing_date}) — "
+            "لا يُحصَّل مستخلص قبل تاريخه."
+        )
     outstanding = billing_outstanding(billing)
     if amount > outstanding:
         raise ValueError(f"المبلغ ({amount}) يتجاوز المستحق على المستخلص ({outstanding}).")
@@ -2106,6 +2118,13 @@ def project_cost_report(project) -> dict:
         project=project,
         status=MaterialIssue.Status.POSTED,
     ).aggregate(total=Sum("total_cost"))["total"] or Decimal("0")
+    # مرتجع المواد يعيد شرائح للمخزن بقيد مدين 1200 / دائن 6300، فتكلفة
+    # المشروع في الدفتر تنقص بقيمته.
+    material_returns = MaterialIssueReturn.objects.filter(
+        material_issue__project=project,
+        status=MaterialIssueReturn.Status.POSTED,
+    ).filter(effective_linked_journal_q("journal_entry")).aggregate(total=Sum("total_cost"))["total"] or Decimal("0")
+    materials = _money(materials - material_returns)
     direct = DirectExpense.objects.filter(
         project=project,
         status=DirectExpense.Status.POSTED,

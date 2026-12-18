@@ -19,6 +19,7 @@ from reports.exporting import export_response
 from core.permissions import (
     BranchScopedMixin,
     CompanyScopedMixin,
+    CompanyWideWriteMixin,
     assert_treasury_in_branch,
     branch_from_request,
     branch_read_scope,
@@ -111,6 +112,7 @@ from .services import (
     movement_history,
     physical_inventory_summary,
     post_impairment_reversal,
+    prime_asset_list_values,
     record_impairment,
     record_production,
     reject_insurance_claim,
@@ -215,7 +217,17 @@ def _service_error(func):
     return wrapper
 
 
-class AssetCategoryViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class AssetCategoryViewSet(CompanyWideWriteMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    """فئات الأصول: كيان على مستوى الشركة كلها بلا حقل فرع.
+
+    الفئة تحمل الحسابات الافتراضية (أصل/مجمع/مصرف/ربح/خسارة استبعاد)
+    لكل الفروع، فتعديلها أو تعطيلها من مستخدم فرعي يمسّ اقتناء وإهلاك
+    أصول الشركة كلها. لذلك الكتابة عليها تحتاج صلاحية كل الفروع —
+    نفس قاعدة الموازنات ومراكز التكلفة وقوائم الأسعار (CompanyWideWriteMixin)،
+    والقراءة تبقى كما هي.
+    """
+
+    settings_action = "تعديل فئات الأصول (كيان على مستوى الشركة)"
     queryset = AssetCategory.objects.all()
     serializer_class = AssetCategorySerializer
     permission_map = {
@@ -248,6 +260,7 @@ class AssetCategoryViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     @action(detail=False, methods=["post"])
     def adopt(self, request):
         """إنشاء فئة أصول من حساب دليل غير مربوط (فردي أو «ربط الكل»)."""
+        self.assert_company_wide_write("إنشاء فئة أصول (كيان على مستوى الشركة)")
         company = self.get_company()
         if company is None:
             return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
@@ -296,6 +309,7 @@ class AssetCategoryViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         افتراضيًا يحدّث الأصول التي ورثت حسابات الفئة فقط ويترك المحددة
         يدويًا ويخبر بعددها؛ force=true يفرضها على الجميع بقرار صريح.
         """
+        self.assert_company_wide_write("مزامنة حسابات فئة أصول على أصولها")
         category = self.get_object()
         before = audit_values(category, _ASSET_CATEGORY_AUDIT_FIELDS)
         result = sync_category_accounts_to_assets(category, force=bool(request.data.get("force")))
@@ -314,6 +328,7 @@ class AssetCategoryViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         """إنشاء فئة يُسجَّل بلقطة كاملة وفاعل — كبيانات الأصل نفسها."""
+        self.assert_company_wide_write("إنشاء فئة أصول (كيان على مستوى الشركة)")
         super().perform_create(serializer)
         category = serializer.instance
         log_model_change(
@@ -327,6 +342,7 @@ class AssetCategoryViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
     def perform_update(self, serializer):
         """تعديل الفئة يُسجَّل بالقيم القديمة والجديدة، ولا حدث إن لم يتغيّر شيء."""
+        self.assert_company_wide_write("تعديل فئة أصول (كيان على مستوى الشركة)")
         before = audit_values(serializer.instance, _ASSET_CATEGORY_AUDIT_FIELDS)
         category = serializer.save()
         log_model_change(
@@ -340,6 +356,7 @@ class AssetCategoryViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         )
 
     def perform_destroy(self, instance):
+        self.assert_company_wide_write("حذف فئة أصول (كيان على مستوى الشركة)")
         # المعرّف والوسم يُحفظان قبل الحذف لأن الصف يختفي بعده.
         category_id, company, label = instance.pk, instance.company, f"{instance.code} — {instance.name_ar}"
         super().perform_destroy(instance)
@@ -389,6 +406,16 @@ class AssetViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet)
         qs = filter_by_status(qs, self.request)
         qs = filter_by_date_range(qs, self.request, "acquisition_date")
         return self.apply_branch_filter(qs)
+
+    def list(self, request, *args, **kwargs):
+        queryset = self.filter_queryset(self.get_queryset()).prefetch_related(None).prefetch_related("components")
+        page = self.paginate_queryset(queryset)
+        assets = page if page is not None else list(queryset)
+        prime_asset_list_values(assets, self.get_company())
+        serializer = self.get_serializer(assets, many=True)
+        if page is not None:
+            return self.get_paginated_response(serializer.data)
+        return Response(serializer.data)
 
     def get_serializer_context(self):
         context = super().get_serializer_context()

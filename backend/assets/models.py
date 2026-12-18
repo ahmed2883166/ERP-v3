@@ -303,7 +303,11 @@ class Asset(models.Model):
         result = []
         if self.base_cost > 0:
             result.append([None, self.base_cost, Decimal("0"), self.useful_life_months, self.depreciation_start_date])
-        for comp in self.components.filter(status=AssetComponent.Status.ACTIVE).order_by("code"):
+        if "components" in getattr(self, "_prefetched_objects_cache", {}):
+            components = (c for c in self.components.all() if c.status == AssetComponent.Status.ACTIVE)
+        else:
+            components = self.components.filter(status=AssetComponent.Status.ACTIVE).order_by("code")
+        for comp in components:
             result.append(
                 [
                     comp,
@@ -347,6 +351,17 @@ class Asset(models.Model):
         اضمحلال/عكسه بتاريخ لاحق) يُرحَّل بقيده وتاريخه، لكنه لا يخفض
         القيمة الدفترية اليوم — وإلا ظهر الأصل مضمحلًا بشهر لم يأتِ بعد.
         """
+        list_values = getattr(self, "_list_value_maps", None)
+        if list_values is not None:
+            _, month_end, maps = list_values
+            if as_of is None or as_of == month_end:
+                suffix = "" if as_of is None else "_asof"
+                key = (self.pk, None if component is None else component.pk)
+                return (
+                    maps["dep" + suffix].get(key, 0)
+                    + maps["imp" + suffix].get(key, 0)
+                    - maps["rev" + suffix].get(key, 0)
+                )
         rows = self.depreciations.filter(component=component, journal_entry__status="POSTED")
         impair_qs = self.adjustments.filter(component=component, kind=AssetAdjustment.Kind.IMPAIRMENT)
         reversal_qs = self.impairment_reversals.filter(
@@ -366,6 +381,9 @@ class Asset(models.Model):
         if self.status != self.Status.DISPOSED:
             return False
         day = day or clock_today()
+        list_values = getattr(self, "_list_value_maps", None)
+        if list_values is not None and day == list_values[0]:
+            return self.pk in list_values[2]["disposed"]
         return self.disposals.filter(disposal_date__lte=day, reversal_journal__isnull=True).exists()
 
     @property

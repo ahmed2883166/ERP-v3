@@ -629,6 +629,34 @@ export default function RegisterPage() {
             </div>
           )}
 
+          {canPost && selected.is_acquired && selected.status === "ACTIVE" && selected.acquisition_source === "CASH" && (
+            <div className="form-grid">
+              <h3>إلغاء الاقتناء النقدي</h3>
+              <p className="muted">
+                يعكس حركة الخزينة وقيد الشراء ويلغي الأصل — للأصل المشترى نقدًا قبل أي إهلاك أو
+                استبعاد. الاقتناء بفاتورة مورّد يُلغى من فاتورته (إشعار دائن).
+              </p>
+              <Button
+                variant="outline-danger"
+                type="button"
+                onClick={() => {
+                  if (
+                    !window.confirm(
+                      `إلغاء اقتناء الأصل ${selected.code}؟ سيُعكس القيد ورُدّ النقد للخزينة ويُوسم الأصل ملغى.`,
+                    )
+                  )
+                    return;
+                  void runAction(
+                    () => assetsApi.assets.cancelAcquisition(selected.id),
+                    "أُلغي اقتناء الأصل: عُكس القيد ورُدّ النقد، والأصل موسوم ملغى.",
+                  );
+                }}
+              >
+                إلغاء الاقتناء
+              </Button>
+            </div>
+          )}
+
           {canPost && selected.is_acquired && selected.status === "ACTIVE" && (
             <div className="form-grid">
               <h3>استبعاد الأصل كله</h3>

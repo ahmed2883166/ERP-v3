@@ -118,6 +118,18 @@ const ServiceOrdersPage = lazy(() => import("./pages/services").then((m) => ({ d
 const ServiceReportsPage = lazy(() => import("./pages/services").then((m) => ({ default: m.ServiceReportsPage })));
 const ShipmentsPage = lazy(() => import("./pages/logistics/shipments").then((m) => ({ default: m.ShipmentsPage })));
 const CitiesPage = lazy(() => import("./pages/logistics/cities").then((m) => ({ default: m.CitiesPage })));
+const CartradeVehiclesPage = lazy(() =>
+  import("./pages/cartrade").then((m) => ({ default: m.CartradeVehiclesPage })),
+);
+const CartradeExpensesPage = lazy(() =>
+  import("./pages/cartrade").then((m) => ({ default: m.CartradeExpensesPage })),
+);
+const CartradeReservationsPage = lazy(() =>
+  import("./pages/cartrade").then((m) => ({ default: m.CartradeReservationsPage })),
+);
+const CartradeProfitabilityPage = lazy(() =>
+  import("./pages/cartrade").then((m) => ({ default: m.CartradeProfitabilityPage })),
+);
 const OwnerProfilesPage = lazy(() =>
   import("./pages/logistics/owners").then((m) => ({ default: m.OwnerProfilesPage })),
 );
@@ -194,6 +206,14 @@ const PayrollComponentsPage = lazy(() =>
 const PayrollComponentFormPage = lazy(() =>
   import("./pages/hr").then((m) => ({ default: m.PayrollComponentFormPage })),
 );
+// بند ٧/١: شاشات كانت مبنية بلا مسار — تُفتح بالرابط فلا يجدها المستخدم.
+const ComponentAssignPage = lazy(() =>
+  import("./pages/hr").then((m) => ({ default: m.ComponentAssignPage })),
+);
+const InsurancePage = lazy(() => import("./pages/hr").then((m) => ({ default: m.InsurancePage })));
+const TaxSettingsPage = lazy(() =>
+  import("./pages/hr").then((m) => ({ default: m.TaxSettingsPage })),
+);
 const PayslipsPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.PayslipsPage })));
 const RulesPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.RulesPage })));
 const SettlementsPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.SettlementsPage })));
@@ -225,6 +245,7 @@ const PrepaidPage = lazy(() => import("./pages/accruals").then((m) => ({ default
 const AlertsPage = lazy(() => import("./pages/alerts").then((m) => ({ default: m.AlertsPage })));
 const AuditLogPage = lazy(() => import("./pages/audit/AuditLog"));
 const BackupPage = lazy(() => import("./pages/backup/Backup"));
+const CompanyBackupsPage = lazy(() => import("./pages/backup/CompanyBackups"));
 const CustodyPage = lazy(() => import("./pages/custody").then((m) => ({ default: m.CustodyPage })));
 const CostCentersPage = lazy(() => import("./pages/cost_centers").then((m) => ({ default: m.CostCentersPage })));
 const ImportExportPage = lazy(() => import("./pages/import_export").then((m) => ({ default: m.ImportExportPage })));
@@ -1084,6 +1105,10 @@ export default function App() {
                   <Route path="/assets/physical-counts/new" element={<AssetsPhysicalCountsPage />} />
                   <Route path="/audit-log" element={<RequirePerm perm="audit:view"><AuditLogPage /></RequirePerm>} />
                   <Route path="/backup" element={<RequirePerm perm="backup:view"><BackupPage /></RequirePerm>} />
+                  <Route
+                    path="/backup/company"
+                    element={<RequirePerm perm="backup:manage"><CompanyBackupsPage /></RequirePerm>}
+                  />
                   <Route path="/reconciliation" element={<ReconciliationPage />} />
                   <Route path="/reconciliation/new" element={<ReconciliationPage />} />
                   <Route path="/cheques" element={<ChequesPage />} />
@@ -1124,6 +1149,12 @@ export default function App() {
                     path="/hr/payroll-components/:id/edit"
                     element={<PayrollComponentFormPage mode="edit" />}
                   />
+                  <Route
+                    path="/hr/payroll-components/assign"
+                    element={<ComponentAssignPage />}
+                  />
+                  <Route path="/hr/insurance" element={<InsurancePage />} />
+                  <Route path="/hr/tax-settings" element={<TaxSettingsPage />} />
                   <Route path="/hr/payslips" element={<PayslipsPage />} />
                   <Route path="/hr/rules" element={<RulesPage />} />
                   <Route path="/hr/rules/new" element={<RulesPage />} />
@@ -1189,6 +1220,12 @@ export default function App() {
                   <Route path="/logistics/owners" element={<OwnerProfilesPage />} />
                   <Route path="/logistics/trips" element={<TripsPage />} />
                   <Route path="/logistics/trip-profitability" element={<TripProfitabilityPage />} />
+                  <Route path="/cartrade/vehicles" element={<CartradeVehiclesPage />} />
+                  <Route path="/cartrade/purchases" element={<CartradeVehiclesPage />} />
+                  <Route path="/cartrade/sales" element={<CartradeVehiclesPage />} />
+                  <Route path="/cartrade/expenses" element={<CartradeExpensesPage />} />
+                  <Route path="/cartrade/reservations" element={<CartradeReservationsPage />} />
+                  <Route path="/cartrade/profitability" element={<CartradeProfitabilityPage />} />
                   <Route path="/medical/patients" element={<PatientsPage />} />
                   <Route path="/medical/patients/new" element={<PatientsPage />} />
                   <Route path="/medical/appointments" element={<AppointmentsPage />} />

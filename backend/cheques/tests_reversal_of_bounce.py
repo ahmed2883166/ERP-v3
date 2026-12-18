@@ -8,7 +8,9 @@
 """
 
 from decimal import Decimal
+from importlib import import_module
 
+from accounting.models import JournalLine
 from accounting.services import reverse_journal
 from purchasing.models import SupplierPayment
 from purchasing.services import supplier_outstanding
@@ -16,10 +18,11 @@ from retail.models import CustomerReceipt
 from retail.services import customer_outstanding, sales_invoice_payment_map
 from treasury.models import TreasuryAccount
 
+from django.db import connection
 from django.test import TestCase
 
 from . import tests_fixes_dec11
-from .models import Cheque
+from .models import Cheque, ChequeClearance
 from .services import bounce_cheque, clear_cheque
 
 
@@ -59,6 +62,54 @@ class ChequeBounceReversalTests(TestCase):
         self.assertEqual(
             sales_invoice_payment_map(self.company, [invoice])[invoice.pk]["remaining_amount"], Decimal("0")
         )
+
+    def test_old_bounce_does_not_restore_a_superseded_clearance(self):
+
+        self._assert_superseded_clearance_refused()
+
+    def test_backfill_protects_existing_superseded_clearance(self):
+        self._assert_superseded_clearance_refused(use_legacy_data=True)
+
+    def _assert_superseded_clearance_refused(self, *, use_legacy_data=False):
+        self.customer.opening_balance = Decimal("8000")
+        self.customer.save(update_fields=["opening_balance"])
+        cheque = self._cheque(number="REV-SUPERSEDED", branch=self.branch1, account=self.bank1, amount="8000")
+        initial_bank = TreasuryAccount.objects.get(pk=self.bank1.pk).current_balance
+        clear_cheque(cheque, user=self.admin)
+        first_receipt_id = cheque.clearance_receipt_id
+        bounce_cheque(cheque, user=self.admin)
+        old_bounce = cheque.reversal_entry
+        clear_cheque(cheque, user=self.admin)
+        latest_receipt_id = cheque.clearance_receipt_id
+        if use_legacy_data:
+            ChequeClearance.objects.filter(cheque=cheque).delete()
+            migration = import_module("cheques.migrations.0005_chequeclearance").Migration
+            with connection.schema_editor(atomic=False) as schema_editor:
+                schema_editor.execute(migration.operations[-1].sql)
+            self.assertEqual(ChequeClearance.objects.filter(cheque=cheque).count(), 2)
+
+        error = None
+        try:
+            reverse_journal(old_bounce, created_by=self.admin)
+        except ValueError as exc:
+            error = str(exc)
+        delta = TreasuryAccount.objects.get(pk=self.bank1.pk).current_balance - initial_bank
+        receivable = sum(
+            debit - credit
+            for debit, credit in JournalLine.objects.filter(
+                entry__company=self.company,
+                account__code="1100",
+            ).values_list("debit", "credit")
+        )
+        effective_receipts = CustomerReceipt.objects.filter(
+            pk__in=[first_receipt_id, latest_receipt_id],
+            status=CustomerReceipt.Status.POSTED,
+        ).count()
+        self.assertEqual((delta, receivable, effective_receipts), (Decimal("8000"), Decimal("-8000"), 1))
+        self.assertIn("تحصيل شيك قديم", error or "")
+        cheque.refresh_from_db()
+        self.assertEqual(cheque.clearance_receipt_id, latest_receipt_id)
+        self.assertEqual(cheque.status, Cheque.Status.CLEARED)
 
     def test_reversing_bounce_restores_cleared_cheque_and_supplier_payment(self):
         cheque = self._cheque(

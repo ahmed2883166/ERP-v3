@@ -22,6 +22,7 @@ from .models import (
     OwnerAdvance,
     OwnerAgreement,
     OwnerClaim,
+    OwnerClaimSettlement,
     OwnerProfile,
     OwnerSettlement,
     RoutePrice,
@@ -41,6 +42,7 @@ from .services import (
     compute_waybill_amounts,
     insurance_balance,
     lookup_route_price,
+    owner_claim_shipper_outstanding,
     post_trip_expense,
     refresh_waybill_snapshots,
 )
@@ -487,6 +489,17 @@ class TripSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerialize
             raise serializers.ValidationError(
                 {"branch": "الرحلة عليها مصروفات مرحّلة على فرعها الحالي — لا تُنقل لفرع آخر فينفصل الإيراد عن المصروف."}
             )
+        # الحالة مسار أمامي: COMPLETED نهائية. الرجوع منها إلى PLANNED أو
+        # IN_PROGRESS يعيد فتح رحلة قُرئ إيرادها وصُرفت مصروفاتها، فتُحسب
+        # مرتين في تقارير الربحية. التصحيح بعكس المصروفات أو بإلغاء صريح.
+        if inst is not None and "status" in attrs and attrs["status"] != inst.status:
+            if inst.status == Trip.Status.COMPLETED and attrs["status"] in (
+                Trip.Status.PLANNED,
+                Trip.Status.IN_PROGRESS,
+            ):
+                raise serializers.ValidationError(
+                    {"status": "الرحلة مكتملة — لا تعود مخططة أو جارية. اعكس مصروفاتها أو ألغِها صراحةً."}
+                )
         # رحلة عليها مصروفات مرحّلة: الإيراد والحالة والعربية والسائق والعميل
         # والتاريخ صارت لقطات رُحّل عليها المصروف، فتعديلها يجعل تقرير
         # ربحية الرحلات/العربيات يخالف الدفتر (رحلة ملغاة بإيراد 1 ومصروف
@@ -1246,6 +1259,44 @@ class OwnerClaimSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
     kind_display = serializers.CharField(source="get_kind_display", read_only=True)
     status_display = serializers.CharField(source="get_status_display", read_only=True)
     remaining = serializers.DecimalField(max_digits=14, decimal_places=2, read_only=True)
+    shipper = serializers.SerializerMethodField()
+    shipper_settlement = serializers.SerializerMethodField()
+    shipper_settlements = serializers.SerializerMethodField()
+    shipper_remaining = serializers.SerializerMethodField()
+
+    def get_shipper(self, obj):
+        """الشركة المشحون لها (معرّفها) — لاختيار فاتورة الخصم في شاشة المطالبات."""
+        return obj.waybill.shipper_id if obj.waybill_id else None
+
+    def _posted_settlements(self, obj):
+        if not obj.pk:
+            return []
+        if not hasattr(obj, "_posted_shipper_settlements"):
+            obj._posted_shipper_settlements = list(obj.settlements.filter(status=OwnerClaimSettlement.Status.POSTED))
+        return obj._posted_shipper_settlements
+
+    def get_shipper_settlements(self, obj):
+        return [
+            {
+                "id": settlement.pk,
+                "method": settlement.method,
+                "method_display": settlement.get_method_display(),
+                "amount": str(settlement.amount),
+                "write_off": str(settlement.write_off),
+                "settlement_date": settlement.settlement_date,
+                "sales_invoice": settlement.sales_invoice_id,
+            }
+            for settlement in self._posted_settlements(obj)
+        ]
+
+    def get_shipper_settlement(self, obj):
+        rows = self.get_shipper_settlements(obj)
+        return rows[0] if rows else None
+
+    def get_shipper_remaining(self, obj):
+        if obj.destination != OwnerClaim.Destination.SHIPPER:
+            return "0.00"
+        return f"{owner_claim_shipper_outstanding(obj, posted_settlements=self._posted_settlements(obj)):.2f}"
 
     def get_waybill_number(self, obj):
         # بوليصة مسودة بلا رقم تظهر «مسودة #<المعرّف>» لا فراغًا.
@@ -1259,6 +1310,7 @@ class OwnerClaimSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
             "branch",
             "waybill",
             "waybill_number",
+            "shipper",
             "shipper_name",
             "owner",
             "owner_name",
@@ -1267,6 +1319,9 @@ class OwnerClaimSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
             "amount",
             "amount_applied",
             "remaining",
+            "shipper_settlement",
+            "shipper_settlements",
+            "shipper_remaining",
             "reason",
             "deduction_source",
             "destination",

@@ -93,6 +93,46 @@ from .models import (
 CENT = Decimal("0.01")
 
 
+def _posted_return_lines_for_invoices(invoice_ids):
+    return SalesReturnLine.objects.filter(sales_return__status=SalesReturn.Status.POSTED).filter(
+        models_Q(sales_return__sales_invoice_id__in=invoice_ids)
+        | models_Q(sales_return__sales_invoice__isnull=True, invoice_line__invoice_id__in=invoice_ids)
+    )
+
+
+def remaining_sales_return_line_quantities(invoices):
+    """Available quantity per invoice line, regardless of the returns list filters."""
+    posted = [invoice for invoice in invoices if invoice.status == SalesInvoice.Status.POSTED]
+    if not posted:
+        return {}
+    linked, legacy = {}, {}
+    zero = Decimal("0")
+    records = (
+        _posted_return_lines_for_invoices([inv.pk for inv in posted])
+        .filter(sales_return__company_id=posted[0].company_id)
+        .values("product_id", "invoice_line_id", "invoice_line__invoice_id", "sales_return__sales_invoice_id")
+        .annotate(total=models_Sum("quantity"))
+    )
+    for record in records:
+        if record["invoice_line_id"]:
+            line_id = record["invoice_line_id"]
+            linked[line_id] = linked.get(line_id, zero) + record["total"]
+        else:
+            key = (record["sales_return__sales_invoice_id"], record["product_id"])
+            legacy[key] = legacy.get(key, zero) + record["total"]
+    remaining = {}
+    for invoice in posted:
+        # القديم قد يربط الفاتورة والصنف فقط، بلا سطر أو تشغيلة. اخصم تلك
+        # الكمية مرة واحدة من المتبقي للصنف، على أقدم سطر أولًا.
+        for line in sorted(invoice.lines.all(), key=lambda line: line.pk):
+            available = max(zero, line.quantity - linked.get(line.pk, zero))
+            key = (invoice.pk, line.product_id)
+            subtract = min(available, legacy.get(key, zero))
+            legacy[key] = legacy.get(key, zero) - subtract
+            remaining[line.pk] = available - subtract
+    return remaining
+
+
 def _movement_warehouse(company, product, source_type, source_id, kind=None):
     """مخزن حركة سابقة (لعكس/مرتجع يعيد إلى نفس المخزن الذي صُرف منه).
 
@@ -216,11 +256,37 @@ def compute_doc_totals(lines, invoice_discount=Decimal("0")):
     )
 
 
+def _invoice_posted_rate(invoice: SalesInvoice) -> Decimal | None:
+    """سعر الصرف الذي رُحّلت به الفاتورة، مقروءًا من قيدها لا من حقلها.
+
+    `exchange_rate` على الفاتورة حقل قابل للتعديل بعد الترحيل (تحديث سعر
+    العملة، تصحيح يدوي)، وقراءته لاحقًا عند المرتجع أو التسوية تُقيّم
+    المستند بسعر لم يُقيَّد به البيع فينفصل المستند عن الدليل. سطر المدينين
+    (1100) في قيد الفاتورة يحمل المبلغين بالأساسي والأجنبي معًا، فنسبتهما
+    هي السعر المرحّل نفسه — بلا اعتماد على أي حقل متغيّر.
+    """
+    entry = invoice.journal_entry if invoice.journal_entry_id else None
+    if entry is None:
+        return None
+    line = entry.lines.filter(account__code="1100").first()
+    if line is None:
+        return None
+    base = (line.debit or Decimal("0")) - (line.credit or Decimal("0"))
+    foreign = (line.debit_fc or Decimal("0")) - (line.credit_fc or Decimal("0"))
+    if base <= 0 or foreign <= 0:
+        return None
+    return (base / foreign).quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
+
+
 def _invoice_exchange_rate(invoice: SalesInvoice) -> Decimal:
-    """سعر تحويل مبالغ الفاتورة (ومنها بنود الإضافة/الخصم) للأساسي."""
+    """سعر تحويل مبالغ الفاتورة (ومنها بنود الإضافة/الخصم) للأساسي.
+
+    بعد الترحيل يُقرأ السعر من القيد (السعر الذي قُيّدت به فعلًا)؛ قبله من
+    حقل الفاتورة.
+    """
     if invoice.currency_id is None or invoice.currency_id == invoice.company.currency_id:
         return Decimal("1")
-    return Decimal(str(invoice.exchange_rate or "1"))
+    return _invoice_posted_rate(invoice) or Decimal(str(invoice.exchange_rate or "1"))
 
 
 def _converted_adjustment_total(adjustments, attr: str, rate: Decimal) -> Decimal:
@@ -459,6 +525,22 @@ def _net_allocations_by_refunds(rows, refunds, customer_id):
     return stored, leftover
 
 
+def _invoice_active_as_of_q(model, as_of_date):
+    """فواتير فعّالة حتى تاريخ: المرحّلة الآن، أو المعكوسة التي وقع عكسها بعده.
+
+    تقارير الأعمار «حتى تاريخ» كانت تقرأ POSTED وحدها، فالفاتورة التي
+    رُحّلت ثم عُكست لاحقًا تغيب عن كشف تاريخ يسبق العكس، مع أنها كانت
+    قائمة فعلًا في ذلك التاريخ — فيقلّ رصيد 1100/2000 في الكشف التاريخي
+    عن الأستاذ. العكس المؤرخ في يوم التقرير نفسه يُخرجها (قاعدة
+    entry_active_as_of نفسها).
+    """
+    if as_of_date is None:
+        return models_Q(status=model.Status.POSTED)
+    return models_Q(status=model.Status.POSTED) | models_Q(
+        status=model.Status.REVERSED, journal_entry__reversals__entry_date__gt=as_of_date
+    )
+
+
 def _customer_invoice_carrying_remaining(
     company, customer, as_of_date=None, branch=None, opening_balance=None, prefetched=None
 ):
@@ -500,12 +582,16 @@ def _customer_invoice_carrying_remaining(
     from django.db.models import F, Sum
     from django.db.models.functions import Coalesce
 
-    posted_qs = SalesInvoice.objects.filter(
-        company=company,
-        customer=customer,
-        payment_method=SalesInvoice.PaymentMethod.CREDIT,
-        status=SalesInvoice.Status.POSTED,
-    ).order_by("invoice_date", "id")
+    posted_qs = (
+        SalesInvoice.objects.filter(
+            company=company,
+            customer=customer,
+            payment_method=SalesInvoice.PaymentMethod.CREDIT,
+        )
+        .filter(_invoice_active_as_of_q(SalesInvoice, as_of_date))
+        .distinct()
+        .order_by("invoice_date", "id")
+    )
     if as_of_date is not None:
         posted_qs = posted_qs.filter(invoice_date__lte=as_of_date)
     if branch is not None:
@@ -685,11 +771,15 @@ def _carrying_prefetch(company, as_of_date=None, branch=None):
     from accounting.models import JournalEntry
 
     posted = defaultdict(list)
-    posted_qs = SalesInvoice.objects.filter(
-        company=company,
-        payment_method=SalesInvoice.PaymentMethod.CREDIT,
-        status=SalesInvoice.Status.POSTED,
-    ).order_by("invoice_date", "id")
+    posted_qs = (
+        SalesInvoice.objects.filter(
+            company=company,
+            payment_method=SalesInvoice.PaymentMethod.CREDIT,
+        )
+        .filter(_invoice_active_as_of_q(SalesInvoice, as_of_date))
+        .distinct()
+        .order_by("invoice_date", "id")
+    )
     if as_of_date is not None:
         posted_qs = posted_qs.filter(invoice_date__lte=as_of_date)
     if branch is not None:
@@ -1466,11 +1556,23 @@ def sales_invoice_payment_for(context, invoice):
     cache = context.setdefault("_sales_payment_map", {})
     key = invoice.customer_id
     if key not in cache:
-        # كل فواتير العميل لا الفاتورة المطلوبة وحدها: الخريطة
-        # تعيد المطلوب فقط، فبناء بفاتورة واحدة يجعل كل فاتورة
-        # تالية لنفس العميل ترجع أصفارًا من الذاكرة.
-        siblings = list(SalesInvoice.objects.filter(company_id=invoice.company_id, customer_id=key))
-        cache[key] = sales_invoice_payment_map(invoice.company, siblings or [invoice])
+        # خريطة محمّلة مسبقًا لعملاء الصفحة (قائمة الفواتير) — نفس
+        # الحساب بلا استعلامات لكل عميل، انظر _payment_map_prefetch.
+        prefetched = context.get("_sales_payment_prefetch")
+        if prefetched is not None and key not in prefetched.get("customers", {}):
+            prefetched = None
+        if prefetched is not None:
+            # فواتير العميل المرحّلة محمّلة مسبقًا: تُمرَّر كطلب بلا
+            # استعلام، لأن الخريطة تعيد المطلوب فقط — وبناءها بفاتورة
+            # واحدة يجعل بقية فواتير العميل ترجع أصفارًا من الذاكرة.
+            requested = list(prefetched["posted"].get(key, []))
+            if all(inv.pk != invoice.pk for inv in requested):
+                requested.append(invoice)
+            cache[key] = sales_invoice_payment_map(invoice.company, requested, prefetched=prefetched)
+        else:
+            # كل فواتير العميل لا الفاتورة المطلوبة وحدها (نفس السبب).
+            siblings = list(SalesInvoice.objects.filter(company_id=invoice.company_id, customer_id=key))
+            cache[key] = sales_invoice_payment_map(invoice.company, siblings or [invoice])
     return cache[key].get(
         invoice.pk,
         {
@@ -1930,7 +2032,11 @@ def post_sales_invoice(
             tracking = line.product.tracking_mode
             if tracking == Product.TrackingMode.BATCH:
                 validate_batch_for_sale(
-                    line.batch, product=line.product, branch=invoice.branch, quantity=qty_to_consume
+                    line.batch,
+                    product=line.product,
+                    branch=invoice.branch,
+                    quantity=qty_to_consume,
+                    on_date=invoice.invoice_date,
                 )
             elif tracking == Product.TrackingMode.SERIAL:
                 numbers = [row.serial.serial_number for row in line.serials.select_related("serial").all()]
@@ -3095,7 +3201,8 @@ def compute_return_totals(sales_return: SalesReturn) -> SalesReturn:
     from currency.services import split_invoice_totals
 
     invoice = sales_return.sales_invoice
-    rate = Decimal(str(invoice.exchange_rate or "1"))
+    # سعر الصرف المرحّل من قيد الفاتورة (باتش المرتجع الأجنبي + المانعين).
+    rate = _invoice_exchange_rate(invoice)
     sales_return.exchange_rate = rate
     sales_return.subtotal_fc = (subtotal + adj_total).quantize(CENT, rounding=ROUND_HALF_UP)
     sales_return.discount_total_fc = discount_total
@@ -3299,6 +3406,20 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
                 "مرتجع بيع بلا فاتورة أصل يتطلب اعتماد مدير — صلاحية الترحيل وحدها لا تكفي. "
                 "اربط المرتجع بفاتورته الأصلية، أو رحّله من حساب مدير يملك صلاحية اعتماد المبيعات."
             )
+    lines = list(sales_return.lines.select_related("product", "invoice_line__invoice").all())
+    if not lines:
+        raise ValueError("المرتجع بلا بنود.")
+    from currency.services import original_invoice_for_foreign_return
+
+    invoice = original_invoice_for_foreign_return(
+        sales_return.company,
+        sales_return.sales_invoice if sales_return.sales_invoice_id else None,
+        (line.invoice_line.invoice for line in lines if line.invoice_line_id),
+    )
+    if invoice is not None:
+        if invoice.company_id != sales_return.company_id:
+            raise ValueError("فاتورة البيع الأصلية لا تنتمي إلى شركة المرتجع.")
+        sales_return.sales_invoice = invoice
     # مرتجع فاتورة أجنبية: المدعوم هو الآجل (ذمة 1100). النقدية/البنك
     # بعملة أجنبية مسار آخر: الرد يخرج من خزينة بعملتها، وفرق العملة عليه
     # محقق (4710/5710) لا غير محقق (4720)، ويحتاج قراره واختباره وحده.
@@ -3315,9 +3436,6 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
     # المبيعات والمرتجعات والمخزون بين الفروع. يُفحص قبل أي حركة.
     if sales_return.sales_invoice_id is not None and sales_return.sales_invoice.branch_id != sales_return.branch_id:
         raise ValueError("فرع المرتجع لا يطابق فرع الفاتورة الأصلية — يُردّ المرتجع على فرع البيع نفسه.")
-    lines = list(sales_return.lines.select_related("product", "invoice_line__invoice").all())
-    if not lines:
-        raise ValueError("المرتجع بلا بنود.")
     # عميل المرتجع هو عميل الفاتورة الأصلية: مرتجع باسم عميل آخر يخصم
     # ذمة من لم يبع له أحد. يُفحص عند الترحيل لأن المسار الخدمي متاح
     # لمن أُنشئ مرتجعه خارج المسلسل.
@@ -3339,11 +3457,7 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
     # كلٌّ على حدة فوق المباع: السقف كان يقارن بمباع الفاتورة وحده.
     prior_returned = {}
     for row in (
-        SalesReturnLine.objects.filter(sales_return__status=SalesReturn.Status.POSTED)
-        .filter(
-            models_Q(sales_return__sales_invoice_id__in=return_invoice_ids)
-            | models_Q(sales_return__sales_invoice__isnull=True, invoice_line__invoice_id__in=return_invoice_ids)
-        )
+        _posted_return_lines_for_invoices(return_invoice_ids)
         .exclude(sales_return=sales_return)
         .values("product_id", "quantity", "sales_return__sales_invoice_id", "invoice_line__invoice_id")
     ):
@@ -3619,7 +3733,6 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
         from currency.services import sales_invoice_carrying
 
         invoice = sales_return.sales_invoice
-        rate = Decimal(str(sales_return.exchange_rate or invoice.exchange_rate or "1"))
         net_sales_fc = (sales_return.subtotal_fc or Decimal("0")) - (sales_return.discount_total_fc or Decimal("0"))
         wht_fc = Decimal("0")
         if (invoice.wht_rate or Decimal("0")) > 0:
@@ -3635,7 +3748,6 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
                 )
             ar_decrease = (carrying_before - carrying_after).quantize(CENT, rounding=ROUND_HALF_UP)
             fx_reval_share = (ar_decrease - refund_total).quantize(CENT, rounding=ROUND_HALF_UP)
-        _ = rate
     journal_lines = []
     if product_net != 0:
         # الإيراد المعكوس على حساب إيراد كل صنف (منتج > فئة > 4000)،
@@ -3751,9 +3863,25 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
             "adjustments_detail",
             "tax_total",
             "total",
+            # لقطة العملة الأجنبية: الترحيل يعيد حساب الإجماليات، وإغفال
+            # حقولها هنا كان يتركها NULL في قاعدة البيانات ويُبقيها في
+            # الذاكرة وحدها — فتُقرأ المرتجعات الأجنبية بلا سعر صرف.
+            "exchange_rate",
+            "subtotal_fc",
+            "discount_total_fc",
+            "tax_total_fc",
+            "adjustments_tax_total_fc",
+            "total_fc",
             "journal_entry",
             "status",
             "number",
+            "sales_invoice",
+            "exchange_rate",
+            "subtotal_fc",
+            "discount_total_fc",
+            "adjustments_tax_total_fc",
+            "tax_total_fc",
+            "total_fc",
         ]
     )
     log_action(
@@ -5546,15 +5674,41 @@ def close_pos_session(session: PosSession, *, counted_cash, closed_by=None, bran
     # المتوقع (فرق وهمي)، وفاتورة أُنشئت في وردية ورُحّلت في التالية كانت
     # تُحسب في الورديتين. القبض يُقاس بـ`SalesPayment.created_at` (وقت
     # القبض نفسه)، والمرتجع بوقت ترحيل قيده، وحركات الخزينة بوقت إنشائها.
-    cash_sales = SalesPayment.objects.filter(
-        invoice__company=session.company,
-        invoice__branch=session.branch,
-        invoice__status=SalesInvoice.Status.POSTED,
-        method=SalesPayment.Method.CASH,
-        treasury_account_id=session.treasury_account_id,
-        created_at__gte=session.opened_at,
-        created_at__lte=now,
-    ).aggregate(total=models_Sum("amount"))["total"] or Decimal("0")
+    # وقت القبض = الأحدث بين وقت صف الدفعة ووقت ترحيل فاتورتها: فاتورة
+    # النقد/البنك يعيد `_sync_invoice_payments` كتابة دفعاتها عند الترحيل
+    # فتصير بصمة وقتها وقت القبض، أما المختلطة فدفعاتها تبقى كما أُنشئت في
+    # المسودة — فاتورة مختلطة كُتبت قبل الوردية ورُحّلت داخلها كانت نقديتها
+    # تسقط من المتوقع (فرق وهمي +النقدية، بند ٢/٩).
+    from accounting.models import JournalEntry as _JournalEntry
+
+    cash_payments = list(
+        SalesPayment.objects.filter(
+            invoice__company=session.company,
+            invoice__branch=session.branch,
+            invoice__status=SalesInvoice.Status.POSTED,
+            method=SalesPayment.Method.CASH,
+            treasury_account_id=session.treasury_account_id,
+            created_at__lte=now,
+        )
+    )
+    invoice_posted_at = dict(
+        _JournalEntry.objects.filter(
+            company=session.company,
+            source_type="sales_invoice",
+            source_id__in=[str(p.invoice_id) for p in cash_payments],
+        ).values_list("source_id", "created_at")
+    )
+    cash_sales = Decimal("0")
+    for payment in cash_payments:
+        received_at = payment.created_at
+        posted_at = invoice_posted_at.get(str(payment.invoice_id))
+        if posted_at is not None and (received_at is None or posted_at > received_at):
+            received_at = posted_at
+        if received_at is None:
+            # دفعة قديمة بلا وقت قبض ولا قيد فاتورة: لا تُنسَب لوردية.
+            continue
+        if session.opened_at <= received_at <= now:
+            cash_sales += payment.amount
     # المرتجع: تاريخ الترحيل (قيده) — مرتجع أُنشئ مسودةً في وردية ورُحّل في
     # التالية ينتمي للتالية، والمرتجع بلا قيد (بيانات قديمة) يُقاس بإنشائه.
     cash_returns = sum(
@@ -5565,7 +5719,8 @@ def close_pos_session(session: PosSession, *, counted_cash, closed_by=None, bran
                 branch=session.branch,
                 status=SalesReturn.Status.POSTED,
                 treasury_account=session.treasury_account,
-            ).filter(
+            )
+            .filter(
                 models_Q(
                     journal_entry__created_at__gte=session.opened_at,
                     journal_entry__created_at__lte=now,
@@ -5576,6 +5731,7 @@ def close_pos_session(session: PosSession, *, counted_cash, closed_by=None, bran
                     created_at__lte=now,
                 )
             )
+            .exclude(journal_entry__status="REVERSED")
         ),
         Decimal("0"),
     )
@@ -5587,24 +5743,63 @@ def close_pos_session(session: PosSession, *, counted_cash, closed_by=None, bran
 
     from treasury.models import TreasuryTransaction as _TreasuryTransaction
 
-    other_cash_receipts = _TreasuryTransaction.objects.filter(
+    # الحركة المعكوسة لا تخص الدرج حين وقع عكسها في الوردية نفسها: العكس
+    # يردّ النقد، فاحتساب الحركة الأصلية في «المدفوع» يُنقص المتوقع بمبلغ
+    # لم يخرج أصلًا (فرق وهمي +المبلغ). العكس يُكتب قيدًا مصدره
+    # `treasury_reversal` بمعرّف الحركة — ويُقرأ داخل زمن الوردية وحده،
+    # فقراءته لكل تاريخ الشركة كانت تمسح سجل العكس كله في كل إغلاق
+    # (بند ٣/٧)، وتُسقط حركة خرجت فعلًا في وردية أُغلقت بعد عكسها.
+    reversed_txn_ids = [
+        int(value)
+        for value in _JournalEntry.objects.filter(
+            company=session.company,
+            source_type="treasury_reversal",
+            created_at__gte=session.opened_at,
+            created_at__lte=now,
+        ).values_list("source_id", flat=True)
+        if str(value).isdigit()
+    ]
+    drawer_moves = _TreasuryTransaction.objects.filter(
         company=session.company,
         treasury_account=session.treasury_account,
-        kind=_TreasuryTransaction.Kind.RECEIPT,
         created_at__gte=session.opened_at,
         created_at__lte=now,
-    ).aggregate(total=_Sum("amount"))["total"] or Decimal("0")
+    ).exclude(pk__in=reversed_txn_ids)
+    other_cash_receipts = drawer_moves.filter(kind=_TreasuryTransaction.Kind.RECEIPT).aggregate(total=_Sum("amount"))[
+        "total"
+    ] or Decimal("0")
     # نقد خرج من الدرج خلال الوردية (مصروف مدفوع نقدًا، عهدة، سداد مورد):
     # كان لا يُطرح أبدًا، فالدرج يعدّ أقل من المتوقع بفرق وهمي في كل وردية
     # فيها صرف (بند ٢/٩).
-    drawer_payments = _TreasuryTransaction.objects.filter(
+    drawer_payments = drawer_moves.filter(kind=_TreasuryTransaction.Kind.PAYMENT).aggregate(total=_Sum("amount"))[
+        "total"
+    ] or Decimal("0")
+    # عكس حركة سبقت الوردية: النقد يعود إلى الدرج (عكس صرف) أو يخرج منه
+    # (عكس قبض) **داخل هذه الوردية**، والحركة الأصلية في وردية سابقة فلا
+    # يراها drawer_moves — بلا احتساب أثر العكس يظهر فرق وهمي بمبلغه
+    # (قبض 500 عُكس لاحقًا: ‎-500، وصرف 500 عُكس لاحقًا: +500).
+    prior_reversals = _TreasuryTransaction.objects.filter(
         company=session.company,
         treasury_account=session.treasury_account,
-        kind=_TreasuryTransaction.Kind.PAYMENT,
-        created_at__gte=session.opened_at,
-        created_at__lte=now,
-    ).aggregate(total=_Sum("amount"))["total"] or Decimal("0")
-    expected = session.opening_balance + cash_sales + other_cash_receipts - cash_returns - drawer_payments
+        pk__in=reversed_txn_ids,
+        created_at__lt=session.opened_at,
+    ).values_list("kind", "amount")
+    reversal_into_drawer = Decimal("0")
+    reversal_out_of_drawer = Decimal("0")
+    for kind, amount in prior_reversals:
+        if kind == _TreasuryTransaction.Kind.PAYMENT:
+            reversal_into_drawer += amount
+        elif kind == _TreasuryTransaction.Kind.RECEIPT:
+            reversal_out_of_drawer += amount
+    expected = (
+        session.opening_balance
+        + cash_sales
+        + other_cash_receipts
+        + reversal_into_drawer
+        - cash_returns
+        - drawer_payments
+        - reversal_out_of_drawer
+    )
     session.expected_cash = expected.quantize(CENT, rounding=ROUND_HALF_UP)
     session.counted_cash = counted_cash.quantize(CENT, rounding=ROUND_HALF_UP)
     session.cash_difference = (counted_cash - expected).quantize(CENT, rounding=ROUND_HALF_UP)
@@ -5637,6 +5832,8 @@ def close_pos_session(session: PosSession, *, counted_cash, closed_by=None, bran
             "opening_balance": str(session.opening_balance),
             "other_cash_receipts": str(other_cash_receipts),
             "drawer_payments": str(drawer_payments),
+            "reversal_into_drawer": str(reversal_into_drawer),
+            "reversal_out_of_drawer": str(reversal_out_of_drawer),
             "treasury_account": session.treasury_account_id,
             "branch": session.branch_id,
         },
@@ -5722,7 +5919,13 @@ def post_delivery_note(note: DeliveryNote, *, created_by=None, warehouse=None, l
         tracking = line.product.tracking_mode
         serial_rows = []
         if tracking == Product.TrackingMode.BATCH:
-            validate_batch_for_sale(line.batch, product=line.product, branch=note.branch, quantity=line.quantity)
+            validate_batch_for_sale(
+                line.batch,
+                product=line.product,
+                branch=note.branch,
+                quantity=line.quantity,
+                on_date=note.delivery_date,
+            )
         elif tracking == Product.TrackingMode.SERIAL:
             serial_rows = validate_serials_for_sale(
                 company=note.company,

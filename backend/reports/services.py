@@ -777,14 +777,17 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
     بفرعها؛ الرصيد الافتتاحي على مستوى الشركة بلا فرع فيُستبعد من
     أعمار فرع واحد ويظهر في «كل الفروع» فقط.
     """
+    from retail.services import _invoice_active_as_of_q
+
     invoices = list(
         SalesInvoice.objects.filter(
             company=company,
-            status=SalesInvoice.Status.POSTED,
             invoice_date__lte=as_of_date,
             **({"branch": branch} if branch is not None else {}),
         )
+        .filter(_invoice_active_as_of_q(SalesInvoice, as_of_date))
         .select_related("customer")
+        .distinct()
         .order_by("invoice_date", "id")
     )
     # الأرصدة بالقيمة الدفترية (لا بالنقد): مساعد القيمة الدفترية
@@ -872,22 +875,41 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
     # بصافي خصم المنبع؛ المربوطة بفاتورة خصمها المساعد أصلًا من
     # مستحقها. مرتجع الخزينة ردّ نقدًا ولم يمس 1100 فلا يدخل —
     # بنفس شروط customer_outstanding وكشف العميل.
-    from retail.services import sales_return_net_amount
+    from retail.services import entry_active_as_of, sales_return_net_amount
 
-    returns = (
+    # المرتجع المعكوس كان فعّالًا قبل تاريخ عكسه: استبعاده من كل تاريخ
+    # كان يفصل الأعمار عن الدفتر بمبلغ المرتجع في التواريخ السابقة
+    # للعكس (بند ٣/٣). نضيف المعكوس بنفس منطق مرتجعات الفواتير المربوطة
+    # في _carrying_prefetch: فعّال حتى تاريخ العكس ثم يسقط.
+    unlinked_returns = list(
         SalesReturn.objects.filter(
             company=company,
-            status=SalesReturn.Status.POSTED,
+            status__in=(SalesReturn.Status.POSTED, SalesReturn.Status.REVERSED),
             return_date__lte=as_of_date,
             sales_invoice__isnull=True,
             treasury_account__isnull=True,
             **({"branch": branch} if branch is not None else {}),
         )
-        .filter(journal_entry__status="POSTED")
-        .select_related("sales_invoice")
+        .filter(Q(journal_entry__isnull=True) | Q(journal_entry__status__in=EFFECTIVE_STATUSES))
+        .select_related("journal_entry")
         .order_by("return_date", "id")
     )
-    for ret in returns:
+    reversed_present = any(
+        ret.status == SalesReturn.Status.REVERSED
+        or (ret.journal_entry_id and ret.journal_entry.status == JournalEntry.Status.REVERSED)
+        for ret in unlinked_returns
+    )
+    return_flips = (
+        journal_reversal_flips([ret.journal_entry_id for ret in unlinked_returns]) if reversed_present else {}
+    )
+    for ret in unlinked_returns:
+        if not entry_active_as_of(
+            ret.journal_entry_id,
+            return_flips,
+            as_of_date,
+            entry_status=ret.journal_entry.status if ret.journal_entry_id else None,
+        ):
+            continue
         _allocate(ret.customer_id, sales_return_net_amount(ret))
 
     # التحصيلات استهلكها مساعد القيمة الدفترية أصلًا (مخصصة على
@@ -1245,19 +1267,22 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
     الرصيد الافتتاحي أولًا (أقدم دين)؛ والرصيد الافتتاحي المتبقي يُدرج
     في شريحة 90+ يومًا. المتأخر = أرصدة فواتير تجاوزت تاريخ استحقاقها.
     """
+    from purchasing.services import _invoice_active_as_of_q as _purchase_invoice_active_as_of_q
+
     invoices = list(
         PurchaseInvoice.objects.filter(
             company=company,
-            status=PurchaseInvoice.Status.POSTED,
             invoice_date__lte=as_of_date,
             **({"branch": branch} if branch is not None else {}),
         )
+        .filter(_purchase_invoice_active_as_of_q(PurchaseInvoice, as_of_date))
         .select_related("supplier")
+        .distinct()
         .order_by("invoice_date", "id")
     )
     # الأرصدة بالقيمة الدفترية (لا بالنقد) — مرآة ar_aging: مساعد
     # القيمة الدفترية يطابق 2000.
-    from purchasing.services import _invoice_carrying_remaining
+    from purchasing.services import _invoice_carrying_remaining, _purchase_carrying_prefetch
 
     partner_ids = {inv.supplier_id for inv in invoices}
     # PP-01: مستحق تكاليف إضافية قد لا يكون مورّد أي فاتورة (ناقل).
@@ -1281,20 +1306,45 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
     balances = {}
     landed_rows = []
     opening_remaining = {}
+    # بيانات محمّلة مرة واحدة لكل المورّدين بدل استعلامات لكل مورّد (N+1)
+    # — نفس الحساب بالحرف، انظر _purchase_carrying_prefetch.
+    carrying_prefetch = _purchase_carrying_prefetch(company, as_of_date=as_of_date, branch=branch)
+    # تاريخ سريان الرصيد الافتتاحي وقيمة ما قبل التقرير — استعلامان
+    # لكل المورّدين بدل استعلامين لكل مورّد (مرآة ar_aging).
+    opening_effective, opening_future_delta = (
+        _opening_data_prefetch(company, "supplier", partner_ids, as_of_date) if branch is None else ({}, {})
+    )
     for sup in Supplier.objects.filter(company=company, pk__in=partner_ids):
-        historical_opening = _opening_balance_as_of(company, "supplier", sup, as_of_date) if branch is None else None
+        # تعديل افتتاحي مؤرخ بعد التقرير لا يغيّر أعمار تاريخ سابق له.
+        # الدالتان المجمّعتان تعطيان فرق (مدين − دائن)؛ رصيد المورّد
+        # افتتاحي دائن، فالإشارة معكوسة عن جانب العملاء.
+        historical_opening = (
+            (sup.opening_balance or Decimal("0")) + opening_future_delta.get(sup.pk, Decimal("0"))
+            if branch is None
+            else None
+        )
         carrying = _invoice_carrying_remaining(
-            company, sup, as_of_date=as_of_date, branch=branch, opening_balance=historical_opening
+            company,
+            sup,
+            as_of_date=as_of_date,
+            branch=branch,
+            opening_balance=historical_opening,
+            prefetched=carrying_prefetch,
         )
         opening_consumed = carrying.pop("_opening_consumed", Decimal("0"))
         landed_rows.extend(carrying.pop("_landed_remaining", []))
-        opening_remaining[sup.pk] = (
-            _opening_remaining_as_of(
-                company, "supplier_opening", sup, as_of_date, opening_consumed, opening_balance=historical_opening
+        if branch is None:
+            effective_date = opening_effective.get(sup.pk)
+            if effective_date is None:
+                created = getattr(sup, "created_at", None)
+                effective_date = created.date() if created else None
+            opening_remaining[sup.pk] = (
+                Decimal("0")
+                if (effective_date is not None and as_of_date < effective_date)
+                else historical_opening - opening_consumed
             )
-            if branch is None
-            else Decimal("0")
-        )
+        else:
+            opening_remaining[sup.pk] = Decimal("0")
         for inv_id, row in carrying.items():
             # مفاتيح مساعدة تبدأ بشرطة سفلية (_opening_consumed،
             # _refund_leftover) ليست فواتير ولا تُفكَّك.
@@ -1442,10 +1492,20 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
 
     total = sum(buckets.values(), Decimal("0"))
     # مرآة جانب العملاء: فائض سداد بعد مرتجع مقدم للمورّد.
-    from purchasing.services import purchase_invoice_payment_map
+    from purchasing.services import _purchase_payment_map_prefetch, purchase_invoice_payment_map
 
     excess_map = (
-        purchase_invoice_payment_map(company, invoices, as_of_date=as_of_date, branch=branch) if invoices else {}
+        purchase_invoice_payment_map(
+            company,
+            invoices,
+            as_of_date=as_of_date,
+            branch=branch,
+            prefetched=_purchase_payment_map_prefetch(
+                company, {inv.supplier_id for inv in invoices}, as_of_date=as_of_date, branch=branch
+            ),
+        )
+        if invoices
+        else {}
     )
     per_supplier_advances = {}
     for inv in invoices:
@@ -3858,6 +3918,55 @@ def _medical_tax_totals(company, date_from, date_to, branch=None):
     }
 
 
+def _restaurant_tax_totals(company, date_from, date_to, branch=None):
+    """ضريبة طلبات المطعم المدفوعة ومرتجعاتها — مخرجات.
+
+    طلب المطعم المدفوع يرحّل ضريبته على 2100 مع قبض الخزينة، لكنه لم يكن
+    داخل الإقرار: لا مصدر يقرأه، فرصيد 2100 يزيد بصافي الإقرار بالمبلغ
+    نفسه، ثم يدخل إقرار الشهر التالي افتتاحيًا — فتظهر الضريبة في الشهر
+    التالي دائمًا بدل شهرها.
+
+    تاريخ الطلب هو تاريخ حركة القبض (نفس تاريخ قيد 2100) فتطابق الشهر
+    القيد ولا تختلق تاريخًا جديدًا. المرتجع يُخصم في شهر تاريخه هو، كما
+    تفعل مرتجعات المبيعات.
+    """
+    from restaurant.models import RestaurantOrder, RestaurantOrderReturn
+
+    paid_statuses = (
+        RestaurantOrder.Status.PAID,
+        RestaurantOrder.Status.PARTIALLY_RETURNED,
+        RestaurantOrder.Status.RETURNED,
+    )
+    orders = RestaurantOrder.objects.filter(
+        company=company,
+        status__in=paid_statuses,
+        treasury_transaction__isnull=False,
+        treasury_transaction__transaction_date__gte=date_from,
+        treasury_transaction__transaction_date__lte=date_to,
+    )
+    if branch is not None:
+        orders = orders.filter(branch=branch)
+    orders_agg = orders.aggregate(count=Count("id"), subtotal=Sum("subtotal"), tax=Sum("tax_total"))
+    returns = RestaurantOrderReturn.objects.filter(
+        order__company=company,
+        return_date__gte=date_from,
+        return_date__lte=date_to,
+    )
+    if branch is not None:
+        returns = returns.filter(order__branch=branch)
+    returns_agg = returns.aggregate(count=Count("id"), subtotal=Sum("subtotal"), tax=Sum("tax_total"))
+    subtotal = (orders_agg["subtotal"] or Decimal("0")) - (returns_agg["subtotal"] or Decimal("0"))
+    tax = (orders_agg["tax"] or Decimal("0")) - (returns_agg["tax"] or Decimal("0"))
+    return {
+        "count": (orders_agg["count"] or 0) - (returns_agg["count"] or 0),
+        "orders": orders_agg["count"] or 0,
+        "returns": returns_agg["count"] or 0,
+        "subtotal": subtotal.quantize(CENT, rounding=ROUND_HALF_UP),
+        "tax": tax.quantize(CENT, rounding=ROUND_HALF_UP),
+        "returns_tax": (returns_agg["tax"] or Decimal("0")).quantize(CENT, rounding=ROUND_HALF_UP),
+    }
+
+
 def _sales_tax_monthly(company, date_from, date_to, branch=None):
     """ضريبة المخرجات/المدخلات شهريًا — المرتجع يُحسب في شهر تاريخه.
 
@@ -3900,6 +4009,40 @@ def _sales_tax_monthly(company, date_from, date_to, branch=None):
 
     add(SalesInvoice, "invoice_date", 1, "output_tax")
     add(SalesReturn, "return_date", -1, "output_tax")
+    # طلبات المطعم: ضريبتها على 2100 كفواتير المبيعات، وكانت خارج الإقرار
+    # كله فتدخل إقرار الشهر التالي افتتاحيًا. تُجمَّع في شهر تاريخ القبض
+    # (تاريخ قيد 2100 نفسه) والمرتجع في شهر تاريخه.
+    from restaurant.models import RestaurantOrder as _RO
+    from restaurant.models import RestaurantOrderReturn as _ROR
+
+    restaurant_orders = _RO.objects.filter(
+        company=company,
+        status__in=(_RO.Status.PAID, _RO.Status.PARTIALLY_RETURNED, _RO.Status.RETURNED),
+        treasury_transaction__isnull=False,
+        treasury_transaction__transaction_date__gte=date_from,
+        treasury_transaction__transaction_date__lte=date_to,
+    )
+    if branch is not None:
+        restaurant_orders = restaurant_orders.filter(branch=branch)
+    for row in (
+        restaurant_orders.values("treasury_transaction__transaction_date")
+        .annotate(tax=Sum("tax_total"))
+        .order_by("treasury_transaction__transaction_date")
+    ):
+        month = row["treasury_transaction__transaction_date"].strftime("%Y-%m")
+        bucket = months.setdefault(month, {"output_tax": Decimal("0"), "input_tax": Decimal("0")})
+        bucket["output_tax"] += row["tax"] or Decimal("0")
+    restaurant_returns = _ROR.objects.filter(
+        order__company=company,
+        return_date__gte=date_from,
+        return_date__lte=date_to,
+    )
+    if branch is not None:
+        restaurant_returns = restaurant_returns.filter(order__branch=branch)
+    for row in restaurant_returns.values("return_date").annotate(tax=Sum("tax_total")).order_by("return_date"):
+        month = row["return_date"].strftime("%Y-%m")
+        bucket = months.setdefault(month, {"output_tax": Decimal("0"), "input_tax": Decimal("0")})
+        bucket["output_tax"] -= row["tax"] or Decimal("0")
     # فواتير الزيارات الطبية: ضريبتها على 2100 كفواتير المبيعات تمامًا،
     # فتظهر في شهرها بلا حاجة لمصدر آخر.
     from medical.models import VisitInvoice as _MVI
@@ -3984,6 +4127,94 @@ def _purchase_tax_split_for_doc(doc, model):
     }
 
 
+def _restaurant_tax_totals(company, date_from, date_to, branch=None) -> dict:
+    """ضريبة طلبات المطعم على 2100 داخل الفترة — من قيود الخزينة المرتبطة بها.
+
+    طلب المطعم يرحّل ضريبته إلى 2100 بقيد قبض خزينة، والمرتجع والإلغاء
+    يعكسانها بقيد صرف. إقرار القيمة المضافة كان يُبنى من مستندات المبيعات
+    وحدها (فواتير/مرتجعات/مستخلصات/طبية)، فطلب المطعم لم يدخل مخرجات شهره
+    إطلاقًا: ضريبته تقف في 2100 فتظهر كرصيد افتتاحي في إقرار الشهر التالي
+    فقط — ضريبة شهر تُعلن في شهر آخر.
+
+    المصدر هو الدفتر لا المستند: مجموع (دائن − مدين) على 2100 في قيود
+    الخزينة التابعة لطلب/مرتجع/إلغاء طلب مطعم داخل الفترة. بذلك يدخل
+    القبض والمرتجع والإلغاء بنفس إشاراتها في الدفتر، بلا حساب مكرر.
+
+    المفاتيح الإضافية كلها من نفس القيود لا من المستندات:
+    ``orders`` و``returns`` أعداد مستندات مختلفة ظاهرة في القيود،
+    و``subtotal`` إيراد 4000 في القيود نفسها (الطلب يرحّل الإيراد على
+    4000 والضريبة على 2100 في قيد واحد)، و``returns_tax`` الجزء الضريبي
+    من قيود المرتجعات والإلغاءات.
+    """
+    from accounting.services import EFFECTIVE_STATUSES, get_or_create_account
+    from treasury.models import TreasuryTransaction
+
+    empty = {
+        "count": 0,
+        "orders": 0,
+        "returns": 0,
+        "subtotal": ZERO,
+        "tax": ZERO,
+        "returns_tax": ZERO,
+    }
+    account = get_or_create_account(company, "2100")
+    revenue = get_or_create_account(company, "4000")
+    transactions = TreasuryTransaction.objects.filter(company=company).filter(
+        Q(restaurant_order__isnull=False)
+        | Q(restaurant_order_return__isnull=False)
+        | Q(restaurant_order_cancellation__isnull=False)
+    )
+    if branch is not None:
+        transactions = transactions.filter(journal_entry__branch=branch)
+    # القيد مرتبط بالحركة بعمود المفتاح لا بوسم المصدر: قيود الخزينة
+    # تُوسم source_type="treasury_transaction" بلا source_id، فالربط من
+    # الحركة إلى قيدها (journal_entry_id) هو الطريق الصحيح.
+    rows = list(transactions.values("id", "journal_entry_id", "restaurant_order", "restaurant_order_return"))
+    entry_ids = sorted({row["journal_entry_id"] for row in rows if row["journal_entry_id"]})
+    if not entry_ids:
+        return empty
+    # المرتجع والإلغاء لهما إشارة معاكسة في الدفتر، ويُفصلان هنا للعرض.
+    reversing_entries = {
+        row["journal_entry_id"]
+        for row in rows
+        if row["journal_entry_id"] and (row["restaurant_order_return"] or not row["restaurant_order"])
+    }
+    totals = (
+        JournalLine.objects.filter(
+            entry__company=company,
+            entry__status__in=EFFECTIVE_STATUSES,
+            entry_id__in=entry_ids,
+            # تاريخ القيد هو تاريخ الحركة: ضريبة الشهر تدخل شهرها وحده.
+            entry__entry_date__gte=date_from,
+            entry__entry_date__lte=date_to,
+            account_id__in=[account.pk, revenue.pk],
+        )
+        .values("entry_id", "account_id")
+        .annotate(credit=Sum("credit"), debit=Sum("debit"))
+    )
+    in_period = set()
+    tax = ZERO
+    subtotal = ZERO
+    returns_tax = ZERO
+    for row in totals:
+        in_period.add(row["entry_id"])
+        net = (row["credit"] or ZERO) - (row["debit"] or ZERO)
+        if row["account_id"] == account.pk:
+            tax += net
+            if row["entry_id"] in reversing_entries:
+                returns_tax += net
+        else:
+            subtotal += net
+    return {
+        "count": len(in_period),
+        "orders": len({row["restaurant_order"] for row in rows if row["restaurant_order"]}),
+        "returns": len({row["restaurant_order_return"] for row in rows if row["restaurant_order_return"]}),
+        "subtotal": subtotal.quantize(CENT, rounding=ROUND_HALF_UP),
+        "tax": tax.quantize(CENT, rounding=ROUND_HALF_UP),
+        "returns_tax": returns_tax.quantize(CENT, rounding=ROUND_HALF_UP),
+    }
+
+
 def sales_tax(company, date_from, date_to, branch=None) -> dict:
     """ملخص ضريبة المبيعات والمشتريات — من الضريبة المخزنة على الفواتير
     المرحّلة فقط (مسودة/معكوسة تُستبعد؛ المعكوسة أُلغي أثرها بقيد عكسي).
@@ -4002,7 +4233,8 @@ def sales_tax(company, date_from, date_to, branch=None) -> dict:
     purch_ret = _purchase_tax_split(PurchaseReturn, company, date_from, date_to, "return_date", branch=branch)
     contracting = _contracting_tax_totals(company, date_from, date_to, branch=branch)
     medical = _medical_tax_totals(company, date_from, date_to, branch=branch)
-    output_tax = sales["tax"] - sales_ret["tax"] + contracting["tax"] + medical["tax"]
+    restaurant = _restaurant_tax_totals(company, date_from, date_to, branch=branch)
+    output_tax = sales["tax"] - sales_ret["tax"] + contracting["tax"] + medical["tax"] + restaurant["tax"]
     input_tax = purch["recoverable"] - purch_ret["recoverable"]
     net = output_tax - input_tax
     return {
@@ -4026,6 +4258,14 @@ def sales_tax(company, date_from, date_to, branch=None) -> dict:
             "medical_invoices": medical["count"],
             "medical_subtotal": _money(medical["subtotal"]),
             "medical_tax": _money(medical["tax"]),
+            # ضريبة طلبات المطعم: تُرحَّل إلى 2100 بقيد خزينة، فتُقرأ من
+            # الدفتر داخل شهرها لا كرصيد افتتاحي في الشهر التالي.
+            "restaurant_orders": restaurant["count"],
+            "restaurant_orders_distinct": restaurant["orders"],
+            "restaurant_returns": restaurant["returns"],
+            "restaurant_subtotal": _money(restaurant["subtotal"]),
+            "restaurant_tax": _money(restaurant["tax"]),
+            "restaurant_returns_tax": _money(restaurant["returns_tax"]),
             "net_output_tax": _money(output_tax),
         },
         "input": {
@@ -4355,12 +4595,17 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
         return out
 
     if partner_type == "customer":
-        invoices = SalesInvoice.objects.filter(
-            company=company,
-            customer=partner,
-            payment_method=SalesInvoice.PaymentMethod.CREDIT,
-            status=SalesInvoice.Status.POSTED,
-            **({"branch": branch} if branch is not None else {}),
+        # المعكوسة داخلة بقيد عكسها: الفاتورة كانت فعّالة من تاريخها حتى
+        # تاريخ العكس، فاستبعادها كليًا يُسقطها من كشف الشهر القديم نفسه
+        # ويجعل الكشف التاريخي لا يطابق ميزان مراجعة الشهر كما في تاريخه.
+        invoices = list(
+            SalesInvoice.objects.filter(
+                company=company,
+                customer=partner,
+                payment_method=SalesInvoice.PaymentMethod.CREDIT,
+                status__in=(SalesInvoice.Status.POSTED, SalesInvoice.Status.REVERSED),
+                **({"branch": branch} if branch is not None else {}),
+            )
         )
         returns = (
             SalesReturn.objects.filter(
@@ -4388,7 +4633,8 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
             .select_related("treasury_transaction__journal_entry")
         )
         doc_flips = journal_reversal_flips(
-            [ret.journal_entry_id for ret in returns]
+            [inv.journal_entry_id for inv in invoices]
+            + [ret.journal_entry_id for ret in returns]
             + [
                 rcpt.treasury_transaction.journal_entry_id if rcpt.treasury_transaction_id else None
                 for rcpt in receipts
@@ -4396,7 +4642,19 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
         )
         opening = opening_base if branch is None else Decimal("0")
         opening += sum(
-            ((inv.total - (inv.wht_amount or Decimal("0"))) for inv in invoices.filter(invoice_date__lt=date_from)),
+            (
+                delta
+                for inv in invoices
+                for move_date, delta, _label in _moves(
+                    doc_flips,
+                    inv.journal_entry_id,
+                    inv.invoice_date,
+                    inv.total - (inv.wht_amount or Decimal("0")),
+                    "فاتورة مبيعات",
+                    "عكس فاتورة مبيعات",
+                )
+                if move_date < date_from
+            ),
             Decimal("0"),
         )
         opening += sum(
@@ -4614,9 +4872,23 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
             (delta for ev_date, _o, _t, _n, delta in all_advance_events if ev_date < date_from), Decimal("0")
         )
         advance_events.extend(ev for ev in all_advance_events if date_from <= ev[0] <= date_to)
-        for inv in invoices.filter(invoice_date__gte=date_from, invoice_date__lte=date_to):
+        for inv in invoices:
             amount = inv.total - (inv.wht_amount or Decimal("0"))
-            events.append((inv.invoice_date, 1, "فاتورة مبيعات", inv.number, amount, Decimal("0"), amount))
+            for move_date, delta, label in _moves(
+                doc_flips, inv.journal_entry_id, inv.invoice_date, amount, "فاتورة مبيعات", "عكس فاتورة مبيعات"
+            ):
+                if date_from <= move_date <= date_to:
+                    events.append(
+                        (
+                            move_date,
+                            1,
+                            label,
+                            inv.number,
+                            delta if delta > 0 else Decimal("0"),
+                            -delta if delta < 0 else Decimal("0"),
+                            delta,
+                        )
+                    )
         for ret in returns:
             for move_date, delta, label in _moves(
                 doc_flips, ret.journal_entry_id, ret.return_date, -_return_net(ret), "مرتجع مبيعات", "عكس مرتجع مبيعات"
@@ -4784,11 +5056,14 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                 )
             )
     else:
-        invoices = PurchaseInvoice.objects.filter(
-            company=company,
-            supplier=partner,
-            status=PurchaseInvoice.Status.POSTED,
-            **({"branch": branch} if branch is not None else {}),
+        # المعكوسة داخلة بقيد عكسها — نفس منطق فواتير العميل أعلاه.
+        invoices = list(
+            PurchaseInvoice.objects.filter(
+                company=company,
+                supplier=partner,
+                status__in=(PurchaseInvoice.Status.POSTED, PurchaseInvoice.Status.REVERSED),
+                **({"branch": branch} if branch is not None else {}),
+            )
         )
         returns = (
             PurchaseReturn.objects.filter(
@@ -4815,12 +5090,25 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
             .select_related("treasury_transaction__journal_entry")
         )
         doc_flips = journal_reversal_flips(
-            [ret.journal_entry_id for ret in returns]
+            [inv.journal_entry_id for inv in invoices]
+            + [ret.journal_entry_id for ret in returns]
             + [pay.treasury_transaction.journal_entry_id if pay.treasury_transaction_id else None for pay in payments]
         )
         opening = opening_base if branch is None else Decimal("0")
         opening += sum(
-            ((inv.total - (inv.wht_amount or Decimal("0"))) for inv in invoices.filter(invoice_date__lt=date_from)),
+            (
+                delta
+                for inv in invoices
+                for move_date, delta, _label in _moves(
+                    doc_flips,
+                    inv.journal_entry_id,
+                    inv.invoice_date,
+                    inv.total - (inv.wht_amount or Decimal("0")),
+                    "فاتورة شراء",
+                    "عكس فاتورة شراء",
+                )
+                if move_date < date_from
+            ),
             Decimal("0"),
         )
         opening += sum(
@@ -4922,9 +5210,23 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
             events.append(
                 (row.refund_date, 1, "استرداد نقدي من المورّد", row.number, Decimal("0"), row.amount, row.amount)
             )
-        for inv in invoices.filter(invoice_date__gte=date_from, invoice_date__lte=date_to):
+        for inv in invoices:
             amount = inv.total - (inv.wht_amount or Decimal("0"))
-            events.append((inv.invoice_date, 1, "فاتورة شراء", inv.number, Decimal("0"), amount, amount))
+            for move_date, delta, label in _moves(
+                doc_flips, inv.journal_entry_id, inv.invoice_date, amount, "فاتورة شراء", "عكس فاتورة شراء"
+            ):
+                if date_from <= move_date <= date_to:
+                    events.append(
+                        (
+                            move_date,
+                            1,
+                            label,
+                            inv.number,
+                            Decimal("0") if delta >= 0 else -delta,
+                            delta if delta >= 0 else Decimal("0"),
+                            delta,
+                        )
+                    )
         for ret in returns:
             for move_date, delta, label in _moves(
                 doc_flips, ret.journal_entry_id, ret.return_date, -_return_net(ret), "مرتجع مورّد", "عكس مرتجع مورّد"

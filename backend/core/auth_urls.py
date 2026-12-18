@@ -78,6 +78,21 @@ class LoginWithUserView(ObtainAuthToken):
             )
             response["Retry-After"] = str(remaining)
             return response
+        # حجز المحاولة قبل فحص كلمة المرور: الفحص وحده كان يُقرأ فقط، فطلبات
+        # متوازية على الحساب نفسه تمر كلها قبل أن يسجّل أيها فشله. الحجز
+        # ذريّ فالمحاولة الزائدة عن الحد تُرفض فورًا.
+        try:
+            reserved_seconds = login_security.reserve_attempt(username, ip)
+        except Exception:
+            return _throttle_unavailable("reserve")
+        if reserved_seconds:
+            login_security.record_blocked_attempt(username, ip, reserved_seconds)
+            response = Response(
+                {"detail": "محاولات دخول فاشلة كثيرة. حاول مرة أخرى بعد قليل.", "retry_after": reserved_seconds},
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+            response["Retry-After"] = str(reserved_seconds)
+            return response
         serializer = self.serializer_class(data=request.data, context={"request": request})
         try:
             serializer.is_valid(raise_exception=True)
@@ -88,7 +103,7 @@ class LoginWithUserView(ObtainAuthToken):
 
             known = User.objects.filter(username__iexact=username.strip()).first() if username.strip() else None
             try:
-                login_security.record_failure(username, ip, user=known)
+                login_security.record_failure(username, ip, user=known, reserved=True)
             except Exception:
                 return _throttle_unavailable("record")
             return Response(exc.detail, status=status.HTTP_400_BAD_REQUEST)

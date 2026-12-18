@@ -166,3 +166,12 @@ class Cheque(models.Model):
             self.status in (self.Status.PENDING, self.Status.UNDER_COLLECTION, self.Status.DUE)
             and self.due_date < timezone.localdate()
         )
+
+
+class ChequeClearance(models.Model):
+    """Permanent link from a cheque to each clearance's original journal."""
+
+    cheque = models.ForeignKey(Cheque, on_delete=models.CASCADE, related_name="clearances")
+    journal_entry = models.OneToOneField(
+        "accounting.JournalEntry", on_delete=models.CASCADE, related_name="cheque_clearance"
+    )

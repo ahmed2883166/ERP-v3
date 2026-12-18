@@ -47,23 +47,28 @@ def _make_role(company, code, name_ar, pairs):
 
 
 class CompanyWideAdminTests(TestCase):
-    def setUp(self):
-        self.company, self.main_branch, self.admin = make_company()
-        self.branch2 = Branch.objects.create(company=self.company, name="فرع ثانٍ")
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.main_branch, cls.admin = make_company()
+        cls.branch2 = Branch.objects.create(company=cls.company, name="فرع ثانٍ")
         # مدير فرع: كل صلاحيات الإدارة العادية داخل فرعه — وبلا core:branch_all.
-        role = _make_role(self.company, "branch_admin", "مدير فرع", BRANCH_ADMIN_PERMISSIONS)
-        self.branch_admin = User.objects.create_user(
+        role = _make_role(cls.company, "branch_admin", "مدير فرع", BRANCH_ADMIN_PERMISSIONS)
+        cls.branch_admin = User.objects.create_user(
             username="branch-admin",
             password="pass12345",
             role=User.Role.VIEWER,
-            company=self.company,
-            branch=self.branch2,
+            company=cls.company,
+            branch=cls.branch2,
         )
-        assign_role(self.branch_admin, role, self.company, self.branch2)
+        assign_role(cls.branch_admin, role, cls.company, cls.branch2)
+
+    def setUp(self):
         self.branch_client = APIClient()
         self.branch_client.force_authenticate(user=self.branch_admin)
         self.admin_client = APIClient()
         self.admin_client.force_authenticate(user=self.admin)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.branch_admin.refresh_from_db()
 
     # ── الفروع ────────────────────────────────────────────────────
     def test_branch_admin_cannot_create_branch(self):
@@ -205,25 +210,29 @@ class CompanyWideAdminTests(TestCase):
 class OtherCompanyDeniedTests(TestCase):
     """مستخدم شركة أخرى: لا يرى ولا يعدّل ولا يفعّل شيئًا في هذه الشركة."""
 
-    def setUp(self):
-        self.company, self.main_branch, self.admin = make_company()
-        self.branch2 = Branch.objects.create(company=self.company, name="فرع ثانٍ")
-        self.fy = self.company.fiscal_years.first()
-
-        self.other_company = create_company_with_setup(name="شركة أخرى")
-        activate_core_modules(self.other_company)
-        other_roles = seed_default_roles(self.other_company)
-        self.other_branch = self.other_company.branches.filter(is_main=True).first()
-        self.other_admin = User.objects.create_user(
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.main_branch, cls.admin = make_company()
+        cls.branch2 = Branch.objects.create(company=cls.company, name="فرع ثانٍ")
+        cls.fy = cls.company.fiscal_years.first()
+        cls.other_company = create_company_with_setup(name="شركة أخرى")
+        activate_core_modules(cls.other_company)
+        other_roles = seed_default_roles(cls.other_company)
+        cls.other_branch = cls.other_company.branches.filter(is_main=True).first()
+        cls.other_admin = User.objects.create_user(
             username="other-admin",
             password="pass12345",
             role=User.Role.ADMIN,
-            company=self.other_company,
-            branch=self.other_branch,
+            company=cls.other_company,
+            branch=cls.other_branch,
         )
-        assign_role(self.other_admin, other_roles["admin"], self.other_company, self.other_branch)
+        assign_role(cls.other_admin, other_roles["admin"], cls.other_company, cls.other_branch)
+
+    def setUp(self):
         self.other_client = APIClient()
         self.other_client.force_authenticate(user=self.other_admin)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.other_company.refresh_from_db()
 
     def test_other_company_cannot_see_or_touch_branches(self):
         resp = self.other_client.get("/api/core/branches/", format="json")

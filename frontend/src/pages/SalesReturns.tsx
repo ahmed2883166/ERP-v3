@@ -87,51 +87,38 @@ export default function SalesReturnsPage() {
     [companyId, debouncedSearch, status, dateFrom, dateTo],
   );
   const invoices = useLoad<SalesInvoice[]>(
-    () => apiGet<SalesInvoice[]>(`/retail/invoices/?company=${companyId}`),
-    [companyId],
+    () => isNew
+      ? apiGet<SalesInvoice[]>(`/retail/invoices/?company=${companyId}&status=POSTED&include_returnable=1`, { cache: false })
+      : Promise.resolve([]),
+    [companyId, isNew],
   );
   const reload = async () => {
     returns.setData(await apiGet<SalesReturn[]>(listUrl()));
   };
   const actions = useDocAction("/retail/returns", reload);
 
-  // (١٧ ديسمبر ٢٠٢٦) الحل الجذري يحتاج `returned_quantity` على سطر الفاتورة
-  // من الباك إند؛ هنا نحسبها من المرتجعات المرحّلة المحمّلة في الشاشة، وقد
-  // ينقص الحساب مرتجعًا قديمًا خارج نطاق الفلتر الحالي.
-  // الكمية المرتجعة فعلًا لكل سطر فاتورة، من المرتجعات المرحّلة المحمّلة.
-  // تعبئة البند بكامل كمية الفاتورة كانت تكرّر المرتجع نفسه فيُرفض الخادم
-  // أو يمرّ مرتجع أكبر من المتاح.
-  const returnedByInvoiceLine = (invoiceId: string): Map<number, number> => {
-    const map = new Map<number, number>();
-    for (const r of returns.data ?? []) {
-      if (String(r.sales_invoice ?? "") !== invoiceId) continue;
-      if (r.status && r.status !== "POSTED") continue;
-      for (const l of r.lines ?? []) {
-        if (!l.invoice_line) continue;
-        map.set(
-          l.invoice_line,
-          (map.get(l.invoice_line) ?? 0) + Number(l.quantity),
-        );
-      }
-    }
-    return map;
-  };
-
   const pickInvoice = (invoiceId: string) => {
     setSalesInvoice(invoiceId);
-    if (!invoiceId) return;
+    setFormError(null);
+    if (!invoiceId) {
+      setLines([emptyPricedLine()]);
+      return;
+    }
     const inv = (invoices.data ?? []).find((x) => String(x.id) === invoiceId);
-    if (!inv) return;
+    if (!inv || inv.lines.some((line) => line.remaining_return_quantity == null)) {
+      setLines([]);
+      setFormError("تعذّر تحديد الكمية المتبقية لهذه الفاتورة.");
+      return;
+    }
     setCustomer(String(inv.customer ?? ""));
     // فرع المرتجع = فرع الفاتورة الأصلية (الباك-إند يرفض غيره أصلًا)،
     // فيُختار تلقائيًا بدل ما المستخدم يختاره كل مرة.
     if (inv.branch) setBranch(String(inv.branch));
-    const returned = returnedByInvoiceLine(invoiceId);
     setLines(
       (inv.lines ?? [])
         .map((l) => ({
           l,
-          remaining: Number(l.quantity) - (returned.get(l.id ?? -1) ?? 0),
+          remaining: Number(l.remaining_return_quantity),
         }))
         .filter(({ remaining }) => remaining > 0)
         .map(({ l, remaining }) => ({
@@ -225,6 +212,7 @@ export default function SalesReturnsPage() {
               </label>
               <label className="field">
                 <span>فاتورة البيع (اختياري — يعبئ البنود)</span>
+                {invoices.error && <ErrorBox message={invoices.error} />}
                 <select
                   value={salesInvoice}
                   onChange={(e) => pickInvoice(e.target.value)}

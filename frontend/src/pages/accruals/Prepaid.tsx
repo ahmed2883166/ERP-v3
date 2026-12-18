@@ -15,7 +15,6 @@ import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import {
-  LedgerAccountCell,
   LedgerAccountField,
   UnusedSubAccountsNotice,
   useLedgerTree,
@@ -358,17 +357,18 @@ export default function PrepaidPage() {
           usedIds={(prepayments.data ?? []).map((p) => p.ledger_account)}
         />
         <div className="table-wrap">
-        <table className="table">
+        {/* عمود الإجراءات مثبّت مع عمود الحالة (sticky-actions): الجدول أوسع
+            من الكارت، فكان زرّا الصف يقعان خارج الحافة على ١٢٨٠/١٣٦٦. */}
+        <table className="table sticky-actions">
           <thead>
             <tr>
               <th>البيان</th>
               <th>المصروف</th>
               <th>الدليل</th>
               <th>الإجمالي</th>
-              <th>القسط × المدة</th>
               <th>المتبقي</th>
               <th>الحالة</th>
-              <th></th>
+              <th>إجراءات</th>
             </tr>
           </thead>
           <tbody>
@@ -376,44 +376,53 @@ export default function PrepaidPage() {
               const next = nextMonth(p);
               return (
                 <tr key={p.id}>
-                  <td className="cell-clip" title={p.description}>{p.description}</td>
+                  <td title={p.description}>
+                    <div style={{ maxWidth: 220, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {p.description}
+                    </div>
+                  </td>
                   <td className="cell-clip" title={`${p.expense_account_code} — ${p.expense_account_name}`}>
                     {p.expense_account_code}
                   </td>
-                  <LedgerAccountCell code={p.ledger_account_code} name={p.ledger_account_name} />
+                  <td title={`${p.ledger_account_code} — ${p.ledger_account_name}`}>
+                    <div style={{ maxWidth: 130, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {p.ledger_account_code} — {p.ledger_account_name}
+                    </div>
+                  </td>
                   <td className="num">{fmtMoney(p.total_amount)}</td>
-                  <td className="num nowrap">{fmtMoney(p.monthly_amount)} × {p.months_amortized}/{p.months}</td>
                   <td className="num">{fmtMoney(p.remaining_balance)}</td>
                   <td>{STATUS_LABELS[p.status] ?? p.status}</td>
                   <td className="row-actions">
                     <RowActions
                       primary={
-                        <button type="button" className="btn-small" onClick={() => loadSchedule(p.id)}>
+                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => loadSchedule(p.id)}>
                           الجدول
-                        </button>
+                        </Button>
                       }
                     >
                     {canPost && p.status === "ACTIVE" && next && (
-                      <button
+                      <Button
+                        variant="outline-secondary"
+                        size="sm"
                         type="button"
-                        className="btn-small"
                         title={`استهلاك ${monthName(next.year, next.month)}`}
                         aria-label={`استهلاك ${monthName(next.year, next.month)}`}
                         onClick={() => amortizeOne(p.id, next.year, next.month)}
                       >
                         ▶
-                      </button>
+                      </Button>
                     )}{" "}
                     {canReverse && p.status === "ACTIVE" && p.months_amortized === 0 && (
-                      <button
+                      <Button
+                        variant="outline-danger"
+                        size="sm"
                         type="button"
-                        className="btn-small btn-danger"
                         title="عكس المصروف المقدم"
                         aria-label="عكس المصروف المقدم"
                         onClick={() => reversePrepayment(p.id)}
                       >
                         ↺
-                      </button>
+                      </Button>
                     )}
                     </RowActions>
                   </td>
@@ -427,14 +436,14 @@ export default function PrepaidPage() {
       </Card>
 
       {scheduleTarget && schedule && (
-        <Card title={`جدول استهلاك «${scheduleTarget.description}» — المتبقي ${fmtMoney(scheduleTarget.remaining_balance)}`}>
+        <Card title={`جدول استهلاك «${scheduleTarget.description}» — القسط ${fmtMoney(scheduleTarget.monthly_amount)} × ${scheduleTarget.months_amortized}/${scheduleTarget.months} شهر — المتبقي ${fmtMoney(scheduleTarget.remaining_balance)}`}>
           <table className="table">
             <thead>
               <tr>
                 <th>الشهر</th>
                 <th>المبلغ</th>
                 <th>الحالة</th>
-                <th></th>
+                <th>إجراءات</th>
               </tr>
             </thead>
             <tbody>

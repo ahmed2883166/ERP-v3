@@ -555,7 +555,13 @@ def get_or_create_account(company: Company, code: str) -> ChartOfAccount:
     account, _ = ChartOfAccount.objects.get_or_create(
         company=company,
         code=code,
-        defaults={"name_ar": name_ar, "kind": kind},
+        # control_role مثل المزروع: بدونه الحساب المنشأ عند الطلب لا يُسجّل
+        # تحذير الحساب الرقابي عند القيد اليدوي عليه (مراجعة 0054).
+        defaults={
+            "name_ar": name_ar,
+            "kind": kind,
+            "control_role": code if code in CONTROL_ACCOUNT_CODES else "",
+        },
     )
     return account
 

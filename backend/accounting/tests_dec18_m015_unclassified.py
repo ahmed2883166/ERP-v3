@@ -25,7 +25,8 @@ def _legacy_credit_on_1990(company, admin, amount="20000"):
         entry_date="2026-01-01",
         description="قبض غير مصنّف قديم",
         status=JournalEntry.Status.POSTED,
-        source_type="opening_entry",
+        # الاستلامات القديمة كانت حركات خزينة لا قيود افتتاح.
+        source_type="treasury_transaction",
         created_by=admin,
     )
     JournalLine.objects.create(

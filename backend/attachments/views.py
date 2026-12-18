@@ -81,11 +81,18 @@ class AttachmentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
         if cached is not None:
             return cached
         company = self.get_company()
+        from modules.services import is_module_active
+
         app_labels = {key.split(".")[0] for key in DOCUMENT_SCOPES}
         readable = []
         for content_type in ContentType.objects.filter(app_label__in=app_labels):
             scope = DOCUMENT_SCOPES.get(f"{content_type.app_label}.{content_type.model}")
             if scope is None:
+                continue
+            # وحدة معطّلة للشركة تغلق مرفقاتها: مرفق عقد موظف ليس
+            # «مرفقًا» فقط — منع شاشة الموارد البشرية ثم قراءة عقودها
+            # من قائمة المرفقات يجعل التعطيل شكليًا.
+            if not is_module_active(company, scope.module):
                 continue
             if user_has_permission_in_request(self.request, company, scope.module, "view"):
                 readable.append(content_type.pk)

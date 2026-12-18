@@ -33,6 +33,9 @@ VAT_CODE = "2100"  # ضريبة القيمة المضافة (مدخلات على
 ACCRUED_EXPENSE_CODE = "2120"  # مصروفات مستحقة (شحن/تأمين/رسوم/جمارك)
 COST_VARIANCE_CODE = "5100"  # فروقات التكلفة المعيارية (طريقة STD فقط)
 CUSTOMS_DIFFERENCE_CODE = "5990"  # فروقات تسوية ضريبية — لم يعد يُستخدم في قيد البيان
+# حساب عابر للرسم الجمركي: يُدين وقت البيان ويُقاصّ عند الاستلام بدل تكرار
+# الالتزام على 2120 (كان الرسم يُقيَّد دائنًا على 2120 مرتين: عند البيان وعند الاستلام).
+CUSTOMS_TRANSIT_CODE = "6100"  # مصروفات النقل والشحن — عابر للرسم حتى الاستلام
 
 COUNTER_FIELD = "trade_shipment"
 NUMBER_PREFIX = "SHP"
@@ -254,12 +257,24 @@ def receive_shipment(
                     "credit": goods_value,
                 }
             )
-        if costs_total:
+        # الرسم الجمركي يُقاصّ حسابه العابر (مدين وقت البيان) — لا يُدائن 2120
+        # مرة ثانية، وإلا صار المستحق على المخلص ضعف الرسم.
+        duty_at_receipt = money(shipment.customs_duty)
+        other_costs = money(costs_total - duty_at_receipt)
+        if other_costs:
             lines.append(
                 {
                     "account": get_account(shipment.company, ACCRUED_EXPENSE_CODE),
                     "debit": Decimal("0"),
-                    "credit": costs_total,
+                    "credit": other_costs,
+                }
+            )
+        if duty_at_receipt:
+            lines.append(
+                {
+                    "account": _customs_transit_account(shipment.company),
+                    "debit": Decimal("0"),
+                    "credit": duty_at_receipt,
                 }
             )
         debits = sum((line["debit"] for line in lines), Decimal("0"))
@@ -301,6 +316,20 @@ def receive_shipment(
 
 
 # ---------------------------------------------------------------- الجمارك
+
+
+def _customs_transit_account(company):
+    """الحساب العابر للرسم الجمركي — يُرفض البيان برسالة تسمّي الربط الناقص.
+
+    بلا حساب عابر مربوط، الرسم إما يتضاعف على 2120 أو يختفي من الدفاتر.
+    """
+    try:
+        return get_account(company, CUSTOMS_TRANSIT_CODE)
+    except Exception as exc:  # noqa: BLE001 - أي فشل ربط يعني حسابًا ناقصًا
+        raise ValueError(
+            f"حساب الرسم الجمركي العابر غير مربوط في دليل الحسابات "
+            f"({CUSTOMS_TRANSIT_CODE} — مصروفات النقل والشحن). اربطه قبل ترحيل البيان."
+        ) from exc
 
 
 def post_customs_declaration(declaration_id, *, company, actor=None, branch_scope=None) -> CustomsDeclaration:
@@ -350,9 +379,11 @@ def post_customs_declaration(declaration_id, *, company, actor=None, branch_scop
         if vat_amount:
             lines.append({"account": vat, "debit": vat_amount, "credit": Decimal("0")})
             lines.append({"account": accrued, "debit": Decimal("0"), "credit": vat_amount})
-        # الرسم المستحق: مدين 2120 (يُقاصّه الاستلام عند رسملته).
+        # الرسم المستحق: مدين الحساب العابر (يُقاصّه الاستلام عند رسملته).
+        # كان مدين 2120، فيلتقي الطرفان على 2120 ثم يعود الاستلام فيدينه أو
+        # يدائنه مرة أخرى — فيتضاعف المستحق على المخلص بضعف الرسم.
         if duty:
-            lines.append({"account": accrued, "debit": duty, "credit": Decimal("0")})
+            lines.append({"account": _customs_transit_account(company), "debit": duty, "credit": Decimal("0")})
         paid_total = money(paid_duty + paid_vat)
         if paid_total:
             # حساب السداد من مستند البيان نفسه — لا حساب مخمَّن: قد يكون

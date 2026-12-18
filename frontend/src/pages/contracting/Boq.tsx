@@ -7,9 +7,11 @@ import {
 } from "../../api";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
-import { useContractingLookups } from "./shared";
+import { useContractingLookups, useRowFilter } from "./shared";
 import { Button } from "../../components/Button";
+import { RowActions } from "../../components/RowActions";
 import { EmptyState } from "../../components/EmptyState";
+import { ListFilters } from "../../components/ListFilters";
 
 interface BoqForm {
   code: string;
@@ -50,6 +52,7 @@ export default function BoqPage() {
       }),
     [companyId, projectId],
   );
+  const { search, setSearch, filtered } = useRowFilter(items.data ?? []);
 
   const refresh = async () => {
     items.setData(
@@ -208,9 +211,19 @@ export default function BoqPage() {
           <Loading />
         ) : items.error ? (
           <ErrorBox message={items.error} />
+        ) : filtered.length === 0 && search.trim() ? (
+          <EmptyState title="لا نتائج مطابقة للبحث." />
         ) : (items.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد بنود مقايسة لهذا المشروع بعد." />
         ) : (
+          <>
+          <ListFilters
+            search={search}
+            onSearchChange={setSearch}
+            searchPlaceholder="ابحث بوصف البند…"
+            count={filtered.length}
+            onClear={() => setSearch("")}
+          />
           <div className="table-wrap">
             <table className="table">
               <thead>
@@ -225,7 +238,7 @@ export default function BoqPage() {
                 </tr>
               </thead>
               <tbody>
-                {(items.data ?? []).map((it) => (
+                {filtered.map((it) => (
                   <tr key={it.id}>
                     <td>{it.code}</td>
                     <td>{it.description}</td>
@@ -233,17 +246,22 @@ export default function BoqPage() {
                     <td>{Number(it.quantity ?? 0)}</td>
                     <td className="num">{fmtMoney(it.unit_price)}</td>
                     <td className="num">{fmtMoney(it.total ?? Number(it.quantity ?? 0) * Number(it.unit_price ?? 0))}</td>
-                    <td>
-                      {canEdit && (
-                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(it)}>
-                          تعديل
-                        </Button>
-                      )}{" "}
-                      {canDelete && (
-                        <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(it)}>
-                          حذف
-                        </Button>
-                      )}
+                    <td className="row-actions">
+                      <RowActions
+                        primary={
+                          canEdit ? (
+                            <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(it)}>
+                              تعديل
+                            </Button>
+                          ) : null
+                        }
+                      >
+                        {canDelete && (
+                          <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(it)}>
+                            حذف
+                          </Button>
+                        )}
+                      </RowActions>
                     </td>
                   </tr>
                 ))}
@@ -257,6 +275,7 @@ export default function BoqPage() {
               </tfoot>
             </table>
           </div>
+          </>
         )}
       </Card>
         </>

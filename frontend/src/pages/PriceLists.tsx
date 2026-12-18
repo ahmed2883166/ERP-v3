@@ -1,6 +1,6 @@
 // قوائم الأسعار (الحزمة ب): قائمة مسماة + بنود لكل منتج (سعر + حد أدنى
 // للكمية + فترة صلاحية). السعر الصريح في بند فاتورة/أمر يلغيها دائمًا.
-import { useState, type FormEvent } from "react";
+import { Fragment, useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiDelete,
@@ -20,6 +20,8 @@ import { useLookups } from "./commercial";
 import { DateInput } from "../components/DateInput";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
+import { RowActions } from "../components/RowActions";
+import { StatusBadge } from "../components/ui";
 
 export default function PriceListsPage() {
   const { user } = useAuth();
@@ -287,32 +289,37 @@ export default function PriceListsPage() {
               </thead>
               <tbody>
                 {(lists.data ?? []).map((l) => (
-                  <>
-                    <tr key={l.id}>
+                  <Fragment key={l.id}>
+                    <tr>
                       <td>{l.name}</td>
                       <td>{l.kind === "SALE" ? "بيع" : "شراء"}</td>
                       <td>{l.target_display ?? "—"}</td>
                       <td>{l.lines_count ?? (l.lines ?? []).length}</td>
-                      <td>{l.is_default ? "نعم" : "—"}</td>
-                      <td>
-                        <Button variant="primary" size="sm" type="button" onClick={() => setExpandedId(expandedId === l.id ? null : l.id)}
+                      <td>{l.is_default ? <StatusBadge tone="green">افتراضية</StatusBadge> : "—"}</td>
+                      <td className="row-actions">
+                        <RowActions
+                          primary={
+                            <Button variant="outline-secondary" size="sm" type="button" onClick={() => setExpandedId(expandedId === l.id ? null : l.id)}
+                            >
+                              {expandedId === l.id ? "إخفاء البنود" : "البنود"}
+                            </Button>
+                          }
                         >
-                          {expandedId === l.id ? "إخفاء البنود" : "البنود"}
-                        </Button>{" "}
-                        {canEdit && !l.is_default && (
-                          <Button variant="primary" size="sm" type="button" onClick={() => setDefault(l.id)}>
-                            تعيين افتراضية
-                          </Button>
-                        )}{" "}
-                        {canDelete && (
-                          <Button variant="danger" size="sm" type="button" onClick={() => deleteList(l.id)}>
-                            حذف
-                          </Button>
-                        )}
+                          {canEdit && !l.is_default && (
+                            <Button variant="outline-secondary" size="sm" type="button" onClick={() => setDefault(l.id)}>
+                              تعيين افتراضية
+                            </Button>
+                          )}
+                          {canDelete && (
+                            <Button variant="outline-danger" size="sm" type="button" onClick={() => deleteList(l.id)}>
+                              حذف
+                            </Button>
+                          )}
+                        </RowActions>
                       </td>
                     </tr>
                     {expandedId === l.id && (
-                      <tr key={`${l.id}-lines`}>
+                      <tr>
                         <td colSpan={6}>
                           {(l.lines ?? []).length === 0 ? (
                             <EmptyState title="لا توجد بنود في هذه القائمة." />
@@ -402,7 +409,7 @@ export default function PriceListsPage() {
                         </td>
                       </tr>
                     )}
-                  </>
+                  </Fragment>
                 ))}
               </tbody>
             </table>

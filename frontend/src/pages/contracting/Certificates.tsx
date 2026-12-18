@@ -12,11 +12,13 @@ import {
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
 import { fmtDateDMY } from "../../dates";
-import { StatusPill, today, useContractingLookups } from "./shared";
+import { StatusPill, today, useContractingLookups, useRowFilter } from "./shared";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
+import { RowActions } from "../../components/RowActions";
 import { PrintDocumentButton } from "../../components/PrintDocumentButton";
 import { EmptyState } from "../../components/EmptyState";
+import { ListFilters } from "../../components/ListFilters";
 
 const CERT_STATUS_AR: Record<string, string> = {
   DRAFT: "مسودة",
@@ -44,6 +46,7 @@ export default function CertificatesPage() {
     () => contractingApi.certificates.list(companyId ?? 0),
     [companyId],
   );
+  const { search, setSearch, filtered } = useRowFilter(list.data ?? []);
 
   const refresh = async () => {
     list.setData(await contractingApi.certificates.list(companyId ?? 0));
@@ -189,12 +192,21 @@ export default function CertificatesPage() {
             </CreateLink>
           </div>
           <ErrorBox message={actionError} />
-          {list.loading ? (
+          <ListFilters
+          search={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="ابحث برقم الشهادة…"
+          count={filtered.length}
+          onClear={() => setSearch("")}
+        />
+        {list.loading ? (
             <Loading />
           ) : list.error ? (
             <ErrorBox message={list.error} />
-          ) : (list.data ?? []).length === 0 ? (
-            <EmptyState title="لا توجد شهادات بعد." />
+          ) : filtered.length === 0 ? (
+            <EmptyState
+              title={search.trim() ? "لا نتائج مطابقة للبحث." : "لا توجد شهادات بعد."}
+            />
           ) : (
             <div className="table-wrap">
               <table className="table">
@@ -210,7 +222,7 @@ export default function CertificatesPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {(list.data ?? []).map((c) => (
+                  {filtered.map((c) => (
                     <tr key={c.id}>
                       <td>{c.number || c.id}</td>
                       <td className="nowrap">{fmtDateDMY(c.certificate_date)}</td>
@@ -221,16 +233,21 @@ export default function CertificatesPage() {
                         <StatusPill status={c.status} labels={CERT_STATUS_AR} />
                       </td>
                       <td className="row-actions">
+                        <RowActions
+                          primary={
+                            canApprove && c.status === "DRAFT" ? (
+                              <Button variant="outline-primary" size="sm" type="button" disabled={busyId === c.id} onClick={() => void approve(c)}
+                              >
+                                {busyId === c.id ? "جارٍ…" : "اعتماد"}
+                              </Button>
+                            ) : null
+                          }
+                        >
                           {/* المستخلص يُطبع في كل حالاته — كان الخادم يبني
                               مستند subcontractor_certificate بلا أي زر في الواجهة. */}
-                          <PrintDocumentButton docType="subcontractor_certificate" id={c.id} />{" "}
-                          {canApprove && c.status === "DRAFT" && (
-                            <Button variant="outline-secondary" size="sm" type="button" disabled={busyId === c.id} onClick={() => void approve(c)}
-                            >
-                              {busyId === c.id ? "جارٍ…" : "اعتماد"}
-                            </Button>
-                          )}
-                        </td>
+                          <PrintDocumentButton docType="subcontractor_certificate" id={c.id} />
+                        </RowActions>
+                      </td>
                     </tr>
                   ))}
                 </tbody>

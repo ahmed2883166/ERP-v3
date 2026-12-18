@@ -4,7 +4,7 @@ import { Link, useMatch, useNavigate } from "react-router-dom";
 import { apiDelete, apiGet, apiPatch, apiPost, companyIdOf } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad, CreateLink } from "../../components/ui";
 import { useLookups } from "../commercial";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
@@ -197,7 +197,11 @@ export default function BranchPurchasePoliciesPage() {
                 {(policies.data ?? []).map((p) => (
                   <tr key={p.id}>
                     <td>{p.branch_name ?? p.branch}</td>
-                    <td>{p.purchasing_enabled ? "مفعّل" : "معطّل"}</td>
+                    <td>
+                      <StatusBadge tone={p.purchasing_enabled ? "green" : "red"}>
+                        {p.purchasing_enabled ? "مفعّل" : "معطّل"}
+                      </StatusBadge>
+                    </td>
                     <td>
                       {p.allowed_supplier_names.length > 0
                         ? p.allowed_supplier_names.join("، ")

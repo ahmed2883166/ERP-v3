@@ -10,8 +10,9 @@ import { fmtDateDMY } from "../dates";
 import { DateInput } from "../components/DateInput";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
+import { ListFilters, useDebouncedValue } from "../components/ListFilters";
+import { RowActions } from "../components/RowActions";
 import {
-  LedgerAccountCell,
   LedgerAccountField,
   UnusedSubAccountsNotice,
   useLedgerTree,
@@ -36,6 +37,9 @@ export default function SupplierAdvancesPage() {
   const lookups = useLookups(companyId);
   const [formError, setFormError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search);
+  const [statusFilter, setStatusFilter] = useState("");
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [supplier, setSupplier] = useState("");
@@ -55,6 +59,16 @@ export default function SupplierAdvancesPage() {
   const refresh = async () => {
     advances.setData(await apiGet<SupplierAdvance[]>(`/purchasing/supplier-advances/?company=${companyId ?? ""}`));
   };
+  // تصفية القائمة في الواجهة (بحث برقم الدفعة/المورّد + حالة) — نفس شريط
+  // الفلاتر الموحّد في باقي القوائم.
+  const advanceRows = (advances.data ?? []).filter((a) => {
+    if (statusFilter && a.status !== statusFilter) return false;
+    const needle = debouncedSearch.trim();
+    if (!needle) return true;
+    return [a.number, a.supplier_name, a.ledger_account_code]
+      .filter(Boolean)
+      .some((value) => String(value).includes(needle));
+  });
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -182,6 +196,24 @@ export default function SupplierAdvancesPage() {
           <CreateLink className="btn btn-primary" to="/purchasing/supplier-advances/new">+ دفعة مقدمة جديدة</CreateLink>
         </div>
         <ErrorBox message={actionError} />
+        <ListFilters
+          search={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="ابحث برقم الدفعة أو اسم المورّد…"
+          statusOptions={[
+            { value: "OPEN", label: "مفتوحة" },
+            { value: "PARTIALLY_CONSUMED", label: "مستهلكة جزئيًا" },
+            { value: "CONSUMED", label: "مستهلكة بالكامل" },
+            { value: "REVERSED", label: "معكوسة" },
+          ]}
+          status={statusFilter}
+          onStatusChange={setStatusFilter}
+          count={advanceRows.length}
+          onClear={() => {
+            setSearch("");
+            setStatusFilter("");
+          }}
+        />
         <UnusedSubAccountsNotice
           accounts={ledgerTree.data ?? []}
           usedIds={(advances.data ?? []).map((a) => a.ledger_account)}
@@ -190,37 +222,53 @@ export default function SupplierAdvancesPage() {
           <Loading />
         ) : advances.error ? (
           <ErrorBox message={advances.error} />
-        ) : (advances.data ?? []).length === 0 ? (
-          <EmptyState title="لا توجد دفعات مقدمة بعد." />
+        ) : advanceRows.length === 0 ? (
+          <EmptyState
+            title={
+              search.trim() || statusFilter
+                ? "لا نتائج مطابقة للبحث."
+                : "لا توجد دفعات مقدمة بعد."
+            }
+          />
         ) : (
           <div className="table-wrap">
             <table className="table">
               <thead>
                 <tr>
-                  <th>الرقم</th><th>التاريخ</th><th>المورّد</th><th>حساب الخزينة</th><th>حساب الدليل</th>
-                  <th>المبلغ</th><th>المستهلك</th><th>المتبقي</th><th>الحالة</th><th>إجراءات</th>
+                  <th>الرقم</th><th>التاريخ</th><th>المورّد</th>
+                  <th>المبلغ</th><th>المستهلك / المتبقي</th><th>الحالة</th><th>إجراءات</th>
                 </tr>
               </thead>
               <tbody>
-                {(advances.data ?? []).map((adv) => {
+                {advanceRows.map((adv) => {
                   const badge = STATUS_BADGE[adv.status] ?? { label: adv.status, tone: "grey" as BadgeTone };
                   return (
                     <tr key={adv.id}>
                       <td>{adv.number ?? adv.id}</td>
                       <td className="nowrap">{fmtDateDMY(adv.advance_date)}</td>
-                      <td>{adv.supplier_name ?? "—"}</td>
-                      <td>{adv.treasury_account_name ?? "—"}</td>
-                      <LedgerAccountCell code={adv.ledger_account_code} name={adv.ledger_account_name} />
-                      <td className="num">{fmtMoney(adv.amount)}</td>
-                      <td className="num">{fmtMoney(adv.consumed_amount)}</td>
-                      <td className="num">{fmtMoney(adv.remaining_amount)}</td>
-                      <td><StatusBadge tone={badge.tone}>{badge.label}</StatusBadge></td>
                       <td>
-                        {canReverse && adv.status !== "REVERSED" && Number(adv.consumed_amount) === 0 && (
-                          <Button variant="primary" size="sm" type="button" disabled={busyId === adv.id} onClick={() => reverseAdvance(adv)}>
-                            عكس الدفعة
-                          </Button>
-                        )}
+                        {adv.supplier_name ?? "—"}
+                        <div className="muted small">
+                          خزينة: {adv.treasury_account_name ?? "—"} · دليل:{" "}
+                          <span dir="ltr">{adv.ledger_account_code ?? adv.ledger_account_name ?? "—"}</span>
+                        </div>
+                      </td>
+                      <td className="num">{fmtMoney(adv.amount)}</td>
+                      <td className="num">
+                        {fmtMoney(adv.consumed_amount)}
+                        <div className="muted small">{fmtMoney(adv.remaining_amount)}</div>
+                      </td>
+                      <td><StatusBadge tone={badge.tone}>{badge.label}</StatusBadge></td>
+                      <td className="row-actions">
+                        <RowActions
+                          primary={
+                            canReverse && adv.status !== "REVERSED" && Number(adv.consumed_amount) === 0 ? (
+                              <Button variant="outline-secondary" size="sm" type="button" disabled={busyId === adv.id} onClick={() => reverseAdvance(adv)}>
+                                عكس الدفعة
+                              </Button>
+                            ) : null
+                          }
+                        />
                       </td>
                     </tr>
                   );

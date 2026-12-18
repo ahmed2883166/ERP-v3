@@ -6,8 +6,12 @@ import {
 } from "../../api";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
-import { useContractingLookups } from "./shared";
+import { useContractingLookups, useRowFilter } from "./shared";
 import { Button } from "../../components/Button";
+import { RowActions } from "../../components/RowActions";
+import { EmptyState } from "../../components/EmptyState";
+import { ListFilters } from "../../components/ListFilters";
+import { StatusBadge } from "../../components/ui";
 
 interface SubForm {
   name: string;
@@ -46,6 +50,7 @@ export default function SubcontractorsPage() {
     () => contractingApi.subcontractors.list(companyId ?? 0),
     [companyId],
   );
+  const { search, setSearch, filtered } = useRowFilter(list.data ?? []);
 
   const refresh = async () => {
     list.setData(await contractingApi.subcontractors.list(companyId ?? 0));
@@ -178,12 +183,21 @@ export default function SubcontractorsPage() {
         <div style={{ marginBottom: "0.75rem" }}>
           <CreateLink className="btn btn-primary" to="/contracting/subcontractors/new">+ مقاول باطن جديد</CreateLink>
         </div>
+        <ListFilters
+          search={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="ابحث بالاسم أو التخصص أو الهاتف…"
+          count={filtered.length}
+          onClear={() => setSearch("")}
+        />
         {list.loading ? (
           <Loading />
         ) : list.error ? (
           <ErrorBox message={list.error} />
-        ) : (list.data ?? []).length === 0 ? (
-          <p className="muted">لا يوجد مقاولو باطن بعد.</p>
+        ) : filtered.length === 0 ? (
+          <EmptyState
+            title={search.trim() ? "لا نتائج مطابقة للبحث." : "لا يوجد مقاولو باطن بعد."}
+          />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -199,25 +213,34 @@ export default function SubcontractorsPage() {
                 </tr>
               </thead>
               <tbody>
-                {(list.data ?? []).map((s) => (
+                {filtered.map((s) => (
                   <tr key={s.id}>
                     <td>{s.name}</td>
                     <td>{s.supplier_name ?? "—"}</td>
                     <td>{s.phone || "—"}</td>
                     <td>{s.specialty || "—"}</td>
                     <td>{s.tax_number || "—"}</td>
-                    <td>{s.is_active ? "نعم" : "لا"}</td>
                     <td>
-                      {canEdit && (
-                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(s)}>
-                          تعديل
-                        </Button>
-                      )}{" "}
-                      {canDelete && (
-                        <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(s)}>
-                          حذف
-                        </Button>
-                      )}
+                      <StatusBadge tone={s.is_active ? "green" : "grey"}>
+                        {s.is_active ? "نشط" : "موقوف"}
+                      </StatusBadge>
+                    </td>
+                    <td className="row-actions">
+                      <RowActions
+                        primary={
+                          canEdit ? (
+                            <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(s)}>
+                              تعديل
+                            </Button>
+                          ) : null
+                        }
+                      >
+                        {canDelete && (
+                          <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(s)}>
+                            حذف
+                          </Button>
+                        )}
+                      </RowActions>
                     </td>
                   </tr>
                 ))}

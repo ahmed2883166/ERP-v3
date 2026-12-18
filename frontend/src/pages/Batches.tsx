@@ -8,7 +8,7 @@ import {
   type ProductSerial,
 } from "../api";
 import { useAuth } from "../auth";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { useLookups } from "./commercial";
 import { fmtDateDMY } from "../dates";
@@ -131,11 +131,9 @@ export default function BatchesPage() {
                     <td className="num">{b.quantity}</td>
                     <td className="nowrap">{fmtDateDMY(b.expiry_date)}</td>
                     <td>
-                      {b.is_expired ? (
-                        <span style={{ color: "var(--danger, red)" }}>منتهية</span>
-                      ) : (
-                        "صالحة"
-                      )}
+                      <StatusBadge tone={b.is_expired ? "red" : "green"}>
+                        {b.is_expired ? "منتهية" : "صالحة"}
+                      </StatusBadge>
                     </td>
                   </tr>
                 ))}
@@ -186,7 +184,11 @@ export default function BatchesPage() {
                     <td>{s.serial_number}</td>
                     <td>{s.product_name ?? s.product}</td>
                     <td>{s.branch_name ?? "—"}</td>
-                    <td>{KIND_LABEL[s.status] ?? s.status}</td>
+                    <td>
+                      <StatusBadge tone={s.status === "AVAILABLE" ? "green" : s.status === "SOLD" ? "blue" : "grey"}>
+                        {KIND_LABEL[s.status] ?? s.status}
+                      </StatusBadge>
+                    </td>
                   </tr>
                 ))}
               </tbody>

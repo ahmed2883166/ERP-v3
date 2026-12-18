@@ -18,7 +18,6 @@ import {
   linesSummary,
   PriceListSelect,
   PricedLinesEditor,
-  statusAr,
   today,
   useDocAction,
   useLookups,
@@ -31,6 +30,8 @@ import { DateInput } from "../components/DateInput";
 import { DocumentHistoryPanel } from "../components/DocumentHistory";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
+import { RowActions } from "../components/RowActions";
+import { ProcStatusBadge } from "./procurement/status";
 
 const STATUS_OPTIONS = [
   { value: "DRAFT", label: "مسودة" },
@@ -239,7 +240,7 @@ export default function PurchaseOrdersPage() {
                 <tr>
                   <th>الرقم</th><th>التاريخ</th><th>المورد</th><th>الحالة</th>
                   <th>البنود</th><th>الإجمالي</th>
-                  <th>طباعة</th><th>سجل</th><th>مرفقات</th>{canApprove && <th>إجراءات</th>}
+                  <th>إجراءات</th>
                 </tr>
               </thead>
               <tbody>
@@ -253,34 +254,34 @@ export default function PurchaseOrdersPage() {
                     <td className="nowrap">{o.number ?? o.id}</td>
                     <td className="nowrap">{fmtDateDMY(o.order_date)}</td>
                     <td>{o.supplier_name ?? "—"}</td>
-                    <td>{statusAr(o.status)}</td>
+                    <td><ProcStatusBadge status={o.status} /></td>
                     <td>{linesSummary(o.lines ?? [])}</td>
                     <td className="num">{fmtMoney(o.total ?? 0)}</td>
-                    <td><PrintDocumentButton docType="purchase_order" id={o.id} /></td>
-                    <td><button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setHistoryDoc(historyDoc?.id === o.id ? null : o)}>سجل</button></td>
-                    <td>
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-outline-secondary"
-                        onClick={() => setAttachDoc(attachDoc?.id === o.id ? null : o)}
+                    <td className="row-actions">
+                      <RowActions
+                        primary={
+                          canApprove && status === "DRAFT" ? (
+                            <Button variant="outline-primary" size="sm" type="button" disabled={actions.busy(o.id)} onClick={() => void actions.act(o.id, "approve", o.number)}>
+                              اعتماد
+                            </Button>
+                          ) : (
+                            <Button variant="outline-secondary" size="sm" type="button" onClick={() => setHistoryDoc(historyDoc?.id === o.id ? null : o)}>
+                              سجل
+                            </Button>
+                          )
+                        }
                       >
-                        {attachDoc?.id === o.id ? "إخفاء" : "مرفقات"}
-                      </button>
-                    </td>
-                    {canApprove && (
-                      <td className="row-actions">
-                        {status === "DRAFT" && (
-                          <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(o.id)} onClick={() => void actions.act(o.id, "approve", o.number)}>
-                            اعتماد
-                          </Button>
-                        )}
-                        {(status === "DRAFT" || status === "APPROVED") && (
+                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => setAttachDoc(attachDoc?.id === o.id ? null : o)}>
+                          {attachDoc?.id === o.id ? "إخفاء المرفقات" : "مرفقات"}
+                        </Button>
+                        <PrintDocumentButton docType="purchase_order" id={o.id} />
+                        {canApprove && (status === "DRAFT" || status === "APPROVED") && (
                           <Button variant="outline-danger" size="sm" type="button" disabled={actions.busy(o.id)} onClick={() => void actions.act(o.id, "cancel")}>
                             إلغاء
                           </Button>
                         )}
-                      </td>
-                    )}
+                      </RowActions>
+                    </td>
                   </tr>
                   );
                 })}

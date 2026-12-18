@@ -1,6 +1,6 @@
 // طلبات الشراء الداخلية (البند 3): مسودة ← مقدَّم ← مراجَع ←
 // محوَّل إلى طلب عروض أسعار (RFQ) أو أمر شراء.
-import { useState, type FormEvent } from "react";
+import { Fragment, useState, type FormEvent } from "react";
 import { useDefaultBranch } from "../../hooks/useDefaultBranch";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import { companyIdOf, fmtMoney } from "../../api";
@@ -17,7 +17,6 @@ import {
 import {
   createRequisition,
   listRequisitions,
-  procStatusAr,
   requisitionAction,
   type PurchaseRequisition,
 } from "./api";
@@ -25,6 +24,8 @@ import { readInput } from "../commercial";
 import { fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
+import { RowActions } from "../../components/RowActions";
+import { ProcStatusBadge } from "./status";
 import { EmptyState } from "../../components/EmptyState";
 
 interface ReqLineDraft {
@@ -292,7 +293,6 @@ export default function RequisitionsPage() {
                   <th>التاريخ</th>
                   <th>القسم</th>
                   <th>الغرض</th>
-                  <th>البنود</th>
                   <th>الإجمالي التقديري</th>
                   <th>الحالة</th>
                   <th>إجراءات</th>
@@ -300,53 +300,61 @@ export default function RequisitionsPage() {
               </thead>
               <tbody>
                 {(list.data ?? []).map((r) => (
-                  <>
-                    <tr key={r.id}>
+                  <Fragment key={r.id}>
+                    <tr>
                       <td>{r.number ?? r.id}</td>
                       <td className="nowrap">{fmtDateDMY(r.requisition_date)}</td>
                       <td>{r.department}</td>
                       <td>{r.purpose}</td>
-                      <td>
-                        {linesSummary(
-                          (r.lines ?? []).map((l) => ({
-                            product_name: l.product_name,
-                            quantity: l.quantity,
-                          })),
-                        )}
-                      </td>
                       <td className="num">{fmtMoney(r.total)}</td>
-                      <td>{procStatusAr(r.status)}</td>
-                      <td>
-                        <Button variant="primary" size="sm" type="button" onClick={() => setExpandedId(expandedId === r.id ? null : r.id)}
+                      <td><ProcStatusBadge status={r.status} /></td>
+                      <td className="row-actions">
+                        <RowActions
+                          primary={
+                            <>
+                              {r.status === "DRAFT" && canApprove && (
+                                <Button variant="outline-primary" size="sm" type="button" disabled={actions.busy(r.id, "submit")} onClick={() => actions.act(r.id, "submit")}
+                                >
+                                  تقديم
+                                </Button>
+                              )}
+                              {r.status === "SUBMITTED" && canApprove && (
+                                <Button variant="outline-primary" size="sm" type="button" disabled={actions.busy(r.id, "review")} onClick={() => actions.act(r.id, "review")}
+                                >
+                                  مراجعة
+                                </Button>
+                              )}
+                              {(r.status === "DRAFT" || r.status === "SUBMITTED" || r.status === "REVIEWED") && canEdit && (
+                                <Button variant="outline-danger" size="sm" type="button" disabled={actions.busy(r.id, "cancel")} onClick={() => actions.act(r.id, "cancel")}
+                                >
+                                  إلغاء
+                                </Button>
+                              )}
+                            </>
+                          }
                         >
-                          {expandedId === r.id ? "إخفاء" : "التفاصيل"}
-                        </Button>{" "}
-                        {r.status === "DRAFT" && canApprove && (
-                          <Button variant="primary" size="sm" type="button" disabled={actions.busy(r.id, "submit")} onClick={() => actions.act(r.id, "submit")}
+                          <Button variant="outline-secondary" size="sm" type="button" onClick={() => setExpandedId(expandedId === r.id ? null : r.id)}
                           >
-                            تقديم
+                            {expandedId === r.id ? "إخفاء التفاصيل" : "التفاصيل"}
                           </Button>
-                        )}{" "}
-                        {r.status === "SUBMITTED" && canApprove && (
-                          <Button variant="primary" size="sm" type="button" disabled={actions.busy(r.id, "review")} onClick={() => actions.act(r.id, "review")}
-                          >
-                            مراجعة
-                          </Button>
-                        )}{" "}
-                        {(r.status === "DRAFT" || r.status === "SUBMITTED" || r.status === "REVIEWED") && canEdit && (
-                          <Button variant="primary" size="sm" type="button" disabled={actions.busy(r.id, "cancel")} onClick={() => actions.act(r.id, "cancel")}
-                          >
-                            إلغاء
-                          </Button>
-                        )}
+                        </RowActions>
                       </td>
                     </tr>
                     {expandedId === r.id && (
-                      <tr key={`${r.id}-detail`}>
+                      <tr>
                         <td colSpan={8}>
                           <p className="muted">
                             مقدِّم الطلب: {r.requester_name ?? "—"} | المراجِع:{" "}
                             {r.reviewer_name ?? "—"}
+                          </p>
+                          <p className="muted">
+                            البنود:{" "}
+                            {linesSummary(
+                              (r.lines ?? []).map((l) => ({
+                                product_name: l.product_name,
+                                quantity: l.quantity,
+                              })),
+                            )}
                           </p>
                           {r.status === "REVIEWED" && canCreate && (
                             <div className="form-grid">
@@ -385,7 +393,7 @@ export default function RequisitionsPage() {
                         </td>
                       </tr>
                     )}
-                  </>
+                  </Fragment>
                 ))}
               </tbody>
             </table>

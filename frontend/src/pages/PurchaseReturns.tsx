@@ -19,7 +19,6 @@ import {
   formatQty,
   linesSummary,
   PricedLinesEditor,
-  statusAr,
   today,
   useDocAction,
   useLookups,
@@ -31,6 +30,8 @@ import { DateInput } from "../components/DateInput";
 import { DocumentHistoryPanel } from "../components/DocumentHistory";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
+import { RowActions } from "../components/RowActions";
+import { ProcStatusBadge } from "./procurement/status";
 
 const STATUS_OPTIONS = [
   { value: "DRAFT", label: "مسودة" },
@@ -322,12 +323,9 @@ export default function PurchaseReturnsPage() {
                       <th>التاريخ</th>
                       <th>المورد</th>
                       <th>الحالة</th>
-                      <th>البنود</th>
                       <th>الإجمالي</th>
                       <th>رقم القيد</th>
-                      <th>طباعة</th>
-                      <th>سجل</th>
-                      {showActions && <th>إجراءات</th>}
+                      <th>إجراءات</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -335,29 +333,32 @@ export default function PurchaseReturnsPage() {
                       <tr key={r.id}>
                         <td>{r.number ?? r.id}</td>
                         <td className="nowrap">{fmtDateDMY(r.return_date)}</td>
-                        <td>{r.supplier_name ?? "—"}</td>
-                        <td>{statusAr(r.status)}</td>
-                        <td>{linesSummary(r.lines ?? [])}</td>
+                        <td>
+                          {r.supplier_name ?? "—"}
+                          <div className="muted small">{linesSummary(r.lines ?? [])}</div>
+                        </td>
+                        <td><ProcStatusBadge status={r.status} /></td>
                         <td className="num">{fmtMoney(r.total ?? 0)}</td>
                         <td>{r.journal_number ?? "—"}</td>
-                        <td>
-                          <PrintDocumentButton
-                            docType="purchase_return"
-                            id={r.id}
-                          />
-                        </td>
-                        <td><button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setHistoryDoc(historyDoc?.id === r.id ? null : r)}>سجل</button></td>
-                        {showActions && (
-                          <td className="row-actions">
-                            {canPost && r.status === "DRAFT" && (
-                              <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(r.id)} onClick={() =>
-                                  void actions.act(r.id, "post", r.number)
-                                }
-                              >
-                                ترحيل
-                              </Button>
-                            )}
-                            {canReverse && r.status === "POSTED" && (
+                        <td className="row-actions">
+                          <RowActions
+                            primary={
+                              showActions && canPost && r.status === "DRAFT" ? (
+                                <Button variant="outline-primary" size="sm" type="button" disabled={actions.busy(r.id)} onClick={() =>
+                                    void actions.act(r.id, "post", r.number)
+                                  }
+                                >
+                                  ترحيل
+                                </Button>
+                              ) : (
+                                <Button variant="outline-secondary" size="sm" type="button" onClick={() => setHistoryDoc(historyDoc?.id === r.id ? null : r)}>
+                                  سجل
+                                </Button>
+                              )
+                            }
+                          >
+                            <PrintDocumentButton docType="purchase_return" id={r.id} />
+                            {showActions && canReverse && r.status === "POSTED" && (
                               <Button variant="outline-danger" size="sm" type="button" disabled={actions.busy(r.id)} onClick={() =>
                                   void actions.act(r.id, "reverse", r.number)
                                 }
@@ -365,8 +366,8 @@ export default function PurchaseReturnsPage() {
                                 عكس
                               </Button>
                             )}
-                          </td>
-                        )}
+                          </RowActions>
+                        </td>
                       </tr>
                     ))}
                   </tbody>

@@ -1,7 +1,9 @@
 import { useMemo, useState, type FormEvent } from "react";
+import { ListFilters } from "../../components/ListFilters";
 import { apiDelete, apiGet, apiPatch, apiPost, companyIdOf, fmtMoney } from "../../api";
 import { useAuth } from "../../auth";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Button } from "../../components/Button";
 import { DateInput } from "../../components/DateInput";
 import { usePermissions } from "../../permissions";
 import { fmtDateDMY, todayISO } from "../../dates";
@@ -248,12 +250,12 @@ export function ShipmentsPage() {
       <ErrorBox message={error} />
       {notice && <div className="success-box">{notice}</div>}
       <div className="tabs" role="tablist">
-        <button type="button" role="tab" aria-selected={tab === "list"} className={`btn btn-sm ${tab === "list" ? "btn-primary" : "btn-outline-secondary"}`} onClick={() => setTab("list")}>
+        <Button plain type="button" role="tab" aria-selected={tab === "list"} className={`btn btn-sm ${tab === "list" ? "btn-primary" : "btn-outline-secondary"}`} onClick={() => setTab("list")}>
           الشحنات
-        </button>
-        <button type="button" role="tab" aria-selected={tab === "new"} className={`btn btn-sm ${tab === "new" ? "btn-primary" : "btn-outline-secondary"}`} onClick={() => setTab("new")}>
+        </Button>
+        <Button plain type="button" role="tab" aria-selected={tab === "new"} className={`btn btn-sm ${tab === "new" ? "btn-primary" : "btn-outline-secondary"}`} onClick={() => setTab("new")}>
           شحنة جديدة
-        </button>
+        </Button>
       </div>
 
       {tab === "new" && (
@@ -261,15 +263,21 @@ export function ShipmentsPage() {
           <form className="form-grid" onSubmit={(e) => void submit(e)}>
             <ShipmentFields form={form} setForm={setForm} options={options} />
             <p className="muted small">الحالة الضريبية: <strong>{taxStatusOf(form, options.products)}</strong></p>
-            <button type="submit" className="btn btn-primary" disabled={busy || !canCreate}>{busy ? "جارٍ الحفظ…" : "حفظ الشحنة"}</button>
+            <Button plain type="submit" className="btn btn-primary" disabled={busy || !canCreate}>{busy ? "جارٍ الحفظ…" : "حفظ الشحنة"}</Button>
           </form>
         </Card>
       )}
 
       {tab === "list" && (
         <Card title="قائمة الشحنات">
+          <ListFilters
+            search={search}
+            onSearchChange={(v) => { setSearch(v); setPage(0); }}
+            searchPlaceholder="ابحث بالشركة أو البلد أو المنتج…"
+            count={shipments.data?.length ?? null}
+            onClear={() => { setSearch(""); setPage(0); }}
+          />
           <div className="form-grid">
-            <Field label="بحث (شركة/بلد/منتج)" value={search} onChange={(v) => { setSearch(v); setPage(0); }} />
             <Select label="فلتر الشركة المشحون لها" value={shipperFilter} onChange={(v) => { setShipperFilter(v); setPage(0); }} options={options.customers} />
             <Select label="فلتر البلد" value={cityFilter} onChange={(v) => { setCityFilter(v); setPage(0); }} options={options.cities} />
             <label>
@@ -363,8 +371,8 @@ export function ShipmentsPage() {
                             </td>
                             <td style={{ padding: "0.4rem" }}>
                               <div style={{ display: "flex", flexDirection: "column", gap: "0.25rem" }}>
-                                <button type="button" className="btn btn-sm btn-primary" disabled={busy || !canEdit} onClick={() => void saveRow(row)}>حفظ التعديل</button>
-                                <button type="button" className="btn btn-sm btn-outline-secondary" disabled={busy} onClick={() => setEditingId(null)}>إلغاء</button>
+                                <Button plain type="button" className="btn btn-sm btn-primary" disabled={busy || !canEdit} onClick={() => void saveRow(row)}>حفظ التعديل</Button>
+                                <Button plain type="button" className="btn btn-sm btn-outline-secondary" disabled={busy} onClick={() => setEditingId(null)}>إلغاء</Button>
                               </div>
                             </td>
                           </tr>
@@ -381,8 +389,8 @@ export function ShipmentsPage() {
                           <td>{money(row.weight)}</td>
                           <td>{statusLabel(String(row.status ?? ""))}</td>
                           <td className="nowrap">
-                            {canEdit && <button type="button" className="btn btn-sm btn-outline-primary" onClick={() => startEdit(row)}>تعديل</button>}{" "}
-                            {canDelete && <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => void remove(row)}>حذف</button>}
+                            {canEdit && <Button plain type="button" className="btn btn-sm btn-outline-primary" onClick={() => startEdit(row)}>تعديل</Button>}{" "}
+                            {canDelete && <Button plain type="button" className="btn btn-sm btn-outline-danger" onClick={() => void remove(row)}>حذف</Button>}
                           </td>
                         </tr>
                       );
@@ -400,9 +408,9 @@ export function ShipmentsPage() {
                 </table>
               </div>
               <div className="pager">
-                <button type="button" className="btn btn-sm btn-outline-secondary" disabled={current === 0} onClick={() => setPage(current - 1)}>
+                <Button plain type="button" className="btn btn-sm btn-outline-secondary" disabled={current === 0} onClick={() => setPage(current - 1)}>
                   السابق
-                </button>
+                </Button>
                 <span className="muted small">
                   {filtered.length === 0
                     ? "لا صفوف"
@@ -410,9 +418,9 @@ export function ShipmentsPage() {
                   {" · "}
                   صفحة {current + 1} من {pages}
                 </span>
-                <button type="button" className="btn btn-sm btn-outline-secondary" disabled={current >= pages - 1} onClick={() => setPage(current + 1)}>
+                <Button plain type="button" className="btn btn-sm btn-outline-secondary" disabled={current >= pages - 1} onClick={() => setPage(current + 1)}>
                   التالي
-                </button>
+                </Button>
               </div>
             </>
           )}

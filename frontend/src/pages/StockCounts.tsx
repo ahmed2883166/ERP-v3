@@ -20,6 +20,8 @@ import { fmtDateDMY } from "../dates";
 import { DateInput } from "../components/DateInput";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
+import { RowActions } from "../components/RowActions";
+import { DocStatusBadge } from "./procurement/status";
 
 interface CountDraft {
   product: string;
@@ -290,39 +292,46 @@ export default function StockCountsPage() {
               <tbody>
                 {(list.data ?? []).map((s) => (
                   <Fragment key={s.id}>
-                    <tr key={s.id}>
+                    <tr>
                       <td>{s.number ?? s.id}</td>
                       <td className="nowrap">{fmtDateDMY(s.count_date)}</td>
                       <td>{s.branch_name ?? "—"}</td>
-                      <td>{statusAr(s.status)}</td>
+                      <td><DocStatusBadge status={s.status} label={statusAr(s.status)} /></td>
                       <td>{(s.lines ?? []).length}</td>
-                      <td>
-                        <Button variant="primary" size="sm" type="button" onClick={() => setExpandedId(expandedId === s.id ? null : s.id)}
+                      <td className="row-actions">
+                        <RowActions
+                          primary={
+                            <>
+                              {s.status === "DRAFT" && canPost && (
+                                <Button variant="outline-primary" size="sm" type="button" disabled={actions.busy(s.id, "start")} onClick={() => actions.act(s.id, "start")}
+                                >
+                                  بدء العدّ
+                                </Button>
+                              )}
+                              {s.status === "REVIEW" && canApprove && (
+                                <Button variant="outline-primary" size="sm" type="button" onClick={() => {
+                                    setApproveFor(s);
+                                    setApproveReason("");
+                                    setActionError(null);
+                                  }}
+                                >
+                                  اعتماد وترحيل الفروق
+                                </Button>
+                              )}
+                              {(s.status === "DRAFT" || s.status === "COUNTING" || s.status === "REVIEW") && canEdit && (
+                                <Button variant="outline-danger" size="sm" type="button" disabled={actions.busy(s.id, "cancel")} onClick={() => actions.act(s.id, "cancel")}
+                                >
+                                  إلغاء
+                                </Button>
+                              )}
+                            </>
+                          }
                         >
-                          {expandedId === s.id ? "إخفاء" : "التفاصيل"}
-                        </Button>{" "}
-                        {s.status === "DRAFT" && canPost && (
-                          <Button variant="primary" size="sm" type="button" disabled={actions.busy(s.id, "start")} onClick={() => actions.act(s.id, "start")}
+                          <Button variant="outline-secondary" size="sm" type="button" onClick={() => setExpandedId(expandedId === s.id ? null : s.id)}
                           >
-                            بدء العدّ
+                            {expandedId === s.id ? "إخفاء التفاصيل" : "التفاصيل"}
                           </Button>
-                        )}{" "}
-                        {s.status === "REVIEW" && canApprove && (
-                          <Button variant="primary" size="sm" type="button" onClick={() => {
-                              setApproveFor(s);
-                              setApproveReason("");
-                              setActionError(null);
-                            }}
-                          >
-                            اعتماد وترحيل الفروق
-                          </Button>
-                        )}{" "}
-                        {(s.status === "DRAFT" || s.status === "COUNTING" || s.status === "REVIEW") && canEdit && (
-                          <Button variant="primary" size="sm" type="button" disabled={actions.busy(s.id, "cancel")} onClick={() => actions.act(s.id, "cancel")}
-                          >
-                            إلغاء
-                          </Button>
-                        )}
+                        </RowActions>
                       </td>
                     </tr>
                     {expandedId === s.id && (

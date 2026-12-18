@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { Fragment, useState, type FormEvent } from "react";
 import { useDefaultBranch } from "../hooks/useDefaultBranch";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import { apiGet, apiPost, companyIdOf, fmtMoney } from "../api";
@@ -10,6 +10,8 @@ import { fmtDateDMY } from "../dates";
 import { DateInput } from "../components/DateInput";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
+import { RowActions } from "../components/RowActions";
+import { DocStatusBadge } from "./procurement/status";
 
 // تقييم مخزون بصافي القيمة البيعية (NRV): الترحيل يخفّض طبقات
 // التكلفة/المتوسط إلى NRV ويرحّل قيدًا مدين 5200 / دائن 1200،
@@ -43,6 +45,9 @@ export function InventoryNrvPanel() {
   const companyId = companyIdOf(user);
   const lookups = useLookups(companyId);
 
+  // صف التفاصيل: الحقول الثانوية (الفرع، NRV/وحدة، القيمة قبل، القيد)
+  // تفتح تحت الصف بدل ما الجدول يبقى ١٢ عمودًا ويخرج عن الشاشة عند ١٢٨٠.
+  const [detailId, setDetailId] = useState<number | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   // شاشتان: القائمة ومسار الإنشاء.
   const isNew = Boolean(useMatch("/retail/nrv-assessments/new"));
@@ -197,43 +202,56 @@ export function InventoryNrvPanel() {
             <table className="table">
               <thead>
                 <tr>
-                  <th>الرقم</th><th>التاريخ</th><th>المنتج</th><th>الفرع</th>
-                  <th>NRV/وحدة</th><th>الكمية</th><th>القيمة قبل</th>
-                  <th>القيمة بعد</th><th>التخفيض</th><th>الحالة</th><th>القيد</th>
-                  {(canPost || canReverse) && <th>إجراءات</th>}
+                  <th>الرقم</th><th>التاريخ</th><th>المنتج</th>
+                  <th>الكمية</th><th>القيمة بعد</th><th>التخفيض</th>
+                  <th>الحالة</th><th>إجراءات</th>
                 </tr>
               </thead>
               <tbody>
                 {(assessments.data ?? []).map((a) => (
-                  <tr key={a.id}>
+                  <Fragment key={a.id}>
+                  <tr>
                     <td>{a.number ?? a.id}</td>
                     <td className="nowrap">{fmtDateDMY(a.assessment_date)}</td>
                     <td>{a.product_name ?? "—"}</td>
-                    <td>{a.branch_name ?? "—"}</td>
-                    <td className="num">{fmtMoney(Number(a.nrv_per_unit))}</td>
-                    <td>{a.quantity}</td>
-                    <td className="num">{fmtMoney(Number(a.book_value_before))}</td>
+                    <td className="num">{a.quantity}</td>
                     <td className="num">{fmtMoney(Number(a.book_value_after))}</td>
                     <td className="num">{fmtMoney(Number(a.adjustment_amount))}</td>
-                    <td>{statusAr(a.status)}</td>
-                    <td>{a.journal_number ?? "—"}</td>
-                    {(canPost || canReverse) && (
-                      <td className="row-actions">
-                        {canPost && a.status === "DRAFT" && (
-                          <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(a.id)} onClick={() => void actions.act(a.id, "post", a.number)}
-                          >
-                            ترحيل
-                          </Button>
-                        )}
-                        {canReverse && a.status === "POSTED" && (
-                          <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(a.id)} onClick={() => void actions.act(a.id, "reverse", a.number)}
-                          >
-                            عكس
-                          </Button>
-                        )}
-                      </td>
-                    )}
+                    <td><DocStatusBadge status={a.status} label={statusAr(a.status)} /></td>
+                    <td className="row-actions">
+                      <RowActions
+                        primary={
+                          canPost && a.status === "DRAFT" ? (
+                            <Button variant="outline-primary" size="sm" type="button" disabled={actions.busy(a.id)} onClick={() => void actions.act(a.id, "post", a.number)}
+                            >
+                              ترحيل
+                            </Button>
+                          ) : canReverse && a.status === "POSTED" ? (
+                            <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(a.id)} onClick={() => void actions.act(a.id, "reverse", a.number)}
+                            >
+                              عكس
+                            </Button>
+                          ) : null
+                        }
+                      >
+                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => setDetailId(detailId === a.id ? null : a.id)}>
+                          {detailId === a.id ? "إخفاء التفاصيل" : "التفاصيل"}
+                        </Button>
+                      </RowActions>
+                    </td>
                   </tr>
+                  {detailId === a.id && (
+                    <tr>
+                      <td colSpan={8}>
+                        <p className="muted small">
+                          الفرع: {a.branch_name ?? "—"} · NRV/وحدة: {fmtMoney(Number(a.nrv_per_unit))} ·
+                          القيمة قبل: {fmtMoney(Number(a.book_value_before))} · القيد:{" "}
+                          {a.journal_number ?? "—"}
+                        </p>
+                      </td>
+                    </tr>
+                  )}
+                  </Fragment>
                 ))}
               </tbody>
             </table>

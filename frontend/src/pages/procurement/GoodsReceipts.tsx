@@ -1,15 +1,25 @@
-import { useState, type FormEvent } from "react";
+import { Fragment, useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import { inputValue, readInput } from "../commercial";
 import { apiGet, apiPost, companyIdOf, fmtMoney, type PurchaseOrder } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
-import { statusAr, today, useDocAction } from "../commercial";
+import { ListFilters } from "../../components/ListFilters";
+import { EmptyState } from "../../components/EmptyState";
+import { RowActions } from "../../components/RowActions";
+import { ProcStatusBadge } from "./status";
+import { today, useDocAction } from "../commercial";
 import { PrintDocumentButton } from "../../components/PrintDocumentButton";
 import { fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
+
+const RECEIPT_STATUS_OPTIONS = [
+  { value: "DRAFT", label: "مسودة" },
+  { value: "POSTED", label: "مرحّل" },
+  { value: "REVERSED", label: "معكوس" },
+];
 
 // إذن استلام بضاعة (GRN) مرتبط بأمر شراء: الترحيل يستلم البضاعة في
 // المخزون مقابل حساب 2020 «بضاعة مستلمة لم تُفوتر» — بلا ذمم مورّد
@@ -95,7 +105,12 @@ export default function GoodsReceiptsPage() {
     [companyId],
   );
   const [receiptSearch, setReceiptSearch] = useState("");
+  const [receiptStatus, setReceiptStatus] = useState("");
+  // صف التفاصيل: الحقول الثانوية (الفرع/المستلِم/البنود/القيد) تفتح تحت الصف
+  // بدل أعمدة تدفع الجدول للعرض الزائد عن الشاشة.
+  const [detailId, setDetailId] = useState<number | null>(null);
   const filteredReceipts = (receipts.data ?? []).filter((r) => {
+    if (receiptStatus && String(r.status ?? "").toUpperCase() !== receiptStatus) return false;
     const needle = receiptSearch.trim();
     if (!needle) return true;
     return [r.number, r.purchase_order_number, r.supplier_name]
@@ -329,12 +344,18 @@ export default function GoodsReceiptsPage() {
         <div style={{ marginBottom: "0.75rem" }}>
           <CreateLink className="btn btn-primary" to="/purchasing/goods-receipts/new">+ جديد</CreateLink>
         </div>
-        <input
-          type="search"
-          value={receiptSearch}
-          onChange={(e) => setReceiptSearch(e.target.value)}
-          placeholder="ابحث برقم الإذن أو أمر الشراء أو اسم المورد…"
-          style={{ marginBottom: "0.75rem", maxWidth: 420 }}
+        <ListFilters
+          search={receiptSearch}
+          onSearchChange={setReceiptSearch}
+          searchPlaceholder="ابحث برقم الإذن أو أمر الشراء أو اسم المورد…"
+          statusOptions={RECEIPT_STATUS_OPTIONS}
+          status={receiptStatus}
+          onStatusChange={setReceiptStatus}
+          count={filteredReceipts.length}
+          onClear={() => {
+            setReceiptSearch("");
+            setReceiptStatus("");
+          }}
         />
         <ErrorBox message={actions.error} />
         {receipts.loading ? (
@@ -342,31 +363,31 @@ export default function GoodsReceiptsPage() {
         ) : receipts.error ? (
           <ErrorBox message={receipts.error} />
         ) : filteredReceipts.length === 0 ? (
-          <p className="muted">
-            {receiptSearch.trim() ? "لا نتائج مطابقة للبحث." : "لا توجد أذونات استلام بعد."}
-          </p>
+          <EmptyState
+            title={
+              receiptSearch.trim() || receiptStatus
+                ? "لا نتائج مطابقة للبحث."
+                : "لا توجد أذونات استلام بعد."
+            }
+          />
         ) : (
           <div className="table-wrap">
             <table className="table">
               <thead>
                 <tr>
                   <th>الرقم</th><th>التاريخ</th><th>أمر الشراء</th><th>المورّد</th>
-                  <th>الفرع</th><th>المستلِم</th><th>البنود</th><th>القيمة</th>
-                  <th>الحالة</th><th>القيد</th>
-                  <th>طباعة</th>{(canPost || canReverse) && <th>إجراءات</th>}
+                  <th>القيمة</th><th>الحالة</th><th>إجراءات</th>
                 </tr>
               </thead>
               <tbody>
                 {filteredReceipts.map((r) => (
-                  <tr key={r.id}>
+                  <Fragment key={r.id}>
+                  <tr>
                     <td>{r.number ?? r.id}</td>
                     <td className="nowrap">{fmtDateDMY(r.receipt_date)}</td>
                     <td>{r.purchase_order_number ?? "—"}</td>
                     <td>{r.supplier_name ?? "—"}</td>
-                    <td>{r.branch_name ?? "—"}</td>
-                    <td>{r.received_by_name || "—"}</td>
-                    <td>{linesSummary(r)}</td>
-                    <td>
+                    <td className="num">
                       {fmtMoney(
                         (r.lines ?? []).reduce(
                           (sum, l) => sum + Number(l.received_quantity) * Number(l.unit_cost),
@@ -374,26 +395,42 @@ export default function GoodsReceiptsPage() {
                         ),
                       )}
                     </td>
-                    <td>{statusAr(r.status)}</td>
-                    <td>{r.journal_number ?? "—"}</td>
-<td><PrintDocumentButton docType="goods_receipt" id={r.id} /></td>
-                    {(canPost || canReverse) && (
-                      <td className="row-actions">
-                        {canPost && r.status === "DRAFT" && (
-                          <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(r.id)} onClick={() => void actions.act(r.id, "post", r.number)}
-                          >
-                            ترحيل الاستلام
-                          </Button>
-                        )}
-                        {canReverse && r.status === "POSTED" && (
-                          <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(r.id)} onClick={() => void actions.act(r.id, "reverse", r.number)}
-                          >
-                            عكس
-                          </Button>
-                        )}
-                      </td>
-                    )}
+                    <td><ProcStatusBadge status={r.status} /></td>
+                    <td className="row-actions">
+                      <RowActions
+                        primary={
+                          canPost && r.status === "DRAFT" ? (
+                            <Button variant="outline-primary" size="sm" type="button" disabled={actions.busy(r.id)} onClick={() => void actions.act(r.id, "post", r.number)}
+                            >
+                              ترحيل الاستلام
+                            </Button>
+                          ) : canReverse && r.status === "POSTED" ? (
+                            <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(r.id)} onClick={() => void actions.act(r.id, "reverse", r.number)}
+                            >
+                              عكس
+                            </Button>
+                          ) : null
+                        }
+                      >
+                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => setDetailId(detailId === r.id ? null : r.id)}>
+                          {detailId === r.id ? "إخفاء التفاصيل" : "التفاصيل"}
+                        </Button>
+                        <PrintDocumentButton docType="goods_receipt" id={r.id} />
+                      </RowActions>
+                    </td>
                   </tr>
+                  {detailId === r.id && (
+                    <tr>
+                      <td colSpan={7}>
+                        <p className="muted small">
+                          الفرع: {r.branch_name ?? "—"} · المستلِم: {r.received_by_name || "—"} · القيد:{" "}
+                          {r.journal_number ?? "—"}
+                        </p>
+                        <p className="muted small">البنود: {linesSummary(r)}</p>
+                      </td>
+                    </tr>
+                  )}
+                  </Fragment>
                 ))}
               </tbody>
             </table>

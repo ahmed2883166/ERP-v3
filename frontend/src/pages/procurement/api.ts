@@ -19,6 +19,15 @@ export const PROC_STATUS_AR: Record<string, string> = {
   POSTED: "مرحّل",
   REVERSED: "معكوس",
   ACCEPTED: "مستلَمة",
+  APPROVED: "معتمد",
+  REJECTED: "مرفوض",
+  PARTIAL: "جزئي",
+  RECEIVED: "مستلَم",
+  OPEN: "مفتوح",
+  CLOSED: "مغلق",
+  CONFIRMED: "مؤكد",
+  INVOICED: "مفوتر",
+  PENDING_APPROVAL: "بانتظار الاعتماد",
 };
 
 export function procStatusAr(s?: string | null): string {

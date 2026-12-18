@@ -14,11 +14,14 @@ import {
   StatusPill,
   today,
   useContractingLookups,
+  useRowFilter,
 } from "./shared";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
+import { RowActions } from "../../components/RowActions";
 import { DocumentChatter } from "../../components/DocumentChatter";
 import { EmptyState } from "../../components/EmptyState";
+import { ListFilters } from "../../components/ListFilters";
 
 export default function MaterialIssuesPage() {
   const { hasPerm } = usePermissions();
@@ -53,6 +56,7 @@ export default function MaterialIssuesPage() {
       }),
     [companyId, projectFilter],
   );
+  const { search, setSearch, filtered } = useRowFilter(list.data ?? []);
 
   const refresh = async () => {
     list.setData(
@@ -214,12 +218,21 @@ export default function MaterialIssuesPage() {
             </select>
           </label>
         </form>
+        <ListFilters
+          search={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="ابحث برقم الإذن أو المشروع…"
+          count={filtered.length}
+          onClear={() => setSearch("")}
+        />
         {list.loading ? (
           <Loading />
         ) : list.error ? (
           <ErrorBox message={list.error} />
-        ) : (list.data ?? []).length === 0 ? (
-          <EmptyState title="لا توجد صرفيات مواد بعد." />
+        ) : filtered.length === 0 ? (
+          <EmptyState
+            title={search.trim() ? "لا نتائج مطابقة للبحث." : "لا توجد صرفيات مواد بعد."}
+          />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -237,7 +250,7 @@ export default function MaterialIssuesPage() {
                 </tr>
               </thead>
               <tbody>
-                {(list.data ?? []).map((it) => (
+                {filtered.map((it) => (
                   <tr key={it.id}>
                     <td>{it.number ?? "—"}</td>
                     <td>{it.project_name ?? "—"}</td>
@@ -249,40 +262,47 @@ export default function MaterialIssuesPage() {
                     </td>
                     <td className="nowrap">{fmtDateDMY(it.issue_date)}</td>
                     <td><StatusPill status={it.status} labels={POSTED_STATUS_AR} /></td>
-                    <td className="nowrap">
-                      {it.status === "DRAFT" && canPost && (
-                        <Button variant="primary" size="sm" type="button" disabled={busy(it.id, "post")} onClick={() => void act(it, "post")}>
-                          {busy(it.id, "post") ? "جارٍ…" : "ترحيل"}
-                        </Button>
-                      )}{" "}
-                      {(it.status === "POSTED" || it.status === "REVERSED") && (
-                        <Link
-                          className="btn btn-outline-secondary btn-sm"
-                          to={`/contracting/material-issue-returns?issue=${it.id}`}
-                        >
-                          {canReverse && it.status === "POSTED" && Number(it.remaining_quantity ?? it.quantity) > 0
-                            ? "مرتجع جزئي"
-                            : "المرتجعات"}
-                        </Link>
-                      )}{" "}
-                      {it.status === "POSTED" && canReverse && (
-                        <Button variant="outline-danger" size="sm" type="button" disabled={busy(it.id, "reverse")} onClick={() => void act(it, "reverse")}>
-                          {busy(it.id, "reverse") ? "جارٍ…" : "عكس"}
-                        </Button>
-                      )}{" "}
-                      {it.status === "DRAFT" && canDelete && (
-                        <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(it)}>
-                          حذف
-                        </Button>
-                      )}
-                      <Button
-                        variant="outline-secondary"
-                        size="sm"
-                        type="button"
-                        onClick={() => setHistoryFor(historyFor?.id === it.id ? null : it)}
+                    <td className="row-actions">
+                      <RowActions
+                        primary={
+                          <>
+                            {it.status === "DRAFT" && canPost && (
+                              <Button variant="outline-primary" size="sm" type="button" disabled={busy(it.id, "post")} onClick={() => void act(it, "post")}>
+                                {busy(it.id, "post") ? "جارٍ…" : "ترحيل"}
+                              </Button>
+                            )}
+                            {it.status === "POSTED" && canReverse && (
+                              <Button variant="outline-danger" size="sm" type="button" disabled={busy(it.id, "reverse")} onClick={() => void act(it, "reverse")}>
+                                {busy(it.id, "reverse") ? "جارٍ…" : "عكس"}
+                              </Button>
+                            )}
+                            {(it.status === "POSTED" || it.status === "REVERSED") && (
+                              <Link
+                                className="btn btn-outline-secondary btn-sm"
+                                to={`/contracting/material-issue-returns?issue=${it.id}`}
+                              >
+                                {canReverse && it.status === "POSTED" && Number(it.remaining_quantity ?? it.quantity) > 0
+                                  ? "مرتجع جزئي"
+                                  : "المرتجعات"}
+                              </Link>
+                            )}
+                          </>
+                        }
                       >
-                        {historyFor?.id === it.id ? "إخفاء السجل" : "سجل"}
-                      </Button>
+                        {it.status === "DRAFT" && canDelete && (
+                          <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(it)}>
+                            حذف
+                          </Button>
+                        )}
+                        <Button
+                          variant="outline-secondary"
+                          size="sm"
+                          type="button"
+                          onClick={() => setHistoryFor(historyFor?.id === it.id ? null : it)}
+                        >
+                          {historyFor?.id === it.id ? "إخفاء السجل" : "سجل"}
+                        </Button>
+                      </RowActions>
                     </td>
                   </tr>
                 ))}

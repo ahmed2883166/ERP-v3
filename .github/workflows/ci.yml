@@ -46,6 +46,9 @@ jobs:
         run: |
           ruff check backend
           ruff format --check backend
+      - name: Package output guard tests
+        # حارس مجلد الحزمة: مسح مجلد فيه برنامج أو بيانات يُرفض. لا يحتاج قاعدة بيانات.
+        run: python build/package/test_guard.py
 
   # ————— فحوصات Django والهجرات —————
   checks:

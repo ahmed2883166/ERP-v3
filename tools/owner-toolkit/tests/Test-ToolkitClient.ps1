@@ -182,6 +182,60 @@ try {
         $text = Get-ClientEntryCmdText
         ($text -like "*/silent*") -and ($text -like "*-WindowStyle Hidden*")
     }
+
+    Write-Host "حارس مجلد الحزمة (المسح)"
+    Check "جذر قرص مرفوض" {
+        $threw = $false
+        try { $null = Assert-ClientPackageOutputPath -Path ([System.IO.Path]::GetPathRoot($tempRoot)) } catch { $threw = $true }
+        $threw
+    }
+    Check "مجلد فيه backend مرفوض" {
+        $dangerous = Join-Path $tempRoot "program"
+        New-Item -ItemType Directory -Force -Path (Join-Path $dangerous "backend") | Out-Null
+        $threw = $false
+        try { $null = Assert-ClientPackageOutputPath -Path $dangerous } catch { $threw = $true }
+        $threw -and (Test-Path -LiteralPath (Join-Path $dangerous "backend"))
+    }
+    Check "مجلد فيه data مرفوض ولا يُمسح" {
+        $dangerous = Join-Path $tempRoot "with-data"
+        New-Item -ItemType Directory -Force -Path (Join-Path $dangerous "data") | Out-Null
+        Set-Content -LiteralPath (Join-Path $dangerous "data\invoice.pdf") -Value "x" -Encoding UTF8
+        $threw = $false
+        try { $null = Assert-ClientPackageOutputPath -Path $dangerous } catch { $threw = $true }
+        $threw -and (Test-Path -LiteralPath (Join-Path $dangerous "data\invoice.pdf"))
+    }
+    Check "مجلد فيه .env مرفوض" {
+        $dangerous = Join-Path $tempRoot "with-env"
+        New-Item -ItemType Directory -Force -Path $dangerous | Out-Null
+        Set-Content -LiteralPath (Join-Path $dangerous ".env") -Value "SECRET_KEY=x" -Encoding UTF8
+        $threw = $false
+        try { $null = Assert-ClientPackageOutputPath -Path $dangerous } catch { $threw = $true }
+        $threw
+    }
+    Check "مجلد غير معروف فيه ملفات مرفوض" {
+        $unknown = Join-Path $tempRoot "photos"
+        New-Item -ItemType Directory -Force -Path $unknown | Out-Null
+        Set-Content -LiteralPath (Join-Path $unknown "a.jpg") -Value "x" -Encoding UTF8
+        $threw = $false
+        try { $null = Assert-ClientPackageOutputPath -Path $unknown } catch { $threw = $true }
+        $threw
+    }
+    Check "مجلد جديد نظيف يعدي" {
+        $clean = Join-Path $tempRoot "new-package"
+        $result = Assert-ClientPackageOutputPath -Path $clean
+        $result -eq ([System.IO.Path]::GetFullPath($clean))
+    }
+    Check "حزمة سابقة تعدي (إعادة بناء)" {
+        $previous = Join-Path $tempRoot "ERP-v3"
+        New-Item -ItemType Directory -Force -Path (Join-Path $previous "system") | Out-Null
+        Set-Content -LiteralPath (Join-Path $previous "system\client.json") -Value "{}" -Encoding UTF8
+        Set-Content -LiteralPath (Join-Path $previous "VERSION.txt") -Value "ERP-v3" -Encoding UTF8
+        $result = Assert-ClientPackageOutputPath -Path $previous
+        $result -eq ([System.IO.Path]::GetFullPath($previous))
+    }
+    Check "اسم مجلد الحزمة من اسم العميل" {
+        ((Get-PackageFolderName -Customer "بدون") -eq "ERP-v3") -and ((Get-PackageFolderName -Customer "شركة النور") -eq "ERP-v3-شركة النور")
+    }
 } finally {
     Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $packageRoot -Recurse -Force -ErrorAction SilentlyContinue

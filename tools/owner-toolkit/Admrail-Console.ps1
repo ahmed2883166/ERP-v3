@@ -353,12 +353,21 @@ function New-PackageMenu {
     }
     $customer = Read-Host "اسم العميل (يظهر في VERSION.txt فقط) [بدون]"
     $dbPassword = New-StrongPassword -Length 24
+    $defaultParent = Join-Path ([Environment]::GetFolderPath("MyDocuments")) ("ERP-Client-" + (Get-Date -Format "yyyyMMdd-HHmm"))
+    $parentDir = Read-Host ("المجلد الأب للحزمة [" + $defaultParent + "]")
+    if ([string]::IsNullOrWhiteSpace($parentDir)) { $parentDir = $defaultParent }
+    $folderName = Get-PackageFolderName -Customer $customer
+    $outDir = Join-Path $parentDir.Trim().Trim('"') $folderName
+    if (Test-Path -LiteralPath $outDir -PathType Container) {
+        $typed = Read-Host ("المجلد " + $outDir + " موجود وهيتم مسحه. اكتب اسم المجلد (" + $folderName + ") للتأكيد")
+        if ($typed -cne $folderName) { Write-Line "أُلغي — لم يُمسح شيء." "Yellow"; return }
+    }
     Write-Line ""
     Write-Line ("كلمة سر مستخدم قاعدة البيانات لهذا العميل: " + $dbPassword) "Yellow"
     Write-Line "استخدمها عند إنشاء مستخدم قاعدة البيانات على جهاز العميل، ثم لن تظهر مرة أخرى." "DarkGray"
     $licenseFile = Read-Host "مسار ملف الترخيص (Enter للتخطي)"
     $zipAnswer = Read-Host "إنتاج ملف zip؟ (ن/ي) [ي]"
-    $result = New-ErpClientPackage -BuildDir $buildDir -Customer $customer -DbPassword $dbPassword `
+    $result = New-ErpClientPackage -BuildDir $buildDir -OutDir $outDir -Customer $customer -DbPassword $dbPassword `
         -LicenseFile $licenseFile -LicenseCheck:($licenseFile -ne "") -Zip:($zipAnswer -ne "ن") `
         -OnLine { param($line) Write-Line $line }
     Write-Line ""

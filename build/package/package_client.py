@@ -169,6 +169,81 @@ def git_commit() -> str:
         return "unknown"
 
 
+# ------------------------------------------------ حارس مجلد الحزمة
+# المجلد الناتج يُمسح ويُعاد بناؤه. مسحه خطأً يعني فقدان برنامج أو بيانات عميل،
+# فالمسار يُفحص قبل أي حذف: مسارات النظام، ومجلد البرنامج، وأي مجلد فيه
+# backend/data/.env/pgdata/backups مرفوضة — ولو كان المسار حزمة سابقة فحسب
+# يُقبل بعد تأكيد صريح (كتابة اسم المجلد أو --force في تشغيل بلا طرفية).
+DATA_MARKERS = {
+    "backend",
+    "data",
+    "pgdata",
+    "backups",
+    "versions",
+    "client.json",
+    "license",
+    "media",
+    "manage.py",
+    ".venv",
+    ".env",
+}
+PROTECTED_ENV = ("SystemRoot", "WINDIR", "ProgramFiles", "ProgramFiles(x86)", "ProgramData", "USERPROFILE")
+
+
+class OutputPathError(Exception):
+    """مسار ناتج مرفوض — الرسالة عربية وتُعرض كما هي."""
+
+
+def looks_like_package(path: Path) -> bool:
+    """حزمة عميل سابقة: system/client.json أو VERSION.txt في الجذر."""
+    return (path / "system" / "client.json").is_file() or (path / "VERSION.txt").is_file()
+
+
+def assert_output_path(out: Path, *, allow_replace: bool = False) -> Path:
+    """يرفض المسارات الخطرة قبل أي مسح. يُعيد المسار الكامل عند القبول."""
+    target = out.expanduser().resolve()
+    if target.parent == target:
+        raise OutputPathError(f"ممنوع استخدام جذر قرص كمكان للحزمة: {target}")
+    protected = {Path("/").resolve(), Path("/usr").resolve(), Path("/etc").resolve(), Path("/var").resolve()}
+    for name in PROTECTED_ENV:
+        value = os.environ.get(name)
+        if value:
+            protected.add(Path(value).expanduser().resolve())
+    try:
+        protected.add(Path.home().resolve())
+    except RuntimeError:
+        pass
+    if target in protected:
+        raise OutputPathError(f"ممنوع المسح في مجلد نظام أو مجلد مستخدم: {target}")
+    repo = ROOT.resolve()
+    if target == repo or repo.is_relative_to(target):
+        raise OutputPathError(f"المسار يحتوي مجلد البرنامج نفسه — المسح مرفوض: {target}")
+    if target.exists():
+        if not target.is_dir():
+            raise OutputPathError(f"المسار ملف لا مجلد: {target}")
+        children = {child.name.lower() for child in target.iterdir()}
+        dangerous = sorted(children & DATA_MARKERS)
+        if dangerous:
+            raise OutputPathError(f"المجلد فيه برنامج أو بيانات ({'، '.join(dangerous)}) — لن يُمسح: {target}")
+        non_empty = any(True for _ in target.iterdir())
+        if non_empty and not looks_like_package(target) and not allow_replace:
+            raise OutputPathError(
+                f"المجلد موجود وفيه ملفات وليس حزمة سابقة — لن يُمسح: {target}\n"
+                "اختر مجلدًا جديدًا أو فاضيًا، أو استخدم --force بعد التأكد."
+            )
+    return target
+
+
+def confirm_replace(target: Path) -> bool:
+    """تأكيد صريح بإعادة بناء حزمة موجودة: كتابة اسم المجلد. بلا طرفية = لا."""
+    if not sys.stdin.isatty():
+        log(f"الحزمة موجودة: {target} — أعد التشغيل بـ--force لإعادة بنائها.")
+        return False
+    print(f"المجلد ده موجود وهيتم مسحه وإعادة بنائه:\n  {target}", file=sys.stderr)
+    answer = input(f"اكتب اسم المجلد ({target.name}) للتأكيد: ").strip()
+    return answer == target.name
+
+
 def write_env(out: Path, *, database_url: str, port: int, force: bool) -> bool:
     """يكتب .env بأسرار جديدة. لا يستبدل ملفًا موجودًا إلا بـ--force (إعادة تجميع لا تمسّ إعداد عميل)."""
     env_path = out / ".env"
@@ -265,6 +340,11 @@ def main(argv=None) -> int:
     ap.add_argument("--version", default=DEFAULT_VERSION)
     ap.add_argument("--zip", action="store_true", help="إنشاء أرشيف ZIP بجوار المجلد")
     ap.add_argument("--force", action="store_true", help="إعادة إنشاء .env بأسرار جديدة (يفقد إعداد العميل)")
+    ap.add_argument(
+        "--replace",
+        action="store_true",
+        help="إعادة بناء حزمة موجودة (مسح المجلد). يُطلب التأكيد بكتابة اسم المجلد في تشغيل تفاعلي.",
+    )
     opts = ap.parse_args(argv)
 
     backend_dist = Path(opts.backend_dist).expanduser().resolve()
@@ -277,7 +357,15 @@ def main(argv=None) -> int:
     if not (frontend_dist / "index.html").is_file():
         raise SystemExit(f"الواجهة المبنية غير موجودة: {frontend_dist} — شغّل npm run build في frontend أولًا.")
 
+    try:
+        out = assert_output_path(out, allow_replace=opts.replace)
+    except OutputPathError as exc:
+        raise SystemExit(str(exc)) from exc
+    if out.exists() and looks_like_package(out) and not opts.replace:
+        if not confirm_replace(out):
+            raise SystemExit("أُلغيت إعادة البناء — لم يُمسح شيء.")
     if out.exists():
+        log(f"مسح الحزمة السابقة: {out}")
         shutil.rmtree(out)
     out.mkdir(parents=True)
 

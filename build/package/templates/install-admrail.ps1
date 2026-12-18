@@ -168,7 +168,7 @@ try {
             $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
         } catch { $isAdmin = $false }
         if (-not $isAdmin) {
-            Say "تنبيه: النسخ الاحتياطي التلقائي ما اتظبطش — التثبيت بيشتغل بصلاحية مستخدم عادي، وتسجيل مهمة يومية محتاج صلاحية مسؤول."
+            Say "تنبيه: النسخ الاحتياطي التلقائي ما اتظبطش — التثبيت بيشتغل بصلاحية مستخدم عادي، وتسجيل مهمة فحص كل ساعة محتاج صلاحية مسؤول."
             Say ("سجّلها مرة واحدة من PowerShell مفتوح «كمسؤول»: " + $schedulerManual)
         } else {
             # مهمة قديمة من تثبيت سابق: بنسجّل فوقها بـ-Force، فممكن «تنجح» وهي

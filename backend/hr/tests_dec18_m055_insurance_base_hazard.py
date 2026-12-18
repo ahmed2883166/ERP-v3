@@ -222,6 +222,22 @@ class InsuranceShareSingleDefinitionTests(TestCase):
         stored_flat = Decimal("1000") * Decimal("11.75") / Decimal("100")
         self.assertNotEqual(Decimal(resp.data["employer_share"]), stored_flat)
 
+    def test_hazard_columns_appear_only_for_saudi_payloads(self):
+        """تقرير التأمين: عمودا الأخطار للسعودية بس — في مصر بلا فرع أخطار."""
+        from reports.export_specs import _social_insurance
+
+        def column_keys(country):
+            document = _social_insurance({"country": country, "rows": [], "totals": {}})
+            return {column.key for column in document.sections[0].columns}
+
+        self.assertIn("hazard_base", column_keys("SA"))
+        self.assertIn("hazard_rate", column_keys("SA"))
+        self.assertNotIn("hazard_base", column_keys("EG"))
+        self.assertNotIn("hazard_rate", column_keys("EG"))
+        for key in ("insurance_base", "employee_share", "employer_share"):
+            self.assertIn(key, column_keys("EG"))
+            self.assertIn(key, column_keys("SA"))
+
     def test_insurance_report_config_comes_from_the_engine_source(self):
         """تقرير التأمين: كل المفاتيح من مصدر المحرك، لا نسبة مخزنة مع حد حي."""
         from types import SimpleNamespace

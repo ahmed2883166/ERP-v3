@@ -3903,27 +3903,27 @@ def social_insurance(company, date_from, date_to, branch=None) -> dict:
             employees_seen.add(result.employee_id)
             totals["employee_share"] += employee_share
             totals["employer_share"] += employer_share
-            rows.append(
-                {
-                    "employee_code": employee.code,
-                    "employee_name": employee.full_name_ar,
-                    "is_saudi_national": employee.is_saudi_national,
-                    "cycle_id": cycle.id,
-                    "period_start": str(cycle.period_start),
-                    "period_end": str(cycle.period_end),
-                    "insurance_base": _money(capped) if capped is not None else None,
-                    # أجر الأخطار المهنية منفصل عن أجر المعاش/ساند (حدوده مستقلة).
-                    "hazard_base": _money(hazard_capped) if hazard_capped is not None else None,
-                    "hazard_rate": str(cfg.get("hazard_rate") or "0"),
-                    "insurance_wage": _money(raw_base) if raw_base is not None else None,
-                    "min_base": _money(cfg["min_base"]),
-                    "max_base": _money(cfg["max_base"]),
-                    "employee_rate": str(cfg["employee_rate"]),
-                    "employer_rate": str(cfg["employer_rate"]),
-                    "employee_share": _money(employee_share),
-                    "employer_share": _money(employer_share),
-                }
-            )
+            row = {
+                "employee_code": employee.code,
+                "employee_name": employee.full_name_ar,
+                "is_saudi_national": employee.is_saudi_national,
+                "cycle_id": cycle.id,
+                "period_start": str(cycle.period_start),
+                "period_end": str(cycle.period_end),
+                "insurance_base": _money(capped) if capped is not None else None,
+                "insurance_wage": _money(raw_base) if raw_base is not None else None,
+                "min_base": _money(cfg["min_base"]),
+                "max_base": _money(cfg["max_base"]),
+                "employee_rate": str(cfg["employee_rate"]),
+                "employer_rate": str(cfg["employer_rate"]),
+                "employee_share": _money(employee_share),
+                "employer_share": _money(employer_share),
+            }
+            if cfg.get("hazard_rate") not in (None, ""):
+                # فرع أخطار مهنية منفصل (السعودية): أجر الأخطار بحدوده المستقلة.
+                row["hazard_base"] = _money(hazard_capped) if hazard_capped is not None else None
+                row["hazard_rate"] = str(cfg.get("hazard_rate"))
+            rows.append(row)
     system = "التأمينات الاجتماعية" if company.country == "EG" else "التأمينات الاجتماعية GOSI"
     return {
         "company": company.id,

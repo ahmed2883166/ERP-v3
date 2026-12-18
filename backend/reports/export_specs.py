@@ -576,22 +576,33 @@ def _payroll_tax(payload):
 
 def _social_insurance(payload):
     totals = payload.get("totals") or {}
-    table = Section(
-        title="التأمينات الاجتماعية",
-        columns=[
-            _text("employee_code", "كود الموظف"),
-            _text("employee_name", "الموظف"),
-            _date("period_start", "بداية الدورة"),
-            _date("period_end", "نهاية الدورة"),
-            _money("insurance_base", "الأساس التأميني (معاش/ساند)"),
-            _money("hazard_base", "أجر الأخطار المهنية"),
-            _text("hazard_rate", "نسبة الأخطار %"),
+    columns = [
+        _text("employee_code", "كود الموظف"),
+        _text("employee_name", "الموظف"),
+        _date("period_start", "بداية الدورة"),
+        _date("period_end", "نهاية الدورة"),
+        _money("insurance_base", "الأساس التأميني (معاش/ساند)"),
+    ]
+    if payload.get("country") == "SA":
+        # فرع الأخطار المهنية موجود في GOSI وحدها: عموداه بلا معنى في مصر.
+        columns.extend(
+            [
+                _money("hazard_base", "أجر الأخطار المهنية"),
+                _text("hazard_rate", "نسبة الأخطار %"),
+            ]
+        )
+    columns.extend(
+        [
             _money("insurance_wage", "الأجر الخاضع"),
             _percent("employee_rate", "نسبة الموظف %"),
             _percent("employer_rate", "نسبة صاحب العمل %"),
             _money("employee_share", "حصة الموظف"),
             _money("employer_share", "حصة صاحب العمل"),
-        ],
+        ]
+    )
+    table = Section(
+        title="التأمينات الاجتماعية",
+        columns=columns,
         rows=list(payload.get("rows") or []),
         totals={
             "employee_share": totals.get("employee_share"),

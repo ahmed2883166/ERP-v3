@@ -237,6 +237,7 @@ class AnnualTaxSettlementTests(HrTestBase):
         # قيمة التسوية قبل أن يدخل نوفمبر في الحساب (تُلتقط قبل إعادة الاحتساب).
         first_result = PayrollResult.objects.get(cycle_id=dec, employee=employee)
         first_line = first_result.lines.filter(code_snapshot="TAX-SETTLE").first()
+        self.assertIsNotNone(first_line, "ديسمبر وحدها لازم تطلع سطر تسوية (استرداد شهر واحد)")
         before = Decimal(str((first_line.calculation_snapshot or {}).get("annual_adjustment") or 0))
         nov_tax = Decimal("0")
         calculate_payroll_cycle(nov, actor=self.user)
@@ -268,8 +269,9 @@ class AnnualTaxSettlementTests(HrTestBase):
         self.assertEqual(PayrollCycle.objects.get(pk=dec).status, PayrollCycle.Status.POSTED)
 
         # ٤) التسوية في ديسمبر شافت نوفمبر المرحّلة: القيمة نفسها اتغيّرت،
-        # لا مجرد وجود السطر. قبل ترحيل نوفمبر كان التعديل صفرًا (لا سطر)،
-        # وبعده لازم يساوي الفرق السنوي الحقيقي بعد ضم نوفمبر.
+        # لا مجرد وجود السطر. قبل ترحيل نوفمبر كان السطر استرداد شهر واحد
+        # (−5,104.17)، وبعده صار استرداد شهرين (−10,208.34) — الفرق هو ضريبة
+        # نوفمبر بالحرف، فلو التسوية تجاهلته ما كانش الرقم اتحرك.
         result = PayrollResult.objects.get(cycle_id=dec, employee=employee)
         after_line = result.lines.get(code_snapshot="TAX-SETTLE")
         after = Decimal(str(after_line.calculation_snapshot["annual_adjustment"]))

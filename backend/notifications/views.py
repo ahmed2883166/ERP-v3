@@ -4,11 +4,12 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.validators import validate_email
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 from rest_framework.throttling import SimpleRateThrottle
 
 from audit.services import log_action
-from core.permissions import CompanyScopedMixin
+from core.permissions import CompanyScopedMixin, can_view_all_branches
 
 from .models import EmailLog
 from .serializers import EmailLogSerializer
@@ -38,6 +39,26 @@ class EmailLogViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
         "send_test": MANAGE,
     }
 
+    def _assert_company_level_surface(self):
+        """سجل البريد سطح على مستوى الشركة — لا يُدار من مستخدم مقيّد بفرع.
+
+        السجل بلا حقل فرع (رسائل لعملاء وموردين من كل الفروع)، فمدير فرع
+        يقرأه كان يرى بريد كل الشركة؛ وإرسال الاختبار يرسل باسم الشركة من
+        أي فرع. حتى يبقى للسجل فرع، السطح لمدير الشركة (صلاحية كل الفروع).
+        """
+        company = self.get_company()
+        if company is None:
+            return
+        if can_view_all_branches(self.request.user, company):
+            return
+        raise PermissionDenied(
+            "سجل البريد وإرسال رسالة اختبار سطح على مستوى الشركة — يطّلع عليه مدير الشركة (صلاحية كل الفروع)."
+        )
+
+    def get_queryset(self):
+        self._assert_company_level_surface()
+        return super().get_queryset()
+
     def get_throttles(self):
         if self.action == "send_test":
             return [TestEmailThrottle()]
@@ -46,6 +67,7 @@ class EmailLogViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
     @action(detail=False, methods=["post"], url_path="send-test")
     def send_test(self, request):
         """إرسال رسالة اختبار إلى بريد يحدده المدير (للتأكد من SMTP)."""
+        self._assert_company_level_surface()
         company = self.get_company()
         if company is None:
             return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)

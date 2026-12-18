@@ -59,6 +59,10 @@ tag_present() {
 }
 
 if [ "${1:-}" = "--check" ]; then
+  skip_probe=0
+  if [ "${2:-}" = "--skip-schedule-probe" ]; then
+    skip_probe=1
+  fi
   missing=0
   for i in 0 1 2; do
     name="${NAMES[$i]}"
@@ -86,7 +90,9 @@ if [ "${1:-}" = "--check" ]; then
     fi
   done
   # صحة جدول النسخ نفسه — كود الخروج بيتحسب، مش بيتبلع
-  if out="$(cd "$BACKEND" && "$PYTHON" manage.py run_scheduled_backups --check 2>&1)"; then
+  if [ "$skip_probe" = "1" ]; then
+    echo "تخطي فحص صحة جدول النسخ (--skip-schedule-probe): الحالة دي مفيهاش جدول نسخ متظبط أصلًا."
+  elif out="$(cd "$BACKEND" && "$PYTHON" manage.py run_scheduled_backups --check 2>&1)"; then
     echo "✓ جدول النسخ: الفحص تمام."
   else
     code=$?
@@ -120,12 +126,13 @@ for i in 0 1 2; do
   case "$state" in
     broken:*)
       if [ "$req" = "1" ]; then
-        # أمر إجباري مكسور = فشل تثبيت، مش تحذير بيتعدّى بصمت
-        echo "⚠ $name: الأمر $cmd ملفه موجود بس مش بيتحمّل (${state#broken: }) — فشل تثبيت: أمر إجباري مش بيتحمّل." >&2
+        # أمر إجباري مكسور = فشل تثبيت، والسطر مش هيتسجّل: أمر بيرمي كل ليلة
+        # بيضيف ضجيج وفشل متكرر فوق المشكلة الأصلية
+        echo "⚠ $name: الأمر $cmd ملفه موجود بس مش بيتحمّل (${state#broken: }) — فشل تثبيت: أمر إجباري مش بيتحمّل، وسطره مش هيتسجّل." >&2
         failed=1
-      else
-        echo "⚠ $name: الأمر $cmd ملفه موجود بس مش بيتحمّل (${state#broken: }) — هنسجّله برضه، بس راجع الحزمة." >&2
+        continue
       fi
+      echo "⚠ $name: الأمر $cmd ملفه موجود بس مش بيتحمّل (${state#broken: }) — هنسجّله برضه، بس راجع الحزمة." >&2
       ;;
   esac
   if [ -z "$NEW" ]; then

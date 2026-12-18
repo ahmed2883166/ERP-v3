@@ -21,10 +21,16 @@
 # تشغيل، وكمان فحص صحة جدول النسخ نفسه (متأخر/فاشل/مفيش جدول مفعّل) — كود
 # الخروج بيترجع مش بيتبلع. -Check بيخرج 1 لو فيه أي مشكلة.
 #
+# «ما اشتغلتش ولا مرة» مش عذر مفتوح: التسامح للجديد بس — مهمة ساعية ليها
+# GraceHours = 2، ويومية 26 ساعة من بداية أول تريجر (أو تاريخ التسجيل). بعد كده
+# ماشتغلتش ولا مرة = مشكلة بالاسم والتاريخ. ومهمة عالقة «شغالة» أكتر من
+# StuckHours = مشكلة «معلّقة»، مش سليمة.
+#
 # الاستخدام من مجلد البرنامج:
 #   powershell -ExecutionPolicy Bypass -File install-backup-scheduler.ps1
 #   powershell -ExecutionPolicy Bypass -File install-backup-scheduler.ps1 -Check
-param([switch]$Check)
+#   ... -Check -SkipScheduleProbe   # لما مفيش جدول نسخ متظبط أصلًا (زي CI)
+param([switch]$Check, [switch]$SkipScheduleProbe)
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -77,13 +83,16 @@ function Get-ManagementCommandState {
 }
 
 $specs = @(
-    @{ Name = "ERP-v3 Scheduled Backups";    Command = "run_scheduled_backups";      Mode = "hourly"; Required = $true;  Label = "فحص النسخ (كل ساعة)" },
-    @{ Name = "ERP-v3 Due Service Invoices"; Command = "generate_due_service_invoices"; Mode = "daily"; Hour = 3; Minute = 0;  Required = $true;  Label = "فواتير الخدمات المستحقة (٣:٠٠)" },
-    @{ Name = "ERP-v3 Due Insurance Events"; Command = "apply_due_insurance_events"; Mode = "daily"; Hour = 3; Minute = 30; Required = $false; Label = "أحداث التأمين المستحقة (٣:٣٠)" }
+    # GraceHours: سماح «لسه ماشتغلتش» لمهمة جديدة — بعد كده ماشتغلتش ولا مرة = مشكلة.
+    # StuckHours:  مهمة «شغالة» أطول من كده = معلّقة.
+    @{ Name = "ERP-v3 Scheduled Backups";    Command = "run_scheduled_backups";      Mode = "hourly"; Required = $true;  GraceHours = 2;  StuckHours = 6; Label = "فحص النسخ (كل ساعة)" },
+    @{ Name = "ERP-v3 Due Service Invoices"; Command = "generate_due_service_invoices"; Mode = "daily"; Hour = 3; Minute = 0;  Required = $true;  GraceHours = 26; StuckHours = 2; Label = "فواتير الخدمات المستحقة (٣:٠٠)" },
+    @{ Name = "ERP-v3 Due Insurance Events"; Command = "apply_due_insurance_events"; Mode = "daily"; Hour = 3; Minute = 30; Required = $false; GraceHours = 26; StuckHours = 2; Label = "أحداث التأمين المستحقة (٣:٣٠)" }
 )
 
 if ($Check) {
     $problems = @()
+    $now = Get-Date
     foreach ($spec in $specs) {
         $state = Get-ManagementCommandState -Command $spec.Command
         if ($state -eq "missing") {
@@ -106,38 +115,68 @@ if ($Check) {
             Write-Host ("✗ " + $spec.Label + ": المهمة '" + $spec.Name + "' مش مسجّلة — شغّل هذا السكربت بدون -Check لتثبيتها.")
             continue
         }
+        # عمر المهمة: بداية أول تريجر، وإلا تاريخ التسجيل — التسامح للجديد بس
+        $startedAt = $null
+        try {
+            $triggers = @($task.Triggers)
+            if (($triggers.Count -gt 0) -and $triggers[0].StartBoundary) {
+                $startedAt = [datetime]::Parse([string]$triggers[0].StartBoundary)
+            }
+        } catch { $startedAt = $null }
+        if (-not $startedAt) {
+            try { if ($task.Date) { $startedAt = [datetime]::Parse([string]$task.Date) } } catch { $startedAt = $null }
+        }
+        $ageHours = $null
+        if ($startedAt) { $ageHours = ($now - $startedAt).TotalHours }
         try {
             $info = Get-ScheduledTaskInfo -TaskName $spec.Name
-            Write-Host ("✓ " + $spec.Label + ": الحالة " + $task.State + "، آخر تشغيل " + $info.LastRunTime + "، النتيجة " + $info.LastTaskResult + "، التالي " + $info.NextRunTime)
-            # 267011 = المهمة ما اشتغلتش بعد، 267009 = شغالة دلوقتي — دول مش أخطاء.
-            # من غير الاستثناء ده كل تثبيت جديد بيطلع «تلات مشاكل» والعميل بيتعلم يتجاهل الفحص.
-            $neverRan = $false
-            if ($info.LastTaskResult -eq 267011) { $neverRan = $true }
-            if ($info.LastTaskResult -eq 267009) { $neverRan = $true }
+            $result = [int64]$info.LastTaskResult
             $lastRun = $info.LastRunTime
-            if (-not $lastRun) {
-                $neverRan = $true
-            } elseif (([datetime]$lastRun).Year -le 1999) {
-                $neverRan = $true
-            }
-            if ((-not $neverRan) -and ($info.LastTaskResult -ne 0)) {
-                $problems += ($spec.Label + ": آخر تشغيل رجع " + $info.LastTaskResult)
-            }
+            Write-Host ("· " + $spec.Label + ": الحالة " + $task.State + "، آخر تشغيل " + $lastRun + "، النتيجة " + $result + "، التالي " + $info.NextRunTime)
+            # 267011 (0x41303) = ما اشتغلتش بعد، 267009 (0x41301) = شغالة دلوقتي
+            $neverRan = (($result -eq 267011) -or ($null -eq $lastRun) -or (([datetime]$lastRun).Year -le 1999))
+            $isRunning = ($result -eq 267009)
             if ([string]$task.State -eq "Disabled") {
                 $problems += ($spec.Label + ": المهمة موقوفة (Disabled) — شغّل السكربت بدون -Check لإعادة تسجيلها")
+            }
+            if ($isRunning) {
+                $runHours = $null
+                if ($lastRun) { $runHours = ($now - [datetime]$lastRun).TotalHours }
+                if (($null -ne $runHours) -and ($runHours -gt $spec.StuckHours)) {
+                    $problems += ($spec.Label + ": شغالة من " + [math]::Round($runHours, 1) + " ساعة — ممكن تكون معلّقة")
+                }
+            } elseif ($neverRan) {
+                if ($null -eq $ageHours) {
+                    Write-Host ("  ماشتغلتش ولا مرة، وتعذّرت قراءة تاريخ بدايتها — مش بقدر أحكم لو ده طبيعي.")
+                } elseif ($ageHours -gt $spec.GraceHours) {
+                    $problems += ($spec.Label + ": مسجّلة من " + [math]::Round($ageHours / 24, 1) + " يوم (" + $startedAt.ToString("yyyy-MM-dd") + ") وماشتغلتش ولا مرة")
+                } else {
+                    Write-Host ("  جديدة (من " + $startedAt.ToString("yyyy-MM-dd HH:mm") + ") ولسه ماشتغلتش — سماح " + $spec.GraceHours + " ساعة.")
+                }
+            } elseif ($result -ne 0) {
+                $problems += ($spec.Label + ": آخر تشغيل رجع " + $result)
+            } else {
+                $staleHours = $spec.GraceHours * 2
+                $sinceRun = ($now - [datetime]$lastRun).TotalHours
+                if ($sinceRun -gt $staleHours) {
+                    $problems += ($spec.Label + ": آخر تشغيل ناجح من " + [math]::Round($sinceRun, 1) + " ساعة — متأخرة")
+                }
             }
         } catch {
             $problems += ($spec.Label + ": تعذّرت قراءة حالة المهمة — " + $_.Exception.Message)
         }
     }
-    # صحة جدول النسخ نفسه: متأخر أو فاشل أو مفيش جدول مفعّل — كود الخروج بيترجع
-    Push-Location $backend
-    try { $schedule = Invoke-Python -Arguments @("manage.py", "run_scheduled_backups", "--check") } finally { Pop-Location }
-    if ($schedule.Output.Trim()) { Write-Host $schedule.Output.Trim() }
-    if ($schedule.ExitCode -ne 0) {
-        $problems += ("جدول النسخ: الفحص رجع كود " + $schedule.ExitCode + " — الجدول متوقف أو متأخر أو مش مفعّل")
+    if ($SkipScheduleProbe) {
+        Write-Host "تخطي فحص صحة جدول النسخ (SkipScheduleProbe): الحالة دي مفيهاش جدول نسخ متظبط أصلًا."
     } else {
-        Write-Host "✓ جدول النسخ: الفحص تمام."
+        Push-Location $backend
+        try { $schedule = Invoke-Python -Arguments @("manage.py", "run_scheduled_backups", "--check") } finally { Pop-Location }
+        if ($schedule.Output.Trim()) { Write-Host $schedule.Output.Trim() }
+        if ($schedule.ExitCode -ne 0) {
+            $problems += ("جدول النسخ: الفحص رجع كود " + $schedule.ExitCode + " — الجدول متوقف أو متأخر أو مش مفعّل")
+        } else {
+            Write-Host "✓ جدول النسخ: الفحص تمام."
+        }
     }
     if ($problems.Count -gt 0) {
         Write-Host "المشاكل:"
@@ -163,12 +202,13 @@ foreach ($spec in $specs) {
     }
     if ($state.StartsWith("broken")) {
         if ($spec.Required) {
-            # أمر إجباري مكسور = فشل تثبيت، مش تحذير بيتعدّى بصمت
-            Write-Host ("⚠ " + $spec.Label + ": الأمر " + $spec.Command + " ملفه موجود بس مش بيتحمّل (" + $state.Substring(8) + ") — فشل تثبيت: أمر إجباري مش بيتحمّل.")
+            # أمر إجباري مكسور = فشل تثبيت، والمهمة مش هتتسجّل: مهمة أمرها بيرمي
+            # كل ليلة بتضيف ضجيج وفشل متكرر فوق المشكلة الأصلية.
+            Write-Host ("⚠ " + $spec.Label + ": الأمر " + $spec.Command + " ملفه موجود بس مش بيتحمّل (" + $state.Substring(8) + ") — فشل تثبيت: أمر إجباري مش بيتحمّل، والمهمة مش هتتسجّل.")
             $errors += ($spec.Label + ": الأمر " + $spec.Command + " مش بيتحمّل — " + $state.Substring(8))
-        } else {
-            Write-Host ("⚠ " + $spec.Label + ": الأمر " + $spec.Command + " ملفه موجود بس مش بيتحمّل (" + $state.Substring(8) + ") — هنسجّله برضه، بس راجع الحزمة.")
+            continue
         }
+        Write-Host ("⚠ " + $spec.Label + ": الأمر " + $spec.Command + " ملفه موجود بس مش بيتحمّل (" + $state.Substring(8) + ") — هنسجّله برضه، بس راجع الحزمة.")
     }
     # كل مهمة لوحدها: فشل تسجيلها ما يمنعش تسجيل اللي بعدها
     try {

@@ -128,18 +128,25 @@ jobs:
           if (-not $ok) { Write-Error "the app did not answer on port $($env:ERP_PORT) within 120s"; exit 1 }
           Write-Host "app answered on 127.0.0.1:$($env:ERP_PORT)"
 
-      - name: Scheduled backup task (warning only)
-        # تحذير دلوقتي عن قصد: التغليف لسه مش بيشحن install-backup-scheduler.ps1،
-        # والمهمة مش هتتسجل. لما بندي التغليف يدخلوا: شيل continue-on-error.
-        continue-on-error: true
+      - name: Scheduled tasks check (fails on any problem)
+        # كان هنا schtasks /query مع continue-on-error: true — كان بيعدّي أي فشل.
+        # دلوقتي بنشغّل نفس سكربت التسجيل بـ-Check، وبيفشل الرن لو: أمر إجباري
+        # ناقص أو مش بيتحمّل، أو مهمة مش مسجّلة، أو مهمة ماشتغلتش ولا مرة بعد
+        # سماح بدايتها، أو عالقة «شغالة». -SkipScheduleProbe لأن قاعدة CI جديدة
+        # ومفيهاش جدول نسخ متظبط؛ فحص صحة الجدول بيتغطى على جهاز العميل.
         shell: pwsh
         run: |
-          schtasks /query /tn "ERP-v3 Scheduled Backups" /fo LIST
-          if ($LASTEXITCODE -ne 0) {
-            Write-Host "::warning::مهمة النسخ المجدول غير موجودة — النسخ التلقائي مش متسجل (بند تغليف مفتوح: install-backup-scheduler.ps1 مش في الحزمة)."
-          } else {
-            Write-Host "scheduled backup task is registered"
+          $scheduler = Join-Path $env:GITHUB_WORKSPACE 'install-backup-scheduler.ps1'
+          if (-not (Test-Path -LiteralPath $scheduler)) {
+            Write-Error "install-backup-scheduler.ps1 is not in the package"
+            exit 1
           }
+          powershell -NoProfile -ExecutionPolicy Bypass -File $scheduler -Check -SkipScheduleProbe
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "scheduler -Check exited $LASTEXITCODE"
+            exit 1
+          }
+          Write-Host "scheduled tasks check passed"
 
       - name: Summary
         shell: pwsh

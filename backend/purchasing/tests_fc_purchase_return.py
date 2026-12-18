@@ -8,7 +8,7 @@
 import datetime
 from decimal import Decimal
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 
 from accounting.services import effective_journal_lines, get_account
 from core.services import get_or_create_currency
@@ -126,7 +126,16 @@ class FcPurchaseReturnTests(TestCase):
     def test_revalue_then_pay_then_return_uses_remaining_carrying(self):
         """السيناريو الحرفي: 200$ @40 → إعادة تقييم @42 (+400) → سداد 100$
         نقدًا 4200 (دفترية مسددة 4200) → المتبقي 4200 → مرتجع 50$ من
-        المتبقي = 2100، فيبقى في 2000 مبلغ 2100."""
+        المتبقي = 2100، فيبقى في 2000 مبلغ 2100.
+
+        الدفعة مؤرخة «غدًا» لترتيب السيناريو بعد إعادة التقييم، فاليوم
+        المثبَّت في الاختبار غدٌ أيضًا — وإلا رفض حارس التاريخ المستقبلي
+        دفعةً مؤرخة بعد اليوم.
+        """
+        with override_settings(TEST_TODAY=self.next_day):
+            self._scenario_revalue_pay_return()
+
+    def _scenario_revalue_pay_return(self):
         invoice, line = self._invoice_200_usd()
         self.assertEqual(gl(self.company, "2000"), Decimal("-8000"))
         revalue_open_invoices(self.company, self.usd, self.next_day, user=self.user)

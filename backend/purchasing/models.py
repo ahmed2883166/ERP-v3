@@ -126,6 +126,10 @@ class PurchaseInvoice(NumberedDocumentMixin, models.Model):
         POSTED = "POSTED", "مرحّلة"
         REVERSED = "REVERSED", "معكوسة"
 
+    class PaymentMethod(models.TextChoices):
+        CREDIT = "CREDIT", "آجل"
+        CASH = "CASH", "نقدي"
+
     company = models.ForeignKey(
         "core.Company",
         on_delete=models.CASCADE,
@@ -201,8 +205,38 @@ class PurchaseInvoice(NumberedDocumentMixin, models.Model):
     subtotal_fc = models.DecimalField("الإجمالي قبل الضريبة (عملة أجنبية)", **MONEY, default=Decimal("0"))
     tax_total_fc = models.DecimalField("الضريبة (عملة أجنبية)", **MONEY, default=Decimal("0"))
     total_fc = models.DecimalField("الإجمالي (عملة أجنبية)", **MONEY, default=Decimal("0"))
+    # خصم المستند (على الفاتورة كلها) بعملة الفاتورة وبالأساسي: يوزَّع على
+    # البنود بنسبة كل بند، ويخفّض أساس الضريبة وتكلفة المخزون — كما في
+    # البيع. دفنه في تكلفة الوحدة كان يضيّع أثره من التدقيق ويحسب الضريبة
+    # على أساس أعلى من الحقيقي.
+    discount_total = models.DecimalField("خصم الفاتورة", **MONEY, default=Decimal("0"))
+    discount_total_fc = models.DecimalField("خصم الفاتورة (عملة أجنبية)", **MONEY, default=Decimal("0"))
     # خصم المنبع: نسبة على الصافي قبل الضريبة؛ يخفّض المستحق للمورّد
     # (2000) ويُثبت دائنًا على 2130 «ضريبة خصم منبع مستحقة».
+    # شراء نقدي: تُسجَّل دفعة كاملة للمورّد في نفس معاملة الترحيل، فبدل
+    # ما يُعمل المستندان يدويًا (فاتورة آجلة ثم دفعة) صار مستند واحد
+    # بتاريخ واحد وذمة تُقفل فورًا.
+    payment_method = models.CharField(
+        "طريقة الدفع", max_length=8, choices=PaymentMethod.choices, default=PaymentMethod.CREDIT
+    )
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب الخزينة",
+        related_name="cash_purchase_invoices",
+    )
+    # مخزن الاستلام للفاتورة المباشرة (بلا إذن استلام): بلا تحديد يدخل
+    # الافتراضي حتمًا، فلا يمكن شراء بضاعة لمخزن فرعي غير افتراضي.
+    warehouse = models.ForeignKey(
+        "warehouses.Warehouse",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="مخزن الاستلام",
+        related_name="direct_purchase_invoices",
+    )
     wht_rate = models.DecimalField("نسبة خصم المنبع %", max_digits=5, decimal_places=2, default=Decimal("0"))
     wht_amount = models.DecimalField("خصم المنبع", **MONEY, default=Decimal("0"))
     wht_amount_fc = models.DecimalField("خصم المنبع (عملة أجنبية)", **MONEY, default=Decimal("0"))
@@ -288,6 +322,11 @@ class PurchaseInvoiceLine(NumberedDocumentMixin, models.Model):
     quantity = models.DecimalField("الكمية المستلمة", max_digits=14, decimal_places=3)
     unit_cost = models.DecimalField("تكلفة الوحدة", **MONEY)
     tax_rate = models.DecimalField("نسبة الضريبة %", max_digits=5, decimal_places=2, default=Decimal("0"))
+    # خصم البند (بعملة الفاتورة): يُطرح من قيمة البند قبل الضريبة.
+    discount_amount = models.DecimalField("خصم البند", **MONEY, default=Decimal("0"))
+    # حصة البند من خصم المستند بالعملة الأساسية — تُوزَّع عند الترحيل
+    # وتُحفظ ليأخذ المرتجع وعكس الفاتورة نصيبهما منها بنسبة الكمية.
+    doc_discount_share = models.DecimalField("حصة البند من خصم الفاتورة", **MONEY, default=Decimal("0"))
     # الكود الضريبي المرجعي للبند — يملأ النسبة المخزنة عند الإدخال،
     # لكن النسبة المخزنة تظل مصدر الحقيقة للتقارير والإقرار.
     tax_code = models.ForeignKey(
@@ -330,7 +369,9 @@ class PurchaseInvoiceLine(NumberedDocumentMixin, models.Model):
         verbose_name_plural = "بنود فواتير الشراء"
 
     def save(self, *args, **kwargs):
-        self.line_total = (self.quantity * self.unit_cost).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        self.line_total = (self.quantity * self.unit_cost - (self.discount_amount or Decimal("0"))).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
         super().save(*args, **kwargs)
 
 

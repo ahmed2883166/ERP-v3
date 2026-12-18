@@ -1163,7 +1163,22 @@ def settled_invoice_fx(
         )
     fc_settled = min(fc_settled, remaining_fc)
     cumulative = _cumulative_invoice_difference(kind, invoice.pk)
-    carrying_before = _to_cents(remaining_base_original + cumulative - _settled_revaluation_portion(kind, invoice.pk))
+    # نصيب المرتجعات المرحّلة من فروق إعادة التقييم خرج معها فعلًا
+    # (خفّضت الذمة بقيمتها الدفترية لا بصافيها الأصلي)، فطرحُه هنا
+    # ضروري — وإلا حُسب نصيبه من الفرق مرتين: مرة مع المرتجع ومرة
+    # في القيمة الدفترية للمتبقي عند السداد الأخير، فتُقفل الذمة
+    # بأكثر مما بقي فيها ويظهر رصيد شبحي في 1100/2000.
+    from purchasing.services import _returned_revaluation_portion
+    from retail.services import _sales_returned_revaluation_portion
+
+    returned_portion = (
+        _returned_revaluation_portion(invoice, as_of_date=settlement_date)
+        if kind == "PURCHASE"
+        else _sales_returned_revaluation_portion(invoice, as_of_date=settlement_date)
+    )
+    carrying_before = _to_cents(
+        remaining_base_original + cumulative - _settled_revaluation_portion(kind, invoice.pk) - returned_portion
+    )
     if fc_settled == remaining_fc:
         carrying_settled = carrying_before
         settled_original_base = remaining_base_original

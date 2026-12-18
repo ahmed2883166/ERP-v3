@@ -33,7 +33,8 @@ class FxAgingTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user = make_company()
         self.usd = get_or_create_currency("USD")
-        self.today = datetime.date.today()
+        # حارس التواريخ المستقبلية بيرفض الدفعة بتاريخ لسه ما جاء، فالسيناريو في الماضي.
+        self.today = datetime.date.today() - datetime.timedelta(days=2) - datetime.timedelta(days=2)
         self.next_day = self.today + datetime.timedelta(days=1)
         ExchangeRate.objects.create(company=self.company, currency=self.usd, rate_date=self.today, rate=Decimal("40"))
         ExchangeRate.objects.create(
@@ -163,7 +164,7 @@ class CustomCurrentAssetRatioTests(TestCase):
 
     def setUp(self):
         self.company, self.branch, self.user = make_company()
-        self.today = datetime.date.today()
+        self.today = datetime.date.today() - datetime.timedelta(days=2)
         self.first = self.today.replace(day=1)
 
     def _post(self, day, lines):

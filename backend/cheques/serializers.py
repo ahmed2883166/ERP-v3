@@ -58,6 +58,9 @@ class ChequeSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeriali
             "cleared_at",
             "deposit_date",
             "bounced_at",
+            "bounce_reason",
+            "cancel_reason",
+            "action_date",
             "created_at",
         ]
         read_only_fields = [
@@ -79,9 +82,24 @@ class ChequeSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeriali
             "cleared_at",
             "deposit_date",
             "bounced_at",
+            "bounce_reason",
+            "cancel_reason",
+            "action_date",
             "created_at",
             "is_overdue",
         ]
+
+
+class ChequeActionSerializer(serializers.Serializer):
+    """حمولة ارتداد/إلغاء شيك: سبب مكتوب إلزامي وتاريخ إجراء اختياري.
+
+    السبب إلزامي عند حد الواجهة (الخدمة تسجّله كما يُمرَّر): ارتداد ورقة
+    دفع أو إلغاؤها بلا تبرير كان يمرّ بزر واحد بلا أثر يشرحه.
+    """
+
+    reason = serializers.CharField(max_length=255, allow_blank=False, trim_whitespace=True)
+    bounce_date = serializers.DateField(required=False, allow_null=True)
+    cancel_date = serializers.DateField(required=False, allow_null=True)
 
 
 class ChequeCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):

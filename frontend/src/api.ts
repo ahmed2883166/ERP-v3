@@ -1081,6 +1081,9 @@ export interface Cheque {
   cleared_at?: string | null;
   deposit_date?: string | null;
   bounced_at?: string | null;
+  bounce_reason?: string;
+  cancel_reason?: string;
+  action_date?: string | null;
   created_at?: string;
 }
 
@@ -1088,6 +1091,8 @@ export interface DueCheques {
   due_today: Cheque[];
   overdue: Cheque[];
   due_soon: Cheque[];
+  /** مودع للتحصيل وفات تاريخ استحقاقه — يحتاج سؤالًا للبنك. */
+  under_collection_overdue?: Cheque[];
 }
 
 export interface TreasuryTransfer {
@@ -3927,6 +3932,9 @@ export interface CustodySettlement {
   covered_expense: number;
   payable_amount: number;
   returned_amount: number;
+  /** العجز المحمّل على الموظف (1150) وسببه. */
+  shortage_amount: number;
+  shortage_reason?: string;
   status: string;
   lines: CustodySettlementLine[];
 }

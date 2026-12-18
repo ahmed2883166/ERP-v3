@@ -8,7 +8,8 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
     dependencies = [
         ("accounting", "0021_chartofaccount_control_role"),
-        ("cartrade", "0001_initial"),
+        # 0002 في #275 (حساب العربون) — الترقيم متسلسل: 0001 → 0002 → 0003.
+        ("cartrade", "0002_vehiclereservation_deposit_account"),
         ("core", "0028_company_require_cost_center"),
         ("partners", "0004_customer_payment_terms_days_and_more"),
         ("retail", "0049_salesinvoice_cost_center"),

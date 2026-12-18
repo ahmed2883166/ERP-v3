@@ -8,7 +8,8 @@
   داخل معاملة ذرية واحدة.
 """
 
-from decimal import Decimal, ROUND_HALF_UP
+import datetime
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from django.db import transaction
 from django.db.models import Sum
@@ -533,6 +534,9 @@ def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> 
                 )
             else:
                 dest_batch = line.batch
+        # تواريخ طبقات المصدر التي سيستهلكها هذا البند (FIFO) تُحفظ على
+        # البند ليُرجعها العكس إلى مخزن المصدر بتاريخها الأصلي (M-092).
+        layer_plan = [] if reversal_source else _source_layer_plan(transfer, line, batch_arg)
         total = transfer_stock(
             company=transfer.company,
             from_branch=transfer.from_warehouse.branch,
@@ -611,7 +615,11 @@ def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> 
             if line.quantity
             else Decimal("0")
         )
-        line.save(update_fields=["unit_cost"])
+        if layer_plan:
+            line.source_layer_dates = layer_plan
+            line.save(update_fields=["unit_cost", "source_layer_dates"])
+        else:
+            line.save(update_fields=["unit_cost"])
         total_all += total
     if cross_branch and total_all > 0:
         from accounting.services import get_account, get_or_create_account, post_journal
@@ -656,6 +664,8 @@ def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> 
                 },
             ],
         )
+    if transfer.reverses_id:
+        _restore_reversed_layer_dates(transfer)
     transfer.status = WarehouseTransfer.Status.POSTED
     transfer.save(update_fields=["status"])
     # أثر الترحيل: نقل المخزون بين مخزنين لا يمرّ بلا سجل — من رحّل،
@@ -681,6 +691,83 @@ def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> 
         },
     )
     return transfer
+
+
+def _source_layer_plan(transfer, line, batch_arg):
+    """تواريخ طبقات المصدر المتوقع استهلاكها بالترتيب (FIFO) وكمياتها."""
+    from retail.models import StockCostLayer
+
+    if resolve_cost_method(transfer.company, line.product) != "FIFO":
+        return []
+    layers = StockCostLayer.objects.filter(
+        company=transfer.company,
+        branch=transfer.from_warehouse.branch,
+        warehouse=transfer.from_warehouse,
+        product=line.product,
+        quantity__gt=0,
+    )
+    if batch_arg is not None:
+        layers = layers.filter(batch=batch_arg)
+    remaining = Decimal(str(line.quantity))
+    plan = []
+    for layer in layers.order_by("received_date", "id"):
+        if remaining <= 0:
+            break
+        take = min(layer.quantity, remaining)
+        if take <= 0:
+            continue
+        # طبقة قديمة بلا تاريخ مستند: تاريخ إنشائها هو تاريخ ترتيبها نفسه
+        # في FIFO، فيُحفظ ليعود العكس إلى الموضع ذاته.
+        received = layer.received_date or layer.created_at.date()
+        plan.append({"quantity": str(take), "received_date": received.isoformat()})
+        remaining -= take
+    return plan
+
+
+def _restore_reversed_layer_dates(transfer) -> None:
+    """طبقات التحويل العكسي ترجع بتاريخ استلامها الأصلي لا بتاريخ العكس.
+
+    العكس كان يُنشئ طبقات في مخزن المصدر بتاريخ اليوم، فتعود الكمية
+    كأحدث طبقة: صرف لاحق يستهلك الطبقات الأقدم الباقية قبلها، وترتيب
+    FIFO في المخزن لا يعود كما كان قبل التحويل. الخطة محفوظة على بند
+    التحويل الأصلي (source_layer_dates) وتُنسخ على طبقات العكس بالترتيب.
+    """
+    from retail.models import StockCostLayer
+
+    for original_line in transfer.reverses.lines.all():
+        plan = [dict(row) for row in (original_line.source_layer_dates or []) if row.get("received_date")]
+        if not plan:
+            continue
+        new_layers = StockCostLayer.objects.filter(
+            company=transfer.company,
+            branch=transfer.to_warehouse.branch,
+            warehouse=transfer.to_warehouse,
+            product=original_line.product,
+            source_type="warehouse_transfer",
+            source_id=transfer.number,
+        ).order_by("id")
+        for new_layer in new_layers:
+            needed = new_layer.quantity
+            applied = False
+            while needed > 0 and plan:
+                try:
+                    quantity = Decimal(str(plan[0]["quantity"]))
+                except (KeyError, InvalidOperation):
+                    plan.pop(0)
+                    continue
+                if quantity <= 0:
+                    plan.pop(0)
+                    continue
+                if not applied:
+                    new_layer.received_date = datetime.date.fromisoformat(plan[0]["received_date"])
+                    new_layer.save(update_fields=["received_date"])
+                    applied = True
+                if quantity >= needed:
+                    plan[0]["quantity"] = str(quantity - needed)
+                    needed = Decimal("0")
+                else:
+                    needed -= quantity
+                    plan.pop(0)
 
 
 @transaction.atomic

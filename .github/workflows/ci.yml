@@ -110,7 +110,7 @@ jobs:
     steps:
       - id: build
         run: |
-          python3 - "${{ github.event.inputs.shards || '12' }}" <<'PY'
+          python3 - "${{ github.event.inputs.shards || '12' }}" >> "$GITHUB_OUTPUT" <<'PY'
           import json, sys
 
           full = [

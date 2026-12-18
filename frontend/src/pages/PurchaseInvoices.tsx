@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useMemo, useState, type FormEvent } from "react";
 import { useDefaultBranch } from "../hooks/useDefaultBranch";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
@@ -129,6 +129,28 @@ export default function PurchaseInvoicesPage() {
   // ملاحظات حرة على الفاتورة — المسلسل يقبلها والشاشة كانت بلا خانة لها.
   const [notes, setNotes] = useState("");
   const [lines, setLines] = useState<PricedLineDraft[]>([emptyPricedLine()]);
+  // Mirrors purchasing.services.compute_totals: round each line's net and tax
+  // to cents before summing. Purchase invoices have no discount field, so the
+  // requested discount row accurately stays at zero; withholding is separate.
+  const purchaseTotalsPreview = useMemo(() => {
+    const subtotalCents = lines.reduce((sum, line) => {
+      if (!line.product || !Number.isFinite(line.quantity) || line.quantity <= 0 || !Number.isFinite(line.unit_price) || line.unit_price < 0) return sum;
+      return sum + Math.floor(line.quantity * line.unit_price * 100 + 0.500000001);
+    }, 0);
+    const taxByRate = new Map<string, { rate: number; cents: number }>();
+    lines.forEach((line) => {
+      if (!line.product || !Number.isFinite(line.quantity) || line.quantity <= 0 || !Number.isFinite(line.unit_price) || line.unit_price < 0) return;
+      const netCents = Math.floor(line.quantity * line.unit_price * 100 + 0.500000001);
+      const rate = Number.isFinite(line.tax_rate) ? Math.max(0, line.tax_rate) : 0;
+      const key = rate.toFixed(4);
+      const taxCents = Math.floor((netCents * rate) / 100 + 0.500000001);
+      const existing = taxByRate.get(key);
+      taxByRate.set(key, { rate, cents: (existing?.cents ?? 0) + taxCents });
+    });
+    const taxes = [...taxByRate.values()].sort((a, b) => a.rate - b.rate);
+    const taxCents = taxes.reduce((sum, tax) => sum + tax.cents, 0);
+    return { subtotal: subtotalCents / 100, discount: 0, taxes, taxTotal: taxCents / 100, total: (subtotalCents + taxCents) / 100 };
+  }, [lines]);
 
   const currencies = useLoad<{
     base_currency: { id: number; code: string; name_ar: string };
@@ -355,6 +377,15 @@ export default function PurchaseInvoicesPage() {
         }
       />
       {isNew && canCreate && (
+        <div className="invoice-create-header" aria-label="حالة الفاتورة">
+          <div>
+            <span className="invoice-create-caption">رقم المستند</span>
+            <strong className="invoice-create-number">الرقم يتحدد عند الترحيل</strong>
+          </div>
+          <span className="invoice-create-status">مسودة</span>
+        </div>
+      )}
+      {isNew && canCreate && (
         <div style={{ marginBottom: "0.75rem" }}>
           <Link className="btn btn-outline-secondary" to="/purchasing/invoices">
             ← رجوع للقائمة
@@ -371,12 +402,12 @@ export default function PurchaseInvoicesPage() {
       {isNew && canCreate && (
         <Card title="بيانات الفاتورة">
           <form className="form-col" onSubmit={submit}>
-            <div className="form-grid">
-              <label className="field" style={{ gridColumn: "1 / -1" }}>
+            <div className="form-grid invoice-fields-grid purchase-invoice-fields">
+              <label className="field invoice-field-notes" style={{ gridColumn: "1 / -1" }}>
                 <span>ملاحظات</span>
                 <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} />
               </label>
-              <label className="field">
+              <label className="field invoice-field-order">
                 <span>أمر الشراء (اختياري — يعبئ البنود)</span>
                 <select
                   value={purchaseOrder}
@@ -394,7 +425,7 @@ export default function PurchaseInvoicesPage() {
                     ))}
                 </select>
               </label>
-              <label className="field">
+              <label className="field invoice-field-receipt">
                 <span>إذن استلام بضاعة (اختياري — بلا استلام مخزون ثانٍ)</span>
                 <select
                   value={goodsReceipt}
@@ -409,7 +440,7 @@ export default function PurchaseInvoicesPage() {
                   ))}
                 </select>
               </label>
-              <label className="field">
+              <label className="field invoice-field-supplier">
                 <span>المورد *</span>
                 <select
                   value={supplier}
@@ -424,7 +455,7 @@ export default function PurchaseInvoicesPage() {
                   ))}
                 </select>
               </label>
-              <label className="field">
+              <label className="field invoice-field-branch">
                 <span>الفرع *</span>
                 <select
                   value={branch}
@@ -439,16 +470,16 @@ export default function PurchaseInvoicesPage() {
                   ))}
                 </select>
               </label>
-              <label className="field">
+              <label className="field invoice-field-date">
                 <span>التاريخ *</span>
                 <DateInput value={invoiceDate} onChange={(v) => setInvoiceDate(v)} required />
               </label>
-              <label className="field">
+              <label className="field invoice-field-due">
                 <span>تاريخ الاستحقاق</span>
                 <DateInput value={dueDate} onChange={(v) => setDueDate(v)} />
                 <small className="muted">فارغ = يُحسب من شروط الدفع المسجلة.</small>
               </label>
-              <label className="field">
+              <label className="field invoice-field-currency">
                 <span>العملة</span>
                 <select
                   value={currency}
@@ -467,7 +498,7 @@ export default function PurchaseInvoicesPage() {
                     ))}
                 </select>
               </label>
-              <label className="field">
+              <label className="field invoice-field-withholding">
                 <span>خصم المنبع % (من الصافي قبل الضريبة)</span>
                 <input
                   type="number"
@@ -479,7 +510,7 @@ export default function PurchaseInvoicesPage() {
                   onChange={(e) => setWhtRate(e.target.value)}
                 />
               </label>
-              <label className="field">
+              <label className="field invoice-field-price-list">
                 <span>قائمة أسعار الشراء (اختياري)</span>
                 <PriceListSelect
                   companyId={companyId}
@@ -504,19 +535,58 @@ export default function PurchaseInvoicesPage() {
               </p>
             )}
             <h3 className="sub-title">البنود</h3>
-            <PricedLinesEditor
-              lines={lines}
-              onChange={setLines}
-              products={lookups.products.data ?? []}
-              priceLabel="تكلفة الوحدة"
-              saleMode={false}
-              tracking
-              priceList={priceList}
-              partner={
-                supplier ? { id: supplier, kind: "supplier" } : undefined
-              }
-              onDate={invoiceDate}
-            />
+            <div className="purchase-invoice-lines">
+              <PricedLinesEditor
+                lines={lines}
+                onChange={setLines}
+                products={lookups.products.data ?? []}
+                priceLabel="تكلفة الوحدة"
+                saleMode={false}
+                tracking
+                priceList={priceList}
+                partner={
+                  supplier ? { id: supplier, kind: "supplier" } : undefined
+                }
+                onDate={invoiceDate}
+                tableLayout
+                showTotal={false}
+              />
+            </div>
+            <div className="invoice-summary invoice-total-bar" aria-label="ملخص إجماليات فاتورة الشراء">
+              <div className="invoice-summary-row">
+                <span>إجمالي البنود قبل الضريبة والخصم</span>
+                <strong>{fmtMoney(purchaseTotalsPreview.subtotal)}</strong>
+              </div>
+              <div className="invoice-summary-row">
+                <span>الخصم</span>
+                <strong>− {fmtMoney(purchaseTotalsPreview.discount)}</strong>
+              </div>
+              <div className="invoice-tax-breakdown">
+                <span className="invoice-summary-label">الضريبة</span>
+                {purchaseTotalsPreview.taxes.length > 0 ? (
+                  purchaseTotalsPreview.taxes.map((tax) => (
+                    <div key={tax.rate} className="invoice-summary-row invoice-tax-row">
+                      <span>الضريبة {tax.rate.toString()}%</span>
+                      <strong>{fmtMoney(tax.cents / 100)}</strong>
+                    </div>
+                  ))
+                ) : (
+                  <div className="invoice-summary-row invoice-tax-row">
+                    <span>الضريبة 0%</span><strong>{fmtMoney(0)}</strong>
+                  </div>
+                )}
+                {purchaseTotalsPreview.taxes.length > 1 && (
+                  <div className="invoice-summary-row invoice-tax-total">
+                    <span>إجمالي الضريبة</span>
+                    <strong>{fmtMoney(purchaseTotalsPreview.taxTotal)}</strong>
+                  </div>
+                )}
+              </div>
+              <div className="invoice-summary-final">
+                <span>الإجمالي النهائي</span>
+                <strong>{fmtMoney(purchaseTotalsPreview.total)}</strong>
+              </div>
+            </div>
             <ErrorBox message={formError} />
             <div className="form-actions">
               <Button variant="primary" type="submit" disabled={saving}>

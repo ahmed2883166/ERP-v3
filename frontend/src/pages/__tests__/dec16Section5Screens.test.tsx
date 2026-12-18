@@ -207,11 +207,12 @@ describe("٥/٣ — فاتورة شراء من أمر شراء", () => {
     fireEvent.change(orderSelect, { target: { value: "9" } });
 
     await waitFor(() => {
-      const rows = container.querySelectorAll(".line-row");
+      // فاتورة الشراء بقت جدول مستند مشروع (DocumentTable) — سطر واحد لكل بند.
+      const rows = container.querySelectorAll(".invoice-line-row");
       // سطر مستلم بالكامل (٣ من ٣) لا يُفوتَر ثانية.
       expect(rows.length).toBe(1);
     });
-    const row = container.querySelectorAll(".line-row")[0] as HTMLElement;
+    const row = container.querySelectorAll(".invoice-line-row")[0] as HTMLElement;
     expect((within(row).getByLabelText("الكمية") as HTMLInputElement).value).toBe("3");
     expect((screen.getByLabelText(/الفرع/) as HTMLSelectElement).value).toBe("2");
   });

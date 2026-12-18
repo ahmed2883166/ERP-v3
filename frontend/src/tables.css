@@ -11,6 +11,152 @@
    ٣) لا طبقة عرض موحّدة للأرقام، فتختلف المحاذاة من شاشة لأخرى.
    ============================================================ */
 
+:root {
+  --erp-table-product-text-size: 0.78rem;
+  --erp-table-total-text-size: 1.1rem;
+  --erp-table-control-height: 34px;
+  --erp-table-row-height: 48px;
+  --erp-table-quantity-column: 96px;
+  --erp-table-price-column: 112px;
+  --erp-table-tax-column: 82px;
+  --erp-table-discount-column: 88px;
+  --erp-table-total-column: 140px;
+  --erp-table-action-column: 48px;
+}
+@media (max-width: 700px) {
+  :root {
+    --erp-table-row-height: 44px;
+    --erp-table-control-height: 32px;
+    --erp-table-quantity-column: 76px;
+    --erp-table-price-column: 86px;
+    --erp-table-total-column: 96px;
+    --erp-table-action-column: 42px;
+  }
+}
+@media (max-width: 460px) {
+  :root {
+    --erp-table-quantity-column: 60px;
+    --erp-table-price-column: 68px;
+    --erp-table-total-column: 82px;
+    --erp-table-action-column: 36px;
+  }
+}
+
+.erp-table-product-name { font-size: var(--erp-table-product-text-size); }
+.erp-table-numeric {
+  direction: ltr;
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+.erp-table-total-value {
+  font-size: var(--erp-table-total-text-size);
+  font-weight: 700;
+}
+
+.erp-data-table-wrap {
+  width: 100%;
+  direction: rtl;
+  overflow: visible;
+  margin-bottom: 0.5rem;
+}
+.table.erp-data-table {
+  width: 100%;
+  min-width: 0;
+  max-width: 1000px;
+  table-layout: fixed;
+  margin: 0 0 0.5rem auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+.erp-table-col--product { width: auto; }
+.erp-table-col--quantity { width: var(--erp-table-quantity-column); }
+.erp-table-col--price { width: var(--erp-table-price-column); }
+.erp-table-col--tax { width: var(--erp-table-tax-column); }
+.erp-table-col--discount { width: var(--erp-table-discount-column); }
+.erp-table-col--total { width: var(--erp-table-total-column); }
+.erp-table-col--action { width: var(--erp-table-action-column); }
+.table.erp-data-table thead th {
+  position: static;
+  width: auto;
+  min-width: 0;
+  max-width: none;
+  padding: 0.45rem 0.55rem;
+  border-bottom: 1px solid var(--border-strong, var(--border));
+  background: var(--surface-muted);
+  color: var(--text);
+  font-size: 0.78rem;
+  font-weight: 700;
+  line-height: 1.35;
+  text-align: start;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+.table.erp-data-table .erp-table-head--quantity,
+.table.erp-data-table .erp-table-head--price,
+.table.erp-data-table .erp-table-head--tax,
+.table.erp-data-table .erp-table-head--discount,
+.table.erp-data-table .erp-table-head--total,
+.table.erp-data-table .erp-table-head--action { text-align: center; }
+.table.erp-data-table tbody td {
+  height: var(--erp-table-row-height);
+  min-height: var(--erp-table-row-height);
+  max-width: none;
+  padding: 0.35rem 0.5rem;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+  white-space: normal;
+  overflow: visible;
+  line-height: 1.4;
+}
+.table.erp-data-table tbody tr:nth-child(odd) { background: var(--surface); }
+.table.erp-data-table tbody tr:nth-child(even) { background: var(--surface-muted); }
+.table.erp-data-table tbody tr:hover { background: var(--surface-hover); }
+.table.erp-data-table tbody tr:last-child td { border-bottom: 0; }
+.erp-table-product-cell { min-width: 0; }
+.erp-table-product-cell > select {
+  width: 100%;
+  min-width: 0;
+  height: var(--erp-table-control-height);
+  padding: 0.3rem 0.5rem;
+  font-size: var(--erp-table-product-text-size);
+}
+.erp-table-number-cell { text-align: center !important; }
+.erp-table-number-cell input {
+  width: 100%;
+  max-width: 100%;
+  height: var(--erp-table-control-height);
+  padding: 0.25rem 0.4rem;
+  font-size: 0.84rem;
+}
+.erp-table-action-cell { text-align: center !important; }
+.erp-table-delete {
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
+  padding: 0.35rem;
+}
+.erp-table-delete svg { width: 15px; height: 15px; }
+.erp-table-tracking-details {
+  margin-top: 0.2rem;
+  color: var(--muted);
+  font-size: 0.74rem;
+}
+.erp-table-tracking-details summary { cursor: pointer; }
+.erp-table-tracking-details label { display: block; font-size: 0.72rem; }
+.erp-table-tracking-details input { width: 100%; max-width: 22rem; }
+.erp-data-table input[type="number"] {
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+.erp-data-table input[type="number"]::-webkit-inner-spin-button,
+.erp-data-table input[type="number"]::-webkit-outer-spin-button {
+  margin: 0;
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+
 /* ---------- منطقة الجدول: تمرير أفقي بدل ضغط الأعمدة ---------- */
 .table-wrap {
   /* التمرير الأفقي هو الحل الوحيد حين تكثر الأعمدة */

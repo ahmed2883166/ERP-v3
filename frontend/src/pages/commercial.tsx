@@ -15,7 +15,8 @@ import {
 import { useLoad } from "../components/ui";
 import { monthEndISO, monthStartISO, todayISO } from "../dates";
 import { DateInput } from "../components/DateInput";
-import { Button } from "../components/Button";
+import { Button, IconButton } from "../components/Button";
+import { DocumentTable } from "../components/DocumentTable";
 
 export function today(): string {
   return todayISO();
@@ -176,6 +177,8 @@ export function PricedLinesEditor({
   priceList,
   partner,
   onDate,
+  tableLayout = false,
+  showTotal = true,
 }: {
   lines: PricedLineDraft[];
   onChange: (lines: PricedLineDraft[]) => void;
@@ -192,6 +195,10 @@ export function PricedLinesEditor({
   partner?: { id: string; kind: "customer" | "supplier" };
   /** تاريخ المستند: شريحة السعر وقائمته تُحلّ بتاريخه لا بتاريخ اليوم. */
   onDate?: string;
+  /** Render compact form lines as a shared table, for invoice screens. */
+  tableLayout?: boolean;
+  /** Hide the line editor's rollup when a detailed document summary follows. */
+  showTotal?: boolean;
 }) {
   // آخر نسخة من البنود: حلّ السعر غير متزامن، وكتابة سطر من نسخة قديمة
   // كانت تمحو سطرًا أُضيف في الأثناء (ضغطة «إضافة سطر» أثناء انتظار الخادم).
@@ -289,6 +296,177 @@ export function PricedLinesEditor({
     // يُعاد الحلّ عند تغيير القائمة/الشريك/التاريخ فقط — لا عند كل تعديل سطر.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [priceList, partner?.id, partner?.kind, onDate]);
+
+  if (tableLayout) {
+    const columns = [
+      { key: "product", label: "المنتج" },
+      { key: "quantity", label: "الكمية" },
+      { key: "price", label: priceLabel },
+      { key: "tax", label: "ضريبة %" },
+      ...(showDiscount ? [{ key: "discount", label: "خصم" }] : []),
+      { key: "total", label: "الإجمالي" },
+      { key: "action", label: "حذف" },
+    ];
+    return (
+      <div>
+        <DocumentTable
+          columns={columns}
+          className="purchase-invoice-lines-table"
+          label="بنود فاتورة الشراء"
+        >
+          {lines.map((l, i) => {
+            const product = products.find((p) => String(p.id) === l.product);
+            return (
+              <tr key={i} className="invoice-line-row">
+                <td className="erp-table-product-cell">
+                  <select
+                    className="erp-table-product-name"
+                    aria-label="المنتج"
+                    title={l.linkLabel}
+                    value={l.product}
+                    onChange={(e) => pickProduct(i, e.target.value)}
+                  >
+                    <option value="">— اختر المنتج —</option>
+                    {products.map((p) => (
+                      <option key={p.id} value={String(p.id)}>
+                        {p.name} — {fmtMoney(saleMode ? p.sale_price : (p.purchase_price ?? p.cost_price ?? 0))}
+                      </option>
+                    ))}
+                  </select>
+                  {tracking && product?.tracking_mode === "BATCH" && (
+                    <details className="erp-table-tracking-details">
+                      <summary>التشغيلة والصلاحية</summary>
+                      <label>
+                        <span>رقم التشغيلة *</span>
+                        <input
+                          value={l.batch_number ?? ""}
+                          onChange={(e) => setLine(i, { batch_number: e.target.value })}
+                        />
+                      </label>
+                      <label>
+                        <span>تاريخ الصلاحية</span>
+                        <DateInput
+                          value={l.expiry_date ?? ""}
+                          onChange={(v) => setLine(i, { expiry_date: v })}
+                        />
+                      </label>
+                    </details>
+                  )}
+                  {tracking && product?.tracking_mode === "SERIAL" && (
+                    <details className="erp-table-tracking-details">
+                      <summary>أرقام السيريال</summary>
+                      <label>
+                        <span>أرقام السيريال (مفصولة بفاصلة) *</span>
+                        <input
+                          value={l.serial_numbers ?? ""}
+                          onChange={(e) => setLine(i, { serial_numbers: e.target.value })}
+                        />
+                      </label>
+                    </details>
+                  )}
+                </td>
+                <td className="erp-table-number-cell">
+                  <input
+                    className="erp-table-numeric"
+                    type="number"
+                    min="0"
+                    step="0.001"
+                    aria-label="الكمية"
+                    value={inputValue(l.quantity)}
+                    onChange={(e) => {
+                      const quantity = readInput(e.target.value);
+                      setLine(i, { quantity });
+                      if (!l.price_manual && Number.isFinite(quantity)) {
+                        void resolveLinePrice(l.product, quantity).then((price) => {
+                          if (price != null) setLine(i, { unit_price: price });
+                        });
+                      }
+                    }}
+                  />
+                </td>
+                <td className="erp-table-number-cell">
+                  <input
+                    className="erp-table-numeric"
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    aria-label={priceLabel}
+                    value={inputValue(l.unit_price)}
+                    onChange={(e) =>
+                      setLine(i, {
+                        unit_price: readInput(e.target.value),
+                        price_manual: true,
+                      })
+                    }
+                  />
+                </td>
+                <td className="erp-table-number-cell">
+                  <input
+                    className="erp-table-numeric"
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    aria-label="نسبة الضريبة"
+                    value={inputValue(l.tax_rate)}
+                    onChange={(e) => setLine(i, { tax_rate: readInput(e.target.value) })}
+                  />
+                </td>
+                {showDiscount && (
+                  <td className="erp-table-number-cell">
+                    <input
+                      className="erp-table-numeric"
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      aria-label="خصم البند"
+                      value={inputValue(l.discount_amount)}
+                      onChange={(e) => setLine(i, { discount_amount: readInput(e.target.value) })}
+                    />
+                  </td>
+                )}
+                <td className="erp-table-total-value erp-table-numeric">
+                  {fmtMoney(pricedLineTotal(l))}
+                </td>
+                <td className="erp-table-action-cell">
+                  <IconButton
+                    label="حذف السطر"
+                    size="sm"
+                    className="erp-table-delete"
+                    type="button"
+                    onClick={() => onChange(lines.filter((_, idx) => idx !== i))}
+                    disabled={lines.length === 1}
+                  >
+                    <svg viewBox="0 0 16 16" aria-hidden="true">
+                      <path
+                        d="M5.5 2.5h5m-7 2h9m-8 0 .55 8h4.9l.55-8M6.5 6.5v4m3-4v4"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        strokeWidth="1.3"
+                      />
+                    </svg>
+                  </IconButton>
+                </td>
+              </tr>
+            );
+          })}
+        </DocumentTable>
+        <Button
+          variant="outline-secondary"
+          type="button"
+          onClick={() => onChange([...lines, emptyPricedLine()])}
+        >
+          + إضافة سطر
+        </Button>
+        {showTotal && (
+          <div className="total-bar">
+            الإجمالي: <strong>{fmtMoney(pricedLinesTotal(lines))}</strong>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div>
@@ -430,9 +608,11 @@ export function PricedLinesEditor({
       >
         + إضافة سطر
       </Button>
-      <div className="total-bar">
-        الإجمالي: <strong>{fmtMoney(pricedLinesTotal(lines))}</strong>
-      </div>
+      {showTotal && (
+        <div className="total-bar">
+          الإجمالي: <strong>{fmtMoney(pricedLinesTotal(lines))}</strong>
+        </div>
+      )}
     </div>
   );
 }

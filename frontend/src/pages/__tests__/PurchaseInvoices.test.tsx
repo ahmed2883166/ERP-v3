@@ -80,7 +80,7 @@ function setup() {
       <PurchaseInvoicesPage />
     </MemoryRouter>,
   );
-  const rows = () => Array.from(view.container.querySelectorAll(".line-row")) as HTMLElement[];
+  const rows = () => Array.from(view.container.querySelectorAll(".purchase-invoice-lines-table tbody tr")) as HTMLElement[];
   return { ...view, rows };
 }
 
@@ -135,6 +135,28 @@ describe("فاتورة شراء: تحقق البنود قبل الحفظ", () =>
     await waitFor(() => expect(screen.getByText(/السطر 2: أدخل كمية أكبر من صفر/)).toBeTruthy());
     expect(screen.queryByText(/السطر 1:/)).toBeNull();
     expect(mockedPost).not.toHaveBeenCalled();
+  });
+
+  it("يعرض إجمالي قبل الضريبة والخصم وتفصيل الضريبة حسب النسبة والإجمالي النهائي", async () => {
+    const { rows } = setup();
+    await waitFor(() => expect(rows().length).toBe(1));
+    await pickProduct(rows()[0], "11");
+    await fillHeader();
+    fireEvent.change(within(rows()[0]).getByLabelText("الكمية"), { target: { value: "3" } });
+    fireEvent.click(screen.getByRole("button", { name: /إضافة سطر/ }));
+    await waitFor(() => expect(rows().length).toBe(2));
+    await pickProduct(rows()[1], "11");
+    fireEvent.change(within(rows()[1]).getByLabelText("الكمية"), { target: { value: "1" } });
+    fireEvent.change(within(rows()[1]).getByLabelText("نسبة الضريبة"), { target: { value: "5" } });
+
+    const summary = screen.getByLabelText("ملخص إجماليات فاتورة الشراء");
+    expect(within(summary).getByText("إجمالي البنود قبل الضريبة والخصم")).toBeVisible();
+    expect(within(summary).getByText("الخصم")).toBeVisible();
+    expect(within(summary).getByText("الضريبة 5%")).toBeVisible();
+    expect(within(summary).getByText("الضريبة 14%")).toBeVisible();
+    expect(within(summary).getByText("إجمالي الضريبة")).toBeVisible();
+    expect(within(summary).getByText("الإجمالي النهائي")).toBeVisible();
+    expect(within(summary).getByText("536.40")).toBeVisible();
   });
 
   it("يحفظ بندًا صحيحًا بمنتج له وحدة وسعر ويرسل الكمية والتكلفة", async () => {

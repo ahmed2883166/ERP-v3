@@ -768,9 +768,19 @@ def close_fiscal_year(company, fiscal_year, *, user=None, allow_early_close=Fals
             bucket[0] += credit
             bucket[1] += debit
         for branch_id, (retained_debit, retained_credit) in retained_by_branch.items():
-            if retained_debit == ZERO and retained_credit == ZERO:
+            # السطر الواحد لا يكون مدينًا ودائنًا معًا: فرع فيه حساب رابح
+            # وحساب خاسر يجمع الطرفين، فنُقيَّد الصافي على طرف واحد.
+            net = retained_debit - retained_credit
+            if net == ZERO:
                 continue
-            lines.append({"account": retained, "debit": retained_debit, "credit": retained_credit, "branch": branch_id})
+            lines.append(
+                {
+                    "account": retained,
+                    "debit": net if net > ZERO else ZERO,
+                    "credit": -net if net < ZERO else ZERO,
+                    "branch": branch_id,
+                }
+            )
         entry = post_journal(
             company=company,
             entry_date=fiscal_year.end_date,

@@ -98,12 +98,20 @@ class FinancialApprovalRequest(models.Model):
         TREASURY_MOVEMENT = "TREASURY_MOVEMENT", "حركة خزينة"
         TREASURY_TRANSFER = "TREASURY_TRANSFER", "تحويل خزينة"
         ASSET_PURCHASE = "ASSET_PURCHASE", "شراء أصول"
+        # رفع حد الخصم يفتح صلاحية على الشركة كلها: يمر على نفس بوابة
+        # الاعتماد (فصل مهام) بدل أن يرفعه المستخدم وينتفع به بنفسه.
+        DISCOUNT_POLICY = "DISCOUNT_POLICY", "سياسة الخصم"
 
     class Status(models.TextChoices):
         DRAFT = "DRAFT", "مسودة"
         PENDING = "PENDING", "بانتظار الاعتماد"
         APPROVED = "APPROVED", "معتمد"
         REJECTED = "REJECTED", "مرفوض"
+        # ملغى بيد منشئه أو معتمِد: طلب معلّق لا يُلغى كان يحبس المستند
+        # للأبد إن غاب المدير.
+        CANCELLED = "CANCELLED", "ملغى"
+        # منتهي: انقضت مدة صلاحية الاعتماد (انظر APPROVAL_VALIDITY_DAYS).
+        EXPIRED = "EXPIRED", "منتهي"
 
     company = models.ForeignKey(
         "core.Company",

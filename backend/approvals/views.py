@@ -1,5 +1,7 @@
 """واجهات الاعتمادات المالية: سياسة الخصم + طلبات الاعتماد العامة."""
 
+from decimal import Decimal, InvalidOperation
+
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -13,7 +15,9 @@ from .serializers import (
     FinancialApprovalRequestSerializer,
 )
 from .services import (
+    DISCOUNT_POLICY_AUDIT_FIELDS,
     approval_branch_q,
+    cancel_approval_request,
     approval_request_snapshot,
     approve_approval_request,
     create_approval_request,
@@ -41,6 +45,41 @@ DISCOUNT_POLICY_IGNORED_FIELDS = (
     "payment_max_discount_pct",
     "payment_max_discount_amount",
 )
+
+
+def _as_decimal(value):
+    """قيمة حد الخصم Decimal أو None (بلا حد)."""
+    if value in (None, ""):
+        return None
+    try:
+        return Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+
+
+def _raised_limits(policy, validated) -> dict:
+    """الحدود التي يرتفع بها الطلب عن السياسة الحالية.
+
+    الرفع = رقم أكبر، أو إزالة حد (None = بلا حد). الخفض والمساواة
+    والإبقاء على None ليس رفعًا.
+    """
+    raised = {}
+    for field in DISCOUNT_POLICY_AUDIT_FIELDS:
+        if field not in validated:
+            continue
+        new_value = validated[field]
+        old_value = getattr(policy, field)
+        if field == "is_active":
+            # تفعيل السياسة بعد تعطيلها يفعّل حدودًا كانت معطّلة، وهو
+            # تضييق لا رفع — ولا يحتاج اعتمادًا.
+            continue
+        new_dec = _as_decimal(new_value)
+        old_dec = _as_decimal(old_value)
+        if new_dec is None and old_dec is not None:
+            raised[field] = None
+        elif new_dec is not None and (old_dec is None or new_dec > old_dec):
+            raised[field] = new_dec
+    return raised
 
 
 class DiscountPolicyView(APIView):
@@ -84,6 +123,27 @@ class DiscountPolicyView(APIView):
         payload = {key: value for key, value in request.data.items() if key not in DISCOUNT_POLICY_IGNORED_FIELDS}
         serializer = DiscountApprovalPolicySerializer(policy, data=payload, partial=True)
         serializer.is_valid(raise_exception=True)
+        # رفع حد الخصم يفتح صلاحية على الشركة كلها: يمر على بوابة فصل
+        # المهام (اعتماد مستخدم آخر) بدل أن يرفعه المستخدم وينتفع به ثم
+        # يعيده. خفض الحد أو إنشاء أول سياسة (تضييق) لا يحتاج اعتمادًا.
+        raised = _raised_limits(policy, serializer.validated_data) if policy is not None else {}
+        if raised:
+            from .services import request_discount_policy_change
+
+            try:
+                approval = request_discount_policy_change(
+                    company, raised, user=request.user, reason=request.data.get("reason") or ""
+                )
+            except ValueError as exc:
+                return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+            return Response(
+                {
+                    "detail": "رفع حد الخصم يحتاج اعتماد مستخدم آخر — أُنشئ طلب اعتماد على السياسة.",
+                    "approval_request": FinancialApprovalRequestSerializer(approval).data,
+                    "proposed": raised,
+                },
+                status=status.HTTP_202_ACCEPTED,
+            )
         serializer.save(company=company, updated_by=request.user)
         log_discount_policy_change(serializer.instance, user=request.user, before=before)
         return Response(serializer.data)
@@ -102,6 +162,9 @@ class FinancialApprovalRequestViewSet(CompanyScopedMixin, viewsets.ModelViewSet)
         "submit": CREATE,
         "approve": APPROVE,
         "reject": APPROVE,
+        # الإلغاء متاح للمنشئ أيضًا: صلاحية العرض تكفي، والحارس في الخدمة
+        # (منشئ الطلب أو معتمِد يملك approvals:approve).
+        "cancel": VIEW,
     }
 
     def get_queryset(self):
@@ -162,6 +225,13 @@ class FinancialApprovalRequestViewSet(CompanyScopedMixin, viewsets.ModelViewSet)
             instance = FinancialApprovalRequest.objects.select_for_update().get(pk=self.get_object().pk)
             if instance.status != FinancialApprovalRequest.Status.DRAFT:
                 return Response({"detail": "لا يمكن تعديل طلب ليس في حالة مسودة."}, status=status.HTTP_400_BAD_REQUEST)
+            # المسودة ملك منشئها: معتمِد يعدّل مسودة غيره ثم يعتمدها يمرّر
+            # منع الاعتماد الذاتي بالاسم — القيم من يده والاسم اسم غيره.
+            if instance.requested_by_id not in (None, request.user.pk):
+                return Response(
+                    {"detail": "مسودة طلب الاعتماد ملك منشئها — لا يعدّلها غيره."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
             response = self._apply_update(request, instance)
         return response
 
@@ -169,28 +239,16 @@ class FinancialApprovalRequestViewSet(CompanyScopedMixin, viewsets.ModelViewSet)
         allowed = {"reason", "requested_amount"}
         data = {k: v for k, v in request.data.items() if k in allowed}
         if "requested_amount" in data:
-            from decimal import Decimal, InvalidOperation
+            from .services import parse_requested_amount, resolve_document
 
-            from .services import resolve_document
-
-            try:
-                requested = Decimal(str(data["requested_amount"]))
-            except InvalidOperation:
-                return Response({"detail": "المبلغ المطلوب غير صحيح."}, status=status.HTTP_400_BAD_REQUEST)
+            # نفس تحقق الإنشاء (parse_requested_amount): NaN و«1e999999»
+            # والمبلغ السالب كانت ترفع 500 في تعديل المسودة، والمبلغ
+            # الصفري/الميت كان يمرّ. القاعدة واحدة في المكانين.
             try:
                 _, _, total, _, _ = resolve_document(instance.company, instance.doc_type, instance.document_id)
+                data["requested_amount"] = parse_requested_amount(data["requested_amount"], total=total)
             except ValueError as exc:
                 return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-            if requested > Decimal(total or 0):
-                return Response(
-                    {
-                        "detail": (
-                            f"المبلغ المطلوب {requested} يتجاوز قيمة المستند الفعلية {total} — "
-                            "لا يمكن طلب اعتماد بمبلغ أكبر من قيمة المستند وقت الطلب."
-                        )
-                    },
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
         serializer = self.get_serializer(instance, data=data, partial=True)
         serializer.is_valid(raise_exception=True)
         # أثر التعديل: القيم القديمة والجديدة من الطلب نفسه، قبل الحفظ
@@ -223,6 +281,16 @@ class FinancialApprovalRequestViewSet(CompanyScopedMixin, viewsets.ModelViewSet)
         req = self.get_object()
         try:
             approve_approval_request(req, user=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(req).data)
+
+    @action(detail=True, methods=["post"])
+    def cancel(self, request, pk=None):
+        """إلغاء طلب معلّق — منشئه أو معتمِد، بسبب مسجّل في التدقيق."""
+        req = self.get_object()
+        try:
+            cancel_approval_request(req, user=request.user, reason=request.data.get("reason", ""))
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(req).data)

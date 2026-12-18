@@ -2047,7 +2047,8 @@ class TaxSettingsView(APIView):
                     {"detail": "هذا إصدار عام مشترك بين الشركات؛ لا يُعدَّل من شاشة الشركة. أضف إصدارًا خاصًا بشركتك."},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
-            return Response({"detail": "الإصدار يخص شركة أخرى."}, status=status.HTTP_403_FORBIDDEN)
+            # 404 لا 403: «يخص شركة أخرى» يكشف وجود الإصدار لمن لا يملكه.
+            return Response({"detail": "الإصدار غير موجود."}, status=status.HTTP_404_NOT_FOUND)
         used = self._used_periods(company, version)
         if used:
             return Response(

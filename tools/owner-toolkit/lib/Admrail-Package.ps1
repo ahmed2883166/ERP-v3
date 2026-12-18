@@ -249,6 +249,7 @@ function New-ErpClientPackage {
         port           = $Port
         serve_args     = @("serve", "--host", "0.0.0.0", "--port", "{port}")
         migrate_args   = @("migrate", "--noinput")
+        backup_args    = @("backup_now")
         run_migrations = $true
         license_check  = [bool]$LicenseCheck
         db_host        = $DbHost

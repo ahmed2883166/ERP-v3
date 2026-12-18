@@ -48,6 +48,7 @@ $ToolkitRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $ToolkitRoot "lib\Admrail-Doctor.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-Installers.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-Package.ps1")
+. (Join-Path $ToolkitRoot "lib\Admrail-Upgrade.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-Client.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-License.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-LicenseMode.ps1")
@@ -1013,6 +1014,73 @@ function Set-ActiveDatabase {
     }
 }
 
+function Invoke-UpdateInstallUi {
+    <# تحديث البرنامج لإصدار جديد: نسخة قاعدة + لقطة إصدار + كود جديد + migrate #>
+    Invoke-Ui {
+        $package = Show-InputDialog -Title "تحديث البرنامج" -Prompt "مجلد الحزمة الجديدة (المجلد الذي فيه backend\manage.py):" -Note "الحزمة الجديدة لا تحتاج .env ولا ترخيصًا — بيانات التثبيت الحالي تبقى كما هي."
+        if ([string]::IsNullOrWhiteSpace($package)) { return }
+        $package = $package.Trim().Trim('"')
+        if (-not (Test-Path -LiteralPath $package -PathType Container)) { throw ("المجلد غير موجود: " + $package) }
+        if (-not (Confirm-Ui ("هيتعمل تحديث البرنامج من:`n" + $package + "`n`nقبلها: نسخة مشفرة من قاعدة البيانات ولقطة إصدار كاملة، فالرجوع متاح.`nالبرنامج هيقف أثناء التحديث، وبياناتك (.env والترخيص والمرفقات والنسخ) مش هتتلمس.`n`nنكمّل؟") "تحديث البرنامج")) { return }
+        if (-not (Get-PgAdminFromUi)) { return }
+        $result = Update-ErpInstall -Target (Get-AppRoot) -Source $package -PgAdminPassword $script:PgAdminPassword -OnLine { param($line) Write-Ui $line }
+        Update-VersionsText
+        Show-UiInfo ("اكتمل التحديث.`n`nالإصدار: " + $result.Version + "`nملفات تغيّرت: " + $result.Copied + "`nنسخة قاعدة البيانات: " + $result.Backup + "`nلقطة الرجوع: " + $result.Snapshot + "`n`nشغّل البرنامج من تبويب «الحالة والتشغيل».") "تحديث البرنامج"
+    }
+}
+
+function Invoke-UndoInstallUi {
+    <# الرجوع: الكود و.env والترخيص وقاعدة البيانات من لقطة الإصدار معًا #>
+    Invoke-Ui {
+        $history = Get-ErpUpgradeHistory
+        if ($history.count -lt 1) { Show-UiInfo "لا توجد لقطة إصدار للرجوع إليها بعد." "الرجوع لإصدار سابق"; return }
+        $latest = $history.versions[0]
+        $label = ""
+        if ($latest.meta) { $label = ([string]$latest.meta.label + " — " + [string]$latest.meta.version) }
+        if (-not (Confirm-Ui ("هيتم الرجوع إلى:`n" + $latest.name + "`n" + $label + "`n`nالكود و.env والترخيص وقاعدة البيانات هيرجعوا معًا.`nالقاعدة الحالية هتتحفظ باسم جديد للمراجعة، مش هتتمسح.`n`nنكمّل؟") "الرجوع لإصدار سابق")) { return }
+        if (-not (Get-PgAdminFromUi)) { return }
+        $result = Undo-ErpInstall -Target (Get-AppRoot) -Version $latest.path -PgAdminPassword $script:PgAdminPassword -OnLine { param($line) Write-Ui $line }
+        Update-VersionsText
+        Show-UiInfo ("تم الرجوع إلى: " + $latest.name + "`n`nقاعدة البيانات: " + $result.Database + "`nالقاعدة السابقة محفوظة باسم: " + $result.SetAsideDb + "`nلقطة الحالة قبل الرجوع: " + $result.Snapshot) "الرجوع لإصدار سابق"
+    }
+}
+
+function Update-VersionsText {
+    <# عرض لقطات الإصدارات المتاحة للرجوع #>
+    try {
+        $history = Get-ErpUpgradeHistory
+        $lines = @(
+            ("مجلد الإصدارات: " + $history.root),
+            ("اللقطات المحفوظة: " + $history.count + " — الحد: " + (Get-ErpVersionKeep)),
+            ""
+        )
+        if ($history.count -eq 0) {
+            $lines += "لا توجد لقطات بعد. أول تحديث ينشئ واحدة تلقائيًا قبل أي تغيير."
+        }
+        foreach ($version in $history.versions) {
+            $detail = ""
+            if ($version.meta) { $detail = ([string]$version.meta.label + " — " + [string]$version.meta.version) }
+            if ($version.meta -and $version.meta.db_backup) { $detail = $detail + " — معها نسخة قاعدة" }
+            $lines += ("• " + $version.name + "  " + $detail)
+        }
+        if ($script:VersionsText) { $script:VersionsText.Text = ($lines -join "`r`n") }
+    } catch {
+        if ($script:VersionsText) { $script:VersionsText.Text = ("تعذّرت قراءة اللقطات: " + $_.Exception.Message) }
+    }
+}
+
+function Save-VersionKeepUi {
+    <# حفظ عدد الإصدارات المحفوظة للرجوع #>
+    Invoke-Ui {
+        $text = $script:VersionKeepBox.Text.Trim()
+        $value = 0
+        if (-not [int]::TryParse($text, [ref]$value) -or $value -lt 1) { throw "اكتب رقمًا صحيحًا 1 أو أكثر." }
+        $saved = Set-ErpVersionKeep -Keep $value
+        Update-VersionsText
+        Write-Ui ("عدد الإصدارات المحفوظة: " + $saved)
+    }
+}
+
 # ----------------------------------------------------------------------------
 # بناء النافذة
 # ----------------------------------------------------------------------------
@@ -1841,6 +1909,33 @@ function Build-ToolkitWindowCore {
     Add-StackItem -Key 'license' -StackHost $stackLicense -Control ((New-UiButton -Text "ترخيص" -X 620 -Y 246 -W 250 -H 44 -OnClick { Invoke-LicenseModeUi -Mode license }))
     Add-StackItem -Key 'license' -StackHost $stackLicense -Gap (Get-UiScale "GroupGap") -Control ((New-GroupHeader -Text "تنبيه"))
     Add-StackItem -Key 'license' -StackHost $stackLicense -Control ((New-UiLabel -Text "المفتاح الخاص ميتطبعش ولا يتشارك. لو ضاع، مفيش ترخيص جديد يتعمل منه." -X 20 -Y 160 -W 800 -H 50 -Size (Get-UiScale "FontSize") -Bold -Color "#a33"))
+
+    # ---------------- تبويب 8: التحديث والرجوع ----------------
+    $tabUpgrade = New-Object System.Windows.Forms.TabPage
+    $tabUpgrade.Text = "التحديث والرجوع"
+    [void](Set-UiProp $tabUpgrade 'RightToLeft' ([System.Windows.Forms.RightToLeft]::Yes))
+    $tabs.Controls.Add($tabUpgrade)
+    $stackUpgrade = New-StackPanel -Key 'upgrade'
+    $tabUpgrade.Controls.Add($stackUpgrade)
+    Reset-Stack 'upgrade'
+    Add-StackItem -Key 'upgrade' -StackHost $stackUpgrade -Control ((New-UiLabel -Text "التحديث يغيّر الكود فقط: .env والترخيص والمرفقات والنسخ الاحتياطية تبقى في مكانها. وقبل أي تغيير تُؤخذ نسخة قاعدة ولقطة إصدار، فالرجوع متاح." -X 20 -Y 12 -W 900 -H 44 -Size 9 -Color "#555555"))
+    Add-StackItem -Key 'upgrade' -StackHost $stackUpgrade -Gap (Get-UiScale "GroupGap") -Control ((New-GroupHeader -Text "تحديث البرنامج"))
+    Add-StackItem -Key 'upgrade' -StackHost $stackUpgrade -Control ((New-UiButton -Text "تحديث لإصدار جديد من حزمة" -X 800 -Y 60 -W 280 -H 44 -BackColor "#d8f0d8" -OnClick { Invoke-UpdateInstallUi }))
+    Add-StackItem -Key 'upgrade' -StackHost $stackUpgrade -Control ((New-UiButton -Text "الرجوع لآخر إصدار محفوظ" -X 800 -Y 110 -W 280 -H 44 -BackColor "#f6dcdc" -OnClick { Invoke-UndoInstallUi }))
+    Add-StackItem -Key 'upgrade' -StackHost $stackUpgrade -Gap (Get-UiScale "GroupGap") -Control ((New-GroupHeader -Text "الإصدارات المحفوظة"))
+    $script:VersionsText = New-Object System.Windows.Forms.TextBox
+    $script:VersionsText.Multiline = $true
+    $script:VersionsText.ReadOnly = $true
+    $script:VersionsText.ScrollBars = [System.Windows.Forms.ScrollBars]::Vertical
+    $script:VersionsText.WordWrap = $true
+    $script:VersionsText.Font = New-Object System.Drawing.Font("Segoe UI", (Get-UiScale "FontSize"))
+    $script:VersionsText.Size = New-Object System.Drawing.Size(900, 120)
+    Add-StackItem -Key 'upgrade' -StackHost $stackUpgrade -Control ($script:VersionsText)
+    Add-StackItem -Key 'upgrade' -StackHost $stackUpgrade -Control ((New-UiButton -Text "تحديث القائمة" -X 800 -Y 200 -W 220 -H 34 -OnClick { Invoke-Ui { Update-VersionsText; Write-Ui "حُدّثت قائمة الإصدارات." } }))
+    Add-StackItem -Key 'upgrade' -StackHost $stackUpgrade -Gap (Get-UiScale "GroupGap") -Control ((New-GroupHeader -Text "الإعداد"))
+    $script:VersionKeepBox = New-UiTextBox -X 0 -Y 0 -Text ([string](Get-ErpVersionKeep))
+    Add-StackItem -Key 'upgrade' -StackHost $stackUpgrade -Control ((New-FormRow -Label "عدد الإصدارات المحفوظة للرجوع:" -InputBox $script:VersionKeepBox))
+    Add-StackItem -Key 'upgrade' -StackHost $stackUpgrade -Control ((New-UiButton -Text "حفظ العدد" -X 800 -Y 250 -W 180 -H 34 -OnClick { Save-VersionKeepUi }))
 
     # ---------------- السجل السفلي: سطر واحد مقفول، وزر يفتحه ----------------
     $script:LogLast = New-Object System.Windows.Forms.Label

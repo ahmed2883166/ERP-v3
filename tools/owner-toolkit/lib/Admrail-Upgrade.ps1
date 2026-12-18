@@ -1,0 +1,334 @@
+#requires -Version 5.1
+# ============================================================================
+# Admrail ERP v3 - Owner Toolkit : تحديث التثبيت والرجوع لإصدار سابق
+#
+# المشكلة: تسليم إصدار جديد كان يعني استبدال مجلد البرنامج — فيضيع .env
+# (أسرار التشفير) والترخيص والمرفقات والنسخ الاحتياطية المكتوبة داخل المجلد.
+#
+# القاعدة هنا:
+#   * التحديث يستبدل الكود فقط، وبيانات العميل تبقى في مكانها.
+#   * قبل التحديث: نسخة مشفرة من قاعدة البيانات + لقطة إصدار (كود + .env +
+#     ترخيص) خارج مجلد البرنامج.
+#   * الرجوع يعيد الكود و.env والترخيص، ويرجّع قاعدة البيانات من نسخة
+#     الترقية نفسها — الاثنان معًا، لأن كودًا قديمًا على مخطط جديد أعطال.
+#   * كل منطق الملفات في py\erp_upgrade.py (مختبَر)، وهنا التوصيل فقط.
+# ============================================================================
+
+function Get-ErpVersionRoot {
+    <# مجلد لقطات الإصدارات: خارج مجلد البرنامج دائمًا #>
+    param([string]$AppRoot = "")
+    $config = Get-ToolkitConfig
+    if (-not [string]::IsNullOrWhiteSpace($config.VersionDir)) {
+        return (Normalize-BackupPath $config.VersionDir)
+    }
+    $base = $env:ProgramData
+    if ([string]::IsNullOrWhiteSpace($base)) {
+        $base = $env:LOCALAPPDATA
+    }
+    if ([string]::IsNullOrWhiteSpace($base)) {
+        $base = [System.IO.Path]::GetTempPath()
+    }
+    return (Join-Path (Join-Path $base "Admrail") "Versions")
+}
+
+function Set-ErpVersionRoot {
+    param([string]$Path)
+    $config = Get-ToolkitConfig
+    $config | Add-Member -NotePropertyName VersionDir -NotePropertyValue ([string]$Path) -Force
+    Save-ToolkitConfig -Config $config
+    return (Get-ErpVersionRoot)
+}
+
+function Get-ErpVersionKeep {
+    <# عدد الإصدارات المحفوظة للرجوع (افتراضي 3، قابل للتغيير من الإعداد) #>
+    $config = Get-ToolkitConfig
+    $value = 0
+    if ($config.PSObject.Properties.Name -contains "VersionKeep") {
+        $value = [int]$config.VersionKeep
+    }
+    if ($value -lt 1) { $value = 3 }
+    return $value
+}
+
+function Set-ErpVersionKeep {
+    param([int]$Keep = 3)
+    if ($Keep -lt 1) { throw "عدد الإصدارات المحفوظة لازم يكون 1 على الأقل." }
+    $config = Get-ToolkitConfig
+    $config | Add-Member -NotePropertyName VersionKeep -NotePropertyValue $Keep -Force
+    Save-ToolkitConfig -Config $config
+    return $Keep
+}
+
+function Get-ErpUpgradeScript {
+    return (Join-Path (Split-Path -Parent $PSScriptRoot) "py\erp_upgrade.py")
+}
+
+function Invoke-ErpUpgradeHelper {
+    <# تشغيل مساعد التحديث وإرجاع كائن JSON. أي خروج غير صفري = استثناء بالرسالة العربية. #>
+    param(
+        [Parameter(Mandatory = $true)][string[]]$Arguments,
+        [int]$TimeoutSec = 900
+    )
+    $python = Get-PythonExe
+    if (-not $python) { throw "بايثون غير موجود — شغّل «فحص المتطلبات» أولًا." }
+    $script = Get-ErpUpgradeScript
+    if (-not (Test-Path -LiteralPath $script -PathType Leaf)) { throw "مساعد التحديث مفقود: $script" }
+    $result = Invoke-Process -FilePath $python -Arguments (@($script) + $Arguments) -Environment @{ PYTHONIOENCODING = "utf-8"; PYTHONUTF8 = "1" } -TimeoutSec $TimeoutSec
+    if ($null -eq $result) { throw "لم يرجع مساعد التحديث أي نتيجة." }
+    if ($result.ExitCode -ne 0) {
+        $message = (($result.Error + " " + $result.Output).Trim())
+        if ([string]::IsNullOrWhiteSpace($message)) { $message = "فشل مساعد التحديث (كود " + $result.ExitCode + ")." }
+        throw $message
+    }
+    $text = [string]$result.Output
+    if ([string]::IsNullOrWhiteSpace($text)) { throw "خرج مساعد التحديث فارغًا." }
+    try { return ($text | ConvertFrom-Json) } catch { throw ("خرج مساعد التحديث غير مفهوم: " + $text) }
+}
+
+function Get-ErpTargetLayout {
+    <# شكل التثبيت المستهدف: مصدر (backend\manage.py) أو حزمة (system\client.json) #>
+    param([Parameter(Mandatory = $true)][string]$Target)
+    $root = [System.IO.Path]::GetFullPath($Target)
+    if (Test-Path -LiteralPath (Join-Path $root "backend\manage.py") -PathType Leaf) {
+        return [pscustomobject]@{ Root = $root; Shape = "source"; AppRoot = $root; EnvPath = (Join-Path $root ".env") }
+    }
+    $system = Join-Path $root "system"
+    if (Test-Path -LiteralPath (Join-Path $system "client.json") -PathType Leaf) {
+        return [pscustomobject]@{ Root = $root; Shape = "client"; AppRoot = $system; EnvPath = (Join-Path $system ".env") }
+    }
+    # الحزمة المترجمة قد تكون جذرها هو system نفسه
+    if (Test-Path -LiteralPath (Join-Path $root "client.json") -PathType Leaf) {
+        return [pscustomobject]@{ Root = (Split-Path -Parent $root); Shape = "client"; AppRoot = $root; EnvPath = (Join-Path $root ".env") }
+    }
+    throw ("المسار ليس تثبيت ERP-v3: لا backend\manage.py ولا system\client.json — " + $root)
+}
+
+function Get-ErpTargetEnvironment {
+    <# بيئة تشغيل أمر Django للتثبيت المستهدف (لا تعتمد على جذر الأداة) #>
+    param($Layout)
+    $envMap = @{}
+    $values = Read-EnvFile -Path $Layout.EnvPath
+    foreach ($key in $values.Keys) {
+        $envMap[$key] = [string]$values[$key]
+    }
+    $envMap["PYTHONUTF8"] = "1"
+    $envMap["PYTHONIOENCODING"] = "utf-8"
+    if ($Layout.Shape -eq "client") {
+        $envMap["ENV_FILE"] = $Layout.EnvPath
+        $envMap["FRONTEND_DIST"] = (Join-Path $Layout.AppRoot "web")
+        $envMap["ERP_STATIC_ROOT"] = (Join-Path $Layout.AppRoot "static")
+        $envMap["ERP_MEDIA_ROOT"] = (Join-Path $Layout.AppRoot "data\media")
+    }
+    return $envMap
+}
+
+function Invoke-ErpTargetManage {
+    <# تشغيل أمر Django داخل التثبيت المستهدف: بايثون في وضع المصدر، الملف التنفيذي في وضع الحزمة #>
+    param(
+        [Parameter(Mandatory = $true)]$Layout,
+        [Parameter(Mandatory = $true)][string[]]$Arguments,
+        [scriptblock]$OnLine,
+        [int]$TimeoutSec = 3600
+    )
+    if ($Layout.Shape -eq "client") {
+        $config = Get-Content -LiteralPath (Join-Path $Layout.AppRoot "client.json") -Raw -Encoding UTF8 | ConvertFrom-Json
+        $exeName = if ($config.exe) { [string]$config.exe } else { "erp-backend.exe" }
+        $file = Join-Path $Layout.AppRoot $exeName
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw ("الملف التنفيذي غير موجود: " + $file) }
+        $all = $Arguments
+        $workdir = $Layout.AppRoot
+    } else {
+        $file = Get-PythonExe -AppRoot $Layout.AppRoot
+        if (-not $file) { throw "بايثون غير موجود — شغّل «فحص المتطلبات» أولًا." }
+        $all = @("manage.py") + $Arguments
+        $workdir = Join-Path $Layout.AppRoot "backend"
+    }
+    $environment = Get-ErpTargetEnvironment -Layout $Layout
+    if ($OnLine) {
+        return (Invoke-ProcessLive -FilePath $file -Arguments $all -WorkingDirectory $workdir -Environment $environment -OnLine $OnLine -TimeoutSec $TimeoutSec)
+    }
+    return (Invoke-Process -FilePath $file -Arguments $all -WorkingDirectory $workdir -Environment $environment -TimeoutSec $TimeoutSec)
+}
+
+function Get-ErpUpgradeHistory {
+    <# لقطات الإصدارات المتاحة للرجوع #>
+    param([string]$VersionsRoot)
+    if (-not $VersionsRoot) { $VersionsRoot = Get-ErpVersionRoot }
+    if (-not (Test-Path -LiteralPath $VersionsRoot -PathType Container)) {
+        return [pscustomobject]@{ versions = @(); count = 0; root = $VersionsRoot }
+    }
+    $payload = Invoke-ErpUpgradeHelper -Arguments @("list", "--versions", $VersionsRoot)
+    $payload | Add-Member -NotePropertyName root -NotePropertyValue $VersionsRoot -Force
+    return $payload
+}
+
+function Update-ErpInstall {
+    <#
+      تحديث تثبيت قائم إلى إصدار جديد بلا فقدان بيانات العميل.
+      الخطوات: إيقاف البرنامج ← نسخة قاعدة ← لقطة إصدار ← نسخ الكود ← فحص ← migrate.
+      ترجع كائنًا فيه Snapshot و Backup و Copied و Version.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$Target,
+        [Parameter(Mandatory = $true)][string]$Source,
+        [int]$Keep = 0,
+        [string]$Label = "",
+        [string]$PgAdminPassword = "",
+        [scriptblock]$OnLine
+    )
+    function Say([string]$Text) { if ($OnLine) { & $OnLine $Text }; Write-ToolkitLog $Text }
+    $layout = Get-ErpTargetLayout -Target $Target
+    $sourceRoot = [System.IO.Path]::GetFullPath($Source)
+    if (-not (Test-Path -LiteralPath $sourceRoot -PathType Container)) { throw ("الحزمة الجديدة غير موجودة: " + $sourceRoot) }
+    if ($Keep -lt 1) { $Keep = Get-ErpVersionKeep }
+    $versionsRoot = Get-ErpVersionRoot
+    if (-not $Label) { $Label = "قبل التحديث" }
+
+    # 1) البرنامج لازم يكون واقفًا: لا نسخ ملفات تحت عملية تعمل
+    $state = Get-ErpProcessState -Name "backend"
+    if ($state) {
+        Say "إيقاف البرنامج قبل التحديث ..."
+        Stop-ErpServer -OnLine $OnLine
+    }
+
+    # 2) نسخة قاعدة البيانات (شبكة الأمان الأولى)
+    $parts = Get-DatabaseUrlParts -Url (Get-EnvValue -Key "DATABASE_URL" -Path $layout.EnvPath)
+    Set-PgEndpoint -HostName $parts.Host -Port $parts.Port
+    if (-not [string]::IsNullOrWhiteSpace($PgAdminPassword)) { Set-PgAdminCredential -Password $PgAdminPassword -User "postgres" }
+    if ([string]::IsNullOrEmpty($script:PgAdminPassword)) {
+        throw "كلمة سر مدير PostgreSQL مطلوبة لأخذ نسخة قبل التحديث. اتصل كمدير من تبويب قاعدة البيانات ثم أعد المحاولة."
+    }
+    if (-not (Test-PgAdminCredential)) { throw "كلمة سر مدير PostgreSQL غير صحيحة — لا تحديث بلا نسخة." }
+    $backup = New-ErpBackup -Database $parts.Database -OnLine $OnLine
+    Say ("نسخة قاعدة البيانات: " + $backup)
+
+    # 3) لقطة الإصدار الحالي (كود + .env + ترخيص) خارج مجلد البرنامج
+    $snapshot = Invoke-ErpUpgradeHelper -Arguments @(
+        "snapshot", "--install", $layout.Root, "--versions", $versionsRoot, "--keep", [string]$Keep, "--label", $Label
+    )
+    Say ("لقطة الإصدار: " + $snapshot.snapshot)
+
+    # 4) نسخ الكود الجديد فوق الحالي (بيانات العميل لا تُلمس)
+    Say "نسخ الكود الجديد ..."
+    $applied = Invoke-ErpUpgradeHelper -Arguments @("apply", "--install", $layout.Root, "--source", $sourceRoot)
+    Say ("ملفات تغيّرت: " + $applied.copied + " — بلا تغيير: " + $applied.unchanged)
+
+    # 5) فحص ما بعد النسخ قبل لمس قاعدة البيانات
+    $verified = Invoke-ErpUpgradeHelper -Arguments @("verify", "--install", $layout.Root, "--env-sha256", [string]$snapshot.meta.env_sha256)
+    if (-not $verified.ok) {
+        throw ("فحص ما بعد التحديث فشل: " + ($verified.problems -join " · ") + " — الكود القديم محفوظ في اللقطة: " + $snapshot.snapshot)
+    }
+    foreach ($warning in @($verified.warnings)) {
+        if (-not [string]::IsNullOrWhiteSpace([string]$warning)) { Say ("تنبيه: " + $warning) }
+    }
+
+    # 6) ترحيل المخطط
+    Say "ترحيل قاعدة البيانات (migrate) ..."
+    $migrate = Invoke-ErpTargetManage -Layout $layout -Arguments @("migrate", "--noinput") -OnLine $OnLine
+    if ($null -eq $migrate -or $migrate.ExitCode -ne 0) {
+        $detail = if ($migrate) { (($migrate.Error + " " + $migrate.Output).Trim()) } else { "لا نتيجة" }
+        throw ("فشل الترحيل — البيانات كما هي والنسخة محفوظة. للرجوع: Undo-ErpInstall.`n" + $detail)
+    }
+
+    # 7) ربط النسخة باللقطة: الرجوع يستخدمها تلقائيًا
+    $metaPath = Join-Path $snapshot.snapshot "upgrade.json"
+    try {
+        $meta = Get-Content -LiteralPath $metaPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $meta | Add-Member -NotePropertyName db_backup -NotePropertyValue $backup -Force
+        $meta | Add-Member -NotePropertyName db_name -NotePropertyValue $parts.Database -Force
+        $meta | Add-Member -NotePropertyName source -NotePropertyValue $sourceRoot -Force
+        ($meta | ConvertTo-Json -Depth 5) | Set-Content -LiteralPath $metaPath -Encoding UTF8
+    } catch {
+        Write-ToolkitLog ("تعذّر تسجيل بيانات النسخة في اللقطة: " + $_.Exception.Message) "WARN"
+    }
+
+    Say ("اكتمل التحديث. الإصدار الجديد: " + $verified.version)
+    return [pscustomobject]@{
+        Target    = $layout.Root
+        Shape     = $layout.Shape
+        Snapshot  = $snapshot.snapshot
+        Backup    = $backup
+        Copied    = $applied.copied
+        Version   = $verified.version
+        EnvSha256 = $verified.env_sha256
+    }
+}
+
+function Undo-ErpInstall {
+    <#
+      الرجوع لإصدار سابق: الكود + .env + الترخيص + قاعدة البيانات معًا.
+      لا يحذف شيئًا: القاعدة الحالية تُعاد تسميتها وتُترك للمراجعة.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$Target,
+        [string]$Version = "",
+        [string]$PgAdminPassword = "",
+        [scriptblock]$OnLine
+    )
+    function Say([string]$Text) { if ($OnLine) { & $OnLine $Text }; Write-ToolkitLog $Text }
+    $layout = Get-ErpTargetLayout -Target $Target
+    if (-not $Version) {
+        $history = Get-ErpUpgradeHistory
+        if ($history.count -lt 1) { throw "لا توجد لقطة إصدار للرجوع إليها." }
+        $Version = $history.versions[0].path
+    }
+    if (-not (Test-Path -LiteralPath $Version -PathType Container)) { throw ("لقطة الإصدار غير موجودة: " + $Version) }
+    $meta = @{}
+    $metaPath = Join-Path $Version "upgrade.json"
+    if (Test-Path -LiteralPath $metaPath -PathType Leaf) {
+        try { $meta = Get-Content -LiteralPath $metaPath -Raw -Encoding UTF8 | ConvertFrom-Json } catch { $meta = @{} }
+    }
+
+    $state = Get-ErpProcessState -Name "backend"
+    if ($state) {
+        Say "إيقاف البرنامج قبل الرجوع ..."
+        Stop-ErpServer -OnLine $OnLine
+    }
+
+    # 1) لقطة للحالة الحالية أولًا: الرجوع نفسه لازم يكون قابلًا للعكس
+    $current = Invoke-ErpUpgradeHelper -Arguments @(
+        "snapshot", "--install", $layout.Root, "--versions", (Get-ErpVersionRoot), "--keep", [string](Get-ErpVersionKeep), "--label", "قبل الرجوع"
+    )
+    Say ("لقطة الحالة الحالية: " + $current.snapshot)
+
+    # 2) الكود و.env والترخيص من اللقطة
+    $restored = Invoke-ErpUpgradeHelper -Arguments @("restore", "--install", $layout.Root, "--version", $Version)
+    Say ("ملفات أُعيدت: " + $restored.restored)
+
+    # 3) قاعدة البيانات: استعادة إلى قاعدة جديدة ثم تبديل الاسمين
+    $dbRestored = ""
+    $dbSetAside = ""
+    if ($meta -and $meta.db_backup) {
+        $backupFile = [string]$meta.db_backup
+        if (-not (Test-Path -LiteralPath $backupFile -PathType Leaf)) {
+            throw ("نسخة قاعدة الترقية غير موجودة: " + $backupFile + " — الكود رجع، والقاعدة لم تُلمس.")
+        }
+        $parts = Get-DatabaseUrlParts -Url (Get-EnvValue -Key "DATABASE_URL" -Path $layout.EnvPath)
+        Set-PgEndpoint -HostName $parts.Host -Port $parts.Port
+        if (-not [string]::IsNullOrWhiteSpace($PgAdminPassword)) { Set-PgAdminCredential -Password $PgAdminPassword -User "postgres" }
+        if ([string]::IsNullOrEmpty($script:PgAdminPassword)) { throw "كلمة سر مدير PostgreSQL مطلوبة لاستعادة القاعدة." }
+        if (-not (Test-PgAdminCredential)) { throw "كلمة سر مدير PostgreSQL غير صحيحة — لم تُلمس القاعدة." }
+        $stamp = Get-Date -Format "yyyyMMddHHmmss"
+        $tempDb = ($parts.Database + "_rollback_" + $stamp)
+        $oldDb = ($parts.Database + "_before_" + $stamp)
+        Say ("استعادة قاعدة الترقية إلى " + $tempDb + " ...")
+        $null = Restore-ErpBackup -File $backupFile -TargetDatabase $tempDb -ActiveDatabase $parts.Database -OnLine $OnLine
+        Say "تبديل القاعدتين ..."
+        $null = Rename-PgDatabase -OldName $parts.Database -NewName $oldDb
+        $null = Rename-PgDatabase -OldName $tempDb -NewName $parts.Database
+        $dbRestored = $parts.Database
+        $dbSetAside = $oldDb
+    } else {
+        Say "تنبيه: لقطة الإصدار دي ليس فيها نسخة قاعدة — رجع الكود فقط. راجع .env والقاعدة يدويًا."
+    }
+
+    Say "الرجوع اكتمل."
+    return [pscustomobject]@{
+        Target     = $layout.Root
+        Version    = $Version
+        Restored   = $restored.restored
+        Snapshot   = $current.snapshot
+        Database   = $dbRestored
+        SetAsideDb = $dbSetAside
+    }
+}

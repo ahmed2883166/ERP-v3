@@ -118,6 +118,19 @@ try {
 
     # ---------- 4) الترحيلات (آمنة للتكرار) ----------
     $env:ENV_FILE = $envPath
+    # على تثبيت قائم: نسخة قبل أي تغيير في المخطط — migrate لا رجوع فيه.
+    if ($envExists) {
+        $pending = & $python (Join-Path $AppRoot "backend\manage.py") migrate --check 2>&1
+        if ($LASTEXITCODE -ne 0) {
+            Say "يوجد تحديث للمخطط — نسخة احتياطية قبل التحديث ..."
+            $backup = & $python (Join-Path $AppRoot "backend\manage.py") backup_now 2>&1
+            if ($LASTEXITCODE -ne 0) {
+                Fail ("تعذّر أخذ نسخة قبل تحديث المخطط — لم يُنفَّذ التحديث: " + ($backup | Select-Object -Last 3 | Out-String))
+            }
+            $backupLine = ($backup | Select-String "الملف:" | Select-Object -First 1)
+            if ($backupLine) { Say ("نسخة قبل التحديث: " + ($backupLine -replace "^\s*الملف:\s*", "")) }
+        }
+    }
     $migrate = & $python (Join-Path $AppRoot "backend\manage.py") migrate --noinput 2>&1
     if ($LASTEXITCODE -ne 0) { Fail ("فشلت تهيئة قاعدة البيانات: " + ($migrate | Select-Object -Last 3 | Out-String)) }
     Say "جهّزنا جداول قاعدة البيانات."

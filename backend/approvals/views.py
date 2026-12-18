@@ -169,28 +169,16 @@ class FinancialApprovalRequestViewSet(CompanyScopedMixin, viewsets.ModelViewSet)
         allowed = {"reason", "requested_amount"}
         data = {k: v for k, v in request.data.items() if k in allowed}
         if "requested_amount" in data:
-            from decimal import Decimal, InvalidOperation
+            from .services import parse_requested_amount, resolve_document
 
-            from .services import resolve_document
-
-            try:
-                requested = Decimal(str(data["requested_amount"]))
-            except InvalidOperation:
-                return Response({"detail": "المبلغ المطلوب غير صحيح."}, status=status.HTTP_400_BAD_REQUEST)
+            # نفس تحقق الإنشاء (parse_requested_amount): NaN و«1e999999»
+            # والمبلغ السالب كانت ترفع 500 في تعديل المسودة، والمبلغ
+            # الصفري/الميت كان يمرّ. القاعدة واحدة في المكانين.
             try:
                 _, _, total, _, _ = resolve_document(instance.company, instance.doc_type, instance.document_id)
+                data["requested_amount"] = parse_requested_amount(data["requested_amount"], total=total)
             except ValueError as exc:
                 return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-            if requested > Decimal(total or 0):
-                return Response(
-                    {
-                        "detail": (
-                            f"المبلغ المطلوب {requested} يتجاوز قيمة المستند الفعلية {total} — "
-                            "لا يمكن طلب اعتماد بمبلغ أكبر من قيمة المستند وقت الطلب."
-                        )
-                    },
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
         serializer = self.get_serializer(instance, data=data, partial=True)
         serializer.is_valid(raise_exception=True)
         # أثر التعديل: القيم القديمة والجديدة من الطلب نفسه، قبل الحفظ

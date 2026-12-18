@@ -1900,6 +1900,35 @@ def _notify_invoice_creator(invoice: SalesInvoice, *, approved: bool, reason: st
     )
 
 
+def _allocatable_advances_total(invoice, *, limit):
+    """إجمالي المتبقي من دفعات العميل المقدمة القابلة للتخصيص التلقائي.
+
+    نفس شروط الاستهلاك عند الترحيل: نفس الشركة والفرع والعميل، بتاريخ
+    لا يلي تاريخ الفاتورة، غير معكوسة، وبلا قفل التخصيص التلقائي.
+    """
+    from retail.models import CustomerAdvance
+
+    total = Decimal("0")
+    advances = (
+        CustomerAdvance.objects.filter(
+            company=invoice.company,
+            branch=invoice.branch,
+            customer=invoice.customer,
+            advance_date__lte=invoice.invoice_date,
+        )
+        .exclude(status=CustomerAdvance.Status.REVERSED)
+        .filter(lock_auto_allocation=False)
+    )
+    for advance in advances:
+        remaining = advance.amount - advance.recognized_amount - advance.allocated_amount - advance.refunded_amount
+        if remaining <= 0:
+            continue
+        total += remaining
+        if total >= limit:
+            return limit
+    return total
+
+
 @transaction.atomic
 def check_credit_limit(invoice: SalesInvoice, *, allow_over_limit=False, actor=None) -> None:
     """فحص حد الائتمان قبل ترحيل بيع آجل — يرفض بصوت عالٍ عند التجاوز.
@@ -1922,7 +1951,12 @@ def check_credit_limit(invoice: SalesInvoice, *, allow_over_limit=False, actor=N
     outstanding = customer_outstanding(invoice.company, customer)
     # خصم المنبع لا يستحقه العميل علينا: يُخصم من الفاتورة قبل مقارنة
     # الحد، وإلا رُفضت فاتورة في حدود العميل بسبب مبلغ لن يُحصَّل.
-    new_total = outstanding + invoice.total - (invoice.wht_amount or Decimal("0"))
+    net_invoice = invoice.total - (invoice.wht_amount or Decimal("0"))
+    # الدفعات المقدمة القابلة للتخصيص التلقائي ستُستهلك على هذه الفاتورة
+    # عند الترحيل (consume_customer_advances_on_invoice)، فاحتساب كامل
+    # مبلغها ضمن المستحق يرفض بيعًا مغطى بالكامل بالمقدم.
+    advance_cover = _allocatable_advances_total(invoice, limit=net_invoice)
+    new_total = outstanding + net_invoice - advance_cover
     if new_total > customer.credit_limit:
         if allow_over_limit:
             log_action(
@@ -4200,10 +4234,17 @@ def convert_quotation_to_order(quotation: SalesQuotation, *, created_by=None, br
 
 
 @transaction.atomic
-def convert_order_to_invoice(order: SalesOrder, *, created_by=None, invoice_date=None, branch=None) -> SalesInvoice:
+def convert_order_to_invoice(
+    order: SalesOrder, *, created_by=None, invoice_date=None, branch=None, quantities=None
+) -> SalesInvoice:
     """إنشاء فاتورة مسودة من أمر بيع — بالكميات غير المُفوترة فقط.
 
     لا ترحيل هنا (الفاتورة مسودة)، فلا ازدواج في القيد أو المخزون.
+
+    quantities: {معرّف بند الأمر: كمية} لفوترة جزئية (أو بنود مختارة)؛
+    غير المذكور لا يُفوتر في هذه الفاتورة ويبقى متاحًا لفاتورة تالية.
+    الكمية بسقف المتبقي من البند، وحصة خصم المستند تُحسب على قيمة ما
+    يُفوتر فعلًا فلا يأخذ أول تحويل جزئي خصم الأمر كله.
 
     branch: الفرع النشط للطلب (None = كل الفروع) — أمر فرع آخر مرفوض.
     """
@@ -4221,6 +4262,31 @@ def convert_order_to_invoice(order: SalesOrder, *, created_by=None, invoice_date
     remaining = [line for line in all_lines if line.quantity - line.invoiced_quantity > 0]
     if not remaining:
         raise ValueError("كل بنود الأمر مُفوترة بالفعل.")
+    # الفوترة الجزئية: كمية لكل بند بسقف المتبقي منه؛ البند غير المذكور
+    # يبقى كاملًا لفاتورة تالية. بلا quantities تُفوتر كل الكميات المتبقية.
+    selection = [(line, line.quantity - line.invoiced_quantity) for line in remaining]
+    if quantities is not None:
+        by_line = {line.pk: line for line in remaining}
+        selection = []
+        for raw_line_id, raw_quantity in dict(quantities).items():
+            try:
+                line_id = int(raw_line_id)
+                quantity = Decimal(str(raw_quantity))
+            except (TypeError, ValueError):
+                raise ValueError("كميات الفوترة الجزئية يجب أن تكون أرقامًا موجبة.") from None
+            line = by_line.get(line_id)
+            if line is None:
+                raise ValueError(f"البند {line_id} ليس من بنود هذا الأمر أو مُفوتر بالكامل.")
+            left = line.quantity - line.invoiced_quantity
+            if quantity <= 0:
+                raise ValueError(f"كمية الفوترة من {line.product.name} يجب أن تكون أكبر من صفر.")
+            if quantity > left:
+                raise ValueError(
+                    f"كمية الفوترة من {line.product.name} ({quantity}) تتجاوز المتبقي غير المفوتر ({left})."
+                )
+            selection.append((line, quantity))
+        if not selection:
+            raise ValueError("لا بنود في طلب الفوترة الجزئية.")
     # خصم المستند على الأمر يوزَّع على الفواتير بنسبة قيمة ما فُوتر:
     # حصة هذه الفاتورة = الخصم الكلي − حصة ما سبق فوترته (مقربة)،
     # فمجموع حصص الفواتير يساوي خصم الأمر بالمليم بلا ازدواج ولا بقايا.
@@ -4235,10 +4301,20 @@ def convert_order_to_invoice(order: SalesOrder, *, created_by=None, invoice_date
         ),
         Decimal("0"),
     )
+    # قيمة هذه الفاتورة من قيمة الأمر الكلية (البنود بسعرها بعد خصم البند)
+    current_value = sum(
+        ((line.line_total or Decimal("0")) * qty / line.quantity for line, qty in selection if line.quantity),
+        Decimal("0"),
+    )
     if total_value > 0 and order_discount > 0:
         prior_share = (order_discount * before_value / total_value).quantize(CENT, rounding=ROUND_HALF_UP)
         prior_share = min(max(prior_share, Decimal("0")), order_discount)
-        discount_share = order_discount - prior_share
+        # حصة ما سُيفوتر بعد هذه الفاتورة (الجزء المفوتر سابقًا + الحالي)
+        # ناقص حصة ما سبق: فوترة جزئية لا تأخذ خصم الأمر كله.
+        after_value = before_value + current_value
+        after_share = (order_discount * after_value / total_value).quantize(CENT, rounding=ROUND_HALF_UP)
+        after_share = min(max(after_share, Decimal("0")), order_discount)
+        discount_share = after_share - prior_share
     else:
         discount_share = order_discount
     invoice = SalesInvoice.objects.create(
@@ -4255,8 +4331,7 @@ def convert_order_to_invoice(order: SalesOrder, *, created_by=None, invoice_date
         discount_total_fc=discount_share,
         created_by=created_by,
     )
-    for line in remaining:
-        qty = line.quantity - line.invoiced_quantity
+    for line, qty in selection:
         SalesInvoiceLine.objects.create(
             invoice=invoice,
             product=line.product,
@@ -4267,7 +4342,7 @@ def convert_order_to_invoice(order: SalesOrder, *, created_by=None, invoice_date
             if line.quantity
             else Decimal("0"),
         )
-        line.invoiced_quantity = line.quantity
+        line.invoiced_quantity = line.invoiced_quantity + qty
         line.save(update_fields=["invoiced_quantity"])
     apply_sales_invoice_adjustments(invoice)
     compute_invoice_totals(invoice)
@@ -5118,6 +5193,10 @@ def create_opening_stock(
         created_by=created_by,
         warehouse=warehouse,
         batch=opening_batch,
+        # الطبقة بتاريخ الافتتاح لا بتاريخ الإدخال: رصيد افتتاحي مؤرخ في
+        # الماضي كان يدخل FIFO كأحدث طبقة فيُصرف بعد مشتريات لاحقة أقدم منه،
+        # وتكلفة البيع تصبح من الطبقة الخطأ.
+        movement_date=opening_date,
     )
     # أثر التتبع بعد نجاح حركة المخزون (نفس المعاملة الذرية): تشغيلة
     # بالكمية والتكلفة، أو سيريالات متاحة بعدد الوحدات.
@@ -5520,6 +5599,17 @@ def post_stock_adjustment(
                     line.product,
                     warehouse=resolved_wh,
                 )
+            # زيادة بلا تكلفة معروفة (صنف بلا طبقات ولا سعر شراء) كانت تُنشئ
+            # رصيدًا وطبقة بتكلفة صفر بلا قيد 1200/4200 — ثم يُباع الصنف
+            # بتكلفة صفر وربح وهمي. سعر صريح على البند يُقبل، وإلا يُرفض.
+            if unit_cost <= 0:
+                explicit_cost = line.unit_cost if (line.unit_cost or Decimal("0")) > 0 else Decimal("0")
+                if explicit_cost <= 0:
+                    raise ValueError(
+                        f"زيادة {line.product.name} ({diff}) بلا تكلفة معروفة — "
+                        "لا طبقات تكلفة ولا سعر شراء. أدخل سعر التكلفة صراحةً على بند التسوية قبل الترحيل."
+                    )
+                unit_cost = explicit_cost
             line.unit_cost = unit_cost
             line.save(update_fields=["unit_cost"])
             # زيادة تشغيلة: تُستلم في مخزنها (أكبر كمية من التشغيلة)

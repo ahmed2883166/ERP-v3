@@ -641,39 +641,45 @@ export function CrudPage({
                       <td>
                         {/* الإجراءات الثانوية (تعديل/حذف) في قائمة «…» بدل أزرار
                             ظاهرة تدفع الجدول للخارج عند العرض الضيق. */}
-                        <RowActions>
-                          {canEdit && (
-                            <button
-                            type="button"
-                            className="btn btn-sm btn-outline-secondary"
-                            onClick={() => {
-                            const next: Record<string, string> = {};
-                            for (const f of fields) {
-                            const value = r[f.key];
-                            next[f.key] = value == null ? "" : String(value);
-                            }
-                            setForm(next);
-                            setEditing(r);
-                            }}
-                            >
-                            تعديل
-                            </button>
-                          )}
+                        {/* قاعدة الجدول: الإجراء الأساسي ظاهر، والثانوي
+                            (حذف) في قائمة «…» — كان الاتنين جوّه «…» فاختفى
+                            «تعديل» وهو الإجراء الأساسي في شاشة CRUD. */}
+                        <RowActions
+                          primary={
+                            canEdit ? (
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-outline-secondary"
+                                onClick={() => {
+                                  const next: Record<string, string> = {};
+                                  for (const f of fields) {
+                                    const value = r[f.key];
+                                    next[f.key] = value == null ? "" : String(value);
+                                  }
+                                  setForm(next);
+                                  setEditing(r);
+                                }}
+                              >
+                                تعديل
+                              </button>
+                            ) : null
+                          }
+                        >
                           {canDelete && (
                             <button
-                            type="button"
-                            className="btn btn-sm btn-outline-danger"
-                            onClick={async () => {
-                            if (!window.confirm("حذف هذا السجل؟ لا يمكن التراجع.")) return;
-                            try {
-                            await apiDelete(`${endpoint}${r.id}/`);
-                            await load();
-                            } catch (e) {
-                            setError(e instanceof Error ? e.message : "تعذّر الحذف");
-                            }
-                            }}
+                              type="button"
+                              className="btn btn-sm btn-outline-danger"
+                              onClick={async () => {
+                                if (!window.confirm("حذف هذا السجل؟ لا يمكن التراجع.")) return;
+                                try {
+                                  await apiDelete(`${endpoint}${r.id}/`);
+                                  await load();
+                                } catch (e) {
+                                  setError(e instanceof Error ? e.message : "تعذّر الحذف");
+                                }
+                              }}
                             >
-                            حذف
+                              حذف
                             </button>
                           )}
                         </RowActions>

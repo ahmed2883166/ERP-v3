@@ -304,6 +304,7 @@ def reserve_vehicle(
     reserved_until,
     treasury_account,
     deposit_account=None,
+    reserved_from=None,
     user=None,
     branch_scope=None,
 ):
@@ -319,6 +320,7 @@ def reserve_vehicle(
         vehicle=v,
         customer=customer,
         deposit_amount=money(deposit_amount),
+        reserved_from=reserved_from,
         reserved_until=reserved_until,
         treasury_account=treasury_account,
         created_by=user,
@@ -390,6 +392,69 @@ def cancel_reservation(reservation, user=None, branch_scope=None):
     doc.vehicle.status = Vehicle.Status.AVAILABLE
     doc.vehicle.save(update_fields=["status", "updated_at"])
     audit(doc, user, "cancel")
+    return doc
+
+
+@transaction.atomic
+def cancel_vehicle(vehicle, user=None, branch_scope=None):
+    """إلغاء عربية: بلا حجز فعّال وبلا شراء مرحّل — وإلا فُقد أثر الفاتورة والسيريال."""
+    v = (
+        Vehicle.objects.select_for_update(of=("self",))
+        .select_related("company", "branch", "purchase_invoice_line__invoice")
+        .get(pk=vehicle.pk)
+    )
+    scope(v, branch_scope)
+    if v.status == Vehicle.Status.CANCELLED:
+        raise ValueError("العربية ملغاة بالفعل.")
+    if v.status == Vehicle.Status.SOLD:
+        raise ValueError("العربية مباعة — لا تُلغى.")
+    if v.reservations.filter(status=VehicleReservation.Status.ACTIVE).exists():
+        raise ValueError("العربية محجوزة — حرّر الحجز أولًا ثم ألغِها.")
+    if v.purchase_invoice_line_id and v.purchase_invoice_line.invoice.status == "POSTED":
+        raise ValueError("العربية مستلمة بفاتورة شراء مرحّلة — لا تُلغى بعد الاستلام.")
+    v.status = Vehicle.Status.CANCELLED
+    v.save(update_fields=["status", "updated_at"])
+    audit(v, user, "cancel")
+    return v
+
+
+@transaction.atomic
+def convert_reservation_to_sale(
+    reservation,
+    *,
+    sale_price,
+    sale_date,
+    payment_method="CASH",
+    treasury_account=None,
+    tax_code=None,
+    tax_rate=None,
+    user=None,
+    branch_scope=None,
+):
+    """تحويل حجز فعّال إلى بيع: نفس خدمة البيع حتى لا يتفرّع منطق الفاتورة."""
+    doc = (
+        VehicleReservation.objects.select_for_update(of=("self",))
+        .select_related("company", "branch", "vehicle", "customer")
+        .get(pk=reservation.pk)
+    )
+    scope(doc, branch_scope)
+    if doc.status != doc.Status.ACTIVE:
+        raise ValueError("لا يُحوّل إلا حجز فعّال.")
+    vehicle = sell_vehicle(
+        doc.vehicle,
+        customer=doc.customer,
+        sale_price=sale_price,
+        sale_date=sale_date,
+        payment_method=payment_method,
+        treasury_account=treasury_account,
+        tax_code=tax_code,
+        tax_rate=tax_rate,
+        user=user,
+        branch_scope=branch_scope,
+    )
+    doc.refresh_from_db()
+    if vehicle.status != Vehicle.Status.SOLD:
+        raise ValueError("لم تُسجّل العربية مباعة.")
     return doc
 
 
@@ -490,7 +555,8 @@ def sell_vehicle(
             branch=v.branch,
         )
         reservation.status = VehicleReservation.Status.CONVERTED
-        reservation.save(update_fields=["deposit_application_entry", "status", "updated_at"])
+        reservation.sale_invoice = invoice
+        reservation.save(update_fields=["deposit_application_entry", "sale_invoice", "status", "updated_at"])
         remainder = money(invoice.total - deposit)
         if method == "CASH" and remainder > 0:
             if not treasury_account:
@@ -502,7 +568,8 @@ def sell_vehicle(
                 treasury_account=treasury_account,
                 amount=remainder,
                 receipt_date=sale_date,
-                allocations=[{"invoice": invoice, "amount": remainder}],
+                # التخصيص يُتحقق بمعرّفات الفواتير لا بكائناتها (_validate_allocations).
+                allocations=[{"invoice": invoice.pk, "amount": remainder}],
                 created_by=user,
             )
     v.sale_invoice_line = line
@@ -531,8 +598,9 @@ def reverse_vehicle_sale(vehicle, user=None, branch_scope=None):
     if reservation and reservation.deposit_application_entry_id:
         reverse_journal(reservation.deposit_application_entry, created_by=user)
         reservation.deposit_application_entry = None
+        reservation.sale_invoice = None
         reservation.status = VehicleReservation.Status.ACTIVE
-        reservation.save(update_fields=["deposit_application_entry", "status", "updated_at"])
+        reservation.save(update_fields=["deposit_application_entry", "sale_invoice", "status", "updated_at"])
         v.status = Vehicle.Status.RESERVED
     else:
         v.status = Vehicle.Status.AVAILABLE

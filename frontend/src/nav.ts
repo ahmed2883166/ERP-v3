@@ -219,6 +219,7 @@ export const MODULE_LABELS: Record<string, string> = {
   modules: "إدارة الموديولات",
   services: "الخدمات",
   logistics: "نقل البضائع",
+  cartrade: "تجارة السيارات",
   medical: "القطاع الطبي",
   contracting: "المقاولات",
   restaurant: "مطعم (مثال)",
@@ -307,6 +308,13 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
             "/reports/stock",
             "/reports/stock-ledger",
           ].includes(m.path),
+      },
+      {
+        // موديول العربيات كان له ست شاشات مسجّلة بلا مجموعة، فكانت تسقط في
+        // قسم «أخرى» اليتيم آخر القائمة بدل قسم نشاطها.
+        key: "cartrade",
+        label: "العربيات",
+        test: (m) => m.module === "cartrade",
       },
     ],
   },

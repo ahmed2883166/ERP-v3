@@ -154,6 +154,126 @@ function Picker({
   );
 }
 
+/** نموذج حجز واحد يستخدمه تبويب الحجوزات وصف العربية — نفس الحقول ونفس الطلب.
+ *  الحجز يمرّ على خدمة الباك إند التي تقبض العربون على الخزينة وتقفل العربية. */
+function ReservationForm({
+  vehicles,
+  customers,
+  accounts,
+  fixedVehicle,
+  onDone,
+}: {
+  vehicles: Row[];
+  customers: Row[];
+  accounts: Row[];
+  fixedVehicle?: Row | null;
+  onDone: () => void;
+}) {
+  const { busy, guard } = useBusyGuard();
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [form, setForm] = useState({
+    vehicle: "",
+    customer: "",
+    reserved_from: today(),
+    reserved_until: "",
+    deposit_amount: "",
+    treasury_account: "",
+  });
+  const vehicleId = fixedVehicle ? String(fixedVehicle.id) : form.vehicle;
+
+  const save = () =>
+    guard(async () => {
+      setError(null);
+      setNotice(null);
+      try {
+        await apiPost("/cartrade/reservations/", {
+          vehicle: Number(vehicleId),
+          customer: Number(form.customer),
+          reserved_from: form.reserved_from,
+          reserved_until: form.reserved_until,
+          deposit_amount: Number(form.deposit_amount),
+          treasury_account: Number(form.treasury_account),
+        });
+        setNotice("تم تسجيل الحجز وقبض العربون.");
+        setForm({
+          ...form,
+          customer: "",
+          reserved_until: "",
+          deposit_amount: "",
+        });
+        onDone();
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e));
+      }
+    });
+
+  return (
+    <>
+      <ErrorBox message={error} />
+      {notice ? <div className="success-box">{notice}</div> : null}
+      <div className="form-grid form-grid-3">
+        {fixedVehicle ? (
+          <label className="field">
+            <span>العربية</span>
+            <input value={fixedVehicle.chassis_number ?? ""} readOnly />
+          </label>
+        ) : (
+          <Picker
+            label="العربية"
+            required
+            value={form.vehicle}
+            onChange={(v) => setForm({ ...form, vehicle: v })}
+            options={vehicles.map((v) => ({
+              id: Number(v.id),
+              label: `${v.chassis_number} — ${v.make ?? ""}`,
+            }))}
+          />
+        )}
+        <Picker
+          label="العميل"
+          required
+          value={form.customer}
+          onChange={(v) => setForm({ ...form, customer: v })}
+          options={customers.map((c) => ({ id: Number(c.id), label: c.name }))}
+        />
+        <DateField
+          label="تاريخ بداية الحجز"
+          value={form.reserved_from}
+          onChange={(v) => setForm({ ...form, reserved_from: v })}
+        />
+        <DateField
+          label="تاريخ نهاية الحجز"
+          value={form.reserved_until}
+          onChange={(v) => setForm({ ...form, reserved_until: v })}
+        />
+        <Field
+          label="العربون"
+          type="number"
+          required
+          value={form.deposit_amount}
+          onChange={(v) => setForm({ ...form, deposit_amount: v })}
+        />
+        <Picker
+          label="حساب الخزينة"
+          required
+          value={form.treasury_account}
+          onChange={(v) => setForm({ ...form, treasury_account: v })}
+          options={accounts.map((a) => ({
+            id: Number(a.id),
+            label: a.name_ar ?? a.name,
+          }))}
+        />
+      </div>
+      <div className="form-actions">
+        <Button variant="primary" disabled={busy} onClick={() => void save()}>
+          تسجيل الحجز
+        </Button>
+      </div>
+    </>
+  );
+}
+
 function useLookups() {
   const { user } = useAuth();
   const companyId = companyIdOf(user);
@@ -192,6 +312,7 @@ export function CartradeVehiclesPage() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
+  const [reserving, setReserving] = useState(false);
   const { busy, guard } = useBusyGuard();
 
   const [form, setForm] = useState({
@@ -284,6 +405,36 @@ export function CartradeVehiclesPage() {
           unit_cost: Number(receive.unit_cost),
         });
         setNotice("تم استلام شراء العربية وترحيله.");
+        vehicles.retry();
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e));
+      }
+    });
+
+  // تحرير الحجز: يلغي الحجز الفعّال ويرد العربون ويرجّع العربية «متاحة».
+  const releaseReservation = (reservationId: number) =>
+    guard(async () => {
+      setError(null);
+      setNotice(null);
+      try {
+        await apiPost(`/cartrade/reservations/${reservationId}/cancel/`, {});
+        setNotice("تم تحرير الحجز ورد العربون.");
+        setReserving(false);
+        vehicles.retry();
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e));
+      }
+    });
+
+  // إلغاء العربية: الباك إند يرفضه لو محجوزة أو مستلمة بفاتورة مرحّلة.
+  const cancelVehicle = (id: number) =>
+    guard(async () => {
+      setError(null);
+      setNotice(null);
+      try {
+        await apiPost(`/cartrade/vehicles/${id}/cancel/`, {});
+        setNotice("تم إلغاء العربية.");
+        setReserving(false);
         vehicles.retry();
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
@@ -449,7 +600,66 @@ export function CartradeVehiclesPage() {
                             اختيار
                           </Button>
                         }
-                      />
+                      >
+                        {v.status === "AVAILABLE" ? (
+                          <Button
+                            size="sm"
+                            variant="outline-secondary"
+                            disabled={busy}
+                            onClick={() => {
+                              setSelected(Number(v.id));
+                              setReserving(true);
+                            }}
+                          >
+                            حجز
+                          </Button>
+                        ) : null}
+                        {v.status === "RESERVED" && v.active_reservation ? (
+                          <Button
+                            size="sm"
+                            variant="outline-secondary"
+                            disabled={busy}
+                            onClick={() =>
+                              void releaseReservation(
+                                Number(v.active_reservation.id),
+                              )
+                            }
+                          >
+                            تحرير الحجز
+                          </Button>
+                        ) : null}
+                        {v.status === "AVAILABLE" || v.status === "RESERVED" ? (
+                          <Button
+                            size="sm"
+                            variant="outline-secondary"
+                            disabled={busy}
+                            onClick={() => {
+                              setSelected(Number(v.id));
+                              setReserving(false);
+                              setTimeout(() => {
+                                document
+                                  .getElementById("cartrade-sell-card")
+                                  ?.scrollIntoView({
+                                    behavior: "smooth",
+                                    block: "start",
+                                  });
+                              }, 0);
+                            }}
+                          >
+                            بيع
+                          </Button>
+                        ) : null}
+                        {v.status === "AVAILABLE" ? (
+                          <Button
+                            size="sm"
+                            variant="outline-danger"
+                            disabled={busy}
+                            onClick={() => void cancelVehicle(Number(v.id))}
+                          >
+                            إلغاء
+                          </Button>
+                        ) : null}
+                      </RowActions>
                     </td>
                   </tr>
                 ))}
@@ -461,6 +671,21 @@ export function CartradeVehiclesPage() {
 
       {current ? (
         <>
+          {reserving ? (
+            <Card title={`حجز — ${current.chassis_number}`}>
+              <ReservationForm
+                vehicles={[]}
+                customers={customers.data ?? []}
+                accounts={accounts.data ?? []}
+                fixedVehicle={current}
+                onDone={() => {
+                  setReserving(false);
+                  vehicles.retry();
+                }}
+              />
+            </Card>
+          ) : null}
+
           <Card title={`استلام شراء — ${current.chassis_number}`}>
             <div className="form-grid form-grid-3">
               <Picker
@@ -496,6 +721,7 @@ export function CartradeVehiclesPage() {
             </div>
           </Card>
 
+          <div id="cartrade-sell-card">
           <Card title={`بيع — ${current.chassis_number}`}>
             <div className="form-grid form-grid-3">
               <Picker
@@ -549,6 +775,7 @@ export function CartradeVehiclesPage() {
               </Button>
             </div>
           </Card>
+          </div>
         </>
       ) : null}
     </>
@@ -775,9 +1002,13 @@ export function CartradeExpensesPage() {
   );
 }
 
-/** الحجوزات: قائمة + إلغاء. */
+/** الحجوزات: حجز جديد + تحويل حجز فعّال لبيع + إلغاء. */
 export function CartradeReservationsPage() {
-  const { companyId } = useLookups();
+  const { companyId, customers, accounts } = useLookups();
+  const vehicles = useLoad<Row[]>(
+    () => apiGet(`/cartrade/vehicles/?company=${companyId ?? 0}`),
+    [companyId],
+  );
   const reservations = useLoad<Row[]>(
     () => apiGet(`/cartrade/reservations/?company=${companyId ?? 0}`),
     [companyId],
@@ -787,6 +1018,13 @@ export function CartradeReservationsPage() {
   const { busy, guard } = useBusyGuard();
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("");
+  const [converting, setConverting] = useState<Row | null>(null);
+  const [sale, setSale] = useState({
+    sale_price: "",
+    sale_date: today(),
+    payment_method: "CASH",
+    treasury_account: "",
+  });
   const filtered = useMemo(
     () =>
       (reservations.data ?? []).filter((r) => {
@@ -807,6 +1045,48 @@ export function CartradeReservationsPage() {
         await apiPost(`/cartrade/reservations/${id}/cancel/`, {});
         setNotice("تم إلغاء الحجز ورد العربة.");
         reservations.retry();
+        vehicles.retry();
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e));
+      }
+    });
+
+  // تحويل حجز فعّال لبيع: العميل من الحجز نفسه، والباقي بيانات البيع.
+  const startConvert = (r: Row) => {
+    const vehicle = (vehicles.data ?? []).find(
+      (v) => Number(v.id) === Number(r.vehicle),
+    );
+    setError(null);
+    setNotice(null);
+    setConverting(r);
+    setSale({
+      sale_price: vehicle?.sale_price_asked
+        ? String(vehicle.sale_price_asked)
+        : "",
+      sale_date: today(),
+      payment_method: "CASH",
+      treasury_account: "",
+    });
+  };
+
+  const convert = () =>
+    guard(async () => {
+      if (!converting) return;
+      setError(null);
+      setNotice(null);
+      try {
+        await apiPost(`/cartrade/reservations/${converting.id}/convert/`, {
+          sale_price: Number(sale.sale_price),
+          sale_date: sale.sale_date,
+          payment_method: sale.payment_method,
+          treasury_account: sale.treasury_account
+            ? Number(sale.treasury_account)
+            : null,
+        });
+        setNotice("تم تحويل الحجز لبيع وترحيل الفاتورة.");
+        setConverting(null);
+        reservations.retry();
+        vehicles.retry();
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
       }
@@ -816,10 +1096,85 @@ export function CartradeReservationsPage() {
     <>
       <PageHeader
         title="حجوزات العربيات"
-        subtitle="حجز بعربون مع تاريخ انتهاء، والإلغاء يرد العربة"
+        subtitle="حجز بعربون وتاريخ بداية ونهاية، وتحويل الحجز الفعّال إلى بيع"
       />
       <ErrorBox message={error} />
       {notice ? <div className="success-box">{notice}</div> : null}
+
+      <Card title="حجز جديد">
+        <ReservationForm
+          vehicles={vehicles.data ?? []}
+          customers={customers.data ?? []}
+          accounts={accounts.data ?? []}
+          onDone={() => {
+            reservations.retry();
+            vehicles.retry();
+          }}
+        />
+      </Card>
+
+      {converting ? (
+        <Card
+          title={`تحويل حجز لبيع — ${converting.display_number ?? converting.number ?? ""}`}
+        >
+          <div className="form-grid form-grid-3">
+            <label className="field">
+              <span>العميل</span>
+              <input
+                value={converting.customer_name ?? ""}
+                readOnly
+              />
+            </label>
+            <Field
+              label="سعر البيع"
+              type="number"
+              required
+              value={sale.sale_price}
+              onChange={(v) => setSale({ ...sale, sale_price: v })}
+            />
+            <DateField
+              label="تاريخ البيع"
+              value={sale.sale_date}
+              onChange={(v) => setSale({ ...sale, sale_date: v })}
+            />
+            <label className="field">
+              <span>طريقة الدفع</span>
+              <select
+                value={sale.payment_method}
+                onChange={(e) =>
+                  setSale({ ...sale, payment_method: e.target.value })
+                }
+              >
+                <option value="CASH">نقدي</option>
+                <option value="CREDIT">آجل</option>
+                <option value="CHEQUES">شيكات</option>
+              </select>
+            </label>
+            <Picker
+              label="حساب الخزينة (للنقدي)"
+              value={sale.treasury_account}
+              onChange={(v) => setSale({ ...sale, treasury_account: v })}
+              options={(accounts.data ?? []).map((a) => ({
+                id: Number(a.id),
+                label: a.name_ar ?? a.name,
+              }))}
+            />
+          </div>
+          <div className="form-actions">
+            <Button variant="primary" disabled={busy} onClick={() => void convert()}>
+              تحويل لبيع وترحيل الفاتورة
+            </Button>
+            <Button
+              variant="secondary"
+              disabled={busy}
+              onClick={() => setConverting(null)}
+            >
+              رجوع
+            </Button>
+          </div>
+        </Card>
+      ) : null}
+
       <Card title="الحجوزات">
         <ListFilters
           search={search}
@@ -852,8 +1207,10 @@ export function CartradeReservationsPage() {
                   <th>العربية</th>
                   <th>العميل</th>
                   <th className="num">العربون</th>
+                  <th>من</th>
                   <th>حتى</th>
                   <th>الحالة</th>
+                  <th>فاتورة البيع</th>
                   <th>إجراءات</th>
                 </tr>
               </thead>
@@ -864,26 +1221,37 @@ export function CartradeReservationsPage() {
                     <td>{r.vehicle_code ?? r.vehicle_label ?? r.vehicle}</td>
                     <td>{r.customer_name ?? r.customer}</td>
                     <td className="num">{fmtMoney(r.deposit_amount)}</td>
+                    <td className="nowrap">{isoToDMYInput(r.reserved_from) || "—"}</td>
                     <td className="nowrap">{isoToDMYInput(r.reserved_until) || "—"}</td>
                     <td>
                       <StatusBadge tone={RESERVATION_TONE[r.status] ?? "grey"}>
                         {RESERVATION_STATUS[r.status] ?? r.status}
                       </StatusBadge>
                     </td>
+                    <td className="nowrap">{r.sale_invoice_number || "—"}</td>
                     <td>
                       {r.status === "ACTIVE" ? (
                         <RowActions
                           primary={
                             <Button
                               size="sm"
-                              variant="outline-secondary"
+                              variant="outline-primary"
                               disabled={busy}
-                              onClick={() => void cancel(Number(r.id))}
+                              onClick={() => startConvert(r)}
                             >
-                              إلغاء
+                              تحويل لبيع
                             </Button>
                           }
-                        />
+                        >
+                          <Button
+                            size="sm"
+                            variant="outline-danger"
+                            disabled={busy}
+                            onClick={() => void cancel(Number(r.id))}
+                          >
+                            إلغاء
+                          </Button>
+                        </RowActions>
                       ) : null}
                     </td>
                   </tr>

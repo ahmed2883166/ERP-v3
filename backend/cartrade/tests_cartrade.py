@@ -255,7 +255,6 @@ class CartradeTests(TestCase):
         self.assertTrue(r2.number)
         self.assertNotEqual(r1.number, r2.number)
 
-
     def test_lists_expose_names_not_ids(self):
         """قوائم المصاريف والحجوزات تعرض اسم العميل ورمز العربية بدل المعرّف الرقمي."""
         from .serializers import VehicleExpenseSerializer, VehicleReservationSerializer

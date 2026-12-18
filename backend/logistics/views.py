@@ -83,6 +83,10 @@ from .serializers import (
     WaybillSerializer,
 )
 from .services import (
+    create_insurance_release_draft,
+    create_owner_advance_draft,
+    post_insurance_release,
+    post_owner_advance,
     approve_claim,
     create_invoice_from_waybills,
     create_owner_settlement,
@@ -692,18 +696,23 @@ class OwnerClaimViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
             ).first()
             if treasury is None:
                 raise DRFValidationError({"treasury_account": "حساب الخزينة غير موجود أو غير نشط."})
-        settlement = settle_owner_claim(
-            claim.pk,
-            company=company,
-            method=request.data.get("method"),
-            amount=request.data.get("amount"),
-            settlement_date=request.data.get("settlement_date"),
-            treasury_account=treasury,
-            invoice=invoice,
-            write_off=bool(request.data.get("write_off")),
-            notes=request.data.get("notes") or "",
-            actor=request.user,
-        )
+        try:
+            settlement = settle_owner_claim(
+                claim.pk,
+                company=company,
+                method=request.data.get("method"),
+                amount=request.data.get("amount"),
+                settlement_date=request.data.get("settlement_date"),
+                treasury_account=treasury,
+                invoice=invoice,
+                write_off=bool(request.data.get("write_off")),
+                notes=request.data.get("notes") or "",
+                actor=request.user,
+            )
+        except PermissionDenied as exc:
+            # بوابة الاعتماد سجّلت قرار الرفض في التدقيق قبل الرفع؛ الردّ هنا
+            # بدل تمرير الاستثناء يثبّت سطر التدقيق مع رفض الطلب (403).
+            return Response({"detail": str(exc)}, status=status.HTTP_403_FORBIDDEN)
         claim.refresh_from_db()
         return Response(
             {
@@ -783,7 +792,13 @@ class OwnerAdvanceViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
     queryset = OwnerAdvance.objects.select_related("branch", "owner", "treasury_account").all()
     serializer_class = OwnerAdvanceSerializer
     http_method_names = ["get", "post", "head", "options"]
-    permission_map = {"list": READ, "retrieve": READ, "create": POST, "reverse": REVERSE}
+    permission_map = {
+        "list": READ,
+        "retrieve": READ,
+        "create": POST,
+        "post_document": POST,
+        "reverse": REVERSE,
+    }
 
     def get_queryset(self):
         qs = self.apply_branch_filter(super().get_queryset())
@@ -800,6 +815,21 @@ class OwnerAdvanceViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
         ).first()
         if owner is None or treasury is None:
             raise DRFValidationError("اختر صاحب العربية وحساب الخزينة.")
+        create = create_owner_advance_draft if request.data.get("as_draft") else None
+        if create is not None:
+            # مسودة صريحة: تُنشأ بلا حركة خزينة ولا أثر محاسبي، وتُرحَّل لاحقًا
+            # بصلاحية وفصل أدوار (الصرف فوق الحد يحتاج اعتمادًا قبل الترحيل).
+            draft = create(
+                company=company,
+                branch=branch_from_request(request) or getattr(request.user, "branch", None),
+                owner=owner,
+                amount=request.data.get("amount"),
+                advance_date=_date(request.data.get("advance_date"), "advance_date"),
+                treasury_account=treasury,
+                notes=request.data.get("notes") or "",
+                actor=request.user,
+            )
+            return Response(self.get_serializer(draft).data, status=status.HTTP_201_CREATED)
         advance = issue_owner_advance(
             company=company,
             branch=branch_from_request(request) or getattr(request.user, "branch", None),
@@ -811,6 +841,16 @@ class OwnerAdvanceViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
             actor=request.user,
         )
         return Response(self.get_serializer(advance).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["post"])
+    @_err
+    def post_document(self, request, pk=None):
+        """ترحيل مسودة الدفعة المقدمة — فصل الأدوار وبوابة الحد."""
+        try:
+            advance = post_owner_advance(self.get_object().pk, company=self.get_company(), actor=request.user)
+        except PermissionDenied as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_403_FORBIDDEN)
+        return Response(self.get_serializer(advance).data)
 
     @action(detail=True, methods=["post"])
     @_err
@@ -927,7 +967,13 @@ class InsuranceReleaseViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mo
     queryset = InsuranceRelease.objects.select_related("branch", "owner", "treasury_account").all()
     serializer_class = InsuranceReleaseSerializer
     http_method_names = ["get", "post", "head", "options"]
-    permission_map = {"list": READ, "retrieve": READ, "create": POST, "reverse": REVERSE}
+    permission_map = {
+        "list": READ,
+        "retrieve": READ,
+        "create": POST,
+        "post_document": POST,
+        "reverse": REVERSE,
+    }
 
     def get_queryset(self):
         qs = self.apply_branch_filter(super().get_queryset())
@@ -955,6 +1001,18 @@ class InsuranceReleaseViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mo
             and branch.pk != getattr(request.user, "branch_id", None)
         ):
             raise PermissionDenied("ليس لديك صلاحية العمل في فرع آخر.")
+        if request.data.get("as_draft"):
+            draft = create_insurance_release_draft(
+                company=company,
+                branch=branch,
+                owner=data["owner"],
+                amount=data["amount"],
+                release_date=data.get("release_date"),
+                treasury_account=treasury,
+                notes=data.get("notes") or "",
+                actor=request.user,
+            )
+            return Response(self.get_serializer(draft).data, status=status.HTTP_201_CREATED)
         release = release_insurance(
             company=company,
             branch=branch,
@@ -966,6 +1024,16 @@ class InsuranceReleaseViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mo
             actor=request.user,
         )
         return Response(self.get_serializer(release).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["post"])
+    @_err
+    def post_document(self, request, pk=None):
+        """ترحيل مسودة صرف التأمين — فصل الأدوار وبوابة الحد."""
+        try:
+            release = post_insurance_release(self.get_object().pk, company=self.get_company(), actor=request.user)
+        except PermissionDenied as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_403_FORBIDDEN)
+        return Response(self.get_serializer(release).data)
 
     @action(detail=True, methods=["post"])
     @_err

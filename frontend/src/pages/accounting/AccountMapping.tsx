@@ -18,6 +18,8 @@ export type AccountSettings = {
   default_payment_terms_days?: number;
   /** أقصى خصم بند بيع بلا اعتماد (%) — ما فوقه يحتاج صلاحية الاعتماد. */
   max_line_discount_pct?: string | number;
+  /** حد اعتماد صرف النقل — صرف/شطب بهذا المبلغ أو أكثر يحتاج اعتمادًا معتمدًا. */
+  logistics_payout_approval_threshold?: string | number;
 };
 
 /** الربطات التي تعتمدها عمليات النقل — الحساب يأتي من الدليل لا من الكود. */
@@ -47,6 +49,7 @@ export default function AccountMappingPage() {
   const [links, setLinks] = useState<Record<string, string>>({});
   const [termsDays, setTermsDays] = useState<string | null>(null);
   const [discountLimit, setDiscountLimit] = useState<string | null>(null);
+  const [payoutThreshold, setPayoutThreshold] = useState<string | null>(null);
   const [saved, setSaved] = useState("");
   const [saveError, setSaveError] = useState("");
   const linkValue = (key: string) =>
@@ -66,6 +69,7 @@ export default function AccountMappingPage() {
       }
       if (termsDays !== null) body.default_payment_terms_days = Number(termsDays);
       if (discountLimit !== null) body.max_line_discount_pct = Number(discountLimit);
+      if (payoutThreshold !== null) body.logistics_payout_approval_threshold = Number(payoutThreshold);
       await apiPatch("/accounting/account-settings/", body);
       settings.setData(
         await apiGet<AccountSettings>(`/accounting/account-settings/?company=${companyId}`),
@@ -73,6 +77,7 @@ export default function AccountMappingPage() {
       setLinks({});
       setTermsDays(null);
       setDiscountLimit(null);
+      setPayoutThreshold(null);
       setSaved("تم حفظ الربط");
     } catch (e) {
       setSaveError(e instanceof Error ? e.message : "تعذّر حفظ الربط");
@@ -159,6 +164,25 @@ export default function AccountMappingPage() {
               />
               <small className="muted">
                 حتى هذه النسبة يقبل الخادم خصم البند بصلاحية الإنشاء؛ ما فوقها يحتاج اعتمادًا.
+              </small>
+            </div>
+            <div className="col-md-4">
+              <label className="form-label" htmlFor="payout-approval-threshold">
+                حد اعتماد صرف النقل
+              </label>
+              <input
+                id="payout-approval-threshold"
+                type="number"
+                min="0"
+                step="0.01"
+                className="form-control"
+                disabled={!canEditSettings}
+                value={payoutThreshold ?? String(settings.data?.logistics_payout_approval_threshold ?? "50000")}
+                onChange={(e) => setPayoutThreshold(e.target.value)}
+                title="تسوية مطالبة (شطب فرق أو صرف من الخزينة) بهذا المبلغ أو أكثر تحتاج طلب اعتماد مالي معتمدًا قبل الترحيل."
+              />
+              <small className="muted">
+                شطب فرق التسوية وصرف التسوية من الخزينة بهذا المبلغ أو أكثر يحتاج اعتمادًا ثانيًا. صفر = البوابة مطفية.
               </small>
             </div>
             <div className="col-12">

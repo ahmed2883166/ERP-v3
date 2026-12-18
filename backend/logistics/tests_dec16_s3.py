@@ -178,7 +178,7 @@ class OwnerClaimSettlementTests(LogisticsBase):
         self.assertEqual(resp.status_code, 200, resp.content)
 
     def _settle(self, payload):
-        return self.client.post(f"/api/logistics/claims/{self.claim_id}/settle/", payload, format="json")
+        return self.accountant_client.post(f"/api/logistics/claims/{self.claim_id}/settle/", payload, format="json")
 
     def _deliver_and_invoice(self):
         self.deliver(self.waybill_data["id"])
@@ -369,7 +369,7 @@ class OwnerClaimSettlementTests(LogisticsBase):
         self.assertEqual(resp.data["status"], "SETTLED")
         self.assertEqual(self.gl("2320"), Decimal("0.00"))
         self.assertEqual(self.gl("2120"), Decimal("-1000.00"))
-        resp = self.client.post(
+        resp = self.accountant_client.post(
             f"/api/logistics/claims/{claim_id}/settle/",
             {"method": "TREASURY", "amount": "1000", "treasury_account": self.treasury.pk},
             format="json",
@@ -431,7 +431,7 @@ class OwnerClaimSettlementReversalTests(LogisticsBase):
         return resp.data
 
     def _settle(self, payload):
-        return self.client.post(f"/api/logistics/claims/{self.claim_id}/settle/", payload, format="json")
+        return self.accountant_client.post(f"/api/logistics/claims/{self.claim_id}/settle/", payload, format="json")
 
     def _reverse_settlement(self):
         return self.client.post(f"/api/logistics/claims/{self.claim_id}/reverse-settlement/", {}, format="json")

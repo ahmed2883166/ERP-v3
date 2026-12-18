@@ -6,6 +6,7 @@ from decimal import Decimal
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
+from django.core.validators import MinValueValidator
 from django.db import models
 
 
@@ -429,6 +430,21 @@ class AccountingSettings(models.Model):
         default=Decimal("10"),
         help_text="خصم بند أكبر من هذه النسبة من قيمة البند يحتاج صلاحية اعتماد المبيعات.",
     )
+    # حد اعتماد صرف النقل: الشطب وصرف التسوية وصرف التأمين/الادخار والدفعة
+    # المقدمة لصاحب العربية بمبلغ >= هذا الحد يحتاج اعتمادًا ماليًا معتمدًا
+    # قبل الترحيل (الفصل بين من ينشئ ومن يعتمد). صفر = البوابة مطفية،
+    # ويبقى حارس «منع اعتماد المنشئ لمستنده» شغّالًا في كل الأحوال.
+    logistics_payout_approval_threshold = models.DecimalField(
+        "حد اعتماد صرف النقل",
+        max_digits=14,
+        decimal_places=2,
+        default=Decimal("50000"),
+        validators=[MinValueValidator(Decimal("0"))],
+        help_text=(
+            "تسوية مطالبة (شطب فرق أو صرف من الخزينة) بمبلغ يساوي هذا الحد أو يزيده تحتاج طلب اعتماد "
+            "مالي معتمدًا قبل الترحيل. صفر = البوابة مطفية (ويبقى منع اعتماد المنشئ لمستنده شغّالًا)."
+        ),
+    )
     updated_at = models.DateTimeField("آخر تحديث", auto_now=True)
 
     # نوع الحساب المتوقع لكل ربط — يُفحص عند الحفظ وعند الربط من الواجهة.
@@ -444,6 +460,14 @@ class AccountingSettings(models.Model):
     class Meta:
         verbose_name = "إعدادات محاسبية"
         verbose_name_plural = "إعدادات محاسبية"
+        constraints = [
+            # حماية على مستوى القاعدة: أي كاتب لا يمر بالسيريالايزر
+            # (fixtures، أمر إداري، shell) لا يضع حدًا سالبًا.
+            models.CheckConstraint(
+                condition=models.Q(logistics_payout_approval_threshold__gte=0),
+                name="ck_accounting_settings_payout_threshold_gte_zero",
+            ),
+        ]
 
     def clean(self):
         super().clean()

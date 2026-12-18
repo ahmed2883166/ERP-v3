@@ -1147,6 +1147,7 @@ class DriverCustody(models.Model):
 
 class OwnerAdvance(models.Model):
     class Status(models.TextChoices):
+        DRAFT = "DRAFT", "مسودة"
         OPEN = "OPEN", "مفتوحة"
         PARTIAL = "PARTIAL", "مخصومة جزئيًا"
         RECOVERED = "RECOVERED", "مخصومة بالكامل"
@@ -1401,6 +1402,7 @@ class SettlementDeduction(models.Model):
 
 class InsuranceRelease(models.Model):
     class Status(models.TextChoices):
+        DRAFT = "DRAFT", "مسودة"
         POSTED = "POSTED", "مرحّل"
         REVERSED = "REVERSED", "معكوس"
 

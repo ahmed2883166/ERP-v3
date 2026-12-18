@@ -142,6 +142,50 @@ def resolve_document(company, doc_type: str, document_id: int):
     from retail.models import SalesInvoice
     from treasury.models import TreasuryTransaction, TreasuryTransfer
 
+    if doc_type == DOC.OWNER_CLAIM_SETTLEMENT:
+        # المطالبة المستحقة للشركة المشحون لها: الشطب وصرف التسوية يمرّان
+        # ببوابة اعتماد إلزامية فوق الحد، فالمبلغ المحلول هو مبلغ المطالبة.
+        from logistics.models import InsuranceRelease, OwnerAdvance, OwnerClaim
+
+        doc = OwnerClaim.objects.filter(company=company, pk=document_id).select_related("owner").first()
+        if doc is None:
+            raise ValueError("المطالبة غير موجودة.")
+        snapshot = {
+            "number": getattr(doc, "number", "") or f"مطالبة #{doc.pk}",
+            "owner": doc.owner.name if doc.owner_id else None,
+            "kind": doc.get_kind_display(),
+            "amount": str(doc.amount),
+            "amount_applied": str(doc.amount_applied),
+            "status": doc.status,
+            "claim_date": str(doc.claim_date),
+        }
+        return doc, snapshot, doc.amount, Decimal("0"), Decimal("0")
+    if doc_type == DOC.INSURANCE_RELEASE:
+        from logistics.models import InsuranceRelease
+
+        doc = InsuranceRelease.objects.filter(company=company, pk=document_id).select_related("owner").first()
+        if doc is None:
+            raise ValueError("مستند صرف التأمين غير موجود.")
+        snapshot = {
+            "owner": doc.owner.name if doc.owner_id else None,
+            "amount": str(doc.amount),
+            "release_date": str(doc.release_date),
+            "status": doc.status,
+        }
+        return doc, snapshot, doc.amount, Decimal("0"), Decimal("0")
+    if doc_type == DOC.OWNER_ADVANCE:
+        from logistics.models import OwnerAdvance
+
+        doc = OwnerAdvance.objects.filter(company=company, pk=document_id).select_related("owner").first()
+        if doc is None:
+            raise ValueError("الدفعة المقدمة غير موجودة.")
+        snapshot = {
+            "owner": doc.owner.name if doc.owner_id else None,
+            "amount": str(doc.amount),
+            "advance_date": str(doc.advance_date),
+            "status": doc.status,
+        }
+        return doc, snapshot, doc.amount, Decimal("0"), Decimal("0")
     if doc_type == DOC.SALES_INVOICE:
         doc = (
             SalesInvoice.objects.filter(company=company, pk=document_id)
@@ -274,6 +318,7 @@ def _branch_sources():
     """(نوع المستند، النموذج، مسار الفرع من المستند) — استيراد مؤجل
     لنماذج المستندات (تجنّب دورات الاستيراد)."""
     from assets.models import Asset
+    from logistics.models import InsuranceRelease, OwnerAdvance, OwnerClaim
     from purchasing.models import PurchaseInvoice, PurchaseOrder, SupplierPayment
     from retail.models import SalesInvoice
     from treasury.models import TreasuryTransaction, TreasuryTransfer
@@ -286,6 +331,9 @@ def _branch_sources():
         (DOC.TREASURY_MOVEMENT, TreasuryTransaction, "treasury_account__branch"),
         (DOC.TREASURY_TRANSFER, TreasuryTransfer, "from_account__branch"),
         (DOC.ASSET_PURCHASE, Asset, "branch"),
+        (DOC.OWNER_CLAIM_SETTLEMENT, OwnerClaim, "branch"),
+        (DOC.INSURANCE_RELEASE, InsuranceRelease, "branch"),
+        (DOC.OWNER_ADVANCE, OwnerAdvance, "branch"),
     )
 
 
@@ -409,6 +457,57 @@ def enforce_approval_gate(company, doc_type: str, document_id: int, amount, labe
         f"تنفيذ {name} مرفوض: لا يوجد اعتماد مالي معتمد يغطي مبلغ المستند {doc_amount} — "
         "أنشئ طلب اعتماد مالي على هذا المستند واعتمده المدير أولًا."
     )
+
+
+def approved_request_covering(company, doc_type: str, document_id: int, amount):
+    """أعلى طلب اعتماد مالي معتمد يغطي المبلغ — أو None.
+
+    الغطاء بمبلغ الطلب المعتمد: اعتماد بمبلغ أقل من المطلوب لا يغطيه.
+    """
+    return (
+        FinancialApprovalRequest.objects.filter(
+            company=company,
+            doc_type=doc_type,
+            document_id=document_id,
+            status=FinancialApprovalRequest.Status.APPROVED,
+            requested_amount__gte=_to_cents(amount or Decimal("0")),
+        )
+        .order_by("-requested_amount", "-id")
+        .first()
+    )
+
+
+def require_approved_request(company, doc_type: str, document_id: int, amount, label: str = "", threshold=None):
+    """بوابة اعتماد إلزامية: لا تنفيذ بمبلغ فوق الحد إلا بطلب معتمد يغطيه.
+
+    ترجع الطلب المعتمد الذي غطّى التنفيذ، أو ترفع PermissionDenied (403)
+    برسالة تسمّي المبلغ والحد والصلاحية التي تفتح البوابة.
+    """
+    from rest_framework.exceptions import PermissionDenied
+
+    lock_document_approvals(company, doc_type, document_id)
+    name = label or str(document_id)
+    open_requests = FinancialApprovalRequest.objects.filter(
+        company=company,
+        doc_type=doc_type,
+        document_id=document_id,
+        status__in=(FinancialApprovalRequest.Status.DRAFT, FinancialApprovalRequest.Status.PENDING),
+    )
+    if open_requests.exists():
+        raise PermissionDenied(
+            f"تنفيذ {name} مرفوض: يوجد طلب اعتماد مالي على المستند لم يُعتمد بعد — يعتمده المدير أولًا."
+        )
+    request = approved_request_covering(company, doc_type, document_id, amount)
+    if request is None:
+        limit = f" (الحد {threshold})" if threshold is not None else ""
+        raise PermissionDenied(
+            f"تنفيذ {name} بمبلغ {amount}{limit} يحتاج موافقة شخص آخر: "
+            "أنشئ طلب اعتماد مالي على المستند بمبلغ يغطيه واعتمده مستخدم آخر بصلاحية «اعتماد الطلبات المالية» "
+            "(approvals:approve) ثم أعد التنفيذ. "
+            "ولو إنت الوحيد في الشركة: اسمح بالاعتماد الذاتي من «إعدادات الشركة ← فصل الأدوار»، "
+            "أو عدّل «حد اعتماد صرف النقل» من «إعدادات المحاسبة»."
+        )
+    return request
 
 
 def assert_approval_gate(doc, doc_type: str, amount=None) -> None:

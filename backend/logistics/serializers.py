@@ -1444,6 +1444,16 @@ class OwnerAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
     remaining = serializers.DecimalField(max_digits=14, decimal_places=2, read_only=True)
     status_display = serializers.CharField(source="get_status_display", read_only=True)
 
+    def validate(self, attrs):
+        # مبلغ المستند المرحّل لا يُعدَّل: الأثر المحاسبي وقع بالمبلغ الأصلي،
+        # وأي تغيير لاحق يمرّ بالعكس ثم مستند جديد — لا بتعديل صامت.
+        instance = self.instance
+        if instance is not None and instance.status != OwnerAdvance.Status.DRAFT:
+            for field in ("amount", "owner", "advance_date", "treasury_account"):
+                if field in attrs and attrs[field] != getattr(instance, field):
+                    raise serializers.ValidationError({field: "لا يُعدَّل مستند مرحّل — اعكسه ثم أنشئ مستندًا جديدًا."})
+        return attrs
+
     class Meta:
         model = OwnerAdvance
         fields = [
@@ -1661,6 +1671,15 @@ class InsuranceReleaseSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
     owner_name = serializers.CharField(source="owner.name", read_only=True)
     status_display = serializers.CharField(source="get_status_display", read_only=True)
     insurance_balance = serializers.SerializerMethodField()
+
+    def validate(self, attrs):
+        # نفس قاعدة الدفعة المقدمة: مستند صرف التأمين المرحّل لا يُعدَّل مبلغه.
+        instance = self.instance
+        if instance is not None and instance.status != InsuranceRelease.Status.DRAFT:
+            for field in ("amount", "owner", "release_date", "treasury_account"):
+                if field in attrs and attrs[field] != getattr(instance, field):
+                    raise serializers.ValidationError({field: "لا يُعدَّل مستند مرحّل — اعكسه ثم أنشئ مستندًا جديدًا."})
+        return attrs
 
     class Meta:
         model = InsuranceRelease

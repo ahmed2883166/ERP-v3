@@ -60,6 +60,10 @@ class LogisticsBase(TestCase):
         assign_role(cls.viewer, cls.roles["viewer"], cls.company, cls.branch)
         cls.client = APIClient()
         cls.client.force_authenticate(user=cls.admin)
+        # عميل المحاسب: مسارات الاعتماد/التسوية تحتاج منفّذًا غير منشئ المستند
+        # (حارس منع اعتماد المنشئ لمستنده مفعّل افتراضيًا).
+        cls.accountant_client = APIClient()
+        cls.accountant_client.force_authenticate(user=cls.accountant)
         cls.today = datetime.date.today()
         cls.shipper = Customer.objects.create(company=cls.company, name="شركة الشحن الأولى")
         cls.shipper2 = Customer.objects.create(company=cls.company, name="شركة الشحن الثانية")

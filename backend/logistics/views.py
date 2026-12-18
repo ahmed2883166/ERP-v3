@@ -20,6 +20,7 @@ from audit.history import DocumentHistoryMixin
 from audit.mixins import AuditLogMixin
 from core.list_filters import filter_by_date_range, filter_by_status
 from core.models import Company
+from core.confirmations import negative_treasury_flag_from_request as _negative_treasury_flag
 from core.permissions import (
     BranchScopedMixin,
     CompanyScopedMixin,
@@ -488,7 +489,7 @@ class WaybillViewSet(DocumentHistoryMixin, AuditLogMixin, CompanyScopedMixin, Br
                 actor=request.user,
                 delivery_date=_date(request.data.get("delivery_date"), "delivery_date"),
                 treasury_account=treasury_id,
-                confirm_negative_treasury=bool(request.data.get("confirm_negative_treasury")),
+                confirm_negative_treasury=_negative_treasury_flag(request),
             )
         )
 
@@ -697,6 +698,7 @@ class OwnerClaimViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
             write_off=bool(request.data.get("write_off")),
             notes=request.data.get("notes") or "",
             actor=request.user,
+            confirm_negative_treasury=_negative_treasury_flag(request),
         )
         claim.refresh_from_db()
         return Response(
@@ -763,6 +765,7 @@ class DriverCustodyViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Model
             treasury_account=treasury,
             notes=request.data.get("notes") or "",
             actor=request.user,
+            confirm_negative_treasury=_negative_treasury_flag(request),
         )
         return Response(self.get_serializer(custody).data, status=status.HTTP_201_CREATED)
 
@@ -803,6 +806,7 @@ class OwnerAdvanceViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
             treasury_account=treasury,
             notes=request.data.get("notes") or "",
             actor=request.user,
+            confirm_negative_treasury=_negative_treasury_flag(request),
         )
         return Response(self.get_serializer(advance).data, status=status.HTTP_201_CREATED)
 
@@ -864,6 +868,7 @@ class OwnerSettlementViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
             advance_items=data.get("advances"),
             notes=data.get("notes") or "",
             actor=request.user,
+            confirm_negative_treasury=_negative_treasury_flag(request),
         )
         fresh = self.get_queryset().get(pk=settlement.pk)
         return Response(self.get_serializer(fresh).data, status=status.HTTP_201_CREATED)
@@ -916,6 +921,7 @@ class InsuranceReleaseViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mo
             treasury_account=treasury,
             notes=data.get("notes") or "",
             actor=request.user,
+            confirm_negative_treasury=_negative_treasury_flag(request),
         )
         return Response(self.get_serializer(release).data, status=status.HTTP_201_CREATED)
 

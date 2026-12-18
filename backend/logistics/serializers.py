@@ -10,6 +10,7 @@ from accounting.models import ChartOfAccount
 from core.models import Branch
 from core.numbering import display_number
 from core.serializers import CompanyScopedRelatedFieldsMixin
+from core.confirmations import negative_treasury_flag_from_request
 from core.permissions import default_branch_for_create
 from partners.models import Supplier
 from treasury.models import TreasuryAccount
@@ -1802,6 +1803,7 @@ class TripExpenseSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
             odometer_km=validated_data.get("odometer_km"),
             notes=validated_data.get("notes", ""),
             actor=actor,
+            confirm_negative_treasury=(negative_treasury_flag_from_request(request) if request is not None else None),
         )
         return expense
 

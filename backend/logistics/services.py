@@ -312,7 +312,7 @@ def transition_waybill(
     actor=None,
     delivery_date=None,
     treasury_account=None,
-    confirm_negative_treasury=False,
+    confirm_negative_treasury=None,
 ):
     waybill = (
         Waybill.objects.select_for_update(of=("self",))
@@ -1033,6 +1033,7 @@ def settle_owner_claim(
     write_off=False,
     notes="",
     actor=None,
+    confirm_negative_treasury=None,
 ) -> OwnerClaimSettlement:
     """تسوية مطالبة مستحقة للشركة المشحون لها — تقفل ٢١٢٠ بخصم أو صرف.
 
@@ -1140,6 +1141,7 @@ def settle_owner_claim(
             branch=claim.branch,
             journal_source_type="owner_claim_settlement",
             journal_source_id=str(claim.pk),
+            confirm_negative_treasury=confirm_negative_treasury,
         )
         settlement.treasury_transaction = transaction
         settlement.journal_entry = transaction.journal_entry
@@ -1240,7 +1242,18 @@ def _treasury_for(company, treasury_account_id, *, required=True):
 
 @transaction.atomic
 def issue_driver_custody(
-    *, company, branch, waybill, driver, owner, amount, custody_date, treasury_account, notes="", actor=None
+    *,
+    company,
+    branch,
+    waybill,
+    driver,
+    owner,
+    amount,
+    custody_date,
+    treasury_account,
+    notes="",
+    actor=None,
+    confirm_negative_treasury=None,
 ):
     amount = money(amount)
     if amount <= 0:
@@ -1283,6 +1296,7 @@ def issue_driver_custody(
         + (f" — بوليصة {waybill.number}" if waybill else ""),
         counterpart_account=get_or_create_account(company, "1170"),
         created_by=actor,
+        confirm_negative_treasury=confirm_negative_treasury,
     )
     custody.save(update_fields=["treasury_transaction", "updated_at"])
     _log(actor, company, "create", "driver_custody", custody, str(amount), {"driver": driver.pk})
@@ -1320,7 +1334,18 @@ def reverse_driver_custody(custody_id, *, company, actor=None):
 
 
 @transaction.atomic
-def issue_owner_advance(*, company, branch, owner, amount, advance_date, treasury_account, notes="", actor=None):
+def issue_owner_advance(
+    *,
+    company,
+    branch,
+    owner,
+    amount,
+    advance_date,
+    treasury_account,
+    notes="",
+    actor=None,
+    confirm_negative_treasury=None,
+):
     amount = money(amount)
     if amount <= 0:
         raise ValueError("مبلغ الدفعة المقدمة يجب أن يكون أكبر من صفر.")
@@ -1345,6 +1370,7 @@ def issue_owner_advance(*, company, branch, owner, amount, advance_date, treasur
         description=f"دفعة مقدمة لصاحب العربية {owner.name}",
         counterpart_account=get_or_create_account(company, "1180"),
         created_by=actor,
+        confirm_negative_treasury=confirm_negative_treasury,
     )
     advance.save(update_fields=["treasury_transaction", "updated_at"])
     _log(actor, company, "create", "owner_advance", advance, str(amount), {"owner": owner.pk})
@@ -1417,6 +1443,7 @@ def create_owner_settlement(
     advance_items=None,
     notes="",
     actor=None,
+    confirm_negative_treasury=None,
 ):
     """تسوية مرحّلة ذرية؛ الخصومات الزائدة تبقى أرصدة موثقة لا تختفي."""
     settlement_date = assert_not_future(settlement_date or timezone.localdate(), label="تاريخ تسوية صاحب العربية")
@@ -1619,6 +1646,7 @@ def create_owner_settlement(
             description=f"صافي تسوية صاحب العربية {owner.name} — {settlement.number}",
             counterpart_account=owner_payable_account,
             created_by=actor,
+            confirm_negative_treasury=confirm_negative_treasury,
         )
         settlement.save(update_fields=["treasury_transaction", "updated_at"])
     _log(
@@ -1719,7 +1747,18 @@ def reverse_owner_settlement(settlement_id, *, company, actor=None):
 
 
 @transaction.atomic
-def release_insurance(*, company, branch, owner, amount, release_date, treasury_account, notes="", actor=None):
+def release_insurance(
+    *,
+    company,
+    branch,
+    owner,
+    amount,
+    release_date,
+    treasury_account,
+    notes="",
+    actor=None,
+    confirm_negative_treasury=None,
+):
     amount = money(amount)
     if amount <= 0:
         raise ValueError("مبلغ صرف التأمين/الادخار يجب أن يكون أكبر من صفر.")
@@ -1750,6 +1789,7 @@ def release_insurance(*, company, branch, owner, amount, release_date, treasury_
         description=f"صرف تأمين/ادخار صاحب العربية {owner.name}",
         counterpart_account=get_or_create_account(company, "2320"),
         created_by=actor,
+        confirm_negative_treasury=confirm_negative_treasury,
     )
     release.save(update_fields=["treasury_transaction", "updated_at"])
     _log(actor, company, "post", "insurance_release", release, str(amount), {"owner": owner.pk})
@@ -2368,6 +2408,7 @@ def post_trip_expense(
     odometer_km=None,
     notes="",
     actor=None,
+    confirm_negative_treasury=None,
 ):
     """تسجيل مصروف رحلة وترحيل قيده (خزينة أو مستحق) في معاملة واحدة."""
     amount = money(amount)
@@ -2443,6 +2484,7 @@ def post_trip_expense(
             branch=branch,
             journal_source_type=TRIP_EXPENSE_SOURCE,
             journal_source_id=str(expense.pk),
+            confirm_negative_treasury=confirm_negative_treasury,
         )
         expense.journal_entry = expense.treasury_transaction.journal_entry
         expense.save(update_fields=["treasury_transaction", "journal_entry", "updated_at"])

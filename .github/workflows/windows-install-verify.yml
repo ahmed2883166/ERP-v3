@@ -78,7 +78,12 @@ jobs:
           Port=$($env:ERP_PORT)
           "@
           $ini | Out-File -FilePath build/package/templates/install-answer.ini -Encoding utf8
-          Get-Content build/package/templates/install-answer.ini | ForEach-Object { $_ -replace 'Password=.*', 'Password=***' -replace 'Password:', 'Password:***' } | Write-Host
+          # لا تُطبع قيم المفاتيح: كلمة السر موجودة داخل DatabaseUrl نفسها
+          # (postgresql://user:pass@host/db)، فالتمويه على «Password=» وحده
+          # كان يسيبها ظاهرة في اللوج. نطبع أسماء المفاتيح فقط.
+          Get-Content build/package/templates/install-answer.ini | ForEach-Object {
+            if ($_ -match '^\s*([A-Za-z]+)\s*=') { "$($Matches[1])=***" } else { '***' }
+          } | Write-Host
 
       - name: Run the real silent installer
         shell: pwsh

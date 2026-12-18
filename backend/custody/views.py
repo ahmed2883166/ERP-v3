@@ -112,10 +112,11 @@ class CustodyViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSe
     @_service_error
     @action(detail=True, methods=["post"])
     def settle(self, request, pk=None):
-        """تسوية عهدة بسطور مصروفات موثقة و/أو مرتجع نقدي.
+        """تسوية عهدة بسطور مصروفات موثقة و/أو مرتجع نقدي و/أو عجز محمّل.
 
         body: {lines: [{expense_account, amount, receipt_ref}],
-               returned_amount, treasury_account, settlement_date}
+               returned_amount, shortage_amount, shortage_reason,
+               treasury_account, settlement_date}
         """
         custody = self.get_object()
         branch = branch_from_request(request)
@@ -138,6 +139,8 @@ class CustodyViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSe
                 for line in data.get("lines") or []
             ],
             returned_amount=data.get("returned_amount") or "0",
+            shortage_amount=data.get("shortage_amount") or "0",
+            shortage_reason=data.get("shortage_reason") or "",
             treasury_account=treasury_account,
             settlement_date=data.get("settlement_date"),
             created_by=request.user,

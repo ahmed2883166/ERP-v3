@@ -140,9 +140,7 @@ def _opening_entry_date(opening_date):
     return opening_date
 
 
-def create_customer_with_opening(
-    *, company: Company, name, opening_balance=Decimal("0"), opening_date=None, **fields
-):
+def create_customer_with_opening(*, company: Company, name, opening_balance=Decimal("0"), opening_date=None, **fields):
     """عميل + قيد افتتاحي: مدين العملاء (1100) / دائن رصيد افتتاحي (3100)."""
     from .models import Customer
 
@@ -186,9 +184,7 @@ def create_customer_with_opening(
     label_field="name",
     details=opening_balance_created,
 )
-def create_supplier_with_opening(
-    *, company: Company, name, opening_balance=Decimal("0"), opening_date=None, **fields
-):
+def create_supplier_with_opening(*, company: Company, name, opening_balance=Decimal("0"), opening_date=None, **fields):
     """مورّد + قيد افتتاحي: مدين رصيد افتتاحي (3100) / دائن الموردون (2000)."""
     from .models import Supplier
 

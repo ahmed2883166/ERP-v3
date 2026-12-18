@@ -770,9 +770,7 @@ def close_fiscal_year(company, fiscal_year, *, user=None, allow_early_close=Fals
         for branch_id, (retained_debit, retained_credit) in retained_by_branch.items():
             if retained_debit == ZERO and retained_credit == ZERO:
                 continue
-            lines.append(
-                {"account": retained, "debit": retained_debit, "credit": retained_credit, "branch": branch_id}
-            )
+            lines.append({"account": retained, "debit": retained_debit, "credit": retained_credit, "branch": branch_id})
         entry = post_journal(
             company=company,
             entry_date=fiscal_year.end_date,

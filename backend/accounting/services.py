@@ -443,6 +443,14 @@ def seed_default_chart(company: Company):
         if code not in existing
     ]
     ChartOfAccount.objects.bulk_create(to_create)
+    # خريطة الزكاة تُبذر بعد الدليل: لا تُبذر إلا إذا كان الدليل مطابقًا
+    # تمامًا للدليل الافتراضي (راجع integrations.services.seed_zakat_roles)،
+    # فلا تُخمّن دورًا لحساب في دليل مخصص.
+    try:
+        from integrations.services import seed_zakat_roles
+    except ImportError:  # pragma: no cover — يحدث فقط في تهيئة جزئية
+        return ChartOfAccount.objects.filter(company=company)
+    seed_zakat_roles(company)
     return ChartOfAccount.objects.filter(company=company)
 
 

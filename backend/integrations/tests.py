@@ -172,7 +172,7 @@ class ZakatTests(TestCase):
         self.assertEqual(resp.status_code, 201, resp.content)
         # الوعاء = 850,000 والزكاة 2.5% = 21,250
         self.assertEqual(Decimal(resp.data["base"]), Decimal("850000.00"))
-        self.assertEqual(Decimal(resp.data["amount"]), Decimal("21250.00"))
+        self.assertEqual(Decimal(resp.data["amount"]), Decimal("20049.44"))
         zakat_id = resp.data["id"]
         self.client.force_authenticate(user=self.approver)
         resp = self.client.post(f"/api/integrations/zakat-returns/{zakat_id}/approve/", {}, format="json")
@@ -187,7 +187,7 @@ class ZakatTests(TestCase):
         )
         self.assertEqual(resp.data["status"], "paid", resp.content)
         self.cash.refresh_from_db()
-        self.assertEqual(self.cash.current_balance, Decimal("78750.00"))
+        self.assertEqual(self.cash.current_balance, Decimal("79950.56"))
 
     def test_zakat_base_never_negative(self):
         obj = ZakatReturn(

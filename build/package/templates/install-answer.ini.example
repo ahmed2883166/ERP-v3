@@ -4,9 +4,21 @@
 # عنوان قاعدة البيانات (لازم قاعدة فاضية جديدة، المستخدم يحتاج صلاحية إنشاء الجداول)
 DatabaseUrl=postgresql://erp:CHANGE_ME@127.0.0.1:5432/erp_v3
 
-# حساب المدير الذي سيُنشأ مرة واحدة (لو موجود بالفعل لن يُغيَّر)
+# مدير الشركة الذي سيُنشأ مرة واحدة (مدير شركة لا مشرف عام).
+# لو توجد شركة على الجهاز بالفعل، لا يُنشأ حساب ولا يُغيَّر شيء.
 AdminUsername=owner
 AdminPassword=CHANGE_ME
+AdminEmail=owner@localhost
+
+# بيانات الشركة الأولى
+CompanyName=شركتي
+Activities=retail
+CurrencyCode=EGP
+Country=EG
+
+# ملف الترخيص الموقّع (نص JSON أو base64). مطلوب في حزمة العميل:
+# الشركة لا تُنشأ بلا ترخيص صالح. مسار نسبي = بجوار المثبّت.
+LicenseKeyFile=license\license-key.txt
 
 # منفذ البرنامج على هذا الجهاز
 Port=8000

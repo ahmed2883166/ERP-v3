@@ -198,13 +198,26 @@ def _jsonl_bytes(rows):
     return "".join(chunks).encode("utf-8")
 
 
-def export_company(company, out_path, *, actor=None):
-    """تصدير شركة إلى ملف ZIP. يعيد الـmanifest المكتوب.
+def export_company(company, out_path, *, actor=None, password=None):
+    """تصدير شركة إلى حزمة **مشفّرة**. يعيد الـmanifest المكتوب.
+
+    كلمة السر إلزامية: الحزمة تحتوي `client.json` بكلمة سر قاعدة البيانات
+    والمفاتيح، فـZIP مفتوح على فلاشة أو في إيميل = تسريب كامل. لو لم تصل
+    كلمة سر يرفض التصدير بدل أن يخرج بحزمة مكشوفة.
 
     القراءة كلها قبل الكتابة: الصفوف تُجمع في الذاكرة (شركة واحدة،
     وحجمها معقول)، ثم تُكتب الملفات ويُحسب لكل ملف بصمته. أي خطأ أثناء
-    الجمع لا يترك ملفًا نصف مكتوب.
+    الجمع لا يترك ملفًا نصف مكتوب. ملف ZIP المؤقت يُحذف بعد التشفير، فلا
+    يبقى على القرص إلا الحاوية المشفرة.
     """
+    from . import export_crypto
+
+    if not password:
+        raise CompanyBackupError(
+            "تصدير الشركة يحتاج كلمة سر للتشفير. الحزمة تحمل كلمة سر قاعدة البيانات "
+            "والمفاتيح، ولا تُكتب غير مشفرة. مرّر كلمة سر من ١٢ حرفًا على الأقل."
+        )
+    export_crypto.check_password_strength(password)
     scoped = company_graph.scoped_models()
     excluded_models = dict(company_graph.SKIP_MODELS)
     excluded_fields = {}
@@ -224,6 +237,9 @@ def export_company(company, out_path, *, actor=None):
     totals = trial_balance(company)
 
     out_path = Path(out_path)
+    # الحزمة المشفرة تحمل امتدادًا صريحًا، فلا تُخلط مع ZIP مفتوح.
+    if out_path.suffix.lower() != ".enc":
+        out_path = out_path.with_name(out_path.name + ".enc")
     out_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_fd, tmp_name = tempfile.mkstemp(prefix=".company-backup-", suffix=".zip", dir=str(out_path.parent))
     os.close(tmp_fd)
@@ -281,10 +297,33 @@ def export_company(company, out_path, *, actor=None):
                 )
             manifest["checksum"] = _manifest_checksum(manifest)
             archive.writestr(MANIFEST_NAME, json.dumps(manifest, ensure_ascii=False, indent=1, sort_keys=True))
-        os.replace(tmp_name, out_path)
+
+        # التشفير من ملف ZIP مؤقت إلى الحاوية النهائية، ثم حذف المؤقت.
+        blob = Path(tmp_name).read_bytes()
+        container = export_crypto.encrypt_bytes(blob, password)
+        enc_fd, enc_name = tempfile.mkstemp(prefix=".company-backup-", suffix=".enc", dir=str(out_path.parent))
+        try:
+            with os.fdopen(enc_fd, "wb") as handle:
+                handle.write(container)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(enc_name, out_path)
+        except BaseException:
+            Path(enc_name).unlink(missing_ok=True)
+            raise
+        Path(tmp_name).unlink(missing_ok=True)
     except BaseException:
         Path(tmp_name).unlink(missing_ok=True)
         raise
+    manifest["encrypted"] = True
+    manifest["container"] = {
+        "format": "admrail-export",
+        "cipher": "aes-256-cbc+hmac-sha256",
+        "kdf": export_crypto.KDF_NAME,
+        "iterations": export_crypto.KDF_ITERATIONS,
+        "file": out_path.name,
+        "sha256": hashlib.sha256(out_path.read_bytes()).hexdigest(),
+    }
     return manifest
 
 

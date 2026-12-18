@@ -21,15 +21,26 @@ $script:PackageForbiddenExt = @(
     ".ipynb", ".patch", ".diff", ".spec", ".pdb",
     ".md", ".rst", ".toml", ".cfg", ".lock", ".sh"
 )
+# مجلدات تُحذف دائمًا: مخلفات بناء أو مستودع، ولا يحتاجها الملف التنفيذي.
+# **لا** تُحذف src/test/docs: كان حذفها يمسح ملفات قد يحتاجها الـexe أو
+# يحتاجها دعم العميل، والملف النصي الممنوع يُلتقط بامتداده في الفحص أدناه.
 $script:PackageForbiddenDirs = @(
-    ".git", "__pycache__", "node_modules", ".venv", "venv", ".github", "src", "tests", "test", "docs"
+    ".git", "__pycache__", "node_modules", ".venv", "venv", ".github", ".idea", ".vscode"
 )
 $script:PackageSecretPatterns = @(
     @{ Name = "رمز GitHub"; Regex = "gh[pousr]_[A-Za-z0-9]{20,}" },
     @{ Name = "مفتاح AWS"; Regex = "AKIA[0-9A-Z]{16}" },
     @{ Name = "مفتاح خاص"; Regex = "BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY" },
     @{ Name = "SECRET_KEY حقيقي"; Regex = "SECRET_KEY[ \t]*=[ \t]*(?!change-me|dev-only|)[A-Za-z0-9_\-]{24,}" },
-    @{ Name = "كلمة سر قاعدة بيانات"; Regex = "postgres(?:ql)?://[^:\s/]+:(?!PASSWORD|password|erp-secret|change-me)[^@\s]{6,}@" }
+    @{ Name = "كلمة سر قاعدة بيانات"; Regex = "postgres(?:ql)?://[^:\s/]+:(?!PASSWORD|password|erp-secret|change-me)[^@\s]{6,}@" },
+    # مفاتيح البرنامج نفسه — أخطر ما يمكن أن يتسرب، وكانت خارج الفحص:
+    # مفتاح الحقول الحساسة (الرقم القومي/الحساب البنكي) ومفتاح النسخ.
+    @{ Name = "مفتاح تشفير الحقول"; Regex = "FIELD_ENCRYPTION_KEY[ \t]*[=:][ \t]*[A-Za-z0-9_\-+/=]{40,}" },
+    @{ Name = "مفتاح تشفير النسخ"; Regex = "BACKUP_ENCRYPTION_KEY[ \t]*[=:][ \t]*[A-Za-z0-9_\-+/=]{40,}" },
+    # client.json في حزمة الأداة يحمل كلمة سر دور قاعدة البيانات نصًّا.
+    @{ Name = "كلمة سر قاعدة البيانات في ملف"; Regex = "\"(db_)?password\"[ \t]*:[ \t]*\"[^\"\s]{4,}\"" },
+    # ملفات أسرار المورّد: لا تدخل حزمة عميل بأي حال.
+    @{ Name = "ملف مفتاح المورّد"; Regex = "private-key\.json|owner-license-key\.enc|admrail-license\.pem" }
 )
 
 function Find-ClientBuildDir {
@@ -111,7 +122,18 @@ function Test-ClientPackageTree {
     $systemDir = Join-Path $Path "system"
     if (Test-Path -LiteralPath (Join-Path $systemDir ".env")) { $problems += "system\.env موجود - فيه أسرار جهازك، لازم يتسلم بدون .env." }
     if (-not (Test-Path -LiteralPath (Join-Path $Path "تشغيل البرنامج.cmd"))) { $problems += "ملف التشغيل «تشغيل البرنامج.cmd» غير موجود." }
-    if (-not (Test-Path -LiteralPath (Join-Path $systemDir "client.json"))) { $problems += "system\client.json غير موجود." }
+    $clientJsonPath = Join-Path $systemDir "client.json"
+    if (-not (Test-Path -LiteralPath $clientJsonPath)) {
+        $problems += "system\client.json غير موجود."
+    } else {
+        # الحزمة تحمل كودًا فقط: أي سر في client.json يعني حزمة تكشف نفسها على
+        # فلاشة أو في إيميل. كلمة السر والمفاتيح تُولَّد على جهاز العميل.
+        $clientJsonText = Get-Content -LiteralPath $clientJsonPath -Raw -Encoding UTF8
+        if ($clientJsonText -match '"(db_)?password"\s*:\s*"[^"\s]{1,}"' -or
+            $clientJsonText -match '"(secret|token|api_key|private_key)"\s*:\s*"[^"\s]{1,}"') {
+            $problems += "client.json يحمل سرًّا — الحزمة تحمل كودًا فقط، والأسرار تُولَّد على جهاز العميل."
+        }
+    }
     if (-not (Test-Path -LiteralPath (Join-Path $systemDir "lib\Admrail-Client.ps1"))) { $problems += "system\lib\Admrail-Client.ps1 غير موجود." }
     if (-not (Test-Path -LiteralPath (Join-Path $systemDir $ExeName))) { $problems += ("الملف التنفيذي غير موجود: system\" + $ExeName) }
     if (-not (Test-Path -LiteralPath (Join-Path $systemDir "web\index.html"))) { $problems += "system\web\index.html غير موجود - الواجهة غير مبنية." }
@@ -121,11 +143,16 @@ function Test-ClientPackageTree {
         $leftovers = @(Get-ChildItem -LiteralPath $target -Recurse -File -Force -ErrorAction SilentlyContinue)
         if ($leftovers.Count -gt 0) { $problems += ("مجلد " + $folder + " فيه ملفات من تشغيلك - لازم يتسلم فارغًا.") }
     }
-    $textExt = @(".txt", ".json", ".ps1", ".cmd", ".bat", ".ini", ".cfg", ".yml", ".yaml", ".xml", ".html", ".js", ".css")
+    # كل ملف يُفحص بايتات (لا النصوص وحدها، ولا تخطي عند ٢ ميجا): سرّ مدفون
+    # في ملف تنفيذي أو سجل ثنائي يتسرب كما يتسرب في نص.
+    $scanLimit = 64MB
     foreach ($file in @(Get-ChildItem -LiteralPath $Path -Recurse -File -Force -ErrorAction SilentlyContinue)) {
-        if ($file.Length -ge 2097152) { continue }
-        if (-not ($textExt -contains $file.Extension.ToLower() -or $file.Name -like ".env*")) { continue }
-        $content = Get-Content -LiteralPath $file.FullName -Raw -ErrorAction SilentlyContinue
+        if ($file.Length -gt $scanLimit) {
+            $problems += ("ملف أكبر من حد الفحص ولم يُفحص: " + $file.FullName.Substring($Path.Length).TrimStart("\"))
+            continue
+        }
+        $content = $null
+        try { $content = [System.Text.Encoding]::UTF8.GetString([System.IO.File]::ReadAllBytes($file.FullName)) } catch { continue }
         if (-not $content) { continue }
         foreach ($pattern in $script:PackageSecretPatterns) {
             if ($content -match $pattern.Regex) {
@@ -340,9 +367,14 @@ function New-ErpClientPackage {
         db_port        = $DbPort
         db_name        = $DbName
         db_user        = $DbUser
-        db_password    = $DbPassword
+        # كلمة سر القاعدة **لا** تُكتب في الحزمة: تُولَّد على جهاز العميل وقت
+        # التثبيت وتُحفظ في .env المقفول هناك. الحزمة تحمل كودًا فقط، فلا
+        # تحتاج تشفيرًا، ولا تكشف شيئًا على فلاشة أو في إيميل.
         pg_bin         = $PgBin
         customer       = $Customer
+    }
+    if ($DbPassword) {
+        Say "تنبيه: كلمة سر القاعدة لا تُكتب في الحزمة — تُولَّد على جهاز العميل وقت التثبيت." -ForegroundColor Yellow
     }
     ($clientConfig | ConvertTo-Json -Depth 5) | Set-Content -LiteralPath (Join-Path $systemDir "client.json") -Encoding UTF8
 

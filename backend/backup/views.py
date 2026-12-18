@@ -616,7 +616,16 @@ class CompanyBackupViewSet(viewsets.GenericViewSet):
             record, _path = services.create_company_backup(company, actor=request.user)
         except services.BackupError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(self.get_serializer(record).data, status=status.HTTP_201_CREATED)
+        data = self.get_serializer(record).data
+        one_time = getattr(record, "one_time_password", "")
+        if one_time:
+            # تُعرض مرة واحدة فقط: لا تُحفظ في قاعدة البيانات ولا في أي سجل.
+            data["one_time_password"] = one_time
+            data["password_notice"] = (
+                "كلمة سر فك الحزمة تُعرض الآن مرة واحدة. أرسلها للعميل بقناة منفصلة عن "
+                "ملف الحزمة، ولا تُحفظ في أي مكان — بلا هذه الكلمة لا تُفتح الحزمة."
+            )
+        return Response(data, status=status.HTTP_201_CREATED)
 
     @action(detail=True, methods=["get"])
     def download(self, request, pk=None):
@@ -668,8 +677,12 @@ def _run_company_restore(request, path, *, record=None):
             status=status.HTTP_400_BAD_REQUEST,
         )
     company = company_from_request(request)
+    # الحزمة مشفرة: كلمة السر تصل في الطلب ولا تُخزَّن ولا تُسجَّل.
+    password = str(request.data.get("password") or "")
+    temporary_package = None
     try:
-        package = company_restore.BackupPackage(path)
+        plain_path, temporary_package = company_restore.open_encrypted(path, password)
+        package = company_restore.BackupPackage(plain_path)
     except company_restore.CompanyBackupError as exc:
         return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
     try:
@@ -679,11 +692,13 @@ def _run_company_restore(request, path, *, record=None):
                 {"detail": "هذه النسخة لا تخص شركتك — استرجاع نسخة شركة أخرى مقصور على المشرف العام."},
                 status=status.HTTP_403_FORBIDDEN,
             )
-        report = company_restore.restore_company(path, target="new", actor=request.user)
+        report = company_restore.restore_company(path, target="new", actor=request.user, password=password)
     except company_restore.CompanyBackupError as exc:
         return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
     finally:
         package.close()
+        if temporary_package is not None:
+            Path(temporary_package).unlink(missing_ok=True)
     if record is not None:
         record.restored_at = timezone.now()
         record.save(update_fields=["restored_at"])

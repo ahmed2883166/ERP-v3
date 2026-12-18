@@ -119,13 +119,14 @@ mkdir -p "$ERP_STATIC_ROOT" "$ERP_MEDIA_ROOT" "$BACKUP_DIR"
 [ -d "$FRONTEND_DIST" ] || fail "مجلد الواجهة غير موجود: frontend/dist" "الحزمة تُنقل كمجلد كامل كما وصلت."
 [ -n "${DATABASE_URL:-}" ] || fail "DATABASE_URL غير مضبوط في .env." "مثال: postgresql://erp:كلمةالسر@127.0.0.1:5432/erp_v3"
 
-# بوابة الترخيص مقفولة الآن بقرار المالك (LICENSE_ENFORCEMENT=off في .env).
-# الفحص نفسه لم يُحذف: تغيير القيمة إلى on يعيده كما هو وقت مرحلة الترخيص.
+# الترخيص يُفحص ويُطبع ولا يمنع التشغيل: قرار أحمد (١٧ ديسمبر) أن بيانات
+# العميل لا تُحبس مقابل فلوس — ترخيص منتهٍ أو ناقص = قراءة فقط داخل البرنامج،
+# والنسخ الاحتياطي والاسترجاع يعملان. توقيف التشغيل هنا كان يحبس البيانات.
 if [ "$(printf '%s' "${LICENSE_ENFORCEMENT:-on}" | tr 'A-Z' 'a-z')" = "off" ]; then
     step "فحص الترخيص متوقف (LICENSE_ENFORCEMENT=off)."
 else
     step "فحص الترخيص..."
-    "$EXE" license_check || fail "الترخيص غير صالح — البرنامج لن يعمل." "ضع license.json السليم في مجلد license، أو راجع المورّد."
+    "$EXE" license_check || step "تعذّر فحص الترخيص — البرنامج سيفتح بوضع القراءة فقط."
 fi
 
 if [ "$SKIP_MIGRATE" -eq 0 ]; then

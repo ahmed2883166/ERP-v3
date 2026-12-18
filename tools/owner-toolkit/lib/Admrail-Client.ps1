@@ -53,7 +53,31 @@ function Get-ClientConfig {
             if ($null -ne $value -and "$value" -ne "") { $defaults[$name] = $value }
         }
     }
+    # كلمة سر القاعدة لا تُشحن مع الحزمة: تُقرأ من .env الموجود، وإلا تُولَّد
+    # هنا مرة واحدة في هذا التشغيل (وتُكتب في .env المقفول). نسخة قديمة من
+    # الحزمة فيها كلمة سر تُتجاهل لصالح التوليد المحلي.
+    if ([string]::IsNullOrWhiteSpace([string]$defaults["db_password"])) {
+        $defaults["db_password"] = Get-ClientDatabasePasswordFromEnv -Root $Root
+    }
+    if ([string]::IsNullOrWhiteSpace([string]$defaults["db_password"])) {
+        $defaults["db_password"] = New-UrlSafeSecret -Bytes 24
+        Write-ToolkitLog "وُلدت كلمة سر قاعدة بيانات جديدة لهذا الجهاز (لا تُطبع ولا تُخزَّن إلا في .env)." "INFO"
+    }
     return [pscustomobject]$defaults
+}
+
+function Get-ClientDatabasePasswordFromEnv {
+    <# كلمة سر القاعدة من DATABASE_URL في .env الموجود (نص فارغ لو لا يوجد). #>
+    param([string]$Root)
+    $envPath = Get-EnvFilePath -AppRoot $Root
+    if (-not (Test-Path -LiteralPath $envPath -PathType Leaf)) { return "" }
+    foreach ($line in (Get-Content -LiteralPath $envPath -Encoding UTF8)) {
+        $text = $line.Trim()
+        if (-not $text.StartsWith("DATABASE_URL=")) { continue }
+        $match = [regex]::Match($text, '^DATABASE_URL=postgres(?:ql)?://[^:]+:(?<password>[^@]*)@')
+        if ($match.Success) { return [uri]::UnescapeDataString($match.Groups["password"].Value) }
+    }
+    return ""
 }
 
 function Get-ClientEnvPath {
@@ -76,8 +100,9 @@ function New-ClientEnvironment {
     $origin = "http://127.0.0.1:" + $port
     $values = [ordered]@{
         DEBUG                          = "false"
-        # بوابة الترخيص مقفولة بقرار المالك حتى مرحلة الترخيص (الكود موجود).
-        LICENSE_ENFORCEMENT            = "off"
+        # بوابة الترخيص مفعّلة: الترخيص المنتهي أو الناقص لا يمنع الفتح —
+        # البرنامج يفتح بوضع القراءة فقط (قراءة + نسخ واسترجاع، بلا كتابة).
+        LICENSE_ENFORCEMENT            = "on"
         SECRET_KEY                     = $secretKey
         FIELD_ENCRYPTION_KEY           = $fieldKey
         BACKUP_ENCRYPTION_KEY          = $backupKey
@@ -107,48 +132,39 @@ function New-ClientEnvironment {
 }
 
 function Test-ClientLicense {
-    <# فحص الترخيص قبل التشغيل: وجود الملف ثم تاريخ الانتهاء (ISO أو Unix) #>
+    <#
+      فحص الترخيص قبل التشغيل — والحكم فيه للبرنامج نفسه، لا لنسخة ثانية هنا.
+
+      قرار أحمد (١٧ ديسمبر ٢٠٢٦): **بيانات العميل لا تُحبس مقابل فلوس.**
+      الترخيص المنتهي أو الناقص أو التالف لا يمنع التشغيل: البرنامج يفتح
+      بوضع القراءة فقط (كل الشاشات تعمل، والنسخ الاحتياطي والاسترجاع يعملان،
+      والحفظ وحده يتوقف). فمنع التشغيل هنا كان يحبس البيانات.
+
+      وكان هنا تحليل ثانٍ للملف بـPowerShell: يبحث عن تاريخ الانتهاء في حقول
+      علوية بينما البرنامج يضعه داخل `payload` الموقّع — فكان **أي ملف يمرّ**،
+      ومع ذلك يمنع التشغيل عند تاريخ قديم مقروء. الآن: نداء واحد إلى
+      `erp-backend.exe license_check`، وهو نفس الكود الذي يحكم داخل البرنامج.
+    #>
     param([string]$Root, $Config)
     if (-not $Config.license_check) {
         Write-ToolkitLog "فحص الترخيص متوقف في client.json (نسخة اختبار)." "WARN"
         return $true
     }
-    $licenseDir = Join-Path $Root "license"
-    $files = @()
-    if (Test-Path -LiteralPath $licenseDir -PathType Container) {
-        $files = @(Get-ChildItem -LiteralPath $licenseDir -File -ErrorAction SilentlyContinue |
-            Where-Object { @(".lic", ".license", ".licence", ".json", ".key") -contains $_.Extension.ToLower() })
-    }
-    if ($files.Count -eq 0) {
-        throw "ملف الترخيص غير موجود في مجلد license. ضع ملف الترخيص الذي وصلك ثم شغّل البرنامج مرة أخرى."
-    }
-    $expiry = $null
-    foreach ($file in $files) {
-        try { $json = Get-Content -LiteralPath $file.FullName -Raw -Encoding UTF8 | ConvertFrom-Json } catch { continue }
-        foreach ($name in @("expires_at", "expiry", "expires", "exp", "valid_until", "end_date", "not_after")) {
-            if ($json.PSObject.Properties.Name -contains $name -and $json.$name) { $expiry = $json.$name; break }
-        }
-        if ($expiry) { break }
-    }
-    if (-not $expiry) {
-        Write-ToolkitLog "لم يُقرأ تاريخ انتهاء الترخيص - التحقق النهائي داخل البرنامج." "WARN"
+    # المسار الذي تقرأه البوابة نفسها، فلا يختلف حكم الأداة عن حكم البرنامج.
+    $env:ERP_LICENSE_FILE = Join-Path (Join-Path $Root "license") "license.json"
+    $result = $null
+    try { $result = Invoke-ErpManage -Arguments @("license_check") -TimeoutSec 180 }
+    catch { $result = $null }
+    if (-not $result) {
+        Write-ToolkitLog "تعذّر فحص الترخيص — البرنامج سيفتح بوضع القراءة فقط." "WARN"
         return $true
     }
-    $date = $null
-    if ($expiry -is [datetime]) {
-        $date = $expiry
-    } elseif ("$expiry" -match '^\d{10,13}$') {
-        $seconds = [int64]"$expiry"
-        if ($seconds -gt 99999999999) { $seconds = [int64]($seconds / 1000) }
-        $date = [System.DateTimeOffset]::FromUnixTimeSeconds($seconds).LocalDateTime
-    } else {
-        try { $date = [datetime]::Parse("$expiry", [System.Globalization.CultureInfo]::InvariantCulture) } catch { $date = $null }
+    $text = (([string]$result.Output) + " " + ([string]$result.Error)).Trim()
+    if ($result.ExitCode -ne 0) {
+        Write-ToolkitLog ("تعذّر فحص الترخيص — البرنامج سيفتح بوضع القراءة فقط. " + $text) "WARN"
+        return $true
     }
-    if (-not $date) { return $true }
-    if ($date -lt (Get-Date)) {
-        throw ("الترخيص منتهي. آخر يوم كان " + $date.ToString("yyyy-MM-dd") + ". اطلب ترخيصًا جديدًا وضعه في مجلد license.")
-    }
-    Write-ToolkitLog ("الترخيص ساري حتى " + $date.ToString("yyyy-MM-dd"))
+    Write-ToolkitLog ("حالة الترخيص: " + $text)
     return $true
 }
 
@@ -448,6 +464,20 @@ if ($MyInvocation.InvocationName -ne ".") {
     $ErrorActionPreference = "Stop"
     try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
     $silent = ($args -contains "/silent") -or ($args -contains "-silent")
+    # قفل النسخة الواحدة: دوسة مزدوجة تفتح عمليتين في اللحظة نفسها، فتعدّان
+    # «لا خادم يعمل» معًا وتشغّلان ترحيلين وخادمين. القفل هنا فقط في التنفيذ
+    # المباشر (لا عند التحميل بـdot-sourcing)، فلا يتكرر حارس الكونسول الخارجي.
+    $instanceMutex = New-Object System.Threading.Mutex($false, "Local\AdmrailERP-Client-Launcher")
+    $instanceHeld = $false
+    try { $instanceHeld = $instanceMutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $instanceHeld = $true }
+    if (-not $instanceHeld) {
+        if (-not $silent) {
+            Write-Host ""
+            Write-Host "البرنامج بيتشغّل بالفعل في نافذة تانية — استنى لحد ما يفتح." -ForegroundColor Yellow
+            Start-Sleep -Seconds 2
+        }
+        exit 0
+    }
     try {
         Start-ErpClient -Silent:$silent -NoBrowser:(($args -contains "/nobrowser") -or $silent)
         if (-not $silent) {
@@ -467,5 +497,8 @@ if ($MyInvocation.InvocationName -ne ".") {
             [void](Read-Host "اضغط Enter للإغلاق")
         }
         exit $code
+    } finally {
+        if ($instanceHeld) { try { $instanceMutex.ReleaseMutex() } catch { } }
+        try { $instanceMutex.Dispose() } catch { }
     }
 }

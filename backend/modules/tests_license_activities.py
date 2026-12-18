@@ -36,7 +36,8 @@ class ActivityLicenseEnforcementTests(TestCase):
     def _enforced(self, license_obj):
         return (
             override_settings(LICENSE_ENFORCEMENT=True, TESTING=False),
-            patch("core.entitlements.load_saved", return_value=license_obj),
+            # المصدر الواحد للفحص هو verified_license (توقيع + انتهاء + جهاز).
+            patch("core.entitlements.verified_license", return_value=license_obj),
         )
 
     def test_unlicensed_activity_is_refused(self):

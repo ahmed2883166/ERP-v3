@@ -3,9 +3,108 @@
 # أداة المالك — نسخة الطرفية (خطة بديلة للواجهة الرسومية)
 # نفس القدرات بقائمة أرقام عربية، بلا WinForms. تُستدعى من
 # Owner-Toolkit-Console.cmd بنقرة مزدوجة، ولا تحتاج كتابة أي أمر.
+#
+# الترميز والعرض (عطل حقيقي ظهر عند أحمد: العربي مبعوج أو معكوس):
+#   * **الترميز**: نافذة الأوامر تحتاج صفحة ترميز UTF-8، و.NET يحتاج
+#     Console.OutputEncoding=UTF8. الاثنان يُضبطان هنا، فلا يهم إن شُغّل
+#     الملف من الـ.cmd أو من نافذة موجودة أو بالنقر الأيمن مباشرة.
+#   * **العرض**: نافذة الأوامر القديمة (conhost) **لا توصل الحروف العربية
+#     ولا تعكس اتجاهها**، فتظهر معكوسة أو منفصلة أيًّا كان الترميز. الحل
+#     الوحيد عندنا: Windows Terminal (يعرض العربي صح)، وإلا الواجهة الرسومية.
 # ============================================================================
+[CmdletBinding()]
+param(
+    # داخلي: يمنع إعادة التشغيل في Windows Terminal من الدخول في حلقة.
+    [switch]$NoRelaunch,
+    # داخلي: ملف إشارة يكتبه التشغيل الجديد ليؤكد أنه بدأ فعلًا.
+    [string]$ReadyMarker = ""
+)
 
 $ErrorActionPreference = "Stop"
+
+# ---------------------------------------------------------------- الترميز
+# .NET يكتب على الطرفية بترميز صفحة الترميز وقت الإقلاع؛ ضبطه صراحةً يغطي
+# الحالات التي لا يمر فيها الملف من Owner-Toolkit-Console.cmd (الذي يعمل
+# chcp 65001) — مثل «Run with PowerShell» أو استدعاء من نافذة قائمة.
+try {
+    $script:Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [Console]::OutputEncoding = $script:Utf8NoBom
+    $OutputEncoding = $script:Utf8NoBom
+} catch { }
+try { [Console]::InputEncoding = $script:Utf8NoBom } catch { }
+
+# إشارة الجاهزية: النافذة الأصلية تنتظرها قبل أن تُغلق نفسها، فلا يبقى
+# المستخدم أمام نافذة فارغة لو فشل تشغيل Windows Terminal.
+if ($ReadyMarker) {
+    try { Set-Content -LiteralPath $ReadyMarker -Value "ready" -Encoding ASCII -ErrorAction Stop } catch { }
+}
+# ملاحظة: ضبط Console.OutputEncoding يضبط صفحة ترميز النافذة نفسها، فلا حاجة
+# لاستدعاء chcp هنا (والـ.cmd يعملها أصلًا قبل تشغيل الملف).
+
+function Test-InWindowsTerminal {
+    <# هل نعمل داخل Windows Terminal؟ (هو الذي يعرض العربي موصولًا) #>
+    return [bool]$env:WT_SESSION
+}
+
+function Start-InWindowsTerminal {
+    <#
+      يعيد تشغيل الأداة داخل Windows Terminal لو كان مثبتًا. يرجع $true فقط لو
+      بدأ التشغيل الجديد فعلًا (كتب ملف الإشارة)، فتُغلق النافذة الأصلية باطمئنان.
+      أي فشل — wt.exe غير موجود، أو بدأ ولم تُفتح النافذة — يرجع $false فتستمر
+      النافذة الحالية في العمل. لا حلقة: التشغيل الجديد يأخذ -NoRelaunch.
+    #>
+    if ($NoRelaunch -or -not $PSCommandPath) { return $false }
+    $wt = Get-Command wt.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $wt) { return $false }
+    $shell = (Get-Process -Id $PID).Path
+    if (-not $shell) { return $false }
+
+    $marker = Join-Path ([System.IO.Path]::GetTempPath()) ("admrail-console-{0}.ok" -f [guid]::NewGuid().ToString("N"))
+    $arguments = @(
+        "new-tab", "-d", $PWD.Path,
+        $shell, "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass",
+        "-File", $PSCommandPath, "-NoRelaunch", "-ReadyMarker", $marker
+    )
+    # Start-Process يجمع الوسائط بمسافة بلا تنصيص، فالمسارات بمسافات تُنصَّص هنا.
+    $line = ($arguments | ForEach-Object { if ("$_" -match "\s") { '"' + $_ + '"' } else { "$_" } }) -join " "
+    try {
+        Start-Process -FilePath $wt.Source -ArgumentList $line -ErrorAction Stop | Out-Null
+    } catch {
+        return $false
+    }
+    # ننتظر الإشارة: لو لم تصل، نُكمل هنا بدل نافذة فارغة أو نافذة مغلقة.
+    for ($i = 0; $i -lt 40; $i++) {
+        if (Test-Path -LiteralPath $marker) {
+            try { Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue } catch { }
+            return $true
+        }
+        Start-Sleep -Milliseconds 200
+    }
+    try { Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue } catch { }
+    return $false
+}
+
+if (-not (Test-InWindowsTerminal)) {
+    # نحاول Windows Terminal فقط لو كان مثبتًا فعلًا، ونقول ما نفعله بصراحة.
+    $hasTerminal = $false
+    if (-not $NoRelaunch) {
+        $hasTerminal = [bool](Get-Command wt.exe -ErrorAction SilentlyContinue)
+    }
+    if ($hasTerminal) {
+        Write-Host "جاري فتح الأداة في Windows Terminal لعرض عربي صحيح ..."
+        if (Start-InWindowsTerminal) {
+            exit 0
+        }
+        Write-Host "تعذّر فتح Windows Terminal — نكمل في هذه النافذة." -ForegroundColor Yellow
+    }
+    # النافذة القديمة لا توصل الحروف العربية ولا تعكسها: نقولها بصراحة،
+    # ونوجّه للواجهة الرسومية التي تعرض العربي صح، ونكمل عملنا.
+    Write-Host ""
+    Write-Host "تنبيه — طريقة العرض: نافذة الأوامر القديمة في ويندوز لا تعرض الحروف العربية موصولة (تظهر معكوسة أو منفصلة)." -ForegroundColor Yellow
+    Write-Host "للعرض الصحيح: استخدم الواجهة الرسومية Start-Owner-Toolkit.cmd، أو ثبّت Windows Terminal وأعد تشغيل هذا الملف." -ForegroundColor Yellow
+    Write-Host "أوامر هذه الشاشة تعمل كما هي رغم شكل الحروف." -ForegroundColor DarkGray
+    Write-Host ""
+}
 $ToolkitRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $ToolkitRoot "lib\Admrail-Common.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-Postgres.ps1")

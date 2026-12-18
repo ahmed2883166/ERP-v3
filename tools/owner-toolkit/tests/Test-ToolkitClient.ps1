@@ -79,25 +79,29 @@ try {
         $before -eq $after
     }
 
-    Write-Host "3) فحص الترخيص"
+    Write-Host "3) فحص الترخيص: لا يمنع التشغيل أبدًا (بند ٢٠)"
     $licenseDir = Join-Path $root "license"
     New-Item -ItemType Directory -Force -Path $licenseDir | Out-Null
-    Check "ملف ناقص يرفض التشغيل" {
-        try { $null = Test-ClientLicense -Root $root -Config (Get-ClientConfig -Root $root); $false } catch { $true }
+    # العقد الجديد: البرنامج هو الحكم، والحكم لا يمنع الفتح — ترخيص منتهٍ أو
+    # ناقص يعني قراءة فقط داخل البرنامج، وبيانات العميل تبقى مقروءة ومنسوخة.
+    Check "ملف ناقص لا يمنع التشغيل" {
+        try { $null = Test-ClientLicense -Root $root -Config (Get-ClientConfig -Root $root); $true } catch { $false }
     }
-    Check "ترخيص منتهي يرفض التشغيل" {
+    Check "ترخيص منتهي لا يمنع التشغيل" {
         '{"expires_at":"2020-01-01"}' | Set-Content -LiteralPath (Join-Path $licenseDir "customer.lic") -Encoding UTF8
-        try { $null = Test-ClientLicense -Root $root -Config (Get-ClientConfig -Root $root); $false } catch { $true }
+        try { $null = Test-ClientLicense -Root $root -Config (Get-ClientConfig -Root $root); $true } catch { $false }
+    }
+    Check "ملف تالف لا يمنع التشغيل" {
+        'not a license at all' | Set-Content -LiteralPath (Join-Path $licenseDir "customer.lic") -Encoding UTF8
+        try { $null = Test-ClientLicense -Root $root -Config (Get-ClientConfig -Root $root); $true } catch { $false }
     }
     Check "ترخيص ساري يمر" {
         '{"expires_at":"2999-12-31"}' | Set-Content -LiteralPath (Join-Path $licenseDir "customer.lic") -Encoding UTF8
-        $null = Test-ClientLicense -Root $root -Config (Get-ClientConfig -Root $root)
-        $true
+        try { $null = Test-ClientLicense -Root $root -Config (Get-ClientConfig -Root $root); $true } catch { $false }
     }
-    Check "تاريخ Unix يُقرأ" {
-        '{"exp":4102444800}' | Set-Content -LiteralPath (Join-Path $licenseDir "customer.lic") -Encoding UTF8
-        $null = Test-ClientLicense -Root $root -Config (Get-ClientConfig -Root $root)
-        $true
+    Check "بوابة الترخيص مفعّلة في .env الجديد (on لا off)" {
+        $values = Read-EnvFile -Path $envPath
+        $values["LICENSE_ENFORCEMENT"] -eq "on"
     }
     Check "license_check=false يتخطى الفحص" {
         $config = Get-ClientConfig -Root $root

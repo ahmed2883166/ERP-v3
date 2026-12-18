@@ -13,12 +13,19 @@
       license/            license.json + تعليمات الترخيص
       backups/            مجلد النسخ الاحتياطية (BACKUP_DIR)
       static/ media/ logs/  تُنشأ عند أول تشغيل
-      .env                إعدادات العميل (أسرار مولّدة عشوائيًا)
+      Install-Admrail.cmd  المثبّت (دوسة واحدة، بلا أسئلة، بلا Python)
+      install-admrail.ps1  منطقه: يكتب .env بمفاتيح عشوائية لهذا الجهاز
       Start-Admrail.cmd   ملف التشغيل (دوسة واحدة على ويندوز)
       start-admrail.ps1   منطق التشغيل على ويندوز
       start-erp.sh        نفس المنطق على لينكس
       README-AR.txt       تعليمات العميل
       VERSION.txt         الإصدار ونسخة الكود
+
+**الحزمة تُسلَّم بلا `.env`** (إلا بـ`--with-env` لبناء جهاز المالك):
+`.env` فيه مفاتيح تشفير الحقول والنسخ، وكتابته وقت البناء تعني أن كل حزمة
+تحمل أسرارًا مولّدة على جهاز المالك — فإعادة استخدام نفس ZIP لعميلين تشارك
+كل المفاتيح، وفك ZIP فوق تثبيت قائم يمسح `.env` العميل فيصبح ما شُفّر بمفتاحه
+غير مقروء ونسخه غير قابلة للاستعادة. المثبّت يكتب `.env` على جهاز العميل.
 
 الفلتر صريح: أي ملف بامتداد سورس أو خريطة سورس يُرفض، والتجميع يفشل ولا
 يكمل. الفحص النهائي (verify_package.py) يعيد الفحص على الحزمة المجمّعة.
@@ -40,6 +47,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import tempfile
 from datetime import datetime
 from pathlib import Path
 
@@ -92,7 +100,28 @@ def strip_sourcemap_refs(root: Path) -> int:
     return removed
 
 
-def collect_static(out: Path) -> tuple[bool, str]:
+def render_env(database_url: str, port: int) -> str:
+    """نص .env من القالب بأسرار عشوائية جديدة (لا يُستدعى إلا لمن يطلبها)."""
+    template = (TEMPLATES / "env.template").read_text(encoding="utf-8")
+    field_key = generate_field_key()
+    backup_key = generate_backup_key()
+    while backup_key == field_key:
+        backup_key = generate_backup_key()
+    values = {
+        "__SECRET_KEY__": generate_secret_key(),
+        "__FIELD_ENCRYPTION_KEY__": field_key,
+        "__BACKUP_ENCRYPTION_KEY__": backup_key,
+        "__DATABASE_URL__": database_url,
+        "__PORT__": str(port),
+    }
+    pattern = r"__[A-Z][A-Z0-9_]*?__"
+    placeholders = set(re.findall(pattern, template))
+    if unknown := placeholders - values.keys():
+        raise SystemExit("قالب .env فيه علامات لم تُستبدل: " + ", ".join(sorted(unknown)))
+    return re.sub(pattern, lambda match: values[match[0]], template)
+
+
+def collect_static(out: Path, env_file: Path) -> tuple[bool, str]:
     """تجميع ملفات static وقت التجميع، فلا يحتاجها العميل عند أول تشغيل.
 
     يُشغَّل الملف التنفيذي المترجم نفسه بإعدادات الحزمة (نفس .env الذي سيستخدمه
@@ -102,7 +131,7 @@ def collect_static(out: Path) -> tuple[bool, str]:
     env = dict(os.environ)
     env.update(
         {
-            "ENV_FILE": str(out / ".env"),
+            "ENV_FILE": str(env_file),
             "ERP_STATIC_ROOT": str(out / "static"),
             "ERP_MEDIA_ROOT": str(out / "media"),
             "BACKUP_DIR": str(out / "backups"),
@@ -225,6 +254,16 @@ def assert_output_path(out: Path, *, allow_replace: bool = False) -> Path:
         dangerous = sorted(children & DATA_MARKERS)
         if dangerous:
             raise OutputPathError(f"المجلد فيه برنامج أو بيانات ({'، '.join(dangerous)}) — لن يُمسح: {target}")
+        # حزمة أداة المالك تضع أسرارها وبياناتها داخل system\: .env (مفاتيح
+        # العميل)، وversions (لقطات الرجوع)، وpgdata. وجود أي منها = تثبيت
+        # حي، ومسحه يمسح مفاتيح العميل ونقاط رجوعه — ولا يُستثنى منه
+        # --replace، لأن إعادة البناء فوق تثبيت قائم ليست مسار ترقية.
+        live = [name for name in (".env", "versions", "pgdata") if (target / "system" / name).exists()]
+        if live:
+            raise OutputPathError(
+                "المجلد تثبيت حي فيه (system\\" + "، system\\".join(live) + ") — لن يُمسح. "
+                "استخدم مسار الترقية لا إعادة البناء فوق تثبيت قائم."
+            )
         non_empty = any(True for _ in target.iterdir())
         if non_empty and not looks_like_package(target) and not allow_replace:
             raise OutputPathError(
@@ -245,40 +284,60 @@ def confirm_replace(target: Path) -> bool:
 
 
 def write_env(out: Path, *, database_url: str, port: int, force: bool) -> bool:
-    """يكتب .env بأسرار جديدة. لا يستبدل ملفًا موجودًا إلا بـ--force (إعادة تجميع لا تمسّ إعداد عميل)."""
+    """يكتب `.env` داخل الحزمة — **اختياري، لبناء جهاز المالك وحده**.
+
+    الافتراضي أن الحزمة تُسلَّم بلا `.env` (انظر ترويسة الملف): الأسرار
+    تُولَّد على جهاز العميل في المثبّت. استخدامه للتسليم يشارك مفاتيح جهاز
+    المالك مع كل عميل، ويمسح مفاتيح العميل عند فك ZIP فوق تثبيت قائم.
+    """
     env_path = out / ".env"
     if env_path.exists() and not force:
         log(".env موجود — أُبقي كما هو (استخدم --force لتوليد أسرار جديدة)")
         return False
-    template = (TEMPLATES / "env.template").read_text(encoding="utf-8")
-    field_key = generate_field_key()
-    backup_key = generate_backup_key()
-    while backup_key == field_key:
-        backup_key = generate_backup_key()
-    values = {
-        "__SECRET_KEY__": generate_secret_key(),
-        "__FIELD_ENCRYPTION_KEY__": field_key,
-        "__BACKUP_ENCRYPTION_KEY__": backup_key,
-        "__DATABASE_URL__": database_url,
-        "__PORT__": str(port),
-    }
-    pattern = r"__[A-Z][A-Z0-9_]*?__"
-    placeholders = set(re.findall(pattern, template))
-    if unknown := placeholders - values.keys():
-        raise SystemExit("قالب .env فيه علامات لم تُستبدل: " + ", ".join(sorted(unknown)))
-    content = re.sub(pattern, lambda match: values[match[0]], template)
-    env_path.write_text(content, encoding="utf-8")
-    log(".env كُتب بأسرار مولّدة")
+    env_path.write_text(render_env(database_url, port), encoding="utf-8")
+    log(".env كُتب بأسرار مولّدة (بناء جهاز المالك — لا يُسلَّم للعميل)")
     return True
 
 
+# ملفات التشغيل والمثبّت: تُنسخ كما هي. المثبّت كان يُكتب ولا يدخل الحزمة،
+# فيبقى التثبيت النظيف على العميل بلا معالج: PostgreSQL وقاعدة و.env يدويًا.
+LAUNCHER_FILES = (
+    "Start-Admrail.cmd",
+    "start-admrail.ps1",
+    "start-erp.sh",
+    "Install-Admrail.cmd",
+    "install-admrail.ps1",
+    "install-answer.ini.example",
+    "README-INSTALL-AR.txt",
+    # فحص البصمة على جهاز العميل بلا Python (Get-FileHash).
+    "Check-Package.cmd",
+    "Check-Package.ps1",
+    # إلغاء التثبيت: البرنامج فقط افتراضيًا، وقاعدة البيانات بخيار صريح.
+    "Uninstall-Admrail.cmd",
+    "uninstall-admrail.ps1",
+)
+
+
 def write_launchers(out: Path) -> None:
-    for name in ("Start-Admrail.cmd", "start-admrail.ps1", "start-erp.sh"):
+    for name in LAUNCHER_FILES:
+        source = TEMPLATES / name
+        if not source.is_file():
+            raise SystemExit(f"ملف قالب ناقص في build/package/templates: {name}")
         target = out / name
-        shutil.copy2(TEMPLATES / name, target)
+        shutil.copy2(source, target)
         if name.endswith(".sh"):
             target.chmod(0o755)
-    log("ملفات التشغيل كُتبت")
+    # البوابة تُشغَّل هنا لا في الفحص اليدوي فقط: ملف .ps1 فقد BOM في دمج
+    # سابق ووصل إلى رن ويندوز، فسقط المثبّت قبل أن يبدأ. البناء نفسه يفشل الآن.
+    sys.path.insert(0, str(HERE))
+    import verify_package as _vp  # noqa: PLC0415  (نفس مجلد الأدوات)
+
+    problems = _vp.check_script_encoding(out)
+    if problems:
+        for problem in problems:
+            log(f"مشكلة ترميز: {problem}")
+        raise SystemExit("التجميع أُوقف: سكربت في الحزمة يُقرأ بترميز خطأ على ويندوز.")
+    log("ملفات التشغيل والمثبّت كُتبت (ترميزها سليم)")
 
 
 def write_readmes(out: Path, *, version: str, has_license: bool) -> None:
@@ -335,11 +394,23 @@ def main(argv=None) -> int:
     ap.add_argument("--frontend-dist", default=str(ROOT / "frontend" / "dist"), help="مجلد frontend/dist")
     ap.add_argument("--out", required=True, help="مجلد التوزيع الناتج (يُنشأ أو يُفرَّغ)")
     ap.add_argument("--license", default="", help="ملف license.json لإصداره مع الحزمة")
-    ap.add_argument("--database-url", default="postgresql://erp:CHANGE_ME@127.0.0.1:5432/erp_v3")
+    ap.add_argument(
+        "--database-url",
+        default="",
+        help="عنوان قاعدة البيانات لبناء جهاز المالك (--with-env). لا قيمة افتراضية بكلمة سر مثال.",
+    )
     ap.add_argument("--port", type=int, default=8000)
     ap.add_argument("--version", default=DEFAULT_VERSION)
     ap.add_argument("--zip", action="store_true", help="إنشاء أرشيف ZIP بجوار المجلد")
     ap.add_argument("--force", action="store_true", help="إعادة إنشاء .env بأسرار جديدة (يفقد إعداد العميل)")
+    ap.add_argument(
+        "--with-env",
+        action="store_true",
+        help=(
+            "اكتب .env داخل الحزمة بأسرار مولّدة — لبناء جهاز المالك وحده. "
+            "لا تستخدمه لحزمة تُسلَّم: المثبّت يكتب .env على جهاز العميل."
+        ),
+    )
     ap.add_argument(
         "--replace",
         action="store_true",
@@ -382,13 +453,28 @@ def main(argv=None) -> int:
 
     write_launchers(out)
     has_license = place_license(out, Path(opts.license).expanduser() if opts.license else None)
-    write_env(out, database_url=opts.database_url, port=opts.port, force=opts.force)
+    if opts.with_env:
+        if not (opts.database_url or "").strip():
+            raise SystemExit(
+                "بناء جهاز المالك (--with-env) يحتاج --database-url صريحًا — لا قيمة افتراضية بكلمة سر مثال."
+            )
+        write_env(out, database_url=opts.database_url, port=opts.port, force=opts.force)
+    else:
+        log("الحزمة بلا .env (المثبّت Install-Admrail.cmd يكتبه على جهاز العميل بمفاتيح عشوائية)")
     write_readmes(out, version=opts.version, has_license=has_license)
 
     stripped = strip_sourcemap_refs(out)
     if stripped:
         log(f"حُذفت تعليقات sourceMappingURL من {stripped} ملفًا (ملفات .map مستبعدة من الحزمة)")
-    static_ok, static_error = collect_static(out)
+    # collectstatic يحتاج مفاتيح صالحة، فيأخذها من ملف إعداد مؤقت **خارج**
+    # الحزمة يُحذف بعد الانتهاء — فلا يبقى أي سر في الحزمة.
+    build_env_dir = Path(tempfile.mkdtemp(prefix="admrail-build-"))
+    build_env = build_env_dir / ".env"
+    build_env.write_text(render_env(opts.database_url, opts.port), encoding="utf-8")
+    try:
+        static_ok, static_error = collect_static(out, build_env)
+    finally:
+        shutil.rmtree(build_env_dir, ignore_errors=True)
     if static_ok:
         log("ملفات static جُهّزت وقت التجميع (لا يحتاجها العميل عند أول تشغيل)")
     else:
@@ -398,6 +484,10 @@ def main(argv=None) -> int:
 
     sys.path.insert(0, str(HERE))
     import verify_package  # noqa: PLC0415  (نفس مجلد الأدوات)
+
+    # البصمة تُحسب بعد اكتمال كل الملفات (بعد collectstatic) وقبل الضغط.
+    fingerprint = verify_package.write_fingerprint(out)
+    log(f"بصمة الحزمة كُتبت: {fingerprint.name}")
 
     problems = verify_package.scan_forbidden(out) + verify_package.scan_secrets(out)
     if problems:

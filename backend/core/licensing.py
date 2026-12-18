@@ -69,6 +69,27 @@ class License:
         return (self.expires - today).days
 
 
+@dataclass(frozen=True)
+class LicenseStatus:
+    """حالة الترخيص كما تُعرض للعميل: سليم، أو سبب العمل بوضع القراءة فقط.
+
+    القاعدة التي بُني عليها (قرار أحمد، ١٧ ديسمبر): **بيانات العميل لا تُحبس
+    مقابل فلوس**. ترخيص منتهٍ أو ناقص أو تالف لا يمنع القراءة ولا النسخ ولا
+    الاسترجاع؛ يمنع الكتابة الجديدة وحدها حتى يُجدَّد الترخيص. لذلك لا يوجد
+    في هذه الوحدة مسار «ارفض كل شيء»: كل خلل يُعبَّر عنه بـ`ok=False` مع سبب.
+    """
+
+    ok: bool
+    reason: str
+    message: str
+    license: License | None = None
+
+    @property
+    def read_only(self) -> bool:
+        """البرنامج يعمل لكن بلا كتابة (كل حالة غير سليمة)."""
+        return not self.ok
+
+
 def _load_public_key(public_key_pem: str) -> ec.EllipticCurvePublicKey:
     """مفتاح التحقق العام، أو خطأ عربي إن كان الملف نائبًا أو تالفًا."""
     try:
@@ -161,6 +182,81 @@ def local_today() -> date:
     return datetime.now().astimezone().date()
 
 
+def evaluate_bytes(
+    raw: bytes,
+    *,
+    public_key_pem: str = PUBLIC_KEY_PEM,
+    today: date | None = None,
+    machine_id: str = "",
+) -> LicenseStatus:
+    """التوقيع + تاريخ الانتهاء + ارتباط الجهاز، **بلا رفع استثناء**.
+
+    هذه هي نقطة الحقيقة الواحدة لكل قارئ للترخيص (البوابة، الحدود، فحص
+    التشغيل). كل خلل يرجع حالة `ok=False` بسبب واضح، فلا يُترجم خلل ترخيص
+    في أي مسار إلى منع العميل من قراءة بياناته.
+    """
+    try:
+        license_ = parse_license(raw, public_key_pem=public_key_pem)
+    except LicenseError as exc:
+        return LicenseStatus(False, "invalid", str(exc))
+    day = today or local_today()
+    expires = license_.expires
+    if expires is not None and day > expires:
+        return LicenseStatus(
+            False,
+            "expired",
+            (
+                f"انتهى الترخيص في {expires.isoformat()} — راجع المورّد لتجديده. "
+                "البرنامج يعمل الآن بوضع القراءة فقط: كل بياناتك مقروءة، والنسخ الاحتياطي والاسترجاع مسموحان دائمًا."
+            ),
+            license_,
+        )
+    if license_.machine:
+        given = (machine_id or "").strip()
+        if not given:
+            return LicenseStatus(
+                False,
+                "machine",
+                "الترخيص مرتبط بجهاز محدد، ولم يصل معرّف الجهاز — شغّل البرنامج من ملف التشغيل الرسمي. "
+                "البرنامج يعمل الآن بوضع القراءة فقط.",
+                license_,
+            )
+        if given.lower() != license_.machine.lower():
+            return LicenseStatus(
+                False,
+                "machine",
+                "الترخيص صادر لجهاز آخر — راجع المورّد لترخيص هذا الجهاز. البرنامج يعمل الآن بوضع القراءة فقط.",
+                license_,
+            )
+    return LicenseStatus(True, "ok", f"الترخيص سارٍ — {license_.summary_ar()}", license_)
+
+
+def evaluate_file(
+    path: str | Path,
+    *,
+    public_key_pem: str = PUBLIC_KEY_PEM,
+    today: date | None = None,
+    machine_id: str = "",
+) -> LicenseStatus:
+    """حالة الترخيص من ملفه: الغياب وعدم القراءة حالتان لا استثناءان."""
+    file_path = Path(path)
+    try:
+        raw = file_path.read_bytes()
+    except FileNotFoundError:
+        return LicenseStatus(
+            False,
+            "missing",
+            "ملف الترخيص غير موجود — البرنامج يعمل بوضع القراءة فقط حتى يُركَّب الترخيص.",
+        )
+    except OSError:
+        return LicenseStatus(
+            False,
+            "unreadable",
+            f"تعذّر قراءة ملف الترخيص: {file_path} — البرنامج يعمل بوضع القراءة فقط.",
+        )
+    return evaluate_bytes(raw, public_key_pem=public_key_pem, today=today, machine_id=machine_id)
+
+
 def check_license(
     raw: bytes,
     *,
@@ -168,18 +264,16 @@ def check_license(
     today: date | None = None,
     machine_id: str = "",
 ) -> License:
-    """التوقيع + تاريخ الانتهاء + ارتباط الجهاز. يرفع LicenseError عند أي خلل."""
-    license_ = parse_license(raw, public_key_pem=public_key_pem)
-    day = today or local_today()
-    if license_.expires is not None and day > license_.expires:
-        raise LicenseError(f"انتهى الترخيص في {license_.expires.isoformat()} — راجع المورّد لتجديده.")
-    if license_.machine:
-        given = (machine_id or "").strip()
-        if not given:
-            raise LicenseError("الترخيص مرتبط بجهاز محدد، ولم يصل معرّف الجهاز — شغّل البرنامج من ملف التشغيل الرسمي.")
-        if given.lower() != license_.machine.lower():
-            raise LicenseError("الترخيص صادر لجهاز آخر — راجع المورّد لترخيص هذا الجهاز.")
-    return license_
+    """التوقيع + تاريخ الانتهاء + ارتباط الجهاز. يرفع LicenseError عند أي خلل.
+
+    للمسارات التي تحتاج حكمًا قاطعًا (فحص ما قبل التسليم، `show` في أداة
+    المورّد). مسار التشغيل نفسه يستخدم `evaluate_bytes`/`evaluate_file`
+    لأنه لا يمنع العميل من بياناته.
+    """
+    status = evaluate_bytes(raw, public_key_pem=public_key_pem, today=today, machine_id=machine_id)
+    if not status.ok or status.license is None:
+        raise LicenseError(status.message)
+    return status.license
 
 
 def load_license_file(

@@ -8,6 +8,7 @@
 ومذكورة في الترويسة). الأمر لا يلمس أي بيانات — قراءة فقط.
 """
 
+import sys
 from pathlib import Path
 
 from django.core.management.base import BaseCommand, CommandError
@@ -31,12 +32,35 @@ def resolve_company(value):
     return company
 
 
+def read_export_password(options) -> str:
+    """كلمة سر التشفير من ملف أو من المدخل القياسي — لا من سطر الأوامر."""
+    path = (options.get("password_file") or "").strip()
+    if path:
+        try:
+            text = Path(path).read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            raise CommandError(f"تعذّر قراءة ملف كلمة السر: {exc}") from exc
+        return (text.splitlines()[0] if text.splitlines() else "").strip()
+    if options.get("password_stdin"):
+        return sys.stdin.readline().rstrip("\r\n")
+    raise CommandError(
+        "التصدير يحتاج كلمة سر للتشفير: استخدم --password-stdin أو --password-file. "
+        "الحزمة تحمل كلمة سر قاعدة البيانات والمفاتيح ولا تُكتب غير مشفرة."
+    )
+
+
 class Command(BaseCommand):
     help = "تصدير نسخة احتياطية لشركة واحدة (بياناتها ومرفقاتها فقط، بلا أسرار)."
 
     def add_arguments(self, parser):
         parser.add_argument("--company", required=True, help="معرّف الشركة أو اسمها.")
-        parser.add_argument("--out", default="", help="مسار ملف النسخة (ZIP). الافتراضي: مجلد نسخ الشركة.")
+        parser.add_argument("--out", default="", help="مسار ملف الحزمة (.zip.enc). الافتراضي: مجلد نسخ الشركة.")
+        parser.add_argument("--password-file", default="", help="ملف فيه كلمة سر التشفير في أول سطر")
+        parser.add_argument(
+            "--password-stdin",
+            action="store_true",
+            help="اقرأ كلمة السر من المدخل القياسي (لا تضعها في سطر الأوامر)",
+        )
 
     def handle(self, *args, **options):
         company = resolve_company(options["company"])
@@ -48,8 +72,9 @@ class Command(BaseCommand):
             folder.mkdir(parents=True, exist_ok=True)
             stamp = timezone.localtime().strftime("%Y%m%d_%H%M%S")
             path = folder / f"erp-v3-company-c{company.pk}-{stamp}.zip"
+        password = read_export_password(options)
         try:
-            manifest = export_company(company, path)
+            manifest = export_company(company, path, password=password)
         except CompanyBackupError as exc:
             raise CommandError(str(exc)) from exc
         counts = manifest["counts"]

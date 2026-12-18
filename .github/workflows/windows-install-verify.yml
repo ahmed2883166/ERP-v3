@@ -80,11 +80,29 @@ jobs:
           $ini | Out-File -FilePath build/package/templates/install-answer.ini -Encoding utf8
           Get-Content build/package/templates/install-answer.ini | ForEach-Object { $_ -replace 'Password=.*', 'Password=***' -replace 'Password:', 'Password:***' } | Write-Host
 
+      - name: فحص ترميز وأسرار (مش تحقق من حزمة كاملة)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # تجميع خفيف من قوالب الحزمة: يكفي لفحص الترميز والأسرار، ولا يدّعي
+          # تحققًا من حزمة مبنية — لا erp-backend.exe ولا frontend/dist هنا.
+          $pkg = Join-Path $env:RUNNER_TEMP 'pkg-lite'
+          New-Item -ItemType Directory -Force -Path $pkg | Out-Null
+          Copy-Item build/package/templates/* $pkg -Recurse -Force
+          Remove-Item (Join-Path $pkg 'install-answer.ini') -ErrorAction SilentlyContinue
+          Remove-Item (Join-Path $pkg '.env') -ErrorAction SilentlyContinue
+          Set-Content -Path (Join-Path $pkg 'VERSION.txt') -Value '0.0.0-ci' -Encoding utf8
+          python build/package/verify_package.py --dir $pkg --checks encoding-secrets
+          if ($LASTEXITCODE -ne 0) { Write-Error "فحص الترميز والأسرار فشل ($LASTEXITCODE)"; exit 1 }
+          Write-Host "فحص الترميز والأسرار: نجاح (مش تحقق من حزمة مبنية)"
+
       - name: Run the real silent installer
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          powershell -NoProfile -ExecutionPolicy Bypass -File build/package/templates/install-admrail.ps1
+          # مسار البرنامج هو جذر الريبو: المثبّت يتحقق من وجود مجلد backend،
+          # وبلا -AppRoot يستخدم مجلد السكربت نفسه فيفشل قبل أن يبدأ.
+          powershell -NoProfile -ExecutionPolicy Bypass -File build/package/templates/install-admrail.ps1 -AppRoot "$env:GITHUB_WORKSPACE"
           if ($LASTEXITCODE -ne 0) { Write-Error "install-admrail.ps1 exited $LASTEXITCODE"; exit 1 }
           Write-Host "installer exit code: 0"
 

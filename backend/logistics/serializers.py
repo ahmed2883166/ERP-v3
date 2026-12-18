@@ -1663,6 +1663,20 @@ class TransportInvoiceAdjustmentItemSerializer(CompanyScopedRelatedFieldsMixin, 
         ]
         read_only_fields = ["company", "created_at", "updated_at"]
 
+    # نوع الحساب المسموح بحسب نوع البند: إضافة على الفاتورة إيراد أو خصم
+    # (تخفيض التزام)، وخصم منها يخفّض إيرادًا أو يحمّل مصروفًا. حساب أصل أو
+    # حقوق ملكية هنا يقيّد بند الفاتورة على حساب لا علاقة له بها.
+    _ALLOWED_ACCOUNT_KINDS = {
+        TransportInvoiceAdjustmentItem.Kind.ADDITION: {
+            ChartOfAccount.Kind.REVENUE,
+            ChartOfAccount.Kind.LIABILITY,
+        },
+        TransportInvoiceAdjustmentItem.Kind.DEDUCTION: {
+            ChartOfAccount.Kind.REVENUE,
+            ChartOfAccount.Kind.EXPENSE,
+        },
+    }
+
     def validate(self, attrs):
         c = _company(self, attrs)
         _check(c, "customer", attrs.get("customer", getattr(self.instance, "customer", None)))
@@ -1670,6 +1684,30 @@ class TransportInvoiceAdjustmentItemSerializer(CompanyScopedRelatedFieldsMixin, 
         value = attrs.get("value", getattr(self.instance, "value", 0))
         if value is not None and value < 0:
             raise serializers.ValidationError({"value": "القيمة لا يمكن أن تكون سالبة."})
+        kind = attrs.get("kind", getattr(self.instance, "kind", None))
+        calc_type = attrs.get("calc_type", getattr(self.instance, "calc_type", None))
+        account = attrs.get("account", getattr(self.instance, "account", None))
+        # قاعدة الصفر على القيمة القادمة في الطلب أو عند الإنشاء فقط: صف
+        # قديم مخزَّن بصفر (من قبل الضابط) لازم يبقى قابلًا لتعديل اسمه،
+        # وإلا استحال إصلاحه من الشاشة.
+        sent = self.initial_data if hasattr(self.initial_data, "get") else {}
+        if value is not None and value == 0 and (self.instance is None or "value" in sent):
+            raise serializers.ValidationError(
+                {"value": "قيمة البند لا تكون صفرًا — صحّح القيمة المخزَّنة أو أدخل قيمة أكبر من صفر."}
+            )
+        # سقف النسبة: نسبة من قيمة النقل لا تتجاوز 100%، والنسبة غير الرقمية
+        # أو السالبة مرفوضة أصلًا أعلاه.
+        if calc_type == TransportInvoiceAdjustmentItem.CalcType.PERCENT and value is not None and value > 100:
+            raise serializers.ValidationError({"value": "نسبة البند لا تتجاوز 100% من قيمة النقل."})
+        tax_rate = attrs.get("tax_rate", getattr(self.instance, "tax_rate", 0))
+        if tax_rate is not None and not (0 <= tax_rate <= 100):
+            raise serializers.ValidationError({"tax_rate": "نسبة الضريبة بين 0 و100."})
+        if kind in self._ALLOWED_ACCOUNT_KINDS and account is not None:
+            if account.kind not in self._ALLOWED_ACCOUNT_KINDS[kind]:
+                allowed = "، ".join(sorted(self._ALLOWED_ACCOUNT_KINDS[kind]))
+                raise serializers.ValidationError(
+                    {"account": f"حساب البند يجب أن يكون من نوع: {allowed} — لا {account.get_kind_display()}."}
+                )
         return attrs
 
 

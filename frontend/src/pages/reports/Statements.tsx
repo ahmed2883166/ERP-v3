@@ -11,6 +11,7 @@ import { monthStart, today } from "../commercial";
 import { ReportToolbar } from "../../components/ReportToolbar";
 import { DateInput } from "../../components/DateInput";
 import { fmtDateDMY } from "../../dates";
+import { fmtPct as fmtPctShared } from "./format";
 
 import { fmtDateArLong, fmtPeriodArLong } from "../../datesAr";
 import { Button } from "../../components/Button";
@@ -64,10 +65,7 @@ export interface BalanceSheetComparison {
 }
 
 function fmtPct(v: string | null): string {
-  if (v == null) return "—";
-  const n = parseFloat(v);
-  if (Number.isNaN(n)) return "—";
-  return `${n > 0 ? "+" : ""}${n.toFixed(2)}%`;
+  return fmtPctShared(v);
 }
 
 export function ComparisonTable({
@@ -108,10 +106,12 @@ export function ComparisonTable({
           {rows.map((r) => (
             <tr key={r.label}>
               <td>{r.bold ? <strong>{r.label}</strong> : r.label}</td>
-              <td>{r.bold ? <strong>{fmtMoney(r.line.current)}</strong> : fmtMoney(r.line.current)}</td>
+              <td className="num">
+                {r.bold ? <strong>{fmtMoney(r.line.current)}</strong> : fmtMoney(r.line.current)}
+              </td>
               {!priorEmpty && <td className="num">{fmtMoney(r.line.prior)}</td>}
               {!varianceEmpty && <td className="num">{fmtMoney(r.line.variance)}</td>}
-              {!changeEmpty && <td>{fmtPct(r.line.change_pct)}</td>}
+              {!changeEmpty && <td className="num">{fmtPct(r.line.change_pct)}</td>}
             </tr>
           ))}
         </tbody>

@@ -11,6 +11,7 @@ import { fmtDateDMY } from "../../dates";
 import { monthStart, today } from "../commercial";
 import { ReportToolbar } from "../../components/ReportToolbar";
 import { DateInput } from "../../components/DateInput";
+import { fmtPct as fmtPctShared } from "./format";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
 
@@ -38,8 +39,8 @@ function pctHundredths(value: string | number): number {
 }
 
 function fmtPct(hundredths: number): string {
-  const sign = hundredths > 0 ? "+" : "";
-  return `${sign}${(hundredths / 100).toFixed(2)}%`;
+  // خانتان عشريتان: الاختبار يثبّت "+5.00%" و"-10.00%".
+  return fmtPctShared(hundredths / 100);
 }
 
 function pctTone(hundredths: number): string {

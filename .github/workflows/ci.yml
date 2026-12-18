@@ -16,6 +16,11 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      shards:
+        description: "عدد شظايا الباك إند: 5 لمجموعة موديولات، 12 لرأس كامل"
+        required: false
+        default: "12"
 
 # تشغيل واحد لكل فرع: دفع جديد يلغي التشغيل السابق على نفس الفرع.
 concurrency:
@@ -91,51 +96,68 @@ jobs:
           python manage.py check
           python manage.py makemigrations --check --dry-run
 
-  # ————— اختبارات الخلفية: 8 شظايا متوازية، كل تطبيق في شظية واحدة —————
+  # ————— اختبارات الخلفية: كل تطبيق في شظية واحدة —————
+  # ————— مصفوفة الشظايا: 12 لرأس كامل، 5 لمجموعة موديولات —————
+  # حد التوازي على الخطة المجانية ٢٠ job. رأس كامل = ١٥ job (يشغل الريبو لوحده)،
+  # مجموعة = ٩ job (٥ شظايا + lint + checks + frontend + المصفوفة) — فأربع
+  # مجاميع تشتغل مع بعض. الشظايا الخمس بتدمج نفس التطبيقات بلا ازدواج ولا نقص.
+  shard_matrix:
+    name: Shard matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.build.outputs.matrix }}
+    steps:
+      - id: build
+        run: |
+          python3 - "${{ github.event.inputs.shards || '12' }}" <<'PY'
+          import json, sys
+
+          full = [
+              {"shard": 1, "of": 12, "apps": "accounting"},
+              {"shard": 2, "of": 12, "apps": "modules treasury"},
+              {"shard": 3, "of": 12, "apps": "approvals audit budgets"},
+              {"shard": 4, "of": 12, "apps": "attachments backup procurement retail cartrade"},
+              {"shard": 5, "of": 12, "apps": "foreigntrade notifications partners reports"},
+              {"shard": 6, "of": 12, "apps": "alerts contracting currency services"},
+              {"shard": 7, "of": 12, "apps": "cost_centers hr price_lists restaurant"},
+              {"shard": 8, "of": 12, "apps": "accruals cash_commitments petty_cash printing"},
+              {"shard": 9, "of": 12, "apps": "integrations logistics warehouses"},
+              {"shard": 10, "of": 12, "apps": "core permissions reconciliation"},
+              {"shard": 11, "of": 12, "apps": "assets custody tax"},
+              {"shard": 12, "of": 12, "apps": "cheques import_export medical purchasing"},
+          ]
+          # دمج الشظايا الاثنتي عشرة في خمس متوازنة بالزمن المقاس لكل تطبيق.
+          five = [
+              {"shard": 1, "of": 5, "apps": "foreigntrade notifications partners reports "
+                                            "accruals cash_commitments petty_cash printing "
+                                            "integrations logistics warehouses"},
+              {"shard": 2, "of": 5, "apps": "alerts contracting currency services "
+                                            "core permissions reconciliation"},
+              {"shard": 3, "of": 5, "apps": "cost_centers hr price_lists restaurant "
+                                            "modules treasury"},
+              {"shard": 4, "of": 5, "apps": "cheques import_export medical purchasing "
+                                            "assets custody tax"},
+              {"shard": 5, "of": 5, "apps": "approvals audit budgets "
+                                            "attachments backup procurement retail cartrade "
+                                            "accounting"},
+          ]
+          want = (sys.argv[1] or "12").strip()
+          matrix = five if want == "5" else full
+          covered = " ".join(m["apps"] for m in matrix).split()
+          if len(covered) != len(set(covered)):
+              raise SystemExit("ازدواج تطبيق بين الشظايا")
+          print("matrix=" + json.dumps({"include": matrix}))
+          PY
+
   backend:
-    name: Backend tests ${{ matrix.shard }}/12
+    needs: shard_matrix
+    name: Backend tests ${{ matrix.shard }}/${{ matrix.of }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - shard: 1
-            # accounting (234.5s)
-            apps: "accounting"
-          - shard: 2
-            # modules treasury (40+187.1s)
-            apps: "modules treasury"
-          - shard: 3
-            # approvals audit budgets (171.7+19.5+50s)
-            apps: "approvals audit budgets"
-          - shard: 4
-            # attachments backup procurement retail (40+60+15.4+122.3s)
-            apps: "attachments backup procurement retail cartrade"
-          - shard: 5
-            # foreigntrade notifications partners reports (30+40+60+120s)
-            apps: "foreigntrade notifications partners reports"
-          - shard: 6
-            # alerts contracting currency services (30+120+40+60s)
-            apps: "alerts contracting currency services"
-          - shard: 7
-            # cost_centers hr price_lists restaurant (40+120+30+60s)
-            apps: "cost_centers hr price_lists restaurant"
-          - shard: 8
-            # accruals cash_commitments petty_cash printing (60+45.2+118+2.9s)
-            apps: "accruals cash_commitments petty_cash printing"
-          - shard: 9
-            # integrations logistics warehouses (60+46.8+117.2s)
-            apps: "integrations logistics warehouses"
-          - shard: 10
-            # core permissions reconciliation (107+60+60s)
-            apps: "core permissions reconciliation"
-          - shard: 11
-            # assets custody tax (80+60+90s)
-            apps: "assets custody tax"
-          - shard: 12
-            # cheques import_export medical purchasing (90+30+60+63.1s)
-            apps: "cheques import_export medical purchasing"
+      matrix: ${{ fromJSON(needs.shard_matrix.outputs.matrix) }}
     services:
       postgres:
         image: postgres:19
@@ -179,7 +201,7 @@ jobs:
           echo "/usr/lib/postgresql/19/bin" >> "$GITHUB_PATH"
           /usr/lib/postgresql/19/bin/pg_dump --version
           pg_dump --version
-      - name: Tests — shard ${{ matrix.shard }}/8
+      - name: Tests — shard ${{ matrix.shard }}/${{ matrix.of }}
         working-directory: backend
         run: python manage.py test --noinput ${{ matrix.apps }}
 

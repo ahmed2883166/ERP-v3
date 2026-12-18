@@ -30,6 +30,7 @@ class Migration(migrations.Migration):
                 "verbose_name": "دليل شريحة استلام",
                 "verbose_name_plural": "أدلة شرائح الاستلام",
                 "ordering": ["id"],
+                "indexes": [models.Index(fields=["company", "branch", "product", "warehouse", "kind"], name="proc_lotevidence_lookup_idx")],
                 "constraints": [models.UniqueConstraint(fields=("movement", "origin_key"), name="procurement_stocklotevidence_movement_origin_uniq")],
             },
         ),

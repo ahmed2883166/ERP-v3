@@ -374,6 +374,40 @@ def _log_movement(
     location=None,
     movement_date=None,
 ):
+    with transaction.atomic():
+        movement = _create_movement_with_evidence(
+            company=company,
+            branch=branch,
+            product=product,
+            kind=kind,
+            quantity=quantity,
+            unit_cost=unit_cost,
+            source_type=source_type,
+            source_id=source_id,
+            created_by=created_by,
+            warehouse=warehouse,
+            location=location,
+            movement_date=movement_date,
+        )
+    return movement
+
+
+def _create_movement_with_evidence(
+    *,
+    company,
+    branch,
+    product,
+    kind,
+    quantity,
+    unit_cost,
+    source_type,
+    source_id,
+    created_by,
+    warehouse,
+    location,
+    movement_date,
+):
+    """إنشاء الحركة ودليل شريحتها في معاملة واحدة (M-083)."""
     movement = StockMovement.objects.create(
         company=company,
         branch=branch,

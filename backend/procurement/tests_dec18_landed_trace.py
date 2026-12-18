@@ -6,7 +6,7 @@ from django.test import TestCase
 
 from purchasing.models import GoodsReceiptLine, GoodsReceiptNote, PurchaseInvoice, PurchaseInvoiceLine, Supplier
 from retail.costing import consume_stock, receive_stock, transfer_stock
-from retail.models import Product
+from retail.models import Product, StockMovement
 from retail.tests import make_company
 from warehouses.models import Warehouse
 
@@ -208,3 +208,104 @@ class LotEvidenceLedgerTests(TestCase):
             StockLotEvidence.objects.filter(product=self.product, kind=StockLotEvidence.Kind.AMBIGUOUS_SALE).exists()
         )
         self.assertEqual(resolve_receipt_evidence(self.company, self.branch, self.line)["code"], "PROVEN")
+
+    def test_overlapping_claim_wins_even_when_the_ledger_exists(self):
+        from purchasing.models import GoodsReceiptLine, GoodsReceiptNote
+
+        grn = GoodsReceiptNote.objects.create(
+            company=self.company,
+            branch=self.branch,
+            supplier=self.supplier,
+            receipt_date="2026-12-18",
+            status=GoodsReceiptNote.Status.POSTED,
+        )
+        grl = GoodsReceiptLine.objects.create(
+            goods_receipt=grn, product=self.product, quantity=Decimal("10"), unit_cost=Decimal("100")
+        )
+        self.line.goods_receipt_line = grl
+        self.line.save(update_fields=["goods_receipt_line"])
+        receive_stock(
+            company=self.company,
+            branch=self.branch,
+            product=self.product,
+            quantity=Decimal("10"),
+            unit_cost=Decimal("100"),
+            source_type="goods_receipt_line",
+            source_id=str(grl.pk),
+            warehouse=self.warehouse,
+            created_by=self.user,
+        )
+        self.assertTrue(resolve_receipt_evidence(self.company, self.branch, self.line)["code"] == "PROVEN")
+        PurchaseInvoiceLine.objects.create(
+            invoice=self.invoice,
+            product=self.product,
+            quantity=Decimal("10"),
+            unit_cost=Decimal("100"),
+            goods_receipt_line=grl,
+        )
+        with self.assertRaises(TraceRefusal) as raised:
+            resolve_receipt_evidence(self.company, self.branch, self.line)
+        self.assertEqual(raised.exception.code, "OVERLAPPING_CLAIM")
+
+    def test_ambiguous_sale_before_the_receipt_does_not_poison_the_new_slice(self):
+        from procurement.models import StockLotEvidence
+
+        self._receive()
+        # بيع غامض سابق على نفس المخزن: بلا أصل مثبت في ذلك الوقت.
+        older = StockMovement.objects.create(
+            company=self.company,
+            branch=self.branch,
+            warehouse=self.warehouse,
+            product=self.product,
+            kind=StockMovement.Kind.SALE,
+            quantity=Decimal("-1"),
+            unit_cost=Decimal("100"),
+            movement_date="2026-12-01",
+        )
+        StockLotEvidence.objects.create(
+            company=self.company,
+            branch=self.branch,
+            warehouse=self.warehouse,
+            product=self.product,
+            movement=older,
+            kind=StockLotEvidence.Kind.AMBIGUOUS_SALE,
+            quantity=Decimal("-1"),
+            reason="بيع قديم بلا أصل",
+        )
+        evidence = resolve_receipt_evidence(self.company, self.branch, self.line)
+        self.assertEqual((evidence["code"], evidence["proven_on_hand"]), ("PROVEN", Decimal("10")))
+
+    def test_movement_before_the_receipt_does_not_make_the_slice_unknown(self):
+        other = Warehouse.objects.create(company=self.company, branch=self.branch, code="TRC-4", name="مخزن رابع")
+        StockMovement.objects.create(
+            company=self.company,
+            branch=self.branch,
+            warehouse=self.warehouse,
+            product=self.product,
+            kind=StockMovement.Kind.OPENING,
+            quantity=Decimal("7"),
+            unit_cost=Decimal("90"),
+            movement_date="2026-11-01",
+        )
+        self._receive()
+        consume_stock(
+            company=self.company,
+            branch=self.branch,
+            product=self.product,
+            quantity=Decimal("3"),
+            warehouse=self.warehouse,
+            created_by=self.user,
+        )
+        evidence = resolve_receipt_evidence(self.company, self.branch, self.line)
+        self.assertEqual(evidence["code"], "PROVEN")
+        self.assertEqual((evidence["proven_sold"], evidence["proven_on_hand"]), (Decimal("3"), Decimal("7")))
+        self.assertTrue(other.pk)
+
+    def test_negative_warehouse_balance_is_an_explicit_refusal(self):
+        from retail.models import Stock
+
+        self._receive()
+        Stock.objects.filter(company=self.company, product=self.product).update(quantity=Decimal("-1"))
+        with self.assertRaises(TraceRefusal) as raised:
+            resolve_receipt_evidence(self.company, self.branch, self.line)
+        self.assertEqual(raised.exception.code, "OVER_CONSUMED")

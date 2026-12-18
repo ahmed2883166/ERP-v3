@@ -84,7 +84,10 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          powershell -NoProfile -ExecutionPolicy Bypass -File build/package/templates/install-admrail.ps1
+          # مسار البرنامج هو جذر الريبو: المثبّت يتحقق من وجود مجلد backend،
+          # وبلا -AppRoot يستخدم مجلد السكربت نفسه (build/package/templates)
+          # فيفشل قبل أن يبدأ — وده اللي حصل في الرن 50343472701.
+          powershell -NoProfile -ExecutionPolicy Bypass -File build/package/templates/install-admrail.ps1 -AppRoot "$env:GITHUB_WORKSPACE"
           if ($LASTEXITCODE -ne 0) { Write-Error "install-admrail.ps1 exited $LASTEXITCODE"; exit 1 }
           Write-Host "installer exit code: 0"
 

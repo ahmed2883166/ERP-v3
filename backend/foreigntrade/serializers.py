@@ -285,6 +285,7 @@ class CustomsDeclarationSerializer(CompanyScopedRelatedFieldsMixin, serializers.
             "vat_amount",
             "paid_duty",
             "paid_vat",
+            "treasury_account",
             "duty_difference",
             "status",
             "status_display",

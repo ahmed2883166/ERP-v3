@@ -136,9 +136,16 @@ interface CustomsDeclaration {
   vat_amount: string;
   paid_duty: string;
   paid_vat: string;
+  treasury_account?: number | null;
   duty_difference: string;
   status: string;
   status_display: string;
+}
+
+interface TreasuryAccountOption {
+  id: number;
+  name: string;
+  kind?: string;
 }
 
 interface Profitability {
@@ -1246,6 +1253,7 @@ const EMPTY_CUSTOMS_FORM: Record<string, string> = {
   vat_amount: "",
   paid_duty: "",
   paid_vat: "",
+  treasury_account: "",
 };
 
 export function TradeCustomsPage() {
@@ -1256,6 +1264,11 @@ export function TradeCustomsPage() {
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [form, setForm] = useState<Record<string, string>>(EMPTY_CUSTOMS_FORM);
+  // خزائن الشركة (صندوق/بنك) لاختيار حساب سداد البيان — لا حساب مخمَّن.
+  const treasuryAccounts = useLoad<TreasuryAccountOption[]>(
+    () => apiGet<TreasuryAccountOption[]>(`/treasury/accounts/?company=${companyId ?? 0}`),
+    [companyId],
+  );
 
   const declarations = useLoad<CustomsDeclaration[]>(
     () => apiGet<CustomsDeclaration[]>(`/foreigntrade/customs/?company=${companyId ?? 0}`),
@@ -1283,6 +1296,8 @@ export function TradeCustomsPage() {
         vat_amount: form.vat_amount || "0",
         paid_duty: form.paid_duty || "0",
         paid_vat: form.paid_vat || "0",
+        // حساب السداد: المدفوع فعلًا يُقيَّد على هذه الخزينة/البنك تحديدًا.
+        treasury_account: form.treasury_account ? Number(form.treasury_account) : null,
       });
       setForm(EMPTY_CUSTOMS_FORM);
       setRefreshKey((key) => key + 1);
@@ -1348,7 +1363,7 @@ export function TradeCustomsPage() {
     <div>
       <PageHeader
         title="البيانات الجمركية"
-        subtitle="الرسم المستحق يدخل تكلفة الشحنة، وضريبة الاستيراد على حساب الضريبة، والفرق الجمركي على فروقات التسوية"
+        subtitle="الرسم المستحق يدخل تكلفة الشحنة، والمدفوع فعلًا (رسم وضريبة) يُقيَّد نقدًا من حساب السداد المختار، والباقي يبقى مستحقًا"
       />
       <ErrorBox message={error} />
       <Card title="بيان جديد">
@@ -1438,6 +1453,21 @@ export function TradeCustomsPage() {
               value={form.paid_vat}
               onChange={(e) => set("paid_vat", e.target.value)}
             />
+          </label>
+          <label className="field">
+            <span>حساب السداد (خزينة/بنك)</span>
+            <select
+              value={form.treasury_account}
+              onChange={(e) => set("treasury_account", e.target.value)}
+            >
+              <option value="">— بلا سداد —</option>
+              {(treasuryAccounts.data ?? []).map((account) => (
+                <option key={account.id} value={account.id}>
+                  {account.name}
+                </option>
+              ))}
+            </select>
+            <small>مطلوب عند الترحيل لو فيه مبلغ مدفوع.</small>
           </label>
           <div className="form-actions">
             <Button type="submit" disabled={saving}>

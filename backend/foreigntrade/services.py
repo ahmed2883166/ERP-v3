@@ -9,7 +9,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from django.db import transaction
 from django.utils import timezone
 
-from accounting.services import get_account, get_or_create_account, post_journal
+from accounting.services import get_account, post_journal
 from audit.services import log_action
 from core.numbering import assign_number
 from retail.accounts import resolve_product_accounts
@@ -32,7 +32,7 @@ SUPPLIER_PAYABLE_CODE = "2000"  # الموردون — ذمم دائنة
 VAT_CODE = "2100"  # ضريبة القيمة المضافة (مدخلات على الاستيراد)
 ACCRUED_EXPENSE_CODE = "2120"  # مصروفات مستحقة (شحن/تأمين/رسوم/جمارك)
 COST_VARIANCE_CODE = "5100"  # فروقات التكلفة المعيارية (طريقة STD فقط)
-CUSTOMS_DIFFERENCE_CODE = "5990"  # فروقات تسوية ضريبية — الفرق الجمركي
+CUSTOMS_DIFFERENCE_CODE = "5990"  # فروقات تسوية ضريبية — لم يعد يُستخدم في قيد البيان
 
 COUNTER_FIELD = "trade_shipment"
 NUMBER_PREFIX = "SHP"
@@ -254,12 +254,24 @@ def receive_shipment(
                     "credit": goods_value,
                 }
             )
-        if costs_total:
+        # الرسم الجمركي يُقاصّ حسابه العابر (مدين وقت البيان) — لا يُدائن 2120
+        # مرة ثانية، وإلا صار المستحق على المخلص ضعف الرسم.
+        duty_at_receipt = money(shipment.customs_duty)
+        other_costs = money(costs_total - duty_at_receipt)
+        if other_costs:
             lines.append(
                 {
                     "account": get_account(shipment.company, ACCRUED_EXPENSE_CODE),
                     "debit": Decimal("0"),
-                    "credit": costs_total,
+                    "credit": other_costs,
+                }
+            )
+        if duty_at_receipt:
+            lines.append(
+                {
+                    "account": _customs_transit_account(shipment.company),
+                    "debit": Decimal("0"),
+                    "credit": duty_at_receipt,
                 }
             )
         debits = sum((line["debit"] for line in lines), Decimal("0"))
@@ -303,12 +315,33 @@ def receive_shipment(
 # ---------------------------------------------------------------- الجمارك
 
 
-def post_customs_declaration(declaration_id, *, company, actor=None, branch_scope=None) -> CustomsDeclaration:
-    """ترحيل البيان الجمركي: ضريبة الاستيراد على 2100، والفرق الجمركي على 5990.
+def _customs_transit_account(company):
+    """الحساب العابر للرسم الجمركي — أصل مربوط على الشركة، لا كود ثابت.
 
-    الرسم المستحق نفسه ليس هنا: يُرسمل داخل تكلفة الشحنة عند الاستلام.
-    هنا الفرق بين المستحق والمدفوع فعليًا فقط — موجب يُثقل المصروفات
-    المستحقة، وسالب يخفّضها.
+    بلا ربط، الرسم إما يتضاعف على 2120 أو يمرّ على حساب مصروف فيشوّه قائمة
+    الدخل بين البيان والاستلام. الرفض يسمّي الربط الناقص.
+    """
+    account = getattr(company, "customs_transit_account", None)
+    if account is None:
+        raise ValueError(
+            "حساب الرسوم الجمركية العابر غير مربوط على الشركة. اربطه من إعدادات الشركة "
+            "(حساب أصل) قبل ترحيل البيان — بدونه الرسم يمرّ على حساب مصروف ويشوّه قائمة الدخل."
+        )
+    if account.company_id != company.pk:
+        raise ValueError("حساب الرسوم الجمركية العابر يخص شركة أخرى.")
+    if account.kind != account.Kind.ASSET:
+        raise ValueError("حساب الرسوم الجمركية العابر لازم يكون حساب أصل، مش مصروفًا أو التزامًا.")
+    return account
+
+
+def post_customs_declaration(declaration_id, *, company, actor=None, branch_scope=None) -> CustomsDeclaration:
+    """ترحيل البيان الجمركي: النقد المدفوع فعلًا، والالتزام الباقي فقط.
+
+    القيد: مدين 2100 بضريبة الاستيراد المستحقة، ومدين 2120 بالرسم المستحق
+    (يُقاصّه الاستلام عند رسملته داخل تكلفة الشحنة)، ودائن النقدية/البنك
+    بالمبلغ المدفوع فعلًا (رسم + ضريبة)، ودائن 2100/2120 بالباقي غير المدفوع
+    فقط. لا يُرحَّل فرق الرسم مصروفًا: كان ذلك يكرر الرسم فوق رسملته عند
+    الاستلام ويترك 2120 دائنًا بمبلغ لا يقابله نقد ولا استحقاق.
     """
     with transaction.atomic():
         declaration = (
@@ -328,34 +361,58 @@ def post_customs_declaration(declaration_id, *, company, actor=None, branch_scop
         if declaration.vat_amount < 0 or declaration.duty_amount < 0:
             raise ValueError("مبالغ البيان الجمركي لا تكون سالبة.")
 
+        duty = money(declaration.duty_amount)
+        vat_amount = money(declaration.vat_amount)
+        paid_duty = money(declaration.paid_duty)
+        paid_vat = money(declaration.paid_vat)
+        # سداد أكبر من المستحق مقدمةٌ لا سداد — لا مسار لها بعد، فتُرفض بدل
+        # أن تُنتج رصيدًا مدينًا في حساب الالتزام.
+        if paid_duty > duty:
+            raise ValueError("الرسم المدفوع أكبر من المستحق — الفرق مقدمة لا سداد.")
+        if paid_vat > vat_amount:
+            raise ValueError("الضريبة المدفوعة أكبر من المستحقة — الفرق مقدمة لا سداد.")
+
         accrued = get_account(company, ACCRUED_EXPENSE_CODE)
         vat = get_account(company, VAT_CODE)
         lines = []
-        if declaration.vat_amount:
-            lines.append({"account": vat, "debit": declaration.vat_amount, "credit": Decimal("0")})
-        difference = declaration.duty_difference
-        if difference > 0:
-            lines.append(
-                {
-                    "account": get_or_create_account(company, CUSTOMS_DIFFERENCE_CODE),
-                    "debit": difference,
-                    "credit": Decimal("0"),
-                }
-            )
-        elif difference < 0:
-            lines.append(
-                {
-                    "account": get_or_create_account(company, CUSTOMS_DIFFERENCE_CODE),
-                    "debit": Decimal("0"),
-                    "credit": -difference,
-                }
-            )
-        credit_accrued = money(declaration.vat_amount + max(difference, Decimal("0")))
-        debit_accrued = -difference if difference < 0 else Decimal("0")
-        if debit_accrued:
-            lines.append({"account": accrued, "debit": debit_accrued, "credit": Decimal("0")})
-        if credit_accrued:
-            lines.append({"account": accrued, "debit": Decimal("0"), "credit": credit_accrued})
+        # الضريبة كما هي اليوم بالحرف: مدين 2100 بكاملها (مدخلات)، ودائن 2120
+        # بكاملها (مستحقة للجمارك) — ثم يُخصم المدفوع منها نقدًا. لا تغيير في
+        # قيد الضريبة ولا في الإقرار؛ التصحيح يخص الرسم والنقد فقط.
+        if vat_amount:
+            lines.append({"account": vat, "debit": vat_amount, "credit": Decimal("0")})
+            lines.append({"account": accrued, "debit": Decimal("0"), "credit": vat_amount})
+        # الرسم المستحق: مدين الحساب العابر (يُقاصّه الاستلام عند رسملته).
+        # كان مدين 2120، فيلتقي الطرفان على 2120 ثم يعود الاستلام فيدينه أو
+        # يدائنه مرة أخرى — فيتضاعف المستحق على المخلص بضعف الرسم.
+        if duty:
+            lines.append({"account": _customs_transit_account(company), "debit": duty, "credit": Decimal("0")})
+        paid_total = money(paid_duty + paid_vat)
+        if paid_total:
+            # حساب السداد من مستند البيان نفسه — لا حساب مخمَّن: قد يكون
+            # صندوقًا أو بنكًا أو حسابًا فرعيًا لكل بيان.
+            if declaration.treasury_account_id is None:
+                raise ValueError("حدد حساب السداد (خزينة/بنك) على البيان قبل ترحيله — المدفوع يُقيَّد نقدًا.")
+            treasury = declaration.treasury_account
+            if treasury.company_id != company.pk:
+                raise ValueError("حساب السداد لا ينتمي إلى هذه الشركة.")
+            if not treasury.is_active:
+                raise ValueError("حساب السداد غير نشط.")
+            if treasury.branch_id is not None and treasury.branch_id != declaration.shipment.branch_id:
+                raise ValueError("حساب السداد في فرع آخر — السداد يُقيَّد على خزينة فرع الشحنة.")
+            if treasury.currency_id is not None and treasury.currency_id != company.currency_id:
+                raise ValueError("حساب السداد بعملة أجنبية — سداد الجمارك بالعملة المحلية.")
+            # المدفوع يُخصم من الالتزام: مدين 2120 / دائن النقدية.
+            if paid_vat:
+                lines.append({"account": accrued, "debit": paid_vat, "credit": Decimal("0")})
+            lines.append({"account": treasury.account, "debit": Decimal("0"), "credit": paid_total})
+        # الباقي غير المدفوع (رسم + ضريبة) يبقى التزامًا ظاهرًا على 2120:
+        # صافي 2100 يبقى مدينًا بكامل ضريبة المدخلات، ولا تُقاصّ الالتزام
+        # غير المدفوع فيختفي من الدفاتر. 2120 بعد الاستلام يحمل: الرسم
+        # المتبقي + الضريبة غير المدفوعة (+ مستحقات التكاليف).
+        # الباقي غير المدفوع من الرسم يبقى التزامًا ظاهرًا على 2120.
+        unpaid_duty = money(duty - paid_duty)
+        if unpaid_duty:
+            lines.append({"account": accrued, "debit": Decimal("0"), "credit": unpaid_duty})
         # بيان بلا مبالغ (إعفاء كامل): مستند فسح لا مستند مالي — لا شيء
         # يُقيّد، لكنه يُعتمد ويُغلق بلا قيد. رفضُه كان يُبقي الشحنة ببيان
         # مسودة إلى الأبد، واستلامها يرفض بيانًا مسودة.
@@ -386,7 +443,8 @@ def post_customs_declaration(declaration_id, *, company, actor=None, branch_scop
             {
                 "event": "trade_customs_posted",
                 "journal_entry": entry.pk if entry is not None else None,
-                "difference": str(difference),
+                "paid_total": str(paid_total),
+                "unpaid_duty": str(unpaid_duty),
             },
         )
         return declaration

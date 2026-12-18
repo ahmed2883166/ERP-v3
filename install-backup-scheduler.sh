@@ -20,9 +20,11 @@ if [ "${1:-}" = "--check" ]; then
   if crontab -l 2>/dev/null | grep -q "erp-v3-insurance"; then
     echo "سطر cron أحداث التأمين موجود."
   else
-    echo "تنبيه: سطر cron أحداث التأمين غير موجود — شغّل هذا السكربت بدون --check."
+    echo "سطر cron أحداث التأمين غير موجود — شغّل هذا السكربت بدون --check."
+    INSURANCE_MISSING=1
   fi
   # الأمر نفسه لازم يكون موجود في الكود المنشور، وإلا الـcron بيفشل كل يوم بصمت.
+  INSURANCE_MISSING="${INSURANCE_MISSING:-0}"
   if ( cd "$ROOT/backend" && "$PYTHON" manage.py help apply_due_insurance_events >/dev/null 2>&1 ); then
     echo "الأمر apply_due_insurance_events متاح."
   else
@@ -30,7 +32,11 @@ if [ "${1:-}" = "--check" ]; then
     exit 1
   fi
   cd "$ROOT/backend" && "$PYTHON" manage.py run_scheduled_backups --check
-  exit $?
+  BACKUP_STATUS=$?
+  if [ "$INSURANCE_MISSING" = "1" ]; then
+    exit 1
+  fi
+  exit $BACKUP_STATUS
 fi
 
 ( crontab -l 2>/dev/null | grep -v "erp-v3-backups" | grep -v "erp-v3-insurance" ; echo "$LINE" ; echo "$INSURANCE_LINE" ) | crontab -

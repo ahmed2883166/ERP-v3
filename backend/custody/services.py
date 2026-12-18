@@ -2,10 +2,13 @@
 
 قاعدة التسوية (موثقة هنا لأنها حكم محاسبي، لا مجرد كود):
 - المتبقي B = مبلغ العهدة − ما غطّته التسويات المرحّلة.
-- سطور المصروفات E + المرتجع النقدي R: الجزء المغطى من المصروفات =
-  min(E, B − R)، وما زاد عنه مستحق للموظف (حساب 2200).
-- يُرفض المرتجع إن تجاوز المتبقي (R > B)، وتُرفض التسوية الفارغة
-  (E = 0 و R = 0)، وتُرفض تسوية عهدة مغلقة.
+- سطور المصروفات E + المرتجع النقدي R + العجز S: الجزء المغطى من
+  المصروفات = min(E, B − R − S)، وما زاد عنه مستحق للموظف (حساب 2200).
+- العجز S: ما ضاع/لم يُوثَّق من العهدة، يُحمَّل على الموظف ذمةً مدينة
+  (حساب 1150 سلف الموظفين) بسبب مكتوب إلزامًا، فيُقفل العهدة بدل
+  تعليقها إلى الأبد. لا يُقبل سالبًا ولا يتجاوز المتبقي مع المرتجع.
+- يُرفض المرتجع إن تجاوز المتبقي (R + S > B)، وتُرفض التسوية الفارغة
+  (E = 0 و R = 0 و S = 0)، وتُرفض تسوية عهدة مغلقة.
 - القيدان: قيد مصروفات (مدين المصروفات / دائن 1160 بالمغطى +
   دائن 2200 بالمستحق للموظف) + حركة خزينة مرتجع (مدين الخزينة /
   دائن 1160) إن وُجد مرتجع. العكس بقيد عكسي لا بحذف.
@@ -39,6 +42,9 @@ ZERO = Decimal("0")
 
 # شجرة حساب العهدة في الدليل: الجذر وفروعه.
 CUSTODY_ROOT = "1160"
+# العجز المحمّل على الموظف: ذمة مدينة عليه (سلف الموظفين) تُخصم من
+# مرتبه أو تُحصَّل — نفس حساب سلف الموظفين القائم في الدليل.
+EMPLOYEE_RECEIVABLE = "1150"
 
 
 def _money(value) -> Decimal:
@@ -203,14 +209,18 @@ def settle_custody(
     *,
     lines,
     returned_amount=ZERO,
+    shortage_amount=ZERO,
+    shortage_reason="",
     treasury_account=None,
     settlement_date=None,
     created_by=None,
     branch=None,
 ) -> CustodySettlement:
-    """تسوية عهدة بسطور مصروفات موثقة و/أو مرتجع نقدي.
+    """تسوية عهدة بسطور مصروفات موثقة و/أو مرتجع نقدي و/أو عجز محمّل.
 
     lines: قائمة dicts فيها expense_account (كائن) وamount وreceipt_ref.
+    shortage_amount: الجزء الضائع/غير الموثّق — يُقيَّد مدين 1150 / دائن
+    حساب العهدة، ويحتاج سببًا مكتوبًا؛ به تُقفل العهدة بدل تعليقها.
     branch: نطاق المستخدم المحدود بفرع؛ حساب الخزينة للمرتجع على فرع
     العهدة نفسه، فلا ترحّل تسوية واحدة قيد مصروفات على فرع ومرتجعًا
     نقديًا على فرع آخر.
@@ -237,6 +247,14 @@ def settle_custody(
     returned = _money(returned_amount or ZERO)
     if returned < 0:
         raise ValidationError("المبلغ المرتجع لا يمكن أن يكون سالبًا.")
+    shortage = _money(shortage_amount or ZERO)
+    if shortage < 0:
+        raise ValidationError("مبلغ العجز لا يمكن أن يكون سالبًا.")
+    shortage_reason = (shortage_reason or "").strip()
+    if shortage > 0 and not shortage_reason:
+        raise ValidationError("سبب العجز مطلوب — العجز يُحمَّل على الموظف ذمةً مدينة (1150) ويحتاج تبريرًا مكتوبًا.")
+    if shortage == 0 and shortage_reason:
+        raise ValidationError("سبب العجز مذكور بلا مبلغ عجز — أدخل مبلغ العجز أو امحُ السبب.")
     if returned > 0:
         _validate_treasury_account(locked.company, treasury_account)
         _assert_treasury_matches_employee_branch(locked.employee, treasury_account)
@@ -281,17 +299,17 @@ def settle_custody(
         )
         if duplicate is not None:
             raise ValidationError(f"مرجع الإيصال «{duplicate}» مسجّل في تسوية أخرى — لا يُصرف مرتين.")
-    if total_expenses == 0 and returned == 0:
-        raise ValidationError("التسوية فارغة — أدخل سطور مصروفات أو مبلغًا مرتجعًا.")
+    if total_expenses == 0 and returned == 0 and shortage == 0:
+        raise ValidationError("التسوية فارغة — أدخل سطور مصروفات أو مبلغًا مرتجعًا أو عجزًا محمّلًا.")
 
     remaining = locked.remaining_balance
-    if returned > remaining:
-        raise ValidationError(f"المبلغ المرتجع ({returned}) يتجاوز المتبقي من العهدة ({remaining}).")
-    covered = min(total_expenses, remaining - returned)
+    if returned + shortage > remaining:
+        raise ValidationError(f"المرتجع ({returned}) مع العجز ({shortage}) يتجاوز المتبقي من العهدة ({remaining}).")
+    covered = min(total_expenses, remaining - returned - shortage)
     payable = total_expenses - covered
 
     expense_journal = None
-    if total_expenses > 0:
+    if total_expenses > 0 or shortage > 0:
         journal_lines = [
             {
                 "account": account,
@@ -303,12 +321,14 @@ def settle_custody(
             }
             for account, amount, receipt_ref, cost_center in parsed_lines
         ]
-        if covered > 0:
+        if covered + shortage > 0:
             journal_lines.append(
                 {
                     "account": resolve_tree_account(locked.company, CUSTODY_ROOT, locked.ledger_account),
                     "debit": ZERO,
-                    "credit": covered,
+                    # المغطى من العهدة + العجز المحمّل عليها: كلاهما يُخرج
+                    # الرصيد الدائن لحساب العهدة فيُقفل الطرف.
+                    "credit": covered + shortage,
                     "description": f"تسوية عهدة {locked.employee.full_name_ar}",
                 }
             )
@@ -319,6 +339,17 @@ def settle_custody(
                     "debit": ZERO,
                     "credit": payable,
                     "description": f"مستحق للموظف {locked.employee.full_name_ar} — مصروفات موثقة زادت عن العهدة",
+                }
+            )
+        if shortage > 0:
+            # العجز ذمة على الموظف: مدين 1150 / دائن حساب العهدة — فيُغلق
+            # الطرف الدائن للعهدة ويبقى مبلغ العجز قابلًا للخصم من المرتب.
+            journal_lines.append(
+                {
+                    "account": get_or_create_account(locked.company, EMPLOYEE_RECEIVABLE),
+                    "debit": shortage,
+                    "credit": ZERO,
+                    "description": f"عجز عهدة {locked.employee.full_name_ar} — {shortage_reason}",
                 }
             )
         expense_journal = post_journal(
@@ -352,6 +383,8 @@ def settle_custody(
         covered_expense=covered,
         payable_amount=payable,
         returned_amount=returned,
+        shortage_amount=shortage,
+        shortage_reason=shortage_reason,
         treasury_account=treasury_account if returned > 0 else None,
         expense_journal=expense_journal,
         return_transaction=return_txn,
@@ -370,7 +403,7 @@ def settle_custody(
         ]
     )
 
-    new_remaining = remaining - covered - returned
+    new_remaining = remaining - covered - returned - shortage
     locked.status = Custody.Status.CLOSED if new_remaining == 0 else Custody.Status.PARTIALLY_SETTLED
     locked.save(update_fields=["status"])
     log_action(
@@ -380,7 +413,7 @@ def settle_custody(
         resource_type="custody_settlement",
         object_id=settlement.pk,
         label=f"تسوية عهدة {locked.employee.full_name_ar}",
-        details={"covered": str(covered), "returned": str(returned)},
+        details={"covered": str(covered), "returned": str(returned), "shortage": str(shortage)},
     )
     return settlement
 

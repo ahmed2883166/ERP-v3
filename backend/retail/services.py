@@ -454,27 +454,38 @@ def sales_return_ar_amount(sales_return) -> Decimal:
 
 
 def _sales_return_cash_refund_room(company, sales_return) -> Decimal:
-    """سقف الرد النقدي: ما حُصّل على الفاتورة الأصلية ناقص ما رُدّ نقدًا قبلها.
+    """سقف الرد النقدي: ما حُصّل **نقدًا** على الفاتورة الأصلية ناقص ما رُدّ نقدًا قبلها.
 
-    "محصّل" = الدفعات المباشرة + تخصيصات الإيصالات + تخصيصات الدفعات
-    المقدمة، بسقف مستحق الفاتورة الأصلي (صافي خصم المنبع). بلا هذا
-    السقف كان رد فاتورة آجلة لم تُحصّل يخرج نقدًا ويترك 1100 مدينًا
-    بالثمن كاملًا.
+    "محصّل نقدًا" = الدفعات النقدية + تخصيصات الإيصالات النقدية +
+    تخصيصات الدفعات المقدمة النقدية، بسقف مستحق الفاتورة الأصلي (صافي
+    خصم المنبع). بلا هذا السقف كان رد فاتورة آجلة لم تُحصّل يخرج نقدًا
+    ويترك 1100 مدينًا بالثمن كاملًا.
+
+    النقدية وحدها تُوسّع السقف: فاتورة 400 نقدي + 600 بنك كان مرتجعها
+    يُردّ 1,000 كاش من الدرج — نقد لم يدخل الدرج قط. الجزء البنكي يبقى
+    رصيدًا دائنًا للعميل يخصم 1100، أو يُردّ من البنك بمستند رد.
     """
     from django.db.models import F, Sum
     from django.db.models.functions import Coalesce
+
+    from treasury.models import TreasuryAccount
 
     invoice = sales_return.sales_invoice if sales_return.sales_invoice_id else None
     if invoice is None:
         return Decimal("0")
     owed = (invoice.total - (invoice.wht_amount or Decimal("0"))).quantize(CENT, rounding=ROUND_HALF_UP)
-    direct = SalesPayment.objects.filter(invoice=invoice).aggregate(total=Sum("amount"))["total"] or Decimal("0")
-    stored = ReceiptAllocation.objects.filter(invoice=invoice).filter(
+    cash_kind = TreasuryAccount.Kind.CASH
+    direct = SalesPayment.objects.filter(invoice=invoice, treasury_account__kind=cash_kind).aggregate(
+        total=Sum("amount")
+    )["total"] or Decimal("0")
+    stored = ReceiptAllocation.objects.filter(invoice=invoice, receipt__treasury_account__kind=cash_kind).filter(
         effective_linked_journal_q("receipt__treasury_transaction__journal_entry")
     ).aggregate(total=Sum(Coalesce(F("settled_base"), F("amount"))))["total"] or Decimal("0")
-    advances = CustomerAdvanceAllocation.objects.filter(invoice=invoice).filter(
-        effective_linked_journal_q("journal_entry")
-    ).aggregate(total=Sum(Coalesce(F("settled_base"), F("amount"))))["total"] or Decimal("0")
+    advances = CustomerAdvanceAllocation.objects.filter(
+        invoice=invoice, advance__treasury_account__kind=cash_kind
+    ).filter(effective_linked_journal_q("journal_entry")).aggregate(
+        total=Sum(Coalesce(F("settled_base"), F("amount")))
+    )["total"] or Decimal("0")
     collected = min(owed, direct + stored + advances)
     # ردود نقدية سابقة على نفس الفاتورة تستهلك السقف (وإلا تكرر الرد).
     already_refunded = SalesReturn.objects.filter(
@@ -1976,8 +1987,10 @@ def post_sales_invoice(
     if invoice.branch_id is not None and invoice.branch.company_id != invoice.company_id:
         raise ValueError("فرع الفاتورة لا يتبع شركة الفاتورة — اختر فرعًا من فروعها.")
     if pos:
-        if invoice.status != SalesInvoice.Status.DRAFT:
-            raise ValueError("لا يمكن ترحيل فاتورة ليست مسودة.")
+        # فاتورة نقطة البيع تُرحَّل من المسودة مباشرة، أو بعد اعتمادها من
+        # مستخدم آخر حين تجاوز خصمها حد الشركة مع منع الاعتماد الذاتي.
+        if invoice.status not in (SalesInvoice.Status.DRAFT, SalesInvoice.Status.APPROVED):
+            raise ValueError("لا يمكن ترحيل فاتورة ليست مسودة أو معتمدة.")
     elif invoice.status == SalesInvoice.Status.DRAFT and not invoice.company.sales_invoice_approval_required:
         # المسار المبسّط (افتراضي الشركات الجديدة): مسودة ← ترحيل مباشرة.
         # الاعتماد يبقى مطلوبًا فقط للشركة التي فتحت إعداد الاعتماد.
@@ -2906,6 +2919,37 @@ def preview_pos_sale(
 
 
 @transaction.atomic
+def _pos_discount_needs_second_approval(company, invoice) -> bool:
+    """خصم نقطة البيع فوق حد الشركة يحتاج اعتماد مستخدم آخر.
+
+    كاشير يملك retail:approve كان يخصم 9,000 من 10,000 ويرحّل الفاتورة
+    فورًا: الاعتماد الذاتي المقنّع بصلاحية. القاعدة القائمة (إعداد
+    الشركة prevent_self_approval، مفعّل افتراضيًا) تمنع أن يعتمد منشئ
+    المستند مستنده؛ فالفاتورة تتوقف «بانتظار الاعتماد» حتى يعتمدها
+    مستخدم آخر. الشركة التي تغلق الإعداد (محاسب واحد) تبقى على المسار
+    المبسّط: تُرحَّل فورًا.
+    """
+    from accounting.models import AccountingSettings
+    from core.models import Company
+
+    if invoice.created_by_id is None:
+        return False
+    enabled = Company.objects.filter(pk=company.pk).values_list("prevent_self_approval", flat=True).first()
+    if not enabled:
+        return False
+    limit = AccountingSettings.objects.filter(company=company).values_list("max_line_discount_pct", flat=True).first()
+    limit_pct = Decimal(str(limit)) if limit is not None else Decimal("10")
+    gross = Decimal("0")
+    discount = Decimal("0")
+    for line in invoice.lines.all():
+        gross += (line.quantity or Decimal("0")) * (line.unit_price or Decimal("0"))
+        discount += line.discount_amount or Decimal("0")
+    discount += invoice.discount_total or Decimal("0")
+    if gross <= 0:
+        return False
+    return discount > (gross * limit_pct / Decimal("100"))
+
+
 def pos_sale(
     *,
     company,
@@ -3062,6 +3106,27 @@ def pos_sale(
             ],
         },
     )
+    # خصم فوق حد الشركة + منع الاعتماد الذاتي: تتوقف الفاتورة بانتظار
+    # اعتماد مستخدم آخر بدل ترحيلها بيد منشئها (M-031).
+    if _pos_discount_needs_second_approval(company, invoice):
+        invoice.status = SalesInvoice.Status.PENDING_APPROVAL
+        invoice.save(update_fields=["status"])
+        log_action(
+            user=created_by,
+            company=company,
+            action="submit",
+            resource_type="sales_invoice",
+            object_id=invoice.pk,
+            branch=getattr(invoice, "branch", None),
+            label=display_number(invoice),
+            details={
+                "from_status": SalesInvoice.Status.DRAFT,
+                "to_status": SalesInvoice.Status.PENDING_APPROVAL,
+                "source": "pos",
+                "reason": "discount_above_company_limit",
+            },
+        )
+        return invoice
     return post_sales_invoice(invoice, created_by=created_by, pos=True, warehouse=warehouse, location=location)
 
 
@@ -3867,9 +3932,11 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
         refund_account = get_account(company, "1100")
     else:
         raise ValueError("المرتجع يحتاج عميلًا أو حساب خزينة لرد المبلغ.")
-    # الرد النقدي لا يتجاوز ما حُصّل على الفاتورة: الباقي رصيد مدين يخفّض
-    # 1100. فاتورة آجلة لم تُحصّل + مرتجع نقدي كامل كانت تُخرج النقد من
-    # الخزينة وتُبقي 1100 مدينًا بالثمن — العميل مطالب به والشركة ردّته.
+    # الرد النقدي لا يتجاوز ما حُصّل نقدًا على الفاتورة: الباقي رصيد مدين
+    # يخفّض 1100. فاتورة آجلة لم تُحصّل + مرتجع نقدي كامل كانت تُخرج النقد
+    # من الخزينة وتُبقي 1100 مدينًا بالثمن — العميل مطالب به والشركة ردّته.
+    # والتحصيل البنكي لا يُردّ من الدرج: فاتورة مختلطة (نقدي + بنك) كان
+    # مرتجعها يُردّ كله كاش ولو لم يدخل الدرج إلا جزء منه.
     cash_refund = Decimal("0")
     if sales_return.treasury_account is not None and ar_decrease > 0:
         cash_refund = min(ar_decrease, _sales_return_cash_refund_room(company, sales_return))

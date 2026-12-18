@@ -10,7 +10,7 @@ from accounting.services import get_account, seed_default_chart
 from core.models import User
 from core.services import create_company_with_setup
 from hr.models import Employee, EndOfServiceSettlement, PayrollComponent, PayrollResult
-from hr.services import seed_default_components, seed_default_ruleset, seed_egypt_tax_table
+from hr.services import assign_default_components, seed_default_components, seed_default_ruleset, seed_egypt_tax_table
 from modules.services import activate_core_modules
 from permissions.services import assign_role, seed_default_roles
 from treasury.models import TreasuryAccount
@@ -64,6 +64,9 @@ class MidMonthResignationTests(TestCase):
             termination_date=datetime.date(2027, 5, 15),
             status=Employee.Status.RESIGNED,
         )
+        # موظف مؤمَّن عليه لازم يكون له إسناد البندين النظاميين قبل أي احتساب
+        # (MH-005). الإنشاء المباشر من النموذج يتخطى perform_create، فنسندها هنا.
+        assign_default_components(self.employee)
         allowance = PayrollComponent.objects.create(
             company=self.company,
             code="HRA-T",

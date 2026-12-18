@@ -1,4 +1,4 @@
-# تشغيل ERP-v3 على الشبكة المحلية (Windows) — Docker Compose
+﻿# تشغيل ERP-v3 على الشبكة المحلية (Windows) — Docker Compose
 # الاستخدام: كليك يمين ← Run with PowerShell، أو: .\run-lan.ps1
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot

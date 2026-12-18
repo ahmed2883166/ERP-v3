@@ -1,4 +1,4 @@
-# تثبيت/فحص مجدول النسخ الاحتياطي على ويندوز (Task Scheduler).
+﻿# تثبيت/فحص مجدول النسخ الاحتياطي على ويندوز (Task Scheduler).
 # الاستخدام من مجلد البرنامج:
 #   powershell -ExecutionPolicy Bypass -File install-backup-scheduler.ps1          # تثبيت مهمة كل ساعة
 #   powershell -ExecutionPolicy Bypass -File install-backup-scheduler.ps1 -Check   # فحص فقط

@@ -1,4 +1,4 @@
-#requires -Version 5.1
+﻿#requires -Version 5.1
 <#
   تثبيت Admrail ERP v3 — بلا أسئلة.
 

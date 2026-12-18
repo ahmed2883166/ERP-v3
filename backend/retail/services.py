@@ -1955,6 +1955,35 @@ def _notify_invoice_creator(invoice: SalesInvoice, *, approved: bool, reason: st
     )
 
 
+def _allocatable_advances_total(invoice, *, limit):
+    """إجمالي المتبقي من دفعات العميل المقدمة القابلة للتخصيص التلقائي.
+
+    نفس شروط الاستهلاك عند الترحيل: نفس الشركة والفرع والعميل، بتاريخ
+    لا يلي تاريخ الفاتورة، غير معكوسة، وبلا قفل التخصيص التلقائي.
+    """
+    from retail.models import CustomerAdvance
+
+    total = Decimal("0")
+    advances = (
+        CustomerAdvance.objects.filter(
+            company=invoice.company,
+            branch=invoice.branch,
+            customer=invoice.customer,
+            advance_date__lte=invoice.invoice_date,
+        )
+        .exclude(status=CustomerAdvance.Status.REVERSED)
+        .filter(lock_auto_allocation=False)
+    )
+    for advance in advances:
+        remaining = advance.amount - advance.recognized_amount - advance.allocated_amount - advance.refunded_amount
+        if remaining <= 0:
+            continue
+        total += remaining
+        if total >= limit:
+            return limit
+    return total
+
+
 @transaction.atomic
 def check_credit_limit(invoice: SalesInvoice, *, allow_over_limit=False, actor=None) -> None:
     """فحص حد الائتمان قبل ترحيل بيع آجل — يرفض بصوت عالٍ عند التجاوز.
@@ -1977,7 +2006,12 @@ def check_credit_limit(invoice: SalesInvoice, *, allow_over_limit=False, actor=N
     outstanding = customer_outstanding(invoice.company, customer)
     # خصم المنبع لا يستحقه العميل علينا: يُخصم من الفاتورة قبل مقارنة
     # الحد، وإلا رُفضت فاتورة في حدود العميل بسبب مبلغ لن يُحصَّل.
-    new_total = outstanding + invoice.total - (invoice.wht_amount or Decimal("0"))
+    net_invoice = invoice.total - (invoice.wht_amount or Decimal("0"))
+    # الدفعات المقدمة القابلة للتخصيص التلقائي ستُستهلك على هذه الفاتورة
+    # عند الترحيل (consume_customer_advances_on_invoice)، فاحتساب كامل
+    # مبلغها ضمن المستحق يرفض بيعًا مغطى بالكامل بالمقدم.
+    advance_cover = _allocatable_advances_total(invoice, limit=net_invoice)
+    new_total = outstanding + net_invoice - advance_cover
     if new_total > customer.credit_limit:
         if allow_over_limit:
             log_action(
@@ -5180,6 +5214,10 @@ def create_opening_stock(
         created_by=created_by,
         warehouse=warehouse,
         batch=opening_batch,
+        # الطبقة بتاريخ الافتتاح لا بتاريخ الإدخال: رصيد افتتاحي مؤرخ في
+        # الماضي كان يدخل FIFO كأحدث طبقة فيُصرف بعد مشتريات لاحقة أقدم منه،
+        # وتكلفة البيع تصبح من الطبقة الخطأ.
+        movement_date=opening_date,
     )
     # أثر التتبع بعد نجاح حركة المخزون (نفس المعاملة الذرية): تشغيلة
     # بالكمية والتكلفة، أو سيريالات متاحة بعدد الوحدات.
@@ -5582,6 +5620,17 @@ def post_stock_adjustment(
                     line.product,
                     warehouse=resolved_wh,
                 )
+            # زيادة بلا تكلفة معروفة (صنف بلا طبقات ولا سعر شراء) كانت تُنشئ
+            # رصيدًا وطبقة بتكلفة صفر بلا قيد 1200/4200 — ثم يُباع الصنف
+            # بتكلفة صفر وربح وهمي. سعر صريح على البند يُقبل، وإلا يُرفض.
+            if unit_cost <= 0:
+                explicit_cost = line.unit_cost if (line.unit_cost or Decimal("0")) > 0 else Decimal("0")
+                if explicit_cost <= 0:
+                    raise ValueError(
+                        f"زيادة {line.product.name} ({diff}) بلا تكلفة معروفة — "
+                        "لا طبقات تكلفة ولا سعر شراء. أدخل سعر التكلفة صراحةً على بند التسوية قبل الترحيل."
+                    )
+                unit_cost = explicit_cost
             line.unit_cost = unit_cost
             line.save(update_fields=["unit_cost"])
             # زيادة تشغيلة: تُستلم في مخزنها (أكبر كمية من التشغيلة)

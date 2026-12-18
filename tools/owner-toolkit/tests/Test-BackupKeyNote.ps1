@@ -1,4 +1,4 @@
-﻿#requires -Version 5.1
+#requires -Version 5.1
 # ============================================================================
 # اختبارات ملاحظة مفتاح النسخ الاحتياطي.
 # لا تحتاج ويندوز ولا قاعدة بيانات ولا إنترنت:
@@ -56,7 +56,9 @@ try {
     $saved = Save-BackupKeyNoteFromEnv -Path $notePath -EnvPath $envPath
     Check "الملف اتعمل" { (Test-Path -LiteralPath $saved -PathType Leaf) }
     $text = [System.IO.File]::ReadAllText($saved)
-    Check "فيه المفتاح نفسه" { $text.Contains($key) }
+    Check "مش فيه المفتاح الكامل (تصميم مقصود)" { -not $text.Contains($key) }
+    Check "فيه تعريف المفتاح (أول ٤ وآخر ٤)" { $text.Contains($key.Substring(0, 4)) -and $text.Contains($key.Substring($key.Length - 4)) }
+    Check "فيه مكان المفتاح الكامل" { $text.Contains("المفتاح الكامل") }
     Check "فيه تاريخ الإنشاء" { $text -match "تاريخ الإنشاء: \d{4}-\d{2}-\d{2} \d{2}:\d{2}" }
     Check "فيه تحذير عربي" { $text.Contains("بيفك كل النسخ الاحتياطية") -and $text.Contains("متبعتوش") }
     Check "فيه اسم الجهاز" { $text -match "الجهاز:" }
@@ -69,10 +71,9 @@ try {
     $after = [System.IO.File]::ReadAllText($saved2)
     Check "نفس المسار" { $saved -eq $saved2 }
     Check "المفتاح ما اتغيّرش في .env" { (Get-BackupKeyForNote -EnvPath $envPath) -eq $key }
-    Check "سطر المفتاح نفسه في الملاحظة" {
-        $old = ($before -split "`r?`n" | Where-Object { $_ -eq $key })
-        $new = ($after -split "`r?`n" | Where-Object { $_ -eq $key })
-        ($old.Count -eq 1) -and ($new.Count -eq 1)
+    Check "سطر تعريف المفتاح كما هو" {
+        $masked = $key.Substring(0, 4) + "…" + $key.Substring($key.Length - 4)
+        ($before.Contains($masked)) -and ($after.Contains($masked))
     }
     Check "بقية السطور كما هي" {
         $strip = { param($t) (($t -split "`r?`n") | Where-Object { $_ -notmatch "^تاريخ الإنشاء:" }) -join "`n" }

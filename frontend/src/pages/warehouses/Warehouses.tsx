@@ -21,6 +21,8 @@ import {
 } from "./api";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
+import { RowActions } from "../../components/RowActions";
+import { StatusBadge } from "../../components/ui";
 
 export default function WarehousesPage() {
   const { user } = useAuth();
@@ -252,33 +254,38 @@ export default function WarehousesPage() {
                       <td>{w.code}</td>
                       <td>{w.name}</td>
                       <td>{w.branch_name ?? "—"}</td>
-                      <td>{w.is_transit ? "نعم" : "—"}</td>
-                      <td>{w.is_default ? "افتراضي" : "—"}</td>
-                      <td>{w.locations_count ?? 0}</td>
-                      <td>
-                        <Button variant="primary" size="sm" type="button" onClick={() => setExpandedId(expandedId === w.id ? null : w.id)}
+                      <td>{w.is_transit ? <StatusBadge tone="blue">عابر</StatusBadge> : "—"}</td>
+                      <td>{w.is_default ? <StatusBadge tone="green">افتراضي</StatusBadge> : "—"}</td>
+                      <td className="num">{w.locations_count ?? 0}</td>
+                      <td className="row-actions">
+                        <RowActions
+                          primary={
+                            <Button variant="outline-secondary" size="sm" type="button" onClick={() => setExpandedId(expandedId === w.id ? null : w.id)}
+                            >
+                              {expandedId === w.id ? "إخفاء المواقع" : "المواقع"}
+                            </Button>
+                          }
                         >
-                          {expandedId === w.id ? "إخفاء المواقع" : "المواقع"}
-                        </Button>{" "}
-                        {canEdit && !w.is_default && (
-                          <Button variant="primary" size="sm" type="button" onClick={async () => {
-                              await warehousesApi.setDefault(w.id);
-                              await reload();
-                            }}
-                          >
-                            تعيين افتراضيًا
-                          </Button>
-                        )}{" "}
-                        {canDelete && (
-                          <Button variant="danger" size="sm" type="button" onClick={async () => {
-                              if (!window.confirm(`حذف المخزن ${w.name}؟`)) return;
-                              await warehousesApi.remove(w.id);
-                              await reload();
-                            }}
-                          >
-                            حذف
-                          </Button>
-                        )}
+                          {canEdit && !w.is_default && (
+                            <Button variant="outline-secondary" size="sm" type="button" onClick={async () => {
+                                await warehousesApi.setDefault(w.id);
+                                await reload();
+                              }}
+                            >
+                              تعيين افتراضيًا
+                            </Button>
+                          )}
+                          {canDelete && (
+                            <Button variant="outline-danger" size="sm" type="button" onClick={async () => {
+                                if (!window.confirm(`حذف المخزن ${w.name}؟`)) return;
+                                await warehousesApi.remove(w.id);
+                                await reload();
+                              }}
+                            >
+                              حذف
+                            </Button>
+                          )}
+                        </RowActions>
                       </td>
                     </tr>
                     {expandedId === w.id && (

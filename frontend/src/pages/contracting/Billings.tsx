@@ -20,11 +20,13 @@ import {
   StatusPill,
   today,
   useContractingLookups,
+  useRowFilter,
 } from "./shared";
 import { DateInput } from "../../components/DateInput";
 import { DocumentHistoryPanel } from "../../components/DocumentHistory";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
+import { ListFilters } from "../../components/ListFilters";
 import { resolveDefaultBranch } from "../../hooks/useDefaultBranch";
 
 interface BillingLineDraft {
@@ -94,7 +96,12 @@ export default function BillingsPage() {
         project: projectFilter ? Number(projectFilter) : undefined,
       }),
     [companyId, projectFilter],
-  );
+  )
+  const { search, setSearch, filtered } = useRowFilter(list.data ?? [], (b) => [
+    b.display_number,
+    b.number,
+    b.project_name,
+  ]);;
 
   const boqItems = useLoad<BoqItem[]>(
     () =>
@@ -464,6 +471,13 @@ export default function BillingsPage() {
         <div style={{ marginBottom: "0.75rem" }}>
           <CreateLink className="btn btn-primary" to="/contracting/billings/new">+ مستخلص جديد</CreateLink>
         </div>
+        <ListFilters
+          search={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="ابحث برقم المستخلص أو اسم المشروع…"
+          count={filtered.length}
+          onClear={() => setSearch("")}
+        />
         <form className="form-grid" onSubmit={(e) => { e.preventDefault(); void refresh(); }}>
           <label className="field">
             <span>المشروع</span>
@@ -479,8 +493,12 @@ export default function BillingsPage() {
           <Loading />
         ) : list.error ? (
           <ErrorBox message={list.error} />
-        ) : (list.data ?? []).length === 0 ? (
-          <EmptyState title="لا توجد مستخلصات بعد." />
+        ) : filtered.length === 0 ? (
+          <EmptyState
+            title={
+              search.trim() ? "لا نتائج مطابقة للبحث." : "لا توجد مستخلصات بعد."
+            }
+          />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -490,24 +508,25 @@ export default function BillingsPage() {
                   <th>المشروع</th>
                   <th>التاريخ</th>
                   <th className="num">الإجمالي</th>
-                  <th className="num">المحجوز</th>
                   <th className="num">الصافي</th>
-                  <th className="num">المحصَّل</th>
                   <th className="num">المستحق</th>
                   <th>الحالة</th>
                   <th>إجراءات</th>
                 </tr>
               </thead>
               <tbody>
-                {(list.data ?? []).map((b) => (
+                {filtered.map((b) => (
                   <tr key={b.id} className={selected?.id === b.id ? "row-selected" : undefined}>
                     <td>{b.display_number ?? b.number}</td>
                     <td>{b.project_name ?? "—"}</td>
                     <td className="nowrap">{fmtDateDMY(b.billing_date)}</td>
                     <td className="num">{fmtMoney(b.amount)}</td>
-                    <td className="num">{fmtMoney(b.retention_amount)}</td>
-                    <td className="num">{fmtMoney(b.net_amount)}</td>
-                    <td className="num">{fmtMoney(b.collected)}</td>
+                    <td className="num">
+                      {fmtMoney(b.net_amount)}
+                      <div className="muted small">
+                        محجوز {fmtMoney(b.retention_amount)} · محصَّل {fmtMoney(b.collected)}
+                      </div>
+                    </td>
                     <td className="num">{fmtMoney(b.outstanding)}</td>
                     <td><StatusPill status={b.status} labels={BILLING_STATUS_AR} /></td>
                     <td>

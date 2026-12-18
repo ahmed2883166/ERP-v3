@@ -21,6 +21,7 @@ import {
 import { DateInput } from "../components/DateInput";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
+import { DocStatusBadge } from "./procurement/status";
 
 interface AdjLineDraft {
   product: string;
@@ -242,7 +243,7 @@ export default function AdjustmentsPage() {
                     <td>{a.number ?? a.id}</td>
                     <td className="nowrap">{fmtDateDMY(a.adjustment_date)}</td>
                     <td>{a.branch_name ?? "—"}</td>
-                    <td>{statusAr(a.status)}</td>
+                    <td><DocStatusBadge status={a.status} label={statusAr(a.status)} /></td>
                     <td>
                       {(a.lines ?? []).length === 0
                         ? "—"

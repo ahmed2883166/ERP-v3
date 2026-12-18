@@ -19,12 +19,13 @@ import { fmtDateDMY } from "../../dates";
 import {
   createSupplierRefund,
   listSupplierRefunds,
-  procStatusAr,
   supplierRefundAction,
   type SupplierRefund,
 } from "./api";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
+import { RowActions } from "../../components/RowActions";
+import { ProcStatusBadge } from "./status";
 import { EmptyState } from "../../components/EmptyState";
 
 export default function SupplierRefundsPage() {
@@ -296,8 +297,6 @@ export default function SupplierRefundsPage() {
                   <th>التاريخ</th>
                   <th>المورّد</th>
                   <th>المرتجع</th>
-                  <th>الطريقة</th>
-                  <th>الخزينة</th>
                   <th>المبلغ</th>
                   <th>المتبقي من المرتجع</th>
                   <th>الحالة</th>
@@ -309,26 +308,32 @@ export default function SupplierRefundsPage() {
                   <tr key={r.id}>
                     <td>{r.number ?? r.id}</td>
                     <td className="nowrap">{fmtDateDMY(r.refund_date)}</td>
-                    <td>{r.supplier_name ?? "—"}</td>
+                    <td>
+                      {r.supplier_name ?? "—"}
+                      <div className="muted small">
+                        {r.method === "BANK" ? "بنك" : "نقدي"} · {r.treasury_name ?? "—"}
+                      </div>
+                    </td>
                     <td>{r.return_number ?? r.purchase_return}</td>
-                    <td>{r.method === "BANK" ? "بنك" : "نقدي"}</td>
-                    <td>{r.treasury_name ?? "—"}</td>
                     <td className="num">{fmtMoney(r.amount)}</td>
                     <td className="num">{r.return_remaining ? fmtMoney(r.return_remaining) : "—"}</td>
-                    <td>{procStatusAr(r.status)}</td>
-                    <td>
-                      {r.status === "DRAFT" && canPost && (
-                        <Button variant="primary" size="sm" type="button" disabled={actions.busy(r.id, "post")} onClick={() => void doPost(r)}
-                        >
-                          ترحيل
-                        </Button>
-                      )}{" "}
-                      {r.status === "POSTED" && canReverse && (
-                        <Button variant="primary" size="sm" type="button" disabled={actions.busy(r.id, "reverse")} onClick={() => actions.act(r.id, "reverse", r.number)}
-                        >
-                          عكس
-                        </Button>
-                      )}
+                    <td><ProcStatusBadge status={r.status} /></td>
+                    <td className="row-actions">
+                      <RowActions
+                        primary={
+                          r.status === "DRAFT" && canPost ? (
+                            <Button variant="outline-primary" size="sm" type="button" disabled={actions.busy(r.id, "post")} onClick={() => void doPost(r)}
+                            >
+                              ترحيل
+                            </Button>
+                          ) : r.status === "POSTED" && canReverse ? (
+                            <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(r.id, "reverse")} onClick={() => actions.act(r.id, "reverse", r.number)}
+                            >
+                              عكس
+                            </Button>
+                          ) : null
+                        }
+                      />
                     </td>
                   </tr>
                 ))}

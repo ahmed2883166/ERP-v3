@@ -1,7 +1,7 @@
 // التكاليف الإضافية على المشتريات — Landed Cost (البند 5):
 // شحن/تخليص/جمارك تُوزَّع على بنود فاتورة شراء مرحّلة (بنسبة القيمة
 // أو الكمية) فترفع تكلفة المخزون الفعلية (FIFO/المتوسط).
-import { useState, type FormEvent } from "react";
+import { Fragment, useState, type FormEvent } from "react";
 import { useDefaultBranch } from "../../hooks/useDefaultBranch";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
@@ -20,7 +20,6 @@ import {
   createLandedCost,
   landedCostAction,
   listLandedCosts,
-  procStatusAr,
   type LandedCostDocument,
 } from "./api";
 import { readInput } from "../commercial";
@@ -28,6 +27,8 @@ import { fmtDateDMY } from "../../dates";
 import { COST_METHOD_AR, labelOf } from "../../labels";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
+import { RowActions } from "../../components/RowActions";
+import { ProcStatusBadge } from "./status";
 import { EmptyState } from "../../components/EmptyState";
 
 interface CostLineDraft {
@@ -309,36 +310,43 @@ export default function LandedCostsPage() {
               </thead>
               <tbody>
                 {(list.data ?? []).map((d) => (
-                  <>
-                    <tr key={d.id}>
+                  <Fragment key={d.id}>
+                    <tr>
                       <td>{d.number ?? d.id}</td>
                       <td className="nowrap">{fmtDateDMY(d.document_date)}</td>
                       <td>{d.invoice_number ?? d.purchase_invoice}</td>
                       <td>{d.supplier_name ?? "—"}</td>
                       <td>{d.allocation_basis === "QUANTITY" ? "بنسبة الكمية" : "بنسبة القيمة"}</td>
                       <td className="num">{fmtMoney(d.total_amount)}</td>
-                      <td>{procStatusAr(d.status)}</td>
-                      <td>
-                        <Button variant="primary" size="sm" type="button" onClick={() => setExpandedId(expandedId === d.id ? null : d.id)}
+                      <td><ProcStatusBadge status={d.status} /></td>
+                      <td className="row-actions">
+                        <RowActions
+                          primary={
+                            <>
+                              {d.status === "DRAFT" && canPost && (
+                                <Button variant="outline-primary" size="sm" type="button" disabled={actions.busy(d.id, "post")} onClick={() => void doPost(d)}
+                                >
+                                  ترحيل
+                                </Button>
+                              )}
+                              {d.status === "POSTED" && canReverse && (
+                                <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(d.id, "reverse")} onClick={() => actions.act(d.id, "reverse", d.number)}
+                                >
+                                  عكس
+                                </Button>
+                              )}
+                            </>
+                          }
                         >
-                          {expandedId === d.id ? "إخفاء" : "التوزيع"}
-                        </Button>{" "}
-                        {d.status === "DRAFT" && canPost && (
-                          <Button variant="primary" size="sm" type="button" disabled={actions.busy(d.id, "post")} onClick={() => void doPost(d)}
+                          <Button variant="outline-secondary" size="sm" type="button" onClick={() => setExpandedId(expandedId === d.id ? null : d.id)}
                           >
-                            ترحيل
+                            {expandedId === d.id ? "إخفاء التوزيع" : "التوزيع"}
                           </Button>
-                        )}{" "}
-                        {d.status === "POSTED" && canReverse && (
-                          <Button variant="primary" size="sm" type="button" disabled={actions.busy(d.id, "reverse")} onClick={() => actions.act(d.id, "reverse", d.number)}
-                          >
-                            عكس
-                          </Button>
-                        )}
+                        </RowActions>
                       </td>
                     </tr>
                     {expandedId === d.id && (
-                      <tr key={`${d.id}-detail`}>
+                      <tr>
                         <td colSpan={8}>
                           <h4>بنود التكلفة</h4>
                           <p className="muted">
@@ -378,7 +386,7 @@ export default function LandedCostsPage() {
                         </td>
                       </tr>
                     )}
-                  </>
+                  </Fragment>
                 ))}
               </tbody>
             </table>

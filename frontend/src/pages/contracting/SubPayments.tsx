@@ -14,10 +14,12 @@ import {
   StatusPill,
   today,
   useContractingLookups,
+  useRowFilter,
 } from "./shared";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
+import { ListFilters } from "../../components/ListFilters";
 
 export default function SubPaymentsPage() {
   const { hasPerm } = usePermissions();
@@ -44,6 +46,7 @@ export default function SubPaymentsPage() {
     () => contractingApi.subPayments.list(companyId ?? 0),
     [companyId],
   );
+  const { search, setSearch, filtered } = useRowFilter(list.data ?? []);
 
   const refresh = async () => {
     list.setData(await contractingApi.subPayments.list(companyId ?? 0));
@@ -191,12 +194,21 @@ export default function SubPaymentsPage() {
           <CreateLink className="btn btn-primary" to="/contracting/sub-payments/new">+ دفعة جديدة</CreateLink>
         </div>
         <ErrorBox message={actionError} />
+        <ListFilters
+          search={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="ابحث برقم الدفعة أو المقاول…"
+          count={filtered.length}
+          onClear={() => setSearch("")}
+        />
         {list.loading ? (
           <Loading />
         ) : list.error ? (
           <ErrorBox message={list.error} />
-        ) : (list.data ?? []).length === 0 ? (
-          <EmptyState title="لا توجد مدفوعات بعد." />
+        ) : filtered.length === 0 ? (
+          <EmptyState
+            title={search.trim() ? "لا نتائج مطابقة للبحث." : "لا توجد مدفوعات بعد."}
+          />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -214,7 +226,7 @@ export default function SubPaymentsPage() {
                 </tr>
               </thead>
               <tbody>
-                {(list.data ?? []).map((p) => (
+                {filtered.map((p) => (
                   <tr key={p.id}>
                     <td>{p.number ?? "—"}</td>
                     <td>{p.contract_number ?? p.contract}</td>

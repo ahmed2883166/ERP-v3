@@ -21,6 +21,7 @@ import { DocumentChatter } from "../../components/DocumentChatter";
 import { AttachmentsCard } from "../../components/Attachments";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad, type BadgeTone, CreateLink } from "../../components/ui";
+import { Button } from "../../components/Button";
 import { usePermissions } from "../../permissions";
 import { todayISO } from "../../dates";
 import { PrintDocumentButton } from "../../components/PrintDocumentButton";
@@ -45,7 +46,7 @@ const CLAIM_REVERSIBLE = ["APPROVED", "PARTIAL", "SETTLED"];
 
 /** زر العكس: يُعطّل برسالة توضيحية عندما يكون المستند مخصومًا في تسوية (لا يُعكس إلا بعد عكسها). */
 function ReverseButton({ disabledReason, onClick }: { disabledReason?: string; onClick: () => void }) {
-  return <button type="button" className="btn btn-sm btn-outline-danger" disabled={Boolean(disabledReason)} title={disabledReason} onClick={onClick}>عكس</button>;
+  return <Button plain type="button" className="btn btn-sm btn-outline-danger" disabled={Boolean(disabledReason)} title={disabledReason} onClick={onClick}>عكس</Button>;
 }
 
 /** نافذة تأكيد العكس — بنفس تنسيق erp-modal المستخدم في اعتماد الجرد وطباعة المستندات. */
@@ -61,8 +62,8 @@ function ReverseDialog({ id, title, summary, effects, confirmLabel, busy, error,
         <ul className="muted small">{effects.map((line) => <li key={line}>{line}</li>)}</ul>
         <ErrorBox message={error} />
         <div className="erp-modal-actions">
-          <button className="btn btn-danger" type="button" disabled={busy} onClick={onConfirm}>{busy ? "جارٍ العكس…" : confirmLabel}</button>
-          <button className="btn" type="button" disabled={busy} onClick={onCancel}>إلغاء</button>
+          <Button plain className="btn btn-danger" type="button" disabled={busy} onClick={onConfirm}>{busy ? "جارٍ العكس…" : confirmLabel}</Button>
+          <Button plain className="btn" type="button" disabled={busy} onClick={onCancel}>إلغاء</Button>
         </div>
       </div>
     </div>
@@ -173,7 +174,7 @@ function InvoiceAdjustmentItemsCard({ companyId, customers }: { companyId: numbe
     </div>
     {adj.loading ? <Loading /> : adj.items.length === 0
       ? <p>{customerFilter ? "لا بنود إضافات أو خصومات لهذه الشركة بعد — يمكن إضافتها من حساب لديه صلاحية الإنشاء." : "لا بنود بعد — اختر الشركة ويمكن إضافتها من حساب لديه صلاحية الإنشاء."}</p>
-      : <div className="table-wrap"><table className="table"><thead><tr><th>الشركة</th><th>البند</th><th>النوع</th><th>الحساب</th><th>الحساب المقابل</th><th>ضريبة %</th><th>افتراضي؟</th><th>الترتيب</th><th>الحالة</th>{(canEdit || canDelete) && <th></th>}</tr></thead><tbody>
+      : <div className="table-wrap"><table className="table"><thead><tr><th>الشركة</th><th>البند</th><th>النوع</th><th>الحساب</th><th>الحساب المقابل</th><th>ضريبة %</th><th>افتراضي؟</th><th>الترتيب</th><th>الحالة</th>{(canEdit || canDelete) && <th>إجراءات</th>}</tr></thead><tbody>
         {adj.items.map((item) => <tr key={item.id}>
           <td><strong>{item.customer_name || "—"}</strong></td><td>{item.name}</td>
           <td><StatusBadge tone={item.kind === "DEDUCTION" ? "red" : "green"}>{adjKindLabel(item.kind)}</StatusBadge></td>
@@ -181,9 +182,9 @@ function InvoiceAdjustmentItemsCard({ companyId, customers }: { companyId: numbe
           <td>{item.apply_by_default ? "يُطبق تلقائيًا" : "اختياري"}</td><td>{item.sort_order ?? 0}</td>
           <td><StatusBadge tone={item.is_active !== false ? "green" : "grey"}>{item.is_active !== false ? "نشط" : "موقوف"}</StatusBadge></td>
           {(canEdit || canDelete) && <td style={{ whiteSpace: "nowrap" }}>
-            {canEdit && <><button type="button" className="btn btn-sm btn-outline-primary" onClick={() => startEdit(item)}>تعديل</button>{" "}
-            <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => void run(() => apiPatch(`/logistics/invoice-adjustment-items/${item.id}/`, { is_active: item.is_active === false }), item.is_active === false ? "تم تفعيل البند" : "تم إيقاف البند")}>{item.is_active === false ? "تفعيل" : "إيقاف"}</button></>}{" "}
-            {canDelete && <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => { if (window.confirm(`حذف بند «${item.name}» نهائيًا؟`)) void run(() => apiDelete(`/logistics/invoice-adjustment-items/${item.id}/`), "تم حذف البند"); }}>حذف</button>}
+            {canEdit && <><Button plain type="button" className="btn btn-sm btn-outline-primary" onClick={() => startEdit(item)}>تعديل</Button>{" "}
+            <Button plain type="button" className="btn btn-sm btn-outline-secondary" onClick={() => void run(() => apiPatch(`/logistics/invoice-adjustment-items/${item.id}/`, { is_active: item.is_active === false }), item.is_active === false ? "تم تفعيل البند" : "تم إيقاف البند")}>{item.is_active === false ? "تفعيل" : "إيقاف"}</Button></>}{" "}
+            {canDelete && <Button plain type="button" className="btn btn-sm btn-outline-danger" onClick={() => { if (window.confirm(`حذف بند «${item.name}» نهائيًا؟`)) void run(() => apiDelete(`/logistics/invoice-adjustment-items/${item.id}/`), "تم حذف البند"); }}>حذف</Button>}
           </td>}</tr>)}
       </tbody></table></div>}
     {(editingId ? canEdit : canCreate) && <>
@@ -199,8 +200,8 @@ function InvoiceAdjustmentItemsCard({ companyId, customers }: { companyId: numbe
       <Field label="ترتيب العرض" type="number" step="1" value={form.sort_order} onChange={(v) => setForm({ ...form, sort_order: v })} />
       <label><input type="checkbox" checked={Boolean(form.apply_by_default)} onChange={(e) => setForm({ ...form, apply_by_default: e.target.checked })} /> يُطبق تلقائيًا عند فوترة بوالص هذه الشركة</label>
       <label><input type="checkbox" checked={Boolean(form.is_active)} onChange={(e) => setForm({ ...form, is_active: e.target.checked })} /> نشط</label>
-      <button type="submit" className="btn btn-primary">{editingId ? "حفظ التعديل" : "إضافة البند"}</button>
-      {editingId && <button type="button" className="btn btn-outline-secondary" onClick={() => { setEditingId(null); setForm({ ...blank, customer: customerFilter }); }}>إلغاء التعديل</button>}
+      <Button plain type="submit" className="btn btn-primary">{editingId ? "حفظ التعديل" : "إضافة البند"}</Button>
+      {editingId && <Button plain type="button" className="btn btn-outline-secondary" onClick={() => { setEditingId(null); setForm({ ...blank, customer: customerFilter }); }}>إلغاء التعديل</Button>}
     </form></>}
   </Card>;
 }
@@ -384,7 +385,7 @@ export function WaybillsPage() {
     {isNew && <Card title="بيانات البوليصة">
       <form onSubmit={create} className="form-grid">
         <WaybillFields form={form} setForm={setForm} common={common} />
-        <button type="submit" className="btn btn-primary" disabled={!canCreate}>إنشاء بوليصة</button>
+        <Button plain type="submit" className="btn btn-primary" disabled={!canCreate}>إنشاء بوليصة</Button>
         <Link className="btn btn-outline-secondary" to="/logistics/waybills">رجوع للقائمة</Link>
       </form>
     </Card>}
@@ -404,7 +405,7 @@ export function WaybillsPage() {
           : !allSelectedVisible
             ? <p>بعض البوالص المختارة خارج القائمة المعروضة حاليًا، فستُطبق بنود الإضافات والخصومات الافتراضية لشركتها تلقائيًا.</p>
             : adj.loading ? <Loading />
-            : adj.error ? <div><ErrorBox message={adj.error} /><button type="button" className="btn btn-sm btn-outline-primary" onClick={adj.reload}>إعادة تحميل البنود</button></div>
+            : adj.error ? <div><ErrorBox message={adj.error} /><Button plain type="button" className="btn btn-sm btn-outline-primary" onClick={adj.reload}>إعادة تحميل البنود</Button></div>
             : adjItems.length === 0
               ? <p>لا بنود إضافات أو خصومات معرّفة لهذه الشركة (تُعرّف من صفحة أسعار خطوط السير وبيانات الشركات).</p>
               : <>
@@ -425,9 +426,9 @@ export function WaybillsPage() {
                   })}
                 </tbody></table></div>
               </>}
-        <button type="button" className="btn btn-primary" disabled={!canPost || invoiceShipperIds.length > 1 || (allSelectedVisible && (adj.loading || Boolean(adj.error)))} onClick={createInvoice}>فوترة البوالص المختارة لشركة واحدة ({invoiceIds.length})</button>
+        <Button plain type="button" className="btn btn-primary" disabled={!canPost || invoiceShipperIds.length > 1 || (allSelectedVisible && (adj.loading || Boolean(adj.error)))} onClick={createInvoice}>فوترة البوالص المختارة لشركة واحدة ({invoiceIds.length})</Button>
       </div>}
-      {list.loading ? <Loading /> : <div className="table-wrap"><table className="table"><thead><tr>{canPost && <th>فوترة</th>}<th>البوليصة</th><th>الشركة المشحون لها</th><th>الخط</th><th className="num">الإجمالي</th><th>الحالة</th><th></th></tr></thead><tbody>
+      {list.loading ? <Loading /> : <div className="table-wrap"><table className="table"><thead><tr>{canPost && <th>فوترة</th>}<th>البوليصة</th><th>الشركة المشحون لها</th><th>الخط</th><th className="num">الإجمالي</th><th>الحالة</th><th>إجراءات</th></tr></thead><tbody>
               {(list.data ?? []).length === 0 && (
                 <TableEmpty colSpan={canPost ? 7 : 6} text="لا توجد بيانات بعد." />
               )}
@@ -436,27 +437,27 @@ export function WaybillsPage() {
           <td>{docNumber(w)}</td><td>{w.shipper_name}</td><td>{w.origin} ← {w.destination}</td>
           <td className="num"><strong>{money(w.grand_total)}</strong></td>
           <td><StatusBadge tone={tone(w.status)}>{w.status_display}</StatusBadge></td>
-          <td><PrintDocumentButton docType="waybill" id={w.id} /> <button type="button" className="btn btn-sm btn-outline-primary" onClick={()=>setSelected(w)}>فتح</button></td></tr>)}
+          <td><PrintDocumentButton docType="waybill" id={w.id} /> <Button plain type="button" className="btn btn-sm btn-outline-primary" onClick={()=>setSelected(w)}>فتح</Button></td></tr>)}
       </tbody></table></div>}
     </Card>
     {selected && <Card title={`بوليصة ${docNumber(selected)} — ${selected.shipper_name}`}>
       <p><strong>الشركة:</strong> {selected.shipper_name} · <strong>المندوب:</strong> {selected.delegate_name || "—"} · <strong>صاحب العربية:</strong> {selected.owner_name} · <strong>الخط:</strong> {selected.origin} ← {selected.destination} · <strong>سعر الشركة:</strong> {money(selected.client_price)}{selected.price_overridden ? " (معدّل يدويًا)" : ""} · <strong>مجموع الإضافات:</strong> {money(selected.additions_subtotal)} · <strong>الربح:</strong> {money(selected.profit_amount)}</p>
       <p>سعر الشركة {money(selected.client_price)} · سعر صاحب العربية {money(selected.owner_price)} · {selected.pricing_mode_display} · العمولة {money(selected.commission_amount)} · الربح {money(selected.profit_amount)} · مستحق صاحب العربية قبل الخصومات {money(selected.owner_gross)}</p>
       <div style={{display:"flex",gap:".5rem",flexWrap:"wrap"}}>
-        {canEdit && selected.status==="DRAFT" && <button type="button" className="btn btn-sm btn-outline-primary" onClick={startWaybillEdit}>تعديل</button>}
-        {canEdit && selected.status==="DRAFT" && <button type="button" className="btn btn-sm btn-primary" onClick={()=>{if(!window.confirm(`تأكيد البوليصة ${docNumber(selected)}؟ التأكيد يُغلقها ويجعلها قابلة للتحميل والتسليم.`))return;void act(()=>apiPost(`/logistics/waybills/${selected.id}/confirm/`,{}),"تم التأكيد",selected.id);}}>تأكيد</button>}
-        {canEdit && selected.status==="CONFIRMED" && <button type="button" className="btn btn-sm btn-primary" onClick={()=>void act(()=>apiPost(`/logistics/waybills/${selected.id}/start-transit/`,{}),"البوليصة في الطريق",selected.id)}>بدء الرحلة</button>}
+        {canEdit && selected.status==="DRAFT" && <Button plain type="button" className="btn btn-sm btn-outline-primary" onClick={startWaybillEdit}>تعديل</Button>}
+        {canEdit && selected.status==="DRAFT" && <Button plain type="button" className="btn btn-sm btn-primary" onClick={()=>{if(!window.confirm(`تأكيد البوليصة ${docNumber(selected)}؟ التأكيد يُغلقها ويجعلها قابلة للتحميل والتسليم.`))return;void act(()=>apiPost(`/logistics/waybills/${selected.id}/confirm/`,{}),"تم التأكيد",selected.id);}}>تأكيد</Button>}
+        {canEdit && selected.status==="CONFIRMED" && <Button plain type="button" className="btn btn-sm btn-primary" onClick={()=>void act(()=>apiPost(`/logistics/waybills/${selected.id}/start-transit/`,{}),"البوليصة في الطريق",selected.id)}>بدء الرحلة</Button>}
         {canPost && selected.status==="IN_TRANSIT" && ownerExtrasPaidByUs.length>0 && <Select label="خزينة دفع المصروفات المدفوعة عن صاحب العربية" value={deliverTreasury} onChange={setDeliverTreasury} options={(common.treasury.data??[]).map((t)=>({id:t.id,name:t.name}))}/>}
-        {canPost && selected.status==="IN_TRANSIT" && <button type="button" className="btn btn-sm btn-success" onClick={()=>{if(ownerExtrasPaidByUs.length>0&&!deliverTreasury){setError("البوليصة فيها مصروفات دفعتها الشركة عن صاحب العربية — اختر خزينة الصرف قبل التسليم.");return;}if(!window.confirm(`تسليم البوليصة ${docNumber(selected)} بتاريخ ${fmtDateDMY(today())}؟ التسليم يُثبت مستحق صاحب العربية ويفتح البوليصة للفوترة.`))return;void act(()=>apiPost(`/logistics/waybills/${selected.id}/deliver/`,{delivery_date:today(),...(deliverTreasury?{treasury_account:Number(deliverTreasury)}:{})}),"تم التسليم وإثبات مستحق صاحب العربية",selected.id);}}>تسليم</button>}
-        {canEdit && ["DRAFT","CONFIRMED"].includes(selected.status) && <button type="button" className="btn btn-sm btn-outline-danger" onClick={()=>{if(!window.confirm("إلغاء البوليصة؟ الملغاة لا تُفوتر ولا تدخل التسويات."))return;void act(()=>apiPost(`/logistics/waybills/${selected.id}/cancel/`,{}),"تم الإلغاء",selected.id);}}>إلغاء</button>}
-        {canPost && selected.sales_invoice && <button type="button" className="btn btn-sm btn-outline-secondary" onClick={()=>void act(()=>apiPost(`/logistics/waybills/${selected.id}/release-invoice/`,{}),"تم فك ربط الفاتورة إن كانت محذوفة/معكوسة",selected.id)}>فك ربط فاتورة {selected.invoice_number}</button>}
+        {canPost && selected.status==="IN_TRANSIT" && <Button plain type="button" className="btn btn-sm btn-success" onClick={()=>{if(ownerExtrasPaidByUs.length>0&&!deliverTreasury){setError("البوليصة فيها مصروفات دفعتها الشركة عن صاحب العربية — اختر خزينة الصرف قبل التسليم.");return;}if(!window.confirm(`تسليم البوليصة ${docNumber(selected)} بتاريخ ${fmtDateDMY(today())}؟ التسليم يُثبت مستحق صاحب العربية ويفتح البوليصة للفوترة.`))return;void act(()=>apiPost(`/logistics/waybills/${selected.id}/deliver/`,{delivery_date:today(),...(deliverTreasury?{treasury_account:Number(deliverTreasury)}:{})}),"تم التسليم وإثبات مستحق صاحب العربية",selected.id);}}>تسليم</Button>}
+        {canEdit && ["DRAFT","CONFIRMED"].includes(selected.status) && <Button plain type="button" className="btn btn-sm btn-outline-danger" onClick={()=>{if(!window.confirm("إلغاء البوليصة؟ الملغاة لا تُفوتر ولا تدخل التسويات."))return;void act(()=>apiPost(`/logistics/waybills/${selected.id}/cancel/`,{}),"تم الإلغاء",selected.id);}}>إلغاء</Button>}
+        {canPost && selected.sales_invoice && <Button plain type="button" className="btn btn-sm btn-outline-secondary" onClick={()=>void act(()=>apiPost(`/logistics/waybills/${selected.id}/release-invoice/`,{}),"تم فك ربط الفاتورة إن كانت محذوفة/معكوسة",selected.id)}>فك ربط فاتورة {selected.invoice_number}</Button>}
       </div>
       <h3>إضافات</h3>
-      <div className="table-wrap"><table className="table"><thead><tr><th>النوع</th><th>البيان</th><th>التاريخ</th><th>المبلغ</th><th>يتحمله</th><th>دفعها</th><th>التعويض</th><th>إيصال</th><th></th></tr></thead><tbody>
+      <div className="table-wrap"><table className="table"><thead><tr><th>النوع</th><th>البيان</th><th>التاريخ</th><th>المبلغ</th><th>يتحمله</th><th>دفعها</th><th>التعويض</th><th>إيصال</th><th>إجراءات</th></tr></thead><tbody>
         {(selected.additions ?? selected.extra_charges ?? []).map((a: Row)=><tr key={a.id}><td className="nowrap">{a.kind_display}</td><td>{a.description}</td><td>{fmtDateDMY(a.charge_date)}</td><td className="num">{money(a.amount)}</td><td>{a.bearer_display}</td><td>{a.paid_by_display}</td><td>{a.reimburse_to_display}</td><td>{a.receipt_download_url
-            ? <button type="button" className="btn btn-sm btn-outline-secondary" title={a.receipt_name ?? ""} onClick={()=>{void apiDownloadFrom(a.receipt_download_url, a.receipt_name || `إيصال-${a.id}`).catch((e: unknown)=>setError(e instanceof Error ? e.message : "تعذّر تنزيل الإيصال"));}}>عرض الإيصال</button>
-            : "—"}</td><td>{canDelete && !["DELIVERED","INVOICED","SETTLED","CANCELLED"].includes(selected.status) && <button type="button" className="btn btn-sm btn-outline-danger" onClick={()=>void act(()=>apiDelete(`/logistics/waybill-additions/${a.id}/`),"تم حذف الإضافة",selected.id)}>حذف</button>}
-            {" "}<button type="button" className="btn btn-sm btn-outline-secondary" onClick={()=>setAttachAddition(attachAddition?.id === a.id ? null : a)}>{attachAddition?.id === a.id ? "إخفاء المرفقات" : "مرفقات"}</button></td></tr>)}
+            ? <Button plain type="button" className="btn btn-sm btn-outline-secondary" title={a.receipt_name ?? ""} onClick={()=>{void apiDownloadFrom(a.receipt_download_url, a.receipt_name || `إيصال-${a.id}`).catch((e: unknown)=>setError(e instanceof Error ? e.message : "تعذّر تنزيل الإيصال"));}}>عرض الإيصال</Button>
+            : "—"}</td><td>{canDelete && !["DELIVERED","INVOICED","SETTLED","CANCELLED"].includes(selected.status) && <Button plain type="button" className="btn btn-sm btn-outline-danger" onClick={()=>void act(()=>apiDelete(`/logistics/waybill-additions/${a.id}/`),"تم حذف الإضافة",selected.id)}>حذف</Button>}
+            {" "}<Button plain type="button" className="btn btn-sm btn-outline-secondary" onClick={()=>setAttachAddition(attachAddition?.id === a.id ? null : a)}>{attachAddition?.id === a.id ? "إخفاء المرفقات" : "مرفقات"}</Button></td></tr>)}
       </tbody></table></div>
       <p><strong>مجموع الإضافات: {money(selected.additions_subtotal)}</strong> · إضافات على الشركة {money(selected.extras_client)} · علينا {money(selected.extras_user)} · على صاحب العربية {money(selected.extras_owner)}</p>
       <p><strong>الإجمالي على الشركة شامل الإضافات: {money(selected.grand_total)}</strong></p>
@@ -468,7 +469,7 @@ export function WaybillsPage() {
         <label>يتحمله<select value={addition.bearer} onChange={(e)=>setAddition({...addition,bearer:e.target.value})}><option value="CLIENT">الشركة — يظهر في فاتورتها ويعوّض في التسوية</option><option value="USER">نحن — يعوّض في التسوية وينقص الربح</option><option value="OWNER">صاحب العربية — خصم موثق بلا تعويض</option></select></label>
         <label>دفعها<select value={addition.paid_by} onChange={(e)=>setAddition({...addition,paid_by:e.target.value})}><option value="DRIVER">السائق</option><option value="OWNER">صاحب العربية</option><option value="USER">نحن</option><option value="CLIENT">الشركة</option></select></label>
         <label>إيصال/مرفق<input type="file" onChange={(e)=>setReceipt(e.target.files?.[0] ?? null)} /></label>
-        <button type="submit" className="btn btn-primary">إضافة إلى الإضافات</button>
+        <Button plain type="submit" className="btn btn-primary">إضافة إلى الإضافات</Button>
       </form>}
       <DocumentChatter endpoint={`/logistics/waybills/${selected.id}/history/`} title="سجل البوليصة" />
       <AttachmentsCard model="logistics.waybill" objectId={selected.id} title="مرفقات البوليصة" />
@@ -483,8 +484,8 @@ export function WaybillsPage() {
     {canEdit && editWaybill && selected && <Card title={`تعديل البوليصة ${docNumber(selected)}`}>
       <form onSubmit={saveWaybillEdit} className="form-grid">
         <WaybillFields form={form} setForm={setForm} common={common} />
-        <button type="submit" className="btn btn-primary">حفظ التعديل</button>
-        <button type="button" className="btn btn-outline-secondary" onClick={()=>setEditWaybill(false)}>إلغاء</button>
+        <Button plain type="submit" className="btn btn-primary">حفظ التعديل</Button>
+        <Button plain type="button" className="btn btn-outline-secondary" onClick={()=>setEditWaybill(false)}>إلغاء</Button>
       </form>
     </Card>}
     </>}
@@ -566,24 +567,24 @@ export function RoutePricesPage() {
       <Select label="من (بلد)" required value={price.from_city} onChange={(v) => setPrice({ ...price, from_city: v })} options={(common.cities.data ?? []).map((c) => ({ id: c.id, name: c.name }))} /><Select label="إلى (بلد)" required value={price.to_city} onChange={(v) => setPrice({ ...price, to_city: v })} options={(common.cities.data ?? []).map((c) => ({ id: c.id, name: c.name }))} />
       <Field label="نوع العربية" value={price.vehicle_type} onChange={(v) => setPrice({ ...price, vehicle_type: v })} /><Field label="السعر" required type="number" value={price.price} onChange={(v) => setPrice({ ...price, price: v })} />
       <DateField label="ساري من" value={price.effective_from} onChange={(v) => setPrice({ ...price, effective_from: v })} /><DateField label="ساري إلى" value={price.effective_to} onChange={(v) => setPrice({ ...price, effective_to: v })} />
-      <button type="submit" className="btn btn-primary" disabled={priceEdit !== null ? !canEdit : !canCreate}>{priceEdit !== null ? "حفظ التعديل" : "حفظ السعر"}</button>
-      {priceEdit !== null && <button type="button" className="btn btn-outline-secondary" onClick={() => { setPriceEdit(null); setPrice({ branch: resolveDefaultBranch(), shipper: "", from_city: "", to_city: "", vehicle_type: "", price: "", effective_from: today(), effective_to: "", notes: "" }); }}>إلغاء التعديل</button>}
+      <Button plain type="submit" className="btn btn-primary" disabled={priceEdit !== null ? !canEdit : !canCreate}>{priceEdit !== null ? "حفظ التعديل" : "حفظ السعر"}</Button>
+      {priceEdit !== null && <Button plain type="button" className="btn btn-outline-secondary" onClick={() => { setPriceEdit(null); setPrice({ branch: resolveDefaultBranch(), shipper: "", from_city: "", to_city: "", vehicle_type: "", price: "", effective_from: today(), effective_to: "", notes: "" }); }}>إلغاء التعديل</Button>}
     </form></Card>
-    <Card title="أسعار الخطوط"><div className="table-wrap"><table className="table"><thead><tr><th>الشركة</th><th>الخط</th><th>نوع العربية</th><th>السعر</th><th>من</th><th>إلى</th>{canEdit && <th></th>}</tr></thead><tbody>{(prices.data ?? []).map((p) => <tr key={p.id}><td className="nowrap"><strong>{p.shipper_name}</strong></td><td>{(p.from_city_name || p.origin) || "—"} ← {(p.to_city_name || p.destination) || "—"}</td><td>{p.vehicle_type || "الكل"}</td><td className="num">{money(p.price)}</td><td>{fmtDateDMY(p.effective_from)}</td><td>{p.effective_to ? fmtDateDMY(p.effective_to) : "مفتوح"}</td>{canEdit && <td><button type="button" className="btn btn-sm btn-outline-primary" onClick={() => startPriceEdit(p)}>تعديل</button></td>}</tr>)}</tbody></table></div></Card>
+    <Card title="أسعار الخطوط"><div className="table-wrap"><table className="table"><thead><tr><th>الشركة</th><th>الخط</th><th>نوع العربية</th><th>السعر</th><th>من</th><th>إلى</th>{canEdit && <th>إجراءات</th>}</tr></thead><tbody>{(prices.data ?? []).map((p) => <tr key={p.id}><td className="nowrap"><strong>{p.shipper_name}</strong></td><td>{(p.from_city_name || p.origin) || "—"} ← {(p.to_city_name || p.destination) || "—"}</td><td>{p.vehicle_type || "الكل"}</td><td className="num">{money(p.price)}</td><td>{fmtDateDMY(p.effective_from)}</td><td>{p.effective_to ? fmtDateDMY(p.effective_to) : "مفتوح"}</td>{canEdit && <td><Button plain type="button" className="btn btn-sm btn-outline-primary" onClick={() => startPriceEdit(p)}>تعديل</Button></td>}</tr>)}</tbody></table></div></Card>
     <Card title={profileEdit !== null ? "تعديل مندوب الشركة" : "مندوب كل شركة"}><form className="form-grid" onSubmit={(e) => void submit(e, "/logistics/shipper-profiles/", { customer: Number(profile.customer), delegate: profile.delegate ? Number(profile.delegate) : null, notes: profile.notes }, "تم حفظ مندوب الشركة", async () => profiles.setData(await apiGet(`/logistics/shipper-profiles/?company=${common.companyId ?? 0}`)), profileEdit)}>
-      <Select label="الشركة" required value={profile.customer} onChange={(v) => setProfile({ ...profile, customer: v })} options={common.customers.data ?? []} /><Select label="المندوب من طرفنا" value={profile.delegate} onChange={(v) => setProfile({ ...profile, delegate: v })} options={(common.employees.data ?? []).map((x) => ({ id: x.id, name: x.full_name_ar }))} /><button type="submit" className="btn btn-primary" disabled={profileEdit !== null ? !canEdit : !canCreate}>{profileEdit !== null ? "حفظ التعديل" : "حفظ المندوب"}</button>
-      {profileEdit !== null && <button type="button" className="btn btn-outline-secondary" onClick={() => { setProfileEdit(null); setProfile({ customer: "", delegate: "", notes: "" }); }}>إلغاء التعديل</button>}
+      <Select label="الشركة" required value={profile.customer} onChange={(v) => setProfile({ ...profile, customer: v })} options={common.customers.data ?? []} /><Select label="المندوب من طرفنا" value={profile.delegate} onChange={(v) => setProfile({ ...profile, delegate: v })} options={(common.employees.data ?? []).map((x) => ({ id: x.id, name: x.full_name_ar }))} /><Button plain type="submit" className="btn btn-primary" disabled={profileEdit !== null ? !canEdit : !canCreate}>{profileEdit !== null ? "حفظ التعديل" : "حفظ المندوب"}</Button>
+      {profileEdit !== null && <Button plain type="button" className="btn btn-outline-secondary" onClick={() => { setProfileEdit(null); setProfile({ customer: "", delegate: "", notes: "" }); }}>إلغاء التعديل</Button>}
     </form>
-      <ul>{(profiles.data ?? []).map((p) => <li key={p.id}><strong>{p.customer_name}</strong> — المندوب: {p.delegate_name || "—"}{" "}{canEdit && <button type="button" className="btn btn-sm btn-outline-primary" onClick={() => startProfileEdit(p)}>تعديل</button>}</li>)}</ul></Card>
+      <ul>{(profiles.data ?? []).map((p) => <li key={p.id}><strong>{p.customer_name}</strong> — المندوب: {p.delegate_name || "—"}{" "}{canEdit && <Button plain type="button" className="btn btn-sm btn-outline-primary" onClick={() => startProfileEdit(p)}>تعديل</Button>}</li>)}</ul></Card>
     <Card title={agreementEdit !== null ? "تعديل اتفاق الاحتجاز" : "اتفاق تأمين/ادخار صاحب العربية"}><form className="form-grid" onSubmit={(e) => void submit(e, "/logistics/owner-agreements/", { ...agreement, owner: Number(agreement.owner), release_month: Number(agreement.release_month), release_day: Number(agreement.release_day) }, "تم حفظ اتفاق الاحتجاز", async () => agreements.setData(await apiGet(`/logistics/owner-agreements/?company=${common.companyId ?? 0}`)), agreementEdit)}>
       <Select label="صاحب العربية" required value={agreement.owner} onChange={(v) => setAgreement({ ...agreement, owner: v })} options={common.suppliers.data ?? []} />
       <label>النوع<select value={agreement.withholding_type} onChange={(e) => setAgreement({ ...agreement, withholding_type: e.target.value })}><option value="NONE">بدون احتجاز</option><option value="INSURANCE">تأمين/ضمان</option><option value="SAVINGS">ادخار</option></select></label>
       <Field label="النسبة %" type="number" value={agreement.withholding_rate} onChange={(v) => setAgreement({ ...agreement, withholding_rate: v })} /><Field label="أو مبلغ ثابت" type="number" value={agreement.withholding_fixed} onChange={(v) => setAgreement({ ...agreement, withholding_fixed: v })} />
       <Field label="شهر الصرف" type="number" value={agreement.release_month} onChange={(v) => setAgreement({ ...agreement, release_month: v })} /><Field label="يوم الصرف" type="number" value={agreement.release_day} onChange={(v) => setAgreement({ ...agreement, release_day: v })} />
-      <button type="submit" className="btn btn-primary" disabled={agreementEdit !== null ? !canEdit : !canCreate}>{agreementEdit !== null ? "حفظ التعديل" : "حفظ الاتفاق"}</button>
-      {agreementEdit !== null && <button type="button" className="btn btn-outline-secondary" onClick={() => { setAgreementEdit(null); setAgreement({ owner: "", withholding_type: "INSURANCE", withholding_rate: "0", withholding_fixed: "0", release_month: "12", release_day: "31", notes: "" }); }}>إلغاء التعديل</button>}
+      <Button plain type="submit" className="btn btn-primary" disabled={agreementEdit !== null ? !canEdit : !canCreate}>{agreementEdit !== null ? "حفظ التعديل" : "حفظ الاتفاق"}</Button>
+      {agreementEdit !== null && <Button plain type="button" className="btn btn-outline-secondary" onClick={() => { setAgreementEdit(null); setAgreement({ owner: "", withholding_type: "INSURANCE", withholding_rate: "0", withholding_fixed: "0", release_month: "12", release_day: "31", notes: "" }); }}>إلغاء التعديل</Button>}
     </form>
-      <ul>{(agreements.data ?? []).map((a) => <li key={a.id}>{a.owner_name}: {a.withholding_type_display} {a.withholding_rate}% / {money(a.withholding_fixed)} — الرصيد المحتجَز {money(a.insurance_balance)}{" "}{canEdit && <button type="button" className="btn btn-sm btn-outline-primary" onClick={() => startAgreementEdit(a)}>تعديل</button>}</li>)}</ul></Card>
+      <ul>{(agreements.data ?? []).map((a) => <li key={a.id}>{a.owner_name}: {a.withholding_type_display} {a.withholding_rate}% / {money(a.withholding_fixed)} — الرصيد المحتجَز {money(a.insurance_balance)}{" "}{canEdit && <Button plain type="button" className="btn btn-sm btn-outline-primary" onClick={() => startAgreementEdit(a)}>تعديل</Button>}</li>)}</ul></Card>
     <InvoiceAdjustmentItemsCard companyId={common.companyId} customers={common.customers.data ?? []} />
   </div>;
 }
@@ -632,42 +633,42 @@ export function OwnerSettlementsPage() {
       <Select label="الفرع" value={branch} onChange={setBranch} options={common.branches.data??[]}/>
       <Select label="حساب الخزينة للصرف" value={treasury} onChange={setTreasury} options={(common.treasury.data??[]).map((t)=>({id:t.id,name:t.name}))}/>
     </div>
-    <h3>بوالص مسلمة غير مسوّاة</h3><div className="table-wrap"><table className="table"><thead><tr><th></th><th>البوليصة</th><th>الشركة</th><th>الخط</th><th>مجموع الإضافات</th><th>مستحق صاحب العربية</th><th>تأمين/ادخار</th></tr></thead><tbody>{(waybills.data??[]).map((w)=><tr key={w.id}><td><input type="checkbox" checked={waybillIds.includes(w.id)} onChange={(e)=>toggle(waybillIds,setWaybillIds,w.id,e.target.checked)}/></td><td>{docNumber(w)}</td><td><strong>{w.shipper_name}</strong></td><td>{w.origin} ← {w.destination}</td><td className="num">{money(w.additions_subtotal)}</td><td className="num">{money(w.owner_gross)}</td><td className="num">{money(w.withholding_amount)}</td></tr>)}</tbody></table></div>
+    <h3>بوالص مسلمة غير مسوّاة</h3><div className="table-wrap"><table className="table"><thead><tr><th>إجراءات</th><th>البوليصة</th><th>الشركة</th><th>الخط</th><th>مجموع الإضافات</th><th>مستحق صاحب العربية</th><th>تأمين/ادخار</th></tr></thead><tbody>{(waybills.data??[]).map((w)=><tr key={w.id}><td><input type="checkbox" checked={waybillIds.includes(w.id)} onChange={(e)=>toggle(waybillIds,setWaybillIds,w.id,e.target.checked)}/></td><td>{docNumber(w)}</td><td><strong>{w.shipper_name}</strong></td><td>{w.origin} ← {w.destination}</td><td className="num">{money(w.additions_subtotal)}</td><td className="num">{money(w.owner_gross)}</td><td className="num">{money(w.withholding_amount)}</td></tr>)}</tbody></table></div>
     <h3>خصومات موثقة تختارها بنفسك</h3>
     <p>مطالبات معتمدة: {(claims.data??[]).filter((c)=>Number(c.remaining)>0).map((c)=><label key={c.id} style={{marginInlineEnd:"1rem"}}><input type="checkbox" checked={claimIds.includes(c.id)} onChange={(e)=>toggle(claimIds,setClaimIds,c.id,e.target.checked)}/> {c.kind_display} {money(c.remaining)} ({c.waybill_number})</label>)}</p>
     <p>عهد سائقين: {(custodies.data??[]).filter((c)=>Number(c.remaining)>0).map((c)=><label key={c.id} style={{marginInlineEnd:"1rem"}}><input type="checkbox" checked={custodyIds.includes(c.id)} onChange={(e)=>toggle(custodyIds,setCustodyIds,c.id,e.target.checked)}/> {c.driver_name} {money(c.remaining)}</label>)}</p>
     <p>دفعات مقدمة: {(advances.data??[]).filter((a)=>Number(a.remaining)>0).map((a)=><label key={a.id} style={{marginInlineEnd:"1rem"}}><input type="checkbox" checked={advanceIds.includes(a.id)} onChange={(e)=>toggle(advanceIds,setAdvanceIds,a.id,e.target.checked)}/> {money(a.remaining)} بتاريخ {fmtDateDMY(a.advance_date)}</label>)}</p>
-    <button type="button" className="btn btn-primary" disabled={!canPost||!owner||waybillIds.length===0} onClick={()=>{if(!window.confirm(`تنفيذ تسوية لصاحب العربية على ${waybillIds.length} بوليصة وصرف الصافي من الخزينة؟`))return;void run(async()=>{const s=await apiPost<Row>("/logistics/owner-settlements/",{branch:branch?Number(branch):null,owner:Number(owner),waybill_ids:waybillIds,settlement_date:today(),treasury_account:treasury?Number(treasury):null,claims:claimIds,custodies:custodyIds,advances:advanceIds});setNotice(`تسوية ${s.number}: صافي الصرف ${money(s.net_paid)}`);setWaybillIds([]);},"تمت التسوية");}}>تنفيذ التسوية والصرف</button></Card>
+    <Button plain type="button" className="btn btn-primary" disabled={!canPost||!owner||waybillIds.length===0} onClick={()=>{if(!window.confirm(`تنفيذ تسوية لصاحب العربية على ${waybillIds.length} بوليصة وصرف الصافي من الخزينة؟`))return;void run(async()=>{const s=await apiPost<Row>("/logistics/owner-settlements/",{branch:branch?Number(branch):null,owner:Number(owner),waybill_ids:waybillIds,settlement_date:today(),treasury_account:treasury?Number(treasury):null,claims:claimIds,custodies:custodyIds,advances:advanceIds});setNotice(`تسوية ${s.number}: صافي الصرف ${money(s.net_paid)}`);setWaybillIds([]);},"تمت التسوية");}}>تنفيذ التسوية والصرف</Button></Card>
     <Card title="عهدة سائق / دفعة مقدمة / صرف تأمين"><div className="form-grid">
       <Select label="سائق العهدة" value={custody.driver} onChange={(v)=>setCustody({...custody,driver:v})} options={(common.drivers.data??[]).filter((d)=>!owner||String(d.owner)===owner).map((d)=>({id:d.id,name:d.name}))}/>
       <Field label="رقم بوليصة العهدة (اختياري)" type="number" value={custody.waybill} onChange={(v)=>setCustody({...custody,waybill:v})}/>
       <Field label="مبلغ العهدة" type="number" value={custody.amount} onChange={(v)=>setCustody({...custody,amount:v})}/>
       <Select label="خزينة العهدة" value={custody.treasury_account} onChange={(v)=>setCustody({...custody,treasury_account:v})} options={(common.treasury.data??[]).map((t)=>({id:t.id,name:t.name}))}/>
-      <button type="button" className="btn btn-outline-primary" disabled={!canPost} onClick={()=>{const amount=requirePositive("مبلغ العهدة",custody.amount);if(amount===null)return;if(!window.confirm(`صرف عهدة سائق بمبلغ ${money(amount)}؟ سيُرحَّل قيد خزينة.`))return;void run(()=>apiPost("/logistics/driver-custodies/",{owner:Number(owner),driver:Number(custody.driver),waybill:custody.waybill?Number(custody.waybill):null,amount:custody.amount,custody_date:custody.custody_date,treasury_account:Number(custody.treasury_account)}),"تم صرف عهدة السائق");}}>صرف عهدة</button>
+      <Button plain type="button" className="btn btn-outline-primary" disabled={!canPost} onClick={()=>{const amount=requirePositive("مبلغ العهدة",custody.amount);if(amount===null)return;if(!window.confirm(`صرف عهدة سائق بمبلغ ${money(amount)}؟ سيُرحَّل قيد خزينة.`))return;void run(()=>apiPost("/logistics/driver-custodies/",{owner:Number(owner),driver:Number(custody.driver),waybill:custody.waybill?Number(custody.waybill):null,amount:custody.amount,custody_date:custody.custody_date,treasury_account:Number(custody.treasury_account)}),"تم صرف عهدة السائق");}}>صرف عهدة</Button>
       <Field label="دفعة مقدمة لصاحب العربية" type="number" value={advance.amount} onChange={(v)=>setAdvance({...advance,amount:v})}/>
       <Select label="خزينة الدفعة" value={advance.treasury_account} onChange={(v)=>setAdvance({...advance,treasury_account:v})} options={(common.treasury.data??[]).map((t)=>({id:t.id,name:t.name}))}/>
-      <button type="button" className="btn btn-outline-primary" disabled={!canPost} onClick={()=>{const amount=requirePositive("مبلغ الدفعة المقدمة",advance.amount);if(amount===null)return;if(!window.confirm(`صرف دفعة مقدمة بمبلغ ${money(amount)}؟ سيُرحَّل قيد خزينة.`))return;void run(()=>apiPost("/logistics/owner-advances/",{owner:Number(owner),amount:advance.amount,advance_date:advance.advance_date,treasury_account:Number(advance.treasury_account)}),"تم صرف الدفعة المقدمة");}}>صرف دفعة مقدمة</button>
+      <Button plain type="button" className="btn btn-outline-primary" disabled={!canPost} onClick={()=>{const amount=requirePositive("مبلغ الدفعة المقدمة",advance.amount);if(amount===null)return;if(!window.confirm(`صرف دفعة مقدمة بمبلغ ${money(amount)}؟ سيُرحَّل قيد خزينة.`))return;void run(()=>apiPost("/logistics/owner-advances/",{owner:Number(owner),amount:advance.amount,advance_date:advance.advance_date,treasury_account:Number(advance.treasury_account)}),"تم صرف الدفعة المقدمة");}}>صرف دفعة مقدمة</Button>
       <Field label="صرف تأمين/ادخار محتجَز" type="number" value={release.amount} onChange={(v)=>setRelease({...release,amount:v})}/>
       <Select label="خزينة صرف التأمين" value={release.treasury_account} onChange={(v)=>setRelease({...release,treasury_account:v})} options={(common.treasury.data??[]).map((t)=>({id:t.id,name:t.name}))}/>
-      <button type="button" className="btn btn-outline-success" disabled={!canPost} onClick={()=>{const amount=requirePositive("مبلغ إفراج التأمين",release.amount);if(amount===null)return;if(!window.confirm(`صرف تأمين/ادخار بمبلغ ${money(amount)}؟ سيُرحَّل قيد خزينة.`))return;void run(()=>apiPost("/logistics/insurance-releases/",{owner:Number(owner),amount:release.amount,release_date:release.release_date,treasury_account:Number(release.treasury_account)}),"تم صرف التأمين/الادخار");}}>صرف التأمين</button>
+      <Button plain type="button" className="btn btn-outline-success" disabled={!canPost} onClick={()=>{const amount=requirePositive("مبلغ إفراج التأمين",release.amount);if(amount===null)return;if(!window.confirm(`صرف تأمين/ادخار بمبلغ ${money(amount)}؟ سيُرحَّل قيد خزينة.`))return;void run(()=>apiPost("/logistics/insurance-releases/",{owner:Number(owner),amount:release.amount,release_date:release.release_date,treasury_account:Number(release.treasury_account)}),"تم صرف التأمين/الادخار");}}>صرف التأمين</Button>
     </div></Card>
     <Card title="عكس عهدة سائق أو دفعة مقدمة">
       <p className="muted small">العكس يردّ حركة الخزينة وقيدها ويعيد المستند «معكوسًا» فلا يُحسب في التسويات. المستند المخصوم في تسوية لا يُعكس — اعكس التسوية أولًا.</p>
       {!owner?<p className="muted">اختر صاحب العربية لعرض عهده ودفعاته المقدمة.</p>:<>
         <h3>عهد السائقين</h3>
         {custodies.loading?<Loading/>:(custodies.data??[]).length===0?<p className="muted">لا عهد سائقين لهذا الصاحب.</p>
-          :<div className="table-wrap"><table className="table"><thead><tr><th>السائق</th><th>البوليصة</th><th>التاريخ</th><th>المبلغ</th><th>المخصوم</th><th>الباقي</th><th>الحالة</th><th></th></tr></thead><tbody>
+          :<div className="table-wrap"><table className="table"><thead><tr><th>السائق</th><th>البوليصة</th><th>التاريخ</th><th>المبلغ</th><th>المخصوم</th><th>الباقي</th><th>الحالة</th><th>إجراءات</th></tr></thead><tbody>
             {(custodies.data??[]).map((c)=><tr key={c.id}><td className="nowrap">{c.driver_name||"—"}</td><td>{c.waybill_number||"—"}</td><td>{fmtDateDMY(c.custody_date)}</td><td className="num">{money(c.amount)}</td><td className="num">{money(c.amount_recovered)}</td><td className="num">{money(c.remaining)}</td><td><StatusBadge tone={tone(c.status)}>{c.status_display}</StatusBadge></td><td>{canReverse&&c.status!=="REVERSED"&&<ReverseButton disabledReason={Number(c.amount_recovered)>0?"سبق خصم جزء منها في تسوية — اعكس التسوية أولًا":undefined} onClick={()=>{setReverseError(null);setReverseFor({kind:"custody",row:c});}}/>}</td></tr>)}
           </tbody></table></div>}
         <h3>الدفعات المقدمة</h3>
         {advances.loading?<Loading/>:(advances.data??[]).length===0?<p className="muted">لا دفعات مقدمة لهذا الصاحب.</p>
-          :<div className="table-wrap"><table className="table"><thead><tr><th>التاريخ</th><th>المبلغ</th><th>المخصوم</th><th>الباقي</th><th>الحالة</th><th></th></tr></thead><tbody>
+          :<div className="table-wrap"><table className="table"><thead><tr><th>التاريخ</th><th>المبلغ</th><th>المخصوم</th><th>الباقي</th><th>الحالة</th><th>إجراءات</th></tr></thead><tbody>
             {(advances.data??[]).map((a)=><tr key={a.id}><td className="nowrap">{fmtDateDMY(a.advance_date)}</td><td className="num">{money(a.amount)}</td><td className="num">{money(a.amount_recovered)}</td><td className="num">{money(a.remaining)}</td><td><StatusBadge tone={tone(a.status)}>{a.status_display}</StatusBadge></td><td>{canReverse&&a.status!=="REVERSED"&&<ReverseButton disabledReason={Number(a.amount_recovered)>0?"سبق خصم جزء منها في تسوية — اعكس التسوية أولًا":undefined} onClick={()=>{setReverseError(null);setReverseFor({kind:"advance",row:a});}}/>}</td></tr>)}
           </tbody></table></div>}
       </>}
     </Card>
     <Card title="أرصدة التأمين والادخار — على مستوى الشركة"><div className="table-wrap"><table className="table"><thead><tr><th>صاحب العربية</th><th>تأمين/ادخار محتجَز</th><th>مطالبات باقية</th><th>عهد باقية</th><th>دفعات باقية</th></tr></thead><tbody>{(reports.data?.owner_balances??[]).map((o:Row)=><tr key={o.id ?? o.owner_id}><td>{o.name}</td><td className="num">{money(o.insurance_balance)}</td><td className="num">{money(o.claims_remaining ?? o.open_claims)}</td><td className="num">{money(o.custody_remaining)}</td><td className="num">{money(o.advances_remaining)}</td></tr>)}</tbody></table></div></Card>
-    <Card title="التسويات"><div className="table-wrap"><table className="table table-dense"><thead><tr><th>التسوية</th><th>صاحب العربية</th><th>المستحق</th><th>عمولة</th><th>تأمين/ادخار</th><th>عهد</th><th>مطالبات</th><th>دفعات</th><th>صافي الصرف</th><th>الحالة</th><th></th></tr></thead><tbody>{(settlements.data??[]).map((s)=><tr key={s.id}><td>{s.number}</td><td>{s.owner_name}</td><td className="num">{money(s.gross_entitlement)}</td><td className="num">{money(s.commission_total)}</td><td className="num">{money(s.withholding_total)}</td><td className="num">{money(s.custody_total)}</td><td className="num">{money(s.claims_total)}</td><td className="num">{money(s.advances_total)}</td><td><strong>{money(s.net_paid)}</strong></td><td><StatusBadge tone={tone(s.status)}>{s.status_display}</StatusBadge></td><td>{s.status==="POSTED"&&canReverse&&<button type="button" className="btn btn-sm btn-outline-danger" onClick={()=>{if(!window.confirm(`عكس التسوية ${s.number}؟ سيُعكس قيد الخزينة ويعود أثر العهد والمطالبات والدفعات. لا يمكن التراجع.`))return;void run(()=>apiPost(`/logistics/owner-settlements/${s.id}/reverse/`,{}),"تم عكس التسوية");}}>عكس</button>}</td></tr>)}</tbody></table></div></Card>
+    <Card title="التسويات"><div className="table-wrap"><table className="table table-dense"><thead><tr><th>التسوية</th><th>صاحب العربية</th><th>المستحق</th><th>عمولة</th><th>تأمين/ادخار</th><th>عهد</th><th>مطالبات</th><th>دفعات</th><th>صافي الصرف</th><th>الحالة</th><th>إجراءات</th></tr></thead><tbody>{(settlements.data??[]).map((s)=><tr key={s.id}><td>{s.number}</td><td>{s.owner_name}</td><td className="num">{money(s.gross_entitlement)}</td><td className="num">{money(s.commission_total)}</td><td className="num">{money(s.withholding_total)}</td><td className="num">{money(s.custody_total)}</td><td className="num">{money(s.claims_total)}</td><td className="num">{money(s.advances_total)}</td><td><strong>{money(s.net_paid)}</strong></td><td><StatusBadge tone={tone(s.status)}>{s.status_display}</StatusBadge></td><td>{s.status==="POSTED"&&canReverse&&<Button plain type="button" className="btn btn-sm btn-outline-danger" onClick={()=>{if(!window.confirm(`عكس التسوية ${s.number}؟ سيُعكس قيد الخزينة ويعود أثر العهد والمطالبات والدفعات. لا يمكن التراجع.`))return;void run(()=>apiPost(`/logistics/owner-settlements/${s.id}/reverse/`,{}),"تم عكس التسوية");}}>عكس</Button>}</td></tr>)}</tbody></table></div></Card>
     {reverseFor&&<ReverseDialog
       id="reverse-custody-title"
       title={reverseFor.kind==="custody"?"عكس عهدة سائق":"عكس دفعة مقدمة"}
@@ -768,19 +769,19 @@ export function ClaimsPage() {
       <Field label="المبلغ" required type="number" value={form.amount} onChange={(v)=>setForm({...form,amount:v})}/><Field label="السبب والمستند" required value={form.reason} onChange={(v)=>setForm({...form,reason:v})}/>
       <label>يخصم من<select value={form.deduction_source} onChange={(e)=>setForm({...form,deduction_source:e.target.value})}><option value="SETTLEMENT">تسوية صاحب العربية</option><option value="INSURANCE">رصيد التأمين/الادخار</option></select></label>
       <label>لصالح<select value={form.destination} onChange={(e)=>setForm({...form,destination:e.target.value})}><option value="SHIPPER">الشركة المشحون لها</option><option value="USER">نحن (استرداد)</option></select></label>
-      <DateField label="التاريخ" value={form.claim_date} onChange={(v)=>setForm({...form,claim_date:v})}/><button type="submit" className="btn btn-primary">إنشاء مطالبة</button></form></Card>}
+      <DateField label="التاريخ" value={form.claim_date} onChange={(v)=>setForm({...form,claim_date:v})}/><Button plain type="submit" className="btn btn-primary">إنشاء مطالبة</Button></form></Card>}
     <Card title="المطالبات"><ListFilters search={search} onSearchChange={setSearch} status={status} onStatusChange={setStatus} statusOptions={[{value:"DRAFT",label:"مسودة"},{value:"APPROVED",label:"معتمدة"},{value:"PARTIAL",label:"مخصومة جزئيًا"},{value:"SETTLED",label:"مخصومة"},{value:"REJECTED",label:"مرفوضة"},{value:"REVERSED",label:"معكوسة"}]} count={list.data?.length??null}/>
-    <div className="table-wrap"><table className="table"><thead><tr><th>البوليصة</th><th>الشركة</th><th>صاحب العربية</th><th>النوع</th><th>المبلغ</th><th>المخصوم</th><th>الباقي</th><th>الحالة</th><th></th></tr></thead><tbody>{(list.data??[]).map((c)=><tr key={c.id}><td>{c.waybill_number}</td><td><strong>{c.shipper_name}</strong></td><td>{c.owner_name}</td><td>{c.kind_display}</td><td className="num">{money(c.amount)}</td><td className="num">{money(c.amount_applied)}</td><td className="num">{money(c.remaining)}</td><td><StatusBadge tone={tone(c.status)}>{c.status_display}</StatusBadge>{c.destination==="SHIPPER"&&<div className="muted small">المتاح للسداد للمشحون له: {money(shipperRemaining(c))}</div>}</td><td>
-      <button type="button" className="btn btn-sm btn-outline-primary" onClick={()=>setSelected(c)}>مرفقات</button>{" "}
-      {canApprove&&c.status==="DRAFT"&&<><button type="button" className="btn btn-sm btn-success" onClick={()=>{if(!window.confirm("اعتماد المطالبة؟ سيُرحَّل قيد استحقاق على 2320 ويصبح خصمًا متاحًا في التسويات."))return;void run(()=>apiPost(`/logistics/claims/${c.id}/approve/`,{}),"تم اعتماد المطالبة");}}>اعتماد</button>{" "}<button type="button" className="btn btn-sm btn-outline-danger" onClick={()=>{if(!window.confirm(`رفض مطالبة بمبلغ ${money(c.amount)} على البوليصة ${c.waybill_number}؟ الرفض نهائي.`))return;void run(()=>apiPost(`/logistics/claims/${c.id}/reject/`,{}),"تم رفض المطالبة");}}>رفض</button></>}{" "}
+    <div className="table-wrap"><table className="table"><thead><tr><th>البوليصة</th><th>الشركة</th><th>صاحب العربية</th><th>النوع</th><th>المبلغ</th><th>المخصوم</th><th>الباقي</th><th>الحالة</th><th>إجراءات</th></tr></thead><tbody>{(list.data??[]).map((c)=><tr key={c.id}><td>{c.waybill_number}</td><td><strong>{c.shipper_name}</strong></td><td>{c.owner_name}</td><td>{c.kind_display}</td><td className="num">{money(c.amount)}</td><td className="num">{money(c.amount_applied)}</td><td className="num">{money(c.remaining)}</td><td><StatusBadge tone={tone(c.status)}>{c.status_display}</StatusBadge>{c.destination==="SHIPPER"&&<div className="muted small">المتاح للسداد للمشحون له: {money(shipperRemaining(c))}</div>}</td><td>
+      <Button plain type="button" className="btn btn-sm btn-outline-primary" onClick={()=>setSelected(c)}>مرفقات</Button>{" "}
+      {canApprove&&c.status==="DRAFT"&&<><Button plain type="button" className="btn btn-sm btn-success" onClick={()=>{if(!window.confirm("اعتماد المطالبة؟ سيُرحَّل قيد استحقاق على 2320 ويصبح خصمًا متاحًا في التسويات."))return;void run(()=>apiPost(`/logistics/claims/${c.id}/approve/`,{}),"تم اعتماد المطالبة");}}>اعتماد</Button>{" "}<Button plain type="button" className="btn btn-sm btn-outline-danger" onClick={()=>{if(!window.confirm(`رفض مطالبة بمبلغ ${money(c.amount)} على البوليصة ${c.waybill_number}؟ الرفض نهائي.`))return;void run(()=>apiPost(`/logistics/claims/${c.id}/reject/`,{}),"تم رفض المطالبة");}}>رفض</Button></>}{" "}
       {canReverse&&CLAIM_REVERSIBLE.includes(c.status)&&<ReverseButton disabledReason={c.deduction_source==="SETTLEMENT"&&Number(c.amount_applied)>0?"سبقت خصمها في تسوية — اعكس التسوية أولًا":undefined} onClick={()=>{setReverseError(null);setReverseFor(c);}}/>}
-      {canApprove&&c.destination==="SHIPPER"&&Number(shipperRemaining(c))>0&&!["DRAFT","REJECTED","REVERSED"].includes(c.status)&&<>{" "}<button type="button" className="btn btn-sm btn-outline-success nowrap" onClick={()=>openSettle(c)}>سداد للمشحون له</button></>}
+      {canApprove&&c.destination==="SHIPPER"&&Number(shipperRemaining(c))>0&&!["DRAFT","REJECTED","REVERSED"].includes(c.status)&&<>{" "}<Button plain type="button" className="btn btn-sm btn-outline-success nowrap" onClick={()=>openSettle(c)}>سداد للمشحون له</Button></>}
       {canReverse&&shipperSettlements(c).map((settlement: Row)=><div key={settlement.id} className="muted small">
         {fmtDateDMY(settlement.settlement_date)} · {money(settlement.amount)}{" "}
-        <button type="button" className="btn btn-sm btn-outline-danger nowrap" onClick={()=>{
+        <Button plain type="button" className="btn btn-sm btn-outline-danger nowrap" onClick={()=>{
           if(!window.confirm(`عكس السداد بمبلغ ${money(settlement.amount)} للشركة المشحون لها؟ سيُرد القيد وحركة الخزينة.`))return;
           void reverseSettlement(c, settlement);
-        }}>عكس السداد</button>
+        }}>عكس السداد</Button>
       </div>)}
     </td></tr>)}</tbody></table></div></Card>
     {settleFor&&<Card title={`سداد المطالبة للشركة المشحون له — ${settleFor.shipper_name||""}`}>
@@ -799,8 +800,8 @@ export function ClaimsPage() {
           </div>
         </div>
         <div className="form-actions">
-          <button type="submit" className="btn btn-primary" disabled={settling}>{settling?"جارٍ السداد…":"تأكيد السداد"}</button>
-          <button type="button" className="btn btn-outline-secondary" disabled={settling} onClick={()=>{setSettleFor(null);setSettleError(null);}}>إلغاء</button>
+          <Button plain type="submit" className="btn btn-primary" disabled={settling}>{settling?"جارٍ السداد…":"تأكيد السداد"}</Button>
+          <Button plain type="button" className="btn btn-outline-secondary" disabled={settling} onClick={()=>{setSettleFor(null);setSettleError(null);}}>إلغاء</Button>
         </div>
       </form>
       <ErrorBox message={settleError}/>
@@ -911,20 +912,20 @@ export function VehiclesDriversPage() {
       <Field label="دورية الصيانة (كم)" type="number" step="0.1" value={vehicle.maintenance_interval_km} onChange={(v) => setVehicle({ ...vehicle, maintenance_interval_km: v })} />
       <Field label="عداد آخر صيانة (كم)" type="number" step="0.1" value={vehicle.last_maintenance_km} onChange={(v) => setVehicle({ ...vehicle, last_maintenance_km: v })} />
       <label>حالة العربية<select value={vehicle.status} onChange={(e) => setVehicle({ ...vehicle, status: e.target.value })}><option value="ACTIVE">نشطة</option><option value="MAINTENANCE">في الصيانة</option><option value="INACTIVE">متوقفة</option></select></label>
-      <button type="submit" className="btn btn-primary" disabled={vehicleEdit !== null ? !canEdit : !canCreate}>{vehicleEdit !== null ? "حفظ التعديل" : "حفظ العربية"}</button>
-      {vehicleEdit !== null && <button type="button" className="btn btn-outline-secondary" onClick={() => { setVehicleEdit(null); setVehicle({ owner: "", branch: resolveDefaultBranch(), plate_number: "", model: "", vehicle_type: "", capacity_kg: "", status: "ACTIVE", license_expiry: "", insurance_policy_no: "", insurance_expiry: "", odometer_km: "", maintenance_interval_km: "", last_maintenance_km: "" }); }}>إلغاء التعديل</button>}
+      <Button plain type="submit" className="btn btn-primary" disabled={vehicleEdit !== null ? !canEdit : !canCreate}>{vehicleEdit !== null ? "حفظ التعديل" : "حفظ العربية"}</Button>
+      {vehicleEdit !== null && <Button plain type="button" className="btn btn-outline-secondary" onClick={() => { setVehicleEdit(null); setVehicle({ owner: "", branch: resolveDefaultBranch(), plate_number: "", model: "", vehicle_type: "", capacity_kg: "", status: "ACTIVE", license_expiry: "", insurance_policy_no: "", insurance_expiry: "", odometer_km: "", maintenance_interval_km: "", last_maintenance_km: "" }); }}>إلغاء التعديل</Button>}
     </form>
-      <div className="table-wrap"><table className="table"><thead><tr><th>اللوحة</th><th>صاحب العربية</th><th>النوع</th><th>الموديل</th><th>العداد (كم)</th><th>انتهاء الرخصة</th><th>انتهاء التأمين</th><th>الصيانة القادمة (كم)</th><th>الحالة</th>{canEdit && <th></th>}</tr></thead><tbody>{(common.vehicles.data ?? []).map((v) => <tr key={v.id}><td className="nowrap">{v.plate_number}</td><td>{v.owner_name || "—"}</td><td>{v.vehicle_type || "—"}</td><td>{v.model || "—"}</td><td>{v.odometer_km ?? "—"}</td><td>{fmtDateDMY(v.license_expiry)}</td><td>{fmtDateDMY(v.insurance_expiry)}</td><td>{Number(v.maintenance_interval_km ?? 0) > 0 ? Number(v.last_maintenance_km ?? 0) + Number(v.maintenance_interval_km) : "—"}</td><td>{VEHICLE_STATUS_LABELS[String(v.status)] ?? v.status}</td>{canEdit && <td><button type="button" className="btn btn-sm btn-outline-primary" onClick={() => startVehicleEdit(v)}>تعديل</button></td>}</tr>)}</tbody></table></div></Card>
+      <div className="table-wrap"><table className="table"><thead><tr><th>اللوحة</th><th>صاحب العربية</th><th>النوع</th><th>الموديل</th><th>العداد (كم)</th><th>انتهاء الرخصة</th><th>انتهاء التأمين</th><th>الصيانة القادمة (كم)</th><th>الحالة</th>{canEdit && <th>إجراءات</th>}</tr></thead><tbody>{(common.vehicles.data ?? []).map((v) => <tr key={v.id}><td className="nowrap">{v.plate_number}</td><td>{v.owner_name || "—"}</td><td>{v.vehicle_type || "—"}</td><td>{v.model || "—"}</td><td>{v.odometer_km ?? "—"}</td><td>{fmtDateDMY(v.license_expiry)}</td><td>{fmtDateDMY(v.insurance_expiry)}</td><td>{Number(v.maintenance_interval_km ?? 0) > 0 ? Number(v.last_maintenance_km ?? 0) + Number(v.maintenance_interval_km) : "—"}</td><td>{VEHICLE_STATUS_LABELS[String(v.status)] ?? v.status}</td>{canEdit && <td><Button plain type="button" className="btn btn-sm btn-outline-primary" onClick={() => startVehicleEdit(v)}>تعديل</Button></td>}</tr>)}</tbody></table></div></Card>
     <Card title={driverEdit !== null ? "تعديل سائق" : "سائق جديد"}><form className="form-grid" onSubmit={(e) => { e.preventDefault(); if (driverEdit !== null ? !canEdit : !canCreate) return; void run(() => (driverEdit === null ? apiPost("/logistics/drivers/", driverPayload()) : apiPatch(`/logistics/drivers/${driverEdit}/`, driverPayload())), driverEdit === null ? "تم حفظ السائق" : "تم حفظ تعديل السائق"); }}>
       <Select label="صاحب العربية" value={driver.owner} onChange={(v) => setDriver({ ...driver, owner: v, vehicle: "" })} options={common.suppliers.data ?? []} />
       <Select label="العربية" value={driver.vehicle} onChange={(v) => setDriver({ ...driver, vehicle: v })} options={(common.vehicles.data ?? []).filter((v) => !driver.owner || String(v.owner) === driver.owner).map((v) => ({ id: v.id, name: v.plate_number }))} />
       <Select label="الفرع" value={driver.branch} onChange={(v) => setDriver({ ...driver, branch: v })} options={common.branches.data ?? []} />
       <Field label="اسم السائق" required value={driver.name} onChange={(v) => setDriver({ ...driver, name: v })} /><Field label="الهاتف" value={driver.phone} onChange={(v) => setDriver({ ...driver, phone: v })} /><Field label="رقم الرخصة" value={driver.license_number} onChange={(v) => setDriver({ ...driver, license_number: v })} />
       <label><input type="checkbox" checked={Boolean(driver.is_active)} onChange={(e) => setDriver({ ...driver, is_active: e.target.checked })} /> نشط</label>
-      <button type="submit" className="btn btn-primary" disabled={driverEdit !== null ? !canEdit : !canCreate}>{driverEdit !== null ? "حفظ التعديل" : "حفظ السائق"}</button>
-      {driverEdit !== null && <button type="button" className="btn btn-outline-secondary" onClick={() => { setDriverEdit(null); setDriver({ owner: "", vehicle: "", branch: resolveDefaultBranch(), name: "", phone: "", license_number: "", is_active: true }); }}>إلغاء التعديل</button>}
+      <Button plain type="submit" className="btn btn-primary" disabled={driverEdit !== null ? !canEdit : !canCreate}>{driverEdit !== null ? "حفظ التعديل" : "حفظ السائق"}</Button>
+      {driverEdit !== null && <Button plain type="button" className="btn btn-outline-secondary" onClick={() => { setDriverEdit(null); setDriver({ owner: "", vehicle: "", branch: resolveDefaultBranch(), name: "", phone: "", license_number: "", is_active: true }); }}>إلغاء التعديل</Button>}
     </form>
-      <div className="table-wrap"><table className="table"><thead><tr><th>السائق</th><th>صاحب العربية</th><th>العربية</th><th>الهاتف</th><th>رصيد العهدة</th>{canEdit && <th></th>}</tr></thead><tbody>{(common.drivers.data ?? []).map((d) => <tr key={d.id}><td>{d.name}</td><td>{d.owner_name || "—"}</td><td>{d.vehicle_plate || "—"}</td><td>{d.phone || "—"}</td><td className="num">{money(d.custody_balance)}</td>{canEdit && <td><button type="button" className="btn btn-sm btn-outline-primary" onClick={() => startDriverEdit(d)}>تعديل</button></td>}</tr>)}</tbody></table></div></Card>
+      <div className="table-wrap"><table className="table"><thead><tr><th>السائق</th><th>صاحب العربية</th><th>العربية</th><th>الهاتف</th><th>رصيد العهدة</th>{canEdit && <th>إجراءات</th>}</tr></thead><tbody>{(common.drivers.data ?? []).map((d) => <tr key={d.id}><td>{d.name}</td><td>{d.owner_name || "—"}</td><td>{d.vehicle_plate || "—"}</td><td>{d.phone || "—"}</td><td className="num">{money(d.custody_balance)}</td>{canEdit && <td><Button plain type="button" className="btn btn-sm btn-outline-primary" onClick={() => startDriverEdit(d)}>تعديل</Button></td>}</tr>)}</tbody></table></div></Card>
   </div>;
 }
 

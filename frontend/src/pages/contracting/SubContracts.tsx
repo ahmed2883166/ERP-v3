@@ -15,10 +15,13 @@ import {
   StatusPill,
   today,
   useContractingLookups,
+  useRowFilter,
 } from "./shared";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
+import { RowActions } from "../../components/RowActions";
 import { EmptyState } from "../../components/EmptyState";
+import { ListFilters } from "../../components/ListFilters";
 
 interface LineDraft {
   boq_item: string;
@@ -89,6 +92,7 @@ export default function SubContractsPage() {
       }),
     [companyId, projectFilter],
   );
+  const { search, setSearch, filtered } = useRowFilter(list.data ?? []);
 
   const boqItems = useLoad<BoqItem[]>(
     () =>
@@ -380,12 +384,21 @@ export default function SubContractsPage() {
             </select>
           </label>
         </form>
+        <ListFilters
+          search={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="ابحث برقم العقد أو المقاول…"
+          count={filtered.length}
+          onClear={() => setSearch("")}
+        />
         {list.loading ? (
           <Loading />
         ) : list.error ? (
           <ErrorBox message={list.error} />
-        ) : (list.data ?? []).length === 0 ? (
-          <EmptyState title="لا توجد عقود مقاولي باطن بعد." />
+        ) : filtered.length === 0 ? (
+          <EmptyState
+            title={search.trim() ? "لا نتائج مطابقة للبحث." : "لا توجد عقود مقاولي باطن بعد."}
+          />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -402,7 +415,7 @@ export default function SubContractsPage() {
                 </tr>
               </thead>
               <tbody>
-                {(list.data ?? []).map((c) => (
+                {filtered.map((c) => (
                   <tr key={c.id}>
                     <td>{c.display_number ?? c.number}</td>
                     <td>{c.title}</td>
@@ -411,17 +424,22 @@ export default function SubContractsPage() {
                     <td className="num">{fmtMoney(c.amount)}</td>
                     <td className="num">{fmtMoney(c.outstanding)}</td>
                     <td><StatusPill status={c.status} labels={CONTRACT_STATUS_AR} /></td>
-                    <td>
-                      {canEdit && (
-                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(c)}>
-                          تعديل
-                        </Button>
-                      )}{" "}
-                      {canDelete && (
-                        <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(c)}>
-                          حذف
-                        </Button>
-                      )}
+                    <td className="row-actions">
+                      <RowActions
+                        primary={
+                          canEdit ? (
+                            <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(c)}>
+                              تعديل
+                            </Button>
+                          ) : null
+                        }
+                      >
+                        {canDelete && (
+                          <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(c)}>
+                            حذف
+                          </Button>
+                        )}
+                      </RowActions>
                     </td>
                   </tr>
                 ))}

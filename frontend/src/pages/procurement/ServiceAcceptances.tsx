@@ -1,7 +1,7 @@
 // استلام خدمة من المورّد (البند 10): تأكيد أن الخدمة قُدِّمت فعلًا
 // قبل ترحيل فاتورتها. إن وُجد استلام على أمر الشراء فلا تُرحَّل
 // فاتورته إلا باستلام معتمد يغطي كمياتها.
-import { useState, type FormEvent } from "react";
+import { Fragment, useState, type FormEvent } from "react";
 import { useDefaultBranch } from "../../hooks/useDefaultBranch";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
@@ -17,7 +17,6 @@ import { today, useDocAction, useLookups } from "../commercial";
 import {
   createServiceAcceptance,
   listServiceAcceptances,
-  procStatusAr,
   serviceAcceptanceAction,
   type PurchaseServiceAcceptance,
 } from "./api";
@@ -25,6 +24,8 @@ import { readInput } from "../commercial";
 import { fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
+import { RowActions } from "../../components/RowActions";
+import { ProcStatusBadge } from "./status";
 import { EmptyState } from "../../components/EmptyState";
 
 interface AccLineDraft {
@@ -315,35 +316,42 @@ export default function ServiceAcceptancesPage() {
               </thead>
               <tbody>
                 {(list.data ?? []).map((a) => (
-                  <>
-                    <tr key={a.id}>
+                  <Fragment key={a.id}>
+                    <tr>
                       <td>{a.number ?? a.id}</td>
                       <td className="nowrap">{fmtDateDMY(a.acceptance_date)}</td>
                       <td>{a.order_number ?? a.purchase_order}</td>
                       <td>{a.supplier_name ?? "—"}</td>
                       <td>{a.received_by_name ?? "—"}</td>
-                      <td>{procStatusAr(a.status)}</td>
-                      <td>
-                        <Button variant="primary" size="sm" type="button" onClick={() => setExpandedId(expandedId === a.id ? null : a.id)}
+                      <td><ProcStatusBadge status={a.status} /></td>
+                      <td className="row-actions">
+                        <RowActions
+                          primary={
+                            <>
+                              {a.status === "DRAFT" && canApprove && (
+                                <Button variant="outline-primary" size="sm" type="button" disabled={actions.busy(a.id, "accept")} onClick={() => void doAccept(a)}
+                                >
+                                  اعتماد الاستلام
+                                </Button>
+                              )}
+                              {a.status === "DRAFT" && canEdit && (
+                                <Button variant="outline-danger" size="sm" type="button" disabled={actions.busy(a.id, "cancel")} onClick={() => actions.act(a.id, "cancel")}
+                                >
+                                  إلغاء
+                                </Button>
+                              )}
+                            </>
+                          }
                         >
-                          {expandedId === a.id ? "إخفاء" : "البنود"}
-                        </Button>{" "}
-                        {a.status === "DRAFT" && canApprove && (
-                          <Button variant="primary" size="sm" type="button" disabled={actions.busy(a.id, "accept")} onClick={() => void doAccept(a)}
+                          <Button variant="outline-secondary" size="sm" type="button" onClick={() => setExpandedId(expandedId === a.id ? null : a.id)}
                           >
-                            اعتماد الاستلام
+                            {expandedId === a.id ? "إخفاء البنود" : "البنود"}
                           </Button>
-                        )}{" "}
-                        {a.status === "DRAFT" && canEdit && (
-                          <Button variant="primary" size="sm" type="button" disabled={actions.busy(a.id, "cancel")} onClick={() => actions.act(a.id, "cancel")}
-                          >
-                            إلغاء
-                          </Button>
-                        )}
+                        </RowActions>
                       </td>
                     </tr>
                     {expandedId === a.id && (
-                      <tr key={`${a.id}-detail`}>
+                      <tr>
                         <td colSpan={7}>
                           <table className="table">
                             <thead>
@@ -364,7 +372,7 @@ export default function ServiceAcceptancesPage() {
                         </td>
                       </tr>
                     )}
-                  </>
+                  </Fragment>
                 ))}
               </tbody>
             </table>

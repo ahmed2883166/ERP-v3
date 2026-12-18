@@ -1,7 +1,9 @@
 import { useState, type FormEvent } from "react";
 import { apiGet, apiPatch, apiPost, companyIdOf } from "../../api";
 import { useAuth } from "../../auth";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad } from "../../components/ui";
+import { ListFilters } from "../../components/ListFilters";
+import { Button } from "../../components/Button";
 import { usePermissions } from "../../permissions";
 
 type Row = Record<string, any>;
@@ -76,20 +78,24 @@ export function CitiesPage() {
       <Card title={editId !== null ? "تعديل بلد" : "إدراج بلد"}>
         <form className="form-grid" onSubmit={(e) => void submit(e)}>
           <Field label="اسم البلد" required value={name} onChange={setName} />
-          <button type="submit" className="btn btn-primary" disabled={busy || (editId === null ? !canCreate : !canEdit)}>
+          <Button plain type="submit" className="btn btn-primary" disabled={busy || (editId === null ? !canCreate : !canEdit)}>
             {busy ? "جارٍ الحفظ…" : editId !== null ? "حفظ التعديل" : "إدراج البلد"}
-          </button>
+          </Button>
           {editId !== null && (
-            <button type="button" className="btn btn-outline-secondary" onClick={() => { setEditId(null); setName(""); }}>
+            <Button plain type="button" className="btn btn-outline-secondary" onClick={() => { setEditId(null); setName(""); }}>
               إلغاء التعديل
-            </button>
+            </Button>
           )}
         </form>
       </Card>
       <Card title="البلاد المسجلة">
-        <div className="form-grid">
-          <Field label="بحث بالاسم" value={search} onChange={setSearch} />
-        </div>
+        <ListFilters
+          search={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="ابحث باسم البلد…"
+          count={shown.length}
+          onClear={() => setSearch("")}
+        />
         {cities.loading ? (
           <Loading />
         ) : (
@@ -99,19 +105,23 @@ export function CitiesPage() {
                 <tr>
                   <th>اسم البلد</th>
                   <th>الحالة</th>
-                  <th></th>
+                  <th>إجراءات</th>
                 </tr>
               </thead>
               <tbody>
                 {shown.map((row) => (
                   <tr key={row.id}>
                     <td><strong>{row.name}</strong></td>
-                    <td>{row.is_active === false ? "موقوف" : "نشط"}</td>
+                    <td>
+                      <StatusBadge tone={row.is_active === false ? "grey" : "green"}>
+                        {row.is_active === false ? "موقوف" : "نشط"}
+                      </StatusBadge>
+                    </td>
                     <td>
                       {canEdit && (
-                        <button type="button" className="btn btn-sm btn-outline-primary" onClick={() => startEdit(row)}>
+                        <Button plain type="button" className="btn btn-sm btn-outline-primary" onClick={() => startEdit(row)}>
                           تعديل
-                        </button>
+                        </Button>
                       )}
                     </td>
                   </tr>

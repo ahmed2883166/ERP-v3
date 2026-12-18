@@ -27,6 +27,8 @@ import {
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
+import { RowActions } from "../../components/RowActions";
+import { DocStatusBadge } from "../procurement/status";
 
 export default function WarehouseTransfersPage() {
   const { user } = useAuth();
@@ -393,7 +395,7 @@ export default function WarehouseTransfersPage() {
                           .join("، ")}
                       </td>
                       <td>
-                        {statusAr(t.status)}
+                        <DocStatusBadge status={t.status} label={statusAr(t.status)} />
                         {t.reverses ? (
                           <div className="muted">عكس للتحويل {t.reverses}</div>
                         ) : null}
@@ -403,10 +405,11 @@ export default function WarehouseTransfersPage() {
                           </div>
                         ) : null}
                       </td>
-                      <td>
-                        {canEdit && t.status === "DRAFT" && (
-                          <>
-                            <Button variant="primary" size="sm" type="button" onClick={async () => {
+                      <td className="row-actions">
+                        <RowActions
+                          primary={
+                            canEdit && t.status === "DRAFT" ? (
+                            <Button variant="outline-primary" size="sm" type="button" onClick={async () => {
                                 setFormError(null);
                                 setNotice(null);
                                 try {
@@ -423,26 +426,29 @@ export default function WarehouseTransfersPage() {
                               }}
                             >
                               ترحيل
-                            </Button>{" "}
-                            <Button variant="danger" size="sm" type="button" onClick={async () => {
+                            </Button>
+                            ) : canPost && t.status === "POSTED" && !t.is_reversed ? (
+                              <Button
+                                variant="outline-danger"
+                                size="sm"
+                                type="button"
+                                onClick={() => setReverseTarget(t)}
+                              >
+                                عكس التحويل
+                              </Button>
+                            ) : null
+                          }
+                        >
+                          {canEdit && t.status === "DRAFT" && (
+                            <Button variant="outline-danger" size="sm" type="button" onClick={async () => {
                                 await warehousesApi.cancelTransfer(t.id);
                                 await reload();
                               }}
                             >
                               إلغاء
                             </Button>
-                          </>
-                        )}
-                        {canPost && t.status === "POSTED" && !t.is_reversed && (
-                          <Button
-                            variant="danger"
-                            size="sm"
-                            type="button"
-                            onClick={() => setReverseTarget(t)}
-                          >
-                            عكس التحويل
-                          </Button>
-                        )}
+                          )}
+                        </RowActions>
                       </td>
                     </tr>
                   ))}

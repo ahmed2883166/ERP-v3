@@ -16,6 +16,7 @@ import {
 import { fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
+import { RowActions } from "../../components/RowActions";
 import { EmptyState } from "../../components/EmptyState";
 import { resolveDefaultBranch } from "../../hooks/useDefaultBranch";
 
@@ -245,20 +246,29 @@ export default function ProjectsPage() {
                     <td className="nowrap">{fmtDateDMY(p.end_date)}</td>
                     <td className="num">{fmtMoney(p.budget)}</td>
                     <td><StatusPill status={p.status} labels={PROJECT_STATUS_AR} /></td>
-                    <td>
-                      <Link className="btn btn-sm btn-outline-primary" to="/contracting/cost-report">
-                        تقرير التكلفة
-                      </Link>{" "}
-                      {canEdit && (
-                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(p)}>
-                          تعديل
-                        </Button>
-                      )}{" "}
-                      {canDelete && (
-                        <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(p)}>
-                          حذف
-                        </Button>
-                      )}
+                    <td className="row-actions">
+                      <RowActions
+                        primary={
+                          canEdit ? (
+                            <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(p)}>
+                              تعديل
+                            </Button>
+                          ) : (
+                            <Link className="btn btn-sm btn-outline-secondary" to="/contracting/cost-report">
+                              تقرير التكلفة
+                            </Link>
+                          )
+                        }
+                      >
+                        <Link className="btn btn-sm btn-outline-primary" to="/contracting/cost-report">
+                          تقرير التكلفة
+                        </Link>
+                        {canDelete && (
+                          <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(p)}>
+                            حذف
+                          </Button>
+                        )}
+                      </RowActions>
                     </td>
                   </tr>
                 ))}

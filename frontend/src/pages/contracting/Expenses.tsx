@@ -16,10 +16,12 @@ import {
   StatusPill,
   today,
   useContractingLookups,
+  useRowFilter,
 } from "./shared";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
+import { ListFilters } from "../../components/ListFilters";
 
 export default function ExpensesPage() {
   const { hasPerm } = usePermissions();
@@ -58,6 +60,7 @@ export default function ExpensesPage() {
       }),
     [companyId, projectFilter],
   );
+  const { search, setSearch, filtered } = useRowFilter(list.data ?? []);
 
   const refresh = async () => {
     list.setData(
@@ -211,12 +214,21 @@ export default function ExpensesPage() {
             </select>
           </label>
         </form>
+        <ListFilters
+          search={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="ابحث برقم المصروف أو البيان…"
+          count={filtered.length}
+          onClear={() => setSearch("")}
+        />
         {list.loading ? (
           <Loading />
         ) : list.error ? (
           <ErrorBox message={list.error} />
-        ) : (list.data ?? []).length === 0 ? (
-          <EmptyState title="لا توجد مصروفات بعد." />
+        ) : filtered.length === 0 ? (
+          <EmptyState
+            title={search.trim() ? "لا نتائج مطابقة للبحث." : "لا توجد مصروفات بعد."}
+          />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -232,7 +244,7 @@ export default function ExpensesPage() {
                 </tr>
               </thead>
               <tbody>
-                {(list.data ?? []).map((ex) => (
+                {filtered.map((ex) => (
                   <tr key={ex.id}>
                     <td>{ex.number ?? "—"}</td>
                     <td>{ex.project_name ?? "—"}</td>

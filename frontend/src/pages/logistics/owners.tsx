@@ -7,6 +7,7 @@ import { useState } from "react";
 import { apiGet, apiPatch, apiPost, companyIdOf, fmtMoney, type Partner } from "../../api";
 import { useAuth } from "../../auth";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Button } from "../../components/Button";
 import { TableEmpty } from "../../components/TableEmpty";
 import { useBusyGuard } from "../../hooks/useBusyGuard";
 
@@ -146,9 +147,9 @@ export function OwnerProfilesPage() {
               </select>
             </label>
             <Field label="ملاحظات" value={form.notes} onChange={(v) => setForm({ ...form, notes: v })} />
-            <button type="submit" className="btn btn-primary" disabled={!form.owner || busy}>
+            <Button plain type="submit" className="btn btn-primary" disabled={!form.owner || busy}>
               {busy ? "جارٍ الحفظ…" : "حفظ صاحب العربية"}
-            </button>
+            </Button>
           </form>
         )}
       </Card>
@@ -174,16 +175,16 @@ export function OwnerProfilesPage() {
                   <td>{r.country_display || "—"}</td>
                   <td>{r.vehicles_count ?? 0}</td>
                   <td className="nowrap">
-                    <button type="button" className="btn btn-sm btn-outline-primary" onClick={() => setSelected(r.id)}>
+                    <Button plain type="button" className="btn btn-sm btn-outline-primary" onClick={() => setSelected(r.id)}>
                       عربياته
-                    </button>{" "}
-                    <button
+                    </Button>{" "}
+                    <Button plain
                       type="button"
                       className="btn btn-sm btn-outline-secondary"
                       onClick={() => setEdit({ ...r })}
                     >
                       تعديل
-                    </button>
+                    </Button>
                   </td>
                 </tr>
               ))}
@@ -213,12 +214,12 @@ export function OwnerProfilesPage() {
               </select>
             </label>
             <Field label="ملاحظات" value={edit.notes ?? ""} onChange={(v) => setEdit({ ...edit, notes: v })} />
-            <button type="submit" className="btn btn-primary" disabled={busy}>
+            <Button plain type="submit" className="btn btn-primary" disabled={busy}>
               {busy ? "جارٍ الحفظ…" : "حفظ التعديل"}
-            </button>
-            <button type="button" className="btn btn-outline-secondary" onClick={() => setEdit(null)}>
+            </Button>
+            <Button plain type="button" className="btn btn-outline-secondary" onClick={() => setEdit(null)}>
               إلغاء
-            </button>
+            </Button>
           </form>
         </Card>
       )}

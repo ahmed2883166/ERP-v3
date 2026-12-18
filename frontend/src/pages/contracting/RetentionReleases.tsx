@@ -8,10 +8,11 @@ import {
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
 import { fmtDateDMY } from "../../dates";
-import { today, useContractingLookups } from "./shared";
+import { today, useContractingLookups, useRowFilter } from "./shared";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
+import { ListFilters } from "../../components/ListFilters";
 
 /** صرف محجوز ضمان مقاول الباطن — كان بلا شاشة فيبقى المحجوز عالقًا في 2300. */
 export default function RetentionReleasesPage() {
@@ -33,6 +34,7 @@ export default function RetentionReleasesPage() {
     () => contractingApi.subRetentionReleases.list(companyId ?? 0),
     [companyId],
   );
+  const { search, setSearch, filtered } = useRowFilter(list.data ?? []);
 
   const refresh = async () => {
     list.setData(await contractingApi.subRetentionReleases.list(companyId ?? 0));
@@ -165,12 +167,21 @@ export default function RetentionReleasesPage() {
               </CreateLink>
             )}
           </div>
-          {list.loading ? (
+          <ListFilters
+          search={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="ابحث برقم المستند…"
+          count={filtered.length}
+          onClear={() => setSearch("")}
+        />
+        {list.loading ? (
             <Loading />
           ) : list.error ? (
             <ErrorBox message={list.error} />
-          ) : (list.data ?? []).length === 0 ? (
-            <EmptyState title="لا يوجد صرف محتجَزات بعد." />
+          ) : filtered.length === 0 ? (
+            <EmptyState
+              title={search.trim() ? "لا نتائج مطابقة للبحث." : "لا يوجد صرف محتجَزات بعد."}
+            />
           ) : (
             <div className="table-wrap">
               <table className="table">
@@ -186,7 +197,7 @@ export default function RetentionReleasesPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {(list.data ?? []).map((row) => (
+                  {filtered.map((row) => (
                     <tr key={row.id}>
                       <td>{row.number || "—"}</td>
                       <td>{row.contract_number ?? row.contract}</td>

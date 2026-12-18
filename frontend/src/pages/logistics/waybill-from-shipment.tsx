@@ -7,6 +7,7 @@ import { Link } from "react-router-dom";
 import { apiGet, apiPost, companyIdOf, fmtMoney, type Branch, type Partner } from "../../api";
 import { useAuth } from "../../auth";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Button } from "../../components/Button";
 import { useBusyGuard } from "../../hooks/useBusyGuard";
 import { TableEmpty } from "../../components/TableEmpty";
 import { resolveDefaultBranch } from "../../hooks/useDefaultBranch";
@@ -185,13 +186,13 @@ export function WaybillFromShipmentPage() {
             ملاحظات
             <input value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} />
           </label>
-          <button
+          <Button plain
             type="submit"
             className="btn btn-primary"
             disabled={!form.shipment || !form.owner || !form.owner_price || busy}
           >
             {busy ? "جارٍ الإنشاء…" : "إنشاء البوليصة"}
-          </button>
+          </Button>
         </form>
         {form.owner && ownerVehicles.length === 0 && (
           <p className="muted small">لا توجد عربيات مسجَّلة لهذا الصاحب — سجّلها من شاشة «العربيات والسائقون».</p>

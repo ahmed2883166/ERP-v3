@@ -16,6 +16,7 @@ import {
 import { fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
+import { RowActions } from "../../components/RowActions";
 import { EmptyState } from "../../components/EmptyState";
 
 interface ContractForm {
@@ -269,17 +270,22 @@ export default function ContractsPage() {
                     <td className="nowrap">{fmtDateDMY(c.start_date)}</td>
                     <td className="nowrap">{fmtDateDMY(c.end_date)}</td>
                     <td><StatusPill status={c.status} labels={CONTRACT_STATUS_AR} /></td>
-                    <td>
-                      {canEdit && (
-                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(c)}>
-                          تعديل
-                        </Button>
-                      )}{" "}
-                      {canDelete && c.status === "DRAFT" && (
-                        <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(c)}>
-                          حذف
-                        </Button>
-                      )}
+                    <td className="row-actions">
+                      <RowActions
+                        primary={
+                          canEdit ? (
+                            <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(c)}>
+                              تعديل
+                            </Button>
+                          ) : null
+                        }
+                      >
+                        {canDelete && c.status === "DRAFT" && (
+                          <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(c)}>
+                            حذف
+                          </Button>
+                        )}
+                      </RowActions>
                     </td>
                   </tr>
                 ))}

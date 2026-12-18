@@ -6,6 +6,7 @@ import { apiDelete, apiGet, apiPatch, apiPost, companyIdOf, fmtMoney, type Accou
 import { useAuth } from "../../auth";
 import { AccountPicker } from "../../components/AccountPicker";
 import { Card, ErrorBox, PageHeader, StatusBadge, useLoad } from "../../components/ui";
+import { Button } from "../../components/Button";
 import { usePermissions } from "../../permissions";
 
 type Row = Record<string, any>;
@@ -220,11 +221,11 @@ export function CommissionTypesPage() {
             />
             نشط
           </label>
-          <button type="submit" className="btn btn-primary" disabled={!canEdit}>
+          <Button plain type="submit" className="btn btn-primary" disabled={!canEdit}>
             {editingId !== null ? "حفظ التعديل" : "إضافة النوع"}
-          </button>
+          </Button>
           {editingId !== null && (
-            <button
+            <Button plain
               type="button"
               className="btn btn-outline-secondary"
               onClick={() => {
@@ -233,7 +234,7 @@ export function CommissionTypesPage() {
               }}
             >
               إلغاء التعديل
-            </button>
+            </Button>
           )}
         </form>
         <p className="muted small">
@@ -293,15 +294,15 @@ export function CommissionTypesPage() {
                       <StatusBadge tone={row.is_active ? "green" : "grey"}>{row.is_active ? "نشط" : "موقوف"}</StatusBadge>
                     </td>
                     <td className="nowrap">
-                      <button
+                      <Button plain
                         type="button"
                         className="btn btn-sm btn-outline-primary"
                         disabled={!canEdit}
                         onClick={() => startEdit(row)}
                       >
                         تعديل
-                      </button>{" "}
-                      <button
+                      </Button>{" "}
+                      <Button plain
                         type="button"
                         className="btn btn-sm btn-outline-secondary"
                         disabled={!canEdit}
@@ -313,8 +314,8 @@ export function CommissionTypesPage() {
                         }
                       >
                         {row.is_active ? "إيقاف" : "تفعيل"}
-                      </button>{" "}
-                      <button
+                      </Button>{" "}
+                      <Button plain
                         type="button"
                         className="btn btn-sm btn-outline-danger"
                         disabled={!canEdit}
@@ -324,7 +325,7 @@ export function CommissionTypesPage() {
                         }}
                       >
                         حذف
-                      </button>
+                      </Button>
                     </td>
                   </tr>
                 ))}

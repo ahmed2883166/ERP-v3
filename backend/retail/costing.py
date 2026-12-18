@@ -601,6 +601,7 @@ def receive_stock(
     allow_inactive_warehouse=False,
     batch=None,
     movement_date=None,
+    received_layers=None,
 ) -> dict:
     """استلام كمية بتكلفة وحدة معروفة.
 
@@ -626,6 +627,7 @@ def receive_stock(
     variance = Decimal("0")
 
     if method == "FIFO":
+        created_layers = []
         # PP-06: تكلفة الوحدة 4 منازل قد تجعل قيمة الطبقة تختلف
         # عن قيمة الاستلام بالقرش (3 × 37.9967 = 113.9901 مقابل
         # 113.99 في 1200). تُفصل وحدة أخيرة بتكلفة الباقي فيساوي
@@ -636,42 +638,58 @@ def receive_stock(
         main_qty = quantity - residual_qty
         residual_unit = ((total_cent - main_qty * unit_q) / residual_qty).quantize(COST4, rounding=ROUND_HALF_UP)
         if main_qty > 0 and residual_unit >= 0 and residual_unit != unit_q:
-            StockCostLayer.objects.create(
-                company=company,
-                branch=branch,
-                warehouse=resolved,
-                product=product,
-                quantity=main_qty,
-                unit_cost=unit_q,
-                source_type=source_type,
-                source_id=str(source_id),
-                batch=batch,
-                received_date=_movement_date(movement_date),
+            created_layers.append(
+                StockCostLayer.objects.create(
+                    company=company,
+                    branch=branch,
+                    warehouse=resolved,
+                    product=product,
+                    quantity=main_qty,
+                    unit_cost=unit_q,
+                    source_type=source_type,
+                    source_id=str(source_id),
+                    batch=batch,
+                    received_date=_movement_date(movement_date),
+                )
             )
-            StockCostLayer.objects.create(
-                company=company,
-                branch=branch,
-                warehouse=resolved,
-                product=product,
-                quantity=residual_qty,
-                unit_cost=residual_unit,
-                source_type=source_type,
-                source_id=str(source_id),
-                batch=batch,
-                received_date=_movement_date(movement_date),
+            created_layers.append(
+                StockCostLayer.objects.create(
+                    company=company,
+                    branch=branch,
+                    warehouse=resolved,
+                    product=product,
+                    quantity=residual_qty,
+                    unit_cost=residual_unit,
+                    source_type=source_type,
+                    source_id=str(source_id),
+                    batch=batch,
+                    received_date=_movement_date(movement_date),
+                )
             )
         else:
-            StockCostLayer.objects.create(
-                company=company,
-                branch=branch,
-                warehouse=resolved,
-                product=product,
-                quantity=quantity,
-                unit_cost=unit_cost,
-                source_type=source_type,
-                source_id=str(source_id),
-                batch=batch,
-                received_date=_movement_date(movement_date),
+            created_layers.append(
+                StockCostLayer.objects.create(
+                    company=company,
+                    branch=branch,
+                    warehouse=resolved,
+                    product=product,
+                    quantity=quantity,
+                    unit_cost=unit_cost,
+                    source_type=source_type,
+                    source_id=str(source_id),
+                    batch=batch,
+                    received_date=_movement_date(movement_date),
+                )
+            )
+        if received_layers is not None:
+            received_layers.extend(
+                {
+                    "layer_id": row.pk,
+                    "warehouse_id": row.warehouse_id,
+                    "quantity": str(row.quantity),
+                    "unit_cost": str(row.unit_cost),
+                }
+                for row in created_layers
             )
     elif method == "AVG":
         old_qty = stock.quantity
@@ -921,6 +939,7 @@ def consume_stock_detail(
     location=None,
     batch=None,
     movement_date=None,
+    allow_inactive_warehouse=False,
 ):
     """صرف كمية مع تفصيل الشرائح المستهلَكة — للعكس الدقيق لاحقًا.
 
@@ -942,6 +961,7 @@ def consume_stock_detail(
         location=location,
         batch=batch,
         movement_date=movement_date,
+        allow_inactive_warehouse=allow_inactive_warehouse,
     )
     breakdown = []
     for chunk in chunks:

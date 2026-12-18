@@ -1527,6 +1527,17 @@ class StockAdjustment(NumberedDocumentMixin, models.Model):
         related_name="stock_adjustment",
     )
     notes = models.TextField("ملاحظات", blank=True)
+    reverses = models.OneToOneField(
+        "self", on_delete=models.PROTECT, related_name="reversal", null=True, blank=True, verbose_name="يعكس التسوية"
+    )
+    correction_of = models.ForeignKey(
+        "self",
+        on_delete=models.PROTECT,
+        related_name="manual_corrections",
+        null=True,
+        blank=True,
+        verbose_name="مرجع تسوية التصحيح اليدوي",
+    )
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
@@ -1569,6 +1580,7 @@ class StockAdjustmentLine(models.Model):
     system_quantity = models.DecimalField("الكمية الدفترية", max_digits=14, decimal_places=3)
     counted_quantity = models.DecimalField("الكمية الفعلية", max_digits=14, decimal_places=3)
     unit_cost = models.DecimalField("تكلفة الوحدة", max_digits=14, decimal_places=4, default=Decimal("0"))
+    reversal_basis = models.JSONField("دليل عكس التسوية", default=list, blank=True)
     # التشغيلة التي يخصها هذا البند (اختياري — لجرد منتج متتبع بالتشغيلة
     # على مستوى التشغيلة؛ عندها يُضبط رصيد التشغيلة على المعدود).
     batch = models.ForeignKey(

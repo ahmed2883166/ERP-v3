@@ -2213,12 +2213,23 @@ class StockAdjustmentSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
             "number",
             "adjustment_date",
             "status",
+            "reverses",
+            "correction_of",
             "journal_entry",
             "notes",
             "lines",
             "created_at",
         ]
-        read_only_fields = ["company", "number", "status", "journal_entry", "created_at"]
+        read_only_fields = ["company", "number", "status", "reverses", "journal_entry", "created_at"]
+
+    @staticmethod
+    def _validate_correction(adjustment):
+        from .services import validate_stock_adjustment_correction
+
+        try:
+            validate_stock_adjustment_correction(adjustment)
+        except ValueError as exc:
+            raise serializers.ValidationError({"correction_of": str(exc)}) from exc
 
     def create(self, validated_data):
 
@@ -2228,7 +2239,9 @@ class StockAdjustmentSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
         validated_data.setdefault("adjustment_date", timezone.localdate())
         with transaction.atomic():
             company = validated_data["company"]
-            adjustment = StockAdjustment.objects.create(**validated_data)
+            adjustment = StockAdjustment(**validated_data)
+            self._validate_correction(adjustment)
+            adjustment.save()
             for line_data in lines_data:
                 product = line_data["product"]
                 # الدفتري = مجموع أرصدة الفرع (نفس نطاق مقارنة الترحيل في
@@ -2273,6 +2286,7 @@ class StockAdjustmentSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
             instance = locked
             for field, value in validated_data.items():
                 setattr(instance, field, value)
+            self._validate_correction(instance)
             instance.save()
             if lines_data is not None:
                 if not lines_data:

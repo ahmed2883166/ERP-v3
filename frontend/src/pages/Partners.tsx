@@ -283,19 +283,26 @@ function PartnerSection({
             <small className="muted">للقراءة فقط عند التعديل — غيّره من «تعديل الرصيد الافتتاحي» أدناه.</small>
           )}
         </label>
-        <label className="field">
-          <span>تاريخ قيد الرصيد الافتتاحي</span>
-          <input
-            type="date"
-            value={openingDate}
-            onChange={(e) => setOpeningDate(e.target.value)}
-            disabled={editingId !== null}
-            title="تاريخ ترحيل قيد الرصيد الافتتاحي. فارغ = تاريخ اليوم."
-          />
-          {editingId === null && (
+        {editingId === null ? (
+          <label className="field">
+            <span>تاريخ قيد الرصيد الافتتاحي</span>
+            <input
+              type="date"
+              value={openingDate}
+              onChange={(e) => setOpeningDate(e.target.value)}
+              title="تاريخ ترحيل قيد الرصيد الافتتاحي. فارغ = تاريخ اليوم."
+            />
             <small className="muted">اتركه فارغًا لقيد بتاريخ اليوم.</small>
-          )}
-        </label>
+          </label>
+        ) : (
+          // في وضع التعديل لا يُرسل التاريخ أصلًا (الحقل للإنشاء فقط)، فلا
+          // يُعرض معطّلًا: حقل تاريخ معطّل يظهر بترميز المتصفح الإنجليزي
+          // mm/dd/yyyy في واجهة عربية.
+          <div className="field">
+            <span>تاريخ قيد الرصيد الافتتاحي</span>
+            <span className="muted">—</span>
+          </div>
+        )}
         <label className="field">
           <span>شرط السداد</span>
           <select value={paymentTerm} onChange={(e) => setPaymentTerm(e.target.value)}>

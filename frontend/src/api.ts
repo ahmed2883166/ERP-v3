@@ -427,9 +427,14 @@ export const NEGATIVE_TREASURY_CODE =
   "negative_treasury_confirmation_required";
 export const BUDGET_OVERRUN_CODE = "budget_overrun_confirmation_required";
 
+// كود الخصم الجزئي في تسوية صاحب العربية: المستحق المتاح لا يكفي كل
+// الخصومات، فيُعرض النقص في نافذة تأكيد ويُعاد الطلب بالترويسة نفسها.
+export const PARTIAL_DEDUCTION_CODE = "partial_deduction_confirmation_required";
+
 const CONFIRM_HEADERS: Record<string, string> = {
   [NEGATIVE_TREASURY_CODE]: "X-Confirm-Negative-Treasury",
   [BUDGET_OVERRUN_CODE]: "X-Confirm-Budget-Overrun",
+  [PARTIAL_DEDUCTION_CODE]: "X-Confirm-Partial-Deductions",
 };
 
 async function withNegativeTreasuryConfirm<T>(

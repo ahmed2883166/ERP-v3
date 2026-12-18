@@ -1062,6 +1062,13 @@ class ContractingInvoiceAdjustmentItemSerializer(CompanyScopedRelatedFieldsMixin
             raise serializers.ValidationError({"account": "الحساب تابع لشركة أخرى."})
         if account is not None and not account.is_active:
             raise serializers.ValidationError({"account": "الحساب غير نشط — اختر حسابًا نشطًا."})
+        if account is not None and attrs.get("is_active", getattr(self.instance, "is_active", True)):
+            from .services import assert_billing_adjustment_account
+
+            try:
+                assert_billing_adjustment_account(account)
+            except ValueError as exc:
+                raise serializers.ValidationError({"account": str(exc)}) from exc
         value = attrs.get("value", getattr(self.instance, "value", 0))
         if value is not None and value < 0:
             raise serializers.ValidationError({"value": "القيمة لا يمكن أن تكون سالبة."})

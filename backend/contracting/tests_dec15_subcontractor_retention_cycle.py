@@ -74,6 +74,80 @@ class SubcontractorRetentionCycleTests(TestCase):
         )
         self.day = datetime.date(YEAR, 3, 10)
 
+    def test_payment_reversal_waits_for_retention_release_reversal(self):
+        from treasury.models import TreasuryTransaction
+
+        payment = create_subcontractor_payment(
+            company=self.company,
+            branch=self.branch,
+            contract=self.contract,
+            treasury_account=self.cash,
+            payment_date=self.day,
+            amount=D("950"),
+            retention_held=D("50"),
+            user=self.user,
+        )
+        release = release_subcontractor_retention(
+            company=self.company,
+            contract=self.contract,
+            treasury_account=self.cash,
+            release_date=self.day,
+            amount=D("50"),
+            user=self.user,
+        )
+        count = TreasuryTransaction.objects.filter(company=self.company).count()
+        self.cash.refresh_from_db()
+        before = self.cash.current_balance
+        self.assertEqual(gl_balance(self.company, "2300"), D("0.00"))
+
+        with self.assertRaisesMessage(ValueError, release.display_number):
+            reverse_subcontractor_payment(payment.pk, company=self.company, actor=self.user)
+
+        payment.refresh_from_db()
+        self.cash.refresh_from_db()
+        self.assertEqual(payment.status, payment.Status.POSTED)
+        self.assertIsNone(payment.reversal_transaction_id)
+        self.assertEqual(self.cash.current_balance, before)
+        self.assertEqual(TreasuryTransaction.objects.filter(company=self.company).count(), count)
+        self.assertEqual(gl_balance(self.company, "2300"), D("0.00"))
+
+        reverse_subcontractor_retention_release(release.pk, company=self.company, actor=self.user)
+        reverse_subcontractor_payment(payment.pk, company=self.company, actor=self.user)
+        self.cash.refresh_from_db()
+        self.assertEqual(self.cash.current_balance, D("100000.00"))
+        self.assertEqual(gl_balance(self.company, "2300"), D("0.00"))
+        self.assertEqual(gl_balance(self.company, "6300"), D("0.00"))
+
+    def test_later_retention_does_not_fund_an_earlier_release_after_reversal(self):
+        def pay(day):
+            return create_subcontractor_payment(
+                company=self.company,
+                branch=self.branch,
+                contract=self.contract,
+                treasury_account=self.cash,
+                payment_date=day,
+                amount=D("950"),
+                retention_held=D("50"),
+                user=self.user,
+            )
+
+        payment = pay(self.day)
+        release = release_subcontractor_retention(
+            company=self.company,
+            contract=self.contract,
+            treasury_account=self.cash,
+            release_date=self.day + datetime.timedelta(days=1),
+            amount=D("50"),
+            user=self.user,
+        )
+        later_payment = pay(self.day + datetime.timedelta(days=2))
+        self.assertEqual(subcontractor_retention_held(self.contract), D("50.00"))
+        with self.assertRaisesMessage(ValueError, release.display_number):
+            reverse_subcontractor_payment(payment.pk, company=self.company, actor=self.user)
+
+        reverse_subcontractor_payment(later_payment.pk, company=self.company, actor=self.user)
+        self.assertEqual(subcontractor_retention_held(self.contract), D("0.00"))
+
     def test_full_cycle_including_reversal_returns_the_retention(self):
         certificate = create_subcontractor_certificate(
             company=self.company,

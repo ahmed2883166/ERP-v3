@@ -14,6 +14,7 @@ from django.utils import timezone
 from accounting.models import ChartOfAccount
 from accounting.services import (
     _check_period_open,
+    account_in_tree,
     get_or_create_account,
     post_journal,
     reverse_journal,
@@ -694,7 +695,56 @@ def release_subcontractor_retention(
     return release
 
 
-@transaction.atomic
+def _assert_payment_retention_can_be_reversed(payment):
+    """The contract's retention is pooled. A backdated reversal must leave it funded at every date."""
+    if payment.retention_held <= 0:
+        return
+
+    from collections import defaultdict
+
+    from .models import SubcontractorRetentionRelease
+
+    releases = list(
+        SubcontractorRetentionRelease.objects.filter(
+            contract_id=payment.contract_id,
+            status=SubcontractorRetentionRelease.Status.POSTED,
+        )
+        .filter(effective_linked_journal_q("treasury_transaction__journal_entry"))
+        .order_by("release_date", "pk")
+    )
+    if not releases:
+        return
+    movements = defaultdict(lambda: Decimal("0"))
+    for date, amount in SubcontractorCertificate.objects.filter(
+        contract_id=payment.contract_id,
+        status=SubcontractorCertificate.Status.APPROVED,
+        retention_amount__gt=0,
+    ).values_list("certificate_date", "retention_amount"):
+        movements[date] += amount
+    for date, amount in (
+        SubcontractorPayment.objects.filter(
+            contract_id=payment.contract_id,
+            status=SubcontractorPayment.Status.POSTED,
+            retention_held__gt=0,
+        )
+        .exclude(pk=payment.pk)
+        .values_list("payment_date", "retention_held")
+    ):
+        movements[date] += amount
+    for release in releases:
+        movements[release.release_date] -= release.amount
+    movements[payment.payment_date] += Decimal("0")
+    balance = Decimal("0")
+    for date, change in sorted(movements.items()):
+        balance += change
+        if date >= payment.payment_date and balance < 0:
+            relevant = [release.display_number for release in releases if release.release_date <= date]
+            raise ValueError(
+                f"عكس الدفعة يجعل محجوز الضمان للعقد سالبًا بتاريخ {fmt_date_ar(date)}. "
+                f"راجع مستندات صرف المحجوز ({'، '.join(relevant)}) واعكس الصرف اللازم أولًا."
+            )
+
+
 @transaction.atomic
 @audited(
     action="reverse",
@@ -708,8 +758,17 @@ def release_subcontractor_retention(
 def reverse_subcontractor_payment(payment_id, *, company, actor=None, branch_scope=None) -> SubcontractorPayment:
     """عكس دفعة مقاول باطن: حركة خزينة عكسية (قبض) + عكس قيد المحجوز
     إن وُجد — بلا حذف."""
+    # Same lock as posting a payment or releasing retention: the balance
+    # check and the reversal must serialize with other changes to this contract.
+    contract_id = (
+        SubcontractorPayment.objects.filter(pk=payment_id, company=company)
+        .values_list("contract_id", flat=True)
+        .first()
+    )
+    if contract_id is not None:
+        SubcontractorContract.objects.select_for_update().filter(pk=contract_id, company=company).first()
     payment = (
-        SubcontractorPayment.objects.select_for_update()
+        SubcontractorPayment.objects.select_for_update(of=("self",))
         .select_related(
             "company",
             "contract",
@@ -724,6 +783,7 @@ def reverse_subcontractor_payment(payment_id, *, company, actor=None, branch_sco
     txn = payment.treasury_transaction
     if txn is None or txn.journal_entry.status != "POSTED":
         raise ValueError("الدفعة مرتبطة بقيد غير مرحّل؛ راجع المستندات.")
+    _assert_payment_retention_can_be_reversed(payment)
     # دفعة مرتبطة بشهادة سدّدت ذمة (2000)؛ دفعة بلا شهادة اعترفت
     # بتكلفة (6300) — العكس يعكس الطرف نفسه.
     counterpart_code = "2000" if payment.certificate_id else "6300"
@@ -749,7 +809,11 @@ def reverse_subcontractor_payment(payment_id, *, company, actor=None, branch_sco
             entry_date=payment.payment_date,
             description=f"عكس محجوز ضمان دفعة مقاول الباطن {document_label(payment)} بتاريخ {fmt_date_ar(payment.payment_date)}",
             lines=[
-                {"account": accounts["retention_payable"], "debit": payment.retention_held, "credit": Decimal("0")},
+                {
+                    "account": accounts["retention_payable"],
+                    "debit": payment.retention_held,
+                    "credit": Decimal("0"),
+                },
                 {
                     "account": get_or_create_account(payment.company, counterpart_code),
                     "debit": Decimal("0"),
@@ -931,6 +995,7 @@ def apply_billing_adjustments(billing, adjustments=None):
     # (abc) أو سالب يُرفض برسالة واضحة ولا يترك المستخلص بلا بنود.
     prepared = []
     for item, override in chosen:
+        assert_billing_adjustment_account(item.account)
         if override is not None:
             if isinstance(override, bool):
                 raise ValueError("مبلغ البند غير صالح — أدخل رقمًا.")
@@ -1155,6 +1220,7 @@ def approve_billing(billing_id, *, company, actor=None, branch_scope=None) -> Pr
             raise ValueError("حساب بند غير نشط — فعّله أو غيّر حساب البند.")
         if adj.item.customer_id != billing.project.client_id:
             raise ValueError("بنود المستخلص تخص عميلًا سابقًا للمشروع — أعد تطبيق بنود العميل الحالي.")
+        assert_billing_adjustment_account(adj.account)
     adj_total = _money(sum((a.signed_amount for a in adjustments), Decimal("0")))
     # ضريبة الإيراد على إجمالي المنفَّذ + ضريبة بنود الإضافة/الخصم
     # بإشارتها — الكل على 2100 ويدخل إقرار المخرجات.
@@ -2228,6 +2294,12 @@ def reverse_direct_expense(expense_id, *, company, actor=None, branch_scope=None
 # ---------------------------------------------------------------------------
 # تقرير تكلفة المشروع
 # ---------------------------------------------------------------------------
+
+
+def assert_billing_adjustment_account(account):
+    """Keep the customer advance subledger in sync with its control account."""
+    if account_in_tree(account, "2140"):
+        raise ValueError("لا يُستخدم حساب دفعات العملاء المقدمة (2140) أو فروعه في بنود تعديل المستخلص.")
 
 
 def billing_adjustments_totals(billings):

@@ -28,6 +28,7 @@ import { AttachmentsCard } from "../components/Attachments";
 import {
   Card,
   ErrorBox,
+  Notice,
   Loading,
   PageHeader,
   PaymentStatusBadge,
@@ -105,6 +106,7 @@ export default function InvoicesPage() {
   // تظهر تحت الفاتورة مباشرة وتشتت عن بنود البيع.
   const [showAdjustments, setShowAdjustments] = useState(false);
   const [rowError, setRowError] = useState<string | null>(null);
+  const [reservationWarning, setReservationWarning] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   // حذف مسودة الفاتورة من القائمة (المسودة وحدها؛ ما بعدها يُعكس).
   const [deletingId, setDeletingId] = useState<number | null>(null);
@@ -433,7 +435,9 @@ export default function InvoicesPage() {
     setDeletingId(inv.id);
     setFormError(null);
     try {
-      await apiDelete(`/retail/invoices/${inv.id}/?company=${companyId}`);
+      setReservationWarning(null);
+      const result = await apiDelete<{ order_reservation_warning?: string } | undefined>(`/retail/invoices/${inv.id}/?company=${companyId}`);
+      setReservationWarning(result?.order_reservation_warning ?? null);
       await refresh();
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حذف المسودة");
@@ -466,7 +470,9 @@ export default function InvoicesPage() {
     setBusyId(inv.id);
     setRowError(null);
     try {
-      await apiPost(`/retail/invoices/${inv.id}/reverse/`, { reason: reason.trim() });
+      setReservationWarning(null);
+      const result = await apiPost<{ order_reservation_warning?: string }>(`/retail/invoices/${inv.id}/reverse/`, { reason: reason.trim() });
+      setReservationWarning(result.order_reservation_warning ?? null);
       await refresh();
     } catch (err) {
       setRowError(err instanceof Error ? err.message : "تعذّر عكس الفاتورة");
@@ -513,7 +519,9 @@ export default function InvoicesPage() {
     setBusyId(inv.id);
     setRowError(null);
     try {
-      await apiPostNoBody(`/retail/invoices/${inv.id}/reverse-with-returns/`);
+      setReservationWarning(null);
+      const result = await apiPostNoBody<{ order_reservation_warning?: string }>(`/retail/invoices/${inv.id}/reverse-with-returns/`);
+      setReservationWarning(result.order_reservation_warning ?? null);
       await refresh();
     } catch (err) {
       setRowError(
@@ -1012,6 +1020,7 @@ export default function InvoicesPage() {
         <>
           <Card title="قائمة الفواتير">
             <ErrorBox message={rowError} />
+            {reservationWarning && <Notice>{reservationWarning}</Notice>}
             {canCreate && (
               <div style={{ marginBottom: "0.75rem" }}>
                 <CreateLink className="btn btn-primary" to="/retail/invoices/new">

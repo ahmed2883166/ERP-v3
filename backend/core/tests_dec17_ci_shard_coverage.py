@@ -38,7 +38,9 @@ NOT_APPS = {"erp_v3", "scripts", "media", "static", "staticfiles", "templates", 
 def _sharded_apps():
     text = WORKFLOW.read_text(encoding="utf-8")
     apps = []
-    for match in re.finditer(r'apps:\s*"([^"]+)"', text):
+    # الشظايا بقت تُبنى من job shard_matrix بصيغة {"apps": "..."} — النمط
+    # يقبل الصيغتين (YAML خام وJSON داخل الوركفلو) عشان الحارس يفضل شغّال.
+    for match in re.finditer(r'apps"?\s*:\s*"([^"]+)"', text):
         apps.extend(match.group(1).split())
     return set(apps)
 

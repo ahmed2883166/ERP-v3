@@ -1703,6 +1703,7 @@ export interface Quotation {
 }
 
 export interface SalesOrderLine extends QuotationLine {
+  invoiced_quantity?: string | number;
   delivered_quantity?: number;
   delivered_cost?: number;
   delivered_invoiced_quantity?: number;

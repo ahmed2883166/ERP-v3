@@ -733,6 +733,14 @@ class SalesInvoiceLine(models.Model):
         verbose_name="المنتج",
         related_name="invoice_lines",
     )
+    sales_order_line = models.ForeignKey(
+        "SalesOrderLine",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="بند أمر البيع الأصلي",
+        related_name="converted_invoice_lines",
+    )
     quantity = models.DecimalField("الكمية", max_digits=14, decimal_places=3)
     unit_price = models.DecimalField("سعر الوحدة", **MONEY)
     description = models.CharField("وصف البند", max_length=255, blank=True)

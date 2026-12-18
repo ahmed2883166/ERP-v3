@@ -1340,6 +1340,21 @@ class SalesInvoiceSerializer(
             price_list=validated_data.get("price_list", instance.price_list),
             invoice_date=validated_data.get("invoice_date", instance.invoice_date),
         )
+        from .services import plan_order_conversion_edit
+
+        try:
+            source_lines = plan_order_conversion_edit(
+                instance,
+                lines_data,
+                discount_input,
+                source=validated_data.get("sales_order", instance.sales_order),
+                currency=validated_data.get("currency", instance.currency),
+                exchange_rate=validated_data.get("exchange_rate", instance.exchange_rate),
+                customer=validated_data.get("customer", instance.customer),
+                branch=validated_data.get("branch", instance.branch),
+            )
+        except ValueError as exc:
+            raise serializers.ValidationError(str(exc)) from exc
         # تغيير العملة أو التاريخ بلا سعر صريح: سعر الصرف الفعّال،
         # وإن لم يوجد يُرفض التعديل.
         new_currency = validated_data.get("currency", instance.currency)
@@ -1369,6 +1384,7 @@ class SalesInvoiceSerializer(
                     line = SalesInvoiceLine.objects.create(
                         invoice=instance,
                         product=product,
+                        sales_order_line=source_lines.get(product.pk) if source_lines is not None else None,
                         quantity=line_data["quantity"],
                         unit_price=line_data["unit_price"]
                         if line_data.get("unit_price") is not None
@@ -1677,8 +1693,11 @@ class SalesOrderSerializer(
             order.save(update_fields=["subtotal", "discount_total", "tax_total", "total"])
         return order
 
+    @transaction.atomic
     def update(self, instance, validated_data):
         from .services import compute_order_totals
+
+        instance = SalesOrder.objects.select_for_update().get(pk=instance.pk)
 
         if instance.status not in (
             SalesOrder.Status.DRAFT,
@@ -2228,6 +2247,8 @@ class StockTransferSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMix
 
 
 class StockAdjustmentLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    # لا تُستعمل إلا كبديل للزيادة حين لا توجد تكلفة من المحرك.
+    unit_cost = serializers.DecimalField(max_digits=14, decimal_places=4, min_value=Decimal("0"), required=False)
     product_name = serializers.CharField(source="product.name", read_only=True)
 
     class Meta:
@@ -2243,7 +2264,7 @@ class StockAdjustmentLineSerializer(CompanyScopedRelatedFieldsMixin, serializers
             "difference_value",
             "batch",
         ]
-        read_only_fields = ["system_quantity", "unit_cost", "difference", "difference_value"]
+        read_only_fields = ["system_quantity", "difference", "difference_value"]
 
 
 class StockAdjustmentSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -2300,9 +2321,51 @@ class StockAdjustmentSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
                     product=product,
                     system_quantity=system_quantity,
                     counted_quantity=line_data["counted_quantity"],
+                    unit_cost=line_data.get("unit_cost", Decimal("0")),
                     batch=line_data.get("batch"),
                 )
         return adjustment
+
+    def update(self, instance, validated_data):
+        """تعديل مسودة تسوية: بنودها تُستبدل، والدفتري يُعاد حسابه.
+
+        المسلسل بلا update كان يرمي NotImplementedError (500) عند تعديل
+        بنود تسوية عبر API. التعديل مقصور على المسودة: التسوية المرحّلة
+        لها قيد وحركات مخزون، وتصحيحها بتسوية معاكسة لا بتعديل بنودها.
+        """
+        lines_data = validated_data.pop("lines", None)
+        with transaction.atomic():
+            # الفحص على صف مقفول داخل المعاملة لا على نسخة قديمة خارجها:
+            # تعديل متزامن مع ترحيل كان يمرّ على حالة DRAFT قديمة فيعدّل
+            # بنود تسوية رُحّلت للتو.
+            locked = StockAdjustment.objects.select_for_update().get(pk=instance.pk)
+            if locked.status != StockAdjustment.Status.DRAFT:
+                raise serializers.ValidationError("لا يمكن تعديل بنود تسوية مرحّلة — أنشئ تسوية معاكسة.")
+            instance = locked
+            for field, value in validated_data.items():
+                setattr(instance, field, value)
+            instance.save()
+            if lines_data is not None:
+                if not lines_data:
+                    raise serializers.ValidationError("التسوية تحتاج بندًا واحدًا على الأقل.")
+                instance.lines.all().delete()
+                for line_data in lines_data:
+                    product = line_data["product"]
+                    batch = line_data.get("batch")
+                    if batch is not None:
+                        system_quantity = batch.quantity
+                    else:
+                        system_quantity = Stock.objects.filter(
+                            company=instance.company, branch=instance.branch, product=product
+                        ).aggregate(total=Sum("quantity"))["total"] or Decimal("0")
+                    StockAdjustmentLine.objects.create(
+                        adjustment=instance,
+                        product=product,
+                        system_quantity=system_quantity,
+                        counted_quantity=line_data["counted_quantity"],
+                        batch=batch,
+                    )
+        return instance
 
 
 # ---------------------------------------------------------------------------
@@ -2941,10 +3004,27 @@ class SalesInvoicePostSerializer(CompanyScopedRelatedFieldsMixin, serializers.Se
     allow_over_limit = serializers.BooleanField(required=False, default=False)
 
 
+class SalesOrderConvertLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """بند في طلب فوترة جزئية: معرّف بند الأمر وكمية موجبة بسقف المتبقي."""
+
+    line = serializers.IntegerField(min_value=1)
+    quantity = serializers.DecimalField(max_digits=14, decimal_places=3, min_value=Decimal("0.001"))
+
+
 class SalesOrderConvertSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
-    """تحويل أمر بيع إلى فاتورة: تاريخ الفاتورة اختياري ويقبل ""."""
+    """تحويل أمر بيع إلى فاتورة: تاريخ الفاتورة اختياري ويقبل "".
+
+    lines: طلب فوترة جزئية — بلا هذا الحقل تُفوتر كل الكميات المتبقية.
+    """
 
     invoice_date = BlankableDateField()
+    lines = SalesOrderConvertLineSerializer(many=True, required=False)
+
+    def validate_lines(self, rows):
+        ids = [row["line"] for row in rows]
+        if len(set(ids)) != len(ids):
+            raise serializers.ValidationError("بند أمر البيع مكرر في طلب الفوترة الجزئية.")
+        return rows
 
 
 class CustomerAdvanceRecognizeSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):

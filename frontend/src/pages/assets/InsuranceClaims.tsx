@@ -181,7 +181,7 @@ export default function InsuranceClaimsPage() {
             <table className="table">
               <thead>
                 <tr>
-                  <th>الأصل</th><th>الحادث</th><th>القيمة الدفترية</th><th>خسارة التلف</th>
+                  <th>الأصل</th><th>الحادث</th><th className="num">القيمة الدفترية</th><th className="num">خسارة التلف</th>
                   <th>المطالب به</th><th>المعتمد</th><th>المحصل</th><th>المتبقي</th><th>الحالة</th><th></th>
                 </tr>
               </thead>

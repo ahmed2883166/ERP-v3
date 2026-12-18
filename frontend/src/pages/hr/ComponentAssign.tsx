@@ -13,7 +13,7 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, StatusBadge } from "../../components/ui";
 import { Button } from "../../components/Button";
 import { DateInput } from "../../components/DateInput";
 import { todayISO } from "../../dates";
@@ -303,7 +303,13 @@ export default function ComponentAssignPage() {
                           <td>{row.department || "—"}</td>
                           <td className="num">{fmtMoney(row.basic_salary)}</td>
                           <td className="num">{fmtMoney(row.amount)}</td>
-                          <td>{row.skipped ? row.reason : "سيُسند"}</td>
+                          <td>
+                          {row.skipped ? (
+                            <StatusBadge tone="amber">{row.reason}</StatusBadge>
+                          ) : (
+                            <StatusBadge tone="green">سيُسند</StatusBadge>
+                          )}
+                        </td>
                         </tr>
                       ))}
                       <tr>

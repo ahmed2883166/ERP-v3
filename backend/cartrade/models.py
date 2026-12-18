@@ -150,6 +150,17 @@ class VehicleReservation(NumberedDocumentMixin, models.Model):
     treasury_account = models.ForeignKey(
         "treasury.TreasuryAccount", on_delete=models.PROTECT, related_name="cartrade_reservations"
     )
+    # حساب العربون: «إيرادات مقدمة من العملاء» (جذر 2140) أو أي حساب فرعي
+    # تحته تختاره الشركة. فارغ = جذر الشجرة. يُحفظ على الحجز فيُرَد ويُطبَّق
+    # على نفس الحساب الذي قُبض عليه، حتى لو تغيّر الاختيار بعد ذلك.
+    deposit_account = models.ForeignKey(
+        "accounting.ChartOfAccount",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب العربون",
+        related_name="cartrade_reservation_deposits",
+    )
     journal_entry = models.ForeignKey(
         "accounting.JournalEntry", on_delete=models.PROTECT, null=True, blank=True, related_name="+"
     )

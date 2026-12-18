@@ -726,7 +726,12 @@ class RoutePriceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
         from_city = attrs.get("from_city", getattr(self.instance, "from_city", None))
         to_city = attrs.get("to_city", getattr(self.instance, "to_city", None))
         vehicle_type = attrs.get("vehicle_type", getattr(self.instance, "vehicle_type", ""))
+        # مفتاح التداخل يشمل الفرع والنوع: سعران لفرعين مختلفين على نفس الخط
+        # ليسا تداخلًا (كل فرع يسعّر خطه، وlookup_route_price يختار بفرعه)،
+        # وكان الحارس يرفض الثاني بلا سبب.
+        branch = attrs.get("branch", getattr(self.instance, "branch", None))
         rows = RoutePrice.objects.filter(company=company, shipper=shipper, is_active=True)
+        rows = rows.filter(branch=branch) if branch is not None else rows.filter(branch__isnull=True)
         if vehicle_type:
             rows = rows.filter(vehicle_type=vehicle_type)
         if self.instance is not None:

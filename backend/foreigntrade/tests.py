@@ -355,10 +355,12 @@ class CustomsTests(TradeBase):
     def test_receipt_without_declaration_accrues_the_duty_once(self):
         """بلا بيان: الرسم صفر، فمفيش أي أثر على الحساب العابر ولا التزام مزدوج."""
         shipment = self.make_shipment()
+        self.add_cost(shipment, ShipmentCost.Kind.FREIGHT, "1000")
         self.add_cost(shipment, ShipmentCost.Kind.CUSTOMS, "500")
 
         receive_shipment(shipment.pk, company=self.company, actor=self.admin)
 
+        # بلا بيان الرسم صفر، فالتكاليف ١٥٠٠ (شحن ١٠٠٠ + جمرك ٥٠٠) تُستحق مرة واحدة على 2120.
         self.assertEqual(_balances(self.company, "1230"), Decimal("0.00"))
         self.assertEqual(_balances(self.company, "2120"), Decimal("-1500.00"))
 

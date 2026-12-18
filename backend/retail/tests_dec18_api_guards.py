@@ -54,6 +54,26 @@ class AdjustmentLineEditGuardTests(TestCase):
         self.assertEqual(line.counted_quantity, Decimal("7"))
         self.assertEqual(line.system_quantity, Decimal("10"))
 
+    def test_update_rechecks_status_on_locked_row(self):
+        # نسخة قديمة (DRAFT) والصف في القاعدة رُحّل: الفحص داخل المعاملة
+        # على صف مقفول يرفض التعديل — لا النسخة القديمة.
+        from rest_framework.exceptions import ValidationError
+
+        from retail.serializers import StockAdjustmentSerializer
+
+        stale = StockAdjustment.objects.get(pk=self.adjustment.pk)
+        StockAdjustment.objects.filter(pk=self.adjustment.pk).update(status=StockAdjustment.Status.POSTED)
+        serializer = StockAdjustmentSerializer(
+            stale,
+            data={"lines": [{"product": self.product.pk, "counted_quantity": "7"}]},
+            partial=True,
+            context={"request": type("R", (), {"user": self.user})()},
+        )
+        serializer.is_valid(raise_exception=True)
+        with self.assertRaisesMessage(ValidationError, "مرحّلة"):
+            serializer.save()
+        self.assertEqual(StockAdjustmentLine.objects.get(adjustment=self.adjustment).counted_quantity, Decimal("8"))
+
     def test_editing_posted_adjustment_is_rejected_with_400(self):
         StockAdjustment.objects.filter(pk=self.adjustment.pk).update(status=StockAdjustment.Status.POSTED)
         resp = self.client.patch(

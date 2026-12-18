@@ -5,16 +5,22 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('accounting', '0021_chartofaccount_control_role'),
-        ('hr', '0017_employee_national_id_bidx'),
+        ("accounting", "0021_chartofaccount_control_role"),
+        ("hr", "0017_employee_national_id_bidx"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='payrollliabilitysettlement',
-            name='liability_account',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='payroll_liability_settlements', to='accounting.chartofaccount', verbose_name='حساب الالتزام المسدَّد'),
+            model_name="payrollliabilitysettlement",
+            name="liability_account",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="payroll_liability_settlements",
+                to="accounting.chartofaccount",
+                verbose_name="حساب الالتزام المسدَّد",
+            ),
         ),
     ]

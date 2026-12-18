@@ -672,11 +672,11 @@ function Show-BackupKeyNoteUi {
     $layout = New-Object System.Windows.Forms.TableLayoutPanel
     $layout.Dock = [System.Windows.Forms.DockStyle]::Fill
     $layout.ColumnCount = 1
-    $layout.RowCount = 4
+    $layout.RowCount = 5
     $layout.Padding = New-Object System.Windows.Forms.Padding(16)
     [void](Set-UiProp $layout 'RightToLeft' ([System.Windows.Forms.RightToLeft]::Yes))
 
-    $warning = "المفتاح ده بيفك كل النسخ الاحتياطية. خليه بعيد عن مجلد البرنامج، ومتبعتوش في أي محادثة. الملاحظة محفوظة على سطح المكتب."
+    $warning = "المفتاح ده بيفك كل النسخ الاحتياطية. الملاحظة اللي على سطح المكتب مفيش فيها المفتاح نفسه — فيها مكانه وخطوات الاستعادة. احفظ المفتاح في ملف بره مجلد البرنامج وبره مجلد النسخ."
     $warnLabel = New-UiLabel -Text $warning -X 0 -Y 0 -W 580 -H 44 -Size 9 -Color "#a33"
     $warnLabel.Dock = [System.Windows.Forms.DockStyle]::Fill
     $layout.Controls.Add($warnLabel, 0, 0)
@@ -719,11 +719,39 @@ function Show-BackupKeyNoteUi {
     })
     $layout.Controls.Add($save, 0, 2)
 
+    # المفتاح نفسه يتكتب مرة واحدة في مسار يختاره المستخدم، والتحقق بعده فعلي:
+    # قراءة الملف ومقارنة محتواه بالمفتاح، مش checkbox.
+    $saveKey = New-UiButton -Text "حفظ المفتاح في مكان أختاره" -X 0 -Y 0
+    $saveKey.Anchor = [System.Windows.Forms.AnchorStyles]::Right
+    $saveKey.Margin = New-Object System.Windows.Forms.Padding(0, 8, 0, 0)
+    $saveKey.Add_Click({
+        try {
+            $default = Get-BackupKeySavePath
+            if (-not $default) {
+                $keyDir = ""
+                if (Get-Command Get-KeyDirectory -ErrorAction SilentlyContinue) { $keyDir = Get-KeyDirectory }
+                if (-not $keyDir) { $keyDir = Get-DefaultKeyDirectory }
+                $default = Join-Path $keyDir "backup_encryption.key"
+            }
+            $target = Show-InputDialog -Title "مكان حفظ مفتاح النسخ" -Prompt "مسار ملف المفتاح:" -Default $default -Note "لازم يكون بره مجلد البرنامج وبره مجلد النسخ (فلاشة أو مجلد مستندات منفصل). الملف ده بيفك كل النسخ — خد منه نسخة على فلاشة."
+            if ([string]::IsNullOrWhiteSpace($target)) { return }
+            $savedKey = Save-BackupKeyToUserPath -Path $target.Trim() -Key $script:__backupKeyNote
+            $null = Set-EnvValues -Values @{ BACKUP_ENCRYPTION_KEY_FILE = $savedKey }
+            $script:__backupKeyNoteText = New-BackupKeyNoteText -Key $script:__backupKeyNote -KeyFilePath $savedKey
+            if ($box) { $box.Text = $script:__backupKeyNoteText }
+            Write-Ui ("حُفظ المفتاح في: " + $savedKey + " — والمسار اتسجل في .env. اتأكدنا إن الملف موجود ومقروء ومحتواه هو المفتاح.")
+            Show-UiInfo ("حُفظ المفتاح في:" + [Environment]::NewLine + $savedKey + [Environment]::NewLine + [Environment]::NewLine + "الملف ده هو اللي بيفك كل النسخ، والنسخ مش هتشتغل من غيره." + [Environment]::NewLine + "خد نسخة منه على فلاشة أو مكان تاني.") "مفتاح النسخ"
+        } catch {
+            Show-UiError $_.Exception.Message "حفظ مفتاح النسخ"
+        }
+    })
+    $layout.Controls.Add($saveKey, 0, 3)
+
     $close = New-UiButton -Text "إغلاق" -X 0 -Y 0
     $close.Anchor = [System.Windows.Forms.AnchorStyles]::Right
     $close.Margin = New-Object System.Windows.Forms.Padding(0, 8, 0, 0)
     $close.Add_Click({ $dialog.Close() })
-    $layout.Controls.Add($close, 0, 3)
+    $layout.Controls.Add($close, 0, 4)
 
     $script:__backupKeyNoteText = $noteText
     $dialog.Controls.Add($layout)

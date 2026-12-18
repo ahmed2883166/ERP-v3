@@ -99,6 +99,68 @@ try {
     $threw3 = $false
     try { $null = Save-BackupKeyNoteFromEnv -Path (Join-Path $notes "x.txt") -EnvPath $noKeyEnv } catch { $threw3 = $true }
     Check "الزر لا يكتب ملاحظة بلا مفتاح" { $threw3 -and -not (Test-Path -LiteralPath (Join-Path $notes "x.txt")) }
+
+    Write-Host "6) حفظ المفتاح في مسار يختاره المستخدم + التحقق قبل النسخة"
+    # مجلد البرنامج الحقيقي مش موجود في بيئة الاختبار: جذر وهمي حتى يبقى حارس
+    # «جوه مجلد البرنامج» محدد، ويظهر حارس «جوه مجلد النسخ» اللي بنختبره.
+    function Get-AppRoot { return (Join-Path $root "app-root") }
+    $fakeBackupDir = Join-Path $root "backups"
+    New-Item -ItemType Directory -Force -Path $fakeBackupDir | Out-Null
+    function Test-PathInsideBackupDir {
+        param([string]$Path)
+        if (-not $Path) { return $false }
+        $target = [System.IO.Path]::GetFullPath($Path).ToLowerInvariant()
+        $root2 = [System.IO.Path]::GetFullPath($fakeBackupDir).TrimEnd("\", "/").ToLowerInvariant()
+        return ($target -eq $root2 -or $target.StartsWith($root2 + "\") -or $target.StartsWith($root2 + "/"))
+    }
+    $chosen = Join-Path (Join-Path $notes "key-file") "backup_encryption.key"
+    $script:savedPath = ""
+    Check "يحفظ المفتاح في مسار مختار" {
+        $script:savedPath = Save-BackupKeyToUserPath -Path $chosen -Key $key
+        (Test-Path -LiteralPath $script:savedPath -PathType Leaf) -and ((Get-Content -LiteralPath $script:savedPath -Raw -Encoding UTF8).Trim() -eq $key)
+    }
+    Check "التحقق يمرّ على ملف صحيح" { (Assert-BackupKeyCopyUsable -Path $script:savedPath -Key $key) -eq $script:savedPath }
+    Check "يرفض الكتابة فوق ملف بمفتاح مختلف" {
+        $other = Join-Path $notes "other-key.key"
+        [System.IO.File]::WriteAllText($other, "DifferentKeyValue-0123456789", $utf8)
+        $threw = $false
+        try { $null = Save-BackupKeyToUserPath -Path $other -Key $key } catch { $threw = $_.Exception.Message -match "مفتاح مختلف" }
+        $threw
+    }
+    Check "يرفض مسارًا نسبيًا" {
+        $threw = $false
+        try { $null = Assert-BackupKeySavePathAllowed -Path "relative/key.key" } catch { $threw = $_.Exception.Message -match "مسار كامل" }
+        $threw
+    }
+    Check "يرفض مسارًا جوه مجلد النسخ" {
+        $threw = $false
+        try { $null = Save-BackupKeyToUserPath -Path (Join-Path $fakeBackupDir "key.key") -Key $key } catch { $threw = $_.Exception.Message -match "جوه مجلد النسخ" }
+        $threw
+    }
+    Check "التحقق يرفض ملفًا محذوفًا" {
+        $gone = Join-Path $notes "gone.key"
+        [System.IO.File]::WriteAllText($gone, $key, $utf8)
+        Remove-Item -LiteralPath $gone -Force
+        $threw = $false
+        try { $null = Assert-BackupKeyCopyUsable -Path $gone -Key $key } catch { $threw = $_.Exception.Message -match "غير موجود" }
+        $threw
+    }
+    Check "التحقق يرفض ملفًا بمفتاح تاني" {
+        $wrong = Join-Path $notes "wrong.key"
+        [System.IO.File]::WriteAllText($wrong, "AnotherKeyValue-987654321", $utf8)
+        $threw = $false
+        try { $null = Assert-BackupKeyCopyUsable -Path $wrong -Key $key } catch { $threw = $_.Exception.Message -match "مش مطابق" }
+        $threw
+    }
+    Check "الملاحظة فيها مكان المفتاح وخطوات الاستعادة بلا قيمة المفتاح" {
+        $text = New-BackupKeyNoteText -Key $key -KeyFilePath $script:savedPath
+        (-not $text.Contains($key)) -and $text.Contains($script:savedPath) -and $text.Contains("خطوات الاستعادة")
+    }
+    Check "قراءة المسار المختار من .env" {
+        $envFile = Join-Path $root "path.env"
+        [System.IO.File]::WriteAllLines($envFile, @("BACKUP_ENCRYPTION_KEY_FILE=" + $script:savedPath), $utf8)
+        (Get-BackupKeySavePath -EnvPath $envFile) -eq $script:savedPath
+    }
 } finally {
     foreach ($dir in @($root, $notes)) {
         if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }

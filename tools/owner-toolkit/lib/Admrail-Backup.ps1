@@ -1010,6 +1010,8 @@ function New-ErpBackup {
         throw "مفتاح النسخ الاحتياطي غير مضبوط — بلا مفتاح لا تُفتح النسخة. اضبط BACKUP_ENCRYPTION_KEY أو BACKUP_ENCRYPTION_KEY_FILE، أو نفّذ «الإعداد الأول»."
     }
     $null = Assert-BackupKeyStoredOutsideApp -Key $guardSource.Key -Source $guardSource.Source -KeyFilePath $guardSource.KeyFilePath -OnLine $OnLine
+    # تحقق فعلي قبل pg_dump: المفتاح محفوظ في ملف موجود ومقروء ومطابق للمفتاح اللي هيشفّر
+    $null = Assert-BackupKeyCopyUsable -Key $guardSource.Key
     # مفتاح تشفير الحقول بيتحفظ مع المفاتيح، وتحذير صريح لو مش موجود
     $null = Save-ErpFieldKeySnapshot -OnLine $OnLine
     $stamp = Get-Date -Format "yyyyMMdd-HHmmss"

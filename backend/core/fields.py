@@ -25,6 +25,8 @@ from django.db import models
 logger = logging.getLogger(__name__)
 
 _PREFIX = "enc:v1:"
+# بادئة القيمة المشفّرة كما تُخزَّن — للأوامر التي تقرأ القيم الخام.
+ENCRYPTED_PREFIX = _PREFIX
 
 
 def _fernet():
@@ -65,6 +67,33 @@ class FieldDecryptionError(ValueError):
     """
 
 
+def _previous_fernet_keys():
+    """مفاتيح سابقة للقراءة فقط أثناء تدوير المفتاح (FIELD_ENCRYPTION_KEY_PREVIOUS).
+
+    القيمة مفصولة بفاصلة، وكل مفتاح Fernet صالح. المفاتيح السابقة تُستخدم
+    للفك وحده — كل كتابة جديدة بالمفتاح الحالي، فينتهي التدوير تدريجيًا
+    بلا تعطّل قراءة لأي صف لم يُدوَّر بعد.
+    """
+    from cryptography.fernet import Fernet
+
+    raw = (getattr(settings, "FIELD_ENCRYPTION_KEY_PREVIOUS", "") or "").strip()
+    keys = []
+    for part in raw.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            keys.append(Fernet(part.encode()))
+        except Exception:
+            logger.warning("مفتاح سابق غير صالح في FIELD_ENCRYPTION_KEY_PREVIOUS — تم تجاهله")
+    return keys
+
+
+def _fernet_candidates():
+    """مفاتيح الفك بالترتيب: الحالي ثم السابقة (للتدوير)."""
+    return [_fernet(), *_previous_fernet_keys()]
+
+
 def decrypt_value(stored: str) -> str:
     """فك تشفير قيمة مخزنة؛ غير المشفرة تُرجع كما هي.
 
@@ -76,15 +105,18 @@ def decrypt_value(stored: str) -> str:
         return ""
     if not stored.startswith(_PREFIX):
         return stored  # قيمة قديمة قبل التشفير.
-    try:
-        return _fernet().decrypt(stored[len(_PREFIX) :].encode()).decode()
-    except Exception as exc:
-        logger.error("تعذّر فك تشفير قيمة مخزنة — المفتاح خطأ أو القيمة تالفة", exc_info=True)
-        raise FieldDecryptionError(
-            "تعذّر فك تشفير قيمة مشفّرة: مفتاح FIELD_ENCRYPTION_KEY لا يطابق المفتاح الذي شُفّرت به "
-            "أو القيمة تالفة. اضبط المفتاح الصحيح (FIELD_ENCRYPTION_KEY أو ملف field_encryption.key) "
-            "ثم أعد المحاولة، ولا تحفظ القيمة قبل ذلك حتى لا تفقد الأصل."
-        ) from exc
+    payload = stored[len(_PREFIX) :].encode()
+    for fernet in _fernet_candidates():
+        try:
+            return fernet.decrypt(payload).decode()
+        except Exception:
+            continue
+    logger.error("تعذّر فك تشفير قيمة مخزنة — المفتاح خطأ أو القيمة تالفة")
+    raise FieldDecryptionError(
+        "تعذّر فك تشفير قيمة مشفّرة: مفتاح FIELD_ENCRYPTION_KEY لا يطابق المفتاح الذي شُفّرت به "
+        "أو القيمة تالفة. اضبط المفتاح الصحيح (FIELD_ENCRYPTION_KEY أو ملف field_encryption.key) "
+        "ثم أعد المحاولة، ولا تحفظ القيمة قبل ذلك حتى لا تفقد الأصل."
+    )
 
 
 def _blind_key() -> bytes:

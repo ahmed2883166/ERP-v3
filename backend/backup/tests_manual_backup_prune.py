@@ -85,7 +85,16 @@ class ManualBackupPruneTests(SimpleTestCase):
         self.assertFalse(checksum.exists())
 
     @override_settings(BACKUP_RETENTION_DAYS=0)
-    def test_zero_retention_days_disables_the_prune(self):
-        old = _touch(self.dir, "erp-v3-erp_v3-20260101-090000.dump", 400)
-        self.assertEqual(services.prune_manual_backups(self.dir), 0)
-        self.assertTrue(old.exists())
+    def test_zero_retention_days_means_count_only(self):
+        """صفر = احتفظ بالعدد وحده بلا حد عمر (نفس معنى _prune_dir)."""
+        _touch(self.dir, "erp-v3-erp_v3-20260101-090000.dump", 400)
+        newest = _touch(self.dir, "erp-v3-erp_v3-20261218-190000.dump", 400)
+        removed = services.prune_manual_backups(self.dir, keep=1)
+        self.assertEqual(removed, 1)
+        self.assertEqual(sorted(p.name for p in self.dir.glob("*.dump")), [newest.name])
+
+    def test_none_retention_days_means_count_only(self):
+        _touch(self.dir, "erp-v3-erp_v3-20260101-090000.dump", 400)
+        newest = _touch(self.dir, "erp-v3-erp_v3-20261218-190000.dump", 400)
+        services.prune_manual_backups(self.dir, keep=1, keep_days=None)
+        self.assertEqual(sorted(p.name for p in self.dir.glob("*.dump")), [newest.name])

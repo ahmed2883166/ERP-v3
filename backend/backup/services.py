@@ -719,7 +719,8 @@ def prune_manual_backups(directory=None, keep=MANUAL_BACKUP_KEEP, keep_days=None
     يبقى مهما ضُبطت BACKUP_RETENTION_DAYS.
 
     السياسة: يُحذف ما تجاوز `keep_days`، ويُحتفظ بأحدث `keep` نسخة على
-    الأقل (آخر شبكة أمان)، وملفات البرنامج لا تُمسّ هنا.
+    الأقل (آخر شبكة أمان)، وملفات البرنامج لا تُمسّ هنا. `keep_days` صفر
+    أو أقل (أو None) = احتفظ بالعدد وحده بلا حد عمر، مثل `_prune_dir`.
     """
     base = Path(directory) if directory else backup_dir()
     if not base.exists():
@@ -731,13 +732,14 @@ def prune_manual_backups(directory=None, keep=MANUAL_BACKUP_KEEP, keep_days=None
     )
     keep = max(1, int(keep or 0))
     days = keep_days if keep_days is not None else getattr(settings, "BACKUP_RETENTION_DAYS", BACKUP_RETENTION_DAYS)
-    if not days or int(days) <= 0:
-        return 0
-    cutoff = time.time() - (int(days) * 86400)
+    # keep_days <= 0 (أو None) = احتفظ بالعدد وحده بلا حد عمر — نفس معنى
+    # `_prune_dir`. إيقاف التقليم تمامًا يكون بعدم نداء الدالة من الإعداد،
+    # لا بقيمة خاصة تمرَّر هنا.
+    cutoff = time.time() - (int(days) * 86400) if days and int(days) > 0 else None
     removed = 0
     for old in files[keep:]:
         try:
-            if old.stat().st_mtime >= cutoff:
+            if cutoff is not None and old.stat().st_mtime >= cutoff:
                 continue
             old.unlink()
             removed += 1

@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { useDefaultBranch } from "../hooks/useDefaultBranch";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
@@ -37,6 +37,7 @@ import { DateInput } from "../components/DateInput";
 import { Button } from "../components/Button";
 import { RowActions } from "../components/RowActions";
 import { EmptyState } from "../components/EmptyState";
+import { SalesOrderConversion, type ConversionLine } from "./SalesOrderConversion";
 
 const STATUS_OPTIONS = [
   { value: "DRAFT", label: "مسودة" },
@@ -63,6 +64,9 @@ export default function SalesOrdersPage() {
   const [historyFor, setHistoryFor] = useState<{ id: number; number?: string | null } | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [conversionFor, setConversionFor] = useState<SalesOrder | null>(null);
+  const conversionLoad = useRef(false);
+  const [loadingConversion, setLoadingConversion] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [customer, setCustomer] = useState("");
   const [branch, setBranch] = useDefaultBranch();
@@ -95,12 +99,32 @@ export default function SalesOrdersPage() {
   };
   const actions = useDocAction("/retail/orders", reload);
 
-  const convert = async (o: SalesOrder) => {
-    const inv = await actions.act<SalesInvoice>(o.id, "convert_to_invoice");
-    if (inv)
-      setNotice(
-        `تم تحويل الأمر ${o.number ?? o.id} إلى فاتورة مسودة ${inv.number ?? inv.id}.`,
-      );
+  const openConversion = async (order: SalesOrder) => {
+    if (conversionLoad.current) return;
+    conversionLoad.current = true;
+    setLoadingConversion(true);
+    actions.setError(null);
+    setNotice(null);
+    try {
+      setConversionFor(await apiGet<SalesOrder>(`/retail/orders/${order.id}/`, { cache: false }));
+    } catch (err) {
+      actions.setError(err instanceof Error ? err.message : "تعذّر تحميل كميات أمر البيع.");
+    } finally {
+      conversionLoad.current = false;
+      setLoadingConversion(false);
+    }
+  };
+
+  const convert = async (order: SalesOrder, lines: ConversionLine[]) => {
+    const invoice = await apiPost<SalesInvoice>(`/retail/orders/${order.id}/convert_to_invoice/`, { lines });
+    // لو تحديث القائمة فشل، المسودة اتعملت بالفعل؛ لا نعيد إرسال التحويل.
+    setConversionFor(null);
+    setNotice(`تم تحويل الكميات المختارة من الأمر ${order.number ?? order.id} إلى فاتورة مسودة ${invoice.number ?? invoice.id}.`);
+    try {
+      await reload();
+    } catch {
+      actions.setError("أُنشئت المسودة، لكن تعذّر تحديث قائمة الأوامر.");
+    }
   };
 
   const submit = async (e: FormEvent) => {
@@ -240,6 +264,17 @@ export default function SalesOrdersPage() {
         </Card>
       )}
 
+      {!isNew && conversionFor && (
+        <SalesOrderConversion
+          key={conversionFor.id}
+          order={conversionFor}
+          onClose={() => setConversionFor(null)}
+          onReload={async () => {
+            setConversionFor(await apiGet<SalesOrder>(`/retail/orders/${conversionFor.id}/`, { cache: false }));
+          }}
+          onConvert={(lines) => convert(conversionFor, lines)}
+        />
+      )}
       {!isNew && (
         <Card title="قائمة أوامر البيع">
           <ErrorBox message={actions.error} />
@@ -327,7 +362,7 @@ export default function SalesOrdersPage() {
                             </Button>
                           )}
                           {canCreate && o.status === "CONFIRMED" && (
-                            <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(o.id)} onClick={() => void convert(o)}
+                            <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(o.id) || loadingConversion || conversionFor !== null} onClick={() => void openConversion(o)}
                             >
                               تحويل لفاتورة
                             </Button>

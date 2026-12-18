@@ -99,13 +99,14 @@ class ForeignCurrencyPurchaseTests(TestCase):
 
     def test_fc_return_after_revaluation_at_carrying_value(self):
         inv = self._fc_invoice()
-        # إعادة تقييم: الالتزام 4000 → 4400 (فرق 400 خسارة).
+        # إعادة تقييم: الالتزام 4000 → 4400 (فرق 400 خسارة غير محققة).
+        # الحساب 5720 لا 5710: الفرق غير محقق حتى السداد أو المرتجع.
         entry = post_journal(
             company=self.company,
             entry_date=self.today,
             description="إعادة تقييم",
             lines=[
-                {"account": get_account(self.company, "5710"), "debit": Decimal("400"), "credit": Decimal("0")},
+                {"account": get_account(self.company, "5720"), "debit": Decimal("400"), "credit": Decimal("0")},
                 {"account": get_account(self.company, "2000"), "debit": Decimal("0"), "credit": Decimal("400")},
             ],
             created_by=self.user,
@@ -126,10 +127,12 @@ class ForeignCurrencyPurchaseTests(TestCase):
         )
         self._return(inv)
         # مرتجع $20 من التزام دفتري 4400/$100 → AP مدين 880، مخزون
-        # دائن 800 (تكلفة الاستلام)، والفرق 80 ربح عملة محقق.
+        # دائن 800 (تكلفة الاستلام)، والفرق 80 نصيب المرتجع من فروق إعادة
+        # التقييم: يخرج من 5720 (غير محقق) لا ربحًا محققًا في 4710.
         self.assertEqual(gl(self.company, "2000"), Decimal("-3520"))
         self.assertEqual(gl(self.company, "1200"), Decimal("3200"))
-        self.assertEqual(gl(self.company, "4710"), Decimal("-80"))
+        self.assertEqual(gl(self.company, "4710"), Decimal("0"))
+        self.assertEqual(gl(self.company, "5720"), Decimal("320"))
 
     def test_fc_asset_acquisition_invoice(self):
         seed_asset_categories(self.company)

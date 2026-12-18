@@ -4664,6 +4664,31 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
             return ret.total - (net_sales * rate / Decimal("100")).quantize(CENT, rounding=ROUND_HALF_UP)
         return ret.total
 
+    def _return_ledger_amount(ret, code):
+        """مبلغ المرتجع على حساب الذمة (1100/2000) من قيده نفسه.
+
+        المرتجع الأجنبي يخفّض الذمة بقيمته الدفترية — صافي المستند
+        الأصلي زائد نصيبه من فروق إعادة التقييم المتراكمة — لا بصافي
+        المستند الأصلي. استخدام الصافي الأصلي كان يجعل الكشف أقل من
+        رصيد 1100/2000 بفرق العملة الذي خرج مع المرتجع (كشف 0 ودليل
+        50 في بند «مرتجع أجنبي ثم سداد الباقي»). يُرجع None لقيد غير
+        مرحّل/غائب فيُستخدم الصافي الأصلي كما كان.
+        """
+        entry = getattr(ret, "journal_entry", None)
+        if entry is None:
+            return None
+        field = "credit" if code == "1100" else "debit"
+        total = JournalLine.objects.filter(entry=entry, account__code=code).aggregate(total=Sum(field))["total"]
+        return total
+
+    def _sales_return_ar(ret):
+        ledger = _return_ledger_amount(ret, "1100")
+        return ledger if ledger is not None else sales_return_ar_amount(ret)
+
+    def _purchase_return_ap(ret):
+        ledger = _return_ledger_amount(ret, "2000")
+        return ledger if ledger is not None else _return_net(ret)
+
     def _moves(flips, journal_id, doc_date, delta, label, reverse_label):
         """حركات المستند على الذمة: الأصل في تاريخه وكل قلبة عكس بتاريخها.
 
@@ -4748,7 +4773,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                     doc_flips,
                     ret.journal_entry_id,
                     ret.return_date,
-                    -sales_return_ar_amount(ret),
+                    -_sales_return_ar(ret),
                     "مرتجع مبيعات",
                     "عكس مرتجع مبيعات",
                 )
@@ -4977,7 +5002,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                 doc_flips,
                 ret.journal_entry_id,
                 ret.return_date,
-                -sales_return_ar_amount(ret),
+                -_sales_return_ar(ret),
                 "مرتجع مبيعات",
                 "عكس مرتجع مبيعات",
             ):
@@ -5204,7 +5229,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                 delta
                 for ret in returns
                 for move_date, delta, _label in _moves(
-                    doc_flips, ret.journal_entry_id, ret.return_date, -_return_net(ret), "مرتجع مورّد", "عكس مرتجع مورّد"
+                    doc_flips, ret.journal_entry_id, ret.return_date, -_purchase_return_ap(ret), "مرتجع مورّد", "عكس مرتجع مورّد"
                 )
                 if move_date < date_from
             ),
@@ -5317,7 +5342,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                     )
         for ret in returns:
             for move_date, delta, label in _moves(
-                doc_flips, ret.journal_entry_id, ret.return_date, -_return_net(ret), "مرتجع مورّد", "عكس مرتجع مورّد"
+                doc_flips, ret.journal_entry_id, ret.return_date, -_purchase_return_ap(ret), "مرتجع مورّد", "عكس مرتجع مورّد"
             ):
                 if date_from <= move_date <= date_to:
                     events.append(

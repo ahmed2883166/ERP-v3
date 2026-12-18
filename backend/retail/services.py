@@ -1075,15 +1075,20 @@ def _carrying_from_parts(
         unsettled_orig = owed_orig - settled
         cumulative = Decimal("0")
         settled_portion = Decimal("0")
+        returned_portion = Decimal("0")
         if inv.currency_id and inv.currency_id != company.currency_id:
             cumulative = _cumulative_invoice_difference("SALES", inv.pk, as_of_date=as_of_date)
             settled_portion = _settled_revaluation_portion("SALES", inv.pk, as_of_date=as_of_date)
+            # نصيب المرتجعات المرحّلة من فروق إعادة التقييم خرج معها
+            # (خفّضت 1100 بقيمتها الدفترية)، فلا يبقى في المتبقي —
+            # وإلا ظهر في الأعمار رصيد لفاتورة سُدّدت بالكامل.
+            returned_portion = _sales_returned_revaluation_portion(inv, as_of_date=as_of_date)
         # التجمع نقد محصّل فعلًا، وقيدُه خفّض 1100 بكامل النقد؛ فيُوزَّع
         # على القيمة الدفترية غير المسددة لا على الأصلي. توزيع فرق
         # إعادة التقييم تناسبيًا بعد خصم النقد كاملًا من الأصلي كان
         # يخصم نصيب التحصيل من الفرق مرتين (مثال: دفترية 1,050,000
         # وتحصيل غير مخصص 210,000 فيظهر 829,500 بدل 840,000).
-        carrying_unsettled = unsettled_orig + cumulative - settled_portion
+        carrying_unsettled = unsettled_orig + cumulative - settled_portion - returned_portion
         pool_take = (
             min(pool, max(carrying_unsettled, Decimal("0"))) if unsettled_orig > 0 and pool > 0 else Decimal("0")
         )
@@ -4392,10 +4397,29 @@ def _validate_allocations(company, branch, customer, allocations, amount, receip
             if remaining <= 0:
                 continue
             take = min(remaining, left)
+            # فاتورة أجنبية: المبلغ الأجنبي المتبقي يُسدد بنقد قد يزيد عن
+            # المتبقي الأصلي بفرق العملة. فبلا هذا السقف كان تحصيل
+            # 4,400 على فاتورة 100$ @40 يُرفض «أكبر من المستحق 4,000»
+            # رغم أنه يسدد 100$ كاملة بسعر يوم التحصيل.
+            if invoice.currency_id and invoice.currency_id != company.currency_id:
+                from currency.services import get_rate_for_date
+
+                rate = get_rate_for_date(company, invoice.currency, receipt_date)
+                owed_base = invoice.total - (invoice.wht_amount or Decimal("0"))
+                owed_fc = (invoice.total_fc or Decimal("0")) - (invoice.wht_amount_fc or Decimal("0"))
+                if rate and rate > 0 and owed_base > 0 and owed_fc > 0:
+                    cash_needed = (owed_fc * remaining / owed_base * rate).quantize(CENT, rounding=ROUND_HALF_UP)
+                    if cash_needed > 0:
+                        take = min(left, cash_needed)
             auto.append({"invoice": invoice.pk, "amount": take})
             left -= take
         allocations = auto if auto and left == 0 else []
         if not allocations:
+            if auto and left > 0:
+                raise ValueError(
+                    "المبلغ المتبقي بعد تغطية الفواتير لا يُخصَّص تلقائيًا — "
+                    "خصّصه على الفواتير وأدخل المبلغ الأجنبي المسدد (سعر البنك قد يخالف السعر الرسمي)."
+                )
             return []
     total = Decimal("0")
     seen = set()

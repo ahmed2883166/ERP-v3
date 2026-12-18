@@ -52,6 +52,9 @@ export default function SupplierPaymentsPage() {
   const [outstandingError, setOutstandingError] = useState<string | null>(null);
   // سداد مجموعة فواتير (الحزمة ب): تخصيص مخزَّن على فواتير محددة.
   const [allocations, setAllocations] = useState<Record<number, number>>({});
+  // المبلغ الأجنبي المسدد لكل فاتورة بعملة أجنبية — يُرسل صراحةً لأن
+  // اشتقاقه من سعر رسمي قد يخالف سعر البنك الفعلي فيطلع المتبقي غلطًا.
+  const [allocationsFc, setAllocationsFc] = useState<Record<number, string>>({});
 
   const openInvoices = useLoad<PurchaseInvoice[]>(
     () =>
@@ -67,14 +70,29 @@ export default function SupplierPaymentsPage() {
   );
   const allocatedTotal = Object.values(allocations).reduce((s, v) => s + (v || 0), 0);
   const hasAllocations = Object.keys(allocations).length > 0;
+  const isForeign = (inv: PurchaseInvoice) => Boolean(inv.currency);
+  const remainingFc = (inv: PurchaseInvoice) => {
+    const owed = Number(inv.total ?? 0) - Number(inv.wht_amount ?? 0);
+    if (!inv.currency || owed <= 0) return 0;
+    const value = Number(inv.total_fc ?? 0) * (Number(inv.remaining_amount ?? 0) / owed);
+    return Math.round(value * 100) / 100;
+  };
 
   const toggleInvoice = (inv: PurchaseInvoice, checked: boolean) => {
     setAllocations((prev) => {
       const next = { ...prev };
       if (checked) {
         next[inv.id] = Number(inv.remaining_amount ?? 0);
+        if (inv.currency) {
+          setAllocationsFc((prevFc) => ({ ...prevFc, [inv.id]: String(remainingFc(inv)) }));
+        }
       } else {
         delete next[inv.id];
+        setAllocationsFc((prevFc) => {
+          const nextFc = { ...prevFc };
+          delete nextFc[inv.id];
+          return nextFc;
+        });
       }
       return next;
     });
@@ -200,6 +218,14 @@ export default function SupplierPaymentsPage() {
     if (exceeds) return setFormError(`المبلغ أكبر من المستحق على المورد (${fmtMoney(outstanding ?? 0)}).`);
     // مقارنة كسرية بتسامح: 0.10 + 0.20 لا تساوي 0.30 بالحرف في الفاصلة
     // العائمة، فكانت دفعة صحيحة تُرفض.
+    if (
+      hasAllocations &&
+      openList.some(
+        (inv) => isForeign(inv) && inv.id in allocations && !(Number(allocationsFc[inv.id]) > 0),
+      )
+    ) {
+      return setFormError("أدخل المبلغ الأجنبي المسدد لكل فاتورة بعملة أجنبية.");
+    }
     if (hasAllocations && Math.abs(amountNum - allocatedTotal) > 0.005) {
       return setFormError(
         `مبلغ الدفعة (${amountNum}) يجب أن يساوي مجموع التخصيصات (${allocatedTotal}).`,
@@ -221,6 +247,10 @@ export default function SupplierPaymentsPage() {
           ? Object.entries(allocations).map(([invoice, amt]) => ({
               invoice: invoice ? Number(invoice) : null,
               amount: amt,
+              amount_fc:
+                allocationsFc[Number(invoice)] && Number(allocationsFc[Number(invoice)]) > 0
+                  ? Number(allocationsFc[Number(invoice)])
+                  : undefined,
             }))
           : undefined,
       });
@@ -355,6 +385,23 @@ export default function SupplierPaymentsPage() {
                                       setAllocations((prev) => ({
                                         ...prev,
                                         [inv.id]: Number(e.target.value),
+                                      }))
+                                    }
+                                  />
+                                )}
+                              </td>
+                              <td>
+                                {checked && isForeign(inv) && (
+                                  <input
+                                    type="number"
+                                    step="0.01"
+                                    min="0"
+                                    title="المبلغ المسدد بعملة الفاتورة"
+                                    value={allocationsFc[inv.id] ?? ""}
+                                    onChange={(e) =>
+                                      setAllocationsFc((prevFc) => ({
+                                        ...prevFc,
+                                        [inv.id]: e.target.value,
                                       }))
                                     }
                                   />

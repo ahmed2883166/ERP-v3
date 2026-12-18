@@ -44,6 +44,9 @@ export default function CustomerReceiptsPage() {
   const [notes, setNotes] = useState("");
   // سداد مجموعة فواتير (الحزمة ب): تخصيص مخزَّن على فواتير محددة.
   const [allocations, setAllocations] = useState<Record<number, number>>({});
+  // المبلغ الأجنبي المسدد لكل فاتورة بعملة أجنبية — الخادم لا يشتقه من
+  // سعر رسمي (قد يختلف عن سعر البنك الفعلي) فيجب أن يُرسل صراحةً.
+  const [allocationsFc, setAllocationsFc] = useState<Record<number, string>>({});
 
   const openInvoices = useLoad<SalesInvoice[]>(
     () =>
@@ -59,14 +62,30 @@ export default function CustomerReceiptsPage() {
   );
   const allocatedTotal = Object.values(allocations).reduce((s, v) => s + (v || 0), 0);
   const hasAllocations = Object.keys(allocations).length > 0;
+  const isForeign = (inv: SalesInvoice) => Boolean(inv.currency);
+  // المتبقي بالأجنبي = إجمالي الأجنبي × (المتبقي بالأساسي ÷ صافي الإجمالي).
+  const remainingFc = (inv: SalesInvoice) => {
+    const owed = Number(inv.total ?? 0) - Number(inv.wht_amount ?? 0);
+    if (!inv.currency || owed <= 0) return 0;
+    const value = Number(inv.total_fc ?? 0) * (Number(inv.remaining_amount ?? 0) / owed);
+    return Math.round(value * 100) / 100;
+  };
 
   const toggleInvoice = (inv: SalesInvoice, checked: boolean) => {
     setAllocations((prev) => {
       const next = { ...prev };
       if (checked) {
         next[inv.id] = Number(inv.remaining_amount ?? 0);
+        if (inv.currency) {
+          setAllocationsFc((prevFc) => ({ ...prevFc, [inv.id]: String(remainingFc(inv)) }));
+        }
       } else {
         delete next[inv.id];
+        setAllocationsFc((prevFc) => {
+          const nextFc = { ...prevFc };
+          delete nextFc[inv.id];
+          return nextFc;
+        });
       }
       return next;
     });
@@ -120,6 +139,15 @@ export default function CustomerReceiptsPage() {
     if (!branch) return setFormError("اختر الفرع.");
     if (!treasuryAccount) return setFormError("اختر حساب الخزينة / البنك.");
     if (!(Number(amount) > 0)) return setFormError("أدخل مبلغًا صحيحًا أكبر من صفر.");
+    if (
+      hasAllocations &&
+      openList.some((inv) => isForeign(inv) && inv.id in allocations) &&
+      openList.some(
+        (inv) => isForeign(inv) && inv.id in allocations && !(Number(allocationsFc[inv.id]) > 0),
+      )
+    ) {
+      return setFormError("أدخل المبلغ الأجنبي المسدد لكل فاتورة بعملة أجنبية.");
+    }
     if (hasAllocations && Number(amount) !== allocatedTotal) {
       return setFormError(
         `مبلغ الإيصال (${amount}) يجب أن يساوي مجموع التخصيصات (${allocatedTotal}).`,
@@ -140,6 +168,10 @@ export default function CustomerReceiptsPage() {
           ? Object.entries(allocations).map(([invoice, amt]) => ({
               invoice: invoice ? Number(invoice) : null,
               amount: amt,
+              amount_fc:
+                allocationsFc[Number(invoice)] && Number(allocationsFc[Number(invoice)]) > 0
+                  ? Number(allocationsFc[Number(invoice)])
+                  : undefined,
             }))
           : undefined,
       });
@@ -241,6 +273,7 @@ export default function CustomerReceiptsPage() {
                           <th className="num">الإجمالي</th>
                           <th className="num">المتبقي</th>
                           <th className="num">المبلغ المخصص</th>
+                          <th className="num">المبلغ بالأجنبي</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -271,6 +304,23 @@ export default function CustomerReceiptsPage() {
                                       setAllocations((prev) => ({
                                         ...prev,
                                         [inv.id]: Number(e.target.value),
+                                      }))
+                                    }
+                                  />
+                                )}
+                              </td>
+                              <td>
+                                {checked && isForeign(inv) && (
+                                  <input
+                                    type="number"
+                                    step="0.01"
+                                    min="0"
+                                    title="المبلغ المسدد بعملة الفاتورة"
+                                    value={allocationsFc[inv.id] ?? ""}
+                                    onChange={(e) =>
+                                      setAllocationsFc((prevFc) => ({
+                                        ...prevFc,
+                                        [inv.id]: e.target.value,
                                       }))
                                     }
                                   />

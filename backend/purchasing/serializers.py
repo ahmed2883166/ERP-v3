@@ -240,6 +240,7 @@ class PurchaseInvoiceLineSerializer(CompanyScopedRelatedFieldsMixin, serializers
             "goods_receipt_line",
             "quantity",
             "unit_cost",
+            "discount_amount",
             "tax_rate",
             "tax_code",
             "tax_code_name",
@@ -343,16 +344,21 @@ class PurchaseInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
             "due_date",
             "status",
             "subtotal",
+            "discount_total",
             "tax_total",
             "total",
             "currency",
             "exchange_rate",
             "subtotal_fc",
+            "discount_total_fc",
             "tax_total_fc",
             "total_fc",
             "wht_rate",
             "wht_amount",
             "wht_amount_fc",
+            "payment_method",
+            "treasury_account",
+            "warehouse",
             "journal_entry",
             "journal_number",
             "asset",
@@ -415,6 +421,15 @@ class PurchaseInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
             raise serializers.ValidationError(
                 {"supplier": f"المورّد {supplier_obj.name} موقوف — لا تُسجَّل له فاتورة شراء."}
             )
+        # مخزن الاستلام المختار: من شركة المستند وفرعه — مخزن شركة أو
+        # فرع آخر كان يدخل بضاعته في مخزون ليس له.
+        warehouse = attrs.get("warehouse", getattr(self.instance, "warehouse", None))
+        branch_obj = attrs.get("branch", getattr(self.instance, "branch", None))
+        if warehouse is not None:
+            if company is not None and warehouse.company_id != company.pk:
+                raise serializers.ValidationError({"warehouse": "المخزن لا ينتمي إلى شركة المستند."})
+            if branch_obj is not None and warehouse.branch_id != branch_obj.pk:
+                raise serializers.ValidationError({"warehouse": "المخزن لا ينتمي إلى فرع المستند."})
         if company is not None:
             invoice_date = attrs.get("invoice_date")
             if invoice_date is None and self.instance is not None:

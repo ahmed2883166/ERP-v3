@@ -108,7 +108,7 @@ from .serializers import (
     TaxTableSerializer,
     TaxTableVersionSerializer,
 )
-from .tax_packs import contract_types_for_country
+from .tax_packs import contract_types_for_country, insurance_uses_live_pack
 from .services import (
     approve_bonus_run,
     approve_cycle,
@@ -1475,14 +1475,28 @@ class PayrollRuleSetViewSet(HrAuditMixin, CompanyScopedMixin, viewsets.ModelView
         super().perform_destroy(instance)
 
 
-INSURANCE_KEYS = ("min_base", "max_base", "employee_rate", "employer_rate")
+# المفاتيح الأساسية مطلوبة؛ مفاتيح الأخطار اختيارية (حزم قديمة بلا أخطار).
+REQUIRED_INSURANCE_KEYS = ("min_base", "max_base", "employee_rate", "employer_rate")
+INSURANCE_KEYS = (
+    "min_base",
+    "max_base",
+    "employee_rate",
+    "employer_rate",
+    "hazard_rate",
+    "hazard_min_base",
+    "hazard_max_base",
+)
 
 
-def _insurance_numbers(source):
-    """أرقام التأمينات من إعدادات مجموعة القواعد كنصوص بمنزلتين عشريتين."""
+def _insurance_numbers(source, *, with_hazard=True):
+    """أرقام التأمينات من إعدادات مجموعة القواعد كنصوص بمنزلتين عشريتين.
+
+    مفاتيح الأخطار المهنية تُعرض لبلد له فرع أخطار منفصل (السعودية) فقط؛
+    عرضها فارغة في شاشة مصر يوحي بفرع غير موجود في قانونها.
+    """
     source = source if isinstance(source, dict) else {}
     numbers = {}
-    for key in INSURANCE_KEYS:
+    for key in INSURANCE_KEYS if with_hazard else REQUIRED_INSURANCE_KEYS:
         raw = source.get(key)
         if raw in (None, ""):
             numbers[key] = ""
@@ -1513,8 +1527,12 @@ def _insurance_period_payload(ruleset, company):
         "effective_to": ruleset.effective_to,
         "retirement_age": ruleset.retirement_age,
         "is_active": ruleset.is_active,
-        "insurance": _insurance_numbers(configuration.get("insurance")),
-        "insurance_expat": _insurance_numbers(configuration.get("insurance_expat")),
+        "insurance": _insurance_numbers(
+            configuration.get("insurance"), with_hazard=insurance_uses_live_pack(company.country)
+        ),
+        "insurance_expat": _insurance_numbers(
+            configuration.get("insurance_expat"), with_hazard=insurance_uses_live_pack(company.country)
+        ),
         "linked_cycles": linked,
         "locked": linked > 0,
         "components": list(components),
@@ -1557,7 +1575,7 @@ class InsuranceSettingsView(APIView):
         for key in INSURANCE_KEYS:
             raw = data.get(key)
             if raw in (None, ""):
-                if required:
+                if required and key in REQUIRED_INSURANCE_KEYS:
                     raise DRFValidationError({key: "هذا الحقل مطلوب."})
                 continue
             try:
@@ -1574,11 +1592,18 @@ class InsuranceSettingsView(APIView):
         if "min_base" in numbers and "max_base" in numbers:
             if Decimal(numbers["max_base"]) < Decimal(numbers["min_base"]):
                 raise DRFValidationError({"max_base": "الحد الأقصى للأجر التأميني لا يقل عن الحد الأدنى."})
+        # الأخطار المهنية: نسبة لا تزيد عن نسبة صاحب العمل، وحد أدنى لا يزيد عن الأقصى.
+        if "hazard_rate" in numbers and "employer_rate" in numbers:
+            if Decimal(numbers["hazard_rate"]) > Decimal(numbers["employer_rate"]):
+                raise DRFValidationError({"hazard_rate": "نسبة الأخطار المهنية لا تزيد عن نسبة صاحب العمل الكلية."})
+        if "hazard_min_base" in numbers and "hazard_max_base" in numbers:
+            if Decimal(numbers["hazard_max_base"]) < Decimal(numbers["hazard_min_base"]):
+                raise DRFValidationError({"hazard_max_base": "الحد الأقصى لأجر الأخطار لا يقل عن الحد الأدنى."})
         return numbers
 
     def _preview(self, request, company):
         """معاينة حصة الموظف والشركة لموظف في تاريخ — بنفس دالة المحرك."""
-        from .services import calculate_component
+        from .services import calculate_component, insurance_config_for
 
         employee_id = request.query_params.get("employee")
         on = request.query_params.get("on") or timezone.localdate()
@@ -1597,7 +1622,9 @@ class InsuranceSettingsView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         configuration = ruleset.configuration if isinstance(ruleset.configuration, dict) else {}
-        insurance = configuration.get("insurance") or {}
+        # نفس مصدر المحرك: الحزمة الحية حيث تكون هي المرجع (السعودية)، وإلا
+        # إعدادات الفترة المخزنة — وإلا عرضت الشاشة رقمًا يخالف القسيمة.
+        insurance = insurance_config_for(company, employee, on_date=on, stored=configuration)
         components = {
             component.method: component
             for component in PayrollComponent.objects.filter(
@@ -1645,6 +1672,11 @@ class InsuranceSettingsView(APIView):
                 "employer_rate": two_places(insurance.get("employer_rate") or 0),
                 "employee_share": two_places(employee_share),
                 "employer_share": two_places(employer_share),
+                **(
+                    {"hazard_rate": two_places(insurance.get("hazard_rate") or 0)}
+                    if insurance.get("hazard_rate") not in (None, "")
+                    else {}
+                ),
             }
         )
 

@@ -185,8 +185,10 @@ class LoanInstallmentDoubleCycleTests(_Base):
             loan, self.cash, actor=self.user, confirm_negative_treasury=True, disbursement_date=loan.issue_date
         )
 
-        self._run_cycle_to(self._cycle(period=JAN_2027, payment="2027-02-05"), "posted")
+        # السلفة صُرفت 2027-01-02، وأول قسط يستحق بعد شهر (M-050) = 2027-02-02،
+        # فالدورتان اللتان تحملان قسطًا هما فبراير ومارس (يناير بلا قسط).
         self._run_cycle_to(self._cycle(period=FEB_2027, payment="2027-03-05"), "posted")
+        self._run_cycle_to(self._cycle(period=MAR_2027, payment="2027-04-05"), "posted")
         loan.refresh_from_db()
         # قسط واحد لكل دورة: 3,000 − 1,000 − 1,000 = 1,000 على 1150،
         # والرصيد المستحق على السلفة نفس المبلغ بعد الصرف.

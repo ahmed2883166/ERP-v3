@@ -191,7 +191,8 @@ class PayrollPathsClosedTests(HrTestBase):
         from hr.serializers import RecruitmentOfferSerializer
         from rest_framework.test import APIRequestFactory
 
-        request = RecruitmentRequest.objects.create(title="مطلوب محاسب", requested_by=self.user)
+        # طلب التوظيف صار مرتبطًا بشركة (عمود غير قابل للفراغ)، فالتست يمررها.
+        request = RecruitmentRequest.objects.create(title="مطلوب محاسب", requested_by=self.user, company=self.company)
         candidate = RecruitmentCandidate.objects.create(request=request, full_name="مرشح")
         offer = RecruitmentOffer.objects.create(
             candidate=candidate,
@@ -201,9 +202,12 @@ class PayrollPathsClosedTests(HrTestBase):
         )
 
         def data_for(user):
-            factory_request = APIRequestFactory().get("/")
-            factory_request.user = user
-            return RecruitmentOfferSerializer(offer, context={"request": factory_request}).data
+            # السيريالايزر يقرأ request.query_params — أي طلب DRF لا WSGI خام.
+            from rest_framework.request import Request
+
+            drf_request = Request(APIRequestFactory().get("/"))
+            drf_request.user = user
+            return RecruitmentOfferSerializer(offer, context={"request": drf_request}).data
 
         self.assertNotIn("salary", data_for(self.viewer))
         self.assertEqual(Decimal(data_for(self.user)["salary"]), Decimal("9000.0000"))
@@ -265,14 +269,14 @@ class PayrollPathsClosedTests(HrTestBase):
         from openpyxl import load_workbook
 
         self._as(self.viewer)
-        resp = self.client.get("/api/import-export/export/", {"entity": "employees"})
+        resp = self.client.get("/api/import_export/export/", {"entity": "employees"})
         self.assertEqual(resp.status_code, 200, resp.content)
         headers = [cell.value for cell in load_workbook(io.BytesIO(resp.content)).active[1]]
         self.assertNotIn("الراتب الأساسي", headers)
         self.assertIn("كود الموظف", headers)
 
         self._as(self.user)
-        resp = self.client.get("/api/import-export/export/", {"entity": "employees"})
+        resp = self.client.get("/api/import_export/export/", {"entity": "employees"})
         self.assertEqual(resp.status_code, 200, resp.content)
         headers = [cell.value for cell in load_workbook(io.BytesIO(resp.content)).active[1]]
         self.assertIn("الراتب الأساسي", headers)

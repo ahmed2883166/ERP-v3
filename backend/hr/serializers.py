@@ -274,6 +274,7 @@ class EmployeeSerializer(PayrollFieldsHiddenMixin, ValidatedModelSerializer):
             "hire_date",
             "contract_end_date",
             "termination_date",
+            "previous_employee",
             "status",
             "basic_salary",
             "currency",
@@ -698,6 +699,9 @@ class AttendanceSerializer(ValidatedModelSerializer):
 
 class LeaveRequestSerializer(ValidatedModelSerializer):
     employee_name = serializers.CharField(source="employee.full_name_ar", read_only=True)
+    # عدد الأيام مشتق من أيام العمل في المدة، فليس مطلوبًا في الطلب:
+    # يُحسب على الخادم ولا يُقبل رقم مخالف (بند M-062).
+    days = serializers.DecimalField(max_digits=8, decimal_places=2, required=False)
 
     class Meta:
         model = LeaveRequest
@@ -750,35 +754,44 @@ class LeaveRequestSerializer(ValidatedModelSerializer):
                 ).exists()
             ):
                 raise serializers.ValidationError("لا يمكن تعديل إجازة تمس فترة مرتبات مرحّلة أو مصروفة.")
-        # عدد الأيام لازم يطابق مدة الطلب: إجازة 30 يومًا بـdays=0.5 كانت
-        # تستهلك رصيدًا شبه صفري بينما خصم المرتبات كامل.
+        # عدد الأيام مشتق من أيام العمل (بند M-062): إجازة 30 يومًا بـdays=0.5
+        # كانت تُقبل وتستهلك نصف يوم من الرصيد بينما الموظف غائب الشهر كله.
+        # الآن يُحسب على الخادم، وأي رقم مخالف يُرفض برسالة تحمل العدد الصحيح؛
+        # ونصف اليوم يبقى سجلًا بكسر (0.5) على طلب مدته يوم واحد.
         employee = attrs.get("employee", getattr(instance, "employee", None))
         start = attrs.get("start_date", getattr(instance, "start_date", None))
         end = attrs.get("end_date", getattr(instance, "end_date", None))
-        days = attrs.get("days", getattr(instance, "days", None))
-        if employee is not None and start and end and days is not None and end >= start:
-            declared = Decimal(str(days))
+        if employee is not None and start and end and end >= start:
+            from .services import leave_working_days
+
+            working_days = leave_working_days(employee, start, end)
             span = Decimal((end - start).days + 1)
-            if declared > span:
-                raise serializers.ValidationError({"days": f"عدد الأيام ({days}) يتجاوز مدة الطلب ({span}) يومًا."})
-            # كسر غير مدعوم على مدى أطول من يوم: نصف اليوم مدعوم لتاريخ
-            # واحد فقط، والكسر على مدى طويل غامض (نصف أول يوم؟ أم مدى
-            # سُجّل بأيام العمل؟) وكان يستهلك رصيدًا شبه صفري بينما خصم
-            # المرتبات كامل. الحارس على الإدخال الجديد فقط — البيانات
-            # القديمة لا تُمسّ ولا يُعاد تفسير حقل الأيام.
-            if span > 1 and declared != declared.to_integral_value():
+            declared = Decimal(str(attrs["days"])) if attrs.get("days") is not None else None
+            if declared is not None and declared > span:
+                raise serializers.ValidationError({"days": f"عدد الأيام ({declared}) يتجاوز مدة الطلب ({span}) يومًا."})
+            if working_days <= 0:
+                raise serializers.ValidationError(
+                    {"end_date": "المدة المختارة كلها جُمَع أو عُطل مسجلة — لا أيام عمل فيها، فلا إجازة تُسجَّل."}
+                )
+            half_day = working_days == 1 and declared == Decimal("0.5")
+            if declared is None:
+                # حقل بلا رقم: يُشتق. في التعديل لا نكتب قيمة لم تُرسل —
+                # إلا إذا تغيّر الموظف أو التواريخ فأيام العمل نفسها تغيّرت.
+                identity_changed = instance is not None and (
+                    employee.pk != instance.employee_id or start != instance.start_date or end != instance.end_date
+                )
+                if instance is None or identity_changed:
+                    attrs["days"] = working_days
+            elif declared != working_days and not half_day:
                 raise serializers.ValidationError(
                     {
                         "days": (
-                            f"عدد الأيام ({days}) كسري على مدى {span} يومًا. الكسر مدعوم لنصف يوم على تاريخ "
-                            "واحد فقط؛ لمدى أطول أدخل عدد أيام العمل كعدد صحيح."
+                            f"عدد أيام الطلب مشتق من أيام العمل: {working_days} يومًا "
+                            f"(المدة {span} يومًا تقويميًا بلا الجُمَع والعُطل). اكتب {working_days} "
+                            "أو عدّل التواريخ؛ نصف اليوم يُسجَّل 0.5 على طلب مدته يوم واحد."
                         )
                     }
                 )
-            # عدد الأيام لا يتجاوز مدة الطلب. التقليل (30 يومًا بـdays=0.5)
-            # يُقصّ في حساب الرصيد عبر min(days, أيام العمل) — راجع تقرير
-            # البند 38: تسويته بقاعدة «أيام الإجازة = أيام العمل» تغيّر
-            # دلالة الحقل القائمة في كل الشاشات، فتُركت لقرار أحمد.
         return attrs
 
 
@@ -1628,6 +1641,7 @@ class EndOfServiceSettlementSerializer(ValidatedModelSerializer):
             "unused_leave_days",
             "unused_leave_amount",
             "loan_deduction",
+            "loan_carryover",
             "net_amount",
             "expense_account",
             "journal_entry",
@@ -1649,6 +1663,7 @@ class EndOfServiceSettlementSerializer(ValidatedModelSerializer):
             "eos_amount",
             "unused_leave_amount",
             "loan_deduction",
+            "loan_carryover",
             "net_amount",
             "journal_entry",
             "reversal_journal_entry",

@@ -70,7 +70,10 @@ class EosWithPostedPayrollLoanTests(HrTestBase):
         # الدورة (يناير 2027) تستحق فيها دفعتان: قسط الصرف 2026-12-01 وقسط
         # 2027-01-01 (قاعدة الاستحقاق المتأخر: كل قسط استحق حتى نهاية الدورة
         # يُخصم في أول دورة تالية). فبعد الصرف يبقى 6000 - 2000 = 4000.
-        self.assertEqual(Decimal(resp.data["loan_deduction"]), Decimal("4000.00"))
+        # أول قسط يستحق بعد شهر من الصرف (M-050): الصرف 2026-12-01 ← أول قسط
+        # 2027-01-01، وهو وحده المستحق بنهاية دورة يناير. فبعد الصرف يبقى
+        # 6000 − 1000 = 5000 (لا 4000: لا قسط مستحق في تاريخ الصرف نفسه).
+        self.assertEqual(Decimal(resp.data["loan_deduction"]), Decimal("5000.00"))
 
     def test_post_refused_when_cycle_posted_after_the_draft(self):
         employee, _loan = self._employee_with_disbursed_loan()

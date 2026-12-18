@@ -54,11 +54,14 @@ class TaxBaseDefaultTests(HrTestBase):
         self.assertFalse(component.affects_taxable_base)
 
     def test_deduction_and_employer_share_never_taxable(self):
+        # حساب مستحقات المرتبات (2200) مرفوض لبنود الاستقطاع بحارس صريح
+        # (deduction_on_payroll_payable_confirmation_required) — التست هنا
+        # عن الوعاء الضريبي لا عن الحساب، فيُستخدم حساب استقطاع صحيح.
         deduction = self._create_component(
             "DED-X",
             kind="deduction",
             method="fixed",
-            payable_account=get_account(self.company, "2200").pk,
+            payable_account=get_account(self.company, "1156").pk,
         )
         self.assertFalse(deduction.affects_taxable_base)
         employer = self._create_component(

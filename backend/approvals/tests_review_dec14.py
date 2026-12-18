@@ -35,6 +35,8 @@ class _Invoice:
         self.subtotal_fc = Decimal("1000")
         self.discount_total_fc = Decimal("0")
         self.discount_total = Decimal("0")
+        # خصم تعديل السعر اليدوي (M-089/17): مستخدم في بوابة سياسة الخصم.
+        self.manual_price_discount = Decimal("0")
 
 
 class ForeignInvoiceDiscountTests(SimpleTestCase):

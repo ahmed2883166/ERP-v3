@@ -58,7 +58,11 @@ class ChartPathParityTests(TestCase):
 
         client = APIClient()
         client.force_authenticate(user=self.superuser)
-        resp = client.post(URL, _payload(name="شركة الشاشة", manager_data={"username": "mgr2", "password": "Pass-1234-x"}), format="json")
+        resp = client.post(
+            URL,
+            _payload(name="شركة الشاشة", manager_data={"username": "mgr2", "password": "Pass-1234-x"}),
+            format="json",
+        )
         self.assertEqual(resp.status_code, 201, resp.content)
         screen = Company.objects.get(name="شركة الشاشة")
         screen_codes = set(ChartOfAccount.objects.filter(company=screen).values_list("code", flat=True))

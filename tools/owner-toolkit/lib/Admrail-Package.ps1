@@ -307,6 +307,15 @@ function New-ErpClientPackage {
     $systemDir = Join-Path $OutDir "system"
     Set-Content -LiteralPath (Join-Path $OutDir "تشغيل البرنامج.cmd") -Value (Get-ClientEntryCmdText) -Encoding ASCII
     Set-Content -LiteralPath (Join-Path $OutDir "Client-Toolkit.cmd") -Value (Get-ClientToolkitCmdText) -Encoding ASCII
+    # مجدول النسخ: لازم يكون في جذر الحزمة. السكربت بيدوّر على backend جنبه،
+    # وأداة المالك بتستدعيه من جذر البرنامج — غيابه معناه إن النسخ التلقائي
+    # ما اتسجلش على جهاز العميل خالص، والميزة تبقى على الورق بس.
+    $schedulerScript = Join-Path $repoRoot "install-backup-scheduler.ps1"
+    if (-not (Test-Path -LiteralPath $schedulerScript -PathType Leaf)) {
+        throw ("ملف مجدول النسخ ناقص في الريبو: " + $schedulerScript)
+    }
+    Copy-Item -LiteralPath $schedulerScript -Destination (Join-Path $OutDir "install-backup-scheduler.ps1") -Force
+    Say "نسخ مجدول النسخ الاحتياطي: install-backup-scheduler.ps1"
     foreach ($name in @("Admrail-Common.ps1", "Admrail-Postgres.ps1", "Admrail-Server.ps1", "Admrail-Client.ps1", "Admrail-ClientToolkit.ps1")) {
         $source = Join-Path $toolkitLib $name
         if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw ("ملف الأداة ناقص: " + $source) }

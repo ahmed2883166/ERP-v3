@@ -247,7 +247,13 @@ def compute_doc_totals(lines, invoice_discount=Decimal("0")):
     tax_total = Decimal("0")
     for line, share in zip(lines, shares):
         base = (line.line_total or Decimal("0")) - share
-        tax_total += (base * line.tax_rate / Decimal("100")).quantize(CENT, rounding=ROUND_HALF_UP)
+        planned_net = getattr(line, "pos_expected_net", None)
+        planned_tax = getattr(line, "pos_tax_amount", None)
+        if planned_tax is not None and base == planned_net:
+            tax_total += planned_tax
+        else:
+            tax = (base * line.tax_rate / Decimal("100")).quantize(CENT, rounding=ROUND_HALF_UP)
+            tax_total += min(tax, planned_tax) if planned_tax is not None else tax
     net = subtotal - discount_total
     return (
         subtotal,
@@ -299,6 +305,26 @@ def _converted_adjustment_total(adjustments, attr: str, rate: Decimal) -> Decima
     )
 
 
+def invoice_commercial_groups(lines):
+    """بند البيع التجاري واحد ولو خرجت منه عدة تشغيلات فعلية في نقطة البيع."""
+    groups = {}
+    for line in lines:
+        key = (
+            (line.pos_split_group, line.product_id, line.unit_price, line.tax_rate)
+            if line.pos_split_group is not None
+            else (None, line.pk)
+        )
+        groups.setdefault(key, []).append(line)
+    return list(groups.values())
+
+
+def _commercial_totals_lines(groups):
+    return [
+        _TotalsLine(sum((row.line_total or Decimal("0") for row in lines), Decimal("0")), lines[0].tax_rate)
+        for lines in groups
+    ]
+
+
 def compute_invoice_totals(invoice: SalesInvoice) -> SalesInvoice:
     """حساب إجماليات الفاتورة من بنودها (خصومات + ضريبة).
 
@@ -307,7 +333,10 @@ def compute_invoice_totals(invoice: SalesInvoice) -> SalesInvoice:
     (subtotal/discount_total/tax_total/total) بالعملة الأساسية بعد
     التحويل بسعر صرف الفاتورة — فالدفاتر والتقارير بالأساسي دائمًا.
     """
-    subtotal_fc, discount_fc, tax_fc, total_fc = compute_doc_totals(invoice.lines.all(), invoice.discount_total_fc)
+    groups = invoice_commercial_groups(invoice.lines.order_by("pk"))
+    subtotal_fc, discount_fc, tax_fc, total_fc = compute_doc_totals(
+        _commercial_totals_lines(groups), invoice.discount_total_fc
+    )
     from currency.services import split_invoice_totals
 
     split = split_invoice_totals(
@@ -2983,8 +3012,6 @@ def reverse_sales_invoice_and_returns(invoice: SalesInvoice, *, created_by=None)
     return reverse_sales_invoice(invoice, created_by=created_by)
 
 
-@transaction.atomic
-@transaction.atomic
 class _TotalsLine:
     """بند وهمي لـ compute_doc_totals: الإجمالي والنسبة فقط.
 
@@ -3084,20 +3111,11 @@ def _resolve_pos_lines(*, company, items, customer, price_overrides=None, can_ov
         serial_numbers = [str(n).strip() for n in (item.get("serial_numbers") or []) if str(n).strip()]
         if product.tracking_mode == Product.TrackingMode.BATCH:
             raw_batch = item.get("batch")
-            if raw_batch in (None, "") and branch is not None:
-                # «اختر التشغيلة» بلا تشغيلات متاحة رسالة عمياء: الكاشير
-                # يفتح القائمة فلا يجد شيئًا. نفرّق بين الحالتين.
-                if not ProductBatch.objects.filter(
-                    company=company, branch=branch, product=product, quantity__gt=0
-                ).exists():
-                    raise ValueError(
-                        f"الصنف {product.name} متتبع بالتشغيلة ولا توجد تشغيلات متاحة في هذا الفرع — "
-                        "استلم بضاعة للصنف أو أنشئ تشغيلة أولًا."
-                    )
-                raise ValueError(f"المنتج {product.name} متتبع بالتشغيلة — اختر التشغيلة قبل البيع.")
             if raw_batch not in (None, ""):
                 try:
-                    batch = ProductBatch.objects.get(pk=int(raw_batch), company=company, branch=branch, product=product)
+                    batch = ProductBatch.objects.get(pk=int(raw_batch), company=company, product=product)
+                    if branch is not None and batch.branch_id != branch.pk:
+                        raise ValueError
                 except (ProductBatch.DoesNotExist, TypeError, ValueError):
                     raise ValueError(
                         f"التشغيلة المختارة للمنتج {product.name} غير صحيحة أو ليست في فرع البيع."
@@ -3180,6 +3198,49 @@ def preview_pos_sale(
         "tax_total": str(tax_total),
         "total": str(total),
     }
+
+
+def _auto_pos_batches(*, company, branch, product, quantity, warehouse, on_date):
+    """FEFO من مخزن البيع فقط. القفل يبدأ بالرصيد ثم التشغيلات كما في البيع."""
+    from .costing import _get_stock, _resolve_warehouse
+
+    resolved = _resolve_warehouse(company, branch, warehouse)
+    stock = _get_stock(company, branch, product, warehouse=resolved)
+    batches = list(
+        ProductBatch.objects.select_for_update()
+        .filter(company=company, branch=branch, product=product, quantity__gt=0)
+        .order_by("pk")
+    )
+    layer_qty = dict(
+        StockCostLayer.objects.filter(
+            company=company,
+            branch=branch,
+            warehouse=resolved,
+            product=product,
+            batch_id__in=[row.pk for row in batches],
+            quantity__gt=0,
+        )
+        .values("batch_id")
+        .annotate(total=models_Sum("quantity"))
+        .values_list("batch_id", "total")
+    )
+    remaining = quantity
+    selected = []
+    for batch in sorted(batches, key=lambda x: (x.expiry_date or datetime.date.max, x.pk)):
+        if remaining <= 0:
+            break
+        if batch.is_expired_on(on_date):
+            continue
+        # رصيد التشغيلة وحده على مستوى الفرع وليس دليلًا على مخزن البيع.
+        take = min(remaining, batch.quantity, layer_qty.get(batch.pk, Decimal("0")))
+        if take > 0:
+            selected.append((batch, take))
+            remaining -= take
+    if remaining > 0 or quantity > stock.quantity:
+        raise ValueError(
+            f"كمية التشغيلات الصالحة والمثبتة من {product.name} غير كافية في مخزن البيع. اختر التشغيلة يدويًا."
+        )
+    return selected
 
 
 @transaction.atomic
@@ -3290,16 +3351,45 @@ def pos_sale(
     )
     from .tracking import validate_serials_for_sale
 
-    for product, quantity, unit_price, tax_rate, discount_amount, batch, serial_numbers in resolved_items:
-        line = SalesInvoiceLine.objects.create(
-            invoice=invoice,
-            product=product,
-            quantity=quantity,
-            unit_price=unit_price,
-            tax_rate=tax_rate,
-            discount_amount=discount_amount,
-            batch=batch,
+    auto_products = {
+        product.pk
+        for product, _, _, _, _, batch, _ in resolved_items
+        if product.tracking_mode == Product.TrackingMode.BATCH and batch is None
+    }
+    if any(product.pk in auto_products and batch is not None for product, _, _, _, _, batch, _ in resolved_items):
+        raise ValueError("اختر التشغيلة يدويًا أو تلقائيًا لكل صنف، دون الجمع بين الطريقتين للصنف نفسه.")
+    for group, (product, quantity, unit_price, tax_rate, discount_amount, batch, serial_numbers) in enumerate(
+        resolved_items
+    ):
+        if product.pk in auto_products:
+            selected = _auto_pos_batches(
+                company=company,
+                branch=branch,
+                product=product,
+                quantity=quantity,
+                warehouse=warehouse,
+                on_date=invoice.invoice_date,
+            )
+        else:
+            selected = [(batch, quantity)]
+        net = (quantity * unit_price - discount_amount).quantize(CENT, rounding=ROUND_HALF_UP)
+        weights = [qty for _, qty in selected]
+        allocated_net = _allocate_discount(weights, quantity, net) if len(selected) > 1 else [net]
+        allocated_discount = (
+            _allocate_discount(weights, quantity, discount_amount) if len(selected) > 1 else [discount_amount]
         )
+        for (selected_batch, qty), line_net, line_discount in zip(selected, allocated_net, allocated_discount):
+            line = SalesInvoiceLine.objects.create(
+                invoice=invoice,
+                product=product,
+                quantity=qty,
+                unit_price=unit_price,
+                tax_rate=tax_rate,
+                discount_amount=line_discount,
+                batch=selected_batch,
+                line_total=line_net,
+                pos_split_group=group if len(selected) > 1 else None,
+            )
         if serial_numbers:
             rows = validate_serials_for_sale(
                 company=company, branch=branch, product=product, serial_numbers=serial_numbers
@@ -3405,9 +3495,7 @@ def _return_adjustment_reversals(sales_return: SalesReturn, lines):
     doc_discount = invoice.discount_total_fc or Decimal("0")
     # أساس النسبة: صافي الفاتورة بعد خصمها التجاري (خصم المستند).
     denominator = gross_denominator - doc_discount
-    doc_shares = dict(
-        zip([line.pk for line in invoice_lines], _allocate_discount(line_totals, gross_denominator, doc_discount))
-    )
+    doc_shares = _invoice_document_discount_shares(invoice)
     prior_qty, _prior_net_by_line, unlinked_net = _prior_return_line_values(
         invoice_id, exclude_pk=sales_return.pk if sales_return.pk else None
     )
@@ -3496,7 +3584,7 @@ def return_is_foreign_currency(sales_return: SalesReturn) -> bool:
     return invoice.currency_id != sales_return.company.currency_id
 
 
-def compute_return_totals(sales_return: SalesReturn) -> SalesReturn:
+def compute_return_totals(sales_return: SalesReturn, *, lines=None) -> SalesReturn:
     """إجماليات المرتجع من بنوده + نصيبه من بنود الفاتورة المرنة.
 
     يُطبَّق هنا وراثة خصم مستند الفاتورة (A11) لا عند الترحيل وحده،
@@ -3508,8 +3596,12 @@ def compute_return_totals(sales_return: SalesReturn) -> SalesReturn:
     المرتجع بمبالغ لا علاقة لها بالبيع الأصلي. المرتجعات القديمة
     ومرتجعات العملة الأساسية تبقى على المسار الأول كما هي.
     """
-    lines = list(sales_return.lines.select_related("invoice_line").all()) if sales_return.pk else []
+    # الترحيل يحتاج نفس البنود المحدثة لتوزيع صافي الإيراد على حسابات
+    # الأصناف. قراءة نسخة ثانية تجعل المجموع صحيحًا والتوزيع حسب الصافي القديم.
+    if lines is None:
+        lines = list(sales_return.lines.select_related("invoice_line").all()) if sales_return.pk else []
     _inherit_invoice_document_discount(sales_return, lines)
+    _apply_pos_split_return_amounts(sales_return, lines)
     subtotal, discount_total, tax_total, total = compute_doc_totals(lines, sales_return.discount_total)
     adj_total, adj_tax, detail, account_lines = _return_adjustment_reversals(sales_return, lines)
     if not return_is_foreign_currency(sales_return):
@@ -3631,17 +3723,78 @@ def _validate_return_tracking(sales_return: SalesReturn, lines) -> dict:
     return plan
 
 
-def _invoice_document_discount_shares(invoice):
-    """حصص بنود الفاتورة من خصم المستند التجاري، بلا فقد قرش.
+def _invoice_commercial_amount_shares(invoice):
+    """حصتا خصم المستند والضريبة الفعلية لكل شريحة من بند البيع التجاري."""
+    groups = invoice_commercial_groups(invoice.lines.order_by("pk"))
+    totals = [row.line_total for row in _commercial_totals_lines(groups)]
+    shares = _allocate_discount(totals, sum(totals, Decimal("0")), invoice.discount_total_fc or Decimal("0"))
+    result = {}
+    for group, total, share in zip(groups, totals, shares):
+        amounts = [line.line_total for line in group]
+        discount_parts = _allocate_discount(amounts, total, share)
+        net_parts = [amount - discount for amount, discount in zip(amounts, discount_parts)]
+        tax = ((total - share) * group[0].tax_rate / Decimal("100")).quantize(CENT, rounding=ROUND_HALF_UP)
+        tax_parts = _allocate_discount(net_parts, total - share, tax)
+        result.update((line.pk, vals) for line, vals in zip(group, zip(discount_parts, tax_parts)))
+    return result
 
-    يعيد {invoice_line_pk: الحصة}. التوزيع بأكبر البواقي كما في
-    compute_doc_totals، فمجموع الحصص = خصم المستند بالضبط.
+
+def _invoice_document_discount_shares(invoice):
+    return {key: share for key, (share, _tax) in _invoice_commercial_amount_shares(invoice).items()}
+
+
+def _apply_pos_split_return_amounts(sales_return, lines):
+    """يرد سعر وخصومات وضريبة الشريحة كما حُصّلت، بلا إعادة تقريب عند تغيير كمية مرتجع.
+
+    الحد يتبع الكمية التراكمية المرتجعة، حتى لا يولّد تقسيم المرتجع قروشًا.
+    سعر مرتجع مخفض أو خصم إضافي يدوي مسموح؛ لا يزيد أيٌ منهما ردّ العميل.
     """
-    invoice_lines = list(invoice.lines.all())
-    totals = [line.line_total or Decimal("0") for line in invoice_lines]
-    subtotal = sum(totals, Decimal("0"))
-    shares = _allocate_discount(totals, subtotal, invoice.discount_total_fc or Decimal("0"))
-    return {line.pk: share for line, share in zip(invoice_lines, shares)}
+    ids = {
+        line.invoice_line.invoice_id
+        for line in lines
+        if line.invoice_line_id and line.invoice_line.pos_split_group is not None
+    }
+    if sales_return.sales_invoice_id:
+        ids.add(sales_return.sales_invoice_id)
+    shares, prior = {}, {}
+    for invoice in SalesInvoice.objects.filter(pk__in=ids, lines__pos_split_group__isnull=False).distinct():
+        split_products = set(invoice.lines.filter(pos_split_group__isnull=False).values_list("product_id", flat=True))
+        if any(line.invoice_line_id is None and line.product_id in split_products for line in lines):
+            raise ValueError("اربط مرتجع الصنف ببند التشغيلـة التي بيعت في الفاتورة الأصلية.")
+        shares.update(_invoice_commercial_amount_shares(invoice))
+        previous, _, _ = _prior_return_line_values(invoice.pk, exclude_pk=sales_return.pk)
+        prior.update(previous)
+    for line in sorted(lines, key=lambda l: l.pk):
+        original = line.invoice_line if line.invoice_line_id else None
+        if original is None or original.pos_split_group is None or original.pk not in shares:
+            continue
+        if original.quantity <= 0 or line.quantity <= 0:
+            raise ValueError("كمية شريحة المرتجع يجب أن تكون أكبر من صفر.")
+        before = prior.get(original.pk, Decimal("0"))
+        after = before + line.quantity
+        if after > original.quantity:
+            raise ValueError("كمية المرتجع تتجاوز الكمية المباعة من هذه التشغيلـة.")
+        prior[original.pk] = after
+        doc_discount, tax = shares[original.pk]
+
+        def delta(amount):
+            return (amount * after / original.quantity).quantize(CENT, rounding=ROUND_HALF_UP) - (
+                amount * before / original.quantity
+            ).quantize(CENT, rounding=ROUND_HALF_UP)
+
+        nominal_net = delta(original.line_total - doc_discount)
+        nominal_tax = delta(tax)
+        if line.unit_price > original.unit_price:
+            raise ValueError("سعر المرتجع لا يتجاوز سعر شريحة الفاتورة.")
+        if line.tax_rate != original.tax_rate and line.tax_rate != 0:
+            raise ValueError("ضريبة المرتجع يجب أن تطابق ضريبة الفاتورة.")
+        manual_discount = line.discount_amount or Decimal("0")
+        reduction = ((original.unit_price - line.unit_price) * line.quantity).quantize(CENT, rounding=ROUND_HALF_UP)
+        line.pos_expected_net = nominal_net
+        line.line_total = max(nominal_net - reduction - manual_discount, Decimal("0"))
+        line.tax_rate = original.tax_rate
+        line.pos_tax_amount = nominal_tax
+        line.save(update_fields=["line_total", "pos_tax_amount", "tax_rate"])
 
 
 def _inherit_invoice_document_discount(sales_return: SalesReturn, lines) -> None:
@@ -3668,7 +3821,11 @@ def _inherit_invoice_document_discount(sales_return: SalesReturn, lines) -> None
         if not line.invoice_line_id:
             continue
         invoice_line = by_pk.get(line.invoice_line_id)
-        if invoice_line is None or (invoice_line.quantity or Decimal("0")) <= 0:
+        if (
+            invoice_line is None
+            or invoice_line.pos_split_group is not None
+            or (invoice_line.quantity or Decimal("0")) <= 0
+        ):
             continue
         gross_line = invoice_line.line_total or Decimal("0")
         net_line = gross_line - shares[invoice_line.pk]
@@ -3865,7 +4022,7 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
         exclude_pk=sales_return.pk,
     )
     assign_number(sales_return, "sales_return_counter", "SR")
-    compute_return_totals(sales_return)
+    compute_return_totals(sales_return, lines=lines)
 
     # لا يمكن رد كمية أكبر مما بِيع في بند الفاتورة الأصلي.
     # BUG-037: قفل بنود الفاتورة الأصلية أولًا — مرتجعان متزامنان

@@ -256,16 +256,18 @@ def build_sales_invoice(invoice, company, template: str) -> dict:
     if invoice.currency_id and invoice.currency_id != company.currency_id:
         doc["meta"].append({"label": "سعر الصرف", "value": f"{invoice.exchange_rate}"})
     doc["columns"] = ["المنتج", "الكمية", "السعر", "الخصم", "الضريبة %", "الإجمالي"]
+    from retail.services import invoice_commercial_groups
+
     doc["rows"] = [
         _row(
-            _text(line.description or (line.product.name if line.product_id else "")),
-            fmt_qty(line.quantity),
-            fmt_money(line.unit_price),
-            fmt_money(line.discount_amount),
-            line.tax_rate,
-            fmt_money(line.line_total),
+            _text(lines[0].description or (lines[0].product.name if lines[0].product_id else "")),
+            fmt_qty(sum(line.quantity for line in lines)),
+            fmt_money(lines[0].unit_price),
+            fmt_money(sum(line.discount_amount for line in lines)),
+            lines[0].tax_rate,
+            fmt_money(sum(line.line_total for line in lines)),
         )
-        for line in invoice.lines.all()
+        for lines in invoice_commercial_groups(invoice.lines.order_by("pk"))
     ]
     totals = [
         ("الإجمالي الفرعي", invoice.subtotal, False),

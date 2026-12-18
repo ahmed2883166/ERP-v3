@@ -1274,13 +1274,16 @@ export default function InvoicesPage() {
                                           {line.product_name ??
                                             line.product ??
                                             "—"}
+                                          {line.batch_label && (
+                                            <div className="muted small">تشغيلة {line.batch_label}</div>
+                                          )}
                                         </td>
                                         <td>{line.quantity}</td>
                                         <td className="num">{fmtMoney(line.unit_price ?? line.price ?? 0)}</td>
                                         <td className="num">
                                           {fmtMoney(
-                                            line.quantity *
-                                              (line.unit_price ?? line.price ?? 0),
+                                            line.line_total ?? (line.quantity *
+                                              (line.unit_price ?? line.price ?? 0)),
                                           )}
                                         </td>
                                       </tr>

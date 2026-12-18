@@ -756,6 +756,7 @@ class SalesInvoiceLine(models.Model):
         related_name="sales_invoice_lines",
     )
     discount_amount = models.DecimalField("خصم البند", **MONEY, default=Decimal("0"))
+    pos_split_group = models.PositiveIntegerField("مجموعة بند نقطة البيع", null=True, blank=True)
     line_total = models.DecimalField("إجمالي البند", **MONEY, default=Decimal("0"))
     # تكلفة البضاعة المباعة الفعلية لهذا البند (من محرك التكلفة عند الترحيل).
     unit_cost = models.DecimalField("تكلفة الوحدة الفعلية", max_digits=14, decimal_places=4, default=Decimal("0"))
@@ -798,9 +799,10 @@ class SalesInvoiceLine(models.Model):
 
     def save(self, *args, **kwargs):
         gross = self.quantity * self.unit_price
-        self.line_total = (gross - (self.discount_amount or Decimal("0"))).quantize(
-            Decimal("0.01"), rounding=ROUND_HALF_UP
-        )
+        if self.pos_split_group is None:
+            self.line_total = (gross - (self.discount_amount or Decimal("0"))).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
         super().save(*args, **kwargs)
 
     def __str__(self):
@@ -1219,6 +1221,7 @@ class SalesReturnLine(models.Model):
     unit_price = models.DecimalField("سعر الوحدة", **MONEY)
     tax_rate = models.DecimalField("نسبة الضريبة %", max_digits=5, decimal_places=2, default=Decimal("0"))
     discount_amount = models.DecimalField("خصم البند", **MONEY, default=Decimal("0"))
+    pos_tax_amount = models.DecimalField("ضريبة حصة مرتجع نقطة البيع", **MONEY, null=True, blank=True)
     line_total = models.DecimalField("إجمالي البند", **MONEY, default=Decimal("0"))
     # تكلفة الوحدة التي عاد بها المخزون (من بند الفاتورة الأصلي).
     unit_cost = models.DecimalField("تكلفة الوحدة", max_digits=14, decimal_places=4, default=Decimal("0"))
@@ -1246,9 +1249,10 @@ class SalesReturnLine(models.Model):
 
     def save(self, *args, **kwargs):
         gross = self.quantity * self.unit_price
-        self.line_total = (gross - (self.discount_amount or Decimal("0"))).quantize(
-            Decimal("0.01"), rounding=ROUND_HALF_UP
-        )
+        if self.pos_tax_amount is None:
+            self.line_total = (gross - (self.discount_amount or Decimal("0"))).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
         super().save(*args, **kwargs)
 
 

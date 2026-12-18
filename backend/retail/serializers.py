@@ -510,6 +510,7 @@ def _max_line_discount_pct(company) -> Decimal:
 
 
 class SalesInvoiceLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    batch_label = serializers.CharField(source="batch.batch_number", read_only=True)
     product_name = serializers.CharField(source="product.name", read_only=True)
     tax_code_name = serializers.CharField(source="tax_code.name", read_only=True)
     quantity = serializers.DecimalField(max_digits=14, decimal_places=3, min_value=Decimal("0.0001"))
@@ -547,9 +548,18 @@ class SalesInvoiceLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
             "delivered_quantity",
             "delivered_cogs",
             "batch",
+            "batch_label",
+            "pos_split_group",
             "serial_numbers",
         ]
-        read_only_fields = ["line_total", "unit_cost", "cogs_amount", "delivered_quantity", "delivered_cogs"]
+        read_only_fields = [
+            "pos_split_group",
+            "line_total",
+            "unit_cost",
+            "cogs_amount",
+            "delivered_quantity",
+            "delivered_cogs",
+        ]
         extra_kwargs = {"unit_price": {"required": False}}
 
     def to_internal_value(self, data):

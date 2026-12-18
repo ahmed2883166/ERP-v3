@@ -1632,12 +1632,15 @@ def post_material_issue(issue_id, *, company, actor=None, branch_scope=None) -> 
                 branch=issue.branch,
                 product=issue.product,
                 quantity=issue.quantity,
-                # صرف مواد لمشروع = صرف فعلي: لا يُصرف من تشغيلة منتهية.
+                # صرف مواد لمشروع = صرف فعلي: لا يُصرف من تشغيلة منتهية
+                # بتاريخ الصرفية لا بتاريخ اليوم.
                 skip_expired=True,
+                on_date=issue.issue_date,
             )
         ]
     elif tracking == Product.TrackingMode.SERIAL:
         issued_serials = consume_tracked_stock(
+            on_date=issue.issue_date,
             company=issue.company,
             branch=issue.branch,
             product=issue.product,

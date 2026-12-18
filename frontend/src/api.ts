@@ -1272,6 +1272,10 @@ export interface InvoiceLine {
   unit_price?: number;
   price: number;
   total?: number;
+  /** إجمالي البند بعد الخصم كما يرجعه الخادم (L-035). */
+  line_total?: number;
+  /** رقم التشغيلة المعروضة على بند فاتورة نقطة البيع (L-041). */
+  batch_label?: string | null;
 }
 
 export interface Invoice {
@@ -1497,6 +1501,8 @@ export interface SalesInvoiceLine {
   delivered_quantity?: number;
   delivered_cogs?: number;
   batch?: number | null;
+  batch_label?: string | null;
+  pos_split_group?: number | null;
   serial_numbers?: string[];
 }
 

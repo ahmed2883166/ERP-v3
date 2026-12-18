@@ -11,6 +11,7 @@ import { ErrorBox, Loading } from "./ui";
  */
 export interface TrackingChoice {
   batch?: number;
+  autoBatch?: boolean;
   serialNumbers?: string[];
   quantity: number;
 }
@@ -23,6 +24,7 @@ export interface PosTrackingPickerProps {
   loading?: boolean;
   error?: string | null;
   initialBatch?: number;
+  initialAutoBatch?: boolean;
   initialSerials?: string[];
   initialQuantity?: number;
   onConfirm: (choice: TrackingChoice) => void;
@@ -37,6 +39,7 @@ export function PosTrackingPicker({
   loading = false,
   error = null,
   initialBatch,
+  initialAutoBatch = false,
   initialSerials,
   initialQuantity = 1,
   onConfirm,
@@ -48,12 +51,15 @@ export function PosTrackingPicker({
     () => batches.filter((b) => Number(b.quantity) > 0 && !b.is_expired),
     [batches],
   );
+  const [autoBatch, setAutoBatch] = useState(initialAutoBatch);
   const [batchId, setBatchId] = useState<number | undefined>(initialBatch);
   const [selectedSerials, setSelectedSerials] = useState<string[]>(initialSerials ?? []);
   const [quantity, setQuantity] = useState(Math.max(1, Math.trunc(initialQuantity) || 1));
 
   const selectedBatch = availableBatches.find((b) => b.id === batchId);
-  const maxQuantity = selectedBatch ? Math.trunc(Number(selectedBatch.quantity)) : 0;
+  const maxQuantity = autoBatch
+    ? Math.trunc(availableBatches.reduce((sum, row) => sum + Number(row.quantity), 0))
+    : selectedBatch ? Math.trunc(Number(selectedBatch.quantity)) : 0;
 
   const toggleSerial = (serial: string) => {
     setSelectedSerials((prev) =>
@@ -63,13 +69,13 @@ export function PosTrackingPicker({
 
   const canConfirm =
     mode === "BATCH"
-      ? Boolean(selectedBatch) && quantity >= 1 && quantity <= maxQuantity
+      ? (autoBatch || Boolean(selectedBatch)) && quantity >= 1 && quantity <= maxQuantity
       : selectedSerials.length > 0;
 
   const confirm = () => {
     if (!canConfirm) return;
     if (mode === "BATCH") {
-      onConfirm({ batch: selectedBatch?.id, quantity });
+      onConfirm(autoBatch ? { autoBatch: true, quantity } : { batch: selectedBatch?.id, quantity });
       return;
     }
     onConfirm({ serialNumbers: [...selectedSerials], quantity: selectedSerials.length });
@@ -106,6 +112,23 @@ export function PosTrackingPicker({
             <p className="muted">لا توجد تشغيلات متاحة لهذا الصنف في هذا الفرع.</p>
           ) : (
             <>
+              <label className="field">
+                <span>
+                  <input
+                    type="radio"
+                    name="pos-batch"
+                    checked={autoBatch}
+                    disabled={availableBatches.length === 0}
+                    onChange={() => {
+                      setAutoBatch(true);
+                      setBatchId(undefined);
+                      setQuantity(1);
+                    }}
+                  />{" "}
+                  توزيع تلقائي حسب أقرب صلاحية
+                </span>
+                <small className="muted">يتأكد النظام من الكمية في مخزن البيع عند الترحيل.</small>
+              </label>
               <div className="table-wrap">
                 <table className="table">
                   <thead>
@@ -129,6 +152,7 @@ export function PosTrackingPicker({
                               checked={batchId === b.id}
                               disabled={!usable}
                               onChange={() => {
+                                setAutoBatch(false);
                                 setBatchId(b.id);
                                 setQuantity(1);
                               }}
@@ -154,7 +178,7 @@ export function PosTrackingPicker({
                   max={maxQuantity || undefined}
                   step="1"
                   value={quantity}
-                  disabled={!selectedBatch}
+                  disabled={!autoBatch && !selectedBatch}
                   onChange={(e) => {
                     const next = Math.trunc(Number(e.target.value));
                     if (!Number.isFinite(next)) return setQuantity(1);

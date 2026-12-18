@@ -681,7 +681,7 @@ class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScoped
             "created_by",
             "price_list",
         )
-        .prefetch_related("lines__product", "lines__serials__serial", "payments", "adjustments")
+        .prefetch_related("lines__product", "lines__batch", "lines__serials__serial", "payments", "adjustments")
         .all()
     )
     serializer_class = SalesInvoiceSerializer

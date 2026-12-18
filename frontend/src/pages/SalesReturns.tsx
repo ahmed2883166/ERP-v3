@@ -126,9 +126,9 @@ export default function SalesReturnsPage() {
           quantity: remaining,
           unit_price: Number(l.unit_price),
           tax_rate: Number(l.tax_rate),
-          discount_amount: Number(l.discount_amount ?? 0),
+          discount_amount: l.pos_split_group == null ? Number(l.discount_amount ?? 0) : 0,
           link: l.id ?? null,
-          linkLabel: `${l.product_name ?? ""} — متبقي ${formatQty(remaining)} من ${formatQty(Number(l.quantity))}`,
+          linkLabel: `${l.product_name ?? ""}${l.batch_label ? ` (تشغيلة ${l.batch_label})` : ""} — متبقي ${formatQty(remaining)} من ${formatQty(Number(l.quantity))}`,
         })),
     );
   };

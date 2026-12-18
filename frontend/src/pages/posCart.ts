@@ -24,6 +24,8 @@ export interface PosCartLine {
   batch?: number;
   /** رقم التشغيلة كما يظهر في السلة. */
   batch_label?: string;
+  /** اختيار التوزيع حسب أقرب صلاحية من المخزن وقت البيع. */
+  auto_batch?: boolean;
   /** سيريالات مختارة لصنف متتبع بالسيريال — عددها = الكمية. */
   serial_numbers?: string[];
 }
@@ -82,7 +84,7 @@ export function buildPosPreviewItems(cart: PosCartLine[]): PosSaleItem[] {
 export function linesMissingTracking(cart: PosCartLine[]): PosCartLine[] {
   return cart.filter((line) => {
     const mode = line.product.tracking_mode;
-    if (mode === "BATCH") return !line.batch;
+    if (mode === "BATCH") return !line.batch && !line.auto_batch;
     if (mode === "SERIAL") return (line.serial_numbers ?? []).length !== line.quantity;
     return false;
   });

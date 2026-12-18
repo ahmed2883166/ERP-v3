@@ -81,6 +81,7 @@ export default function PosPage() {
     loading: boolean;
     error: string | null;
     initialBatch?: number;
+    initialAutoBatch?: boolean;
     initialSerials?: string[];
     initialQuantity: number;
   } | null>(null);
@@ -184,6 +185,16 @@ export default function PosPage() {
   const total = preview ? Number(preview.total) : 0;
   const lineTotals = (preview?.lines ?? []).map((line) => Number(line.line_total));
 
+  const receiptGroups = new Map<string, NonNullable<SalesInvoice["lines"]>>();
+  (receipt?.lines ?? []).forEach((line, index) => {
+    const key = line.pos_split_group == null
+      ? `line:${index}`
+      : `group:${line.pos_split_group}:${line.product}:${line.unit_price}:${line.tax_rate}`;
+    const group = receiptGroups.get(key) ?? [];
+    group.push(line);
+    receiptGroups.set(key, group);
+  });
+
   const openTracking = async (product: Product, existing?: CartLine) => {
     const mode = product.tracking_mode === "SERIAL" ? "SERIAL" : "BATCH";
     setTrackingFor({
@@ -194,6 +205,7 @@ export default function PosPage() {
       loading: true,
       error: null,
       initialBatch: existing?.batch,
+      initialAutoBatch: existing?.auto_batch,
       initialSerials: existing?.serial_numbers,
       initialQuantity: existing?.quantity ?? 1,
     });
@@ -223,6 +235,7 @@ export default function PosPage() {
       const patch: Partial<CartLine> = {
         quantity: choice.quantity,
         batch: choice.batch,
+        auto_batch: choice.autoBatch,
         batch_label: trackingFor.batches.find((b) => b.id === choice.batch)?.batch_number,
         serial_numbers: choice.serialNumbers,
       };
@@ -601,15 +614,18 @@ export default function PosPage() {
                   <tr><th>المنتج</th><th>الكمية</th><th>السعر</th><th>الخصم</th><th>المجموع</th></tr>
                 </thead>
                 <tbody>
-                  {(receipt.lines ?? []).map((l, i) => (
-                    <tr key={l.id ?? i}>
-                      <td>{l.product_name ?? l.product}</td>
-                      <td>{l.quantity}</td>
-                      <td className="num">{fmtMoney(l.unit_price)}</td>
-                      <td className="num">{fmtMoney(l.discount_amount ?? 0)}</td>
-                      <td className="num">{fmtMoney(l.line_total ?? l.quantity * Number(l.unit_price))}</td>
-                    </tr>
-                  ))}
+                  {[...receiptGroups.values()].map((group, i) => {
+                    const line = group[0];
+                    return (
+                      <tr key={line.id ?? i}>
+                        <td>{line.product_name ?? line.product}</td>
+                        <td>{group.reduce((sum, row) => sum + Number(row.quantity), 0)}</td>
+                        <td className="num">{fmtMoney(line.unit_price)}</td>
+                        <td className="num">{fmtMoney(group.reduce((sum, row) => sum + Number(row.discount_amount ?? 0), 0))}</td>
+                        <td className="num">{fmtMoney(group.reduce((sum, row) => sum + Number(row.line_total ?? row.quantity * Number(row.unit_price)), 0))}</td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -696,9 +712,9 @@ export default function PosPage() {
                               <div>{l.product.name}</div>
                               {l.product.tracking_mode === "BATCH" && (
                                 <div className="muted small">
-                                  {l.batch ? (
+                                  {l.batch || l.auto_batch ? (
                                     <>
-                                      تشغيلة {l.batch_label ?? `#${l.batch}`}{" "}
+                                      {l.auto_batch ? "أقرب صلاحية تلقائيًا" : `تشغيلة ${l.batch_label ?? `#${l.batch}`}`}{" "}
                                       <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => void openTracking(l.product, l)}>تغيير</button>
                                     </>
                                   ) : (
@@ -959,6 +975,7 @@ export default function PosPage() {
           loading={trackingFor.loading}
           error={trackingFor.error}
           initialBatch={trackingFor.initialBatch}
+          initialAutoBatch={trackingFor.initialAutoBatch}
           initialSerials={trackingFor.initialSerials}
           initialQuantity={trackingFor.initialQuantity}
           onConfirm={confirmTracking}

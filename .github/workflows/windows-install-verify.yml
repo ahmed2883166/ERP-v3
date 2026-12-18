@@ -171,6 +171,19 @@ jobs:
           if (Test-Path install-answer.ini) { Write-Error "ملف الإجابات لسه موجود — فيه كلمة سر المدير"; exit 1 }
           Write-Host "حُذف install-answer.ini."
 
+      - name: Scheduled backup task (warning only)
+        # تحذير دلوقتي عن قصد: التغليف لسه مش بيشحن install-backup-scheduler.ps1،
+        # والمهمة مش هتتسجل. لما بندي التغليف يدخلوا: شيل continue-on-error.
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          schtasks /query /tn "ERP-v3 Scheduled Backups" /fo LIST
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::warning::مهمة النسخ المجدول غير موجودة — النسخ التلقائي مش متسجل (بند تغليف مفتوح: install-backup-scheduler.ps1 مش في الحزمة)."
+          } else {
+            Write-Host "scheduled backup task is registered"
+          }
+
       - name: Summary
         shell: pwsh
         run: Write-Host "Isolated Windows install verification finished. Throwaway credentials only, no artifacts uploaded, nothing published."

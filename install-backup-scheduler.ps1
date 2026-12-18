@@ -1,6 +1,6 @@
 ﻿# تثبيت/فحص مجدول النسخ الاحتياطي على ويندوز (Task Scheduler).
 # الاستخدام من مجلد البرنامج:
-#   powershell -ExecutionPolicy Bypass -File install-backup-scheduler.ps1          # تثبيت مهمة كل ساعة
+#   powershell -ExecutionPolicy Bypass -File install-backup-scheduler.ps1          # تثبيت مهمة يومية ٢:٠٠ ص
 #   powershell -ExecutionPolicy Bypass -File install-backup-scheduler.ps1 -Check   # فحص فقط
 param([switch]$Check)
 
@@ -25,7 +25,10 @@ if ($Check) {
 }
 
 $action = New-ScheduledTaskAction -Execute $python -Argument "manage.py run_scheduled_backups" -WorkingDirectory $backend
-$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(5) -RepetitionInterval (New-TimeSpan -Hours 1)
+# يومية ٢:٠٠ ص: كل نسخة لقطة كاملة (pg_dump + أرشيف مرفقات)، و٢٤ لقطة في اليوم
+# على جهاز عميل صغير استهلاك قرص وI/O مش مبرر. ٢:٠٠ ص مش وقت شغل.
+$dailyAt = (Get-Date).Date.AddHours(2)
+$trigger = New-ScheduledTaskTrigger -Daily -At $dailyAt
 $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 10)
 Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Settings $settings -Force | Out-Null
-Write-Host "تم تثبيت مهمة '$taskName' (كل ساعة، إعادة عند الفشل). افحصها بـ: install-backup-scheduler.ps1 -Check"
+Write-Host "تم تثبيت مهمة '$taskName' (يومية ٢:٠٠ ص، إعادة عند الفشل). افحصها بـ: install-backup-scheduler.ps1 -Check"

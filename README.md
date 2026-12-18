@@ -1400,9 +1400,9 @@ GET  /api/restaurant/menu-items/        مثال: قائمة طعام
 (بدأ/انتهى، ناجحة/فاشلة، الحجم، الخطأ). التشغيل بالأمر:
 ```bash
 python manage.py run_scheduled_backups
-# cron لينكس (كل ساعة مثلًا):
-0 * * * * cd /path/to/erp-v3/backend && /path/to/.venv/bin/python manage.py run_scheduled_backups >> /var/log/erp-v3-backup.log 2>&1
-# ويندوز: Task Scheduler → تشغيل نفس الأمر كل ساعة.
+# cron لينكس (يومية ٢:٠٠ ص):
+0 2 * * * cd /path/to/erp-v3/backend && /path/to/.venv/bin/python manage.py run_scheduled_backups >> /var/log/erp-v3-backup.log 2>&1
+# ويندوز: Task Scheduler → تشغيل نفس الأمر يوميًا الساعة ٢:٠٠ ص.
 ```
 فشل pg_dump يُعاد تلقائيًا 3 مرات داخل التشغيل، ثم بعد ساعة (`next_retry_at`)،
 ويُسجَّل FAILED دون إيقاف بقية الجداول، والأمر يخرج بكود غير صفري عند أي فشل.
@@ -1410,11 +1410,11 @@ python manage.py run_scheduled_backups
 ومركز التنبيهات ينبّه المدير عند الفشل أو تأخر الجدول (المجدول الخارجي لا يعمل).
 تثبيت/فحص المجدول على جهاز العميل:
 ```powershell
-powershell -ExecutionPolicy Bypass -File install-backup-scheduler.ps1          # ويندوز: مهمة كل ساعة
+powershell -ExecutionPolicy Bypass -File install-backup-scheduler.ps1          # ويندوز: مهمة يومية ٢:٠٠ ص
 powershell -ExecutionPolicy Bypass -File install-backup-scheduler.ps1 -Check   # فحص
 ```
 ```bash
-./install-backup-scheduler.sh           # لينكس: cron كل ساعة
+./install-backup-scheduler.sh           # لينكس: cron يومي ٢:٠٠ ص
 ./install-backup-scheduler.sh --check   # فحص (أو: python manage.py run_scheduled_backups --check)
 ```
 

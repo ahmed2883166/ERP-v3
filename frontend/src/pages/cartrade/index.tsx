@@ -6,6 +6,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { apiGet, apiPost, companyIdOf, fmtMoney } from "../../api";
 import { useAuth } from "../../auth";
+import { resolveDefaultBranch } from "../../hooks/useDefaultBranch";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
 import { ListFilters } from "../../components/ListFilters";
@@ -181,6 +182,7 @@ function useLookups() {
 
 /** السيارات: القائمة + إضافة عربية + استلام شراء + بيع. */
 export function CartradeVehiclesPage() {
+  const { user } = useAuth();
   const { companyId, branches, products, customers, suppliers, accounts } =
     useLookups();
   const vehicles = useLoad<Row[]>(
@@ -193,7 +195,7 @@ export function CartradeVehiclesPage() {
   const { busy, guard } = useBusyGuard();
 
   const [form, setForm] = useState({
-    branch: "",
+    branch: resolveDefaultBranch(user?.branch),
     product: "",
     chassis_number: "",
     make: "",
@@ -555,6 +557,7 @@ export function CartradeVehiclesPage() {
 
 /** المصاريف: قائمة + إضافة + ترحيل. */
 export function CartradeExpensesPage() {
+  const { user } = useAuth();
   const { companyId, branches } = useLookups();
   const vehicles = useLoad<Row[]>(
     () => apiGet(`/cartrade/vehicles/?company=${companyId ?? 0}`),
@@ -569,7 +572,7 @@ export function CartradeExpensesPage() {
   const { busy, guard } = useBusyGuard();
   const [form, setForm] = useState({
     vehicle: "",
-    branch: "",
+    branch: resolveDefaultBranch(user?.branch),
     kind: "OTHER",
     amount: "",
     expense_date: today(),

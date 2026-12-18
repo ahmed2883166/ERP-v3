@@ -54,9 +54,13 @@ class HalfDayUnpaidLeaveTests(TestCase):
         self.client.force_authenticate(user=self.user)
 
     def _leave(self, start, end, days):
+        body = {"employee": self.employee.pk, "kind": "unpaid", "start_date": start, "end_date": end}
+        # العدد مشتق من أيام العمل (M-062)؛ نصف اليوم وحده يُرسل صراحةً.
+        if Decimal(str(days)) < 1:
+            body["days"] = days
         resp = self.client.post(
             "/api/hr/leave-requests/",
-            {"employee": self.employee.pk, "kind": "unpaid", "start_date": start, "end_date": end, "days": days},
+            body,
             format="json",
         )
         self.assertEqual(resp.status_code, 201, resp.content)

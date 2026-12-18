@@ -119,12 +119,13 @@ class UnpaidShareMatrixTests(TestCase):
         self.assertGreater(basic.amount, Decimal("0"))
         self.assertIsNotNone(self._line(result, "INS-EMP"))
 
-    def test_thirty_one_independent_half_days_deduct_half_a_month(self):
-        # 31 طلب نصف يوم مستقل (كل تاريخ طلب): 15.5 وحدة من 30.
+    def test_thirty_one_independent_half_days_deduct_working_days_only(self):
+        # 31 طلب نصف يوم مستقل، لكن الجمعة يوم راحة (بند M-061): 27 يوم عمل
+        # × 0.5 = 13.5 وحدة من 30، لا 15.5.
         for day in range(1, 32):
             self._approved_leave(datetime.date(2027, 3, day), datetime.date(2027, 3, day), "0.5")
         result = self._calculate("2027-03-01", "2027-03-31")
-        self.assertEqual(self._line(result, "BASIC").amount, Decimal("4833.33"))
+        self.assertEqual(self._line(result, "BASIC").amount, Decimal("5500.00"))
         self.assertIsNotNone(self._line(result, "INS-EMP"))
 
     def test_full_absence_wins_over_half_day_leave_on_same_date(self):
@@ -145,8 +146,8 @@ class UnpaidShareMatrixTests(TestCase):
     def test_leave_crossing_month_start_counts_only_days_inside_period(self):
         self._approved_leave(datetime.date(2027, 2, 28), datetime.date(2027, 3, 5), "6")
         result = self._calculate("2027-03-01", "2027-03-31")
-        # 5 تواريخ داخل مارس = 5 وحدات (كما كان قبل التعديل).
-        self.assertEqual(self._line(result, "BASIC").amount, Decimal("8333.33"))
+        # 5 تواريخ داخل مارس، منها الجمعة 5 مارس (راحة، بند M-061) = 4 وحدات.
+        self.assertEqual(self._line(result, "BASIC").amount, Decimal("8666.67"))
 
 
 class LeaveDaysInputValidationTests(TestCase):
@@ -173,27 +174,29 @@ class LeaveDaysInputValidationTests(TestCase):
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
 
-    def _post(self, start, end, days):
-        return self.client.post(
-            "/api/hr/leave-requests/",
-            {
-                "employee": self.employee.pk,
-                "kind": "unpaid",
-                "start_date": start,
-                "end_date": end,
-                "days": days,
-            },
-            format="json",
-        )
+    def _post(self, start, end, days=None):
+        body = {
+            "employee": self.employee.pk,
+            "kind": "unpaid",
+            "start_date": start,
+            "end_date": end,
+        }
+        if days is not None:
+            body["days"] = days
+        return self.client.post("/api/hr/leave-requests/", body, format="json")
 
     def test_fractional_days_on_multi_date_range_is_refused(self):
         resp = self._post("2027-03-01", "2027-03-07", "0.5")
         self.assertEqual(resp.status_code, 400, resp.content)
-        self.assertIn("كسري", str(resp.content, "utf-8"))
+        self.assertIn("مشتق", str(resp.content, "utf-8"))
 
-    def test_integer_workdays_less_than_span_is_accepted(self):
-        # 5 أيام عمل على مدى 7 تواريخ: عدد صحيح، سلوك قائم — يُقبل.
+    def test_integer_days_less_than_working_days_is_refused(self):
+        # 5 أيام على مدى فيه 6 أيام عمل: التقليل هو عيب M-062 نفسه.
         resp = self._post("2027-03-01", "2027-03-07", "5")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("6", str(resp.content, "utf-8"))
+        # والعدد المشتق نفسه يُقبل.
+        resp = self._post("2027-03-01", "2027-03-07", "6")
         self.assertEqual(resp.status_code, 201, resp.content)
 
     def test_single_date_half_day_is_accepted(self):

@@ -882,8 +882,36 @@ def calculate_payroll_cycle(cycle_id, actor=None):
             if full_calendar_month and employment_start == cycle.period_start and employment_end == cycle.period_end
             else (calendar_days * Decimal("30") / period_days).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
         )
+        # يوم الخصم (بند M-061): الجمعة يوم الراحة الأسبوعي في النظام، والعطلة
+        # المسجلة لا يُطلب فيها العمل — نفس تعريف رصيد الإجازات، فلا يُخصم
+        # أجر يوم لم يكن الموظف مطالبًا بالعمل فيه. استثناء: موظف له «عمل
+        # جمعة» مسجل في نفس الدورة يعمل الجمعة فعلًا فغيابه فيها يُخصم.
+        attendance_holiday_dates = {
+            record.work_date for record in attendance if record.status == AttendanceRecord.Status.HOLIDAY
+        }
+        friday_is_working = any(
+            record.work_date.weekday() == 4 and record.friday_worked for record in attendance
+        )
+
+        def deductible_day(day):
+            if day in attendance_holiday_dates:
+                return False
+            return day.weekday() != 4 or friday_is_working
+
+        # أيام العمل في الفترة — مقام «شهر بلا أجر» ونصيب الشركة من حصة
+        # التأمين، لا الأيام التقويمية (اللي فيها جُمَع وعُطل).
+        period_working_days = Decimal(
+            sum(
+                1
+                for offset in range(int(calendar_days))
+                if deductible_day(employment_start + timedelta(days=offset))
+            )
+        )
+
         attendance_unpaid_dates = {
-            record.work_date for record in attendance if record.status == AttendanceRecord.Status.UNPAID_LEAVE
+            record.work_date
+            for record in attendance
+            if record.status == AttendanceRecord.Status.UNPAID_LEAVE and deductible_day(record.work_date)
         }
         approved_unpaid = [
             (leave.start_date, leave.end_date, leave.days)
@@ -901,7 +929,9 @@ def calculate_payroll_cycle(cycle_id, actor=None):
         # سلوك قائم لا يُعاد تفسيره.
         unpaid_units_by_date = {}
         for record in attendance:
-            if record.status in (AttendanceRecord.Status.ABSENT, AttendanceRecord.Status.UNPAID_LEAVE):
+            if record.status in (AttendanceRecord.Status.ABSENT, AttendanceRecord.Status.UNPAID_LEAVE) and deductible_day(
+                record.work_date
+            ):
                 unpaid_units_by_date[record.work_date] = Decimal("1")
         approved_unpaid_dates = set()
         leave_units_by_date = {}
@@ -914,7 +944,7 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                 day += timedelta(days=1)
             if not days_in_range:
                 continue
-            approved_unpaid_dates.update(days_in_range)
+            approved_unpaid_dates.update(day for day in days_in_range if deductible_day(day))
             share = Decimal("1")
             if len(days_in_range) == 1 and leave_days is not None:
                 try:
@@ -924,12 +954,19 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                 if Decimal("0") < requested < Decimal("1"):
                     share = requested
             for leave_day in days_in_range:
+                if not deductible_day(leave_day):
+                    # النطاق تقويمي: جُمَعُه وعُطله لا تُخصم.
+                    continue
                 leave_units_by_date[leave_day] = max(leave_units_by_date.get(leave_day, Decimal("0")), share)
                 # غياب كامل على نفس التاريخ يبقى يومًا كاملًا (الأولوية له).
                 unpaid_units_by_date[leave_day] = max(unpaid_units_by_date.get(leave_day, Decimal("0")), share)
         unpaid_units = sum(unpaid_units_by_date.values(), Decimal("0"))
         unpaid_leave_units = sum(leave_units_by_date.values(), Decimal("0"))
         payable_days = max(Decimal("0"), base_payable_days - min(unpaid_units, base_payable_days))
+        if period_working_days > 0 and unpaid_units >= period_working_days:
+            # كل أيام العمل في الفترة بلا أجر (غياب مسجَّل أو إجازة): الشهر
+            # بلا أجر مهما كان نوع الغياب، فلا تُدفع جُمَعُه المتبقية.
+            payable_days = Decimal("0")
         try:
             daily_divisor = Decimal(
                 str((cycle.rule_set.configuration if cycle.rule_set_id else {}).get("monthly_daily_divisor", 30))
@@ -954,8 +991,11 @@ def calculate_payroll_cycle(cycle_id, actor=None):
         # «شهر كامل بلا أجر» يُقاس بنصيب **الإجازة** على الشهر كله: شهر
         # كل أيامه إجازة نصف يوم = 15 وحدة من 30، ليس شهرًا بلا أجر.
         # الغياب المسجَّل (ABSENT) لا يُسقط التأمين من تلقاء نفسه.
+        # «الشهر كله بدون أجر» يُقاس بأيام العمل لا بالأيام التقويمية: أيام
+        # الإجازة صارت بلا جُمَع وعُطل، فمقارنتها بالأيام التقويمية كانت
+        # تُلغي الحالة في شهر كامل فيه جُمَع.
         unpaid_leave_employee = static_unpaid_leave or (
-            calendar_days > 0 and unpaid_leave_units >= Decimal(calendar_days)
+            period_working_days > 0 and unpaid_leave_units >= period_working_days
         )
         if unpaid_leave_employee:
             basic_amount = Decimal("0.00")
@@ -1076,12 +1116,16 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                     continue
                 statutory_assignments.append(assignment)
                 continue
+            # شهر بلا أجر: أيام الاستحقاق صفر لبنود «حسب الأيام/الساعات»،
+            # وإلا صُرفت على أيام الجمعة الباقية في الشهر.
+            unpaid_component_days = Decimal("0") if unpaid_leave_employee else payable_days
+            unpaid_component_hours = Decimal("0") if unpaid_leave_employee else overtime_hours
             amount = safe_component_amount(
                 component,
                 assignment.value,
                 effective_basic_salary,
-                payable_days,
-                overtime_hours,
+                unpaid_component_days,
+                unpaid_component_hours,
                 daily_divisor,
                 friday_days,
                 rule_configuration,
@@ -1342,8 +1386,12 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                 # الغياب يوقف أجر أيامه ولا ينقل عبء الحصة إلى الموظف. ما
                 # يُحمَّل عليه هو نصيب أيام الإجازة بدون أجر وحدها.
                 unpaid_days = Decimal(len(unpaid_leave_dates))
+                # نصيب الشركة يُقاس بأيام العمل: أيام الإجازة صارت بلا جُمَع
+                # وعُطل، ومقام الأيام التقويمية كان يخفّف نصيبها.
                 charged_ratio = (
-                    min(Decimal("1"), unpaid_days / base_payable_days) if base_payable_days else Decimal("0")
+                    min(Decimal("1"), unpaid_leave_units / period_working_days)
+                    if period_working_days
+                    else Decimal("0")
                 )
                 borne = money(total_employer_share * (Decimal("1") - charged_ratio))
                 insurance_receivable = total_employer_share - borne
@@ -3276,15 +3324,35 @@ def leave_policy_for(company):
     return policy
 
 
+def employee_works_fridays(employee, as_of=None):
+    """هل يعمل الموظف الجُمَع؟ سجل «عمل جمعة» واحد يكفي، في آخر ١٢ شهرًا.
+
+    النافذة سنة لا الأبد: جمعة واحدة في يوم زحمة لا تجعل الموظف «عامل
+    جُمَع» طول عمره — والقاعدة تحكم رصيد الإجازات والخصم معًا.
+    """
+    query = AttendanceRecord.objects.filter(employee_id=employee.pk, friday_worked=True)
+    if as_of is not None:
+        query = query.filter(work_date__lte=as_of, work_date__gte=as_of - timedelta(days=365))
+    return query.exists()
+
+
+def leave_working_days(employee, start_date, end_date):
+    """أيام العمل في فترة إجازة — واجهة عامة لنفس حساب رصيد الإجازات."""
+    return _leave_working_days(employee, start_date, end_date)
+
+
 def _leave_working_days(employee, start_date, end_date):
     """أيام العمل الفعلية في فترة إجازة.
 
     الجمعة هي يوم الراحة الأسبوعي المعروف في النظام (عملها له بدل
     خاص)، وأي يوم مسجل «عطلة» في الحضور لا يُخصم من رصيد الإجازة.
+    موظف له «عمل جمعة» مسجل في آخر سنة يعمل الجُمَع فعلًا، فجمعتُه يوم
+    عمل في رصيده وخصمه (بند M-062).
     لا نفترض السبت راحة بلا سياسة شركة مسجلة بذلك.
     """
     if end_date < start_date:
         return Decimal("0")
+    friday_works = employee_works_fridays(employee, as_of=start_date)
     holidays = set(
         AttendanceRecord.objects.filter(
             employee=employee,
@@ -3295,7 +3363,7 @@ def _leave_working_days(employee, start_date, end_date):
     days = Decimal("0")
     current = start_date
     while current <= end_date:
-        if current.weekday() != 4 and current not in holidays:  # 4 = الجمعة
+        if (current.weekday() != 4 or friday_works) and current not in holidays:  # 4 = الجمعة
             days += Decimal("1")
         current += timedelta(days=1)
     return days

@@ -259,6 +259,13 @@ class WarehouseTransferLine(models.Model):
         default=list,
         blank=True,
     )
+    # دليل كل شريحة FIFO: طبقتا المصدر والوجهة والكمية والتكلفة وتاريخ
+    # المصدر. التحويل القديم بلا الدليل لا يعيد ترتيبًا غير قابل للإثبات.
+    source_layer_dates = models.JSONField(
+        "تواريخ طبقات المصدر المستهلكة",
+        default=list,
+        blank=True,
+    )
 
     class Meta:
         verbose_name = "بند تحويل مخازن"

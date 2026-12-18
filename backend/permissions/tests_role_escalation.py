@@ -177,7 +177,6 @@ class RoleEscalationTests(TestCase):
         # إن الدور admin من نص الرسالة. الرفض نفسه هو المطلوب هنا.
         self.assertIn("خارج فرعك", resp.data["detail"])
 
-
     def test_another_admin_can_still_edit_admin_role(self):
         resp = self._client(self.admin).patch(
             f"/api/permissions/roles/{self.roles['admin'].pk}/",

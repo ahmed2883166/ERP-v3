@@ -99,15 +99,21 @@ def sales_invoice_discount(invoice):
     lines = list(invoice.lines.all())
     line_discount_fc = sum((line.discount_amount or Decimal("0")) for line in lines)
     header_fc = invoice.discount_total_fc or Decimal("0")
-    gross_fc = (invoice.subtotal_fc or Decimal("0")) + line_discount_fc
+    # خصم تعديل السعر اليدوي (نقطة البيع) خصم فعلي لا يظهر في أي حقل
+    # خصم آخر: السعر نفسه هو المخفَّض. بلا إضافته كانت السياسة ترى خصمًا
+    # أقل من الحقيقة، ومرتجع/اعتماد على الفاتورة يُقاس بخصم ناقص (LM-001).
+    manual_fc = invoice.manual_price_discount or Decimal("0")
+    gross_fc = (invoice.subtotal_fc or Decimal("0")) + line_discount_fc + manual_fc
     pct = Decimal("0")
     if gross_fc > 0:
-        pct = _to_cents((line_discount_fc + header_fc) / gross_fc * Decimal("100"))
+        pct = _to_cents((line_discount_fc + header_fc + manual_fc) / gross_fc * Decimal("100"))
     rate = invoice.exchange_rate or Decimal("1")
     # بنود الخصم بعملة الفاتورة: تحويلها للأساسي _ضرب_ في السعر، لا
     # قسمة عليه. القسمة كانت تُظهر خصم 100 دولار بسعر 50 كأنه 2 جنيه،
     # فيمر خصم كبير تحت حد الاعتماد المالي بلا اعتماد.
-    amount_base = _to_cents((invoice.discount_total or Decimal("0")) + line_discount_fc * rate)
+    amount_base = _to_cents(
+        (invoice.discount_total or Decimal("0")) + (line_discount_fc + manual_fc) * rate
+    )
     return pct, amount_base
 
 

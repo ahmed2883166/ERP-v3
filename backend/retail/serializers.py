@@ -836,6 +836,7 @@ class SalesInvoiceSerializer(
             "gross_line_subtotal",
             "line_discount_total",
             "discount_total",
+            "manual_price_discount",
             "tax_total",
             "total",
             "currency",

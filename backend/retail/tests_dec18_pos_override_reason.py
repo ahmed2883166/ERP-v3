@@ -29,9 +29,10 @@ from rest_framework.test import APIClient
 
 from accounting.services import get_account
 from approvals.models import DiscountApprovalPolicy
+from approvals.services import sales_invoice_discount
 from audit.models import AuditLog
 from partners.services import create_customer_with_opening
-from retail.models import Product, SalesInvoice, Stock
+from retail.models import Product, SalesInvoice, SalesInvoiceAdjustmentItem, Stock
 from retail.services import pos_sale
 from retail.tests import make_company
 from treasury.models import TreasuryAccount
@@ -203,6 +204,77 @@ class PosManualPriceAndDiscountGuardTests(TestCase):
 
         self.assertEqual(resp.status_code, 400, resp.content)
         self.assertIn("البيع مرفوض", str(resp.data))
+
+
+    # ------------------------------------- بنود العميل المرنة والحد
+    def _customer_deduction(self, percent):
+        return SalesInvoiceAdjustmentItem.objects.create(
+            company=self.company,
+            customer=self.customer,
+            name="خصم تعاقدي",
+            kind=SalesInvoiceAdjustmentItem.Kind.DEDUCTION,
+            calc_type=SalesInvoiceAdjustmentItem.CalcType.PERCENT,
+            value=Decimal(str(percent)),
+            account=get_account(self.company, "4000"),
+            apply_by_default=True,
+            is_active=True,
+        )
+
+    def test_customer_default_deduction_cannot_bypass_the_policy(self):
+        """بند خصم افتراضي ٢٠% للعميل مع سقف شركة ١٥%: البيع يُرفض.
+
+        الفحص كان قبل `apply_sales_invoice_adjustments`، فالسلة تعدّي
+        بخصومات صفر ثم يرمي البند ٢٠% على الفاتورة بعد الفحص.
+        """
+        DiscountApprovalPolicy.objects.create(
+            company=self.company, sales_max_discount_pct=Decimal("15"), is_active=True
+        )
+        self._customer_deduction(20)
+
+        with self.assertRaisesMessage(ValueError, "البيع مرفوض"):
+            self._sale(customer=self.customer)
+        self.assertTrue(self._no_invoice())
+
+    def test_customer_deduction_within_the_policy_still_posts(self):
+        DiscountApprovalPolicy.objects.create(
+            company=self.company, sales_max_discount_pct=Decimal("25"), is_active=True
+        )
+        self._customer_deduction(20)
+
+        invoice = self._sale(customer=self.customer)
+
+        self.assertEqual(invoice.status, SalesInvoice.Status.POSTED)
+        self.assertTrue(invoice.adjustments.exists())
+
+    def test_manual_price_discount_is_stored_on_the_invoice(self):
+        """فرق السعر اليدوي يُثبَّت على المستند لا في سجل التدقيق وحده."""
+        invoice = self._sale(price_overrides=self._override("90"), override_reason="عرض خاص")
+
+        invoice.refresh_from_db()
+        self.assertEqual(invoice.manual_price_discount, Decimal("20.00"))
+        # خصم الفاتورة لا يتغير: السعر نفسه هو المخفَّض، فالطرح مرتين خطأ.
+        self.assertEqual(invoice.discount_total, Decimal("0.00"))
+        pct, amount = sales_invoice_discount(invoice)
+        self.assertEqual(amount, Decimal("20.00"))
+        self.assertEqual(pct, Decimal("10.00"))
+
+    def test_stored_manual_discount_feeds_the_discount_gate(self):
+        """الخصم المخزَّن يدخل حساب سياسة الخصم على المستند نفسه."""
+        invoice = self._sale(price_overrides=self._override("95"), override_reason="عرض خاص")
+        invoice.refresh_from_db()
+
+        pct, amount = sales_invoice_discount(invoice)
+
+        self.assertEqual(amount, Decimal("10.00"))
+        self.assertEqual(pct, Decimal("5.00"))
+        # وسقف ٣% على المستند المخزَّن يرفض: الخصم المخزَّن يُقرأ لا يُتجاهل.
+        DiscountApprovalPolicy.objects.create(
+            company=self.company, sales_max_discount_pct=Decimal("3"), is_active=True
+        )
+        from approvals.services import check_discount_policy
+
+        blocked, _reason = check_discount_policy(self.company, "SALES_INVOICE", pct, amount)
+        self.assertTrue(blocked)
 
     # --------------------------------------------------------------- API
     def test_api_requires_reason_for_override(self):

@@ -3152,13 +3152,15 @@ def _resolve_pos_lines(*, company, items, customer, price_overrides=None, can_ov
     return resolved, used_overrides
 
 
-def _pos_effective_discount(resolved_items, used_overrides, invoice_discount):
+def _pos_effective_discount(resolved_items, used_overrides, invoice_discount, adjustments=()):
     """(النسبة %، مبلغ الخصم الفعلي، فرق السعر اليدوي) لسلة نقطة البيع.
 
     الخصم الفعلي = خصومات البنود + خصم الفاتورة + **فرق السعر اليدوي**
-    عن سعر الكتالوج. تعديل السعر لأسفل خصم فعلي: كان يمرّ خارج سياسة
-    خصم الشركة تمامًا لأن السعر المخفَّض لا يظهر في أي حقل خصم (LM-001)،
-    وكانت النسبة تُقاس على السعر المخفَّض نفسه فتبدو أصغر من حقيقتها.
+    عن سعر الكتالوج + **بنود الخصم المرنة للعميل**. تعديل السعر لأسفل
+    خصم فعلي: كان يمرّ خارج سياسة خصم الشركة تمامًا لأن السعر المخفَّض
+    لا يظهر في أي حقل خصم (LM-001)، والنسبة كانت تُقاس على السعر
+    المخفَّض نفسه فتبدو أصغر من حقيقتها. وبنود العميل المرنة تُطبَّق بعد
+    الإنشاء، فتُحسب هنا من صفوفها المطبَّقة لا تُترك خارج الفحص.
     """
     manual = Decimal("0")
     gross = Decimal("0")
@@ -3170,7 +3172,14 @@ def _pos_effective_discount(resolved_items, used_overrides, invoice_discount):
         line_discounts += discount_amount
         if override and catalog_price > unit_price:
             manual += (catalog_price - unit_price) * quantity
-    amount = (line_discounts + Decimal(invoice_discount or 0) + manual).quantize(CENT, rounding=ROUND_HALF_UP)
+    # بند خصم مرن مبلغه سالب في signed_amount (يُضاف للإجمالي الفرعي).
+    adjustment_discounts = sum(
+        (-adjustment.signed_amount for adjustment in adjustments if (adjustment.signed_amount or 0) < 0),
+        Decimal("0"),
+    )
+    amount = (
+        line_discounts + Decimal(invoice_discount or 0) + manual + adjustment_discounts
+    ).quantize(CENT, rounding=ROUND_HALF_UP)
     pct = Decimal("0")
     if gross > 0:
         pct = (amount / gross * Decimal("100")).quantize(CENT, rounding=ROUND_HALF_UP)
@@ -3432,10 +3441,6 @@ def pos_sale(
         raise ValueError(
             "تعديل السعر أو الخصم في نقطة البيع يحتاج سببًا مكتوبًا (٣ أحرف على الأقل) يُسجَّل في سجل التدقيق."
         )
-    effective_pct, effective_discount, manual_price_discount = _pos_effective_discount(
-        resolved_items, used_overrides, invoice_discount
-    )
-    _assert_pos_discount_within_policy(company, effective_pct, effective_discount)
     invoice = SalesInvoice.objects.create(
         company=company,
         branch=branch,
@@ -3520,8 +3525,20 @@ def pos_sale(
                 amount=amount,
             )
     apply_sales_invoice_adjustments(invoice)
+    # الفحص بعد تطبيق بنود العميل المرنة لا قبلها: بند خصم افتراضي على
+    # العميل (٢٠% مثلًا) كان يُطبَّق بعد الفحص، فتعدّي السلة بخصم صفر
+    # ثم يصبح البيع فوق سياسة الشركة بلا اعتماد (LM-001).
+    effective_pct, effective_discount, manual_price_discount = _pos_effective_discount(
+        resolved_items, used_overrides, invoice_discount, adjustments=invoice.adjustments.all()
+    )
+    _assert_pos_discount_within_policy(company, effective_pct, effective_discount)
+    # فرق السعر اليدوي يُثبَّت على المستند لا في سجل التدقيق وحده: تقارير
+    # الخصم وأي بوابة لاحقة (مرتجع/اعتماد) تقرأ المستند.
+    invoice.manual_price_discount = manual_price_discount
     compute_invoice_totals(invoice)
-    invoice.save(update_fields=["subtotal", "discount_total", "tax_total", "total"])
+    invoice.save(
+        update_fields=["subtotal", "discount_total", "tax_total", "total", "manual_price_discount"]
+    )
     log_action(
         user=created_by,
         company=company,

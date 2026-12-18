@@ -619,6 +619,13 @@ class SalesInvoice(NumberedDocumentMixin, models.Model):
     approved_at = models.DateTimeField("وقت الاعتماد", null=True, blank=True)
     subtotal = models.DecimalField("الإجمالي قبل الضريبة", **MONEY, default=Decimal("0"))
     discount_total = models.DecimalField("خصم الفاتورة", **MONEY, default=Decimal("0"))
+    # خصم تعديل السعر اليدوي (نقطة البيع): الفرق بين سعر الكتالوج وسعر
+    # البيع المخفَّض، بعملة الفاتورة. لا يدخل discount_total (السعر نفسه
+    # هو المخفَّض، فطرحه ثانيةً يخصم مرتين)، لكنه خصم فعلي: سياسة الخصم
+    # وتقاريرها تقرأه، وإلا رأت خصمًا أقل من الحقيقة (LM-001).
+    manual_price_discount = models.DecimalField(
+        "خصم تعديل السعر اليدوي", **MONEY, default=Decimal("0")
+    )
     tax_total = models.DecimalField("الضريبة", **MONEY, default=Decimal("0"))
     total = models.DecimalField("الإجمالي", **MONEY, default=Decimal("0"))
     # عملة الفاتورة: فارغة = عملة الشركة الأساسية. بنود الفاتورة

@@ -43,6 +43,7 @@ def sales_invoice_document(invoices) -> Document:
         Column("payment_method", "طريقة الدفع", TEXT),
         Column("subtotal", "قبل الضريبة", MONEY),
         Column("discount_total", "الخصم", MONEY),
+        Column("manual_price_discount", "خصم تعديل السعر", MONEY),
         Column("tax_total", "الضريبة", MONEY),
         Column("total", "الإجمالي", MONEY),
     ]
@@ -59,6 +60,7 @@ def sales_invoice_document(invoices) -> Document:
                 "payment_method": _payment_label(invoice),
                 "subtotal": getattr(invoice, "subtotal", ZERO),
                 "discount_total": getattr(invoice, "discount_total", ZERO),
+                "manual_price_discount": getattr(invoice, "manual_price_discount", ZERO),
                 "tax_total": getattr(invoice, "tax_total", ZERO),
                 "total": getattr(invoice, "total", ZERO),
             }
@@ -67,6 +69,7 @@ def sales_invoice_document(invoices) -> Document:
         "number": "الإجمالي",
         "subtotal": _sum(rows, "subtotal"),
         "discount_total": _sum(rows, "discount_total"),
+        "manual_price_discount": _sum(rows, "manual_price_discount"),
         "tax_total": _sum(rows, "tax_total"),
         "total": _sum(rows, "total"),
     }

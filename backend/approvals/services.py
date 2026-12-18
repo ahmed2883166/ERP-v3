@@ -581,6 +581,7 @@ def delete_approval_request_draft(req: FinancialApprovalRequest, *, user=None):
     req = _lock_approval_request(req)
     if req.status != FinancialApprovalRequest.Status.DRAFT:
         raise ValueError("لا يمكن حذف طلب ليس في حالة مسودة.")
+    _assert_draft_owner(req, user)
     log_model_change(
         instance=req,
         fields=APPROVAL_REQUEST_AUDIT_FIELDS,
@@ -603,6 +604,20 @@ def delete_approval_request_draft(req: FinancialApprovalRequest, *, user=None):
 
 
 @transaction.atomic
+def _assert_draft_owner(req: FinancialApprovalRequest, user):
+    """المسودة ملك منشئها: غيره لا يعدّلها ولا يرسلها ولا يحذفها.
+
+    بلا هذا الحارس أي حامل صلاحية يعدّل مسودة غيره ثم يرسلها، ومعتمِد
+    يعدّل مسودة غيره ثم يعتمدها — فيمرّ منع الاعتماد الذاتي بالاسم:
+    الطلب يحمل اسم منشئه والمعتمِد آخر، لكن القيم كلها من يد المعتمِد.
+    """
+    owner_id = req.requested_by_id
+    actor_id = getattr(user, "pk", None)
+    if owner_id is None or actor_id is None or owner_id == actor_id:
+        return
+    raise PermissionDenied("مسودة طلب الاعتماد ملك منشئها — لا يعدّلها ولا يرسلها ولا يحذفها غيره.")
+
+
 def submit_approval_request(req: FinancialApprovalRequest, *, user=None):
     """إرسال طلب مسودة للاعتماد."""
     original = req
@@ -611,6 +626,7 @@ def submit_approval_request(req: FinancialApprovalRequest, *, user=None):
     req = _lock_approval_request(req)
     if req.status != FinancialApprovalRequest.Status.DRAFT:
         raise ValueError("لا يمكن إرسال طلب ليس في حالة مسودة للاعتماد.")
+    _assert_draft_owner(req, user)
     req.status = FinancialApprovalRequest.Status.PENDING
     req.save(update_fields=["status"])
     log_action(
@@ -662,12 +678,23 @@ def approve_approval_request(req: FinancialApprovalRequest, *, user=None):
     if req.status != FinancialApprovalRequest.Status.PENDING:
         raise ValueError("لا يمكن اعتماد طلب ليس بانتظار الاعتماد.")
     _require_approver(user, req.company)
-    if req.requested_by_id is not None and req.requested_by_id == user.pk:
-        raise ValueError("لا يجوز أن يعتمد منشئ الطلب طلبه.")
+    # القاعدة واحدة مع بقية المستندات: منع الاعتماد الذاتي يقرأ إعداد
+    # الشركة (prevent_self_approval) لا حارسًا محليًا يتجاهله — الشركة
+    # التي تغلقه (محاسب واحد) كان طلبها محظورًا للأبد بلا سبب.
+    from core.services import assert_not_self_approval
+
+    assert_not_self_approval(req.company_id, req.requested_by_id, user, "لا يجوز أن يعتمد منشئ الطلب طلبه.")
     # قفل المستند نفسه قبل قراءته: تعديل متزامن بين الحل والاعتماد يمرّ
     # بأرقام لم تُعتمد.
     lock_document_approvals(req.company, req.doc_type, req.document_id)
     _document, snapshot, total, pct, amount = resolve_document(req.company, req.doc_type, req.document_id)
+    # مستند بلا فرع (حركة خزينة على حساب مشترك قديم): اعتماده يحتاج
+    # صلاحية كل الفروع — وإلا اعتمده معتمِد أي فرع وهو خارج نطاقه.
+    if document_branch(_document, req.doc_type) is None:
+        from core.permissions import can_view_all_branches
+
+        if not can_view_all_branches(user, req.company):
+            raise PermissionDenied("المستند بلا فرع — اعتماده يحتاج صلاحية كل الفروع (core:branch_all).")
     current_total = _to_cents(total)
     requested = _to_cents(req.requested_amount or Decimal("0"))
     if current_total > requested:

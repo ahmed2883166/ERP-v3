@@ -143,13 +143,11 @@ class RoleViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
     def perform_destroy(self, instance):
         # حذف الدور لا يمر بمسلسل: حارس التصعيد هنا وحده.
-        # حماية دور admin تسبق حارس نطاق الفرع: الرفض الأخص أولى بالرسالة،
-        # وحارس الفرع كان بيغطّي عليها فيطلع «خارج فرعك» بدل «admin محمي».
+        self._assert_role_not_shared_with_other_branches(instance)
         try:
             assert_can_delete_role(self.request.user, instance.company, instance)
         except PermissionEscalation as exc:
             raise PermissionDenied(str(exc)) from None
-        self._assert_role_not_shared_with_other_branches(instance)
         _log_permission_change(
             self.request,
             action="delete",

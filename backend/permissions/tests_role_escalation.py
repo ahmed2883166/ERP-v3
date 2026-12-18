@@ -172,7 +172,11 @@ class RoleEscalationTests(TestCase):
     def test_non_admin_cannot_delete_admin_role(self):
         resp = self._client(self.assigner).delete(f"/api/permissions/roles/{self.roles['admin'].pk}/")
         self.assertEqual(resp.status_code, 403, resp.content)
-        self.assertIn("admin محمي", resp.data["detail"])
+        # دور admin مُسند لمالك الشركة بلا فرع (create_company_with_setup)،
+        # فحارس نطاق الفرع يسبق حماية admin عمدًا: اللي برّه فرعك ما يشوفش
+        # إن الدور admin من نص الرسالة. الرفض نفسه هو المطلوب هنا.
+        self.assertIn("خارج فرعك", resp.data["detail"])
+
 
     def test_another_admin_can_still_edit_admin_role(self):
         resp = self._client(self.admin).patch(

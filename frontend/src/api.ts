@@ -1081,6 +1081,9 @@ export interface Cheque {
   cleared_at?: string | null;
   deposit_date?: string | null;
   bounced_at?: string | null;
+  bounce_reason?: string;
+  cancel_reason?: string;
+  action_date?: string | null;
   created_at?: string;
 }
 
@@ -1088,6 +1091,8 @@ export interface DueCheques {
   due_today: Cheque[];
   overdue: Cheque[];
   due_soon: Cheque[];
+  /** مودع للتحصيل وفات تاريخ استحقاقه — يحتاج سؤالًا للبنك. */
+  under_collection_overdue?: Cheque[];
 }
 
 export interface TreasuryTransfer {
@@ -2639,6 +2644,17 @@ export interface LiabilityBalance {
   available_balance: string | number;
 }
 
+export interface EntityDue {
+  account_code: string;
+  label_ar: string;
+  due: string;
+}
+
+export interface EntityDues {
+  tax: EntityDue;
+  insurance: EntityDue;
+}
+
 function qs(params: Record<string, string | number | undefined>): string {
   const parts = Object.entries(params)
     .filter(([, v]) => v !== undefined && v !== "")
@@ -2843,6 +2859,9 @@ export const hrApi = {
       ),
     availableBalance: () =>
       apiGet<LiabilityBalance>("/hr/payroll-liability-settlements/available-balance/"),
+    // مستحق الجهة لكل حساب على حدة (2110/2210) — سقف سداد الجهة.
+    entityDues: () =>
+      apiGet<EntityDues>("/hr/payroll-liability-settlements/dues/"),
     create: (body: unknown) =>
       apiPost<PayrollLiabilitySettlement>("/hr/payroll-liability-settlements/", body),
     remove: (id: number) => apiDelete(`/hr/payroll-liability-settlements/${id}/`),
@@ -3927,6 +3946,9 @@ export interface CustodySettlement {
   covered_expense: number;
   payable_amount: number;
   returned_amount: number;
+  /** العجز المحمّل على الموظف (1150) وسببه. */
+  shortage_amount: number;
+  shortage_reason?: string;
   status: string;
   lines: CustodySettlementLine[];
 }

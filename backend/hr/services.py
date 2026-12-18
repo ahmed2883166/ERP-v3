@@ -1241,6 +1241,20 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                             "unpaid_leave": unpaid_leave_employee,
                             "payable_days": str(payable_days),
                             "unpaid_leave_days": str(Decimal(len(unpaid_leave_dates))),
+                            # الحصتان المخزنتان في 2210 كاملتين وإن حُمّلتا
+                            # على الموظف: تقرير التأمينات يقرأهما فيطابق الدفتر.
+                            "employee_share": str(total_employee_share),
+                            "employer_share": str(total_employer_share),
+                            # زيادة التقرير على السطور القائمة: شهر كامل بلا
+                            # أجر = الحصتان (السطور أُزيلت)؛ شهر جزئي = الجزء
+                            # المحمَّل على الموظف من حصة صاحب العمل وحده
+                            # (سطر INS-EMP باقٍ وINS-EMPR مخفَّض).
+                            "report_employee_delta": str(
+                                total_employee_share if unpaid_leave_employee else Decimal("0")
+                            ),
+                            "report_employer_delta": str(
+                                total_employer_share if unpaid_leave_employee else insurance_receivable
+                            ),
                         },
                     )
                 )
@@ -2016,6 +2030,17 @@ def reverse_payroll_posting(cycle_id, actor=None):
     cycle = PayrollCycle.objects.select_for_update().select_related("company").get(pk=cycle_id)
     if cycle.status != PayrollCycle.Status.POSTED:
         raise ValidationError("لا يوجد ترحيل منشور لعكسه في هذه الدورة.")
+    # سداد الجهة (ضريبة 2110 / تأمينات 2210) لا يُعكس مع ترحيل الدورة:
+    # عكس الترحيل بعد سداد جزئي يقلب الالتزام مدينًا ويُخرج الأستاذ عن
+    # الواقع. يُعكس السداد أولًا ثم الترحيل.
+    settled = PayrollLiabilitySettlement.objects.filter(
+        cycle=cycle, status=PayrollLiabilitySettlement.Status.POSTED
+    ).exists()
+    if settled:
+        raise ValidationError(
+            "سبق سداد التزامات هذه الدورة للجهة — اعكس سداد الجهة أولًا ثم اعكس الترحيل، "
+            "وإلا صار حساب الالتزام مدينًا بمقدار ما سُدّد."
+        )
     postings = list(cycle.postings.filter(is_current=True).select_related("journal_entry"))
     if not postings:
         raise ValidationError("لا توجد قيود ترحيل لهذه الدورة.")
@@ -2024,6 +2049,7 @@ def reverse_payroll_posting(cycle_id, actor=None):
         entry = posting.journal_entry
         if entry.status != JournalEntry.Status.POSTED:
             continue
+        _assert_reversal_keeps_liabilities_positive(cycle, entry)
         reversal = reverse_journal(entry, created_by=actor)
         posting.is_current = False
         posting.save(update_fields=("is_current",))
@@ -2054,6 +2080,46 @@ def reverse_payroll_posting(cycle_id, actor=None):
     }
 
 
+def _assert_reversal_keeps_liabilities_positive(cycle, entry):
+    """عكس الترحيل لا يجعل التزامًا صافيًا مدينًا.
+
+    الحساب الذي سُدّد جزء منه للجهة (أو سُوّي) رصيده أقل من قيمة السطر
+    الدائن في الترحيل؛ عكسه كاملًا يقلبه مدينًا. الحكم على الرصيد الفعلي
+    لا على الحالة وحدها.
+
+    الحكم **برصيد الشركة لكل حساب** (2110/2210/2200) لا برصيد هذه الدورة
+    وحدها: الحساب لا يحمل دورة بعينها، وسداد دورة أخرى يرفع الرصيد فيمرّ
+    العكس — وهو الصواب لأن الأثر الدفتري الإجمالي يبقى غير مدين.
+    """
+    from accounting.models import JournalLine
+    from accounting.services import EFFECTIVE_STATUSES
+
+    accounts = _payroll_accounts(cycle.company)
+    liability_ids = {
+        accounts["tax_payable"].pk: "الضريبة المستحقة (2110)",
+        accounts["insurance_payable"].pk: "التأمينات المستحقة (2210)",
+        accounts["payable"].pk: "صافي المستحق (2200)",
+    }
+    credits = {}
+    for line in JournalLine.objects.filter(entry=entry, account_id__in=liability_ids):
+        credits[line.account_id] = credits.get(line.account_id, Decimal("0")) + (line.credit - line.debit)
+    for account_id, credit in credits.items():
+        if credit <= 0:
+            continue
+        totals = JournalLine.objects.filter(
+            entry__company=cycle.company,
+            entry__status__in=EFFECTIVE_STATUSES,
+            account_id=account_id,
+        ).aggregate(credit=Sum("credit"), debit=Sum("debit"))
+        balance = (totals["credit"] or Decimal("0")) - (totals["debit"] or Decimal("0"))
+        if balance - credit < 0:
+            raise ValidationError(
+                f"عكس ترحيل هذه الدورة يجعل {liability_ids[account_id]} مدينًا: الرصيد القائم "
+                f"{money(balance)} والترحيل {money(credit)}. سُدّد جزء للجهة أو سُوّي — "
+                "اعكس السداد أو التسوية أولًا."
+            )
+
+
 def available_liability_balance(company, branch=None):
     """الرصيد المستحق من التزامات المرتبات (حساب 2200) — من القيود
     الفعّالة فقط (مرحّلة + معكوسة يلغيها قيد العكس).
@@ -2074,6 +2140,93 @@ def available_liability_balance(company, branch=None):
         lines = lines.filter(branch_line_q(branch))
     totals = lines.aggregate(credit=Sum("credit"), debit=Sum("debit"))
     return money((totals["credit"] or Decimal("0")) - (totals["debit"] or Decimal("0")))
+
+
+# التزامات تُسدَّد للجهة لا للموظف: ضريبة كسب العمل والتأمينات.
+ENTITY_LIABILITY_ACCOUNTS = {
+    "tax": ("2110", "ضريبة كسب العمل المستحقة"),
+    "insurance": ("2210", "التأمينات الاجتماعية المستحقة"),
+}
+
+
+def payroll_entity_dues(company, branch=None):
+    """المستحق للجهة لكل حساب على حدة (2110/2210) — من القيود الفعّالة."""
+    from accounting.models import JournalLine
+
+    dues = {}
+    for key, (code, label) in ENTITY_LIABILITY_ACCOUNTS.items():
+        account = get_or_create_account(company, code)
+        lines = JournalLine.objects.filter(
+            entry__company=company,
+            entry__status__in=EFFECTIVE_STATUSES,
+            account=account,
+        )
+        if branch is not None:
+            lines = lines.filter(branch_line_q(branch))
+        totals = lines.aggregate(credit=Sum("credit"), debit=Sum("debit"))
+        dues[key] = {
+            "account_code": code,
+            "label_ar": label,
+            "due": str(money((totals["credit"] or Decimal("0")) - (totals["debit"] or Decimal("0")))),
+        }
+    return dues
+
+
+@transaction.atomic
+def settle_entity_liability(
+    *, company, treasury_account, liability, amount, settlement_date, description="", created_by=None, branch=None
+):
+    """سداد مستحق الجهة (ضريبة 2110 أو تأمينات 2210) من الخزينة.
+
+    السقف = رصيد الالتزام القائم في تاريخ التسوية، فلا تُدفع للجهة أكثر
+    من المستحق، ولا تُستخدم حركة خزينة عامة بلا سقف ولا ربط بالحساب.
+    """
+    if liability not in ENTITY_LIABILITY_ACCOUNTS:
+        raise ValidationError("نوع الالتزام غير معروف — استخدم tax أو insurance.")
+    _assert_branch_scope(branch, treasury_account=treasury_account)
+    amount = money(amount)
+    if amount <= 0:
+        raise ValidationError("مبلغ السداد يجب أن يكون أكبر من صفر.")
+    code, label = ENTITY_LIABILITY_ACCOUNTS[liability]
+    account = get_or_create_account(company, code)
+    ChartOfAccount.objects.select_for_update().get(pk=account.pk)
+    dues = payroll_entity_dues(company, branch)
+    available = money(Decimal(dues[liability]["due"]))
+    if amount > available:
+        raise ValidationError(f"مبلغ السداد ({amount}) يتجاوز مستحق {label} ({available}).")
+    if treasury_account.company_id != company.pk or not treasury_account.is_active:
+        raise ValidationError("حساب الخزينة غير نشط أو لا يتبع الشركة.")
+    txn = post_treasury_transaction(
+        company=company,
+        treasury_account=treasury_account,
+        kind=TreasuryTransaction.Kind.PAYMENT,
+        amount=amount,
+        transaction_date=settlement_date,
+        description=description or f"سداد {label} للجهة",
+        counterpart_account=account,
+        created_by=created_by,
+        branch=branch,
+    )
+    settlement = PayrollLiabilitySettlement.objects.create(
+        company=company,
+        cycle=None,
+        liability_account=account,
+        treasury_account=treasury_account,
+        amount=amount,
+        settlement_date=settlement_date,
+        description=description or f"سداد {label} للجهة",
+        treasury_transaction=txn,
+    )
+    log_action(
+        user=created_by,
+        company=company,
+        action="post",
+        resource_type="payroll_settlement",
+        object_id=settlement.pk,
+        label=f"سداد {label}",
+        details={"amount": str(amount), "account": code},
+    )
+    return settlement
 
 
 @transaction.atomic
@@ -2126,6 +2279,7 @@ def settle_payroll_liability(
     settlement = PayrollLiabilitySettlement.objects.create(
         company=company,
         cycle=cycle,
+        liability_account=accounts["payable"],
         treasury_account=treasury_account,
         amount=amount,
         settlement_date=settlement_date,

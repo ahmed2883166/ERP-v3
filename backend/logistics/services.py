@@ -2137,6 +2137,12 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
             seen_invoices.add(wb.sales_invoice_id)
             invoices.append(wb.sales_invoice)
     payments = sales_invoice_payment_map(company, invoices)
+    # أعمار المستحق من نفس مصدر خريطة السداد (متبقي كل فاتورة سارية) لا من
+    # حساب موازٍ: الشاشة كانت تعرض إجمالي مستحق بلا أعمار، فلا يُعرف قديم
+    # الدين من حديثه. الشرائح على تاريخ الفاتورة حتى تاريخ التقرير
+    # (date_to) أو اليوم.
+    aging_as_of = date_to or clock_today()
+    aging_buckets = ("current", "days_1_30", "days_31_60", "days_61_90", "days_over_90")
     company_rows = {}
     for invoice in invoices:
         row = company_rows.setdefault(
@@ -2148,6 +2154,7 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
                 "returns": ZERO,
                 "collected": ZERO,
                 "outstanding": ZERO,
+                **{bucket: ZERO for bucket in aging_buckets},
             },
         )
         paid = payments.get(invoice.pk, {}).get("paid_amount", ZERO)
@@ -2157,7 +2164,21 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
         row["invoiced"] += net_total
         row["returns"] += returns_total
         row["collected"] += paid
-        row["outstanding"] += remaining if remaining is not None else max(net_total - paid, ZERO)
+        outstanding_amount = remaining if remaining is not None else max(net_total - paid, ZERO)
+        row["outstanding"] += outstanding_amount
+        if outstanding_amount:
+            age = (aging_as_of - invoice.invoice_date).days
+            if age <= 0:
+                bucket = "current"
+            elif age <= 30:
+                bucket = "days_1_30"
+            elif age <= 60:
+                bucket = "days_31_60"
+            elif age <= 90:
+                bucket = "days_61_90"
+            else:
+                bucket = "days_over_90"
+            row[bucket] += outstanding_amount
 
     owners = {}
     for wb in waybills:
@@ -2234,15 +2255,42 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
         )
         row["balance"] += custody.remaining
 
+    # أساس الفترة = تاريخ الاعتراف المحاسبي (تاريخ قيد الفاتورة السارية)،
+    # فتقارير الفترة تطابق قيودها. البوليصة المسلَّمة بلا فاتورة سارية لا
+    # إيراد معترف به لها بعد، فلا تُحسب في أساس الاعتراف (تظهر في أعمدة
+    # «مسلمة غير مفوترة»). وأساس التحميل (pickup_date) يُعرض جنبه للعمليات
+    # حتى يُفهم الفرق بدل ما يتخض منه القارئ.
+    def _recognition_period(wb):
+        invoice = wb.sales_invoice
+        if not invoice_is_effective(wb):
+            return None
+        entry = invoice.journal_entry
+        entry_date = getattr(entry, "entry_date", None) or getattr(entry, "date", None)
+        if entry_date is None:
+            return None
+        return entry_date.strftime("%Y-%m")
+
     period_rows = {}
+    load_period_rows = {}
     for wb in waybills:
-        if wb.status == Waybill.Status.CANCELLED or not wb.pickup_date:
+        if wb.status == Waybill.Status.CANCELLED:
             continue
-        period = wb.pickup_date.strftime("%Y-%m")
-        row = period_rows.setdefault(period, {"period": period, "waybills": 0, **{k: ZERO for k in money_keys}})
-        row["waybills"] += 1
-        for key_name in money_keys:
-            row[key_name] += metrics[wb.pk][key_name]
+        recognized = _recognition_period(wb)
+        if recognized is not None:
+            row = period_rows.setdefault(
+                recognized, {"period": recognized, "waybills": 0, **{k: ZERO for k in money_keys}}
+            )
+            row["waybills"] += 1
+            for key_name in money_keys:
+                row[key_name] += metrics[wb.pk][key_name]
+        if wb.pickup_date:
+            load_period = wb.pickup_date.strftime("%Y-%m")
+            load_row = load_period_rows.setdefault(
+                load_period, {"period": load_period, "waybills": 0, **{k: ZERO for k in money_keys}}
+            )
+            load_row["waybills"] += 1
+            for key_name in money_keys:
+                load_row[key_name] += metrics[wb.pk][key_name]
 
     by_status = grouped(
         lambda wb: metrics[wb.pk]["status"],
@@ -2270,18 +2318,29 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
         "by_owner": grouped(lambda wb: wb.owner_id, lambda wb: wb.owner.name),
         "by_route": grouped(lambda wb: f"{wb.origin}→{wb.destination}", lambda wb: f"{wb.origin} → {wb.destination}"),
         "by_status": by_status,
+        # أساس الاعتراف أولًا (يطابق القيود)، وأساس التحميل جنبه للعمليات.
         "profit_by_period": [
             {**row, **{k: str(money(row[k])) for k in money_keys}}
             for row in sorted(period_rows.values(), key=lambda r: r["period"])
+        ],
+        "profit_by_period_basis": "recognition",
+        "profit_by_load_period": [
+            {**row, **{k: str(money(row[k])) for k in money_keys}}
+            for row in sorted(load_period_rows.values(), key=lambda r: r["period"])
         ],
         "uninvoiced_delivered": uninvoiced,
         "uninvoiced_total": str(money(sum((Decimal(r["client_total"]) for r in uninvoiced), ZERO))),
         "uninvoiced_deferred_cost_total": str(money(sum((Decimal(r["deferred_cost"]) for r in uninvoiced), ZERO))),
         "uninvoiced_accrued_cost_total": str(money(sum((Decimal(r["accrued_cost"]) for r in uninvoiced), ZERO))),
         "shipper_receivables": [
-            {**row, **{k: str(money(row[k])) for k in ("invoiced", "returns", "collected", "outstanding")}}
+            {
+                **row,
+                **{k: str(money(row[k])) for k in ("invoiced", "returns", "collected", "outstanding", *aging_buckets)},
+            }
             for row in sorted(company_rows.values(), key=lambda r: r["name"])
         ],
+        # أساس الشرائح موثّق في الـpayload نفسه حتى تعرضه الشاشة بلا تخمين.
+        "shipper_receivables_aging_as_of": str(aging_as_of),
         "owner_balances": sorted(owner_balances, key=lambda r: r["name"]),
         # أقسام على مستوى الشركة لا تتبع الفرع المختار (تُعرض معنونة كذلك).
         "company_level_sections": ["owner_balances", "driver_custody_balances"],

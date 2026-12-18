@@ -83,14 +83,17 @@ function fmtRatio(v: string | null): string {
   if (v == null) return "—";
   const n = parseFloat(v);
   if (Number.isNaN(n)) return "—";
-  return n.toFixed(4);
+  // نسبة مالية (مرات/أيام) لا مبلغ: ٤ خانات عشرية بفاصلة آلاف، بلا علامة عملة.
+  return n.toLocaleString("en-US", { minimumFractionDigits: 4, maximumFractionDigits: 4 });
 }
 
 function fmtChange(v: string | null): string {
   if (v == null) return "—";
   const n = parseFloat(v);
   if (Number.isNaN(n)) return "—";
-  return `${n > 0 ? "+" : ""}${n.toFixed(4)}`;
+  // تغيّر النسبة نفسها (لا نسبة مئوية): ٤ خانات عشرية بإشارتها.
+  const body = n.toLocaleString("en-US", { minimumFractionDigits: 4, maximumFractionDigits: 4 });
+  return `${n > 0 ? "+" : ""}${body}`;
 }
 
 export default function RatiosPage() {
@@ -193,9 +196,9 @@ export default function RatiosPage() {
                             </td>
                             <td className="muted">{r.formula_ar}</td>
                             <td className="muted">{r.basis_ar ?? "—"}</td>
-                            <td>{fmtRatio(r.value)}</td>
-                            <td>{fmtRatio(r.prior_value)}</td>
-                            <td>{fmtChange(r.change)}</td>
+                            <td className="num">{fmtRatio(r.value)}</td>
+                            <td className="num">{fmtRatio(r.prior_value)}</td>
+                            <td className="num">{fmtChange(r.change)}</td>
                           </tr>
                         ))}
                       </tbody>
@@ -251,9 +254,9 @@ export default function RatiosPage() {
                         return (
                           <tr key={key}>
                             <td>{label}</td>
-                            <td>{row ? fmtMoney(row.opening) : "—"}</td>
-                            <td>{row ? fmtMoney(row.closing) : "—"}</td>
-                            <td>{row ? fmtMoney(row.average) : "—"}</td>
+                            <td className="num">{row ? fmtMoney(row.opening) : "—"}</td>
+                            <td className="num">{row ? fmtMoney(row.closing) : "—"}</td>
+                            <td className="num">{row ? fmtMoney(row.average) : "—"}</td>
                           </tr>
                         );
                       })}

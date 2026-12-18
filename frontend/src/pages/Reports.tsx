@@ -31,6 +31,7 @@ import { fmtPeriodArLong } from "../datesAr";
 import { DateInput } from "../components/DateInput";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
+import { fmtPct } from "./reports/format";
 
 function ReportShell({
   title,
@@ -219,7 +220,7 @@ export function IncomeStatementPage() {
         <EmptyState title="لا توجد بيانات." />
       ) : (
         <div className="table-wrap">
-          <table className="table table--compact">
+          <table className="table">
             <tbody>
               <MoneyRow label="الإيرادات" value={single.revenue} />
               <MoneyRow label="تكلفة البضاعة المباعة" value={single.cogs} />
@@ -250,7 +251,7 @@ export function IncomeStatementPage() {
               fmtMoney(r.line.current),
               fmtMoney(r.line.prior),
               fmtMoney(r.line.variance),
-              r.line.change_pct == null ? "—" : `${Number(r.line.change_pct).toFixed(2)}%`,
+              r.line.change_pct == null ? "—" : fmtPct(r.line.change_pct),
             ]),
           },
         ]}
@@ -360,7 +361,7 @@ export function BalanceSheetPage() {
           )}
           {single.balanced && <div className="success-box">الميزانية متوازنة.</div>}
           <div className="table-wrap">
-            <table className="table table--compact">
+            <table className="table">
               <tbody>
                 <MoneyRow label="الأصول" value={single.assets} />
                 <MoneyRow label="الخصوم" value={single.liabilities} />
@@ -474,15 +475,15 @@ export function EquityStatementPage() {
                     <td className="num">{fmtMoney(c.opening)}</td>
                     {movementCells(c.movements)}
                     <td className="num">{fmtMoney(c.movement_total)}</td>
-                    <td><strong>{fmtMoney(c.closing)}</strong></td>
+                    <td className="num"><strong>{fmtMoney(c.closing)}</strong></td>
                   </tr>
                 ))}
                 <tr>
                   <td><strong>الإجمالي</strong></td>
-                  <td><strong>{fmtMoney(rep.data.totals.opening)}</strong></td>
+                  <td className="num"><strong>{fmtMoney(rep.data.totals.opening)}</strong></td>
                   {movementCells(rep.data.totals.movements)}
-                  <td><strong>{fmtMoney(rep.data.totals.movement_total)}</strong></td>
-                  <td><strong>{fmtMoney(rep.data.totals.closing)}</strong></td>
+                  <td className="num"><strong>{fmtMoney(rep.data.totals.movement_total)}</strong></td>
+                  <td className="num"><strong>{fmtMoney(rep.data.totals.closing)}</strong></td>
                 </tr>
               </tbody>
             </table>
@@ -535,7 +536,7 @@ export function ArAgingPage() {
       ) : (
         <>
           <div className="table-wrap">
-            <table className="table table--compact">
+            <table className="table">
               <thead>
                 <tr>
                   <th>الشريحة</th><th className="col-pin-end">المبلغ</th>
@@ -556,7 +557,7 @@ export function ArAgingPage() {
             <EmptyState title="لا توجد مستحقات." />
           ) : (
             <div className="table-wrap">
-              <table className="table table--sticky-first">
+              <table className="table sticky-first">
                 <thead>
                   <tr>
                     <th>العميل</th><th>غير مستحقة</th><th>من 1 إلى 30</th><th>من 31 إلى 60</th><th>من 61 إلى 90</th><th>أكثر من 90</th><th>متأخر</th><th className="col-pin-end">الإجمالي</th>
@@ -618,7 +619,7 @@ export function ArAgingPage() {
                 <td className="num">{fmtMoney(c["61_90"])}</td>
                 <td className="num">{fmtMoney(c.over_90)}</td>
                 <td className="num">{fmtMoney(c.overdue ?? 0)}</td>
-                <td><strong>{fmtMoney(c.total)}</strong></td>
+                <td className="num"><strong>{fmtMoney(c.total)}</strong></td>
               </tr>
             ))}
           </tbody>
@@ -657,7 +658,7 @@ function MedicalAgingTable({ rows, label }: { rows: MedicalAgingRow[]; label: st
   if (!rows || rows.length === 0) return <EmptyState title="لا توجد مستحقات." />;
   return (
     <div className="table-wrap">
-      <table className="table table--sticky-first">
+      <table className="table sticky-first">
         <thead>
           <tr>
             <th>{label}</th><th>غير مستحقة</th><th>من 1 إلى 30 يومًا</th><th>من 31 إلى 60 يومًا</th><th>من 61 إلى 90 يومًا</th><th>أكثر من 90 يومًا</th><th>متأخر</th><th className="col-pin-end">الإجمالي</th>
@@ -719,7 +720,7 @@ export function MedicalReceivablesAgingPage() {
       ) : (
         <>
           <div className="table-wrap">
-            <table className="table table--compact">
+            <table className="table">
               <thead>
                 <tr>
                   <th>الشريحة</th><th className="col-pin-end">المبلغ</th>
@@ -792,7 +793,7 @@ export function ApAgingPage() {
       ) : (
         <>
           <div className="table-wrap">
-            <table className="table table--compact">
+            <table className="table">
               <thead>
                 <tr>
                   <th>الشريحة</th><th className="col-pin-end">المبلغ</th>
@@ -814,7 +815,7 @@ export function ApAgingPage() {
             <EmptyState title="لا توجد مستحقات." />
           ) : (
             <div className="table-wrap">
-              <table className="table table--sticky-first">
+              <table className="table sticky-first">
                 <thead>
                   <tr>
                     <th>المورد</th><th>غير مستحقة</th><th>من 1 إلى 30</th><th>من 31 إلى 60</th><th>من 61 إلى 90</th><th>أكثر من 90</th><th>متأخر</th><th className="col-pin-end">الإجمالي</th>
@@ -872,7 +873,7 @@ export function ApAgingPage() {
                 <td className="num">{fmtMoney(s["61_90"])}</td>
                 <td className="num">{fmtMoney(s.over_90)}</td>
                 <td className="num">{fmtMoney(s.overdue ?? 0)}</td>
-                <td><strong>{fmtMoney(s.total)}</strong></td>
+                <td className="num"><strong>{fmtMoney(s.total)}</strong></td>
               </tr>
             ))}
           </tbody>
@@ -963,7 +964,7 @@ export function SalesByCustomerPage() {
             إجمالي صافي المبيعات: <strong>{fmtMoney(rep.data?.total_net_sales ?? 0)}</strong>
           </div>
           <div className="table-wrap">
-            <table className="table table--sticky-first">
+            <table className="table sticky-first">
               <thead>
                 <tr>
                   <th>العميل</th><th className="num">عدد الفواتير</th><th className="num">المبيعات</th><th className="num">المرتجعات</th><th className="num">صافي المبيعات</th>

@@ -12,7 +12,7 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, StatusBadge } from "../../components/ui";
 import { monthStart, today } from "../commercial";
 import { ReportToolbar } from "../../components/ReportToolbar";
 import { DateInput } from "../../components/DateInput";
@@ -174,7 +174,7 @@ export function WithholdingPage() {
                       <th>الاسم</th>
                       <th>النسبة</th>
                       <th>نشطة</th>
-                      {canManage && <th />}
+                      {canManage && <th>إجراءات</th>}
                     </tr>
                   </thead>
                   <tbody>
@@ -182,12 +182,16 @@ export function WithholdingPage() {
                       <tr key={r.id}>
                         <td>{r.name}</td>
                         <td className="num">{r.rate}%</td>
-                        <td>{r.is_active ? "نعم" : "لا"}</td>
+                        <td>
+                          <StatusBadge tone={r.is_active ? "green" : "grey"}>
+                            {r.is_active ? "نشطة" : "موقوفة"}
+                          </StatusBadge>
+                        </td>
                         {canManage && (
                           <td>
-                            <button className="btn btn-ghost" type="button" onClick={() => remove(r.id)}>
+                            <Button plain className="btn btn-ghost" type="button" onClick={() => remove(r.id)}>
                               حذف
-                            </button>
+                            </Button>
                           </td>
                         )}
                       </tr>
@@ -257,7 +261,7 @@ export function WithholdingPage() {
                         <strong>الإجمالي</strong>
                       </td>
                       <td colSpan={2}>—</td>
-                      <td>
+                      <td className="num">
                         <strong>{fmtMoney(report.data.totals.supplier_wht)}</strong>
                       </td>
                     </tr>
@@ -293,7 +297,7 @@ export function WithholdingPage() {
                         <strong>الإجمالي</strong>
                       </td>
                       <td colSpan={2}>—</td>
-                      <td>
+                      <td className="num">
                         <strong>{fmtMoney(report.data.totals.customer_wht)}</strong>
                       </td>
                     </tr>

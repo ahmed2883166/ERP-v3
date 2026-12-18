@@ -16,7 +16,7 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink, StatusBadge } from "../../components/ui";
 import { monthEnd, monthStart, today } from "../commercial";
 import { ReportToolbar } from "../../components/ReportToolbar";
 import { DateInput } from "../../components/DateInput";
@@ -49,6 +49,13 @@ const STATUS_LABEL: Record<VatReturn["status"], string> = {
   DRAFT: "مسودة",
   SUBMITTED: "مقدَّم",
   OFFSET: "مسوّى مقابل رصيد دائن",
+};
+
+/** لون شارة الحالة بنفس شارات البرنامج: مسودة رمادي، مقدَّم أزرق، مسوّى أخضر. */
+const STATUS_TONE: Record<VatReturn["status"], "grey" | "blue" | "green"> = {
+  DRAFT: "grey",
+  SUBMITTED: "blue",
+  OFFSET: "green",
 };
 
 interface VatPreview {
@@ -338,6 +345,12 @@ export function VatReturnPage() {
         {preview && (
           <div className="table-wrap">
             <table className="table">
+              <thead>
+                <tr>
+                  <th>البيان</th>
+                  <th className="num">المبلغ</th>
+                </tr>
+              </thead>
               <tbody>
                 <tr>
                   <td>ضريبة المخرجات (مبيعات مرحّلة: {preview.source.sales_invoices} فاتورة، مرتجعات: {preview.source.sales_returns})</td>
@@ -351,7 +364,7 @@ export function VatReturnPage() {
                   <td>
                     <strong>الصافي المستحق {Number(preview.net_payable) < 0 ? "(رصيد دائن)" : ""}</strong>
                   </td>
-                  <td>
+                  <td className="num">
                     <strong>{fmtMoney(preview.net_payable)}</strong>
                   </td>
                 </tr>
@@ -388,7 +401,7 @@ export function VatReturnPage() {
                   <th>الصافي</th>
                   <th>الحالة</th>
                   <th>قيد التسوية</th>
-                  <th />
+                  <th>إجراءات</th>
                 </tr>
               </thead>
               <tbody>
@@ -399,12 +412,14 @@ export function VatReturnPage() {
                     <td className="num">{fmtMoney(v.input_tax)}</td>
                     <td className="num">{fmtMoney(v.adjustment)}</td>
                     <td className="num">{fmtMoney(v.net_payable)}</td>
-                    <td>{STATUS_LABEL[v.status]}</td>
+                    <td>
+                      <StatusBadge tone={STATUS_TONE[v.status]}>{STATUS_LABEL[v.status]}</StatusBadge>
+                    </td>
                     <td>{v.settlement_number ?? "—"}</td>
                     <td>
-                      <button className="btn btn-ghost" type="button" onClick={() => openReturn(v)}>
+                      <Button plain className="btn btn-ghost" type="button" onClick={() => openReturn(v)}>
                         فتح
-                      </button>
+                      </Button>
                     </td>
                   </tr>
                 ))}
@@ -423,6 +438,12 @@ export function VatReturnPage() {
           </div>
           <div className="table-wrap">
             <table className="table">
+              <thead>
+                <tr>
+                  <th>البيان</th>
+                  <th className="num">المبلغ</th>
+                </tr>
+              </thead>
               <tbody>
                 <tr>
                   <td>ضريبة المخرجات</td>
@@ -434,7 +455,7 @@ export function VatReturnPage() {
                 </tr>
                 <tr>
                   <td>الصافي المستحق {Number(selected.net_payable) < 0 ? "(رصيد دائن يُسترد)" : ""}</td>
-                  <td>
+                  <td className="num">
                     <strong>{fmtMoney(selected.net_payable)}</strong>
                   </td>
                 </tr>
@@ -547,7 +568,7 @@ export function VatReturnPage() {
           ]}
           onClose={() => setShowPrint(false)}
         >
-          <table className="table dense">
+          <table className="table table--dense">
             <thead>
               <tr>
                 <th>البيان</th>

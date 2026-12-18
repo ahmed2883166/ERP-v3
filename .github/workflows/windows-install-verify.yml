@@ -57,14 +57,14 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.14"
 
       - name: Install backend requirements (environment prep, repo untouched)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           python -m pip install --quiet --upgrade pip
-          python -m pip install --quiet -r backend/requirements.txt
+          python -m pip install --quiet -r requirements.txt
           if ($LASTEXITCODE -ne 0) { Write-Error "pip install failed"; exit 1 }
 
       - name: Write silent answers (throwaway credentials)

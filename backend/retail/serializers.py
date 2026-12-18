@@ -755,7 +755,34 @@ class SalesInvoiceListSerializer(serializers.ListSerializer):
         return super().to_representation(items)
 
 
-class SalesInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+class LineDiscountTotalMixin(serializers.Serializer):
+    """إجمالي البنود وخصمها بعملة المستند، بلا ضريبة أو تسويات المستند."""
+
+    gross_line_subtotal = serializers.SerializerMethodField(
+        help_text="إجمالي البنود قبل كل الخصومات، بعملة المستند، بدون الضريبة أو الإضافات."
+    )
+    line_discount_total = serializers.SerializerMethodField(
+        help_text="إجمالي خصومات البنود بعملة المستند، لا يشمل خصم المستند."
+    )
+
+    def get_gross_line_subtotal(self, obj):
+        total = sum(
+            (
+                (line.quantity * line.unit_price).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                for line in obj.lines.all()
+            ),
+            Decimal("0"),
+        )
+        return format(total, ".2f")
+
+    def get_line_discount_total(self, obj):
+        total = sum((line.discount_amount for line in obj.lines.all()), Decimal("0"))
+        return format(total, ".2f")
+
+
+class SalesInvoiceSerializer(
+    LineDiscountTotalMixin, DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
+):
     number = serializers.SerializerMethodField()
     lines = SalesInvoiceLineSerializer(many=True)
     payments = SalesPaymentSerializer(many=True, required=False)
@@ -796,6 +823,8 @@ class SalesInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixi
             "treasury_account",
             "status",
             "subtotal",
+            "gross_line_subtotal",
+            "line_discount_total",
             "discount_total",
             "tax_total",
             "total",
@@ -834,6 +863,8 @@ class SalesInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixi
             "company",
             "status",
             "subtotal",
+            "gross_line_subtotal",
+            "line_discount_total",
             "tax_total",
             "total",
             "subtotal_fc",
@@ -1408,7 +1439,9 @@ class SalesQuotationLineSerializer(NonNegativeLineMixin, CompanyScopedRelatedFie
         extra_kwargs = {"unit_price": {"required": False}}
 
 
-class SalesQuotationSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+class SalesQuotationSerializer(
+    LineDiscountTotalMixin, DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
+):
     number = serializers.SerializerMethodField()
     lines = SalesQuotationLineSerializer(many=True)
     customer_name = serializers.CharField(source="customer.name", read_only=True)
@@ -1430,6 +1463,8 @@ class SalesQuotationSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMi
             "valid_until",
             "status",
             "subtotal",
+            "gross_line_subtotal",
+            "line_discount_total",
             "discount_total",
             "tax_total",
             "total",
@@ -1442,6 +1477,8 @@ class SalesQuotationSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMi
             "company",
             "status",
             "subtotal",
+            "gross_line_subtotal",
+            "line_discount_total",
             "tax_total",
             "total",
             "created_at",
@@ -1553,7 +1590,9 @@ class SalesOrderLineSerializer(NonNegativeLineMixin, CompanyScopedRelatedFieldsM
         extra_kwargs = {"unit_price": {"required": False}}
 
 
-class SalesOrderSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+class SalesOrderSerializer(
+    LineDiscountTotalMixin, DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
+):
     number = serializers.SerializerMethodField()
     lines = SalesOrderLineSerializer(many=True)
     customer_name = serializers.CharField(source="customer.name", read_only=True)
@@ -1575,6 +1614,8 @@ class SalesOrderSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin,
             "order_date",
             "status",
             "subtotal",
+            "gross_line_subtotal",
+            "line_discount_total",
             "discount_total",
             "tax_total",
             "total",
@@ -1587,6 +1628,8 @@ class SalesOrderSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin,
             "company",
             "status",
             "subtotal",
+            "gross_line_subtotal",
+            "line_discount_total",
             "tax_total",
             "total",
             "created_at",
@@ -1770,7 +1813,9 @@ class SalesReturnLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
         return attrs
 
 
-class SalesReturnSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+class SalesReturnSerializer(
+    LineDiscountTotalMixin, DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
+):
     number = serializers.SerializerMethodField()
     lines = SalesReturnLineSerializer(many=True)
     customer_name = serializers.CharField(source="customer.name", read_only=True)
@@ -1791,6 +1836,8 @@ class SalesReturnSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin
             "return_date",
             "status",
             "subtotal",
+            "gross_line_subtotal",
+            "line_discount_total",
             "discount_total",
             "adjustments_total",
             "adjustments_tax_total",
@@ -1806,6 +1853,8 @@ class SalesReturnSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin
             "company",
             "status",
             "subtotal",
+            "gross_line_subtotal",
+            "line_discount_total",
             "adjustments_total",
             "adjustments_tax_total",
             "adjustments_detail",
@@ -2892,10 +2941,21 @@ class SalesInvoicePostSerializer(CompanyScopedRelatedFieldsMixin, serializers.Se
     allow_over_limit = serializers.BooleanField(required=False, default=False)
 
 
+class SalesOrderConvertLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """بند في طلب فوترة جزئية: معرّف بند الأمر وكمية موجبة بسقف المتبقي."""
+
+    line = serializers.IntegerField(min_value=1)
+    quantity = serializers.DecimalField(max_digits=14, decimal_places=3, min_value=Decimal("0.001"))
+
+
 class SalesOrderConvertSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
-    """تحويل أمر بيع إلى فاتورة: تاريخ الفاتورة اختياري ويقبل ""."""
+    """تحويل أمر بيع إلى فاتورة: تاريخ الفاتورة اختياري ويقبل "".
+
+    lines: طلب فوترة جزئية — بلا هذا الحقل تُفوتر كل الكميات المتبقية.
+    """
 
     invoice_date = BlankableDateField()
+    lines = SalesOrderConvertLineSerializer(many=True, required=False)
 
 
 class CustomerAdvanceRecognizeSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):

@@ -1228,11 +1228,18 @@ class SalesOrderViewSet(
         order = self.get_object()
         previous = order.status
         try:
+            payload = _validated(SalesOrderConvertSerializer, request)
+            quantities = None
+            # is not None لا truthiness: lines: [] طلب صريح بلا بنود
+            # يُرفض في الخدمة، ولا يسقط إلى «فوتر الأمر كله».
+            if payload.get("lines") is not None:
+                quantities = {row["line"]: row["quantity"] for row in payload["lines"]}
             invoice = convert_order_to_invoice(
                 order,
                 created_by=request.user,
-                invoice_date=_validated(SalesOrderConvertSerializer, request).get("invoice_date") or None,
+                invoice_date=payload.get("invoice_date") or None,
                 branch=self.get_active_branch(),
+                quantities=quantities,
             )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)

@@ -1739,7 +1739,36 @@ def post_payroll_cycle(cycle_id, actor=None):
                     }
                 )
         if len(lines) < 2:
-            raise ValidationError("لا توجد بنود محاسبية كافية لترحيل هذه الدورة.")
+            # لا قيد فقط لما كل نتائج الفرع أصفار؛ أي حالة أخرى تبقى خطأً.
+            branch_results = cycle.results.filter(pk__in=results_by_branch[branch_id])
+            non_zero = branch_results.exclude(
+                Q(earnings_total=0) & Q(employee_deductions_total=0) & Q(employer_share_total=0)
+            ).exists()
+            if non_zero:
+                raise ValidationError("لا توجد بنود محاسبية كافية لترحيل هذه الدورة.")
+            from core.models import Branch as _Branch
+
+            branch = _Branch.objects.get(pk=branch_id, company=cycle.company)
+            log_action(
+                user=actor,
+                company=cycle.company,
+                action="post",
+                resource_type="payroll_cycle",
+                object_id=cycle.pk,
+                branch=branch,
+                label=f"دورة مرتبات {cycle.period_start} — {cycle.period_end}",
+                details={"event": "payroll_posted_without_entry", "reason": "لا مبالغ في الفرع"},
+            )
+            posted.append(
+                {
+                    "branch_id": branch.pk,
+                    "branch_name": branch.name,
+                    "journal_entry_id": None,
+                    "entry_number": "",
+                    "amount": "0",
+                }
+            )
+            continue
         entry = post_journal(
             company=cycle.company,
             entry_date=cycle.period_end,
@@ -4066,13 +4095,17 @@ def eos_settlement_snapshot(employee, *, termination_date, reason, unused_leave_
             f"للموظف حتى تاريخ الانتهاء ({accrued_leave})؛ راجع الرصيد قبل التسوية."
         )
     unused_leave_amount = money(salary / Decimal("30") * unused_leave_days)
-    loan_deduction = money(
+    total_loans = money(
         EmployeeLoan.objects.filter(
             employee=employee, status=EmployeeLoan.Status.ACTIVE, disbursed_at__isnull=False
         ).aggregate(total=Sum("outstanding_balance"))["total"]
         or Decimal("0")
     )
     eos_amount = money(calc["amount"])
+    gross_due = money(eos_amount + unused_leave_amount)
+    # مقاصة جزئية: الخصم لا يتجاوز المستحقات، والباقي مديونية صريحة.
+    loan_deduction = min(total_loans, gross_due) if gross_due > 0 else Decimal("0.00")
+    loan_carryover = money(total_loans - loan_deduction)
     return {
         "years_of_service": Decimal(calc["years_of_service"]),
         "months_due": Decimal(calc["months_due"]),
@@ -4081,7 +4114,8 @@ def eos_settlement_snapshot(employee, *, termination_date, reason, unused_leave_
         "unused_leave_days": unused_leave_days,
         "unused_leave_amount": unused_leave_amount,
         "loan_deduction": loan_deduction,
-        "net_amount": money(eos_amount + unused_leave_amount - loan_deduction),
+        "loan_carryover": loan_carryover,
+        "net_amount": money(gross_due - loan_deduction),
     }
 
 
@@ -4233,6 +4267,7 @@ def post_eos_settlement(settlement_id, actor=None, branch=None):
             "eos_amount",
             "unused_leave_amount",
             "loan_deduction",
+            "loan_carryover",
             "net_amount",
         )
         if money(fresh[name]) != money(getattr(settlement, name))
@@ -4242,8 +4277,9 @@ def post_eos_settlement(settlement_id, actor=None, branch=None):
             "لقطات التسوية لا تطابق مدخلاتها الحالية (تغيّر الراتب أو بيانات الخدمة بعد إنشائها)؛ أعد احتساب المسودة قبل الترحيل."
         )
     gross = money(settlement.eos_amount + settlement.unused_leave_amount)
-    if gross <= 0 and settlement.loan_deduction <= 0:
-        raise ValidationError("لا مستحقات ولا سلف في هذه التسوية؛ لا شيء يُرحَّل.")
+    # «لا مبالغ» = مستحقات صفر وخصم سلف صفر: تُرحَّل بلا قيد وتبقى المديونية
+    # على حسابها. غير كده يبقى خطأً صريحًا أو قيدًا.
+    zero_amounts = gross <= 0 and settlement.loan_deduction <= 0
     accounts = _payroll_accounts(settlement.company)
     expense = settlement.expense_account or accounts["expense"]
     # تصفية السلف بمقدار الخصم: أقدم الأقساط أولًا، مع لقطة للعكس.
@@ -4338,18 +4374,30 @@ def post_eos_settlement(settlement_id, actor=None, branch=None):
                 "description": f"صافي نهاية خدمة {employee.full_name_ar}",
             }
         )
+    entry = None
     if len(lines) < 2:
-        raise ValidationError("بنود قيد التسوية غير كافية للترحيل.")
-    entry = post_journal(
-        company=settlement.company,
-        entry_date=settlement.termination_date,
-        description=f"تسوية نهاية خدمة {employee.full_name_ar} ({employee.code})",
-        lines=lines,
-        source_type="eos_settlement",
-        source_id=str(settlement.pk),
-        created_by=actor,
-        branch=employee.branch,
-    )
+        if not zero_amounts:
+            raise ValidationError("بنود قيد التسوية غير كافية للترحيل.")
+        log_action(
+            user=actor,
+            company=settlement.company,
+            action="post",
+            resource_type="eos_settlement",
+            object_id=settlement.pk,
+            label=employee.full_name_ar,
+            details={"event": "eos_posted_without_entry", "reason": "لا مبالغ في التسوية"},
+        )
+    else:
+        entry = post_journal(
+            company=settlement.company,
+            entry_date=settlement.termination_date,
+            description=f"تسوية نهاية خدمة {employee.full_name_ar} ({employee.code})",
+            lines=lines,
+            source_type="eos_settlement",
+            source_id=str(settlement.pk),
+            created_by=actor,
+            branch=employee.branch,
+        )
     settlement.previous_employee_status = employee.status
     settlement.previous_employment_status = employee.employment_status
     settlement.previous_termination_date = employee.termination_date

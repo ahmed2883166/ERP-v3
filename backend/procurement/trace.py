@@ -8,6 +8,8 @@
 
 from decimal import Decimal
 
+from django.db.models import Sum
+
 from retail.models import StockMovement
 
 from .services import _receipt_source_and_warehouse
@@ -64,6 +66,73 @@ def _movements(company, branch, product, warehouse_id, source_type, source_id):
     return receipt, rest
 
 
+def _ledger_evidence(company, branch, invoice_line, origin_key, warehouse_id):
+    """الدليل المكتوب (مرحلة 1ب) إن وُجد له أثر لهذا الأصل؛ وإلا None.
+
+    الأصل المثبت يعيد الكمية المتبقية والمباعة من أحداثه وحدها. الأصل
+    الذي أفقدته حركة غامضة يعيد الكمية كلها غير مثبتة برسالة سببها.
+    """
+    from procurement.lot_trace import origin_is_proven, proven_balance
+    from procurement.models import StockLotEvidence
+
+    if not StockLotEvidence.objects.filter(
+        company=company, branch=branch, product=invoice_line.product, origin_key=origin_key
+    ).exists():
+        return None
+    ambiguous_sale = StockLotEvidence.objects.filter(
+        company=company,
+        branch=branch,
+        product=invoice_line.product,
+        warehouse_id=warehouse_id,
+        kind=StockLotEvidence.Kind.AMBIGUOUS_SALE,
+    ).exists()
+    if ambiguous_sale or not origin_is_proven(
+        company=company, branch=branch, product=invoice_line.product, origin_key=origin_key
+    ):
+        reason = StockLotEvidence.objects.filter(
+            company=company,
+            branch=branch,
+            product=invoice_line.product,
+            origin_key=origin_key,
+            kind=StockLotEvidence.Kind.UNPROVEN,
+        ).values_list("reason", flat=True).first() or (
+            "بيع من مخزن فيه أكثر من أصل استلام مثبت، فلا يمكن نسبة الكمية المباعة إلى استلام بعينه."
+            if ambiguous_sale
+            else "حركة مخزون غامضة على الأصل."
+        )
+        return {
+            "receipt_quantity": _received_quantity(company, branch, invoice_line, origin_key),
+            "proven_sold": Decimal("0"),
+            "proven_on_hand": Decimal("0"),
+            "unknown_quantity": _received_quantity(company, branch, invoice_line, origin_key),
+            "unknown_reason": f"{reason} راجع حركات المخزن أو قدّم مستند إثبات شريحة معتمدًا.",
+            "code": "AMBIGUOUS_HISTORY",
+        }
+    balance = proven_balance(company=company, branch=branch, product=invoice_line.product, origin_key=origin_key)
+    received = _received_quantity(company, branch, invoice_line, origin_key)
+    sold = max(received - balance, Decimal("0"))
+    return {
+        "receipt_quantity": received,
+        "proven_sold": sold,
+        "proven_on_hand": balance,
+        "unknown_quantity": Decimal("0"),
+        "unknown_reason": "",
+        "code": "PROVEN",
+    }
+
+
+def _received_quantity(company, branch, invoice_line, origin_key):
+    from procurement.models import StockLotEvidence
+
+    return StockLotEvidence.objects.filter(
+        company=company,
+        branch=branch,
+        product=invoice_line.product,
+        origin_key=origin_key,
+        kind=StockLotEvidence.Kind.RECEIPT,
+    ).aggregate(total=Sum("quantity"))["total"] or Decimal("0")
+
+
 def _overlapping_claim(invoice_line):
     """بندان مرحّلان على نفس بند إذن الاستلام = مطالبتان متداخلتان."""
     from purchasing.models import PurchaseInvoice, PurchaseInvoiceLine
@@ -87,6 +156,9 @@ def resolve_receipt_evidence(company, branch, invoice_line):
     `unknown_quantity > 0` يعني وجود جزء لا يجوز ترحيل تكلفته آليًا.
     """
     source_type, source_id, warehouse_id = _receipt_source_and_warehouse(company, branch, invoice_line)
+    ledger = _ledger_evidence(company, branch, invoice_line, f"{source_type}:{source_id}", warehouse_id)
+    if ledger is not None:
+        return ledger
     if invoice_line.goods_receipt_line_id and _overlapping_claim(invoice_line):
         raise TraceRefusal(
             "OVERLAPPING_CLAIM",

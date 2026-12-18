@@ -120,3 +120,91 @@ class LandedTraceEvidenceTests(TestCase):
         with self.assertRaises(TraceRefusal) as raised:
             resolve_receipt_evidence(self.company, self.branch, self.line)
         self.assertEqual(raised.exception.code, "OVERLAPPING_CLAIM")
+
+
+class LotEvidenceLedgerTests(TestCase):
+    """التقاط الدليل كتابةً: الاستلام يفتح أصلًا، والبيع يُنسب، والتحويل يُلغي الإثبات."""
+
+    def setUp(self):
+        LandedTraceEvidenceTests.setUp(self)
+
+    def _receive(self):
+        LandedTraceEvidenceTests._receive(self)
+
+    def test_receipt_opens_an_exact_origin(self):
+        from procurement.models import StockLotEvidence
+
+        self._receive()
+        row = StockLotEvidence.objects.get(product=self.product, kind=StockLotEvidence.Kind.RECEIPT)
+        self.assertEqual(row.quantity, Decimal("10"))
+        self.assertEqual(row.origin_key, f"purchase_invoice_line:{self.line.pk}")
+
+    def test_sale_is_attributed_to_the_single_origin(self):
+        self._receive()
+        consume_stock(
+            company=self.company,
+            branch=self.branch,
+            product=self.product,
+            quantity=Decimal("4"),
+            warehouse=self.warehouse,
+            created_by=self.user,
+        )
+        evidence = resolve_receipt_evidence(self.company, self.branch, self.line)
+        self.assertEqual(
+            (evidence["code"], evidence["proven_sold"], evidence["proven_on_hand"]),
+            ("PROVEN", Decimal("4"), Decimal("6")),
+        )
+
+    def test_transfer_poisons_the_origin_and_the_resolver_says_why(self):
+        from procurement.models import StockLotEvidence
+
+        self._receive()
+        other = Warehouse.objects.create(company=self.company, branch=self.branch, code="TRC-3", name="مخزن ثالث")
+        transfer_stock(
+            company=self.company,
+            from_branch=self.branch,
+            to_branch=self.branch,
+            product=self.product,
+            quantity=Decimal("2"),
+            from_warehouse=self.warehouse,
+            to_warehouse=other,
+            created_by=self.user,
+        )
+        self.assertTrue(
+            StockLotEvidence.objects.filter(product=self.product, kind=StockLotEvidence.Kind.UNPROVEN).exists()
+        )
+        evidence = resolve_receipt_evidence(self.company, self.branch, self.line)
+        self.assertEqual(evidence["code"], "AMBIGUOUS_HISTORY")
+        self.assertEqual(evidence["proven_on_hand"], Decimal("0"))
+        self.assertIn("إثبات", evidence["unknown_reason"])
+
+    def test_second_receipt_in_same_warehouse_makes_a_sale_ambiguous(self):
+        from procurement.models import StockLotEvidence
+
+        self._receive()
+        other_line = PurchaseInvoiceLine.objects.create(
+            invoice=self.invoice, product=self.product, quantity=Decimal("5"), unit_cost=Decimal("100")
+        )
+        receive_stock(
+            company=self.company,
+            branch=self.branch,
+            product=self.product,
+            quantity=Decimal("5"),
+            unit_cost=Decimal("100"),
+            source_type="purchase_invoice_line",
+            source_id=str(other_line.pk),
+            warehouse=self.warehouse,
+            created_by=self.user,
+        )
+        consume_stock(
+            company=self.company,
+            branch=self.branch,
+            product=self.product,
+            quantity=Decimal("3"),
+            warehouse=self.warehouse,
+            created_by=self.user,
+        )
+        self.assertTrue(
+            StockLotEvidence.objects.filter(product=self.product, kind=StockLotEvidence.Kind.AMBIGUOUS_SALE).exists()
+        )
+        self.assertEqual(resolve_receipt_evidence(self.company, self.branch, self.line)["code"], "PROVEN")

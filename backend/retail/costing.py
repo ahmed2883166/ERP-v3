@@ -374,7 +374,7 @@ def _log_movement(
     location=None,
     movement_date=None,
 ):
-    return StockMovement.objects.create(
+    movement = StockMovement.objects.create(
         company=company,
         branch=branch,
         warehouse=warehouse,
@@ -388,6 +388,14 @@ def _log_movement(
         created_by=created_by,
         movement_date=_movement_date(movement_date),
     )
+    # دليل شريحة الاستلام (M-083): لأصناف المتوسط المرجح وحدها — FIFO
+    # يُثبت أصله بطبقاته. الكتابة داخل معاملة الحركة نفسها، ولا تغيّر
+    # كمية ولا تكلفة ولا قيدًا.
+    if resolve_cost_method(company, product) == "AVG":
+        from procurement.lot_trace import record_movement_evidence
+
+        record_movement_evidence(movement)
+    return movement
 
 
 def current_unit_cost(company, branch, product, warehouse=None) -> Decimal:

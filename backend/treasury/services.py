@@ -22,6 +22,7 @@ from core.confirmations import negative_treasury_confirmed
 
 from .models import TreasuryAccount, TreasuryTransaction, TreasuryTransfer
 from core.clock import today as clock_today
+from core.posting_dates import assert_not_future
 from django.utils import timezone
 
 
@@ -526,6 +527,12 @@ def post_treasury_transaction(
     """
     amount = _money(amount)
     transaction_date = _require_date(transaction_date, "تاريخ الحركة")
+    # حارس مركزي واحد لكل حركة خزينة مباشرة (قبض/صرف): القبض والصرف نقد
+    # حقيقي، فلا يُسجَّل بتاريخ لم يأتِ — الرصيد ينقص/يزيد اليوم وحدث لم يقع
+    # بعد. كان الحارس مكررًا في المستدعِين واحدًا واحدًا، فأي مسار جديد يفتح
+    # الثغرة. لا يمس هذا post_journal ولا القيود المولّدة في نهاية فترة:
+    # تلك لا تمرّ من هنا أصلًا.
+    transaction_date = assert_not_future(transaction_date, label="تاريخ حركة الخزينة", today=clock_today())
     if amount <= 0:
         raise ValueError("المبلغ يجب أن يكون أكبر من صفر.")
     # حساب الخزينة يجب أن ينتمي إلى الشركة نفسها: بلا هذا التحقق كان

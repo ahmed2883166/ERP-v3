@@ -490,6 +490,9 @@ class DisposalTests(AssetsTestBase):
         asset = self._asset(asset_id)
         self.assertEqual(asset.status, "DISPOSED")
 
+    # استبعاد 2027-03-05 بعد «اليوم» المثبّت في القاعدة (2027-03-01):
+    # التثبيت على مستوى الدالة يتقدّم على تثبيت القاعدة.
+    @override_settings(TEST_TODAY=datetime.date(2027, 12, 31))
     def test_disposal_with_gain_and_cash_receipt(self):
         asset_id = self._acquired()
         self._run(2027, 1)

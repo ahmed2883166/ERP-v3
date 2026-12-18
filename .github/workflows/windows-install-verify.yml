@@ -128,6 +128,19 @@ jobs:
           if (-not $ok) { Write-Error "the app did not answer on port $($env:ERP_PORT) within 120s"; exit 1 }
           Write-Host "app answered on 127.0.0.1:$($env:ERP_PORT)"
 
+      - name: Scheduled backup task (warning only)
+        # تحذير دلوقتي عن قصد: التغليف لسه مش بيشحن install-backup-scheduler.ps1،
+        # والمهمة مش هتتسجل. لما بندي التغليف يدخلوا: شيل continue-on-error.
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          schtasks /query /tn "ERP-v3 Scheduled Backups" /fo LIST
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::warning::مهمة النسخ المجدول غير موجودة — النسخ التلقائي مش متسجل (بند تغليف مفتوح: install-backup-scheduler.ps1 مش في الحزمة)."
+          } else {
+            Write-Host "scheduled backup task is registered"
+          }
+
       - name: Summary
         shell: pwsh
         run: Write-Host "Isolated Windows install verification finished. Throwaway credentials only, no artifacts uploaded, nothing published."

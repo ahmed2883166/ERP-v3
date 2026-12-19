@@ -185,7 +185,12 @@ def receive_shipment(
         if target_warehouse is not None and target_warehouse.branch_id != shipment.branch_id:
             raise ValueError("مخزن الاستلام يجب أن يكون في فرع الشحنة.")
 
-        entry_date = shipment.arrival_date or timezone.localdate()
+        # تاريخ الترحيل = تاريخ حركة المخزون نفسه. كان تاريخ القيد يأخذ
+        # تاريخ الوصول بينما الحركة تأخذ ``movement_date`` الممرّر، فيقع
+        # الاستلام بمخزونه في شهر وقيده في شهر آخر — فرق دائم بين المخزون
+        # والدفتر في أي تقرير فترة، بلا مستند يفسّره. تاريخ الحركة يمرّ
+        # على حارس الفترة المقفلة في ``post_journal`` بدل تخطيه.
+        entry_date = movement_date or shipment.arrival_date or timezone.localdate()
         # صنف متتبع بالتشغيلة: بند الشحنة لا يحمل رقم تشغيلة ولا تاريخ
         # صلاحية، فالاستلام كان يزيد المخزون العام والطبقات ويترك رصيد
         # التشغيلات صفرًا — مخزون فعلي بلا تتبع. يُرفض الاستلام كله قبل

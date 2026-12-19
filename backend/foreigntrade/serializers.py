@@ -217,7 +217,20 @@ class ShipmentSerializer(DisplayNumberMixin, CompanyScopedRelatedFieldsMixin, se
             raise serializers.ValidationError({"arrival_date": "تاريخ الوصول لا يسبق تاريخ الشحن."})
         if self.instance is not None:
             if self.instance.received_at is not None:
-                locked = {"supplier", "branch", "currency", "exchange_rate", "direction"}
+                # المخزن داخل القفل: البيع من الشحنة يصرف من مخزن الشحنة،
+                # فتغييره بعد الاستلام يجعل الفاتورة تصرف من مخزن لم يستلم
+                # البضاعة (أو من مخزون بلا مخزن) — ورصيد المخزن يخالف المستند.
+                # وطريقة التوزيع داخل القفل: تغييرها ثم إعادة التوزيع تعيد
+                # كتابة تكلفة الوحدة الواقعة بعد ترحيلها إلى المخزون.
+                locked = {
+                    "supplier",
+                    "branch",
+                    "currency",
+                    "exchange_rate",
+                    "direction",
+                    "warehouse",
+                    "allocation_method",
+                }
                 if locked & set(attrs):
                     raise serializers.ValidationError("شحنة مستلمة: لا تعديل في بيانات الشراء بعد الاستلام.")
             if self.instance.status == Shipment.Status.CANCELLED and attrs:

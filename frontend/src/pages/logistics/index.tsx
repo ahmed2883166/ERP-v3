@@ -863,16 +863,19 @@ export function VehiclesDriversPage() {
       setError(e instanceof Error ? e.message : "تعذّر الحفظ");
     }
   };
+  // الحمولة والعداد ودورية الصيانة أرقام في الموديل default=0 وnull=False:
+  // إرسال null صريح للحقل الفارغ يردّه المسلسل 400 فيتعذّر حفظ العربية.
+  // undefined يُسقط المفتاح من JSON فيطبق الخادم الافتراضي 0.
   const vehiclePayload = () => ({
     ...vehicle,
     owner: vehicle.owner ? Number(vehicle.owner) : null,
     branch: vehicle.branch ? Number(vehicle.branch) : null,
-    capacity_kg: vehicle.capacity_kg || null,
+    capacity_kg: vehicle.capacity_kg || undefined,
     license_expiry: vehicle.license_expiry || null,
     insurance_expiry: vehicle.insurance_expiry || null,
-    odometer_km: vehicle.odometer_km || null,
-    maintenance_interval_km: vehicle.maintenance_interval_km || null,
-    last_maintenance_km: vehicle.last_maintenance_km || null,
+    odometer_km: vehicle.odometer_km || undefined,
+    maintenance_interval_km: vehicle.maintenance_interval_km || undefined,
+    last_maintenance_km: vehicle.last_maintenance_km || undefined,
   });
   const driverPayload = () => ({
     ...driver,

@@ -2170,6 +2170,7 @@ def assert_discount_authorized(invoice: SalesInvoice, *, created_by=None) -> Non
     )
 
 
+@transaction.atomic
 def post_sales_invoice(
     invoice: SalesInvoice, *, created_by=None, pos=False, allow_over_limit=False, warehouse=None, location=None
 ) -> SalesInvoice:

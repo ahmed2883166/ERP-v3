@@ -35,3 +35,5 @@ install-answer.ini
 
 # حالة وقت تشغيل: يكتبها license_gate (آخر يوم شوهد) — ليست مصدرًا
 license/.license-clock.json
+test-results/
+playwright-report/

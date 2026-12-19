@@ -7,11 +7,14 @@
 """
 
 from datetime import date, datetime, time, timedelta
+from decimal import Decimal
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models
-from django.db.models import Q
+from django.contrib.postgres.constraints import ExclusionConstraint
+from django.contrib.postgres.fields import DateRangeField
+from django.db.models import F, Func, Q, Value
 from django.utils import timezone
 
 from core.country_features import is_feature_available
@@ -791,6 +794,9 @@ class LeaveRequest(models.Model):
         PENDING = "pending", "قيد المراجعة"
         APPROVED = "approved", "معتمدة"
         REJECTED = "rejected", "مرفوضة"
+        # إلغاء إجازة معتمدة (M-058): كان الحذف هو الطريق الوحيد، فيضيع
+        # أثر الاعتماد ويُمسح الطلب من السجل بدل إبقائه ملغى.
+        CANCELLED = "cancelled", "ملغاة"
 
     employee = models.ForeignKey(Employee, on_delete=models.PROTECT, related_name="leave_requests")
     kind = models.CharField("النوع", max_length=16, choices=Kind.choices)
@@ -819,6 +825,16 @@ class LeaveRequest(models.Model):
         related_name="approved_hr_leaves",
     )
     approved_at = models.DateTimeField(null=True, blank=True)
+    cancelled_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="cancelled_hr_leaves",
+        verbose_name="ألغاها",
+    )
+    cancelled_at = models.DateTimeField("تاريخ الإلغاء", null=True, blank=True)
+    cancellation_reason = models.TextField("سبب الإلغاء", blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -834,6 +850,101 @@ class LeaveRequest(models.Model):
         super().clean()
         if self.end_date < self.start_date or self.days <= 0:
             raise ValidationError("راجع فترة الإجازة وعدد الأيام.")
+
+
+class EmployeeServicePeriod(models.Model):
+    """فترة خدمة واحدة لموظف — الأقدمية عبر فترات متعددة (M-059 خيار ب).
+
+    إعادة تعيين نفس الشخص كانت تعني سجل موظف جديد، فتنقطع سنوات الخدمة
+    ورصيد الإجازات وبدل نهاية الخدمة عند كل إعادة تعيين. الفترات هنا على
+    **نفس السجل**: كل فترة [بداية، نهاية] بسبب إنهاء محدد.
+
+    **الفجوة تكسر الأقدمية افتراضيًا** — النظام يسجّل ما حدث ولا يحكم:
+    `continuous_with_previous` يضبطه الموارد البشرية صراحةً لما يكون فيه
+    اتفاق أو حكم يجعل الفترتين متصلتين.
+    """
+
+    class EndReason(models.TextChoices):
+        RESIGNATION = "resignation", "استقالة"
+        RETIREMENT = "retirement", "إحالة للمعاش"
+        CONTRACT_END = "contract_end", "انتهاء عقد"
+        DISMISSAL = "dismissal", "فصل"
+        OTHER = "other", "أخرى"
+
+    employee = models.ForeignKey(
+        Employee,
+        on_delete=models.CASCADE,
+        verbose_name="الموظف",
+        related_name="service_periods",
+    )
+    start_date = models.DateField("بداية الفترة")
+    end_date = models.DateField("نهاية الفترة", null=True, blank=True, help_text="فارغ = الفترة الحالية المفتوحة")
+    end_reason = models.CharField("سبب الانتهاء", max_length=16, choices=EndReason.choices, blank=True)
+    continuous_with_previous = models.BooleanField(
+        "متصلة بالفترة السابقة",
+        default=False,
+        help_text="تُفعَّل صراحةً عند وجود اتفاق أو حكم يجعل الفجوة لا تكسر الأقدمية.",
+    )
+    note = models.CharField("ملاحظة", max_length=255, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = "فترة خدمة"
+        verbose_name_plural = "فترات الخدمة"
+        ordering = ("start_date",)
+        constraints = [
+            models.UniqueConstraint(fields=("employee", "start_date"), name="uq_hr_service_period_start"),
+            models.UniqueConstraint(
+                fields=("employee",),
+                condition=Q(end_date__isnull=True),
+                name="uq_hr_service_period_open",
+            ),
+            models.CheckConstraint(
+                condition=Q(end_date__isnull=True) | Q(end_date__gte=models.F("start_date")),
+                name="ck_hr_service_period_dates",
+            ),
+            # منع التداخل في قاعدة البيانات لا في clean() فقط: bulk_create
+            # وupdate بيتخطوا clean()، فالقيد لازم يكون على الجدول نفسه.
+            # daterange(start, NULL) = فترة مفتوحة، و'[]' لشمول يوم النهاية.
+            ExclusionConstraint(
+                name="ex_hr_service_period_overlap",
+                expressions=[
+                    (F("employee"), "="),
+                    (
+                        Func(
+                            F("start_date"),
+                            F("end_date"),
+                            Value("[]"),
+                            function="daterange",
+                            output_field=DateRangeField(),
+                        ),
+                        "&&",
+                    ),
+                ],
+            ),
+        ]
+
+    def clean(self):
+        super().clean()
+        if self.end_date is not None and self.end_date < self.start_date:
+            raise ValidationError("نهاية فترة الخدمة تسبق بدايتها.")
+        if self.end_reason and self.end_date is None:
+            raise ValidationError("سبب الانتهاء يحتاج تاريخ نهاية للفترة.")
+        if self.employee_id is None:
+            return
+        others = EmployeeServicePeriod.objects.filter(employee_id=self.employee_id)
+        if self.pk:
+            others = others.exclude(pk=self.pk)
+        for other in others:
+            other_end = other.end_date or date.max
+            my_end = self.end_date or date.max
+            if self.start_date <= other_end and my_end >= other.start_date:
+                raise ValidationError(
+                    f"فترة الخدمة تتداخل مع فترة أخرى ({other.start_date} — {other.end_date or 'مفتوحة'})."
+                )
+
+    def __str__(self):
+        return f"{self.employee_id}: {self.start_date} — {self.end_date or 'مفتوحة'}"
 
 
 class EmployeeLoan(models.Model):
@@ -1446,6 +1557,27 @@ class LeavePolicy(models.Model):
     annual_days = models.DecimalField("الاستحقاق السنوي (سنوية)", max_digits=8, decimal_places=2, default=21)
     sick_days = models.DecimalField("الاستحقاق السنوي (مرضية)", max_digits=8, decimal_places=2, default=7)
     emergency_days = models.DecimalField("الاستحقاق السنوي (عارضة)", max_digits=8, decimal_places=2, default=6)
+    # سقف ترحيل الإجازة السنوية غير المستهلكة للسنة التالية (M-057).
+    # **الافتراضي صفر = لا ترحيل**: تفعيل الترحيل قرار صريح من الإعداد،
+    # وإلا استفاقت شركة قائمة على أرصدة متراكمة من سنة التعيين بلا سند.
+    # فارغ (null) = بلا سقف، ويُختار صراحةً.
+    carryover_max_days = models.DecimalField(
+        "سقف ترحيل الإجازة السنوية",
+        max_digits=8,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        default=Decimal("0"),
+        help_text="أقصى أيام تُرحَّل للسنة التالية. صفر = لا ترحيل، وفارغ = بلا سقف.",
+    )
+    # أول سنة يبدأ منها الترحيل (M-057): لا لفّ من سنة التعيين — موظف قديم
+    # كان هيصحى على مئات الأيام يوم تفعيل الميزة.
+    carryover_start_year = models.PositiveIntegerField(
+        "أول سنة يُرحَّل منها الرصيد",
+        null=True,
+        blank=True,
+        help_text="الترحيل يبدأ من هذه السنة ولا يلفّ لما قبلها. فارغ = لا ترحيل.",
+    )
 
     class Meta:
         verbose_name = "سياسة إجازات"

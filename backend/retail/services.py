@@ -3218,13 +3218,22 @@ def pos_sale(
     تختلط نقدية درجين في مطابقة إغلاق واحدة.
     """
     payment_method = str(payment_method or SalesInvoice.PaymentMethod.CASH).upper()
+    # قفل صف الوردية **مشترك** مع الإغلاق: بيع بدأ قبل الإغلاق ويرحّل بعده
+    # كان يزيد الخزينة بعد حساب المتوقع، فيطلع فرق بين الدرج ومحضر الإغلاق.
+    # الإغلاق بيقفل نفس الصف (`close_pos_session`)، فالترتيب واحد ولا
+    # deadlock. بعد القفل تُعاد قراءة الحالة: وردية اتقفلت أثناء انتظارنا
+    # تُرفض، والبيع ما يترحّلش عليها.
     session = (
-        PosSession.objects.filter(company=company, branch=branch, status=PosSession.Status.OPEN)
+        PosSession.objects.select_for_update()
+        .filter(company=company, branch=branch, status=PosSession.Status.OPEN)
         .order_by("-opened_at")
         .first()
     )
     if session is None:
         raise ValueError("لا توجد وردية نقطة بيع مفتوحة لهذا الفرع — افتح جلسة أولًا.")
+    session.refresh_from_db(fields=["status"])
+    if session.status != PosSession.Status.OPEN:
+        raise ValueError("الوردية اتقفلت — افتح وردية جديدة قبل البيع.")
     from treasury.models import TreasuryAccount
 
     def _check_cash(account, method):

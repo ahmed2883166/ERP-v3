@@ -40,6 +40,13 @@ class LeaveBalanceGuardTests(TestCase):
     def setUp(self):
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
+        # هذه التستات عن الحارس لا عن الترحيل (M-057): السقف صفر لعزل الرصيد
+        # على استحقاق السنة وحدها، وإلا دخل المُرحَّل من 2025 و2026 في الحساب.
+        from hr.services import leave_policy_for
+
+        policy = leave_policy_for(self.company)
+        policy.carryover_max_days = Decimal("0")
+        policy.save(update_fields=("carryover_max_days",))
 
     def _span_for(self, working_days, start=datetime.date(2027, 3, 1)):
         """(بداية، نهاية) فترة فيها ``working_days`` يوم عمل بالضبط — الجمعة راحة."""

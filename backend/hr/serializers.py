@@ -717,9 +717,20 @@ class LeaveRequestSerializer(ValidatedModelSerializer):
             "status",
             "approved_by",
             "approved_at",
+            "cancelled_by",
+            "cancelled_at",
+            "cancellation_reason",
             "created_at",
         ]
-        read_only_fields = ["status", "approved_by", "approved_at", "created_at"]
+        read_only_fields = [
+            "status",
+            "approved_by",
+            "approved_at",
+            "cancelled_by",
+            "cancelled_at",
+            "cancellation_reason",
+            "created_at",
+        ]
 
     def validate(self, attrs):
         attrs = super().validate(attrs)

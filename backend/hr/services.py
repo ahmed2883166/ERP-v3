@@ -3313,8 +3313,17 @@ def leave_policy_for(company):
     """سياسة الإجازات للشركة (تُنشأ بالافتراضيات عند الحاجة)."""
     from .models import LeavePolicy
 
-    policy, _ = LeavePolicy.objects.get_or_create(company=company)
+    policy, _ = LeavePolicy.objects.get_or_create(
+        company=company,
+        # الترحيل مطفأ افتراضيًا، ويبدأ من سنة إنشاء السياسة عند تفعيله —
+        # لا لفّ من سنة تعيين الموظفين القدامى (M-057).
+        defaults={"carryover_max_days": Decimal("0"), "carryover_start_year": timezone.localdate().year},
+    )
     return policy
+
+
+# نافذة «عمل جمعة» الواحدة: سجل واحد في آخر 365 يومًا يكفي.
+FRIDAY_WORK_WINDOW = timedelta(days=365)
 
 
 def employee_works_fridays(employee, as_of=None):
@@ -3325,13 +3334,63 @@ def employee_works_fridays(employee, as_of=None):
     """
     query = AttendanceRecord.objects.filter(employee_id=employee.pk, friday_worked=True)
     if as_of is not None:
-        query = query.filter(work_date__lte=as_of, work_date__gte=as_of - timedelta(days=365))
+        query = query.filter(work_date__lte=as_of, work_date__gte=as_of - FRIDAY_WORK_WINDOW)
     return query.exists()
+
+
+def _friday_worked_dates(employee, span_start, span_end):
+    """تواريخ «عمل جمعة» في مدى (استعلام واحد) — لتقييم كل سنة على حِدة."""
+    return sorted(
+        AttendanceRecord.objects.filter(
+            employee_id=employee.pk,
+            friday_worked=True,
+            work_date__range=(span_start - FRIDAY_WORK_WINDOW, span_end),
+        ).values_list("work_date", flat=True)
+    )
+
+
+def friday_works_on(dates, as_of):
+    """هل يعمل الجُمَع اعتبارًا من ``as_of``؟ نفس نافذة ``employee_works_fridays``."""
+    window_start = as_of - FRIDAY_WORK_WINDOW
+    return any(window_start <= day <= as_of for day in dates)
 
 
 def leave_working_days(employee, start_date, end_date):
     """أيام العمل في فترة إجازة — واجهة عامة لنفس حساب رصيد الإجازات."""
     return _leave_working_days(employee, start_date, end_date)
+
+
+def holidays_between(employee, start_date, end_date):
+    """أيام العُطل المسجلة في فترة — استعلام واحد، بلا حساب تقويم."""
+    return set(
+        AttendanceRecord.objects.filter(
+            employee=employee,
+            status=AttendanceRecord.Status.HOLIDAY,
+            work_date__range=(start_date, end_date),
+        ).values_list("work_date", flat=True)
+    )
+
+
+def leave_calendar(employee, start_date, end_date):
+    """(أيام العُطل المسجلة، هل يعمل الجُمَع) لفترة — استعلامان مرة واحدة.
+
+    تُبنى مرة لكل حساب بدل استعلام لكل يوم: صفحة أرصدة فيها عشرات
+    الموظفين وسنوات خدمة كانت تعني آلاف الاستعلامات.
+    """
+    return holidays_between(employee, start_date, end_date), employee_works_fridays(employee, as_of=start_date)
+
+
+def working_days_between(start_date, end_date, holidays, friday_works):
+    """أيام العمل بين تاريخين على تقويم محسوب مسبقًا (بلا استعلامات)."""
+    if end_date < start_date:
+        return Decimal("0")
+    days = Decimal("0")
+    current = start_date
+    while current <= end_date:
+        if (current.weekday() != 4 or friday_works) and current not in holidays:  # 4 = الجمعة
+            days += Decimal("1")
+        current += timedelta(days=1)
+    return days
 
 
 def _leave_working_days(employee, start_date, end_date):
@@ -3345,24 +3404,11 @@ def _leave_working_days(employee, start_date, end_date):
     """
     if end_date < start_date:
         return Decimal("0")
-    friday_works = employee_works_fridays(employee, as_of=start_date)
-    holidays = set(
-        AttendanceRecord.objects.filter(
-            employee=employee,
-            status=AttendanceRecord.Status.HOLIDAY,
-            work_date__range=(start_date, end_date),
-        ).values_list("work_date", flat=True)
-    )
-    days = Decimal("0")
-    current = start_date
-    while current <= end_date:
-        if (current.weekday() != 4 or friday_works) and current not in holidays:  # 4 = الجمعة
-            days += Decimal("1")
-        current += timedelta(days=1)
-    return days
+    holidays, friday_works = leave_calendar(employee, start_date, end_date)
+    return working_days_between(start_date, end_date, holidays, friday_works)
 
 
-def _approved_leave_days(employee, kind, period_start, period_end):
+def _approved_leave_days(employee, kind, period_start, period_end, *, holidays=None, friday_works=None, requests=None):
     """أيام إجازة معتمدة موزعة على تقاطع فترتها الفعلية مع الفترة المطلوبة.
 
     ``days`` المسجل قد يكون جزئيًا (نصف يوم مثلًا) فيوزَّع تناسبيًا
@@ -3372,18 +3418,26 @@ def _approved_leave_days(employee, kind, period_start, period_end):
     """
     if period_end < period_start:
         return Decimal("0")
-    requests = LeaveRequest.objects.filter(
-        employee=employee,
-        kind=kind,
-        status=LeaveRequest.Status.APPROVED,
-        start_date__lte=period_end,
-        end_date__gte=period_start,
-    )
+    if requests is None:
+        requests = LeaveRequest.objects.filter(
+            employee=employee,
+            kind=kind,
+            status=LeaveRequest.Status.APPROVED,
+            start_date__lte=period_end,
+            end_date__gte=period_start,
+        )
+    else:
+        # قائمة محمّلة مسبقًا (حساب ترحيل عدة سنوات): تصفية في الذاكرة.
+        requests = [r for r in requests if r.start_date <= period_end and r.end_date >= period_start]
     # اتحاد الأيام: اليوم المتداخل بين طلبين معتمدين يُحسب مرة واحدة
     # (بأعلى نصيب يومي) لا مرتين.
+    if holidays is None or friday_works is None:
+        span_start = min([period_start] + [r.start_date for r in requests]) if requests else period_start
+        span_end = max([period_end] + [r.end_date for r in requests]) if requests else period_end
+        holidays, friday_works = leave_calendar(employee, span_start, span_end)
     per_day = {}
     for request in requests:
-        request_working_days = _leave_working_days(employee, request.start_date, request.end_date)
+        request_working_days = working_days_between(request.start_date, request.end_date, holidays, friday_works)
         if request_working_days <= 0:
             continue
         recorded_days = min(Decimal(str(request.days)), request_working_days)
@@ -3391,11 +3445,71 @@ def _approved_leave_days(employee, kind, period_start, period_end):
         current = max(request.start_date, period_start)
         segment_end = min(request.end_date, period_end)
         while current <= segment_end:
-            if _leave_working_days(employee, current, current) > 0:
+            if working_days_between(current, current, holidays, friday_works) > 0:
                 per_day[current] = max(per_day.get(current, Decimal("0")), daily)
             current += timedelta(days=1)
     total = sum(per_day.values(), Decimal("0"))
     return total.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def annual_leave_carryover(employee, year, policy):
+    """المُرحَّل من الإجازة السنوية إلى ``year`` من السنين السابقة (M-057).
+
+    رصيد الإجازات كان يبدأ من الصفر كل يناير، بينما بدل نهاية الخدمة
+    يحتسب الاستحقاق المتراكم عبر سنوات الخدمة — رقمان متناقضان لنفس
+    الموظف. الترحيل: متبقي كل سنة (استحقاقها + المُرحَّل إليها − المعتمد
+    فيها)، بسقف السياسة ``carryover_max_days`` (فارغ = بلا سقف، صفر = لا ترحيل).
+    """
+    policy_cap = getattr(policy, "carryover_max_days", None)
+    cap = None if policy_cap in (None, "") else Decimal(str(policy_cap))
+    if cap is not None and cap <= 0:
+        return Decimal("0.00")
+    start_year = getattr(policy, "carryover_start_year", None)
+    if not start_year:
+        # بلا سنة بداية لا ترحيل: لا لفّ من سنة التعيين، وإلا استفاقت شركة
+        # قائمة على أرصدة متراكمة من سنوات بلا سند.
+        return Decimal("0.00")
+    hire = employee.hire_date
+    if isinstance(hire, str):
+        hire = date.fromisoformat(hire)
+    first_year = max(int(start_year), hire.year if hire else int(start_year))
+    if first_year >= year:
+        return Decimal("0.00")
+    span_start, span_end = date(first_year, 1, 1), date(year - 1, 12, 31)
+    # **تغيير سلوك مقصود، مش إعادة هيكلة:** قبل كده كان في فلاج واحد لعمل
+    # الجُمَع للمدى كله، فموظف عمله بيختلف بين السنين كان بيتحسب بفلاج واحد.
+    # دلوقتي كل سنة بتتقيّم بنافذتها (الـ365 يوم اللي قبل بدايتها) — عشان
+    # كده الترحيل بيتحرك لوضع الموظف في كل سنة. العُطل استعلام واحد للمدى،
+    # وقائمة الجُمَع استعلام واحد، فمافيش استعلام لكل سنة.
+    holidays = holidays_between(employee, span_start, span_end)
+    friday_dates = _friday_worked_dates(employee, span_start, span_end)
+    annual_requests = list(
+        LeaveRequest.objects.filter(
+            employee=employee,
+            kind="annual",
+            status=LeaveRequest.Status.APPROVED,
+            start_date__lte=span_end,
+            end_date__gte=span_start,
+        )
+    )
+    carried = Decimal("0")
+    for current_year in range(first_year, year):
+        start = date(current_year, 1, 1)
+        end = date(current_year, 12, 31)
+        entitlement = _leave_entitlement_for_period(employee, Decimal(str(policy.annual_days)), start, end)
+        used = _approved_leave_days(
+            employee,
+            "annual",
+            start,
+            end,
+            holidays=holidays,
+            friday_works=friday_works_on(friday_dates, start),
+            requests=annual_requests,
+        )
+        carried = max(Decimal("0"), entitlement + carried - Decimal(str(used)))
+        if cap is not None:
+            carried = min(carried, cap)
+    return carried.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
 def leave_balance(employee, year=None, as_of_date=None):
@@ -3403,7 +3517,10 @@ def leave_balance(employee, year=None, as_of_date=None):
 
     المعتمد يوزَّع على أيام العمل داخل السنة وحتى ``as_of_date`` فقط؛
     الافتراضي اليوم للسنة الجارية ونهاية السنة لغيرها. الطلبات قيد
-    المراجعة والمرفوضة لا تُخصم.
+    المراجعة والمرفوضة والملغاة لا تُخصم.
+
+    للسنوية: المتاح = استحقاق السنة + المُرحَّل من السنين السابقة (M-057)،
+    و``remaining`` يقيس على المتاح لا على استحقاق السنة وحدها.
     """
     year = year or timezone.localdate().year
     period_start = date(year, 1, 1)
@@ -3423,18 +3540,22 @@ def leave_balance(employee, year=None, as_of_date=None):
         ("emergency", policy.emergency_days),
     ):
         used_days = _approved_leave_days(employee, kind, period_start, period_end)
+        carried_in = annual_leave_carryover(employee, year, policy) if kind == "annual" else Decimal("0")
         # تطبيع لرقمين عشريين دائمًا: قيمة الاستحقاق تأتي int (21) عند
         # إنشاء السياسة في الذاكرة أول مرة، وDecimal (21.00) بعد قراءتها
         # من قاعدة البيانات — والواجهة يجب أن تعيد الشكل نفسه دائمًا.
         entitlement = Decimal(str(entitlement)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         entitlement = _leave_entitlement_for_period(employee, entitlement, date(year, 1, 1), date(year, 12, 31))
         used_days = Decimal(str(used_days)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        available = entitlement + carried_in
         result[kind] = {
             "entitlement": str(entitlement),
+            "carried_in": str(carried_in),
+            "available": str(available),
             "used": str(used_days),
             # قد يكون سالبًا: الموظف استهلك أكثر من استحقاقه، والتقرير
             # يجب أن يُظهر العجز لا أن يخفيه بصفر.
-            "remaining": str(entitlement - used_days),
+            "remaining": str(available - used_days),
         }
     return {"employee": employee.pk, "year": year, "balances": result}
 
@@ -3485,6 +3606,48 @@ def accumulated_annual_leave(employee, end_date=None) -> Decimal:
     entitled = Decimal(str(policy.annual_days)) * years
     used = _approved_leave_days(employee, "annual", hire, end_date)
     return max(Decimal("0"), entitled - used).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def employee_service_spans(employee, as_of=None):
+    """فترات الخدمة كما تُحسب الأقدمية: (بداية، نهاية) لكل فترة مدمجة.
+
+    الفجوة تكسر الأقدمية افتراضيًا؛ `continuous_with_previous` يدمج الفترة
+    بالسابقة (اتفاق أو حكم). الفترة المفتوحة تنتهي عند ``as_of``.
+    موظف بلا فترات مسجلة (بيانات قبل الهجرة) = فترة واحدة من تاريخ التعيين
+    إلى نهاية الخدمة — فلا يتغير أي رقم قائم.
+    """
+    as_of = as_of or timezone.localdate()
+    if isinstance(as_of, str):
+        as_of = date.fromisoformat(as_of)
+    periods = list(employee.service_periods.order_by("start_date"))
+    if not periods:
+        hire = employee.hire_date
+        if isinstance(hire, str):
+            hire = date.fromisoformat(hire)
+        exits = [day for day in (employee.termination_date, employee.pension_date) if day]
+        return [(hire, min(exits) if exits else None)]
+    spans = []
+    for period in periods:
+        end = period.end_date or as_of
+        if spans and period.continuous_with_previous:
+            spans[-1] = (spans[-1][0], max(spans[-1][1], end))
+        else:
+            spans.append((period.start_date, end))
+    return spans
+
+
+def service_years_total(employee, as_of=None):
+    """سنوات الخدمة = مجموع الفترات غير المتصلة (بالكسور التناسبية)."""
+    as_of = as_of or timezone.localdate()
+    if isinstance(as_of, str):
+        as_of = date.fromisoformat(as_of)
+    total = Decimal("0")
+    for start, end in employee_service_spans(employee, as_of):
+        span_end = end or as_of
+        if span_end < start:
+            continue
+        total += _service_years(start, span_end)
+    return total
 
 
 def _service_years(start, end_date) -> Decimal:

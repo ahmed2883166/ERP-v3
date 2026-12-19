@@ -1115,6 +1115,7 @@ class LeaveRequestViewSet(_EmployeeRecordBranchMixin, CompanyScopedMixin, viewse
         "destroy": ("hr", "delete"),
         "approve": ("hr", "approve"),
         "reject": ("hr", "approve"),
+        "cancel": ("hr", "approve"),
     }
 
     def get_queryset(self):
@@ -1154,6 +1155,51 @@ class LeaveRequestViewSet(_EmployeeRecordBranchMixin, CompanyScopedMixin, viewse
             label=_leave_label(leave),
             before=before,
         )
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def cancel(self, request, pk=None):
+        """إلغاء إجازة (M-058) — بديل حذف الإجازة المعتمدة.
+
+        المعتمدة تُلغى لا تُحذف: أثر الاعتماد يبقى في السجل (مَن ألغى
+        ومتى ولماذا)، والرصيد يرجع لأن الحساب على المعتمد وحده. داخل فترة
+        مرتبات مرحّلة أو مصروفة لا إلغاء ولا حذف — الأرقام دُفعت على أساسها.
+        """
+        leave = self.get_object()
+        # قفل الصف وإعادة الفحص داخل المعاملة: اعتماد متزامن كان يقرأ
+        # PENDING هنا ثم يُكتب CANCELLED فوقه بعد الاعتماد، فيمرّ الإلغاء
+        # بلا حارس الرصيد ولا حارس الدورة المرحّلة.
+        with transaction.atomic():
+            LeaveRequest.objects.select_for_update().filter(pk=leave.pk).first()
+            leave = LeaveRequest.objects.select_for_update().get(pk=leave.pk)
+            return self._cancel_locked(request, leave)
+
+    def _cancel_locked(self, request, leave):
+        if leave.status not in (LeaveRequest.Status.PENDING, LeaveRequest.Status.APPROVED):
+            raise DRFValidationError("لا تُلغى إلا إجازة قيد المراجعة أو معتمدة.")
+        if leave.status == LeaveRequest.Status.APPROVED:
+            _assert_leave_outside_posted_payroll(leave)
+        from_status = leave.status
+        leave.status = LeaveRequest.Status.CANCELLED
+        leave.cancelled_by = request.user
+        leave.cancelled_at = timezone.now()
+        leave.cancellation_reason = str(request.data.get("reason") or "").strip()
+        leave.save(update_fields=("status", "cancelled_by", "cancelled_at", "cancellation_reason"))
+        log_model_change(
+            instance=leave,
+            fields=_LEAVE_AUDIT_FIELDS,
+            action="cancel",
+            resource_type="leave_request",
+            user=request.user,
+            company=leave.employee.company,
+            label=_leave_label(leave),
+            details={
+                "from_status": from_status,
+                "to_status": leave.status,
+                "reason": leave.cancellation_reason,
+            },
+        )
+        return Response(self.get_serializer(leave).data)
 
     def perform_destroy(self, instance):
         """الإجازة المعتمدة داخل فترة مرتبات مرحّلة/مصروفة لا تُحذف.

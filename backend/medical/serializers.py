@@ -593,6 +593,24 @@ class MedicalInvoiceAdjustmentSerializer(CompanyScopedRelatedFieldsMixin, serial
 
 
 class VisitInvoiceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    # L-029: وجود المطالبة وحالتها — الواجهة كانت تعرض زر «تقديم مطالبة»
+    # حتى بعد تقديمها.
+    claim_id = serializers.SerializerMethodField()
+    claim_status = serializers.SerializerMethodField()
+    claim_number = serializers.SerializerMethodField()
+
+    def get_claim_id(self, obj):
+        claim = getattr(obj, "insurance_claim", None)
+        return claim.pk if claim is not None else None
+
+    def get_claim_status(self, obj):
+        claim = getattr(obj, "insurance_claim", None)
+        return claim.status if claim is not None else None
+
+    def get_claim_number(self, obj):
+        claim = getattr(obj, "insurance_claim", None)
+        return claim.number if claim is not None else None
+
     lines = VisitInvoiceLineSerializer(many=True, read_only=True)
     adjustments_detail = MedicalInvoiceAdjustmentSerializer(source="adjustments", many=True, read_only=True)
     patient_name = serializers.CharField(source="visit.patient.name", read_only=True)
@@ -619,6 +637,9 @@ class VisitInvoiceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
             "journal_entry",
             "status",
             "notes",
+            "claim_id",
+            "claim_status",
+            "claim_number",
             "lines",
             "adjustments_detail",
             "created_at",

@@ -785,7 +785,7 @@ def write_off_damaged_vehicle(vehicle, *, reason, write_off_date=None, user=None
         raise ValueError("سيريال العربية مشطوب بالفعل.")
     if serial.status != ProductSerial.Status.AVAILABLE:
         raise ValueError(f"سيريال العربية حالته «{serial.get_status_display()}» — لا يُشطب.")
-    write_off_date = write_off_date or timezone.localdate()
+    write_off_date = write_off_date or clock_today()
     # طبقة موسومة للسيريال نفسه: بلا هذا الفحص كان السيريال القديم (قبل ربط
     # الطبقات بالسيريال) يدخل FIFO غير الموسوم فيتحمّل 5200/1200 بتكلفة
     # عربية أخرى — خسارة على غير الحقيقة.

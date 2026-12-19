@@ -636,6 +636,7 @@ def post_landed_cost(doc, user=None):
                         source_type=layer.source_type,
                         source_id=layer.source_id,
                         batch=layer.batch,
+                        serial=layer.serial,
                         received_date=layer.received_date,
                     )
                     adj["layer_id"] = layer.pk

@@ -17,6 +17,7 @@ from .models import Vehicle, VehicleReservation
 from .services import (
     add_vehicle_expense,
     cancel_reservation,
+    convert_reservation_to_sale,
     create_vehicle,
     receive_vehicle_purchase,
     reserve_vehicle,
@@ -530,3 +531,137 @@ class CartradeTests(TestCase):
         data = VehicleSerializer(Vehicle.objects.prefetch_related("reservations__customer").get(pk=vehicle.pk)).data
         self.assertIsNone(data["active_reservation"]["reserved_from"])
         self.assertEqual(data["active_reservation"]["reserved_until"], "2026-01-20")
+
+
+class CartradeRetailInvoiceGuardTests(CartradeTests):
+    """بيع العربية من شاشة فاتورة البيع العادية: حارس الحجز وتطبيق العربون."""
+
+    def _invoice(self, customer, price="1000000"):
+        from retail.models import InvoiceLineSerial, ProductSerial, SalesInvoice, SalesInvoiceLine
+        from retail.services import post_sales_invoice
+
+        serial = ProductSerial.objects.get(company=self.company, serial_number=self._chassis)
+        invoice = SalesInvoice.objects.create(
+            company=self.company,
+            branch=self.branch,
+            customer=customer,
+            invoice_date=datetime.date(2026, 1, 6),
+            payment_method=SalesInvoice.PaymentMethod.CASH,
+            treasury_account=self.cash,
+        )
+        line = SalesInvoiceLine.objects.create(
+            invoice=invoice,
+            product=self.product,
+            quantity=Decimal("1"),
+            unit_price=Decimal(price),
+            tax_rate=self.tax.rate,
+            tax_code=self.tax,
+        )
+        InvoiceLineSerial.objects.create(invoice_line=line, serial=serial)
+        return invoice, post_sales_invoice
+
+    def _reserved_vehicle(self, deposit="200000"):
+        v = self.vehicle(self._chassis)
+        reserve_vehicle(
+            v,
+            customer=self.customer,
+            deposit_amount=Decimal(deposit),
+            reserved_from=datetime.date(2026, 1, 3),
+            reserved_until=datetime.date(2026, 1, 20),
+            treasury_account=self.cash,
+            user=self.user,
+        )
+        v.refresh_from_db()
+        return v
+
+    def test_retail_invoice_cannot_sell_a_vehicle_reserved_for_another_customer(self):
+        self._chassis = "CH-GUARD1"
+        v = self._reserved_vehicle()
+        invoice, post = self._invoice(self.other_customer)
+
+        with self.assertRaisesMessage(ValueError, "محجوزة لعميل آخر"):
+            post(invoice, created_by=self.user)
+
+        v.refresh_from_db()
+        reservation = v.reservations.get()
+        self.assertEqual(v.status, Vehicle.Status.RESERVED)
+        self.assertEqual(reservation.status, VehicleReservation.Status.ACTIVE)
+        self.assertIsNone(reservation.deposit_application_entry_id)
+
+    def test_retail_invoice_for_the_reserving_customer_applies_the_deposit(self):
+        from accounting.services import effective_journal_lines
+
+        self._chassis = "CH-GUARD2"
+        v = self._reserved_vehicle()
+        invoice, post = self._invoice(self.customer)
+
+        posted = post(invoice, created_by=self.user)
+
+        v.refresh_from_db()
+        reservation = v.reservations.get()
+        self.assertEqual(posted.status, "POSTED")
+        self.assertEqual(reservation.status, VehicleReservation.Status.CONVERTED)
+        self.assertEqual(reservation.sale_invoice_id, posted.pk)
+        self.assertIsNotNone(reservation.deposit_application_entry_id)
+        self.assertEqual(v.status, Vehicle.Status.SOLD)
+        self.assertEqual(v.sale_invoice_line_id, posted.lines.first().pk)
+        advances = effective_journal_lines(self.company).filter(account__code="2140")
+        debit = sum((line.debit for line in advances), Decimal("0"))
+        credit = sum((line.credit for line in advances), Decimal("0"))
+        self.assertEqual(debit, credit, "العربون لازم يتطبق على الفاتورة فيصفّر 2140")
+
+    def test_retail_invoice_cannot_sell_an_already_sold_vehicle(self):
+        self._chassis = "CH-GUARD3"
+        v = self.vehicle(self._chassis)
+        sell_vehicle(
+            v,
+            customer=self.customer,
+            sale_price=Decimal("1000000"),
+            sale_date=datetime.date(2026, 1, 5),
+            payment_method="CASH",
+            treasury_account=self.cash,
+            tax_code=self.tax,
+            user=self.user,
+        )
+        invoice, post = self._invoice(self.other_customer)
+
+        with self.assertRaisesMessage(ValueError, "مباعة بالفعل"):
+            post(invoice, created_by=self.user)
+
+    def test_retail_invoice_sells_a_free_vehicle_and_marks_it_sold(self):
+        self._chassis = "CH-GUARD4"
+        v = self.vehicle(self._chassis)
+        invoice, post = self._invoice(self.other_customer)
+
+        posted = post(invoice, created_by=self.user)
+
+        v.refresh_from_db()
+        self.assertEqual(posted.status, "POSTED")
+        self.assertEqual(v.status, Vehicle.Status.SOLD)
+        self.assertEqual(v.sale_invoice_line.invoice_id, posted.pk)
+        self.assertFalse(v.reservations.exists())
+
+    def test_convert_path_applies_the_deposit_once(self):
+        from accounting.services import effective_journal_lines
+
+        self._chassis = "CH-GUARD5"
+        v = self._reserved_vehicle()
+        reservation = v.reservations.get()
+
+        convert_reservation_to_sale(
+            reservation,
+            sale_price=Decimal("1000000"),
+            sale_date=datetime.date(2026, 1, 5),
+            payment_method="CASH",
+            treasury_account=self.cash,
+            tax_code=self.tax,
+            user=self.user,
+        )
+
+        reservation.refresh_from_db()
+        applications = effective_journal_lines(self.company).filter(entry__source_type="cartrade_reservation_apply")
+        self.assertEqual(applications.count(), 2, "قيد تطبيق واحد فقط (مدين + دائن)")
+        debit = sum((line.debit for line in applications), Decimal("0"))
+        credit = sum((line.credit for line in applications), Decimal("0"))
+        self.assertEqual(debit, credit)
+        self.assertEqual(reservation.deposit_application_entry_id is not None, True)

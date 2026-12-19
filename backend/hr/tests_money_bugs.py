@@ -254,8 +254,12 @@ class DisbursedLoanLockTests(HrTestBase):
             confirm_negative_treasury=True,
             disbursement_date=loan.issue_date,
         )
-        other_account = ChartOfAccount.objects.create(
-            company=self.company, code="1155", name_ar="سلف موظفين — حساب مخصص", kind="asset"
+        # 1155 موجود في الدليل الافتراضي بعد M-015/0062 (عجز عهدة) — نعيد استخدامه
+        # بدل إنشاء كود مكرر يرمي IntegrityError.
+        other_account, _ = ChartOfAccount.objects.get_or_create(
+            company=self.company,
+            code="1155",
+            defaults={"name_ar": "سلف موظفين — حساب مخصص", "kind": "asset"},
         )
         for payload, field in (
             ({"principal": "9000"}, "principal"),
@@ -439,8 +443,12 @@ class EosLoanAccountTests(HrTestBase):
         # إحالة للمعاش (مصر م172): الخدمة بعد الستين تُستحق عنها المكافأة.
         employee.birth_date = datetime.date(1962, 1, 1)
         employee.save(update_fields=["birth_date"])
-        custom = ChartOfAccount.objects.create(
-            company=self.company, code="1155", name_ar="سلف موظفين — حساب مخصص", kind="asset"
+        # 1155 موجود في الدليل الافتراضي بعد 0062 (عجز عهدة) — نستخدمه كحساب
+        # مخصص للسلف بدل إنشاء كود مكرر يرمي IntegrityError.
+        custom, _ = ChartOfAccount.objects.get_or_create(
+            company=self.company,
+            code="1155",
+            defaults={"name_ar": "سلف موظفين — حساب مخصص", "kind": "asset"},
         )
         loan = EmployeeLoan.objects.create(
             employee=employee,

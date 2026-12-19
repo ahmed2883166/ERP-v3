@@ -403,6 +403,21 @@ class ShipmentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeria
             attrs["product_name"] = product.name
         return attrs
 
+    # الحقول التي تنسخها البوليصة من الشحنة لحظة إنشائها (الشحنة مصدرها).
+    # تعديلها بعد وجود بوليصة يجعل مستندين يتكلمان عن واقعة واحدة برقمين
+    # مختلفين، والبوليصة هي التي تحمل الإيراد والتكلفة.
+    WAYBILL_COPIED_FIELDS = (
+        "customer",
+        "from_city",
+        "to_city",
+        "origin",
+        "destination",
+        "product",
+        "product_name",
+        "weight",
+        "price",
+    )
+
     def _save_shipment(self, save):
         try:
             with transaction.atomic():
@@ -416,6 +431,19 @@ class ShipmentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeria
         return self._save_shipment(lambda: super(ShipmentSerializer, self).create(validated_data))
 
     def update(self, instance, validated_data):
+        from .models import Waybill
+
+        if Waybill.objects.filter(shipment=instance).exists():
+            changed = [
+                field
+                for field in self.WAYBILL_COPIED_FIELDS
+                if field in validated_data and validated_data[field] != getattr(instance, field)
+            ]
+            if changed:
+                raise serializers.ValidationError(
+                    "هذه الشحنة لها بوليصة — لا تُعدَّل بياناتها المنسوخة في البوليصة. "
+                    "عدّل البوليصة، أو احذفها وهي مسودة ثم عدّل الشحنة."
+                )
         return self._save_shipment(lambda: super(ShipmentSerializer, self).update(instance, validated_data))
 
 

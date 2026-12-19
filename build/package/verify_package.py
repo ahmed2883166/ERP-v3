@@ -10,8 +10,9 @@
             --smoke --database-url postgresql://erp:x@127.0.0.1:5432/erp_smoke
 
 `--smoke` يشغّل الحزمة فعلًا: فحص الترخيص، ثم migrate على قاعدة **مخصصة
-للتجربة** (تُنشئ مستخدمًا تجريبيًا)، ثم الخادم، ثم يطلب الصفحة والأصول ويسجّل
-دخولًا للتأكد أن كوكي الجلسة يُضبط فعلًا على HTTP. لا تشغّله على قاعدة عميل.
+للتجربة**، ثم ينشئ شركة ومديرها التجاريين بأمر `create_company_admin`، ثم
+الخادم، ثم يطلب الصفحة والأصول ويسجّل دخولًا بحساب المدير للتأكد أنه يعطي
+جلسة فعلية (تحدي MFA = فشل، لأنه لا يثبت دخول مدير شركة). لا تشغّله على قاعدة عميل.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -260,16 +262,39 @@ def smoke(root: Path, *, port: int, database_url: str = "", skip_login: bool = F
             problems.append(f"{label}: {output.strip()[-800:]}")
             return problems
 
+    smoke_user = "smoke_check"
+    smoke_password = "SmokeCheck!2026"
     if not skip_login:
-        env.setdefault("DJANGO_SUPERUSER_USERNAME", "smoke_check")
-        env.setdefault("DJANGO_SUPERUSER_PASSWORD", "SmokeCheck!2026")
-        env.setdefault("DJANGO_SUPERUSER_EMAIL", "smoke@example.invalid")
-        code, output = _run([exe, "createsuperuser", "--noinput"], root, env)
-        # التشغيل الثاني على نفس القاعدة يجد المستخدم موجودًا — هذه ليست مشكلة.
-        already = "already taken" in output or "already exists" in output
-        print(f"  {'PASS' if code == 0 or already else 'FAIL'} — إنشاء مستخدم تجريبي")
+        # الحزمة لازم تشحن أمر إنشاء مدير الشركة: لو غاب، المثبّت بيفشل عند العميل.
+        code, output = _run([exe, "create_company_admin", "--help"], root, env)
+        print(f"  {'PASS' if code == 0 else 'FAIL'} — أمر إنشاء مدير الشركة مشحون في الحزمة")
+        if code != 0:
+            problems.append(f"create_company_admin --help: {output.strip()[-800:]}")
+            return problems
+
+        password_file = Path(tempfile.mkdtemp(prefix="admrail-smoke-")) / "smoke-admin.txt"
+        password_file.write_text(smoke_password + "\n", encoding="utf-8")
+        code, output = _run(
+            [
+                exe,
+                "create_company_admin",
+                "--company-name",
+                "Smoke Verify Co",
+                "--admin-username",
+                smoke_user,
+                "--admin-email",
+                "smoke@example.invalid",
+                "--admin-password-file",
+                str(password_file),
+            ],
+            root,
+            env,
+        )
+        # التشغيل الثاني على نفس القاعدة يجد شركة — هذه ليست مشكلة بحد ذاتها.
+        already = "توجد شركة" in output or "موجود بالفعل" in output
+        print(f"  {'PASS' if code == 0 or already else 'FAIL'} — إنشاء شركة ومديرها التجاريين")
         if code != 0 and not already:
-            problems.append(f"createsuperuser: {output.strip()[-800:]}")
+            problems.append(f"create_company_admin: {output.strip()[-800:]}")
 
     log_dir = root / "logs"
     log_dir.mkdir(exist_ok=True)
@@ -338,32 +363,31 @@ def smoke(root: Path, *, port: int, database_url: str = "", skip_login: bool = F
         if not skip_login:
             jar = http.cookiejar.CookieJar()
             opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
-            payload = json.dumps(
-                {"username": env["DJANGO_SUPERUSER_USERNAME"], "password": env["DJANGO_SUPERUSER_PASSWORD"]}
-            ).encode("utf-8")
+            payload = json.dumps({"username": smoke_user, "password": smoke_password}).encode("utf-8")
             request = urllib.request.Request(
                 base + "/api/auth/login/", data=payload, headers={"Content-Type": "application/json"}
             )
             login_ok = False
-            mfa_required = False
+            token = ""
+            mfa_challenge = False
             try:
                 with opener.open(request, timeout=15) as response:
                     login_ok = response.status == 200
-                    body = response.read()
-                    # المشرف العام يلزمه تسجيل مصادقة ثنائية قبل الجلسة (سلوك
-                    # المشروع). قبول بيانات الدخول مع طلب التسجيل = الدخول يعمل.
-                    mfa_required = b"mfa_enrollment_required" in body
+                    body = json.loads(response.read().decode("utf-8") or "{}")
+                    token = str(body.get("token") or "")
+                    # تحدي MFA يعني حساب مشرف عام أو مسجّل بجهاز، ولا يثبت أن
+                    # مدير الشركة يدخل بكلمة السر. أي تحدي = فشل.
+                    mfa_challenge = bool(body.get("mfa_enrollment_required") or body.get("mfa_required"))
             except urllib.error.HTTPError as exc:
                 print(f"    دخول مرفوض: {exc.code} {exc.read()[:200]!r}")
             session_cookie = next((cookie for cookie in jar if cookie.name == "sessionid"), None)
             secure_flag = bool(session_cookie and session_cookie.secure)
-            cookie_path = session_cookie is not None or mfa_required
-            label = "تسجيل الدخول قُبل" + (
-                " (وطلب المشروع خطوة المصادقة الثنائية)" if mfa_required else " وأعاد كوكي جلسة"
-            )
-            print(f"  {'PASS' if login_ok and cookie_path else 'FAIL'} — {label}")
-            if not login_ok or not cookie_path:
-                problems.append("تسجيل الدخول لم يُقبل أو لم يعطِ كوكي sessionid")
+            entered = login_ok and not mfa_challenge and (bool(token) or session_cookie is not None)
+            print(f"  {'PASS' if entered else 'FAIL'} — الدخول بحساب المدير أعاد جلسة فعلية")
+            if not entered:
+                problems.append(
+                    "تسجيل الدخول بحساب المدير لم يُقبل أو أعاد تحدي MFA بدل جلسة (قاعدة التجربة لازم تكون فاضية)"
+                )
             if secure_flag:
                 problems.append("كوكي الجلسة يحمل Secure على HTTP — المتصفح سيرفضه")
             print(f"  {'PASS' if not secure_flag else 'FAIL'} — كوكي الجلسة يصلح لـHTTP (بلا Secure)")

@@ -29,3 +29,6 @@ frontend/.vite/
 backend/backups/
 *.dump
 *.pgdump
+
+# إجابات التثبيت الصامت — فيها كلمة سر المدير، لا تُرفع أبدًا
+install-answer.ini

@@ -891,10 +891,15 @@ def revert_cheque_action(cheque, *, user=None, active_branch=None, reason="", ac
         else Cheque.Status.PENDING
     )
     cheque.status = restore
-    cheque.cancel_reason = ""
-    cheque.bounce_reason = ""
-    cheque.bounced_at = None
-    cheque.deposit_date = None
+    # يُمسح أثر الإجراء الذي يُعكس هو فقط: عكس ارتداد شيك مودع كان يمسح
+    # تاريخ إيداعه أيضًا فيضيع أثر الإيداع الصحيح.
+    if previous == Cheque.Status.CANCELLED:
+        cheque.cancel_reason = ""
+    if previous == Cheque.Status.BOUNCED:
+        cheque.bounce_reason = ""
+        cheque.bounced_at = None
+    if previous == Cheque.Status.UNDER_COLLECTION:
+        cheque.deposit_date = None
     cheque.action_date = action_date
     cheque.save(
         update_fields=[

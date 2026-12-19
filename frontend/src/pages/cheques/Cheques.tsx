@@ -698,8 +698,9 @@ export default function ChequesPage() {
                         </>
                       )}
                       {(c.status === "UNDER_COLLECTION" ||
-                        c.status === "BOUNCED" ||
-                        c.status === "CANCELLED") && (
+                        c.status === "CANCELLED" ||
+                        // المرتد بعد تحصيل له قيد عكس: مساره عكس الارتداد لا عكس الإجراء.
+                        (c.status === "BOUNCED" && !c.reversal_entry_number)) && (
                         <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canBounce} onClick={() =>
                             runAction(
                               c,

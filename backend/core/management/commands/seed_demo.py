@@ -764,7 +764,33 @@ class Command(BaseCommand):
                 post_customer_refund(refund, user=approver)
                 self._say("استرداد عميل " + refund.display_number + " — 100 ج.م")
 
-        # 13) استرداد نقدي من المورّد مقابل المرتجع.
+        # 13) استرداد نقدي من المورّد مقابل المرتجع — بحدود الرصيد المدين
+        # القائم على المورّد. مرتجع على فاتورة لم تُسدد يتركنا مدينين له،
+        # فقبض نقد منه يعيد فتح ذمة لم يسددها؛ الحالة دي بتتخطّى برسالة
+        # واضحة بدل ما تفشل الدورة كلها وتُرجع الزرع فاضي.
+        from purchasing.services import supplier_outstanding
+
+        supplier_position = supplier_outstanding(company, purchase_return.supplier)
+        debit_room = (-supplier_position).quantize(Decimal("0.01")) if supplier_position < 0 else Decimal("0")
+        refund_amount = min(Decimal("100"), debit_room)
+        if refund_amount <= 0:
+            self._say(
+                "استرداد مورد: اتخطّى — مفيش رصيد مدين قائم على "
+                + purchase_return.supplier.name
+                + " (المرتجع على فاتورة لم تُسدد، فالسقف صفر)"
+            )
+        else:
+            self._create_supplier_refund(
+                company, branch, treasury, purchase_return, approver, creator, today, refund_amount
+            )
+
+        return {
+            "orders": [order_open, order_partial, order_draft, awarded_order],
+            "return": purchase_return,
+            "rfq": rfq,
+        }
+
+    def _create_supplier_refund(self, company, branch, treasury, purchase_return, approver, creator, today, amount):
         supplier_refund = SupplierRefund.objects.create(
             company=company,
             branch=branch,
@@ -773,19 +799,14 @@ class Command(BaseCommand):
             method=SupplierRefund.Method.CASH,
             treasury_account=treasury,
             refund_date=today - timedelta(days=1),
-            amount=Decimal("100"),
+            amount=amount,
             status=SupplierRefund.Status.DRAFT,
             notes="تحصيل قيمة جزء من المرتجع",
             created_by=creator,
         )
         post_supplier_refund(supplier_refund, user=approver)
-        self._say("استرداد مورد " + supplier_refund.display_number + " — 100 ج.م")
-
-        return {
-            "orders": [order_open, order_partial, order_draft, awarded_order],
-            "return": purchase_return,
-            "rfq": rfq,
-        }
+        self._say("استرداد مورد " + supplier_refund.display_number + " — " + str(amount) + " ج.م")
+        return supplier_refund
 
     def _receipts(self, company, branch, treasury, user, today):
         created = []

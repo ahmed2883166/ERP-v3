@@ -4,20 +4,19 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('medical', '0010_visitinvoiceline_insurance_coverage'),
+        ("medical", "0010_visitinvoiceline_insurance_coverage"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='prescriptionline',
-            name='batch_layers_missing',
-            field=models.JSONField(blank=True, default=list, verbose_name='تشغيلات بلا طبقات تكلفة'),
+            model_name="prescriptionline",
+            name="batch_layers_missing",
+            field=models.JSONField(blank=True, default=list, verbose_name="تشغيلات بلا طبقات تكلفة"),
         ),
         migrations.AddField(
-            model_name='prescriptionline',
-            name='has_missing_batch_layers',
-            field=models.BooleanField(db_index=True, default=False, verbose_name='صُرف بتشغيلة بلا طبقات'),
+            model_name="prescriptionline",
+            name="has_missing_batch_layers",
+            field=models.BooleanField(db_index=True, default=False, verbose_name="صُرف بتشغيلة بلا طبقات"),
         ),
     ]

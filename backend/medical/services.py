@@ -455,9 +455,9 @@ def pending_batch_layers_missing(company, branch, lines) -> list:
         if getattr(line.product, "tracking_mode", None) != Product.TrackingMode.BATCH:
             continue
         batches = list(
-            ProductBatch.objects.filter(
-                company=company, branch=branch, product=line.product, quantity__gt=0
-            ).order_by("expiry_date", "id")
+            ProductBatch.objects.filter(company=company, branch=branch, product=line.product, quantity__gt=0).order_by(
+                "expiry_date", "id"
+            )
         )
         batches = [batch for batch in batches if not batch.is_expired_on(timezone.localdate())]
         remaining = line.quantity

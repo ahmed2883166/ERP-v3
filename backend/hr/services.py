@@ -3657,7 +3657,11 @@ def annual_leave_carryover(employee, year, policy):
     for current_year in range(first_year, year):
         start = date(current_year, 1, 1)
         end = date(current_year, 12, 31)
-        entitlement = _leave_entitlement_for_period(employee, Decimal(str(policy.annual_days)), start, end)
+        # M-053: استحقاق السنة المُرحَّلة يتصاعد كذلك (٢١ ← ٣٠)، وإلا صار
+        # الترحيل يُقارن استحقاقًا قديمًا بمعتمد على استحقاق أعلى.
+        entitlement = _leave_entitlement_for_period(
+            employee, annual_entitlement_days(employee, policy, start, end), start, end
+        )
         used = _approved_leave_days(
             employee,
             "annual",
@@ -3695,8 +3699,11 @@ def leave_balance(employee, year=None, as_of_date=None):
         period_end = min(period_end, as_of_date)
     policy = leave_policy_for(employee.company)
     result = {}
+    # M-053: الاستحقاق السنوي يتصاعد مع الخدمة (٢١ ← ٣٠ بعد عشر سنوات أو
+    # بلوغ الخمسين)، فلا يُقرأ من السياسة مباشرة. المرضية والعارضة ثابتتان.
+    annual_days = annual_entitlement_days(employee, policy, date(year, 1, 1), date(year, 12, 31))
     for kind, entitlement in (
-        ("annual", policy.annual_days),
+        ("annual", annual_days),
         ("sick", policy.sick_days),
         ("emergency", policy.emergency_days),
     ):
@@ -3747,6 +3754,52 @@ def _leave_entitlement_for_period(employee, entitlement, period_start, period_en
     return (entitlement * Decimal(served_days) / Decimal(total_days)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
+def _service_anniversary(start, years):
+    """تاريخ مرور ``years`` سنة خدمة من ``start`` (٢٩ فبراير ← ٢٨)."""
+    try:
+        return start.replace(year=start.year + years)
+    except ValueError:
+        return start.replace(year=start.year + years, day=28)
+
+
+def annual_entitlement_days(employee, policy, period_start, period_end):
+    """الاستحقاق السنوي للإجازة عن فترة — يتصاعد مع الخدمة والسن (M-053).
+
+    قانون العمل ١٢/٢٠٠٣ م٤٧: ٢١ يومًا، وتصبح ٣٠ بعد إتمام ١٠ سنوات خدمة
+    أو بلوغ سن الخمسين. الرقم كان ثابتًا في سياسة الشركة، فموظف بخمسة عشر
+    عامًا يأخذ استحقاق أول سنة. العتبة والأيام والسن في السياسة (١٠/٣٠/٥٠
+    افتراضيًا، وعتبة صفر = بلا تصاعد).
+
+    سنة إتمام العتبة تُقسَّم بالأيام: ما قبل تاريخ الإتمام بالاستحقاق
+    الأدنى وما بعده بالأعلى، فلا يقفز الاستحقاق في أول يوم من السنة ولا
+    يُحتسب الأعلى عن سنة كاملة لم تكتمل.
+    """
+    base = Decimal(str(policy.annual_days))
+    threshold = int(policy.long_service_years or 0)
+    higher = Decimal(str(policy.long_service_annual_days or 0))
+    if threshold <= 0 or higher <= base:
+        return base
+    if period_end < period_start:
+        return base
+    hire = employee.hire_date
+    if isinstance(hire, str):
+        hire = date.fromisoformat(hire)
+    anniversary = _service_anniversary(hire, threshold) if hire else None
+    age_threshold = int(getattr(policy, "long_service_age", 0) or 0)
+    birth = getattr(employee, "birth_date", None)
+    if isinstance(birth, str):
+        birth = date.fromisoformat(birth)
+    aged = bool(age_threshold and birth is not None and period_end >= _service_anniversary(birth, age_threshold))
+    if anniversary is None or period_end < anniversary:
+        return higher if aged else base
+    if period_start >= anniversary or aged:
+        return higher
+    total_days = (period_end - period_start).days + 1
+    before_days = (anniversary - period_start).days
+    after_days = total_days - before_days
+    return (base * Decimal(before_days) + higher * Decimal(after_days)) / Decimal(total_days)
+
+
 def accumulated_annual_leave(employee, end_date=None) -> Decimal:
     """رصيد الإجازة السنوية المتراكم عبر سنوات الخدمة (BUG-013):
     استحقاق كل سنة خدمة كاملة/جزئية تناسبيًا − المعتمد بأيام العمل
@@ -3762,9 +3815,25 @@ def accumulated_annual_leave(employee, end_date=None) -> Decimal:
     if end_date < hire:
         return Decimal("0.00")
     # نفس قاعدة سنوات الخدمة: تاريخ النهاية آخر يوم خدمة شاملًا، فلا يضيع
-    # يوم إتمام السنة من الاستحقاق المتراكم.
-    years = _service_years(hire, end_date)
-    entitled = Decimal(str(policy.annual_days)) * years
+    # يوم إتمام السنة من الاستحقاق المتراكم. سنة الخدمة تُقيَّم على حِدة
+    # (M-053): سنة وقع فيها إتمام عشر سنوات تُقسَّم بالأيام بين الاستحقاقين،
+    # فلا يُحتسب الاستحقاق الأعلى عن سنوات قبل استحقاقه.
+    entitled = Decimal("0")
+    one_day = timedelta(days=1)
+    cursor = hire
+    year_index = 0
+    while cursor <= end_date:
+        year_index += 1
+        span_start = _service_anniversary(hire, year_index - 1)
+        span_end = _service_anniversary(hire, year_index) - one_day
+        segment_end = min(end_date, span_end)
+        if segment_end < cursor:
+            break
+        span_days = (span_end - span_start).days + 1
+        served_days = (segment_end - cursor).days + 1
+        entitlement = annual_entitlement_days(employee, policy, cursor, segment_end)
+        entitled += entitlement * Decimal(served_days) / Decimal(span_days)
+        cursor = segment_end + one_day
     used = _approved_leave_days(employee, "annual", hire, end_date)
     return max(Decimal("0"), entitled - used).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 

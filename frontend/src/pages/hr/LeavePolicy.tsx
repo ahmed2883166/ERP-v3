@@ -30,6 +30,9 @@ export function LeavePolicyPage() {
   const [annual, setAnnual] = useState("");
   const [sick, setSick] = useState("");
   const [emergency, setEmergency] = useState("");
+  const [longYears, setLongYears] = useState("");
+  const [longDays, setLongDays] = useState("");
+  const [longAge, setLongAge] = useState("");
 
   const load = async () => {
     setLoading(true);
@@ -54,6 +57,9 @@ export function LeavePolicyPage() {
     setAnnual(String(policy.annual_days));
     setSick(String(policy.sick_days));
     setEmergency(String(policy.emergency_days));
+    setLongYears(String(policy.long_service_years ?? 10));
+    setLongDays(String(policy.long_service_annual_days ?? 30));
+    setLongAge(String(policy.long_service_age ?? 50));
   }, [isEdit, policy]);
 
   const save = async (e: FormEvent) => {
@@ -66,6 +72,9 @@ export function LeavePolicyPage() {
         annual_days: Number(annual || policy?.annual_days || 21),
         sick_days: Number(sick || policy?.sick_days || 7),
         emergency_days: Number(emergency || policy?.emergency_days || 6),
+        long_service_years: Number(longYears || policy?.long_service_years || 0),
+        long_service_annual_days: Number(longDays || policy?.long_service_annual_days || 0),
+        long_service_age: Number(longAge || policy?.long_service_age || 0),
       });
       await load();
       navigate("/hr/leave-policy", { state: { flash: "تم حفظ سياسة الإجازات." } });
@@ -110,6 +119,20 @@ export function LeavePolicyPage() {
               <span>إجازة طارئة (يوم)</span>
               <input type="number" min="0" value={emergency} onChange={(e) => setEmergency(e.target.value)} />
             </label>
+            <label className="field">
+              <span>سنوات الخدمة للاستحقاق الأعلى</span>
+              <input type="number" min="0" value={longYears} onChange={(e) => setLongYears(e.target.value)} />
+              <small className="muted">بعد إتمامها يصبح الاستحقاق السنوي «الاستحقاق بعد سنوات الخدمة». صفر = بلا تصاعد.</small>
+            </label>
+            <label className="field">
+              <span>الاستحقاق السنوي بعد سنوات الخدمة (يوم)</span>
+              <input type="number" min="0" step="0.5" value={longDays} onChange={(e) => setLongDays(e.target.value)} />
+            </label>
+            <label className="field">
+              <span>سن التصاعد (سنة)</span>
+              <input type="number" min="0" value={longAge} onChange={(e) => setLongAge(e.target.value)} />
+              <small className="muted">بلوغه يرفع الاستحقاق السنوي أيضًا. صفر = بلا تصاعد بالسن.</small>
+            </label>
             <div className="form-actions">
               <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "حفظ السياسة"}
@@ -147,11 +170,21 @@ export function LeavePolicyPage() {
                   <td>طارئة</td>
                   <td>{policy?.emergency_days ?? "—"}</td>
                 </tr>
+                <tr>
+                  <td>
+                    سنوية بعد {policy?.long_service_years ?? 10} سنة خدمة
+                    {Number(policy?.long_service_age ?? 0) > 0
+                      ? ` أو سن ${policy?.long_service_age}`
+                      : ""}
+                  </td>
+                  <td>{policy?.long_service_annual_days ?? "—"}</td>
+                </tr>
               </tbody>
             </table>
           </div>
           <p className="muted" style={{ marginTop: "0.5rem" }}>
-            الافتراضي: 21 يومًا سنوية، 7 مرضية، 6 طارئة.
+            الافتراضي: 21 يومًا سنوية، 7 مرضية، 6 طارئة. والسنوية تصبح 30 بعد إتمام 10 سنوات خدمة أو بلوغ سن 50
+            (قانون العمل 12/2003 م47) — سنة إتمام العشر سنوات تُقسَّم بالأيام بين الاستحقاقين.
           </p>
         </Card>
       )}

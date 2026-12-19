@@ -101,7 +101,7 @@ class LeaveCarryoverTests(HrTestBase):
         short_queries, _short_balance = count_for(self.employee)
         self.assertEqual(old_queries, short_queries, (old_queries, short_queries))
         self.assertLessEqual(old_queries, 15, old_queries)
-        self.assertEqual(Decimal(old_balance["carried_in"]), Decimal("357.00"))
+        self.assertEqual(Decimal(old_balance["carried_in"]), Decimal("420.00"))
 
     def test_a_company_with_years_of_history_gets_no_retroactive_accrual(self):
         """صف شركة حقيقي بتاريخ طويل: صفر ترحيل، وبداية صريحة = سنة الإنشاء."""
@@ -121,7 +121,7 @@ class LeaveCarryoverTests(HrTestBase):
         self.assertEqual(policy.carryover_start_year, datetime.date.today().year)
         balance = leave_balance(veteran, 2026)["balances"]["annual"]
         self.assertEqual(Decimal(balance["carried_in"]), Decimal("0.00"))
-        self.assertEqual(Decimal(balance["remaining"]), Decimal("21.00"))
+        self.assertEqual(Decimal(balance["remaining"]), Decimal("30.00"))
 
     def test_the_first_year_has_no_carryover(self):
         balance = leave_balance(self.employee, 2025)["balances"]["annual"]

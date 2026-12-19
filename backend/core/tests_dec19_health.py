@@ -9,6 +9,7 @@
   * قاعدة البيانات لا تُجيب ⇒ 503 والكود `database_unavailable`.
 """
 
+import json
 from unittest import mock
 
 from django.test import RequestFactory, SimpleTestCase
@@ -113,16 +114,16 @@ class WriteRefusalTests(SimpleTestCase):
     def test_fault_refusal_is_not_labelled_a_license_problem(self):
         response = self._response("error", "تعذّر التحقق من الترخيص")
         self.assertEqual(response.status_code, 403)
-        self.assertEqual(response.json()["code"], "license_check_unavailable")
+        self.assertEqual(json.loads(response.content)["code"], "license_check_unavailable")
         self.assertEqual(response["X-License-Code"], "license_check_unavailable")
-        self.assertIn("عطل", response.json()["detail"])
+        self.assertIn("عطل", json.loads(response.content)["detail"])
 
     def test_expired_refusal_stays_a_license_refusal(self):
         response = self._response("expired", "انتهى الترخيص")
         self.assertEqual(response.status_code, 403)
-        self.assertEqual(response.json()["code"], "license_read_only")
+        self.assertEqual(json.loads(response.content)["code"], "license_read_only")
         self.assertEqual(response["X-License-Code"], "license_read_only")
-        self.assertIn("انتهى الترخيص", response.json()["detail"])
+        self.assertIn("انتهى الترخيص", json.loads(response.content)["detail"])
 
     def test_browser_page_for_a_fault_says_fault_not_expiry(self):
         request = RequestFactory().post("/some/page/", HTTP_ACCEPT="text/html")
@@ -159,6 +160,10 @@ class StatusPayloadTests(SimpleTestCase):
 
 
 class HealthEndpointTests(SimpleTestCase):
+    # مسار الفشل في /api/health/ بيسأل قاعدة البيانات (فحص الاتصال)، فالسماح
+    # بها هنا مقصود — بدونه Django يرفض الاستعلام في SimpleTestCase.
+    databases = {"default"}
+
     def test_healthy_endpoint_returns_200(self):
         with (
             mock.patch.object(license_gate, "skip_reason", return_value=""),
@@ -178,7 +183,7 @@ class HealthEndpointTests(SimpleTestCase):
         ):
             response = self.client.get("/api/health/")
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()["code"], "license_read_only")
+        self.assertEqual(json.loads(response.content)["code"], "license_read_only")
         self.assertEqual(response["X-Health-Code"], "license_read_only")
 
     def test_fault_answers_503_with_its_own_code(self):
@@ -189,7 +194,7 @@ class HealthEndpointTests(SimpleTestCase):
         ):
             response = self.client.get("/api/health/")
         self.assertEqual(response.status_code, 503)
-        self.assertEqual(response.json()["code"], "license_check_unavailable")
+        self.assertEqual(json.loads(response.content)["code"], "license_check_unavailable")
 
     def test_post_is_rejected(self):
         response = self.client.post("/api/health/")

@@ -20,7 +20,6 @@
   «الفواتير» رابط الفاتورة `S-DEMO-1` بحالتها.
 """
 
-import datetime
 from decimal import Decimal
 
 from django.core.management.base import BaseCommand
@@ -28,6 +27,7 @@ from django.db import transaction
 
 from accounting.services import get_account
 from cheques.services import clear_cheque, create_cheque
+from core.clock import today as clock_today
 from core.models import User
 from core.services import create_company_with_setup
 from modules.services import activate_activity, activate_core_modules
@@ -54,7 +54,7 @@ class Command(BaseCommand):
         from accounting.services import seed_default_chart
         from core.models import Company
 
-        today = datetime.date.today()
+        today = clock_today()
         # idempotent: شركة العرض والمستخدم بأسماء ثابتة، والبناء يتخطى
         # المستندات الموجودة — تشغيل الأمر أكثر من مرة لا يصطدم ولا يكرر.
         company = Company.objects.filter(name=DEMO_COMPANY_NAME).first()

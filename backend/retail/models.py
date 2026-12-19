@@ -863,6 +863,13 @@ class SalesPayment(models.Model):
     class Meta:
         verbose_name = "دفعة فاتورة"
         verbose_name_plural = "دفعات الفواتير"
+        indexes = [
+            # إغلاق وردية نقطة البيع يقرأ دفعات الدرج في نافذة زمنية
+            # (من فتح الوردية إلى الآن) على حساب خزينة وطريقة بعينهما.
+            # بلا فهرس كان الاستعلام يمشي على دفعات الشركة التاريخية كلها
+            # في كل إغلاق، وتكلفته تكبر مع عمر البيانات (بند M-039).
+            models.Index(fields=["treasury_account", "method", "created_at"], name="sales_pay_drawer_idx"),
+        ]
 
     def __str__(self):
         return f"{self.invoice.number} — {self.amount} ({self.get_method_display()})"

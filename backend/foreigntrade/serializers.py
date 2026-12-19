@@ -195,6 +195,22 @@ class ShipmentSerializer(DisplayNumberMixin, CompanyScopedRelatedFieldsMixin, se
                 raise serializers.ValidationError({"warehouse": "المخزن يجب أن يتبع نفس الشركة."})
         if rate is not None and rate <= 0:
             raise serializers.ValidationError({"exchange_rate": "سعر الصرف يجب أن يكون أكبر من صفر."})
+        # عملة أجنبية بلا سعر صرف صريح = تقييم ١:١ بصمت: بضاعة بـ١٠٠ دولار
+        # تُسجّل ١٠٠ جنيهًا ويدخل المخزون والذمم بسُدس قيمتها. الفاتورة
+        # (create_invoice_from_shipment) ترفض الافتراض نفسه؛ الشحنة كانت
+        # تقبله، فيختلف تقييم المستند عن تقييم بيعه.
+        currency = attrs.get("currency", getattr(self.instance, "currency", None))
+        company_currency_id = getattr(company, "currency_id", None) if company is not None else None
+        if (
+            (self.instance is None or "currency" in attrs)
+            and currency is not None
+            and company_currency_id is not None
+            and currency.pk != company_currency_id
+        ):
+            if "exchange_rate" not in attrs:
+                raise serializers.ValidationError(
+                    {"exchange_rate": f"الشحنة بعملة {currency.code} وسعر الصرف غير محدد — أدخل سعر الصرف صراحةً."}
+                )
         shipping = attrs.get("shipping_date", getattr(self.instance, "shipping_date", None))
         arrival = attrs.get("arrival_date", getattr(self.instance, "arrival_date", None))
         if shipping and arrival and arrival < shipping:

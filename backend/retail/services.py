@@ -4192,7 +4192,10 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
                 [
                     (
                         "cash_refund_over_collected_cash",
-                        f"الرد النقدي {cash_refund} أكبر من النقد المحصَّل على الفاتورة {collected_cash}",
+                        (
+                            f"الرد النقدي {cash_refund} أكبر من النقد المحصَّل على هذه الفاتورة "
+                            f"{collected_cash} — أعد التحصيل أو وافق على الرد النقدي صراحةً."
+                        ),
                     )
                 ]
             )
@@ -4446,6 +4449,7 @@ def compute_order_totals(order: SalesOrder) -> SalesOrder:
     return order
 
 
+@transaction.atomic
 def accept_quotation(quotation: SalesQuotation, *, created_by=None, branch=None) -> SalesQuotation:
     """قبول عرض سعر (مع التحقق من صلاحيته).
 
@@ -6831,6 +6835,7 @@ def save_counted_quantities(session: StockCountSession, *, counts, user=None) ->
     return session
 
 
+@transaction.atomic
 def submit_count_session(session: StockCountSession, *, created_by=None, branch=None) -> StockCountSession:
     """إرسال العدّ للمراجعة: كل البنود يجب أن تحمل كمية معدودة.
 
@@ -8842,6 +8847,7 @@ def reverse_stock_adjustment(adjustment, *, user=None, reason="", allow_count_se
                 stock.save(update_fields=["quantity"])
                 remaining -= take
             if line.batch_id:
+                # عكس زيادة: تُخصم الزيادة من رصيد التشغيلة كما خُصمت الطبقات.
                 batch = ProductBatch.objects.select_for_update().get(pk=line.batch_id)
                 batch.quantity -= needed
                 batch.save(update_fields=["quantity"])
@@ -8858,6 +8864,7 @@ def reverse_stock_adjustment(adjustment, *, user=None, reason="", allow_count_se
                 movement_date=reversal.adjustment_date,
             )
             if line.batch_id:
+                # عكس عجز: تعود الكمية المخصومة إلى التشغيلة.
                 batch = ProductBatch.objects.select_for_update().get(pk=line.batch_id)
                 batch.quantity += -diff
                 batch.save(update_fields=["quantity"])
@@ -8878,6 +8885,7 @@ def reverse_stock_adjustment(adjustment, *, user=None, reason="", allow_count_se
     return reversal
 
 
+@transaction.atomic
 def reverse_count_session(session, *, user=None, reason=""):
     """عكس جلسة جرد معتمدة: عكس تسويتها الناتجة وردّ أرصدة التشغيلات.
 
@@ -8888,7 +8896,6 @@ def reverse_count_session(session, *, user=None, reason=""):
     والجلسة تصير REVERSED فلا تُعتمد ولا تُعدّل بعدها.
     """
     from .models import StockAdjustment
-    from .tracking import set_batch_quantity
 
     locked = StockCountSession.objects.select_for_update().get(pk=session.pk)
     session.__dict__.update(locked.__dict__)
@@ -8924,16 +8931,9 @@ def reverse_count_session(session, *, user=None, reason=""):
         reason=f"عكس جلسة جرد {session.number}: {reason.strip()}",
         allow_count_session=True,
     )
-    # أرصدة التشغيلات: يُلغى أثر الجرد نفسه (المعدود − الدفتري) لا يُضبط
-    # الرصيد على رقم مطلق — حركة استلام أو صرف بعد الاعتماد تبقى قائمة.
-    for line in session.lines.select_related("batch").all():
-        if not line.batch_id or line.system_quantity is None or line.counted_quantity is None:
-            continue
-        delta = line.counted_quantity - line.system_quantity
-        if delta == 0:
-            continue
-        batch = line.batch
-        set_batch_quantity(batch, batch.quantity - delta)
+    # أرصدة التشغيلات: عكس التسوية نفسه يضيف فرق البند إلى رصيد التشغيلة
+    # (‏diff = الدفتري − المعدود)، فيرجع الرصيد لحالته قبل الجرد مع بقاء أي
+    # استلام أو صرف لاحق. ضبطها هنا مرة ثانية كان يضاعف الأثر.
     session.status = StockCountSession.Status.REVERSED
     session.save(update_fields=["status"])
     log_action(

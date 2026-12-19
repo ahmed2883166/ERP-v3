@@ -174,7 +174,15 @@ class NegativeTreasuryConfirmationRequired(Exception):
                 # (كود السبب، الرسالة) — بوابات الرد النقدي في المبيعات:
                 # لا حساب متأثر بعد، السبب هو ما يهم المستخدم.
                 parts.append(str(w[1]))
-        super().__init__("تحذير: هذا الترحيل سيُنزل رصيد الخزينة تحت الصفر — " + "؛ ".join(parts) + ". هل أنت متأكد؟")
+        if all(not isinstance(w, dict) for w in warnings):
+            # بوابات الرد النقدي: السبب ليس رصيد الخزينة، بل ما حُصّل على
+            # الفاتورة. نص «سيُنزل رصيد الخزينة تحت الصفر» كان يضلّل
+            # المستخدم وخزينته مموّلة.
+            super().__init__("تأكيد مطلوب: " + "؛ ".join(parts) + " هل تريد المتابعة؟")
+        else:
+            super().__init__(
+                "تحذير: هذا الترحيل سيُنزل رصيد الخزينة تحت الصفر — " + "؛ ".join(parts) + ". هل أنت متأكد؟"
+            )
 
     def __reduce__(self):
         # قابلية التسلسل (مشغّل اختبارات متوازٍ/عمليات فرعية).
@@ -638,6 +646,7 @@ def _lock_period_rows(company, dates):
     return fiscal_years, periods
 
 
+@transaction.atomic
 def _check_period_open(company: Company, entry_date):
     """التأكد أن تاريخ القيد داخل فترة مفتوحة (إن وُجدت فترات أصلًا).
 

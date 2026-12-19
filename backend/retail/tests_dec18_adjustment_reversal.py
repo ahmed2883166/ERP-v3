@@ -16,7 +16,13 @@ from warehouses.models import Warehouse
 class StockAdjustmentReversalTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user = make_company()
+        # مخزن فعلي دائم: `first()` قد ترجع None فتتعامل الاستلامات مع
+        # المخزن الافتراضي بينما التست يقرأ صفًا بمخزن لا وجود له.
         self.warehouse = Warehouse.objects.filter(company=self.company, branch=self.branch).first()
+        if self.warehouse is None:
+            self.warehouse = Warehouse.objects.create(
+                company=self.company, branch=self.branch, code="REV-WH1", name="مخزن أول", is_default=True
+            )
         self.product = Product.objects.create(
             company=self.company,
             name="صنف عكس",
@@ -76,6 +82,7 @@ class StockAdjustmentReversalTests(TestCase):
             product=self.product,
             warehouse=self.warehouse,
             source_type="stock_adjustment",
+            # الشجرة الحالية توسم طبقات الزيادة برقم المستند لا بمعرّفه.
             source_id=adjustment.number,
         ).aggregate(total=__import__("django.db.models", fromlist=["Sum"]).Sum("quantity"))["total"]
         self.assertEqual(remaining, Decimal("0"))

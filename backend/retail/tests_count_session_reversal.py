@@ -139,6 +139,7 @@ class CountSessionReversalTests(TestCase):
         # يمر على مسار التشغيلة، لا على receive_stock وحده).
         from retail.tracking import set_batch_quantity
 
+        self.batch.refresh_from_db()
         set_batch_quantity(self.batch, self.batch.quantity + Decimal("5"))
         self.batch.refresh_from_db()
         self.assertEqual(self.batch.quantity, Decimal("12"))

@@ -46,6 +46,7 @@ from decimal import Decimal
 from django.test import TestCase
 from rest_framework.test import APIClient
 
+from accounting.services import get_account
 from accounting.closing import close_fiscal_year, reopen_fiscal_year
 from accounting.services import post_journal, trial_balance
 from core.models import User
@@ -239,6 +240,13 @@ class FullYearCycleTests(TestCase):
         لمدة 12 شهرًا (استهلاك 100/شهر) — كلاهما مدفوع نقدًا في 1/1/2026."""
         seed_asset_categories(self.company)
         category = AssetCategory.objects.get(company=self.company, code="equipment")
+        # الوراثة من الجذر (١٩ ديسمبر): تسجيل أصل يرفض فئة بلا حسابات، فتُربط هنا.
+        category.asset_account = get_account(self.company, "1400")
+        category.accumulated_depreciation_account = get_account(self.company, "1410")
+        category.depreciation_expense_account = get_account(self.company, "6400")
+        category.disposal_gain_account = get_account(self.company, "4210")
+        category.disposal_loss_account = get_account(self.company, "6401")
+        category.save()
         accounts = resolve_asset_accounts(self.company, category=category)
         self.asset = Asset.objects.create(
             company=self.company,

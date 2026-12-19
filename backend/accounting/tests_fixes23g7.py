@@ -6,6 +6,7 @@ from decimal import Decimal
 from django.test import TestCase
 
 from accounting.closing import pre_close_check
+from accounting.services import get_account
 from accounting.tests import make_company
 from assets.models import Asset, AssetCategory, AssetImpairmentReversal
 from assets.services import resolve_asset_accounts, seed_asset_categories
@@ -97,6 +98,13 @@ class ClosingBlockersG7Tests(TestCase):
     def test_draft_impairment_reversal_blocks(self):
         seed_asset_categories(self.company)
         category = AssetCategory.objects.get(company=self.company, code="equipment")
+        # الوراثة من الجذر (١٩ ديسمبر): تسجيل أصل يرفض فئة بلا حسابات، فتُربط هنا.
+        category.asset_account = get_account(self.company, "1400")
+        category.accumulated_depreciation_account = get_account(self.company, "1410")
+        category.depreciation_expense_account = get_account(self.company, "6400")
+        category.disposal_gain_account = get_account(self.company, "4210")
+        category.disposal_loss_account = get_account(self.company, "6401")
+        category.save()
         asset = Asset.objects.create(
             company=self.company,
             branch=self.branch,

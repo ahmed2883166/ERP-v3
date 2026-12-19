@@ -146,22 +146,30 @@ class PayoutDraftFlowTests(LogisticsBase):
         self.assertTrue(serializer.is_valid(), serializer.errors)
 
     def test_insurance_release_draft_and_post(self):
-        from unittest.mock import patch
-
         from .services import create_insurance_release_draft
 
-        # الرصيد نفسه ليس موضوع الاختبار: يُثبَّت حتى يمر فحص الكفاية،
-        # والمهم أن المسودة لا تحرّك خزينة وأن الترحيل يمر بالبوابة.
-        with patch("logistics.services.insurance_balance", return_value=Decimal("3000")):
-            release = create_insurance_release_draft(
-                company=self.company,
-                branch=self.branch,
-                owner=self.owner,
-                amount=Decimal("1000"),
-                release_date=self.today,
-                treasury_account=self.treasury,
-                actor=self.admin,
-            )
+        # الرصيد نفسه ليس موضوع الاختبار، لكنه حقيقي لا مُموَّه: الترحيل
+        # يعيد فحص الكفاية داخل معاملته (حارس التزامن)، فالتمويه كان سيمرّر
+        # اختبارًا لا يشبه الواقع. تسوية مرحّلة باحتجاز 3000 تعطي الرصيد.
+        from .models import OwnerSettlement
+
+        OwnerSettlement.objects.create(
+            company=self.company,
+            branch=self.branch,
+            owner=self.owner,
+            settlement_date=self.today,
+            withholding_total=Decimal("3000"),
+            status=OwnerSettlement.Status.POSTED,
+        )
+        release = create_insurance_release_draft(
+            company=self.company,
+            branch=self.branch,
+            owner=self.owner,
+            amount=Decimal("1000"),
+            release_date=self.today,
+            treasury_account=self.treasury,
+            actor=self.admin,
+        )
         self.assertEqual(release.status, InsuranceRelease.Status.DRAFT)
         self.assertIsNone(release.treasury_transaction_id)
         self.treasury.refresh_from_db()

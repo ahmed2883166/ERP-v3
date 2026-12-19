@@ -426,10 +426,12 @@ export async function apiGet<T>(
 export const NEGATIVE_TREASURY_CODE =
   "negative_treasury_confirmation_required";
 export const BUDGET_OVERRUN_CODE = "budget_overrun_confirmation_required";
+export const NEGATIVE_PROFIT_CODE = "negative_profit_confirmation_required";
 
 const CONFIRM_HEADERS: Record<string, string> = {
   [NEGATIVE_TREASURY_CODE]: "X-Confirm-Negative-Treasury",
   [BUDGET_OVERRUN_CODE]: "X-Confirm-Budget-Overrun",
+  [NEGATIVE_PROFIT_CODE]: "X-Confirm-Negative-Profit",
 };
 
 async function withNegativeTreasuryConfirm<T>(

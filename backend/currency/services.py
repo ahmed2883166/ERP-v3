@@ -1124,7 +1124,8 @@ def settled_invoice_fx(
     """فرق عملة محقق عند سداد جزء من فاتورة أجنبية مخصصة صراحةً.
 
     القيمة الدفترية للجزء المسدد = (المتبقي بالأساسي الأصلي + فروق
-    إعادة التقييم التراكمية غير المعكوسة) بنسبة المبلغ الأجنبي
+    إعادة التقييم التراكمية غير المعكوسة − نصيب السداد السابق من الفرق
+    − نصيب المرتجعات السابقة من الفرق) بنسبة المبلغ الأجنبي
     المسدد إلى المتبقي الأجنبي. المبلغ الأجنبي المسدد من amount_fc
     الصريح إن وُجد، وإلا النقد المدفوع ÷ سعر الصرف الفعّال في تاريخ
     السداد. بلا سعر ولا مبلغ أجنبي صريح لا يمكن تحديد القيمة
@@ -1163,7 +1164,21 @@ def settled_invoice_fx(
         )
     fc_settled = min(fc_settled, remaining_fc)
     cumulative = _cumulative_invoice_difference(kind, invoice.pk)
-    carrying_before = _to_cents(remaining_base_original + cumulative - _settled_revaluation_portion(kind, invoice.pk))
+    # نصيب المرتجعات السابقة من فروق إعادة التقييم خرج معها: المرتجع
+    # خفّض الذمة بقيمته الدفترية لا بصافي المرتجع الأصلي. بلا طرحه هنا
+    # تُحسب القيمة الدفترية للمتبقي أعلى من الواقع، فيسجّل السداد فرقًا
+    # وهميًا ويبقى على 1100/2000 رصيد لا يقابله كشف ولا أعمار (البند ١٣).
+    if kind == "SALES":
+        from retail.services import _sales_returned_revaluation_portion
+
+        returned_portion = _sales_returned_revaluation_portion(invoice)
+    else:
+        from purchasing.services import _returned_revaluation_portion
+
+        returned_portion = _returned_revaluation_portion(invoice)
+    carrying_before = _to_cents(
+        remaining_base_original + cumulative - _settled_revaluation_portion(kind, invoice.pk) - returned_portion
+    )
     if fc_settled == remaining_fc:
         carrying_settled = carrying_before
         settled_original_base = remaining_base_original

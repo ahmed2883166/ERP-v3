@@ -22,9 +22,11 @@ from core.permissions import (
 from .models import Cheque
 from .serializers import (
     ChequeActionSerializer,
+    ChequeBounceFeeSerializer,
     ChequeClearSerializer,
     ChequeCreateSerializer,
     ChequeDepositSerializer,
+    ChequeReplaceSerializer,
     ChequeReverseClearanceSerializer,
     ChequeSerializer,
     ChequeUpdateSerializer,
@@ -32,6 +34,7 @@ from .serializers import (
 from .services import (
     bounce_cheque,
     cancel_cheque,
+    charge_bounce_fee,
     cheque_aging,
     clear_cheque,
     create_cheque,
@@ -40,6 +43,7 @@ from .services import (
     reverse_cheque_clearance,
     revert_cheque_action,
     refresh_due_cheques,
+    replace_cheque,
 )
 from django.db import transaction
 from django.utils import timezone
@@ -101,6 +105,10 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
         "deposit": ("cheques", "edit"),
         "clear": ("cheques", "post"),
         "bounce": ("cheques", "reverse"),
+        # الاستبدال إنشاء شيك جديد — صلاحية الإنشاء تكفي.
+        "replace": ("cheques", "create"),
+        # الرسوم صرف من الخزينة — صلاحية الترحيل.
+        "fee": ("cheques", "post"),
         "reverse_clearance": ("cheques", "reverse"),
         "revert_action": ("cheques", "reverse"),
         # CHQ-02: إلغاء الشيك يعكس أثره المحاسبي، فيحتاج صلاحية العكس لا التعديل.
@@ -324,6 +332,41 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
             base_queryset=base,
         )
         return Response(report)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def fee(self, request, pk=None):
+        """رسوم ارتداد يخصمها البنك: صرف من الخزينة على حساب مصروف."""
+        cheque = self.get_object()
+        data = _validated(ChequeBounceFeeSerializer, request)
+        movement = charge_bounce_fee(
+            cheque,
+            user=request.user,
+            active_branch=self.get_active_branch(),
+            **data,
+        )
+        return Response(
+            {
+                "transaction": movement.pk,
+                "journal_entry": movement.journal_entry_id,
+                "amount": str(movement.amount),
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def replace(self, request, pk=None):
+        """استبدال شيك مرتد بورقة جديدة مرتبطة به في الملاحظات."""
+        cheque = self.get_object()
+        data = _validated(ChequeReplaceSerializer, request)
+        replacement = replace_cheque(
+            cheque,
+            user=request.user,
+            active_branch=self.get_active_branch(),
+            **data,
+        )
+        return Response(ChequeSerializer(replacement).data, status=status.HTTP_201_CREATED)
 
     def _due_page(self, request):
         """صفحة نتيجة «مستحق»: (page, page_size) من نفس حدود تصفح المشروع."""

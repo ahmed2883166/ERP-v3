@@ -29,7 +29,8 @@ from accounting.services import reverse_journal
 from audit.services import log_action
 from core.dates_ar import fmt_date_ar
 from core.permissions import assert_treasury_in_branch
-from treasury.models import TreasuryAccount
+from treasury.services import post_treasury_transaction
+from treasury.models import TreasuryAccount, TreasuryTransaction
 
 from .models import Cheque, ChequeClearance
 
@@ -1019,6 +1020,148 @@ def cheque_aging(company, *, as_of_date=None, branch=None, kind=None, base_query
         "grand_total": grand_total,
         "open_count": open_count,
     }
+
+
+@transaction.atomic
+def charge_bounce_fee(
+    cheque,
+    *,
+    amount,
+    expense_account,
+    treasury_account=None,
+    fee_date=None,
+    user=None,
+    active_branch=None,
+):
+    """رسوم ارتداد يخصمها البنك على الشيك المرتد — صرف من الخزينة.
+
+    الرسوم ليست دَينًا على العميل ولا تخفيضًا لمبلغ الشيك: هي مصروف
+    بنكي يتحمله هو. تُسجَّل حركة خزينة (صرف) بحساب مصروف يختاره
+    المحاسب — الدليل الافتراضي بلا حساب «مصروفات بنكية» مخصص، وفرض
+    حساب واحد كان سيرحّل رسوم كل بنك على بند لا يخصه. القيد يُوسم
+    بمصدره (`cheque_bounce_fee` + رقم الشيك) فيظهر في دفتر الشيك
+    وفي دفتر الحركة معًا.
+    """
+    Cheque.objects.select_for_update().get(pk=cheque.pk)
+    cheque.refresh_from_db()
+    _assert_cheque_in_scope(cheque, active_branch)
+    if cheque.status not in (Cheque.Status.BOUNCED, Cheque.Status.CANCELLED):
+        raise ValueError(f"رسوم الارتداد تُسجَّل على شيك مرتد — حالة الشيك {cheque.get_status_display()}.")
+    fee = _money(amount, label="رسوم الارتداد")
+    if fee <= 0:
+        raise ValueError("رسوم الارتداد يجب أن تكون أكبر من صفر.")
+    if expense_account is None:
+        raise ValueError("حساب المصروف الذي تتحمله الرسوم مطلوب.")
+    if expense_account.company_id != cheque.company_id:
+        raise ValueError("حساب المصروف لا ينتمي إلى شركة الشيك.")
+    account = treasury_account or cheque.treasury_account
+    if account is None:
+        raise ValueError("حدّد حساب الخزينة الذي خصم الرسوم.")
+    if account.company_id != cheque.company_id:
+        raise ValueError("حساب الخزينة لا ينتمي إلى شركة الشيك.")
+    assert_treasury_in_branch(account, active_branch)
+    day = fee_date or cheque.action_date or timezone.localdate()
+    if isinstance(day, str):
+        from django.utils.dateparse import parse_date
+
+        parsed = parse_date(day)
+        if parsed is None:
+            raise ValueError("تاريخ الرسوم غير صحيح.")
+        day = parsed
+    movement = post_treasury_transaction(
+        company=cheque.company,
+        treasury_account=account,
+        kind=TreasuryTransaction.Kind.PAYMENT,
+        amount=fee,
+        transaction_date=day,
+        description=f"رسوم ارتداد شيك {cheque.cheque_number} — {cheque.bank_name}",
+        counterpart_account=expense_account,
+        created_by=user,
+        branch=cheque.branch,
+        journal_source_type="cheque_bounce_fee",
+        journal_source_id=str(cheque.pk),
+    )
+    log_action(
+        user=user,
+        company=cheque.company,
+        action="post",
+        resource_type="cheque",
+        object_id=cheque.pk,
+        label=f"شيك {cheque.cheque_number} — {cheque.amount}",
+        details={
+            "kind": "bounce_fee",
+            "amount": str(fee),
+            "expense_account": expense_account.code,
+            "treasury_account": account.name,
+            "journal": movement.journal_entry.number if movement.journal_entry_id else "",
+        },
+    )
+    return movement
+
+
+@transaction.atomic
+def replace_cheque(
+    cheque,
+    *,
+    cheque_number,
+    bank_name=None,
+    amount=None,
+    issue_date=None,
+    due_date=None,
+    notes="",
+    user=None,
+    active_branch=None,
+):
+    """شيك بديل لشيك مرتد: شيك جديد مرتبط بالأصل في ملاحظات الاثنين.
+
+    الارتداد يُغلق الشيك القديم بلا قيد (أو يعكس تحصيله)، ولا يبقى في
+    النظام ما يربط الورقة البديلة بالأصل — فيصير للعميل/المورد ورقتان
+    بلا صلة، وتضيع متابعة «هل استُبدل الشيك فعلًا». الشيك البديل مستند
+    جديد كامل الأثر (بلا قيد حتى التحصيل)، والربط نصّي في الملاحظات
+    حتى لا يُضاف حقل يحتاج هجرة على بيانات قائمة.
+    """
+    Cheque.objects.select_for_update().get(pk=cheque.pk)
+    cheque.refresh_from_db()
+    _assert_cheque_in_scope(cheque, active_branch)
+    if cheque.status != Cheque.Status.BOUNCED:
+        raise ValueError(f"لا يمكن استبدال شيك حالته {cheque.get_status_display()} — الاستبدال للشيك المرتد.")
+    amount = cheque.amount if amount in (None, "") else amount
+    issue_date = issue_date or timezone.localdate()
+    due_date = due_date or issue_date
+    replacement = create_cheque(
+        company=cheque.company,
+        kind=cheque.kind,
+        cheque_number=cheque_number,
+        bank_name=bank_name or cheque.bank_name,
+        amount=amount,
+        issue_date=issue_date,
+        due_date=due_date,
+        customer=cheque.customer,
+        supplier=cheque.supplier,
+        related_invoice_id=cheque.related_invoice_id or None,
+        related_invoice_number=cheque.related_invoice_number,
+        treasury_account=cheque.treasury_account,
+        notes=notes,
+        branch=cheque.branch,
+        created_by=user,
+    )
+    stamp = f"استُبدل بالشيك رقم {replacement.cheque_number}"
+    old_notes = (cheque.notes or "").strip()
+    cheque.notes = f"{old_notes}\n{stamp}".strip() if old_notes else stamp
+    cheque.save(update_fields=["notes"])
+    link = f"بديل للشيك رقم {cheque.cheque_number} المرتد"
+    replacement.notes = f"{link}\n{notes}".strip() if notes else link
+    replacement.save(update_fields=["notes"])
+    log_action(
+        user=user,
+        company=cheque.company,
+        action="create",
+        resource_type="cheque",
+        object_id=replacement.pk,
+        label=f"شيك {replacement.cheque_number} — {replacement.amount}",
+        details={"replaces": cheque.cheque_number, "replaced_cheque_id": cheque.pk},
+    )
+    return replacement
 
 
 def due_cheques(company):

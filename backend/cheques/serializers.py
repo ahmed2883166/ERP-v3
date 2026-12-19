@@ -4,12 +4,40 @@ from decimal import Decimal
 
 from rest_framework import serializers
 
+from accounting.models import ChartOfAccount
 from core.serializers import CompanyScopedRelatedFieldsMixin
 from partners.models import Customer, Supplier
 from treasury.models import TreasuryAccount
 
 from .models import Cheque
 from .services import BANK_NAME_MAX, CHEQUE_NUMBER_MAX, INVOICE_NUMBER_MAX
+
+
+class ChequeBounceFeeSerializer(serializers.Serializer):
+    """رسوم ارتداد: مبلغ، حساب المصروف، وحساب الخزينة الذي خصمها (اختياري)."""
+
+    amount = serializers.DecimalField(max_digits=15, decimal_places=2, min_value=Decimal("0.01"))
+    expense_account = serializers.PrimaryKeyRelatedField(queryset=ChartOfAccount.objects.all())
+    treasury_account = serializers.PrimaryKeyRelatedField(
+        queryset=TreasuryAccount.objects.all(), required=False, allow_null=True
+    )
+    fee_date = serializers.DateField(required=False)
+
+
+class ChequeReplaceSerializer(serializers.Serializer):
+    """شيك بديل لشيك مرتد — بيانات الورقة الجديدة وحدها.
+
+    بقية الحقول (النوع، الطرف، حساب البنك، الفرع، الفاتورة المرتبطة)
+    تُنسخ من الشيك المرتد: البديل ورقة أخرى للالتزام نفسه، فلا تُكتب
+    يدويًا وتُخطئ. الحقول الاختيارية هنا تُترك فارغة فتُنسخ أيضًا.
+    """
+
+    cheque_number = serializers.CharField(max_length=CHEQUE_NUMBER_MAX)
+    bank_name = serializers.CharField(max_length=BANK_NAME_MAX, required=False, allow_blank=True)
+    amount = serializers.DecimalField(max_digits=15, decimal_places=2, required=False, min_value=Decimal("0.01"))
+    issue_date = serializers.DateField(required=False)
+    due_date = serializers.DateField(required=False)
+    notes = serializers.CharField(required=False, allow_blank=True, max_length=4000)
 
 
 class ChequeSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):

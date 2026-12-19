@@ -2131,6 +2131,7 @@ def post_sales_invoice(
     # من المخزون كالمعتاد (تكلفته من 1200).
     from .tracking import (
         consume_batch,
+        pick_batch_fefo,
         sell_serials,
         validate_batch_for_sale,
         validate_serials_for_sale,
@@ -2182,6 +2183,19 @@ def post_sales_invoice(
         if qty_to_consume > 0:
             tracking = line.product.tracking_mode
             if tracking == Product.TrackingMode.BATCH:
+                if line.batch_id is None:
+                    # بند بلا تشغيلة: FEFO — أقدم تشغيلة سارية بتاريخ المستند
+                    # تكفي الكمية. البند يحمل تشغيلة واحدة، فما لا تكفيه
+                    # تشغيلة واحدة يُرفض برسالة تسمّي التشغيلات (لا شقّ صامت
+                    # للبند ولا صرف من تشغيلة منتهية).
+                    line.batch = pick_batch_fefo(
+                        company=invoice.company,
+                        branch=invoice.branch,
+                        product=line.product,
+                        quantity=qty_to_consume,
+                        on_date=invoice.invoice_date,
+                    )
+                    line.save(update_fields=["batch"])
                 validate_batch_for_sale(
                     line.batch,
                     product=line.product,

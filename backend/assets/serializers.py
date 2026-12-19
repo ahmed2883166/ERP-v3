@@ -373,6 +373,10 @@ class AssetSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializ
 
     def validate(self, attrs):
         instance = getattr(self, "instance", None)
+        if instance is None and attrs.get("name_ar"):
+            # الاسم مولّد من الفئة والمميّز والكود: قيمة مكتوبة تُرفض صراحة
+            # بدل ما تُحفظ بصمت ثم تُستبدل بالاسم المولّد.
+            raise serializers.ValidationError({"name_ar": "اسم الأصل يُولَّد تلقائيًا من الفئة والمميّز — لا يُكتب يدويًا."})
         validate_asset_account_kinds(attrs, instance, self.context.get("company"))
         category = attrs.get("category", getattr(instance, "category", None))
         if category is not None and category.has_children:

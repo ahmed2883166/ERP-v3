@@ -96,3 +96,40 @@ class TotalUnitsNullTests(AssetsTestBase):
         )
         self.assertEqual(switched.status_code, 400, switched.content)
         self.assertIn("total_units", switched.data)
+
+
+class AssetNameEditingTests(AssetsTestBase):
+    def test_generated_name_can_be_edited_and_survives_until_category_changes(self):
+        resp = self.client.post(
+            f"/api/assets/assets/?company={self.company.id}",
+            {
+                "branch": self.branch.id,
+                "category": self._category().id,
+                "acquisition_date": str(ACQUISITION_DATE),
+                "original_cost": "1000",
+                "salvage_value": "0",
+                "useful_life_months": 12,
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        asset_id = resp.data["id"]
+        generated = Asset.objects.get(pk=asset_id).name_ar
+        self.assertTrue(generated)
+
+        renamed = self.client.patch(
+            f"/api/assets/assets/{asset_id}/?company={self.company.id}",
+            {"name_ar": "ماكينة تغليف الخط الثاني"},
+            format="json",
+        )
+        self.assertEqual(renamed.status_code, 200, renamed.content)
+        self.assertEqual(Asset.objects.get(pk=asset_id).name_ar, "ماكينة تغليف الخط الثاني")
+
+        # تغيير التمييز يعيد توليد الاسم — الاسم الحر لا يمنع التوليد.
+        recomposed = self.client.patch(
+            f"/api/assets/assets/{asset_id}/?company={self.company.id}",
+            {"distinguisher": "A-12"},
+            format="json",
+        )
+        self.assertEqual(recomposed.status_code, 200, recomposed.content)
+        self.assertIn("A-12", Asset.objects.get(pk=asset_id).name_ar)

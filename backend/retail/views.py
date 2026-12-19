@@ -1719,6 +1719,7 @@ class StockAdjustmentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
         "partial_update": ("retail", "edit"),
         "destroy": ("retail", "delete"),
         "post": ("retail", "approve"),
+        "reverse": ("retail", "approve"),
     }
 
     def get_queryset(self):
@@ -1812,6 +1813,20 @@ class StockAdjustmentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
         except (TypeError, ValueError) as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(adjustment).data)
+
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        """عكس تسوية مرحّلة بمستند عكسي مرتبط (M-089)."""
+        from .serializers import StockAdjustmentReverseSerializer
+        from .services import reverse_stock_adjustment
+
+        adjustment = self.get_object()
+        try:
+            reason = _validated(StockAdjustmentReverseSerializer, request).get("reason", "")
+            reversal = reverse_stock_adjustment(adjustment, user=request.user, reason=reason)
+        except (TypeError, ValueError) as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(reversal).data, status=status.HTTP_201_CREATED)
 
 
 class PosSessionViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
@@ -2023,6 +2038,7 @@ class StockCountSessionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.M
         "submit_count": ("retail", "edit"),
         "approve": ("retail", "approve"),
         "cancel": ("retail", "edit"),
+        "reverse": ("retail", "approve"),
         "variances": RETAIL_READ,
         "add_line": ("retail", "edit"),
     }
@@ -2192,6 +2208,23 @@ class StockCountSessionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.M
                 "adjustment_number": session.adjustment.number if session.adjustment_id else None,
             }
         )
+
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        """عكس جلسة جرد معتمدة: التسوية الناتجة + أرصدة التشغيلات معًا."""
+        session = self.get_object()
+        from .services import reverse_count_session
+
+        try:
+            reverse_count_session(
+                session,
+                user=request.user,
+                reason=str(_validated(StockCountApproveSerializer, request).get("reason") or "").strip(),
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        session.refresh_from_db()
+        return Response(self.get_serializer(session).data)
 
     @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):

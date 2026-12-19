@@ -1710,6 +1710,10 @@ class InsuranceReleaseCreateSerializer(CompanyScopedRelatedFieldsMixin, serializ
     amount = serializers.DecimalField(max_digits=14, decimal_places=2, min_value=Decimal("0.01"))
     release_date = serializers.DateField(required=False, allow_null=True)
     notes = serializers.CharField(required=False, allow_blank=True, default="")
+    # صرف التأمين كمسودة: نفس حقل الدفعة المقدمة، وكان الفرع في الشاشة
+    # يقرأه قبل التحقق فلا يصل إليه أبدًا (مسار ميت). إعلانه هنا يجعله
+    # مقبولًا ويُرحَّل عبر post_document بعد المراجعة.
+    as_draft = serializers.BooleanField(required=False, default=False)
 
     def validate(self, attrs):
         company = self._company()

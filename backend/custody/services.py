@@ -257,6 +257,17 @@ def settle_custody(
     today = clock_today()
     if settlement_date > today:
         raise ValidationError(f"تاريخ التسوية ({settlement_date}) مستقبلي — سوِّ العهدة بتاريخ اليوم ({today}) أو أقدم.")
+    # تسوية رجعية قبل تسوية سابقة على نفس العهدة: تُرحَّل حركة نقد بتاريخ
+    # يسبق حركة مسجلة بعده، فيُعاد كتابة خط زمن النقد وتظهر العهدة كأنها
+    # سُوّيت قبل أن يُصرف منها (TRE-12). التسوية التالية تُؤرَّخ بعد السابقة.
+    previous = (
+        locked.settlements.filter(status=CustodySettlement.Status.POSTED).order_by("-settlement_date", "-id").first()
+    )
+    if previous is not None and settlement_date < previous.settlement_date:
+        raise ValidationError(
+            f"تاريخ التسوية ({settlement_date}) يسبق تسوية سابقة على نفس العهدة "
+            f"({previous.settlement_date}) — سوِّ بتاريخ التسوية السابقة أو بعده."
+        )
     returned = _money(returned_amount or ZERO)
     if returned < 0:
         raise ValidationError("المبلغ المرتجع لا يمكن أن يكون سالبًا.")

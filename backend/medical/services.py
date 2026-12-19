@@ -324,6 +324,10 @@ def create_visit(
     # حدود الفرع: فرع المستخدم، وفرع الطبيب والمريض نفسه — تُفحص في
     # الخدمة لا في الواجهة وحدها فلا يدخلها مسار آخر.
     assert_visit_branch_scope(branch=branch, doctor=doctor, scope=branch_scope)
+    # MED-M9: زيارة بتاريخ فترة مقفلة تُقبل ثم لا يمكن فوترتها ولا صرف
+    # روشتتها — تُرفض من المصدر.
+    if visit_date is not None and not period_open_for(company, visit_date):
+        raise ValueError("تاريخ الزيارة في فترة محاسبية مقفلة — سجّل الزيارة في فترة مفتوحة.")
     if appointment is not None:
         locked = Appointment.objects.select_for_update().get(pk=appointment.pk)
         if locked.status not in APPOINTMENT_ACTIVE:
@@ -927,6 +931,14 @@ def create_visit_invoice(
     examination_fee = _money(examination_fee)
     if examination_fee < 0:
         raise ValueError("رسوم الكشف لا يمكن أن تكون سالبة.")
+    # MED-M8: فاتورة بتاريخ قبل الزيارة كانت تُقبل، فيُقبض عن خدمة لم تقع
+    # بعد ويسبق الإيرادُ الخدمةَ في الدفاتر.
+    if isinstance(invoice_date, str):
+        invoice_date = datetime.date.fromisoformat(invoice_date)
+    if invoice_date is not None and visit.visit_date is not None and invoice_date < visit.visit_date:
+        raise ValueError(
+            f"تاريخ الفاتورة ({invoice_date}) قبل تاريخ الزيارة ({visit.visit_date}) — لا تُفوتر خدمة قبل وقوعها."
+        )
     # فحص «نتيجته جاهزة» بلا نص ولا مرفق (بيانات قديمة/إنشاء مباشر)
     # لا يُفوتر حتى تُسجَّل نتيجته فعلًا.
     for order in visit.lab_orders.filter(status=LabOrder.Status.RESULT_READY).order_by("id"):

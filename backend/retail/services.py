@@ -8937,6 +8937,7 @@ def _reverse_receipt_advance(advance, *, created_by=None):
     return advance
 
 
+@transaction.atomic
 def reverse_customer_receipt(receipt: CustomerReceipt, *, created_by=None) -> CustomerReceipt:
     """عكس إيصال تحصيل: القيد وحركة الخزينة والمستند معًا.
 

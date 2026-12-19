@@ -2776,8 +2776,13 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
             (c.remaining for c in custodies_qs.exclude(status=DriverCustody.Status.REVERSED)),
             ZERO,
         )
+        # المسودة لم تُصرف بعد ولا قيد لها: عدّها مستحقًا كان يُظهر على
+        # صاحب العربية دينًا لم يقبضه (T-06).
         advances_remaining = sum(
-            (a.remaining for a in advances_qs.exclude(status=OwnerAdvance.Status.REVERSED)),
+            (
+                a.remaining
+                for a in advances_qs.exclude(status__in=(OwnerAdvance.Status.DRAFT, OwnerAdvance.Status.REVERSED))
+            ),
             ZERO,
         )
         owner_balances.append(
@@ -2786,7 +2791,9 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
                 "owner_id": owner.pk,
                 "name": owner.name,
                 "unsettled_entitlement": str(money(unsettled)),
-                "insurance_balance": str(insurance_balance(owner, company)),
+                # تقرير لفترة ماضية يعرض رصيد التأمين بتاريخ نهايتها لا رصيد
+                # اليوم (T-06).
+                "insurance_balance": str(insurance_balance(owner, company, as_of=date_to)),
                 "open_claims": str(money(claims_open)),
                 "claims_remaining": str(money(claims_open)),
                 "custody_remaining": str(money(custody_remaining)),

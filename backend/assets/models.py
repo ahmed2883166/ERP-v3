@@ -24,6 +24,11 @@ from core.clock import today as clock_today
 MONEY = {"max_digits": 15, "decimal_places": 2}
 
 
+def _raise_cycle(message: str):
+    """خطأ الدورة الافتراضي في مسار الحفظ المباشر: رسالة عربية واضحة."""
+    raise ValueError(message)
+
+
 class AssetCategory(models.Model):
     """فئة أصل (أراضٍ، مبانٍ، سيارات...) مع حسابات افتراضية اختيارية."""
 
@@ -98,14 +103,52 @@ class AssetCategory(models.Model):
     def __str__(self):
         return f"{self.code} — {self.name_ar}"
 
+    # أقصى عمق مقبول لشجرة التصنيفات: أبعد من كده دورة لا شجرة.
+    MAX_DEPTH = 20
+
+    def assert_no_cycle(self, parent=None, *, error=_raise_cycle):
+        """يرفض الدورة في الشجرة: الفئة تحت نفسها أو تحت فرع منها.
+
+        الفحص هنا لأن ``clean()`` وحدها لا تُنادى من كل مسار حفظ
+        (السيريالايزر وadmin بيحفظوا بلا full_clean)، فدورة واحدة تكفي
+        لتحويل الشجرة إلى حلقة لا نهائية. تُنادى من ``save()`` ومن
+        ``validate()`` في السيريالايزر معًا.
+        """
+        target = parent if parent is not None else (self.parent if self.parent_id else None)
+        if target is None:
+            return
+        if target.company_id != self.company_id:
+            raise error("الفئة الأعلى يجب أن تتبع نفس الشركة.")
+        if self.pk and target.pk == self.pk:
+            raise error("مش ممكن تحط الفئة تحت نفسها أو تحت فرع منها.")
+        if not self.pk:
+            return
+        node, guard = target, 0
+        while node is not None and guard <= self.MAX_DEPTH:
+            if node.pk == self.pk:
+                raise error("مش ممكن تحط الفئة تحت نفسها أو تحت فرع منها.")
+            node = node.parent
+            guard += 1
+
     def ancestors(self):
-        """سلسلة الفئة من الجذر حتى نفسها (بحماية من حلقة لا نهائية)."""
+        """سلسلة الفئة من الجذر حتى نفسها."""
         chain, node, guard = [], self, 0
-        while node is not None and guard < 20:
+        while node is not None and guard <= self.MAX_DEPTH:
             chain.append(node)
             node = node.parent
             guard += 1
+        if guard > self.MAX_DEPTH:
+            raise ValueError(
+                "شجرة تصنيفات الأصول فيها دورة (فئة أبوها في نسلها) — صحّح علاقة «الفئة الأعلى» قبل استخدام التصنيف."
+            )
         return list(reversed(chain))
+
+    def save(self, *args, **kwargs):
+        # كل مسار حفظ (سيريالايزر، admin، سكربت) يمرّ من هنا — فحص الدورة
+        # لا يعتمد على full_clean التي لا تُنادى تلقائيًا.
+        if self.parent_id:
+            self.assert_no_cycle()
+        return super().save(*args, **kwargs)
 
     @property
     def path_label(self) -> str:
@@ -119,17 +162,7 @@ class AssetCategory(models.Model):
     def clean(self):
         super().clean()
         if self.parent_id:
-            if self.pk and self.parent_id == self.pk:
-                raise ValidationError({"parent": "الفئة لا تكون أعلى من نفسها."})
-            if self.parent.company_id != self.company_id:
-                raise ValidationError({"parent": "الفئة الأعلى يجب أن تتبع نفس الشركة."})
-            if self.pk:
-                node, guard = self.parent, 0
-                while node is not None and guard < 20:
-                    if node.pk == self.pk:
-                        raise ValidationError({"parent": "الفئة الأعلى لا تكون من نسل هذه الفئة."})
-                    node = node.parent
-                    guard += 1
+            self.assert_no_cycle(error=lambda message: ValidationError({"parent": message}))
         for field in (
             "asset_account",
             "accumulated_depreciation_account",

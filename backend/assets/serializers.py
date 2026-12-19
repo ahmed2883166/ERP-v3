@@ -33,6 +33,8 @@ from .models import (
 )
 from .services import (
     ASSET_ACCOUNT_FIELDS,
+    category_subtree_has_assets,
+    inherited_asset_accounts,
     missing_asset_category_accounts,
     monthly_amount,
     resolve_asset_accounts,
@@ -130,14 +132,56 @@ class AssetCategorySerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
     def validate(self, attrs):
         company = self.context.get("company")
         instance = getattr(self, "instance", None)
+        parent = attrs.get("parent", getattr(instance, "parent", None))
+        if parent is not None:
+            probe = instance if instance is not None else AssetCategory(company=company or parent.company)
+            probe.company = company or parent.company
+            # الدورة تُرفض هنا كمان: clean() لا تُنادى من مسار الحفظ في
+            # السيريالايزر، ودورة واحدة تحوّل الشجرة لحلقة لا نهائية.
+            probe.assert_no_cycle(parent, error=lambda message: serializers.ValidationError({"parent": message}))
+        self._refuse_orphaning_clear(attrs, instance, parent)
         return validate_asset_account_kinds(attrs, instance, company)
+
+    def _refuse_orphaning_clear(self, attrs, instance, parent):
+        """مسح حساب من فئة وعليها أصول مسموح فقط لو فيه حساب أعلى يورّثها.
+
+        المسح بلا وارث يترك الأصول القديمة على الحساب القديم والأصول الجديدة
+        مرفوضة (فئة غير مربوطة) — أي نفس النوع بمعالجة محاسبية مختلفة. هنا
+        يُرفض المسح برسالة تسمّي الحساب والفئة بدل ما يمرّ صامتًا.
+        """
+        if instance is None:
+            return
+        cleared = [
+            field
+            for field in ASSET_ACCOUNT_FIELDS
+            if field in attrs and attrs[field] is None and getattr(instance, f"{field}_id", None) is not None
+        ]
+        if not cleared or not category_subtree_has_assets(instance):
+            return
+        probe = AssetCategory(company=instance.company, parent=parent)
+        for field in ASSET_ACCOUNT_FIELDS:
+            setattr(probe, field, attrs.get(field, getattr(instance, field)))
+        inherited = inherited_asset_accounts(probe)
+        for field in cleared:
+            if field in inherited:
+                continue
+            label = _ASSET_ACCOUNT_KINDS[field][1]
+            raise serializers.ValidationError(
+                {
+                    field: f"مش ممكن تمسح «{label}» من الفئة «{instance.name_ar}»: "
+                    "مفيش حساب أعلى يورّثها، وفيه أصول مسجّلة عليها هتفضل على الحساب القديم — "
+                    "اربط حسابًا بديلًا أو اربط الفئة الأعلى الأول."
+                }
+            )
 
     def update(self, instance, validated_data):
         """تعديل حسابات الفئة يُزامن الأصول التي ورثتها (لا المحددة يدويًا)."""
         before = {field: getattr(instance, f"{field}_id", None) for field in ASSET_ACCOUNT_FIELDS}
         category = super().update(instance, validated_data)
         changed = any(before[field] != getattr(category, f"{field}_id", None) for field in ASSET_ACCOUNT_FIELDS)
-        if changed and category.assets.exists():
+        if changed:
+            # المزامنة تنزل على الشجرة كلها: فرع بلا حساب خاص بيرث من الأب،
+            # فتغيير حساب الأب لازم يوصل لأصول الفروع الوارثة كمان.
             category._accounts_sync = sync_category_accounts_to_assets(category)
         return category
 

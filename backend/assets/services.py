@@ -308,31 +308,70 @@ def resolve_asset_accounts(company, category=None, explicit=None):
     return result
 
 
+def _descendant_categories(category):
+    """كل فروع الفئة في الشجرة (كل المستويات) — بحدّ عمق يحمي من دورة."""
+    seen = {category.pk}
+    found, frontier, guard = [], list(category.children.all()), 0
+    while frontier and guard <= AssetCategory.MAX_DEPTH:
+        for node in frontier:
+            if node.pk in seen:
+                continue
+            seen.add(node.pk)
+            found.append(node)
+        frontier = [child for node in frontier for child in node.children.all() if child.pk not in seen]
+        guard += 1
+    return found
+
+
+def category_subtree_has_assets(category) -> bool:
+    """هل فيه أصول مسجّلة على الفئة أو على أي فرع تحتها؟"""
+    return any(node.assets.exists() for node in [category, *_descendant_categories(category)])
+
+
+def _effective_category_accounts(category):
+    """حسابات الفئة الفعّالة: حسابها لو مربوط، وإلا الموروث من أعلى الشجرة."""
+    effective = {field: getattr(category, field, None) for field in ASSET_ACCOUNT_FIELDS}
+    inherited = inherited_asset_accounts(category)
+    for field in ASSET_ACCOUNT_FIELDS:
+        if effective[field] is None and field in inherited:
+            effective[field] = inherited[field][0]
+    return effective
+
+
 def sync_category_accounts_to_assets(category, *, force=False):
-    """مزامنة حسابات الفئة على أصولها بعد تغييرها.
+    """مزامنة حسابات الفئة على أصولها وعلى أصول فروعها الوارثة.
 
     الأصل الذي ورث حسابات فئته (accounts_source = CATEGORY) يُحدَّث تلقائيًا،
     والأصل الذي ضبط حساباته بنفسه (MANUAL) لا يُمسّ إلا بـ force=True —
-    فلا يضيع اختيار صريح بلا علم صاحبه. يعيد {updated, skipped, total}.
+    فلا يضيع اختيار صريح بلا علم صاحبه.
+
+    النزول على الشجرة كله مقصود: الفرع الذي لا حساب له يرث من أبيه، فتغيير
+    حساب الأب لازم يوصل لأصول الفرع كذلك — وإلا بقيت أصول الفرع على الحساب
+    القديم وأصول جديدة على الجديد: معالجة محاسبية مختلفة لنفس النوع. الفرع
+    المربوط بحسابه الخاص يكسب حسابه هو، فما يتأثرش بتغيير الأب.
+    يعيد {updated, skipped, total} على مستوى الشجرة.
     """
     fields = list(ASSET_ACCOUNT_FIELDS)
-    inherited = category.assets.filter(accounts_source=Asset.AccountsSource.CATEGORY)
-    manual = category.assets.exclude(accounts_source=Asset.AccountsSource.CATEGORY)
-    if force:
-        inherited = category.assets.all()
-        manual = category.assets.none()
-    updated = 0
-    for asset in inherited:
-        changed = []
-        for field in fields:
-            account = getattr(category, field, None)
-            if account is not None and getattr(asset, f"{field}_id") != account.pk:
-                setattr(asset, field, account)
-                changed.append(field)
-        if changed:
-            asset.save(update_fields=changed)
-            updated += 1
-    return {"updated": updated, "skipped": manual.count(), "total": category.assets.count()}
+    updated = skipped = total = 0
+    for node in [category, *_descendant_categories(category)]:
+        effective = _effective_category_accounts(node)
+        if force:
+            targets = node.assets.all()
+        else:
+            targets = node.assets.filter(accounts_source=Asset.AccountsSource.CATEGORY)
+            skipped += node.assets.exclude(accounts_source=Asset.AccountsSource.CATEGORY).count()
+        total += node.assets.count()
+        for asset in targets:
+            changed = []
+            for field in fields:
+                account = effective[field]
+                if account is not None and getattr(asset, f"{field}_id") != account.pk:
+                    setattr(asset, field, account)
+                    changed.append(field)
+            if changed:
+                asset.save(update_fields=changed)
+                updated += 1
+    return {"updated": updated, "skipped": skipped, "total": total}
 
 
 def next_asset_code(company) -> str:

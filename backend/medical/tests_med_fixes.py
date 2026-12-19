@@ -1,14 +1,16 @@
 """إيراد زيارات اليوم الفعلي + منع حجزين متزامنين لنفس الطبيب (M5)."""
 
+import datetime
 import threading
 from decimal import Decimal
 
 from django.db import connection
-from django.test import TransactionTestCase
+from django.test import TransactionTestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
 from accounting.services import get_account
+from core.clock import today as clock_today
 from hr.models import Employee
 from reports.services import dashboard_summary
 
@@ -56,6 +58,7 @@ class TodayVisitRevenueTests(MedicalBase):
         self.assertEqual(Decimal(summary["medical_today"]["visit_revenue"]), Decimal("10000.00"))
 
 
+@override_settings(TEST_TODAY=datetime.date(2026, 12, 5))  # الموعد المثبَّت في التست 2026-12-05
 class ConcurrentAppointmentTests(TransactionTestCase):
     serialized_rollback = True
 
@@ -66,7 +69,7 @@ class ConcurrentAppointmentTests(TransactionTestCase):
             code="DOC-1",
             full_name_ar="د. أحمد علي",
             branch=self.branch,
-            hire_date=timezone.localdate(),
+            hire_date=clock_today(),
         )
         self.patient = Patient.objects.create(company=self.company, name="محمد أحمد")
 

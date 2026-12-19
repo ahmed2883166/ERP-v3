@@ -35,3 +35,9 @@ install-answer.ini
 
 # حالة وقت تشغيل: يكتبها license_gate (آخر يوم شوهد) — ليست مصدرًا
 license/.license-clock.json
+
+# مخلفات دمج/باتشات: لا تُرفع أبدًا (كانت ١٠ ملفات .orig على فرعين قديمين)
+*.orig
+*.rej
+*.bak
+*.py.bak

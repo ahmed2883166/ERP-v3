@@ -17,10 +17,10 @@ from django.db import transaction
 from django.db.models import Count, Q, Sum
 from django.utils import timezone
 
-from accounting.services import get_or_create_account, post_journal
+from accounting.services import get_or_create_account, post_journal, reverse_journal
 from audit.services import log_action
 from core.permissions import branch_scope_q
-from retail.costing import consume_stock
+from retail.costing import consume_stock, receive_stock
 from retail.models import Product, SalesInvoice, StockMovement
 from retail.serializers import SalesInvoiceSerializer
 from retail.tracking import consume_batch, sell_serials, validate_batch_for_sale, validate_serials_for_sale
@@ -315,6 +315,117 @@ def reopen_order(order_id, actor=None) -> ServiceOrder:
     order.save(update_fields=["status", "completed_at", "updated_at"])
     _log(actor, order.company, "reopen", "service_order", order, order.title)
     return order
+
+
+@transaction.atomic
+def return_order_material(order_id, material_id, *, quantity=None, reason="", actor=None) -> ServiceWorkOrderMaterial:
+    """ردّ خامة مصروفة من أمر شغل — تعود للمخزون بتكلفة الصرف ويُعكس قيدها.
+
+    الصرف كان ذا اتجاه واحد: خامة صُرفت بالخطأ أو زادت عن الحاجة لا
+    سبيل لردّها من الموديول، فتبقى تكلفتها محمّلة على الأمر وعلى 5000
+    ومخزونها ناقصًا بلا مستند. الردّ يعكس القيد (كليًا بعكس قيد الصرف،
+    وجزئيًا بقيد تصحيح 1200/5000) ويعيد الكمية بتكلفة الصرف نفسها لا
+    بتكلفة اليوم.
+    """
+    order = _locked_order(order_id)
+    material = (
+        ServiceWorkOrderMaterial.objects.select_for_update(of=("self",))
+        .select_related("product", "warehouse", "location", "batch")
+        .filter(pk=material_id, order=order)
+        .first()
+    )
+    if material is None:
+        raise ValueError("الخامة لا تخص أمر الشغل هذا.")
+    if not material.consumed:
+        raise ValueError("الخامة غير مصروفة — لا شيء يُردّ.")
+    if order.status == ServiceOrder.Status.INVOICED or order.sales_invoice_id:
+        raise ValueError("أمر الشغل مفوتر — اعكس الفاتورة وحرّر الأمر قبل ردّ الخامة.")
+    if order.status == ServiceOrder.Status.CANCELLED:
+        raise ValueError("أمر الشغل ملغي.")
+    returned_qty = material.quantity if quantity in (None, "") else Decimal(str(quantity))
+    if not returned_qty.is_finite() or returned_qty <= 0:
+        raise ValueError("كمية الردّ يجب أن تكون أكبر من صفر.")
+    if returned_qty > material.quantity:
+        raise ValueError(f"كمية الردّ ({returned_qty}) أكبر من المصروف ({material.quantity}).")
+    warehouse = material.warehouse
+    if warehouse is None and material.location_id:
+        warehouse = material.location.warehouse
+    if warehouse is None:
+        raise ValueError("الخامة بلا مخزن — لا يمكن إعادة الكمية إليه.")
+    unit_cost = material.unit_cost or Decimal("0")
+    cost = _money(returned_qty * unit_cost)
+    full_return = returned_qty == material.quantity
+    # إعادة للمخزون بنفس نوع دفتر أوامر الشغل وبإشارة موجبة (الكمية في
+    # الحركة موقعة: موجب = دخول)، فالسجل يقول من أين رجعت الكمية.
+    receive_stock(
+        company=order.company,
+        branch=order.branch,
+        product=material.product,
+        quantity=returned_qty,
+        unit_cost=unit_cost,
+        kind=StockMovement.Kind.SERVICE_ISSUE,
+        source_type="service_material_return",
+        source_id=str(material.pk),
+        created_by=actor,
+        warehouse=warehouse,
+        location=material.location,
+        batch=material.batch,
+        movement_date=timezone.localdate(),
+    )
+    if cost > 0:
+        if full_return and material.journal_entry_id:
+            reverse_journal(material.journal_entry, created_by=actor)
+        else:
+            post_journal(
+                company=order.company,
+                entry_date=timezone.localdate(),
+                description=f"ردّ خامة من أمر شغل خدمة — {order.title}",
+                lines=[
+                    {
+                        "account": get_or_create_account(order.company, "1200"),
+                        "debit": cost,
+                        "credit": Decimal("0"),
+                    },
+                    {
+                        "account": get_or_create_account(order.company, "5000"),
+                        "debit": Decimal("0"),
+                        "credit": cost,
+                    },
+                ],
+                source_type="service_material_return",
+                source_id=str(material.pk),
+                created_by=actor,
+                branch=order.branch,
+            )
+    if full_return:
+        material.consumed = False
+        material.consumed_at = None
+        material.total_cost = Decimal("0")
+        material.unit_cost = Decimal("0")
+        material.journal_entry = None
+        material.save(
+            update_fields=["consumed", "consumed_at", "total_cost", "unit_cost", "journal_entry", "updated_at"]
+        )
+    else:
+        # الكمية المتبقية على البند هي المصروفة فعلًا: الفوترة تقرأها وحدها.
+        material.quantity = material.quantity - returned_qty
+        material.total_cost = _money(material.total_cost - cost)
+        material.save(update_fields=["quantity", "total_cost", "updated_at"])
+    _log(
+        actor,
+        order.company,
+        "return_material",
+        "service_order",
+        order,
+        order.title,
+        {
+            "material": material.pk,
+            "quantity": str(returned_qty),
+            "cost": str(cost),
+            "reason": reason or "",
+        },
+    )
+    return material
 
 
 @transaction.atomic

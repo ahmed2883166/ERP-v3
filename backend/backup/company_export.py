@@ -198,6 +198,55 @@ def _jsonl_bytes(rows):
     return "".join(chunks).encode("utf-8")
 
 
+# المراجع العامة التي تُنقل مع الحزمة بمفتاحها الطبيعي، فتُسترجع على أي تنصيب
+# ولو اختلفت مفاتيحها الرقمية. المفتاح الطبيعي هو ما يميّز الصف فعلاً.
+GLOBAL_NATURAL_KEYS = {
+    "core.Currency": ("code",),
+    "modules.Module": ("code",),
+    "modules.ActivityType": ("code",),
+    "contenttypes.ContentType": ("app_label", "model"),
+}
+# موديلات عامة يجوز إنشاؤها في الوجهة إن غابت: بذور قياسية لا بيانات عميل.
+GLOBAL_CREATABLE = {"core.Currency"}
+
+
+def global_refs(rows_by_model):
+    """الصفوف العامة التي تشير إليها الحزمة — بمفاتيحها الطبيعية وقيمها.
+
+    العملات والموديولات وأنواع المحتوى صفوف عامة لا تخص شركة، وكان الاسترجاع
+    يشترط تطابق أرقامها مع الوجهة، فرفض «استرجاع على قاعدة نضيفة». هنا تُنقل
+    مع الحزمة (صفوف قليلة قياسية، ليست بيانات عميل) وتُطابق في الوجهة بمفتاحها
+    الطبيعي، فتعمل النسخة على أي تنصيب.
+    """
+    from django.apps import apps
+
+    scoped = company_graph.scoped_models()
+    wanted = {}
+    for label, rows in rows_by_model.items():
+        if label not in scoped:
+            continue
+        model = scoped[label][0]
+        for field in model._meta.concrete_fields:
+            if not field.is_relation or field.related_model is None:
+                continue
+            target = field.related_model._meta.label
+            if target in scoped or target == "core.Company":
+                continue
+            ids = {row.get(field.attname) for row in rows if row.get(field.attname) is not None}
+            if ids:
+                wanted.setdefault(target, set()).update(ids)
+    out = {}
+    for target, ids in wanted.items():
+        if target not in GLOBAL_NATURAL_KEYS:
+            continue
+        model = apps.get_model(target)
+        fields = [f.name for f in model._meta.concrete_fields if not f.is_relation]
+        rows = list(model.objects.filter(pk__in=ids).values(*fields))
+        if rows:
+            out[target] = rows
+    return out
+
+
 def export_company(company, out_path, *, actor=None, password=None):
     """تصدير شركة إلى حزمة **مشفّرة**. يعيد الـmanifest المكتوب.
 
@@ -260,6 +309,8 @@ def export_company(company, out_path, *, actor=None, password=None):
         "totals": totals,
         "excluded_models": excluded_models,
         "excluded_fields": excluded_fields,
+        # مراجع عامة بمفاتيحها الطبيعية: تُطابق في الوجهة بدل اشتراط نفس الأرقام.
+        "global_refs": global_refs(rows_by_model),
         "counts": {"models": len(table_counts), "rows": sum(table_counts.values()), "files": len(file_entries)},
     }
 

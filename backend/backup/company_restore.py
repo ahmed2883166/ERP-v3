@@ -204,7 +204,7 @@ def _scoped_labels():
     return _SCOPED_LABELS
 
 
-def _remap(values, label, pk_map, unresolved):
+def _remap(values, label, pk_map, unresolved, global_map=None):
     """ترجمة مراجع FK إلى المفاتيح الجديدة.
 
     المرجع الذي لم يُدرَج بعد (حلقة بين موديلين، أو مرجع ذاتي لصف لاحق)
@@ -225,8 +225,12 @@ def _remap(values, label, pk_map, unresolved):
             values[key] = pk_map["__company__"]
             continue
         if target not in _scoped_labels():
-            # مرجع عام (عملة، نوع محتوى، موديول...): يبقى كما هو،
-            # وقد تحققت وجوده في _preflight_global_refs قبل أي كتابة.
+            # مرجع عام (عملة، نوع محتوى، موديول...): يُترجم بمفتاحه الطبيعي،
+            # فالنسخة تعمل على تنصيب أرقامه مختلفة. غير الموجود يُرفض في
+            # _preflight_global_refs قبل أي كتابة.
+            mapped = (global_map or {}).get((target, old))
+            if mapped is not None:
+                values[key] = mapped
             continue
         mapping = pk_map.get(target)
         if mapping is not None and old in mapping:
@@ -463,7 +467,8 @@ def _restore(package, *, target, replace, confirm, force_posted, actor, dry_run)
             )
 
     # تحقق مسبق من مراجع الموديلات العامة (عملات، أنواع محتوى...) قبل أي كتابة.
-    _preflight_global_refs(package)
+    global_map = _global_map(package)
+    _preflight_global_refs(package, global_map)
 
     if dry_run:
         return {
@@ -497,7 +502,9 @@ def _restore(package, *, target, replace, confirm, force_posted, actor, dry_run)
                     continue
                 model, _path = scoped[label]
                 excluded = company_graph.excluded_field_names(model)
-                inserted = _insert_rows(label, model, package.rows[label], excluded, pk_map, company, pending)
+                inserted = _insert_rows(
+                    label, model, package.rows[label], excluded, pk_map, company, pending, global_map
+                )
                 pk_map[label] = inserted
             # تمريرة ثانية: مراجع مؤجلة (حلقات بين الموديلات).
             _apply_pending(pending, pk_map)
@@ -566,7 +573,36 @@ def _apply_company_values(company, payload_row):
     company.save()
 
 
-def _preflight_global_refs(package):
+def _global_map(package):
+    """ترجمة المراجع العامة: (الموديل، الرقم القديم) ← الرقم المحلي.
+
+    تُطابق بالمفتاح الطبيعي (كود العملة/الموديول، app_label+model لنوع
+    المحتوى). الصف الغائب القابل للإنشاء (العملات) يُنشأ من بيانات الحزمة،
+    والباقي يُترك للفحص المسبق فيُرفض برسالة واضحة قبل أي كتابة.
+    """
+    from .company_export import GLOBAL_CREATABLE, GLOBAL_NATURAL_KEYS
+
+    refs = package.manifest.get("global_refs") or {}
+    mapping = {}
+    for label, rows in refs.items():
+        key_fields = GLOBAL_NATURAL_KEYS.get(label)
+        if not key_fields:
+            continue
+        model = apps.get_model(label)
+        for row in rows:
+            keys = {name: row.get(name) for name in key_fields}
+            if any(value in (None, "") for value in keys.values()):
+                continue
+            local = model.objects.filter(**keys).first()
+            if local is None and label in GLOBAL_CREATABLE:
+                values = {k: v for k, v in row.items() if k != "id"}
+                local = model.objects.create(**values)
+            if local is not None:
+                mapping[(label, row.get("id"))] = local.pk
+    return mapping
+
+
+def _preflight_global_refs(package, global_map=None):
     """كل مرجع إلى موديل عام يجب أن يكون موجودًا في الوجهة."""
     scoped = company_graph.scoped_models()
     missing = set()
@@ -584,7 +620,8 @@ def _preflight_global_refs(package):
             if not ids:
                 continue
             existing = set(field.related_model.objects.filter(pk__in=ids).values_list("pk", flat=True))
-            missing |= {(target, pk) for pk in ids - existing}
+            mapped = {pk for pk in ids if (target, pk) in (global_map or {})}
+            missing |= {(target, pk) for pk in ids - existing - mapped}
     if missing:
         sample = ", ".join(f"{target}#{pk}" for target, pk in sorted(missing)[:5])
         raise CompanyBackupError(
@@ -593,7 +630,7 @@ def _preflight_global_refs(package):
         )
 
 
-def _insert_rows(label, model, rows, excluded, pk_map, company, pending):
+def _insert_rows(label, model, rows, excluded, pk_map, company, pending, global_map=None):
     """إدراج صفوف موديل واحد بمفاتيح جديدة. يعيد {القديم: الجديد}.
 
     `bulk_create` عمدًا: يتجاوز `save()` وإشارات النماذج، فلا يعيد
@@ -608,7 +645,7 @@ def _insert_rows(label, model, rows, excluded, pk_map, company, pending):
             values = _sanitize_user(values, company)
         values.pop("id", None)
         unresolved = []
-        values = _remap(values, label, pk_map, unresolved)
+        values = _remap(values, label, pk_map, unresolved, global_map)
         if "company_id" in values:
             values["company_id"] = company.pk
         obj = model(**values)

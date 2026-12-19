@@ -221,9 +221,12 @@ class RoleEscalationTests(TestCase):
         )
         client = APIClient()
         client.force_authenticate(user=boss)
+        # الدور إداري على مستوى الشركة (core:branch_all) — إسناده لفرع
+        # واحد مرفوض بحق: الفرع لا يقيد دورًا يملك كل الفروع. الإسناد
+        # بلا فرع هو الشكل الصحيح لدور على مستوى الشركة.
         resp = client.post(
             f"/api/permissions/user-roles/?company={self.company.pk}",
-            {"user": newcomer.pk, "role": self.roles["admin"].pk, "branch": self.branch.pk},
+            {"user": newcomer.pk, "role": self.roles["admin"].pk},
             format="json",
         )
         self.assertEqual(resp.status_code, 201, resp.content)

@@ -69,6 +69,7 @@ from treasury.models import TreasuryAccount
 from treasury.services import post_treasury_transaction
 
 from .models import (
+    CustodyAdvanceRefund,
     DriverCustody,
     InsuranceRelease,
     OwnerAdvance,
@@ -1774,6 +1775,129 @@ def create_owner_settlement(
 
 
 @transaction.atomic
+def create_custody_advance_refund(
+    *,
+    company,
+    kind,
+    amount,
+    refund_date=None,
+    treasury_account,
+    custody_id=None,
+    advance_id=None,
+    notes="",
+    actor=None,
+):
+    """رد نقدي لعهدة سائق أو دفعة مقدمة (BUG-M067).
+
+    مدين خزينة / دائن 1170 للعهدة أو 1180 للدفعة المقدمة — عكس قيد الصرف
+    بالضبط، فينزل المتبقي في نفس الحساب الذي حمّله الصرف. النوع هو اللي
+    يحدد المستند: عهدة مع نوع CUSTODY، دفعة مقدمة مع نوع ADVANCE، وأي
+    خلط يُرفض قبل أي أثر.
+    """
+    amount = money(amount)
+    if amount <= 0:
+        raise ValueError("مبلغ الرد يجب أن يكون أكبر من صفر.")
+    refund_date = assert_not_future(refund_date or timezone.localdate(), label="تاريخ الرد")
+    if kind == CustodyAdvanceRefund.Kind.CUSTODY:
+        if custody_id is None or advance_id is not None:
+            raise ValueError("رد العهدة يحتاج عهدة سائق فقط، بلا دفعة مقدمة.")
+        custody = (
+            DriverCustody.objects.select_for_update(of=("self",))
+            .select_related("driver", "owner", "company")
+            .get(pk=custody_id, company=company)
+        )
+        if custody.status in (DriverCustody.Status.REVERSED,):
+            raise ValueError("العهدة معكوسة — لا يُرد عليها.")
+        remaining = money(custody.amount - custody.amount_recovered)
+        if amount > remaining:
+            raise ValueError(f"مبلغ الرد ({amount}) يتجاوز المتبقي من العهدة ({remaining}).")
+        branch = custody.branch
+        account_code = "1170"
+        label = f"رد عهدة السائق {custody.driver.name}"
+        document = custody
+    elif kind == CustodyAdvanceRefund.Kind.ADVANCE:
+        if advance_id is None or custody_id is not None:
+            raise ValueError("رد الدفعة المقدمة يحتاج دفعة مقدمة فقط، بلا عهدة.")
+        advance = (
+            OwnerAdvance.objects.select_for_update(of=("self",))
+            .select_related("owner", "company")
+            .get(pk=advance_id, company=company)
+        )
+        if advance.status in (OwnerAdvance.Status.REVERSED,):
+            raise ValueError("الدفعة المقدمة معكوسة — لا يُرد عليها.")
+        remaining = money(advance.amount - advance.amount_recovered)
+        if amount > remaining:
+            raise ValueError(f"مبلغ الرد ({amount}) يتجاوز المتبقي من الدفعة المقدمة ({remaining}).")
+        branch = advance.branch
+        account_code = "1180"
+        label = f"رد دفعة مقدمة لصاحب العربية {advance.owner.name}"
+        document = advance
+    else:
+        raise ValueError("نوع الرد غير معروف.")
+
+    assert_treasury_in_branch(treasury_account, branch)
+    refund = CustodyAdvanceRefund(
+        company=company,
+        branch=branch,
+        kind=kind,
+        custody=document if kind == CustodyAdvanceRefund.Kind.CUSTODY else None,
+        advance=document if kind == CustodyAdvanceRefund.Kind.ADVANCE else None,
+        amount=amount,
+        refund_date=refund_date,
+        treasury_account=treasury_account,
+        notes=notes or "",
+        created_by=actor,
+    )
+    refund.treasury_transaction = post_treasury_transaction(
+        company=company,
+        treasury_account=treasury_account,
+        kind="RECEIPT",
+        amount=amount,
+        transaction_date=refund_date,
+        description=label[:255],
+        counterpart_account=get_or_create_account(company, account_code),
+        created_by=actor,
+        branch=branch,
+    )
+    refund.journal_entry = refund.treasury_transaction.journal_entry
+    refund.save()
+    document.amount_recovered = money(document.amount_recovered + amount)
+    fully_recovered = document.amount_recovered >= document.amount
+    if kind == CustodyAdvanceRefund.Kind.CUSTODY:
+        document.status = DriverCustody.Status.RECOVERED if fully_recovered else DriverCustody.Status.PARTIAL
+    else:
+        document.status = OwnerAdvance.Status.RECOVERED if fully_recovered else OwnerAdvance.Status.PARTIAL
+    document.save(update_fields=["amount_recovered", "status", "updated_at"])
+    _log(actor, company, "create", "custody_advance_refund", refund, str(amount), {"kind": kind})
+    return refund
+
+
+@transaction.atomic
+def reverse_custody_advance_refund(refund_id, *, company, actor=None):
+    """عكس رد نقدي: يردّ حركة الخزينة وقيدها ويرجّع المتبقي على المستند."""
+    from treasury.services import reverse_treasury_transaction
+
+    refund = CustodyAdvanceRefund.objects.select_for_update(of=("self",)).get(pk=refund_id, company=company)
+    if refund.status != CustodyAdvanceRefund.Status.POSTED:
+        raise ValueError("الرد معكوس بالفعل — لا يُعكس مرتين.")
+    if refund.treasury_transaction_id:
+        reverse_treasury_transaction(refund.treasury_transaction, created_by=actor, from_document=True)
+    if refund.kind == CustodyAdvanceRefund.Kind.CUSTODY:
+        document = DriverCustody.objects.select_for_update().get(pk=refund.custody_id)
+        document.amount_recovered = money(document.amount_recovered - refund.amount)
+        document.status = DriverCustody.Status.OPEN if document.amount_recovered == 0 else DriverCustody.Status.PARTIAL
+    else:
+        document = OwnerAdvance.objects.select_for_update().get(pk=refund.advance_id)
+        document.amount_recovered = money(document.amount_recovered - refund.amount)
+        document.status = OwnerAdvance.Status.OPEN if document.amount_recovered == 0 else OwnerAdvance.Status.PARTIAL
+    document.save(update_fields=["amount_recovered", "status", "updated_at"])
+    refund.status = CustodyAdvanceRefund.Status.REVERSED
+    refund.reversed_at = timezone.now()
+    refund.save(update_fields=["status", "reversed_at"])
+    _log(actor, company, "reverse", "custody_advance_refund", refund, str(refund.amount))
+    return refund
+
+
 def reverse_owner_settlement(settlement_id, *, company, actor=None):
     settlement = (
         OwnerSettlement.objects.select_for_update(of=("self",))

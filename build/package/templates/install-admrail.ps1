@@ -33,6 +33,25 @@ param(
 $ErrorActionPreference = "Stop"
 
 function Say([string]$Text) { Write-Host $Text }
+
+# كل استدعاء لبايثون يمرّ من هنا: 2>&1 مع ErrorActionPreference=Stop بيحوّل أي
+# سطر على stderr (ترايسيبك، تحذير) إلى خطأ بيكسر السكربت قبل ما نطبع السبب.
+# بنخفّض التفضيل حول الاستدعاء ونرجّعه بعده، ونرجّع الخرج وكود الخروج مع بعض.
+function Invoke-Python([string]$Exe, [string[]]$Arguments, [string]$StandardInput = "") {
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        if ($StandardInput) {
+            $output = ($StandardInput | & $Exe @Arguments 2>&1 | Out-String)
+        } else {
+            $output = (& $Exe @Arguments 2>&1 | Out-String)
+        }
+        $code = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $previous
+    }
+    return [pscustomobject]@{ Output = $output; Code = $code }
+}
 function Fail([string]$Text) {
     Write-Host ""
     Write-Host ("توقف التثبيت: " + $Text) -ForegroundColor Red
@@ -127,21 +146,23 @@ try {
 
     # ---------- 4) الترحيلات (آمنة للتكرار) ----------
     $env:ENV_FILE = $envPath
+    $manage = Join-Path $AppRoot "backend\manage.py"
     # على تثبيت قائم: نسخة قبل أي تغيير في المخطط — migrate لا رجوع فيه.
+    # ده المسار اللي بيمشيه كل عميل عنده تثبيت قائم وقت أي تحديث.
     if ($envExists) {
-        $pending = & $python (Join-Path $AppRoot "backend\manage.py") migrate --check 2>&1
-        if ($LASTEXITCODE -ne 0) {
+        $pendingRun = Invoke-Python $python @($manage, "migrate", "--check")
+        if ($pendingRun.Code -ne 0) {
             Say "يوجد تحديث للمخطط — نسخة احتياطية قبل التحديث ..."
-            $backup = & $python (Join-Path $AppRoot "backend\manage.py") backup_now 2>&1
-            if ($LASTEXITCODE -ne 0) {
-                Fail ("تعذّر أخذ نسخة قبل تحديث المخطط — لم يُنفَّذ التحديث: " + ($backup | Select-Object -Last 3 | Out-String))
+            $backupRun = Invoke-Python $python @($manage, "backup_now")
+            if ($backupRun.Code -ne 0) {
+                Fail ("تعذّر أخذ نسخة قبل تحديث المخطط — لم يُنفَّذ التحديث: " + ($backupRun.Output | Select-Object -Last 3 | Out-String))
             }
-            $backupLine = ($backup | Select-String "الملف:" | Select-Object -First 1)
+            $backupLine = ($backupRun.Output | Select-String "الملف:" | Select-Object -First 1)
             if ($backupLine) { Say ("نسخة قبل التحديث: " + ($backupLine -replace "^\s*الملف:\s*", "")) }
         }
     }
-    $migrate = & $python (Join-Path $AppRoot "backend\manage.py") migrate --noinput 2>&1
-    if ($LASTEXITCODE -ne 0) { Fail ("فشلت تهيئة قاعدة البيانات: " + ($migrate | Select-Object -Last 3 | Out-String)) }
+    $migrateRun = Invoke-Python $python @($manage, "migrate", "--noinput")
+    if ($migrateRun.Code -ne 0) { Fail ("فشلت تهيئة قاعدة البيانات: " + ($migrateRun.Output | Select-Object -Last 3 | Out-String)) }
     Say "جهّزنا جداول قاعدة البيانات."
 
     # ---------- 5) حساب المدير (مرة واحدة) ----------
@@ -151,9 +172,9 @@ try {
     # جهاز فيه شركة = ترقية: لا حساب جديد ولا كلمة سر مطلوبة.
     # جهاز فاضي = لازم إجابات كاملة، وأي نقص يفشل التثبيت: تثبيت بلا مدير يعني
     # تثبيت بلا دخول، وفي وضع الدوسة الواحدة مفيش حد هيقرأ اللوج.
-    $existing = & $python (Join-Path $AppRoot "backend\manage.py") shell -c "from core.models import Company; print(Company.objects.count())" 2>&1
+    $existingRun = Invoke-Python $python @($manage, "shell", "-c", "from core.models import Company; print(Company.objects.count())")
     $count = 0
-    foreach ($line in @($existing)) { if ($line -match '^\s*(\d+)\s*$') { $count = [int]$Matches[1] } }
+    foreach ($line in @($existingRun.Output)) { if ($line -match '^\s*(\d+)\s*$') { $count = [int]$Matches[1] } }
     if ($count -eq 0) {
         if ([string]::IsNullOrWhiteSpace($AdminPassword)) {
             Fail "مفيش كلمة سر مدير، والجهاز مفيهوش شركة — التثبيت مش هيكمل. ضع AdminPassword=... في install-answer.ini أو مرّر -AdminPassword."
@@ -170,8 +191,11 @@ try {
         if (-not [string]::IsNullOrWhiteSpace($Country)) { $companyArgs += @("--country", $Country) }
         if (-not [string]::IsNullOrWhiteSpace($Activities)) { $companyArgs += @("--activities", $Activities) }
         # كلمة السر على المدخل القياسي، لا على سطر الأوامر
-        $created = ($AdminPassword | & $python (Join-Path $AppRoot "backend\manage.py") create_company_admin @companyArgs 2>&1 | Out-String)
-        if ($LASTEXITCODE -ne 0) { Fail ("تعذّر إنشاء الشركة ومديرها: " + ($created).Trim()) }
+        $createArgs = @($manage, "create_company_admin") + $companyArgs
+        $createRun = Invoke-Python $python $createArgs -StandardInput $AdminPassword
+        if ($createRun.Code -ne 0) {
+            Fail ("تعذّر إنشاء الشركة ومديرها (exit " + $createRun.Code + "): " + $createRun.Output.Trim())
+        }
         Say ("أُنشئت الشركة: " + $CompanyName)
         Say ("مدير الشركة: " + $AdminUsername + " (مدير شركة، لا مشرف عام)")
         # كلمة السر ما تفضلش على القرص بعد نجاح الإنشاء

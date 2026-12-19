@@ -108,3 +108,93 @@ class CreateCompanyAdminTests(TestCase):
         with self.assertRaises(CommandError):
             self.run_command(stdin_text="")
         self.assertFalse(get_user_model().objects.filter(username=USERNAME).exists())
+
+
+class SurvivesNonAsciiStdoutTests(TestCase):
+    def test_command_finishes_and_creates_the_company(self):
+        """كونسول ويندوز بصفحة cp1252: الطباعة العربية كانت تُسقِط الأمر بعد الإنشاء.
+
+        الاختبار يمشي نفس مسار الجهاز بالحرف: تدفق حقيقي بترميز ascii وسياسة
+        أخطاء صارمة (زي cp1252)، ثم `_reconfigure_streams()` — اللي بيندا
+        في manage.py قبل أي أمر — ثم الأمر يكتب عليه. من غير النداء ده
+        الكتابة العربية بترفع UnicodeEncodeError، وده اللي كان بيخلي
+        المثبّت يقول «فشل» بعد ما الشركة والمدير يكونوا اتسجلوا فعلًا.
+        """
+        import sys
+        from io import BytesIO, TextIOWrapper
+
+        import manage
+
+        raw = BytesIO()
+        stream = TextIOWrapper(raw, encoding="ascii", errors="strict", newline="")
+        originals = (sys.stdout, sys.stderr)
+        try:
+            sys.stdout = stream
+            sys.stderr = TextIOWrapper(BytesIO(), encoding="ascii", errors="strict", newline="")
+            with self.assertRaises(UnicodeEncodeError):
+                stream.write("شركة")  # الحالة اللي على الجهاز قبل الإصلاح
+            manage._reconfigure_streams()
+            stdin = StringIO(PASSWORD + "\n")
+            with patch("sys.stdin", stdin):
+                call_command(
+                    "create_company_admin",
+                    company_name="شركة التحقق",
+                    currency_code="EGP",
+                    country="EG",
+                    activities="",
+                    admin_username=USERNAME,
+                    admin_email="verify_owner@localhost",
+                    admin_first_name="",
+                    admin_password_file="",
+                    no_self_approval_block=False,
+                    stdout=stream,
+                )
+            stream.flush()
+        finally:
+            sys.stdout, sys.stderr = originals
+        self.assertTrue(Company.objects.exists(), "الشركة لم تُنشأ")
+        user = get_user_model().objects.get(username=USERNAME)
+        self.assertFalse(user.is_superuser)
+        written = raw.getvalue().decode("ascii", errors="replace")
+        self.assertIn(USERNAME, written)
+
+
+class StreamGuardTests(TestCase):
+    """manage.py يضبط التدفقات قبل أي أمر — وهو ما يحمي الأوامر التسعة عشر الأخرى."""
+
+    def test_reconfigure_is_applied_and_streamio_is_skipped(self):
+        import sys
+        from io import StringIO
+
+        import manage
+
+        calls = []
+
+        class Stream:
+            def reconfigure(self, **kwargs):
+                calls.append(kwargs)
+
+        originals = (sys.stdout, sys.stderr)
+        try:
+            sys.stdout = Stream()
+            sys.stderr = StringIO()
+            manage._reconfigure_streams()
+        finally:
+            sys.stdout, sys.stderr = originals
+        self.assertEqual(calls, [{"errors": "replace"}])
+
+    def test_a_closed_stream_does_not_raise(self):
+        import sys
+        from io import StringIO
+
+        import manage
+
+        originals = (sys.stdout, sys.stderr)
+        try:
+            closed = StringIO()
+            closed.close()
+            sys.stdout = closed
+            sys.stderr = StringIO()
+            manage._reconfigure_streams()  # لا يرفع
+        finally:
+            sys.stdout, sys.stderr = originals

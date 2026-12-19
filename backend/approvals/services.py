@@ -102,17 +102,24 @@ def sales_invoice_discount(invoice):
     """خصم فاتورة بيع: (نسبة %، مبلغ بالعملة الأساسية).
 
     الخصم = خصم البنود (discount_amount) + خصم المستند
-    (discount_total). النسبة من إجمالي البنود قبل أي خصم؛ المبلغ
-    بالعملة الأساسية (خصم البنود بعملة الفاتورة يُحوَّل بسعر صرفها).
+    (discount_total). النسبة من قيمة البنود قبل أي خصم (بلا بنود الإضافة/
+    الخصم المرنة — انظر أدناه)؛ المبلغ بالعملة الأساسية (خصم البنود
+    بعملة الفاتورة يُحوَّل بسعر صرفها).
     """
     lines = list(invoice.lines.all())
     line_discount_fc = sum((line.discount_amount or Decimal("0")) for line in lines)
     header_fc = invoice.discount_total_fc or Decimal("0")
-    gross_fc = (invoice.subtotal_fc or Decimal("0")) + line_discount_fc
+    # بنود الإضافة/الخصم المرنة (توصيل، خدمات، خصم عميل) تُجمع داخل
+    # subtotal_fc، لكنها ليست قيمة بضاعة. احتساب النسبة عليها كان يخفّفها:
+    # خصم 1,000 على بضاعة 10,000 مع إضافة 10,000 يظهر 5% بدل 10% ويمرّ
+    # تحت حد السياسة بلا اعتماد (بند L-017). المقام قيمة البنود وحدها.
+    adjustments = list(invoice.transport_adjustments.all()) + list(invoice.adjustments.all())
+    adjustments_fc = sum((row.signed_amount for row in adjustments), Decimal("0"))
+    goods_fc = (invoice.subtotal_fc or Decimal("0")) - adjustments_fc + line_discount_fc
     pct = Decimal("0")
-    if gross_fc > 0:
+    if goods_fc > 0:
         # لأعلى: نسبة البوابة لا تُبخس (انظر _to_cents_up).
-        pct = _to_cents_up((line_discount_fc + header_fc) / gross_fc * Decimal("100"))
+        pct = _to_cents_up((line_discount_fc + header_fc) / goods_fc * Decimal("100"))
     rate = invoice.exchange_rate or Decimal("1")
     # بنود الخصم بعملة الفاتورة: تحويلها للأساسي _ضرب_ في السعر، لا
     # قسمة عليه. القسمة كانت تُظهر خصم 100 دولار بسعر 50 كأنه 2 جنيه،

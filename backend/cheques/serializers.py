@@ -102,6 +102,20 @@ class ChequeActionSerializer(serializers.Serializer):
     cancel_date = serializers.DateField(required=False, allow_null=True)
 
 
+class ChequeReverseClearanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """عكس تحصيل شيك: سبب إلزامي، وحالة بعد العكس، وتاريخ إجراء اختياري.
+
+    السبب إلزامي عند حد الواجهة: العكس يعيد خزينة وذممًا وأعمارًا لحالة
+    سابقة، وبلا تبرير مكتوب يصبح تصحيح خطأ بلا أثر يشرحه.
+    """
+
+    reason = serializers.CharField(max_length=255, allow_blank=False, trim_whitespace=True)
+    restore_status = serializers.ChoiceField(
+        choices=("PENDING", "DUE", "CANCELLED"), required=False, allow_blank=True, default=""
+    )
+    action_date = serializers.DateField(required=False, allow_null=True)
+
+
 class ChequeCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
     """تسجيل شيك: الحمولة تُفحص كمسلسل قبل الخدمة.
 

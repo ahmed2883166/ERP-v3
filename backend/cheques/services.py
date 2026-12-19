@@ -694,6 +694,130 @@ def bounce_cheque(cheque, *, user=None, active_branch=None, reason="", bounce_da
 
 
 @transaction.atomic
+def reverse_cheque_clearance(
+    cheque,
+    *,
+    user=None,
+    active_branch=None,
+    reason="",
+    restore_status=None,
+    action_date=None,
+):
+    """عكس تحصيل/صرف شيك محصَّل لتصحيح خطأ — بلا تسجيل ارتداد.
+
+    الشيك المحصَّل كان الطريق الوحيد لعكسه هو الارتداد، فيُسجَّل مرتدًا وهو
+    لم يرتد ويتلوث تقرير المرتدّات. هذا المسار يعكس مستند التحصيل/الصرف
+    ويُرجع الشيك لحالته السابقة (انتظار الاستحقاق أو ملغى) بلا أي أثر ارتداد:
+    لا ``bounced_at`` ولا ``bounce_reason``.
+
+    - السبب إلزامي: العكس يحرّك خزينة وذممًا وأعمارًا، فيُسجَّل في التدقيق.
+    - العكس يمر على مستند التحصيل/الصرف المخصص (reverse_customer_receipt /
+      reverse_supplier_payment) فيرجع القيد والخزينة والتخصيصات والفواتير
+      وأعمارها كما كانت، ويبقى المستند محفوظًا بحالة REVERSED.
+    - الحالة بعدها: ``restore_status`` (PENDING/DUE/CANCELLED)؛ وإن لم تُمرَّر
+      تُحسب من تاريخ الاستحقاق.
+    """
+    Cheque.objects.select_for_update().get(pk=cheque.pk)
+    cheque.refresh_from_db()
+    _assert_cheque_in_scope(cheque, active_branch)
+    reason = (reason or "").strip()
+    if not reason:
+        raise ValueError("سبب عكس التحصيل مطلوب — يُسجَّل في سجل التدقيق.")
+    if cheque.status != Cheque.Status.CLEARED:
+        raise ValueError(f"لا يمكن عكس تحصيل شيك حالته {cheque.get_status_display()} — العكس للشيك المحصَّل فقط.")
+    entry = cheque.journal_entry
+    if entry is None:
+        raise ValueError("الشيك المحصَّل بلا قيد تحصيل — راجع سجل التدقيق.")
+    restore = (restore_status or "").strip().upper()
+    allowed = ("", Cheque.Status.PENDING, Cheque.Status.DUE, Cheque.Status.CANCELLED)
+    if restore not in allowed:
+        raise ValueError("الحالة بعد عكس التحصيل يجب أن تكون PENDING أو DUE أو CANCELLED.")
+    if not restore:
+        restore = (
+            Cheque.Status.DUE
+            if cheque.due_date is not None and cheque.due_date <= timezone.localdate()
+            else Cheque.Status.PENDING
+        )
+    if action_date is None:
+        action_date = timezone.localdate()
+    elif isinstance(action_date, str):
+        from django.utils.dateparse import parse_date
+
+        action_date = parse_date(action_date)
+        if action_date is None:
+            raise ValueError("تاريخ عكس التحصيل غير صحيح.")
+    # الخروج من CLEARED قبل عكس المستند: حارس reverse_supplier_payment يرفض
+    # عكس دفعة «صرف شيك محصَّل». الفشل بعدها يتراجع بالمعاملة كاملة.
+    cheque.status = restore
+    cheque.cleared_at = None
+    cheque.action_date = action_date
+    if restore == Cheque.Status.CANCELLED:
+        cheque.cancel_reason = reason[:255]
+    cheque.save(update_fields=["status", "cleared_at", "action_date", "cancel_reason"])
+    reversal = None
+    if cheque.kind == Cheque.Kind.RECEIVED and cheque.clearance_receipt_id:
+        from retail.models import CustomerReceipt
+        from retail.services import reverse_customer_receipt
+
+        receipt = CustomerReceipt.objects.filter(pk=cheque.clearance_receipt_id, company=cheque.company).first()
+        if receipt is None:
+            raise ValueError("إيصال التحصيل المرتبط بالشيك غير موجود — راجع سجل التدقيق.")
+        reversal = reverse_customer_receipt(receipt, created_by=user).reversal_entry
+    elif cheque.kind == Cheque.Kind.ISSUED and cheque.clearance_payment_id:
+        from purchasing.models import SupplierPayment
+        from purchasing.services import reverse_supplier_payment
+
+        payment = SupplierPayment.objects.filter(pk=cheque.clearance_payment_id, company=cheque.company).first()
+        if payment is None:
+            raise ValueError("دفعة المورّد المرتبطة بالشيك غير موجودة — راجع سجل التدقيق.")
+        reversal = reverse_supplier_payment(payment, user=user).reversal_entry
+    else:
+        # شيك محصَّل قديم بلا معرّف المستند: العكس على القيد وحده.
+        reversal = reverse_journal(entry, created_by=user)
+    if reversal is None:
+        raise ValueError("تعذّر عكس مستند الشيك — راجع سجل التدقيق.")
+    # reverse_journal العامة تفترض أن عكس قيد شيك = ارتداد، فتكتب على الشيك
+    # BOUNCED وbounced_at. هذا المسار تصحيح خطأ لا ارتداد: نُعيد الحالة
+    # المطلوبة بعد العكس ونمسح أثر الارتداد، وإلا تلوّث تقرير المرتدّات.
+    cheque.refresh_from_db()
+    cheque.status = restore
+    cheque.cleared_at = None
+    cheque.action_date = action_date
+    cheque.bounced_at = None
+    cheque.bounce_reason = ""
+    cheque.reversal_entry = reversal
+    cheque.save(
+        update_fields=[
+            "status",
+            "cleared_at",
+            "action_date",
+            "bounced_at",
+            "bounce_reason",
+            "reversal_entry",
+        ]
+    )
+    log_action(
+        user=user,
+        company=cheque.company,
+        action="reverse",
+        resource_type="cheque",
+        object_id=cheque.pk,
+        label=f"شيك {cheque.cheque_number} — {cheque.amount}",
+        details={
+            "kind": cheque.kind,
+            "cleared": True,
+            "reason": reason,
+            "action_date": str(action_date),
+            "reversed_entry": entry.number,
+            "reversal_entry": reversal.number,
+            "restore_status": restore,
+            "bounced": False,
+        },
+    )
+    return cheque
+
+
+@transaction.atomic
 def cancel_cheque(cheque, *, user=None, active_branch=None, reason="", cancel_date=None):
     """إلغاء شيك بانتظار الاستحقاق أو مستحق — بلا أي قيد."""
     # قفل صف الشيك وإعادة قراءته قبل فحص الحالة (نمط clear_cheque).

@@ -220,9 +220,10 @@ def _adopt_legacy_stock(company, branch, warehouse):
         # الصفر) ليس «غير مهيأ» — بلا نقلها يعود _avg_unit_cost() لسعر
         # الشراء بدل الصفر فتُقرأ تكلفة مخزون غير صحيحة. نفس أسلوب مسار
         # الدمج في هجرة 0028: any(row.average_cost_initialized ...).
-        # المتوسط صار محسوبًا من رقمين فعليين، فالعلم يُضبط: بلا ذلك يعود
-        # المحرك لسعر الشراء ويتجاهل الدمج.
-        target.average_cost_initialized = True
+        # العلم ينتقل مع الدمج ولا يُخترع: مهيّأ لو **أحد الطرفين** مهيّأ.
+        # ضبطه True دائمًا كان يعلّم مخزونًا لم يُستلم قط أنه محسوب المتوسط،
+        # فيتوقف المحرك عن الرجوع لسعر الشراء بلا أي استلام يبرر ذلك.
+        target.average_cost_initialized = bool(target.average_cost_initialized or legacy.average_cost_initialized)
         target.save(update_fields=["quantity", "average_cost", "average_cost_initialized"])
         _log_legacy_adoption(
             company=company,

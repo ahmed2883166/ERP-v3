@@ -9,6 +9,7 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from accounting.services import effective_journal_lines, get_account
+from core.clock import today as clock_today
 from core.models import User
 from core.services import get_or_create_currency
 from currency.models import ExchangeRate
@@ -35,7 +36,9 @@ class FcSalesFullCycleTests(TestCase):
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
         self.usd = get_or_create_currency("USD")
-        self.day0 = datetime.date.today()
+        # أساس التست تاريخ ماضٍ ثابت النسبية: حارس «لا مستند مالي في المستقبل»
+        # يرفض أي حركة خزينة بعد اليوم، وكان day0 = today يجعل day2 (today+2) مستقبلًا.
+        self.day0 = clock_today() - datetime.timedelta(days=10)
         self.customer = create_customer_with_opening(company=self.company, name="عميل دولار", opening_balance=0)
         self.cash = TreasuryAccount.objects.create(
             company=self.company,

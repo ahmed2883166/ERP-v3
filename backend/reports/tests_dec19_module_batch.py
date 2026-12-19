@@ -2,7 +2,8 @@
 
 - M-085: مبيعات العميل قبل الضريبة + عمود ضريبة + ربحية العميل (تكلفة وربح).
 - L-034: الرصيد الافتتاحي في شريحته بعمره الحقيقي لا 90+ دائمًا.
-- M-086: حصة التأمين لا تصير ذمة على شركة التأمين قبل تقديم المطالبة.
+- M-086: حصة التأمين لا تصير «متأخرة» على شركة التأمين قبل تقديم المطالبة
+  (تبقى داخل الأعمار لتطابق 1120، وتُعرض كـ«مطالبات لم تُقدَّم»).
 """
 
 import datetime
@@ -138,9 +139,22 @@ class OpeningBalanceBucketTests(_Base):
 class InsuranceClaimReceivableTests(_Base):
     """M-086: حصة التأمين ذمة فقط بعد تقديم المطالبة."""
 
+    def _gl(self, code):
+        """رصيد الحساب من سطور القيود الفعّالة — المرجع الذي يقاس عليه التقرير."""
+        from accounting.services import effective_journal_lines
+
+        qs = effective_journal_lines(self.company).filter(account__code=code)
+        total = sum((line.debit - line.credit for line in qs), Decimal("0"))
+        return total
+
     def _visit_invoice(self, insurance_share, claim_submitted=None):
         from hr.models import Employee
         from medical.models import InsuranceClaim, Patient, Visit, VisitInvoice
+
+        # قيد حقيقي بسطور: 1100 حصة المريض + 1120 حصة التأمين مقابل 4000.
+        # بلا سطور لا يوجد رصيد 1120 يُقاس عليه، فتصير المطابقة شكلية.
+        from accounting.models import JournalLine
+        from accounting.services import get_or_create_account
 
         entry = JournalEntry.objects.create(
             company=self.company,
@@ -149,6 +163,20 @@ class InsuranceClaimReceivableTests(_Base):
             status=JournalEntry.Status.POSTED,
             description="فاتورة زيارة",
         )
+        insurance = Decimal(insurance_share)
+        patient_share = Decimal("1000") - insurance
+        for code, debit, credit in (
+            ("1100", patient_share, Decimal("0")),
+            ("1120", insurance, Decimal("0")),
+            ("4000", Decimal("0"), Decimal("1000")),
+        ):
+            JournalLine.objects.create(
+                entry=entry,
+                account=get_or_create_account(self.company, code),
+                debit=debit,
+                credit=credit,
+                description="فاتورة زيارة",
+            )
         patient = Patient.objects.create(company=self.company, name="مريض", insurance_company="شركة تأمين")
         doctor = Employee.objects.create(
             company=self.company,
@@ -187,17 +215,32 @@ class InsuranceClaimReceivableTests(_Base):
             )
         return invoice
 
-    def test_insurance_share_without_claim_is_pending_not_receivable(self):
+    def test_insurance_share_without_claim_ties_to_ledger_and_is_not_overdue(self):
+        """قبل المطالبة: الحصة تبقى على 1120 فتدخل الأعمار (تطابق الدفتر)،
+
+        ولا تُعدّ متأخرة لأن الشركة لم تصبح مدينة بها بعد (M-086).
+        """
         self._visit_invoice("600")
         result = medical_receivables_aging(self.company, datetime.date(2026, 3, 20))
-        self.assertEqual(Decimal(result["pending_claims"]), Decimal("600.00"))
-        self.assertEqual(result["insurers"], [])
-        self.assertEqual(Decimal(result["insurance_total"]), Decimal("0.00"))
+        # المطابقة بالدفتر: نفس أرقام JournalLine لا أرقامًا متسقة مع نفسها.
+        self.assertEqual(Decimal(result["insurance_total"]), self._gl("1120"))
+        self.assertEqual(Decimal(result["patient_total"]), self._gl("1100"))
+        self.assertEqual(Decimal(result["insurance_total"]), Decimal("600.00"))
         self.assertEqual(Decimal(result["patient_total"]), Decimal("400.00"))
+        self.assertEqual(Decimal(result["total"]), Decimal("1000.00"))
+        self.assertEqual(Decimal(result["pending_claims"]), Decimal("600.00"))
+        # ذمة قائمة (تظهر باسم الشركة) لكن غير متأخرة قبل تقديم المطالبة.
+        self.assertEqual(len(result["insurers"]), 1)
+        self.assertEqual(Decimal(result["insurers"][0]["total"]), Decimal("600.00"))
+        self.assertEqual(Decimal(result["insurers"][0]["overdue"]), Decimal("0.00"))
+        # المتأخر الكلي = حصة المريض وحدها (400)؛ حصة التأمين غير متأخرة بعد.
+        self.assertEqual(Decimal(result["overdue"]), Decimal("400.00"))
 
     def test_insurance_share_after_claim_ages_from_submission_date(self):
         self._visit_invoice("600", claim_submitted=datetime.date(2026, 3, 15))
         result = medical_receivables_aging(self.company, datetime.date(2026, 3, 20))
+        self.assertEqual(Decimal(result["insurance_total"]), self._gl("1120"))
+        self.assertEqual(Decimal(result["patient_total"]), self._gl("1100"))
         self.assertEqual(Decimal(result["pending_claims"]), Decimal("0.00"))
         self.assertEqual(Decimal(result["insurance_total"]), Decimal("600.00"))
         self.assertEqual(Decimal(result["buckets"]["1_30"]), Decimal("1000.00"))

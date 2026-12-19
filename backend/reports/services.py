@@ -780,7 +780,8 @@ def _contracting_open_items(company, as_of_date, branch=None):
 def ar_aging(company, as_of_date, branch=None) -> dict:
     """أعمار الذمم المدينة: تحصيلات ومرتجعات تُوزَّع على أقدم الفواتير أولًا (FIFO).
 
-    الرصيد الافتتاحي للعميل يُدرج في شريحة 90+ يومًا.
+    الرصيد الافتتاحي للعميل يُصنَّف بعمره من تاريخ سريانه (L-034)،
+    ولا يظهر قبل تاريخ سريانه أصلًا.
     branch: فرع واحد فقط — تُصفّى الفواتير والمرتجعات والإيصالات
     بفرعها؛ الرصيد الافتتاحي على مستوى الشركة بلا فرع فيُستبعد من
     أعمار فرع واحد ويظهر في «كل الفروع» فقط.
@@ -983,9 +984,9 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
     for cust_id, opening in opening_remaining.items():
         if opening <= 0:
             continue
-        # كان كل رصيد افتتاحي يُصنَّف 90+ دائمًا، فرصيد عميل جديد هذا الشهر
-        # يظهر متأخرًا 90 يومًا في التقرير. العمر من تاريخ سريان الرصيد
-        # (تاريخ تعديله أو إنشاء الملف) كما في أعمار الفواتير.
+        # القرار L-034 (١٩ ديسمبر): الرصيد الافتتاحي يُصنَّف بعمره من تاريخ
+        # سريانه (تاريخ تعديله أو إنشاء الملف) لا 90+ دائمًا — فرصيد عميل
+        # أُنشئ هذا الشهر لا يظهر متأخرًا 90 يومًا.
         effective = opening_dates.get(cust_id)
         age = (as_of_date - effective).days if effective is not None else 9999
         opening_bucket = _bucket_for_age(age)
@@ -1246,10 +1247,15 @@ def medical_receivables_aging(company, as_of_date, branch=None) -> dict:
             # «مطالبات لم تُقدَّم» خارج أعمار شركات التأمين وخارج المتأخر —
             # وإلا ظهرت ذمة على شركة لم يصبها الطلب بعد وتضخّم «متأخر».
             submitted = getattr(claim, "submitted_date", None) if claim is not None else None
-            if submitted is None or submitted > as_of_date:
+            pending = submitted is None or submitted > as_of_date
+            if pending:
+                # مطالبة لم تُقدَّم بعد: المبلغ **لا يزال على 1120** بقيد
+                # الفاتورة، فاستبعاده من الأعمار كان يفصل التقرير عن الدفتر
+                # (1120 له رصيد بلا سطر يفسّره). يبقى داخل الأعمار ويُعرض
+                # منفصلًا في «مطالبات لم تُقدَّم»، ولا يدخل «المتأخر» لأن
+                # الشركة لم تصبح مدينة به بعد.
                 pending_claims += insurance_due
-                continue
-            age = (as_of_date - submitted).days
+            age = (as_of_date - submitted).days if not pending else (as_of_date - invoice.invoice_date).days
             bucket = _bucket(age)
             name = (claim.insurance_company if claim and claim.insurance_company else "") or (
                 invoice.visit.patient.insurance_company
@@ -1274,7 +1280,7 @@ def medical_receivables_aging(company, as_of_date, branch=None) -> dict:
             insurers[name]["total"] += insurance_due
             insurance_buckets[bucket] += insurance_due
             buckets[bucket] += insurance_due
-            if age > 0:
+            if age > 0 and not pending:
                 insurers[name]["overdue"] += insurance_due
                 overdue += insurance_due
 
@@ -1308,8 +1314,9 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
     """أعمار الذمم الدائنة — مرآة أعمار الذمم المدينة لجانب الموردين.
 
     مدفوعات المورّد تُخصَّص على أقدم الفواتير أولًا (FIFO) بعد استهلاك
-    الرصيد الافتتاحي أولًا (أقدم دين)؛ والرصيد الافتتاحي المتبقي يُدرج
-    في شريحة 90+ يومًا. المتأخر = أرصدة فواتير تجاوزت تاريخ استحقاقها.
+    الرصيد الافتتاحي أولًا (أقدم دين)؛ والرصيد الافتتاحي المتبقي يُصنَّف
+    بعمره من تاريخ سريانه (L-034) — نفس قاعدة أعمار العملاء — ولا يظهر
+    قبل تاريخ سريانه. المتأخر = أرصدة فواتير تجاوزت تاريخ استحقاقها.
     """
     from purchasing.services import _invoice_active_as_of_q as _purchase_invoice_active_as_of_q
 
@@ -1350,6 +1357,7 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
     balances = {}
     landed_rows = []
     opening_remaining = {}
+    opening_dates = {}
     # بيانات محمّلة مرة واحدة لكل المورّدين بدل استعلامات لكل مورّد (N+1)
     # — نفس الحساب بالحرف، انظر _purchase_carrying_prefetch.
     carrying_prefetch = _purchase_carrying_prefetch(company, as_of_date=as_of_date, branch=branch)
@@ -1382,6 +1390,7 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
             if effective_date is None:
                 created = getattr(sup, "created_at", None)
                 effective_date = created.date() if created else None
+            opening_dates[sup.pk] = effective_date
             opening_remaining[sup.pk] = (
                 Decimal("0")
                 if (effective_date is not None and as_of_date < effective_date)
@@ -1445,6 +1454,19 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
         "61_90": Decimal("0"),
         "over_90": Decimal("0"),
     }
+
+    def _opening_bucket(age_days):
+        """شريحة عمر الرصيد الافتتاحي — نفس حدود شرائح الفواتير (L-034)."""
+        if age_days <= 0:
+            return "current"
+        if age_days <= 30:
+            return "1_30"
+        if age_days <= 60:
+            return "31_60"
+        if age_days <= 90:
+            return "61_90"
+        return "over_90"
+
     per_supplier = {}
     for inv in invoices:
         bal = balances[inv.id]
@@ -1512,11 +1534,14 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
         entry[bucket] += bal
         entry["total"] += bal
 
-    # الرصيد الافتتاحي المتبقي للموردين — في شريحة 90+ يومًا.
+    # الرصيد الافتتاحي المتبقي للموردين — بعمره من تاريخ سريانه (L-034)،
+    # نفس قاعدة جانب العملاء: رصيد ساري هذا الشهر «1–30» لا «90+».
     for sup_id, opening in opening_remaining.items():
         if opening <= 0:
             continue
-        buckets["over_90"] += opening
+        effective = opening_dates.get(sup_id)
+        opening_bucket = _opening_bucket((as_of_date - effective).days if effective is not None else 9999)
+        buckets[opening_bucket] += opening
         supplier = Supplier.objects.filter(company=company, pk=sup_id).first()
         entry = per_supplier.setdefault(
             sup_id,
@@ -1531,7 +1556,7 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
                 "total": Decimal("0"),
             },
         )
-        entry["over_90"] += opening
+        entry[opening_bucket] += opening
         entry["total"] += opening
 
     total = sum(buckets.values(), Decimal("0"))

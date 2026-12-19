@@ -162,6 +162,11 @@ jobs:
             Write-Host $report
             if ($code -ne 0) { Write-Error "فحص الحساب في قاعدة البيانات فشل (exit $code)"; exit 1 }
             if ($report -notmatch 'CHECK:OK') { Write-Error "فحص الحساب ما أكّدش النجاح (CHECK:OK مش موجود في الخرج)"; exit 1 }
+            # تشخيص حاسم: هل الهاش المخزَّن يطابق كلمة السر اللي بندخل بيها؟
+            # False = العيب في تمرير كلمة السر · True = العيب في مسار الدخول.
+            $probePath = Join-Path $env:GITHUB_WORKSPACE '.github/ci/probe_admin_password.py'
+            Push-Location (Join-Path $env:GITHUB_WORKSPACE 'backend')
+            try { & python $probePath } finally { Pop-Location }
 
             # 3) دخول حقيقي بكلمة السر: لازم رمز جلسة فعلي. تحدي MFA يعني أن
             #    الحساب مشرف عام أو مسجّل بجهاز، وده ما يثبتش دخول مدير شركة.

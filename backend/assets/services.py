@@ -152,6 +152,29 @@ def _per_unit_rate(cost, salvage, total_units) -> Decimal:
     return (Decimal(str(cost)) - Decimal(str(salvage))) / total_units
 
 
+def standard_asset_accounts(company):
+    """حسابات الأصول القياسية الموجودة فعلًا في دليل الشركة — بالكود.
+
+    تُستخدم عند بذر الفئات: الفئة تُربط بالحساب القياسي لو موجود، وتُترك
+    فاضي لو مش موجود (ولا يُنشأ حساب في شجرة العميل). الفاضي يظهر بعدها
+    في ``missing_asset_category_accounts`` ورسالة واضحة وقت الإهلاك.
+    """
+    from accounting.models import ChartOfAccount
+
+    wanted = {
+        "asset_account": ACCT_ASSET,
+        "accumulated_depreciation_account": ACCT_ACCUMULATED,
+        "depreciation_expense_account": ACCT_EXPENSE,
+        "disposal_gain_account": ACCT_GAIN,
+        "disposal_loss_account": ACCT_LOSS,
+    }
+    by_code = {
+        account.code: account
+        for account in ChartOfAccount.objects.filter(company=company, code__in=set(wanted.values()))
+    }
+    return {field: by_code.get(code) for field, code in wanted.items()}
+
+
 def seed_asset_categories(company):
     """إنشاء فئات الأصول السبع الافتراضية للشركة (آمن عند التكرار).
 
@@ -170,10 +193,14 @@ def seed_asset_categories(company):
 
     with transaction.atomic():
         Company.objects.select_for_update().filter(pk=company.pk).first()
+        # الفئة الجديدة تُربط بالحسابات القياسية الموجودة في الدليل، فلا يبدأ
+        # العميل بفئات بلا حسابات وأول إهلاك يفشل لحد ما يربطها بيده.
+        standard = standard_asset_accounts(company)
+        linked = {field: account for field, account in standard.items() if account is not None}
         created = []
         for code, name_ar in DEFAULT_CATEGORIES:
             category, was_created = AssetCategory.objects.get_or_create(
-                company=company, code=code, defaults={"name_ar": name_ar}
+                company=company, code=code, defaults={"name_ar": name_ar, **linked}
             )
             if was_created:
                 created.append(category)

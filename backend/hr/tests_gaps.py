@@ -5,6 +5,7 @@ import datetime
 from decimal import Decimal
 
 from django.db import connection
+from django.test import override_settings
 
 from accounting.models import JournalLine
 from core.models import Currency
@@ -137,6 +138,10 @@ class SalaryIncreaseTests(HrTestBase):
         )
 
 
+# تواريخ السيناريو ٢٠٢٧ ماضية بتثبيت الساعة في الاختبار (core.clock.TEST_TODAY)
+# لا بتغيير تواريخه: حارس المستند المالي يرفض تاريخًا مستقبليًا، و«النهاردة»
+# الحقيقي تجاوز نطاق الملف.
+@override_settings(TEST_TODAY=datetime.date(2027, 3, 31))
 class EndOfServiceSettlementTests(HrTestBase):
     def test_draft_then_explicit_post_pay_and_reverse(self):
         emp = self._employee(code="E001", basic="30000", hire="2022-01-01")
@@ -267,6 +272,10 @@ class BonusRunTests(HrTestBase):
         self.assertEqual(BonusRun.objects.get(pk=run_id).status, "included")
 
 
+# تواريخ السيناريو ٢٠٢٧ ماضية بتثبيت الساعة في الاختبار (core.clock.TEST_TODAY)
+# لا بتغيير تواريخه: حارس المستند المالي يرفض تاريخًا مستقبليًا، و«النهاردة»
+# الحقيقي تجاوز نطاق الملف.
+@override_settings(TEST_TODAY=datetime.date(2027, 3, 31))
 class BusinessTripTests(HrTestBase):
     def _trip(self, emp, advance):
         usd, _ = Currency.objects.get_or_create(code="USD", defaults={"name_ar": "دولار"})
@@ -318,11 +327,15 @@ class BusinessTripTests(HrTestBase):
         emp = self._employee()
         self._fund("500000")
         trip_id = self._trip(emp, "10000")
-        self.client.post(
+        advance = self.client.post(
             f"/api/hr/business-trips/{trip_id}/pay-advance/", {"treasury_account": self.cash.pk}, format="json"
         )
+        self.assertEqual(advance.status_code, 200, advance.content)
         # فعلي 120 × 50 = 6000، يرد الموظف 4000
         resp = self.client.post(f"/api/hr/business-trips/{trip_id}/settle/", {"actual_amount": "120"}, format="json")
+        # الفحص قبل أي فهرسة في resp.data: رد 400 قائمة أخطاء، وفهرستها
+        # بمفتاح نصي ترمي TypeError يخفي السبب الحقيقي.
+        self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(Decimal(resp.data["difference_amount"]), Decimal("-4000.00"))
         resp = self.client.post(
             f"/api/hr/business-trips/{trip_id}/settle-difference/", {"treasury_account": self.cash.pk}, format="json"

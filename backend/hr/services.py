@@ -816,6 +816,10 @@ def calculate_payroll_cycle(cycle_id, actor=None):
         )
         .filter(_models_q_end(cycle.period_start))
         .select_related("component")
+        # LM-002: الترتيب صريح — الـMeta ترتّب بتاريخ السريان وحده، وبندان
+        # بنفس التاريخ كان ترتيبهما يتبع خطة الاستعلام. ترتيب السطور يحدد
+        # أي بند «أساسه الإجمالي» يرى ما قبله، فكان الرقم يتغيّر بين تشغيلين.
+        .order_by("component__code", "component_id", "id")
     ):
         assignments_by_employee.setdefault(assignment.employee_id, []).append(assignment)
     attendance_by_employee = {}
@@ -3701,39 +3705,69 @@ def company_retirement_age(company) -> int:
     return int(rule_set.retirement_age) if rule_set is not None else 60
 
 
-def fixed_allowances_for_date(employee, on_date):
-    """البدلات الثابتة السارية على الموظف في تاريخ ما.
+def continuous_allowances_for_date(employee, on_date, *, include_percent=True):
+    """البدلات المستمرة السارية على الموظف في تاريخ ما.
 
-    البدل الثابت = عنصر استحقاق بطريقة «مبلغ ثابت» مسند للموظف وساري في
-    التاريخ. «الأجر» في قانون العمل ١٢/٢٠٠٣ (وفي نظام العمل السعودي)
-    يشمل البدلات المستمرة، لا الأساسي وحده.
+    البدل المستمر = عنصر استحقاق مسند للموظف وساري في التاريخ، بطريقة
+    «مبلغ ثابت» أو «نسبة من الأساسي». «الأجر» في قانون العمل ١٢/٢٠٠٣
+    (وفي نظام العمل السعودي) يشمل البدلات المستمرة، لا الأساسي وحده،
+    والبدل النسبي مستمر كالثابت (M-054): بدل سكن ٢٥% من الأساسي لا
+    يزول بتغيّر الأساسي.
+
+    بدل أساسه «الأساسي + البدلات» أو «الإجمالي» لا يُحسب هنا: قيمته
+    تعتمد على بقية سطور المرتب في الدورة، وليست مبلغًا مستمرًا معروفًا
+    في تاريخ. بنود الأيام والساعات والمعادلات متغيّرة بطبيعتها.
     """
     total = Decimal("0")
+    methods = [PayrollComponent.Method.FIXED]
+    if include_percent:
+        methods.append(PayrollComponent.Method.PERCENT_BASIC)
     assignments = (
         EmployeeComponent.objects.filter(
             employee=employee,
             is_active=True,
             component__is_active=True,
             component__kind=PayrollComponent.Kind.EARNING,
-            component__method=PayrollComponent.Method.FIXED,
+            component__method__in=methods,
             effective_from__lte=on_date,
         )
         .filter(Q(effective_to__isnull=True) | Q(effective_to__gte=on_date))
         .select_related("component")
+        .order_by("component__code", "component_id", "id")
     )
+    basic = salary_for_date(employee, on_date)
     for assignment in assignments:
-        value = assignment.value if assignment.value is not None else assignment.component.default_value
-        total += Decimal(str(value or "0"))
+        component = assignment.component
+        value = assignment.value if assignment.value is not None else component.default_value
+        value = Decimal(str(value or "0"))
+        if component.method == PayrollComponent.Method.PERCENT_BASIC:
+            base = getattr(component, "base", None) or "basic"
+            if base == "insurance_wage":
+                base_amount = Decimal(str(employee.insurance_wage or 0)) if employee.is_insured else Decimal("0")
+            elif base == "basic":
+                base_amount = basic
+            else:
+                continue
+            total += base_amount * value / Decimal("100")
+            continue
+        total += value
     return money(total)
 
 
+def fixed_allowances_for_date(employee, on_date):
+    """البدلات الثابتة (مبلغ ثابت) وحدها — للتقارير التي تفصل النوعين."""
+    return continuous_allowances_for_date(employee, on_date, include_percent=False)
+
+
 def last_wage_for_eos(employee, on_date):
-    """الأجر الأخير لمكافأة نهاية الخدمة وبدل الإجازة: الأساسي + البدلات الثابتة.
+    """الأجر الأخير لمكافأة نهاية الخدمة وبدل الإجازة: الأساسي + البدلات المستمرة.
 
     الأساسي وحده ليس أجرًا: البدلات المستمرة جزء منه قانونًا، فتجاهلها
-    كان يخفض المكافأة والبدل كلما زاد نصيب البدل من الأجر.
+    كان يخفض المكافأة والبدل كلما زاد نصيب البدل من الأجر. والبدل النسبي
+    (نسبة من الأساسي) مستمر كذلك، فكان استبعاده يخفض الأجر الأخير بنصيبه
+    كله (M-054).
     """
-    return money(salary_for_date(employee, on_date) + fixed_allowances_for_date(employee, on_date))
+    return money(salary_for_date(employee, on_date) + continuous_allowances_for_date(employee, on_date))
 
 
 def end_of_service_amount(employee, end_date=None, salary=None, reason=None) -> dict:

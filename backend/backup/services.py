@@ -2356,6 +2356,42 @@ def _wipe_order(models):
     return ordered
 
 
+def _detach_audit_references(company, other_user_ids):
+    """يفصل سجل التدقيق عن الصفوف التي ستُحذف، بلا حذف أي سجل.
+
+    السجل يبقى دليلًا (قرار موثّق)، لكن مراجعه إلى الشركة والفروع
+    والمستخدمين المحذوفين تُفرَّغ، وإلا فشل الحذف نفسه على مفتاح خارجي.
+
+    الفرع يُفصل **بمعرّفه** لا بشركة الحدث: حدث تدقيقي قد يكون بلا شركة
+    (company=NULL) وفرعه فرع هذه الشركة، لأن تسجيل التدقيق يأخذ الفرع من
+    الفاعل حين لا تُمرَّر شركة.
+    """
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "UPDATE audit_auditlog SET branch_id = NULL "
+            "WHERE branch_id IN (SELECT id FROM core_branch WHERE company_id = %s)",
+            [company.pk],
+        )
+        cursor.execute(
+            "UPDATE audit_auditlog SET company_id = NULL WHERE company_id = %s",
+            [company.pk],
+        )
+        if other_user_ids:
+            # نسبة الحدث إلى فاعله تبقى لمن بقي من المستخدمين (من طلب
+            # التصفير)؛ المحذوفون فقط يُفصلون.
+            cursor.execute(
+                "UPDATE audit_auditlog SET user_id = NULL WHERE user_id = ANY(%s)",
+                [other_user_ids],
+            )
+        # الفرع نفسه يُحذف: يُفرَّغ من كل حساب يشير إليه — لا حسابات هذه
+        # الشركة وحدها، فقد يكون حساب خارجها (مشرف عام) فرعه من فروعها.
+        cursor.execute(
+            "UPDATE core_user SET branch_id = NULL "
+            "WHERE branch_id IN (SELECT id FROM core_branch WHERE company_id = %s)",
+            [company.pk],
+        )
+
+
 def perform_wipe(company, *, actor):
     """مسح بيانات شركة واحدة فقط في معاملة واحدة.
 
@@ -2389,35 +2425,30 @@ def perform_wipe(company, *, actor):
         # نفسه: تصفير شركة فيها أي حدث تدقيق على فرع كان يفشل بالكامل
         # بـ«update or delete on core_branch violates foreign key
         # audit_auditlog.branch_id»، فلا يستطيع العميل تصفير شركته أصلًا.
-        with connection.cursor() as cursor:
-            cursor.execute(
-                "UPDATE audit_auditlog SET company_id = NULL, branch_id = NULL WHERE company_id = %s",
-                [company.pk],
-            )
-            if other_user_ids:
-                # نسبة الحدث إلى فاعله تبقى لمن بقي من المستخدمين (من طلب
-                # التصفير)؛ المحذوفون فقط يُفصلون.
-                cursor.execute(
-                    "UPDATE audit_auditlog SET user_id = NULL WHERE user_id = ANY(%s)",
-                    [other_user_ids],
-                )
-            # الفرع نفسه يُحذف الآن: نُفرّغه من حسابات الشركة الباقية قبل
-            # الحذف بدل الاعتماد على جمع الحذف في كل موديل يشير إليه.
-            cursor.execute(
-                "UPDATE core_user SET branch_id = NULL WHERE company_id = %s",
-                [company.pk],
-            )
+        _detach_audit_references(company, other_user_ids)
         # حذف كل نموذج على حدة بالترتيب الطوبولوجي (الأبناء قبل الآباء):
         # جامع واحد لكل النماذج يفشل على PROTECT (مثل TaxTableVersion →
         # TaxTable) لأن الصفوف المحذوفة بسرعة لا تدخل مجموعة الجامع،
         # بينما الحذف المنفصل يجد قاعدة لم يعد فيها أي صف يشير للهدف.
-        for model in _wipe_order(list(scoped)):
+        order = _wipe_order(list(scoped))
+        # الفروع والشركة آخرًا دائمًا: حذف مستند أثناء التصفير قد يسجّل
+        # حدث تدقيق على فرع الشركة (سجلات التدقيق تُكتب من إشارات
+        # الموديلات)، وحدث كهذا بعد الفصل الأول كان يُعيد المرجع إلى فرع
+        # سيُحذف. الفصل يُعاد قبل حذف الفرع، فيغطي ما كُتب في المنتصف.
+        tail = [model for model in order if model._meta.db_table in {"core_branch", "core_company"}]
+        for model in [item for item in order if item not in tail]:
+            scoped[model].delete()
+        _detach_audit_references(company, other_user_ids)
+        for model in tail:
             scoped[model].delete()
         # الحسابات والجلسات والرموز والمصادقة الثنائية: التصفير يعيد البرنامج
         # إلى حالة جديدة، فلا يبقى مستخدم شركة يدخل بحساب قديم، ولا جلسة
         # مفتوحة، ولا رمز API صالح، ولا جهاز مصادقة ثنائية. يبقى حساب من
         # طلب التصفير وحده (ليدخل من جديد بكلمة مروره) — بلا جلسات ولا رموز
         # ولا أجهزة، فيُطلب منه تسجيل المصادقة الثنائية من جديد.
+        # إعادة الفصل قبل حذف الحسابات: أي حدث تدقيق كُتب أثناء المسح
+        # لمن سيُحذف من المستخدمين يُفصل هنا أيضًا.
+        _detach_audit_references(company, other_user_ids)
         Token.objects.filter(user_id__in=company_user_ids).delete()
         revoke_sessions_for_users(company_user_ids)
         MfaDevice.objects.filter(user_id__in=company_user_ids).delete()

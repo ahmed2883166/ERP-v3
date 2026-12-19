@@ -154,6 +154,17 @@ class ResetCompanyBackupTests(TestCase):
             details={"branch": self.branch.pk},
             branch=self.branch,
         )
+        # الحالة اللي كانت بتفلت: حدث تدقيق **بلا شركة** وفرعه فرع هذه
+        # الشركة (log_action بياخد الفرع من الفاعل لما مفيش شركة) — فلتر
+        # «company_id = شركة» وحده كان يسيبه ويكسر حذف الفرع.
+        log_action(
+            user=self.user,
+            company=None,
+            action="restore",
+            resource_type="restore",
+            object_id=2,
+            label="حدث نظامي على فرع الشركة",
+        )
         data, row = self._request()
         summary = confirm_reset(self.user, data["token"], ADMIN_PASSWORD, self.company.name)
         self.assertGreater(summary["total_deleted"], 0)
@@ -164,6 +175,10 @@ class ResetCompanyBackupTests(TestCase):
         self.assertIsNotNone(entry)
         self.assertIsNone(entry.company_id)
         self.assertIsNone(entry.branch_id)
+        system_entry = AuditLog.objects.filter(label="حدث نظامي على فرع الشركة").first()
+        self.assertIsNotNone(system_entry)
+        self.assertIsNone(system_entry.branch_id)
+        self.assertIsNone(system_entry.company_id)
         self.assertTrue(self._company_path(data["company_backup"]["filename"]).is_file())
 
     def test_services_company_backup_root_used(self):

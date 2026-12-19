@@ -478,6 +478,9 @@ def sales_return_ar_amount(sales_return) -> Decimal:
     net = sales_return_net_amount(sales_return)
     if sales_return.treasury_account_id is None:
         return net
+    stored = sales_return.refund_ar_amount
+    if stored is not None:
+        return Decimal(stored).quantize(CENT, rounding=ROUND_HALF_UP)
     cash = sales_return.refund_cash_amount
     if cash is None:
         return Decimal("0")
@@ -4227,24 +4230,27 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
                 ]
             )
     if ar_decrease != 0:
-        cash_part = cash_refund if ar_decrease > 0 else ar_decrease
-        ar_part = ar_decrease - cash_part
-        if cash_part != 0:
-            journal_lines.append(
-                {
-                    "account": refund_account,
-                    "debit": -cash_part if cash_part < 0 else Decimal("0"),
-                    "credit": cash_part if cash_part > 0 else Decimal("0"),
-                }
-            )
-        if ar_part != 0:
-            journal_lines.append(
-                {
-                    "account": get_account(company, "1100"),
-                    "debit": -ar_part if ar_part < 0 else Decimal("0"),
-                    "credit": ar_part if ar_part > 0 else Decimal("0"),
-                }
-            )
+        if ar_decrease > 0:
+            # المرتجع إشعار دائن على الذمة: 1100 يُخفَّض بقيمته كاملة، ثم
+            # الكاش الخارج يقفل منه ما حُصّل فعلًا فقط. الزيادة رصيد للعميل
+            # عندنا ⇒ دفعة مقدمة (2140)، لا ذمة مدينة على 1100.
+            journal_lines.append({"account": get_account(company, "1100"), "credit": ar_decrease})
+            cash_part = cash_refund
+            collected = _sales_return_cash_collected(company, sales_return)
+            settle_ar = min(cash_part, max(collected, Decimal("0")))
+            overpaid = cash_part - settle_ar
+            # نصيب الذمة يُخزَّن على المستند (انظر refund_ar_amount).
+            sales_return.refund_ar_amount = (ar_decrease - settle_ar).quantize(CENT, rounding=ROUND_HALF_UP)
+            if settle_ar:
+                journal_lines.append({"account": get_account(company, "1100"), "debit": settle_ar})
+            if overpaid:
+                journal_lines.append({"account": get_account(company, "2140"), "debit": overpaid})
+            if cash_part:
+                journal_lines.append({"account": refund_account, "credit": cash_part})
+        else:
+            journal_lines.append({"account": get_account(company, "1100"), "debit": -ar_decrease})
+            if refund_account is not None:
+                journal_lines.append({"account": refund_account, "debit": -ar_decrease})
     if fx_reval_share != 0:
         from accounting.services import get_or_create_account
 
@@ -4298,6 +4304,7 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
             "tax_total",
             "total",
             "refund_cash_amount",
+            "refund_ar_amount",
             # لقطة العملة الأجنبية: الترحيل يعيد حساب الإجماليات، وإغفال
             # حقولها هنا كان يتركها NULL في قاعدة البيانات ويُبقيها في
             # الذاكرة وحدها — فتُقرأ المرتجعات الأجنبية بلا سعر صرف.

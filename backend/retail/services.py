@@ -974,6 +974,12 @@ def _carrying_prefetch(company, as_of_date=None, branch=None):
         "invoice_id", "net"
     ):
         stored[invoice_id] += amount
+    # خصومات مطالبات الشركة المرحّلة على فواتير (مدين ٢١٢٠ / دائن ١١٠٠):
+    # سداد غير نقدي يخفّض متبقي الفاتورة، يُقرأ من مستند التسوية القائم.
+    from logistics.services import claim_discounts_by_invoice
+
+    for invoice_id, amount in claim_discounts_by_invoice(company, posted, as_of_date=as_of_date, branch=branch).items():
+        stored[invoice_id] += amount
 
     allocated = defaultdict(set)
     allocated_qs = ReceiptAllocation.objects.filter(receipt__company=company)
@@ -1264,6 +1270,15 @@ def _payment_map_prefetch(company, customer_ids, as_of_date=None, branch=None):
     ):
         stored[invoice_id] += amount
 
+    # خصومات مطالبات الشركة المرحّلة على فواتير (مدين ٢١٢٠ / دائن ١١٠٠):
+    # سداد غير نقدي يخفّض متبقي الفاتورة، من مستند التسوية القائم.
+    from logistics.services import claim_discounts_by_invoice
+
+    for invoice_id, amount in claim_discounts_by_invoice(
+        company, posted_ids, as_of_date=as_of_date, branch=branch
+    ).items():
+        stored[invoice_id] += amount
+
     allocated = defaultdict(set)
     allocated_qs = ReceiptAllocation.objects.filter(receipt__company=company, receipt__customer_id__in=customer_ids)
     if as_of_date is not None:
@@ -1453,6 +1468,14 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None, branch=None, p
             for invoice_id, amount in advance_qs.annotate(net=Coalesce(F("settled_base"), F("amount"))).values_list(
                 "invoice_id", "net"
             ):
+                stored[invoice_id] = stored.get(invoice_id, Decimal("0")) + amount
+            # خصومات مطالبات الشركة المرحّلة على فواتير (مدين ٢١٢٠ / دائن
+            # ١١٠٠): سداد غير نقدي، من مستند التسوية القائم بلا نقد.
+            from logistics.services import claim_discounts_by_invoice
+
+            for invoice_id, amount in claim_discounts_by_invoice(
+                company, posted_ids, as_of_date=as_of_date, branch=branch
+            ).items():
                 stored[invoice_id] = stored.get(invoice_id, Decimal("0")) + amount
             # مجمع الإيصالات (بلا ربط بفاتورة) — يُخصَّص FIFO.
             # الإيصالات ذات التخصيصات المخزَّنة مستثناة من التجمع (مجموع

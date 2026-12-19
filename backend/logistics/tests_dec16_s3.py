@@ -256,18 +256,26 @@ class OwnerClaimSettlementTests(LogisticsBase):
         self.assertEqual(self.gl("2120"), Decimal("0.00"))
         self.assertEqual(self.gl("1100"), Decimal("5000.00"))
 
-    def test_partial_amount_after_deduction_needs_explicit_write_off(self):
+    def test_partial_amount_after_deduction_leaves_the_rest_on_2120(self):
+        """سداد 4,000 من 5,000: الباقي يبقى دائنًا على ٢١٢٠، والشطب اختيار صريح."""
         self.deliver(self.waybill_data["id"])
         self._deduct_from_owner()
         resp = self._settle({"method": "TREASURY", "amount": "4000", "treasury_account": self.treasury.pk})
-        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.assertEqual(Decimal(resp.data["write_off"]), Decimal("0.00"))
+        self.assertEqual(self.gl("2120"), Decimal("-1000.00"))
+        self.assertEqual(self.gl("4200"), Decimal("0.00"))
         resp = self._settle(
-            {"method": "TREASURY", "amount": "4000", "treasury_account": self.treasury.pk, "write_off": True}
+            {
+                "method": "TREASURY",
+                "amount": "1000",
+                "treasury_account": self.treasury.pk,
+                "write_off": True,
+                "notes": "تنازل موثق",
+            }
         )
         self.assertEqual(resp.status_code, 201, resp.content)
-        self.assertEqual(Decimal(resp.data["write_off"]), Decimal("1000.00"))
         self.assertEqual(self.gl("2120"), Decimal("0.00"))
-        self.assertEqual(self.gl("4200"), Decimal("-1000.00"))
 
     def test_settlement_is_capped_by_what_was_actually_deducted(self):
         """خصم جزئي 3,000 لا يسمح بسداد 5,000: ٢١٢٠ لا يُدفع منه أكثر مما دخل."""
@@ -482,7 +490,15 @@ class OwnerClaimSettlementReversalTests(LogisticsBase):
         self.assertEqual(resp.status_code, 201, resp.content)
         invoice_id = resp.data["id"]
         self.post_invoice(invoice_id)
-        resp = self._settle({"method": "DISCOUNT", "amount": "4000", "sales_invoice": invoice_id, "write_off": True})
+        resp = self._settle(
+            {
+                "method": "DISCOUNT",
+                "amount": "4000",
+                "sales_invoice": invoice_id,
+                "write_off": True,
+                "notes": "تنازل موثق عن ١٠٠٠",
+            }
+        )
         self.assertEqual(resp.status_code, 201, resp.content)
         self.assertEqual(self.gl("2120"), Decimal("0.00"))
         self.assertEqual(self.gl("4200"), Decimal("-1000.00"))

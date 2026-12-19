@@ -122,11 +122,35 @@ def remaining_sales_return_line_quantities(invoices):
         else:
             key = (record["sales_return__sales_invoice_id"], record["product_id"])
             legacy[key] = legacy.get(key, zero) + record["total"]
+    # بنود الخدمة تُردّ بالمال لا بالوحدات (سقف الترحيل قيمة — M-094)،
+    # فحساب المتبقي لها بالكمية كان يعطي صفرًا بعد أول مرتجع جزئي ويوهم
+    # المستخدم أن البند استُنفد بينما الترحيل يقبل الباقي. المتبقي لها
+    # كميتها الكاملة ما دامت قيمة المرتجعات المرحّلة أقل من قيمة البند.
+    service_value = {}
+    value_records = (
+        _posted_return_lines_for_invoices([inv.pk for inv in posted])
+        .filter(sales_return__company_id=posted[0].company_id, invoice_line__isnull=False)
+        .values("invoice_line_id")
+        .annotate(
+            total=models_Sum(
+                ExpressionWrapper(
+                    F("quantity") * F("unit_price"), output_field=DecimalField(max_digits=18, decimal_places=4)
+                )
+            )
+        )
+    )
+    for record in value_records:
+        service_value[record["invoice_line_id"]] = record["total"] or zero
     remaining = {}
     for invoice in posted:
         # القديم قد يربط الفاتورة والصنف فقط، بلا سطر أو تشغيلة. اخصم تلك
         # الكمية مرة واحدة من المتبقي للصنف، على أقدم سطر أولًا.
         for line in sorted(invoice.lines.all(), key=lambda line: line.pk):
+            if line.product.is_service:
+                line_value = Decimal(str(line.quantity)) * Decimal(str(line.unit_price or 0))
+                returned_value = service_value.get(line.pk, zero)
+                remaining[line.pk] = zero if line_value and returned_value >= line_value else line.quantity
+                continue
             available = max(zero, line.quantity - linked.get(line.pk, zero))
             key = (invoice.pk, line.product_id)
             subtract = min(available, legacy.get(key, zero))

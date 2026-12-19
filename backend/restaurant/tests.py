@@ -57,8 +57,9 @@ class RestaurantDemoModuleTests(TestCase):
         self.client.force_authenticate(user=self.user)
 
     def test_registry_declares_restaurant_as_a_real_activity(self):
-        # restaurant is a full activity now: it posts sales, VAT, treasury and COGS
+        # restaurant is a full activity now: it posts sales, VAT and treasury
         # (deep review section 1) — it is no longer an example module.
+        # RES-1: it does NOT post COGS or touch stock.
         self.assertFalse(REGISTRY_BY_CODE["restaurant"].get("is_demo"))
         activity = next(a for a in ACTIVITIES if a["code"] == "restaurant")
         self.assertFalse(activity.get("is_demo"))

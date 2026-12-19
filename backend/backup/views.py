@@ -174,6 +174,10 @@ class BackupStatusView(_BackupBase):
                 ),
                 "secondary": _secondary_payload(request) if company_wide else None,
                 "scheduler": services.scheduler_status(_admin_company(request)) if company_wide else None,
+                # ماذا ستحتوي النسخة القادمة وما سيبقى خارجها (مرفقات،
+                # مفاتيح، ترخيص) — مع تحذير صريح لو ناقصة. المسارات
+                # (MEDIA_ROOT/ملف الترخيص) لمدير النسخ على مستوى الشركة وحده.
+                "package": services.package_snapshot(include_paths=company_wide) if company_wide else None,
             }
         )
 
@@ -438,6 +442,11 @@ class BackupRestoreConfirmView(_SystemBackupBase):
                 "restored_from": result["restored_from"],
                 "encrypted": result["encrypted"],
                 "legacy_unencrypted": result["legacy_unencrypted"],
+                # ماذا استُعيد فعلًا: القاعدة، والمرفقات، وما غاب من الحزمة.
+                "package": result.get("package"),
+                "media": result.get("media"),
+                "extras": result.get("extras"),
+                "warnings": result.get("warnings") or [],
                 "warning": (
                     "الملف نسخة قديمة غير مشفرة — أُخذت قبل تفعيل التشفير. خذ نسخة جديدة مشفرة واحذف القديمة من كل مكان."
                     if result["legacy_unencrypted"]

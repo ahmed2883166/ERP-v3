@@ -5523,6 +5523,106 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                             delta,
                         )
                     )
+        # صاحب العربية: استحقاقه يُقيَّد عند التسليم (دائن 2000)، والتسوية
+        # تُقفله (owner_settlement_deductions مدين 2000) ثم دفعة الخزينة
+        # (مدين 2000). الكشف يبني حركاته من المستندات، فبلا هذه الحركات يظهر
+        # رصيده صفرًا في كشفه بينما الدليل يحمل رصيده — والمالك يبني قراره
+        # على كشفه.
+        from logistics.models import OwnerSettlement, Waybill
+
+        def _payable_delta(entry):
+            """أثر القيد على حساب الذمم 2000: دائن موجب (زيادة المستحق)."""
+            total = Decimal("0")
+            found = False
+            for line in entry.lines.all():
+                if line.account.code == "2000":
+                    total += line.credit - line.debit
+                    found = True
+            return total if found else None
+
+        waybill_numbers = dict(
+            Waybill.objects.filter(
+                company=company,
+                owner=partner,
+                **({"branch": branch} if branch is not None else {}),
+            ).values_list("pk", "number")
+        )
+        owner_settlements = list(
+            OwnerSettlement.objects.filter(
+                company=company,
+                owner=partner,
+                status__in=(OwnerSettlement.Status.POSTED, OwnerSettlement.Status.REVERSED),
+                **({"branch": branch} if branch is not None else {}),
+            ).select_related("treasury_transaction__journal_entry")
+        )
+        settlement_numbers = {str(s.pk): s.number for s in owner_settlements}
+        owner_entries = list(
+            JournalEntry.objects.filter(company=company, status__in=EFFECTIVE_STATUSES)
+            .filter(
+                Q(
+                    source_type="waybill_owner_entitlement",
+                    source_id__in=[str(pk) for pk in waybill_numbers],
+                )
+                | Q(
+                    source_type="owner_settlement_deductions",
+                    source_id__in=list(settlement_numbers),
+                )
+            )
+            .prefetch_related("lines__account")
+        )
+        owner_flips = journal_reversal_flips(
+            [entry.pk for entry in owner_entries]
+            + [
+                sett.treasury_transaction.journal_entry_id
+                for sett in owner_settlements
+                if sett.treasury_transaction_id and sett.treasury_transaction.journal_entry_id
+            ]
+        )
+
+        def _owner_moves(entry, doc_date, label, number, order):
+            """حركات المستند على ذمة صاحب العربية، وترجع ما وقع قبل بداية الفترة."""
+            delta = _payable_delta(entry)
+            if delta is None:
+                return Decimal("0")
+            before = Decimal("0")
+            for move_date, move_delta, move_label in _moves(
+                owner_flips, entry.pk, doc_date, delta, label, f"عكس {label}"
+            ):
+                if move_date < date_from:
+                    before += move_delta
+                elif move_date <= date_to:
+                    events.append(
+                        (
+                            move_date,
+                            order,
+                            move_label,
+                            number,
+                            -move_delta if move_delta < 0 else Decimal("0"),
+                            move_delta if move_delta > 0 else Decimal("0"),
+                            move_delta,
+                        )
+                    )
+            return before
+
+        for entry in owner_entries:
+            if entry.source_type == "owner_settlement_deductions":
+                opening += _owner_moves(
+                    entry, entry.entry_date, "تسوية صاحب العربية", settlement_numbers.get(entry.source_id, ""), 5
+                )
+            else:
+                opening += _owner_moves(
+                    entry,
+                    entry.entry_date,
+                    "استحقاق صاحب العربية",
+                    waybill_numbers.get(int(entry.source_id), "") if entry.source_id.isdigit() else "",
+                    4,
+                )
+        for sett in owner_settlements:
+            txn = sett.treasury_transaction
+            if txn is None or not txn.journal_entry_id:
+                continue
+            opening += _owner_moves(txn.journal_entry, sett.settlement_date, "دفعة تسوية صاحب العربية", sett.number, 6)
+
         for move_date, order, label, number, diff in _fx_revaluation_moves(
             company, partner=partner, partner_type="supplier", branch=branch
         ):

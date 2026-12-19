@@ -69,6 +69,9 @@ class AdjustmentZeroCostGainTests(TestCase):
             {
                 "branch": self.branch.pk,
                 "kind": "ADJUSTMENT",
+                # adjustment_date مطلوب في الـAPI (بقى إلزاميًا في دفعة الضوابط)،
+                # والاختبار ده بيفحص التكلفة الصريحة مش التاريخ.
+                "adjustment_date": str(datetime.date.today()),
                 "lines": [
                     {"product": self.product.pk, "counted_quantity": "5", "unit_cost": "7.1250"},
                 ],

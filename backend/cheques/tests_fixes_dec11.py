@@ -237,14 +237,24 @@ class ChequeFixTests(TestCase):
         self.assertEqual(payment.status, SupplierPayment.Status.REVERSED)
         self.assertEqual(supplier_outstanding(self.company, self.supplier), Decimal("3000"))
 
-    # 4 — رقم الفاتورة المرتبطة يُحفظ مع التحصيل.
+    # 4 — ربط الفاتورة بالشيك يبقى محفوظًا مع التحصيل.
     def test_clear_saves_related_invoice_number(self):
+        """بعد v9 الربط صار `related_invoice_id` + سطر توزيع، والنص للعرض فقط.
+
+        `related_invoice_number` كان خانة نصية مكتوبة بالإيد؛ v9 جعلها
+        للعرض (تُشتق من الفاتورة) فلم تعد تُكتب عند التحصيل. الربط الفعلي
+        يُثبت بـ`related_invoice_id` وسطر `ChequeAllocation` للمبلغ نفسه.
+        """
+        from cheques.models import ChequeAllocation
+
         invoice = self._sales_invoice("SI-FIX-2")
         cheque = self._cheque(number="FIX-7", branch=self.branch1, account=self.bank1)
         clear_cheque(cheque, user=self.admin, allocations=[{"invoice": invoice.pk, "amount": "1000"}])
         cheque.refresh_from_db()
         self.assertEqual(cheque.related_invoice_id, invoice.pk)
-        self.assertEqual(cheque.related_invoice_number, "SI-FIX-2")
+        allocation = ChequeAllocation.objects.get(cheque=cheque)
+        self.assertEqual(allocation.invoice_id, invoice.pk)
+        self.assertEqual(allocation.amount, Decimal("1000"))
 
     # 5 — تأكيد الرصيد السالب يُقرأ من الطلب (و«false» نصًا ليست تأكيدًا).
     def test_clear_issued_honours_request_confirmation(self):

@@ -70,7 +70,11 @@ class LandedCostSevenCasesTests(TestCase):
             status=PurchaseOrder.Status.APPROVED,
         )
         pol = PurchaseOrderLine.objects.create(
-            order=order, product=product, quantity=Decimal(quantity), unit_cost=Decimal(unit_cost), tax_rate=Decimal("0")
+            order=order,
+            product=product,
+            quantity=Decimal(quantity),
+            unit_cost=Decimal(unit_cost),
+            tax_rate=Decimal("0"),
         )
         grn = GoodsReceiptNote.objects.create(
             company=self.company,

@@ -76,7 +76,6 @@ def _service_error(func):
     return wrapper
 
 
-
 def _invoice_payment_statuses(company, kind, invoice_ids):
     """{معرّف الفاتورة: حالة السداد} لسطور توزيع شيك."""
     from core.settlement_status import invoice_payment_statuses

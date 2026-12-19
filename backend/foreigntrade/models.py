@@ -425,8 +425,8 @@ class CustomsDeclaration(models.Model):
     """بيان جمركي لشحنة: الرسم المستحق والمدفوع وضريبة الاستيراد.
 
     يُنشأ قبل الاستلام: الرسم المستحق يُرسمل داخل تكلفة الشحنة،
-    والضريبة تُقيَّد مدينة على حساب الضريبة، والفرق بين المستحق
-    والمدفوع على حساب فروقات التسوية الضريبية.
+    والضريبة تُقيَّد مدينة على حساب الضريبة، والمدفوع فعلًا يُقيَّد
+    نقدًا (رسم + ضريبة)، والباقي غير المدفوع فقط يبقى التزامًا.
     """
 
     class Status(models.TextChoices):
@@ -444,6 +444,16 @@ class CustomsDeclaration(models.Model):
     vat_amount = models.DecimalField("ضريبة القيمة المضافة على الاستيراد", **MONEY, default=Decimal("0"))
     paid_duty = models.DecimalField("الرسم المدفوع", **MONEY, default=Decimal("0"))
     paid_vat = models.DecimalField("الضريبة المدفوعة", **MONEY, default=Decimal("0"))
+    # الحساب الذي سُدد منه البيان فعلًا (صندوق أو بنك). إلزامي عند الترحيل
+    # إن كان هناك مدفوع: المدفوع نقدًا لا يُقيَّد على حساب مخمَّن.
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="حساب السداد",
+        related_name="customs_declarations",
+    )
     status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.DRAFT)
     journal_entry = models.OneToOneField(
         "accounting.JournalEntry",

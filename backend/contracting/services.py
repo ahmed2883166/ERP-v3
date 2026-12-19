@@ -8,7 +8,7 @@
 from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_HALF_UP
 
 from django.db import transaction
-from django.db.models import Q, Sum
+from django.db.models import F, Q, Sum
 
 from accounting.models import ChartOfAccount
 from accounting.services import (
@@ -1354,10 +1354,14 @@ def _recover_contract_advances(billing: ProgressBilling, *, executed, gross, net
     if capacity <= 0:
         return [], Decimal("0.00")
     contract_amount = _money(contract.amount or Decimal("0"))
-    approved_before = ProgressBilling.objects.filter(
-        contract=contract,
-        status__in=(ProgressBilling.Status.APPROVED, ProgressBilling.Status.PAID),
-    ).exclude(pk=billing.pk).aggregate(total=Sum("amount"))["total"] or Decimal("0")
+    # المنفَّذ التراكمي قبل هذا المستخلص = مجموع سطور المستخلصات المعتمدة،
+    # لا مجموع `amount` المحفوظ بعد الغرامة: الغرامة تخفض amount ولا تنقص
+    # العمل المنفَّذ، فبالمقارنة بـamount كان المستخلص الختامي لا يُعرف
+    # ويبقى رصيد عالق في 2140.
+    approved_before = BillingLine.objects.filter(
+        billing__contract=contract,
+        billing__status__in=(ProgressBilling.Status.APPROVED, ProgressBilling.Status.PAID),
+    ).exclude(billing=billing).aggregate(total=Sum(F("executed_quantity") * F("unit_price")))["total"] or Decimal("0")
     # الختامي يُقاس بقيمة المنفَّذ قبل الغرامة: الغرامة تخفض الإيراد لا
     # العمل المنفَّذ، وبقياسه بعدها كان يبقى رصيد في 2140 بعد آخر مستخلص.
     is_final = contract_amount > 0 and _money(Decimal(approved_before) + executed) >= contract_amount
@@ -1624,6 +1628,10 @@ def reverse_billing(billing_id, *, company, actor=None, branch_scope=None) -> Pr
     )
     _assert_billing_documents(billing, company)
     _require_branch_scope(billing.project.branch, branch_scope, "المستخلص")
+    # قفل صف العقد: العكس يعيد حالة المقدمة والغرامة، فلا يتزامن مع اعتماد
+    # مستخلص آخر على العقد نفسه يقرأ مخصومًا قديمًا.
+    if billing.contract_id is not None:
+        Contract.objects.select_for_update().filter(pk=billing.contract_id).first()
     if billing.status != ProgressBilling.Status.APPROVED:
         raise ValueError("لا يوجد مستخلص معتمَد لعكسه (اعكس التحصيلات أولًا).")
     if billing_collected(billing) > 0:

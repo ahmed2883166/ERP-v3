@@ -93,6 +93,38 @@ class FinalBillingDetectionTests(_Base):
         self.assertEqual(self.gl("2140"), D("0"))
         self.assertEqual(contract_advance_remaining(self.contract), D("0.00"))
 
+    def test_final_is_detected_from_cumulative_executed_not_post_penalty_amount(self):
+        # مثال المراجعة حرفيًا: عقد 1,000,000 · مقدمة 150,000 بنسبة 10% ·
+        # مستخلص 600,000 بغرامة 50,000 (amount المحفوظ 550,000) · ثم 400,000.
+        # المقارنة بـamount كانت تعطي 950,000 < قيمة العقد فلا ختامي،
+        # ويبقى 50,000 عالقًا في 2140.
+        self.contract.amount = D("1000000")
+        self.contract.end_date = datetime.date(YEAR, 6, 30)
+        self.contract.actual_delivery_date = datetime.date(YEAR, 7, 10)  # ١٠ أيام
+        self.contract.late_penalty_rate = D("0.50")
+        self.contract.late_penalty_cap_pct = D("10.00")
+        self.contract.save(
+            update_fields=[
+                "amount",
+                "end_date",
+                "actual_delivery_date",
+                "late_penalty_rate",
+                "late_penalty_cap_pct",
+            ]
+        )
+        self.advance("150000", rate="10.00")
+        first = self.billing("600", datetime.date(YEAR, 8, 1))
+        self.assertEqual(first.late_penalty_amount, D("50000.00"))
+        self.assertEqual(first.amount, D("550000.00"))
+        second = self.billing("400", datetime.date(YEAR, 9, 1))
+        self.assertEqual(second.late_penalty_amount, D("0.00"))
+        # الختامي: 600,000 منفَّذ سابقًا + 400,000 = قيمة العقد. الأول استرد
+        # 10% من صافيه بعد الغرامة (55,000)، والختامي يسترد المتبقي 95,000.
+        self.assertEqual(first.advance_deducted, D("55000.00"))
+        self.assertEqual(second.advance_deducted, D("95000.00"))
+        self.assertEqual(self.gl("2140"), D("0"))
+        self.assertEqual(contract_advance_remaining(self.contract), D("0.00"))
+
     def test_final_billing_funds_the_advance_from_retention_when_net_is_not_enough(self):
         self.late_contract()
         self.advance("900000")

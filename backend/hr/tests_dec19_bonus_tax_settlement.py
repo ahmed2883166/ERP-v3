@@ -35,7 +35,9 @@ DEC_2027 = ("2027-12-01", "2027-12-31")
 class BonusTaxNotRefundedTests(HrTestBase):
     def setUp(self):
         super().setUp()
-        self.employee = self._employee(code="E-BNT", basic="30000", insured=False, insurance_wage="0", hire="2027-01-01")
+        self.employee = self._employee(
+            code="E-BNT", basic="30000", insured=False, insurance_wage="0", hire="2027-01-01"
+        )
         self.component = PayrollComponent.objects.filter(company=self.company, code="BONUS").first()
         if self.component is None:
             self.component = PayrollComponent.objects.create(
@@ -55,9 +57,7 @@ class BonusTaxNotRefundedTests(HrTestBase):
     def _cycle_id_for(self, period):
         from hr.models import PayrollCycle
 
-        return PayrollCycle.objects.get(
-            company=self.company, period_start=period[0], period_end=period[1]
-        ).pk
+        return PayrollCycle.objects.get(company=self.company, period_start=period[0], period_end=period[1]).pk
 
     def _bonus(self, amount, start, end):
         run = BonusRun.objects.create(

@@ -2383,11 +2383,28 @@ def perform_wipe(company, *, actor):
     company_user_ids = list(User.objects.filter(company=company).values_list("pk", flat=True))
     other_user_ids = [pk for pk in company_user_ids if pk != getattr(actor, "pk", None)]
     with transaction.atomic():
-        # فصل سجل التدقيق عن الشركة قبل حذفها (PROTECT يمنع الحذف
-        # وهو مرتبط بها) — تحديث خام مقصود هنا وحده، بلا حذف أي صف.
+        # فصل سجل التدقيق عن كل صف سيُحذف: الشركة، وفروعها، ومستخدموها
+        # (عدا من طلب التصفير). السجل نفسه لا يُمحى — قرار موثّق أن الدليل
+        # يبقى — لكن مفاتيحه الخارجية إلى صفوف محذوفة كانت تكسر الحذف
+        # نفسه: تصفير شركة فيها أي حدث تدقيق على فرع كان يفشل بالكامل
+        # بـ«update or delete on core_branch violates foreign key
+        # audit_auditlog.branch_id»، فلا يستطيع العميل تصفير شركته أصلًا.
         with connection.cursor() as cursor:
             cursor.execute(
-                "UPDATE audit_auditlog SET company_id = NULL WHERE company_id = %s",
+                "UPDATE audit_auditlog SET company_id = NULL, branch_id = NULL WHERE company_id = %s",
+                [company.pk],
+            )
+            if other_user_ids:
+                # نسبة الحدث إلى فاعله تبقى لمن بقي من المستخدمين (من طلب
+                # التصفير)؛ المحذوفون فقط يُفصلون.
+                cursor.execute(
+                    "UPDATE audit_auditlog SET user_id = NULL WHERE user_id = ANY(%s)",
+                    [other_user_ids],
+                )
+            # الفرع نفسه يُحذف الآن: نُفرّغه من حسابات الشركة الباقية قبل
+            # الحذف بدل الاعتماد على جمع الحذف في كل موديل يشير إليه.
+            cursor.execute(
+                "UPDATE core_user SET branch_id = NULL WHERE company_id = %s",
                 [company.pk],
             )
         # حذف كل نموذج على حدة بالترتيب الطوبولوجي (الأبناء قبل الآباء):
@@ -2473,6 +2490,9 @@ def confirm_reset(user, token, password, confirmation):
                 "backup_filename": req.backup_filename,
                 "backup_size": req.backup_size,
                 "company_id": req.company_id,
+                # لماذا: طلب تصفير مؤكَّد بكلمة سر مدير الشركة وكتابة اسمها.
+                "reason": "تصفير مؤكَّد بكلمة سر المدير وكتابة اسم الشركة",
+                "company_backup_filename": req.company_backup_filename,
             },
         )
         summary = perform_wipe(company, actor=user)

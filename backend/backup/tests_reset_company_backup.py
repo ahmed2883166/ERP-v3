@@ -129,6 +129,37 @@ class ResetCompanyBackupTests(TestCase):
         self.assertEqual(resp.status_code, 200, _msg(resp))
         self.assertEqual(len(b"".join(resp.streaming_content)), self._company_path(filename).stat().st_size)
 
+    def test_reset_works_when_audit_log_references_branch(self):
+        """التصفير يفشل لو سجل تدقيق بيشاور على فرع (عيب منتج، مش عيب تست).
+
+        `perform_wipe` كان بيفصل السجل عن الشركة بس؛ حذف الفرع بعدها كان
+        بيرتطم بـ`audit_auditlog.branch_id`، فطلب تصفير أي شركة فيها حدث
+        تدقيق على فرع كان يفشل بالكامل.
+        """
+        from audit.services import log_action
+
+        log_action(
+            user=self.user,
+            company=self.company,
+            action="post",
+            resource_type="sales_invoice",
+            object_id=1,
+            label="فاتورة اختبار",
+            details={"branch": self.branch.pk},
+            branch=self.branch,
+        )
+        data, row = self._request()
+        summary = confirm_reset(self.user, data["token"], ADMIN_PASSWORD, self.company.name)
+        self.assertGreater(summary["total_deleted"], 0)
+        # السجل نفسه باقٍ (الدليل لا يُمحى)، ومفصول عن الشركة والفرع المحذوفين.
+        from audit.models import AuditLog
+
+        entry = AuditLog.objects.filter(label="فاتورة اختبار").first()
+        self.assertIsNotNone(entry)
+        self.assertIsNone(entry.company_id)
+        self.assertIsNone(entry.branch_id)
+        self.assertTrue(self._company_path(data["company_backup"]["filename"]).is_file())
+
     def test_services_company_backup_root_used(self):
         data, _row = self._request()
         self.assertEqual(

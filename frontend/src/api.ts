@@ -4134,6 +4134,62 @@ export const custodyApi = {
   },
 };
 
+/** صف مطابقة المقدمات (GET /accruals/prepayments/reconciliation/). */
+export interface PrepaymentReconciliationRow {
+  id: number;
+  description: string;
+  record_date: string;
+  start_month: string;
+  months: number;
+  months_amortized: number;
+  total_amount: string;
+  amortized_amount: string;
+  remaining_balance: string;
+  status: string;
+  tied_out: boolean;
+}
+
+/** مطابقة المقدمات: المتبقي مقابل رصيد دفتر الأصل — الأرقام من الخادم لا تُحسب هنا. */
+export interface PrepaymentReconciliation {
+  company: number;
+  rows: PrepaymentReconciliationRow[];
+  totals: {
+    total_amount: string;
+    amortized_amount: string;
+    remaining_balance: string;
+    reversed_amount: string;
+    open_count: number;
+    reversed_count: number;
+  };
+  ledger_balance: string;
+  difference: string;
+  balanced: boolean;
+  tie_scope: string;
+  note_ar: string;
+}
+
+/** صف أعمار المقدمات (GET /accruals/prepayments/aging/). */
+export interface PrepaymentAgingRow {
+  id: number;
+  description: string;
+  start_month: string;
+  months: number;
+  months_left: number;
+  remaining_balance: string;
+  current_amount: string;
+  non_current_amount: string;
+}
+
+/** أعمار المقدمات + فصل المتداول/غير المتداول. */
+export interface PrepaymentAging {
+  company: number;
+  as_of: string;
+  rows: PrepaymentAgingRow[];
+  totals: { remaining_balance: string; current_amount: string; non_current_amount: string };
+  buckets: Record<"0_3" | "3_6" | "6_12" | "over_12", string>;
+  note_ar: string;
+}
+
 export const accrualsApi = {
   accruals: {
     list: (company: number, opts?: { status?: string }) =>
@@ -4167,6 +4223,10 @@ export const accrualsApi = {
       }>(`/accruals/prepayments/${id}/schedule/`),
     reverse: (id: number) =>
       apiPostNoBody<Prepayment>(`/accruals/prepayments/${id}/reverse/`),
+    // تقريران على مستوى الشركة (403 لمن لا يملك branch:all).
+    reconciliation: () =>
+      apiGet<PrepaymentReconciliation>("/accruals/prepayments/reconciliation/"),
+    aging: () => apiGet<PrepaymentAging>("/accruals/prepayments/aging/"),
   },
   amortizations: {
     reverse: (id: number) =>

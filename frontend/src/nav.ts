@@ -128,6 +128,7 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/custody",
   "/accruals",
   "/prepaid",
+  "/prepaid/scenarios",
   "/import-export",
   "/partners",
   "/services/contracts",

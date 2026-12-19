@@ -19,9 +19,12 @@ from .services import (
     create_approval_request,
     delete_approval_request_draft,
     discount_policy_snapshot,
+    document_branch,
     log_approval_request_update,
     log_discount_policy_change,
+    parse_requested_amount,
     reject_approval_request,
+    resolve_document,
     submit_approval_request,
 )
 
@@ -149,8 +152,24 @@ class FinancialApprovalRequestViewSet(CompanyScopedMixin, viewsets.ModelViewSet)
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(req).data, status=status.HTTP_201_CREATED)
 
+    def _is_own_draft(self, request, instance) -> bool:
+        """المسودة ملك منشئها: تعديلها أو إرسالها ليس لأي حامل صلاحية.
+
+        بلا هذا الحارس كان أي حامل approvals:edit يعدّل مسودة غيره (المبلغ
+        والسبب) ثم يرسلها، وكان المعتمِد يعدّل مسودة منشئ آخر ثم يعتمدها
+        فيمرّ منع الاعتماد الذاتي بالاسم فقط — الحارس يقارن منشئ الطلب
+        بالمعتمِد، لا من كتب في المسودة. المسودة ليست مستندًا محاسبيًا بعد،
+        فحصرها على منشئها لا يمنع أحدًا من إنجاز عمل: ينشئ طلبه بنفسه.
+        """
+        user = getattr(request, "user", None)
+        if user is None or not getattr(user, "is_authenticated", False):
+            return False
+        if getattr(user, "is_superuser", False):
+            return True
+        return instance.requested_by_id is not None and instance.requested_by_id == user.pk
+
     def update(self, request, *args, **kwargs):
-        """تعديل المسودة فقط: السبب والمبلغ المطلوب."""
+        """تعديل المسودة فقط: السبب والمبلغ المطلوب — ومنشئها وحده."""
         # القفل قبل فحص الحالة: التعديل كان يفحص «مسودة» على نسخة غير
         # مقفولة ثم يحفظ، فطلب أُرسل للاعتماد بين الفحص والحفظ يُعدَّل وهو
         # PENDING (سباق submit/edit).
@@ -162,6 +181,11 @@ class FinancialApprovalRequestViewSet(CompanyScopedMixin, viewsets.ModelViewSet)
             instance = FinancialApprovalRequest.objects.select_for_update().get(pk=self.get_object().pk)
             if instance.status != FinancialApprovalRequest.Status.DRAFT:
                 return Response({"detail": "لا يمكن تعديل طلب ليس في حالة مسودة."}, status=status.HTTP_400_BAD_REQUEST)
+            if not self._is_own_draft(request, instance):
+                return Response(
+                    {"detail": "طلب الاعتماد ملك منشئه — لا يعدّل مسودة غيره إلا منشئها."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
             response = self._apply_update(request, instance)
         return response
 
@@ -169,28 +193,17 @@ class FinancialApprovalRequestViewSet(CompanyScopedMixin, viewsets.ModelViewSet)
         allowed = {"reason", "requested_amount"}
         data = {k: v for k, v in request.data.items() if k in allowed}
         if "requested_amount" in data:
-            from decimal import Decimal, InvalidOperation
-
-            from .services import resolve_document
-
-            try:
-                requested = Decimal(str(data["requested_amount"]))
-            except InvalidOperation:
-                return Response({"detail": "المبلغ المطلوب غير صحيح."}, status=status.HTTP_400_BAD_REQUEST)
+            # نفس تحليل مبلغ الإنشاء بالضبط: Decimal("NaN") يمرّ من التحويل
+            # ثم تنفجر مقارنته بـtotal بـ500، و"1e999999" منتهٍ لكن حفظه
+            # في decimal(15,2) يفشل بـ500. الدالة ترد 400 برسالة مفهومة.
             try:
                 _, _, total, _, _ = resolve_document(instance.company, instance.doc_type, instance.document_id)
             except ValueError as exc:
                 return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-            if requested > Decimal(total or 0):
-                return Response(
-                    {
-                        "detail": (
-                            f"المبلغ المطلوب {requested} يتجاوز قيمة المستند الفعلية {total} — "
-                            "لا يمكن طلب اعتماد بمبلغ أكبر من قيمة المستند وقت الطلب."
-                        )
-                    },
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
+            try:
+                parse_requested_amount(data["requested_amount"], total=total)
+            except ValueError as exc:
+                return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         serializer = self.get_serializer(instance, data=data, partial=True)
         serializer.is_valid(raise_exception=True)
         # أثر التعديل: القيم القديمة والجديدة من الطلب نفسه، قبل الحفظ
@@ -209,9 +222,40 @@ class FinancialApprovalRequestViewSet(CompanyScopedMixin, viewsets.ModelViewSet)
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
+    def _assert_branch_scope_for_decision(self, request, req):
+        """مستند بلا فرع لا يعتمده معتمِد مقيّد بفرع.
+
+        مستند بلا فرع (قديم أو قيد شركة) يظهر في كل الفروع، فكان معتمِد
+        فرع واحد يعتمد مبلغًا على مستوى الشركة كلها من داخل فرعه. صاحب
+        صلاحية «كل الفروع» وحده يقرر في مستند بلا فرع.
+        """
+        from rest_framework.exceptions import PermissionDenied
+
+        from permissions.services import can_view_all_branches
+
+        branch = branch_from_request(request)
+        if branch is None:
+            return
+        try:
+            doc, _snapshot, _total, _pct, _amount = resolve_document(req.company, req.doc_type, req.document_id)
+        except ValueError:
+            return
+        if document_branch(doc, req.doc_type) is not None:
+            return
+        if can_view_all_branches(request.user, req.company):
+            return
+        raise PermissionDenied(
+            "المستند بلا فرع (على مستوى الشركة) — اعتماده يحتاج صلاحية «كل الفروع»؛ اطلب من مدير الشركة قراره."
+        )
+
     @action(detail=True, methods=["post"])
     def submit(self, request, pk=None):
         req = self.get_object()
+        if not self._is_own_draft(request, req):
+            return Response(
+                {"detail": "إرسال طلب الاعتماد للاعتماد من عمل منشئه وحده."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         try:
             submit_approval_request(req, user=request.user)
         except ValueError as exc:
@@ -221,6 +265,7 @@ class FinancialApprovalRequestViewSet(CompanyScopedMixin, viewsets.ModelViewSet)
     @action(detail=True, methods=["post"])
     def approve(self, request, pk=None):
         req = self.get_object()
+        self._assert_branch_scope_for_decision(request, req)
         try:
             approve_approval_request(req, user=request.user)
         except ValueError as exc:
@@ -230,6 +275,7 @@ class FinancialApprovalRequestViewSet(CompanyScopedMixin, viewsets.ModelViewSet)
     @action(detail=True, methods=["post"])
     def reject(self, request, pk=None):
         req = self.get_object()
+        self._assert_branch_scope_for_decision(request, req)
         try:
             reject_approval_request(
                 req,

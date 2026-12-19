@@ -468,7 +468,8 @@ class SetupView(APIView):
         from permissions.services import assign_role, seed_default_roles
 
         roles = seed_default_roles(company)
-        assignment = assign_role(user, roles["admin"], company, branch)
+        # دور المدير على مستوى الشركة (بلا فرع) — «كل الفروع» لا تُقيَّد بفرع.
+        assignment = assign_role(user, roles["admin"], company, None)
         if branch is not None:
             log_action(
                 user=user,

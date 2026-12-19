@@ -468,11 +468,16 @@ def _sales_return_cash_refund_room(company, sales_return) -> Decimal:
     if invoice is None:
         return Decimal("0")
     owed = (invoice.total - (invoice.wht_amount or Decimal("0"))).quantize(CENT, rounding=ROUND_HALF_UP)
-    direct = SalesPayment.objects.filter(invoice=invoice).aggregate(total=Sum("amount"))["total"] or Decimal("0")
-    stored = ReceiptAllocation.objects.filter(invoice=invoice).filter(
+    # النقدي وحده يحدّ الرد النقدي: فاتورة مختلطة (400 نقدي + 600 بنك) كان
+    # سقفها 1000 فيُرد كاملها نقدًا من الدرج مقابل تحصيل بنكي — نقد خرج ولم
+    # يدخل. البنك يرد على حسابه لا من درج الوردية.
+    direct = SalesPayment.objects.filter(invoice=invoice, treasury_account__kind="CASH").aggregate(total=Sum("amount"))[
+        "total"
+    ] or Decimal("0")
+    stored = ReceiptAllocation.objects.filter(invoice=invoice, receipt__treasury_account__kind="CASH").filter(
         effective_linked_journal_q("receipt__treasury_transaction__journal_entry")
     ).aggregate(total=Sum(Coalesce(F("settled_base"), F("amount"))))["total"] or Decimal("0")
-    advances = CustomerAdvanceAllocation.objects.filter(invoice=invoice).filter(
+    advances = CustomerAdvanceAllocation.objects.filter(invoice=invoice, advance__treasury_account__kind="CASH").filter(
         effective_linked_journal_q("journal_entry")
     ).aggregate(total=Sum(Coalesce(F("settled_base"), F("amount"))))["total"] or Decimal("0")
     collected = min(owed, direct + stored + advances)
@@ -1746,6 +1751,22 @@ def _sync_invoice_payments(invoice: SalesInvoice):
 # ---------------------------------------------------------------------------
 
 
+def _lock_sales_invoice(invoice: SalesInvoice) -> SalesInvoice:
+    """إعادة جلب الفاتورة مقفولة داخل المعاملة الحالية.
+
+    القرار (اعتماد/رفض) يقرأ الحالة ثم يكتبها؛ بلا قفل يقرأ الاثنان
+    PENDING فيفوز آخر حفظ ولو كان القرار الأول قد سُجِّل في التدقيق.
+    """
+    if invoice.pk is None:
+        return invoice
+    locked = SalesInvoice.objects.select_for_update().get(pk=invoice.pk)
+    # نسخ الصف المقفل على الكائن نفسه: المستدعي (الواجهة) يسلّم الكائن
+    # ذاته في الرد، فإعادة كائن جديد تُظهر حالة قديمة بعد القرار.
+    invoice.__dict__.update(locked.__dict__)
+    invoice._state.fields_cache.clear()
+    return invoice
+
+
 def _require_approver(user, company):
     """التحقق أن المستخدم مدير/محاسب يملك retail:approve."""
     if user is None or not getattr(user, "pk", None):
@@ -1783,6 +1804,10 @@ def submit_sales_invoice(invoice: SalesInvoice, *, user=None) -> SalesInvoice:
 @transaction.atomic
 def approve_sales_invoice(invoice: SalesInvoice, *, user=None) -> SalesInvoice:
     """اعتماد فاتورة بانتظار الاعتماد — المدير/المحاسب فقط، وليس منشئها."""
+    # قفل الصف قبل قراءة الحالة: اعتماد ورفض متزامنان كانا يقرآن
+    # PENDING معًا ثم يكتب الثاني حالته فوق الأول، فيبقى القرار الأخير
+    # وسجل تدقيق بقرارين متناقضين على الفاتورة نفسها.
+    invoice = _lock_sales_invoice(invoice)
     if invoice.status != SalesInvoice.Status.PENDING_APPROVAL:
         raise ValueError("لا يمكن اعتماد فاتورة ليست بانتظار الاعتماد.")
     _require_approver(user, invoice.company)
@@ -1812,6 +1837,7 @@ def approve_sales_invoice(invoice: SalesInvoice, *, user=None) -> SalesInvoice:
 @transaction.atomic
 def reject_sales_invoice(invoice: SalesInvoice, *, user=None, reason="") -> SalesInvoice:
     """رفض فاتورة بانتظار الاعتماد — سبب الرفض إلزامي ويظهر للموظف."""
+    invoice = _lock_sales_invoice(invoice)
     if invoice.status != SalesInvoice.Status.PENDING_APPROVAL:
         raise ValueError("لا يمكن رفض فاتورة ليست بانتظار الاعتماد.")
     _require_approver(user, invoice.company)
@@ -2038,6 +2064,44 @@ def check_credit_limit(invoice: SalesInvoice, *, allow_over_limit=False, actor=N
 
 
 @transaction.atomic
+def assert_discount_authorized(invoice: SalesInvoice, *, created_by=None) -> None:
+    """بوابة الخصم عند الترحيل: الخصم الكلي (بنود + مستند) فوق حد الإعداد
+    يحتاج صلاحية اعتماد المبيعات (retail:approve) أو طلب اعتماد مالي معتمد.
+
+    الفحص في المسلسل يرى الطلب لحظة الحفظ فقط؛ تقليص كميات البنود بعد ضبط
+    خصم المستند (أو تعديل بنود لاحق) يرفع النسبة الفعلية بلا مرور على أي
+    فحص. هنا يُحسب الخصم من المستند كما هو الآن، قبل أي قيد أو صرف مخزون.
+    """
+    from accounting.models import AccountingSettings
+    from approvals.models import FinancialApprovalRequest
+    from approvals.services import discount_approval_exists, sales_invoice_discount
+
+    limit = (
+        AccountingSettings.objects.filter(company=invoice.company)
+        .values_list("max_line_discount_pct", flat=True)
+        .first()
+    )
+    if limit is None:
+        limit = Decimal("10")
+    pct, amount = sales_invoice_discount(invoice)
+    if pct <= limit:
+        return
+    approver = invoice.created_by if invoice.created_by_id else created_by
+    if approver is not None:
+        from permissions.services import user_has_permission
+
+        if user_has_permission(approver, invoice.company, "retail", "approve"):
+            return
+    if discount_approval_exists(
+        invoice.company, FinancialApprovalRequest.DocType.SALES_INVOICE, invoice.pk, pct, amount
+    ):
+        return
+    raise ValueError(
+        f"خصم الفاتورة {pct}% يتجاوز الحد {limit}% — يحتاج صلاحية اعتماد المبيعات (retail:approve) "
+        "أو طلب اعتماد مالي معتمدًا يغطيه قبل الترحيل."
+    )
+
+
 def post_sales_invoice(
     invoice: SalesInvoice, *, created_by=None, pos=False, allow_over_limit=False, warehouse=None, location=None
 ) -> SalesInvoice:
@@ -2098,6 +2162,8 @@ def post_sales_invoice(
         ):
             raise ValueError("بند إضافة/خصم لا يخص عميل الفاتورة أو حسابه تابع لشركة أخرى أو غير نشط.")
     compute_invoice_totals(invoice)
+    # بوابة الخصم على أرقام المستند الحالية — قبل أي خصم مخزون أو قيد.
+    assert_discount_authorized(invoice, created_by=created_by)
     from approvals.models import FinancialApprovalRequest
     from approvals.services import assert_approval_gate
 
@@ -3166,6 +3232,23 @@ def pos_sale(
             ],
         },
     )
+    if overriding and created_by is not None:
+        # نقطة البيع: تعديل السعر/الخصم يمرّ بصلاحية retail:approve، فالاعتماد
+        # هنا قرار شخص معلوم لا مسار تلقائي — يُسجَّل باسمه صريحًا (ولو كان هو
+        # منشئ الفاتورة) بدل أن يظهر المستند «اعتمده منشئه» بلا فاعل.
+        invoice.approved_by = created_by
+        invoice.approved_at = timezone.now()
+        invoice.save(update_fields=["approved_by", "approved_at"])
+        log_action(
+            user=created_by,
+            company=company,
+            action="approve",
+            resource_type="sales_invoice",
+            object_id=invoice.pk,
+            branch=getattr(invoice, "branch", None),
+            label=display_number(invoice),
+            details={"source": "pos_override", "self_approved": True, "total": str(invoice.total)},
+        )
     return post_sales_invoice(invoice, created_by=created_by, pos=True, warehouse=warehouse, location=location)
 
 

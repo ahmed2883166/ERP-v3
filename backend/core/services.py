@@ -39,8 +39,11 @@ def assert_not_self_approval(company_id, created_by_id, approver, message=None, 
     if not company_id or not created_by_id or not approver_id or created_by_id != approver_id:
         return
     enabled = Company.objects.filter(pk=company_id).values_list("prevent_self_approval", flat=True).first()
-    if enabled:
-        raise exc(message or "لا يجوز أن يعتمد منشئ المستند مستنده بنفسه؛ يعتمده مستخدم آخر.")
+    # القاعدة: المنع شغال إلا إذا أوقفته الشركة صراحةً. غياب الإعداد (شركة
+    # محذوفة/صف ناقص) لا يفتح الباب: الحارس يسقط بالاختيار لا بالغياب.
+    if enabled is False:
+        return
+    raise exc(message or "لا يجوز أن يعتمد منشئ المستند مستنده بنفسه؛ يعتمده مستخدم آخر.")
 
 
 ARABIC_MONTHS = [
@@ -269,7 +272,10 @@ def create_company_with_full_setup(
     company.save(update_fields=["owner"])
 
     roles = seed_default_roles(company)
-    assignment = assign_role(user, roles["admin"], company, branch)
+    # دور المدير يُسند على مستوى الشركة (بلا فرع): صلاحية «كل الفروع» فيه
+    # غير قابلة للتقييد بفرع أصلًا، وإسنادها لفرع كان يوسّع **كل** أدوار
+    # صاحبها على كل الفروع. الفرع يبقى على حساب المستخدم نفسه.
+    assignment = assign_role(user, roles["admin"], company, None)
     seed_company_hr_defaults(company)
 
     # تدقيق: كل قطعة أُنشئت هنا لها سطرها بفاعل معروف. سطر إنشاء الشركة

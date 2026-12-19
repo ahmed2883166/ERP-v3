@@ -22,7 +22,7 @@ from django.db import connection, transaction
 from django.db.models import Sum
 from django.utils import timezone
 
-from accounting.models import JournalLine
+from accounting.models import JournalEntry, JournalLine
 from accounting.services import get_or_create_account, period_open_for, post_journal, reverse_journal
 from audit.decorators import audited
 from audit.services import log_action
@@ -902,8 +902,14 @@ def post_visit_invoice(invoice_id, *, company, actor=None) -> VisitInvoice:
     refresh_visit_invoice_totals(invoice)
     lines_total = invoice_lines_total(invoice)
     total = invoice.total_amount
-    if total <= 0:
-        raise ValueError("إجمالي الفاتورة يجب أن يكون أكبر من صفر.")
+    # M-075: زيارة مجانية (خصم ١٠٠٪) إجماليها صفر — كانت مرفوضة هنا،
+    # والزيارة لا تُلغى ما دامت لها فاتورة مسودة، فتبقى عالقة: لا تُفوتر
+    # ولا تُلغى. الصفر إجمالي صحيح (الإيراد والخصم يتقابلان في القيد)،
+    # والسالب وحده مرفوض. وفاتورة بلا أي مبلغ أصلًا لا شيء يُرحَّل فيها.
+    if total < 0:
+        raise ValueError("إجمالي الفاتورة لا يكون سالبًا — راجع الإضافات والخصومات.")
+    if lines_total == 0 and invoice.adjustments_total == 0 and invoice.tax_total == 0:
+        raise ValueError("الفاتورة بلا مبالغ — لا شيء يُرحَّل.")
     # الرقم والتاريخ قبل أي قيد: فاتورة مسودة بتاريخ أقدم من آخر فاتورة
     # مرحّلة تُرفض ولا تُرحَّل.
     assert_not_before_last_numbered(
@@ -979,7 +985,39 @@ def post_visit_invoice(invoice_id, *, company, actor=None) -> VisitInvoice:
     visit = invoice.visit
     visit.status = Visit.Status.BILLED
     visit.save(update_fields=("status",))
+    # M-076: إعادة إصدار فاتورة بعد شطب الدواء — الإيراد عاد، فتعود تكلفة
+    # الدواء إلى 5000 (تكلفة المبيعات) بعكس قيد الشطب؛ تركها في 5700 كان
+    # يخلق إيرادًا بلا تكلفة وشطبًا لم يبقَ له معنى.
+    _restore_medicine_writeoff(invoice, actor=actor, entry_date=invoice.invoice_date)
     return invoice
+
+
+def _restore_medicine_writeoff(invoice, *, actor=None, entry_date=None) -> None:
+    """عكس قيود شطب أدوية الزيارة القائمة عند إعادة فوترة الدواء (M-076)."""
+    if not invoice.lines.filter(kind=VisitInvoiceLine.Kind.MEDICINE).exists():
+        return
+    entries = JournalEntry.objects.filter(
+        company=invoice.company,
+        source_type=MEDICINE_WRITEOFF_SOURCE,
+        source_id=str(invoice.visit_id),
+        status=JournalEntry.Status.POSTED,
+    )
+    for entry in entries:
+        reverse_journal(
+            entry,
+            created_by=actor,
+            entry_date=max(entry_date or timezone.localdate(), entry.entry_date),
+            _document_reversal=True,
+        )
+        log_action(
+            user=actor,
+            company=invoice.company,
+            action="medicine_writeoff_restored",
+            resource_type="visit_invoice",
+            object_id=invoice.pk,
+            label=f"إعادة فوترة دواء مشطوب — فاتورة {invoice.number or invoice.pk}",
+            details={"writeoff_entry": entry.number},
+        )
 
 
 @transaction.atomic
@@ -1044,12 +1082,21 @@ def reverse_visit_invoice(
         # أُعيدت فوترتها ثم عُكست ثانية يكون دواؤها مشطوبًا سلفًا، فيُعكس
         # قيد الفاتورة وحده بلا شطب ثانٍ لنفس التكلفة — لا يُرفض العكس.
         total_dispensed_cost = sum((line.total_cost or Decimal("0") for line in dispensed_lines), Decimal("0"))
-        already_written_off = JournalLine.objects.filter(
+        # المتبقي المشطوب = مدين − دائن على 5700 لهذه الزيارة: إعادة الفوترة
+        # تعكس الشطب (M-076)، فيعود المتبقي صفرًا ويُشطب من جديد عند عكس
+        # ثالث بدل أن يُحسب الشطب القديم شطبًا قائمًا.
+        writeoff_totals = JournalLine.objects.filter(
             entry__company=invoice.company,
             entry__source_type=MEDICINE_WRITEOFF_SOURCE,
             entry__source_id=str(visit.pk),
             account=accounts["medicine_writeoff"],
-        ).aggregate(total=Sum("debit"))["total"] or Decimal("0")
+            entry__status__in=(JournalEntry.Status.POSTED, JournalEntry.Status.REVERSED),
+        ).aggregate(debit=Sum("debit"), credit=Sum("credit"))
+        already_written_off = _money(
+            (writeoff_totals["debit"] or Decimal("0")) - (writeoff_totals["credit"] or Decimal("0"))
+        )
+        if already_written_off < 0:
+            already_written_off = Decimal("0")
         dispensed_cost = _money(total_dispensed_cost - already_written_off)
         if dispensed_cost < 0:
             dispensed_cost = Decimal("0")

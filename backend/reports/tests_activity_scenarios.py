@@ -1135,6 +1135,9 @@ class MedicalScenarioTests(ActivityScenarioBase):
         self.close_and_assert_carry(ctx, net="450", assets="100450", revenue="550", cogs="100")
 
 
+@override_settings(TEST_TODAY=datetime.date(YEAR, 12, 31))
+# «النهاردة» داخل سنة السيناريو: إنجاز أمر الشغل ينقل تكلفته لقيد
+# بتاريخ اليوم؛ لو كان اليوم في سنة تالية لخرجت التكلفة من قائمة الدخل.
 class ServicesScenarioTests(ActivityScenarioBase):
     def test_contract_materials_invoice_subscription_cycle_and_closing(self):
         ctx = self.make_company(activities=("services", "retail"), opening="100000")

@@ -179,8 +179,14 @@ class RootEncodingFixTests(unittest.TestCase):
     def test_manage_py_reconfigures_before_any_command(self):
         body = (REPO / "backend" / "manage.py").read_text(encoding="utf-8")
         self.assertIn('reconfigure(errors="replace")', body)
-        self.assertIn("_reconfigure_streams()", body)
-        self.assertLess(body.index("_reconfigure_streams()"), body.index("execute_from_command_line"))
+        # الاستدعاء نفسه، لا سطر التعريف: "def _reconfigure_streams()" بيسبق
+        # execute_from_command_line دايمًا، فالفحص عليه كان بيمرّ حتى لو الاستدعاء
+        # اتشال. المسافة البادئة أربع مسافات جوه main.
+        self.assertIn("\n    _reconfigure_streams()", body)
+        self.assertLess(
+            body.index("\n    _reconfigure_streams()"),
+            body.index("execute_from_command_line"),
+        )
         self.assertIn("AttributeError", body)
         self.assertIn("ValueError", body)
 

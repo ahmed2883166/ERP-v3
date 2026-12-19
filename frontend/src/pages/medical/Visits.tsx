@@ -406,6 +406,13 @@ function VisitDetail({
   setDetailError: (v: string | null) => void;
   onRefresh: () => Promise<void>;
 }) {
+  // عدّاد الشاشة: روشتات فيها بنود صُرفت بتشغيلة بلا طبقات تكلفة — الحالة
+  // متسجّلة، والعدّاد بيخليها ظاهرة لحد ما تتصلح.
+  const flagged = useLoad<{ count: number }>(
+    () => medicalApi.prescriptions.flaggedCount(companyId ?? 0),
+    [companyId, rx?.id],
+  );
+
   const [rxProduct, setRxProduct] = useState("");
   const [rxQty, setRxQty] = useState("1");
   const [rxDosage, setRxDosage] = useState("");
@@ -499,6 +506,11 @@ function VisitDetail({
       )}
 
       <h3>الروشتة {rx && <StatusPill status={rx.status} labels={RX_STATUS_AR} />}</h3>
+      {(flagged.data?.count ?? 0) > 0 && (
+        <div className="alert alert-warning py-2" role="alert">
+          {flagged.data?.count} روشتة فيها صرف بتشغيلة بلا طبقات تكلفة — راجع البنود المعلَّمة واصلّح التشغيلات.
+        </div>
+      )}
       {(rx?.lines ?? []).length > 0 && (
         <div className="table-wrap">
           <table className="table">
@@ -513,7 +525,15 @@ function VisitDetail({
                   <td>{l.duration || "—"}</td>
                   <td>{String(l.quantity)}</td>
                   <td>{l.total_cost != null ? String(l.total_cost) : "—"}</td>
-                  <td>{l.dispensed ? "تم الصرف" : l.external ? "خارجي" : "لم يُصرف"}</td>
+                  <td>
+                    {l.dispensed ? "تم الصرف" : l.external ? "خارجي" : "لم يُصرف"}
+                    {l.has_missing_batch_layers && (
+                      <div className="text-warning small" role="status">
+                        ⚠ صُرف بلا طبقة تكلفة:{" "}
+                        {(l.batch_layers_missing ?? []).map((row) => row.batch_number).join("، ")}
+                      </div>
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -555,8 +575,28 @@ function VisitDetail({
             </Button>}
             {canPost && rx && rx.status === "DRAFT" && (
               <Button variant="primary" type="button" onClick={() => {
-                if (!window.confirm("صرف الوصفة من المخزون؟ سيُخصم الدواء من رصيد المخزن ويُسجَّل صرفه على الزيارة.")) return;
-                void wrap(() => medicalApi.prescriptions.dispense(rx.id));
+                void wrap(async () => {
+                  // تحذير قبل الصرف: الدواء لسه في المخزن، فالمستخدم يشوف
+                  // التشغيلات بلا طبقات ويأكّد قبل ما يخرج.
+                  const precheck = await medicalApi.prescriptions.dispensePrecheck(rx.id);
+                  const missing = precheck.batches ?? [];
+                  if (missing.length > 0) {
+                    const names = missing
+                      .map((row) => `${row.batch_number} (${row.medicine_name}) × ${row.quantity}`)
+                      .join("\n");
+                    if (
+                      !window.confirm(
+                        `تحذير: التشغيلات التالية بلا طبقات تكلفة:\n${names}\n\n` +
+                          "الصرف سيمرّ وتُسجَّل التشغيلة على البند للمراجعة. تأكد الصرف؟",
+                      )
+                    )
+                      return;
+                    await medicalApi.prescriptions.dispense(rx.id, { confirmMissingBatchLayers: true });
+                    return;
+                  }
+                  if (!window.confirm("صرف الوصفة من المخزون؟ سيُخصم الدواء من رصيد المخزن ويُسجَّل صرفه على الزيارة.")) return;
+                  await medicalApi.prescriptions.dispense(rx.id);
+                });
               }} disabled={busy}>
                 صرف الروشتة من المخزون
               </Button>

@@ -66,11 +66,15 @@ class DispenseBatchCostTests(MedicalBase):
         self.assertEqual(line.total_cost, Decimal("200.00"))
         self.assertEqual(line.unit_cost, Decimal("100.00"))
 
-    def test_missing_batch_layers_refuse_dispense_naming_the_batch(self):
+    def test_missing_batch_layers_dispense_and_flag_the_batch(self):
+        """تشغيلة بلا طبقات: الصرف يعدّي وتُعلَّم الشريحة (قاعدة المقاولات).
+
+        كان الصرف يترفض باسم التشغيلة — وده كان يعطّل الدواء كله إذا
+        استُلمت التشغيلة خارج محرك التكلفة. القرار الموحّد: تُستهلك طبقات
+        المخزن العامة وتُسجَّل التشغيلة على البند وفي التدقيق.
+        """
         visit = self._make_visit()
         product = self._batch_product(sku="MED-BATCH-2")
-        # رصيد المخزن ١٠ بتكلفة بلا وسم تشغيلة، وتشغيلة بنفس الكمية بلا
-        # طبقات: الصرف لازم يرفض بتسمية التشغيلة، ومش يستلف طبقة تانية.
         receive_stock(
             company=self.company,
             branch=self.branch,
@@ -91,15 +95,12 @@ class DispenseBatchCostTests(MedicalBase):
         )
         rx = self._make_prescription(visit["id"], product, qty="2")
 
-        with self.assertRaisesMessage(ValueError, "B-NO-LAYER"):
-            dispense_prescription(rx["id"], company=self.company, actor=self.user)
+        dispense_prescription(rx["id"], company=self.company, actor=self.user)
 
         line = PrescriptionLine.objects.get(prescription_id=rx["id"])
-        self.assertFalse(line.dispensed)
-        self.assertEqual(
-            sum((row.quantity for row in Stock.objects.filter(branch=self.branch, product=product)), Decimal("0")),
-            Decimal("10"),
-        )
+        self.assertTrue(line.dispensed)
+        self.assertGreater(line.total_cost, Decimal("0"))
+        self.assertEqual([row["batch_number"] for row in line.batch_layers_missing], ["B-NO-LAYER"])
 
     def test_untracked_product_dispense_unchanged(self):
         visit = self._make_visit()

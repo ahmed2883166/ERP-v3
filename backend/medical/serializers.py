@@ -304,6 +304,7 @@ class PrescriptionLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
             "unit_sale_price",
             "dispensed",
             "external",
+            "batch_layers_missing",
         ]
         extra_kwargs = {
             "prescription": {"required": False},

@@ -3945,6 +3945,15 @@ export interface PrescriptionLine {
   total_cost?: number | string;
   dispensed?: boolean;
   external?: boolean;
+  /** تشغيلات صُرفت بلا طبقات تكلفة — تُعرض كتحذير على البند. */
+  batch_layers_missing?: {
+    line: number;
+    medicine_name: string;
+    batch_id: number;
+    batch_number: string;
+    quantity: string;
+  }[];
+  has_missing_batch_layers?: boolean;
 }
 
 export interface Prescription {
@@ -4071,13 +4080,28 @@ export const medicalApi = {
       apiPost<VisitInvoice>(`/medical/visits/${id}/create_invoice/`, body),
   },
   prescriptions: {
-    list: (company: number) =>
-      apiGet<Prescription[]>(`/medical/prescriptions/${qs({ company })}`),
+    list: (company: number, opts?: { flagged?: boolean }) =>
+      apiGet<Prescription[]>(
+        `/medical/prescriptions/${qs({ company, flagged: opts?.flagged ? 1 : undefined })}`,
+      ),
     get: (id: number) => apiGet<Prescription>(`/medical/prescriptions/${id}/`),
     create: (body: unknown) => apiPost<Prescription>("/medical/prescriptions/", body),
     remove: (id: number) => apiDelete(`/medical/prescriptions/${id}/`),
-    dispense: (id: number) =>
-      apiPostNoBody<Prescription>(`/medical/prescriptions/${id}/dispense/`),
+    /** تحذير قبل الصرف: تشغيلات بلا طبقات تكلفة في هذه الروشتة. */
+    dispensePrecheck: (id: number) =>
+      apiGet<{ requires_confirmation: boolean; batches: PrescriptionLine["batch_layers_missing"] }>(
+        `/medical/prescriptions/${id}/dispense_precheck/`,
+      ),
+    /** صرف: بلا تأكيد يرد الخادم 409 لو فيه تشغيلة بلا طبقات. */
+    dispense: (id: number, opts?: { confirmMissingBatchLayers?: boolean }) =>
+      opts?.confirmMissingBatchLayers
+        ? apiPost<Prescription>(`/medical/prescriptions/${id}/dispense/`, {
+            confirm_missing_batch_layers: true,
+          })
+        : apiPostNoBody<Prescription>(`/medical/prescriptions/${id}/dispense/`),
+    /** عدّاد: روشتات فيها صرف بتشغيلة معلّمة. */
+    flaggedCount: (company: number) =>
+      apiGet<{ count: number }>(`/medical/prescriptions/flagged_count/${qs({ company })}`),
   },
   prescriptionLines: {
     create: (body: unknown) =>

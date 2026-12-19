@@ -45,6 +45,7 @@ from .serializers import (
     VisitSerializer,
 )
 from .services import (
+    MissingBatchLayersWarning,
     cancel_appointment,
     cancel_lab_order,
     cancel_visit,
@@ -57,6 +58,7 @@ from .services import (
     dispense_prescription,
     dispute_insurance_claim,
     mark_no_show,
+    pending_batch_layers_missing,
     post_visit_invoice,
     refresh_visit_invoice_totals,
     record_lab_result,
@@ -349,13 +351,20 @@ class PrescriptionViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelV
     permission_map = {
         **EDIT,
         "dispense": ("medical", "post"),
+        # التحذير قبل الصرف والعدّاد قراءة فقط — لا صلاحية إجراء إضافية.
+        "dispense_precheck": ("medical", "view"),
+        "flagged_count": ("medical", "view"),
     }
     company_field = "visit__company"
 
     def get_queryset(self):
         qs = super().get_queryset()
         qs = filter_by_status(qs, self.request)
-        return self.apply_branch_filter(qs)
+        qs = self.apply_branch_filter(qs)
+        # فلتر «صرف بتشغيلة معلّمة»: روشتات فيها بنود صُرفت بلا طبقات تكلفة.
+        if self.request.query_params.get("flagged") in ("1", "true", "True"):
+            qs = qs.filter(lines__has_missing_batch_layers=True).distinct()
+        return qs
 
     def perform_create(self, serializer):
         serializer.save(company=self.get_company(), created_by=self.request.user)
@@ -372,10 +381,47 @@ class PrescriptionViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelV
         self._check_draft(instance)
         instance.delete()
 
-    @_service_error
+    @action(detail=True, methods=["get"])
+    def dispense_precheck(self, request, pk=None):
+        """تحذير **قبل** الصرف: تشغيلات بلا طبقات تكلفة في هذه الروشتة."""
+        rx = self.get_object()
+        lines = list(rx.lines.select_related("product").order_by("id"))
+        batches = pending_batch_layers_missing(self.get_company(), rx.visit.branch, lines)
+        return Response({"requires_confirmation": bool(batches), "batches": batches})
+
+    @action(detail=False, methods=["get"])
+    def flagged_count(self, request, pk=None):
+        """عدد الروشتات اللي فيها تشغيلات صُرفت بلا طبقات — عدّاد الشاشة."""
+        qs = self.filter_queryset(self.get_queryset()).filter(lines__has_missing_batch_layers=True)
+        return Response({"count": qs.distinct().count()})
+
     @action(detail=True, methods=["post"])
     def dispense(self, request, pk=None):
-        rx = dispense_prescription(self.get_object().pk, company=self.get_company(), actor=request.user)
+        prescription = self.get_object()
+        # تحذير قبل الترحيل: تشغيلة بلا طبقات تكلفة لا تعدّي صامتة — تأكيد
+        # صريح بعد ما يشوف المستخدم أسماء التشغيلات.
+        lines = list(prescription.lines.select_related("product").order_by("id"))
+        missing = pending_batch_layers_missing(self.get_company(), prescription.visit.branch, lines)
+        if missing and not bool(request.data.get("confirm_missing_batch_layers")):
+            names = "، ".join(f"{row['batch_number']} ({row['medicine_name']})" for row in missing)
+            return Response(
+                {
+                    # الرسالة تقول السبب والإجراء، مش بس توقف الشغل: التشغيلة
+                    # اتستلمت قبل تسجيل تكلفتها، والحل إما مراجعة إيصال
+                    # الاستلام/تسجيل التكلفة، أو تأكيد الصرف مع تعليم الشريحة.
+                    "detail": (
+                        f"التشغيلات التالية اتستلمت قبل تسجيل طبقة تكلفتها: {names}. "
+                        "راجع إيصال الاستلام أو سجّل تكلفة التشغيلة، أو أكّد الصرف للمتابعة "
+                        "(هيتسجّل تعليم على البند للمراجعة)."
+                    ),
+                    "batches": missing,
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+        try:
+            rx = dispense_prescription(prescription.pk, company=self.get_company(), actor=request.user)
+        except (ValueError, DjangoValidationError) as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(rx).data)
 
 

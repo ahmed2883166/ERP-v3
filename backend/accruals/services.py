@@ -29,6 +29,7 @@ from accounting.services import (
     reverse_journal,
 )
 from audit.services import log_action
+from core.clock import today as clock_today
 from core.models import Period
 from core.permissions import treasury_branch_mismatch
 from treasury.models import TreasuryTransaction
@@ -168,7 +169,8 @@ def _reversal_entry_date(entry, reversal_date=None, entry_date=None):
     # تقع، بينما تقارير المستندات تعرضها مفتوحة. الأصل يبقى في فترته والعكس
     # يقع في فترة العكس. وإن كانت فترة اليوم مقفلة (أو غير مغطاة) يُرحَّل
     # العكس في أول يوم من أول فترة مفتوحة تبدأ بعده.
-    today = timezone.localdate()
+    # مصدر «النهاردة» الواحد (core/clock) فيحترم TEST_TODAY.
+    today = clock_today()
     preferred = max(today, entry.entry_date)
     if _date_is_in_open_period(entry.company, preferred):
         return preferred

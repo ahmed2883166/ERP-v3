@@ -36,6 +36,7 @@ import {
 import DashboardPage from "./pages/Dashboard";
 const InvoicesPage = lazy(() => import("./pages/Invoices"));
 const JournalsPage = lazy(() => import("./pages/Journals"));
+const SourceDocumentPage = lazy(() => import("./pages/SourceDocument"));
 const ChartOfAccountsPage = lazy(() => import("./pages/ChartOfAccounts"));
 const AccountMappingPage = lazy(() => import("./pages/accounting/AccountMapping"));
 const CompaniesPage = lazy(() => import("./pages/Companies"));
@@ -1075,6 +1076,7 @@ export default function App() {
                   <Route path="/accounting/account-mapping" element={<AccountMappingPage />} />
                   <Route path="/accounting/journals" element={<JournalsPage />} />
                   <Route path="/accounting/journals/new" element={<JournalsPage />} />
+                  <Route path="/documents/:docType/:id" element={<SourceDocumentPage />} />
                   <Route path="/accounting/trial-balance" element={<TrialBalancePage />} />
                   <Route path="/accounting/fiscal-years" element={<FiscalYearsPage />} />
                   <Route path="/accounting/opening-entry" element={<OpeningEntryPage />} />

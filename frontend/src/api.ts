@@ -888,6 +888,10 @@ export interface Journal {
   description?: string;
   source_type?: string;
   source_id?: string;
+  /** عمود «المصدر»: تسمية عربية + نوع المستند الأصلي ورقمه (رابط لفتحه). */
+  source_label?: string;
+  source_document_type?: string;
+  source_number?: string;
   /** عملة القيد (فارغة = عملة الشركة) + سعر الصرف. */
   currency?: number | null;
   currency_code?: string | null;

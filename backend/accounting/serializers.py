@@ -2,6 +2,7 @@ from rest_framework import serializers
 
 from core.serializers import CompanyScopedRelatedFieldsMixin, DisplayNumberMixin
 
+from .journal_sources import document_type, resolve_source_numbers, source_label
 from .models import AccountingSettings, ChartOfAccount, JournalEntry, JournalLine
 
 
@@ -194,6 +195,12 @@ class JournalEntrySerializer(DisplayNumberMixin, CompanyScopedRelatedFieldsMixin
     total_debit = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
     total_credit = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
     currency_code = serializers.CharField(source="currency.code", read_only=True)
+    # عمود «المصدر» في شاشة القيود: التسمية العربية لنوع المصدر (لا الكود
+    # الخام)، ونوع المستند الأصلي، ورقمه ليُفتح برابط. الأنواع بلا مستند
+    # (قيد يدوي/إقفال/إعادة تقييم) ترجع تسميتها بلا رقم ولا نوع مستند.
+    source_label = serializers.SerializerMethodField()
+    source_document_type = serializers.SerializerMethodField()
+    source_number = serializers.SerializerMethodField()
 
     class Meta:
         model = JournalEntry
@@ -206,6 +213,9 @@ class JournalEntrySerializer(DisplayNumberMixin, CompanyScopedRelatedFieldsMixin
             "description",
             "source_type",
             "source_id",
+            "source_label",
+            "source_document_type",
+            "source_number",
             "reversal_of",
             "created_by",
             "created_at",
@@ -217,6 +227,19 @@ class JournalEntrySerializer(DisplayNumberMixin, CompanyScopedRelatedFieldsMixin
             "exchange_rate",
         ]
         read_only_fields = ["id", "company", "number", "status", "created_at"]
+
+    def get_source_label(self, obj):
+        return source_label(obj.source_type)
+
+    def get_source_document_type(self, obj):
+        return document_type(obj.source_type)
+
+    def get_source_number(self, obj):
+        """رقم المستند الأصلي: من دفعة الصفحة إن حُسبت، وإلا لقيد واحد."""
+        numbers = self.context.get("source_numbers")
+        if numbers is None:
+            numbers = resolve_source_numbers([obj])
+        return numbers.get((obj.source_type, obj.source_id), "")
 
 
 class JournalLineInputSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):

@@ -23,7 +23,7 @@ from core.permissions import (
     report_branch_from_request,
 )
 
-from .journal_sources import GROUP_TYPES, KNOWN_TYPES, SOURCE_GROUPS
+from .journal_sources import GROUP_TYPES, KNOWN_TYPES, SOURCE_GROUPS, resolve_source_numbers, source_label
 from .models import ChartOfAccount, JournalEntry
 from .opening import opening_entry_status, post_opening_entry
 from .serializers import (
@@ -40,6 +40,7 @@ from .services import (
     trial_balance,
 )
 from cost_centers.models import CostCenter
+from django.db.models import Q
 from django.utils import timezone
 
 
@@ -220,23 +221,70 @@ class JournalEntryViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanyScoped
         return self.apply_branch_filter(qs)
 
     def _filter_source(self, qs):
-        """قيود وحدة واحدة: ?source_group=sales، أو نوع محدد ?source_type=…"""
-        source_type = (self.request.query_params.get("source_type") or "").strip()
-        if source_type:
-            return qs.filter(source_type=source_type)
-        group = (self.request.query_params.get("source_group") or "").strip()
-        if not group:
+        """قيود مصادر محددة: ?source_type=sales_invoice,purchase_invoice،
+        أو ?source_group=sales,purchases — اختيار أكثر من مصدر في الطلب نفسه.
+
+        القيمة المفردة تعمل كما كانت (‏?source_group=sales).
+        """
+        types = self._multi_values("source_type")
+        if types:
+            # القيد اليدوي يُخزَّن بلا مصدر ("")، وتمرّره الشاشة باسم
+            # manual — فيُطابق الاثنين بدل أن يختلط الفراغ بغياب الفلتر.
+            if "manual" in types and "" not in types:
+                types = [*types, ""]
+            return qs.filter(source_type__in=types)
+        groups = self._multi_values("source_group")
+        if not groups:
             return qs
-        if group == "other":
-            return qs.exclude(source_type__in=sorted(KNOWN_TYPES))
-        types = GROUP_TYPES.get(group)
-        if not types:
+        selected: set[str] = set()
+        include_other = False
+        for group in groups:
+            if group == "other":
+                include_other = True
+                continue
+            group_types = GROUP_TYPES.get(group)
+            if not group_types:
+                return qs.none()
+            selected.update(group_types)
+        if not selected and not include_other:
             return qs.none()
-        return qs.filter(source_type__in=types)
+        condition = Q(source_type__in=sorted(selected)) if selected else Q(pk__in=[])
+        if include_other:
+            condition |= ~Q(source_type__in=sorted(KNOWN_TYPES))
+        return qs.filter(condition)
+
+    def _multi_values(self, key):
+        """قيم معامل متعدد: مكرر (?k=a&k=b) أو مفصول بفواصل (?k=a,b)."""
+        values: list[str] = []
+        for raw in self.request.query_params.getlist(key):
+            for part in (raw or "").split(","):
+                value = part.strip()
+                if value and value not in values:
+                    values.append(value)
+        return values
+
+    def list(self, request, *args, **kwargs):
+        """قائمة القيود — أرقام المستندات الأصلية تُقرأ دفعة واحدة للصفحة.
+
+        استعلام لكل نوع مصدر حاضر في الصفحة، لا استعلام لكل صف: صفحة
+        ١٠٠ قيد من فواتير البيع تُكلّف استعلامًا واحدًا إضافيًا.
+        """
+        queryset = self.filter_queryset(self.get_queryset())
+        page = self.paginate_queryset(queryset)
+        rows = page if page is not None else list(queryset)
+        context = self.get_serializer_context()
+        context["source_numbers"] = resolve_source_numbers(rows)
+        serializer = self.get_serializer(rows, many=True, context=context)
+        if page is not None:
+            return self.get_paginated_response(serializer.data)
+        return Response(serializer.data)
 
     @action(detail=False, methods=["get"], url_path="source-groups")
     def source_groups(self, request):
-        """مجموعات المصادر المتاحة فعليًا لهذه الشركة، بعدد قيود كل مجموعة."""
+        """مجموعات المصادر المتاحة فعليًا لهذه الشركة، وكل نوع داخلها بعدده.
+
+        `types` تُغذّي الفلتر المتعدد في الشاشة (تسمية عربية + عدد لكل نوع)،
+        والمجموعة تجمعها. المجموعة الفارغة لا تُعاد."""
         from django.db.models import Count
 
         qs = self.apply_branch_filter(self.get_company_queryset())
@@ -244,11 +292,28 @@ class JournalEntryViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanyScoped
         groups = []
         for key, label, types in SOURCE_GROUPS:
             total = sum(counts.get(t, 0) for t in types)
-            if total:
-                groups.append({"key": key, "label": label, "count": total})
-        other = sum(total for source, total in counts.items() if source not in KNOWN_TYPES)
+            if not total:
+                continue
+            groups.append(
+                {
+                    "key": key,
+                    "label": label,
+                    "count": total,
+                    "types": [
+                        {"value": t, "label": source_label(t), "count": counts.get(t, 0)}
+                        for t in types
+                        if counts.get(t, 0)
+                    ],
+                }
+            )
+        other_types = [
+            {"value": source, "label": source_label(source), "count": total}
+            for source, total in sorted(counts.items())
+            if source not in KNOWN_TYPES
+        ]
+        other = sum(row["count"] for row in other_types)
         if other:
-            groups.append({"key": "other", "label": "مصادر أخرى", "count": other})
+            groups.append({"key": "other", "label": "مصادر أخرى", "count": other, "types": other_types})
         return Response({"groups": groups, "total": sum(counts.values())})
 
     def get_company_queryset(self):

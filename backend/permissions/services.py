@@ -773,7 +773,14 @@ def assert_role_not_branch_scoped_branch_all(role, branch):
     """
     if branch is None or role is None or role.pk is None:
         return
-    if "core:branch_all" in role_permission_codes(role):
+    # الشرط لا يعتمد على صف الصلاحية وحده: دور «مدير النظام» الافتراضي يملك
+    # كل صلاحيات النظام بحكم تعريفه، ولو غاب صف core:branch_all من قاعدة
+    # (بذر قديم/صلاحية محذوفة) لمرّ إسناده على فرع بلا رفض — وهو أخطر إسناد
+    # في النظام. الحارس يقرأ الصلاحية صراحةً أو دور المدير الافتراضي.
+    has_branch_all = "core:branch_all" in role_permission_codes(role) or (
+        getattr(role, "code", None) == "admin" and getattr(role, "is_default", False)
+    )
+    if has_branch_all:
         raise PermissionEscalation(
             "الدور فيه صلاحية «كل الفروع» (core:branch_all) — تُسند على مستوى الشركة بلا فرع؛ "
             "الفرع لا يقيّدها ويوهم بقيد غير موجود."

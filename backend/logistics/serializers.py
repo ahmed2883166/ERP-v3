@@ -796,6 +796,26 @@ class WaybillExtraChargeSerializer(CompanyScopedRelatedFieldsMixin, serializers.
             )
         if bearer == WaybillExtraCharge.Bearer.OWNER and reimburse != "NONE":
             raise serializers.ValidationError({"reimburse_to": "الإضافة على صاحب العربية خصم موثق بلا تعويض."})
+        # مصفوفة «من يتحمل × من دفع»: المحرك يعالج فقط التركيبات التي
+        # يعرف لها من يُفوتر ومن يُعوَّض وهل خرج نقد. التركيبات الأخرى
+        # (دفعناها عن الشركة/علينا، أو دفعت الشركة إضافة على المالك) كانت
+        # تُقيَّد كأن غير الدافع دفعها فيضيع النقد أو يُدفع مرتين.
+        paid_by = attrs.get("paid_by", getattr(self.instance, "paid_by", "DRIVER"))
+        supported = {
+            WaybillExtraCharge.Bearer.CLIENT: {"DRIVER", "OWNER"},
+            WaybillExtraCharge.Bearer.USER: {"DRIVER", "OWNER"},
+            WaybillExtraCharge.Bearer.OWNER: {"OWNER", "DRIVER", "USER"},
+        }
+        if paid_by not in supported[bearer]:
+            raise serializers.ValidationError(
+                {
+                    "paid_by": (
+                        "التركيبة غير مدعومة محاسبيًا: «يتحمله» مع «دفعها» بهذا الشكل لا يعرف النظام "
+                        "لمن تُفوتر ولا من يُعوَّض. سجّل الإضافة بمن دفعها فعلًا، أو سدّدها في الخزينة "
+                        "بمستند مستقل."
+                    )
+                }
+            )
         if (
             attrs.get("kind", getattr(self.instance, "kind", None)) == WaybillExtraCharge.Kind.OTHER
             and not (attrs.get("description", getattr(self.instance, "description", "")) or "").strip()

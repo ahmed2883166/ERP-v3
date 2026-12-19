@@ -513,6 +513,15 @@ def recognize_waybill_costs_for_invoice(invoice, *, actor=None):
 @transaction.atomic
 def reverse_waybill_costs_for_invoice(invoice, *, actor=None):
     """عكس إثبات التكلفة عند عكس فاتورة الشركة، بتاريخ الإثبات الأصلي."""
+    # عكس فاتورة عليها تسوية مطالبة قائمة يترك التسوية بلا فاتورة و١١٠٠
+    # سالبًا؛ تُعكس التسوية أولًا ثم الفاتورة.
+    live_settlement = OwnerClaimSettlement.objects.filter(
+        company=invoice.company,
+        sales_invoice=invoice,
+        status=OwnerClaimSettlement.Status.POSTED,
+    ).first()
+    if live_settlement is not None:
+        raise ValueError("لا يمكن عكس الفاتورة: عليها تسوية مطالبة قائمة — اعكس تسوية المطالبة أولًا ثم اعكس الفاتورة.")
     waybills = list(
         Waybill.objects.select_for_update(of=("self",))
         .select_related("cost_recognition_journal")
@@ -1117,11 +1126,13 @@ def settle_owner_claim(
     if amount > outstanding:
         raise ValueError(f"مبلغ التسوية ({amount}) يتجاوز المخصوم المتاح للسداد بعد التسويات السابقة ({outstanding}).")
     difference = money(outstanding - amount)
-    if difference > 0 and not write_off:
-        raise ValueError(
-            f"المبلغ أقل من المخصوم من صاحب العربية بـ{difference} "
-            "— مرّر write_off لتسجيل الفرق على حساب الفروقات (٤٢٠٠)."
-        )
+    # السداد الجزئي مسموح: الباقي يبقى دائنًا على ٢١٢٠ (مال الشركة)، ولا
+    # يُحوَّل إلى إيراد ٤٢٠٠ إلا بشطب صريح بسببه. اشتراط write_off لكل
+    # سداد ناقص كان يحوّل فرقًا حقيقيًا إلى ربح بضغطة زر.
+    # write_off على مبلغ يغطي المخصوم بالكامل لا فرق فيه: يُتجاهل بلا خطأ.
+    write_off = bool(write_off and difference > 0)
+    if write_off and not (notes or "").strip():
+        raise ValueError("الشطب يحتاج سببًا مكتوبًا في الملاحظات — لا شطب صامت.")
     liability = get_or_create_account(company, "2120")
     settlement = OwnerClaimSettlement(
         company=company,
@@ -1146,6 +1157,27 @@ def settle_owner_claim(
             raise ValueError("المطالبة غير مربوطة ببوليصة — لا يُعرف المشحون له لخصم الفاتورة عليه.")
         if invoice.customer_id != shipper_id:
             raise ValueError("فاتورة الخصم ليست للشركة المشحون لها في المطالبة.")
+        # الخصم على فاتورة نقل لنفس الفرع فقط: فاتورة مبيعات عادية أو فرع
+        # آخر لا تخص ذمة النقل، وخصمها يقلب ذمة لا علاقة لها بالمطالبة.
+        if not Waybill.objects.filter(company=company, sales_invoice=invoice).exists():
+            raise ValueError("الخصم يكون على فاتورة نقل مرتبطة ببوليصة — هذه الفاتورة ليست فاتورة نقل.")
+        if claim.branch_id and invoice.branch_id and claim.branch_id != invoice.branch_id:
+            raise ValueError("فاتورة الخصم من فرع آخر غير فرع المطالبة.")
+        # سقف الخصم = متبقي الفاتورة الصافي من خريطة السداد. الخريطة بقت
+        # تشمل خصومات المطالبات المرحّلة (claim_discounts_by_invoice في
+        # خطاف retail)، فتُطرح مرة واحدة هناك — لا طرح يدوي هنا وإلا
+        # خُصمت مرتين. الشطب لا يخفّض ١١٠٠ فلا يدخل السقف.
+        from retail.services import sales_invoice_payment_map
+
+        available = money(
+            sales_invoice_payment_map(company, [invoice]).get(invoice.pk, {}).get("remaining_amount", ZERO)
+        )
+        requested = money(amount + (difference if write_off else ZERO))
+        if requested > available:
+            raise ValueError(
+                f"مبلغ الخصم ({requested}) يتجاوز متبقي الفاتورة القابل للخصم ({available}) — "
+                "الخصم لا يسبق تحصيلًا ولا يقلب الذمة دائنة."
+            )
         settlement.branch = invoice.branch or settlement.branch
         settlement.sales_invoice = invoice
         lines = [
@@ -2582,6 +2614,72 @@ def _entry_amount(entry, prefixes):
     return money(total)
 
 
+def claim_discounts_by_invoice(company, invoice_ids, *, as_of_date=None, branch=None) -> dict:
+    """مبالغ خصم مطالبات الشركة المرحّلة على فواتير — سداد غير نقدي.
+
+    تسوية المطالبة بطريقة DISCOUNT ترحّل مدين ٢١٢٠ / دائن ١١٠٠: تخفّض ذمة
+    الفاتورة بلا نقد. خريطة سداد retail لا تعرف هذا القيد، فيبقى متبقي
+    الفاتورة في الشاشات أعلى من رصيد ١١٠٠. هذه القراءة تُغذّي الخريطة
+    (خطاف قراءة في retail) بلا موديل جديد ولا إيصال نقدي وهمي.
+
+    - ``amount`` فقط: الشطب يخصم ٢١٢٠ ويدائن ٤٢٠٠ ولا يمس ١١٠٠.
+    - ``status=POSTED``: العكس يوسم REVERSED ويُخرج التسوية، وقيد العكس
+      مؤرخ بتاريخ التسوية نفسه، فالحالة كما في الدفتر في أي تاريخ.
+    """
+    ids = [int(pk) for pk in (invoice_ids or [])]
+    if not ids:
+        return {}
+    qs = OwnerClaimSettlement.objects.filter(
+        company=company,
+        method=OwnerClaimSettlement.Method.DISCOUNT,
+        status=OwnerClaimSettlement.Status.POSTED,
+        sales_invoice_id__in=ids,
+        journal_entry__isnull=False,
+        journal_entry__status="POSTED",
+    )
+    if as_of_date is not None:
+        qs = qs.filter(settlement_date__lte=as_of_date)
+    if branch is not None:
+        qs = qs.filter(sales_invoice__branch=branch)
+    return {
+        row["sales_invoice_id"]: money(row["total"])
+        for row in qs.values("sales_invoice_id").annotate(total=Sum("amount"))
+    }
+
+
+def _waybill_ledger_cost(waybill, amounts) -> Decimal:
+    """تكلفة البوليصة من قيودها: التسليم + الإضافات التي دفعناها − استرداد التسوية.
+
+    البوالص القديمة (قبل نقل الاعتراف) تكلفتها في قيد إثبات التكلفة،
+    والجديدة في قيد التسليم نفسه — قراءة قيد إثبات التكلفة وحده كانت
+    تعطي تكلفة صفر لكل بوليصة جديدة، فيظهر ربحها = إيرادها كاملًا.
+    """
+    cost = ZERO
+    for journal in (waybill.owner_journal, waybill.cost_recognition_journal):
+        if journal is not None and journal_entry_is_effective(journal):
+            cost += _entry_amount(journal, ("5", "6"))
+    extras_entry = (
+        JournalEntry.objects.filter(
+            company=waybill.company,
+            source_type="waybill_extras_payment",
+            source_id=str(waybill.pk),
+            status="POSTED",
+        )
+        .order_by("-id")
+        .first()
+    )
+    if extras_entry is not None and journal_entry_is_effective(extras_entry):
+        cost += _entry_amount(extras_entry, ("5", "6"))
+    if waybill.settlement_id:
+        # التسوية تدائن التكلفة بالاسترداد: البوالص القديمة قُيّدت بالإجمالي
+        # فتُسترد كل إضافات المالك، والجديدة قُيّدت بالصافي فتُسترد فقط
+        # الإضافات التي دفعناها نحن.
+        old_style = _deferred_waybill_cost(waybill) > 0
+        recovery = amounts["extras"]["OWNER"] if old_style else amounts["owner_paid_extras"]
+        cost = money(cost - money(recovery))
+    return money(cost)
+
+
 def waybill_profit_report(company, *, branch=None, date_from=None, date_to=None):
     """تقرير ربح البوليصة: رقم الدفتر هو المعتمد، وربح المستند للمقارنة.
 
@@ -2601,6 +2699,7 @@ def waybill_profit_report(company, *, branch=None, date_from=None, date_to=None)
         "sales_invoice",
         "sales_invoice__journal_entry",
         "cost_recognition_journal",
+        "owner_journal",
     )
     if branch is not None:
         waybills_qs = waybills_qs.filter(branch=branch)
@@ -2612,24 +2711,47 @@ def waybill_profit_report(company, *, branch=None, date_from=None, date_to=None)
 
     # توزيع إيراد كل فاتورة على بوالصها بقيمة كل بوليصة من إجمالي بوالص
     # الفاتورة كلها — نفس أساس توزيع البنود المرنة في تقرير النقل.
+    # البوالص تُقرأ من الفاتورة كلها لا من الصفحة المفلترة: تقرير ببوليصة
+    # واحدة من فاتورة بوليصتين كان يعطيها إيراد الفاتورة كاملًا.
+    invoice_ids = {waybill.sales_invoice_id for waybill in waybills if waybill.sales_invoice_id}
     invoice_waybills = {}
-    for waybill in waybills:
-        if waybill.sales_invoice_id:
-            invoice_waybills.setdefault(waybill.sales_invoice_id, []).append(waybill)
+    if invoice_ids:
+        for row in (
+            Waybill.objects.filter(company=company, sales_invoice_id__in=invoice_ids)
+            .select_related("sales_invoice__journal_entry")
+            .prefetch_related("sales_invoice__returns__journal_entry")
+        ):
+            invoice_waybills.setdefault(row.sales_invoice_id, []).append(row)
     invoice_revenue = {}
+    returns_by_waybill = {}
     for invoice_id, group in invoice_waybills.items():
-        entry = group[0].sales_invoice.journal_entry
+        invoice = group[0].sales_invoice
+        entry = invoice.journal_entry
         if entry is None or not journal_entry_is_effective(entry):
             continue
         # الإيراد في 4xxx دائن، و_entry_amount يعيد (مدين − دائن): يُقلب
         # الإشارة هنا وإلا ظهر الإيراد سالبًا وربح البوليصة سالبًا رغم أن
         # الدفتر سليم.
         total = money(-_entry_amount(entry, ("4",)))
+        # المرتجعات المرحّلة تُخصم من الإيراد (قيد المرتجع مدين 4xxx)؛
+        # إهمالها كان يجعل ربح البوليصة أعلى من الدفتر بعد أي مرتجع.
+        returns_total = money(
+            sum(
+                (
+                    money(ret.subtotal) - money(ret.discount_total)
+                    for ret in invoice.returns.all()
+                    if ret.status == SalesReturn.Status.POSTED and journal_entry_is_effective(ret.journal_entry)
+                ),
+                ZERO,
+            )
+        )
+        total = money(total - returns_total)
         weights = [max(money(compute_waybill_amounts(wb)["client_total"]), ZERO) for wb in group]
         weight_total = sum(weights, ZERO)
         for waybill, weight in zip(group, weights):
             share = ZERO if weight_total == 0 else money(total * weight / weight_total)
             invoice_revenue[waybill.pk] = share
+            returns_by_waybill[waybill.pk] = ZERO if weight_total == 0 else money(returns_total * weight / weight_total)
 
     rows = []
     for waybill in waybills:
@@ -2637,10 +2759,9 @@ def waybill_profit_report(company, *, branch=None, date_from=None, date_to=None)
             continue
         amounts = compute_waybill_amounts(waybill)
         ledger_revenue = invoice_revenue.get(waybill.pk, ZERO)
-        ledger_cost = ZERO
-        if waybill.cost_recognition_journal_id and journal_entry_is_effective(waybill.cost_recognition_journal):
-            # التكلفة في 5xxx/6xxx مدينًا: الإشارة كما هي من (مدين − دائن).
-            ledger_cost = _entry_amount(waybill.cost_recognition_journal, ("5", "6"))
+        # التكلفة من قيود البوليصة كلها (التسليم/الإثبات + إضافات دفعناها
+        # − استرداد التسوية)، لا من قيد إثبات التكلفة وحده.
+        ledger_cost = _waybill_ledger_cost(waybill, amounts)
         ledger_profit = money(ledger_revenue - ledger_cost)
         document_profit = money(amounts["profit_amount"])
         rows.append(
@@ -2654,6 +2775,9 @@ def waybill_profit_report(company, *, branch=None, date_from=None, date_to=None)
                 "status": waybill.status,
                 # المعتمد: من الدفتر
                 "ledger_revenue": str(ledger_revenue),
+                # نصيب البوليصة من مرتجعات فواتيرها: الإيراد ينقص وحده،
+                # والتكلفة والمستحق يبقيان (قرار ١٨/١٢).
+                "returns_total": str(returns_by_waybill.get(waybill.pk, ZERO)),
                 "ledger_cost": str(ledger_cost),
                 "ledger_profit": str(ledger_profit),
                 # للمقارنة فقط: من مستند البوليصة
@@ -2671,6 +2795,12 @@ def waybill_profit_report(company, *, branch=None, date_from=None, date_to=None)
         "basis_note": (
             "الرقم المعتمد هو رقم الدفتر (قيد الفاتورة وقيد إثبات التكلفة). "
             "ربح البوليصة من المستند يظهر للمقارنة فقط ولا يدخل في الإجمالي المعتمد."
+        ),
+        "policy_note": (
+            "سياسة ١٨ ديسمبر: مرتجع العميل يخفّض الإيراد وحده؛ تكلفة النقل ومستحق صاحب "
+            "العربية المعترف بهما عند التسليم يبقيان كما هما ما لم يوجد مستند مطالبة "
+            "موثق. الربح السالب بعد المرتجع خسارة فعلية لا خطأ، ولا تُعاد توزيع التكلفة "
+            "أو الالتزام تلقائيًا."
         ),
         "rows": rows,
         "totals": {

@@ -2170,6 +2170,7 @@ def assert_discount_authorized(invoice: SalesInvoice, *, created_by=None) -> Non
     )
 
 
+@transaction.atomic
 def post_sales_invoice(
     invoice: SalesInvoice, *, created_by=None, pos=False, allow_over_limit=False, warehouse=None, location=None
 ) -> SalesInvoice:
@@ -2761,7 +2762,9 @@ def _invoice_returns_policy(invoice: SalesInvoice):
     returns = _invoice_returns(invoice)
     draft = [r for r in returns if r.status == SalesReturn.Status.DRAFT]
     if draft:
-        numbers = ", ".join(r.number for r in draft)
+        # المسودة بلا رقم (الرقم يُمنح عند الترحيل) فكانت الرسالة تخرج
+        # بأقواس فارغة ولا تدل على المستند المانع. يُذكر معرّفه بدلًا منه.
+        numbers = ", ".join(r.number or f"مسودة #{r.pk}" for r in draft)
         raise ValueError(f"الفاتورة بها مرتجع مسودة ({numbers}) — رحّل المرتجع أو احذفه أولًا قبل عكس الفاتورة.")
     posted = [r for r in returns if r.status == SalesReturn.Status.POSTED]
     if posted:
@@ -5356,7 +5359,7 @@ def _consume_batch_shortage(*, adjustment, line, batch, parts, quantity, created
                 unit_cost=batch.unit_cost,
                 kind=_shortage_kind(adjustment),
                 source_type="stock_adjustment",
-                source_id=str(adjustment.pk),
+                source_id=adjustment.number,
                 created_by=created_by,
                 warehouse=warehouse_arg,
                 location=location,
@@ -5383,7 +5386,7 @@ def _consume_batch_shortage(*, adjustment, line, batch, parts, quantity, created
                 quantity=take,
                 kind=_shortage_kind(adjustment),
                 source_type="stock_adjustment",
-                source_id=str(adjustment.pk),
+                source_id=adjustment.number,
                 created_by=created_by,
                 warehouse=warehouse_arg,
                 location=location,
@@ -5436,7 +5439,7 @@ def _consume_branch_shortage(*, adjustment, line, quantity, created_by=None):
             quantity=take,
             kind=_shortage_kind(adjustment),
             source_type="stock_adjustment",
-            source_id=str(adjustment.pk),
+            source_id=adjustment.number,
             created_by=created_by,
             warehouse=row.warehouse if row.warehouse_id is not None else _NO_WAREHOUSE,
             # تصحيح جرد لا حركة تشغيلية: رصيد مخزن عُطِّل بعد الاستلام
@@ -5775,6 +5778,11 @@ def post_stock_adjustment(
     رصيد مستقل؛ إرساله يشترط تحديد مخزنه صراحةً، وتتم المقارنة
     والتسوية على رصيد ذلك المخزن لا إجمالي الفرع.
     """
+    # مخزن التسوية من المستند (حقل صريح) ما لم يمرّر المستدعي مخزنًا:
+    # العجز يُخصم من هذا المخزن وحده ويُرفض إن لم يكفِ رصيده — بلا سحب
+    # صامت من الافتراضي أو من مخزن آخر.
+    if warehouse is None and getattr(adjustment, "warehouse_id", None):
+        warehouse = adjustment.warehouse
     if location is not None and warehouse is None:
         raise ValueError("حدّد المخزن صراحةً عند تحديد موقع التخزين.")
 
@@ -5869,6 +5877,34 @@ def post_stock_adjustment(
         # وهميًا — نفس ما يرفضه الافتتاحي وإذن الاستلام.
         if line.product.is_service:
             raise ValueError(f"المنتج {line.product.name} منتج خدمة بلا مخزون — لا تُسوّى كميًا.")
+    # تحقق «أعد الجرد» على مستوى النطاق لا على مستوى البند: مستند فيه أكثر
+    # من بند لنفس الصنف في نفس النطاق (مخزن البند، وإلا المخزن الصريح، وإلا
+    # الفرع) يُقارن مجموع كمياته الدفترية برصيد النطاق مرة واحدة قبل أي أثر.
+    # مقارنة كل بند على حدة كانت ترفض البند الثاني بعد أن يغيّر الأول الرصيد،
+    # فتُقفل كل تسوية متعددة البنود لنفس الصنف.
+    scope_expected = {}
+    for line in lines:
+        if line.batch_id:
+            # بند التشغيلة يُقارن برصيد التشغيلة نفسه داخل الحلقة.
+            continue
+        scope = line.warehouse if line.warehouse_id else explicit_warehouse
+        key = (line.product_id, getattr(scope, "pk", None))
+        if key not in scope_expected:
+            scope_expected[key] = [line.product, scope, Decimal("0")]
+        scope_expected[key][2] += line.system_quantity
+    for product, scope, expected in scope_expected.values():
+        scope_qty = _locked_stock_total(
+            adjustment.company,
+            adjustment.branch,
+            product,
+            warehouse=scope,
+        )
+        if scope_qty != expected:
+            scope_label = scope.code if scope is not None else "الفرع"
+            raise ValueError(
+                f"تغيّر الرصيد الدفتري لـ {product.name} في {scope_label} منذ الجرد "
+                f"({expected} ← {scope_qty}) — أعد الجرد."
+            )
     gain_value = Decimal("0")
     loss_value = Decimal("0")
     gain_entries = []
@@ -5880,7 +5916,13 @@ def post_stock_adjustment(
         # على المخزن الافتراضي.
         from warehouses.services import resolve_warehouse as _resolve_wh
 
-        resolved_wh = explicit_warehouse or _resolve_wh(adjustment.company, adjustment.branch, None)
+        # مخزن البند يتقدّم على مخزن المستند: مستند واحد قد يحمل بنودًا في
+        # أكثر من مخزن، وكل بند يُطبَّق في مخزنه لا في مخزن المستند.
+        resolved_wh = (
+            line.warehouse
+            if line.warehouse_id
+            else (explicit_warehouse or _resolve_wh(adjustment.company, adjustment.branch, None))
+        )
         current_warehouse_qty = None
         locked_batch = None
         if line.batch_id:
@@ -5906,18 +5948,14 @@ def post_stock_adjustment(
                     warehouse=explicit_warehouse,
                 )
         else:
-            current_qty = _locked_stock_total(
-                adjustment.company,
-                adjustment.branch,
-                line.product,
-                warehouse=explicit_warehouse,
-            )
+            # الرصيد الدفتري للنطاق تحقّق مجمّعًا قبل الحلقة (scope_expected)؛
+            # هنا يُقرأ رصيد المخزن الصريح فقط لحاجز العجز أدناه.
             if explicit_warehouse is not None:
-                current_warehouse_qty = current_qty
-            if current_qty != line.system_quantity:
-                raise ValueError(
-                    f"تغيّر الرصيد الدفتري لـ {line.product.name} منذ الجرد "
-                    f"({line.system_quantity} ← {current_qty}) — أعد الجرد."
+                current_warehouse_qty = _locked_stock_total(
+                    adjustment.company,
+                    adjustment.branch,
+                    line.product,
+                    warehouse=explicit_warehouse,
                 )
         # مخازن التشغيلة الفعلية: بند تشغيلة بلا مخزن محدد يُسوّى من
         # المخازن التي فيها كمية من التشغيلة (لا الافتراضي).
@@ -5943,8 +5981,13 @@ def post_stock_adjustment(
             )
         if diff > 0:
             # زيادة تشغيلة بتكلفتها الفعلية إن حُفظت، وإلا تكلفة المنتج.
+            # تكلفة صفر (صنف بلا سعر شراء ولا طبقات) كانت تُدخل مخزونًا
+            # بلا قيمة ولا قيد مقابل، ثم يُباع بتكلفة صفر فيتضخم الربح —
+            # فتُطلب تكلفة صريحة على البند أو تُرفض الزيادة.
             if locked_batch is not None and locked_batch.unit_cost > 0:
                 unit_cost = locked_batch.unit_cost
+            elif line.unit_cost and line.unit_cost > 0:
+                unit_cost = line.unit_cost
             else:
                 unit_cost = current_unit_cost(
                     adjustment.company,
@@ -5983,7 +6026,7 @@ def post_stock_adjustment(
                 unit_cost=unit_cost,
                 kind=StockMovement.Kind.ADJUSTMENT_GAIN,
                 source_type="stock_adjustment",
-                source_id=str(adjustment.pk),
+                source_id=adjustment.number,
                 created_by=created_by,
                 warehouse=gain_warehouse,
                 location=location,
@@ -6094,13 +6137,16 @@ def post_stock_adjustment(
         )
         journal_lines.extend(resolver.lines(loss_entries, field="inventory_account", side="credit"))
     if journal_lines:
+        reason_label = adjustment.get_reason_kind_display()
         entry = post_journal(
             company=adjustment.company,
             entry_date=adjustment.adjustment_date,
-            description=f"تسوية مخزون {adjustment.number}",
+            # رقم المستند وسببه المصنّف في البيان: مصدر القيد كان معرّفًا
+            # رقميًا داخليًا فيتعذّر تتبعه من اليومية إلى المستند.
+            description=f"تسوية مخزون {adjustment.number} — {reason_label}",
             lines=journal_lines,
             source_type="stock_adjustment",
-            source_id=str(adjustment.pk),
+            source_id=adjustment.number,
             created_by=created_by,
             branch=adjustment.branch,
         )
@@ -6917,6 +6963,7 @@ def approve_count_session(session: StockCountSession, *, created_by=None, reason
         company=session.company,
         branch=session.branch,
         kind=StockAdjustment.Kind.COUNT,
+        reason_kind=StockAdjustment.Reason.COUNT,
         number=number,
         adjustment_date=session.count_date,
         notes=f"جرد {session.number}" + (f" — {reason}" if reason else ""),
@@ -8673,7 +8720,7 @@ def reverse_customer_receipt(receipt: CustomerReceipt, *, created_by=None) -> Cu
 
 
 @transaction.atomic
-def reverse_stock_adjustment(adjustment, *, user=None, reason=""):
+def reverse_stock_adjustment(adjustment, *, user=None, reason="", allow_count_session=False):
     """عكس تسوية/جرد مرحّلة بمستند عكسي مرتبط (M-089).
 
     - بند زيادة: تُخصم الطبقات التي أنشأها ترحيل الأصل بعينه (مصدر
@@ -8693,9 +8740,11 @@ def reverse_stock_adjustment(adjustment, *, user=None, reason=""):
         raise ValueError("التسوية معكوسة بالفعل.")
     if locked.status != StockAdjustment.Status.POSTED:
         raise ValueError("لا تُعكس إلا تسوية مرحّلة.")
-    if StockCountSession.objects.filter(adjustment=locked).exists():
+    if not allow_count_session and StockCountSession.objects.filter(adjustment=locked).exists():
         # جلسة الجرد تضبط أرصدة التشغيلات مباشرة أيضًا؛ عكس التسوية
-        # وحدها يتركها على المعدود — العكس من شاشة الجلسة.
+        # وحدها يتركها على المعدود — العكس من شاشة الجلسة. مسار عكس
+        # الجلسة نفسه يمر من هنا بـallow_count_session فيعكس التسوية
+        # وأرصدة التشغيلات معًا (كان يرفض نفسه: تناقض داخلي).
         raise ValueError("هذه التسوية ناتجة عن جلسة جرد — اعكس جلسة الجرد من شاشتها حتى ترجع أرصدة التشغيلات معها.")
     if StockAdjustment.objects.filter(reversal_of=locked).exists():
         raise ValueError("لهذه التسوية مستند عكس بالفعل — لا تُعكس مرتين.")
@@ -8752,7 +8801,9 @@ def reverse_stock_adjustment(adjustment, *, user=None, reason=""):
         branch=locked.branch,
         kind=locked.kind,
         adjustment_date=timezone.localdate(),
-        status=StockAdjustment.Status.POSTED,
+        # المسودة أولًا: بند التسوية يرفض الحفظ تحت مستند غير مسودة
+        # (حارس StockAdjustmentLine)، فيُرقّى المستند بعد بناء بنوده.
+        status=StockAdjustment.Status.DRAFT,
         reversal_of=locked,
         reversal_reason=reason.strip()[:255],
         notes=reason.strip(),
@@ -8768,6 +8819,8 @@ def reverse_stock_adjustment(adjustment, *, user=None, reason=""):
             unit_cost=line.unit_cost,
             batch=line.batch,
         )
+    reversal.status = StockAdjustment.Status.POSTED
+    reversal.save(update_fields=["status"])
 
     for line in lines:
         diff = line.counted_quantity - line.system_quantity
@@ -8790,9 +8843,25 @@ def reverse_stock_adjustment(adjustment, *, user=None, reason=""):
                     )
                     .first()
                 )
-                if stock is not None:
-                    stock.quantity -= take
-                    stock.save(update_fields=["quantity"])
+                if stock is None:
+                    # طبقة في مخزن بلا صف رصيد: التخطّي الصامت كان يترك
+                    # الكمية معلّقة بلا رصيد يقابلها. الصف يُنشأ عند الحاجة
+                    # كي ينقص الرصيد بالزيادة المعكوسة، والكمية السالبة
+                    # تُرفض برسالة صريحة بدل أثر نصفي.
+                    stock = Stock.objects.create(
+                        company=locked.company,
+                        branch=locked.branch,
+                        warehouse_id=layer.warehouse_id,
+                        product=line.product,
+                        quantity=Decimal("0"),
+                    )
+                stock.quantity -= take
+                if stock.quantity < 0:
+                    raise ValueError(
+                        f"رصيد {line.product.name} في مخزن الطبقة ({layer.warehouse_id}) "
+                        f"لا يكفي لعكس الزيادة ({take}) — راجع حركة التسوية قبل العكس."
+                    )
+                stock.save(update_fields=["quantity"])
                 remaining -= take
             if line.batch_id:
                 batch = ProductBatch.objects.select_for_update().get(pk=line.batch_id)
@@ -8871,7 +8940,12 @@ def reverse_count_session(session, *, user=None, reason=""):
         return session
     if adjustment.status == StockAdjustment.Status.REVERSED:
         raise ValueError("تسوية الجلسة معكوسة بالفعل — راجع الجلسة قبل العكس.")
-    reverse_stock_adjustment(adjustment, user=user, reason=f"عكس جلسة جرد {session.number}: {reason.strip()}")
+    reverse_stock_adjustment(
+        adjustment,
+        user=user,
+        reason=f"عكس جلسة جرد {session.number}: {reason.strip()}",
+        allow_count_session=True,
+    )
     # أرصدة التشغيلات: يُلغى أثر الجرد نفسه (المعدود − الدفتري) لا يُضبط
     # الرصيد على رقم مطلق — حركة استلام أو صرف بعد الاعتماد تبقى قائمة.
     for line in session.lines.select_related("batch").all():

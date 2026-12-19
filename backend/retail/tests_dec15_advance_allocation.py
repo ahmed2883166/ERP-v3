@@ -309,9 +309,14 @@ class CustomerAdvanceAllocationTests(TestCase):
 
     # 14) الدفعة المؤرخة بعد الفاتورة لا تُخصَّص عليها (قاعدة تاريخ كدفعات الموردين).
     def test_advance_dated_after_invoice_is_not_consumed(self):
-        tomorrow = self.today + datetime.timedelta(days=1)
-        advance = self._advance("10000", day=tomorrow)
-        invoice = self._post(self._invoice("10000"))
+        # التاريخان في الماضي: حارس «لا مستند مالي بتاريخ مستقبلي»
+        # (core.posting_dates.assert_not_future) يمنع بناء السيناريو بتاريخ غد،
+        # والمراد واحد: مقدمة تاريخها **بعد** تاريخ الفاتورة لا تُستهلك عليها
+        # (الاستهلاك التلقائي يقصر على advance_date <= invoice.invoice_date).
+        invoice_day = self.today - datetime.timedelta(days=2)
+        advance_day = self.today - datetime.timedelta(days=1)
+        advance = self._advance("10000", day=advance_day)
+        invoice = self._post(self._invoice("10000", day=invoice_day))
         advance.refresh_from_db()
         self.assertEqual(invoice.advance_allocations.count(), 0)
         self.assertEqual(advance.status, CustomerAdvance.Status.OPEN)

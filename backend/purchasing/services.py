@@ -22,6 +22,7 @@ from audit.services import log_action, log_model_change
 from core.numbering import assign_number, assert_not_before_last_numbered, display_number
 from core.services import assert_not_self_approval, next_number
 from partners.models import Supplier
+from retail.models import StockMovement
 from retail.tracking import serial_units
 
 from retail.costing import (
@@ -1863,6 +1864,9 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
                 branch=pr.branch,
                 product=line.product,
                 quantity=line.quantity,
+                # مرتجع مشتريات صريح: كان الافتراضي SALE، فظهرت الحركة في
+                # دفتر المخزون بيعًا وخرجت من فلتر «مرتجع مشتريات».
+                kind=StockMovement.Kind.PURCHASE_RETURN,
                 source_type="purchase_return",
                 source_id=str(line.pk),
                 created_by=user,

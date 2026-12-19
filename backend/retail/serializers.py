@@ -2322,6 +2322,8 @@ class StockAdjustmentSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
             "branch",
             "branch_name",
             "kind",
+            "reason_kind",
+            "warehouse",
             "number",
             "adjustment_date",
             "status",
@@ -2332,8 +2334,20 @@ class StockAdjustmentSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
         ]
         read_only_fields = ["company", "number", "status", "journal_entry", "created_at"]
 
+    def validate(self, attrs):
+        """تسوية مرحّلة/معكوسة لا تُعدَّل من الـAPI.
+
+        كان التعديل يمرّ طالما لم يمسّ حقلًا محميًا في الموديل (مثل تعديل
+        الملاحظات)، فينفصل المستند عن قيده ومخزونه. التصحيح بعكس التسوية
+        وإنشاء جديدة.
+        """
+        instance = self.instance
+        if instance is not None and instance.status != StockAdjustment.Status.DRAFT:
+            raise serializers.ValidationError("لا يمكن تعديل تسوية مرحّلة أو معكوسة — اعكس التسوية وأنشئ تسوية جديدة.")
+        return attrs
+
     @staticmethod
-    def _system_quantity(*, company, branch, product, batch):
+    def _system_quantity(*, company, branch, product, batch, warehouse=None):
         """الرصيد الدفتري لبند التسوية.
 
         الدفتري = مجموع أرصدة الفرع (نفس نطاق مقارنة الترحيل في الخدمة)
@@ -2344,9 +2358,13 @@ class StockAdjustmentSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
         """
         if batch is not None:
             return batch.quantity
-        return Stock.objects.filter(company=company, branch=branch, product=product).aggregate(total=Sum("quantity"))[
-            "total"
-        ] or Decimal("0")
+        filters = {"company": company, "branch": branch, "product": product}
+        # مخزن صريح على التسوية: الدفتري رصيد ذلك المخزن وحده (نفس نطاق
+        # مقارنة الترحيل)، لا إجمالي الفرع — وإلا رُفض الترحيل دائمًا
+        # حين يكون للمنتج رصيد في مخزن آخر.
+        if warehouse is not None:
+            filters["warehouse"] = warehouse
+        return Stock.objects.filter(**filters).aggregate(total=Sum("quantity"))["total"] or Decimal("0")
 
     def create(self, validated_data):
 
@@ -2369,7 +2387,11 @@ class StockAdjustmentSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
                 adjustment=adjustment,
                 product=product,
                 system_quantity=self._system_quantity(
-                    company=adjustment.company, branch=adjustment.branch, product=product, batch=batch
+                    company=adjustment.company,
+                    branch=adjustment.branch,
+                    product=product,
+                    batch=batch,
+                    warehouse=adjustment.warehouse,
                 ),
                 counted_quantity=line_data["counted_quantity"],
                 unit_cost=line_data.get("unit_cost", Decimal("0")),

@@ -36,7 +36,10 @@ class ActivityLicenseEnforcementTests(TestCase):
     def _enforced(self, license_obj):
         return (
             override_settings(LICENSE_ENFORCEMENT=True, TESTING=False),
-            patch("core.entitlements.load_saved", return_value=license_obj),
+            # الحدود تُقرأ الآن من `verified_license`: فحص واحد (توقيع +
+            # انتهاء + ربط جهاز) بدل قراءة الملف بالتوقيع وحده. الاختبار
+            # يثبّت نفس الشيء: حد الفروع والمستخدمين مطبَّق.
+            patch("core.entitlements.verified_license", return_value=license_obj),
         )
 
     def test_unlicensed_activity_is_refused(self):

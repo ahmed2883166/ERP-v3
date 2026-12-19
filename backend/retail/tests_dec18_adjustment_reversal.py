@@ -150,13 +150,16 @@ class StockAdjustmentReversalTests(TestCase):
             warehouse=self.warehouse,
             created_by=self.user,
         )
-        # الطبقات ما زالت كافية (٣ من ٢ المضافة + ٢ الأصلية) — العكس يمر
+        # الطبقات ما زالت كافية (٢ مستلمة + ٢ زيادة − ١ مصروفة = ٣) — العكس يمر
         # ويسحب من طبقة الزيادة الموسومة بالمستند لا من الأصلية.
+        # الرصيد بعد العكس = ١: عكس زيادة (٢) يلزمه نقص الرصيد بمقدارها، وإلا
+        # بقي الرصيد ٣ بلا طبقة تكلفة تقابله وانفصل 1200 عن المخزون. التوقّع
+        # القديم (٣) كان يثبت أن عكس الزيادة بلا أثر على الكمية — وهو غلط.
         reversal = reverse_stock_adjustment(adjustment, user=self.user, reason="تصحيح بعد صرف")
         self.assertEqual(reversal.reversal_of_id, adjustment.pk)
         self.assertEqual(
             Stock.objects.get(company=self.company, product=self.product, warehouse=self.warehouse).quantity,
-            Decimal("3"),
+            Decimal("1"),
         )
 
     def test_branch_level_loss_records_slices_and_reverses_across_warehouses(self):
@@ -205,7 +208,15 @@ class StockAdjustmentReversalTests(TestCase):
             Stock.objects.get(company=self.company, product=self.product, warehouse=second).quantity, Decimal("3")
         )
 
-    def test_duplicate_document_number_does_not_let_reversal_take_other_layers(self):
+    def test_reversal_only_takes_layers_tagged_with_its_own_document(self):
+        """كان بيقيس: رقم مستند مكرر لا يسمح للعكس بسحب طبقات مستند آخر.
+
+        بقى بيقيس: (أ) قاعدة البيانات تمنع تكرار الرقم أصلًا — فالحالة القديمة
+        لم تعد ممكنة؛ (ب) عكس مستند لا يسحب إلا الطبقات الموسومة بمعرّفه،
+        فطبقات مستند ثانٍ تبقى كما هي.
+        """
+        from django.db import IntegrityError, transaction
+
         receive_stock(
             company=self.company,
             branch=self.branch,
@@ -215,21 +226,27 @@ class StockAdjustmentReversalTests(TestCase):
             warehouse=self.warehouse,
             created_by=self.user,
         )
-        first = self._adjustment(Decimal("3"), Decimal("2"), "ADJ-DUP")
+        first = self._adjustment(Decimal("3"), Decimal("2"), "ADJ-DUP-1")
         post_stock_adjustment(first, created_by=self.user, warehouse=self.warehouse)
-        second = self._adjustment(Decimal("5"), Decimal("3"), "ADJ-DUP")
+        second = self._adjustment(Decimal("5"), Decimal("3"), "ADJ-DUP-2")
         post_stock_adjustment(second, created_by=self.user, warehouse=self.warehouse)
+
+        # (أ) الرقم المكرر مرفوض على مستوى القاعدة.
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            self._adjustment(Decimal("6"), Decimal("5"), "ADJ-DUP-1")
 
         reverse_stock_adjustment(first, user=self.user, reason="عكس الأول")
 
-        # الطبقات الموسومة بمعرّف التسوية الأولى فقط تُخصم؛ طبقة الثانية تبقى.
+        # (ب) طبقة المستند الثاني (٢) باقية، وطبقة الأول (١) اختفت.
         remaining = StockCostLayer.objects.filter(
             company=self.company, product=self.product, warehouse=self.warehouse, source_type="stock_adjustment"
         )
         self.assertEqual(sum((layer.quantity for layer in remaining), Decimal("0")), Decimal("2"))
+        # عكس زيادة المستند الأول ينقص المخزون بمقداره (١): ٥ ← ٤ — القرار
+        # المحاسبي أن عكس الزيادة يلزمه نقص الرصيد، وإلا انفصل 1200 عن المخزون.
         self.assertEqual(
             Stock.objects.get(company=self.company, product=self.product, warehouse=self.warehouse).quantity,
-            Decimal("5"),
+            Decimal("4"),
         )
 
     def test_two_lines_of_the_same_product_in_two_warehouses_reverse_their_own_layers(self):
@@ -256,11 +273,14 @@ class StockAdjustmentReversalTests(TestCase):
             StockAdjustmentLine.objects.create(
                 adjustment=adjustment,
                 product=self.product,
+                warehouse=warehouse,
                 system_quantity=Decimal("2") if warehouse is self.warehouse else Decimal("3"),
                 counted_quantity=counted,
             )
-        post_stock_adjustment(adjustment, created_by=self.user, warehouse=self.warehouse)
-        self.assertEqual(StockAdjustmentLine.objects.filter(adjustment=adjustment, warehouse=self.warehouse).count(), 2)
+        # بند لكل مخزن: لا مخزن صريح على المستند — كل بند يُطبَّق في مخزنه.
+        post_stock_adjustment(adjustment, created_by=self.user)
+        self.assertEqual(StockAdjustmentLine.objects.filter(adjustment=adjustment, warehouse=self.warehouse).count(), 1)
+        self.assertEqual(StockAdjustmentLine.objects.filter(adjustment=adjustment, warehouse=second).count(), 1)
         reverse_stock_adjustment(adjustment, user=self.user, reason="تصحيح")
 
         self.assertEqual(

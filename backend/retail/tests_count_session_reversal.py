@@ -47,7 +47,10 @@ class CountSessionReversalTests(TestCase):
             branch=self.branch,
             product=self.product,
             batch_number="LOT-CNT",
-            quantity=Decimal("0"),
+            # رصيد التشغيلة لقطة الجرد الدفترية (start_count_session يقرأ
+            # batch.quantity)؛ تركه صفرًا مع رصيد مخزون ١٠ يجعل الجرد
+            # «زيادة ١٠» فيولّد تسوية لجلسة بلا فروق.
+            quantity=Decimal("10"),
             unit_cost=Decimal("50"),
         )
         receive_stock(
@@ -132,6 +135,11 @@ class CountSessionReversalTests(TestCase):
             warehouse=self.warehouse,
             batch=self.batch,
         )
+        # استلام بعد الاعتماد: المخزون والتشغيلة يزيدان ٥ (استلام حقيقي
+        # يمر على مسار التشغيلة، لا على receive_stock وحده).
+        from retail.tracking import set_batch_quantity
+
+        set_batch_quantity(self.batch, self.batch.quantity + Decimal("5"))
         self.batch.refresh_from_db()
         self.assertEqual(self.batch.quantity, Decimal("12"))
         reverse_count_session(session, user=self.user, reason="عدّ خاطئ")

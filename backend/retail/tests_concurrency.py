@@ -236,7 +236,10 @@ class SalesReturnConcurrencyTests(TransactionTestCase):
         first = self._draft_return(invoice, "6", "SR-C-1")
         second = self._draft_return(invoice, "6", "SR-C-2")
         post_sales_return(first, created_by=self.user)
-        with self.assertRaisesMessage(ValueError, "تتجاوز الكمية المباعة"):
+        # بند خدمة: الحارس الأول هو سقف **القيمة** (كمية الخدمة قابلة للتجزئة،
+        # فالمرجع قيمة البند المباع) — 6×100 + 6×100 = 1200 > 1000. رسالة
+        # الكمية تخص الأصناف المخزنية، لا الخدمة.
+        with self.assertRaisesMessage(ValueError, "تتجاوز قيمة البند المباع"):
             post_sales_return(second, created_by=self.user)
         self.assertEqual(
             SalesReturn.objects.filter(customer=self.customer, status=SalesReturn.Status.POSTED).count(),

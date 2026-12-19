@@ -226,6 +226,11 @@ class WarehouseTransferSerializer(CompanyScopedRelatedFieldsMixin, serializers.M
         to_w = attrs.get("to_warehouse", getattr(self.instance, "to_warehouse", None))
         if from_w is not None and to_w is not None and from_w.pk == to_w.pk:
             raise serializers.ValidationError("مخزن المصدر والوجهة هما نفس المخزن.")
+        # M-109: المخزن العابر محطة عبور لا وجهة — التحويل إليه يحبس المخزون.
+        if to_w is not None and to_w.is_transit:
+            raise serializers.ValidationError(
+                {"to_warehouse": "المخزن العابر محطة عبور ولا يصلح وجهة تحويل — اختر مخزنًا فعليًا."}
+            )
         # حدود الشركة: الفرع لا يُفحص هنا عن قصد (التحويل بين
         # فرعين مشروع)، الممنوع مخزن من شركة أخرى.
         company = self._company()

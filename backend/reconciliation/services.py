@@ -716,6 +716,23 @@ def create_bank_fee_from_line(*, recon, line, expense_account=None, amount=None,
         branch=account.branch,
     )
     match_statement_line(recon=recon, line=line, journal_entry=entry, user=user)
+    # رسوم من بند الكشف = مصروف جديد + مطابقة بند: قرار مالي يُسجَّل بمن اتخذه
+    # وبأي بند وبأي مبلغ. كان الدالة بلا حدث تدقيق (حارس التغطية يلقطها).
+    log_action(
+        user=user,
+        company=recon.company,
+        action="create",
+        resource_type="bank_fee",
+        object_id=line.pk,
+        label=f"رسوم بنكية — {line.description or 'كشف البنك'}",
+        details={
+            "reconciliation": recon.pk,
+            "statement_line": line.pk,
+            "amount": str(fee),
+            "expense_account": expense_account.code,
+            "journal_entry": entry.pk,
+        },
+    )
     return entry
 
 

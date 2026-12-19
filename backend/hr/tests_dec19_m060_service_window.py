@@ -20,7 +20,7 @@ EXIT = datetime.date(2026, 9, 30)
 
 class ServiceWindowTests(HrTestBase):
     def _employee(self, code="E961", hire=HIRE):
-        employee = super()._employee(code=code, hire=str(hire))
+        employee = super()._employee(code=code, hire=hire)
         return employee
 
     def _attendance(self, employee, work_date):

@@ -176,6 +176,14 @@ class Shipment(NumberedDocumentMixin, models.Model):
         if self.exchange_rate is not None and self.exchange_rate <= 0:
             raise ValidationError({"exchange_rate": "سعر الصرف يجب أن يكون أكبر من صفر."})
 
+    # ---- أساس التكلفة المرحّلة آخر مرة (M-043) ----
+    # المبالغ تحت محسوبة من البنود، فلو تغيّر بند بعد الاستلام بيتغيّر الرقم
+    # بلا قيد. الأعمدة دي بتحفظ اللي **اترحّل فعلًا**، والفرق بينه وبين
+    # الحالي هو اللي بيترحّل قيد تعديل قيمة — لا الرقم كله مرة تانية.
+    posted_goods_value = models.DecimalField("قيمة البضاعة المرحّلة", **MONEY, default=Decimal("0"))
+    posted_costs_total = models.DecimalField("بنود التكلفة المرحّلة", **MONEY, default=Decimal("0"))
+    posted_customs_duty = models.DecimalField("الرسم الجمركي المرحّل", **MONEY, default=Decimal("0"))
+
     # ---- مبالغ الشحنة (محسوبة، لا مخزَّنة: لا رقم قديم يخالف بنوده) ----
 
     @property
@@ -222,6 +230,10 @@ class ShipmentLine(models.Model):
     allocated_cost = models.DecimalField("التكلفة الموزعة", **MONEY, default=Decimal("0"))
     landed_unit_cost = models.DecimalField("تكلفة الوحدة الواقعة", **UNIT_COST, default=Decimal("0"))
     landed_total = models.DecimalField("إجمالي تكلفة البند", **MONEY, default=Decimal("0"))
+    # التكلفة الواقعة المرحّلة للبند وقت الاستلام/آخر تعديل قيمة (M-043):
+    # الفرق عنها هو ما يُرحَّل، ويُقسَّم بين المخزون وتكلفة المبيعات بنسبة
+    # الكمية المباعة من البند.
+    posted_landed_total = models.DecimalField("التكلفة الواقعة المرحّلة", **MONEY, default=Decimal("0"))
 
     class Meta:
         verbose_name = "بند شحنة"

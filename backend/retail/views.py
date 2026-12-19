@@ -1386,6 +1386,7 @@ class CustomerReceiptViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanySco
         response = super().retrieve(request, *args, **kwargs)
         response.data = self._with_invoice_status(response.data)
         return response
+
     history_resource_type = "customer_receipt"
     queryset = CustomerReceipt.objects.select_related("customer", "branch", "treasury_account").all()
     serializer_class = CustomerReceiptSerializer

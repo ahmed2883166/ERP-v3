@@ -323,6 +323,7 @@ class SupplierPaymentViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanySco
         response = super().retrieve(request, *args, **kwargs)
         response.data = self._with_invoice_status(response.data)
         return response
+
     history_resource_type = "supplier_payment"
     queryset = SupplierPayment.objects.select_related("supplier", "branch", "treasury_account").all()
     serializer_class = SupplierPaymentSerializer

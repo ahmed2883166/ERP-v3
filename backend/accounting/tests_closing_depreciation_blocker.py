@@ -48,6 +48,13 @@ class ClosingDepreciationBlockerTests(TestCase):
         )
         seed_asset_categories(self.company)
         self.category = AssetCategory.objects.get(company=self.company, code="equipment")
+        # الوراثة من الجذر (١٩ ديسمبر): تسجيل أصل يرفض فئة بلا حسابات، فتُربط هنا.
+        self.category.asset_account = get_account(self.company, "1400")
+        self.category.accumulated_depreciation_account = get_account(self.company, "1410")
+        self.category.depreciation_expense_account = get_account(self.company, "6400")
+        self.category.disposal_gain_account = get_account(self.company, "4210")
+        self.category.disposal_loss_account = get_account(self.company, "6401")
+        self.category.save()
 
     def _asset(self, *, start, cost="12000", life=12):
         accounts = resolve_asset_accounts(self.company, category=self.category)

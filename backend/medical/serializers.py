@@ -1,4 +1,5 @@
 from django.db import transaction
+from django.utils import timezone
 from rest_framework import serializers
 
 from core.serializers import CompanyScopedRelatedFieldsMixin
@@ -41,6 +42,26 @@ def _refuse_field(field, exc):
 
 
 class PatientSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    # L-028: ملفات قد تكون لنفس المريض (رقم قومي متطابق، أو اسم وهاتف
+    # متطابقان) — للعرض ليقرر المستخدم، لا لمنع الحفظ.
+    duplicate_candidates = serializers.SerializerMethodField()
+
+    def get_duplicate_candidates(self, obj):
+        from django.db.models import Q
+
+        others = Patient.objects.filter(company_id=obj.company_id).exclude(pk=obj.pk)
+        conditions = Q()
+        if (obj.national_id or "").strip():
+            conditions |= Q(national_id=obj.national_id.strip())
+        if (obj.phone or "").strip() and (obj.name or "").strip():
+            conditions |= Q(phone=obj.phone.strip(), name__iexact=obj.name.strip())
+        if not conditions:
+            return []
+        return [
+            {"id": row.pk, "name": row.name, "phone": row.phone, "national_id": row.national_id}
+            for row in others.filter(conditions).order_by("pk")[:5]
+        ]
+
     class Meta:
         model = Patient
         fields = [
@@ -62,9 +83,10 @@ class PatientSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
             "insurance_coverage_pct",
             "emergency_contact_name",
             "emergency_contact_phone",
+            "duplicate_candidates",
             "created_at",
         ]
-        read_only_fields = ["company", "created_in_branch", "created_at"]
+        read_only_fields = ["company", "created_in_branch", "duplicate_candidates", "created_at"]
 
     def validate_insurance_coverage_pct(self, value):
         if value is None:
@@ -72,6 +94,30 @@ class PatientSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
         if value < 0 or value > 100:
             raise serializers.ValidationError("نسبة تغطية التأمين يجب أن تكون بين 0 و 100.")
         return value
+
+    def validate(self, attrs):
+        """L-028: تحقق العمر/الميلاد وكشف ازدواج ملف المريض.
+
+        ملفان لنفس المريض يعنيان قرارًا طبيًا على نصف التاريخ (حساسية في
+        ملف وأخرى في الثاني)، فالسيريالايزر يعرض الملفات المشتبه بها في
+        `duplicate_candidates` ليقرر المستخدم: يفتح الملف القائم أو يكمل
+        ملفًا جديدًا (أخوة يتشاركون الهاتف، أو مريض أُعيد تسجيله). لا
+        يُمنع الحفظ: منع صلب كان يرفض مرضى حقيقيين بهاتف أسرة مشترك.
+        تاريخ الميلاد لا يكون مستقبلًا، والعمر المدخل لا يخالف تاريخه.
+        """
+        instance = self.instance
+        birth = attrs.get("date_of_birth", getattr(instance, "date_of_birth", None))
+        age = attrs.get("age", getattr(instance, "age", None))
+        if birth is not None and birth > timezone.localdate():
+            raise serializers.ValidationError({"date_of_birth": "تاريخ الميلاد لا يكون في المستقبل."})
+        if birth is not None and age is not None:
+            today = timezone.localdate()
+            years = today.year - birth.year - ((today.month, today.day) < (birth.month, birth.day))
+            if int(age) != years:
+                raise serializers.ValidationError(
+                    {"age": f"العمر المدخل ({age}) لا يوافق تاريخ الميلاد ({birth}) — العمر المحسوب {years}."}
+                )
+        return attrs
 
 
 class AppointmentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):

@@ -5,7 +5,7 @@ from decimal import Decimal
 
 from django.test import TestCase
 
-from accounting.services import effective_journal_lines, get_account, post_journal
+from accounting.services import NegativeTreasuryConfirmationRequired, effective_journal_lines, get_account, post_journal
 from partners.services import create_customer_with_opening
 from purchasing.tests import make_company
 from reports.services import ar_aging, partner_statement
@@ -147,12 +147,11 @@ class SalesReturnWhtTests(TestCase):
         company, customer, invoice = self._invoice_and_return(quantity="1", return_quantity="0.5", wht_rate="3")
         self._assert_all_views(company, customer, invoice, Decimal("485.00"))
 
-    def test_cash_return_on_uncollected_credit_invoice_reduces_receivable(self):
-        # فاتورة آجلة 10000 **لم تُحصّل** ومرتجع نقدي 4000: لا شيء دخل
-        # الخزينة منها، فالرد النقدي صفر والمستحق ينزل إلى 6000 في
-        # الأستاذ والكشف والأعمار وحالة السداد.
-        # (كان الاختبار يثبّت السلوك المعكوس: 1100 يبقى 10000 بينما
-        # الشركة ترد 4000 نقدًا — العميل مطالب بالثمن وقد رُدّ له.)
+    def test_cash_return_on_uncollected_credit_invoice_needs_confirmation(self):
+        # قرار المالك: لا سقف صامت. فاتورة آجلة 10000 **لم تُحصّل** ومرتجع
+        # نقدي 4000 = بوابة تأكيد صريحة (409) تسمّي المبلغ والنتيجة، وصاحب
+        # الصلاحية يقرر. بعد التأكيد الصريح يخرج النقد فعلًا (1000 ينزل
+        # 4000) و1100 ينزل إلى 6000 في الأستاذ والكشف والأعمار وحالة السداد.
         def cash(company):
             account = TreasuryAccount.objects.create(
                 company=company,
@@ -172,9 +171,19 @@ class SalesReturnWhtTests(TestCase):
             )
             return account
 
-        company, customer, invoice = self._invoice_and_return(quantity="10", return_quantity="4", treasury_account=cash)
+        with self.assertRaises(NegativeTreasuryConfirmationRequired):
+            company, customer, invoice = self._invoice_and_return(
+                quantity="10", return_quantity="4", treasury_account=cash
+            )
+        sales_return = SalesReturn.objects.get(number="SR-WHT-2")
+        self.assertEqual(sales_return.status, SalesReturn.Status.DRAFT)
+        # البديل الصحيح الذي يفرضه الرفض: مرتجع غير نقدي — يخفّض 1100 إلى
+        # 6000 ولا يخرج نقدًا من الدرج (لا رد نقدي على فاتورة لم تُحصّل).
+        sales_return.treasury_account = None
+        sales_return.save(update_fields=["treasury_account"])
+        post_sales_return(sales_return, created_by=None)
+        company, customer, invoice = sales_return.company, sales_return.customer, sales_return.sales_invoice
         self._assert_all_views(company, customer, invoice, Decimal("6000.00"))
-        invoice.refresh_from_db()
-        from retail.models import SalesReturn as _SR
-
-        self.assertEqual(_SR.objects.get(sales_invoice=invoice).refund_cash_amount, Decimal("0.00"))
+        sales_return.refresh_from_db()
+        self.assertIsNone(sales_return.refund_cash_amount)
+        self.assertIsNone(sales_return.treasury_account)

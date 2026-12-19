@@ -12,7 +12,7 @@ from decimal import Decimal
 from django.test import TestCase
 from rest_framework.test import APIClient
 
-from accounting.services import effective_journal_lines, get_account, seed_default_chart, trial_balance
+from accounting.services import effective_journal_lines, get_account, seed_default_chart
 from core.models import User
 from core.services import create_company_with_setup
 from core.testing import unique_company_name
@@ -120,7 +120,7 @@ class CashRefundCeilingTests(TestCase):
         )
         self.assertEqual(resp.status_code, 201, resp.content)
 
-    def _posted_cash_return(self, invoice):
+    def _draft_cash_return(self, invoice):
         resp = self.client.post(
             "/api/retail/returns/",
             {
@@ -142,28 +142,38 @@ class CashRefundCeilingTests(TestCase):
             format="json",
         )
         self.assertEqual(resp.status_code, 201, resp.content)
-        return_id = resp.data["id"]
-        resp = self.client.post(f"/api/retail/returns/{return_id}/post/", {}, format="json")
-        self.assertEqual(resp.status_code, 200, resp.content)
-        return SalesReturn.objects.get(pk=return_id)
+        return SalesReturn.objects.get(pk=resp.data["id"])
 
-    def test_uncollected_invoice_return_does_not_drain_the_treasury(self):
+    def _posted_cash_return(self, invoice):
+        sales_return = self._draft_cash_return(invoice)
+        resp = self.client.post(f"/api/retail/returns/{sales_return.pk}/post/", {}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        sales_return.refresh_from_db()
+        return sales_return
+
+    def test_uncollected_invoice_return_needs_explicit_confirmation(self):
+        # قرار المالك: الرد النقدي لا يُسقَط صامتًا إلى صفر. فاتورة آجلة لم
+        # تُحصّل + رد نقدي = بوابة تأكيد صريحة (409) تسمّي المبلغ والنتيجة،
+        # وصاحب الصلاحية يقرر: يأكد الرد نقدًا أو يرجع مرتجعًا غير نقدي.
+        # قبل التأكيد: لا نقد يخرج، ولا قيد، والذمة كما هي.
         invoice = self._posted_invoice()
         self.assertEqual(gl(self.company, "1100"), Decimal("100000.00"))
         self.cash.refresh_from_db()
         before = self.cash.current_balance
 
-        sales_return = self._posted_cash_return(invoice)
+        sales_return = self._draft_cash_return(invoice)
+        resp = self.client.post(f"/api/retail/returns/{sales_return.pk}/post/", {}, format="json")
+        self.assertEqual(resp.status_code, 409, resp.content)
+        self.assertEqual(resp.data["code"], "negative_treasury_confirmation_required")
+        self.assertEqual(resp.data["warnings"][0]["reason"], "cash_refund_over_collected_cash")
 
         self.cash.refresh_from_db()
-        # لا نقد خرج: لم يُحصّل شيء على الفاتورة أصلًا.
         self.assertEqual(self.cash.current_balance, before)
-        self.assertEqual(sales_return.refund_cash_amount, Decimal("0.00"))
-        # والباقي خفّض الذمة، فما بقي للعميل مستحق.
-        self.assertEqual(gl(self.company, "1100"), Decimal("0.00"))
-        self.assertEqual(Decimal(ar_aging(self.company, RETURN_DAY)["total"]), Decimal("0.00"))
-        rows = trial_balance(self.company, date_to=RETURN_DAY)["rows"]
-        self.assertTrue(any(row["code"] == "1100" for row in rows))
+        sales_return.refresh_from_db()
+        self.assertEqual(sales_return.status, SalesReturn.Status.DRAFT)
+        self.assertIsNone(sales_return.journal_entry_id)
+        self.assertEqual(gl(self.company, "1100"), Decimal("100000.00"))
+        self.assertEqual(Decimal(ar_aging(self.company, RETURN_DAY)["total"]), Decimal("100000.00"))
 
     def test_fully_collected_invoice_return_refunds_cash_in_full(self):
         invoice = self._posted_invoice()

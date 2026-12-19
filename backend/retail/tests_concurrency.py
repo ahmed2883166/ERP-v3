@@ -6,6 +6,7 @@ from decimal import Decimal
 from django.test import TransactionTestCase
 
 from accounting.services import get_account
+from core.confirmations import reset_negative_treasury_confirmed, set_negative_treasury_confirmed
 from contracting.tests_concurrency import run_concurrent
 from partners.models import Customer, Supplier
 from partners.services import create_customer_with_opening, create_supplier_with_opening
@@ -338,16 +339,20 @@ class ReverseSalesReturnConcurrencyTests(TransactionTestCase):
             unit_price=Decimal("100"),
             tax_rate=Decimal("0"),
         )
-        post_sales_return(ret, created_by=self.user)
+        # قرار المالك: البوابة لا السقف الصامت. الفاتورة آجلة ولم يُحصّل منها
+        # شيء، فالرد النقدي 200 يحتاج تأكيدًا صريحًا يسمّي المبلغ؛ بعد التأكيد
+        # يخرج النقد فعلًا (10000 → 9800) ويخفّض 1100.
+        token = set_negative_treasury_confirmed(True)
+        try:
+            post_sales_return(ret, created_by=self.user)
+        finally:
+            reset_negative_treasury_confirmed(token)
         # بعد المرتجع: مخزون 10 − 4 + 2 = 8.
-        # item retail/0050: الفاتورة آجلة ولم يُحصّل منها شيء، فسقف الرد النقدي
-        # صفر — المرتجع يخفّض 1100 ولا يخرج نقدًا (قبل الإصلاح كان يرد 200 من
-        # الخزينة ويترك العميل مدينًا بالثمن كاملًا). الخزينة تبقى 10000.
         self.assertEqual(Stock.objects.get(branch=self.branch, product=self.product).quantity, Decimal("8"))
         self.cash.refresh_from_db()
-        self.assertEqual(self.cash.current_balance, Decimal("10000"))
+        self.assertEqual(self.cash.current_balance, Decimal("9800"))
         ret.refresh_from_db()
-        self.assertEqual(ret.refund_cash_amount, Decimal("0"))
+        self.assertEqual(ret.refund_cash_amount, Decimal("200"))
 
         def reverse():
             return reverse_sales_return(SalesReturn.objects.get(pk=ret.pk), created_by=self.user).pk

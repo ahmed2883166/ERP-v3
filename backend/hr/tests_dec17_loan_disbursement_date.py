@@ -13,6 +13,7 @@ from decimal import Decimal
 from django.utils import timezone
 
 from core.services import create_fiscal_year
+from core.clock import today as clock_today
 from hr.models import EmployeeLoan
 from hr.tests import HrTestBase
 from treasury.models import TreasuryTransaction
@@ -23,7 +24,8 @@ class LoanDisbursementDateTests(HrTestBase):
     def setUp(self):
         super().setUp()
         create_fiscal_year(self.company, 2026)
-        self.today = timezone.localdate()
+        # الساعة المثبتة في HrTestBase، لا التاريخ الحقيقي.
+        self.today = clock_today()
         post_treasury_transaction(
             company=self.company,
             treasury_account=self.cash,

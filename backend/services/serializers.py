@@ -163,6 +163,9 @@ class ServiceContractSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
         if self.instance is not None and self.instance.status in (
             ServiceContract.Status.COMPLETED,
             ServiceContract.Status.CANCELLED,
+            # «منتهٍ بتسوية» عقد انتهى فعلًا وله إشعار دائن على دوراته:
+            # تعديل عميله أو تواريخه أو قيمه بعد التسوية يخلّ بما سُوّي.
+            ServiceContract.Status.TERMINATED,
         ):
             protected = {"customer", "branch", "billing_mode", "price", "total_amount", "start_date", "end_date"}
             if protected.intersection(attrs):
@@ -185,10 +188,17 @@ class ServiceContractSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             )
             billed_order = ServiceOrder.objects.filter(contract=instance, sales_invoice__isnull=False).exists()
             if cycles.exists() or billed_order:
-                frozen = {"customer", "branch"}.intersection(attrs)
+                # العملة وبداية العقد تُجمَّدان مع العميل والفرع: الدورات
+                # المولّدة بُنيت على عملة العقد وتواريخه، فتغييرهما يجعل
+                # الدورات التالية تُفوتر بأساس آخر بلا أي أثر في السابقة.
+                frozen = {
+                    field: getattr(attrs[field], "pk", attrs[field])
+                    for field in ("customer", "branch", "currency", "start_date")
+                    if field in attrs and attrs[field] != getattr(instance, field)
+                }
                 if frozen:
                     raise serializers.ValidationError(
-                        "العقد له دورة فوترة مولّدة — لا يمكن تعديل العميل أو الفرع بعدها."
+                        "العقد له دورة فوترة مولّدة — لا يمكن تعديل العميل أو الفرع أو العملة أو تاريخ البدء بعدها."
                     )
                 last_end = cycles.order_by("-period_end").values_list("period_end", flat=True).first()
                 new_end = attrs.get("end_date")

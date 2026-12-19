@@ -952,10 +952,16 @@ def _adjustment_events(asset: Asset, component):
 
 
 def _remaining_life_months(start, life, event_date) -> Decimal:
-    """العمر المتبقي بالشهور (كسري) من تاريخ حدث حتى نهاية العمر الأصلي."""
+    """العمر المتبقي بالشهور (كسري) من تاريخ حدث حتى نهاية العمر الأصلي.
+
+    الشهور الكاملة المنقضية تُحسب من الشهر، والكسر من الفرق بين اليومين
+    بلا زيادة يوم: حدث في أول الشهر نفسه الذي بدأ فيه الأصل لا يكون قد
+    استهلك أي جزء من الشهر (زيادة اليوم كانت تعطي 35.97 شهرًا بدل 36
+    لحدث 1 يناير، فيرتفع قسط السنة التالية ويُعوَّض في التسوية الأخيرة).
+    """
     days_in_month = calendar.monthrange(event_date.year, event_date.month)[1]
     elapsed = Decimal((event_date.year - start.year) * 12 + (event_date.month - start.month)) + Decimal(
-        event_date.day - start.day + 1
+        max(0, event_date.day - start.day)
     ) / Decimal(days_in_month)
     return Decimal(life) - elapsed
 

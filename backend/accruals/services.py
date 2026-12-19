@@ -799,19 +799,42 @@ def due_prepayment_amortization(company, up_to):
 
     القسط مستحق إذا انتهى شهره في ``up_to`` أو قبله (تاريخ قيد
     الاستهلاك آخر يوم في الشهر)، ولم يوجد له قسط مرحّل — المعكوس
-    لا يُحسب مرحّلًا فيعود الشهر مستحقًا. المصروف المكتمل أو المعكوس
+    لا يُحسب مرحّلًا فيعود الشهر مستحقًا — إلا إذا وقع قيد عكسه بعد
+    ``up_to`` (تصحيح في فترة لاحقة مفتوحة) فلا يُطالب به إقفال هذه
+    السنة. المصروف المكتمل أو المعكوس
     لا مستحق عليه، ولا قسط لشهر قبل شهر تسجيل المقدم. تُجمَّع
     الأقساط لكل مصروف مقدم: عدد الشهور ومجموعها وأقدم شهر مستحق.
     يستخدمه فحص ما قبل إقفال السنة كمانع كالإهلاك المستحق.
     """
     rows = []
+    # قسط عُكس بقيد عكس مؤرَّخ بعد نهاية شهره: التصحيح وقع في فترة لاحقة
+    # مفتوحة، فلا يُطالب إقفال سنةٍ لاحقة بترحيله من جديد (كان يعود
+    # مستحقًا فتتوقف السنة بلا مخرج لأن شهره مقفل). أما العكس المؤرَّخ
+    # داخل شهره نفسه فيُبقي الشهر مستحقًا — القسط لم يُستهلك فعلًا.
+    original_entries = Amortization.objects.filter(prepayment__company=company).values("journal_entry_id")
+    reversal_entries = JournalEntry.objects.filter(reversal_of__in=original_entries).values_list(
+        "reversal_of_id", "entry_date"
+    )
+    reversed_entry_dates = {}
+    for original_id, entry_date in reversal_entries:
+        reversed_entry_dates[original_id] = entry_date
     prepayments = (
         Prepayment.objects.filter(company=company, status=Prepayment.Status.ACTIVE)
         .prefetch_related("amortizations")
         .order_by("id")
     )
     for prep in prepayments:
-        posted = {(a.year, a.month) for a in prep.amortizations.all() if a.status == Amortization.Status.POSTED}
+        posted = set()
+        for a in prep.amortizations.all():
+            if a.status == Amortization.Status.POSTED:
+                posted.add((a.year, a.month))
+            elif a.status == Amortization.Status.REVERSED and a.journal_entry_id is not None:
+                reversed_on = reversed_entry_dates.get(a.journal_entry_id)
+                month_end = _month_end(a.year, a.month)
+                if reversed_on is not None and reversed_on >= month_end:
+                    # عُكس بعد نهاية شهره: التصحيح وقع في فترة لاحقة، فلا
+                    # يُطالب إقفال سنةٍ لاحقة بترحيل قسط شهر مقفل بلا مخرج.
+                    posted.add((a.year, a.month))
         due = []
         for index in range(prep.months):
             first = prep.month_at_index(index)

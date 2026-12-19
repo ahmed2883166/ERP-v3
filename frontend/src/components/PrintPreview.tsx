@@ -152,6 +152,8 @@ interface PrintPreviewProps {
   /** تاريخ الإعداد الظاهر في الترويسة (افتراضيًا اليوم بصيغة dd/mm/yyyy). */
   printDate?: string;
   onClose: () => void;
+  /** اختيار قالب الورقة — يُخفى في صفحة عرض المستند الأصلي. */
+  showTemplates?: boolean;
 }
 
 /** يضبط @page للمقاس المطلوب وقت الطباعة، ويُزيله عند الإغلاق. */
@@ -204,6 +206,7 @@ export function PrintPreview({
   printDate,
   onClose,
   paper = "a4",
+  showTemplates = true,
 }: PrintPreviewProps) {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
@@ -304,6 +307,7 @@ export function PrintPreview({
         </div>
 
         <div className="erp-modal-body no-print">
+          {showTemplates && (
           <div className="template-picks" role="radiogroup" aria-label="قالب الورقة">
             {(templates.length > 0
               ? templates
@@ -331,6 +335,7 @@ export function PrintPreview({
               </button>
             ))}
           </div>
+          )}
           <ErrorBox message={saveError} />
           <div className="erp-modal-actions">
             <button type="button" className="btn btn-primary" onClick={() => window.print()}>

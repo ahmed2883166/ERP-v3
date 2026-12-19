@@ -46,7 +46,7 @@ const BLANK: Row = {
   notes: "",
 };
 
-const clipStyle: CSSProperties = { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" };
+const clipStyle: CSSProperties = { overflowWrap: "anywhere" };
 
 export function CommissionTypesPage() {
   const { user } = useAuth();
@@ -247,16 +247,20 @@ export function CommissionTypesPage() {
           <p>لا أنواع عمولات بعد — أضف أول نوع من النموذج بالأعلى.</p>
         ) : (
           <div className="table-wrap">
-            <table className="table" style={{ tableLayout: "fixed", width: "100%" }}>
+            {/* calc(100% - 2px): حدود الخلايا كانت بتزيد الجدول 2px عن الحاوية
+                فيظهر تمرير أفقي وهمي */}
+            <table className="table" style={{ tableLayout: "fixed", width: "calc(100% - 2px)" }}>
               <colgroup>
-                <col style={{ width: "18%" }} />
-                <col style={{ width: "12%" }} />
-                <col style={{ width: "7%" }} />
-                <col style={{ width: "11%" }} />
-                <col style={{ width: "9%" }} />
-                <col style={{ width: "18%" }} />
-                <col style={{ width: "7%" }} />
-                <col style={{ width: "18%" }} />
+                {/* عمودان مرنان فقط (الاسم والحساب)؛ الباقي بعروض محسوبة
+                    عشان مجموعها يقل عن عرض الحاوية فلا عمود يتصفّر. */}
+                <col />
+                <col style={{ width: "6rem" }} />
+                <col style={{ width: "8rem" }} />
+                <col style={{ width: "5.5rem" }} />
+                <col style={{ width: "5.5rem" }} />
+                <col />
+                <col style={{ width: "5.5rem" }} />
+                <col style={{ width: "10rem" }} />
               </colgroup>
               <thead>
                 <tr>
@@ -293,7 +297,7 @@ export function CommissionTypesPage() {
                     <td>
                       <StatusBadge tone={row.is_active ? "green" : "grey"}>{row.is_active ? "نشط" : "موقوف"}</StatusBadge>
                     </td>
-                    <td className="nowrap">
+                    <td className="row-actions">
                       <Button plain
                         type="button"
                         className="btn btn-sm btn-outline-primary"

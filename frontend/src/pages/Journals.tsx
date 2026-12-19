@@ -18,6 +18,7 @@ import { usePermissions } from "../permissions";
 import { Card, CreateLink, CreatePermissionNotice, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { todayISO, fmtDateDMY } from "../dates";
+import { journalSideLabel } from "../journalLines";
 import { DOCUMENT_STATUS_AR, labelOf } from "../labels";
 import { DateInput } from "../components/DateInput";
 import { DocumentChatter } from "../components/DocumentChatter";
@@ -49,6 +50,19 @@ const JOURNAL_SCREEN_REVERSIBLE_SOURCES = new Set([
 
 function today(): string {
   return todayISO();
+}
+
+// القيد اليدوي يُخزَّن في الخادم بلا مصدر (`""`)، والفلتر يمرّره باسم
+// manual حتى لا تختلط قيمة فارغة في العنوان بغياب الفلتر أصلًا.
+export const sourceFilterValue = (value: string) => (value === "" ? "manual" : value);
+
+/** رابط المستند الأصلي لصف قيد — أو null إن لم يكن لنوع مصدره مستند يُفتح. */
+export function sourceDocumentUrl(row: {
+  source_document_type?: string;
+  source_id?: string;
+}): string | null {
+  if (!row.source_document_type || !row.source_id) return null;
+  return `/documents/${row.source_document_type}/${row.source_id}`;
 }
 
 const STATUS_OPTIONS = [
@@ -94,8 +108,11 @@ export default function JournalsPage() {
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebouncedValue(search);
   const [status, setStatus] = useState("");
-  // قيود كل وحدة وحدها: المجموعات تأتي من الخادم بعدد قيودها الفعلي.
-  const [sourceGroup, setSourceGroup] = useState("");
+  // فلتر المصدر المتعدد: كل نوع مصدر بتسميته وعدده من الخادم، واختيار
+  // أكثر من نوع في الطلب نفسه (‏?source_type=a,b).
+  const [sourceTypes, setSourceTypes] = useState<string[]>([]);
+  const [sourceOpen, setSourceOpen] = useState(false);
+  const sourceTypesKey = sourceTypes.join(",");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
 
@@ -103,16 +120,24 @@ export default function JournalsPage() {
     const q = new URLSearchParams({ company: String(companyId ?? "") });
     if (debouncedSearch) q.set("search", debouncedSearch);
     if (status) q.set("status", status);
-    if (sourceGroup) q.set("source_group", sourceGroup);
+    if (sourceTypes.length) q.set("source_type", sourceTypes.map(sourceFilterValue).join(","));
     if (dateFrom) q.set("date_from", dateFrom);
     if (dateTo) q.set("date_to", dateTo);
     return `/accounting/journals/?${q.toString()}`;
   };
   const journals = useLoad<Journal[]>(
     () => apiGet<Journal[]>(listUrl()),
-    [companyId, debouncedSearch, status, sourceGroup, dateFrom, dateTo],
+    [companyId, debouncedSearch, status, sourceTypesKey, dateFrom, dateTo],
   );
-  const sourceGroups = useLoad<{ groups: { key: string; label: string; count: number }[]; total: number }>(
+  const sourceGroups = useLoad<{
+    groups: {
+      key: string;
+      label: string;
+      count: number;
+      types: { value: string; label: string; count: number }[];
+    }[];
+    total: number;
+  }>(
     () => apiGet(`/accounting/journals/source-groups/?company=${companyId}`),
     [companyId, journals.data],
   );
@@ -378,16 +403,74 @@ export default function JournalsPage() {
             )}
             <ErrorBox message={rowError} />
             {(sourceGroups.data?.groups ?? []).length > 0 && (
-              <div className="form-grid" style={{ marginBottom: "0.75rem", maxWidth: "22rem" }}>
-                <label className="field">
-                  <span>قيود وحدة معينة</span>
-                  <select value={sourceGroup} onChange={(e) => setSourceGroup(e.target.value)}>
-                    <option value="">كل الوحدات ({sourceGroups.data?.total ?? journals.data?.length ?? 0})</option>
+              <div style={{ marginBottom: "0.75rem" }}>
+                <div style={{ display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap" }}>
+                  <Button
+                    variant="outline-secondary"
+                    size="sm"
+                    type="button"
+                    aria-expanded={sourceOpen}
+                    onClick={() => setSourceOpen(!sourceOpen)}
+                  >
+                    المصدر: {sourceTypes.length ? `${sourceTypes.length} مختار` : "كل المصادر"} ▾
+                  </Button>
+                  {sourceTypes.length > 0 && (
+                    <Button variant="outline-secondary" size="sm" type="button" onClick={() => setSourceTypes([])}>
+                      مسح الاختيار
+                    </Button>
+                  )}
+                </div>
+                {sourceOpen && (
+                  <div
+                    className="source-filter-panel"
+                    style={{
+                      marginTop: "0.5rem",
+                      padding: "0.6rem 0.75rem",
+                      border: "1px solid var(--erp-border, #dee2e6)",
+                      borderRadius: "0.5rem",
+                      maxHeight: "18rem",
+                      overflowY: "auto",
+                      background: "var(--erp-surface, #fff)",
+                      // مجموعات المصادر جنب بعضها في أعمدة بدل عمود واحد
+                      // طويل: الشاشة عربية RTL والمجموعة قصيرة.
+                      display: "grid",
+                      gridTemplateColumns: "repeat(auto-fill, minmax(15rem, 1fr))",
+                      gap: "0.75rem 1.25rem",
+                      alignItems: "start",
+                    }}
+                  >
                     {(sourceGroups.data?.groups ?? []).map((g) => (
-                      <option key={g.key} value={g.key}>{g.label} ({g.count})</option>
+                      <div key={g.key}>
+                        <div className="muted small" style={{ marginBottom: "0.25rem" }}>
+                          {g.label} ({g.count})
+                        </div>
+                        <div style={{ display: "flex", flexDirection: "column", gap: "0.2rem" }}>
+                          {(g.types ?? []).map((t) => (
+                            <label
+                              key={t.value || "manual"}
+                              style={{ display: "inline-flex", alignItems: "center", gap: "0.3rem", whiteSpace: "nowrap" }}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={sourceTypes.includes(t.value)}
+                                onChange={() =>
+                                  setSourceTypes((prev) =>
+                                    prev.includes(t.value)
+                                      ? prev.filter((v) => v !== t.value)
+                                      : [...prev, t.value],
+                                  )
+                                }
+                              />
+                              <span className="small">
+                                {t.label || "غير معروف"} ({t.count})
+                              </span>
+                            </label>
+                          ))}
+                        </div>
+                      </div>
                     ))}
-                  </select>
-                </label>
+                  </div>
+                )}
               </div>
             )}
             <ListFilters
@@ -406,7 +489,7 @@ export default function JournalsPage() {
               onClear={() => {
                 setSearch("");
                 setStatus("");
-                setSourceGroup("");
+                setSourceTypes([]);
                 setDateFrom("");
                 setDateTo("");
               }}
@@ -428,6 +511,7 @@ export default function JournalsPage() {
                       <th>الرقم</th>
                       <th>التاريخ</th>
                       <th>البيان</th>
+                      <th>المصدر</th>
                       <th>الحالة</th>
                       <th>البنود</th>
                       <th>إجراءات</th>
@@ -438,6 +522,18 @@ export default function JournalsPage() {
                       <Fragment key={j.id}>
                       <tr>
                         <td>{j.number ?? j.id}</td>
+                        <td className="nowrap">
+                          <div className="small">{j.source_label || "—"}</div>
+                          {sourceDocumentUrl(j) && (
+                            <Link
+                              className="small"
+                              to={sourceDocumentUrl(j) ?? ""}
+                              title="فتح المستند الأصلي"
+                            >
+                              {j.source_number || "فتح المستند"}
+                            </Link>
+                          )}
+                        </td>
                         <td className="nowrap">{fmtDateDMY(j.entry_date)}</td>
                         <td className="cell-clip" title={j.description ?? "—"}>
                           {j.description ?? "—"}
@@ -451,44 +547,18 @@ export default function JournalsPage() {
                         <td className="nowrap">
                           <span className="badge">{labelOf(DOCUMENT_STATUS_AR, j.status)}</span>
                         </td>
-                        <td style={{ overflow: "hidden", maxWidth: "16rem" }}>
+                        <td style={{ overflow: "hidden", maxWidth: "18rem" }}>
                           <div className="journal-lines-cell">
-                          {(j.lines ?? []).slice(0, 1).map((l, i) => {
-                            // سطر واحد قصير لكل حساب: الطرف اللي فيه مبلغ فقط
-                            // (مدين أو دائن)، والعملة الأجنبية لما تكون فعلية.
-                            const isDebit = Number(l.debit ?? 0) > 0;
-                            const amount = isDebit
-                              ? fmtMoney(l.debit)
-                              : fmtMoney(l.credit);
-                            const fc = isDebit
-                              ? Number(l.debit_fc ?? 0)
-                              : Number(l.credit_fc ?? 0);
-                            const showFc =
-                              !!j.currency_code &&
-                              Number(j.exchange_rate ?? 1) !== 1 &&
-                              fc > 0;
-                            const lineText = `${isDebit ? "مدين" : "دائن"} ${amount} — ${
-                              l.account_name ?? l.account
-                            }${showFc ? ` (${fmtMoney(fc)} ${j.currency_code})` : ""}${
-                              l.cost_center_code ? ` — مركز: ${l.cost_center_code}` : ""
-                            }`;
-                            return (
-                              <div
-                                key={i}
-                                className="small"
-                                title={lineText}
-                                style={{
-                                  minWidth: 0,
-                                  overflow: "hidden",
-                                  textOverflow: "ellipsis",
-                                  whiteSpace: "nowrap",
-                                  flex: "1 1 0",
-                                }}
-                              >
-                                {lineText}
-                              </div>
-                            );
-                          })}
+                          {/* المبلغ فقط في السطر، بلا حساب: الخانة ضيقة،
+                              وقصّ النص في RTL كان يخفي الرقم فيظهر «0.00».
+                              الحساب في التلميح وفي «البنود». */}
+                          <div
+                            className="small"
+                            title={`${journalSideLabel(j.lines)}${(j.lines ?? [])[0]?.account_name ? ` — ${(j.lines ?? [])[0]?.account_name}` : ""}`}
+                            style={{ whiteSpace: "nowrap", flex: "0 0 auto" }}
+                          >
+                            {journalSideLabel(j.lines)}
+                          </div>
                           {(j.lines ?? []).length > 1 && (
                             <button
                               type="button"
@@ -534,7 +604,7 @@ export default function JournalsPage() {
                       </tr>
                       {openLines === j.id && (
                         <tr className="journal-lines-row">
-                          <td colSpan={5}>
+                          <td colSpan={6}>
                             {(j.lines ?? []).map((l, i) => {
                               const isDebit = Number(l.debit ?? 0) > 0;
                               return (

@@ -257,7 +257,20 @@ export default function MaterialIssuesPage() {
           />
         ) : (
           <div className="table-wrap">
-            <table className="table">
+            <table className="table table--dense">
+              <colgroup>
+                <col className="col-code" />
+                <col />
+                <col />
+                <col className="col-qty" />
+                <col className="col-money" />
+                <col className="col-money" />
+                <col className="col-date" />
+                <col className="col-status" />
+                {/* عمود الإجراءات أوسع: الإجراء الأساسي نصه ظاهر («المرتجعات»
+                    / «مرتجع جزئي») بجانب «…»، والمشروع عمود مرن يتحمّل الضيق. */}
+                <col className="col-actions" style={{ width: "9.5rem" }} />
+              </colgroup>
               <thead>
                 <tr>
                   <th>الرقم</th>

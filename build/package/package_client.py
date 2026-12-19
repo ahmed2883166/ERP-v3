@@ -26,8 +26,12 @@
 الاستخدام:
     python build/package/package_client.py \\
         --backend-dist build/nuitka/out/erp_entry.dist \\
-        --out dist-client/AdmrailERP \\
+        --out dist-package/ERP-v3 \\
         --license license/license.json --zip
+
+ملاحظة: أي مجلد إخراج داخل مجلد البرنامج لازم يكون `dist-package/ERP-v3` بالظبط؛
+أي مسار آخر مرفوض بحارس أداة المالك (حماية من مسح مجلد فيه برنامج أو بيانات).
+مجلد خارج البرنامج مسموح بأي اسم.
 """
 
 from __future__ import annotations
@@ -187,6 +191,8 @@ DATA_MARKERS = {
     ".venv",
     ".env",
 }
+# داخل المستودع: هذا المسار وحده مسموح كمخرج حزمة (مخرج البناء الافتراضي).
+ALLOWED_IN_REPO = Path("dist-package") / "ERP-v3"
 PROTECTED_ENV = ("SystemRoot", "WINDIR", "ProgramFiles", "ProgramFiles(x86)", "ProgramData", "USERPROFILE")
 
 
@@ -218,6 +224,13 @@ def assert_output_path(out: Path, *, allow_replace: bool = False) -> Path:
     repo = ROOT.resolve()
     if target == repo or repo.is_relative_to(target):
         raise OutputPathError(f"المسار يحتوي مجلد البرنامج نفسه — المسح مرفوض: {target}")
+    # داخل المستودع: مسار واحد مسموح فقط، وهو مخرج البناء الافتراضي.
+    if target.is_relative_to(repo):
+        allowed = (repo / ALLOWED_IN_REPO).resolve()
+        if os.path.normcase(str(target)) != os.path.normcase(str(allowed)):
+            raise OutputPathError(
+                f"داخل مجلد البرنامج مسار واحد مسموح فقط: {allowed}\nأي مجلد آخر مرفوض: {target}"
+            )
     if target.exists():
         if not target.is_dir():
             raise OutputPathError(f"المسار ملف لا مجلد: {target}")

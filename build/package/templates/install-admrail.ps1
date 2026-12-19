@@ -58,6 +58,37 @@ function Fail([string]$Text) {
     exit 1
 }
 
+
+function ConvertTo-AnswerValue {
+    <# قيمة إجابة نظيفة: بلا BOM، بلا مسافات طرفية، وبلا تنصيص حوالين القيمة.
+       المسافة داخل النص بتفضل زي ما هي — كلمة سر فيها مسافة نصّية ما تتقصّش. #>
+    param([string]$Value)
+    $clean = ([string]$Value).TrimStart([char]0xFEFF).Trim()
+    while ($clean.Length -ge 2) {
+        $first = $clean.Substring(0, 1)
+        $last = $clean.Substring($clean.Length - 1, 1)
+        if (($first -eq '"' -and $last -eq '"') -or ($first -eq "'" -and $last -eq "'")) {
+            $clean = $clean.Substring(1, $clean.Length - 2).Trim()
+        } else {
+            break
+        }
+    }
+    return $clean
+}
+
+function Get-PasswordFingerprint {
+    <# بصمة تشخيصية: الطول وأكواد أول/آخر حرفين — تكشف BOM أو CR أو NUL أو
+       تنصيص من غير ما تكتب كلمة السر نفسها في اللوج. #>
+    param([string]$Value)
+    $text = [string]$Value
+    if ($text.Length -eq 0) { return "طول 0 (فاضية)" }
+    $head = $text.Substring(0, [Math]::Min(2, $text.Length))
+    $tail = $text.Substring([Math]::Max(0, $text.Length - 2))
+    $headCodes = (($head.ToCharArray() | ForEach-Object { "U+{0:X4}" -f [int]$_ }) -join " ")
+    $tailCodes = (($tail.ToCharArray() | ForEach-Object { "U+{0:X4}" -f [int]$_ }) -join " ")
+    return ("طول " + $text.Length + " · البداية " + $headCodes + " · النهاية " + $tailCodes)
+}
+
 if ([string]::IsNullOrWhiteSpace($AppRoot)) {
     if ($PSScriptRoot) { $AppRoot = $PSScriptRoot } else { $AppRoot = (Get-Location).Path }
 }
@@ -70,9 +101,13 @@ try {
     $answers = @{}
     $iniPath = Join-Path $AppRoot "install-answer.ini"
     if (Test-Path -LiteralPath $iniPath -PathType Leaf) {
-        foreach ($line in (Get-Content -LiteralPath $iniPath -Encoding UTF8)) {
+        # ReadAllText + شيل BOM صريح: أي محرر بيكتب الملف بـBOM بيسيب أول قيمة
+        # (وغالبًا كلمة السر) مختلفة بحرف مخفي عن اللي العميل كتبه.
+        $iniText = [System.IO.File]::ReadAllText($iniPath)
+        $iniText = $iniText.TrimStart([char]0xFEFF)
+        foreach ($line in ($iniText -split "\r?\n")) {
             if ($line -match '^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$') {
-                $answers[$Matches[1]] = $Matches[2].Trim()
+                $answers[$Matches[1]] = (ConvertTo-AnswerValue $Matches[2])
             }
         }
     }
@@ -86,6 +121,17 @@ try {
     if ([string]::IsNullOrWhiteSpace($Activities) -and $answers.ContainsKey("Activities")) { $Activities = $answers["Activities"] }
     if ([string]::IsNullOrWhiteSpace($CurrencyCode) -and $answers.ContainsKey("CurrencyCode")) { $CurrencyCode = $answers["CurrencyCode"] }
     if ([string]::IsNullOrWhiteSpace($Country) -and $answers.ContainsKey("Country")) { $Country = $answers["Country"] }
+    # كل قيمة (من المعامل أو من الملف) بتتنضّف بنفس القاعدة: BOM، مسافات طرفية،
+    # وتنصيص حوالين القيمة. كلمة السر بتتنضّف هنا كمان — المعامل ممكن يوصل
+    # محاطًا بتنصيص من ملف إجابات قديم.
+    $DatabaseUrl = ConvertTo-AnswerValue $DatabaseUrl
+    $AdminUsername = ConvertTo-AnswerValue $AdminUsername
+    $AdminPassword = ConvertTo-AnswerValue $AdminPassword
+    $AdminEmail = ConvertTo-AnswerValue $AdminEmail
+    $CompanyName = ConvertTo-AnswerValue $CompanyName
+    $Activities = ConvertTo-AnswerValue $Activities
+    $CurrencyCode = ConvertTo-AnswerValue $CurrencyCode
+    $Country = ConvertTo-AnswerValue $Country
 
     # ---------- 2) بايثون ----------
     $python = $null
@@ -190,12 +236,37 @@ try {
         if (-not [string]::IsNullOrWhiteSpace($CurrencyCode)) { $companyArgs += @("--currency-code", $CurrencyCode) }
         if (-not [string]::IsNullOrWhiteSpace($Country)) { $companyArgs += @("--country", $Country) }
         if (-not [string]::IsNullOrWhiteSpace($Activities)) { $companyArgs += @("--activities", $Activities) }
-        # كلمة السر على المدخل القياسي، لا على سطر الأوامر
+        # كلمة السر على المدخل القياسي، لا على سطر الأوامر.
+        # الترميز مثبَّت هنا: أنابيب Windows PowerShell 5.1 بتستخدم $OutputEncoding،
+        # ولو كان ASCII كلمة السر غير الإنجليزية بتوصل "?"، ولو كان Unicode بتوصل
+        # بNUL بين الحروف — والهاش بيتعمل على اللي وصل، فيدخل العميل بكلمة السر
+        # الحقيقية ويفشل. ما نسيبش ده لإعداد الجهاز.
+        Say ("كلمة السر المستخدمة: " + (Get-PasswordFingerprint $AdminPassword))
         $createArgs = @($manage, "create_company_admin") + $companyArgs
-        $createRun = Invoke-Python $python $createArgs -StandardInput $AdminPassword
+        $previousEncoding = $OutputEncoding
+        $OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+        try {
+            $createRun = Invoke-Python $python $createArgs -StandardInput ($AdminPassword + "`n")
+        } finally {
+            $OutputEncoding = $previousEncoding
+        }
         if ($createRun.Code -ne 0) {
             Fail ("تعذّر إنشاء الشركة ومديرها (exit " + $createRun.Code + "): " + $createRun.Output.Trim())
         }
+        # تحقق من الهاش نفسه: اللي اتخزن لازم يطابق كلمة السر اللي عندنا. من غير
+        # الفحص ده، حساب بكلمة سر مختلفة بيعدّي التثبيت ويظهر كفشل دخول عند العميل.
+        $verifyCode = 'import sys; from django.contrib.auth import get_user_model as g; p = sys.stdin.readline().rstrip("\r\n"); u = g().objects.filter(username="' + $AdminUsername + '").first(); print("PASSWORD-CHECK:" + ("OK" if (u is not None and u.check_password(p)) else "FAIL"))'
+        $verifyOut = ""
+        $OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+        try {
+            $verifyOut = (($AdminPassword + "`n") | & $python (Join-Path $AppRoot "backend\manage.py") shell -c $verifyCode 2>&1 | Out-String)
+        } finally {
+            $OutputEncoding = $previousEncoding
+        }
+        if ($verifyOut -notmatch 'PASSWORD-CHECK:OK') {
+            Fail ("كلمة السر المخزَّنة لا تطابق كلمة السر المستخدمة — الهاش اتعمل على نص مختلف. الخرج: " + $verifyOut.Trim())
+        }
+        Say "تحقّق الهاش: PASSWORD-CHECK:OK"
         Say ("أُنشئت الشركة: " + $CompanyName)
         Say ("مدير الشركة: " + $AdminUsername + " (مدير شركة، لا مشرف عام)")
         # كلمة السر ما تفضلش على القرص بعد نجاح الإنشاء
@@ -240,6 +311,7 @@ try {
             $outFile = Join-Path ([System.IO.Path]::GetTempPath()) ("admrail-scheduler-" + [guid]::NewGuid().ToString("N") + ".log")
             $timedOut = $false
             $schedulerExit = $null
+            $schedulerSeconds = $null
             try {
                 # مهلة صريحة: سكربت ابن بيستنى إدخال مش هيعلّق التثبيت
                 $psi = New-Object System.Diagnostics.ProcessStartInfo
@@ -249,6 +321,9 @@ try {
                 $psi.RedirectStandardOutput = $true
                 $psi.RedirectStandardError = $true
                 $psi.CreateNoWindow = $true
+                # قياس الزمن: أول رن حقيقي بيقول إذا كانت المهلة (300 ثانية) مريحة
+                # على جهاز بطيء أو محتاجة تزيد — بدل ما نخمّن.
+                $schedulerWatch = [System.Diagnostics.Stopwatch]::StartNew()
                 $proc = [System.Diagnostics.Process]::Start($psi)
                 $stdout = $proc.StandardOutput.ReadToEndAsync()
                 $stderr = $proc.StandardError.ReadToEndAsync()
@@ -258,6 +333,7 @@ try {
                 } else {
                     try { $schedulerExit = $proc.ExitCode } catch { $schedulerExit = $null }
                 }
+                try { $schedulerSeconds = [math]::Round($schedulerWatch.Elapsed.TotalSeconds, 1) } catch { $schedulerSeconds = $null }
                 $logText = ""
                 try { $logText = ((([string]$stdout.GetAwaiter().GetResult()) + " " + ([string]$stderr.GetAwaiter().GetResult())).Trim()) } catch { }
                 if ($logText) { try { Set-Content -LiteralPath $outFile -Value $logText -Encoding UTF8 } catch { } }
@@ -266,6 +342,8 @@ try {
             }
             if ($timedOut) {
                 Say "تنبيه: تسجيل مهام المجدول أخد أكتر من ٥ دقايق واتوقف — الحالة تحت بتقول إيه اللي اتسجل."
+            } elseif ($null -ne $schedulerSeconds) {
+                Say ("تسجيل المهام خد " + $schedulerSeconds + " ثانية (المهلة 300).")
             }
             # فحص كل مهمة على حدة: موجودة؟ وشاورة على مسار النسخة دي؟
             $okList = @()

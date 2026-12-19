@@ -26,6 +26,8 @@ jobs:
       ERP_DB_USER: erp_verify
       ERP_ADMIN_PASSWORD: Throwaway-Admin-Pass-123!
       ERP_PORT: "8000"
+      CI_WORKER_USER: ci_worker
+      CI_WORKER_PASSWORD: Throwaway-Worker-Pass-123!
     steps:
       - name: Checkout (read-only token)
         uses: actions/checkout@v4
@@ -290,6 +292,136 @@ jobs:
             exit 1
           }
           Write-Host "scheduled tasks check passed"
+
+      - name: Ordinary user login proof (limited privileges)
+        # مسار «مستخدم عادي»: مستخدم غير مشرف في شركة التثبيت، يدخل بجلسة حقيقية،
+        # يرجع بصلاحياته (viewer، مش superuser)، ولوحة الإدارة ترفضه.
+        # السيرفر يبدأ ويتوقف جوّه الخطوة: العملية اللي بتتفتح في خطوة بتتقفل مع نهايتها.
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:ENV_FILE = (Resolve-Path '.env' -ErrorAction SilentlyContinue)
+          if (-not $env:ENV_FILE) { Write-Error "installer did not produce a .env"; exit 1 }
+          $env:DJANGO_SETTINGS_MODULE = 'erp_v3.settings'
+          $base = "http://127.0.0.1:$($env:ERP_PORT)"
+
+          # 1) بذر المستخدم العادي — shell -c مع exec (stdin على ويندوز REPL بيكمل بعد الاستثناء)
+          $seed = Join-Path $env:GITHUB_WORKSPACE '.github/ci/seed-ci-worker.py'
+          if (-not (Test-Path -LiteralPath $seed)) { Write-Error "worker seed not found: $seed"; exit 1 }
+          $seedReport = ''
+          $seedCode = 1
+          Push-Location (Join-Path $env:GITHUB_WORKSPACE 'backend')
+          try {
+            $seedReport = (& python manage.py shell -c "exec(compile(open(r'$seed', encoding='utf-8').read(), r'$seed', 'exec'))" 2>&1 | Out-String)
+            $seedCode = $LASTEXITCODE
+          } finally { Pop-Location }
+          Write-Host $seedReport
+          if ($seedCode -ne 0) { Write-Error "بذر المستخدم العادي فشل (exit $seedCode)"; exit 1 }
+          if ($seedReport -notmatch 'CHECK:WORKER-OK') { Write-Error "بذر المستخدم العادي ما أكّدش النجاح (CHECK:WORKER-OK مش موجود)"; exit 1 }
+
+          $proc = Start-Process -FilePath 'python' `
+            -ArgumentList @('manage.py','runserver',"127.0.0.1:$($env:ERP_PORT)",'--noreload') `
+            -WorkingDirectory (Join-Path $env:GITHUB_WORKSPACE 'backend') -PassThru -NoNewWindow
+          try {
+            $up = $false
+            for ($i = 0; $i -lt 60; $i++) {
+              Start-Sleep -Seconds 2
+              if ($proc.HasExited) { Write-Error "server process exited early with $($proc.ExitCode)"; exit 1 }
+              try {
+                $r = Invoke-WebRequest -Uri "$base/api/auth/csrf/" -UseBasicParsing -TimeoutSec 5 -ErrorAction Stop
+                if ([int]$r.StatusCode -eq 200) { $up = $true; break }
+              } catch { }
+            }
+            if (-not $up) { Write-Error "البرنامج ما رجّعش 200 من /api/auth/csrf/ خلال 120 ثانية"; exit 1 }
+
+            # 2) دخول بوضع الجلسة (X-ERP-Client: web) بكوكي CSRF — نفس مسار المتصفح
+            $session = New-Object Microsoft.PowerShell.Commands.WebRequestSession
+            Invoke-WebRequest -Uri "$base/api/auth/csrf/" -WebSession $session -Headers @{ 'X-ERP-Client' = 'web' } -UseBasicParsing -TimeoutSec 30 | Out-Null
+            $csrf = ($session.Cookies.GetCookies($base) | Where-Object { $_.Name -eq 'csrftoken' }).Value
+            if (-not $csrf) { Write-Error "لا كوكي csrftoken من /api/auth/csrf/"; exit 1 }
+            $headers = @{ 'X-ERP-Client' = 'web'; 'X-CSRFToken' = $csrf }
+
+            try {
+              $login = Invoke-WebRequest -Uri "$base/api/auth/login/" -Method Post -WebSession $session -Headers $headers -ContentType 'application/json' -Body (@{ username = $env:CI_WORKER_USER; password = $env:CI_WORKER_PASSWORD } | ConvertTo-Json -Compress) -UseBasicParsing -TimeoutSec 60
+            } catch {
+              Write-Host ("RAW worker login: " + $_.Exception.Message)
+              if ($_.ErrorDetails -and $_.ErrorDetails.Message) { Write-Host ("RAW worker login body: " + $_.ErrorDetails.Message) }
+              Write-Error "دخول المستخدم العادي فشل"
+              exit 1
+            }
+            Write-Host ("worker login HTTP " + $login.StatusCode)
+            $loginBody = $login.Content | ConvertFrom-Json
+            if ($loginBody.mfa_enrollment_required -or $loginBody.mfa_required) {
+              Write-Error "دخول المستخدم العادي رجع تحدي MFA — مستخدم عادي ما المفروضش يحتاجه"
+              exit 1
+            }
+            $sessionId = ($session.Cookies.GetCookies($base) | Where-Object { $_.Name -eq 'sessionid' }).Value
+            if (-not $sessionId) { Write-Error "المستخدم العادي ما خدش كوكي sessionid"; exit 1 }
+            Write-Host "sessionid موجود للمستخدم العادي"
+
+            # 3) بياناته وصلاحياته: هو نفسه، مش مشرف، ودوره viewer
+            try {
+              $me = Invoke-WebRequest -Uri "$base/api/auth/me/" -WebSession $session -Headers @{ 'X-ERP-Client' = 'web' } -UseBasicParsing -TimeoutSec 30
+            } catch {
+              Write-Host ("RAW worker me: " + $_.Exception.Message)
+              Write-Error "GET /api/auth/me/ فشل للمستخدم العادي"
+              exit 1
+            }
+            $meBody = $me.Content | ConvertFrom-Json
+            if ($meBody.username -ne $env:CI_WORKER_USER) { Write-Error ("me رجع " + $meBody.username + " بدل المستخدم العادي"); exit 1 }
+            if ($meBody.is_superuser) { Write-Error "المستخدم العادي رجع superuser"; exit 1 }
+            if ([string]$meBody.role -ne 'viewer') { Write-Error ("دور المستخدم العادي ليس viewer: " + [string]$meBody.role); exit 1 }
+            Write-Host ("worker me: " + $meBody.username + " role=" + $meBody.role + " superuser=" + $meBody.is_superuser)
+
+            # 4) لوحة الإدارة ترفضه (تحويل) — مش 200
+            $adminStatus = $null
+            try {
+              $adminPage = Invoke-WebRequest -Uri "$base/admin/" -WebSession $session -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 30
+              $adminStatus = [int]$adminPage.StatusCode
+            } catch {
+              if ($_.Exception.Response) { $adminStatus = [int]$_.Exception.Response.StatusCode } else { $adminStatus = -1 }
+            }
+            if ($adminStatus -eq 200) { Write-Error "/admin/ ردّت 200 لمستخدم غير مشرف"; exit 1 }
+            if ($adminStatus -notin @(301, 302, 403)) { Write-Error ("/admin/ ردّت " + $adminStatus + " — مش رفض واضح"); exit 1 }
+            Write-Host ("/admin/ رفضت المستخدم العادي (HTTP " + $adminStatus + ")")
+            Write-Host ("WORKER-LOGIN-OK: " + $env:CI_WORKER_USER + " دخل بصلاحيات محدودة")
+          } finally {
+            if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
+            Start-Sleep -Seconds 1
+            if (-not $proc.HasExited) { Write-Error "السيرفر لسه شغال بعد محاولة الإيقاف"; exit 1 }
+          }
+
+      - name: -Check catches a disabled task, then recovers
+        # الفحص لازم يفرّق: مهمة موقوفة = أحمر وبالاسم، وبعد إعادة التفعيل = أخضر.
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $scheduler = Join-Path $env:GITHUB_WORKSPACE 'install-backup-scheduler.ps1'
+          if (-not (Test-Path -LiteralPath $scheduler)) { Write-Error "install-backup-scheduler.ps1 is not in the package"; exit 1 }
+          $env:ENV_FILE = (Resolve-Path '.env' -ErrorAction SilentlyContinue)
+          if (-not $env:ENV_FILE) { Write-Error "no .env found — -Check needs the app settings"; exit 1 }
+          $taskName = 'ERP-v3 Due Service Invoices'
+          $outFile = Join-Path $env:TEMP 'scheduler-check.txt'
+
+          Disable-ScheduledTask -TaskName $taskName | Out-Null
+          try {
+            powershell -NoProfile -ExecutionPolicy Bypass -File $scheduler -Check *> $outFile
+            $code = $LASTEXITCODE
+            Get-Content -LiteralPath $outFile | Write-Host
+            if ($code -eq 0) { Write-Error "-Check ما فشلش والمهمة '$taskName' موقوفة"; exit 1 }
+            if (-not (Select-String -LiteralPath $outFile -Pattern 'موقوفة' -Quiet)) {
+              Write-Error "-Check فشل بس ما سمّاش المهمة الموقوفة"
+              exit 1
+            }
+          } finally {
+            Enable-ScheduledTask -TaskName $taskName | Out-Null
+          }
+
+          powershell -NoProfile -ExecutionPolicy Bypass -File $scheduler -Check *> $outFile
+          $code = $LASTEXITCODE
+          Get-Content -LiteralPath $outFile | Write-Host
+          if ($code -ne 0) { Write-Error "-Check لسه فاشل بعد إعادة تفعيل '$taskName' ($code)"; exit 1 }
+          Write-Host "CHECK-DIFFERENTIATES: المهمة الموقوفة حمراء، وبعد إعادة التفعيل خضراء"
 
       - name: Summary
         shell: pwsh

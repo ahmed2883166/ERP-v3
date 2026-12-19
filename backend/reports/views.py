@@ -159,7 +159,11 @@ class StockLedgerView(_ReportView):
         warehouse = None
         warehouse_id = (request.query_params.get("warehouse") or "").strip()
         if warehouse_id:
-            warehouse = Warehouse.objects.filter(pk=warehouse_id).first()
+            # المخزن داخل شركة الطلب وحدها: بلا الشرط كان مخزن شركة أخرى
+            # يمرّ فيُبنى الدفتر بفلتر لا يطابق شيئًا ويرد 200 فارغًا، بينما
+            # معرّف غير موجود يرد 404 — فيعرف المستخدم أي معرّفات مخازن
+            # موجودة عند غيره من فرق الاستجابة.
+            warehouse = Warehouse.objects.filter(pk=warehouse_id, company=company).first()
             if warehouse is None:
                 return Response({"detail": "المخزن غير موجود."}, status=status.HTTP_404_NOT_FOUND)
         # التصدير يحتاج كل السطور؛ الشاشة تحتاج صفحة واحدة.

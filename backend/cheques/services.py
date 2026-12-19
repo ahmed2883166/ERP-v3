@@ -419,11 +419,20 @@ def clear_cheque(
     # الممرَّر (لا استبداله) حتى يرى المتصل الحالة والقيد الجديدين.
     Cheque.objects.select_for_update().get(pk=cheque.pk)
     cheque.refresh_from_db()
+    # شيك وارد مرتد: الإيداع يعيد الورقة للبنك ويسجّل تاريخ تقديمها.
+    # التحصيل مباشرة من BOUNCED كان يتخطى الإيداع الثاني، فيُحصّل الشيك
+    # وتاريخ إيداعه قديم. يُقدَّم من جديد أولًا (deposit_cheque يقبل BOUNCED).
+    # الشيك الصادر لا يُودَع أصلًا، فإعادة صرفه بعد الارتداد تبقى كما هي.
+    if cheque.kind == Cheque.Kind.RECEIVED and cheque.status == Cheque.Status.BOUNCED:
+        raise ValueError(
+            "الشيك الوارد المرتد يُقدَّم من جديد (إيداع ثانٍ) قبل التحصيل — "
+            "سجّل الإيداع بتاريخ التقديم ثم حصّله."
+        )
     if cheque.status not in (
         Cheque.Status.PENDING,
         Cheque.Status.UNDER_COLLECTION,
         Cheque.Status.DUE,
-        # المرتد يُقدَّم من جديد ويُحصَّل بعد إعادة التقديم.
+        # المرتد الصادر يُحصَّل بعد إعادة التقديم.
         Cheque.Status.BOUNCED,
     ):
         raise ValueError(f"لا يمكن تحصيل/صرف شيك حالته {cheque.get_status_display()}.")
@@ -811,11 +820,19 @@ def cancel_cheque(cheque, *, user=None, active_branch=None, reason="", cancel_da
     Cheque.objects.select_for_update().get(pk=cheque.pk)
     cheque.refresh_from_db()
     _assert_cheque_in_scope(cheque, active_branch)
+    # الشيك المودع ليس حرًا في الإلغاء: الورقة في البنك. إلغاؤه مباشرة
+    # كان يترك الشيك عند البنك والدفاتر تقول ملغى، وبلا تاريخ سحب.
+    # يُرجع الإيداع أولًا (revert_cheque_action) فيرجع PENDING ويُمسح
+    # تاريخ الإيداع، ثم يُلغى.
+    if cheque.status == Cheque.Status.UNDER_COLLECTION:
+        raise ValueError(
+            "الشيك مودع في البنك — ارجع الإيداع أولًا (عكس الإيداع) ثم ألغِه، "
+            "حتى لا يبقى الشيك عند البنك والدفاتر تلغيه."
+        )
     # الشيك المرتد يُلغى أيضًا: ورقة ارتدت ولن تُستخدم تُغلق بدل أن تبقى
     # مرتدة بلا نهاية. المصفّى لا يُلغى (قيده قائم) — يُعكس أولًا.
     if cheque.status not in (
         Cheque.Status.PENDING,
-        Cheque.Status.UNDER_COLLECTION,
         Cheque.Status.DUE,
         Cheque.Status.BOUNCED,
     ):

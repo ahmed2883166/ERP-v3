@@ -24,6 +24,7 @@ from cheques.services import (
     deposit_cheque,
     due_cheques,
     refresh_due_cheques,
+    revert_cheque_action,
 )
 from partners.services import create_customer_with_opening
 from reports.services import ar_aging
@@ -172,11 +173,16 @@ class UnderCollectionCycleTests(TestCase):
         self._assert_books(Decimal("0.00"), Decimal("300.00"))
 
     def test_withdraw_deposited_cheque_by_cancel(self):
+        # L-006: الشيك المودع لا يُلغى مباشرةً (يبقى في البنك والدفاتر
+        # تلغيه) — يُرجع إيداعه أولًا ثم يُلغى. التست لا يزال يقيس ما
+        # كُتب له: سحب شيك مودع ينتهي ملغى بلا أي أثر محاسبي.
         cheque = self._cheque()
         deposit_cheque(cheque, user=self.user, deposit_date=self.today)
+        revert_cheque_action(cheque, user=self.user, reason="سحب من البنك", active_branch=self.branch)
         cancel_cheque(cheque, user=self.user)
         cheque.refresh_from_db()
         self.assertEqual(cheque.status, Cheque.Status.CANCELLED)
+        self.assertIsNone(cheque.deposit_date)
         self._assert_books(Decimal("0.00"), Decimal("300.00"))
 
     # -- الحراسة --------------------------------------------------------------

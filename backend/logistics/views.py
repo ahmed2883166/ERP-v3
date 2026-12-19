@@ -34,6 +34,7 @@ from retail.serializers import SalesInvoiceSerializer
 from treasury.models import TreasuryAccount
 
 from .models import (
+    CustodyAdvanceRefund,
     City,
     CommissionType,
     Driver,
@@ -57,6 +58,7 @@ from .models import (
     WaybillExtraCharge,
 )
 from .serializers import (
+    CustodyAdvanceRefundSerializer,
     CitySerializer,
     CommissionTypeSerializer,
     DriverCustodySerializer,
@@ -94,6 +96,8 @@ from .services import (
     reverse_insurance_release,
     reverse_owner_advance,
     settle_owner_claim,
+    create_custody_advance_refund,
+    reverse_custody_advance_refund,
     reverse_owner_claim,
     reverse_owner_claim_settlement,
     reverse_owner_settlement,
@@ -488,7 +492,9 @@ class WaybillViewSet(DocumentHistoryMixin, AuditLogMixin, CompanyScopedMixin, Br
                 actor=request.user,
                 delivery_date=_date(request.data.get("delivery_date"), "delivery_date"),
                 treasury_account=treasury_id,
-                confirm_negative_treasury=bool(request.data.get("confirm_negative_treasury")),
+                # لا نحوّلها إلى bool هنا: None تعني «اقرأ تأكيد الطلب» كما في
+                # بقية مسارات الصرف، وbool(None)=False كانت تلغي الترويسة (L-027).
+                confirm_negative_treasury=request.data.get("confirm_negative_treasury"),
             )
         )
 
@@ -873,6 +879,48 @@ class OwnerSettlementViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
     def reverse(self, request, pk=None):
         settlement = reverse_owner_settlement(self.get_object().pk, company=self.get_company(), actor=request.user)
         return Response(self.get_serializer(settlement).data)
+
+
+class CustodyAdvanceRefundViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    """رد نقدي لعهدة سائق أو دفعة مقدمة (BUG-M067) — إنشاء وعكس فقط."""
+
+    serializer_class = CustodyAdvanceRefundSerializer
+    permission_map = {"list": READ, "retrieve": READ, "create": CREATE, "reverse": CREATE}
+    http_method_names = ["get", "post", "head", "options"]
+
+    def get_queryset(self):
+        return (
+            CustodyAdvanceRefund.objects.filter(company=self.get_company())
+            .select_related("custody__driver", "advance__owner", "treasury_account")
+            .order_by("-id")
+        )
+
+    @_err
+    def create(self, request, *args, **kwargs):
+        data = request.data
+        treasury = TreasuryAccount.objects.filter(
+            pk=data.get("treasury_account"), company=self.get_company(), is_active=True
+        ).first()
+        if treasury is None:
+            raise DRFValidationError({"treasury_account": "حساب الخزينة غير موجود أو غير نشط."})
+        refund = create_custody_advance_refund(
+            company=self.get_company(),
+            kind=data.get("kind"),
+            amount=data.get("amount"),
+            refund_date=_date(data.get("refund_date"), "refund_date"),
+            treasury_account=treasury,
+            custody_id=data.get("custody"),
+            advance_id=data.get("advance"),
+            notes=data.get("notes") or "",
+            actor=request.user,
+        )
+        return Response(self.get_serializer(refund).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["post"])
+    @_err
+    def reverse(self, request, pk=None):
+        refund = reverse_custody_advance_refund(self.get_object().pk, company=self.get_company(), actor=request.user)
+        return Response(self.get_serializer(refund).data)
 
 
 class InsuranceReleaseViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):

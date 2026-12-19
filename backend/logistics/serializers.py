@@ -14,6 +14,7 @@ from core.permissions import default_branch_for_create
 from partners.models import Supplier
 from treasury.models import TreasuryAccount
 from .models import (
+    CustodyAdvanceRefund,
     City,
     CommissionType,
     Driver,
@@ -1611,6 +1612,7 @@ class OwnerSettlementSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
                 "withholding": str(l.withholding),
                 "owner_extras": str(l.owner_extras),
                 "additions_subtotal": str(compute_waybill_amounts(l.waybill)["additions_subtotal"]),
+                "reversed": l.reversed_at is not None,
             }
             for l in obj.lines.select_related("waybill__shipper").all()
         ]
@@ -1624,9 +1626,35 @@ class OwnerSettlementSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
                 "claim": d.claim_id,
                 "custody": d.custody_id,
                 "advance": d.advance_id,
+                "reversed": d.reversed_at is not None,
             }
             for d in obj.deductions.all()
         ]
+
+
+class CustodyAdvanceRefundSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
+    kind_display = serializers.CharField(source="get_kind_display", read_only=True)
+
+    class Meta:
+        model = CustodyAdvanceRefund
+        fields = [
+            "id",
+            "branch",
+            "kind",
+            "kind_display",
+            "custody",
+            "advance",
+            "amount",
+            "refund_date",
+            "treasury_account",
+            "status",
+            "status_display",
+            "reversed_at",
+            "notes",
+            "created_at",
+        ]
+        read_only_fields = ["status", "reversed_at", "created_at"]
 
 
 class InsuranceReleaseSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):

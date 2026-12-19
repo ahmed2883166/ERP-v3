@@ -1266,15 +1266,115 @@ class OwnerSettlement(NumberedDocumentMixin, models.Model):
         ]
 
 
+class CustodyAdvanceRefund(models.Model):
+    """رد نقدي لعهدة سائق أو دفعة مقدمة لصاحب عربية (BUG-M067).
+
+    العهدة والدفعة المقدمة كانوا بيتقلّوا بالخصم في التسوية بس؛ رد الكاش
+    (السائق يرجّع، أو صاحب العربية يرد المقدمة) مكانش له مستند. المستند
+    واحد بنوع، والنوع هو اللي يحدد مسار التسوية: العهدة تتسوّى بتقرير
+    مصاريف السائق، والدفعة المقدمة تتسوّى بفاتورة/مستند مشتريات — وممنوع
+    أي مسار يخلط بينهم.
+    """
+
+    class Kind(models.TextChoices):
+        CUSTODY = "CUSTODY", "عهدة سائق"
+        ADVANCE = "ADVANCE", "دفعة مقدمة لصاحب عربية"
+
+    class Status(models.TextChoices):
+        POSTED = "POSTED", "مرحّل"
+        REVERSED = "REVERSED", "معكوس"
+
+    company = models.ForeignKey("core.Company", on_delete=models.CASCADE, related_name="custody_advance_refunds")
+    branch = models.ForeignKey(
+        "core.Branch",
+        on_delete=models.PROTECT,
+        verbose_name="الفرع",
+        related_name="custody_advance_refunds",
+    )
+    kind = models.CharField("النوع", max_length=12, choices=Kind.choices)
+    custody = models.ForeignKey(
+        DriverCustody,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="عهدة السائق",
+        related_name="refunds",
+    )
+    advance = models.ForeignKey(
+        "logistics.OwnerAdvance",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الدفعة المقدمة",
+        related_name="refunds",
+    )
+    amount = models.DecimalField("المبلغ المردود", **MONEY)
+    refund_date = models.DateField("تاريخ الرد")
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount",
+        on_delete=models.PROTECT,
+        verbose_name="حساب الخزينة",
+        related_name="custody_advance_refunds",
+    )
+    treasury_transaction = models.OneToOneField(
+        "treasury.TreasuryTransaction",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="custody_advance_refund",
+    )
+    journal_entry = models.ForeignKey(
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="custody_advance_refunds",
+    )
+    status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.POSTED)
+    reversed_at = models.DateTimeField("تاريخ العكس", null=True, blank=True)
+    notes = models.TextField("ملاحظات", blank=True)
+    created_by = models.ForeignKey(
+        "core.User",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="custody_advance_refunds",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(kind="CUSTODY", custody__isnull=False, advance__isnull=True)
+                    | models.Q(kind="ADVANCE", advance__isnull=False, custody__isnull=True)
+                ),
+                name="ck_custody_advance_refund_kind_document",
+            )
+        ]
+
+
 class OwnerSettlementLine(models.Model):
     settlement = models.ForeignKey(OwnerSettlement, on_delete=models.CASCADE, related_name="lines")
-    waybill = models.OneToOneField(Waybill, on_delete=models.PROTECT, related_name="settlement_line")
+    # BUG-M068: OneToOne كان بيجبر العكس على حذف السطر، فتضيع هوية ما في
+    # التسوية المعكوسة. FK + قيد تفرّد شرطي (سطر واحد حي لكل بوليصة) يحفظ
+    # التاريخ ويمنع بوليصة على تسويتين قائمتين في نفس الوقت.
+    waybill = models.ForeignKey(Waybill, on_delete=models.PROTECT, related_name="settlement_lines")
     entitlement = models.DecimalField("مستحق البوليصة", **MONEY)
     withholding = models.DecimalField("الاحتجاز", **MONEY, default=Decimal("0"))
     owner_extras = models.DecimalField("مصروفات على صاحب العربية", **MONEY, default=Decimal("0"))
+    reversed_at = models.DateTimeField("تاريخ العكس", null=True, blank=True)
 
     class Meta:
         ordering = ["id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["waybill"],
+                condition=Q(reversed_at__isnull=True),
+                name="uq_owner_settlement_line_live_waybill",
+            )
+        ]
 
 
 class SettlementDeduction(models.Model):
@@ -1285,6 +1385,7 @@ class SettlementDeduction(models.Model):
 
     settlement = models.ForeignKey(OwnerSettlement, on_delete=models.CASCADE, related_name="deductions")
     kind = models.CharField(max_length=12, choices=Kind.choices)
+    reversed_at = models.DateTimeField("تاريخ العكس", null=True, blank=True)
     claim = models.ForeignKey(OwnerClaim, on_delete=models.PROTECT, null=True, blank=True, related_name="deductions")
     custody = models.ForeignKey(
         DriverCustody, on_delete=models.PROTECT, null=True, blank=True, related_name="deductions"

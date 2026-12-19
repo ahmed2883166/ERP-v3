@@ -2,6 +2,7 @@ from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
 from .views import (
+    CustodyAdvanceRefundViewSet,
     CityViewSet,
     CommissionTypeViewSet,
     DriverCustodyViewSet,
@@ -45,6 +46,7 @@ router.register("waybills", WaybillViewSet)
 router.register("waybill-additions", WaybillExtraChargeViewSet)
 router.register("extra-charges", WaybillExtraChargeViewSet, basename="extra-charge")
 router.register("claims", OwnerClaimViewSet)
+router.register("custody-advance-refunds", CustodyAdvanceRefundViewSet, basename="custody-advance-refund")
 router.register("driver-custodies", DriverCustodyViewSet)
 router.register("owner-advances", OwnerAdvanceViewSet)
 router.register("owner-settlements", OwnerSettlementViewSet)

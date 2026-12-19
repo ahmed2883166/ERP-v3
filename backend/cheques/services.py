@@ -748,13 +748,21 @@ def due_cheques(company):
         company=company,
         status=Cheque.Status.DUE,
     ).select_related("customer", "supplier", "treasury_account")
+    # الشيك المودع للتحصيل وتجاوز تاريخ استحقاقه متأخر متابعةً: المال لم
+    # يدخل بعد، وغيابه عن «المتأخر» كان يُخفيه عن المتابعة تمامًا (لا هو
+    # معلّق ولا محصّل ولا متأخر). «المتأخر» يضم الحالتين، ويبقى الشيك في
+    # خانة «مودع للتحصيل» أيضًا (أين الورقة؟ وهل تأخرت؟ سؤالان مختلفان).
+    overdue = Cheque.objects.filter(
+        company=company,
+        status__in=(Cheque.Status.DUE, Cheque.Status.UNDER_COLLECTION),
+        due_date__lt=today,
+    ).select_related("customer", "supplier", "treasury_account")
     return {
         "due_today": qs.filter(due_date=today),
-        "overdue": qs.filter(due_date__lt=today),
-        # شيك مودع للتحصيل فات تاريخ استحقاقه: الإيداع لا يغيّر الحالة
-        # (يبقى UNDER_COLLECTION)، فكان يختفي من تقرير المتأخر تمامًا
-        # ويبقى بلا متابعة — وهو أول ما يحتاج سؤالًا للبنك. خانة مستقلة
-        # حتى لا يُحتسب مرتين مع «المودع للتحصيل».
+        "overdue": overdue,
+        # «منها»: الجزء المودع للتحصيل من المتأخر نفسه — خانة جزئية لا
+        # رابعة، فمجموعها مع متأخرات DUE يساوي المتأخر بلا احتساب مرتين.
+        # من يجمع «overdue + under_collection_overdue» يضاعف هذا الجزء.
         "under_collection_overdue": Cheque.objects.filter(
             company=company,
             status=Cheque.Status.UNDER_COLLECTION,

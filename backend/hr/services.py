@@ -20,6 +20,7 @@ from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_HALF_UP
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import Q, Sum
+from django.db.models.functions import Least
 from django.utils import timezone
 
 from accounting.models import ChartOfAccount, JournalEntry
@@ -5818,14 +5819,12 @@ def insurance_assignment_gaps(company, *, as_of=None, period_start=None, period_
         Employee.objects.filter(company=company, is_insured=True)
         # موظف انتهت خدمته قبل بداية الفترة مش على التأمين: من غير الفلتر ده
         # السجل المغلق (وسجل إعادة تعيينه) يظهران معًا فيتضاعف البند.
-        .filter(
-            # انتهاء الخدمة بأي من التاريخين: خروج أو إحالة للمعاش. موظف
-            # pension_date وحدها كان يفضل ظاهرًا — والظهور هنا بيوقف
-            # احتساب مرتبات الشركة كلها.
-            Q(termination_date__isnull=True, pension_date__isnull=True)
-            | Q(termination_date__gte=start)
-            | Q(termination_date__isnull=True, pension_date__gte=start)
-        )
+        # انتهاء الخدمة = **الأسبق** من تاريخ الخروج وتاريخ المعاش (LEAST
+        # في PostgreSQL بتتجاهل NULL)، لا أي واحد فيهما: موظف عنده التاريخان
+        # وpension_date أسبق كان بيدخل الفلتر بتاع termination_date وهو خارج
+        # فعلًا. والظهور هنا معناه إيقاف احتساب مرتبات الشركة كلها.
+        .annotate(service_end=Least("termination_date", "pension_date"))
+        .filter(Q(service_end__isnull=True) | Q(service_end__gte=start))
         .select_related("branch")
     )
     assignments = {}

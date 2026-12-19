@@ -2,6 +2,7 @@
 
 عميل/مورّد أُنشئ في ديسمبر برصيد افتتاحي 50,000 لا يظهر في تقرير
 أعمار بتاريخ 30 يونيو من السنة نفسها، ويظهر كاملًا في تقرير ديسمبر.
+الشريحة: L-034 (١٩ ديسمبر) — العمر من تاريخ سريان الرصيد، لا 90+ دائمًا.
 """
 
 import datetime
@@ -49,7 +50,10 @@ class AgingOpeningEffectiveDateTests(TestCase):
 
         december = ar_aging(self.company, datetime.date(self.year, 12, 31))
         self.assertEqual(december["total"], "50000.00")
-        self.assertEqual(december["buckets"]["over_90"], "50000.00")
+        # L-034: العمر من تاريخ سريان الرصيد (10 ديسمبر) لا 90+ دائمًا —
+        # 21 يومًا حتى 31 ديسمبر ⇒ شريحة 1–30.
+        self.assertEqual(december["buckets"]["1_30"], "50000.00")
+        self.assertEqual(december["buckets"]["over_90"], "0.00")
         self.assertEqual(december["customers"][0]["total"], "50000.00")
 
     def test_supplier_opening_hidden_before_effective_date(self):

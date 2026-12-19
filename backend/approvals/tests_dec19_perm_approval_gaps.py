@@ -14,6 +14,8 @@
 
 from decimal import Decimal
 
+from django.utils import timezone
+
 from approvals.models import FinancialApprovalRequest
 from approvals.services import create_approval_request
 from approvals.tests import ApprovalTests
@@ -125,17 +127,47 @@ class ApprovalDraftAmountValidationTests(ApprovalTests):
 
 
 class BranchlessDocumentApprovalTests(ApprovalTests):
-    """L-019 — مستند بلا فرع لا يعتمده معتمِد مقيّد بفرع."""
+    """L-019 — مستند بلا فرع لا يعتمده معتمِد مقيّد بفرع.
 
-    def _branchless_request(self):
-        invoice = self._create_sales_invoice()
-        SalesInvoice.objects.filter(pk=invoice["id"]).update(branch=None)
+    الفرع صار إجباريًا على فاتورة البيع، فالمستند بلا فرع اليوم هو حركة
+    خزينة على حساب خزينة بلا فرع (حساب على مستوى الشركة).
+    """
+
+    def setUp(self):
+        super().setUp()
+        # اليوم نفسه: السنة المالية الحالية مبنية في إعداد الشركة، وتاريخ
+        # اليوم مسموح (الممنوع هو المستقبل).
+        self.anchor_date = timezone.localdate()
+
+    def _branchless_movement(self):
+        from accounting.services import get_account
+        from treasury.models import TreasuryAccount, TreasuryTransaction
+        from treasury.services import post_treasury_transaction
+
+        account = TreasuryAccount.objects.create(
+            company=self.company,
+            name="خزينة الشركة",
+            kind=TreasuryAccount.Kind.CASH,
+            account=get_account(self.company, "1000"),
+        )
+        return post_treasury_transaction(
+            company=self.company,
+            treasury_account=account,
+            kind=TreasuryTransaction.Kind.RECEIPT,
+            amount=Decimal("50000"),
+            transaction_date=self.anchor_date,
+            description="تمويل بلا فرع",
+            branch=None,
+        )
+
+    def _pending_request(self):
+        movement = self._branchless_movement()
         req = create_approval_request(
             self.company,
-            doc_type=DOC.SALES_INVOICE,
-            document_id=invoice["id"],
+            doc_type=DOC.TREASURY_MOVEMENT,
+            document_id=movement.pk,
             user=self.user,
-            reason="مستند بلا فرع",
+            reason="حركة على مستوى الشركة",
         )
         req.status = FinancialApprovalRequest.Status.PENDING
         req.save(update_fields=["status"])
@@ -154,7 +186,7 @@ class BranchlessDocumentApprovalTests(ApprovalTests):
         return user
 
     def test_branch_scoped_approver_cannot_decide_on_a_branchless_document(self):
-        req = self._branchless_request()
+        req = self._pending_request()
         self.client.force_authenticate(user=self._branch_approver())
         resp = self.client.post(f"/api/approvals/requests/{req.pk}/approve/", {}, format="json")
         self.assertEqual(resp.status_code, 403, resp.content)
@@ -162,7 +194,7 @@ class BranchlessDocumentApprovalTests(ApprovalTests):
         self.assertEqual(req.status, FinancialApprovalRequest.Status.PENDING)
 
     def test_company_wide_approver_can_decide(self):
-        req = self._branchless_request()
+        req = self._pending_request()
         self.client.force_authenticate(user=self.approver)  # دور مدير: core:branch_all
         resp = self.client.post(f"/api/approvals/requests/{req.pk}/approve/", {}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)

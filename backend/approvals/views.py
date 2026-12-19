@@ -104,6 +104,7 @@ class FinancialApprovalRequestViewSet(CompanyScopedMixin, viewsets.ModelViewSet)
         "partial_update": EDIT,
         "destroy": DELETE,
         "submit": CREATE,
+        "cancel": CREATE,
         "approve": APPROVE,
         "reject": APPROVE,
     }
@@ -116,7 +117,11 @@ class FinancialApprovalRequestViewSet(CompanyScopedMixin, viewsets.ModelViewSet)
         # فرع آخر (وإلا صارت بوابة الاعتماد نفسها منفذًا بين الفروع).
         branch = branch_from_request(self.request)
         if branch is not None:
-            qs = qs.filter(approval_branch_q(branch))
+            # منشئ الطلب يرى طلبه دائمًا: نطاق الفرع يقيّد ما يراه الآخرون،
+            # لا أن يصير منشئ المستند أعمى عن طلبه (ورفض إلغائه بـ403).
+            from django.db.models import Q
+
+            qs = qs.filter(Q(approval_branch_q(branch)) | Q(requested_by=self.request.user))
         qs = filter_by_status(qs, self.request)
         doc_type = self.request.query_params.get("doc_type")
         if doc_type:

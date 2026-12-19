@@ -50,6 +50,7 @@ from django.utils import timezone
 from accounting.models import ChartOfAccount, JournalEntry
 from accounting.services import (
     branch_line_q,
+    first_open_entry_date,
     effective_journal_lines,
     get_or_create_account,
     journal_entry_is_effective,
@@ -104,6 +105,27 @@ def money(value) -> Decimal:
         return Decimal(str(value or "0")).quantize(CENT, rounding=ROUND_HALF_UP)
     except (InvalidOperation, ValueError, TypeError) as exc:
         raise ValueError(f"مبلغ غير صالح: {value!r} — اكتب رقمًا.") from exc
+
+
+class NegativeProfitConfirmationRequired(Exception):
+    """تحذير: تسليم بوليصة بربح سالب يحتاج تأكيدًا صريحًا.
+
+    ليس منعًا نهائيًا: بلا تأكيد يتوقف التسليم برد 409 بكود
+    ``negative_profit_confirmation_required`` (الواجهة تطلب تأكيد المستخدم
+    وتعيد الطلب نفسه بعلم التأكيد)، وبالتأكيد يمرّ التسليم ويُسجَّل المؤكِّد
+    والمبلغ في التدقيق — فلا ربح سالب يمرّ صامتًا.
+    """
+
+    code = "negative_profit_confirmation_required"
+
+    def __init__(self, warnings):
+        self.warnings = warnings
+        parts = [
+            f"بوليصة {w['waybill']}: الربح {w['profit']} "
+            f"(إجمالي الشركة {w['client_total']} ومستحق صاحب العربية {w['owner_gross']})"
+            for w in warnings
+        ]
+        super().__init__("تسليم بربح سالب يحتاج تأكيدًا صريحًا — " + "؛ ".join(parts) + ".")
 
 
 def _log(actor, company, action, resource, obj, label, details=None):
@@ -317,6 +339,7 @@ def transition_waybill(
     # حقل الجسم) عبر الوسيط. False الصريحة كانت تلغي مسار الترويسة، فيصير
     # مسار التسليم وحده غير متسق مع كل مسارات الصرف (BUG-L027).
     confirm_negative_treasury=None,
+    confirm_negative_profit=False,
 ):
     waybill = (
         Waybill.objects.select_for_update(of=("self",))
@@ -353,6 +376,32 @@ def transition_waybill(
     else:
         amounts = compute_waybill_amounts(waybill)
     if target == Waybill.Status.DELIVERED:
+        # الربح السالب يمرّ بتأكيد صريح فقط: التسليم هو لحظة إثبات الإيراد
+        # والتكلفة، وفرقٌ سالب بلا انتباه يُثبت خسارة صامتة على البوليصة.
+        negative_profit = money(amounts["profit_amount"])
+        if negative_profit < 0:
+            warning = {
+                "waybill": waybill.number or f"#{waybill.pk}",
+                "profit": str(negative_profit),
+                "client_total": str(amounts["client_total"]),
+                "owner_gross": str(amounts["owner_gross"]),
+            }
+            if not confirm_negative_profit:
+                raise NegativeProfitConfirmationRequired([warning])
+            _log(
+                actor,
+                waybill.company,
+                "confirm_negative_profit",
+                "waybill",
+                waybill,
+                warning["waybill"],
+                {
+                    "profit": warning["profit"],
+                    "client_total": warning["client_total"],
+                    "owner_gross": warning["owner_gross"],
+                    "confirmed": True,
+                },
+            )
         waybill.delivery_date = delivery_date or waybill.delivery_date or timezone.localdate()
         waybill.delivered_at = timezone.now()
         if waybill.owner_journal_id is None:
@@ -583,7 +632,6 @@ def reverse_waybill_unbilled_revenue_for_invoice(invoice, *, actor=None):
     return waybills
 
 
-@transaction.atomic
 def restore_waybill_unbilled_revenue_for_invoice(invoice, *, actor=None):
     """إعادة إثبات الإيراد غير المفوتر عند عكس فاتورة الشركة.
 
@@ -610,7 +658,7 @@ def restore_waybill_unbilled_revenue_for_invoice(invoice, *, actor=None):
         ]
         waybill.unbilled_revenue_journal = post_journal(
             company=waybill.company,
-            entry_date=reversal.entry_date,
+            entry_date=first_open_entry_date(waybill.company, reversal.entry_date),
             description=(f"إعادة إثبات إيراد نقل غير مفوتر — بوليصة {waybill.number} (عكس فاتورة {invoice.number})"),
             lines=lines,
             source_type="waybill_unbilled_revenue",
@@ -1678,7 +1726,10 @@ def _post_owner_advance_atomic(advance_id, *, company, actor=None, checked_amoun
 
 
 def issue_owner_advance(*, company, branch, owner, amount, advance_date, treasury_account, notes="", actor=None):
-    """إصدار دفعة مقدمة في خطوة واحدة — مسودة ثم ترحيل بنفس الحارس."""
+    """إصدار دفعة مقدمة في خطوة واحدة — مسودة ثم ترحيل بنفس الحارس.
+
+    البوابة خارج المعاملة، والمسودة المرفوضة تُحذف في معاملة مستقلة.
+    """
     draft = create_owner_advance_draft(
         company=company,
         branch=branch,
@@ -1689,7 +1740,11 @@ def issue_owner_advance(*, company, branch, owner, amount, advance_date, treasur
         notes=notes,
         actor=actor,
     )
-    return post_owner_advance(draft.pk, company=company, actor=actor)
+    try:
+        return post_owner_advance(draft.pk, company=company, actor=actor)
+    except Exception:
+        _discard_rejected_draft(OwnerAdvance, draft.pk)
+        raise
 
 
 @transaction.atomic
@@ -2248,6 +2303,13 @@ def _post_insurance_release_atomic(release_id, *, company, actor=None, checked_a
         raise ValueError("مستند صرف التأمين مرحّل بالفعل — لا يُرحَّل مرتين.")
     if checked_amount is not None and money(release.amount) != money(checked_amount):
         raise ValueError("مبلغ المسودة تغيّر بعد فحص البوابة — أعد الترحيل ليُفحص المبلغ النهائي.")
+    # الفحص عند إنشاء المسودة لا يكفي: مسودتان متزامنتان تمرّان معًا لأن
+    # المسودة لا تستهلك الرصيد. القفل وإعادة الفحص هنا (داخل معاملة الترحيل)
+    # هما ما يمنع صرفًا يتجاوز الرصيد تحت التزامن — RISK-013.
+    owner = _lock_owner(release.owner_id, company)
+    balance = insurance_balance(owner, company)
+    if money(release.amount) > balance:
+        raise ValueError(f"رصيد التأمين/الادخار ({balance}) لا يكفي للصرف ({release.amount}).")
     # تحت الحد لا اعتماد فلا فصل أدوار مطلوب (نفس قاعدة الدفعة المقدمة).
     release.treasury_transaction = post_treasury_transaction(
         company=company,
@@ -2266,7 +2328,11 @@ def _post_insurance_release_atomic(release_id, *, company, actor=None, checked_a
 
 
 def release_insurance(*, company, branch, owner, amount, release_date, treasury_account, notes="", actor=None):
-    """صرف تأمين/ادخار في خطوة واحدة — مسودة ثم ترحيل بنفس الحارس."""
+    """صرف تأمين/ادخار في خطوة واحدة — مسودة ثم ترحيل بنفس الحارس.
+
+    البوابة تبقى خارج أي معاملة (أثر الرفض يُكتب في سجل التدقيق ولا يتراجع)،
+    والمسودة تُحذف في معاملة مستقلة عند رفض الترحيل فلا تبقى معلّقة.
+    """
     draft = create_insurance_release_draft(
         company=company,
         branch=branch,
@@ -2277,7 +2343,20 @@ def release_insurance(*, company, branch, owner, amount, release_date, treasury_
         notes=notes,
         actor=actor,
     )
-    return post_insurance_release(draft.pk, company=company, actor=actor)
+    try:
+        return post_insurance_release(draft.pk, company=company, actor=actor)
+    except Exception:
+        _discard_rejected_draft(InsuranceRelease, draft.pk)
+        raise
+
+
+def _discard_rejected_draft(model, pk):
+    """حذف مسودة رُفض ترحيلها — معاملة مستقلة بعد تثبّت أثر قرار البوابة."""
+    try:
+        with transaction.atomic():
+            model.objects.filter(pk=pk, status=model.Status.DRAFT).delete()
+    except Exception:  # noqa: BLE001 — التنظيف لا يحجب خطأ الرفض الأصلي
+        pass
 
 
 @transaction.atomic

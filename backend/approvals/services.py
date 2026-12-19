@@ -15,7 +15,7 @@
 """
 
 import zlib
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_HALF_UP
 
 from django.db import connection, transaction
 from django.utils import timezone
@@ -88,6 +88,15 @@ def _to_cents(value: Decimal) -> Decimal:
     return Decimal(value).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
+def _to_cents_up(value: Decimal) -> Decimal:
+    """تقريب لأعلى: النسبة التي تُقارَن بحد الخصم لا تُبخس أبدًا.
+
+    تقريب نصف-لأعلى كان يخفض 10.004% إلى 10.00% فتمرّ تحت حد 10% — كل
+    مستند يبخس أقل من 0.005%، والقاعدة أن الحد لا يُتجاوز لا أن يُقارَب.
+    """
+    return Decimal(value).quantize(CENT, rounding=ROUND_CEILING)
+
+
 # ------------------------------------------------------------- حساب الخصم
 def sales_invoice_discount(invoice):
     """خصم فاتورة بيع: (نسبة %، مبلغ بالعملة الأساسية).
@@ -102,7 +111,8 @@ def sales_invoice_discount(invoice):
     gross_fc = (invoice.subtotal_fc or Decimal("0")) + line_discount_fc
     pct = Decimal("0")
     if gross_fc > 0:
-        pct = _to_cents((line_discount_fc + header_fc) / gross_fc * Decimal("100"))
+        # لأعلى: نسبة البوابة لا تُبخس (انظر _to_cents_up).
+        pct = _to_cents_up((line_discount_fc + header_fc) / gross_fc * Decimal("100"))
     rate = invoice.exchange_rate or Decimal("1")
     # بنود الخصم بعملة الفاتورة: تحويلها للأساسي _ضرب_ في السعر، لا
     # قسمة عليه. القسمة كانت تُظهر خصم 100 دولار بسعر 50 كأنه 2 جنيه،

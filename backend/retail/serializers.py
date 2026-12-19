@@ -651,6 +651,33 @@ class SalesPaymentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
         ]
         read_only_fields = ["invoice"]
 
+    def validate(self, attrs):
+        """الدفعة المختلطة: طريقة معروفة وحساب من نوعها.
+
+        بلا هذا الحارس كانت دفعة «نقدي» على حساب بنكي (أو طريقة غير
+        معروفة) تصل للخدمة: تُتجاهل صامتة عند مطابقة الدرج أو ترفع 500
+        عند الترحيل — والمحصّل النقدي للوردية يظهر غلطًا في الحالتين.
+        """
+        from treasury.models import TreasuryAccount
+
+        method = attrs.get("method", getattr(self.instance, "method", None))
+        account = attrs.get("treasury_account", getattr(self.instance, "treasury_account", None))
+        if method is not None and method not in SalesPayment.Method.values:
+            raise serializers.ValidationError({"method": "طريقة الدفع غير معروفة — نقدي أو تحويل بنكي."})
+        if method is not None and account is not None:
+            kind = getattr(account, "kind", None)
+            if kind is None and getattr(account, "pk", None):
+                kind = TreasuryAccount.objects.filter(pk=account.pk).values_list("kind", flat=True).first()
+            if method == SalesPayment.Method.CASH and kind != TreasuryAccount.Kind.CASH:
+                raise serializers.ValidationError(
+                    {"treasury_account": "الدفعة النقدية تحتاج حساب خزينة نقديًا (صندوق)، لا حسابًا بنكيًا."}
+                )
+            if method == SalesPayment.Method.BANK and kind == TreasuryAccount.Kind.CASH:
+                raise serializers.ValidationError(
+                    {"treasury_account": "التحويل البنكي يحتاج حساب خزينة بنكيًا، لا صندوقًا نقديًا."}
+                )
+        return attrs
+
 
 class SalesInvoiceAdjustmentItemSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     customer_name = serializers.CharField(source="customer.name", read_only=True)

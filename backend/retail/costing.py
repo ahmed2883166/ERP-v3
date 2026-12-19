@@ -1478,6 +1478,7 @@ def transfer_stock(
     movement_date=None,
     trace_fifo=False,
     fifo_reverse_trace=None,
+    partial_reverse_trace=False,
 ) -> Decimal:
     """نقل كمية + تكلفتها بين فرعين — أو بين مخزنين في نفس الفرع.
 
@@ -1543,7 +1544,23 @@ def transfer_stock(
             strict_layers=strict_layers or bool(restore_by_id),
             movement_date=movement_date if fifo_trace else None,
         )
-    if restore_by_id:
+    if restore_by_id and partial_reverse_trace:
+        # إرجاع جزئي: الشرائح مجموعة فرعية من الدليل، كل واحدة بكمية لا
+        # تتجاوز كميتها في الدليل وبنفس التكلفة، والمجموع = الكمية المطلوبة.
+        used = {chunk["layer_id"] for chunk in chunks}
+        if (
+            not used
+            or not used <= restore_by_id.keys()
+            or any(
+                chunk["quantity"] > Decimal(restore_by_id[chunk["layer_id"]]["quantity"])
+                or chunk["unit_cost"] != Decimal(restore_by_id[chunk["layer_id"]]["unit_cost"])
+                for chunk in chunks
+            )
+        ):
+            raise ValueError("كمية أو تكلفة طبقات التحويل الأصلية تغيّرت — راجع الحركات اللاحقة قبل العكس.")
+        if sum((Decimal(str(chunk["quantity"])) for chunk in chunks), Decimal("0")) != Decimal(str(quantity)):
+            raise ValueError("إرجاع جزئي لا يغطي الكمية المطلوبة من طبقات التحويل الأصلية.")
+    elif restore_by_id:
         # لا يكفي أن تتطابق الكمية الإجمالية: كل شريحة تعود بتكلفتها الأصلية.
         used = {chunk["layer_id"] for chunk in chunks}
         if used != restore_by_id.keys() or any(

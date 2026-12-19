@@ -668,8 +668,9 @@ def bounce_cheque(cheque, *, user=None, active_branch=None, reason="", bounce_da
         reversal = reverse_supplier_payment(payment, user=user).reversal_entry
     else:
         # شيك محصَّل قديم بلا معرّف المستند (قبل ربط الشيك بالمستند):
-        # العكس على القيد وحده، والمستند غير معروف فلا يُمسّ.
-        reversal = reverse_journal(entry, created_by=user)
+        # العكس على القيد وحده، والمستند غير معروف فلا يُمسّ. هذا ارتداد
+        # فعلًا، فيُعلَم العكس بذلك ليكتب حالة الشيك.
+        reversal = reverse_journal(entry, created_by=user, _cheque_bounce_reversal=True)
     if reversal is None:
         raise ValueError("تعذّر عكس مستند الشيك — راجع سجل التدقيق.")
     cheque.reversal_entry = reversal
@@ -776,26 +777,11 @@ def reverse_cheque_clearance(
         reversal = reverse_journal(entry, created_by=user)
     if reversal is None:
         raise ValueError("تعذّر عكس مستند الشيك — راجع سجل التدقيق.")
-    # reverse_journal العامة تفترض أن عكس قيد شيك = ارتداد، فتكتب على الشيك
-    # BOUNCED وbounced_at. هذا المسار تصحيح خطأ لا ارتداد: نُعيد الحالة
-    # المطلوبة بعد العكس ونمسح أثر الارتداد، وإلا تلوّث تقرير المرتدّات.
+    # العكس العام لم يعد يلمس حالة الشيك (cheque_bounce=False)، فلم يبقَ
+    # إلا ربط قيد العكس؛ الحالة المطلوبة كُتبت قبل العكس.
     cheque.refresh_from_db()
-    cheque.status = restore
-    cheque.cleared_at = None
-    cheque.action_date = action_date
-    cheque.bounced_at = None
-    cheque.bounce_reason = ""
     cheque.reversal_entry = reversal
-    cheque.save(
-        update_fields=[
-            "status",
-            "cleared_at",
-            "action_date",
-            "bounced_at",
-            "bounce_reason",
-            "reversal_entry",
-        ]
-    )
+    cheque.save(update_fields=["reversal_entry"])
     log_action(
         user=user,
         company=cheque.company,

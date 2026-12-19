@@ -110,6 +110,7 @@ from .serializers import (
 )
 from .tax_packs import contract_types_for_country, insurance_uses_live_pack
 from .services import (
+    rehire_employee,
     approve_bonus_run,
     approve_cycle,
     approve_salary_increase,
@@ -433,6 +434,7 @@ class EmployeeViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, views
         "partial_update": ("hr", "edit"),
         "destroy": ("hr", "delete"),
         "change_salary": ("hr", "edit"),
+        "rehire": ("hr", "create"),
         # رصيد الإجازات بالأيام بيانات موارد بشرية؛ أما مكافأة نهاية الخدمة
         # والكشف السنوي فأرقام مالية مشتقة من الراتب — صلاحية مشاهدة المرتبات
         # (بند 18/12 LM-003).
@@ -613,6 +615,28 @@ class EmployeeViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, views
             EmployeeSalaryHistorySerializer(history).data,
             status=status.HTTP_201_CREATED,
         )
+
+    @action(detail=True, methods=["post"])
+    def rehire(self, request, pk=None):
+        """إعادة تعيين موظف منتهي: سجل جديد بفترة خدمة جديدة لا تعديل للقديم."""
+        employee = self.get_object()
+        hire_date = request.data.get("hire_date")
+        if not hire_date:
+            raise DRFValidationError("hire_date مطلوب.")
+        try:
+            successor = rehire_employee(
+                employee,
+                hire_date=hire_date,
+                basic_salary=request.data.get("basic_salary"),
+                actor=request.user,
+                code=request.data.get("code") or None,
+            )
+        except DjangoValidationError as exc:
+            raise DRFValidationError(getattr(exc, "messages", [str(exc)]))
+        except ValueError:
+            # تاريخ غير صالح أو طابع زمني كامل: 400 لا 500.
+            raise DRFValidationError("hire_date غير صحيح (YYYY-MM-DD).")
+        return Response(EmployeeSerializer(successor).data, status=status.HTTP_201_CREATED)
 
     @action(detail=True, methods=["get"])
     def leave_balance(self, request, pk=None):

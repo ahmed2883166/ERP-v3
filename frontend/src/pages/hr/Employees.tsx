@@ -140,6 +140,10 @@ export default function EmployeesPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
   const canCreate = hasPerm("hr:create");
+  // الزر يظهر على السجل اللي ينفع يتعمله إعادة تعيين بس: خدمة منتهية.
+  // باقي الحراس (تسوية مرحّلة، سجل جديد سابق، تاريخ سليم) في الباك إند.
+  const canRehire = (emp: Employee) =>
+    statusOf(emp) === "resigned" || statusOf(emp) === "retired";
   // شاشتان: قائمة الموظفين ومسار إضافة/تعديل موظف.
   const isNew = Boolean(useMatch("/hr/employees/new"));
   const editMatch = useMatch("/hr/employees/:id/edit");
@@ -386,6 +390,29 @@ export default function EmployeesPage() {
       await refreshEmployees();
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حذف الموظف");
+    }
+  };
+
+  const rehireEmployee = async (emp: Employee) => {
+    // الرسالة تقول الحقيقة: دي بتنشئ **سجل جديد**، ومش بتفتح القديم.
+    const confirmed = window.confirm(
+      `إعادة تعيين ${emp.full_name_ar} (${emp.code})؟\n\n` +
+        "هيتعمل سجل موظف جديد بفترة خدمة جديدة تبدأ من تاريخ التعيين الجديد، " +
+        "والسجل الحالي يفضل مغلق بتاريخ خروجه. مفيش فتح للسجل القديم.",
+    );
+    if (!confirmed) return;
+    const hireDate = window.prompt("تاريخ التعيين الجديد (YYYY-MM-DD)", todayISO());
+    if (!hireDate) return;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(hireDate)) {
+      setFormError("تاريخ التعيين غير صحيح — الصيغة YYYY-MM-DD.");
+      return;
+    }
+    try {
+      await hrApi.employees.rehire(emp.id, { hire_date: hireDate });
+      setFormError(null);
+      await refreshEmployees();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّرت إعادة التعيين");
     }
   };
 
@@ -883,6 +910,12 @@ export default function EmployeesPage() {
                               <Button plain type="button" onClick={() => navigate(`/hr/employees/${emp.id}/edit`)}
                               >
                                 تعديل
+                              </Button>
+                            )}
+                            {canCreate && canRehire(emp) && (
+                              <Button plain type="button" onClick={() => void rehireEmployee(emp)}
+                              >
+                                إعادة تعيين
                               </Button>
                             )}
                             {canDelete && (

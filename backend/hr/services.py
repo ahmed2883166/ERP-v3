@@ -1057,6 +1057,17 @@ def calculate_payroll_cycle(cycle_id, actor=None):
         taxable_base = basic_amount
         insurance_base = employee.insurance_wage if employee.is_insured else Decimal("0")
         declared_insurance_wage = insurance_base
+        # الأساس التأميني المكافئ للفترة: حدث منتصف الشهر يقسم الشهر
+        # بأيامه التقويمية بدل تطبيقه على الشهر كله.
+        insurance_base_prorated = insurance_base_for_period(
+            employee,
+            cycle.period_start,
+            cycle.period_end,
+            fallback_wage=declared_insurance_wage,
+        )
+        # كل من يحسب تأمينات الشهر (سطور INS-EMP/INS-EMPR وكتلة الشهر
+        # الجزئي) يقرأ الأساس المكافئ للفترة، لا الأجر المعلن مرة واحدة.
+        insurance_base = insurance_base_prorated
         lines = [
             (
                 None,
@@ -1134,7 +1145,7 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                     component,
                     basic_salary=effective_basic_salary,
                     earnings=earnings,
-                    insurance_wage=employee.insurance_wage if employee.is_insured else Decimal("0"),
+                    insurance_wage=insurance_base_prorated,
                     rule_configuration=rule_configuration,
                 ),
                 {"gross": earnings},
@@ -1205,6 +1216,25 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                 run__status=BonusRun.Status.APPROVED,
                 employee=employee,
                 included_at__isnull=True,
+            )
+            .filter(
+                # M-052: الفترة المستهدفة تحكم الصرف — مكافأة أبريل لا تُسحب
+                # في دورة مارس ولو أُعيد احتسابها بعد اعتمادها. وفترة تمتد
+                # على شهرين تُصرف في **الدورة التي تحتوي بدايتها** فقط، لا
+                # في أول دورة تُحتسب (غير حتمي، وقد تُصرف مرتين في التوازي).
+                # وبلا فترة مستهدفة: تُصرف في **أول دورة تُحتسب بعد
+                # الاعتماد** — وقد تكون شهرًا لاحقًا، لا شهر الاعتماد نفسه.
+                Q(
+                    run__target_period_start__isnull=False,
+                    run__target_period_start__gte=cycle.period_start,
+                    run__target_period_start__lte=cycle.period_end,
+                )
+                | Q(run__target_period_start__isnull=True, run__approved_at__date__lte=cycle.period_end)
+                | Q(
+                    run__target_period_start__isnull=True,
+                    run__approved_at__isnull=True,
+                    run__created_at__date__lte=cycle.period_end,
+                )
             )
             .filter(Q(included_cycle__isnull=True) | Q(included_cycle=cycle))
             .select_related("run__component")
@@ -1368,7 +1398,7 @@ def calculate_payroll_cycle(cycle_id, actor=None):
         insurance_receivable = Decimal("0")
         if employee.is_insured and insurance_base > 0 and (unpaid_leave_employee or payable_days < daily_divisor):
             employee_rate, employer_rate, min_base, max_base = _insurance_rates(cycle, employee)
-            contribution_base = min(max(insurance_base, min_base), max_base)
+            contribution_base = _clamp_insurance_base(insurance_base_prorated, min_base, max_base)
             total_employee_share = money(contribution_base * employee_rate / Decimal("100"))
             total_employer_share = money(
                 employer_insurance_amount(_insurance_configuration_for(cycle, employee) or {}, insurance_base)
@@ -2944,6 +2974,93 @@ def _open_insurance_debt(company, employee):
 
 
 @transaction.atomic
+def insurance_wage_after_event(event, previous_wage):
+    """الأجر التأميني الساري بعد الحدث (صفر عند الإيقاف/الإنهاء)."""
+    from hr.models import EmployeeInsuranceEvent
+
+    if event.action in (EmployeeInsuranceEvent.Action.TERMINATE, EmployeeInsuranceEvent.Action.SUSPEND):
+        return Decimal("0")
+    return Decimal(str(event.insurance_wage_snapshot or 0))
+
+
+def insurance_base_segments(employee, period_start, period_end, *, fallback_wage=None):
+    """(بداية، نهاية، أجر تأميني) مقسمة على أيام الفترة عند كل تغيير.
+
+    التقسيم **باليوم لا بالشهر**: حدث تأمين في 16 من الشهر يعني 15 يومًا
+    بالأجر القديم و15 بالجديد (شهر 30 يومًا)، بدل تطبيقه على الشهر كله
+    أو تجاهله.
+
+    حدود التقسيم: تاريخ التعيين (الأجر **قبله صفر**)، تاريخ نهاية الخدمة،
+    وأحداث التأمين (اشتراك/تعديل أجر/إيقاف/استئناف/إنهاء). الأجر الساري
+    قبل أول حدث هو لقطة الأجر السابق المسجلة على الحدث نفسه.
+    """
+    if not employee.is_insured:
+        return [(period_start, period_end, Decimal("0"))]
+    wage = Decimal(str(fallback_wage if fallback_wage is not None else employee.insurance_wage or 0))
+    events = []
+    for event in employee.insurance_events.filter(event_date__gte=period_start, event_date__lte=period_end).order_by(
+        "event_date", "id"
+    ):
+        previous = None if event.previous_wage_snapshot is None else Decimal(str(event.previous_wage_snapshot))
+        events.append((event.event_date, insurance_wage_after_event(event, wage), previous))
+    # الأجر الساري بعد التعيين = لقطة الأجر السابق لأول حدث في الفترة،
+    # وإلا الأجر الحالي. (لقطة الصفر مش لقطة أجر: هي حد «قبل التعيين».)
+    first_previous = next((item[2] for item in events if item[2] is not None and item[2] > 0), None)
+    boundaries = list(events)
+    hire = employee.hire_date
+    if isinstance(hire, str):
+        hire = date.fromisoformat(hire)
+    if hire and period_start < hire <= period_end:
+        # الحد (التاريخ، الأجر بعده، الأجر قبله): قبل التعيين صفر، وبعده
+        # الأجر الساري. عكس الترتيب كان بيسعّر أيام ما قبل التعيين بالأجر
+        # الحالي — نفس عيب M-051 من باب تاني.
+        boundaries.append((hire, first_previous if first_previous is not None else wage, Decimal("0")))
+    exits = [day for day in (employee.termination_date, employee.pension_date) if day]
+    if exits:
+        last_day = min(exits)
+        if period_start <= last_day < period_end:
+            boundaries.append((last_day + timedelta(days=1), Decimal("0"), None))
+    boundaries.sort(key=lambda item: item[0])
+    segments = []
+    cursor = period_start
+    current = wage
+    if boundaries and boundaries[0][2] is not None:
+        current = boundaries[0][2]
+    for boundary_date, boundary_wage, _previous in boundaries:
+        if boundary_date > cursor:
+            segments.append((cursor, boundary_date - timedelta(days=1), current))
+        current = boundary_wage
+        cursor = boundary_date
+    segments.append((cursor, period_end, current))
+    return segments
+
+
+def insurance_base_for_period(employee, period_start, period_end, *, fallback_wage=None, min_base=None, max_base=None):
+    """أجر الاشتراك المكافئ للفترة بعد تقسيم الأحداث وتناسب الأيام التقويمية.
+
+    المقام أيام تقويمية لا أيام عمل: الاشتراك شهري لا بأيام الحضور.
+    """
+    segments = insurance_base_segments(employee, period_start, period_end, fallback_wage=fallback_wage)
+    if len(segments) == 1:
+        wage = segments[0][2]
+        return _clamp_insurance_base(wage, min_base, max_base)
+    total_days = Decimal(max(1, (period_end - period_start).days + 1))
+    weighted = Decimal("0")
+    for start, end, wage in segments:
+        days = Decimal(max(0, (end - start).days + 1))
+        weighted += _clamp_insurance_base(wage, min_base, max_base) * days
+    return (weighted / total_days).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+
+
+def _clamp_insurance_base(wage, min_base=None, max_base=None):
+    wage = Decimal(str(wage or 0))
+    if min_base:
+        wage = max(wage, Decimal(str(min_base)))
+    if max_base:
+        wage = min(wage, Decimal(str(max_base)))
+    return wage
+
+
 def _insurance_rates(cycle, employee):
     """(نسبة الموظف، نسبة صاحب العمل، الحد الأدنى، الحد الأقصى) من قواعد الدورة.
 
@@ -5494,6 +5611,96 @@ def _log_trip_reversal(trip, actor, event):
 
 
 @transaction.atomic
+def rehire_employee(employee, *, hire_date, basic_salary=None, actor=None, code=None):
+    """إعادة تعيين موظف منتهي: **سجل جديد** بفترة خدمة جديدة، لا تعديل للقديم.
+
+    **قرار التصميم — مكتوب هنا لا مُضمَر:** للنظام آليتان لنفس المشكلة:
+    فترات خدمة على **نفس السجل** (`EmployeeServicePeriod`)، وسجل جديد
+    مربوط بـ`previous_employee`. الاختيار بينهما:
+    - **إعادة تعيين** (انقطاع فعلي في الخدمة، خروج وتسوية ثم عودة) =
+      **سجل جديد**. الخدمة السابقة انتهت وتُسوّى ماليًا، والأقدمية تبدأ
+      من جديد — وهذا مشروط بأن تكون الخدمة السابقة **مُسوّاة ومرحّلة**،
+      وإلا ضاع حق الموظف في أقدميته بلا أثر.
+    - **فترة خدمة على نفس السجل** لما تكون الخدمة متصلة أو الفجوة لا تكسر
+      الأقدمية (اتفاق أو حكم) — تُسجَّل كفترة، لا كسجل موظف جديد.
+
+    الحراس الأربعة على `previous_employee` (ليس نفسه، والسابق مغلق،
+    والسابق مُسوّى ومرحّل، وبلا دورة في السلسلة) في `Employee.clean()` —
+    فالإنشاء هنا يمرّ بـ`full_clean()` قبل `save()`، وإلا لكانت الحراسة
+    على الورق فقط (`objects.create` لا يستدعي `clean`).
+    """
+    from .models import Employee, EmployeeServicePeriod
+
+    if isinstance(hire_date, str):
+        hire_date = date.fromisoformat(hire_date)
+    employee = Employee.objects.select_for_update().get(pk=employee.pk)
+    if employee.rehired_employees.exists():
+        raise ValidationError(
+            "الموظف ده اتعيّن بعده سجل جديد بالفعل — أعد التعيين من آخر سجل، لا من ده، "
+            "وإلا صار للشخص الواحد سجلان مفتوحان."
+        )
+    if not employee.termination_date:
+        raise ValidationError("إعادة التعيين تحتاج موظفًا مسجّلًا عليه تاريخ خروج.")
+    # بصمة الجهاز فريدة على مستوى الشركة: تُفرَّغ من السجل المغلق **قبل**
+    # إنشاء الجديد، وإلا اصطدم القيد الشرطي وأُلغيت العملية كلها.
+    moved_device = employee.device_code
+    if moved_device:
+        employee.device_code = ""
+        employee.save(update_fields=("device_code",))
+    if hire_date <= employee.termination_date:
+        raise ValidationError("تاريخ التعيين الجديد لازم يكون بعد تاريخ الخروج.")
+    successor = Employee(
+        company=employee.company,
+        code=code or _next_rehire_code(employee),
+        full_name_ar=employee.full_name_ar,
+        full_name_en=employee.full_name_en,
+        national_id=employee.national_id,
+        birth_date=employee.birth_date,
+        branch=employee.branch,
+        department=employee.department,
+        position=employee.position,
+        cost_center=employee.cost_center,
+        manager=employee.manager,
+        contract_type=employee.contract_type,
+        payment_method=employee.payment_method,
+        bank_name=employee.bank_name,
+        bank_account=employee.bank_account,
+        currency=employee.currency,
+        basic_salary=money(basic_salary if basic_salary is not None else employee.basic_salary),
+        is_insured=employee.is_insured,
+        insurance_wage=employee.insurance_wage,
+        is_saudi_national=employee.is_saudi_national,
+        is_gosi_new_law=employee.is_gosi_new_law,
+        email=employee.email,
+        phone=employee.phone,
+        address=employee.address,
+        hire_date=hire_date,
+        employment_status=Employee.EmploymentStatus.PERMANENT,
+        previous_employee=employee,
+        # بصمة الجهاز تنتقل للسجل الجديد: السجل القديم مغلق، ولو بقيت عليه
+        # لهجمات الحضور على سجل لا يعمل. القيد الشرطي يمنعها على الاثنين.
+        device_code=moved_device,
+        created_by=actor,
+    )
+    successor.full_clean()
+    successor.save()
+    EmployeeServicePeriod.objects.create(employee=successor, start_date=hire_date)
+    return successor
+
+
+def _next_rehire_code(employee):
+    """كود جديد للسجل الجديد: كود الموظف القديم + لاحقة رقمية."""
+    from .models import Employee
+
+    base = employee.code or str(employee.pk)
+    suffix = 2
+    while True:
+        candidate = f"{base}-R{suffix}"
+        if not Employee.objects.filter(company=employee.company, code=candidate).exists():
+            return candidate
+        suffix += 1
+
+
 def record_insurance_event(employee, *, action, event_date, insurance_wage=None, notes="", actor=None):
     """تسجيل حدث تأميني بلقطة أجر، وتحديث ملف الموظف حسب الإجراء.
 
@@ -5511,6 +5718,7 @@ def record_insurance_event(employee, *, action, event_date, insurance_wage=None,
         action=action,
         event_date=event_date,
         insurance_wage_snapshot=wage,
+        previous_wage_snapshot=money(employee.insurance_wage),
         notes=notes,
         created_by=actor,
     )
@@ -5606,7 +5814,20 @@ def insurance_assignment_gaps(company, *, as_of=None, period_start=None, period_
             raise ValidationError("فترة التقرير غير صحيحة: البداية بعد النهاية.")
     else:
         start = end = as_of or timezone.localdate()
-    employees = Employee.objects.filter(company=company, is_insured=True).select_related("branch")
+    employees = (
+        Employee.objects.filter(company=company, is_insured=True)
+        # موظف انتهت خدمته قبل بداية الفترة مش على التأمين: من غير الفلتر ده
+        # السجل المغلق (وسجل إعادة تعيينه) يظهران معًا فيتضاعف البند.
+        .filter(
+            # انتهاء الخدمة بأي من التاريخين: خروج أو إحالة للمعاش. موظف
+            # pension_date وحدها كان يفضل ظاهرًا — والظهور هنا بيوقف
+            # احتساب مرتبات الشركة كلها.
+            Q(termination_date__isnull=True, pension_date__isnull=True)
+            | Q(termination_date__gte=start)
+            | Q(termination_date__isnull=True, pension_date__gte=start)
+        )
+        .select_related("branch")
+    )
     assignments = {}
     for assignment in (
         EmployeeComponent.objects.filter(

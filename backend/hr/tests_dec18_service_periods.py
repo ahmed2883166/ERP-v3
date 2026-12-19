@@ -485,8 +485,8 @@ class BtreeGistExtensionTests(HrTestBase):
                 user=owner_role,
                 password=password,
                 autocommit=True,
-                host=conn_kwargs["host"],
-                port=conn_kwargs["port"],
+                host=conn_kwargs.get("host"),
+                port=conn_kwargs.get("port"),
             ) as owned:
                 with owned.cursor() as cursor:
                     cursor.execute(
@@ -509,3 +509,19 @@ class BtreeGistExtensionTests(HrTestBase):
             with psycopg.connect(autocommit=True, **conn_kwargs) as admin:
                 admin.execute("DROP DATABASE IF EXISTS %s WITH (FORCE)" % owner_db)
                 admin.execute("DROP ROLE IF EXISTS %s" % owner_role)
+
+
+class InsuranceGapsPensionTests(HrTestBase):
+    def test_an_employee_retired_by_pension_date_is_not_a_gap(self):
+        from hr.services import insurance_assignment_gaps
+
+        employee = self._employee(code="E-PEN", basic="9000", insured=True, insurance_wage="9000", hire="2015-01-01")
+        employee.pension_date = datetime.date(2026, 12, 1)
+        employee.employment_status = employee.EmploymentStatus.RETIRED
+        employee.save(update_fields=("pension_date", "employment_status"))
+        gaps = insurance_assignment_gaps(
+            self.company,
+            period_start=datetime.date(2027, 1, 1),
+            period_end=datetime.date(2027, 1, 31),
+        )
+        self.assertNotIn(employee.pk, [item[0].pk for item in gaps])

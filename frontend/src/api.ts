@@ -2703,6 +2703,9 @@ export const hrApi = {
       change_type: string;
       reason?: string;
     }) => apiPost<SalaryHistoryEntry>(`/hr/employees/${id}/change_salary/`, body),
+    // إعادة تعيين: سجل موظف **جديد** بفترة خدمة جديدة، لا فتح للسجل القديم.
+    rehire: (id: number, body: { hire_date: string; basic_salary?: number }) =>
+      apiPost<Employee>(`/hr/employees/${id}/rehire/`, body),
   },
   contracts: {
     list: (employee: number) =>

@@ -16,6 +16,7 @@ from .services import (
     approval_branch_q,
     approval_request_snapshot,
     approve_approval_request,
+    cancel_approval_request,
     create_approval_request,
     delete_approval_request_draft,
     discount_policy_snapshot,
@@ -258,6 +259,20 @@ class FinancialApprovalRequestViewSet(CompanyScopedMixin, viewsets.ModelViewSet)
             )
         try:
             submit_approval_request(req, user=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(req).data)
+
+    @action(detail=True, methods=["post"])
+    def cancel(self, request, pk=None):
+        """إلغاء طلب مسودة/معلَّق — منشئه أو حامل صلاحية الاعتماد، بسبب مكتوب."""
+        req = self.get_object()
+        try:
+            cancel_approval_request(
+                req,
+                user=request.user,
+                reason=request.data.get("reason", ""),
+            )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(req).data)

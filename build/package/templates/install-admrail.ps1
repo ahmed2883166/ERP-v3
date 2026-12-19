@@ -264,7 +264,9 @@ try {
             $OutputEncoding = $previousEncoding
         }
         if ($verifyOut -notmatch 'PASSWORD-CHECK:OK') {
-            Fail ("كلمة السر المخزَّنة لا تطابق كلمة السر المستخدمة — الهاش اتعمل على نص مختلف. الخرج: " + $verifyOut.Trim())
+            Fail ("اتعملت الشركة والأدمن، بس التأكد من كلمة سر الأدمن فشل. التثبيت وقف قبل ما "
+                + "يسلّمك حساب مش هيفتح. ابعت ملف اللوج ده للدعم: " + (Join-Path $AppRoot "install.log")
+                + " — التفاصيل: " + $verifyOut.Trim())
         }
         Say "تحقّق الهاش: PASSWORD-CHECK:OK"
         Say ("أُنشئت الشركة: " + $CompanyName)

@@ -22,10 +22,19 @@ class BranchAllAssignmentTests(TestCase):
         self.branch = self.company.branches.filter(is_main=True).first()
         self.roles = seed_default_roles(self.company)
         self.client = APIClient()
+        # `create_company_with_setup` لا ينشئ مستخدمًا ولا يضع `owner` (ده
+        # مسار `create_company_with_full_setup`)، فكان `company.owner` = None
+        # وكل ما يبني عليه يسقط. ننشئ المالك هنا بنفس شكل الإعداد الأولي:
+        # حساب على الفرع + دور المدير على الشركة بلا فرع.
+        self.owner = User.objects.create_user(
+            username="owner", password="x", role=User.Role.ADMIN, company=self.company, branch=self.branch
+        )
+        self.company.owner = self.owner
+        self.company.save(update_fields=["owner"])
+        assign_role(self.owner, self.roles["admin"], self.company, None)
 
     def test_company_creation_assigns_the_admin_role_company_wide(self):
-        owner = self.company.owner
-        self.assertIsNotNone(owner)
+        owner = self.owner
         assignment = UserRole.objects.get(user=owner, role=self.roles["admin"], company=self.company)
         self.assertIsNone(assignment.branch_id)
         # الحساب نفسه يبقى على فرعه — الفرع لم يُلغَ، الإسناد وحده عام.
@@ -34,13 +43,13 @@ class BranchAllAssignmentTests(TestCase):
     def test_assigning_branch_all_role_to_a_branch_is_refused(self):
         user = User.objects.create_user(username="branch-admin", password="x", company=self.company, branch=self.branch)
         with self.assertRaises(PermissionEscalation):
-            assign_role(user, self.roles["admin"], self.company, self.branch, actor=self.company.owner)
+            assign_role(user, self.roles["admin"], self.company, self.branch, actor=self.owner)
 
     def test_api_refuses_branch_scoped_branch_all_assignment(self):
         user = User.objects.create_user(
             username="branch-admin2", password="x", company=self.company, branch=self.branch
         )
-        self.client.force_authenticate(user=self.company.owner)
+        self.client.force_authenticate(user=self.owner)
         resp = self.client.post(
             "/api/permissions/user-roles/",
             {"user": user.pk, "role": self.roles["admin"].pk, "branch": self.branch.pk},

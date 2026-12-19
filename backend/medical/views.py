@@ -45,7 +45,6 @@ from .serializers import (
     VisitSerializer,
 )
 from .services import (
-    MissingBatchLayersWarning,
     cancel_appointment,
     cancel_lab_order,
     cancel_visit,

@@ -13,7 +13,7 @@ from medical.models import PrescriptionLine
 from medical.services import dispense_prescription
 from medical.tests import MedicalBase
 from retail.costing import receive_stock
-from retail.models import Product, Stock
+from retail.models import Product
 from retail.tracking import receive_batch
 
 

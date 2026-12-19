@@ -408,6 +408,10 @@ def consume_order_materials(order_id, actor=None, material_ids=None, issue_date=
             created_by=actor,
             warehouse=warehouse,
             location=material.location,
+            # تاريخ الحركة = تاريخ قيد الصرف نفسه: بلا ذلك يُصرف بتاريخ اليوم
+            # ويُرحّل القيد بتاريخ الصرف المُدخل، فيختلف تاريخ حركة المخزون
+            # عن تاريخ القيد ويضيع تقييم المخزون في نهاية الشهر (MH-010).
+            movement_date=issue_date,
         )
         if tracking == Product.TrackingMode.BATCH:
             consume_batch(
@@ -487,6 +491,18 @@ def complete_order(order_id, *, actual_hours=None, completion_notes=None, actor=
             raise ValueError("ساعات التنفيذ غير صحيحة.")
         if actual_hours < 0:
             raise ValueError("ساعات التنفيذ لا يمكن أن تكون سالبة.")
+        # سقف معقول للساعات: ٢٤ ساعة × عدد أيام الأمر حتى اليوم. بلا سقف،
+        # خطأ إدخال واحد (١٠٠ ساعة بدل ١٠) يُفوتر بلا تنبيه ويُحمَّل على
+        # العميل. السقف سخي (أمر اليوم = ٢٤ ساعة) فلا يمنع عملًا حقيقيًا،
+        # ويرفض الواضح فقط (M-106).
+        start_day = order.order_date or order.scheduled_date or timezone.localdate()
+        elapsed_days = max((timezone.localdate() - start_day).days + 1, 1)
+        hours_cap = Decimal(elapsed_days * 24)
+        if actual_hours > hours_cap:
+            raise ValueError(
+                f"ساعات التنفيذ ({actual_hours}) تتجاوز السقف المعقول ({hours_cap} ساعة = "
+                f"٢٤ ساعة × {elapsed_days} يوم من تاريخ الأمر) — راجع الرقم."
+            )
         order.actual_hours = actual_hours
     if completion_notes is not None:
         order.completion_notes = str(completion_notes)
@@ -735,7 +751,41 @@ def _service_product(company, tax_rate=Decimal("0")) -> Product:
     )
     if not product.is_service:
         raise ValueError(f"كود الصنف {sku} مستخدم لمنتج مخزني — غيّره قبل فوترة الخدمات.")
+    # إيراد الخدمة على 4100 «إيرادات الخدمات» لا 4000 «إيرادات المبيعات»:
+    # منتج الخدمة كان بلا حساب إيراد صريح فيرث افتراضي الشركة (4000)،
+    # فتختلط إيرادات الخدمات بإيرادات المبيعات في قائمة الدخل وفي
+    # تقارير الإيراد — والمحاسب لا يستطيع فصل نشاط الخدمة عن التجارة.
+    services_revenue = get_or_create_account(company, "4100")
+    if product.revenue_account_id != services_revenue.pk:
+        product.revenue_account = services_revenue
+        product.save(update_fields=["revenue_account"])
     return product
+
+
+def _service_tax_code(company, tax_rate, on_date):
+    """الكود الضريبي لبند خدمة بنسبة معيّنة — لتفصيلة الإقرار حسب الكود.
+
+    بنود الخدمة كانت تُنشأ بلا كود ضريبي، فتُرحَّل بنسبتها الصحيحة
+    وتظهر في تفصيلة الإقرار تحت «بدون كود ضريبي» — رقم صحيح في صف
+    لا يقول نوع الضريبة، ولا يصلح لإقرار يُطابق أكواد مصلحة الضرائب.
+    يُختار كود ساري في تاريخ الفاتورة بنفس النسبة؛ وعند تعدّد الأكواد
+    بنفس النسبة تُفضَّل الفئة العامة؛ وبلا كود مطابق يبقى البند بلا
+    كود بدل كود بنسبة مخالفة (لا اختراع تصنيف).
+    """
+    rate = Decimal(str(tax_rate or 0))
+    if rate <= 0:
+        return None
+    from tax.models import TaxCode
+
+    candidates = [
+        code
+        for code in TaxCode.objects.filter(company=company, rate=rate, is_active=True)
+        if code.is_effective_on(on_date)
+    ]
+    if not candidates:
+        return None
+    candidates.sort(key=lambda code: (code.category != TaxCode.Category.GENERAL, code.code))
+    return candidates[0]
 
 
 def _aggregate_service_invoice_lines(company, lines):
@@ -785,6 +835,14 @@ def _aggregate_service_invoice_lines(company, lines):
 def _create_sales_invoice(*, company, branch, customer, invoice_date, notes, lines, actor, currency=None):
     """إنشاء فاتورة مبيعات مسودة بمسلسل retail نفسه (ترقيم/استحقاق/إجماليات)."""
     serializer = SalesInvoiceSerializer()
+    invoice_lines = _aggregate_service_invoice_lines(company, lines)
+    # كود الضريبة على كل بند خدمة: بلا كود تظهر بنود الخدمة في تفصيلة
+    # الإقرار تحت «بدون كود ضريبي» وإن كانت النسبة صحيحة (M-097).
+    for line in invoice_lines:
+        if line.get("tax_code") is None:
+            code = _service_tax_code(company, line.get("tax_rate"), invoice_date)
+            if code is not None:
+                line["tax_code"] = code
     return serializer.create(
         {
             "company": company,
@@ -795,7 +853,7 @@ def _create_sales_invoice(*, company, branch, customer, invoice_date, notes, lin
             "discount_total": Decimal("0"),
             "notes": notes,
             "created_by": actor,
-            "lines": _aggregate_service_invoice_lines(company, lines),
+            "lines": invoice_lines,
             # عملة العقد: الفاتورة ترثها، وسعر الصرف الفعّال في تاريخها
             # يُحلّ في مسلسل البيع نفسه (يرفض عملة بلا سعر بدل سعر خاطئ).
             **({"currency": currency} if currency is not None else {}),
@@ -893,11 +951,26 @@ def create_invoice_from_orders(*, company, order_ids, invoice_date=None, actor=N
             raise ValueError(f"أمر الشغل «{order.title}» بلا مبلغ قابل للفوترة.")
     if not lines:
         raise ValueError("لا توجد بنود قابلة للفوترة.")
+    # سياسة تاريخ فاتورة الخدمة: لا تاريخ في المستقبل (إيراد وذمة قبل
+    # الاستحقاق) ولا تاريخ يسبق إنجاز الأمر (إيراد قبل التنفيذ). نفس
+    # القاعدة على دورة الاشتراك أدناه، فلا تاريخان لفاتورتين من موديول واحد.
+    invoice_date = invoice_date or timezone.localdate()
+    today = timezone.localdate()
+    if invoice_date > today:
+        raise ValueError(f"تاريخ الفاتورة ({invoice_date}) في المستقبل — لا تُفوتر خدمة بتاريخ لم يأت بعد.")
+    completion_days = [
+        timezone.localtime(order.completed_at).date() for order in orders if order.completed_at is not None
+    ]
+    if completion_days and invoice_date < min(completion_days):
+        raise ValueError(
+            f"تاريخ الفاتورة ({invoice_date}) يسبق تاريخ إنجاز أمر الشغل ({min(completion_days)}) — "
+            "لا إيراد خدمة قبل تنفيذها."
+        )
     invoice = _create_sales_invoice(
         company=company,
         branch=first.branch,
         customer=first.customer,
-        invoice_date=invoice_date or timezone.localdate(),
+        invoice_date=invoice_date,
         notes="فاتورة خدمات — أوامر شغل: " + "، ".join(o.title for o in orders),
         lines=lines,
         actor=actor,
@@ -981,6 +1054,10 @@ def generate_billing_cycle(contract_id, *, period_day=None, invoice_date=None, a
         invoice_date = datetime.date.fromisoformat(invoice_date)
     if invoice_date is not None and invoice_date > today:
         raise ValueError(f"تاريخ الفاتورة ({invoice_date}) في المستقبل — لا تُفوتر دورة بتاريخ لم يأت بعد.")
+    # تاريخ قبل بداية الفترة المرتبطة: إيراد الشهر يقع في شهر سابق له
+    # وتقرير الإيراد بالفترة يقول غير ذلك.
+    if invoice_date is not None and invoice_date < start:
+        raise ValueError(f"تاريخ الفاتورة ({invoice_date}) يسبق بداية فترة الاشتراك ({start}).")
     # دورة واحدة لكل شهر: المطابقة بالفترة المتداخلة لا بتطابق (بداية، نهاية)
     # حرفيًا — تعديل تاريخ بدء/انتهاء الاشتراك يغيّر حدود الفترة المحسوبة
     # لنفس الشهر، فكان يولّد دورة ثانية لنفس الشهر (3,100 + 2,000 لشهر واحد).
@@ -1349,18 +1426,31 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
 
     def grouped(order_qs, cycle_qs, order_key, cycle_key, order_label, cycle_label):
         totals = {}
-        for row in order_qs.values(order_key, order_label).annotate(total=Sum("billed_amount")):
+        for row in order_qs.values(order_key, order_label).annotate(
+            total=Sum("billed_amount"), invoices=Count("sales_invoice", distinct=True)
+        ):
             key = row[order_key]
             totals[key] = {
                 "id": key,
                 "name": row[order_label] or "بدون عقد",
                 "revenue": _money(row["total"]),
+                "invoices": row["invoices"],
             }
-        for row in cycle_qs.values(cycle_key, cycle_label).annotate(total=Sum("amount")):
+        for row in cycle_qs.values(cycle_key, cycle_label).annotate(
+            total=Sum("amount"), invoices=Count("sales_invoice", distinct=True)
+        ):
             key = row[cycle_key]
             if key not in totals:
-                totals[key] = {"id": key, "name": row[cycle_label] or "بدون عقد", "revenue": Decimal("0")}
+                totals[key] = {
+                    "id": key,
+                    "name": row[cycle_label] or "بدون عقد",
+                    "revenue": Decimal("0"),
+                    "invoices": 0,
+                }
             totals[key]["revenue"] = _money(totals[key]["revenue"] + (row["total"] or Decimal("0")))
+            # عدد الفواتير لا يُجمع ساذجًا: أمر ودورته قد يشتركان في الفاتورة
+            # نفسها، فمجموع العدّين يعدّها مرتين.
+            totals[key]["invoices"] = max(totals[key]["invoices"], row["invoices"] or 0)
         return [
             {**row, "revenue": str(row["revenue"])}
             for row in sorted(totals.values(), key=lambda r: r["revenue"], reverse=True)
@@ -1398,6 +1488,37 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
     for invoice_date, amount in posted_cycles.values_list("sales_invoice__invoice_date", "amount"):
         key = invoice_date.strftime("%Y-%m")
         period_totals[key] = period_totals.get(key, Decimal("0")) + amount
+    # بنود الإضافة/الخصم المرنة على فاتورة الخدمة (الافتراضية للعميل أو
+    # المختارة) تدخل إجمالي الفاتورة ولا تدخل الإيراد المحسوب من
+    # billed_amount — فيقول التقرير 500 والفاتورة 600، وأي مطابقة إيراد
+    # مع دفتر الأستاذ تختلف. تُجمع صراحةً في سطر مستقل وتدخل إجمالي
+    # الإيراد وفترة الفاتورة (M-098).
+    adjustment_invoices = SalesInvoice.objects.filter(company=company, status=SalesInvoice.Status.POSTED).filter(
+        Q(service_orders__isnull=False) | Q(service_billing_cycle__isnull=False)
+    )
+    if branch is not None:
+        adjustment_invoices = adjustment_invoices.filter(Q(branch=branch) | Q(branch__isnull=True))
+    if date_from:
+        adjustment_invoices = adjustment_invoices.filter(invoice_date__gte=date_from)
+    if date_to:
+        adjustment_invoices = adjustment_invoices.filter(invoice_date__lte=date_to)
+    invoice_adjustments = []
+    invoice_adjustments_total = Decimal("0")
+    for invoice in adjustment_invoices.distinct().prefetch_related("adjustments").order_by("invoice_date", "id"):
+        net = sum((adjustment.signed_amount for adjustment in invoice.adjustments.all()), Decimal("0"))
+        if net == 0:
+            continue
+        invoice_adjustments_total += net
+        key = invoice.invoice_date.strftime("%Y-%m")
+        period_totals[key] = period_totals.get(key, Decimal("0")) + net
+        invoice_adjustments.append(
+            {
+                "invoice": invoice.pk,
+                "number": invoice.number,
+                "invoice_date": str(invoice.invoice_date),
+                "net": str(_money(net)),
+            }
+        )
     by_period = [{"period": key, "revenue": str(_money(period_totals[key]))} for key in sorted(period_totals)]
 
     today = timezone.localdate()
@@ -1423,12 +1544,20 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
 
     unbilled = []
     unbilled_total = Decimal("0")
-    for order in (
-        orders.filter(status=ServiceOrder.Status.DONE)
-        .select_related("customer", "contract", "technician")
+    # الأمر يبقى في «غير المفوتر» حتى تُرحَّل فاتورته، لا حتى تُنشأ مسودتها:
+    # مسودة الفاتورة ليست إيرادًا (الإيراد يُحسب من المرحّل فقط)، فكان الأمر
+    # يختفي من إقفال الشهر بين إنشاء المسودة وترحيلها — لا في الإيراد ولا
+    # في غير المفوتر (M-105). السطر يقول صراحةً إن فاتورته مسودة.
+    unbilled_orders = (
+        orders.filter(
+            Q(status=ServiceOrder.Status.DONE)
+            | Q(status=ServiceOrder.Status.INVOICED, sales_invoice__status=SalesInvoice.Status.DRAFT)
+        )
+        .select_related("customer", "contract", "technician", "sales_invoice")
         .prefetch_related("materials")
         .order_by("completed_at", "id")
-    ):
+    )
+    for order in unbilled_orders:
         # فلتر الفترة كان على الإيراد وحده؛ أمر منفّذ في فبراير كان يظهر
         # في «غير المفوتر» داخل تقرير يناير. الفلتر هنا على تاريخ الإنجاز
         # (ومعه تاريخ الأمر لو الأمر قديم بلا وقت إنجاز مسجّل) — M-104.
@@ -1445,6 +1574,10 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
         # قرار ٣/١٠: أمر الاشتراك يُفوتر مرة واحدة — المبلغ الثابت بقيمته
         # وأمر الساعات بأجرته — فالتقدير يشمل الخدمة دائمًا ويطابق الفاتورة.
         estimated = order_billable_amount(order, include_service=True)
+        # مسودة الفاتورة ليست إيرادًا: الأمر يبقى في «غير المفوتر» حتى
+        # الترحيل، والمبلغ المفوتر (المسودة) هو الحقيقة لا تقدير الأمر (M-105).
+        if order.sales_invoice_id is not None and order.sales_invoice.status == SalesInvoice.Status.DRAFT:
+            estimated = order.billed_amount or estimated
         unbilled_total += estimated
         unbilled.append(
             {
@@ -1456,6 +1589,8 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
                 "completed_at": order.completed_at.isoformat() if order.completed_at else None,
                 "estimated_amount": str(estimated),
                 "covered_by_subscription": bool(monthly),
+                "invoice_status": order.sales_invoice.status if order.sales_invoice_id else None,
+                "invoice_number": order.sales_invoice.number if order.sales_invoice_id else None,
             }
         )
 
@@ -1596,6 +1731,8 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
         "revenue_by_period": by_period,
         "wip": wip,
         "aging": aging,
+        "invoice_adjustments": invoice_adjustments,
+        "invoice_adjustments_total": str(_money(invoice_adjustments_total)),
         "open_by_technician": open_by_technician,
         "unassigned_open": unassigned_open,
         "unbilled_done": unbilled,

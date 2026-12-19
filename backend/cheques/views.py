@@ -313,11 +313,15 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
         kind = request.query_params.get("kind") or None
         if kind and kind not in (Cheque.Kind.RECEIVED, Cheque.Kind.ISSUED):
             return Response({"detail": "نوع الشيك غير معروف."}, status=status.HTTP_400_BAD_REQUEST)
+        company = self.get_company()
+        # نفس تصفية الفروع المستخدمة في الشيكات والمستحق: لا يرى مستخدم
+        # فرع شيكات فرع آخر في التقرير.
+        base = self.apply_branch_filter(Cheque.objects.filter(company=company)) if company else None
         report = cheque_aging(
-            self.get_company(),
+            company,
             as_of_date=request.query_params.get("as_of") or None,
-            branch=self.get_active_branch(),
             kind=kind,
+            base_queryset=base,
         )
         return Response(report)
 

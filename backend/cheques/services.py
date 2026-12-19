@@ -954,7 +954,7 @@ def _cheque_aging_bucket(days_late):
     return "d90_plus"
 
 
-def cheque_aging(company, *, as_of_date=None, branch=None, kind=None) -> dict:
+def cheque_aging(company, *, as_of_date=None, branch=None, kind=None, base_queryset=None) -> dict:
     """أعمار الشيكات المفتوحة بشرائح ومجاميع — وارد وصادر.
 
     الشريحة تُحسب من تاريخ الاستحقاق حتى تاريخ التقرير: لم يستحق، ثم
@@ -969,7 +969,11 @@ def cheque_aging(company, *, as_of_date=None, branch=None, kind=None) -> dict:
         if parsed is None:
             raise ValueError(f"تاريخ التقرير غير صحيح: {as_of_date} — استخدم YYYY-MM-DD.")
         as_of_date = parsed
-    rows = Cheque.objects.filter(company=company, status__in=CHEQUE_AGING_OPEN_STATUSES)
+    # base_queryset يتيح للواجهة تمرير نفس تصفية الفروع المستخدمة في بقية
+    # الشاشات (apply_branch_filter) فلا يرى مستخدم فرع شيكات غيره.
+    rows = (base_queryset if base_queryset is not None else Cheque.objects.filter(company=company)).filter(
+        status__in=CHEQUE_AGING_OPEN_STATUSES
+    )
     if branch is not None:
         rows = rows.filter(branch=branch)
     if kind:

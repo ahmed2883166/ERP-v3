@@ -1,5 +1,6 @@
 # ERP-v3 — pinned versions (verified latest stable 2026-12-03)
-# Target runtime: Python 3.14 (see Dockerfile / docker-compose.yml).
+# Target runtime: Python 3.12 — نسخة الحزمة الفعلية (build/nuitka/build-windows.ps1 يرفض غيرها).
+# أي بيئة تشغّل أو تختبر البرنامج تتبع 3.12، وإلا فهي تختبر وقتًا غير الذي نشحنه.
 # The local dev venv may run an older Python (3.12) — the pins below still apply.
 Django==6.1.4
 djangorestframework==3.18.3

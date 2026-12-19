@@ -22,6 +22,7 @@ from .serializers import (
     StatementMatchAllocationSerializer,
 )
 from .services import (
+    create_bank_fee_from_line,
     _summary_for_api,
     add_statement_line,
     complete_reconciliation,
@@ -186,6 +187,40 @@ class BankReconciliationViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.
             return Response({"detail": "بند الكشف غير موجود."}, status=status.HTTP_404_NOT_FOUND)
         delete_statement_line(recon=recon, line=line)
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @_service_error
+    @action(detail=True, methods=["post"], url_path=r"statement-lines/(?P<line_id>[^/.]+)/bank-fee")
+    def bank_fee(self, request, pk=None, line_id=None):
+        """رسوم بنكية من بند الكشف مباشرة: قيد مصروف مرحّل + مطابقة البند (L-033)."""
+        recon = self.get_object()
+        try:
+            line = StatementLine.objects.get(pk=line_id)
+        except (StatementLine.DoesNotExist, ValueError):
+            return Response({"detail": "بند الكشف غير موجود."}, status=status.HTTP_404_NOT_FOUND)
+        expense_account = None
+        raw_account = request.data.get("expense_account")
+        if raw_account:
+            from accounting.models import ChartOfAccount
+
+            expense_account = ChartOfAccount.objects.filter(pk=raw_account, company=recon.company).first()
+            if expense_account is None:
+                return Response({"detail": "حساب الرسوم غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+        entry = create_bank_fee_from_line(
+            recon=recon,
+            line=line,
+            expense_account=expense_account,
+            amount=request.data.get("amount"),
+            user=request.user,
+        )
+        return Response(
+            {
+                "journal_entry": entry.pk,
+                "entry_number": entry.number,
+                "entry_date": str(entry.entry_date),
+                "statement_line": line.pk,
+            },
+            status=status.HTTP_201_CREATED,
+        )
 
     @_service_error
     @action(detail=True, methods=["post"])

@@ -29,7 +29,9 @@ PER_MODULE_ACTIONS = {
     # view_payroll: شاشة المرتبات صلاحية مستقلة عن بقية الموارد البشرية (قرار 16/12).
     "hr": ["view", "view_payroll", "create", "edit", "delete", "post", "reverse", "approve"],
     "partners": ["view", "create", "edit", "delete"],
-    "retail": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
+    # view_cost: رؤية متوسط التكلفة وقيمة المخزون صلاحية مستقلة (قرار 18/12):
+    # أي مستخدم retail كان يرى تكاليف المخزون وقيمه.
+    "retail": ["view", "view_cost", "create", "edit", "delete", "post", "reverse", "approve"],
     "purchasing": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
     "reports": ["view", "view_payroll"],
     "services": ["view", "create", "edit", "delete", "post"],
@@ -54,7 +56,8 @@ PER_MODULE_ACTIONS = {
     "cheques": ["view", "create", "edit", "post", "reverse"],
     "import_export": ["view", "create"],
     "currency": ["view", "manage"],
-    "budgets": ["view", "manage"],
+    # override: تجاوز ميزانية المشروع في المقاولات عند تفعيل المنع (M-020).
+    "budgets": ["view", "manage", "override"],
     "tax": ["view", "manage"],
     # integrations:view لازم تبقى مزروعة — ليست بوابة الخادم (واجهاته تعلن
     # صلاحيات tax/hr) لكنها بوابة الواجهة: بنود /integrations/* ترجع من
@@ -125,6 +128,7 @@ DEFAULT_ROLE_PERMISSIONS = {
         ("partners", "create"),
         ("partners", "edit"),
         ("retail", "view"),
+        ("retail", "view_cost"),
         ("retail", "approve"),
         ("purchasing", "view"),
         ("purchasing", "create"),
@@ -175,6 +179,7 @@ DEFAULT_ROLE_PERMISSIONS = {
         ("notifications", "view"),
         ("currency", "view"),
         ("budgets", "view"),
+        ("budgets", "override"),
         ("tax", "view"),
         ("tax", "manage"),
         ("price_lists", "view"),
@@ -257,6 +262,8 @@ DEFAULT_ROLE_PERMISSIONS = {
 # ولا عكس ولا حذف) + صلاحية تقارير الرواتب/التأمينات reports:view_payroll.
 DEFAULT_ROLE_PERMISSIONS["finance_manager"] = [
     *[pair for pair in DEFAULT_ROLE_PERMISSIONS["accountant"] if pair[1] == "view"],
+    # view_cost ليست إجراء "view" فتُضاف صراحةً: المدير المالي يرى التكاليف والقيم.
+    ("retail", "view_cost"),
     ("reports", "view_payroll"),
 ]
 
@@ -375,6 +382,10 @@ def _grant_split_permissions_to_existing_roles(roles):
         if "backup:manage" in codes[code]:
             pairs.add(("backup", "download"))
             pairs.add(("backup", "restore"))
+        # صلاحية عرض التكلفة أُضيفت بعد الأدوار القائمة: من كان يرى
+        # المخزون ماليًا (مدير/محاسب/مدير مالي) يستمر في رؤية التكلفة.
+        if code in ("admin", "accountant", "finance_manager") and "retail:view" in codes[code]:
+            pairs.add(("retail", "view_cost"))
         if not pairs:
             continue
         for module_code, action in sorted(pairs):
@@ -402,6 +413,10 @@ def assign_role(user, role, company, branch=None, *, actor=None):
     if actor is not None:
         assert_can_assign_role(actor, user, role, company)
         assert_branch_within_actor(actor, company, branch)
+        # دور فيه «كل الفروع» لا يُقيَّد بفرع: الصلاحية على الشركة كلها،
+        # فإسنادها لفرع يوهم أنها مقيدة بينما get_user_permissions توسّع
+        # بها كل أدوار صاحبها على كل الفروع.
+        assert_role_not_branch_scoped_branch_all(role, branch)
     # الفرع جزء من مفتاح التفرّد: إسناد الدور نفسه لفرع آخر يُنشئ إسنادًا
     # جديدًا لذلك الفرع. بـdefaults={"branch": branch} كان يرجّع الإسناد
     # القديم ويكمل بلا خطأ، فيُهمل الفرع الجديد بصمت.
@@ -747,6 +762,22 @@ def assert_can_update_role_assignment(actor, assignment, role, company):
         )
     if is_effective_admin(target, company) and not is_effective_admin(actor, company):
         raise PermissionEscalation("حساب المدير محمي — لا تعديل إسناد دوره إلا مدير آخر في الشركة.")
+
+
+def assert_role_not_branch_scoped_branch_all(role, branch):
+    """دور يحمل core:branch_all لا يُسند على فرع — الإسناد العام وحده.
+
+    الصلاحية نفسها غير قابلة للتقييد بفرع، وget_user_permissions تعامل
+    صاحبها كنطاق «كل الفروع» فتُحتسب **كل** أدواره في كل فرع. إسنادها
+    لفرع يُظهر في الشاشة قيدًا غير موجود.
+    """
+    if branch is None or role is None or role.pk is None:
+        return
+    if "core:branch_all" in role_permission_codes(role):
+        raise PermissionEscalation(
+            "الدور فيه صلاحية «كل الفروع» (core:branch_all) — تُسند على مستوى الشركة بلا فرع؛ "
+            "الفرع لا يقيّدها ويوهم بقيد غير موجود."
+        )
 
 
 def assert_branch_within_actor(actor, company, branch, *, verb="إسناد"):

@@ -119,7 +119,17 @@ class Contract(NumberedDocumentMixin, models.Model):
         default=Decimal("5.00"),
     )
     start_date = models.DateField("تاريخ البداية", null=True, blank=True)
-    end_date = models.DateField("تاريخ النهاية", null=True, blank=True)
+    end_date = models.DateField("تاريخ النهاية (التسليم المتفق عليه)", null=True, blank=True)
+    # M-019: غرامة التأخير — نسبة يومية من قيمة العقد بسقف نسبة، تُخصم من
+    # المستخلص (تخفيض إيراد العقد 4300) لا تُسجَّل إيرادًا مستقلًا.
+    late_penalty_rate = models.DecimalField(
+        "غرامة التأخير اليومية %", max_digits=5, decimal_places=2, default=Decimal("0.50")
+    )
+    late_penalty_cap_pct = models.DecimalField(
+        "سقف غرامة التأخير % من قيمة العقد", max_digits=5, decimal_places=2, default=Decimal("10.00")
+    )
+    # تاريخ التسليم الفعلي: به تُحسب أيام التأخير. فارغ = لم يُسلَّم بعد.
+    actual_delivery_date = models.DateField("تاريخ التسليم الفعلي", null=True, blank=True)
     status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.DRAFT)
 
     # فرع المستند للتدقيق: بلا حقل فرع مباشر، وفرعه فرع مشروعه
@@ -389,6 +399,47 @@ class SubcontractorCertificate(NumberedDocumentMixin, models.Model):
         return f"{self.display_number} — {self.amount}"
 
 
+class SubcontractorCertificateLine(models.Model):
+    """بند في شهادة أعمال مقاول باطن — مربوط ببند عقد مقاول الباطن (M-025).
+
+    قبل هذا الجدول كانت الشهادة مبلغًا إجماليًا واحدًا بلا بنود، فلا
+    يُعرف أي بند عقد استُهلك ولا يُمنع تجاوز كميته، ولا يمكن ربط
+    الشهادة ببنود العقد بندًا ببند.
+    """
+
+    certificate = models.ForeignKey(
+        SubcontractorCertificate,
+        on_delete=models.CASCADE,
+        verbose_name="الشهادة",
+        related_name="lines",
+    )
+    contract_line = models.ForeignKey(
+        SubcontractorContractLine,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="بند عقد مقاول الباطن",
+        related_name="certificate_lines",
+    )
+    description = models.CharField("البيان", max_length=500, blank=True)
+    quantity = models.DecimalField("الكمية المعتمدة", **QTY)
+    unit_price = models.DecimalField("سعر الوحدة", **MONEY, default=Decimal("0"))
+
+    class Meta:
+        verbose_name = "بند شهادة مقاول باطن"
+        verbose_name_plural = "بنود شهادات مقاولي الباطن"
+        ordering = ["certificate", "id"]
+
+    @property
+    def amount(self) -> Decimal:
+        return self.quantity * self.unit_price
+
+    def __str__(self):
+        return (
+            f"{self.description or (self.contract_line.description if self.contract_line_id else '')} × {self.quantity}"
+        )
+
+
 class SubcontractorPayment(NumberedDocumentMixin, models.Model):
     """دفعة لمقاول باطن عبر الخزينة — تكلفة مشروع (6300) تُعترف بها عند الدفع."""
 
@@ -618,6 +669,11 @@ class ProgressBilling(NumberedDocumentMixin, models.Model):
         "صافي الإضافات والخصومات", max_digits=15, decimal_places=2, default=Decimal("0")
     )
     tax_total = models.DecimalField("إجمالي الضريبة", max_digits=15, decimal_places=2, default=Decimal("0"))
+    # M-019: غرامة التأخير المحسوبة عند الاعتماد من شروط العقد — بند ظاهر
+    # في كشف المستخلص، تُخصم من إيراد العقد قبل المحجوز والضريبة.
+    late_penalty_amount = models.DecimalField(
+        "غرامة التأخير المخصومة", max_digits=15, decimal_places=2, default=Decimal("0")
+    )
     journal_entry = models.OneToOneField(
         "accounting.JournalEntry",
         on_delete=models.SET_NULL,
@@ -853,6 +909,17 @@ class MaterialIssue(NumberedDocumentMixin, models.Model):
         related_name="material_issues",
     )
     quantity = models.DecimalField("الكمية", **QTY)
+    # مخزن الصرف (اختياري): بلا تحديد يُصرف من المخزن الافتراضي للفرع.
+    # بتحديده يخرج الصنف وتكلفته من هذا المخزن وحده، ويُرفض الترحيل إن
+    # لم يكفِ رصيده — بلا سحب صامت من مخزن آخر.
+    warehouse = models.ForeignKey(
+        "warehouses.Warehouse",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="مخزن الصرف",
+        related_name="material_issues",
+    )
     # شرائح الطبقات المستهلَكة عند الترحيل [{layer_id, quantity,
     # unit_cost}] — العكس يعيد الطبقات بعينها لا متوسطًا مخلوطًا.
     layer_breakdown = models.JSONField("تفصيل طبقات التكلفة", default=list, blank=True)
@@ -992,6 +1059,178 @@ class MaterialIssueReturn(NumberedDocumentMixin, models.Model):
 
     def __str__(self):
         return f"{self.display_number} — {self.product.name} × {self.quantity}"
+
+
+class ProjectResourceCost(NumberedDocumentMixin, models.Model):
+    """تكلفة عمالة أو معدات على مشروع — ساعات × سعر (M-024/ب).
+
+    قبل هذا المستند كانت تكلفة المشروع تعرف المواد والمصروف المباشر
+    ومقاولي الباطن فقط؛ العمالة والمعدات كانت تُدفع من الخزينة كمصروف
+    عام بلا مشروع ولا تفصيل. هنا التكلفة مهيكلة: نوع (عمالة/معدات)،
+    بيان المورد، الساعات، سعر الساعة، وتاريخ، ومركز تكلفة اختياري.
+    """
+
+    class Kind(models.TextChoices):
+        LABOR = "LABOR", "عمالة"
+        EQUIPMENT = "EQUIPMENT", "معدات"
+
+    class Status(models.TextChoices):
+        DRAFT = "DRAFT", "مسودة"
+        POSTED = "POSTED", "مرحّل"
+        REVERSED = "REVERSED", "معكوس"
+
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة", related_name="project_resource_costs"
+    )
+    branch = models.ForeignKey(
+        "core.Branch", on_delete=models.CASCADE, verbose_name="الفرع", related_name="project_resource_costs"
+    )
+    project = models.ForeignKey(
+        Project, on_delete=models.CASCADE, verbose_name="المشروع", related_name="resource_costs"
+    )
+    kind = models.CharField("النوع", max_length=12, choices=Kind.choices, default=Kind.LABOR)
+    description = models.CharField("البيان", max_length=500)
+    hours = models.DecimalField("الساعات", max_digits=12, decimal_places=2, default=Decimal("0"))
+    rate = models.DecimalField("سعر الساعة", max_digits=15, decimal_places=4, default=Decimal("0"))
+    amount = models.DecimalField("الإجمالي", max_digits=15, decimal_places=2, default=Decimal("0"))
+    cost_date = models.DateField("التاريخ")
+    cost_center = models.ForeignKey(
+        "cost_centers.CostCenter",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="مركز التكلفة",
+        related_name="project_resource_costs",
+    )
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount",
+        on_delete=models.PROTECT,
+        verbose_name="حساب الخزينة",
+        related_name="project_resource_costs",
+    )
+    treasury_transaction = models.ForeignKey(
+        "treasury.TreasuryTransaction",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="حركة الخزينة",
+        related_name="project_resource_costs",
+    )
+    reversal_transaction = models.ForeignKey(
+        "treasury.TreasuryTransaction",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="حركة العكس",
+        related_name="project_resource_cost_reversals",
+    )
+    number = models.CharField("رقم المستند", max_length=64, blank=True, default="")
+    notes = models.TextField("ملاحظات", blank=True)
+    status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.DRAFT)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أنشأه",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "تكلفة عمالة/معدات"
+        verbose_name_plural = "تكاليف العمالة والمعدات"
+        ordering = ["-cost_date", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "number"],
+                condition=~models.Q(number=""),
+                name="uniq_project_resource_cost_company_number",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.get_kind_display()} — {self.description} — {self.amount}"
+
+
+class MaterialLoss(NumberedDocumentMixin, models.Model):
+    """إتلاف أو فاقد مواد — خروج مخزون بتكلفته بسبب مصنَّف (M-024).
+
+    قبل هذا المستند كان لا سبيل لتسجيل تلف/فاقد: المخزون يُصرف للمشروع أو
+    يُباع، فأي نقص حقيقي كان يظهر كتسوية جرد بلا سبب. هنا الخروج له سبب
+    مكتوب (تلف · فاقد · سرقة · انتهاء صلاحية) وقيد: مدين 6300 لو مربوطًا
+    بمشروع (التكلفة تكلفة المشروع) أو 5200 «فروقات جرد المخزون» لو مستودع
+    عام، ودائن 1200 المخزون.
+    """
+
+    class Reason(models.TextChoices):
+        DAMAGE = "DAMAGE", "تلف"
+        LOSS = "LOSS", "فاقد"
+        THEFT = "THEFT", "سرقة"
+        EXPIRY = "EXPIRY", "انتهاء صلاحية"
+
+    class Status(models.TextChoices):
+        DRAFT = "DRAFT", "مسودة"
+        POSTED = "POSTED", "مرحّل"
+        REVERSED = "REVERSED", "معكوس"
+
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة", related_name="material_losses"
+    )
+    branch = models.ForeignKey(
+        "core.Branch", on_delete=models.CASCADE, verbose_name="الفرع", related_name="material_losses"
+    )
+    project = models.ForeignKey(
+        Project,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="المشروع (إن كان الفاقد في الموقع)",
+        related_name="material_losses",
+    )
+    product = models.ForeignKey(
+        "retail.Product", on_delete=models.PROTECT, verbose_name="الصنف", related_name="material_losses"
+    )
+    quantity = models.DecimalField("الكمية", **QTY)
+    reason = models.CharField("السبب", max_length=12, choices=Reason.choices, default=Reason.DAMAGE)
+    loss_date = models.DateField("التاريخ")
+    unit_cost = models.DecimalField("تكلفة الوحدة", max_digits=15, decimal_places=4, default=Decimal("0"))
+    total_cost = models.DecimalField("إجمالي التكلفة", max_digits=15, decimal_places=2, default=Decimal("0"))
+    # شرائح الطبقات المستهلَكة — العكس يعيدها بعينها لا بمتوسط مخلوط.
+    layer_breakdown = models.JSONField("تفصيل طبقات التكلفة", default=list, blank=True)
+    journal_entry = models.OneToOneField(
+        "accounting.JournalEntry",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="القيد",
+        related_name="material_loss",
+    )
+    number = models.CharField("رقم المستند", max_length=64, blank=True, default="")
+    notes = models.TextField("ملاحظات", blank=True)
+    status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.DRAFT)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أنشأه",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "إتلاف/فاقد مواد"
+        verbose_name_plural = "إتلاف وفاقد المواد"
+        ordering = ["-loss_date", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "number"],
+                condition=~models.Q(number=""),
+                name="uniq_material_loss_company_number",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.display_number} — {self.product.name} × {self.quantity} ({self.get_reason_display()})"
 
 
 class DirectExpense(NumberedDocumentMixin, models.Model):

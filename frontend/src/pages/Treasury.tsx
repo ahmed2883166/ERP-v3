@@ -174,6 +174,19 @@ export default function TreasuryPage() {
     () => apiGet<TreasuryAccount[]>(accountsQuery()),
     [companyId, debouncedAccSearch],
   );
+  // M-108: وجهات التحويل = كل حسابات الشركة بلا فلترة فرع (الخدمة تسمح
+  // بالتحويل بين الفروع، والمصدر وحده مقيّد بفرع المستخدم). لو فشل النداء
+  // نرجع لقائمة الخزائن المعتادة بدل تعطيل الشاشة.
+  type TreasuryDestination = {
+    id: number;
+    name: string;
+    kind: string;
+    branch_name: string;
+  };
+  const trDestinations = useLoad<TreasuryDestination[]>(
+    () => apiGet<TreasuryDestination[]>(`/treasury/accounts/transfer-destinations/?company=${companyId}`),
+    [companyId],
+  );
   // حسابات نقدية/بنكية في دليل الحسابات بلا سجل خزينة — حساب أُنشئ قبل
   // الربط التلقائي. تُعرض هنا بزر واحد بدل إعادة إدخال البنك مرتين.
   const unlinked = useLoad<{ id: number; code: string; name_ar: string; kind: string }[]>(
@@ -859,9 +872,14 @@ export default function TreasuryPage() {
                   required
                 >
                   <option value="">— اختر الحساب —</option>
-                  {(accounts.data ?? []).map((a) => (
+                  {((trDestinations.data ?? []).length
+                    ? (trDestinations.data ?? [])
+                    : (accounts.data ?? []).map((a) => ({ id: a.id, name: a.name, kind: a.kind, branch_name: "" }))
+                  ).map((a) => (
                     <option key={a.id} value={String(a.id)}>
-                      {a.name} ({labelOf(TREASURY_KIND_AR, a.kind)})
+                      {a.branch_name
+                        ? `${a.name} — ${a.branch_name}`
+                        : `${a.name} (${labelOf(TREASURY_KIND_AR, a.kind)})`}
                     </option>
                   ))}
                 </select>

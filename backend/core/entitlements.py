@@ -19,7 +19,11 @@ from __future__ import annotations
 
 import base64
 import binascii
+import contextvars
+import os
+import tempfile
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 
 from django.conf import settings
@@ -37,9 +41,14 @@ def enforcement_on() -> bool:
     """هل فحص الترخيص مفعّل؟ (مفتاح صريح، لا علاقة له بـDEBUG).
 
     الاختبارات تتخطاه مثل بوابة الطلبات، وتفعّله صراحةً بـoverride_settings.
+    في حزمة العميل مفعّل دائمًا: `.env` ملك العميل، فلا يفتح الفحص بمفتاح فيه.
     """
     if getattr(settings, "TESTING", False):
         return False
+    from core import license_gate  # noqa: PLC0415  (تفادي الاستيراد الدائري)
+
+    if license_gate.client_package():
+        return True
     return bool(getattr(settings, "LICENSE_ENFORCEMENT", False))
 
 
@@ -90,23 +99,99 @@ def parse_key(text: str, public_key_pem: str = "") -> licensing.License:
 
 
 def save_key(text: str, public_key_pem: str = "") -> licensing.License:
-    """يتحقق من المفتاح ثم يحفظه في مسار الترخيص الذي تقرأه البوابة."""
+    """يتحقق من المفتاح ثم يحفظه في مسار الترخيص الذي تقرأه البوابة.
+
+    الحفظ ذرّي: يُكتب ملف مؤقت ثم يُستبدل به الملف الحقيقي بـ`os.replace`،
+    فانقطاع الكهرباء وسط الكتابة لا يترك ترخيصًا نصف مكتوب يقرأه البرنامج
+    على أنه تالف.
+    """
     license_obj = parse_key(text, public_key_pem=public_key_pem)
-    path = license_file_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(_decode_key_text(text).decode("utf-8-sig"), encoding="utf-8")
+    commit_key(stage_key(text))
     return license_obj
 
 
-def load_saved(public_key_pem: str = "") -> licensing.License | None:
-    """الترخيص المحفوظ على الجهاز، أو None إن لم يوجد ملف."""
+def stage_key(text: str) -> Path:
+    """يكتب مفتاحًا مُتحقَّقًا منه في ملف مؤقت بجوار الترخيص، بلا استبدال بعد.
+
+    يُستخدم في الإعداد الأول: التحقق ثم التجهيز ثم إنشاء الشركة ثم
+    `commit_key` — فمفتاح لا تكتمل به الإعداد لا يُترك على الجهاز.
+    """
+    raw = _decode_key_text(text)
     path = license_file_path()
-    if not path.is_file():
-        return None
+    path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        return licensing.parse_license(path.read_bytes(), public_key_pem=public_key_pem or PUBLIC_KEY_PEM)
-    except licensing.LicenseError:
-        return None
+        handle, name = tempfile.mkstemp(prefix=".license-", suffix=".tmp", dir=str(path.parent))
+    except OSError as exc:
+        raise EntitlementError("تعذّر تجهيز ملف الترخيص على القرص — راجع صلاحيات مجلد license.") from exc
+    staged = Path(name)
+    try:
+        with os.fdopen(handle, "wb") as stream:
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+    except OSError as exc:
+        staged.unlink(missing_ok=True)
+        raise EntitlementError("تعذّر كتابة ملف الترخيص — راجع صلاحيات مجلد license.") from exc
+    return staged
+
+
+def commit_key(staged: Path) -> Path:
+    """ينقل الترخيص المجهّز إلى مساره الرسمي ويُفرغ كاش البوابة."""
+    from .license_gate import reset_cache
+
+    path = license_file_path()
+    try:
+        os.replace(staged, path)
+    except OSError as exc:
+        staged.unlink(missing_ok=True)
+        raise EntitlementError("تعذّر تركيب ملف الترخيص — راجع صلاحيات مجلد license.") from exc
+    reset_cache()
+    return path
+
+
+def discard_key(staged: Path | None) -> None:
+    """يحذف ترخيصًا مجهّزًا لم يكتمل معه الإعداد."""
+    if staged is None:
+        return
+    try:
+        Path(staged).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+# ترخيص مُتحقَّق منه داخل الطلب الحالي قبل تثبيته على القرص.
+# الإعداد الأول يحتاج فحص الأنشطة **قبل** كتابة ملف الترخيص، حتى يبقى الملف
+# آخر خطوة: إعداد يفشل بعد التفعيل لا يترك ترخيصًا جديدًا فعّالًا، ولا يمسح
+# ترخيصًا سليمًا كان على الجهاز.
+_PENDING: contextvars.ContextVar = contextvars.ContextVar("pending_license", default=None)
+
+
+@contextmanager
+def pending_license(license_obj: licensing.License):
+    """يُعتمد هذا الترخيص في الفحوص داخل الكتلة، بلا كتابة أي ملف."""
+    token = _PENDING.set(license_obj)
+    try:
+        yield license_obj
+    finally:
+        _PENDING.reset(token)
+
+
+def verified_license() -> licensing.License:
+    """الترخيص المحفوظ بعد فحص كامل: التوقيع والانتهاء وربط الجهاز — أو رفض.
+
+    كل حدّ يُفحص عنده (نشاط يُفعّل، فرع يُضاف، مستخدم يُنشأ) كان يقرأ الملف
+    بالتوقيع وحده، فترخيص انته أمس يظل يمنح فروعًا ومستخدمين جددًا. الآن
+    الفحص واحد في `licensing.evaluate_file` — ومنه يأتي وضع القراءة فقط.
+    """
+    override = _PENDING.get()
+    if override is not None:
+        return override
+    status = licensing.evaluate_file(license_file_path(), public_key_pem=PUBLIC_KEY_PEM)
+    if status.license is None:
+        raise EntitlementError(status.message)
+    if not status.ok:
+        raise EntitlementError(status.message)
+    return status.license
 
 
 def _claim_int(license_obj: licensing.License, key: str) -> int:
@@ -150,11 +235,7 @@ def assert_activity_allowed(activity_code: str, *, label: str = "") -> None:
     code = (activity_code or "").strip()
     if not code:
         return
-    license_obj = load_saved()
-    if license_obj is None:
-        # كان الفحص fail-open: بلا ترخيص سليم لا حد أنشطة، فيُفعّل أي نشاط.
-        # الفروع والمستخدمون يرفضان بلا ترخيص في هذا الملف؛ الأنشطة كذلك.
-        raise EntitlementError("لا يوجد ترخيص سليم على هذا الجهاز — أضف الترخيص أولًا.")
+    license_obj = verified_license()
     allowed = activity_limit(license_obj)
     if allowed is None:
         return
@@ -169,11 +250,6 @@ def branch_limit(license_obj: licensing.License | None) -> int:
 
 def user_limit(license_obj: licensing.License | None) -> int:
     return 0 if license_obj is None else _claim_int(license_obj, "users")
-
-
-def _company_license(company) -> licensing.License | None:
-    """ترخيص الشركة: الملف المحفوظ إن وُجد، وإلا None."""
-    return load_saved()
 
 
 @contextmanager
@@ -202,11 +278,9 @@ def assert_can_add_branch(company, user=None) -> None:
         return
     if not enforcement_on():
         return
-    license_obj = _company_license(company)
+    license_obj = verified_license()
     limit = branch_limit(license_obj)
     if limit <= 0:
-        if license_obj is None:
-            raise EntitlementError("لا يوجد ترخيص سليم على هذا الجهاز — أضف الترخيص أولًا.")
         return
     from .models import Branch
 
@@ -224,11 +298,9 @@ def assert_can_add_user(company, user=None) -> None:
         return
     if not enforcement_on():
         return
-    license_obj = _company_license(company)
+    license_obj = verified_license()
     limit = user_limit(license_obj)
     if limit <= 0:
-        if license_obj is None:
-            raise EntitlementError("لا يوجد ترخيص سليم على هذا الجهاز — أضف الترخيص أولًا.")
         return
     from .models import User
 

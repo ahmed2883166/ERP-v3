@@ -21,6 +21,7 @@ import {
 } from "./api";
 import { useAuth } from "./auth";
 import { usePermissions } from "./permissions";
+import { Logo } from "./components/Logo";
 import { humanizeError } from "./errors";
 import {
   filterNavGroups,
@@ -185,6 +186,8 @@ const ContractingContractsPage = lazy(() => import("./pages/contracting").then((
 const CostReportPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.CostReportPage })));
 const ExpensesPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.ExpensesPage })));
 const MaterialIssuesPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.MaterialIssuesPage })));
+const MaterialLossesPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.MaterialLossesPage })));
+const ResourceCostsPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.ResourceCostsPage })));
 const MaterialIssueReturnsPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.MaterialIssueReturnsPage })));
 const ContractingProjectsPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.ProjectsPage })));
 const SubContractsPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.SubContractsPage })));
@@ -208,6 +211,9 @@ const PayrollComponentsPage = lazy(() =>
 );
 const PayrollComponentFormPage = lazy(() =>
   import("./pages/hr").then((m) => ({ default: m.PayrollComponentFormPage })),
+);
+const BonusTypesPage = lazy(() =>
+  import("./pages/hr").then((m) => ({ default: m.BonusTypesPage })),
 );
 // بند ٧/١: شاشات كانت مبنية بلا مسار — تُفتح بالرابط فلا يجدها المستخدم.
 const ComponentAssignPage = lazy(() =>
@@ -245,6 +251,7 @@ const ApprovalsRequestsPage = lazy(() => import("./pages/approvals").then((m) =>
 const DiscountPolicyPage = lazy(() => import("./pages/approvals").then((m) => ({ default: m.DiscountPolicyPage })));
 const AccrualsPage = lazy(() => import("./pages/accruals").then((m) => ({ default: m.AccrualsPage })));
 const PrepaidPage = lazy(() => import("./pages/accruals").then((m) => ({ default: m.PrepaidPage })));
+const PrepaidScenariosPage = lazy(() => import("./pages/accruals").then((m) => ({ default: m.ScenariosPage })));
 const AlertsPage = lazy(() => import("./pages/alerts").then((m) => ({ default: m.AlertsPage })));
 const AuditLogPage = lazy(() => import("./pages/audit/AuditLog"));
 const BackupPage = lazy(() => import("./pages/backup/Backup"));
@@ -678,7 +685,9 @@ function Shell({ children }: { children: ReactNode }) {
         className={`sidebar${sidebarOpen ? " open" : ""}`}
         aria-label="القائمة الرئيسية"
       >
-        <div className="brand">ERP-v3</div>
+        <div className="brand brand-logo">
+          <Logo height={34} />
+        </div>
         <div className="sidebar-search">
           <label className="visually-hidden" htmlFor="sidebar-search-input">
             بحث في القائمة
@@ -1144,6 +1153,8 @@ export default function App() {
                   <Route path="/hr/leave/new" element={<LeavePage />} />
                   <Route path="/hr/payroll" element={<PayrollPage />} />
                   <Route path="/hr/payroll/new" element={<PayrollPage />} />
+                  <Route path="/hr/bonus-types" element={<BonusTypesPage />} />
+                  <Route path="/hr/bonus-types/new" element={<BonusTypesPage />} />
                   <Route path="/hr/payroll-components" element={<PayrollComponentsPage />} />
                   <Route
                     path="/hr/payroll-components/new"
@@ -1192,6 +1203,7 @@ export default function App() {
                   <Route path="/accruals/new" element={<AccrualsPage />} />
                   <Route path="/prepaid" element={<PrepaidPage />} />
                   <Route path="/prepaid/new" element={<PrepaidPage />} />
+                  <Route path="/prepaid/scenarios" element={<PrepaidScenariosPage />} />
                   <Route path="/import-export" element={<ImportExportPage />} />
                   <Route path="/partners" element={<PartnersPage />} />
                   <Route path="/services/contracts" element={<ServiceContractsPage />} />
@@ -1259,6 +1271,10 @@ export default function App() {
                   <Route path="/contracting/billings/new" element={<BillingsPage />} />
                   <Route path="/contracting/material-issues" element={<MaterialIssuesPage />} />
                   <Route path="/contracting/material-issues/new" element={<MaterialIssuesPage />} />
+                  <Route path="/contracting/material-losses" element={<MaterialLossesPage />} />
+                  <Route path="/contracting/material-losses/new" element={<MaterialLossesPage />} />
+                  <Route path="/contracting/resource-costs" element={<ResourceCostsPage />} />
+                  <Route path="/contracting/resource-costs/new" element={<ResourceCostsPage />} />
                   <Route
                     path="/contracting/material-issue-returns"
                     element={<MaterialIssueReturnsPage />}

@@ -3,8 +3,10 @@
 # Admrail ERP v3 - Owner Toolkit : الترخيص (غلاف رقيق)
 #
 # لا يوجد أي منطق توقيع هنا. هذا غلاف يستدعي محرك الترخيص المعتمد
-# (license-tool.ps1 - RSA-2048) الموجود بجواره في نفس المجلد، بنفس الأوضاع
-# الثلاثة التي بُني عليها: Keygen / Fingerprint / Issue.
+# (license-tool.ps1) الموجود بجواره في نفس المجلد، بنفس الأوضاع الثلاثة التي
+# بُني عليها: Keygen / Fingerprint / Issue.
+# والتوقيع نفسه في build/package/owner_license_tool.py وحده (ECDSA P-256) —
+# نفس الصيغة التي يتحقق بها الباك إند في core/licensing.py.
 #
 # سبب وجوده: الأداة تفتح المحرك كنافذة تفاعلية مستقلة (له واجهته ورسائله)،
 # والقائمة لا تحتاج أن تعرف شيئًا عن المفاتيح أو تنسيق JSON القانوني.
@@ -50,7 +52,7 @@ function Get-LicenseStatusSummary {
     $licensePath = $null
     try {
         $appRoot = Get-AppRoot
-        $candidate = Join-Path $appRoot "backend\license\license.lic"
+        $candidate = Join-Path $appRoot "backend\license\license.json"
         if (Test-Path -LiteralPath $candidate -PathType Leaf) { $licensePath = $candidate }
     } catch { }
     return [pscustomobject]@{

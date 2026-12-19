@@ -5,6 +5,7 @@ import {
   apiGet,
   apiPost,
   companyIdOf,
+  type ProductBatch,
   type StockAdjustment,
   type StockRow,
 } from "../api";
@@ -25,6 +26,10 @@ import { DocStatusBadge } from "./procurement/status";
 
 interface AdjLineDraft {
   product: string;
+  /** تشغيلة البند — إلزامية للمنتج المتتبع بالتشغيلة: بند بلا تشغيلة
+   * يحرّك رصيد المخزون العام وحده ويترك رصيد التشغيلات، فيختلف
+   * الرصيد الفعلي عن رصيد التتبع. */
+  batch: string;
   /** نص الحقل كما كتبه المستخدم: "" يعني «لم يُعدّ بعد» وليس صفرًا. */
   counted_quantity: string;
   unit_cost?: string;
@@ -45,11 +50,12 @@ export default function AdjustmentsPage() {
   const [saving, setSaving] = useState(false);
   const [branch, setBranch] = useDefaultBranch();
   const [adjustmentDate, setAdjustmentDate] = useState(today());
-  // نوع التسوية: «جرد» يعني مطابقة بالفعلي، و«تسوية يدوية» تصحيح بلا جرد.
+  // نوع التسوية: «جرد» مطابقة بالفعلي، «تسوية يدوية» تصحيح بلا جرد،
+  // و«تلف» شطب بضاعة تالفة — نوعه في الحركة DAMAGE فيُفصل في التقارير.
   // بدون الحقل كانت كل تسوية تُسجَّل «جرد» مهما كان سببها.
   const [kind, setKind] = useState("COUNT");
   const [notes, setNotes] = useState("");
-  const [lines, setLines] = useState<AdjLineDraft[]>([{ product: "", counted_quantity: "" }]);
+  const [lines, setLines] = useState<AdjLineDraft[]>([{ product: "", batch: "", counted_quantity: "" }]);
 
   const adjustments = useLoad<StockAdjustment[]>(
     () => apiGet<StockAdjustment[]>(`/retail/adjustments/?company=${companyId}`),
@@ -66,12 +72,29 @@ export default function AdjustmentsPage() {
   const reload = async () => {
     adjustments.setData(await apiGet<StockAdjustment[]>(`/retail/adjustments/?company=${companyId}`));
   };
+  // تشغيلات الشركة: بند التسوية المرتبط بتشغيلة يُقارن برصيدها وحدها
+  // (لا بإجمالي الفرع) ويُطبَّق الفرق عليها هي.
+  const batches = useLoad<ProductBatch[]>(
+    () => apiGet<ProductBatch[]>(`/retail/batches/?company=${companyId}`),
+    [companyId],
+  );
+  const productOf = (productId: string) =>
+    (lookups.products.data ?? []).find((p) => String(p.id) === productId);
+  const isBatchTracked = (productId: string) => productOf(productId)?.tracking_mode === "BATCH";
+  const batchOf = (batchId: string) =>
+    (batches.data ?? []).find((b) => String(b.id) === batchId);
   const actions = useDocAction("/retail/adjustments", reload);
 
   // رصيد النظام = مجموع كميات المنتج في كل المخازن/الفروع، لا أول صف مخزن
   // (أول صف كان يعرض رصيد مخزن واحد بينما التسوية تُقارن بإجمالي الرصيد).
-  const systemQty = (productId: string): number | null => {
+  // ببند تشغيلة الرصيد الدفتري هو رصيد التشغيلة نفسها — نفس ما يقارنه
+  // الخادم عند الترحيل.
+  const systemQty = (productId: string, batchId?: string): number | null => {
     if (!productId) return null;
+    if (batchId) {
+      const batch = batchOf(batchId);
+      return batch ? Number(batch.quantity ?? 0) : 0;
+    }
     const rows = (stock.data ?? []).filter((r) => String(r.product) === productId);
     if (rows.length === 0) return 0;
     return rows.reduce((sum, r) => sum + Number(r.quantity ?? 0), 0);
@@ -98,6 +121,11 @@ export default function AdjustmentsPage() {
     }
     const valid = lines.filter((l) => l.product);
     if (valid.length === 0) return setFormError("أضف سطرًا واحدًا على الأقل بمنتج.");
+    // صنف متتبع بالتشغيلة بلا تشغيلة: الخادم يرفض الترحيل، فنمنعه هنا
+    // برسالة واضحة بدل ما المستخدم يعمل التسوية ويُرفض عند الترحيل.
+    const missingBatch = valid.find((l) => isBatchTracked(l.product) && !l.batch);
+    if (missingBatch)
+      return setFormError("الصنف متتبع بالتشغيلة — حدّد التشغيلة في بند التسوية.");
     setFormError(null);
     setSaving(true);
     try {
@@ -109,11 +137,12 @@ export default function AdjustmentsPage() {
         notes: notes.trim() || null,
         lines: valid.map((l) => ({
           product: Number(l.product),
+          batch: l.batch ? Number(l.batch) : null,
           counted_quantity: Number(l.counted_quantity),
           ...(l.unit_cost?.trim() ? { unit_cost: l.unit_cost.trim() } : {}),
         })),
       });
-      setLines([{ product: "", counted_quantity: "" }]);
+      setLines([{ product: "", batch: "", counted_quantity: "" }]);
       setNotes("");
       await reload();
       // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
@@ -154,6 +183,7 @@ export default function AdjustmentsPage() {
                 <select value={kind} onChange={(e) => setKind(e.target.value)} required>
                   <option value="COUNT">جرد (مطابقة بالفعلي)</option>
                   <option value="ADJUSTMENT">تسوية يدوية</option>
+                  <option value="DAMAGE">تلف</option>
                 </select>
               </label>
               <label className="field">
@@ -167,17 +197,33 @@ export default function AdjustmentsPage() {
             </label>
             <h3 className="sub-title">البنود</h3>
             {lines.map((l, i) => {
-              const sys = systemQty(l.product);
+              const sys = systemQty(l.product, l.batch);
               const counted = l.counted_quantity.trim() === "" ? null : Number(l.counted_quantity);
               const diff = sys == null || counted == null ? null : counted - sys;
               return (
                 <div key={i} className="line-row">
-                  <select value={l.product} onChange={(e) => setLine(i, { product: e.target.value, unit_cost: "" })}>
+                  <select value={l.product} onChange={(e) => setLine(i, { product: e.target.value, batch: "", unit_cost: "" })}>
                     <option value="">— اختر المنتج —</option>
                     {(lookups.products.data ?? []).map((p) => (
                       <option key={p.id} value={String(p.id)}>{p.name}</option>
                     ))}
                   </select>
+                  {isBatchTracked(l.product) ? (
+                    <select
+                      value={l.batch}
+                      required
+                      onChange={(e) => setLine(i, { batch: e.target.value })}
+                    >
+                      <option value="">— اختر التشغيلة * —</option>
+                      {(batches.data ?? [])
+                        .filter((b) => String(b.product) === l.product)
+                        .map((b) => (
+                          <option key={b.id} value={String(b.id)}>
+                            {b.batch_number} (تنتهي {fmtDateDMY(b.expiry_date)})
+                          </option>
+                        ))}
+                    </select>
+                  ) : null}
                   <input
                     type="number"
                     min="0"
@@ -209,13 +255,14 @@ export default function AdjustmentsPage() {
                 </div>
               );
             })}
-            <Button variant="outline-secondary" type="button" onClick={() => setLines((prev) => [...prev, { product: "", counted_quantity: "" }])}
+            <Button variant="outline-secondary" type="button" onClick={() => setLines((prev) => [...prev, { product: "", batch: "", counted_quantity: "" }])}
             >
               + إضافة سطر
             </Button>
             <p className="muted small">
               رصيد النظام المعروض هنا = إجمالي رصيد الفرع في كل مخازنه، والتسوية من هذه الشاشة تُطبَّق على
-              الفرع. التسوية المرتبطة بمخزن بعينه تُقارن برصيد ذلك المخزن وحده، لا بإجمالي الفرع.
+              الفرع. التسوية المرتبطة بمخزن بعينه تُقارن برصيد ذلك المخزن وحده، لا بإجمالي الفرع. وسطر
+              التشغيلة يُقارن برصيد تلك التشغيلة وحدها ويُطبَّق الفرق عليها.
             </p>
             <p className="muted small">التكلفة البديلة للزيادة فقط، ويستخدمها النظام إذا لم يجد تكلفة معروفة للمخزون.</p>
             <p className="muted small">عند الترحيل يُرفض إذا تغيّر رصيد المخزون منذ إنشاء التسوية.</p>

@@ -172,11 +172,14 @@ class ReportTests(TestCase):
         )
         result = ar_aging(self.company, self.today)
         self.assertEqual(Decimal(result["total"]), Decimal("3000.00"))
-        self.assertEqual(Decimal(result["buckets"]["over_90"]), Decimal("3000.00"))
-        # الافتتاحي المتبقي متأخر بالتعريف.
-        self.assertEqual(Decimal(result["overdue"]), Decimal("3000.00"))
+        # L-034 (١٩ ديسمبر): الرصيد الافتتاحي صار يُصنَّف بعمره الحقيقي من تاريخ
+        # سريانه لا 90+ دائمًا. العميل هنا أُنشئ اليوم، فالمتبقي «جارٍ» لا
+        # «متأخر 90+»، ولا يدخل المتأخر.
+        self.assertEqual(Decimal(result["buckets"]["over_90"]), Decimal("0.00"))
+        self.assertEqual(Decimal(result["buckets"]["current"]), Decimal("3000.00"))
+        self.assertEqual(Decimal(result["overdue"]), Decimal("0.00"))
         row = [c for c in result["customers"] if c["customer_id"] == cust.pk][0]
-        self.assertEqual(Decimal(row["overdue"]), Decimal("3000.00"))
+        self.assertEqual(Decimal(row["overdue"]), Decimal("0.00"))
         self.assertEqual(Decimal(row["total"]), Decimal("3000.00"))
         gl_1100 = sum(
             (row.debit - row.credit for row in effective_journal_lines(self.company).filter(account__code="1100")),

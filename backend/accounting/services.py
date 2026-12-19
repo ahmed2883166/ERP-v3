@@ -163,11 +163,17 @@ class NegativeTreasuryConfirmationRequired(Exception):
 
     def __init__(self, warnings):
         self.warnings = warnings
-        parts = [
-            f"حساب «{w['account_name']}» ({w['account_code']}) رصيده "
-            f"{w['current_balance']} وسيصبح {w['resulting_balance']}"
-            for w in warnings
-        ]
+        parts = []
+        for w in warnings:
+            if isinstance(w, dict):
+                parts.append(
+                    f"حساب «{w['account_name']}» ({w['account_code']}) رصيده "
+                    f"{w['current_balance']} وسيصبح {w['resulting_balance']}"
+                )
+            else:
+                # (كود السبب، الرسالة) — بوابات الرد النقدي في المبيعات:
+                # لا حساب متأثر بعد، السبب هو ما يهم المستخدم.
+                parts.append(str(w[1]))
         super().__init__("تحذير: هذا الترحيل سيُنزل رصيد الخزينة تحت الصفر — " + "؛ ".join(parts) + ". هل أنت متأكد؟")
 
     def __reduce__(self):
@@ -300,6 +306,9 @@ DEFAULT_CHART = [
     ("1010", "البنك", ChartOfAccount.Kind.ASSET),
     ("1100", "العملاء — ذمم مدينة", ChartOfAccount.Kind.ASSET),
     ("1200", "المخزون", ChartOfAccount.Kind.ASSET),
+    # أعمال تحت التنفيذ: خامة صُرفت لأمر شغل خدمة لم يُنجز بعد — أصل
+    # متداول لا مصروف، وإلا تحمّلت قائمة الدخل تكلفة عمل لم يُسلَّم.
+    ("1240", "أعمال تحت التنفيذ", ChartOfAccount.Kind.ASSET),
     ("1300", "مصروفات مدفوعة مقدمًا", ChartOfAccount.Kind.ASSET),
     ("2000", "الموردون — ذمم دائنة", ChartOfAccount.Kind.LIABILITY),
     ("2100", "ضريبة مستحقة", ChartOfAccount.Kind.LIABILITY),
@@ -496,6 +505,9 @@ _KNOWN_ACCOUNTS = {
     "5790": ("فروقات جرد النقدية (عجز/زيادة)", ChartOfAccount.Kind.EXPENSE),
     "1150": ("سلف الموظفين", ChartOfAccount.Kind.ASSET),
     "1155": ("عجز عهدة محمَّل على الموظف", ChartOfAccount.Kind.ASSET),
+    # رسوم جمركية عابرة: أصل يُدين وقت البيان ويُصفَّر عند الاستلام بالمبلغ
+    # المرحّل فعلًا — حتى لا تظهر الرسوم مصروفًا في قائمة الدخل قبل الاستلام.
+    "1230": ("رسوم جمركية عابرة (أصل)", ChartOfAccount.Kind.ASSET),
     # حصة التأمينات التي يتحملها الموظف في شهر بلا أجر (أو في أيام لم
     # يعملها): التزام كامل للمصلحة (2210) ومقابله مديونية عليه لا مصروف.
     "1156": ("مديونية تأمينات الموظف", ChartOfAccount.Kind.ASSET),
@@ -534,6 +546,7 @@ _KNOWN_ACCOUNTS = {
     "1180": ("دفعات ومطالبات أصحاب العربيات", ChartOfAccount.Kind.ASSET),
     "1190": ("دفعات مقدمة للموردين", ChartOfAccount.Kind.ASSET),
     "1220": ("تكلفة نقل مؤجلة — بوالص مسلمة لم تُفوتر", ChartOfAccount.Kind.ASSET),
+    "1240": ("أعمال تحت التنفيذ", ChartOfAccount.Kind.ASSET),
     "2320": ("تأمين وادخار أصحاب العربيات المحتجَز", ChartOfAccount.Kind.LIABILITY),
     # خدمات مشتراة من موردين (بنود منتج خدمة في فاتورة الشراء): مصروف
     # مباشر — لا تدخل المخزون ولا طبقات التكلفة.
@@ -1491,7 +1504,7 @@ def post_journal(
     return entry
 
 
-def _sync_documents_with_reversal(root, *, applied, reversal_entry, user=None):
+def _sync_documents_with_reversal(root, *, applied, reversal_entry, user=None, cheque_bounce=False):
     """يرجّع المستندات المرتبطة بالقيد إلى الحالة التي يقولها الدليل.
 
     العكس يحرّك الأرصدة دائمًا، فالمستند المرتبط بقيد معكوس يجب أن يتحرك
@@ -1550,10 +1563,21 @@ def _sync_documents_with_reversal(root, *, applied, reversal_entry, user=None):
     cheque = Cheque.objects.select_for_update().filter(journal_entry=root).first()
     if cheque is not None:
         linked = True
-        cheque.status = Cheque.Status.BOUNCED if applied else Cheque.Status.CLEARED
+        # حالة الشيك تتغير فقط في عكس **ارتداد**: كل عكس آخر (تصحيح خطأ،
+        # عكس مستند) لا يجعل الشيك مرتدًا. كان العكس العام يكتب BOUNCED
+        # على أي شيك مرتبط بقيد معكوس، فيُسجَّل الشيك مرتدًا وهو لم يرتد
+        # ويتلوث تقرير المرتدّات.
         cheque.reversal_entry = reversal_entry if applied else None
-        cheque.bounced_at = timezone.now() if applied else None
-        cheque.save(update_fields=["status", "reversal_entry", "bounced_at"])
+        # عكس عكس الارتداد (إلغاء الارتداد) إرجاعٌ للشيك المصفّى، فيُعامل
+        # معاملة الارتداد حتى لو جاء النداء من مسار عام: الشيك المرتد هو
+        # وحده الذي يُرجَع CLEARED، ولا يُسجَّل BOUNCED من عكس تصحيح.
+        bounce_semantics = cheque_bounce or (not applied and cheque.status == Cheque.Status.BOUNCED)
+        if bounce_semantics:
+            cheque.status = Cheque.Status.BOUNCED if applied else Cheque.Status.CLEARED
+            cheque.bounced_at = timezone.now() if applied else None
+            cheque.save(update_fields=["status", "reversal_entry", "bounced_at"])
+        else:
+            cheque.save(update_fields=["reversal_entry"])
         log_action(
             user=user,
             company=root.company,
@@ -1695,6 +1719,7 @@ def reverse_journal(
     confirm_negative_treasury=None,
     _asset_replacement_reversal=False,
     _document_reversal=False,
+    _cheque_bounce_reversal=False,
 ) -> JournalEntry:
     """عكس قيد مرحّل: قيد جديد معكوس + القيد الأصلي يصبح REVERSED.
 
@@ -2161,7 +2186,13 @@ def reverse_journal(
                 account.save(update_fields=["current_balance"])
     # المستندات المرتبطة (إيصال، دفعة، شيك، تسوية إقرار) تتحرك مع القيد
     # في المعاملة نفسها — عكس ناقص يترك الدفاتر متناقضة مع المستندات.
-    _sync_documents_with_reversal(root, applied=depth % 2 == 0, reversal_entry=new_entry, user=created_by)
+    _sync_documents_with_reversal(
+        root,
+        applied=depth % 2 == 0,
+        reversal_entry=new_entry,
+        user=created_by,
+        cheque_bounce=_cheque_bounce_reversal,
+    )
     log_action(
         user=created_by,
         company=entry.company,

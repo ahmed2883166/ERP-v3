@@ -57,6 +57,10 @@ export default function StockCountsPage() {
   const [actionError, setActionError] = useState<string | null>(null);
   // نافذة الاعتماد: سبب اختياري يوضّح للتدقيق لماذا اعتُمد فرق الجرد.
   const [approveFor, setApproveFor] = useState<StockCountSession | null>(null);
+  // عكس جلسة معتمدة: يرجّع التسوية الناتجة وأرصدة التشغيلات معًا.
+  const [reverseFor, setReverseFor] = useState<StockCountSession | null>(null);
+  const [reverseReason, setReverseReason] = useState("");
+  const [reversing, setReversing] = useState(false);
   const [approveReason, setApproveReason] = useState("");
   const [approving, setApproving] = useState(false);
 
@@ -157,6 +161,28 @@ export default function StockCountsPage() {
       setActionError(err instanceof Error ? err.message : "تعذّر الاعتماد");
     } finally {
       setApproving(false);
+    }
+  };
+
+  const reverse = async () => {
+    if (!reverseFor) return;
+    if (!reverseReason.trim()) {
+      setActionError("سبب عكس الجرد مطلوب.");
+      return;
+    }
+    setActionError(null);
+    setReversing(true);
+    try {
+      await apiPost(`/retail/stock-counts/${reverseFor.id}/reverse/`, {
+        reason: reverseReason.trim(),
+      });
+      setReverseFor(null);
+      setReverseReason("");
+      await reload();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "تعذّر عكس الجرد");
+    } finally {
+      setReversing(false);
     }
   };
 
@@ -318,6 +344,16 @@ export default function StockCountsPage() {
                                   اعتماد وترحيل الفروق
                                 </Button>
                               )}
+                              {s.status === "APPROVED" && canApprove && (
+                                <Button variant="outline-danger" size="sm" type="button" onClick={() => {
+                                    setReverseFor(s);
+                                    setReverseReason("");
+                                    setActionError(null);
+                                  }}
+                                >
+                                  عكس الجرد
+                                </Button>
+                              )}
                               {(s.status === "DRAFT" || s.status === "COUNTING" || s.status === "REVIEW") && canEdit && (
                                 <Button variant="outline-danger" size="sm" type="button" disabled={actions.busy(s.id, "cancel")} onClick={() => actions.act(s.id, "cancel")}
                                 >
@@ -392,7 +428,16 @@ export default function StockCountsPage() {
                           )}
                           {s.status === "APPROVED" && s.adjustment && (
                             <p className="muted small">
-                              رُحّلت الفروق في تسوية مخزون رقم {s.adjustment}.
+                              رُحّلت الفروق في تسوية مخزون رقم{" "}
+                              <Link to={`/retail/adjustments?search=${encodeURIComponent(s.adjustment_number ?? String(s.adjustment))}`}>
+                                {s.adjustment_number ?? s.adjustment}
+                              </Link>
+                              {" — "}حالة التسوية المرتبطة: {statusAr(s.adjustment_status)}
+                            </p>
+                          )}
+                          {s.status === "REVERSED" && (
+                            <p className="muted small">
+                              جلسة معكوسة: التسوية الناتجة وأرصدة التشغيلات رجعت لحالة ما قبل الاعتماد.
                             </p>
                           )}
                         </td>
@@ -409,6 +454,54 @@ export default function StockCountsPage() {
         أثناء العدّ تُقفل منتجات الجلسة في الفرع عن التسويات اليدوية الأخرى حتى الاعتماد أو الإلغاء.
       </p>
 
+      {reverseFor && (
+        <div className="erp-modal-backdrop" onClick={() => !reversing && setReverseFor(null)}>
+          <div
+            className="erp-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="reverse-count-title"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="erp-modal-head">
+              <div>
+                <h2 id="reverse-count-title">عكس جلسة الجرد</h2>
+                <p className="muted small">
+                  جلسة {reverseFor.number} — تُعكس التسوية رقم {reverseFor.adjustment_number ?? reverseFor.adjustment} وترجع أرصدة التشغيلات معها.
+                </p>
+              </div>
+            </div>
+            <form
+              className="form-col"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void reverse();
+              }}
+            >
+              <label className="field">
+                <span>سبب العكس (إلزامي)</span>
+                <textarea
+                  value={reverseReason}
+                  onChange={(e) => setReverseReason(e.target.value)}
+                  rows={3}
+                  maxLength={500}
+                  placeholder="مثال: عدّ خاطئ على التشغيلة أُعيد جردها من جديد"
+                />
+              </label>
+              <ErrorBox message={actionError} />
+              <div className="erp-modal-actions">
+                <Button variant="primary" type="submit" disabled={reversing}>
+                  {reversing ? "جارٍ العكس…" : "عكس الجرد"}
+                </Button>
+                <Button variant="primary" type="button" disabled={reversing} onClick={() => setReverseFor(null)}
+                >
+                  إلغاء
+                </Button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
       {approveFor && (
         <div className="erp-modal-backdrop" onClick={() => !approving && setApproveFor(null)}>
           <div

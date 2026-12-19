@@ -10,6 +10,7 @@ import {
   type ProductBatch,
   type ProductSerial,
   type SalesInvoice,
+  type WarehouseOption,
   type ZReport,
 } from "../api";
 import { useAuth } from "../auth";
@@ -122,6 +123,24 @@ export default function PosPage() {
   const pickedSession = openSessions.find((session) => String(session.id) === pickedSessionId);
   const openSession = pickedSession ?? (openSessions.length === 1 ? openSessions[0] : null);
 
+  // مخزن الصرف: الافتراضي للفرع، أو مخزن آخر لنفس الفرع. بلا اختيار
+  // يرحّل الخادم من الافتراضي — ووجود أرصدة في مخزن ثانٍ يجعل البيع منه ضروريًا.
+  const [warehouseId, setWarehouseId] = useState("");
+  const warehouses = useLoad<WarehouseOption[]>(
+    () => apiGet<WarehouseOption[]>(`/warehouses/warehouses/?company=${companyId}`),
+    [companyId],
+  );
+  const branchWarehouses = useMemo(
+    () =>
+      (warehouses.data ?? []).filter(
+        (w) =>
+          w.is_active !== false &&
+          !w.is_transit &&
+          (!openSession || String(w.branch) === String(openSession.branch)),
+      ),
+    [warehouses.data, openSession],
+  );
+
   const products = lookups.products.data ?? [];
   const searchResults = useMemo(() => {
     const q = search.trim();
@@ -159,6 +178,7 @@ export default function PosPage() {
         items: buildPosPreviewItems(cart),
         price_overrides: buildPriceOverrides(cart),
         invoice_discount: invoiceDiscount || 0,
+        warehouse: warehouseId ? Number(warehouseId) : null,
       })
         .then((data) => {
           if (cancelled) return;
@@ -433,6 +453,7 @@ export default function PosPage() {
         price_overrides: buildPriceOverrides(cart),
         payments,
         invoice_discount: invoiceDiscount || 0,
+        warehouse: warehouseId ? Number(warehouseId) : null,
       });
       // Receipt data with company header for printing.
       try {
@@ -517,6 +538,22 @@ export default function PosPage() {
               {" — "}الخزينة: <strong>{openSession.treasury_account_name ?? "—"}</strong>
               {" — "}رصيد الافتتاح: <strong>{fmtMoney(openSession.opening_balance)}</strong>
             </p>
+            {branchWarehouses.length > 1 && (
+              <div className="form-grid">
+                <label className="field">
+                  <span>مخزن الصرف</span>
+                  <select value={warehouseId} onChange={(e) => setWarehouseId(e.target.value)}>
+                    <option value="">المخزن الافتراضي للفرع</option>
+                    {branchWarehouses.map((w) => (
+                      <option key={w.id} value={String(w.id)}>
+                        {w.name}
+                        {w.is_default ? " (افتراضي)" : ""}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+            )}
             {canSell && (
               <div className="form-grid">
                 <label className="field">

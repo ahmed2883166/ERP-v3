@@ -12,6 +12,7 @@ from partners.models import Supplier
 from treasury.models import TreasuryAccount
 
 from .models import (
+    AssetAdjustmentReversal,
     Asset,
     AssetAdjustment,
     AssetCategory,
@@ -268,6 +269,10 @@ class AssetSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializ
         # مطلوبة في الطلب (التحقق يسبق create()).
         extra_kwargs = {
             "depreciation_start_date": {"required": False},
+            # الشاشة ترسل total_units: null لكل طريقة إهلاك غير وحدات الإنتاج،
+            # والموديل null=False بقيمة افتراضية صفر — فيُقبل null ويُحوَّل
+            # إلى صفر في to_internal_value بدل رفض الحفظ كله.
+            "total_units": {"required": False, "allow_null": True},
             "asset_account": {"required": False},
             "accumulated_depreciation_account": {"required": False},
             "depreciation_expense_account": {"required": False},
@@ -280,6 +285,14 @@ class AssetSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializ
         for _c, cost, salvage, life, _s in obj.units():
             total += monthly_amount(cost, salvage, life)
         return total
+
+    def to_internal_value(self, data):
+        attrs = super().to_internal_value(data)
+        if "total_units" in attrs and attrs["total_units"] is None:
+            # null صريح = «لا وحدات متوقعة» لغير طريقة وحدات الإنتاج: صفر،
+            # وهو نفسه default الموديل لو غاب الحقل أصلًا.
+            attrs["total_units"] = Decimal("0")
+        return attrs
 
     def validate(self, attrs):
         instance = getattr(self, "instance", None)
@@ -392,6 +405,23 @@ class AssetSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializ
                             "أنشئ السنة المالية أولًا أو صحّح التاريخ."
                         )
                     }
+                )
+        # طريقة وحدات الإنتاج بلا إجمالي وحدات: الأصل كان يُحفظ بإجمالي صفر
+        # ثم يفشل أول إهلاك برسالة خدمة متأخرة (services: «تحتاج إجمالي
+        # وحدات متوقعة أكبر من صفر»). التحقق هنا يسمّي الحقل وقت الحفظ.
+        # يُفحص عند الإنشاء أو عند تغيير الحقل/الطريقة: أصل قديم بإجمالي
+        # صفر يبقى قابلًا لتعديل اسمه، أو لإعادة إرسال طريقته نفسها بلا تغيير.
+        method_changed = (
+            instance is not None
+            and "depreciation_method" in attrs
+            and attrs["depreciation_method"] != instance.depreciation_method
+        )
+        if instance is None or "total_units" in attrs or method_changed:
+            method = attrs.get("depreciation_method", getattr(instance, "depreciation_method", None))
+            units = attrs.get("total_units", getattr(instance, "total_units", None))
+            if method == Asset.Method.UNITS_OF_PRODUCTION and (units is None or Decimal(str(units)) <= 0):
+                raise serializers.ValidationError(
+                    {"total_units": "أدخل إجمالي الوحدات المتوقعة — طريقة وحدات الإنتاج تحتاج رقمًا أكبر من صفر."}
                 )
         return attrs
 
@@ -1230,6 +1260,43 @@ class AssetReversalDateSerializer(CompanyScopedRelatedFieldsMixin, serializers.S
     """تاريخ عكس اختياري (وإلا تاريخ اليوم) — يقبل "" كما ترسله الشاشة."""
 
     reversal_date = BlankableDateField()
+
+
+class AssetAdjustmentReversalSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """عكس تعديل قيمة أصل: سبب إلزامي وتاريخ عكس اختياري."""
+
+    reason = serializers.CharField(max_length=255, allow_blank=False, trim_whitespace=True)
+    event_date = BlankableDateField()
+
+
+class AssetAdjustmentReversalDocumentSerializer(serializers.ModelSerializer):
+    """مستند عكس تعديل قيمة أصل — للعرض بعد الإنشاء (لا للحمولة)."""
+
+    journal_entry_number = serializers.CharField(source="journal_entry.number", read_only=True)
+    reversal_journal_number = serializers.SerializerMethodField()
+    kind = serializers.CharField(source="adjustment.kind", read_only=True)
+
+    class Meta:
+        model = AssetAdjustmentReversal
+        fields = (
+            "id",
+            "adjustment",
+            "asset",
+            "component",
+            "status",
+            "event_date",
+            "amount",
+            "reason",
+            "kind",
+            "journal_entry",
+            "journal_entry_number",
+            "reversal_journal",
+            "reversal_journal_number",
+            "created_at",
+        )
+
+    def get_reversal_journal_number(self, obj):
+        return obj.reversal_journal.number if obj.reversal_journal_id else None
 
 
 class AssetInsuranceClaimCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):

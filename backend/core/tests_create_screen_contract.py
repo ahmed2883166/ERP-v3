@@ -641,6 +641,15 @@ NOT_SENT = {
     },
     ("logistics/index.tsx", "OwnerSettlementCreateSerializer"): {
         "notes": "ملاحظات التسوية تُضاف بعد إنشائها من صفحة التسوية.",
+        "allow_partial_deductions": (
+            "تأكيد الخصم الجزئي يُرسل كترويسة X-Confirm-Partial-Deductions من غلاف الطلب الموحّد "
+            "(frontend/src/api.ts — CONFIRM_HEADERS) بعد نافذة التأكيد التي تعرض بنود النقص، لا كحقل في الحمولة؛ "
+            "والخادم يقرأ الترويسة في _partial_deductions_allowed."
+        ),
+        "deduction_priority": (
+            "ترتيب الخصم الافتراضي في الخادم (مطالبات ← عهد ← دفعات) هو المعتمد، وشاشة التسوية لا تعرض اختيار "
+            "ترتيب؛ الترتيب الصريح متاح عبر الـAPI لمن يحتاجه."
+        ),
     },
     ("logistics/index.tsx", "InsuranceReleaseCreateSerializer"): {
         "branch": "الفرع يُشتق من مستخدم الإنشاء في الخادم (الخدمة تفرضه).",
@@ -686,6 +695,10 @@ NOT_SENT = {
     },
     ("cheques/Cheques.tsx", "ChequeCreateSerializer"): {
         "related_invoice_id": "ربط الشيك بالفاتورة يتم من إجراء التوريد/التحصيل، لا عند إنشاء الشيك.",
+        "replaces": (
+            "الاستبدال إجراء مستقل على الشيك المرتد (POST /cheques/{id}/replace/) ينشئ الورقة البديلة، "
+            "لا حقل في فورم الشيك الجديد؛ الحقل يخدم تسجيل ورقة بديلة مباشرة عبر الـAPI."
+        ),
     },
 }
 

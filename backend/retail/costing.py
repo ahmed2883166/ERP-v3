@@ -221,6 +221,18 @@ def _post_cost_variance_journal(
             {"account": variance, "branch": branch, "debit": magnitude, "credit": Decimal("0")},
             {"account": inventory, "branch": branch, "debit": Decimal("0"), "credit": magnitude},
         ]
+    from accounting.models import JournalEntry
+
+    # معرّف مميّز لكل قيد فرق: مستند ببندين لنفس الصنف (تحويل متعدد
+    # البنود) كان يولّد قيدين بنفس source_id، فيتخطى العكس أحدهما
+    # ويفلت فرقه بلا عكس. الأول يبقى بالصيغة القديمة (توافقًا مع
+    # القيود القائمة)، والتالي يأخذ لاحقة #2 وهكذا.
+    base = f"{source_type}:{source_id}:{product.pk}"
+    candidate = base[:64]
+    suffix = 1
+    while JournalEntry.objects.filter(company=company, source_type="stock_cost_variance", source_id=candidate).exists():
+        suffix += 1
+        candidate = base[:60] + f"#{suffix}"
     entry = post_journal(
         company=company,
         entry_date=entry_date or timezone.localdate(),
@@ -228,7 +240,7 @@ def _post_cost_variance_journal(
             f"فرق تكلفة صرف {product.name}: {quantity} × {unit_cost} مقابل قيمة مخزون فعلية أقل بمقدار {magnitude}"
         ),
         source_type="stock_cost_variance",
-        source_id=f"{source_type}:{source_id}:{product.pk}"[:64],
+        source_id=candidate,
         lines=lines,
         created_by=created_by,
         branch=branch,
@@ -922,6 +934,7 @@ def consume_stock_detail(
     created_by=None,
     warehouse=None,
     location=None,
+    allow_inactive_warehouse=False,
     batch=None,
     movement_date=None,
 ):
@@ -943,6 +956,7 @@ def consume_stock_detail(
         created_by=created_by,
         warehouse=warehouse,
         location=location,
+        allow_inactive_warehouse=allow_inactive_warehouse,
         batch=batch,
         movement_date=movement_date,
     )
@@ -2090,6 +2104,20 @@ def apply_nrv_write_down(
         raise ValueError(
             f"صافي القيمة البيعية ({nrv}) لا يقل عن تكلفة مخزون {product.name} الحالية — لا يوجد تخفيض لتسجيله."
         )
+    # تكلفة التشغيلة تُخفَّض مع الطبقات/المتوسط: تسوية الزيادة اللاحقة على
+    # نفس التشغيلة تُقيَّم بـProductBatch.unit_cost، فبقاؤه على تكلفة ما قبل
+    # التخفيض يعيد قيمة مخزون أعلى من صافي القيمة البيعية (وبعكس قيد NRV).
+    from .models import ProductBatch
+
+    snapshot["batches"] = []
+    for batch in ProductBatch.objects.select_for_update().filter(
+        company=company, branch=branch, product=product, quantity__gt=0
+    ):
+        if batch.unit_cost <= nrv:
+            continue
+        snapshot["batches"].append({"batch_id": batch.pk, "old_unit_cost": str(batch.unit_cost)})
+        batch.unit_cost = nrv
+        batch.save(update_fields=["unit_cost"])
     _log_movement(
         company=company,
         branch=branch,
@@ -2166,6 +2194,23 @@ def restore_nrv_write_down(*, company, branch, product, snapshot, nrv_per_unit) 
             stock.save(update_fields=["average_cost", "average_cost_initialized"])
     else:
         raise ValueError("لقطة التقييم غير صالحة — لا يمكن عكس التخفيض.")
+    # إعادة تكلفة التشغيلات كما كانت قبل التخفيض: تخفيض NRV خفّض
+    # ProductBatch.unit_cost أيضًا، فبقاؤه على NRV بعد العكس يعيد قيمة
+    # مخزون أقل من الحقيقية في تسويات الزيادة اللاحقة.
+    from .models import ProductBatch
+
+    for entry in snapshot.get("batches", []):
+        batch = (
+            ProductBatch.objects.select_for_update()
+            .filter(pk=entry["batch_id"], company=company, branch=branch, product=product)
+            .first()
+        )
+        if batch is None:
+            raise ValueError("تشغيلة من لقطة التقييم لم تعد موجودة — لا يمكن عكس التخفيض بدقة.")
+        if batch.unit_cost != nrv:
+            raise ValueError(f"تغيّرت تكلفة تشغيلة من {product.name} بعد التقييم — لا يمكن عكس التخفيض بدقة.")
+        batch.unit_cost = Decimal(str(entry["old_unit_cost"]))
+        batch.save(update_fields=["unit_cost"])
 
 
 def _distribute_amount_over_layers(layers, amount):

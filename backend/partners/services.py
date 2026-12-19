@@ -115,6 +115,36 @@ def _validate_payment_term_company(company, fields):
         raise ValueError("شرط السداد تابع لشركة أخرى.")
 
 
+def _opening_entry_date(company, opening_date):
+    """تاريخ قيد الرصيد الافتتاحي: يُمرَّر صراحةً وإلا اليوم.
+
+    الرصيد الافتتاحي كان يُرحَّل دائمًا بتاريخ اليوم (M-001)، فعميل قديم له
+    رصيد منذ بداية السنة يظهر في الدفاتر بتاريخ فتح الملف: تقارير الأعمار
+    والحركة تحمّل الرصيد على شهر خاطئ. الآن يُقبل تاريخ صريح (لا مستقبلي،
+    وداخل فترة محاسبية مفتوحة) ويُستخدم تاريخًا لقيد الافتتاحي.
+    """
+    if opening_date in (None, ""):
+        return timezone.localdate()
+    if isinstance(opening_date, datetime.datetime):
+        day = opening_date.date()
+    elif isinstance(opening_date, datetime.date):
+        day = opening_date
+    elif isinstance(opening_date, str) and opening_date.strip():
+        try:
+            day = datetime.date.fromisoformat(opening_date.strip()[:10])
+        except ValueError as exc:
+            raise ValueError("تاريخ الرصيد الافتتاحي غير صحيح.") from exc
+    else:
+        raise ValueError("تاريخ الرصيد الافتتاحي غير صحيح.")
+    if day > timezone.localdate():
+        raise ValueError("تاريخ الرصيد الافتتاحي لا يمكن أن يكون في المستقبل.")
+    from accounting.services import period_open_for
+
+    if not period_open_for(company, day):
+        raise ValueError(f"تاريخ الرصيد الافتتاحي ({day}) خارج فترة محاسبية مفتوحة — اختر تاريخًا داخل فترة مفتوحة.")
+    return day
+
+
 @transaction.atomic
 @audited(
     action="create",
@@ -125,7 +155,7 @@ def _validate_payment_term_company(company, fields):
     label_field="name",
     details=opening_balance_created,
 )
-def create_customer_with_opening(*, company: Company, name, opening_balance=Decimal("0"), **fields):
+def create_customer_with_opening(*, company: Company, name, opening_balance=Decimal("0"), opening_date=None, **fields):
     """عميل + قيد افتتاحي: مدين العملاء (1100) / دائن رصيد افتتاحي (3100)."""
     from .models import Customer
 
@@ -149,7 +179,7 @@ def create_customer_with_opening(*, company: Company, name, opening_balance=Deci
         )
         post_journal(
             company=company,
-            entry_date=timezone.localdate(),
+            entry_date=_opening_entry_date(company, opening_date),
             description=f"رصيد افتتاحي — عميل {name}",
             lines=lines,
             source_type="customer_opening",
@@ -168,7 +198,7 @@ def create_customer_with_opening(*, company: Company, name, opening_balance=Deci
     label_field="name",
     details=opening_balance_created,
 )
-def create_supplier_with_opening(*, company: Company, name, opening_balance=Decimal("0"), **fields):
+def create_supplier_with_opening(*, company: Company, name, opening_balance=Decimal("0"), opening_date=None, **fields):
     """مورّد + قيد افتتاحي: مدين رصيد افتتاحي (3100) / دائن الموردون (2000)."""
     from .models import Supplier
 
@@ -191,7 +221,7 @@ def create_supplier_with_opening(*, company: Company, name, opening_balance=Deci
         )
         post_journal(
             company=company,
-            entry_date=timezone.localdate(),
+            entry_date=_opening_entry_date(company, opening_date),
             description=f"رصيد افتتاحي — مورّد {name}",
             lines=lines,
             source_type="supplier_opening",

@@ -8,12 +8,14 @@ import datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from django.db import transaction
+from django.db.models import DecimalField, ExpressionWrapper, F
 from django.db.models import Q as models_Q
 from django.db.models import Sum as models_Sum
 from django.utils import timezone
 
 from accounting.services import (
     EFFECTIVE_STATUSES,
+    NegativeTreasuryConfirmationRequired,
     effective_linked_journal_q,
     entry_active_as_of,
     get_account,
@@ -25,6 +27,7 @@ from accounting.services import (
     treasury_journal_is_effective,
 )
 from audit.services import log_action, log_model_change
+from core.confirmations import negative_treasury_confirmed
 from core.models import Branch
 from core.permissions import assert_document_branch
 from core.numbering import assign_number, assert_not_before_last_numbered, display_number
@@ -38,7 +41,6 @@ from .costing import (
     allocate_breakdown,
     allocate_by_ratio,
     apply_nrv_write_down,
-    consume_stock,
     consume_stock_at_cost,
     consume_stock_detail,
     consume_stock_layers,
@@ -120,11 +122,35 @@ def remaining_sales_return_line_quantities(invoices):
         else:
             key = (record["sales_return__sales_invoice_id"], record["product_id"])
             legacy[key] = legacy.get(key, zero) + record["total"]
+    # بنود الخدمة تُردّ بالمال لا بالوحدات (سقف الترحيل قيمة — M-094)،
+    # فحساب المتبقي لها بالكمية كان يعطي صفرًا بعد أول مرتجع جزئي ويوهم
+    # المستخدم أن البند استُنفد بينما الترحيل يقبل الباقي. المتبقي لها
+    # كميتها الكاملة ما دامت قيمة المرتجعات المرحّلة أقل من قيمة البند.
+    service_value = {}
+    value_records = (
+        _posted_return_lines_for_invoices([inv.pk for inv in posted])
+        .filter(sales_return__company_id=posted[0].company_id, invoice_line__isnull=False)
+        .values("invoice_line_id")
+        .annotate(
+            total=models_Sum(
+                ExpressionWrapper(
+                    F("quantity") * F("unit_price"), output_field=DecimalField(max_digits=18, decimal_places=4)
+                )
+            )
+        )
+    )
+    for record in value_records:
+        service_value[record["invoice_line_id"]] = record["total"] or zero
     remaining = {}
     for invoice in posted:
         # القديم قد يربط الفاتورة والصنف فقط، بلا سطر أو تشغيلة. اخصم تلك
         # الكمية مرة واحدة من المتبقي للصنف، على أقدم سطر أولًا.
         for line in sorted(invoice.lines.all(), key=lambda line: line.pk):
+            if line.product.is_service:
+                line_value = Decimal(str(line.quantity)) * Decimal(str(line.unit_price or 0))
+                returned_value = service_value.get(line.pk, zero)
+                remaining[line.pk] = zero if line_value and returned_value >= line_value else line.quantity
+                continue
             available = max(zero, line.quantity - linked.get(line.pk, zero))
             key = (invoice.pk, line.product_id)
             subtract = min(available, legacy.get(key, zero))
@@ -223,6 +249,11 @@ def compute_doc_totals(lines, invoice_discount=Decimal("0")):
     الخصم على مستوى المستند يوزَّع على البنود بنسبة كل بند من الإجمالي،
     والضريبة تُحسب على صافي كل بند بعد حصته من الخصم.
     يعيد (subtotal, discount_total, tax_total, total).
+
+    دلالة الحقول موحدة في كل مستندات البيع (فاتورة/مرتجع/أمر/عرض):
+    subtotal = مجموع إجماليات البنود بعد خصم البند وقبل خصم المستند،
+    discount_total = خصم المستند وحده، وخصم البنود يُقرأ من
+    line_discount_total(document).
     """
     subtotal = Decimal("0")
     for line in lines:
@@ -473,6 +504,45 @@ def _sales_return_cash_refund_room(company, sales_return) -> Decimal:
         effective_linked_journal_q("receipt__treasury_transaction__journal_entry")
     ).aggregate(total=Sum(Coalesce(F("settled_base"), F("amount"))))["total"] or Decimal("0")
     advances = CustomerAdvanceAllocation.objects.filter(invoice=invoice).filter(
+        effective_linked_journal_q("journal_entry")
+    ).aggregate(total=Sum(Coalesce(F("settled_base"), F("amount"))))["total"] or Decimal("0")
+    collected = min(owed, direct + stored + advances)
+    # ردود نقدية سابقة على نفس الفاتورة تستهلك السقف (وإلا تكرر الرد).
+    already_refunded = SalesReturn.objects.filter(
+        company=company,
+        sales_invoice=invoice,
+        status=SalesReturn.Status.POSTED,
+        treasury_account__isnull=False,
+        refund_cash_amount__isnull=False,
+    ).exclude(pk=sales_return.pk).aggregate(total=Sum("refund_cash_amount"))["total"] or Decimal("0")
+    return max(Decimal("0"), (collected - already_refunded)).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def _sales_return_cash_collected(company, sales_return) -> Decimal:
+    """النقد المحصَّل فعلًا على الفاتورة الأصلية ناقص ما رُدّ نقدًا قبلها.
+
+    "محصّل" = الدفعات المباشرة + تخصيصات الإيصالات + تخصيصات الدفعات
+    المقدمة، بسقف مستحق الفاتورة الأصلي (صافي خصم المنبع). بلا هذا
+    السقف كان رد فاتورة آجلة لم تُحصّل يخرج نقدًا ويترك 1100 مدينًا
+    بالثمن كاملًا.
+    """
+    from django.db.models import F, Sum
+    from django.db.models.functions import Coalesce
+
+    invoice = sales_return.sales_invoice if sales_return.sales_invoice_id else None
+    if invoice is None:
+        return Decimal("0")
+    owed = (invoice.total - (invoice.wht_amount or Decimal("0"))).quantize(CENT, rounding=ROUND_HALF_UP)
+    # النقدي وحده يحدّ الرد النقدي: فاتورة مختلطة (400 نقدي + 600 بنك) كان
+    # سقفها 1000 فيُرد كاملها نقدًا من الدرج مقابل تحصيل بنكي — نقد خرج ولم
+    # يدخل. البنك يرد على حسابه لا من درج الوردية.
+    direct = SalesPayment.objects.filter(invoice=invoice, treasury_account__kind="CASH").aggregate(total=Sum("amount"))[
+        "total"
+    ] or Decimal("0")
+    stored = ReceiptAllocation.objects.filter(invoice=invoice, receipt__treasury_account__kind="CASH").filter(
+        effective_linked_journal_q("receipt__treasury_transaction__journal_entry")
+    ).aggregate(total=Sum(Coalesce(F("settled_base"), F("amount"))))["total"] or Decimal("0")
+    advances = CustomerAdvanceAllocation.objects.filter(invoice=invoice, advance__treasury_account__kind="CASH").filter(
         effective_linked_journal_q("journal_entry")
     ).aggregate(total=Sum(Coalesce(F("settled_base"), F("amount"))))["total"] or Decimal("0")
     collected = min(owed, direct + stored + advances)
@@ -1746,6 +1816,22 @@ def _sync_invoice_payments(invoice: SalesInvoice):
 # ---------------------------------------------------------------------------
 
 
+def _lock_sales_invoice(invoice: SalesInvoice) -> SalesInvoice:
+    """إعادة جلب الفاتورة مقفولة داخل المعاملة الحالية.
+
+    القرار (اعتماد/رفض) يقرأ الحالة ثم يكتبها؛ بلا قفل يقرأ الاثنان
+    PENDING فيفوز آخر حفظ ولو كان القرار الأول قد سُجِّل في التدقيق.
+    """
+    if invoice.pk is None:
+        return invoice
+    locked = SalesInvoice.objects.select_for_update().get(pk=invoice.pk)
+    # نسخ الصف المقفل على الكائن نفسه: المستدعي (الواجهة) يسلّم الكائن
+    # ذاته في الرد، فإعادة كائن جديد تُظهر حالة قديمة بعد القرار.
+    invoice.__dict__.update(locked.__dict__)
+    invoice._state.fields_cache.clear()
+    return invoice
+
+
 def _require_approver(user, company):
     """التحقق أن المستخدم مدير/محاسب يملك retail:approve."""
     if user is None or not getattr(user, "pk", None):
@@ -1783,6 +1869,10 @@ def submit_sales_invoice(invoice: SalesInvoice, *, user=None) -> SalesInvoice:
 @transaction.atomic
 def approve_sales_invoice(invoice: SalesInvoice, *, user=None) -> SalesInvoice:
     """اعتماد فاتورة بانتظار الاعتماد — المدير/المحاسب فقط، وليس منشئها."""
+    # قفل الصف قبل قراءة الحالة: اعتماد ورفض متزامنان كانا يقرآن
+    # PENDING معًا ثم يكتب الثاني حالته فوق الأول، فيبقى القرار الأخير
+    # وسجل تدقيق بقرارين متناقضين على الفاتورة نفسها.
+    invoice = _lock_sales_invoice(invoice)
     if invoice.status != SalesInvoice.Status.PENDING_APPROVAL:
         raise ValueError("لا يمكن اعتماد فاتورة ليست بانتظار الاعتماد.")
     _require_approver(user, invoice.company)
@@ -1812,6 +1902,7 @@ def approve_sales_invoice(invoice: SalesInvoice, *, user=None) -> SalesInvoice:
 @transaction.atomic
 def reject_sales_invoice(invoice: SalesInvoice, *, user=None, reason="") -> SalesInvoice:
     """رفض فاتورة بانتظار الاعتماد — سبب الرفض إلزامي ويظهر للموظف."""
+    invoice = _lock_sales_invoice(invoice)
     if invoice.status != SalesInvoice.Status.PENDING_APPROVAL:
         raise ValueError("لا يمكن رفض فاتورة ليست بانتظار الاعتماد.")
     _require_approver(user, invoice.company)
@@ -1991,6 +2082,9 @@ def check_credit_limit(invoice: SalesInvoice, *, allow_over_limit=False, actor=N
     القاعدة: حد الائتمان صفر يعني بلا حد. التجاوز مرفوض افتراضيًا؛
     والتجاوز الصريح (allow_over_limit) مسموح فقط من المدير المعتمِد
     (الواجهة تتحقق من صلاحية retail:approve) ويُسجَّل في التدقيق.
+
+    الدفعات المقدمة القابلة للاستهلاك التلقائي تُخصم من التعرض: الترحيل
+    يُسوّيها مع 2140 بعد الفحص، فحسابها هنا يجعل الفحص يطابق ما سيُقيَّد.
     """
     if invoice.payment_method != SalesInvoice.PaymentMethod.CREDIT:
         return
@@ -2032,12 +2126,50 @@ def check_credit_limit(invoice: SalesInvoice, *, allow_over_limit=False, actor=N
             return
         raise ValueError(
             f"تجاوز حد الائتمان للعميل {customer.name}: المستحق الحالي "
-            f"{outstanding} + الفاتورة {invoice.total} = {new_total} "
+            f"{outstanding} + الفاتورة {net_invoice} = {new_total} "
             f"يتجاوز الحد {customer.credit_limit}."
         )
 
 
 @transaction.atomic
+def assert_discount_authorized(invoice: SalesInvoice, *, created_by=None) -> None:
+    """بوابة الخصم عند الترحيل: الخصم الكلي (بنود + مستند) فوق حد الإعداد
+    يحتاج صلاحية اعتماد المبيعات (retail:approve) أو طلب اعتماد مالي معتمد.
+
+    الفحص في المسلسل يرى الطلب لحظة الحفظ فقط؛ تقليص كميات البنود بعد ضبط
+    خصم المستند (أو تعديل بنود لاحق) يرفع النسبة الفعلية بلا مرور على أي
+    فحص. هنا يُحسب الخصم من المستند كما هو الآن، قبل أي قيد أو صرف مخزون.
+    """
+    from accounting.models import AccountingSettings
+    from approvals.models import FinancialApprovalRequest
+    from approvals.services import discount_approval_exists, sales_invoice_discount
+
+    limit = (
+        AccountingSettings.objects.filter(company=invoice.company)
+        .values_list("max_line_discount_pct", flat=True)
+        .first()
+    )
+    if limit is None:
+        limit = Decimal("10")
+    pct, amount = sales_invoice_discount(invoice)
+    if pct <= limit:
+        return
+    approver = invoice.created_by if invoice.created_by_id else created_by
+    if approver is not None:
+        from permissions.services import user_has_permission
+
+        if user_has_permission(approver, invoice.company, "retail", "approve"):
+            return
+    if discount_approval_exists(
+        invoice.company, FinancialApprovalRequest.DocType.SALES_INVOICE, invoice.pk, pct, amount
+    ):
+        return
+    raise ValueError(
+        f"خصم الفاتورة {pct}% يتجاوز الحد {limit}% — يحتاج صلاحية اعتماد المبيعات (retail:approve) "
+        "أو طلب اعتماد مالي معتمدًا يغطيه قبل الترحيل."
+    )
+
+
 def post_sales_invoice(
     invoice: SalesInvoice, *, created_by=None, pos=False, allow_over_limit=False, warehouse=None, location=None
 ) -> SalesInvoice:
@@ -2086,6 +2218,20 @@ def post_sales_invoice(
     lines = list(invoice.lines.select_related("product").all())
     if not lines:
         raise ValueError("الفاتورة بلا بنود.")
+    # مخزن الصرف: المحدد على الفاتورة (أو الوسيط)، وإلا المخزن الافتراضي
+    # لمحرك التكلفة. مخزن محدد يُتحقق منه هنا، ويُرفض الترحيل لو لم يكفِ
+    # رصيده — بلا سحب صامت من مخزن آخر.
+    if warehouse is None and invoice.warehouse_id:
+        warehouse = invoice.warehouse
+    if warehouse is not None:
+        if (
+            warehouse.company_id != invoice.company_id
+            or invoice.branch_id is None
+            or warehouse.branch_id != invoice.branch_id
+        ):
+            raise ValueError("مخزن الصرف لا يتبع فرع الفاتورة وشركتها.")
+        if not warehouse.is_active:
+            raise ValueError(f"المخزن {warehouse.code} غير نشط.")
     # خصم المنبع آجل فقط — بوابة خدمة أيضًا لمن أُنشئت فاتورته خارج
     # المسلسل: غير الآجل يُحصَّل كاملًا فلا مكان للخصم في قيده.
     if invoice.payment_method != SalesInvoice.PaymentMethod.CREDIT and (invoice.wht_rate or Decimal("0")) > 0:
@@ -2098,6 +2244,8 @@ def post_sales_invoice(
         ):
             raise ValueError("بند إضافة/خصم لا يخص عميل الفاتورة أو حسابه تابع لشركة أخرى أو غير نشط.")
     compute_invoice_totals(invoice)
+    # بوابة الخصم على أرقام المستند الحالية — قبل أي خصم مخزون أو قيد.
+    assert_discount_authorized(invoice, created_by=created_by)
     from approvals.models import FinancialApprovalRequest
     from approvals.services import assert_approval_gate
 
@@ -2123,6 +2271,7 @@ def post_sales_invoice(
     # من المخزون كالمعتاد (تكلفته من 1200).
     from .tracking import (
         consume_batch,
+        pick_batch_fefo,
         sell_serials,
         validate_batch_for_sale,
         validate_serials_for_sale,
@@ -2174,6 +2323,19 @@ def post_sales_invoice(
         if qty_to_consume > 0:
             tracking = line.product.tracking_mode
             if tracking == Product.TrackingMode.BATCH:
+                if line.batch_id is None:
+                    # بند بلا تشغيلة: FEFO — أقدم تشغيلة سارية بتاريخ المستند
+                    # تكفي الكمية. البند يحمل تشغيلة واحدة، فما لا تكفيه
+                    # تشغيلة واحدة يُرفض برسالة تسمّي التشغيلات (لا شقّ صامت
+                    # للبند ولا صرف من تشغيلة منتهية).
+                    line.batch = pick_batch_fefo(
+                        company=invoice.company,
+                        branch=invoice.branch,
+                        product=line.product,
+                        quantity=qty_to_consume,
+                        on_date=invoice.invoice_date,
+                    )
+                    line.save(update_fields=["batch"])
                 validate_batch_for_sale(
                     line.batch,
                     product=line.product,
@@ -2190,6 +2352,15 @@ def post_sales_invoice(
                     raise ValueError(
                         f"عدد السيريالات للمنتج {line.product.name} "
                         f"({len(serial_rows)}) لا يساوي الكمية ({qty_to_consume})."
+                    )
+            # مخزن محدد صراحةً: الرصيد يُقرأ من مخزنه هو لا من إجمالي
+            # الفرع — والرسالة تسمّي المخزن بدل رفض مبهم من محرك التكلفة.
+            if warehouse is not None:
+                available = _warehouse_quantity(invoice.company, invoice.branch, line.product, warehouse)
+                if available < qty_to_consume:
+                    raise ValueError(
+                        f"رصيد المخزن {warehouse.code} من {line.product.name} غير كافٍ "
+                        f"(المتاح {available}، المطلوب {qty_to_consume}) — اختر مخزنًا آخر أو رصّد الكمية."
                     )
             cogs, breakdown = consume_stock_detail(
                 company=invoice.company,
@@ -2555,6 +2726,13 @@ def _batch_has_cost_layers(company, branch, product, batch) -> bool:
     return StockCostLayer.objects.filter(
         company=company, branch=branch, product=product, batch=batch, quantity__gt=0
     ).exists()
+
+
+def _warehouse_quantity(company, branch, product, warehouse) -> Decimal:
+    """رصيد منتج في مخزن بعينه (مجموع صفوفه — صف واحد عادةً)."""
+    return Stock.objects.filter(company=company, branch=branch, product=product, warehouse=warehouse).aggregate(
+        total=models_Sum("quantity")
+    )["total"] or Decimal("0")
 
 
 def _invoice_returns(invoice: SalesInvoice):
@@ -3166,6 +3344,23 @@ def pos_sale(
             ],
         },
     )
+    if overriding and created_by is not None:
+        # نقطة البيع: تعديل السعر/الخصم يمرّ بصلاحية retail:approve، فالاعتماد
+        # هنا قرار شخص معلوم لا مسار تلقائي — يُسجَّل باسمه صريحًا (ولو كان هو
+        # منشئ الفاتورة) بدل أن يظهر المستند «اعتمده منشئه» بلا فاعل.
+        invoice.approved_by = created_by
+        invoice.approved_at = timezone.now()
+        invoice.save(update_fields=["approved_by", "approved_at"])
+        log_action(
+            user=created_by,
+            company=company,
+            action="approve",
+            resource_type="sales_invoice",
+            object_id=invoice.pk,
+            branch=getattr(invoice, "branch", None),
+            label=display_number(invoice),
+            details={"source": "pos_override", "self_approved": True, "total": str(invoice.total)},
+        )
     return post_sales_invoice(invoice, created_by=created_by, pos=True, warehouse=warehouse, location=location)
 
 
@@ -3717,9 +3912,36 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
     # بنود المرتجع الحالي على بند الفاتورة نفسه تُجمَع: سطران بـ2 على بند
     # مباعه 2 كانا يمرّان كلٌّ على حدة فيُرد 4 من 2 (A8).
     requested_by_invoice_line = {}
+    requested_value_by_invoice_line = {}
     for line in lines:
         if line.invoice_line_id:
             invoice_line = locked_invoice_lines.get(line.invoice_line_id) or line.invoice_line
+            if line.product.is_service:
+                # بند الخدمة يُجمَّع في الفاتورة بكمية ١ ومبلغ كلي (أجرة وخامات
+                # على نسبة ضريبة واحدة)، فسقف الكمية كان يستهلكه أول مرتجع
+                # جزئي ويُرفض الثاني رغم أن قيمته أقل من المتبقي (مرتجعان
+                # بقيمة ٣٠٠ و٢٠٠ على بند ٥٠٠ مستحيلان). الخدمة تُردّ بالمال
+                # لا بالوحدات — نفس القاعدة المكتوبة في سقف المنتج أعلاه —
+                # فالسقف هنا قيمة: (كمية × سعر) للمرتجعات المرحّلة + هذا
+                # المرتجع ≤ قيمة البند الأصلية (M-094).
+                prior_value = SalesReturnLine.objects.filter(
+                    invoice_line=line.invoice_line,
+                    sales_return__status=SalesReturn.Status.POSTED,
+                ).aggregate(
+                    total=_Sum(ExpressionWrapper(F("quantity") * F("unit_price"), output_field=DecimalField()))
+                )["total"] or Decimal("0")
+                this_value = Decimal(str(line.quantity)) * Decimal(str(line.unit_price or 0))
+                requested_value_by_invoice_line[line.invoice_line_id] = (
+                    requested_value_by_invoice_line.get(line.invoice_line_id, Decimal("0")) + this_value
+                )
+                line_cap = Decimal(str(invoice_line.quantity)) * Decimal(str(invoice_line.unit_price))
+                if prior_value + requested_value_by_invoice_line[line.invoice_line_id] > line_cap:
+                    raise ValueError(
+                        f"قيمة المرتجع من {line.product.name} "
+                        f"({prior_value + requested_value_by_invoice_line[line.invoice_line_id]}) "
+                        f"تتجاوز قيمة البند المباع ({line_cap})."
+                    )
+                continue
             returned_so_far = SalesReturnLine.objects.filter(
                 invoice_line=line.invoice_line,
                 sales_return__status=SalesReturn.Status.POSTED,
@@ -3976,7 +4198,23 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
     # الخزينة وتُبقي 1100 مدينًا بالثمن — العميل مطالب به والشركة ردّته.
     cash_refund = Decimal("0")
     if sales_return.treasury_account is not None and ar_decrease > 0:
-        cash_refund = min(ar_decrease, _sales_return_cash_refund_room(company, sales_return))
+        # الرد النقدي يطلع من الصندوق فعلًا ولا يتحوّل لرصيد مدين على 1100:
+        # عميل دفع بتحويل بنكي ورجع يطلب كاش لازم ياخد فلوسه، وإلا بقى مدينًا
+        # في كشفه وهو مستلمش حاجة. الحماية بوابة تأكيد صريح، لا تغيير طبيعة
+        # الرد: (١) رد نقدي أكبر من النقد المحصَّل على الفاتورة، و(٢) الصندوق
+        # هيبقى سالب (بوابة post_journal المركزية). أي واحدة منهم بلا تأكيد
+        # توقف الترحيل برد 409.
+        cash_refund = ar_decrease
+        collected_cash = _sales_return_cash_collected(company, sales_return)
+        if cash_refund > collected_cash and not negative_treasury_confirmed():
+            raise NegativeTreasuryConfirmationRequired(
+                [
+                    (
+                        "cash_refund_over_collected_cash",
+                        f"الرد النقدي {cash_refund} أكبر من النقد المحصَّل على الفاتورة {collected_cash}",
+                    )
+                ]
+            )
     if ar_decrease != 0:
         cash_part = cash_refund if ar_decrease > 0 else ar_decrease
         ar_part = ar_decrease - cash_part
@@ -4303,13 +4541,49 @@ def convert_quotation_to_order(quotation: SalesQuotation, *, created_by=None, br
     return order
 
 
+def _requested_order_lines(all_lines, line_quantities):
+    """بنود الأمر وكمياتها في هذه الفاتورة — كل المتبقي أو المطلوب جزئيًا.
+
+    يرفض بندًا لا يخص الأمر، وكمية صفرًا أو سالبة، وكمية تتجاوز المتبقي
+    غير المفوتر — فلا تُحجز كمية مرتين ولا تُفوتر أكثر مما أُمر به.
+    """
+    remaining = {line.pk: line.quantity - line.invoiced_quantity for line in all_lines}
+    if not line_quantities:
+        return [(line, remaining[line.pk]) for line in all_lines if remaining[line.pk] > 0]
+    requested = []
+    for line in all_lines:
+        if line.pk not in line_quantities:
+            continue
+        quantity = Decimal(str(line_quantities[line.pk])).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
+        if quantity <= 0:
+            raise ValueError("كمية التحويل الجزئي يجب أن تكون أكبر من صفر — احذف البند بدلًا من تصفيره.")
+        if quantity > remaining[line.pk]:
+            raise ValueError(
+                f"الكمية المطلوبة من {line.product.name} ({quantity}) أكبر من المتبقي غير المفوتر "
+                f"({remaining[line.pk]})."
+            )
+        requested.append((line, quantity))
+    unknown = set(line_quantities) - {line.pk for line in all_lines}
+    if unknown:
+        raise ValueError("بند التحويل لا يخص هذا الأمر.")
+    if not requested:
+        raise ValueError("حدد كمية لبند واحد على الأقل من بنود الأمر.")
+    return requested
+
+
 @transaction.atomic
-def convert_order_to_invoice(order: SalesOrder, *, created_by=None, invoice_date=None, branch=None) -> SalesInvoice:
+def convert_order_to_invoice(
+    order: SalesOrder, *, created_by=None, invoice_date=None, branch=None, line_quantities=None
+) -> SalesInvoice:
     """إنشاء فاتورة مسودة من أمر بيع — بالكميات غير المُفوترة فقط.
 
     لا ترحيل هنا (الفاتورة مسودة)، فلا ازدواج في القيد أو المخزون.
 
     branch: الفرع النشط للطلب (None = كل الفروع) — أمر فرع آخر مرفوض.
+    line_quantities: تحويل جزئي — {معرّف بند الأمر: الكمية المطلوبة}.
+    None أو فراغ = فوترة كل المتبقي (السلوك القديم). الكمية المطلوبة
+    لا تتجاوز المتبقي على البند، والبند غير المذكور لا يُفوتَر في هذه
+    الفاتورة، فتُفوتر بقية الكمية في تحويل لاحق.
     """
     assert_document_branch(order, branch, label="أمر البيع")
     # قفل صف الأمر: تحويلان متزامنان كانا يُنشئان فاتورتين لنفس الكمية.
@@ -4325,24 +4599,38 @@ def convert_order_to_invoice(order: SalesOrder, *, created_by=None, invoice_date
     remaining = [line for line in all_lines if line.quantity - line.invoiced_quantity > 0]
     if not remaining:
         raise ValueError("كل بنود الأمر مُفوترة بالفعل.")
+    requested = _requested_order_lines(all_lines, line_quantities)
     # خصم المستند على الأمر يوزَّع على الفواتير بنسبة قيمة ما فُوتر:
-    # حصة هذه الفاتورة = الخصم الكلي − حصة ما سبق فوترته (مقربة)،
-    # فمجموع حصص الفواتير يساوي خصم الأمر بالمليم بلا ازدواج ولا بقايا.
+    # حصة هذه الفاتورة = حصة الكمية المفوترة بعد هذه الفاتورة − حصة ما
+    # سبق فوترته (كلتاهما مقربة)، فمجموع حصص الفواتير يساوي خصم الأمر
+    # بالمليم بلا ازدواج ولا بقايا — في التحويل الكلي والجزئي سواء.
     # القيمة = إجمالي البند (بعد خصم البند) بنسبة الكمية المفوترة منه.
     order_discount = (order.discount_total or Decimal("0")).quantize(CENT, rounding=ROUND_HALF_UP)
     total_value = sum((line.line_total or Decimal("0") for line in all_lines), Decimal("0"))
-    before_value = sum(
-        (
-            (line.line_total or Decimal("0")) * min(line.invoiced_quantity, line.quantity) / line.quantity
-            for line in all_lines
-            if line.quantity
-        ),
-        Decimal("0"),
-    )
+
+    def _value_of(quantities):
+        return sum(
+            (
+                (line.line_total or Decimal("0")) * quantity / line.quantity
+                for line, quantity in quantities
+                if line.quantity
+            ),
+            Decimal("0"),
+        )
+
+    before_value = _value_of([(line, min(line.invoiced_quantity, line.quantity)) for line in all_lines])
+    after_value = before_value + _value_of(requested)
+
+    def _share(value):
+        if total_value <= 0 or order_discount <= 0:
+            return Decimal("0")
+        return min(
+            max((order_discount * value / total_value).quantize(CENT, rounding=ROUND_HALF_UP), Decimal("0")),
+            order_discount,
+        )
+
     if total_value > 0 and order_discount > 0:
-        prior_share = (order_discount * before_value / total_value).quantize(CENT, rounding=ROUND_HALF_UP)
-        prior_share = min(max(prior_share, Decimal("0")), order_discount)
-        discount_share = order_discount - prior_share
+        discount_share = _share(after_value) - _share(before_value)
     else:
         discount_share = order_discount
     invoice = SalesInvoice.objects.create(
@@ -4359,8 +4647,7 @@ def convert_order_to_invoice(order: SalesOrder, *, created_by=None, invoice_date
         discount_total_fc=discount_share,
         created_by=created_by,
     )
-    for line in remaining:
-        qty = line.quantity - line.invoiced_quantity
+    for line, qty in requested:
         SalesInvoiceLine.objects.create(
             invoice=invoice,
             product=line.product,
@@ -4371,7 +4658,7 @@ def convert_order_to_invoice(order: SalesOrder, *, created_by=None, invoice_date
             if line.quantity
             else Decimal("0"),
         )
-        line.invoiced_quantity = line.quantity
+        line.invoiced_quantity = min(line.invoiced_quantity + qty, line.quantity)
         line.save(update_fields=["invoiced_quantity"])
     apply_sales_invoice_adjustments(invoice)
     compute_invoice_totals(invoice)
@@ -5024,6 +5311,25 @@ def _batch_warehouse_quantities(*, company, branch, product, batch):
     return parts
 
 
+def _warehouse_id_or_none(warehouse_arg):
+    """معرّف المخزن من وسيط قد يكون كائنًا أو معرّفًا أو _NO_WAREHOUSE."""
+    if warehouse_arg is None or warehouse_arg is _NO_WAREHOUSE:
+        return None
+    return getattr(warehouse_arg, "pk", warehouse_arg)
+
+
+def _shortage_kind(adjustment):
+    """نوع حركة العجز: تلف مصنّف أم عجز جرد/تسوية.
+
+    تسوية نوعها DAMAGE عجزها تلف بضاعة، فيُوسم بذلك في دفتر الحركة
+    وتقارير التلف. أي نوع آخر يبقى ADJUSTMENT_LOSS كما كان — لا
+    يتغيّر سلوك الجرد والتسوية اليدوية.
+    """
+    if adjustment.kind == StockAdjustment.Kind.DAMAGE:
+        return StockMovement.Kind.DAMAGE
+    return StockMovement.Kind.ADJUSTMENT_LOSS
+
+
 def _consume_batch_shortage(*, adjustment, line, batch, parts, quantity, created_by=None, location=None):
     """عجز تشغيلة موزَّعة على أكثر من مخزن: يخصم من مخازن التشغيلة
     نفسها بنسبة كمياتها (أكبر البواقي) لا من المخزن الافتراضي.
@@ -5038,6 +5344,7 @@ def _consume_batch_shortage(*, adjustment, line, batch, parts, quantity, created
             f"({quantity}) — المتاح {available}."
         )
     total_cost = Decimal("0")
+    breakdown: list[dict] = []
     for warehouse_id, take in allocate_by_ratio(quantity, parts):
         warehouse_arg = _NO_WAREHOUSE if warehouse_id is None else warehouse_id
         if batch.unit_cost > 0:
@@ -5047,9 +5354,9 @@ def _consume_batch_shortage(*, adjustment, line, batch, parts, quantity, created
                 product=line.product,
                 quantity=take,
                 unit_cost=batch.unit_cost,
-                kind=StockMovement.Kind.ADJUSTMENT_LOSS,
+                kind=_shortage_kind(adjustment),
                 source_type="stock_adjustment",
-                source_id=adjustment.number,
+                source_id=str(adjustment.pk),
                 created_by=created_by,
                 warehouse=warehouse_arg,
                 location=location,
@@ -5058,25 +5365,35 @@ def _consume_batch_shortage(*, adjustment, line, batch, parts, quantity, created
                 entry_date=adjustment.adjustment_date,
                 movement_date=adjustment.adjustment_date,
             )
+            # صرف بتكلفة تشغيلة معروفة: الشريحة تُحفظ بالتكلفة والمخزن
+            # نفسهما (بلا طبقة أصلية) فيُرجعها العكس بنفس القيمة.
+            breakdown.append(
+                {
+                    "layer_id": None,
+                    "warehouse_id": _warehouse_id_or_none(warehouse_arg),
+                    "quantity": str(take),
+                    "unit_cost": str(batch.unit_cost),
+                }
+            )
         else:
-            cost = consume_stock(
+            cost, chunks = consume_stock_detail(
                 company=adjustment.company,
                 branch=adjustment.branch,
                 product=line.product,
                 quantity=take,
-                kind=StockMovement.Kind.ADJUSTMENT_LOSS,
+                kind=_shortage_kind(adjustment),
                 source_type="stock_adjustment",
-                source_id=adjustment.number,
+                source_id=str(adjustment.pk),
                 created_by=created_by,
                 warehouse=warehouse_arg,
                 location=location,
                 allow_inactive_warehouse=True,
                 batch=batch,
-                entry_date=adjustment.adjustment_date,
                 movement_date=adjustment.adjustment_date,
             )
+            breakdown.extend(chunks)
         total_cost += cost
-    return total_cost
+    return total_cost, breakdown
 
 
 def _consume_branch_shortage(*, adjustment, line, quantity, created_by=None):
@@ -5107,18 +5424,19 @@ def _consume_branch_shortage(*, adjustment, line, quantity, created_by=None):
     )
     remaining = quantity
     total_cost = Decimal("0")
+    breakdown: list[dict] = []
     for row in rows:
         if remaining <= 0:
             break
         take = min(row.quantity, remaining)
-        total_cost += consume_stock(
+        cost, chunks = consume_stock_detail(
             company=adjustment.company,
             branch=adjustment.branch,
             product=line.product,
             quantity=take,
-            kind=StockMovement.Kind.ADJUSTMENT_LOSS,
+            kind=_shortage_kind(adjustment),
             source_type="stock_adjustment",
-            source_id=adjustment.number,
+            source_id=str(adjustment.pk),
             created_by=created_by,
             warehouse=row.warehouse if row.warehouse_id is not None else _NO_WAREHOUSE,
             # تصحيح جرد لا حركة تشغيلية: رصيد مخزن عُطِّل بعد الاستلام
@@ -5128,8 +5446,10 @@ def _consume_branch_shortage(*, adjustment, line, quantity, created_by=None):
             # يناير تبقى حركاته في ديسمبر مع قيده.
             movement_date=adjustment.adjustment_date,
         )
+        total_cost += cost
+        breakdown.extend(chunks)
         remaining -= take
-    return total_cost
+    return total_cost, breakdown
 
 
 @transaction.atomic
@@ -5612,6 +5932,10 @@ def post_stock_adjustment(
         diff = line.counted_quantity - line.system_quantity
         if diff == 0:
             continue
+        # تسوية تلف شطب فقط: زيادة بضاعة في تسوية تلف تعني أن النوع
+        # اختير خطأً (تلف لا يُنشئ رصيدًا) — تُرفض بدل ترحيل زيادة مسمّاة تلفًا.
+        if diff > 0 and adjustment.kind == StockAdjustment.Kind.DAMAGE:
+            raise ValueError(f"تسوية التلف تشطب بضاعة ولا تُنشئ رصيدًا — بند {line.product.name} فيه زيادة ({diff}).")
         if diff < 0 and current_warehouse_qty is not None and -diff > current_warehouse_qty:
             raise ValueError(
                 f"عجز {line.product.name} ({-diff}) يتجاوز رصيد المخزن "
@@ -5640,12 +5964,17 @@ def post_stock_adjustment(
                     )
                 unit_cost = explicit_cost
             line.unit_cost = unit_cost
-            line.save(update_fields=["unit_cost"])
+            line.save(update_fields=["unit_cost", "warehouse"])
             # زيادة تشغيلة: تُستلم في مخزنها (أكبر كمية من التشغيلة)
             # لا في المخزن الافتراضي الذي قد لا تحمل طبقةً لها.
             gain_warehouse = resolved_wh
             if batch_parts:
                 gain_warehouse = _NO_WAREHOUSE if batch_parts[0][0] is None else batch_parts[0][0]
+            # batch_parts يحمل معرّفات مخازن لا كائنات (وresolved_wh كائن):
+            # الإسناد إلى warehouse يتطلب كائنًا، فالقيمة تُطبَّع إلى معرّف.
+            line.warehouse_id = (
+                None if gain_warehouse is _NO_WAREHOUSE else getattr(gain_warehouse, "pk", gain_warehouse)
+            )
             receive_stock(
                 company=adjustment.company,
                 branch=adjustment.branch,
@@ -5654,7 +5983,7 @@ def post_stock_adjustment(
                 unit_cost=unit_cost,
                 kind=StockMovement.Kind.ADJUSTMENT_GAIN,
                 source_type="stock_adjustment",
-                source_id=adjustment.number,
+                source_id=str(adjustment.pk),
                 created_by=created_by,
                 warehouse=gain_warehouse,
                 location=location,
@@ -5668,7 +5997,7 @@ def post_stock_adjustment(
         elif explicit_warehouse is None and locked_batch is not None and batch_parts:
             # عجز تشغيلة بلا مخزن محدد: من مخازن التشغيلة نفسها بنسبة
             # كمياتها — لا من المخزن الافتراضي.
-            cogs = _consume_batch_shortage(
+            cogs, breakdown = _consume_batch_shortage(
                 adjustment=adjustment,
                 line=line,
                 batch=locked_batch,
@@ -5678,16 +6007,22 @@ def post_stock_adjustment(
                 location=location,
             )
             line.unit_cost = (cogs / (-diff)).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
-            line.save(update_fields=["unit_cost"])
+            line.consumed_breakdown = breakdown
+            line.warehouse = None if resolved_wh is _NO_WAREHOUSE else resolved_wh
+            line.save(update_fields=["unit_cost", "consumed_breakdown", "warehouse"])
             loss_value += cogs
             if cogs:
                 loss_entries.append((line.product, cogs))
         elif explicit_warehouse is None and locked_batch is None:
             # عجز على مستوى الفرع: توزيع على مخازن الفرع لا الافتراضي وحده.
             # بند التشغيلة المحددة لا يدخل هنا: عجزه بتكلفة تشغيلته.
-            cogs = _consume_branch_shortage(adjustment=adjustment, line=line, quantity=-diff, created_by=created_by)
+            cogs, breakdown = _consume_branch_shortage(
+                adjustment=adjustment, line=line, quantity=-diff, created_by=created_by
+            )
             line.unit_cost = (cogs / (-diff)).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
-            line.save(update_fields=["unit_cost"])
+            line.consumed_breakdown = breakdown
+            line.warehouse = None if resolved_wh is _NO_WAREHOUSE else resolved_wh
+            line.save(update_fields=["unit_cost", "consumed_breakdown", "warehouse"])
             loss_value += cogs
             if cogs:
                 loss_entries.append((line.product, cogs))
@@ -5702,7 +6037,7 @@ def post_stock_adjustment(
                     product=line.product,
                     quantity=-diff,
                     unit_cost=locked_batch.unit_cost,
-                    kind=StockMovement.Kind.ADJUSTMENT_LOSS,
+                    kind=_shortage_kind(adjustment),
                     source_type="stock_adjustment",
                     source_id=adjustment.number,
                     created_by=created_by,
@@ -5712,12 +6047,14 @@ def post_stock_adjustment(
                     movement_date=adjustment.adjustment_date,
                 )
             else:
-                cogs = consume_stock(
+                # تفصيل الشرائح محفوظ على البند: بدونه لا يمكن عكس العجز
+                # بدقة (M-089) — العكس بلا تفصيل يرجع من أقدم طبقة.
+                cogs, breakdown = consume_stock_detail(
                     company=adjustment.company,
                     branch=adjustment.branch,
                     product=line.product,
                     quantity=-diff,
-                    kind=StockMovement.Kind.ADJUSTMENT_LOSS,
+                    kind=_shortage_kind(adjustment),
                     source_type="stock_adjustment",
                     source_id=adjustment.number,
                     created_by=created_by,
@@ -5725,8 +6062,10 @@ def post_stock_adjustment(
                     location=location,
                     movement_date=adjustment.adjustment_date,
                 )
+                line.consumed_breakdown = breakdown
             line.unit_cost = (cogs / (-diff)).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
-            line.save(update_fields=["unit_cost"])
+            line.warehouse = None if resolved_wh is _NO_WAREHOUSE else resolved_wh
+            line.save(update_fields=["unit_cost", "consumed_breakdown", "warehouse"])
             loss_value += cogs
             if cogs:
                 loss_entries.append((line.product, cogs))
@@ -7424,6 +7763,7 @@ def create_customer_advance(
     created_by=None,
     confirm_negative_treasury=None,
     ledger_account=None,
+    contract=None,
 ) -> CustomerAdvance:
     """دفعة مقدمة قبل الفاتورة: قبض خزينة مقابل التزام إيراد مقدم 2140.
 
@@ -7469,6 +7809,7 @@ def create_customer_advance(
         company=company,
         branch=branch,
         customer=customer,
+        contract=contract,
         treasury_account=treasury_account,
         treasury_transaction=txn,
         ledger_account=advance_account,
@@ -7944,6 +8285,20 @@ def _advance_allocation_fx(company, invoice, amount, *, remaining_base=None, on_
     return full or simple
 
 
+def _service_contract_id_for_invoice(invoice):
+    """عقد الخدمة الذي تخصه الفاتورة (أمر شغل أو دورة اشتراك)، أو None.
+
+    استيراد كسول: retail لا يستورد services عند التحميل (services يستورد
+    retail) — نفس نمط بقية الفحوص العابرة للموديولات هنا.
+    """
+    from services.models import ServiceBillingCycle
+
+    contract_id = invoice.service_orders.exclude(contract__isnull=True).values_list("contract_id", flat=True).first()
+    if contract_id:
+        return contract_id
+    return ServiceBillingCycle.objects.filter(sales_invoice=invoice).values_list("contract_id", flat=True).first()
+
+
 @transaction.atomic
 def consume_customer_advances_on_invoice(invoice, user=None):
     """استهلاك أقدم الدفعات المقدمة على فاتورة آجلة عند ترحيلها: مدين 2140 / دائن 1100.
@@ -7975,6 +8330,16 @@ def consume_customer_advances_on_invoice(invoice, user=None):
         .filter(lock_auto_allocation=False)
         .order_by("advance_date", "id")
     )
+    # المقدمة تُستهلك تلقائيًا داخل عقدها فقط (MH-008): مقدمة عقد خدمة
+    # على فاتورة عقد آخر كانت تُخصَّص FIFO بمجرد تطابق العميل والفرع،
+    # فتُسدد بها فاتورة عقد ثانٍ ويبقى عقدها بلا سداد. الفاتورة بلا عقد
+    # خدمة لا تستهلك مقدمة مربوطة بعقد؛ والمقدمة بلا عقد لا تُستهلك
+    # تلقائيًا على فاتورة عقد خدمة — كلاهما يحتاج تخصيصًا صريحًا.
+    invoice_contract_id = _service_contract_id_for_invoice(invoice)
+    if invoice_contract_id is not None:
+        advances = advances.filter(contract_id=invoice_contract_id)
+    else:
+        advances = advances.filter(contract__isnull=True)
     allocations = []
     for advance in advances:
         if owed <= 0:
@@ -8305,3 +8670,228 @@ def reverse_customer_receipt(receipt: CustomerReceipt, *, created_by=None) -> Cu
         details={"amount": str(receipt.amount), "reversal_entry": reversal.number},
     )
     return receipt
+
+
+@transaction.atomic
+def reverse_stock_adjustment(adjustment, *, user=None, reason=""):
+    """عكس تسوية/جرد مرحّلة بمستند عكسي مرتبط (M-089).
+
+    - بند زيادة: تُخصم الطبقات التي أنشأها ترحيل الأصل بعينه (مصدر
+      المستند نفسه) — لا أقدم طبقة في المخزن.
+    - بند عجز: تُرجَّع الشرائح المحفوظة في `consumed_breakdown` إلى
+      طبقاتها ومخازنها، فإن لم يكن التفصيل محفوظًا يُرفض العكس برسالة
+      صريحة بدل تقدير.
+    - القيد يُعكس بقيد عكسي مرتبط، والأصل يصير REVERSED فلا يُعكس مرتين.
+    """
+    from accounting.services import reverse_journal
+    from retail.costing import restore_stock_layers
+
+    locked = StockAdjustment.objects.select_for_update().get(pk=adjustment.pk)
+    adjustment.__dict__.update(locked.__dict__)
+    adjustment._state.fields_cache.clear()
+    if locked.status == StockAdjustment.Status.REVERSED:
+        raise ValueError("التسوية معكوسة بالفعل.")
+    if locked.status != StockAdjustment.Status.POSTED:
+        raise ValueError("لا تُعكس إلا تسوية مرحّلة.")
+    if StockCountSession.objects.filter(adjustment=locked).exists():
+        # جلسة الجرد تضبط أرصدة التشغيلات مباشرة أيضًا؛ عكس التسوية
+        # وحدها يتركها على المعدود — العكس من شاشة الجلسة.
+        raise ValueError("هذه التسوية ناتجة عن جلسة جرد — اعكس جلسة الجرد من شاشتها حتى ترجع أرصدة التشغيلات معها.")
+    if StockAdjustment.objects.filter(reversal_of=locked).exists():
+        raise ValueError("لهذه التسوية مستند عكس بالفعل — لا تُعكس مرتين.")
+    if not (reason or "").strip():
+        raise ValueError("سبب عكس التسوية مطلوب.")
+    if not locked.journal_entry_id:
+        raise ValueError("التسوية بلا قيد — لا يمكن عكسها.")
+    lines = list(locked.lines.select_related("product", "batch").all())
+    if not lines:
+        raise ValueError("التسوية بلا بنود.")
+
+    # تحقق كامل قبل أي أثر: كل زيادة يجب أن تكون طبقاتها الموسومة
+    # بالمستند كافية، وكل عجز يجب أن يكون له تفصيل محفوظ.
+    from retail.models import ProductBatch, Stock, StockAdjustmentLine, StockCostLayer
+
+    gain_layers = {}
+    for line in lines:
+        diff = line.counted_quantity - line.system_quantity
+        if diff > 0:
+            base = StockCostLayer.objects.select_for_update().filter(
+                company=locked.company,
+                branch=locked.branch,
+                product=line.product,
+                source_type="stock_adjustment",
+                quantity__gt=0,
+            )
+            if line.warehouse_id is not None:
+                # بند مرحّل بعد وجود الحقل: مخزنه معروف فيُقصّ عليه.
+                base = base.filter(warehouse_id=line.warehouse_id)
+            # بند تاريخي بلا مخزن: يبقى السلوك القديم (المصدر وحده) بدل
+            # رفض عكس كل التسويات القديمة.
+            layers = list(base.filter(source_id=str(locked.pk)).order_by("received_date", "id"))
+            if not layers and locked.number:
+                # سجل قديم وُسم برقم المستند لا بالمعرّف: يُقبل فقط إن كان
+                # الرقم لا يخص تسوية أخرى، وإلا العكس قد يسحب طبقات غيرها.
+                if StockAdjustment.objects.filter(company=locked.company, number=locked.number).count() == 1:
+                    layers = list(base.filter(source_id=locked.number).order_by("received_date", "id"))
+            available = sum((layer.quantity for layer in layers), Decimal("0"))
+            if available < diff:
+                raise ValueError(
+                    f"طبقات الزيادة الأصلية من {line.product.name} غير كافية للعكس "
+                    f"(المتاح {available}، المطلوب {diff}) — صُرف جزء منها بعد التسوية؛ "
+                    "اعكس الحركات اللاحقة أولًا."
+                )
+            gain_layers[line.pk] = (diff, layers)
+        elif diff < 0 and not line.consumed_breakdown:
+            raise ValueError(
+                f"بند العجز في {line.product.name} بلا تفصيل شرائح محفوظ — "
+                "لا يمكن عكس العجز بدقة. راجع حركة التسوية أو اعكس الحركات اللاحقة يدويًا."
+            )
+
+    reversal = StockAdjustment.objects.create(
+        company=locked.company,
+        branch=locked.branch,
+        kind=locked.kind,
+        adjustment_date=timezone.localdate(),
+        status=StockAdjustment.Status.POSTED,
+        reversal_of=locked,
+        reversal_reason=reason.strip()[:255],
+        notes=reason.strip(),
+        created_by=user,
+    )
+    assign_number(reversal, "adjustment_counter", "ADJ")
+    for line in lines:
+        StockAdjustmentLine.objects.create(
+            adjustment=reversal,
+            product=line.product,
+            system_quantity=line.counted_quantity,
+            counted_quantity=line.system_quantity,
+            unit_cost=line.unit_cost,
+            batch=line.batch,
+        )
+
+    for line in lines:
+        diff = line.counted_quantity - line.system_quantity
+        if diff > 0:
+            needed, layers = gain_layers[line.pk]
+            remaining = needed
+            for layer in layers:
+                if remaining <= 0:
+                    break
+                take = min(layer.quantity, remaining)
+                layer.quantity -= take
+                layer.save(update_fields=["quantity"])
+                stock = (
+                    Stock.objects.select_for_update()
+                    .filter(
+                        company=locked.company,
+                        branch=locked.branch,
+                        warehouse_id=layer.warehouse_id,
+                        product=line.product,
+                    )
+                    .first()
+                )
+                if stock is not None:
+                    stock.quantity -= take
+                    stock.save(update_fields=["quantity"])
+                remaining -= take
+            if line.batch_id:
+                batch = ProductBatch.objects.select_for_update().get(pk=line.batch_id)
+                batch.quantity -= needed
+                batch.save(update_fields=["quantity"])
+        elif diff < 0:
+            restore_stock_layers(
+                company=locked.company,
+                branch=locked.branch,
+                product=line.product,
+                breakdown=line.consumed_breakdown,
+                kind=StockMovement.Kind.ADJUSTMENT_GAIN,
+                source_type="stock_adjustment_reversal",
+                source_id=reversal.number,
+                created_by=user,
+                movement_date=reversal.adjustment_date,
+            )
+            if line.batch_id:
+                batch = ProductBatch.objects.select_for_update().get(pk=line.batch_id)
+                batch.quantity += -diff
+                batch.save(update_fields=["quantity"])
+
+    reverse_journal(locked.journal_entry, created_by=user)
+    locked.status = StockAdjustment.Status.REVERSED
+    locked.save(update_fields=["status"])
+    log_action(
+        user=user,
+        company=locked.company,
+        action="reverse",
+        resource_type="stock_adjustment",
+        object_id=locked.pk,
+        branch=locked.branch,
+        label=locked.display_number,
+        details={"reason": reason.strip()[:255], "reversal_id": reversal.pk},
+    )
+    return reversal
+
+
+def reverse_count_session(session, *, user=None, reason=""):
+    """عكس جلسة جرد معتمدة: عكس تسويتها الناتجة وردّ أرصدة التشغيلات.
+
+    الجلسة المعتمدة أثرها شيئان: تسوية مخزون مرحّلة، وضبط مباشر لأرصدة
+    التشغيلات على المعدود (`set_batch_quantity`). عكس التسوية وحدها كان
+    يرجّع الكمية الإجمالية ويترك أرصدة التشغيلات على المعدود — فينفصل
+    رصيد التشغيلات عن المخزون بلا أثر يفسّره. هنا يُعكس الاثنان معًا،
+    والجلسة تصير REVERSED فلا تُعتمد ولا تُعدّل بعدها.
+    """
+    from .models import StockAdjustment
+    from .tracking import set_batch_quantity
+
+    locked = StockCountSession.objects.select_for_update().get(pk=session.pk)
+    session.__dict__.update(locked.__dict__)
+    session._state.fields_cache.clear()
+    if session.status == StockCountSession.Status.REVERSED:
+        raise ValueError("جلسة الجرد معكوسة بالفعل.")
+    if session.status != StockCountSession.Status.APPROVED:
+        raise ValueError("لا تُعكس إلا جلسة جرد معتمدة.")
+    if not (reason or "").strip():
+        raise ValueError("سبب عكس جلسة الجرد مطلوب.")
+    adjustment = session.adjustment
+    if adjustment is None:
+        # جلسة باعتماد بلا فروقات: لا تسوية ولا أثر مخزون — الإلغاء
+        # يكفي، ولا يُدّعى عكس حركة لم تحدث.
+        session.status = StockCountSession.Status.REVERSED
+        session.save(update_fields=["status"])
+        log_action(
+            user=user,
+            company=session.company,
+            action="reverse",
+            resource_type="stock_count_session",
+            object_id=session.pk,
+            branch=session.branch,
+            label=display_number(session),
+            details={"reason": reason.strip()[:255], "adjustment": ""},
+        )
+        return session
+    if adjustment.status == StockAdjustment.Status.REVERSED:
+        raise ValueError("تسوية الجلسة معكوسة بالفعل — راجع الجلسة قبل العكس.")
+    reverse_stock_adjustment(adjustment, user=user, reason=f"عكس جلسة جرد {session.number}: {reason.strip()}")
+    # أرصدة التشغيلات: يُلغى أثر الجرد نفسه (المعدود − الدفتري) لا يُضبط
+    # الرصيد على رقم مطلق — حركة استلام أو صرف بعد الاعتماد تبقى قائمة.
+    for line in session.lines.select_related("batch").all():
+        if not line.batch_id or line.system_quantity is None or line.counted_quantity is None:
+            continue
+        delta = line.counted_quantity - line.system_quantity
+        if delta == 0:
+            continue
+        batch = line.batch
+        set_batch_quantity(batch, batch.quantity - delta)
+    session.status = StockCountSession.Status.REVERSED
+    session.save(update_fields=["status"])
+    log_action(
+        user=user,
+        company=session.company,
+        action="reverse",
+        resource_type="stock_count_session",
+        object_id=session.pk,
+        branch=session.branch,
+        label=display_number(session),
+        details={"reason": reason.strip()[:255], "adjustment": adjustment.number},
+    )
+    return session

@@ -23,6 +23,9 @@ class ServiceContract(models.Model):
         ACTIVE = "ACTIVE", "نشط"
         COMPLETED = "COMPLETED", "مكتمل"
         CANCELLED = "CANCELLED", "ملغي"
+        # إنهاء منتصف الفترة بتسوية: العقد يتوقف قبل نهايته المتفق عليها،
+        # ويُردّ الجزء غير المستخدم بإشعار دائن على فاتورة الدورة (MH-009).
+        TERMINATED = "TERMINATED", "منتهٍ بتسوية"
 
     class BillingMode(models.TextChoices):
         ONE_OFF = "ONE_OFF", "مرة واحدة"
@@ -62,9 +65,32 @@ class ServiceContract(models.Model):
     total_amount = models.DecimalField("إجمالي العقد", **MONEY, default=Decimal("0"))
     hourly_rate = models.DecimalField("سعر الساعة", **MONEY, default=Decimal("0"))
     tax_rate = models.DecimalField("نسبة الضريبة %", **RATE, default=Decimal("0"))
+    # عملة العقد: خدمة تُتعاقد بالدولار لا تُفوتر بالجنيه بسعر يوم الفوترة
+    # (يخالف العقد ويخلق فرق عملة وهمي). الفاتورة ترث عملة العقد وسعر
+    # الصرف الفعّال في تاريخها، والأمر يرث عملة عقده (MH-096).
+    currency = models.ForeignKey(
+        "core.Currency",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="العملة",
+        related_name="service_contracts",
+    )
     billing_day = models.PositiveSmallIntegerField("يوم الفوترة الشهري", default=1)
     status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.DRAFT)
     notes = models.TextField("ملاحظات", blank=True)
+    # تجديد بسعر جديد = عقد جديد يبدأ بعد نهاية هذا العقد، لا تعديل سعر
+    # في العقد القائم (الذي يُجمَّد بعد أول دورة فوترة). الرابط يحفظ سلسلة
+    # التجديد للتقارير والأثر.
+    renewed_from = models.ForeignKey(
+        "self",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="مجدد عن عقد",
+        related_name="renewals",
+    )
+    termination_date = models.DateField("تاريخ الإنهاء", null=True, blank=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,

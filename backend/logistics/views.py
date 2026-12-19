@@ -93,6 +93,7 @@ from .services import (
     issue_driver_custody,
     issue_owner_advance,
     logistics_reports,
+    shipper_collections_report,
     reject_claim,
     release_insurance,
     release_waybill_invoice,
@@ -871,6 +872,19 @@ class OwnerAdvanceViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
         return Response(self.get_serializer(advance).data)
 
 
+def _partial_deductions_allowed(request, data):
+    """تأكيد الخصم الجزئي: من حقل الطلب أو من ترويسة نافذة التأكيد.
+
+    الحقل None يعني «لم يُرسل» — لا يُترجم إلى False صريح، وإلا صار كل
+    عميل لا يعرف الحقل ممنوعًا من الترحيل الجزئي بلا نافذة تأكيد.
+    """
+    value = data.get("allow_partial_deductions")
+    if value is not None:
+        return bool(value)
+    header = str(request.headers.get("X-Confirm-Partial-Deductions", "")).strip().lower()
+    return header in {"1", "true", "yes"}
+
+
 class OwnerSettlementViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
     queryset = (
         OwnerSettlement.objects.select_related("branch", "owner", "treasury_account")
@@ -922,9 +936,14 @@ class OwnerSettlementViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
             advance_items=data.get("advances"),
             notes=data.get("notes") or "",
             actor=request.user,
+            allow_partial_deductions=_partial_deductions_allowed(request, data),
+            deduction_priority=data.get("deduction_priority"),
         )
         fresh = self.get_queryset().get(pk=settlement.pk)
-        return Response(self.get_serializer(fresh).data, status=status.HTTP_201_CREATED)
+        payload = self.get_serializer(fresh).data
+        # البنود التي لم تُخصم كاملًا تُعاد صراحةً مع التسوية (لا صامتة).
+        payload["deduction_shortfalls"] = getattr(settlement, "deduction_shortfalls", [])
+        return Response(payload, status=status.HTTP_201_CREATED)
 
     @action(detail=True, methods=["post"])
     @_err
@@ -933,19 +952,22 @@ class OwnerSettlementViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
         return Response(self.get_serializer(settlement).data)
 
 
-class CustodyAdvanceRefundViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
-    """رد نقدي لعهدة سائق أو دفعة مقدمة (BUG-M067) — إنشاء وعكس فقط."""
+class CustodyAdvanceRefundViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+    """رد نقدي لعهدة سائق أو دفعة مقدمة (BUG-M067) — إنشاء وعكس فقط.
+
+    المستند عليه فرع (فرع العهدة/الدفعة المقدمة)، فقائمته تُصفّى بالفرع:
+    بلا التصفية كان مستخدم فرع يقرأ ردودًا نقدية لفرع آخر بمبالغها وسائقيها
+    وأصحاب عربياتها.
+    """
 
     serializer_class = CustodyAdvanceRefundSerializer
     permission_map = {"list": READ, "retrieve": READ, "create": CREATE, "reverse": CREATE}
     http_method_names = ["get", "post", "head", "options"]
 
     def get_queryset(self):
-        return (
-            CustodyAdvanceRefund.objects.filter(company=self.get_company())
-            .select_related("custody__driver", "advance__owner", "treasury_account")
-            .order_by("-id")
-        )
+        qs = CustodyAdvanceRefund.objects.filter(company=self.get_company())
+        qs = self.apply_branch_filter(qs)
+        return qs.select_related("custody__driver", "advance__owner", "treasury_account").order_by("-id")
 
     @_err
     def create(self, request, *args, **kwargs):
@@ -1162,6 +1184,26 @@ class LogisticsReportsView(CompanyScopedMixin, APIView):
             date_to=_date(request.query_params.get("date_to"), "date_to"),
         )
         exported = export_response(request, payload, "logistics-reports", company=company, branch=branch)
+        return exported if exported is not None else Response(payload)
+
+
+class ShipperCollectionsView(CompanyScopedMixin, APIView):
+    """تحصيل الشركات المشحون لها: أعمار وكشف ومطابقة 2120 (M-064)."""
+
+    permission_map = {"get": READ}
+
+    def get(self, request):
+        company = self.get_company()
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        branch = branch_from_request(request)
+        payload = shipper_collections_report(
+            company,
+            branch=branch,
+            date_from=_date(request.query_params.get("date_from"), "date_from"),
+            date_to=_date(request.query_params.get("date_to"), "date_to"),
+        )
+        exported = export_response(request, payload, "shipper-collections", company=company, branch=branch)
         return exported if exported is not None else Response(payload)
 
 

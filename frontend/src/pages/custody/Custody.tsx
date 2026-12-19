@@ -81,6 +81,9 @@ export default function CustodyPage() {
     { expense_account: "", amount: "", receipt_ref: "", cost_center: "" },
   ]);
   const [returnedAmount, setReturnedAmount] = useState("0");
+  // العجز المحمّل على الموظف (1150) — يُقفل العهدة بدل تعليقها، ويحتاج سببًا.
+  const [shortageAmount, setShortageAmount] = useState("0");
+  const [shortageReason, setShortageReason] = useState("");
   const [settlementDate, setSettlementDate] = useState(today());
   const [settling, setSettling] = useState(false);
 
@@ -171,6 +174,8 @@ export default function CustodyPage() {
           cost_center: l.cost_center ? Number(l.cost_center) : null,
         })),
         returned_amount: returnedAmount,
+        shortage_amount: shortageAmount,
+        shortage_reason: shortageReason,
         // المرتجع يعود لحساب الخزينة الذي صُرفت منه العهدة أصلًا
         // (أو الحساب المختار في نموذج الصرف إن غيّره المستخدم).
         treasury_account: Number(treasuryAccount || target.treasury_account),
@@ -180,11 +185,16 @@ export default function CustodyPage() {
         `تمت التسوية — المغطى ${fmtMoney(Number(data.covered_expense))}` +
           (Number(data.payable_amount) > 0
             ? `، والمستحق للموظف ${fmtMoney(Number(data.payable_amount))} (دائن 2200).`
-            : "."),
+            : "،") +
+          (Number(data.shortage_amount) > 0
+            ? ` والعجز المحمّل على الموظف ${fmtMoney(Number(data.shortage_amount))} (مدين 1150).`
+            : ""),
       );
       setSettleId(null);
       setSettleLines([{ expense_account: "", amount: "", receipt_ref: "", cost_center: "" }]);
       setReturnedAmount("0");
+      setShortageAmount("0");
+      setShortageReason("");
       await refresh();
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذرت التسوية");
@@ -484,6 +494,17 @@ export default function CustodyPage() {
                   onChange={(e) => setReturnedAmount(e.target.value)} />
               </label>
               <label>
+                عجز محمّل على الموظف (1150)
+                <input type="number" min="0" step="0.01" value={shortageAmount}
+                  onChange={(e) => setShortageAmount(e.target.value)} />
+              </label>
+              <label>
+                سبب العجز
+                <input type="text" value={shortageReason}
+                  onChange={(e) => setShortageReason(e.target.value)}
+                  placeholder="مطلوب إذا وُجد عجز" />
+              </label>
+              <label>
                 تاريخ التسوية
                 <DateInput value={settlementDate} onChange={setSettlementDate} required />
               </label>
@@ -507,6 +528,7 @@ export default function CustodyPage() {
                   <th>المغطى</th>
                   <th className="num">المستحق</th>
                   <th className="num">المرتجع</th>
+                  <th className="num">العجز</th>
                   <th>الحالة</th>
                   <th>إجراءات</th>
                 </tr>
@@ -519,6 +541,7 @@ export default function CustodyPage() {
                     <td className="num">{fmtMoney(s.covered_expense)}</td>
                     <td className="num">{fmtMoney(s.payable_amount)}</td>
                     <td className="num">{fmtMoney(s.returned_amount)}</td>
+                    <td className="num">{fmtMoney(s.shortage_amount ?? 0)}</td>
                     <td>{s.status === "REVERSED" ? "معكوسة" : "مرحّلة"}</td>
                     <td>
                       {canReverse && s.status !== "REVERSED" && (

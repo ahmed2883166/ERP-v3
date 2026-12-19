@@ -179,6 +179,9 @@ export default function PrepaidPage() {
       await accrualsApi.prepayments.amortize(id, { year, month });
       setSuccess(`تم استهلاك شهر ${monthName(year, month)} (مدين المصروف / دائن 1300).`);
       await refresh();
+      // الجدول المفتوح لا يتحدث من نفسه بعد الاستهلاك (L-004): الشهر يظل
+      // «غير مستهلك» في اللوحة حتى يُعاد تحميله.
+      if (scheduleId !== null) await loadSchedule(scheduleId);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذر الاستهلاك");
     }
@@ -191,6 +194,9 @@ export default function PrepaidPage() {
       await accrualsApi.amortizations.reverse(id);
       setSuccess("تم عكس القسط.");
       await refresh();
+      // بعد العكس يعود الشهر قابلًا للاستهلاك — الجدول المفتوح يُعاد تحميله
+      // وإلا ظل معروضًا «مستهلكًا» (L-004).
+      if (scheduleId !== null) await loadSchedule(scheduleId);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذر عكس القسط");
     }

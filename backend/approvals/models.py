@@ -107,6 +107,11 @@ class FinancialApprovalRequest(models.Model):
         PENDING = "PENDING", "بانتظار الاعتماد"
         APPROVED = "APPROVED", "معتمد"
         REJECTED = "REJECTED", "مرفوض"
+        # ملغى: قرار إداري بإنهاء الطلب بلا رفض — منشئه سحب طلبه أو المدير
+        # أغلق طلبًا عالقًا. لازم حالة مستقلة عن REJECTED: «مرفوض» حكم على
+        # المستند يظهر لمنشئه كرفض، و«ملغى» سحب الطلب نفسه. والحالتان
+        # تحرّران المستند من الحظر (قيد الطلب المفتوح يخص DRAFT/PENDING).
+        CANCELLED = "CANCELLED", "ملغى"
 
     company = models.ForeignKey(
         "core.Company",

@@ -236,6 +236,14 @@ h3 {
   color: #fff;
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
+/* اللوجو داخل الشريط الجانبي (Admrail ERP): النقطة الزخرفية قبل الاسم
+   تحل محلها أيقونة اللوجو نفسها، فلا نقطتين ولا تكرار للاسم. */
+.brand.brand-logo::before {
+  content: none;
+}
+.brand.brand-logo {
+  padding: 1.05rem 1.15rem;
+}
 .brand::before {
   content: "";
   display: inline-block;

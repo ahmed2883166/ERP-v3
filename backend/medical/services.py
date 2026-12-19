@@ -22,15 +22,15 @@ from django.db import connection, transaction
 from django.db.models import Sum
 from django.utils import timezone
 
-from accounting.models import JournalLine
+from accounting.models import JournalEntry, JournalLine
 from accounting.services import get_or_create_account, period_open_for, post_journal, reverse_journal
 from audit.decorators import audited
 from audit.services import log_action
 from core.numbering import assert_not_before_last_numbered, assign_number, display_number
 from core.services import next_number
 from retail.costing import consume_stock
-from retail.tracking import consume_tracked_stock
-from retail.models import Stock
+from retail.models import Product, Stock
+from retail.tracking import consume_batch_fifo, consume_tracked_stock
 from treasury.models import TreasuryTransaction
 from treasury.services import post_treasury_transaction
 
@@ -148,6 +148,43 @@ def assert_visit_branch_scope(*, branch, doctor=None, scope=None):
 
 def _overlaps(a_start, a_end, b_start, b_end) -> bool:
     return a_start < b_end and b_start < a_end
+
+
+DOCTOR_UNAVAILABLE_STATUSES = ("resigned", "retired", "suspended")
+
+
+def assert_doctor_bookable(doctor, *, label="الطبيب"):
+    """طبيب مستقيل/معاش/موقوف لا يُحجز له موعد ولا تُنسب له زيارة (M-079)."""
+    status = getattr(doctor, "status", None)
+    if status in DOCTOR_UNAVAILABLE_STATUSES:
+        raise ValueError(
+            f"{label} {doctor.full_name_ar} حالته «{doctor.get_status_display()}» — لا مواعيد ولا زيارات جديدة له."
+        )
+
+
+def check_patient_free(*, company, patient, start, duration_minutes, exclude_id=None) -> None:
+    """يرفض موعدين متداخلين لنفس المريض (حجز مزدوج) — M-079.
+
+    الفحص كان على الطبيب وحده، فالمريض نفسه يُحجز مرتين في نفس الوقت عند
+    طبيبين، فيحضر أحدهما ويضيع الآخر.
+    """
+    from datetime import timedelta
+
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT pg_advisory_xact_lock(hashtext(%s))",
+            [f"medical-appointment-patient:{company.pk}:{patient.pk}"],
+        )
+    end = start + timedelta(minutes=duration_minutes)
+    qs = Appointment.objects.filter(company=company, patient=patient, status__in=APPOINTMENT_ACTIVE)
+    if exclude_id:
+        qs = qs.exclude(pk=exclude_id)
+    for other in qs:
+        other_end = other.appointment_date + timedelta(minutes=other.duration_minutes)
+        if _overlaps(start, end, other.appointment_date, other_end):
+            raise ValueError(
+                f"للمريض {patient.name} موعد آخر في نفس الفترة ({other.appointment_date:%Y-%m-%d %H:%M}) — لا حجز مزدوج."
+            )
 
 
 @transaction.atomic
@@ -474,37 +511,85 @@ def dispense_prescription(prescription_id, *, company, actor=None) -> Prescripti
             .select_related("warehouse")
             .order_by("-warehouse__is_default", "warehouse_id", "id")
         )
-        for stock in stock_rows:
-            if remaining <= 0:
-                break
-            take = min(remaining, stock.quantity)
-            # النوع SALE مقصود ومُبقى (MD-03): لا تقرير مبيعات يقرأ حركات
-            # SALE كلها — تقارير المبيعات تُبنى من بنود فواتير البيع
-            # المرحّلة ومن مردوداتها، ودفتر حركة المخزون يعرض الحركة
-            # بنوعها، فصرف الدواء لا يُحتسب بيعًا لم يُفوتر.
-            cost += consume_stock(
+        tracking_mode = getattr(line.product, "tracking_mode", None)
+        if tracking_mode == Product.TrackingMode.BATCH:
+            # التشغيلات تُصرف أولًا (أقدم صلاحية، بلا منتهية)، ثم تُحمَّل
+            # التكلفة على طبقات كل تشغيلة في مخازن الفرع. الصرف بلا وسم
+            # تشغيلة كان يحمّل التكلفة على أقدم طبقة في المخزن أياً كانت
+            # تشغيلتها، فيختلف COGS عن قيمة التشغيلة المصروفة فعلًا.
+            consumed = consume_batch_fifo(
                 company=rx.company,
                 branch=visit.branch,
                 product=line.product,
-                quantity=take,
-                kind="SALE",
-                source_type="prescription_line",
-                source_id=line.pk,
-                created_by=actor,
-                warehouse=stock.warehouse,
+                quantity=line.quantity,
+                skip_expired=True,
             )
-            remaining -= take
+            for batch, batch_quantity in consumed:
+                batch_remaining = batch_quantity
+                for stock in stock_rows:
+                    if batch_remaining <= 0:
+                        break
+                    take = min(batch_remaining, stock.quantity)
+                    if take <= 0:
+                        continue
+                    # النوع SALE مقصود ومُبقى (MD-03): لا تقرير مبيعات يقرأ
+                    # حركات SALE كلها — تقارير المبيعات تُبنى من بنود فواتير
+                    # البيع المرحّلة ومن مردوداتها، ودفتر حركة المخزون يعرض
+                    # الحركة بنوعها، فصرف الدواء لا يُحتسب بيعًا لم يُفوتر.
+                    cost += consume_stock(
+                        company=rx.company,
+                        branch=visit.branch,
+                        product=line.product,
+                        quantity=take,
+                        kind="SALE",
+                        source_type="prescription_line",
+                        source_id=line.pk,
+                        created_by=actor,
+                        warehouse=stock.warehouse,
+                        batch=batch,
+                    )
+                    stock.quantity -= take
+                    batch_remaining -= take
+                if batch_remaining > 0:
+                    raise ValueError(
+                        f"طبقات تكلفة التشغيلة {batch.batch_number} من {line.medicine_name} "
+                        f"لا تغطي المصروف ({batch_remaining} بلا طبقة) — لم يُصرف شيء."
+                    )
+            remaining = Decimal("0")
+        else:
+            for stock in stock_rows:
+                if remaining <= 0:
+                    break
+                take = min(remaining, stock.quantity)
+                cost += consume_stock(
+                    company=rx.company,
+                    branch=visit.branch,
+                    product=line.product,
+                    quantity=take,
+                    kind="SALE",
+                    source_type="prescription_line",
+                    source_id=line.pk,
+                    created_by=actor,
+                    warehouse=stock.warehouse,
+                )
+                remaining -= take
         if remaining > 0:
             raise ValueError(f"الكمية المتاحة من {line.medicine_name} غير كافية — لم يُصرف شيء.")
         # دواء متتبع: الصرف يمرّ على تشغيلات الفرع غير المنتهية أو على
         # سيريالاته المتاحة ويعلّمها مصروفة — لا صرف من تشغيلة منتهية
         # ولا سيريال يبقى «متاحًا» بعد خروجه للمريض.
-        issued_serials[line.pk] = consume_tracked_stock(
-            company=rx.company,
-            branch=visit.branch,
-            product=line.product,
-            quantity=line.quantity,
-        )
+        # المتتبع بالتشغيلة استُهلك فوق بالتفصيل، فلا يُستهلك تاني هنا؛
+        # المتتبع بالسيريال يمر على consume_tracked_stock كما هو.
+        if tracking_mode == Product.TrackingMode.BATCH:
+            issued_serials[line.pk] = []
+        else:
+            issued_serials[line.pk] = consume_tracked_stock(
+                company=rx.company,
+                branch=visit.branch,
+                product=line.product,
+                quantity=line.quantity,
+                on_date=dispensed_on,
+            )
         unit = _money(cost / line.quantity if line.quantity else Decimal("0"))
         line.unit_cost = unit
         line.total_cost = cost
@@ -562,7 +647,9 @@ def dispense_prescription(prescription_id, *, company, actor=None) -> Prescripti
 )
 def record_lab_result(order_id, result_text, attachment_ref="", *, company, actor=None) -> LabOrder:
     order = LabOrder.objects.select_for_update().get(pk=order_id, company=company)
-    if order.status != LabOrder.Status.ORDERED:
+    # التصحيح قبل الفوترة مسموح: النتيجة تُقرأ وتُصحَّح، والقيد في التدقيق
+    # يحفظ القيمتين. بعد الفوترة يُرفض أدناه (M-078).
+    if order.status not in (LabOrder.Status.ORDERED, LabOrder.Status.RESULT_READY):
         raise ValueError("لا يمكن تسجيل نتيجة لفحص في هذه الحالة.")
     # الفاتورة تلتقط الفحوصات ذات النتيجة وقت إنشائها فقط؛ نتيجة تُسجَّل بعد
     # وجود فاتورة غير معكوسة لا تدخلها أبدًا — إيراد/تكلفة يضيع بصمت.
@@ -776,11 +863,15 @@ def create_visit_invoice(
             notes=notes,
             created_by=user,
         )
+    # نسبة التغطية تُلتقط على كل بند وقت الإنشاء (M-080): بند قديم بلا
+    # نسبة يرجع لنسبة المريض عند الترحيل.
+    patient_pct = visit.patient.insurance_coverage_pct
     VisitInvoiceLine.objects.create(
         invoice=invoice,
         kind=VisitInvoiceLine.Kind.EXAMINATION,
         description="رسوم الكشف",
         amount=examination_fee,
+        insurance_coverage_pct=patient_pct,
     )
     # سياسة الفوترة: المحاسبة عند تنفيذ الفحص لا عند طلبه — تُفوتر
     # الفحوصات ذات النتيجة الجاهزة فقط؛ المطلوب ولم تظهر نتيجته بعد
@@ -794,6 +885,7 @@ def create_visit_invoice(
             description=f"{order.get_kind_display()} — {order.test_name}",
             amount=_money(order.price),
             lab_order=order,
+            insurance_coverage_pct=patient_pct,
         )
     rx = getattr(visit, "prescription", None)
     if rx is not None:
@@ -808,8 +900,51 @@ def create_visit_invoice(
                 description=f"{line.medicine_name} × {line.quantity}",
                 amount=price,
                 prescription_line=line,
+                insurance_coverage_pct=patient_pct,
             )
     apply_visit_invoice_adjustments(invoice, adjustments)
+    return invoice
+
+
+@transaction.atomic
+@audited(
+    action="update",
+    resource_type="visit_invoice",
+    document=VisitInvoice,
+    source="invoice_id",
+    fields=VISIT_INVOICE_AUDIT_FIELDS,
+    label_field="number",
+)
+def update_draft_invoice(invoice_id, *, company, examination_fee=None, notes=None, actor=None) -> VisitInvoice:
+    """تعديل مسودة فاتورة زيارة قبل الترحيل (L-029).
+
+    كانت المسودة غير قابلة للتعديل إطلاقًا: خطأ في رسم الكشف أو ملاحظة
+    يعني حذف الفاتورة وإعادة إصدارها. التعديل مقصور على المسودة —
+    بعد الترحيل لا شيء يتغيّر إلا بالعكس.
+    """
+    invoice = VisitInvoice.objects.select_for_update().get(pk=invoice_id, company=company)
+    if invoice.status != VisitInvoice.Status.DRAFT:
+        raise ValueError("لا تُعدَّل فاتورة بعد ترحيلها — اعكسها بقيد عكسي وأصدر غيرها.")
+    changed = []
+    if examination_fee is not None:
+        fee = _money(examination_fee)
+        if fee < 0:
+            raise ValueError("رسوم الكشف لا تكون سالبة.")
+        invoice.examination_fee = fee
+        changed.append("examination_fee")
+        line = invoice.lines.filter(kind=VisitInvoiceLine.Kind.EXAMINATION).first()
+        if line is not None:
+            line.amount = fee
+            line.save(update_fields=("amount",))
+    if notes is not None:
+        invoice.notes = (notes or "").strip()
+        changed.append("notes")
+    if not changed:
+        raise ValueError("لا تغيير في الفاتورة — أدخل رسومًا أو ملاحظة.")
+    refresh_visit_invoice_totals(invoice)
+    invoice.save(
+        update_fields=(*changed, "adjustments_total", "tax_total", "total_amount"),
+    )
     return invoice
 
 
@@ -856,8 +991,14 @@ def post_visit_invoice(invoice_id, *, company, actor=None) -> VisitInvoice:
     refresh_visit_invoice_totals(invoice)
     lines_total = invoice_lines_total(invoice)
     total = invoice.total_amount
-    if total <= 0:
-        raise ValueError("إجمالي الفاتورة يجب أن يكون أكبر من صفر.")
+    # M-075: زيارة مجانية (خصم ١٠٠٪) إجماليها صفر — كانت مرفوضة هنا،
+    # والزيارة لا تُلغى ما دامت لها فاتورة مسودة، فتبقى عالقة: لا تُفوتر
+    # ولا تُلغى. الصفر إجمالي صحيح (الإيراد والخصم يتقابلان في القيد)،
+    # والسالب وحده مرفوض. وفاتورة بلا أي مبلغ أصلًا لا شيء يُرحَّل فيها.
+    if total < 0:
+        raise ValueError("إجمالي الفاتورة لا يكون سالبًا — راجع الإضافات والخصومات.")
+    if lines_total == 0 and invoice.adjustments_total == 0 and invoice.tax_total == 0:
+        raise ValueError("الفاتورة بلا مبالغ — لا شيء يُرحَّل.")
     # الرقم والتاريخ قبل أي قيد: فاتورة مسودة بتاريخ أقدم من آخر فاتورة
     # مرحّلة تُرفض ولا تُرحَّل.
     assert_not_before_last_numbered(
@@ -870,11 +1011,35 @@ def post_visit_invoice(invoice_id, *, company, actor=None) -> VisitInvoice:
     )
     assign_number(invoice, "medical_invoice_counter", "MINV")
     patient = invoice.visit.patient
-    pct = patient.insurance_coverage_pct or Decimal("0")
-    if pct < 0 or pct > 100:
+    default_pct = patient.insurance_coverage_pct or Decimal("0")
+    # لقطة التأمين وقت الفاتورة (M-077): المطالبة تُقدَّم لاحقًا، وقد يتغيّر
+    # تأمين المريض في الفترة بينهما.
+    insurance_company = (patient.insurance_company or "").strip()
+    insurance_policy_number = (patient.insurance_policy_number or "").strip()
+    if default_pct < 0 or default_pct > 100:
         raise ValueError("نسبة تغطية التأمين يجب أن تكون بين 0 و 100.")
-    insurance_share = _money(total * pct / Decimal("100"))
+    # M-080: الحصة تُحسب لكل بند بنسبته هو، لا بنسبة واحدة على الإجمالي.
+    # بند بلا نسبة (فاتورة قديمة) يرجع لنسبة المريض.
+    lines_total_for_pct = invoice_lines_total(invoice)
+    insurance_on_lines = Decimal("0")
+    for line in invoice.lines.all():
+        line_pct = line.insurance_coverage_pct
+        line_pct = default_pct if line_pct is None else line_pct
+        if line_pct < 0 or line_pct > 100:
+            raise ValueError("نسبة تغطية التأمين على البند يجب أن تكون بين 0 و 100.")
+        insurance_on_lines += _money(Decimal(str(line.amount)) * line_pct / Decimal("100"))
+    # الإضافات والخصومات على مستوى الفاتورة تُوزَّع بنسبة التغطية المرجّحة
+    # للبنود (لا بنسبة المريض وحدها)، فيبقى سلوك الفواتير أحادية النسبة كما
+    # كان: الإجمالي × النسبة.
+    blended = (
+        _money(insurance_on_lines * Decimal("100") / lines_total_for_pct) if lines_total_for_pct > 0 else default_pct
+    )
+    insurance_share = _money(
+        insurance_on_lines + _money((invoice.adjustments_total + invoice.tax_total) * blended / Decimal("100"))
+    )
     patient_share = _money(total - insurance_share)
+    # نسبة مجمّعة للعرض فقط (الحصة على الإجمالي).
+    pct = _money(insurance_share * Decimal("100") / total) if total > 0 else Decimal("0")
     accounts = _accounts(invoice.company)
     lines = [
         {"account": accounts["revenue"], "debit": Decimal("0"), "credit": lines_total},
@@ -915,6 +1080,8 @@ def post_visit_invoice(invoice_id, *, company, actor=None) -> VisitInvoice:
     invoice.patient_share = patient_share
     invoice.insurance_share = insurance_share
     invoice.insurance_coverage_pct = pct
+    invoice.insurance_company = insurance_company
+    invoice.insurance_policy_number = insurance_policy_number
     invoice.journal_entry = entry
     invoice.status = VisitInvoice.Status.POSTED
     invoice.save(
@@ -926,6 +1093,8 @@ def post_visit_invoice(invoice_id, *, company, actor=None) -> VisitInvoice:
             "patient_share",
             "insurance_share",
             "insurance_coverage_pct",
+            "insurance_company",
+            "insurance_policy_number",
             "journal_entry",
             "status",
         )
@@ -933,7 +1102,39 @@ def post_visit_invoice(invoice_id, *, company, actor=None) -> VisitInvoice:
     visit = invoice.visit
     visit.status = Visit.Status.BILLED
     visit.save(update_fields=("status",))
+    # M-076: إعادة إصدار فاتورة بعد شطب الدواء — الإيراد عاد، فتعود تكلفة
+    # الدواء إلى 5000 (تكلفة المبيعات) بعكس قيد الشطب؛ تركها في 5700 كان
+    # يخلق إيرادًا بلا تكلفة وشطبًا لم يبقَ له معنى.
+    _restore_medicine_writeoff(invoice, actor=actor, entry_date=invoice.invoice_date)
     return invoice
+
+
+def _restore_medicine_writeoff(invoice, *, actor=None, entry_date=None) -> None:
+    """عكس قيود شطب أدوية الزيارة القائمة عند إعادة فوترة الدواء (M-076)."""
+    if not invoice.lines.filter(kind=VisitInvoiceLine.Kind.MEDICINE).exists():
+        return
+    entries = JournalEntry.objects.filter(
+        company=invoice.company,
+        source_type=MEDICINE_WRITEOFF_SOURCE,
+        source_id=str(invoice.visit_id),
+        status=JournalEntry.Status.POSTED,
+    )
+    for entry in entries:
+        reverse_journal(
+            entry,
+            created_by=actor,
+            entry_date=max(entry_date or timezone.localdate(), entry.entry_date),
+            _document_reversal=True,
+        )
+        log_action(
+            user=actor,
+            company=invoice.company,
+            action="medicine_writeoff_restored",
+            resource_type="visit_invoice",
+            object_id=invoice.pk,
+            label=f"إعادة فوترة دواء مشطوب — فاتورة {invoice.number or invoice.pk}",
+            details={"writeoff_entry": entry.number},
+        )
 
 
 @transaction.atomic
@@ -998,12 +1199,21 @@ def reverse_visit_invoice(
         # أُعيدت فوترتها ثم عُكست ثانية يكون دواؤها مشطوبًا سلفًا، فيُعكس
         # قيد الفاتورة وحده بلا شطب ثانٍ لنفس التكلفة — لا يُرفض العكس.
         total_dispensed_cost = sum((line.total_cost or Decimal("0") for line in dispensed_lines), Decimal("0"))
-        already_written_off = JournalLine.objects.filter(
+        # المتبقي المشطوب = مدين − دائن على 5700 لهذه الزيارة: إعادة الفوترة
+        # تعكس الشطب (M-076)، فيعود المتبقي صفرًا ويُشطب من جديد عند عكس
+        # ثالث بدل أن يُحسب الشطب القديم شطبًا قائمًا.
+        writeoff_totals = JournalLine.objects.filter(
             entry__company=invoice.company,
             entry__source_type=MEDICINE_WRITEOFF_SOURCE,
             entry__source_id=str(visit.pk),
             account=accounts["medicine_writeoff"],
-        ).aggregate(total=Sum("debit"))["total"] or Decimal("0")
+            entry__status__in=(JournalEntry.Status.POSTED, JournalEntry.Status.REVERSED),
+        ).aggregate(debit=Sum("debit"), credit=Sum("credit"))
+        already_written_off = _money(
+            (writeoff_totals["debit"] or Decimal("0")) - (writeoff_totals["credit"] or Decimal("0"))
+        )
+        if already_written_off < 0:
+            already_written_off = Decimal("0")
         dispensed_cost = _money(total_dispensed_cost - already_written_off)
         if dispensed_cost < 0:
             dispensed_cost = Decimal("0")
@@ -1298,8 +1508,10 @@ def submit_insurance_claim(invoice_id, *, company, actor=None) -> InsuranceClaim
             company=invoice.company,
             invoice=invoice,
             number=_next_number(invoice.company, "insurance_claim_counter", "CLM"),
-            insurance_company=patient.insurance_company,
-            policy_number=patient.insurance_policy_number,
+            # لقطة الفاتورة أولًا (M-077)، وملف المريض للفواتير القديمة التي
+            # سُجّلت قبل وجود اللقطة.
+            insurance_company=invoice.insurance_company or patient.insurance_company,
+            policy_number=invoice.insurance_policy_number or patient.insurance_policy_number,
             created_by=actor,
         )
     claim.claimed_amount = invoice.insurance_share

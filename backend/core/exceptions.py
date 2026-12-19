@@ -55,12 +55,18 @@ def erp_exception_handler(exc, context):
         "deduction_on_payroll_payable_confirmation_required",
         "early_cheque_collection_confirmation_required",
         "negative_profit_confirmation_required",
+        "partial_deduction_confirmation_required",
     ):
         return Response(
             {
                 "code": exc.code,
                 "detail": str(exc),
-                "warnings": [{k: str(v) for k, v in w.items()} for w in exc.warnings],
+                "warnings": [
+                    {k: str(v) for k, v in w.items()}
+                    if hasattr(w, "items")
+                    else {"reason": str(w[0]), "message": str(w[1])}
+                    for w in exc.warnings
+                ],
             },
             status=409,
         )

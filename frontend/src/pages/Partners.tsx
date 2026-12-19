@@ -37,6 +37,9 @@ function PartnerSection({
   const [taxNumber, setTaxNumber] = useState("");
   const [address, setAddress] = useState("");
   const [openingBalance, setOpeningBalance] = useState("");
+  // تاريخ قيد الرصيد الافتتاحي (M-001): فارغه = اليوم في الخادم. بلا هذا
+  // الحقل يقع رصيد الترحيل في تاريخ الحفظ لا في بداية الفترة التي يخصها.
+  const [openingDate, setOpeningDate] = useState("");
   const [creditLimit, setCreditLimit] = useState("");
   const [discountPercent, setDiscountPercent] = useState("");
   const [discountFixed, setDiscountFixed] = useState("");
@@ -89,6 +92,7 @@ function PartnerSection({
     setTaxNumber("");
     setAddress("");
     setOpeningBalance("");
+    setOpeningDate("");
     setCreditLimit("");
     setDiscountPercent("");
     setDiscountFixed("");
@@ -108,6 +112,7 @@ function PartnerSection({
     setTaxNumber(p.tax_number ?? "");
     setAddress(p.address ?? "");
     setOpeningBalance(p.opening_balance != null ? String(p.opening_balance) : "");
+    setOpeningDate("");
     setCreditLimit(p.credit_limit != null ? String(p.credit_limit) : "");
     setDiscountPercent(p.discount_percent != null ? String(p.discount_percent) : "");
     setDiscountFixed(p.discount_fixed != null ? String(p.discount_fixed) : "");
@@ -181,6 +186,7 @@ function PartnerSection({
         address: address.trim(),
         payment_term: paymentTerm ? Number(paymentTerm) : null,
         opening_balance: editingId ? undefined : openingBalance ? Number(openingBalance) : 0,
+        opening_date: editingId ? undefined : openingDate || null,
         credit_limit: isCustomer ? (creditLimit ? Number(creditLimit) : 0) : undefined,
         discount_percent: isCustomer ? (discountPercent ? Number(discountPercent) : 0) : undefined,
         discount_fixed: isCustomer ? (discountFixed ? Number(discountFixed) : 0) : undefined,
@@ -196,6 +202,7 @@ function PartnerSection({
       // الرصيد الافتتاحي لا يُرسل عند التعديل: المفتاح يُحذف تمامًا بدل
       // إرسال undefined (اختبار الشاشة يتحقق من غياب المفتاح).
       if (editingId) delete payload.opening_balance;
+      if (editingId) delete payload.opening_date;
       if (editingId) {
         await apiPut<Partner>(`${endpoint}${editingId}/?company=${companyId}`, payload);
       } else {
@@ -275,6 +282,19 @@ function PartnerSection({
           {editingId !== null && (
             <small className="muted">للقراءة فقط عند التعديل — غيّره من «تعديل الرصيد الافتتاحي» أدناه.</small>
           )}
+        </label>
+        <label className="field">
+          <span>تاريخ الرصيد الافتتاحي</span>
+          <input
+            type="date"
+            value={openingDate}
+            onChange={(e) => setOpeningDate(e.target.value)}
+            disabled={editingId !== null}
+            title="تاريخ قيد الرصيد الافتتاحي في الدفاتر. اتركه فارغًا ليُسجَّل بتاريخ اليوم."
+          />
+          <small className="muted">
+            تاريخ قيد الرصيد الافتتاحي — اتركه فارغًا ليُسجَّل بتاريخ اليوم.
+          </small>
         </label>
         <label className="field">
           <span>شرط السداد</span>

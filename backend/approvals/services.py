@@ -15,7 +15,7 @@
 """
 
 import zlib
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_HALF_UP
 
 from django.db import connection, transaction
 from django.utils import timezone
@@ -88,6 +88,15 @@ def _to_cents(value: Decimal) -> Decimal:
     return Decimal(value).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
+def _to_cents_up(value: Decimal) -> Decimal:
+    """تقريب لأعلى: النسبة التي تُقارَن بحد الخصم لا تُبخس أبدًا.
+
+    تقريب نصف-لأعلى كان يخفض 10.004% إلى 10.00% فتمرّ تحت حد 10% — كل
+    مستند يبخس أقل من 0.005%، والقاعدة أن الحد لا يُتجاوز لا أن يُقارَب.
+    """
+    return Decimal(value).quantize(CENT, rounding=ROUND_CEILING)
+
+
 # ------------------------------------------------------------- حساب الخصم
 def sales_invoice_discount(invoice):
     """خصم فاتورة بيع: (نسبة %، مبلغ بالعملة الأساسية).
@@ -102,7 +111,8 @@ def sales_invoice_discount(invoice):
     gross_fc = (invoice.subtotal_fc or Decimal("0")) + line_discount_fc
     pct = Decimal("0")
     if gross_fc > 0:
-        pct = _to_cents((line_discount_fc + header_fc) / gross_fc * Decimal("100"))
+        # لأعلى: نسبة البوابة لا تُبخس (انظر _to_cents_up).
+        pct = _to_cents_up((line_discount_fc + header_fc) / gross_fc * Decimal("100"))
     rate = invoice.exchange_rate or Decimal("1")
     # بنود الخصم بعملة الفاتورة: تحويلها للأساسي _ضرب_ في السعر، لا
     # قسمة عليه. القسمة كانت تُظهر خصم 100 دولار بسعر 50 كأنه 2 جنيه،
@@ -746,6 +756,50 @@ def _sync_request(original: FinancialApprovalRequest, locked: FinancialApprovalR
 
 
 @transaction.atomic
+def cancel_approval_request(req: FinancialApprovalRequest, *, user=None, reason=""):
+    """إلغاء طلب مسودة أو معلَّق — لا حكم على المستند، بل سحب الطلب نفسه.
+
+    بلا إلغاء كان طلب PENDING عالقًا يحظر مستنده للأبد إن غاب المدير:
+    لا يُعدَّل (ليس مسودة) ولا يُرفض (ليس بانتظار قرار أحد) ولا يُحذف.
+    يُلغي الطلب منشئه (سحب طلبه) أو حامل صلاحية الاعتماد (إغلاق طلب
+    عالق). السبب إلزامي ويُسجَّل، والطلب الملغى لا يغطي تنفيذًا ولا
+    يحظر مستنده.
+
+    لا انتهاء تلقائي للاعتماد: الطلب المعتمد يبقى معتمدًا حتى يُنفَّذ
+    مستنده أو يُلغى — الانتهاء بالوقت كان سيجعل اعتمادًا قديمًا يعود
+    صالحًا بلا قرار من أحد.
+    """
+    original = req
+    req = _lock_approval_request(req)
+    if req.status not in (
+        FinancialApprovalRequest.Status.DRAFT,
+        FinancialApprovalRequest.Status.PENDING,
+    ):
+        raise ValueError("لا يمكن إلغاء طلب معتمد أو مرفوض أو ملغى — الإلغاء للمسودة والمعلَّق فقط.")
+    if user is None or not getattr(user, "pk", None):
+        raise ValueError("الإلغاء يحتاج مستخدمًا مسجلًا.")
+    if req.requested_by_id != user.pk:
+        _require_approver(user, req.company)
+    reason = str(reason or "").strip()
+    if not reason:
+        raise ValueError("سبب الإلغاء مطلوب.")
+    req.status = FinancialApprovalRequest.Status.CANCELLED
+    req.rejection_reason = reason[:500]
+    req.save(update_fields=["status", "rejection_reason"])
+    log_action(
+        user=user,
+        company=req.company,
+        action="cancel",
+        resource_type="financial_approval_request",
+        object_id=req.pk,
+        label=req.document_number,
+        details={"doc_type": req.doc_type, "reason": req.rejection_reason},
+    )
+    _sync_request(original, req)
+    return req
+
+
+@transaction.atomic
 def approve_approval_request(req: FinancialApprovalRequest, *, user=None):
     """اعتماد طلب بانتظار الاعتماد — المعتمِد فقط، وليس منشئ الطلب.
 
@@ -761,8 +815,12 @@ def approve_approval_request(req: FinancialApprovalRequest, *, user=None):
     if req.status != FinancialApprovalRequest.Status.PENDING:
         raise ValueError("لا يمكن اعتماد طلب ليس بانتظار الاعتماد.")
     _require_approver(user, req.company)
-    if req.requested_by_id is not None and req.requested_by_id == user.pk:
-        raise ValueError("لا يجوز أن يعتمد منشئ الطلب طلبه.")
+    # نفس حارس بقية الموديولات (يقرأ إعداد الشركة prevent_self_approval):
+    # كان هنا شرطًا مكتوبًا يدويًا يتجاهل الإعداد، فشركة أوقفت فصل الأدوار
+    # تعتمد فواتيرها ولا تعتمد طلباتها.
+    from core.services import assert_not_self_approval
+
+    assert_not_self_approval(req.company_id, req.requested_by_id, user, "لا يجوز أن يعتمد منشئ الطلب طلبه.")
     # قفل المستند نفسه قبل قراءته: تعديل متزامن بين الحل والاعتماد يمرّ
     # بأرقام لم تُعتمد.
     lock_document_approvals(req.company, req.doc_type, req.document_id)
@@ -820,8 +878,9 @@ def reject_approval_request(req: FinancialApprovalRequest, *, user=None, reason=
     if req.status != FinancialApprovalRequest.Status.PENDING:
         raise ValueError("لا يمكن رفض طلب ليس بانتظار الاعتماد.")
     _require_approver(user, req.company)
-    if req.requested_by_id is not None and req.requested_by_id == user.pk:
-        raise ValueError("لا يجوز أن يرفض منشئ الطلب طلبه.")
+    from core.services import assert_not_self_approval
+
+    assert_not_self_approval(req.company_id, req.requested_by_id, user, "لا يجوز أن يرفض منشئ الطلب طلبه.")
     reason = str(reason or "").strip()
     if not reason:
         raise ValueError("سبب الرفض مطلوب.")

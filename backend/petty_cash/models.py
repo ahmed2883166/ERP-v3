@@ -146,7 +146,11 @@ class PettyCashFund(models.Model):
         """
         cached = getattr(self, "_adjustments_total", None)
         if cached is not None:
-            return Decimal(cached)
+            # قائمة الصناديق: تجميعان من الاستعلام نفسه — فروق الجرد
+            # (counts) وفروق التسليم (handovers) — فلا يخالف رصيد القائمة
+            # رصيد الكشف التفصيلي (M-082).
+            handovers_cached = getattr(self, "_handovers_total", None)
+            return Decimal(cached) + Decimal(handovers_cached or 0)
         counts = self.counts.aggregate(total=Sum("difference"))["total"] or Decimal("0")
         handovers = self.handovers.aggregate(total=Sum("difference"))["total"] or Decimal("0")
         return counts + handovers

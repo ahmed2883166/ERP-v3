@@ -344,6 +344,33 @@ def _validated(serializer_class, request, context=None):
     return serializer.validated_data
 
 
+def _resolve_posting_warehouse(company, branch, warehouse, location):
+    """مخزن/موقع الصرف لترحيل بيع: المحدد صراحةً، وإلا (None, None) = الافتراضي.
+
+    المخزن المحدد يجب أن يكون من شركة المستند وفرعه — وإلا خرجت الحركة
+    من مخزن فرع آخر أو من شركة أخرى. والموقع يجب أن يتبع المخزن نفسه.
+    """
+    from warehouses.services import resolve_warehouse
+
+    if location is not None and warehouse is None:
+        warehouse = location.warehouse
+    if warehouse is None:
+        return None, None
+    if branch is None:
+        raise ValueError("حدد فرع المستند قبل اختيار مخزن الصرف.")
+    warehouse = resolve_warehouse(company, branch, warehouse)
+    if location is not None and (location.company_id != company.pk or location.warehouse_id != warehouse.pk):
+        raise ValueError("موقع الصرف لا يتبع مخزن الصرف المحدد.")
+    return warehouse, location
+
+
+def _posting_warehouse_and_location(invoice, payload):
+    """مخزن/موقع ترحيل فاتورة بيع من حمولة الطلب."""
+    return _resolve_posting_warehouse(
+        invoice.company, invoice.branch, payload.get("warehouse"), payload.get("location")
+    )
+
+
 class OpeningStockViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
     """افتتاح مخزون مخصص — إنشاء بالخدمة، لا تعديل/حذف مباشر، العكس موثق."""
 
@@ -845,13 +872,21 @@ class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScoped
         invoice = self.get_object()
         # التجاوز الصريح لحد الائتمان: يحتاج إذن اعتماد المبيعات
         # (retail:approve) + إقرار واضح من المستخدم.
-        allow_over_limit = _validated(SalesInvoicePostSerializer, request).get("allow_over_limit", False)
+        payload = _validated(SalesInvoicePostSerializer, request)
+        allow_over_limit = payload.get("allow_over_limit", False)
         if allow_over_limit and not user_has_permission(request.user, invoice.company, "retail", "approve"):
             return Response(
                 {"detail": "تجاوز حد الائتمان يحتاج صلاحية اعتماد المبيعات."}, status=status.HTTP_403_FORBIDDEN
             )
         try:
-            post_sales_invoice(invoice, created_by=request.user, allow_over_limit=allow_over_limit)
+            warehouse, location = _posting_warehouse_and_location(invoice, payload)
+            post_sales_invoice(
+                invoice,
+                created_by=request.user,
+                allow_over_limit=allow_over_limit,
+                warehouse=warehouse,
+                location=location,
+            )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(invoice).data)
@@ -917,6 +952,9 @@ class PosSaleView(APIView):
         if not can_view_all_branches(request.user, company) and branch.pk != request.user.branch_id:
             return Response({"detail": "ليس لديك صلاحية البيع في هذا الفرع."}, status=status.HTTP_403_FORBIDDEN)
         try:
+            warehouse, location = _resolve_posting_warehouse(
+                company, branch, payload.get("warehouse"), payload.get("location")
+            )
             invoice = pos_sale(
                 company=company,
                 branch=branch,
@@ -927,6 +965,8 @@ class PosSaleView(APIView):
                 customer=payload.get("customer"),
                 invoice_discount=payload.get("invoice_discount") or "0",
                 created_by=request.user,
+                warehouse=warehouse,
+                location=location,
                 can_override_price=user_has_permission(request.user, company, "retail", "approve"),
                 price_overrides=payload.get("price_overrides"),
             )
@@ -1227,12 +1267,16 @@ class SalesOrderViewSet(
     def convert_to_invoice(self, request, pk=None):
         order = self.get_object()
         previous = order.status
+        payload = _validated(SalesOrderConvertSerializer, request)
+        # تحويل جزئي: {lines: [{line, quantity}]} — الغائب يعني كل المتبقي.
+        line_quantities = {row["line"]: row["quantity"] for row in (payload.get("lines") or [])}
         try:
             invoice = convert_order_to_invoice(
                 order,
                 created_by=request.user,
-                invoice_date=_validated(SalesOrderConvertSerializer, request).get("invoice_date") or None,
+                invoice_date=payload.get("invoice_date") or None,
                 branch=self.get_active_branch(),
+                line_quantities=line_quantities or None,
             )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
@@ -1719,6 +1763,7 @@ class StockAdjustmentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
         "partial_update": ("retail", "edit"),
         "destroy": ("retail", "delete"),
         "post": ("retail", "approve"),
+        "reverse": ("retail", "approve"),
     }
 
     def get_queryset(self):
@@ -1812,6 +1857,20 @@ class StockAdjustmentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
         except (TypeError, ValueError) as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(adjustment).data)
+
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        """عكس تسوية مرحّلة بمستند عكسي مرتبط (M-089)."""
+        from .serializers import StockAdjustmentReverseSerializer
+        from .services import reverse_stock_adjustment
+
+        adjustment = self.get_object()
+        try:
+            reason = _validated(StockAdjustmentReverseSerializer, request).get("reason", "")
+            reversal = reverse_stock_adjustment(adjustment, user=request.user, reason=reason)
+        except (TypeError, ValueError) as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(reversal).data, status=status.HTTP_201_CREATED)
 
 
 class PosSessionViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
@@ -2023,6 +2082,7 @@ class StockCountSessionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.M
         "submit_count": ("retail", "edit"),
         "approve": ("retail", "approve"),
         "cancel": ("retail", "edit"),
+        "reverse": ("retail", "approve"),
         "variances": RETAIL_READ,
         "add_line": ("retail", "edit"),
     }
@@ -2192,6 +2252,23 @@ class StockCountSessionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.M
                 "adjustment_number": session.adjustment.number if session.adjustment_id else None,
             }
         )
+
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        """عكس جلسة جرد معتمدة: التسوية الناتجة + أرصدة التشغيلات معًا."""
+        session = self.get_object()
+        from .services import reverse_count_session
+
+        try:
+            reverse_count_session(
+                session,
+                user=request.user,
+                reason=str(_validated(StockCountApproveSerializer, request).get("reason") or "").strip(),
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        session.refresh_from_db()
+        return Response(self.get_serializer(session).data)
 
     @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):

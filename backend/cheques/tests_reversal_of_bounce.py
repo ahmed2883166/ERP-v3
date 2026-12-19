@@ -23,7 +23,7 @@ from django.test import TestCase
 
 from . import tests_fixes_dec11
 from .models import Cheque, ChequeClearance
-from .services import bounce_cheque, clear_cheque
+from .services import bounce_cheque, clear_cheque, deposit_cheque
 
 
 class ChequeBounceReversalTests(TestCase):
@@ -79,6 +79,11 @@ class ChequeBounceReversalTests(TestCase):
         first_receipt_id = cheque.clearance_receipt_id
         bounce_cheque(cheque, user=self.admin)
         old_bounce = cheque.reversal_entry
+        # L-007: التحصيل الثاني بعد الارتداد يُسبق بإيداع ثانٍ — الشيك
+        # الوارد المرتد لا يُحصّل من BOUNCED مباشرةً. الغرض من التست لم
+        # يتغير: بناء «تحصيل تجاوزه ارتداد» ثم التأكد أن عكس الارتداد
+        # القديم لا يُحييه.
+        deposit_cheque(cheque, user=self.admin)
         clear_cheque(cheque, user=self.admin)
         latest_receipt_id = cheque.clearance_receipt_id
         if use_legacy_data:

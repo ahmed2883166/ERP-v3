@@ -94,6 +94,41 @@ class PeriodLockTests(TestCase):
         # وبعد الفتح يمرّ الترحيل داخل الشهر.
         self._post_entry(datetime.date(2024, 3, 15))
 
+    def test_reopen_after_later_postings_needs_an_explicit_confirmation_and_reason(self):
+        # M-028: الرفض المطلق كان يقفل الشهر على المحاسب. المسار: تأكيد
+        # صريح + سبب مكتوب + تدقيق.
+        self.assertEqual(self._close().status_code, 200)
+        self._post_entry(datetime.date(2024, 5, 10))
+
+        no_reason = self.client.post(
+            f"/api/core/periods/{self.period.pk}/reopen/",
+            {"confirm_later_postings": True},
+            format="json",
+        )
+        self.assertEqual(no_reason.status_code, 400, no_reason.content)
+        self.assertIn("سبب", str(no_reason.data))
+        self.period.refresh_from_db()
+        self.assertTrue(self.period.is_closed)
+
+        confirmed = self.client.post(
+            f"/api/core/periods/{self.period.pk}/reopen/",
+            {"confirm_later_postings": True, "reason": "تصحيح قيد مارس بعد ترحيل مايو"},
+            format="json",
+        )
+        self.assertEqual(confirmed.status_code, 200, confirmed.content)
+        self.period.refresh_from_db()
+        self.assertFalse(self.period.is_closed)
+        log = AuditLog.objects.get(
+            company=self.company,
+            resource_type="accounting_period",
+            object_id=self.period.pk,
+            action="reopen",
+        )
+        self.assertEqual(log.details["later_posting_override"]["later_entry_date"], "2024-05-10")
+        self.assertIn("تصحيح قيد مارس", log.details["later_posting_override"]["reason"])
+        # وبعد الفتح يمرّ الترحيل داخل الشهر.
+        self._post_entry(datetime.date(2024, 3, 20))
+
     def test_non_admin_cannot_close_or_reopen(self):
         approver = make_approver(self.company, self.branch)
         self.client.force_authenticate(user=approver)

@@ -1,4 +1,5 @@
 from django.db import transaction
+from django.utils import timezone
 from rest_framework import serializers
 
 from core.serializers import CompanyScopedRelatedFieldsMixin
@@ -23,7 +24,9 @@ from .scoping import scope_patients
 from .services import (
     assert_branch_in_scope,
     assert_visit_branch_scope,
+    assert_doctor_bookable,
     check_doctor_free,
+    check_patient_free,
     ensure_visit_accepts_prescription,
 )
 
@@ -41,6 +44,26 @@ def _refuse_field(field, exc):
 
 
 class PatientSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    # L-028: ملفات قد تكون لنفس المريض (رقم قومي متطابق، أو اسم وهاتف
+    # متطابقان) — للعرض ليقرر المستخدم، لا لمنع الحفظ.
+    duplicate_candidates = serializers.SerializerMethodField()
+
+    def get_duplicate_candidates(self, obj):
+        from django.db.models import Q
+
+        others = Patient.objects.filter(company_id=obj.company_id).exclude(pk=obj.pk)
+        conditions = Q()
+        if (obj.national_id or "").strip():
+            conditions |= Q(national_id=obj.national_id.strip())
+        if (obj.phone or "").strip() and (obj.name or "").strip():
+            conditions |= Q(phone=obj.phone.strip(), name__iexact=obj.name.strip())
+        if not conditions:
+            return []
+        return [
+            {"id": row.pk, "name": row.name, "phone": row.phone, "national_id": row.national_id}
+            for row in others.filter(conditions).order_by("pk")[:5]
+        ]
+
     class Meta:
         model = Patient
         fields = [
@@ -62,9 +85,10 @@ class PatientSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
             "insurance_coverage_pct",
             "emergency_contact_name",
             "emergency_contact_phone",
+            "duplicate_candidates",
             "created_at",
         ]
-        read_only_fields = ["company", "created_in_branch", "created_at"]
+        read_only_fields = ["company", "created_in_branch", "duplicate_candidates", "created_at"]
 
     def validate_insurance_coverage_pct(self, value):
         if value is None:
@@ -72,6 +96,30 @@ class PatientSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
         if value < 0 or value > 100:
             raise serializers.ValidationError("نسبة تغطية التأمين يجب أن تكون بين 0 و 100.")
         return value
+
+    def validate(self, attrs):
+        """L-028: تحقق العمر/الميلاد وكشف ازدواج ملف المريض.
+
+        ملفان لنفس المريض يعنيان قرارًا طبيًا على نصف التاريخ (حساسية في
+        ملف وأخرى في الثاني)، فالسيريالايزر يعرض الملفات المشتبه بها في
+        `duplicate_candidates` ليقرر المستخدم: يفتح الملف القائم أو يكمل
+        ملفًا جديدًا (أخوة يتشاركون الهاتف، أو مريض أُعيد تسجيله). لا
+        يُمنع الحفظ: منع صلب كان يرفض مرضى حقيقيين بهاتف أسرة مشترك.
+        تاريخ الميلاد لا يكون مستقبلًا، والعمر المدخل لا يخالف تاريخه.
+        """
+        instance = self.instance
+        birth = attrs.get("date_of_birth", getattr(instance, "date_of_birth", None))
+        age = attrs.get("age", getattr(instance, "age", None))
+        if birth is not None and birth > timezone.localdate():
+            raise serializers.ValidationError({"date_of_birth": "تاريخ الميلاد لا يكون في المستقبل."})
+        if birth is not None and age is not None:
+            today = timezone.localdate()
+            years = today.year - birth.year - ((today.month, today.day) < (birth.month, birth.day))
+            if int(age) != years:
+                raise serializers.ValidationError(
+                    {"age": f"العمر المدخل ({age}) لا يوافق تاريخ الميلاد ({birth}) — العمر المحسوب {years}."}
+                )
+        return attrs
 
 
 class AppointmentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -135,6 +183,11 @@ class AppointmentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
                 assert_branch_in_scope(record, scope, label)
             except ValueError as exc:
                 _refuse_field(field, exc)
+        if doctor:
+            try:
+                assert_doctor_bookable(doctor)
+            except ValueError as exc:
+                _refuse_field("doctor", exc)
         if doctor and start and company:
             try:
                 check_doctor_free(
@@ -146,6 +199,23 @@ class AppointmentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
                 )
             except ValueError as exc:
                 raise serializers.ValidationError(str(exc)) from exc
+        # M-079: حجز مزدوج لنفس المريض في نفس الفترة.
+        patient = attrs.get("patient") or getattr(self.instance, "patient", None)
+        if patient and start and company:
+            try:
+                check_patient_free(
+                    company=company,
+                    patient=patient,
+                    start=start,
+                    duration_minutes=duration,
+                    exclude_id=self.instance.pk if self.instance else None,
+                )
+            except ValueError as exc:
+                raise serializers.ValidationError(str(exc)) from exc
+        # M-079: لا حجز جديد في يوم ماضٍ (ساعة سابقة من اليوم نفسه مسموحة:
+        # تسجيل مريض حاضر متأخرًا واقع). التعديل مسموح لتصحيح موعد قائم.
+        if self.instance is None and start is not None and start.date() < timezone.localdate():
+            raise serializers.ValidationError({"appointment_date": "لا يُحجز موعد في يوم ماضٍ."})
         return attrs
 
 
@@ -189,6 +259,17 @@ class VisitSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializ
         لا زيارة فرع بطبيب فرع آخر، ولا زيارة في فرع خارج نطاق
         المستخدم. ملف المريض للشركة كلها (medical/scoping.py).
         """
+        # M-079: طبيب مستقيل/موقوف لا تُنسب له زيارة جديدة.
+        doctor = attrs.get("doctor") or getattr(self.instance, "doctor", None)
+        if doctor is not None:
+            try:
+                assert_doctor_bookable(doctor)
+            except ValueError as exc:
+                _refuse_field("doctor", exc)
+        # M-079: الزيارة خدمة وقعت — تاريخها لا يكون في المستقبل.
+        visit_date = attrs.get("visit_date", getattr(self.instance, "visit_date", None))
+        if visit_date is not None and visit_date > timezone.localdate():
+            raise serializers.ValidationError({"visit_date": "تاريخ الزيارة لا يكون في المستقبل — سجّلها يوم حدوثها."})
         branch = attrs.get("branch", getattr(self.instance, "branch", None))
         if branch is None:
             return attrs
@@ -432,6 +513,19 @@ class LabOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeria
             for field in ("price", "kind", "test_name"):
                 if field in attrs and attrs[field] != getattr(instance, field):
                     raise serializers.ValidationError({field: "بيانات طلب الفحص مجمدة بعد صدور النتيجة أو فوترته."})
+        # M-078: نتيجة الفحص لا تُعدَّل بعد فوترة الزيارة. كانت قابلة للتعديل
+        # بحفظ النموذج مباشرة بعد ترحيل الفاتورة، فتتغير النتيجة التي بُنيت
+        # عليها الفاتورة والمطالبة والاعتماد الطبي تحت مستند مالي صادر.
+        # التصحيح قبل الفوترة يمرّ من إجراء تسجيل النتيجة المسجَّل في التدقيق.
+        visit_invoiced = hasattr(instance.visit, "invoice") and (
+            instance.visit.invoice.status != VisitInvoice.Status.REVERSED
+        )
+        if visit_invoiced:
+            for field in ("result_text", "attachment_ref"):
+                if field in attrs and (attrs[field] or "").strip() != (getattr(instance, field) or "").strip():
+                    raise serializers.ValidationError(
+                        {field: "نتيجة الفحص لا تُعدَّل بعد فوترة الزيارة — اعكس الفاتورة وأعد إصدارها."}
+                    )
         return attrs
 
 
@@ -447,6 +541,7 @@ class VisitInvoiceLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
             "kind",
             "description",
             "amount",
+            "insurance_coverage_pct",
             "lab_order",
             "prescription_line",
         ]
@@ -534,6 +629,24 @@ class MedicalInvoiceAdjustmentSerializer(CompanyScopedRelatedFieldsMixin, serial
 
 
 class VisitInvoiceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    # L-029: وجود المطالبة وحالتها — الواجهة كانت تعرض زر «تقديم مطالبة»
+    # حتى بعد تقديمها.
+    claim_id = serializers.SerializerMethodField()
+    claim_status = serializers.SerializerMethodField()
+    claim_number = serializers.SerializerMethodField()
+
+    def get_claim_id(self, obj):
+        claim = getattr(obj, "insurance_claim", None)
+        return claim.pk if claim is not None else None
+
+    def get_claim_status(self, obj):
+        claim = getattr(obj, "insurance_claim", None)
+        return claim.status if claim is not None else None
+
+    def get_claim_number(self, obj):
+        claim = getattr(obj, "insurance_claim", None)
+        return claim.number if claim is not None else None
+
     lines = VisitInvoiceLineSerializer(many=True, read_only=True)
     adjustments_detail = MedicalInvoiceAdjustmentSerializer(source="adjustments", many=True, read_only=True)
     patient_name = serializers.CharField(source="visit.patient.name", read_only=True)
@@ -552,6 +665,8 @@ class VisitInvoiceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
             "invoice_date",
             "examination_fee",
             "insurance_coverage_pct",
+            "insurance_company",
+            "insurance_policy_number",
             "adjustments_total",
             "tax_total",
             "total_amount",
@@ -560,6 +675,9 @@ class VisitInvoiceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
             "journal_entry",
             "status",
             "notes",
+            "claim_id",
+            "claim_status",
+            "claim_number",
             "lines",
             "adjustments_detail",
             "created_at",
@@ -568,6 +686,8 @@ class VisitInvoiceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
             "company",
             "number",
             "insurance_coverage_pct",
+            "insurance_company",
+            "insurance_policy_number",
             "adjustments_total",
             "tax_total",
             "total_amount",

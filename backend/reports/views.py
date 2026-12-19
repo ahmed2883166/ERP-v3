@@ -405,7 +405,12 @@ class StockReportView(_ReportView):
         if err:
             return err
         branch = self._branch(request)
-        payload = services.stock_report(company, branch_id=branch.pk if branch else None)
+        # قيمة المخزون ومتوسط التكلفة خلف صلاحية retail:view_cost —
+        # الكميات تبقى ظاهرة، والأرقام ترجع None لغير المصرح لا صفرًا.
+        from permissions.services import user_has_permission_in_request
+
+        with_cost = user_has_permission_in_request(request, company, "retail", "view_cost")
+        payload = services.stock_report(company, branch_id=branch.pk if branch else None, with_cost=with_cost)
         return self._respond(request, "stock", payload)
 
 

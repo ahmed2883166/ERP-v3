@@ -29,7 +29,8 @@ from accounting.services import reverse_journal
 from audit.services import log_action
 from core.dates_ar import fmt_date_ar
 from core.permissions import assert_treasury_in_branch
-from treasury.models import TreasuryAccount
+from treasury.services import post_treasury_transaction
+from treasury.models import TreasuryAccount, TreasuryTransaction
 
 from .models import Cheque, ChequeClearance
 
@@ -181,8 +182,14 @@ def create_cheque(
     notes="",
     branch=None,
     created_by=None,
+    replaces=None,
 ):
-    """تسجيل شيك جديد — بلا أي قيد محاسبي (وعد فقط)."""
+    """تسجيل شيك جديد — بلا أي قيد محاسبي (وعد فقط).
+
+    replaces: الشيك المرتد/الملغى الذي يحل هذا الشيك محله (M-013). الربط
+    يُسجَّل على البديل، ولا يغيّر حالة الأصل: الأصل يبقى مرتدًا كما وقع
+    (التاريخ لا يُعاد كتابته)، والبديل يُظهر ما حلّ محله.
+    """
     amount = _money(amount, label="مبلغ الشيك")
     if amount <= 0:
         raise ValueError("مبلغ الشيك يجب أن يكون أكبر من صفر.")
@@ -219,6 +226,8 @@ def create_cheque(
             raise ValueError("المورّد لا ينتمي إلى هذه الشركة.")
     else:
         raise ValueError("نوع الشيك غير صحيح.")
+    if replaces is not None:
+        replaces = _validate_replacement(company, kind, customer=customer, supplier=supplier, replaces=replaces)
     if treasury_account is not None:
         _require_bank_account(treasury_account)
         if treasury_account.company_id != company.pk:
@@ -262,6 +271,7 @@ def create_cheque(
                 notes=notes,
                 branch=branch,
                 created_by=created_by,
+                replaces=replaces,
             )
     except IntegrityError as exc:
         if (
@@ -285,6 +295,95 @@ def create_cheque(
         },
     )
     return cheque
+
+
+def _default_allocations_for_linked_invoice(cheque, amount, branch):
+    """قائمة تخصيص تبدأ بالفاتورة المربوطة بالشيك ثم FIFO على الباقي.
+
+    الشيك المربوط بفاتورة كان يمرّر `allocations=None`، فيوزّع الإيصال/
+    الدفعة المبلغ **FIFO على أقدم فواتير الطرف**: شيك فاتورة أغسطس يُغلق
+    فاتورة مايو المفتوحة ويترك أغسطس «مستحقة» في الكشف والأعمار، ورقم
+    الفاتورة المربوطة على الشيك كان للعرض فقط. نبني هنا قائمة التخصيص
+    نفسها التي كان المستخدم سيكتبها يدويًا (فتُفحص وتُخزَّن بالمسار الصريح
+    نفسه: فاتورة مرحّلة، نفس الطرف، نفس الفرع، المبلغ ≤ المتبقي).
+
+    تعيد None حين لا تكفي الفواتير المفتوحة لتغطية المبلغ، فيبقى السلوك
+    القديم (إيصال بلا تخصيص / سلفة).
+    """
+    amount = Decimal(str(amount))
+    if amount <= 0 or branch is None or cheque.related_invoice_id is None:
+        return None
+    from accounting.services import effective_linked_journal_q
+
+    left = amount
+    rows = []
+    if cheque.kind == Cheque.Kind.RECEIVED:
+        from retail.models import SalesInvoice
+        from retail.services import invoice_remaining_for_allocation as remaining_for
+
+        invoices = SalesInvoice.objects.filter(
+            company=cheque.company,
+            customer_id=cheque.customer_id,
+            branch=branch,
+            payment_method=SalesInvoice.PaymentMethod.CREDIT,
+            status=SalesInvoice.Status.POSTED,
+        ).filter(effective_linked_journal_q("journal_entry"))
+    else:
+        from purchasing.models import PurchaseInvoice
+        from purchasing.services import purchase_invoice_remaining_for_allocation as remaining_for
+
+        invoices = PurchaseInvoice.objects.filter(
+            company=cheque.company,
+            supplier_id=cheque.supplier_id,
+            branch=branch,
+            status=PurchaseInvoice.Status.POSTED,
+        ).filter(effective_linked_journal_q("journal_entry"))
+    linked = invoices.filter(pk=cheque.related_invoice_id).first()
+    if linked is not None:
+        try:
+            remaining = remaining_for(cheque.company, linked)
+        except ValueError:
+            remaining = Decimal("0")
+        take = min(remaining, left)
+        if take > 0:
+            rows.append({"invoice": linked.pk, "amount": take})
+            left -= take
+    if left > 0:
+        for invoice in invoices.exclude(pk=cheque.related_invoice_id).order_by("invoice_date", "id"):
+            if left <= 0:
+                break
+            try:
+                remaining = remaining_for(cheque.company, invoice)
+            except ValueError:
+                continue
+            if remaining <= 0:
+                continue
+            take = min(remaining, left)
+            rows.append({"invoice": invoice.pk, "amount": take})
+            left -= take
+    if left > 0 or not rows:
+        return None
+    return rows
+
+
+def _validate_replacement(company, kind, *, customer, supplier, replaces):
+    """الشيك المستبدَل: مرتد أو ملغى، من النوع نفسه والشركة نفسها، ولم يُستبدل بعد."""
+    old = Cheque.objects.select_for_update().filter(pk=replaces.pk).first()
+    if old is None:
+        raise ValueError("الشيك المستبدَل غير موجود.")
+    if old.company_id != company.pk:
+        raise ValueError("الشيك المستبدَل من شركة أخرى.")
+    if old.kind != kind:
+        raise ValueError("البديل يحل محل شيك من النوع نفسه — وارد لوارد وصادر لصادر.")
+    if old.status not in (Cheque.Status.BOUNCED, Cheque.Status.CANCELLED):
+        raise ValueError(f"لا يمكن استبدال شيك حالته {old.get_status_display()} — الاستبدال للمرتد أو الملغى.")
+    if Cheque.objects.filter(replaces=old).exists():
+        raise ValueError("هذا الشيك استُبدل بالفعل بشيك آخر.")
+    if customer is not None and old.customer_id not in (None, customer.pk):
+        raise ValueError("الشيك المستبدَل لعميل آخر.")
+    if supplier is not None and old.supplier_id not in (None, supplier.pk):
+        raise ValueError("الشيك المستبدَل لمورّد آخر.")
+    return old
 
 
 def _validate_invoice_link(kind, invoice_id, *, company):
@@ -418,11 +517,19 @@ def clear_cheque(
     # الممرَّر (لا استبداله) حتى يرى المتصل الحالة والقيد الجديدين.
     Cheque.objects.select_for_update().get(pk=cheque.pk)
     cheque.refresh_from_db()
+    # شيك وارد مرتد: الإيداع يعيد الورقة للبنك ويسجّل تاريخ تقديمها.
+    # التحصيل مباشرة من BOUNCED كان يتخطى الإيداع الثاني، فيُحصّل الشيك
+    # وتاريخ إيداعه قديم. يُقدَّم من جديد أولًا (deposit_cheque يقبل BOUNCED).
+    # الشيك الصادر لا يُودَع أصلًا، فإعادة صرفه بعد الارتداد تبقى كما هي.
+    if cheque.kind == Cheque.Kind.RECEIVED and cheque.status == Cheque.Status.BOUNCED:
+        raise ValueError(
+            "الشيك الوارد المرتد يُقدَّم من جديد (إيداع ثانٍ) قبل التحصيل — سجّل الإيداع بتاريخ التقديم ثم حصّله."
+        )
     if cheque.status not in (
         Cheque.Status.PENDING,
         Cheque.Status.UNDER_COLLECTION,
         Cheque.Status.DUE,
-        # المرتد يُقدَّم من جديد ويُحصَّل بعد إعادة التقديم.
+        # المرتد الصادر يُحصَّل بعد إعادة التقديم.
         Cheque.Status.BOUNCED,
     ):
         raise ValueError(f"لا يمكن تحصيل/صرف شيك حالته {cheque.get_status_display()}.")
@@ -439,6 +546,10 @@ def clear_cheque(
     # مسبقًا على الشيك، لا الحساب المرسل في الطلب فقط.
     branch = _cheque_branch(cheque, user=user, account=account, active_branch=active_branch)
     allocations = _allocation_rows(allocations)
+    if not allocations and cheque.related_invoice_id:
+        # شيك مربوط بفاتورة: التخصيص الافتراضي يبدأ بها لا بأقدم فاتورة
+        # مفتوحة للطرف (M-095).
+        allocations = _default_allocations_for_linked_invoice(cheque, cheque.amount, branch) or []
     clear_date = clear_date or timezone.localdate()
     if isinstance(clear_date, str):
         from django.utils.dateparse import parse_date
@@ -668,8 +779,9 @@ def bounce_cheque(cheque, *, user=None, active_branch=None, reason="", bounce_da
         reversal = reverse_supplier_payment(payment, user=user).reversal_entry
     else:
         # شيك محصَّل قديم بلا معرّف المستند (قبل ربط الشيك بالمستند):
-        # العكس على القيد وحده، والمستند غير معروف فلا يُمسّ.
-        reversal = reverse_journal(entry, created_by=user)
+        # العكس على القيد وحده، والمستند غير معروف فلا يُمسّ. هذا ارتداد
+        # فعلًا، فيُعلَم العكس بذلك ليكتب حالة الشيك.
+        reversal = reverse_journal(entry, created_by=user, _cheque_bounce_reversal=True)
     if reversal is None:
         raise ValueError("تعذّر عكس مستند الشيك — راجع سجل التدقيق.")
     cheque.reversal_entry = reversal
@@ -694,17 +806,133 @@ def bounce_cheque(cheque, *, user=None, active_branch=None, reason="", bounce_da
 
 
 @transaction.atomic
+def reverse_cheque_clearance(
+    cheque,
+    *,
+    user=None,
+    active_branch=None,
+    reason="",
+    restore_status=None,
+    action_date=None,
+):
+    """عكس تحصيل/صرف شيك محصَّل لتصحيح خطأ — بلا تسجيل ارتداد.
+
+    الشيك المحصَّل كان الطريق الوحيد لعكسه هو الارتداد، فيُسجَّل مرتدًا وهو
+    لم يرتد ويتلوث تقرير المرتدّات. هذا المسار يعكس مستند التحصيل/الصرف
+    ويُرجع الشيك لحالته السابقة (انتظار الاستحقاق أو ملغى) بلا أي أثر ارتداد:
+    لا ``bounced_at`` ولا ``bounce_reason``.
+
+    - السبب إلزامي: العكس يحرّك خزينة وذممًا وأعمارًا، فيُسجَّل في التدقيق.
+    - العكس يمر على مستند التحصيل/الصرف المخصص (reverse_customer_receipt /
+      reverse_supplier_payment) فيرجع القيد والخزينة والتخصيصات والفواتير
+      وأعمارها كما كانت، ويبقى المستند محفوظًا بحالة REVERSED.
+    - الحالة بعدها: ``restore_status`` (PENDING/DUE/CANCELLED)؛ وإن لم تُمرَّر
+      تُحسب من تاريخ الاستحقاق.
+    """
+    Cheque.objects.select_for_update().get(pk=cheque.pk)
+    cheque.refresh_from_db()
+    _assert_cheque_in_scope(cheque, active_branch)
+    reason = (reason or "").strip()
+    if not reason:
+        raise ValueError("سبب عكس التحصيل مطلوب — يُسجَّل في سجل التدقيق.")
+    if cheque.status != Cheque.Status.CLEARED:
+        raise ValueError(f"لا يمكن عكس تحصيل شيك حالته {cheque.get_status_display()} — العكس للشيك المحصَّل فقط.")
+    entry = cheque.journal_entry
+    if entry is None:
+        raise ValueError("الشيك المحصَّل بلا قيد تحصيل — راجع سجل التدقيق.")
+    restore = (restore_status or "").strip().upper()
+    allowed = ("", Cheque.Status.PENDING, Cheque.Status.DUE, Cheque.Status.CANCELLED)
+    if restore not in allowed:
+        raise ValueError("الحالة بعد عكس التحصيل يجب أن تكون PENDING أو DUE أو CANCELLED.")
+    if not restore:
+        restore = (
+            Cheque.Status.DUE
+            if cheque.due_date is not None and cheque.due_date <= timezone.localdate()
+            else Cheque.Status.PENDING
+        )
+    if action_date is None:
+        action_date = timezone.localdate()
+    elif isinstance(action_date, str):
+        from django.utils.dateparse import parse_date
+
+        action_date = parse_date(action_date)
+        if action_date is None:
+            raise ValueError("تاريخ عكس التحصيل غير صحيح.")
+    # الخروج من CLEARED قبل عكس المستند: حارس reverse_supplier_payment يرفض
+    # عكس دفعة «صرف شيك محصَّل». الفشل بعدها يتراجع بالمعاملة كاملة.
+    cheque.status = restore
+    cheque.cleared_at = None
+    cheque.action_date = action_date
+    if restore == Cheque.Status.CANCELLED:
+        cheque.cancel_reason = reason[:255]
+    cheque.save(update_fields=["status", "cleared_at", "action_date", "cancel_reason"])
+    reversal = None
+    if cheque.kind == Cheque.Kind.RECEIVED and cheque.clearance_receipt_id:
+        from retail.models import CustomerReceipt
+        from retail.services import reverse_customer_receipt
+
+        receipt = CustomerReceipt.objects.filter(pk=cheque.clearance_receipt_id, company=cheque.company).first()
+        if receipt is None:
+            raise ValueError("إيصال التحصيل المرتبط بالشيك غير موجود — راجع سجل التدقيق.")
+        reversal = reverse_customer_receipt(receipt, created_by=user).reversal_entry
+    elif cheque.kind == Cheque.Kind.ISSUED and cheque.clearance_payment_id:
+        from purchasing.models import SupplierPayment
+        from purchasing.services import reverse_supplier_payment
+
+        payment = SupplierPayment.objects.filter(pk=cheque.clearance_payment_id, company=cheque.company).first()
+        if payment is None:
+            raise ValueError("دفعة المورّد المرتبطة بالشيك غير موجودة — راجع سجل التدقيق.")
+        reversal = reverse_supplier_payment(payment, user=user).reversal_entry
+    else:
+        # شيك محصَّل قديم بلا معرّف المستند: العكس على القيد وحده.
+        reversal = reverse_journal(entry, created_by=user)
+    if reversal is None:
+        raise ValueError("تعذّر عكس مستند الشيك — راجع سجل التدقيق.")
+    # العكس العام لم يعد يلمس حالة الشيك (cheque_bounce=False)، فلم يبقَ
+    # إلا ربط قيد العكس؛ الحالة المطلوبة كُتبت قبل العكس.
+    cheque.refresh_from_db()
+    cheque.reversal_entry = reversal
+    cheque.save(update_fields=["reversal_entry"])
+    log_action(
+        user=user,
+        company=cheque.company,
+        action="reverse",
+        resource_type="cheque",
+        object_id=cheque.pk,
+        label=f"شيك {cheque.cheque_number} — {cheque.amount}",
+        details={
+            "kind": cheque.kind,
+            "cleared": True,
+            "reason": reason,
+            "action_date": str(action_date),
+            "reversed_entry": entry.number,
+            "reversal_entry": reversal.number,
+            "restore_status": restore,
+            "bounced": False,
+        },
+    )
+    return cheque
+
+
+@transaction.atomic
 def cancel_cheque(cheque, *, user=None, active_branch=None, reason="", cancel_date=None):
     """إلغاء شيك بانتظار الاستحقاق أو مستحق — بلا أي قيد."""
     # قفل صف الشيك وإعادة قراءته قبل فحص الحالة (نمط clear_cheque).
     Cheque.objects.select_for_update().get(pk=cheque.pk)
     cheque.refresh_from_db()
     _assert_cheque_in_scope(cheque, active_branch)
+    # الشيك المودع ليس حرًا في الإلغاء: الورقة في البنك. إلغاؤه مباشرة
+    # كان يترك الشيك عند البنك والدفاتر تقول ملغى، وبلا تاريخ سحب.
+    # يُرجع الإيداع أولًا (revert_cheque_action) فيرجع PENDING ويُمسح
+    # تاريخ الإيداع، ثم يُلغى.
+    if cheque.status == Cheque.Status.UNDER_COLLECTION:
+        raise ValueError(
+            "الشيك مودع في البنك — ارجع الإيداع أولًا (عكس الإيداع) ثم ألغِه، حتى لا يبقى الشيك عند البنك والدفاتر تلغيه."
+        )
     # الشيك المرتد يُلغى أيضًا: ورقة ارتدت ولن تُستخدم تُغلق بدل أن تبقى
     # مرتدة بلا نهاية. المصفّى لا يُلغى (قيده قائم) — يُعكس أولًا.
     if cheque.status not in (
         Cheque.Status.PENDING,
-        Cheque.Status.UNDER_COLLECTION,
         Cheque.Status.DUE,
         Cheque.Status.BOUNCED,
     ):
@@ -740,6 +968,319 @@ def cancel_cheque(cheque, *, user=None, active_branch=None, reason="", cancel_da
     return cheque
 
 
+@transaction.atomic
+def revert_cheque_action(cheque, *, user=None, active_branch=None, reason="", action_date=None):
+    """عكس إجراء سابق على الشيك **قبل** التحصيل: إلغاء أو إيداع أو ارتداد.
+
+    الإلغاء والإيداع والارتداد قبل التحصيل لا ترحّل قيودًا، لكنها كانت
+    نهائية: شيك أُلغي بالخطأ أو أُودع في البنك الخطأ أو سُجّل مرتدًا بلا
+    سبب يبقى كذلك للأبد. هذا المسار يرجّعه لحالته السابقة (انتظار
+    الاستحقاق أو مستحقًا حسب تاريخ الاستحقاق) ويمسح أثر الإجراء، مع سبب
+    إلزامي في سجل التدقيق.
+
+    - الشيك المحصَّل لا يُرجَع من هنا: له عكس تحصيل (`reverse_cheque_clearance`).
+    - الشيك المرتد **بعد** تحصيل (له قيد عكس) لا يُرجَع من هنا: عكس الارتداد
+      هو المسار، وإلا بقي قيد العكس بلا مستند يشرحه.
+    """
+    Cheque.objects.select_for_update().get(pk=cheque.pk)
+    cheque.refresh_from_db()
+    _assert_cheque_in_scope(cheque, active_branch)
+    reason = (reason or "").strip()
+    if not reason:
+        raise ValueError("سبب عكس الإجراء مطلوب — يُسجَّل في سجل التدقيق.")
+    if action_date is None:
+        action_date = timezone.localdate()
+    elif isinstance(action_date, str):
+        from django.utils.dateparse import parse_date
+
+        action_date = parse_date(action_date)
+        if action_date is None:
+            raise ValueError("تاريخ عكس الإجراء غير صحيح.")
+    if cheque.status == Cheque.Status.CLEARED:
+        raise ValueError("الشيك محصَّل — اعكس التحصيل أولًا ثم راجع الإجراء.")
+    if cheque.status == Cheque.Status.BOUNCED and cheque.reversal_entry_id:
+        raise ValueError("الشيك ارتد بعد تحصيل — اعكس الارتداد بدل عكس الإجراء.")
+    if cheque.status not in (Cheque.Status.CANCELLED, Cheque.Status.UNDER_COLLECTION, Cheque.Status.BOUNCED):
+        raise ValueError(f"لا يوجد إجراء مسبق على شيك حالته {cheque.get_status_display()} ليعُكس.")
+    previous = cheque.status
+    restore = (
+        Cheque.Status.DUE
+        if cheque.due_date is not None and cheque.due_date <= timezone.localdate()
+        else Cheque.Status.PENDING
+    )
+    cheque.status = restore
+    # يُمسح أثر الإجراء الذي يُعكس هو فقط: عكس ارتداد شيك مودع كان يمسح
+    # تاريخ إيداعه أيضًا فيضيع أثر الإيداع الصحيح.
+    if previous == Cheque.Status.CANCELLED:
+        cheque.cancel_reason = ""
+    if previous == Cheque.Status.BOUNCED:
+        cheque.bounce_reason = ""
+        cheque.bounced_at = None
+    if previous == Cheque.Status.UNDER_COLLECTION:
+        cheque.deposit_date = None
+    cheque.action_date = action_date
+    cheque.save(
+        update_fields=[
+            "status",
+            "cancel_reason",
+            "bounce_reason",
+            "bounced_at",
+            "deposit_date",
+            "action_date",
+        ]
+    )
+    log_action(
+        user=user,
+        company=cheque.company,
+        action="reverse",
+        resource_type="cheque",
+        object_id=cheque.pk,
+        label=f"شيك {cheque.cheque_number} — {cheque.amount}",
+        details={
+            "kind": cheque.kind,
+            "previous_status": previous,
+            "restored_status": restore,
+            "reason": reason,
+            "action_date": str(action_date),
+        },
+    )
+    return cheque
+
+
+CHEQUE_AGING_BUCKETS = (
+    ("not_due", "لم يستحق"),
+    ("d1_30", "١–٣٠ يومًا"),
+    ("d31_60", "٣١–٦٠ يومًا"),
+    ("d61_90", "٦١–٩٠ يومًا"),
+    ("d90_plus", "أكثر من ٩٠ يومًا"),
+)
+
+# الشيكات المفتوحة في تقرير الأعمار: لم تُحصَّل ولم تُلغَ. المودع للتحصيل
+# ما زال ورقة لم تُقبض، والمرتد ورقة لم تُسدَّد — كلاهما يُتابَع بالعمر.
+CHEQUE_AGING_OPEN_STATUSES = (
+    Cheque.Status.PENDING,
+    Cheque.Status.DUE,
+    Cheque.Status.UNDER_COLLECTION,
+    Cheque.Status.BOUNCED,
+)
+
+
+def _cheque_aging_bucket(days_late):
+    if days_late <= 0:
+        return "not_due"
+    if days_late <= 30:
+        return "d1_30"
+    if days_late <= 60:
+        return "d31_60"
+    if days_late <= 90:
+        return "d61_90"
+    return "d90_plus"
+
+
+def cheque_aging(company, *, as_of_date=None, branch=None, kind=None, base_queryset=None) -> dict:
+    """أعمار الشيكات المفتوحة بشرائح ومجاميع — وارد وصادر.
+
+    الشريحة تُحسب من تاريخ الاستحقاق حتى تاريخ التقرير: لم يستحق، ثم
+    ١–٣٠، ٣١–٦٠، ٦١–٩٠، وأكثر من ٩٠. الشيك المحصَّل والمُلغى خارج
+    التقرير (أُقفل)، والمودع للتحصيل والمرتد داخلان (ورقة لم تُقبض بعد).
+    """
+    as_of_date = as_of_date or timezone.localdate()
+    if isinstance(as_of_date, str):
+        from django.utils.dateparse import parse_date
+
+        parsed = parse_date(as_of_date)
+        if parsed is None:
+            raise ValueError(f"تاريخ التقرير غير صحيح: {as_of_date} — استخدم YYYY-MM-DD.")
+        as_of_date = parsed
+    # base_queryset يتيح للواجهة تمرير نفس تصفية الفروع المستخدمة في بقية
+    # الشاشات (apply_branch_filter) فلا يرى مستخدم فرع شيكات غيره.
+    rows = (base_queryset if base_queryset is not None else Cheque.objects.filter(company=company)).filter(
+        status__in=CHEQUE_AGING_OPEN_STATUSES
+    )
+    if branch is not None:
+        rows = rows.filter(branch=branch)
+    if kind:
+        rows = rows.filter(kind=kind)
+    zero = Decimal("0")
+    totals = {key: zero for key, _label in CHEQUE_AGING_BUCKETS}
+    counts = {key: 0 for key, _label in CHEQUE_AGING_BUCKETS}
+    by_kind = {
+        cheque_kind: {
+            "buckets": {key: zero for key, _label in CHEQUE_AGING_BUCKETS},
+            "counts": {key: 0 for key, _label in CHEQUE_AGING_BUCKETS},
+            "total": zero,
+            "count": 0,
+        }
+        for cheque_kind in (Cheque.Kind.RECEIVED, Cheque.Kind.ISSUED)
+    }
+    grand_total = zero
+    open_count = 0
+    for cheque in rows.only("kind", "status", "due_date", "amount"):
+        key = _cheque_aging_bucket((as_of_date - cheque.due_date).days)
+        amount = cheque.amount or zero
+        totals[key] += amount
+        counts[key] += 1
+        bucket_kind = by_kind[cheque.kind]
+        bucket_kind["buckets"][key] += amount
+        bucket_kind["counts"][key] += 1
+        bucket_kind["total"] += amount
+        bucket_kind["count"] += 1
+        grand_total += amount
+        open_count += 1
+    return {
+        "as_of_date": str(as_of_date),
+        "buckets": [
+            {"key": key, "label": label, "total": totals[key], "count": counts[key]}
+            for key, label in CHEQUE_AGING_BUCKETS
+        ],
+        "by_kind": by_kind,
+        "grand_total": grand_total,
+        "open_count": open_count,
+    }
+
+
+@transaction.atomic
+def charge_bounce_fee(
+    cheque,
+    *,
+    amount,
+    expense_account,
+    treasury_account=None,
+    fee_date=None,
+    user=None,
+    active_branch=None,
+):
+    """رسوم ارتداد يخصمها البنك على الشيك المرتد — صرف من الخزينة.
+
+    الرسوم ليست دَينًا على العميل ولا تخفيضًا لمبلغ الشيك: هي مصروف
+    بنكي يتحمله هو. تُسجَّل حركة خزينة (صرف) بحساب مصروف يختاره
+    المحاسب — الدليل الافتراضي بلا حساب «مصروفات بنكية» مخصص، وفرض
+    حساب واحد كان سيرحّل رسوم كل بنك على بند لا يخصه. القيد يُوسم
+    بمصدره (`cheque_bounce_fee` + رقم الشيك) فيظهر في دفتر الشيك
+    وفي دفتر الحركة معًا.
+    """
+    Cheque.objects.select_for_update().get(pk=cheque.pk)
+    cheque.refresh_from_db()
+    _assert_cheque_in_scope(cheque, active_branch)
+    if cheque.status not in (Cheque.Status.BOUNCED, Cheque.Status.CANCELLED):
+        raise ValueError(f"رسوم الارتداد تُسجَّل على شيك مرتد — حالة الشيك {cheque.get_status_display()}.")
+    fee = _money(amount, label="رسوم الارتداد")
+    if fee <= 0:
+        raise ValueError("رسوم الارتداد يجب أن تكون أكبر من صفر.")
+    if expense_account is None:
+        raise ValueError("حساب المصروف الذي تتحمله الرسوم مطلوب.")
+    if expense_account.company_id != cheque.company_id:
+        raise ValueError("حساب المصروف لا ينتمي إلى شركة الشيك.")
+    account = treasury_account or cheque.treasury_account
+    if account is None:
+        raise ValueError("حدّد حساب الخزينة الذي خصم الرسوم.")
+    if account.company_id != cheque.company_id:
+        raise ValueError("حساب الخزينة لا ينتمي إلى شركة الشيك.")
+    assert_treasury_in_branch(account, active_branch)
+    day = fee_date or cheque.action_date or timezone.localdate()
+    if isinstance(day, str):
+        from django.utils.dateparse import parse_date
+
+        parsed = parse_date(day)
+        if parsed is None:
+            raise ValueError("تاريخ الرسوم غير صحيح.")
+        day = parsed
+    movement = post_treasury_transaction(
+        company=cheque.company,
+        treasury_account=account,
+        kind=TreasuryTransaction.Kind.PAYMENT,
+        amount=fee,
+        transaction_date=day,
+        description=f"رسوم ارتداد شيك {cheque.cheque_number} — {cheque.bank_name}",
+        counterpart_account=expense_account,
+        created_by=user,
+        branch=cheque.branch,
+        journal_source_type="cheque_bounce_fee",
+        journal_source_id=str(cheque.pk),
+    )
+    log_action(
+        user=user,
+        company=cheque.company,
+        action="post",
+        resource_type="cheque",
+        object_id=cheque.pk,
+        label=f"شيك {cheque.cheque_number} — {cheque.amount}",
+        details={
+            "kind": "bounce_fee",
+            "amount": str(fee),
+            "expense_account": expense_account.code,
+            "treasury_account": account.name,
+            "journal": movement.journal_entry.number if movement.journal_entry_id else "",
+        },
+    )
+    return movement
+
+
+@transaction.atomic
+def replace_cheque(
+    cheque,
+    *,
+    cheque_number,
+    bank_name=None,
+    amount=None,
+    issue_date=None,
+    due_date=None,
+    notes="",
+    user=None,
+    active_branch=None,
+):
+    """شيك بديل لشيك مرتد: شيك جديد مرتبط بالأصل في ملاحظات الاثنين.
+
+    الارتداد يُغلق الشيك القديم بلا قيد (أو يعكس تحصيله)، ولا يبقى في
+    النظام ما يربط الورقة البديلة بالأصل — فيصير للعميل/المورد ورقتان
+    بلا صلة، وتضيع متابعة «هل استُبدل الشيك فعلًا». الشيك البديل مستند
+    جديد كامل الأثر (بلا قيد حتى التحصيل)، والربط نصّي في الملاحظات
+    حتى لا يُضاف حقل يحتاج هجرة على بيانات قائمة.
+    """
+    Cheque.objects.select_for_update().get(pk=cheque.pk)
+    cheque.refresh_from_db()
+    _assert_cheque_in_scope(cheque, active_branch)
+    if cheque.status != Cheque.Status.BOUNCED:
+        raise ValueError(f"لا يمكن استبدال شيك حالته {cheque.get_status_display()} — الاستبدال للشيك المرتد.")
+    amount = cheque.amount if amount in (None, "") else amount
+    issue_date = issue_date or timezone.localdate()
+    due_date = due_date or issue_date
+    replacement = create_cheque(
+        company=cheque.company,
+        kind=cheque.kind,
+        cheque_number=cheque_number,
+        bank_name=bank_name or cheque.bank_name,
+        amount=amount,
+        issue_date=issue_date,
+        due_date=due_date,
+        customer=cheque.customer,
+        supplier=cheque.supplier,
+        related_invoice_id=cheque.related_invoice_id or None,
+        related_invoice_number=cheque.related_invoice_number,
+        treasury_account=cheque.treasury_account,
+        notes=notes,
+        branch=cheque.branch,
+        created_by=user,
+    )
+    stamp = f"استُبدل بالشيك رقم {replacement.cheque_number}"
+    old_notes = (cheque.notes or "").strip()
+    cheque.notes = f"{old_notes}\n{stamp}".strip() if old_notes else stamp
+    cheque.save(update_fields=["notes"])
+    link = f"بديل للشيك رقم {cheque.cheque_number} المرتد"
+    replacement.notes = f"{link}\n{notes}".strip() if notes else link
+    replacement.save(update_fields=["notes"])
+    log_action(
+        user=user,
+        company=cheque.company,
+        action="create",
+        resource_type="cheque",
+        object_id=replacement.pk,
+        label=f"شيك {replacement.cheque_number} — {replacement.amount}",
+        details={"replaces": cheque.cheque_number, "replaced_cheque_id": cheque.pk},
+    )
+    return replacement
+
+
 def due_cheques(company):
     """الشيكات المستحقة اليوم + المتأخرة (بعد تحديث حالة الاستحقاق)."""
     refresh_due_cheques(company)
@@ -748,13 +1289,21 @@ def due_cheques(company):
         company=company,
         status=Cheque.Status.DUE,
     ).select_related("customer", "supplier", "treasury_account")
+    # الشيك المودع للتحصيل وتجاوز تاريخ استحقاقه متأخر متابعةً: المال لم
+    # يدخل بعد، وغيابه عن «المتأخر» كان يُخفيه عن المتابعة تمامًا (لا هو
+    # معلّق ولا محصّل ولا متأخر). «المتأخر» يضم الحالتين، ويبقى الشيك في
+    # خانة «مودع للتحصيل» أيضًا (أين الورقة؟ وهل تأخرت؟ سؤالان مختلفان).
+    overdue = Cheque.objects.filter(
+        company=company,
+        status__in=(Cheque.Status.DUE, Cheque.Status.UNDER_COLLECTION),
+        due_date__lt=today,
+    ).select_related("customer", "supplier", "treasury_account")
     return {
         "due_today": qs.filter(due_date=today),
-        "overdue": qs.filter(due_date__lt=today),
-        # شيك مودع للتحصيل فات تاريخ استحقاقه: الإيداع لا يغيّر الحالة
-        # (يبقى UNDER_COLLECTION)، فكان يختفي من تقرير المتأخر تمامًا
-        # ويبقى بلا متابعة — وهو أول ما يحتاج سؤالًا للبنك. خانة مستقلة
-        # حتى لا يُحتسب مرتين مع «المودع للتحصيل».
+        "overdue": overdue,
+        # «منها»: الجزء المودع للتحصيل من المتأخر نفسه — خانة جزئية لا
+        # رابعة، فمجموعها مع متأخرات DUE يساوي المتأخر بلا احتساب مرتين.
+        # من يجمع «overdue + under_collection_overdue» يضاعف هذا الجزء.
         "under_collection_overdue": Cheque.objects.filter(
             company=company,
             status=Cheque.Status.UNDER_COLLECTION,

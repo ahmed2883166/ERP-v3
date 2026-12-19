@@ -153,7 +153,7 @@ export default function InvoicesPage() {
                 عكس الفاتورة
               </Button>
             )}
-            {canPost && selected.status === "POSTED" && Number(selected.insurance_share) > 0 && (
+            {canPost && selected.status === "POSTED" && Number(selected.insurance_share) > 0 && !selected.claim_id && (
               <Button variant="outline-primary" type="button" onClick={() => {
                 if (
                   !window.confirm(

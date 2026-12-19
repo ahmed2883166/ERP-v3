@@ -4,12 +4,40 @@ from decimal import Decimal
 
 from rest_framework import serializers
 
+from accounting.models import ChartOfAccount
 from core.serializers import CompanyScopedRelatedFieldsMixin
 from partners.models import Customer, Supplier
 from treasury.models import TreasuryAccount
 
 from .models import Cheque
 from .services import BANK_NAME_MAX, CHEQUE_NUMBER_MAX, INVOICE_NUMBER_MAX
+
+
+class ChequeBounceFeeSerializer(serializers.Serializer):
+    """رسوم ارتداد: مبلغ، حساب المصروف، وحساب الخزينة الذي خصمها (اختياري)."""
+
+    amount = serializers.DecimalField(max_digits=15, decimal_places=2, min_value=Decimal("0.01"))
+    expense_account = serializers.PrimaryKeyRelatedField(queryset=ChartOfAccount.objects.all())
+    treasury_account = serializers.PrimaryKeyRelatedField(
+        queryset=TreasuryAccount.objects.all(), required=False, allow_null=True
+    )
+    fee_date = serializers.DateField(required=False)
+
+
+class ChequeReplaceSerializer(serializers.Serializer):
+    """شيك بديل لشيك مرتد — بيانات الورقة الجديدة وحدها.
+
+    بقية الحقول (النوع، الطرف، حساب البنك، الفرع، الفاتورة المرتبطة)
+    تُنسخ من الشيك المرتد: البديل ورقة أخرى للالتزام نفسه، فلا تُكتب
+    يدويًا وتُخطئ. الحقول الاختيارية هنا تُترك فارغة فتُنسخ أيضًا.
+    """
+
+    cheque_number = serializers.CharField(max_length=CHEQUE_NUMBER_MAX)
+    bank_name = serializers.CharField(max_length=BANK_NAME_MAX, required=False, allow_blank=True)
+    amount = serializers.DecimalField(max_digits=15, decimal_places=2, required=False, min_value=Decimal("0.01"))
+    issue_date = serializers.DateField(required=False)
+    due_date = serializers.DateField(required=False)
+    notes = serializers.CharField(required=False, allow_blank=True, max_length=4000)
 
 
 class ChequeSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -20,6 +48,22 @@ class ChequeSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeriali
     journal_entry_number = serializers.CharField(source="journal_entry.number", read_only=True, default=None)
     reversal_entry_number = serializers.CharField(source="reversal_entry.number", read_only=True, default=None)
     is_overdue = serializers.BooleanField(read_only=True)
+    # M-013: الربط بين الشيك المرتد/الملغى وبديله — بالاسم للعرض،
+    # وبالبدائل للشيك الأصلي.
+    replaces_number = serializers.CharField(source="replaces.cheque_number", read_only=True, default=None)
+    replaced_by = serializers.SerializerMethodField()
+
+    def get_replaced_by(self, obj):
+        return [
+            {
+                "id": row.pk,
+                "cheque_number": row.cheque_number,
+                "status": row.status,
+                "amount": str(row.amount),
+            }
+            for row in obj.replaced_by.all().order_by("pk")
+        ]
+
     # فرع الشيك هو أساس عزله (views.py)، لكنه لم يكن في الحقول فالواجهة
     # والتقارير لا تراه ولا تفلتر عليه. للقراءة فقط: الفرع يُملأ من الطلب.
     branch_name = serializers.CharField(source="branch.name", read_only=True, default=None)
@@ -43,6 +87,9 @@ class ChequeSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeriali
             "partner_name",
             "related_invoice_id",
             "related_invoice_number",
+            "replaces",
+            "replaces_number",
+            "replaced_by",
             "status",
             "status_display",
             "is_overdue",
@@ -102,6 +149,20 @@ class ChequeActionSerializer(serializers.Serializer):
     cancel_date = serializers.DateField(required=False, allow_null=True)
 
 
+class ChequeReverseClearanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """عكس تحصيل شيك: سبب إلزامي، وحالة بعد العكس، وتاريخ إجراء اختياري.
+
+    السبب إلزامي عند حد الواجهة: العكس يعيد خزينة وذممًا وأعمارًا لحالة
+    سابقة، وبلا تبرير مكتوب يصبح تصحيح خطأ بلا أثر يشرحه.
+    """
+
+    reason = serializers.CharField(max_length=255, allow_blank=False, trim_whitespace=True)
+    restore_status = serializers.ChoiceField(
+        choices=("PENDING", "DUE", "CANCELLED"), required=False, allow_blank=True, default=""
+    )
+    action_date = serializers.DateField(required=False, allow_null=True)
+
+
 class ChequeCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
     """تسجيل شيك: الحمولة تُفحص كمسلسل قبل الخدمة.
 
@@ -129,6 +190,8 @@ class ChequeCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serial
         queryset=TreasuryAccount.objects.all(), required=False, allow_null=True
     )
     notes = serializers.CharField(max_length=4000, required=False, allow_blank=True, allow_null=True, default="")
+    # M-013: الشيك المرتد/الملغى الذي يحل هذا الشيك محله.
+    replaces = serializers.PrimaryKeyRelatedField(queryset=Cheque.objects.all(), required=False, allow_null=True)
 
     def validate(self, attrs):
         if attrs["due_date"] < attrs["issue_date"]:

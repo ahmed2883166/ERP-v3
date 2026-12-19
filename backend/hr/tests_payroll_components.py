@@ -57,7 +57,9 @@ class PayrollComponentApiTests(HrTestBase):
         resp = self.client.get(self.url, {"company": self.company.pk})
         self.assertEqual(resp.status_code, 200, resp.content)
         rows = {row["code"]: row for row in resp.data["results"]}
-        self.assertEqual(set(rows), {"TAX", "INS-EMP", "INS-EMPR"})
+        # + نوعا المكافأة المبذوران (أداء وعيد) — قرار الشاشة الجديدة؛
+        # البنود القانونية الثلاثة ما زالت تُؤكَّد بنفس القوة.
+        self.assertEqual(set(rows), {"TAX", "INS-EMP", "INS-EMPR", "BONUS-PERF", "BONUS-EID"})
         self.assertEqual(rows["INS-EMP"]["kind"], "deduction")
         self.assertEqual(rows["INS-EMP"]["method"], "employee_insurance")
         self.assertEqual(rows["INS-EMPR"]["kind"], "employer_share")
@@ -91,7 +93,7 @@ class PayrollComponentApiTests(HrTestBase):
         self.assertEqual(resp.status_code, 200, resp.content)
         codes = {row["code"] for row in resp.data["results"]}
         self.assertNotIn("OTHER", codes)
-        self.assertEqual(codes, {"TAX", "INS-EMP", "INS-EMPR"})
+        self.assertEqual(codes, {"TAX", "INS-EMP", "INS-EMPR", "BONUS-PERF", "BONUS-EID"})
 
     # ---------- الإضافة ----------
 

@@ -428,10 +428,15 @@ export const NEGATIVE_TREASURY_CODE =
 export const BUDGET_OVERRUN_CODE = "budget_overrun_confirmation_required";
 export const NEGATIVE_PROFIT_CODE = "negative_profit_confirmation_required";
 
+// كود الخصم الجزئي في تسوية صاحب العربية: المستحق المتاح لا يكفي كل
+// الخصومات، فيُعرض النقص في نافذة تأكيد ويُعاد الطلب بالترويسة نفسها.
+export const PARTIAL_DEDUCTION_CODE = "partial_deduction_confirmation_required";
+
 const CONFIRM_HEADERS: Record<string, string> = {
   [NEGATIVE_TREASURY_CODE]: "X-Confirm-Negative-Treasury",
   [BUDGET_OVERRUN_CODE]: "X-Confirm-Budget-Overrun",
   [NEGATIVE_PROFIT_CODE]: "X-Confirm-Negative-Profit",
+  [PARTIAL_DEDUCTION_CODE]: "X-Confirm-Partial-Deductions",
 };
 
 async function withNegativeTreasuryConfirm<T>(
@@ -1283,6 +1288,7 @@ export interface InvoiceLine {
 export interface Invoice {
   id: number;
   number?: string;
+  branch?: number | null;
   invoice_date: string;
   due_date?: string | null;
   status?: string;
@@ -1583,6 +1589,8 @@ export interface SalesInvoice {
   branch_name?: string;
   sales_order?: number | null;
   treasury_account?: number | null;
+  /** مخزن الصرف (اختياري) — بلا تحديد يُصرف من المخزن الافتراضي للفرع. */
+  warehouse?: number | null;
   price_list?: number | null;
   lines: SalesInvoiceLine[];
   payments?: SalesPayment[];
@@ -1751,6 +1759,8 @@ export interface Quotation {
 }
 
 export interface SalesOrderLine extends QuotationLine {
+  // الكمية المفوترة من البند — المتبقي = quantity − invoiced_quantity.
+  invoiced_quantity?: number;
   delivered_quantity?: number;
   delivered_cost?: number;
   delivered_invoiced_quantity?: number;
@@ -1771,6 +1781,17 @@ export interface SalesOrder {
   total?: number;
   price_list?: number | null;
   lines: SalesOrderLine[];
+}
+
+/** مخزن داخل فرع — لمنتقي مخزن الصرف في شاشات البيع. */
+export interface WarehouseOption {
+  id: number;
+  code: string;
+  name: string;
+  branch?: number;
+  is_default?: boolean;
+  is_active?: boolean;
+  is_transit?: boolean;
 }
 
 export interface SalesReturnLine {
@@ -3099,6 +3120,8 @@ export interface ProgressBilling {
   retention_rate: number;
   tax_rate?: number;
   amount: number;
+  /** غرامة التأخير المخصومة عند الاعتماد (M-019). */
+  late_penalty_amount?: number | string;
   retention_amount: number;
   net_amount: number;
   adjustments_total?: number;
@@ -3154,6 +3177,8 @@ export interface MaterialIssue {
   project_name?: string;
   product: number;
   product_name?: string;
+  /** مخزن الصرف (اختياري) — بلا تحديد يُصرف من المخزن الافتراضي للفرع. */
+  warehouse?: number | null;
   quantity: number;
   unit_cost?: number;
   total_cost?: number;
@@ -3161,6 +3186,48 @@ export interface MaterialIssue {
   returned_quantity?: number;
   remaining_quantity?: number;
   issue_date: string;
+  number?: string;
+  notes?: string;
+  status?: string;
+}
+
+export interface MaterialLoss {
+  id: number;
+  company?: number;
+  branch: number;
+  project?: number | null;
+  project_name?: string | null;
+  product: number;
+  product_name?: string;
+  quantity: number | string;
+  reason: string;
+  reason_display?: string;
+  loss_date: string;
+  unit_cost?: number | string;
+  total_cost?: number | string;
+  number?: string;
+  notes?: string;
+  status?: string;
+  journal_entry?: number | null;
+}
+
+export interface ProjectResourceCost {
+  id: number;
+  company?: number;
+  branch: number;
+  project: number;
+  project_name?: string;
+  kind: string;
+  kind_display?: string;
+  description: string;
+  hours: number | string;
+  rate: number | string;
+  amount?: number | string;
+  cost_date: string;
+  cost_center?: number | null;
+  treasury_account: number;
+  treasury_transaction?: number | null;
+  reversal_transaction?: number | null;
   number?: string;
   notes?: string;
   status?: string;
@@ -3393,6 +3460,26 @@ export const contractingApi = {
         `/contracting/material-issues/${id}/partial-return/`,
         body,
       ),
+  },
+  materialLosses: {
+    list: (company: number, opts?: { project?: number }) =>
+      apiGet<MaterialLoss[]>(`/contracting/material-losses/${qs({ company, project: opts?.project })}`),
+    create: (body: unknown) => apiPost<MaterialLoss>("/contracting/material-losses/", body),
+    remove: (id: number) => apiDelete(`/contracting/material-losses/${id}/`),
+    post: (id: number) => apiPostNoBody<MaterialLoss>(`/contracting/material-losses/${id}/post/`),
+    reverse: (id: number) => apiPostNoBody<MaterialLoss>(`/contracting/material-losses/${id}/reverse/`),
+  },
+  resourceCosts: {
+    list: (company: number, opts?: { project?: number }) =>
+      apiGet<ProjectResourceCost[]>(
+        `/contracting/project-resource-costs/${qs({ company, project: opts?.project })}`,
+      ),
+    create: (body: unknown) => apiPost<ProjectResourceCost>("/contracting/project-resource-costs/", body),
+    remove: (id: number) => apiDelete(`/contracting/project-resource-costs/${id}/`),
+    post: (id: number) =>
+      apiPostNoBody<ProjectResourceCost>(`/contracting/project-resource-costs/${id}/post/`),
+    reverse: (id: number) =>
+      apiPostNoBody<ProjectResourceCost>(`/contracting/project-resource-costs/${id}/reverse/`),
   },
   materialIssueReturns: {
     list: (company: number, opts?: { material_issue?: number }) =>
@@ -3849,6 +3936,10 @@ export interface VisitInvoice {
   journal_entry?: number | null;
   status: string;
   notes?: string;
+  /** L-029: المطالبة التأمينية المرتبطة — يرسلها الخادم (VisitInvoiceSerializer). */
+  claim_id?: number | null;
+  claim_status?: string | null;
+  claim_number?: string | null;
   lines?: VisitInvoiceLine[];
 }
 
@@ -4134,6 +4225,62 @@ export const custodyApi = {
   },
 };
 
+/** صف مطابقة المقدمات (GET /accruals/prepayments/reconciliation/). */
+export interface PrepaymentReconciliationRow {
+  id: number;
+  description: string;
+  record_date: string;
+  start_month: string;
+  months: number;
+  months_amortized: number;
+  total_amount: string;
+  amortized_amount: string;
+  remaining_balance: string;
+  status: string;
+  tied_out: boolean;
+}
+
+/** مطابقة المقدمات: المتبقي مقابل رصيد دفتر الأصل — الأرقام من الخادم لا تُحسب هنا. */
+export interface PrepaymentReconciliation {
+  company: number;
+  rows: PrepaymentReconciliationRow[];
+  totals: {
+    total_amount: string;
+    amortized_amount: string;
+    remaining_balance: string;
+    reversed_amount: string;
+    open_count: number;
+    reversed_count: number;
+  };
+  ledger_balance: string;
+  difference: string;
+  balanced: boolean;
+  tie_scope: string;
+  note_ar: string;
+}
+
+/** صف أعمار المقدمات (GET /accruals/prepayments/aging/). */
+export interface PrepaymentAgingRow {
+  id: number;
+  description: string;
+  start_month: string;
+  months: number;
+  months_left: number;
+  remaining_balance: string;
+  current_amount: string;
+  non_current_amount: string;
+}
+
+/** أعمار المقدمات + فصل المتداول/غير المتداول. */
+export interface PrepaymentAging {
+  company: number;
+  as_of: string;
+  rows: PrepaymentAgingRow[];
+  totals: { remaining_balance: string; current_amount: string; non_current_amount: string };
+  buckets: Record<"0_3" | "3_6" | "6_12" | "over_12", string>;
+  note_ar: string;
+}
+
 export const accrualsApi = {
   accruals: {
     list: (company: number, opts?: { status?: string }) =>
@@ -4167,6 +4314,10 @@ export const accrualsApi = {
       }>(`/accruals/prepayments/${id}/schedule/`),
     reverse: (id: number) =>
       apiPostNoBody<Prepayment>(`/accruals/prepayments/${id}/reverse/`),
+    // تقريران على مستوى الشركة (403 لمن لا يملك branch:all).
+    reconciliation: () =>
+      apiGet<PrepaymentReconciliation>("/accruals/prepayments/reconciliation/"),
+    aging: () => apiGet<PrepaymentAging>("/accruals/prepayments/aging/"),
   },
   amortizations: {
     reverse: (id: number) =>
@@ -4386,6 +4537,8 @@ export interface StockCountSession {
   count_date: string;
   status?: string;
   adjustment?: number | null;
+  adjustment_number?: string | null;
+  adjustment_status?: string | null;
   notes?: string;
   lines?: StockCountLine[];
   created_at?: string;

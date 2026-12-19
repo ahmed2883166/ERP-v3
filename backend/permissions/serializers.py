@@ -12,6 +12,7 @@ from .services import (
     assert_can_update_role_assignment,
     assert_can_write_role_permissions,
     assert_not_own_assignment,
+    assert_role_not_branch_scoped_branch_all,
     role_permission_codes,
 )
 
@@ -229,6 +230,9 @@ class UserRoleSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeria
             assert_can_assign_role(actor, user, role, company)
             assert_can_update_role_assignment(actor, self.instance, role, company)
             assert_branch_within_actor(actor, company, branch)
+            # واجهة الإسناد تنشئ UserRole مباشرة (لا عبر assign_role)،
+            # فالحارس هنا وإلا مرّ إسناد «كل الفروع» على فرع من الشاشة.
+            assert_role_not_branch_scoped_branch_all(role, branch)
         except PermissionEscalation as exc:
             raise PermissionDenied(str(exc)) from None
         # إسناد مكرر لنفس المستخدم في نفس الفرع: 400 صريح بدل قيد

@@ -250,13 +250,50 @@ class ShipmentLine(models.Model):
             self.save(update_fields=["line_total_fc", "line_total_egp"])
         return self.line_total_egp
 
+    # فاتورة بيع ملغاة/مرفوضة/معكوسة لم تُخرج بضاعة ولا تُنقص المخزون، فلا
+    # تحجز كمية: بقاؤها محسوبة «مباعًا» كان يقفل كمية الشحنة للأبد — شحنة
+    # ١٠٠ وفاتورة ٤٠ أُلغيت تبقى «٦٠ متبقيًا» بلا طريق لإصدار فاتورة للـ٤٠.
+    # الحالات من ``retail.SalesInvoice.Status`` ومسجّلة كنصوص لتفادي دورة
+    # استيراد بين الموديولين.
+    DEAD_SALE_INVOICE_STATUSES = ("CANCELLED", "REJECTED", "REVERSED")
+    POSTED_SALE_INVOICE_STATUS = "POSTED"
+
+    def _live_sales(self):
+        """سطور بيع فواتيرها حيّة (غير ملغاة/مرفوضة/معكوسة)."""
+        return [
+            sale
+            for sale in self.sales.select_related("sale__invoice")
+            if sale.sale.invoice.status not in self.DEAD_SALE_INVOICE_STATUSES
+        ]
+
     @property
     def sold_quantity(self) -> Decimal:
-        return sum((sale.quantity for sale in self.sales.all()), Decimal("0"))
+        """المباع فعلًا: فواتير مرحّلة فقط (المسودة محجوزة لا مباعة)."""
+        return sum(
+            (
+                sale.quantity
+                for sale in self._live_sales()
+                if sale.sale.invoice.status == self.POSTED_SALE_INVOICE_STATUS
+            ),
+            Decimal("0"),
+        )
+
+    @property
+    def reserved_quantity(self) -> Decimal:
+        """كمية محجوزة بفاتورة حيّة لم تُرحّل بعد (مسودة/بانتظار الاعتماد/معتمدة)."""
+        return sum(
+            (
+                sale.quantity
+                for sale in self._live_sales()
+                if sale.sale.invoice.status != self.POSTED_SALE_INVOICE_STATUS
+            ),
+            Decimal("0"),
+        )
 
     @property
     def remaining_quantity(self) -> Decimal:
-        return self.quantity - self.sold_quantity
+        """المتاح لفاتورة جديدة: الكمية − المباع − المحجوز."""
+        return self.quantity - self.sold_quantity - self.reserved_quantity
 
     def __str__(self):
         return f"{self.product_id and self.product.name} × {self.quantity}"
@@ -388,8 +425,8 @@ class CustomsDeclaration(models.Model):
     """بيان جمركي لشحنة: الرسم المستحق والمدفوع وضريبة الاستيراد.
 
     يُنشأ قبل الاستلام: الرسم المستحق يُرسمل داخل تكلفة الشحنة،
-    والضريبة تُقيَّد مدينة على حساب الضريبة، والفرق بين المستحق
-    والمدفوع على حساب فروقات التسوية الضريبية.
+    والضريبة تُقيَّد مدينة على حساب الضريبة، والمدفوع فعلًا يُقيَّد
+    نقدًا (رسم + ضريبة)، والباقي غير المدفوع فقط يبقى التزامًا.
     """
 
     class Status(models.TextChoices):
@@ -407,6 +444,16 @@ class CustomsDeclaration(models.Model):
     vat_amount = models.DecimalField("ضريبة القيمة المضافة على الاستيراد", **MONEY, default=Decimal("0"))
     paid_duty = models.DecimalField("الرسم المدفوع", **MONEY, default=Decimal("0"))
     paid_vat = models.DecimalField("الضريبة المدفوعة", **MONEY, default=Decimal("0"))
+    # الحساب الذي سُدد منه البيان فعلًا (صندوق أو بنك). إلزامي عند الترحيل
+    # إن كان هناك مدفوع: المدفوع نقدًا لا يُقيَّد على حساب مخمَّن.
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="حساب السداد",
+        related_name="customs_declarations",
+    )
     status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.DRAFT)
     journal_entry = models.OneToOneField(
         "accounting.JournalEntry",

@@ -118,6 +118,7 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/hr/recruitment",
   "/hr/salary-increases",
   "/hr/end-of-service",
+  "/hr/bonus-types",
   "/hr/bonus-runs",
   "/hr/business-trips",
   "/hr/annual-ledger",
@@ -128,6 +129,7 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/custody",
   "/accruals",
   "/prepaid",
+  "/prepaid/scenarios",
   "/import-export",
   "/partners",
   "/services/contracts",
@@ -411,6 +413,7 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
         test: (m) =>
           [
             "/hr/payroll",
+            "/hr/bonus-types",
             "/hr/payslips",
             "/hr/rules",
             "/hr/salary-increases",

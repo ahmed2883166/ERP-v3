@@ -2380,7 +2380,7 @@ def company_backup_root(company):
     return root
 
 
-def create_company_backup(company, *, actor=None, prefix="erp-v3-company"):
+def create_company_backup(company, *, actor=None, prefix="erp-v3-company", password=None):
     """تصدير شركة وحفظ الملف في مجلدها، مع صف فهرس في CompanyBackup.
 
     الملف يُكتب في مجلد الشركة وحدها، والفهرس يحمل بصمته وحجمه وعدد
@@ -2392,9 +2392,17 @@ def create_company_backup(company, *, actor=None, prefix="erp-v3-company"):
 
     stamp = timezone.localtime().strftime("%Y%m%d_%H%M%S")
     folder = company_backup_root(company)
-    path = folder / f"{prefix}-c{company.pk}-{stamp}.zip"
+    path = folder / f"{prefix}-c{company.pk}-{stamp}.zip.enc"
+    # كلمة السر: من المشغّل إن أعطاها، وإلا تُولَّد هنا وتُعرض مرة واحدة في
+    # الرد ولا تُحفظ في أي مكان (لا في الفهرس ولا في السجل ولا في الاسم).
+    one_time_password = ""
+    if not password:
+        import secrets  # noqa: PLC0415  (محلي: لا حاجة له في بقية الوحدة)
+
+        password = secrets.token_urlsafe(18)
+        one_time_password = password
     try:
-        manifest = company_export.export_company(company, path)
+        manifest = company_export.export_company(company, path, password=password)
     except Exception as exc:
         CompanyBackup.objects.create(
             company=company,
@@ -2422,6 +2430,8 @@ def create_company_backup(company, *, actor=None, prefix="erp-v3-company"):
         label=f"نسخة شركة: {record.filename}",
         details={"rows": record.rows_count, "files": record.files_count, "size": record.size_bytes},
     )
+    # كلمة السر المولّدة تُعرض مرة واحدة في الرد، ولا تُحفظ في أي مكان.
+    record.one_time_password = one_time_password
     return record, path
 
 

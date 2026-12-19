@@ -16,6 +16,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$env:ERP_CLIENT_PACKAGE = "1"
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
 
 $Root = $PSScriptRoot
@@ -139,16 +140,17 @@ if (-not $env:DATABASE_URL) {
     Stop-WithError 'DATABASE_URL غير مضبوط في .env.' 'مثال: postgresql://erp:كلمةالسر@127.0.0.1:5432/erp_v3'
 }
 
-# 1) الترخيص أول شيء: لا قاعدة بيانات ولا خادم قبل ترخيص سليم — إلا أن تكون
-# البوابة مقفولة بقرار المالك (LICENSE_ENFORCEMENT=off في .env). الفحص لم يُحذف:
-# تغيير القيمة إلى on يعيده كما هو وقت مرحلة الترخيص.
+# 1) الترخيص يُفحص ويُطبع، ولا يمنع التشغيل أبدًا. قرار أحمد (١٧ ديسمبر ٢٠٢٦):
+# بيانات العميل لا تُحبس مقابل فلوس. ترخيص منتهٍ أو ناقص أو تالف يعني وضع
+# قراءة فقط داخل البرنامج، والنسخ الاحتياطي والاسترجاع يعملان. توقيف التشغيل
+# هنا كان يحبس البيانات، فلم يبق منه شيء.
 if ("$env:LICENSE_ENFORCEMENT".ToLower() -eq 'off') {
     Write-Step 'فحص الترخيص متوقف (LICENSE_ENFORCEMENT=off).'
 } else {
     Write-Step 'فحص الترخيص...'
     & $exe license_check
     if ($LASTEXITCODE -ne 0) {
-        Stop-WithError 'الترخيص غير صالح — البرنامج لن يعمل.' 'ضع ملف license.json السليم في مجلد license، أو راجع المورّد لتجديد الترخيص.'
+        Write-Step 'تعذّر فحص الترخيص، والبرنامج سيفتح بوضع القراءة فقط.'
     }
 }
 

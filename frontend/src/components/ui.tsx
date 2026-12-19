@@ -7,7 +7,7 @@ import { canCreateAt } from "../createPerm";
 import { usePermissions } from "../permissions";
 import { DOCUMENT_STATUS_AR, labelOf } from "../labels";
 
-export function PageHeader({ title, subtitle }: { title: string; subtitle?: string }) {
+export function PageHeader({ title, subtitle }: { title: ReactNode; subtitle?: string }) {
   return (
     <div className="page-header">
       <h1>{title}</h1>

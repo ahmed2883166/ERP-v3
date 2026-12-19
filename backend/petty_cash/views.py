@@ -141,6 +141,19 @@ class PettyCashFundViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Model
                 0,
                 output_field=DecimalField(max_digits=15, decimal_places=2),
             ),
+            # فروق التسليم بين الأمناء (عجز/زيادة) جزء من الرصيد مثل فروق
+            # الجرد: تجميع الجرد وحده كان يعرض في القائمة رصيدًا أكبر من
+            # النقد الموجود بعد تسليم فيه عجز (5,000 بدل 4,800) — M-082.
+            _handovers_total=Coalesce(
+                Subquery(
+                    PettyCashCustodianHandover.objects.filter(fund=OuterRef("pk"))
+                    .values("fund")
+                    .annotate(total=Sum("difference"))
+                    .values("total")[:1]
+                ),
+                0,
+                output_field=DecimalField(max_digits=15, decimal_places=2),
+            ),
         )
         custodian = self.request.query_params.get("custodian")
         if custodian:

@@ -1010,6 +1010,78 @@ class AssetAdjustment(models.Model):
         return f"{self.asset.code} — {self.get_kind_display()} {self.amount}"
 
 
+class AssetAdjustmentReversal(models.Model):
+    """مستند عكس تعديل قيمة أصل (إعادة تقييم أو اضمحلال).
+
+    التعديل كان يُسجَّل نهائيًا: لا سبيل لعكس إعادة تقييم خاطئة أو اضمحلال
+    سُجّل بالخطأ إلا بقيد يدوي خارج المستندات. هذا المستند يحفظ العكس بسبب
+    مكتوب وقيد عكسي مربوط، ولا يحذف التعديل الأصلي (الأثر التاريخي يبقى).
+
+    العكس **كامل** للتعديل: لا عكس جزئي، فمبلغ العكس = مبلغ التعديل،
+    ولا يُعكس التعديل مرتين. وعكس العكس (`reverse`) يلغي المستند ويعيد
+    أثر التعديل عبر `reverse_journal`.
+    """
+
+    class Status(models.TextChoices):
+        POSTED = "POSTED", "مرحّل"
+        REVERSED = "REVERSED", "ملغى بعكس"
+
+    adjustment = models.ForeignKey(
+        AssetAdjustment,
+        on_delete=models.PROTECT,
+        verbose_name="التعديل المعكوس",
+        related_name="reversals",
+    )
+    asset = models.ForeignKey(
+        Asset,
+        on_delete=models.PROTECT,
+        verbose_name="الأصل",
+        related_name="adjustment_reversals",
+    )
+    component = models.ForeignKey(
+        AssetComponent,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="المكوّن (فارغ = الأصل كله)",
+        related_name="adjustment_reversals",
+    )
+    status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.POSTED)
+    event_date = models.DateField("تاريخ العكس")
+    amount = models.DecimalField("مبلغ العكس", **MONEY)
+    reason = models.CharField("سبب العكس", max_length=255)
+    journal_entry = models.ForeignKey(
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        verbose_name="قيد العكس",
+        related_name="asset_adjustment_reversals",
+    )
+    reversal_journal = models.ForeignKey(
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="قيد إلغاء العكس",
+        related_name="asset_adjustment_reversal_undos",
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="سجّله",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "عكس تعديل قيمة أصل"
+        verbose_name_plural = "عكوس تعديلات قيم الأصول"
+        ordering = ["-event_date", "-id"]
+
+    def __str__(self):
+        return f"{self.asset.code} — عكس {self.adjustment.get_kind_display()} {self.amount}"
+
+
 class AssetImpairmentReversal(models.Model):
     """عكس اضمحلال (انخفاض قيمة) سابق لوحدة أصل — مستند بمرحلتين.
 

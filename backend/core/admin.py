@@ -2,6 +2,25 @@ from django.contrib import admin
 
 from .models import Branch, Company, CspReport, Currency, FiscalYear, Period, User
 
+
+def _admin_site_superuser_only(request) -> bool:
+    """لوحة Django admin للمشرف العام وحده.
+
+    مدير الشركة يُنشأ بـ``is_staff=True`` (وصلاحية ``core:manage`` تعني أن
+    كل مدير شركة staff)، فكان يفتح لوحة Django الإدارية: لا ترشيح شركة في
+    أي ModelAdmin، فمنح صلاحية نموذج واحد يفتح صفوف كل الشركات — وصفحات
+    الإدارة لا تمر بصلاحيات المشروع ولا بترويسة الفرع. شاشات البرنامج
+    كلها بديل كامل له، فلا حاجة عملية لمدير شركة داخل اللوحة.
+
+    الحارس على اللوحة نفسها لا على نماذج مسجّلة اليوم: أي تسجيل جديد
+    يرثه بلا تعديل.
+    """
+    user = getattr(request, "user", None)
+    return bool(user is not None and user.is_active and user.is_superuser)
+
+
+admin.site.has_permission = _admin_site_superuser_only
+
 admin.site.register(Currency)
 admin.site.register(Company)
 admin.site.register(Branch)

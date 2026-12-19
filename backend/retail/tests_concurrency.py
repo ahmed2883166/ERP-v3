@@ -338,16 +338,33 @@ class ReverseSalesReturnConcurrencyTests(TransactionTestCase):
             unit_price=Decimal("100"),
             tax_rate=Decimal("0"),
         )
-        post_sales_return(ret, created_by=self.user)
-        # بعد المرتجع: مخزون 10 − 4 + 2 = 8.
-        # item retail/0050: الفاتورة آجلة ولم يُحصّل منها شيء، فسقف الرد النقدي
-        # صفر — المرتجع يخفّض 1100 ولا يخرج نقدًا (قبل الإصلاح كان يرد 200 من
-        # الخزينة ويترك العميل مدينًا بالثمن كاملًا). الخزينة تبقى 10000.
+        # item retail/0050: الفاتورة آجلة ولم يُحصّل منها شيء، فردّ 200 نقدًا
+        # أكبر من النقد المحصَّل (صفر) — بوابة تأكيد صريح، لا منع نهائي.
+        # التست يمرّر التأكيد صراحةً (كما تفعل الواجهة عبر
+        # X-Confirm-Negative-Treasury) بدل أن يتعثّر على 409 ويكذّب الفحص
+        # الذي جاء ليقيسه: عكسٌ متزامن مرتين. البديل — فاتورة محصَّلة — كان
+        # سيغيّر مسار الخزينة الذي يقيسه التست.
+        from core.confirmations import reset_negative_treasury_confirmed, set_negative_treasury_confirmed
+
+        # بلا تأكيد: الرفض أولًا، فلا يمرّ الترحيل بصمت برد نقدي بلا سند تحصيل.
+        from accounting.services import NegativeTreasuryConfirmationRequired
+
+        with self.assertRaises(NegativeTreasuryConfirmationRequired):
+            post_sales_return(ret, created_by=self.user)
+        ret.refresh_from_db()
+        self.assertEqual(ret.status, SalesReturn.Status.DRAFT)
+        token = set_negative_treasury_confirmed(True)
+        try:
+            post_sales_return(ret, created_by=self.user)
+        finally:
+            reset_negative_treasury_confirmed(token)
+        # بعد المرتجع: مخزون 10 − 4 + 2 = 8، وخزينة 10000 − 200 = 9800
+        # (الرد النقدي المؤكَّد خرج فعلًا من الصندوق، والعميل مدين بالباقي).
         self.assertEqual(Stock.objects.get(branch=self.branch, product=self.product).quantity, Decimal("8"))
         self.cash.refresh_from_db()
-        self.assertEqual(self.cash.current_balance, Decimal("10000"))
+        self.assertEqual(self.cash.current_balance, Decimal("9800"))
         ret.refresh_from_db()
-        self.assertEqual(ret.refund_cash_amount, Decimal("0"))
+        self.assertEqual(ret.refund_cash_amount, Decimal("200"))
 
         def reverse():
             return reverse_sales_return(SalesReturn.objects.get(pk=ret.pk), created_by=self.user).pk

@@ -486,11 +486,13 @@ class ScheduledBackupTests(TestCase):
             run = run_scheduled_backup(schedule)
         self.assertEqual(run.status, BackupRun.STATUS_OK)
         self.assertTrue(run.filename.startswith("erp-v3-scheduled-backup-"))
-        # الحجم المسجَّل هو حجم الملف المشفر على القرص (رأس 37 + بصمة 32 + نص 10 + وسم 16).
+        # الحجم المسجَّل هو حجم الملف على القرص. النسخة المجدولة بقت حزمة
+        # (manifest + قاعدة + مفاتيح + ترخيص + مرفقات)، فالحجم مش رقم ثابت:
+        # بيتحقق إنه مطابق للملف وإنه أكبر من رأس التشفير + محتوى الـdump.
         saved = backup_dir() / run.filename
         self.assertTrue(crypto.is_encrypted_file(saved))
         self.assertEqual(run.size_bytes, saved.stat().st_size)
-        self.assertEqual(run.size_bytes, 37 + 32 + 10 + 16)
+        self.assertGreater(run.size_bytes, 37 + 32 + 10 + 16)
         self.assertIsNotNone(run.finished_at)
         schedule.refresh_from_db()
         self.assertIsNotNone(schedule.last_run_at)

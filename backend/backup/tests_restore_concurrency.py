@@ -107,7 +107,7 @@ class RestoreSerializationTests(TransactionTestCase):
         entered, release = threading.Event(), threading.Event()
         calls, errors = [], []
 
-        def slow_restore(path, restored_from, *, company_id=None, allow_plaintext=False):
+        def slow_restore(path, restored_from, *, company_id=None, allow_plaintext=False, bundle=None):
             calls.append(restored_from)
             entered.set()
             release.wait(15)
@@ -146,7 +146,7 @@ class RestoreSerializationTests(TransactionTestCase):
     def test_restore_runs_again_after_the_first_finishes(self):
         calls = []
 
-        def fake_restore(path, restored_from, *, company_id=None, allow_plaintext=False):
+        def fake_restore(path, restored_from, *, company_id=None, allow_plaintext=False, bundle=None):
             calls.append(restored_from)
             return _fake_result(restored_from)
 
@@ -177,7 +177,9 @@ class RestoreSerializationTests(TransactionTestCase):
         إغلاق اتصال Django، محاولة استعادة ثانية تُرفض.
         """
 
-        def restore_that_closes_the_connection(path, restored_from, *, company_id=None, allow_plaintext=False):
+        def restore_that_closes_the_connection(
+            path, restored_from, *, company_id=None, allow_plaintext=False, bundle=None
+        ):
             connection.close()
             with self.assertRaises(BackupError):
                 with services.restore_system_lock():

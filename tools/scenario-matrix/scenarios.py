@@ -239,6 +239,12 @@ def s12_average_cost_product(ctx, ck):
     ck.eq("الكمية الباقية بعد الصرف", stock_qty(ctx, product), D("15"))
 
 
+try:  # الموجة الثانية: مسارات المستندات
+    from scenarios_documents import SCENARIOS_SALES as _DOC_SCENARIOS
+except Exception:  # noqa: BLE001 - الموجة الثانية اختيارية
+    _DOC_SCENARIOS = []
+
+
 SCENARIOS = [
     ("INV-01", "استلام بتشغيلة: رصيد = تشغيلات = طبقات", s01_receive_batch),
     ("INV-02", "بيع FIFO يستهلك أقدم طبقة", s02_sale_consumes_oldest_layer),
@@ -253,3 +259,5 @@ SCENARIOS = [
     ("INV-11", "التحويل لا يغيّر إجمالي الفرع", s11_transfer_keeps_branch_total),
     ("INV-12", "صنف بمتوسط مرجّح", s12_average_cost_product),
 ]
+
+SCENARIOS = SCENARIOS + _DOC_SCENARIOS

@@ -810,6 +810,7 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
         partner_ids |= _partners_with_future_opening_adjustment(company, "customer", as_of_date)
     balances = {}
     opening_remaining = {}
+    opening_dates = {}
     customers = list(Customer.objects.filter(company=company, pk__in=partner_ids))
     # بيانات محمّلة مرة واحدة لكل العملاء بدل استعلامات لكل عميل (N+1).
     carrying_prefetch = _carrying_prefetch(company, as_of_date=as_of_date, branch=branch)
@@ -841,6 +842,7 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
             if effective_date is None:
                 created = getattr(cust, "created_at", None)
                 effective_date = created.date() if created else None
+            opening_dates[cust.pk] = effective_date
             opening_remaining[cust.pk] = (
                 Decimal("0")
                 if (effective_date is not None and as_of_date < effective_date)
@@ -922,6 +924,18 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
     # عند تحديد فرع) — لا تُخصم هنا مرة ثانية، وبمبالغها النقدية
     # خاصةً لا بقيمتها الدفترية.
 
+    def _bucket_for_age(age_days):
+        """شريحة العمر — نفس حدود الشرائح أدناه، دالة واحدة للفواتير والافتتاحي."""
+        if age_days <= 0:
+            return "current"
+        if age_days <= 30:
+            return "1_30"
+        if age_days <= 60:
+            return "31_60"
+        if age_days <= 90:
+            return "61_90"
+        return "over_90"
+
     buckets = {
         "current": Decimal("0"),
         "1_30": Decimal("0"),
@@ -962,12 +976,18 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
         entry[bucket] += bal
         entry["total"] += bal
 
-    # الرصيد الافتتاحي المتبقي للعملاء — في شريحة 90+ يومًا.
+    # الرصيد الافتتاحي المتبقي للعملاء — في شريحته بعمره الحقيقي (L-034).
 
     for cust_id, opening in opening_remaining.items():
         if opening <= 0:
             continue
-        buckets["over_90"] += opening
+        # كان كل رصيد افتتاحي يُصنَّف 90+ دائمًا، فرصيد عميل جديد هذا الشهر
+        # يظهر متأخرًا 90 يومًا في التقرير. العمر من تاريخ سريان الرصيد
+        # (تاريخ تعديله أو إنشاء الملف) كما في أعمار الفواتير.
+        effective = opening_dates.get(cust_id)
+        age = (as_of_date - effective).days if effective is not None else 9999
+        opening_bucket = _bucket_for_age(age)
+        buckets[opening_bucket] += opening
         cust = customers_by_id.get(cust_id)
         entry = per_customer.setdefault(
             cust_id,
@@ -982,7 +1002,7 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
                 "total": Decimal("0"),
             },
         )
-        entry["over_90"] += opening
+        entry[opening_bucket] += opening
         entry["total"] += opening
 
     # مستخلصات المقاولات المعتمدة غير المحصَّلة: ذمم على عميل المشروع
@@ -1075,11 +1095,14 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
         if bal > 0 and due < as_of_date:
             overdue_total += bal
             per_customer_overdue[inv.customer_id] = per_customer_overdue.get(inv.customer_id, Decimal("0")) + bal
-    # الرصيد الافتتاحي في 90+ فهو متأخر بالتعريف.
+    # الرصيد الافتتاحي متأخر من اليوم التالي لتاريخ سريانه (نفس قاعدة الفواتير).
     for cust_id, opening in opening_remaining.items():
         if opening > 0:
-            overdue_total += opening
-            per_customer_overdue[cust_id] = per_customer_overdue.get(cust_id, Decimal("0")) + opening
+            effective = opening_dates.get(cust_id)
+            age = (as_of_date - effective).days if effective is not None else 9999
+            if age > 0:
+                overdue_total += opening
+                per_customer_overdue[cust_id] = per_customer_overdue.get(cust_id, Decimal("0")) + opening
     # مستخلص مقاولات تاريخه قبل اليوم متأخر بالتعريف (تاريخ المستخلص
     # هو تاريخ استحقاقه).
     for item in contracting_items:
@@ -1152,6 +1175,7 @@ def medical_receivables_aging(company, as_of_date, branch=None) -> dict:
             "patient_total": "0.00",
             "insurance_total": "0.00",
             "overdue": "0.00",
+            "pending_claims": "0.00",
             "patients": [],
             "insurers": [],
         }
@@ -1171,6 +1195,7 @@ def medical_receivables_aging(company, as_of_date, branch=None) -> dict:
     patient_buckets = {key: Decimal("0") for key in buckets}
     insurance_buckets = {key: Decimal("0") for key in buckets}
     overdue = Decimal("0")
+    pending_claims = Decimal("0")
     patients = {}
     insurers = {}
 
@@ -1214,6 +1239,16 @@ def medical_receivables_aging(company, as_of_date, branch=None) -> dict:
                 overdue += patient_due
         if insurance_due > 0:
             claim = getattr(invoice, "insurance_claim", None)
+            # ذمة شركة التأمين تنشأ بتقديم المطالبة لا بترحيل فاتورة الزيارة
+            # (M-086): قبل التقديم لا حق على الشركة بعد، فتُعرض حصة التأمين
+            # «مطالبات لم تُقدَّم» خارج أعمار شركات التأمين وخارج المتأخر —
+            # وإلا ظهرت ذمة على شركة لم يصبها الطلب بعد وتضخّم «متأخر».
+            submitted = getattr(claim, "submitted_date", None) if claim is not None else None
+            if submitted is None or submitted > as_of_date:
+                pending_claims += insurance_due
+                continue
+            age = (as_of_date - submitted).days
+            bucket = _bucket(age)
             name = (claim.insurance_company if claim and claim.insurance_company else "") or (
                 invoice.visit.patient.insurance_company
                 if invoice.visit.patient and invoice.visit.patient.insurance_company
@@ -1260,6 +1295,8 @@ def medical_receivables_aging(company, as_of_date, branch=None) -> dict:
         "patient_total": _money(sum(patient_buckets.values(), Decimal("0"))),
         "insurance_total": _money(sum(insurance_buckets.values(), Decimal("0"))),
         "overdue": _money(overdue),
+        # حصة التأمين على فواتير لم تُقدَّم مطالبتها بعد — ليست ذمة على الشركة.
+        "pending_claims": _money(pending_claims),
         "patients": _rows(patients),
         "insurers": _rows(insurers),
     }
@@ -1748,71 +1785,145 @@ def sales_by_product(company, date_from, date_to, branch=None) -> dict:
 
 
 def sales_by_customer(company, date_from, date_to, branch=None) -> dict:
-    """المبيعات حسب العميل: فواتير مرحّلة − مرتجعات مرحّلة.
+    """المبيعات حسب العميل — قبل الضريبة، مع الضريبة والتكلفة وربحية العميل.
 
-    branch: عند تحديده تُصفّى الفواتير والمرتجعات معًا بفرعها، فلا
-    تدخل أرقام فرع آخر في تقرير الفرع المختار؛ بلا فرع = كل الفروع.
+    كان العمود «مبيعات» يقرأ إجمالي الفاتورة شاملًا الضريبة (M-085)، فمجموع
+    مبيعات العملاء يزيد عن إيراد المبيعات في قائمة الدخل بمقدار ضريبة
+    المخرجات، ولا ربحية عميل في أي تقرير. الآن:
+
+    - sales / returns / net_sales: **قبل الضريبة** (subtotal) — تطابق 4000.
+    - tax: ضريبة المخرجات على فواتير العميل ناقص ضريبة مرتجعاته.
+    - sales_total_with_tax: الإجمالي شاملًا الضريبة (العمود القديم، محفوظ باسمه).
+    - cogs: تكلفة البضاعة المباعة الفعلية (بنود الفاتورة) ناقص تكلفة المرتجعات.
+    - gross_profit = net_sales − cogs، وgross_margin_pct نسبته.
+
+    branch: عند تحديده تُصفّى الفواتير والمرتجعات معًا بفرعها، فلا تدخل
+    أرقام فرع آخر في تقرير الفرع المختار؛ بلا فرع = كل الفروع.
     """
+    from django.db.models import F
+
+    from retail.models import SalesReturnLine
+
+    scope = {"branch": branch} if branch is not None else {}
     invoices = (
         SalesInvoice.objects.filter(
             company=company,
             status=SalesInvoice.Status.POSTED,
             invoice_date__gte=date_from,
             invoice_date__lte=date_to,
-            **({"branch": branch} if branch is not None else {}),
+            **scope,
         )
         .values("customer__id", "customer__name")
-        .annotate(total=Sum("total"), count=Count("id"))
-        .order_by("-total")
+        .annotate(
+            # قبل الضريبة = الإجمالي − الضريبة (يشمل أثر خصم الفاتورة) —
+            # لا subtotal وحدها: فاتورة قديمة بلا subtotal تعطي صفرًا.
+            net=Sum(F("total") - F("tax_total")),
+            tax=Sum("tax_total"),
+            gross=Sum("total"),
+            count=Count("id"),
+        )
+        .order_by("-gross")
     )
+    invoice_cogs = {
+        row["invoice__customer_id"]: row["cogs"] or Decimal("0")
+        for row in SalesInvoiceLine.objects.filter(
+            invoice__company=company,
+            invoice__status=SalesInvoice.Status.POSTED,
+            invoice__invoice_date__gte=date_from,
+            invoice__invoice_date__lte=date_to,
+            **{f"invoice__{key}": value for key, value in scope.items()},
+        )
+        .values("invoice__customer_id")
+        .annotate(cogs=Sum("cogs_amount"))
+    }
     returns = (
         SalesReturn.objects.filter(
             company=company,
             status=SalesReturn.Status.POSTED,
             return_date__gte=date_from,
             return_date__lte=date_to,
-            **({"branch": branch} if branch is not None else {}),
+            **scope,
         )
         .values("customer__id", "customer__name")
-        .annotate(total=Sum("total"))
+        .annotate(
+            net=Sum(F("total") - F("tax_total")),
+            tax=Sum("tax_total"),
+            gross=Sum("total"),
+        )
     )
-    # اتحاد عملاء الفواتير وعملاء المرتجعات في الفترة: عميل له مرتجع
-    # بلا فاتورة جديدة في الفترة يظهر بمبيعات صفر وصافي سالب، ويدخل
-    # مرتجعه في إجمالي التقرير.
-    by_customer = {}
-    for row in invoices:
-        by_customer[row["customer__id"]] = {
-            "customer_id": row["customer__id"],
-            "customer_name": row["customer__name"],
-            "invoices_count": row["count"],
-            "sales_total": Decimal(row["total"] or "0"),
-            "returns_total": Decimal("0"),
-        }
-    for row in returns:
-        entry = by_customer.setdefault(
-            row["customer__id"],
+    return_cogs = {
+        row["sales_return__customer_id"]: row["cogs"] or Decimal("0")
+        for row in SalesReturnLine.objects.filter(
+            sales_return__company=company,
+            sales_return__status=SalesReturn.Status.POSTED,
+            sales_return__return_date__gte=date_from,
+            sales_return__return_date__lte=date_to,
+            **{f"sales_return__{key}": value for key, value in scope.items()},
+        )
+        .values("sales_return__customer_id")
+        .annotate(cogs=Sum("cogs_amount"))
+    }
+
+    def _entry(customer_id, name):
+        return by_customer.setdefault(
+            customer_id,
             {
-                "customer_id": row["customer__id"],
-                "customer_name": row["customer__name"],
+                "customer_id": customer_id,
+                "customer_name": name,
                 "invoices_count": 0,
                 "sales_total": Decimal("0"),
+                "tax_total": Decimal("0"),
+                "gross_total": Decimal("0"),
                 "returns_total": Decimal("0"),
+                "returns_tax_total": Decimal("0"),
+                "returns_gross_total": Decimal("0"),
+                "cogs_total": Decimal("0"),
+                "returns_cogs_total": Decimal("0"),
             },
         )
-        entry["returns_total"] += Decimal(row["total"] or "0")
-    rows = [
-        {
-            "customer_id": entry["customer_id"],
-            "customer_name": entry["customer_name"],
-            "invoices_count": entry["invoices_count"],
-            "sales": _money(entry["sales_total"]),
-            "returns": _money(entry["returns_total"]),
-            "net_sales": _money(entry["sales_total"] - entry["returns_total"]),
-        }
-        for entry in by_customer.values()
-    ]
+
+    by_customer = {}
+    # اتحاد عملاء الفواتير وعملاء المرتجعات في الفترة: عميل له مرتجع بلا
+    # فاتورة جديدة في الفترة يظهر بمبيعات صفر وصافي سالب، ويدخل مرتجعه في
+    # إجمالي التقرير.
+    for row in invoices:
+        entry = _entry(row["customer__id"], row["customer__name"])
+        entry["invoices_count"] += row["count"]
+        entry["sales_total"] += Decimal(row["net"] or "0")
+        entry["tax_total"] += Decimal(row["tax"] or "0")
+        entry["gross_total"] += Decimal(row["gross"] or "0")
+        entry["cogs_total"] += invoice_cogs.get(row["customer__id"], Decimal("0"))
+    for row in returns:
+        entry = _entry(row["customer__id"], row["customer__name"])
+        entry["returns_total"] += Decimal(row["net"] or "0")
+        entry["returns_tax_total"] += Decimal(row["tax"] or "0")
+        entry["returns_gross_total"] += Decimal(row["gross"] or "0")
+        entry["returns_cogs_total"] += return_cogs.get(row["customer__id"], Decimal("0"))
+    rows = []
+    for entry in by_customer.values():
+        net_sales = entry["sales_total"] - entry["returns_total"]
+        cogs = entry["cogs_total"] - entry["returns_cogs_total"]
+        gross_profit = net_sales - cogs
+        rows.append(
+            {
+                "customer_id": entry["customer_id"],
+                "customer_name": entry["customer_name"],
+                "invoices_count": entry["invoices_count"],
+                "sales": _money(entry["sales_total"]),
+                "returns": _money(entry["returns_total"]),
+                "net_sales": _money(net_sales),
+                "tax": _money(entry["tax_total"] - entry["returns_tax_total"]),
+                "sales_total_with_tax": _money(entry["gross_total"] - entry["returns_gross_total"]),
+                "cogs": _money(cogs),
+                "gross_profit": _money(gross_profit),
+                "gross_margin_pct": (
+                    str((gross_profit / net_sales * Decimal("100")).quantize(Decimal("0.01"))) if net_sales else None
+                ),
+            }
+        )
     rows.sort(key=lambda r: Decimal(r["net_sales"]), reverse=True)
     total_net = sum((Decimal(r["net_sales"]) for r in rows), Decimal("0"))
+    total_cogs = sum((Decimal(r["cogs"]) for r in rows), Decimal("0"))
     return {
         "company": company.id,
         "branch_id": branch.id if branch is not None else None,
@@ -1820,6 +1931,15 @@ def sales_by_customer(company, date_from, date_to, branch=None) -> dict:
         "date_to": str(date_to),
         "rows": rows,
         "total_net_sales": _money(total_net),
+        "total_tax": _money(sum((Decimal(r["tax"]) for r in rows), Decimal("0"))),
+        "total_with_tax": _money(sum((Decimal(r["sales_total_with_tax"]) for r in rows), Decimal("0"))),
+        "total_cogs": _money(total_cogs),
+        "total_gross_profit": _money(total_net - total_cogs),
+        "basis": "pre_tax",
+        "note_ar": (
+            "المبيعات قبل الضريبة (تطابق إيراد 4000)، والعمود شامل الضريبة منفصل، "
+            "وربحية العميل = صافي المبيعات قبل الضريبة − تكلفة البضاعة المباعة."
+        ),
     }
 
 

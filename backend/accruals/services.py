@@ -926,6 +926,11 @@ def reverse_prepayment(prepayment_id, *, actor=None, branch=None) -> Prepayment:
         raise ValidationError("المصروف المقدم بلا حركة دفع مرحّلة؛ راجع المستندات.")
     if txn.journal_entry.status != JournalEntry.Status.POSTED:
         raise ValidationError("قيد دفع المصروف المقدم ليس مرحّلًا؛ راجع المستندات.")
+    # AST-9: العكس يعكس القيد كما رُحّل: الصافي على حساب الأصل المقدم
+    # والضريبة على حسابها. ردّ الإجمالي على 1300 وحده كان يترك 1300 مدينًا
+    # بالضريبة و2100 محمّلًا بضريبة بلا مقابل — كسر دائم في الحسابين.
+    ledger = _prepayment_ledger_account(prep.company, prep.ledger_account)
+    tax = _money(prep.tax_amount or 0)
     post_treasury_transaction(
         company=prep.company,
         treasury_account=txn.treasury_account,
@@ -933,7 +938,15 @@ def reverse_prepayment(prepayment_id, *, actor=None, branch=None) -> Prepayment:
         amount=txn.amount,
         transaction_date=_reversal_entry_date(txn.journal_entry),
         description=f"عكس مصروف مقدم: {prep.description}",
-        counterpart_account=_prepayment_ledger_account(prep.company, prep.ledger_account),
+        counterpart_lines=(
+            [
+                {"account": ledger, "debit": ZERO, "credit": prep.total_amount},
+                {"account": prep.tax_account, "debit": ZERO, "credit": tax},
+            ]
+            if tax > 0 and prep.tax_account_id
+            else None
+        ),
+        counterpart_account=(None if tax > 0 and prep.tax_account_id else ledger),
         created_by=actor,
     )
     prep.status = Prepayment.Status.REVERSED

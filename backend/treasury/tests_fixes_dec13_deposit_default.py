@@ -2,7 +2,7 @@
 
 قبل التعديل كان أي قبض بلا حساب مقابل يُرحَّل على 4200 «إيرادات أخرى»،
 فيظهر الإيداع إيرادًا في قائمة الدخل ويضخّم الربح بمال ليس إيرادًا
-(تحويل بين خزائن أو إيداع مالك). الآن الافتراضي حساب وسيط 1990، واختيار
+(تحويل بين خزائن أو إيداع مالك). الآن الافتراضي حساب وسيط 2190 التزام (M-015)، واختيار
 حساب إيراد مقابلًا يحتاج تأكيدًا صريحًا في الطلب.
 """
 
@@ -52,7 +52,7 @@ class DepositDefaultCounterpartTests(TestCase):
 
     def test_receipt_without_counterpart_lands_on_intermediary_account(self):
         self._receipt()
-        self.assertEqual(self._balance("1990"), Decimal("-500.00"))
+        self.assertEqual(self._balance("2190"), Decimal("-500.00"))
         # لا شيء على حسابات الإيراد: الإيداع ليس إيرادًا.
         self.assertEqual(self._balance("4200"), Decimal("0.00"))
         self.assertEqual(self._balance("4000"), Decimal("0.00"))
@@ -79,7 +79,7 @@ class DepositDefaultCounterpartTests(TestCase):
     def test_explicit_revenue_counterpart_is_still_allowed(self):
         self._receipt(counterpart_account=get_account(self.company, "4200"))
         self.assertEqual(self._balance("4200"), Decimal("-500.00"))
-        self.assertEqual(self._balance("1990"), Decimal("0.00"))
+        self.assertEqual(self._balance("2190"), Decimal("0.00"))
 
 
 class DepositRevenueCounterpartApiTests(TestCase):
@@ -122,4 +122,4 @@ class DepositRevenueCounterpartApiTests(TestCase):
         response = self._post()
         self.assertEqual(response.status_code, 201, response.content)
         txn = TreasuryTransaction.objects.get()
-        self.assertEqual(txn.counterpart_account.code, "1990")
+        self.assertEqual(txn.counterpart_account.code, "2190")

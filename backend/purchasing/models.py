@@ -176,6 +176,19 @@ class PurchaseInvoice(NumberedDocumentMixin, models.Model):
         verbose_name="إذن استلام البضاعة",
         related_name="invoices",
     )
+    # مخزن الاستلام (اختياري): الفاتورة المباشرة (بلا إذن استلام) تستلم
+    # البضاعة في هذا المخزن؛ بلا تحديد تُستلم في المخزن الافتراضي للفرع.
+    # فاتورة إذن استلام لا تستلم شيئًا، فمخزنها يجب أن يطابق مخزن الإذن
+    # أو يبقى فارغًا. بلا هذا الحقل كانت الشركة متعددة المخازن لا تقدر
+    # أن تستلم شراءً في غير المخزن الافتراضي من الشاشة ولا من الـAPI.
+    warehouse = models.ForeignKey(
+        "warehouses.Warehouse",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="مخزن الاستلام",
+        related_name="purchase_invoices",
+    )
     number = models.CharField("رقم الفاتورة", max_length=32, blank=True, default="")
     invoice_date = models.DateField("التاريخ")
     price_list = models.ForeignKey(

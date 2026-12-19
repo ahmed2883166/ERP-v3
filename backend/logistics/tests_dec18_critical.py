@@ -312,7 +312,11 @@ class ClaimDiscountMapTests(OwnerClaimSettlementDefenseTests):
         self._discount(invoice_id)
         info = self._map(invoice_id)
         self.assertEqual(info["remaining_amount"], Decimal("5000.00"))
-        self.assertEqual(info["paid_amount"], Decimal("5000.00"))
+        # المقاصة مش نقد داخل: paid_amount معناها النقد المحصَّل، والخصم
+        # بيقلّل المتبقي في عمود لوحده. قبل كده كانت المقاصة تُحسب مدفوعة،
+        # فكان تقرير التحصيل يقول دخل ٥٠٠٠ جنيه مفيهم ولا مليم.
+        self.assertEqual(info["paid_amount"], Decimal("0.00"))
+        self.assertEqual(info["discount_amount"], Decimal("5000.00"))
         self.treasury.refresh_from_db()
         self.assertEqual(self.treasury.current_balance, before)
 

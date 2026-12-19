@@ -1232,6 +1232,13 @@ class AssetReversalDateSerializer(CompanyScopedRelatedFieldsMixin, serializers.S
     reversal_date = BlankableDateField()
 
 
+class AssetAdjustmentReversalSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """عكس تعديل قيمة أصل: سبب إلزامي وتاريخ عكس اختياري."""
+
+    reason = serializers.CharField(max_length=255, allow_blank=False, trim_whitespace=True)
+    event_date = BlankableDateField()
+
+
 class AssetInsuranceClaimCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
     """مطالبة تأمين: الأصل من شركة الطلب، والمبلغ المطالب موجب، ونوع الحادث
     من قائمة النموذج، وخسارة التلف لا تكون سالبة."""

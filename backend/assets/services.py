@@ -44,6 +44,7 @@ from treasury.services import post_treasury_transaction
 from .models import (
     Asset,
     AssetAdjustment,
+    AssetAdjustmentReversal,
     AssetCategory,
     AssetComponent,
     AssetCount,
@@ -4693,3 +4694,101 @@ def reverse_insurance_approval(claim, user=None, branch=None) -> AssetInsuranceC
         details={"approved": str(claim.approved_amount)},
     )
     return claim
+
+
+@transaction.atomic
+def reverse_asset_adjustment(adjustment, *, user=None, reason="", event_date=None):
+    """عكس تعديل قيمة أصل (إعادة تقييم أو اضمحلال) بمستند عكس مرحّل.
+
+    التعديل كان نهائيًا: لا سبيل لعكس إعادة تقييم خاطئة أو اضمحلال مسجّل
+    بالخطأ إلا بقيد يدوي خارج المستندات. هذا المسار ينشئ **مستند عكس**
+    بسبب مكتوب وقيد عكسي مربوط عبر `reverse_journal`، ولا يحذف التعديل
+    ولا يعدّله في مكانه.
+
+    - السبب إلزامي (سجل تدقيق).
+    - العكس **كامل** ولا يتكرر: تعديل معكوس مرة لا يُعكس ثانية.
+    - تاريخ العكس لا يسبق تاريخ التعديل.
+    """
+    reason = (reason or "").strip()
+    if not reason:
+        raise ValueError("سبب عكس التعديل مطلوب — يُسجَّل في سجل التدقيق.")
+    # component قابل للفراغ: select_related عليه مع select_for_update يبني outer join
+    # وPostgreSQL يرفض القفل على جانبه الأيمن (NotSupportedError).
+    adjustment = AssetAdjustment.objects.select_for_update().select_related("asset").get(pk=adjustment.pk)
+    if adjustment.journal_entry_id is None:
+        raise ValueError("التعديل بلا قيد — لا شيء يُعكس.")
+    if adjustment.reversals.filter(status=AssetAdjustmentReversal.Status.POSTED).exists():
+        raise ValueError("هذا التعديل معكوس بالفعل — لا يُعكس مرتين.")
+    if event_date is None:
+        event_date = clock_today()
+    elif isinstance(event_date, str):
+        parsed = dateparse.parse_date(event_date)
+        if parsed is None:
+            raise ValueError(f"تاريخ العكس غير صحيح: {event_date} — استخدم YYYY-MM-DD.")
+        event_date = parsed
+    if event_date < adjustment.event_date:
+        raise ValueError(f"تاريخ العكس ({event_date}) يسبق تاريخ التعديل ({adjustment.event_date}).")
+    reversal_entry = reverse_journal(
+        adjustment.journal_entry,
+        created_by=user,
+        entry_date=event_date,
+        _document_reversal=True,
+    )
+    reversal = AssetAdjustmentReversal.objects.create(
+        adjustment=adjustment,
+        asset=adjustment.asset,
+        component=adjustment.component,
+        status=AssetAdjustmentReversal.Status.POSTED,
+        event_date=event_date,
+        amount=adjustment.amount,
+        reason=reason[:255],
+        journal_entry=reversal_entry,
+        created_by=user,
+    )
+    log_action(
+        user=user,
+        company=adjustment.asset.company,
+        action="reverse",
+        resource_type="asset_adjustment",
+        object_id=adjustment.pk,
+        label=f"{adjustment.asset.code} — {adjustment.get_kind_display()} {adjustment.amount}",
+        details={
+            "reason": reason,
+            "event_date": str(event_date),
+            "reversal_entry": reversal_entry.number,
+            "reversal_id": reversal.pk,
+        },
+    )
+    return reversal
+
+
+@transaction.atomic
+def reverse_adjustment_reversal(reversal, *, user=None, reason="", event_date=None):
+    """إلغاء مستند عكس تعديل: يعكس قيد العكس فيعود أثر التعديل الأصلي."""
+    reason = (reason or "").strip()
+    if not reason:
+        raise ValueError("سبب إلغاء العكس مطلوب — يُسجَّل في سجل التدقيق.")
+    reversal = AssetAdjustmentReversal.objects.select_for_update().select_related("asset").get(pk=reversal.pk)
+    if reversal.status != AssetAdjustmentReversal.Status.POSTED:
+        raise ValueError("مستند العكس ملغى بالفعل.")
+    if event_date is None:
+        event_date = clock_today()
+    elif isinstance(event_date, str):
+        parsed = dateparse.parse_date(event_date)
+        if parsed is None:
+            raise ValueError(f"تاريخ الإلغاء غير صحيح: {event_date} — استخدم YYYY-MM-DD.")
+        event_date = parsed
+    undo_entry = reverse_journal(reversal.journal_entry, created_by=user, entry_date=event_date)
+    reversal.status = AssetAdjustmentReversal.Status.REVERSED
+    reversal.reversal_journal = undo_entry
+    reversal.save(update_fields=["status", "reversal_journal"])
+    log_action(
+        user=user,
+        company=reversal.asset.company,
+        action="reverse",
+        resource_type="asset_adjustment_reversal",
+        object_id=reversal.pk,
+        label=f"{reversal.asset.code} — إلغاء عكس {reversal.adjustment.get_kind_display()}",
+        details={"reason": reason, "event_date": str(event_date), "undo_entry": undo_entry.number},
+    )
+    return reversal

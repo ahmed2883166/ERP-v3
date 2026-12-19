@@ -46,6 +46,7 @@ from .models import (
     AssetReplacement,
 )
 from .serializers import (
+    AssetAdjustmentReversalSerializer,
     AssetAcquireInvoiceSerializer,
     AssetAdjustmentSerializer,
     AssetCategorySerializer,
@@ -121,6 +122,7 @@ from .services import (
     register_report,
     replace_component,
     reverse_disposal,
+    reverse_asset_adjustment,
     reverse_impairment_reversal,
     reverse_insurance_approval,
     reverse_insurance_collection,
@@ -841,8 +843,22 @@ class AssetReplacementViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet)
 class AssetAdjustmentViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
     queryset = AssetAdjustment.objects.select_related("asset", "component", "journal_entry")
     serializer_class = AssetAdjustmentSerializer
-    permission_map = {"list": READ, "retrieve": READ}
+    permission_map = {"list": READ, "retrieve": READ, "reverse": ("assets", "edit")}
     company_field = "asset__company"
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        """عكس تعديل إعادة تقييم/اضمحلال بمستند عكس مرحّل — سبب مكتوب."""
+        serializer = AssetAdjustmentReversalSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        reversal = reverse_asset_adjustment(
+            self.get_object(),
+            user=request.user,
+            reason=serializer.validated_data["reason"],
+            event_date=serializer.validated_data.get("event_date") or None,
+        )
+        return Response(AssetAdjustmentReversalSerializer(reversal).data, status=status.HTTP_201_CREATED)
 
     def get_queryset(self):
         qs = scope_branch_read(self.request, super().get_queryset(), "asset__branch")

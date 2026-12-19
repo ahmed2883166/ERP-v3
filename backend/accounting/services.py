@@ -16,6 +16,7 @@ from core.models import Branch, Company, Currency, FiscalYear, Period
 from audit.services import log_action
 from core.cache_utils import bump_company_cache_version
 from core.confirmations import budget_overrun_confirmed, negative_treasury_confirmed
+from core.clock import today as clock_today
 from core.services import next_number
 from cost_centers.models import CostCenter
 
@@ -1891,7 +1892,9 @@ def reverse_journal(
         # فيُرفض بتحذير رصيد سالب وهمي؛ واعتراف دفعة مقدمة عُكس في
         # يناير لا يُؤرَّخ بتاريخ اعترافه في ديسمبر فيغيّر كشف ديسمبر
         # وميزانه بعد إصدارهما.
-        reversal_date = max(timezone.localdate(), entry.entry_date)
+        # مصدر «النهاردة» الواحد (core/clock): يحترم TEST_TODAY فتستطيع
+        # سيناريوهات الاختبار التاريخية عكس قيودها داخل سنتها.
+        reversal_date = max(clock_today(), entry.entry_date)
     # إقفال فترة التاريخ المطلوب لا يحبس العكس: عكس مستند قديم بعد إقفال
     # فترته كان يرجع بخطأ «الفترة مقفلة» فيستحيل عكس المستند أو تصحيحه.
     # القاعدة: يُؤرَّخ العكس في أول يوم مفتوح (اليوم) بدل تاريخ الأصل،

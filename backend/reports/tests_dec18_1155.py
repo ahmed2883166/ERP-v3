@@ -10,7 +10,16 @@ from decimal import Decimal
 from django.test import TestCase
 
 from accounting.services import get_account, post_journal
-from reports.services import ASSET_CODES, CURRENT_ASSET_CODES, _CFI_WORKING_CAPITAL_GROUPS
+from reports.services import (
+    ASSET_CODES,
+    COGS_CODES,
+    CURRENT_ASSET_CODES,
+    OTHER_EXPENSE_CODES,
+    PROJECT_COST_CODES,
+    STD_VARIANCE_CODES,
+    STOCK_DIFF_CODES,
+    _CFI_WORKING_CAPITAL_GROUPS,
+)
 from retail.tests import make_company
 
 
@@ -21,6 +30,9 @@ class ShortageAccountClassificationTests(TestCase):
     def test_shortage_account_is_a_current_asset_in_reports(self):
         self.assertIn("1155", ASSET_CODES)
         self.assertIn("1155", CURRENT_ASSET_CODES)
+        # تصنيف واحد فقط: عجز العهدة أصل، لا مصروف في أي مجموعة.
+        self.assertNotIn("1155", COGS_CODES | OTHER_EXPENSE_CODES | STOCK_DIFF_CODES)
+        self.assertNotIn("1155", STD_VARIANCE_CODES | PROJECT_COST_CODES)
 
     def test_shortage_account_in_prepaid_working_capital_group(self):
         groups = {key: codes for key, _label, codes, _liab in _CFI_WORKING_CAPITAL_GROUPS}

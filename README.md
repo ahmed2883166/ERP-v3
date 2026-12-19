@@ -180,8 +180,10 @@
 يشفّر تسجيل الدخول أو الجلسات؛ استخدم نشر HTTPS بدلًا منه للشبكات غير الموثوقة.
 لا تستخدم `*` للمضيفين، ولا تفتح منفذ قاعدة البيانات للشبكة.
 ترخيص العميل لا يتخطّاه Debug. عند تشغيله بترخيص، أضف ملف الترخيص الموقّع
-فقط (لا مفتاح التوقيع الخاص) للمجلد الدائم:
+فقط (لا مفتاح التوقيع الخاص) للمجلد الدائم `client_license`:
 `docker compose cp ./license/license.json backend:/app/client-license/license.json`.
+بلا ترخيص يعمل البرنامج **قراءة فقط** (كل حفظ يُردّ 403) — وليس عطلًا.
+**المرفقات** في الحجم `media` (`/app/media`)، فلا تُمسح مع إعادة إنشاء الحاوية.
 
 **ملاحظات الشبكة:**
 - عند تفعيل عنوان الشبكة، المنفذ المفتوح عليها هو **80** للواجهة والـ API عبر Caddy.
@@ -191,7 +193,7 @@
 - **بدون إنترنت تمامًا:** الواجهة مبنية بكل أصولها محليًا (لا خطوط Google ولا CDN —
   تم التحقق من حزمة البناء: لا أي مرجع خارجي)، والخلفية وقاعدة البيانات محلية.
   بعد البناء الأول، يعمل النظام يوميًا بلا إنترنت.
-- **الإيقاف:** `.\stop-lan.ps1` أو `./stop-lan.sh` (البيانات تبقى في volume `pgdata` وتعود عند التشغيل).
+- **الإيقاف:** `.\stop-lan.ps1` أو `./stop-lan.sh` (تبقى قاعدة البيانات والمرفقات والترخيص الموقّع في الحجوم الدائمة `pgdata` و`media` و`client_license` وتعود عند التشغيل).
 - **مكان البيانات داخل الحجم:** PostgreSQL 18+ غيّرت `PGDATA` إلى `/var/lib/postgresql/<الإصدار>/docker`
   وغيّرت `VOLUME` إلى `/var/lib/postgresql`، فالملفان يربطان `pgdata` على
   `/var/lib/postgresql`، والبيانات تُخزَّن داخله تحت `19/docker`. ربطها على
@@ -209,22 +211,37 @@
 # 1) على السيرفر: ثبّت Docker ثم انسخ المشروع
 git clone <رابط المستودع> erp-v3 && cd erp-v3
 
-# 2) الإعدادات — املأ DOMAIN و SECRET_KEY و POSTGRES_PASSWORD
+# 2) الإعدادات — املأ DOMAIN و SECRET_KEY و POSTGRES_PASSWORD ومفاتيح التشفير
 cp .env.example .env
 nano .env
 # DOMAIN=erp.example.com
 # SECRET_KEY=<مفتاح طويل عشوائي: python -c "import secrets; print(secrets.token_urlsafe(50))">
 # POSTGRES_PASSWORD=<كلمة سر قوية>
+# FIELD_ENCRYPTION_KEY=<Fernet: python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())">
+# BACKUP_ENCRYPTION_KEY=<بدونه لا تُؤخذ نسخة احتياطية>
+# EMAIL_HOST / EMAIL_HOST_USER / EMAIL_HOST_PASSWORD / DEFAULT_FROM_EMAIL (لإرسال البريد)
 # (سجل DNS من نوع A للنطاق يجب أن يشير إلى IP السيرفر قبل التشغيل)
 
-# 3) التشغيل
+# 3) الترخيص — ملف موقّع واحد في الحجم الدائم client_license
+#    (بلا ترخيص يعمل النشر قراءة فقط: كل حفظ يُردّ 403)
 docker compose -f docker-compose.cloud.yml up -d --build
+docker compose -f docker-compose.cloud.yml cp ./license/license.json backend:/app/client-license/license.json
+docker compose -f docker-compose.cloud.yml restart backend
 
 # 4) التحقق
 docker compose -f docker-compose.cloud.yml ps
 docker compose -f docker-compose.cloud.yml logs -f web
+# فحص الصحة: يفرّق الترخيص من العطل — 200 «يخدم» و503 «عطل» مع كود السبب
+curl -fsS https://erp.example.com/api/health/ ; echo
 # افتح https://erp.example.com/ — الشهادة تُصدَر تلقائيًا خلال دقيقة
 ```
+
+**فحص الصحة (`/api/health/`):** يردّ `200` حين يخدم الخادم — حتى لو كان الترخيص
+قراءة فقط (`"code": "license_read_only"`) — و`503` حين لا يخدم، وكوده يقول
+السبب صريحًا: `license_check_unavailable` (عطل في فحص الترخيص) أو
+`database_unavailable` (قاعدة البيانات لا تُجيب). الترخيص المنتهي ليس عطلًا:
+البرنامج يخدم قراءة، والنسخ الاحتياطي والاسترجاع مفتوحان.
+`docker compose ps` يقرأ الفحص نفسه ويُظهر `healthy` / `unhealthy`.
 
 **المنافذ المفتوحة للخارج: 80 و 443 فقط** (Caddy). قاعدة البيانات داخلية تمامًا —
 لا منفذ لها على الإنترنت. الخلفية تعمل بـ gunicorn (3 عمال) و `DEBUG=false`،
@@ -247,7 +264,7 @@ docker compose -f docker-compose.cloud.yml start backend
 0 2 * * * cd /root/erp-v3 && docker compose -f docker-compose.cloud.yml exec -T db pg_dump -U erp erp_v3 > /root/backups/backup-$(date +\%F).sql
 ```
 
-**إيقاف السحابة:** `docker compose -f docker-compose.cloud.yml down` (البيانات تبقى في volume `pgdata` — تُخزَّن داخله تحت `19/docker`، لأن PostgreSQL 18+ نقلت `PGDATA` إلى `/var/lib/postgresql/<الإصدار>/docker`؛ الربط على `/var/lib/postgresql` هو الصحيح).
+**إيقاف السحابة:** `docker compose -f docker-compose.cloud.yml down` (تبقى قاعدة البيانات والمرفقات والترخيص في الحجوم `pgdata` و`media` و`client_license` — تُخزَّن القاعدة داخله تحت `19/docker`، لأن PostgreSQL 18+ نقلت `PGDATA` إلى `/var/lib/postgresql/<الإصدار>/docker`؛ الربط على `/var/lib/postgresql` هو الصحيح).
 
 ### التطوير المحلي (بدون Docker)
 

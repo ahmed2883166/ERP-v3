@@ -5,6 +5,7 @@
 # قاعدة البيانات PostgreSQL 19 — منفذها مقيد على السيرفر نفسه فقط (127.0.0.1).
 services:
   db:
+    restart: unless-stopped
     image: postgres:19-alpine
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-erp}
@@ -25,6 +26,7 @@ services:
       retries: 10
 
   backend:
+    restart: unless-stopped
     build:
       context: .
       dockerfile: backend/Dockerfile
@@ -43,15 +45,38 @@ services:
       ALLOWED_HOSTS: "localhost,127.0.0.1,${LAN_ALLOWED_HOSTS:-}"
       CORS_ALLOWED_ORIGINS: ""
       SECURE_COOKIES: ${LAN_SECURE_COOKIES:-true}
+      # البريد: بلا تمريره هنا يبقى الافتراضي localhost:587 داخل الحاوية،
+      # فلا تخرج رسالة واحدة (إشعار، إعادة تعيين كلمة سر، فاتورة بالبريد).
+      EMAIL_BACKEND: ${EMAIL_BACKEND:-}
+      EMAIL_HOST: ${EMAIL_HOST:-localhost}
+      EMAIL_PORT: ${EMAIL_PORT:-587}
+      EMAIL_HOST_USER: ${EMAIL_HOST_USER:-}
+      EMAIL_HOST_PASSWORD: ${EMAIL_HOST_PASSWORD:-}
+      EMAIL_USE_TLS: ${EMAIL_USE_TLS:-true}
+      EMAIL_USE_SSL: ${EMAIL_USE_SSL:-false}
+      DEFAULT_FROM_EMAIL: ${DEFAULT_FROM_EMAIL:-ERP-v3 <noreply@localhost>}
     volumes:
       # النسخ الاحتياطية التلقائية (قبل التصفير) تبقى بعد إعادة إنشاء الحاوية.
       - backups:/app/backups
       - client_license:/app/client-license
+      # المرفقات (MEDIA_ROOT = /app/media): بلا هذا الحجم تُمسح كل مرفقات
+      # الشركات مع `docker compose down` ثم `up` أو مع كل إعادة بناء.
+      - media:/app/media
+    # فحص الصحة: يميّز «الترخيص قراءة فقط» (يخدم — 200) من «عطل» (503).
+    # بلا هذا الفحص تظهر الحاوية «قيد التشغيل» وهي لا تخدم، أو العكس.
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8000/api/health/ -o /dev/null"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      # المهلة تترك migrate ينتهي قبل أول فحص.
+      start_period: 60s
     depends_on:
       db:
         condition: service_healthy
 
   web:
+    restart: unless-stopped
     build:
       context: ./frontend
       dockerfile: Dockerfile.prod
@@ -66,3 +91,4 @@ volumes:
   pgdata:
   backups:
   client_license:
+  media:

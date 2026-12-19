@@ -567,3 +567,59 @@ class ShipmentSaleLine(models.Model):
 
     def __str__(self):
         return f"{self.shipment_line_id} × {self.quantity}"
+
+
+class ShipmentSupplierPayment(models.Model):
+    """سداد لمورّد أجنبي على شحنة استيراد — بفرق عملة محقق.
+
+    الاستلام يقيّد الذمة (2000) بقيمة البضاعة بسعر صرف الشحنة. السداد يقع
+    بسعر يومه، والفرق بين السعرين فرق عملة محقق (5710 خسارة / 4710 ربح) في
+    قيد السداد نفسه — لا يُدفن في المخزون ولا يُترك في الذمة.
+    """
+
+    shipment = models.ForeignKey(
+        Shipment,
+        on_delete=models.PROTECT,
+        verbose_name="الشحنة",
+        related_name="supplier_payments",
+    )
+    amount_fc = models.DecimalField("المبلغ بالعملة الأجنبية", **MONEY)
+    rate = models.DecimalField("سعر الصرف عند السداد", **RATE)
+    amount_base = models.DecimalField("المبلغ المدفوع بالعملة المحلية", **MONEY)
+    payment_date = models.DateField("تاريخ السداد")
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount",
+        on_delete=models.PROTECT,
+        verbose_name="حساب السداد",
+        related_name="trade_supplier_payments",
+    )
+    journal_entry = models.ForeignKey(
+        "accounting.JournalEntry",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="القيد",
+        related_name="trade_supplier_payments",
+    )
+    notes = models.TextField("ملاحظات", blank=True)
+    created_by = models.ForeignKey(
+        "core.User",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أنشأه",
+        related_name="trade_supplier_payments",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "سداد مورد أجنبي"
+        verbose_name_plural = "سداد الموردين الأجانب"
+        ordering = ["-payment_date", "-pk"]
+        constraints = [
+            models.CheckConstraint(condition=Q(amount_fc__gt=0), name="ck_trade_supplier_payment_amount_positive"),
+            models.CheckConstraint(condition=Q(rate__gt=0), name="ck_trade_supplier_payment_rate_positive"),
+        ]
+
+    def __str__(self):
+        return f"{self.shipment_id} — {self.amount_fc}"

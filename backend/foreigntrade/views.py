@@ -39,6 +39,9 @@ from .services import (
     post_value_delta,
     profitability_report,
     receive_shipment,
+    reverse_shipment_receipt,
+    settle_foreign_supplier,
+    shipment_supplier_balance,
     shipment_profitability,
 )
 
@@ -216,6 +219,58 @@ class ShipmentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewS
             company=self.get_company(),
             actor=request.user,
             branch_scope=branch_from_request(request),
+        )
+        return _fresh(ShipmentSerializer, shipment)
+
+    @action(detail=True, methods=["post"], url_path="settle-supplier")
+    @_trade_error
+    def settle_supplier(self, request, pk=None):
+        """سداد مورد أجنبي على الشحنة — بفرق عملة محقق."""
+        from treasury.models import TreasuryAccount
+
+        treasury = TreasuryAccount.objects.filter(
+            pk=request.data.get("treasury_account"), company=self.get_company()
+        ).first()
+        if treasury is None:
+            raise DRFValidationError({"treasury_account": "حساب السداد غير موجود في هذه الشركة."})
+        payment = settle_foreign_supplier(
+            self.get_object().pk,
+            company=self.get_company(),
+            amount_fc=request.data.get("amount_fc"),
+            rate=request.data.get("rate"),
+            payment_date=_parse_date(request.data.get("payment_date"), "payment_date"),
+            treasury_account=treasury,
+            actor=request.user,
+            branch_scope=branch_from_request(request),
+            notes=(request.data.get("notes") or "").strip(),
+        )
+        shipment = payment.shipment
+        return Response(
+            {
+                "id": payment.pk,
+                "amount_fc": str(payment.amount_fc),
+                "rate": str(payment.rate),
+                "amount_base": str(payment.amount_base),
+                "journal_entry": payment.journal_entry_id,
+                "balance": shipment_supplier_balance(shipment),
+            }
+        )
+
+    @action(detail=True, methods=["get"], url_path="supplier-balance")
+    def supplier_balance(self, request, pk=None):
+        return Response(shipment_supplier_balance(self.get_object()))
+
+    @action(detail=True, methods=["post"], url_path="reverse-receipt")
+    @_trade_error
+    def reverse_receipt(self, request, pk=None):
+        """عكس استلام شحنة: إرجاع المخزون وعكس القيد وإعادة الشحنة إلى «وصلت»."""
+        shipment = reverse_shipment_receipt(
+            self.get_object().pk,
+            company=self.get_company(),
+            actor=request.user,
+            branch_scope=branch_from_request(request),
+            reason=(request.data.get("reason") or "").strip(),
+            entry_date=_parse_date(request.data.get("entry_date"), "entry_date"),
         )
         return _fresh(ShipmentSerializer, shipment)
 

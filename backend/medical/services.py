@@ -504,6 +504,8 @@ def dispense_prescription(prescription_id, *, company, actor=None) -> Prescripti
             branch=visit.branch,
             product=line.product,
             quantity=line.quantity,
+            # الصلاحية تُحاكم بتاريخ الصرف (وقد يكون بأثر رجعي) لا بتاريخ اليوم.
+            on_date=dispensed_on,
         )
         unit = _money(cost / line.quantity if line.quantity else Decimal("0"))
         line.unit_cost = unit

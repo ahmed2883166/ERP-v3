@@ -2279,6 +2279,22 @@ class StockAdjustmentSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
         ]
         read_only_fields = ["company", "number", "status", "journal_entry", "created_at"]
 
+    @staticmethod
+    def _system_quantity(*, company, branch, product, batch):
+        """الرصيد الدفتري لبند التسوية.
+
+        الدفتري = مجموع أرصدة الفرع (نفس نطاق مقارنة الترحيل في الخدمة)
+        لا صف Stock واحد: منتج له رصيد في أكثر من مخزن كان أول صف أصغر
+        من المجموع فيُرفض الترحيل دائمًا برسالة «تغيّر الرصيد الدفتري منذ
+        الجرد». وبند تشغيلة: الدفتري رصيد التشغيلة وحدها (نفس ما تقارنه
+        الخدمة عند الترحيل).
+        """
+        if batch is not None:
+            return batch.quantity
+        return Stock.objects.filter(company=company, branch=branch, product=product).aggregate(total=Sum("quantity"))[
+            "total"
+        ] or Decimal("0")
+
     def create(self, validated_data):
 
         lines_data = validated_data.pop("lines", [])
@@ -2286,34 +2302,47 @@ class StockAdjustmentSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
             raise serializers.ValidationError("التسوية تحتاج بندًا واحدًا على الأقل.")
         validated_data.setdefault("adjustment_date", timezone.localdate())
         with transaction.atomic():
-            company = validated_data["company"]
             adjustment = StockAdjustment.objects.create(**validated_data)
-            for line_data in lines_data:
-                product = line_data["product"]
-                # الدفتري = مجموع أرصدة الفرع (نفس نطاق مقارنة الترحيل في
-                # الخدمة) لا صف Stock واحد: منتج له رصيد في أكثر من مخزن
-                # كان أول صف أصغر من المجموع فيُرفض الترحيل دائمًا برسالة
-                # «تغيّر الرصيد الدفتري منذ الجرد».
-                batch = line_data.get("batch")
-                if batch is not None:
-                    # بند تشغيلة: الدفتري رصيد التشغيلة وحدها (نفس ما
-                    # تقارنه الخدمة عند الترحيل) — إجمالي الفرع هنا كان
-                    # يجعل الترحيل يُرفض دائمًا «تغيّر الرصيد الدفتري»
-                    # متى كان للمنتج أكثر من تشغيلة.
-                    system_quantity = batch.quantity
-                else:
-                    system_quantity = Stock.objects.filter(
-                        company=company, branch=adjustment.branch, product=product
-                    ).aggregate(total=Sum("quantity"))["total"] or Decimal("0")
-                StockAdjustmentLine.objects.create(
-                    adjustment=adjustment,
-                    product=product,
-                    system_quantity=system_quantity,
-                    counted_quantity=line_data["counted_quantity"],
-                    unit_cost=line_data.get("unit_cost", Decimal("0")),
-                    batch=line_data.get("batch"),
-                )
+            self._replace_lines(adjustment, lines_data)
         return adjustment
+
+    def _replace_lines(self, adjustment, lines_data):
+        """استبدال بنود التسوية وإعادة حساب الرصيد الدفتري لكل بند."""
+        adjustment.lines.all().delete()
+        for line_data in lines_data:
+            product = line_data["product"]
+            batch = line_data.get("batch")
+            StockAdjustmentLine.objects.create(
+                adjustment=adjustment,
+                product=product,
+                system_quantity=self._system_quantity(
+                    company=adjustment.company, branch=adjustment.branch, product=product, batch=batch
+                ),
+                counted_quantity=line_data["counted_quantity"],
+                unit_cost=line_data.get("unit_cost", Decimal("0")),
+                batch=batch,
+            )
+
+    def update(self, instance, validated_data):
+        """تعديل مسودة عبر الـAPI — بما فيه بنودها.
+
+        بلا هذا التحديث كان إرسال ``lines`` في PUT/PATCH يُسند مدير
+        العلاقات إلى حقل النموذج فينفجر بخطأ 500. والمرحّلة لا تُعدَّل
+        بنودها (قيدها وحركاتها قائمة): تُرفض برسالة 400 واضحة.
+        """
+        lines_data = validated_data.pop("lines", None)
+        if lines_data is not None:
+            if instance.status == StockAdjustment.Status.POSTED:
+                raise serializers.ValidationError(
+                    {"lines": "لا يمكن تعديل بنود تسوية مرحّلة — لها قيد وحركات مخزون. أنشئ تسوية معاكسة."}
+                )
+            if not lines_data:
+                raise serializers.ValidationError({"lines": "التسوية تحتاج بندًا واحدًا على الأقل."})
+        with transaction.atomic():
+            instance = super().update(instance, validated_data)
+            if lines_data is not None:
+                self._replace_lines(instance, lines_data)
+        return instance
 
 
 # ---------------------------------------------------------------------------
@@ -3101,6 +3130,9 @@ class PosSaleSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer)
         max_digits=18, decimal_places=2, min_value=Decimal("0"), required=False, default=Decimal("0")
     )
     price_overrides = PosPriceOverrideSerializer(many=True, required=False, allow_null=True)
+    # مخزن/موقع الصرف: اختياريان، والافتراضي للفرع عند الغياب.
+    warehouse = serializers.IntegerField(required=False, allow_null=True, min_value=1)
+    location = serializers.IntegerField(required=False, allow_null=True, min_value=1)
 
     def validate_items(self, value):
         if not value:

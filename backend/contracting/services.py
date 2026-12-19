@@ -1629,6 +1629,7 @@ def post_material_issue(issue_id, *, company, actor=None, branch_scope=None) -> 
             quantity=issue.quantity,
             # صرف مواد لمشروع = صرف فعلي: لا يُصرف من تشغيلة منتهية.
             skip_expired=True,
+            on_date=issue.issue_date,
         )
         for batch, taken in slices:
             # تشغيلة بلا أي طبقة تكلفة (بيانات قديمة: تشغيلة أُنشئت بلا

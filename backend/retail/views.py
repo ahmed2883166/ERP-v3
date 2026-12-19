@@ -965,10 +965,10 @@ class PosSaleView(APIView):
                 customer=payload.get("customer"),
                 invoice_discount=payload.get("invoice_discount") or "0",
                 created_by=request.user,
-                can_override_price=user_has_permission(request.user, company, "retail", "approve"),
-                price_overrides=payload.get("price_overrides"),
                 warehouse=warehouse,
                 location=location,
+                can_override_price=user_has_permission(request.user, company, "retail", "approve"),
+                price_overrides=payload.get("price_overrides"),
             )
         except (ValueError, Product.DoesNotExist) as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)

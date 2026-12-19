@@ -230,7 +230,17 @@ export default function ProjectsPage() {
           <EmptyState title="لا توجد مشاريع بعد." />
         ) : (
           <div className="table-wrap">
-            <table className="table">
+            <table className="table table--dense">
+              <colgroup>
+                <col />
+                <col />
+                <col />
+                <col className="col-date" />
+                <col className="col-date" />
+                <col className="col-money" />
+                <col className="col-status" />
+                <col className="col-actions" />
+              </colgroup>
               <thead>
                 <tr>
                   <th>المشروع</th>

@@ -85,8 +85,8 @@ function ConvertTo-AnswerValue {
 
 function Get-PasswordFingerprint {
     <# بصمة تشخيصية بأعلام لا بأحرف: الطول + هل فيها BOM/CR/LF/NUL/تنصيص/مسافة
-       طرفية. الأعلام آمنة إنها تتكتب في لوج على القرص — مفيها أي جزء من الكلمة،
-       حتى لو حد خفّض الحد الأدنى للطول يومًا. #>
+       طرفية. مفيها أي جزء من الكلمة، وبتتعرض على الشاشة في وضع التشخيص فقط —
+       ما تتكتبش في لوج بيتسيب على جهاز العميل. #>
     param([string]$Value)
     $text = [string]$Value
     if ($text.Length -eq 0) { return "طول 0 · فاضية" }
@@ -146,9 +146,17 @@ try {
     # بتعتبر U+FEFF حرفًا مُهمَلًا، فـ"X" -ne "\uFEFFX" بترجع False، وحالة الـBOM
     # بالظبط هي اللي بنطاردها من أول الليل: كانت هتعدّي بصمت.
     $passwordDiffers = -not [string]::Equals($AdminPasswordRaw, $AdminPassword, [System.StringComparison]::Ordinal)
-    Say ("كلمة السر — قبل التنضيف: " + (Get-PasswordFingerprint $AdminPasswordRaw))
-    Say ("كلمة السر — بعد التنضيف: " + (Get-PasswordFingerprint $AdminPassword))
-    if ($passwordDiffers) { Say "تنبيه: التنضيف غيّر كلمة السر — راجع الأعلام فوق." }
+    # البصمة على الشاشة فقط وفي وضع التشخيص، ومش بتتكتب في أي لوج بيتسيب على
+    # جهاز العميل: العميل اللي يفتح اللوج ويلاقي كلام عن كلمة سره بيتخض ويبعته.
+    # بنشغّلها في فحص CI بـERP_INSTALL_DIAGNOSTICS=1.
+    if ($env:ERP_INSTALL_DIAGNOSTICS -eq "1") {
+        Say ("كلمة السر — قبل التنضيف: " + (Get-PasswordFingerprint $AdminPasswordRaw))
+        Say ("كلمة السر — بعد التنضيف: " + (Get-PasswordFingerprint $AdminPassword))
+        if ($passwordDiffers) { Say "تنبيه: التنضيف غيّر كلمة السر — راجع الأعلام فوق." }
+    } elseif ($passwordDiffers) {
+        # بلا أعلام ولا طول: العميل لازم يعرف إن كلمة السر اتغيّرت، وبس.
+        Say "تنبيه: تنظيف الإجابة غيّر كلمة السر اللي كتبتها — راجع كلمة السر قبل ما تكمل."
+    }
     $AdminEmail = ConvertTo-AnswerValue $AdminEmail
     $CompanyName = ConvertTo-AnswerValue $CompanyName
     $Activities = ConvertTo-AnswerValue $Activities
@@ -296,7 +304,7 @@ print('PASSWORD-CHECK:' + ('OK' if (user is not None and user.check_password(pas
             Fail ("تعذّر التحقق من كلمة سر المدير (exit " + $verifyRun.Code + "): " + $verifyRun.Output.Trim())
         }
         if ($verifyRun.Output -notmatch 'PASSWORD-CHECK:OK') {
-            Fail ("كلمة السر المخزّنة لمدير الشركة " + $AdminUsername + " لا تطابق كلمة السر المكتوبة — التثبيت مش هيكمل. نتيجة الفحص: " + $verifyRun.Output.Trim() + " — راجع install.log.")
+            Fail ("كلمة السر المخزّنة لمدير الشركة " + $AdminUsername + " لا تطابق كلمة السر المكتوبة — التثبيت مش هيكمل. نتيجة الفحص: " + $verifyRun.Output.Trim() + " — صوّر الرسائل اللي على الشاشة وابعتلنا آخر ٢٠ سطر منها.")
         }
         Say "تحقّق الهاش: PASSWORD-CHECK:OK"
         Say ("أُنشئت الشركة: " + $CompanyName)

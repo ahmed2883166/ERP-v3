@@ -28,6 +28,9 @@ jobs:
       ERP_PORT: "8000"
       CI_WORKER_USER: ci_worker
       CI_WORKER_PASSWORD: Throwaway-Worker-Pass-123!
+      # بصمة كلمة السر (طول/أعلام) تظهر في لوج الـrunner هنا فقط.
+      # على جهاز العميل الوضع مقفول، ومفيش أي كتابة لكلمة السر في لوج.
+      ERP_INSTALL_DIAGNOSTICS: "1"
     steps:
       - name: Checkout (read-only token)
         uses: actions/checkout@v4

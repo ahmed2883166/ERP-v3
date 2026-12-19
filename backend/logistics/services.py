@@ -1799,6 +1799,28 @@ def _allocation_items(raw_items, model, company, owner):
     return items
 
 
+class PartialDeductionConfirmationRequired(Exception):
+    """سقف المستحق لا يكفي كل الخصومات — يحتاج تأكيدًا صريحًا للخصم الجزئي.
+
+    ليس ValueError عمدًا: ValueError يُترجم 400 نصيًا فيضيع الهيكل، والواجهة
+    تحتاج قائمة البنود الناقصة ومبالغها لتعرضها في نافذة تأكيد وتعيد الطلب
+    مع العلم. يصل إلى معالج الاستثناءات الموحد فيرجع 409 بكود
+    ``partial_deduction_confirmation_required`` وقائمة النقص.
+    """
+
+    code = "partial_deduction_confirmation_required"
+
+    def __init__(self, shortfalls):
+        self.shortfalls = shortfalls
+        self.warnings = shortfalls
+        parts = [f"{item['name']}: مطلوب {item['requested']} والمطبق {item['applied']}" for item in shortfalls]
+        super().__init__(
+            "المستحق المتاح لا يكفي كل الخصومات المطلوبة — "
+            + "، ".join(parts)
+            + ". هل تُرحَّل التسوية بالخصم الجزئي ويبقى الباقي رصيدًا؟"
+        )
+
+
 @transaction.atomic
 def create_owner_settlement(
     *,
@@ -1813,8 +1835,21 @@ def create_owner_settlement(
     advance_items=None,
     notes="",
     actor=None,
+    allow_partial_deductions=False,
+    deduction_priority=None,
 ):
-    """تسوية مرحّلة ذرية؛ الخصومات الزائدة تبقى أرصدة موثقة لا تختفي."""
+    """تسوية مرحّلة ذرية؛ الخصومات الزائدة تبقى أرصدة موثقة لا تختفي.
+
+    سقف المستحق كان يقتطع الخصومات صامتًا بأولوية ثابتة (مطالبات ← عهد ←
+    دفعات) والباقي يبقى رصيدًا بلا إخبار أحد: التسوية تُرحَّل بمبالغ أقل من
+    المطلوب ويظن المستخدم أنها خُصمت كلها. الآن: أي بند لم يُخصم كاملًا
+    يوقف الترحيل بقائمة (المطلوب/المطبق/غير المطبق) بأسماء البنود، ولا يمرّ
+    إلا بتأكيد صريح (allow_partial_deductions أو ترويسة
+    X-Confirm-Partial-Deductions من نافذة التأكيد في الشاشة)، والترتيب
+    المختار يُسجَّل في التدقيق لأن ترتيبين مختلفين يوزّعان مبالغ مختلفة.
+    مرجع النقص الدائم هو تفاصيل السجل التدقيقي (`shortfalls`)، لأن
+    `deduction_shortfalls` على الاستجابة مؤقت ويضيع لو قُرئ المستند تاني.
+    """
     settlement_date = assert_not_future(settlement_date or timezone.localdate(), label="تاريخ تسوية صاحب العربية")
     ids = sorted({int(i) for i in (waybill_ids or [])})
     if not ids:
@@ -1886,15 +1921,52 @@ def create_owner_settlement(
     available = money(gross - withholding - owner_extras)
     if available < 0:
         raise ValueError("الاحتجاز ومصروفات صاحب العربية أكبر من مستحقه — راجع البوالص قبل التسوية.")
+    # أولوية الخصم: افتراضيًا مطالبات ← عهد ← دفعات، وقابلة للاختيار الصريح
+    # (ترتيب كامل للنطاقات الثلاثة بلا تكرار أو نقص).
+    order = ("claims", "custodies", "advances")
+    if deduction_priority is not None:
+        chosen = tuple(str(key).strip() for key in deduction_priority)
+        if sorted(chosen) != sorted(order):
+            raise ValueError("ترتيب أولوية الخصم يجب أن يشمل المطالبات والعهد والدفعات مرة واحدة لكل نوع.")
+        order = chosen
+    # التكرار مرفوض قبل هنا في _allocation_items، فكل بند يظهر مرة واحدة.
+    items_by_key = {"claims": claims, "custodies": custodies, "advances": advances}
     # تطبيق الخصومات المطلوبة حتى حد المستحق؛ الباقي يبقى رصيدًا صريحًا.
     applied = {"claims": [], "custodies": [], "advances": []}
     remaining_available = available
-    for key, items in (("claims", claims), ("custodies", custodies), ("advances", advances)):
-        for obj, requested in items:
+    for key in order:
+        for obj, requested in items_by_key[key]:
             amount = min(requested, remaining_available)
             if amount > 0:
                 applied[key].append((obj, money(amount)))
                 remaining_available = money(remaining_available - amount)
+
+    # بند لم يُخصم كاملًا: يُبلَّغ باسمه صراحةً لا صامتًا.
+    def _label(key, obj):
+        if key == "claims":
+            return obj.reason.strip() or f"مطالبة #{obj.pk}"
+        if key == "custodies":
+            return f"عهدة سائق {obj.driver.name} (#{obj.pk})"
+        return f"دفعة مقدمة (#{obj.pk})"
+
+    shortfalls = []
+    for key in order:
+        applied_map = {obj.pk: amount for obj, amount in applied[key]}
+        for obj, requested in items_by_key[key]:
+            got = applied_map.get(obj.pk, ZERO)
+            if got < requested:
+                shortfalls.append(
+                    {
+                        "kind": key,
+                        "id": obj.pk,
+                        "name": _label(key, obj),
+                        "requested": str(money(requested)),
+                        "applied": str(money(got)),
+                        "unapplied": str(money(requested - got)),
+                    }
+                )
+    if shortfalls and not allow_partial_deductions:
+        raise PartialDeductionConfirmationRequired(shortfalls)
     claims_total = sum((a for _o, a in applied["claims"]), ZERO)
     custody_total = sum((a for _o, a in applied["custodies"]), ZERO)
     advances_total = sum((a for _o, a in applied["advances"]), ZERO)
@@ -2017,6 +2089,7 @@ def create_owner_settlement(
             created_by=actor,
         )
         settlement.save(update_fields=["treasury_transaction", "updated_at"])
+    settlement.deduction_shortfalls = shortfalls
     _log(
         actor,
         company,
@@ -2024,7 +2097,15 @@ def create_owner_settlement(
         "owner_settlement",
         settlement,
         settlement.number,
-        {"owner": owner.pk, "waybills": ids, "net_paid": str(net_paid)},
+        {
+            "owner": owner.pk,
+            "waybills": ids,
+            "net_paid": str(net_paid),
+            # الترتيب المختار جزء من أثر التسوية: ترتيبان مختلفان يوزّعان
+            # المبالغ المتاحة على بنود مختلفة.
+            "deduction_priority": list(order),
+            "shortfalls": shortfalls,
+        },
     )
     return settlement
 
@@ -2797,6 +2878,372 @@ def release_waybills_of_deleted_invoice(invoice):
     return waybills
 
 
+def shipper_collections_report(company, *, branch=None, date_from=None, date_to=None) -> dict:
+    """تحصيل الشركات المشحون لها + مطابقة 2120 (BUG-M064).
+
+    قسمان:
+    - الشحّانون: الأعمار والكشف على أساس تاريخ الاعتراف (تاريخ قيد فاتورة
+      النقل المرحّلة السارية)، لا تاريخ التحميل. تقرير النقل كان يفلتر
+      `pickup_date`، فبوليصة تحميلها في نوفمبر وفاتورتها في ديسمبر تسقط من
+      الاثنين. الأرصدة من خريطة السداد، والأعمار من `ar_aging` بنفس التاريخ.
+    - 2120: الحركة من الدفتر أولًا — `general_ledger` على الحساب نفسه،
+      والختامي = الافتتاحي + مدين − دائن، ويُقارن بالميزان لنفس التاريخ.
+      التفصيل لكل صاحب عربية مشتق من مستندات القيود (source_type/source_id)
+      لأن الحساب بلا بُعد شريك؛ وكل سطر بلا مستند يظهر في «غير مُخصَّص»
+      بالرقم ولا يُوزَّع. لا يُعاد حساب أي مبلغ من المستندات.
+    """
+    from accounting.models import ChartOfAccount, JournalEntry, JournalLine
+    from reports.services import ar_aging, general_ledger, trial_balance
+    from retail.models import CustomerReceipt, SalesInvoice
+    from retail.services import sales_invoice_payment_map
+
+    as_of = date_to or timezone.localdate()
+    start = date_from or as_of.replace(month=1, day=1)
+
+    def _fmt(value):
+        return str(money(value or Decimal("0")))
+
+    # ---------- قسم الشحّانين ----------
+    invoices_by_shipper: dict[int, set[int]] = {}
+    unbilled_by_shipper: dict[int, int] = {}
+    billed_by_shipper: dict[int, Decimal] = {}
+    names: dict[int, str] = {}
+
+    waybills = Waybill.objects.filter(company=company).select_related(
+        "shipper", "sales_invoice", "sales_invoice__journal_entry"
+    )
+    if branch is not None:
+        waybills = waybills.filter(branch=branch)
+    for waybill in waybills:
+        invoice = waybill.sales_invoice
+        names[waybill.shipper_id] = waybill.shipper.name
+        recognized = None
+        if (
+            invoice is not None
+            and invoice.status == SalesInvoice.Status.POSTED
+            and invoice.journal_entry_id
+            and journal_entry_is_effective(invoice.journal_entry)
+        ):
+            recognized = invoice.journal_entry.entry_date
+        if recognized is None:
+            unbilled_by_shipper[waybill.shipper_id] = unbilled_by_shipper.get(waybill.shipper_id, 0) + 1
+            continue
+        if date_from and recognized < date_from:
+            continue
+        if recognized > as_of:
+            continue
+        invoices_by_shipper.setdefault(waybill.shipper_id, set()).add(invoice.pk)
+        billed_by_shipper[waybill.shipper_id] = billed_by_shipper.get(waybill.shipper_id, Decimal("0")) + money(
+            invoice.total - (invoice.wht_amount or Decimal("0"))
+        )
+
+    invoice_ids = [pk for ids in invoices_by_shipper.values() for pk in ids]
+    payment_map = (
+        sales_invoice_payment_map(company, list(SalesInvoice.objects.filter(pk__in=invoice_ids))) if invoice_ids else {}
+    )
+    remaining_by_shipper: dict[int, Decimal] = {}
+    discount_by_shipper: dict[int, Decimal] = {}
+    for shipper_id, ids in invoices_by_shipper.items():
+        for pk in ids:
+            row = payment_map.get(pk) or {}
+            remaining_by_shipper[shipper_id] = remaining_by_shipper.get(shipper_id, Decimal("0")) + money(
+                row.get("remaining_amount") or Decimal("0")
+            )
+            discount_by_shipper[shipper_id] = discount_by_shipper.get(shipper_id, Decimal("0")) + money(
+                row.get("discount_amount") or Decimal("0")
+            )
+
+    receipts_qs = CustomerReceipt.objects.filter(company=company, receipt_date__lte=as_of).select_related(
+        "treasury_transaction__journal_entry"
+    )
+    if branch is not None:
+        receipts_qs = receipts_qs.filter(branch=branch)
+    if date_from:
+        receipts_qs = receipts_qs.filter(receipt_date__gte=date_from)
+    collected_by_shipper: dict[int, Decimal] = {}
+    for receipt in receipts_qs:
+        if receipt.customer_id not in invoices_by_shipper:
+            continue
+        if receipt.treasury_transaction_id and not journal_entry_is_effective(
+            receipt.treasury_transaction.journal_entry
+        ):
+            continue
+        collected_by_shipper[receipt.customer_id] = collected_by_shipper.get(receipt.customer_id, Decimal("0")) + money(
+            receipt.amount
+        )
+
+    aging = ar_aging(company, as_of, branch)
+    aging_by_customer = {row["customer_id"]: row for row in aging["customers"]}
+
+    shippers = []
+    for shipper_id in sorted(invoices_by_shipper, key=lambda pk: -billed_by_shipper.get(pk, Decimal("0"))):
+        buckets = aging_by_customer.get(shipper_id) or {}
+        shippers.append(
+            {
+                "shipper_id": shipper_id,
+                "shipper_name": names.get(shipper_id, ""),
+                "billed": _fmt(billed_by_shipper.get(shipper_id)),
+                "collected": _fmt(collected_by_shipper.get(shipper_id)),
+                "remaining": _fmt(remaining_by_shipper.get(shipper_id)),
+                "discount": _fmt(discount_by_shipper.get(shipper_id)),
+                "unbilled_waybills": unbilled_by_shipper.get(shipper_id, 0),
+                "aging": {
+                    "current": buckets.get("current", "0.00"),
+                    "1_30": buckets.get("1_30", "0.00"),
+                    "31_60": buckets.get("31_60", "0.00"),
+                    "61_90": buckets.get("61_90", "0.00"),
+                    "over_90": buckets.get("over_90", "0.00"),
+                    "total": buckets.get("total", "0.00"),
+                    "overdue": buckets.get("overdue", "0.00"),
+                },
+                "statement": {"partner_type": "customer", "partner_id": shipper_id},
+            }
+        )
+
+    # ---------- قسم 2120: الدفتر أولًا ----------
+    account = ChartOfAccount.objects.filter(company=company, code="2120").first()
+    empty_section = {
+        "account": "2120",
+        "account_name": "مصروفات مستحقة",
+        "opening_balance": "0.00",
+        "totals": {"debit": "0.00", "credit": "0.00"},
+        "closing_balance": "0.00",
+        "movement": "0.00",
+        "trial_balance": "0.00",
+        "ties": True,
+        "lines": [],
+        "owners": [],
+        "unassigned": {"amount": "0.00", "lines": 0},
+        "open_claims": {"amount": "0.00", "count": 0},
+        "write_off_reference": "0.00",
+    }
+    if account is None:
+        section = dict(empty_section)
+    else:
+        # التوزيع والأعمار من كل سطور الحساب لحد as_of، والحركة من الفترة.
+        # لو التوزيع اتبنى من سطور الفترة بس، الافتتاحي يبقى بره والمساواة
+        # اللي بتتحقق تبقى «حركة الفترة» لا «الختامي»، ومطالبة قديمة ما
+        # تظهرش في +90 خالص.
+        full = general_ledger(company, account, datetime.date.min, as_of, branch)
+        ledger = general_ledger(company, account, start, as_of, branch)
+        entry_ids = [row["entry_id"] for row in full["lines"]]
+        entries = {
+            row["id"]: row
+            for row in JournalEntry.objects.filter(pk__in=entry_ids).values("id", "source_type", "source_id", "number")
+        }
+        claim_ids = {
+            int(row["source_id"])
+            for row in entries.values()
+            if row["source_type"] == "owner_claim" and str(row["source_id"]).isdigit()
+        }
+        settlement_ids = {
+            int(row["source_id"])
+            for row in entries.values()
+            if row["source_type"] == "owner_claim_settlement" and str(row["source_id"]).isdigit()
+        }
+        claims = {c.pk: c for c in OwnerClaim.objects.filter(pk__in=claim_ids).select_related("owner")}
+        settlements = {
+            s.pk: s for s in OwnerClaimSettlement.objects.filter(pk__in=settlement_ids).select_related("owner", "claim")
+        }
+        counter_lines: dict[int, list[str]] = {}
+        for line in (
+            JournalLine.objects.filter(entry_id__in=entry_ids).exclude(account=account).select_related("account")
+        ):
+            counter_lines.setdefault(line.entry_id, []).append(line.account.code)
+
+        lines = []
+        per_owner: dict[int, Decimal] = {}
+        owner_names: dict[int, str] = {}
+        credits: dict[int, list[list]] = {}
+        debits: dict[int, list[list]] = {}
+        unassigned_amount = Decimal("0")
+        unassigned_lines = 0
+        for row in full["lines"]:
+            entry = entries.get(row["entry_id"]) or {}
+            source_type = entry.get("source_type") or ""
+            source_id = entry.get("source_id")
+            debit = Decimal(row["debit"])
+            credit = Decimal(row["credit"])
+            delta = credit - debit
+            owner_id = None
+            document_type = ""
+            document_number = ""
+            document_date = None
+            if source_type == "owner_claim" and str(source_id).isdigit() and int(source_id) in claims:
+                claim = claims[int(source_id)]
+                owner_id = claim.owner_id
+                document_type = "claim"
+                document_number = getattr(claim, "number", "") or f"CLAIM-{claim.pk}"
+                document_date = claim.claim_date
+            elif source_type == "owner_claim_settlement" and str(source_id).isdigit() and int(source_id) in settlements:
+                settlement = settlements[int(source_id)]
+                owner_id = settlement.owner_id
+                document_type = "settlement"
+                document_number = getattr(settlement, "number", "") or f"SETTLE-{settlement.pk}"
+                document_date = settlement.settlement_date
+            if owner_id is None:
+                unassigned_amount += delta
+                unassigned_lines += 1
+            else:
+                owner_names[owner_id] = (claims.get(int(source_id)) or settlements.get(int(source_id))).owner.name
+                per_owner[owner_id] = per_owner.get(owner_id, Decimal("0")) + delta
+                if delta > 0:
+                    credits.setdefault(owner_id, []).append([document_date, delta])
+                elif delta < 0:
+                    debits.setdefault(owner_id, []).append([document_date, -delta])
+            if row["date"] < str(start):
+                continue
+            lines.append(
+                {
+                    "date": row["date"],
+                    "entry_id": row["entry_id"],
+                    "entry_number": row["entry_number"],
+                    "debit": _fmt(debit),
+                    "credit": _fmt(credit),
+                    "source_type": source_type,
+                    "source_id": source_id,
+                    "document_type": document_type,
+                    "document_number": document_number,
+                    "document_date": str(document_date) if document_date else None,
+                    "counter_accounts": counter_lines.get(row["entry_id"], []),
+                    "owner_id": owner_id,
+                    "owner_name": owner_names.get(owner_id, ""),
+                    "assigned": owner_id is not None,
+                }
+            )
+
+        # أعمار الرصيد المفتوح لكل صاحب عربية: مدين التسويات يستهلك أقدم دائن أولًا.
+        owners = []
+        for owner_id, net in sorted(per_owner.items(), key=lambda item: -item[1]):
+            open_items = [[d, a] for d, a in credits.get(owner_id, [])]
+            for _debit_date, amount in sorted(debits.get(owner_id, []), key=lambda item: item[0]):
+                left = amount
+                for item in open_items:
+                    if left <= 0:
+                        break
+                    take = min(item[1], left)
+                    item[1] -= take
+                    left -= take
+            buckets = {
+                "current": Decimal("0"),
+                "1_30": Decimal("0"),
+                "31_60": Decimal("0"),
+                "61_90": Decimal("0"),
+                "over_90": Decimal("0"),
+            }
+            for doc_date, amount in open_items:
+                if amount <= 0:
+                    continue
+                age = (as_of - doc_date).days
+                if age <= 0:
+                    buckets["current"] += amount
+                elif age <= 30:
+                    buckets["1_30"] += amount
+                elif age <= 60:
+                    buckets["31_60"] += amount
+                elif age <= 90:
+                    buckets["61_90"] += amount
+                else:
+                    buckets["over_90"] += amount
+            owners.append(
+                {
+                    "owner_id": owner_id,
+                    "owner_name": owner_names.get(owner_id, ""),
+                    "net_2120": _fmt(net),
+                    "state": "credit" if net > 0 else ("debit" if net < 0 else "settled"),
+                    "state_note": (
+                        "" if net >= 0 else "رصيد مدين: مسوّى بأكثر من المطالبات المسجّلة عليه — راجع تسوياته"
+                    ),
+                    "aging": {key: _fmt(value) for key, value in buckets.items()},
+                }
+            )
+
+        trial_rows = trial_balance(company, date_to=as_of, branch=branch)["rows"]
+        trial_row = next((row for row in trial_rows if row["code"] == "2120"), None)
+        trial_balance_value = (
+            Decimal(str(trial_row["credit"] or "0")) - Decimal(str(trial_row["debit"] or "0"))
+            if trial_row
+            else Decimal("0")
+        )
+        closing = Decimal(ledger["closing_balance"])
+        opening = Decimal(ledger["opening_balance"])
+
+        open_claims = OwnerClaim.objects.filter(
+            company=company,
+            destination=OwnerClaim.Destination.SHIPPER,
+            status__in=(OwnerClaim.Status.APPROVED, OwnerClaim.Status.PARTIAL),
+        )
+        if branch is not None:
+            open_claims = open_claims.filter(branch=branch)
+        open_claims_amount = Decimal("0")
+        open_claims_count = 0
+        for claim in open_claims:
+            settled = sum(
+                (
+                    s.amount + s.write_off
+                    for s in claim.settlements.all()
+                    if s.status == OwnerClaimSettlement.Status.POSTED
+                ),
+                Decimal("0"),
+            )
+            remaining = money(claim.amount - settled)
+            if remaining > 0:
+                open_claims_amount += remaining
+                open_claims_count += 1
+
+        write_off_lines = JournalLine.objects.filter(
+            entry__in=JournalEntry.objects.filter(
+                pk__in=[s.write_off_journal_entry_id for s in settlements.values() if s.write_off_journal_entry_id]
+            ),
+            account__code="4200",
+        )
+        write_off_reference = sum((line.credit - line.debit for line in write_off_lines), Decimal("0"))
+
+        section = {
+            "account": account.code,
+            "account_name": account.name_ar,
+            "opening_balance": _fmt(opening),
+            "totals": {"debit": ledger["totals"]["debit"], "credit": ledger["totals"]["credit"]},
+            "closing_balance": _fmt(closing),
+            "movement": _fmt(closing - opening),
+            "trial_balance": _fmt(trial_balance_value),
+            "ties": money(trial_balance_value) == money(closing),
+            "lines": lines,
+            "owners": owners,
+            "owners_total": _fmt(sum(per_owner.values(), Decimal("0"))),
+            "unassigned": {"amount": _fmt(unassigned_amount), "lines": unassigned_lines},
+            "open_claims": {"amount": _fmt(open_claims_amount), "count": open_claims_count},
+            "write_off_reference": _fmt(write_off_reference),
+        }
+
+    header = (
+        "حركة حساب 2120 «مصروفات مستحقة» من الدفتر لحد {date}، مطابقة للميزان، والتفصيل مشتق من "
+        "مستندات القيود لأن الحساب بلا بُعد شريك. الهوية المتحققة: مجموع أرصدة أصحاب العربيات "
+        "({owners}) + غير مُخصَّص ({unassigned}) = رصيد الحساب ({total})."
+    ).format(
+        date=as_of,
+        owners=section["owners_total"],
+        unassigned=section["unassigned"]["amount"],
+        total=section["closing_balance"],
+    )
+
+    return {
+        "company": company.id,
+        "basis": "recognition_date",
+        "date_from": str(date_from) if date_from else None,
+        "date_to": str(as_of),
+        "header": header,
+        "shippers": shippers,
+        "totals": {
+            "billed": _fmt(sum(billed_by_shipper.values(), Decimal("0"))),
+            "collected": _fmt(sum(collected_by_shipper.values(), Decimal("0"))),
+            "remaining": _fmt(sum(remaining_by_shipper.values(), Decimal("0"))),
+            "unbilled_waybills": sum(unbilled_by_shipper.values()),
+        },
+        "claim_liability_2120": section,
+    }
+
+
 def unbilled_revenue_report(company, *, as_of_date=None, branch=None):
     """الإيراد غير المفوتر والتكلفة المستحقة كما في تاريخ.
 
@@ -3338,14 +3785,15 @@ def waybill_profit_report(company, *, branch=None, date_from=None, date_to=None)
 
 
 def trip_profitability_report(company, *, branch=None, date_from=None, date_to=None):
-    """ربحية الرحلات: الإيراد المسجّل مقابل المصروفات المرحّلة، لكل رحلة ولكل عربية.
+    """ربحية الرحلات: أساس واحد — الفترة — للرحلات والعربيات من نفس القيود.
 
-    - الإيراد: إيراد الرحلة المسجّل على مستندها (رقم إداري — الفاتورة
-      الضريبية تُصدر من المبيعات، فلا يُرحَّل هنا ولا يتكرر في الدفاتر).
-    - المصروفات: مصروفات الرحلات المرحّلة فقط؛ المعكوس لا يُحسب.
-    - شريحة الفترة: الرحلة بتاريخ رحلتها، والمصروف بتاريخ مصروفه. في جدول
-      الرحلات تُحسب كل مصروفات الرحلة المختارة حتى لو تجاوز تاريخها الفترة،
-      فرحلة واحدة لا تظهر بربح ناقص.
+    - الإيراد: إيراد الرحلة المسجّل على مستندها، لرحلات تاريخها داخل الفترة.
+    - المصروفات: مصروفات الرحلات المرحّلة بتاريخ مصروفها داخل الفترة، لا
+      بتاريخ الرحلة.
+    - جدول الرحلات وجدول العربيات يقرآن نفس القيود، فمجموع أحدهما يساوي
+      الآخر ويساوي الإجماليات لنفس الفترة. رحلة خارج الفترة لها مصروف
+      داخلها تظهر بصف: إيرادها صفر (إيراده في فترته) وتكلفة مصروفها في
+      هذه الفترة، فلا يختفي مصروف من التقرير ولا يختلف مجموع عن مجموع.
     """
     trips_qs = Trip.objects.filter(company=company).select_related("vehicle", "driver", "customer", "branch")
     if branch is not None:
@@ -3355,6 +3803,7 @@ def trip_profitability_report(company, *, branch=None, date_from=None, date_to=N
     if date_to:
         trips_qs = trips_qs.filter(trip_date__lte=date_to)
     trips = list(trips_qs.order_by("trip_date", "id"))
+    period_trip_ids = {trip.pk for trip in trips}
 
     period_expenses = TripExpense.objects.filter(company=company, status=TripExpense.Status.POSTED)
     if branch is not None:
@@ -3368,13 +3817,16 @@ def trip_profitability_report(company, *, branch=None, date_from=None, date_to=N
     expenses_by_trip = {}
     for expense in period_expenses:
         expenses_by_trip.setdefault(expense.trip_id, []).append(expense)
-    all_trip_expenses = {}
-    trip_ids = [trip.pk for trip in trips]
-    if trip_ids:
-        for expense in TripExpense.objects.filter(
-            company=company, status=TripExpense.Status.POSTED, trip_id__in=trip_ids
-        ).select_related("trip", "vehicle"):
-            all_trip_expenses.setdefault(expense.trip_id, []).append(expense)
+
+    # رحلات خارج الفترة لها مصروف داخل الفترة: تظهر بصف حتى لا يسقط
+    # مصروفها من جدول الرحلات فيختلف مجموعه عن جدول العربيات.
+    outside_trip_ids = {expense.trip_id for expense in period_expenses} - period_trip_ids
+    outside_trips = (
+        Trip.objects.filter(pk__in=outside_trip_ids).select_related("vehicle", "driver", "customer")
+        if outside_trip_ids
+        else Trip.objects.none()
+    )
+    report_trips = trips + sorted(outside_trips, key=lambda trip: (trip.trip_date or datetime.date.min, trip.pk))
 
     def kind_totals(expenses):
         totals = {kind: ZERO for kind in TripExpense.Kind.values}
@@ -3383,16 +3835,21 @@ def trip_profitability_report(company, *, branch=None, date_from=None, date_to=N
         return {kind: str(value) for kind, value in totals.items()}
 
     by_trip = []
-    for trip in trips:
-        expenses = all_trip_expenses.get(trip.pk, [])
+    for trip in report_trips:
+        in_period = trip.pk in period_trip_ids
+        expenses = expenses_by_trip.get(trip.pk, [])
         expenses_total = money(sum((money(e.amount) for e in expenses), ZERO))
-        revenue = money(trip.revenue)
+        # إيراد الرحلة يخص فترة تاريخها وحدها؛ صف رحلة خارج الفترة يحمل
+        # مصروفها الواقع في الفترة وإيراده صفر، فلا يُحتسب الإيراد مرتين.
+        revenue = money(trip.revenue) if in_period else money(ZERO)
         profit = money(revenue - expenses_total)
         distance = Decimal(trip.distance_km or 0)
         by_trip.append(
             {
                 "id": trip.pk,
                 "trip_date": str(trip.trip_date) if trip.trip_date else "",
+                "in_period": in_period,
+                "trip_revenue_document": str(money(trip.revenue)),
                 "vehicle_id": trip.vehicle_id,
                 "vehicle_plate": trip.vehicle.plate_number,
                 "driver_name": trip.driver.name if trip.driver_id else (trip.driver_name or ""),
@@ -3412,8 +3869,8 @@ def trip_profitability_report(company, *, branch=None, date_from=None, date_to=N
             }
         )
 
-    # تجميع العربية: من رحلات الفترة ومصروفات الفترة معًا، فمصروف بلا رحلة
-    # في الفترة لا يختفي من تكلفة العربية.
+    # تجميع العربية: إيراد رحلات الفترة ومصروفات الفترة معًا، من نفس
+    # القيود التي يقرأها جدول الرحلات، فمجموع الصفين واحد.
     vehicles = {}
     for trip in trips:
         row = vehicles.setdefault(
@@ -3474,29 +3931,17 @@ def trip_profitability_report(company, *, branch=None, date_from=None, date_to=N
             }
         )
 
-    # الإجماليات = مجموع صفوف العربيات بالضبط: صف العربية يحمل مصروفات
-    # الفترة كلها (حتى مصروف رحلة خارج الفترة)، فحسابها من جدول الرحلات
-    # كان يُسقط ذلك المصروف فتظهر الإجماليات أقل من مجموع العربيات
-    # (فرق 1,000 في مراجعة 14/12). جدول الرحلات يبقى يعرض كل مصروفات
-    # رحلته كما هو موثّق أعلاه، والفرق بين الأساسين يظهر صريحًا في
-    # reconciliation بدل أن يُترك للقارئ يجمّع الجدول ويقارن بالإجمالي.
+    # الإجماليات من جدول العربيات، وهو نفسه مجموع جدول الرحلات: نفس
+    # مجموعة الإيرادات ونفس مجموعة المصروفات المرحّلة في الفترة.
     total_revenue = money(sum((Decimal(row["revenue"]) for row in by_vehicle), ZERO))
     total_expenses = money(sum((Decimal(row["expenses_total"]) for row in by_vehicle), ZERO))
     total_distance = sum((Decimal(row["distance_km"]) for row in by_vehicle), ZERO)
     total_profit = money(total_revenue - total_expenses)
-    trip_basis_expenses = money(sum((Decimal(row["expenses_total"]) for row in by_trip), ZERO))
-    period_expense_ids = {expense.pk for expense in period_expenses}
-    outside_period = [
-        expense
-        for expenses in all_trip_expenses.values()
-        for expense in expenses
-        if expense.pk not in period_expense_ids
-    ]
     return {
         "date_from": str(date_from) if date_from else "",
         "date_to": str(date_to) if date_to else "",
         "totals": {
-            "trips": len(by_trip),
+            "trips": len(trips),
             "vehicles": len(by_vehicle),
             "revenue": str(total_revenue),
             "expenses_total": str(total_expenses),
@@ -3507,24 +3952,16 @@ def trip_profitability_report(company, *, branch=None, date_from=None, date_to=N
         },
         "by_trip": by_trip,
         "by_vehicle": by_vehicle,
-        # قرار محاسبي موثق (بند ٤٣، مراجعة ١٦/١٢): الأساسان يقيسان
-        # شيئين مختلفين ولا يُوحّدان — ربح الرحلة = إيرادها ناقص تكلفتها
-        # كاملة (تكلفة الأمر)، وربح الفترة = إيراد رحلات الفترة ناقص
-        # مصروفات الفترة (تكلفة الفترة). توحيدهما يُسقط تكلفة رحلة من
-        # ربحها أو يُقحم تكلفة رحلة أخرى في ربح الفترة.
-        "basis": "two-bases",
+        # قرار ٣/٩ (مراجعة ١٦/١٢): أساس واحد هو الفترة — مصروفات الفترة
+        # بتاريخ المصروف وإيراد رحلات الفترة — فيتطابق مجموع الجدولين
+        # والإجماليات لنفس الفترة، ويظهر صف رحلة خارج الفترة لمصروفها
+        # الواقع فيها بإيراد صفر.
+        "basis": "period",
         "basis_note": (
-            "جدول «ربحية كل رحلة» يجمع كل مصروفات الرحلة حتى ما سُجّل خارج الفترة "
-            "(تكلفة الرحلة كاملة)، و«إجمالي الفترة» و«تكلفة الكيلومتر لكل عربية» "
-            "يجمعان مصروفات الفترة وحدها (تكلفة الفترة). الرقمان يختلفان عمدًا لأنهما "
-            "يجيبان سؤالين مختلفين: هل كسبت هذه الرحلة؟ وماذا كسبت العربيات هذا الشهر؟"
+            "جدول «ربحية كل رحلة» وجدول «ربحية العربيات» والإجماليات كلهم على أساس الفترة: "
+            "مصروفات الفترة بتاريخ المصروف، وإيراد رحلات الفترة. رحلة سابقة لها مصروف في "
+            "هذه الفترة تظهر بصف بإيراد صفر وتكلفة مصروفها، فلا يختفي مصروف ولا يختلف مجموع."
         ),
-        "reconciliation": {
-            "trip_basis_expenses": str(trip_basis_expenses),
-            "period_basis_expenses": str(total_expenses),
-            "difference": str(money(total_expenses - trip_basis_expenses)),
-            "expenses_outside_period": len(outside_period),
-        },
     }
 
 

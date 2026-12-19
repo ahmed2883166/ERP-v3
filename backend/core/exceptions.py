@@ -55,6 +55,7 @@ def erp_exception_handler(exc, context):
         "deduction_on_payroll_payable_confirmation_required",
         "early_cheque_collection_confirmation_required",
         "negative_profit_confirmation_required",
+        "partial_deduction_confirmation_required",
     ):
         return Response(
             {

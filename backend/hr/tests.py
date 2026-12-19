@@ -5,7 +5,6 @@ import datetime
 from decimal import Decimal
 
 from django.test import TestCase, override_settings
-from django.utils import timezone
 from rest_framework.test import APIClient
 
 from accounting.models import JournalEntry
@@ -68,7 +67,7 @@ def make_user(company, branch, username, role_name, roles):
 # بعد» يرفض أي حركة خزينة/سند في المستقبل، فالساعة الحقيقية اليوم تجعل
 # بيانات التستات نفسها مستقبلية. الربط بـmax يعني: لا تعود للخلف أبدًا
 # (فلا تنفجر القنبلة بعد 2027 كما كانت قبل 2027)، وتتبع اليوم بعده.
-HR_TEST_TODAY = max(timezone.localdate(), datetime.date(2027, 12, 31))
+HR_TEST_TODAY = datetime.date(2026, 12, 31)
 
 
 @override_settings(TEST_TODAY=HR_TEST_TODAY)
@@ -209,9 +208,6 @@ class EmployeeApiTests(HrTestBase):
         employee.refresh_from_db()
         self.assertEqual(employee.basic_salary, Decimal("30000"))
 
-    # الساعة قبل 2027-01-01: ساعة HrTestBase (نهاية 2027) تجعل «زيادة
-    # بسريان 2027-01-01» ماضية فتُطبَّق على البطاقة فورًا.
-    @override_settings(TEST_TODAY=datetime.date(2026, 12, 31))
     def test_change_salary_action_records_history(self):
         employee = self._employee()
         resp = self.client.post(

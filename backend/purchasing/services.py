@@ -4,7 +4,6 @@ from decimal import Decimal, ROUND_DOWN, ROUND_HALF_UP
 
 from django.db import transaction
 from django.db.models import Q
-from django.utils import timezone
 
 from accounting.services import (
     EFFECTIVE_STATUSES,
@@ -57,6 +56,8 @@ from .models import (
     SupplierQuote,
     SupplierRFQ,
 )
+from core.clock import today as clock_today
+from django.utils import timezone
 
 CENT = Decimal("0.01")
 
@@ -1179,7 +1180,7 @@ def reverse_purchase_invoice(
                 source_id=line.pk,
             ),
             # يوم عكس الفاتورة لا تاريخ الترحيل.
-            movement_date=timezone.localdate(),
+            movement_date=clock_today(),
         )
         # عكس التتبع: خصم الكمية من التشغيلة المستلمة (يُرفض إن
         # صُرف جزء منها بالفعل)، وحذف السيريالات المنشأة عند الاستلام
@@ -2173,7 +2174,7 @@ def reverse_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     from retail.costing import restore_stock
 
     # يوم العكس نفسه: الحركة والقيود في الفترة نفسها.
-    reversal_date = timezone.localdate()
+    reversal_date = clock_today()
     lines = list(
         pr.lines.select_related("product", "invoice_line", "invoice_line__goods_receipt_line__goods_receipt").all()
     )
@@ -3979,7 +3980,7 @@ def award_rfq(rfq: SupplierRFQ, *, quote_id, user=None) -> PurchaseOrder:
         raise ValueError("العرض غير موجود في هذا الطلب.")
     if quote.status != SupplierQuote.Status.SENT:
         raise ValueError("لا يمكن الترسية إلا على عرض مُرسل من المورد.")
-    if quote.valid_until is not None and quote.valid_until < timezone.localdate():
+    if quote.valid_until is not None and quote.valid_until < clock_today():
         raise ValueError("انتهت صلاحية هذا العرض — لا يمكن الترسية عليه.")
     rfq_lines = list(rfq.lines.all())
     quote_lines = {l.rfq_line_id: l for l in quote.lines.all()}
@@ -4308,7 +4309,7 @@ def reverse_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
                 )
             ),
             # يوم عكس الإذن لا تاريخ الترحيل.
-            movement_date=timezone.localdate(),
+            movement_date=clock_today(),
         )
         from retail.models import ProductBatch, ProductSerial
 
@@ -4413,7 +4414,7 @@ def create_supplier_advance(
     supplier = Supplier.objects.select_for_update().get(pk=supplier.pk)
     if supplier.company_id != company.pk:
         raise ValueError("المورّد لا يتبع هذه الشركة — لا يمكن تسجيل دفعة مقدمة له عليها.")
-    advance_date = advance_date or timezone.localdate()
+    advance_date = advance_date or clock_today()
     number = next_number(company, "supplier_advance_counter", "SADV")
     # حساب الدفعة المقدمة داخل شجرة 1190 (المختار، وإلا الجذر).
     advance_account = resolve_tree_account(company, SUPPLIER_ADVANCE_CODE, ledger_account, label="الدفعة المقدمة: ")

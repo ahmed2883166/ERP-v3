@@ -33,6 +33,7 @@ from treasury.services import post_treasury_transaction
 from treasury.models import TreasuryAccount, TreasuryTransaction
 
 from .models import Cheque, ChequeAllocation, ChequeClearance
+from core.clock import today as clock_today
 
 ZERO = Decimal("0")
 # حدود الحقول النصية في النموذج — تُفحص هنا فتصل الرسالة عربية واضحة
@@ -544,7 +545,7 @@ def deposit_cheque(cheque, *, user=None, deposit_date=None, active_branch=None):
     # مسار طبيعي (وكان مقفولًا نهائيًا بحالة BOUNCED).
     if cheque.status not in (Cheque.Status.PENDING, Cheque.Status.DUE, Cheque.Status.BOUNCED):
         raise ValueError(f"لا يمكن إيداع شيك حالته {cheque.get_status_display()}.")
-    deposit_date = deposit_date or timezone.localdate()
+    deposit_date = deposit_date or clock_today()
     if isinstance(deposit_date, str):
         from django.utils.dateparse import parse_date
 
@@ -555,7 +556,7 @@ def deposit_cheque(cheque, *, user=None, deposit_date=None, active_branch=None):
         if parsed is None:
             raise ValueError(f"تاريخ الإيداع غير صالح: {deposit_date} — أدخل تاريخًا صحيحًا بصيغة YYYY-MM-DD.")
         deposit_date = parsed
-    if deposit_date > timezone.localdate():
+    if deposit_date > clock_today():
         raise ValueError("تاريخ الإيداع لا يمكن أن يكون في المستقبل.")
     if deposit_date < cheque.issue_date:
         raise ValueError(f"تاريخ الإيداع ({deposit_date}) يسبق تاريخ إصدار الشيك ({cheque.issue_date}).")
@@ -582,7 +583,7 @@ def deposit_cheque(cheque, *, user=None, deposit_date=None, active_branch=None):
 def refresh_due_cheques(company):
     """نقل الشيكات بانتظار الاستحقاق التي بلغت تاريخ استحقاقها إلى
     حالة «مستحق». يُستدعى عند عرض القوائم — لا تحصيل تلقائي أبدًا."""
-    today = timezone.localdate()
+    today = clock_today()
     return Cheque.objects.filter(
         company=company,
         status=Cheque.Status.PENDING,
@@ -738,7 +739,7 @@ def clear_cheque(
         # شيك مربوط بفاتورة بلا خطة: التخصيص الافتراضي يبدأ بها لا بأقدم
         # فاتورة مفتوحة للطرف (M-095).
         allocations = _default_allocations_for_linked_invoice(cheque, cheque.amount, branch) or []
-    clear_date = clear_date or timezone.localdate()
+    clear_date = clear_date or clock_today()
     if isinstance(clear_date, str):
         from django.utils.dateparse import parse_date
 
@@ -751,7 +752,7 @@ def clear_cheque(
         clear_date = parsed
     # تحصيل بتاريخ مستقبلي يرحّل قيدًا في فترة لم تحدث بعد، ويقفل أرصدة
     # شهر قادم قبل نهايته — يُرفض.
-    if clear_date > timezone.localdate():
+    if clear_date > clock_today():
         raise ValueError("تاريخ التحصيل/الصرف لا يمكن أن يكون في المستقبل.")
     # الشيك الصادر مؤجل السداد: صرفه قبل تاريخ استحقاقه يخرج من البنك
     # قبل أن يحق للمورّد تحصيله.
@@ -924,7 +925,7 @@ def bounce_cheque(cheque, *, user=None, active_branch=None, reason="", bounce_da
     # يُمرَّر وتقبل النداء البرمجي بلا سبب (اختبارات/سكربتات قديمة).
     reason = (reason or "").strip()
     if bounce_date is None:
-        bounce_date = timezone.localdate()
+        bounce_date = clock_today()
     elif isinstance(bounce_date, str):
         from django.utils.dateparse import parse_date
 
@@ -1057,11 +1058,11 @@ def reverse_cheque_clearance(
     if not restore:
         restore = (
             Cheque.Status.DUE
-            if cheque.due_date is not None and cheque.due_date <= timezone.localdate()
+            if cheque.due_date is not None and cheque.due_date <= clock_today()
             else Cheque.Status.PENDING
         )
     if action_date is None:
-        action_date = timezone.localdate()
+        action_date = clock_today()
     elif isinstance(action_date, str):
         from django.utils.dateparse import parse_date
 
@@ -1151,7 +1152,7 @@ def cancel_cheque(cheque, *, user=None, active_branch=None, reason="", cancel_da
     # السبب يُلزَم به عند حد الواجهة (ChequeActionSerializer) ويُسجَّل هنا.
     reason = (reason or "").strip()
     if cancel_date is None:
-        cancel_date = timezone.localdate()
+        cancel_date = clock_today()
     elif isinstance(cancel_date, str):
         from django.utils.dateparse import parse_date
 
@@ -1200,7 +1201,7 @@ def revert_cheque_action(cheque, *, user=None, active_branch=None, reason="", ac
     if not reason:
         raise ValueError("سبب عكس الإجراء مطلوب — يُسجَّل في سجل التدقيق.")
     if action_date is None:
-        action_date = timezone.localdate()
+        action_date = clock_today()
     elif isinstance(action_date, str):
         from django.utils.dateparse import parse_date
 
@@ -1215,9 +1216,7 @@ def revert_cheque_action(cheque, *, user=None, active_branch=None, reason="", ac
         raise ValueError(f"لا يوجد إجراء مسبق على شيك حالته {cheque.get_status_display()} ليعُكس.")
     previous = cheque.status
     restore = (
-        Cheque.Status.DUE
-        if cheque.due_date is not None and cheque.due_date <= timezone.localdate()
-        else Cheque.Status.PENDING
+        Cheque.Status.DUE if cheque.due_date is not None and cheque.due_date <= clock_today() else Cheque.Status.PENDING
     )
     cheque.status = restore
     # يُمسح أثر الإجراء الذي يُعكس هو فقط: عكس ارتداد شيك مودع كان يمسح
@@ -1295,7 +1294,7 @@ def cheque_aging(company, *, as_of_date=None, branch=None, kind=None, base_query
     ١–٣٠، ٣١–٦٠، ٦١–٩٠، وأكثر من ٩٠. الشيك المحصَّل والمُلغى خارج
     التقرير (أُقفل)، والمودع للتحصيل والمرتد داخلان (ورقة لم تُقبض بعد).
     """
-    as_of_date = as_of_date or timezone.localdate()
+    as_of_date = as_of_date or clock_today()
     if isinstance(as_of_date, str):
         from django.utils.dateparse import parse_date
 
@@ -1388,7 +1387,7 @@ def charge_bounce_fee(
     if account.company_id != cheque.company_id:
         raise ValueError("حساب الخزينة لا ينتمي إلى شركة الشيك.")
     assert_treasury_in_branch(account, active_branch)
-    day = fee_date or cheque.action_date or timezone.localdate()
+    day = fee_date or cheque.action_date or clock_today()
     if isinstance(day, str):
         from django.utils.dateparse import parse_date
 
@@ -1454,7 +1453,7 @@ def replace_cheque(
     if cheque.status != Cheque.Status.BOUNCED:
         raise ValueError(f"لا يمكن استبدال شيك حالته {cheque.get_status_display()} — الاستبدال للشيك المرتد.")
     amount = cheque.amount if amount in (None, "") else amount
-    issue_date = issue_date or timezone.localdate()
+    issue_date = issue_date or clock_today()
     due_date = due_date or issue_date
     replacement = create_cheque(
         company=cheque.company,
@@ -1504,7 +1503,7 @@ def replace_cheque(
 def due_cheques(company):
     """الشيكات المستحقة اليوم + المتأخرة (بعد تحديث حالة الاستحقاق)."""
     refresh_due_cheques(company)
-    today = timezone.localdate()
+    today = clock_today()
     qs = Cheque.objects.filter(
         company=company,
         status=Cheque.Status.DUE,

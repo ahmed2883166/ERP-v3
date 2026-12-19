@@ -12,6 +12,7 @@
 import datetime
 from decimal import Decimal
 
+from core.clock import today as clock_today
 from hr.models import LeaveRequest
 from hr.services import leave_balance, leave_policy_for
 from hr.tests import HrTestBase, make_user
@@ -47,7 +48,7 @@ class LeaveCarryoverTests(HrTestBase):
         # السياسة الجديدة: صفر = لا ترحيل، وسنة البداية سنة الإنشاء.
         policy = leave_policy_for(self.company)
         self.assertEqual(Decimal(str(policy.carryover_max_days)), Decimal("0.00"))
-        self.assertEqual(policy.carryover_start_year, datetime.date.today().year)
+        self.assertEqual(policy.carryover_start_year, clock_today().year)
         self._approved(datetime.date(2026, 3, 2), datetime.date(2026, 3, 9), "5")
         balance = leave_balance(self.employee, 2027)["balances"]["annual"]
         self.assertEqual(Decimal(balance["carried_in"]), Decimal("0.00"))
@@ -118,7 +119,7 @@ class LeaveCarryoverTests(HrTestBase):
         policy = leave_policy_for(self.company)
         policy.refresh_from_db()
         self.assertEqual(Decimal(str(policy.carryover_max_days)), Decimal("0.00"))
-        self.assertEqual(policy.carryover_start_year, datetime.date.today().year)
+        self.assertEqual(policy.carryover_start_year, clock_today().year)
         balance = leave_balance(veteran, 2026)["balances"]["annual"]
         self.assertEqual(Decimal(balance["carried_in"]), Decimal("0.00"))
         self.assertEqual(Decimal(balance["remaining"]), Decimal("30.00"))

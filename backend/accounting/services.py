@@ -1781,7 +1781,7 @@ def reverse_journal(
         .order_by("pk")
         .first()
     )
-    _lock_period_rows(entry.company, [prefetch["entry_date"], timezone.localdate()])
+    _lock_period_rows(entry.company, [prefetch["entry_date"], clock_today()])
     entry = JournalEntry.objects.select_for_update().get(pk=entry.pk)
     if entry.status != JournalEntry.Status.POSTED:
         raise ValueError("لا يمكن عكس قيد غير مرحّل.")
@@ -1910,7 +1910,7 @@ def reverse_journal(
     # إلا إذا طلب المستدعي تاريخًا صريحًا مختلفًا عن تاريخ الأصل (إعادة
     # فتح سنة تمرّر نهاية السنة عمدًا).
     if not period_open_for(entry.company, reversal_date):
-        today = timezone.localdate()
+        today = clock_today()
         if period_open_for(entry.company, today) and (entry_date is None or entry_date == entry.entry_date):
             candidate = max(today, entry.entry_date)
             reversal_date = candidate if period_open_for(entry.company, candidate) else today

@@ -47,7 +47,7 @@ from .services import (
     set_cheque_allocations,
 )
 from django.db import transaction
-from django.utils import timezone
+from core.clock import today as clock_today
 
 READ = ("cheques", "view")
 
@@ -138,9 +138,9 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
             qs = qs.filter(customer__name__icontains=partner) | qs.filter(supplier__name__icontains=partner)
         due = self.request.query_params.get("due")
         if due == "today":
-            qs = qs.filter(due_date=timezone.localdate(), status__in=(Cheque.Status.PENDING, Cheque.Status.DUE))
+            qs = qs.filter(due_date=clock_today(), status__in=(Cheque.Status.PENDING, Cheque.Status.DUE))
         elif due == "overdue":
-            qs = qs.filter(due_date__lt=timezone.localdate(), status__in=(Cheque.Status.PENDING, Cheque.Status.DUE))
+            qs = qs.filter(due_date__lt=clock_today(), status__in=(Cheque.Status.PENDING, Cheque.Status.DUE))
         return qs
 
     def _with_invoice_status(self, data):

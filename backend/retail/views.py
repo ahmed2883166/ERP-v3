@@ -133,7 +133,7 @@ from .services import (
     cancel_approved_sales_invoice,
     return_sales_invoice_to_draft,
 )
-from django.utils import timezone
+from core.clock import today as clock_today
 
 RETAIL_READ = ("retail", "view")
 
@@ -1983,7 +1983,7 @@ class ZReportView(APIView):
             from rest_framework.exceptions import PermissionDenied
 
             raise PermissionDenied("ليس لديك صلاحية عرض بيانات فرع آخر.")
-        date_str = request.query_params.get("date") or str(timezone.localdate())
+        date_str = request.query_params.get("date") or str(clock_today())
         try:
             report_date = datetime.date.fromisoformat(date_str)
         except ValueError:
@@ -2021,7 +2021,7 @@ class ProductBatchViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ReadOn
             qs = qs.filter(
                 quantity__gt=0,
                 expiry_date__isnull=False,
-                expiry_date__lte=timezone.localdate() + datetime.timedelta(days=30),
+                expiry_date__lte=clock_today() + datetime.timedelta(days=30),
             )
         return qs.order_by("expiry_date", "id")
 

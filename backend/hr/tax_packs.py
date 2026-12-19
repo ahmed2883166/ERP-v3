@@ -16,7 +16,7 @@
 from decimal import Decimal
 
 from django.core.exceptions import ValidationError
-from django.utils import timezone
+from core.clock import today as clock_today
 
 COUNTRY_PACKS = {
     "EG": {
@@ -156,7 +156,7 @@ def pack_insurance_config(country, is_saudi_national=True, on_date=None, is_new_
     if country == "SA" and not is_saudi_national:
         return dict(pack["insurance_expat"])
     if country == "SA" and is_saudi_national:
-        on_date = on_date or timezone.localdate()
+        on_date = on_date or clock_today()
         pension = gosi_pension_rate(on_date, is_new_law)
         config = dict(pack["insurance"])
         config["employee_rate"] = str(Decimal(pension) + Decimal("0.75"))  # معاش + ساند

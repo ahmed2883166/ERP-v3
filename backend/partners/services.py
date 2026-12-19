@@ -4,7 +4,6 @@ import datetime
 from decimal import Decimal, ROUND_HALF_UP
 
 from django.db import transaction
-from django.utils import timezone
 
 from accounting.services import get_account, post_journal
 from audit.decorators import audited
@@ -13,6 +12,7 @@ from core.models import Company
 
 from .audit_trail import CUSTOMER_AUDIT_FIELDS, SUPPLIER_AUDIT_FIELDS, opening_balance_created
 from .models import Customer, Supplier
+from core.clock import today as clock_today
 
 # شروط السداد الافتراضية لأي شركة جديدة: نقدي + آجل 7/15/30/60 يومًا.
 DEFAULT_PAYMENT_TERMS = [
@@ -76,7 +76,7 @@ def due_date_for(partner, invoice_date):
     الشريك بلا شرط محفوظ يأخذ الافتراضي؛ وإن لم يوجد افتراضي فاليوم نفسه.
     """
     if invoice_date is None:
-        invoice_date = timezone.localdate()
+        invoice_date = clock_today()
     if partner is None:
         # بلا شريك لا مهلة: تاريخ الاستحقاق هو تاريخ الفاتورة.
         return invoice_date
@@ -124,7 +124,7 @@ def _opening_entry_date(company, opening_date):
     وداخل فترة محاسبية مفتوحة) ويُستخدم تاريخًا لقيد الافتتاحي.
     """
     if opening_date in (None, ""):
-        return timezone.localdate()
+        return clock_today()
     if isinstance(opening_date, datetime.datetime):
         day = opening_date.date()
     elif isinstance(opening_date, datetime.date):
@@ -136,7 +136,7 @@ def _opening_entry_date(company, opening_date):
             raise ValueError("تاريخ الرصيد الافتتاحي غير صحيح.") from exc
     else:
         raise ValueError("تاريخ الرصيد الافتتاحي غير صحيح.")
-    if day > timezone.localdate():
+    if day > clock_today():
         raise ValueError("تاريخ الرصيد الافتتاحي لا يمكن أن يكون في المستقبل.")
     from accounting.services import period_open_for
 
@@ -302,7 +302,7 @@ def _adjust_opening_balance(*, partner, kind: str, new_opening_balance, reason, 
         )
     journal = post_journal(
         company=locked.company,
-        entry_date=timezone.localdate(),
+        entry_date=clock_today(),
         description=f"تعديل رصيد افتتاحي — {partner_label} {locked.name}: {old_balance} ← {new_balance} — {reason}",
         lines=lines,
         source_type=f"{resource_type}_opening_adjustment",

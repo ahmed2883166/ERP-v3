@@ -157,7 +157,7 @@ def lookup_route_price(*, company, shipper, origin, destination, vehicle_type=""
     كان أحدث سعر لفرع آخر يغيّر تسعير بوليصة فرع لا يخصّه. بلا branch
     (بحث عام) يبقى السلوك كما كان: أي فرع.
     """
-    on_date = on_date or timezone.localdate()
+    on_date = on_date or clock_today()
     qs = RoutePrice.objects.filter(
         company=company,
         shipper=shipper,
@@ -402,7 +402,7 @@ def transition_waybill(
                     "confirmed": True,
                 },
             )
-        waybill.delivery_date = delivery_date or waybill.delivery_date or timezone.localdate()
+        waybill.delivery_date = delivery_date or waybill.delivery_date or clock_today()
         waybill.delivered_at = timezone.now()
         if waybill.owner_journal_id is None:
             # الحسابات مربوطة بالشركة لا محفورة في الكود؛ غياب أي ربط
@@ -806,7 +806,7 @@ def create_invoice_from_waybills(
             "company": company,
             "branch": first.branch,
             "customer": first.shipper,
-            "invoice_date": invoice_date or timezone.localdate(),
+            "invoice_date": invoice_date or clock_today(),
             "payment_method": SalesInvoice.PaymentMethod.CREDIT,
             "discount_total": ZERO,
             "notes": (
@@ -1352,7 +1352,7 @@ def _settle_owner_claim_atomic(
     مرتين. حالة المطالبة نفسها تبقى تعبّر عن الخصم من صاحب العربية.
     """
     amount = money(amount)
-    settlement_date = assert_not_future(settlement_date or timezone.localdate(), label="تاريخ تسوية المطالبة")
+    settlement_date = assert_not_future(settlement_date or clock_today(), label="تاريخ تسوية المطالبة")
     claim = (
         OwnerClaim.objects.select_for_update(of=("self",))
         .select_related("company", "owner", "waybill")
@@ -1598,7 +1598,7 @@ def issue_driver_custody(
         driver=driver,
         owner=owner,
         amount=amount,
-        custody_date=custody_date or timezone.localdate(),
+        custody_date=custody_date or clock_today(),
         treasury_account=treasury_account,
         notes=notes or "",
         created_by=actor,
@@ -1662,7 +1662,7 @@ def create_owner_advance_draft(*, company, branch, owner, amount, advance_date, 
         branch=branch,
         owner=owner,
         amount=amount,
-        advance_date=advance_date or timezone.localdate(),
+        advance_date=advance_date or clock_today(),
         treasury_account=treasury_account,
         notes=notes or "",
         created_by=actor,
@@ -1850,7 +1850,7 @@ def create_owner_settlement(
     مرجع النقص الدائم هو تفاصيل السجل التدقيقي (`shortfalls`)، لأن
     `deduction_shortfalls` على الاستجابة مؤقت ويضيع لو قُرئ المستند تاني.
     """
-    settlement_date = assert_not_future(settlement_date or timezone.localdate(), label="تاريخ تسوية صاحب العربية")
+    settlement_date = assert_not_future(settlement_date or clock_today(), label="تاريخ تسوية صاحب العربية")
     ids = sorted({int(i) for i in (waybill_ids or [])})
     if not ids:
         raise ValueError("اختر بوليصة واحدة على الأقل للتسوية.")
@@ -2133,7 +2133,7 @@ def create_custody_advance_refund(
     amount = money(amount)
     if amount <= 0:
         raise ValueError("مبلغ الرد يجب أن يكون أكبر من صفر.")
-    refund_date = assert_not_future(refund_date or timezone.localdate(), label="تاريخ الرد")
+    refund_date = assert_not_future(refund_date or clock_today(), label="تاريخ الرد")
     if kind == CustodyAdvanceRefund.Kind.CUSTODY:
         if custody_id is None or advance_id is not None:
             raise ValueError("رد العهدة يحتاج عهدة سائق فقط، بلا دفعة مقدمة.")
@@ -2343,7 +2343,7 @@ def create_insurance_release_draft(
         branch=branch,
         owner=owner,
         amount=amount,
-        release_date=release_date or timezone.localdate(),
+        release_date=release_date or clock_today(),
         treasury_account=treasury_account,
         notes=notes or "",
         created_by=actor,
@@ -2921,7 +2921,7 @@ def shipper_collections_report(company, *, branch=None, date_from=None, date_to=
     from retail.models import CustomerReceipt, SalesInvoice
     from retail.services import sales_invoice_payment_map
 
-    as_of = date_to or timezone.localdate()
+    as_of = date_to or clock_today()
     start = date_from or as_of.replace(month=1, day=1)
 
     def _fmt(value):
@@ -3282,7 +3282,7 @@ def unbilled_revenue_report(company, *, as_of_date=None, branch=None):
     """
     from accounting.services import accounting_settings
 
-    as_of = as_of_date or timezone.localdate()
+    as_of = as_of_date or clock_today()
     qs = (
         Waybill.objects.filter(
             company=company,
@@ -3458,7 +3458,7 @@ def post_trip_expense(
         raise ValueError("نوع المصروف غير صحيح.")
     if payment_source not in TripExpense.PaymentSource.values:
         raise ValueError("طريقة الدفع غير صحيحة.")
-    expense_date = expense_date or timezone.localdate()
+    expense_date = expense_date or clock_today()
     if isinstance(expense_date, str):
         expense_date = datetime.date.fromisoformat(expense_date)
     if odometer_km in ("", None):
@@ -3991,7 +3991,7 @@ def trip_profitability_report(company, *, branch=None, date_from=None, date_to=N
 
 def vehicle_alerts(company, *, branch=None, today=None):
     """تنبيهات مستندات العربيات: رخصة، تأمين، صيانة دورية (قراءة فقط)."""
-    today = today or timezone.localdate()
+    today = today or clock_today()
     soon = today + datetime.timedelta(days=VEHICLE_SOON_DAYS)
     qs = Vehicle.objects.filter(company=company).exclude(status=Vehicle.Status.INACTIVE)
     if branch is not None:

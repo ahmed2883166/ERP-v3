@@ -1,13 +1,13 @@
 from decimal import Decimal, ROUND_HALF_UP
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
-from django.utils import timezone
 from accounting.services import get_account, post_journal, resolve_tree_account, reverse_journal
 from audit.services import log_action
 from core.numbering import assign_number, assert_not_before_last_numbered
 from treasury.models import TreasuryTransaction
 from treasury.services import post_treasury_transaction
 from .models import Vehicle, VehicleExpense, VehicleReservation, VehicleSupplier
+from core.clock import today as clock_today
 
 CENT = Decimal("0.01")
 
@@ -339,7 +339,7 @@ def reserve_vehicle(
         treasury_account=treasury_account,
         kind=TreasuryTransaction.Kind.RECEIPT,
         amount=doc.deposit_amount,
-        transaction_date=timezone.localdate(),
+        transaction_date=clock_today(),
         description=f"عربون حجز عربية {v.chassis_number}",
         counterpart_account=advance,
         created_by=user,
@@ -371,7 +371,7 @@ def cancel_reservation(reservation, user=None, branch_scope=None):
         treasury_account=doc.treasury_account,
         kind=TreasuryTransaction.Kind.PAYMENT,
         amount=doc.deposit_amount,
-        transaction_date=timezone.localdate(),
+        transaction_date=clock_today(),
         description=f"رد عربون حجز عربية {doc.vehicle.chassis_number}",
         counterpart_lines=[
             {
@@ -460,7 +460,7 @@ def convert_reservation_to_sale(
 
 def expired_reservations(company, branch=None):
     qs = VehicleReservation.objects.filter(
-        company=company, status=VehicleReservation.Status.ACTIVE, reserved_until__lt=timezone.localdate()
+        company=company, status=VehicleReservation.Status.ACTIVE, reserved_until__lt=clock_today()
     )
     return qs.filter(branch=branch) if branch else qs
 

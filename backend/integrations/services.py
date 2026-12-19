@@ -20,6 +20,7 @@ from django.db.models import Max
 from django.utils import timezone
 
 from core.country_features import assert_feature_available, einvoice_authority_for_country
+from core.clock import today as clock_today
 from core.services import assert_not_self_approval
 
 from . import crypto
@@ -985,7 +986,7 @@ def approve_zakat(obj: ZakatReturn, user=None):
         raise ValueError("الإقرار ليس مسودة.")
     # الإقرار يُقدَّم بعد انتهاء الفترة: اعتماد فترة جارية/مستقبلية كان
     # يرحّل استحقاقًا بتاريخ مستقبلي ويسمح بسداد زكاة لم تستحق بعد.
-    if obj.period_end >= timezone.localdate():
+    if obj.period_end >= clock_today():
         raise ValueError(f"لا يُعتمد إقرار عن فترة لم تنته بعد (تنتهي في {obj.period_end}).")
     assert_not_self_approval(obj.company_id, obj.created_by_id, user)
     # الاعتماد يعتمد **المخزَّن**: النسبة والمبلغ ثُبِّتا عند الإنشاء،

@@ -25,7 +25,6 @@ from core.permissions import (
     write_branch_from_request,
 )
 
-from django.utils import timezone
 
 from .audit_trail import (
     ADJUSTMENT_AUDIT_FIELDS,
@@ -121,6 +120,7 @@ from .services import (
     submit_billing,
     cancel_billing,
 )
+from core.clock import today as clock_today
 
 C_READ = ("contracting", "view")
 C_EDIT = {
@@ -997,7 +997,7 @@ class MaterialIssueViewSet(
                 material_issue=issue,
                 quantity=data["quantity"],
                 warehouse=data["warehouse"],
-                return_date=data.get("return_date") or timezone.localdate(),
+                return_date=data.get("return_date") or clock_today(),
                 notes=data.get("notes", ""),
                 user=request.user,
                 branch_scope=write_branch_from_request(request),

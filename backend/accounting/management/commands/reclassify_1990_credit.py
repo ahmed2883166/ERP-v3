@@ -16,11 +16,11 @@ from decimal import Decimal
 from django.core.management.base import BaseCommand
 from django.db import transaction
 from django.db.models import Sum
-from django.utils import timezone
 
 from accounting.models import ChartOfAccount
 from accounting.services import effective_journal_lines, get_or_create_account, post_journal
 from core.models import Company
+from core.clock import today as clock_today
 
 
 class Command(BaseCommand):
@@ -32,7 +32,7 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options):
         apply = options["apply"]
-        entry_date = options.get("date") or timezone.localdate()
+        entry_date = options.get("date") or clock_today()
         moved = 0
         for company in Company.objects.all().order_by("id"):
             account = ChartOfAccount.objects.filter(company=company, code="1990").first()

@@ -10,6 +10,7 @@
 from django.conf import settings
 from django.db import models
 from django.utils import timezone
+from core.clock import today as clock_today
 
 
 class Cheque(models.Model):
@@ -197,7 +198,7 @@ class Cheque(models.Model):
 
         return (
             self.status in (self.Status.PENDING, self.Status.UNDER_COLLECTION, self.Status.DUE)
-            and self.due_date < timezone.localdate()
+            and self.due_date < clock_today()
         )
 
 

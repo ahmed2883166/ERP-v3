@@ -2320,7 +2320,7 @@ def reverse_payroll_payment(cycle_id, actor=None):
             treasury_account=txn.treasury_account,
             kind=TreasuryTransaction.Kind.RECEIPT,
             amount=txn.amount,
-            transaction_date=timezone.localdate(),
+            transaction_date=clock_today(),
             description=f"عكس صرف مرتبات دورة {cycle.pk} — {posting.branch.name}",
             counterpart_account=accounts["payable"],
             created_by=actor,
@@ -2706,7 +2706,7 @@ def reverse_liability_settlement(settlement_id, actor=None, branch=None):
         treasury_account=txn.treasury_account,
         kind=TreasuryTransaction.Kind.RECEIPT,
         amount=txn.amount,
-        transaction_date=timezone.localdate(),
+        transaction_date=clock_today(),
         description=f"عكس تسوية التزام مرتبات {settlement.pk}",
         counterpart_account=counterpart,
         created_by=actor,
@@ -2770,7 +2770,7 @@ def seed_default_ruleset(company):
     from core.models import FiscalYear
 
     fiscal_year = FiscalYear.objects.filter(company=company).order_by("-start_date").first()
-    effective_from = fiscal_year.start_date if fiscal_year else date(timezone.localdate().year, 1, 1)
+    effective_from = fiscal_year.start_date if fiscal_year else date(clock_today().year, 1, 1)
     ruleset = PayrollRuleSet.objects.create(
         company=company,
         country=company.country,
@@ -3237,7 +3237,7 @@ def insurance_wage_gap(employee, on_date=None):
         return None
     company = employee.company
     review_month = getattr(company, "insurance_review_month", None)
-    today = on_date or timezone.localdate()
+    today = on_date or clock_today()
     return {
         "basic_salary": money(basic),
         "insurance_wage": money(insured_wage),
@@ -3266,7 +3266,7 @@ def sync_insurance_wage_with_basic(employee, *, new_basic=None, effective_date=N
     review_month = getattr(company, "insurance_review_month", None)
     if not review_month:
         return False
-    month = (effective_date or timezone.localdate()).month
+    month = (effective_date or clock_today()).month
     if month != review_month:
         return False
     if getattr(company, "insurance_wage_policy", "warn") != "auto":
@@ -3284,7 +3284,7 @@ def sync_insurance_wage_with_basic(employee, *, new_basic=None, effective_date=N
     record_insurance_event(
         employee,
         action=EmployeeInsuranceEvent.Action.WAGE_CHANGE,
-        event_date=effective_date or timezone.localdate(),
+        event_date=effective_date or clock_today(),
         insurance_wage=money(target),
         notes="مزامنة سنوية لأجر التأمين مع الأساسي (شهر المراجعة).",
     )
@@ -3344,7 +3344,7 @@ def change_employee_salary(employee, new_salary, effective_date, change_type, re
     # تغيير مستقبلي يبقى في السجل حتى تاريخ سريانه: بطاقة الموظف تعكس
     # الراتب الساري اليوم، لا الزيادة المقررة بعد سنة (كانت تُرفع فورًا
     # فتُخصم منها تأمينات وضريبة الشهر الحالي، والاحتساب يقرأ التاريخية).
-    if effective_date <= timezone.localdate():
+    if effective_date <= clock_today():
         employee.basic_salary = history.new_salary
         employee.save(update_fields=["basic_salary", "updated_at"])
         sync_insurance_wage_with_basic(employee, new_basic=history.new_salary, effective_date=history.effective_date)
@@ -3423,7 +3423,7 @@ def disburse_loan(
     if (
         loan.employee.status in terminated_status
         or loan.employee.employment_status in terminated_employment
-        or (loan.employee.termination_date and loan.employee.termination_date <= timezone.localdate())
+        or (loan.employee.termination_date and loan.employee.termination_date <= clock_today())
     ):
         raise ValidationError("الموظف منتهي الخدمة؛ لا تُصرف له سلفة. سوِّ مستحقاته في تسوية نهاية الخدمة.")
     today = clock_today()
@@ -3531,7 +3531,7 @@ def leave_policy_for(company):
         company=company,
         # الترحيل مطفأ افتراضيًا، ويبدأ من سنة إنشاء السياسة عند تفعيله —
         # لا لفّ من سنة تعيين الموظفين القدامى (M-057).
-        defaults={"carryover_max_days": Decimal("0"), "carryover_start_year": timezone.localdate().year},
+        defaults={"carryover_max_days": Decimal("0"), "carryover_start_year": clock_today().year},
     )
     return policy
 
@@ -3740,7 +3740,7 @@ def leave_balance(employee, year=None, as_of_date=None):
     للسنوية: المتاح = استحقاق السنة + المُرحَّل من السنين السابقة (M-057)،
     و``remaining`` يقيس على المتاح لا على استحقاق السنة وحدها.
     """
-    year = year or timezone.localdate().year
+    year = year or clock_today().year
     period_start = date(year, 1, 1)
     period_end = date(year, 12, 31)
     # الافتراضي: رصيد السنة كاملة — الطلب المعتمد لشهر قادم محجوز من الرصيد
@@ -3858,7 +3858,7 @@ def accumulated_annual_leave(employee, end_date=None) -> Decimal:
     استحقاق كل سنة خدمة كاملة/جزئية تناسبيًا − المعتمد بأيام العمل
     منذ التعيين وحتى تاريخ نهاية الخدمة/التقرير فقط.
     رصيد السنة الواحدة (leave_balance) لا يكفي لبدل نهاية الخدمة."""
-    end_date = end_date or timezone.localdate()
+    end_date = end_date or clock_today()
     if isinstance(end_date, str):
         end_date = date.fromisoformat(end_date)
     policy = leave_policy_for(employee.company)
@@ -3899,7 +3899,7 @@ def employee_service_spans(employee, as_of=None):
     موظف بلا فترات مسجلة (بيانات قبل الهجرة) = فترة واحدة من تاريخ التعيين
     إلى نهاية الخدمة — فلا يتغير أي رقم قائم.
     """
-    as_of = as_of or timezone.localdate()
+    as_of = as_of or clock_today()
     if isinstance(as_of, str):
         as_of = date.fromisoformat(as_of)
     periods = list(employee.service_periods.order_by("start_date"))
@@ -3921,7 +3921,7 @@ def employee_service_spans(employee, as_of=None):
 
 def service_years_total(employee, as_of=None):
     """سنوات الخدمة = مجموع الفترات غير المتصلة (بالكسور التناسبية)."""
-    as_of = as_of or timezone.localdate()
+    as_of = as_of or clock_today()
     if isinstance(as_of, str):
         as_of = date.fromisoformat(as_of)
     total = Decimal("0")
@@ -4068,7 +4068,7 @@ def end_of_service_amount(employee, end_date=None, salary=None, reason=None) -> 
 
     سجل فقط — لا ترحّل قيدًا ولا تصرف تلقائيًا.
     """
-    end_date = end_date or timezone.localdate()
+    end_date = end_date or clock_today()
     if isinstance(end_date, str):
         end_date = date.fromisoformat(end_date)
     hire = employee.hire_date
@@ -4336,7 +4336,7 @@ def decide_recruitment_offer(offer_id, *, accept, employee_code=None, actor=None
     if accept:
         # عرض منتهٍ أو مرشح مرفوض أو وظيفة اتشغلت: القبول كان يفتح تعيينًا
         # على وظيفة مغلقة أو لمرشح انسحب.
-        if offer.expires_on is not None and offer.expires_on < timezone.localdate():
+        if offer.expires_on is not None and offer.expires_on < clock_today():
             raise ValidationError(f"انتهت صلاحية العرض بتاريخ {offer.expires_on}؛ أصدر عرضًا جديدًا.")
         if offer.candidate.status == RecruitmentCandidate.Status.REJECTED:
             raise ValidationError("المرشح مرفوض — لا يُقبل عرضه؛ أعده للمقابلة أولًا.")
@@ -4686,7 +4686,7 @@ def apply_salary_increase(decision_id, actor=None, branch=None):
         # (الاحتساب يقرأ التاريخية)، وبطاقة الموظف وأجر التأمين يبقيان على
         # الراتب الساري اليوم. كانا يُرفعان فورًا فتُحسب تأمينات وضريبة
         # الشهر الحالي — وأجر التأمين في شهر المراجعة — من زيادة لم تسرِ.
-        if effective <= timezone.localdate():
+        if effective <= clock_today():
             employee.basic_salary = new_salary
             employee.save(update_fields=("basic_salary", "updated_at"))
             sync_insurance_wage_with_basic(employee, new_basic=new_salary, effective_date=effective)
@@ -5302,7 +5302,7 @@ def reverse_eos_settlement(settlement_id, actor=None, branch=None):
                 treasury_account=txn.treasury_account,
                 kind=TreasuryTransaction.Kind.RECEIPT,
                 amount=txn.amount,
-                transaction_date=timezone.localdate(),
+                transaction_date=clock_today(),
                 description=f"عكس صرف نهاية خدمة {settlement.employee.full_name_ar}",
                 counterpart_account=accounts["payable"],
                 created_by=actor,
@@ -6026,7 +6026,7 @@ def insurance_assignment_gaps(company, *, as_of=None, period_start=None, period_
         if start > end:
             raise ValidationError("فترة التقرير غير صحيحة: البداية بعد النهاية.")
     else:
-        start = end = as_of or timezone.localdate()
+        start = end = as_of or clock_today()
     employees = (
         Employee.objects.filter(company=company, is_insured=True)
         # موظف انتهت خدمته قبل بداية الفترة مش على التأمين: من غير الفلتر ده
@@ -6172,7 +6172,7 @@ def _log_insurance_event(employee, event, actor, applied):
 
 def employee_annual_ledger(employee, year=None):
     """كشف سنوي واحد: رواتب وإجازات وسلف ومكافآت وجزاءات واستحقاق نهاية خدمة."""
-    year = int(year or timezone.localdate().year)
+    year = int(year or clock_today().year)
     year_start, year_end = date(year, 1, 1), date(year, 12, 31)
     history = [
         {

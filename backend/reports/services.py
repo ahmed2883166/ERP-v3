@@ -48,6 +48,7 @@ from retail.models import (
 )
 from treasury.models import TreasuryAccount
 from django.utils import timezone
+from core.clock import today as clock_today
 
 CENT = Decimal("0.01")
 
@@ -2766,7 +2767,7 @@ def dashboard_summary(company, branch=None) -> dict:
     from medical.models import Appointment, VisitInvoice
     from modules.services import get_active_modules
 
-    today = timezone.localdate()
+    today = clock_today()
     month_start = today.replace(day=1)
     bfilter = {"branch": branch} if branch is not None else {}
     active = {m.code for m in get_active_modules(company)}

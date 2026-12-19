@@ -91,6 +91,7 @@ from .models import (
     StockTransferReceipt,
     StockTransferReceiptLine,
 )
+from core.clock import today as clock_today
 
 CENT = Decimal("0.01")
 
@@ -2833,7 +2834,7 @@ def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None, reason="") 
 
     # تاريخ حركة الاستعادة: يوم العكس نفسه (تاريخ قيد العكس) — لا تاريخ
     # الترحيل، وإلا ظهر أثر العكس في فترة غلط في دفتر الحركة والتقارير.
-    reversal_date = timezone.localdate()
+    reversal_date = clock_today()
     # حارس مستوى المستند: مرة واحدة قبل الأسطر (كل سطر يعيد شرائحه).
     assert_stock_not_restored(
         company=invoice.company,
@@ -3295,7 +3296,7 @@ def pos_sale(
         company=company,
         branch=branch,
         customer=customer,
-        invoice_date=timezone.localdate(),
+        invoice_date=clock_today(),
         payment_method=payment_method,
         treasury_account=treasury_account,
         discount_total=Decimal(str(invoice_discount or "0")),
@@ -4519,7 +4520,7 @@ def accept_quotation(quotation: SalesQuotation, *, created_by=None, branch=None)
             SalesQuotation.Status.SENT,
         ):
             raise ValueError("لا يمكن قبول عرض بهذه الحالة.")
-        if quotation.valid_until and quotation.valid_until < timezone.localdate():
+        if quotation.valid_until and quotation.valid_until < clock_today():
             expired = True
         else:
             assign_number(quotation, "quotation_counter", "QUOT")
@@ -4552,7 +4553,7 @@ def convert_quotation_to_order(quotation: SalesQuotation, *, created_by=None, br
         customer=quotation.customer,
         quotation=quotation,
         number=number,
-        order_date=timezone.localdate(),
+        order_date=clock_today(),
         status=SalesOrder.Status.CONFIRMED,
         discount_total=quotation.discount_total,
         created_by=created_by,
@@ -5061,7 +5062,7 @@ def create_customer_receipt(
     customer = _Customer.objects.select_for_update().get(pk=customer.pk)
     if customer.company_id != company.pk:
         raise ValueError("العميل لا يتبع هذه الشركة — لا يمكن تسجيل تحصيل له عليها.")
-    receipt_date = receipt_date or timezone.localdate()
+    receipt_date = receipt_date or clock_today()
     checked_allocations = _validate_allocations(
         company, branch, customer, allocations, amount, receipt_date=receipt_date, manual=manual_allocations
     )
@@ -6855,7 +6856,7 @@ def cancel_delivery_note(note: DeliveryNote, *, created_by=None) -> DeliveryNote
     from .tracking import return_serials
 
     # يوم الإلغاء (العكس) لا تاريخ إنشاء الحركة.
-    cancel_date = timezone.localdate()
+    cancel_date = clock_today()
     assert_stock_not_restored(
         company=note.company,
         source_type="delivery_note_cancel",
@@ -7695,7 +7696,7 @@ def receive_stock_transfer(
         company=transfer.company,
         transfer=transfer,
         number="",
-        receipt_date=receipt_date or timezone.localdate(),
+        receipt_date=receipt_date or clock_today(),
         received_by=received_by,
         received_by_name=received_by_name or "",
         close_transfer=bool(close_transfer),
@@ -8066,7 +8067,7 @@ def create_customer_advance(
     customer = _Customer.objects.select_for_update().get(pk=customer.pk)
     if customer.company_id != company.pk:
         raise ValueError("العميل لا يتبع هذه الشركة — لا يمكن تسجيل دفعة مقدمة له عليها.")
-    advance_date = advance_date or timezone.localdate()
+    advance_date = advance_date or clock_today()
     number = next_number(company, "customer_advance_counter", "ADV")
     # حساب الالتزام داخل شجرة 2140 (المختار، وإلا الجذر).
     advance_account = resolve_tree_account(company, DEFERRED_REVENUE_CODE, ledger_account, label="الدفعة المقدمة: ")
@@ -8140,7 +8141,7 @@ def recognize_customer_advance(
     remaining = advance.amount - advance.recognized_amount - advance.allocated_amount - advance.refunded_amount
     if amount > remaining:
         raise ValueError(f"مبلغ الاعتراف ({amount}) أكبر من المتبقي من الدفعة المقدمة ({remaining}).")
-    recognition_date = recognition_date or timezone.localdate()
+    recognition_date = recognition_date or clock_today()
     if recognition_date < advance.advance_date:
         raise ValueError("تاريخ الاعتراف بالإيراد لا يسبق تاريخ الدفعة المقدمة.")
     # الاعتراف على فاتورة كان يُثبت إيرادًا بلا ربط محاسبي بالذمة،
@@ -8509,7 +8510,7 @@ def allocate_customer_advance(advance, *, invoice, amount, allocation_date=None,
     remaining_advance = advance.amount - advance.recognized_amount - advance.allocated_amount - advance.refunded_amount
     if amount > remaining_advance:
         raise ValueError(f"مبلغ التخصيص ({amount}) أكبر من المتبقي من الدفعة المقدمة ({remaining_advance}).")
-    allocation_date = allocation_date or timezone.localdate()
+    allocation_date = allocation_date or clock_today()
     if allocation_date < advance.advance_date:
         raise ValueError("تاريخ التخصيص لا يسبق تاريخ الدفعة المقدمة.")
     # متبقي الفاتورة يشمل خصم المنبع والمرتجعات والدفعات والإيصالات
@@ -8808,7 +8809,7 @@ def refund_customer_advance(
         raise ValueError("حساب الخزينة لا ينتمي إلى شركة الدفعة المقدمة.")
     if treasury_account.branch_id is not None and treasury_account.branch_id != advance.branch_id:
         raise ValueError("حساب الخزينة لا يطابق فرع الدفعة المقدمة — اختر خزينة من نفس الفرع.")
-    refund_date = refund_date or timezone.localdate()
+    refund_date = refund_date or clock_today()
     if refund_date < advance.advance_date:
         raise ValueError("تاريخ الرد لا يسبق تاريخ الدفعة المقدمة.")
     txn = post_treasury_transaction(
@@ -9089,7 +9090,7 @@ def reverse_stock_adjustment(adjustment, *, user=None, reason="", allow_count_se
         company=locked.company,
         branch=locked.branch,
         kind=locked.kind,
-        adjustment_date=timezone.localdate(),
+        adjustment_date=clock_today(),
         # المسودة أولًا: بند التسوية يرفض الحفظ تحت مستند غير مسودة
         # (حارس StockAdjustmentLine)، فيُرقّى المستند بعد بناء بنوده.
         status=StockAdjustment.Status.DRAFT,

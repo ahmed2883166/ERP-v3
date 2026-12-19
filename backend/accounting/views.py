@@ -41,7 +41,7 @@ from .services import (
 )
 from cost_centers.models import CostCenter
 from django.db.models import Q
-from django.utils import timezone
+from core.clock import today as clock_today
 
 
 class ChartOfAccountViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
@@ -471,7 +471,7 @@ class OpeningEntryView(APIView):
         raw_lines = request.data.get("lines") or []
         raw_date = request.data.get("entry_date")
         try:
-            entry_date = datetime.date.fromisoformat(raw_date) if raw_date else timezone.localdate()
+            entry_date = datetime.date.fromisoformat(raw_date) if raw_date else clock_today()
         except ValueError:
             return Response({"detail": "التاريخ غير صحيح."}, status=status.HTTP_400_BAD_REQUEST)
         lines = []

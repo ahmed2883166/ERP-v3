@@ -6,6 +6,7 @@ from decimal import Decimal
 from django.test import TestCase
 
 from accounting.services import get_account, get_or_create_account, post_journal
+from core.clock import today as clock_today
 from core.models import Branch
 from retail.costing import receive_stock, transfer_stock
 from retail.models import Product, StockCostLayer
@@ -29,6 +30,8 @@ class Fixes18cTests(TestCase):
         )
 
     def test_vat_settlement_dated_actual_settlement_date(self):
+        # تاريخ نسبي ماضٍ بدل تاريخ مثبت صار «مستقبلًا» مع مرور الوقت.
+        settle_day = clock_today() - datetime.timedelta(days=1)
         vat = VatReturn.objects.create(
             company=self.company,
             period_key="2026-12",
@@ -60,12 +63,12 @@ class Fixes18cTests(TestCase):
         settle_vat_return(
             vat,
             treasury_account=self.cash,
-            settlement_date=datetime.date(2026, 12, 20),
+            settlement_date=settle_day,
             user=self.user,
             allow_credit_refund=True,
         )
         vat.refresh_from_db()
-        self.assertEqual(vat.settlement_entry.entry_date, datetime.date(2026, 12, 20))
+        self.assertEqual(vat.settlement_entry.entry_date, settle_day)
 
     def test_avg_transfer_creates_destination_layer(self):
         branch2 = Branch.objects.create(company=self.company, name="فرع 2")

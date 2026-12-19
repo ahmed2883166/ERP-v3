@@ -2,6 +2,7 @@
 
 عميل/مورّد أُنشئ في ديسمبر برصيد افتتاحي 50,000 لا يظهر في تقرير
 أعمار بتاريخ 30 يونيو من السنة نفسها، ويظهر كاملًا في تقرير ديسمبر.
+الشريحة: L-034 (١٩ ديسمبر) — العمر من تاريخ سريان الرصيد، لا 90+ دائمًا.
 """
 
 import datetime
@@ -29,12 +30,13 @@ class AgingOpeningEffectiveDateTests(TestCase):
         self.december = datetime.date(self.year, 12, 10)
         self.june = datetime.date(self.year, 6, 30)
 
-    def _backdate_opening(self, source_type, partner):
+    def _backdate_opening(self, source_type, partner, when=None):
+        when = when or self.december
         JournalEntry.objects.filter(company=self.company, source_type=source_type, source_id=str(partner.pk)).update(
-            entry_date=self.december
+            entry_date=when
         )
         type(partner).objects.filter(pk=partner.pk).update(
-            created_at=timezone.make_aware(datetime.datetime(self.year, 12, 10, 12, 0))
+            created_at=timezone.make_aware(datetime.datetime(when.year, when.month, when.day, 12, 0))
         )
 
     def test_customer_opening_hidden_before_effective_date(self):
@@ -49,7 +51,10 @@ class AgingOpeningEffectiveDateTests(TestCase):
 
         december = ar_aging(self.company, datetime.date(self.year, 12, 31))
         self.assertEqual(december["total"], "50000.00")
-        self.assertEqual(december["buckets"]["over_90"], "50000.00")
+        # L-034: العمر من تاريخ سريان الرصيد (10 ديسمبر) لا 90+ دائمًا —
+        # 21 يومًا حتى 31 ديسمبر ⇒ شريحة 1–30.
+        self.assertEqual(december["buckets"]["1_30"], "50000.00")
+        self.assertEqual(december["buckets"]["over_90"], "0.00")
         self.assertEqual(december["customers"][0]["total"], "50000.00")
 
     def test_supplier_opening_hidden_before_effective_date(self):
@@ -64,7 +69,24 @@ class AgingOpeningEffectiveDateTests(TestCase):
 
         december = ap_aging(self.company, datetime.date(self.year, 12, 31))
         self.assertEqual(december["total"], "50000.00")
+        # L-034 على الموردين كذلك: العمر من تاريخ السريان (10 ديسمبر) ⇒ 1–30.
+        self.assertEqual(december["buckets"]["1_30"], "50000.00")
+        self.assertEqual(december["buckets"]["over_90"], "0.00")
+
+    def test_supplier_opening_aged_from_its_effective_date(self):
+        """نفس الرصيد بتاريخ سريان قديم (١ مارس) عمره ٣٠٥ يومًا في ٣١ ديسمبر ⇒ 90+."""
+        supplier = create_supplier_with_opening(
+            company=self.company, name="مورّد مارس", opening_balance=Decimal("50000")
+        )
+        self._backdate_opening("supplier_opening", supplier, when=datetime.date(self.year, 3, 1))
+
+        # قبل تاريخ السريان: غير ظاهر إطلاقًا.
+        self.assertEqual(ap_aging(self.company, datetime.date(self.year, 2, 28))["total"], "0.00")
+
+        december = ap_aging(self.company, datetime.date(self.year, 12, 31))
+        self.assertEqual(december["total"], "50000.00")
         self.assertEqual(december["buckets"]["over_90"], "50000.00")
+        self.assertEqual(december["buckets"]["1_30"], "0.00")
 
     def test_opening_without_journal_falls_back_to_creation_date(self):
         customer = Customer.objects.create(

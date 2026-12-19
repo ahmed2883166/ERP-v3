@@ -19,6 +19,7 @@ from django.utils import timezone
 
 from accounting.services import get_or_create_account, post_journal, reverse_journal
 from audit.services import log_action
+from core.clock import today as clock_today
 from core.permissions import branch_scope_q
 from retail.costing import consume_stock, receive_stock
 from retail.models import Product, SalesInvoice, StockMovement
@@ -527,7 +528,7 @@ def _transfer_order_wip(order, *, actor=None, to_wip=False):
         description = f"إنجاز أمر شغل — تحويل تكلفة الخامات من أعمال تحت التنفيذ: {order.title}"
     entry = post_journal(
         company=order.company,
-        entry_date=timezone.localdate(),
+        entry_date=clock_today(),
         description=description,
         lines=lines,
         source_type="service_wip_transfer",
@@ -625,7 +626,7 @@ def return_order_material(order_id, material_id, *, quantity=None, reason="", ac
         else:
             post_journal(
                 company=order.company,
-                entry_date=timezone.localdate(),
+                entry_date=clock_today(),
                 description=f"ردّ خامة من أمر شغل خدمة — {order.title}",
                 lines=[
                     {

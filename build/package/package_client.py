@@ -60,7 +60,21 @@ ROOT = HERE.parent.parent
 TEMPLATES = HERE / "templates"
 
 # امتدادات سورس أو خرائط سورس لا تدخل الحزمة أبدًا.
-BLOCKED_EXT = {".py", ".pyi", ".pyw", ".ts", ".tsx", ".jsx", ".map", ".pem", ".key"}
+BLOCKED_EXT = {
+    ".py",
+    ".pyi",
+    ".pyw",
+    ".ts",
+    ".tsx",
+    ".jsx",
+    ".map",
+    ".pem",
+    ".key",
+    # مخلفات الدمج/الباتشات: لا تدخل حزمة عميل أبدًا.
+    ".orig",
+    ".rej",
+    ".bak",
+}
 BLOCKED_DIRS = {".git", "__pycache__", "node_modules", ".venv", "venv", ".idea", ".vscode"}
 BLOCKED_NAMES = {".gitignore", ".gitattributes", ".env.example", "nuitka-report.xml", "nuitka-args.txt"}
 

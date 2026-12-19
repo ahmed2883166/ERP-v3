@@ -17,7 +17,7 @@ from django.test import TestCase
 
 from accounting.services import seed_default_chart
 from core.models import User
-from core.services import create_company_with_setup
+from core.services import create_company_with_setup, create_fiscal_year
 from modules.services import activate_activity, activate_core_modules
 from partners.services import create_supplier_with_opening
 from permissions.services import assign_role, seed_default_roles
@@ -36,6 +36,9 @@ def make_company():
     seed_default_chart(company)
     activate_core_modules(company)
     activate_activity(company, "retail")
+    # DAY = 2027-01-10، وبلا سنة مالية تغطيها يرفض post_journal الترحيل
+    # («لا توجد فترة محاسبية مفتوحة تغطي هذا التاريخ»).
+    create_fiscal_year(company, 2027)
     roles = seed_default_roles(company)
     branch = company.branches.filter(is_main=True).first()
     user = User.objects.create_user(

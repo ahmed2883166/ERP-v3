@@ -288,6 +288,75 @@ def create_cheque(
     return cheque
 
 
+def _default_allocations_for_linked_invoice(cheque, amount, branch):
+    """قائمة تخصيص تبدأ بالفاتورة المربوطة بالشيك ثم FIFO على الباقي.
+
+    الشيك المربوط بفاتورة كان يمرّر `allocations=None`، فيوزّع الإيصال/
+    الدفعة المبلغ **FIFO على أقدم فواتير الطرف**: شيك فاتورة أغسطس يُغلق
+    فاتورة مايو المفتوحة ويترك أغسطس «مستحقة» في الكشف والأعمار، ورقم
+    الفاتورة المربوطة على الشيك كان للعرض فقط. نبني هنا قائمة التخصيص
+    نفسها التي كان المستخدم سيكتبها يدويًا (فتُفحص وتُخزَّن بالمسار الصريح
+    نفسه: فاتورة مرحّلة، نفس الطرف، نفس الفرع، المبلغ ≤ المتبقي).
+
+    تعيد None حين لا تكفي الفواتير المفتوحة لتغطية المبلغ، فيبقى السلوك
+    القديم (إيصال بلا تخصيص / سلفة).
+    """
+    amount = Decimal(str(amount))
+    if amount <= 0 or branch is None or cheque.related_invoice_id is None:
+        return None
+    from accounting.services import effective_linked_journal_q
+
+    left = amount
+    rows = []
+    if cheque.kind == Cheque.Kind.RECEIVED:
+        from retail.models import SalesInvoice
+        from retail.services import invoice_remaining_for_allocation as remaining_for
+
+        invoices = SalesInvoice.objects.filter(
+            company=cheque.company,
+            customer_id=cheque.customer_id,
+            branch=branch,
+            payment_method=SalesInvoice.PaymentMethod.CREDIT,
+            status=SalesInvoice.Status.POSTED,
+        ).filter(effective_linked_journal_q("journal_entry"))
+    else:
+        from purchasing.models import PurchaseInvoice
+        from purchasing.services import purchase_invoice_remaining_for_allocation as remaining_for
+
+        invoices = PurchaseInvoice.objects.filter(
+            company=cheque.company,
+            supplier_id=cheque.supplier_id,
+            branch=branch,
+            status=PurchaseInvoice.Status.POSTED,
+        ).filter(effective_linked_journal_q("journal_entry"))
+    linked = invoices.filter(pk=cheque.related_invoice_id).first()
+    if linked is not None:
+        try:
+            remaining = remaining_for(cheque.company, linked)
+        except ValueError:
+            remaining = Decimal("0")
+        take = min(remaining, left)
+        if take > 0:
+            rows.append({"invoice": linked.pk, "amount": take})
+            left -= take
+    if left > 0:
+        for invoice in invoices.exclude(pk=cheque.related_invoice_id).order_by("invoice_date", "id"):
+            if left <= 0:
+                break
+            try:
+                remaining = remaining_for(cheque.company, invoice)
+            except ValueError:
+                continue
+            if remaining <= 0:
+                continue
+            take = min(remaining, left)
+            rows.append({"invoice": invoice.pk, "amount": take})
+            left -= take
+    if left > 0 or not rows:
+        return None
+    return rows
+
+
 def _validate_invoice_link(kind, invoice_id, *, company):
     """الفاتورة المرتبطة موجودة وفي الشركة نفسها (استيراد كسول حتى لا
     يرتبط موديول النواة بموديولات النشاط عند التحميل)."""
@@ -425,8 +494,7 @@ def clear_cheque(
     # الشيك الصادر لا يُودَع أصلًا، فإعادة صرفه بعد الارتداد تبقى كما هي.
     if cheque.kind == Cheque.Kind.RECEIVED and cheque.status == Cheque.Status.BOUNCED:
         raise ValueError(
-            "الشيك الوارد المرتد يُقدَّم من جديد (إيداع ثانٍ) قبل التحصيل — "
-            "سجّل الإيداع بتاريخ التقديم ثم حصّله."
+            "الشيك الوارد المرتد يُقدَّم من جديد (إيداع ثانٍ) قبل التحصيل — سجّل الإيداع بتاريخ التقديم ثم حصّله."
         )
     if cheque.status not in (
         Cheque.Status.PENDING,
@@ -449,6 +517,10 @@ def clear_cheque(
     # مسبقًا على الشيك، لا الحساب المرسل في الطلب فقط.
     branch = _cheque_branch(cheque, user=user, account=account, active_branch=active_branch)
     allocations = _allocation_rows(allocations)
+    if not allocations and cheque.related_invoice_id:
+        # شيك مربوط بفاتورة: التخصيص الافتراضي يبدأ بها لا بأقدم فاتورة
+        # مفتوحة للطرف (M-095).
+        allocations = _default_allocations_for_linked_invoice(cheque, cheque.amount, branch) or []
     clear_date = clear_date or timezone.localdate()
     if isinstance(clear_date, str):
         from django.utils.dateparse import parse_date
@@ -826,8 +898,7 @@ def cancel_cheque(cheque, *, user=None, active_branch=None, reason="", cancel_da
     # تاريخ الإيداع، ثم يُلغى.
     if cheque.status == Cheque.Status.UNDER_COLLECTION:
         raise ValueError(
-            "الشيك مودع في البنك — ارجع الإيداع أولًا (عكس الإيداع) ثم ألغِه، "
-            "حتى لا يبقى الشيك عند البنك والدفاتر تلغيه."
+            "الشيك مودع في البنك — ارجع الإيداع أولًا (عكس الإيداع) ثم ألغِه، حتى لا يبقى الشيك عند البنك والدفاتر تلغيه."
         )
     # الشيك المرتد يُلغى أيضًا: ورقة ارتدت ولن تُستخدم تُغلق بدل أن تبقى
     # مرتدة بلا نهاية. المصفّى لا يُلغى (قيده قائم) — يُعكس أولًا.

@@ -270,18 +270,33 @@ try {
         }
         # تحقق من الهاش نفسه: اللي اتخزن لازم يطابق كلمة السر اللي عندنا. من غير
         # الفحص ده، حساب بكلمة سر مختلفة بيعدّي التثبيت ويظهر كفشل دخول عند العميل.
-        # الاسم يُمرَّر كـJSON لا بالتوصيل: اسم فيه " أو \ يكسر كود بايثون.
+        # الاسم يُمرَّر في متغيّر بيئة لا مدموجًا في الكود: اسم فيه تنصيص أو شرطة مائلة يكسر بايثون.
         if ([string]::IsNullOrWhiteSpace($AdminUsername)) {
             Fail "اسم مدير الشركة فاضي — التثبيت مش هيكمل. ضع AdminUsername=... في install-answer.ini."
         }
-        $verifyCode = 'import json, sys; from django.contrib.auth import get_user_model as g; p = sys.stdin.readline().rstrip("\r\n"); name = json.loads(' + (ConvertTo-Json -InputObject $AdminUsername -Compress) + '); u = g().objects.filter(username=name).first(); print("PASSWORD-CHECK:" + ("OK" if (u is not None and u.check_password(p)) else "FAIL"))'
-        $verifyOut = ""
-        $verifyEncoding = $OutputEncoding
-        $OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+        # كود التحقق بلا أي تنصيص مزدوج: PowerShell على ويندوز بتمرّر وسائط
+        # الأوامر الخارجية بقواعد تنصيص خاصة، والتنصيص المزدوج جوّه وسيط -c
+        # بيوصل مشوّه فيقع بايثون بـSyntaxError. اسم المستخدم في متغيّر بيئة،
+        # وكلمة السر على المدخل القياسي.
+        $verifyCode = @'
+import os, sys
+from django.contrib.auth import get_user_model
+password = sys.stdin.readline().rstrip(chr(10) + chr(13))
+username = os.environ.get('ERP_VERIFY_USERNAME', '')
+user = get_user_model().objects.filter(username=username).first()
+print('PASSWORD-CHECK:' + ('OK' if (user is not None and user.check_password(password)) else 'FAIL'))
+'@
+        $env:ERP_VERIFY_USERNAME = $AdminUsername
         try {
-            $verifyOut = (($AdminPassword + "`n") | & $python (Join-Path $AppRoot "backend\manage.py") shell -c $verifyCode 2>&1 | Out-String)
+            $verifyRun = Invoke-Python $python @((Join-Path $AppRoot "backend\manage.py"), "shell", "-c", $verifyCode) -StandardInput ($AdminPassword + "`n")
         } finally {
-            $OutputEncoding = $verifyEncoding
+            Remove-Item Env:\ERP_VERIFY_USERNAME -ErrorAction SilentlyContinue
+        }
+        if ($verifyRun.Code -ne 0) {
+            Fail ("تعذّر التحقق من كلمة سر المدير (exit " + $verifyRun.Code + "): " + $verifyRun.Output.Trim())
+        }
+        if ($verifyRun.Output -notmatch 'PASSWORD-CHECK:OK') {
+            Fail ("كلمة السر المخزّنة لمدير الشركة " + $AdminUsername + " لا تطابق كلمة السر المكتوبة — التثبيت مش هيكمل. نتيجة الفحص: " + $verifyRun.Output.Trim() + " — راجع install.log.")
         }
         Say "تحقّق الهاش: PASSWORD-CHECK:OK"
         Say ("أُنشئت الشركة: " + $CompanyName)

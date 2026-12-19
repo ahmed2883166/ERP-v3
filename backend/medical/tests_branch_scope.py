@@ -218,7 +218,8 @@ class PatientVisibilityTests(MedicalBranchScopeBase):
             {
                 "patient": booked.pk,
                 "doctor": self.doctor.pk,
-                "appointment_date": "2026-12-06T10:00:00Z",
+                # تاريخ نسبي: M-079 يرفض حجز موعد في يوم ماضٍ، و2026-12-06 صار ماضيًا.
+                "appointment_date": (timezone.localdate() + datetime.timedelta(days=3)).strftime("%Y-%m-%dT10:00:00Z"),
                 "duration_minutes": "30",
             },
             format="json",

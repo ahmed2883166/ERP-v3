@@ -1076,11 +1076,19 @@ def calculate_payroll_cycle(cycle_id, actor=None):
         declared_insurance_wage = insurance_base
         # الأساس التأميني المكافئ للفترة: حدث منتصف الشهر يقسم الشهر
         # بأيامه التقويمية بدل تطبيقه على الشهر كله.
+        # الحدان يُمرَّران هنا عشان يُطبّقا **على كل شريحة قبل الترجيح**:
+        # نصف شهر بأجر ١٠٬٠٠٠ ونصف بأجر ٣٠٬٠٠٠ مع سقف ١٦٬٧٠٠ كان يعطي
+        # متوسطًا مرجَّحًا ٢٠٬٠٠٠ ثم يُقص إلى ١٦٬٧٠٠، والصحيح قص كل شريحة
+        # أولًا: (١٠٬٠٠٠ + ١٦٬٧٠٠) ÷ ٢ = ١٣٬٣٥٠. القص بعد الترجيح يخالف
+        # قاعدة «السقف لكل فترة تأمين» ويرفع القسط بلا سند.
+        _, _, _min_base, _max_base = _insurance_rates(cycle, employee)
         insurance_base_prorated = insurance_base_for_period(
             employee,
             cycle.period_start,
             cycle.period_end,
             fallback_wage=declared_insurance_wage,
+            min_base=_min_base,
+            max_base=_max_base,
         )
         # كل من يحسب تأمينات الشهر (سطور INS-EMP/INS-EMPR وكتلة الشهر
         # الجزئي) يقرأ الأساس المكافئ للفترة، لا الأجر المعلن مرة واحدة.

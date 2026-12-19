@@ -21,6 +21,7 @@ from accounting.services import (
 )
 from audit.decorators import audited
 from audit.services import log_action
+from core.clock import today as clock_today
 from core.services import assert_not_self_approval, next_number
 from core.posting_dates import assert_not_future
 from core.numbering import assert_posting_date_order, document_label
@@ -95,6 +96,78 @@ BILLING_FINAL_STATUSES = (
 def _next_number(company, counter_field: str, prefix: str) -> str:
     """ترقيم عبر عدّاد Sequence المركزي (قفل صف النوع وحده)."""
     return next_number(company, counter_field, prefix)
+
+
+def assert_project_budget_allows(company, project, amount, *, actor=None, label="حركة"):
+    """حارس ميزانية المشروع (M-020) — تحذير افتراضيًا ومنع اختياري.
+
+    ميزانية المشروع في المقاولات كانت عرضًا في التقرير فقط: مصروف مباشر
+    أو صرفية أو شهادة باطن تتجاوزها تمرّ بلا كلمة. هنا:
+    - بلا ميزانية (صفر) لا حارس.
+    - الافتراضي تحذير: الحركة تمرّ ويُسجَّل التجاوز في التدقيق، لأن
+      ميزانية غير محدَّثة لا يجوز أن توقف عمل الشركة.
+    - وإن فعّلت الشركة `block_over_budget_expense` فمن لا يحمل
+      `budgets:override` يُرفض، وحامله يمرّ ويتسجَّل تجاوزه.
+    """
+    budget = _money(project.budget or Decimal("0"))
+    if budget <= 0:
+        return None
+    committed = _money(project_cost_report(project)["total_cost"])
+    amount = _money(amount)
+    projected = _money(committed + amount)
+    if projected <= budget:
+        return None
+    blocked = bool(getattr(company, "block_over_budget_expense", False))
+    can_override = False
+    if actor is not None and getattr(actor, "pk", None) is not None:
+        from permissions.services import user_has_permission
+
+        can_override = bool(user_has_permission(actor, company, "budgets", "override"))
+    if blocked and not can_override:
+        raise ValueError(
+            f"ميزانية المشروع «{project.name}» ({budget}) لا تكفي: المنفَق {committed} والمطلوب {amount} — "
+            "الشركة تمنع الصرف فوق الميزانية. راجع الميزانية، أو احصل على صلاحية تجاوز الميزانية."
+        )
+    log_action(
+        user=actor,
+        company=company,
+        action="budget_override",
+        resource_type="project",
+        object_id=project.pk,
+        label=f"تجاوز ميزانية المشروع {project.name} — {label}",
+        details={
+            "label": label,
+            "budget": str(budget),
+            "committed": str(committed),
+            "amount": str(amount),
+            "blocked_mode": blocked,
+            "override_used": can_override,
+        },
+    )
+    return projected
+
+
+def filed_vat_return_for(company, day):
+    """إقرار قيمة مضافة مقدَّم/مسوّى يغطي هذا اليوم، أو None.
+
+    بعد تقديم الإقرار تصبح أرقام فترته نهائية؛ فمستند داخل الفترة لا
+    يُعكس ولا يُعاد ترحيله بأثر رجعي — التصحيح في فترة لاحقة.
+    """
+    from tax.models import VatReturn
+    from tax.services import VAT_FILED_STATUSES
+
+    if day is None:
+        return None
+    return (
+        VatReturn.objects.filter(
+            company=company,
+            status__in=VAT_FILED_STATUSES,
+            period_start__lte=day,
+            period_end__gte=day,
+        )
+        .order_by("period_start", "pk")
+        .first()
+    )
 
 
 def _accounts(company):
@@ -352,6 +425,8 @@ def create_subcontractor_certificate(
         raise ValueError("لا يمكن إصدار شهادة على عقد مقاول باطن غير ساري.")
     if amount <= 0:
         raise ValueError("قيمة الشهادة يجب أن تكون أكبر من صفر.")
+    # شهادة بتاريخ مستقبل تُرحّل تكلفة مشروع لم تُنفَّذ بعد (M-021).
+    certificate_date = assert_not_future(certificate_date, label="تاريخ شهادة مقاول الباطن", today=clock_today())
     certificate = SubcontractorCertificate.objects.create(
         company=company,
         contract=contract,
@@ -397,6 +472,9 @@ def approve_subcontractor_certificate(
     )
     _assert_certificate_documents(certificate, company)
     _require_branch_scope(certificate.contract.project.branch, branch_scope, "شهادة الأعمال")
+    assert_project_budget_allows(
+        company, certificate.contract.project, certificate.amount, actor=actor, label="شهادة مقاول باطن"
+    )
     if certificate.status != SubcontractorCertificate.Status.DRAFT:
         raise ValueError("الشهادة ليست مسودة.")
     assert_not_self_approval(certificate.company_id, certificate.created_by_id, actor)
@@ -1201,6 +1279,8 @@ def approve_billing(billing_id, *, company, actor=None, branch_scope=None) -> Pr
                 f"يتجاوز قيمة العقد ({contract.amount})."
             )
     retention = _money(gross * billing.retention_rate / Decimal("100"))
+    # مستخلص بتاريخ مستقبل يُثبت إيرادًا وذمة في فترة لم تحدث (M-021).
+    billing.billing_date = assert_not_future(billing.billing_date, label="تاريخ المستخلص", today=clock_today())
     assert_posting_date_order(
         billing.company,
         ProgressBilling,
@@ -1303,6 +1383,17 @@ def reverse_billing(billing_id, *, company, actor=None, branch_scope=None) -> Pr
         raise ValueError("المستخلص عليه إفراج محجوز — اعكسه أولًا.")
     if billing.journal_entry is None:
         raise ValueError("المستخلص بلا قيد مرحّل.")
+    # بعد تقديم إقرار القيمة المضافة لشهر المستخلص تصبح أرقام الشهر نهائية:
+    # عكس المستند نفسه يجعل تقرير المستندات للشهر المقدَّم يخالف الإقرار،
+    # ويحوّل ضريبة المخرجات إلى «حركة أخرى» في الشهر التالي (M-026).
+    # التصحيح بعد التقديم يكون بمستند تصحيحي في فترة لاحقة، لا بعكس الأصل.
+    filed = filed_vat_return_for(billing.company, billing.billing_date)
+    if filed is not None:
+        label = filed.period_key or f"{filed.period_start:%Y-%m}"
+        raise ValueError(
+            f"تاريخ المستخلص ({billing.billing_date}) داخل فترة إقرار قيمة مضافة مقدَّم ({label}) — "
+            "لا يُعكس مستند إقراره نهائي. أصدر مستندًا تصحيحيًا (مستخلصًا بخصم/إضافة) بتاريخ في فترة لاحقة."
+        )
     reverse_journal(billing.journal_entry, created_by=actor)
     billing.status = ProgressBilling.Status.REVERSED
     billing.save(update_fields=("status",))
@@ -1549,6 +1640,8 @@ def reverse_retention_release(release_id, *, company, actor=None, branch_scope=N
     if release.status != RetentionRelease.Status.POSTED:
         raise ValueError("لا يوجد إفراج مرحّل لعكسه.")
     billing = release.billing
+    # القابل للتحصيل بعد العكس = الصافي + المحجوز المُفرَج عنه بعد استبعاد
+    # هذا الإفراج نفسه (retention_released لا يزال يعدّه قبل تغيير حالته).
     new_collectible = _money(billing.net_amount + retention_released(billing) - release.amount)
     if billing_collected(billing) > new_collectible:
         raise ValueError("المبلغ المُفرَج عنه حُصِّل بالفعل — اعكس التحصيل أولًا.")
@@ -1557,6 +1650,11 @@ def reverse_retention_release(release_id, *, company, actor=None, branch_scope=N
     reverse_journal(release.journal_entry, created_by=actor)
     release.status = RetentionRelease.Status.REVERSED
     release.save(update_fields=("status",))
+    # إفراج كان قد أعاد المستخلص من PAID إلى APPROVED (زاد القابل للتحصيل)
+    # يعود إلى PAID عند عكسه إذا كان المحصَّل يغطي الصافي وحده (L-009).
+    if billing.status == ProgressBilling.Status.APPROVED and billing_outstanding(billing) <= 0:
+        billing.status = ProgressBilling.Status.PAID
+        billing.save(update_fields=("status",))
     return release
 
 
@@ -1597,6 +1695,12 @@ def post_material_issue(issue_id, *, company, actor=None, branch_scope=None) -> 
         raise ValueError("لا يمكن ترحيل صرفية ليست مسودة.")
     if issue.quantity <= 0:
         raise ValueError("الكمية يجب أن تكون أكبر من صفر.")
+    # تكلفة الصرفية لا تُعرف إلا بعد الاستهلاك؛ يُقدَّر الحارس بسعر الشراء
+    # الحالي × الكمية (تقدير صريح في رسالة التجاوز).
+    estimated_cost = _money(issue.quantity * (issue.product.purchase_price or Decimal("0")))
+    assert_project_budget_allows(company, issue.project, estimated_cost, actor=actor, label="صرفية مواد")
+    # صرفية بتاريخ مستقبل تُخرج مخزونًا وتحمّل تكلفة قبل حدوثها (M-021).
+    issue.issue_date = assert_not_future(issue.issue_date, label="تاريخ صرفية المواد", today=clock_today())
     assert_posting_date_order(
         issue.company,
         MaterialIssue,
@@ -2185,6 +2289,9 @@ def create_direct_expense(
     # branch_scope: فرع المستخدم المحدود بفرع — مصروف على فرع آخر خارج
     # نطاقه يُرفض ولو أرسل رقم الفرع في الطلب.
     _require_branch_scope(branch, branch_scope, "المصروف المباشر")
+    assert_project_budget_allows(company, project, amount, actor=user, label="مصروف مباشر")
+    # مصروف بتاريخ مستقبل يخصم من الخزينة قبل أن يُدفع فعلًا (M-021).
+    expense_date = assert_not_future(expense_date, label="تاريخ المصروف المباشر", today=clock_today())
     assert_posting_date_order(
         company,
         DirectExpense,
@@ -2279,7 +2386,9 @@ def reverse_direct_expense(expense_id, *, company, actor=None, branch_scope=None
         treasury_account=expense.treasury_account,
         kind=TreasuryTransaction.Kind.RECEIPT,
         amount=expense.amount,
-        transaction_date=timezone.localdate(),
+        # نفس قاعدة بقية العكوس (تحصيل الزيارة/التحصيل): تاريخ العكس لا
+        # يسبق تاريخ المستند الأصلي، فمصروف مؤرَّخ لاحقًا لا يُعكس قبله (L-009).
+        transaction_date=max(clock_today(), expense.expense_date),
         description=f"عكس مصروف مباشر {document_label(expense)}",
         counterpart_account=get_or_create_account(expense.company, "6300"),
         created_by=actor,
@@ -2406,4 +2515,5 @@ def project_cost_report(project) -> dict:
         "margin_pct": margin,
         "adjusted_margin_pct": adjusted_margin,
         "budget_variance": _money(project.budget - total_cost),
+        "over_budget": bool(project.budget and project.budget > 0 and total_cost > project.budget),
     }

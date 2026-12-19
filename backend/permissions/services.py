@@ -54,7 +54,8 @@ PER_MODULE_ACTIONS = {
     "cheques": ["view", "create", "edit", "post", "reverse"],
     "import_export": ["view", "create"],
     "currency": ["view", "manage"],
-    "budgets": ["view", "manage"],
+    # override: تجاوز ميزانية المشروع في المقاولات عند تفعيل المنع (M-020).
+    "budgets": ["view", "manage", "override"],
     "tax": ["view", "manage"],
     # integrations:view لازم تبقى مزروعة — ليست بوابة الخادم (واجهاته تعلن
     # صلاحيات tax/hr) لكنها بوابة الواجهة: بنود /integrations/* ترجع من
@@ -175,6 +176,7 @@ DEFAULT_ROLE_PERMISSIONS = {
         ("notifications", "view"),
         ("currency", "view"),
         ("budgets", "view"),
+        ("budgets", "override"),
         ("tax", "view"),
         ("tax", "manage"),
         ("price_lists", "view"),

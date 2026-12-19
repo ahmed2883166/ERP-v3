@@ -75,6 +75,10 @@ class Company(models.Model):
     # بند ٨٧ (مراجعة #229): إلزام مركز التكلفة على مستندات المصروف إعداد
     # شركة، مطفّي افتراضيًا — لا إجبار لمجرد وجود مراكز نشطة.
     require_cost_center_on_expense = models.BooleanField("إلزام مركز التكلفة على مستندات المصروف", default=False)
+    # M-020: ميزانية المشروع في المقاولات. الافتراضي تحذير فقط — ميزانية
+    # غير محدَّثة لا يجوز أن توقف عمل الشركة. والمنع اختياري بمفتاح الشركة،
+    # ومن يحمله يمرّ به صلاحية `budgets:override`.
+    block_over_budget_expense = models.BooleanField("منع الصرف فوق ميزانية المشروع", default=False)
     default_cost_method = models.CharField(
         "طريقة تقييم المخزون الافتراضية",
         max_length=8,

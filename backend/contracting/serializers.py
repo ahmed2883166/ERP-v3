@@ -462,6 +462,17 @@ class SubcontractorContractSerializer(
                 total = sum((line.total for line in self.instance.lines.all()), Decimal("0"))
                 if amount is not None and total != amount:
                     raise serializers.ValidationError(f"مجموع بنود العقد ({total}) لا يطابق قيمة العقد ({amount}).")
+        # قيمة العقد لا تنزل تحت الأعمال المعتمدة فعلًا: عقد بلا بنود كانت
+        # قيمته تُخفَّض إلى ما دون شهادات معتمدة عليه، فصار المستند يقول إن
+        # العقد أصغر من الأعمال التي اعتُمدت عليه (M-022).
+        if self.instance is not None and "amount" in attrs and amount is not None:
+            from .services import approved_certificates_total
+
+            approved = approved_certificates_total(self.instance)
+            if Decimal(str(amount)) < approved:
+                raise serializers.ValidationError(
+                    {"amount": f"قيمة العقد لا تقل عن الأعمال المعتمدة على العقد ({approved})."}
+                )
         return attrs
 
     def get_outstanding(self, obj):

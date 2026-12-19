@@ -8,7 +8,7 @@
 import datetime
 from decimal import Decimal
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from accounting.services import get_account, seed_default_chart
@@ -26,6 +26,10 @@ def rows(resp):
     return resp.data["results"] if isinstance(resp.data, dict) and "results" in resp.data else resp.data
 
 
+# السنة المالية ٢٠٢٧ والتمويل بتاريخ 2027-01-01: الساعة الافتراضية في التستات هي
+# اليوم الحقيقي، فحركة الخزينة تصير «مستقبلًا» ويرفضها حارس التواريخ. تثبيت
+# الساعة على نهاية ٢٠٢٧ يجعل المستند ماضيًا كما كان حين كُتب الاختبار.
+@override_settings(TEST_TODAY=datetime.date(2027, 12, 31))
 class AssetCountBranchScopeTests(TestCase):
     def setUp(self):
         self.company = create_company_with_setup(name="شركة جرد الأصول", currency_code="EGP", country="EG")

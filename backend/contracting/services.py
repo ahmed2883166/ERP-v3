@@ -966,6 +966,36 @@ def reverse_subcontractor_retention_release(release_id, *, company, actor=None, 
 # ---------------------------------------------------------------------------
 
 
+def late_penalty_for(contract, as_of):
+    """غرامة تأخير العقد حتى تاريخ (M-019).
+
+    الأيام = من تاريخ التسليم المتفق عليه (end_date) إلى التسليم الفعلي
+    (actual_delivery_date) أو `as_of` إن لم يُسجَّل. النسبة يومية من قيمة
+    العقد، والسقف نسبة من قيمته. بلا تاريخ تسليم متفق عليه أو بلا تأخير
+    → صفر.
+    """
+    if contract is None or contract.end_date is None:
+        return {"days": 0, "amount": Decimal("0"), "rate": Decimal("0"), "cap": Decimal("0"), "capped": False}
+    delivered = contract.actual_delivery_date or as_of
+    if delivered is None or delivered <= contract.end_date:
+        return {"days": 0, "amount": Decimal("0"), "rate": Decimal("0"), "cap": Decimal("0"), "capped": False}
+    days = (delivered - contract.end_date).days
+    rate = contract.late_penalty_rate or Decimal("0")
+    cap_pct = contract.late_penalty_cap_pct or Decimal("0")
+    contract_amount = _money(contract.amount or Decimal("0"))
+    raw = _money(contract_amount * rate * days / Decimal("100"))
+    cap = _money(contract_amount * cap_pct / Decimal("100"))
+    amount = raw if raw <= cap else cap
+    return {
+        "days": days,
+        "amount": amount,
+        "rate": rate,
+        "cap": cap,
+        "capped": raw > cap,
+        "raw": raw,
+    }
+
+
 def billing_gross(billing: ProgressBilling) -> Decimal:
     """إجمالي المستخلص من سطوره."""
     total = sum((line.amount for line in billing.lines.all()), Decimal("0"))
@@ -1264,6 +1294,15 @@ def approve_billing(billing_id, *, company, actor=None, branch_scope=None) -> Pr
     gross = billing_gross(billing)
     if gross <= 0:
         raise ValueError("إجمالي المستخلص يجب أن يكون أكبر من صفر.")
+    # M-019: غرامة التأخير بند خصم من إيراد العقد (4300)، تُحسب من شروط
+    # العقد عند الاعتماد، وتُخصم قبل المحجوز والضريبة فلا تُحتسب ضريبة على
+    # ما لم يستحقه المقاول.
+    penalty = _money(
+        late_penalty_for(billing.contract if billing.contract_id is not None else None, billing.billing_date)["amount"]
+    )
+    if penalty >= gross:
+        raise ValueError(f"غرامة التأخير ({penalty}) تساوي أو تتجاوز قيمة المستخلص ({gross}).")
+    gross = _money(gross - penalty)
     # سقف العقد: مجموع المستخلصات المعتمدة/المدفوعة على العقد +
     # هذا المستخلص لا يتجاوز قيمة العقد (عقد 100,000 لا يعتمد
     # مستخلصات بـ120,000). قفل صف العقد يسلّسل اعتمادين متزامنين.
@@ -1335,6 +1374,7 @@ def approve_billing(billing_id, *, company, actor=None, branch_scope=None) -> Pr
         branch=billing.project.branch,
     )
     billing.amount = gross
+    billing.late_penalty_amount = penalty
     billing.retention_amount = retention
     billing.net_amount = net
     billing.adjustments_total = adj_total
@@ -1345,6 +1385,7 @@ def approve_billing(billing_id, *, company, actor=None, branch_scope=None) -> Pr
         update_fields=(
             "number",
             "amount",
+            "late_penalty_amount",
             "retention_amount",
             "net_amount",
             "adjustments_total",

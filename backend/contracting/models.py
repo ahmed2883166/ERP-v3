@@ -119,7 +119,17 @@ class Contract(NumberedDocumentMixin, models.Model):
         default=Decimal("5.00"),
     )
     start_date = models.DateField("تاريخ البداية", null=True, blank=True)
-    end_date = models.DateField("تاريخ النهاية", null=True, blank=True)
+    end_date = models.DateField("تاريخ النهاية (التسليم المتفق عليه)", null=True, blank=True)
+    # M-019: غرامة التأخير — نسبة يومية من قيمة العقد بسقف نسبة، تُخصم من
+    # المستخلص (تخفيض إيراد العقد 4300) لا تُسجَّل إيرادًا مستقلًا.
+    late_penalty_rate = models.DecimalField(
+        "غرامة التأخير اليومية %", max_digits=5, decimal_places=2, default=Decimal("0.50")
+    )
+    late_penalty_cap_pct = models.DecimalField(
+        "سقف غرامة التأخير % من قيمة العقد", max_digits=5, decimal_places=2, default=Decimal("10.00")
+    )
+    # تاريخ التسليم الفعلي: به تُحسب أيام التأخير. فارغ = لم يُسلَّم بعد.
+    actual_delivery_date = models.DateField("تاريخ التسليم الفعلي", null=True, blank=True)
     status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.DRAFT)
 
     # فرع المستند للتدقيق: بلا حقل فرع مباشر، وفرعه فرع مشروعه
@@ -618,6 +628,11 @@ class ProgressBilling(NumberedDocumentMixin, models.Model):
         "صافي الإضافات والخصومات", max_digits=15, decimal_places=2, default=Decimal("0")
     )
     tax_total = models.DecimalField("إجمالي الضريبة", max_digits=15, decimal_places=2, default=Decimal("0"))
+    # M-019: غرامة التأخير المحسوبة عند الاعتماد من شروط العقد — بند ظاهر
+    # في كشف المستخلص، تُخصم من إيراد العقد قبل المحجوز والضريبة.
+    late_penalty_amount = models.DecimalField(
+        "غرامة التأخير المخصومة", max_digits=15, decimal_places=2, default=Decimal("0")
+    )
     journal_entry = models.OneToOneField(
         "accounting.JournalEntry",
         on_delete=models.SET_NULL,

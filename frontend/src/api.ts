@@ -3099,6 +3099,8 @@ export interface ProgressBilling {
   retention_rate: number;
   tax_rate?: number;
   amount: number;
+  /** غرامة التأخير المخصومة عند الاعتماد (M-019). */
+  late_penalty_amount?: number | string;
   retention_amount: number;
   net_amount: number;
   adjustments_total?: number;

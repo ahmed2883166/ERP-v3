@@ -574,6 +574,9 @@ ACCOUNT_SETTING_LABELS = {
     "owner_payable_account": "مستحق صاحب العربية",
     "accrued_expense_account": "المصروفات المستحقة",
     "trip_expense_account": "مصروفات الرحلات",
+    "landed_cost_pending_account": "توزيع تكلفة إضافية معلّق",
+    "landed_cost_rounding_account": "فروق تقريب التكلفة الإضافية",
+    "landed_cost_nonrecoverable_account": "تكلفة محمّلة غير قابلة للاسترداد",
 }
 
 

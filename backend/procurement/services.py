@@ -9,7 +9,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from django.db import transaction
 from django.utils import timezone
 
-from accounting.services import get_account, post_journal, reverse_journal
+from accounting.services import get_account, linked_account, post_journal, reverse_journal
 from audit.services import log_action
 from core.numbering import assign_number, assert_not_before_last_numbered
 from core.services import assert_not_self_approval, next_number
@@ -28,6 +28,9 @@ from .models import (
 )
 
 CENT = Decimal("0.01")
+# حد فرق التقريب المادي لمستند تكلفة إضافية واحدة (M-083): ما فوقه يُعلّق
+# في حساب التوزيع المعلّق بدل تحميله على فروق التقريب.
+ROUNDING_CAP_PER_DOCUMENT = Decimal("0.05")
 COST4 = Decimal("0.0001")
 
 _COUNTER_PREFIX = {
@@ -336,6 +339,7 @@ def compute_landed_allocations(doc) -> list:
         product = line.product
         method = resolve_cost_method(doc.company, product)
         unit_extra = (amount / line.quantity).quantize(COST4, rounding=ROUND_HALF_UP) if line.quantity else Decimal("0")
+        proven_on_hand = proven_sold = unknown_quantity = Decimal("0")
         source_type, source_id, warehouse_id = _receipt_source_and_warehouse(doc.company, doc.branch, line)
         # طبقات هذا الاستلام بعينه في مخزنه: بند إذن الاستلام إن
         # استُلم بإذن، وإلا بند الفاتورة المباشرة.
@@ -393,13 +397,25 @@ def compute_landed_allocations(doc) -> list:
                     old_unit = convert_to_base(line.unit_cost, invoice.exchange_rate)
             new_unit = (old_unit + unit_extra).quantize(COST4, rounding=ROUND_HALF_UP)
         else:
-            # AVG/STD: البضاعة قابلة للتبادل داخل مخزن الاستلام،
-            # فيُقدَّر المتبقي من الاستلام بما لا يتجاوز رصيد ذلك
-            # المخزن وحده (لا مخزن آخر ولا مجموع الفرع).
+            # AVG/STD: AVG يعتمد على دليل الكمية المثبت (M-083) لا على
+            # رصيد المخزن الحاضر؛ STD يبقى على سلوكه (لا طبقات ولا حصة
+            # مخزون). الدليل غائب = رفض صريح، لا تقدير.
             on_hand = stock.quantity if stock is not None else Decimal("0")
             stock_key = stock.pk if stock is not None else (warehouse_id, product.pk)
-            unclaimed = max(on_hand - claimed_stock_qty.get(stock_key, Decimal("0")), Decimal("0"))
-            remaining = min(unclaimed, line.quantity)
+            if method == "AVG":
+                from .trace import TraceRefusal, resolve_receipt_evidence
+
+                try:
+                    evidence = resolve_receipt_evidence(doc.company, doc.branch, line)
+                except TraceRefusal as exc:
+                    raise ValueError(str(exc)) from exc
+                proven_on_hand = evidence["proven_on_hand"]
+                proven_sold = evidence["proven_sold"]
+                unknown_quantity = evidence["unknown_quantity"]
+                remaining = min(proven_on_hand, line.quantity)
+            else:
+                unclaimed = max(on_hand - claimed_stock_qty.get(stock_key, Decimal("0")), Decimal("0"))
+                remaining = min(unclaimed, line.quantity)
             claimed_stock_qty[stock_key] = claimed_stock_qty.get(stock_key, Decimal("0")) + remaining
             adjustments = []
             if method == "AVG":
@@ -448,12 +464,26 @@ def compute_landed_allocations(doc) -> list:
                     )
                 else:
                     batch_number = ""
+        # حصة معلقة: كل ما لا يثبته الدليل (كمية غامضة أو ما لا يمكن
+        # تمثيله في متوسط المخزن). تُرحّل لحساب معلّق مربوط لا لتقدير.
+        pending_amount = Decimal("0")
+        if method == "AVG":
+            pending_amount = max(
+                amount
+                - (unit_extra * remaining).quantize(CENT, rounding=ROUND_HALF_UP)
+                - (unit_extra * proven_sold).quantize(CENT, rounding=ROUND_HALF_UP),
+                Decimal("0"),
+            )
         result.append(
             {
                 "invoice_line": line,
                 "product": product,
                 "warehouse_id": warehouse_id,
                 "allocated_amount": amount,
+                "proven_on_hand": proven_on_hand,
+                "proven_sold": proven_sold,
+                "unknown_quantity": unknown_quantity,
+                "pending_amount": pending_amount,
                 "basis_weight": weights[line.pk],
                 "remaining_quantity": remaining,
                 "consumed_quantity": consumed,
@@ -504,20 +534,61 @@ def post_landed_cost(doc, user=None):
     if doc.total_amount <= 0:
         raise ValueError("إجمالي التكلفة الإضافية يجب أن يكون أكبر من صفر.")
 
+    # فصل الأدوار: منشئ المستند لا يعتمده إذا كان إعداد الشركة مفعّلًا.
+    assert_not_self_approval(
+        doc.company_id,
+        doc.created_by_id,
+        user,
+        "لا يجوز أن يعتمد منشئ مستند التكاليف الإضافية مستنده بنفسه؛ يعتمده مستخدم آخر.",
+    )
     allocations = compute_landed_allocations(doc)
     inventory_portion = Decimal("0")
     cogs_portion = Decimal("0")
     std_portion = Decimal("0")
+    pending_portion = Decimal("0")
+    rounding_portion = Decimal("0")
     created_allocations = []
     for alloc in allocations:
         method = alloc["method"]
         if method == "STD":
             std_portion += alloc["allocated_amount"]
         else:
-            inventory_portion += (alloc["unit_extra"] * alloc["remaining_quantity"]).quantize(
+            intended_inventory = (alloc["unit_extra"] * alloc["remaining_quantity"]).quantize(
                 CENT, rounding=ROUND_HALF_UP
             )
             cogs_portion += (alloc["unit_extra"] * alloc["consumed_quantity"]).quantize(CENT, rounding=ROUND_HALF_UP)
+            pending_portion += alloc["pending_amount"]
+            # قيمة المخزون التي يمكن تمثيلها فعلًا في المتوسط المقرَّب:
+            # الباقي فرق تقريب موثّق ما دام داخل الحد المادي، وإلا يُعلّق.
+            if alloc["method"] == "AVG" and alloc["old_unit_cost"] != alloc["new_unit_cost"]:
+                stock_row = (
+                    Stock.objects.filter(
+                        company=doc.company,
+                        branch=doc.branch,
+                        warehouse_id=alloc["warehouse_id"],
+                        product=alloc["product"],
+                    )
+                    .values_list("quantity", flat=True)
+                    .first()
+                )
+                if stock_row:
+                    actual = ((alloc["new_unit_cost"] - alloc["old_unit_cost"]) * stock_row).quantize(
+                        CENT, rounding=ROUND_HALF_UP
+                    )
+                    if actual <= intended_inventory:
+                        inventory_portion += actual
+                        residue = intended_inventory - actual
+                        if residue <= ROUNDING_CAP_PER_DOCUMENT:
+                            rounding_portion += residue
+                        else:
+                            pending_portion += residue
+                    else:
+                        inventory_portion += intended_inventory
+                        pending_portion += actual - intended_inventory
+                else:
+                    pending_portion += intended_inventory
+            else:
+                inventory_portion += intended_inventory
         if method == "FIFO":
             for adj in alloc["layer_adjustments"]:
                 layer = StockCostLayer.objects.select_for_update().get(pk=adj["layer_id"])
@@ -598,7 +669,9 @@ def post_landed_cost(doc, user=None):
 
     # تصحيح تقريب: مجموع الأجزاء يجب أن يساوي الإجمالي تمامًا —
     # يُمتص الباقي (قروش) في أكبر جزء.
-    accounted = (inventory_portion + cogs_portion + std_portion).quantize(CENT, rounding=ROUND_HALF_UP)
+    accounted = (inventory_portion + cogs_portion + std_portion + pending_portion + rounding_portion).quantize(
+        CENT, rounding=ROUND_HALF_UP
+    )
     residual = doc.total_amount - accounted
     if residual != 0:
         if inventory_portion >= cogs_portion and inventory_portion >= std_portion:
@@ -617,6 +690,22 @@ def post_landed_cost(doc, user=None):
         entry_lines.append({"account": get_account(doc.company, "5000"), "debit": cogs_portion, "credit": Decimal("0")})
     if std_portion > 0:
         entry_lines.append({"account": get_account(doc.company, "5100"), "debit": std_portion, "credit": Decimal("0")})
+    if pending_portion > 0:
+        entry_lines.append(
+            {
+                "account": linked_account(doc.company, "landed_cost_pending_account"),
+                "debit": pending_portion,
+                "credit": Decimal("0"),
+            }
+        )
+    if rounding_portion > 0:
+        entry_lines.append(
+            {
+                "account": linked_account(doc.company, "landed_cost_rounding_account"),
+                "debit": rounding_portion,
+                "credit": Decimal("0"),
+            }
+        )
     entry_lines.append({"account": get_account(doc.company, "2000"), "debit": Decimal("0"), "credit": doc.total_amount})
     entry = post_journal(
         company=doc.company,

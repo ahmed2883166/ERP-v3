@@ -415,6 +415,32 @@ class AccountingSettings(models.Model):
         verbose_name="حساب مصروفات الرحلات",
         related_name="settings_trip_expense",
     )
+    # M-083: حسابات التكلفة الإضافية على المشتريات. لا كود محفور —
+    # كل حساب يُربط لكل شركة، وغياب الربط يوقف الترحيل برسالة تسمّيه.
+    landed_cost_pending_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب توزيع تكلفة إضافية معلّق",
+        related_name="settings_landed_cost_pending",
+    )
+    landed_cost_rounding_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب فروق تقريب التكلفة الإضافية",
+        related_name="settings_landed_cost_rounding",
+    )
+    landed_cost_nonrecoverable_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب تكلفة محمّلة غير قابلة للاسترداد",
+        related_name="settings_landed_cost_nonrecoverable",
+    )
     default_payment_terms_days = models.PositiveIntegerField(
         "مهلة السداد الافتراضية (أيام)",
         default=30,

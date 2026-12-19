@@ -688,3 +688,50 @@ class PurchaseServiceAcceptanceLine(models.Model):
     class Meta:
         verbose_name = "بند استلام خدمة"
         verbose_name_plural = "بنود استلامات الخدمات"
+
+
+class StockLotEvidence(models.Model):
+    """دليل كمية شريحة استلام — سجل إضافي، لا يغيّر تقييم المخزون.
+
+    كل حركة مخزون لصنف متوسط مرجح تُترجم إلى حدث هنا: استلام يفتح أصلًا
+    كميًا، بيع يُنسب إليه إن كان الأصل الوحيد المثبت في مخزنه، وأي حركة
+    أخرى (تحويل/مرتجع/تسوية/افتتاحي/صرف داخلي) تعلن أن الكمية في ذلك
+    المخزن لم تعد تُنسب إلى أصل بعينه. الكمية غير المثبتة تبقى مرئية
+    كحالة، لا تُقدَّر ولا تُوزَّع.
+    """
+
+    class Kind(models.TextChoices):
+        RECEIPT = "RECEIPT", "فتح أصل استلام"
+        SALE = "SALE", "خروج بيع منسوب"
+        UNPROVEN = "UNPROVEN", "حركة أفقدت الإثبات"
+        AMBIGUOUS_SALE = "AMBIGUOUS_SALE", "بيع بلا أصل مثبت"
+
+    company = models.ForeignKey("core.Company", on_delete=models.CASCADE, related_name="stock_lot_evidence")
+    branch = models.ForeignKey("core.Branch", on_delete=models.CASCADE, related_name="stock_lot_evidence")
+    warehouse = models.ForeignKey(
+        "warehouses.Warehouse", on_delete=models.SET_NULL, null=True, blank=True, related_name="stock_lot_evidence"
+    )
+    product = models.ForeignKey("retail.Product", on_delete=models.CASCADE, related_name="stock_lot_evidence")
+    movement = models.ForeignKey("retail.StockMovement", on_delete=models.CASCADE, related_name="lot_evidence")
+    kind = models.CharField("نوع الحدث", max_length=20, choices=Kind.choices)
+    # هوية أصل الاستلام: "<source_type>:<source_id>" لحركة الاستلام التي فتحته.
+    origin_key = models.CharField("أصل الاستلام", max_length=160, blank=True, default="")
+    quantity = models.DecimalField("الكمية", max_digits=14, decimal_places=3, default=Decimal("0"))
+    reason = models.CharField("سبب فقد الإثبات", max_length=255, blank=True, default="")
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "دليل شريحة استلام"
+        verbose_name_plural = "أدلة شرائح الاستلام"
+        ordering = ["id"]
+        indexes = [
+            models.Index(
+                fields=["company", "branch", "product", "warehouse", "kind"],
+                name="proc_lotevidence_lookup_idx",
+            )
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["movement", "origin_key"], name="procurement_stocklotevidence_movement_origin_uniq"
+            )
+        ]

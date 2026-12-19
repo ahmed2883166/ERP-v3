@@ -123,6 +123,9 @@ _ACCOUNTING_SETTINGS_AUDIT_FIELDS = (
     "owner_payable_account_id",
     "accrued_expense_account_id",
     "trip_expense_account_id",
+    "landed_cost_pending_account_id",
+    "landed_cost_rounding_account_id",
+    "landed_cost_nonrecoverable_account_id",
 )
 
 

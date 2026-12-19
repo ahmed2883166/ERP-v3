@@ -374,7 +374,41 @@ def _log_movement(
     location=None,
     movement_date=None,
 ):
-    return StockMovement.objects.create(
+    with transaction.atomic():
+        movement = _create_movement_with_evidence(
+            company=company,
+            branch=branch,
+            product=product,
+            kind=kind,
+            quantity=quantity,
+            unit_cost=unit_cost,
+            source_type=source_type,
+            source_id=source_id,
+            created_by=created_by,
+            warehouse=warehouse,
+            location=location,
+            movement_date=movement_date,
+        )
+    return movement
+
+
+def _create_movement_with_evidence(
+    *,
+    company,
+    branch,
+    product,
+    kind,
+    quantity,
+    unit_cost,
+    source_type,
+    source_id,
+    created_by,
+    warehouse,
+    location,
+    movement_date,
+):
+    """إنشاء الحركة ودليل شريحتها في معاملة واحدة (M-083)."""
+    movement = StockMovement.objects.create(
         company=company,
         branch=branch,
         warehouse=warehouse,
@@ -388,6 +422,14 @@ def _log_movement(
         created_by=created_by,
         movement_date=_movement_date(movement_date),
     )
+    # دليل شريحة الاستلام (M-083): لأصناف المتوسط المرجح وحدها — FIFO
+    # يُثبت أصله بطبقاته. الكتابة داخل معاملة الحركة نفسها، ولا تغيّر
+    # كمية ولا تكلفة ولا قيدًا.
+    if resolve_cost_method(company, product) == "AVG":
+        from procurement.lot_trace import record_movement_evidence
+
+        record_movement_evidence(movement)
+    return movement
 
 
 def current_unit_cost(company, branch, product, warehouse=None) -> Decimal:

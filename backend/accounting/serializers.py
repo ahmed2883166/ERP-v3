@@ -118,6 +118,24 @@ class AccountingSettingsSerializer(CompanyScopedRelatedFieldsMixin, serializers.
     trip_expense_account_name = serializers.CharField(
         source="trip_expense_account.name_ar", read_only=True, default=None
     )
+    landed_cost_pending_account_code = serializers.CharField(
+        source="landed_cost_pending_account.code", read_only=True, default=None
+    )
+    landed_cost_pending_account_name = serializers.CharField(
+        source="landed_cost_pending_account.name_ar", read_only=True, default=None
+    )
+    landed_cost_rounding_account_code = serializers.CharField(
+        source="landed_cost_rounding_account.code", read_only=True, default=None
+    )
+    landed_cost_rounding_account_name = serializers.CharField(
+        source="landed_cost_rounding_account.name_ar", read_only=True, default=None
+    )
+    landed_cost_nonrecoverable_account_code = serializers.CharField(
+        source="landed_cost_nonrecoverable_account.code", read_only=True, default=None
+    )
+    landed_cost_nonrecoverable_account_name = serializers.CharField(
+        source="landed_cost_nonrecoverable_account.name_ar", read_only=True, default=None
+    )
 
     class Meta:
         model = AccountingSettings
@@ -142,6 +160,15 @@ class AccountingSettingsSerializer(CompanyScopedRelatedFieldsMixin, serializers.
             "trip_expense_account",
             "trip_expense_account_code",
             "trip_expense_account_name",
+            "landed_cost_pending_account",
+            "landed_cost_pending_account_code",
+            "landed_cost_pending_account_name",
+            "landed_cost_rounding_account",
+            "landed_cost_rounding_account_code",
+            "landed_cost_rounding_account_name",
+            "landed_cost_nonrecoverable_account",
+            "landed_cost_nonrecoverable_account_code",
+            "landed_cost_nonrecoverable_account_name",
             "default_payment_terms_days",
             "max_line_discount_pct",
             "logistics_payout_approval_threshold",

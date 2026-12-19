@@ -54,17 +54,30 @@ def _money(value) -> Decimal:
         raise ValidationError("المبلغ غير صحيح.") from exc
 
 
-def _reversal_date(value):
+def _reversal_date(value, *, not_before=None, label="تاريخ العكس"):
     """تاريخ تنفيذ العكس: اليوم افتراضيًا، لا تاريخ المستند الأصلي —
-    حركة العكس نقدية فعلية في فترة تنفيذها، وفترتها تُفحص عند الترحيل."""
+    حركة العكس نقدية فعلية في فترة تنفيذها، وفترتها تُفحص عند الترحيل.
+
+    M-042: لا يسبق تاريخ المستند الأصلي. عكس بتاريخ أقدم من المستند
+    يعيد كتابة فترة سابقة بأثر رجعي، وكان يُقبل بلا فحص. والافتراضي
+    (من غير تاريخ) لا يسبق المستند إن كان مؤرخًا في المستقبل.
+    """
     if value is None:
-        return timezone.localdate()
-    if isinstance(value, str):
+        resolved = timezone.localdate()
+        if not_before is not None and resolved < not_before:
+            resolved = not_before
+    elif isinstance(value, str):
         try:
-            return datetime.date.fromisoformat(value)
+            resolved = datetime.date.fromisoformat(value)
         except ValueError as exc:
-            raise ValidationError("تاريخ العكس غير صحيح.") from exc
-    return value
+            raise ValidationError(f"{label} غير صحيح.") from exc
+    else:
+        resolved = value
+    if not_before is not None and resolved < not_before:
+        raise ValidationError(
+            f"{label} ({fmt_date_ar(resolved)}) لا يسبق تاريخ المستند الأصلي ({fmt_date_ar(not_before)})."
+        )
+    return resolved
 
 
 def _validate_treasury_account(company, treasury_account):
@@ -440,7 +453,7 @@ def reverse_settlement(settlement_id, *, actor=None, reversal_date=None, branch=
     custody = Custody.objects.select_for_update().get(pk=settlement.custody_id)
     if custody.status == Custody.Status.REVERSED:
         raise ValidationError("العهدة معكوسة — لا يمكن عكس تسويتها.")
-    reversal_date = _reversal_date(reversal_date)
+    reversal_date = _reversal_date(reversal_date, not_before=settlement.settlement_date, label="تاريخ عكس التسوية")
 
     if settlement.expense_journal is not None:
         if settlement.expense_journal.status != JournalEntry.Status.POSTED:
@@ -512,7 +525,7 @@ def reverse_issue(custody_id, *, actor=None, reversal_date=None, branch=None) ->
         treasury_account=txn.treasury_account,
         kind=TreasuryTransaction.Kind.RECEIPT,
         amount=txn.amount,
-        transaction_date=_reversal_date(reversal_date),
+        transaction_date=_reversal_date(reversal_date, not_before=custody.issue_date, label="تاريخ عكس الصرف"),
         description=(f"عكس صرف عهدة {custody.employee.full_name_ar} (صرف بتاريخ {fmt_date_ar(custody.issue_date)})"),
         counterpart_account=resolve_tree_account(custody.company, CUSTODY_ROOT, custody.ledger_account),
         created_by=actor,
@@ -530,3 +543,194 @@ def reverse_issue(custody_id, *, actor=None, reversal_date=None, branch=None) ->
         label=f"عهدة {custody.employee.full_name_ar}",
     )
     return custody
+
+
+# -------------------------------------------------- مستحق الموظف وسداده (M-041)
+PAYROLL_PAYABLE_CODE = "2200"
+# وسم قيد سداد مستحق الموظف: به يُربط السداد بالتسوية (source_id = رقم
+# التسوية) ويُحسب المدفوع والمتبقي بلا عمود جديد على المستند.
+PAYABLE_PAYMENT_SOURCE = "custody_payable_payment"
+
+
+def _payable_paid_amount(settlement) -> Decimal:
+    """ما سُدّد من مستحق هذه التسوية (قيود السداد المرحّلة وحدها).
+
+    قيد سداد معكوس حالته REVERSED فلا يُحتسب — العكس يلغي السداد
+    فيعود المستحق كما كان.
+    """
+    from django.db.models import Sum
+
+    from accounting.models import JournalEntry, JournalLine
+
+    entry_ids = list(
+        JournalEntry.objects.filter(
+            company_id=settlement.company_id,
+            source_type=PAYABLE_PAYMENT_SOURCE,
+            source_id=str(settlement.pk),
+            status=JournalEntry.Status.POSTED,
+        ).values_list("id", flat=True)
+    )
+    if not entry_ids:
+        return ZERO
+    totals = JournalLine.objects.filter(entry_id__in=entry_ids, account__code=PAYROLL_PAYABLE_CODE).aggregate(
+        debit=Sum("debit"), credit=Sum("credit")
+    )
+    return _money((totals["debit"] or ZERO) - (totals["credit"] or ZERO))
+
+
+def employee_payable_outstanding(settlement) -> Decimal:
+    """المتبقي من مستحق الموظف على تسوية (بعد السداد الجزئي/الكلي)."""
+    if settlement.status != CustodySettlement.Status.POSTED:
+        return ZERO
+    return max(_money(settlement.payable_amount) - _payable_paid_amount(settlement), ZERO)
+
+
+def _payment_date(value, *, not_before):
+    if value is None:
+        resolved = clock_today()
+    elif isinstance(value, str):
+        try:
+            resolved = datetime.date.fromisoformat(value)
+        except ValueError as exc:
+            raise ValidationError("تاريخ السداد غير صحيح.") from exc
+    else:
+        resolved = value
+    if resolved < not_before:
+        raise ValidationError(
+            f"تاريخ السداد ({fmt_date_ar(resolved)}) أقدم من تاريخ التسوية ({fmt_date_ar(not_before)})."
+        )
+    if resolved > clock_today():
+        raise ValidationError(f"تاريخ السداد ({fmt_date_ar(resolved)}) مستقبلي.")
+    return resolved
+
+
+@transaction.atomic
+def pay_employee_payable(
+    settlement,
+    *,
+    treasury_account,
+    amount=None,
+    payment_date=None,
+    created_by=None,
+    branch=None,
+):
+    """سداد مستحق الموظف الناتج عن زيادة مصروفات عهدة (M-041).
+
+    كان المستحق يُقيَّد دائنًا على 2200 «مستحقات المرتبات» المجمّع بلا
+    ربط بسداد ولا كشف بالموظف: لا يُعرف كم دُفع ولمن، ولا يُغلق الرصيد
+    إلا بقيد يدوي. السداد هنا حركة خزينة (مدين 2200 / دائن الخزينة)
+    موسومة بمصدرها (source_id = رقم التسوية)، فتُحسب المدفوعات والمتبقي
+    لكل تسوية ولكل موظف.
+    """
+    settlement = (
+        CustodySettlement.objects.select_for_update()
+        .select_related("custody", "custody__employee", "company")
+        .get(pk=settlement.pk)
+    )
+    assert_custody_in_branch(settlement.custody, branch, label="تسوية عهدة")
+    outstanding = employee_payable_outstanding(settlement)
+    if outstanding <= 0:
+        raise ValidationError("لا مستحق للموظف على هذه التسوية — لا زيادة مصروفات أو سُدّد بالكامل.")
+    paid = outstanding if amount in (None, "") else _money(amount)
+    if paid <= 0:
+        raise ValidationError("مبلغ السداد يجب أن يكون أكبر من صفر.")
+    if paid > outstanding:
+        raise ValidationError(f"مبلغ السداد ({paid}) يتجاوز المستحق للموظف ({outstanding}).")
+    _validate_treasury_account(settlement.company, treasury_account)
+    _assert_treasury_matches_employee_branch(settlement.custody.employee, treasury_account)
+    event_date = _payment_date(payment_date, not_before=settlement.settlement_date)
+    employee = settlement.custody.employee
+    txn = post_treasury_transaction(
+        company=settlement.company,
+        treasury_account=treasury_account,
+        kind=TreasuryTransaction.Kind.PAYMENT,
+        amount=paid,
+        transaction_date=event_date,
+        description=(
+            f"سداد مستحق الموظف {employee.full_name_ar} من تسوية عهدة بتاريخ {fmt_date_ar(settlement.settlement_date)}"
+        ),
+        counterpart_account=get_or_create_account(settlement.company, PAYROLL_PAYABLE_CODE),
+        created_by=created_by,
+        journal_source_type=PAYABLE_PAYMENT_SOURCE,
+        journal_source_id=str(settlement.pk),
+    )
+    log_action(
+        user=created_by,
+        company=settlement.company,
+        action="post",
+        resource_type="custody_payable_payment",
+        object_id=settlement.pk,
+        label=f"سداد مستحق {employee.full_name_ar}",
+        details={
+            "amount": str(paid),
+            "outstanding_before": str(outstanding),
+            "journal_entry": txn.journal_entry.number,
+        },
+    )
+    return txn
+
+
+def custody_ledger(company, employee, *, branch=None) -> dict:
+    """كشف حساب العهدة لموظف واحد (M-041): كل عهدة وما عليها.
+
+    يجمع من المستندات لا من الأرصدة المجمّعة: المصروف المغطى، المرتجع
+    النقدي، العجز المحمّل، المستحق المترتب من الزيادة، المسدّد منه،
+    والمتبقي — فيظهر لكل موظف ما له وما عليه بلا قيد يدوي.
+    """
+    if employee.company_id != company.pk:
+        raise ValidationError("الموظف غير موجود في هذه الشركة.")
+    if branch is not None and employee.branch_id != branch.pk:
+        raise ValidationError("الموظف تابع لفرع آخر خارج نطاقك.")
+    rows = []
+    totals = {
+        "amount": ZERO,
+        "expenses": ZERO,
+        "returned": ZERO,
+        "shortage": ZERO,
+        "payable_accrued": ZERO,
+        "payable_paid": ZERO,
+        "payable_outstanding": ZERO,
+        "remaining": ZERO,
+    }
+    custodies = Custody.objects.filter(company=company, employee=employee).prefetch_related("settlements")
+    for custody in custodies.order_by("issue_date", "id"):
+        posted = [s for s in custody.settlements.all() if s.status == CustodySettlement.Status.POSTED]
+        expenses = sum((_money(s.covered_expense) for s in posted), ZERO)
+        returned = sum((_money(s.returned_amount) for s in posted), ZERO)
+        shortage = sum((_money(s.shortage_amount) for s in posted), ZERO)
+        accrued = sum((_money(s.payable_amount) for s in posted), ZERO)
+        paid = sum((_payable_paid_amount(s) for s in posted), ZERO)
+        outstanding = sum((employee_payable_outstanding(s) for s in posted), ZERO)
+        remaining = custody.remaining_balance
+        rows.append(
+            {
+                "custody": custody.pk,
+                "issue_date": custody.issue_date,
+                "amount": _money(custody.amount),
+                "status": custody.status,
+                "covered_expense": expenses,
+                "returned": returned,
+                "shortage": shortage,
+                "payable_accrued": accrued,
+                "payable_paid": paid,
+                "payable_outstanding": outstanding,
+                "remaining": remaining,
+            }
+        )
+        for key, value in (
+            ("amount", _money(custody.amount)),
+            ("expenses", expenses),
+            ("returned", returned),
+            ("shortage", shortage),
+            ("payable_accrued", accrued),
+            ("payable_paid", paid),
+            ("payable_outstanding", outstanding),
+            ("remaining", remaining),
+        ):
+            totals[key] += value
+    return {
+        "employee": employee.pk,
+        "employee_name": employee.full_name_ar,
+        "custodies": rows,
+        "totals": totals,
+    }

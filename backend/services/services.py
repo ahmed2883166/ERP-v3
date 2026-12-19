@@ -1167,6 +1167,18 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
         .prefetch_related("materials")
         .order_by("completed_at", "id")
     ):
+        # فلتر الفترة كان على الإيراد وحده؛ أمر منفّذ في فبراير كان يظهر
+        # في «غير المفوتر» داخل تقرير يناير. الفلتر هنا على تاريخ الإنجاز
+        # (ومعه تاريخ الأمر لو الأمر قديم بلا وقت إنجاز مسجّل) — M-104.
+        if date_from or date_to:
+            done_day = timezone.localtime(order.completed_at).date() if order.completed_at else None
+            done_day = done_day or order.scheduled_date or order.order_date
+            if done_day is None:
+                continue
+            if date_from and done_day < date_from:
+                continue
+            if date_to and done_day > date_to:
+                continue
         monthly = order.contract_id and order.contract.billing_mode == ServiceContract.BillingMode.MONTHLY
         # نفس قاعدة دورة الاشتراك: الأمر بمبلغ ثابت (> 0) تغطيه قيمة
         # الاشتراك، وأمر الاشتراك بلا مبلغ ثابت تُفوتر أجرة ساعاته صراحةً.
@@ -1230,12 +1242,78 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
             }
         )
 
+    # أعمار ذمم الخدمة: تقرير الإيراد يقول كم كسبنا ولا يقول من دفع
+    # ومن تأخر. الأعمار هنا على فواتير الخدمة المرحّلة وحدها (المبنية من
+    # أمر شغل أو دورة اشتراك)، بالمتبقي الفعلي بعد الإيصالات والمرتجعات
+    # وتخصيصات الدفعات المقدمة — نفس دالة المتبقي التي تستخدمها بقية
+    # التقارير، فلا رقم خاص بالخدمة يخالف كشف العميل (M-104).
+    from retail.services import invoice_remaining_for_allocation
+
+    aging_invoices = (
+        SalesInvoice.objects.filter(company=company, status=SalesInvoice.Status.POSTED)
+        .filter(Q(service_orders__isnull=False) | Q(service_billing_cycle__isnull=False))
+        .select_related("customer")
+        .distinct()
+    )
+    if branch is not None:
+        aging_invoices = aging_invoices.filter(Q(branch=branch) | Q(branch__isnull=True))
+    aging_buckets = {
+        "current": Decimal("0"),
+        "1-30": Decimal("0"),
+        "31-60": Decimal("0"),
+        "61-90": Decimal("0"),
+        "90+": Decimal("0"),
+    }
+    aging_rows = []
+    for invoice in aging_invoices.order_by("due_date", "invoice_date", "id"):
+        try:
+            remaining = invoice_remaining_for_allocation(company, invoice)
+        except ValueError:
+            continue
+        if remaining <= 0:
+            continue
+        due = invoice.due_date or invoice.invoice_date
+        days_overdue = (today - due).days
+        if days_overdue <= 0:
+            bucket = "current"
+        elif days_overdue <= 30:
+            bucket = "1-30"
+        elif days_overdue <= 60:
+            bucket = "31-60"
+        elif days_overdue <= 90:
+            bucket = "61-90"
+        else:
+            bucket = "90+"
+        aging_buckets[bucket] += remaining
+        aging_rows.append(
+            {
+                "invoice": invoice.pk,
+                "number": invoice.number,
+                "customer": invoice.customer.name if invoice.customer_id else None,
+                "invoice_date": str(invoice.invoice_date),
+                "due_date": str(due),
+                "days_overdue": days_overdue,
+                "bucket": bucket,
+                "remaining": str(_money(remaining)),
+            }
+        )
+    aging_total = sum(aging_buckets.values(), Decimal("0"))
+    aging = {
+        "as_of": str(today),
+        "buckets": [
+            {"bucket": key, "amount": str(_money(value))} for key, value in aging_buckets.items()
+        ],
+        "total": str(_money(aging_total)),
+        "invoices": aging_rows,
+    }
+
     total_revenue = sum((Decimal(row["revenue"]) for row in by_period), Decimal("0"))
     return {
         "total_revenue": str(_money(total_revenue)),
         "revenue_by_contract": by_contract,
         "revenue_by_customer": by_customer,
         "revenue_by_period": by_period,
+        "aging": aging,
         "open_by_technician": open_by_technician,
         "unassigned_open": unassigned_open,
         "unbilled_done": unbilled,

@@ -81,7 +81,7 @@ class TransitWarehouseTransferTests(TestCase):
         self.assertEqual(
             StockCostLayer.objects.get(warehouse=self.normal, product=self.product).unit_cost, Decimal("10")
         )
-        with self.assertRaisesMessage(ValueError, "معكوس بالفعل"):
+        with self.assertRaisesMessage(ValueError, "هذا المستند نفسه عكس"):
             reverse_warehouse_transfer(reversed_doc, created_by=self.user, reason="محاولة إنشاء رصيد عابر جديد")
 
     def test_linking_a_draft_to_a_legacy_document_does_not_bypass_the_transit_guard(self):

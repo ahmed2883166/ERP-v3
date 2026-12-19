@@ -205,7 +205,7 @@ class WarehouseTransferReversalTests(TestCase):
         _receive(self.company, self.branch, self.product, 4, 50, self.wh_a)
         transfer = self._transfer(4)
         reverse_warehouse_transfer(transfer, created_by=self.user, reason="خطأ")
-        with self.assertRaisesMessage(ValueError, "معكوس بالفعل"):
+        with self.assertRaisesMessage(ValueError, "معكوس بالكامل"):
             reverse_warehouse_transfer(transfer, created_by=self.user, reason="خطأ")
 
     def test_reversal_requires_posted_transfer(self):

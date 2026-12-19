@@ -21,6 +21,7 @@ from .models import (
     UNIT4,
     CustomsDeclaration,
     Shipment,
+    ShipmentCost,
     ShipmentLine,
     ShipmentSale,
     ShipmentSaleLine,
@@ -91,6 +92,21 @@ def _locked_shipment(shipment_id, company) -> Shipment:
 # ---------------------------------------------------------------- التكلفة
 
 
+def _assert_single_customs_duty(shipment: Shipment) -> None:
+    """الرسم الجمركي مصدره واحد: بند تكلفة أو بيان — لا الاثنان.
+
+    costs_total يجمع بنود التكلفة كلها بما فيها بند CUSTOMS، وcustoms_duty
+    يضيف رسم البيان فوقها. وجودهما معًا كان يُرسمل الرسم مرتين في
+    المخزون بلا تحذير (M-045).
+    """
+    duty = shipment.customs_duty
+    if duty > 0 and shipment.costs.filter(kind=ShipmentCost.Kind.CUSTOMS).exists():
+        raise ValueError(
+            "الرسم الجمركي مسجَّل مرتين: بند تكلفة «رسوم جمركية» وبيان جمركي برسم مستحق "
+            f"({duty}). احتفظ بواحد: احذف بند التكلفة واترك البيان، أو صفّر رسم البيان."
+        )
+
+
 def allocate_costs(shipment: Shipment, *, save: bool = True) -> dict:
     """توزيع التكاليف على بنود الشحنة وحساب تكلفة الوحدة الواقعة.
 
@@ -98,6 +114,16 @@ def allocate_costs(shipment: Shipment, *, save: bool = True) -> dict:
     التوزيع بنسبة قيمة البند (أو بالكمية حسب اختيار الشحنة)، والباقي من
     التقريب على آخر بند حتى يساوي مجموع التوزيع التكلفة الكلية بالقرش.
     """
+    # شحنة مستلمة: قيمتها الواقعة مُرحّلة في المخزون بقيد الاستلام.
+    # إعادة التوزيع بعدها كانت تكتب landed_unit_cost و landed_total من
+    # جديد بلا أي قيد، فيصير رقم الشحنة غير رقم دفتر المخزون و1200.
+    # التصحيح بعد الاستلام بتسوية قيمة موثقة لا بإعادة توزيع صامتة.
+    if shipment.received_at is not None:
+        raise ValueError(
+            "شحنة مستلمة: لا إعادة توزيع للتكاليف — التكلفة الواقعة مُرحّلة في المخزون بقيد الاستلام. "
+            "صحّح القيمة بتسوية قيمة موثقة بدل إعادة التوزيع."
+        )
+    _assert_single_customs_duty(shipment)
     lines = list(shipment.lines.select_related("product").order_by("id"))
     if not lines:
         raise ValueError("أضف بندًا واحدًا على الأقل للشحنة قبل توزيع التكلفة.")
@@ -529,6 +555,8 @@ def post_customs_declaration(declaration_id, *, company, actor=None, branch_scop
             raise ValueError("البيان الجمركي يُعتمد قبل استلام الشحنة — الشحنة استُلمت بالفعل.")
         if declaration.vat_amount < 0 or declaration.duty_amount < 0:
             raise ValueError("مبالغ البيان الجمركي لا تكون سالبة.")
+        # رسم البيان مع بند تكلفة CUSTOMS = الرسم مرتين في التكلفة الواقعة.
+        _assert_single_customs_duty(declaration.shipment)
 
         duty = money(declaration.duty_amount)
         vat_amount = money(declaration.vat_amount)

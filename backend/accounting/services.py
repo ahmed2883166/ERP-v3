@@ -321,6 +321,7 @@ DEFAULT_CHART = [
     ("1300", "مصروفات مدفوعة مقدمًا", ChartOfAccount.Kind.ASSET),
     ("2000", "الموردون — ذمم دائنة", ChartOfAccount.Kind.LIABILITY),
     ("2100", "ضريبة مستحقة", ChartOfAccount.Kind.LIABILITY),
+    ("2105", "شيكات صادرة مستحقة", ChartOfAccount.Kind.LIABILITY),
     ("3000", "رأس المال", ChartOfAccount.Kind.EQUITY),
     ("3100", "رصيد افتتاحي", ChartOfAccount.Kind.EQUITY),
     ("3200", "أرباح مرحلة", ChartOfAccount.Kind.EQUITY),
@@ -498,6 +499,8 @@ _KNOWN_ACCOUNTS = {
     # الفرع غير متوازنة (والشركة متوازنة لأن القيد على 1200 وحده).
     "1900": ("حساب جاري بين الفروع", ChartOfAccount.Kind.ASSET),
     "2020": ("بضاعة مستلمة لم تُفوتر", ChartOfAccount.Kind.LIABILITY),
+    # بند 44: الشيك الصادر المؤجل يُدان به المورد ويُقيَّد الوسيط حتى التحصيل.
+    "2105": ("شيكات صادرة مستحقة", ChartOfAccount.Kind.LIABILITY),
     "5100": ("فروقات التكلفة المعيارية", ChartOfAccount.Kind.EXPENSE),
     "5200": ("فروقات جرد المخزون", ChartOfAccount.Kind.EXPENSE),
     "5700": ("شطب أدوية مصروفة", ChartOfAccount.Kind.EXPENSE),

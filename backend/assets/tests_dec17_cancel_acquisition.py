@@ -68,6 +68,16 @@ class CancelAssetAcquisitionTests(TestCase):
         )
         seed_asset_categories(self.company)
         self.category = AssetCategory.objects.get(company=self.company, code="equipment")
+        # مفيش حساب افتراضي في الكود: الفئة تربط حساباتها الخمسة هنا.
+        for field, code in (
+            ("asset_account", "1400"),
+            ("accumulated_depreciation_account", "1410"),
+            ("depreciation_expense_account", "6400"),
+            ("disposal_gain_account", "4210"),
+            ("disposal_loss_account", "6401"),
+        ):
+            setattr(self.category, field, get_account(self.company, code))
+        self.category.save()
 
     def _acquired_asset(self):
         accounts = resolve_asset_accounts(self.company, category=self.category)

@@ -3558,6 +3558,14 @@ export interface AssetCategory {
   id: number;
   code: string;
   name_ar: string;
+  /** شجرة التصنيفات: الفئة الأعلى (null للجذر). */
+  parent?: number | null;
+  /** مسار الشجرة كاملًا: «سيارات / سيارات ركوب». */
+  path_label?: string;
+  /** فيها فئات فرعية ⇒ تجميع فقط، ما تختارش كأصل. */
+  has_children?: boolean;
+  /** حسابات موروثة من فئة أعلى: {الحقل: {code, name_ar, from_name}}. */
+  inherited_accounts?: Record<string, { code: string; name_ar: string; from_name: string }>;
   is_active?: boolean;
   /** حسابات الفئة الخمسة — الأصل يرثها وقت الإنشاء. */
   asset_account?: number | null;

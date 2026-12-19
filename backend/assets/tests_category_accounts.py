@@ -39,17 +39,18 @@ class AssetCategoryAccountsTests(AssetsTestBase):
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(len(resp.data["missing_accounts"]), 5)
 
-    def test_missing_default_account_is_clear_error_and_creates_nothing(self):
-        # فئة بلا حسابات + دليل بلا حساب الإهلاك الافتراضي: رسالة واضحة،
-        # ولا يُنشأ الحساب تلقائيًا في شجرة العميل.
-        category = self._category("other")
-        ChartOfAccount.objects.filter(company=self.company, code="6400").delete()
+    def test_missing_category_account_is_clear_error_and_creates_nothing(self):
+        # مفيش حساب افتراضي مكتوب في الكود: فئة جذر بلا حسابات (ولا وارثة)
+        # ترفض تسجيل أصل برسالة تسمّي الحساب، ولا يُنشأ حساب في دليل الشركة.
+        from assets.models import AssetCategory
+
+        lonely = AssetCategory.objects.create(company=self.company, code="lonely", name_ar="فئة بلا حسابات")
+        before = ChartOfAccount.objects.filter(company=self.company).count()
         resp = self.client.post(
             f"/api/assets/assets/?company={self.company.id}",
             {
                 "branch": self.branch.id,
-                "category": category.id,
-                "name_ar": "أصل بلا حساب",
+                "category": lonely.id,
                 "acquisition_date": "2027-01-01",
                 "original_cost": "1000",
                 "salvage_value": "0",
@@ -58,8 +59,8 @@ class AssetCategoryAccountsTests(AssetsTestBase):
             format="json",
         )
         self.assertEqual(resp.status_code, 400, resp.content)
-        self.assertIn("مصروف الإهلاك", str(resp.data))
-        self.assertFalse(ChartOfAccount.objects.filter(company=self.company, code="6400").exists())
+        self.assertIn("حساب الأصل", str(resp.data))
+        self.assertEqual(ChartOfAccount.objects.filter(company=self.company).count(), before)
 
     def test_category_update_syncs_inherited_assets_only(self):
         category = self._category("equipment")
@@ -125,7 +126,6 @@ class AssetCategoryAccountsTests(AssetsTestBase):
             {
                 "branch": self.branch.id,
                 "category": self._category().id,
-                "name_ar": "أصل بحساب صريح",
                 "acquisition_date": "2027-01-01",
                 "original_cost": "5000",
                 "salvage_value": "0",

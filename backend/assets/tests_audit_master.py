@@ -37,7 +37,8 @@ class AssetMasterDataAuditTests(AssetsTestBase):
         self.assertEqual(event.user, self.user)
         self.assertIn(data["code"], event.label)
         snapshot = event.details["snapshot"]
-        self.assertEqual(snapshot["name_ar"], "معدة اختبار")
+        # الاسم مولّد من الشجرة: مسار الفئة + الكود.
+        self.assertIn(data["code"], snapshot["name_ar"])
         self.assertEqual(snapshot["status"], Asset.Status.ACTIVE)
         self.assertEqual(snapshot["useful_life_months"], 12)
 
@@ -53,7 +54,7 @@ class AssetMasterDataAuditTests(AssetsTestBase):
         self.assertEqual(event.user, self.user)
         self.assertEqual(event.company, self.company)
         self.assertIn(data["code"], event.label)
-        self.assertEqual(event.details["snapshot"]["name_ar"], "معدة اختبار")
+        self.assertIn(data["code"], event.details["snapshot"]["name_ar"])
 
     def test_refused_delete_of_acquired_asset_writes_no_event(self):
         data = self._create_asset()
@@ -68,7 +69,7 @@ class AssetMasterDataAuditTests(AssetsTestBase):
         data = self._create_asset()
         resp = self.client.patch(
             f"/api/assets/assets/{data['id']}/?company={self.company.id}",
-            {"name_ar": "معدة مطوّرة", "location": "المخزن ب", "custodian": "أحمد الشاعر"},
+            {"distinguisher": "لوحة 999", "location": "المخزن ب", "custodian": "أحمد الشاعر"},
             format="json",
         )
         self.assertEqual(resp.status_code, 200, resp.content)
@@ -79,10 +80,11 @@ class AssetMasterDataAuditTests(AssetsTestBase):
         self.assertEqual(event.user, self.user)
         self.assertEqual(event.company, self.company)
         self.assertIn(data["code"], event.label)
-        self.assertIn("معدة مطوّرة", event.label)
+        self.assertIn("لوحة 999", event.label)
 
         changes = {row["field"]: (row["old"], row["new"]) for row in event.details["changes"]}
-        self.assertEqual(changes["name_ar"], ("معدة اختبار", "معدة مطوّرة"))
+        # الاسم مولّد: تغيير التمييز بيعيد التسمية، والتدقيق بيسجّل الفرق.
+        self.assertIn("لوحة 999", changes["name_ar"][1])
         self.assertEqual(changes["location"], ("", "المخزن ب"))
         self.assertEqual(changes["custodian"], ("", "أحمد الشاعر"))
 
@@ -90,7 +92,7 @@ class AssetMasterDataAuditTests(AssetsTestBase):
         data = self._create_asset()
         resp = self.client.patch(
             f"/api/assets/assets/{data['id']}/?company={self.company.id}",
-            {"name_ar": "معدة اختبار"},
+            {"location": ""},
             format="json",
         )
         self.assertEqual(resp.status_code, 200, resp.content)
@@ -108,7 +110,10 @@ class AssetMasterDataAuditTests(AssetsTestBase):
         events = self._updates(data["id"])
         self.assertEqual(events.count(), 2)
         self.assertEqual([row["field"] for row in events[0].details["changes"]], ["custodian"])
-        category_change = events[1].details["changes"][0]
+        # تغيير الفئة بيعيد توليد الاسم، فيظهر معه name_ar في نفس الحدث.
+        changes = {row["field"]: row for row in events[1].details["changes"]}
+        self.assertIn("name_ar", changes)
+        category_change = changes["category"]
         self.assertEqual(category_change["field"], "category")
         self.assertEqual(category_change["new"], vehicle.pk)
         self.assertEqual(Asset.objects.get(pk=data["id"]).category_id, vehicle.pk)

@@ -2532,6 +2532,9 @@ class PayrollLiabilitySettlementViewSet(HrAuditMixin, BranchScopedMixin, Company
         "partial_update": ("hr", "edit"),
         "destroy": ("hr", "delete"),
         "available_balance": HR_PAYROLL_READ,
+        # شاشة التسويات بتقرأ `dues` قبل أي إدخال — بلا مفتاح هنا كان الـ
+        # permission_map بيرفضها 403 حتى للـadmin فتظهر الشاشة فاضية.
+        "dues": HR_PAYROLL_READ,
         "reverse": ("hr", "reverse"),
     }
 

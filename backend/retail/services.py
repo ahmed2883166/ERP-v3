@@ -4946,7 +4946,10 @@ def sales_invoice_settlements(invoice):
         receipt = row.receipt
         cheque = cheques.get(receipt.pk)
         if cheque is not None:
-            settled_on = cheque.cleared_at.date() if cheque.cleared_at else receipt.receipt_date
+            # `cleared_at` مخزَّن UTC؛ `.date()` عليه يعطي تاريخ UTC لا تاريخ
+            # القاهرة — شيك حُرِّر بعد منتصف الليل بقليل كان يظهر بتاريخ الأمس
+            # في كشف الفاتورة (وكان بيوقع تستات نافذة ١٢–٢ فجرًا كل يوم).
+            settled_on = timezone.localtime(cheque.cleared_at).date() if cheque.cleared_at else receipt.receipt_date
             rows.append(
                 {
                     "source": "cheque",

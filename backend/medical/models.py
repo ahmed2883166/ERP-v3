@@ -309,6 +309,13 @@ class PrescriptionLine(models.Model):
         help_text="سعر بيع الوحدة وقت الصرف — تُفوتر به الروشتة وإن تغيّر سعر المنتج بعدها؛ فارغ للسطور المصروفة قبل إضافة الحقل.",
     )
     dispensed = models.BooleanField("تم الصرف من المخزون", default=False)
+    # تشغيلات صُرفت بلا أي طبقة تكلفة (بيانات قديمة أو استلام خارج محرك
+    # التكلفة): تُستهلك من طبقات المخزن العامة مع تسجيل التشغيلة هنا، فلا
+    # يمرّ الصرف صامتًا. نفس قاعدة المقاولات (batch_layers_missing).
+    batch_layers_missing = models.JSONField("تشغيلات بلا طبقات تكلفة", default=list, blank=True)
+    # نفس الحالة كعلم بولياني: JSONField مالوش lookup للطول في Django،
+    # فالفلاتر والعدّاد محتاجين عمودًا بسيطًا قابلًا للفهرسة.
+    has_missing_batch_layers = models.BooleanField("صُرف بتشغيلة بلا طبقات", default=False, db_index=True)
     external = models.BooleanField("دواء خارجي (يشتريه المريض من الخارج)", default=False)
 
     class Meta:

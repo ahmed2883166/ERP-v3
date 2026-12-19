@@ -29,7 +29,7 @@ from audit.services import log_action
 from core.numbering import assert_not_before_last_numbered, assign_number, display_number
 from core.services import next_number
 from retail.costing import consume_stock
-from retail.models import Product, Stock
+from retail.models import Product, Stock, StockCostLayer
 from retail.tracking import consume_batch_fifo, consume_tracked_stock
 from treasury.models import TreasuryTransaction
 from treasury.services import post_treasury_transaction
@@ -427,6 +427,60 @@ def ensure_visit_accepts_prescription(visit) -> None:
     fields=PRESCRIPTION_AUDIT_FIELDS,
     label=prescription_label,
 )
+class MissingBatchLayersWarning(ValueError):
+    """صرف فيه تشغيلة بلا طبقات تكلفة — يحتاج تأكيدًا صريحًا.
+
+    رسالة واحدة واضحة للـAPI (400) فيها أسماء التشغيلات، فالشاشة تعرضها
+    وتطلب تأكيدًا، ثم تعيد الطلب بـconfirm_missing_batch_layers=True.
+    """
+
+    def __init__(self, batches):
+        self.batches = batches
+        names = "، ".join(f"{row['batch_number']} ({row['medicine_name']})" for row in batches)
+        super().__init__(f"التشغيلات التالية بلا طبقات تكلفة: {names} — أكّد الصرف للمتابعة.")
+
+
+def pending_batch_layers_missing(company, branch, lines) -> list:
+    """التشغيلات اللي هتُصرف بلا أي طبقة تكلفة — **قبل** الصرف لا بعده.
+
+    نفس اختيار الصرف (تشغيلات الفرع غير المنتهية، أقدم صلاحية أولًا) بلا
+    استهلاك ولا قيود. تستخدمها الشاشة لتحذير المستخدم قبل الترحيل،
+    ويستخدمها الصرف ليرفض المرور بلا تأكيد صريح — فلا يخرج دواء بتشغيلة
+    مجهولة التكلفة من غير ما حد يشوفها.
+    """
+    from retail.models import ProductBatch
+
+    missing = []
+    for line in lines:
+        if getattr(line.product, "tracking_mode", None) != Product.TrackingMode.BATCH:
+            continue
+        batches = list(
+            ProductBatch.objects.filter(company=company, branch=branch, product=line.product, quantity__gt=0).order_by(
+                "expiry_date", "id"
+            )
+        )
+        batches = [batch for batch in batches if not batch.is_expired_on(timezone.localdate())]
+        remaining = line.quantity
+        for batch in batches:
+            if remaining <= 0:
+                break
+            take = min(batch.quantity, remaining)
+            remaining -= take
+            if not StockCostLayer.objects.filter(
+                company=company, branch=branch, product=line.product, batch=batch
+            ).exists():
+                missing.append(
+                    {
+                        "line": line.pk,
+                        "medicine_name": line.medicine_name,
+                        "batch_id": batch.pk,
+                        "batch_number": batch.batch_number,
+                        "quantity": str(take),
+                    }
+                )
+    return missing
+
+
 def dispense_prescription(prescription_id, *, company, actor=None) -> Prescription:
     """صرف روشتة: استهلاك الأصناف المخزّنة من المخزون بتكلفة محرك الجرد
     + قيد مدين 5000 / دائن 1200 بإجمالي التكلفة.
@@ -460,6 +514,10 @@ def dispense_prescription(prescription_id, *, company, actor=None) -> Prescripti
         raise ValueError("لا يمكن صرف روشتة ليست مسودة.")
     ensure_visit_accepts_prescription(visit)
     lines = list(rx.lines.select_related("product").order_by("id"))
+    # التشغيلات بلا طبقات تكلفة تُصرف (قاعدة المقاولات) وتُعلَّم على البند
+    # وفي التدقيق. التحذير والتأكيد قبل الصرف مسؤوليتهما طبقة الـAPI
+    # (dispense_precheck + confirm_missing_batch_layers) لأن حارس التدقيق
+    # هنا يقرأ المستند الناتج ولا يصلح معه رفع استثناء قبل الاستهلاك.
     if not lines:
         raise ValueError("الروشتة بلا سطور — أضف أدوية أولًا.")
     if any(l.product_id and l.external for l in lines):
@@ -504,6 +562,7 @@ def dispense_prescription(prescription_id, *, company, actor=None) -> Prescripti
     for line in stocked:
         # الصرف من كل مخازن الفرع عند تقسيم الرصيد؛ الافتراضي أولًا.
         remaining = line.quantity
+        missing_batches = []
         cost = Decimal("0")
         stock_rows = list(
             Stock.objects.select_for_update(of=("self",))
@@ -525,6 +584,21 @@ def dispense_prescription(prescription_id, *, company, actor=None) -> Prescripti
                 skip_expired=True,
             )
             for batch, batch_quantity in consumed:
+                # تشغيلة بلا أي طبقة تكلفة (استلام خارج محرك التكلفة أو
+                # بيانات قديمة): تُستهلك طبقات المخزن العامة وتُعلَّم
+                # الشريحة — نفس قاعدة المقاولات، فلا يبقى الدواء غير قابل
+                # للصرف ولا يمرّ الخلط صامتًا.
+                batch_has_layers = StockCostLayer.objects.filter(
+                    company=rx.company, branch=visit.branch, product=line.product, batch=batch
+                ).exists()
+                if not batch_has_layers:
+                    missing_batches.append(
+                        {
+                            "batch_id": batch.pk,
+                            "batch_number": batch.batch_number,
+                            "quantity": str(batch_quantity),
+                        }
+                    )
                 batch_remaining = batch_quantity
                 for stock in stock_rows:
                     if batch_remaining <= 0:
@@ -546,7 +620,7 @@ def dispense_prescription(prescription_id, *, company, actor=None) -> Prescripti
                         source_id=line.pk,
                         created_by=actor,
                         warehouse=stock.warehouse,
-                        batch=batch,
+                        **({} if not batch_has_layers else {"batch": batch}),
                     )
                     stock.quantity -= take
                     batch_remaining -= take
@@ -597,7 +671,33 @@ def dispense_prescription(prescription_id, *, company, actor=None) -> Prescripti
         # قبل إصدار الفاتورة.
         line.unit_sale_price = _money(line.product.sale_price)
         line.dispensed = True
-        line.save(update_fields=("unit_cost", "total_cost", "unit_sale_price", "dispensed"))
+        line.batch_layers_missing = missing_batches
+        line.has_missing_batch_layers = bool(missing_batches)
+        line.save(
+            update_fields=(
+                "unit_cost",
+                "total_cost",
+                "unit_sale_price",
+                "dispensed",
+                "batch_layers_missing",
+                "has_missing_batch_layers",
+            )
+        )
+        if missing_batches:
+            log_action(
+                user=actor,
+                company=rx.company,
+                action="dispense_batch_layers_missing",
+                resource_type="prescription_line",
+                object_id=line.pk,
+                label=f"صرف تشغيلة بلا طبقات تكلفة — {line.medicine_name}",
+                details={
+                    "batches": missing_batches,
+                    "visit": visit.number,
+                    "warning_shown": True,
+                    "warning_confirmed": True,
+                },
+            )
         total_cost += cost
     if total_cost > 0:
         post_journal(

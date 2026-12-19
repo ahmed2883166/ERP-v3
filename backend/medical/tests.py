@@ -191,7 +191,16 @@ class MedicalBase(TestCase):
         return resp.data
 
     def _dispense(self, rx_id):
-        resp = self.client.post(f"/api/medical/prescriptions/{rx_id}/dispense/", {}, format="json")
+        """صرف من الـAPI، مع تأكيد تحذير التشغيلات بلا طبقات تكلفة.
+
+        الصرف بيرد 409 لو فيه تشغيلة بلا طبقات؛ الشاشة تعرض الأسماء
+        وتعيد الطلب بتأكيد — الاختبارات اللي مش بتقيس التحذير نفسه
+        بتأكّد زي المستخدم بالظبط.
+        """
+        url = f"/api/medical/prescriptions/{rx_id}/dispense/"
+        resp = self.client.post(url, {}, format="json")
+        if resp.status_code == 409:
+            resp = self.client.post(url, {"confirm_missing_batch_layers": True}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         return resp.data
 

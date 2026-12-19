@@ -665,10 +665,15 @@ def _mask_partner_money(hide):
     return value
 
 
-def _export_rows(entity_key, company, branch=None, hide_partner_money=False):
+def _export_rows(entity_key, company, branch=None, hide_partner_money=False, hide_salary=False):
     """صفوف التصدير: (العناوين، صفوف القيم) — نفس حقول الاستيراد."""
     defn = entity_def(entity_key)
-    headers = [f["label_ar"] for f in defn["fields"]]
+    fields = defn["fields"]
+    if entity_key == "employees" and hide_salary:
+        # عمود الراتب يخص مشاهدي المرتبات (بند 18/12 LM-003): التصدير يبقى
+        # متاحًا بصلاحية العرض، بلا أرقام أجور.
+        fields = [f for f in fields if f["key"] != "basic_salary"]
+    headers = [f["label_ar"] for f in fields]
     rows = []
     if entity_key == "products":
         qs = Product.objects.filter(company=company).select_related("category")
@@ -706,18 +711,18 @@ def _export_rows(entity_key, company, branch=None, hide_partner_money=False):
             qs = qs.filter(branch=branch)
         qs = qs.select_related("department", "position")
         for e in qs:
-            rows.append(
-                [
-                    e.code,
-                    e.full_name_ar,
-                    e.department.name_ar if e.department else "",
-                    e.position.name_ar if e.position else "",
-                    e.phone,
-                    e.email,
-                    e.hire_date,
-                    e.basic_salary,
-                ]
-            )
+            row = [
+                e.code,
+                e.full_name_ar,
+                e.department.name_ar if e.department else "",
+                e.position.name_ar if e.position else "",
+                e.phone,
+                e.email,
+                e.hire_date,
+            ]
+            if not hide_salary:
+                row.append(e.basic_salary)
+            rows.append(row)
     return headers, rows
 
 
@@ -745,9 +750,15 @@ def _workbook_cell(value):
     return value
 
 
-def export_workbook(entity_key, company, branch=None, hide_partner_money=False):
+def export_workbook(entity_key, company, branch=None, hide_partner_money=False, hide_salary=False):
     """ملف Excel ببيانات الكيان الحالية — داخل نطاق الفرع المطلوب."""
-    headers, rows = _export_rows(entity_key, company, branch=branch, hide_partner_money=hide_partner_money)
+    headers, rows = _export_rows(
+        entity_key,
+        company,
+        branch=branch,
+        hide_partner_money=hide_partner_money,
+        hide_salary=hide_salary,
+    )
     return build_workbook(headers, rows)
 
 

@@ -58,6 +58,11 @@ COUNTRY_PACKS = {
             "max_base": "45000",
             "employee_rate": "9.75",
             "employer_rate": "11.75",
+            # الأخطار المهنية ٢%: حدها الأدنى 1500 للخاضعين للمعاش (GOSI FAQ10)،
+            # و400 لغير الخاضعين فقط (حزمة المقيمين أدناه).
+            "hazard_rate": "2",
+            "hazard_min_base": "1500",
+            "hazard_max_base": "45000",
         },
         # إصدار الحزمة الأساسية (شريحة المعاش تُحسب بتاريخ الدورة لا هنا).
         "insurance_version": "2026-01-01",
@@ -67,6 +72,9 @@ COUNTRY_PACKS = {
             "max_base": "45000",
             "employee_rate": "0",
             "employer_rate": "2",
+            "hazard_rate": "2",
+            "hazard_min_base": "400",
+            "hazard_max_base": "45000",
         },
         # لا أنواع عقود معرّفة للسعودية بعد: شاشة قرار الزيادة لا تعرض
         # فلتر نوع العقد لشركة سعودية، ولا تُقبل فيها أنواع مصرية. تُضاف
@@ -155,6 +163,16 @@ def pack_insurance_config(country, is_saudi_national=True, on_date=None, is_new_
         config["employer_rate"] = str(Decimal(pension) + Decimal("2") + Decimal("0.75"))  # معاش + أخطار + ساند
         return config
     return dict(pack["insurance"])
+
+
+def insurance_uses_live_pack(country):
+    """هل يقرأ محرك الاحتساب حزمة التأمينات الحية بدل إعدادات الشركة المخزنة؟
+
+    السعودية: النسب تتبع جنسية الموظف وشريحة المعاش بتاريخ الدورة، فيقرأ
+    المحرك الحزمة لحظة الاحتساب ولا يقرأ configuration الشركة. مصر: إعدادات
+    الشركة المخزنة هي المرجع (الحزمة تُنسخ وقت البذر ويُنبَّه عند تغيّرها).
+    """
+    return country == "SA"
 
 
 def insurance_pack_version(country):

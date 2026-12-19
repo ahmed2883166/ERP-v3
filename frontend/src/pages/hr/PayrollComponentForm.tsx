@@ -49,7 +49,9 @@ const EMPTY_FORM: ComponentForm = {
   base: "basic",
   formula: "",
   default_value: "0",
-  affects_taxable_base: false,
+  // الاستحقاق يدخل الوعاء الضريبي افتراضيًا (بند M-047): بند أُضيف بلا
+  // تحديد كان يخرج من وعاء ضريبة كسب العمل بصمت. الإعفاء يُلغى صراحةً.
+  affects_taxable_base: true,
   affects_insurance_base: false,
   pay_during_unpaid_leave: false,
   is_active: true,
@@ -217,6 +219,9 @@ function PayrollComponentForm({
   const changeKind = (kind: string) => {
     setForm((prev) => {
       const next = { ...prev, kind };
+      // العلم يخص الاستحقاقات وحدها: استحقاق جديد يبدأ خاضعًا للضريبة،
+      // والاستقطاع/حصة صاحب العمل بلا أثر ضريبي على الموظف.
+      next.affects_taxable_base = kind === "earning";
       if (kind !== "employer_share") {
         if (kind === "earning") next.payable_account = "";
         else next.expense_account = "";
@@ -422,8 +427,14 @@ function PayrollComponentForm({
           <input
             type="checkbox"
             checked={form.affects_taxable_base}
+            disabled={form.kind !== "earning"}
             onChange={(e) => setF("affects_taxable_base", e.target.checked)}
           />
+          <small className="muted">
+            {form.kind === "earning"
+              ? "الاستحقاق يدخل وعاء ضريبة كسب العمل افتراضيًا؛ ألغِ العلامة للبدل المعفى فقط."
+              : "لا يخص إلا الاستحقاقات — الاستقطاع وحصة صاحب العمل لا يدخلان وعاء الموظف الضريبي."}
+          </small>
         </label>
         <label className="field">
           <span>يؤثر في أجر التأمين</span>

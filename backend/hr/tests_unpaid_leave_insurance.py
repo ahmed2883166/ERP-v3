@@ -57,7 +57,8 @@ class UnpaidLeaveInsuranceTests(TestCase):
     def _leave(self, start, end, days):
         resp = self.client.post(
             "/api/hr/leave-requests/",
-            {"employee": self.employee.pk, "kind": "unpaid", "start_date": start, "end_date": end, "days": days},
+            # عدد الأيام مشتق من أيام العمل (M-062): لا يُرسل رقم مخالف.
+            {"employee": self.employee.pk, "kind": "unpaid", "start_date": start, "end_date": end},
             format="json",
         )
         self.assertEqual(resp.status_code, 201, resp.content)
@@ -116,8 +117,9 @@ class UnpaidLeaveInsuranceTests(TestCase):
         self.assertEqual(totals["6210"][0], Decimal("937.50"))
         self.assertEqual(totals["1156"][0], Decimal("937.50"))
         self.assertEqual(totals["2210"][1], Decimal("2975.00"), "الالتزام للمصلحة كامل دائمًا")
-        # صافي = 5,000 (نصف الراتب) − 1,100 (حصة الموظف) = 3,900
-        self.assertEqual(totals["2200"][1], Decimal("3900.00"))
+        # أيام الخصم أيام عمل (بند M-061): 13 يومًا من 26، فالراتب 5,666.67
+        # لا نصفه، وصافي = 5,666.67 − 1,100 (حصة الموظف) = 4,566.67
+        self.assertEqual(totals["2200"][1], Decimal("4566.67"))
 
     def test_open_debt_is_recovered_from_the_next_payroll(self):
         self._leave("2027-06-01", "2027-06-30", "30")

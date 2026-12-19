@@ -19,6 +19,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from core.permissions import branch_from_request, can_view_all_branches, company_from_request
+from permissions.services import user_has_permission_in_request
 
 from .services import (
     entities_list,
@@ -240,6 +241,8 @@ class ExportView(APIView):
             # الشريك كيان على مستوى الشركة، فأرقامه المالية (رصيد افتتاحي/حد
             # ائتمان) تخص الشركة كلها — تُصدَّر فارغة لمن لا يملك كل الفروع.
             hide_partner_money=not can_view_all_branches(request.user, company),
+            # راتب الموظف في التصدير لمشاهدي المرتبات وحدهم (بند 18/12 LM-003).
+            hide_salary=not user_has_permission_in_request(request, company, "hr", "view_payroll"),
         )
         # تصدير ملف بيانات كيان أثرٌ يُسأل عنه بعدين: من نزّل رواتب/أرصدة
         # ومتى. كان التصدير بلا أي سطر في سجل التدقيق.

@@ -362,7 +362,8 @@ class LeaveSpanningYearTests(HrTestBase):
 
     def test_leave_spanning_year_end_is_approved_per_year_share(self):
         employee = self._employee()
-        # 15 يوم عمل من 20 ديسمبر إلى 10 يناير: 10 أيام في 2026 و5 في 2027.
+        # 20 ديسمبر ← 10 يناير: 19 يوم عمل بلا الجُمَع (25 ديسمبر، 1 و8 يناير)،
+        # والعدد مشتق على الخادم (M-062) لا مكتوبًا في الطلب.
         resp = self.client.post(
             "/api/hr/leave-requests/",
             {
@@ -370,7 +371,6 @@ class LeaveSpanningYearTests(HrTestBase):
                 "kind": "annual",
                 "start_date": "2026-12-20",
                 "end_date": "2027-01-10",
-                "days": "15",
             },
             format="json",
         )

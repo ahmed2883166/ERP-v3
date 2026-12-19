@@ -458,7 +458,9 @@ class PayrollCycleTests(HrTestBase):
         self.assertEqual(resp.data["installments_created"], 12)
         loan = EmployeeLoan.objects.get(pk=loan_id)
         self.assertEqual(loan.outstanding_balance, Decimal("12000"))
-        cycle_id = self._cycle()
+        # M-050: أول قسط يستحق بعد شهر من الصرف (2027-02-01)، فلا قسط في دورة
+        # يناير. القسط يُخصم في الدورة اللي تاريخ استحقاقه جواها — فبراير.
+        cycle_id = self._cycle(period=(datetime.date(2027, 2, 1), datetime.date(2027, 2, 28)), payment="2027-03-05")
         resp = self.client.post(
             f"/api/hr/payroll-cycles/{cycle_id}/calculate/",
             {},

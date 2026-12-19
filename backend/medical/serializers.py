@@ -2,6 +2,7 @@ from django.db import transaction
 from django.utils import timezone
 from rest_framework import serializers
 
+from core.clock import today as clock_today
 from core.serializers import CompanyScopedRelatedFieldsMixin
 
 from core.permissions import company_from_request, write_branch_from_request
@@ -214,7 +215,7 @@ class AppointmentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
                 raise serializers.ValidationError(str(exc)) from exc
         # M-079: لا حجز جديد في يوم ماضٍ (ساعة سابقة من اليوم نفسه مسموحة:
         # تسجيل مريض حاضر متأخرًا واقع). التعديل مسموح لتصحيح موعد قائم.
-        if self.instance is None and start is not None and start.date() < timezone.localdate():
+        if self.instance is None and start is not None and start.date() < clock_today():
             raise serializers.ValidationError({"appointment_date": "لا يُحجز موعد في يوم ماضٍ."})
         return attrs
 

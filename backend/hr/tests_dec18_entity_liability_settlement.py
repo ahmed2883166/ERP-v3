@@ -10,6 +10,7 @@ from decimal import Decimal
 from django.core.exceptions import ValidationError
 
 from accounting.services import get_account, post_journal
+from core.clock import today as clock_today
 from hr.models import PayrollLiabilitySettlement
 from hr.services import payroll_entity_dues, reverse_liability_settlement, settle_entity_liability
 from hr.tests import HrTestBase
@@ -81,13 +82,15 @@ class EntityLiabilitySettlementTests(HrTestBase):
         self.assertEqual(PayrollLiabilitySettlement.objects.filter(cycle__isnull=True).count(), 0)
 
     def test_future_settlement_date_refused(self):
+        # «مستقبلي» يُقاس على ساعة التست (TEST_TODAY) لا على اليوم الحقيقي:
+        # كان TODAY+3 وهو ماضٍ بالنسبة لساعة الاختبار فلا يُرفض.
         with self.assertRaisesMessage(ValidationError, "مستقبلي"):
             settle_entity_liability(
                 company=self.company,
                 treasury_account=self.cash,
                 liability="tax",
                 amount=Decimal("500"),
-                settlement_date=TODAY + datetime.timedelta(days=3),
+                settlement_date=clock_today() + datetime.timedelta(days=3),
                 created_by=self.user,
             )
 

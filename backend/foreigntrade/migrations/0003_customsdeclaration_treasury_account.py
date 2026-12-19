@@ -6,7 +6,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("foreigntrade", "0001_initial"),
+        ("foreigntrade", "0002_shipment_sale_warehouse"),
         ("treasury", "0013_transfer_foreign_amount"),
     ]
 

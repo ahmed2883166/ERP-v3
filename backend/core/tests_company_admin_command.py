@@ -110,46 +110,53 @@ class CreateCompanyAdminTests(TestCase):
         self.assertFalse(get_user_model().objects.filter(username=USERNAME).exists())
 
 
-class RaisingStream:
-    """تدفق يرفض أي حرف غير ASCII — كونسول ويندوز بصفحة cp1252.
-
-    نفس السلوك المقاس على الجهاز: الطباعة العربية ترفع UnicodeEncodeError.
-    """
-
-    def __init__(self):
-        self.text = ""
-
-    def write(self, text):
-        text.encode("ascii")  # يرفع UnicodeEncodeError على العربي
-        self.text += text
-
-    def flush(self):
-        pass
-
-
 class SurvivesNonAsciiStdoutTests(TestCase):
     def test_command_finishes_and_creates_the_company(self):
-        """بدون الحماية كان الأمر يسقط بعد إنشاء الشركة، فيظهر التثبيت فاشلًا."""
-        stream = RaisingStream()
-        stdin = StringIO(PASSWORD + "\n")
-        with patch("sys.stdin", stdin):
-            call_command(
-                "create_company_admin",
-                company_name="شركة التحقق",
-                currency_code="EGP",
-                country="EG",
-                activities="",
-                admin_username=USERNAME,
-                admin_email="verify_owner@localhost",
-                admin_first_name="",
-                admin_password_file="",
-                no_self_approval_block=False,
-                stdout=stream,
-            )
+        """كونسول ويندوز بصفحة cp1252: الطباعة العربية كانت تُسقِط الأمر بعد الإنشاء.
+
+        الاختبار يمشي نفس مسار الجهاز بالحرف: تدفق حقيقي بترميز ascii وسياسة
+        أخطاء صارمة (زي cp1252)، ثم `_reconfigure_streams()` — اللي بيندا
+        في manage.py قبل أي أمر — ثم الأمر يكتب عليه. من غير النداء ده
+        الكتابة العربية بترفع UnicodeEncodeError، وده اللي كان بيخلي
+        المثبّت يقول «فشل» بعد ما الشركة والمدير يكونوا اتسجلوا فعلًا.
+        """
+        import sys
+        from io import BytesIO, TextIOWrapper
+
+        import manage
+
+        raw = BytesIO()
+        stream = TextIOWrapper(raw, encoding="ascii", errors="strict", newline="")
+        originals = (sys.stdout, sys.stderr)
+        try:
+            sys.stdout = stream
+            sys.stderr = TextIOWrapper(BytesIO(), encoding="ascii", errors="strict", newline="")
+            with self.assertRaises(UnicodeEncodeError):
+                stream.write("شركة")  # الحالة اللي على الجهاز قبل الإصلاح
+            manage._reconfigure_streams()
+            stdin = StringIO(PASSWORD + "\n")
+            with patch("sys.stdin", stdin):
+                call_command(
+                    "create_company_admin",
+                    company_name="شركة التحقق",
+                    currency_code="EGP",
+                    country="EG",
+                    activities="",
+                    admin_username=USERNAME,
+                    admin_email="verify_owner@localhost",
+                    admin_first_name="",
+                    admin_password_file="",
+                    no_self_approval_block=False,
+                    stdout=stream,
+                )
+            stream.flush()
+        finally:
+            sys.stdout, sys.stderr = originals
         self.assertTrue(Company.objects.exists(), "الشركة لم تُنشأ")
         user = get_user_model().objects.get(username=USERNAME)
         self.assertFalse(user.is_superuser)
-        self.assertIn(USERNAME, stream.text)
+        written = raw.getvalue().decode("ascii", errors="replace")
+        self.assertIn(USERNAME, written)
 
 
 class StreamGuardTests(TestCase):

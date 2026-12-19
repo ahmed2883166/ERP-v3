@@ -10,7 +10,7 @@ import datetime
 from decimal import Decimal
 
 from hr.models import EmployeeInsuranceEvent
-from hr.services import _insurance_rates, insurance_base_for_period
+from hr.services import insurance_base_for_period
 from hr.tests import HrTestBase
 
 APRIL_2027 = (datetime.date(2027, 4, 1), datetime.date(2027, 4, 30))
@@ -31,9 +31,7 @@ class InsuranceCapPerSegmentTests(HrTestBase):
     def test_the_cap_applies_to_each_segment_before_weighting(self):
         employee = self._insured()
         self._raise_to(employee, "30000")
-        base = insurance_base_for_period(
-            employee, *APRIL_2027, min_base=Decimal("2700"), max_base=Decimal("16700")
-        )
+        base = insurance_base_for_period(employee, *APRIL_2027, min_base=Decimal("2700"), max_base=Decimal("16700"))
         # 15 يومًا × 10,000 (تحت السقف) + 15 يومًا × 16,700 (مقصوص) ÷ 30
         self.assertEqual(base, Decimal("13350.0000"))
 
@@ -46,9 +44,7 @@ class InsuranceCapPerSegmentTests(HrTestBase):
 
     def test_a_single_segment_is_capped_as_before(self):
         employee = self._insured(wage="30000")
-        base = insurance_base_for_period(
-            employee, *APRIL_2027, min_base=Decimal("2700"), max_base=Decimal("16700")
-        )
+        base = insurance_base_for_period(employee, *APRIL_2027, min_base=Decimal("2700"), max_base=Decimal("16700"))
         self.assertEqual(base, Decimal("16700.0000"))
 
     def test_the_payroll_cycle_uses_the_capped_prorated_base(self):

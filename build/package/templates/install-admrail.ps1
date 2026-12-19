@@ -275,42 +275,50 @@ try {
         if (-not [string]::IsNullOrWhiteSpace($CurrencyCode)) { $companyArgs += @("--currency-code", $CurrencyCode) }
         if (-not [string]::IsNullOrWhiteSpace($Country)) { $companyArgs += @("--country", $Country) }
         if (-not [string]::IsNullOrWhiteSpace($Activities)) { $companyArgs += @("--activities", $Activities) }
-        # كلمة السر على المدخل القياسي، لا على سطر الأوامر.
-        # الترميز مثبَّت هنا: أنابيب Windows PowerShell 5.1 بتستخدم $OutputEncoding،
-        # ولو كان ASCII كلمة السر غير الإنجليزية بتوصل "?"، ولو كان Unicode بتوصل
-        # بNUL بين الحروف — والهاش بيتعمل على اللي وصل، فيدخل العميل بكلمة السر
-        # الحقيقية ويفشل. ما نسيبش ده لإعداد الجهاز.
-        $createArgs = @($manage, "create_company_admin") + $companyArgs
-        $createRun = Invoke-Python $python $createArgs -StandardInput ($AdminPassword + "`n")
-        if ($createRun.Code -ne 0) {
-            Fail ("تعذّر إنشاء الشركة ومديرها (exit " + $createRun.Code + "): " + $createRun.Output.Trim())
-        }
-        # تحقق من الهاش نفسه: اللي اتخزن لازم يطابق كلمة السر اللي عندنا. من غير
-        # الفحص ده، حساب بكلمة سر مختلفة بيعدّي التثبيت ويظهر كفشل دخول عند العميل.
-        # الاسم يُمرَّر في متغيّر بيئة لا مدموجًا في الكود: اسم فيه تنصيص أو شرطة مائلة يكسر بايثون.
+        # كلمة السر تمرّ في ملف مؤقت بترميز UTF-8 بلا BOM، لا على سطر الأوامر ولا
+        # على الأنبوب. رن 50456213002 أثبت إن الهاش المخزَّن طابق اللي وصل على
+        # stdin ومطابقش اللي في متغيّر البيئة — يعني الأنبوب بيغيّر البايتات.
+        # الملف بيتكتب من نفس المتغيّر بترميز صريح، فمفيش طبقة تانية تغيّر حاجة،
+        # وبيتحذف في finally مهما حصل.
         if ([string]::IsNullOrWhiteSpace($AdminUsername)) {
             Fail "اسم مدير الشركة فاضي — التثبيت مش هيكمل. ضع AdminUsername=... في install-answer.ini."
         }
         # كود التحقق بلا أي تنصيص مزدوج: PowerShell على ويندوز بتمرّر وسائط
         # الأوامر الخارجية بقواعد تنصيص خاصة، والتنصيص المزدوج جوّه وسيط -c
-        # بيوصل مشوّه فيقع بايثون بـSyntaxError. اسم المستخدم في متغيّر بيئة،
-        # وكلمة السر على المدخل القياسي.
+        # بيوصل مشوّه فيقع بايثون بـSyntaxError. الاسم والمسار في متغيّرات بيئة.
         $verifyCode = @'
-import os, sys
+import os
 from django.contrib.auth import get_user_model
-password = sys.stdin.readline().rstrip(chr(10) + chr(13))
+with open(os.environ.get('ERP_VERIFY_PWFILE', ''), encoding='utf-8') as handle:
+    text = handle.read()
+password = text.splitlines()[0] if text.splitlines() else ''
 username = os.environ.get('ERP_VERIFY_USERNAME', '')
 user = get_user_model().objects.filter(username=username).first()
 print('PASSWORD-CHECK:' + ('OK' if (user is not None and user.check_password(password)) else 'FAIL'))
-if os.environ.get('ERP_PW_DIAG') == '1':
-    print('PW-HASH:' + __import__('hashlib').sha256(password.encode()).hexdigest()[:16])
+print('PW-HASH:' + __import__('hashlib').sha256(password.encode()).hexdigest()[:16])
 '@
-        $env:ERP_VERIFY_USERNAME = $AdminUsername
+        $pwFile = Join-Path ([System.IO.Path]::GetTempPath()) ("erp-admin-pw-" + [guid]::NewGuid().ToString("N") + ".txt")
         try {
-            $verifyRun = Invoke-Python $python @((Join-Path $AppRoot "backend\manage.py"), "shell", "-c", $verifyCode) -StandardInput ($AdminPassword + "`n")
+            [System.IO.File]::WriteAllText($pwFile, $AdminPassword, (New-Object System.Text.UTF8Encoding($false)))
+            $createArgs = @($manage, "create_company_admin") + $companyArgs + @("--admin-password-file", $pwFile)
+            $createRun = Invoke-Python $python $createArgs
+            if ($createRun.Code -ne 0) {
+                Fail ("تعذّر إنشاء الشركة ومديرها (exit " + $createRun.Code + "): " + $createRun.Output.Trim())
+            }
+            # تحقق من الهاش نفسه: اللي اتخزن لازم يطابق كلمة السر اللي عندنا. من غير
+            # الفحص ده، حساب بكلمة سر مختلفة بيعدّي التثبيت ويظهر كفشل دخول عند العميل.
+            $env:ERP_VERIFY_USERNAME = $AdminUsername
+            $env:ERP_VERIFY_PWFILE = $pwFile
+            try {
+                $verifyRun = Invoke-Python $python @((Join-Path $AppRoot "backend\manage.py"), "shell", "-c", $verifyCode)
+            } finally {
+                Remove-Item Env:\ERP_VERIFY_USERNAME -ErrorAction SilentlyContinue
+                Remove-Item Env:\ERP_VERIFY_PWFILE -ErrorAction SilentlyContinue
+            }
         } finally {
-            Remove-Item Env:\ERP_VERIFY_USERNAME -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $pwFile -Force -ErrorAction SilentlyContinue
         }
+        if ($env:ERP_INSTALL_DIAGNOSTICS -eq "1") { Say ("خرج التحقق: " + $verifyRun.Output.Trim()) }
         if ($verifyRun.Code -ne 0) {
             Fail ("تعذّر التحقق من كلمة سر المدير (exit " + $verifyRun.Code + "): " + $verifyRun.Output.Trim())
         }

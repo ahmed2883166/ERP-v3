@@ -14,7 +14,7 @@ import datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from django.db import transaction
-from django.db.models import Count, Q, Sum
+from django.db.models import Count, Max, Q, Sum
 from django.utils import timezone
 
 from accounting.services import get_or_create_account, post_journal, reverse_journal
@@ -117,6 +117,22 @@ def cancel_contract(contract_id, actor=None) -> ServiceContract:
     return contract
 
 
+def _first_unbilled_day(contract) -> datetime.date | None:
+    """أول يوم غير مفوترة فترته على العقد: آخر يوم في آخر دورة لها فاتورة سارية + يوم.
+
+    الدورة الملغاة أو المعكوسة أو التي حُذفت مسودتها لا تحجز فترتها —
+    فتُعدّ غير مفوترة ويجوز أن تبدأ منها فترة التجديد.
+    """
+    last_end = (
+        ServiceBillingCycle.objects.filter(contract=contract)
+        .exclude(status=ServiceBillingCycle.Status.CANCELLED)
+        .filter(sales_invoice__isnull=False)
+        .exclude(sales_invoice__status=SalesInvoice.Status.REVERSED)
+        .aggregate(last=Max("period_end"))["last"]
+    )
+    return last_end + datetime.timedelta(days=1) if last_end is not None else None
+
+
 @transaction.atomic
 def renew_contract(contract_id, *, start_date=None, price=None, end_date=None, actor=None) -> ServiceContract:
     """تجديد عقد بسعر جديد: عقد جديد يبدأ بعد نهاية القديم، والقديم ينتهي.
@@ -135,13 +151,26 @@ def renew_contract(contract_id, *, start_date=None, price=None, end_date=None, a
         raise ValueError("لا يُجدَّد عقد مسودة أو ملغي أو منتهٍ بتسوية.")
     if contract.renewals.exists():
         raise ValueError("هذا العقد جُدِّد بالفعل — عدّل العقد الجديد بدل تجديد مزدوج.")
-    new_start = start_date
-    if isinstance(new_start, str):
-        new_start = datetime.date.fromisoformat(new_start)
-    if new_start is None:
+    requested_start = start_date
+    if isinstance(requested_start, str):
+        requested_start = datetime.date.fromisoformat(requested_start)
+    # التجديد يبدأ من أول فترة غير مفوترة: آخر يوم مفوتر على العقد القديم
+    # + يوم. بلا ذلك كان تجديد في منتصف شهر مفوتر (أو الافتراضي بعد نهاية
+    # عقد ينتهي في منتصف الشهر) يولّد دورة للشهر نفسه على العقد الجديد من
+    # تاريخ البدء إلى نهاية الشهر — فيُفوتر الشهر مرتين على فاتورتين.
+    first_unbilled = _first_unbilled_day(contract)
+    if requested_start is not None and first_unbilled is not None and requested_start < first_unbilled:
+        raise ValueError(
+            f"الفترة حتى {first_unbilled - datetime.timedelta(days=1)} مفوترة بالفعل على العقد القديم — "
+            f"ابدأ التجديد من {first_unbilled} بدل {requested_start}."
+        )
+    if requested_start is None:
         if contract.end_date is None:
             raise ValueError("العقد بلا تاريخ انتهاء — حدّد تاريخ بداية التجديد.")
-        new_start = contract.end_date + datetime.timedelta(days=1)
+        requested_start = contract.end_date + datetime.timedelta(days=1)
+        if first_unbilled is not None and requested_start < first_unbilled:
+            requested_start = first_unbilled
+    new_start = requested_start
     if isinstance(end_date, str):
         end_date = datetime.date.fromisoformat(end_date)
     new_price = contract.price if price in (None, "") else Decimal(str(price))
@@ -174,7 +203,9 @@ def renew_contract(contract_id, *, start_date=None, price=None, end_date=None, a
         created_by=actor,
     )
     update_fields = ["updated_at"]
-    if contract.end_date is None or contract.end_date != old_end:
+    # نهاية القديم لا تُمَدّ: عقد انتهى في منتصف شهر (١٠ ديسمبر) وبداية
+    # التجديد صارت أول الشهر التالي لا تعيد نهايته إلى ٣١ ديسمبر.
+    if contract.end_date is None or contract.end_date > old_end:
         contract.end_date = old_end
         update_fields.append("end_date")
     # العقد القديم ينتهي: لا يبقى نشطًا بعد بداية الجديد وفترته انتهت.
@@ -245,6 +276,10 @@ def terminate_contract(contract_id, *, termination_date, reason="", actor=None) 
     credit_note = None
     if settlement > 0:
         credit_note = _credit_note_for_cycle(invoice, settlement, termination_date, actor=actor, reason=reason)
+    # دورات الأشهر التالية المولَّدة قبل الإنهاء: تُلغى وتُعكس فاتورتها
+    # المرحّلة أو تُحذف مسودتها — وإلا بقيت إيرادًا وذمة مقابل خدمة لن
+    # تُقدَّم، وتوليدها التالي يجدها «قائمة» فلا يصلح الشهر ولا ينتبه أحد.
+    cancelled_cycles = _cancel_cycles_after(contract, termination_date, actor=actor)
     contract.status = ServiceContract.Status.TERMINATED
     contract.termination_date = termination_date
     if contract.end_date is None or contract.end_date > termination_date:
@@ -261,16 +296,86 @@ def terminate_contract(contract_id, *, termination_date, reason="", actor=None) 
             "termination_date": str(termination_date),
             "settlement": str(settlement),
             "credit_note": credit_note.pk if credit_note is not None else None,
+            "cancelled_cycles": cancelled_cycles,
             "reason": reason or "",
         },
     )
-    return {"contract": contract, "settlement": settlement, "credit_note": credit_note}
+    return {
+        "contract": contract,
+        "settlement": settlement,
+        "credit_note": credit_note,
+        "cancelled_cycles": cancelled_cycles,
+    }
+
+
+def _cancel_cycles_after(contract, termination_date, *, actor=None) -> list:
+    """إلغاء دورات فوترة تبدأ بعد تاريخ الإنهاء وعكس/حذف فاتورتها.
+
+    الإنهاء كان يقفل العقد ويترك دورات الأشهر التالية التي وُلّدت قبل
+    الإنهاء (وفاتورتها قد تكون مرحّلة) كما هي: إيراد وذمة على العميل
+    مقابل خدمة لن تُقدَّم. الدورة المرحّلة تُعكس (فتتحرر أوامرها وتُلغى
+    دورتها)، والمسودة تُحذف بنفس مسار حذف مسودات فواتير الخدمة.
+    """
+    from retail.services import delete_sales_invoice_draft, reverse_sales_invoice
+
+    cancelled = []
+    cycles = list(
+        ServiceBillingCycle.objects.select_for_update()
+        .filter(contract=contract, period_start__gt=termination_date)
+        .exclude(status=ServiceBillingCycle.Status.CANCELLED)
+        .order_by("period_start")
+    )
+    for cycle in cycles:
+        invoice = cycle.sales_invoice
+        label = f"{cycle.period_start:%Y-%m}"
+        if invoice is not None:
+            if invoice.status == SalesInvoice.Status.POSTED:
+                try:
+                    reverse_sales_invoice(
+                        invoice,
+                        created_by=actor,
+                        reason=f"إنهاء عقد خدمة {contract.title} بتاريخ {termination_date}",
+                    )
+                except ValueError as exc:
+                    raise ValueError(
+                        f"دورة {label} بعد تاريخ الإنهاء فاتورتها مرحّلة ولا يمكن عكسها ({exc}) — "
+                        "سوِّ الفاتورة (اعكس إيصالاتها/مرتجعاتها) ثم أعد الإنهاء."
+                    ) from exc
+            elif invoice.status == SalesInvoice.Status.DRAFT:
+                delete_sales_invoice_draft(invoice, created_by=actor)
+            else:
+                raise ValueError(
+                    f"دورة {label} بعد تاريخ الإنهاء فاتورتها «{invoice.get_status_display()}» — "
+                    "لا تُلغى ولا تُعكس؛ احذفها أو ارفض اعتمادها ثم أعد الإنهاء."
+                )
+            cycle.refresh_from_db()
+        if cycle.status != ServiceBillingCycle.Status.CANCELLED:
+            cycle.status = ServiceBillingCycle.Status.CANCELLED
+            cycle.sales_invoice = None
+            cycle.save(update_fields=["status", "sales_invoice", "updated_at"])
+        cancelled.append(cycle.pk)
+    return cancelled
+
+
+def _collection_treasury_for(invoice):
+    """خزينة تحصيل الفاتورة: المختارة عليها، وإلا خزينة آخر دفعة عليها."""
+    if invoice.treasury_account_id:
+        return invoice.treasury_account
+    from retail.models import SalesPayment
+
+    payment = (
+        SalesPayment.objects.filter(invoice=invoice, treasury_account__isnull=False)
+        .select_related("treasury_account")
+        .order_by("-id")
+        .first()
+    )
+    return payment.treasury_account if payment is not None else None
 
 
 def _credit_note_for_cycle(invoice, amount, credit_date, *, actor=None, reason=""):
     """إشعار دائن على فاتورة دورة خدمة: مرتجع بند خدمة بقيمة الجزء غير المستخدم."""
     from retail.models import SalesReturn, SalesReturnLine
-    from retail.services import compute_return_totals, post_sales_return
+    from retail.services import compute_return_totals, invoice_remaining_for_allocation, post_sales_return
 
     line = invoice.lines.filter(product__is_service=True).first() or invoice.lines.first()
     if line is None:
@@ -305,6 +410,22 @@ def _credit_note_for_cycle(invoice, amount, credit_date, *, actor=None, reason="
             "total",
         ]
     )
+    # النقد يخرج فقط لما الفاتورة مسدَّدة بالكامل من خزينة نقدية: عندها
+    # لا ذمة تتحمّل الإشعار، فبلا خزينة كان 1100 يُدائن بكامل المبلغ بلا
+    # حركة نقد — ذمة عميل سالبة وخزينة مبالغ فيها بنفس المبلغ. فاتورة
+    # ما زال عليها متبقٍّ يُخصم الإشعار من ذمتها أولًا (بلا نقد)، وفاتورة
+    # محصَّلة تحويلًا بنكيًا لا تُرد تلقائيًا من الدرج — التسوية اليدوية.
+    treasury = _collection_treasury_for(invoice)
+    from treasury.models import TreasuryAccount
+
+    if treasury is not None and treasury.kind == TreasuryAccount.Kind.CASH:
+        outstanding = max(Decimal("0"), invoice_remaining_for_allocation(invoice.company, invoice))
+        if outstanding <= 0:
+            from retail.services import _sales_return_cash_collected
+
+            if _sales_return_cash_collected(invoice.company, credit) >= credit.total:
+                credit.treasury_account = treasury
+                credit.save(update_fields=["treasury_account"])
     return post_sales_return(credit, created_by=actor)
 
 
@@ -1045,6 +1166,12 @@ def generate_billing_cycle(contract_id, *, period_day=None, invoice_date=None, a
     if isinstance(period_day, str):
         period_day = datetime.date.fromisoformat(period_day)
     start, end, amount = _cycle_period(contract, period_day)
+    # عقد أُنهي بتاريخ: لا دورة تمتد بعده — الإنهاء يقفل الخدمة ولا يُفوتر
+    # زمن بعدها (الإنهاء نفسه يلغي دورات ما بعد التاريخ هذه).
+    if contract.termination_date is not None and end > contract.termination_date:
+        raise ValueError(
+            f"فترة الفوترة ({start} — {end}) تمتد بعد تاريخ إنهاء العقد ({contract.termination_date}) — لا تُولَّد دورة لها."
+        )
     # دورة لفترة لم تبدأ بعد: إيراد وذمة قبل الاستحقاق إن رُحّلت المسودة،
     # ودورة تحجز فترة شهرها فلا تُعاد بياناتها عند استحقاقها.
     today = timezone.localdate()

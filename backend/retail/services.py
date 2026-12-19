@@ -467,6 +467,17 @@ def sales_return_net_amount(sales_return) -> Decimal:
     return sales_return.total
 
 
+def _invoice_outstanding_for_return(company, sales_return) -> Decimal:
+    """المستحق الفعلي على الفاتورة الأصلية قبل ترحيل هذا المرتجع (أرضية 1100)."""
+    invoice = sales_return.sales_invoice if sales_return.sales_invoice_id else None
+    if invoice is None:
+        return Decimal("0")
+    try:
+        return max(Decimal("0"), Decimal(str(invoice_remaining_for_allocation(company, invoice))))
+    except Exception:  # noqa: BLE001 - فاتورة بلا بيانات كافية: لا أرضية معروفة
+        return max(Decimal("0"), Decimal(str(invoice.total or 0)))
+
+
 def sales_return_ar_amount(sales_return) -> Decimal:
     """نصيب المرتجع من 1100: صافيه ناقص الجزء المردود نقدًا.
 
@@ -4245,20 +4256,28 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
             )
     if ar_decrease != 0:
         if ar_decrease > 0:
-            # المرتجع إشعار دائن على الذمة: 1100 يُخفَّض بقيمته كاملة، ثم
-            # الكاش الخارج يقفل منه ما حُصّل فعلًا فقط. الزيادة رصيد للعميل
-            # عندنا ⇒ دفعة مقدمة (2140)، لا ذمة مدينة على 1100.
-            journal_lines.append({"account": get_account(company, "1100"), "credit": ar_decrease})
+            # المرتجع إشعار دائن على الذمة. 1100 يُخفَّض بمقدار المستحق
+            # الفعلي فقط — **أرضية صفر**: إشعار أكبر من المستحق (فاتورة
+            # مسدّدة، أو تسوية بلا خزينة) كان يجعل 1100 سالبًا، والزيادة
+            # رصيد للعميل عندنا ⇒ 2140 لا ذمة مدينة.
             cash_part = cash_refund
             collected = _sales_return_cash_collected(company, sales_return)
             settle_ar = min(cash_part, max(collected, Decimal("0")))
             overpaid = cash_part - settle_ar
+            outstanding = _invoice_outstanding_for_return(company, sales_return)
+            ar_credit = min(ar_decrease, outstanding + settle_ar)
+            customer_credit = (ar_decrease - ar_credit).quantize(CENT, rounding=ROUND_HALF_UP)
+            journal_lines.append({"account": get_account(company, "1100"), "credit": ar_credit})
             # نصيب الذمة يُخزَّن على المستند (انظر refund_ar_amount).
-            sales_return.refund_ar_amount = (ar_decrease - settle_ar).quantize(CENT, rounding=ROUND_HALF_UP)
+            sales_return.refund_ar_amount = (ar_decrease - settle_ar - customer_credit).quantize(
+                CENT, rounding=ROUND_HALF_UP
+            )
             if settle_ar:
                 journal_lines.append({"account": get_account(company, "1100"), "debit": settle_ar})
             if overpaid:
                 journal_lines.append({"account": get_account(company, "2140"), "debit": overpaid})
+            if customer_credit:
+                journal_lines.append({"account": get_account(company, "2140"), "credit": customer_credit})
             if cash_part:
                 journal_lines.append({"account": refund_account, "credit": cash_part})
         else:

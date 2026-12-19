@@ -189,6 +189,7 @@ class ServiceContractViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
                 "settlement": str(result["settlement"]),
                 "credit_note": result["credit_note"].pk if result["credit_note"] is not None else None,
                 "credit_note_number": result["credit_note"].number if result["credit_note"] is not None else None,
+                "cancelled_cycles": result["cancelled_cycles"],
             }
         )
 

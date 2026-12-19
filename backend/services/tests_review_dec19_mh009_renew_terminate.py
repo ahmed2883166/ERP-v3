@@ -96,12 +96,23 @@ class TerminateContractTests(ServicesBase):
         credit = SalesReturn.objects.get(pk=resp.data["credit_note"])
         self.assertEqual(credit.status, SalesReturn.Status.POSTED)
         self.assertEqual(credit.sales_invoice_id, invoice.pk)
-        # ديسمبر ٣١ يومًا: مستخدم ١٩، غير مستخدم ١٢ ⇒ 3100 × 12/31 = 1200.
-        self.assertEqual(Decimal(resp.data["settlement"]), Decimal("1200.00"))
-        self.assertEqual(credit.subtotal, Decimal("1200.00"))
+        # التسوية بالتناسب على أيام الفترة — تُحسب من «اليوم» لا من رقم
+        # ثابت: الرقم المكتوب (1200) كان صحيحًا في ١٩ ديسمبر وحده ويكسر
+        # في كل يوم بعده.
+        period_start = self.today.replace(day=1)
+        next_month = (period_start + datetime.timedelta(days=32)).replace(day=1)
+        days_in_period = (next_month - period_start).days
+        used_days = (self.today - period_start).days + 1
+        unused_days = days_in_period - used_days
+        expected = (Decimal("3100") * Decimal(unused_days) / Decimal(days_in_period)).quantize(Decimal("0.01"))
+        self.assertEqual(Decimal(resp.data["settlement"]), expected)
+        self.assertEqual(credit.subtotal, expected)
         self.assertEqual(Decimal(resp.data["settlement"]), credit.subtotal)
         # الذمة تنخفض بقيمة الإشعار الدائن.
-        self.assertEqual(invoice_remaining_for_allocation(self.company, invoice), Decimal("1900.00"))
+        self.assertEqual(
+            invoice_remaining_for_allocation(self.company, invoice),
+            (Decimal("3100") - expected).quantize(Decimal("0.01")),
+        )
 
     def test_termination_requires_posted_cycle_invoice(self):
         contract = self.make_contract(

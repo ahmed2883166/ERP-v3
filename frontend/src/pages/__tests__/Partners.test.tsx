@@ -74,7 +74,11 @@ describe("PartnersPage — الرصيد الافتتاحي", () => {
 
   it("حقل الرصيد الافتتاحي معطّل في وضع التعديل، وحفظ التعديل لا يرسله", async () => {
     await renderAndEdit();
-    const inputs = screen.getAllByLabelText(/الرصيد الافتتاحي/);
+    // حقل الرصيد الافتتاحي الرقمي فقط: التاريخ المجاور (تاريخ الرصيد
+    // الافتتاحي) يحمل نفس النص في اسمه المعروف، فلا يُخلط بالرصيد.
+    const inputs = screen
+      .getAllByLabelText(/الرصيد الافتتاحي/)
+      .filter((el) => el.getAttribute("type") === "number");
     // الأول نموذج العملاء (وضع التعديل) — معطّل؛ الثاني نموذج الموردين — مفعّل.
     expect(inputs[0]).toBeDisabled();
     expect(inputs[1]).not.toBeDisabled();
@@ -82,6 +86,9 @@ describe("PartnersPage — الرصيد الافتتاحي", () => {
     await waitFor(() => expect(apiPut).toHaveBeenCalled());
     const payload = vi.mocked(apiPut).mock.calls[0][1] as Record<string, unknown>;
     expect(payload).not.toHaveProperty("opening_balance");
+    // تاريخ الرصيد الافتتاحي لا يُرسل في التعديل أيضًا: تعديله من هنا
+    // يتجاوز إجراء «تعديل الرصيد الافتتاحي» الذي يسجل السبب في التدقيق.
+    expect(payload).not.toHaveProperty("opening_date");
   });
 
   it("تعديل الرصيد الافتتاحي ينادي إجراء adjust-opening-balance بالجسم الصحيح", async () => {

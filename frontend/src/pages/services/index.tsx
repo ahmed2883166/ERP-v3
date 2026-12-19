@@ -53,6 +53,9 @@ interface ServiceContract {
   price: string;
   hourly_rate: string;
   tax_rate: string;
+  // عملة العقد (MH-096): الفاتورة والأمر يرثانها، فخدمة بالدولار لا تُفوتر بالجنيه.
+  currency: number | null;
+  currency_code?: string;
   billing_day: number;
   status: string;
   status_display: string;
@@ -252,6 +255,14 @@ export function ServiceContractsPage() {
     () => apiGet(`/core/branches/?company=${companyId ?? 0}`),
     [companyId],
   );
+  // عملات الشركة غير الأساسية: العقد بعملة أجنبية يرثها أمره وفاتورته.
+  const currencies = useLoad<{
+    base_currency: { id: number; code: string; name_ar: string };
+    currencies: { id: number; code: string; name_ar: string }[];
+  }>(
+    () => apiGet(`/currency/list/?company=${companyId ?? 0}`),
+    [companyId],
+  );
 
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebouncedValue(search);
@@ -283,6 +294,8 @@ export function ServiceContractsPage() {
     price: "0",
     hourly_rate: "0",
     tax_rate: "0",
+    // عملة العقد: فارغة = عملة الشركة الأساسية (MH-096).
+    currency: "",
     billing_day: "1",
     notes: "",
   });
@@ -343,6 +356,7 @@ export function ServiceContractsPage() {
       price: "0",
       hourly_rate: "0",
       tax_rate: "0",
+      currency: "",
       billing_day: "1",
       notes: "",
     });
@@ -366,6 +380,7 @@ export function ServiceContractsPage() {
       price: contract.price,
       hourly_rate: contract.hourly_rate,
       tax_rate: contract.tax_rate,
+      currency: contract.currency ? String(contract.currency) : "",
       billing_day: String(contract.billing_day || 1),
       notes: contract.notes || "",
     });
@@ -378,7 +393,7 @@ export function ServiceContractsPage() {
     setMessage(null);
     setSaving(true);
     try {
-      const body = {
+      const body: Record<string, unknown> = {
         customer: form.customer ? Number(form.customer) : null,
         branch: form.branch ? Number(form.branch) : null,
         title: form.title,
@@ -391,9 +406,13 @@ export function ServiceContractsPage() {
         price: form.price || "0",
         hourly_rate: form.hourly_rate || "0",
         tax_rate: form.tax_rate || "0",
+        // عملة العقد تُرسل عند الإنشاء فقط: تغيير عملة عقد صدرت له دورات
+        // فوترة يخلط عملتين على نفس العقد (التجديد = عقد جديد).
+        currency: form.currency ? Number(form.currency) : null,
         billing_day: Number(form.billing_day || 1),
         notes: form.notes,
       };
+      if (editing) delete body.currency;
       if (editing) await apiPatch(`/services/contracts/${editing.id}/`, body);
       else await apiPost("/services/contracts/", body);
       resetForm();
@@ -561,6 +580,29 @@ export function ServiceContractsPage() {
             <label className="field">
               <span>نسبة الضريبة %</span>
               <input type="number" min="0" max="100" step="0.01" value={form.tax_rate} onChange={(e) => setF("tax_rate", e.target.value)} />
+            </label>
+            <label className="field">
+              <span>عملة العقد</span>
+              <select
+                value={form.currency}
+                onChange={(e) => setF("currency", e.target.value)}
+                disabled={editing !== null}
+                title={editing !== null ? "عملة العقد لا تتغير بعد إنشائه — التجديد بعملة أخرى عقد جديد." : undefined}
+              >
+                <option value="">
+                  — عملة الشركة ({currencies.data?.base_currency?.code ?? "…"}) —
+                </option>
+                {(currencies.data?.currencies ?? [])
+                  .filter((c) => c.id !== currencies.data?.base_currency?.id)
+                  .map((c) => (
+                    <option key={c.id} value={String(c.id)}>
+                      {c.code} — {c.name_ar}
+                    </option>
+                  ))}
+              </select>
+              <small className="muted">
+                العقد بالعملة الأجنبية يُفوتر بها بسعر صرف تاريخ الفاتورة.
+              </small>
             </label>
             <label className="field">
               <span>تاريخ البدء</span>

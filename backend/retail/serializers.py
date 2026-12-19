@@ -3021,6 +3021,25 @@ class CustomerAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
     def get_ledger_account_name(self, obj):
         return obj.ledger_account.name_ar if obj.ledger_account_id else "إيرادات مقدمة من العملاء"
 
+    def validate(self, attrs):
+        """عقد الخدمة (MH-008) لعقد نفس العميل وداخل نفس الشركة.
+
+        التخصيص التلقائي للدفعة يعمل داخل عقدها وحده؛ ربط دفعة بعقد
+        عميل آخر أو شركة أخرى يضعها في نطاق خاطئ بلا أي خطأ ظاهر.
+        """
+        attrs = super().validate(attrs)
+        contract = attrs.get("contract")
+        if contract is None:
+            return attrs
+        customer = attrs.get("customer")
+        if customer is not None and contract.customer_id != customer.pk:
+            raise serializers.ValidationError({"contract": "عقد الخدمة يخص عميلًا آخر."})
+        request = self.context.get("request")
+        company = self.context.get("company") or getattr(getattr(request, "user", None), "company", None)
+        if company is not None and contract.company_id != company.pk:
+            raise serializers.ValidationError({"contract": "عقد الخدمة يتبع شركة أخرى."})
+        return attrs
+
     def create(self, validated_data):
         from .services import create_customer_advance
 
@@ -3035,6 +3054,9 @@ class CustomerAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             notes=validated_data.get("notes", ""),
             created_by=self.context["request"].user,
             ledger_account=validated_data.get("ledger_account"),
+            # عقد الخدمة كان يُقبل في المسلسل ثم يُسقَط هنا: الدفعة تُحفظ
+            # بلا عقدها فيتجاوز تخصيصها التلقائي حدود العقد (MH-008).
+            contract=validated_data.get("contract"),
         )
 
 

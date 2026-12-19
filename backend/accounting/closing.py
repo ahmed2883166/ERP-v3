@@ -378,6 +378,59 @@ def pre_close_check(company, fiscal_year):
         },
     )
 
+    # شهادات مقاولي الباطن المسودة: اعتمادها بعد الإقفال يرحّل تكلفة
+    # مشروع (6300) في سنة مقفلة، فيقلّ ربح السنة الماضية ويزيد ربح
+    # التالية. وإقفال السنة وهي مفتوحة يترك مستندًا بلا قيد (M-027).
+    from contracting.models import MaterialIssue, SubcontractorCertificate
+
+    certificates = list(
+        SubcontractorCertificate.objects.filter(
+            company=company,
+            status=SubcontractorCertificate.Status.DRAFT,
+            certificate_date__gte=start,
+            certificate_date__lte=end,
+        )
+        .select_related("contract__subcontractor")
+        .order_by("certificate_date", "id")
+    )
+    _block(
+        "subcontractor_certificates",
+        "شهادات مقاولي باطن مسودة غير معتمدة",
+        "/contracting/sub-certificates",
+        certificates,
+        lambda c: {
+            "label": getattr(c, "display_number", str(c.pk)),
+            "date": str(c.certificate_date),
+            "detail": f"{c.contract.subcontractor.name if c.contract_id else ''} — {c.amount}",
+        },
+        hint="اعتمد الشهادة أو احذفها قبل الإقفال — الاعتماد بعد الإقفال يرحّل تكلفة في سنة مقفلة.",
+    )
+
+    # صرفيات المواد المسودة: ترحيلها بعد الإقفال يخرج مخزونًا ويحمّل
+    # تكلفة (6300) في سنة مقفلة (M-027).
+    material_issues = list(
+        MaterialIssue.objects.filter(
+            company=company,
+            status=MaterialIssue.Status.DRAFT,
+            issue_date__gte=start,
+            issue_date__lte=end,
+        )
+        .select_related("project", "product")
+        .order_by("issue_date", "id")
+    )
+    _block(
+        "material_issues",
+        "صرفيات مواد مسودة غير مرحّلة",
+        "/contracting/material-issues",
+        material_issues,
+        lambda i: {
+            "label": getattr(i, "display_number", str(i.pk)),
+            "date": str(i.issue_date),
+            "detail": f"{i.project.name if i.project_id else ''} — {i.product.name if i.product_id else ''} × {i.quantity}",
+        },
+        hint="رحّل الصرفية أو احذفها قبل الإقفال.",
+    )
+
     # إهلاك مستحق حتى نهاية السنة لم يُرحَّل (كإهلاك ديسمبر المتخطّى):
     # كل وحدة نشطة مقتناة بدأت خدمتها ومستحقها موجب — أو تعذّر حسابه
     # لإعداد مكسور فلا يُفترض أنه صفر. المُهلَك بالكامل والمستبعد

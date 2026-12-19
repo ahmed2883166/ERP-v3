@@ -548,6 +548,9 @@ export default function BillingsPage() {
             <table className="table">
               <tbody>
                 <tr><th className="num">الإجمالي المنفَّذ</th><td className="num">{fmtMoney(selected.amount)}</td><th className="num">المحجوز</th><td className="num">{fmtMoney(selected.retention_amount)}</td></tr>
+                {Number(selected.late_penalty_amount ?? 0) > 0 && (
+                  <tr><th>غرامة تأخير مخصومة</th><td className="num">{fmtMoney(selected.late_penalty_amount)}</td><th>الصافي قبل الغرامة</th><td className="num">{fmtMoney(Number(selected.amount) + Number(selected.late_penalty_amount ?? 0))}</td></tr>
+                )}
                 <tr><th className="num">الصافي القابل للتحصيل</th><td className="num">{fmtMoney(selected.net_amount)}</td><th className="num">المحصَّل</th><td className="num">{fmtMoney(selected.collected)}</td></tr>
                 <tr><th className="num">المستحق المتبقي</th><td className="num">{fmtMoney(selected.outstanding)}</td><th>المحجوز المتبقي</th><td className="num">{fmtMoney(selected.retention_remaining)}</td></tr>
                 <tr><th>الضريبة</th><td className="num">{fmtMoney(selected.tax_total)} ({Number(selected.tax_rate ?? 0)}%)</td><th>نسبة المحجوز</th><td>{Number(selected.retention_rate ?? 0)}%</td><th>الحالة</th><td><StatusPill status={selected.status} labels={BILLING_STATUS_AR} /></td></tr>

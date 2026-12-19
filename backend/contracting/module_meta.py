@@ -55,6 +55,18 @@ MODULE_META = {
             "path": "/contracting/material-issues",
             "icon": "material",
         },
+        {
+            "key": "material-losses",
+            "label_ar": "إتلاف وفاقد مواد",
+            "path": "/contracting/material-losses",
+            "icon": "material",
+        },
+        {
+            "key": "resource-costs",
+            "label_ar": "تكاليف العمالة والمعدات",
+            "path": "/contracting/resource-costs",
+            "icon": "cost",
+        },
         {"key": "expenses", "label_ar": "مصروفات المشاريع", "path": "/contracting/expenses", "icon": "expense"},
         {"key": "cost-report", "label_ar": "تقارير تكلفة المشاريع", "path": "/contracting/cost-report", "icon": "cost"},
     ],

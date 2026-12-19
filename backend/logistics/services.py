@@ -3338,14 +3338,15 @@ def waybill_profit_report(company, *, branch=None, date_from=None, date_to=None)
 
 
 def trip_profitability_report(company, *, branch=None, date_from=None, date_to=None):
-    """ربحية الرحلات: الإيراد المسجّل مقابل المصروفات المرحّلة، لكل رحلة ولكل عربية.
+    """ربحية الرحلات: أساس واحد — الفترة — للرحلات والعربيات من نفس القيود.
 
-    - الإيراد: إيراد الرحلة المسجّل على مستندها (رقم إداري — الفاتورة
-      الضريبية تُصدر من المبيعات، فلا يُرحَّل هنا ولا يتكرر في الدفاتر).
-    - المصروفات: مصروفات الرحلات المرحّلة فقط؛ المعكوس لا يُحسب.
-    - شريحة الفترة: الرحلة بتاريخ رحلتها، والمصروف بتاريخ مصروفه. في جدول
-      الرحلات تُحسب كل مصروفات الرحلة المختارة حتى لو تجاوز تاريخها الفترة،
-      فرحلة واحدة لا تظهر بربح ناقص.
+    - الإيراد: إيراد الرحلة المسجّل على مستندها، لرحلات تاريخها داخل الفترة.
+    - المصروفات: مصروفات الرحلات المرحّلة بتاريخ مصروفها داخل الفترة، لا
+      بتاريخ الرحلة.
+    - جدول الرحلات وجدول العربيات يقرآن نفس القيود، فمجموع أحدهما يساوي
+      الآخر ويساوي الإجماليات لنفس الفترة. رحلة خارج الفترة لها مصروف
+      داخلها تظهر بصف: إيرادها صفر (إيراده في فترته) وتكلفة مصروفها في
+      هذه الفترة، فلا يختفي مصروف من التقرير ولا يختلف مجموع عن مجموع.
     """
     trips_qs = Trip.objects.filter(company=company).select_related("vehicle", "driver", "customer", "branch")
     if branch is not None:
@@ -3355,6 +3356,7 @@ def trip_profitability_report(company, *, branch=None, date_from=None, date_to=N
     if date_to:
         trips_qs = trips_qs.filter(trip_date__lte=date_to)
     trips = list(trips_qs.order_by("trip_date", "id"))
+    period_trip_ids = {trip.pk for trip in trips}
 
     period_expenses = TripExpense.objects.filter(company=company, status=TripExpense.Status.POSTED)
     if branch is not None:
@@ -3368,13 +3370,16 @@ def trip_profitability_report(company, *, branch=None, date_from=None, date_to=N
     expenses_by_trip = {}
     for expense in period_expenses:
         expenses_by_trip.setdefault(expense.trip_id, []).append(expense)
-    all_trip_expenses = {}
-    trip_ids = [trip.pk for trip in trips]
-    if trip_ids:
-        for expense in TripExpense.objects.filter(
-            company=company, status=TripExpense.Status.POSTED, trip_id__in=trip_ids
-        ).select_related("trip", "vehicle"):
-            all_trip_expenses.setdefault(expense.trip_id, []).append(expense)
+
+    # رحلات خارج الفترة لها مصروف داخل الفترة: تظهر بصف حتى لا يسقط
+    # مصروفها من جدول الرحلات فيختلف مجموعه عن جدول العربيات.
+    outside_trip_ids = {expense.trip_id for expense in period_expenses} - period_trip_ids
+    outside_trips = (
+        Trip.objects.filter(pk__in=outside_trip_ids).select_related("vehicle", "driver", "customer")
+        if outside_trip_ids
+        else Trip.objects.none()
+    )
+    report_trips = trips + sorted(outside_trips, key=lambda trip: (trip.trip_date or datetime.date.min, trip.pk))
 
     def kind_totals(expenses):
         totals = {kind: ZERO for kind in TripExpense.Kind.values}
@@ -3383,16 +3388,21 @@ def trip_profitability_report(company, *, branch=None, date_from=None, date_to=N
         return {kind: str(value) for kind, value in totals.items()}
 
     by_trip = []
-    for trip in trips:
-        expenses = all_trip_expenses.get(trip.pk, [])
+    for trip in report_trips:
+        in_period = trip.pk in period_trip_ids
+        expenses = expenses_by_trip.get(trip.pk, [])
         expenses_total = money(sum((money(e.amount) for e in expenses), ZERO))
-        revenue = money(trip.revenue)
+        # إيراد الرحلة يخص فترة تاريخها وحدها؛ صف رحلة خارج الفترة يحمل
+        # مصروفها الواقع في الفترة وإيراده صفر، فلا يُحتسب الإيراد مرتين.
+        revenue = money(trip.revenue) if in_period else money(ZERO)
         profit = money(revenue - expenses_total)
         distance = Decimal(trip.distance_km or 0)
         by_trip.append(
             {
                 "id": trip.pk,
                 "trip_date": str(trip.trip_date) if trip.trip_date else "",
+                "in_period": in_period,
+                "trip_revenue_document": str(money(trip.revenue)),
                 "vehicle_id": trip.vehicle_id,
                 "vehicle_plate": trip.vehicle.plate_number,
                 "driver_name": trip.driver.name if trip.driver_id else (trip.driver_name or ""),
@@ -3412,8 +3422,8 @@ def trip_profitability_report(company, *, branch=None, date_from=None, date_to=N
             }
         )
 
-    # تجميع العربية: من رحلات الفترة ومصروفات الفترة معًا، فمصروف بلا رحلة
-    # في الفترة لا يختفي من تكلفة العربية.
+    # تجميع العربية: إيراد رحلات الفترة ومصروفات الفترة معًا، من نفس
+    # القيود التي يقرأها جدول الرحلات، فمجموع الصفين واحد.
     vehicles = {}
     for trip in trips:
         row = vehicles.setdefault(
@@ -3474,29 +3484,17 @@ def trip_profitability_report(company, *, branch=None, date_from=None, date_to=N
             }
         )
 
-    # الإجماليات = مجموع صفوف العربيات بالضبط: صف العربية يحمل مصروفات
-    # الفترة كلها (حتى مصروف رحلة خارج الفترة)، فحسابها من جدول الرحلات
-    # كان يُسقط ذلك المصروف فتظهر الإجماليات أقل من مجموع العربيات
-    # (فرق 1,000 في مراجعة 14/12). جدول الرحلات يبقى يعرض كل مصروفات
-    # رحلته كما هو موثّق أعلاه، والفرق بين الأساسين يظهر صريحًا في
-    # reconciliation بدل أن يُترك للقارئ يجمّع الجدول ويقارن بالإجمالي.
+    # الإجماليات من جدول العربيات، وهو نفسه مجموع جدول الرحلات: نفس
+    # مجموعة الإيرادات ونفس مجموعة المصروفات المرحّلة في الفترة.
     total_revenue = money(sum((Decimal(row["revenue"]) for row in by_vehicle), ZERO))
     total_expenses = money(sum((Decimal(row["expenses_total"]) for row in by_vehicle), ZERO))
     total_distance = sum((Decimal(row["distance_km"]) for row in by_vehicle), ZERO)
     total_profit = money(total_revenue - total_expenses)
-    trip_basis_expenses = money(sum((Decimal(row["expenses_total"]) for row in by_trip), ZERO))
-    period_expense_ids = {expense.pk for expense in period_expenses}
-    outside_period = [
-        expense
-        for expenses in all_trip_expenses.values()
-        for expense in expenses
-        if expense.pk not in period_expense_ids
-    ]
     return {
         "date_from": str(date_from) if date_from else "",
         "date_to": str(date_to) if date_to else "",
         "totals": {
-            "trips": len(by_trip),
+            "trips": len(trips),
             "vehicles": len(by_vehicle),
             "revenue": str(total_revenue),
             "expenses_total": str(total_expenses),
@@ -3507,24 +3505,16 @@ def trip_profitability_report(company, *, branch=None, date_from=None, date_to=N
         },
         "by_trip": by_trip,
         "by_vehicle": by_vehicle,
-        # قرار محاسبي موثق (بند ٤٣، مراجعة ١٦/١٢): الأساسان يقيسان
-        # شيئين مختلفين ولا يُوحّدان — ربح الرحلة = إيرادها ناقص تكلفتها
-        # كاملة (تكلفة الأمر)، وربح الفترة = إيراد رحلات الفترة ناقص
-        # مصروفات الفترة (تكلفة الفترة). توحيدهما يُسقط تكلفة رحلة من
-        # ربحها أو يُقحم تكلفة رحلة أخرى في ربح الفترة.
-        "basis": "two-bases",
+        # قرار ٣/٩ (مراجعة ١٦/١٢): أساس واحد هو الفترة — مصروفات الفترة
+        # بتاريخ المصروف وإيراد رحلات الفترة — فيتطابق مجموع الجدولين
+        # والإجماليات لنفس الفترة، ويظهر صف رحلة خارج الفترة لمصروفها
+        # الواقع فيها بإيراد صفر.
+        "basis": "period",
         "basis_note": (
-            "جدول «ربحية كل رحلة» يجمع كل مصروفات الرحلة حتى ما سُجّل خارج الفترة "
-            "(تكلفة الرحلة كاملة)، و«إجمالي الفترة» و«تكلفة الكيلومتر لكل عربية» "
-            "يجمعان مصروفات الفترة وحدها (تكلفة الفترة). الرقمان يختلفان عمدًا لأنهما "
-            "يجيبان سؤالين مختلفين: هل كسبت هذه الرحلة؟ وماذا كسبت العربيات هذا الشهر؟"
+            "جدول «ربحية كل رحلة» وجدول «ربحية العربيات» والإجماليات كلهم على أساس الفترة: "
+            "مصروفات الفترة بتاريخ المصروف، وإيراد رحلات الفترة. رحلة سابقة لها مصروف في "
+            "هذه الفترة تظهر بصف بإيراد صفر وتكلفة مصروفها، فلا يختفي مصروف ولا يختلف مجموع."
         ),
-        "reconciliation": {
-            "trip_basis_expenses": str(trip_basis_expenses),
-            "period_basis_expenses": str(total_expenses),
-            "difference": str(money(total_expenses - trip_basis_expenses)),
-            "expenses_outside_period": len(outside_period),
-        },
     }
 
 

@@ -92,12 +92,13 @@ class LatePenaltyOnceTests(_Fixtures, TestCase):
     def test_penalty_beyond_the_billing_does_not_block_the_billing(self):
         self.contract.amount = D("1000000")
         self.contract.save(update_fields=["amount"])
-        # السقف 10% من مليون = 100,000 غرامة، والمستخلص 40,000 فقط.
+        # السقف 10% من مليون = 100,000 غرامة، والمستخلص 40,000 فقط:
+        # تُخصم قيمته كلها ويبقى 60,000 مستحقًا لتسوية أو مستخلص لاحق.
         billing = self._billing("40", datetime.date(YEAR, 12, 1))
         self.assertEqual(billing.status, ProgressBilling.Status.APPROVED)
-        self.assertEqual(billing.late_penalty_amount, D("0.00"))
-        self.assertEqual(billing.amount, D("40000.00"))
-        self.assertEqual(late_penalty_outstanding(self.contract, datetime.date(YEAR, 12, 1))["due"], D("100000.00"))
+        self.assertEqual(billing.late_penalty_amount, D("40000.00"))
+        self.assertEqual(billing.amount, D("0.00"))
+        self.assertEqual(late_penalty_outstanding(self.contract, datetime.date(YEAR, 12, 1))["due"], D("60000.00"))
 
     def test_the_excess_penalty_is_settled_by_a_separate_document(self):
         self.contract.amount = D("1000000")
@@ -109,11 +110,12 @@ class LatePenaltyOnceTests(_Fixtures, TestCase):
             settlement_date=datetime.date(YEAR, 12, 5),
             user=self.approver,
         )
-        self.assertEqual(settlement.amount, D("100000.00"))
+        # المستخلص خصم 40,000 من الغرامة، فيبقى 60,000 للتسوية.
+        self.assertEqual(settlement.amount, D("60000.00"))
         self.assertEqual(settlement.status, ContractPenaltySettlement.Status.POSTED)
         # تخفيض إيراد العقد مقابل رصيد دائن للعميل.
-        self.assertEqual(self.gl("4300"), D("60000"))  # 40,000 إيراد − 100,000 تسوية
-        self.assertEqual(self.gl("1100"), D("-60000"))  # ذمة العميل 40,000 − 100,000
+        self.assertEqual(self.gl("4300"), D("60000"))  # إيراد 40,000 − غرامة 40,000 + تسوية 60,000
+        self.assertEqual(self.gl("1100"), D("-60000"))  # ذمة العميل 0 − 60,000 تسوية
         # بعد التسوية لا تُخصم الغرامة مرة أخرى من المستخلص التالي.
         second = self._billing("100", datetime.date(YEAR, 12, 10))
         self.assertEqual(second.late_penalty_amount, D("0.00"))
@@ -139,7 +141,7 @@ class LatePenaltyOnceTests(_Fixtures, TestCase):
         )
         reversed_settlement = reverse_late_penalty_settlement(settlement.pk, company=self.company, actor=self.approver)
         self.assertEqual(reversed_settlement.status, ContractPenaltySettlement.Status.REVERSED)
-        self.assertEqual(late_penalty_outstanding(self.contract, datetime.date(YEAR, 12, 6))["due"], D("100000.00"))
+        self.assertEqual(late_penalty_outstanding(self.contract, datetime.date(YEAR, 12, 6))["due"], D("60000.00"))
 
     def test_no_penalty_without_an_explicit_rate_on_the_contract(self):
         contract = Contract.objects.create(

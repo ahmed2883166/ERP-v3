@@ -1357,6 +1357,16 @@ class ContractAdvanceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
     def get_queryset(self):
         return self.apply_branch_filter(super().get_queryset())
 
+    def create(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            self.perform_create(serializer)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        headers = self.get_success_headers(serializer.data)
+        return Response(serializer.data, status=status.HTTP_201_CREATED, headers=headers)
+
     def perform_create(self, serializer):
         advance = create_contract_advance(
             company=self.get_company(),
@@ -1387,11 +1397,14 @@ class ContractAdvanceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
         return Response(self.get_serializer(advance).data)
 
 
-class ContractPenaltySettlementViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class ContractPenaltySettlementViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     """تسويات غرامة التأخير التي تجاوزت قيمة المستخلصات."""
 
     queryset = ContractPenaltySettlement.objects.select_related("contract", "contract__project", "company").all()
     serializer_class = ContractPenaltySettlementSerializer
+    # التسوية بلا فرع مباشر: فرعها فرع مشروع عقدها — مستخدم محدود بفرع
+    # لا يقرأ تسويات فرع آخر.
+    branch_field = "contract__project__branch"
     permission_map = {
         "list": C_READ,
         "retrieve": C_READ,
@@ -1402,6 +1415,19 @@ class ContractPenaltySettlementViewSet(CompanyScopedMixin, viewsets.ModelViewSet
         "reverse": ("contracting", "reverse"),
     }
     http_method_names = ["get", "post", "delete", "head", "options"]
+
+    def get_queryset(self):
+        return self.apply_branch_filter(super().get_queryset())
+
+    def create(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            self.perform_create(serializer)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        headers = self.get_success_headers(serializer.data)
+        return Response(serializer.data, status=status.HTTP_201_CREATED, headers=headers)
 
     def perform_create(self, serializer):
         settlement = settle_late_penalty(

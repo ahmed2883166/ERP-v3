@@ -138,6 +138,31 @@ class JobPosition(CompanyScopedModel):
         return f"{self.code} — {self.name_ar}"
 
 
+def employee_service_window(employee):
+    """نافذة خدمة الموظف: (أول يوم خدمة، آخر يوم خدمة أو None للمفتوحة).
+
+    آخر يوم = أقرب تاريخ خروج مسجَّل (إنهاء الخدمة أو الإحالة للمعاش).
+    الحضور والإجازات خارجه سجلات لفترة لا يعمل فيها الموظف.
+    """
+    hire = employee.hire_date
+    exits = [day for day in (employee.termination_date, employee.pension_date) if day is not None]
+    return hire, (min(exits) if exits else None)
+
+
+def assert_inside_service_window(employee, first_day, last_day, field, label):
+    """يرفض سجلًا يقع قبل التعيين أو بعد نهاية الخدمة (بند M-060).
+
+    كان الحضور والإجازة يُقبلان بأي تاريخ: أيام قبل التعيين تُخصم من
+    الرصيد وتحسب في الغياب، وأيام بعد نهاية الخدمة تدخل تقارير فترة لا
+    خدمة فيها. الفحص هنا لأن شاشة الإدارة والاستيراد يمشيان على clean().
+    """
+    hire, exit_date = employee_service_window(employee)
+    if hire and first_day and first_day < hire:
+        raise ValidationError({field: f"{label} قبل تاريخ التعيين ({hire}) — الموظف لم يكن على رأس العمل."})
+    if exit_date and last_day and last_day > exit_date:
+        raise ValidationError({field: f"{label} بعد نهاية الخدمة ({exit_date}) — لا سجل خدمة بعد هذا التاريخ."})
+
+
 class Employee(CompanyScopedModel):
     """ملف الموظف — البيانات الوظيفية والتعاقدية والمالية."""
 
@@ -333,6 +358,25 @@ class Employee(CompanyScopedModel):
             value = getattr(self, field, None)
             if value and value.company_id != self.company_id:
                 raise ValidationError({field: "يجب أن يتبع نفس الشركة."})
+        # L-024: الإدارة التابعة لفرع آخر كانت تُقبل، فيظهر الموظف في تقارير
+        # إدارة لا تخص فرعه. إدارة بلا فرع (شركة كاملة) تجوز.
+        if self.department_id and self.branch_id and self.department.branch_id:
+            if self.department.branch_id != self.branch_id:
+                raise ValidationError({"department": "الإدارة تتبع فرعًا آخر غير فرع الموظف."})
+        # L-024: مدير = نفسه، أو سلسلة مديرين دائرية (أ ← ب ← أ)، كانت تُقبل
+        # فتنكسر تقارير التسلسل الإداري ومسار اعتماد الإجازة بلا نهاية.
+        if self.manager_id:
+            if self.pk and self.manager_id == self.pk:
+                raise ValidationError({"manager": "لا يكون الموظف مديرًا لنفسه."})
+            seen = {self.pk} if self.pk else set()
+            ancestor = self.manager
+            depth = 0
+            while ancestor is not None and depth < 50:
+                if ancestor.pk in seen:
+                    raise ValidationError({"manager": "سلسلة المديرين فيها دورة — الموظف يظهر مديرًا لنفسه."})
+                seen.add(ancestor.pk)
+                ancestor = ancestor.manager
+                depth += 1
         if self.currency_id and self.company_id and self.currency_id != self.company.currency_id:
             raise ValidationError({"currency": "عملة راتب الموظف يجب أن تطابق عملة الشركة."})
         # M-059: تسوية نهاية الخدمة المرحّلة تقفل حالة الخدمة وتواريخها.
@@ -464,6 +508,25 @@ class EmployeeContract(models.Model):
             raise ValidationError({"end_date": "تاريخ نهاية العقد لا يمكن أن يسبق تاريخ بدايته."})
         if self.salary is not None and self.salary < 0:
             raise ValidationError({"salary": "راتب العقد لا يمكن أن يكون سالبًا."})
+        # L-024: عقدان متداخلان براتبين مختلفين كانا يُقبلان، فلا يُعرف راتب
+        # الموظف في تلك الفترة ولا أي عقد يُبنى عليه أجره. التداخل براتب
+        # مماثل (تكرار تسجيل) يبقى مسموحًا.
+        if self.employee_id and self.start_date:
+            window_end = self.end_date or date.max
+            overlapping = (
+                type(self)
+                .objects.filter(employee_id=self.employee_id, start_date__lte=window_end)
+                .filter(Q(end_date__isnull=True) | Q(end_date__gte=self.start_date))
+            )
+            if self.pk:
+                overlapping = overlapping.exclude(pk=self.pk)
+            if overlapping.exclude(salary=self.salary).exists():
+                raise ValidationError(
+                    {
+                        "start_date": "يوجد عقد متداخل مع هذه الفترة براتب مختلف — "
+                        "أغلق العقد السابق (تاريخ نهاية) أو صحّح راتبه قبل تسجيل عقد جديد.",
+                    }
+                )
 
 
 class EmployeeSalaryHistory(models.Model):
@@ -779,6 +842,8 @@ class AttendanceRecord(models.Model):
             raise ValidationError({"overtime_hours": "الساعات الإضافية لحضور فعلي فقط."})
         if self.friday_worked and (self.status != self.Status.PRESENT or self.work_date.weekday() != 4):
             raise ValidationError({"friday_worked": "عمل الجمعة يتطلب تاريخ جمعة وحضورًا فعليًا."})
+        if self.employee_id:
+            assert_inside_service_window(self.employee, self.work_date, self.work_date, "work_date", "تاريخ الحضور")
 
 
 class LeaveRequest(models.Model):
@@ -850,6 +915,8 @@ class LeaveRequest(models.Model):
         super().clean()
         if self.end_date < self.start_date or self.days <= 0:
             raise ValidationError("راجع فترة الإجازة وعدد الأيام.")
+        if self.employee_id:
+            assert_inside_service_window(self.employee, self.start_date, self.end_date, "start_date", "فترة الإجازة")
 
 
 class EmployeeServicePeriod(models.Model):

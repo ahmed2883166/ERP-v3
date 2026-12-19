@@ -9,7 +9,6 @@ from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_HALF_UP
 
 from django.db import transaction
 from django.db.models import Q, Sum
-from django.utils import timezone
 
 from accounting.models import ChartOfAccount
 from accounting.services import (
@@ -1767,7 +1766,7 @@ def reverse_collection(collection_id, *, company, actor=None, branch_scope=None)
         treasury_account=collection.treasury_account,
         kind=TreasuryTransaction.Kind.PAYMENT,
         amount=collection.amount,
-        transaction_date=timezone.localdate(),
+        transaction_date=clock_today(),
         description=f"عكس تحصيل مستخلص {document_label(collection.billing)}",
         counterpart_account=get_or_create_account(collection.company, "1100"),
         created_by=actor,
@@ -1824,7 +1823,7 @@ def release_retention(
     accounts = _accounts(billing.company)
     entry = post_journal(
         company=billing.company,
-        entry_date=release_date or timezone.localdate(),
+        entry_date=release_date or clock_today(),
         description=f"إفراج عن محجوز ضمان مستخلص {document_label(billing)}",
         lines=[
             {"account": accounts["receivable"], "debit": amount, "credit": Decimal("0")},
@@ -1838,7 +1837,7 @@ def release_retention(
     release = RetentionRelease.objects.create(
         company=billing.company,
         billing=billing,
-        release_date=release_date or timezone.localdate(),
+        release_date=release_date or clock_today(),
         amount=amount,
         journal_entry=entry,
         created_by=actor,
@@ -2163,7 +2162,7 @@ def reverse_material_issue(issue_id, *, company, actor=None, branch_scope=None) 
             source_id=issue.pk,
             created_by=actor,
             # يوم العكس لا تاريخ الترحيل.
-            movement_date=timezone.localdate(),
+            movement_date=clock_today(),
         )
     else:
         restore_stock(
@@ -2176,7 +2175,7 @@ def reverse_material_issue(issue_id, *, company, actor=None, branch_scope=None) 
             source_type="material_issue_reverse",
             source_id=issue.pk,
             created_by=actor,
-            movement_date=timezone.localdate(),
+            movement_date=clock_today(),
         )
     # التشغيلات التي خرجت عند الصرف تعود برصيدها: المخزون العام كان
     # يرجع وحده فتبقى التشغيلات ناقصة ويختلف الرصيدان.
@@ -2529,7 +2528,7 @@ def reverse_material_issue_return(return_id, *, company, actor=None, branch_scop
                 Warehouse.objects.filter(pk=warehouse_id, company=company).first() if warehouse_id is not None else None
             ),
             # يوم عكس المرتجع لا تاريخ الترحيل.
-            movement_date=timezone.localdate(),
+            movement_date=clock_today(),
         )
     # نفس التشغيلات التي ردّها المرتجع تخرج من رصيدها عند عكسه.
     if issue.product.tracking_mode == Product.TrackingMode.BATCH:
@@ -2828,7 +2827,7 @@ def reverse_material_loss(loss_id, *, company, actor=None, branch_scope=None) ->
             source_type="material_loss_reverse",
             source_id=loss.pk,
             created_by=actor,
-            movement_date=timezone.localdate(),
+            movement_date=clock_today(),
         )
     else:
         restore_stock(
@@ -2841,7 +2840,7 @@ def reverse_material_loss(loss_id, *, company, actor=None, branch_scope=None) ->
             source_type="material_loss_reverse",
             source_id=loss.pk,
             created_by=actor,
-            movement_date=timezone.localdate(),
+            movement_date=clock_today(),
         )
     reverse_journal(loss.journal_entry, created_by=actor)
     loss.status = MaterialLoss.Status.REVERSED

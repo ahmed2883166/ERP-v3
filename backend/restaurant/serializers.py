@@ -136,7 +136,10 @@ class RestaurantOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
         return transaction.treasury_account.name
 
     def get_is_demo(self, obj):
-        return True
+        # المطعم موديول حقيقي: طلب مدفوع يرحّل قبض خزينة وضريبة 2100 في
+        # الدفاتر (قرار ١٧/١٢ + قرار ٢٠/١٢). كان الحقل True فيتناقض مع
+        # MODULE_META ويوحي للعميل أن أرقامه توضيحية.
+        return False
 
     def get_accounting_note(self, obj):
         return (

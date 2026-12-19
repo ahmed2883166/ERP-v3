@@ -137,6 +137,9 @@ class ChequeSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeriali
             "replaces_number",
             "replaced_by",
             "status",
+            "cleared_date",
+            "bounced_date",
+            "first_deposit_date",
             "status_display",
             "is_overdue",
             "treasury_account",
@@ -280,6 +283,13 @@ class ChequeUpdateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serial
     treasury_account = serializers.PrimaryKeyRelatedField(
         queryset=TreasuryAccount.objects.all(), required=False, allow_null=True
     )
+    # TRE-11: المبلغ والاستحقاق والطرف كانوا غير قابلين للتعديل قبل
+    # التحصيل — شيك كُتب بمبلغ خطأ يُلغى ويُعاد إنشاؤه (وقد يكون أُودع).
+    # تُعدَّل الآن بصلاحية تعديل الشيك مع سطر تدقيق بالقديم والجديد.
+    amount = serializers.DecimalField(max_digits=14, decimal_places=2, required=False, min_value=Decimal("0.01"))
+    due_date = serializers.DateField(required=False)
+    customer = serializers.PrimaryKeyRelatedField(queryset=Customer.objects.all(), required=False, allow_null=True)
+    supplier = serializers.PrimaryKeyRelatedField(queryset=Supplier.objects.all(), required=False, allow_null=True)
 
     def validate_bank_name(self, value):
         if not value.strip():

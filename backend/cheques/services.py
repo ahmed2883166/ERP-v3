@@ -560,8 +560,10 @@ def deposit_cheque(cheque, *, user=None, deposit_date=None, active_branch=None):
     if deposit_date < cheque.issue_date:
         raise ValueError(f"تاريخ الإيداع ({deposit_date}) يسبق تاريخ إصدار الشيك ({cheque.issue_date}).")
     cheque.status = Cheque.Status.UNDER_COLLECTION
+    if cheque.first_deposit_date is None:
+        cheque.first_deposit_date = deposit_date
     cheque.deposit_date = deposit_date
-    cheque.save(update_fields=["status", "deposit_date"])
+    cheque.save(update_fields=["status", "deposit_date", "first_deposit_date"])
     log_action(
         user=user,
         company=cheque.company,
@@ -855,14 +857,19 @@ def clear_cheque(
     cheque.treasury_account = account
     cheque.status = Cheque.Status.CLEARED
     cheque.cleared_at = timezone.now()
+    # التاريخ التجاري بجانب وقت الإدخال (TRE-10).
+    cheque.cleared_date = clear_date
     cheque.reversal_entry = None
     cheque.bounced_at = None
+    cheque.bounced_date = None
     cheque.save(
         update_fields=[
             "treasury_account",
             "branch",
             "status",
             "cleared_at",
+            "cleared_date",
+            "bounced_date",
             "journal_entry",
             "reversal_entry",
             "bounced_at",
@@ -938,9 +945,10 @@ def bounce_cheque(cheque, *, user=None, active_branch=None, reason="", bounce_da
     ):
         cheque.status = Cheque.Status.BOUNCED
         cheque.bounced_at = timezone.now()
+        cheque.bounced_date = bounce_date
         cheque.bounce_reason = reason[:255]
         cheque.action_date = bounce_date
-        cheque.save(update_fields=["status", "bounced_at", "bounce_reason", "action_date"])
+        cheque.save(update_fields=["status", "bounced_at", "bounced_date", "bounce_reason", "action_date"])
         log_action(
             user=user,
             company=cheque.company,
@@ -961,12 +969,15 @@ def bounce_cheque(cheque, *, user=None, active_branch=None, reason="", bounce_da
     # نفعله هنا. الفشل بعدها يتراجع بالمعاملة كاملة.
     cheque.status = Cheque.Status.BOUNCED
     cheque.bounced_at = timezone.now()
+    cheque.bounced_date = bounce_date
     cheque.bounce_reason = reason[:255]
     cheque.action_date = bounce_date
     # الارتداد يعكس مستند التحصيل فتخرج التخصيصات من الحساب — تنبيه
     # عدم التطابق لم يبقَ له معنى.
     cheque.invoice_link_mismatch = None
-    cheque.save(update_fields=["status", "bounced_at", "bounce_reason", "action_date", "invoice_link_mismatch"])
+    cheque.save(
+        update_fields=["status", "bounced_at", "bounced_date", "bounce_reason", "action_date", "invoice_link_mismatch"]
+    )
     # عكس المستند من مساره المخصص — لا reverse_journal + delete يدويًا:
     # العكس عبر المستند يردّ رصيد الخزينة (reverse_journal داخل المسار)
     # ويحفظ التخصيصات، فتعود أرصدة الفواتير والذمم كما كانت.
@@ -1072,11 +1083,14 @@ def reverse_cheque_clearance(
     # عكس دفعة «صرف شيك محصَّل». الفشل بعدها يتراجع بالمعاملة كاملة.
     cheque.status = restore
     cheque.cleared_at = None
+    cheque.cleared_date = None
     cheque.action_date = action_date
     cheque.invoice_link_mismatch = None
     if restore == Cheque.Status.CANCELLED:
         cheque.cancel_reason = reason[:255]
-    cheque.save(update_fields=["status", "cleared_at", "action_date", "cancel_reason", "invoice_link_mismatch"])
+    cheque.save(
+        update_fields=["status", "cleared_at", "cleared_date", "action_date", "cancel_reason", "invoice_link_mismatch"]
+    )
     reversal = None
     if cheque.kind == Cheque.Kind.RECEIVED and cheque.clearance_receipt_id:
         from retail.models import CustomerReceipt

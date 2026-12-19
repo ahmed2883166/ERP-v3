@@ -1596,7 +1596,7 @@ class FiscalYearViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         يُعاد فحص الموانع هنا أيضًا (وليس في المعاينة فقط) — فإن وُجد
         مانع يُرفض الإقفال وتُعاد قائمة الموانع كاملة مع الرد.
         """
-        from accounting.closing import close_fiscal_year, pre_close_check
+        from accounting.closing import close_fiscal_year, pre_close_check, pre_close_notices
 
         assert_company_wide_admin(self.request.user, self.get_company(), action="إقفال السنة المالية")
         fy = self.get_object()
@@ -1611,7 +1611,11 @@ class FiscalYearViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             )
         except ValueError as exc:
             return Response(
-                {"detail": str(exc), "blockers": pre_close_check(self.get_company(), fy)},
+                {
+                    "detail": str(exc),
+                    "blockers": pre_close_check(self.get_company(), fy),
+                    "notices": pre_close_notices(self.get_company(), fy),
+                },
                 status=status.HTTP_400_BAD_REQUEST,
             )
         return Response(

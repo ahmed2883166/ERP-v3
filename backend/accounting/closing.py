@@ -750,8 +750,54 @@ def preview_close(company, fiscal_year):
         "total_credit": str(total_credit),
         "has_activity": bool(rows),
         "blockers": blockers,
+        "notices": pre_close_notices(company, fiscal_year),
         "can_close": not blockers,
     }
+
+
+def pre_close_notices(company, fiscal_year):
+    """تنبيهات غير مانعة تُعرض مع معاينة الإقفال (TRE-9).
+
+    شيكات مستحقة أو تحت التحصيل داخل السنة: لا تمنع الإقفال (ورقة لم
+    تُحصَّل بعد ليست مستندًا ناقصًا)، لكنها تختفي من تقارير السنة بعد
+    إقفالها بلا أثر إن حُصّلت في السنة التالية — فيراها المحاسب قبل
+    الإقفال ويقرر.
+    """
+    from cheques.models import Cheque
+
+    start, end = fiscal_year.start_date, fiscal_year.end_date
+    open_statuses = (
+        Cheque.Status.PENDING,
+        Cheque.Status.DUE,
+        Cheque.Status.UNDER_COLLECTION,
+    )
+    rows = list(
+        Cheque.objects.filter(
+            company=company,
+            due_date__gte=start,
+            due_date__lte=end,
+            status__in=open_statuses,
+        ).order_by("due_date", "id")
+    )
+    if not rows:
+        return []
+    return [
+        {
+            "kind": "cheques_open",
+            "title": "شيكات مستحقة أو تحت التحصيل داخل السنة — لن تظهر في تقارير السنة بعد إقفالها",
+            "path": "/cheques",
+            "count": len(rows),
+            "items": [
+                {
+                    "label": f"{c.cheque_number} — {c.partner_name}",
+                    "date": str(c.due_date),
+                    "detail": f"{c.get_status_display()} — {c.amount}",
+                }
+                for c in rows[:10]
+            ],
+            "hint": "حصّل الشيك أو أجّل ترحيل أثره، أو أكمل الإقفال عالمًا أنه سيتحرك في سنة لاحقة.",
+        }
+    ]
 
 
 @transaction.atomic

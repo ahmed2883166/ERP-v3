@@ -1254,7 +1254,20 @@ def _depreciation_charge(asset: Asset, component, interval_start, interval_end) 
                 charge = per_unit * Decimal(str(units))
             elif method == Asset.Method.DECLINING_BALANCE:
                 rate = _declining_rate_at(asset, component, cursor)
-                charge = book_value * rate / declining_denominator * Decimal(days) / Decimal(days_in_month)
+                declining = book_value * rate / declining_denominator * Decimal(days) / Decimal(days_in_month)
+                # تحويل للقسط الثابت متى صار أكبر من المتناقص (AST-7): القاعدة
+                # المتعارف عليها في المتناقص المضاعف. بلا التحويل يبقى القسط
+                # صغيرًا طوال العمر ثم يبتلعه المتبقي كله في الشهر الأخير
+                # (2,799 شهريًا ثم 81,185 في ديسمبر). التحويل دائم طبيعيًا لأن
+                # القسط الثابت يرتفع كل شهر بنقص الأشهر المتبقية، فلا يعود
+                # المتناقص أكبر بعد نقطة التقاطع.
+                remaining_months = _remaining_months_at(asset, component, start, life, cursor, changes)
+                straight = (
+                    (chargeable / remaining_months) * Decimal(days) / Decimal(days_in_month)
+                    if remaining_months > 0
+                    else declining
+                )
+                charge = max(declining, straight)
             else:
                 charge = monthly * Decimal(days) / Decimal(days_in_month)
             if method != Asset.Method.UNITS_OF_PRODUCTION and _closes_useful_life(
@@ -2717,6 +2730,11 @@ def depreciation_schedule(asset: Asset, as_of=None):
             rate = Decimal(str(asset.declining_rate or "0")) / Decimal("100")
             book_value = Decimal(str(cost)) - accumulated
             monthly = _q(book_value * rate / Decimal(life)) if life > 0 else ZERO
+            # نفس قاعدة التحويل للقسط الثابت المستخدمة في التشغيل (AST-7):
+            # القسط المعروض = الأكبر من المتناقص والثابت على المتبقي.
+            months_left = _remaining_months_at(asset, component, start, life, as_of)
+            if months_left > 0 and remaining > 0:
+                monthly = max(monthly, _q(remaining / months_left))
         elif method == Asset.Method.UNITS_OF_PRODUCTION:
             monthly = _per_unit_rate(cost, salvage, _unit_total_units(asset, component))
         else:
@@ -2751,7 +2769,12 @@ def depreciation_schedule(asset: Asset, as_of=None):
                 days_in_month = calendar.monthrange(cursor.year, cursor.month)[1]
                 days = (seg_end - cursor).days + 1
                 if method == Asset.Method.DECLINING_BALANCE:
-                    amount = min(_q(book_value * rate / Decimal(life) * Decimal(days) / Decimal(days_in_month)), left)
+                    declining = book_value * rate / Decimal(life) * Decimal(days) / Decimal(days_in_month)
+                    months_left = _remaining_months_at(asset, component, start, life, cursor, all_changes)
+                    straight = (
+                        (left / months_left) * Decimal(days) / Decimal(days_in_month) if months_left > 0 else declining
+                    )
+                    amount = min(_q(max(declining, straight)), left)
                     book_value -= amount
                 else:
                     amount = min(_q(monthly * Decimal(days) / Decimal(days_in_month)), left)

@@ -14,6 +14,10 @@ class Vehicle(models.Model):
         RESERVED = "RESERVED", "محجوزة"
         SOLD = "SOLD", "مباعة"
         CANCELLED = "CANCELLED", "ملغاة"
+        # تالفة/مشطوبة: خرجت من المخزون بقيد شطب بخسارة 5200. تختلف عن
+        # «ملغاة» (مستند أُلغي بلا أثر مخزون) لأن هذه سيارة موجودة فعلًا
+        # تلفت بعد الاستلام.
+        DAMAGED = "DAMAGED", "تالفة (مشطوبة)"
 
     company = models.ForeignKey("core.Company", on_delete=models.PROTECT, related_name="cartrade_vehicles")
     branch = models.ForeignKey("core.Branch", on_delete=models.PROTECT, related_name="cartrade_vehicles")

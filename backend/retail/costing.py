@@ -612,6 +612,7 @@ def receive_stock(
     location=None,
     allow_inactive_warehouse=False,
     batch=None,
+    serial=None,
     movement_date=None,
 ) -> dict:
     """استلام كمية بتكلفة وحدة معروفة.
@@ -658,6 +659,7 @@ def receive_stock(
                 source_type=source_type,
                 source_id=str(source_id),
                 batch=batch,
+                serial=serial,
                 received_date=_movement_date(movement_date),
             )
             StockCostLayer.objects.create(
@@ -670,6 +672,7 @@ def receive_stock(
                 source_type=source_type,
                 source_id=str(source_id),
                 batch=batch,
+                serial=serial,
                 received_date=_movement_date(movement_date),
             )
         else:
@@ -683,6 +686,7 @@ def receive_stock(
                 source_type=source_type,
                 source_id=str(source_id),
                 batch=batch,
+                serial=serial,
                 received_date=_movement_date(movement_date),
             )
     elif method == "AVG":
@@ -719,6 +723,94 @@ def receive_stock(
     return {"variance": variance, "unit_cost": unit_cost, "inventory_value": inventory_value}
 
 
+@transaction.atomic
+def bind_received_layers_to_serials(
+    *, company, branch, product, serial_numbers, source_type, source_id, warehouse=None
+) -> int:
+    """توسيم طبقات استلام المنتج المتتبع بالسيريال بسيريالاتها (تكلفة بعينها).
+
+    استلام وحدة متتبعة بالسيريال يُنشئ طبقة بكمية الاستلام كلها؛ هنا تُقسَّم
+    الطبقات إلى طبقة لكل سيريال (كمية ١) موسومة بسيريالها، فتُصرف الطبقة
+    عند بيع ذلك السيريال وحده لا بترتيب FIFO على مستوى الصنف (CAR-1).
+
+    يُستدعى داخل معاملة ترحيل الاستلام نفسها بعد إنشاء السيريالات، فحذف
+    الطبقات وإعادة إنشائها لا يمسّ شريحة صُرفت بعد (لا صرف قبل انتهاء
+    الاستلام). مجموع قيم الطبقات يبقى كما هو بالقرش: فرق تقريب تكلفة
+    الوحدة يُحمَّل على الوحدة الأخيرة.
+
+    يعيد عدد الطبقات الموسومة. لا يفعل شيئًا (يعيد صفرًا) إذا لم تطابق
+    كمية الطبقات عدد السيريالات — بيانات قديمة أو مسار غير سيريالي.
+    """
+    from .models import ProductSerial, StockCostLayer
+
+    numbers = [str(number).strip() for number in (serial_numbers or []) if str(number).strip()]
+    if not numbers:
+        return 0
+    layers = list(
+        StockCostLayer.objects.select_for_update()
+        .filter(
+            company=company,
+            branch=branch,
+            product=product,
+            source_type=source_type,
+            source_id=str(source_id),
+            quantity__gt=0,
+        )
+        .order_by(_layer_date_expr(), "id")
+    )
+    if not layers:
+        return 0
+    total_quantity = sum((layer.quantity for layer in layers), Decimal("0"))
+    if total_quantity != Decimal(len(numbers)):
+        return 0
+    total_value = sum((layer.quantity * layer.unit_cost for layer in layers), Decimal("0")).quantize(
+        CENT, rounding=ROUND_HALF_UP
+    )
+    # ترتيب الوحدات على السيريالات بترتيب الاستلام نفسه.
+    units = []
+    for layer in layers:
+        left = layer.quantity
+        while left > 0:
+            take = min(Decimal("1"), left)
+            units.append({"quantity": take, "unit_cost": layer.unit_cost, "layer": layer})
+            left -= take
+    if len(units) != len(numbers):
+        return 0
+    serials = {
+        row.serial_number: row
+        for row in ProductSerial.objects.select_for_update().filter(
+            company=company, branch=branch, product=product, serial_number__in=numbers
+        )
+    }
+    template = layers[0]
+    StockCostLayer.objects.filter(pk__in=[layer.pk for layer in layers]).delete()
+    running = Decimal("0")
+    bound = 0
+    for index, unit in enumerate(units):
+        unit_cost = unit["unit_cost"]
+        if index == len(units) - 1:
+            # الوحدة الأخيرة تحمل فرق التقريب فيبقى المجموع بالقرش.
+            unit_cost = ((total_value - running) / unit["quantity"]).quantize(COST4, rounding=ROUND_HALF_UP)
+        running += unit["quantity"] * unit_cost
+        serial = serials.get(numbers[index])
+        StockCostLayer.objects.create(
+            company=company,
+            branch=branch,
+            warehouse=template.warehouse,
+            product=product,
+            quantity=unit["quantity"],
+            unit_cost=unit_cost,
+            source_type=source_type,
+            source_id=str(source_id),
+            batch=template.batch,
+            serial=serial,
+            received_date=template.received_date,
+        )
+        if serial is not None:
+            bound += 1
+    return bound
+
+
 def _consume_detail(
     *,
     company,
@@ -733,6 +825,7 @@ def _consume_detail(
     location=None,
     allow_inactive_warehouse=False,
     batch=None,
+    serials=None,
     layer_source=None,
     layer_ids=None,
     strict_layers=False,
@@ -791,10 +884,10 @@ def _consume_detail(
         if layer_ids is not None:
             layers_qs = layers_qs.filter(pk__in=layer_ids)
         layers = list(layers_qs.select_for_update().filter(quantity__gt=0).order_by(_layer_date_expr(), "id"))
-        for layer in layers:
-            if remaining <= 0:
-                break
-            take = min(layer.quantity, remaining)
+
+        def _take(layer, take, *, counts_towards_quantity=True):
+            """صرف جزء من طبقة وتسجيل شريحته (مع تشغيلتها وسيريالها)."""
+            nonlocal total, remaining
             chunk = {
                 "layer_id": layer.pk,
                 "warehouse_id": layer.warehouse_id,
@@ -803,11 +896,46 @@ def _consume_detail(
             }
             if layer.batch_id is not None:
                 chunk["batch_id"] = layer.batch_id
+            if layer.serial_id is not None:
+                chunk["serial_id"] = layer.serial_id
             chunks.append(chunk)
             total += take * layer.unit_cost
             layer.quantity -= take
             layer.save(update_fields=["quantity"])
-            remaining -= take
+            if counts_towards_quantity:
+                remaining -= take
+
+        # تكلفة بعينها للمنتج المتتبع بالسيريال: طبقة كل سيريال تُصرف عند
+        # بيع سيريالها هو — لا أقدم طبقة في الصنف. بدونها كان بيع سيارة
+        # مستلمة بـ٧٠٠ ألف يستهلك طبقة سيارة أخرى بـ٥٠٠ ألف، فتقل 5000
+        # ويعلو المخزون بالفارق (CAR-1).
+        serial_ids = [row.pk for row in (serials or [])]
+        if serial_ids:
+            # سيريال واحد قد يحمل أكثر من طبقة (شراء + تكاليف واقعة عليه):
+            # كانت الخريطة تحتفظ بطبقة واحدة لكل سيريال فتُصرف واحدة وتبقى
+            # الأخرى بكمية على سيريال مباع. تُصرف طبقاته كلها لحد وحدة.
+            by_serial = {}
+            for layer in layers:
+                if layer.serial_id is not None:
+                    by_serial.setdefault(layer.serial_id, []).append(layer)
+            for serial_id in serial_ids:
+                if remaining <= 0:
+                    break
+                serial_layers = [layer for layer in by_serial.get(serial_id, []) if layer.quantity > 0]
+                if not serial_layers:
+                    continue
+                # طبقات السيريال تُصرف كاملة: طبقة الشراء وطبقة التكلفة الواقعة
+                # على نفس الوحدة ليستا وحدتين، بل تكلفتان لوحدة واحدة.
+                for layer in serial_layers:
+                    _take(layer, layer.quantity, counts_towards_quantity=False)
+                remaining -= Decimal("1")
+            # سيريال بلا طبقة موسومة (رصيد قديم قبل ربط الطبقة بالسيريال):
+            # يُصرف من الطبقات غير الموسومة وحدها، فلا يأخذ تكلفة سيريال آخر.
+            layers = [layer for layer in layers if layer.serial_id is None]
+        for layer in layers:
+            if remaining <= 0:
+                break
+            _take(layer, min(layer.quantity, remaining))
         if remaining > 0 and strict_layers:
             # مسار عكس مستند: لا سقوط على سعر الشراء — طبقات المستند
             # الأصلي لم تعد تغطي الكمية، فالتكلفة غير معروفة بدقة.
@@ -922,6 +1050,7 @@ def consume_stock(
     location=None,
     allow_inactive_warehouse=False,
     batch=None,
+    serials=None,
     movement_date=None,
 ) -> Decimal:
     """صرف كمية — يعيد إجمالي التكلفة (COGS) حسب طريقة المنتج."""
@@ -938,6 +1067,7 @@ def consume_stock(
         location=location,
         allow_inactive_warehouse=allow_inactive_warehouse,
         batch=batch,
+        serials=serials,
         movement_date=movement_date,
     )
     return total
@@ -958,6 +1088,7 @@ def consume_stock_detail(
     location=None,
     allow_inactive_warehouse=False,
     batch=None,
+    serials=None,
     movement_date=None,
 ):
     """صرف كمية مع تفصيل الشرائح المستهلَكة — للعكس الدقيق لاحقًا.
@@ -980,6 +1111,7 @@ def consume_stock_detail(
         location=location,
         allow_inactive_warehouse=allow_inactive_warehouse,
         batch=batch,
+        serials=serials,
         movement_date=movement_date,
     )
     breakdown = []
@@ -992,6 +1124,8 @@ def consume_stock_detail(
         }
         if chunk.get("batch_id") is not None:
             row["batch_id"] = chunk["batch_id"]
+        if chunk.get("serial_id") is not None:
+            row["serial_id"] = chunk["serial_id"]
         breakdown.append(row)
     return total, breakdown
 
@@ -1324,6 +1458,13 @@ def restore_stock_layers(
         unit_cost = Decimal(str(chunk["unit_cost"]))
         _assert_serial_whole(product, quantity)
         layer_id = chunk.get("layer_id")
+        # سيريال الشريحة (إن كانت موسومة): طبقة تُعاد إنشاؤها تحمل سيريالها
+        # فتُصرف وحدها في البيع التالي (تكلفة بعينها).
+        serial_arg = None
+        if chunk.get("serial_id") is not None:
+            from .models import ProductSerial
+
+            serial_arg = ProductSerial.objects.filter(pk=chunk["serial_id"], company=company).first()
         warehouse_arg, warehouse_stored = _breakdown_warehouse_arg(chunk)
         if warehouse is not None:
             # مخزن مستلم محدد: الاستلام فيه دائمًا، لا في مخزن الشريحة.
@@ -1380,6 +1521,7 @@ def restore_stock_layers(
                 created_by=created_by,
                 warehouse=warehouse or warehouse_arg,
                 allow_inactive_warehouse=warehouse_stored,
+                serial=serial_arg,
                 movement_date=movement_date,
             )
             restored.append(
@@ -1417,6 +1559,7 @@ def restore_stock_layers(
                 created_by=created_by,
                 warehouse=warehouse_arg,
                 allow_inactive_warehouse=warehouse_stored,
+                serial=serial_arg,
                 movement_date=movement_date,
             )
             restored.append(

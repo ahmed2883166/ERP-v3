@@ -27,6 +27,7 @@ from retail.tracking import serial_units
 from retail.costing import (
     _resolve_warehouse,
     adjust_stock_value,
+    bind_received_layers_to_serials,
     consume_stock,
     receive_stock,
     remove_receipt_layers,
@@ -800,13 +801,30 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
                 unit_cost=unit_cost_base,
             )
         elif tracking == "SERIAL":
-            serials = list(line.serial_numbers or [])
+            serials = [str(number).strip() for number in (line.serial_numbers or [])]
+            # رقم مكرر في نفس البند يمرّ فحص العدد (سيريالان بكمية ٢) ثم
+            # يُنشئ سيريالًا واحدًا ويترك الآخر بلا تتبع — يُرفض صراحةً.
+            duplicates = sorted({number for number in serials if serials.count(number) > 1})
+            if duplicates:
+                raise ValueError(
+                    f"أرقام سيريال مكررة في البند: {', '.join(duplicates[:5])} — كل سيريال يُذكر مرة واحدة."
+                )
             if len(serials) != serial_units(line.product, line.quantity):
                 raise ValueError(
                     f"عدد السيريالات للمنتج {line.product.name} "
                     f"({len(serials)}) لا يساوي الكمية المستلمة ({line.quantity})."
                 )
             create_serials(company=invoice.company, branch=invoice.branch, product=line.product, serial_numbers=serials)
+            # طبقة كل سيريال موسومة بسيريالها: تكلفة بعينها عند البيع (CAR-1).
+            bind_received_layers_to_serials(
+                company=invoice.company,
+                branch=invoice.branch,
+                product=line.product,
+                serial_numbers=serials,
+                source_type="purchase_invoice_line",
+                source_id=str(line.pk),
+                warehouse=invoice.warehouse,
+            )
 
     if grn is not None:
         # إقفال 2020 بقيمة الاستلام؛ وفرق سعر الفاتورة عن تكلفة
@@ -4221,6 +4239,15 @@ def post_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
                     f"({len(serials)}) لا يساوي الكمية المستلمة ({line.received_quantity})."
                 )
             create_serials(company=grn.company, branch=grn.branch, product=line.product, serial_numbers=serials)
+            bind_received_layers_to_serials(
+                company=grn.company,
+                branch=grn.branch,
+                product=line.product,
+                serial_numbers=serials,
+                source_type="goods_receipt_line",
+                source_id=str(line.pk),
+                warehouse=getattr(grn, "warehouse", None),
+            )
 
     entry_lines = list(
         ProductAccountResolver(grn.company).lines(inventory_entries, field="inventory_account", side="debit")

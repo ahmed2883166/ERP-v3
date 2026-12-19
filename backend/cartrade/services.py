@@ -458,6 +458,151 @@ def convert_reservation_to_sale(
     return doc
 
 
+def vehicles_on_invoice(invoice, *, for_update=False):
+    """عربيات الموديول اللي سيريالاتها على فاتورة بيع — بأي مسار أُنشئت به.
+
+    العربية تُربط بالفاتورة عبر سيريال الصنف (InvoiceLineSerial)، لا عبر
+    موديول العربيات. أي فاتورة تحمل سيريال عربية لازم تمرّ من هنا.
+
+    المطابقة بالفرع والصنف معًا: رقم سيريال متساوٍ لصنف آخر (أو فرع آخر)
+    ليس العربية نفسها، فمطابقة الشاسيه وحدها كانت تخلط بيع صنف ببيع عربية.
+    """
+    from retail.models import InvoiceLineSerial
+
+    chassis = set(
+        InvoiceLineSerial.objects.filter(invoice_line__invoice=invoice).values_list("serial__serial_number", flat=True)
+    )
+    if not chassis:
+        return []
+    # المطابقة برقم الشاسيه داخل الشركة (فريد على مستوى الشركة)، والفرع
+    # والصنف يُفحصان صراحةً بعدها — استثناؤهما من المطابقة كان يسمح ببيع
+    # عربية فرع من فاتورة فرع آخر فتختلف الحسابات على مستوى الفرع.
+    queryset = Vehicle.objects.filter(company=invoice.company, chassis_number__in=chassis).select_related(
+        "company", "branch", "product"
+    )
+    if for_update:
+        # قفل العربية قبل الفحص: فاتورتان متزامنتان لنفس العربية كانتا
+        # تعدّيان الحارس وتطبّقان العربون مرتين.
+        queryset = queryset.select_for_update()
+    return list(queryset)
+
+
+def assert_vehicles_sellable_on_invoice(invoice):
+    """حارس بيع العربية على أي مسار ترحيل فاتورة — قبل أي خصم مخزون أو قيد.
+
+    حارس ``sell_vehicle`` وحده لا يكفي: الفاتورة العادية تُنشأ من شاشة البيع
+    على السيريال ولا تنادي أي شيء من موديول العربيات، فكانت العربية
+    المحجوزة بعربون تُباع لغير حاجزها والعربية تبقى «محجوزة» والحجز فعّالًا.
+    """
+    for vehicle in vehicles_on_invoice(invoice, for_update=True):
+        if vehicle.branch_id != invoice.branch_id:
+            raise ValueError(
+                f"العربية {vehicle.chassis_number} مسجّلة في فرع آخر — بِعها من فاتورة فرعها "
+                "حتى تبقى حسابات الفرع مطابقة."
+            )
+        if vehicle.status == Vehicle.Status.SOLD:
+            raise ValueError(f"العربية {vehicle.chassis_number} مباعة بالفعل — لا تُباع مرتين.")
+        reservation = vehicle.reservations.select_for_update().filter(status=VehicleReservation.Status.ACTIVE).first()
+        if reservation is not None and reservation.customer_id != invoice.customer_id:
+            raise ValueError(
+                f"العربية {vehicle.chassis_number} محجوزة لعميل آخر ({reservation.customer.name}) — "
+                "ألغِ الحجز أو بِع للحاجز نفسه."
+            )
+        if vehicle.status not in (Vehicle.Status.AVAILABLE, Vehicle.Status.RESERVED):
+            raise ValueError(f"العربية {vehicle.chassis_number} غير متاحة للبيع ({vehicle.get_status_display()}).")
+
+
+def apply_reservation_deposits_to_invoice(invoice, *, user=None):
+    """تطبيق عربون الحجز على فاتورة بيع العربية — مرة واحدة لكل حجز.
+
+    الفاتورة قد تأتي من شاشة البيع العادية لا من «تحويل الحجز لبيع»، فالعربون
+    يُطبَّق هنا كذلك: مدين 2140 «إيرادات مقدمة من العملاء» / دائن 1100
+    «العملاء». بلا ذلك يبقى العربون التزامًا معلّقًا أبدًا والإيراد كاملًا،
+    ولو حُوّل الحجز بعدها صارت للعربية فاتورتان: إيراد مزدوج بعربون معلّق.
+    """
+    pending = []
+    for vehicle in vehicles_on_invoice(invoice, for_update=True):
+        reservation = vehicle.reservations.select_for_update().filter(status=VehicleReservation.Status.ACTIVE).first()
+        if reservation is None:
+            _mark_vehicle_sold_on_invoice(vehicle, invoice)
+            continue
+        if reservation.deposit_application_entry_id:
+            # العربون مطبَّق خلاص (تحويل حجز) — يتبقى ربط الحجز بالفاتورة
+            # والعربية بها، لا تركه فعّالًا على عربية مباعة.
+            reservation.sale_invoice = invoice
+            reservation.status = VehicleReservation.Status.CONVERTED
+            reservation.save(update_fields=["sale_invoice", "status", "updated_at"])
+            _mark_vehicle_sold_on_invoice(vehicle, invoice)
+            continue
+        pending.append((vehicle, reservation))
+    # سقف العربون تراكمي على مستوى الفاتورة لا لكل عربية: فاتورة فيها
+    # عربيتان بعربون ٦٠٠٬٠٠٠ لكل منهما وقيمتها ١٬٠٠٠٬٠٠٠ كانت تمرّ فتجعل
+    # 1100 دائنًا ٢٠٠٬٠٠٠ — عربون أكبر من قيمة ما بِيع.
+    if sum((money(reservation.deposit_amount) for _vehicle, reservation in pending), Decimal("0")) > invoice.total:
+        raise ValueError("إجمالي عربون الحجز أكبر من إجمالي البيع.")
+    for vehicle, reservation in pending:
+        deposit = money(reservation.deposit_amount)
+        reservation.deposit_application_entry = post_journal(
+            company=vehicle.company,
+            entry_date=invoice.invoice_date,
+            description=f"تطبيق عربون حجز عربية {vehicle.chassis_number}",
+            lines=[
+                {
+                    "account": deposit_account_for(vehicle.company, reservation.deposit_account),
+                    "debit": deposit,
+                    "credit": Decimal("0"),
+                },
+                {"account": get_account(vehicle.company, "1100"), "debit": Decimal("0"), "credit": deposit},
+            ],
+            source_type="cartrade_reservation_apply",
+            source_id=str(reservation.pk),
+            created_by=user,
+            branch=vehicle.branch,
+        )
+        reservation.sale_invoice = invoice
+        reservation.status = VehicleReservation.Status.CONVERTED
+        reservation.save(update_fields=["deposit_application_entry", "sale_invoice", "status", "updated_at"])
+        _mark_vehicle_sold_on_invoice(vehicle, invoice)
+
+
+def _mark_vehicle_sold_on_invoice(vehicle, invoice):
+    """ربط العربية ببند فاتورتها ووسمها مباعة — بيع من أي مسار يُسجَّل هنا."""
+    from retail.models import InvoiceLineSerial
+
+    if vehicle.status == Vehicle.Status.SOLD and vehicle.sale_invoice_line_id:
+        return
+    line_serial = (
+        InvoiceLineSerial.objects.filter(invoice_line__invoice=invoice, serial__serial_number=vehicle.chassis_number)
+        .select_related("invoice_line")
+        .first()
+    )
+    vehicle.status = Vehicle.Status.SOLD
+    if line_serial is not None:
+        vehicle.sale_invoice_line = line_serial.invoice_line
+    vehicle.save(update_fields=["sale_invoice_line", "status", "updated_at"])
+
+
+def release_reservations_for_invoice(invoice, *, user=None):
+    """عكس بيع عربية: يُرجع الحجز فعّالًا والعربية محجوزة ويُلغي تطبيق العربون.
+
+    بلا ذلك يبقى العكس على مستوى الفاتورة فقط: العربية SOLD والحجز CONVERTED
+    وقيد تطبيق العربون قائمًا — فيبقى 2140/1100 بآثار بيع ملغى، والعربية لا
+    تُباع مرة أخرى أبدًا.
+    """
+    for vehicle in vehicles_on_invoice(invoice, for_update=True):
+        reservation = vehicle.reservations.select_for_update().filter(sale_invoice=invoice).order_by("-id").first()
+        if reservation is not None:
+            if reservation.deposit_application_entry_id:
+                reverse_journal(reservation.deposit_application_entry, created_by=user)
+                reservation.deposit_application_entry = None
+            reservation.sale_invoice = None
+            reservation.status = VehicleReservation.Status.ACTIVE
+            reservation.save(update_fields=["deposit_application_entry", "sale_invoice", "status", "updated_at"])
+        vehicle.sale_invoice_line = None
+        vehicle.status = Vehicle.Status.RESERVED if reservation is not None else Vehicle.Status.AVAILABLE
+        vehicle.save(update_fields=["sale_invoice_line", "status", "updated_at"])
+
+
 def expired_reservations(company, branch=None):
     qs = VehicleReservation.objects.filter(
         company=company, status=VehicleReservation.Status.ACTIVE, reserved_until__lt=clock_today()
@@ -535,6 +680,10 @@ def sell_vehicle(
     line.refresh_from_db()
     invoice.refresh_from_db()
     if reservation:
+        # ترحيل الفاتورة نفسه بيطبّق العربون (apply_reservation_deposits_to_invoice)
+        # لأن المسار مشترك مع شاشة البيع العادية — فلا نطبّقه مرتين.
+        reservation.refresh_from_db()
+    if reservation and not reservation.deposit_application_entry_id:
         if deposit > invoice.total:
             raise ValueError("العربون أكبر من إجمالي البيع.")
         reservation.deposit_application_entry = post_journal(
@@ -557,6 +706,8 @@ def sell_vehicle(
         reservation.status = VehicleReservation.Status.CONVERTED
         reservation.sale_invoice = invoice
         reservation.save(update_fields=["deposit_application_entry", "sale_invoice", "status", "updated_at"])
+    if reservation:
+        # الباقي يُحصَّل سواء طبّقنا العربون هنا أو طبّقه ترحيل الفاتورة نفسه.
         remainder = money(invoice.total - deposit)
         if method == "CASH" and remainder > 0:
             if not treasury_account:
@@ -580,6 +731,113 @@ def sell_vehicle(
 
 
 @transaction.atomic
+def write_off_damaged_vehicle(vehicle, *, reason, write_off_date=None, user=None, branch_scope=None):
+    """شطب عربية تالفة: تخرج من المخزون بقيد خسارة، وسيريالها يصير «تالف».
+
+    قبل هذا المسار لم يكن للسيارة التالفة أي طريق: التسوية الكمية ترفض
+    الأصناف المتتبعة بالسيريال، و`Vehicle` حالاتها بلا «تالفة»، فيبقى
+    السيريال AVAILABLE في المخزون والرصيد والتقييم بلا شطب ولا مصروف
+    (CAR-4). الشطب هنا:
+
+    - يصرف طبقة السيريال نفسه (تكلفة بعينها) بحركة DAMAGE، فتخرج من
+      الكمية والقيمة الدفترية معًا؛
+    - يُرحّل قيدًا: مدين 5200 «خسائر جرد وتلف» / دائن حساب مخزون الصنف
+      بنفس القيمة المرحّلة على 1200 — فلا يبقى المخزون مقيَّمًا ببضاعة تالفة؛
+    - يحوّل السيريال إلى DAMAGED فلا يُباع ولا يُحجز، والعربية إلى DAMAGED؛
+    - سبب مكتوب إلزامي: شطب مخزون بلا سبب يجعل التدقيق أعمى.
+
+    لا شطب لعربية محجوزة (حرّر الحجز أولًا) ولا مباعة ولا ملغاة ولا مشطوبة.
+    """
+    from accounting.services import get_or_create_account, post_journal
+    from retail.accounts import ProductAccountResolver
+    from retail.costing import consume_stock_detail
+    from retail.models import ProductSerial, StockMovement
+
+    reason = str(reason or "").strip()
+    if not reason:
+        raise ValueError("سبب شطب العربية مطلوب — شطب مخزون بلا سبب مكتوب لا يُقبل.")
+    v = (
+        Vehicle.objects.select_for_update(of=("self",))
+        .select_related("company", "branch", "product", "purchase_invoice_line__invoice")
+        .get(pk=vehicle.pk)
+    )
+    scope(v, branch_scope)
+    if v.status == Vehicle.Status.DAMAGED:
+        raise ValueError("العربية مشطوبة بالفعل.")
+    if v.status == Vehicle.Status.SOLD:
+        raise ValueError("العربية مباعة — اعكس البيع أولًا ثم اشطب.")
+    if v.status == Vehicle.Status.CANCELLED:
+        raise ValueError("العربية ملغاة — لا شطب لها.")
+    if v.status == Vehicle.Status.RESERVED or v.reservations.filter(status=VehicleReservation.Status.ACTIVE).exists():
+        # حالة «محجوزة» بلا حجز فعّال (حجز اتلغى أو انتهى بلا تحديث الحالة)
+        # كانت تعدّي الشطب: عربية محجوزة عملاء بيشوفوها تتشطب.
+        raise ValueError("العربية محجوزة — حرّر الحجز أولًا ثم اشطبها.")
+    if not v.purchase_invoice_line_id or v.purchase_invoice_line.invoice.status != "POSTED":
+        raise ValueError("العربية بلا شراء مرحّل — لا شيء يُشطب.")
+    serial = (
+        ProductSerial.objects.select_for_update()
+        .filter(company=v.company, branch=v.branch, product=v.product, serial_number=v.chassis_number)
+        .first()
+    )
+    if serial is None:
+        raise ValueError("سيريال العربية غير موجود في المخزون — راجع استلامها.")
+    if serial.status == ProductSerial.Status.DAMAGED:
+        raise ValueError("سيريال العربية مشطوب بالفعل.")
+    if serial.status != ProductSerial.Status.AVAILABLE:
+        raise ValueError(f"سيريال العربية حالته «{serial.get_status_display()}» — لا يُشطب.")
+    write_off_date = write_off_date or clock_today()
+    # طبقة موسومة للسيريال نفسه: بلا هذا الفحص كان السيريال القديم (قبل ربط
+    # الطبقات بالسيريال) يدخل FIFO غير الموسوم فيتحمّل 5200/1200 بتكلفة
+    # عربية أخرى — خسارة على غير الحقيقة.
+    from retail.models import StockCostLayer
+
+    if not StockCostLayer.objects.filter(serial=serial, quantity__gt=0).exists():
+        raise ValueError(
+            "سيريال العربية بلا طبقة تكلفة موسومة — الشطب كان هياخد تكلفة طبقة عربية أخرى. صحّح طبقة السيريال أولًا."
+        )
+    value, breakdown = consume_stock_detail(
+        company=v.company,
+        branch=v.branch,
+        product=v.product,
+        quantity=Decimal("1"),
+        kind=StockMovement.Kind.DAMAGE,
+        source_type="cartrade_vehicle_writeoff",
+        source_id=str(v.pk),
+        created_by=user,
+        # تكلفة بعينها: طبقة هذا السيريال وحده.
+        serials=[serial],
+        movement_date=write_off_date,
+    )
+    value = money(value)
+    entry = None
+    if value <= 0:
+        # قيمة صفر أو سالبة = طبقة بلا قيمة أو بيانات فاسدة: الشطب بلا قيد
+        # يُخرج المخزون بلا خسارة مسجّلة (أو بربح وهمي).
+        raise ValueError("تكلفة شطب العربية صفر أو سالبة — راجع طبقات تكلفة الصنف قبل الشطب.")
+    if value > 0:
+        resolver = ProductAccountResolver(v.company)
+        entry = post_journal(
+            company=v.company,
+            entry_date=write_off_date,
+            description=f"شطب عربية تالفة {v.chassis_number} — {reason[:200]}",
+            lines=[
+                {"account": get_or_create_account(v.company, "5200"), "debit": value, "credit": Decimal("0")},
+                *resolver.lines([(v.product, value)], field="inventory_account", side="credit"),
+            ],
+            source_type="cartrade_vehicle_writeoff",
+            source_id=str(v.pk),
+            created_by=user,
+            branch=v.branch,
+        )
+    serial.status = ProductSerial.Status.DAMAGED
+    serial.save(update_fields=["status"])
+    v.status = Vehicle.Status.DAMAGED
+    v.save(update_fields=["status", "updated_at"])
+    audit(v, user, "write_off", {"reason": reason[:500], "value": str(value), "breakdown": breakdown})
+    return v, value, entry
+
+
+@transaction.atomic
 def reverse_vehicle_sale(vehicle, user=None, branch_scope=None):
     from retail.services import reverse_sales_invoice
 
@@ -594,6 +852,12 @@ def reverse_vehicle_sale(vehicle, user=None, branch_scope=None):
     invoice = v.sale_invoice_line.invoice
     # reverse_sales_invoice itself refuses posted receipts/returns.
     reverse_sales_invoice(invoice, created_by=user, reason="عكس بيع عربية")
+    # عكس الفاتورة نفسه أعاد الحجز فعّالًا والعربية محجوزة
+    # (release_reservations_for_invoice) — لا نعيد العكس مرة ثانية هنا.
+    v.refresh_from_db()
+    if v.status != Vehicle.Status.SOLD:
+        audit(v, user, "reverse")
+        return v
     reservation = v.reservations.filter(status=VehicleReservation.Status.CONVERTED).order_by("-id").first()
     if reservation and reservation.deposit_application_entry_id:
         reverse_journal(reservation.deposit_application_entry, created_by=user)

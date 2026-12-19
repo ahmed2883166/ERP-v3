@@ -28,6 +28,7 @@ const KIND_AR: Record<string, string> = {
   DELIVERY: "إذن تسليم",
   ADJUSTMENT_GAIN: "تسوية (زيادة)",
   ADJUSTMENT_LOSS: "تسوية (عجز)",
+  DAMAGE: "تلف",
   PROJECT_ISSUE: "صرف لمشروع مقاولات",
   OPENING: "رصيد افتتاحي",
   OPENING_REVERSAL: "عكس رصيد افتتاحي",

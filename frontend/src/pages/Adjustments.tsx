@@ -45,7 +45,8 @@ export default function AdjustmentsPage() {
   const [saving, setSaving] = useState(false);
   const [branch, setBranch] = useDefaultBranch();
   const [adjustmentDate, setAdjustmentDate] = useState(today());
-  // نوع التسوية: «جرد» يعني مطابقة بالفعلي، و«تسوية يدوية» تصحيح بلا جرد.
+  // نوع التسوية: «جرد» مطابقة بالفعلي، «تسوية يدوية» تصحيح بلا جرد،
+  // و«تلف» شطب بضاعة تالفة — نوعه في الحركة DAMAGE فيُفصل في التقارير.
   // بدون الحقل كانت كل تسوية تُسجَّل «جرد» مهما كان سببها.
   const [kind, setKind] = useState("COUNT");
   const [notes, setNotes] = useState("");
@@ -154,6 +155,7 @@ export default function AdjustmentsPage() {
                 <select value={kind} onChange={(e) => setKind(e.target.value)} required>
                   <option value="COUNT">جرد (مطابقة بالفعلي)</option>
                   <option value="ADJUSTMENT">تسوية يدوية</option>
+                  <option value="DAMAGE">تلف</option>
                 </select>
               </label>
               <label className="field">

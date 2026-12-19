@@ -4465,6 +4465,8 @@ export interface StockCountSession {
   count_date: string;
   status?: string;
   adjustment?: number | null;
+  adjustment_number?: string | null;
+  adjustment_status?: string | null;
   notes?: string;
   lines?: StockCountLine[];
   created_at?: string;

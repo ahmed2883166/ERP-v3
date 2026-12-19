@@ -2649,13 +2649,32 @@ class StockCountSessionSerializer(DocumentNumberMixin, CompanyScopedRelatedField
             "count_date",
             "status",
             "adjustment",
+            "adjustment_number",
+            "adjustment_status",
             "notes",
             "lines",
             "products",
             "created_at",
         ]
-        read_only_fields = ["company", "number", "status", "adjustment", "created_at"]
+        read_only_fields = [
+            "company",
+            "number",
+            "status",
+            "adjustment",
+            "adjustment_number",
+            "adjustment_status",
+            "created_at",
+        ]
         extra_kwargs = {"branch": {"required": False}}
+
+    adjustment_number = serializers.SerializerMethodField()
+    adjustment_status = serializers.SerializerMethodField()
+
+    def get_adjustment_number(self, obj):
+        return obj.adjustment.number if obj.adjustment_id else None
+
+    def get_adjustment_status(self, obj):
+        return obj.adjustment.status if obj.adjustment_id else None
 
     def validate(self, attrs):
         # الفرع يُملأ من فرع المستخدم عند الإنشاء (fill_branch في العرض
@@ -2911,6 +2930,7 @@ class CustomerAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "branch_name",
             "customer",
             "customer_name",
+            "contract",
             "treasury_account",
             "treasury_account_name",
             "ledger_account",
@@ -3224,6 +3244,12 @@ class StockAdjustmentPostSerializer(CompanyScopedRelatedFieldsMixin, serializers
 
     warehouse = serializers.IntegerField(min_value=1, required=False, allow_null=True)
     location = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+
+
+class StockAdjustmentReverseSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """عكس تسوية مرحّلة: سبب إلزامي يُسجَّل في سجل التدقيق."""
+
+    reason = serializers.CharField(max_length=255)
 
 
 class StockCountAddLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):

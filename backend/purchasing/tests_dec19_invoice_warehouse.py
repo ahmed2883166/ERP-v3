@@ -79,9 +79,7 @@ class PurchaseInvoiceWarehouseTests(TestCase):
         from core.models import Branch
 
         other_branch = Branch.objects.create(company=self.company, name="فرع آخر")
-        foreign = Warehouse.objects.create(
-            company=self.company, branch=other_branch, code="W3", name="مخزن فرع آخر"
-        )
+        foreign = Warehouse.objects.create(company=self.company, branch=other_branch, code="W3", name="مخزن فرع آخر")
         invoice = self._invoice(foreign)
         with self.assertRaisesMessage(ValueError, "فرع الفاتورة"):
             post_purchase_invoice(invoice, user=self.user)
@@ -108,9 +106,7 @@ class PurchaseInvoiceWarehouseTests(TestCase):
         from core.models import Branch
 
         other_branch = Branch.objects.create(company=self.company, name="فرع ثالث")
-        foreign = Warehouse.objects.create(
-            company=self.company, branch=other_branch, code="W4", name="مخزن فرع ثالث"
-        )
+        foreign = Warehouse.objects.create(company=self.company, branch=other_branch, code="W4", name="مخزن فرع ثالث")
         body["warehouse"] = foreign.pk
         rejected = self.client.post("/api/purchasing/invoices/", body, format="json")
         self.assertEqual(rejected.status_code, 400, rejected.content)

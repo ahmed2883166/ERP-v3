@@ -2956,7 +2956,9 @@ def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None, reason="") 
             "reason": (reason or "")[:500],
             # مرتجعات مسودة باقية بلا أثر (L-038): تُذكر في التدقيق حتى
             # يُعرف ما تُرك على الفاتورة بعد عكسها.
-            "draft_returns_left": [r.number or f"#{r.pk}" for r in _invoice_returns(invoice) if r.status == SalesReturn.Status.DRAFT],
+            "draft_returns_left": [
+                r.number or f"#{r.pk}" for r in _invoice_returns(invoice) if r.status == SalesReturn.Status.DRAFT
+            ],
         },
     )
     # فاتورة نقل معكوسة: بوالصها ترجع «مسلمة» لا «مفوترة».

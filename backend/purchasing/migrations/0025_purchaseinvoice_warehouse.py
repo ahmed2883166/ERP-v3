@@ -10,7 +10,6 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
         ("purchasing", "0024_supplieradvance_source_payment"),
         ("warehouses", "0008_warehousetransferline_reverses_line"),

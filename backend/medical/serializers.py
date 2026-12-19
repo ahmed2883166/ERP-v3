@@ -317,6 +317,11 @@ class PrescriptionLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
         external = attrs.get("external", getattr(self.instance, "external", False))
         if product is not None and external:
             raise serializers.ValidationError("الدواء الخارجي لا يرتبط بمنتج من المخزون — ألغِ «خارجي» أو احذف المنتج.")
+        # L-030: كمية السطر موجبة — سطر بكمية صفر كان يُحفظ ويُفوتر «× 0»
+        # بسعر صفر، ويوقف صرف الروشتة كلها لاحقًا برسالة عن سطر واحد.
+        quantity = attrs.get("quantity", getattr(self.instance, "quantity", None))
+        if quantity is not None and quantity <= 0:
+            raise serializers.ValidationError({"quantity": "كمية الدواء يجب أن تكون أكبر من صفر."})
         # السطر يتبع روشتته: لا إضافة سطر لروشتة زيارة فرع آخر.
         prescription = attrs.get("prescription") or getattr(self.instance, "prescription", None)
         if prescription is not None:

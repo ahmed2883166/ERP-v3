@@ -333,6 +333,11 @@ class PrescriptionLine(models.Model):
         super().clean()
         if self.product_id and self.external:
             raise ValidationError("الدواء الخارجي لا يرتبط بمنتج من المخزون — ألغِ «خارجي» أو احذف المنتج.")
+        # L-030: سطر بكمية صفر (أو سالبة) كان يُقبل ويُفوتر «دواء × 0» بسعر
+        # صفر، ثم يوقف صرف الروشتة كلها برسالة متأخرة بعد حفظها. الكمية
+        # الموجبة شرط السطر نفسه، فيُرفض عند الإدخال لا عند الصرف.
+        if self.quantity is not None and self.quantity <= 0:
+            raise ValidationError({"quantity": "كمية الدواء يجب أن تكون أكبر من صفر."})
 
     def __str__(self):
         return f"{self.medicine_name} × {self.quantity}"

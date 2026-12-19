@@ -364,6 +364,11 @@ class AssetSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializ
         return total
 
     def to_internal_value(self, data):
+        # `name_ar` عند الإنشاء: القيمة المرسلة تُتجاهل بصمت (لا تُرفض).
+        # الاسم مولّد من الفئة والمميّز والكود، والرفض بـ400 كان بيكسر أي
+        # عميل لسه بيبعت الـpayload القديم. التعديل يقبل الاسم كما هو.
+        if getattr(self, "instance", None) is None and hasattr(data, "items"):
+            data = {key: value for key, value in data.items() if key != "name_ar"}
         attrs = super().to_internal_value(data)
         if "total_units" in attrs and attrs["total_units"] is None:
             # null صريح = «لا وحدات متوقعة» لغير طريقة وحدات الإنتاج: صفر،

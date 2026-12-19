@@ -1338,15 +1338,33 @@ class PayrollLiabilitySettlementSerializer(ValidatedModelSerializer):
 class LeavePolicySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     class Meta:
         model = LeavePolicy
-        fields = ["id", "company", "annual_days", "sick_days", "emergency_days"]
+        fields = [
+            "id",
+            "company",
+            "annual_days",
+            "sick_days",
+            "emergency_days",
+            # M-053: تصاعد الاستحقاق السنوي مع الخدمة/السن.
+            "long_service_years",
+            "long_service_annual_days",
+            "long_service_age",
+        ]
         read_only_fields = ["company"]
 
     def validate(self, attrs):
         attrs = super().validate(attrs)
-        for field in ("annual_days", "sick_days", "emergency_days"):
+        for field in ("annual_days", "sick_days", "emergency_days", "long_service_annual_days"):
             value = attrs.get(field, getattr(self.instance, field, None))
             if value is not None and value < 0:
                 raise serializers.ValidationError({field: "أيام الإجازة في السياسة لا يمكن أن تكون سالبة."})
+        # M-053: استحقاق التصاعد لا يقل عن الاستحقاق الأساسي — سياسة تُخفّض
+        # الاستحقاق بعد عشر سنوات خدمة ليست تصاعدًا بل خطأ إدخال.
+        base = attrs.get("annual_days", getattr(self.instance, "annual_days", None))
+        higher = attrs.get("long_service_annual_days", getattr(self.instance, "long_service_annual_days", None))
+        if base is not None and higher is not None and higher < base:
+            raise serializers.ValidationError(
+                {"long_service_annual_days": "الاستحقاق بعد سنوات الخدمة لا يقل عن الاستحقاق السنوي الأساسي."}
+            )
         return attrs
 
 

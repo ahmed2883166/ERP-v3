@@ -2291,6 +2291,10 @@ export interface LeavePolicy {
   annual_days: number | string;
   sick_days: number | string;
   emergency_days: number | string;
+  // M-053: تصاعد الاستحقاق السنوي مع الخدمة/السن (٢١ ← ٣٠).
+  long_service_years?: number | string;
+  long_service_annual_days?: number | string;
+  long_service_age?: number | string;
 }
 
 export interface EmployeeContract {

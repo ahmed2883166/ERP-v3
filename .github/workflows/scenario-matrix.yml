@@ -65,6 +65,7 @@ jobs:
       - name: Run scenario matrix
         id: run
         run: |
+          set -o pipefail
           SHA=$(git rev-parse --short HEAD)
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"
           python tools/scenario-matrix/run.py --sha "$SHA" | tee matrix.log

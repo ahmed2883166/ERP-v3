@@ -12,16 +12,26 @@ def write(payload: dict, path: pathlib.Path) -> pathlib.Path:
         f"- وقت التشغيل: {payload['generated_at']}",
         f"- سيناريوهات: {payload['scenarios']} · ناجح: {payload['passed']} · فاشل: {payload['failed']}",
         f"- تحققات: {payload['checks']} · فاشلة: {payload['checks_failed']}",
+        f"- فشل غير متوقع: {payload.get('unexpected_failed', 0)} · فشل معروف متوقع: {len(payload.get('expected_failures', {}))}",
         "",
         "| المعرّف | السيناريو | النتيجة | تحققات | فاشل |",
         "| --- | --- | --- | --- | --- |",
     ]
     for row in payload["results"]:
-        lines.append(
-            f"| {row['id']} | {row['title']} | {'ناجح' if row['ok'] else 'فاشل'} | {row['checks']} | {row['failed']} |"
-        )
+        if row["ok"]:
+            verdict = "ناجح"
+        elif row.get("expected_failure"):
+            verdict = "فاشل (معروف متوقع)"
+        else:
+            verdict = "فاشل (غير متوقع)"
+        lines.append(f"| {row['id']} | {row['title']} | {verdict} | {row['checks']} | {row['failed']} |")
 
-    failures = [row for row in payload["results"] if not row["ok"]]
+    failures = [row for row in payload["results"] if not row["ok"] and not row.get("expected_failure")]
+    expected = [row for row in payload["results"] if not row["ok"] and row.get("expected_failure")]
+    if expected:
+        lines += ["", "## فشل معروف متوقع (لا يُفشل الرن)", ""]
+        for row in expected:
+            lines.append(f"- **{row['id']}** — {row['title']}: {row.get('expected_reason') or ''}")
     if failures:
         lines += ["", "## تفصيل الفشل", ""]
         for row in failures:

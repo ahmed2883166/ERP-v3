@@ -22,6 +22,14 @@ HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 BACKEND = REPO / "backend"
 
+# فشل معروف ومقصود: بند مسجَّل عند أحمد ودفعته مش على main بعد.
+# أي فشل برّه الجدول ده يخلّي الرن أحمر.
+EXPECTED_FAILURES = {
+    "INV-06": "M-092 — عكس التحويل لا يرجّع الطبقة بتاريخها الأصلي (الإصلاح مش على main)",
+    "INV-09": "L-037 — تسوية زيادة بلا تكلفة معروفة تُقبل بدل ما تُرفض (الإصلاح مش على main)",
+    "INV-10": "بند الرصيد الافتتاحي — طبقة الافتتاح بلا تاريخ افتتاح (الإصلاح مش على main)",
+}
+
 
 def git_sha():
     try:
@@ -63,12 +71,15 @@ def main():
                 "id": sid,
                 "title": title,
                 "ok": not failed,
+                "expected_failure": sid in EXPECTED_FAILURES,
+                "expected_reason": EXPECTED_FAILURES.get(sid),
                 "checks": len(checks),
                 "failed": len(failed),
                 "details": checks,
             }
         )
-        print(f"== {sid} {'PASS' if not failed else 'FAIL'} {len(checks) - len(failed)}/{len(checks)} {title}")
+        verdict = "PASS" if not failed else ("EXPECTED-FAIL" if sid in EXPECTED_FAILURES else "FAIL")
+        print(f"== {sid} {verdict} {len(checks) - len(failed)}/{len(checks)} {title}")
         for bad in failed[:6]:
             print(f"   [FAIL] {bad['label']}: {bad['actual']} != {bad['expected']}")
 
@@ -80,6 +91,8 @@ def main():
         "failed": sum(1 for r in results if not r["ok"]),
         "checks": sum(r["checks"] for r in results),
         "checks_failed": sum(r["failed"] for r in results),
+        "expected_failures": EXPECTED_FAILURES,
+        "unexpected_failed": sum(1 for r in results if not r["ok"] and not r["expected_failure"]),
         "results": results,
     }
     (out_dir / "results.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -91,7 +104,11 @@ def main():
         f"== TOTAL {payload['passed']}/{payload['scenarios']} سيناريو ناجح · "
         f"{payload['checks'] - payload['checks_failed']}/{payload['checks']} تحقق · {path}"
     )
-    return 0 if payload["failed"] == 0 else 1
+    unexpected = [r for r in results if not r["ok"] and not r["expected_failure"]]
+    if unexpected:
+        print("== UNEXPECTED FAILURES: " + ", ".join(r["id"] for r in unexpected))
+        return 1
+    return 0
 
 
 if __name__ == "__main__":

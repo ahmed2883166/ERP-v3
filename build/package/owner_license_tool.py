@@ -142,10 +142,14 @@ def cmd_init_keys(opts) -> int:
     store_private(pem, vault_path, _passphrase(confirm=True))
     if key_file is not None:
         key_file.unlink(missing_ok=True)  # لا يبقى المفتاح في ملف غير مشفّر
-    public_pem = private.public_key().public_bytes(
-        encoding=serialization.Encoding.PEM,
-        format=serialization.PublicFormat.SubjectPublicKeyInfo,
-    ).decode()
+    public_pem = (
+        private.public_key()
+        .public_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PublicFormat.SubjectPublicKeyInfo,
+        )
+        .decode()
+    )
     fingerprint = _fingerprint(private.public_key())
     key_module = Path(opts.key_module).expanduser().resolve() if opts.key_module else None
     if key_module is not None:
@@ -213,10 +217,14 @@ def cmd_show_public(opts) -> int:
     """طباعة المفتاح العام المقابل للمفتاح المشفّر (يُرسل للمورّد)."""
     vault_path = Path(opts.vault).expanduser().resolve()
     private = load_private(vault_path, _passphrase())
-    public_pem = private.public_key().public_bytes(
-        encoding=serialization.Encoding.PEM,
-        format=serialization.PublicFormat.SubjectPublicKeyInfo,
-    ).decode()
+    public_pem = (
+        private.public_key()
+        .public_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PublicFormat.SubjectPublicKeyInfo,
+        )
+        .decode()
+    )
     print(f"بصمة المفتاح العام: {_fingerprint(private.public_key())}")
     print(public_pem)
     return 0

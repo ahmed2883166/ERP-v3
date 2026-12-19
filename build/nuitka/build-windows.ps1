@@ -1,4 +1,4 @@
-param(
+﻿param(
     [ValidateSet('mingw64', 'msvc')]
     [string]$Compiler = 'mingw64'
 )

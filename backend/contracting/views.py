@@ -45,6 +45,8 @@ from .models import (
     BillingLine,
     BOQItem,
     Contract,
+    ContractAdvance,
+    ContractPenaltySettlement,
     ContractingInvoiceAdjustment,
     ContractingInvoiceAdjustmentItem,
     DirectExpense,
@@ -66,6 +68,8 @@ from .serializers import (
     BillingCollectionSerializer,
     BillingLineSerializer,
     BOQItemSerializer,
+    ContractAdvanceSerializer,
+    ContractPenaltySettlementSerializer,
     ContractSerializer,
     ContractingInvoiceAdjustmentItemSerializer,
     ContractingInvoiceAdjustmentSerializer,
@@ -88,6 +92,10 @@ from .serializers import (
 from .services import (
     MATERIAL_ISSUE_RETURN_AUDIT_FIELDS,
     approve_billing,
+    create_contract_advance,
+    reverse_contract_advance,
+    reverse_late_penalty_settlement,
+    settle_late_penalty,
     create_material_issue_return,
     post_material_issue_return,
     reverse_material_issue_return,
@@ -1324,3 +1332,99 @@ class ContractingInvoiceAdjustmentViewSet(
             raise DRFValidationError("لا يمكن حذف بند مستخلص غير مسودة.")
         self.log_audit("delete", instance)
         instance.delete()
+
+
+class ContractAdvanceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    """الدفعات المقدمة على عقود المقاولات — تُقبض على 2140 وتُسترد من المستخلصات."""
+
+    queryset = (
+        ContractAdvance.objects.select_related("contract", "contract__project", "treasury_account", "company")
+        .prefetch_related("recoveries")
+        .all()
+    )
+    serializer_class = ContractAdvanceSerializer
+    permission_map = {
+        "list": C_READ,
+        "retrieve": C_READ,
+        "create": ("contracting", "post"),
+        "update": ("contracting", "edit"),
+        "partial_update": ("contracting", "edit"),
+        "destroy": ("contracting", "delete"),
+        "reverse": ("contracting", "reverse"),
+    }
+    http_method_names = ["get", "post", "delete", "head", "options"]
+
+    def get_queryset(self):
+        return self.apply_branch_filter(super().get_queryset())
+
+    def perform_create(self, serializer):
+        advance = create_contract_advance(
+            company=self.get_company(),
+            contract=serializer.validated_data["contract"],
+            treasury_account=serializer.validated_data["treasury_account"],
+            advance_date=serializer.validated_data["advance_date"],
+            amount=serializer.validated_data["amount"],
+            recovery_rate=serializer.validated_data.get("recovery_rate"),
+            branch=serializer.validated_data.get("branch"),
+            notes=serializer.validated_data.get("notes", ""),
+            user=self.request.user,
+            branch_scope=write_branch_from_request(self.request),
+        )
+        serializer.instance = advance
+
+    def perform_destroy(self, instance):
+        raise DRFValidationError("لا يمكن حذف دفعة مقدمة مرحّلة — اعكسها بقيد عكسي.")
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        advance = reverse_contract_advance(
+            self.get_object().pk,
+            company=self.get_company(),
+            actor=request.user,
+            branch_scope=write_branch_from_request(request),
+        )
+        return Response(self.get_serializer(advance).data)
+
+
+class ContractPenaltySettlementViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    """تسويات غرامة التأخير التي تجاوزت قيمة المستخلصات."""
+
+    queryset = ContractPenaltySettlement.objects.select_related("contract", "contract__project", "company").all()
+    serializer_class = ContractPenaltySettlementSerializer
+    permission_map = {
+        "list": C_READ,
+        "retrieve": C_READ,
+        "create": ("contracting", "post"),
+        "update": ("contracting", "edit"),
+        "partial_update": ("contracting", "edit"),
+        "destroy": ("contracting", "delete"),
+        "reverse": ("contracting", "reverse"),
+    }
+    http_method_names = ["get", "post", "delete", "head", "options"]
+
+    def perform_create(self, serializer):
+        settlement = settle_late_penalty(
+            company=self.get_company(),
+            contract=serializer.validated_data["contract"],
+            settlement_date=serializer.validated_data["settlement_date"],
+            amount=serializer.validated_data.get("amount"),
+            notes=serializer.validated_data.get("notes", ""),
+            user=self.request.user,
+            branch_scope=write_branch_from_request(self.request),
+        )
+        serializer.instance = settlement
+
+    def perform_destroy(self, instance):
+        raise DRFValidationError("لا يمكن حذف تسوية مسجلة — اعكسها بقيد عكسي.")
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        settlement = reverse_late_penalty_settlement(
+            self.get_object().pk,
+            company=self.get_company(),
+            actor=request.user,
+            branch_scope=write_branch_from_request(request),
+        )
+        return Response(self.get_serializer(settlement).data)

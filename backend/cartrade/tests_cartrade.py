@@ -533,8 +533,12 @@ class CartradeTests(TestCase):
         self.assertEqual(data["active_reservation"]["reserved_until"], "2026-01-20")
 
 
-class CartradeRetailInvoiceGuardTests(CartradeTests):
+class CartradeRetailInvoiceGuardTests(TestCase):
     """بيع العربية من شاشة فاتورة البيع العادية: حارس الحجز وتطبيق العربون."""
+
+    # نفس تهيئة اختبارات العربيات ومساعداتها بلا إعادة تشغيل تستاتها.
+    setUp = CartradeTests.setUp
+    vehicle = CartradeTests.vehicle
 
     def _invoice(self, customer, price="1000000"):
         from retail.models import InvoiceLineSerial, ProductSerial, SalesInvoice, SalesInvoiceLine
@@ -665,3 +669,193 @@ class CartradeRetailInvoiceGuardTests(CartradeTests):
         credit = sum((line.credit for line in applications), Decimal("0"))
         self.assertEqual(debit, credit)
         self.assertEqual(reservation.deposit_application_entry_id is not None, True)
+
+
+class CartradeReviewFixesTests(TestCase):
+    """مراجعة مستقلة: سقف العربون التراكمي، عكس البيع، الأقفال، مطابقة السيريال."""
+
+    setUp = CartradeTests.setUp
+    vehicle = CartradeTests.vehicle
+
+    def _invoice_for(self, customer, vehicles, price="500000"):
+        from retail.models import InvoiceLineSerial, ProductSerial, SalesInvoice, SalesInvoiceLine
+
+        invoice = SalesInvoice.objects.create(
+            company=self.company,
+            branch=self.branch,
+            customer=customer,
+            invoice_date=datetime.date(2026, 1, 6),
+            payment_method=SalesInvoice.PaymentMethod.CASH,
+            treasury_account=self.cash,
+        )
+        for vehicle in vehicles:
+            serial = ProductSerial.objects.get(company=self.company, serial_number=vehicle.chassis_number)
+            line = SalesInvoiceLine.objects.create(
+                invoice=invoice,
+                product=self.product,
+                quantity=Decimal("1"),
+                unit_price=Decimal(price),
+                tax_rate=self.tax.rate,
+                tax_code=self.tax,
+            )
+            InvoiceLineSerial.objects.create(invoice_line=line, serial=serial)
+        return invoice
+
+    def _invoice_for_products(self, pairs, price="500000"):
+        from retail.models import InvoiceLineSerial, ProductSerial, SalesInvoice, SalesInvoiceLine
+
+        invoice = SalesInvoice.objects.create(
+            company=self.company,
+            branch=self.branch,
+            customer=self.customer,
+            invoice_date=datetime.date(2026, 1, 6),
+            payment_method=SalesInvoice.PaymentMethod.CASH,
+            treasury_account=self.cash,
+        )
+        for vehicle, product in pairs:
+            serial = ProductSerial.objects.get(company=self.company, serial_number=vehicle.chassis_number)
+            line = SalesInvoiceLine.objects.create(
+                invoice=invoice,
+                product=product,
+                quantity=Decimal("1"),
+                unit_price=Decimal(price),
+                tax_rate=self.tax.rate,
+                tax_code=self.tax,
+            )
+            InvoiceLineSerial.objects.create(invoice_line=line, serial=serial)
+        return invoice
+
+    def _reserve(self, chassis, deposit="200000"):
+        vehicle = self.vehicle(chassis)
+        reserve_vehicle(
+            vehicle,
+            customer=self.customer,
+            deposit_amount=Decimal(deposit),
+            reserved_from=datetime.date(2026, 1, 3),
+            reserved_until=datetime.date(2026, 1, 20),
+            treasury_account=self.cash,
+            user=self.user,
+        )
+        vehicle.refresh_from_db()
+        return vehicle
+
+    def _reserve_on_product(self, chassis, product, deposit="600000"):
+        vehicle = create_vehicle(
+            company=self.company,
+            branch=self.branch,
+            product=product,
+            chassis_number=chassis,
+            make="Mercedes",
+            user=self.user,
+        )
+        receive_vehicle_purchase(
+            vehicle,
+            supplier=self.supplier,
+            purchase_date=datetime.date(2026, 1, 2),
+            unit_cost=Decimal("500000"),
+            user=self.user,
+        )
+        vehicle = Vehicle.objects.get(pk=vehicle.pk)
+        reserve_vehicle(
+            vehicle,
+            customer=self.customer,
+            deposit_amount=Decimal(deposit),
+            reserved_from=datetime.date(2026, 1, 3),
+            reserved_until=datetime.date(2026, 1, 20),
+            treasury_account=self.cash,
+            user=self.user,
+        )
+        vehicle.refresh_from_db()
+        return vehicle
+
+    def test_deposit_cap_is_cumulative_across_the_invoice(self):
+        """فاتورة فيها عربيتان: سقف العربون على إجمالي الفاتورة لا لكل عربية."""
+        from retail.services import post_sales_invoice
+
+        second_product = Product.objects.create(
+            company=self.company, name="شاحنة ٢", sku="TRUCK2", tracking_mode=Product.TrackingMode.SERIAL
+        )
+        first = self._reserve_on_product("CH-CAP1", self.product)
+        second = self._reserve_on_product("CH-CAP2", second_product)
+        invoice = self._invoice_for_products([(first, self.product), (second, second_product)], price="500000")
+
+        with self.assertRaisesMessage(ValueError, "إجمالي عربون الحجز أكبر من إجمالي البيع"):
+            post_sales_invoice(invoice, created_by=self.user)
+
+        first.refresh_from_db()
+        second.refresh_from_db()
+        self.assertEqual(first.status, Vehicle.Status.RESERVED)
+        self.assertEqual(second.status, Vehicle.Status.RESERVED)
+        self.assertFalse(
+            VehicleReservation.objects.filter(deposit_application_entry__isnull=False).exists(),
+            "ما ينفعش يطبّق عربون عربية ويسيب التانية",
+        )
+
+    def test_reversing_a_sale_invoice_restores_the_reservation(self):
+        from accounting.services import effective_journal_lines
+        from retail.services import post_sales_invoice, reverse_sales_invoice
+
+        vehicle = self._reserve("CH-REV1")
+        invoice = self._invoice_for(self.customer, [vehicle], price="1000000")
+        posted = post_sales_invoice(invoice, created_by=self.user)
+        vehicle.refresh_from_db()
+        reservation = vehicle.reservations.get()
+        self.assertEqual(vehicle.status, Vehicle.Status.SOLD)
+        self.assertEqual(reservation.status, VehicleReservation.Status.CONVERTED)
+
+        reverse_sales_invoice(posted, created_by=self.user, reason="اختبار عكس بيع عربية")
+
+        vehicle.refresh_from_db()
+        reservation.refresh_from_db()
+        self.assertEqual(vehicle.status, Vehicle.Status.RESERVED)
+        self.assertIsNone(vehicle.sale_invoice_line_id)
+        self.assertEqual(reservation.status, VehicleReservation.Status.ACTIVE)
+        self.assertIsNone(reservation.deposit_application_entry_id)
+        self.assertIsNone(reservation.sale_invoice_id)
+        advances = effective_journal_lines(self.company).filter(account__code="2140")
+        debit = sum((line.debit for line in advances), Decimal("0"))
+        credit = sum((line.credit for line in advances), Decimal("0"))
+        self.assertEqual(credit - debit, Decimal("200000"), "بعد العكس يفضل قيد العربون الأصلي فقط")
+
+    def test_second_invoice_for_the_same_vehicle_is_refused(self):
+        """القفل والحارس: بيعتان لنفس العربية (حتى لنفس العميل) ما بيعدّوش."""
+        from retail.services import post_sales_invoice
+
+        vehicle = self._reserve("CH-LOCK")
+        first = self._invoice_for(self.customer, [vehicle], price="1000000")
+        post_sales_invoice(first, created_by=self.user)
+
+        second = self._invoice_for(self.customer, [vehicle], price="1000000")
+        with self.assertRaisesMessage(ValueError, "مباعة بالفعل"):
+            post_sales_invoice(second, created_by=self.user)
+
+    def test_vehicle_of_another_branch_is_refused(self):
+        """عربية فرع من فاتورة فرع آخر: مرفوضة — حسابات الفرع تفضل مطابقة."""
+        from core.models import Branch
+        from retail.models import InvoiceLineSerial, ProductSerial, SalesInvoice, SalesInvoiceLine
+
+        from .services import assert_vehicles_sellable_on_invoice
+
+        vehicle = self._reserve("CH-BR")
+        other_branch = Branch.objects.create(company=self.company, name="فرع تاني")
+        invoice = SalesInvoice.objects.create(
+            company=self.company,
+            branch=other_branch,
+            customer=self.customer,
+            invoice_date=datetime.date(2026, 1, 6),
+            payment_method=SalesInvoice.PaymentMethod.CASH,
+            treasury_account=self.cash,
+        )
+        serial = ProductSerial.objects.get(company=self.company, serial_number=vehicle.chassis_number)
+        line = SalesInvoiceLine.objects.create(
+            invoice=invoice,
+            product=self.product,
+            quantity=Decimal("1"),
+            unit_price=Decimal("1000000"),
+            tax_rate=self.tax.rate,
+            tax_code=self.tax,
+        )
+        InvoiceLineSerial.objects.create(invoice_line=line, serial=serial)
+
+        with self.assertRaisesMessage(ValueError, "فرع آخر"):
+            assert_vehicles_sellable_on_invoice(invoice)

@@ -2930,6 +2930,12 @@ def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None, reason="") 
                     company=invoice.company, branch=invoice.branch, product=line.product, serial_numbers=numbers
                 )
     reverse_journal(invoice.journal_entry, created_by=created_by)
+    # بيع عربية: عكس الفاتورة يُرجع الحجز فعّالًا والعربية محجوزة ويُلغي قيد
+    # تطبيق العربون — وإلا بقيت العربية مباعة والحجز محوّلًا والـ2140/1100
+    # تحمل أثر بيع ملغى.
+    from cartrade.services import release_reservations_for_invoice
+
+    release_reservations_for_invoice(invoice, user=created_by)
     from logistics.services import (
         restore_waybill_unbilled_revenue_for_invoice,
         reverse_waybill_costs_for_invoice,

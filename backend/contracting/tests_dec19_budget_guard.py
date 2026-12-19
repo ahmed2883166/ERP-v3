@@ -177,5 +177,7 @@ class LatePenaltyTests(_Fixtures, TestCase):
         # الغرامة (سقف 10% = 100,000) أكبر من المستخلص (40,000): لا تُخصم فيه
         # ولا يُرفض — الباقي يبقى مستحقًا ويُسوّى بمستند مستقل.
         self.assertEqual(approved.status, self.ProgressBilling.Status.APPROVED)
-        self.assertEqual(approved.late_penalty_amount, D("0"))
-        self.assertEqual(late_penalty_outstanding(self.contract, datetime.date(2026, 12, 19))["due"], D("100000.00"))
+        # تُخصم قيمة المستخلص كلها (40,000) ويبقى 60,000 لتسوية مستقلة.
+        self.assertEqual(approved.late_penalty_amount, D("40000.00"))
+        self.assertEqual(approved.amount, D("0.00"))
+        self.assertEqual(late_penalty_outstanding(self.contract, datetime.date(2026, 12, 19))["due"], D("60000.00"))

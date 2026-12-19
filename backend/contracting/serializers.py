@@ -1293,3 +1293,5 @@ class ContractPenaltySettlementSerializer(
             "notes",
         ]
         read_only_fields = ["company", "number", "journal_entry", "status"]
+        # بلا مبلغ = تسوية الغرامة المتبقية كلها (الافتراضي في الخدمة).
+        extra_kwargs = {"amount": {"required": False}}

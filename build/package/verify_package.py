@@ -5,8 +5,8 @@
   * package_client.py — قبل إعلان نجاح التجميع (فحص السورس والأسرار).
   * يدويًا — على الحزمة المجمّعة قبل تسليمها للعميل:
 
-        python build/package/verify_package.py --dir dist-client/AdmrailERP
-        python build/package/verify_package.py --dir dist-client/AdmrailERP \\
+        python build/package/verify_package.py --dir dist-package/ERP-v3
+        python build/package/verify_package.py --dir dist-package/ERP-v3 \\
             --smoke --database-url postgresql://erp:x@127.0.0.1:5432/erp_smoke
 
 `--smoke` يشغّل الحزمة فعلًا: فحص الترخيص، ثم migrate على قاعدة **مخصصة

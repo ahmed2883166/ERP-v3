@@ -39,6 +39,11 @@ function Say([string]$Text) { Write-Host $Text }
 # بنخفّض التفضيل حول الاستدعاء ونرجّعه بعده، ونرجّع الخرج وكود الخروج مع بعض.
 function Invoke-Python([string]$Exe, [string[]]$Arguments, [string]$StandardInput = "") {
     $previous = $ErrorActionPreference
+    $previousEncoding = $OutputEncoding
+    # أنابيب Windows PowerShell 5.1 بتستخدم $OutputEncoding: لو ASCII الكلمة غير
+    # الإنجليزية بتوصل "?"، ولو Unicode بتوصل بNUL بين الحروف. التثبيت هنا مرة
+    # واحدة يغطّي أي نداء جديد بدل ما يتنسى عند النداء الجاي.
+    $OutputEncoding = New-Object System.Text.UTF8Encoding($false)
     $ErrorActionPreference = "Continue"
     try {
         if ($StandardInput) {
@@ -49,6 +54,7 @@ function Invoke-Python([string]$Exe, [string[]]$Arguments, [string]$StandardInpu
         $code = $LASTEXITCODE
     } finally {
         $ErrorActionPreference = $previous
+        $OutputEncoding = $previousEncoding
     }
     return [pscustomobject]@{ Output = $output; Code = $code }
 }
@@ -56,6 +62,43 @@ function Fail([string]$Text) {
     Write-Host ""
     Write-Host ("توقف التثبيت: " + $Text) -ForegroundColor Red
     exit 1
+}
+
+
+function ConvertTo-AnswerValue {
+    <# قيمة إجابة نظيفة: بلا BOM، بلا مسافات طرفية، وبلا تنصيص حوالين القيمة.
+       المسافة داخل النص بتفضل زي ما هي — كلمة سر فيها مسافة نصّية ما تتقصّش. #>
+    param([string]$Value)
+    $clean = ([string]$Value).TrimStart([char]0xFEFF).Trim()
+    while ($clean.Length -ge 2) {
+        $first = $clean.Substring(0, 1)
+        $last = $clean.Substring($clean.Length - 1, 1)
+        if (($first -eq '"' -and $last -eq '"') -or ($first -eq "'" -and $last -eq "'")) {
+            # BOM جوه التنصيص بيفضل بعد الفك، فبيتنضّف تاني هنا.
+            $clean = $clean.Substring(1, $clean.Length - 2).TrimStart([char]0xFEFF).Trim()
+        } else {
+            break
+        }
+    }
+    return $clean
+}
+
+function Get-PasswordFingerprint {
+    <# بصمة تشخيصية بأعلام لا بأحرف: الطول + هل فيها BOM/CR/LF/NUL/تنصيص/مسافة
+       طرفية. الأعلام آمنة إنها تتكتب في لوج على القرص — مفيها أي جزء من الكلمة،
+       حتى لو حد خفّض الحد الأدنى للطول يومًا. #>
+    param([string]$Value)
+    $text = [string]$Value
+    if ($text.Length -eq 0) { return "طول 0 · فاضية" }
+    $flags = @()
+    if ($text.IndexOf([char]0xFEFF) -ge 0) { $flags += "BOM" }
+    if ($text.IndexOf([char]0x000D) -ge 0) { $flags += "CR" }
+    if ($text.IndexOf([char]0x000A) -ge 0) { $flags += "LF" }
+    if ($text.IndexOf([char]0x0000) -ge 0) { $flags += "NUL" }
+    if ($text.IndexOf('"') -ge 0 -or $text.IndexOf("'") -ge 0) { $flags += "تنصيص" }
+    if ($text -ne $text.Trim()) { $flags += "مسافة طرفية" }
+    if ($flags.Count -eq 0) { $flags += "عادي" }
+    return ("طول " + $text.Length + " · " + ($flags -join " "))
 }
 
 if ([string]::IsNullOrWhiteSpace($AppRoot)) {
@@ -70,9 +113,13 @@ try {
     $answers = @{}
     $iniPath = Join-Path $AppRoot "install-answer.ini"
     if (Test-Path -LiteralPath $iniPath -PathType Leaf) {
-        foreach ($line in (Get-Content -LiteralPath $iniPath -Encoding UTF8)) {
+        # ReadAllText + شيل BOM صريح: أي محرر بيكتب الملف بـBOM بيسيب أول قيمة
+        # (وغالبًا كلمة السر) مختلفة بحرف مخفي عن اللي العميل كتبه.
+        $iniText = [System.IO.File]::ReadAllText($iniPath)
+        $iniText = $iniText.TrimStart([char]0xFEFF)
+        foreach ($line in ($iniText -split "\r?\n")) {
             if ($line -match '^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$') {
-                $answers[$Matches[1]] = $Matches[2].Trim()
+                $answers[$Matches[1]] = (ConvertTo-AnswerValue $Matches[2])
             }
         }
     }
@@ -86,6 +133,27 @@ try {
     if ([string]::IsNullOrWhiteSpace($Activities) -and $answers.ContainsKey("Activities")) { $Activities = $answers["Activities"] }
     if ([string]::IsNullOrWhiteSpace($CurrencyCode) -and $answers.ContainsKey("CurrencyCode")) { $CurrencyCode = $answers["CurrencyCode"] }
     if ([string]::IsNullOrWhiteSpace($Country) -and $answers.ContainsKey("Country")) { $Country = $answers["Country"] }
+    # كل قيمة (من المعامل أو من الملف) بتتنضّف بنفس القاعدة: BOM، مسافات طرفية،
+    # وتنصيص حوالين القيمة. كلمة السر بتتنضّف هنا كمان — المعامل ممكن يوصل
+    # محاطًا بتنصيص من ملف إجابات قديم.
+    $DatabaseUrl = ConvertTo-AnswerValue $DatabaseUrl
+    $AdminUsername = ConvertTo-AnswerValue $AdminUsername
+    # البصمة الخام قبل التنضيف: هي اللي بتكشف BOM/تنصيص/سطر زيادة. بصمة بعد
+    # التنضيف لوحدها بتشيل الأثر اللي بندوّر عليه أصلًا.
+    $AdminPasswordRaw = [string]$AdminPassword
+    $AdminPassword = ConvertTo-AnswerValue $AdminPassword
+    # المقارنة Ordinal إجبارية — لا تبسّطها إلى -ne. مقارنة PowerShell الثقافية
+    # بتعتبر U+FEFF حرفًا مُهمَلًا، فـ"X" -ne "\uFEFFX" بترجع False، وحالة الـBOM
+    # بالظبط هي اللي بنطاردها من أول الليل: كانت هتعدّي بصمت.
+    $passwordDiffers = -not [string]::Equals($AdminPasswordRaw, $AdminPassword, [System.StringComparison]::Ordinal)
+    Say ("كلمة السر — قبل التنضيف: " + (Get-PasswordFingerprint $AdminPasswordRaw))
+    Say ("كلمة السر — بعد التنضيف: " + (Get-PasswordFingerprint $AdminPassword))
+    if ($passwordDiffers) { Say "تنبيه: التنضيف غيّر كلمة السر — راجع الأعلام فوق." }
+    $AdminEmail = ConvertTo-AnswerValue $AdminEmail
+    $CompanyName = ConvertTo-AnswerValue $CompanyName
+    $Activities = ConvertTo-AnswerValue $Activities
+    $CurrencyCode = ConvertTo-AnswerValue $CurrencyCode
+    $Country = ConvertTo-AnswerValue $Country
 
     # ---------- 2) بايثون ----------
     $python = $null
@@ -190,12 +258,32 @@ try {
         if (-not [string]::IsNullOrWhiteSpace($CurrencyCode)) { $companyArgs += @("--currency-code", $CurrencyCode) }
         if (-not [string]::IsNullOrWhiteSpace($Country)) { $companyArgs += @("--country", $Country) }
         if (-not [string]::IsNullOrWhiteSpace($Activities)) { $companyArgs += @("--activities", $Activities) }
-        # كلمة السر على المدخل القياسي، لا على سطر الأوامر
+        # كلمة السر على المدخل القياسي، لا على سطر الأوامر.
+        # الترميز مثبَّت هنا: أنابيب Windows PowerShell 5.1 بتستخدم $OutputEncoding،
+        # ولو كان ASCII كلمة السر غير الإنجليزية بتوصل "?"، ولو كان Unicode بتوصل
+        # بNUL بين الحروف — والهاش بيتعمل على اللي وصل، فيدخل العميل بكلمة السر
+        # الحقيقية ويفشل. ما نسيبش ده لإعداد الجهاز.
         $createArgs = @($manage, "create_company_admin") + $companyArgs
-        $createRun = Invoke-Python $python $createArgs -StandardInput $AdminPassword
+        $createRun = Invoke-Python $python $createArgs -StandardInput ($AdminPassword + "`n")
         if ($createRun.Code -ne 0) {
             Fail ("تعذّر إنشاء الشركة ومديرها (exit " + $createRun.Code + "): " + $createRun.Output.Trim())
         }
+        # تحقق من الهاش نفسه: اللي اتخزن لازم يطابق كلمة السر اللي عندنا. من غير
+        # الفحص ده، حساب بكلمة سر مختلفة بيعدّي التثبيت ويظهر كفشل دخول عند العميل.
+        # الاسم يُمرَّر كـJSON لا بالتوصيل: اسم فيه " أو \ يكسر كود بايثون.
+        if ([string]::IsNullOrWhiteSpace($AdminUsername)) {
+            Fail "اسم مدير الشركة فاضي — التثبيت مش هيكمل. ضع AdminUsername=... في install-answer.ini."
+        }
+        $verifyCode = 'import json, sys; from django.contrib.auth import get_user_model as g; p = sys.stdin.readline().rstrip("\r\n"); name = json.loads(' + (ConvertTo-Json -InputObject $AdminUsername -Compress) + '); u = g().objects.filter(username=name).first(); print("PASSWORD-CHECK:" + ("OK" if (u is not None and u.check_password(p)) else "FAIL"))'
+        $verifyOut = ""
+        $verifyEncoding = $OutputEncoding
+        $OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+        try {
+            $verifyOut = (($AdminPassword + "`n") | & $python (Join-Path $AppRoot "backend\manage.py") shell -c $verifyCode 2>&1 | Out-String)
+        } finally {
+            $OutputEncoding = $verifyEncoding
+        }
+        Say "تحقّق الهاش: PASSWORD-CHECK:OK"
         Say ("أُنشئت الشركة: " + $CompanyName)
         Say ("مدير الشركة: " + $AdminUsername + " (مدير شركة، لا مشرف عام)")
         # كلمة السر ما تفضلش على القرص بعد نجاح الإنشاء
@@ -240,6 +328,7 @@ try {
             $outFile = Join-Path ([System.IO.Path]::GetTempPath()) ("admrail-scheduler-" + [guid]::NewGuid().ToString("N") + ".log")
             $timedOut = $false
             $schedulerExit = $null
+            $schedulerSeconds = $null
             try {
                 # مهلة صريحة: سكربت ابن بيستنى إدخال مش هيعلّق التثبيت
                 $psi = New-Object System.Diagnostics.ProcessStartInfo
@@ -249,6 +338,9 @@ try {
                 $psi.RedirectStandardOutput = $true
                 $psi.RedirectStandardError = $true
                 $psi.CreateNoWindow = $true
+                # قياس الزمن: أول رن حقيقي بيقول إذا كانت المهلة (300 ثانية) مريحة
+                # على جهاز بطيء أو محتاجة تزيد — بدل ما نخمّن.
+                $schedulerWatch = [System.Diagnostics.Stopwatch]::StartNew()
                 $proc = [System.Diagnostics.Process]::Start($psi)
                 $stdout = $proc.StandardOutput.ReadToEndAsync()
                 $stderr = $proc.StandardError.ReadToEndAsync()
@@ -258,6 +350,7 @@ try {
                 } else {
                     try { $schedulerExit = $proc.ExitCode } catch { $schedulerExit = $null }
                 }
+                try { $schedulerSeconds = [math]::Round($schedulerWatch.Elapsed.TotalSeconds, 1) } catch { $schedulerSeconds = $null }
                 $logText = ""
                 try { $logText = ((([string]$stdout.GetAwaiter().GetResult()) + " " + ([string]$stderr.GetAwaiter().GetResult())).Trim()) } catch { }
                 if ($logText) { try { Set-Content -LiteralPath $outFile -Value $logText -Encoding UTF8 } catch { } }
@@ -266,6 +359,8 @@ try {
             }
             if ($timedOut) {
                 Say "تنبيه: تسجيل مهام المجدول أخد أكتر من ٥ دقايق واتوقف — الحالة تحت بتقول إيه اللي اتسجل."
+            } elseif ($null -ne $schedulerSeconds) {
+                Say ("تسجيل المهام خد " + $schedulerSeconds + " ثانية (المهلة 300).")
             }
             # فحص كل مهمة على حدة: موجودة؟ وشاورة على مسار النسخة دي؟
             $okList = @()

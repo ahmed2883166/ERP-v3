@@ -495,10 +495,15 @@ def create_invoice_from_orders(*, company, order_ids, invoice_date=None, actor=N
             raise ValueError("كل أوامر الفاتورة يجب أن تكون لنفس العميل والفرع.")
         if order.status != ServiceOrder.Status.DONE or order.sales_invoice_id:
             raise ValueError(f"أمر الشغل «{order.title}» ليس منفذًا غير مفوتر.")
+        # أمر بمبلغ ثابت تحت اشتراك شهري: قرار ٣/١٠ — يُفوتر مرة واحدة،
+        # إما مع دورة العقد أو كمستند منفرد. الفوترة المنفردة هنا لا تكرر
+        # الفوترة: الأمر يصبح INVOICED فيخرج من دورة العقد (sales_invoice
+        # ليس null). أمر الساعات يبقى على الدورة لأن الدورة تجمعه بأجرة
+        # الساعات مع قيمة الاشتراك في فاتورة واحدة.
         if (
             order.contract_id
             and order.contract.billing_mode == ServiceContract.BillingMode.MONTHLY
-            and not order.bill_outside_subscription
+            and order.amount <= 0
         ):
             raise ValueError(f"أمر الشغل «{order.title}» مغطى باشتراك شهري — يُفوتر من دورة العقد لا منفردًا.")
         service_charge = order_service_charge(order)
@@ -636,6 +641,9 @@ def generate_billing_cycle(contract_id, *, period_day=None, invoice_date=None, a
         .filter(
             Q(completed_at__date__gte=start, completed_at__date__lte=end)
             | Q(completed_at__isnull=True, scheduled_date__gte=start, scheduled_date__lte=end)
+            # أمر بمبلغ ثابت فاتته دورته (اكتمل بعد توليد دورة شهره): يستدركه
+            # أول دورة تالية فيُفوتر مرة واحدة ولا يضيع أبدًا.
+            | Q(amount__gt=0, completed_at__date__lt=start)
         )
         .order_by("id")
     )
@@ -655,15 +663,16 @@ def generate_billing_cycle(contract_id, *, period_day=None, invoice_date=None, a
     billed = {}
     for order in orders:
         order_billed = order_material_charge(order)
-        # خارج نطاق الاشتراك: التزام أداء منفصل يُفوتر بقيمته المتفق عليها
-        # فوق قيمة الاشتراك (IFRS 15 — مقابل منفصل مقابل خدمة منفصلة).
-        if order.amount > 0 and order.bill_outside_subscription:
+        # أمر بمبلغ ثابت: قرار ٣/١٠ — يُفوتر مرة واحدة بقيمته مع أول دورة
+        # (أو كمستند منفرد عبر create-invoice). كان يُشترط له وسم «خارج نطاق
+        # الاشتراك» فيبقى بلا فوترة أبدًا إن لم يُوسم.
+        if order.amount > 0:
             lines.append(
                 {
                     "product": product,
                     "quantity": Decimal("1"),
                     "unit_price": order.amount,
-                    "description": f"أمر خارج نطاق الاشتراك — {order.title}"[:255],
+                    "description": f"أمر شغل بمبلغ ثابت — {order.title}"[:255],
                     "tax_rate": order.tax_rate,
                     "discount_amount": Decimal("0"),
                 }
@@ -1057,12 +1066,9 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
         .order_by("completed_at", "id")
     ):
         monthly = order.contract_id and order.contract.billing_mode == ServiceContract.BillingMode.MONTHLY
-        # نفس قاعدة دورة الاشتراك: الأمر بمبلغ ثابت (> 0) تغطيه قيمة
-        # الاشتراك، وأمر الاشتراك بلا مبلغ ثابت تُفوتر أجرة ساعاته صراحةً.
-        # استثناء الأجرة لكل أوامر الاشتراك كان يعرض 0 بينما الفاتورة
-        # تدرج الساعات — تقرير يخالف الفوترة.
-        service_charge_billed = (not monthly) or (order.amount or Decimal("0")) <= 0 or order.bill_outside_subscription
-        estimated = order_billable_amount(order, include_service=service_charge_billed)
+        # قرار ٣/١٠: أمر الاشتراك يُفوتر مرة واحدة — المبلغ الثابت بقيمته
+        # وأمر الساعات بأجرته — فالتقدير يشمل الخدمة دائمًا ويطابق الفاتورة.
+        estimated = order_billable_amount(order, include_service=True)
         unbilled_total += estimated
         unbilled.append(
             {
@@ -1077,20 +1083,15 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
             }
         )
 
-    # أوامر بمبلغ ثابت (> 0) تحت عقد اشتراك شهري: دورة العقد تغطي الخدمة
-    # بالاشتراك، والأمر لا يُفوتر منفردًا. القرار المحاسبي (مراجعة ١٦/١٢،
-    # بند ٤٤): لا تُفوتر فوق الاشتراك — العقد الشهري هو مقابل الخدمة في
-    # الفترة، والفاتورة تُصدر مرة واحدة لقيمة الاشتراك، فإضافة مبلغ الأمر
-    # فوقها تجعل العميل يدفع مقابل الخدمة نفسها مرتين. المبلغ الثابت هنا
-    # تقييم للعمل المغطى لا مستحق على العميل، وهذا التقرير يُظهره حتى يرى
-    # المالك قيمة ما يغطيه اشتراكه ولا يُترك في عمى عن العمل غير المدفوع.
+    # أوامر بمبلغ ثابت (> 0) تحت عقد اشتراك شهري لم تُفوتر بعد: قرار ٣/١٠
+    # أنها تُفوتر مرة واحدة — مع أول دورة تالية أو كمستند منفرد. القائمة
+    # تبقى للمتابعة: كل صف هنا مستحق لم تُصدر فاتورته بعد.
     fixed_under_subscription = []
     fixed_under_subscription_total = Decimal("0")
     fixed_orders = (
         orders.filter(
             contract__billing_mode=ServiceContract.BillingMode.MONTHLY,
             amount__gt=0,
-            bill_outside_subscription=False,
             status=ServiceOrder.Status.DONE,
             sales_invoice__isnull=True,
         )
@@ -1130,8 +1131,8 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
         "unbilled_done": unbilled,
         "unbilled_total": str(_money(unbilled_total)),
         "fixed_under_subscription_label": (
-            "أوامر شغل بمبلغ ثابت تحت اشتراك شهري منفذة ولم تُفوتر — الاشتراك يغطي الخدمة فلا تدخل أي فاتورة "
-            "(قيمة العمل المغطى، وليست مستحقة على العميل)"
+            "أوامر شغل بمبلغ ثابت تحت اشتراك شهري منفذة ولم تُفوتر بعد — تُفوتر مرة واحدة بقيمتها "
+            "مع أول دورة تالية أو كمستند منفرد"
         ),
         "fixed_under_subscription": fixed_under_subscription,
         "fixed_under_subscription_total": str(_money(fixed_under_subscription_total)),

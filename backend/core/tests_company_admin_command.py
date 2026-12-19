@@ -108,6 +108,8 @@ class CreateCompanyAdminTests(TestCase):
         with self.assertRaises(CommandError):
             self.run_command(stdin_text="")
         self.assertFalse(get_user_model().objects.filter(username=USERNAME).exists())
+
+
 class RaisingStream:
     """تدفق يرفض أي حرف غير ASCII — كونسول ويندوز بصفحة cp1252.
 
@@ -189,5 +191,3 @@ class StreamGuardTests(TestCase):
             manage._reconfigure_streams()  # لا يرفع
         finally:
             sys.stdout, sys.stderr = originals
-
-

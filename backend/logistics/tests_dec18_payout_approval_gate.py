@@ -83,8 +83,16 @@ class PayoutApprovalGateTests(LogisticsBase):
         return request_id
 
     def test_below_threshold_passes_and_decision_is_logged(self):
+        # الشطب لازم يكون له سبب مكتوب (حارس «لا شطب صامت» في services.py:1338).
+        # التست ده بيفحص بوابة الاعتماد تحت الحد، فبيمرّر السبب عشان يوصلها.
         resp = self._settle(
-            {"method": "TREASURY", "amount": "4000", "treasury_account": self.treasury.pk, "write_off": True}
+            {
+                "method": "TREASURY",
+                "amount": "4000",
+                "treasury_account": self.treasury.pk,
+                "write_off": True,
+                "notes": "فرق غير قابل للتحصيل — شطب معتمد من المراجع",
+            }
         )
         self.assertEqual(resp.status_code, 201, resp.content)
         log = AuditLog.objects.filter(action="approval_gate", resource_type="owner_claim").latest("id")

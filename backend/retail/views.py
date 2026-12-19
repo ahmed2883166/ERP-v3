@@ -1948,8 +1948,24 @@ class PosSessionViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelVie
 
     @action(detail=True, methods=["post"])
     def close(self, request, pk=None):
+        """إغلاق وردية: من فتحها، أو مدير على كل الفروع — لا أي حامل retail:post.
+
+        مطابقة الدرج مسؤولية من عمل عليه: كاشير يغلق وردية غيره يكتب الفرق
+        باسم غيره ويحجب المساءلة، وكان الإغلاق مفتوحًا لكل من يملك
+        retail:post في الفرع (بند M-037). مدير الشركة (أو من يملك
+        core:branch_all) يبقى قادرًا على إغلاق وردية تركه صاحبها.
+        """
+        from rest_framework.exceptions import PermissionDenied
+
+        from core.permissions import can_view_all_branches
 
         session = self.get_object()
+        if (
+            session.opened_by_id is not None
+            and session.opened_by_id != request.user.pk
+            and not can_view_all_branches(request.user, session.company)
+        ):
+            raise PermissionDenied("الوردية مفتوحة بيد مستخدم آخر — يغلقها من فتحها أو مدير على كل الفروع.")
         counted = _validated(PosSessionCloseSerializer, request)["counted_cash"]
         try:
             close_pos_session(session, counted_cash=counted, closed_by=request.user, branch=self.get_active_branch())

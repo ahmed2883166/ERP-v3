@@ -1968,6 +1968,13 @@ def post_sales_invoice(
     warehouse/location (اختياريان): المخزن/الموقع الذي يُصرف منه؛
     المفقود يُحلّ إلى المخزن الافتراضي للفرع (محرك التكلفة).
     """
+    if warehouse is None:
+        # فاتورة صادرة من شحنة استيراد تُصرف من **مخزن الشحنة** لا من المخزون
+        # العام: بلا ذلك يخرج المخزون من رصيد بلا مخزن ويبقى رصيد المخزن كما
+        # هو، فيختلف رصيد المخزن عن أصل الشحنة. ربط اختياري عبر العلاقة
+        # العكسية (لا استيراد لـforeigntrade من هنا).
+        trade_sale = getattr(invoice, "trade_sale", None)
+        warehouse = getattr(trade_sale, "warehouse", None)
     # قفل صف الفاتورة قبل فحص الفرع/الحالة: ترحيلان متزامنان
     # يتسلسلان، والثاني يرى الحالة بعد الأول فيُرفض.
     locked = SalesInvoice.objects.select_for_update().get(pk=invoice.pk)

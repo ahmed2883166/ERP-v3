@@ -155,6 +155,10 @@ class InsuranceClaimReleaseConcurrencyTests(TransactionTestCase):
             return op()
 
         results = run_concurrent(dispatch)
-        self.assertEqual(sorted(kind for kind, _ in results), ["err", "ok"], results)
+        # الخاصية المقصودة بعد M-066: المطالبة تُطبَّق جزئيًا على المتاح،
+        # فقد ينجح الطرفان معًا (٧٠٠ إفراج ثم ٦٠٠ مطالبة تأخذ الـ٣٠٠ الباقية).
+        # الشرط الحقيقي ليس شكل النتيجة بل ألا يصير الرصيد سالبًا أبدًا.
+        self.assertIn(sorted(kind for kind, _ in results), (["err", "ok"], ["ok", "ok"]), results)
         balance = insurance_balance(owner, company)
-        self.assertIn(balance, (Decimal("300.00"), Decimal("400.00")))
+        self.assertGreaterEqual(balance, Decimal("0"))
+        self.assertIn(balance, (Decimal("0"), Decimal("300.00"), Decimal("400.00")))

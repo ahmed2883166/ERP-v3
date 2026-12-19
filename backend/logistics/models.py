@@ -5,12 +5,16 @@ from core.models import Company, NumberedDocumentMixin
 from decimal import Decimal
 
 from django.conf import settings
+from django.core.validators import MinValueValidator
 from django.db import models
 from django.db.models import Q
 
 from .normalization import clean_city_name, normalize_city_name
 
 MONEY = {"max_digits": 14, "decimal_places": 2}
+
+
+ZERO = Decimal("0")
 
 
 class City(models.Model):
@@ -377,6 +381,18 @@ class TripExpense(models.Model):
     payment_source = models.CharField(
         "طريقة الدفع", max_length=12, choices=PaymentSource.choices, default=PaymentSource.TREASURY
     )
+    # من دفع المصروف فعلًا حين يكون مستحقًا (السائق/صاحب العربية): بلا رابط
+    # صريح يبقى الالتزام في «مصروفات مستحقة» بلا صاحب، فلا يُسوّى ولا يُعرف
+    # لمن يُرد. يُملأ افتراضيًا من صاحب عربية المركبة.
+    owner = models.ForeignKey(
+        "partners.Supplier",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="دفعه (صاحب العربية/السائق)",
+        help_text="للربط والتقارير فقط — لا يُخصم في تسوية المالك.",
+        related_name="trip_expenses",
+    )
     treasury_account = models.ForeignKey(
         "treasury.TreasuryAccount",
         on_delete=models.PROTECT,
@@ -599,7 +615,9 @@ class RoutePrice(models.Model):
     origin = models.CharField("من", max_length=128, blank=True)
     destination = models.CharField("إلى", max_length=128, blank=True)
     vehicle_type = models.CharField("نوع العربية", max_length=64, blank=True)
-    price = models.DecimalField("السعر", **MONEY)
+    # الحارس على الموديل لا السيريالايزر فقط: أدمن Django يحفظ عبر
+    # ModelForm فيتجاوز تحقق السيريالايزر، وأي كاتب جديد يلزمه نفس الحارس.
+    price = models.DecimalField("السعر", validators=[MinValueValidator(Decimal("0.01"))], **MONEY)
     effective_from = models.DateField("ساري من")
     effective_to = models.DateField("ساري إلى", null=True, blank=True)
     is_active = models.BooleanField("نشط", default=True)
@@ -919,6 +937,16 @@ class OwnerClaim(models.Model):
     )
     status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.DRAFT)
     claim_date = models.DateField("تاريخ المطالبة")
+    # مطالبة الباقي بعد خصم جزء من التأمين: رابط صريح للأصل حتى يسير
+    # العكس معها ولا يبقى صاحب العربية مدينًا لمطالبة أُلغيت.
+    remainder_of = models.ForeignKey(
+        "self",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="باقي المطالبة",
+        related_name="remainder_claims",
+    )
     journal_entry = models.ForeignKey(
         "accounting.JournalEntry", on_delete=models.PROTECT, null=True, blank=True, related_name="owner_claims"
     )
@@ -939,6 +967,10 @@ class OwnerClaim(models.Model):
 
     @property
     def remaining(self):
+        # الباقي انتقل لمطالبة مستقلة (remainder_of): الأصلية لا تُظهر
+        # متبقيًا وإلا تكرر المبلغ في أي واجهة تقرأ الخاصية.
+        if self.remainder_claims.exclude(status__in=(OwnerClaim.Status.REVERSED, OwnerClaim.Status.REJECTED)).exists():
+            return ZERO
         return self.amount - self.amount_applied
 
 
@@ -1388,7 +1420,10 @@ class TransportInvoiceAdjustment(models.Model):
 
     @property
     def signed_tax(self):
-        tax = (self.amount * self.tax_rate / Decimal("100")).quantize(Decimal("0.01"))
+        # سقف عند الاستخدام: صف قديم مخزَّن بنسبة > 100% لا يحسب ضريبة
+        # أكبر من المبلغ نفسه (والتصحيح عند أول تعديل يمرّ بالحارس).
+        rate = min(self.tax_rate or ZERO, Decimal("100"))
+        tax = (self.amount * rate / Decimal("100")).quantize(Decimal("0.01"))
         return tax if self.kind == TransportInvoiceAdjustmentItem.Kind.ADDITION else -tax
 
 

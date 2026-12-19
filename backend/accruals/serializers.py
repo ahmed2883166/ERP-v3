@@ -154,6 +154,7 @@ class PrepaymentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
             "total_amount",
             "months",
             "start_month",
+            "proration_start_date",
             "record_date",
             "treasury_account",
             "supplier",
@@ -268,6 +269,7 @@ class PrepaymentCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Se
     # المفتاح يعيد السجل القائم بدل مصروف مقدم ثانٍ وحركة خزينة ثانية.
     idempotency_key = serializers.CharField(required=False, allow_blank=True, allow_null=True, max_length=64)
     start_month = serializers.DateField()
+    proration_start_date = serializers.DateField(required=False, allow_null=True)
     description = serializers.CharField(required=False, allow_blank=True, allow_null=True, default="", max_length=1000)
     record_date = BlankableDateField()
 

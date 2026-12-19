@@ -7,7 +7,8 @@
 كل الحركات قيود مرحّلة، والتصحيح بقيد عكسي لا بحذف.
 """
 
-from decimal import Decimal, ROUND_HALF_UP
+from calendar import monthrange
+from decimal import Decimal, ROUND_DOWN, ROUND_HALF_UP
 
 from django.conf import settings
 from django.db import models
@@ -246,6 +247,14 @@ class Prepayment(models.Model):
     total_amount = models.DecimalField("إجمالي المبلغ المقدم", **MONEY)
     months = models.PositiveIntegerField("عدد الشهور")
     start_month = models.DateField("شهر البداية (أول يوم في الشهر)")
+    # تناسب الشهر الأول بالأيام (اختياري): لو محدد، أول شهر يتحمّل بأيام
+    # من هذا التاريخ لآخر الشهر، والباقي يوزَّع على الشهور التالية بنفس
+    # الإجمالي. فارغ = السلوك القديم (شهر كامل) فلا يتغير أي سجل قائم.
+    proration_start_date = models.DateField(
+        "بداية التناسب بالأيام (اختياري)",
+        null=True,
+        blank=True,
+    )
     record_date = models.DateField("تاريخ الدفع")
     # مفتاح من الواجهة يمنع التسجيل المكرر (ضغطتان أو إعادة إرسال): نفس
     # المفتاح يعيد نفس المصروف المقدم بدل صف ثانٍ وحركة خزينة ثانية.
@@ -295,8 +304,34 @@ class Prepayment(models.Model):
 
     @property
     def monthly_amount(self) -> Decimal:
-        """قسط الشهر (مستوٍ) — الشهر الأخير يأخذ الباقي بالقرش."""
+        """قسط الشهر المعروض: أول شهر فعلي (المتناسب) وإلا القسط المستوي.
+
+        العرض كان يعرض total/months دائمًا، فمقدم متناسب يقول في العنوان
+        «القسط 1,000» وأول شهر يُستهلك فعلًا 516.13 — رقم مضلّل.
+        """
+        first = self.prorated_first_amount
+        if first is not None:
+            return first
         return _q(self.total_amount / Decimal(self.months))
+
+    @property
+    def prorated_first_amount(self):
+        """قسط الشهر الأول بأيام البداية الفعلية — None إن لم يُطلب التناسب.
+
+        المبلغ = القسط الشهري × (أيام من تاريخ البداية لآخر الشهر ÷ أيام
+        الشهر). الباقي يُوزَّع على الشهور التالية، فمجموع الأقساط يظل مساويًا
+        للإجمالي تمامًا (حارس الشهر الأخير كما هو).
+        """
+        start = self.proration_start_date
+        if start is None:
+            return None
+        days_in_month = monthrange(self.start_month.year, self.start_month.month)[1]
+        used_days = days_in_month - start.day + 1
+        if used_days <= 0:
+            return Decimal("0")
+        flat = _q(self.total_amount / Decimal(self.months))
+        amount = _q(flat * Decimal(used_days) / Decimal(days_in_month))
+        return amount if amount <= self.total_amount else self.total_amount
 
     def amount_for_index(self, index: int) -> Decimal:
         """قسط الشهر رقم index (صفر-based) — الأخير = الباقي بحد أدنى صفر.
@@ -307,6 +342,23 @@ class Prepayment(models.Model):
         """
         if index < 0 or index >= self.months:
             raise ValueError("رقم الشهر خارج مدة المصروف المقدم.")
+        prorated = self.prorated_first_amount
+        if prorated is not None:
+            if index == 0:
+                # شهر واحد: لا شيء يُوزَّع بعده — الإجمالي كله في شهره،
+                # وإلا بقي الجزء غير المتناسب على 1300 للأبد.
+                return self.total_amount if self.months == 1 else prorated
+            rest = self.total_amount - prorated
+            rest_months = self.months - 1
+            if rest_months <= 0:
+                return Decimal("0")
+            # تقريب لأسفل لكل شهر، والباقي كله للشهر الأخير: يضمن أن
+            # مجموع الأقساط = الإجمالي بالقرش (تقريب لأعلى كان يزيد قرشًا).
+            per = (rest / Decimal(rest_months)).quantize(CENT, rounding=ROUND_DOWN)
+            if index == self.months - 1:
+                last = rest - per * (rest_months - 1)
+                return last if last > 0 else Decimal("0")
+            return per if per <= rest else rest
         monthly = self.monthly_amount
         remaining = self.total_amount - monthly * index
         if index == self.months - 1:

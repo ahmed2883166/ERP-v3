@@ -312,6 +312,7 @@ class PrepaymentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
             ledger_account=data.get("ledger_account"),
             supplier=data.get("supplier"),
             currency=data.get("currency"),
+            proration_start_date=data.get("proration_start_date"),
             idempotency_key=key,
         )
 

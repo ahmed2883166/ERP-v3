@@ -10,6 +10,7 @@
 """
 
 import calendar
+from calendar import monthrange
 import logging
 import traceback
 from datetime import date, datetime
@@ -455,6 +456,7 @@ def record_prepayment(
     ledger_account=None,
     supplier=None,
     currency=None,
+    proration_start_date=None,
     idempotency_key="",
 ) -> Prepayment:
     """تسجيل مصروف مقدم: مدين 1300 / دائن الخزينة (عبر حركة صرف)."""
@@ -478,6 +480,12 @@ def record_prepayment(
             "المصروف المقدم بعملة غير عملة الشركة يحتاج سعر تحويل — غير مدعوم بعد. "
             "سجّله بعملة الشركة، أو انتظر دعم تحويل العملات."
         )
+    if proration_start_date is not None:
+        proration_start_date = _as_date(proration_start_date, "تاريخ بداية التناسب")
+        month_start = _as_date(start_month, "شهر البداية").replace(day=1)
+        month_end = month_start.replace(day=monthrange(month_start.year, month_start.month)[1])
+        if not (month_start <= proration_start_date <= month_end):
+            raise ValidationError("تاريخ بداية التناسب يجب أن يكون داخل شهر البداية.")
     _validate_treasury_account(company, treasury_account)
     _assert_treasury_branch(treasury_account, branch)
     if not description or not str(description).strip():
@@ -525,6 +533,7 @@ def record_prepayment(
         created_by=created_by,
         supplier=supplier,
         currency=currency or company.currency,
+        proration_start_date=proration_start_date,
         idempotency_key=(idempotency_key or "").strip(),
     )
     log_action(

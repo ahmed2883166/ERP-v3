@@ -122,8 +122,10 @@ class Contract(NumberedDocumentMixin, models.Model):
     end_date = models.DateField("تاريخ النهاية (التسليم المتفق عليه)", null=True, blank=True)
     # M-019: غرامة التأخير — نسبة يومية من قيمة العقد بسقف نسبة، تُخصم من
     # المستخلص (تخفيض إيراد العقد 4300) لا تُسجَّل إيرادًا مستقلًا.
+    # الافتراضي صفر: لا غرامة إلا إذا كتبها المستخدم في العقد صراحةً —
+    # 0.5% يوميًا كافتراضي كانت تخصم آلافًا من عقد لم يتفق طرفاه على غرامة.
     late_penalty_rate = models.DecimalField(
-        "غرامة التأخير اليومية %", max_digits=5, decimal_places=2, default=Decimal("0.50")
+        "غرامة التأخير اليومية %", max_digits=5, decimal_places=2, default=Decimal("0")
     )
     late_penalty_cap_pct = models.DecimalField(
         "سقف غرامة التأخير % من قيمة العقد", max_digits=5, decimal_places=2, default=Decimal("10.00")
@@ -674,6 +676,11 @@ class ProgressBilling(NumberedDocumentMixin, models.Model):
     late_penalty_amount = models.DecimalField(
         "غرامة التأخير المخصومة", max_digits=15, decimal_places=2, default=Decimal("0")
     )
+    # المسترد من الدفعات المقدمة على العقد داخل هذا المستخلص — مدين 2140
+    # ودائنه على ذمة العميل، فلا يُحصَّل ما استُرد من مقدمة سابقة.
+    advance_deducted = models.DecimalField(
+        "المسترد من الدفعات المقدمة", max_digits=15, decimal_places=2, default=Decimal("0")
+    )
     journal_entry = models.OneToOneField(
         "accounting.JournalEntry",
         on_delete=models.SET_NULL,
@@ -874,6 +881,216 @@ class RetentionRelease(models.Model):
 
     def __str__(self):
         return f"إفراج {self.amount} — {self.billing.display_number}"
+
+
+class ContractAdvance(NumberedDocumentMixin, models.Model):
+    """دفعة مقدمة من العميل على عقد مقاولات — التزام إيراد مقدم (2140).
+
+    قبض الدفعة: مدين الخزينة/البنك / دائن 2140، ولا يمس إيرادًا ولا ذمة.
+    تُسترد بنسبة من قيمة كل مستخلص يُعتمد (مدين 2140 / دائن 1100 داخل قيد
+    المستخلص) بسقف المتبقي منها، وعند المستخلص الختامي — بلوغ مجموع
+    المعتمد قيمة العقد — يُسترد المتبقي كله فلا يبقى رصيد عالقًا في 2140.
+    """
+
+    class Status(models.TextChoices):
+        POSTED = "POSTED", "مرحّلة"
+        REVERSED = "REVERSED", "معكوسة"
+
+    company = models.ForeignKey(
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
+        related_name="contract_advances",
+    )
+    branch = models.ForeignKey(
+        "core.Branch",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="الفرع",
+        related_name="contract_advances",
+    )
+    contract = models.ForeignKey(
+        Contract,
+        on_delete=models.PROTECT,
+        verbose_name="العقد",
+        related_name="advances",
+    )
+    number = models.CharField("رقم الدفعة المقدمة", max_length=64, blank=True, default="")
+    advance_date = models.DateField("التاريخ")
+    amount = models.DecimalField("المبلغ", **MONEY)
+    # نسبة تُسترد من قيمة كل مستخلص معتمد. صفر = لا استرداد تدريجي،
+    # ويبقى الاسترداد كله للمستخلص الختامي.
+    recovery_rate = models.DecimalField(
+        "نسبة الاسترداد من كل مستخلص %", max_digits=5, decimal_places=2, default=Decimal("10.00")
+    )
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount",
+        on_delete=models.PROTECT,
+        verbose_name="حساب الخزينة/البنك",
+        related_name="contract_advances",
+    )
+    treasury_transaction = models.OneToOneField(
+        "treasury.TreasuryTransaction",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حركة الخزينة",
+        related_name="contract_advance",
+    )
+    status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.POSTED)
+    notes = models.TextField("ملاحظات", blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أنشأها",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    audit_branch_field = "branch"
+
+    class Meta:
+        verbose_name = "دفعة مقدمة على عقد مقاولات"
+        verbose_name_plural = "دفعات مقدمة على عقود المقاولات"
+        ordering = ["-advance_date", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "number"],
+                condition=~models.Q(number=""),
+                name="uniq_contract_advance_company_number",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.display_number} — {self.amount}"
+
+    @property
+    def recovered_amount(self):
+        """المسترد فعليًا من الدفعة (استردادات المستخلصات غير المعكوسة)."""
+        total = self.recoveries.filter(status=ContractAdvanceRecovery.Status.POSTED).aggregate(
+            total=models.Sum("amount")
+        )["total"] or Decimal("0")
+        return Decimal(total).quantize(Decimal("0.01"))
+
+    @property
+    def remaining_amount(self):
+        if self.status == ContractAdvance.Status.REVERSED:
+            return Decimal("0.00")
+        remaining = Decimal(self.amount or 0) - self.recovered_amount
+        if remaining < 0:
+            remaining = Decimal("0")
+        return remaining.quantize(Decimal("0.01"))
+
+
+class ContractAdvanceRecovery(models.Model):
+    """استرداد جزء من الدفعة المقدمة داخل قيد مستخلص: مدين 2140 / دائن 1100.
+
+    لا قيد مستقل: الاسترداد سطر داخل قيد المستخلص نفسه، والسجل يربط
+    المبلغ بالدفعة والمستخلص ليُعكس مع عكس المستخلص ويُقرأ المتبقي.
+    """
+
+    class Status(models.TextChoices):
+        POSTED = "POSTED", "مرحّل"
+        REVERSED = "REVERSED", "معكوس"
+
+    advance = models.ForeignKey(
+        ContractAdvance,
+        on_delete=models.PROTECT,
+        verbose_name="الدفعة المقدمة",
+        related_name="recoveries",
+    )
+    billing = models.ForeignKey(
+        ProgressBilling,
+        on_delete=models.PROTECT,
+        verbose_name="المستخلص",
+        related_name="advance_recoveries",
+    )
+    amount = models.DecimalField("المبلغ المسترد", **MONEY)
+    recovery_date = models.DateField("تاريخ الاسترداد")
+    status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.POSTED)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أنشأها",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "استرداد دفعة مقدمة"
+        verbose_name_plural = "استردادات الدفعات المقدمة"
+        ordering = ["-recovery_date", "-id"]
+
+    def __str__(self):
+        return f"{self.advance.display_number} ← {self.billing.display_number}: {self.amount}"
+
+
+class ContractPenaltySettlement(NumberedDocumentMixin, models.Model):
+    """تسوية غرامة تأخير تجاوزت قيمة المستخلصات: مدين 4300 / دائن 1100.
+
+    الغرامة التراكمية تُخصم من كل مستخلص بما لا يزيد على قيمة المنفَّذ
+    فيه، فما زاد لا يجد مستخلصًا يستوعبه. التسوية تُثبته تخفيضًا لإيراد
+    العقد مقابل رصيد دائن للعميل (يُرد أو يُخصم من مستحقات لاحقة) بدل أن
+    يبقى غير مسجَّل، وتُعكس بقيد عكسي.
+    """
+
+    class Status(models.TextChoices):
+        POSTED = "POSTED", "مرحّلة"
+        REVERSED = "REVERSED", "معكوسة"
+
+    company = models.ForeignKey(
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
+        related_name="contract_penalty_settlements",
+    )
+    contract = models.ForeignKey(
+        Contract,
+        on_delete=models.PROTECT,
+        verbose_name="العقد",
+        related_name="penalty_settlements",
+    )
+    number = models.CharField("رقم التسوية", max_length=64, blank=True, default="")
+    settlement_date = models.DateField("التاريخ")
+    amount = models.DecimalField("المبلغ", **MONEY)
+    journal_entry = models.OneToOneField(
+        "accounting.JournalEntry",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="القيد",
+        related_name="contract_penalty_settlement",
+    )
+    status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.POSTED)
+    notes = models.TextField("ملاحظات", blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أنشأها",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    audit_branch_field = "contract__project__branch"
+
+    class Meta:
+        verbose_name = "تسوية غرامة تأخير"
+        verbose_name_plural = "تسويات غرامات التأخير"
+        ordering = ["-settlement_date", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "number"],
+                condition=~models.Q(number=""),
+                name="uniq_contract_penalty_settlement_company_number",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.display_number} — {self.amount}"
 
 
 class MaterialIssue(NumberedDocumentMixin, models.Model):

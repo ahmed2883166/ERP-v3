@@ -79,6 +79,8 @@ BILLING_AUDIT_FIELDS = (
     "billing_date",
     "retention_rate",
     "amount",
+    "late_penalty_amount",
+    "advance_deducted",
     "retention_amount",
     "net_amount",
     "tax_rate",
@@ -87,6 +89,19 @@ BILLING_AUDIT_FIELDS = (
     "status",
     "journal_entry",
 )
+
+CONTRACT_ADVANCE_AUDIT_FIELDS = (
+    "branch",
+    "contract",
+    "number",
+    "advance_date",
+    "amount",
+    "recovery_rate",
+    "treasury_account",
+    "status",
+)
+
+PENALTY_SETTLEMENT_AUDIT_FIELDS = ("contract", "number", "settlement_date", "amount", "status", "journal_entry")
 
 BILLING_LINE_AUDIT_FIELDS = ("billing", "boq_item", "executed_quantity", "unit_price")
 
@@ -305,3 +320,42 @@ def retention_release_label(before, after, result):
 
 def retention_release_doc_label(before, after, result):
     return f"إفراج محجوز — مستخلص {result.billing.display_number}"
+
+
+def contract_advance_created(before, after, result):
+    return {
+        "contract": result.contract_id,
+        "contract_number": result.contract.display_number,
+        "amount": _money(result.amount),
+        "recovery_rate": _money(result.recovery_rate),
+        "treasury_transaction": result.treasury_transaction_id,
+        "status": result.status,
+    }
+
+
+def contract_advance_reversed(before, after, result):
+    return {
+        "contract": result.contract_id,
+        "amount": _money(result.amount),
+        "status_from": (before or {}).get("status"),
+        "status_to": result.status,
+    }
+
+
+def penalty_settlement_created(before, after, result):
+    return {
+        "contract": result.contract_id,
+        "contract_number": result.contract.display_number,
+        "amount": _money(result.amount),
+        "journal_entry": _journal(result),
+        "status": result.status,
+    }
+
+
+def penalty_settlement_reversed(before, after, result):
+    return {
+        "contract": result.contract_id,
+        "amount": _money(result.amount),
+        "status_from": (before or {}).get("status"),
+        "status_to": result.status,
+    }

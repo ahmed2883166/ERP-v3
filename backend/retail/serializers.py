@@ -796,6 +796,8 @@ class SalesInvoiceSerializer(
     # العميل FIFO)؛ انظر retail/services.py::sales_invoice_payment_map.
     payment_status = serializers.SerializerMethodField()
     paid_amount = serializers.SerializerMethodField()
+    # مخصوم بمقاصة مطالبة (سداد غير نقدي) — منفصل عن المدفوع نقدًا.
+    discount_amount = serializers.SerializerMethodField()
     remaining_amount = serializers.SerializerMethodField()
     excess_amount = serializers.SerializerMethodField()
     # المرتجع المرحّل على الفاتورة — سطر صريح في التفاصيل.
@@ -853,6 +855,7 @@ class SalesInvoiceSerializer(
             "created_by_name",
             "payment_status",
             "paid_amount",
+            "discount_amount",
             "remaining_amount",
             "excess_amount",
             "returned_amount",
@@ -882,6 +885,7 @@ class SalesInvoiceSerializer(
             "created_by_name",
             "payment_status",
             "paid_amount",
+            "discount_amount",
             "remaining_amount",
             "excess_amount",
             "returned_amount",
@@ -898,6 +902,9 @@ class SalesInvoiceSerializer(
 
     def get_paid_amount(self, obj):
         return str(self._payment(obj)["paid_amount"])
+
+    def get_discount_amount(self, obj):
+        return str(self._payment(obj).get("discount_amount", Decimal("0")))
 
     def get_remaining_amount(self, obj):
         return str(self._payment(obj)["remaining_amount"])

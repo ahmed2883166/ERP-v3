@@ -4818,6 +4818,24 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
             )
             .select_related("treasury_transaction__journal_entry")
         )
+        from logistics.models import OwnerClaimSettlement
+
+        # مقاصة مطالبة (خصم غير نقدي على فاتورة نقل): قيد مدين ٢١٢٠ / دائن
+        # ١١٠٠ يخفّض ذمة العميل بلا نقد. الكشف يبني حركاته من المستندات،
+        # فبلا هذا السطر يبقى رصيده أعلى من رصيد ١١٠٠ بمقدار المقاصة.
+        claim_settlements = list(
+            OwnerClaimSettlement.objects.filter(
+                company=company,
+                sales_invoice__customer=partner,
+                method=OwnerClaimSettlement.Method.DISCOUNT,
+                status__in=(
+                    OwnerClaimSettlement.Status.POSTED,
+                    OwnerClaimSettlement.Status.REVERSED,
+                ),
+                journal_entry__isnull=False,
+                **({"sales_invoice__branch": branch} if branch is not None else {}),
+            ).select_related("journal_entry", "sales_invoice")
+        )
         doc_flips = journal_reversal_flips(
             [inv.journal_entry_id for inv in invoices]
             + [ret.journal_entry_id for ret in returns]
@@ -4825,6 +4843,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                 rcpt.treasury_transaction.journal_entry_id if rcpt.treasury_transaction_id else None
                 for rcpt in receipts
             ]
+            + [sett.journal_entry_id for sett in claim_settlements]
         )
         opening = opening_base if branch is None else Decimal("0")
         opening += sum(
@@ -4843,6 +4862,25 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
             ),
             Decimal("0"),
         )
+        for sett in claim_settlements:
+            amount = _gl_amount(sett, "1100", "credit")
+            if amount is None:
+                continue
+            opening += sum(
+                (
+                    delta
+                    for move_date, delta, _label in _moves(
+                        doc_flips,
+                        sett.journal_entry_id,
+                        sett.settlement_date,
+                        -amount,
+                        "مقاصة مطالبة",
+                        "عكس مقاصة مطالبة",
+                    )
+                    if move_date < date_from
+                ),
+                Decimal("0"),
+            )
         opening += sum(
             (
                 delta
@@ -5117,6 +5155,30 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                             3,
                             label,
                             rcpt.number,
+                            delta if delta > 0 else Decimal("0"),
+                            -delta if delta < 0 else Decimal("0"),
+                            delta,
+                        )
+                    )
+        for sett in claim_settlements:
+            amount = _gl_amount(sett, "1100", "credit")
+            if amount is None:
+                continue
+            for move_date, delta, label in _moves(
+                doc_flips,
+                sett.journal_entry_id,
+                sett.settlement_date,
+                -amount,
+                "مقاصة مطالبة",
+                "عكس مقاصة مطالبة",
+            ):
+                if date_from <= move_date <= date_to:
+                    events.append(
+                        (
+                            move_date,
+                            3,
+                            label,
+                            getattr(sett, "number", "") or f"تسوية مطالبة {sett.pk}",
                             delta if delta > 0 else Decimal("0"),
                             -delta if delta < 0 else Decimal("0"),
                             delta,

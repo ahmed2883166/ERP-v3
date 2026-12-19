@@ -1315,6 +1315,8 @@ export interface Invoice {
   /** حالة الفاتورة الإلكترونية الاختيارية — فارغة إن لا ربط. */
   einvoice_status?: string | null;
   paid_amount?: string | number;
+  /** مخصوم بمقاصة مطالبة (سداد غير نقدي) — منفصل عن المدفوع نقدًا. */
+  discount_amount?: string | number;
   remaining_amount?: string | number;
   /** المرتجع المرحّل على الفاتورة (يخفّض المستحق). */
   returned_amount?: string | number;

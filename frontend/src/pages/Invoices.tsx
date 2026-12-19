@@ -1487,7 +1487,7 @@ export default function InvoicesPage() {
                                       </Button>
                                     </div>
                                   )}
-                                {Number(inv.returned_amount ?? 0) > 0 && (
+                                {(Number(inv.returned_amount ?? 0) > 0 || Number(inv.discount_amount ?? 0) > 0) && (
                                   <div className="table-wrap">
                                   <table className="table" style={{ maxWidth: "22rem" }}>
                                     <tbody>
@@ -1495,14 +1495,22 @@ export default function InvoicesPage() {
                                         <td>إجمالي الفاتورة</td>
                                         <td className="num">{fmtMoney(inv.total)}</td>
                                       </tr>
-                                      <tr>
-                                        <td>مرتجع من الفاتورة</td>
-                                        <td className="text-danger num">{fmtMoney(inv.returned_amount ?? 0)}</td>
-                                      </tr>
+                                      {Number(inv.returned_amount ?? 0) > 0 && (
+                                        <tr>
+                                          <td>مرتجع من الفاتورة</td>
+                                          <td className="text-danger num">{fmtMoney(inv.returned_amount ?? 0)}</td>
+                                        </tr>
+                                      )}
                                       <tr>
                                         <td>المدفوع على الفاتورة</td>
                                         <td className="num">{fmtMoney(inv.paid_amount ?? 0)}</td>
                                       </tr>
+                                      {Number(inv.discount_amount ?? 0) > 0 && (
+                                        <tr>
+                                          <td>مخصوم بمقاصة مطالبة (غير نقدي)</td>
+                                          <td className="num">{fmtMoney(inv.discount_amount ?? 0)}</td>
+                                        </tr>
+                                      )}
                                       <tr>
                                         <td>
                                           <strong>المستحق الصافي</strong>

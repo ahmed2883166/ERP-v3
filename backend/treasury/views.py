@@ -129,7 +129,39 @@ class TreasuryAccountViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
         "reconciliation": ("treasury", "view"),
         "unlinked": ("treasury", "view"),
         "adopt": ("treasury", "create"),
+        "transfer_destinations": ("treasury", "post"),
     }
+
+    @action(detail=False, methods=["get"], url_path="transfer-destinations")
+    def transfer_destinations(self, request):
+        """كل حسابات الشركة كوجهة تحويل — بلا فلترة فرع (M-108).
+
+        قائمة الخزائن مفلترة بفرع المستخدم، فمستخدم فرع لم يكن يقدر يختار
+        وجهة في فرع آخر من الشاشة رغم أن الخدمة تسمح بالتحويل بين الفروع
+        (المصدر وحده مقيّد بفرعه). هذه القائمة ترجع الاسم والفرع فقط — بلا
+        أرصدة — لمن يملك صلاحية الترحيل، وهي كل ما تحتاجه الشاشة للاختيار.
+        """
+        company = self.get_company()
+        if company is None:
+            return Response({"detail": "الشركة مطلوبة."}, status=status.HTTP_400_BAD_REQUEST)
+        accounts = (
+            TreasuryAccount.objects.filter(company=company, is_active=True)
+            .select_related("branch", "currency")
+            .order_by("branch__name", "name")
+        )
+        return Response(
+            [
+                {
+                    "id": account.pk,
+                    "name": account.name,
+                    "kind": account.kind,
+                    "branch": account.branch_id,
+                    "branch_name": account.branch.name if account.branch else "",
+                    "currency": account.currency.code if account.currency else None,
+                }
+                for account in accounts
+            ]
+        )
 
     @action(detail=False, methods=["get"])
     def unlinked(self, request):

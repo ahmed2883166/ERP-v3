@@ -17,10 +17,10 @@ from django.db import transaction
 from django.db.models import Count, Q, Sum
 from django.utils import timezone
 
-from accounting.services import get_or_create_account, post_journal
+from accounting.services import get_or_create_account, post_journal, reverse_journal
 from audit.services import log_action
 from core.permissions import branch_scope_q
-from retail.costing import consume_stock
+from retail.costing import consume_stock, receive_stock
 from retail.models import Product, SalesInvoice, StockMovement
 from retail.serializers import SalesInvoiceSerializer
 from retail.tracking import consume_batch, sell_serials, validate_batch_for_sale, validate_serials_for_sale
@@ -315,6 +315,117 @@ def reopen_order(order_id, actor=None) -> ServiceOrder:
     order.save(update_fields=["status", "completed_at", "updated_at"])
     _log(actor, order.company, "reopen", "service_order", order, order.title)
     return order
+
+
+@transaction.atomic
+def return_order_material(order_id, material_id, *, quantity=None, reason="", actor=None) -> ServiceWorkOrderMaterial:
+    """ردّ خامة مصروفة من أمر شغل — تعود للمخزون بتكلفة الصرف ويُعكس قيدها.
+
+    الصرف كان ذا اتجاه واحد: خامة صُرفت بالخطأ أو زادت عن الحاجة لا
+    سبيل لردّها من الموديول، فتبقى تكلفتها محمّلة على الأمر وعلى 5000
+    ومخزونها ناقصًا بلا مستند. الردّ يعكس القيد (كليًا بعكس قيد الصرف،
+    وجزئيًا بقيد تصحيح 1200/5000) ويعيد الكمية بتكلفة الصرف نفسها لا
+    بتكلفة اليوم.
+    """
+    order = _locked_order(order_id)
+    material = (
+        ServiceWorkOrderMaterial.objects.select_for_update(of=("self",))
+        .select_related("product", "warehouse", "location", "batch")
+        .filter(pk=material_id, order=order)
+        .first()
+    )
+    if material is None:
+        raise ValueError("الخامة لا تخص أمر الشغل هذا.")
+    if not material.consumed:
+        raise ValueError("الخامة غير مصروفة — لا شيء يُردّ.")
+    if order.status == ServiceOrder.Status.INVOICED or order.sales_invoice_id:
+        raise ValueError("أمر الشغل مفوتر — اعكس الفاتورة وحرّر الأمر قبل ردّ الخامة.")
+    if order.status == ServiceOrder.Status.CANCELLED:
+        raise ValueError("أمر الشغل ملغي.")
+    returned_qty = material.quantity if quantity in (None, "") else Decimal(str(quantity))
+    if not returned_qty.is_finite() or returned_qty <= 0:
+        raise ValueError("كمية الردّ يجب أن تكون أكبر من صفر.")
+    if returned_qty > material.quantity:
+        raise ValueError(f"كمية الردّ ({returned_qty}) أكبر من المصروف ({material.quantity}).")
+    warehouse = material.warehouse
+    if warehouse is None and material.location_id:
+        warehouse = material.location.warehouse
+    if warehouse is None:
+        raise ValueError("الخامة بلا مخزن — لا يمكن إعادة الكمية إليه.")
+    unit_cost = material.unit_cost or Decimal("0")
+    cost = _money(returned_qty * unit_cost)
+    full_return = returned_qty == material.quantity
+    # إعادة للمخزون بنفس نوع دفتر أوامر الشغل وبإشارة موجبة (الكمية في
+    # الحركة موقعة: موجب = دخول)، فالسجل يقول من أين رجعت الكمية.
+    receive_stock(
+        company=order.company,
+        branch=order.branch,
+        product=material.product,
+        quantity=returned_qty,
+        unit_cost=unit_cost,
+        kind=StockMovement.Kind.SERVICE_ISSUE,
+        source_type="service_material_return",
+        source_id=str(material.pk),
+        created_by=actor,
+        warehouse=warehouse,
+        location=material.location,
+        batch=material.batch,
+        movement_date=timezone.localdate(),
+    )
+    if cost > 0:
+        if full_return and material.journal_entry_id:
+            reverse_journal(material.journal_entry, created_by=actor)
+        else:
+            post_journal(
+                company=order.company,
+                entry_date=timezone.localdate(),
+                description=f"ردّ خامة من أمر شغل خدمة — {order.title}",
+                lines=[
+                    {
+                        "account": get_or_create_account(order.company, "1200"),
+                        "debit": cost,
+                        "credit": Decimal("0"),
+                    },
+                    {
+                        "account": get_or_create_account(order.company, "5000"),
+                        "debit": Decimal("0"),
+                        "credit": cost,
+                    },
+                ],
+                source_type="service_material_return",
+                source_id=str(material.pk),
+                created_by=actor,
+                branch=order.branch,
+            )
+    if full_return:
+        material.consumed = False
+        material.consumed_at = None
+        material.total_cost = Decimal("0")
+        material.unit_cost = Decimal("0")
+        material.journal_entry = None
+        material.save(
+            update_fields=["consumed", "consumed_at", "total_cost", "unit_cost", "journal_entry", "updated_at"]
+        )
+    else:
+        # الكمية المتبقية على البند هي المصروفة فعلًا: الفوترة تقرأها وحدها.
+        material.quantity = material.quantity - returned_qty
+        material.total_cost = _money(material.total_cost - cost)
+        material.save(update_fields=["quantity", "total_cost", "updated_at"])
+    _log(
+        actor,
+        order.company,
+        "return_material",
+        "service_order",
+        order,
+        order.title,
+        {
+            "material": material.pk,
+            "quantity": str(returned_qty),
+            "cost": str(cost),
+            "reason": reason or "",
+        },
+    )
+    return material
 
 
 @transaction.atomic
@@ -1056,6 +1167,18 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
         .prefetch_related("materials")
         .order_by("completed_at", "id")
     ):
+        # فلتر الفترة كان على الإيراد وحده؛ أمر منفّذ في فبراير كان يظهر
+        # في «غير المفوتر» داخل تقرير يناير. الفلتر هنا على تاريخ الإنجاز
+        # (ومعه تاريخ الأمر لو الأمر قديم بلا وقت إنجاز مسجّل) — M-104.
+        if date_from or date_to:
+            done_day = timezone.localtime(order.completed_at).date() if order.completed_at else None
+            done_day = done_day or order.scheduled_date or order.order_date
+            if done_day is None:
+                continue
+            if date_from and done_day < date_from:
+                continue
+            if date_to and done_day > date_to:
+                continue
         monthly = order.contract_id and order.contract.billing_mode == ServiceContract.BillingMode.MONTHLY
         # نفس قاعدة دورة الاشتراك: الأمر بمبلغ ثابت (> 0) تغطيه قيمة
         # الاشتراك، وأمر الاشتراك بلا مبلغ ثابت تُفوتر أجرة ساعاته صراحةً.
@@ -1119,12 +1242,76 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
             }
         )
 
+    # أعمار ذمم الخدمة: تقرير الإيراد يقول كم كسبنا ولا يقول من دفع
+    # ومن تأخر. الأعمار هنا على فواتير الخدمة المرحّلة وحدها (المبنية من
+    # أمر شغل أو دورة اشتراك)، بالمتبقي الفعلي بعد الإيصالات والمرتجعات
+    # وتخصيصات الدفعات المقدمة — نفس دالة المتبقي التي تستخدمها بقية
+    # التقارير، فلا رقم خاص بالخدمة يخالف كشف العميل (M-104).
+    from retail.services import invoice_remaining_for_allocation
+
+    aging_invoices = (
+        SalesInvoice.objects.filter(company=company, status=SalesInvoice.Status.POSTED)
+        .filter(Q(service_orders__isnull=False) | Q(service_billing_cycle__isnull=False))
+        .select_related("customer")
+        .distinct()
+    )
+    if branch is not None:
+        aging_invoices = aging_invoices.filter(Q(branch=branch) | Q(branch__isnull=True))
+    aging_buckets = {
+        "current": Decimal("0"),
+        "1-30": Decimal("0"),
+        "31-60": Decimal("0"),
+        "61-90": Decimal("0"),
+        "90+": Decimal("0"),
+    }
+    aging_rows = []
+    for invoice in aging_invoices.order_by("due_date", "invoice_date", "id"):
+        try:
+            remaining = invoice_remaining_for_allocation(company, invoice)
+        except ValueError:
+            continue
+        if remaining <= 0:
+            continue
+        due = invoice.due_date or invoice.invoice_date
+        days_overdue = (today - due).days
+        if days_overdue <= 0:
+            bucket = "current"
+        elif days_overdue <= 30:
+            bucket = "1-30"
+        elif days_overdue <= 60:
+            bucket = "31-60"
+        elif days_overdue <= 90:
+            bucket = "61-90"
+        else:
+            bucket = "90+"
+        aging_buckets[bucket] += remaining
+        aging_rows.append(
+            {
+                "invoice": invoice.pk,
+                "number": invoice.number,
+                "customer": invoice.customer.name if invoice.customer_id else None,
+                "invoice_date": str(invoice.invoice_date),
+                "due_date": str(due),
+                "days_overdue": days_overdue,
+                "bucket": bucket,
+                "remaining": str(_money(remaining)),
+            }
+        )
+    aging_total = sum(aging_buckets.values(), Decimal("0"))
+    aging = {
+        "as_of": str(today),
+        "buckets": [{"bucket": key, "amount": str(_money(value))} for key, value in aging_buckets.items()],
+        "total": str(_money(aging_total)),
+        "invoices": aging_rows,
+    }
+
     total_revenue = sum((Decimal(row["revenue"]) for row in by_period), Decimal("0"))
     return {
         "total_revenue": str(_money(total_revenue)),
         "revenue_by_contract": by_contract,
         "revenue_by_customer": by_customer,
         "revenue_by_period": by_period,
+        "aging": aging,
         "open_by_technician": open_by_technician,
         "unassigned_open": unassigned_open,
         "unbilled_done": unbilled,

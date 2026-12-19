@@ -38,6 +38,7 @@ from .services import (
     release_billing_cycle,
     release_invoiced_order,
     reopen_order,
+    return_order_material,
     service_reports,
     start_order,
     technician_labor_allocation,
@@ -204,6 +205,7 @@ class ServiceOrderViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
         "reopen": EDIT,
         "cancel": EDIT,
         "consume_materials": POST,
+        "return_material": POST,
         "create_invoice": POST,
         "release_invoice": POST,
     }
@@ -281,6 +283,23 @@ class ServiceOrderViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
             actor=request.user,
             material_ids=request.data.get("material_ids"),
             issue_date=_parse_date(request.data.get("issue_date"), "issue_date"),
+        )
+        return self._order_response(order)
+
+    @action(detail=True, methods=["post"], url_path="return-material")
+    @_service_error
+    def return_material(self, request, pk=None):
+        """ردّ خامة مصروفة (كلها أو جزءًا منها) وإرجاعها للمخزون (M-107)."""
+        order = self.get_object()
+        material_id = request.data.get("material") or request.data.get("material_id")
+        if material_id in (None, ""):
+            raise DRFValidationError({"material": "حدّد الخامة المطلوب ردّها."})
+        return_order_material(
+            order.pk,
+            _int_param(material_id, "material"),
+            quantity=request.data.get("quantity"),
+            reason=request.data.get("reason") or "",
+            actor=request.user,
         )
         return self._order_response(order)
 

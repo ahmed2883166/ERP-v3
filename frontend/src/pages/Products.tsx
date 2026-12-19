@@ -222,6 +222,10 @@ export default function ProductsPage() {
           <label className="field">
             <span>الوحدة</span>
             <input value={unit} onChange={(e) => setUnit(e.target.value)} placeholder="قطعة" />
+            <small className="muted">
+              وصفية فقط: كل الكميات في الشراء والبيع والمخزون بالوحدة الأساسية نفسها — لا يوجد
+              تحويل عبوات (كرتونة/دستة) إلى وحدات.
+            </small>
           </label>
           <label className="field">
             <span>الباركود</span>

@@ -2222,6 +2222,12 @@ def post_sales_invoice(
         ):
             raise ValueError("بند إضافة/خصم لا يخص عميل الفاتورة أو حسابه تابع لشركة أخرى أو غير نشط.")
     compute_invoice_totals(invoice)
+    # عربية بيع: سيريال مربوط بعربية في موديول العربيات يمرّ من حارسه هنا —
+    # الفاتورة العادية كانت تتخطى حارس sell_vehicle فتُباع عربية محجوزة
+    # بعربون لغير حاجزها (أو تُباع مرتين) بلا أي رفض.
+    from cartrade.services import assert_vehicles_sellable_on_invoice
+
+    assert_vehicles_sellable_on_invoice(invoice)
     # بوابة الخصم على أرقام المستند الحالية — قبل أي خصم مخزون أو قيد.
     assert_discount_authorized(invoice, created_by=created_by)
     from approvals.models import FinancialApprovalRequest
@@ -2590,6 +2596,11 @@ def post_sales_invoice(
     # دائن 1100) فلا تبقى ذمة على العميل سدّدها مقدمًا، ولا إيراد
     # ثانٍ — الإيراد في قيد الفاتورة وحده. مرآة استهلاك دفعات الموردين.
     consume_customer_advances_on_invoice(invoice, user=created_by)
+    # عربون حجز العربية التزام على 2140 لا دفعة مقدمة في retail، فدفعات
+    # العملاء أعلاه لا تراه: يُطبَّق هنا على الفاتورة أياً كان مسار إنشائها.
+    from cartrade.services import apply_reservation_deposits_to_invoice
+
+    apply_reservation_deposits_to_invoice(invoice, user=created_by)
     # بوالص النقل: الإيراد غير المفوتر يُعكس هنا (أُثبت عند التسليم)،
     # والتكلفة المؤجلة للبوالص القديمة تُثبت في شهر الفوترة نفسه.
     from logistics.services import (

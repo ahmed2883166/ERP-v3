@@ -46,6 +46,7 @@ from .models import (
     AssetReplacement,
 )
 from .serializers import (
+    AssetAdjustmentReversalDocumentSerializer,
     AssetAdjustmentReversalSerializer,
     AssetAcquireInvoiceSerializer,
     AssetAdjustmentSerializer,
@@ -858,7 +859,9 @@ class AssetAdjustmentViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
             reason=serializer.validated_data["reason"],
             event_date=serializer.validated_data.get("event_date") or None,
         )
-        return Response(AssetAdjustmentReversalSerializer(reversal).data, status=status.HTTP_201_CREATED)
+        return Response(
+            AssetAdjustmentReversalDocumentSerializer(reversal).data, status=status.HTTP_201_CREATED
+        )
 
     def get_queryset(self):
         qs = scope_branch_read(self.request, super().get_queryset(), "asset__branch")

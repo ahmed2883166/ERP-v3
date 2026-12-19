@@ -12,6 +12,7 @@ from partners.models import Supplier
 from treasury.models import TreasuryAccount
 
 from .models import (
+    AssetAdjustmentReversal,
     Asset,
     AssetAdjustment,
     AssetCategory,
@@ -1237,6 +1238,36 @@ class AssetAdjustmentReversalSerializer(CompanyScopedRelatedFieldsMixin, seriali
 
     reason = serializers.CharField(max_length=255, allow_blank=False, trim_whitespace=True)
     event_date = BlankableDateField()
+
+
+class AssetAdjustmentReversalDocumentSerializer(serializers.ModelSerializer):
+    """مستند عكس تعديل قيمة أصل — للعرض بعد الإنشاء (لا للحمولة)."""
+
+    journal_entry_number = serializers.CharField(source="journal_entry.number", read_only=True)
+    reversal_journal_number = serializers.SerializerMethodField()
+    kind = serializers.CharField(source="adjustment.kind", read_only=True)
+
+    class Meta:
+        model = AssetAdjustmentReversal
+        fields = (
+            "id",
+            "adjustment",
+            "asset",
+            "component",
+            "status",
+            "event_date",
+            "amount",
+            "reason",
+            "kind",
+            "journal_entry",
+            "journal_entry_number",
+            "reversal_journal",
+            "reversal_journal_number",
+            "created_at",
+        )
+
+    def get_reversal_journal_number(self, obj):
+        return obj.reversal_journal.number if obj.reversal_journal_id else None
 
 
 class AssetInsuranceClaimCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):

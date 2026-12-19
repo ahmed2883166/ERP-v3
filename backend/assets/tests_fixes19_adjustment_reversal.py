@@ -149,5 +149,10 @@ class AdjustmentReversalTests(TestCase):
         self.assertEqual(missing.status_code, 400, missing.content)
         ok = client.post(url, {"reason": "إعادة تقييم خاطئة"}, format="json")
         self.assertEqual(ok.status_code, 201, ok.content)
+        # الرد مستند العكس نفسه لا الحمولة: المبلغ والقيد والحالة.
+        self.assertEqual(Decimal(str(ok.data["amount"])), adjustment.amount)
+        self.assertEqual(ok.data["status"], "POSTED")
+        self.assertIsNotNone(ok.data["journal_entry_number"])
+        self.assertEqual(ok.data["kind"], adjustment.kind)
         self.assertEqual(AssetAdjustmentReversal.objects.filter(adjustment=adjustment).count(), 1)
         self.assertTrue(AssetAdjustment.objects.filter(pk=adjustment.pk).exists())

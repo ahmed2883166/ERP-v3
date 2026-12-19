@@ -65,6 +65,7 @@ from .services import (
     reverse_visit_payment,
     settle_insurance_claim,
     submit_insurance_claim,
+    update_draft_invoice,
 )
 
 READ = ("medical", "view")
@@ -555,7 +556,8 @@ class VisitInvoiceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelV
         "collect": ("medical", "post"),
         "submit_claim": ("medical", "post"),
     }
-    http_method_names = ["get", "post", "delete", "head", "options"]
+    # L-029: تعديل المسودة قبل الترحيل (رسوم الكشف والملاحظة) — لا بعد الترحيل.
+    http_method_names = ["get", "post", "patch", "delete", "head", "options"]
 
     def get_queryset(self):
         return self.apply_branch_filter(super().get_queryset())
@@ -566,6 +568,18 @@ class VisitInvoiceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelV
             {"detail": "فاتورة الزيارة تُنشأ من الزيارة نفسها."},
             status=status.HTTP_400_BAD_REQUEST,
         )
+
+    @_service_error
+    def partial_update(self, request, *args, **kwargs):
+        """تعديل مسودة: رسوم الكشف و/أو الملاحظة، ثم إعادة حساب الإجمالي."""
+        invoice = update_draft_invoice(
+            self.get_object().pk,
+            company=self.get_company(),
+            examination_fee=request.data.get("examination_fee"),
+            notes=request.data.get("notes"),
+            actor=request.user,
+        )
+        return Response(self.get_serializer(invoice).data)
 
     def perform_destroy(self, instance):
         if instance.status != VisitInvoice.Status.DRAFT:

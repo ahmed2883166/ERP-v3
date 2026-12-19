@@ -564,7 +564,9 @@ def dispense_prescription(prescription_id, *, company, actor=None) -> Prescripti
 )
 def record_lab_result(order_id, result_text, attachment_ref="", *, company, actor=None) -> LabOrder:
     order = LabOrder.objects.select_for_update().get(pk=order_id, company=company)
-    if order.status != LabOrder.Status.ORDERED:
+    # التصحيح قبل الفوترة مسموح: النتيجة تُقرأ وتُصحَّح، والقيد في التدقيق
+    # يحفظ القيمتين. بعد الفوترة يُرفض أدناه (M-078).
+    if order.status not in (LabOrder.Status.ORDERED, LabOrder.Status.RESULT_READY):
         raise ValueError("لا يمكن تسجيل نتيجة لفحص في هذه الحالة.")
     # الفاتورة تلتقط الفحوصات ذات النتيجة وقت إنشائها فقط؛ نتيجة تُسجَّل بعد
     # وجود فاتورة غير معكوسة لا تدخلها أبدًا — إيراد/تكلفة يضيع بصمت.
@@ -812,6 +814,48 @@ def create_visit_invoice(
                 prescription_line=line,
             )
     apply_visit_invoice_adjustments(invoice, adjustments)
+    return invoice
+
+
+@transaction.atomic
+@audited(
+    action="update",
+    resource_type="visit_invoice",
+    document=VisitInvoice,
+    source="invoice_id",
+    fields=VISIT_INVOICE_AUDIT_FIELDS,
+    label_field="number",
+)
+def update_draft_invoice(invoice_id, *, company, examination_fee=None, notes=None, actor=None) -> VisitInvoice:
+    """تعديل مسودة فاتورة زيارة قبل الترحيل (L-029).
+
+    كانت المسودة غير قابلة للتعديل إطلاقًا: خطأ في رسم الكشف أو ملاحظة
+    يعني حذف الفاتورة وإعادة إصدارها. التعديل مقصور على المسودة —
+    بعد الترحيل لا شيء يتغيّر إلا بالعكس.
+    """
+    invoice = VisitInvoice.objects.select_for_update().get(pk=invoice_id, company=company)
+    if invoice.status != VisitInvoice.Status.DRAFT:
+        raise ValueError("لا تُعدَّل فاتورة بعد ترحيلها — اعكسها بقيد عكسي وأصدر غيرها.")
+    changed = []
+    if examination_fee is not None:
+        fee = _money(examination_fee)
+        if fee < 0:
+            raise ValueError("رسوم الكشف لا تكون سالبة.")
+        invoice.examination_fee = fee
+        changed.append("examination_fee")
+        line = invoice.lines.filter(kind=VisitInvoiceLine.Kind.EXAMINATION).first()
+        if line is not None:
+            line.amount = fee
+            line.save(update_fields=("amount",))
+    if notes is not None:
+        invoice.notes = (notes or "").strip()
+        changed.append("notes")
+    if not changed:
+        raise ValueError("لا تغيير في الفاتورة — أدخل رسومًا أو ملاحظة.")
+    refresh_visit_invoice_totals(invoice)
+    invoice.save(
+        update_fields=(*changed, "adjustments_total", "tax_total", "total_amount"),
+    )
     return invoice
 
 

@@ -34,8 +34,13 @@ class AssetCategoryAccountsTests(AssetsTestBase):
         self.assertEqual(asset.asset_account.code, "1400")
 
     def test_category_without_accounts_uses_defaults_and_reports_missing(self):
-        category = self._category("land")
-        resp = self.client.get(f"/api/assets/categories/{category.id}/?company={self.company.id}")
+        # فئة **جذر** بلا حسابات ولا وارثة: الخمسة كلهم ناقصون. فئات البذر
+        # القياسية بقت مربوطة بحساباتها (0013)، فالفئة اللي بيزرعها
+        # `_category` مش ناقصة — النقص بيتقاس على فئة معزولة.
+        from assets.models import AssetCategory
+
+        lonely = AssetCategory.objects.create(company=self.company, code="no-acc", name_ar="فئة بلا حسابات")
+        resp = self.client.get(f"/api/assets/categories/{lonely.id}/?company={self.company.id}")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(len(resp.data["missing_accounts"]), 5)
 

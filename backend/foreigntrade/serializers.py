@@ -6,6 +6,7 @@ from rest_framework import serializers
 
 from core.permissions import default_branch_for_create
 from core.serializers import CompanyScopedRelatedFieldsMixin, DisplayNumberMixin
+from retail.models import Product
 
 from .models import (
     CustomsDeclaration,
@@ -109,6 +110,16 @@ class ShipmentLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
             "landed_unit_cost",
             "landed_total",
         ]
+        # التلميح يظهر مع الحقل نفسه في الشاشة قبل الحفظ، لا بعد فشل الاستلام:
+        # بند الشحنة لا يحمل رقم تشغيلة ولا تاريخ صلاحية.
+        extra_kwargs = {
+            "product": {
+                "help_text": (
+                    "صنف غير متتبّع. الأصناف المتتبعة بالتشغيلة غير مدعومة في بنود الشحنة — "
+                    "استلمها بإيصال استلام عادي يحمل التشغيلة."
+                )
+            }
+        }
 
     def validate(self, attrs):
         attrs = super().validate(attrs)
@@ -123,6 +134,20 @@ class ShipmentLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
             raise serializers.ValidationError("بنود الشحنة تُعدّل في المسودة فقط.")
         if product is not None and product.company_id != shipment.company_id:
             raise serializers.ValidationError({"product": "الصنف يجب أن يتبع نفس شركة الشحنة."})
+        # الرفض هنا لا عند الاستلام: المستخدم يعرف قبل ما يبني الشحنة كلها.
+        # بند الشحنة لا يحمل رقم تشغيلة ولا تاريخ صلاحية، فالاستلام يزيد
+        # المخزون العام ويترك رصيد التشغيلات صفرًا (يُرفض في receive_shipment
+        # أيضًا). الخطأ على حقل الصنف نفسه حتى يظهر تحت الحقل في الشاشة.
+        if product is not None and product.tracking_mode == Product.TrackingMode.BATCH:
+            raise serializers.ValidationError(
+                {
+                    "product": (
+                        f"الصنف «{product.name}» متتبّع بالتشغيلة — بنود شحنة الاستيراد لا تحمل رقم تشغيلة "
+                        "ولا تاريخ صلاحية، فلا يمكن استلامه من الشحنة. استخدم إيصال استلام عادي "
+                        "يحمل التشغيلة، أو اختر صنفًا غير متتبّع."
+                    )
+                }
+            )
         return attrs
 
     def create(self, validated_data):

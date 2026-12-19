@@ -182,7 +182,44 @@ def is_test_database():
 def _pg_env():
     env = dict(os.environ)
     env["PGPASSWORD"] = db_settings()["PASSWORD"]
+    # مهلة اتصال قصيرة: أدوات PostgreSQL بلا مهلة تنتظر خادمًا غائبًا
+    # دقيقة كاملة لكل محاولة، والنسخة تعلّق بلا سبب مفهوم.
+    env.setdefault("PGCONNECT_TIMEOUT", "15")
     return env
+
+
+def _run_pg(cmd, *, timeout, what):
+    """تشغيل أداة PostgreSQL بلا أي مدخل تفاعلي — وإلا علّقت العملية.
+
+    بلا ``stdin=DEVNULL`` كانت الأداة تسأل كلمة سر تفاعليًا إن غابت من
+    الإعدادات، فتُعلَّق العملية حتى المهلة (ساعة للنسخة) ويبقى ملف النسخة
+    صفرًا بلا رسالة. الآن تفشل فورًا برسالة صريحة.
+    """
+    try:
+        return subprocess.run(
+            cmd,
+            env=_pg_env(),
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            stdin=subprocess.DEVNULL,
+        )
+    except subprocess.TimeoutExpired:
+        raise BackupError(f"انتهت مهلة {what}.")
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise BackupError(f"تعذّر تشغيل {what}: {exc}")
+
+
+def _pg_failure(stderr, *, what):
+    """رسالة فشل واضحة، مع تسمية سبب كلمة السر إن كان هو السبب."""
+    detail = (stderr or "").strip().splitlines()
+    last = detail[-1] if detail else ""
+    if "no password supplied" in (stderr or "") or "password authentication failed" in (stderr or ""):
+        return (
+            f"{what}: قاعدة البيانات رفضت الاتصال — كلمة سر مستخدم القاعدة غير مضبوطة أو خاطئة. "
+            "اضبطها في إعدادات الاتصال (DATABASE_URL) ثم أعد المحاولة."
+        )
+    return f"{what}: " + (last or "خطأ غير معروف.")
 
 
 def _pg_tool(name):
@@ -202,10 +239,8 @@ def pg_tool_version(tool):
     """إصدار أداة PostgreSQL — يعيد (النص الكامل، الرقم الرئيسي)."""
     exe = _pg_tool(tool)
     try:
-        result = subprocess.run(
-            [exe, "--version"], capture_output=True, text=True, timeout=PG_VERSION_TIMEOUT, env=_pg_env()
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
+        result = _run_pg([exe, "--version"], timeout=PG_VERSION_TIMEOUT, what=f"قراءة إصدار {tool}")
+    except BackupError as exc:
         raise BackupError(f"تعذّر قراءة إصدار {tool}: {exc}")
     text = f"{result.stdout or ''} {result.stderr or ''}".strip()
     match = re.search(r"(\d+)(?:\.\d+)?", text)
@@ -693,19 +728,9 @@ def run_pg_dump(output_path):
         "-f",
         str(output_path),
     ]
-    try:
-        result = subprocess.run(
-            cmd,
-            env=_pg_env(),
-            capture_output=True,
-            text=True,
-            timeout=3600,
-        )
-    except subprocess.TimeoutExpired:
-        raise BackupError("انتهت مهلة إنشاء النسخة الاحتياطية.")
+    result = _run_pg(cmd, timeout=3600, what="إنشاء النسخة الاحتياطية")
     if result.returncode != 0:
-        detail = (result.stderr or "").strip().splitlines()
-        raise BackupError("فشل إنشاء النسخة الاحتياطية: " + (detail[-1] if detail else "خطأ غير معروف من pg_dump."))
+        raise BackupError(_pg_failure(result.stderr, what="فشل إنشاء النسخة الاحتياطية"))
     return Path(output_path)
 
 
@@ -1324,12 +1349,7 @@ def validate_backup(path, *, allow_plaintext=False):
     except OSError:
         return False, "تعذّرت قراءة ملف النسخة."
     try:
-        result = subprocess.run(
-            [_pg_tool("pg_restore"), "-l", str(p)],
-            capture_output=True,
-            text=True,
-            timeout=300,
-        )
+        result = _run_pg([_pg_tool("pg_restore"), "-l", str(p)], timeout=300, what="قراءة محتويات النسخة")
     except BackupError as exc:
         return False, str(exc)
     if result.returncode != 0:
@@ -1587,7 +1607,7 @@ def _restore_plain_to_database(path, target_db, *, allow_plaintext=False):
     _create_database(target_db)
     try:
         s = db_settings()
-        result = subprocess.run(
+        result = _run_pg(
             [
                 _pg_tool("pg_restore"),
                 "--no-owner",
@@ -1604,16 +1624,11 @@ def _restore_plain_to_database(path, target_db, *, allow_plaintext=False):
                 target_db,
                 str(path),
             ],
-            env=_pg_env(),
-            capture_output=True,
-            text=True,
             timeout=3600,
+            what="الاستعادة في القاعدة المؤقتة",
         )
         if result.returncode != 0:
-            detail = (result.stderr or "").strip().splitlines()
-            raise BackupError(
-                "فشلت الاستعادة في القاعدة المؤقتة: " + (detail[-1] if detail else "خطأ غير معروف من pg_restore.")
-            )
+            raise BackupError(_pg_failure(result.stderr, what="فشلت الاستعادة في القاعدة المؤقتة"))
         verify_database(target_db)
         # نسخة قديمة تحمل مخطط إصدار سابق: تُكمل ترحيلاتها في القاعدة
         # المؤقتة قبل التبديل، ونسخة من إصدار أحدث تُرفض صراحة. كان
@@ -1852,6 +1867,15 @@ def _perform_restore_plain(path, restored_from, *, company_id=None, allow_plaint
                 "ولا مفاتيح الحقول ولا الترخيص — لو استعدتها على جهاز آخر ستحتاج نسخ المرفقات "
                 "والمفتاح والترخيص يدويًا."
             )
+        # ما بعد الاستعادة: البيانات رجعت لتاريخ النسخة، والبرنامج يعمل
+        # الآن على أرقام وحالات ذلك التاريخ. هذا تحذير لا خطأ — الاستعادة
+        # تمت — لكن إسكاته يعني مستندات بأرقام مكررة ووردية مفتوحة على
+        # متوقع قديم، ولا أحد يعرف لماذا.
+        warnings.append(
+            "بعد الاستعادة: ترقيم المستندات رجع لتاريخ النسخة — أي مستند أُصدر بعده برقم أكبر "
+            "قد يتكرر رقمه. راجع العدادات قبل إصدار أي مستند جديد، وأغلق أي وردية/مستند مفتوح "
+            "ورد من النسخة قبل البيع."
+        )
         return {
             "database": target,
             "previous_database": prev_db,

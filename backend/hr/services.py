@@ -2974,7 +2974,6 @@ def _open_insurance_debt(company, employee):
     return money((rows["debit"] or Decimal("0")) - (rows["credit"] or Decimal("0")))
 
 
-@transaction.atomic
 def insurance_wage_after_event(event, previous_wage):
     """الأجر التأميني الساري بعد الحدث (صفر عند الإيقاف/الإنهاء)."""
     from hr.models import EmployeeInsuranceEvent
@@ -5686,6 +5685,23 @@ def rehire_employee(employee, *, hire_date, basic_salary=None, actor=None, code=
     successor.full_clean()
     successor.save()
     EmployeeServicePeriod.objects.create(employee=successor, start_date=hire_date)
+    # إعادة التعيين تنشئ سجل موظف جديد وتنقل بصمة الجهاز — حدث يستحق التدقيق:
+    # مين أعاد التعيين، ومن أي سجل، وبأي تاريخ بداية، وبأي أجر أساسي.
+    log_action(
+        user=actor,
+        company=successor.company,
+        action="create",
+        resource_type="employee",
+        object_id=successor.pk,
+        label=f"إعادة تعيين {successor.full_name_ar} ({successor.code})",
+        details={
+            "event": "rehire_employee",
+            "previous_employee": employee.pk,
+            "previous_code": employee.code,
+            "hire_date": str(hire_date),
+            "basic_salary": str(successor.basic_salary),
+        },
+    )
     return successor
 
 

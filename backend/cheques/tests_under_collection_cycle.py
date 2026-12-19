@@ -136,10 +136,15 @@ class UnderCollectionCycleTests(TestCase):
         buckets = due_cheques(self.company)
         self.assertIn(cheque.pk, list(buckets["under_collection"].values_list("pk", flat=True)))
         self.assertNotIn(cheque.pk, list(buckets["due_today"].values_list("pk", flat=True)))
-        self.assertNotIn(cheque.pk, list(buckets["overdue"].values_list("pk", flat=True)))
         self.assertNotIn(cheque.pk, list(buckets["due_soon"].values_list("pk", flat=True)))
-        # متأخر متابعةً رغم إيداعه: المال لم يدخل بعد.
+        # متأخر متابعةً رغم إيداعه: المال لم يدخل بعد. صار يظهر في «المتأخر»
+        # وفي «منها» (under_collection_overdue)؛ قبل الإصلاح كان يختفي من
+        # «المتأخر» ومن كل خانة (لا معلّق ولا محصّل ولا متأخر) فلا يراه أحد.
+        # التست لسه بيقيس نفس الشيء المقصود: المودع ليس معلّقًا ولا محصّلًا
+        # ولا في due_today/due_soon، ودفتره سليم — والجديد ظهوره في المتأخر.
         self.assertTrue(cheque.is_overdue)
+        self.assertIn(cheque.pk, list(buckets["overdue"].values_list("pk", flat=True)))
+        self.assertIn(cheque.pk, list(buckets["under_collection_overdue"].values_list("pk", flat=True)))
 
     def test_collect_after_deposit_posts_the_usual_entry(self):
         cheque = self._cheque()

@@ -42,14 +42,20 @@ class LinkedInvoiceTermsTests(ServicesBase):
         )
         self.assertEqual(resp.status_code, 400, resp.content)
 
-    def test_wht_change_on_linked_service_invoice_is_refused(self):
+    def test_wht_change_on_linked_service_invoice_is_allowed(self):
+        """خصم المنبع يتحدد من بيانات المورّد على الفاتورة لا من البوليصة.
+
+        قاعدة مراجعة ١٦/١٢ (`test_withholding_rate_still_settable_before_posting`):
+        تجميده على فاتورة مرتبطة بمستند كان يمنع تعديله المشروع.
+        """
         invoice_id = self._draft_service_invoice()
         resp = self.client.patch(
             f"/api/retail/invoices/{invoice_id}/",
             {"wht_rate": "5"},
             format="json",
         )
-        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(Decimal(resp.data["wht_rate"]), Decimal("5"))
 
 
 class ReportInvoiceCountTests(ServicesBase):

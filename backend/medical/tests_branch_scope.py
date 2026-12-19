@@ -10,6 +10,7 @@
 موعد مع طبيب منه)، وملف بلا علاقة بفرعك لا يُقرأ ولا يُعدَّل منه.
 """
 
+import datetime
 from decimal import Decimal
 
 from django.utils import timezone
@@ -262,7 +263,9 @@ class AppointmentBranchScopeTests(MedicalBranchScopeBase):
         payload = {
             "patient": self.patient["id"],
             "doctor": self.doctor.pk,
-            "appointment_date": "2026-12-05T10:00:00Z",
+            # تاريخ نسبي في المستقبل: M-079 يرفض حجز موعد في يوم ماضٍ،
+            # والتاريخ الثابت صار ماضيًا فكان كل حجز جديد يسقط بـ400.
+            "appointment_date": (timezone.localdate() + datetime.timedelta(days=3)).strftime("%Y-%m-%dT10:00:00Z"),
             "duration_minutes": "30",
         }
         payload.update(overrides)

@@ -182,9 +182,14 @@ def is_test_database():
 def _pg_env():
     env = dict(os.environ)
     env["PGPASSWORD"] = db_settings()["PASSWORD"]
-    # مهلة اتصال قصيرة: أدوات PostgreSQL بلا مهلة تنتظر خادمًا غائبًا
-    # دقيقة كاملة لكل محاولة، والنسخة تعلّق بلا سبب مفهوم.
-    env.setdefault("PGCONNECT_TIMEOUT", "15")
+    # مهلة اتصال قصيرة ومضبوطة من البرنامج لا من بيئة موروثة: قيمة
+    # كبيرة في بيئة السيرفر كانت تُلغي المهلة القصيرة، وأدوات PostgreSQL
+    # بلا مهلة تنتظر خادمًا غائبًا دقيقة كاملة لكل محاولة.
+    try:
+        timeout = int(getattr(settings, "BACKUP_PGCONNECT_TIMEOUT", 15) or 15)
+    except (TypeError, ValueError):
+        timeout = 15
+    env["PGCONNECT_TIMEOUT"] = str(max(1, timeout))
     return env
 
 
@@ -211,15 +216,18 @@ def _run_pg(cmd, *, timeout, what):
 
 
 def _pg_failure(stderr, *, what):
-    """رسالة فشل واضحة، مع تسمية سبب كلمة السر إن كان هو السبب."""
-    detail = (stderr or "").strip().splitlines()
-    last = detail[-1] if detail else ""
-    if "no password supplied" in (stderr or "") or "password authentication failed" in (stderr or ""):
-        return (
-            f"{what}: قاعدة البيانات رفضت الاتصال — كلمة سر مستخدم القاعدة غير مضبوطة أو خاطئة. "
-            "اضبطها في إعدادات الاتصال (DATABASE_URL) ثم أعد المحاولة."
-        )
-    return f"{what}: " + (last or "خطأ غير معروف.")
+    """رسالة فشل واضحة بلا الاعتماد على نص إنجليزي من الأداة.
+
+    الأداة لا تعطينا رمز خطأ مميزًا في مخرجها، ومطابقة نصّها الإنجليزي
+    («no password supplied») تتوقف عن العمل مع أي إصدار أو لغة أخرى.
+    لذلك: آخر سطر من الأداة كما هو (هو التفصيل التقني)، ومعه تلميح
+    عربي ثابت يذكر الاحتمالين: بيانات اتصال أو خادم غير متاح.
+    """
+    detail = [line.strip() for line in (stderr or "").strip().splitlines() if line.strip()]
+    last = detail[-1] if detail else "بلا تفصيل من الأداة."
+    return (
+        f"{what}: {last} — راجع بيانات اتصال القاعدة (كلمة سر المستخدم في DATABASE_URL) وأن خادم PostgreSQL يعمل ومتاح."
+    )
 
 
 def _pg_tool(name):
@@ -714,6 +722,8 @@ def run_pg_dump(output_path):
     s = db_settings()
     cmd = [
         _pg_tool("pg_dump"),
+        # -w: لا سؤال كلمة سر أبدًا. غيابها فشل فوري برسالة، لا تعليق.
+        "-w",
         "-Fc",
         "--no-owner",
         "--no-privileges",
@@ -1349,7 +1359,7 @@ def validate_backup(path, *, allow_plaintext=False):
     except OSError:
         return False, "تعذّرت قراءة ملف النسخة."
     try:
-        result = _run_pg([_pg_tool("pg_restore"), "-l", str(p)], timeout=300, what="قراءة محتويات النسخة")
+        result = _run_pg([_pg_tool("pg_restore"), "-w", "-l", str(p)], timeout=300, what="قراءة محتويات النسخة")
     except BackupError as exc:
         return False, str(exc)
     if result.returncode != 0:
@@ -1610,6 +1620,7 @@ def _restore_plain_to_database(path, target_db, *, allow_plaintext=False):
         result = _run_pg(
             [
                 _pg_tool("pg_restore"),
+                "-w",
                 "--no-owner",
                 "--no-privileges",
                 "--exit-on-error",
@@ -1662,8 +1673,10 @@ def perform_restore(path, *, actor):
     # استعادة. ملف تغيّر بعد كتابته (تلف جزئي أو تعديل) يُرفض هنا بدل
     # أن يمر فحص الفهرس ويُكتشف وقت الكارثة. النسخ المرفوعة من خارج
     # السيرفر بلا بصمة مرافقة، فتبقى على فحص المحتوى.
-    assert_backup_checksum(path)
     with restore_system_lock():
+        # داخل القفل: استعادتان متزامنتان لا تفحصان ملفًا واحدًا ثم
+        # تبدّلان على أساسه.
+        assert_backup_checksum(path)
         with plain_backup(path) as payload:
             plain, was_encrypted = payload
             # allow_plaintext: الملف المفكوك هنا نص صريح داخلي، والسياسة
@@ -1686,13 +1699,14 @@ def perform_restore(path, *, actor):
 def restore_bundle_media(bundle, *, target=None):
     """نسخ مرفقات الحزمة إلى MEDIA_ROOT — بعد نجاح تبديل القاعدة وحده.
 
-    لا يحذف شيئًا من المرفقات الموجودة: ملفات الحزمة تُنسخ فوق ما يشابهها
-    بالاسم (المرفقات بأسماء فريدة، فالتصادم يعني نفس الملف) وما ليس في
-    الحزمة يبقى كما هو. تعيد عدّادًا صريحًا وأخطاءً لكل ملف تعذّر.
+    لا يحذف شيئًا من المرفقات الموجودة، وما ليس في الحزمة يبقى كما هو.
+    لكنه لا يكتب فوق مرفق قائم إلا بعد أن يثبت أن ملف الحزمة سليم:
+    التحقق من الطول والبصمة **قبل** النسخ، ثم نسخ إلى ملف مؤقت وتبديل
+    ذري (os.replace). النسخ أولًا ثم المقارنة كان يترك المرفق الصحيح
+    مدوسًا بملف تالف لو كان في الحزمة خلل.
 
-    كل ملف يُتحقق بعد كتابته: الطول وبصمة SHA-256 من بيان الحزمة. نسخ
-    تلقائي بلا تحقق كان يعيد «استُعيد 200 ملف» ولا يقول إن ملفًا منها
-    وصل تالفًا — والمستخدم لا يكتشف ذلك إلا عند فتح المرفق.
+    ملف مذكور في البيان وغائب من الحزمة يُسجَّل صريحًا: المشي على
+    الموجود وحده كان يجعل حزمة ناقصة «تُستعيد بنجاح».
     """
     source = Path(bundle.media_dir)
     if not source.is_dir():
@@ -1708,6 +1722,7 @@ def restore_bundle_media(bundle, *, target=None):
     verified = 0
     errors = []
     mismatches = []
+    seen = set()
     for dirpath, dirnames, filenames in os.walk(source):
         dirnames.sort()
         rel_dir = Path(dirpath).relative_to(source)
@@ -1720,33 +1735,57 @@ def restore_bundle_media(bundle, *, target=None):
         for name in sorted(filenames):
             src = Path(dirpath) / name
             rel = (rel_dir / name).as_posix()
-            dest = dest_dir / name
-            try:
-                shutil.copy2(src, dest)
-                files += 1
-                total += src.stat().st_size
-            except OSError as exc:
-                errors.append(f"تعذّر استعادة «{rel}»: {exc}")
-                continue
+            seen.add(rel)
             want = expected.get(rel)
             if want is None:
-                # ملف في الحزمة وليس في بيانها: لا يُعترف به، ولا يُسكت عنه.
+                # ملف في الحزمة وليس في بيانها: لا يُعترف به ولا يُنسخ.
                 mismatches.append({"file": rel, "reason": "غير مذكور في بيان الحزمة"})
                 continue
             size, digest = want
+            # التحقق من ملف الحزمة قبل لمس المرفق الحقيقي.
             try:
-                actual_size = dest.stat().st_size
-                actual_digest = _sha256_file(dest) if digest else ""
+                source_size = src.stat().st_size
+                source_digest = _sha256_file(src) if digest else ""
+            except OSError as exc:
+                errors.append(f"تعذّرت قراءة «{rel}» من الحزمة: {exc}")
+                continue
+            if size is not None and source_size != int(size):
+                mismatches.append({"file": rel, "reason": f"حجم ملف الحزمة {source_size} ≠ {size}"})
+                continue
+            if digest and source_digest != digest:
+                mismatches.append({"file": rel, "reason": "بصمة ملف الحزمة لا تطابق البيان"})
+                continue
+            # كتابة ذرية: ملف مؤقت ثم استبدال، فلا يبقى مرفق نصف مكتوب.
+            dest = dest_dir / name
+            tmp = dest_dir / f".{name}.restore-tmp"
+            try:
+                shutil.copy2(src, tmp)
+                os.replace(tmp, dest)
+            except OSError as exc:
+                errors.append(f"تعذّر استعادة «{rel}»: {exc}")
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                continue
+            try:
+                written_size = dest.stat().st_size
+                written_digest = _sha256_file(dest) if digest else ""
             except OSError as exc:
                 mismatches.append({"file": rel, "reason": f"تعذّرت قراءة الملف بعد كتابته: {exc}"})
                 continue
-            if size is not None and actual_size != int(size):
-                mismatches.append({"file": rel, "reason": f"الحجم بعد الكتابة {actual_size} ≠ {size}"})
+            if size is not None and written_size != int(size):
+                mismatches.append({"file": rel, "reason": f"الحجم بعد الكتابة {written_size} ≠ {size}"})
                 continue
-            if digest and actual_digest != digest:
+            if digest and written_digest != digest:
                 mismatches.append({"file": rel, "reason": "بصمة المحتوى بعد الكتابة لا تطابق البيان"})
                 continue
+            files += 1
+            total += written_size
             verified += 1
+    # ما وعد به البيان ولم يصل: حزمة ناقصة تُقال صراحةً.
+    for rel in sorted(set(expected) - seen):
+        mismatches.append({"file": rel, "reason": "مذكور في البيان وغير موجود في الحزمة"})
     return {
         "files": files,
         "bytes": total,
@@ -2290,6 +2329,12 @@ def request_reset(user):
         }
     summary = deletion_summary(company)
     sessions = active_sessions_count(company)
+    # طلب جديد يُبطل الطلبات السابقة المعلّقة: كل طلب يحمل نسخة شركة
+    # وكلمة سر صالحة، فتركها حيّة يعني نسخة قديمة وكلمة سر تعمل بعد
+    # طلب أحدث — سطح هجوم بلا داعٍ.
+    ResetRequest.objects.filter(user=user, used_at__isnull=True, expires_at__gt=timezone.now()).update(
+        expires_at=timezone.now()
+    )
     token = secrets.token_urlsafe(32)
     expires_at = timezone.now() + timedelta(minutes=RESET_TOKEN_TTL_MINUTES)
     request_row = ResetRequest.objects.create(

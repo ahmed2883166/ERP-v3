@@ -379,6 +379,13 @@ class ResetCompanyBackupDownloadView(_BackupBase):
             return Response({"detail": "طلب التصفير غير موجود."}, status=status.HTTP_404_NOT_FOUND)
         if not getattr(request.user, "is_superuser", False) and req.user_id != request.user.pk:
             return Response({"detail": "هذه النسخة تخص طلب تصفير آخر."}, status=status.HTTP_403_FORBIDDEN)
+        # الصلاحية تنتهي بانتهاء الطلب: رابط قديم لا يبقى مفتاحًا دائمًا
+        # لنسخة مشفّرة، وكلمة سرها عُرضت مرة واحدة في وقته.
+        if timezone.now() > req.expires_at:
+            return Response(
+                {"detail": "انتهت صلاحية رابط النسخة — اطلب تصفيرًا جديدًا يأخذ نسخة أحدث."},
+                status=status.HTTP_410_GONE,
+            )
         filename = str(req.company_backup_filename or "")
         if not filename:
             return Response(
@@ -387,12 +394,21 @@ class ResetCompanyBackupDownloadView(_BackupBase):
             )
         if filename != Path(filename).name or not req.company_id:
             return Response({"detail": "اسم ملف النسخة غير صالح."}, status=status.HTTP_400_BAD_REQUEST)
-        path = backup_dir() / "companies" / f"c{req.company_id}" / filename
-        if not path.is_file():
+        folder = (backup_dir() / "companies" / f"c{req.company_id}").resolve()
+        path = folder / filename
+        # رابط رمزي داخل مجلد الشركة كان يُتبع ويُسلَّم ملف خارجها.
+        if path.is_symlink():
+            return Response({"detail": "ملف النسخة رابط رمزي — مرفوض."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            resolved = path.resolve()
+        except OSError:
+            resolved = path
+        if not resolved.is_relative_to(folder) or not resolved.is_file():
             return Response(
                 {"detail": "ملف نسخة الشركة لم يعد موجودًا على السيرفر."},
                 status=status.HTTP_404_NOT_FOUND,
             )
+        path = resolved
         log_action(
             user=request.user,
             company=_admin_company(request),

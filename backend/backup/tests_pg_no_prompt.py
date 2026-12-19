@@ -65,19 +65,32 @@ class PgToolsDoNotPromptTests(SimpleTestCase):
         _args, kwargs = run.call_args
         self.assertIs(kwargs["stdin"], subprocess.DEVNULL)
 
-    def test_missing_password_is_named(self):
+    def test_failure_message_points_to_credentials_without_english_matching(self):
+        # لا مطابقة لنص إنجليزي: أي رسالة من الأداة تُعرض كما هي ومعها
+        # تلميح ثابت عن بيانات الاتصال.
         with (
             patch.object(services, "assert_pg_versions_compatible", return_value=("", "")),
             patch.object(services, "_pg_tool", return_value="/usr/bin/pg_dump"),
             patch.object(
                 services.subprocess,
                 "run",
-                return_value=_Result(returncode=1, stderr="pg_dump: error: connection failed: no password supplied"),
+                return_value=_Result(returncode=1, stderr="pg_dump: error: something in another language"),
             ),
         ):
             with self.assertRaises(services.BackupError) as ctx:
                 services.run_pg_dump("/tmp/does-not-need-to-exist.dump")
-        self.assertIn("كلمة سر", str(ctx.exception))
+        message = str(ctx.exception)
+        self.assertIn("something in another language", message)
+        self.assertIn("DATABASE_URL", message)
+
+    def test_dump_and_restore_never_prompt_for_password(self):
+        with (
+            patch.object(services, "assert_pg_versions_compatible", return_value=("", "")),
+            patch.object(services, "_pg_tool", return_value="/usr/bin/pg_dump"),
+            patch.object(services.subprocess, "run", return_value=_Result()) as run,
+        ):
+            services.run_pg_dump("/tmp/does-not-need-to-exist.dump")
+        self.assertIn("-w", run.call_args[0][0])
 
     def test_timeout_message_is_clear(self):
         with (
@@ -95,5 +108,11 @@ class PgToolsDoNotPromptTests(SimpleTestCase):
 
     def test_pg_env_defaults_connect_timeout(self):
         with patch.dict("os.environ", {}, clear=True):
+            env = services._pg_env()
+        self.assertEqual(env["PGCONNECT_TIMEOUT"], "15")
+
+    def test_pg_env_overrides_inherited_timeout(self):
+        # قيمة موروثة كبيرة في بيئة السيرفر كانت تُلغي المهلة القصيرة.
+        with patch.dict("os.environ", {"PGCONNECT_TIMEOUT": "600"}, clear=True):
             env = services._pg_env()
         self.assertEqual(env["PGCONNECT_TIMEOUT"], "15")

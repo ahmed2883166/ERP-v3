@@ -7,8 +7,12 @@
 """
 
 import shutil
+import tempfile
+from datetime import timedelta
+from pathlib import Path
 
 from django.test import TestCase
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from backup import export_crypto, services
@@ -107,6 +111,35 @@ class ResetCompanyBackupTests(TestCase):
     def test_bad_filename_refused(self):
         _data, row = self._request()
         ResetRequest.objects.filter(pk=row.pk).update(company_backup_filename="../../etc/passwd")
+        resp = self.client.get(f"/api/backup/reset/{row.pk}/company-backup/")
+        self.assertEqual(resp.status_code, 400, _msg(resp))
+
+    def test_expired_request_link_refused(self):
+        """رابط قديم لا يبقى مفتاحًا دائمًا لنسخة مشفّرة."""
+        _data, row = self._request()
+        ResetRequest.objects.filter(pk=row.pk).update(expires_at=timezone.now() - timedelta(minutes=1))
+        resp = self.client.get(f"/api/backup/reset/{row.pk}/company-backup/")
+        self.assertEqual(resp.status_code, 410, _msg(resp))
+
+    def test_new_request_invalidates_previous_link(self):
+        """كل طلب جديد يُبطل ما قبله: نسخة وكلمة سر واحدة صالحة، لا اثنتان."""
+        _first, first_row = self._request()
+        second_data, second_row = self._request()
+        old = self.client.get(f"/api/backup/reset/{first_row.pk}/company-backup/")
+        self.assertEqual(old.status_code, 410, _msg(old))
+        new = self.client.get(f"/api/backup/reset/{second_row.pk}/company-backup/")
+        self.assertEqual(new.status_code, 200, _msg(new))
+        self.assertTrue(second_data["company_backup"]["filename"])
+
+    def test_symlink_in_company_folder_refused(self):
+        """رابط رمزي داخل مجلد الشركة لا يُتبع إلى ملف خارجه."""
+        data, row = self._request()
+        target = self._company_path(data["company_backup"]["filename"])
+        outside = Path(tempfile.mkdtemp(prefix="erp-v3-outside-")) / "outside.enc"
+        outside.write_bytes(b"not a backup")
+        self.addCleanup(shutil.rmtree, outside.parent, True)
+        target.unlink()
+        target.symlink_to(outside)
         resp = self.client.get(f"/api/backup/reset/{row.pk}/company-backup/")
         self.assertEqual(resp.status_code, 400, _msg(resp))
 

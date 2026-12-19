@@ -147,8 +147,10 @@ class RestoreMediaVerificationTests(SimpleTestCase):
 
     def test_hash_mismatch_is_reported(self):
         report = services.restore_bundle_media(self._bundle(bad_hash=True), target=self.target)
-        self.assertEqual(report["files"], 2)
+        # الملف المخالف لا يُنسخ أصلًا: النسخ يقع بعد التحقق لا قبله.
+        self.assertEqual(report["files"], 1)
         self.assertEqual(report["verified"], 1)
+        self.assertFalse((self.target / "a.txt").exists())
         self.assertEqual(len(report["mismatches"]), 1)
         self.assertEqual(report["mismatches"][0]["file"], "a.txt")
 
@@ -157,6 +159,30 @@ class RestoreMediaVerificationTests(SimpleTestCase):
         report = services.restore_bundle_media(self._bundle(), target=self.target)
         self.assertEqual(len(report["mismatches"]), 1)
         self.assertEqual(report["mismatches"][0]["file"], "extra.txt")
+
+    def test_tampered_bundle_file_never_overwrites_good_attachment(self):
+        """التحقق قبل النسخ: ملف تالف في الحزمة لا يدوس المرفق السليم."""
+        good = b"alpha" * 100
+        (self.target).mkdir(parents=True, exist_ok=True)
+        (self.target / "a.txt").write_bytes(good)
+        # البيان يُبنى من محتوى سليم، ثم يُستبدل ملف الحزمة بنفس الطول.
+        bundle = self._bundle()
+        (self.bundle_dir / package.MEDIA_DIR / "a.txt").write_bytes(b"omega" * 100)
+        report = services.restore_bundle_media(bundle, target=self.target)
+        self.assertEqual((self.target / "a.txt").read_bytes(), good)
+        self.assertEqual(report["verified"], 1)  # sub/b.bin فقط
+        self.assertEqual(len(report["mismatches"]), 1)
+        self.assertEqual(report["mismatches"][0]["file"], "a.txt")
+
+    def test_file_listed_in_manifest_but_missing_is_reported(self):
+        """حزمة ناقصة كانت «تُستعيد بنجاح» لأن المشي على الموجود وحده."""
+        bundle = self._bundle()
+        (self.bundle_dir / package.MEDIA_DIR / "sub" / "b.bin").unlink()
+        report = services.restore_bundle_media(bundle, target=self.target)
+        self.assertEqual(report["verified"], 1)
+        reasons = {item["file"]: item["reason"] for item in report["mismatches"]}
+        self.assertIn("sub/b.bin", reasons)
+        self.assertIn("غير موجود", reasons["sub/b.bin"])
 
     @override_settings(MEDIA_ROOT="")
     def test_no_media_root_raises(self):

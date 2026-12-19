@@ -78,7 +78,7 @@ class AssetCountBranchScopeTests(TestCase):
             {
                 "branch": branch.id,
                 "category": self._category().id,
-                "name_ar": name,
+                # الاسم مولّد من الشجرة (١٩ ديسمبر) فصار للقراءة فقط.
                 "acquisition_date": "2027-01-01",
                 "original_cost": cost,
                 "salvage_value": "0",

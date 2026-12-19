@@ -139,7 +139,7 @@ export default function PrepaidPage() {
       });
       setFormKey(newIdempotencyKey());
       setSuccess(
-        `تم تسجيل المصروف المقدم (مدين ${data.ledger_account_code ?? "1300"} / دائن الخزينة) — القسط الشهري ${fmtMoney(data.monthly_amount)}.`,
+        `تم تسجيل المصروف المقدم (مدين ${data.ledger_account_code ?? "1300"} / دائن الخزينة) — قسط الشهر الأول ${fmtMoney(data.first_amount)}.`,
       );
       setDescription("");
       setTotalAmount("");
@@ -481,7 +481,7 @@ export default function PrepaidPage() {
       </Card>
 
       {scheduleTarget && schedule && (
-        <Card title={`جدول استهلاك «${scheduleTarget.description}» — القسط ${fmtMoney(scheduleTarget.monthly_amount)} × ${scheduleTarget.months_amortized}/${scheduleTarget.months} شهر — المتبقي ${fmtMoney(scheduleTarget.remaining_balance)}`}>
+        <Card title={`جدول استهلاك «${scheduleTarget.description}» — قسط الشهر الأول ${fmtMoney(scheduleTarget.first_amount)} × ${scheduleTarget.months_amortized}/${scheduleTarget.months} شهر — المتبقي ${fmtMoney(scheduleTarget.remaining_balance)}`}>
           <table className="table">
             <thead>
               <tr>

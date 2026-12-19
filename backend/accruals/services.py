@@ -10,6 +10,7 @@
 """
 
 import calendar
+from calendar import monthrange
 import logging
 import traceback
 from datetime import date, datetime
@@ -44,6 +45,7 @@ from .models import (
 )
 
 ZERO = Decimal("0")
+CENT = Decimal("0.01")
 
 logger = logging.getLogger(__name__)
 
@@ -452,6 +454,9 @@ def record_prepayment(
     created_by=None,
     branch=None,
     ledger_account=None,
+    supplier=None,
+    currency=None,
+    proration_start_date=None,
     idempotency_key="",
 ) -> Prepayment:
     """تسجيل مصروف مقدم: مدين 1300 / دائن الخزينة (عبر حركة صرف)."""
@@ -465,6 +470,22 @@ def record_prepayment(
     if months < 1 or months > 120:
         raise ValidationError("عدد الشهور يجب أن يكون بين 1 و 120.")
     _validate_expense_account(company, expense_account)
+    if supplier is not None and getattr(supplier, "company_id", None) != company.pk:
+        raise ValidationError("المورّد لا ينتمي إلى هذه الشركة.")
+    # عملة غير عملة الشركة تحتاج سعر تحويل يُمرَّر للدفتر؛ ومسار الخزينة لا
+    # يحمل عملة ولا سعرًا، فالقيد كان يُرحَّل بالرقم كما هو (12,000 دولار
+    # تصبح 12,000 جنيهًا). رفض صريح أفضل من رقم غلط في الأستاذ.
+    if currency is not None and currency.pk != company.currency_id:
+        raise ValidationError(
+            "المصروف المقدم بعملة غير عملة الشركة يحتاج سعر تحويل — غير مدعوم بعد. "
+            "سجّله بعملة الشركة، أو انتظر دعم تحويل العملات."
+        )
+    if proration_start_date is not None:
+        proration_start_date = _as_date(proration_start_date, "تاريخ بداية التناسب")
+        month_start = _as_date(start_month, "شهر البداية").replace(day=1)
+        month_end = month_start.replace(day=monthrange(month_start.year, month_start.month)[1])
+        if not (month_start <= proration_start_date <= month_end):
+            raise ValidationError("تاريخ بداية التناسب يجب أن يكون داخل شهر البداية.")
     _validate_treasury_account(company, treasury_account)
     _assert_treasury_branch(treasury_account, branch)
     if not description or not str(description).strip():
@@ -510,6 +531,9 @@ def record_prepayment(
         treasury_account=treasury_account,
         record_transaction=txn,
         created_by=created_by,
+        supplier=supplier,
+        currency=currency or company.currency,
+        proration_start_date=proration_start_date,
         idempotency_key=(idempotency_key or "").strip(),
     )
     log_action(
@@ -942,13 +966,208 @@ def set_accrual_installments(accrual, installments, *, actor=None):
     return created
 
 
+def prepayments_aging(company, *, today=None) -> dict:
+    """أعمار المصروفات المقدمة وفصل المتداول/غير المتداول (M-009).
+
+    المتبقي على كل مقدم نشط يُوزَّع على الشهور **غير المستهلكة** فقط: الجزء
+    الذي سيُستهلك خلال ١٢ شهرًا من اليوم أصل متداول، وما بعده غير متداول،
+    والشرائح تقيس بُعد الشهر عن اليوم (٠-٣ / ٣-٦ / ٦-١٢ / أكثر من ١٢).
+    المعكوس والمكتمل خارج الحساب لأنهما ليسا أصلًا قائمًا.
+    """
+    today = today or timezone.localdate()
+    # حد الـ١٢ شهرًا: أول الشهر الذي يبعد ١٢ شهرًا عن شهر اليوم (شهر البداية
+    # يُقارن بأول يوم، فلا يدخل شهر الحد نفسه في المتداول).
+    horizon = date(today.year + (today.month - 1 + 12) // 12, (today.month - 1 + 12) % 12 + 1, 1)
+    buckets = {"0_3": ZERO, "3_6": ZERO, "6_12": ZERO, "over_12": ZERO}
+    rows = []
+    total = current_total = non_current_total = ZERO
+    for prep in Prepayment.objects.filter(company=company, status=Prepayment.Status.ACTIVE).order_by(
+        "start_month", "id"
+    ):
+        posted = {(a.year, a.month) for a in prep.amortizations.filter(status=Amortization.Status.POSTED)}
+        current = non_current = ZERO
+        months_left = 0
+        for index in range(prep.months):
+            first = prep.month_at_index(index)
+            if (first.year, first.month) in posted:
+                continue
+            amount = prep.amount_for_index(index)
+            months_left += 1
+            if first < horizon:
+                current += amount
+            else:
+                non_current += amount
+            # الشريحة ببُعد الشهر عن اليوم: متأخر (بدأ) يدخل أول شريحة.
+            distance = (first.year - today.year) * 12 + (first.month - today.month)
+            if distance <= 3:
+                buckets["0_3"] += amount
+            elif distance <= 6:
+                buckets["3_6"] += amount
+            elif distance < 12:
+                # البُعد ١٢ بالظبط غير متداول (شهر الحد)، فلا يدخل شريحة
+                # 6-12 وإلا اختلف مجموع الشرائح عن المتداول في نفس التقرير.
+                buckets["6_12"] += amount
+            else:
+                buckets["over_12"] += amount
+        remaining = current + non_current
+        rows.append(
+            {
+                "id": prep.pk,
+                "description": prep.description,
+                "start_month": str(prep.start_month),
+                "months": prep.months,
+                "months_left": months_left,
+                "remaining_balance": str(remaining.quantize(CENT)),
+                "current_amount": str(current.quantize(CENT)),
+                "non_current_amount": str(non_current.quantize(CENT)),
+            }
+        )
+        total += remaining
+        current_total += current
+        non_current_total += non_current
+    return {
+        "company": company.id,
+        "as_of": str(today),
+        "rows": rows,
+        "totals": {
+            "remaining_balance": str(total.quantize(CENT)),
+            "current_amount": str(current_total.quantize(CENT)),
+            "non_current_amount": str(non_current_total.quantize(CENT)),
+        },
+        "buckets": {key: str(value.quantize(CENT)) for key, value in buckets.items()},
+        "note_ar": (
+            "المتداول = ما سيُستهلك خلال ١٢ شهرًا من تاريخ التقرير، وغير المتداول ما بعده. "
+            "المقدمات المعكوسة والمكتملة خارج الحساب لأنها ليست أصلًا قائمًا."
+        ),
+    }
+
+
+def _prepayment_tree_codes(company, root):
+    """أكواد شجرة حساب الأصل: الجذر وكل أبنائه مهما تعمّقوا — من ``parent``
+    لا من بادئة الكود. حساب فرعي تحت 1300 بكود لا يبدأ بـ"1300" (مثل 1390)
+    كان يسقط من المطابقة، فيقول التقرير «مطابق» وفيه فرق حقيقي.
+    """
+    from accounting.models import ChartOfAccount
+
+    rows = list(ChartOfAccount.objects.filter(company=company).values("id", "code", "parent_id"))
+    by_parent = {}
+    for row in rows:
+        by_parent.setdefault(row["parent_id"], []).append(row)
+    codes = {root.code}
+    seen = set()
+    stack = [root.pk]
+    while stack:
+        pk = stack.pop()
+        if pk in seen:
+            continue
+        seen.add(pk)
+        for child in by_parent.get(pk, []):
+            codes.add(child["code"])
+            stack.append(child["id"])
+    return codes
+
+
+def prepayments_reconciliation(company) -> dict:
+    """مطابقة المصروفات المقدمة: المدفوع / المستهلك / المتبقي مقابل دفتر الأصل.
+
+    الغرض: إثبات أن رصيد حساب المقدم في الدفاتر (شجرة 1300 أو حساب الدليل
+    المختار) يساوي مجموع «المتبقي» على المقدمات المفتوحة — وهو ما لا كان
+    له تقرير. المعكوس يُفصل في عمود وحده ولا يدخل في «المتبقي»، لأن قيد
+    العكس أعاد المبلغ للخزينة وألغى الأصل.
+    """
+    from accounting.services import trial_balance
+
+    # التقرير على مستوى الشركة: سطور الأصل قد تُرحَّل بلا فرع (حركة الخزينة)
+    # بينما قسط الاستهلاك يحمل فرعًا، فتصفية فرعية تُنتج فرقًا وهميًا بين
+    # الدفتر والمتبقي. المطابقة الصحيحة على مستوى الشركة.
+    qs = Prepayment.objects.filter(company=company).select_related("expense_account", "ledger_account")
+    rows = []
+    total = amortized_total = remaining_total = reversed_total = ZERO
+    open_count = reversed_count = 0
+    ledger_ids = set()
+    for prep in qs.order_by("record_date", "id"):
+        amortized = prep.amortized_amount.quantize(CENT)
+        remaining = prep.remaining_balance
+        is_reversed = prep.status == Prepayment.Status.REVERSED
+        rows.append(
+            {
+                "id": prep.pk,
+                "description": prep.description,
+                "record_date": str(prep.record_date),
+                "start_month": str(prep.start_month),
+                "months": prep.months,
+                "months_amortized": prep.months_amortized,
+                "total_amount": str(prep.total_amount),
+                "amortized_amount": str(amortized),
+                "remaining_balance": str(remaining),
+                "status": prep.status,
+                # كل صف مفتوح يجب أن يطابق: الإجمالي = المستهلك + المتبقي.
+                # المعكوس مطابق بحكم العكس نفسه (المبلغ رجع للخزينة)، فلا
+                # يُحسب عليه فرق.
+                "tied_out": (
+                    True if is_reversed else (amortized + remaining).quantize(CENT) == prep.total_amount.quantize(CENT)
+                ),
+            }
+        )
+        total += prep.total_amount
+        amortized_total += amortized
+        if is_reversed:
+            reversed_count += 1
+            reversed_total += prep.total_amount
+        else:
+            open_count += 1
+            remaining_total += remaining
+        ledger_ids.add(prep.ledger_account_id)
+    # رصيد دفتر الأصل من ميزان المراجعة نفسه (نفس مصدر التقارير المالية)،
+    # ويشمل جذر الشجرة للحالات القديمة بلا حساب دليل.
+    root = _prepayment_ledger_account(company)
+    chosen_codes = set(
+        Prepayment.objects.filter(company=company, ledger_account_id__in=[pk for pk in ledger_ids if pk])
+        .values_list("ledger_account__code", flat=True)
+        .distinct()
+    )
+    tree_codes = _prepayment_tree_codes(company, root)
+    ledger_balance = ZERO
+    for row in trial_balance(company)["rows"]:
+        # شجرة الأصل (الجذر + كل الأبناء من parent) + أي حساب دليل اختارته
+        # الشركة خارج الشجرة — فالتقرير يطابق ما رُحّل فعلًا.
+        if row["code"] in tree_codes or row["code"] in chosen_codes:
+            ledger_balance += Decimal(row["balance"])
+    difference = (ledger_balance - remaining_total).quantize(CENT)
+    return {
+        "company": company.id,
+        "rows": rows,
+        "totals": {
+            "total_amount": str(total.quantize(CENT)),
+            "amortized_amount": str(amortized_total.quantize(CENT)),
+            "remaining_balance": str(remaining_total.quantize(CENT)),
+            "reversed_amount": str(reversed_total.quantize(CENT)),
+            "open_count": open_count,
+            "reversed_count": reversed_count,
+        },
+        "ledger_balance": str(ledger_balance.quantize(CENT)),
+        "difference": str(difference),
+        "balanced": difference == ZERO,
+        "tie_scope": "company",
+        "note_ar": (
+            "رصيد دفتر الأصل يساوي مجموع المتبقي على المقدمات المفتوحة."
+            if difference == ZERO
+            else "فرق بين دفتر الأصل والمتبقي على المقدمات — راجع القيود اليدوية على حساب المقدم."
+        ),
+    }
+
+
 def accrual_installment_rows(accrual, *, today=None):
     """صفوف الجدول للعرض: مبلغ/مدفوع/متبقٍ/حالة/متأخر لكل قسط."""
     today = today or timezone.localdate()
+    # الاستحقاق المعكوس ألغى قيده: كل قسط متبقيه صفر ولا واحد «متأخر».
+    # العكس ممنوع مع دفعات مرحّلة، لكنه مسموح مع جدول أقساط بلا دفعات،
+    # وكان الجدول يعرض المبلغ كاملًا متبقيًا ومتأخرًا مع أن الدفاتر صفر.
+    reversed_ = accrual.status == Accrual.Status.REVERSED
     rows = []
     for inst in accrual.installments.all().order_by("due_date", "sequence", "id"):
         paid = inst.paid_amount
-        remaining = inst.amount - paid
+        remaining = Decimal("0.00") if reversed_ else inst.amount - paid
         rows.append(
             {
                 "id": inst.pk,
@@ -957,7 +1176,9 @@ def accrual_installment_rows(accrual, *, today=None):
                 "amount": str(inst.amount),
                 "paid_amount": str(paid),
                 "remaining_balance": str(remaining),
-                "status": inst.status,
+                # الحالة هنا قراءة من الأب لا حالة مخزّنة للقسط: تحت
+                # استحقاق معكوس القسط ملغى، لا «مفتوح» بمتبقٍ صفر.
+                "status": "REVERSED" if reversed_ else inst.status,
                 "overdue": bool(remaining > 0 and inst.due_date < today),
             }
         )

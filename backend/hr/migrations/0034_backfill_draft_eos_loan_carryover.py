@@ -19,7 +19,9 @@ from django.db.models import Sum
 def backfill(apps, schema_editor):
     Settlement = apps.get_model("hr", "EndOfServiceSettlement")
     Loan = apps.get_model("hr", "EmployeeLoan")
-    for settlement in Settlement.objects.filter(status="draft").only("pk", "employee_id", "loan_deduction", "loan_carryover"):
+    for settlement in Settlement.objects.filter(status="draft").only(
+        "pk", "employee_id", "loan_deduction", "loan_carryover"
+    ):
         total = Loan.objects.filter(
             employee_id=settlement.employee_id,
             status="active",

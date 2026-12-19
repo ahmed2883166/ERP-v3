@@ -18,7 +18,6 @@ from assets.services import (
     seed_asset_categories,
     standard_asset_accounts,
 )
-from core.models import User
 from core.services import create_company_with_setup
 from core.testing import unique_company_name
 

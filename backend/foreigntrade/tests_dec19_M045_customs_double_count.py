@@ -31,6 +31,8 @@ class CustomsDoubleCountTests(TradeBase):
             duty_amount=Decimal(duty),
             paid_duty=Decimal(duty),
             vat_amount=Decimal("0"),
+            # ترحيل البيان بقى يشترط حساب السداد صراحةً (المدفوع يُقيَّد نقدًا).
+            treasury_account=self.treasury,
         )
 
     def test_allocate_refused_when_duty_is_recorded_twice(self):

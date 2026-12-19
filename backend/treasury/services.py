@@ -439,9 +439,14 @@ def post_treasury_opening(account, *, user=None, entry_date=None):
         "debit": amount if opening < 0 else Decimal("0"),
         "credit": amount if opening > 0 else Decimal("0"),
     }
+    # تاريخ مستقبلي يفتح رصيدًا تشغيليًا لم يقع بعد (TRE-7)، و
+    # timezone.localdate() ممنوعة بقاعدة الساعة الموحّدة.
+    entry_date = assert_not_future(
+        entry_date or clock_today(), label="تاريخ القيد الافتتاحي للخزينة", today=clock_today()
+    )
     entry = post_journal(
         company=locked.company,
-        entry_date=entry_date or clock_today(),
+        entry_date=entry_date,
         description=f"رصيد افتتاحي — {locked.name}",
         lines=[cash_line, equity_line],
         source_type="treasury_opening",
@@ -982,7 +987,9 @@ def post_existing_treasury_transfer(transfer, *, created_by=None, confirm_negati
 def _execute_treasury_transfer(transfer, *, confirm_negative_treasury=None, created_by=None) -> TreasuryTransfer:
     company = transfer.company
     amount = transfer.amount
-    transfer_date = transfer.transfer_date
+    transfer_date = assert_not_future(
+        transfer.transfer_date, label="تاريخ تحويل الخزينة", today=clock_today()
+    )
     description = transfer.description
     # بوابة الاعتماد قبل أي قيد أو تحريك رصيد: طلب مفتوح/مرفوض
     # بلا اعتماد يغطي المبلغ يحظر الترحيل (بلا طلب = لا بوابة،

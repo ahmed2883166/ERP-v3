@@ -478,6 +478,16 @@ def reverse_expense(expense_id, *, actor=None, branch=None) -> PettyCashExpense:
     assert_fund_in_branch(fund, branch)
     if fund.status != PettyCashFund.Status.ACTIVE:
         raise ValidationError("لا يمكن عكس مصروف صندوق مغلق؛ سجّل التسوية من الخزينة مباشرة.")
+    # تجديد الصندوق بعد المصروف: التسوية حسبت الرصيد على أن المصروف قائم،
+    # فعكسه بعدها يرفع الرصيد فوق المعتمد (قرار ٢٠/١٢). العكس الأأمن أن
+    # يعكس المستخدم التجديد أولًا ثم المصروف.
+    if fund.settlements.filter(
+        status=PettyCashSettlement.Status.POSTED,
+        settlement_date__gte=expense.expense_date,
+    ).exists():
+        raise ValidationError(
+            "الصندوق اتجدد بعد المصروف — اعكس التجديد الأول أو سجّل قيد تصحيح."
+        )
     if expense.status != PettyCashExpense.Status.POSTED:
         raise ValidationError("هذا المصروف معكوس بالفعل.")
     if expense.journal is None or expense.journal.status != JournalEntry.Status.POSTED:

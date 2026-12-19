@@ -106,6 +106,27 @@ def money(value) -> Decimal:
         raise ValueError(f"مبلغ غير صالح: {value!r} — اكتب رقمًا.") from exc
 
 
+class NegativeProfitConfirmationRequired(Exception):
+    """تحذير: تسليم بوليصة بربح سالب يحتاج تأكيدًا صريحًا.
+
+    ليس منعًا نهائيًا: بلا تأكيد يتوقف التسليم برد 409 بكود
+    ``negative_profit_confirmation_required`` (الواجهة تطلب تأكيد المستخدم
+    وتعيد الطلب نفسه بعلم التأكيد)، وبالتأكيد يمرّ التسليم ويُسجَّل المؤكِّد
+    والمبلغ في التدقيق — فلا ربح سالب يمرّ صامتًا.
+    """
+
+    code = "negative_profit_confirmation_required"
+
+    def __init__(self, warnings):
+        self.warnings = warnings
+        parts = [
+            f"بوليصة {w['waybill']}: الربح {w['profit']} "
+            f"(إجمالي الشركة {w['client_total']} ومستحق صاحب العربية {w['owner_gross']})"
+            for w in warnings
+        ]
+        super().__init__("تسليم بربح سالب يحتاج تأكيدًا صريحًا — " + "؛ ".join(parts) + ".")
+
+
 def _log(actor, company, action, resource, obj, label, details=None):
     log_action(
         user=actor,
@@ -317,6 +338,7 @@ def transition_waybill(
     # حقل الجسم) عبر الوسيط. False الصريحة كانت تلغي مسار الترويسة، فيصير
     # مسار التسليم وحده غير متسق مع كل مسارات الصرف (BUG-L027).
     confirm_negative_treasury=None,
+    confirm_negative_profit=False,
 ):
     waybill = (
         Waybill.objects.select_for_update(of=("self",))
@@ -353,6 +375,32 @@ def transition_waybill(
     else:
         amounts = compute_waybill_amounts(waybill)
     if target == Waybill.Status.DELIVERED:
+        # الربح السالب يمرّ بتأكيد صريح فقط: التسليم هو لحظة إثبات الإيراد
+        # والتكلفة، وفرقٌ سالب بلا انتباه يُثبت خسارة صامتة على البوليصة.
+        negative_profit = money(amounts["profit_amount"])
+        if negative_profit < 0:
+            warning = {
+                "waybill": waybill.number or f"#{waybill.pk}",
+                "profit": str(negative_profit),
+                "client_total": str(amounts["client_total"]),
+                "owner_gross": str(amounts["owner_gross"]),
+            }
+            if not confirm_negative_profit:
+                raise NegativeProfitConfirmationRequired([warning])
+            _log(
+                actor,
+                waybill.company,
+                "confirm_negative_profit",
+                "waybill",
+                waybill,
+                warning["waybill"],
+                {
+                    "profit": warning["profit"],
+                    "client_total": warning["client_total"],
+                    "owner_gross": warning["owner_gross"],
+                    "confirmed": True,
+                },
+            )
         waybill.delivery_date = delivery_date or waybill.delivery_date or timezone.localdate()
         waybill.delivered_at = timezone.now()
         if waybill.owner_journal_id is None:

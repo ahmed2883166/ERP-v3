@@ -44,7 +44,13 @@ class OwnerClaimSettlementDefenseTests(LogisticsBase):
         self.assertEqual(resp.status_code, 200, resp.content)
 
     def _settle(self, payload):
-        return self.client.post(f"/api/logistics/claims/{self.claim_id}/settle/", payload, format="json")
+        # المطالبة أنشأها admin، وحارس فصل الأدوار بيرفض أن يعتمد منشئ المستند
+        # مستنده بنفسه — فالتسوية تُنشأ بحساب المحاسب، وهو نفس من اعتمد المطالبة.
+        self.client.force_authenticate(user=self.accountant)
+        try:
+            return self.client.post(f"/api/logistics/claims/{self.claim_id}/settle/", payload, format="json")
+        finally:
+            self.client.force_authenticate(user=self.admin)
 
     def _deliver_and_invoice(self):
         self.deliver(self.waybill_data["id"])

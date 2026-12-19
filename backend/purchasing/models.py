@@ -557,6 +557,11 @@ class SupplierPayment(NumberedDocumentMixin, models.Model):
     )
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
 
+    # توزيع يدوي اختاره المستخدم: الباقي غير الموزَّع يبقى على حساب
+    # المورّد (سلفة) عند الترحيل أيضًا — يُحفظ على المستند نفسه لا
+    # يُستنتج من التخصيصات المخزَّنة.
+    manual_allocations = models.BooleanField("توزيع يدوي", default=False)
+
     class Meta:
         verbose_name = "دفعة مورّد"
         verbose_name_plural = "مدفوعات الموردين"
@@ -1003,6 +1008,16 @@ class SupplierAdvance(NumberedDocumentMixin, models.Model):
         blank=True,
         verbose_name="حركة الخزينة",
         related_name="supplier_advance",
+    )
+    # الدفعة التي وُلدت منها هذه السلفة (رصيد غير موزَّع): عكس الدفعة
+    # يعكسها معه فلا تبقى سلفة قابلة للاستهلاك بفلوس رجعت.
+    source_payment = models.ForeignKey(
+        "purchasing.SupplierPayment",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="الدفعة المصدر",
+        related_name="advances",
     )
     number = models.CharField("رقم الدفعة المقدمة", max_length=32)
     advance_date = models.DateField("التاريخ")

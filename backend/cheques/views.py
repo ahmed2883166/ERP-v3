@@ -44,6 +44,7 @@ from .services import (
     revert_cheque_action,
     refresh_due_cheques,
     replace_cheque,
+    set_cheque_allocations,
 )
 from django.db import transaction
 from django.utils import timezone
@@ -75,6 +76,14 @@ def _service_error(func):
     return wrapper
 
 
+
+def _invoice_payment_statuses(company, kind, invoice_ids):
+    """{معرّف الفاتورة: حالة السداد} لسطور توزيع شيك."""
+    from core.settlement_status import invoice_payment_statuses
+
+    return invoice_payment_statuses(company, "sales" if kind == Cheque.Kind.RECEIVED else "purchase", invoice_ids)
+
+
 class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
     queryset = Cheque.objects.select_related(
         "customer",
@@ -83,7 +92,7 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
         "journal_entry",
         "reversal_entry",
         "company",
-    )
+    ).prefetch_related("allocations")
     serializer_class = ChequeSerializer
     filter_backends = [SearchFilter]
     search_fields = [
@@ -135,6 +144,36 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
             qs = qs.filter(due_date__lt=timezone.localdate(), status__in=(Cheque.Status.PENDING, Cheque.Status.DUE))
         return qs
 
+    def _with_invoice_status(self, data):
+        """حالة سداد كل فاتورة في توزيع الشيك — نداء واحد للصفحة لا لكل شيك."""
+        items = data.get("results") if isinstance(data, dict) and "results" in data else data
+        if not isinstance(items, list):
+            items = [data]
+        by_kind = {}
+        for item in items:
+            for row in item.get("allocations") or []:
+                by_kind.setdefault(item.get("kind"), set()).add(row.get("invoice_id"))
+        if not by_kind:
+            return data
+        company = self.get_company()
+        statuses = {}
+        for kind, ids in by_kind.items():
+            statuses.update(_invoice_payment_statuses(company, kind, ids))
+        for item in items:
+            for row in item.get("allocations") or []:
+                row["invoice_payment_status"] = statuses.get(row.get("invoice_id"))
+        return data
+
+    def list(self, request, *args, **kwargs):
+        response = super().list(request, *args, **kwargs)
+        response.data = self._with_invoice_status(response.data)
+        return response
+
+    def retrieve(self, request, *args, **kwargs):
+        response = super().retrieve(request, *args, **kwargs)
+        response.data = self._with_invoice_status(response.data)
+        return response
+
     @_service_error
     def create(self, request, *args, **kwargs):
         company = self.get_company()
@@ -165,6 +204,7 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
             branch=self.get_branch_for_create(),
             created_by=request.user,
             replaces=data.get("replaces"),
+            allocations=data.get("allocations") or None,
         )
         return Response(ChequeSerializer(cheque).data, status=status.HTTP_201_CREATED)
 
@@ -208,6 +248,15 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
                 changed.append("treasury_account")
             if changed:
                 cheque.save(update_fields=changed)
+            # خطة التوزيع تُستبدل كاملة عبر خدمتها (تحقق الفواتير والفرع)،
+            # وبعدها يُعاد قراءة الشيك لأن الخطة تكتب الفاتورة الأساسية.
+            if "allocations" in data:
+                cheque = set_cheque_allocations(
+                    cheque,
+                    data.get("allocations") or [],
+                    user=request.user,
+                    active_branch=self.get_active_branch(),
+                )
         return Response(ChequeSerializer(cheque).data)
 
     @_service_error
@@ -241,7 +290,9 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
             user=request.user,
             treasury_account=account,
             clear_date=data.get("clear_date") or None,
-            allocations=data.get("allocations") or None,
+            # «أُرسلت فارغة» ≠ «لم تُرسل»: الفارغة تعني بلا توزيع (الكل على
+            # الحساب)، وغير المرسلة تعني استخدام خطة الشيك إن وُجدت.
+            allocations=data.get("allocations") if "allocations" in request.data else None,
             # تأكيد الرصيد السالب يُقرأ من الطلب نفسه: بلا تمريره كانت
             # الخدمة تعتمد على سياق الطلب وحده، ومسار غير وسيط لا يراه.
             # False نصًا كانت تعني تأكيدًا سابقًا؛ الآن Boolean صريح.

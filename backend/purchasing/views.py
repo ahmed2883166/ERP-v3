@@ -176,6 +176,14 @@ class PurchaseInvoiceViewSet(
         "reverse": ("purchasing", "reverse"),
     }
 
+    def get_serializer_class(self):
+        # صفحة التفاصيل وحدها تحتاج «بماذا سُدِّدت» — القائمة تبقى خفيفة.
+        if self.action == "retrieve":
+            from .serializers import PurchaseInvoiceDetailSerializer
+
+            return PurchaseInvoiceDetailSerializer
+        return super().get_serializer_class()
+
     def get_queryset(self):
         qs = self.apply_branch_filter(super().get_queryset())
         qs = filter_by_status(qs, self.request)
@@ -291,6 +299,30 @@ class PurchaseReturnViewSet(
 
 
 class SupplierPaymentViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    def _with_invoice_status(self, data):
+        """حالة سداد كل فاتورة مخصَّصة على الدفعة — نداء واحد للصفحة."""
+        from core.settlement_status import attach_status, invoice_payment_statuses
+
+        items = data.get("results") if isinstance(data, dict) and "results" in data else data
+        if not isinstance(items, list):
+            items = [data]
+        ids = {row.get("invoice") for item in items for row in item.get("allocations") or []}
+        if not ids:
+            return data
+        statuses = invoice_payment_statuses(self.get_company(), "purchase", ids)
+        for item in items:
+            attach_status(item.get("allocations"), statuses, id_key="invoice")
+        return data
+
+    def list(self, request, *args, **kwargs):
+        response = super().list(request, *args, **kwargs)
+        response.data = self._with_invoice_status(response.data)
+        return response
+
+    def retrieve(self, request, *args, **kwargs):
+        response = super().retrieve(request, *args, **kwargs)
+        response.data = self._with_invoice_status(response.data)
+        return response
     history_resource_type = "supplier_payment"
     queryset = SupplierPayment.objects.select_related("supplier", "branch", "treasury_account").all()
     serializer_class = SupplierPaymentSerializer
@@ -338,6 +370,7 @@ class SupplierPaymentViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanySco
             user=self.request.user,
             allocations=serializer.validated_data.get("allocations_input"),
             draft=serializer.validated_data.get("draft", False),
+            manual_allocations=serializer.validated_data.get("manual_allocations", False),
         )
         serializer.instance = payment
 

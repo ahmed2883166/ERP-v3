@@ -734,6 +734,14 @@ class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScoped
         "receipt": RETAIL_READ,
     }
 
+    def get_serializer_class(self):
+        # صفحة التفاصيل وحدها تحتاج «بماذا سُدِّدت» — القائمة تبقى خفيفة.
+        if self.action == "retrieve":
+            from .serializers import SalesInvoiceDetailSerializer
+
+            return SalesInvoiceDetailSerializer
+        return super().get_serializer_class()
+
     def get_queryset(self):
         qs = self.apply_branch_filter(super().get_queryset())
         qs = filter_by_status(qs, self.request)
@@ -1354,6 +1362,30 @@ class SalesReturnViewSet(
 
 
 class CustomerReceiptViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    def _with_invoice_status(self, data):
+        """حالة سداد كل فاتورة مخصَّصة على السند — نداء واحد للصفحة."""
+        from core.settlement_status import attach_status, invoice_payment_statuses
+
+        items = data.get("results") if isinstance(data, dict) and "results" in data else data
+        if not isinstance(items, list):
+            items = [data]
+        ids = {row.get("invoice") for item in items for row in item.get("allocations") or []}
+        if not ids:
+            return data
+        statuses = invoice_payment_statuses(self.get_company(), "sales", ids)
+        for item in items:
+            attach_status(item.get("allocations"), statuses, id_key="invoice")
+        return data
+
+    def list(self, request, *args, **kwargs):
+        response = super().list(request, *args, **kwargs)
+        response.data = self._with_invoice_status(response.data)
+        return response
+
+    def retrieve(self, request, *args, **kwargs):
+        response = super().retrieve(request, *args, **kwargs)
+        response.data = self._with_invoice_status(response.data)
+        return response
     history_resource_type = "customer_receipt"
     queryset = CustomerReceipt.objects.select_related("customer", "branch", "treasury_account").all()
     serializer_class = CustomerReceiptSerializer

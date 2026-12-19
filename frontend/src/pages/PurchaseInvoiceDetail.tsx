@@ -8,14 +8,29 @@ import {
   apiPost,
   companyIdOf,
   fmtMoney,
+  type InvoiceSettlement,
   type PurchaseInvoice,
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, PaymentStatusBadge } from "../components/ui";
 import { fmtDateDMY } from "../dates";
 import { DOCUMENT_STATUS_AR, labelOf } from "../labels";
 import { Button } from "../components/Button";
+
+/** المصدر كما يقرأه المحاسب: «شيك صادر رقم …» أو «دفعة مورّد رقم …». */
+const SOURCE_LABEL: Record<InvoiceSettlement["source"], string> = {
+  cheque: "شيك صادر",
+  receipt: "سند قبض",
+  payment: "دفعة مورّد",
+  advance: "دفعة مقدمة",
+};
+
+function settlementLink(row: InvoiceSettlement): string | null {
+  if (row.source === "cheque") return "/cheques";
+  if (row.source === "payment") return "/purchasing/payments";
+  return null;
+}
 
 export default function PurchaseInvoiceDetailPage() {
   const { id } = useParams();
@@ -89,6 +104,7 @@ export default function PurchaseInvoiceDetailPage() {
             <table className="table table--compact">
               <tbody>
                 <tr><td>الحالة</td><td>{labelOf(DOCUMENT_STATUS_AR, doc.status ?? "")}</td></tr>
+                <tr><td>حالة السداد</td><td><PaymentStatusBadge status={doc.payment_status} /></td></tr>
                 <tr><td>المورّد</td><td>{doc.supplier_name ?? "—"}</td></tr>
                 <tr><td>الفرع</td><td>{doc.branch_name ?? "—"}</td></tr>
                 <tr><td>التاريخ</td><td className="nowrap">{fmtDateDMY(doc.invoice_date)}</td></tr>
@@ -123,6 +139,54 @@ export default function PurchaseInvoiceDetailPage() {
               </tbody>
             </table>
           </div>
+
+          <h3 className="sub-title">بماذا سُدِّدت</h3>
+          {(doc.allocations ?? []).length === 0 ? (
+            <p className="muted">لا يوجد سداد مسجَّل على هذه الفاتورة.</p>
+          ) : (
+            <div className="table-wrap">
+              <table className="table table--compact">
+                <thead>
+                  <tr>
+                    <th>المصدر</th>
+                    <th>الرقم</th>
+                    <th>تاريخ السداد</th>
+                    <th className="num">المبلغ</th>
+                    <th>المستند</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(doc.allocations ?? []).map((row) => {
+                    const href = settlementLink(row);
+                    return (
+                      <tr key={`${row.source}-${row.source_id}`}>
+                        <td>{SOURCE_LABEL[row.source] ?? row.source}</td>
+                        <td className="nowrap">{row.number || "—"}</td>
+                        <td className="nowrap">{fmtDateDMY(row.date)}</td>
+                        <td className="num">{fmtMoney(Number(row.amount))}</td>
+                        <td>
+                          {href ? (
+                            <Link to={href}>
+                              {row.source === "cheque" ? `شيك ${row.number}` : `دفعة ${row.number}`}
+                            </Link>
+                          ) : (
+                            <span className="text-muted">—</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+                <tfoot>
+                  <tr>
+                    <td colSpan={3}><strong>المتبقي</strong></td>
+                    <td className="num"><strong>{fmtMoney(Number(doc.remaining_amount ?? 0))}</strong></td>
+                    <td />
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          )}
 
           <ErrorBox message={error} />
           <div className="form-actions">

@@ -5201,6 +5201,43 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                     all_advance_events.append((flip_date, 3, "عكس دفعة مقدمة من العميل", adv.number, -adv.amount))
                 else:
                     all_advance_events.append((flip_date, 3, "إعادة دفعة مقدمة من العميل", adv.number, adv.amount))
+        # دفعة مقدمة وُلدت من إيصال جزئي التخصيص: قيد إعادة التصنيف
+        # (مدين 1100 / دائن 2140) حركة على حساب الذمم، فبلا سطرها لا
+        # يطابق الكشف رصيد 1100 ويظهر «الباقي صفر» وفاتورة ما زالت مفتوحة.
+        from accounting.models import JournalEntry as _JournalEntry
+
+        reclass_entries = dict(
+            _JournalEntry.objects.filter(
+                company=company,
+                source_type="customer_advance",
+                source_id__in=[str(adv.pk) for adv in advance_rows],
+                status__in=EFFECTIVE_STATUSES,
+            ).values_list("source_id", "id")
+        )
+        for adv in advance_rows:
+            entry_id = reclass_entries.get(str(adv.pk))
+            if entry_id is None:
+                continue
+            for move_date, delta, label in _moves(
+                doc_flips,
+                entry_id,
+                adv.advance_date,
+                adv.amount,
+                "دفعة مقدمة من إيصال تحصيل",
+                "عكس دفعة مقدمة من إيصال تحصيل",
+            ):
+                if date_from <= move_date <= date_to:
+                    events.append(
+                        (
+                            move_date,
+                            5,
+                            label,
+                            adv.number,
+                            delta if delta > 0 else Decimal("0"),
+                            -delta if delta < 0 else Decimal("0"),
+                            delta,
+                        )
+                    )
         for rec in recognition_rows:
             if not rec.journal_entry_id and rec.reversed:
                 continue
@@ -5566,6 +5603,42 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
         )
         for adv in advances.filter(advance_date__gte=date_from, advance_date__lte=date_to):
             advance_events.append((adv.advance_date, 1, "دفعة مقدمة للمورّد", adv.number, adv.amount))
+        # سلفة وُلدت من دفعة مورّد: قيد إعادة التصنيف (مدين 1190 / دائن
+        # 2000) حركة على حساب الذمم، فبلا سطرها لا يطابق الكشف رصيد 2000.
+        from accounting.models import JournalEntry as _JournalEntry
+
+        reclass_entries = dict(
+            _JournalEntry.objects.filter(
+                company=company,
+                source_type="supplier_advance",
+                source_id__in=[str(adv.pk) for adv in advances],
+                status__in=EFFECTIVE_STATUSES,
+            ).values_list("source_id", "id")
+        )
+        for adv in advances:
+            entry_id = reclass_entries.get(str(adv.pk))
+            if entry_id is None:
+                continue
+            for move_date, delta, label in _moves(
+                doc_flips,
+                entry_id,
+                adv.advance_date,
+                adv.amount,
+                "سلفة من دفعة مورّد",
+                "عكس سلفة من دفعة مورّد",
+            ):
+                if date_from <= move_date <= date_to:
+                    events.append(
+                        (
+                            move_date,
+                            5,
+                            label,
+                            adv.number,
+                            delta if delta > 0 else Decimal("0"),
+                            -delta if delta < 0 else Decimal("0"),
+                            delta,
+                        )
+                    )
         for c in consumptions.filter(consumption_date__gte=date_from, consumption_date__lte=date_to):
             advance_events.append((c.consumption_date, 2, "استهلاك دفعة مقدمة", c.invoice.number, -c.amount))
             events.append(
@@ -5846,6 +5919,15 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
         "advance_opening_balance": _money(advance_opening),
         "advance_lines": advance_lines,
         "advance_closing_balance": _money(advance_running),
+        # ملخص يمنع الالتباس: ما على الطرف في الذمم، وما له/عليه في
+        # الدفعات المقدمة، والصافي بينهما — بدل رقم واحد يخفي حقيقتين.
+        "summary": {
+            "due": _money(running),
+            "advance": _money(advance_running),
+            "net": _money(running - advance_running),
+            "due_label": ("مستحق على العميل" if partner_type == "customer" else "مستحق للمورّد"),
+            "advance_label": ("دفعات مقدمة للعميل" if partner_type == "customer" else "دفعات مقدمة عند المورّد"),
+        },
     }
 
 

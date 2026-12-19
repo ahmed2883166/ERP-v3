@@ -997,6 +997,18 @@ export interface ReconciliationBookItem {
   carried_from?: string | null;
 }
 
+/** فاتورة سُدِّدت بالمستند المطابَق ببند الكشف (إيصال أو دفعة). */
+export interface StatementLineInvoice {
+  source: "receipt" | "payment";
+  document_id: number;
+  document_number: string;
+  amount: string;
+  invoice_id: number;
+  invoice_number: string;
+  invoice_status: string;
+  invoice_side: "sales" | "purchase";
+}
+
 export interface ReconciliationStatementLine {
   id: number;
   line_date: string;
@@ -1004,6 +1016,8 @@ export interface ReconciliationStatementLine {
   amount: string;
   matched_entry?: number | null;
   matched_entry_number?: string | null;
+  /** فواتير البند — فاضية لقيد يدوي بلا مستند سداد. */
+  invoices?: StatementLineInvoice[];
 }
 
 export interface ReconciliationBlockerItem {
@@ -1066,6 +1080,19 @@ export interface BankReconciliation {
   carried_items?: CarriedOutstanding[];
 }
 
+/**
+ * سطر سداد على فاتورة: بماذا سُدِّدت (شيك / سند قبض أو دفعة مورّد /
+ * دفعة على الفاتورة / دفعة مقدمة) — رقم المستند وتاريخ سداده الفعلي.
+ */
+export interface InvoiceSettlement {
+  source: "cheque" | "receipt" | "payment" | "advance";
+  source_id: number;
+  number: string;
+  date: string;
+  amount: string;
+  method?: string;
+}
+
 export interface Cheque {
   id: number;
   kind: string;
@@ -1080,6 +1107,10 @@ export interface Cheque {
   partner_name?: string;
   related_invoice_id?: number | null;
   related_invoice_number?: string;
+  /** خطة التوزيع على فواتير محددة — لا أثر محاسبي حتى التحصيل. */
+  allocations?: ChequeAllocation[];
+  /** التحصيل لم يقع على الفاتورة المربوطة — تحذير للعرض فقط. */
+  invoice_link_mismatch?: boolean | null;
   status: string;
   status_display?: string;
   is_overdue?: boolean;
@@ -1096,6 +1127,15 @@ export interface Cheque {
   cancel_reason?: string;
   action_date?: string | null;
   created_at?: string;
+}
+
+export interface ChequeAllocation {
+  id: number;
+  invoice_id: number;
+  invoice_number: string;
+  amount: string;
+  /** حالة سداد الفاتورة وقت العرض: paid · partial · unpaid · paid_with_return. */
+  invoice_payment_status?: string | null;
 }
 
 export interface DueCheques {
@@ -1608,6 +1648,12 @@ export interface SalesInvoice {
   remaining_amount?: string | number;
   /** المرتجع المرحّل على الفاتورة (يخفّض المستحق). */
   returned_amount?: string | number;
+  /** تاريخ الاستحقاق — يظهر في صفحة التفاصيل. */
+  due_date?: string | null;
+  /** قيد الترحيل — في صفحة التفاصيل فقط. */
+  journal_number?: string | null;
+  /** بماذا سُدِّدت الفاتورة (صفحة التفاصيل فقط). */
+  allocations?: InvoiceSettlement[];
 }
 
 export interface PurchaseOrderLine {
@@ -1688,6 +1734,8 @@ export interface PurchaseInvoice {
   payment_status?: string | null;
   paid_amount?: string | number;
   remaining_amount?: string | number;
+  /** بماذا سُدِّدت الفاتورة (صفحة التفاصيل فقط). */
+  allocations?: InvoiceSettlement[];
 }
 
 export interface PurchaseReturnLine {
@@ -4591,6 +4639,8 @@ export interface Allocation {
   invoice: number;
   invoice_number?: string;
   amount: number;
+  /** حالة سداد الفاتورة وقت العرض — مشتقة من التخصيصات لا من حقل. */
+  invoice_payment_status?: string | null;
 }
 
 export interface Attachment {

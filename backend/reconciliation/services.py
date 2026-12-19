@@ -484,6 +484,90 @@ def book_items(company, treasury_account, start, end):
     return items
 
 
+def statement_line_invoices(lines):
+    """فواتير كل بند كشف: بند ← قيد ← حركة خزينة ← إيصال/دفعة ← تخصيصات ← فاتورة.
+
+    المسار كله موجود في الموديل (لا حقل جديد ولا هجرة): قيد بند الكشف هو
+    قيد حركة خزينة، والإيصال/الدفعة مربوطان بتلك الحركة OneToOne. هنا
+    تُجمَّع الخريطة باستعلامات ثابتة (٥) لكل صفحة مهما كان عدد البنود،
+    لا استعلام لكل بند.
+
+    القيد اليدوي (بلا حركة خزينة) ليس له مستند سداد، فبندُه يخرج بقائمة
+    فاضية — والعمود يظهر فارغًا لا مخفيًا.
+    """
+    entry_ids = [line.matched_entry_id for line in lines if line.matched_entry_id]
+    if not entry_ids:
+        return {}
+    from purchasing.models import PaymentAllocation, SupplierPayment
+    from retail.models import CustomerReceipt, ReceiptAllocation
+    from treasury.models import TreasuryTransaction
+
+    txn_by_entry = dict(
+        TreasuryTransaction.objects.filter(journal_entry_id__in=entry_ids).values_list("journal_entry_id", "id")
+    )
+    if not txn_by_entry:
+        return {}
+    entry_by_txn = {txn_id: entry_id for entry_id, txn_id in txn_by_entry.items()}
+    txn_ids = list(entry_by_txn)
+    rows = {}
+
+    def add(entry_id, source, document_id, document_number, amount, invoice):
+        rows.setdefault(entry_id, []).append(
+            {
+                "source": source,
+                "document_id": document_id,
+                "document_number": document_number,
+                "amount": str(amount),
+                "invoice_id": invoice.pk,
+                "invoice_number": invoice.number,
+                "invoice_status": invoice.status,
+                "invoice_side": "sales" if source == "receipt" else "purchase",
+            }
+        )
+
+    receipts = dict(
+        CustomerReceipt.objects.filter(treasury_transaction_id__in=txn_ids).values_list("treasury_transaction_id", "id")
+    )
+    receipt_numbers = dict(CustomerReceipt.objects.filter(pk__in=receipts.values()).values_list("pk", "number"))
+    receipt_txn_by_id = {receipt_id: txn_id for txn_id, receipt_id in receipts.items()}
+    if receipts:
+        for alloc in ReceiptAllocation.objects.filter(receipt_id__in=receipts.values()).select_related("invoice"):
+            entry_id = entry_by_txn.get(receipt_txn_by_id.get(alloc.receipt_id))
+            if entry_id is None:
+                continue
+            add(
+                entry_id,
+                "receipt",
+                alloc.receipt_id,
+                receipt_numbers.get(alloc.receipt_id, ""),
+                alloc.amount,
+                alloc.invoice,
+            )
+
+    payments = dict(
+        SupplierPayment.objects.filter(treasury_transaction_id__in=txn_ids).values_list("treasury_transaction_id", "id")
+    )
+    payment_numbers = dict(SupplierPayment.objects.filter(pk__in=payments.values()).values_list("pk", "number"))
+    payment_txn_by_id = {payment_id: txn_id for txn_id, payment_id in payments.items()}
+    if payments:
+        for alloc in PaymentAllocation.objects.filter(payment_id__in=payments.values()).select_related("invoice"):
+            entry_id = entry_by_txn.get(payment_txn_by_id.get(alloc.payment_id))
+            if entry_id is None:
+                continue
+            add(
+                entry_id,
+                "payment",
+                alloc.payment_id,
+                payment_numbers.get(alloc.payment_id, ""),
+                alloc.amount,
+                alloc.invoice,
+            )
+
+    for entry_id, items in rows.items():
+        items.sort(key=lambda row: (row["invoice_side"], row["invoice_number"] or ""))
+    return rows
+
+
 def compute_summary(recon):
     """ملخص المطابقة كاملًا: أرصدة + بنود دفترية (بعلامة مطابَق/غير
     مطابَق) + بنود كشف + موانع + قابلية الإكمال. لا يغيّر شيئًا."""
@@ -494,6 +578,7 @@ def compute_summary(recon):
     lines = list(
         recon.statement_lines.select_related("matched_entry").prefetch_related("match_allocations__journal_entry")
     )
+    line_invoices = statement_line_invoices(lines)
     matched_entry_ids = {l.matched_entry_id for l in lines if l.matched_entry_id}
     # توزيعات المطابقة: مجموع موقَّع لكل قيد دفتري ولكل بند كشف.
     allocated_by_entry = {}
@@ -642,6 +727,10 @@ def compute_summary(recon):
                 "matched_entry_number": (l.matched_entry.number if l.matched_entry else None),
                 "allocated_amount": (l.amount if l.matched_entry_id else allocated_by_line.get(l.pk, ZERO)),
                 "unmatched_amount": _line_unmatched(l),
+                # فواتير البند: كل مستند سداد مطابَق بكل فواتيره (إيصال
+                # ودفعة معًا لو الاثنان على القيد نفسه)، مع حالة الفاتورة
+                # حتى تُعرض وإن كانت مدفوعة أو ملغاة.
+                "invoices": line_invoices.get(l.matched_entry_id, []),
                 "allocations": [
                     {
                         "id": a.pk,

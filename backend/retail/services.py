@@ -4755,13 +4755,16 @@ def invoice_remaining_for_allocation(company, invoice) -> Decimal:
     return (owed - returns - direct - stored - advance_allocations).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
-def _validate_allocations(company, branch, customer, allocations, amount, receipt_date=None):
+def _validate_allocations(company, branch, customer, allocations, amount, receipt_date=None, manual=False):
     """تحقق من قائمة تخصيصات إيصال.
 
     - كل فاتورة مرحّلة ولنفس العميل، والمبلغ > 0 ولا يتجاوز متبقيها
       (لفاتورة أجنبية: المبلغ الأجنبي المسدد لا يتجاوز متبقيها
       الأجنبي، والنقد قد يتجاوز المتبقي الأصلي بفرق عملة محقق).
-    - مجموع التخصيصات يساوي مبلغ الإيصال تمامًا (بلا جزء بلا تخصيص).
+    - مجموع التخصيصات يساوي مبلغ الإيصال تمامًا (بلا جزء بلا تخصيص)،
+      إلا في التوزيع اليدوي (manual): المستخدم هو من حدّد الفواتير،
+      فيجوز أن يقل المجموع والباقي يبقى على الحساب (رصيد دائن للعميل)
+      بدل توزيع FIFO صامت على فواتير لم يخترها.
     يعيد [(invoice, amount, fx)] — fx فرق عملة محقق أو None (فاتورة
     أساسية، أو أجنبية بلا سعر صرف في تاريخ التحصيل وبلا amount_fc).
     """
@@ -4771,6 +4774,9 @@ def _validate_allocations(company, branch, customer, allocations, amount, receip
     # جزء الإيصال الذي سدّد رصيد العميل الافتتاحي لا يُخصَّص على فاتورة،
     # فيُستثنى من شرط «مجموع التخصيصات = مبلغ الإيصال».
     covered_by_opening = Decimal("0")
+    if not allocations and manual:
+        # توزيع يدوي بلا فواتير: الإيصال كله على حساب العميل.
+        return []
     if not allocations:
         # تخصيص تلقائي FIFO على أقدم الفواتير المرحّلة المفتوحة: الإيصال
         # بلا تخصيص كان يُوزَّع FIFO للعرض فقط، فيظهر عمود «الفواتير
@@ -4845,9 +4851,136 @@ def _validate_allocations(company, branch, customer, allocations, amount, receip
             raise ValueError(f"تخصيص {alloc_amount} على الفاتورة {invoice.number} يتجاوز متبقيها ({remaining}).")
         total += alloc_amount
         checked.append((invoice, alloc_amount, fx))
+    if manual:
+        # توزيع يدوي: الباقي على الحساب جائز، والزيادة عن مبلغ الإيصال
+        # مرفوضة كما كانت.
+        if total > Decimal(str(amount)):
+            raise ValueError(f"مجموع التخصيصات ({total}) أكبر من مبلغ الإيصال ({amount}).")
+        return checked
     if total != Decimal(str(amount)) - covered_by_opening:
         raise ValueError(f"مجموع التخصيصات ({total}) يجب أن يساوي مبلغ الإيصال ({amount}).")
     return checked
+
+
+def record_customer_advance_from_receipt(receipt, amount, *, created_by=None):
+    """رصيد دائن من إيصال جزئي التخصيص ⇒ دفعة مقدمة حقيقية قابلة للاستهلاك.
+
+    الإيصال دفع الخزينة وائتمن ذمة العميل (1100) بالمبلغ كله؛ الجزء غير
+    الموزَّع يبقى رصيدًا دائنًا قاعدًا بلا مستند ولا استهلاك. هنا يُعاد
+    تصنيفه إلى دفعة مقدمة (مدين 1100 / دائن 2140) — لا حركة نقدية جديدة —
+    فيصير مستندًا يستهلكه ترحيل فاتورة قادمة أو تخصيص يدوي، ويردّه
+    الإيصال عند عكسه.
+    """
+    from accounting.services import post_journal
+
+    amount = Decimal(str(amount)).quantize(CENT)
+    if amount <= 0:
+        return None
+    company = receipt.company
+    advance_account = resolve_tree_account(company, DEFERRED_REVENUE_CODE, None, label="الدفعة المقدمة: ")
+    number = _next_number(company, "customer_advance_counter", "ADV")
+    advance = CustomerAdvance.objects.create(
+        company=company,
+        branch=receipt.branch,
+        customer=receipt.customer,
+        treasury_account=receipt.treasury_account,
+        ledger_account=advance_account,
+        source_receipt=receipt,
+        number=number,
+        advance_date=receipt.receipt_date,
+        amount=amount,
+        notes=f"رصيد دائن من إيصال التحصيل {receipt.number}",
+        created_by=created_by,
+    )
+    post_journal(
+        company=company,
+        entry_date=receipt.receipt_date,
+        description=f"دفعة مقدمة من العميل {receipt.customer.name} — {number} (من إيصال {receipt.number})",
+        lines=[
+            {"account": get_account(company, "1100"), "debit": amount, "credit": Decimal("0")},
+            {"account": advance_account, "debit": Decimal("0"), "credit": amount},
+        ],
+        source_type="customer_advance",
+        source_id=str(advance.pk),
+        created_by=created_by,
+        branch=receipt.branch,
+    )
+    return advance
+
+
+def sales_invoice_settlements(invoice):
+    """بماذا سُدِّدت هذه الفاتورة: شيك وارد / سند قبض / دفعة على الفاتورة / دفعة مقدمة.
+
+    كل سطر: المصدر ورقمه وتاريخ السداد الفعلي (تاريخ التحصيل أو تاريخ
+    السند، لا تاريخ الفاتورة) والمبلغ. تُستبعد المستندات المعكوسة —
+    أثرها المحاسبي ملغًى فلا تسدّد شيئًا.
+    """
+    from cheques.models import Cheque
+
+    rows = []
+    allocations = list(
+        ReceiptAllocation.objects.filter(invoice=invoice)
+        .exclude(receipt__status=CustomerReceipt.Status.REVERSED)
+        .select_related("receipt")
+    )
+    receipt_ids = [row.receipt_id for row in allocations]
+    cheques = {
+        cheque.clearance_receipt_id: cheque for cheque in Cheque.objects.filter(clearance_receipt_id__in=receipt_ids)
+    }
+    for row in allocations:
+        receipt = row.receipt
+        cheque = cheques.get(receipt.pk)
+        if cheque is not None:
+            settled_on = cheque.cleared_at.date() if cheque.cleared_at else receipt.receipt_date
+            rows.append(
+                {
+                    "source": "cheque",
+                    "source_id": cheque.pk,
+                    "number": cheque.cheque_number,
+                    "date": str(settled_on),
+                    "amount": str(row.amount),
+                    "method": "",
+                }
+            )
+            continue
+        rows.append(
+            {
+                "source": "receipt",
+                "source_id": receipt.pk,
+                "number": receipt.number,
+                "date": str(receipt.receipt_date),
+                "amount": str(row.amount),
+                "method": receipt.treasury_account.kind.lower() if receipt.treasury_account_id else "",
+            }
+        )
+    for payment in invoice.payments.all():
+        rows.append(
+            {
+                "source": "payment",
+                "source_id": payment.pk,
+                "number": invoice.number or "",
+                "date": str(payment.payment_date),
+                "amount": str(payment.amount),
+                "method": payment.method.lower(),
+            }
+        )
+    for allocation in (
+        CustomerAdvanceAllocation.objects.filter(invoice=invoice)
+        .exclude(advance__status=CustomerAdvance.Status.REVERSED)
+        .select_related("advance")
+    ):
+        rows.append(
+            {
+                "source": "advance",
+                "source_id": allocation.advance_id,
+                "number": allocation.advance.number,
+                "date": str(allocation.allocation_date),
+                "amount": str(allocation.amount),
+                "method": "",
+            }
+        )
+    rows.sort(key=lambda row: (row["date"], row["source_id"]))
+    return rows
 
 
 @transaction.atomic
@@ -4863,6 +4996,7 @@ def create_customer_receipt(
     allocations=None,
     created_by=None,
     confirm_negative_treasury=None,
+    manual_allocations=False,
 ) -> CustomerReceipt:
     """إيصال تحصيل: قبض خزينة مقابل ذمم العميل (حساب 1100).
 
@@ -4875,6 +5009,11 @@ def create_customer_receipt(
     فاتورة أجنبية مخصصة: تُقفل الذمة (1100) بقيمتها الدفترية بعد
     إعادة التقييم، والفرق بين النقد المحصّل والقيمة الدفترية فرق
     عملة محقق (ربح دائن 4710 / خسارة مدين 5710) في القيد نفسه.
+
+    manual_allocations: المستخدم اختار الفواتير بنفسه (أو لم يجد فاتورة)،
+    فيجوز أن يقل مجموع التخصيصات عن المبلغ — والباقي يبقى رصيدًا دائنًا
+    للعميل (دفعة مقدمة) ولا يُوزَّع FIFO تلقائيًا. وحارس «المبلغ أكبر من
+    المستحق» لا يُطبَّق هنا؛ قبض عميل بلا فاتورة مفتوحة يمرّ.
     """
     from accounting.services import get_or_create_account
     from treasury.services import post_treasury_transaction
@@ -4897,16 +5036,21 @@ def create_customer_receipt(
         raise ValueError("العميل لا يتبع هذه الشركة — لا يمكن تسجيل تحصيل له عليها.")
     receipt_date = receipt_date or timezone.localdate()
     checked_allocations = _validate_allocations(
-        company, branch, customer, allocations, amount, receipt_date=receipt_date
+        company, branch, customer, allocations, amount, receipt_date=receipt_date, manual=manual_allocations
     )
     settled_total = sum(
         (fx["settled_original_base"] if fx else alloc for _inv, alloc, fx in checked_allocations),
         Decimal("0"),
     )
     outstanding = customer_outstanding(company, customer)
-    guard_amount = settled_total if checked_allocations else amount
-    if guard_amount > outstanding:
-        raise ValueError(f"المبلغ ({amount}) أكبر من المستحق على العميل ({outstanding}).")
+    # حارس «لا تحصيل بلا دين» يخصّ التوزيع التلقائي وحده: مع توزيع يدوي
+    # (أو عميل لا مستحق عليه أصلًا) يمرّ القبض والباقي يبقى رصيدًا دائنًا
+    # — دفعة مقدمة تُستهلك في أول فاتورة. رفض قبض استلمه المستخدم فعليًا
+    # يوقفه عن الشغل، والمال لا يختفي من الواقع لأنه مرفوض في البرنامج.
+    if not manual_allocations and outstanding > 0:
+        guard_amount = settled_total if checked_allocations else amount
+        if guard_amount > outstanding:
+            raise ValueError(f"المبلغ ({amount}) أكبر من المستحق على العميل ({outstanding}).")
     counterpart_lines = None
     settled_carrying = None
     if checked_allocations:
@@ -4987,6 +5131,11 @@ def create_customer_receipt(
         notes=notes,
         created_by=created_by,
     )
+    # الجزء غير الموزَّع (توزيع يدوي) يصير دفعة مقدمة مستندية لا رقمًا قاعدًا.
+    allocated_total = sum((alloc for _inv, alloc, _fx in checked_allocations), Decimal("0"))
+    unallocated = amount - allocated_total
+    if manual_allocations and unallocated > 0:
+        record_customer_advance_from_receipt(receipt, unallocated, created_by=created_by)
     for invoice, alloc_amount, fx in checked_allocations:
         ReceiptAllocation.objects.create(
             receipt=receipt,
@@ -8686,6 +8835,39 @@ def reverse_customer_advance_refund(
 
 
 @transaction.atomic
+def _reverse_receipt_advance(advance, *, created_by=None):
+    """عكس دفعة مقدمة وُلدت من إيصال: عكس قيد إعادة التصنيف 1100/2140.
+
+    الدفعة هنا بلا حركة خزينة (النقد سجّله الإيصال)، فالعكس على قيد
+    إعادة التصنيف وحده — والمبلغ يعود من 2140 إلى 1100 فيعكس الإيصال
+    أثره كاملًا.
+    """
+    from accounting.models import JournalEntry
+    from accounting.services import reverse_journal
+
+    entry = JournalEntry.objects.filter(
+        company=advance.company,
+        source_type="customer_advance",
+        source_id=str(advance.pk),
+        status=JournalEntry.Status.POSTED,
+    ).first()
+    if entry is not None:
+        reverse_journal(entry, created_by=created_by)
+    advance.status = CustomerAdvance.Status.REVERSED
+    advance.save(update_fields=["status"])
+    log_action(
+        user=created_by,
+        company=advance.company,
+        action="reverse",
+        resource_type="customer_advance",
+        object_id=advance.pk,
+        branch=getattr(advance, "branch", None),
+        label=advance.number,
+        details={"amount": str(advance.amount), "reason": "reversal_of_source_receipt"},
+    )
+    return advance
+
+
 def reverse_customer_receipt(receipt: CustomerReceipt, *, created_by=None) -> CustomerReceipt:
     """عكس إيصال تحصيل: القيد وحركة الخزينة والمستند معًا.
 
@@ -8724,10 +8906,22 @@ def reverse_customer_receipt(receipt: CustomerReceipt, *, created_by=None) -> Cu
         or entry.carried_reconciliations.exists()
     ):
         raise ValueError("قيد الإيصال مطابَق في تسوية بنكية — فكّ المطابقة أولًا قبل عكس الإيصال.")
+    # الدفعة المقدمة المولودة من الجزء غير الموزَّع تُعكس مع الإيصال:
+    # بلا ذلك تبقى OPEN وقابلة للاستهلاك بفلوس رجعت للعميل، ويبقى التزام
+    # 2140 قائمًا مقابل ذمة 1100 أُعيدت.
+    advances = list(receipt.advances.exclude(status=CustomerAdvance.Status.REVERSED))
+    for advance in advances:
+        if advance.allocated_amount > 0 or advance.recognized_amount > 0 or advance.refunded_amount > 0:
+            raise ValueError(
+                f"الدفعة المقدمة {advance.number} المولودة من هذا الإيصال مستخدمة — "
+                "اعكس تخصيصاتها/اعترافاتها/ردودها أولًا ثم اعكس الإيصال."
+            )
     reversal = reverse_journal(entry, created_by=created_by)
     from currency.services import reverse_settled_unrealized_fx
 
     reverse_settled_unrealized_fx(entry, reversal, user=created_by)
+    for advance in advances:
+        _reverse_receipt_advance(advance, created_by=created_by)
     receipt.status = CustomerReceipt.Status.REVERSED
     receipt.reversal_entry = reversal
     receipt.save(update_fields=["status", "reversal_entry"])

@@ -86,6 +86,14 @@ class Cheque(models.Model):
         choices=Status.choices,
         default=Status.PENDING,
     )
+    # نتيجة فحص «هل وقع تخصيص فعلي على الفاتورة المربوطة؟» وقت التحصيل/
+    # الصرف: True = الشيك يحمل رقم فاتورة لم تُخصَّص لها أي دفعة.
+    # None = لم يُقيَّم (شيك لم يُحصَّل، أو شيك قديم قبل الحقل).
+    invoice_link_mismatch = models.BooleanField(
+        "ربط الفاتورة لا يطابق التخصيص",
+        null=True,
+        blank=True,
+    )
     # حساب البنك المستخدم عند التحصيل/الصرف (يُحدَّد عند التسجيل أو عند
     # التحصيل) — يجب أن يكون من نوع بنك.
     treasury_account = models.ForeignKey(
@@ -200,3 +208,53 @@ class ChequeClearance(models.Model):
     journal_entry = models.OneToOneField(
         "accounting.JournalEntry", on_delete=models.CASCADE, related_name="cheque_clearance"
     )
+
+
+class ChequeAllocation(models.Model):
+    """سطر في خطة توزيع الشيك على فواتير محددة.
+
+    خطة لا تخصيص محاسبي: لا ترحّل قيدًا ولا تمسّ أرصدة الفواتير. عند
+    التحصيل/الصرف تُنسخ السطور إلى تخصيصات إيصال التحصيل (وارد) أو دفعة
+    المورّد (صادر) في المستند الذي يرحّل القيد نفسه وبتاريخه — فالتوزيع
+    يصبح فعليًا وقت دخول/خروج النقد فقط، كما كان التحصيل يعمل.
+
+    بلا قيد خارجي على الفاتورة (رقم فقط) حتى لا يرتبط موديول النواة هذا
+    بموديولات النشاط — نفس سبب related_invoice_id.
+    """
+
+    cheque = models.ForeignKey(
+        Cheque,
+        on_delete=models.CASCADE,
+        verbose_name="الشيك",
+        related_name="allocations",
+    )
+    invoice_id = models.PositiveIntegerField("معرّف الفاتورة")
+    amount = models.DecimalField("المبلغ الموزَّع", max_digits=15, decimal_places=2)
+    # المبلغ الأجنبي المسدد على فاتورة أجنبية: بلا حفظه في الخطة يضيع
+    # أساس حساب فرق العملة المحقق عند التحصيل.
+    amount_fc = models.DecimalField("المبلغ الأجنبي الموزَّع", max_digits=15, decimal_places=2, null=True, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أنشأه",
+        related_name="created_cheque_allocations",
+    )
+    # default لا auto_now_add: الحقل أُضيف على جدول قائم، فالقيمة الافتراضية
+    # تسمح بالهجرة بلا سؤال ولا صفوف بلا وقت.
+    created_at = models.DateTimeField("تاريخ الإنشاء", default=timezone.now)
+
+    class Meta:
+        verbose_name = "توزيع شيك على فاتورة"
+        verbose_name_plural = "توزيعات الشيك"
+        ordering = ["id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["cheque", "invoice_id"],
+                name="uq_cheque_allocation_invoice",
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.cheque_id} ← {self.invoice_id}: {self.amount}"

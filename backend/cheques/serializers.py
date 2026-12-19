@@ -13,6 +13,24 @@ from .models import Cheque
 from .services import BANK_NAME_MAX, CHEQUE_NUMBER_MAX, INVOICE_NUMBER_MAX
 
 
+def _invoice_numbers(kind, company_id, invoice_ids):
+    """أرقام الفواتير المشار إليها في خطة التوزيع — استعلام واحد لكل شيك.
+
+    الفواتير في موديولات نشاط، والاستيراد كسول حتى لا يرتبط موديول
+    النواة بها عند التحميل.
+    """
+    ids = [pk for pk in invoice_ids if pk]
+    if not ids or company_id is None:
+        return {}
+    if kind == Cheque.Kind.RECEIVED:
+        from retail.models import SalesInvoice
+
+        return dict(SalesInvoice.objects.filter(company_id=company_id, pk__in=ids).values_list("pk", "number"))
+    from purchasing.models import PurchaseInvoice
+
+    return dict(PurchaseInvoice.objects.filter(company_id=company_id, pk__in=ids).values_list("pk", "number"))
+
+
 class ChequeBounceFeeSerializer(serializers.Serializer):
     """رسوم ارتداد: مبلغ، حساب المصروف، وحساب الخزينة الذي خصمها (اختياري)."""
 
@@ -40,6 +58,15 @@ class ChequeReplaceSerializer(serializers.Serializer):
     notes = serializers.CharField(required=False, allow_blank=True, max_length=4000)
 
 
+class ChequePlanRowSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """سطر خطة توزيع الشيك كما تعرضه الشاشة: فاتورة برقمها ومبلغها."""
+
+    id = serializers.IntegerField(read_only=True)
+    invoice_id = serializers.IntegerField(read_only=True)
+    invoice_number = serializers.CharField(read_only=True, allow_blank=True)
+    amount = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
+
+
 class ChequeSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     partner_name = serializers.CharField(read_only=True)
     status_display = serializers.CharField(source="get_status_display", read_only=True)
@@ -52,6 +79,23 @@ class ChequeSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeriali
     # وبالبدائل للشيك الأصلي.
     replaces_number = serializers.CharField(source="replaces.cheque_number", read_only=True, default=None)
     replaced_by = serializers.SerializerMethodField()
+    # خطة التوزيع: فواتير محددة بمبالغ — رابط لكل فاتورة في الشاشة.
+    allocations = serializers.SerializerMethodField()
+
+    def get_allocations(self, obj):
+        rows = list(obj.allocations.all())
+        if not rows:
+            return []
+        numbers = _invoice_numbers(obj.kind, obj.company_id, [row.invoice_id for row in rows])
+        return [
+            {
+                "id": row.pk,
+                "invoice_id": row.invoice_id,
+                "invoice_number": numbers.get(row.invoice_id, ""),
+                "amount": str(row.amount),
+            }
+            for row in rows
+        ]
 
     def get_replaced_by(self, obj):
         return [
@@ -87,6 +131,8 @@ class ChequeSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeriali
             "partner_name",
             "related_invoice_id",
             "related_invoice_number",
+            "allocations",
+            "invoice_link_mismatch",
             "replaces",
             "replaces_number",
             "replaced_by",
@@ -126,6 +172,8 @@ class ChequeSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeriali
             "reversal_entry_number",
             "clearance_receipt_id",
             "clearance_payment_id",
+            "invoice_link_mismatch",
+            "allocations",
             "cleared_at",
             "deposit_date",
             "bounced_at",
@@ -190,6 +238,8 @@ class ChequeCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serial
         queryset=TreasuryAccount.objects.all(), required=False, allow_null=True
     )
     notes = serializers.CharField(max_length=4000, required=False, allow_blank=True, allow_null=True, default="")
+    # خطة التوزيع: [{invoice, amount}] — لا ترحّل شيئًا، تُنفَّذ عند التحصيل.
+    allocations = serializers.ListField(child=serializers.DictField(), required=False, allow_null=True)
     # M-013: الشيك المرتد/الملغى الذي يحل هذا الشيك محله.
     replaces = serializers.PrimaryKeyRelatedField(queryset=Cheque.objects.all(), required=False, allow_null=True)
 
@@ -224,6 +274,8 @@ class ChequeUpdateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serial
     related_invoice_number = serializers.CharField(
         max_length=INVOICE_NUMBER_MAX, required=False, allow_blank=True, allow_null=True
     )
+    # استبدال خطة التوزيع بالكامل (تُطبَّع وتُفحص في الخدمة).
+    allocations = serializers.ListField(child=serializers.DictField(), required=False, allow_null=True)
     notes = serializers.CharField(required=False, allow_blank=True, allow_null=True)
     treasury_account = serializers.PrimaryKeyRelatedField(
         queryset=TreasuryAccount.objects.all(), required=False, allow_null=True

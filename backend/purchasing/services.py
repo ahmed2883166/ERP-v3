@@ -3287,8 +3287,12 @@ def _supplier_opening_left(company, supplier, as_of_date):
     return left if left > 0 else Decimal("0")
 
 
-def _validate_payment_allocations(company, branch, supplier, allocations, amount, payment_date=None):
+def _validate_payment_allocations(company, branch, supplier, allocations, amount, payment_date=None, manual=False):
     """تحقق من تخصيصات دفعة مورّد — مجموعها يساوي مبلغ الدفعة تمامًا.
+
+    manual=True: المستخدم حدّد الفواتير بنفسه، فيجوز أن يقل المجموع عن
+    مبلغ الدفعة والباقي يبقى على حساب المورّد (سلفة/رصيد دائن) بدل
+    توزيع FIFO صامت على فواتير لم يخترها.
 
     يعيد [(invoice, amount, fx)] حيث fx نتيجة settled_invoice_fx
     لفاتورة أجنبية (فرق عملة محقق) أو None. فاتورة أجنبية بلا سعر
@@ -3298,6 +3302,9 @@ def _validate_payment_allocations(company, branch, supplier, allocations, amount
     from currency.services import settled_invoice_fx
 
     allocations = list(allocations or [])
+    if not allocations and manual:
+        # توزيع يدوي بلا فواتير: الدفعة كلها على حساب المورّد.
+        return []
     if not allocations:
         # تخصيص تلقائي FIFO: سند الدفعة بلا تخصيص صريح كان يُرحَّل بلا ربط
         # بأي فاتورة، فيظهر عمود «الفواتير المسددة» «—» وتبقى الفاتورة
@@ -3372,12 +3379,18 @@ def _validate_payment_allocations(company, branch, supplier, allocations, amount
             raise ValueError(f"تخصيص {alloc_amount} على الفاتورة {invoice.number} يتجاوز متبقيها ({remaining}).")
         total += alloc_amount
         checked.append((invoice, alloc_amount, fx))
+    if manual:
+        if total > Decimal(str(amount)):
+            raise ValueError(f"مجموع التخصيصات ({total}) أكبر من مبلغ الدفعة ({amount}).")
+        return checked
     if total != Decimal(str(amount)):
         raise ValueError(f"مجموع التخصيصات ({total}) يجب أن يساوي مبلغ الدفعة ({amount}).")
     return checked
 
 
-def _validate_supplier_payment(company, branch, supplier, treasury_account, payment_date, amount, allocations):
+def _validate_supplier_payment(
+    company, branch, supplier, treasury_account, payment_date, amount, allocations, manual_allocations=False
+):
     """تحقق مشترك لإنشاء مسودة دفعة مورّد وترحيلها: فرع/خزينة/مورّد
     من الشركة، تخصيصات سليمة، والمبلغ لا يتجاوز المستحق الحالي.
     يقفل صف المورّد (RISK-011) ويعيد (supplier, checked, settled_total)."""
@@ -3396,17 +3409,112 @@ def _validate_supplier_payment(company, branch, supplier, treasury_account, paym
     if supplier.company_id != company.pk:
         raise ValueError("المورّد لا يتبع هذه الشركة — لا يمكن تسجيل دفعة له عليها.")
     checked_allocations = _validate_payment_allocations(
-        company, branch, supplier, allocations, amount, payment_date=payment_date
+        company, branch, supplier, allocations, amount, payment_date=payment_date, manual=manual_allocations
     )
     settled_total = sum(
         (fx["settled_original_base"] if fx else alloc for _inv, alloc, fx in checked_allocations),
         Decimal("0"),
     )
     outstanding = supplier_outstanding(company, supplier)
-    guard_amount = settled_total if checked_allocations else amount
-    if guard_amount > outstanding:
-        raise ValueError(f"المبلغ ({amount}) يتجاوز المستحق للمورّد ({outstanding}).")
+    # نظير حارس العميل: مع توزيع يدوي (أو مورّد لا مستحق عليه) تمرّ الدفعة
+    # والباقي يبقى رصيدًا دائنًا/سلفة تُستهلك في أول فاتورة.
+    if not manual_allocations and outstanding > 0:
+        guard_amount = settled_total if checked_allocations else amount
+        if guard_amount > outstanding:
+            raise ValueError(f"المبلغ ({amount}) يتجاوز المستحق للمورّد ({outstanding}).")
     return supplier, checked_allocations, settled_total
+
+
+def record_supplier_advance_from_payment(payment, amount, *, user=None):
+    """الجزء غير الموزَّع من دفعة مورّد ⇒ سلفة مستندية قابلة للاستهلاك.
+
+    الدفعة دائنت ذمة المورّد (2000) بالمبلغ كله؛ الباقي غير الموزَّع يُعاد
+    تصنيفه إلى دفعات مقدمة للموردين (مدين 1190 / دائن 2000) بلا حركة نقدية
+    جديدة، فيستهلكه ترحيل فاتورة شراء قادمة بنفس مسار السلف القائم.
+    """
+    from accounting.services import post_journal
+
+    amount = Decimal(str(amount)).quantize(CENT)
+    if amount <= 0:
+        return None
+    company = payment.company
+    advance_account = resolve_tree_account(company, SUPPLIER_ADVANCE_CODE, None, label="الدفعة المقدمة: ")
+    number = next_number(company, "supplier_advance_counter", "SADV")
+    advance = SupplierAdvance.objects.create(
+        company=company,
+        branch=payment.branch,
+        supplier=payment.supplier,
+        treasury_account=payment.treasury_account,
+        ledger_account=advance_account,
+        source_payment=payment,
+        number=number,
+        advance_date=payment.payment_date,
+        amount=amount,
+        notes=f"رصيد دائن من دفعة المورّد {payment.number or payment.pk}",
+        created_by=user,
+    )
+    post_journal(
+        company=company,
+        entry_date=payment.payment_date,
+        description=f"دفعة مقدمة للمورّد {payment.supplier.name} — {number} (من دفعة {payment.number or payment.pk})",
+        lines=[
+            {"account": advance_account, "debit": amount, "credit": Decimal("0")},
+            {"account": get_account(company, "2000"), "debit": Decimal("0"), "credit": amount},
+        ],
+        source_type="supplier_advance",
+        source_id=str(advance.pk),
+        created_by=user,
+        branch=payment.branch,
+    )
+    return advance
+
+
+def purchase_invoice_settlements(invoice):
+    """بماذا سُدِّدت فاتورة الشراء: شيك صادر / دفعة مورّد — بالرقم والتاريخ والمبلغ.
+
+    تاريخ السداد هو تاريخ الصرف/الدفعة الفعلي لا تاريخ الفاتورة،
+    والمستندات المعكوسة مستبعدة لأن أثرها المحاسبي ملغًى.
+    """
+    from cheques.models import Cheque
+
+    rows = []
+    allocations = list(
+        PaymentAllocation.objects.filter(invoice=invoice)
+        .exclude(payment__status=SupplierPayment.Status.REVERSED)
+        .select_related("payment")
+    )
+    payment_ids = [row.payment_id for row in allocations]
+    cheques = {
+        cheque.clearance_payment_id: cheque for cheque in Cheque.objects.filter(clearance_payment_id__in=payment_ids)
+    }
+    for row in allocations:
+        payment = row.payment
+        cheque = cheques.get(payment.pk)
+        if cheque is not None:
+            settled_on = cheque.cleared_at.date() if cheque.cleared_at else payment.payment_date
+            rows.append(
+                {
+                    "source": "cheque",
+                    "source_id": cheque.pk,
+                    "number": cheque.cheque_number,
+                    "date": str(settled_on),
+                    "amount": str(row.amount),
+                    "method": "",
+                }
+            )
+            continue
+        rows.append(
+            {
+                "source": "payment",
+                "source_id": payment.pk,
+                "number": payment.number or "",
+                "date": str(payment.payment_date),
+                "amount": str(row.amount),
+                "method": payment.treasury_account.kind.lower() if payment.treasury_account_id else "",
+            }
+        )
+    rows.sort(key=lambda row: (row["date"], row["source_id"]))
+    return rows
 
 
 @transaction.atomic
@@ -3423,6 +3531,7 @@ def create_supplier_payment(
     allocations=None,
     confirm_negative_treasury=None,
     draft=False,
+    manual_allocations=False,
 ) -> SupplierPayment:
     """دفعة لمورّد عبر الخزينة — مرفوضة عند تجاوز المستحق.
 
@@ -3442,7 +3551,14 @@ def create_supplier_payment(
     """
     amount = Decimal(str(amount))
     supplier, checked_allocations, settled_total = _validate_supplier_payment(
-        company, branch, supplier, treasury_account, payment_date, amount, allocations
+        company,
+        branch,
+        supplier,
+        treasury_account,
+        payment_date,
+        amount,
+        allocations,
+        manual_allocations=manual_allocations,
     )
     payment = SupplierPayment.objects.create(
         company=company,
@@ -3454,6 +3570,7 @@ def create_supplier_payment(
         settled_base=settled_total if checked_allocations else None,
         notes=notes,
         created_by=user,
+        manual_allocations=manual_allocations,
         status=SupplierPayment.Status.DRAFT,
     )
     for invoice, alloc_amount, fx in checked_allocations:
@@ -3513,6 +3630,9 @@ def post_supplier_payment(payment: SupplierPayment, user=None, confirm_negative_
         {"invoice": alloc.invoice_id, "amount": alloc.amount, "amount_fc": alloc.amount_fc}
         for alloc in payment.allocations.all()
     ]
+    # مسودة وُزِّعت توزيعًا يدويًا جزئيًا: الباقي يبقى على حساب المورّد عند
+    # الترحيل أيضًا، فلا تُرفض مسودة سليمة لأن مجموعها أقل من المبلغ.
+    manual_allocations = payment.manual_allocations
     supplier, checked_allocations, settled_total = _validate_supplier_payment(
         payment.company,
         payment.branch,
@@ -3521,6 +3641,7 @@ def post_supplier_payment(payment: SupplierPayment, user=None, confirm_negative_
         payment.payment_date,
         payment.amount,
         stored_allocations or None,
+        manual_allocations=manual_allocations,
     )
     counterpart_lines = None
     settled_carrying = None
@@ -3593,6 +3714,12 @@ def post_supplier_payment(payment: SupplierPayment, user=None, confirm_negative_
     payment.settled_carrying = settled_carrying
     payment.status = SupplierPayment.Status.POSTED
     payment.save(update_fields=["number", "treasury_transaction", "settled_base", "settled_carrying", "status"])
+    # الجزء غير الموزَّع (توزيع يدوي) يصير سلفة مستندية تُستهلك في فاتورة
+    # قادمة — لا رصيد دائن قاعد بلا مستند.
+    allocated_total = sum((alloc for _inv, alloc, _fx in checked_allocations), Decimal("0"))
+    unallocated = Decimal(str(payment.amount)) - allocated_total
+    if payment.manual_allocations and unallocated > 0:
+        record_supplier_advance_from_payment(payment, unallocated, user=user)
     log_action(
         user=user,
         company=payment.company,
@@ -3607,6 +3734,34 @@ def post_supplier_payment(payment: SupplierPayment, user=None, confirm_negative_
 
 
 @transaction.atomic
+def _reverse_payment_advance(advance, *, user=None):
+    """عكس سلفة وُلدت من دفعة مورّد: عكس قيد إعادة التصنيف 1190/2000."""
+    from accounting.models import JournalEntry
+    from accounting.services import reverse_journal
+
+    entry = JournalEntry.objects.filter(
+        company=advance.company,
+        source_type="supplier_advance",
+        source_id=str(advance.pk),
+        status=JournalEntry.Status.POSTED,
+    ).first()
+    if entry is not None:
+        reverse_journal(entry, created_by=user)
+    advance.status = SupplierAdvance.Status.REVERSED
+    advance.save(update_fields=["status"])
+    log_action(
+        user=user,
+        company=advance.company,
+        action="reverse",
+        resource_type="supplier_advance",
+        object_id=advance.pk,
+        branch=getattr(advance, "branch", None),
+        label=advance.number,
+        details={"amount": str(advance.amount), "reason": "reversal_of_source_payment"},
+    )
+    return advance
+
+
 def reverse_supplier_payment(payment: SupplierPayment, user=None) -> SupplierPayment:
     """عكس مترابط لدفعة مورّد: الأصل محفوظ، وقيد العكس يلغي القيد
     وحركة الخزينة (reverse_journal يردّ رصيد الخزينة التشغيلي)،
@@ -3649,10 +3804,21 @@ def reverse_supplier_payment(payment: SupplierPayment, user=None) -> SupplierPay
         or entry.carried_reconciliations.exists()
     ):
         raise ValueError("قيد الدفعة مطابَق في تسوية بنكية — فكّ المطابقة أولًا قبل عكس الدفعة.")
+    # السلفة المولودة من الجزء غير الموزَّع تُعكس مع الدفعة — وإلا بقيت
+    # قابلة للاستهلاك بفلوس رجعت وللمورّد.
+    advances = list(payment.advances.exclude(status=SupplierAdvance.Status.REVERSED))
+    for advance in advances:
+        consumed = advance.amount - advance.remaining_amount if hasattr(advance, "remaining_amount") else Decimal("0")
+        if consumed > 0:
+            raise ValueError(
+                f"السلفة {advance.number} المولودة من هذه الدفعة مستخدمة — اعكس استهلاكها أولًا ثم اعكس الدفعة."
+            )
     reversal = reverse_journal(entry, created_by=user)
     from currency.services import reverse_settled_unrealized_fx
 
     reverse_settled_unrealized_fx(entry, reversal, user=user)
+    for advance in advances:
+        _reverse_payment_advance(advance, user=user)
     payment.status = SupplierPayment.Status.REVERSED
     payment.reversal_entry = reversal
     payment.save(update_fields=["status", "reversal_entry"])

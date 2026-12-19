@@ -573,6 +573,24 @@ class PurchaseInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
         return instance
 
 
+class PurchaseInvoiceDetailSerializer(PurchaseInvoiceSerializer):
+    """فاتورة الشراء بصفحة التفاصيل: بماذا سُدِّدت (شيك صادر / دفعة مورّد).
+
+    allocations سطر لكل سداد فعّال برقمه وتاريخه ومبلغه — الشاشة تعرضه
+    كرابط، والمتبقي هو الفرق عن إجمالي الفاتورة.
+    """
+
+    allocations = serializers.SerializerMethodField()
+
+    class Meta(PurchaseInvoiceSerializer.Meta):
+        fields = [*PurchaseInvoiceSerializer.Meta.fields, "allocations"]
+
+    def get_allocations(self, obj):
+        from .services import purchase_invoice_settlements
+
+        return purchase_invoice_settlements(obj)
+
+
 class PurchaseReturnLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     # بند فاتورة الشراء: يُقيَّد بشركة المرتجع عبر فاتورته (SEC-03).
     company_lookups = {"invoice_line": "invoice"}
@@ -752,6 +770,8 @@ class SupplierPaymentSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
         write_only=True,
         required=False,
     )
+    # توزيع يدوي: الباقي غير الموزَّع يبقى على حساب المورّد بدل FIFO تلقائي.
+    manual_allocations = serializers.BooleanField(write_only=True, required=False, default=False)
     # مسودة بلا حركة خزينة/قيد حتى يُعتمد طلب الاعتماد المالي عليها،
     # ثم تُرحَّل بإجراء post. غيابه = السلوك القائم (ترحيل فوري).
     draft = serializers.BooleanField(write_only=True, required=False, default=False)
@@ -777,6 +797,7 @@ class SupplierPaymentSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
             "created_at",
             "allocations",
             "allocations_input",
+            "manual_allocations",
             "draft",
         ]
         read_only_fields = ["company", "number", "treasury_transaction", "status", "reversal_entry", "created_at"]

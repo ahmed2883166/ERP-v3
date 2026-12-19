@@ -35,6 +35,7 @@ import {
 } from "./nav";
 import DashboardPage from "./pages/Dashboard";
 const InvoicesPage = lazy(() => import("./pages/Invoices"));
+const InvoiceDetailPage = lazy(() => import("./pages/InvoiceDetail"));
 const JournalsPage = lazy(() => import("./pages/Journals"));
 const SourceDocumentPage = lazy(() => import("./pages/SourceDocument"));
 const ChartOfAccountsPage = lazy(() => import("./pages/ChartOfAccounts"));
@@ -986,6 +987,7 @@ export default function App() {
                   <Route path="/retail/products/new" element={<ProductsPage />} />
                   <Route path="/retail/invoices" element={<InvoicesPage />} />
                   <Route path="/retail/invoices/new" element={<InvoicesPage />} />
+                  <Route path="/retail/invoices/:id" element={<InvoiceDetailPage />} />
                   <Route path="/retail/pos" element={<PosPage />} />
                   <Route path="/retail/stock" element={<StockPage />} />
                   <Route path="/retail/opening-stock" element={<OpeningStockPage />} />

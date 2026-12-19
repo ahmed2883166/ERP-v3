@@ -331,6 +331,150 @@ def receive_shipment(
                 "warehouse_to": shipment.warehouse_id,
             },
         )
+        # أساس التكلفة المرحّلة: أي تعديل بعد كده يُرحّل الفرق عنه (M-043).
+        _record_posted_baseline(shipment)
+        return shipment
+
+
+def _record_posted_baseline(shipment: Shipment) -> None:
+    """تثبيت أساس التكلفة المرحّلة بعد قيد الاستلام أو بعد قيد فرق (M-043)."""
+    for line in shipment.lines.all():
+        line.posted_landed_total = money(line.landed_total)
+        line.save(update_fields=["posted_landed_total"])
+    shipment.posted_goods_value = money(shipment.goods_value)
+    shipment.posted_costs_total = money(shipment.costs_total)
+    shipment.posted_customs_duty = money(shipment.customs_duty)
+    shipment.save(
+        update_fields=[
+            "posted_goods_value",
+            "posted_costs_total",
+            "posted_customs_duty",
+            "updated_at",
+        ]
+    )
+
+
+def post_value_delta(
+    shipment_id,
+    *,
+    company,
+    actor=None,
+    branch_scope=None,
+    entry_date=None,
+    reason="",
+) -> Shipment:
+    """ترحيل فرق تعديل القيمة بعد الاستلام (M-043).
+
+    بعد الاستلام، تعديل بند أو بند تكلفة بيغيّر التكلفة الواقعة، والدفتر
+    بيفضل على الرقم القديم — مستند بيقول رقم والدفتر بيقول رقم تاني.
+    هنا بيترحّل **الفرق** بس، بتاريخ التعديل، ومربوط بالشحنة؛ والقيد
+    السابق ما بيتعدّلش في مكانه: التعديل التالي بيرحّل عكس إشارته
+    فتتصحّح السلسلة.
+
+    الفرق بيتوزّع بين المخزون وتكلفة المبيعات بنسبة الكمية المباعة من
+    كل بند: الكمية اللي اتباعت كان لازم تتحمّل فرقها في تكلفة المبيعات،
+    وإلا يفضل في المخزون قيمة بضاعة مش موجودة. بند اتساب كله في المخزن
+    ⇒ كله مخزون، وبند اتباع كله ⇒ كله تكلفة مبيعات.
+    """
+    with transaction.atomic():
+        shipment = _locked_shipment(shipment_id, company)
+        _require_branch_scope(branch_scope, shipment, "الشحنة")
+        if shipment.status == Shipment.Status.CANCELLED:
+            raise ValueError("الشحنة ملغاة — لا تعديل قيمة عليها.")
+        if shipment.received_at is None:
+            raise ValueError("الشحنة لم تُستلم بعد — الاستلام هو اللي بيرحّل التكلفة، فمفيش فرق يُرحّل.")
+        allocate_costs(shipment)
+
+        inventory_by_account: dict = {}
+        cogs_by_account: dict = {}
+        for line in shipment.lines.select_related("product").order_by("id"):
+            delta = money(line.landed_total - line.posted_landed_total)
+            if not delta:
+                continue
+            quantity = line.quantity or Decimal("0")
+            sold = line.sold_quantity
+            if sold < 0:
+                sold = Decimal("0")
+            if quantity and sold > quantity:
+                sold = quantity
+            share_sold = money(delta * sold / quantity) if quantity else Decimal("0")
+            share_stock = money(delta - share_sold)
+            accounts = resolve_product_accounts(shipment.company, product=line.product)
+            if share_stock:
+                account = accounts["inventory_account"]
+                inventory_by_account[account] = inventory_by_account.get(account, Decimal("0")) + share_stock
+            if share_sold:
+                account = accounts["cogs_account"]
+                cogs_by_account[account] = cogs_by_account.get(account, Decimal("0")) + share_sold
+
+        goods_delta = money(shipment.goods_value - shipment.posted_goods_value)
+        costs_delta = money(shipment.costs_total - shipment.posted_costs_total)
+        duty_delta = money(shipment.customs_duty - shipment.posted_customs_duty)
+
+        lines: list = []
+
+        def add(account, amount):
+            amount = money(amount)
+            if not amount:
+                return
+            if amount > 0:
+                lines.append({"account": account, "debit": amount, "credit": Decimal("0")})
+            else:
+                lines.append({"account": account, "debit": Decimal("0"), "credit": money(-amount)})
+
+        for account, amount in sorted(inventory_by_account.items(), key=lambda item: item[0].code):
+            add(account, amount)
+        for account, amount in sorted(cogs_by_account.items(), key=lambda item: item[0].code):
+            add(account, amount)
+        # المقابل بنفس تقسيم قيد الاستلام: فرق قيمة البضاعة على ذمم المورّد،
+        # وفرق بنود التكلفة على المصروف المستحق، وفرق الرسم على الحساب العابر
+        # (مدين وقت البيان، فلا يُدائن 2120 تاني).
+        add(get_account(shipment.company, SUPPLIER_PAYABLE_CODE), -goods_delta)
+        add(get_account(shipment.company, ACCRUED_EXPENSE_CODE), -costs_delta)
+        if duty_delta:
+            # الحساب العابر يُقرأ فقط عند وجود فرق رسم: شركة بلا بيان جمركي
+            # مش محتاجة الربط عشان تعدّل بند تكلفة.
+            add(_customs_transit_account(shipment.company), -duty_delta)
+
+        if not lines:
+            raise ValueError("لا فرق في قيمة الشحنة — مفيش قيد يُرحّل.")
+        debits = sum((line["debit"] for line in lines), Decimal("0"))
+        credits = sum((line["credit"] for line in lines), Decimal("0"))
+        if money(debits) != money(credits):
+            raise ValueError(f"قيد فرق القيمة غير متوازن ({money(debits)} مقابل {money(credits)}).")
+
+        posted_date = entry_date or timezone.localdate()
+        description = f"تعديل قيمة شحنة {shipment.display_number}"
+        if reason:
+            description = f"{description} — {reason}"
+        entry = post_journal(
+            company=shipment.company,
+            entry_date=posted_date,
+            description=description,
+            lines=lines,
+            source_type="foreigntrade_shipment",
+            source_id=str(shipment.pk),
+            created_by=actor,
+            branch=shipment.branch,
+        )
+        _record_posted_baseline(shipment)
+        _log(
+            actor,
+            shipment.company,
+            "post",
+            "trade_shipment",
+            shipment,
+            description,
+            {
+                "event": "trade_shipment_value_delta",
+                "journal_entry": entry.pk,
+                "goods_delta": str(goods_delta),
+                "costs_delta": str(costs_delta),
+                "duty_delta": str(duty_delta),
+                "inventory_delta": str(sum(inventory_by_account.values(), Decimal("0"))),
+                "cogs_delta": str(sum(cogs_by_account.values(), Decimal("0"))),
+            },
+        )
         return shipment
 
 

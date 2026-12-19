@@ -312,6 +312,7 @@ export default function StockCountsPage() {
                   <th>الفرع</th>
                   <th>الحالة</th>
                   <th>البنود</th>
+                  <th>التسوية</th>
                   <th>إجراءات</th>
                 </tr>
               </thead>
@@ -324,6 +325,22 @@ export default function StockCountsPage() {
                       <td>{s.branch_name ?? "—"}</td>
                       <td><DocStatusBadge status={s.status} label={statusAr(s.status)} /></td>
                       <td>{(s.lines ?? []).length}</td>
+                      <td className="nowrap">
+                        {s.adjustment ? (
+                          <>
+                            <Link
+                              to={`/retail/adjustments?search=${encodeURIComponent(s.adjustment_number ?? String(s.adjustment))}`}
+                            >
+                              {s.adjustment_number ?? s.adjustment}
+                            </Link>
+                            {s.adjustment_status ? (
+                              <span className="muted small"> — {statusAr(s.adjustment_status)}</span>
+                            ) : null}
+                          </>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
                       <td className="row-actions">
                         <RowActions
                           primary={

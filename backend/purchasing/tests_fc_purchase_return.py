@@ -37,7 +37,10 @@ class FcPurchaseReturnTests(TestCase):
     def setUpTestData(cls):
         cls.company, cls.branch, cls.user = make_company()
         cls.usd = get_or_create_currency("USD")
-        cls.today = datetime.date.today()
+        # السيناريو كله في الماضي: حارس `assert_not_future` يرفض أي مستند
+        # مالي بتاريخ مستقبلي، وكانت «الغد» تجعل السداد وإعادة التقييم
+        # والمرتجع كلها مستندات بتاريخ لم يأت بعد.
+        cls.today = datetime.date.today() - datetime.timedelta(days=2)
         cls.next_day = cls.today + datetime.timedelta(days=1)
         ExchangeRate.objects.create(company=cls.company, currency=cls.usd, rate_date=cls.today, rate=Decimal("40"))
         ExchangeRate.objects.create(company=cls.company, currency=cls.usd, rate_date=cls.next_day, rate=Decimal("42"))

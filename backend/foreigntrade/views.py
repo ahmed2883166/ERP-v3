@@ -36,6 +36,7 @@ from .services import (
     create_invoice_from_shipment,
     dispatch_shipment,
     post_customs_declaration,
+    post_value_delta,
     profitability_report,
     receive_shipment,
     shipment_profitability,
@@ -115,6 +116,7 @@ class ShipmentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewS
         "arrive": POST,
         "receive": POST,
         "cancel": EDIT,
+        "post_value_delta": POST,
         "profitability": READ,
         "sales": READ,
         "create_invoice": POST,
@@ -214,6 +216,20 @@ class ShipmentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewS
             company=self.get_company(),
             actor=request.user,
             branch_scope=branch_from_request(request),
+        )
+        return _fresh(ShipmentSerializer, shipment)
+
+    @action(detail=True, methods=["post"], url_path="post-value-delta")
+    @_trade_error
+    def post_value_delta(self, request, pk=None):
+        """ترحيل فرق تعديل القيمة بعد الاستلام (M-043)."""
+        shipment = post_value_delta(
+            self.get_object().pk,
+            company=self.get_company(),
+            actor=request.user,
+            branch_scope=branch_from_request(request),
+            entry_date=_parse_date(request.data.get("entry_date"), "entry_date"),
+            reason=(request.data.get("reason") or "").strip(),
         )
         return _fresh(ShipmentSerializer, shipment)
 

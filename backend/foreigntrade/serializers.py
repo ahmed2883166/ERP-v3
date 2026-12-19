@@ -283,6 +283,12 @@ class LetterOfCreditSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
                 raise serializers.ValidationError({"supplier": "المورّد يجب أن يتبع نفس الشركة."})
             if shipment is not None and shipment.company_id != company.pk:
                 raise serializers.ValidationError({"shipment": "الشحنة يجب أن تتبع نفس الشركة."})
+        # الاعتماد المستندي مستند فرع، والشحنة مستند فرع: ربط اعتماد فرع
+        # بشحنة فرع آخر يجعل شحنة فرع تظهر داخل اعتماد فرع لا يخصه (وقائمة
+        # الاعتمادات مصفّاة بالفرع، فالمستخدم لا يرى الشحنة ولا مصدرها).
+        branch = attrs.get("branch", getattr(self.instance, "branch", None))
+        if shipment is not None and branch is not None and shipment.branch_id not in (None, branch.pk):
+            raise serializers.ValidationError({"shipment": "الشحنة من فرع آخر — اعتماد الفرع يخص شحنات فرعه."})
         opened = attrs.get("open_date", getattr(self.instance, "open_date", None))
         expiry = attrs.get("expiry_date", getattr(self.instance, "expiry_date", None))
         if opened and expiry and expiry < opened:

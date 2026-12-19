@@ -4044,6 +4044,8 @@ export interface Prepayment {
   treasury_account: number;
   status: string;
   monthly_amount: number;
+  /** قيمة أول شهر متناسبة بالأيام (M-006) — للعرض فقط؛ القسط المستوي يفضل monthly_amount. */
+  first_amount?: string | number;
   amortized_amount: number;
   remaining_balance: number;
   months_amortized: number;

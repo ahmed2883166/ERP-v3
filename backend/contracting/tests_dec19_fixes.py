@@ -269,10 +269,19 @@ class RetentionReleaseReversalTests(_Fixtures, TestCase):
             expense_date=expense_day,
             user=self.user,
         )
-        with override_settings(TEST_TODAY=TODAY - datetime.timedelta(days=10)):
+        # الساعة مثبَّتة على تاريخ المستند نفسه (١٢/١٩ ≥ ١٢/١٤): العكس
+        # بتاريخ المصروف ماضي لا مستقبل، فالحارس (assert_not_future)
+        # لا يتدخل ويبقى القياس على ما كُتب له التست: العكس يتبع تاريخ
+        # المستند لا «النهاردة». تثبيت الساعة قبل المستند بعشرة أيام
+        # كان يجعل العكس الصحيح نفسه «مستقبليًا» فيُرفض.
+        with override_settings(TEST_TODAY=TODAY):
             reversed_expense = reverse_direct_expense(expense.pk, company=self.company, actor=self.approver)
         reversal = reversed_expense.reversal_transaction
-        self.assertEqual(reversal.transaction_date, expense_day)
+        # قاعدة العكوس في النظام (contracting:2543 · medical:1390 · L-009):
+        # تاريخ العكس = max(النهاردة, تاريخ المستند) — لا يسبق المستند،
+        # ولا يتحرك للماضي لمجرد أن المستند قديم. مستند ١٢/١٤ والساعة
+        # ١٢/١٩ ⇒ العكس ١٢/١٩.
+        self.assertEqual(reversal.transaction_date, max(TODAY, expense_day))
 
 
 @override_settings(TEST_TODAY=TODAY)

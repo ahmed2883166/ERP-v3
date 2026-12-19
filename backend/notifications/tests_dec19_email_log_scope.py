@@ -18,7 +18,14 @@ class EmailLogScopeTests(TestCase):
         self.company = create_company_with_setup(name=unique_company_name())
         self.branch = self.company.branches.filter(is_main=True).first()
         roles = seed_default_roles(self.company)
-        self.admin = self.company.owner
+        # مدير على مستوى الشركة (بلا فرع): `create_company_with_setup` لا
+        # ينشئ مستخدمًا ولا يضع `owner`، فكان `force_authenticate(None)` يرجّع
+        # 401 قبل أن يصل الطلب إلى فحص النطاق — والتست كان يقيس المصادقة لا
+        # الصلاحية.
+        self.admin = User.objects.create_user(
+            username="company-admin", password="x", role=User.Role.ADMIN, company=self.company, branch=None
+        )
+        assign_role(self.admin, roles["admin"], self.company, None)
         self.branch_viewer = User.objects.create_user(
             username="branch-viewer", password="x", company=self.company, branch=self.branch
         )

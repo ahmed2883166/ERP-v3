@@ -156,6 +156,7 @@ class BonusRunAuditTests(HrTestBase):
         self.assertEqual(Decimal(row.details["total_amount"]), Decimal("500"))
 
 
+@override_settings(TEST_TODAY=datetime.date(2027, 12, 31))
 class BusinessTripAuditTests(HrTestBase):
     def _trip(self, advance="1000"):
         employee = self._employee()

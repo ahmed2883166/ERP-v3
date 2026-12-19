@@ -10,10 +10,10 @@ import datetime
 from decimal import Decimal
 
 from django.test import TestCase
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from accounting.services import get_account, seed_default_chart
-from core.clock import today as clock_today
 from core.models import Branch, User
 from core.services import create_company_with_setup, create_fiscal_year
 from core.testing import unique_company_name
@@ -23,10 +23,6 @@ from treasury.models import TreasuryAccount, TreasuryTransaction
 from treasury.services import post_treasury_transaction
 
 MOVEMENT = "TREASURY_MOVEMENT"
-# تواريخ الحركات نسبية لنهار اليوم: تاريخ ثابت في المستقبل يرفضه حارس
-# تواريخ المستندات المالية، فيسقط الاختبار كله بلا علاقة بما يثبته.
-FUNDED_ON = clock_today() - datetime.timedelta(days=5)
-SPENT_ON = clock_today() - datetime.timedelta(days=2)
 
 
 class ApprovalBranchScopeTests(TestCase):
@@ -37,7 +33,12 @@ class ApprovalBranchScopeTests(TestCase):
         roles = seed_default_roles(self.company)
         self.branch = self.company.branches.filter(is_main=True).first()
         self.other_branch = Branch.objects.create(company=self.company, name="فرع ثانٍ")
-        create_fiscal_year(self.company, FUNDED_ON.year)
+        # تواريخ نسبية في الماضي: تاريخ ثابت في المستقبل كان يُرفض عند
+        # ترحيل حركة الخزينة (الكود يمنع التواريخ المستقبلية) فتسقط كل
+        # اختبارات الملف في setUp — وكانت ستمرّ وحدها بعد ١ يناير ٢٠٢٧
+        # بلا أي إصلاح. السنة المالية تُنشأ لسنة التاريخ نفسه.
+        self.anchor_date = timezone.localdate() - datetime.timedelta(days=3)
+        create_fiscal_year(self.company, self.anchor_date.year)
         self.admin = User.objects.create_user(
             username="admin", password="x", role=User.Role.ADMIN, company=self.company, branch=self.branch
         )
@@ -73,7 +74,7 @@ class ApprovalBranchScopeTests(TestCase):
             treasury_account=treasury,
             kind=TreasuryTransaction.Kind.RECEIPT,
             amount=Decimal("50000"),
-            transaction_date=FUNDED_ON,
+            transaction_date=self.anchor_date,
             description=f"تمويل {name}",
             branch=branch,
         )
@@ -85,7 +86,7 @@ class ApprovalBranchScopeTests(TestCase):
             treasury_account=treasury,
             kind=TreasuryTransaction.Kind.PAYMENT,
             amount=Decimal("100"),
-            transaction_date=SPENT_ON,
+            transaction_date=self.anchor_date,
             description="مصروف",
             counterpart_account=get_account(self.company, "6000"),
             branch=treasury.branch,

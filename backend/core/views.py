@@ -977,6 +977,9 @@ class CompanyViewSet(viewsets.ModelViewSet):
         إضافية تُفتح لعرضه.
         """
         company = self.get_object()
+        # الشعار في ترويسة كل مستند لكل الفروع: تغييره إجراء على كيان
+        # الشركة، فلا يكفيه core:manage من دور فرعي (تقرير 16 ديسمبر، ٦/٥).
+        assert_company_wide_admin(request.user, company, action="تعديل شعار الشركة")
         if request.method == "DELETE":
             if company.logo:
                 company.logo.delete(save=True)

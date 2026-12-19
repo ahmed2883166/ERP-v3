@@ -344,6 +344,11 @@ def reset_cache() -> None:
 
 RENEWAL_HINT = "راجع مزوّد البرنامج لتجديد الترخيص أو لتركيب ترخيص جديد."
 
+# أسباب ليست «ترخيصًا غير سارٍ» بل **عطلًا في الفحص نفسه**: تعذّر التحقق من
+# الترخيص، أو تعذّر قراءة ملفه. الخلط بينها وبين الترخيص المنتهي كان يجعل
+# العميل يظن أن ترخيصه انتهى وهو عطل — أو يجدد ترخيصًا سليمًا بلا سبب.
+FAULT_REASONS = frozenset({"error", "unreadable"})
+
 _REASON_MESSAGES = {
     "expired": "انتهى الترخيص",
     "missing": "لا يوجد ترخيص على هذا الجهاز",
@@ -351,7 +356,33 @@ _REASON_MESSAGES = {
     "signature": "توقيع الترخيص غير صحيح",
     "machine": "الترخيص مرتبط بجهاز آخر",
     "clock": "ساعة الجهاز عادت للخلف — فُرض وضع القراءة فقط",
+    # بلا مسار ملف: الرسالة تصل إلى العميل، ومسار الترخيص على السيرفر
+    # معلومة داخلية لا تُعرض.
+    "unreadable": "تعذّر قراءة ملف الترخيص على هذا السيرفر",
+    "error": "تعذّر التحقق من الترخيص بسبب عطل فني",
 }
+
+FAULT_MESSAGE = (
+    "تعذّر التحقق من الترخيص بسبب عطل فني في الخادم — هذا عطل، وليس رفضًا لصلاحية "
+    "الترخيص. البرنامج يعمل بوضع القراءة فقط حتى يُصلَح العطل، والنسخ الاحتياطي "
+    "والاسترجاع مسموحان."
+)
+
+
+def reason_code(status: dict) -> str:
+    """كود الرد: «ترخيص غير سارٍ» أم «عطل أثناء فحصه» — لا خلط بينهما."""
+    if status.get("ok"):
+        return "ok"
+    if status.get("reason") in FAULT_REASONS:
+        return "license_check_unavailable"
+    return "license_read_only"
+
+
+def display_message(status: dict) -> str:
+    """رسالة الرد للعميل: رسالة العطل صريحة، ورسالة الترخيص كما هي."""
+    if status.get("reason") in FAULT_REASONS:
+        return FAULT_MESSAGE
+    return status.get("message") or _REASON_MESSAGES.get(status.get("reason"), "الترخيص غير سليم")
 
 
 def status_payload(*, force: bool = False) -> dict:
@@ -369,6 +400,9 @@ def status_payload(*, force: bool = False) -> dict:
             message = f"الترخيص ساري حتى {expires} — باقٍ {days_left} يومًا. {RENEWAL_HINT}"
         else:
             message = f"الترخيص ساري حتى {expires}." if expires else "الترخيص ساري."
+    elif status["reason"] in FAULT_REASONS:
+        # عطل أثناء الفحص ليس ترخيصًا منتهيًا: لا نصيحة تجديد هنا.
+        message = FAULT_MESSAGE
     else:
         head = _REASON_MESSAGES.get(status["reason"], status.get("message") or "الترخيص غير سليم")
         if status["reason"] == "expired" and expires:
@@ -378,6 +412,9 @@ def status_payload(*, force: bool = False) -> dict:
         "ok": status["ok"],
         "read_only": status["read_only"],
         "reason": status["reason"],
+        # التمييز الذي يطلبه العميل والمشغّل: ترخيص أم عطل.
+        "code": reason_code(status),
+        "fault": status["reason"] in FAULT_REASONS,
         "expires": expires,
         "days_left": days_left,
         "message": message,
@@ -421,11 +458,13 @@ def _wants_json(request: HttpRequest) -> bool:
 
 def read_only_response(request: HttpRequest, status: dict) -> HttpResponse:
     """ردّ منع الكتابة في وضع القراءة فقط: 403 برسالة عربية."""
+    code = reason_code(status)
+    message = display_message(status)
     if _wants_json(request):
         response = JsonResponse(
             {
-                "detail": status["message"],
-                "code": "license_read_only",
+                "detail": message,
+                "code": code,
                 "reason": status["reason"],
                 "read_only": True,
             },
@@ -433,11 +472,13 @@ def read_only_response(request: HttpRequest, status: dict) -> HttpResponse:
             json_dumps_params={"ensure_ascii": False},
         )
     else:
-        page = _REJECT_PAGE.format(message=escape(status["message"]), reason=escape(status["reason"]))
+        page = _REJECT_PAGE.format(message=escape(message), reason=escape(status["reason"]))
         response = HttpResponse(page, status=403, content_type="text/html; charset=utf-8")
     response["Cache-Control"] = "no-store"
     response["X-License-Mode"] = "read-only"
     response["X-License-Reason"] = status["reason"]
+    # الكود نفسه في الترويسة: الواجهة والمراقبة تقرآن الفرق بلا جسم الرد.
+    response["X-License-Code"] = code
     return response
 
 
@@ -472,4 +513,5 @@ class LicenseGateMiddleware:
         # الترويسة تجعل الواجهة تعرض شريط «قراءة فقط» بلا مسار إضافي.
         response["X-License-Mode"] = "read-only"
         response["X-License-Reason"] = status["reason"]
+        response["X-License-Code"] = reason_code(status)
         return response

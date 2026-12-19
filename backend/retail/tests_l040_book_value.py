@@ -43,6 +43,8 @@ class BookValueTests(TestCase):
         cls.warehouse_b = Warehouse.objects.create(company=cls.company, branch=cls.branch, code="B", name="مخزن ب")
 
     def _product(self, sku, method="AVG"):
+        # ``method`` كان يُمرَّر ولا يُستخدم، فكل منتجات الملف كانت FIFO
+        # (افتراضي الموديل) رغم أسماء AVG — فتستهلك الطبقات لا المتوسط.
         return Product.objects.create(
             company=self.company,
             name=f"صنف {sku}",
@@ -68,7 +70,9 @@ class BookValueTests(TestCase):
 
     def test_consuming_every_unit_one_by_one_leaves_no_residue(self):
         product = self._product("BV-AVG")
-        self._receive(product, "3", "100")
+        # ٣ وحدات بـ١٠٠ إجمالًا: متوسط ٣٣٫٣٣٣٣ وكل صرف ٣٣٫٣٣ — الحالة التي
+        # تترك قرشًا معلّقًا قبل L-040.
+        self._receive(product, "3", Decimal("100") / 3)
         self.assertEqual(self._stock(product).book_value, Decimal("100.00"))
         totals = []
         for _ in range(3):
@@ -106,7 +110,7 @@ class BookValueTests(TestCase):
 
     def test_partial_transfer_moves_the_value_and_leaves_the_rest(self):
         product = self._product("BV-TR")
-        self._receive(product, "3", "100")
+        self._receive(product, "3", Decimal("100") / 3)
         total = transfer_stock(
             company=self.company,
             from_branch=self.branch,
@@ -184,7 +188,7 @@ class BookValueReconciliationScenarioTests(TestCase):
         if cls.branch2 is None:
             from core.models import Branch
 
-            cls.branch2 = Branch.objects.create(company=cls.company, name="فرع ب", code="B2")
+            cls.branch2 = Branch.objects.create(company=cls.company, name="فرع ب")
         cls.supplier = create_supplier_with_opening(company=cls.company, name="مورد", opening_balance=0)
         cls.customer = create_customer_with_opening(company=cls.company, name="عميل", opening_balance=0)
 

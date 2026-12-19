@@ -438,6 +438,47 @@ CONTROL_ACCOUNT_CODES = {
 _DEFAULT_CHART_KINDS = {code: kind for code, _name, kind in DEFAULT_CHART}
 
 
+# الربط الافتراضي لحسابات إعدادات المحاسبة: كود الحساب في الدليل الافتراضي.
+# البذر يملأ الربط الفارغ فقط، ولا يُنشئ حسابًا ولا يعدّل الشجرة، وربط
+# اختاره المحاسب بنفسه يبقى كما هو.
+DEFAULT_ACCOUNT_MAPPINGS = {
+    "unbilled_revenue_account": "4010",
+    "unbilled_receivable_account": "1230",
+    "transport_cost_account": "6100",
+    "owner_payable_account": "2000",
+    "accrued_expense_account": "2120",
+    "trip_expense_account": "6100",
+}
+
+
+def seed_default_account_mappings(company: Company):
+    """ربط حسابات المحاسبة بحسابات الدليل الافتراضي — الروابط الفارغة وحدها.
+
+    شركة جديدة تبدأ قادرة على تسليم بوليصة وترحيل مصروف رحلة بلا خطوة
+    إعداد يدوية، والربط يُقرأ بالكود من دليل الشركة نفسه فلا يُنشأ حساب.
+    الحساب الغائب أو غير النشط أو ذو نوع مختلف يُترك بلا ربط، فتظهر فجوته
+    في شاشة «ربط الحسابات المحاسبية» برسالة تسمّي الحساب الناقص.
+    """
+    from .models import AccountingSettings
+
+    accounts = {row.code: row for row in ChartOfAccount.objects.filter(company=company)}
+    settings_row, _ = AccountingSettings.objects.get_or_create(company=company)
+    changed = []
+    for field, code in DEFAULT_ACCOUNT_MAPPINGS.items():
+        if getattr(settings_row, f"{field}_id", None) is not None:
+            continue
+        account = accounts.get(code)
+        if account is None or not account.is_active:
+            continue
+        if account.kind != AccountingSettings.EXPECTED_KINDS[field]:
+            continue
+        setattr(settings_row, field, account)
+        changed.append(field)
+    if changed:
+        settings_row.save(update_fields=[*changed, "updated_at"])
+    return changed
+
+
 def control_account_reason(account) -> str | None:
     """سبب اعتبار حساب الشركة رقابيًا، أو None إن لم يكن رقابيًا.
 
@@ -469,6 +510,9 @@ def seed_default_chart(company: Company):
         if code not in existing
     ]
     ChartOfAccount.objects.bulk_create(to_create)
+    # الربط الافتراضي يُبذر مع الدليل: الشركة تبدأ قادرة على الترحيل بلا
+    # خطوة إعداد يدوية، وشاشة الربط تبقى للتغيير والتصحيح.
+    seed_default_account_mappings(company)
     # خريطة الزكاة تُبذر بعد الدليل: لا تُبذر إلا إذا كان الدليل مطابقًا
     # تمامًا للدليل الافتراضي (راجع integrations.services.seed_zakat_roles)،
     # فلا تُخمّن دورًا لحساب في دليل مخصص.

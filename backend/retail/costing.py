@@ -868,9 +868,15 @@ def _consume_detail(
         total = quantity * unit
 
     total = total.quantize(CENT, rounding=ROUND_HALF_UP)
-    if method == "AVG" and stock.quantity == quantity and stock.book_value != total:
+    residue = stock.book_value - total
+    if stock.quantity == quantity and residue != 0 and (method == "AVG" or abs(residue) <= CENT):
         # L-040: نفاد الرصيد — يُصرف ما تبقّى في القيمة الدفترية بالضبط
-        # فيُصفّى فرق تقريب المتوسط بدل أن يبقى قرشًا معلّقًا.
+        # فيُصفّى فرق التقريب بدل أن يبقى معلّقًا. كان مقتصرًا على AVG،
+        # فمسار FIFO كان يصرف 869.99 لبضاعة قيمتها 870.00: القرش يختفي
+        # من 1200 بلا أن يدخل تكلفة المبيعات. التصفية هنا في مكان واحد
+        # معلن، وعلى البند الأخير نفسه (فيتبعها العكس بدقة).
+        # لغير AVG تُقصَر على فرق التقريب (قرش واحد) حتى لا تُخفى فروق
+        # حقيقية في مسارات التحويل/التسليم التي تبني قيمتها بنفسها.
         total = stock.book_value
         if chunks:
             chunks[-1]["unit_cost"] = (
@@ -880,7 +886,14 @@ def _consume_detail(
     stock.book_value = (
         Decimal("0") if stock.quantity == 0 else (stock.book_value - total).quantize(CENT, rounding=ROUND_HALF_UP)
     )
-    stock.save(update_fields=["quantity", "book_value"])
+    update_fields = ["quantity", "book_value"]
+    if method == "AVG" and stock.quantity == 0:
+        # L-040: صف مخزون صفري لا يحمل قيمة ولا متوسطًا معلّقًا. كان المتوسط
+        # القديم (107 مثلًا) يبقى على الصف بعد نفاد الكمية، فيورّث الاستلام
+        # التالي متوسطًا خاطئًا ويخالف تقارير القيمة الدفترية.
+        stock.average_cost = Decimal("0")
+        update_fields.append("average_cost")
+    stock.save(update_fields=update_fields)
     avg_unit = (total / quantity).quantize(COST4, rounding=ROUND_HALF_UP) if quantity else Decimal("0")
     _log_movement(
         company=company,

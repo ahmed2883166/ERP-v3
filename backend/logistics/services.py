@@ -47,8 +47,9 @@ from django.db import transaction
 from django.db.models import Q, Sum
 from django.utils import timezone
 
-from accounting.models import ChartOfAccount, JournalEntry
+from accounting.models import ChartOfAccount, JournalEntry, JournalLine
 from accounting.services import (
+    EFFECTIVE_STATUSES,
     branch_line_q,
     first_open_entry_date,
     effective_journal_lines,
@@ -3651,6 +3652,28 @@ def _waybill_ledger_cost(waybill, amounts) -> Decimal:
     return money(cost)
 
 
+def _waybill_unbilled_revenue_net(waybill) -> Decimal:
+    """صافي الإيراد غير المفوتر المعترف به: قيد التسليم ناقص عكسه.
+
+    الإيراد يُعترف به عند التسليم، فالبوليصة المسلَّمة ولم تُفوتر إيرادها
+    في قيد الاستحقاق لا في قيد الفاتورة. قراءة قيد الفاتورة وحدها كانت
+    تعطيها إيرادًا صفرًا وتكلفة كاملة، فيظهر ربحها سالبًا حتى تُفوتر.
+    وعند الفوترة يُعكس قيد الاستحقاق، فيعود هذا الصافي صفرًا حتى لا
+    يُحتسب الإيراد مرتين.
+
+    القيد المعكوس يبقى داخلًا في الأرصدة (اتفاق EFFECTIVE_STATUSES) وقيد
+    العكس يلغيه، فالاثنان معًا صافيهما صفر — لا يُستثنى الأصل بحالته.
+    """
+    total = ZERO
+    journal = waybill.unbilled_revenue_journal
+    if journal is not None and journal.status in EFFECTIVE_STATUSES:
+        total += money(-_entry_amount(journal, ("4",)))
+    reversal = waybill.unbilled_revenue_reversal_journal
+    if reversal is not None and reversal.status in EFFECTIVE_STATUSES:
+        total += money(-_entry_amount(reversal, ("4",)))
+    return money(total)
+
+
 def waybill_profit_report(company, *, branch=None, date_from=None, date_to=None):
     """تقرير ربح البوليصة: رقم الدفتر هو المعتمد، وربح المستند للمقارنة.
 
@@ -3671,6 +3694,8 @@ def waybill_profit_report(company, *, branch=None, date_from=None, date_to=None)
         "sales_invoice__journal_entry",
         "cost_recognition_journal",
         "owner_journal",
+        "unbilled_revenue_journal",
+        "unbilled_revenue_reversal_journal",
     )
     if branch is not None:
         waybills_qs = waybills_qs.filter(branch=branch)
@@ -3729,7 +3754,10 @@ def waybill_profit_report(company, *, branch=None, date_from=None, date_to=None)
         if waybill.status == Waybill.Status.CANCELLED:
             continue
         amounts = compute_waybill_amounts(waybill)
-        ledger_revenue = invoice_revenue.get(waybill.pk, ZERO)
+        # الإيراد المعتمد = نصيب البوليصة من فاتورتها + إيراد التسليم غير
+        # المفوتر الصافي. الاثنان لا يجتمعان: الفوترة تعكس قيد الاستحقاق.
+        unbilled_revenue = _waybill_unbilled_revenue_net(waybill)
+        ledger_revenue = money(invoice_revenue.get(waybill.pk, ZERO) + unbilled_revenue)
         # التكلفة من قيود البوليصة كلها (التسليم/الإثبات + إضافات دفعناها
         # − استرداد التسوية)، لا من قيد إثبات التكلفة وحده.
         ledger_cost = _waybill_ledger_cost(waybill, amounts)
@@ -3746,6 +3774,8 @@ def waybill_profit_report(company, *, branch=None, date_from=None, date_to=None)
                 "status": waybill.status,
                 # المعتمد: من الدفتر
                 "ledger_revenue": str(ledger_revenue),
+                # الإيراد المعترف به عند التسليم ولم تُصدر فاتورته بعد.
+                "unbilled_revenue": str(unbilled_revenue),
                 # نصيب البوليصة من مرتجعات فواتيرها: الإيراد ينقص وحده،
                 # والتكلفة والمستحق يبقيان (قرار ١٨/١٢).
                 "returns_total": str(returns_by_waybill.get(waybill.pk, ZERO)),
@@ -3764,7 +3794,8 @@ def waybill_profit_report(company, *, branch=None, date_from=None, date_to=None)
     return {
         "basis": "ledger",
         "basis_note": (
-            "الرقم المعتمد هو رقم الدفتر (قيد الفاتورة وقيد إثبات التكلفة). "
+            "الرقم المعتمد هو رقم الدفتر: إيراد التسليم غير المفوتر (حتى تُصدر الفاتورة) "
+            "أو نصيب البوليصة من فاتورتها بعد إلغاء قيد الاستحقاق، ناقصًا تكلفة قيود البوليصة. "
             "ربح البوليصة من المستند يظهر للمقارنة فقط ولا يدخل في الإجمالي المعتمد."
         ),
         "policy_note": (
@@ -3776,6 +3807,7 @@ def waybill_profit_report(company, *, branch=None, date_from=None, date_to=None)
         "rows": rows,
         "totals": {
             "ledger_revenue": str(_total("ledger_revenue")),
+            "unbilled_revenue": str(_total("unbilled_revenue")),
             "ledger_cost": str(_total("ledger_cost")),
             "ledger_profit": str(_total("ledger_profit")),
             "document_profit": str(_total("document_profit")),
@@ -3796,6 +3828,10 @@ def trip_profitability_report(company, *, branch=None, date_from=None, date_to=N
       هذه الفترة، فلا يختفي مصروف من التقرير ولا يختلف مجموع عن مجموع.
     """
     trips_qs = Trip.objects.filter(company=company).select_related("vehicle", "driver", "customer", "branch")
+    # الرحلة الملغاة لا إيراد لها: لا خدمة نُفذت ولا فاتورة. بقاؤها في
+    # التقرير كان يضيف إيرادًا لم يُكسب ويجمّل الربحية. ومصروفاتها لا
+    # تكون مرحّلة أصلًا: الإلغاء يشترط عكس المصروفات أولًا.
+    trips_qs = trips_qs.exclude(status=Trip.Status.CANCELLED)
     if branch is not None:
         trips_qs = trips_qs.filter(branch=branch)
     if date_from:
@@ -3937,6 +3973,23 @@ def trip_profitability_report(company, *, branch=None, date_from=None, date_to=N
     total_expenses = money(sum((Decimal(row["expenses_total"]) for row in by_vehicle), ZERO))
     total_distance = sum((Decimal(row["distance_km"]) for row in by_vehicle), ZERO)
     total_profit = money(total_revenue - total_expenses)
+
+    # مطابقة الدفتر: مصروفات التقرير مصدرها صفوف المصروفات المرحّلة، فمجموعها
+    # يجب أن يساوي حركة حسابات المصروف (5xxx/6xxx) في قيود مصروفات الرحلات
+    # لنفس الفترة. فرق غير صفري يعني قيدًا في الدفتر بلا صف مصروف أو العكس.
+    ledger_lines = JournalLine.objects.filter(
+        entry__company=company,
+        entry__source_type=TRIP_EXPENSE_SOURCE,
+        entry__status__in=EFFECTIVE_STATUSES,
+    ).filter(Q(account__code__startswith="5") | Q(account__code__startswith="6"))
+    if branch is not None:
+        ledger_lines = ledger_lines.filter(entry__branch=branch)
+    if date_from:
+        ledger_lines = ledger_lines.filter(entry__entry_date__gte=date_from)
+    if date_to:
+        ledger_lines = ledger_lines.filter(entry__entry_date__lte=date_to)
+    ledger_expenses = money(sum((line.debit - line.credit for line in ledger_lines), ZERO))
+
     return {
         "date_from": str(date_from) if date_from else "",
         "date_to": str(date_to) if date_to else "",
@@ -3949,6 +4002,9 @@ def trip_profitability_report(company, *, branch=None, date_from=None, date_to=N
             "margin_percent": str(_ratio(total_profit * Decimal("100"), total_revenue)) if total_revenue > 0 else None,
             "distance_km": str(total_distance),
             "cost_per_km": str(_ratio(total_expenses, total_distance)) if total_distance > 0 else None,
+            # مطابقة الدفتر
+            "ledger_expenses": str(ledger_expenses),
+            "ledger_difference": str(money(total_expenses - ledger_expenses)),
         },
         "by_trip": by_trip,
         "by_vehicle": by_vehicle,
@@ -3961,6 +4017,15 @@ def trip_profitability_report(company, *, branch=None, date_from=None, date_to=N
             "جدول «ربحية كل رحلة» وجدول «ربحية العربيات» والإجماليات كلهم على أساس الفترة: "
             "مصروفات الفترة بتاريخ المصروف، وإيراد رحلات الفترة. رحلة سابقة لها مصروف في "
             "هذه الفترة تظهر بصف بإيراد صفر وتكلفة مصروفها، فلا يختفي مصروف ولا يختلف مجموع."
+        ),
+        # أساس الإيراد: رقم إداري على مستند الرحلة (لا قيد له)، والمصروفات وحدها
+        # من الدفتر. الإيراد الدفتري للنقل يُعترف به على البوالص وفاتورة المبيعات،
+        # وتقرير ربح البوليصة هو مرجعه؛ هذا التقرير لقياس تشغيل العربية والرحلة.
+        "revenue_basis": "document",
+        "expenses_basis": "ledger",
+        "revenue_note": (
+            "إيراد الرحلة رقم إداري من مستند الرحلة (الفاتورة الضريبية تُصدر من المبيعات)، "
+            "والمصروفات من القيود المرحّلة. رحلة ملغاة لا تدخل التقرير بإيراد ولا بمصروف."
         ),
     }
 

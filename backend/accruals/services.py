@@ -943,6 +943,82 @@ def set_accrual_installments(accrual, installments, *, actor=None):
     return created
 
 
+def prepayments_aging(company, *, today=None) -> dict:
+    """أعمار المصروفات المقدمة وفصل المتداول/غير المتداول (M-009).
+
+    المتبقي على كل مقدم نشط يُوزَّع على الشهور **غير المستهلكة** فقط: الجزء
+    الذي سيُستهلك خلال ١٢ شهرًا من اليوم أصل متداول، وما بعده غير متداول،
+    والشرائح تقيس بُعد الشهر عن اليوم (٠-٣ / ٣-٦ / ٦-١٢ / أكثر من ١٢).
+    المعكوس والمكتمل خارج الحساب لأنهما ليسا أصلًا قائمًا.
+    """
+    today = today or timezone.localdate()
+    # حد الـ١٢ شهرًا: أول الشهر الذي يبعد ١٢ شهرًا عن شهر اليوم (شهر البداية
+    # يُقارن بأول يوم، فلا يدخل شهر الحد نفسه في المتداول).
+    horizon = date(today.year + (today.month - 1 + 12) // 12, (today.month - 1 + 12) % 12 + 1, 1)
+    buckets = {"0_3": ZERO, "3_6": ZERO, "6_12": ZERO, "over_12": ZERO}
+    rows = []
+    total = current_total = non_current_total = ZERO
+    for prep in Prepayment.objects.filter(company=company, status=Prepayment.Status.ACTIVE).order_by(
+        "start_month", "id"
+    ):
+        posted = {(a.year, a.month) for a in prep.amortizations.filter(status=Amortization.Status.POSTED)}
+        current = non_current = ZERO
+        months_left = 0
+        for index in range(prep.months):
+            first = prep.month_at_index(index)
+            if (first.year, first.month) in posted:
+                continue
+            amount = prep.amount_for_index(index)
+            months_left += 1
+            if first < horizon:
+                current += amount
+            else:
+                non_current += amount
+            # الشريحة ببُعد الشهر عن اليوم: متأخر (بدأ) يدخل أول شريحة.
+            distance = (first.year - today.year) * 12 + (first.month - today.month)
+            if distance <= 3:
+                buckets["0_3"] += amount
+            elif distance <= 6:
+                buckets["3_6"] += amount
+            elif distance < 12:
+                # البُعد ١٢ بالظبط غير متداول (شهر الحد)، فلا يدخل شريحة
+                # 6-12 وإلا اختلف مجموع الشرائح عن المتداول في نفس التقرير.
+                buckets["6_12"] += amount
+            else:
+                buckets["over_12"] += amount
+        remaining = current + non_current
+        rows.append(
+            {
+                "id": prep.pk,
+                "description": prep.description,
+                "start_month": str(prep.start_month),
+                "months": prep.months,
+                "months_left": months_left,
+                "remaining_balance": str(remaining.quantize(CENT)),
+                "current_amount": str(current.quantize(CENT)),
+                "non_current_amount": str(non_current.quantize(CENT)),
+            }
+        )
+        total += remaining
+        current_total += current
+        non_current_total += non_current
+    return {
+        "company": company.id,
+        "as_of": str(today),
+        "rows": rows,
+        "totals": {
+            "remaining_balance": str(total.quantize(CENT)),
+            "current_amount": str(current_total.quantize(CENT)),
+            "non_current_amount": str(non_current_total.quantize(CENT)),
+        },
+        "buckets": {key: str(value.quantize(CENT)) for key, value in buckets.items()},
+        "note_ar": (
+            "المتداول = ما سيُستهلك خلال ١٢ شهرًا من تاريخ التقرير، وغير المتداول ما بعده. "
+            "المقدمات المعكوسة والمكتملة خارج الحساب لأنها ليست أصلًا قائمًا."
+        ),
+    }
+
+
 def _prepayment_tree_codes(company, root):
     """أكواد شجرة حساب الأصل: الجذر وكل أبنائه مهما تعمّقوا — من ``parent``
     لا من بادئة الكود. حساب فرعي تحت 1300 بكود لا يبدأ بـ"1300" (مثل 1390)

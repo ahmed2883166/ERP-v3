@@ -36,6 +36,7 @@ from .serializers import (
 )
 from .services import (
     accrual_installment_rows,
+    prepayments_aging,
     prepayments_reconciliation,
     amortize_prepayment,
     pay_accrual,
@@ -248,6 +249,7 @@ class PrepaymentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
         "amortize": ("accruals", "post"),
         "schedule": READ,
         "reconciliation": READ,
+        "aging": READ,
         "reverse": ("accruals", "reverse"),
     }
 
@@ -356,6 +358,17 @@ class PrepaymentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
                 status=status.HTTP_403_FORBIDDEN,
             )
         return Response(prepayments_reconciliation(company))
+
+    @action(detail=False, methods=["get"], url_path="aging")
+    def aging(self, request):
+        """أعمار المقدمات وفصل المتداول/غير المتداول — تقرير شركة."""
+        company = self.get_company()
+        if not can_view_all_branches(request.user, company):
+            return Response(
+                {"detail": "تقرير أعمار المقدمات متاح لمن يرى كل الفروع — راجع مدير النظام."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        return Response(prepayments_aging(company))
 
     @action(detail=True, methods=["post"])
     def reverse(self, request, pk=None):

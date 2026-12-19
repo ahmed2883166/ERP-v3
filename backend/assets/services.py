@@ -3151,6 +3151,10 @@ def _historical_unit_value(asset, component, event_date):
 def _check_adjustment_date(asset, component, event_date, label):
     """رفض ما يكسر التسلسل فعلًا فقط: قبل الاقتناء/بداية إهلاك
     الوحدة، أو على/بعد استبعادها. ما عدا ذلك يُحسب تاريخيًا."""
+    # AST-3: لا حدث قيمة بتاريخ مستقبلي — اضمحلال أو إعادة تقييم مؤرخة في
+    # المستقبل كانت تُخصم/تُضاف في أرصدة اليوم قبل حدوثها.
+    if event_date > clock_today():
+        raise ValueError(f"تاريخ {label} ({event_date}) في المستقبل — لا يُسجَّل حدث قيمة بتاريخ لم يأت بعد.")
     start = asset.depreciation_start_date
     if component is not None and component.depreciation_start_date:
         start = component.depreciation_start_date
@@ -3934,6 +3938,10 @@ def create_asset_movement(
     if asset.movements.filter(status=AssetMovement.Status.OPEN).exists():
         raise ValueError("للأصل نقل مفتوح بالفعل — أكمله أو ألغه أولًا.")
     movement_date = _as_date(movement_date or clock_today(), "تاريخ النقل")
+    # AST-3: نقل بتاريخ مستقبلي كان يفتح حركة تُكمل اليوم وتغيّر فرع الأصل
+    # وأرصدة الفروع قبل وقوع النقل. تاريخ النقل لا يتجاوز اليوم.
+    if movement_date > clock_today():
+        raise ValueError(f"تاريخ النقل ({movement_date}) في المستقبل — لا يُسجَّل نقل بتاريخ لم يأت بعد.")
     if to_branch is not None and to_branch.company_id != company.id:
         raise ValueError("فرع الوجهة لا يتبع الشركة.")
     if to_employee is not None and to_employee.company_id != company.id:

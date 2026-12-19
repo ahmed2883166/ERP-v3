@@ -14,6 +14,9 @@
   دائن)، والواجهة تحسب سطر 3100 «رصيد افتتاحي» كفرق موازِن
   وتُرسله ضمن السطور؛ الخادم يرفض القيد إن لم يكن متوازنًا
   (مدين = دائن) أو إن لم يتضمن 3100.
+- الحسابات الرقابية ذات الدفاتر الفرعية (1020 صندوق النثريات،
+  1160 العهد) تُستبعد أيضًا: رصيدها الافتتاحي يُدخل من مستند
+  الصندوق/العهدة، وإدخاله هنا يترك فرقًا معلقًا في حساب الرقابة.
 - قيد افتتاحي واحد لكل نطاق: نطاق الفرع (فرع محدد) ونطاق
   الشركة (بلا فرع، للأصول/الالتزامات المشتركة مثل المقر) — لكل
   نطاق قيد واحد مرحّل بمصدر `opening_entry`، وقيد ثانٍ في النطاق
@@ -34,6 +37,10 @@ from .services import post_journal
 
 # حسابات مغطاة بتدفقات أخرى — ممنوعة في القيد الافتتاحي العام.
 EXCLUDED_OPENING_CODES = {"1100", "2000", "1000", "1010"}
+# حسابات رقابية لها دفتر فرعي بمستنداته (صندوق النثريات ١٠٢٠، العهد
+# ١١٦٠): رصيدها الافتتاحي يُدخل من صندوقه/عهدته، وإدخاله هنا يترك
+# الفرق معلقًا في حساب الرقابة بلا مستند يبرره كل السنوات.
+CONTROL_SUBLEDGER_CODES = {"1020", "1160"}
 OPENING_EQUITY_CODE = "3100"
 CENT = Decimal("0.01")
 
@@ -129,7 +136,7 @@ def opening_entry_status(company, branch=None) -> dict:
         "scope": "branch" if branch is not None else "company",
         "entries": opening_entry_entries(company),
         "branch_note_ar": "لكل فرع قيد افتتاحي مستقل، وقيود مشتركة واحدة بلا فرع (المقر) تظهر في ميزان كل الفروع فقط.",
-        "excluded_codes": sorted(EXCLUDED_OPENING_CODES | linked_codes),
+        "excluded_codes": sorted(EXCLUDED_OPENING_CODES | CONTROL_SUBLEDGER_CODES | linked_codes),
         "covered": {
             "customers_opening": str(customers_total),
             "suppliers_opening": str(suppliers_total),
@@ -181,6 +188,12 @@ def post_opening_entry(company, lines, entry_date, user=None, branch=None) -> Jo
                 f"الحساب {account.code} ({account.name_ar}) هو حساب خزينة «{treasury_name}» — "
                 "رصيده الافتتاحي يُدخل من شاشة الخزينة (رصيد افتتاحي لحساب الخزينة) لا من هنا، "
                 "وإلا رُحّل الرصيد مرتين."
+            )
+        if account.code in CONTROL_SUBLEDGER_CODES:
+            raise ValueError(
+                f"الحساب {account.code} ({account.name_ar}) حساب رقابي له دفتر فرعي "
+                "(صندوق نثريات / عهد) — رصيده الافتتاحي يُدخل من مستند الصندوق أو العهدة "
+                "نفسه، لا من القيد الافتتاحي العام، وإلا رُحّل الفرق في حساب الرقابة بلا مستند."
             )
         if account.code in EXCLUDED_OPENING_CODES:
             raise ValueError(

@@ -1301,12 +1301,39 @@ def _cheque_aging_bucket(days_late):
     return "d90_plus"
 
 
+def _cheque_open_at(cheque, as_of_date):
+    """هل كان الشيك ورقة مفتوحة في تاريخ التقرير؟
+
+    TRE-2: التقرير التاريخي لا يُقرأ من الحالة الحالية. شيك حُصّل في ٢٠٢٦
+    كان مفتوحًا في ٢٠٢٥، وشيك أُلغي بعده كان مفتوحًا قبله — والحكم من
+    الحالة الحالية كان يُدخل المحصّل والمُلغى في تقرير سنة سابقة ويُخرج
+    ما كان مفتوحًا فيها. الحكم هنا من تواريخ المستندات نفسها: تاريخ
+    الإصدار، وقيد التحصيل/الصرف (entry_date)، وقيد عكسه عند الارتداد،
+    وتاريخ إجراء الإلغاء.
+    """
+    if cheque.issue_date is not None and cheque.issue_date > as_of_date:
+        return False
+    if cheque.status == Cheque.Status.CANCELLED:
+        # بلا تاريخ إجراء (شيك قديم) لا نعرف متى أُلغي: يُستبعد من التقرير
+        # التاريخي بدل أن يُخمّن.
+        return bool(cheque.action_date and cheque.action_date > as_of_date)
+    entry = cheque.journal_entry
+    if entry is not None and entry.entry_date <= as_of_date:
+        reversal = cheque.reversal_entry
+        if reversal is None or reversal.entry_date > as_of_date:
+            return False
+    return True
+
+
 def cheque_aging(company, *, as_of_date=None, branch=None, kind=None, base_queryset=None) -> dict:
     """أعمار الشيكات المفتوحة بشرائح ومجاميع — وارد وصادر.
 
     الشريحة تُحسب من تاريخ الاستحقاق حتى تاريخ التقرير: لم يستحق، ثم
     ١–٣٠، ٣١–٦٠، ٦١–٩٠، وأكثر من ٩٠. الشيك المحصَّل والمُلغى خارج
     التقرير (أُقفل)، والمودع للتحصيل والمرتد داخلان (ورقة لم تُقبض بعد).
+
+    TRE-2: التقرير بتاريخ ماضٍ يُحسب تاريخيًا — الورقة تدخل إن كانت
+    موجودة وقتها ولم تكن مصفّاة/ملغاة وقتها — لا بحالتها اليوم.
     """
     as_of_date = as_of_date or clock_today()
     if isinstance(as_of_date, str):
@@ -1318,8 +1345,8 @@ def cheque_aging(company, *, as_of_date=None, branch=None, kind=None, base_query
         as_of_date = parsed
     # base_queryset يتيح للواجهة تمرير نفس تصفية الفروع المستخدمة في بقية
     # الشاشات (apply_branch_filter) فلا يرى مستخدم فرع شيكات غيره.
-    rows = (base_queryset if base_queryset is not None else Cheque.objects.filter(company=company)).filter(
-        status__in=CHEQUE_AGING_OPEN_STATUSES
+    rows = (base_queryset if base_queryset is not None else Cheque.objects.filter(company=company)).select_related(
+        "journal_entry", "reversal_entry"
     )
     if branch is not None:
         rows = rows.filter(branch=branch)
@@ -1339,7 +1366,9 @@ def cheque_aging(company, *, as_of_date=None, branch=None, kind=None, base_query
     }
     grand_total = zero
     open_count = 0
-    for cheque in rows.only("kind", "status", "due_date", "amount"):
+    for cheque in rows:
+        if not _cheque_open_at(cheque, as_of_date):
+            continue
         key = _cheque_aging_bucket((as_of_date - cheque.due_date).days)
         amount = cheque.amount or zero
         totals[key] += amount

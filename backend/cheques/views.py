@@ -22,20 +22,28 @@ from core.permissions import (
 from .models import Cheque
 from .serializers import (
     ChequeActionSerializer,
+    ChequeBounceFeeSerializer,
     ChequeClearSerializer,
     ChequeCreateSerializer,
     ChequeDepositSerializer,
+    ChequeReplaceSerializer,
+    ChequeReverseClearanceSerializer,
     ChequeSerializer,
     ChequeUpdateSerializer,
 )
 from .services import (
     bounce_cheque,
     cancel_cheque,
+    charge_bounce_fee,
+    cheque_aging,
     clear_cheque,
     create_cheque,
     deposit_cheque,
     due_cheques,
+    reverse_cheque_clearance,
+    revert_cheque_action,
     refresh_due_cheques,
+    replace_cheque,
 )
 from django.db import transaction
 from django.utils import timezone
@@ -90,12 +98,19 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
         "list": READ,
         "retrieve": READ,
         "due": READ,
+        "aging": READ,
         "create": ("cheques", "create"),
         "partial_update": ("cheques", "edit"),
         # الإيداع انتقال حالة بلا قيد محاسبي، فيحتاج صلاحية التعديل فقط.
         "deposit": ("cheques", "edit"),
         "clear": ("cheques", "post"),
         "bounce": ("cheques", "reverse"),
+        # الاستبدال إنشاء شيك جديد — صلاحية الإنشاء تكفي.
+        "replace": ("cheques", "create"),
+        # الرسوم صرف من الخزينة — صلاحية الترحيل.
+        "fee": ("cheques", "post"),
+        "reverse_clearance": ("cheques", "reverse"),
+        "revert_action": ("cheques", "reverse"),
         # CHQ-02: إلغاء الشيك يعكس أثره المحاسبي، فيحتاج صلاحية العكس لا التعديل.
         "cancel": ("cheques", "reverse"),
     }
@@ -255,6 +270,37 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
 
     @_service_error
     @action(detail=True, methods=["post"])
+    def reverse_clearance(self, request, pk=None):
+        """عكس تحصيل شيك محصَّل لتصحيح خطأ — بلا تسجيل ارتداد."""
+        cheque = self.get_object()
+        data = _validated(ChequeReverseClearanceSerializer, request)
+        cheque = reverse_cheque_clearance(
+            cheque,
+            user=request.user,
+            active_branch=self.get_active_branch(),
+            reason=data["reason"],
+            restore_status=data.get("restore_status") or None,
+            action_date=data.get("action_date"),
+        )
+        return Response(ChequeSerializer(cheque).data)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def revert_action(self, request, pk=None):
+        """عكس إلغاء/إيداع/ارتداد قبل التحصيل — بسبب مكتوب."""
+        cheque = self.get_object()
+        data = _validated(ChequeActionSerializer, request)
+        cheque = revert_cheque_action(
+            cheque,
+            user=request.user,
+            active_branch=self.get_active_branch(),
+            reason=data["reason"],
+            action_date=data.get("cancel_date") or data.get("bounce_date"),
+        )
+        return Response(ChequeSerializer(cheque).data)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):
         """إلغاء شيك: سبب مكتوب وتاريخ إجراء (الافتراضي اليوم)."""
         cheque = self.get_object()
@@ -267,6 +313,60 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
             cancel_date=data.get("cancel_date"),
         )
         return Response(ChequeSerializer(cheque).data)
+
+    @_service_error
+    @action(detail=False, methods=["get"])
+    def aging(self, request):
+        """أعمار الشيكات المفتوحة بشرائح ومجاميع (وارد/صادر)."""
+        kind = request.query_params.get("kind") or None
+        if kind and kind not in (Cheque.Kind.RECEIVED, Cheque.Kind.ISSUED):
+            return Response({"detail": "نوع الشيك غير معروف."}, status=status.HTTP_400_BAD_REQUEST)
+        company = self.get_company()
+        # نفس تصفية الفروع المستخدمة في الشيكات والمستحق: لا يرى مستخدم
+        # فرع شيكات فرع آخر في التقرير.
+        base = self.apply_branch_filter(Cheque.objects.filter(company=company)) if company else None
+        report = cheque_aging(
+            company,
+            as_of_date=request.query_params.get("as_of") or None,
+            kind=kind,
+            base_queryset=base,
+        )
+        return Response(report)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def fee(self, request, pk=None):
+        """رسوم ارتداد يخصمها البنك: صرف من الخزينة على حساب مصروف."""
+        cheque = self.get_object()
+        data = _validated(ChequeBounceFeeSerializer, request)
+        movement = charge_bounce_fee(
+            cheque,
+            user=request.user,
+            active_branch=self.get_active_branch(),
+            **data,
+        )
+        return Response(
+            {
+                "transaction": movement.pk,
+                "journal_entry": movement.journal_entry_id,
+                "amount": str(movement.amount),
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def replace(self, request, pk=None):
+        """استبدال شيك مرتد بورقة جديدة مرتبطة به في الملاحظات."""
+        cheque = self.get_object()
+        data = _validated(ChequeReplaceSerializer, request)
+        replacement = replace_cheque(
+            cheque,
+            user=request.user,
+            active_branch=self.get_active_branch(),
+            **data,
+        )
+        return Response(ChequeSerializer(replacement).data, status=status.HTTP_201_CREATED)
 
     def _due_page(self, request):
         """صفحة نتيجة «مستحق»: (page, page_size) من نفس حدود تصفح المشروع."""

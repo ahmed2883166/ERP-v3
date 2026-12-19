@@ -140,7 +140,14 @@ class ChequeDueReportTests(ChequeActionsBase):
         self.assertIn(cheque.pk, list(buckets["under_collection_overdue"].values_list("pk", flat=True)))
         # يبقى في خانة «المودع للتحصيل» كما كان، وبلا احتساب مزدوج في «متأخر».
         self.assertIn(cheque.pk, list(buckets["under_collection"].values_list("pk", flat=True)))
-        self.assertNotIn(cheque.pk, list(buckets["overdue"].values_list("pk", flat=True)))
+        # القرار (M-016): «المتأخر» يضم المودع المتأخر، والخانة الجزئية
+        # «منها» لا زيادة عليها — فلا احتساب مزدوج داخل المتأخر. التست لسه
+        # بيقيس نفس المقصود: الشيك لا يختفي من التقرير، ولا يُحتسب مرتين.
+        self.assertIn(cheque.pk, list(buckets["overdue"].values_list("pk", flat=True)))
+        self.assertEqual(
+            len(set(buckets["overdue"].values_list("pk", flat=True))),
+            len(list(buckets["overdue"].values_list("pk", flat=True))),
+        )
 
     def test_deposited_not_yet_due_absent_from_overdue_bucket(self):
         cheque = self._cheque(number="CH-FUTURE", due_in_days=10)

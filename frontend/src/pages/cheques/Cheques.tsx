@@ -215,16 +215,27 @@ export default function ChequesPage() {
 
   const runAction = async (
     cheque: Cheque,
-    actionName: "deposit" | "clear" | "bounce" | "cancel",
+    actionName: "deposit" | "clear" | "bounce" | "cancel" | "reverse_clearance" | "revert_action",
     confirmText: string,
   ) => {
     if (!window.confirm(confirmText)) return;
     // الارتداد والإلغاء إجراءان يغيّران مصير ورقة الدفع: سبب مكتوب إلزامي
     // (الخادم يرفضهما بلا سبب، فلا يُرسَل طلب سيرفض).
     let reason = "";
-    if (actionName === "bounce" || actionName === "cancel") {
+    if (
+      actionName === "bounce" ||
+      actionName === "cancel" ||
+      actionName === "reverse_clearance" ||
+      actionName === "revert_action"
+    ) {
       const entered = window.prompt(
-        actionName === "bounce" ? "سبب ارتداد الشيك (مطلوب):" : "سبب إلغاء الشيك (مطلوب):",
+        actionName === "bounce"
+          ? "سبب ارتداد الشيك (مطلوب):"
+          : actionName === "cancel"
+            ? "سبب إلغاء الشيك (مطلوب):"
+            : actionName === "revert_action"
+              ? "سبب عكس الإجراء (مطلوب):"
+              : "سبب عكس التحصيل (مطلوب — تصحيح خطأ، لا ارتداد):",
       );
       if (entered === null) return;
       reason = entered.trim();
@@ -252,7 +263,11 @@ export default function ChequesPage() {
           ? `تم تحصيل/صرف الشيك ${cheque.cheque_number} (قيد ${updated.journal_entry_number ?? ""}).`
           : actionName === "bounce"
             ? `ارتد الشيك ${cheque.cheque_number}.`
-            : `أُلغي الشيك ${cheque.cheque_number}.`,
+            : actionName === "reverse_clearance"
+              ? `عُكس تحصيل الشيك ${cheque.cheque_number} وعاد للانتظار (بلا تسجيل ارتداد).`
+              : actionName === "revert_action"
+                ? `عُكس إجراء الشيك ${cheque.cheque_number} ورجع لحالته السابقة.`
+                : `أُلغي الشيك ${cheque.cheque_number}.`,
       );
       reload();
     } catch (e) {
@@ -682,7 +697,23 @@ export default function ChequesPage() {
                           </Button>
                         </>
                       )}
+                      {(c.status === "UNDER_COLLECTION" ||
+                        c.status === "CANCELLED" ||
+                        // المرتد بعد تحصيل له قيد عكس: مساره عكس الارتداد لا عكس الإجراء.
+                        (c.status === "BOUNCED" && !c.reversal_entry_number)) && (
+                        <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canBounce} onClick={() =>
+                            runAction(
+                              c,
+                              "revert_action",
+                              `عكس إجراء الشيك ${c.cheque_number}؟ يرجّعه لحالته السابقة (انتظار الاستحقاق) بلا قيد محاسبي، بسبب مكتوب.`,
+                            )
+                          }
+                        >
+                          عكس الإجراء
+                        </Button>
+                      )}
                       {c.status === "CLEARED" && (
+                        <>
                         <Button variant="outline-danger" size="sm" type="button" disabled={busy || !canBounce} onClick={() =>
                             runAction(
                               c,
@@ -693,6 +724,17 @@ export default function ChequesPage() {
                         >
                           ارتداد
                         </Button>
+                          <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canBounce} onClick={() =>
+                              runAction(
+                                c,
+                                "reverse_clearance",
+                                `عكس تحصيل الشيك ${c.cheque_number} لتصحيح خطأ؟ سيُعكَس القيد وتعود الذمة والأعمار كما كانت، والشيك لا يُسجَّل مرتدًا.`,
+                              )
+                            }
+                          >
+                            عكس التحصيل
+                          </Button>
+                        </>
                       )}
                       </RowActions>
                     </td>

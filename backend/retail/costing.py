@@ -880,7 +880,15 @@ def _consume_detail(
     stock.book_value = (
         Decimal("0") if stock.quantity == 0 else (stock.book_value - total).quantize(CENT, rounding=ROUND_HALF_UP)
     )
-    stock.save(update_fields=["quantity", "book_value"])
+    update_fields = ["quantity", "book_value"]
+    if method == "AVG" and stock.quantity == 0:
+        # L-040: مسار الصرف التفصيلي كان يُصفّر القيمة الدفترية عند النفاد
+        # ويترك متوسط التكلفة على آخر رقم (١٠٧ لرصيد صفري)، بخلاف مسار
+        # الصرف المجمّع الذي يُصفّره. رصيد صفري بمتوسط ١٠٧ يقرأه أي تقرير
+        # أو تخفيض NRV لاحق كأن للصف قيمة — يُصفَّر هنا كذلك.
+        stock.average_cost = Decimal("0")
+        update_fields.append("average_cost")
+    stock.save(update_fields=update_fields)
     avg_unit = (total / quantity).quantize(COST4, rounding=ROUND_HALF_UP) if quantity else Decimal("0")
     _log_movement(
         company=company,

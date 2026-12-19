@@ -12,6 +12,7 @@ from decimal import Decimal
 
 from harness import (
     D,
+    make_adjustment,
     TODAY,
     batch_qty,
     journal_balanced,
@@ -154,9 +155,7 @@ def s08_adjustment_gain_with_explicit_cost(ctx, ck):
 
     product = ctx.product()
     ctx.receive(product, 10, 50)
-    adjustment = StockAdjustment.objects.create(
-        company=ctx.company, branch=ctx.branch, adjustment_date=TODAY(), reason_kind="CORRECTION", created_by=ctx.user
-    )
+    adjustment = make_adjustment(ctx)
     line = StockAdjustmentLine.objects.create(
         adjustment=adjustment, product=product, system_quantity=D("10"), counted_quantity=D("12"), unit_cost=D("50")
     )
@@ -177,9 +176,7 @@ def s09_adjustment_gain_without_cost_is_refused(ctx, ck):
     from retail.services import post_stock_adjustment
 
     product = ctx.product()
-    adjustment = StockAdjustment.objects.create(
-        company=ctx.company, branch=ctx.branch, adjustment_date=TODAY(), reason_kind="CORRECTION", created_by=ctx.user
-    )
+    adjustment = make_adjustment(ctx)
     StockAdjustmentLine.objects.create(
         adjustment=adjustment, product=product, system_quantity=D("0"), counted_quantity=D("5")
     )

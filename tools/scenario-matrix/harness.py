@@ -244,6 +244,16 @@ def journal_balanced(ctx, source_type, source_id):
     return debit == credit, f"مدين {debit} / دائن {credit}"
 
 
+def make_adjustment(ctx, *, reason="CORRECTION"):
+    """تسوية مخزون — تمرر reason_kind فقط لو الحقل موجود على هذا الرأس."""
+    from retail.models import StockAdjustment
+
+    kwargs = dict(company=ctx.company, branch=ctx.branch, adjustment_date=TODAY(), created_by=ctx.user)
+    if any(f.name == "reason_kind" for f in StockAdjustment._meta.get_fields()):
+        kwargs["reason_kind"] = reason
+    return StockAdjustment.objects.create(**kwargs)
+
+
 def run_one(fn, tag):
     """يشغّل سيناريو داخل معاملة تُلغى، ويرجع الفحوص."""
     from django.db import transaction

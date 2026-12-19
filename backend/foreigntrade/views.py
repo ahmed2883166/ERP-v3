@@ -284,7 +284,7 @@ class ShipmentLineViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelV
         instance.delete()
 
 
-class ShipmentCostViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class ShipmentCostViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = ShipmentCost.objects.select_related("shipment").all()
     serializer_class = ShipmentCostSerializer
     filter_backends = [SearchFilter]

@@ -470,7 +470,10 @@ class ShipmentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeria
     def update(self, instance, validated_data):
         from .models import Waybill
 
-        if Waybill.objects.filter(shipment=instance).exists():
+        # البوليصة الملغاة لا تُقفل الشحنة: الإلغاء يُفرج الواقعة، والبوليصة
+        # الملغاة لا تحمل إيرادًا ولا تكلفة — إبقاؤها قفلًا يمنع تصحيح الشحنة
+        # أو إصدار بوليصة جديدة لها بلا أي مستند يمنع.
+        if Waybill.objects.filter(shipment=instance).exclude(status=Waybill.Status.CANCELLED).exists():
             changed = [
                 field
                 for field in self.WAYBILL_COPIED_FIELDS

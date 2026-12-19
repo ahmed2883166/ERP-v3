@@ -80,6 +80,10 @@ export default function BackupPage() {
   const secondaryHealth = health.secondary;
   const schedulerHealth = health.scheduler;
   const isSystemAdmin = canManage && Boolean(st?.system_admin);
+  // حزمة النسخة: هل تشمل المرفقات والمفاتيح والترخيص؟ النسخة كانت pg_dump
+  // وحده، والعميل يفتحها بعد الاستعادة فيجد المستندات مفقودة — التحذير
+  // هنا بالنص الذي يرسله الخادم، لا سطر مبهم.
+  const pkg = st?.package ?? null;
   // الخادم (BackupDownloadView / AutoBackupDownloadView) يشترط backup:download
   // كمان: مشرف عام بلا الصلاحية كان يرى الأزرار ويأخذ 403.
   const canHandleFullBackup =
@@ -500,6 +504,21 @@ export default function BackupPage() {
             )}
           </Card>
 
+          {pkg && !pkg.complete ? (
+            <Notice tone="danger">
+              <strong>تحذير: النسخة الحالية غير مكتملة.</strong>
+              <div className="small" style={{ whiteSpace: "pre-line", marginTop: "0.35rem" }}>
+                {pkg.warning || pkg.missing.join("\n")}
+              </div>
+              <div className="small" style={{ marginTop: "0.35rem" }}>{pkg.backup_key_note}</div>
+            </Notice>
+          ) : pkg ? (
+            <Notice tone="warning">
+              النسخة تشمل قاعدة البيانات والمرفقات ({pkg.media.files} ملف) والمفاتيح والترخيص.{" "}
+              {pkg.backup_key_note}
+            </Notice>
+          ) : null}
+
           <Card title="النسخ المجدولة">
             <p className="muted">
               جدول يأخذ نسخة تلقائية في الوقت الذي تختاره، ويحتفظ بآخر عدد
@@ -672,6 +691,17 @@ export default function BackupPage() {
                             النسخة الثانية: {r.secondary_status === "OK" ? "ناجحة" : "فاشلة"}
                             {r.secondary_error ? ` — ${r.secondary_error}` : ""}
                           </div>
+                        ) : null}
+                        {r.package ? (
+                          r.package.complete ? (
+                            <div className="muted small">
+                              الحزمة كاملة: قاعدة البيانات + المرفقات + المفاتيح + الترخيص
+                            </div>
+                          ) : (
+                            <div className="small" style={{ color: "#b42318" }}>
+                              الحزمة ناقصة: {r.package.missing.join(" | ")}
+                            </div>
+                          )
                         ) : null}
                       </td>
                       <td className="nowrap">{fmtDateTimeDMY(r.started_at)}</td>

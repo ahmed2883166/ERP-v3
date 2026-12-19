@@ -90,6 +90,9 @@ class BackupScheduleSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
 
 class BackupRunSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     status_display = serializers.CharField(source="get_status_display", read_only=True)
+    # محتوى الحزمة (قاعدة/مرفقات/مفاتيح/ترخيص) وما غاب منها: من السطر
+    # الثاني في ملف بصمة النسخة بجوارها — بلا فك تشفير.
+    package = serializers.SerializerMethodField()
     # اسم الملف ونص الخطأ الخام (بمسارات الوجهة الثانية) بيانات إدارة:
     # تُعرض لمدير النسخ على مستوى الشركة وحده، لا لأي حامل backup:view.
     filename = serializers.SerializerMethodField()
@@ -109,6 +112,13 @@ class BackupRunSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeri
             return ""
         return obj.secondary_error if _company_wide(self) else SAFE_SECONDARY_ERROR
 
+    def get_package(self, obj):
+        if not obj.filename or not _company_wide(self):
+            return None
+        from .services import backup_dir, read_backup_package_info
+
+        return read_backup_package_info(backup_dir() / obj.filename)
+
     class Meta:
         model = BackupRun
         fields = [
@@ -123,6 +133,7 @@ class BackupRunSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeri
             "attempts",
             "secondary_status",
             "secondary_error",
+            "package",
             "started_at",
             "finished_at",
         ]

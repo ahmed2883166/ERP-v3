@@ -221,6 +221,18 @@ def _post_cost_variance_journal(
             {"account": variance, "branch": branch, "debit": magnitude, "credit": Decimal("0")},
             {"account": inventory, "branch": branch, "debit": Decimal("0"), "credit": magnitude},
         ]
+    from accounting.models import JournalEntry
+
+    # معرّف مميّز لكل قيد فرق: مستند ببندين لنفس الصنف (تحويل متعدد
+    # البنود) كان يولّد قيدين بنفس source_id، فيتخطى العكس أحدهما
+    # ويفلت فرقه بلا عكس. الأول يبقى بالصيغة القديمة (توافقًا مع
+    # القيود القائمة)، والتالي يأخذ لاحقة #2 وهكذا.
+    base = f"{source_type}:{source_id}:{product.pk}"
+    candidate = base[:64]
+    suffix = 1
+    while JournalEntry.objects.filter(company=company, source_type="stock_cost_variance", source_id=candidate).exists():
+        suffix += 1
+        candidate = base[:60] + f"#{suffix}"
     entry = post_journal(
         company=company,
         entry_date=entry_date or timezone.localdate(),
@@ -228,7 +240,7 @@ def _post_cost_variance_journal(
             f"فرق تكلفة صرف {product.name}: {quantity} × {unit_cost} مقابل قيمة مخزون فعلية أقل بمقدار {magnitude}"
         ),
         source_type="stock_cost_variance",
-        source_id=f"{source_type}:{source_id}:{product.pk}"[:64],
+        source_id=candidate,
         lines=lines,
         created_by=created_by,
         branch=branch,

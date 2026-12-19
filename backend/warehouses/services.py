@@ -203,18 +203,26 @@ def _adopt_legacy_stock(company, branch, warehouse):
             )
             continue
         before_quantity = legacy.quantity
-        before_average = target.average_cost
+        # متوسط الصفين «الفعلي» لا الخام: رصيد قديم غير مهيأ قيمته سعر
+        # الشراء (_avg_unit_cost)، وقراءته صفرًا كانت تمحو قيمة المخزون
+        # عند الدمج (٢٠٠٠ تصير ١٠٠٠) بلا أي قيد.
+        from retail.costing import _avg_unit_cost
+
+        before_average = _avg_unit_cost(target, target.product)
+        legacy_average = _avg_unit_cost(legacy, legacy.product)
         total_qty = target.quantity + legacy.quantity
         if total_qty > 0:
             target.average_cost = (
-                (target.quantity * target.average_cost + legacy.quantity * legacy.average_cost) / total_qty
+                (target.quantity * before_average + legacy.quantity * legacy_average) / total_qty
             ).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
         target.quantity = total_qty
         # علامة «المتوسط مهيأ» تنتقل مع الدمج: صفر مهيأ (مخزون خُفّض إلى
         # الصفر) ليس «غير مهيأ» — بلا نقلها يعود _avg_unit_cost() لسعر
         # الشراء بدل الصفر فتُقرأ تكلفة مخزون غير صحيحة. نفس أسلوب مسار
         # الدمج في هجرة 0028: any(row.average_cost_initialized ...).
-        target.average_cost_initialized = target.average_cost_initialized or legacy.average_cost_initialized
+        # المتوسط صار محسوبًا من رقمين فعليين، فالعلم يُضبط: بلا ذلك يعود
+        # المحرك لسعر الشراء ويتجاهل الدمج.
+        target.average_cost_initialized = True
         target.save(update_fields=["quantity", "average_cost", "average_cost_initialized"])
         _log_legacy_adoption(
             company=company,
@@ -483,6 +491,9 @@ def post_warehouse_transfer(
     )
 
     total_all = Decimal("0")
+    # تكلفة كل بند على حدة: قيد التحويل بين الفرعين يُقيَّد على حساب
+    # مخزون كل صنف، لا على حساب واحد بمبلغ مجمّع.
+    line_totals = []
     reversal_source = None
     reversal_line_costs = {}
     reversal_variance = {}
@@ -509,7 +520,9 @@ def post_warehouse_transfer(
             company=transfer.company, source_type="stock_cost_variance", source_id__startswith=prefix
         ):
             try:
-                product_id = int(entry.source_id.rsplit(":", 1)[-1])
+                # لاحقة #2 تميّز قيد فرق ثانٍ لنفس الصنف في نفس المستند؛
+                # معرّف الصنف يبقى المقطع الأخير قبلها.
+                product_id = int(entry.source_id.rsplit(":", 1)[-1].split("#", 1)[0])
             except (TypeError, ValueError):
                 continue
             net = sum(
@@ -641,16 +654,42 @@ def post_warehouse_transfer(
             line.save(update_fields=["unit_cost", "source_layer_dates"])
         else:
             line.save(update_fields=["unit_cost"])
+        line_totals.append((line.product, total))
         total_all += total
     if cross_branch and total_all > 0:
-        from accounting.services import get_account, get_or_create_account, post_journal
+        from accounting.services import get_or_create_account, post_journal
+        from retail.accounts import ProductAccountResolver
 
-        account = get_account(transfer.company, "1200")
+        amount = total_all.quantize(CENT, rounding=ROUND_HALF_UP)
+        # حساب مخزون الصنف من المحلّل (فئة/صنف) لا 1200 الثابت: منتج
+        # بفئة لها حساب مخزون خاص كان يُقيَّد على 1200 فيختلّ رصيد
+        # فئته في الدفتر عن قيمة طبقاته.
+        resolver = ProductAccountResolver(transfer.company)
+        # فرق التقريب (قرش) يُحمَّل على أكبر بند حتى يساوي مجموع سطور
+        # المخزون المبلغ المرحّل تمامًا فيبقى القيد متوازنًا.
+        inventory_entries = list(line_totals)
+        inventory_sum = sum((value for _product, value in inventory_entries), Decimal("0")).quantize(CENT)
+        residual = amount - inventory_sum
+        if residual != 0 and inventory_entries:
+            index = max(range(len(inventory_entries)), key=lambda i: inventory_entries[i][1])
+            product, value = inventory_entries[index]
+            inventory_entries[index] = (product, value + residual)
+        inventory_lines = resolver.lines(
+            inventory_entries,
+            field="inventory_account",
+            side="debit",
+            branch=transfer.to_warehouse.branch,
+        )
+        inventory_lines += resolver.lines(
+            inventory_entries,
+            field="inventory_account",
+            side="credit",
+            branch=transfer.from_warehouse.branch,
+        )
         # جاري بين الفروع (1900): بلا هذا الحساب كان الفرع المرسل يفقد
         # أصلًا بلا مقابل (ميزانيته غير متوازنة) والمستلم يكتسب أصلًا
         # بلا مقابل — نفس قيد تحويل المخزون بين الفرعين (A10).
         clearing = get_or_create_account(transfer.company, "1900")
-        amount = total_all.quantize(CENT, rounding=ROUND_HALF_UP)
         post_journal(
             company=transfer.company,
             entry_date=transfer.transfer_date,
@@ -658,13 +697,8 @@ def post_warehouse_transfer(
             source_type="warehouse_transfer",
             source_id=transfer.number,
             created_by=created_by,
-            lines=[
-                {
-                    "account": account,
-                    "branch": transfer.to_warehouse.branch,
-                    "debit": amount,
-                    "credit": Decimal("0"),
-                },
+            lines=inventory_lines
+            + [
                 {
                     "account": clearing,
                     "branch": transfer.to_warehouse.branch,
@@ -676,12 +710,6 @@ def post_warehouse_transfer(
                     "branch": transfer.from_warehouse.branch,
                     "debit": amount,
                     "credit": Decimal("0"),
-                },
-                {
-                    "account": account,
-                    "branch": transfer.from_warehouse.branch,
-                    "debit": Decimal("0"),
-                    "credit": amount,
                 },
             ],
         )

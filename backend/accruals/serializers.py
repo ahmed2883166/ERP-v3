@@ -256,12 +256,8 @@ class PrepaymentCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Se
     )
     treasury_account = serializers.PrimaryKeyRelatedField(queryset=TreasuryAccount.objects.all())
     # المورّد والعملة اختياريان: بلا عملة = عملة الشركة.
-    supplier = serializers.PrimaryKeyRelatedField(
-        queryset=Supplier.objects.all(), required=False, allow_null=True
-    )
-    currency = serializers.PrimaryKeyRelatedField(
-        queryset=Currency.objects.all(), required=False, allow_null=True
-    )
+    supplier = serializers.PrimaryKeyRelatedField(queryset=Supplier.objects.all(), required=False, allow_null=True)
+    currency = serializers.PrimaryKeyRelatedField(queryset=Currency.objects.all(), required=False, allow_null=True)
     # العمود decimal(15,2): max_digits=18 كان يمرّر مبالغ تتجاوز سعة العمود
     # فتصل لقاعدة البيانات وتخرج 500 بدل رسالة تحقق.
     total_amount = serializers.DecimalField(

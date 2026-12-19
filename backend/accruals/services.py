@@ -453,6 +453,8 @@ def record_prepayment(
     created_by=None,
     branch=None,
     ledger_account=None,
+    supplier=None,
+    currency=None,
     idempotency_key="",
 ) -> Prepayment:
     """تسجيل مصروف مقدم: مدين 1300 / دائن الخزينة (عبر حركة صرف)."""
@@ -466,6 +468,16 @@ def record_prepayment(
     if months < 1 or months > 120:
         raise ValidationError("عدد الشهور يجب أن يكون بين 1 و 120.")
     _validate_expense_account(company, expense_account)
+    if supplier is not None and getattr(supplier, "company_id", None) != company.pk:
+        raise ValidationError("المورّد لا ينتمي إلى هذه الشركة.")
+    # عملة غير عملة الشركة تحتاج سعر تحويل يُمرَّر للدفتر؛ ومسار الخزينة لا
+    # يحمل عملة ولا سعرًا، فالقيد كان يُرحَّل بالرقم كما هو (12,000 دولار
+    # تصبح 12,000 جنيهًا). رفض صريح أفضل من رقم غلط في الأستاذ.
+    if currency is not None and currency.pk != company.currency_id:
+        raise ValidationError(
+            "المصروف المقدم بعملة غير عملة الشركة يحتاج سعر تحويل — غير مدعوم بعد. "
+            "سجّله بعملة الشركة، أو انتظر دعم تحويل العملات."
+        )
     _validate_treasury_account(company, treasury_account)
     _assert_treasury_branch(treasury_account, branch)
     if not description or not str(description).strip():
@@ -511,6 +523,8 @@ def record_prepayment(
         treasury_account=treasury_account,
         record_transaction=txn,
         created_by=created_by,
+        supplier=supplier,
+        currency=currency or company.currency,
         idempotency_key=(idempotency_key or "").strip(),
     )
     log_action(

@@ -224,6 +224,25 @@ class Prepayment(models.Model):
         verbose_name="حساب الدليل",
         related_name="prepayment_ledger_accounts",
     )
+    # المورّد والعملة: مرجع خارجي على المقدم لمطابقة كشف المورد ومعرفة عملة
+    # الالتزام. فارغان للسجلات القديمة (بلا هجرة بيانات)، وعملة فارغة = عملة
+    # الشركة. لا تحويل عملات هنا — القيد يُرحَّل بمبلغ المستند كما هو.
+    supplier = models.ForeignKey(
+        "partners.Supplier",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="المورّد",
+        related_name="prepayments",
+    )
+    currency = models.ForeignKey(
+        "core.Currency",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="العملة",
+        related_name="prepayments",
+    )
     total_amount = models.DecimalField("إجمالي المبلغ المقدم", **MONEY)
     months = models.PositiveIntegerField("عدد الشهور")
     start_month = models.DateField("شهر البداية (أول يوم في الشهر)")

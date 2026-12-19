@@ -5,8 +5,10 @@ from decimal import Decimal
 from rest_framework import serializers
 
 from accounting.models import ChartOfAccount
+from core.models import Currency
 from cost_centers.models import CostCenter
 from core.serializers import BlankableDateField, CompanyScopedRelatedFieldsMixin
+from partners.models import Supplier
 from treasury.models import TreasuryAccount
 
 from .models import Accrual, AccrualInstallment, AccrualPayment, Amortization, Prepayment
@@ -132,6 +134,9 @@ class PrepaymentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
     amortizations = AmortizationSerializer(many=True, read_only=True)
     ledger_account_code = serializers.SerializerMethodField()
     ledger_account_name = serializers.SerializerMethodField()
+    supplier_name = serializers.CharField(source="supplier.name", read_only=True, default=None)
+    # الصفوف القديمة (قبل الهجرة) بلا عملة: تُعرض بعملة الشركة بدل حقل فاضٍ.
+    currency_code = serializers.SerializerMethodField()
 
     class Meta:
         model = Prepayment
@@ -151,6 +156,10 @@ class PrepaymentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
             "start_month",
             "record_date",
             "treasury_account",
+            "supplier",
+            "supplier_name",
+            "currency",
+            "currency_code",
             "record_transaction",
             "status",
             "monthly_amount",
@@ -164,6 +173,12 @@ class PrepaymentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
 
     def get_ledger_account_code(self, obj):
         return obj.ledger_account.code if obj.ledger_account_id else PREPAID_ROOT
+
+    def get_currency_code(self, obj):
+        # الصفوف القديمة (قبل الهجرة) بلا عملة: تُعرض بعملة الشركة.
+        if obj.currency_id:
+            return obj.currency.code
+        return obj.company.currency.code if obj.company_id else None
 
     def get_ledger_account_name(self, obj):
         return obj.ledger_account.name_ar if obj.ledger_account_id else "مصروفات مدفوعة مقدمًا"
@@ -240,6 +255,13 @@ class PrepaymentCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Se
         queryset=ChartOfAccount.objects.all(), required=False, allow_null=True
     )
     treasury_account = serializers.PrimaryKeyRelatedField(queryset=TreasuryAccount.objects.all())
+    # المورّد والعملة اختياريان: بلا عملة = عملة الشركة.
+    supplier = serializers.PrimaryKeyRelatedField(
+        queryset=Supplier.objects.all(), required=False, allow_null=True
+    )
+    currency = serializers.PrimaryKeyRelatedField(
+        queryset=Currency.objects.all(), required=False, allow_null=True
+    )
     # العمود decimal(15,2): max_digits=18 كان يمرّر مبالغ تتجاوز سعة العمود
     # فتصل لقاعدة البيانات وتخرج 500 بدل رسالة تحقق.
     total_amount = serializers.DecimalField(

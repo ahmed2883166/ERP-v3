@@ -167,14 +167,16 @@ function Get-PgServerVersion {
 }
 
 function Assert-PgVersionSupported {
-    <# البرنامج يعمل على PostgreSQL 19 (docker-compose والنسخ الاحتياطي) #>
-    param([int]$MinimumMajor = 19)
+    <# الحد الأدنى 16: الأرضية في الكود 15 (nulls_distinct) وDjango 6.1 يشترط 15+،
+       لكن 16 هي النسخة التي تحقّق عليها مسار التثبيت على ويندوز — لا نشترط ما لم نختبره.
+       التنزيل الموصى به يبقى الأحدث. #>
+    param([int]$MinimumMajor = 16)
     $version = Get-PgServerVersion
     $major = 0
     if ($version -match '^(\d+)') { $major = [int]$Matches[1] }
     if ($major -lt $MinimumMajor) {
-        throw ("إصدار PostgreSQL المثبّت هو $version، والبرنامج يحتاج PostgreSQL $MinimumMajor. " +
-               "ثبّت PostgreSQL $MinimumMajor من https://www.enterprisedb.com/downloads/postgres-postgresql-downloads ثم أعد المحاولة.")
+        throw ("إصدار PostgreSQL المثبّت هو $version، والبرنامج يحتاج PostgreSQL $MinimumMajor أو أحدث. " +
+               "نزّل الأحدث من https://www.enterprisedb.com/downloads/postgres-postgresql-downloads ثم أعد المحاولة.")
     }
     return $version
 }

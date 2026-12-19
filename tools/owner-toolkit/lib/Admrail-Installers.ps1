@@ -19,7 +19,7 @@ $script:MinimumPythonVersion   = "3.12"
 $script:PythonInstallerVersion = "3.12.10"   # آخر إصدار 3.12 فيه مثبّت ويندوز رسمي (بعدها إصدارات أمنية بلا مثبّتات)
 $script:MinimumNodeVersion     = "18.0"
 $script:NodeFallbackVersion    = "v26.15.0"  # يُستخدم لو تعذّر قراءة قائمة إصدارات Node (بلا إنترنت)
-$script:MinimumPostgresMajor   = 19
+$script:MinimumPostgresMajor   = 16
 
 $script:PythonDownloadBase  = "https://www.python.org/ftp/python"
 $script:NodeDownloadBase    = "https://nodejs.org/dist"
@@ -132,7 +132,8 @@ function Get-PostgresInstallDecision {
         return [pscustomobject]@{
             Action = "Manual"
             Reason = ("الموجود PostgreSQL " + $MajorVersion + " والبرنامج يحتاج " + $script:MinimumPostgresMajor +
-                      ". لن تُثبَّت نسخة ثانية تلقائيًا — القرار لك: رقِّ النسخة، أو اضبط خادمًا آخر، أو اتركها إن كنت تعرف ما تفعل.")
+                      " أو أحدث (الحد الأدنى هو النسخة التي تحقّق عليها مسار التثبيت على ويندوز). " +
+                      "لن تُثبَّت نسخة ثانية تلقائيًا — القرار لك: رقِّ النسخة، أو اضبط خادمًا آخر، أو اتركها إن كنت تعرف ما تفعل.")
         }
     }
     return [pscustomobject]@{ Action = "Use"; Reason = ("PostgreSQL " + $MajorVersion + " موجود — سيُستخدم كما هو بلا تثبيت.") }

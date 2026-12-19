@@ -26,6 +26,13 @@ ACTIONABLE = (
     "تشغيل: manage.py migrate. الهجرة لم تُطبَّق ولم تُسجَّل، ولم يُنشأ أي قيد ناقص."
 )
 
+ACTIONABLE_NOT_AVAILABLE = (
+    "امتداد PostgreSQL «btree_gist» مش متاح في النسخة المثبتة (%s) — النسخة دي "
+    "مش فيها contrib. ثبّت نسخة PostgreSQL كاملة (مثبّت EDB الرسمي بيشحن contrib) "
+    "أو أضِف حِزمة contrib، ثم أعد تشغيل: manage.py migrate. الهجرة لم تُطبَّق ولم "
+    "تُسجَّل، ولم يُنشأ أي قيد ناقص."
+)
+
 MISSING_AFTER = (
     "امتداد btree_gist لم يُنشأ بعد محاولة إنشائه، فقيد منع التداخل لن يعمل. "
     "الهجرة أُلغيت بالكامل. نفّذ CREATE EXTENSION btree_gist بصلاحية مدير ثم أعد "
@@ -37,6 +44,24 @@ def _extension_installed():
     with connection.cursor() as cursor:
         cursor.execute("SELECT 1 FROM pg_extension WHERE extname = %s", ["btree_gist"])
         return cursor.fetchone() is not None
+
+
+def _extension_available():
+    """هل ملفات الامتداد موجودة في النسخة المثبتة أصلًا؟ (contrib)
+
+    غير سؤال الصلاحية تمامًا: نسخة بلا contrib ما ينفعش معاها صلاحية، والرسالة
+    لازم تقول للعميل إن المشكلة في نسخة PostgreSQL نفسها.
+    """
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT 1 FROM pg_available_extensions WHERE name = %s", ["btree_gist"])
+        return cursor.fetchone() is not None
+
+
+def _server_version_text():
+    with connection.cursor() as cursor:
+        cursor.execute("SHOW server_version")
+        row = cursor.fetchone()
+    return str(row[0]) if row else "?"
 
 
 def _current_role_can_create_extension():
@@ -55,6 +80,11 @@ def _current_role_can_create_extension():
 def precheck(apps, schema_editor):
     if _extension_installed():
         return
+    # التوافر قبل الصلاحية: عميل بنسخة بلا contrib لازم يقرا «ثبّت نسخة كاملة»،
+    # وعميل عنده الملفات والدور مش مسموح له يقرا «ادّي الصلاحية». رسالة واحدة
+    # للاتنين بتسيب العميل التاني قدام خطأ Postgres خام أو نصيحة غلط.
+    if not _extension_available():
+        raise RuntimeError(ACTIONABLE_NOT_AVAILABLE % (_server_version_text(),))
     role, can_create = _current_role_can_create_extension()
     if can_create:
         return

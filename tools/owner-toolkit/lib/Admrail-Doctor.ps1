@@ -91,8 +91,8 @@ function Get-ErpDoctorReport {
                 Add-Check "اتصال قاعدة البيانات" "OK" ("قاعدة " + $check.Database + " — PostgreSQL " + $check.ServerVersion + " — " + $check.Size + " — " + $check.Tables + " جدولًا")
                 $serverMajor = 0
                 if ("$($check.ServerVersion)" -match '^(\d+)') { $serverMajor = [int]$Matches[1] }
-                if ($serverMajor -gt 0 -and $serverMajor -lt 19) {
-                    Add-Check "إصدار PostgreSQL" "FAIL" ("الخادم " + $check.ServerVersion + " والبرنامج يحتاج 19.") ("ثبّت PostgreSQL 19 من " + $script:DownloadLinks.PostgreSQL)
+                if ($serverMajor -gt 0 -and $serverMajor -lt 16) {
+                    Add-Check "إصدار PostgreSQL" "FAIL" ("الخادم " + $check.ServerVersion + " والبرنامج يحتاج 16 أو أحدث.") ("نزّل PostgreSQL الأحدث من " + $script:DownloadLinks.PostgreSQL)
                 } else {
                     Add-Check "إصدار PostgreSQL" "OK" ([string]$check.ServerVersion)
                 }

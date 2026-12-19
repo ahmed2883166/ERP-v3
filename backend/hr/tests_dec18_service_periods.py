@@ -425,7 +425,7 @@ class BtreeGistExtensionTests(HrTestBase):
         try:
             with connection.cursor() as cursor:
                 cursor.execute("SET ROLE erp_migrator_test")
-            with mock.patch.object(migration, "_extension_installed", return_value=False):
+            with mock.patch.object(migration, "_extension_installed", return_value=False), mock.patch.object(migration, "_extension_available", return_value=True):
                 with self.assertRaises(RuntimeError) as caught:
                     migration.precheck(django_apps, None)
             message = str(caught.exception)
@@ -438,11 +438,28 @@ class BtreeGistExtensionTests(HrTestBase):
                 cursor.execute("DROP ROLE IF EXISTS erp_migrator_test")
                 cursor.execute("GRANT CREATE ON DATABASE %s TO PUBLIC" % connection.settings_dict["NAME"])
 
+    def test_missing_contrib_gets_an_actionable_message(self):
+        """نسخة PostgreSQL بلا contrib: رسالة تقول المشكلة في النسخة، لا في الصلاحية."""
+        import importlib
+
+        migration = importlib.import_module("hr.migrations.0027_btree_gist")
+        with (
+            mock.patch.object(migration, "_extension_installed", return_value=False),
+            mock.patch.object(migration, "_extension_available", return_value=False),
+        ):
+            with self.assertRaises(RuntimeError) as caught:
+                migration.precheck(django_apps, None)
+        message = str(caught.exception)
+        self.assertIn("contrib", message)
+        self.assertIn("btree_gist", message)
+        self.assertIn("manage.py migrate", message)
+        self.assertNotIn("صلاحية CREATE", message)
+
     def test_a_superuser_without_the_extension_passes_the_precheck(self):
         import importlib
 
         migration = importlib.import_module("hr.migrations.0027_btree_gist")
-        with mock.patch.object(migration, "_extension_installed", return_value=False):
+        with mock.patch.object(migration, "_extension_installed", return_value=False), mock.patch.object(migration, "_extension_available", return_value=True):
             migration.precheck(django_apps, None)  # لا يرمي: المدير يملك CREATE
 
     def test_a_non_superuser_that_owns_the_database_passes_the_precheck(self):
@@ -501,7 +518,7 @@ class BtreeGistExtensionTests(HrTestBase):
                 # فحص rolsuper بكرة، هيشوف false هنا ويرمي — وده اللي
                 # التست موجود عشانه.
                 with (
-                    mock.patch.object(migration, "_extension_installed", return_value=False),
+                    mock.patch.object(migration, "_extension_installed", return_value=False), mock.patch.object(migration, "_extension_available", return_value=True),
                     mock.patch.object(migration, "connection", owned),
                 ):
                     migration.precheck(django_apps, None)

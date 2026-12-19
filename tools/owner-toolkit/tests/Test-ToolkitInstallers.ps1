@@ -66,8 +66,10 @@ try {
 
     Write-Host "4) قرار PostgreSQL: لا تثبيت تلقائي"
     Check "غير موجود -> يدوي" { (Get-PostgresInstallDecision -MajorVersion 0).Action -eq "Manual" }
-    Check "17 -> يدوي بلا تثبيت" { (Get-PostgresInstallDecision -MajorVersion 17).Action -eq "Manual" }
-    Check "رسالة 17 تذكر 19" { (Get-PostgresInstallDecision -MajorVersion 17).Reason -match "19" }
+    Check "15 -> يدوي بلا تثبيت (أقدم من الحد الأدنى)" { (Get-PostgresInstallDecision -MajorVersion 15).Action -eq "Manual" }
+    Check "رسالة 15 تذكر 16" { (Get-PostgresInstallDecision -MajorVersion 15).Reason -match "16" }
+    Check "16 -> استخدم الموجود (الحد الأدنى)" { (Get-PostgresInstallDecision -MajorVersion 16).Action -eq "Use" }
+    Check "17 -> استخدم الموجود (لا حد أدنى 19)" { (Get-PostgresInstallDecision -MajorVersion 17).Action -eq "Use" }
     Check "19 -> استخدم الموجود" { (Get-PostgresInstallDecision -MajorVersion 19).Action -eq "Use" }
     Check "20 -> استخدم الموجود" { (Get-PostgresInstallDecision -MajorVersion 20).Action -eq "Use" }
     Check "خادم آخر -> بلا تثبيت" { (Get-PostgresInstallDecision -MajorVersion 0 -RemoteConfigured $true -RemoteHost "db.lan:5432").Action -eq "Remote" }
@@ -103,7 +105,7 @@ try {
     Check "يختار أول إصدار LTS" { (Get-NodeLtsVersion -Index $ltsIndex) -eq "v26.15.0" }
     Check "بلا قائمة -> النسخة الاحتياطية" { (Get-NodeLtsVersion -Index $null) -eq $script:NodeFallbackVersion }
     $pgInfo = Get-PostgresDownloadInfo
-    Check "PostgreSQL المطلوب 19" { $pgInfo.MinimumMajor -eq 19 }
+    Check "PostgreSQL المطلوب 16" { $pgInfo.MinimumMajor -eq 16 }
     Check "رابط مباشر لـPostgreSQL 19" { $pgInfo.DirectUrl -match "postgresql-19\.0-.*windows-x64\.exe$" }
     Check "رابط بصمة PostgreSQL" { $pgInfo.ChecksumUrl -match "sha256$" }
 

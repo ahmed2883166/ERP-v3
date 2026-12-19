@@ -25,7 +25,7 @@ Windows 10/11 only. The toolkit now installs what it can itself:
 | --- | --- |
 | Python 3.12+ | **Automatic.** Downloads the official python.org installer, checks its Authenticode signature, installs it silently per user (`InstallAllUsers=0 PrependPath=1 Include_pip=1`), verifies `pip`, repairs it with `ensurepip` when needed. |
 | Node.js LTS | **Automatic.** Downloads the official Windows archive, verifies the published SHA256, unpacks it into the toolkit's own `runtime` folder and adds it to the user PATH. No admin rights, no Windows Installer, no reboot. |
-| PostgreSQL 19 | **Detected, never installed.** The toolkit finds the local service, version, port and `bin` folder and uses them as-is. A remote server can be configured instead, after a real connection test. |
+| PostgreSQL 16+ (newest recommended for download) | **Detected, never installed.** The toolkit finds the local service, version, port and `bin` folder and uses them as-is. A remote server can be configured instead, after a real connection test. |
 
 If an older Python is present, 3.12 is installed beside it and the old one is
 left untouched. If PostgreSQL is older than 19, the toolkit says so, gives a

@@ -1007,6 +1007,7 @@ def consume_stock_at_cost(
     entry_date=None,
     layer_source=None,
     movement_date=None,
+    return_breakdown=False,
 ) -> Decimal:
     """صرف كمية بتكلفة وحدة محددة (عجز تشغيلة بعينها) — يعيد الإجمالي.
 
@@ -1025,6 +1026,11 @@ def consume_stock_at_cost(
     movement_date = movement_date or entry_date
     quantity = Decimal(str(quantity))
     unit_cost = Decimal(str(unit_cost))
+    # تفصيل الشرائح بنفس شكل ``consume_stock_detail`` بالحرف
+    # ({layer_id, warehouse_id, quantity, unit_cost[, batch_id]}) حتى يقرأ
+    # العكس شكلًا واحدًا مهما كان مسار الصرف. بلا هذا التفصيل كان عجز
+    # التشغيلة يُصرف بلا أثر قابل للعكس، فيُرفض عكس التسوية نهائيًا.
+    chunks: list = []
     if quantity <= 0:
         raise ValueError("كمية الصرف يجب أن تكون أكبر من صفر.")
     if unit_cost < 0:
@@ -1070,6 +1076,15 @@ def consume_stock_at_cost(
                 break
             take = min(layer.quantity, remaining)
             removed_value += take * layer.unit_cost
+            chunk = {
+                "layer_id": layer.pk,
+                "warehouse_id": layer.warehouse_id,
+                "quantity": take,
+                "unit_cost": layer.unit_cost,
+            }
+            if layer.batch_id is not None:
+                chunk["batch_id"] = layer.batch_id
+            chunks.append(chunk)
             layer.quantity -= take
             layer.save(update_fields=["quantity"])
             remaining -= take
@@ -1084,6 +1099,14 @@ def consume_stock_at_cost(
                 stock_quantity=stock.quantity,
                 layered_quantity=layered_before,
                 uncovered=remaining,
+            )
+            chunks.append(
+                {
+                    "layer_id": None,
+                    "warehouse_id": resolved.pk if resolved else None,
+                    "quantity": remaining,
+                    "unit_cost": product.purchase_price,
+                }
             )
             removed_value += remaining * product.purchase_price
         diff = total - removed_value.quantize(CENT, rounding=ROUND_HALF_UP)
@@ -1140,6 +1163,28 @@ def consume_stock_at_cost(
             created_by=created_by,
             entry_date=entry_date,
         )
+    if not chunks:
+        # AVG/STD: لا طبقات تُفكَّك، فالشريحة الواحدة تكفي للعكس (الكمية
+        # والمخزن وتكلفة الوحدة الفعلية المصروفة).
+        chunks.append(
+            {
+                "layer_id": None,
+                "warehouse_id": resolved.pk if resolved else None,
+                "quantity": quantity,
+                "unit_cost": (total / quantity).quantize(COST4, rounding=ROUND_HALF_UP),
+            }
+        )
+    if return_breakdown:
+        return total, [
+            {
+                "layer_id": chunk["layer_id"],
+                "warehouse_id": chunk["warehouse_id"],
+                "quantity": str(chunk["quantity"]),
+                "unit_cost": str(chunk["unit_cost"]),
+                **({"batch_id": chunk["batch_id"]} if chunk.get("batch_id") is not None else {}),
+            }
+            for chunk in chunks
+        ]
     return total
 
 

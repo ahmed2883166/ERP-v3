@@ -6074,7 +6074,11 @@ def post_stock_adjustment(
             # مع بقاء الطبقات/المتوسط والأستاذ متسقين؛ تشغيلة قديمة
             # بلا تكلفة محفوظة تبقى على صرف الطريقة المعتاد.
             if locked_batch is not None and locked_batch.unit_cost > 0:
-                cogs = consume_stock_at_cost(
+                # التفصيل مطلوب هنا كمان: عجز التشغيلة كان يُصرف بلا
+                # consumed_breakdown، فيرفض العكس التسوية نهائيًا برسالة
+                # «بلا تفصيل شرائح محفوظ» — بينما نفس التسوية بلا مخزن
+                # صريح تتعكس عاديًا. سلوك غير متسق حسب اختيار المستخدم.
+                cogs, breakdown = consume_stock_at_cost(
                     company=adjustment.company,
                     branch=adjustment.branch,
                     product=line.product,
@@ -6088,7 +6092,9 @@ def post_stock_adjustment(
                     location=location,
                     entry_date=adjustment.adjustment_date,
                     movement_date=adjustment.adjustment_date,
+                    return_breakdown=True,
                 )
+                line.consumed_breakdown = breakdown
             else:
                 # تفصيل الشرائح محفوظ على البند: بدونه لا يمكن عكس العجز
                 # بدقة (M-089) — العكس بلا تفصيل يرجع من أقدم طبقة.

@@ -128,7 +128,7 @@ class WipDataMigrationTests(ServicesBase):
             status=JE.Status.DRAFT
         )
 
-        migration = import_module("services.migrations.0004_service_wip_reclass")
+        migration = import_module("services.migrations.0006_service_wip_reclass")
         migration._reclassify_open_orders(django_apps, None)
         self.assertEqual(_gl(self.company, "1240"), Decimal("100.00"))
         self.assertEqual(_gl(self.company, "5000"), Decimal("0.00"))

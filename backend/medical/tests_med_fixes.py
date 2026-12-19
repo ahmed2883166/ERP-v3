@@ -84,7 +84,9 @@ class ConcurrentAppointmentTests(TransactionTestCase):
                     {
                         "patient": self.patient.pk,
                         "doctor": self.doctor.pk,
-                        "appointment_date": "2026-12-05T10:00:00Z",
+                        # موعد نسبي في المستقبل القريب: تاريخ مثبت صار ماضيًا فرفض
+                        # الخادم الطلبين قبل أن يصل الاختبار إلى التزامن أصلًا.
+                        "appointment_date": (timezone.now() + timezone.timedelta(days=7)).isoformat(),
                         "duration_minutes": "30",
                     },
                     format="json",

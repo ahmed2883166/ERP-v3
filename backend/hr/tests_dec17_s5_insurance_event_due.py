@@ -9,6 +9,8 @@
 import datetime
 from decimal import Decimal
 
+from django.test import override_settings
+
 from hr.models import EmployeeInsuranceEvent, PayrollResult
 from hr.services import record_insurance_event, sync_insurance_state
 from hr.tests import HrTestBase
@@ -18,6 +20,10 @@ SUSPEND = EmployeeInsuranceEvent.Action.SUSPEND
 WAGE_CHANGE = EmployeeInsuranceEvent.Action.WAGE_CHANGE
 
 
+# ساعة مثبتة قبل يناير ٢٠٢٧: السيناريو كله «اليوم ديسمبر ٢٠٢٦ والحدث يستحق داخل
+# دورة يناير». على الساعة الافتراضية (نهاية ٢٠٢٧) صار الحدث ماضيًا فطُبّق لحظة
+# تسجيله، فسقط شرط «لم يحل بعد» — التثبيت يعيد للاختبار معناه لا يغيّر السلوك.
+@override_settings(TEST_TODAY=datetime.date(2026, 12, 31))
 class DueInsuranceEventTests(HrTestBase):
     def test_suspend_due_within_the_cycle_applies_at_calculation(self):
         employee = self._employee(insured=True, insurance_wage="30000")

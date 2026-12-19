@@ -823,11 +823,15 @@ def create_visit_invoice(
             notes=notes,
             created_by=user,
         )
+    # نسبة التغطية تُلتقط على كل بند وقت الإنشاء (M-080): بند قديم بلا
+    # نسبة يرجع لنسبة المريض عند الترحيل.
+    patient_pct = visit.patient.insurance_coverage_pct
     VisitInvoiceLine.objects.create(
         invoice=invoice,
         kind=VisitInvoiceLine.Kind.EXAMINATION,
         description="رسوم الكشف",
         amount=examination_fee,
+        insurance_coverage_pct=patient_pct,
     )
     # سياسة الفوترة: المحاسبة عند تنفيذ الفحص لا عند طلبه — تُفوتر
     # الفحوصات ذات النتيجة الجاهزة فقط؛ المطلوب ولم تظهر نتيجته بعد
@@ -841,6 +845,7 @@ def create_visit_invoice(
             description=f"{order.get_kind_display()} — {order.test_name}",
             amount=_money(order.price),
             lab_order=order,
+            insurance_coverage_pct=patient_pct,
         )
     rx = getattr(visit, "prescription", None)
     if rx is not None:
@@ -855,6 +860,7 @@ def create_visit_invoice(
                 description=f"{line.medicine_name} × {line.quantity}",
                 amount=price,
                 prescription_line=line,
+                insurance_coverage_pct=patient_pct,
             )
     apply_visit_invoice_adjustments(invoice, adjustments)
     return invoice
@@ -917,15 +923,35 @@ def post_visit_invoice(invoice_id, *, company, actor=None) -> VisitInvoice:
     )
     assign_number(invoice, "medical_invoice_counter", "MINV")
     patient = invoice.visit.patient
-    pct = patient.insurance_coverage_pct or Decimal("0")
+    default_pct = patient.insurance_coverage_pct or Decimal("0")
     # لقطة التأمين وقت الفاتورة (M-077): المطالبة تُقدَّم لاحقًا، وقد يتغيّر
     # تأمين المريض في الفترة بينهما.
     insurance_company = (patient.insurance_company or "").strip()
     insurance_policy_number = (patient.insurance_policy_number or "").strip()
-    if pct < 0 or pct > 100:
+    if default_pct < 0 or default_pct > 100:
         raise ValueError("نسبة تغطية التأمين يجب أن تكون بين 0 و 100.")
-    insurance_share = _money(total * pct / Decimal("100"))
+    # M-080: الحصة تُحسب لكل بند بنسبته هو، لا بنسبة واحدة على الإجمالي.
+    # بند بلا نسبة (فاتورة قديمة) يرجع لنسبة المريض.
+    lines_total_for_pct = invoice_lines_total(invoice)
+    insurance_on_lines = Decimal("0")
+    for line in invoice.lines.all():
+        line_pct = line.insurance_coverage_pct
+        line_pct = default_pct if line_pct is None else line_pct
+        if line_pct < 0 or line_pct > 100:
+            raise ValueError("نسبة تغطية التأمين على البند يجب أن تكون بين 0 و 100.")
+        insurance_on_lines += _money(Decimal(str(line.amount)) * line_pct / Decimal("100"))
+    # الإضافات والخصومات على مستوى الفاتورة تُوزَّع بنسبة التغطية المرجّحة
+    # للبنود (لا بنسبة المريض وحدها)، فيبقى سلوك الفواتير أحادية النسبة كما
+    # كان: الإجمالي × النسبة.
+    blended = (
+        _money(insurance_on_lines * Decimal("100") / lines_total_for_pct) if lines_total_for_pct > 0 else default_pct
+    )
+    insurance_share = _money(
+        insurance_on_lines + _money((invoice.adjustments_total + invoice.tax_total) * blended / Decimal("100"))
+    )
     patient_share = _money(total - insurance_share)
+    # نسبة مجمّعة للعرض فقط (الحصة على الإجمالي).
+    pct = _money(insurance_share * Decimal("100") / total) if total > 0 else Decimal("0")
     accounts = _accounts(invoice.company)
     lines = [
         {"account": accounts["revenue"], "debit": Decimal("0"), "credit": lines_total},

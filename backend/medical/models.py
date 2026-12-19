@@ -490,6 +490,17 @@ class VisitInvoiceLine(models.Model):
     kind = models.CharField("النوع", max_length=12, choices=Kind.choices)
     description = models.CharField("البيان", max_length=255)
     amount = models.DecimalField("المبلغ", **MONEY, default=Decimal("0"))
+    # M-080: نسبة تغطية التأمين لهذا البند على حدة (كشف 80%، تجميل 0%).
+    # فارغة = تُؤخذ من نسبة المريض وقت الترحيل (بند قديم أو بند لم تُحدَّد
+    # نسبته)، فلا يتغير سلوك الفواتير القديمة.
+    insurance_coverage_pct = models.DecimalField(
+        "نسبة تغطية التأمين للبند %",
+        max_digits=5,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        default=None,
+    )
     lab_order = models.ForeignKey(
         LabOrder,
         on_delete=models.PROTECT,

@@ -447,6 +447,7 @@ class VisitInvoiceLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
             "kind",
             "description",
             "amount",
+            "insurance_coverage_pct",
             "lab_order",
             "prescription_line",
         ]

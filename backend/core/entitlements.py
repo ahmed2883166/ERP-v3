@@ -37,9 +37,16 @@ def enforcement_on() -> bool:
     """هل فحص الترخيص مفعّل؟ (مفتاح صريح، لا علاقة له بـDEBUG).
 
     الاختبارات تتخطاه مثل بوابة الطلبات، وتفعّله صراحةً بـoverride_settings.
+    داخل حزمة عميل (`ERP_CLIENT_PACKAGE=1`، يضبطه ملف التشغيل) الفحص مفعّل
+    دائمًا: `.env` ملك العميل، فلا `LICENSE_ENFORCEMENT=off` فيه يفتح إنشاء
+    الشركات والأنشطة بلا حدود.
     """
     if getattr(settings, "TESTING", False):
         return False
+    from .license_gate import client_package
+
+    if client_package():
+        return True
     return bool(getattr(settings, "LICENSE_ENFORCEMENT", False))
 
 

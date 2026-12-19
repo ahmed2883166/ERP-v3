@@ -10,6 +10,7 @@ from importlib.util import find_spec
 from django.contrib import admin
 from django.urls import include, path, re_path
 
+from core.license_gate import status_view as license_status_view
 from core.spa import SpaView
 from modules.registry import MODULE_APPS
 
@@ -17,6 +18,8 @@ urlpatterns = [
     path("admin/", admin.site.urls),
     path("api/auth/", include("core.auth_urls")),
     path("api/setup/", include("core.setup_urls")),
+    # حالة الترخيص: قراءة فقط وبلا مصادقة، فالبانر يظهر قبل تسجيل الدخول.
+    path("api/license/status/", license_status_view, name="license-status"),
     # notifications تطبيق مساند لا موديول، فاكتشاف MODULE_APPS أدناه لا
     # يصل إليه: بلا هذا السطر كان سجل البريد وإرسال رسالة الاختبار
     # (وشاشتهما في الواجهة) يردّان 404.

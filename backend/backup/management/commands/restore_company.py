@@ -12,6 +12,7 @@
 """
 
 import json
+import sys
 
 from django.core.management.base import BaseCommand, CommandError
 
@@ -24,6 +25,22 @@ from backup.company_restore import (
 from backup.management.commands.backup_company import resolve_company
 
 
+def _read_password(options) -> str:
+    """كلمة سر الحزمة المشفرة: من ملف أو المدخل القياسي، وإلا فراغ."""
+    path = (options.get("password_file") or "").strip()
+    if path:
+        try:
+            from pathlib import Path as _Path
+
+            text = _Path(path).read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            raise CommandError(f"تعذّر قراءة ملف كلمة السر: {exc}") from exc
+        return (text.splitlines()[0] if text.splitlines() else "").strip()
+    if options.get("password_stdin"):
+        return sys.stdin.readline().rstrip("\r\n")
+    return ""
+
+
 class Command(BaseCommand):
     help = "استرجاع نسخة شركة: شركة جديدة افتراضيًا، أو استبدال شركة قائمة برمز تأكيد."
 
@@ -34,9 +51,17 @@ class Command(BaseCommand):
         parser.add_argument("--confirm", default="", help="رمز تأكيد الاستبدال.")
         parser.add_argument("--force-posted", action="store_true", help="السماح بالاستبدال رغم وجود قيود مرحّلة.")
         parser.add_argument("--dry-run", action="store_true", help="فحص الملف بلا أي كتابة.")
+        parser.add_argument("--password-file", default="", help="ملف فيه كلمة سر الحزمة المشفرة")
+        parser.add_argument(
+            "--password-stdin",
+            action="store_true",
+            help="اقرأ كلمة سر الحزمة من المدخل القياسي (لا تضعها في سطر الأوامر)",
+        )
 
     def handle(self, *args, **options):
         path = options["path"]
+        password = _read_password(options)
+        password = _read_password(options)
         target = options.get("target") or "new"
         replace = bool(options.get("replace"))
         confirm = (options.get("confirm") or "").strip().upper()
@@ -44,7 +69,7 @@ class Command(BaseCommand):
             if replace:
                 company = resolve_company(target)
                 if not confirm:
-                    code = confirmation_code(path, company.pk)
+                    code = confirmation_code(path, company.pk, password=password)
                     posted = posted_entries_count(company)
                     self.stdout.write(
                         self.style.WARNING(
@@ -64,6 +89,7 @@ class Command(BaseCommand):
                 confirm=confirm,
                 force_posted=bool(options.get("force_posted")),
                 dry_run=bool(options.get("dry_run")),
+                password=password,
             )
         except CompanyBackupError as exc:
             raise CommandError(str(exc)) from exc

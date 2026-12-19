@@ -76,6 +76,16 @@ class AssetCategory(models.Model):
         verbose_name="حساب خسائر الاستبعاد",
         related_name="asset_categories_loss",
     )
+    # شجرة التصنيفات: فئة أعلى اختيارية. الأصل يُسجَّل على فئة **فرعية**
+    # (ورقة) لأن الفئة الأعلى تجميع فقط.
+    parent = models.ForeignKey(
+        "self",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الفئة الأعلى",
+        related_name="children",
+    )
     is_active = models.BooleanField("نشطة", default=True)
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
 
@@ -88,8 +98,38 @@ class AssetCategory(models.Model):
     def __str__(self):
         return f"{self.code} — {self.name_ar}"
 
+    def ancestors(self):
+        """سلسلة الفئة من الجذر حتى نفسها (بحماية من حلقة لا نهائية)."""
+        chain, node, guard = [], self, 0
+        while node is not None and guard < 20:
+            chain.append(node)
+            node = node.parent
+            guard += 1
+        return list(reversed(chain))
+
+    @property
+    def path_label(self) -> str:
+        """مسار الفئة كاملًا: «سيارات / سيارات ركوب / تويوتا»."""
+        return " / ".join(node.name_ar for node in self.ancestors())
+
+    @property
+    def has_children(self) -> bool:
+        return self.children.exists()
+
     def clean(self):
         super().clean()
+        if self.parent_id:
+            if self.pk and self.parent_id == self.pk:
+                raise ValidationError({"parent": "الفئة لا تكون أعلى من نفسها."})
+            if self.parent.company_id != self.company_id:
+                raise ValidationError({"parent": "الفئة الأعلى يجب أن تتبع نفس الشركة."})
+            if self.pk:
+                node, guard = self.parent, 0
+                while node is not None and guard < 20:
+                    if node.pk == self.pk:
+                        raise ValidationError({"parent": "الفئة الأعلى لا تكون من نسل هذه الفئة."})
+                    node = node.parent
+                    guard += 1
         for field in (
             "asset_account",
             "accumulated_depreciation_account",
@@ -141,7 +181,9 @@ class Asset(models.Model):
         related_name="assets",
     )
     code = models.CharField("كود الأصل", max_length=32)
+    # الاسم مولّد لا مكتوب: مسار الفئة + الكود + التمييز (لوحة/سيريال).
     name_ar = models.CharField("اسم الأصل", max_length=255)
+    distinguisher = models.CharField("التمييز (لوحة/سيريال)", max_length=120, blank=True)
     description = models.TextField("الوصف", blank=True)
     location = models.CharField("الموقع", max_length=255, blank=True)
     custodian = models.CharField("العهدة / المسؤول", max_length=255, blank=True)
@@ -264,7 +306,21 @@ class Asset(models.Model):
             models.CheckConstraint(condition=Q(salvage_value__gte=0), name="ck_asset_salvage_nonnegative"),
             models.CheckConstraint(condition=Q(useful_life_months__gt=0), name="ck_asset_life_positive"),
             models.CheckConstraint(condition=Q(base_cost__gte=0), name="ck_asset_base_cost_nonnegative"),
+            # التمييز فريد داخل الفئة: عربيتان بنفس اللوحة في نفس التصنيف
+            # غلط إدخال لا أصلان.
+            models.UniqueConstraint(
+                fields=["company", "category", "distinguisher"],
+                condition=~Q(distinguisher=""),
+                name="uq_asset_category_distinguisher",
+            ),
         ]
+
+    def composed_name(self) -> str:
+        """اسم الأصل المولّد: مسار الفئة — الكود — التمييز (إن وُجد)."""
+        parts = [self.category.path_label if self.category_id else "", self.code or ""]
+        if (self.distinguisher or "").strip():
+            parts.append(self.distinguisher.strip())
+        return " — ".join(part for part in parts if part)
 
     def __str__(self):
         return f"{self.code} — {self.name_ar}"

@@ -85,6 +85,8 @@ function AccountSelect({
   value: number | null | undefined;
   disabled: boolean;
   onChange: (value: string) => void;
+  /** الحساب الموروث من فئة أعلى (لو الفرع مش مربوط). */
+  inherited?: { code: string; name_ar: string; from_name: string } | null;
 }) {
   const options = accounts.filter((account) => account.kind === role.kind);
   const fallback = FALLBACK_CODE[role.field];
@@ -104,9 +106,18 @@ function AccountSelect({
         </option>
       ))}
     </select>
-      {!value && fallback ? (
-        <span className="cell-sub" style={{ flex: "0 0 auto", whiteSpace: "nowrap" }}>
-          ({fallback})
+      {!value && inherited ? (
+        <span className="cell-sub" style={{ flex: "0 0 auto", whiteSpace: "nowrap" }} title={`${inherited.code} ${inherited.name_ar}`}>
+          موروث من: {inherited.from_name}
+        </span>
+      ) : null}
+      {!value && !inherited && fallback ? (
+        <span
+          className="cell-sub"
+          style={{ flex: "0 0 auto", whiteSpace: "nowrap", color: "var(--danger, #b42318)" }}
+          title="الحساب مش مربوط على الفئة ولا موروث من فئة أعلى — تسجيل أصل تحتها هيترفض"
+        >
+          ⚠ غير مربوط — يمنع تسجيل أصل
         </span>
       ) : null}
     </span>
@@ -386,6 +397,9 @@ export function AssetCategoryAccounts({ companyId, canEdit }: { companyId: numbe
                       role={role}
                       value={Number(state.drafts[row.id]?.[role.field] ?? "") || null}
                       disabled={!canEdit || state.busy}
+                      inherited={
+                        (row as unknown as AssetCategory).inherited_accounts?.[role.field] ?? null
+                      }
                       onChange={(value) =>
                         state.setDrafts((current) => ({
                           ...current,

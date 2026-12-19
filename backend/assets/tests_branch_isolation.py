@@ -74,6 +74,17 @@ class AssetsBranchIsolationTests(TestCase):
             created_by=self.admin,
         )
         seed_asset_categories(self.company)
+        # مفيش حساب افتراضي في الكود: فئات الجذر تربط حساباتها هنا.
+        for category in AssetCategory.objects.filter(company=self.company, parent__isnull=True):
+            for field, code in (
+                ("asset_account", "1400"),
+                ("accumulated_depreciation_account", "1410"),
+                ("depreciation_expense_account", "6400"),
+                ("disposal_gain_account", "4210"),
+                ("disposal_loss_account", "6401"),
+            ):
+                setattr(category, field, get_account(self.company, code))
+            category.save()
         self.asset_main = self._asset(self.branch, "أصل الفرع الرئيسي", "100")
         self.asset_second = self._asset(self.branch2, "أصل الفرع الثاني", "200")
         self._acquire(self.asset_main)
@@ -89,7 +100,6 @@ class AssetsBranchIsolationTests(TestCase):
             {
                 "branch": branch.id,
                 "category": self._category().id,
-                "name_ar": name,
                 "acquisition_date": "2027-01-01",
                 "original_cost": cost,
                 "salvage_value": "0",
@@ -150,7 +160,6 @@ class AssetsBranchIsolationTests(TestCase):
             {
                 "asset": self.asset_main["id"],
                 "code": "C2",
-                "name_ar": "مكوّن جديد",
                 "original_cost": "10",
                 "useful_life_months": 12,
             },
@@ -295,7 +304,6 @@ class AssetsBranchIsolationTests(TestCase):
             {
                 "branch": self.branch.pk,
                 "category": self._category().id,
-                "name_ar": "أصل في فرع آخر",
                 "acquisition_date": "2027-01-01",
                 "original_cost": "50",
                 "salvage_value": "0",

@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useMemo, useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
@@ -64,7 +64,7 @@ export default function RegisterPage() {
   const debouncedSearch = useDebouncedValue(search);
   const [filterStatus, setFilterStatus] = useState("");
 
-  const [name, setName] = useState("");
+  const [distinguisher, setDistinguisher] = useState("");
   const [branch, setBranch] = useState("");
   const [category, setCategory] = useState("");
   const [acqDate, setAcqDate] = useState(today());
@@ -143,6 +143,41 @@ export default function RegisterPage() {
   const categories = useLoad<AssetCategory[]>(
     () => assetsApi.categories.list(companyId ?? 0),
     [companyId],
+  );
+
+  // شجرة التصنيفات: الجذور أولًا ثم الأبناء بالكود، والعمق لكل عقدة —
+  // الفئة اللي ليها فروع تجميع فقط، فبتظهر معطّلة في المنتقي.
+  const categoryTree = useMemo(() => {
+    const list = categories.data ?? [];
+    const byParent = new Map<number | null, AssetCategory[]>();
+    for (const c of list) {
+      const key = c.parent ?? null;
+      const bucket = byParent.get(key) ?? [];
+      bucket.push(c);
+      byParent.set(key, bucket);
+    }
+    const rows: { category: AssetCategory; level: number; hasChildren: boolean }[] = [];
+    const walk = (parent: number | null, level: number) => {
+      const children = (byParent.get(parent) ?? [])
+        .slice()
+        .sort((a, b) => a.code.localeCompare(b.code, "ar", { numeric: true }));
+      for (const child of children) {
+        const hasChildren = (byParent.get(child.id) ?? []).length > 0;
+        rows.push({ category: child, level, hasChildren });
+        if (level < 10) walk(child.id, level + 1);
+      }
+    };
+    walk(null, 0);
+    const seen = new Set(rows.map((row) => row.category.id));
+    for (const c of list) {
+      if (!seen.has(c.id)) rows.push({ category: c, level: 0, hasChildren: false });
+    }
+    return rows;
+  }, [categories.data]);
+
+  const selectedCategory = useMemo(
+    () => (categories.data ?? []).find((c) => String(c.id) === category),
+    [categories.data, category],
   );
   const branches = useLoad<Branch[]>(
     () => apiGet<Branch[]>(`/core/branches/?company=${companyId}`),
@@ -260,7 +295,8 @@ export default function RegisterPage() {
         company: companyId,
         branch: Number(branch),
         category: Number(category),
-        name_ar: name,
+        // الاسم مولّد في السيرفر من مسار الفئة + الكود + التمييز.
+        distinguisher: distinguisher.trim(),
         acquisition_date: acqDate,
         original_cost: Number(cost),
         salvage_value: Number(salvage || "0"),
@@ -277,7 +313,7 @@ export default function RegisterPage() {
         custodian,
       });
       setSuccess(`أُنشئ الأصل ${created.code} — سجّل اقتناءه من بطاقته أدناه.`);
-      setName("");
+      setDistinguisher("");
       setCost("");
       setLocation("");
       setCustodian("");
@@ -329,8 +365,16 @@ export default function RegisterPage() {
           <ErrorBox message={formError} />
           <form onSubmit={submitAsset} className="form-grid">
             <label>
-              اسم الأصل
-              <input value={name} onChange={(e) => setName(e.target.value)} required />
+              اسم الأصل (مولّد من الشجرة)
+              <output className="form-control" aria-live="polite">
+                {selectedCategory?.path_label ?? "— اختر الفئة —"}
+                {" — كود تلقائي"}
+                {distinguisher.trim() ? ` — ${distinguisher.trim()}` : ""}
+              </output>
+            </label>
+            <label>
+              التمييز (لوحة/سيريال) — اختياري
+              <input value={distinguisher} onChange={(e) => setDistinguisher(e.target.value)} />
             </label>
             <label>
               الفرع
@@ -342,11 +386,14 @@ export default function RegisterPage() {
               </select>
             </label>
             <label>
-              الفئة
+              الفئة (من شجرة التصنيفات)
               <select value={category} onChange={(e) => setCategory(e.target.value)} required>
                 <option value="">— اختر —</option>
-                {(categories.data ?? []).map((c) => (
-                  <option key={c.id} value={c.id}>{c.name_ar}</option>
+                {categoryTree.map((node) => (
+                  <option key={node.category.id} value={node.category.id} disabled={node.hasChildren}>
+                    {`${"\u00A0\u00A0".repeat(node.level)}${node.category.name_ar}`}
+                    {node.hasChildren ? " (فئة أعلى)" : ""}
+                  </option>
                 ))}
               </select>
             </label>

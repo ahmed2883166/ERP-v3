@@ -73,6 +73,28 @@ class AssetCategorySerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
     # الحسابات غير المضبوطة على الفئة: تُعرض في الشاشة كتنبيه صريح،
     # فلا يبقى الأصل على الحساب الافتراضي بلا أن يعرف أحد.
     missing_accounts = serializers.SerializerMethodField()
+    # مسار الشجرة كاملًا ووجود فئات فرعية: الشاشة بتبني منها المنتقي،
+    # والفئة اللي ليها فروع مش بتتختار كأصل.
+    path_label = serializers.CharField(read_only=True)
+    has_children = serializers.BooleanField(read_only=True)
+    # الحسابات الموروثة من فئة أعلى: الشاشة بتعرض «موروث من: <الأب>»
+    # بدل ما تخلّي المستخدم يفتكر إن الفرع مربوط وهو مش مربوط.
+    inherited_accounts = serializers.SerializerMethodField()
+
+    def get_inherited_accounts(self, obj):
+        from .services import inherited_asset_accounts
+
+        return {
+            field: {
+                "account": account.pk,
+                "code": account.code,
+                "name_ar": account.name_ar,
+                "from_id": source.pk,
+                "from_name": source.name_ar,
+            }
+            for field, (account, source) in inherited_asset_accounts(obj).items()
+        }
+
     # نتيجة مزامنة حسابات الفئة على أصولها بعد التعديل (تُملأ عند التحديث).
     accounts_sync = serializers.SerializerMethodField()
 
@@ -83,6 +105,10 @@ class AssetCategorySerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
             "company",
             "code",
             "name_ar",
+            "parent",
+            "path_label",
+            "has_children",
+            "inherited_accounts",
             "asset_account",
             "accumulated_depreciation_account",
             "depreciation_expense_account",
@@ -93,7 +119,7 @@ class AssetCategorySerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
             "is_active",
             "created_at",
         ]
-        read_only_fields = ["company", "created_at"]
+        read_only_fields = ["company", "created_at", "path_label", "has_children"]
 
     def get_missing_accounts(self, obj) -> list[str]:
         return missing_asset_category_accounts(obj)
@@ -216,6 +242,7 @@ class AssetSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializ
             "category_name",
             "code",
             "name_ar",
+            "distinguisher",
             "description",
             "location",
             "custodian",
@@ -255,6 +282,9 @@ class AssetSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializ
         read_only_fields = [
             "company",
             "code",
+            # الاسم مولّد من الشجرة (مسار الفئة + الكود + التمييز) — مش
+            # حقل كتابة. الأصول القديمة بأسماء حرة تبقى كما هي.
+            "name_ar",
             "base_cost",
             "acquisition_source",
             "acquisition_journal",
@@ -297,6 +327,24 @@ class AssetSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializ
     def validate(self, attrs):
         instance = getattr(self, "instance", None)
         validate_asset_account_kinds(attrs, instance, self.context.get("company"))
+        category = attrs.get("category", getattr(instance, "category", None))
+        if category is not None and category.has_children:
+            raise serializers.ValidationError(
+                {"category": f"«{category.name_ar}» فئة أعلى فيها فئات فرعية — اختر الفئة الفرعية (الورقة) للأصل."}
+            )
+        distinguisher = (attrs.get("distinguisher", getattr(instance, "distinguisher", "")) or "").strip()
+        if distinguisher and category is not None:
+            company = self.context.get("company") or getattr(instance, "company", None)
+            clash = Asset.objects.filter(company=company, category=category, distinguisher=distinguisher)
+            if instance is not None:
+                clash = clash.exclude(pk=instance.pk)
+            if clash.exists():
+                raise serializers.ValidationError(
+                    {
+                        "distinguisher": f"«{distinguisher}» مستخدم بالفعل في فئة «{category.name_ar}» — "
+                        "التمييز فريد داخل الفئة."
+                    }
+                )
         if instance is not None and instance.is_acquired:
             for field in (
                 "original_cost",
@@ -434,6 +482,14 @@ class AssetSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializ
         if any(field in validated_data for field in ASSET_ACCOUNT_FIELDS):
             # اختيار صريح لحساب على الأصل: لا تُبدّله مزامنة الفئة بعدها.
             validated_data.setdefault("accounts_source", Asset.AccountsSource.MANUAL)
+        if "category" in validated_data or "distinguisher" in validated_data:
+            # الاسم مولّد: يتحسب **قبل** الحفظ حتى يسجّل التدقيق الاسم الجديد.
+            probe = Asset(
+                code=instance.code,
+                category=validated_data.get("category", instance.category),
+                distinguisher=validated_data.get("distinguisher", instance.distinguisher),
+            )
+            validated_data["name_ar"] = probe.composed_name()
         new_cost = validated_data.get("original_cost")
         if new_cost is not None and Decimal(str(new_cost)) != instance.original_cost:
             from decimal import Decimal as _Decimal
@@ -470,7 +526,11 @@ class AssetSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializ
         total_cost = validated_data["original_cost"]
         comp_total = sum((Decimal(str(c.get("original_cost", "0"))) for c in components_data), Decimal("0"))
         validated_data["base_cost"] = total_cost - comp_total
+        # الاسم مولّد من مسار الفئة + الكود (+ التمييز) — يُحسب بعد الكود.
+        validated_data["name_ar"] = ""
         asset = Asset.objects.create(**validated_data)
+        asset.name_ar = asset.composed_name()
+        asset.save(update_fields=["name_ar"])
         for comp in components_data:
             AssetComponent.objects.create(
                 asset=asset,

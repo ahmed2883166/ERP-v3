@@ -243,11 +243,29 @@ def unlinked_asset_accounts(company):
     return rows
 
 
+def inherited_asset_accounts(category) -> dict:
+    """الحسابات الموروثة من فئة أعلى: {field: (account, source_category)}.
+
+    حساب الفئة نفسها لو موجود، وإلا نطلع للأب ونكرّر لحد الجذر. الحساب
+    المحدد على الفرع يكسب دائمًا — لا يرجع للأب أبدًا.
+    """
+    inherited = {}
+    ancestors = category.ancestors()[:-1]
+    for field in ASSET_ACCOUNT_FIELDS:
+        if getattr(category, f"{field}_id", None) is not None:
+            continue
+        for node in reversed(ancestors):
+            account = getattr(node, field, None)
+            if account is not None:
+                inherited[field] = (account, node)
+                break
+    return inherited
+
+
 def missing_asset_category_accounts(category) -> list[str]:
-    """أسماء حسابات الفئة غير المضبوطة — تنبيه صريح بدل إنشاء حساب تلقائي."""
-    return [
-        ASSET_ACCOUNT_LABELS[field] for field in ASSET_ACCOUNT_FIELDS if getattr(category, f"{field}_id", None) is None
-    ]
+    """أسماء الحسابات غير المضبوطة **ولا الموروثة** — تنبيه صريح للشاشة."""
+    inherited = inherited_asset_accounts(category)
+    return [ASSET_ACCOUNT_LABELS[field] for field in ASSET_ACCOUNT_FIELDS if field not in inherited]
 
 
 def resolve_asset_accounts(company, category=None, explicit=None):
@@ -265,30 +283,26 @@ def resolve_asset_accounts(company, category=None, explicit=None):
         if account is not None and getattr(account, "company_id", None) != company.pk:
             raise ValueError(f"الحساب {field} تابع لشركة أخرى.")
     result = {}
-    for field, code in (
-        ("asset_account", ACCT_ASSET),
-        ("accumulated_depreciation_account", ACCT_ACCUMULATED),
-        ("depreciation_expense_account", ACCT_EXPENSE),
-        ("disposal_gain_account", ACCT_GAIN),
-        ("disposal_loss_account", ACCT_LOSS),
-    ):
+    inherited = inherited_asset_accounts(category) if category is not None else {}
+    for field in ASSET_ACCOUNT_FIELDS:
+        label = ASSET_ACCOUNT_LABELS[field]
         if explicit.get(field):
             result[field] = explicit[field]
         elif category is not None and getattr(category, field, None):
             result[field] = getattr(category, field)
+        elif field in inherited:
+            # الوراثة من الشجرة: الفرع بلا حساب ياخد حساب الأب، والأب لو
+            # مش مربوط يطلع للجد — لحد الجذر.
+            result[field] = inherited[field][0]
         else:
-            try:
-                result[field] = get_account(company, code)
-            except ValueError:
-                label = ASSET_ACCOUNT_LABELS[field]
-                if category is not None:
-                    raise ValueError(
-                        f"{label} غير محدد: اضبطه على فئة الأصل «{category.code} — {category.name_ar}» "
-                        f"أو أضف الحساب {code} إلى دليل الحسابات."
-                    ) from None
+            # مفيش افتراضي مكتوب في الكود: الربط الناقص يوقف العملية
+            # برسالة تسمّي الحساب والفئة ومسار الإصلاح.
+            if category is not None:
                 raise ValueError(
-                    f"{label} غير محدد: اختر الفئة بحساباتها أو أضف الحساب {code} إلى دليل الحسابات."
-                ) from None
+                    f"{label} غير مربوط: اضبطه على الفئة «{category.path_label}» "
+                    "أو على أي فئة أعلى منها من شاشة تصنيفات الأصول قبل تسجيل أصل."
+                )
+            raise ValueError(f"{label} غير مربوط: اختر فئة أصول مربوطة الحسابات قبل تسجيل أصل.")
         if getattr(result[field], "company_id", None) != company.pk:
             raise ValueError(f"الحساب {field} تابع لشركة أخرى.")
     return result

@@ -226,10 +226,18 @@ def fx_unpriced_entries(treasury_account, start, end):
             entry__entry_date__lte=end,
         )
         .exclude(entry_id__in=entry_ids)
+        # TRE-4: قيود معروفة المصدر ليست «قيودًا يدوية»: الافتتاحي نقطة
+        # البداية، وإعادة التقييم فرق عملة محسوب، وقيود الخزائن الشقيقة
+        # تخص حسابًا آخر. كانت تُعرض موانع فتُقفل مطابقة البنك الأجنبي
+        # بعد أول إعادة تقييم أو افتتاحي بلا أي مدخل يدوي حقيقي.
+        .exclude(entry__source_type__in=("fx_revaluation", "treasury_opening"))
         .values("entry__id", "entry__number", "entry__entry_date", "entry__description")
         .annotate(debit=Sum("debit"), credit=Sum("credit"))
         .order_by("entry__entry_date")
     )
+    sibling_ids = _sibling_entry_ids(treasury_account.company, treasury_account)
+    if sibling_ids:
+        lines = lines.exclude(entry_id__in=sibling_ids)
     return [
         {
             "entry_id": row["entry__id"],
@@ -307,12 +315,17 @@ def draft_blockers(company, treasury_account, start, end):
     ]
 
 
-def _pre_period_outstanding(company, treasury_account, period_start):
+def _pre_period_outstanding(company, treasury_account, period_start, gap_end=None):
     """بنود ما قبل الفترة لمطابقة أولى: كل قيد على الحساب قبل بدايتها.
 
     قيد الافتتاحي مستثنى — هو نقطة البداية لا بندًا معلّقًا.
+
+    TRE-6: تُستخدم أيضًا لقيود الأشهر التي فاتت بلا مطابقة بين آخر مطابقة
+    مكتملة وبداية الفترة (``gap_end`` = آخر يوم فيها): بلا ضمّها تبقى
+    قيود تلك الأشهر خارج بنود آخر مطابقة وخارج قيود الفترة، فلا يراها أحد
+    ويستحيل إقفال الفرق.
     """
-    before = period_start - datetime.timedelta(days=1)
+    before = gap_end if gap_end is not None else period_start - datetime.timedelta(days=1)
     if is_foreign_account(treasury_account):
         rows = []
         for doc in _fx_docs(treasury_account, date_to=before):
@@ -390,7 +403,7 @@ def opening_outstanding(company, treasury_account, period_start):
         # الدفتري وحده، فلا يصل الفرق صفرًا والمطابقة مستحيلة.
         return _pre_period_outstanding(company, treasury_account, period_start)
     carried = list(latest.carried_items.select_related("journal_entry").all())
-    return [
+    rows = [
         {
             "entry_id": c.journal_entry_id,
             "number": c.journal_entry.number,
@@ -403,6 +416,19 @@ def opening_outstanding(company, treasury_account, period_start):
         }
         for c in carried
     ]
+    # TRE-6: أشهر بين آخر مطابقة مكتملة وبداية هذه الفترة بلا مطابقة:
+    # قيودها لم تكن في بنود تلك المطابقة (وقعت بعد نهايتها) ولا في قيود
+    # هذه الفترة (وقعت قبل بدايتها) — تُضم الآن بندًا معلّقًا ظاهرًا.
+    gap_start = latest.period_end + datetime.timedelta(days=1)
+    gap_end = period_start - datetime.timedelta(days=1)
+    if gap_start <= gap_end:
+        seen = {row["entry_id"] for row in rows}
+        for row in _pre_period_outstanding(company, treasury_account, period_start, gap_end=gap_end):
+            if row["entry_id"] in seen or row["entry_date"] < str(gap_start):
+                continue
+            row["from_period"] = row["entry_date"][:7]
+            rows.append(row)
+    return rows
 
 
 def book_items(company, treasury_account, start, end):

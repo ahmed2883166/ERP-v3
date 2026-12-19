@@ -924,6 +924,94 @@ def revert_cheque_action(cheque, *, user=None, active_branch=None, reason="", ac
     return cheque
 
 
+CHEQUE_AGING_BUCKETS = (
+    ("not_due", "لم يستحق"),
+    ("d1_30", "١–٣٠ يومًا"),
+    ("d31_60", "٣١–٦٠ يومًا"),
+    ("d61_90", "٦١–٩٠ يومًا"),
+    ("d90_plus", "أكثر من ٩٠ يومًا"),
+)
+
+# الشيكات المفتوحة في تقرير الأعمار: لم تُحصَّل ولم تُلغَ. المودع للتحصيل
+# ما زال ورقة لم تُقبض، والمرتد ورقة لم تُسدَّد — كلاهما يُتابَع بالعمر.
+CHEQUE_AGING_OPEN_STATUSES = (
+    Cheque.Status.PENDING,
+    Cheque.Status.DUE,
+    Cheque.Status.UNDER_COLLECTION,
+    Cheque.Status.BOUNCED,
+)
+
+
+def _cheque_aging_bucket(days_late):
+    if days_late <= 0:
+        return "not_due"
+    if days_late <= 30:
+        return "d1_30"
+    if days_late <= 60:
+        return "d31_60"
+    if days_late <= 90:
+        return "d61_90"
+    return "d90_plus"
+
+
+def cheque_aging(company, *, as_of_date=None, branch=None, kind=None) -> dict:
+    """أعمار الشيكات المفتوحة بشرائح ومجاميع — وارد وصادر.
+
+    الشريحة تُحسب من تاريخ الاستحقاق حتى تاريخ التقرير: لم يستحق، ثم
+    ١–٣٠، ٣١–٦٠، ٦١–٩٠، وأكثر من ٩٠. الشيك المحصَّل والمُلغى خارج
+    التقرير (أُقفل)، والمودع للتحصيل والمرتد داخلان (ورقة لم تُقبض بعد).
+    """
+    as_of_date = as_of_date or timezone.localdate()
+    if isinstance(as_of_date, str):
+        from django.utils.dateparse import parse_date
+
+        parsed = parse_date(as_of_date)
+        if parsed is None:
+            raise ValueError(f"تاريخ التقرير غير صحيح: {as_of_date} — استخدم YYYY-MM-DD.")
+        as_of_date = parsed
+    rows = Cheque.objects.filter(company=company, status__in=CHEQUE_AGING_OPEN_STATUSES)
+    if branch is not None:
+        rows = rows.filter(branch=branch)
+    if kind:
+        rows = rows.filter(kind=kind)
+    zero = Decimal("0")
+    totals = {key: zero for key, _label in CHEQUE_AGING_BUCKETS}
+    counts = {key: 0 for key, _label in CHEQUE_AGING_BUCKETS}
+    by_kind = {
+        cheque_kind: {
+            "buckets": {key: zero for key, _label in CHEQUE_AGING_BUCKETS},
+            "counts": {key: 0 for key, _label in CHEQUE_AGING_BUCKETS},
+            "total": zero,
+            "count": 0,
+        }
+        for cheque_kind in (Cheque.Kind.RECEIVED, Cheque.Kind.ISSUED)
+    }
+    grand_total = zero
+    open_count = 0
+    for cheque in rows.only("kind", "status", "due_date", "amount"):
+        key = _cheque_aging_bucket((as_of_date - cheque.due_date).days)
+        amount = cheque.amount or zero
+        totals[key] += amount
+        counts[key] += 1
+        bucket_kind = by_kind[cheque.kind]
+        bucket_kind["buckets"][key] += amount
+        bucket_kind["counts"][key] += 1
+        bucket_kind["total"] += amount
+        bucket_kind["count"] += 1
+        grand_total += amount
+        open_count += 1
+    return {
+        "as_of_date": str(as_of_date),
+        "buckets": [
+            {"key": key, "label": label, "total": totals[key], "count": counts[key]}
+            for key, label in CHEQUE_AGING_BUCKETS
+        ],
+        "by_kind": by_kind,
+        "grand_total": grand_total,
+        "open_count": open_count,
+    }
+
+
 def due_cheques(company):
     """الشيكات المستحقة اليوم + المتأخرة (بعد تحديث حالة الاستحقاق)."""
     refresh_due_cheques(company)

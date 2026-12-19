@@ -32,6 +32,7 @@ from .serializers import (
 from .services import (
     bounce_cheque,
     cancel_cheque,
+    cheque_aging,
     clear_cheque,
     create_cheque,
     deposit_cheque,
@@ -93,6 +94,7 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
         "list": READ,
         "retrieve": READ,
         "due": READ,
+        "aging": READ,
         "create": ("cheques", "create"),
         "partial_update": ("cheques", "edit"),
         # الإيداع انتقال حالة بلا قيد محاسبي، فيحتاج صلاحية التعديل فقط.
@@ -303,6 +305,21 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
             cancel_date=data.get("cancel_date"),
         )
         return Response(ChequeSerializer(cheque).data)
+
+    @_service_error
+    @action(detail=False, methods=["get"])
+    def aging(self, request):
+        """أعمار الشيكات المفتوحة بشرائح ومجاميع (وارد/صادر)."""
+        kind = request.query_params.get("kind") or None
+        if kind and kind not in (Cheque.Kind.RECEIVED, Cheque.Kind.ISSUED):
+            return Response({"detail": "نوع الشيك غير معروف."}, status=status.HTTP_400_BAD_REQUEST)
+        report = cheque_aging(
+            self.get_company(),
+            as_of_date=request.query_params.get("as_of") or None,
+            branch=self.get_active_branch(),
+            kind=kind,
+        )
+        return Response(report)
 
     def _due_page(self, request):
         """صفحة نتيجة «مستحق»: (page, page_size) من نفس حدود تصفح المشروع."""

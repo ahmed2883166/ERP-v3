@@ -628,6 +628,15 @@ def amortize_prepayment(prepayment, year, month, *, created_by=None, branch=None
     if amount > remaining:
         raise ValidationError(f"قسط الشهر ({amount}) يتجاوز المتبقي من المصروف المقدم ({remaining}).")
     period_end = _month_end(year, month)
+    # قيد الاستهلاك مؤرخ بآخر يوم في الشهر: لو الفترة مقفلة (أو سنتها
+    # مقفلة) فترحيله يغيّر رصيد فترة أُقفلت وأُبلغ عنها. كان الشهر يُستهلك
+    # بصمت داخل فترة مقفلة (M-004)؛ الآن يُرفض برسالة واضحة، ويُتخطّى في
+    # التشغيل الجماعي بدل إسقاط الدفعة.
+    if not _date_is_in_open_period(locked.company, period_end):
+        raise ValidationError(
+            f"شهر {year}-{month:02d} يقع في فترة محاسبية مقفلة (أو سنة مقفلة) — "
+            "لا يُرحَّل استهلاك مصروف مقدم داخل فترة مقفلة. افتح الفترة أو استهلكه في فترة مفتوحة."
+        )
     journal = post_journal(
         company=locked.company,
         entry_date=period_end,
@@ -704,6 +713,16 @@ def run_amortization(company, year, month, user=None, *, branch=None):
                 ).exists():
                     skipped.append({"prepayment": locked.id, "reason": "مستهلك بالفعل"})
                     continue
+                index = locked.index_for_month(year, month)
+                if locked.amount_for_index(index) <= 0:
+                    # قسط صفري بعد التقريب (مقدم صغير جدًا على شهور كثيرة):
+                    # لا قيد له. كان يُرحَّل بمبلغ صفر فيرفضه قيد التحقق
+                    # في القاعدة (500) ويظهر في الدفعة كخطأ دائم (M-010).
+                    skipped.append({"prepayment": locked.id, "reason": "قسط الشهر صفر بعد التقريب"})
+                    continue
+                if not _date_is_in_open_period(locked.company, _month_end(year, month)):
+                    skipped.append({"prepayment": locked.id, "reason": "فترة الشهر مقفلة"})
+                    continue
                 row = amortize_prepayment(locked, year, month, created_by=user, branch=branch)
                 posted.append({"prepayment": locked.id, "amount": str(row.amount), "journal": row.journal_entry.number})
                 total_amount += row.amount
@@ -763,7 +782,12 @@ def due_prepayment_amortization(company, up_to):
             if month_end > up_to:
                 break
             if (first.year, first.month) not in posted:
-                due.append((month_end, prep.amount_for_index(index)))
+                amount = prep.amount_for_index(index)
+                # قسط صفري بعد التقريب لا قيد له ولا استهلاك ناقص: عدّه
+                # مستحقًا كان يحبس إقفال السنة على قسط لا يمكن ترحيله (M-010).
+                if amount <= 0:
+                    continue
+                due.append((month_end, amount))
         if due:
             rows.append(
                 {
@@ -859,6 +883,117 @@ def reverse_prepayment(prepayment_id, *, actor=None, branch=None) -> Prepayment:
         resource_type="prepayment",
         object_id=prep.pk,
         label=prep.description,
+    )
+    return prep
+
+
+# ------------------------------------------------- إنهاء مبكر للمقدم (M-005)
+@transaction.atomic
+def terminate_prepayment(
+    prepayment_id,
+    *,
+    termination_date,
+    refund_amount=0,
+    treasury_account=None,
+    write_off=True,
+    reason="",
+    actor=None,
+    branch=None,
+) -> Prepayment:
+    """إنهاء مبكر لمصروف مقدم: رد جزئي/كلي من المورّد + شطب المتبقي.
+
+    كان الطريق الوحيد أمام مقدم لا يُستهلك كاملًا هو عكسه بالكامل
+    (ويُشترط ألا يكون قد استُهلك منه شيء)، أو تركه على 1300 للأبد. المعتاد
+    محاسبيًا عند الإلغاء المبكر: المبلغ الذي يعيده المورّد يدخل الخزينة
+    (مدين الخزينة / دائن 1300)، والباقي غير القابل للاسترداد يُستهلك فورًا
+    (مدين المصروف / دائن 1300) — لا يبقى أصل وهمي في الميزانية.
+
+    - ``refund_amount``: ما ردّه المورّد فعلًا (0 = لا رد، شطب الكل).
+    - ``write_off``: شطب المتبقي بعد الرد على حساب المصروف. False مع رد
+      أقل من المتبقي مرفوض — لا يبقى رصيد معلّق على مقدم منتهٍ.
+    - المقدم يُعلَّم COMPLETED (لا حالة جديدة بهجرة) ولا يظهر في الأعمار
+      ولا في المطابقة كأصل قائم.
+    """
+    prep = Prepayment.objects.select_for_update().get(pk=prepayment_id)
+    if prep.status == Prepayment.Status.REVERSED:
+        raise ValidationError("هذا المصروف المقدم معكوس بالفعل — لا إنهاء مبكر عليه.")
+    if prep.status == Prepayment.Status.COMPLETED:
+        raise ValidationError("هذا المصروف المقدم مكتمل/منتهٍ بالفعل.")
+    _assert_treasury_branch(prep.treasury_account, branch)
+    day = _as_date(termination_date, "تاريخ الإنهاء المبكر")
+    if day > timezone.localdate():
+        raise ValidationError("تاريخ الإنهاء المبكر لا يمكن أن يكون في المستقبل.")
+    if day < prep.record_date:
+        raise ValidationError(
+            f"تاريخ الإنهاء المبكر ({fmt_date_ar(day)}) لا يمكن أن يسبق تاريخ تسجيل المصروف المقدم ({fmt_date_ar(prep.record_date)})."
+        )
+    if not _date_is_in_open_period(prep.company, day):
+        raise ValidationError(
+            f"تاريخ الإنهاء المبكر ({fmt_date_ar(day)}) خارج فترة محاسبية مفتوحة — اختر تاريخًا داخل فترة مفتوحة."
+        )
+    remaining = prep.remaining_balance
+    if remaining <= 0:
+        raise ValidationError("لا يوجد متبقٍ على هذا المصروف المقدم — لا شيء لإنهائه.")
+    refund = _money(refund_amount or 0)
+    if refund < 0:
+        raise ValidationError("مبلغ الرد لا يمكن أن يكون سالبًا.")
+    if refund > remaining:
+        raise ValidationError(f"مبلغ الرد ({refund}) يتجاوز المتبقي من المصروف المقدم ({remaining}).")
+    written_off = remaining - refund
+    if written_off > 0 and not write_off:
+        raise ValidationError(
+            f"المتبقي بعد الرد ({written_off}) لا يبقى معلّقًا على مقدم منتهٍ — "
+            "فعّل شطب المتبقي على حساب المصروف أو اردد المبلغ كاملًا."
+        )
+    if refund > 0:
+        if treasury_account is None:
+            raise ValidationError("حساب الخزينة مطلوب لرد المبلغ.")
+        _validate_treasury_account(prep.company, treasury_account)
+        _assert_treasury_branch(treasury_account, branch)
+        post_treasury_transaction(
+            company=prep.company,
+            treasury_account=treasury_account,
+            kind=TreasuryTransaction.Kind.RECEIPT,
+            amount=refund,
+            transaction_date=day,
+            description=f"رد من إنهاء مبكر لمصروف مقدم: {prep.description}",
+            counterpart_account=_prepayment_ledger_account(prep.company, prep.ledger_account),
+            created_by=actor,
+        )
+    if written_off > 0:
+        post_journal(
+            company=prep.company,
+            entry_date=day,
+            description=f"شطب متبقٍ لإنهاء مبكر لمصروف مقدم: {prep.description}",
+            lines=[
+                {"account": prep.expense_account, "debit": written_off, "credit": ZERO},
+                {
+                    "account": _prepayment_ledger_account(prep.company, prep.ledger_account),
+                    "debit": ZERO,
+                    "credit": written_off,
+                },
+            ],
+            source_type="prepayment_termination",
+            source_id=str(prep.pk),
+            created_by=actor,
+            branch=prep.branch,
+        )
+    prep.status = Prepayment.Status.COMPLETED
+    prep.save(update_fields=["status"])
+    log_action(
+        user=actor,
+        company=prep.company,
+        action="post",
+        resource_type="prepayment_termination",
+        object_id=prep.pk,
+        label=prep.description,
+        details={
+            "termination_date": str(day),
+            "remaining": str(remaining),
+            "refund": str(refund),
+            "written_off": str(written_off),
+            "reason": (reason or "").strip(),
+        },
     )
     return prep
 
@@ -1082,13 +1217,16 @@ def prepayments_reconciliation(company) -> dict:
     # الدفتر والمتبقي. المطابقة الصحيحة على مستوى الشركة.
     qs = Prepayment.objects.filter(company=company).select_related("expense_account", "ledger_account")
     rows = []
-    total = amortized_total = remaining_total = reversed_total = ZERO
-    open_count = reversed_count = 0
+    total = amortized_total = remaining_total = reversed_total = closed_total = ZERO
+    open_count = reversed_count = closed_count = 0
     ledger_ids = set()
     for prep in qs.order_by("record_date", "id"):
         amortized = prep.amortized_amount.quantize(CENT)
         remaining = prep.remaining_balance
         is_reversed = prep.status == Prepayment.Status.REVERSED
+        # المنتهي مبكرًا: المتبقي شُطب أو رُدّ بقيد مرحّل، فهو ليس أصلًا
+        # قائمًا ولا يدخل في فرق المطابقة (نفس معاملة المعكوس).
+        is_closed = prep.status in (Prepayment.Status.REVERSED, Prepayment.Status.COMPLETED)
         rows.append(
             {
                 "id": prep.pk,
@@ -1105,7 +1243,7 @@ def prepayments_reconciliation(company) -> dict:
                 # المعكوس مطابق بحكم العكس نفسه (المبلغ رجع للخزينة)، فلا
                 # يُحسب عليه فرق.
                 "tied_out": (
-                    True if is_reversed else (amortized + remaining).quantize(CENT) == prep.total_amount.quantize(CENT)
+                    True if is_closed else (amortized + remaining).quantize(CENT) == prep.total_amount.quantize(CENT)
                 ),
             }
         )
@@ -1114,6 +1252,10 @@ def prepayments_reconciliation(company) -> dict:
         if is_reversed:
             reversed_count += 1
             reversed_total += prep.total_amount
+        elif prep.status == Prepayment.Status.COMPLETED and remaining == 0 and amortized != prep.total_amount:
+            # منتهٍ مبكرًا: مبلغه لم يُستهلك كله لكنه لم يعد أصلًا.
+            closed_count += 1
+            closed_total += prep.total_amount
         else:
             open_count += 1
             remaining_total += remaining
@@ -1142,8 +1284,10 @@ def prepayments_reconciliation(company) -> dict:
             "amortized_amount": str(amortized_total.quantize(CENT)),
             "remaining_balance": str(remaining_total.quantize(CENT)),
             "reversed_amount": str(reversed_total.quantize(CENT)),
+            "terminated_amount": str(closed_total.quantize(CENT)),
             "open_count": open_count,
             "reversed_count": reversed_count,
+            "terminated_count": closed_count,
         },
         "ledger_balance": str(ledger_balance.quantize(CENT)),
         "difference": str(difference),

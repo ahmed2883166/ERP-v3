@@ -1360,6 +1360,9 @@ class WaybillSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
         "withholding_amount",
         "shipper",
         "owner",
+        # المندوب: عمولات المندوب تُنسب إليه وتُحسب من البوليصة، فتغييره
+        # بعد التأكيد ينقل عمولة مستند مؤكد إلى مندوب آخر بلا أثر.
+        "delegate",
         # الفرع: نقله بعد التأكيد يغيّر قيده وتقرير فرعه وفاتورته.
         "branch",
         # الشحنة مصدر بيانات البوليصة المالية (العميل/المسار/السعر).

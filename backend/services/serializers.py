@@ -457,8 +457,14 @@ class ServiceOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
     def get_billable_amount(self, obj):
         from .services import order_billable_amount
 
-        monthly = obj.contract_id and obj.contract.billing_mode == ServiceContract.BillingMode.MONTHLY
-        return str(order_billable_amount(obj, include_service=not monthly))
+        # نفس قاعدة الفوترة الفعلية (create_invoice_from_orders و
+        # generate_billing_cycle): أمر تحت اشتراك شهري بمبلغ ثابت تغطيه قيمة
+        # الاشتراك فلا تُحتسب خدمته؛ أما أمر بلا مبلغ ثابت (أجرة ساعات) أو
+        # «خارج نطاق الاشتراك» فيُفوتر، وكان الـAPI يعرض صفرًا بينما
+        # الفاتورة الدورية تُدرج الساعات (M-102).
+        monthly = bool(obj.contract_id) and obj.contract.billing_mode == ServiceContract.BillingMode.MONTHLY
+        covered_by_subscription = monthly and (obj.amount or Decimal("0")) > 0 and not obj.bill_outside_subscription
+        return str(order_billable_amount(obj, include_service=not covered_by_subscription))
 
     def validate_checklist(self, value):
         return _normalize_checklist(value)

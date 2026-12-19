@@ -175,7 +175,18 @@ export default function TrialBalancePage() {
             onPrint={() => setShowPrint(true)}
           />
           <div className="table-wrap">
-            <table className="table">
+            <table className="table table--dense">
+              <colgroup>
+                <col />
+                <col className="col-code" />
+                <col className="col-status" />
+                <col className="col-num" />
+                <col className="col-num" />
+                <col className="col-num" />
+                <col className="col-num" />
+                <col className="col-num" />
+                <col className="col-num" />
+              </colgroup>
               <thead>
                 <tr>
                   <th rowSpan={2}>الحساب</th>

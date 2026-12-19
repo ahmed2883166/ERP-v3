@@ -727,7 +727,9 @@ input[type="radio"]:disabled {
 }
 .table select.cell-select {
   width: 100%;
-  min-width: 9rem;
+  /* كان min-width 9rem فيفرض عرضًا أكبر من الخلية فتُقص قائمة الحساب
+     (+48px في سجل الأصول). القائمة تاخد عرض الخلية وتقصّ نصها بنفسها. */
+  min-width: 0;
   height: 2rem;
   padding: 0 0.4rem;
   font-size: 0.82rem;
@@ -759,11 +761,11 @@ input[type="radio"]:disabled {
 /* ---------- خلية نص طويل: سطر واحد بقصّ آمن + تلميح ---------- */
 /* العمود الطويل (بيان/وصف) كان يمدّ الجدول ويسبب تمريرًا أفقيًا؛ النص
    كامل في title، والقصّ بصري فقط — لا معلومة تُحذف من البيانات. */
+/* خلية نص طويل: تلتف لحد سطرين بدل القص (القرار: اسم طويل يلتف) */
 .table td.cell-clip {
-  max-width: 15rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  max-width: none;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 /* ---------- جدول طويل يمرّر أفقيًا: تثبيت أول عمودين ----------
@@ -914,6 +916,11 @@ input[type="radio"]:disabled {
 table.table,
 .table {
   width: 100%;
+  /* min-width: 100% القديمة مع حدود الخلايا كانت بتزيد الجدول 2px عن
+     الحاوية فيظهر تمرير أفقي وهمي. */
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   table-layout: fixed;            /* العرض من <col>/th؛ عمود الاسم المرن يأخذ الباقي */
   border-collapse: separate;
   border-spacing: 0;
@@ -951,6 +958,7 @@ table.table,
   position: sticky;
   top: 0;
   z-index: 3;
+  box-sizing: border-box;
   padding: 0.55rem 0.6rem;
   background: var(--border);
   background: color-mix(in srgb, var(--border-strong) 70%, var(--surface-muted));
@@ -976,9 +984,11 @@ table.table,
   padding: 0.3rem 0.6rem;
   vertical-align: middle;
   text-align: start;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  /* الأسماء والنصوص تلتف لحد سطرين بدل ما تتقص (قرار صاحب البرنامج):
+     الصف يطول لما يكون فيه اسم طويل، والأرقام والتواريخ والرموز تفضل
+     في سطر واحد بقواعدها الخاصة تحت. */
+  white-space: normal;
+  overflow-wrap: anywhere;
   border-bottom: 1px solid var(--border);
   background-color: transparent;
 }
@@ -1006,6 +1016,12 @@ table.table,
 .table td .badge {
   white-space: nowrap;
   vertical-align: middle;
+  /* شارة الحالة كانت أعرض من عمودها بـ6px في جداول ١٠ أعمدة */
+  padding-inline: 0.4rem;
+  /* الشارة تاخد عرض خليتها ولا تفرض على الجدول عرضًا أكبر */
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .table td .badge + .badge { margin-inline-start: 0.25rem; }
 
@@ -1084,10 +1100,33 @@ table.table,
   padding-block: 0.45rem;
 }
 
+
+/* الأرقام والتواريخ والرموز: سطر واحد دائمًا — لا التفاف ولا قص */
+.table td.num, .table th.num,
+.table td.money, .table th.money,
+.table td.qty, .table th.qty,
+.table td.date, .table th.date,
+.table td.cell-code, .table th.cell-code,
+.table td.nowrap, .table th.nowrap,
+.table td .badge { white-space: nowrap; }
+
+/* سطران بحد أقصى للنص الطويل: الحاوية اللي بيضيفها table-tooltips.ts
+   (مش الخلية نفسها — display:-webkit-box على td بيكسر تخطيط الجدول). */
+.table td .cell-clamp {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+/* خلية رقمية معلّمة text-cell: الرقم في سطر والتفصيل تحته (بدل قص الرقم) */
+.table td.num.text-cell, .table td.money.text-cell { white-space: normal; }
 /* ---------- الأرقام: محاذاة يمين واحدة، أرقام جدولية، لا التفاف ---------- */
+/* عرض الأعمدة الرقمية من colgroup (DataTable) أو من col-* في الشاشة؛
+   width على th كان بيكبر الجدول فوق 100% فيسيب تمرير أفقي. */
 .table th.num,
 .table th.money,
-.table th.qty { width: 7.5rem; }
+.table th.qty { width: auto; }
 
 .table th.num, .table td.num,
 .table th.money, .table td.money,
@@ -1118,7 +1157,7 @@ table.table,
 
 /* ---------- الإجمالي: أعلى صوت في الصف ---------- */
 .table th.total {
-  width: 9.5rem;
+  width: auto;
   background: color-mix(in srgb, var(--accent-soft) 55%, var(--surface-muted));
   color: var(--accent-strong);
 }
@@ -1169,6 +1208,16 @@ table.table,
   border-top-color: var(--danger);
 }
 
+/* خلية الإجراءات: الأزرار تلتف على سطرين بدل ما تفرض عرضًا يكبر الجدول
+   عن الحاوية (كانت سبب تمرير أفقي في ٣ شاشات بأعمدة كثيرة). */
+.table td.row-actions,
+.table td:has(button) {
+  white-space: normal;
+}
+.table td.row-actions .row-actions,
+.table td.row-actions {
+  flex-wrap: wrap;
+}
 /* ---------- الإجراءات: آخر عمود، زر أساسي + قائمة «...» ---------- */
 .table td.row-actions {
   text-align: end;                /* الطرف الخارجي في RTL */
@@ -1228,6 +1277,19 @@ table.table,
   color: var(--muted);
   white-space: normal;
 }
+
+/* عروض الأعمدة القياسية في الوضع الكثيف: أضيق، عشان الجداول اللي فيها
+   ٩ أعمدة أو أكتر (ميزان المراجعة، إقرار الضريبة، التسويات) تدخل في 1280
+   بلا ما عمود الاسم يتصفّر. */
+.table--dense col.col-check,    .table--dense th.col-check    { width: 2.5rem; }
+.table--dense col.col-code,     .table--dense th.col-code     { width: 5rem; }
+.table--dense col.col-date,     .table--dense th.col-date     { width: 6rem; }
+.table--dense col.col-qty,      .table--dense th.col-qty      { width: 4.5rem; }
+.table--dense col.col-num,      .table--dense th.col-num      { width: 6.5rem; }
+.table--dense col.col-money,    .table--dense th.col-money    { width: 7rem; }
+.table--dense col.col-total,    .table--dense th.col-total    { width: 8rem; }
+.table--dense col.col-status,   .table--dense th.col-status   { width: 7rem; }
+.table--dense col.col-actions,  .table--dense th.col-actions  { width: 7.5rem; }
 
 .table--dense,
 .table-dense {                    /* الاسم القديم المستخدم في الشاشات */

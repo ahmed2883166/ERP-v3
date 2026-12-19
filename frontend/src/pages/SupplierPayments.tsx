@@ -316,7 +316,19 @@ export default function SupplierPaymentsPage() {
                   <EmptyState title="لا توجد فواتير شراء مرحّلة مفتوحة لهذا المورّد." />
                 ) : (
                   <div className="table-wrap">
-                    <table className="table">
+                    <table className="table table--dense">
+                  <colgroup>
+                    <col className="col-code" />
+                    <col className="col-date" />
+                    <col />
+                    <col />
+                    <col className="col-money" />
+                    <col className="col-status" />
+                    <col />
+                    <col />
+                    <col className="col-actions" />
+                    <col className="col-actions" />
+                  </colgroup>
                       <thead>
                         <tr>
                           <th></th>

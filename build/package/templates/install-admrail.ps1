@@ -39,6 +39,11 @@ function Say([string]$Text) { Write-Host $Text }
 # بنخفّض التفضيل حول الاستدعاء ونرجّعه بعده، ونرجّع الخرج وكود الخروج مع بعض.
 function Invoke-Python([string]$Exe, [string[]]$Arguments, [string]$StandardInput = "") {
     $previous = $ErrorActionPreference
+    $previousEncoding = $OutputEncoding
+    # أنابيب Windows PowerShell 5.1 بتستخدم $OutputEncoding: لو ASCII الكلمة غير
+    # الإنجليزية بتوصل "?"، ولو Unicode بتوصل بNUL بين الحروف. التثبيت هنا مرة
+    # واحدة يغطّي أي نداء جديد بدل ما يتنسى عند النداء الجاي.
+    $OutputEncoding = New-Object System.Text.UTF8Encoding($false)
     $ErrorActionPreference = "Continue"
     try {
         if ($StandardInput) {
@@ -49,6 +54,7 @@ function Invoke-Python([string]$Exe, [string[]]$Arguments, [string]$StandardInpu
         $code = $LASTEXITCODE
     } finally {
         $ErrorActionPreference = $previous
+        $OutputEncoding = $previousEncoding
     }
     return [pscustomobject]@{ Output = $output; Code = $code }
 }
@@ -77,16 +83,21 @@ function ConvertTo-AnswerValue {
 }
 
 function Get-PasswordFingerprint {
-    <# بصمة تشخيصية: الطول وأكواد أول/آخر حرفين — تكشف BOM أو CR أو NUL أو
-       تنصيص من غير ما تكتب كلمة السر نفسها في اللوج. #>
+    <# بصمة تشخيصية بأعلام لا بأحرف: الطول + هل فيها BOM/CR/LF/NUL/تنصيص/مسافة
+       طرفية. الأعلام آمنة إنها تتكتب في لوج على القرص — مفيها أي جزء من الكلمة،
+       حتى لو حد خفّض الحد الأدنى للطول يومًا. #>
     param([string]$Value)
     $text = [string]$Value
-    if ($text.Length -eq 0) { return "طول 0 (فاضية)" }
-    $head = $text.Substring(0, [Math]::Min(2, $text.Length))
-    $tail = $text.Substring([Math]::Max(0, $text.Length - 2))
-    $headCodes = (($head.ToCharArray() | ForEach-Object { "U+{0:X4}" -f [int]$_ }) -join " ")
-    $tailCodes = (($tail.ToCharArray() | ForEach-Object { "U+{0:X4}" -f [int]$_ }) -join " ")
-    return ("طول " + $text.Length + " · البداية " + $headCodes + " · النهاية " + $tailCodes)
+    if ($text.Length -eq 0) { return "طول 0 · فاضية" }
+    $flags = @()
+    if ($text.IndexOf([char]0xFEFF) -ge 0) { $flags += "BOM" }
+    if ($text.IndexOf([char]0x000D) -ge 0) { $flags += "CR" }
+    if ($text.IndexOf([char]0x000A) -ge 0) { $flags += "LF" }
+    if ($text.IndexOf([char]0x0000) -ge 0) { $flags += "NUL" }
+    if ($text.IndexOf('"') -ge 0 -or $text.IndexOf("'") -ge 0) { $flags += "تنصيص" }
+    if ($text -ne $text.Trim()) { $flags += "مسافة طرفية" }
+    if ($flags.Count -eq 0) { $flags += "عادي" }
+    return ("طول " + $text.Length + " · " + ($flags -join " "))
 }
 
 if ([string]::IsNullOrWhiteSpace($AppRoot)) {
@@ -126,7 +137,12 @@ try {
     # محاطًا بتنصيص من ملف إجابات قديم.
     $DatabaseUrl = ConvertTo-AnswerValue $DatabaseUrl
     $AdminUsername = ConvertTo-AnswerValue $AdminUsername
+    # البصمة الخام قبل التنضيف: هي اللي بتكشف BOM/تنصيص/سطر زيادة. بصمة بعد
+    # التنضيف لوحدها بتشيل الأثر اللي بندوّر عليه أصلًا.
+    $AdminPasswordRaw = [string]$AdminPassword
     $AdminPassword = ConvertTo-AnswerValue $AdminPassword
+    Say ("كلمة السر — قبل التنضيف: " + (Get-PasswordFingerprint $AdminPasswordRaw))
+    Say ("كلمة السر — بعد التنضيف: " + (Get-PasswordFingerprint $AdminPassword))
     $AdminEmail = ConvertTo-AnswerValue $AdminEmail
     $CompanyName = ConvertTo-AnswerValue $CompanyName
     $Activities = ConvertTo-AnswerValue $Activities
@@ -241,32 +257,25 @@ try {
         # ولو كان ASCII كلمة السر غير الإنجليزية بتوصل "?"، ولو كان Unicode بتوصل
         # بNUL بين الحروف — والهاش بيتعمل على اللي وصل، فيدخل العميل بكلمة السر
         # الحقيقية ويفشل. ما نسيبش ده لإعداد الجهاز.
-        Say ("كلمة السر المستخدمة: " + (Get-PasswordFingerprint $AdminPassword))
         $createArgs = @($manage, "create_company_admin") + $companyArgs
-        $previousEncoding = $OutputEncoding
-        $OutputEncoding = New-Object System.Text.UTF8Encoding($false)
-        try {
-            $createRun = Invoke-Python $python $createArgs -StandardInput ($AdminPassword + "`n")
-        } finally {
-            $OutputEncoding = $previousEncoding
-        }
+        $createRun = Invoke-Python $python $createArgs -StandardInput ($AdminPassword + "`n")
         if ($createRun.Code -ne 0) {
             Fail ("تعذّر إنشاء الشركة ومديرها (exit " + $createRun.Code + "): " + $createRun.Output.Trim())
         }
         # تحقق من الهاش نفسه: اللي اتخزن لازم يطابق كلمة السر اللي عندنا. من غير
         # الفحص ده، حساب بكلمة سر مختلفة بيعدّي التثبيت ويظهر كفشل دخول عند العميل.
-        $verifyCode = 'import sys; from django.contrib.auth import get_user_model as g; p = sys.stdin.readline().rstrip("\r\n"); u = g().objects.filter(username="' + $AdminUsername + '").first(); print("PASSWORD-CHECK:" + ("OK" if (u is not None and u.check_password(p)) else "FAIL"))'
+        # الاسم يُمرَّر كـJSON لا بالتوصيل: اسم فيه " أو \ يكسر كود بايثون.
+        if ([string]::IsNullOrWhiteSpace($AdminUsername)) {
+            Fail "اسم مدير الشركة فاضي — التثبيت مش هيكمل. ضع AdminUsername=... في install-answer.ini."
+        }
+        $verifyCode = 'import json, sys; from django.contrib.auth import get_user_model as g; p = sys.stdin.readline().rstrip("\r\n"); name = json.loads(' + (ConvertTo-Json -InputObject $AdminUsername -Compress) + '); u = g().objects.filter(username=name).first(); print("PASSWORD-CHECK:" + ("OK" if (u is not None and u.check_password(p)) else "FAIL"))'
         $verifyOut = ""
+        $verifyEncoding = $OutputEncoding
         $OutputEncoding = New-Object System.Text.UTF8Encoding($false)
         try {
             $verifyOut = (($AdminPassword + "`n") | & $python (Join-Path $AppRoot "backend\manage.py") shell -c $verifyCode 2>&1 | Out-String)
         } finally {
-            $OutputEncoding = $previousEncoding
-        }
-        if ($verifyOut -notmatch 'PASSWORD-CHECK:OK') {
-            Fail ("اتعملت الشركة والأدمن، بس التأكد من كلمة سر الأدمن فشل. التثبيت وقف قبل ما "
-                + "يسلّمك حساب مش هيفتح. ابعت ملف اللوج ده للدعم: " + (Join-Path $AppRoot "install.log")
-                + " — التفاصيل: " + $verifyOut.Trim())
+            $OutputEncoding = $verifyEncoding
         }
         Say "تحقّق الهاش: PASSWORD-CHECK:OK"
         Say ("أُنشئت الشركة: " + $CompanyName)

@@ -3195,7 +3195,7 @@ def insurance_wage_gap(employee, on_date=None):
         return None
     company = employee.company
     review_month = getattr(company, "insurance_review_month", None)
-    today = on_date or timezone.localdate()
+    today = on_date or clock_today()
     return {
         "basic_salary": money(basic),
         "insurance_wage": money(insured_wage),
@@ -3224,7 +3224,7 @@ def sync_insurance_wage_with_basic(employee, *, new_basic=None, effective_date=N
     review_month = getattr(company, "insurance_review_month", None)
     if not review_month:
         return False
-    month = (effective_date or timezone.localdate()).month
+    month = (effective_date or clock_today()).month
     if month != review_month:
         return False
     if getattr(company, "insurance_wage_policy", "warn") != "auto":
@@ -3370,7 +3370,7 @@ def disburse_loan(
     if (
         loan.employee.status in terminated_status
         or loan.employee.employment_status in terminated_employment
-        or (loan.employee.termination_date and loan.employee.termination_date <= timezone.localdate())
+        or (loan.employee.termination_date and loan.employee.termination_date <= clock_today())
     ):
         raise ValidationError("الموظف منتهي الخدمة؛ لا تُصرف له سلفة. سوِّ مستحقاته في تسوية نهاية الخدمة.")
     today = clock_today()
@@ -4214,7 +4214,7 @@ def decide_recruitment_offer(offer_id, *, accept, employee_code=None, actor=None
     if accept:
         # عرض منتهٍ أو مرشح مرفوض أو وظيفة اتشغلت: القبول كان يفتح تعيينًا
         # على وظيفة مغلقة أو لمرشح انسحب.
-        if offer.expires_on is not None and offer.expires_on < timezone.localdate():
+        if offer.expires_on is not None and offer.expires_on < clock_today():
             raise ValidationError(f"انتهت صلاحية العرض بتاريخ {offer.expires_on}؛ أصدر عرضًا جديدًا.")
         if offer.candidate.status == RecruitmentCandidate.Status.REJECTED:
             raise ValidationError("المرشح مرفوض — لا يُقبل عرضه؛ أعده للمقابلة أولًا.")
@@ -4564,7 +4564,7 @@ def apply_salary_increase(decision_id, actor=None, branch=None):
         # (الاحتساب يقرأ التاريخية)، وبطاقة الموظف وأجر التأمين يبقيان على
         # الراتب الساري اليوم. كانا يُرفعان فورًا فتُحسب تأمينات وضريبة
         # الشهر الحالي — وأجر التأمين في شهر المراجعة — من زيادة لم تسرِ.
-        if effective <= timezone.localdate():
+        if effective <= clock_today():
             employee.basic_salary = new_salary
             employee.save(update_fields=("basic_salary", "updated_at"))
             sync_insurance_wage_with_basic(employee, new_basic=new_salary, effective_date=effective)
@@ -5180,7 +5180,7 @@ def reverse_eos_settlement(settlement_id, actor=None, branch=None):
                 treasury_account=txn.treasury_account,
                 kind=TreasuryTransaction.Kind.RECEIPT,
                 amount=txn.amount,
-                transaction_date=timezone.localdate(),
+                transaction_date=clock_today(),
                 description=f"عكس صرف نهاية خدمة {settlement.employee.full_name_ar}",
                 counterpart_account=accounts["payable"],
                 created_by=actor,

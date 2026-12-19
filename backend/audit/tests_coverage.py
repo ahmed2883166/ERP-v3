@@ -101,6 +101,11 @@ EXEMPT = {
         "reverse_waybill_costs_for_invoice": "عكس قيد: reverse_journal يسجّل journal_entry/reverse.",
         "reverse_waybill_unbilled_revenue_for_invoice": "عكس قيد إيراد غير مفوتر — يسجّله reverse_journal.",
         "restore_waybill_unbilled_revenue_for_invoice": "إعادة إثبات قيد — يسجّله post_journal.",
+        "sync_waybill_invoice_status": (
+            "مزامنة مشتقة: حالة البوليصة تُشتق من حالة فاتورتها وقيدها، وحدث الترحيل/العكس "
+            "يسجّله مسار الفاتورة نفسه، ومسار التحرير (release_waybills_of_deleted_invoice) "
+            "يسجّل سطره — تسجيله هنا يعطي حدثين لنفس القرار."
+        ),
     },
     "treasury.services": {},
     "reconciliation.services": {

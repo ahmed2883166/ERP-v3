@@ -98,7 +98,9 @@ class PackageMediaHashTests(SimpleTestCase):
     def test_extract_restores_files_byte_identical(self):
         package.extract(self.tar, self.root / "out")
         for rel in ("a.txt", "invoices/b.pdf"):
-            self.assertEqual((self.root / "out" / package.MEDIA_DIR / rel).read_bytes(), (self.media / rel).read_bytes())
+            self.assertEqual(
+                (self.root / "out" / package.MEDIA_DIR / rel).read_bytes(), (self.media / rel).read_bytes()
+            )
 
     def test_legacy_manifest_without_hash_still_accepted(self):
         """حزمة قديمة (اسم وحجم فقط) تبقى مقروءة — لا تكسر النسخ الموجودة."""

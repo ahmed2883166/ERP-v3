@@ -536,9 +536,7 @@ def extract(tar_path, dest_dir, *, include_media=True):
         raise PackageError(f"تعذّر استخراج الحزمة: {exc}") from exc
     if bad:
         shown = "، ".join(bad[:3]) + ("..." if len(bad) > 3 else "")
-        raise PackageError(
-            f"بصمة {len(bad)} مرفقًا لا تطابق بيان الحزمة ({shown}) — الحزمة تالفة أو عُدّلت، رُفضت."
-        )
+        raise PackageError(f"بصمة {len(bad)} مرفقًا لا تطابق بيان الحزمة ({shown}) — الحزمة تالفة أو عُدّلت، رُفضت.")
     return manifest
 
 

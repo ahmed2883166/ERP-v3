@@ -7,7 +7,6 @@
 """
 
 import shutil
-from pathlib import Path
 
 from django.test import TestCase
 from rest_framework.test import APIClient
@@ -20,6 +19,12 @@ from permissions.services import assign_role, seed_default_roles
 from retail.tests import make_company
 
 ADMIN_PASSWORD = "Manager-Pass-123456"
+
+
+def _msg(resp):
+    """رسالة فشل آمنة: FileResponse مالوش `.content` — قراءته كانت بتفشل
+    الاختبار نفسه حتى لما الحالة 200."""
+    return getattr(resp, "content", None) or b"<FileResponse>"
 
 
 class ResetCompanyBackupTests(TestCase):
@@ -87,7 +92,7 @@ class ResetCompanyBackupTests(TestCase):
     def test_requester_downloads_company_copy(self):
         data, row = self._request()
         resp = self.client.get(f"/api/backup/reset/{row.pk}/company-backup/")
-        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(resp.status_code, 200, _msg(resp))
         body = b"".join(resp.streaming_content)
         # الحاوية المشفّرة لتصدير الشركة، لا pg_dump خام.
         self.assertTrue(export_crypto.is_encrypted(body[: len(export_crypto.MAGIC)]))
@@ -97,19 +102,19 @@ class ResetCompanyBackupTests(TestCase):
         _data, row = self._request()
         self.client.force_authenticate(user=self.second)
         resp = self.client.get(f"/api/backup/reset/{row.pk}/company-backup/")
-        self.assertEqual(resp.status_code, 403, resp.content)
+        self.assertEqual(resp.status_code, 403, _msg(resp))
 
     def test_bad_filename_refused(self):
         _data, row = self._request()
         ResetRequest.objects.filter(pk=row.pk).update(company_backup_filename="../../etc/passwd")
         resp = self.client.get(f"/api/backup/reset/{row.pk}/company-backup/")
-        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertEqual(resp.status_code, 400, _msg(resp))
 
     def test_request_without_company_copy_refused(self):
         _data, row = self._request()
         ResetRequest.objects.filter(pk=row.pk).update(company_backup_filename="")
         resp = self.client.get(f"/api/backup/reset/{row.pk}/company-backup/")
-        self.assertEqual(resp.status_code, 404, resp.content)
+        self.assertEqual(resp.status_code, 404, _msg(resp))
 
     # -- البقاء بعد التصفير ------------------------------------------------
 
@@ -121,7 +126,7 @@ class ResetCompanyBackupTests(TestCase):
         # المسح يزيل صفوف الشركة (ومنها فهرس نسخها) ولا يمسّ الملف.
         self.assertTrue(self._company_path(filename).is_file())
         resp = self.client.get(f"/api/backup/reset/{row.pk}/company-backup/")
-        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(resp.status_code, 200, _msg(resp))
         self.assertEqual(len(b"".join(resp.streaming_content)), self._company_path(filename).stat().st_size)
 
     def test_services_company_backup_root_used(self):

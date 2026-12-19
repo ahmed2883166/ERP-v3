@@ -72,7 +72,7 @@ class PgToolsDoNotPromptTests(SimpleTestCase):
             patch.object(
                 services.subprocess,
                 "run",
-                return_value=_Result(returncode=1, stderr='pg_dump: error: connection failed: no password supplied'),
+                return_value=_Result(returncode=1, stderr="pg_dump: error: connection failed: no password supplied"),
             ),
         ):
             with self.assertRaises(services.BackupError) as ctx:

@@ -182,7 +182,52 @@ def is_test_database():
 def _pg_env():
     env = dict(os.environ)
     env["PGPASSWORD"] = db_settings()["PASSWORD"]
+    # مهلة اتصال قصيرة ومضبوطة من البرنامج لا من بيئة موروثة: قيمة
+    # كبيرة في بيئة السيرفر كانت تُلغي المهلة القصيرة، وأدوات PostgreSQL
+    # بلا مهلة تنتظر خادمًا غائبًا دقيقة كاملة لكل محاولة.
+    try:
+        timeout = int(getattr(settings, "BACKUP_PGCONNECT_TIMEOUT", 15) or 15)
+    except (TypeError, ValueError):
+        timeout = 15
+    env["PGCONNECT_TIMEOUT"] = str(max(1, timeout))
     return env
+
+
+def _run_pg(cmd, *, timeout, what):
+    """تشغيل أداة PostgreSQL بلا أي مدخل تفاعلي — وإلا علّقت العملية.
+
+    بلا ``stdin=DEVNULL`` كانت الأداة تسأل كلمة سر تفاعليًا إن غابت من
+    الإعدادات، فتُعلَّق العملية حتى المهلة (ساعة للنسخة) ويبقى ملف النسخة
+    صفرًا بلا رسالة. الآن تفشل فورًا برسالة صريحة.
+    """
+    try:
+        return subprocess.run(
+            cmd,
+            env=_pg_env(),
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            stdin=subprocess.DEVNULL,
+        )
+    except subprocess.TimeoutExpired:
+        raise BackupError(f"انتهت مهلة {what}.")
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise BackupError(f"تعذّر تشغيل {what}: {exc}")
+
+
+def _pg_failure(stderr, *, what):
+    """رسالة فشل واضحة بلا الاعتماد على نص إنجليزي من الأداة.
+
+    الأداة لا تعطينا رمز خطأ مميزًا في مخرجها، ومطابقة نصّها الإنجليزي
+    («no password supplied») تتوقف عن العمل مع أي إصدار أو لغة أخرى.
+    لذلك: آخر سطر من الأداة كما هو (هو التفصيل التقني)، ومعه تلميح
+    عربي ثابت يذكر الاحتمالين: بيانات اتصال أو خادم غير متاح.
+    """
+    detail = [line.strip() for line in (stderr or "").strip().splitlines() if line.strip()]
+    last = detail[-1] if detail else "بلا تفصيل من الأداة."
+    return (
+        f"{what}: {last} — راجع بيانات اتصال القاعدة (كلمة سر المستخدم في DATABASE_URL) وأن خادم PostgreSQL يعمل ومتاح."
+    )
 
 
 def _pg_tool(name):
@@ -202,10 +247,8 @@ def pg_tool_version(tool):
     """إصدار أداة PostgreSQL — يعيد (النص الكامل، الرقم الرئيسي)."""
     exe = _pg_tool(tool)
     try:
-        result = subprocess.run(
-            [exe, "--version"], capture_output=True, text=True, timeout=PG_VERSION_TIMEOUT, env=_pg_env()
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
+        result = _run_pg([exe, "--version"], timeout=PG_VERSION_TIMEOUT, what=f"قراءة إصدار {tool}")
+    except BackupError as exc:
         raise BackupError(f"تعذّر قراءة إصدار {tool}: {exc}")
     text = f"{result.stdout or ''} {result.stderr or ''}".strip()
     match = re.search(r"(\d+)(?:\.\d+)?", text)
@@ -679,6 +722,8 @@ def run_pg_dump(output_path):
     s = db_settings()
     cmd = [
         _pg_tool("pg_dump"),
+        # -w: لا سؤال كلمة سر أبدًا. غيابها فشل فوري برسالة، لا تعليق.
+        "-w",
         "-Fc",
         "--no-owner",
         "--no-privileges",
@@ -693,19 +738,9 @@ def run_pg_dump(output_path):
         "-f",
         str(output_path),
     ]
-    try:
-        result = subprocess.run(
-            cmd,
-            env=_pg_env(),
-            capture_output=True,
-            text=True,
-            timeout=3600,
-        )
-    except subprocess.TimeoutExpired:
-        raise BackupError("انتهت مهلة إنشاء النسخة الاحتياطية.")
+    result = _run_pg(cmd, timeout=3600, what="إنشاء النسخة الاحتياطية")
     if result.returncode != 0:
-        detail = (result.stderr or "").strip().splitlines()
-        raise BackupError("فشل إنشاء النسخة الاحتياطية: " + (detail[-1] if detail else "خطأ غير معروف من pg_dump."))
+        raise BackupError(_pg_failure(result.stderr, what="فشل إنشاء النسخة الاحتياطية"))
     return Path(output_path)
 
 
@@ -1240,7 +1275,7 @@ def plain_backup(path, *, include_media=True):
                 yield BackupPayload(payload, True, None)
             else:
                 try:
-                    manifest, problems = package.inspect(payload)
+                    manifest, problems = package.inspect(payload, verify_media=False)
                 except package.PackageError as exc:
                     raise BackupError(str(exc))
                 if problems:
@@ -1324,12 +1359,7 @@ def validate_backup(path, *, allow_plaintext=False):
     except OSError:
         return False, "تعذّرت قراءة ملف النسخة."
     try:
-        result = subprocess.run(
-            [_pg_tool("pg_restore"), "-l", str(p)],
-            capture_output=True,
-            text=True,
-            timeout=300,
-        )
+        result = _run_pg([_pg_tool("pg_restore"), "-w", "-l", str(p)], timeout=300, what="قراءة محتويات النسخة")
     except BackupError as exc:
         return False, str(exc)
     if result.returncode != 0:
@@ -1587,9 +1617,10 @@ def _restore_plain_to_database(path, target_db, *, allow_plaintext=False):
     _create_database(target_db)
     try:
         s = db_settings()
-        result = subprocess.run(
+        result = _run_pg(
             [
                 _pg_tool("pg_restore"),
+                "-w",
                 "--no-owner",
                 "--no-privileges",
                 "--exit-on-error",
@@ -1604,16 +1635,11 @@ def _restore_plain_to_database(path, target_db, *, allow_plaintext=False):
                 target_db,
                 str(path),
             ],
-            env=_pg_env(),
-            capture_output=True,
-            text=True,
             timeout=3600,
+            what="الاستعادة في القاعدة المؤقتة",
         )
         if result.returncode != 0:
-            detail = (result.stderr or "").strip().splitlines()
-            raise BackupError(
-                "فشلت الاستعادة في القاعدة المؤقتة: " + (detail[-1] if detail else "خطأ غير معروف من pg_restore.")
-            )
+            raise BackupError(_pg_failure(result.stderr, what="فشلت الاستعادة في القاعدة المؤقتة"))
         verify_database(target_db)
         # نسخة قديمة تحمل مخطط إصدار سابق: تُكمل ترحيلاتها في القاعدة
         # المؤقتة قبل التبديل، ونسخة من إصدار أحدث تُرفض صراحة. كان
@@ -1643,7 +1669,14 @@ def perform_restore(path, *, actor):
     """
     assert_system_backup_admin(actor, getattr(actor, "company", None), action=ACTION_RESTORE)
     company_id = getattr(actor, "company_id", None)
+    # نسخة أخذها البرنامج ومعها بصمتها المسجّلة: تُطابق قبل أي فك أو
+    # استعادة. ملف تغيّر بعد كتابته (تلف جزئي أو تعديل) يُرفض هنا بدل
+    # أن يمر فحص الفهرس ويُكتشف وقت الكارثة. النسخ المرفوعة من خارج
+    # السيرفر بلا بصمة مرافقة، فتبقى على فحص المحتوى.
     with restore_system_lock():
+        # داخل القفل: استعادتان متزامنتان لا تفحصان ملفًا واحدًا ثم
+        # تبدّلان على أساسه.
+        assert_backup_checksum(path)
         with plain_backup(path) as payload:
             plain, was_encrypted = payload
             # allow_plaintext: الملف المفكوك هنا نص صريح داخلي، والسياسة
@@ -1666,21 +1699,30 @@ def perform_restore(path, *, actor):
 def restore_bundle_media(bundle, *, target=None):
     """نسخ مرفقات الحزمة إلى MEDIA_ROOT — بعد نجاح تبديل القاعدة وحده.
 
-    لا يحذف شيئًا من المرفقات الموجودة: ملفات الحزمة تُنسخ فوق ما يشابهها
-    بالاسم (المرفقات بأسماء فريدة، فالتصادم يعني نفس الملف) وما ليس في
-    الحزمة يبقى كما هو. تعيد عدّادًا صريحًا وأخطاءً لكل ملف تعذّر.
+    لا يحذف شيئًا من المرفقات الموجودة، وما ليس في الحزمة يبقى كما هو.
+    لكنه لا يكتب فوق مرفق قائم إلا بعد أن يثبت أن ملف الحزمة سليم:
+    التحقق من الطول والبصمة **قبل** النسخ، ثم نسخ إلى ملف مؤقت وتبديل
+    ذري (os.replace). النسخ أولًا ثم المقارنة كان يترك المرفق الصحيح
+    مدوسًا بملف تالف لو كان في الحزمة خلل.
+
+    ملف مذكور في البيان وغائب من الحزمة يُسجَّل صريحًا: المشي على
+    الموجود وحده كان يجعل حزمة ناقصة «تُستعيد بنجاح».
     """
     source = Path(bundle.media_dir)
     if not source.is_dir():
-        return {"files": 0, "bytes": 0, "errors": [], "target": ""}
+        return {"files": 0, "bytes": 0, "errors": [], "mismatches": [], "verified": 0, "target": ""}
     root = Path(target) if target is not None else media_root_path()
     if root is None:
         raise BackupError(
             "لا يوجد مجلد مرفقات مضبوط على هذا السيرفر (MEDIA_ROOT) — قاعدة البيانات استُعيدت، والمرفقات لم تُستعد."
         )
+    expected = _expected_media(bundle)
     files = 0
     total = 0
+    verified = 0
     errors = []
+    mismatches = []
+    seen = set()
     for dirpath, dirnames, filenames in os.walk(source):
         dirnames.sort()
         rel_dir = Path(dirpath).relative_to(source)
@@ -1692,13 +1734,80 @@ def restore_bundle_media(bundle, *, target=None):
             continue
         for name in sorted(filenames):
             src = Path(dirpath) / name
+            rel = (rel_dir / name).as_posix()
+            seen.add(rel)
+            want = expected.get(rel)
+            if want is None:
+                # ملف في الحزمة وليس في بيانها: لا يُعترف به ولا يُنسخ.
+                mismatches.append({"file": rel, "reason": "غير مذكور في بيان الحزمة"})
+                continue
+            size, digest = want
+            # التحقق من ملف الحزمة قبل لمس المرفق الحقيقي.
             try:
-                shutil.copy2(src, dest_dir / name)
-                files += 1
-                total += src.stat().st_size
+                source_size = src.stat().st_size
+                source_digest = _sha256_file(src) if digest else ""
             except OSError as exc:
-                errors.append(f"تعذّر استعادة «{src.relative_to(source)}»: {exc}")
-    return {"files": files, "bytes": total, "errors": errors, "target": str(root)}
+                errors.append(f"تعذّرت قراءة «{rel}» من الحزمة: {exc}")
+                continue
+            if size is not None and source_size != int(size):
+                mismatches.append({"file": rel, "reason": f"حجم ملف الحزمة {source_size} ≠ {size}"})
+                continue
+            if digest and source_digest != digest:
+                mismatches.append({"file": rel, "reason": "بصمة ملف الحزمة لا تطابق البيان"})
+                continue
+            # كتابة ذرية: ملف مؤقت ثم استبدال، فلا يبقى مرفق نصف مكتوب.
+            dest = dest_dir / name
+            tmp = dest_dir / f".{name}.restore-tmp"
+            try:
+                shutil.copy2(src, tmp)
+                os.replace(tmp, dest)
+            except OSError as exc:
+                errors.append(f"تعذّر استعادة «{rel}»: {exc}")
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                continue
+            try:
+                written_size = dest.stat().st_size
+                written_digest = _sha256_file(dest) if digest else ""
+            except OSError as exc:
+                mismatches.append({"file": rel, "reason": f"تعذّرت قراءة الملف بعد كتابته: {exc}"})
+                continue
+            if size is not None and written_size != int(size):
+                mismatches.append({"file": rel, "reason": f"الحجم بعد الكتابة {written_size} ≠ {size}"})
+                continue
+            if digest and written_digest != digest:
+                mismatches.append({"file": rel, "reason": "بصمة المحتوى بعد الكتابة لا تطابق البيان"})
+                continue
+            files += 1
+            total += written_size
+            verified += 1
+    # ما وعد به البيان ولم يصل: حزمة ناقصة تُقال صراحةً.
+    for rel in sorted(set(expected) - seen):
+        mismatches.append({"file": rel, "reason": "مذكور في البيان وغير موجود في الحزمة"})
+    return {
+        "files": files,
+        "bytes": total,
+        "errors": errors,
+        "mismatches": mismatches,
+        "verified": verified,
+        "target": str(root),
+    }
+
+
+def _expected_media(bundle):
+    """خريطة مرفقات الحزمة من بيانها: {مسار نسبي: (الحجم, البصمة)}."""
+    expected = {}
+    parts = (getattr(bundle, "manifest", None) or {}).get("parts") or {}
+    for item in (parts.get("media") or {}).get("items") or []:
+        if not isinstance(item, (list, tuple)) or len(item) < 2:
+            continue
+        rel = str(item[0])
+        size = item[1]
+        digest = str(item[2]) if len(item) > 2 and item[2] else ""
+        expected[rel] = (size, digest)
+    return expected
 
 
 def stage_bundle_extras(bundle):
@@ -1777,6 +1886,13 @@ def _perform_restore_plain(path, restored_from, *, company_id=None, allow_plaint
                     warnings.append(
                         f"المرفقات: استُعيد {media_info['files']} ملفًا، وتعذّرت {len(media_info['errors'])} ملفًا."
                     )
+                if media_info.get("mismatches"):
+                    # ملف وصل وطوله/بصمته لا يطابقان البيان: نسخة ناقصة
+                    # تُقال صراحةً، لا تُحسب «مستعادة».
+                    warnings.append(
+                        f"المرفقات: {len(media_info['mismatches'])} ملفًا لا يطابق بيان الحزمة بعد الاستعادة "
+                        "(الحجم أو البصمة) — راجع المرفقات قبل الاعتماد عليها."
+                    )
             except BackupError as exc:
                 warnings.append(str(exc))
             try:
@@ -1795,6 +1911,15 @@ def _perform_restore_plain(path, restored_from, *, company_id=None, allow_plaint
                 "ولا مفاتيح الحقول ولا الترخيص — لو استعدتها على جهاز آخر ستحتاج نسخ المرفقات "
                 "والمفتاح والترخيص يدويًا."
             )
+        # ما بعد الاستعادة: البيانات رجعت لتاريخ النسخة، والبرنامج يعمل
+        # الآن على أرقام وحالات ذلك التاريخ. هذا تحذير لا خطأ — الاستعادة
+        # تمت — لكن إسكاته يعني مستندات بأرقام مكررة ووردية مفتوحة على
+        # متوقع قديم، ولا أحد يعرف لماذا.
+        warnings.append(
+            "بعد الاستعادة: ترقيم المستندات رجع لتاريخ النسخة — أي مستند أُصدر بعده برقم أكبر "
+            "قد يتكرر رقمه. راجع العدادات قبل إصدار أي مستند جديد، وأغلق أي وردية/مستند مفتوح "
+            "ورد من النسخة قبل البيع."
+        )
         return {
             "database": target,
             "previous_database": prev_db,
@@ -2179,11 +2304,40 @@ def request_reset(user):
         raise BackupError("لا توجد شركة نشطة لهذا المستخدم.")
     # النسخة التلقائية قبل أي شيء — هي ضمان عدم فقدان البيانات.
     backup = create_auto_backup(company=company)
+    backup["scope"] = "full"
+    # نسخة شركة للمدير غير المالك: النسخة الكاملة تحتوي كل الشركات ولا
+    # ينزّلها إلا مالك التنصيب، فكان مدير الشركة يخرج من التصفير بلا
+    # نسخة يستعيد منها شركته. هذه نسخة شركته وحدها (تصدير مشفّر)،
+    # ويحمّلها هو بنفسه قبل التأكيد وبعده.
+    company_backup = {}
+    if not getattr(user, "is_superuser", False):
+        try:
+            record, _path = create_company_backup(company, actor=user)
+        except Exception as exc:
+            # تصفير بلا نسخة يستعيد منها المدير هو الخطر نفسه: يُمنع الطلب
+            # برسالة واضحة بدل أن يمسح ويتركه بلا شيء.
+            raise BackupError(f"تعذّر إنشاء نسخة شركتك قبل التصفير: {exc}") from exc
+        company_backup = {
+            "filename": record.filename,
+            "size": record.size_bytes,
+            "created_at": record.created_at.isoformat(),
+            # تُعرض مرة واحدة في الرد ولا تُحفظ في أي مكان.
+            "one_time_password": record.one_time_password,
+            "password_notice": (
+                "كلمة سر فك حزمة نسختك تُعرض الآن مرة واحدة — احفظها خارج البرنامج؛ بلا هذه الكلمة لا تُفتح الحزمة."
+            ),
+        }
     summary = deletion_summary(company)
     sessions = active_sessions_count(company)
+    # طلب جديد يُبطل الطلبات السابقة المعلّقة: كل طلب يحمل نسخة شركة
+    # وكلمة سر صالحة، فتركها حيّة يعني نسخة قديمة وكلمة سر تعمل بعد
+    # طلب أحدث — سطح هجوم بلا داعٍ.
+    ResetRequest.objects.filter(user=user, used_at__isnull=True, expires_at__gt=timezone.now()).update(
+        expires_at=timezone.now()
+    )
     token = secrets.token_urlsafe(32)
     expires_at = timezone.now() + timedelta(minutes=RESET_TOKEN_TTL_MINUTES)
-    ResetRequest.objects.create(
+    request_row = ResetRequest.objects.create(
         user=user,
         token_hash=_hash_token(token),
         company_name=company.name,
@@ -2191,13 +2345,19 @@ def request_reset(user):
         backup_filename=backup["filename"],
         backup_size=backup["size"],
         backup_created_at=timezone.now(),
+        company_backup_filename=company_backup.get("filename", ""),
         expires_at=expires_at,
     )
+    # رابط نسخة الشركة يحمل معرّف الطلب: الحارس في الواجهة يتحقق أن الطالب
+    # صاحب الطلب، ويخدم الملف من مجلد شركته وحده.
+    if company_backup:
+        company_backup["download_url"] = f"/backup/reset/{request_row.pk}/company-backup/"
     return {
         "token": token,
         "company_name": company.name,
         "company_id": company.pk,
         "backup": backup,
+        "company_backup": company_backup or None,
         "counts": summary,
         "active_sessions": sessions,
         "expires_at": expires_at.isoformat(),
@@ -2241,6 +2401,42 @@ def _wipe_order(models):
     return ordered
 
 
+def _detach_audit_references(company, other_user_ids):
+    """يفصل سجل التدقيق عن الصفوف التي ستُحذف، بلا حذف أي سجل.
+
+    السجل يبقى دليلًا (قرار موثّق)، لكن مراجعه إلى الشركة والفروع
+    والمستخدمين المحذوفين تُفرَّغ، وإلا فشل الحذف نفسه على مفتاح خارجي.
+
+    الفرع يُفصل **بمعرّفه** لا بشركة الحدث: حدث تدقيقي قد يكون بلا شركة
+    (company=NULL) وفرعه فرع هذه الشركة، لأن تسجيل التدقيق يأخذ الفرع من
+    الفاعل حين لا تُمرَّر شركة.
+    """
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "UPDATE audit_auditlog SET branch_id = NULL "
+            "WHERE branch_id IN (SELECT id FROM core_branch WHERE company_id = %s)",
+            [company.pk],
+        )
+        cursor.execute(
+            "UPDATE audit_auditlog SET company_id = NULL WHERE company_id = %s",
+            [company.pk],
+        )
+        if other_user_ids:
+            # نسبة الحدث إلى فاعله تبقى لمن بقي من المستخدمين (من طلب
+            # التصفير)؛ المحذوفون فقط يُفصلون.
+            cursor.execute(
+                "UPDATE audit_auditlog SET user_id = NULL WHERE user_id = ANY(%s)",
+                [other_user_ids],
+            )
+        # الفرع نفسه يُحذف: يُفرَّغ من كل حساب يشير إليه — لا حسابات هذه
+        # الشركة وحدها، فقد يكون حساب خارجها (مشرف عام) فرعه من فروعها.
+        cursor.execute(
+            "UPDATE core_user SET branch_id = NULL "
+            "WHERE branch_id IN (SELECT id FROM core_branch WHERE company_id = %s)",
+            [company.pk],
+        )
+
+
 def perform_wipe(company, *, actor):
     """مسح بيانات شركة واحدة فقط في معاملة واحدة.
 
@@ -2268,24 +2464,36 @@ def perform_wipe(company, *, actor):
     company_user_ids = list(User.objects.filter(company=company).values_list("pk", flat=True))
     other_user_ids = [pk for pk in company_user_ids if pk != getattr(actor, "pk", None)]
     with transaction.atomic():
-        # فصل سجل التدقيق عن الشركة قبل حذفها (PROTECT يمنع الحذف
-        # وهو مرتبط بها) — تحديث خام مقصود هنا وحده، بلا حذف أي صف.
-        with connection.cursor() as cursor:
-            cursor.execute(
-                "UPDATE audit_auditlog SET company_id = NULL WHERE company_id = %s",
-                [company.pk],
-            )
+        # فصل سجل التدقيق عن كل صف سيُحذف: الشركة، وفروعها، ومستخدموها
+        # (عدا من طلب التصفير). السجل نفسه لا يُمحى — قرار موثّق أن الدليل
+        # يبقى — لكن مفاتيحه الخارجية إلى صفوف محذوفة كانت تكسر الحذف
+        # نفسه: تصفير شركة فيها أي حدث تدقيق على فرع كان يفشل بالكامل
+        # بـ«update or delete on core_branch violates foreign key
+        # audit_auditlog.branch_id»، فلا يستطيع العميل تصفير شركته أصلًا.
+        _detach_audit_references(company, other_user_ids)
         # حذف كل نموذج على حدة بالترتيب الطوبولوجي (الأبناء قبل الآباء):
         # جامع واحد لكل النماذج يفشل على PROTECT (مثل TaxTableVersion →
         # TaxTable) لأن الصفوف المحذوفة بسرعة لا تدخل مجموعة الجامع،
         # بينما الحذف المنفصل يجد قاعدة لم يعد فيها أي صف يشير للهدف.
-        for model in _wipe_order(list(scoped)):
+        order = _wipe_order(list(scoped))
+        # الفروع والشركة آخرًا دائمًا: حذف مستند أثناء التصفير قد يسجّل
+        # حدث تدقيق على فرع الشركة (سجلات التدقيق تُكتب من إشارات
+        # الموديلات)، وحدث كهذا بعد الفصل الأول كان يُعيد المرجع إلى فرع
+        # سيُحذف. الفصل يُعاد قبل حذف الفرع، فيغطي ما كُتب في المنتصف.
+        tail = [model for model in order if model._meta.db_table in {"core_branch", "core_company"}]
+        for model in [item for item in order if item not in tail]:
+            scoped[model].delete()
+        _detach_audit_references(company, other_user_ids)
+        for model in tail:
             scoped[model].delete()
         # الحسابات والجلسات والرموز والمصادقة الثنائية: التصفير يعيد البرنامج
         # إلى حالة جديدة، فلا يبقى مستخدم شركة يدخل بحساب قديم، ولا جلسة
         # مفتوحة، ولا رمز API صالح، ولا جهاز مصادقة ثنائية. يبقى حساب من
         # طلب التصفير وحده (ليدخل من جديد بكلمة مروره) — بلا جلسات ولا رموز
         # ولا أجهزة، فيُطلب منه تسجيل المصادقة الثنائية من جديد.
+        # إعادة الفصل قبل حذف الحسابات: أي حدث تدقيق كُتب أثناء المسح
+        # لمن سيُحذف من المستخدمين يُفصل هنا أيضًا.
+        _detach_audit_references(company, other_user_ids)
         Token.objects.filter(user_id__in=company_user_ids).delete()
         revoke_sessions_for_users(company_user_ids)
         MfaDevice.objects.filter(user_id__in=company_user_ids).delete()
@@ -2358,6 +2566,9 @@ def confirm_reset(user, token, password, confirmation):
                 "backup_filename": req.backup_filename,
                 "backup_size": req.backup_size,
                 "company_id": req.company_id,
+                # لماذا: طلب تصفير مؤكَّد بكلمة سر مدير الشركة وكتابة اسمها.
+                "reason": "تصفير مؤكَّد بكلمة سر المدير وكتابة اسم الشركة",
+                "company_backup_filename": req.company_backup_filename,
             },
         )
         summary = perform_wipe(company, actor=user)
@@ -2366,6 +2577,13 @@ def confirm_reset(user, token, password, confirmation):
         "size": req.backup_size,
         "download_url": f"/backup/auto/{req.backup_filename}/",
     }
+    if req.company_backup_filename:
+        # نسخة شركة المدير: تبقى على القرص بعد المسح (المسح يزيل الفهرس
+        # لا الملف)، وتُحمَّل من مسار الطلب نفسه.
+        summary["company_backup"] = {
+            "filename": req.company_backup_filename,
+            "download_url": f"/backup/reset/{req.pk}/company-backup/",
+        }
     summary["company_name"] = req.company_name
     return summary
 

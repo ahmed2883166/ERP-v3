@@ -13,6 +13,7 @@ from .views import (
     BackupScheduleViewSet,
     BackupStatusView,
     ResetConfirmView,
+    ResetCompanyBackupDownloadView,
     ResetRequestView,
 )
 
@@ -28,6 +29,11 @@ urlpatterns = [
     path("auto/<str:filename>/", AutoBackupDownloadView.as_view(), name="backup-auto-download"),
     path("restore/", BackupRestoreView.as_view(), name="backup-restore"),
     path("restore/confirm/", BackupRestoreConfirmView.as_view(), name="backup-restore-confirm"),
+    path(
+        "reset/<int:pk>/company-backup/",
+        ResetCompanyBackupDownloadView.as_view(),
+        name="backup-reset-company-backup",
+    ),
     path("reset/request/", ResetRequestView.as_view(), name="backup-reset-request"),
     path("reset/confirm/", ResetConfirmView.as_view(), name="backup-reset-confirm"),
     path("company-backups/upload-restore/", CompanyRestoreUploadView.as_view(), name="company-backup-upload-restore"),

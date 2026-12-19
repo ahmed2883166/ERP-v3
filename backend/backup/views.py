@@ -37,7 +37,7 @@ from permissions.services import permission_is_company_wide
 from . import services
 from .models import BackupRun, BackupSchedule, CompanyBackup
 from .serializers import BackupRunSerializer, BackupScheduleSerializer, CompanyBackupSerializer
-from .services import BackupError, backup_dir, is_test_database
+from .services import ACTION_DOWNLOAD, BackupError, backup_dir, is_test_database
 
 # اسم ملف نسخة محفوظة: معرّف الشركة (c<id>) اختياري لأن الملفات القديمة
 # سابقة له، والملكية تُتحقق من السجل على أي حال.
@@ -344,6 +344,78 @@ class AutoBackupDownloadView(_SystemBackupBase):
             resource_type="backup",
             label=filename,
             details={"auto_backup_download": True, "owner_company_id": owner_company_id},
+        )
+        return FileResponse(
+            open(path, "rb"),
+            as_attachment=True,
+            filename=filename,
+            content_type="application/octet-stream",
+        )
+
+
+class ResetCompanyBackupDownloadView(_BackupBase):
+    """تحميل نسخة شركة المدير التي أُخذت لطلب تصفير — لصاحب الطلب وحده.
+
+    مدير الشركة لا ينزّل النسخة الكاملة (فيها كل الشركات، وهي لمالك
+    التنصيب)، فكان يخرج من التصفير بلا نسخة يستعيد منها شركته. هنا
+    نسخة شركته وحدها (تصدير مشفّر في مجلد شركته)، وطلب التصفير يبقى في
+    القاعدة بعد المسح (لا يُمحى بالتصفير)، فالسجل دليل الملكية.
+
+    الملف يُقرأ من مجلد الشركة وحدها، ولا مسار آخر حتى للمشرف العام:
+    هذه النسخة نسخة شركة لا نسخة قاعدة.
+    """
+
+    # لا صلاحية موديول هنا: بعد التصفير لا تبقى للمستخدم شركة يُقاس
+    # عليها الدور (تُصفَّر الشركة ويصير company=NULL)، وصاحب الطلب نفسه
+    # هو دليل الملكية. المصادقة وحدها + مطابقة صاحب الطلب تكفيان، والملف
+    # نسخة شركة واحدة لا نسخة قاعدة.
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, pk):
+        from .models import ResetRequest
+
+        req = ResetRequest.objects.filter(pk=pk).first()
+        if req is None:
+            return Response({"detail": "طلب التصفير غير موجود."}, status=status.HTTP_404_NOT_FOUND)
+        if not getattr(request.user, "is_superuser", False) and req.user_id != request.user.pk:
+            return Response({"detail": "هذه النسخة تخص طلب تصفير آخر."}, status=status.HTTP_403_FORBIDDEN)
+        # الصلاحية تنتهي بانتهاء الطلب: رابط قديم لا يبقى مفتاحًا دائمًا
+        # لنسخة مشفّرة، وكلمة سرها عُرضت مرة واحدة في وقته.
+        if timezone.now() > req.expires_at:
+            return Response(
+                {"detail": "انتهت صلاحية رابط النسخة — اطلب تصفيرًا جديدًا يأخذ نسخة أحدث."},
+                status=status.HTTP_410_GONE,
+            )
+        filename = str(req.company_backup_filename or "")
+        if not filename:
+            return Response(
+                {"detail": "طلب التصفير هذا لا يحمل نسخة شركة (أُخذ قبل تفعيلها) — اطلب تصفيرًا جديدًا."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        if filename != Path(filename).name or not req.company_id:
+            return Response({"detail": "اسم ملف النسخة غير صالح."}, status=status.HTTP_400_BAD_REQUEST)
+        folder = (backup_dir() / "companies" / f"c{req.company_id}").resolve()
+        path = folder / filename
+        # رابط رمزي داخل مجلد الشركة كان يُتبع ويُسلَّم ملف خارجها.
+        if path.is_symlink():
+            return Response({"detail": "ملف النسخة رابط رمزي — مرفوض."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            resolved = path.resolve()
+        except OSError:
+            resolved = path
+        if not resolved.is_relative_to(folder) or not resolved.is_file():
+            return Response(
+                {"detail": "ملف نسخة الشركة لم يعد موجودًا على السيرفر."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        path = resolved
+        log_action(
+            user=request.user,
+            company=_admin_company(request),
+            action=ACTION_DOWNLOAD,
+            resource_type="backup",
+            label=filename,
+            details={"reset_request_id": req.pk, "company_id": req.company_id, "scope": "company"},
         )
         return FileResponse(
             open(path, "rb"),

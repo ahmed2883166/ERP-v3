@@ -179,6 +179,9 @@ def create_company_with_setup(
             country=country if is_known_country(country) else "EG",
             activities=list(activities or []),
             prevent_self_approval=prevent_self_approval,
+            # بند 44: الشركة الجديدة تبدأ بالمفتاح مشغّلًا — لا تقرير قائم
+            # يتغيّر عندها، بخلاف الشركات الموجودة التي يبقى مفتاحها مقفولًا.
+            post_dated_cheques_enabled=True,
         )
     except IntegrityError:
         raise ValueError(f"يوجد شركة بالاسم «{clean_name}» بالفعل — اختر اسمًا آخر.") from None

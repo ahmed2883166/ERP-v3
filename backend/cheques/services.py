@@ -35,6 +35,8 @@ from treasury.models import TreasuryAccount, TreasuryTransaction
 from .models import Cheque, ChequeAllocation, ChequeClearance
 from core.clock import today as clock_today
 
+from . import post_dated
+
 ZERO = Decimal("0")
 # حدود الحقول النصية في النموذج — تُفحص هنا فتصل الرسالة عربية واضحة
 # بدل خطأ قاعدة بيانات أو قصّ صامت.
@@ -403,6 +405,9 @@ def create_cheque(
         ):
             raise ValueError("رقم الشيك مكرر لنفس النوع في هذه الشركة.") from exc
         raise ValueError("تعذّر حفظ الشيك — تحقق من بياناته.") from exc
+    # بند 44: الشيك الصادر المؤجل يُرحَّل عند الإصدار (مفتاح الشركة
+    # post_dated_cheques_enabled، مطفّي افتراضيًا فلا أثر رجعي).
+    post_dated.post_issue(cheque, user=created_by, branch=branch)
     log_action(
         user=created_by,
         company=company,
@@ -679,6 +684,11 @@ def clear_cheque(
     allocations اختياري: [{invoice, amount}] — تخصيص مخزَّن على
     فواتير محددة من الشيك (يُمرَّر للإيصال/الدفعة)؛ ويُضبط
     related_invoice_id على أول فاتورة للعرض.
+
+    حدّ معروف: الشيك يُحصَّل بمبلغه كاملًا — لا تحصيل جزئي (شيك ١٠٠٠٠
+    يُحصَّل منه ٦٠٠٠ ويفضل ٤٠٠٠ معلّقًا). التحصيل الجزئي غير معمول به في
+    الممارسة (الورقة تُدفع أو تُرتد)، والتوزيع على الفواتير يغطيه
+    allocations. لو احتاجه العمل فهو شغل جديد لا إصلاح.
     """
     # قفل صف الشيك أولًا: طلبا تحصيل متزامنان يتسلسلان والثاني يرى
     # الحالة CLEARED فيُرفض — بلا القفل كان كلاهما يقرأ PENDING
@@ -804,23 +814,37 @@ def clear_cheque(
         cheque.clearance_receipt_id = receipt.pk
         cheque.journal_entry = receipt.treasury_transaction.journal_entry
     else:
-        from purchasing.services import create_supplier_payment
-
-        payment = create_supplier_payment(
-            company=cheque.company,
-            branch=branch,
-            supplier=cheque.supplier,
-            treasury_account=account,
-            payment_date=clear_date,
-            amount=cheque.amount,
-            notes=f"صرف شيك رقم {cheque.cheque_number} — {cheque.bank_name}",
+        # الشيك المؤجل سُدّد عند الإصدار (مدين 2000 / دائن 2105)، فتحصيله
+        # يُقفل الوسيط وحده: مدين 2105 / دائن البنك — لا دفعة مورد ثانية
+        # تُدين 2000 مرتين.
+        interim_txn = post_dated.post_clearance(
+            cheque,
             user=user,
-            allocations=allocations,
+            treasury_account=account,
+            clear_date=clear_date,
             confirm_negative_treasury=confirm_negative_treasury,
-            manual_allocations=manual_allocations,
+            branch=branch,
         )
-        cheque.clearance_payment_id = payment.pk
-        cheque.journal_entry = payment.treasury_transaction.journal_entry
+        if interim_txn is not None:
+            cheque.journal_entry = interim_txn.journal_entry
+        else:
+            from purchasing.services import create_supplier_payment
+
+            payment = create_supplier_payment(
+                company=cheque.company,
+                branch=branch,
+                supplier=cheque.supplier,
+                treasury_account=account,
+                payment_date=clear_date,
+                amount=cheque.amount,
+                notes=f"صرف شيك رقم {cheque.cheque_number} — {cheque.bank_name}",
+                user=user,
+                allocations=allocations,
+                confirm_negative_treasury=confirm_negative_treasury,
+                manual_allocations=manual_allocations,
+            )
+            cheque.clearance_payment_id = payment.pk
+            cheque.journal_entry = payment.treasury_transaction.journal_entry
     allocated_ids = {
         _invoice_id(row.get("invoice") if row.get("invoice") is not None else row.get("invoice_id"))
         for row in allocations
@@ -830,27 +854,30 @@ def clear_cheque(
         first = allocations[0]
         first_id = _invoice_id(first.get("invoice") if first.get("invoice") is not None else first.get("invoice_id"))
         cheque.related_invoice_id = first_id
-    elif cheque.related_invoice_id is not None:
+    elif cheque.related_invoice_id is not None and not cheque.post_dated_issue_payment_id:
         # شيك مربوط: الربط لا يُكتب فوقه. لو لم يقع تخصيص على الفاتورة
         # المربوطة (توزيع مختلف أو جزء بقي على الحساب) يُعلَم التنبيه في
         # الشاشة بدل أن يبقى الرقم يعد بسداد لم يحدث.
         cheque.invoice_link_mismatch = cheque.related_invoice_id not in allocated_ids
     # خطة الشيك تعكس ما نُفِّذ فعلًا بعد التحصيل، فتعرض الشاشة التوزيع
     # الحقيقي لا نية قديمة تغيّرت أثناء التحصيل.
-    _store_plan(
-        cheque,
-        [
-            {
-                "invoice_id": _invoice_id(
-                    row.get("invoice") if row.get("invoice") is not None else row.get("invoice_id")
-                ),
-                "amount": Decimal(str(row.get("amount") or "0")),
-                "amount_fc": row.get("amount_fc"),
-            }
-            for row in allocations
-        ],
-        created_by=user,
-    )
+    # الشيك المؤجل نُفِّذت خطته عند الإصدار؛ تحصيله بلا تخصيصات جديدة لا
+    # يمحو الخطة (وإلا اختفى توزيع تم فعلًا من الشاشة).
+    if allocations or not cheque.post_dated_issue_payment_id:
+        _store_plan(
+            cheque,
+            [
+                {
+                    "invoice_id": _invoice_id(
+                        row.get("invoice") if row.get("invoice") is not None else row.get("invoice_id")
+                    ),
+                    "amount": Decimal(str(row.get("amount") or "0")),
+                    "amount_fc": row.get("amount_fc"),
+                }
+                for row in allocations
+            ],
+            created_by=user,
+        )
     # الشيك بلا فرع يُنسب لفرع تحصيله، فالشيكات القديمة تخرج من «بلا فرع»
     # بلا إجراء يدوي، ولا يبقى منها ما يُرحَّل بلا فرع.
     if cheque.branch_id is None:
@@ -1006,6 +1033,10 @@ def bounce_cheque(cheque, *, user=None, active_branch=None, reason="", bounce_da
         reversal = reverse_journal(entry, created_by=user, _cheque_bounce_reversal=True)
     if reversal is None:
         raise ValueError("تعذّر عكس مستند الشيك — راجع سجل التدقيق.")
+    # الشيك المؤجل: عكس التصفية وحده يترك 2105 دائنًا بقيد الإصدار،
+    # فمحو أثر الإصدار واجب — وإلا بقيت ذمة المورد مسدَّدة على شيك ارتد.
+    if cheque.post_dated_issue_payment_id:
+        post_dated.undo_issue(cheque, user=user)
     cheque.reversal_entry = reversal
     cheque.save(update_fields=["reversal_entry"])
     log_action(
@@ -1114,6 +1145,10 @@ def reverse_cheque_clearance(
         reversal = reverse_journal(entry, created_by=user)
     if reversal is None:
         raise ValueError("تعذّر عكس مستند الشيك — راجع سجل التدقيق.")
+    # تصحيح تحصيل شيك مؤجل: يُردّ أثر الإصدار كذلك، وإلا بقيت ذمة المورد
+    # مسدَّدة و2105 دائنًا على شيك عاد لحالة ما قبل التحصيل.
+    if cheque.post_dated_issue_payment_id:
+        post_dated.undo_issue(cheque, user=user)
     # العكس العام لم يعد يلمس حالة الشيك (cheque_bounce=False)، فلم يبقَ
     # إلا ربط قيد العكس؛ الحالة المطلوبة كُتبت قبل العكس.
     cheque.refresh_from_db()
@@ -1173,6 +1208,10 @@ def cancel_cheque(cheque, *, user=None, active_branch=None, reason="", cancel_da
         cancel_date = parse_date(cancel_date)
         if cancel_date is None:
             raise ValueError("تاريخ الإلغاء غير صحيح.")
+    # شيك مؤجل أُلغي قبل التحصيل: قيد الإصدار يُعكس كاملًا (ذمة المورد
+    # ترجع، والوسيط يُقفل) — الشيك لم يُصرف فلا يبقى له أثر.
+    if cheque.post_dated_issue_payment_id:
+        post_dated.undo_issue(cheque, user=user)
     cheque.status = Cheque.Status.CANCELLED
     cheque.cancel_reason = reason[:255]
     cheque.action_date = cancel_date

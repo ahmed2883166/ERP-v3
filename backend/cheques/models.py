@@ -135,6 +135,23 @@ class Cheque(models.Model):
         null=True,
         blank=True,
     )
+    # بند 44: الشيك الصادر المؤجل يُرحَّل عند الإصدار (مدين 2000 / دائن
+    # 2105) بدل انتظار التحصيل. الحقلان يحفظان أثر الإصدار لعكسه عند
+    # الإلغاء أو الارتداد قبل التحصيل — بلا حفظهما يبقى قيد الإصدار
+    # معلّقًا على شيك لم يُصرف أبدًا.
+    post_dated_issue_payment_id = models.PositiveIntegerField(
+        "دفعة إصدار الشيك المؤجل",
+        null=True,
+        blank=True,
+    )
+    post_dated_interim_entry = models.ForeignKey(
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="قيد الشيك المؤجل الوسيط",
+        related_name="post_dated_cheques",
+    )
     # الشيك البديل (M-013): الشيك المرتد أو الملغى يُستبدل بشيك جديد من
     # العميل/المورّد، والربط بينهما مستند. بلا ربط كان البديل يظهر شيكًا
     # مستقلًا والأصل يبقى مرتدًا بلا أثر لما حلّ محله.

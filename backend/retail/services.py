@@ -1136,15 +1136,22 @@ def _carrying_from_parts(
         unsettled_orig = owed_orig - settled
         cumulative = Decimal("0")
         settled_portion = Decimal("0")
+        returned_portion = Decimal("0")
         if inv.currency_id and inv.currency_id != company.currency_id:
             cumulative = _cumulative_invoice_difference("SALES", inv.pk, as_of_date=as_of_date)
             settled_portion = _settled_revaluation_portion("SALES", inv.pk, as_of_date=as_of_date)
+            # نصيب المرتجع من فروق إعادة التقييم خرج معه (خفّض 1100 بقيمته
+            # الدفترية لا بصافي المرتجع الأصلي)، فلا يبقى في المتبقي — وإلا
+            # ظهر في الأعمار والكشف رصيد لا يقابله رصيد في الدليل (البند ١٣).
+            from retail.services import _sales_returned_revaluation_portion as _sales_ret_portion
+
+            returned_portion = _sales_ret_portion(inv, as_of_date=as_of_date)
         # التجمع نقد محصّل فعلًا، وقيدُه خفّض 1100 بكامل النقد؛ فيُوزَّع
         # على القيمة الدفترية غير المسددة لا على الأصلي. توزيع فرق
         # إعادة التقييم تناسبيًا بعد خصم النقد كاملًا من الأصلي كان
         # يخصم نصيب التحصيل من الفرق مرتين (مثال: دفترية 1,050,000
         # وتحصيل غير مخصص 210,000 فيظهر 829,500 بدل 840,000).
-        carrying_unsettled = unsettled_orig + cumulative - settled_portion
+        carrying_unsettled = unsettled_orig + cumulative - settled_portion - returned_portion
         pool_take = (
             min(pool, max(carrying_unsettled, Decimal("0"))) if unsettled_orig > 0 and pool > 0 else Decimal("0")
         )

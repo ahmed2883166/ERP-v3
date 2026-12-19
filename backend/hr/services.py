@@ -623,13 +623,19 @@ def preview_payroll_cycle(cycle_id, actor=None):
 
 
 @transaction.atomic
-def annual_tax_adjustment(cycle, employee, current_base, current_tax, tax_config):
+def annual_tax_adjustment(cycle, employee, current_base, current_tax, tax_config, current_bonus_taxable=None):
     """فرق التسوية الضريبية السنوية عن السنة **الميلادية** — None لو لا تسوية.
 
     الحساب الشهري يطبّق الشرائح على الوعاء السنوي المكافئ (الشهري × 12)،
     فموظف بدأ في ديسمبر تُخصم منه ضريبة سنة كاملة، ومن يأخذ مكافأة أو ينتهي
     في نصف السنة لا يُصحَّح له شيء. التسوية تقارن الضريبة السنوية على الوعاء
     التراكمي الفعلي بالمخصوم فعلًا. المصدر دورات **مرحّلة أو مصروفة** فقط.
+
+    الوعاء السنوي = مجموع الأوعية الشهرية **+ مبالغ المكافآت الخاضعة** − الإعفاء.
+    إغفال المكافأة كان يجعل الوعاء أقل من الوعاء الذي حُسبت عليه ضريبتها،
+    فيردّ ديسمبر ضريبة المكافأة كاملة كل سنة (عجز ٣٤٬٦٢٠٫٧٥ على موظف واحد
+    في خمس سنوات). ضريبة المكافأة تُحسب بالفرق السنوي داخل وعاء يشملها،
+    فالتسوية يجب أن تقيس الوعاء نفسه.
     """
     year_start = date(cycle.period_end.year, 1, 1)
     year_end = date(cycle.period_end.year, 12, 31)
@@ -672,10 +678,16 @@ def annual_tax_adjustment(cycle, employee, current_base, current_tax, tax_config
     for line in prior_lines:
         amount = Decimal(str(line.amount or 0))
         prior_tax += -amount if line.kind_snapshot == "earning" else amount
+        snapshot = line.calculation_snapshot or {}
         if line.code_snapshot == "TAX":
-            prior_base += Decimal(str((line.calculation_snapshot or {}).get("taxable_base") or 0))
+            prior_base += Decimal(str(snapshot.get("taxable_base") or 0))
+        elif line.code_snapshot.endswith("-BONUS"):
+            # مبلغ المكافأة الخاضع نفسه — ضريبته محسوبة عليه بالفرق السنوي،
+            # فالوعاء السنوي لازم يضمه وإلا رجعت التسوية الضريبة كاملة.
+            prior_base += Decimal(str(snapshot.get("bonus_taxable") or 0))
     exemption = _config_decimal(tax_config, "annual_personal_exemption")
-    annual_base = max(Decimal("0"), prior_base + current_base - exemption)
+    current_bonus = Decimal(str(current_bonus_taxable or 0))
+    annual_base = max(Decimal("0"), prior_base + current_base + current_bonus - exemption)
     annual_base = (annual_base / Decimal("10")).to_integral_value(rounding=ROUND_DOWN) * Decimal("10")
     due = annual_income_tax(annual_base, tax_config)
     paid = prior_tax + current_tax
@@ -1582,6 +1594,7 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                 Decimal(str((tax_line[6] or {}).get("taxable_base") or 0)),
                 Decimal(str(tax_line[4] or 0)),
                 tax_config,
+                cycle_bonus_taxable,
             )
             if adjustment is not None:
                 is_deduction = adjustment > 0

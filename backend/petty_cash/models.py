@@ -144,6 +144,13 @@ class PettyCashFund(models.Model):
         الجرد: بلا ضمّه كان الإغلاق يردّ للخزينة رصيدًا أكبر من النقد
         الموجود والعجز يختفي من حساب الصندوق.
         """
+        # القائمة تُمرّر تجميع الجرد والتسليم كـannotation (استعلام واحد).
+        # كان التجميع يشمل الجرد وحده، فرصيد الصندوق في القائمة يتجاهل عجز
+        # التسليم (5,000 بدل 4,800) بينما الرصيد في التفاصيل صحيح.
+        counts_cached = getattr(self, "_counts_total", None)
+        handovers_cached = getattr(self, "_handovers_total", None)
+        if counts_cached is not None or handovers_cached is not None:
+            return Decimal(counts_cached or 0) + Decimal(handovers_cached or 0)
         cached = getattr(self, "_adjustments_total", None)
         if cached is not None:
             return Decimal(cached)

@@ -38,3 +38,24 @@ class HandoverShortageTests(PettyCashTestBase):
         )
         self.assertEqual(close.status_code, 200, close.content)
         self.assertEqual(gl_balance(self.company, "1020"), Decimal("0"))
+
+    def test_fund_list_shows_balance_after_handover_shortage(self):
+        """M-082: القائمة كانت تعرض 9,000 بعد عجز 300 لأن التجميع للجرد وحده."""
+        fund = self._create_fund(approved="10000", funding="10000")
+        self.assertEqual(self._expense(fund["id"], amount="1000").status_code, 201)
+        other = self._employee("E004")
+        hand = self.client.post(
+            f"/api/petty_cash/funds/{fund['id']}/handover/",
+            {"to_employee": other.pk, "counted_amount": "8700"},
+            format="json",
+        )
+        self.assertEqual(hand.status_code, 201, hand.content)
+        listed = self.client.get("/api/petty_cash/funds/")
+        self.assertEqual(listed.status_code, 200, listed.content)
+        row = (
+            next(r for r in listed.data["results"] if r["id"] == fund["id"])
+            if "results" in listed.data
+            else next(r for r in listed.data if r["id"] == fund["id"])
+        )
+        self.assertEqual(Decimal(row["current_balance"]), Decimal("8700.00"))
+        self.assertEqual(Decimal(row["adjustments_total"]), Decimal("-300.00"))

@@ -149,6 +149,7 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
             notes=data.get("notes") or "",
             branch=self.get_branch_for_create(),
             created_by=request.user,
+            replaces=data.get("replaces"),
         )
         return Response(ChequeSerializer(cheque).data, status=status.HTTP_201_CREATED)
 

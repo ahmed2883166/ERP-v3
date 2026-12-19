@@ -20,6 +20,22 @@ class ChequeSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeriali
     journal_entry_number = serializers.CharField(source="journal_entry.number", read_only=True, default=None)
     reversal_entry_number = serializers.CharField(source="reversal_entry.number", read_only=True, default=None)
     is_overdue = serializers.BooleanField(read_only=True)
+    # M-013: الربط بين الشيك المرتد/الملغى وبديله — بالاسم للعرض،
+    # وبالبدائل للشيك الأصلي.
+    replaces_number = serializers.CharField(source="replaces.cheque_number", read_only=True, default=None)
+    replaced_by = serializers.SerializerMethodField()
+
+    def get_replaced_by(self, obj):
+        return [
+            {
+                "id": row.pk,
+                "cheque_number": row.cheque_number,
+                "status": row.status,
+                "amount": str(row.amount),
+            }
+            for row in obj.replaced_by.all().order_by("pk")
+        ]
+
     # فرع الشيك هو أساس عزله (views.py)، لكنه لم يكن في الحقول فالواجهة
     # والتقارير لا تراه ولا تفلتر عليه. للقراءة فقط: الفرع يُملأ من الطلب.
     branch_name = serializers.CharField(source="branch.name", read_only=True, default=None)
@@ -43,6 +59,9 @@ class ChequeSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeriali
             "partner_name",
             "related_invoice_id",
             "related_invoice_number",
+            "replaces",
+            "replaces_number",
+            "replaced_by",
             "status",
             "status_display",
             "is_overdue",
@@ -129,6 +148,8 @@ class ChequeCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serial
         queryset=TreasuryAccount.objects.all(), required=False, allow_null=True
     )
     notes = serializers.CharField(max_length=4000, required=False, allow_blank=True, allow_null=True, default="")
+    # M-013: الشيك المرتد/الملغى الذي يحل هذا الشيك محله.
+    replaces = serializers.PrimaryKeyRelatedField(queryset=Cheque.objects.all(), required=False, allow_null=True)
 
     def validate(self, attrs):
         if attrs["due_date"] < attrs["issue_date"]:

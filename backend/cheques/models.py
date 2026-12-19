@@ -126,6 +126,17 @@ class Cheque(models.Model):
         null=True,
         blank=True,
     )
+    # الشيك البديل (M-013): الشيك المرتد أو الملغى يُستبدل بشيك جديد من
+    # العميل/المورّد، والربط بينهما مستند. بلا ربط كان البديل يظهر شيكًا
+    # مستقلًا والأصل يبقى مرتدًا بلا أثر لما حلّ محله.
+    replaces = models.ForeignKey(
+        "self",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="يستبدل الشيك",
+        related_name="replaced_by",
+    )
     notes = models.TextField("ملاحظات", blank=True)
     cleared_at = models.DateTimeField("وقت التحصيل/الصرف", null=True, blank=True)
     # تاريخ إيداع الشيك في البنك للتحصيل — تاريخ عمل لا يرحّل شيئًا،

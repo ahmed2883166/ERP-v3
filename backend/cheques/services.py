@@ -181,8 +181,14 @@ def create_cheque(
     notes="",
     branch=None,
     created_by=None,
+    replaces=None,
 ):
-    """تسجيل شيك جديد — بلا أي قيد محاسبي (وعد فقط)."""
+    """تسجيل شيك جديد — بلا أي قيد محاسبي (وعد فقط).
+
+    replaces: الشيك المرتد/الملغى الذي يحل هذا الشيك محله (M-013). الربط
+    يُسجَّل على البديل، ولا يغيّر حالة الأصل: الأصل يبقى مرتدًا كما وقع
+    (التاريخ لا يُعاد كتابته)، والبديل يُظهر ما حلّ محله.
+    """
     amount = _money(amount, label="مبلغ الشيك")
     if amount <= 0:
         raise ValueError("مبلغ الشيك يجب أن يكون أكبر من صفر.")
@@ -219,6 +225,8 @@ def create_cheque(
             raise ValueError("المورّد لا ينتمي إلى هذه الشركة.")
     else:
         raise ValueError("نوع الشيك غير صحيح.")
+    if replaces is not None:
+        replaces = _validate_replacement(company, kind, customer=customer, supplier=supplier, replaces=replaces)
     if treasury_account is not None:
         _require_bank_account(treasury_account)
         if treasury_account.company_id != company.pk:
@@ -262,6 +270,7 @@ def create_cheque(
                 notes=notes,
                 branch=branch,
                 created_by=created_by,
+                replaces=replaces,
             )
     except IntegrityError as exc:
         if (
@@ -285,6 +294,26 @@ def create_cheque(
         },
     )
     return cheque
+
+
+def _validate_replacement(company, kind, *, customer, supplier, replaces):
+    """الشيك المستبدَل: مرتد أو ملغى، من النوع نفسه والشركة نفسها، ولم يُستبدل بعد."""
+    old = Cheque.objects.select_for_update().filter(pk=replaces.pk).first()
+    if old is None:
+        raise ValueError("الشيك المستبدَل غير موجود.")
+    if old.company_id != company.pk:
+        raise ValueError("الشيك المستبدَل من شركة أخرى.")
+    if old.kind != kind:
+        raise ValueError("البديل يحل محل شيك من النوع نفسه — وارد لوارد وصادر لصادر.")
+    if old.status not in (Cheque.Status.BOUNCED, Cheque.Status.CANCELLED):
+        raise ValueError(f"لا يمكن استبدال شيك حالته {old.get_status_display()} — الاستبدال للمرتد أو الملغى.")
+    if Cheque.objects.filter(replaces=old).exists():
+        raise ValueError("هذا الشيك استُبدل بالفعل بشيك آخر.")
+    if customer is not None and old.customer_id not in (None, customer.pk):
+        raise ValueError("الشيك المستبدَل لعميل آخر.")
+    if supplier is not None and old.supplier_id not in (None, supplier.pk):
+        raise ValueError("الشيك المستبدَل لمورّد آخر.")
+    return old
 
 
 def _validate_invoice_link(kind, invoice_id, *, company):

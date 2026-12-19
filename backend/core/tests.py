@@ -58,7 +58,12 @@ class SetupFlowTests(TestCase):
         # + 1 حساب شطب الأدوية المصروفة ثم أُلغيت فاتورتها: 5700
         # + 1 حساب فروقات جرد النقدية (عجز/زيادة): 5790
         # + 1 حساب مديونية تأمينات الشهر بلا أجر على الموظف: 1156
-        self.assertEqual(ChartOfAccount.objects.filter(company=company).count(), 58)
+        # الفحص على المحتوى لا على رقم: الرقم الثابت كان يسقط مع كل حساب
+        # جديد (1155، 2190، 5795).
+        from accounting.services import DEFAULT_CHART
+
+        codes = set(ChartOfAccount.objects.filter(company=company).values_list("code", flat=True))
+        self.assertEqual({code for code, _name, _kind in DEFAULT_CHART} - codes, set())
 
         # موديولات النواة مفعّلة
         core_codes = set(Module.objects.filter(is_core=True).values_list("code", flat=True))

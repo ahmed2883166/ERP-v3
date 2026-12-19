@@ -10,6 +10,7 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from accounting.models import ChartOfAccount
+from accounting.services import DEFAULT_CHART
 from audit.models import AuditLog
 from core.models import Branch, Company, FiscalYear, User
 from modules.models import CompanyModule, Module
@@ -63,7 +64,10 @@ class CompanyCreateWithSetupTests(TestCase):
         self.assertEqual(fiscal_year.periods.count(), 12)
 
         # دليل الحسابات
-        self.assertEqual(ChartOfAccount.objects.filter(company=company).count(), 58)
+        # فحص محتوى لا رقم ثابت: كل أكواد الدليل الافتراضي موجودة، وأي حساب
+        # إضافي مشروع ما يكسرش التست.
+        seeded_codes = set(ChartOfAccount.objects.filter(company=company).values_list("code", flat=True))
+        self.assertLessEqual({code for code, _n, _k in DEFAULT_CHART}, seeded_codes)
 
         # موديولات النواة + النشاط المختار
         active = set(
@@ -93,7 +97,7 @@ class CompanyCreateWithSetupTests(TestCase):
         self.assertEqual(resp.data["manager"]["username"], "newadmin")
         self.assertTrue(resp.data["manager"]["created"])
         self.assertEqual(resp.data["fiscal_year"]["periods"], 12)
-        self.assertEqual(resp.data["accounts"], 58)
+        self.assertGreaterEqual(resp.data["accounts"], len(DEFAULT_CHART))
         self.assertIn("retail", resp.data["modules"])
 
         # التدقيق: سطر إنشاء الشركة + سطور البنية

@@ -1200,6 +1200,9 @@ class AssetMovement(models.Model):
         OPEN = "OPEN", "مفتوح"
         COMPLETED = "COMPLETED", "مكتمل"
         CANCELLED = "CANCELLED", "ملغى"
+        # عكس نقل مكتمل: مستند قائم يعيد الأصل إلى حالته قبل النقل، ويبقى
+        # في السجل بدل أن يُحذف أو يُلغى كأنه لم يكن.
+        REVERSED = "REVERSED", "معكوس"
 
     company = models.ForeignKey(
         "core.Company",
@@ -1263,6 +1266,7 @@ class AssetMovement(models.Model):
     )
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
     completed_at = models.DateTimeField("تاريخ الإكمال", null=True, blank=True)
+    reversed_at = models.DateTimeField("تاريخ العكس", null=True, blank=True)
 
     class Meta:
         verbose_name = "نقل أصل"

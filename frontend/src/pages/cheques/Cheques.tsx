@@ -219,13 +219,30 @@ export default function ChequesPage() {
     confirmText: string,
   ) => {
     if (!window.confirm(confirmText)) return;
+    // الارتداد والإلغاء إجراءان يغيّران مصير ورقة الدفع: سبب مكتوب إلزامي
+    // (الخادم يرفضهما بلا سبب، فلا يُرسَل طلب سيرفض).
+    let reason = "";
+    if (actionName === "bounce" || actionName === "cancel") {
+      const entered = window.prompt(
+        actionName === "bounce" ? "سبب ارتداد الشيك (مطلوب):" : "سبب إلغاء الشيك (مطلوب):",
+      );
+      if (entered === null) return;
+      reason = entered.trim();
+      if (!reason) {
+        setError("السبب مطلوب — لم يُنفَّذ الإجراء.");
+        return;
+      }
+    }
     setBusy(true);
     setError(null);
     try {
       const updated =
         actionName === "clear"
           ? await clearChequeWithEarlyConfirm<Cheque>(cheque.id, {})
-          : await apiPost<Cheque>(`/cheques/cheques/${cheque.id}/${actionName}/`, {});
+          : await apiPost<Cheque>(
+              `/cheques/cheques/${cheque.id}/${actionName}/`,
+              reason ? { reason } : {},
+            );
       // رفض المستخدم التحصيل المبكر: لا تغيير ولا رسالة خطأ.
       if (updated === null) return;
       setMsg(
@@ -255,6 +272,7 @@ export default function ChequesPage() {
   };
   const dueToday = due.data?.due_today ?? [];
   const overdue = due.data?.overdue ?? [];
+  const depositedOverdue = due.data?.under_collection_overdue ?? [];
   const dueSoon = due.data?.due_soon ?? [];
 
   return (
@@ -277,12 +295,18 @@ export default function ChequesPage() {
 
       {!isNew && (
         <>
-      {(overdue.length > 0 || dueToday.length > 0) && (
+      {(overdue.length > 0 || dueToday.length > 0 || depositedOverdue.length > 0) && (
         <Card title="شيكات مستحقة">
           {overdue.length > 0 && (
             <p style={{ color: "var(--danger)" }}>
               متأخرة ({overdue.length}):{" "}
               {overdue.map((c) => `${c.cheque_number} — ${c.partner_name}`).join("، ")}
+            </p>
+          )}
+          {depositedOverdue.length > 0 && (
+            <p style={{ color: "var(--danger)" }}>
+              مودعة للتحصيل وفات استحقاقها ({depositedOverdue.length}):{" "}
+              {depositedOverdue.map((c) => `${c.cheque_number} — ${c.partner_name}`).join("، ")}
             </p>
           )}
           {dueToday.length > 0 && (

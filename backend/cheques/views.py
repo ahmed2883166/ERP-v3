@@ -21,6 +21,7 @@ from core.permissions import (
 
 from .models import Cheque
 from .serializers import (
+    ChequeActionSerializer,
     ChequeClearSerializer,
     ChequeCreateSerializer,
     ChequeDepositSerializer,
@@ -40,6 +41,13 @@ from django.db import transaction
 from django.utils import timezone
 
 READ = ("cheques", "view")
+
+
+def _validated(serializer_class, request):
+    """حمولة الطلب عبر مسلسل: تحقق نوعي ورسائل عربية."""
+    serializer = serializer_class(data=request.data, context={"request": request})
+    serializer.is_valid(raise_exception=True)
+    return serializer.validated_data
 
 
 def _service_error(func):
@@ -233,15 +241,31 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
     @_service_error
     @action(detail=True, methods=["post"])
     def bounce(self, request, pk=None):
+        """ارتداد شيك: سبب مكتوب وتاريخ إجراء (الافتراضي اليوم)."""
         cheque = self.get_object()
-        cheque = bounce_cheque(cheque, user=request.user, active_branch=self.get_active_branch())
+        data = _validated(ChequeActionSerializer, request)
+        cheque = bounce_cheque(
+            cheque,
+            user=request.user,
+            active_branch=self.get_active_branch(),
+            reason=data["reason"],
+            bounce_date=data.get("bounce_date"),
+        )
         return Response(ChequeSerializer(cheque).data)
 
     @_service_error
     @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):
+        """إلغاء شيك: سبب مكتوب وتاريخ إجراء (الافتراضي اليوم)."""
         cheque = self.get_object()
-        cheque = cancel_cheque(cheque, user=request.user, active_branch=self.get_active_branch())
+        data = _validated(ChequeActionSerializer, request)
+        cheque = cancel_cheque(
+            cheque,
+            user=request.user,
+            active_branch=self.get_active_branch(),
+            reason=data["reason"],
+            cancel_date=data.get("cancel_date"),
+        )
         return Response(ChequeSerializer(cheque).data)
 
     def _due_page(self, request):

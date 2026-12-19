@@ -780,6 +780,7 @@ class AssetMovementSerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
             "status_label",
             "created_at",
             "completed_at",
+            "reversed_at",
         ]
         read_only_fields = [
             "company",
@@ -791,6 +792,7 @@ class AssetMovementSerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
             "status",
             "created_at",
             "completed_at",
+            "reversed_at",
         ]
 
     def validate(self, attrs):

@@ -7,6 +7,7 @@ from .views import (
     ServiceOrderViewSet,
     ServiceReportsView,
     ServiceWorkOrderMaterialViewSet,
+    TechnicianLaborView,
 )
 
 router = DefaultRouter()
@@ -17,5 +18,6 @@ router.register("billing-cycles", ServiceBillingCycleViewSet, basename="service-
 
 urlpatterns = [
     path("reports/", ServiceReportsView.as_view(), name="service-reports"),
+    path("technician-labor/", TechnicianLaborView.as_view(), name="service-technician-labor"),
     path("", include(router.urls)),
 ]

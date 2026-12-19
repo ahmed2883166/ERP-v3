@@ -2396,6 +2396,10 @@ def post_sales_invoice(
     reverse_waybill_unbilled_revenue_for_invoice(invoice, actor=created_by)
     if invoice.sales_order_id:
         _refresh_order_status(invoice.sales_order)
+        # فاتورة نقل: علّم بوالصها «مفوترة» بعد الترحيل فقط (لا وهي مسودة).
+    from logistics.services import sync_waybill_invoice_status
+
+    sync_waybill_invoice_status(invoice)
     return invoice
 
 
@@ -2746,6 +2750,10 @@ def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None, reason="") 
             "reason": (reason or "")[:500],
         },
     )
+    # فاتورة نقل معكوسة: بوالصها ترجع «مسلمة» لا «مفوترة».
+    from logistics.services import sync_waybill_invoice_status
+
+    sync_waybill_invoice_status(invoice)
     return invoice
 
 

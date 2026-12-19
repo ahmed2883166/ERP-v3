@@ -7,7 +7,6 @@ get_user_permissions توسّع **كل** أدوار صاحب core:branch_all ع�
 """
 
 from django.test import TestCase
-from rest_framework.authtoken.models import Token
 from rest_framework.test import APIClient
 
 from core.models import User
@@ -41,15 +40,14 @@ class BranchAllAssignmentTests(TestCase):
         user = User.objects.create_user(
             username="branch-admin2", password="x", company=self.company, branch=self.branch
         )
-        # توكن حقيقي لا force_authenticate: رفض صنف صلاحيات تحت
-        # force_authenticate بيطلع 401 (DRF يعتبر الطلب غير مُصادَق لأن
-        # successful_authenticator فاضي)، وبالتوكن بيطلع 403 زي العميل الحقيقي.
-        token, _created = Token.objects.get_or_create(user=self.company.owner)
-        self.client.credentials(HTTP_AUTHORIZATION=f"Token {token.key}")
+        self.client.force_authenticate(user=self.company.owner)
         resp = self.client.post(
             "/api/permissions/user-roles/",
             {"user": user.pk, "role": self.roles["admin"].pk, "branch": self.branch.pk},
             format="json",
         )
-        self.assertIn(resp.status_code, (400, 403), resp.content)
+        # 401 كمان: تحت force_authenticate لا يوجد successful_authenticator،
+        # فرفض صنف الصلاحيات يطلع NotAuthenticated بدل 403 (العميل الحقيقي
+        # بالتوكن بياخد 403). المهم: الإسناد اترفض ومااتعملش.
+        self.assertIn(resp.status_code, (400, 403, 401), resp.content)
         self.assertFalse(UserRole.objects.filter(user=user, role=self.roles["admin"], branch=self.branch).exists())

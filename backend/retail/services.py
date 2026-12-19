@@ -455,6 +455,40 @@ def sales_return_ar_amount(sales_return) -> Decimal:
     return (net - cash).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
+def _sales_return_cash_refund_room(company, sales_return) -> Decimal:
+    """سقف الرد النقدي: ما حُصّل على الفاتورة الأصلية ناقص ما رُدّ نقدًا قبلها.
+
+    "محصّل" = الدفعات المباشرة + تخصيصات الإيصالات + تخصيصات الدفعات
+    المقدمة، بسقف مستحق الفاتورة الأصلي (صافي خصم المنبع). بلا هذا
+    السقف كان رد فاتورة آجلة لم تُحصّل يخرج نقدًا ويترك 1100 مدينًا
+    بالثمن كاملًا.
+    """
+    from django.db.models import F, Sum
+    from django.db.models.functions import Coalesce
+
+    invoice = sales_return.sales_invoice if sales_return.sales_invoice_id else None
+    if invoice is None:
+        return Decimal("0")
+    owed = (invoice.total - (invoice.wht_amount or Decimal("0"))).quantize(CENT, rounding=ROUND_HALF_UP)
+    direct = SalesPayment.objects.filter(invoice=invoice).aggregate(total=Sum("amount"))["total"] or Decimal("0")
+    stored = ReceiptAllocation.objects.filter(invoice=invoice).filter(
+        effective_linked_journal_q("receipt__treasury_transaction__journal_entry")
+    ).aggregate(total=Sum(Coalesce(F("settled_base"), F("amount"))))["total"] or Decimal("0")
+    advances = CustomerAdvanceAllocation.objects.filter(invoice=invoice).filter(
+        effective_linked_journal_q("journal_entry")
+    ).aggregate(total=Sum(Coalesce(F("settled_base"), F("amount"))))["total"] or Decimal("0")
+    collected = min(owed, direct + stored + advances)
+    # ردود نقدية سابقة على نفس الفاتورة تستهلك السقف (وإلا تكرر الرد).
+    already_refunded = SalesReturn.objects.filter(
+        company=company,
+        sales_invoice=invoice,
+        status=SalesReturn.Status.POSTED,
+        treasury_account__isnull=False,
+        refund_cash_amount__isnull=False,
+    ).exclude(pk=sales_return.pk).aggregate(total=Sum("refund_cash_amount"))["total"] or Decimal("0")
+    return max(Decimal("0"), (collected - already_refunded)).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
 def _sales_return_cash_collected(company, sales_return) -> Decimal:
     """النقد المحصَّل فعلًا على الفاتورة الأصلية ناقص ما رُدّ نقدًا قبلها.
 

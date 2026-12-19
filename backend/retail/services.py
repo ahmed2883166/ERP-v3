@@ -3935,6 +3935,7 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
     # مباعه 2 كانا يمرّان كلٌّ على حدة فيُرد 4 من 2 (A8).
     requested_by_invoice_line = {}
     requested_value_by_invoice_line = {}
+    requested_qty_by_invoice_line = {}
     for line in lines:
         if line.invoice_line_id:
             invoice_line = locked_invoice_lines.get(line.invoice_line_id) or line.invoice_line
@@ -3957,11 +3958,29 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
                     requested_value_by_invoice_line.get(line.invoice_line_id, Decimal("0")) + this_value
                 )
                 line_cap = Decimal(str(invoice_line.quantity)) * Decimal(str(invoice_line.unit_price))
-                if prior_value + requested_value_by_invoice_line[line.invoice_line_id] > line_cap:
+                total_value = prior_value + requested_value_by_invoice_line[line.invoice_line_id]
+                if total_value > line_cap:
+                    # الرسالة تقود بالكمية حين تكون الكمية أيضًا متجاوزة: المستخدم
+                    # يرجّع كمية فيقرأ «قيمة» ولا يفهم سبب الرفض (مراجعة ١٦/١٢).
+                    # السقف نفسه يبقى سقف قيمة (M-094: خدمة قيمتها ٥٠٠ تُردّ
+                    # ٣٠٠ ثم ٢٠٠، وسقف الكمية كان يمنعها)، فلا يتغيّر ما يُرفض —
+                    # يتغيّر ما يُقرأ فقط.
+                    prior_qty = SalesReturnLine.objects.filter(
+                        invoice_line=line.invoice_line,
+                        sales_return__status=SalesReturn.Status.POSTED,
+                    ).aggregate(total=_Sum("quantity"))["total"] or Decimal("0")
+                    requested_qty_by_invoice_line[line.invoice_line_id] = requested_qty_by_invoice_line.get(
+                        line.invoice_line_id, Decimal("0")
+                    ) + Decimal(str(line.quantity))
+                    total_qty = prior_qty + requested_qty_by_invoice_line[line.invoice_line_id]
+                    if total_qty > invoice_line.quantity:
+                        raise ValueError(
+                            f"كمية المرتجع من {line.product.name} ({total_qty}) "
+                            f"تتجاوز الكمية المباعة ({invoice_line.quantity})، "
+                            f"وقيمة المرتجع ({total_value}) تتجاوز قيمة البند المباع ({line_cap})."
+                        )
                     raise ValueError(
-                        f"قيمة المرتجع من {line.product.name} "
-                        f"({prior_value + requested_value_by_invoice_line[line.invoice_line_id]}) "
-                        f"تتجاوز قيمة البند المباع ({line_cap})."
+                        f"قيمة المرتجع من {line.product.name} ({total_value}) تتجاوز قيمة البند المباع ({line_cap})."
                     )
                 continue
             returned_so_far = SalesReturnLine.objects.filter(

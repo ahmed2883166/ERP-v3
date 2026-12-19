@@ -12,7 +12,7 @@ from django.test import TestCase
 
 from accounting.services import get_account
 from retail.models import SalesInvoice, SalesPayment, SalesReturn
-from retail.services import _sales_return_cash_refund_room
+from retail.services import _sales_return_cash_collected
 from retail.tests import make_company
 from treasury.models import TreasuryAccount
 
@@ -60,15 +60,15 @@ class CashRefundRoomTests(TestCase):
 
     def test_mixed_invoice_only_refunds_what_came_in_cash(self):
         invoice = self._invoice([("CASH", self.cash, Decimal("400")), ("BANK", self.bank, Decimal("600"))])
-        room = _sales_return_cash_refund_room(self.company, self._return(invoice))
+        room = _sales_return_cash_collected(self.company, self._return(invoice))
         self.assertEqual(room, Decimal("400.00"))
 
     def test_all_cash_invoice_still_refunds_in_full(self):
         invoice = self._invoice([("CASH", self.cash, Decimal("1000"))])
-        room = _sales_return_cash_refund_room(self.company, self._return(invoice))
+        room = _sales_return_cash_collected(self.company, self._return(invoice))
         self.assertEqual(room, Decimal("1000.00"))
 
     def test_all_bank_invoice_refunds_nothing_from_the_drawer(self):
         invoice = self._invoice([("BANK", self.bank, Decimal("1000"))])
-        room = _sales_return_cash_refund_room(self.company, self._return(invoice))
+        room = _sales_return_cash_collected(self.company, self._return(invoice))
         self.assertEqual(room, Decimal("0.00"))

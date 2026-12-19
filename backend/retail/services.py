@@ -484,40 +484,6 @@ def sales_return_ar_amount(sales_return) -> Decimal:
     return (net - cash).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
-def _sales_return_cash_refund_room(company, sales_return) -> Decimal:
-    """سقف الرد النقدي: ما حُصّل على الفاتورة الأصلية ناقص ما رُدّ نقدًا قبلها.
-
-    "محصّل" = الدفعات المباشرة + تخصيصات الإيصالات + تخصيصات الدفعات
-    المقدمة، بسقف مستحق الفاتورة الأصلي (صافي خصم المنبع). بلا هذا
-    السقف كان رد فاتورة آجلة لم تُحصّل يخرج نقدًا ويترك 1100 مدينًا
-    بالثمن كاملًا.
-    """
-    from django.db.models import F, Sum
-    from django.db.models.functions import Coalesce
-
-    invoice = sales_return.sales_invoice if sales_return.sales_invoice_id else None
-    if invoice is None:
-        return Decimal("0")
-    owed = (invoice.total - (invoice.wht_amount or Decimal("0"))).quantize(CENT, rounding=ROUND_HALF_UP)
-    direct = SalesPayment.objects.filter(invoice=invoice).aggregate(total=Sum("amount"))["total"] or Decimal("0")
-    stored = ReceiptAllocation.objects.filter(invoice=invoice).filter(
-        effective_linked_journal_q("receipt__treasury_transaction__journal_entry")
-    ).aggregate(total=Sum(Coalesce(F("settled_base"), F("amount"))))["total"] or Decimal("0")
-    advances = CustomerAdvanceAllocation.objects.filter(invoice=invoice).filter(
-        effective_linked_journal_q("journal_entry")
-    ).aggregate(total=Sum(Coalesce(F("settled_base"), F("amount"))))["total"] or Decimal("0")
-    collected = min(owed, direct + stored + advances)
-    # ردود نقدية سابقة على نفس الفاتورة تستهلك السقف (وإلا تكرر الرد).
-    already_refunded = SalesReturn.objects.filter(
-        company=company,
-        sales_invoice=invoice,
-        status=SalesReturn.Status.POSTED,
-        treasury_account__isnull=False,
-        refund_cash_amount__isnull=False,
-    ).exclude(pk=sales_return.pk).aggregate(total=Sum("refund_cash_amount"))["total"] or Decimal("0")
-    return max(Decimal("0"), (collected - already_refunded)).quantize(CENT, rounding=ROUND_HALF_UP)
-
-
 def _sales_return_cash_collected(company, sales_return) -> Decimal:
     """النقد المحصَّل فعلًا على الفاتورة الأصلية ناقص ما رُدّ نقدًا قبلها.
 
@@ -2992,11 +2958,17 @@ def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None, reason="") 
 
 
 @transaction.atomic
-def reverse_sales_invoice_and_returns(invoice: SalesInvoice, *, created_by=None) -> SalesInvoice:
+def reverse_sales_invoice_and_returns(invoice: SalesInvoice, *, created_by=None, reason="") -> SalesInvoice:
     """المسار المرتبط لعكس فاتورة بها مرتجعات مرحّلة: يعكس كل مرتجع
     مرحّل أولًا (فيعيد المخزون والقيود لحال ما قبل المرتجع)، ثم يعكس
     الفاتورة نفسها — فيتصفّر أثر 1200/1210/5000 ورصيد العميل 1100.
-    مرتجع مسودة يرفض المسار كله (رحّله أو احذفه أولًا)."""
+    مرتجع مسودة يرفض المسار كله (رحّله أو احذفه أولًا).
+
+    L-020: هذا المسار أخطر من العكس المفرد (يعكس الفاتورة **وكل**
+    مرتجعاتها)، وكان يمرّ بلا سبب مكتوب ولا أثر في التدقيق بينما
+    `POST /reverse/` المفرد يشترطه. السبب إلزامي هنا بنفس الصياغة."""
+    if not str(reason or "").strip():
+        raise ValueError("عكس الفاتورة مع مرتجعاتها يحتاج سببًا مكتوبًا يُسجَّل في سجل التدقيق.")
     if invoice.status != SalesInvoice.Status.POSTED:
         raise ValueError("لا يمكن عكس فاتورة غير مرحّلة.")
     returns = _invoice_returns(invoice)
@@ -3007,7 +2979,7 @@ def reverse_sales_invoice_and_returns(invoice: SalesInvoice, *, created_by=None)
     for sales_return in sorted(returns, key=lambda r: r.pk, reverse=True):
         if sales_return.status == SalesReturn.Status.POSTED:
             reverse_sales_return(sales_return, created_by=created_by)
-    return reverse_sales_invoice(invoice, created_by=created_by)
+    return reverse_sales_invoice(invoice, created_by=created_by, reason=str(reason).strip())
 
 
 @transaction.atomic

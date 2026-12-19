@@ -172,7 +172,7 @@ class SalesReversalReturnsTests(TestCase):
         post_sales_return(ret, created_by=self.user)
         with self.assertRaisesMessage(ValueError, "مرتجع مرحّل"):
             reverse_sales_invoice(invoice, created_by=self.user)
-        reverse_sales_invoice_and_returns(invoice, created_by=self.user)
+        reverse_sales_invoice_and_returns(invoice, created_by=self.user, reason="عكس مرتبط في اختبار")
         # المخزون 4 (المسلّم 6 ما زال خارجًا في 1210) والتكلفة صفر.
         self.assertEqual(Stock.objects.get(branch=self.branch, product=self.product).quantity, Decimal("4"))
         self.assertEqual(gl(self.company, "1200"), Decimal("200"))
@@ -194,7 +194,7 @@ class SalesReversalReturnsTests(TestCase):
         with self.assertRaisesMessage(ValueError, "مرتجع مسودة"):
             reverse_sales_invoice(invoice, created_by=self.user)
         with self.assertRaisesMessage(ValueError, "مرتجع مسودة"):
-            reverse_sales_invoice_and_returns(invoice, created_by=self.user)
+            reverse_sales_invoice_and_returns(invoice, created_by=self.user, reason="عكس مرتبط في اختبار")
 
     def test_posted_return_refused_direct_linked_path_reconciles(self):
         invoice = self._invoice()
@@ -202,7 +202,7 @@ class SalesReversalReturnsTests(TestCase):
         post_sales_return(ret, created_by=self.user)
         with self.assertRaisesMessage(ValueError, "مرتجع مرحّل"):
             reverse_sales_invoice(invoice, created_by=self.user)
-        reverse_sales_invoice_and_returns(invoice, created_by=self.user)
+        reverse_sales_invoice_and_returns(invoice, created_by=self.user, reason="عكس مرتبط في اختبار")
         self.assertEqual(Stock.objects.get(branch=self.branch, product=self.product).quantity, Decimal("10"))
         for code in ("1100", "1200", "4000", "5000"):
             self.assertEqual(gl(self.company, code), Decimal("0"), code)

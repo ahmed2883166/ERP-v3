@@ -921,9 +921,16 @@ class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScoped
         """عكس فاتورة مع مرتجعاتها المرحّلة في مسار واحد."""
         from .services import reverse_sales_invoice_and_returns
 
+        # L-020: نفس شرط العكس المفرد — هذا المسار يعكس المرتجعات أيضًا.
+        reason = str(_validated(SalesInvoiceReasonSerializer, request).get("reason") or "").strip()
+        if not reason:
+            return Response(
+                {"detail": "عكس الفاتورة مع مرتجعاتها يحتاج سببًا مكتوبًا يُسجَّل في سجل التدقيق."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         invoice = self.get_object()
         try:
-            reverse_sales_invoice_and_returns(invoice, created_by=request.user)
+            reverse_sales_invoice_and_returns(invoice, created_by=request.user, reason=reason)
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(invoice).data)

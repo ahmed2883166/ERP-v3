@@ -738,6 +738,21 @@ class SalesInvoice(NumberedDocumentMixin, models.Model):
     def __str__(self):
         return f"{self.number} — {self.total}"
 
+    def clean(self):
+        super().clean()
+        # رقم مكتوب بيد المستخدم بصيغة غير صيغة الترقيم (INV-أرقام بالأصفار)
+        # يُرفض هنا لأي كاتب يتجاوز المسلسل: لوحة الإدارة، الاستيراد، أي
+        # سكربت. المسلسل يفحصه عند الحفظ، وهذا يغطي بقية المسارات — وإلا دخل
+        # رقم بصيغة أخرى فصار «INV-500» و«INV-00500» رقمين مختلفين لقارئ واحد.
+        # المسودة وحدها: المستند المرحّل لا يُعدَّل رقمه أصلًا، ومستند قديم أو
+        # مستورد برقم بصيغة أخرى يظل قابلًا للترحيل كما هو.
+        if self.status == self.Status.DRAFT and (self.number or "").strip():
+            from core.numbering import manual_number_problem
+
+            problem = manual_number_problem("INV", self.number, "فاتورة البيع")
+            if problem is not None:
+                raise ValidationError({"number": problem})
+
 
 class SalesInvoiceLine(models.Model):
     invoice = models.ForeignKey(

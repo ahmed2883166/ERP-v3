@@ -95,6 +95,13 @@ def create_fiscal_year(company, year: int) -> FiscalYear:
     return fy
 
 
+# سقف عدّاد التسلسل: مشتق من نوع العمود Sequence.value (core.models.Sequence)
+# وهو PositiveIntegerField أي int32. لو تحوّل العمود يومًا إلى BigInteger
+# (أو SmallInteger) يتحدّث هذا الرقم معه، وإلا صار الفحصان هنا وفي
+# core.numbering (رقم يدوي فوق السقف، ومنع زيادة العدّاد فوقه) بلا معنى.
+SEQUENCE_MAX = 2_147_483_647
+
+
 @transaction.atomic
 def next_number(company, counter_field: str, prefix: str) -> str:
     """رقم متسلسل جديد من عدّاد (الشركة، نوع المستند).
@@ -119,6 +126,11 @@ def next_number(company, counter_field: str, prefix: str) -> str:
         if not created:
             # سبقنا خيط آخر بإنشاء الصف: اقفله واقرأ قيمته الحالية.
             sequence = Sequence.objects.select_for_update().get(pk=sequence.pk)
+    if sequence.value >= SEQUENCE_MAX:
+        raise ValueError(
+            f"عدّاد ترقيم هذا النوع وصل سقفه ({SEQUENCE_MAX}) — لا يمكن منح رقم جديد تلقائيًا. "
+            "اكتب الرقم يدويًا برقم أصغر."
+        )
     sequence.value += 1
     sequence.save(update_fields=["value"])
     return f"{prefix}-{sequence.value:05d}"

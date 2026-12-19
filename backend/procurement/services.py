@@ -285,6 +285,59 @@ def _receipt_source_and_warehouse(company, branch, line):
     return source_type, source_id, resolved.pk if resolved is not None else None
 
 
+def _received_after_receipt(doc, line, source_type, source_id, warehouse_id) -> Decimal:
+    """الكمية الداخلة إلى مخزن الاستلام بعد استلام بند الفاتورة هذا.
+
+    تُستخدم لسقف «المتبقي من الفاتورة» في AVG: كمية دخلت المخزن بعد
+    استلام البند لا يمكن أن تكون من بضاعته، فلا تُرسمل عليها تكلفته
+    الإضافية. الترتيب (تاريخ الحركة، ثم المعرّف) لأن استلامين في يوم
+    واحد يبقى بينهما ترتيب.
+    """
+    from django.db.models import Q, Sum
+
+    from retail.models import StockMovement
+
+    own = (
+        StockMovement.objects.filter(
+            company=doc.company,
+            branch=doc.branch,
+            warehouse_id=warehouse_id,
+            product_id=line.product_id,
+            kind=StockMovement.Kind.PURCHASE_RECEIPT,
+            source_type=source_type,
+            source_id=str(source_id),
+        )
+        .order_by("movement_date", "id")
+        .last()
+    )
+    if own is None:
+        return Decimal("0")
+    own_date = own.movement_date or own.created_at.date()
+    later = (
+        StockMovement.objects.filter(
+            company=doc.company,
+            branch=doc.branch,
+            warehouse_id=warehouse_id,
+            product_id=line.product_id,
+            quantity__gt=0,
+            kind__in=(
+                StockMovement.Kind.PURCHASE_RECEIPT,
+                StockMovement.Kind.TRANSFER_IN,
+                StockMovement.Kind.ADJUSTMENT_GAIN,
+                StockMovement.Kind.OPENING,
+                StockMovement.Kind.SALES_RETURN,
+            ),
+        )
+        .filter(
+            Q(movement_date__gt=own_date)
+            | Q(movement_date=own_date, id__gt=own.pk)
+            | Q(movement_date__isnull=True, id__gt=own.pk)
+        )
+        .aggregate(total=Sum("quantity"))["total"]
+    )
+    return Decimal(str(later or 0))
+
+
 def compute_landed_allocations(doc) -> list:
     """حساب توزيع إجمالي التكلفة على بنود الفاتورة (بلا حفظ).
 
@@ -399,6 +452,17 @@ def compute_landed_allocations(doc) -> list:
             on_hand = stock.quantity if stock is not None else Decimal("0")
             stock_key = stock.pk if stock is not None else (warehouse_id, product.pk)
             unclaimed = max(on_hand - claimed_stock_qty.get(stock_key, Decimal("0")), Decimal("0"))
+            if method == "AVG" and stock is not None:
+                # AVG بلا طبقات، فكان «المتبقي من هذه الفاتورة» يُقدَّر
+                # برصيد المخزن كله: بضاعة الفاتورة تُباع ثم يُعاد تموين
+                # المخزن من فاتورة أخرى، فيُرسمل نصيبها على البضاعة
+                # الجديدة (1200) بدل تكلفة البضاعة المباعة (5000).
+                # البضاعة القابلة للتبادل تُستهلك بالأقدم أولًا عرفًا،
+                # فرصيد المخزن الحالي مكوَّن من أحدث الاستلامات: كل ما
+                # دخل المخزن بعد استلام هذه الفاتورة لا يكون بضاعتها.
+                unclaimed = max(
+                    unclaimed - _received_after_receipt(doc, line, source_type, source_id, warehouse_id), Decimal("0")
+                )
             remaining = min(unclaimed, line.quantity)
             claimed_stock_qty[stock_key] = claimed_stock_qty.get(stock_key, Decimal("0")) + remaining
             adjustments = []

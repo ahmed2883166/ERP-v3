@@ -21,6 +21,7 @@ from accounting.services import (
 )
 from audit.decorators import audited
 from audit.services import log_action
+from core.clock import today as clock_today
 from core.services import assert_not_self_approval, next_number
 from core.posting_dates import assert_not_future
 from core.numbering import assert_posting_date_order, document_label
@@ -75,9 +76,12 @@ from .models import (
     DirectExpense,
     MaterialIssue,
     MaterialIssueReturn,
+    MaterialLoss,
+    ProjectResourceCost,
     ProgressBilling,
     RetentionRelease,
     SubcontractorCertificate,
+    SubcontractorCertificateLine,
     SubcontractorContract,
     SubcontractorPayment,
     SubcontractorRetentionRelease,
@@ -95,6 +99,78 @@ BILLING_FINAL_STATUSES = (
 def _next_number(company, counter_field: str, prefix: str) -> str:
     """ترقيم عبر عدّاد Sequence المركزي (قفل صف النوع وحده)."""
     return next_number(company, counter_field, prefix)
+
+
+def assert_project_budget_allows(company, project, amount, *, actor=None, label="حركة"):
+    """حارس ميزانية المشروع (M-020) — تحذير افتراضيًا ومنع اختياري.
+
+    ميزانية المشروع في المقاولات كانت عرضًا في التقرير فقط: مصروف مباشر
+    أو صرفية أو شهادة باطن تتجاوزها تمرّ بلا كلمة. هنا:
+    - بلا ميزانية (صفر) لا حارس.
+    - الافتراضي تحذير: الحركة تمرّ ويُسجَّل التجاوز في التدقيق، لأن
+      ميزانية غير محدَّثة لا يجوز أن توقف عمل الشركة.
+    - وإن فعّلت الشركة `block_over_budget_expense` فمن لا يحمل
+      `budgets:override` يُرفض، وحامله يمرّ ويتسجَّل تجاوزه.
+    """
+    budget = _money(project.budget or Decimal("0"))
+    if budget <= 0:
+        return None
+    committed = _money(project_cost_report(project)["total_cost"])
+    amount = _money(amount)
+    projected = _money(committed + amount)
+    if projected <= budget:
+        return None
+    blocked = bool(getattr(company, "block_over_budget_expense", False))
+    can_override = False
+    if actor is not None and getattr(actor, "pk", None) is not None:
+        from permissions.services import user_has_permission
+
+        can_override = bool(user_has_permission(actor, company, "budgets", "override"))
+    if blocked and not can_override:
+        raise ValueError(
+            f"ميزانية المشروع «{project.name}» ({budget}) لا تكفي: المنفَق {committed} والمطلوب {amount} — "
+            "الشركة تمنع الصرف فوق الميزانية. راجع الميزانية، أو احصل على صلاحية تجاوز الميزانية."
+        )
+    log_action(
+        user=actor,
+        company=company,
+        action="budget_override",
+        resource_type="project",
+        object_id=project.pk,
+        label=f"تجاوز ميزانية المشروع {project.name} — {label}",
+        details={
+            "label": label,
+            "budget": str(budget),
+            "committed": str(committed),
+            "amount": str(amount),
+            "blocked_mode": blocked,
+            "override_used": can_override,
+        },
+    )
+    return projected
+
+
+def filed_vat_return_for(company, day):
+    """إقرار قيمة مضافة مقدَّم/مسوّى يغطي هذا اليوم، أو None.
+
+    بعد تقديم الإقرار تصبح أرقام فترته نهائية؛ فمستند داخل الفترة لا
+    يُعكس ولا يُعاد ترحيله بأثر رجعي — التصحيح في فترة لاحقة.
+    """
+    from tax.models import VatReturn
+    from tax.services import VAT_FILED_STATUSES
+
+    if day is None:
+        return None
+    return (
+        VatReturn.objects.filter(
+            company=company,
+            status__in=VAT_FILED_STATUSES,
+            period_start__lte=day,
+            period_end__gte=day,
+        )
+        .order_by("period_start", "pk")
+        .first()
+    )
 
 
 def _accounts(company):
@@ -337,7 +413,7 @@ def subcontractor_outstanding(company, contract: SubcontractorContract) -> Decim
     details=certificate_created,
 )
 def create_subcontractor_certificate(
-    *, company, contract, certificate_date, amount, notes="", user=None, branch_scope=None
+    *, company, contract, certificate_date, amount, notes="", user=None, branch_scope=None, lines=None
 ) -> SubcontractorCertificate:
     """إنشاء مسودة شهادة أعمال — الاعتماد هو ما يرحّل قيد الاستحقاق.
 
@@ -350,8 +426,26 @@ def create_subcontractor_certificate(
     _require_branch_scope(contract.project.branch, branch_scope, "شهادة الأعمال")
     if contract.status != SubcontractorContract.Status.ACTIVE:
         raise ValueError("لا يمكن إصدار شهادة على عقد مقاول باطن غير ساري.")
+    if lines:
+        # البنود هي مصدر القيمة: المبلغ المدخل يُطابق مجموعها وإلا رُفض
+        # (شهادة بمبلغ لا يفسّره أي بند هي العيب الأصلي — M-025).
+        lines = list(lines)
+        for line in lines:
+            if line.get("quantity") is None or line.get("quantity") <= 0:
+                raise ValueError("كمية بند الشهادة يجب أن تكون أكبر من صفر.")
+            contract_line = line.get("contract_line")
+            if contract_line is not None and contract_line.contract_id != contract.pk:
+                raise ValueError("بند الشهادة يخص عقد مقاول باطن آخر.")
+        lines_total = _money(
+            sum((line["quantity"] * (line.get("unit_price") or Decimal("0")) for line in lines), Decimal("0"))
+        )
+        if amount is not None and _money(amount) != lines_total:
+            raise ValueError(f"مجموع بنود الشهادة ({lines_total}) لا يطابق قيمتها ({amount}).")
+        amount = lines_total
     if amount <= 0:
         raise ValueError("قيمة الشهادة يجب أن تكون أكبر من صفر.")
+    # شهادة بتاريخ مستقبل تُرحّل تكلفة مشروع لم تُنفَّذ بعد (M-021).
+    certificate_date = assert_not_future(certificate_date, label="تاريخ شهادة مقاول الباطن", today=clock_today())
     certificate = SubcontractorCertificate.objects.create(
         company=company,
         contract=contract,
@@ -360,7 +454,47 @@ def create_subcontractor_certificate(
         notes=notes,
         created_by=user,
     )
+    for line in lines or []:
+        contract_line = line.get("contract_line")
+        SubcontractorCertificateLine.objects.create(
+            certificate=certificate,
+            contract_line=contract_line,
+            description=line.get("description") or (contract_line.description if contract_line is not None else ""),
+            quantity=line["quantity"],
+            unit_price=line.get("unit_price") or Decimal("0"),
+        )
     return certificate
+
+
+def assert_certificate_lines(certificate):
+    """شهادة عقد له بنود لا تُعتمد بمبلغ إجمالي بلا بنود (M-025).
+
+    - عقد بلا بنود: لا شيء تُربط به الشهادة، فالمبلغ الإجمالي مقبول.
+    - عقد ببنود: الشهادة تحتاج بنودًا، ومجموعها = قيمة الشهادة، ولا
+      تتجاوز الكمية المعتمدة من أي بند مجموع كميته في العقد.
+    """
+    contract = certificate.contract
+    contract_lines = list(contract.lines.all())
+    lines = list(certificate.lines.select_related("contract_line"))
+    if not contract_lines:
+        return
+    if not lines:
+        raise ValueError("عقد مقاول الباطن له بنود — الشهادة تُعتمد ببنود مربوطة بالعقد، لا بمبلغ إجمالي.")
+    total = _money(sum((line.amount for line in lines), Decimal("0")))
+    if total != _money(certificate.amount):
+        raise ValueError(f"مجموع بنود الشهادة ({total}) لا يطابق قيمتها ({certificate.amount}).")
+    for line in lines:
+        if line.contract_line_id is None:
+            continue
+        approved_qty = SubcontractorCertificateLine.objects.filter(
+            contract_line_id=line.contract_line_id,
+            certificate__status=SubcontractorCertificate.Status.APPROVED,
+        ).aggregate(total=Sum("quantity"))["total"] or Decimal("0")
+        if approved_qty + line.quantity > line.contract_line.quantity:
+            raise ValueError(
+                f"الكمية المعتمدة من بند «{line.contract_line.description}» "
+                f"({approved_qty + line.quantity}) تتجاوز كمية العقد ({line.contract_line.quantity})."
+            )
 
 
 @transaction.atomic
@@ -397,6 +531,10 @@ def approve_subcontractor_certificate(
     )
     _assert_certificate_documents(certificate, company)
     _require_branch_scope(certificate.contract.project.branch, branch_scope, "شهادة الأعمال")
+    assert_project_budget_allows(
+        company, certificate.contract.project, certificate.amount, actor=actor, label="شهادة مقاول باطن"
+    )
+    assert_certificate_lines(certificate)
     if certificate.status != SubcontractorCertificate.Status.DRAFT:
         raise ValueError("الشهادة ليست مسودة.")
     assert_not_self_approval(certificate.company_id, certificate.created_by_id, actor)
@@ -888,6 +1026,36 @@ def reverse_subcontractor_retention_release(release_id, *, company, actor=None, 
 # ---------------------------------------------------------------------------
 
 
+def late_penalty_for(contract, as_of):
+    """غرامة تأخير العقد حتى تاريخ (M-019).
+
+    الأيام = من تاريخ التسليم المتفق عليه (end_date) إلى التسليم الفعلي
+    (actual_delivery_date) أو `as_of` إن لم يُسجَّل. النسبة يومية من قيمة
+    العقد، والسقف نسبة من قيمته. بلا تاريخ تسليم متفق عليه أو بلا تأخير
+    → صفر.
+    """
+    if contract is None or contract.end_date is None:
+        return {"days": 0, "amount": Decimal("0"), "rate": Decimal("0"), "cap": Decimal("0"), "capped": False}
+    delivered = contract.actual_delivery_date or as_of
+    if delivered is None or delivered <= contract.end_date:
+        return {"days": 0, "amount": Decimal("0"), "rate": Decimal("0"), "cap": Decimal("0"), "capped": False}
+    days = (delivered - contract.end_date).days
+    rate = contract.late_penalty_rate or Decimal("0")
+    cap_pct = contract.late_penalty_cap_pct or Decimal("0")
+    contract_amount = _money(contract.amount or Decimal("0"))
+    raw = _money(contract_amount * rate * days / Decimal("100"))
+    cap = _money(contract_amount * cap_pct / Decimal("100"))
+    amount = raw if raw <= cap else cap
+    return {
+        "days": days,
+        "amount": amount,
+        "rate": rate,
+        "cap": cap,
+        "capped": raw > cap,
+        "raw": raw,
+    }
+
+
 def billing_gross(billing: ProgressBilling) -> Decimal:
     """إجمالي المستخلص من سطوره."""
     total = sum((line.amount for line in billing.lines.all()), Decimal("0"))
@@ -1186,6 +1354,15 @@ def approve_billing(billing_id, *, company, actor=None, branch_scope=None) -> Pr
     gross = billing_gross(billing)
     if gross <= 0:
         raise ValueError("إجمالي المستخلص يجب أن يكون أكبر من صفر.")
+    # M-019: غرامة التأخير بند خصم من إيراد العقد (4300)، تُحسب من شروط
+    # العقد عند الاعتماد، وتُخصم قبل المحجوز والضريبة فلا تُحتسب ضريبة على
+    # ما لم يستحقه المقاول.
+    penalty = _money(
+        late_penalty_for(billing.contract if billing.contract_id is not None else None, billing.billing_date)["amount"]
+    )
+    if penalty >= gross:
+        raise ValueError(f"غرامة التأخير ({penalty}) تساوي أو تتجاوز قيمة المستخلص ({gross}).")
+    gross = _money(gross - penalty)
     # سقف العقد: مجموع المستخلصات المعتمدة/المدفوعة على العقد +
     # هذا المستخلص لا يتجاوز قيمة العقد (عقد 100,000 لا يعتمد
     # مستخلصات بـ120,000). قفل صف العقد يسلّسل اعتمادين متزامنين.
@@ -1201,6 +1378,8 @@ def approve_billing(billing_id, *, company, actor=None, branch_scope=None) -> Pr
                 f"يتجاوز قيمة العقد ({contract.amount})."
             )
     retention = _money(gross * billing.retention_rate / Decimal("100"))
+    # مستخلص بتاريخ مستقبل يُثبت إيرادًا وذمة في فترة لم تحدث (M-021).
+    billing.billing_date = assert_not_future(billing.billing_date, label="تاريخ المستخلص", today=clock_today())
     assert_posting_date_order(
         billing.company,
         ProgressBilling,
@@ -1255,6 +1434,7 @@ def approve_billing(billing_id, *, company, actor=None, branch_scope=None) -> Pr
         branch=billing.project.branch,
     )
     billing.amount = gross
+    billing.late_penalty_amount = penalty
     billing.retention_amount = retention
     billing.net_amount = net
     billing.adjustments_total = adj_total
@@ -1265,6 +1445,7 @@ def approve_billing(billing_id, *, company, actor=None, branch_scope=None) -> Pr
         update_fields=(
             "number",
             "amount",
+            "late_penalty_amount",
             "retention_amount",
             "net_amount",
             "adjustments_total",
@@ -1303,6 +1484,17 @@ def reverse_billing(billing_id, *, company, actor=None, branch_scope=None) -> Pr
         raise ValueError("المستخلص عليه إفراج محجوز — اعكسه أولًا.")
     if billing.journal_entry is None:
         raise ValueError("المستخلص بلا قيد مرحّل.")
+    # بعد تقديم إقرار القيمة المضافة لشهر المستخلص تصبح أرقام الشهر نهائية:
+    # عكس المستند نفسه يجعل تقرير المستندات للشهر المقدَّم يخالف الإقرار،
+    # ويحوّل ضريبة المخرجات إلى «حركة أخرى» في الشهر التالي (M-026).
+    # التصحيح بعد التقديم يكون بمستند تصحيحي في فترة لاحقة، لا بعكس الأصل.
+    filed = filed_vat_return_for(billing.company, billing.billing_date)
+    if filed is not None:
+        label = filed.period_key or f"{filed.period_start:%Y-%m}"
+        raise ValueError(
+            f"تاريخ المستخلص ({billing.billing_date}) داخل فترة إقرار قيمة مضافة مقدَّم ({label}) — "
+            "لا يُعكس مستند إقراره نهائي. أصدر مستندًا تصحيحيًا (مستخلصًا بخصم/إضافة) بتاريخ في فترة لاحقة."
+        )
     reverse_journal(billing.journal_entry, created_by=actor)
     billing.status = ProgressBilling.Status.REVERSED
     billing.save(update_fields=("status",))
@@ -1549,6 +1741,8 @@ def reverse_retention_release(release_id, *, company, actor=None, branch_scope=N
     if release.status != RetentionRelease.Status.POSTED:
         raise ValueError("لا يوجد إفراج مرحّل لعكسه.")
     billing = release.billing
+    # القابل للتحصيل بعد العكس = الصافي + المحجوز المُفرَج عنه بعد استبعاد
+    # هذا الإفراج نفسه (retention_released لا يزال يعدّه قبل تغيير حالته).
     new_collectible = _money(billing.net_amount + retention_released(billing) - release.amount)
     if billing_collected(billing) > new_collectible:
         raise ValueError("المبلغ المُفرَج عنه حُصِّل بالفعل — اعكس التحصيل أولًا.")
@@ -1557,6 +1751,11 @@ def reverse_retention_release(release_id, *, company, actor=None, branch_scope=N
     reverse_journal(release.journal_entry, created_by=actor)
     release.status = RetentionRelease.Status.REVERSED
     release.save(update_fields=("status",))
+    # إفراج كان قد أعاد المستخلص من PAID إلى APPROVED (زاد القابل للتحصيل)
+    # يعود إلى PAID عند عكسه إذا كان المحصَّل يغطي الصافي وحده (L-009).
+    if billing.status == ProgressBilling.Status.APPROVED and billing_outstanding(billing) <= 0:
+        billing.status = ProgressBilling.Status.PAID
+        billing.save(update_fields=("status",))
     return release
 
 
@@ -1597,6 +1796,12 @@ def post_material_issue(issue_id, *, company, actor=None, branch_scope=None) -> 
         raise ValueError("لا يمكن ترحيل صرفية ليست مسودة.")
     if issue.quantity <= 0:
         raise ValueError("الكمية يجب أن تكون أكبر من صفر.")
+    # تكلفة الصرفية لا تُعرف إلا بعد الاستهلاك؛ يُقدَّر الحارس بسعر الشراء
+    # الحالي × الكمية (تقدير صريح في رسالة التجاوز).
+    estimated_cost = _money(issue.quantity * (issue.product.purchase_price or Decimal("0")))
+    assert_project_budget_allows(company, issue.project, estimated_cost, actor=actor, label="صرفية مواد")
+    # صرفية بتاريخ مستقبل تُخرج مخزونًا وتحمّل تكلفة قبل حدوثها (M-021).
+    issue.issue_date = assert_not_future(issue.issue_date, label="تاريخ صرفية المواد", today=clock_today())
     assert_posting_date_order(
         issue.company,
         MaterialIssue,
@@ -2236,6 +2441,9 @@ def create_direct_expense(
     # branch_scope: فرع المستخدم المحدود بفرع — مصروف على فرع آخر خارج
     # نطاقه يُرفض ولو أرسل رقم الفرع في الطلب.
     _require_branch_scope(branch, branch_scope, "المصروف المباشر")
+    assert_project_budget_allows(company, project, amount, actor=user, label="مصروف مباشر")
+    # مصروف بتاريخ مستقبل يخصم من الخزينة قبل أن يُدفع فعلًا (M-021).
+    expense_date = assert_not_future(expense_date, label="تاريخ المصروف المباشر", today=clock_today())
     assert_posting_date_order(
         company,
         DirectExpense,
@@ -2330,7 +2538,9 @@ def reverse_direct_expense(expense_id, *, company, actor=None, branch_scope=None
         treasury_account=expense.treasury_account,
         kind=TreasuryTransaction.Kind.RECEIPT,
         amount=expense.amount,
-        transaction_date=timezone.localdate(),
+        # نفس قاعدة بقية العكوس (تحصيل الزيارة/التحصيل): تاريخ العكس لا
+        # يسبق تاريخ المستند الأصلي، فمصروف مؤرَّخ لاحقًا لا يُعكس قبله (L-009).
+        transaction_date=max(clock_today(), expense.expense_date),
         description=f"عكس مصروف مباشر {document_label(expense)}",
         counterpart_account=get_or_create_account(expense.company, "6300"),
         created_by=actor,
@@ -2340,6 +2550,268 @@ def reverse_direct_expense(expense_id, *, company, actor=None, branch_scope=None
     expense.status = DirectExpense.Status.REVERSED
     expense.save(update_fields=("reversal_transaction", "status"))
     return expense
+
+
+# ---------------------------------------------------------------------------
+# إتلاف وفاقد مواد (M-024)
+# ---------------------------------------------------------------------------
+
+
+@transaction.atomic
+@audited(
+    action="post",
+    resource_type="material_loss",
+    document=MaterialLoss,
+    source="loss_id",
+    fields=("number", "branch", "project", "product", "quantity", "reason", "loss_date", "total_cost", "status"),
+    label_field="number",
+)
+def post_material_loss(loss_id, *, company, actor=None, branch_scope=None) -> MaterialLoss:
+    """ترحيل إتلاف/فاقد: خروج المخزون بتكلفة الطبقات + قيد الخسارة.
+
+    مدين 6300 لو الفاقد على مشروع (تكلفة المشروع)، أو 5200 فروقات جرد
+    المخزون لو مستودع عام / دائن 1200 المخزون.
+    """
+    loss = (
+        MaterialLoss.objects.select_for_update(of=("self",))
+        .select_related("company", "branch", "project", "product")
+        .get(pk=loss_id, company=company)
+    )
+    _require_company(company, loss.branch, "فرع المستند")
+    _require_company(company, loss.product, "صنف المستند")
+    _require_branch_scope(loss.branch, branch_scope, "إتلاف/فاقد المواد")
+    if loss.project_id is not None:
+        _require_company(company, loss.project, "مشروع المستند")
+        _require_project_branch(loss.branch, loss.project, "فرع الإتلاف")
+    if loss.status != MaterialLoss.Status.DRAFT:
+        raise ValueError("لا يمكن ترحيل مستند إتلاف ليس مسودة.")
+    if loss.quantity <= 0:
+        raise ValueError("الكمية يجب أن تكون أكبر من صفر.")
+    loss.loss_date = assert_not_future(loss.loss_date, label="تاريخ الإتلاف/الفاقد", today=clock_today())
+    assert_posting_date_order(
+        company,
+        MaterialLoss,
+        "loss_date",
+        loss.loss_date,
+        posted_q=Q(status=MaterialLoss.Status.POSTED),
+        label="إتلاف/فاقد مواد",
+        exclude_pk=loss.pk,
+    )
+    _assign_number_shared(loss, "material_loss", "ML")
+    total_cost, breakdown = consume_stock_detail(
+        company=loss.company,
+        branch=loss.branch,
+        product=loss.product,
+        quantity=loss.quantity,
+        kind="ADJUSTMENT_LOSS",
+        source_type="material_loss",
+        source_id=loss.pk,
+        created_by=actor,
+    )
+    total_cost = _money(total_cost)
+    if total_cost <= 0:
+        raise ValueError("تكلفة الكمية صفر — راجع أرصدة المخزون قبل الترحيل.")
+    account_code = "6300" if loss.project_id is not None else "5200"
+    entry = post_journal(
+        company=loss.company,
+        entry_date=loss.loss_date,
+        description=(
+            f"{loss.get_reason_display()} مواد — {loss.product.name} × {loss.quantity}"
+            + (f" — مشروع {loss.project.name}" if loss.project_id else "")
+        ),
+        lines=[
+            {"account": get_or_create_account(loss.company, account_code), "debit": total_cost, "credit": Decimal("0")},
+            {"account": get_or_create_account(loss.company, "1200"), "debit": Decimal("0"), "credit": total_cost},
+        ],
+        source_type="material_loss",
+        source_id=loss.pk,
+        created_by=actor,
+        branch=loss.branch,
+    )
+    loss.unit_cost = (total_cost / loss.quantity).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+    loss.total_cost = total_cost
+    loss.layer_breakdown = breakdown
+    loss.journal_entry = entry
+    loss.status = MaterialLoss.Status.POSTED
+    loss.save(
+        update_fields=("number", "unit_cost", "total_cost", "layer_breakdown", "journal_entry", "status", "loss_date")
+    )
+    return loss
+
+
+@transaction.atomic
+@audited(
+    action="reverse",
+    resource_type="material_loss",
+    document=MaterialLoss,
+    source="loss_id",
+    fields=("number", "branch", "project", "product", "quantity", "reason", "loss_date", "total_cost", "status"),
+    label_field="number",
+)
+def reverse_material_loss(loss_id, *, company, actor=None, branch_scope=None) -> MaterialLoss:
+    """عكس إتلاف/فاقد: إعادة الكمية للمخزون بتكلفتها + قيد عكسي."""
+    loss = (
+        MaterialLoss.objects.select_for_update(of=("self",))
+        .select_related("company", "branch", "project", "product")
+        .get(pk=loss_id, company=company)
+    )
+    _require_branch_scope(loss.branch, branch_scope, "إتلاف/فاقد المواد")
+    if loss.status != MaterialLoss.Status.POSTED:
+        raise ValueError("لا يوجد مستند إتلاف مرحّل لعكسه.")
+    if loss.journal_entry is None:
+        raise ValueError("المستند بلا قيد مرحّل.")
+    assert_stock_not_restored(
+        company=loss.company,
+        source_type="material_loss_reverse",
+        source_id=loss.pk,
+        kind="ADJUSTMENT_LOSS",
+    )
+    if loss.layer_breakdown:
+        restore_stock_layers(
+            company=loss.company,
+            branch=loss.branch,
+            product=loss.product,
+            breakdown=loss.layer_breakdown,
+            kind="ADJUSTMENT_LOSS",
+            source_type="material_loss_reverse",
+            source_id=loss.pk,
+            created_by=actor,
+            movement_date=timezone.localdate(),
+        )
+    else:
+        restore_stock(
+            company=loss.company,
+            branch=loss.branch,
+            product=loss.product,
+            quantity=loss.quantity,
+            unit_cost=loss.unit_cost,
+            kind="ADJUSTMENT_LOSS",
+            source_type="material_loss_reverse",
+            source_id=loss.pk,
+            created_by=actor,
+            movement_date=timezone.localdate(),
+        )
+    reverse_journal(loss.journal_entry, created_by=actor)
+    loss.status = MaterialLoss.Status.REVERSED
+    loss.save(update_fields=("status",))
+    return loss
+
+
+# ---------------------------------------------------------------------------
+# تكاليف العمالة والمعدات (M-024/ب)
+# ---------------------------------------------------------------------------
+
+
+@transaction.atomic
+@audited(
+    action="post",
+    resource_type="project_resource_cost",
+    document=ProjectResourceCost,
+    source="cost_id",
+    fields=("number", "branch", "project", "kind", "description", "hours", "rate", "amount", "cost_date", "status"),
+    label_field="number",
+)
+def post_project_resource_cost(cost_id, *, company, actor=None, branch_scope=None) -> ProjectResourceCost:
+    """ترحيل تكلفة عمالة/معدات: مدين 6300 / دائن الخزينة.
+
+    الساعات × السعر = الإجمالي، ويُحفظ على المستند قبل الصرف فلا يتغير
+    المبلغ بعد الترحيل.
+    """
+    cost = (
+        ProjectResourceCost.objects.select_for_update(of=("self",))
+        .select_related("company", "branch", "project", "treasury_account")
+        .get(pk=cost_id, company=company)
+    )
+    _require_company(company, cost.project, "مشروع التكلفة")
+    _require_company(company, cost.branch, "فرع التكلفة")
+    _require_company(company, cost.treasury_account, "حساب خزينة التكلفة")
+    _require_branch_scope(cost.branch, branch_scope, "تكلفة العمالة/المعدات")
+    _require_project_branch(cost.branch, cost.project, "فرع التكلفة")
+    _require_treasury_branch(cost.treasury_account, cost.branch, "حساب خزينة التكلفة")
+    if cost.status != ProjectResourceCost.Status.DRAFT:
+        raise ValueError("لا يمكن ترحيل تكلفة ليست مسودة.")
+    if cost.hours is None or cost.hours <= 0:
+        raise ValueError("الساعات يجب أن تكون أكبر من صفر.")
+    if cost.rate is None or cost.rate < 0:
+        raise ValueError("سعر الساعة لا يكون سالبًا.")
+    amount = _money(cost.hours * cost.rate)
+    if amount <= 0:
+        raise ValueError("إجمالي التكلفة يجب أن يكون أكبر من صفر.")
+    cost.cost_date = assert_not_future(cost.cost_date, label="تاريخ تكلفة العمالة/المعدات", today=clock_today())
+    assert_posting_date_order(
+        company,
+        ProjectResourceCost,
+        "cost_date",
+        cost.cost_date,
+        posted_q=Q(status=ProjectResourceCost.Status.POSTED),
+        label="تكلفة عمالة/معدات",
+        exclude_pk=cost.pk,
+    )
+    assert_project_budget_allows(company, cost.project, amount, actor=actor, label=cost.get_kind_display())
+    _assign_number_shared(cost, "project_resource_cost", "PRC")
+    expense_account = get_or_create_account(company, "6300")
+    txn = post_treasury_transaction(
+        company=company,
+        treasury_account=cost.treasury_account,
+        kind="PAYMENT",
+        amount=amount,
+        transaction_date=cost.cost_date,
+        description=f"{cost.get_kind_display()} — مشروع {cost.project.name}: {cost.description}",
+        counterpart_lines=[
+            {
+                "account": expense_account,
+                "debit": amount,
+                "credit": Decimal("0"),
+                **({"cost_center": cost.cost_center} if cost.cost_center_id else {}),
+            }
+        ],
+        created_by=actor,
+        branch=cost.branch,
+    )
+    cost.amount = amount
+    cost.treasury_transaction = txn
+    cost.status = ProjectResourceCost.Status.POSTED
+    cost.save(update_fields=("number", "amount", "treasury_transaction", "status", "cost_date"))
+    return cost
+
+
+@transaction.atomic
+@audited(
+    action="reverse",
+    resource_type="project_resource_cost",
+    document=ProjectResourceCost,
+    source="cost_id",
+    fields=("number", "branch", "project", "kind", "description", "hours", "rate", "amount", "cost_date", "status"),
+    label_field="number",
+)
+def reverse_project_resource_cost(cost_id, *, company, actor=None, branch_scope=None) -> ProjectResourceCost:
+    """عكس تكلفة عمالة/معدات: حركة خزينة عكسية (قبض) مقابل 6300."""
+    cost = (
+        ProjectResourceCost.objects.select_for_update(of=("self",))
+        .select_related("company", "branch", "project", "treasury_account")
+        .get(pk=cost_id, company=company)
+    )
+    _require_branch_scope(cost.branch, branch_scope, "تكلفة العمالة/المعدات")
+    if cost.status != ProjectResourceCost.Status.POSTED:
+        raise ValueError("لا توجد تكلفة مرحّلة لعكسها.")
+    txn = cost.treasury_transaction
+    if txn is None or txn.journal_entry.status != "POSTED":
+        raise ValueError("التكلفة مرتبطة بقيد غير مرحّل؛ راجع المستندات.")
+    counter = post_treasury_transaction(
+        company=cost.company,
+        treasury_account=cost.treasury_account,
+        kind=TreasuryTransaction.Kind.RECEIPT,
+        amount=cost.amount,
+        transaction_date=max(clock_today(), cost.cost_date),
+        description=f"عكس {cost.get_kind_display()} {document_label(cost)}",
+        counterpart_account=get_or_create_account(cost.company, "6300"),
+        created_by=actor,
+        branch=cost.branch,
+    )
+    cost.reversal_transaction = counter
+    cost.status = ProjectResourceCost.Status.REVERSED
+    cost.save(update_fields=("reversal_transaction", "status"))
+    return cost
 
 
 # ---------------------------------------------------------------------------
@@ -2419,7 +2891,17 @@ def project_cost_report(project) -> dict:
         certificate__isnull=True,
     ).aggregate(cash=Sum("amount"), held=Sum("retention_held"))
     subcontractor = _money(certified) + _money((unlinked["cash"] or Decimal("0")) + (unlinked["held"] or Decimal("0")))
-    total_cost = _money(materials + direct + subcontractor)
+    # M-024/ب: العمالة والمعدات المرحّلة صارت بنود تكلفة مهيكلة على المشروع.
+    resource_costs = ProjectResourceCost.objects.filter(
+        project=project,
+        status=ProjectResourceCost.Status.POSTED,
+    ).aggregate(
+        labor=Sum("amount", filter=Q(kind=ProjectResourceCost.Kind.LABOR)),
+        equipment=Sum("amount", filter=Q(kind=ProjectResourceCost.Kind.EQUIPMENT)),
+    )
+    labor_cost = _money(resource_costs["labor"] or Decimal("0"))
+    equipment_cost = _money(resource_costs["equipment"] or Decimal("0"))
+    total_cost = _money(materials + direct + subcontractor + labor_cost + equipment_cost)
     gross_profit = _money(revenue - total_cost)
     profit_after_adjustments = _money(gross_profit + adjustments_net)
     margin = _money(gross_profit * Decimal("100") / revenue if revenue > 0 else Decimal("0"))
@@ -2450,6 +2932,8 @@ def project_cost_report(project) -> dict:
         "materials_cost": _money(materials),
         "direct_expenses": _money(direct),
         "subcontractor_cost": _money(subcontractor),
+        "labor_cost": labor_cost,
+        "equipment_cost": equipment_cost,
         "subcontractor_certified": _money(certified),
         "total_cost": total_cost,
         "gross_profit": gross_profit,
@@ -2457,4 +2941,5 @@ def project_cost_report(project) -> dict:
         "margin_pct": margin,
         "adjusted_margin_pct": adjusted_margin,
         "budget_variance": _money(project.budget - total_cost),
+        "over_budget": bool(project.budget and project.budget > 0 and total_cost > project.budget),
     }

@@ -2,6 +2,8 @@ from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
 from .views import (
+    MaterialLossViewSet,
+    ProjectResourceCostViewSet,
     BillingCollectionViewSet,
     BillingLineViewSet,
     BOQItemViewSet,
@@ -47,6 +49,8 @@ router.register("billing-lines", BillingLineViewSet, basename="billing-line")
 router.register("billing-collections", BillingCollectionViewSet, basename="billing-collection")
 router.register("retention-releases", RetentionReleaseViewSet, basename="retention-release")
 router.register("material-issues", MaterialIssueViewSet, basename="material-issue")
+router.register("material-losses", MaterialLossViewSet, basename="material-loss")
+router.register("project-resource-costs", ProjectResourceCostViewSet, basename="project-resource-cost")
 router.register("material-issue-returns", MaterialIssueReturnViewSet, basename="material-issue-return")
 router.register("direct-expenses", DirectExpenseViewSet, basename="direct-expense")
 

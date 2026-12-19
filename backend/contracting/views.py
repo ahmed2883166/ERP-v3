@@ -50,6 +50,8 @@ from .models import (
     DirectExpense,
     MaterialIssue,
     MaterialIssueReturn,
+    MaterialLoss,
+    ProjectResourceCost,
     ProgressBilling,
     Project,
     RetentionRelease,
@@ -71,6 +73,8 @@ from .serializers import (
     MaterialIssueReturnCreateSerializer,
     MaterialIssueReturnSerializer,
     MaterialIssueSerializer,
+    MaterialLossSerializer,
+    ProjectResourceCostSerializer,
     ProgressBillingSerializer,
     ProjectSerializer,
     RetentionReleaseSerializer,
@@ -93,6 +97,8 @@ from .services import (
     create_subcontractor_certificate,
     create_subcontractor_payment,
     post_material_issue,
+    post_material_loss,
+    post_project_resource_cost,
     project_cost_report,
     release_retention,
     release_subcontractor_retention,
@@ -100,6 +106,8 @@ from .services import (
     reverse_collection,
     reverse_direct_expense,
     reverse_material_issue,
+    reverse_material_loss,
+    reverse_project_resource_cost,
     reverse_retention_release,
     reverse_subcontractor_payment,
     submit_billing,
@@ -150,6 +158,23 @@ def assert_branch_in_scope(viewset, branch, field, label):
         return
     if branch.pk != active.pk:
         raise DRFValidationError({field: f"{label} تابع لفرع آخر خارج نطاقك."})
+
+
+def filter_by_project(request, queryset):
+    """`?project=` يُرشّح القائمة فعليًا.
+
+    الواجهة بترسل `?project=` من ثماني شاشات في الموديول، والخادم كان
+    بيتجاهله — فالمستخدم يختار مشروعًا ويظن القائمة مفلترة وهي كاملة.
+    المعرّف غير الرقمي يُرفض بخطأ واضح بدل أن يُتجاهل بصمت.
+    """
+    raw = request.query_params.get("project")
+    if raw in (None, ""):
+        return queryset
+    try:
+        project_id = int(raw)
+    except (TypeError, ValueError):
+        raise DRFValidationError({"project": "معرّف المشروع غير صالح."})
+    return queryset.filter(project_id=project_id)
 
 
 class _ProjectDocumentBranchMixin(BranchScopedMixin):
@@ -258,6 +283,9 @@ class ProjectViewSet(AuditLogMixin, BranchScopedMixin, CompanyScopedMixin, views
 
 
 class ContractViewSet(AuditLogMixin, _ProjectDocumentBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    def get_queryset(self):
+        return filter_by_project(self.request, self.apply_branch_filter(super().get_queryset()))
+
     audit_resource_type = "contract"
     audit_fields = CONTRACT_AUDIT_FIELDS
     audit_label_field = "number"
@@ -285,6 +313,9 @@ class ContractViewSet(AuditLogMixin, _ProjectDocumentBranchMixin, CompanyScopedM
 
 
 class BOQItemViewSet(AuditLogMixin, _ProjectDocumentBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    def get_queryset(self):
+        return filter_by_project(self.request, self.apply_branch_filter(super().get_queryset()))
+
     audit_resource_type = "boq_item"
     audit_fields = BOQ_ITEM_AUDIT_FIELDS
     audit_label_field = "code"
@@ -375,6 +406,9 @@ class SubcontractorContractViewSet(
     branch_field = "project__branch"
     scope_field = "project"
     scope_label = "المشروع"
+
+    def get_queryset(self):
+        return filter_by_project(self.request, self.apply_branch_filter(super().get_queryset()))
 
     def perform_create(self, serializer):
         self.assert_scope_branch(serializer.validated_data)
@@ -623,6 +657,9 @@ class ProgressBillingViewSet(
         "collect": ("contracting", "post"),
         "release": ("contracting", "post"),
     }
+
+    def get_queryset(self):
+        return filter_by_project(self.request, self.apply_branch_filter(super().get_queryset()))
 
     def perform_create(self, serializer):
         self.assert_scope_branch(serializer.validated_data)
@@ -878,7 +915,7 @@ class MaterialIssueViewSet(
     }
 
     def get_queryset(self):
-        return self.apply_branch_filter(super().get_queryset())
+        return filter_by_project(self.request, self.apply_branch_filter(super().get_queryset()))
 
     def perform_create(self, serializer):
         # صرفية المواد كانت تُقبل بفرع أي فرع يرسله المستخدم ولو كان
@@ -970,6 +1007,130 @@ class MaterialIssueViewSet(
         return Response(body, status=status.HTTP_201_CREATED)
 
 
+class ProjectResourceCostViewSet(
+    DocumentHistoryMixin, AuditLogMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet
+):
+    """تكاليف العمالة والمعدات على المشاريع (M-024/ب)."""
+
+    audit_resource_type = "project_resource_cost"
+    history_resource_type = "project_resource_cost"
+    queryset = ProjectResourceCost.objects.select_related(
+        "project", "branch", "treasury_account", "cost_center", "company"
+    ).all()
+    serializer_class = ProjectResourceCostSerializer
+    permission_map = {
+        "list": C_READ,
+        "retrieve": C_READ,
+        "history": C_READ,
+        "create": ("contracting", "create"),
+        "update": ("contracting", "edit"),
+        "partial_update": ("contracting", "edit"),
+        "destroy": ("contracting", "delete"),
+        "post": ("contracting", "post"),
+        "reverse": ("contracting", "reverse"),
+    }
+
+    def get_queryset(self):
+        return filter_by_project(self.request, self.apply_branch_filter(super().get_queryset()))
+
+    def perform_create(self, serializer):
+        project = serializer.validated_data["project"]
+        if "branch" not in serializer.validated_data and project.branch_id is not None:
+            serializer.validated_data["branch"] = project.branch
+        fill_branch(serializer, self)
+        branch = serializer.validated_data["branch"]
+        if project.branch_id is not None and project.branch_id != branch.pk:
+            raise DRFValidationError({"project": "المشروع تابع لفرع آخر غير فرع التكلفة."})
+        serializer.save(company=self.get_company())
+        self.log_audit("create", serializer.instance)
+
+    def perform_destroy(self, instance):
+        if instance.status != ProjectResourceCost.Status.DRAFT:
+            raise DRFValidationError("لا يمكن حذف تكلفة مرحّلة — اعكسها بحركة عكسية.")
+        self.log_audit("delete", instance)
+        instance.delete()
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def post(self, request, pk=None):
+        cost = post_project_resource_cost(
+            self.get_object().pk,
+            company=self.get_company(),
+            actor=request.user,
+            branch_scope=write_branch_from_request(request),
+        )
+        return Response(self.get_serializer(cost).data)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        cost = reverse_project_resource_cost(
+            self.get_object().pk,
+            company=self.get_company(),
+            actor=request.user,
+            branch_scope=write_branch_from_request(request),
+        )
+        return Response(self.get_serializer(cost).data)
+
+
+class MaterialLossViewSet(
+    DocumentHistoryMixin, AuditLogMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet
+):
+    """إتلاف/فاقد مواد (M-024): إنشاء مسودة ثم ترحيل/عكس عبر الخدمة."""
+
+    audit_resource_type = "material_loss"
+    history_resource_type = "material_loss"
+    queryset = MaterialLoss.objects.select_related("project", "branch", "product", "company", "journal_entry").all()
+    serializer_class = MaterialLossSerializer
+    permission_map = {
+        "list": C_READ,
+        "retrieve": C_READ,
+        "history": C_READ,
+        "create": ("contracting", "create"),
+        "update": ("contracting", "edit"),
+        "partial_update": ("contracting", "edit"),
+        "destroy": ("contracting", "delete"),
+        "post": ("contracting", "post"),
+        "reverse": ("contracting", "reverse"),
+    }
+
+    def get_queryset(self):
+        return filter_by_project(self.request, self.apply_branch_filter(super().get_queryset()))
+
+    def perform_create(self, serializer):
+        fill_branch(serializer, self)
+        serializer.save(company=self.get_company())
+        self.log_audit("create", serializer.instance)
+
+    def perform_destroy(self, instance):
+        if instance.status != MaterialLoss.Status.DRAFT:
+            raise DRFValidationError("لا يمكن حذف مستند مرحّل — اعكسه بقيد عكسي.")
+        self.log_audit("delete", instance)
+        instance.delete()
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def post(self, request, pk=None):
+        loss = post_material_loss(
+            self.get_object().pk,
+            company=self.get_company(),
+            actor=request.user,
+            branch_scope=write_branch_from_request(request),
+        )
+        return Response(self.get_serializer(loss).data)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        loss = reverse_material_loss(
+            self.get_object().pk,
+            company=self.get_company(),
+            actor=request.user,
+            branch_scope=write_branch_from_request(request),
+        )
+        return Response(self.get_serializer(loss).data)
+
+
 class MaterialIssueReturnViewSet(
     DocumentHistoryMixin, AuditLogMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet
 ):
@@ -1051,7 +1212,7 @@ class DirectExpenseViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Model
     http_method_names = ["get", "post", "delete", "head", "options"]
 
     def get_queryset(self):
-        return self.apply_branch_filter(super().get_queryset())
+        return filter_by_project(self.request, self.apply_branch_filter(super().get_queryset()))
 
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)

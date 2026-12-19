@@ -186,6 +186,8 @@ const ContractingContractsPage = lazy(() => import("./pages/contracting").then((
 const CostReportPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.CostReportPage })));
 const ExpensesPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.ExpensesPage })));
 const MaterialIssuesPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.MaterialIssuesPage })));
+const MaterialLossesPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.MaterialLossesPage })));
+const ResourceCostsPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.ResourceCostsPage })));
 const MaterialIssueReturnsPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.MaterialIssueReturnsPage })));
 const ContractingProjectsPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.ProjectsPage })));
 const SubContractsPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.SubContractsPage })));
@@ -1269,6 +1271,10 @@ export default function App() {
                   <Route path="/contracting/billings/new" element={<BillingsPage />} />
                   <Route path="/contracting/material-issues" element={<MaterialIssuesPage />} />
                   <Route path="/contracting/material-issues/new" element={<MaterialIssuesPage />} />
+                  <Route path="/contracting/material-losses" element={<MaterialLossesPage />} />
+                  <Route path="/contracting/material-losses/new" element={<MaterialLossesPage />} />
+                  <Route path="/contracting/resource-costs" element={<ResourceCostsPage />} />
+                  <Route path="/contracting/resource-costs/new" element={<ResourceCostsPage />} />
                   <Route
                     path="/contracting/material-issue-returns"
                     element={<MaterialIssueReturnsPage />}

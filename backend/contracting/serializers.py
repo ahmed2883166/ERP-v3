@@ -18,6 +18,8 @@ from .models import (
     DirectExpense,
     MaterialIssue,
     MaterialIssueReturn,
+    MaterialLoss,
+    ProjectResourceCost,
     ProgressBilling,
     Project,
     RetentionRelease,
@@ -237,6 +239,9 @@ class ContractSerializer(
             "title",
             "amount",
             "retention_rate",
+            "late_penalty_rate",
+            "late_penalty_cap_pct",
+            "actual_delivery_date",
             "start_date",
             "end_date",
             "status",
@@ -462,6 +467,17 @@ class SubcontractorContractSerializer(
                 total = sum((line.total for line in self.instance.lines.all()), Decimal("0"))
                 if amount is not None and total != amount:
                     raise serializers.ValidationError(f"مجموع بنود العقد ({total}) لا يطابق قيمة العقد ({amount}).")
+        # قيمة العقد لا تنزل تحت الأعمال المعتمدة فعلًا: عقد بلا بنود كانت
+        # قيمته تُخفَّض إلى ما دون شهادات معتمدة عليه، فصار المستند يقول إن
+        # العقد أصغر من الأعمال التي اعتُمدت عليه (M-022).
+        if self.instance is not None and "amount" in attrs and amount is not None:
+            from .services import approved_certificates_total
+
+            approved = approved_certificates_total(self.instance)
+            if Decimal(str(amount)) < approved:
+                raise serializers.ValidationError(
+                    {"amount": f"قيمة العقد لا تقل عن الأعمال المعتمدة على العقد ({approved})."}
+                )
         return attrs
 
     def get_outstanding(self, obj):
@@ -664,6 +680,7 @@ class ProgressBillingSerializer(
             "retention_rate",
             "tax_rate",
             "amount",
+            "late_penalty_amount",
             "retention_amount",
             "net_amount",
             "adjustments_total",
@@ -680,6 +697,7 @@ class ProgressBillingSerializer(
         read_only_fields = [
             "company",
             "amount",
+            "late_penalty_amount",
             "retention_amount",
             "net_amount",
             "adjustments_total",
@@ -939,6 +957,93 @@ class MaterialIssueSerializer(
                     if getattr(new, "pk", new) != getattr(old, "pk", old):
                         raise serializers.ValidationError({field: f"لا يمكن تغيير {label} لصرفية مرحّلة — اعكسها أولًا."})
         return attrs
+
+
+class ProjectResourceCostSerializer(DisplayNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    """تكلفة عمالة/معدات على مشروع — الإنشاء مسودة، والترحيل عبر الخدمة (M-024/ب)."""
+
+    project_name = serializers.CharField(source="project.name", read_only=True)
+    kind_display = serializers.CharField(source="get_kind_display", read_only=True)
+
+    class Meta:
+        model = ProjectResourceCost
+        fields = [
+            "id",
+            "company",
+            "branch",
+            "project",
+            "project_name",
+            "kind",
+            "kind_display",
+            "description",
+            "hours",
+            "rate",
+            "amount",
+            "cost_date",
+            "cost_center",
+            "treasury_account",
+            "treasury_transaction",
+            "reversal_transaction",
+            "number",
+            "notes",
+            "status",
+            "created_at",
+        ]
+        read_only_fields = [
+            "company",
+            "number",
+            "amount",
+            "treasury_transaction",
+            "reversal_transaction",
+            "status",
+            "created_at",
+        ]
+
+    def validate(self, attrs):
+        hours = attrs.get("hours", getattr(self.instance, "hours", None))
+        rate = attrs.get("rate", getattr(self.instance, "rate", None))
+        if hours is not None and hours <= 0:
+            raise serializers.ValidationError({"hours": "الساعات يجب أن تكون أكبر من صفر."})
+        if rate is not None and rate < 0:
+            raise serializers.ValidationError({"rate": "سعر الساعة لا يكون سالبًا."})
+        return attrs
+
+
+class MaterialLossSerializer(DisplayNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    """إتلاف/فاقد مواد — الإنشاء مسودة، والترحيل/العكس عبر الخدمة (M-024)."""
+
+    product_name = serializers.CharField(source="product.name", read_only=True)
+    project_name = serializers.CharField(source="project.name", read_only=True)
+    reason_display = serializers.CharField(source="get_reason_display", read_only=True)
+
+    class Meta:
+        model = MaterialLoss
+        fields = [
+            "id",
+            "company",
+            "branch",
+            "project",
+            "project_name",
+            "product",
+            "product_name",
+            "quantity",
+            "reason",
+            "reason_display",
+            "loss_date",
+            "unit_cost",
+            "total_cost",
+            "number",
+            "notes",
+            "status",
+            "journal_entry",
+            "created_at",
+        ]
+        read_only_fields = ["company", "number", "unit_cost", "total_cost", "status", "journal_entry", "created_at"]
+
+    def validate_quantity(self, value):
+        if value is not None and value <= 0:
+            raise serializers.ValidationError("الكمية يجب أن تكون أكبر من صفر.")
+        return value
 
 
 class MaterialIssueReturnSerializer(DisplayNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):

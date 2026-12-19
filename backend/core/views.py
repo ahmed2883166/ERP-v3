@@ -1705,16 +1705,34 @@ class PeriodViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
             .values_list("entry_date", flat=True)
             .first()
         )
+        # M-028: إعادة فتح فترة بعد ترحيل لاحق ليست مستحيلة، لكنها لا تقع
+        # صامتة. المسار العادي هو فتح الفترات من الأحدث إلى الأقدم؛ وإن
+        # أراد المحاسب فتحها رغم وجود ترحيل لاحق (تصحيح قيد في شهر قديم
+        # بدون فتح كل الشهور التالية) فيلزمه تأكيد صريح وسبب مكتوب،
+        # والاثنان يُسجَّلان في التدقيق. الرفض المطلق كان يقفل الشهر على
+        # المحاسب في أي تصحيح بسيط بعد أول ترحيل في الشهر التالي.
+        override = None
         if later is not None:
-            return Response(
-                {
-                    "detail": (
-                        "لا يمكن إعادة فتح الفترة: توجد قيود مرحّلة بعدها "
-                        f"(أقدمها بتاريخ {later}). أعد فتح الفترات اللاحقة من الأحدث إلى الأقدم أولًا."
-                    )
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+            confirmed = str(request.data.get("confirm_later_postings", "")).strip().lower() in ("1", "true", "yes")
+            reason = (request.data.get("reason") or "").strip()
+            if not confirmed:
+                return Response(
+                    {
+                        "detail": (
+                            "لا يمكن إعادة فتح الفترة: توجد قيود مرحّلة بعدها "
+                            f"(أقدمها بتاريخ {later}). أعد فتح الفترات اللاحقة من الأحدث إلى الأقدم أولًا، "
+                            "أو أعد فتحها بتأكيد صريح (confirm_later_postings) مع سبب مكتوب في reason."
+                        ),
+                        "later_entry_date": str(later),
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if not reason:
+                return Response(
+                    {"detail": "إعادة فتح فترة بعد ترحيل لاحق تحتاج سببًا مكتوبًا في reason."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            override = {"later_entry_date": str(later), "reason": reason}
         period.is_closed = False
         period.save(update_fields=["is_closed"])
         log_action(
@@ -1729,6 +1747,7 @@ class PeriodViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
                 "period": period.pk,
                 "start_date": str(period.start_date),
                 "end_date": str(period.end_date),
+                **({"later_posting_override": override} if override else {}),
             },
         )
         return Response(PeriodSerializer(period).data)

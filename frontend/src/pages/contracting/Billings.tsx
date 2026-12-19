@@ -502,6 +502,16 @@ export default function BillingsPage() {
         ) : (
           <div className="table-wrap">
             <table className="table">
+              <colgroup>
+                <col className="col-code" />
+                <col />
+                <col className="col-date" />
+                <col className="col-money" />
+                <col className="col-money" />
+                <col className="col-money" />
+                <col className="col-status" />
+                <col className="col-actions" />
+              </colgroup>
               <thead>
                 <tr>
                   <th>الرقم</th>
@@ -521,7 +531,9 @@ export default function BillingsPage() {
                     <td>{b.project_name ?? "—"}</td>
                     <td className="nowrap">{fmtDateDMY(b.billing_date)}</td>
                     <td className="num">{fmtMoney(b.amount)}</td>
-                    <td className="num">
+                    {/* الخلية سطرين: الصافي في سطر، والتفصيل تحته — بدل ما
+                        السطر الواحد يتقص (كان بيقص رقمًا). */}
+                    <td className="num text-cell">
                       {fmtMoney(b.net_amount)}
                       <div className="muted small">
                         محجوز {fmtMoney(b.retention_amount)} · محصَّل {fmtMoney(b.collected)}

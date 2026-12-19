@@ -6264,6 +6264,23 @@ def close_pos_session(session: PosSession, *, counted_cash, closed_by=None, bran
     # تسقط من المتوقع (فرق وهمي +النقدية، بند ٢/٩).
     from accounting.models import JournalEntry as _JournalEntry
 
+    # النافذة تُقيَّد في قاعدة البيانات لا في بايثون: الاستعلام كان يجيب كل
+    # دفعات النقد التاريخية للفرع ثم يرمي معظمها بعد الحساب، فتكلفة إغلاق
+    # الوردية تكبر مع عمر البيانات (شركة بعد سنة = عشرات الآلاف من الصفوف
+    # في الذاكرة لكل إغلاق). المرشّحون اثنان فقط: دفعة وقعت داخل الوردية،
+    # أو دفعة أُنشئت قبلها ورُحّلت فاتورتها داخلها — وهي الحالة التي كان
+    # التقييد بوقت الدفعة وحده يُسقطها (فاتورة مختلطة كُتبت قبل الوردية
+    # ورُحّلت داخلها فتُسقط نقديتها وتُظهر فرقًا وهميًا +النقدية).
+    posted_in_window_invoice_ids = [
+        int(value)
+        for value in _JournalEntry.objects.filter(
+            company=session.company,
+            source_type="sales_invoice",
+            created_at__gte=session.opened_at,
+            created_at__lte=now,
+        ).values_list("source_id", flat=True)
+        if str(value).isdigit()
+    ]
     cash_payments = list(
         SalesPayment.objects.filter(
             invoice__company=session.company,
@@ -6271,7 +6288,9 @@ def close_pos_session(session: PosSession, *, counted_cash, closed_by=None, bran
             invoice__status=SalesInvoice.Status.POSTED,
             method=SalesPayment.Method.CASH,
             treasury_account_id=session.treasury_account_id,
-            created_at__lte=now,
+        ).filter(
+            models_Q(created_at__gte=session.opened_at, created_at__lte=now)
+            | models_Q(invoice_id__in=posted_in_window_invoice_ids)
         )
     )
     invoice_posted_at = dict(

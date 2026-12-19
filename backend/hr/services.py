@@ -3291,7 +3291,7 @@ def change_employee_salary(employee, new_salary, effective_date, change_type, re
     # تغيير مستقبلي يبقى في السجل حتى تاريخ سريانه: بطاقة الموظف تعكس
     # الراتب الساري اليوم، لا الزيادة المقررة بعد سنة (كانت تُرفع فورًا
     # فتُخصم منها تأمينات وضريبة الشهر الحالي، والاحتساب يقرأ التاريخية).
-    if effective_date <= timezone.localdate():
+    if effective_date <= clock_today():
         employee.basic_salary = history.new_salary
         employee.save(update_fields=["basic_salary", "updated_at"])
         sync_insurance_wage_with_basic(employee, new_basic=history.new_salary, effective_date=history.effective_date)

@@ -12,9 +12,10 @@ from django.core.exceptions import ValidationError
 from accounting.services import get_account, post_journal
 from hr.models import PayrollLiabilitySettlement
 from hr.services import payroll_entity_dues, reverse_liability_settlement, settle_entity_liability
+from core.clock import today as clock_today
 from hr.tests import HrTestBase
 
-TODAY = datetime.date.today()
+TODAY = clock_today()
 EARLIER = TODAY.replace(day=1)
 
 
@@ -87,7 +88,7 @@ class EntityLiabilitySettlementTests(HrTestBase):
                 treasury_account=self.cash,
                 liability="tax",
                 amount=Decimal("500"),
-                settlement_date=TODAY + datetime.timedelta(days=3),
+                settlement_date=clock_today() + datetime.timedelta(days=3),
                 created_by=self.user,
             )
 

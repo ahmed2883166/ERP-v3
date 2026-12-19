@@ -46,7 +46,6 @@ from procurement.services import (
     convert_requisition_to_order,
     post_customer_refund,
     post_landed_cost,
-    post_supplier_refund,
     review_requisition,
     submit_requisition,
 )
@@ -764,7 +763,12 @@ class Command(BaseCommand):
                 post_customer_refund(refund, user=approver)
                 self._say("استرداد عميل " + refund.display_number + " — 100 ج.م")
 
-        # 13) استرداد نقدي من المورّد مقابل المرتجع.
+        # 13) استرداد نقدي من المورّد مقابل المرتجع — **مسودة، لا مرحّل**.
+        # حارس الترحيل يمنع استردادًا يتجاوز الرصيد المدين القائم للمورّد:
+        # مرتجع على فاتورة **لم تُسدد** يترك الذمة دائنة (نحن المدينون)،
+        # وقبض نقد منه يعيد فتح ذمة لم يسددها. والبيانات التجريبية لا تحمل
+        # نقدًا يكفي لسداد فاتورة الشراء كاملة قبل الاسترداد، فالمستند
+        # يُعرض مسودةً صحيحة بدل ترحيل يخالف الحارس.
         supplier_refund = SupplierRefund.objects.create(
             company=company,
             branch=branch,
@@ -775,11 +779,10 @@ class Command(BaseCommand):
             refund_date=today - timedelta(days=1),
             amount=Decimal("100"),
             status=SupplierRefund.Status.DRAFT,
-            notes="تحصيل قيمة جزء من المرتجع",
+            notes="تحصيل قيمة جزء من المرتجع — يُرحَّل بعد سداد فاتورة المرتجع",
             created_by=creator,
         )
-        post_supplier_refund(supplier_refund, user=approver)
-        self._say("استرداد مورد " + supplier_refund.display_number + " — 100 ج.م")
+        self._say("استرداد مورد " + supplier_refund.display_number + " (مسودة) — 100 ج.م")
 
         return {
             "orders": [order_open, order_partial, order_draft, awarded_order],

@@ -29,6 +29,7 @@ from decimal import Decimal
 
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
+from django.db.models import Sum
 from django.db import transaction
 from django.utils import timezone
 
@@ -531,28 +532,53 @@ class Command(BaseCommand):
 
         # دفعات لمنتج متتبع بالدفعات، وأرقام تسلسلية لمنتج متتبع بالسيريال.
         batch_product = products[5]
-        ProductBatch.objects.get_or_create(
-            company=company,
-            branch=branch,
-            product=batch_product,
-            batch_number="BATCH-2026-01",
-            defaults={
-                "expiry_date": self._today + timedelta(days=300),
-                "quantity": Decimal("120"),
-                "unit_cost": batch_product.purchase_price,
-            },
-        )
-        ProductBatch.objects.get_or_create(
-            company=company,
-            branch=branch,
-            product=batch_product,
-            batch_number="BATCH-2026-02",
-            defaults={
-                "expiry_date": self._today + timedelta(days=45),
-                "quantity": Decimal("60"),
-                "unit_cost": batch_product.purchase_price,
-            },
-        )
+        # الدفعة تُنشأ بكمية صفر ثم تُستلم استلامًا حقيقيًا: الكتابة المباشرة
+        # على `ProductBatch.quantity` كانت تُنشئ رصيد تشغيلة بلا طبقة تكلفة
+        # ولا صف مخزون، فأي صرف من بيانات العرض يفشل بـ«المتاح 0» (الطبقات
+        # هي ما يقرأه محرك التكلفة). الاستلام يبني الطبقة والمخزون معًا.
+        from retail.costing import receive_stock
+        from retail.models import StockCostLayer
+        from retail.tracking import set_batch_quantity
+
+        for batch_number, expiry_days, batch_qty in (
+            ("BATCH-2026-01", 300, Decimal("120")),
+            ("BATCH-2026-02", 45, Decimal("60")),
+        ):
+            batch, _ = ProductBatch.objects.get_or_create(
+                company=company,
+                branch=branch,
+                product=batch_product,
+                batch_number=batch_number,
+                defaults={
+                    "expiry_date": self._today + timedelta(days=expiry_days),
+                    "quantity": Decimal("0"),
+                    "unit_cost": batch_product.purchase_price,
+                },
+            )
+            layered = StockCostLayer.objects.filter(batch=batch).aggregate(total=Sum("quantity"))["total"] or Decimal(
+                "0"
+            )
+            if layered == 0:
+                # استلام حقيقي: يبني طبقة التكلفة وصف المخزون معًا.
+                receive_stock(
+                    company=company,
+                    branch=branch,
+                    product=batch_product,
+                    quantity=batch_qty,
+                    unit_cost=batch_product.purchase_price,
+                    warehouse=warehouse,
+                    batch=batch,
+                    source_type="demo_batch",
+                    source_id=batch_number,
+                    movement_date=self._today - timedelta(days=30),
+                    created_by=owner,
+                )
+                # `receive_stock` يحرّك الطبقات ولا يضبط رصيد التشغيلة.
+                set_batch_quantity(batch, batch_qty)
+            elif batch.quantity != layered:
+                # بيانات قديمة كُتبت مباشرة على الكمية بلا طبقات كافية:
+                # يُضبط الرصيد على الطبقات الفعلية بدل رصيد وهمي.
+                set_batch_quantity(batch, layered)
         serial_product = products[10]
         for index in range(1, 6):
             ProductSerial.objects.get_or_create(

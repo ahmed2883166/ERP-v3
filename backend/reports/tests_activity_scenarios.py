@@ -13,7 +13,7 @@ from decimal import Decimal
 from types import SimpleNamespace
 
 from django.db.models import Sum
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
@@ -625,6 +625,9 @@ class AssetsScenarioTests(ActivityScenarioBase):
         self.close_and_assert_carry(ctx, net="-5000", assets="195000", revenue="16612.90", other_expenses="21612.90")
 
 
+@override_settings(TEST_TODAY=datetime.date(YEAR, 12, 31))
+# «النهاردة» داخل سنة السيناريو: عكس قيد يقع في فترة العكس، ولو كان
+# اليوم في سنة تالية لخرج أثر العكس من قائمة دخل السنة المختبرة.
 class AccrualsPrepaymentsScenarioTests(ActivityScenarioBase):
     def test_recognition_partial_full_reversal_period_effect_and_closing(self):
         ctx = self.make_company(opening="100000")

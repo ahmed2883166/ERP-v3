@@ -21,6 +21,7 @@ import {
 } from "./api";
 import { useAuth } from "./auth";
 import { usePermissions } from "./permissions";
+import { Logo } from "./components/Logo";
 import { humanizeError } from "./errors";
 import {
   filterNavGroups,
@@ -678,7 +679,9 @@ function Shell({ children }: { children: ReactNode }) {
         className={`sidebar${sidebarOpen ? " open" : ""}`}
         aria-label="القائمة الرئيسية"
       >
-        <div className="brand">ERP-v3</div>
+        <div className="brand brand-logo">
+          <Logo height={34} />
+        </div>
         <div className="sidebar-search">
           <label className="visually-hidden" htmlFor="sidebar-search-input">
             بحث في القائمة

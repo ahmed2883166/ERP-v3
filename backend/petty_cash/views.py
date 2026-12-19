@@ -131,9 +131,19 @@ class PettyCashFundViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Model
                 0,
                 output_field=DecimalField(max_digits=15, decimal_places=2),
             ),
-            _adjustments_total=Coalesce(
+            _counts_total=Coalesce(
                 Subquery(
                     PettyCashCount.objects.filter(fund=OuterRef("pk"))
+                    .values("fund")
+                    .annotate(total=Sum("difference"))
+                    .values("total")[:1]
+                ),
+                0,
+                output_field=DecimalField(max_digits=15, decimal_places=2),
+            ),
+            _handovers_total=Coalesce(
+                Subquery(
+                    PettyCashCustodianHandover.objects.filter(fund=OuterRef("pk"))
                     .values("fund")
                     .annotate(total=Sum("difference"))
                     .values("total")[:1]

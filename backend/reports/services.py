@@ -1143,7 +1143,7 @@ def medical_receivables_aging(company, as_of_date, branch=None) -> dict:
         .order_by("invoice_date", "id")
     )
     if not invoices:
-        empty = {key: Decimal("0") for key in ("current", "1_30", "31_60", "61_90", "over_90")}
+        empty = {key: Decimal("0") for key in ("current", "1_30", "31_60", "61_90", "over_90", "not_claimed")}
         return {
             "company": company.id,
             "as_of": str(as_of_date),
@@ -1167,7 +1167,9 @@ def medical_receivables_aging(company, as_of_date, branch=None) -> dict:
     ):
         paid.setdefault(row["kind"], {})[row["invoice_id"]] = row["total"] or Decimal("0")
 
-    buckets = {key: Decimal("0") for key in ("current", "1_30", "31_60", "61_90", "over_90")}
+    # "not_claimed": حصة تأمين لم تُقدَّم بها مطالبة بعد — ليست متأخرة
+    # ولا تُعمَّر، لأن أجلها يبدأ من تاريخ التقديم لا من تاريخ الفاتورة.
+    buckets = {key: Decimal("0") for key in ("current", "1_30", "31_60", "61_90", "over_90", "not_claimed")}
     patient_buckets = {key: Decimal("0") for key in buckets}
     insurance_buckets = {key: Decimal("0") for key in buckets}
     overdue = Decimal("0")
@@ -1186,10 +1188,21 @@ def medical_receivables_aging(company, as_of_date, branch=None) -> dict:
         return "over_90"
 
     for invoice in invoices:
+        # ذمة المريض تُعمَّر من تاريخ الفاتورة (لا أجل بيع في القطاع الطبي)،
+        # وذمة التأمين من تاريخ تقديم المطالبة: قبل التقديم لا واجبة الأداء
+        # بعد، فإدخالها في «متأخر» كان يكبّر رقم المتأخر بمال لم يُطالَب به.
         age = (as_of_date - invoice.invoice_date).days
         bucket = _bucket(age)
         patient_due = (invoice.patient_share or Decimal("0")) - paid["PATIENT"].get(invoice.pk, Decimal("0"))
         insurance_due = (invoice.insurance_share or Decimal("0")) - paid["INSURANCE"].get(invoice.pk, Decimal("0"))
+        claim_row = getattr(invoice, "insurance_claim", None)
+        submitted = claim_row.submitted_date if claim_row is not None else None
+        insurance_claimed = claim_row is not None and claim_row.status != "DRAFT"
+        # مطالبة مقدَّمة بلا تاريخ تقديم مسجَّل: يُعمَّر من تاريخ الفاتورة
+        # احتياطًا، لا يُصنَّف «غير مطالَب به» وهو مقدَّم.
+        insurance_start = submitted or invoice.invoice_date
+        insurance_age = (as_of_date - insurance_start).days
+        insurance_bucket = _bucket(insurance_age) if insurance_claimed else "not_claimed"
         if patient_due > 0:
             patients.setdefault(
                 invoice.visit.patient_id,
@@ -1213,7 +1226,7 @@ def medical_receivables_aging(company, as_of_date, branch=None) -> dict:
                 patients[invoice.visit.patient_id]["overdue"] += patient_due
                 overdue += patient_due
         if insurance_due > 0:
-            claim = getattr(invoice, "insurance_claim", None)
+            claim = claim_row
             name = (claim.insurance_company if claim and claim.insurance_company else "") or (
                 invoice.visit.patient.insurance_company
                 if invoice.visit.patient and invoice.visit.patient.insurance_company
@@ -1229,15 +1242,16 @@ def medical_receivables_aging(company, as_of_date, branch=None) -> dict:
                     "31_60": Decimal("0"),
                     "61_90": Decimal("0"),
                     "over_90": Decimal("0"),
+                    "not_claimed": Decimal("0"),
                     "total": Decimal("0"),
                     "overdue": Decimal("0"),
                 },
             )
-            insurers[name][bucket] += insurance_due
+            insurers[name][insurance_bucket] += insurance_due
             insurers[name]["total"] += insurance_due
-            insurance_buckets[bucket] += insurance_due
-            buckets[bucket] += insurance_due
-            if age > 0:
+            insurance_buckets[insurance_bucket] += insurance_due
+            buckets[insurance_bucket] += insurance_due
+            if insurance_claimed and insurance_age > 0:
                 insurers[name]["overdue"] += insurance_due
                 overdue += insurance_due
 

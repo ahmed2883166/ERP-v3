@@ -15,7 +15,7 @@ from core.models import User
 from core.services import create_company_with_setup, create_fiscal_year
 from hr.models import Employee
 from medical.models import Patient, Visit
-from medical.services import create_visit_invoice, post_visit_invoice
+from medical.services import create_visit_invoice, post_visit_invoice, submit_insurance_claim
 from modules.services import activate_core_modules
 from permissions.services import assign_role, seed_default_roles
 from reports.services import medical_receivables_aging
@@ -82,10 +82,36 @@ class MedicalReceivablesAgingTests(TestCase):
         self.assertEqual(Decimal(report["insurance_total"]), gl_balance(self.company, "1120"))
         self.assertEqual(report["patients"][0]["partner_name"], "مريض")
         self.assertEqual(report["insurers"][0]["partner_name"], "شركة تأمين")
-        self.assertEqual(Decimal(report["buckets"]["over_90"]), Decimal("500.00"))
+        # بلا مطالبة مقدَّمة: حصة التأمين (400) «غير مطالَب بها» لا متأخرة،
+        # والمتأخر هو حصة المريض وحدها (100). المجموع ما زال 500 ويطابق الدفاتر.
+        self.assertEqual(Decimal(report["buckets"]["not_claimed"]), Decimal("400.00"))
+        self.assertEqual(Decimal(report["buckets"]["over_90"]), Decimal("100.00"))
+        self.assertEqual(Decimal(report["overdue"]), Decimal("100.00"))
 
     def test_invoice_after_as_of_is_excluded(self):
         self._posted_invoice(datetime.date(2026, 6, 1))
         report = medical_receivables_aging(self.company, datetime.date(2026, 5, 31))
         self.assertEqual(Decimal(report["total"]), Decimal("0.00"))
         self.assertEqual(report["patients"], [])
+
+    def test_insurance_ages_from_claim_submission_not_invoice_date(self):
+        invoice = self._posted_invoice(datetime.date(2026, 2, 3))
+        claim = submit_insurance_claim(invoice.pk, company=self.company, actor=self.user)
+        claim.submitted_date = datetime.date(2026, 12, 1)
+        claim.save(update_fields=["submitted_date"])
+
+        report = medical_receivables_aging(self.company, datetime.date(2026, 12, 31))
+        # التأمين عمره 30 يومًا من التقديم لا 331 يومًا من الفاتورة.
+        self.assertEqual(Decimal(report["buckets"]["1_30"]), Decimal("400.00"))
+        self.assertEqual(Decimal(report["buckets"]["not_claimed"]), Decimal("0.00"))
+        self.assertEqual(Decimal(report["insurers"][0]["overdue"]), Decimal("400.00"))
+        # المريض ما زال يُعمَّر من تاريخ الفاتورة.
+        self.assertEqual(Decimal(report["buckets"]["over_90"]), Decimal("100.00"))
+
+    def test_unclaimed_insurance_is_never_overdue(self):
+        self._posted_invoice(datetime.date(2026, 2, 3))
+        report = medical_receivables_aging(self.company, datetime.date(2026, 12, 31))
+        self.assertEqual(Decimal(report["insurers"][0]["overdue"]), Decimal("0.00"))
+        self.assertEqual(Decimal(report["insurers"][0]["not_claimed"]), Decimal("400.00"))
+        # المجاميع ما زالت تطابق الدفاتر.
+        self.assertEqual(Decimal(report["insurance_total"]), gl_balance(self.company, "1120"))

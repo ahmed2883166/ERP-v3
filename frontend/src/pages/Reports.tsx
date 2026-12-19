@@ -639,13 +639,21 @@ type MedicalAgingRow = {
   "31_60": string;
   "61_90": string;
   over_90: string;
+  not_claimed?: string;
   total: string;
   overdue: string;
 };
 
 type MedicalReceivablesAging = {
   as_of: string;
-  buckets: { current: string; "1_30": string; "31_60": string; "61_90": string; over_90: string };
+  buckets: {
+    current: string;
+    "1_30": string;
+    "31_60": string;
+    "61_90": string;
+    over_90: string;
+    not_claimed: string;
+  };
   total: string;
   patient_total: string;
   insurance_total: string;
@@ -661,7 +669,7 @@ function MedicalAgingTable({ rows, label }: { rows: MedicalAgingRow[]; label: st
       <table className="table sticky-first">
         <thead>
           <tr>
-            <th>{label}</th><th>غير مستحقة</th><th>من 1 إلى 30 يومًا</th><th>من 31 إلى 60 يومًا</th><th>من 61 إلى 90 يومًا</th><th>أكثر من 90 يومًا</th><th>متأخر</th><th className="col-pin-end">الإجمالي</th>
+            <th>{label}</th><th>غير مستحقة</th><th>من 1 إلى 30 يومًا</th><th>من 31 إلى 60 يومًا</th><th>من 61 إلى 90 يومًا</th><th>أكثر من 90 يومًا</th><th>غير مطالَب به</th><th>متأخر</th><th className="col-pin-end">الإجمالي</th>
           </tr>
         </thead>
         <tbody>
@@ -673,6 +681,7 @@ function MedicalAgingTable({ rows, label }: { rows: MedicalAgingRow[]; label: st
               <td className="num">{fmtMoney(r["31_60"])}</td>
               <td className="num">{fmtMoney(r["61_90"])}</td>
               <td className="num">{fmtMoney(r.over_90)}</td>
+              <td className="num">{fmtMoney(r.not_claimed ?? "0")}</td>
               <td className="num">{fmtMoney(r.overdue)}</td>
               <td className="num col-pin-end"><strong>{fmtMoney(r.total)}</strong></td>
             </tr>
@@ -732,6 +741,7 @@ export function MedicalReceivablesAgingPage() {
                 <MoneyRow label="من 31 إلى 60 يومًا" value={Number(rep.data.buckets["31_60"])} />
                 <MoneyRow label="من 61 إلى 90 يومًا" value={Number(rep.data.buckets["61_90"])} />
                 <MoneyRow label="أكثر من 90 يومًا" value={Number(rep.data.buckets.over_90)} />
+                <MoneyRow label="غير مطالَب به بعد (تأمين)" value={Number(rep.data.buckets.not_claimed)} />
                 <MoneyRow label="الإجمالي" value={Number(rep.data.total)} bold />
                 <MoneyRow label="منها: المرضى" value={Number(rep.data.patient_total)} />
                 <MoneyRow label="منها: شركات التأمين" value={Number(rep.data.insurance_total)} />
@@ -743,7 +753,8 @@ export function MedicalReceivablesAgingPage() {
           <h3 className="sub-title">حسب شركة التأمين</h3>
           <MedicalAgingTable rows={rep.data.insurers} label="شركة التأمين" />
           <p className="muted">
-            المتأخر عن تاريخ الفاتورة: <strong>{fmtMoney(rep.data.overdue)}</strong>
+            المتأخر: <strong>{fmtMoney(rep.data.overdue)}</strong> — المريض يُعمَّر من تاريخ
+            الفاتورة، والتأمين من تاريخ تقديم المطالبة؛ حصة التأمين قبل التقديم ليست متأخرة.
           </p>
         </>
       )}

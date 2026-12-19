@@ -24,6 +24,7 @@ from django.utils import timezone
 
 from accounting.models import ChartOfAccount, JournalEntry
 from accounting.services import get_account, seed_default_chart
+from core.entitlements import EntitlementError
 from core.models import Branch, Company, User
 from core.services import create_company_with_setup, create_fiscal_year
 from hr.models import Employee
@@ -261,15 +262,39 @@ class Command(BaseCommand):
         activate_core_modules(company)
         # كل الأنشطة مفعّلة: شركة العرض تُفحص على كل الشاشات، وموديول غير
         # مفعّل يرد 403 فيبدو كأن صلاحيات المالك ناقصة.
+        blocked = []
         for activity in ("retail", "services", "logistics", "medical", "restaurant", "contracting"):
             try:
                 activate_activity(company, activity)
+            except EntitlementError as exc:
+                # الترخيص مش عيب بيانات: الشركة بتطلع بلا موديولات، فالرسالة
+                # لازم تبان لوحدها مش تتوه وسط سطور الزرع.
+                blocked.append(activity + " — " + str(exc))
             except Exception as exc:  # noqa: BLE001 - نشاط غير معروف لا يوقف الزرع
                 self._say("تخطّي النشاط " + activity + ": " + str(exc))
+        self._warn_blocked_activities(blocked)
         seed_company_hr_defaults(company)
         create_fiscal_year(company, today.year)
         self._say("الشركة: " + company.name + " — السنة المالية " + str(today.year))
         return company
+
+    def _warn_blocked_activities(self, blocked):
+        """تحذير واضح: شركة بلا موديولات بسبب الترخيص — مش خطأ بيانات صامت."""
+        if not blocked:
+            return
+        self.stdout.write(
+            self.style.WARNING(
+                "\n"
+                "="
+                * 72
+                + "\nتحذير: أنشطة لم تُفعّل — ترخيص الجهاز مش بيشملها.\n"
+                + "الشركة اتعملت، لكن موديولات الأنشطة دي **ناقصة**:\n  "
+                + "\n  ".join(blocked)
+                + "\nركّب ترخيصًا يشملها ثم فعّلها من شاشة الأنشطة.\n"
+                + "=" * 72
+                + "\n"
+            )
+        )
 
     def _second_branch(self, company):
         return Branch.objects.create(company=company, name="فرع المحلة", address="شارع البحر، المحلة الكبرى")

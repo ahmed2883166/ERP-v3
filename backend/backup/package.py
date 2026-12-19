@@ -30,10 +30,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
-import shutil
 import stat
 import tarfile
 import time
@@ -168,6 +168,36 @@ def _add_path(tar, source, arcname):
     return info.size
 
 
+class _HashingReader:
+    """غلاف قارئ يحسب SHA-256 لما يُقرأ منه فعلًا.
+
+    البصمة تُحسب أثناء النسخ نفسه، لا بقراءة ثانية للملف: المرفقات قد
+    تكون غيغابايتات، وقراءتها مرتين تضاعف زمن النسخة وضغط القرص.
+    """
+
+    def __init__(self, handle):
+        self._handle = handle
+        self.digest = hashlib.sha256()
+
+    def read(self, size=-1):
+        chunk = self._handle.read(size)
+        if chunk:
+            self.digest.update(chunk)
+        return chunk
+
+
+def _add_path_hashed(tar, source, arcname):
+    """مثل _add_path، ويعيد (الحجم, بصمة SHA-256) للمحتوى المضاف."""
+    source = Path(source)
+    info = tar.gettarinfo(str(source), arcname=arcname)
+    info.uid = info.gid = 0
+    info.uname = info.gname = ""
+    with open(source, "rb") as handle:
+        reader = _HashingReader(handle)
+        tar.addfile(info, reader)
+    return info.size, reader.digest.hexdigest()
+
+
 def _add_bytes(tar, data, arcname):
     raw = data.encode("utf-8") if isinstance(data, str) else data
     info = tarfile.TarInfo(arcname)
@@ -227,11 +257,13 @@ def build_package(
             for rel, size in media_files:
                 source = Path(media_root) / rel
                 try:
-                    written = _add_path(tar, source, _media_rel(rel))
+                    written, digest = _add_path_hashed(tar, source, _media_rel(rel))
                 except OSError as exc:
                     missing.append(f"المرفقات: تعذّر ضمّ «{rel}» ({exc.strerror or exc}) — لم يُضمَّن.")
                     continue
-                included_media.append([rel, written])
+                # [الاسم, الحجم, البصمة]: الحجم وحده لا يكشف مرفقًا تلف
+                # محتواه بنفس الطول — البصمة هي ما يُتحقق منه عند الاستعادة.
+                included_media.append([rel, written, digest])
                 media_bytes += written
             parts["media"] = {
                 "included": True,
@@ -352,12 +384,28 @@ def read_manifest(tar_path):
     return manifest
 
 
-def inspect(tar_path):
+def _member_sha256(tar, member):
+    """بصمة SHA-256 لعضو داخل الحزمة — تُقرأ مرة واحدة وتُستهلك."""
+    handle = tar.extractfile(member)
+    if handle is None:
+        return ""
+    digest = hashlib.sha256()
+    with handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def inspect(tar_path, *, verify_media=True):
     """(البيان, المشاكل): فحص بنية الحزمة واكتمالها بلا استخراج.
 
     المشاكل هنا تعني «الحزمة تالفة/مقطوعة» فتُرفض. أما ما غاب وقت
     الإنشاء (ترخيص غير مضبوط مثلًا) فمذكور في ``manifest['missing']``
     ولا يمنع الاستعادة — تُعرض تحذيرًا صريحًا.
+
+    ``verify_media``: يقرأ كل مرفق ويطابق بصمته مع البيان. يُشغَّل على
+    مسار الاستعادة (الحزمة تُستخرج فعلًا)، ويُترك مطفأً في الفحص السريع
+    (``include_media=False``) فلا تُقرأ غيغابايتات لمجرد فحص.
     """
     manifest = read_manifest(tar_path)
     problems = []
@@ -380,20 +428,44 @@ def inspect(tar_path):
         problems.append(f"حجم قاعدة البيانات داخل الحزمة ({db_member.size}) لا يطابق البيان ({db_part['bytes']}).")
 
     media_part = parts.get("media") or {}
-    for item in media_part.get("items") or []:
+    media_items = media_part.get("items") or []
+    hash_tar = None
+    if verify_media and any(isinstance(item, (list, tuple)) and len(item) > 2 for item in media_items):
+        # قارئ واحد لكل المرفقات: فتح الحزمة لكل ملف يقرأ الفهرس كله
+        # من جديد فيصير الفحص رباعيًا على عدد الملفات.
         try:
-            rel, size = item
-        except (TypeError, ValueError):
-            problems.append("بيان المرفقات تالف.")
-            break
-        name = _media_rel(rel)
-        member = members.get(name)
-        if member is None or not member.isfile():
-            problems.append(f"مرفق مذكور في البيان وغير موجود في الحزمة: {rel}")
-            break
-        if member.size != size:
-            problems.append(f"حجم المرفق «{rel}» لا يطابق البيان ({member.size} ≠ {size}).")
-            break
+            hash_tar = tarfile.open(tar_path, "r:")
+        except (tarfile.TarError, OSError) as exc:
+            problems.append(f"تعذّرت قراءة الحزمة للتحقق من بصمات المرفقات: {exc}")
+    try:
+        for item in media_items:
+            if not isinstance(item, (list, tuple)) or len(item) < 2:
+                problems.append("بيان المرفقات تالف.")
+                break
+            try:
+                rel, size = item[0], item[1]
+                digest = item[2] if len(item) > 2 else ""
+            except (TypeError, ValueError, IndexError):
+                problems.append("بيان المرفقات تالف.")
+                break
+            name = _media_rel(rel)
+            member = members.get(name)
+            if member is None or not member.isfile():
+                problems.append(f"مرفق مذكور في البيان وغير موجود في الحزمة: {rel}")
+                break
+            if member.size != size:
+                problems.append(f"حجم المرفق «{rel}» لا يطابق البيان ({member.size} ≠ {size}).")
+                break
+            # البصمة تغطي ما لا يغطيه الحجم: ملف تلف محتواه بنفس الطول كان
+            # يمر ويُكتب فوق المرفق الصحيح عند الاستعادة.
+            if hash_tar is not None and digest:
+                actual = _member_sha256(hash_tar, member)
+                if actual != digest:
+                    problems.append(f"بصمة المرفق «{rel}» لا تطابق البيان — الملف تالف.")
+                    break
+    finally:
+        if hash_tar is not None:
+            hash_tar.close()
 
     keys_part = parts.get("keys") or {}
     for name in keys_part.get("items") or []:
@@ -415,14 +487,19 @@ def extract(tar_path, dest_dir, *, include_media=True):
     ملفات عادية ومجلدات فقط: لا روابط رمزية ولا صلبة ولا أجهزة، ولا اسم
     يخرج عن مجلد الاستخراج. الفحص قبل الاستخراج: حزمة تالفة تُرفض قبل أن
     يُكتب منها بايت واحد.
+
+    بصمة كل مرفق تُحسب أثناء نسخه إلى القرص وتُطابق مع البيان: قراءة
+    واحدة لا ثنتان، وما يُستخرج هو نفسه ما يُتحقق منه.
     """
-    manifest, problems = inspect(tar_path)
+    manifest, problems = inspect(tar_path, verify_media=False)
     if problems:
         raise PackageError("حزمة النسخة غير مكتملة أو تالفة: " + " | ".join(problems))
+    expected = _media_digests(manifest)
 
     dest = Path(dest_dir)
     dest.mkdir(parents=True, exist_ok=True)
     root = dest.resolve()
+    bad = []
     try:
         with tarfile.open(tar_path, "r:") as tar:
             for member in tar:
@@ -445,11 +522,34 @@ def extract(tar_path, dest_dir, *, include_media=True):
                 source = tar.extractfile(member)
                 if source is None:
                     raise PackageError(f"تعذّرت قراءة «{member.name}» من الحزمة.")
+                digest = hashlib.sha256()
                 with source, open(target, "wb") as out:
-                    shutil.copyfileobj(source, out)
+                    for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                        digest.update(chunk)
+                        out.write(chunk)
+                if member.name.startswith(f"{MEDIA_DIR}/"):
+                    rel = member.name[len(MEDIA_DIR) + 1 :]
+                    want = expected.get(rel)
+                    if want and want != digest.hexdigest():
+                        bad.append(rel)
     except (tarfile.TarError, OSError) as exc:
         raise PackageError(f"تعذّر استخراج الحزمة: {exc}") from exc
+    if bad:
+        shown = "، ".join(bad[:3]) + ("..." if len(bad) > 3 else "")
+        raise PackageError(
+            f"بصمة {len(bad)} مرفقًا لا تطابق بيان الحزمة ({shown}) — الحزمة تالفة أو عُدّلت، رُفضت."
+        )
     return manifest
+
+
+def _media_digests(manifest):
+    """خريطة {مسار نسبي: بصمة} لمرفقات البيان التي تحمل بصمة."""
+    out = {}
+    for item in ((manifest.get("parts") or {}).get("media") or {}).get("items") or []:
+        if not isinstance(item, (list, tuple)) or len(item) < 3 or not item[2]:
+            continue
+        out[str(item[0])] = str(item[2])
+    return out
 
 
 # ---------------------------------------------------------------------------

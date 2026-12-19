@@ -1240,7 +1240,7 @@ def plain_backup(path, *, include_media=True):
                 yield BackupPayload(payload, True, None)
             else:
                 try:
-                    manifest, problems = package.inspect(payload)
+                    manifest, problems = package.inspect(payload, verify_media=False)
                 except package.PackageError as exc:
                     raise BackupError(str(exc))
                 if problems:
@@ -1669,18 +1669,25 @@ def restore_bundle_media(bundle, *, target=None):
     لا يحذف شيئًا من المرفقات الموجودة: ملفات الحزمة تُنسخ فوق ما يشابهها
     بالاسم (المرفقات بأسماء فريدة، فالتصادم يعني نفس الملف) وما ليس في
     الحزمة يبقى كما هو. تعيد عدّادًا صريحًا وأخطاءً لكل ملف تعذّر.
+
+    كل ملف يُتحقق بعد كتابته: الطول وبصمة SHA-256 من بيان الحزمة. نسخ
+    تلقائي بلا تحقق كان يعيد «استُعيد 200 ملف» ولا يقول إن ملفًا منها
+    وصل تالفًا — والمستخدم لا يكتشف ذلك إلا عند فتح المرفق.
     """
     source = Path(bundle.media_dir)
     if not source.is_dir():
-        return {"files": 0, "bytes": 0, "errors": [], "target": ""}
+        return {"files": 0, "bytes": 0, "errors": [], "mismatches": [], "verified": 0, "target": ""}
     root = Path(target) if target is not None else media_root_path()
     if root is None:
         raise BackupError(
             "لا يوجد مجلد مرفقات مضبوط على هذا السيرفر (MEDIA_ROOT) — قاعدة البيانات استُعيدت، والمرفقات لم تُستعد."
         )
+    expected = _expected_media(bundle)
     files = 0
     total = 0
+    verified = 0
     errors = []
+    mismatches = []
     for dirpath, dirnames, filenames in os.walk(source):
         dirnames.sort()
         rel_dir = Path(dirpath).relative_to(source)
@@ -1692,13 +1699,56 @@ def restore_bundle_media(bundle, *, target=None):
             continue
         for name in sorted(filenames):
             src = Path(dirpath) / name
+            rel = (rel_dir / name).as_posix()
+            dest = dest_dir / name
             try:
-                shutil.copy2(src, dest_dir / name)
+                shutil.copy2(src, dest)
                 files += 1
                 total += src.stat().st_size
             except OSError as exc:
-                errors.append(f"تعذّر استعادة «{src.relative_to(source)}»: {exc}")
-    return {"files": files, "bytes": total, "errors": errors, "target": str(root)}
+                errors.append(f"تعذّر استعادة «{rel}»: {exc}")
+                continue
+            want = expected.get(rel)
+            if want is None:
+                # ملف في الحزمة وليس في بيانها: لا يُعترف به، ولا يُسكت عنه.
+                mismatches.append({"file": rel, "reason": "غير مذكور في بيان الحزمة"})
+                continue
+            size, digest = want
+            try:
+                actual_size = dest.stat().st_size
+                actual_digest = _sha256_file(dest) if digest else ""
+            except OSError as exc:
+                mismatches.append({"file": rel, "reason": f"تعذّرت قراءة الملف بعد كتابته: {exc}"})
+                continue
+            if size is not None and actual_size != int(size):
+                mismatches.append({"file": rel, "reason": f"الحجم بعد الكتابة {actual_size} ≠ {size}"})
+                continue
+            if digest and actual_digest != digest:
+                mismatches.append({"file": rel, "reason": "بصمة المحتوى بعد الكتابة لا تطابق البيان"})
+                continue
+            verified += 1
+    return {
+        "files": files,
+        "bytes": total,
+        "errors": errors,
+        "mismatches": mismatches,
+        "verified": verified,
+        "target": str(root),
+    }
+
+
+def _expected_media(bundle):
+    """خريطة مرفقات الحزمة من بيانها: {مسار نسبي: (الحجم, البصمة)}."""
+    expected = {}
+    parts = (getattr(bundle, "manifest", None) or {}).get("parts") or {}
+    for item in (parts.get("media") or {}).get("items") or []:
+        if not isinstance(item, (list, tuple)) or len(item) < 2:
+            continue
+        rel = str(item[0])
+        size = item[1]
+        digest = str(item[2]) if len(item) > 2 and item[2] else ""
+        expected[rel] = (size, digest)
+    return expected
 
 
 def stage_bundle_extras(bundle):
@@ -1776,6 +1826,13 @@ def _perform_restore_plain(path, restored_from, *, company_id=None, allow_plaint
                 if media_info["errors"]:
                     warnings.append(
                         f"المرفقات: استُعيد {media_info['files']} ملفًا، وتعذّرت {len(media_info['errors'])} ملفًا."
+                    )
+                if media_info.get("mismatches"):
+                    # ملف وصل وطوله/بصمته لا يطابقان البيان: نسخة ناقصة
+                    # تُقال صراحةً، لا تُحسب «مستعادة».
+                    warnings.append(
+                        f"المرفقات: {len(media_info['mismatches'])} ملفًا لا يطابق بيان الحزمة بعد الاستعادة "
+                        "(الحجم أو البصمة) — راجع المرفقات قبل الاعتماد عليها."
                     )
             except BackupError as exc:
                 warnings.append(str(exc))

@@ -86,7 +86,8 @@ class LoanDisbursementDateTests(HrTestBase):
         self.assertEqual(resp.status_code, 201, resp.content)
         loan.refresh_from_db()
         self.assertEqual(loan.disbursement_transaction.transaction_date, self.today)
-        self.assertEqual(timezone.localtime(loan.disbursed_at).date(), self.today)
+        # disbursed_at ختم وقت حقيقي (auto_now)، وتاريخ الحركة يتبع ساعة العمل.
+        self.assertEqual(timezone.localtime(loan.disbursed_at).date(), timezone.localdate())
 
     def test_first_installment_is_due_one_month_after_disbursement(self):
         # بند 18/12 M-050: أول قسط بعد شهر من الصرف لا في يومه، فلا يُخصم

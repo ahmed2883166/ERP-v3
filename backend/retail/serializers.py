@@ -984,6 +984,36 @@ class SalesInvoiceSerializer(
         name = (obj.created_by.get_full_name() or "").strip()
         return name or obj.created_by.username
 
+    def _validate_payment_method_account(self, attrs):
+        """`CASH` على خزينة نقدية، و`BANK` على حساب بنكي — وإلا رفض بالاسمين."""
+        from treasury.models import TreasuryAccount
+
+        method = attrs.get("payment_method", getattr(self.instance, "payment_method", None))
+        account = attrs.get("treasury_account", getattr(self.instance, "treasury_account", None))
+        if method is None or account is None:
+            return
+        if method not in SalesInvoice.PaymentMethod.values:
+            raise serializers.ValidationError({"payment_method": f"طريقة الدفع «{method}» غير معروفة."})
+        if method in (SalesInvoice.PaymentMethod.CREDIT, SalesInvoice.PaymentMethod.MIXED):
+            # الآجل بلا حساب، والمختلط يتحقق منه حارس الدفعات المفصّل.
+            return
+        kind = getattr(account, "kind", None)
+        if kind is None and getattr(account, "pk", None):
+            kind = TreasuryAccount.objects.filter(pk=account.pk).values_list("kind", flat=True).first()
+        name = getattr(account, "name", None) or str(account)
+        if method == SalesInvoice.PaymentMethod.CASH and kind != TreasuryAccount.Kind.CASH:
+            raise serializers.ValidationError(
+                {
+                    "treasury_account": f"فاتورة نقدية على حساب «{name}» وهو ليس خزينة نقدية — اختر الصندوق أو غيّر الطريقة."
+                }
+            )
+        if method == SalesInvoice.PaymentMethod.BANK and kind == TreasuryAccount.Kind.CASH:
+            raise serializers.ValidationError(
+                {
+                    "treasury_account": f"فاتورة بنكية على حساب «{name}» وهو درج نقدي — اختر الحساب البنكي أو غيّر الطريقة."
+                }
+            )
+
     def validate(self, attrs):
         attrs = default_branch_for_create(self, attrs)
         company = attrs.get("company")
@@ -1004,6 +1034,11 @@ class SalesInvoiceSerializer(
             from django.utils import timezone
 
             invoice_date = timezone.localdate()
+        # طريقة الدفع تتبع نوع حساب الخزينة: فاتورة BANK على درج نقدي كانت
+        # تُقبل (الحساب هو درج الوردية)، فتُسجَّل الدفعة بنكًا بينما النقد
+        # يدخل الدرج فعلًا، وإغلاق الوردية يحسب النقد وحده ⇒ عجز وهمي.
+        # الحارس هنا على مستوى الفاتورة، وحارس الدفعة المختلطة يبقى تحته.
+        self._validate_payment_method_account(attrs)
         # عميل موقوف لا يُباع له (بند محتمل من مراجعة 15 ديسمبر).
         customer_obj = attrs.get("customer", getattr(self.instance, "customer", None))
         if customer_obj is not None and not customer_obj.is_active:

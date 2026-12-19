@@ -188,11 +188,27 @@ class InsuranceClaimReceivableTests(_Base):
         return invoice
 
     def test_insurance_share_without_claim_is_pending_not_receivable(self):
+        """حصة تأمين على فاتورة بلا مطالبة: تُعرض منفصلة، وتطابق 1120، ولا تدخل «المتأخر».
+
+        القيد الدفتري للفاتورة يحمل الحصة كاملة على 1120، فاستبعادها من الأعمار
+        كان يجعل التقرير يقول صفرًا و1120 له رصيد بلا سطر يفسّره (M-086). الحصة
+        تبقى داخل الأعمار وتُعرض منفصلة في «مطالبات لم تُقدَّم»، ولا تُحتسب متأخرة
+        لأن شركة التأمين لم تصبح مدينة بها بعد.
+        """
         self._visit_invoice("600")
         result = medical_receivables_aging(self.company, datetime.date(2026, 3, 20))
+        # ١) المجموع يطابق 1120 في الدفتر.
+        self.assertEqual(Decimal(result["insurance_total"]), Decimal("600.00"))
+        self.assertEqual(Decimal(result["total"]), Decimal("1000.00"))
+        self.assertEqual(Decimal(result["buckets"]["1_30"]), Decimal("1000.00"))
+        # ٢) ظاهرة منفصلة كـ«مطالبات لم تُقدَّم».
         self.assertEqual(Decimal(result["pending_claims"]), Decimal("600.00"))
-        self.assertEqual(result["insurers"], [])
-        self.assertEqual(Decimal(result["insurance_total"]), Decimal("0.00"))
+        self.assertEqual(len(result["insurers"]), 1)
+        self.assertEqual(Decimal(result["insurers"][0]["total"]), Decimal("600.00"))
+        # ٣) ولا تدخل «المتأخر» — اعتراض M-086 محمي.
+        # المتأخر = حصة المريض وحدها (٤٠٠)؛ حصة التأمين غير مطالَبة بعد فلا تتأخر.
+        self.assertEqual(Decimal(result["overdue"]), Decimal("400.00"))
+        self.assertEqual(Decimal(result["insurers"][0]["overdue"]), Decimal("0.00"))
         self.assertEqual(Decimal(result["patient_total"]), Decimal("400.00"))
 
     def test_insurance_share_after_claim_ages_from_submission_date(self):

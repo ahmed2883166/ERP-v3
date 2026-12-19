@@ -1714,6 +1714,9 @@ export interface PurchaseInvoice {
   branch?: number | null;
   purchase_order?: number | null;
   branch_name?: string;
+  /** مخزن الاستلام (MH-007): فارغ = المخزن الافتراضي للفرع. */
+  warehouse?: number | null;
+  warehouse_name?: string;
   subtotal?: number;
   tax_total?: number;
   total?: number;

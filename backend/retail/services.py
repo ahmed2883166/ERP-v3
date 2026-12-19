@@ -2748,19 +2748,15 @@ def _invoice_returns_policy(invoice: SalesInvoice):
     """سياسة عكس فاتورة بيع لها مرتجعات (موثقة):
 
     - بلا مرتجعات: العكس المباشر مسموح.
-    - مرتجع مسودة: مرفوض — رحّل المرتجع أو احذفه أولًا (وإلا عكس
-      الفاتورة قيود مرتجع لم تُرحَّل بعد).
+    - مرتجع مسودة: لا يمنع العكس (L-038) — المسودة بلا قيد ولا حركة
+      مخزون، فحجز الفاتورة بسببها كان يمنع تصحيح فاتورة تُرك لها مرتجع
+      مسودة. المسودة تبقى كما هي، وترحيلها بعد العكس مرفوض أصلًا لأن
+      الترحيل يشترط فاتورة مرحّلة، فتُحذف من شاشة المرتجعات.
     - مرتجع مرحّل: العكس المباشر مرفوض — اعكس المرتجع أولًا
       (reverse_sales_return) أو استخدم المسار المرتبط
       reverse_sales_invoice_and_returns الذي يعكس المرتجعات ثم الفاتورة.
     """
     returns = _invoice_returns(invoice)
-    draft = [r for r in returns if r.status == SalesReturn.Status.DRAFT]
-    if draft:
-        # المسودة بلا رقم (الرقم يُمنح عند الترحيل) فكانت الرسالة تخرج
-        # بأقواس فارغة ولا تدل على المستند المانع. يُذكر معرّفه بدلًا منه.
-        numbers = ", ".join(r.number or f"مسودة #{r.pk}" for r in draft)
-        raise ValueError(f"الفاتورة بها مرتجع مسودة ({numbers}) — رحّل المرتجع أو احذفه أولًا قبل عكس الفاتورة.")
     posted = [r for r in returns if r.status == SalesReturn.Status.POSTED]
     if posted:
         numbers = ", ".join(r.number for r in posted)
@@ -2958,6 +2954,9 @@ def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None, reason="") 
             "to_status": invoice.status,
             "total": str(invoice.total),
             "reason": (reason or "")[:500],
+            # مرتجعات مسودة باقية بلا أثر (L-038): تُذكر في التدقيق حتى
+            # يُعرف ما تُرك على الفاتورة بعد عكسها.
+            "draft_returns_left": [r.number or f"#{r.pk}" for r in _invoice_returns(invoice) if r.status == SalesReturn.Status.DRAFT],
         },
     )
     # فاتورة نقل معكوسة: بوالصها ترجع «مسلمة» لا «مفوترة».
@@ -2972,7 +2971,8 @@ def reverse_sales_invoice_and_returns(invoice: SalesInvoice, *, created_by=None,
     """المسار المرتبط لعكس فاتورة بها مرتجعات مرحّلة: يعكس كل مرتجع
     مرحّل أولًا (فيعيد المخزون والقيود لحال ما قبل المرتجع)، ثم يعكس
     الفاتورة نفسها — فيتصفّر أثر 1200/1210/5000 ورصيد العميل 1100.
-    مرتجع مسودة يرفض المسار كله (رحّله أو احذفه أولًا).
+    مرتجع مسودة لا يمنع المسار (L-038): لا يُرحَّل ولا يُعكس — مسودة بلا
+    أثر، وترحيلها بعد العكس مرفوض لأن الفاتورة لم تبق مرحّلة.
 
     L-020: هذا المسار أخطر من العكس المفرد (يعكس الفاتورة **وكل**
     مرتجعاتها)، وكان يمرّ بلا سبب مكتوب ولا أثر في التدقيق بينما
@@ -2982,10 +2982,6 @@ def reverse_sales_invoice_and_returns(invoice: SalesInvoice, *, created_by=None,
     if invoice.status != SalesInvoice.Status.POSTED:
         raise ValueError("لا يمكن عكس فاتورة غير مرحّلة.")
     returns = _invoice_returns(invoice)
-    draft = [r for r in returns if r.status == SalesReturn.Status.DRAFT]
-    if draft:
-        numbers = ", ".join(r.number for r in draft)
-        raise ValueError(f"الفاتورة بها مرتجع مسودة ({numbers}) — رحّل المرتجع أو احذفه أولًا قبل العكس المرتبط.")
     for sales_return in sorted(returns, key=lambda r: r.pk, reverse=True):
         if sales_return.status == SalesReturn.Status.POSTED:
             reverse_sales_return(sales_return, created_by=created_by)

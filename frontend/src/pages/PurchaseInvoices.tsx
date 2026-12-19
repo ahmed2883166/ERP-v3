@@ -9,6 +9,7 @@ import {
   fmtMoney,
   type PurchaseInvoice,
   type PurchaseOrder,
+  type WarehouseOption,
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
@@ -114,6 +115,9 @@ export default function PurchaseInvoicesPage() {
   );
   const [supplier, setSupplier] = useState("");
   const [branch, setBranch, defaultBranch] = useDefaultBranch();
+  // مخزن الاستلام (MH-007): فارغ = المخزن الافتراضي للفرع. بلا هذا الحقل
+  // كانت الفاتورة المباشرة تستلم في الافتراضي دائمًا ولو للشركة مخزنان.
+  const [warehouse, setWarehouse] = useState("");
   // رقم فاتورة الشراء: خانة ظاهرة في الترويسة من أول لحظة (قرار ١٨/١٢).
   // فارغة = الرقم التلقائي عند الترحيل؛ مكتوبة = تُفحص عند الترحيل وترفض
   // لو مكررة. الكتابة اليدوية لمن يملك صلاحية الترحيل.
@@ -306,6 +310,16 @@ export default function PurchaseInvoicesPage() {
     );
   };
 
+  const warehouses = useLoad<WarehouseOption[]>(
+    () =>
+      apiGet<WarehouseOption[]>(
+        `/warehouses/warehouses/?company=${companyId}${
+          branch ? `&branch=${branch}` : ""
+        }`,
+      ),
+    [companyId, branch],
+  );
+
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!companyId) return;
@@ -322,6 +336,9 @@ export default function PurchaseInvoicesPage() {
       await apiPost<PurchaseInvoice>("/purchasing/invoices/", {
         company: companyId,
         branch: branch ? Number(branch) : null,
+        // فاتورة إذن استلام لا تستلم شيئًا: لا يُرسل مخزن معها.
+        warehouse:
+          !goodsReceipt && warehouse ? Number(warehouse) : null,
         supplier: supplier ? Number(supplier) : null,
         purchase_order: purchaseOrder ? Number(purchaseOrder) : null,
         goods_receipt: goodsReceipt ? Number(goodsReceipt) : null,
@@ -477,6 +494,24 @@ export default function PurchaseInvoicesPage() {
                   ))}
                 </select>
               </label>
+              {!goodsReceipt && (
+                <label className="field invoice-field-warehouse">
+                  <span>مخزن الاستلام</span>
+                  <select
+                    value={warehouse}
+                    onChange={(e) => setWarehouse(e.target.value)}
+                  >
+                    <option value="">— المخزن الافتراضي للفرع —</option>
+                    {(warehouses.data ?? [])
+                      .filter((w) => w.is_active !== false && !w.is_transit)
+                      .map((w) => (
+                        <option key={w.id} value={String(w.id)}>
+                          {w.name}
+                        </option>
+                      ))}
+                  </select>
+                </label>
+              )}
               <label className="field">
                 <span>رقم الفاتورة</span>
                 <input

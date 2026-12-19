@@ -325,6 +325,7 @@ class PurchaseInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
     # حالة السداد — محسوبة للعرض فقط (تخصيص مدفوعات المورّد FIFO)؛
     # انظر purchasing/services.py::purchase_invoice_payment_map.
     goods_receipt_number = serializers.CharField(source="goods_receipt.number", read_only=True)
+    warehouse_name = serializers.CharField(source="warehouse.name", read_only=True)
     payment_status = serializers.SerializerMethodField()
     paid_amount = serializers.SerializerMethodField()
     remaining_amount = serializers.SerializerMethodField()
@@ -342,6 +343,8 @@ class PurchaseInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
             "purchase_order",
             "goods_receipt",
             "goods_receipt_number",
+            "warehouse",
+            "warehouse_name",
             "number",
             "invoice_date",
             "due_date",
@@ -421,6 +424,23 @@ class PurchaseInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
             raise serializers.ValidationError(
                 {"supplier": f"المورّد {supplier_obj.name} موقوف — لا تُسجَّل له فاتورة شراء."}
             )
+        # مخزن الاستلام (MH-007): من شركة الفاتورة وفرعها، ونشط. الحكم
+        # النهائي عند الترحيل (post_purchase_invoice) حتى لا تمر مسودة
+        # قديمة بمخزن فُصل عن الفرع بعد حفظها.
+        warehouse_obj = attrs.get("warehouse", getattr(self.instance, "warehouse", None))
+        if warehouse_obj is not None:
+            branch_obj = attrs.get("branch", getattr(self.instance, "branch", None))
+            if company is not None and warehouse_obj.company_id != company.pk:
+                raise serializers.ValidationError({"warehouse": "مخزن الاستلام لا يتبع شركة الفاتورة."})
+            if branch_obj is not None and warehouse_obj.branch_id != branch_obj.pk:
+                raise serializers.ValidationError({"warehouse": "مخزن الاستلام لا يتبع فرع الفاتورة."})
+            if not warehouse_obj.is_active:
+                raise serializers.ValidationError({"warehouse": "مخزن الاستلام غير نشط."})
+            grn_obj = attrs.get("goods_receipt", getattr(self.instance, "goods_receipt", None))
+            if grn_obj is not None and grn_obj.warehouse_id != warehouse_obj.pk:
+                raise serializers.ValidationError(
+                    {"warehouse": "مخزن الاستلام لا يطابق مخزن إذن الاستلام المرتبط بالفاتورة."}
+                )
         if company is not None:
             invoice_date = attrs.get("invoice_date")
             if invoice_date is None and self.instance is not None:

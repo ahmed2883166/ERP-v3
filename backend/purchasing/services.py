@@ -375,6 +375,21 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
     assert_approval_gate(invoice, FinancialApprovalRequest.DocType.PURCHASE_INVOICE)
     if invoice.asset_id and invoice.goods_receipt_id:
         raise ValueError("فاتورة اقتناء أصل لا تُربط بإذن استلام بضاعة — افصل أحدهما عن الفاتورة.")
+    # مخزن الاستلام (MH-007): فاتورة مباشرة تستلم في مخزنها المحدد؛
+    # وفاتورة إذن استلام لا تستلم شيئًا فمخزنها يجب أن يطابق مخزن الإذن
+    # إن حُدد، وإلا كان الحقل زينة تُوهم بمخزن غير الذي استُلم فيه.
+    if invoice.warehouse_id is not None:
+        if invoice.warehouse.company_id != invoice.company_id:
+            raise ValueError("مخزن الاستلام لا يتبع شركة الفاتورة.")
+        if invoice.branch_id is not None and invoice.warehouse.branch_id != invoice.branch_id:
+            raise ValueError("مخزن الاستلام لا يتبع فرع الفاتورة — اختر مخزنًا من نفس الفرع.")
+        if not invoice.warehouse.is_active:
+            raise ValueError(f"مخزن الاستلام {invoice.warehouse.code} غير نشط.")
+        if invoice.goods_receipt_id is not None and invoice.goods_receipt.warehouse_id != invoice.warehouse_id:
+            raise ValueError(
+                f"مخزن الاستلام ({invoice.warehouse.code}) لا يطابق مخزن إذن الاستلام "
+                f"({invoice.goods_receipt.warehouse.code}) — البضاعة استُلمت في مخزن الإذن."
+            )
     if invoice.asset_id:
         # فاتورة اقتناء أصل: بلا بنود مخزون — القيد مدين حساب الأصل
         # (1400 أو حساب الأصل نفسه) / دائن الموردين (2000) بإجمالي الفاتورة.
@@ -765,6 +780,8 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
             source_id=str(line.pk),
             created_by=user,
             batch=receipt_batch,
+            # مخزن الفاتورة المحدد، وإلا المخزن الافتراضي للفرع (MH-007).
+            warehouse=invoice.warehouse,
             movement_date=invoice.invoice_date,
         )
         inventory_value += result["inventory_value"]

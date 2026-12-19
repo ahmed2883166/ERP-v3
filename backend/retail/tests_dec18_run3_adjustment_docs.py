@@ -6,7 +6,8 @@
 ٣) لا عكس رسمي: التسوية المعاكسة تترك 5200 و4200 متقابلين.
 ٤) لا تصنيف سبب (تلف/فاقد/عجز جرد).
 ٦) زيادة بتكلفة صفر تدخل المخزون بلا قيد ثم تُباع بتكلفة صفر.
-٧) رسالة مرتجع المسودة المانع لعكس الفاتورة بلا معرّف.
+٧) رسالة مرتجع المسودة المانع لعكس الفاتورة بلا معرّف (ثم صار العكس
+   يمرّ أصلًا — L-038 — والاختبار يثبت أن المسودة تبقى بلا أثر).
 ٨) مصدر قيد التسوية معرّف رقمي داخلي لا رقم المستند.
 """
 
@@ -287,5 +288,9 @@ class AdjustmentDocumentTests(TestCase):
 
         from retail.services import reverse_sales_invoice
 
-        with self.assertRaisesMessage(ValueError, f"مسودة #{draft_return.pk}"):
-            reverse_sales_invoice(invoice, created_by=self.user)
+        # L-038: المسودة لا تمنع العكس (بلا قيد ولا حركة مخزون)، وتبقى كما هي.
+        reverse_sales_invoice(invoice, created_by=self.user)
+        invoice.refresh_from_db()
+        draft_return.refresh_from_db()
+        self.assertEqual(invoice.status, SalesInvoice.Status.REVERSED)
+        self.assertEqual(draft_return.status, SalesReturn.Status.DRAFT)

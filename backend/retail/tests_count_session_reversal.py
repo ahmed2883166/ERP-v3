@@ -97,6 +97,19 @@ class CountSessionReversalTests(TestCase):
         self.assertEqual(self._stock_quantity(), Decimal("10"))
         self.assertEqual(self.batch.quantity, Decimal("10"))
 
+    def test_reversal_keeps_stock_and_batch_equal(self):
+        """عكس الجلسة يرجّع الرصيدين معًا — لا تشغيلة تُرجَّع مرتين."""
+        session = self._approved_session()
+        reverse_count_session(session, user=self.user, reason="خطأ في العدّ")
+        self.batch.refresh_from_db()
+        self.assertEqual(self._stock_quantity(), Decimal("10"))
+        self.assertEqual(self.batch.quantity, Decimal("10"))
+        self.assertEqual(
+            self._stock_quantity(),
+            self.batch.quantity,
+            "رصيد التشغيلة اختلف عن رصيد المخزن بعد عكس الجلسة",
+        )
+
     def test_second_reversal_refused(self):
         session = self._approved_session()
         reverse_count_session(session, user=self.user, reason="خطأ في العدّ")
@@ -139,6 +152,11 @@ class CountSessionReversalTests(TestCase):
         # يمر على مسار التشغيلة، لا على receive_stock وحده).
         from retail.tracking import set_batch_quantity
 
+        # الكائن المحفوظ من setUpTestData رصيده ١٠ (قبل الجرد)؛ يُقرأ من
+        # القاعدة بعد الاعتماد (٧) قبل إضافة الاستلام — وإلا ضبط الضبط
+        # المطلق على ١٥ بدل ١٢، فيفشل الاختبار على عيب في الاختبار لا
+        # في البرنامج.
+        self.batch.refresh_from_db()
         set_batch_quantity(self.batch, self.batch.quantity + Decimal("5"))
         self.batch.refresh_from_db()
         self.assertEqual(self.batch.quantity, Decimal("12"))

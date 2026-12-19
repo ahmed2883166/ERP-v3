@@ -8926,16 +8926,14 @@ def reverse_stock_adjustment(adjustment, *, user=None, reason="", allow_count_se
 
 
 def reverse_count_session(session, *, user=None, reason=""):
-    """عكس جلسة جرد معتمدة: عكس تسويتها الناتجة وردّ أرصدة التشغيلات.
+    """عكس جلسة جرد معتمدة: عكس تسويتها الناتجة بكل أثرها.
 
-    الجلسة المعتمدة أثرها شيئان: تسوية مخزون مرحّلة، وضبط مباشر لأرصدة
-    التشغيلات على المعدود (`set_batch_quantity`). عكس التسوية وحدها كان
-    يرجّع الكمية الإجمالية ويترك أرصدة التشغيلات على المعدود — فينفصل
-    رصيد التشغيلات عن المخزون بلا أثر يفسّره. هنا يُعكس الاثنان معًا،
-    والجلسة تصير REVERSED فلا تُعتمد ولا تُعدّل بعدها.
+    الاعتماد ينشئ تسوية مخزون مرحّلة لكل بند فيه فرق، والتسوية نفسها
+    تحرّك المخزون وتشغيلته معًا. فعكس التسوية يرجّع الرصيدين معًا،
+    والجلسة تصير REVERSED فلا تُعتمد ولا تُعدّل بعدها. ضبط التشغيلات
+    مرة ثانية هنا كان يرجّعها مرتين ويفصلها عن المخزون.
     """
     from .models import StockAdjustment
-    from .tracking import set_batch_quantity
 
     locked = StockCountSession.objects.select_for_update().get(pk=session.pk)
     session.__dict__.update(locked.__dict__)
@@ -8971,16 +8969,12 @@ def reverse_count_session(session, *, user=None, reason=""):
         reason=f"عكس جلسة جرد {session.number}: {reason.strip()}",
         allow_count_session=True,
     )
-    # أرصدة التشغيلات: يُلغى أثر الجرد نفسه (المعدود − الدفتري) لا يُضبط
-    # الرصيد على رقم مطلق — حركة استلام أو صرف بعد الاعتماد تبقى قائمة.
-    for line in session.lines.select_related("batch").all():
-        if not line.batch_id or line.system_quantity is None or line.counted_quantity is None:
-            continue
-        delta = line.counted_quantity - line.system_quantity
-        if delta == 0:
-            continue
-        batch = line.batch
-        set_batch_quantity(batch, batch.quantity - delta)
+    # أرصدة التشغيلات ترجع مع التسوية نفسها: `reverse_stock_adjustment`
+    # يعكس تشغيلة كل بند بقيمته المعاكسة (فرعا الزيادة والعجز). إعادة
+    # ضبطها هنا مرة ثانية كانت ترجّع التشغيلة مرتين: جرد ١٠ بعدّ ٧ كان
+    # يرجع للمخزون ١٠ وللتشغيلة ١٣ — فينفصل الرصيدان بلا حركة تفسّرهما.
+    # حركة استلام أو صرف بعد الاعتماد تبقى قائمة لأن العكس يضيف الفرق
+    # المعاكس ولا يضبط رصيدًا مطلقًا.
     session.status = StockCountSession.Status.REVERSED
     session.save(update_fields=["status"])
     log_action(

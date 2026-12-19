@@ -112,6 +112,11 @@ class Accrual(models.Model):
 
     @property
     def remaining_balance(self) -> Decimal:
+        # المعكوس لا متبقي عليه: قيد العكس ألغى الاستحقاق من الدفاتر،
+        # فإرجاع amount - paid_amount كان يعرض المبلغ كاملًا متبقيًا في
+        # الشاشة والتقرير. الرقم المشتق يتبع الحالة، ولا يُحذف السجل.
+        if self.status == self.Status.REVERSED:
+            return Decimal("0.00")
         return self.amount - self.paid_amount
 
 
@@ -317,6 +322,10 @@ class Prepayment(models.Model):
 
     @property
     def remaining_balance(self) -> Decimal:
+        # المعكوس لا متبقي عليه — نفس قاعدة الاستحقاق: قيد العكس أعاد
+        # المبلغ للخزينة، فالمتبقي صفر لا المبلغ كاملًا.
+        if self.status == self.Status.REVERSED:
+            return Decimal("0.00")
         return self.total_amount - self.amortized_amount
 
     @property
@@ -447,6 +456,9 @@ class AccrualInstallment(models.Model):
 
     @property
     def remaining_balance(self) -> Decimal:
+        # قسط تحت استحقاق معكوس لا متبقي عليه — نفس قاعدة الأب.
+        if self.accrual.status == Accrual.Status.REVERSED:
+            return Decimal("0.00")
         return self.amount - self.paid_amount
 
     @property

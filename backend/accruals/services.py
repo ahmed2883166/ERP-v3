@@ -945,10 +945,14 @@ def set_accrual_installments(accrual, installments, *, actor=None):
 def accrual_installment_rows(accrual, *, today=None):
     """صفوف الجدول للعرض: مبلغ/مدفوع/متبقٍ/حالة/متأخر لكل قسط."""
     today = today or timezone.localdate()
+    # الاستحقاق المعكوس ألغى قيده: كل قسط متبقيه صفر ولا واحد «متأخر».
+    # العكس ممنوع مع دفعات مرحّلة، لكنه مسموح مع جدول أقساط بلا دفعات،
+    # وكان الجدول يعرض المبلغ كاملًا متبقيًا ومتأخرًا مع أن الدفاتر صفر.
+    reversed_ = accrual.status == Accrual.Status.REVERSED
     rows = []
     for inst in accrual.installments.all().order_by("due_date", "sequence", "id"):
         paid = inst.paid_amount
-        remaining = inst.amount - paid
+        remaining = Decimal("0.00") if reversed_ else inst.amount - paid
         rows.append(
             {
                 "id": inst.pk,
@@ -957,7 +961,9 @@ def accrual_installment_rows(accrual, *, today=None):
                 "amount": str(inst.amount),
                 "paid_amount": str(paid),
                 "remaining_balance": str(remaining),
-                "status": inst.status,
+                # الحالة هنا قراءة من الأب لا حالة مخزّنة للقسط: تحت
+                # استحقاق معكوس القسط ملغى، لا «مفتوح» بمتبقٍ صفر.
+                "status": "REVERSED" if reversed_ else inst.status,
                 "overdue": bool(remaining > 0 and inst.due_date < today),
             }
         )

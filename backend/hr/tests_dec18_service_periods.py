@@ -485,8 +485,8 @@ class BtreeGistExtensionTests(HrTestBase):
                 user=owner_role,
                 password=password,
                 autocommit=True,
-                host=conn_kwargs["host"],
-                port=conn_kwargs["port"],
+                host=conn_kwargs.get("host"),
+                port=conn_kwargs.get("port"),
             ) as owned:
                 with owned.cursor() as cursor:
                     cursor.execute(
@@ -509,3 +509,55 @@ class BtreeGistExtensionTests(HrTestBase):
             with psycopg.connect(autocommit=True, **conn_kwargs) as admin:
                 admin.execute("DROP DATABASE IF EXISTS %s WITH (FORCE)" % owner_db)
                 admin.execute("DROP ROLE IF EXISTS %s" % owner_role)
+
+
+class InsuranceGapsPensionTests(HrTestBase):
+    def test_an_employee_retired_by_pension_date_is_not_a_gap(self):
+        from hr.services import insurance_assignment_gaps
+
+        employee = self._employee(code="E-PEN", basic="9000", insured=True, insurance_wage="9000", hire="2015-01-01")
+        employee.pension_date = datetime.date(2026, 12, 1)
+        employee.employment_status = employee.EmploymentStatus.RETIRED
+        employee.save(update_fields=("pension_date", "employment_status"))
+        gaps = insurance_assignment_gaps(
+            self.company,
+            period_start=datetime.date(2027, 1, 1),
+            period_end=datetime.date(2027, 1, 31),
+        )
+        self.assertNotIn(employee.pk, [item[0].pk for item in gaps])
+
+    def test_both_exit_dates_use_the_earlier_one(self):
+        """الخروج = الأسبق من التاريخين، لا أي واحد فيهما."""
+        from hr.services import insurance_assignment_gaps
+
+        employee = self._employee(code="E-PEN2", basic="9000", insured=True, insurance_wage="9000", hire="2015-01-01")
+        # معاش أسبق من الخروج، والاتنين قبل بداية الفترة.
+        employee.pension_date = datetime.date(2026, 11, 1)
+        employee.termination_date = datetime.date(2026, 12, 31)
+        employee.employment_status = employee.EmploymentStatus.RETIRED
+        employee.save(update_fields=("pension_date", "termination_date", "employment_status"))
+        gaps = insurance_assignment_gaps(
+            self.company,
+            period_start=datetime.date(2027, 1, 1),
+            period_end=datetime.date(2027, 1, 31),
+        )
+        self.assertNotIn(employee.pk, [item[0].pk for item in gaps])
+
+    def test_an_employee_still_serving_in_the_period_is_reported(self):
+        """الفلتر مش بيخفي اللي لسه في الخدمة."""
+        from hr.services import insurance_assignment_gaps
+
+        employee = self._employee(code="E-PEN3", basic="9000", insured=True, insurance_wage="9000", hire="2015-01-01")
+        employee.termination_date = datetime.date(2027, 6, 30)
+        employee.employment_status = employee.EmploymentStatus.RESIGNED
+        employee.save(update_fields=("termination_date", "employment_status"))
+        # بلا إسناد نظامي = فجوة حقيقية، فنقيس الفلتر لا الإسناد.
+        from hr.models import EmployeeComponent
+
+        EmployeeComponent.objects.filter(employee=employee).delete()
+        gaps = insurance_assignment_gaps(
+            self.company,
+            period_start=datetime.date(2027, 1, 1),
+            period_end=datetime.date(2027, 1, 31),
+        )
+        self.assertIn(employee.pk, [item[0].pk for item in gaps])

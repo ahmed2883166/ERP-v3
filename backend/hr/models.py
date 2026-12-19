@@ -2081,6 +2081,10 @@ class BonusRun(CompanyScopedModel):
     payroll_cycle = models.ForeignKey(
         PayrollCycle, null=True, blank=True, on_delete=models.PROTECT, related_name="bonus_runs"
     )
+    # الفترة المستهدفة: المكافأة تُصرف في الدورة التي تغطيها فقط. بلا هذا
+    # كانت أي دورة تُعاد حساباتها تسحب مكافأة معتمدة لشهر آخر (M-052).
+    target_period_start = models.DateField("بداية الفترة المستهدفة", null=True, blank=True)
+    target_period_end = models.DateField("نهاية الفترة المستهدفة", null=True, blank=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         null=True,
@@ -2097,6 +2101,21 @@ class BonusRun(CompanyScopedModel):
 
     class Meta:
         ordering = ("-created_at",)
+        constraints = [
+            # القاعدة في قاعدة البيانات لا في clean() فقط: صف بطرف واحد كان
+            # بيعدّي من الـORM ثم يُتجاهل صامتًا في الاستعلام فلا تُصرف المكافأة.
+            models.CheckConstraint(
+                condition=(
+                    models.Q(target_period_start__isnull=True, target_period_end__isnull=True)
+                    | models.Q(
+                        target_period_start__isnull=False,
+                        target_period_end__isnull=False,
+                        target_period_end__gte=models.F("target_period_start"),
+                    )
+                ),
+                name="ck_hr_bonus_run_target_period_pair",
+            )
+        ]
 
     def clean(self):
         super().clean()
@@ -2111,6 +2130,10 @@ class BonusRun(CompanyScopedModel):
             raise ValidationError({"department": "الإدارة يجب أن تتبع نفس الشركة."})
         if self.value < 0:
             raise ValidationError({"value": "قيمة المكافأة لا يمكن أن تكون سالبة."})
+        if bool(self.target_period_start) != bool(self.target_period_end):
+            raise ValidationError({"target_period_start": "الفترة المستهدفة تحتاج بداية ونهاية معًا."})
+        if self.target_period_start and self.target_period_end and self.target_period_end < self.target_period_start:
+            raise ValidationError({"target_period_end": "نهاية الفترة المستهدفة تسبق بدايتها."})
 
 
 class BonusLine(models.Model):
@@ -2287,6 +2310,14 @@ class EmployeeInsuranceEvent(models.Model):
     insurance_wage_snapshot = models.DecimalField(
         "الأجر التأميني وقت الحدث", max_digits=18, decimal_places=4, default=0
     )
+    previous_wage_snapshot = models.DecimalField(
+        "الأجر التأميني قبل الحدث",
+        max_digits=18,
+        decimal_places=4,
+        null=True,
+        blank=True,
+        help_text="لقطة الأجر السابق — بيها يتقسم الشهر عند منتصفه بدل تطبيق الحدث على الشهر كله.",
+    )
     notes = models.TextField("ملاحظات", blank=True)
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -2298,6 +2329,15 @@ class EmployeeInsuranceEvent(models.Model):
         super().clean()
         if self.insurance_wage_snapshot < 0:
             raise ValidationError({"insurance_wage_snapshot": "الأجر التأميني لا يمكن أن يكون سالبًا."})
+
+    def save(self, *args, **kwargs):
+        # كل مسار ينشئ حدثًا يسجّل الأجر السابق تلقائيًا: من غيرها لا يمكن
+        # تقسيم شهر تغيّر أجره في منتصفه، لأن أجر الموظف الحالي صار الجديد.
+        if self.previous_wage_snapshot is None and self.employee_id:
+            self.previous_wage_snapshot = (
+                Employee.objects.filter(pk=self.employee_id).values_list("insurance_wage", flat=True).first()
+            )
+        super().save(*args, **kwargs)
 
 
 class EmployeeBenefit(models.Model):

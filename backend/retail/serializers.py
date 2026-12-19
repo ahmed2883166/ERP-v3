@@ -1406,13 +1406,21 @@ class SalesInvoiceSerializer(
                 "branch",
                 "exchange_rate",
                 "discount_total",
+                # طريقة الدفع وحساب التحصيل وخصم المنبع شرط تعاقدي أيضًا:
+                # فاتورة خدمة بُنيت من أمر/دورة آجلة كانت تُحوَّل نقديًا
+                # (فتُرحّل على الصندوق بدل الذمة) أو يُضاف لها خصم منبع
+                # بلا أثر على العقد، والخدمة تحسبها آجلة (M-099).
+                "payment_method",
+                "treasury_account",
+                "wht_rate",
             }.intersection(validated_data)
             if frozen or lines_data is not None or adjustments_data is not None:
                 raise serializers.ValidationError(
                     "الفاتورة منشأة من "
                     + " و".join(linked)
                     + " — لا يمكن تعديل عميلها أو بنودها أو عملتها أو تاريخها أو فرعها أو خصمها"
-                    " أو سعر صرفها أو بنود إضافتها. ألغِها وأنشئها من جديد من المستند."
+                    " أو سعر صرفها أو طريقة دفعها أو حساب تحصيلها أو خصم منبعها أو بنود إضافتها."
+                    " ألغِها وأنشئها من جديد من المستند."
                 )
         if lines_data is not None:
             self._assert_price_change_allowed(

@@ -487,6 +487,18 @@ def complete_order(order_id, *, actual_hours=None, completion_notes=None, actor=
             raise ValueError("ساعات التنفيذ غير صحيحة.")
         if actual_hours < 0:
             raise ValueError("ساعات التنفيذ لا يمكن أن تكون سالبة.")
+        # سقف معقول للساعات: ٢٤ ساعة × عدد أيام الأمر حتى اليوم. بلا سقف،
+        # خطأ إدخال واحد (١٠٠ ساعة بدل ١٠) يُفوتر بلا تنبيه ويُحمَّل على
+        # العميل. السقف سخي (أمر اليوم = ٢٤ ساعة) فلا يمنع عملًا حقيقيًا،
+        # ويرفض الواضح فقط (M-106).
+        start_day = order.order_date or order.scheduled_date or timezone.localdate()
+        elapsed_days = max((timezone.localdate() - start_day).days + 1, 1)
+        hours_cap = Decimal(elapsed_days * 24)
+        if actual_hours > hours_cap:
+            raise ValueError(
+                f"ساعات التنفيذ ({actual_hours}) تتجاوز السقف المعقول ({hours_cap} ساعة = "
+                f"٢٤ ساعة × {elapsed_days} يوم من تاريخ الأمر) — راجع الرقم."
+            )
         order.actual_hours = actual_hours
     if completion_notes is not None:
         order.completion_notes = str(completion_notes)
@@ -1349,18 +1361,31 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
 
     def grouped(order_qs, cycle_qs, order_key, cycle_key, order_label, cycle_label):
         totals = {}
-        for row in order_qs.values(order_key, order_label).annotate(total=Sum("billed_amount")):
+        for row in order_qs.values(order_key, order_label).annotate(
+            total=Sum("billed_amount"), invoices=Count("sales_invoice", distinct=True)
+        ):
             key = row[order_key]
             totals[key] = {
                 "id": key,
                 "name": row[order_label] or "بدون عقد",
                 "revenue": _money(row["total"]),
+                "invoices": row["invoices"],
             }
-        for row in cycle_qs.values(cycle_key, cycle_label).annotate(total=Sum("amount")):
+        for row in cycle_qs.values(cycle_key, cycle_label).annotate(
+            total=Sum("amount"), invoices=Count("sales_invoice", distinct=True)
+        ):
             key = row[cycle_key]
             if key not in totals:
-                totals[key] = {"id": key, "name": row[cycle_label] or "بدون عقد", "revenue": Decimal("0")}
+                totals[key] = {
+                    "id": key,
+                    "name": row[cycle_label] or "بدون عقد",
+                    "revenue": Decimal("0"),
+                    "invoices": 0,
+                }
             totals[key]["revenue"] = _money(totals[key]["revenue"] + (row["total"] or Decimal("0")))
+            # عدد الفواتير لا يُجمع ساذجًا: أمر ودورته قد يشتركان في الفاتورة
+            # نفسها، فمجموع العدّين يعدّها مرتين.
+            totals[key]["invoices"] = max(totals[key]["invoices"], row["invoices"] or 0)
         return [
             {**row, "revenue": str(row["revenue"])}
             for row in sorted(totals.values(), key=lambda r: r["revenue"], reverse=True)
@@ -1398,6 +1423,37 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
     for invoice_date, amount in posted_cycles.values_list("sales_invoice__invoice_date", "amount"):
         key = invoice_date.strftime("%Y-%m")
         period_totals[key] = period_totals.get(key, Decimal("0")) + amount
+    # بنود الإضافة/الخصم المرنة على فاتورة الخدمة (الافتراضية للعميل أو
+    # المختارة) تدخل إجمالي الفاتورة ولا تدخل الإيراد المحسوب من
+    # billed_amount — فيقول التقرير 500 والفاتورة 600، وأي مطابقة إيراد
+    # مع دفتر الأستاذ تختلف. تُجمع صراحةً في سطر مستقل وتدخل إجمالي
+    # الإيراد وفترة الفاتورة (M-098).
+    adjustment_invoices = SalesInvoice.objects.filter(company=company, status=SalesInvoice.Status.POSTED).filter(
+        Q(service_orders__isnull=False) | Q(service_billing_cycle__isnull=False)
+    )
+    if branch is not None:
+        adjustment_invoices = adjustment_invoices.filter(Q(branch=branch) | Q(branch__isnull=True))
+    if date_from:
+        adjustment_invoices = adjustment_invoices.filter(invoice_date__gte=date_from)
+    if date_to:
+        adjustment_invoices = adjustment_invoices.filter(invoice_date__lte=date_to)
+    invoice_adjustments = []
+    invoice_adjustments_total = Decimal("0")
+    for invoice in adjustment_invoices.distinct().prefetch_related("adjustments").order_by("invoice_date", "id"):
+        net = sum((adjustment.signed_amount for adjustment in invoice.adjustments.all()), Decimal("0"))
+        if net == 0:
+            continue
+        invoice_adjustments_total += net
+        key = invoice.invoice_date.strftime("%Y-%m")
+        period_totals[key] = period_totals.get(key, Decimal("0")) + net
+        invoice_adjustments.append(
+            {
+                "invoice": invoice.pk,
+                "number": invoice.number,
+                "invoice_date": str(invoice.invoice_date),
+                "net": str(_money(net)),
+            }
+        )
     by_period = [{"period": key, "revenue": str(_money(period_totals[key]))} for key in sorted(period_totals)]
 
     today = timezone.localdate()
@@ -1596,6 +1652,8 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
         "revenue_by_period": by_period,
         "wip": wip,
         "aging": aging,
+        "invoice_adjustments": invoice_adjustments,
+        "invoice_adjustments_total": str(_money(invoice_adjustments_total)),
         "open_by_technician": open_by_technician,
         "unassigned_open": unassigned_open,
         "unbilled_done": unbilled,

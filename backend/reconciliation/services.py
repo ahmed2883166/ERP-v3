@@ -21,11 +21,11 @@ import datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from django.db import transaction
-from django.db.models import Sum
+from django.db.models import Q, Sum
 from django.utils import timezone
 
 from accounting.models import JournalEntry
-from accounting.services import effective_journal_lines
+from accounting.services import effective_journal_lines, get_or_create_account, post_journal
 from audit.services import log_action
 from treasury.models import TreasuryAccount
 
@@ -536,6 +536,52 @@ def compute_summary(recon):
         ZERO,
     ).quantize(CENT, rounding=ROUND_HALF_UP)
     blockers = draft_blockers(recon.company, account, start, end)
+    # LM-004: تسلسل كشف الحساب — رصيد الشهر السابق (المطابقة المكتملة الأخيرة)
+    # + حركة بنود هذا الشهر = رصيد الكشف الحالي. بلا هذا الفحص كان خطأ إدخال
+    # بند (أو رقم رصيد) يمرّ ما دامت الدفاتر تطابقت مع رقم خاطئ.
+    previous = (
+        BankReconciliation.objects.filter(
+            company=recon.company,
+            treasury_account=account,
+            status=BankReconciliation.Status.COMPLETED,
+        )
+        .exclude(pk=recon.pk)
+        .filter(Q(year__lt=recon.year) | Q(year=recon.year, month__lt=recon.month))
+        .order_by("-year", "-month")
+        .first()
+    )
+    statement_chain = None
+    if previous is not None and previous.statement_balance is not None:
+        previous_balance = Decimal(previous.statement_balance).quantize(CENT, rounding=ROUND_HALF_UP)
+        expected_statement = (previous_balance + statement_lines_total).quantize(CENT, rounding=ROUND_HALF_UP)
+        statement_chain = {
+            "previous_id": previous.pk,
+            "previous_month": f"{previous.year}-{previous.month:02d}",
+            "previous_balance": str(previous_balance),
+            "lines_total": str(statement_lines_total),
+            "expected_balance": str(expected_statement),
+            "statement_balance": str(statement),
+            "ok": expected_statement == statement,
+        }
+        if expected_statement != statement:
+            blockers.append(
+                {
+                    "kind": "statement_chain",
+                    "title": "رصيد الكشف لا يساوي رصيد الشهر السابق + حركة الشهر",
+                    "path": "/reconciliation",
+                    "count": 1,
+                    "items": [
+                        {
+                            "label": statement_chain["previous_month"],
+                            "date": str(start),
+                            "detail": (
+                                f"رصيد {statement_chain['previous_month']}: {previous_balance} + حركة الشهر: "
+                                f"{statement_lines_total} = {expected_statement}، والمسجَّل {statement}"
+                            ),
+                        }
+                    ],
+                }
+            )
     if is_foreign_account(account):
         unpriced = fx_unpriced_entries(account, start, end)
         if unpriced:
@@ -619,9 +665,58 @@ def compute_summary(recon):
             }
             for l in unmatched_lines
         ],
+        "statement_chain": statement_chain,
         "blockers": blockers,
         "can_complete": (not blockers) and difference == 0,
     }
+
+
+@transaction.atomic
+def create_bank_fee_from_line(*, recon, line, expense_account=None, amount=None, user=None):
+    """رسوم بنكية من بند الكشف مباشرة (L-033): قيد مصروف + مطابقة البند.
+
+    كان بند «رسوم بنكية» في الكشف لا سبيل لترحيله من شاشة المطابقة: المستخدم
+    يسجّل قيدًا يدويًا ثم يطابقه، أو يترك البند غير مطابَق فتتعطّل المطابقة.
+    هنا يُرحَّل القيد الصحيح (مدين حساب الرسوم / دائن حساب البنك) بتاريخ بند
+    الكشف، ثم يُطابَق البند بالقيد نفسه في خطوة واحدة.
+    """
+    _require_draft(recon)
+    account = recon.treasury_account
+    if line.matched_entry_id or line.match_allocations.exists():
+        raise ValueError("بند الكشف مطابَق بالفعل — اعكس المطابقة أولًا.")
+    if line.reconciliation_id != recon.pk:
+        raise ValueError("بند الكشف لا يتبع هذه المطابقة.")
+    fee = Decimal(str(amount if amount not in (None, "") else abs(line.amount)))
+    if fee <= 0:
+        raise ValueError("مبلغ الرسوم يجب أن يكون أكبر من صفر.")
+    if line.amount >= 0:
+        raise ValueError("بند الكشف ليس سحبًا — رسوم البنك تُسجَّل من بند سالب (سحب).")
+    if fee > abs(line.amount):
+        raise ValueError("مبلغ الرسوم أكبر من مبلغ بند الكشف.")
+    bank_account = account.account
+    if bank_account is None:
+        raise ValueError("حساب البنك غير مربوط بحساب دليل — اربطه أولًا.")
+    if expense_account is None:
+        expense_account = get_or_create_account(recon.company, "6000")
+    if expense_account.company_id != recon.company_id:
+        raise ValueError("حساب الرسوم لا يتبع الشركة.")
+    if expense_account.kind != "expense":
+        raise ValueError(f"الحساب {expense_account.code} ليس حساب مصروف.")
+    entry = post_journal(
+        company=recon.company,
+        entry_date=line.line_date,
+        description=f"رسوم بنكية — {line.description or 'كشف البنك'}",
+        lines=[
+            {"account": expense_account, "debit": fee, "credit": ZERO},
+            {"account": bank_account, "debit": ZERO, "credit": fee},
+        ],
+        source_type="bank_fee",
+        source_id=str(line.pk),
+        created_by=user,
+        branch=account.branch,
+    )
+    match_statement_line(recon=recon, line=line, journal_entry=entry, user=user)
+    return entry
 
 
 def _require_draft(recon):

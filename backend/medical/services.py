@@ -29,8 +29,8 @@ from audit.services import log_action
 from core.numbering import assert_not_before_last_numbered, assign_number, display_number
 from core.services import next_number
 from retail.costing import consume_stock
-from retail.tracking import consume_tracked_stock
-from retail.models import Stock
+from retail.models import Product, Stock
+from retail.tracking import consume_batch_fifo, consume_tracked_stock
 from treasury.models import TreasuryTransaction
 from treasury.services import post_treasury_transaction
 
@@ -474,37 +474,84 @@ def dispense_prescription(prescription_id, *, company, actor=None) -> Prescripti
             .select_related("warehouse")
             .order_by("-warehouse__is_default", "warehouse_id", "id")
         )
-        for stock in stock_rows:
-            if remaining <= 0:
-                break
-            take = min(remaining, stock.quantity)
-            # النوع SALE مقصود ومُبقى (MD-03): لا تقرير مبيعات يقرأ حركات
-            # SALE كلها — تقارير المبيعات تُبنى من بنود فواتير البيع
-            # المرحّلة ومن مردوداتها، ودفتر حركة المخزون يعرض الحركة
-            # بنوعها، فصرف الدواء لا يُحتسب بيعًا لم يُفوتر.
-            cost += consume_stock(
+        tracking_mode = getattr(line.product, "tracking_mode", None)
+        if tracking_mode == Product.TrackingMode.BATCH:
+            # التشغيلات تُصرف أولًا (أقدم صلاحية، بلا منتهية)، ثم تُحمَّل
+            # التكلفة على طبقات كل تشغيلة في مخازن الفرع. الصرف بلا وسم
+            # تشغيلة كان يحمّل التكلفة على أقدم طبقة في المخزن أياً كانت
+            # تشغيلتها، فيختلف COGS عن قيمة التشغيلة المصروفة فعلًا.
+            consumed = consume_batch_fifo(
                 company=rx.company,
                 branch=visit.branch,
                 product=line.product,
-                quantity=take,
-                kind="SALE",
-                source_type="prescription_line",
-                source_id=line.pk,
-                created_by=actor,
-                warehouse=stock.warehouse,
+                quantity=line.quantity,
+                skip_expired=True,
             )
-            remaining -= take
+            for batch, batch_quantity in consumed:
+                batch_remaining = batch_quantity
+                for stock in stock_rows:
+                    if batch_remaining <= 0:
+                        break
+                    take = min(batch_remaining, stock.quantity)
+                    if take <= 0:
+                        continue
+                    # النوع SALE مقصود ومُبقى (MD-03): لا تقرير مبيعات يقرأ
+                    # حركات SALE كلها — تقارير المبيعات تُبنى من بنود فواتير
+                    # البيع المرحّلة ومن مردوداتها، ودفتر حركة المخزون يعرض
+                    # الحركة بنوعها، فصرف الدواء لا يُحتسب بيعًا لم يُفوتر.
+                    cost += consume_stock(
+                        company=rx.company,
+                        branch=visit.branch,
+                        product=line.product,
+                        quantity=take,
+                        kind="SALE",
+                        source_type="prescription_line",
+                        source_id=line.pk,
+                        created_by=actor,
+                        warehouse=stock.warehouse,
+                        batch=batch,
+                    )
+                    stock.quantity -= take
+                    batch_remaining -= take
+                if batch_remaining > 0:
+                    raise ValueError(
+                        f"طبقات تكلفة التشغيلة {batch.batch_number} من {line.medicine_name} "
+                        f"لا تغطي المصروف ({batch_remaining} بلا طبقة) — لم يُصرف شيء."
+                    )
+            remaining = Decimal("0")
+        else:
+            for stock in stock_rows:
+                if remaining <= 0:
+                    break
+                take = min(remaining, stock.quantity)
+                cost += consume_stock(
+                    company=rx.company,
+                    branch=visit.branch,
+                    product=line.product,
+                    quantity=take,
+                    kind="SALE",
+                    source_type="prescription_line",
+                    source_id=line.pk,
+                    created_by=actor,
+                    warehouse=stock.warehouse,
+                )
+                remaining -= take
         if remaining > 0:
             raise ValueError(f"الكمية المتاحة من {line.medicine_name} غير كافية — لم يُصرف شيء.")
         # دواء متتبع: الصرف يمرّ على تشغيلات الفرع غير المنتهية أو على
         # سيريالاته المتاحة ويعلّمها مصروفة — لا صرف من تشغيلة منتهية
         # ولا سيريال يبقى «متاحًا» بعد خروجه للمريض.
-        issued_serials[line.pk] = consume_tracked_stock(
-            company=rx.company,
-            branch=visit.branch,
-            product=line.product,
-            quantity=line.quantity,
-        )
+        # المتتبع بالتشغيلة استُهلك فوق بالتفصيل، فلا يُستهلك تاني هنا؛
+        # المتتبع بالسيريال يمر على consume_tracked_stock كما هو.
+        if tracking_mode == Product.TrackingMode.BATCH:
+            issued_serials[line.pk] = []
+        else:
+            issued_serials[line.pk] = consume_tracked_stock(
+                company=rx.company,
+                branch=visit.branch,
+                product=line.product,
+                quantity=line.quantity,
+            )
         unit = _money(cost / line.quantity if line.quantity else Decimal("0"))
         line.unit_cost = unit
         line.total_cost = cost

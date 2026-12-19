@@ -29,8 +29,8 @@ from audit.services import log_action
 from core.numbering import assert_not_before_last_numbered, assign_number, display_number
 from core.services import next_number
 from retail.costing import consume_stock
-from retail.tracking import consume_tracked_stock
-from retail.models import Stock
+from retail.models import Product, Stock
+from retail.tracking import consume_batch_fifo, consume_tracked_stock
 from treasury.models import TreasuryTransaction
 from treasury.services import post_treasury_transaction
 
@@ -474,39 +474,85 @@ def dispense_prescription(prescription_id, *, company, actor=None) -> Prescripti
             .select_related("warehouse")
             .order_by("-warehouse__is_default", "warehouse_id", "id")
         )
-        for stock in stock_rows:
-            if remaining <= 0:
-                break
-            take = min(remaining, stock.quantity)
-            # النوع SALE مقصود ومُبقى (MD-03): لا تقرير مبيعات يقرأ حركات
-            # SALE كلها — تقارير المبيعات تُبنى من بنود فواتير البيع
-            # المرحّلة ومن مردوداتها، ودفتر حركة المخزون يعرض الحركة
-            # بنوعها، فصرف الدواء لا يُحتسب بيعًا لم يُفوتر.
-            cost += consume_stock(
+        tracking_mode = getattr(line.product, "tracking_mode", None)
+        if tracking_mode == Product.TrackingMode.BATCH:
+            # التشغيلات تُصرف أولًا (أقدم صلاحية، بلا منتهية)، ثم تُحمَّل
+            # التكلفة على طبقات كل تشغيلة في مخازن الفرع. الصرف بلا وسم
+            # تشغيلة كان يحمّل التكلفة على أقدم طبقة في المخزن أياً كانت
+            # تشغيلتها، فيختلف COGS عن قيمة التشغيلة المصروفة فعلًا.
+            consumed = consume_batch_fifo(
                 company=rx.company,
                 branch=visit.branch,
                 product=line.product,
-                quantity=take,
-                kind="SALE",
-                source_type="prescription_line",
-                source_id=line.pk,
-                created_by=actor,
-                warehouse=stock.warehouse,
+                quantity=line.quantity,
+                skip_expired=True,
             )
-            remaining -= take
+            for batch, batch_quantity in consumed:
+                batch_remaining = batch_quantity
+                for stock in stock_rows:
+                    if batch_remaining <= 0:
+                        break
+                    take = min(batch_remaining, stock.quantity)
+                    if take <= 0:
+                        continue
+                    # النوع SALE مقصود ومُبقى (MD-03): لا تقرير مبيعات يقرأ
+                    # حركات SALE كلها — تقارير المبيعات تُبنى من بنود فواتير
+                    # البيع المرحّلة ومن مردوداتها، ودفتر حركة المخزون يعرض
+                    # الحركة بنوعها، فصرف الدواء لا يُحتسب بيعًا لم يُفوتر.
+                    cost += consume_stock(
+                        company=rx.company,
+                        branch=visit.branch,
+                        product=line.product,
+                        quantity=take,
+                        kind="SALE",
+                        source_type="prescription_line",
+                        source_id=line.pk,
+                        created_by=actor,
+                        warehouse=stock.warehouse,
+                        batch=batch,
+                    )
+                    stock.quantity -= take
+                    batch_remaining -= take
+                if batch_remaining > 0:
+                    raise ValueError(
+                        f"طبقات تكلفة التشغيلة {batch.batch_number} من {line.medicine_name} "
+                        f"لا تغطي المصروف ({batch_remaining} بلا طبقة) — لم يُصرف شيء."
+                    )
+            remaining = Decimal("0")
+        else:
+            for stock in stock_rows:
+                if remaining <= 0:
+                    break
+                take = min(remaining, stock.quantity)
+                cost += consume_stock(
+                    company=rx.company,
+                    branch=visit.branch,
+                    product=line.product,
+                    quantity=take,
+                    kind="SALE",
+                    source_type="prescription_line",
+                    source_id=line.pk,
+                    created_by=actor,
+                    warehouse=stock.warehouse,
+                )
+                remaining -= take
         if remaining > 0:
             raise ValueError(f"الكمية المتاحة من {line.medicine_name} غير كافية — لم يُصرف شيء.")
         # دواء متتبع: الصرف يمرّ على تشغيلات الفرع غير المنتهية أو على
         # سيريالاته المتاحة ويعلّمها مصروفة — لا صرف من تشغيلة منتهية
         # ولا سيريال يبقى «متاحًا» بعد خروجه للمريض.
-        issued_serials[line.pk] = consume_tracked_stock(
-            company=rx.company,
-            branch=visit.branch,
-            product=line.product,
-            quantity=line.quantity,
-            # الصلاحية تُحاكم بتاريخ الصرف (وقد يكون بأثر رجعي) لا بتاريخ اليوم.
-            on_date=dispensed_on,
-        )
+        # المتتبع بالتشغيلة استُهلك فوق بالتفصيل، فلا يُستهلك تاني هنا؛
+        # المتتبع بالسيريال يمر على consume_tracked_stock كما هو.
+        if tracking_mode == Product.TrackingMode.BATCH:
+            issued_serials[line.pk] = []
+        else:
+            issued_serials[line.pk] = consume_tracked_stock(
+                company=rx.company,
+                branch=visit.branch,
+                product=line.product,
+                quantity=line.quantity,
+                on_date=dispensed_on,
+            )
         unit = _money(cost / line.quantity if line.quantity else Decimal("0"))
         line.unit_cost = unit
         line.total_cost = cost
@@ -780,11 +826,15 @@ def create_visit_invoice(
             notes=notes,
             created_by=user,
         )
+    # نسبة التغطية تُلتقط على كل بند وقت الإنشاء (M-080): بند قديم بلا
+    # نسبة يرجع لنسبة المريض عند الترحيل.
+    patient_pct = visit.patient.insurance_coverage_pct
     VisitInvoiceLine.objects.create(
         invoice=invoice,
         kind=VisitInvoiceLine.Kind.EXAMINATION,
         description="رسوم الكشف",
         amount=examination_fee,
+        insurance_coverage_pct=patient_pct,
     )
     # سياسة الفوترة: المحاسبة عند تنفيذ الفحص لا عند طلبه — تُفوتر
     # الفحوصات ذات النتيجة الجاهزة فقط؛ المطلوب ولم تظهر نتيجته بعد
@@ -798,6 +848,7 @@ def create_visit_invoice(
             description=f"{order.get_kind_display()} — {order.test_name}",
             amount=_money(order.price),
             lab_order=order,
+            insurance_coverage_pct=patient_pct,
         )
     rx = getattr(visit, "prescription", None)
     if rx is not None:
@@ -812,6 +863,7 @@ def create_visit_invoice(
                 description=f"{line.medicine_name} × {line.quantity}",
                 amount=price,
                 prescription_line=line,
+                insurance_coverage_pct=patient_pct,
             )
     apply_visit_invoice_adjustments(invoice, adjustments)
     return invoice
@@ -922,11 +974,35 @@ def post_visit_invoice(invoice_id, *, company, actor=None) -> VisitInvoice:
     )
     assign_number(invoice, "medical_invoice_counter", "MINV")
     patient = invoice.visit.patient
-    pct = patient.insurance_coverage_pct or Decimal("0")
-    if pct < 0 or pct > 100:
+    default_pct = patient.insurance_coverage_pct or Decimal("0")
+    # لقطة التأمين وقت الفاتورة (M-077): المطالبة تُقدَّم لاحقًا، وقد يتغيّر
+    # تأمين المريض في الفترة بينهما.
+    insurance_company = (patient.insurance_company or "").strip()
+    insurance_policy_number = (patient.insurance_policy_number or "").strip()
+    if default_pct < 0 or default_pct > 100:
         raise ValueError("نسبة تغطية التأمين يجب أن تكون بين 0 و 100.")
-    insurance_share = _money(total * pct / Decimal("100"))
+    # M-080: الحصة تُحسب لكل بند بنسبته هو، لا بنسبة واحدة على الإجمالي.
+    # بند بلا نسبة (فاتورة قديمة) يرجع لنسبة المريض.
+    lines_total_for_pct = invoice_lines_total(invoice)
+    insurance_on_lines = Decimal("0")
+    for line in invoice.lines.all():
+        line_pct = line.insurance_coverage_pct
+        line_pct = default_pct if line_pct is None else line_pct
+        if line_pct < 0 or line_pct > 100:
+            raise ValueError("نسبة تغطية التأمين على البند يجب أن تكون بين 0 و 100.")
+        insurance_on_lines += _money(Decimal(str(line.amount)) * line_pct / Decimal("100"))
+    # الإضافات والخصومات على مستوى الفاتورة تُوزَّع بنسبة التغطية المرجّحة
+    # للبنود (لا بنسبة المريض وحدها)، فيبقى سلوك الفواتير أحادية النسبة كما
+    # كان: الإجمالي × النسبة.
+    blended = (
+        _money(insurance_on_lines * Decimal("100") / lines_total_for_pct) if lines_total_for_pct > 0 else default_pct
+    )
+    insurance_share = _money(
+        insurance_on_lines + _money((invoice.adjustments_total + invoice.tax_total) * blended / Decimal("100"))
+    )
     patient_share = _money(total - insurance_share)
+    # نسبة مجمّعة للعرض فقط (الحصة على الإجمالي).
+    pct = _money(insurance_share * Decimal("100") / total) if total > 0 else Decimal("0")
     accounts = _accounts(invoice.company)
     lines = [
         {"account": accounts["revenue"], "debit": Decimal("0"), "credit": lines_total},
@@ -967,6 +1043,8 @@ def post_visit_invoice(invoice_id, *, company, actor=None) -> VisitInvoice:
     invoice.patient_share = patient_share
     invoice.insurance_share = insurance_share
     invoice.insurance_coverage_pct = pct
+    invoice.insurance_company = insurance_company
+    invoice.insurance_policy_number = insurance_policy_number
     invoice.journal_entry = entry
     invoice.status = VisitInvoice.Status.POSTED
     invoice.save(
@@ -978,6 +1056,8 @@ def post_visit_invoice(invoice_id, *, company, actor=None) -> VisitInvoice:
             "patient_share",
             "insurance_share",
             "insurance_coverage_pct",
+            "insurance_company",
+            "insurance_policy_number",
             "journal_entry",
             "status",
         )
@@ -1391,8 +1471,10 @@ def submit_insurance_claim(invoice_id, *, company, actor=None) -> InsuranceClaim
             company=invoice.company,
             invoice=invoice,
             number=_next_number(invoice.company, "insurance_claim_counter", "CLM"),
-            insurance_company=patient.insurance_company,
-            policy_number=patient.insurance_policy_number,
+            # لقطة الفاتورة أولًا (M-077)، وملف المريض للفواتير القديمة التي
+            # سُجّلت قبل وجود اللقطة.
+            insurance_company=invoice.insurance_company or patient.insurance_company,
+            policy_number=invoice.insurance_policy_number or patient.insurance_policy_number,
             created_by=actor,
         )
     claim.claimed_amount = invoice.insurance_share

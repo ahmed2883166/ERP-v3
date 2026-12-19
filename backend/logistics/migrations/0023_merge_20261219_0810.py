@@ -4,11 +4,9 @@ from django.db import migrations
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('logistics', '0018_payout_drafts_status'),
-        ('logistics', '0022_custody_advance_refund'),
+        ("logistics", "0018_payout_drafts_status"),
+        ("logistics", "0022_custody_advance_refund"),
     ]
 
-    operations = [
-    ]
+    operations = []

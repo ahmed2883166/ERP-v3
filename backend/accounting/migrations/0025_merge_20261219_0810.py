@@ -4,11 +4,9 @@ from django.db import migrations
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('accounting', '0023_accountingsettings_payout_threshold_check'),
-        ('accounting', '0024_backfill_shortage_account_1155'),
+        ("accounting", "0023_accountingsettings_payout_threshold_check"),
+        ("accounting", "0024_backfill_shortage_account_1155"),
     ]
 
-    operations = [
-    ]
+    operations = []

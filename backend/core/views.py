@@ -1473,6 +1473,11 @@ class UserViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
         from .email_change import EmailChangeError, cancel_pending_email
 
         user = self.get_object()
+        # إلغاء تغيير بريد معلّق مساس بحساب غيره: مدير فرع (أو حامل core:manage
+        # وحده) يلغي تغيير بريد مدير الشركة ثم يطلب رابط استعادة على البريد
+        # القديم — أو يعطّل تصحيح بريده. الحارس نفسه الذي يحمي تصفير كلمة
+        # المرور وإيقاف الحساب، بلا حارس «آخر مدير»: الإلغاء لا يُنقص عددًا.
+        self._assert_admin_account_guard(user, verb="إلغاء تغيير بريده المعلّق", closing_account=False)
         try:
             cancelled = cancel_pending_email(user, actor=request.user)
         except EmailChangeError as exc:

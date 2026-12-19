@@ -8719,7 +8719,7 @@ def reverse_customer_receipt(receipt: CustomerReceipt, *, created_by=None) -> Cu
 
 
 @transaction.atomic
-def reverse_stock_adjustment(adjustment, *, user=None, reason=""):
+def reverse_stock_adjustment(adjustment, *, user=None, reason="", allow_count_session=False):
     """عكس تسوية/جرد مرحّلة بمستند عكسي مرتبط (M-089).
 
     - بند زيادة: تُخصم الطبقات التي أنشأها ترحيل الأصل بعينه (مصدر
@@ -8739,9 +8739,11 @@ def reverse_stock_adjustment(adjustment, *, user=None, reason=""):
         raise ValueError("التسوية معكوسة بالفعل.")
     if locked.status != StockAdjustment.Status.POSTED:
         raise ValueError("لا تُعكس إلا تسوية مرحّلة.")
-    if StockCountSession.objects.filter(adjustment=locked).exists():
+    if not allow_count_session and StockCountSession.objects.filter(adjustment=locked).exists():
         # جلسة الجرد تضبط أرصدة التشغيلات مباشرة أيضًا؛ عكس التسوية
-        # وحدها يتركها على المعدود — العكس من شاشة الجلسة.
+        # وحدها يتركها على المعدود — العكس من شاشة الجلسة. مسار عكس
+        # الجلسة نفسه يمر من هنا بـallow_count_session فيعكس التسوية
+        # وأرصدة التشغيلات معًا (كان يرفض نفسه: تناقض داخلي).
         raise ValueError("هذه التسوية ناتجة عن جلسة جرد — اعكس جلسة الجرد من شاشتها حتى ترجع أرصدة التشغيلات معها.")
     if StockAdjustment.objects.filter(reversal_of=locked).exists():
         raise ValueError("لهذه التسوية مستند عكس بالفعل — لا تُعكس مرتين.")
@@ -8937,7 +8939,12 @@ def reverse_count_session(session, *, user=None, reason=""):
         return session
     if adjustment.status == StockAdjustment.Status.REVERSED:
         raise ValueError("تسوية الجلسة معكوسة بالفعل — راجع الجلسة قبل العكس.")
-    reverse_stock_adjustment(adjustment, user=user, reason=f"عكس جلسة جرد {session.number}: {reason.strip()}")
+    reverse_stock_adjustment(
+        adjustment,
+        user=user,
+        reason=f"عكس جلسة جرد {session.number}: {reason.strip()}",
+        allow_count_session=True,
+    )
     # أرصدة التشغيلات: يُلغى أثر الجرد نفسه (المعدود − الدفتري) لا يُضبط
     # الرصيد على رقم مطلق — حركة استلام أو صرف بعد الاعتماد تبقى قائمة.
     for line in session.lines.select_related("batch").all():

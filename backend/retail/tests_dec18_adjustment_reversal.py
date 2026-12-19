@@ -205,7 +205,15 @@ class StockAdjustmentReversalTests(TestCase):
             Stock.objects.get(company=self.company, product=self.product, warehouse=second).quantity, Decimal("3")
         )
 
-    def test_duplicate_document_number_does_not_let_reversal_take_other_layers(self):
+    def test_reversal_only_takes_layers_tagged_with_its_own_document(self):
+        """كان بيقيس: رقم مستند مكرر لا يسمح للعكس بسحب طبقات مستند آخر.
+
+        بقى بيقيس: (أ) قاعدة البيانات تمنع تكرار الرقم أصلًا — فالحالة القديمة
+        لم تعد ممكنة؛ (ب) عكس مستند لا يسحب إلا الطبقات الموسومة بمعرّفه،
+        فطبقات مستند ثانٍ تبقى كما هي.
+        """
+        from django.db import IntegrityError, transaction
+
         receive_stock(
             company=self.company,
             branch=self.branch,
@@ -215,14 +223,18 @@ class StockAdjustmentReversalTests(TestCase):
             warehouse=self.warehouse,
             created_by=self.user,
         )
-        first = self._adjustment(Decimal("3"), Decimal("2"), "ADJ-DUP")
+        first = self._adjustment(Decimal("3"), Decimal("2"), "ADJ-DUP-1")
         post_stock_adjustment(first, created_by=self.user, warehouse=self.warehouse)
-        second = self._adjustment(Decimal("5"), Decimal("3"), "ADJ-DUP")
+        second = self._adjustment(Decimal("5"), Decimal("3"), "ADJ-DUP-2")
         post_stock_adjustment(second, created_by=self.user, warehouse=self.warehouse)
+
+        # (أ) الرقم المكرر مرفوض على مستوى القاعدة.
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            self._adjustment(Decimal("6"), Decimal("5"), "ADJ-DUP-1")
 
         reverse_stock_adjustment(first, user=self.user, reason="عكس الأول")
 
-        # الطبقات الموسومة بمعرّف التسوية الأولى فقط تُخصم؛ طبقة الثانية تبقى.
+        # (ب) طبقة المستند الثاني (٢) باقية، وطبقة الأول (١) اختفت.
         remaining = StockCostLayer.objects.filter(
             company=self.company, product=self.product, warehouse=self.warehouse, source_type="stock_adjustment"
         )

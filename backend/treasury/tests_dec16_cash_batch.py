@@ -130,8 +130,13 @@ class HistoricalBalanceAfterLaterReversalTests(_Base):
         self.assertEqual(available_balance_as_of(self.cash, datetime.date(2026, 1, 9)), Decimal("0"))
         self.assertEqual(available_balance_as_of(self.cash, self.today), Decimal("0"))
 
-    def test_future_dated_receipt_still_excluded(self):
-        self._receipt("700", self.today + datetime.timedelta(days=5))
+    def test_future_dated_receipt_is_refused_and_today_balance_unchanged(self):
+        # قاعدة ١٨ ديسمبر: لا حركة خزينة بتاريخ مستقبلي — تُرفض قبل الترحيل،
+        # فيبقى متاح اليوم والرصيد الدفتري صفرًا.
+        with self.assertRaises(ValueError):
+            self._receipt("700", self.today + datetime.timedelta(days=5))
+        self.cash.refresh_from_db()
+        self.assertEqual(self.cash.current_balance, Decimal("0.00"))
         self.assertEqual(available_balance_as_of(self.cash, self.today), Decimal("0"))
 
 

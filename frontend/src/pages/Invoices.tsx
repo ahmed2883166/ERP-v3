@@ -20,6 +20,7 @@ import {
   type Product,
   type ProductBatch,
   type TreasuryAccount,
+  type WarehouseOption,
 } from "../api";
 import { useAuth } from "../auth";
 import { useDefaultBranch } from "../hooks/useDefaultBranch";
@@ -142,6 +143,14 @@ export default function InvoicesPage() {
   const [printError, setPrintError] = useState<string | null>(null);
   // فاتورة رفض ترحيلها لتجاوز حد الائتمان — يظهر زر التجاوز الصريح.
   const [overLimitId, setOverLimitId] = useState<number | null>(null);
+  // ترحيل من مخزن محدد: نافذة اختيار المخزن بدل الصرف من الافتراضي حتمًا.
+  const [postFor, setPostFor] = useState<Invoice | null>(null);
+  const [postWarehouse, setPostWarehouse] = useState("");
+  const [posting, setPosting] = useState(false);
+  const warehouses = useLoad<WarehouseOption[]>(
+    () => apiGet<WarehouseOption[]>(`/warehouses/warehouses/?company=${companyId}`),
+    [companyId],
+  );
 
   // تاريخ الفاتورة: ظاهر بقيمة اليوم وقابل للتعديل (كان غير موجود
   // والشاشة تُرفض لأن الخادم يطلب invoice_date).
@@ -613,6 +622,33 @@ export default function InvoicesPage() {
       }
     } finally {
       setBusyId(null);
+    }
+  };
+
+  const openPostFrom = (inv: Invoice) => {
+    setPostFor(inv);
+    setPostWarehouse("");
+    setRowError(null);
+  };
+
+  const submitPostFrom = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!postFor) return;
+    setPosting(true);
+    setRowError(null);
+    try {
+      await apiPost(`/retail/invoices/${postFor.id}/post/`, {
+        warehouse: postWarehouse ? Number(postWarehouse) : null,
+      });
+      setPostFor(null);
+      await refresh();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "تعذّر الترحيل";
+      setRowError(msg);
+      if (msg.includes("حد الائتمان")) setOverLimitId(postFor.id);
+      setPostFor(null);
+    } finally {
+      setPosting(false);
     }
   };
 
@@ -1378,6 +1414,15 @@ export default function InvoicesPage() {
                                   تجاوز الحد والترحيل
                                 </Button>
                               )}
+                              {canPost &&
+                                (inv.status === "APPROVED" ||
+                                  (inv.status === "DRAFT" && !approvalRequired)) && (
+                                  <Button variant="outline-secondary" size="sm" type="button" disabled={busyId === inv.id} onClick={() => openPostFrom(inv)}
+                                    title="صرف المخزون من مخزن غير الافتراضي"
+                                  >
+                                    ترحيل من مخزن…
+                                  </Button>
+                                )}
                               </RowActions>
                             </td>
                           )}
@@ -1551,6 +1596,56 @@ export default function InvoicesPage() {
         </>
       )}
       {printError && <ErrorBox message={printError} />}
+      {postFor && (
+        <div className="erp-modal-backdrop" onClick={() => !posting && setPostFor(null)}>
+          <div
+            className="erp-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="post-invoice-title"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="erp-modal-head">
+              <div>
+                <h2 id="post-invoice-title">ترحيل الفاتورة {postFor.number ?? postFor.id}</h2>
+                <p className="muted small">
+                  اختر مخزن الصرف — الأرصدة تُخصم منه، وليس من المخزن الافتراضي للفرع.
+                </p>
+              </div>
+            </div>
+            <form className="form-col" onSubmit={submitPostFrom}>
+              <label className="field">
+                <span>مخزن الصرف</span>
+                <select value={postWarehouse} onChange={(e) => setPostWarehouse(e.target.value)}>
+                  <option value="">المخزن الافتراضي للفرع</option>
+                  {(warehouses.data ?? [])
+                    .filter(
+                      (w) =>
+                        w.is_active !== false &&
+                        !w.is_transit &&
+                        String(w.branch) === String(postFor.branch),
+                    )
+                    .map((w) => (
+                      <option key={w.id} value={String(w.id)}>
+                        {w.name}
+                        {w.is_default ? " (افتراضي)" : ""}
+                      </option>
+                    ))}
+                </select>
+              </label>
+              <ErrorBox message={rowError} />
+              <div className="erp-modal-actions">
+                <Button variant="primary" type="submit" disabled={posting}>
+                  {posting ? "جارٍ الترحيل…" : "ترحيل"}
+                </Button>
+                <Button variant="primary" type="button" disabled={posting} onClick={() => setPostFor(null)}>
+                  إلغاء
+                </Button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
       {printSheet && (
         <PrintPreview
           docType="sales_invoice"

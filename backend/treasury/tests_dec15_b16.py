@@ -1,8 +1,8 @@
-"""دفعة 16 — الحركة المؤرخة في المستقبل لا تغيّر رصيد اليوم.
+"""دفعة 16 — الحركة المؤرخة في المستقبل مرفوضة (قاعدة ١٨ ديسمبر).
 
-الرصيد المعروض للخزينة يُحسب على تاريخ <= اليوم: صرف مجدول الأسبوع القادم
-لا ينقص نقد اليوم، ولا يمنع صرفًا مشروعًا اليوم. والرقم المخزَّن (كل ما
-رُحّل) يبقى متاحًا في posted_balance لمرجع المطابقة الدفتري.
+كان الأصل هنا أن الصرف المجدول لا ينقص نقد اليوم ويظهر في posted_balance.
+بعد قاعدة ١٨ ديسمبر صار التاريخ المستقبلي مرفوضًا قبل الترحيل، فصار
+الاختبار يؤكد الرفض وبقاء الرصيدين (المعروض والمخزَّن) كما هما.
 """
 
 import datetime
@@ -66,13 +66,14 @@ class FutureDatedTreasuryTests(TestCase):
             confirm_negative_treasury=True,
         )
 
-    def test_future_payment_does_not_reduce_todays_balance(self):
+    def test_future_payment_is_refused_and_todays_balance_unchanged(self):
+        # قاعدة ١٨ ديسمبر: لا حركة خزينة بتاريخ مستقبلي — تُرفض قبل الترحيل،
+        # فلا تتغيّر لا النقود المعروضة ولا الرصيد المخزَّن.
         tomorrow = timezone.localdate() + datetime.timedelta(days=1)
-        self._pay(tomorrow)
+        with self.assertRaises(ValueError):
+            self._pay(tomorrow)
         self.cash.refresh_from_db()
-        # المخزَّن يشمل الحركة (مرجع المطابقة الدفتري)...
-        self.assertEqual(self.cash.current_balance, Decimal("600.00"))
-        # ...والرصيد المعروض على تاريخ اليوم لا.
+        self.assertEqual(self.cash.current_balance, Decimal("1000.00"))
         self.assertEqual(treasury_balance_as_of(self.cash), Decimal("1000.00"))
 
     def test_todays_payment_reduces_balance(self):
@@ -82,16 +83,19 @@ class FutureDatedTreasuryTests(TestCase):
 
     def test_api_returns_balance_as_of_today(self):
         tomorrow = timezone.localdate() + datetime.timedelta(days=1)
-        self._pay(tomorrow)
+        with self.assertRaises(ValueError):
+            self._pay(tomorrow)
         resp = self.client.get(f"/api/treasury/accounts/{self.cash.pk}/")
         self.assertEqual(resp.status_code, 200, resp.content)
+        # الحركة المستقبلية المرفوضة لا تظهر في أي من الرصيدين.
         self.assertEqual(Decimal(resp.data["current_balance"]), Decimal("1000.00"))
-        self.assertEqual(Decimal(resp.data["posted_balance"]), Decimal("600.00"))
+        self.assertEqual(Decimal(resp.data["posted_balance"]), Decimal("1000.00"))
 
-    def test_future_payment_does_not_block_todays_payment(self):
-        """صرف مستقبلي لا يستهلك رصيد اليوم: صرف اليوم يمرّ كاملًا."""
+    def test_refused_future_payment_does_not_block_todays_payment(self):
+        """صرف مستقبلي مرفوض لا يستهلك رصيد اليوم: صرف اليوم يمرّ كاملًا."""
         tomorrow = timezone.localdate() + datetime.timedelta(days=1)
-        self._pay(tomorrow, amount="900")
+        with self.assertRaises(ValueError):
+            self._pay(tomorrow, amount="900")
         self._pay(timezone.localdate(), amount="800")
         self.cash.refresh_from_db()
         self.assertEqual(treasury_balance_as_of(self.cash), Decimal("200.00"))

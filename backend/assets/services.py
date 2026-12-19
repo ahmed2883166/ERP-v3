@@ -28,6 +28,7 @@ from django.db.models import Q, Sum
 from django.utils import dateparse, timezone
 
 from core.clock import today as clock_today
+from core.posting_dates import assert_not_future
 
 from accounting.services import (
     effective_linked_journal_q,
@@ -1855,6 +1856,9 @@ def dispose_asset(asset: Asset, disposal_date, proceeds, treasury_account_id=Non
     earliest_start = min((start for *_rest, start in asset.units()), default=asset.depreciation_start_date)
     if disposal_date < earliest_start:
         raise ValueError("تاريخ الاستبعاد يسبق بداية الإهلاك.")
+    # استبعاد بتاريخ مستقبلي كان يُرحّل إهلاكًا جزئيًا وقيد بيع ويغلق الأصل
+    # اليوم كله: حدث لم يقع بعد يقلب قيمة دفترية وأرباحًا وخسائر الآن.
+    disposal_date = assert_not_future(disposal_date, label="تاريخ الاستبعاد", today=clock_today())
     # قسط الشهر نفسه (أو شهر لاحق) رُحّل كاملًا: يُعكس أولًا حتى يُحتسب
     # المستحق حتى تاريخ الاستبعاد بدقة.
     _reverse_installments_after(asset, disposal_date, user=user)

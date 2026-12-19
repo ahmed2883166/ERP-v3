@@ -352,6 +352,9 @@ class HrBranchScopeTests(TestCase):
 
     def test_company_level_user_creates_in_any_branch(self):
         bodies = self._create_bodies(self.other_emp)
+        # حارس M-054 يرفض عقدًا متداخلًا براتب مختلف قبل فحص الفرع،
+        # فنوحّد الراتب مع عقد setUp عشان الاختبار يقيس الفرع وحده.
+        bodies["employee-contracts"]["salary"] = "12000"
         # تسوية نهاية الخدمة أُنشئت أصلًا في setUp كمدير بترويسة الفرع الثاني
         # (تسوية واحدة لكل موظف)، فإعادة إنشائها تُرفض لتكرارها لا للفرع.
         bodies.pop("eos-settlements")

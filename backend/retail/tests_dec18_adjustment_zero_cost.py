@@ -82,9 +82,17 @@ class AdjustmentZeroCostGainTests(TestCase):
         adjustment = StockAdjustment.objects.get(pk=response.data["id"])
         self.assertEqual(adjustment.lines.get().unit_cost, Decimal("7.1250"))
         post_stock_adjustment(adjustment, created_by=self.user)
+        # المحرك بيفصل الوحدة الأخيرة في طبقة تانية عمدًا ليطابق مدين 1200
+        # بالقرش (٤×7.1250 + ١×7.1300 = 35.63)، فالثابت الصح مجموع الطبقات
+        # مش طبقة واحدة. لو استلام واحد عمل طبقتين بكمية ٥ لكل واحدة، ده اللي
+        # هيوقّع التست — وهو العيب الحقيقي اللي بنحرسه.
+        layers = list(StockCostLayer.objects.filter(company=self.company, product=self.product))
+        self.assertEqual(sum((layer.quantity for layer in layers), Decimal("0")), Decimal("5"))
         self.assertEqual(
-            StockCostLayer.objects.get(company=self.company, product=self.product).unit_cost, Decimal("7.1250")
+            sum((layer.quantity * layer.unit_cost for layer in layers), Decimal("0")).quantize(Decimal("0.01")),
+            Decimal("35.63"),
         )
+        self.assertIn(Decimal("7.1250"), [layer.unit_cost for layer in layers])
 
     def test_negative_explicit_cost_is_rejected_on_create(self):
         client = APIClient()

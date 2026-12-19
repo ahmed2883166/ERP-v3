@@ -157,6 +157,10 @@ def renew_contract(contract_id, *, start_date=None, price=None, end_date=None, a
         company=contract.company,
         branch=contract.branch,
         customer=contract.customer,
+        # عملة العقد تورَّث: تجديد عقد بالدولار كان يولّد عقدًا بلا عملة،
+        # فتعود فاتورة الدورة إلى عملة الشركة بسعر يوم الفوترة — نفس العيب
+        # الذي أغلقه MH-096 على العقد الأصلي، يعود من باب التجديد.
+        currency=contract.currency,
         title=contract.title,
         service_type=contract.service_type,
         category=contract.category,

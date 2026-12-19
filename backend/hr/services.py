@@ -3527,12 +3527,22 @@ def leave_policy_for(company):
     """سياسة الإجازات للشركة (تُنشأ بالافتراضيات عند الحاجة)."""
     from .models import LeavePolicy
 
-    policy, _ = LeavePolicy.objects.get_or_create(
-        company=company,
-        # الترحيل مطفأ افتراضيًا، ويبدأ من سنة إنشاء السياسة عند تفعيله —
-        # لا لفّ من سنة تعيين الموظفين القدامى (M-057).
-        defaults={"carryover_max_days": Decimal("0"), "carryover_start_year": clock_today().year},
-    )
+    # الترحيل مطفأ افتراضيًا، ويبدأ من سنة إنشاء السياسة عند تفعيله —
+    # لا لفّ من سنة تعيين الموظفين القدامى (M-057).
+    defaults = {"carryover_max_days": Decimal("0"), "carryover_start_year": clock_today().year}
+    if getattr(company, "country", "") == "SA":
+        # HR-12: نظام العمل السعودي م109 — ٢١ يومًا، وتصبح ٣٠ بعد خمس
+        # سنوات خدمة بلا شرط سن. افتراضيات النموذج مصرية (١٠ سنوات أو
+        # سن ٥٠)، فشركة سعودية جديدة كانت تُنشأ بعتبة ١٠ سنوات فلا تصل
+        # إلى ٣٠ يومًا في موعدها القانوني.
+        defaults.update(
+            {
+                "long_service_years": 5,
+                "long_service_age": 0,
+                "long_service_annual_days": Decimal("30"),
+            }
+        )
+    policy, _ = LeavePolicy.objects.get_or_create(company=company, defaults=defaults)
     return policy
 
 

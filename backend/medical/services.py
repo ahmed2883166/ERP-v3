@@ -562,7 +562,9 @@ def dispense_prescription(prescription_id, *, company, actor=None) -> Prescripti
 )
 def record_lab_result(order_id, result_text, attachment_ref="", *, company, actor=None) -> LabOrder:
     order = LabOrder.objects.select_for_update().get(pk=order_id, company=company)
-    if order.status != LabOrder.Status.ORDERED:
+    # التصحيح قبل الفوترة مسموح: النتيجة تُقرأ وتُصحَّح، والقيد في التدقيق
+    # يحفظ القيمتين. بعد الفوترة يُرفض أدناه (M-078).
+    if order.status not in (LabOrder.Status.ORDERED, LabOrder.Status.RESULT_READY):
         raise ValueError("لا يمكن تسجيل نتيجة لفحص في هذه الحالة.")
     # الفاتورة تلتقط الفحوصات ذات النتيجة وقت إنشائها فقط؛ نتيجة تُسجَّل بعد
     # وجود فاتورة غير معكوسة لا تدخلها أبدًا — إيراد/تكلفة يضيع بصمت.

@@ -432,6 +432,19 @@ class LabOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeria
             for field in ("price", "kind", "test_name"):
                 if field in attrs and attrs[field] != getattr(instance, field):
                     raise serializers.ValidationError({field: "بيانات طلب الفحص مجمدة بعد صدور النتيجة أو فوترته."})
+        # M-078: نتيجة الفحص لا تُعدَّل بعد فوترة الزيارة. كانت قابلة للتعديل
+        # بحفظ النموذج مباشرة بعد ترحيل الفاتورة، فتتغير النتيجة التي بُنيت
+        # عليها الفاتورة والمطالبة والاعتماد الطبي تحت مستند مالي صادر.
+        # التصحيح قبل الفوترة يمرّ من إجراء تسجيل النتيجة المسجَّل في التدقيق.
+        visit_invoiced = hasattr(instance.visit, "invoice") and (
+            instance.visit.invoice.status != VisitInvoice.Status.REVERSED
+        )
+        if visit_invoiced:
+            for field in ("result_text", "attachment_ref"):
+                if field in attrs and (attrs[field] or "").strip() != (getattr(instance, field) or "").strip():
+                    raise serializers.ValidationError(
+                        {field: "نتيجة الفحص لا تُعدَّل بعد فوترة الزيارة — اعكس الفاتورة وأعد إصدارها."}
+                    )
         return attrs
 
 

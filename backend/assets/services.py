@@ -4717,6 +4717,13 @@ def reverse_asset_adjustment(adjustment, *, user=None, reason="", event_date=Non
     adjustment = AssetAdjustment.objects.select_for_update().select_related("asset").get(pk=adjustment.pk)
     if adjustment.journal_entry_id is None:
         raise ValueError("التعديل بلا قيد — لا شيء يُعكس.")
+    # الأصل المستبعد أو الملغى لا يُعدَّل: قيوده أُقفلت بالاستبعاد، وعكس
+    # تعديله بعد ذلك يحرّك حسابات أصل خارج الدفاتر.
+    if adjustment.asset.status != Asset.Status.ACTIVE:
+        raise ValueError(
+            f"الأصل {adjustment.asset.code} حالته {adjustment.asset.get_status_display()} — "
+            "لا يُعكس تعديله قبل معالجة حالة الأصل."
+        )
     if adjustment.reversals.filter(status=AssetAdjustmentReversal.Status.POSTED).exists():
         raise ValueError("هذا التعديل معكوس بالفعل — لا يُعكس مرتين.")
     if event_date is None:

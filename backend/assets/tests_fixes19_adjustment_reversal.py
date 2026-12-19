@@ -156,3 +156,11 @@ class AdjustmentReversalTests(TestCase):
         self.assertEqual(ok.data["kind"], adjustment.kind)
         self.assertEqual(AssetAdjustmentReversal.objects.filter(adjustment=adjustment).count(), 1)
         self.assertTrue(AssetAdjustment.objects.filter(pk=adjustment.pk).exists())
+
+    def test_disposed_asset_adjustment_cannot_be_reversed(self):
+        """أصل مستبعد: تعديله لا يُعكس — الاستبعاد أقفل الدفاتر."""
+        adjustment = record_revaluation(self.asset, Decimal("150000"), self.today, user=self.user)
+        Asset.objects.filter(pk=self.asset.pk).update(status=Asset.Status.DISPOSED)
+        with self.assertRaisesMessage(ValueError, "قبل معالجة حالة الأصل"):
+            reverse_asset_adjustment(adjustment, user=self.user, reason="خطأ")
+        self.assertFalse(AssetAdjustmentReversal.objects.filter(adjustment=adjustment).exists())

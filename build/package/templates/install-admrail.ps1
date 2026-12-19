@@ -74,7 +74,8 @@ function ConvertTo-AnswerValue {
         $first = $clean.Substring(0, 1)
         $last = $clean.Substring($clean.Length - 1, 1)
         if (($first -eq '"' -and $last -eq '"') -or ($first -eq "'" -and $last -eq "'")) {
-            $clean = $clean.Substring(1, $clean.Length - 2).Trim()
+            # BOM جوه التنصيص بيفضل بعد الفك، فبيتنضّف تاني هنا.
+            $clean = $clean.Substring(1, $clean.Length - 2).TrimStart([char]0xFEFF).Trim()
         } else {
             break
         }
@@ -141,8 +142,13 @@ try {
     # التنضيف لوحدها بتشيل الأثر اللي بندوّر عليه أصلًا.
     $AdminPasswordRaw = [string]$AdminPassword
     $AdminPassword = ConvertTo-AnswerValue $AdminPassword
+    # المقارنة Ordinal إجبارية — لا تبسّطها إلى -ne. مقارنة PowerShell الثقافية
+    # بتعتبر U+FEFF حرفًا مُهمَلًا، فـ"X" -ne "\uFEFFX" بترجع False، وحالة الـBOM
+    # بالظبط هي اللي بنطاردها من أول الليل: كانت هتعدّي بصمت.
+    $passwordDiffers = -not [string]::Equals($AdminPasswordRaw, $AdminPassword, [System.StringComparison]::Ordinal)
     Say ("كلمة السر — قبل التنضيف: " + (Get-PasswordFingerprint $AdminPasswordRaw))
     Say ("كلمة السر — بعد التنضيف: " + (Get-PasswordFingerprint $AdminPassword))
+    if ($passwordDiffers) { Say "تنبيه: التنضيف غيّر كلمة السر — راجع الأعلام فوق." }
     $AdminEmail = ConvertTo-AnswerValue $AdminEmail
     $CompanyName = ConvertTo-AnswerValue $CompanyName
     $Activities = ConvertTo-AnswerValue $Activities

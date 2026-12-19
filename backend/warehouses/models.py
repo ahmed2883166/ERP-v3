@@ -18,6 +18,7 @@ from core.models import NumberedDocumentMixin
 from decimal import Decimal
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.db import models
 
 MONEY = {"max_digits": 14, "decimal_places": 2}
@@ -204,6 +205,20 @@ class WarehouseTransfer(NumberedDocumentMixin, models.Model):
         verbose_name="أنشأها",
     )
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    def clean(self):
+        super().clean()
+        # M-109: المخزن العابر محطة عبور لا مخزن وجهة — التحويل إليه
+        # يحبس المخزون في محطة لا يخرج منها تحويل عادي (لا مصدر لها).
+        if self.from_warehouse_id and self.to_warehouse_id:
+            if self.from_warehouse_id == self.to_warehouse_id:
+                raise ValidationError({"to_warehouse": "مخزن المصدر والوجهة هما نفس المخزن."})
+            if self.to_warehouse.is_transit:
+                raise ValidationError(
+                    {
+                        "to_warehouse": "المخزن العابر محطة عبور ولا يصلح وجهة تحويل — اختر مخزنًا فعليًا في فرع الوجهة.",
+                    }
+                )
 
     class Meta:
         verbose_name = "تحويل مخازن"

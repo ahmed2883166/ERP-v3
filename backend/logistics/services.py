@@ -1678,7 +1678,10 @@ def _post_owner_advance_atomic(advance_id, *, company, actor=None, checked_amoun
 
 
 def issue_owner_advance(*, company, branch, owner, amount, advance_date, treasury_account, notes="", actor=None):
-    """إصدار دفعة مقدمة في خطوة واحدة — مسودة ثم ترحيل بنفس الحارس."""
+    """إصدار دفعة مقدمة في خطوة واحدة — مسودة ثم ترحيل بنفس الحارس.
+
+    البوابة خارج المعاملة، والمسودة المرفوضة تُحذف في معاملة مستقلة.
+    """
     draft = create_owner_advance_draft(
         company=company,
         branch=branch,
@@ -1689,7 +1692,11 @@ def issue_owner_advance(*, company, branch, owner, amount, advance_date, treasur
         notes=notes,
         actor=actor,
     )
-    return post_owner_advance(draft.pk, company=company, actor=actor)
+    try:
+        return post_owner_advance(draft.pk, company=company, actor=actor)
+    except Exception:
+        _discard_rejected_draft(OwnerAdvance, draft.pk)
+        raise
 
 
 @transaction.atomic
@@ -2248,6 +2255,13 @@ def _post_insurance_release_atomic(release_id, *, company, actor=None, checked_a
         raise ValueError("مستند صرف التأمين مرحّل بالفعل — لا يُرحَّل مرتين.")
     if checked_amount is not None and money(release.amount) != money(checked_amount):
         raise ValueError("مبلغ المسودة تغيّر بعد فحص البوابة — أعد الترحيل ليُفحص المبلغ النهائي.")
+    # الفحص عند إنشاء المسودة لا يكفي: مسودتان متزامنتان تمرّان معًا لأن
+    # المسودة لا تستهلك الرصيد. القفل وإعادة الفحص هنا (داخل معاملة الترحيل)
+    # هما ما يمنع صرفًا يتجاوز الرصيد تحت التزامن — RISK-013.
+    owner = _lock_owner(release.owner_id, company)
+    balance = insurance_balance(owner, company)
+    if money(release.amount) > balance:
+        raise ValueError(f"رصيد التأمين/الادخار ({balance}) لا يكفي للصرف ({release.amount}).")
     # تحت الحد لا اعتماد فلا فصل أدوار مطلوب (نفس قاعدة الدفعة المقدمة).
     release.treasury_transaction = post_treasury_transaction(
         company=company,
@@ -2266,7 +2280,11 @@ def _post_insurance_release_atomic(release_id, *, company, actor=None, checked_a
 
 
 def release_insurance(*, company, branch, owner, amount, release_date, treasury_account, notes="", actor=None):
-    """صرف تأمين/ادخار في خطوة واحدة — مسودة ثم ترحيل بنفس الحارس."""
+    """صرف تأمين/ادخار في خطوة واحدة — مسودة ثم ترحيل بنفس الحارس.
+
+    البوابة تبقى خارج أي معاملة (أثر الرفض يُكتب في سجل التدقيق ولا يتراجع)،
+    والمسودة تُحذف في معاملة مستقلة عند رفض الترحيل فلا تبقى معلّقة.
+    """
     draft = create_insurance_release_draft(
         company=company,
         branch=branch,
@@ -2277,7 +2295,20 @@ def release_insurance(*, company, branch, owner, amount, release_date, treasury_
         notes=notes,
         actor=actor,
     )
-    return post_insurance_release(draft.pk, company=company, actor=actor)
+    try:
+        return post_insurance_release(draft.pk, company=company, actor=actor)
+    except Exception:
+        _discard_rejected_draft(InsuranceRelease, draft.pk)
+        raise
+
+
+def _discard_rejected_draft(model, pk):
+    """حذف مسودة رُفض ترحيلها — معاملة مستقلة بعد تثبّت أثر قرار البوابة."""
+    try:
+        with transaction.atomic():
+            model.objects.filter(pk=pk, status=model.Status.DRAFT).delete()
+    except Exception:  # noqa: BLE001 — التنظيف لا يحجب خطأ الرفض الأصلي
+        pass
 
 
 @transaction.atomic

@@ -6417,10 +6417,21 @@ def z_report(*, company, branch, report_date):
             bank_total += pay.amount
     returns_total = sum((r.total for r in returns), Decimal("0"))
     returns_count = returns.count()
+
     # مرتجع على حساب بنكي لا يخفض نقدية الدرج.
+    # النقد الخارج فعلًا هو `refund_cash_amount` (بعد خصم المنبع وأي جزء
+    # ردّه على الذمة) لا إجمالي المرتجع: مرتجع ١٠٠٠ عليه خصم منبع ١٪ يخرج
+    # من الدرج ٩٩٠، وخصم ١٠٠٠ كان يخلق عجزًا وهميًا ١٠ في الوردية وفي Z.
+    # السجلات القديمة (NULL) تبقى على السلوك التاريخي (total) — لا إعادة
+    # حساب رجعية لورديات مقفولة.
+    def _cash_out(row):
+        if row.refund_cash_amount is not None:
+            return Decimal(str(row.refund_cash_amount))
+        return row.total
+
     cash_returns = sum(
         (
-            r.total
+            _cash_out(r)
             for r in returns.select_related("treasury_account")
             if r.treasury_account_id is not None and r.treasury_account.kind == "CASH"
         ),
@@ -6521,7 +6532,10 @@ def close_pos_session(session: PosSession, *, counted_cash, closed_by=None, bran
     # التالية ينتمي للتالية، والمرتجع بلا قيد (بيانات قديمة) يُقاس بإنشائه.
     cash_returns = sum(
         (
-            r.total
+            # النقد الخارج فعلًا لا إجمالي المرتجع: خصم المنبع (أو أي جزء
+            # رُدّ على الذمة) لم يخرج من الدرج، وخصمه كان يخلق عجزًا وهميًا.
+            # القديم (NULL) يبقى على total بلا إعادة حساب رجعية.
+            (Decimal(str(r.refund_cash_amount)) if r.refund_cash_amount is not None else r.total)
             for r in SalesReturn.objects.filter(
                 company=session.company,
                 branch=session.branch,

@@ -20,7 +20,8 @@ class TotalUnitsNullTests(AssetsTestBase):
         payload = {
             "branch": self.branch.id,
             "category": self._category().id,
-            "name_ar": "معدة اختبار",
+            # الاسم مولّد من شجرة التصنيفات وصار للقراءة فقط (١٩ ديسمبر):
+            # إرساله كان يردّ 400 قبل أي فحص آخر.
             "acquisition_date": str(ACQUISITION_DATE),
             "original_cost": "120000",
             "salvage_value": "0",
@@ -67,7 +68,7 @@ class TotalUnitsNullTests(AssetsTestBase):
         self.assertEqual(resp.status_code, 201, resp.content)
         patched = self.client.patch(
             f"/api/assets/assets/{resp.data['id']}/?company={self.company.id}",
-            {"name_ar": "اسم جديد"},
+            {"salvage_value": "750"},
             format="json",
         )
         self.assertEqual(patched.status_code, 200, patched.content)
@@ -80,7 +81,7 @@ class TotalUnitsNullTests(AssetsTestBase):
         Asset.objects.filter(pk=resp.data["id"]).update(total_units=Decimal("0"))
         patched = self.client.patch(
             f"/api/assets/assets/{resp.data['id']}/?company={self.company.id}",
-            {"name_ar": "اسم جديد", "depreciation_method": Asset.Method.UNITS_OF_PRODUCTION},
+            {"salvage_value": "500", "depreciation_method": Asset.Method.UNITS_OF_PRODUCTION},
             format="json",
         )
         self.assertEqual(patched.status_code, 200, patched.content)

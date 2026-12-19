@@ -84,11 +84,16 @@ class ClosingTests(TestCase):
         fy, entry = close_fiscal_year(self.company, self.fy24, user=self.user)
         self.assertTrue(fy.is_closed)
         self.assertIsNotNone(entry)
-        self.assertEqual(entry.lines.count(), 4)
+        # ٣ سطور لا ٤: سطر الأرباح المرحلة (3200) صار سطرًا واحدًا لكل فرع
+        # بدل سطر لكل حساب نتيجة (L-001، ١٩ ديسمبر) — نفس الأرصدة بلا تكرار.
+        self.assertEqual(entry.lines.count(), 3)
         debit = sum((l.debit for l in entry.lines.all()), Decimal("0"))
         credit = sum((l.credit for l in entry.lines.all()), Decimal("0"))
         self.assertEqual(debit, credit)  # قيد متوازن
-        self.assertEqual(debit, Decimal("1400"))  # 1000 إيراد + 400 مصروف
+        # سطر 3200 صار صافيًا واحدًا (L-001، ١٩ ديسمبر): 400 مدين المصروف
+        # و1000 دائن الإيراد يتقاصّان في 600 دائن، فإجمالي المدين 1000
+        # (إقفال الإيراد) لا 1400 — القيد متوازن والأرصدة كما هي.
+        self.assertEqual(debit, Decimal("1000"))
         tb = self._tb(2024)
         self.assertEqual(tb.get("4000", Decimal("0")), Decimal("0"))
         self.assertEqual(tb.get("6000", Decimal("0")), Decimal("0"))
@@ -131,7 +136,14 @@ class ClosingTests(TestCase):
         debit = sum((line.debit for line in entry.lines.all()), Decimal("0"))
         credit = sum((line.credit for line in entry.lines.all()), Decimal("0"))
         self.assertEqual(debit, credit)
-        self.assertEqual(debit, Decimal("800"))
+        # سطر الأرباح المرحلة صار صافيًا واحدًا لكل فرع (L-001، ١٩ ديسمبر):
+        # ٣٠٠ مدين على الإيراد و٥٠٠ دائن على المصروف يتقاصّان في سطر 3200،
+        # فإجمالي المدين ٥٠٠ لا ٨٠٠ — القيد متوازن والأرصدة كما هي.
+        self.assertEqual(debit, Decimal("500"))
+        retained_lines = [line for line in entry.lines.all() if line.account.code == "3200"]
+        self.assertEqual(len(retained_lines), 1)
+        self.assertEqual(retained_lines[0].credit, Decimal("200"))
+        self.assertEqual(retained_lines[0].debit, Decimal("0"))
         tb = self._tb(2024)
         self.assertEqual(tb.get("4000", Decimal("0")), Decimal("0"))
         self.assertEqual(tb.get("6000", Decimal("0")), Decimal("0"))

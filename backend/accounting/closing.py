@@ -755,11 +755,31 @@ def close_fiscal_year(company, fiscal_year, *, user=None, allow_early_close=Fals
     if rows:
         retained = get_or_create_account(company, RETAINED_EARNINGS_CODE)
         lines = []
+        # سطر الأرباح المرحلة يُجمَّع لكل فرع مرة واحدة (L-001): كان يُكرَّر
+        # لكل حساب نتيجة، فيخرج قيد الإقفال بعشرات السطور على 3200 لنفس الفرع
+        # ويصعب قراءته ومطابقته. التجميع لا يغيّر أي رصيد — نفس المدين
+        # والدائن مجموعًا.
+        retained_by_branch = {}
         for row in rows:
             account = row["code"]
             debit, credit = _closing_sides(row)
             lines.append({"account": account, "debit": debit, "credit": credit, "branch": row["branch_id"]})
-            lines.append({"account": retained, "debit": credit, "credit": debit, "branch": row["branch_id"]})
+            bucket = retained_by_branch.setdefault(row["branch_id"], [Decimal("0"), Decimal("0")])
+            bucket[0] += Decimal(credit)
+            bucket[1] += Decimal(debit)
+        for branch_id, (debit, credit) in retained_by_branch.items():
+            # صافي الفرع في اتجاه واحد: السطر لا يكون مدينًا ودائنًا معًا.
+            net = debit - credit
+            if net == 0:
+                continue
+            lines.append(
+                {
+                    "account": retained,
+                    "debit": net if net > 0 else Decimal("0"),
+                    "credit": -net if net < 0 else Decimal("0"),
+                    "branch": branch_id,
+                }
+            )
         entry = post_journal(
             company=company,
             entry_date=fiscal_year.end_date,

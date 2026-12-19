@@ -425,6 +425,11 @@ class VisitInvoice(NumberedDocumentMixin, models.Model):
         decimal_places=2,
         default=Decimal("0"),
     )
+    # M-077: شركة التأمين ووثيقتها وقت الفاتورة. المطالبة كانت تلتقطهما من
+    # ملف المريض لحظة التقديم، فلو تغيّر تأمين المريض بين الفاتورة والتقديم
+    # حملت المطالبة شركة أخرى غير التي حُسبت بها حصة التأمين.
+    insurance_company = models.CharField("شركة التأمين وقت الفاتورة", max_length=128, blank=True)
+    insurance_policy_number = models.CharField("رقم وثيقة التأمين وقت الفاتورة", max_length=64, blank=True)
     adjustments_total = models.DecimalField("صافي الإضافات والخصومات", **MONEY, default=Decimal("0"))
     tax_total = models.DecimalField("ضريبة البنود المرنة", **MONEY, default=Decimal("0"))
     total_amount = models.DecimalField("الإجمالي", **MONEY, default=Decimal("0"))

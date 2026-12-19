@@ -871,6 +871,10 @@ def post_visit_invoice(invoice_id, *, company, actor=None) -> VisitInvoice:
     assign_number(invoice, "medical_invoice_counter", "MINV")
     patient = invoice.visit.patient
     pct = patient.insurance_coverage_pct or Decimal("0")
+    # لقطة التأمين وقت الفاتورة (M-077): المطالبة تُقدَّم لاحقًا، وقد يتغيّر
+    # تأمين المريض في الفترة بينهما.
+    insurance_company = (patient.insurance_company or "").strip()
+    insurance_policy_number = (patient.insurance_policy_number or "").strip()
     if pct < 0 or pct > 100:
         raise ValueError("نسبة تغطية التأمين يجب أن تكون بين 0 و 100.")
     insurance_share = _money(total * pct / Decimal("100"))
@@ -915,6 +919,8 @@ def post_visit_invoice(invoice_id, *, company, actor=None) -> VisitInvoice:
     invoice.patient_share = patient_share
     invoice.insurance_share = insurance_share
     invoice.insurance_coverage_pct = pct
+    invoice.insurance_company = insurance_company
+    invoice.insurance_policy_number = insurance_policy_number
     invoice.journal_entry = entry
     invoice.status = VisitInvoice.Status.POSTED
     invoice.save(
@@ -926,6 +932,8 @@ def post_visit_invoice(invoice_id, *, company, actor=None) -> VisitInvoice:
             "patient_share",
             "insurance_share",
             "insurance_coverage_pct",
+            "insurance_company",
+            "insurance_policy_number",
             "journal_entry",
             "status",
         )
@@ -1298,8 +1306,10 @@ def submit_insurance_claim(invoice_id, *, company, actor=None) -> InsuranceClaim
             company=invoice.company,
             invoice=invoice,
             number=_next_number(invoice.company, "insurance_claim_counter", "CLM"),
-            insurance_company=patient.insurance_company,
-            policy_number=patient.insurance_policy_number,
+            # لقطة الفاتورة أولًا (M-077)، وملف المريض للفواتير القديمة التي
+            # سُجّلت قبل وجود اللقطة.
+            insurance_company=invoice.insurance_company or patient.insurance_company,
+            policy_number=invoice.insurance_policy_number or patient.insurance_policy_number,
             created_by=actor,
         )
     claim.claimed_amount = invoice.insurance_share

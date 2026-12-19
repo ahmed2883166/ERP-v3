@@ -11,6 +11,7 @@ from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from audit.services import log_action
 from core.list_filters import filter_by_date_range, filter_by_status
 from core.permissions import BranchScopedMixin, CompanyScopedMixin, branch_from_request, write_branch_from_request
 from hr.models import Employee
@@ -227,6 +228,59 @@ class ServiceOrderViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
 
     def perform_create(self, serializer):
         serializer.save(company=self.get_company(), created_by=self.request.user)
+
+    def perform_update(self, serializer):
+        """تعديل أمر شغل — مع أثر لِما يغيّر الفوترة أو المسؤولية.
+
+        الفني و«خارج نطاق الاشتراك» يغيّران من يُحمَّل عليه العمل وهل يُفوتر،
+        وهما كانا يمرّان بعد الإنجاز بلا أي أثر في سجل التدقيق: شاشة تقول
+        فنيًا والسجل يقول غيره، أو أمر صار «خارج النطاق» بعد تنفيذه فيُفوتر
+        مرتين (مرة داخل الاشتراك ومرة فوقه). التغيير يبقى مسموحًا (تصحيح
+        بشري وارد) لكن يُسجَّل من غيّره ومن ماذا إلى ماذا (L-042).
+        """
+        order = serializer.instance
+        before = {
+            "technician": order.technician_id,
+            "bill_outside_subscription": order.bill_outside_subscription,
+            "status": order.status,
+        }
+        saved = serializer.save()
+        changes = {}
+        if saved.technician_id != before["technician"]:
+            changes["technician"] = {"from": before["technician"], "to": saved.technician_id}
+        if saved.bill_outside_subscription != before["bill_outside_subscription"]:
+            changes["bill_outside_subscription"] = {
+                "from": before["bill_outside_subscription"],
+                "to": saved.bill_outside_subscription,
+            }
+        if not changes:
+            return
+        # الأثر مطلوب لما بعد التنفيذ خصوصًا (تغيير يمس الفوترة أو المسؤولية
+        # بعد أن صار للأمر رقم وقيمة)؛ قبله التعديل جزء من إعداد الأمر.
+        if before["status"] not in (ServiceOrder.Status.DONE, ServiceOrder.Status.INVOICED):
+            return
+        if "technician" in changes:
+            log_action(
+                user=self.request.user,
+                company=saved.company,
+                action="update",
+                resource_type="service_order",
+                object_id=saved.pk,
+                label=saved.title,
+                details={"event": "technician_change", **changes["technician"]},
+                document=saved,
+            )
+        if "bill_outside_subscription" in changes:
+            log_action(
+                user=self.request.user,
+                company=saved.company,
+                action="update",
+                resource_type="service_order",
+                object_id=saved.pk,
+                label=saved.title,
+                details={"event": "billing_scope_change", **changes["bill_outside_subscription"]},
+                document=saved,
+            )
 
     def perform_destroy(self, instance):
         if instance.status != ServiceOrder.Status.DRAFT or instance.materials.filter(consumed=True).exists():

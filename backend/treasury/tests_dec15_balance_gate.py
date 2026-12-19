@@ -305,8 +305,23 @@ class SalesReturnRefundGateTests(TestCase):
         self.assertEqual(self.cash.current_balance, Decimal("300"))
 
     def test_cash_refund_covered_by_collected_but_box_goes_negative_needs_confirmation(self):
-        """نقد محصَّل 1,500 وصندوق 1,000 ورد 1,200 ⇒ البوابة الثانية تطلب تأكيدًا."""
-        ret = self._cash_invoice_and_return(collected_cash="1500", box_balance="1000")
+        """نقد محصَّل 1,500، وصرف 1,000 من الصندوق، ورد 1,200 ⇒ البوابة الثانية تطلب تأكيدًا.
+
+        الرصيد بيتقرأ من الدفتر لا من ``current_balance``، فالصندوق بينزل
+        بترحيل صرف حقيقي مش بتعديل حقل.
+        """
+        ret = self._cash_invoice_and_return(collected_cash="1500", box_balance="1500")
+        post_treasury_transaction(
+            company=self.company,
+            treasury_account=self.cash,
+            kind="PAYMENT",
+            amount=Decimal("1000"),
+            transaction_date=self.today,
+            description="صرف نقدي",
+            created_by=self.user,
+        )
+        self.cash.refresh_from_db()
+        self.assertEqual(self.cash.current_balance, Decimal("500"))
         with self.assertRaises(NegativeTreasuryConfirmationRequired):
             post_sales_return(ret, created_by=self.user)
         ret.refresh_from_db()

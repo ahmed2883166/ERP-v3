@@ -18,8 +18,11 @@
 """
 
 import json
+import os
+import tempfile
 import zipfile
 from hashlib import sha256
+from pathlib import Path
 
 from django.apps import apps
 from django.contrib.auth.hashers import make_password
@@ -37,7 +40,6 @@ from .company_export import (
     MANIFEST_NAME,
     CompanyBackupError,
     manifest_checksum_ok,
-    sha256_file,
     trial_balance,
 )
 
@@ -257,10 +259,26 @@ def _unique_username(username, company_id):
 # ------------------------------------------------------------- الاسترجاع
 
 
-def confirmation_code(path, target_id, today=None):
-    """رمز تأكيد الاستبدال — يُشتق من الملف والشركة واليوم."""
+def confirmation_code(path, target_id, today=None, *, password=None):
+    """رمز تأكيد الاستبدال — يُشتق من **محتوى** الحزمة والشركة واليوم.
+
+    الحزمة المشفرة تُفك قبل الحساب، فرمز المشغّل ورمز الاسترجاع يُحسبان من
+    نفس المحتوى (وإلا اختلفا لأن الملف المشفر يتغيّر مع كل تصدير).
+    """
+    from . import export_crypto
+
+    path = Path(path)
+    data = path.read_bytes()
+    if export_crypto.is_encrypted(data[: len(export_crypto.MAGIC)]):
+        if not password:
+            raise CompanyBackupError("الحزمة مشفّرة — كلمة السر مطلوبة لحساب رمز التأكيد.")
+        try:
+            data = export_crypto.decrypt_bytes(data, password)
+        except export_crypto.ExportCryptoError as exc:
+            raise CompanyBackupError(str(exc)) from exc
+    file_digest = sha256(data).hexdigest()
     day = (today or timezone.localdate()).isoformat()
-    return sha256(f"{sha256_file(path)}:{target_id}:{day}".encode("utf-8")).hexdigest()[:8].upper()
+    return sha256(f"{file_digest}:{target_id}:{day}".encode("utf-8")).hexdigest()[:8].upper()
 
 
 def posted_entries_count(company):
@@ -365,13 +383,15 @@ def restore_company(
     force_posted=False,
     actor=None,
     dry_run=False,
+    password=None,
 ):
     """استرجاع نسخة شركة. يعيد تقريرًا: الشركة الهدف، الأعداد، الميزان.
 
     `target`: None أو "new" = شركة جديدة؛ وإلا معرّف/اسم شركة قائمة (مع
     `replace`). أي استبدال يحتاج `confirm` = رمز `confirmation_code`.
     """
-    package = BackupPackage(path)
+    plain_path, temporary = open_encrypted(path, password)
+    package = BackupPackage(plain_path)
     try:
         return _restore(
             package,
@@ -384,6 +404,35 @@ def restore_company(
         )
     finally:
         package.close()
+        if temporary is not None:
+            Path(temporary).unlink(missing_ok=True)
+
+
+def open_encrypted(path, password):
+    """يفك الحزمة المشفرة إلى ملف مؤقت ويُعيد (المسار، المؤقت أو None).
+
+    النسخ القديمة المفتوحة تبقى مقروءة. الحزمة المشفرة بلا كلمة سر ترفض
+    برسالة صريحة بدل خطأ ZIP غامض.
+    """
+    from . import export_crypto
+
+    path = Path(path)
+    with path.open("rb") as handle:
+        head = handle.read(len(export_crypto.MAGIC))
+    if not export_crypto.is_encrypted(head):
+        return path, None
+    if not password:
+        raise CompanyBackupError(
+            "هذه الحزمة مشفّرة — كلمة السر مطلوبة لفتحها. مرّرها من المدخل القياسي أو ملف، لا في سطر الأوامر."
+        )
+    try:
+        plaintext = export_crypto.decrypt_bytes(path.read_bytes(), password)
+    except export_crypto.ExportCryptoError as exc:
+        raise CompanyBackupError(str(exc)) from exc
+    fd, temp_name = tempfile.mkstemp(prefix=".restore-", suffix=".zip")
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(plaintext)
+    return Path(temp_name), temp_name
 
 
 def _restore(package, *, target, replace, confirm, force_posted, actor, dry_run):

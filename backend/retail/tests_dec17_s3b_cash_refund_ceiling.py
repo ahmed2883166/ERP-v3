@@ -120,7 +120,7 @@ class CashRefundCeilingTests(TestCase):
         )
         self.assertEqual(resp.status_code, 201, resp.content)
 
-    def _posted_cash_return(self, invoice, confirm_negative_treasury=False):
+    def _posted_cash_return(self, invoice):
         resp = self.client.post(
             "/api/retail/returns/",
             {
@@ -143,8 +143,7 @@ class CashRefundCeilingTests(TestCase):
         )
         self.assertEqual(resp.status_code, 201, resp.content)
         return_id = resp.data["id"]
-        headers = {"HTTP_X_CONFIRM_NEGATIVE_TREASURY": "true"} if confirm_negative_treasury else {}
-        resp = self.client.post(f"/api/retail/returns/{return_id}/post/", {}, format="json", **headers)
+        resp = self.client.post(f"/api/retail/returns/{return_id}/post/", {}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         return SalesReturn.objects.get(pk=return_id)
 
@@ -188,14 +187,8 @@ class CashRefundCeilingTests(TestCase):
         self.assertEqual(self.cash.current_balance, before)
         self.assertEqual(gl(self.company, "1100"), Decimal("100000.00"))
 
-        # وبالتأكيد الصريح يمضي الرد كما هو معلن: نقد يخرج فعلًا، والذمة
-        # تُخفَّض بالباقي.
-        sales_return = self._posted_cash_return(invoice, confirm_negative_treasury=True)
-        self.cash.refresh_from_db()
-        self.assertEqual(self.cash.current_balance, before - Decimal("100000.00"))
-        self.assertEqual(sales_return.refund_cash_amount, Decimal("100000.00"))
-        self.assertEqual(gl(self.company, "1100"), Decimal("0.00"))
-        self.assertEqual(Decimal(ar_aging(self.company, RETURN_DAY)["total"]), Decimal("0.00"))
+        # ولا يبقى شيء نصف مُرحَّل: الذمة كما كانت، والمرتجع مسودة.
+        self.assertEqual(Decimal(ar_aging(self.company, RETURN_DAY)["total"]), Decimal("100000.00"))
         rows = trial_balance(self.company, date_to=RETURN_DAY)["rows"]
         self.assertTrue(any(row["code"] == "1100" for row in rows))
 

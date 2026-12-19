@@ -76,8 +76,16 @@ class SetupLicenseStagingTests(TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.license_path = Path(self.tmp.name) / "license" / "license.json"
         self.private, public_pem = _keypair()
+        # المفتاح العام يُقرأ من موضعين: `entitlements` (التحقق من المفتاح
+        # المُدخل) و`license_key` (تقييم الملف على القرص). زرع واحد فقط كان
+        # يجعل الإعداد ينجح والملف المُثبَّت يُقرأ «توقيع غير صحيح».
+        from core import license_key
+
         patcher = mock.patch.object(entitlements, "PUBLIC_KEY_PEM", public_pem)
         patcher.start()
+        key_patcher = mock.patch.object(license_key, "PUBLIC_KEY_PEM", public_pem)
+        key_patcher.start()
+        self.addCleanup(key_patcher.stop)
         self.addCleanup(patcher.stop)
         license_gate.reset_cache()
         self.addCleanup(license_gate.reset_cache)

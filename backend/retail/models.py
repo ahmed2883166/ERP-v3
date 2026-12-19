@@ -578,6 +578,17 @@ class SalesInvoice(NumberedDocumentMixin, models.Model):
         verbose_name="العميل",
         related_name="sales_invoices",
     )
+    # مخزن الصرف (اختياري): بلا تحديد يُصرف من المخزن الافتراضي للفرع
+    # (السلوك القائم). بتحديده يخرج الصنف وتكلفته من هذا المخزن وحده،
+    # ويُرفض الترحيل إن لم يكفِ رصيده — بلا سحب صامت من مخزن آخر.
+    warehouse = models.ForeignKey(
+        "warehouses.Warehouse",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="مخزن الصرف",
+        related_name="sales_invoices",
+    )
     sales_order = models.ForeignKey(
         "SalesOrder",
         on_delete=models.SET_NULL,

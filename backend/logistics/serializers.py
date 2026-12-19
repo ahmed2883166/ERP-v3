@@ -749,8 +749,28 @@ class RoutePriceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
         price = attrs.get("price", getattr(self.instance, "price", None))
         if "price" in sent and price is not None and price <= 0:
             raise serializers.ValidationError({"price": "سعر الخط يجب أن يكون أكبر من صفر."})
+        self._reject_priced_waybills(attrs)
         self._reject_overlap(attrs, c, start, end)
         return attrs
+
+    # حقول هوية السعر: البوليصة تحمل مفتاح هذا الصف و«سعر الخط» الذي سُعّرت
+    # به. تعديلها على صف استُخدم يغيّر أساس بوالص صادرة بأثر رجعي — الرقم
+    # في البوليصة يبقى والرقم في سعر الخط يتغيّر، فيظهر «سعر معدّل» لم يحدث.
+    PRICING_IDENTITY_FIELDS = ("price", "shipper", "from_city", "to_city", "vehicle_type", "effective_from")
+
+    def _reject_priced_waybills(self, attrs):
+        if self.instance is None:
+            return
+        changed = [field for field in self.PRICING_IDENTITY_FIELDS if field in attrs]
+        if not changed:
+            return
+        from .models import Waybill
+
+        if Waybill.objects.filter(route_price=self.instance).exists():
+            raise serializers.ValidationError(
+                "سعر الخط مستخدم في بوالص صادرة — لا تُعدَّل قيمته أو هويته. "
+                "أنهِ سريانه بتاريخ («ساري إلى») أو أضف سعرًا جديدًا بتاريخ سريان لاحق."
+            )
 
     def _reject_overlap(self, attrs, company, start, end):
         """سعران ساريان لنفس الخط في نفس الوقت: 400 برسالة عربية."""

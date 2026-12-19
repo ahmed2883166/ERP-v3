@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { useDefaultBranch } from "../../hooks/useDefaultBranch";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
+  apiGet,
   contractingApi,
   fmtMoney,
   type MaterialIssue,
@@ -45,9 +46,19 @@ export default function MaterialIssuesPage() {
   const [project, setProject] = useState("");
   const [product, setProduct] = useState("");
   const [quantity, setQuantity] = useState("");
+  // مخزن الصرف: اختياري — بلا اختيار يُصرف من المخزن الافتراضي للفرع.
+  const [warehouse, setWarehouse] = useState("");
   const [issueDate, setIssueDate] = useState(today());
   const [notes, setNotes] = useState("");
   const [projectFilter, setProjectFilter] = useState("");
+
+  const warehouses = useLoad<{ id: number; name: string }[]>(
+    () =>
+      branch
+        ? apiGet<{ id: number; name: string }[]>(`/warehouses/warehouses/?company=${companyId}&branch=${branch}`)
+        : Promise.resolve([] as { id: number; name: string }[]),
+    [companyId, branch],
+  );
 
   const list = useLoad<MaterialIssue[]>(
     () =>
@@ -77,6 +88,7 @@ export default function MaterialIssuesPage() {
         project: Number(project),
         product: Number(product),
         quantity: Number(quantity),
+        warehouse: warehouse ? Number(warehouse) : null,
         issue_date: issueDate,
         notes: notes || "",
       });
@@ -84,6 +96,7 @@ export default function MaterialIssuesPage() {
       setProject("");
       setProduct("");
       setQuantity("");
+      setWarehouse("");
       setIssueDate(today());
       setNotes("");
       await refresh();
@@ -173,6 +186,15 @@ export default function MaterialIssuesPage() {
                 <option value="">— اختر الصنف —</option>
                 {(products.data ?? []).map((p) => (
                   <option key={p.id} value={String(p.id)}>{p.name}</option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>مخزن الصرف</span>
+              <select value={warehouse} onChange={(e) => setWarehouse(e.target.value)}>
+                <option value="">— المخزن الافتراضي للفرع —</option>
+                {(warehouses.data ?? []).map((w) => (
+                  <option key={w.id} value={String(w.id)}>{w.name}</option>
                 ))}
               </select>
             </label>

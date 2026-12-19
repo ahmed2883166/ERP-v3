@@ -909,6 +909,17 @@ class MaterialIssue(NumberedDocumentMixin, models.Model):
         related_name="material_issues",
     )
     quantity = models.DecimalField("الكمية", **QTY)
+    # مخزن الصرف (اختياري): بلا تحديد يُصرف من المخزن الافتراضي للفرع.
+    # بتحديده يخرج الصنف وتكلفته من هذا المخزن وحده، ويُرفض الترحيل إن
+    # لم يكفِ رصيده — بلا سحب صامت من مخزن آخر.
+    warehouse = models.ForeignKey(
+        "warehouses.Warehouse",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="مخزن الصرف",
+        related_name="material_issues",
+    )
     # شرائح الطبقات المستهلَكة عند الترحيل [{layer_id, quantity,
     # unit_cost}] — العكس يعيد الطبقات بعينها لا متوسطًا مخلوطًا.
     layer_breakdown = models.JSONField("تفصيل طبقات التكلفة", default=list, blank=True)

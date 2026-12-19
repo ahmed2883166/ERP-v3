@@ -24,7 +24,9 @@ from .scoping import scope_patients
 from .services import (
     assert_branch_in_scope,
     assert_visit_branch_scope,
+    assert_doctor_bookable,
     check_doctor_free,
+    check_patient_free,
     ensure_visit_accepts_prescription,
 )
 
@@ -181,6 +183,11 @@ class AppointmentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
                 assert_branch_in_scope(record, scope, label)
             except ValueError as exc:
                 _refuse_field(field, exc)
+        if doctor:
+            try:
+                assert_doctor_bookable(doctor)
+            except ValueError as exc:
+                _refuse_field("doctor", exc)
         if doctor and start and company:
             try:
                 check_doctor_free(
@@ -192,6 +199,23 @@ class AppointmentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
                 )
             except ValueError as exc:
                 raise serializers.ValidationError(str(exc)) from exc
+        # M-079: حجز مزدوج لنفس المريض في نفس الفترة.
+        patient = attrs.get("patient") or getattr(self.instance, "patient", None)
+        if patient and start and company:
+            try:
+                check_patient_free(
+                    company=company,
+                    patient=patient,
+                    start=start,
+                    duration_minutes=duration,
+                    exclude_id=self.instance.pk if self.instance else None,
+                )
+            except ValueError as exc:
+                raise serializers.ValidationError(str(exc)) from exc
+        # M-079: لا حجز جديد في يوم ماضٍ (ساعة سابقة من اليوم نفسه مسموحة:
+        # تسجيل مريض حاضر متأخرًا واقع). التعديل مسموح لتصحيح موعد قائم.
+        if self.instance is None and start is not None and start.date() < timezone.localdate():
+            raise serializers.ValidationError({"appointment_date": "لا يُحجز موعد في يوم ماضٍ."})
         return attrs
 
 
@@ -235,6 +259,17 @@ class VisitSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializ
         لا زيارة فرع بطبيب فرع آخر، ولا زيارة في فرع خارج نطاق
         المستخدم. ملف المريض للشركة كلها (medical/scoping.py).
         """
+        # M-079: طبيب مستقيل/موقوف لا تُنسب له زيارة جديدة.
+        doctor = attrs.get("doctor") or getattr(self.instance, "doctor", None)
+        if doctor is not None:
+            try:
+                assert_doctor_bookable(doctor)
+            except ValueError as exc:
+                _refuse_field("doctor", exc)
+        # M-079: الزيارة خدمة وقعت — تاريخها لا يكون في المستقبل.
+        visit_date = attrs.get("visit_date", getattr(self.instance, "visit_date", None))
+        if visit_date is not None and visit_date > timezone.localdate():
+            raise serializers.ValidationError({"visit_date": "تاريخ الزيارة لا يكون في المستقبل — سجّلها يوم حدوثها."})
         branch = attrs.get("branch", getattr(self.instance, "branch", None))
         if branch is None:
             return attrs

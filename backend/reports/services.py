@@ -2618,8 +2618,12 @@ def batch_reconciliation(company, branch_id=None) -> dict:
     }
 
 
-def stock_report(company, branch_id=None) -> dict:
-    """تقرير المخزون: الكمية + قيمة التكلفة (بطريقة التكلفة المختارة لكل منتج)."""
+def stock_report(company, branch_id=None, *, with_cost=True) -> dict:
+    """تقرير المخزون: الكمية + قيمة التكلفة (بطريقة التكلفة المختارة لكل منتج).
+
+    with_cost=False (مستخدم بلا retail:view_cost): الكميات تظهر، وأرقام
+    التكلفة/القيمة تُعاد None لا صفرًا — صفر يعني تكلفة صفر.
+    """
     stocks = (
         Stock.objects.filter(company=company)
         .select_related("product", "branch", "warehouse")
@@ -2681,8 +2685,9 @@ def stock_report(company, branch_id=None) -> dict:
                 "warehouse_code": stock.warehouse.code if stock.warehouse_id else None,
                 "quantity": str(stock.quantity),
                 "branch_quantity": str(branch_quantity),
-                "unit_cost": str(unit_cost),
-                "value": _money(value),
+                # بلا صلاحية عرض التكلفة: None لا صفر — صفر يعني تكلفة صفر.
+                "unit_cost": str(unit_cost) if with_cost else None,
+                "value": _money(value) if with_cost else None,
                 "reorder_level": str(stock.product.reorder_level),
                 "low_stock": bool(stock.product.reorder_level > 0 and branch_quantity <= stock.product.reorder_level),
                 # رصيد قديم بلا مخزن استُبعد من الإجمالي لأن الصنف له
@@ -2695,7 +2700,7 @@ def stock_report(company, branch_id=None) -> dict:
         notice = {
             "rows": len(unassigned),
             "quantity": str(excluded_quantity),
-            "value": _money(excluded_value),
+            "value": _money(excluded_value) if with_cost else None,
             "message": (
                 f"{len(unassigned)} سطر رصيد قديم بلا مخزن (كمية {excluded_quantity}، قيمة "
                 f"{_money(excluded_value)}) استُبعد من إجمالي التقرير لأن الصنف له أرصدة مخازن — "
@@ -2706,7 +2711,7 @@ def stock_report(company, branch_id=None) -> dict:
         "company": company.id,
         "branch_id": branch_id,
         "rows": rows,
-        "total_value": _money(total_value),
+        "total_value": _money(total_value) if with_cost else None,
         "excluded_unassigned": notice,
         "generated_at": timezone.localtime().isoformat(),
     }
@@ -6247,7 +6252,7 @@ _CFI_NON_CASH_GROUPS = (
 # فرعين ليس تدفقًا تشغيليًا، ويُصفَّر على مستوى الشركة.
 _CFI_WORKING_CAPITAL_GROUPS = (
     ("receivables", "العملاء وأوراق القبض", ("1100", "1120", "1140", "1230"), ()),
-    ("inventory", "المخزون", ("1200", "1210", "1220"), ()),
+    ("inventory", "المخزون", ("1200", "1210", "1220", "1240"), ()),
     (
         "prepaid",
         "مصروفات مقدمة وأصول تشغيلية",

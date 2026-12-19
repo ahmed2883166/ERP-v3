@@ -105,7 +105,7 @@ class MedicalBase(TestCase):
         self.assertEqual(resp.status_code, 201, resp.content)
         return resp.data
 
-    def _make_appointment(self, patient_id=None, doctor_id=None, when="2026-12-05T10:00:00Z", duration="30"):
+    def _make_appointment(self, patient_id=None, doctor_id=None, when="2026-12-25T10:00:00Z", duration="30"):
         resp = self.client.post(
             "/api/medical/appointments/",
             {
@@ -254,13 +254,13 @@ class PatientTests(MedicalBase):
 
 class AppointmentTests(MedicalBase):
     def test_double_booking_same_doctor_refused(self):
-        self._make_appointment(when="2026-12-05T10:00:00Z")
+        self._make_appointment(when="2026-12-25T10:00:00Z")
         resp = self.client.post(
             "/api/medical/appointments/",
             {
                 "patient": self.patient["id"],
                 "doctor": self.doctor.pk,
-                "appointment_date": "2026-12-05T10:15:00Z",
+                "appointment_date": "2026-12-25T10:15:00Z",
                 "duration_minutes": "30",
             },
             format="json",
@@ -268,13 +268,13 @@ class AppointmentTests(MedicalBase):
         self.assertEqual(resp.status_code, 400, resp.content)
 
     def test_adjacent_slot_allowed(self):
-        self._make_appointment(when="2026-12-05T10:00:00Z")
+        self._make_appointment(when="2026-12-25T10:00:00Z")
         resp = self.client.post(
             "/api/medical/appointments/",
             {
                 "patient": self.patient["id"],
                 "doctor": self.doctor.pk,
-                "appointment_date": "2026-12-05T10:30:00Z",
+                "appointment_date": "2026-12-25T10:30:00Z",
                 "duration_minutes": "30",
             },
             format="json",
@@ -282,13 +282,16 @@ class AppointmentTests(MedicalBase):
         self.assertEqual(resp.status_code, 201, resp.content)
 
     def test_same_slot_different_doctor_allowed(self):
-        self._make_appointment(when="2026-12-05T10:00:00Z")
+        # M-079: نفس المريض في نفس الفترة مرفوض (حجز مزدوج) — الاختبار
+        # لمريض آخر عند طبيب آخر في نفس الفترة.
+        self._make_appointment(when="2026-12-25T10:00:00Z")
+        other_patient = self._make_patient(coverage="0", insurance="")
         resp = self.client.post(
             "/api/medical/appointments/",
             {
-                "patient": self.patient["id"],
+                "patient": other_patient["id"],
                 "doctor": self.doctor2.pk,
-                "appointment_date": "2026-12-05T10:00:00Z",
+                "appointment_date": "2026-12-25T10:00:00Z",
                 "duration_minutes": "30",
             },
             format="json",
@@ -296,7 +299,7 @@ class AppointmentTests(MedicalBase):
         self.assertEqual(resp.status_code, 201, resp.content)
 
     def test_cancelled_appointment_frees_slot(self):
-        appt = self._make_appointment(when="2026-12-05T10:00:00Z")
+        appt = self._make_appointment(when="2026-12-25T10:00:00Z")
         resp = self.client.post(f"/api/medical/appointments/{appt['id']}/cancel/", {}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         resp = self.client.post(
@@ -304,7 +307,7 @@ class AppointmentTests(MedicalBase):
             {
                 "patient": self.patient["id"],
                 "doctor": self.doctor.pk,
-                "appointment_date": "2026-12-05T10:00:00Z",
+                "appointment_date": "2026-12-25T10:00:00Z",
                 "duration_minutes": "30",
             },
             format="json",

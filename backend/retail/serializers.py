@@ -371,7 +371,23 @@ class StockSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializ
         reorder_level = obj.product.reorder_level
         return bool(reorder_level > 0 and self._branch_quantity(obj) <= reorder_level)
 
+    def _can_view_cost(self, obj):
+        """صلاحية عرض التكلفة (retail:view_cost).
+
+        بلا صلاحية يُعاد الحقل `null` لا صفرًا: صفر يعني «تكلفة صفر» وهو
+        رقم كاذب، وnull يعني «غير مصرح بالعرض».
+        """
+        request = self.context.get("request")
+        # بلا طلب (استخدام برمجي/تصدير داخلي) أو بطلب غير DRF (لوحة الإدارة):
+        # لا فرع نشط ولا مستخدم طلب — تبقى القيمة كما هي.
+        if request is None or not hasattr(request, "query_params"):
+            return True
+        company = getattr(getattr(request, "user", None), "company", None)
+        return user_has_permission_in_request(request, company, "retail", "view_cost")
+
     def get_average_cost(self, obj):
+        if not self._can_view_cost(obj):
+            return None
         if obj.average_cost_initialized:
             return str(obj.average_cost or Decimal("0.0000"))
         if obj.average_cost and obj.average_cost > 0:
@@ -824,6 +840,7 @@ class SalesInvoiceSerializer(
             "due_date",
             "payment_method",
             "treasury_account",
+            "warehouse",
             "status",
             "subtotal",
             "gross_line_subtotal",

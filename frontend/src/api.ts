@@ -1589,6 +1589,8 @@ export interface SalesInvoice {
   branch_name?: string;
   sales_order?: number | null;
   treasury_account?: number | null;
+  /** مخزن الصرف (اختياري) — بلا تحديد يُصرف من المخزن الافتراضي للفرع. */
+  warehouse?: number | null;
   price_list?: number | null;
   lines: SalesInvoiceLine[];
   payments?: SalesPayment[];
@@ -3175,6 +3177,8 @@ export interface MaterialIssue {
   project_name?: string;
   product: number;
   product_name?: string;
+  /** مخزن الصرف (اختياري) — بلا تحديد يُصرف من المخزن الافتراضي للفرع. */
+  warehouse?: number | null;
   quantity: number;
   unit_cost?: number;
   total_cost?: number;

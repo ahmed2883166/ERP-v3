@@ -150,6 +150,43 @@ def _overlaps(a_start, a_end, b_start, b_end) -> bool:
     return a_start < b_end and b_start < a_end
 
 
+DOCTOR_UNAVAILABLE_STATUSES = ("resigned", "retired", "suspended")
+
+
+def assert_doctor_bookable(doctor, *, label="الطبيب"):
+    """طبيب مستقيل/معاش/موقوف لا يُحجز له موعد ولا تُنسب له زيارة (M-079)."""
+    status = getattr(doctor, "status", None)
+    if status in DOCTOR_UNAVAILABLE_STATUSES:
+        raise ValueError(
+            f"{label} {doctor.full_name_ar} حالته «{doctor.get_status_display()}» — لا مواعيد ولا زيارات جديدة له."
+        )
+
+
+def check_patient_free(*, company, patient, start, duration_minutes, exclude_id=None) -> None:
+    """يرفض موعدين متداخلين لنفس المريض (حجز مزدوج) — M-079.
+
+    الفحص كان على الطبيب وحده، فالمريض نفسه يُحجز مرتين في نفس الوقت عند
+    طبيبين، فيحضر أحدهما ويضيع الآخر.
+    """
+    from datetime import timedelta
+
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT pg_advisory_xact_lock(hashtext(%s))",
+            [f"medical-appointment-patient:{company.pk}:{patient.pk}"],
+        )
+    end = start + timedelta(minutes=duration_minutes)
+    qs = Appointment.objects.filter(company=company, patient=patient, status__in=APPOINTMENT_ACTIVE)
+    if exclude_id:
+        qs = qs.exclude(pk=exclude_id)
+    for other in qs:
+        other_end = other.appointment_date + timedelta(minutes=other.duration_minutes)
+        if _overlaps(start, end, other.appointment_date, other_end):
+            raise ValueError(
+                f"للمريض {patient.name} موعد آخر في نفس الفترة ({other.appointment_date:%Y-%m-%d %H:%M}) — لا حجز مزدوج."
+            )
+
+
 @transaction.atomic
 def check_doctor_free(*, company, doctor, start, duration_minutes, exclude_id=None) -> None:
     """يرفض حجزًا يتداخل مع موعد فعّال لنفس الطبيب.

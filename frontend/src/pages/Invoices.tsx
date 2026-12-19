@@ -175,6 +175,8 @@ export default function InvoicesPage() {
   // مركز التكلفة (بند ٨٧): اختياري في الفاتورة، والخادم يفرضه إذا كانت
   // الشركة تعمل بمراكز تكلفة إلزامية — فالحقل لازم يكون في الشاشة.
   const [costCenter, setCostCenter] = useState("");
+  // مخزن الصرف: اختياري — بلا اختيار يُصرف من المخزن الافتراضي للفرع.
+  const [warehouse, setWarehouse] = useState("");
   const [lines, setLines] = useState<DraftLine[]>([
     { product: "", quantity: 1, price: 0, batch: "", serial_numbers: "" },
   ]);
@@ -472,6 +474,7 @@ export default function InvoicesPage() {
         wht_rate: paymentMethod === "CREDIT" && whtRate ? Number(whtRate) : 0,
         price_list: priceList ? Number(priceList) : null,
         cost_center: costCenter ? Number(costCenter) : null,
+        warehouse: warehouse ? Number(warehouse) : null,
         notes: notes.trim() || null,
         adjustments: adjustmentSelection.payload,
         lines: validLines.map((l) => ({
@@ -917,6 +920,15 @@ export default function InvoicesPage() {
                         {c.code} — {c.name}
                       </option>
                     ))}
+                </select>
+              </label>
+              <label className="field invoice-field-warehouse">
+                <span>مخزن الصرف</span>
+                <select value={warehouse} onChange={(e) => setWarehouse(e.target.value)}>
+                  <option value="">— المخزن الافتراضي للفرع —</option>
+                  {(warehouses.data ?? []).map((w) => (
+                    <option key={w.id} value={String(w.id)}>{w.name}</option>
+                  ))}
                 </select>
               </label>
               <label className="field invoice-field-treasury">

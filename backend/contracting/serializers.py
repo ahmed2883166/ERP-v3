@@ -913,6 +913,7 @@ class MaterialIssueSerializer(
             "project_name",
             "product",
             "product_name",
+            "warehouse",
             "quantity",
             "unit_cost",
             "total_cost",

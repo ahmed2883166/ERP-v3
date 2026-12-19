@@ -2194,6 +2194,20 @@ def post_sales_invoice(
     lines = list(invoice.lines.select_related("product").all())
     if not lines:
         raise ValueError("الفاتورة بلا بنود.")
+    # مخزن الصرف: المحدد على الفاتورة (أو الوسيط)، وإلا المخزن الافتراضي
+    # لمحرك التكلفة. مخزن محدد يُتحقق منه هنا، ويُرفض الترحيل لو لم يكفِ
+    # رصيده — بلا سحب صامت من مخزن آخر.
+    if warehouse is None and invoice.warehouse_id:
+        warehouse = invoice.warehouse
+    if warehouse is not None:
+        if (
+            warehouse.company_id != invoice.company_id
+            or invoice.branch_id is None
+            or warehouse.branch_id != invoice.branch_id
+        ):
+            raise ValueError("مخزن الصرف لا يتبع فرع الفاتورة وشركتها.")
+        if not warehouse.is_active:
+            raise ValueError(f"المخزن {warehouse.code} غير نشط.")
     # خصم المنبع آجل فقط — بوابة خدمة أيضًا لمن أُنشئت فاتورته خارج
     # المسلسل: غير الآجل يُحصَّل كاملًا فلا مكان للخصم في قيده.
     if invoice.payment_method != SalesInvoice.PaymentMethod.CREDIT and (invoice.wht_rate or Decimal("0")) > 0:
@@ -2314,6 +2328,15 @@ def post_sales_invoice(
                     raise ValueError(
                         f"عدد السيريالات للمنتج {line.product.name} "
                         f"({len(serial_rows)}) لا يساوي الكمية ({qty_to_consume})."
+                    )
+            # مخزن محدد صراحةً: الرصيد يُقرأ من مخزنه هو لا من إجمالي
+            # الفرع — والرسالة تسمّي المخزن بدل رفض مبهم من محرك التكلفة.
+            if warehouse is not None:
+                available = _warehouse_quantity(invoice.company, invoice.branch, line.product, warehouse)
+                if available < qty_to_consume:
+                    raise ValueError(
+                        f"رصيد المخزن {warehouse.code} من {line.product.name} غير كافٍ "
+                        f"(المتاح {available}، المطلوب {qty_to_consume}) — اختر مخزنًا آخر أو رصّد الكمية."
                     )
             cogs, breakdown = consume_stock_detail(
                 company=invoice.company,
@@ -2679,6 +2702,13 @@ def _batch_has_cost_layers(company, branch, product, batch) -> bool:
     return StockCostLayer.objects.filter(
         company=company, branch=branch, product=product, batch=batch, quantity__gt=0
     ).exists()
+
+
+def _warehouse_quantity(company, branch, product, warehouse) -> Decimal:
+    """رصيد منتج في مخزن بعينه (مجموع صفوفه — صف واحد عادةً)."""
+    return Stock.objects.filter(company=company, branch=branch, product=product, warehouse=warehouse).aggregate(
+        total=models_Sum("quantity")
+    )["total"] or Decimal("0")
 
 
 def _invoice_returns(invoice: SalesInvoice):
@@ -5916,7 +5946,11 @@ def post_stock_adjustment(
             gain_warehouse = resolved_wh
             if batch_parts:
                 gain_warehouse = _NO_WAREHOUSE if batch_parts[0][0] is None else batch_parts[0][0]
-            line.warehouse = None if gain_warehouse is _NO_WAREHOUSE else gain_warehouse
+            # batch_parts يحمل معرّفات مخازن لا كائنات (وresolved_wh كائن):
+            # الإسناد إلى warehouse يتطلب كائنًا، فالقيمة تُطبَّع إلى معرّف.
+            line.warehouse_id = (
+                None if gain_warehouse is _NO_WAREHOUSE else getattr(gain_warehouse, "pk", gain_warehouse)
+            )
             receive_stock(
                 company=adjustment.company,
                 branch=adjustment.branch,

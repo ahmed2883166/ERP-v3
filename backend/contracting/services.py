@@ -28,7 +28,7 @@ from core.numbering import assert_posting_date_order, document_label
 from core.numbering import assign_number as _assign_number_shared
 from tax.services import assert_period_not_filed
 from retail.tracking import consume_batch_fifo, consume_tracked_stock
-from retail.models import Product, StockCostLayer
+from retail.models import Product, Stock, StockCostLayer
 from retail.costing import (
     assert_stock_not_restored,
     consume_stock_detail,
@@ -1812,6 +1812,23 @@ def post_material_issue(issue_id, *, company, actor=None, branch_scope=None) -> 
         exclude_pk=issue.pk,
     )
     _assign_number_shared(issue, "material_issue_counter", "MI")
+    # مخزن الصرف: المحدد على الصرفية، وإلا المخزن الافتراضي لمحرك التكلفة.
+    # مخزن محدد يُتحقق منه ويُرفض الترحيل لو لم يكفِ رصيده — بلا سحب
+    # صامت من مخزن آخر.
+    issue_warehouse = issue.warehouse
+    if issue_warehouse is not None:
+        if issue_warehouse.company_id != issue.company_id or issue_warehouse.branch_id != issue.branch_id:
+            raise ValueError("مخزن الصرف لا يتبع فرع الصرفية وشركتها.")
+        if not issue_warehouse.is_active:
+            raise ValueError(f"المخزن {issue_warehouse.code} غير نشط.")
+        available = Stock.objects.filter(
+            company=issue.company, branch=issue.branch, product=issue.product, warehouse=issue_warehouse
+        ).aggregate(total=Sum("quantity"))["total"] or Decimal("0")
+        if available < issue.quantity:
+            raise ValueError(
+                f"رصيد المخزن {issue_warehouse.code} من {issue.product.name} غير كافٍ "
+                f"(المتاح {available}، المطلوب {issue.quantity}) — اختر مخزنًا آخر أو رصّد الكمية."
+            )
     # مادة متتبعة: الصرف يمرّ على تشغيلات الفرع غير المنتهية أو سيريالاته
     # المتاحة — لا صرف من تشغيلة منتهية ولا سيريال يبقى متاحًا بعد خروجه.
     # شرائح التشغيلات تُحفظ على الصرفية: المرتجع والعكس يردّان الكمية
@@ -1891,6 +1908,7 @@ def post_material_issue(issue_id, *, company, actor=None, branch_scope=None) -> 
             source_type="material_issue",
             source_id=issue.pk,
             created_by=actor,
+            warehouse=issue_warehouse,
         )
         if tracking == Product.TrackingMode.SERIAL:
             issued_serials = consume_tracked_stock(

@@ -306,6 +306,9 @@ DEFAULT_CHART = [
     ("1010", "البنك", ChartOfAccount.Kind.ASSET),
     ("1100", "العملاء — ذمم مدينة", ChartOfAccount.Kind.ASSET),
     ("1200", "المخزون", ChartOfAccount.Kind.ASSET),
+    # أعمال تحت التنفيذ: خامة صُرفت لأمر شغل خدمة لم يُنجز بعد — أصل
+    # متداول لا مصروف، وإلا تحمّلت قائمة الدخل تكلفة عمل لم يُسلَّم.
+    ("1240", "أعمال تحت التنفيذ", ChartOfAccount.Kind.ASSET),
     ("1300", "مصروفات مدفوعة مقدمًا", ChartOfAccount.Kind.ASSET),
     ("2000", "الموردون — ذمم دائنة", ChartOfAccount.Kind.LIABILITY),
     ("2100", "ضريبة مستحقة", ChartOfAccount.Kind.LIABILITY),
@@ -543,6 +546,7 @@ _KNOWN_ACCOUNTS = {
     "1180": ("دفعات ومطالبات أصحاب العربيات", ChartOfAccount.Kind.ASSET),
     "1190": ("دفعات مقدمة للموردين", ChartOfAccount.Kind.ASSET),
     "1220": ("تكلفة نقل مؤجلة — بوالص مسلمة لم تُفوتر", ChartOfAccount.Kind.ASSET),
+    "1240": ("أعمال تحت التنفيذ", ChartOfAccount.Kind.ASSET),
     "2320": ("تأمين وادخار أصحاب العربيات المحتجَز", ChartOfAccount.Kind.LIABILITY),
     # خدمات مشتراة من موردين (بنود منتج خدمة في فاتورة الشراء): مصروف
     # مباشر — لا تدخل المخزون ولا طبقات التكلفة.

@@ -29,7 +29,9 @@ PER_MODULE_ACTIONS = {
     # view_payroll: شاشة المرتبات صلاحية مستقلة عن بقية الموارد البشرية (قرار 16/12).
     "hr": ["view", "view_payroll", "create", "edit", "delete", "post", "reverse", "approve"],
     "partners": ["view", "create", "edit", "delete"],
-    "retail": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
+    # view_cost: رؤية متوسط التكلفة وقيمة المخزون صلاحية مستقلة (قرار 18/12):
+    # أي مستخدم retail كان يرى تكاليف المخزون وقيمه.
+    "retail": ["view", "view_cost", "create", "edit", "delete", "post", "reverse", "approve"],
     "purchasing": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
     "reports": ["view", "view_payroll"],
     "services": ["view", "create", "edit", "delete", "post"],
@@ -126,6 +128,7 @@ DEFAULT_ROLE_PERMISSIONS = {
         ("partners", "create"),
         ("partners", "edit"),
         ("retail", "view"),
+        ("retail", "view_cost"),
         ("retail", "approve"),
         ("purchasing", "view"),
         ("purchasing", "create"),
@@ -259,6 +262,8 @@ DEFAULT_ROLE_PERMISSIONS = {
 # ولا عكس ولا حذف) + صلاحية تقارير الرواتب/التأمينات reports:view_payroll.
 DEFAULT_ROLE_PERMISSIONS["finance_manager"] = [
     *[pair for pair in DEFAULT_ROLE_PERMISSIONS["accountant"] if pair[1] == "view"],
+    # view_cost ليست إجراء "view" فتُضاف صراحةً: المدير المالي يرى التكاليف والقيم.
+    ("retail", "view_cost"),
     ("reports", "view_payroll"),
 ]
 
@@ -377,6 +382,10 @@ def _grant_split_permissions_to_existing_roles(roles):
         if "backup:manage" in codes[code]:
             pairs.add(("backup", "download"))
             pairs.add(("backup", "restore"))
+        # صلاحية عرض التكلفة أُضيفت بعد الأدوار القائمة: من كان يرى
+        # المخزون ماليًا (مدير/محاسب/مدير مالي) يستمر في رؤية التكلفة.
+        if code in ("admin", "accountant", "finance_manager") and "retail:view" in codes[code]:
+            pairs.add(("retail", "view_cost"))
         if not pairs:
             continue
         for module_code, action in sorted(pairs):

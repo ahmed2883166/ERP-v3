@@ -243,8 +243,11 @@ class ExecutionAndInvoiceTests(ServicesBase):
         )
         journal = JournalEntry.objects.get(source_type="service_material_issue", source_id=str(material["id"]))
         lines = {line.account.code: (line.debit, line.credit) for line in JournalLine.objects.filter(entry=journal)}
-        self.assertEqual(lines["5000"], (Decimal("100.00"), Decimal("0.00")))
+        # تكلفة الخامة تُقيَّد على أعمال تحت التنفيذ (1240) لا مصروفًا
+        # فوريًا (5000): الأمر لم يُنجز بعد (M-101).
+        self.assertEqual(lines["1240"], (Decimal("100.00"), Decimal("0.00")))
         self.assertEqual(lines["1200"], (Decimal("0.00"), Decimal("100.00")))
+        self.assertNotIn("5000", lines)
 
         # إعادة الإنجاز والصرف لا تخصم ثانية.
         resp = self.client.post(f"/api/services/orders/{order['id']}/complete/", {}, format="json")

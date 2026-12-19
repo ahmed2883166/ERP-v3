@@ -420,9 +420,12 @@ def consume_order_materials(order_id, actor=None, material_ids=None, issue_date=
                 company=order.company,
                 entry_date=issue_date,
                 description=f"صرف خامة لأمر شغل خدمة — {order.title}",
+                # تكلفة أمر لم يُنجز بعد = أعمال تحت التنفيذ (1240)، لا
+                # مصروف فوري (5000): صرف خامة في ديسمبر وإيرادها في يناير
+                # كان يحمّل ديسمبر تكلفة عمل لم يُسلَّم (M-101).
                 lines=[
                     {
-                        "account": get_or_create_account(order.company, "5000"),
+                        "account": get_or_create_account(order.company, "1240"),
                         "debit": total_cost,
                         "credit": Decimal("0"),
                     },
@@ -490,8 +493,58 @@ def complete_order(order_id, *, actual_hours=None, completion_notes=None, actor=
     order.status = ServiceOrder.Status.DONE
     order.completed_at = timezone.now()
     order.save(update_fields=["actual_hours", "completion_notes", "status", "completed_at", "updated_at"])
+    # الإنجاز هو لحظة الاعتراف بالتكلفة: تُنقل خامات الأمر من أعمال تحت
+    # التنفيذ (1240) إلى تكلفة الخدمة (5000) بقيد واحد.
+    _transfer_order_wip(order, actor=actor)
     _log(actor, order.company, "complete", "service_order", order, order.title)
     return order
+
+
+def _transfer_order_wip(order, *, actor=None, to_wip=False):
+    """نقل تكلفة خامات الأمر بين 1240 (أعمال تحت التنفيذ) و5000 (التكلفة).
+
+    to_wip=True عند إعادة الفتح (5000 ← 1240)، وإلا عند الإنجاز (1240 ← 5000).
+    المبلغ = مجموع تكلفة الخامات المصروفة على الأمر، وقيد واحد بالمبلغ
+    كله مربوط بالأمر في وصفه ليُراجَع لاحقًا.
+    """
+    total = sum((material.total_cost or Decimal("0")) for material in order.materials.filter(consumed=True))
+    total = _money(total)
+    if total <= 0:
+        return None
+    wip = get_or_create_account(order.company, "1240")
+    cost = get_or_create_account(order.company, "5000")
+    if to_wip:
+        lines = [
+            {"account": wip, "debit": total, "credit": Decimal("0")},
+            {"account": cost, "debit": Decimal("0"), "credit": total},
+        ]
+        description = f"إعادة فتح أمر شغل — إرجاع تكلفة الخامات إلى أعمال تحت التنفيذ: {order.title}"
+    else:
+        lines = [
+            {"account": cost, "debit": total, "credit": Decimal("0")},
+            {"account": wip, "debit": Decimal("0"), "credit": total},
+        ]
+        description = f"إنجاز أمر شغل — تحويل تكلفة الخامات من أعمال تحت التنفيذ: {order.title}"
+    entry = post_journal(
+        company=order.company,
+        entry_date=timezone.localdate(),
+        description=description,
+        lines=lines,
+        source_type="service_wip_transfer",
+        source_id=str(order.pk),
+        created_by=actor,
+        branch=order.branch,
+    )
+    _log(
+        actor,
+        order.company,
+        "transfer_wip",
+        "service_order",
+        order,
+        order.title,
+        {"amount": str(total), "to_wip": to_wip, "journal": entry.pk},
+    )
+    return entry
 
 
 @transaction.atomic
@@ -504,6 +557,9 @@ def reopen_order(order_id, actor=None) -> ServiceOrder:
     order.status = ServiceOrder.Status.IN_PROGRESS
     order.completed_at = None
     order.save(update_fields=["status", "completed_at", "updated_at"])
+    # إعادة الفتح تُرجع التكلفة إلى أعمال تحت التنفيذ: الأمر صار غير منجز
+    # فلا تبقى تكلفته مصروفًا في شهر سابق لإنجازه.
+    _transfer_order_wip(order, actor=actor, to_wip=True)
     _log(actor, order.company, "reopen", "service_order", order, order.title)
     return order
 
@@ -1502,12 +1558,42 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
         "invoices": aging_rows,
     }
 
+    # أعمال تحت التنفيذ: تكلفة خامات الأوامر غير المنجزة المحتجزة في 1240
+    # (أصل متداول) — تُقرأ من قيود الصرف نفسها لا من تقدير، وتفصيلها بالأمر
+    # حتى يرى المالك رأس ماله العالق في شغل لم يُسلَّم (M-101).
+    wip_rows = []
+    wip_total = Decimal("0")
+    open_orders = orders.exclude(status__in=(ServiceOrder.Status.DONE, ServiceOrder.Status.INVOICED))
+    for order in open_orders.select_related("customer").prefetch_related("materials"):
+        cost = sum((material.total_cost or Decimal("0")) for material in order.materials.all() if material.consumed)
+        cost = _money(cost)
+        if cost <= 0:
+            continue
+        wip_total += cost
+        wip_rows.append(
+            {
+                "id": order.pk,
+                "title": order.title,
+                "customer_name": order.customer.name if order.customer_id else None,
+                "status": order.status,
+                "status_display": order.get_status_display(),
+                "material_cost": str(cost),
+            }
+        )
+    wip = {
+        "total": str(_money(wip_total)),
+        "account_code": "1240",
+        "label": "أعمال تحت التنفيذ — تكلفة خامات أوامر لم تُنجز (أصل متداول، لا تدخل قائمة الدخل بعد)",
+        "orders": wip_rows,
+    }
+
     total_revenue = sum((Decimal(row["revenue"]) for row in by_period), Decimal("0"))
     return {
         "total_revenue": str(_money(total_revenue)),
         "revenue_by_contract": by_contract,
         "revenue_by_customer": by_customer,
         "revenue_by_period": by_period,
+        "wip": wip,
         "aging": aging,
         "open_by_technician": open_by_technician,
         "unassigned_open": unassigned_open,

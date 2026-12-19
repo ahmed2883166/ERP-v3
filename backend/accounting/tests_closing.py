@@ -84,11 +84,15 @@ class ClosingTests(TestCase):
         fy, entry = close_fiscal_year(self.company, self.fy24, user=self.user)
         self.assertTrue(fy.is_closed)
         self.assertIsNotNone(entry)
-        self.assertEqual(entry.lines.count(), 4)
+        # سطران للحسابين (4000 إيراد، 6000 مصروف) + سطر أرباح مرحلة واحد
+        # للشركة (بلا فروع هنا) — لا سطر لكل حساب نتيجة.
+        self.assertEqual(entry.lines.count(), 3)
         debit = sum((l.debit for l in entry.lines.all()), Decimal("0"))
         credit = sum((l.credit for l in entry.lines.all()), Decimal("0"))
         self.assertEqual(debit, credit)  # قيد متوازن
-        self.assertEqual(debit, Decimal("1400"))  # 1000 إيراد + 400 مصروف
+        # 1000 (مدين 4000) مقابل 400 (دائن 6000) + 600 (دائن 3200): سطر
+        # أرباح مرحلة واحد بصافي الربح، لا سطر لكل حساب نتيجة.
+        self.assertEqual(debit, Decimal("1000"))
         tb = self._tb(2024)
         self.assertEqual(tb.get("4000", Decimal("0")), Decimal("0"))
         self.assertEqual(tb.get("6000", Decimal("0")), Decimal("0"))
@@ -131,7 +135,9 @@ class ClosingTests(TestCase):
         debit = sum((line.debit for line in entry.lines.all()), Decimal("0"))
         credit = sum((line.credit for line in entry.lines.all()), Decimal("0"))
         self.assertEqual(debit, credit)
-        self.assertEqual(debit, Decimal("800"))
+        # 500 (مدين 6000 العكسي) مقابل 300 (دائن 4000 العكسي) + 200 (دائن
+        # 3200 بصافي الربح) — سطر أرباح مرحلة واحد.
+        self.assertEqual(debit, Decimal("500"))
         tb = self._tb(2024)
         self.assertEqual(tb.get("4000", Decimal("0")), Decimal("0"))
         self.assertEqual(tb.get("6000", Decimal("0")), Decimal("0"))

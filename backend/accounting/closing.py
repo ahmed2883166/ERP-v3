@@ -98,6 +98,54 @@ def _closing_sides(row):
     return ZERO, amount
 
 
+def _closing_lines(rows):
+    """سطور قيد الإقفال من صفوف P&L — نفس الشكل في المعاينة والقيد المرحَّل.
+
+    سطر لكل حساب إيراد/مصروف يعكس رصيده (فيساويه صفرًا)، ثم سطر أرباح
+    مرحلة واحد لكل فرع بصافي ربحه/خسارته. التجميع بالفرع ضروري لبقاء
+    نسبة الأرباح المرحلة لفرعها، والتجميع نفسه يمنع تكرار سطر 3200 بعدد
+    حسابات النتيجة. الصافي يُقفل بجانب واحد (لا سطر مدين ودائن معًا)،
+    وفرع صافي ربحه صفر لا يأخذ سطرًا بمبلغ صفر.
+
+    يُعيد list من dicts: {code, name, kind, branch_id, debit, credit, balancing}
+    بترتيب الترحيل: سطور الحسابات ثم سطور الأرباح المرحلة.
+    """
+    lines = []
+    retained_by_branch = {}
+    for row in rows:
+        debit, credit = _closing_sides(row)
+        lines.append(
+            {
+                "code": row["code"],
+                "name": row["name"],
+                "kind": row["kind"],
+                "branch_id": row["branch_id"],
+                "debit": debit,
+                "credit": credit,
+                "balancing": False,
+            }
+        )
+        # الطرف المقابل معكوس: مدين الحساب يُقفل دائنًا للأرباح المرحلة.
+        # موجب = دائن (ربح الفرع)، سالب = مدين (خسارته).
+        retained_by_branch[row["branch_id"]] = retained_by_branch.get(row["branch_id"], ZERO) + debit - credit
+    for branch_id, amount in retained_by_branch.items():
+        if amount == 0:
+            continue
+        debit, credit = (-amount, ZERO) if amount < 0 else (ZERO, amount)
+        lines.append(
+            {
+                "code": RETAINED_EARNINGS_CODE,
+                "name": "الأرباح المرحلة",
+                "kind": "equity",
+                "branch_id": branch_id,
+                "debit": debit,
+                "credit": credit,
+                "balancing": True,
+            }
+        )
+    return lines
+
+
 def pre_close_check(company, fiscal_year):
     """قائمة موانع الإقفال: كل مستند غير مرحّل/غير معتمد داخل السنة.
 
@@ -627,36 +675,10 @@ def preview_close(company, fiscal_year):
     if early is not None:
         blockers = [early, *blockers]
     rows, net = _pl_balances(company, fiscal_year)
-    closing_lines = []
-    for row in rows:
-        # إقفال الحساب بعكس رصيده الفعلي — الرصيد العكسي يقلب الجانب.
-        debit, credit = _closing_sides(row)
-        closing_lines.append(
-            {
-                "code": row["code"],
-                "name": row["name"],
-                "kind": row["kind"],
-                "branch_id": row["branch_id"],
-                "debit": debit,
-                "credit": credit,
-            }
-        )
-    # سطر الأرباح المرحلة (3200) هو ما يوازن قيد الإقفال: صافي الربح
-    # دائن وصافي الخسارة مدين. بلا إظهاره كان مجموع سطور المعاينة يبدو
-    # غير متوازن (38,000 مدين مقابل 23,500 دائن) فيظنه المستخدم خللًا،
-    # مع أن القيد الفعلي يوازن بهذا السطر نفسه.
-    if net != ZERO:
-        closing_lines.append(
-            {
-                "code": RETAINED_EARNINGS_CODE,
-                "name": "الأرباح المرحلة",
-                "kind": "equity",
-                "branch_id": None,
-                "debit": -net if net < ZERO else ZERO,
-                "credit": net if net > ZERO else ZERO,
-                "balancing": True,
-            }
-        )
+    # نفس سطور القيد الذي سيُرحَّل بالضبط — بسطر أرباح مرحلة لكل فرع —
+    # فلا تختلف شاشة المعاينة عن القيد في العمود أو في الفرع. سطر 3200
+    # هو ما يوازن القيد: بلا إظهاره يبدو مجموع المعاينة غير متوازن.
+    closing_lines = _closing_lines(rows)
     total_debit = sum((l["debit"] for l in closing_lines), ZERO).quantize(CENT, rounding=ROUND_HALF_UP)
     total_credit = sum((l["credit"] for l in closing_lines), ZERO).quantize(CENT, rounding=ROUND_HALF_UP)
     return {
@@ -754,12 +776,17 @@ def close_fiscal_year(company, fiscal_year, *, user=None, allow_early_close=Fals
         fiscal_year.periods.filter(pk=end_period.pk).update(is_closed=False)
     if rows:
         retained = get_or_create_account(company, RETAINED_EARNINGS_CODE)
-        lines = []
-        for row in rows:
-            account = row["code"]
-            debit, credit = _closing_sides(row)
-            lines.append({"account": account, "debit": debit, "credit": credit, "branch": row["branch_id"]})
-            lines.append({"account": retained, "debit": credit, "credit": debit, "branch": row["branch_id"]})
+        # نفس سطور المعاينة بالضبط (‏_closing_lines) — سطر أرباح مرحلة
+        # واحد لكل فرع، لا سطر لكل حساب نتيجة.
+        lines = [
+            {
+                "account": retained if line["balancing"] else line["code"],
+                "debit": line["debit"],
+                "credit": line["credit"],
+                "branch": line["branch_id"],
+            }
+            for line in _closing_lines(rows)
+        ]
         entry = post_journal(
             company=company,
             entry_date=fiscal_year.end_date,

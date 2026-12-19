@@ -36,6 +36,41 @@ def _non_negative(**kwargs):
     )
 
 
+def _assert_shipment_branch(serializer, shipment):
+    """بند/تكلفة فرعها فرع شحنتها: مستخدم محدود بفرع لا يضيف بندًا لشحنة فرع آخر.
+
+    التصفية في القائمة تمنع القراءة والتعديل، لكن الإنشاء يمرّ بـPOST على
+    معرّف شحنة — بلا هذا الحارس يضيف مستخدم فرع بندًا (أو تكلفة) لشحنة
+    فرع لا يخصه فتتغير تكلفتها الواقعة وهو لا يراها.
+    """
+    from core.permissions import branch_from_request, can_view_all_branches
+
+    request = serializer.context.get("request")
+    if request is None:
+        return
+    branch = branch_from_request(request)
+    if branch is None or shipment is None or shipment.branch_id in (None, branch.pk):
+        return
+    if can_view_all_branches(getattr(request, "user", None), shipment.company):
+        return
+    raise serializers.ValidationError({"shipment": "الشحنة من فرع آخر — البند يخص شحنات فرعك."})
+
+
+def _assert_shipment_branch(serializer, shipment):
+    """مستند تابع فرعه فرع شحنته: مستخدم محدود بفرع لا يمسّ مستند فرع آخر."""
+    from core.permissions import branch_from_request, can_view_all_branches
+
+    request = serializer.context.get("request")
+    if request is None:
+        return
+    branch = branch_from_request(request)
+    if branch is None or shipment is None or shipment.branch_id in (None, branch.pk):
+        return
+    if can_view_all_branches(getattr(request, "user", None), shipment.company):
+        return
+    raise serializers.ValidationError({"shipment": "الشحنة من فرع آخر — المستند يخص شحنات فرعك."})
+
+
 class ShipmentLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     product_name = serializers.CharField(source="product.name", read_only=True)
     unit_price = _non_negative(max_digits=16, decimal_places=2)
@@ -81,6 +116,7 @@ class ShipmentLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
         product = attrs.get("product", getattr(self.instance, "product", None))
         if shipment is None:
             raise serializers.ValidationError({"shipment": "اختر الشحنة."})
+        _assert_shipment_branch(self, shipment)
         if shipment.received_at is not None:
             raise serializers.ValidationError("بنود شحنة مستلمة لا تُعدّل — صحّح بتسوية مخزون.")
         if shipment.status != Shipment.Status.DRAFT:
@@ -113,6 +149,7 @@ class ShipmentCostSerializer(serializers.ModelSerializer):
         shipment = attrs.get("shipment", getattr(self.instance, "shipment", None))
         if shipment is None:
             raise serializers.ValidationError({"shipment": "اختر الشحنة."})
+        _assert_shipment_branch(self, shipment)
         if shipment.received_at is not None:
             raise serializers.ValidationError("تكاليف شحنة مستلمة لا تُعدّل — صحّح بتسوية مخزون.")
         if shipment.status != Shipment.Status.DRAFT:
@@ -195,13 +232,42 @@ class ShipmentSerializer(DisplayNumberMixin, CompanyScopedRelatedFieldsMixin, se
                 raise serializers.ValidationError({"warehouse": "المخزن يجب أن يتبع نفس الشركة."})
         if rate is not None and rate <= 0:
             raise serializers.ValidationError({"exchange_rate": "سعر الصرف يجب أن يكون أكبر من صفر."})
+        # عملة أجنبية بلا سعر صرف صريح = تقييم ١:١ بصمت: بضاعة بـ١٠٠ دولار
+        # تُسجّل ١٠٠ جنيهًا ويدخل المخزون والذمم بسُدس قيمتها. الفاتورة
+        # (create_invoice_from_shipment) ترفض الافتراض نفسه؛ الشحنة كانت
+        # تقبله، فيختلف تقييم المستند عن تقييم بيعه.
+        currency = attrs.get("currency", getattr(self.instance, "currency", None))
+        company_currency_id = getattr(company, "currency_id", None) if company is not None else None
+        if (
+            (self.instance is None or "currency" in attrs)
+            and currency is not None
+            and company_currency_id is not None
+            and currency.pk != company_currency_id
+        ):
+            if "exchange_rate" not in attrs:
+                raise serializers.ValidationError(
+                    {"exchange_rate": f"الشحنة بعملة {currency.code} وسعر الصرف غير محدد — أدخل سعر الصرف صراحةً."}
+                )
         shipping = attrs.get("shipping_date", getattr(self.instance, "shipping_date", None))
         arrival = attrs.get("arrival_date", getattr(self.instance, "arrival_date", None))
         if shipping and arrival and arrival < shipping:
             raise serializers.ValidationError({"arrival_date": "تاريخ الوصول لا يسبق تاريخ الشحن."})
         if self.instance is not None:
             if self.instance.received_at is not None:
-                locked = {"supplier", "branch", "currency", "exchange_rate", "direction"}
+                # المخزن داخل القفل: البيع من الشحنة يصرف من مخزن الشحنة،
+                # فتغييره بعد الاستلام يجعل الفاتورة تصرف من مخزن لم يستلم
+                # البضاعة (أو من مخزون بلا مخزن) — ورصيد المخزن يخالف المستند.
+                # وطريقة التوزيع داخل القفل: تغييرها ثم إعادة التوزيع تعيد
+                # كتابة تكلفة الوحدة الواقعة بعد ترحيلها إلى المخزون.
+                locked = {
+                    "supplier",
+                    "branch",
+                    "currency",
+                    "exchange_rate",
+                    "direction",
+                    "warehouse",
+                    "allocation_method",
+                }
                 if locked & set(attrs):
                     raise serializers.ValidationError("شحنة مستلمة: لا تعديل في بيانات الشراء بعد الاستلام.")
             if self.instance.status == Shipment.Status.CANCELLED and attrs:
@@ -254,10 +320,25 @@ class LetterOfCreditSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
                 raise serializers.ValidationError({"supplier": "المورّد يجب أن يتبع نفس الشركة."})
             if shipment is not None and shipment.company_id != company.pk:
                 raise serializers.ValidationError({"shipment": "الشحنة يجب أن تتبع نفس الشركة."})
+        # الاعتماد المستندي مستند فرع، والشحنة مستند فرع: ربط اعتماد فرع
+        # بشحنة فرع آخر يجعل شحنة فرع تظهر داخل اعتماد فرع لا يخصه (وقائمة
+        # الاعتمادات مصفّاة بالفرع، فالمستخدم لا يرى الشحنة ولا مصدرها).
+        branch = attrs.get("branch", getattr(self.instance, "branch", None))
+        if shipment is not None and branch is not None and shipment.branch_id not in (None, branch.pk):
+            raise serializers.ValidationError({"shipment": "الشحنة من فرع آخر — اعتماد الفرع يخص شحنات فرعه."})
         opened = attrs.get("open_date", getattr(self.instance, "open_date", None))
         expiry = attrs.get("expiry_date", getattr(self.instance, "expiry_date", None))
         if opened and expiry and expiry < opened:
             raise serializers.ValidationError({"expiry_date": "تاريخ الانتهاء يسبق تاريخ الفتح."})
+        # اعتماد ملغي لا يعود مفتوحًا بنقرة: الإلغاء قرار مُسجَّل، والرجوع
+        # عنه بلا مستند جديد يمحو أثره من المتابعة البنكية. الاعتماد الجديد
+        # برقم جديد هو الطريق.
+        if (
+            self.instance is not None
+            and self.instance.status == LetterOfCredit.Status.CANCELLED
+            and attrs.get("status", LetterOfCredit.Status.CANCELLED) != LetterOfCredit.Status.CANCELLED
+        ):
+            raise serializers.ValidationError({"status": "اعتماد ملغي لا يُعاد فتحه — أنشئ اعتمادًا جديدًا."})
         return attrs
 
 
@@ -300,6 +381,7 @@ class CustomsDeclarationSerializer(CompanyScopedRelatedFieldsMixin, serializers.
         shipment = attrs.get("shipment", getattr(self.instance, "shipment", None))
         if shipment is None:
             raise serializers.ValidationError({"shipment": "اختر الشحنة."})
+        _assert_shipment_branch(self, shipment)
         if shipment.received_at is not None:
             raise serializers.ValidationError("البيان الجمركي يُنشأ ويُعتمد قبل استلام الشحنة.")
         if self.instance is not None and self.instance.status == CustomsDeclaration.Status.POSTED:

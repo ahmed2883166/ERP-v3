@@ -147,6 +147,13 @@ class ShipmentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewS
     @_trade_error
     def allocate(self, request, pk=None):
         shipment = self.get_object()
+        # إعادة التوزيع بعد الاستلام تكتب فوق تكلفة الوحدة الواقعة المخزّنة
+        # في البنود، بينما المخزون والقيود تحمل التكلفة القديمة — فينحرف
+        # المستند عن الدفتر بلا أي مستند عكسي. التوزيع قبل الاستلام فقط.
+        if shipment.received_at is not None:
+            raise DRFValidationError(
+                "الشحنة مستلمة — تكلفتها الواقعة مثبتة في المخزون والقيود؛ صحّح بتسوية مخزون بدل إعادة التوزيع."
+            )
         result = allocate_costs(shipment)
         return Response(result)
 
@@ -244,7 +251,7 @@ class ShipmentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewS
         return Response(SalesInvoiceSerializer(invoice).data, status=status.HTTP_201_CREATED)
 
 
-class ShipmentLineViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class ShipmentLineViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = ShipmentLine.objects.select_related("product", "shipment").all()
     serializer_class = ShipmentLineSerializer
     filter_backends = [SearchFilter]
@@ -253,13 +260,28 @@ class ShipmentLineViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         **BASE_PERMISSIONS,
     }
     company_field = "shipment__company"
+    # فرع البند فرع شحنته: بلا هذا كان مستخدم فرع يقرأ ويعدّل بنود شحنات
+    # فرع آخر في نفس الشركة (القائمة كانت مصفّاة بالشركة فقط).
+    branch_field = "shipment__branch"
 
     def get_queryset(self):
-        qs = super().get_queryset()
+        qs = self.apply_branch_filter(super().get_queryset())
         shipment = self.request.query_params.get("shipment")
         if shipment:
             qs = qs.filter(shipment_id=_int_param(shipment, "shipment"))
         return qs
+
+    def perform_destroy(self, instance):
+        # الحذف لا يمرّ على ``ShipmentLineSerializer.validate`` (التحقق
+        # للتعديل والإنشاء فقط)، فبند شحنة مستلمة كان يُحذف بـDELETE
+        # عادي: تختفي كميته وتكلفته من المستند بينما المخزون والقيود
+        # تحملها — فينحرف تقرير الشحنة عن الدفتر بلا أي عكس.
+        shipment = instance.shipment
+        if shipment.received_at is not None:
+            raise DRFValidationError("بند شحنة مستلمة لا يُحذف — صحّح بتسوية مخزون.")
+        if shipment.status != Shipment.Status.DRAFT:
+            raise DRFValidationError("بند شحنة خارج المسودة لا يُحذف — أعدها مسودة أو ألغِ الشحنة.")
+        instance.delete()
 
 
 class ShipmentCostViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
@@ -271,13 +293,27 @@ class ShipmentCostViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         **BASE_PERMISSIONS,
     }
     company_field = "shipment__company"
+    # فرع البند فرع شحنته: بلا هذا كان مستخدم فرع يقرأ ويعدّل بنود شحنات
+    # فرع آخر في نفس الشركة (القائمة كانت مصفّاة بالشركة فقط).
+    branch_field = "shipment__branch"
 
     def get_queryset(self):
-        qs = super().get_queryset()
+        qs = self.apply_branch_filter(super().get_queryset())
         shipment = self.request.query_params.get("shipment")
         if shipment:
             qs = qs.filter(shipment_id=_int_param(shipment, "shipment"))
         return qs
+
+    def perform_destroy(self, instance):
+        # نفس ثغرة البند: تكلفة شحنة مستلمة حُذفت بـDELETE تختفي من
+        # المستند بينما قيد الاستلام رحّل قيمتها إلى المخزون و2120 —
+        # فرق دائم بين المستند والدفتر بلا مستند يفسّره.
+        shipment = instance.shipment
+        if shipment.received_at is not None:
+            raise DRFValidationError("تكلفة شحنة مستلمة لا تُحذف — صحّح بتسوية مخزون.")
+        if shipment.status != Shipment.Status.DRAFT:
+            raise DRFValidationError("تكلفة شحنة خارج المسودة لا تُحذف — أعدها مسودة أو ألغِ الشحنة.")
+        instance.delete()
 
 
 class LetterOfCreditViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
@@ -302,7 +338,7 @@ class LetterOfCreditViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mode
         serializer.save(company=self.get_company(), created_by=self.request.user)
 
 
-class CustomsDeclarationViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class CustomsDeclarationViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = CustomsDeclaration.objects.select_related("shipment", "journal_entry").all()
     serializer_class = CustomsDeclarationSerializer
     filter_backends = [SearchFilter]
@@ -312,9 +348,12 @@ class CustomsDeclarationViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "post_declaration": POST,
     }
     company_field = "shipment__company"
+    # البيان الجمركي مستند فرع شحنته: بلا تصفية الفرع كان مستخدم فرع يقرأ
+    # بيانات جمركية وضريبية لشحنات فرع آخر ويعدّلها ويحذفها.
+    branch_field = "shipment__branch"
 
     def get_queryset(self):
-        qs = super().get_queryset()
+        qs = self.apply_branch_filter(super().get_queryset())
         qs = filter_by_status(qs, self.request)
         shipment = self.request.query_params.get("shipment")
         if shipment:

@@ -98,6 +98,55 @@ def _closing_sides(row):
     return ZERO, amount
 
 
+def _closing_line_specs(rows):
+    """سطور قيد الإقفال كما ستُرحَّل بالحرف — مصدر واحد للمعاينة والتنفيذ.
+
+    لكل صف P&L: سطر بعكس رصيده على فرعه الفعلي (`branch_id`)، ثم سطر
+    أرباح مرحلة (3200) **لكل فرع** بصافي فرعه في اتجاه واحد (مدين
+    للخسارة، دائن للربح). التجميع لكل فرع ضروري لأن صفوف P&L مجموعة
+    بحسب (الحساب، الفرع): سطر أرباح مرحلة واحد بلا فرع كان يجعل المعاينة
+    تخالف القيد الفعلي في التوزيع على الفروع، والإجمالي يتوازن في
+    الحالتين فيمرّ الخلل بلا ملاحظة.
+
+    يعيد list من dicts: code, name, kind, branch_id, debit, credit,
+    balancing (True لسطر الأرباح المرحلة فقط).
+    """
+    specs = []
+    retained_by_branch = {}
+    for row in rows:
+        debit, credit = _closing_sides(row)
+        specs.append(
+            {
+                "code": row["code"],
+                "name": row["name"],
+                "kind": row["kind"],
+                "branch_id": row["branch_id"],
+                "debit": debit,
+                "credit": credit,
+                "balancing": False,
+            }
+        )
+        bucket = retained_by_branch.setdefault(row["branch_id"], [ZERO, ZERO])
+        bucket[0] += Decimal(credit)
+        bucket[1] += Decimal(debit)
+    for branch_id, (debit_total, credit_total) in retained_by_branch.items():
+        branch_net = debit_total - credit_total
+        if branch_net == 0:
+            continue
+        specs.append(
+            {
+                "code": RETAINED_EARNINGS_CODE,
+                "name": "الأرباح المرحلة",
+                "kind": "equity",
+                "branch_id": branch_id,
+                "debit": branch_net if branch_net > 0 else ZERO,
+                "credit": -branch_net if branch_net < 0 else ZERO,
+                "balancing": True,
+            }
+        )
+    return specs
+
+
 def pre_close_check(company, fiscal_year):
     """قائمة موانع الإقفال: كل مستند غير مرحّل/غير معتمد داخل السنة.
 
@@ -680,36 +729,10 @@ def preview_close(company, fiscal_year):
     if early is not None:
         blockers = [early, *blockers]
     rows, net = _pl_balances(company, fiscal_year)
-    closing_lines = []
-    for row in rows:
-        # إقفال الحساب بعكس رصيده الفعلي — الرصيد العكسي يقلب الجانب.
-        debit, credit = _closing_sides(row)
-        closing_lines.append(
-            {
-                "code": row["code"],
-                "name": row["name"],
-                "kind": row["kind"],
-                "branch_id": row["branch_id"],
-                "debit": debit,
-                "credit": credit,
-            }
-        )
-    # سطر الأرباح المرحلة (3200) هو ما يوازن قيد الإقفال: صافي الربح
-    # دائن وصافي الخسارة مدين. بلا إظهاره كان مجموع سطور المعاينة يبدو
-    # غير متوازن (38,000 مدين مقابل 23,500 دائن) فيظنه المستخدم خللًا،
-    # مع أن القيد الفعلي يوازن بهذا السطر نفسه.
-    if net != ZERO:
-        closing_lines.append(
-            {
-                "code": RETAINED_EARNINGS_CODE,
-                "name": "الأرباح المرحلة",
-                "kind": "equity",
-                "branch_id": None,
-                "debit": -net if net < ZERO else ZERO,
-                "credit": net if net > ZERO else ZERO,
-                "balancing": True,
-            }
-        )
+    # سطور المعاينة من نفس الدالة التي تبني قيد الإقفال الفعلي — سطر لكل
+    # (حساب، فرع) عكسًا للرصيد، وسطر أرباح مرحلة (3200) لكل فرع بصافي
+    # فرعه، فيرى المستخدم الترحيل الحقيقي لا نسخة ثانية من المنطق.
+    closing_lines = _closing_line_specs(rows)
     total_debit = sum((l["debit"] for l in closing_lines), ZERO).quantize(CENT, rounding=ROUND_HALF_UP)
     total_credit = sum((l["credit"] for l in closing_lines), ZERO).quantize(CENT, rounding=ROUND_HALF_UP)
     return {
@@ -806,31 +829,22 @@ def close_fiscal_year(company, fiscal_year, *, user=None, allow_early_close=Fals
     if temporarily_open_end:
         fiscal_year.periods.filter(pk=end_period.pk).update(is_closed=False)
     if rows:
-        retained = get_or_create_account(company, RETAINED_EARNINGS_CODE)
         lines = []
-        # سطر الأرباح المرحلة يُجمَّع لكل فرع مرة واحدة (L-001): كان يُكرَّر
-        # لكل حساب نتيجة، فيخرج قيد الإقفال بعشرات السطور على 3200 لنفس الفرع
-        # ويصعب قراءته ومطابقته. التجميع لا يغيّر أي رصيد — نفس المدين
-        # والدائن مجموعًا.
-        retained_by_branch = {}
-        for row in rows:
-            account = row["code"]
-            debit, credit = _closing_sides(row)
-            lines.append({"account": account, "debit": debit, "credit": credit, "branch": row["branch_id"]})
-            bucket = retained_by_branch.setdefault(row["branch_id"], [Decimal("0"), Decimal("0")])
-            bucket[0] += Decimal(credit)
-            bucket[1] += Decimal(debit)
-        for branch_id, (debit, credit) in retained_by_branch.items():
-            # صافي الفرع في اتجاه واحد: السطر لا يكون مدينًا ودائنًا معًا.
-            net = debit - credit
-            if net == 0:
-                continue
+        accounts_by_code = {}
+        # نفس مصدر المعاينة بالحرف: سطر لكل (حساب، فرع) وسطر أرباح مرحلة
+        # (3200) لكل فرع بصافي فرعه — فلا تختلف المعاينة عن الترحيل.
+        # التجميع لكل فرع مرة واحدة (L-001) يمنع تكرار 3200 لكل حساب نتيجة.
+        for spec in _closing_line_specs(rows):
+            account = accounts_by_code.get(spec["code"])
+            if account is None:
+                account = get_or_create_account(company, spec["code"])
+                accounts_by_code[spec["code"]] = account
             lines.append(
                 {
-                    "account": retained,
-                    "debit": net if net > 0 else Decimal("0"),
-                    "credit": -net if net < 0 else Decimal("0"),
-                    "branch": branch_id,
+                    "account": account,
+                    "debit": spec["debit"],
+                    "credit": spec["credit"],
+                    "branch": spec["branch_id"],
                 }
             )
         entry = post_journal(

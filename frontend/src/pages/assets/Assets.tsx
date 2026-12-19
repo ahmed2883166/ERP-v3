@@ -267,7 +267,9 @@ export default function RegisterPage() {
         useful_life_months: Number(life),
         depreciation_method: method,
         declining_rate: method === "DECLINING_BALANCE" ? Number(decliningRate || "200") : undefined,
-        total_units: method === "UNITS_OF_PRODUCTION" && totalUnits ? Number(totalUnits) : null,
+        // null صريح كان يرفضه السيرفر 400 على أصل القسط الثابت/المتناقص
+        // (الحقل null=False في الموديل) — الغياب يستخدم default الصفر.
+        total_units: method === "UNITS_OF_PRODUCTION" && totalUnits ? Number(totalUnits) : undefined,
         insurance_company: insuranceCompany || "",
         insurance_policy_no: insurancePolicy || "",
         insurance_expiry: insuranceExpiry || null,

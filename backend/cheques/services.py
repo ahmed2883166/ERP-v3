@@ -850,6 +850,80 @@ def cancel_cheque(cheque, *, user=None, active_branch=None, reason="", cancel_da
     return cheque
 
 
+@transaction.atomic
+def revert_cheque_action(cheque, *, user=None, active_branch=None, reason="", action_date=None):
+    """عكس إجراء سابق على الشيك **قبل** التحصيل: إلغاء أو إيداع أو ارتداد.
+
+    الإلغاء والإيداع والارتداد قبل التحصيل لا ترحّل قيودًا، لكنها كانت
+    نهائية: شيك أُلغي بالخطأ أو أُودع في البنك الخطأ أو سُجّل مرتدًا بلا
+    سبب يبقى كذلك للأبد. هذا المسار يرجّعه لحالته السابقة (انتظار
+    الاستحقاق أو مستحقًا حسب تاريخ الاستحقاق) ويمسح أثر الإجراء، مع سبب
+    إلزامي في سجل التدقيق.
+
+    - الشيك المحصَّل لا يُرجَع من هنا: له عكس تحصيل (`reverse_cheque_clearance`).
+    - الشيك المرتد **بعد** تحصيل (له قيد عكس) لا يُرجَع من هنا: عكس الارتداد
+      هو المسار، وإلا بقي قيد العكس بلا مستند يشرحه.
+    """
+    Cheque.objects.select_for_update().get(pk=cheque.pk)
+    cheque.refresh_from_db()
+    _assert_cheque_in_scope(cheque, active_branch)
+    reason = (reason or "").strip()
+    if not reason:
+        raise ValueError("سبب عكس الإجراء مطلوب — يُسجَّل في سجل التدقيق.")
+    if action_date is None:
+        action_date = timezone.localdate()
+    elif isinstance(action_date, str):
+        from django.utils.dateparse import parse_date
+
+        action_date = parse_date(action_date)
+        if action_date is None:
+            raise ValueError("تاريخ عكس الإجراء غير صحيح.")
+    if cheque.status == Cheque.Status.CLEARED:
+        raise ValueError("الشيك محصَّل — اعكس التحصيل أولًا ثم راجع الإجراء.")
+    if cheque.status == Cheque.Status.BOUNCED and cheque.reversal_entry_id:
+        raise ValueError("الشيك ارتد بعد تحصيل — اعكس الارتداد بدل عكس الإجراء.")
+    if cheque.status not in (Cheque.Status.CANCELLED, Cheque.Status.UNDER_COLLECTION, Cheque.Status.BOUNCED):
+        raise ValueError(f"لا يوجد إجراء مسبق على شيك حالته {cheque.get_status_display()} ليعُكس.")
+    previous = cheque.status
+    restore = (
+        Cheque.Status.DUE
+        if cheque.due_date is not None and cheque.due_date <= timezone.localdate()
+        else Cheque.Status.PENDING
+    )
+    cheque.status = restore
+    cheque.cancel_reason = ""
+    cheque.bounce_reason = ""
+    cheque.bounced_at = None
+    cheque.deposit_date = None
+    cheque.action_date = action_date
+    cheque.save(
+        update_fields=[
+            "status",
+            "cancel_reason",
+            "bounce_reason",
+            "bounced_at",
+            "deposit_date",
+            "action_date",
+        ]
+    )
+    log_action(
+        user=user,
+        company=cheque.company,
+        action="reverse",
+        resource_type="cheque",
+        object_id=cheque.pk,
+        label=f"شيك {cheque.cheque_number} — {cheque.amount}",
+        details={
+            "kind": cheque.kind,
+            "previous_status": previous,
+            "restored_status": restore,
+            "reason": reason,
+            "action_date": str(action_date),
+        },
+    )
+    return cheque
+
+
 def due_cheques(company):
     """الشيكات المستحقة اليوم + المتأخرة (بعد تحديث حالة الاستحقاق)."""
     refresh_due_cheques(company)

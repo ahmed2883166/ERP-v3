@@ -6474,3 +6474,61 @@ def cash_flow_indirect(company, date_from, date_to, branch=None):
         "opening_cash": direct["opening_cash"],
         "closing_cash": direct["closing_cash"],
     }
+
+
+def inventory_book_value_reconciliation(company, branch_id=None) -> dict:
+    """مطابقة القيمة الدفترية للمخزون (L-040) مع رصيد 1200 لكل فرع.
+
+    `Stock.book_value` يساوي مجموع ما رُحّل فعليًا على حساب المخزون لصف
+    المخزون (زيادة بالاستلام، نقص بالصرف، وتخفيض NRV). مجموع الصفوف في
+    الفرع لازم يساوي رصيد 1200 للفرع نفسه. أي فرق يظهر كسطر يحتاج
+    مراجعة — لا يُصحَّح تلقائيًا ولا يُخفى، لأن الفرق يعني حركة مخزون
+    رُحّلت بلا تحديث قيمة الصف (مسار ناقص) أو العكس.
+    """
+    from retail.models import Stock
+
+    stocks = Stock.objects.filter(company=company)
+    if branch_id:
+        stocks = stocks.filter(branch_id=branch_id)
+    totals = defaultdict(lambda: Decimal("0"))
+    for row in stocks.values("branch_id").annotate(total=Sum("book_value")):
+        totals[row["branch_id"]] = row["total"] or Decimal("0")
+
+    lines = effective_journal_lines(company).filter(account__code="1200")
+    if branch_id:
+        from accounting.services import branch_line_q
+
+        lines = lines.filter(branch_line_q(branch_id))
+    gl_totals = defaultdict(lambda: Decimal("0"))
+    for row in lines.values("branch_id").annotate(debit=Sum("debit"), credit=Sum("credit")):
+        gl_totals[row["branch_id"]] = (row["debit"] or Decimal("0")) - (row["credit"] or Decimal("0"))
+
+    branches = Branch.objects.filter(company=company)
+    if branch_id:
+        branches = branches.filter(pk=branch_id)
+    names = {b.pk: b.name for b in branches}
+    rows = []
+    for branch_pk in sorted(set(totals) | set(gl_totals), key=lambda pk: str(pk)):
+        subledger = (totals.get(branch_pk) or Decimal("0")).quantize(CENT, rounding=ROUND_HALF_UP)
+        ledger = (gl_totals.get(branch_pk) or Decimal("0")).quantize(CENT, rounding=ROUND_HALF_UP)
+        difference = (subledger - ledger).quantize(CENT, rounding=ROUND_HALF_UP)
+        rows.append(
+            {
+                "branch_id": branch_pk,
+                "branch_name": names.get(branch_pk, ""),
+                "inventory_book_value": str(subledger),
+                "gl_1200_balance": str(ledger),
+                "difference": str(difference),
+                "needs_review": difference != 0,
+            }
+        )
+    total_book = sum((totals.get(pk) or Decimal("0") for pk in totals), Decimal("0"))
+    total_gl = sum((gl_totals.get(pk) or Decimal("0") for pk in gl_totals), Decimal("0"))
+    return {
+        "company": company.id,
+        "branches": rows,
+        "inventory_book_value": str(total_book.quantize(CENT, rounding=ROUND_HALF_UP)),
+        "gl_1200_balance": str(total_gl.quantize(CENT, rounding=ROUND_HALF_UP)),
+        "difference": str((total_book - total_gl).quantize(CENT, rounding=ROUND_HALF_UP)),
+        "rows_needing_review": sum(1 for row in rows if row["needs_review"]),
+    }

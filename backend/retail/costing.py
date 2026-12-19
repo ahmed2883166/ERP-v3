@@ -696,8 +696,12 @@ def receive_stock(
     elif method == "STD":
         variance = ((unit_cost - standard_unit_cost(product)) * quantity).quantize(CENT, rounding=ROUND_HALF_UP)
 
+    # L-040: القيمة الدفترية تزيد بالمبلغ المرحّل فعلًا على حساب المخزون
+    # (لا بالكمية × المتوسط المقرَّب)، فهي المرجع الذي يُصفّي فرق التقريب.
+    inventory_value = (quantity * unit_cost - variance).quantize(CENT, rounding=ROUND_HALF_UP)
     stock.quantity += quantity
-    stock.save(update_fields=["quantity", "average_cost", "average_cost_initialized"])
+    stock.book_value = (stock.book_value + inventory_value).quantize(CENT, rounding=ROUND_HALF_UP)
+    stock.save(update_fields=["quantity", "average_cost", "average_cost_initialized", "book_value"])
     _log_movement(
         company=company,
         branch=branch,
@@ -712,7 +716,6 @@ def receive_stock(
         location=location,
         movement_date=movement_date,
     )
-    inventory_value = (quantity * unit_cost - variance).quantize(CENT, rounding=ROUND_HALF_UP)
     return {"variance": variance, "unit_cost": unit_cost, "inventory_value": inventory_value}
 
 
@@ -865,8 +868,19 @@ def _consume_detail(
         total = quantity * unit
 
     total = total.quantize(CENT, rounding=ROUND_HALF_UP)
+    if method == "AVG" and stock.quantity == quantity and stock.book_value != total:
+        # L-040: نفاد الرصيد — يُصرف ما تبقّى في القيمة الدفترية بالضبط
+        # فيُصفّى فرق تقريب المتوسط بدل أن يبقى قرشًا معلّقًا.
+        total = stock.book_value
+        if chunks:
+            chunks[-1]["unit_cost"] = (
+                (total / quantity).quantize(COST4, rounding=ROUND_HALF_UP) if quantity else Decimal("0")
+            )
     stock.quantity -= quantity
-    stock.save(update_fields=["quantity"])
+    stock.book_value = (
+        Decimal("0") if stock.quantity == 0 else (stock.book_value - total).quantize(CENT, rounding=ROUND_HALF_UP)
+    )
+    stock.save(update_fields=["quantity", "book_value"])
     avg_unit = (total / quantity).quantize(COST4, rounding=ROUND_HALF_UP) if quantity else Decimal("0")
     _log_movement(
         company=company,
@@ -1079,20 +1093,26 @@ def consume_stock_at_cost(
             # بقيت طبقات أو لأ — ولا تُعدَّل تكلفة طبقات استلامات أخرى.
             cost_variance = diff
     elif method == "AVG":
-        old_unit = _avg_unit_cost(stock, product)
         remaining_qty = stock.quantity - quantity
-        remaining_value = stock.quantity * old_unit - total
+        remaining_value = stock.book_value - total
         if remaining_qty > 0:
             if remaining_value < 0:
                 raise ValueError(f"تكلفة تشغيلة {product.name} ({unit_cost}) تتجاوز قيمة رصيده — راجع بيانات التشغيلة.")
             stock.average_cost = (remaining_value / remaining_qty).quantize(COST4, rounding=ROUND_HALF_UP)
-        elif remaining_value.quantize(CENT, rounding=ROUND_HALF_UP) != 0:
-            raise ValueError(f"تكلفة تشغيلة {product.name} ({unit_cost}) لا تتسق مع قيمة رصيده — راجع بيانات التشغيلة.")
-        else:
+        elif remaining_qty == 0:
+            # L-040: عند النفاد يُصرف ما تبقّى في القيمة الدفترية بالضبط،
+            # فيُصفّى فرق تقريب المتوسط ولا يبقى قرش معلّق بين 1200 والمخزون.
+            total = stock.book_value
             stock.average_cost = Decimal("0")
+        else:
+            raise ValueError(f"الكمية المتاحة من {product.name} غير كافية.")
 
     stock.quantity -= quantity
-    stock.save(update_fields=["quantity", "average_cost", "average_cost_initialized"])
+    if method == "AVG":
+        stock.book_value = (
+            Decimal("0") if stock.quantity == 0 else (stock.book_value - total).quantize(CENT, rounding=ROUND_HALF_UP)
+        )
+    stock.save(update_fields=["quantity", "average_cost", "average_cost_initialized", "book_value"])
     _log_movement(
         company=company,
         branch=branch,
@@ -1368,8 +1388,11 @@ def restore_stock_layers(
         else:
             layer.save(update_fields=["quantity"])
         stock = _get_stock(company, branch, product, warehouse=warehouse or layer.warehouse)
+        # L-040: القيمة الدفترية تعود بمقدار قيمة القيد المعكوس نفسه.
+        restored_value = (quantity * unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
+        stock.book_value = (stock.book_value + restored_value).quantize(CENT, rounding=ROUND_HALF_UP)
         stock.quantity += quantity
-        stock.save(update_fields=["quantity"])
+        stock.save(update_fields=["quantity", "book_value"])
         _log_movement(
             company=company,
             branch=branch,
@@ -1615,8 +1638,11 @@ def transfer_stock(
                 COST4, rounding=ROUND_HALF_UP
             )
         dest_stock.average_cost_initialized = True
+    # L-040: النقل ينقل القيمة الدفترية مع الكمية — المصدر خُصم بالفعل
+    # داخل consume_stock_at_cost، والوجهة تزيد بالمبلغ المرحَّل نفسه.
+    dest_stock.book_value = (dest_stock.book_value + total).quantize(CENT, rounding=ROUND_HALF_UP)
     dest_stock.quantity += Decimal(str(quantity))
-    dest_stock.save(update_fields=["quantity", "average_cost", "average_cost_initialized"])
+    dest_stock.save(update_fields=["quantity", "average_cost", "average_cost_initialized", "book_value"])
     _log_movement(
         company=company,
         branch=to_branch,
@@ -1793,8 +1819,14 @@ def remove_receipt_layers(
                 stock.average_cost = ((old_qty * old_avg - total) / new_qty).quantize(COST4, rounding=ROUND_HALF_UP)
                 if stock.average_cost < 0:
                     stock.average_cost = Decimal("0")
+    # L-040: القيمة تخرج بمبلغ القيد نفسه، وتُصفّى عند نفاد الرصيد.
+    stock.book_value = (
+        Decimal("0")
+        if stock.quantity == quantity
+        else (stock.book_value - total).quantize(CENT, rounding=ROUND_HALF_UP)
+    )
     stock.quantity -= quantity
-    stock.save(update_fields=["quantity", "average_cost", "average_cost_initialized"])
+    stock.save(update_fields=["quantity", "average_cost", "average_cost_initialized", "book_value"])
     _log_movement(
         company=company,
         branch=branch,
@@ -2061,8 +2093,10 @@ def apply_nrv_write_down(
                         "created_by_assessment": True,
                     }
                 )
+        stock_by_warehouse = {row.warehouse_id: row for row in stocks}
         for layer in layers:
             book_before += layer.quantity * layer.unit_cost
+            old_cost = layer.unit_cost
             if layer.unit_cost > nrv:
                 if not any(entry["layer_id"] == layer.pk for entry in snapshot["layers"]):
                     snapshot["layers"].append(
@@ -2073,6 +2107,15 @@ def apply_nrv_write_down(
                             "created_by_assessment": False,
                         }
                     )
+                # L-040: تخفيض القيمة الدفترية لصف المخزن الذي تحمله الطبقة
+                # بمقدار التخفيض نفسه، لا بالمتوسط وحده.
+                row = stock_by_warehouse.get(layer.warehouse_id)
+                if row is not None:
+                    written_down = (layer.quantity * (old_cost - nrv)).quantize(CENT, rounding=ROUND_HALF_UP)
+                    row.book_value = max(
+                        Decimal("0"), (row.book_value - written_down).quantize(CENT, rounding=ROUND_HALF_UP)
+                    )
+                    row.save(update_fields=["book_value"])
                 layer.unit_cost = nrv
                 layer.save(update_fields=["unit_cost"])
             book_after += layer.quantity * layer.unit_cost
@@ -2091,7 +2134,9 @@ def apply_nrv_write_down(
                 )
                 stock.average_cost = nrv
                 stock.average_cost_initialized = True
-                stock.save(update_fields=["average_cost", "average_cost_initialized"])
+                # L-040: قيمة الصف بعد التخفيض = الكمية × صافي القيمة البيعية.
+                stock.book_value = (stock.quantity * nrv).quantize(CENT, rounding=ROUND_HALF_UP)
+                stock.save(update_fields=["average_cost", "average_cost_initialized", "book_value"])
                 book_after += stock.quantity * nrv
             else:
                 book_after += stock.quantity * effective_avg
@@ -2173,7 +2218,16 @@ def restore_nrv_write_down(*, company, branch, product, snapshot, nrv_per_unit) 
                 # يعيد الحالة الأصلية (رصيد بلا طبقة) بالضبط.
                 layer.delete()
             else:
-                layer.unit_cost = Decimal(str(entry["old_unit_cost"]))
+                old_cost = Decimal(str(entry["old_unit_cost"]))
+                # L-040: القيمة الدفترية ترجع بمقدار التخفيض نفسه.
+                row = Stock.objects.filter(
+                    company=company, branch=branch, product=product, warehouse_id=layer.warehouse_id
+                ).first()
+                if row is not None:
+                    restored = (layer.quantity * (old_cost - nrv)).quantize(CENT, rounding=ROUND_HALF_UP)
+                    row.book_value = (row.book_value + restored).quantize(CENT, rounding=ROUND_HALF_UP)
+                    row.save(update_fields=["book_value"])
+                layer.unit_cost = old_cost
                 layer.save(update_fields=["unit_cost"])
     elif method == "AVG":
         for entry in snapshot.get("stocks", []):
@@ -2189,6 +2243,10 @@ def restore_nrv_write_down(*, company, branch, product, snapshot, nrv_per_unit) 
                     f"تغيّرت كمية أو متوسط تكلفة {product.name} بعد التقييم — "
                     "لا يمكن عكس التخفيض بدقة؛ سجّل تقييمًا جديدًا بدلًا من العكس."
                 )
+            # L-040: القيمة الدفترية ترجع للكمية × المتوسط القديم.
+            old_avg = Decimal(str(entry["old_average_cost"]))
+            stock.book_value = (stock.quantity * old_avg).quantize(CENT, rounding=ROUND_HALF_UP)
+            stock.save(update_fields=["book_value"])
             stock.average_cost = Decimal(str(entry["old_average_cost"]))
             stock.average_cost_initialized = bool(entry.get("old_average_cost_initialized", stock.average_cost > 0))
             stock.save(update_fields=["average_cost", "average_cost_initialized"])
@@ -2592,8 +2650,15 @@ def consume_stock_layers(
         layer.quantity -= quantity
         layer.save(update_fields=["quantity"])
         stock = _get_stock(company, branch, product, warehouse=layer.warehouse)
+        # L-040: قيمة الشريحة تخرج معها، وتُصفّى عند نفاد الرصيد.
+        layer_value = (quantity * layer.unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
+        stock.book_value = (
+            Decimal("0")
+            if stock.quantity == quantity
+            else (stock.book_value - layer_value).quantize(CENT, rounding=ROUND_HALF_UP)
+        )
         stock.quantity -= quantity
-        stock.save(update_fields=["quantity"])
+        stock.save(update_fields=["quantity", "book_value"])
         _log_movement(
             company=company,
             branch=branch,

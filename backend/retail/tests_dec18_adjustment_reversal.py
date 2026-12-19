@@ -227,9 +227,11 @@ class StockAdjustmentReversalTests(TestCase):
             company=self.company, product=self.product, warehouse=self.warehouse, source_type="stock_adjustment"
         )
         self.assertEqual(sum((layer.quantity for layer in remaining), Decimal("0")), Decimal("2"))
+        # عكس زيادة المستند الأول ينقص المخزون بمقداره (١): ٥ ← ٤ — القرار
+        # المحاسبي أن عكس الزيادة يلزمه نقص الرصيد، وإلا انفصل 1200 عن المخزون.
         self.assertEqual(
             Stock.objects.get(company=self.company, product=self.product, warehouse=self.warehouse).quantity,
-            Decimal("5"),
+            Decimal("4"),
         )
 
     def test_two_lines_of_the_same_product_in_two_warehouses_reverse_their_own_layers(self):
@@ -256,11 +258,14 @@ class StockAdjustmentReversalTests(TestCase):
             StockAdjustmentLine.objects.create(
                 adjustment=adjustment,
                 product=self.product,
+                warehouse=warehouse,
                 system_quantity=Decimal("2") if warehouse is self.warehouse else Decimal("3"),
                 counted_quantity=counted,
             )
-        post_stock_adjustment(adjustment, created_by=self.user, warehouse=self.warehouse)
-        self.assertEqual(StockAdjustmentLine.objects.filter(adjustment=adjustment, warehouse=self.warehouse).count(), 2)
+        # بند لكل مخزن: لا مخزن صريح على المستند — كل بند يُطبَّق في مخزنه.
+        post_stock_adjustment(adjustment, created_by=self.user)
+        self.assertEqual(StockAdjustmentLine.objects.filter(adjustment=adjustment, warehouse=self.warehouse).count(), 1)
+        self.assertEqual(StockAdjustmentLine.objects.filter(adjustment=adjustment, warehouse=second).count(), 1)
         reverse_stock_adjustment(adjustment, user=self.user, reason="تصحيح")
 
         self.assertEqual(

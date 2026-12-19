@@ -116,6 +116,197 @@ def cancel_contract(contract_id, actor=None) -> ServiceContract:
     return contract
 
 
+@transaction.atomic
+def renew_contract(contract_id, *, start_date=None, price=None, end_date=None, actor=None) -> ServiceContract:
+    """تجديد عقد بسعر جديد: عقد جديد يبدأ بعد نهاية القديم، والقديم ينتهي.
+
+    تعديل سعر العقد القائم ممنوع بعد أول دورة فوترة (الفاتورة الصادرة
+    تقول 1,000 والعقد يقول 1,200). التجديد الصحيح: عقد جديد بسعر جديد
+    وتواريخ جديدة، مربوط بالقديم بـ`renewed_from` — فيبقى تاريخ السعرين
+    محفوظًا في التقارير بدل أن يُمحى الأول.
+    """
+    contract = (
+        ServiceContract.objects.select_for_update(of=("self",))
+        .select_related("company", "branch", "customer")
+        .get(pk=contract_id)
+    )
+    if contract.status not in (ServiceContract.Status.ACTIVE, ServiceContract.Status.COMPLETED):
+        raise ValueError("لا يُجدَّد عقد مسودة أو ملغي أو منتهٍ بتسوية.")
+    if contract.renewals.exists():
+        raise ValueError("هذا العقد جُدِّد بالفعل — عدّل العقد الجديد بدل تجديد مزدوج.")
+    new_start = start_date
+    if isinstance(new_start, str):
+        new_start = datetime.date.fromisoformat(new_start)
+    if new_start is None:
+        if contract.end_date is None:
+            raise ValueError("العقد بلا تاريخ انتهاء — حدّد تاريخ بداية التجديد.")
+        new_start = contract.end_date + datetime.timedelta(days=1)
+    if isinstance(end_date, str):
+        end_date = datetime.date.fromisoformat(end_date)
+    new_price = contract.price if price in (None, "") else Decimal(str(price))
+    if not new_price.is_finite() or new_price < 0:
+        raise ValueError("سعر التجديد غير صحيح.")
+    if new_price <= 0 and contract.billing_mode == ServiceContract.BillingMode.MONTHLY:
+        raise ValueError("تجديد اشتراك شهري يحتاج قيمة شهرية أكبر من صفر.")
+    # القديم ينتهي قبل بداية الجديد بيوم: لا فترة مشتركة تُفوتر مرتين.
+    old_end = new_start - datetime.timedelta(days=1)
+    if contract.start_date is not None and old_end < contract.start_date:
+        raise ValueError("تاريخ بداية التجديد يسبق بداية العقد الأصلي.")
+    renewed = ServiceContract.objects.create(
+        company=contract.company,
+        branch=contract.branch,
+        customer=contract.customer,
+        title=contract.title,
+        service_type=contract.service_type,
+        category=contract.category,
+        description=contract.description,
+        start_date=new_start,
+        end_date=end_date,
+        billing_mode=contract.billing_mode,
+        price=new_price,
+        hourly_rate=contract.hourly_rate,
+        tax_rate=contract.tax_rate,
+        billing_day=contract.billing_day,
+        status=ServiceContract.Status.DRAFT,
+        notes=f"تجديد عن العقد {contract.pk}",
+        renewed_from=contract,
+        created_by=actor,
+    )
+    update_fields = ["updated_at"]
+    if contract.end_date is None or contract.end_date != old_end:
+        contract.end_date = old_end
+        update_fields.append("end_date")
+    # العقد القديم ينتهي: لا يبقى نشطًا بعد بداية الجديد وفترته انتهت.
+    if (
+        contract.status == ServiceContract.Status.ACTIVE
+        and not contract.orders.filter(status__in=OPEN_ORDER_STATUSES).exists()
+    ):
+        contract.status = ServiceContract.Status.COMPLETED
+        update_fields.append("status")
+    contract.save(update_fields=update_fields)
+    _log(
+        actor,
+        contract.company,
+        "renew",
+        "service_contract",
+        renewed,
+        renewed.title,
+        {"renewed_from": contract.pk, "price": str(new_price), "start_date": str(new_start)},
+    )
+    return renewed
+
+
+@transaction.atomic
+def terminate_contract(contract_id, *, termination_date, reason="", actor=None) -> dict:
+    """إنهاء عقد اشتراك منتصف الفترة بتسوية إشعار دائن على الأيام غير المستخدمة.
+
+    التسوية بالتناسب الزمني بالأيام على قيمة الشهر: (أيام غير مستخدمة ÷
+    أيام الفترة) × قيمة الدورة، وتُردّ **بإشعار دائن على فاتورة الدورة
+    نفسها** (مرتجع بند خدمة) لا بفاتورة سالبة ولا قيد يدوي — فينخفض إيراد
+    الخدمة (4100) وتنخفض ذمة العميل معًا، وتظهر في الأعمار وكشف العميل.
+    """
+    contract = (
+        ServiceContract.objects.select_for_update(of=("self",))
+        .select_related("company", "branch", "customer")
+        .get(pk=contract_id)
+    )
+    if contract.status != ServiceContract.Status.ACTIVE:
+        raise ValueError("لا يُنهى بتسوية إلا عقد نشط.")
+    if contract.billing_mode != ServiceContract.BillingMode.MONTHLY:
+        raise ValueError("التسوية للاشتراك الشهري فقط — العقد لمرة واحدة يُكمل أو يُلغى.")
+    if isinstance(termination_date, str):
+        termination_date = datetime.date.fromisoformat(termination_date)
+    if termination_date is None:
+        raise ValueError("حدّد تاريخ الإنهاء.")
+    if contract.start_date is not None and termination_date < contract.start_date:
+        raise ValueError("تاريخ الإنهاء يسبق بداية العقد.")
+    if contract.end_date is not None and termination_date > contract.end_date:
+        raise ValueError("تاريخ الإنهاء بعد نهاية العقد — العقد منتهٍ أصلًا.")
+    cycle = (
+        ServiceBillingCycle.objects.select_for_update()
+        .filter(
+            contract=contract,
+            period_start__lte=termination_date,
+            period_end__gte=termination_date,
+        )
+        .exclude(status=ServiceBillingCycle.Status.CANCELLED)
+        .first()
+    )
+    if cycle is None:
+        raise ValueError("لا دورة فوترة لهذا الشهر — ولّد دورة الشهر أولًا ثم أنهِ العقد بتسوية.")
+    invoice = cycle.sales_invoice
+    if invoice is None or invoice.status != SalesInvoice.Status.POSTED:
+        raise ValueError("فاتورة دورة الإنهاء غير مرحّلة — رحّل الفاتورة أولًا حتى يكون للإشعار الدائن أصل.")
+    days_in_period = (cycle.period_end - cycle.period_start).days + 1
+    used_days = (termination_date - cycle.period_start).days + 1
+    unused_days = max(days_in_period - used_days, 0)
+    settlement = _money(cycle.amount * Decimal(unused_days) / Decimal(days_in_period)) if unused_days else Decimal("0")
+    credit_note = None
+    if settlement > 0:
+        credit_note = _credit_note_for_cycle(invoice, settlement, termination_date, actor=actor, reason=reason)
+    contract.status = ServiceContract.Status.TERMINATED
+    contract.termination_date = termination_date
+    if contract.end_date is None or contract.end_date > termination_date:
+        contract.end_date = termination_date
+    contract.save(update_fields=["status", "termination_date", "end_date", "updated_at"])
+    _log(
+        actor,
+        contract.company,
+        "terminate",
+        "service_contract",
+        contract,
+        contract.title,
+        {
+            "termination_date": str(termination_date),
+            "settlement": str(settlement),
+            "credit_note": credit_note.pk if credit_note is not None else None,
+            "reason": reason or "",
+        },
+    )
+    return {"contract": contract, "settlement": settlement, "credit_note": credit_note}
+
+
+def _credit_note_for_cycle(invoice, amount, credit_date, *, actor=None, reason=""):
+    """إشعار دائن على فاتورة دورة خدمة: مرتجع بند خدمة بقيمة الجزء غير المستخدم."""
+    from retail.models import SalesReturn, SalesReturnLine
+    from retail.services import compute_return_totals, post_sales_return
+
+    line = invoice.lines.filter(product__is_service=True).first() or invoice.lines.first()
+    if line is None:
+        raise ValueError("فاتورة الدورة بلا بنود — لا يمكن إصدار إشعار دائن.")
+    credit = SalesReturn.objects.create(
+        company=invoice.company,
+        branch=invoice.branch,
+        customer=invoice.customer,
+        sales_invoice=invoice,
+        return_date=credit_date,
+        notes=(f"إشعار دائن — إنهاء عقد خدمة قبل نهاية الفترة: {reason or 'تسوية أيام غير مستخدمة'}")[:500],
+        created_by=actor,
+    )
+    SalesReturnLine.objects.create(
+        sales_return=credit,
+        product=line.product,
+        invoice_line=line,
+        quantity=Decimal("1"),
+        unit_price=amount,
+        tax_rate=line.tax_rate,
+        discount_amount=Decimal("0"),
+    )
+    compute_return_totals(credit)
+    credit.save(
+        update_fields=[
+            "subtotal",
+            "discount_total",
+            "adjustments_total",
+            "adjustments_tax_total",
+            "adjustments_detail",
+            "tax_total",
+            "total",
+        ]
+    )
+    return post_sales_return(credit, created_by=actor)
+
+
 # ---------------------------------------------------------------------------
 # أوامر الشغل والتنفيذ
 # ---------------------------------------------------------------------------
@@ -423,7 +614,7 @@ def _aggregate_service_invoice_lines(company, lines):
     return aggregated
 
 
-def _create_sales_invoice(*, company, branch, customer, invoice_date, notes, lines, actor):
+def _create_sales_invoice(*, company, branch, customer, invoice_date, notes, lines, actor, currency=None):
     """إنشاء فاتورة مبيعات مسودة بمسلسل retail نفسه (ترقيم/استحقاق/إجماليات)."""
     serializer = SalesInvoiceSerializer()
     return serializer.create(
@@ -437,6 +628,9 @@ def _create_sales_invoice(*, company, branch, customer, invoice_date, notes, lin
             "notes": notes,
             "created_by": actor,
             "lines": _aggregate_service_invoice_lines(company, lines),
+            # عملة العقد: الفاتورة ترثها، وسعر الصرف الفعّال في تاريخها
+            # يُحلّ في مسلسل البيع نفسه (يرفض عملة بلا سعر بدل سعر خاطئ).
+            **({"currency": currency} if currency is not None else {}),
         }
     )
 
@@ -534,6 +728,7 @@ def create_invoice_from_orders(*, company, order_ids, invoice_date=None, actor=N
         notes="فاتورة خدمات — أوامر شغل: " + "، ".join(o.title for o in orders),
         lines=lines,
         actor=actor,
+        currency=first.contract.currency if first.contract_id else None,
     )
     now = timezone.now()
     for order in orders:
@@ -710,6 +905,7 @@ def generate_billing_cycle(contract_id, *, period_day=None, invoice_date=None, a
         notes=f"اشتراك خدمة شهري — {contract.title} ({start} إلى {end})",
         lines=lines,
         actor=actor,
+        currency=contract.currency,
     )
     cycle.sales_invoice = invoice
     cycle.save(update_fields=["sales_invoice", "updated_at"])

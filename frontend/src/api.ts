@@ -426,10 +426,12 @@ export async function apiGet<T>(
 export const NEGATIVE_TREASURY_CODE =
   "negative_treasury_confirmation_required";
 export const BUDGET_OVERRUN_CODE = "budget_overrun_confirmation_required";
+export const NEGATIVE_PROFIT_CODE = "negative_profit_confirmation_required";
 
 const CONFIRM_HEADERS: Record<string, string> = {
   [NEGATIVE_TREASURY_CODE]: "X-Confirm-Negative-Treasury",
   [BUDGET_OVERRUN_CODE]: "X-Confirm-Budget-Overrun",
+  [NEGATIVE_PROFIT_CODE]: "X-Confirm-Negative-Profit",
 };
 
 async function withNegativeTreasuryConfirm<T>(
@@ -1377,11 +1379,46 @@ export interface DocumentNoteEntry {
 
 // ---------- Backup & Reset ----------
 
+/**
+ * حزمة نسخة محفوظة: ما شملته فعلًا (قاعدة/مرفقات/مفاتيح/ترخيص) وما غاب.
+ * تأتي من السطر الثاني في ملف بصمة النسخة — بلا فك تشفير.
+ */
+export interface BackupPackageSummary {
+  format: string;
+  version?: number;
+  created_at?: string | null;
+  complete: boolean;
+  parts: Record<string, { included: boolean; files: number; bytes: number }>;
+  missing: string[];
+  backup_key_included?: boolean;
+  notes?: string[];
+  legacy?: boolean;
+}
+
+/**
+ * جاهزية النسخة القادمة كما يحسبها الخادم من حالة السيرفر: هل المرفقات
+ * موجودة، هل مفتاح الحقول مضبوط، هل الترخيص موجود. `warning` يجمع كل
+ * ناقص في نص عربي صريح تعرضه الشاشة كما هو.
+ */
+export interface BackupPackageReadiness {
+  format: string;
+  includes: { database: boolean; media: boolean; keys: boolean; license: boolean };
+  media: { files: number; bytes: number };
+  complete: boolean;
+  missing: string[];
+  warning: string | null;
+  backup_key_included: boolean;
+  backup_key_note: string;
+  media_root?: string;
+  license_file?: string;
+}
+
 export interface AutoBackupInfo {
   filename: string;
   size: number;
   created_at: string;
   download_url: string;
+  package?: BackupPackageSummary | null;
 }
 
 export interface SecondaryBackupInfo {
@@ -1429,6 +1466,8 @@ export interface BackupStatus {
   } | null;
   secondary?: SecondaryBackupInfo | null;
   scheduler?: BackupSchedulerStatus | null;
+  /** ما ستحتويه النسخة القادمة وما سيبقى خارجها (لمدير النسخ على مستوى الشركة). */
+  package?: BackupPackageReadiness | null;
 }
 
 export interface BackupSchedule {
@@ -1461,6 +1500,8 @@ export interface BackupRun {
   attempts?: number;
   secondary_status?: string;
   secondary_error?: string;
+  /** محتوى الحزمة التي أنتجها هذا التشغيل وما غاب منها. */
+  package?: BackupPackageSummary | null;
   started_at: string;
   finished_at: string | null;
 }

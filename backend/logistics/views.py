@@ -124,6 +124,15 @@ APPROVE = ("logistics", "approve")
 BASE = {"list": READ, "retrieve": READ, "create": CREATE, "update": EDIT, "partial_update": EDIT, "destroy": DELETE}
 
 
+def _explicit_confirmation(value) -> bool:
+    """تأكيد صريح فقط: 1/true/yes (بعد trim وتصغير الحروف).
+
+    أي قيمة أخرى — «false»، «0»، نص فارغ، أو غياب القيمة — تعني «لا تأكيد»،
+    فلا يتحول التأكيد إلى نقيضه بقيمة نصية غير فاضية.
+    """
+    return str(value or "").strip().lower() in {"1", "true", "yes"}
+
+
 def _err(fn):
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
@@ -499,6 +508,9 @@ class WaybillViewSet(DocumentHistoryMixin, AuditLogMixin, CompanyScopedMixin, Br
                 # لا نحوّلها إلى bool هنا: None تعني «اقرأ تأكيد الطلب» كما في
                 # بقية مسارات الصرف، وbool(None)=False كانت تلغي الترويسة (L-027).
                 confirm_negative_treasury=request.data.get("confirm_negative_treasury"),
+                confirm_negative_profit=_explicit_confirmation(
+                    request.data.get("confirm_negative_profit") or request.headers.get("X-Confirm-Negative-Profit")
+                ),
             )
         )
 

@@ -4,7 +4,7 @@
 فلا يوجد أي إنشاء مباشر لقيود مرحّلة خارج هذه الخدمة.
 """
 
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 
 from django.db import transaction
@@ -719,6 +719,25 @@ def period_open_for(company: Company, entry_date) -> bool:
         # لا فترة تغطي التاريخ: مفتوح فقط إن لم تكن للشركة فترات أصلًا.
         return not Period.objects.filter(fiscal_year__company=company).exists()
     return all(not period.is_closed and not period.fiscal_year.is_closed for period in periods)
+
+
+def first_open_entry_date(company: Company, preferred):
+    """أول يوم مفتوح من تاريخ مفضّل: قيد لا يُرحَّل في فترة مقفلة.
+
+    عكس فاتورة مجمعة يعيد إثبات الإيراد غير المفوتر بتاريخ قيد العكس؛ لو
+    كانت فترته أُقفلت بعد ذلك، يُؤرَّخ القيد بأول يوم مفتوح — لا يُترك
+    الإيراد بلا إثبات ولا يُرحَّل في فترة مقفلة. القاعدة نفسها المستخدمة
+    في ``period_open_for`` (تاريخ غير مغطّى بأي فترة والشركة عندها فترات
+    = مقفول).
+    """
+    day = preferred
+    if isinstance(day, str):
+        day = date.fromisoformat(day)
+    for _ in range(370):
+        if period_open_for(company, day):
+            return day
+        day += timedelta(days=1)
+    raise ValueError("لا توجد فترة محاسبية مفتوحة بعد تاريخ العكس — افتح الفترة ثم أعد إثبات الإيراد غير المفوتر.")
 
 
 # حسابات الخزينة في الدليل: النقدية والبنك افتراضيًا، وأي حساب مربوط

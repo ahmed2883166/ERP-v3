@@ -65,6 +65,7 @@ assert_system_backup_admin)، لأن العملية تتجاوز فرعه بكث
 """
 
 import hashlib
+import json
 import logging
 import os
 import re
@@ -86,7 +87,7 @@ from django.utils import timezone
 
 from audit.services import log_action
 
-from . import crypto
+from . import crypto, package
 
 logger = logging.getLogger(__name__)
 
@@ -279,10 +280,18 @@ def backup_checksum_path(path):
     return Path(str(path) + BACKUP_CHECKSUM_SUFFIX)
 
 
-def write_backup_checksum(path):
-    """بصمة SHA-256 مسجّلة بجوار النسخة (ملف .sha256) — تُقرأ عند الفحص."""
+def write_backup_checksum(path, package_info=None):
+    """بصمة SHA-256 مسجّلة بجوار النسخة (ملف .sha256) — تُقرأ عند الفحص.
+
+    السطر الأول البصمة وحدها (كما كان). السطر الثاني — عند وجوده — ملخص
+    حزمة النسخة (ما شملته وما غاب)، فتستطيع شاشة النسخ أن تقول للعميل
+    إن حزمة بعينها ناقصة بلا فك تشفيرها ولا قراءة بايت من محتواها.
+    """
     digest = _sha256_file(path)
-    backup_checksum_path(path).write_text(digest + "\n", encoding="utf-8")
+    lines = [digest]
+    if package_info:
+        lines.append(json.dumps(package_info, ensure_ascii=False, sort_keys=True))
+    backup_checksum_path(path).write_text("\n".join(lines) + "\n", encoding="utf-8")
     return digest
 
 
@@ -290,9 +299,32 @@ def read_backup_checksum(path):
     """البصمة المسجّلة للنسخة، أو None لنسخة قديمة بلا بصمة."""
     sidecar = backup_checksum_path(path)
     try:
-        return sidecar.read_text(encoding="utf-8").strip() or None
+        for line in sidecar.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                return line.strip()
+        return None
     except OSError:
         return None
+
+
+def read_backup_package_info(path):
+    """ملخص حزمة النسخة المسجّل بجوارها، أو None لنسخة بلا سجل حزمة."""
+    sidecar = backup_checksum_path(path)
+    try:
+        lines = sidecar.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    for line in lines[1:]:
+        text = line.strip()
+        if not text:
+            continue
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(data, dict) and data.get("format") == package.FORMAT:
+            return data
+    return None
 
 
 def assert_backup_checksum(path):
@@ -334,6 +366,87 @@ def backup_dir():
     base = Path(configured) if configured else (settings.BASE_DIR / "backups")
     base.mkdir(parents=True, exist_ok=True)
     return base
+
+
+# ---------------------------------------------------------------------------
+# محتويات الحزمة: المرفقات والمفاتيح والترخيص
+# ---------------------------------------------------------------------------
+
+
+def media_root_path():
+    """مجلد المرفقات (MEDIA_ROOT) أو None إن لم يُضبط."""
+    value = getattr(settings, "MEDIA_ROOT", "") or ""
+    return Path(value) if str(value).strip() else None
+
+
+def license_file_path():
+    """ملف الترخيص (ERP_LICENSE_FILE) أو None إن لم يُضبط."""
+    value = (getattr(settings, "LICENSE_FILE", "") or "").strip()
+    return Path(value) if value else None
+
+
+def package_keys():
+    """المفاتيح التي يحتاجها من يستعيد على جهاز آخر — مفتاح تشفير الحقول.
+
+    بدونه تُستعاد القاعدة وتبقى أرقام الموظفين القومية وحساباتهم البنكية
+    غير قابلة للفك (Fernet). مفتاح تشفير النسخة **لا** يُضمَّن: الحزمة
+    مشفّرة به، ووضعه داخلها يجعلها تُفتح بلا سر — البيان يقول ذلك صراحة
+    وشاشة النسخ تنبّه العميل إلى حفظه خارج السيرفر.
+    """
+    source = str(getattr(settings, "FIELD_ENCRYPTION_KEY_SOURCE", "") or "")
+    if source in ("derived", "testing"):
+        # مفتاح مشتق من SECRET_KEY أو مفتاح اختبارات: ليس مفتاح بيانات حقيقي.
+        return {}
+    text = (getattr(settings, "FIELD_ENCRYPTION_KEY", "") or "").strip()
+    if not text:
+        path = (getattr(settings, "FIELD_ENCRYPTION_KEY_FILE", "") or "").strip()
+        if path:
+            try:
+                text = Path(path).read_text(encoding="utf-8").strip()
+            except OSError:
+                text = ""
+    return {"field_encryption.key": text} if text else {}
+
+
+def package_snapshot(*, include_paths=False):
+    """ما ستحتويه النسخة القادمة، وما سيبقى خارجها — تعرضه شاشة النسخ.
+
+    هذا حساب من حالة السيرفر الآن (لا قراءة ملف نسخة): هل المرفقات موجودة،
+    هل مفتاح الحقول مضبوط، هل الترخيص موجود. أي جزء ناقص يظهر في
+    ``missing`` بنص عربي صريح، و``warning`` يجمعها في تحذير واحد.
+    """
+    media_files, media_notes = package.scan_media(media_root_path())
+    files, size = package.media_totals(media_files)
+    keys = package_keys()
+    license_path = license_file_path()
+    license_ok = bool(license_path and license_path.is_file())
+
+    missing = list(media_notes)
+    if not keys:
+        missing.append(
+            "المفاتيح: مفتاح تشفير الحقول (FIELD_ENCRYPTION_KEY) غير مضبوط على هذا السيرفر — "
+            "الحقول المشفّرة (الرقم القومي/الحساب البنكي) لن تُقرأ بعد استعادة على جهاز آخر."
+        )
+    if not license_ok:
+        missing.append("الترخيص: لا يوجد ملف ترخيص على هذا السيرفر (ERP_LICENSE_FILE) — لن يُضمَّن ترخيص في الحزمة.")
+
+    snapshot = {
+        "format": package.FORMAT,
+        "includes": {"database": True, "media": True, "keys": bool(keys), "license": license_ok},
+        "media": {"files": files, "bytes": size},
+        "complete": not missing,
+        "missing": missing,
+        "warning": package.warning_text({"missing": missing}) if missing else None,
+        "backup_key_included": False,
+        "backup_key_note": (
+            "مفتاح تشفير النسخة (BACKUP_ENCRYPTION_KEY) لا يُضمَّن داخل الحزمة عمدًا — "
+            "احفظ نسخة منه خارج السيرفر؛ بدونه لا تُفتح أي نسخة."
+        ),
+    }
+    if include_paths:
+        snapshot["media_root"] = str(media_root_path() or "")
+        snapshot["license_file"] = str(license_path or "")
+    return snapshot
 
 
 def _windows_drive(path_str):
@@ -596,13 +709,26 @@ def run_pg_dump(output_path):
     return Path(output_path)
 
 
+def app_version():
+    """إصدار البرنامج كما يسجّله بيان الحزمة (فارغًا إن لم يكن معروفًا)."""
+    for name in ("APP_VERSION", "VERSION"):
+        value = str(getattr(settings, name, "") or "").strip()
+        if value:
+            return value
+    return ""
+
+
 def write_encrypted_backup(output_path):
-    """نسخة pg_dump مشفرة في output_path — المسار الوحيد لإنشاء نسخة.
+    """حزمة نسخة كاملة مشفرة في output_path — المسار الوحيد لإنشاء نسخة.
 
     1. تحميل المفتاح أولًا (غيابه يفشل قبل أي pg_dump).
-    2. pg_dump إلى ملف صريح مؤقت داخل مجلد خاص (0700) بجوار الوجهة.
-    3. تشفير إلى الوجهة بكتابة ذرية (لا يظهر الملف إلا كاملًا).
-    4. حذف المجلد المؤقت في كل الحالات.
+    2. جرد المرفقات وحساب المساحة: الحزمة تحمل القاعدة + المرفقات، ثم
+       الـtar ثم الملف المشفر — أي ضعف الحجم تقريبًا.
+    3. pg_dump إلى ملف صريح مؤقت داخل مجلد خاص (0700) بجوار الوجهة.
+    4. بناء الحزمة: قاعدة البيانات + المرفقات + المفاتيح + الترخيص + بيان
+       يذكر ما شملته وما غاب.
+    5. تشفير الحزمة كلها إلى الوجهة بكتابة ذرية (لا يظهر الملف إلا كاملًا).
+    6. حذف المجلد المؤقت في كل الحالات.
     الوجهة الثانية والتنزيل يأخذان الملف المشفر فقط.
     """
     try:
@@ -611,9 +737,16 @@ def write_encrypted_backup(output_path):
         raise BackupError(str(exc))
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
+    # جرد واحد للمرفقات: يُستخدم في تقدير المساحة وفي بناء الحزمة نفسها،
+    # فلا يُقرأ المجلد مرتين ولا يختلف ما حُسب عمّا ضُمّ.
+    media_files, media_notes = package.scan_media(media_root_path())
+    _media_count, media_bytes = package.media_totals(media_files)
     # مساحة كافية قبل أي كتابة — pg_dump المقطوع بسبب قرص ممتلئ يترك
-    # ملفًا ناقصًا وفشلًا متأخرًا بدل رسالة واضحة.
-    assert_disk_space(output_path)
+    # ملفًا ناقصًا وفشلًا متأخرًا بدل رسالة واضحة. الحاجة: نسخة صريحة من
+    # القاعدة + tar بقدر القاعدة والمرفقات + الملف المشفر بمثلهما.
+    floor = int(getattr(settings, "BACKUP_MIN_FREE_BYTES", BACKUP_MIN_FREE_BYTES) or 0)
+    needed = max(floor, (media_bytes + (database_size_bytes() or 0)) * 2)
+    assert_disk_space(output_path, required_bytes=needed)
     work = Path(tempfile.mkdtemp(prefix=".erp-v3-plain-", dir=output_path.parent))
     try:
         # اسم عشوائي فريد بالمللي ثانية داخل مجلد 0700: لا اسم متوقع
@@ -629,8 +762,23 @@ def write_encrypted_backup(output_path):
             ok, reason = validate_backup(plain, allow_plaintext=True)
             if not ok:
                 raise BackupError(f"النسخة لم تجتز التحقق بعد إنشائها: {reason}")
+        bundle_path = work / f"package-{time.time_ns()}-{secrets.token_hex(8)}.tar"
         try:
-            crypto.encrypt_file(plain, output_path, key)
+            manifest = package.build_package(
+                bundle_path,
+                db_dump=plain,
+                media_root=media_root_path(),
+                media_files=media_files,
+                media_notes=media_notes,
+                license_file=license_file_path(),
+                keys=package_keys(),
+                database=db_settings()["NAME"],
+                app_version=app_version(),
+            )
+        except package.PackageError as exc:
+            raise BackupError(str(exc))
+        try:
+            crypto.encrypt_file(bundle_path, output_path, key)
         except (crypto.BackupCryptoError, OSError) as exc:
             raise BackupError(f"فشل تشفير النسخة الاحتياطية: {exc}")
     finally:
@@ -647,7 +795,9 @@ def write_encrypted_backup(output_path):
             except OSError:
                 pass
             raise BackupError(f"الملف المشفر لم يجتز التحقق بعد كتابته: {exc}")
-    write_backup_checksum(output_path)
+    # ملخص الحزمة بجوار النسخة: شاشة النسخ تعرف من السطر الثاني في ملف
+    # البصمة أن حزمة بعينها ناقصة — بلا فك تشفير ولا قراءة محتوى.
+    write_backup_checksum(output_path, package.summary(manifest))
     return output_path
 
 
@@ -682,6 +832,8 @@ def create_auto_backup(company=None):
         # فـ«/api/backup/...» هنا صار «/api/api/backup/...» و404 صامت.
         "download_url": f"/backup/auto/{filename}/",
         "secondary": secondary,
+        # ما شملته الحزمة فعلًا وما غاب منها — يُعرض للمستخدم قبل التصفير.
+        "package": read_backup_package_info(path),
     }
 
 
@@ -971,6 +1123,8 @@ def list_auto_backups(company=None, include_untagged=False):
                     tz=datetime.timezone.utc,
                 ).isoformat(),
                 "download_url": f"/backup/auto/{path.name}/",
+                # اكتمال هذه الحزمة (مرفقات/مفاتيح/ترخيص) أو ما غاب منها.
+                "package": read_backup_package_info(path),
             }
         )
     return out
@@ -981,24 +1135,131 @@ def list_auto_backups(company=None, include_untagged=False):
 # ---------------------------------------------------------------------------
 
 
-@contextmanager
-def plain_backup(path):
-    """يعطي مسار نص صريح لنسخة جاهزة للاستعادة: (مسار, كان_مشفرًا).
+class BackupBundle:
+    """حزمة نسخة مستخرجة: القاعدة والمرفقات والمفاتيح والترخيص وما غاب."""
 
-    الملف المشفر يُفك إلى مجلد مؤقت خاص (0700) بعد التحقق من سلامته
-    كله ومطابقة المفتاح — أي خلل يرفع BackupError قبل أن يُستخدم
-    أي بايت — ويُحذف المجلد عند الخروج. الملف القديم غير المشفر
-    يمر كما هو إن سمحت الإعدادات (BACKUP_ALLOW_UNENCRYPTED_RESTORE).
+    def __init__(self, directory, manifest):
+        self.directory = Path(directory)
+        self.manifest = manifest or {}
+
+    @property
+    def db_dump(self):
+        return self.directory / package.DB_MEMBER
+
+    @property
+    def media_dir(self):
+        return self.directory / package.MEDIA_DIR
+
+    @property
+    def keys_dir(self):
+        return self.directory / package.KEYS_DIR
+
+    @property
+    def license_dir(self):
+        return self.directory / package.LICENSE_DIR
+
+    @property
+    def missing(self):
+        """ما غاب وقت إنشاء الحزمة (نص عربي جاهز للعرض) — لا يمنع الاستعادة."""
+        return [str(item) for item in (self.manifest.get("missing") or []) if str(item).strip()]
+
+    def summary(self):
+        return package.summary(self.manifest)
+
+
+class BackupPayload(tuple):
+    """نتيجة فتح نسخة: (مسار قاعدة البيانات, كان_مشفّرًا) + الحزمة إن وُجدت.
+
+    tuple من عنصرين عن قصد: كل استدعاء قديم ``(plain, encrypted)`` يعمل
+    كما هو، ومن يريد المرفقات يقرأ السمة ``bundle``.
+    """
+
+    def __new__(cls, db_dump, was_encrypted, bundle=None):
+        self = super().__new__(cls, (db_dump, was_encrypted))
+        self.bundle = bundle
+        return self
+
+    @property
+    def db_dump(self):
+        return self[0]
+
+    @property
+    def was_encrypted(self):
+        return self[1]
+
+
+def _looks_like_dump(path):
+    """هل أول بايتات الملف بصمة pg_dump المخصصة؟ (صيغة ما قبل الحزم)"""
+    try:
+        with open(path, "rb") as handle:
+            return handle.read(len(BACKUP_MAGIC)) == BACKUP_MAGIC
+    except OSError:
+        return False
+
+
+@contextmanager
+def plain_backup(path, *, include_media=True):
+    """يفتح نسخة جاهزة للاستعادة: (مسار قاعدة البيانات, كان_مشفّرًا) + الحزمة.
+
+    الملف المشفر يُفك إلى مجلد مؤقت خاص (0700) بعد التحقق من سلامته كله
+    ومطابقة المفتاح — أي خلل يرفع BackupError قبل أن يُستخدم أي بايت —
+    ويُحذف المجلد عند الخروج.
+
+    النص المفكوك إما pg_dump مباشرة (نسخة قديمة) أو حزمة كاملة (tar فيه
+    بيان + قاعدة + مرفقات + مفاتيح + ترخيص). الحزمة تُفحص وتُستخرج قبل
+    أي استعادة: حزمة مقطوعة أو عضو مفقود تُرفض هنا، لا بعد مسح القاعدة.
+    ``include_media=False`` للتحقق السريع وحده (بلا كتابة مرفقات).
+
+    الملف القديم غير المشفر يمر كما هو إن سمحت الإعدادات
+    (BACKUP_ALLOW_UNENCRYPTED_RESTORE).
     """
     p = Path(path)
     if crypto.is_encrypted_file(p):
         work = Path(tempfile.mkdtemp(prefix="erp-v3-restore-plain-"))
         try:
+            payload = work / "payload.bin"
+            # مساحة كافية للفك قبل أي كتابة: الحزمة تُفك كاملة في مجلد
+            # مؤقت، وقرص ممتلئ في منتصف الفك كان يترك ملفًا مقطوعًا ورسالة
+            # غامضة. النص المفكوك لا يقل عن حجم الملف المشفر.
             try:
-                crypto.decrypt_file(p, work / "plain.dump")
+                needed = p.stat().st_size + 16 * 1024 * 1024
+            except OSError as exc:
+                raise BackupError(f"تعذّرت قراءة ملف النسخة: {exc}")
+            free = shutil.disk_usage(work).free
+            if free < needed:
+                raise BackupError(
+                    f"مساحة غير كافية لفك النسخة: تحتاج {needed // (1024 * 1024)} م.ب حرة في {work}، "
+                    f"والمتاح {free // (1024 * 1024)} م.ب."
+                )
+            try:
+                crypto.decrypt_file(p, payload)
             except crypto.BackupCryptoError as exc:
                 raise BackupError(str(exc))
-            yield work / "plain.dump", True
+            if _looks_like_dump(payload):
+                # صيغة ما قبل الحزم: النص المفكوك هو pg_dump نفسه.
+                yield BackupPayload(payload, True, None)
+            else:
+                try:
+                    manifest, problems = package.inspect(payload)
+                except package.PackageError as exc:
+                    raise BackupError(str(exc))
+                if problems:
+                    raise BackupError("حزمة النسخة غير مكتملة أو تالفة — رُفضت قبل أي استعادة: " + " | ".join(problems))
+                bundle_dir = work / "package"
+                # مساحة كافية لفك الحزمة قبل الكتابة: قرص ممتلئ في منتصف
+                # الاستخراج كان سيترك نصف حزمة ورسالة غامضة بدل سبب واضح.
+                needed = package.payload_bytes(manifest) + 16 * 1024 * 1024
+                free = shutil.disk_usage(work).free
+                if free < needed:
+                    raise BackupError(
+                        f"مساحة غير كافية لفك حزمة النسخة: تحتاج {needed // (1024 * 1024)} م.ب "
+                        f"حرة في {work}، والمتاح {free // (1024 * 1024)} م.ب."
+                    )
+                try:
+                    package.extract(payload, bundle_dir, include_media=include_media)
+                except package.PackageError as exc:
+                    raise BackupError(str(exc))
+                yield BackupPayload(bundle_dir / package.DB_MEMBER, True, BackupBundle(bundle_dir, manifest))
         finally:
             shutil.rmtree(work, ignore_errors=True)
         return
@@ -1014,7 +1275,7 @@ def plain_backup(path):
                 "لو دي نسخة قديمة عندك، فعّل BACKUP_ALLOW_UNENCRYPTED_RESTORE على السيرفر "
                 "ثم أعد المحاولة — أو استخدم نسخة مشفرة أحدث."
             )
-    yield p, False
+    yield BackupPayload(p, False, None)
 
 
 def validate_backup(path, *, allow_plaintext=False):
@@ -1028,7 +1289,9 @@ def validate_backup(path, *, allow_plaintext=False):
     p = Path(path)
     if p.exists() and crypto.is_encrypted_file(p):
         try:
-            with plain_backup(p) as (plain, _):
+            # بلا مرفقات: التحقق يحتاج قاعدة البيانات وحدها، لا استخراج
+            # غيغابايتات من المرفقات في كل مرة يُفحص فيها ملف.
+            with plain_backup(p, include_media=False) as (plain, _):
                 return validate_backup(plain, allow_plaintext=True)
         except BackupError as exc:
             return False, str(exc)
@@ -1241,7 +1504,7 @@ def restore_to_database(path, target_db):
 
     تُستخدم للتبديل وللاختبارات. عند أي فشل تُحذف القاعدة المؤقتة.
     """
-    with plain_backup(path) as (plain, was_encrypted):
+    with plain_backup(path, include_media=False) as (plain, was_encrypted):
         _restore_plain_to_database(plain, target_db, allow_plaintext=was_encrypted)
 
 
@@ -1381,7 +1644,8 @@ def perform_restore(path, *, actor):
     assert_system_backup_admin(actor, getattr(actor, "company", None), action=ACTION_RESTORE)
     company_id = getattr(actor, "company_id", None)
     with restore_system_lock():
-        with plain_backup(path) as (plain, was_encrypted):
+        with plain_backup(path) as payload:
+            plain, was_encrypted = payload
             # allow_plaintext: الملف المفكوك هنا نص صريح داخلي، والسياسة
             # تخص الملف المسلَّم للمستخدم لا ناتج فك التشفير. بلا هذا
             # العلم كانت الاستعادة من داخل البرنامج ترفض نسختها المشفرة
@@ -1392,13 +1656,83 @@ def perform_restore(path, *, actor):
                 Path(path).name,
                 company_id=company_id,
                 allow_plaintext=was_encrypted,
+                bundle=getattr(payload, "bundle", None),
             )
     result["encrypted"] = was_encrypted
     result["legacy_unencrypted"] = not was_encrypted
     return result
 
 
-def _perform_restore_plain(path, restored_from, *, company_id=None, allow_plaintext=False):
+def restore_bundle_media(bundle, *, target=None):
+    """نسخ مرفقات الحزمة إلى MEDIA_ROOT — بعد نجاح تبديل القاعدة وحده.
+
+    لا يحذف شيئًا من المرفقات الموجودة: ملفات الحزمة تُنسخ فوق ما يشابهها
+    بالاسم (المرفقات بأسماء فريدة، فالتصادم يعني نفس الملف) وما ليس في
+    الحزمة يبقى كما هو. تعيد عدّادًا صريحًا وأخطاءً لكل ملف تعذّر.
+    """
+    source = Path(bundle.media_dir)
+    if not source.is_dir():
+        return {"files": 0, "bytes": 0, "errors": [], "target": ""}
+    root = Path(target) if target is not None else media_root_path()
+    if root is None:
+        raise BackupError(
+            "لا يوجد مجلد مرفقات مضبوط على هذا السيرفر (MEDIA_ROOT) — قاعدة البيانات استُعيدت، والمرفقات لم تُستعد."
+        )
+    files = 0
+    total = 0
+    errors = []
+    for dirpath, dirnames, filenames in os.walk(source):
+        dirnames.sort()
+        rel_dir = Path(dirpath).relative_to(source)
+        dest_dir = root / rel_dir
+        try:
+            dest_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            errors.append(f"تعذّر إنشاء مجلد المرفقات «{dest_dir}»: {exc}")
+            continue
+        for name in sorted(filenames):
+            src = Path(dirpath) / name
+            try:
+                shutil.copy2(src, dest_dir / name)
+                files += 1
+                total += src.stat().st_size
+            except OSError as exc:
+                errors.append(f"تعذّر استعادة «{src.relative_to(source)}»: {exc}")
+    return {"files": files, "bytes": total, "errors": errors, "target": str(root)}
+
+
+def stage_bundle_extras(bundle):
+    """يحفظ مفاتيح الحزمة وترخيصها في مجلد مستقل (0700) ويعيد مساراته.
+
+    لا يُكتب فوق .env ولا فوق مفتاح السيرفر: المفتاح القادم من حزمة
+    يُترك في مكان صريح، والمشرف يقرر متى يستخدمه. كتابة مفتاح فوق مفتاح
+    قائم تجعل الحقول المشفّرة القديمة غير قابلة للفك بلا رجعة.
+    """
+    result = {"keys_dir": "", "license": "", "dirs": []}
+    present = [(bundle.keys_dir, "keys"), (bundle.license_dir, "license")]
+    present = [(Path(src), name) for src, name in present if Path(src).is_dir()]
+    if not present:
+        return result
+    stamp = timezone.now().strftime("%Y%m%d_%H%M%S")
+    root = backup_dir() / f"restored-package-{stamp}"
+    root.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(root, 0o700)
+    except OSError:
+        logger.warning("تعذّر ضبط صلاحيات مجلد مفاتيح الاستعادة: %s", root)
+    for src, name in present:
+        dest = root / name
+        shutil.copytree(src, dest, dirs_exist_ok=True)
+        if name == "keys":
+            result["keys_dir"] = str(dest)
+        else:
+            found = sorted(item.name for item in dest.iterdir() if item.is_file())
+            result["license"] = str(dest / found[0]) if found else ""
+        result["dirs"].append(str(dest))
+    return result
+
+
+def _perform_restore_plain(path, restored_from, *, company_id=None, allow_plaintext=False, bundle=None):
     """الاستعادة الفعلية لملف نصي جاهز — تمهيدًا لتبديل القاعدة.
 
     ``allow_plaintext`` يمرَّر من ``perform_restore`` بنتيجة فك التشفير:
@@ -1429,10 +1763,46 @@ def _perform_restore_plain(path, restored_from, *, company_id=None, allow_plaint
         except Exception:
             logger.warning("تعذّر تنظيف قواعد الرجوع القديمة", exc_info=True)
         connection.close()
+        warnings = []
+        package_summary = None
+        media_info = None
+        extras = None
+        if bundle is not None:
+            package_summary = bundle.summary()
+            # ما غاب وقت إنشاء الحزمة: يصل للمستخدم نصًّا صريحًا، لا يُبتلع.
+            warnings.extend(bundle.missing)
+            try:
+                media_info = restore_bundle_media(bundle)
+                if media_info["errors"]:
+                    warnings.append(
+                        f"المرفقات: استُعيد {media_info['files']} ملفًا، وتعذّرت {len(media_info['errors'])} ملفًا."
+                    )
+            except BackupError as exc:
+                warnings.append(str(exc))
+            try:
+                extras = stage_bundle_extras(bundle)
+            except OSError as exc:
+                warnings.append(f"تعذّر حفظ مفاتيح الحزمة وترخيصها في مجلد مستقل: {exc}")
+            if extras and extras.get("keys_dir"):
+                # معلومة لا تحذير: الاستعادة تمت، والمفاتيح في مكان صريح.
+                extras["note"] = (
+                    f"مفاتيح الحزمة وترخيصها محفوظة في {extras['keys_dir']} — راجعها قبل تشغيل "
+                    "البرنامج على جهاز آخر (مفتاح الحقول هو ما يفتح الأرقام القومية والحسابات البنكية)."
+                )
+        else:
+            warnings.append(
+                "هذه نسخة قديمة: قاعدة البيانات فقط. المرفقات غير مشمولة ولن تُستعاد، "
+                "ولا مفاتيح الحقول ولا الترخيص — لو استعدتها على جهاز آخر ستحتاج نسخ المرفقات "
+                "والمفتاح والترخيص يدويًا."
+            )
         return {
             "database": target,
             "previous_database": prev_db,
             "restored_from": restored_from,
+            "package": package_summary,
+            "media": media_info,
+            "extras": extras,
+            "warnings": warnings,
         }
     finally:
         if not swapped:
@@ -1525,6 +1895,34 @@ def stage_restore_upload(upload):
     return path, size, digest.hexdigest()
 
 
+def describe_backup_package(path):
+    """ملخص حزمة ملف نسخة قبل استعادته، أو None لملف غير صالح.
+
+    يُستدعى في خطوة طلب الاستعادة (قبل أي تبديل) فيرى المستخدم ما في
+    الحزمة وما ينقصها قبل أن يؤكد. نسخة قديمة تُوصف صراحة بأنها قاعدة
+    بيانات فقط.
+    """
+    try:
+        with plain_backup(path, include_media=False) as payload:
+            bundle = getattr(payload, "bundle", None)
+            if bundle is None:
+                return {
+                    "format": None,
+                    "version": None,
+                    "complete": False,
+                    "parts": {"database": {"included": True, "files": 1, "bytes": 0}},
+                    "missing": ["نسخة قديمة: قاعدة البيانات فقط — لا مرفقات ولا مفاتيح ولا ترخيص داخلها."],
+                    "backup_key_included": False,
+                    "notes": [],
+                    "legacy": True,
+                }
+            summary = bundle.summary()
+            summary["legacy"] = False
+            return summary
+    except BackupError:
+        return None
+
+
 def request_restore(user, upload):
     """الخطوة 1 من الاستعادة: تحقق من الملف وحجزه، وإصدار رمز تأكيد.
 
@@ -1577,6 +1975,8 @@ def request_restore(user, upload):
         "confirmation": database,
         "expires_at": expires_at.isoformat(),
         "expires_in_minutes": RESTORE_TOKEN_TTL_MINUTES,
+        # ما في الملف وما ينقصه — يُعرض قبل التأكيد لا بعده.
+        "package": describe_backup_package(staged),
     }
 
 

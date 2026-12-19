@@ -82,6 +82,20 @@ def load_crypto_module(app_root: Path | None = None):
     return module
 
 
+def load_package_module(app_root: Path | None = None):
+    """تحميل backup/package.py من البرنامج نفسه (قراءة الحزم، بلا Django)."""
+    root = app_root or find_app_root()
+    path = root / "backend" / "backup" / "package.py"
+    if not path.is_file():
+        raise SystemExit(f"ملف حزمة النسخة غير موجود في البرنامج: {path}")
+    spec = importlib.util.spec_from_file_location("erp_v3_backup_package", path)
+    if spec is None or spec.loader is None:
+        raise SystemExit("تعذّر تحميل وحدة حزمة النسخ من البرنامج.")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def _fail(message: str) -> int:
     print(message, file=sys.stderr)
     return 1
@@ -173,22 +187,68 @@ def cmd_encrypt(src: str, dst: str) -> int:
 
 
 def cmd_decrypt(src: str, dst: str) -> int:
+    """يفك التشفير ويكتب ملف pg_dump في dst — يفهم الحزم والنسخ القديمة.
+
+    النسخة الجديدة حزمة كاملة (tar فيه database.dump + المرفقات + المفاتيح
+    + الترخيص). تُستخرج الحزمة كلها في مجلد جانبي باسم ``<dst>.package``
+    ويُكتب ملف قاعدة البيانات وحده في dst، فيبقى مسار pg_restore في أداة
+    المالك كما هو، ويجد العميل مرفقاته ومفاتيحه بجواره. النسخة القديمة
+    (pg_dump مباشرة) تُنسخ كما هي.
+    """
+    import shutil
+    import tempfile
+
     crypto = load_crypto_module()
     source, dest = Path(src), Path(dst)
     if not source.is_file():
         return _fail(f"الملف غير موجود: {source}")
-    try:
-        if crypto.is_encrypted_file(source):
-            _current, keys = crypto.load_keys()
-            crypto.decrypt_file(source, dest, keys)
-        else:
-            import shutil
-
+    if not crypto.is_encrypted_file(source):
+        try:
             shutil.copyfile(source, dest)
-    except Exception as exc:  # noqa: BLE001
-        return _fail(f"فشل فك التشفير: {exc}")
-    print(str(dest))
-    return 0
+        except OSError as exc:
+            return _fail(f"فشل نسخ الملف: {exc}")
+        print(str(dest))
+        return 0
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix="erp-v3-decrypt-"))
+    try:
+        payload = work / "payload.bin"
+        try:
+            _current, keys = crypto.load_keys()
+            crypto.decrypt_file(source, payload, keys)
+        except Exception as exc:  # noqa: BLE001
+            return _fail(f"فشل فك التشفير: {exc}")
+        package = load_package_module()
+        try:
+            manifest = package.read_manifest(payload)
+        except package.PackageError:
+            manifest = None
+        if manifest is None:
+            # نسخة قديمة: النص المفكوك هو pg_dump نفسه.
+            shutil.copyfile(payload, dest)
+            print(str(dest))
+            return 0
+        extracted = Path(str(dest) + ".package")
+        try:
+            package.extract(payload, extracted)
+            shutil.copyfile(extracted / package.DB_MEMBER, dest)
+        except Exception as exc:  # noqa: BLE001
+            return _fail(f"فشل استخراج الحزمة: {exc}")
+        summary = package.summary(manifest)
+        print(str(dest))
+        print(f"الحزمة استُخرجت في: {extracted}", file=sys.stderr)
+        print(
+            "المحتوى: قاعدة البيانات + المرفقات ({0} ملف) + المفاتيح + الترخيص".format(
+                summary["parts"].get("media", {}).get("files", 0)
+            ),
+            file=sys.stderr,
+        )
+        warning = package.warning_text(summary)
+        if warning:
+            print(warning, file=sys.stderr)
+        return 0
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 def cmd_verify(src: str) -> int:

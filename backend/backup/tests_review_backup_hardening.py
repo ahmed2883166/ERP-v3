@@ -9,6 +9,7 @@
 - [٣٤] فحص مساحة القرص، والتدوير بالعمر لا بالعدد وحده.
 """
 
+import json
 import os
 import shutil
 import time
@@ -142,8 +143,13 @@ class VerifyAfterBackupTests(TestCase):
             services.write_encrypted_backup(target)
             sidecar = services.backup_checksum_path(target)
             self.assertTrue(sidecar.exists())
-            digest = sidecar.read_text(encoding="utf-8").strip()
+            # السطر الأول البصمة وحدها؛ السطر الثاني ملخص الحزمة (مرفقات/
+            # مفاتيح/ترخيص) — البصمة تُقرأ من السطر الأول لا من الملف كله.
+            lines = sidecar.read_text(encoding="utf-8").splitlines()
+            digest = lines[0].strip()
             self.assertEqual(digest, services._sha256_file(target))
+            self.assertEqual(len(lines), 2, "ملخص الحزمة يجب أن يُسجَّل بجوار النسخة")
+            self.assertTrue(json.loads(lines[1])["format"].startswith("erp-v3-backup-package"))
             self.assertEqual(services.assert_backup_checksum(target), digest)
             # تعديل بايت واحد بعد الكتابة يُكتشف.
             raw = bytearray(target.read_bytes())

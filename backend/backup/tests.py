@@ -18,7 +18,7 @@ from django.test import SimpleTestCase, TestCase, TransactionTestCase, override_
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from backup import crypto
+from backup import crypto, services
 from backup.models import BackupRun, BackupSchedule, ResetRequest
 from backup.services import (
     BackupError,
@@ -180,18 +180,18 @@ class BackupTests(TestCase):
         resp = self.client.get("/api/backup/download/")
         self.assertEqual(resp.status_code, 200)
         body = b"".join(resp.streaming_content)
-        # مشفر: لا يبدأ ببصمة pg_dump، وبعد فك التشفير هو pg_dump حقيقي.
+        # مشفر: لا يبدأ ببصمة pg_dump، وبعد فك التشفير حزمة كاملة فيها
+        # ملف pg_dump حقيقي (قاعدة البيانات) ومعه المرفقات والمفاتيح.
         self.assertFalse(body.startswith(b"PGDMP"), body[:20])
         self.assertTrue(body.startswith(crypto.MAGIC), body[:20])
         enc = Path(tempfile.gettempdir()) / "erp-v3-test-download.dump"
-        plain = Path(tempfile.gettempdir()) / "erp-v3-test-download.plain"
         try:
             enc.write_bytes(body)
-            crypto.decrypt_file(enc, plain)
-            self.assertTrue(plain.read_bytes().startswith(b"PGDMP"))
+            with services.plain_backup(enc) as payload:
+                self.assertTrue(payload[0].read_bytes().startswith(b"PGDMP"))
+                self.assertIsNotNone(payload.bundle)
         finally:
             enc.unlink(missing_ok=True)
-            plain.unlink(missing_ok=True)
         self.assertIn(".dump", resp["Content-Disposition"])
 
     def test_auto_download_forbidden_for_non_admin(self):

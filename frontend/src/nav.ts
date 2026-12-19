@@ -412,6 +412,7 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
         test: (m) =>
           [
             "/hr/payroll",
+            "/hr/bonus-types",
             "/hr/payslips",
             "/hr/rules",
             "/hr/salary-increases",

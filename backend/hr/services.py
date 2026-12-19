@@ -3062,6 +3062,27 @@ def insurance_base_segments(employee, period_start, period_end, *, fallback_wage
     if not employee.is_insured:
         return [(period_start, period_end, Decimal("0"))]
     wage = Decimal(str(fallback_wage if fallback_wage is not None else employee.insurance_wage or 0))
+    # أجر الفترة يبدأ من الحالة **السارية عند بدايتها** لا من أجر اليوم:
+    # إعادة احتساب شهر قديم كانت تأخذ أجر التأمين الحالي فتُخرج قسطًا
+    # بتاريخ لم يحل فيه ذلك الأجر. الحدث الأحدث قبل بداية الفترة يحمل
+    # اللقطة الصحيحة (وهي أيضًا «الأجر السابق» لأول حدث داخلها).
+    if fallback_wage is None:
+        prior_event = (
+            employee.insurance_events.filter(event_date__lt=period_start).order_by("-event_date", "-id").first()
+        )
+        if prior_event is not None and prior_event.insurance_wage_snapshot is not None:
+            wage = Decimal(str(prior_event.insurance_wage_snapshot))
+        else:
+            # فترة سابقة لأول حدث: الأجر الساري وقتها هو «اللقطة السابقة»
+            # لأقرب حدث بعدها، لا أجر اليوم. بلا هذا كانت إعادة احتساب شهر
+            # قديم تسبق أول زيادة تأمينية تأخذ الأجر الجديد.
+            next_event = (
+                employee.insurance_events.filter(event_date__gte=period_start).order_by("event_date", "id").first()
+            )
+            if next_event is not None:
+                previous = next_event.previous_wage_snapshot
+                if previous is not None and Decimal(str(previous)) > 0:
+                    wage = Decimal(str(previous))
     events = []
     for event in employee.insurance_events.filter(event_date__gte=period_start, event_date__lte=period_end).order_by(
         "event_date", "id"
@@ -3254,8 +3275,19 @@ def sync_insurance_wage_with_basic(employee, *, new_basic=None, effective_date=N
     current = Decimal(employee.insurance_wage or 0)
     if target <= current:
         return False
-    employee.insurance_wage = money(target)
-    employee.save(update_fields=("insurance_wage", "updated_at"))
+    # التزامن يمرّ من سجل الأحداث بتاريخ سريان، لا بكتابة الحقل مباشرة:
+    # الكتابة المباشرة كانت تمحو التاريخ، فإعادة احتساب شهر قديم تقرأ أجر
+    # اليوم، والزيادة المستقبلية لا تُزامن عند حلولها. الحدث يحفظ اللقطة
+    # بتاريخها، و`insurance_base_segments` يقرأ الأجر الساري للفترة منه.
+    from .models import EmployeeInsuranceEvent
+
+    record_insurance_event(
+        employee,
+        action=EmployeeInsuranceEvent.Action.WAGE_CHANGE,
+        event_date=effective_date or timezone.localdate(),
+        insurance_wage=money(target),
+        notes="مزامنة سنوية لأجر التأمين مع الأساسي (شهر المراجعة).",
+    )
     return True
 
 

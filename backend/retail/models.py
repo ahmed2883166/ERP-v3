@@ -9,6 +9,7 @@ from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.utils import timezone
+from core.clock import today as clock_today
 
 MONEY = {"max_digits": 14, "decimal_places": 2}
 
@@ -1852,7 +1853,7 @@ class ProductBatch(NumberedDocumentMixin, models.Model):
         """
         if self.expiry_date is None:
             return False
-        return self.expiry_date < (on_date or timezone.localdate())
+        return self.expiry_date < (on_date or clock_today())
 
 
 class ProductSerial(NumberedDocumentMixin, models.Model):

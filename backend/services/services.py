@@ -357,7 +357,7 @@ def start_order(order_id, actor=None) -> ServiceOrder:
 @transaction.atomic
 def consume_order_materials(order_id, actor=None, material_ids=None, issue_date=None) -> list[ServiceWorkOrderMaterial]:
     """صرف الخامات غير المصروفة مرة واحدة بتاريخ الصرف الفعلي؛ إعادة الاستدعاء بلا أثر."""
-    issue_date = issue_date or timezone.localdate()
+    issue_date = issue_date or clock_today()
     if isinstance(issue_date, str):
         issue_date = datetime.date.fromisoformat(issue_date)
     order = _locked_order(order_id)
@@ -495,8 +495,8 @@ def complete_order(order_id, *, actual_hours=None, completion_notes=None, actor=
         # خطأ إدخال واحد (١٠٠ ساعة بدل ١٠) يُفوتر بلا تنبيه ويُحمَّل على
         # العميل. السقف سخي (أمر اليوم = ٢٤ ساعة) فلا يمنع عملًا حقيقيًا،
         # ويرفض الواضح فقط (M-106).
-        start_day = order.order_date or order.scheduled_date or timezone.localdate()
-        elapsed_days = max((timezone.localdate() - start_day).days + 1, 1)
+        start_day = order.order_date or order.scheduled_date or clock_today()
+        elapsed_days = max((clock_today() - start_day).days + 1, 1)
         hours_cap = Decimal(elapsed_days * 24)
         if actual_hours > hours_cap:
             raise ValueError(
@@ -634,7 +634,7 @@ def return_order_material(order_id, material_id, *, quantity=None, reason="", ac
         warehouse=warehouse,
         location=material.location,
         batch=material.batch,
-        movement_date=timezone.localdate(),
+        movement_date=clock_today(),
     )
     if cost > 0:
         if full_return and material.journal_entry_id:
@@ -954,8 +954,8 @@ def create_invoice_from_orders(*, company, order_ids, invoice_date=None, actor=N
     # سياسة تاريخ فاتورة الخدمة: لا تاريخ في المستقبل (إيراد وذمة قبل
     # الاستحقاق) ولا تاريخ يسبق إنجاز الأمر (إيراد قبل التنفيذ). نفس
     # القاعدة على دورة الاشتراك أدناه، فلا تاريخان لفاتورتين من موديول واحد.
-    invoice_date = invoice_date or timezone.localdate()
-    today = timezone.localdate()
+    invoice_date = invoice_date or clock_today()
+    today = clock_today()
     if invoice_date > today:
         raise ValueError(f"تاريخ الفاتورة ({invoice_date}) في المستقبل — لا تُفوتر خدمة بتاريخ لم يأت بعد.")
     completion_days = [
@@ -1041,13 +1041,13 @@ def generate_billing_cycle(contract_id, *, period_day=None, invoice_date=None, a
         raise ValueError("عقد مكتمل بلا تاريخ انتهاء — لا تُولَّد له فواتير اشتراك.")
     if contract.customer_id is None or contract.branch_id is None or contract.start_date is None:
         raise ValueError("العقد يحتاج عميلًا وفرعًا وتاريخ بدء قبل الفوترة.")
-    period_day = period_day or timezone.localdate()
+    period_day = period_day or clock_today()
     if isinstance(period_day, str):
         period_day = datetime.date.fromisoformat(period_day)
     start, end, amount = _cycle_period(contract, period_day)
     # دورة لفترة لم تبدأ بعد: إيراد وذمة قبل الاستحقاق إن رُحّلت المسودة،
     # ودورة تحجز فترة شهرها فلا تُعاد بياناتها عند استحقاقها.
-    today = timezone.localdate()
+    today = clock_today()
     if start > today:
         raise ValueError(f"فترة الفوترة ({start} — {end}) لم تبدأ بعد — لا تُولَّد دورة لفترة مستقبلية.")
     if isinstance(invoice_date, str):
@@ -1147,7 +1147,7 @@ def generate_billing_cycle(contract_id, *, period_day=None, invoice_date=None, a
         contract=contract,
         period_start=start,
         period_end=end,
-        invoice_date=invoice_date or max(start, min(timezone.localdate(), end)),
+        invoice_date=invoice_date or max(start, min(clock_today(), end)),
         amount=amount,
         created_by=actor,
     )
@@ -1155,7 +1155,7 @@ def generate_billing_cycle(contract_id, *, period_day=None, invoice_date=None, a
         company=contract.company,
         branch=contract.branch,
         customer=contract.customer,
-        invoice_date=invoice_date or max(start, min(timezone.localdate(), end)),
+        invoice_date=invoice_date or max(start, min(clock_today(), end)),
         notes=f"اشتراك خدمة شهري — {contract.title} ({start} إلى {end})",
         lines=lines,
         actor=actor,
@@ -1214,12 +1214,12 @@ def _due_periods(contract, as_of: datetime.date):
 
 def generate_due_invoices(*, company=None, as_of=None, actor=None, branch=None) -> dict:
     """توليد كل دورات الاشتراك المستحقة حتى as_of — مسودات فقط."""
-    as_of = as_of or timezone.localdate()
+    as_of = as_of or clock_today()
     if isinstance(as_of, str):
         as_of = datetime.date.fromisoformat(as_of)
     # as_of مستقبلي يولّد دورات لفترات لم تستحق (سنة قادمة = 12 دورة دفعة
     # واحدة). التوليد يقف عند اليوم دائمًا.
-    if as_of > timezone.localdate():
+    if as_of > clock_today():
         raise ValueError(f"تاريخ التوليد ({as_of}) في المستقبل — التوليد يقف عند اليوم فقط.")
     qs = (
         ServiceContract.objects.filter(
@@ -1521,7 +1521,7 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
         )
     by_period = [{"period": key, "revenue": str(_money(period_totals[key]))} for key in sorted(period_totals)]
 
-    today = timezone.localdate()
+    today = clock_today()
     open_rows = (
         orders.filter(status__in=(ServiceOrder.Status.ASSIGNED, ServiceOrder.Status.IN_PROGRESS))
         .values("technician_id", "technician__full_name_ar")

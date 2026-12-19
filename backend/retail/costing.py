@@ -37,6 +37,7 @@ from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from .models import Product, Stock, StockCostLayer, StockMovement
+from core.clock import today as clock_today
 
 CENT = Decimal("0.01")
 COST4 = Decimal("0.0001")
@@ -193,7 +194,6 @@ def _post_cost_variance_journal(
     رصيد المخزون قيمة الطبقات الفعلية، ولا تُوقف العملية. ويُسجَّل
     تحذير تدقيق بالفرق لأنه يستحق انتباه المراجع.
     """
-    from django.utils import timezone
 
     from accounting.services import get_or_create_account, post_journal
     from audit.models import AuditLog
@@ -235,7 +235,7 @@ def _post_cost_variance_journal(
         candidate = base[:60] + f"#{suffix}"
     entry = post_journal(
         company=company,
-        entry_date=entry_date or timezone.localdate(),
+        entry_date=entry_date or clock_today(),
         description=(
             f"فرق تكلفة صرف {product.name}: {quantity} × {unit_cost} مقابل قيمة مخزون فعلية أقل بمقدار {magnitude}"
         ),
@@ -1203,7 +1203,6 @@ def reverse_cost_variance_journals(*, company, source_type, source_id, created_b
     والفرع، فتُصفَّر فروق المستند في 5100 وتعود 1200 لقيمتها الدفترية.
     يُستدعى من مسارات عكس المستندات التي قد تكون أنشأت فرق تكلفة.
     """
-    from django.utils import timezone
 
     from accounting.models import JournalEntry
     from accounting.services import post_journal
@@ -1242,7 +1241,7 @@ def reverse_cost_variance_journals(*, company, source_type, source_id, created_b
         ]
         reversal = post_journal(
             company=company,
-            entry_date=entry_date or timezone.localdate(),
+            entry_date=entry_date or clock_today(),
             description=f"عكس فرق تكلفة صرف — {entry.description}",
             source_type="stock_cost_variance_reversal",
             source_id=entry.source_id,

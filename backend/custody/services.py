@@ -19,7 +19,6 @@ from decimal import Decimal
 
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
-from django.utils import timezone
 
 from accounting.models import JournalEntry
 from cost_centers.services import assert_expense_cost_center
@@ -63,7 +62,7 @@ def _reversal_date(value, *, not_before=None, label="تاريخ العكس"):
     (من غير تاريخ) لا يسبق المستند إن كان مؤرخًا في المستقبل.
     """
     if value is None:
-        resolved = timezone.localdate()
+        resolved = clock_today()
         if not_before is not None and resolved < not_before:
             resolved = not_before
     elif isinstance(value, str):
@@ -244,7 +243,7 @@ def settle_custody(
         raise ValidationError("لا يمكن تسوية عهدة مغلقة.")
     if locked.status == Custody.Status.REVERSED:
         raise ValidationError("لا يمكن تسوية عهدة معكوسة.")
-    settlement_date = settlement_date or timezone.localdate()
+    settlement_date = settlement_date or clock_today()
     if isinstance(settlement_date, str):
         settlement_date = datetime.date.fromisoformat(settlement_date)
     # تسوية بتاريخ قبل صرف العهدة: المصروفات الموثقة تُرحّل قبل وجود

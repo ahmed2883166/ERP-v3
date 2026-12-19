@@ -12,6 +12,7 @@ from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from accounting.services import get_account
+from core.services import create_fiscal_year
 from core.models import Branch, User
 from hr.models import Employee
 from modules.tests import make_company
@@ -27,6 +28,8 @@ from .services import issue_custody, settle_custody
 class ReverseBranchScopeTests(TestCase):
     def setUp(self):
         self.company, self.admin = make_company()
+        # الساعة مثبتة على 2027-03-01، فعكس التسوية يُؤرَّخ في سنة 2027 لا سنة اليوم الحقيقي.
+        create_fiscal_year(self.company, 2027)
         self.branch = self.company.branches.filter(is_main=True).first()
         self.other_branch = Branch.objects.create(company=self.company, name="فرع ب")
         self.today = datetime.date.today()

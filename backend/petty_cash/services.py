@@ -21,7 +21,6 @@ from decimal import Decimal, InvalidOperation
 
 from django.core.exceptions import ValidationError
 from django.db import transaction
-from django.utils import timezone
 
 from accounting.models import JournalEntry
 from cost_centers.services import assert_expense_cost_center
@@ -170,7 +169,7 @@ def _assert_count_date_valid(fund, count_date):
     if fund.counts.filter(count_date=count_date).exists():
         raise ValidationError(f"يوجد جرد للصندوق بتاريخ {count_date} بالفعل — جرد واحد لكل يوم.")
     # جرد بتاريخ مستقبلي يقارن نقدًا عُدّ اليوم برصيد لم يتحقق بعد.
-    if count_date > timezone.localdate():
+    if count_date > clock_today():
         raise ValidationError("تاريخ الجرد لا يكون في المستقبل.")
 
 
@@ -270,7 +269,7 @@ def create_fund(
         raise ValidationError("حساب التمويل تابع لفرع آخر غير فرع أمين الصندوق.")
     if PettyCashFund.objects.filter(company=company, code=str(code).strip()).exists():
         raise ValidationError(f"يوجد صندوق بالكود {code} بالفعل في هذه الشركة.")
-    funding_date = _parse_date(funding_date) or timezone.localdate()
+    funding_date = _parse_date(funding_date) or clock_today()
     # التمويل الأولي يخرج من الخزينة فورًا: تاريخ مستقبلي كان يُنقص
     # الصندوق الآن قبل موعده، وباقي مسارات النثريات ترفض المستقبل.
     if funding_date > clock_today():
@@ -398,8 +397,8 @@ def add_expense(
     # المعكوس مستثنى — إعادة إدخال مصروف عُكس خطأً بنفس المرجع مسموحة.
     if locked.expenses.filter(receipt_ref=receipt_ref).exclude(status=PettyCashExpense.Status.REVERSED).exists():
         raise ValidationError(f"مرجع الإيصال «{receipt_ref}» مسجّل بالفعل في هذا الصندوق.")
-    expense_date = _parse_date(expense_date) or timezone.localdate()
-    if expense_date > timezone.localdate():
+    expense_date = _parse_date(expense_date) or clock_today()
+    if expense_date > clock_today():
         raise ValidationError("تاريخ المصروف لا يكون في المستقبل.")
     # كفاية الرصيد على تاريخ المصروف لا على رصيد اليوم: مصروف مؤرخ
     # قبل التمويل أو قبل إعادة تعبئة لاحقة كان يمر لأن الفحص على
@@ -525,7 +524,7 @@ def settle_fund(
             )
     _validate_treasury_account(locked.company, treasury_account)
     _assert_treasury_on_fund_branch(locked, treasury_account)
-    settlement_date = settlement_date or timezone.localdate()
+    settlement_date = settlement_date or clock_today()
     if isinstance(settlement_date, str):
         settlement_date = _parse_date(settlement_date)
     if settlement_date is None:
@@ -533,7 +532,7 @@ def settle_fund(
     # تاريخ التسوية هو تاريخ خروج النقد من الخزينة: تسوية بتاريخ مستقبلي
     # كانت تُرحّل الآن وترفع رصيد الصندوق «اليوم» وتخفض ما يلزم إعادة
     # تعبئته قبل أن يحدث الصرف فعلًا.
-    if settlement_date > timezone.localdate():
+    if settlement_date > clock_today():
         raise ValidationError("تاريخ التسوية لا يكون في المستقبل — سجّلها بتاريخ الصرف الفعلي.")
     funding_date = None
     if locked.funding_transaction_id is not None:
@@ -606,7 +605,7 @@ def reverse_settlement(settlement_id, *, actor=None, branch=None) -> PettyCashSe
         treasury_account=txn.treasury_account,
         kind=TreasuryTransaction.Kind.RECEIPT,
         amount=txn.amount,
-        transaction_date=timezone.localdate(),
+        transaction_date=clock_today(),
         description=f"عكس إعادة تعبئة صندوق {settlement.fund.name}",
         counterpart_account=_petty_cash_account(settlement.company),
         created_by=actor,
@@ -641,7 +640,7 @@ def count_fund(fund, *, counted_amount, count_date=None, notes="", created_by=No
     if counted < 0:
         raise ValidationError("المبلغ المعدود لا يمكن أن يكون سالبًا.")
     explicit_date = _parse_date(count_date)
-    count_date = explicit_date or timezone.localdate()
+    count_date = explicit_date or clock_today()
     _assert_count_date_valid(locked, count_date)
     # بتاريخ صريح: المتوقع كما في تاريخ الجرد — حركات بعده لا تدخل
     # المقارنة. بلا تاريخ: المتوقع هو الرصيد الحالي كله.
@@ -726,8 +725,8 @@ def handover_fund(
     if counted < 0:
         raise ValidationError("المبلغ المعدود لا يمكن أن يكون سالبًا.")
     explicit_date = _parse_date(handover_date)
-    handover_date = explicit_date or timezone.localdate()
-    if handover_date > timezone.localdate():
+    handover_date = explicit_date or clock_today()
+    if handover_date > clock_today():
         raise ValidationError("تاريخ التسليم لا يكون في المستقبل.")
     # بتاريخ صريح: المتوقع كما في تاريخ التسليم. بلا تاريخ: الرصيد الحالي.
     expected = locked.balance_as_of(handover_date) if explicit_date else locked.current_balance
@@ -809,7 +808,7 @@ def close_fund(fund, *, treasury_account=None, created_by=None, branch=None) -> 
             treasury_account=treasury_account,
             kind=TreasuryTransaction.Kind.RECEIPT,
             amount=remaining,
-            transaction_date=timezone.localdate(),
+            transaction_date=clock_today(),
             description=f"ردّ متبقي صندوق نثريات {locked.name} عند الإغلاق",
             counterpart_account=_petty_cash_account(locked.company),
             created_by=created_by,
@@ -819,7 +818,7 @@ def close_fund(fund, *, treasury_account=None, created_by=None, branch=None) -> 
         PettyCashCount.objects.create(
             fund=locked,
             company=locked.company,
-            count_date=timezone.localdate(),
+            count_date=clock_today(),
             counted_amount=ZERO,
             expected_amount=remaining,
             difference=-remaining,

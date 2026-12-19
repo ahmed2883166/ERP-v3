@@ -1760,7 +1760,7 @@ def change_asset_estimate(
 
     # سريان مستقبلي: الحدث مسجّل بتاريخه، والسجل الحالي يبقى على تقديره
     # القديم حتى تاريخ السريان — وإلا تغيّر إهلاك الشهور الحالية قبل أوانه.
-    if effective_date > timezone.localdate():
+    if effective_date > clock_today():
         log_action(
             user=user,
             company=asset.company,
@@ -2706,7 +2706,7 @@ def depreciation_schedule(asset: Asset, as_of=None):
     - وحدات الإنتاج: لا قسط شهري ثابت ولا إسقاط (يعتمد على الإنتاج
       الفعلي) — يُعرض قسط الوحدة الواحدة بدلًا منه.
     """
-    as_of = as_of or timezone.localdate()
+    as_of = as_of or clock_today()
     units_out = []
     totals = {"cost": ZERO, "accumulated": ZERO, "net_book_value": ZERO, "monthly": ZERO}
     for component, cost, salvage, life, start in asset.units():
@@ -3791,7 +3791,7 @@ def reverse_impairment_reversal(
         id__gt=reversal.pk,
     ).exists():
         raise ValueError("يوجد عكس اضمحلال أحدث مرحّل — ألغه أولًا.")
-    reversal_date = _as_date(reversal_date, "تاريخ الإلغاء") if reversal_date else timezone.localdate()
+    reversal_date = _as_date(reversal_date, "تاريخ الإلغاء") if reversal_date else clock_today()
     if reversal_date < reversal.event_date:
         raise ValueError("تاريخ إلغاء العكس يسبق تاريخ العكس نفسه.")
     entry = reverse_journal(reversal.journal_entry, created_by=user, entry_date=reversal_date)
@@ -3910,7 +3910,7 @@ def create_asset_movement(
         raise ValueError("لا يمكن نقل أصل مستبعد.")
     if asset.movements.filter(status=AssetMovement.Status.OPEN).exists():
         raise ValueError("للأصل نقل مفتوح بالفعل — أكمله أو ألغه أولًا.")
-    movement_date = _as_date(movement_date or timezone.localdate(), "تاريخ النقل")
+    movement_date = _as_date(movement_date or clock_today(), "تاريخ النقل")
     if to_branch is not None and to_branch.company_id != company.id:
         raise ValueError("فرع الوجهة لا يتبع الشركة.")
     if to_employee is not None and to_employee.company_id != company.id:

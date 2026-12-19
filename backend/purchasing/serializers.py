@@ -31,7 +31,7 @@ from .models import (
     SupplierRFQLine,
 )
 from .services import assert_rfq_in_branch, purchase_invoice_payment_for
-from django.utils import timezone
+from core.clock import today as clock_today
 
 
 def _purchase_price_from_list(company, supplier, price_list, product, on_date, quantity=None):
@@ -446,9 +446,7 @@ class PurchaseInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
             if invoice_date is None and self.instance is not None:
                 invoice_date = self.instance.invoice_date
             if invoice_date is None:
-                from django.utils import timezone
-
-                invoice_date = timezone.localdate()
+                invoice_date = clock_today()
             for line in attrs.get("lines", []):
                 # PP-02: بنود الأمر/الإذن لا تحمل company مباشرة
                 # فيتخطاها تضييق الحقول المرجعية — تُفحص عبر رأسها.
@@ -523,7 +521,7 @@ class PurchaseInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
                 _, rate = resolve_rate_for_invoice(
                     validated_data["company"],
                     currency,
-                    validated_data.get("invoice_date", timezone.localdate()),
+                    validated_data.get("invoice_date", clock_today()),
                     validated_data.get("exchange_rate"),
                 )
             except ValueError as exc:

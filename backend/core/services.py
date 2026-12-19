@@ -183,6 +183,8 @@ def create_company_with_setup(
     except IntegrityError:
         raise ValueError(f"يوجد شركة بالاسم «{clean_name}» بالفعل — اختر اسمًا آخر.") from None
     Branch.objects.create(company=company, name="الفرع الرئيسي", is_main=True)
+    # السنة المالية الافتراضية عند إنشاء الشركة تتبع التاريخ الحقيقي لا ساعة
+    # التشغيل: هي "السنة التي أُنشئت فيها الشركة"، لا تاريخ مستند مالي.
     create_fiscal_year(company, timezone.localdate().year)
     return company
 

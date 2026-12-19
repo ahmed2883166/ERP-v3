@@ -20,7 +20,6 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from django.db import connection, transaction
 from django.db.models import Sum
-from django.utils import timezone
 
 from accounting.models import JournalEntry, JournalLine
 from accounting.services import get_or_create_account, period_open_for, post_journal, reverse_journal
@@ -65,6 +64,7 @@ from .models import (
     VisitInvoiceLine,
     VisitPayment,
 )
+from core.clock import today as clock_today
 
 CENT = Decimal("0.01")
 # مصدر قيد شطب الأدوية المصروفة عند عكس فاتورة زيارة (MD-01).
@@ -463,7 +463,7 @@ def pending_batch_layers_missing(company, branch, lines) -> list:
                 "expiry_date", "id"
             )
         )
-        batches = [batch for batch in batches if not batch.is_expired_on(timezone.localdate())]
+        batches = [batch for batch in batches if not batch.is_expired_on(clock_today())]
         remaining = line.quantity
         for batch in batches:
             if remaining <= 0:
@@ -557,7 +557,7 @@ def dispense_prescription(prescription_id, *, company, actor=None) -> Prescripti
             )
     # تاريخ الصرف = تاريخ خروج المخزون فعليًا (نفس تاريخ حركة المخزون)،
     # ويُفحص قبل الاستهلاك: فترة مقفلة ترفض الصرف كله بلا أثر.
-    dispensed_on = timezone.localdate()
+    dispensed_on = clock_today()
     if not period_open_for(rx.company, dispensed_on):
         raise ValueError(f"تاريخ الصرف {dispensed_on} داخل فترة مقفلة أو لا تغطيها فترة محاسبية مفتوحة — لم يُصرف شيء.")
     accounts = _accounts(rx.company)
@@ -1235,7 +1235,7 @@ def _restore_medicine_writeoff(invoice, *, actor=None, entry_date=None) -> None:
         reverse_journal(
             entry,
             created_by=actor,
-            entry_date=max(entry_date or timezone.localdate(), entry.entry_date),
+            entry_date=max(entry_date or clock_today(), entry.entry_date),
             _document_reversal=True,
         )
         log_action(
@@ -1333,7 +1333,7 @@ def reverse_visit_invoice(
             # الشطب الصريح يحتاج سببًا مكتوبًا: السبب التلقائي مقصور على
             # المسار الآلي (عكس بعد الصرف) حتى لا يُشطب بلا تفسير.
             raise ValueError("شطب الأدوية المصروفة يحتاج سببًا مكتوبًا في write_off_reason — الشطب بلا تفسير ممنوع.")
-    reversal_date = max(timezone.localdate(), invoice.journal_entry.entry_date)
+    reversal_date = max(clock_today(), invoice.journal_entry.entry_date)
     reverse_journal(invoice.journal_entry, created_by=actor, entry_date=reversal_date)
     if write_off_dispensed_medicine and dispensed_cost > 0:
         writeoff_entry = post_journal(
@@ -1445,7 +1445,7 @@ def collect_visit_payment(
         payment_date = datetime.date.fromisoformat(payment_date)
     if payment_date is None:
         raise ValueError("تاريخ التحصيل مطلوب.")
-    today = timezone.localdate()
+    today = clock_today()
     if payment_date > today:
         raise ValueError(f"تاريخ التحصيل ({payment_date}) في المستقبل — لا يُسجَّل قبض لم يحدث بعد.")
     if invoice.invoice_date and payment_date < invoice.invoice_date:
@@ -1536,7 +1536,7 @@ def reverse_visit_payment(payment_id, *, company, actor=None) -> VisitPayment:
         treasury_account=payment.treasury_account,
         kind=TreasuryTransaction.Kind.PAYMENT,
         amount=payment.amount,
-        transaction_date=max(timezone.localdate(), payment.payment_date),
+        transaction_date=max(clock_today(), payment.payment_date),
         description=f"عكس تحصيل زيارة {payment.invoice.number}",
         counterpart_account=get_or_create_account(payment.company, counterpart_code),
         created_by=actor,
@@ -1628,7 +1628,7 @@ def submit_insurance_claim(invoice_id, *, company, actor=None) -> InsuranceClaim
         )
     claim.claimed_amount = invoice.insurance_share
     claim.status = InsuranceClaim.Status.SUBMITTED
-    claim.submitted_date = timezone.localdate()
+    claim.submitted_date = clock_today()
     claim.save(update_fields=("claimed_amount", "status", "submitted_date"))
     return claim
 
@@ -1698,7 +1698,7 @@ def decide_insurance_claim(
             "أولًا بعكس تحصيلها، ثم تسجيل القرار، حتى لا تصبح ذمة التأمين سالبة."
         )
     rejected = _money(claimed - approved)
-    decision_date = timezone.localdate()
+    decision_date = clock_today()
     if rejected > 0:
         accounts = _accounts(claim.company)
         entry = post_journal(
@@ -1826,7 +1826,7 @@ def resubmit_insurance_claim(claim_id, *, company, actor=None) -> InsuranceClaim
             reverse_journal(
                 entry,
                 created_by=actor,
-                entry_date=max(timezone.localdate(), entry.entry_date),
+                entry_date=max(clock_today(), entry.entry_date),
             )
             invoice = claim.invoice
             invoice.patient_share = _money(invoice.patient_share - rejected)
@@ -1837,7 +1837,7 @@ def resubmit_insurance_claim(claim_id, *, company, actor=None) -> InsuranceClaim
     claim.decision_date = None
     claim.decision_notes = ""
     claim.status = InsuranceClaim.Status.SUBMITTED
-    claim.submitted_date = timezone.localdate()
+    claim.submitted_date = clock_today()
     claim.resubmission_count = (claim.resubmission_count or 0) + 1
     claim.save(
         update_fields=(
@@ -1875,6 +1875,6 @@ def settle_insurance_claim(claim_id, *, company, actor=None) -> InsuranceClaim:
     if insurance_outstanding(claim.invoice) != Decimal("0"):
         raise ValueError("لا يمكن تسوية المطالبة قبل تحصيل المستحق التأميني كاملًا.")
     claim.status = InsuranceClaim.Status.SETTLED
-    claim.settlement_date = timezone.localdate()
+    claim.settlement_date = clock_today()
     claim.save(update_fields=("status", "settlement_date"))
     return claim

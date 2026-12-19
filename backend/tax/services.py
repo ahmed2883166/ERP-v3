@@ -29,6 +29,7 @@ from .models import (
     VatReturnPayment,
     WithholdingTaxRate,
 )
+from core.clock import today as clock_today
 
 CENT = Decimal("0.01")
 VAT_FILED_STATUSES = (
@@ -933,7 +934,7 @@ def _open_posting_date(company, preferred):
 
     if period_open_for(company, preferred):
         return preferred
-    today = timezone.localdate()
+    today = clock_today()
     if period_open_for(company, today):
         return today
     from core.models import Period
@@ -1034,7 +1035,7 @@ def submit_vat_return(vat_return: VatReturn, user=None) -> VatReturn:
     # فلا يعود الإقرار يعبّر عن الفترة كلها، وسجل التقديم في التقويم
     # الضريبي يغلق الفترة على المصلحة قبل انتهائها. الشرط: آخر يوم في
     # الفترة مضى فعلًا (نهاية الشهر الماضي أو أقدم).
-    today = timezone.localdate()
+    today = clock_today()
     if vat_return.period_end >= today:
         raise ValueError(
             "لا يمكن تقديم إقرار عن فترة لم تنتهِ بعد — آخر يوم فيها "

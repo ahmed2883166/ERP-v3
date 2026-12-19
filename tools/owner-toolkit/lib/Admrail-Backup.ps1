@@ -110,10 +110,14 @@ function Test-PathInsideAppRoot {
     param([string]$Path, [string]$AppRoot)
     if ([string]::IsNullOrWhiteSpace($Path)) { return $false }
     if (-not $AppRoot) { $AppRoot = Get-AppRoot }
-    $target = (Normalize-BackupPath $Path).ToLowerInvariant()
-    $root = ([System.IO.Path]::GetFullPath($AppRoot)).TrimEnd("\").ToLowerInvariant()
+    $target = ([System.IO.Path]::GetFullPath((Normalize-BackupPath $Path))).ToLowerInvariant()
+    $root = ([System.IO.Path]::GetFullPath($AppRoot)).TrimEnd("\", "/").ToLowerInvariant()
     if ($target -eq $root) { return $true }
-    return $target.StartsWith($root + "\")
+    # الفاصل يختلف بين ويندوز (\\) ولينكس (/)، والاختبارات بتشتغل على الاتنين
+    foreach ($separator in @("\", "/")) {
+        if ($target.StartsWith($root + $separator)) { return $true }
+    }
+    return $false
 }
 
 function Assert-BackupPathAllowed {
@@ -360,6 +364,19 @@ function Get-BackupKeyFilePath {
     return (Join-Path $Directory ("مفتاح-" + $safe + ".txt"))
 }
 
+function Get-BackupRecordFileName {
+    <#
+      اسم ملف النسخة من سطر سجل: "التاريخ | الملف | المفتاح: ...".
+      المقارنة على الاسم المستخرج بالتساوي التام، لا مطابقة جزئية: مع
+      backup1.dump وbackup10.dump المطابقة الجزئية تحذف سجل النسخة التانية.
+    #>
+    param([string]$Line)
+    if ([string]::IsNullOrWhiteSpace($Line)) { return "" }
+    $parts = $Line.Split("|")
+    if ($parts.Count -lt 3) { return "" }
+    return $parts[1].Trim()
+}
+
 function Write-BackupKeyFile {
     <#
       يكتب (أو يحدّث) ملف مفتاح الشركة في مجلد المفاتيح المستقل:
@@ -380,7 +397,9 @@ function Write-BackupKeyFile {
     $fileName = Split-Path -Leaf $BackupFile
 
     $history = @()
+    $hadRotationNotice = $false
     if (Test-Path -LiteralPath $path -PathType Leaf) {
+        try { $hadRotationNotice = ((Get-Content -LiteralPath $path -Raw -Encoding UTF8) -match 'المفتاح اتغيّر') } catch { }
         $inside = $false
         foreach ($line in (Get-Content -LiteralPath $path -Encoding UTF8)) {
             if ($line -match '^سجل النسخ') { $inside = $true; continue }
@@ -390,26 +409,90 @@ function Write-BackupKeyFile {
             }
         }
     }
+    # تحذير التدوير: مفتاح جديد فوق سجل فيه مفتاح قديم
+    $previousKeys = @()
+    foreach ($entry in $history) {
+        if ($entry -match 'المفتاح:\s*(.+)$') { $previousKeys += $Matches[1].Trim() }
+    }
+    $previousKeys = @($previousKeys | Select-Object -Unique)
+    $rotated = ($previousKeys.Count -gt 0) -and -not ($previousKeys -contains $Key)
     $record = $stamp + " | " + $fileName + " | المفتاح: " + $Key
-    $history = @($record) + @($history | Where-Object { $_ -notmatch [regex]::Escape($fileName) })
-    if ($history.Count -gt 100) { $history = $history[0..99] }
+    # مقارنة تامة على اسم الملف المستخرج، لا مطابقة جزئية
+    $history = @($record) + @($history | Where-Object { (Get-BackupRecordFileName $_) -ne $fileName })
 
+    # لا يُحذف سجل مفتاح أبدًا: نسخة على فلاشة أو قرص مفصول لا تظهر في مجلد
+    # النسخ، وحذف سجلها يجعلها غير قابلة للاستعادة إلى الأبد. السجل يكبر
+    # بسطر لكل نسخة (~٦٠ بايت) — رخيص جدًا مقابل نسخة ما تتفتحش.
+    $archivePath = $path + ".archive.txt"
+    # كل سطر مدمج داخل أقواس: في PowerShell الفاصلة تربط أضعف من +،
+    # فـ"نص" + $x, "" تُنتج سطرًا واحدًا بدل مصفوفة أسطر.
     $lines = @(
-        "اسم الشركة: " + $Company,
+        ("اسم الشركة: " + $Company),
         "",
         "النسخة الأحدث:",
-        "تاريخ النسخة: " + $stamp,
-        "ملف النسخة: " + $fileName,
-        "مفتاح التشفير: " + $Key,
+        ("تاريخ النسخة: " + $stamp),
+        ("ملف النسخة: " + $fileName),
+        ("مفتاح التشفير: " + $Key),
         "",
         "سجل النسخ:"
     ) + $history + @(
         "",
         "من غير المفتاح ده، النسخة دي مش بتتفتح. احفظه بره الجهاز."
     )
-    Set-Content -LiteralPath $path -Value $lines -Encoding UTF8
+    if (Test-Path -LiteralPath $archivePath -PathType Leaf) {
+        $lines += @("", "سجلات قديمة مؤرشفة (مفاتيح نسخ قديمة): " + $archivePath)
+    }
+    if ($rotated -or $hadRotationNotice) {
+        $lines += @("", "تنبيه: المفتاح اتغيّر — النسخ القديمة لسه محتاجة المفتاح القديم، وهو محفوظ في السجل فوق.")
+        Write-ToolkitLog "المفتاح اتغيّر — النسخ القديمة لسه محتاجة المفتاح القديم." "WARN"
+    }
+    # ملف المفتاح: كتابة ذرّية + قراءة تحقق (فقدانه = فقدان كل النسخ)
+    $null = Write-FileAtomic -Path $path -Text ($lines -join "`r`n") -Verify {
+        param($text)
+        $text.Contains($Key) -and $text.Contains($Company)
+    }
     Write-ToolkitLog ("ملف مفتاح الشركة: " + $path)
     return $path
+}
+
+function Get-BackupKeyRecordsForFile {
+    <#
+      كل سجلات المفتاح التي تخص ملف نسخة معيّن — من ملف المفتاح الحالي
+      ومن الأرشيف معًا، مع اسم الملف اللي لقينا فيه السجل.
+    #>
+    param([Parameter(Mandatory = $true)][string]$File)
+    $name = Split-Path -Leaf $File
+    if ([string]::IsNullOrWhiteSpace($name)) { return @() }
+    $records = @()
+    # نقرأ المجلدات مباشرة بدل الاعتماد على فلترة أسماء: اسم الملف العربي
+    # قد يختلف تطبيعه بين أنظمة الملفات، والفلترة بالاسم داخل PowerShell
+    # تعطي نفس النتيجة على كل الأنظمة.
+    $candidates = @()
+    foreach ($dir in @((Split-Path -Parent $File), (Get-KeyDirectory))) {
+        if (-not $dir) { continue }
+        if (-not (Test-Path -LiteralPath $dir -PathType Container)) { continue }
+        try {
+            $candidates += @(Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -like "*.txt" } | ForEach-Object { $_.FullName })
+        } catch { }
+    }
+    foreach ($candidate in @($candidates)) {
+        if (Test-Path -LiteralPath ($candidate + ".archive.txt") -PathType Leaf) { $candidates += ($candidate + ".archive.txt") }
+    }
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    foreach ($recordPath in @($candidates | Select-Object -Unique)) {
+        if (-not (Test-Path -LiteralPath $recordPath -PathType Leaf)) { continue }
+        try {
+            $lines = [System.IO.File]::ReadAllLines($recordPath, $utf8)
+        } catch { continue }
+        foreach ($line in $lines) {
+            if ((Get-BackupRecordFileName $line) -ne $name) { continue }
+            if ($line -match 'المفتاح:\s*(.+)$') {
+                $records += [pscustomobject]@{ Key = $Matches[1].Trim(); Record = $recordPath }
+            }
+        }
+    }
+    return $records
 }
 
 function Find-BackupKeyFile {
@@ -422,14 +505,508 @@ function Find-BackupKeyFile {
     try {
         $keyDir = Get-KeyDirectory
         if (Test-Path -LiteralPath $keyDir -PathType Container) {
-            $found += @(Get-ChildItem -LiteralPath $keyDir -File -Filter "مفتاح-*.txt" -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+            # فلترة بالاسم لا بفلتر نظام الملفات: الفلتر بمقارنة Unicode قد لا
+            # يطابق الاسم العربي على لينكس ويطابق على ويندوز — فيختفي السلوك
+            # على جهاز ويبان على آخر.
+            $found += @(Get-ChildItem -LiteralPath $keyDir -File -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -like "مفتاح-*.txt" } | ForEach-Object { $_.FullName })
         }
     } catch { }
     $dir = Split-Path -Parent $File
     if ($dir -and (Test-Path -LiteralPath $dir -PathType Container)) {
-        $found += @(Get-ChildItem -LiteralPath $dir -File -Filter "مفتاح-*.txt" -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+        $found += @(Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -like "مفتاح-*.txt" } | ForEach-Object { $_.FullName })
     }
     return @($found | Select-Object -Unique)
+}
+
+function Get-BackupKeyRecordPath {
+    <# مسار ملاحظة المفتاح خارج مجلد البرنامج (سطح المكتب أو المستندات) #>
+    if (-not (Get-Command Get-BackupKeyNotePath -ErrorAction SilentlyContinue)) { return "" }
+    try { return (Get-BackupKeyNotePath) } catch { return "" }
+}
+
+function Resolve-BackupKeySource {
+    <#
+      من أين يأتي مفتاح النسخ؟ نفس ترتيب crypto.load_keys: مفتاح في .env،
+      وإلا ملف مفتاح عبر BACKUP_ENCRYPTION_KEY_FILE. القارئ الوحيد للمفتاح
+      في بايثون يعرف المصدرين، فلازم مسار PowerShell يعرفهما كذلك.
+    #>
+    $values = @{}
+    try { $values = Read-EnvFile -Path (Get-EnvFilePath) } catch { }
+    $key = ""
+    if ($values.Contains("BACKUP_ENCRYPTION_KEY")) { $key = [string]$values["BACKUP_ENCRYPTION_KEY"] }
+    if (-not [string]::IsNullOrWhiteSpace($key)) {
+        return [pscustomobject]@{ Key = $key.Trim(); Source = "env"; KeyFilePath = "" }
+    }
+    $keyFile = ""
+    if ($values.Contains("BACKUP_ENCRYPTION_KEY_FILE")) { $keyFile = [string]$values["BACKUP_ENCRYPTION_KEY_FILE"] }
+    if ([string]::IsNullOrWhiteSpace($keyFile)) { return $null }
+    $keyFile = $keyFile.Trim()
+    if (-not [System.IO.Path]::IsPathRooted($keyFile)) {
+        $keyFile = Join-Path (Get-AppRoot) $keyFile
+    }
+    $keyFile = [System.IO.Path]::GetFullPath($keyFile)
+    # ملف المفتاح داخل مجلد البرنامج: النسخة تُرفض قبل أخذها، برسالة تقول أين تنقله
+    if (Test-PathInsideAppRoot -Path $keyFile) {
+        throw ("ملف مفتاح النسخ داخل مجلد البرنامج: " + $keyFile + " — انقل الملف إلى مكان خارج مجلد البرنامج (مثل المستندات أو فلاشة) واضبط BACKUP_ENCRYPTION_KEY_FILE على المسار الجديد، ثم أعد المحاولة. النسخة المشفرة بمفتاح داخل مجلد البرنامج تُفقد مع إعادة تثبيت البرنامج.")
+    }
+    if (-not (Test-Path -LiteralPath $keyFile -PathType Leaf)) {
+        throw ("ملف مفتاح النسخ غير موجود: " + $keyFile + " — اضبط BACKUP_ENCRYPTION_KEY_FILE على المسار الصحيح، أو ضع المفتاح في .env.")
+    }
+    try {
+        $key = (Get-Content -LiteralPath $keyFile -Raw -Encoding UTF8).Trim()
+    } catch {
+        throw ("تعذّرت قراءة ملف مفتاح النسخ: " + $keyFile + " — راجع صلاحيات الملف أو ضع المفتاح في .env.")
+    }
+    if ([string]::IsNullOrWhiteSpace($key)) {
+        throw ("ملف مفتاح النسخ فارغ: " + $keyFile + " — ضع فيه المفتاح أو استخدم BACKUP_ENCRYPTION_KEY في .env.")
+    }
+    return [pscustomobject]@{ Key = $key; Source = "file"; KeyFilePath = $keyFile }
+}
+
+function Test-PathInsideBackupDir {
+    <# هل المسار جوه مجلد النسخ؟ مفتاح ونسخ في مكان واحد = تشفير بلا معنى #>
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $false }
+    try {
+        $backupDir = Get-BackupDirectory
+        if ([string]::IsNullOrWhiteSpace($backupDir)) { return $false }
+        $target = ([System.IO.Path]::GetFullPath($Path)).ToLowerInvariant()
+        $root = ([System.IO.Path]::GetFullPath($backupDir)).TrimEnd("\", "/").ToLowerInvariant()
+        if ($target -eq $root) { return $true }
+        foreach ($separator in @("\", "/")) {
+            if ($target.StartsWith($root + $separator)) { return $true }
+        }
+    } catch { }
+    return $false
+}
+
+function Test-BackupKeyRecordedOutsideApp {
+    <#
+      هل المفتاح محفوظ في مكان خارج مجلد البرنامج؟
+      السجل المعتمد هو ملف المفاتيح المقفول، لا ملاحظة سطح المكتب.
+    #>
+    param([Parameter(Mandatory = $true)][string]$Key)
+    try {
+        $keyDir = Get-KeyDirectory
+        if ($keyDir -and (Test-Path -LiteralPath $keyDir -PathType Container) -and -not (Test-PathInsideAppRoot -Path $keyDir)) {
+            foreach ($candidate in @(Get-ChildItem -LiteralPath $keyDir -File -ErrorAction SilentlyContinue)) {
+                try {
+                    if ((Get-Content -LiteralPath $candidate.FullName -Raw -Encoding UTF8).Contains($Key)) { return $true }
+                } catch { }
+            }
+        }
+    } catch { }
+    $notePath = Get-BackupKeyRecordPath
+    if ($notePath -and (Test-Path -LiteralPath $notePath -PathType Leaf) -and -not (Test-BackupKeyNoteInsideApp -Path $notePath) -and -not (Test-PathInsideBackupDir -Path $notePath)) {
+        try {
+            if ((Get-Content -LiteralPath $notePath -Raw -Encoding UTF8).Contains($Key)) { return $true }
+        } catch { }
+    }
+    return $false
+}
+
+function Save-BackupKeyToLockedFile {
+    <# يكتب المفتاح في ملف مقفول داخل مجلد المفاتيح المستقل #>
+    param([Parameter(Mandatory = $true)][string]$Key, [string]$Path)
+    if (-not $Path) {
+        $keyDir = Get-KeyDirectory
+        $null = Initialize-KeyDirectory -Path $keyDir
+        $Path = Join-Path $keyDir "backup_encryption.key"
+    }
+    $null = Write-FileAtomic -Path $Path -Text $Key -Verify {
+        param($text)
+        $text.Trim().Length -ge 16
+    }
+    try { Protect-SecretFile -Path $Path } catch { }
+    return $Path
+}
+
+function Assert-BackupKeyStoredOutsideApp {
+    <#
+      أول نسخة مشفرة تكتب ملاحظة المفتاح بنفسها — أيًّا كان مصدر المفتاح
+      (.env أو ملف مفتاح)، والملاحظة تذكر المصدر ومسار الملف.
+      ولو مفيش مكان آمن تُكتب فيه، النسخة تُرفض.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$Key,
+        [string]$Source = "env",
+        [string]$KeyFilePath = "",
+        [scriptblock]$OnLine
+    )
+    function Say([string]$Text) { if ($OnLine) { & $OnLine $Text }; Write-ToolkitLog $Text }
+    if (Test-BackupKeyRecordedOutsideApp -Key $Key) { return $true }
+    $notePath = Get-BackupKeyRecordPath
+    if (-not $notePath) {
+        throw "مفتاح النسخ مش محفوظ خارج مجلد البرنامج، ومفيش مسار ملاحظة معروف. احفظ المفتاح في ملف نصي في المستندات أو على سطح المكتب (أو على فلاشة) قبل أخذ النسخة، ثم أعد المحاولة."
+    }
+    # المفتاح الكامل في ملف مقفول، والملاحظة تذكير من غيره
+    $lockedKeyPath = ""
+    try { $lockedKeyPath = Save-BackupKeyToLockedFile -Key $Key } catch { $lockedKeyPath = "" }
+    if (Test-PathInsideBackupDir -Path $notePath) {
+        throw ("مسار ملاحظة المفتاح جوه مجلد النسخ: " + $notePath + " — المفتاح والنسخ في مكان واحد معناها تشفير بلا معنى. انقل مجلد المفاتيح أو الملاحظة بره مجلد النسخ، ثم أعد المحاولة.")
+    }
+    if (-not (Get-Command Save-BackupKeyNote -ErrorAction SilentlyContinue)) {
+        throw ("مفتاح النسخ مش محفوظ خارج مجلد البرنامج. احفظ المفتاح يدويًا في ملف نصي على سطح المكتب أو المستندات، ثم أعد المحاولة: " + $notePath)
+    }
+    # ملاحظة قديمة بمفتاح تاني (إعادة تثبيت بمفتاح جديد): لا نكتب فوقها
+    if (Test-Path -LiteralPath $notePath -PathType Leaf) {
+        $existing = ""
+        try { $existing = Get-Content -LiteralPath $notePath -Raw -Encoding UTF8 } catch { }
+        if ($existing -and -not $existing.Contains($Key)) {
+            $suffix = $Key.Substring(0, [math]::Min(6, $Key.Length))
+            $notePath = [System.IO.Path]::Combine([System.IO.Path]::GetDirectoryName($notePath), ("مفتاح النسخ الاحتياطي - Admrail (" + $suffix + ").txt"))
+        }
+    }
+    try {
+        $saved = Save-BackupKeyNote -Key $Key -Path $notePath -KeyFilePath $lockedKeyPath
+    } catch {
+        throw ("تعذّر حفظ ملاحظة مفتاح النسخ في: " + $notePath + " — احفظ المفتاح يدويًا في ملف نصي في هذا المكان (أو على فلاشة) قبل أخذ النسخة. السبب: " + $_.Exception.Message)
+    }
+    if (-not $saved -or -not (Test-Path -LiteralPath $saved -PathType Leaf) -or (Test-BackupKeyNoteInsideApp -Path $saved)) {
+        throw ("ملاحظة المفتاح لم تُحفظ خارج مجلد البرنامج. احفظ المفتاح يدويًا في: " + $notePath)
+    }
+    # المصدر مكتوب في الملاحظة: مفتاح من ملف = مسار الملف مذكور صراحةً
+    try {
+        $sourceLine = if ($Source -eq "file") {
+            "مصدر المفتاح: ملف مفتاح النسخ — " + $KeyFilePath
+        } else {
+            "مصدر المفتاح: BACKUP_ENCRYPTION_KEY في ملف الإعداد .env"
+        }
+        $noteLines = @(Get-Content -LiteralPath $saved -Encoding UTF8)
+        $noteLines += $sourceLine
+        if ($Source -eq "file") {
+            $noteLines += "لو الملف ده على نفس الجهاز، خد نسخة منه على فلاشة أو مكان تاني."
+        }
+        $null = Write-FileAtomic -Path $saved -Text ($noteLines -join "`r`n") -Verify {
+            param($text)
+            $text.Contains($sourceLine)
+        }
+        Protect-SecretFile -Path $saved
+    } catch { }
+    Say ("حُفظت ملاحظة مفتاح النسخ في: " + $saved)
+    if ($Source -eq "file") { Say ("المفتاح جاي من ملف: " + $KeyFilePath) }
+    Say "خُد نسخة من الملف ده على فلاشة أو مكان تاني — بدونه النسخ المشفرة ما تتفتحش لو ضاع الجهاز."
+    return $true
+}
+
+function Save-ErpFieldKeySnapshot {
+    <#
+      نسخة من مفتاح تشفير الحقول (الرقم القومي والحساب البنكي) مع المفاتيح
+      التانية: بلا المفتاح ده البيانات ترجع والأرقام المشفرة تبقى غير قابلة للفك.
+      المصادر بنفس ترتيب backend/core/encryption_key.py: متغيّر البيئة، ثم
+      FIELD_ENCRYPTION_KEY_FILE، ثم field_encryption.key في مجلد النسخ.
+    #>
+    param([string]$KeyDirectory, [scriptblock]$OnLine)
+    function Say([string]$Text) { if ($OnLine) { & $OnLine $Text }; Write-ToolkitLog $Text }
+    if (-not $KeyDirectory) { $KeyDirectory = Get-KeyDirectory }
+    $result = [pscustomobject]@{ Saved = $false; Source = ""; Path = ""; Message = "" }
+
+    $inline = ([string]$env:FIELD_ENCRYPTION_KEY).Trim()
+    $keyFile = ([string]$env:FIELD_ENCRYPTION_KEY_FILE).Trim()
+    $content = ""
+    $source = ""
+    if ($inline) {
+        $content = $inline
+        $source = "FIELD_ENCRYPTION_KEY"
+    } elseif ($keyFile -and (Test-Path -LiteralPath $keyFile -PathType Leaf)) {
+        $content = (Get-Content -LiteralPath $keyFile -Raw -Encoding UTF8).Trim()
+        $source = ("ملف: " + $keyFile)
+    } else {
+        $candidate = Join-Path (Get-BackupDirectory) "field_encryption.key"
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+            $content = (Get-Content -LiteralPath $candidate -Raw -Encoding UTF8).Trim()
+            $source = ("ملف: " + $candidate)
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($content)) {
+        $result.Message = "مفتاح تشفير الحقول غير موجود — النسخة دي لو استُعيدت على جهاز تاني، الأرقام القومية والحسابات البنكية مش هتتفك. اضبط FIELD_ENCRYPTION_KEY قبل النسخ الجاي."
+        Write-ToolkitLog $result.Message "WARN"
+        Say ("تنبيه: " + $result.Message)
+        return $result
+    }
+    try {
+        $null = Initialize-KeyDirectory -Path $KeyDirectory
+        $target = Join-Path $KeyDirectory "field_encryption.key"
+        $null = Write-FileAtomic -Path $target -Text $content -Verify {
+            param($text)
+            $text.Trim().Length -ge 16
+        }
+        try { Protect-SecretFile -Path $target } catch { }
+        $result.Saved = $true
+        $result.Source = $source
+        $result.Path = $target
+        $result.Message = ("نسخة من مفتاح الحقول محفوظة مع المفاتيح: " + $target)
+        Say $result.Message
+    } catch {
+        $result.Message = ("تعذّر حفظ نسخة من مفتاح الحقول: " + $_.Exception.Message)
+        Write-ToolkitLog $result.Message "WARN"
+        Say ("تنبيه: " + $result.Message)
+    }
+    return $result
+}
+
+function Save-ErpBackupKeyRecord {
+    <#
+      سجل مفتاح النسخة في مجلد المفاتيح. الفشل هنا فشل النسخة لا تحذير:
+      نسخة مش مسجّل مفتاحها بتبان ناجحة وتفشل يوم الاستعادة.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$Company,
+        [Parameter(Mandatory = $true)][string]$BackupFile,
+        [Parameter(Mandatory = $true)][string]$Key,
+        [scriptblock]$OnLine
+    )
+    try {
+        $keyDir = Get-KeyDirectory
+        return (Write-BackupKeyFile -Directory $keyDir -Company $Company -BackupFile $BackupFile -Key $Key)
+    } catch {
+        $message = ("النسخة اتعملت لكن سجل مفتاحها ما اتكتبش — النسخة دي مش معتمدة. " + $_.Exception.Message)
+        Write-ToolkitLog $message "ERROR"
+        if ($OnLine) { & $OnLine $message }
+        throw $message
+    }
+}
+
+function Move-OrphanBackup {
+    <#
+      نسخة مشفرة بلا سجل مفتاح = نسخة يتيمة: تتحرك لمجلد quarantine باسم
+      واضح بدل ما تفضل في مجلد النسخ وتتحسب نسخة سليمة.
+    #>
+    param([Parameter(Mandatory = $true)][string]$Path, [string]$Destination)
+    if (-not $Destination) { $Destination = Split-Path -Parent $Path }
+    $quarantine = Join-Path $Destination "quarantine"
+    if (-not (Test-Path -LiteralPath $quarantine -PathType Container)) {
+        New-Item -ItemType Directory -Force -Path $quarantine | Out-Null
+    }
+    $name = "orphan-" + (Get-Date -Format "yyyyMMdd-HHmmss") + "-" + (Split-Path -Leaf $Path)
+    $target = Join-Path $quarantine $name
+    Move-Item -LiteralPath $Path -Destination $target -Force
+    Write-ToolkitLog ("نسخة يتيمة اتنقلت إلى: " + $target) "WARN"
+    return $target
+}
+
+function Get-ErpBackupHealth {
+    <#
+      حالة النسخ: آخر نسخة، عمرها بالساعات، وهل بقالها مدة طويلة.
+      الحساب من الملفات نفسها لا من سجل، فأي نسخة قديمة تبان فورًا.
+    #>
+    param([string]$Directory, [int]$MaxAgeHours = 26)
+    if (-not $Directory) { $Directory = Get-BackupDirectory }
+    $result = [pscustomobject]@{
+        Directory  = $Directory
+        Count      = 0
+        LastBackup = $null
+        AgeHours   = $null
+        Stale      = $true
+        Message    = ""
+    }
+    if (-not (Test-Path -LiteralPath $Directory -PathType Container)) {
+        $result.Message = ("مجلد النسخ غير موجود: " + $Directory)
+        return $result
+    }
+    $files = @(Get-ChildItem -LiteralPath $Directory -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -like "*.dump" -or $_.Name -like "*.zip" })
+    $result.Count = $files.Count
+    if ($files.Count -eq 0) {
+        $result.Message = "مفيش أي نسخة احتياطية في المجلد — خُد نسخة الآن."
+        return $result
+    }
+    $newest = $files | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+    $age = ((Get-Date).ToUniversalTime() - $newest.LastWriteTimeUtc).TotalHours
+    $result.LastBackup = $newest.FullName
+    $result.AgeHours = [math]::Round($age, 1)
+    if ($age -gt $MaxAgeHours) {
+        $result.Stale = $true
+        $result.Message = ("آخر نسخة عمرها " + [int]$age + " ساعة — أقدم من الحد (" + $MaxAgeHours + " ساعة). راجع المهمة المجدولة.")
+    } else {
+        $result.Stale = $false
+        $result.Message = ("آخر نسخة عمرها " + [int]$age + " ساعة.")
+    }
+    return $result
+}
+
+function Get-ErpBackupScheduleScript {
+    $root = Get-AppRoot
+    foreach ($candidate in @((Join-Path $root "install-backup-scheduler.ps1"), (Join-Path (Split-Path -Parent $PSScriptRoot) "templates\install-backup-scheduler.ps1"))) {
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+    }
+    return ""
+}
+
+function Get-ErpBackupScheduleState {
+    <# حالة المهمة المجدولة: مثبّتة؟ آخر تشغيل؟ آخر نتيجة؟ #>
+    $state = [pscustomobject]@{ Supported = ($env:OS -eq "Windows_NT"); Installed = $false; LastRun = $null; LastResult = $null; NextRun = $null; Message = "" }
+    if (-not $state.Supported) {
+        $state.Message = "المهمة المجدولة على ويندوز فقط — النسخ التلقائي غير متاح على هذا النظام."
+        return $state
+    }
+    $task = Get-ScheduledTask -TaskName "ERP-v3 Scheduled Backups" -ErrorAction SilentlyContinue
+    if (-not $task) {
+        $state.Message = "النسخة التلقائية مش مثبتة."
+        return $state
+    }
+    $state.Installed = $true
+    try {
+        $info = Get-ScheduledTaskInfo -TaskName "ERP-v3 Scheduled Backups"
+        $state.LastRun = $info.LastRunTime
+        $state.LastResult = $info.LastTaskResult
+        $state.NextRun = $info.NextRunTime
+        if ($info.LastTaskResult -ne 0) {
+            $state.Message = ("آخر تشغيل للنسخة التلقائية فشل (كود " + $info.LastTaskResult + ").")
+        } else {
+            $state.Message = ("النسخة التلقائية مثبتة — آخر تشغيل " + $info.LastRunTime + ".")
+        }
+    } catch {
+        $state.Message = "النسخة التلقائية مثبتة — تعذّر قراءة حالة آخر تشغيل."
+    }
+    return $state
+}
+
+function Test-ErpBackupScheduleRegistered {
+    <#
+      هل المهمة المجدولة موجودة فعلًا بعد التسجيل؟
+      «السكربت خرج بصفر» مش دليل: ممكن يفشل في التسجيل ويكمل. الفحص بيقرأ
+      المهمة نفسها من Task Scheduler.
+    #>
+    param([string]$TaskName = "ERP-v3 Scheduled Backups")
+    if ($env:OS -ne "Windows_NT") { return $false }
+    if (-not (Get-Command Get-ScheduledTask -ErrorAction SilentlyContinue)) { return $false }
+    try { return [bool](Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) } catch { return $false }
+}
+
+function Install-ErpBackupSchedule {
+    <# تثبيت مهمة النسخ اليومية بموافقة العميل #>
+    param([scriptblock]$OnLine)
+    function Say([string]$Text) { if ($OnLine) { & $OnLine $Text }; Write-ToolkitLog $Text }
+    if ($env:OS -ne "Windows_NT") { return [pscustomobject]@{ Ok = $false; Message = "التثبيت على ويندوز فقط." } }
+    $scriptPath = Get-ErpBackupScheduleScript
+    if (-not $scriptPath) { return [pscustomobject]@{ Ok = $false; Message = "سكربت المهمة المجدولة غير موجود في الحزمة." } }
+    $exe = "powershell.exe"
+    try { $exe = (Get-Process -Id $PID).Path } catch { }
+    $run = Invoke-Process -FilePath $exe -Arguments @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $scriptPath) -TimeoutSec 300
+    # الأمر اليدوي بنفس السكربت: بيتطبع في الرسالة عشان المستخدم يسجّلها بنفسه
+    $manual = "powershell -ExecutionPolicy Bypass -File """ + $scriptPath + """"
+    if ($run.ExitCode -ne 0) {
+        $message = ("فشل تثبيت المهمة: " + (($run.Error + " " + $run.Output).Trim()) + " — سجّلها بإيدك مرة واحدة بالأمر: " + $manual)
+        Say $message
+        return [pscustomobject]@{ Ok = $false; Message = $message }
+    }
+    # خروج بصفر مش دليل: لازم المهمة تكون موجودة في Task Scheduler
+    if (-not (Test-ErpBackupScheduleRegistered)) {
+        $message = ("المهمة المجدولة مش موجودة بعد التسجيل — النسخ التلقائي مش شغال. سجّلها بإيدك مرة واحدة بالأمر ده في PowerShell كمسؤول: " + $manual)
+        Say $message
+        return [pscustomobject]@{ Ok = $false; Message = $message }
+    }
+    Say "ثُبّتت مهمة فحص النسخ كل ساعة: بتنفّذ النسخة اليومية (٢:٠٠ ص افتراضيًا)، وبتعيد المحاولة بعد ساعة عند الفشل — تقدر تلغيها من الأداة في أي وقت."
+    return [pscustomobject]@{ Ok = $true; Message = "تم تثبيت المهمة." }
+}
+
+function Uninstall-ErpBackupSchedule {
+    param([scriptblock]$OnLine)
+    function Say([string]$Text) { if ($OnLine) { & $OnLine $Text }; Write-ToolkitLog $Text }
+    if ($env:OS -ne "Windows_NT") { return [pscustomobject]@{ Ok = $false; Message = "الإلغاء على ويندوز فقط." } }
+    try {
+        Unregister-ScheduledTask -TaskName "ERP-v3 Scheduled Backups" -Confirm:$false -ErrorAction Stop
+        Say "أُلغيت مهمة النسخ التلقائي."
+        return [pscustomobject]@{ Ok = $true; Message = "أُلغيت." }
+    } catch {
+        return [pscustomobject]@{ Ok = $false; Message = ("تعذّر إلغاء المهمة: " + $_.Exception.Message) }
+    }
+}
+
+function Remove-StalePrivateTempDirs {
+    <#
+      تنظيف بقايا المجلدات المؤقتة الخاصة بعد kill أو انقطاع كهربا.
+
+      الشرط مزدوج: اسم بالبادئة اللي إحنا بنكتبها بالظبط، وسنّ أقدم من 24 ساعة.
+      أي مجلد حديث بيتساب — ممكن يكون نسخة شغالة دلوقتي، وحذفه يكسر نسخة جارية.
+      الفشل هنا تحذير في السجل فقط: التنضيف مش سبب لإفشال نسخة.
+    #>
+    param([int]$Hours = 24, [string]$TempRoot)
+
+    if (-not $TempRoot) { $TempRoot = [System.IO.Path]::GetTempPath() }
+    if (-not (Test-Path -LiteralPath $TempRoot -PathType Container)) { return 0 }
+    $cutoff = (Get-Date).AddHours(-1 * [math]::Abs($Hours))
+    $removed = 0
+    $candidates = @()
+    try { $candidates = @(Get-ChildItem -LiteralPath $TempRoot -Directory -ErrorAction SilentlyContinue) } catch { return 0 }
+    foreach ($dir in $candidates) {
+        $name = $dir.Name
+        if (-not ($name.StartsWith("erp-bak-") -or $name.StartsWith("erp-restore-"))) { continue }
+        # نقطة إعادة تحليل (junction) باسم من عندنا بتشاور على مكان تاني:
+        # Remove-Item -Recurse كان ممكن يمشي على الهدف ويحذف ملفات مش بتاعتنا.
+        if ($dir.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { continue }
+        try {
+            if ($dir.LastWriteTime -gt $cutoff) { continue }
+            Remove-Item -LiteralPath $dir.FullName -Recurse -Force -ErrorAction Stop
+            $removed++
+        } catch {
+            Write-ToolkitLog ("تعذّر حذف مجلد مؤقت قديم: " + $dir.FullName + " — " + $_.Exception.Message) "WARN"
+        }
+    }
+    if ($removed -gt 0) { Write-ToolkitLog ("تنضيف مؤقت: حُذف " + $removed + " مجلد قديم من " + $TempRoot) }
+    return $removed
+}
+
+function New-PrivateTempDir {
+    <#
+      مجلد مؤقت خاص: اسم عشوائي + صلاحية للمالك وحده.
+
+      %TEMP% المشترك بيسمح لأي حساب على الجهاز بقراءة محتواه، والاسم العشوائي
+      لوحده مش حماية — أي حساب يقدر يعمل تعداد للمجلد ويقرا الملف الصريح قبل
+      التشفير. هنا: مجلد جديد، وراثة الصلاحيات مقطوعة، وقاعدة واحدة للمالك
+      (بالـSID مش بالاسم، عشان أسماء الحسابات المترجمة ما تختلفش بين نظامين).
+      لو التأمين فشل، المجلد يتشال والنسخة ترفض تكمل: نسخة صريحة مكشوفة أسوأ
+      من عدم وجود نسخة.
+    #>
+    param([string]$Prefix = "erp-bak-")
+
+    $path = Join-Path ([System.IO.Path]::GetTempPath()) ($Prefix + [guid]::NewGuid().ToString("N"))
+    $null = New-Item -ItemType Directory -Path $path -Force -ErrorAction Stop
+    $onWindows = ($PSVersionTable.PSVersion.Major -lt 6) -or $IsWindows
+    try {
+        if ($onWindows) {
+            $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+            $sid = $identity.User
+            $acl = New-Object System.Security.AccessControl.DirectorySecurity
+            # وراثة مقطوعة بلا قواعد موروثة: مفيش قاعدة بتفضل من %TEMP%
+            $acl.SetAccessRuleProtection($true, $false)
+            $rule = New-Object System.Security.AccessControl.FileSystemAccessRule(
+                $sid,
+                [System.Security.AccessControl.FileSystemRights]::FullControl,
+                ([System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit),
+                [System.Security.AccessControl.PropagationFlags]::None,
+                [System.Security.AccessControl.AccessControlType]::Allow)
+            $acl.AddAccessRule($rule)
+            Set-Acl -LiteralPath $path -AclObject $acl -ErrorAction Stop
+            # تحقق فعلي: ملف جوه المجلد بياخد نفس الصلاحية، ومفيش حساب تاني؟
+            $probe = Join-Path $path "probe.tmp"
+            Set-Content -LiteralPath $probe -Value "x" -Encoding ASCII -ErrorAction Stop
+            $probeAcl = Get-Acl -LiteralPath $probe
+            Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue
+            $others = @()
+            foreach ($ace in $probeAcl.Access) {
+                if ($ace.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow) { continue }
+                $aceSid = $null
+                try { $aceSid = $ace.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value } catch { $aceSid = $null }
+                if ($aceSid -eq $sid.Value) { continue }
+                $others += ($ace.IdentityReference.Value + " [" + $aceSid + "]")
+            }
+            if ($others.Count -gt 0) {
+                throw ("صلاحيات المجلد المؤقت مش مقفولة: " + ($others -join ", "))
+            }
+        } else {
+            & chmod 700 $path
+            if ($LASTEXITCODE -ne 0) { throw "chmod 700 فشل على المجلد المؤقت." }
+        }
+    } catch {
+        if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction SilentlyContinue }
+        throw ("تعذّر تأمين مجلد مؤقت خاص: " + $_.Exception.Message)
+    }
+    Write-ToolkitLog ("مجلد مؤقت خاص: " + $path)
+    return $path
 }
 
 function New-ErpBackup {
@@ -449,11 +1026,37 @@ function New-ErpBackup {
     if (-not $Destination) { $Destination = Get-BackupDirectory }
     # لا تُكتب نسخة داخل مجلد البرنامج في أي حال، والمجلد يُنشأ ويتحقق من الكتابة
     $Destination = Initialize-BackupDirectory -Path $Destination
+    # بقايا kill/انقطاع كهربا: تنضيف مجلداتنا المؤقتة الأقدم من 24 ساعة قبل البدء
+    try { $null = Remove-StalePrivateTempDirs } catch { Write-ToolkitLog ("تعذّر تنضيف المجلدات المؤقتة القديمة: " + $_.Exception.Message) "WARN" }
+    # المفتاح لازم يكون محفوظ خارج مجلد البرنامج قبل أي نسخة مشفرة،
+    # من أي مصدر جاء (.env أو ملف مفتاح).
+    $guardSource = Resolve-BackupKeySource
+    if (-not $guardSource) {
+        throw "مفتاح النسخ الاحتياطي غير مضبوط — بلا مفتاح لا تُفتح النسخة. اضبط BACKUP_ENCRYPTION_KEY أو BACKUP_ENCRYPTION_KEY_FILE، أو نفّذ «الإعداد الأول»."
+    }
+    $null = Assert-BackupKeyStoredOutsideApp -Key $guardSource.Key -Source $guardSource.Source -KeyFilePath $guardSource.KeyFilePath -OnLine $OnLine
+    # تحقق فعلي قبل pg_dump: المفتاح محفوظ في ملف موجود ومقروء ومطابق للمفتاح اللي هيشفّر.
+    # النداء مش إلزامي: وحدة ملاحظة المفتاح ممكن تكون مش محمّلة (تشغيل الوحدة لوحدها).
+    if (Get-Command Assert-BackupKeyCopyUsable -ErrorAction SilentlyContinue) {
+        $null = Assert-BackupKeyCopyUsable -Key $guardSource.Key -OnLine $OnLine
+    } else {
+        # تخطي صامت لتحقق المفتاح = انحدار تغليف مخفي. لازم يبان.
+        $skipMsg = "تحذير: وحدة ملاحظة المفتاح (Admrail-BackupKeyNote.ps1) مش محمّلة — تحقق وجود نسخة المفتاح اتخطى في النسخة دي."
+        Write-ToolkitLog $skipMsg "WARN"
+        if ($OnLine) { & $OnLine $skipMsg }
+    }
+    # مفتاح تشفير الحقول بيتحفظ مع المفاتيح، وتحذير صريح لو مش موجود
+    $null = Save-ErpFieldKeySnapshot -OnLine $OnLine
     $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
-    $plain = Join-Path ([System.IO.Path]::GetTempPath()) ("erp-v3-$Database-$stamp.dump")
-    $encrypted = Join-Path $Destination ("erp-v3-$Database-$stamp.dump")
+    # النسخة غير المشفرة في مجلد مؤقت خاص: صلاحية للمالك وحده، مش اسم عشوائي بس.
+    # المجلد جوه try: أي استثناء بين إنشائه وأول سطر في الجسم مايسيبش مجلد ورا
+    $plainDir = $null
+    $plain = $null
     $env = @{ PGPASSWORD = $script:PgAdminPassword; PGCLIENTENCODING = "UTF8" }
     try {
+        $plainDir = New-PrivateTempDir -Prefix "erp-bak-"
+        $plain = Join-Path $plainDir ("dump-" + [guid]::NewGuid().ToString("N") + ".dump")
+        $encrypted = Join-Path $Destination ("erp-v3-$Database-$stamp.dump")
         if ($OnLine) { & $OnLine "أخذ نسخة من القاعدة $Database ..." }
         $dump = Invoke-Process -FilePath $tools.pg_dump -Arguments @(
             "-Fc", "--no-owner", "--no-privileges",
@@ -469,6 +1072,8 @@ function New-ErpBackup {
 
         if ($OnLine) { & $OnLine "تشفير النسخة ..." }
         $null = Invoke-ErpBackupHelper -Arguments @("encrypt", $plain, $encrypted) -TimeoutSec 1800
+        # النسخة الصريحة تُحذف فورًا بعد التشفير، قبل أي خطوة تانية
+        if (Test-Path -LiteralPath $plain) { Remove-Item -LiteralPath $plain -Force -ErrorAction SilentlyContinue }
         $null = Invoke-ErpBackupHelper -Arguments @("verify", $encrypted) -TimeoutSec 1800
         $size = (Get-Item -LiteralPath $encrypted).Length
         if ($size -lt 1024) { throw "النسخة المشفرة أصغر من المتوقع — لم تُعتمد." }
@@ -478,27 +1083,31 @@ function New-ErpBackup {
         # ملف مفتاح الشركة جنب النسخة: المفتاح اللي بيفتحها، بدون ما يدوّر في .env قديم
         $backupKey = ""
         try {
-            $envValues = Read-EnvFile -Path (Get-EnvFilePath)
-            if ($envValues.Contains("BACKUP_ENCRYPTION_KEY")) { $backupKey = [string]$envValues["BACKUP_ENCRYPTION_KEY"] }
+            $resolved = Resolve-BackupKeySource
+            if ($resolved) { $backupKey = [string]$resolved.Key }
         } catch { }
         if (-not [string]::IsNullOrWhiteSpace($backupKey)) {
             $companyName = Get-BackupCompanyName -Company $Company -Database $Database
+            # فشل تسجيل المفتاح = فشل النسخة: نسخة بلا سجل مفتاح تبدو ناجحة
+            # وتفشل يوم الاستعادة — الفشل الظاهر أرحم من النجاح الكاذب.
             try {
-                $keyDir = Get-KeyDirectory
-                $keyPath = Write-BackupKeyFile -Directory $keyDir -Company $companyName -BackupFile $encrypted -Key $backupKey.Trim()
-                if ($OnLine) { & $OnLine ("النسخة في " + $Destination + ". المفتاح في " + $keyDir + " — متحطهمش في نفس المكان.") }
-                if ($OnLine) { & $OnLine ("ملف المفتاح: " + $keyPath) }
+                $keyPath = Save-ErpBackupKeyRecord -Company $companyName -BackupFile $encrypted -Key $backupKey.Trim() -OnLine $OnLine
             } catch {
-                # النسخة نفسها نجحت: نفشل بصوت عالٍ على المفتاح فقط
-                Write-ToolkitLog ("تعذّر كتابة ملف المفتاح: " + $_.Exception.Message) "WARN"
-                if ($OnLine) { & $OnLine ("تنبيه: النسخة تمت لكن ملف المفتاح لم يُكتب: " + $_.Exception.Message) }
+                # فشل السجل: الملف المشفر يتنقل لـquarantine بدل ما يفضل يتيم
+                $orphan = ""
+                try { $orphan = Move-OrphanBackup -Path $encrypted -Destination $Destination } catch { }
+                $where = if ($orphan) { (" اتنقلت النسخة إلى: " + $orphan) } else { " وتنظيفها فشل — احذف الملف يدويًا: " + $encrypted }
+                throw ($_.Exception.Message + $where)
             }
+            if ($OnLine) { & $OnLine ("النسخة في " + $Destination + ". المفتاح في " + (Get-KeyDirectory) + " — متحطهمش في نفس المكان.") }
+            if ($OnLine) { & $OnLine ("ملف المفتاح: " + $keyPath) }
         } else {
             Write-ToolkitLog "لا يوجد BACKUP_ENCRYPTION_KEY في .env — لم يُكتب ملف مفتاح." "WARN"
         }
         return $encrypted
     } finally {
         if (Test-Path -LiteralPath $plain) { Remove-Item -LiteralPath $plain -Force -ErrorAction SilentlyContinue }
+        if ($plainDir -and (Test-Path -LiteralPath $plainDir)) { Remove-Item -LiteralPath $plainDir -Recurse -Force -ErrorAction SilentlyContinue }
     }
 }
 
@@ -524,10 +1133,31 @@ function Restore-ErpBackup {
     $existing = Invoke-Psql -Sql ("SELECT 1 FROM pg_database WHERE datname = " + (Quote-PgLiteral $TargetDatabase) + ";") -Quiet
     if (-not [string]::IsNullOrWhiteSpace($existing)) { throw "توجد قاعدة بيانات بالاسم $TargetDatabase — اختر اسمًا جديدًا." }
 
-    $plain = Join-Path ([System.IO.Path]::GetTempPath()) ("erp-restore-" + [guid]::NewGuid().ToString("N") + ".dump")
+    # ملف النسخة الصريحة وقت الاستعادة في مجلد خاص كمان: نفس الخطر بالظبط،
+    # والمجلد جوه try عشان أي استثناء مايسيبش مجلد ورا.
+    $plainDir = $null
+    $plain = $null
     $env = @{ PGPASSWORD = $script:PgAdminPassword; PGCLIENTENCODING = "UTF8" }
     try {
+        $plainDir = New-PrivateTempDir -Prefix "erp-restore-"
+        $plain = Join-Path $plainDir ("dump-" + [guid]::NewGuid().ToString("N") + ".dump")
         if ($OnLine) { & $OnLine "فك تشفير النسخة والتحقق منها ..." }
+        if ([string]::IsNullOrWhiteSpace($BackupKey) -and -not (Test-BackupKeyForFile -File $File)) {
+            # جملة واحدة تسمّي الملف المتوقع: ملف المفتاح المضبوط، وإلا الافتراضي
+            $expectedKey = Join-Path (Get-BackupDirectory) "backup_encryption.key"
+            $configured = ""
+            try {
+                $envValues = Read-EnvFile -Path (Get-EnvFilePath)
+                if ($envValues.Contains("BACKUP_ENCRYPTION_KEY_FILE")) { $configured = ([string]$envValues["BACKUP_ENCRYPTION_KEY_FILE"]).Trim() }
+            } catch { }
+            if ($configured) {
+                if (-not [System.IO.Path]::IsPathRooted($configured)) { $configured = Join-Path (Get-AppRoot) $configured }
+                $expectedKey = [System.IO.Path]::GetFullPath($configured)
+            }
+            $expectedNote = Get-BackupKeyRecordPath
+            $where = if ($expectedNote) { " أو ملاحظة المفتاح: " + $expectedNote } else { "" }
+            throw ("مفتاح فك التشفير مش موجود — الملف المتوقع: " + $expectedKey + $where + " (أو الصق المفتاح القديم اللي حفظته وقت النسخة).")
+        }
         $null = Invoke-ErpBackupHelper -Arguments @("decrypt", $File, $plain) -BackupKey $BackupKey -TimeoutSec 1800
         $check = Invoke-Process -FilePath $tools.pg_restore -Arguments @("-l", $plain) -Environment $env -TimeoutSec 600
         if ($check.ExitCode -ne 0) { throw "الملف ليس نسخة pg_dump صالحة." }
@@ -555,6 +1185,7 @@ function Restore-ErpBackup {
         return $TargetDatabase
     } finally {
         if (Test-Path -LiteralPath $plain) { Remove-Item -LiteralPath $plain -Force -ErrorAction SilentlyContinue }
+        if ($plainDir -and (Test-Path -LiteralPath $plainDir)) { Remove-Item -LiteralPath $plainDir -Recurse -Force -ErrorAction SilentlyContinue }
     }
 }
 
@@ -595,6 +1226,12 @@ function Resolve-BackupKeyForFile {
     if (Test-BackupKeyForFile -File $File) {
         Say "المفتاح الحالي يفتح الملف."
         return [pscustomobject]@{ Key = ""; Source = "current" }
+    }
+    foreach ($record in @(Get-BackupKeyRecordsForFile -File $File)) {
+        if (Test-BackupKeyForFile -File $File -Key $record.Key) {
+            Say ("المفتاح لقيناه في: " + $record.Record)
+            return [pscustomobject]@{ Key = $record.Key; Source = "record" }
+        }
     }
     if (-not $ReadKey) {
         throw "ده ملف نسخة اتعمل بمفتاح تاني. المفتاح الحالي مش بيفتحه، ومفيش طريقة لسؤالك عن المفتاح هنا."

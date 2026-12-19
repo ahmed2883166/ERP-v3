@@ -20,7 +20,10 @@ $windowsCommands = @(
     "compress-archive", "convertfrom-json", "convertto-json", "add-type", "new-object",
     "set-location", "push-location", "pop-location", "get-date", "new-guid", "select-string",
     "read-host", "set-clipboard", "add-content", "get-filehash", "get-itemproperty", "test-connection",
-    "add-member", "invoke-command"
+    "add-member", "invoke-command",
+    # أوامر أمن/مهام ويندوز أصلية: موجودة على Windows ومش موجودة على Linux،
+    # والفاحص كان بيرفضها كأنها دوال ناقصة.
+    "set-acl", "get-acl", "get-scheduledtask", "get-scheduledtaskinfo", "unregister-scheduledtask"
 )
 
 $files = Get-ChildItem -Path $Root -Recurse -Filter "*.ps1" -File

@@ -128,6 +128,46 @@ jobs:
           if (-not $ok) { Write-Error "the app did not answer on port $($env:ERP_PORT) within 120s"; exit 1 }
           Write-Host "app answered on 127.0.0.1:$($env:ERP_PORT)"
 
+      - name: Seed a backup schedule for the check (throwaway database)
+        # -Check بيرفض قاعدة مفيهاش جدول نسخ مفعّل، وده صح على جهاز عميل.
+        # قاعدة الـCI جديدة، فبنزرع شركة + جدول يومي موعده بعد ساعة (مش متأخر)
+        # عشان الفحص يبقى كامل بلا أي فلاج تخطي.
+        # السكربت ملف في .github/ci/seed-backup-schedule.py مش here-string:
+        # terminator الـhere-string لازم يبقى في أول السطر، وده بيقطع block scalar.
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:ENV_FILE = (Resolve-Path 'build/package/templates/.env' -ErrorAction SilentlyContinue)
+          if (-not $env:ENV_FILE) { $env:ENV_FILE = (Resolve-Path '.env' -ErrorAction SilentlyContinue) }
+          if (-not $env:ENV_FILE) { Write-Error "the installer produced no .env — the seed needs the app settings"; exit 1 }
+          $seed = Join-Path $env:GITHUB_WORKSPACE '.github/ci/seed-backup-schedule.py'
+          if (-not (Test-Path -LiteralPath $seed)) { Write-Error "seed script not found: $seed"; exit 1 }
+          Push-Location backend
+          try { Get-Content -LiteralPath $seed -Raw | python manage.py shell } finally { Pop-Location }
+          if ($LASTEXITCODE -ne 0) { Write-Error "seeding the backup schedule failed ($LASTEXITCODE)"; exit 1 }
+
+      - name: Scheduled tasks check (fails on any problem)
+        # كان هنا schtasks /query مع continue-on-error: true — كان بيعدّي أي فشل.
+        # دلوقتي بنشغّل نفس سكربت التسجيل بـ-Check كامل: أمر إجباري ناقص أو مش
+        # بيتحمّل، مهمة مش مسجّلة، مهمة ماشتغلتش ولا مرة بعد سماح بدايتها، مهمة
+        # عالقة «شغالة»، مهمة متأخرة، وصحة جدول النسخ نفسه. أي واحدة = رن أحمر.
+        shell: pwsh
+        run: |
+          $scheduler = Join-Path $env:GITHUB_WORKSPACE 'install-backup-scheduler.ps1'
+          if (-not (Test-Path -LiteralPath $scheduler)) {
+            Write-Error "install-backup-scheduler.ps1 is not in the package"
+            exit 1
+          }
+          $env:ENV_FILE = (Resolve-Path 'build/package/templates/.env' -ErrorAction SilentlyContinue)
+          if (-not $env:ENV_FILE) { $env:ENV_FILE = (Resolve-Path '.env' -ErrorAction SilentlyContinue) }
+          if (-not $env:ENV_FILE) { Write-Error "no .env found — -Check needs the app settings"; exit 1 }
+          powershell -NoProfile -ExecutionPolicy Bypass -File $scheduler -Check
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "scheduler -Check exited $LASTEXITCODE"
+            exit 1
+          }
+          Write-Host "scheduled tasks check passed"
+
       - name: Summary
         shell: pwsh
         run: Write-Host "Isolated Windows install verification finished. Throwaway credentials only, no artifacts uploaded, nothing published."

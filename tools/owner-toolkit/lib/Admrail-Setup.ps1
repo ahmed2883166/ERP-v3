@@ -333,6 +333,21 @@ function Initialize-ErpInstallation {
     $check = Test-PgAppConnection -Database $DatabaseName -User $RoleName -Password $rolePassword
     if ($null -eq $check) { throw "لم يرجع فحص الاتصال بقاعدة البيانات أي نتيجة. الملفات والمفاتيح محفوظة — راجع السجل." }
     if (-not $check.Ok) { throw ("قاعدة البيانات أُنشئت لكن الاتصال بها فشل: " + $check.Error) }
+    # نسخة تلقائية يومية: مفعّلة افتراضيًا، وقابلة للإلغاء من الأداة في أي وقت
+    if ($env:OS -eq "Windows_NT") {
+        try {
+            $schedule = Install-ErpBackupSchedule -OnLine $OnLine
+            if ($schedule.Ok) {
+                Say "هيتم تثبيت نسخة احتياطية تلقائية كل يوم — تقدر تلغيها من هنا في أي وقت."
+            } else {
+                Say ("تنبيه: لم تُثبَّت النسخة التلقائية — " + $schedule.Message)
+            }
+        } catch {
+            Say ("تنبيه: تعذّر تثبيت النسخة التلقائية — " + $_.Exception.Message)
+        }
+    } else {
+        Say "النسخة التلقائية متاحة على ويندوز فقط — على هذا النظام خُد النسخ يدويًا."
+    }
     Say "الإعداد الأول اكتمل بنجاح."
     return [pscustomobject]@{
         Database      = $DatabaseName

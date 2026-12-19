@@ -139,11 +139,112 @@ function Get-ToolkitConfig {
     return $script:ToolkitConfigCache
 }
 
+function Enter-ToolkitSingleInstance {
+    <#
+      قفل نسخة واحدة: ملف حصري في مجلد الحالة. نسختان متوازيتان على نفس
+      التثبيت تعني عمليتين على نفس قاعدة البيانات.
+    #>
+    param([string]$Name = "owner-toolkit")
+    $root = Get-ToolkitStateRoot
+    if (-not (Test-Path -LiteralPath $root -PathType Container)) {
+        New-Item -ItemType Directory -Force -Path $root | Out-Null
+    }
+    $path = Join-Path $root ($Name + ".lock")
+    try {
+        $stream = [System.IO.File]::Open($path, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+        return [pscustomobject]@{ Path = $path; Stream = $stream }
+    } catch {
+        return $null
+    }
+}
+
+function Exit-ToolkitSingleInstance {
+    param($Lock)
+    if (-not $Lock) { return }
+    try { $Lock.Stream.Dispose() } catch { }
+    try { if (Test-Path -LiteralPath $Lock.Path) { Remove-Item -LiteralPath $Lock.Path -Force -ErrorAction SilentlyContinue } } catch { }
+}
+
+function Get-HeadlessExitCode {
+    <# رمز خروج صادق: 0 نجاح، 1 فشل — كان يخرج 0 حتى بعد فشل التشغيل #>
+    param([bool]$Failed)
+    if ($Failed) { return 1 }
+    return 0
+}
+
+function Write-FileAtomic {
+    <#
+      كتابة ملف يحتوي أسرارًا أو إعدادًا بشكل ذرّي:
+      ملف مؤقت في نفس المجلد => تفريغ للقرص => نسخة احتياطية من القديم =>
+      استبدال ذرّي => قراءة تحقق. أي فشل = استرجاع القديم ورفع الخطأ،
+      فلا يبقى ملف مقصوص أو فاضي بعد انقطاع كهرباء أو قتل عملية.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [AllowEmptyString()][AllowEmptyCollection()][string[]]$Lines,
+        [AllowEmptyString()][string]$Text,
+        [scriptblock]$Verify,
+        [switch]$NoBackup
+    )
+    $full = [System.IO.Path]::GetFullPath($Path)
+    $dir = Split-Path -Parent $full
+    if (-not (Test-Path -LiteralPath $dir -PathType Container)) {
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    }
+    $leaf = Split-Path -Leaf $full
+    $temp = Join-Path $dir ("." + $leaf + "." + [guid]::NewGuid().ToString("N") + ".tmp")
+    $backup = $full + ".bak"
+    $hadOriginal = Test-Path -LiteralPath $full -PathType Leaf
+    try {
+        $utf8 = New-Object System.Text.UTF8Encoding($false)
+        $content = if ($PSBoundParameters.ContainsKey("Text")) { $Text } else { (@($Lines) -join "`r`n") }
+        if ($content -and -not $content.EndsWith("`n")) { $content += "`r`n" }
+        # WriteAllText يكتب النص كاملًا بلا أي إعادة تنسيق للأسطر
+        [System.IO.File]::WriteAllText($temp, $content, $utf8)
+        if ($env:ERP_ATOMIC_FAIL_BEFORE_REPLACE) { throw "فشل مقصود قبل الاستبدال (محاكاة انقطاع)" }
+        if ($hadOriginal -and -not $NoBackup) {
+            Copy-Item -LiteralPath $full -Destination $backup -Force
+        }
+        if ($hadOriginal) {
+            try {
+                # استبدال ذرّي (NTFS). الوسيط الثالث null صريح: نتحفظ النسخة بأنفسنا.
+                [System.IO.File]::Replace($temp, $full, [NullString]::Value)
+            } catch {
+                # بديل على أنظمة لا تدعم Replace: نقل فوق الموجود
+                Move-Item -LiteralPath $temp -Destination $full -Force
+            }
+        } else {
+            [System.IO.File]::Move($temp, $full)
+        }
+        $written = [System.IO.File]::ReadAllText($full, [System.Text.Encoding]::UTF8)
+        if ($Verify -and -not [bool](& $Verify $written)) {
+            throw ("التحقق بعد الكتابة فشل: " + $full)
+        }
+        return $full
+    } catch {
+        $failure = $_
+        try {
+            if ($hadOriginal -and (Test-Path -LiteralPath $backup -PathType Leaf)) {
+                Copy-Item -LiteralPath $backup -Destination $full -Force
+            } elseif (-not $hadOriginal -and (Test-Path -LiteralPath $full -PathType Leaf)) {
+                Remove-Item -LiteralPath $full -Force -ErrorAction SilentlyContinue
+            }
+        } catch { }
+        throw $failure
+    } finally {
+        if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue }
+    }
+}
+
 function Save-ToolkitConfig {
     param($Config)
     $script:ToolkitConfigCache = $null
     $path = Join-Path (Get-ToolkitStateRoot) "toolkit-config.json"
-    ($Config | ConvertTo-Json) | Set-Content -LiteralPath $path -Encoding UTF8
+    # إعداد فيه مجلد المفاتيح ومجلد النسخ: كتابة ذرّية بلا ملف مقصوص
+    $null = Write-FileAtomic -Path $path -Text ($Config | ConvertTo-Json) -Verify {
+        param($text)
+        try { $null = $text | ConvertFrom-Json; return $true } catch { return $false }
+    }
     $script:ToolkitConfigCache = $Config
 }
 
@@ -198,13 +299,14 @@ function Set-EnvValues {
     }
     foreach ($key in @($pending.Keys)) { $out.Add(("{0}={1}" -f $key, $pending[$key])) }
 
-    $tmp = "$Path.tmp-$([guid]::NewGuid().ToString('N'))"
-    $utf8 = New-Object System.Text.UTF8Encoding($false)
-    try {
-        [System.IO.File]::WriteAllLines($tmp, $out, $utf8)
-        Move-Item -LiteralPath $tmp -Destination $Path -Force
-    } finally {
-        if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+    # .env فيه كل أسرار التثبيت: كتابة ذرّية بقراءة تحقق — ملف مقصوص = تثبيت ميت
+    $null = Write-FileAtomic -Path $Path -Text ($out -join "`r`n") -Verify {
+        param($text)
+        foreach ($line in ($text -split "`r?`n")) {
+            $trimmed = $line.Trim()
+            if ($trimmed -and -not $trimmed.StartsWith("#") -and -not $trimmed.Contains("=")) { return $false }
+        }
+        return $true
     }
     Protect-SecretFile -Path $Path
 }

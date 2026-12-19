@@ -153,6 +153,117 @@ try {
         Say "مفيش كلمة سر مدير في الإجابات — تخطّينا إنشاء الحساب. أنشئه من داخل البرنامج أو من الأداة."
     }
 
+    # ————— مهام المجدول: نسخ (فحص كل ساعة) + فواتير الخدمات (٣:٠٠) + أحداث التأمين (٣:٣٠) —————
+    # ثلاث مهام مستقلة، كل واحدة على أمر لوحدها: إيقاف أو فشل واحدة ما يوقفش التانية.
+    # فشل التسجيل ما يفشّلش التثبيت: البرنامج شغال، بس العميل لازم يعرف بالعربي
+    # إن المهام مش متظبطة وإيه اللي يعمله — مش خطأ صامت.
+    $scheduler = Join-Path $AppRoot "install-backup-scheduler.ps1"
+    $schedulerManual = 'powershell -ExecutionPolicy Bypass -File "' + $scheduler + '"'
+    $expectedWorkDir = Join-Path $AppRoot "backend"
+    $expectations = @(
+        @{ Name = "ERP-v3 Scheduled Backups";    Command = "run_scheduled_backups";        Label = "فحص النسخ (كل ساعة — النسخة اليومية ٢:٠٠ ص)"; Required = $true },
+        @{ Name = "ERP-v3 Due Service Invoices"; Command = "generate_due_service_invoices"; Label = "فواتير الخدمات المستحقة (يومي ٣:٠٠ ص)"; Required = $true },
+        @{ Name = "ERP-v3 Due Insurance Events"; Command = "apply_due_insurance_events";   Label = "أحداث التأمين المستحقة (يومي ٣:٣٠ ص)"; Required = $false }
+    )
+    if (-not (Test-Path -LiteralPath $scheduler -PathType Leaf)) {
+        Say "تنبيه: ملف تسجيل مهام المجدول مش موجود في الحزمة — المهام مش متظبطة. أعد بناء الحزمة أو سجّلها يدويًا."
+    } else {
+        $isAdmin = $false
+        try {
+            $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+        } catch { $isAdmin = $false }
+        if (-not $isAdmin) {
+            Say "تنبيه: مهام المجدول ما اتظبطتش — التثبيت بيشتغل بصلاحية مستخدم عادي، وتسجيل مهام يومية محتاج صلاحية مسؤول."
+            Say ("سجّلها مرة واحدة من PowerShell مفتوح «كمسؤول»: " + $schedulerManual)
+        } else {
+            Say "تسجيل مهام المجدول (نسخ كل ساعة، فواتير الخدمات ٣:٠٠، أحداث التأمين ٣:٣٠ لو الأمر موجود) ..."
+            $psExe = "powershell.exe"
+            try { $psExe = (Get-Process -Id $PID).Path } catch { }
+            $outFile = Join-Path ([System.IO.Path]::GetTempPath()) ("admrail-scheduler-" + [guid]::NewGuid().ToString("N") + ".log")
+            $timedOut = $false
+            $schedulerExit = $null
+            try {
+                # مهلة صريحة: سكربت ابن بيستنى إدخال مش هيعلّق التثبيت
+                $psi = New-Object System.Diagnostics.ProcessStartInfo
+                $psi.FileName = $psExe
+                $psi.Arguments = '-NoProfile -ExecutionPolicy Bypass -File "' + $scheduler + '"'
+                $psi.UseShellExecute = $false
+                $psi.RedirectStandardOutput = $true
+                $psi.RedirectStandardError = $true
+                $psi.CreateNoWindow = $true
+                $proc = [System.Diagnostics.Process]::Start($psi)
+                $stdout = $proc.StandardOutput.ReadToEndAsync()
+                $stderr = $proc.StandardError.ReadToEndAsync()
+                if (-not $proc.WaitForExit(300000)) {
+                    $timedOut = $true
+                    try { $proc.Kill() } catch { }
+                } else {
+                    try { $schedulerExit = $proc.ExitCode } catch { $schedulerExit = $null }
+                }
+                $logText = ""
+                try { $logText = ((([string]$stdout.GetAwaiter().GetResult()) + " " + ([string]$stderr.GetAwaiter().GetResult())).Trim()) } catch { }
+                if ($logText) { try { Set-Content -LiteralPath $outFile -Value $logText -Encoding UTF8 } catch { } }
+            } catch {
+                Say ("تنبيه: تعذّر تشغيل سكربت تسجيل مهام المجدول — " + $_.Exception.Message)
+            }
+            if ($timedOut) {
+                Say "تنبيه: تسجيل مهام المجدول أخد أكتر من ٥ دقايق واتوقف — الحالة تحت بتقول إيه اللي اتسجل."
+            }
+            # فحص كل مهمة على حدة: موجودة؟ وشاورة على مسار النسخة دي؟
+            $okList = @()
+            $problems = @()
+            foreach ($exp in $expectations) {
+                # الأمر لازم يكون تحت commands/ مباشرة (foo.py أو foo/__init__.py) — مش مجلد فرعي
+                $escapedCommand = [regex]::Escape($exp.Command)
+                $commandPattern = "[\\/]management[\\/]commands[\\/]" + $escapedCommand + "(\.py|[\\/]__init__\.py)$"
+                $cmdFile = Get-ChildItem -LiteralPath (Join-Path $AppRoot "backend") -Recurse -File -ErrorAction SilentlyContinue |
+                    Where-Object { $_.FullName -match $commandPattern } |
+                    Select-Object -First 1
+                if (-not $cmdFile) {
+                    if ($exp.Required) {
+                        $problems += ($exp.Label + ": الأمر " + $exp.Command + " مش موجود في الحزمة")
+                    } else {
+                        Say ("تخطي: " + $exp.Label + " — الأمر " + $exp.Command + " لسه مش في الحزمة (بيتضاف في تحديث جاي).")
+                    }
+                    continue
+                }
+                $task = $null
+                try { $task = Get-ScheduledTask -TaskName $exp.Name -ErrorAction SilentlyContinue } catch { $task = $null }
+                if (-not $task) {
+                    $problems += ($exp.Label + ": المهمة " + $exp.Name + " مش مسجّلة")
+                    continue
+                }
+                $workDir = ""
+                if ($task.Actions -and $task.Actions.Count -gt 0) { $workDir = [string]$task.Actions[0].WorkingDirectory }
+                if ($workDir -and ($workDir -ne $expectedWorkDir)) {
+                    $problems += ($exp.Label + ": مسجّلة على مسار قديم (" + $workDir + ")")
+                    continue
+                }
+                $okList += $exp.Label
+            }
+            if ($okList.Count -gt 0) { Say ("مسجّل: " + ($okList -join " · ")) }
+            # كود خروج سكربت التسجيل: أمر إجباري ناقص أو مكسور أو تعذّر تسجيل = مشكلة، مش تحذير بيتعدّى
+            if (($null -ne $schedulerExit) -and ($schedulerExit -ne 0)) {
+                $problems += ("سكربت تسجيل المهام رجع كود " + $schedulerExit + " — راجع التحذيرات فوق")
+            }
+            # تحذيرات سكربت التسجيل نفسه (أمر ملفه موجود بس مش بيتحمّل) بتتعرض دايمًا، مش بس عند الفشل
+            if ($logText) {
+                $warnLines = @($logText -split "`r?`n" | Where-Object { $_.Trim().StartsWith([string][char]0x26A0) })
+                foreach ($warnLine in $warnLines) { Say ("  " + $warnLine.Trim()) }
+            }
+            if ($problems.Count -gt 0) {
+                Say "تنبيه: مهام المجدول ما اتظبطتش كلها — البرنامج شغال عادي، بس دي مش متسجلة:"
+                foreach ($problem in $problems) { Say ("  - " + $problem) }
+                if (Test-Path -LiteralPath $outFile) {
+                    $tail = @(Get-Content -LiteralPath $outFile -ErrorAction SilentlyContinue | Select-Object -Last 3)
+                    if ($tail.Count -gt 0) { Say ("تفاصيل: " + ($tail -join " ")) }
+                }
+                Say ("سجّلها بإيدك مرة واحدة من PowerShell «كمسؤول»: " + $schedulerManual)
+            }
+            if (Test-Path -LiteralPath $outFile) { Remove-Item -LiteralPath $outFile -Force -ErrorAction SilentlyContinue }
+        }
+    }
+
     Say ""
     Say "تم. البرنامج جاهز للتشغيل."
     Say ("الرابط: http://127.0.0.1:" + $Port + "/")

@@ -660,7 +660,7 @@ function Show-BackupKeyNoteUi {
     $noteText = New-BackupKeyNoteText -Key $Key
     $dialog = New-Object System.Windows.Forms.Form
     $dialog.Text = "مفتاح النسخ الاحتياطي"
-    $dialog.ClientSize = New-Object System.Drawing.Size(640, 420)
+    $dialog.ClientSize = New-Object System.Drawing.Size(640, 480)
     $dialog.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterParent
     $dialog.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
     $dialog.MaximizeBox = $false
@@ -672,11 +672,12 @@ function Show-BackupKeyNoteUi {
     $layout = New-Object System.Windows.Forms.TableLayoutPanel
     $layout.Dock = [System.Windows.Forms.DockStyle]::Fill
     $layout.ColumnCount = 1
-    $layout.RowCount = 4
+    # صف لكل زر: العمود واحد هنا، فأي إضافتين في نفس الخلية بيتراكبوا فوق بعض.
+    $layout.RowCount = 6
     $layout.Padding = New-Object System.Windows.Forms.Padding(16)
     [void](Set-UiProp $layout 'RightToLeft' ([System.Windows.Forms.RightToLeft]::Yes))
 
-    $warning = "المفتاح ده بيفك كل النسخ الاحتياطية. خليه بعيد عن مجلد البرنامج، ومتبعتوش في أي محادثة. الملاحظة محفوظة على سطح المكتب."
+    $warning = "المفتاح ده بيفك كل النسخ الاحتياطية. الملاحظة اللي على سطح المكتب مفيش فيها المفتاح نفسه — فيها مكانه وخطوات الاستعادة. احفظ المفتاح في ملف بره مجلد البرنامج وبره مجلد النسخ."
     $warnLabel = New-UiLabel -Text $warning -X 0 -Y 0 -W 580 -H 44 -Size 9 -Color "#a33"
     $warnLabel.Dock = [System.Windows.Forms.DockStyle]::Fill
     $layout.Controls.Add($warnLabel, 0, 0)
@@ -717,13 +718,36 @@ function Show-BackupKeyNoteUi {
             Show-UiError $_.Exception.Message "ملاحظة المفتاح"
         }
     })
-    $layout.Controls.Add($save, 0, 2)
+    $layout.Controls.Add($save, 0, 3)
+
+    # المفتاح نفسه يتكتب مرة واحدة في مسار يختاره المستخدم، والتحقق بعده فعلي:
+    # قراءة الملف ومقارنة محتواه بالمفتاح، مش checkbox.
+    $saveKey = New-UiButton -Text "حفظ المفتاح في مكان أختاره" -X 0 -Y 0
+    $saveKey.Anchor = [System.Windows.Forms.AnchorStyles]::Right
+    $saveKey.Margin = New-Object System.Windows.Forms.Padding(0, 8, 0, 0)
+    $saveKey.Add_Click({
+        try {
+            # الافتراضي لازم يعدّي نفس حارس الحفظ، وإلا أول ضغطة تترفض
+            $default = Get-BackupKeySuggestedPath
+            $target = Show-InputDialog -Title "مكان حفظ مفتاح النسخ" -Prompt "مسار ملف المفتاح:" -Default $default -Note "لازم يكون بره مجلد البرنامج وبره مجلد النسخ (فلاشة أو مجلد مستندات منفصل). الملف ده بيفك كل النسخ — خد منه نسخة على فلاشة."
+            if ([string]::IsNullOrWhiteSpace($target)) { return }
+            $savedKey = Save-BackupKeyToUserPath -Path $target.Trim() -Key $script:__backupKeyNote
+            $null = Set-EnvValues -Values @{ BACKUP_ENCRYPTION_KEY_FILE = $savedKey }
+            $script:__backupKeyNoteText = New-BackupKeyNoteText -Key $script:__backupKeyNote -KeyFilePath $savedKey
+            if ($box) { $box.Text = $script:__backupKeyNoteText }
+            Write-Ui ("حُفظ المفتاح في: " + $savedKey + " — والمسار اتسجل في .env. اتأكدنا إن الملف موجود ومقروء ومحتواه هو المفتاح.")
+            Show-UiInfo ("حُفظ المفتاح في:" + [Environment]::NewLine + $savedKey + [Environment]::NewLine + [Environment]::NewLine + "الملف ده هو اللي بيفك كل النسخ، والنسخ مش هتشتغل من غيره." + [Environment]::NewLine + "خد نسخة منه على فلاشة أو مكان تاني.") "مفتاح النسخ"
+        } catch {
+            Show-UiError $_.Exception.Message "حفظ مفتاح النسخ"
+        }
+    })
+    $layout.Controls.Add($saveKey, 0, 4)
 
     $close = New-UiButton -Text "إغلاق" -X 0 -Y 0
     $close.Anchor = [System.Windows.Forms.AnchorStyles]::Right
     $close.Margin = New-Object System.Windows.Forms.Padding(0, 8, 0, 0)
     $close.Add_Click({ $dialog.Close() })
-    $layout.Controls.Add($close, 0, 3)
+    $layout.Controls.Add($close, 0, 5)
 
     $script:__backupKeyNoteText = $noteText
     $dialog.Controls.Add($layout)
@@ -2165,6 +2189,7 @@ function Update-InstallTabText {
 
 function Invoke-Headless {
     param([string]$Mode)
+    $script:HeadlessFailed = $false
     if ($Mode -eq "Start") {
         try {
             $status = Get-ErpStatus
@@ -2176,12 +2201,13 @@ function Invoke-Headless {
             $url = Open-ErpBrowser
             Write-Host ("ERP-v3 يعمل: " + $url)
         } catch {
+            $script:HeadlessFailed = $true
             [void][System.Windows.Forms.MessageBox]::Show($_.Exception.Message, "تعذّر تشغيل ERP-v3", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error, [System.Windows.Forms.MessageBoxDefaultButton]::Button1, [System.Windows.Forms.MessageBoxOptions]::RtlReading)
         }
         return
     }
     if ($Mode -eq "Stop") {
-        try { Stop-ErpServer } catch { Write-Host $_.Exception.Message }
+        try { Stop-ErpServer } catch { $script:HeadlessFailed = $true; Write-Host $_.Exception.Message }
         return
     }
     if ($Mode -eq "SelfTest") {
@@ -2194,9 +2220,19 @@ function Invoke-Headless {
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
-if ($StartServer) { Invoke-Headless -Mode "Start"; exit 0 }
-if ($StopServer) { Invoke-Headless -Mode "Stop"; exit 0 }
-if ($SelfTest) { Invoke-Headless -Mode "SelfTest"; exit 0 }
+# قفل نسخة واحدة: نسختان متوازيتان على نفس التثبيت = قاعدة بيانات متضاربة
+$instanceLock = Enter-ToolkitSingleInstance -Name "owner-toolkit"
+if (-not $instanceLock) {
+    Write-Host "أداة المالك تعمل بالفعل على هذا التثبيت. أقفل النسخة التانية الأول." -ForegroundColor Yellow
+    exit 2
+}
+try {
+    if ($StartServer) { Invoke-Headless -Mode "Start"; exit (Get-HeadlessExitCode -Failed $script:HeadlessFailed) }
+    if ($StopServer) { Invoke-Headless -Mode "Stop"; exit (Get-HeadlessExitCode -Failed $script:HeadlessFailed) }
+    if ($SelfTest) { Invoke-Headless -Mode "SelfTest"; exit (Get-HeadlessExitCode -Failed $script:HeadlessFailed) }
+} finally {
+    Exit-ToolkitSingleInstance -Lock $instanceLock
+}
 
 try {
     $window = Build-ToolkitWindow

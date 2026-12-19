@@ -56,6 +56,21 @@ def _assert_shipment_branch(serializer, shipment):
     raise serializers.ValidationError({"shipment": "الشحنة من فرع آخر — البند يخص شحنات فرعك."})
 
 
+def _assert_shipment_branch(serializer, shipment):
+    """مستند تابع فرعه فرع شحنته: مستخدم محدود بفرع لا يمسّ مستند فرع آخر."""
+    from core.permissions import branch_from_request, can_view_all_branches
+
+    request = serializer.context.get("request")
+    if request is None:
+        return
+    branch = branch_from_request(request)
+    if branch is None or shipment is None or shipment.branch_id in (None, branch.pk):
+        return
+    if can_view_all_branches(getattr(request, "user", None), shipment.company):
+        return
+    raise serializers.ValidationError({"shipment": "الشحنة من فرع آخر — المستند يخص شحنات فرعك."})
+
+
 class ShipmentLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     product_name = serializers.CharField(source="product.name", read_only=True)
     unit_price = _non_negative(max_digits=16, decimal_places=2)
@@ -366,6 +381,7 @@ class CustomsDeclarationSerializer(CompanyScopedRelatedFieldsMixin, serializers.
         shipment = attrs.get("shipment", getattr(self.instance, "shipment", None))
         if shipment is None:
             raise serializers.ValidationError({"shipment": "اختر الشحنة."})
+        _assert_shipment_branch(self, shipment)
         if shipment.received_at is not None:
             raise serializers.ValidationError("البيان الجمركي يُنشأ ويُعتمد قبل استلام الشحنة.")
         if self.instance is not None and self.instance.status == CustomsDeclaration.Status.POSTED:

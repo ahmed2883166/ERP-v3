@@ -338,7 +338,7 @@ class LetterOfCreditViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mode
         serializer.save(company=self.get_company(), created_by=self.request.user)
 
 
-class CustomsDeclarationViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class CustomsDeclarationViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = CustomsDeclaration.objects.select_related("shipment", "journal_entry").all()
     serializer_class = CustomsDeclarationSerializer
     filter_backends = [SearchFilter]
@@ -348,9 +348,12 @@ class CustomsDeclarationViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "post_declaration": POST,
     }
     company_field = "shipment__company"
+    # البيان الجمركي مستند فرع شحنته: بلا تصفية الفرع كان مستخدم فرع يقرأ
+    # بيانات جمركية وضريبية لشحنات فرع آخر ويعدّلها ويحذفها.
+    branch_field = "shipment__branch"
 
     def get_queryset(self):
-        qs = super().get_queryset()
+        qs = self.apply_branch_filter(super().get_queryset())
         qs = filter_by_status(qs, self.request)
         shipment = self.request.query_params.get("shipment")
         if shipment:

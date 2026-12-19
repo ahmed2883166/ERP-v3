@@ -163,6 +163,26 @@ jobs:
             if ($code -ne 0) { Write-Error "فحص الحساب في قاعدة البيانات فشل (exit $code)"; exit 1 }
             if ($report -notmatch 'CHECK:OK') { Write-Error "فحص الحساب ما أكّدش النجاح (CHECK:OK مش موجود في الخرج)"; exit 1 }
 
+            # تشخيص حاسم: هل الهاش المخزَّن يطابق كلمة السر اللي بنحاول ندخل بيها؟
+            # لو False يبقى العيب في تمرير كلمة السر للمثبّت/الأمر، ولو True يبقى
+            # العيب في مسار الدخول نفسه. من غير السطر ده بنخمّن دورة كاملة.
+            $probe = @'
+import os, sys, django
+sys.path.insert(0, os.getcwd())
+os.environ.setdefault("DJANGO_SETTINGS_MODULE", "erp_v3.settings")
+django.setup()
+from django.contrib.auth import get_user_model
+U = get_user_model()
+u = U.objects.filter(username="verify_owner").first()
+if u is None:
+    print("PROBE:NO_USER")
+else:
+    print("PROBE:is_active=%s date_joined=%s last_login=%s check_password=%s" % (
+        u.is_active, u.date_joined, u.last_login, u.check_password(os.environ["ERP_ADMIN_PASSWORD"])))
+'@
+            Push-Location (Join-Path $env:GITHUB_WORKSPACE 'backend')
+            try { & python -c $probe } finally { Pop-Location }
+
             # 3) دخول حقيقي بكلمة السر: لازم رمز جلسة فعلي. تحدي MFA يعني أن
             #    الحساب مشرف عام أو مسجّل بجهاز، وده ما يثبتش دخول مدير شركة.
             $body = @{ username = 'verify_owner'; password = $env:ERP_ADMIN_PASSWORD } | ConvertTo-Json

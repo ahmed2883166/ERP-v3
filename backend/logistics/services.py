@@ -1028,10 +1028,21 @@ def _deduction_in_settlement(**filters):
     """أول خصم مسجَّل على المستند في تسوية — الدليل الدائم على الخصم.
 
     صف SettlementDeduction هو ما يزيد amount_recovered/amount_applied،
-    ويبقى قائمًا ما دامت التسوية مرحّلة؛ عكس التسوية يحذف الصف ويعيد
-    الرصيد، فيعود العكس ممكنًا بعدها.
+    ويبقى قائمًا ما دامت التسوية مرحّلة؛ عكس التسوية يوسمه reversed_at
+    ويعيد الرصيد. الصف الموسوم يبقى للسجل فقط، فلا يُحتسب خصمًا قائمًا:
+    الفلتر على حالة التسوية هو ما يمنع مطالبة عُكست تسويتها من الرفض
+    الدائم بعدها (BUG-M068).
     """
-    return SettlementDeduction.objects.filter(**filters).select_related("settlement").order_by("id").first()
+    return (
+        SettlementDeduction.objects.filter(**filters)
+        # فلتر حالة التسوية هو اللي بيحسم النهاردة (واختبار العكس بيغطيه)؛
+        # فلتر الوسم بيحفظ الشرط: الخصم الموسوم مش خصم قائم، لو اتفتح مسار
+        # بيعكس خصمًا واحدًا بلا عكس التسوية.
+        .filter(reversed_at__isnull=True, settlement__status=OwnerSettlement.Status.POSTED)
+        .select_related("settlement")
+        .order_by("id")
+        .first()
+    )
 
 
 def _assert_not_deducted(label, *, deduction, amount_applied):
@@ -1833,14 +1844,18 @@ def reverse_owner_settlement(settlement_id, *, company, actor=None):
             advance.amount_recovered = money(advance.amount_recovered - deduction.amount)
             advance.status = OwnerAdvance.Status.OPEN if advance.amount_recovered == 0 else OwnerAdvance.Status.PARTIAL
             advance.save(update_fields=["amount_recovered", "status", "updated_at"])
-    for line in settlement.lines.all():
+    # BUG-M068: السطور والخصومات تبقى موسومة بالعكس بدل الحذف، فالتسوية
+    # المعكوسة تحتفظ بهويتها (أي بوالص، وأي مطالبات/عهد/سلف خُصمت) ولا
+    # يعود المبلغ يُدفع مرتين لأن المستند نفسه صار REVERSED وقيده معكوس.
+    reversed_at = timezone.now()
+    for line in settlement.lines.select_related("waybill").all():
         waybill = line.waybill
         waybill.settlement = None
         waybill.settled_at = None
         waybill.status = Waybill.Status.INVOICED if waybill.sales_invoice_id else Waybill.Status.DELIVERED
         waybill.save(update_fields=["settlement", "settled_at", "status", "updated_at"])
-        line.delete()
-    settlement.deductions.all().delete()
+    settlement.lines.filter(reversed_at__isnull=True).update(reversed_at=reversed_at)
+    settlement.deductions.filter(reversed_at__isnull=True).update(reversed_at=reversed_at)
     settlement.status = OwnerSettlement.Status.REVERSED
     settlement.save(update_fields=["status", "updated_at"])
     _log(actor, settlement.company, "reverse", "owner_settlement", settlement, settlement.number)

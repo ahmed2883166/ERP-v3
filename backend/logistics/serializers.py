@@ -1611,6 +1611,7 @@ class OwnerSettlementSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
                 "withholding": str(l.withholding),
                 "owner_extras": str(l.owner_extras),
                 "additions_subtotal": str(compute_waybill_amounts(l.waybill)["additions_subtotal"]),
+                "reversed": l.reversed_at is not None,
             }
             for l in obj.lines.select_related("waybill__shipper").all()
         ]
@@ -1624,6 +1625,7 @@ class OwnerSettlementSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
                 "claim": d.claim_id,
                 "custody": d.custody_id,
                 "advance": d.advance_id,
+                "reversed": d.reversed_at is not None,
             }
             for d in obj.deductions.all()
         ]

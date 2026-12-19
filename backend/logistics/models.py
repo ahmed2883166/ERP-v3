@@ -1268,13 +1268,24 @@ class OwnerSettlement(NumberedDocumentMixin, models.Model):
 
 class OwnerSettlementLine(models.Model):
     settlement = models.ForeignKey(OwnerSettlement, on_delete=models.CASCADE, related_name="lines")
-    waybill = models.OneToOneField(Waybill, on_delete=models.PROTECT, related_name="settlement_line")
+    # BUG-M068: OneToOne كان بيجبر العكس على حذف السطر، فتضيع هوية ما في
+    # التسوية المعكوسة. FK + قيد تفرّد شرطي (سطر واحد حي لكل بوليصة) يحفظ
+    # التاريخ ويمنع بوليصة على تسويتين قائمتين في نفس الوقت.
+    waybill = models.ForeignKey(Waybill, on_delete=models.PROTECT, related_name="settlement_lines")
     entitlement = models.DecimalField("مستحق البوليصة", **MONEY)
     withholding = models.DecimalField("الاحتجاز", **MONEY, default=Decimal("0"))
     owner_extras = models.DecimalField("مصروفات على صاحب العربية", **MONEY, default=Decimal("0"))
+    reversed_at = models.DateTimeField("تاريخ العكس", null=True, blank=True)
 
     class Meta:
         ordering = ["id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["waybill"],
+                condition=Q(reversed_at__isnull=True),
+                name="uq_owner_settlement_line_live_waybill",
+            )
+        ]
 
 
 class SettlementDeduction(models.Model):
@@ -1285,6 +1296,7 @@ class SettlementDeduction(models.Model):
 
     settlement = models.ForeignKey(OwnerSettlement, on_delete=models.CASCADE, related_name="deductions")
     kind = models.CharField(max_length=12, choices=Kind.choices)
+    reversed_at = models.DateTimeField("تاريخ العكس", null=True, blank=True)
     claim = models.ForeignKey(OwnerClaim, on_delete=models.PROTECT, null=True, blank=True, related_name="deductions")
     custody = models.ForeignKey(
         DriverCustody, on_delete=models.PROTECT, null=True, blank=True, related_name="deductions"

@@ -347,6 +347,21 @@ class StockCostLayer(models.Model):
         verbose_name="التشغيلة",
         related_name="cost_layers",
     )
+    # السيريال الذي جاءت منه الطبقة (للمنتجات المتتبعة بالسيريال).
+    # الوحدة المتتبعة بالسيريال تُكلَّف بتكلفتها هي (تحديد بعينه) لا
+    # بأقدم طبقة في المخزن: سيارة مستلمة بـ٧٠٠ ألف تُباع بسيارة أخرى
+    # مستلمة بـ٥٠٠ ألف لو صُرفت الطبقات بترتيب FIFO على مستوى الصنف
+    # (الموديل) — فيقلّ 5000 ويعلو 1200 بالفارق. تُوسم طبقة الاستلام
+    # بسيريالها فتُصرف وحدها عند بيع ذلك السيريال. NULL = طبقة غير
+    # موسومة (صنف غير متتبع بالسيريال، أو حركة سبقت ربط الطبقة).
+    serial = models.ForeignKey(
+        "retail.ProductSerial",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="السيريال",
+        related_name="cost_layers",
+    )
     quantity = models.DecimalField("الكمية المتبقية", max_digits=14, decimal_places=3)
     unit_cost = models.DecimalField("تكلفة الوحدة", max_digits=14, decimal_places=4)
     # تاريخ استلام الطبقة (تاريخ المستند) — ترتيب FIFO يمشي عليه:
@@ -361,6 +376,7 @@ class StockCostLayer(models.Model):
         verbose_name = "طبقة تكلفة"
         verbose_name_plural = "طبقات التكلفة"
         ordering = ["created_at", "id"]
+        indexes = [models.Index(fields=["serial"], name="stock_layer_serial_idx")]
 
     def __str__(self):
         return f"{self.product.name} @ {self.branch.name}: {self.quantity} × {self.unit_cost}"

@@ -2375,6 +2375,9 @@ def post_sales_invoice(
                 if tracking == Product.TrackingMode.BATCH
                 and _batch_has_cost_layers(invoice.company, invoice.branch, line.product, line.batch)
                 else None,
+                # سيريالات البند: تكلفة بعينها — طبقة كل سيريال تُصرف وحدها
+                # لا أقدم طبقة في الصنف (CAR-1).
+                serials=serial_rows if tracking == Product.TrackingMode.SERIAL else None,
             )
             line.layer_breakdown = breakdown
             line_consumed_cogs = cogs
@@ -6788,6 +6791,7 @@ def post_delivery_note(note: DeliveryNote, *, created_by=None, warehouse=None, l
             if tracking == Product.TrackingMode.BATCH
             and _batch_has_cost_layers(note.company, note.branch, line.product, line.batch)
             else None,
+            serials=serial_rows if tracking == Product.TrackingMode.SERIAL else None,
         )
         line.layer_breakdown = breakdown
         line.total_cost = cogs

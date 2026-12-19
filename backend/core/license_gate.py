@@ -242,11 +242,18 @@ def machine_id() -> str:
     from core import machine_id as machine_source  # noqa: PLC0415  (تفادي الاستيراد الدائري)
 
     if client_package():
+        # حزمة عميل: الجهاز وحده، بلا متغير ولا إعداد. نسخ الترخيص إلى جهاز
+        # آخر مع نسخ المتغير كان يمرّر ربط الجهاز.
         return machine_source.resolve_machine_id(allow_env=False)
+    # خارجه (تطوير، CI، جهاز المالك): الإعداد الصريح أولًا — هو ما تتخطاه
+    # الاختبارات وملفات تشغيل المالك، ولا معنى له في حزمة عميل.
+    configured = (getattr(settings, "LICENSE_MACHINE_ID", "") or "").strip()
+    if configured:
+        return configured
     value = machine_source.resolve_machine_id()
     if value:
         return value
-    return (getattr(settings, "LICENSE_MACHINE_ID", "") or "").strip()
+    return (os.environ.get("ERP_MACHINE_ID") or "").strip()
 
 
 def _stamp(path: Path) -> tuple | None:
@@ -354,7 +361,9 @@ def status_payload(*, force: bool = False) -> dict:
     expires = status.get("expires") or ""
     if expires:
         try:
-            days_left = (date.fromisoformat(expires) - date.today()).days
+            # تاريخ المستخدم لا ساعة السيرفر (قاعدة fixes25 G7): نفس مصدر
+            # باقي الكود، وفارق ساعة لا يغيّر «باقي كام يوم» للعميل.
+            days_left = (date.fromisoformat(expires) - timezone.localdate()).days
         except ValueError:
             days_left = None
     if status["ok"]:

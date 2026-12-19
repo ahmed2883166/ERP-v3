@@ -122,6 +122,12 @@ class ResetCompanyBackupTests(TestCase):
         data, row = self._request()
         filename = data["company_backup"]["filename"]
         summary = confirm_reset(self.user, data["token"], ADMIN_PASSWORD, self.company.name)
+        # التصفير بيفضّي `core_user.branch_id` لكل حسابات الشركة الباقية،
+        # فالكائن في الذاكرة بيفضل شايل فرعًا اتحذف — و`log_action` بياخد
+        # فرع الفاعل من الكائن، فيكتب صف تدقيق بيشاور على فرع ميت ويفشل
+        # فحص القيود. في الطلب الحقيقي المستخدم بيتقرأ من القاعدة فمفيش
+        # المشكلة؛ هنا بنعيد قراءته قبل التنزيل.
+        self.user.refresh_from_db()
         self.assertEqual(summary["company_backup"]["filename"], filename)
         # المسح يزيل صفوف الشركة (ومنها فهرس نسخها) ولا يمسّ الملف.
         self.assertTrue(self._company_path(filename).is_file())

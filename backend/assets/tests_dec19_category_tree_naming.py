@@ -66,9 +66,12 @@ class CategoryTreeNamingTests(AssetsTestBase):
             format="json",
         )
 
-        # الاسم مش حقل كتابة: القيمة المرسلة تُرفض صراحة بدل ما تُحفظ بصمت.
-        self.assertEqual(resp.status_code, 400, resp.content)
-        self.assertIn("name_ar", resp.data)
+        # الاسم مش حقل كتابة: القيمة المرسلة تُتجاهل بصمت (read-only عند
+        # الإنشاء) ويُحفظ الاسم المولّد — لا رفض 400 حتى لا ينكسر عميل قديم.
+        self.assertEqual(resp.status_code, 201, resp.content)
+        asset = Asset.objects.get(pk=resp.data["id"])
+        self.assertNotEqual(asset.name_ar, "اسم من دماغي")
+        self.assertEqual(asset.name_ar, asset.composed_name())
 
     def test_parent_category_cannot_be_used_for_an_asset(self):
         root, _leaf = self._tree()

@@ -50,7 +50,7 @@ class AssetAccountKindTests(TestCase):
         payload = {
             "branch": self.branch.pk,
             "category": self.category.pk,
-            # الاسم مولّد عند الإنشاء (قرار ١٩/١٢) — لا يُرسل في الطلب.
+            "name_ar": "سيارة",
             "acquisition_date": "2026-01-01",
             "depreciation_start_date": "2026-01-01",
             "original_cost": "120000",

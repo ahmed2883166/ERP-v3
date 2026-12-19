@@ -78,6 +78,15 @@ class _PriceListKindMixin:
         return price_list
 
 
+class _OpeningDateField(serializers.DateField):
+    """تاريخ الرصيد الافتتاحي: اختياري، وفارغه = اليوم (M-001)."""
+
+    def __init__(self, **kwargs):
+        kwargs.setdefault("required", False)
+        kwargs.setdefault("allow_null", True)
+        super().__init__(**kwargs)
+
+
 class CustomerSerializer(
     _PriceListKindMixin, _PaymentTermCompanyMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
 ):
@@ -87,6 +96,8 @@ class CustomerSerializer(
     credit_status = serializers.SerializerMethodField()
     # حقل إدخال فقط: تأكيد صريح عند تكرار اسم عميل موجود (كالمورد).
     confirm_duplicate_name = serializers.BooleanField(write_only=True, required=False)
+    # تاريخ قيد الرصيد الافتتاحي (M-001) — حقل إدخال فقط، لا عمود على الشريك.
+    opening_date = _OpeningDateField(write_only=True)
     price_list_kind = "SALE"
 
     def validate(self, attrs):
@@ -140,6 +151,7 @@ class CustomerSerializer(
             "tax_number",
             "credit_limit",
             "opening_balance",
+            "opening_date",
             "is_active",
             "discount_percent",
             "discount_fixed",
@@ -185,6 +197,8 @@ class SupplierSerializer(
 ):
     # حقل إدخال فقط: تأكيد صريح عند تكرار اسم مورد موجود.
     confirm_duplicate_name = serializers.BooleanField(write_only=True, required=False)
+    # تاريخ قيد الرصيد الافتتاحي (M-001) — حقل إدخال فقط، لا عمود على المورّد.
+    opening_date = _OpeningDateField(write_only=True)
     price_list_kind = "PURCHASE"
 
     def __init__(self, *args, **kwargs):
@@ -206,6 +220,7 @@ class SupplierSerializer(
             "address",
             "tax_number",
             "opening_balance",
+            "opening_date",
             "payment_term",
             "payment_terms_days",
             "price_list",

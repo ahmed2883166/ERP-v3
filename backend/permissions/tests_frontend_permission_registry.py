@@ -75,6 +75,8 @@ class FrontendPermissionRegistryTests(SimpleTestCase):
             "contracting/contracts/new": "/api/contracting/contracts/",
             "contracting/expenses/new": "/api/contracting/direct-expenses/",
             "contracting/material-issues/new": "/api/contracting/material-issues/",
+            "contracting/material-losses/new": "/api/contracting/material-losses/",
+            "contracting/resource-costs/new": "/api/contracting/project-resource-costs/",
             "contracting/projects/new": "/api/contracting/projects/",
             "contracting/retention-releases/new": "/api/contracting/subcontractor-retention-releases/",
             "contracting/sub-certificates/new": "/api/contracting/subcontractor-certificates/",

@@ -3168,6 +3168,48 @@ export interface MaterialIssue {
   status?: string;
 }
 
+export interface MaterialLoss {
+  id: number;
+  company?: number;
+  branch: number;
+  project?: number | null;
+  project_name?: string | null;
+  product: number;
+  product_name?: string;
+  quantity: number | string;
+  reason: string;
+  reason_display?: string;
+  loss_date: string;
+  unit_cost?: number | string;
+  total_cost?: number | string;
+  number?: string;
+  notes?: string;
+  status?: string;
+  journal_entry?: number | null;
+}
+
+export interface ProjectResourceCost {
+  id: number;
+  company?: number;
+  branch: number;
+  project: number;
+  project_name?: string;
+  kind: string;
+  kind_display?: string;
+  description: string;
+  hours: number | string;
+  rate: number | string;
+  amount?: number | string;
+  cost_date: string;
+  cost_center?: number | null;
+  treasury_account: number;
+  treasury_transaction?: number | null;
+  reversal_transaction?: number | null;
+  number?: string;
+  notes?: string;
+  status?: string;
+}
+
 export interface MaterialIssueReturn {
   id: number;
   company?: number;
@@ -3395,6 +3437,26 @@ export const contractingApi = {
         `/contracting/material-issues/${id}/partial-return/`,
         body,
       ),
+  },
+  materialLosses: {
+    list: (company: number, opts?: { project?: number }) =>
+      apiGet<MaterialLoss[]>(`/contracting/material-losses/${qs({ company, project: opts?.project })}`),
+    create: (body: unknown) => apiPost<MaterialLoss>("/contracting/material-losses/", body),
+    remove: (id: number) => apiDelete(`/contracting/material-losses/${id}/`),
+    post: (id: number) => apiPostNoBody<MaterialLoss>(`/contracting/material-losses/${id}/post/`),
+    reverse: (id: number) => apiPostNoBody<MaterialLoss>(`/contracting/material-losses/${id}/reverse/`),
+  },
+  resourceCosts: {
+    list: (company: number, opts?: { project?: number }) =>
+      apiGet<ProjectResourceCost[]>(
+        `/contracting/project-resource-costs/${qs({ company, project: opts?.project })}`,
+      ),
+    create: (body: unknown) => apiPost<ProjectResourceCost>("/contracting/project-resource-costs/", body),
+    remove: (id: number) => apiDelete(`/contracting/project-resource-costs/${id}/`),
+    post: (id: number) =>
+      apiPostNoBody<ProjectResourceCost>(`/contracting/project-resource-costs/${id}/post/`),
+    reverse: (id: number) =>
+      apiPostNoBody<ProjectResourceCost>(`/contracting/project-resource-costs/${id}/reverse/`),
   },
   materialIssueReturns: {
     list: (company: number, opts?: { material_issue?: number }) =>

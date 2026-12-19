@@ -250,13 +250,50 @@ class ShipmentLine(models.Model):
             self.save(update_fields=["line_total_fc", "line_total_egp"])
         return self.line_total_egp
 
+    # فاتورة بيع ملغاة/مرفوضة/معكوسة لم تُخرج بضاعة ولا تُنقص المخزون، فلا
+    # تحجز كمية: بقاؤها محسوبة «مباعًا» كان يقفل كمية الشحنة للأبد — شحنة
+    # ١٠٠ وفاتورة ٤٠ أُلغيت تبقى «٦٠ متبقيًا» بلا طريق لإصدار فاتورة للـ٤٠.
+    # الحالات من ``retail.SalesInvoice.Status`` ومسجّلة كنصوص لتفادي دورة
+    # استيراد بين الموديولين.
+    DEAD_SALE_INVOICE_STATUSES = ("CANCELLED", "REJECTED", "REVERSED")
+    POSTED_SALE_INVOICE_STATUS = "POSTED"
+
+    def _live_sales(self):
+        """سطور بيع فواتيرها حيّة (غير ملغاة/مرفوضة/معكوسة)."""
+        return [
+            sale
+            for sale in self.sales.select_related("sale__invoice")
+            if sale.sale.invoice.status not in self.DEAD_SALE_INVOICE_STATUSES
+        ]
+
     @property
     def sold_quantity(self) -> Decimal:
-        return sum((sale.quantity for sale in self.sales.all()), Decimal("0"))
+        """المباع فعلًا: فواتير مرحّلة فقط (المسودة محجوزة لا مباعة)."""
+        return sum(
+            (
+                sale.quantity
+                for sale in self._live_sales()
+                if sale.sale.invoice.status == self.POSTED_SALE_INVOICE_STATUS
+            ),
+            Decimal("0"),
+        )
+
+    @property
+    def reserved_quantity(self) -> Decimal:
+        """كمية محجوزة بفاتورة حيّة لم تُرحّل بعد (مسودة/بانتظار الاعتماد/معتمدة)."""
+        return sum(
+            (
+                sale.quantity
+                for sale in self._live_sales()
+                if sale.sale.invoice.status != self.POSTED_SALE_INVOICE_STATUS
+            ),
+            Decimal("0"),
+        )
 
     @property
     def remaining_quantity(self) -> Decimal:
-        return self.quantity - self.sold_quantity
+        """المتاح لفاتورة جديدة: الكمية − المباع − المحجوز."""
+        return self.quantity - self.sold_quantity - self.reserved_quantity
 
     def __str__(self):
         return f"{self.product_id and self.product.name} × {self.quantity}"

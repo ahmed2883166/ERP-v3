@@ -113,7 +113,7 @@ class OrderPartialInvoiceTests(TestCase):
     def test_api_accepts_partial_lines(self):
         response = self.client.post(
             f"/api/retail/orders/{self.order.pk}/convert_to_invoice/",
-            {"lines": [{"order_line": self.line_b.pk, "quantity": "2"}]},
+            {"lines": [{"line": self.line_b.pk, "quantity": "2"}]},
             format="json",
         )
         self.assertEqual(response.status_code, 201, response.content)

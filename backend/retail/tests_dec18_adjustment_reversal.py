@@ -11,12 +11,16 @@ from retail.models import Product, Stock, StockAdjustment, StockAdjustmentLine, 
 from retail.services import post_stock_adjustment, reverse_stock_adjustment
 from retail.tests import make_company
 from warehouses.models import Warehouse
+from warehouses.services import ensure_default_warehouse
 
 
 class StockAdjustmentReversalTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user = make_company()
-        self.warehouse = Warehouse.objects.filter(company=self.company, branch=self.branch).first()
+        # المخزن الافتراضي لا يُنشأ مع الشركة — يُنشأ عند أول حركة بلا مخزن.
+        # بـ`filter().first()` كان بيرجع None، فكل استلام «للمخزن الأول» كان
+        # يروح للمخزن الوحيد النشط (الثاني) ويجمع الرصيدين في صف واحد.
+        self.warehouse = ensure_default_warehouse(self.company, self.branch)
         self.product = Product.objects.create(
             company=self.company,
             name="صنف عكس",

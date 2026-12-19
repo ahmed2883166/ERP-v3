@@ -266,3 +266,10 @@ SCENARIOS = [
 ]
 
 SCENARIOS = SCENARIOS + _DOC_SCENARIOS
+
+try:  # الموجة الثالثة: دورة المحاسبة
+    from scenarios_accounting import SCENARIOS_ACCOUNTING as _ACC_SCENARIOS
+except Exception:  # noqa: BLE001 - الموجة الثالثة اختيارية
+    _ACC_SCENARIOS = []
+
+SCENARIOS = SCENARIOS + _ACC_SCENARIOS

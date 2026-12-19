@@ -3936,6 +3936,10 @@ export interface VisitInvoice {
   journal_entry?: number | null;
   status: string;
   notes?: string;
+  /** L-029: المطالبة التأمينية المرتبطة — يرسلها الخادم (VisitInvoiceSerializer). */
+  claim_id?: number | null;
+  claim_status?: string | null;
+  claim_number?: string | null;
   lines?: VisitInvoiceLine[];
 }
 

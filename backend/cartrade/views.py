@@ -10,6 +10,7 @@ from .serializers import (
     ReceiveSerializer,
     ReserveSerializer,
     SellSerializer,
+    WriteOffSerializer,
     VehicleExpenseSerializer,
     VehicleReservationSerializer,
     VehicleSerializer,
@@ -39,6 +40,7 @@ class Base(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
         "receive": POST,
         "sell": POST,
         "reverse_sale": REVERSE,
+        "write_off": POST,
         "reserve": POST,
         "cancel": REVERSE,
         "cancel_vehicle": EDIT,
@@ -133,6 +135,25 @@ class VehicleViewSet(Base):
     @action(detail=True, methods=["post"], url_path="reverse-sale")
     def reverse_sale(self, request, pk=None):
         return self.run(services.reverse_vehicle_sale, self.get_object())
+
+    @action(detail=True, methods=["post"], url_path="write-off")
+    def write_off(self, request, pk=None):
+        """شطب عربية تالفة (CAR-4): خروج من المخزون بقيد 5200/1200 وسيريال DAMAGED."""
+        s = WriteOffSerializer(data=request.data)
+        s.is_valid(raise_exception=True)
+        try:
+            vehicle, value, entry = services.write_off_damaged_vehicle(
+                self.get_object(),
+                user=request.user,
+                branch_scope=write_branch_from_request(request),
+                **s.validated_data,
+            )
+        except ValueError as e:
+            raise ValidationError({"detail": str(e)}) from e
+        data = self.get_serializer(vehicle).data
+        data["write_off_value"] = str(value)
+        data["journal_entry"] = entry.number if entry is not None else None
+        return Response(data)
 
     @action(detail=True, methods=["post"])
     def reserve(self, request, pk=None):

@@ -580,6 +580,98 @@ def sell_vehicle(
 
 
 @transaction.atomic
+def write_off_damaged_vehicle(vehicle, *, reason, write_off_date=None, user=None, branch_scope=None):
+    """شطب عربية تالفة: تخرج من المخزون بقيد خسارة، وسيريالها يصير «تالف».
+
+    قبل هذا المسار لم يكن للسيارة التالفة أي طريق: التسوية الكمية ترفض
+    الأصناف المتتبعة بالسيريال، و`Vehicle` حالاتها بلا «تالفة»، فيبقى
+    السيريال AVAILABLE في المخزون والرصيد والتقييم بلا شطب ولا مصروف
+    (CAR-4). الشطب هنا:
+
+    - يصرف طبقة السيريال نفسه (تكلفة بعينها) بحركة DAMAGE، فتخرج من
+      الكمية والقيمة الدفترية معًا؛
+    - يُرحّل قيدًا: مدين 5200 «خسائر جرد وتلف» / دائن حساب مخزون الصنف
+      بنفس القيمة المرحّلة على 1200 — فلا يبقى المخزون مقيَّمًا ببضاعة تالفة؛
+    - يحوّل السيريال إلى DAMAGED فلا يُباع ولا يُحجز، والعربية إلى DAMAGED؛
+    - سبب مكتوب إلزامي: شطب مخزون بلا سبب يجعل التدقيق أعمى.
+
+    لا شطب لعربية محجوزة (حرّر الحجز أولًا) ولا مباعة ولا ملغاة ولا مشطوبة.
+    """
+    from accounting.services import get_or_create_account, post_journal
+    from retail.accounts import ProductAccountResolver
+    from retail.costing import consume_stock_detail
+    from retail.models import ProductSerial, StockMovement
+
+    reason = str(reason or "").strip()
+    if not reason:
+        raise ValueError("سبب شطب العربية مطلوب — شطب مخزون بلا سبب مكتوب لا يُقبل.")
+    v = (
+        Vehicle.objects.select_for_update(of=("self",))
+        .select_related("company", "branch", "product", "purchase_invoice_line__invoice")
+        .get(pk=vehicle.pk)
+    )
+    scope(v, branch_scope)
+    if v.status == Vehicle.Status.DAMAGED:
+        raise ValueError("العربية مشطوبة بالفعل.")
+    if v.status == Vehicle.Status.SOLD:
+        raise ValueError("العربية مباعة — اعكس البيع أولًا ثم اشطب.")
+    if v.status == Vehicle.Status.CANCELLED:
+        raise ValueError("العربية ملغاة — لا شطب لها.")
+    if v.reservations.filter(status=VehicleReservation.Status.ACTIVE).exists():
+        raise ValueError("العربية محجوزة — حرّر الحجز أولًا ثم اشطبها.")
+    if not v.purchase_invoice_line_id or v.purchase_invoice_line.invoice.status != "POSTED":
+        raise ValueError("العربية بلا شراء مرحّل — لا شيء يُشطب.")
+    serial = (
+        ProductSerial.objects.select_for_update()
+        .filter(company=v.company, branch=v.branch, product=v.product, serial_number=v.chassis_number)
+        .first()
+    )
+    if serial is None:
+        raise ValueError("سيريال العربية غير موجود في المخزون — راجع استلامها.")
+    if serial.status == ProductSerial.Status.DAMAGED:
+        raise ValueError("سيريال العربية مشطوب بالفعل.")
+    if serial.status != ProductSerial.Status.AVAILABLE:
+        raise ValueError(f"سيريال العربية حالته «{serial.get_status_display()}» — لا يُشطب.")
+    write_off_date = write_off_date or timezone.localdate()
+    value, breakdown = consume_stock_detail(
+        company=v.company,
+        branch=v.branch,
+        product=v.product,
+        quantity=Decimal("1"),
+        kind=StockMovement.Kind.DAMAGE,
+        source_type="cartrade_vehicle_writeoff",
+        source_id=str(v.pk),
+        created_by=user,
+        # تكلفة بعينها: طبقة هذا السيريال وحده.
+        serials=[serial],
+        movement_date=write_off_date,
+    )
+    value = money(value)
+    entry = None
+    if value > 0:
+        resolver = ProductAccountResolver(v.company)
+        entry = post_journal(
+            company=v.company,
+            entry_date=write_off_date,
+            description=f"شطب عربية تالفة {v.chassis_number} — {reason[:200]}",
+            lines=[
+                {"account": get_or_create_account(v.company, "5200"), "debit": value, "credit": Decimal("0")},
+                *resolver.lines([(v.product, value)], field="inventory_account", side="credit"),
+            ],
+            source_type="cartrade_vehicle_writeoff",
+            source_id=str(v.pk),
+            created_by=user,
+            branch=v.branch,
+        )
+    serial.status = ProductSerial.Status.DAMAGED
+    serial.save(update_fields=["status"])
+    v.status = Vehicle.Status.DAMAGED
+    v.save(update_fields=["status", "updated_at"])
+    audit(v, user, "write_off", {"reason": reason[:500], "value": str(value), "breakdown": breakdown})
+    return v, value, entry
+
+
+@transaction.atomic
 def reverse_vehicle_sale(vehicle, user=None, branch_scope=None):
     from retail.services import reverse_sales_invoice
 

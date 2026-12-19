@@ -9,6 +9,8 @@
 import datetime
 from decimal import Decimal
 
+from django.test import override_settings
+
 from hr.models import EmployeeInsuranceEvent, PayrollResult
 from hr.services import record_insurance_event, sync_insurance_state
 from hr.tests import HrTestBase
@@ -18,6 +20,9 @@ SUSPEND = EmployeeInsuranceEvent.Action.SUSPEND
 WAGE_CHANGE = EmployeeInsuranceEvent.Action.WAGE_CHANGE
 
 
+# ساعة الدورة نفسها (يناير ٢٠٢٧): ساعة HrTestBase الافتراضية (نهاية ٢٠٢٧)
+# تجعل أحداث يناير «ماضية» فتُطبَّق فورًا وتنقلب التستات.
+@override_settings(TEST_TODAY=datetime.date(2027, 1, 1))
 class DueInsuranceEventTests(HrTestBase):
     def test_suspend_due_within_the_cycle_applies_at_calculation(self):
         employee = self._employee(insured=True, insurance_wage="30000")

@@ -41,6 +41,41 @@ class WaybillFinancialLockTests(LogisticsBase):
             resp = self._patch(wb["id"], payload)
             self.assertEqual(resp.status_code, 400, (payload, resp.content))
 
+    def test_confirmed_waybill_delegate_is_locked(self):
+        """M-070 — المندوب طرف مالي: عمولاته تُنسب للبوليصة، فتغييره بعد
+        التأكيد ينقل عمولة مستند مؤكد إلى مندوب آخر بلا أثر."""
+        from hr.models import Employee
+
+        other_delegate = Employee.objects.create(
+            company=self.company,
+            code="DEL-2",
+            full_name_ar="مندوب تانٍ",
+            branch=self.branch,
+            hire_date=self.today,
+            status="active",
+        )
+        wb = self.waybill()
+        self.assertEqual(
+            self.client.post(f"/api/logistics/waybills/{wb['id']}/confirm/", {}, format="json").status_code, 200
+        )
+        resp = self._patch(wb["id"], {"delegate": other_delegate.pk})
+        self.assertEqual(resp.status_code, 400, resp.content)
+
+    def test_draft_waybill_delegate_stays_editable(self):
+        from hr.models import Employee
+
+        other_delegate = Employee.objects.create(
+            company=self.company,
+            code="DEL-3",
+            full_name_ar="مندوب تالت",
+            branch=self.branch,
+            hire_date=self.today,
+            status="active",
+        )
+        wb = self.waybill()
+        resp = self._patch(wb["id"], {"delegate": other_delegate.pk})
+        self.assertEqual(resp.status_code, 200, resp.content)
+
     def test_confirmed_waybill_operational_fields_still_editable(self):
         wb = self.waybill()
         self.client.post(f"/api/logistics/waybills/{wb['id']}/confirm/", {}, format="json")

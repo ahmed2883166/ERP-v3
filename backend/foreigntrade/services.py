@@ -107,7 +107,7 @@ def _assert_single_customs_duty(shipment: Shipment) -> None:
         )
 
 
-def allocate_costs(shipment: Shipment, *, save: bool = True) -> dict:
+def allocate_costs(shipment: Shipment, *, save: bool = True, allow_received: bool = False) -> dict:
     """توزيع التكاليف على بنود الشحنة وحساب تكلفة الوحدة الواقعة.
 
     التكلفة الكلية = بنود التكلفة + الرسم الجمركي المستحق من البيان.
@@ -118,7 +118,10 @@ def allocate_costs(shipment: Shipment, *, save: bool = True) -> dict:
     # إعادة التوزيع بعدها كانت تكتب landed_unit_cost و landed_total من
     # جديد بلا أي قيد، فيصير رقم الشحنة غير رقم دفتر المخزون و1200.
     # التصحيح بعد الاستلام بتسوية قيمة موثقة لا بإعادة توزيع صامتة.
-    if shipment.received_at is not None:
+    # المسار الموثّق الوحيد بعد الاستلام هو تسوية القيمة (post_value_delta):
+    # بيرحّل الفرق بقيد، فبيسمح له بالمرور. أي نداء تاني على شحنة مستلمة
+    # كان بيكتب رقم بلا قيد — ده اللي بنمنعه.
+    if shipment.received_at is not None and not allow_received:
         raise ValueError(
             "شحنة مستلمة: لا إعادة توزيع للتكاليف — التكلفة الواقعة مُرحّلة في المخزون بقيد الاستلام. "
             "صحّح القيمة بتسوية قيمة موثقة بدل إعادة التوزيع."
@@ -412,7 +415,7 @@ def post_value_delta(
             raise ValueError("الشحنة ملغاة — لا تعديل قيمة عليها.")
         if shipment.received_at is None:
             raise ValueError("الشحنة لم تُستلم بعد — الاستلام هو اللي بيرحّل التكلفة، فمفيش فرق يُرحّل.")
-        allocate_costs(shipment)
+        allocate_costs(shipment, allow_received=True)
 
         inventory_by_account: dict = {}
         cogs_by_account: dict = {}

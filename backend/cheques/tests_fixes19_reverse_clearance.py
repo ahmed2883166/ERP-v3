@@ -13,7 +13,14 @@ from rest_framework.test import APIClient
 
 from accounting.services import effective_journal_lines, get_account
 from cheques.models import Cheque
-from cheques.services import clear_cheque, create_cheque, deposit_cheque, reverse_cheque_clearance
+from accounting.services import reverse_journal
+from cheques.services import (
+    bounce_cheque,
+    clear_cheque,
+    create_cheque,
+    deposit_cheque,
+    reverse_cheque_clearance,
+)
 from partners.services import create_customer_with_opening
 from reports.services import ar_aging
 from retail.costing import receive_stock
@@ -173,3 +180,22 @@ class ReverseClearanceTests(TestCase):
         cheque.refresh_from_db()
         self.assertEqual(cheque.status, Cheque.Status.PENDING)
         self.assertEqual(self._gl("1010"), Decimal("0.00"))
+
+    def test_generic_journal_reversal_does_not_mark_cheque_bounced(self):
+        """عكس قيد شيك من مسار غير الارتداد لا يجعل الشيك مرتدًا."""
+        cheque = self._cleared_cheque(number="RC-5")
+        reverse_journal(cheque.journal_entry, created_by=self.user)
+        cheque.refresh_from_db()
+        self.assertEqual(cheque.status, Cheque.Status.CLEARED)
+        self.assertIsNone(cheque.bounced_at)
+        self.assertEqual(cheque.bounce_reason, "")
+        self.assertIsNotNone(cheque.reversal_entry)
+
+    def test_bounce_still_marks_cheque_bounced(self):
+        """المسار الحقيقي للارتداد لسه بيسجّل BOUNCED — الإصلاح مش تعطيل."""
+        cheque = self._cleared_cheque(number="RC-6")
+        bounce_cheque(cheque, user=self.user, reason="رصيد غير كافٍ")
+        cheque.refresh_from_db()
+        self.assertEqual(cheque.status, Cheque.Status.BOUNCED)
+        self.assertIsNotNone(cheque.bounced_at)
+        self.assertEqual(cheque.bounce_reason, "رصيد غير كافٍ")

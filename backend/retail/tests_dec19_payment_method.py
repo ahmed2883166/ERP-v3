@@ -71,3 +71,14 @@ class PaymentMethodGuardTests(ApprovalTests):
             ]
         )
         self.assertEqual(resp.status_code, 201, resp.content)
+
+    def test_missing_method_defaults_to_cash_and_is_guarded(self):
+        """بلا طريقة = نقدي (افتراضي النموذج) — والفحص كان يُعفى عند الغياب."""
+        resp = self._post_mixed(
+            [
+                {"treasury_account": self.bank.pk, "amount": "100"},
+                {"method": "BANK", "treasury_account": self.bank.pk, "amount": "100"},
+            ]
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("نقدي", str(resp.content, "utf-8"))

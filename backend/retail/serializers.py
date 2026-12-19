@@ -666,11 +666,13 @@ class SalesPaymentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
         """
         from treasury.models import TreasuryAccount
 
-        method = attrs.get("method", getattr(self.instance, "method", None))
+        # الغياب يعني افتراضي النموذج CASH: كان الغياب يُعفى من الفحص كله،
+        # فدفعة بلا طريقة على حساب بنكي تمرّ نقديةً بلا حارس.
+        method = attrs.get("method") or getattr(self.instance, "method", None) or SalesPayment.Method.CASH
         account = attrs.get("treasury_account", getattr(self.instance, "treasury_account", None))
-        if method is not None and method not in SalesPayment.Method.values:
+        if method not in SalesPayment.Method.values:
             raise serializers.ValidationError({"method": "طريقة الدفع غير معروفة — نقدي أو تحويل بنكي."})
-        if method is not None and account is not None:
+        if account is not None:
             kind = getattr(account, "kind", None)
             if kind is None and getattr(account, "pk", None):
                 kind = TreasuryAccount.objects.filter(pk=account.pk).values_list("kind", flat=True).first()

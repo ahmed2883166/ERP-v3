@@ -12,8 +12,8 @@ from django.utils import timezone
 
 from medical.models import Appointment, PrescriptionLine
 from medical.tests import MedicalBase
-from retail.models import Product, ProductBatch, ProductSerial
-from retail.tracking import create_serials
+from retail.models import Product, ProductSerial
+from retail.tracking import create_serials, receive_batch
 
 
 class DispenseTrackedMedicineTests(MedicalBase):
@@ -25,21 +25,25 @@ class DispenseTrackedMedicineTests(MedicalBase):
 
     def test_batch_tracked_dispense_never_takes_from_expired_batch(self):
         product = self._tracked_product(Product.TrackingMode.BATCH)
-        expired = ProductBatch.objects.create(
+        # الاستلام عبر مسار التشغيلة نفسه: تشغيلة بكمية بلا طبقة تكلفة
+        # بضاعة بلا تكلفة، وصرفها يُرفض بحق (المتاح 0).
+        expired = receive_batch(
             company=self.company,
             branch=self.branch,
             product=product,
             batch_number="EXP-1",
             expiry_date=timezone.localdate() - datetime.timedelta(days=30),
             quantity=Decimal("5"),
+            unit_cost=Decimal("50"),
         )
-        valid = ProductBatch.objects.create(
+        valid = receive_batch(
             company=self.company,
             branch=self.branch,
             product=product,
             batch_number="OK-1",
             expiry_date=timezone.localdate() + datetime.timedelta(days=365),
             quantity=Decimal("5"),
+            unit_cost=Decimal("50"),
         )
         visit = self._make_visit()
         rx = self._make_prescription(visit["id"], product, qty="2")
@@ -52,13 +56,14 @@ class DispenseTrackedMedicineTests(MedicalBase):
 
     def test_batch_tracked_dispense_refused_when_only_expired_stock_remains(self):
         product = self._tracked_product(Product.TrackingMode.BATCH)
-        ProductBatch.objects.create(
+        receive_batch(
             company=self.company,
             branch=self.branch,
             product=product,
             batch_number="EXP-ONLY",
             expiry_date=timezone.localdate() - datetime.timedelta(days=1),
             quantity=Decimal("10"),
+            unit_cost=Decimal("50"),
         )
         visit = self._make_visit()
         rx = self._make_prescription(visit["id"], product, qty="2")

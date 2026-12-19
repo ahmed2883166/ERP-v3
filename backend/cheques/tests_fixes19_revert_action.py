@@ -31,7 +31,9 @@ class RevertChequeActionTests(TestCase):
     @classmethod
     def setUpTestData(cls):
         cls.company, cls.branch, cls.user = make_company()
-        cls.customer = create_customer_with_opening(company=cls.company, name="عميل عكس إجراء", opening_balance=Decimal("1000"))
+        cls.customer = create_customer_with_opening(
+            company=cls.company, name="عميل عكس إجراء", opening_balance=Decimal("1000")
+        )
         cls.bank = TreasuryAccount.objects.create(
             company=cls.company,
             name="بنك عكس الإجراء",

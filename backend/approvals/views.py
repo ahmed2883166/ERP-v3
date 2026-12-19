@@ -231,7 +231,7 @@ class FinancialApprovalRequestViewSet(CompanyScopedMixin, viewsets.ModelViewSet)
         """
         from rest_framework.exceptions import PermissionDenied
 
-        from permissions.services import can_view_all_branches
+        from core.permissions import can_view_all_branches
 
         branch = branch_from_request(request)
         if branch is None:

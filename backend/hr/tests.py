@@ -209,6 +209,9 @@ class EmployeeApiTests(HrTestBase):
         employee.refresh_from_db()
         self.assertEqual(employee.basic_salary, Decimal("30000"))
 
+    # الساعة قبل 2027-01-01: ساعة HrTestBase (نهاية 2027) تجعل «زيادة
+    # بسريان 2027-01-01» ماضية فتُطبَّق على البطاقة فورًا.
+    @override_settings(TEST_TODAY=datetime.date(2026, 12, 31))
     def test_change_salary_action_records_history(self):
         employee = self._employee()
         resp = self.client.post(

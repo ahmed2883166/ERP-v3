@@ -148,9 +148,18 @@ class Cheque(models.Model):
     )
     notes = models.TextField("ملاحظات", blank=True)
     cleared_at = models.DateTimeField("وقت التحصيل/الصرف", null=True, blank=True)
+    # TRE-10: التاريخ التجاري للإجراء منفصل عن وقت الإدخال. التقارير
+    # والأعمار تحتاج يوم التحصيل/الارتداد الذي وقع فعلًا (قد يُدخل
+    # متأخرًا)، والتدقيق يحتاج وقت الإدخال — الحقلان القديمان
+    # (cleared_at/bounced_at) يبقيان وقت الإدخال، وهذان تاريخ العمل.
+    cleared_date = models.DateField("تاريخ التحصيل/الصرف", null=True, blank=True)
+    bounced_date = models.DateField("تاريخ الارتداد", null=True, blank=True)
     # تاريخ إيداع الشيك في البنك للتحصيل — تاريخ عمل لا يرحّل شيئًا،
     # ويُثبت متى خرج الشيك من الدرج.
     deposit_date = models.DateField("تاريخ الإيداع", null=True, blank=True)
+    # الإيداع الثاني بعد الارتداد لا يكتب فوق تاريخ الإيداع الأول:
+    # deposit_date يبقى آخر إيداع، وهذا يبقى أول مرة خرج فيها الشيك.
+    first_deposit_date = models.DateField("تاريخ أول إيداع", null=True, blank=True)
     bounced_at = models.DateTimeField("وقت الارتداد", null=True, blank=True)
     # سبب وتاريخ إجراء الارتداد/الإلغاء: إجراء يغيّر مصير ورقة دفع، فلا
     # يمر بلا سبب مكتوب ولا بتاريخ عمل. كان الشيك يُعلَّم مرتدًا/ملغى

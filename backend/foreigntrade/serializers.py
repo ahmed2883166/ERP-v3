@@ -428,6 +428,14 @@ class ShipmentSaleSerializer(serializers.ModelSerializer):
     invoice_number = serializers.CharField(source="invoice.display_number", read_only=True)
     invoice_total = serializers.DecimalField(source="invoice.total", max_digits=16, decimal_places=2, read_only=True)
     invoice_status = serializers.CharField(source="invoice.status", read_only=True)
+    # عملة الفاتورة وسعر صرفها: بند FT-10 — قائمة بيع الشحنة كانت تعرض
+    # الإجمالي بلا عملة، فيُقرأ ٢٨٬٠٠٠ دولار كأنه جنيه. العملة الفارغة =
+    # عملة الشركة.
+    invoice_currency = serializers.SerializerMethodField()
+    invoice_exchange_rate = serializers.SerializerMethodField()
+    invoice_total_fc = serializers.DecimalField(
+        source="invoice.total_fc", max_digits=16, decimal_places=2, read_only=True
+    )
     lines = ShipmentSaleLineSerializer(many=True, read_only=True)
 
     class Meta:
@@ -439,7 +447,21 @@ class ShipmentSaleSerializer(serializers.ModelSerializer):
             "invoice_number",
             "invoice_total",
             "invoice_status",
+            "invoice_currency",
+            "invoice_exchange_rate",
+            "invoice_total_fc",
             "lines",
             "created_at",
         ]
         read_only_fields = fields
+
+    def get_invoice_currency(self, obj):
+        currency = getattr(obj.invoice, "currency", None)
+        if currency is not None:
+            return currency.code
+        company = getattr(obj.invoice, "company", None)
+        return company.currency.code if company is not None else None
+
+    def get_invoice_exchange_rate(self, obj):
+        rate = getattr(obj.invoice, "exchange_rate", None)
+        return str(rate) if rate is not None else None

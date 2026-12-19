@@ -7,6 +7,7 @@ import {
   companyIdOf,
   fmtMoney,
   type Cheque,
+  type ChequeAllocation,
   type DueCheques,
   type Partner,
   type PurchaseInvoice,
@@ -15,13 +16,7 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import {
-  Card,
-  ChequeStatusBadge,
-  ErrorBox,
-  Loading,
-  PageHeader,
-  useLoad, CreateLink, LoadError } from "../../components/ui";
+import { Card, ChequeStatusBadge, ErrorBox, Loading, PageHeader, useLoad, CreateLink, LoadError, PaymentStatusBadge } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { todayISO, fmtDateDMY } from "../../dates";
 import { PrintDocumentButton } from "../../components/PrintDocumentButton";
@@ -71,7 +66,10 @@ export default function ChequesPage() {
   const [dueDate, setDueDate] = useState(today);
   const [partnerId, setPartnerId] = useState<number | "">("");
   const [accountId, setAccountId] = useState<number | "">("");
-  const [invoiceNumber, setInvoiceNumber] = useState("");
+  // خطة التوزيع: فاتورة ← مبلغ. الباقي غير الموزَّع يمشي على الحساب
+  // (دفعة مقدمة) عند التحصيل — مش خطأ؛ المرفوض مجموع أكبر من الشيك.
+  const [plan, setPlan] = useState<Record<number, number>>({});
+  const [invoiceQuery, setInvoiceQuery] = useState("");
   const [notes, setNotes] = useState("");
   // تحصيل/صرف مع تخصيص على فواتير (الحزمة ب): الشيك قيد التحصيل + مبالغ التخصيص.
   const [clearing, setClearing] = useState<Cheque | null>(null);
@@ -98,9 +96,37 @@ export default function ChequesPage() {
     [clearing, companyId],
   );
 
+  // فواتير الطرف المفتوحة لخطة التوزيع: بيع للوارد وشراء للصادر.
+  const planInvoices = useLoad<(SalesInvoice | PurchaseInvoice)[]>(
+    async () => {
+      if (!partnerId) return [];
+      if (kind === "RECEIVED") {
+        const list = await apiGet<SalesInvoice[]>(
+          `/retail/invoices/?company=${companyId}&customer=${partnerId}&status=POSTED`,
+        );
+        return list.filter((i) => Number(i.remaining_amount ?? 0) > 0);
+      }
+      const list = await apiGet<PurchaseInvoice[]>(
+        `/purchasing/invoices/?company=${companyId}&supplier=${partnerId}&status=POSTED`,
+      );
+      return list.filter((i) => Number(i.remaining_amount ?? 0) > 0);
+    },
+    [partnerId, kind, companyId],
+  );
+
+  const planTotal = Object.values(plan).reduce((sum, value) => sum + Number(value || 0), 0);
+  const planRows = Object.entries(plan)
+    .filter(([, amount]) => Number(amount) > 0)
+    .map(([invoice, amount]) => ({ invoice: Number(invoice), amount: Number(amount) }));
+  const planOverAmount = planTotal > Number(amount || 0) + 0.009;
+
   const openClear = (cheque: Cheque) => {
     setClearing(cheque);
-    setClearAllocs({});
+    // نافذة التحصيل تبدأ من خطة الشيك: المستخدم يرى ما اختاره عند الإصدار
+    // ويعدّله إن تغيّرت الفواتير قبل التحصيل.
+    setClearAllocs(
+      Object.fromEntries(((cheque.allocations ?? []) as ChequeAllocation[]).map((row) => [row.invoice_id, Number(row.amount)])),
+    );
     setError(null);
     setMsg(null);
   };
@@ -112,18 +138,31 @@ export default function ChequesPage() {
       .map(([invoice, amount]) => ({ invoice: Number(invoice), amount: Number(amount) }));
     const allocatedTotal = allocations.reduce((s, a) => s + a.amount, 0);
     const chequeAmount = Number(clearing.amount);
-    if (allocations.length > 0 && Math.abs(allocatedTotal - chequeAmount) > 0.009) {
-      setError(
-        `مجموع التخصيصات (${fmtMoney(allocatedTotal)}) يجب أن يساوي مبلغ الشيك (${fmtMoney(chequeAmount)}) — أو اترك كل الفواتير بلا تخصيص.`,
-      );
+    // الباقي غير الموزَّع يبقى على الحساب (دفعة مقدمة) — مسموح ومقصود.
+    if (allocatedTotal > chequeAmount + 0.009) {
+      setError(`مجموع التوزيع (${fmtMoney(allocatedTotal)}) أكبر من مبلغ الشيك (${fmtMoney(chequeAmount)}).`);
       return;
+    }
+    // الربط لا يُكتب فوقه: تحصيل على فواتير لا تشمل الفاتورة المربوطة
+    // يستحق تحذيرًا صريحًا قبل التنفيذ (الخادم يعلّم عدم التطابق).
+    if (
+      clearing.related_invoice_id &&
+      allocations.length > 0 &&
+      !allocations.some((row) => row.invoice === clearing.related_invoice_id)
+    ) {
+      if (
+        !window.confirm(
+          `الشيك مربوط بالفاتورة ${clearing.related_invoice_number ?? clearing.related_invoice_id} وهي ليست في التوزيع — التحصيل سيقع على فواتير أخرى. تكمل؟`,
+        )
+      )
+        return;
     }
     if (!window.confirm(`تحصيل/صرف الشيك ${clearing.cheque_number} بمبلغ ${fmtMoney(chequeAmount)}؟ سيُرحَّل القيد فورًا.`)) return;
     setBusy(true);
     setError(null);
     try {
       const updated = await clearChequeWithEarlyConfirm<Cheque>(clearing.id, {
-        allocations,
+        allocations: allocations.length > 0 ? allocations : undefined,
       });
       // رفض المستخدم التحصيل المبكر: لا تغيير ولا رسالة خطأ.
       if (updated === null) return;
@@ -180,6 +219,12 @@ export default function ChequesPage() {
       setError("أكمل بيانات الشيك: الرقم والبنك والمبلغ والشريك وحساب البنك.");
       return;
     }
+    if (planOverAmount) {
+      setError(
+        `مجموع التوزيع (${fmtMoney(planTotal)}) أكبر من مبلغ الشيك (${fmtMoney(Number(amount))}) — قلّل التوزيع.`,
+      );
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -193,14 +238,17 @@ export default function ChequesPage() {
         customer: kind === "RECEIVED" ? partnerId : null,
         supplier: kind === "ISSUED" ? partnerId : null,
         treasury_account: accountId,
-        related_invoice_number: invoiceNumber,
+        // بلا توزيع لا يُرسل الحقل أصلًا: الشيك المربوط بفاتورة يستخدم
+        // تخصيصه الافتراضي، والشيك الحر يبقى على سلوك FIFO.
+        allocations: planRows.length > 0 ? planRows : undefined,
         notes,
       });
       setNumber("");
       setBankName("");
       setAmount("");
       setPartnerId("");
-      setInvoiceNumber("");
+      setPlan({});
+      setInvoiceQuery("");
       setNotes("");
       setMsg("سُجّل الشيك — بلا أي قيد محاسبي حتى تحصيله.");
       reload();
@@ -415,13 +463,88 @@ export default function ChequesPage() {
               ))}
             </select>
           </label>
-          <label>
-            رقم الفاتورة المرتبطة (اختياري)
-            <input
-              value={invoiceNumber}
-              onChange={(e) => setInvoiceNumber(e.target.value)}
-            />
-          </label>
+          <div style={{ gridColumn: "1 / -1" }}>
+            <div className="card-subtitle">توزيع الشيك على فواتير (اختياري)</div>
+            <p className="muted" style={{ fontSize: "0.85rem", margin: "0.25rem 0" }}>
+              اختر الفواتير التي يسددها هذا الشيك واكتب المبلغ أمام كل واحدة. المجموع لا يتجاوز مبلغ الشيك،
+              والباقي غير الموزَّع يبقى على حساب الطرف (دفعة مقدمة) حتى التحصيل. الشيك لا يرحّل أي قيد
+              في هذه الخطوة.
+            </p>
+            {!partnerId ? (
+              <p className="muted">اختر {kind === "RECEIVED" ? "العميل" : "المورّد"} أولًا لعرض فواتيره المفتوحة.</p>
+            ) : planInvoices.loading ? (
+              <Loading />
+            ) : (planInvoices.data ?? []).length === 0 ? (
+              <p className="muted">لا توجد فواتير مفتوحة لهذا الطرف — يمكن تسجيل الشيك بلا توزيع.</p>
+            ) : (
+              <>
+                <input
+                  placeholder="ابحث برقم الفاتورة…"
+                  value={invoiceQuery}
+                  onChange={(e) => setInvoiceQuery(e.target.value)}
+                  style={{ marginBottom: "0.5rem", maxWidth: "22rem" }}
+                />
+                <div className="table-wrap">
+                  <table className="table table-dense">
+                    <thead>
+                      <tr>
+                        <th>توزيع</th>
+                        <th>الفاتورة</th>
+                        <th>التاريخ</th>
+                        <th className="num">المتبقي</th>
+                        <th className="num">المبلغ الموزَّع</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(planInvoices.data ?? [])
+                        .filter((inv) => !invoiceQuery.trim() || String(inv.number ?? "").includes(invoiceQuery.trim()))
+                        .map((inv) => {
+                          const remaining = Number(inv.remaining_amount ?? 0);
+                          const value = Number(plan[inv.id] ?? 0);
+                          return (
+                            <tr key={inv.id}>
+                              <td>
+                                <input
+                                  type="checkbox"
+                                  checked={value > 0}
+                                  onChange={(e) =>
+                                    setPlan((prev) => ({
+                                      ...prev,
+                                      [inv.id]: e.target.checked ? remaining : 0,
+                                    }))
+                                  }
+                                />
+                              </td>
+                              <td className="nowrap">{inv.number ?? `#${inv.id}`}</td>
+                              <td className="nowrap">{fmtDateDMY(inv.invoice_date)}</td>
+                              <td className="num">{fmtMoney(remaining)}</td>
+                              <td className="num">
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="0.01"
+                                  value={value || ""}
+                                  onChange={(e) =>
+                                    setPlan((prev) => ({ ...prev, [inv.id]: Number(e.target.value) }))
+                                  }
+                                  style={{ width: "9rem" }}
+                                />
+                              </td>
+                            </tr>
+                          );
+                        })}
+                    </tbody>
+                  </table>
+                </div>
+                <p>
+                  مجموع التوزيع: <strong>{fmtMoney(planTotal)}</strong> من {fmtMoney(Number(amount || 0))}
+                  {planOverAmount && (
+                    <span style={{ color: "#b02a37" }}> — أكبر من مبلغ الشيك، قلّل التوزيع قبل الحفظ.</span>
+                  )}
+                </p>
+              </>
+            )}
+          </div>
           <label>
             ملاحظات
             <input value={notes} onChange={(e) => setNotes(e.target.value)} />
@@ -444,6 +567,13 @@ export default function ChequesPage() {
             {clearing.partner_name ?? "—"} — خصّص المبلغ على فواتير مفتوحة، أو اتركها
             كلها بلا تخصيص ليُسجَّل المبلغ دفعة شريك عامة.
           </p>
+          {clearing.related_invoice_id &&
+            !(clearInvoices.data ?? []).some((inv) => inv.id === clearing.related_invoice_id) && (
+              <p className="muted">
+                الفاتورة المربوطة بالشيك ({clearing.related_invoice_number ?? clearing.related_invoice_id}) غير
+                مفتوحة الآن — التوزيع أدناه لا يشملها.
+              </p>
+            )}
           {clearInvoices.loading ? (
             <Loading />
           ) : (clearInvoices.data ?? []).length === 0 ? (
@@ -584,6 +714,7 @@ export default function ChequesPage() {
                   <th>الشريك</th>
                   <th>البنك</th>
                   <th className="num">المبلغ</th>
+                  <th>الفواتير</th>
                   {/* تاريخان في عمود واحد ورقم القيد تحت الحالة: عشرة
                       أعمدة + أزرار كانت تدفع الجدول 150 بكسل خارج الكارت. */}
                   <th>الإصدار / الاستحقاق</th>
@@ -599,6 +730,47 @@ export default function ChequesPage() {
                     <td>{c.partner_name || "—"}</td>
                     <td>{c.bank_name}</td>
                     <td className="num">{fmtMoney(c.amount)}</td>
+                    <td className="nowrap">
+                      {(c.allocations ?? []).length === 0 ? (
+                        c.related_invoice_id ? (
+                          // شيك قديم بلا توزيع: الفاتورة المربوطة تظهر رابطًا
+                          // برقمها إن كان محفوظًا، وبمعرّفها إن لم يكن.
+                          <Link
+                            to={
+                              c.kind === "ISSUED"
+                                ? `/purchasing/invoices/${c.related_invoice_id}`
+                                : `/retail/invoices/${c.related_invoice_id}`
+                            }
+                          >
+                            {c.related_invoice_number || `#${c.related_invoice_id}`}
+                          </Link>
+                        ) : (
+                          "—"
+                        )
+                      ) : (
+                        (c.allocations ?? []).map((row) => (
+                          <div key={row.id}>
+                            <Link
+                              to={
+                                c.kind === "ISSUED"
+                                  ? `/purchasing/invoices/${row.invoice_id}`
+                                  : `/retail/invoices/${row.invoice_id}`
+                              }
+                            >
+                              {row.invoice_number || `#${row.invoice_id}`}
+                            </Link>{" "}
+                            {row.invoice_payment_status && (
+                              <PaymentStatusBadge status={row.invoice_payment_status} />
+                            )}
+                          </div>
+                        ))
+                      )}
+                      {c.invoice_link_mismatch && (
+                        <div style={{ fontSize: "0.75rem", color: "#b02a37" }}>
+                          التحصيل لم يقع على الفاتورة المربوطة
+                        </div>
+                      )}
+                    </td>
                     <td className="nowrap">
                       <div>{fmtDateDMY(c.issue_date)}</div>
                       <div className="text-muted" style={{ fontSize: "0.75rem" }}>

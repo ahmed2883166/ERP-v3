@@ -1356,7 +1356,9 @@ export default function InvoicesPage() {
                     {(invoices.data ?? []).map((inv) => (
                       <Fragment key={inv.id}>
                         <tr>
-                          <td className="nowrap">{inv.number ?? inv.id}</td>
+                          <td className="nowrap">
+                            <Link to={`/retail/invoices/${inv.id}`}>{inv.number ?? inv.id}</Link>
+                          </td>
                           <td className="nowrap">{fmtDateDMY(inv.invoice_date)}</td>
                           <td>{inv.customer_name ?? "—"}</td>
                           <td className="num">{fmtMoney(inv.total)}</td>

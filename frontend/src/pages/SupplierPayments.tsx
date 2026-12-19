@@ -13,7 +13,7 @@ import {
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, DocumentStatusBadge, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
+import { Card, DocumentStatusBadge, ErrorBox, Loading, PageHeader, useLoad, CreateLink, PaymentStatusBadge } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { today, useLookups } from "./commercial";
 import { PrintDocumentButton } from "../components/PrintDocumentButton";
@@ -197,13 +197,15 @@ export default function SupplierPaymentsPage() {
     if (!branch) return setFormError("اختر الفرع.");
     if (!treasuryAccount) return setFormError("اختر حساب الخزينة / البنك.");
     if (!(amountNum > 0)) return setFormError("أدخل مبلغًا صحيحًا أكبر من صفر.");
-    if (exceeds) return setFormError(`المبلغ أكبر من المستحق على المورد (${fmtMoney(outstanding ?? 0)}).`);
     // مقارنة كسرية بتسامح: 0.10 + 0.20 لا تساوي 0.30 بالحرف في الفاصلة
-    // العائمة، فكانت دفعة صحيحة تُرفض.
-    if (hasAllocations && Math.abs(amountNum - allocatedTotal) > 0.005) {
-      return setFormError(
-        `مبلغ الدفعة (${amountNum}) يجب أن يساوي مجموع التخصيصات (${allocatedTotal}).`,
-      );
+    // العائمة، فكانت دفعة صحيحة تُرفض. والباقي غير الموزَّع يبقى على حساب
+    // المورّد (سلفة) — مسموح؛ المرفوض أن يتجاوز التوزيع مبلغ الدفعة.
+    if (allocatedTotal > amountNum + 0.005) {
+      return setFormError(`مجموع التخصيصات (${allocatedTotal}) أكبر من مبلغ الدفعة (${amountNum}).`);
+    }
+    // تجاوز المستحق يقرره الخادم: مسموح مع توزيع يدوي، ومرفوض بدونه.
+    if (exceeds && !hasAllocations) {
+      return setFormError(`المبلغ أكبر من المستحق على المورد (${fmtMoney(outstanding ?? 0)}).`);
     }
     setFormError(null);
     setSaving(true);
@@ -223,6 +225,8 @@ export default function SupplierPaymentsPage() {
               amount: amt,
             }))
           : undefined,
+        // المستخدم وزّع بنفسه: الباقي على حساب المورّد لا FIFO صامت.
+        manual_allocations: hasAllocations,
       });
       setAmount("");
       setNotes("");
@@ -460,11 +464,20 @@ export default function SupplierPaymentsPage() {
                     <td className="num">{fmtMoney(p.amount)}</td>
                     <td><DocumentStatusBadge status={p.status ?? "POSTED"} /></td>
                     <td>
-                      {(p.allocations ?? []).length > 0
-                        ? (p.allocations ?? [])
-                            .map((a) => `${a.invoice_number ?? a.invoice}: ${fmtMoney(a.amount)}`)
-                            .join("، ")
-                        : "—"}
+                      {(p.allocations ?? []).length > 0 ? (
+                        (p.allocations ?? []).map((a, index) => (
+                          <span key={a.id ?? index}>
+                            {index > 0 ? "، " : ""}
+                            <Link to={`/purchasing/invoices/${a.invoice}`}>
+                              {a.invoice_number ?? a.invoice}
+                            </Link>
+                            : {fmtMoney(a.amount)}{" "}
+                            <PaymentStatusBadge status={a.invoice_payment_status} />
+                          </span>
+                        ))
+                      ) : (
+                        "—"
+                      )}
                     </td>
                     <td>{p.notes ?? "—"}</td>
                     <td className="row-actions">

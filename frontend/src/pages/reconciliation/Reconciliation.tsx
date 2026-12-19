@@ -35,6 +35,15 @@ import { EmptyState } from "../../components/EmptyState";
  * - البنود الدفترية غير المطابَقة عند الإكمال ترحَّل معلّقة إلى
  *   المطابقة التالية لنفس الحساب (لا تُسقَط بصمت).
  */
+/** حالة الفاتورة كما تُعرض جنب الرابط — الرابط يبقى حتى للمدفوعة أو الملغاة. */
+const INVOICE_STATUS_AR: Record<string, string> = {
+  DRAFT: "(مسودة)",
+  APPROVED: "(معتمدة)",
+  POSTED: "(مرحّلة)",
+  REVERSED: "(معكوسة)",
+  CANCELLED: "(ملغاة)",
+};
+
 export default function ReconciliationPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
@@ -608,6 +617,7 @@ export default function ReconciliationPage() {
                     <th>البيان</th>
                     <th>المبلغ</th>
                     <th>القيد المطابَق</th>
+                    <th>الفواتير</th>
                     <th></th>
                   </tr>
                 </thead>
@@ -618,6 +628,29 @@ export default function ReconciliationPage() {
                       <td>{l.description || "—"}</td>
                       <td className="num">{fmtMoney(l.amount)}</td>
                       <td>{l.matched_entry_number ?? "غير مطابَق"}</td>
+                      <td>
+                        {(l.invoices ?? []).length === 0 ? (
+                          "—"
+                        ) : (
+                          (l.invoices ?? []).map((inv) => (
+                            <div key={`${inv.source}-${inv.document_id}-${inv.invoice_id}`}>
+                              <Link
+                                to={
+                                  inv.invoice_side === "sales"
+                                    ? `/retail/invoices/${inv.invoice_id}`
+                                    : `/purchasing/invoices/${inv.invoice_id}`
+                                }
+                              >
+                                {inv.invoice_number || `#${inv.invoice_id}`}
+                              </Link>
+                              <span className="text-muted" style={{ fontSize: "0.75rem" }}>
+                                {" "}
+                                {INVOICE_STATUS_AR[inv.invoice_status ?? ""] ?? inv.invoice_status}
+                              </span>
+                            </div>
+                          ))
+                        )}
+                      </td>
                       <td>
                         {selected.status === "DRAFT" && (
                           <>

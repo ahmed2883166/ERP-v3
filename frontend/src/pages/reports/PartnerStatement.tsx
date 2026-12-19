@@ -76,6 +76,14 @@ interface PartnerStatementData {
   advance_opening_balance?: string;
   advance_lines?: { date: string; doc_type: string; number: string; amount: string; balance: string }[];
   advance_closing_balance?: string;
+  /** ملخص يمنع الالتباس: المستحق في الذمم + الدفعات المقدمة + الصافي. */
+  summary?: {
+    due: string;
+    advance: string;
+    net: string;
+    due_label: string;
+    advance_label: string;
+  };
 }
 
 export function PartnerStatementPage() {
@@ -218,6 +226,22 @@ export function PartnerStatementPage() {
                   <strong>{fmtMoney(report.advance_closing_balance ?? "0")}</strong>
                 </div>
               </div>
+              {report.summary && (
+                <div className="kpi" style={{ marginBottom: "0.75rem" }}>
+                  <div className="kpi">
+                    <span>{report.summary.due_label}</span>
+                    <strong>{fmtMoney(report.summary.due)}</strong>
+                  </div>
+                  <div className="kpi">
+                    <span>{report.summary.advance_label}</span>
+                    <strong>{fmtMoney(report.summary.advance)}</strong>
+                  </div>
+                  <div className="kpi">
+                    <span>الصافي</span>
+                    <strong>{fmtMoney(report.summary.net)}</strong>
+                  </div>
+                </div>
+              )}
               {(report.advance_lines ?? []).length > 0 && (
                 <div className="table-wrap">
                   <table className="table">

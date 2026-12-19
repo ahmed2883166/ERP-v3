@@ -11,7 +11,7 @@ import {
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad, CreateLink } from "../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad, CreateLink, PaymentStatusBadge } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { today, useLookups } from "./commercial";
 import { PrintDocumentButton } from "../components/PrintDocumentButton";
@@ -120,9 +120,11 @@ export default function CustomerReceiptsPage() {
     if (!branch) return setFormError("اختر الفرع.");
     if (!treasuryAccount) return setFormError("اختر حساب الخزينة / البنك.");
     if (!(Number(amount) > 0)) return setFormError("أدخل مبلغًا صحيحًا أكبر من صفر.");
-    if (hasAllocations && Number(amount) !== allocatedTotal) {
+    // الباقي غير الموزَّع يبقى على الحساب (دفعة مقدمة) — مسموح ومقصود؛
+    // المرفوض أن يتجاوز التوزيع مبلغ الإيصال.
+    if (allocatedTotal > Number(amount) + 0.009) {
       return setFormError(
-        `مبلغ الإيصال (${amount}) يجب أن يساوي مجموع التخصيصات (${allocatedTotal}).`,
+        `مجموع التخصيصات (${allocatedTotal}) أكبر من مبلغ الإيصال (${amount}).`,
       );
     }
     setFormError(null);
@@ -142,6 +144,8 @@ export default function CustomerReceiptsPage() {
               amount: amt,
             }))
           : undefined,
+        // المستخدم وزّع بنفسه: الباقي على الحساب لا FIFO على فواتير لم يخترها.
+        manual_allocations: hasAllocations,
       });
       setAmount("");
       setNotes("");
@@ -222,7 +226,9 @@ export default function CustomerReceiptsPage() {
                 <input value={notes} onChange={(e) => setNotes(e.target.value)} />
               </label>
             </div>
-            <p className="muted small">يُرفض الإيصال إذا تجاوز المبلغ المستحق على العميل.</p>
+            <p className="muted small">
+              الباقي غير الموزَّع يبقى رصيدًا دائنًا للعميل (دفعة مقدمة) — قبض العميل بلا فواتير مفتوحة مسموح.
+            </p>
             {customer && (
               <>
                 <h3 className="sub-title">سداد فواتير محددة (اختياري — تخصيص مخزَّن)</h3>
@@ -351,11 +357,18 @@ export default function CustomerReceiptsPage() {
                     <td>{r.treasury_account_name ?? "—"}</td>
                     <td className="num">{fmtMoney(r.amount)}</td>
                     <td className="num">
-                      {(r.allocations ?? []).length > 0
-                        ? (r.allocations ?? [])
-                            .map((a) => `${a.invoice_number ?? a.invoice}: ${fmtMoney(a.amount)}`)
-                            .join("، ")
-                        : "—"}
+                      {(r.allocations ?? []).length > 0 ? (
+                        (r.allocations ?? []).map((a, index) => (
+                          <span key={a.id ?? index}>
+                            {index > 0 ? "، " : ""}
+                            <Link to={`/retail/invoices/${a.invoice}`}>{a.invoice_number ?? a.invoice}</Link>:{" "}
+                            {fmtMoney(a.amount)}{" "}
+                            <PaymentStatusBadge status={a.invoice_payment_status} />
+                          </span>
+                        ))
+                      ) : (
+                        "—"
+                      )}
                     </td>
                     <td>{r.notes ?? "—"}</td>
                     <td>

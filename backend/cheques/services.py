@@ -32,7 +32,7 @@ from core.permissions import assert_treasury_in_branch
 from treasury.services import post_treasury_transaction
 from treasury.models import TreasuryAccount, TreasuryTransaction
 
-from .models import Cheque, ChequeClearance
+from .models import Cheque, ChequeAllocation, ChequeClearance
 
 ZERO = Decimal("0")
 # حدود الحقول النصية في النموذج — تُفحص هنا فتصل الرسالة عربية واضحة
@@ -157,6 +157,106 @@ def _allocation_rows(allocations):
     return rows
 
 
+def _plan_rows(allocations):
+    """سطور خطة التوزيع من الطلب: [{invoice, amount}] بلا تكرار وبمبالغ موجبة.
+
+    التوزيع يصل من الشاشة كقائمة؛ تُطبَّع هنا قبل أي حفظ حتى لا تدخل
+    صفوف مكررة أو مبالغ صفرية على خطة تخصيص مالي.
+    """
+    rows = _allocation_rows(allocations)
+    if not rows:
+        return []
+    seen = set()
+    plan = []
+    for row in rows:
+        invoice_id = _invoice_id(row.get("invoice") if row.get("invoice") is not None else row.get("invoice_id"))
+        if invoice_id in seen:
+            raise ValueError("فاتورة مكررة في توزيع الشيك.")
+        seen.add(invoice_id)
+        amount = _money(row.get("amount"), label="مبلغ التوزيع")
+        if amount <= 0:
+            raise ValueError("مبلغ التوزيع يجب أن يكون أكبر من صفر.")
+        amount_fc = row.get("amount_fc")
+        plan.append(
+            {
+                "invoice_id": invoice_id,
+                "amount": amount,
+                "amount_fc": _money(amount_fc, label="المبلغ الأجنبي الموزَّع") if amount_fc not in (None, "") else None,
+            }
+        )
+    return plan
+
+
+def _load_plan_invoice(kind, company, invoice_id):
+    """الفاتورة التي يشير إليها سطر التوزيع — بيع للوارد وشراء للصادر."""
+    if kind == Cheque.Kind.RECEIVED:
+        from retail.models import SalesInvoice
+
+        return SalesInvoice.objects.filter(pk=invoice_id, company=company).first()
+    from purchasing.models import PurchaseInvoice
+
+    return PurchaseInvoice.objects.filter(pk=invoice_id, company=company).first()
+
+
+def _validate_plan_rows(*, company, kind, customer, supplier, branch, plan, amount):
+    """خطة التوزيع: فواتير الطرف نفسه، مرحّلة، وفي حدود مبلغ الشيك.
+
+    الفحص هنا للشكل والانتماء فقط — المتبقي الفعلي يُفحص عند التحصيل/
+    الصرف لأن الفواتير قد تتغير بين الإصدار والتحصيل، فيُرفض هناك
+    برسالة من خدمة الإيصال/الدفعة نفسها.
+    """
+    if not plan:
+        return
+    total = sum((row["amount"] for row in plan), Decimal("0"))
+    if total > Decimal(str(amount)):
+        raise ValueError(f"مجموع التوزيع ({total}) أكبر من مبلغ الشيك ({amount}).")
+    for row in plan:
+        invoice = _load_plan_invoice(kind, company, row["invoice_id"])
+        if invoice is None:
+            raise ValueError("الفاتورة الموزَّع عليها الشيك غير موجودة.")
+        if invoice.status != "POSTED":
+            raise ValueError(f"الفاتورة {invoice.number} غير مرحّلة — لا يُوزَّع عليها شيك.")
+        if kind == Cheque.Kind.RECEIVED and invoice.customer_id != customer.pk:
+            raise ValueError(f"الفاتورة {invoice.number} لا تخص العميل {customer.name}.")
+        if kind == Cheque.Kind.ISSUED and invoice.supplier_id != supplier.pk:
+            raise ValueError(f"الفاتورة {invoice.number} لا تخص المورّد {supplier.name}.")
+        if branch is not None and invoice.branch_id != branch.pk:
+            raise ValueError(f"فاتورة التوزيع {invoice.number} من فرع آخر — التوزيع لا يعبر الفروع.")
+
+
+def _plan_primary(plan, kind, company):
+    """الفاتورة الأساسية للعرض (رقم + معرّف) من أول سطر في الخطة."""
+    if not plan:
+        return None, ""
+    first = plan[0]
+    invoice = _load_plan_invoice(kind, company, first["invoice_id"])
+    return first["invoice_id"], (invoice.number if invoice is not None else "")
+
+
+def _store_plan(cheque, plan, *, created_by=None):
+    """(إعادة) كتابة خطة توزيع الشيك — تحذف القديم وتكتب الجديد.
+
+    المبلغ يمر على `_money` فلا يُقرَّب مبلغ بثلاث خانات عشريتان بصمت.
+    """
+    ChequeAllocation.objects.filter(cheque=cheque).delete()
+    if not plan:
+        return
+    rows = []
+    for row in plan:
+        amount = _money(row["amount"], label="مبلغ التوزيع")
+        amount_fc = row.get("amount_fc")
+        rows.append(
+            ChequeAllocation(
+                cheque=cheque,
+                invoice_id=row["invoice_id"],
+                amount=amount,
+                amount_fc=_money(amount_fc, label="المبلغ الأجنبي الموزَّع") if amount_fc not in (None, "") else None,
+                created_by=created_by,
+            )
+        )
+    ChequeAllocation.objects.bulk_create(rows)
+
+
 def _require_bank_account(account):
     if account is None:
         raise ValueError("حدّد حساب البنك للتحصيل/الصرف.")
@@ -183,12 +283,17 @@ def create_cheque(
     branch=None,
     created_by=None,
     replaces=None,
+    allocations=None,
 ):
     """تسجيل شيك جديد — بلا أي قيد محاسبي (وعد فقط).
 
     replaces: الشيك المرتد/الملغى الذي يحل هذا الشيك محله (M-013). الربط
     يُسجَّل على البديل، ولا يغيّر حالة الأصل: الأصل يبقى مرتدًا كما وقع
     (التاريخ لا يُعاد كتابته)، والبديل يُظهر ما حلّ محله.
+    allocations: خطة توزيع الشيك على فواتير [{invoice, amount}] — تُحفظ
+    كسطور خطة (ChequeAllocation) ولا ترحّل شيئًا؛ تُنفَّذ تخصيصات فعلية
+    عند التحصيل/الصرف. مجموعها لا يتجاوز مبلغ الشيك، والباقي يبقى على
+    الحساب عند التحصيل بدل توزيع FIFO صامت.
     """
     amount = _money(amount, label="مبلغ الشيك")
     if amount <= 0:
@@ -226,6 +331,21 @@ def create_cheque(
             raise ValueError("المورّد لا ينتمي إلى هذه الشركة.")
     else:
         raise ValueError("نوع الشيك غير صحيح.")
+    plan = _plan_rows(allocations)
+    if plan:
+        _validate_plan_rows(
+            company=company,
+            kind=kind,
+            customer=customer,
+            supplier=supplier,
+            branch=branch,
+            plan=plan,
+            amount=amount,
+        )
+        # الفاتورة الأساسية = أول سطر في الخطة، لتغذية related_invoice_id
+        # القديم الذي يعتمد عليه التحصيل الافتراضي. أما related_invoice_number
+        # فحقل عرض للشيكات القديمة فقط: لا يُكتب فيه جديد (التوزيع هو المصدر).
+        related_invoice_id, _ = _plan_primary(plan, kind, company)
     if replaces is not None:
         replaces = _validate_replacement(company, kind, customer=customer, supplier=supplier, replaces=replaces)
     if treasury_account is not None:
@@ -273,6 +393,7 @@ def create_cheque(
                 created_by=created_by,
                 replaces=replaces,
             )
+        _store_plan(cheque, plan, created_by=created_by)
     except IntegrityError as exc:
         if (
             Cheque.objects.filter(company=company, kind=kind, cheque_number=cheque_number)
@@ -292,6 +413,7 @@ def create_cheque(
             "kind": kind,
             "partner": cheque.partner_name,
             "due_date": str(due_date),
+            **({"allocations": len(plan)} if plan else {}),
         },
     )
     return cheque
@@ -490,6 +612,50 @@ class EarlyChequeCollectionConfirmationRequired(Exception):
 
 
 @transaction.atomic
+def set_cheque_allocations(cheque, allocations, *, user=None, active_branch=None):
+    """استبدال خطة توزيع شيك لم يُحصَّل بعد.
+
+    لا يرحّل شيئًا: الشيك عند الإصدار وعد بلا قيد، والتوزيع يصبح تخصيصًا
+    فعليًا عند التحصيل/الصرف. التعديل مقصور على الشيك المنتظر/المستحق —
+    شيك محصَّل توزيعه محفوظ على الإيصال/الدفعة نفسها.
+    """
+    Cheque.objects.select_for_update().get(pk=cheque.pk)
+    cheque.refresh_from_db()
+    _assert_cheque_in_scope(cheque, active_branch)
+    if cheque.status not in (Cheque.Status.PENDING, Cheque.Status.DUE):
+        raise ValueError("لا يمكن تعديل توزيع شيك بعد تحصيله أو ارتداده أو إلغائه.")
+    plan = _plan_rows(allocations)
+    if plan:
+        _validate_plan_rows(
+            company=cheque.company,
+            kind=cheque.kind,
+            customer=cheque.customer,
+            supplier=cheque.supplier,
+            branch=cheque.branch,
+            plan=plan,
+            amount=cheque.amount,
+        )
+        related_invoice_id, _ = _plan_primary(plan, cheque.kind, cheque.company)
+    else:
+        related_invoice_id = None
+    _store_plan(cheque, plan, created_by=user)
+    cheque.related_invoice_id = related_invoice_id
+    cheque.invoice_link_mismatch = None
+    # related_invoice_number لا يُكتب: يبقى نصًا تاريخيًا لشيكات ما قبل التوزيع.
+    cheque.save(update_fields=["related_invoice_id", "invoice_link_mismatch"])
+    log_action(
+        user=user,
+        company=cheque.company,
+        action="update",
+        resource_type="cheque",
+        object_id=cheque.pk,
+        label=f"شيك {cheque.cheque_number} — {cheque.amount}",
+        details={"allocations": len(plan)},
+    )
+    return cheque
+
+
+@transaction.atomic
 def clear_cheque(
     cheque,
     *,
@@ -545,10 +711,32 @@ def clear_cheque(
     # الفرع الرئيسي. وفرع حساب البنك يُفحص دائمًا، حتى الحساب المحفوظ
     # مسبقًا على الشيك، لا الحساب المرسل في الطلب فقط.
     branch = _cheque_branch(cheque, user=user, account=account, active_branch=active_branch)
-    allocations = _allocation_rows(allocations)
-    if not allocations and cheque.related_invoice_id:
-        # شيك مربوط بفاتورة: التخصيص الافتراضي يبدأ بها لا بأقدم فاتورة
-        # مفتوحة للطرف (M-095).
+    # قائمة فارغة أرسلها المستخدم صراحةً تعني «بلا توزيع: الكل على الحساب»،
+    # وليست «استخدم الخطة» — الفرق بين «لم يُرسل» و«أُرسل فارغًا».
+    allocations_given = allocations not in (None, "")
+    allocations = _allocation_rows(allocations) or []
+    # manual_allocations: المستخدم هو من حدّد الفواتير (خطة على الشيك أو
+    # توزيع أرسله مع التحصيل) — فالباقي غير الموزَّع يبقى على الحساب ولا
+    # يُوزَّع FIFO صامتًا. بلا توزيع من المستخدم يبقى السلوك القديم كما هو.
+    manual_allocations = False
+    if allocations_given and not allocations and cheque.related_invoice_id:
+        # شيك مربوط بفاتورة أُرسل بتوزيع فارغ (شاشة لا توزيع فيها): يُستخدم
+        # التخصيص الافتراضي على الفاتورة المربوطة، لا «الكل على الحساب».
+        # بلا هذا كان كل شيك قديم مربوط يُحصَّل بلا تخصيص فتظل فاتورته مفتوحة.
+        allocations = _default_allocations_for_linked_invoice(cheque, cheque.amount, branch) or []
+        manual_allocations = False
+    elif allocations_given:
+        manual_allocations = True
+        allocations = allocations or []
+    elif cheque.allocations.exists():
+        allocations = [
+            {"invoice": row.invoice_id, "amount": row.amount, "amount_fc": row.amount_fc}
+            for row in cheque.allocations.all().order_by("id")
+        ]
+        manual_allocations = True
+    elif cheque.related_invoice_id:
+        # شيك مربوط بفاتورة بلا خطة: التخصيص الافتراضي يبدأ بها لا بأقدم
+        # فاتورة مفتوحة للطرف (M-095).
         allocations = _default_allocations_for_linked_invoice(cheque, cheque.amount, branch) or []
     clear_date = clear_date or timezone.localdate()
     if isinstance(clear_date, str):
@@ -608,6 +796,7 @@ def clear_cheque(
             allocations=allocations,
             created_by=user,
             confirm_negative_treasury=confirm_negative_treasury,
+            manual_allocations=manual_allocations,
         )
         cheque.clearance_receipt_id = receipt.pk
         cheque.journal_entry = receipt.treasury_transaction.journal_entry
@@ -625,23 +814,40 @@ def clear_cheque(
             user=user,
             allocations=allocations,
             confirm_negative_treasury=confirm_negative_treasury,
+            manual_allocations=manual_allocations,
         )
         cheque.clearance_payment_id = payment.pk
         cheque.journal_entry = payment.treasury_transaction.journal_entry
-    if allocations:
+    allocated_ids = {
+        _invoice_id(row.get("invoice") if row.get("invoice") is not None else row.get("invoice_id"))
+        for row in allocations
+    }
+    if allocations and cheque.related_invoice_id is None:
+        # شيك بلا ربط: الرقم يُسجَّل من أول تخصيص للعرض (السلوك القديم).
         first = allocations[0]
         first_id = _invoice_id(first.get("invoice") if first.get("invoice") is not None else first.get("invoice_id"))
         cheque.related_invoice_id = first_id
-        if cheque.kind == Cheque.Kind.RECEIVED:
-            from retail.models import SalesInvoice
-
-            inv = SalesInvoice.objects.filter(pk=first_id, company=cheque.company).first()
-        else:
-            from purchasing.models import PurchaseInvoice
-
-            inv = PurchaseInvoice.objects.filter(pk=first_id, company=cheque.company).first()
-        if inv is not None:
-            cheque.related_invoice_number = inv.number
+    elif cheque.related_invoice_id is not None:
+        # شيك مربوط: الربط لا يُكتب فوقه. لو لم يقع تخصيص على الفاتورة
+        # المربوطة (توزيع مختلف أو جزء بقي على الحساب) يُعلَم التنبيه في
+        # الشاشة بدل أن يبقى الرقم يعد بسداد لم يحدث.
+        cheque.invoice_link_mismatch = cheque.related_invoice_id not in allocated_ids
+    # خطة الشيك تعكس ما نُفِّذ فعلًا بعد التحصيل، فتعرض الشاشة التوزيع
+    # الحقيقي لا نية قديمة تغيّرت أثناء التحصيل.
+    _store_plan(
+        cheque,
+        [
+            {
+                "invoice_id": _invoice_id(
+                    row.get("invoice") if row.get("invoice") is not None else row.get("invoice_id")
+                ),
+                "amount": Decimal(str(row.get("amount") or "0")),
+                "amount_fc": row.get("amount_fc"),
+            }
+            for row in allocations
+        ],
+        created_by=user,
+    )
     # الشيك بلا فرع يُنسب لفرع تحصيله، فالشيكات القديمة تخرج من «بلا فرع»
     # بلا إجراء يدوي، ولا يبقى منها ما يُرحَّل بلا فرع.
     if cheque.branch_id is None:
@@ -664,6 +870,7 @@ def clear_cheque(
             "clearance_payment_id",
             "related_invoice_id",
             "related_invoice_number",
+            "invoice_link_mismatch",
         ]
     )
     ChequeClearance.objects.create(cheque=cheque, journal_entry=cheque.journal_entry)
@@ -756,7 +963,10 @@ def bounce_cheque(cheque, *, user=None, active_branch=None, reason="", bounce_da
     cheque.bounced_at = timezone.now()
     cheque.bounce_reason = reason[:255]
     cheque.action_date = bounce_date
-    cheque.save(update_fields=["status", "bounced_at", "bounce_reason", "action_date"])
+    # الارتداد يعكس مستند التحصيل فتخرج التخصيصات من الحساب — تنبيه
+    # عدم التطابق لم يبقَ له معنى.
+    cheque.invoice_link_mismatch = None
+    cheque.save(update_fields=["status", "bounced_at", "bounce_reason", "action_date", "invoice_link_mismatch"])
     # عكس المستند من مساره المخصص — لا reverse_journal + delete يدويًا:
     # العكس عبر المستند يردّ رصيد الخزينة (reverse_journal داخل المسار)
     # ويحفظ التخصيصات، فتعود أرصدة الفواتير والذمم كما كانت.
@@ -863,9 +1073,10 @@ def reverse_cheque_clearance(
     cheque.status = restore
     cheque.cleared_at = None
     cheque.action_date = action_date
+    cheque.invoice_link_mismatch = None
     if restore == Cheque.Status.CANCELLED:
         cheque.cancel_reason = reason[:255]
-    cheque.save(update_fields=["status", "cleared_at", "action_date", "cancel_reason"])
+    cheque.save(update_fields=["status", "cleared_at", "action_date", "cancel_reason", "invoice_link_mismatch"])
     reversal = None
     if cheque.kind == Cheque.Kind.RECEIVED and cheque.clearance_receipt_id:
         from retail.models import CustomerReceipt
@@ -1261,6 +1472,11 @@ def replace_cheque(
         notes=notes,
         branch=cheque.branch,
         created_by=user,
+        # البديل ورقة أخرى للالتزام نفسه: توزيعه على الفواتير يُنسخ.
+        allocations=[
+            {"invoice": row.invoice_id, "amount": row.amount} for row in cheque.allocations.all().order_by("id")
+        ]
+        or None,
     )
     stamp = f"استُبدل بالشيك رقم {replacement.cheque_number}"
     old_notes = (cheque.notes or "").strip()

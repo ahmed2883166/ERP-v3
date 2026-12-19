@@ -2499,6 +2499,16 @@ class CustomerAdvance(NumberedDocumentMixin, models.Model):
         verbose_name="حركة الخزينة",
         related_name="customer_advance",
     )
+    # الإيصال الذي وُلدت منه هذه الدفعة (رصيد دائن غير موزَّع): بلا الربط
+    # كان عكس الإيصال يترك الدفعة OPEN قابلة للاستهلاك بفلوس اترجعت.
+    source_receipt = models.ForeignKey(
+        "retail.CustomerReceipt",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="الإيصال المصدر",
+        related_name="advances",
+    )
     number = models.CharField("رقم الدفعة المقدمة", max_length=32)
     advance_date = models.DateField("التاريخ")
     amount = models.DecimalField("المبلغ", **MONEY)

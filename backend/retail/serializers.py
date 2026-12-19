@@ -1512,6 +1512,26 @@ class SalesInvoiceSerializer(
         return instance
 
 
+class SalesInvoiceDetailSerializer(SalesInvoiceSerializer):
+    """فاتورة البيع بصفحة التفاصيل: قيد الترحيل + بماذا سُدِّدت.
+
+    allocations سطر لكل مستند سداد فعّال (شيك وارد / سند قبض / دفعة على
+    الفاتورة / دفعة مقدمة) برقمه وتاريخ سداده ومبلغه — الشاشة تعرضه
+    كرابط للمستند صاحبه، والباقي = remaining_amount.
+    """
+
+    journal_number = serializers.CharField(source="journal_entry.number", read_only=True, default=None)
+    allocations = serializers.SerializerMethodField()
+
+    class Meta(SalesInvoiceSerializer.Meta):
+        fields = [*SalesInvoiceSerializer.Meta.fields, "journal_number", "allocations"]
+
+    def get_allocations(self, obj):
+        from .services import sales_invoice_settlements
+
+        return sales_invoice_settlements(obj)
+
+
 # ---------------------------------------------------------------------------
 # عروض الأسعار وأوامر البيع
 # ---------------------------------------------------------------------------
@@ -2117,6 +2137,9 @@ class CustomerReceiptSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
         write_only=True,
         required=False,
     )
+    # توزيع يدوي: المستخدم اختار الفواتير بنفسه، فالباقي غير الموزَّع يبقى
+    # على حساب العميل بدل توزيع FIFO تلقائي على فواتير لم يخترها.
+    manual_allocations = serializers.BooleanField(write_only=True, required=False, default=False)
 
     class Meta:
         model = CustomerReceipt
@@ -2139,6 +2162,7 @@ class CustomerReceiptSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "reversal_entry",
             "allocations",
             "allocations_input",
+            "manual_allocations",
         ]
         read_only_fields = ["company", "number", "treasury_transaction", "created_at", "status", "reversal_entry"]
         # الفرع يُملأ من فرع المستخدم عند الإنشاء (fill_branch) إن لم يُرسل.
@@ -2192,6 +2216,7 @@ class CustomerReceiptSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
         company = validated_data.pop("company", None) or self.context["request"].user.company
         validated_data.setdefault("receipt_date", timezone.localdate())
         allocations = validated_data.pop("allocations_input", None)
+        manual_allocations = validated_data.pop("manual_allocations", False)
         return create_customer_receipt(
             company=company,
             branch=validated_data["branch"],
@@ -2202,6 +2227,7 @@ class CustomerReceiptSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             notes=validated_data.get("notes", ""),
             allocations=allocations,
             created_by=self.context["request"].user,
+            manual_allocations=manual_allocations,
         )
 
 

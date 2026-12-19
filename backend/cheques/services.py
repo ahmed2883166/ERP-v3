@@ -1470,6 +1470,10 @@ def replace_cheque(
         related_invoice_number=cheque.related_invoice_number,
         treasury_account=cheque.treasury_account,
         notes=notes,
+        # الربط الحقيقي بالأصل (M-013): الحقل موجود على الموديل والشاشة
+        # بتدعمه، وكان البديل يُنشأ بلا `replaces` فيظهر بلا صلة بالأصل
+        # ولا في `replaced_by`، والربط نصّي في الملاحظات وحده.
+        replaces=cheque,
         branch=cheque.branch,
         created_by=user,
         # البديل ورقة أخرى للالتزام نفسه: توزيعه على الفواتير يُنسخ.

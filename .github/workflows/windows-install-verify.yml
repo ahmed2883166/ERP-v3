@@ -102,14 +102,27 @@ jobs:
           # -DatabaseUrl صريح: المثبّت بيقرأ install-answer.ini من جذر البرنامج
           # (-AppRoot)، والملف اللي بنكتبه في build/package/templates ما بيوصلوش
           # فبيوقف بـ«لازم عنوان قاعدة البيانات» — ده اللي حصل في الرن 50361960864.
-          powershell -NoProfile -ExecutionPolicy Bypass -File build/package/templates/install-admrail.ps1 `
+          # المخرج والخطأ يُلتقطان في متغير قبل قراءة كود الخروج: مع
+          # $ErrorActionPreference='Stop' كان أي سطر على stderr من أمر أصلي
+          # بيتحول NativeCommandError ويوقف الخطوة **قبل** ما نوصل لفحص
+          # $LASTEXITCODE، فتضيع رسالة المثبّت الحقيقية — ده اللي حصل في
+          # الرن 50429646803 (شوفنا Traceback بلا جسمه).
+          $ErrorActionPreference = 'Continue'
+          $installLog = & powershell -NoProfile -ExecutionPolicy Bypass -File build/package/templates/install-admrail.ps1 `
             -AppRoot "$env:GITHUB_WORKSPACE" `
             -DatabaseUrl "postgresql://$($env:ERP_DB_USER):$($env:PGPASSWORD)@127.0.0.1:5432/$($env:ERP_DB_NAME)" `
             -CompanyName "Verification Company" `
             -AdminUsername "verify_owner" `
             -AdminEmail "verify_owner@localhost" `
-            -AdminPassword $env:ERP_ADMIN_PASSWORD
-          if ($LASTEXITCODE -ne 0) { Write-Error "install-admrail.ps1 exited $LASTEXITCODE"; exit 1 }
+            -AdminPassword $env:ERP_ADMIN_PASSWORD 2>&1 | Out-String
+          $installExit = $LASTEXITCODE
+          $ErrorActionPreference = 'Stop'
+          Write-Host $installLog
+          if ($installExit -ne 0) {
+            Write-Error "install-admrail.ps1 exited $installExit — آخر ٤٠ سطرًا من مخرج المثبّت:"
+            ($installLog -split "`r?`n" | Select-Object -Last 40) | ForEach-Object { Write-Host $_ }
+            exit 1
+          }
           Write-Host "installer exit code: 0"
 
       - name: Start the app, prove the admin login, then stop it

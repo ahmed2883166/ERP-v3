@@ -124,8 +124,27 @@ class ReverseDispensedInvoiceTests(MedicalBase):
             payload,
             format="json",
         )
-        # العكس يمرّ: تكلفة الدواء مشطوبة سلفًا، فلا شطب ثانٍ ولا رفض للعكس.
+        # العكس يمرّ بلا رفض. (M-076): إعادة الفوترة أعادت تكلفة الدواء إلى
+        # 5000 بعكس قيد الشطب، فعكس الفاتورة الثانية يشطبه من جديد — والقاعدة
+        # الباقية أن التكلفة نفسها لا تبقى مشطوبة مرتين في الوقت نفسه: صافي
+        # الشطب القائم = تكلفة الدواء مرة واحدة.
         self.assertEqual(resp.status_code, 200, resp.content)
-        self.assertEqual(JournalEntry.objects.filter(source_type="medicine_writeoff").count(), 1)
+        writeoff_net = JournalLine.objects.filter(
+            entry__company=self.company,
+            entry__source_type="medicine_writeoff",
+            account__code="5700",
+            entry__status__in=("POSTED", "REVERSED"),
+        ).aggregate(debit=Sum("debit"), credit=Sum("credit"))
+        dispensed_cost = sum(
+            (
+                line.total_cost or Decimal("0")
+                for line in PrescriptionLine.objects.filter(prescription__visit_id=visit["id"], dispensed=True)
+            ),
+            Decimal("0"),
+        )
+        self.assertEqual(
+            (writeoff_net["debit"] or Decimal("0")) - (writeoff_net["credit"] or Decimal("0")),
+            dispensed_cost,
+        )
         self.assertEqual(VisitInvoice.objects.get(pk=reissued["id"]).status, VisitInvoice.Status.REVERSED)
         self.assertEqual(Visit.objects.get(pk=visit["id"]).status, Visit.Status.OPEN)

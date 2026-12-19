@@ -27,7 +27,7 @@ from core.numbering import assert_posting_date_order, document_label
 from core.numbering import assign_number as _assign_number_shared
 from tax.services import assert_period_not_filed
 from retail.tracking import consume_batch_fifo, consume_tracked_stock
-from retail.models import Product
+from retail.models import Product, StockCostLayer
 from retail.costing import (
     assert_stock_not_restored,
     consume_stock_detail,
@@ -1607,16 +1607,6 @@ def post_material_issue(issue_id, *, company, actor=None, branch_scope=None) -> 
         exclude_pk=issue.pk,
     )
     _assign_number_shared(issue, "material_issue_counter", "MI")
-    total_cost, breakdown = consume_stock_detail(
-        company=issue.company,
-        branch=issue.branch,
-        product=issue.product,
-        quantity=issue.quantity,
-        kind="PROJECT_ISSUE",
-        source_type="material_issue",
-        source_id=issue.pk,
-        created_by=actor,
-    )
     # مادة متتبعة: الصرف يمرّ على تشغيلات الفرع غير المنتهية أو سيريالاته
     # المتاحة — لا صرف من تشغيلة منتهية ولا سيريال يبقى متاحًا بعد خروجه.
     # شرائح التشغيلات تُحفظ على الصرفية: المرتجع والعكس يردّان الكمية
@@ -1624,25 +1614,85 @@ def post_material_issue(issue_id, *, company, actor=None, branch_scope=None) -> 
     tracking = issue.product.tracking_mode
     issued_batches = []
     issued_serials = []
+    total_cost = Decimal("0")
+    breakdown = []
     if tracking == Product.TrackingMode.BATCH:
-        issued_batches = [
-            {"batch_id": batch.pk, "quantity": str(taken)}
-            for batch, taken in consume_batch_fifo(
-                company=issue.company,
-                branch=issue.branch,
-                product=issue.product,
-                quantity=issue.quantity,
-                # صرف مواد لمشروع = صرف فعلي: لا يُصرف من تشغيلة منتهية.
-                skip_expired=True,
-            )
-        ]
-    elif tracking == Product.TrackingMode.SERIAL:
-        issued_serials = consume_tracked_stock(
+        # ترتيب الحسم: شرائح التشغيلة **أولًا** (أقدم صلاحية، وبلا منتهية)،
+        # ثم تُستهلك طبقة التكلفة **مقيَّدة بالتشغيلة نفسها**. كان العكس:
+        # التكلفة تُستهلك بلا قيد تشغيلة (FIFO بتاريخ الاستلام، بلا استثناء
+        # المنتهي) والتشغيلة تُحسم بعدها بترتيب آخر — فتخصم الصرفية تكلفة
+        # طبقة تشغيلة منتهية أو تشغيلة أخرى غير المسجَّلة في batch_breakdown.
+        slices = consume_batch_fifo(
             company=issue.company,
             branch=issue.branch,
             product=issue.product,
             quantity=issue.quantity,
+            # صرف مواد لمشروع = صرف فعلي: لا يُصرف من تشغيلة منتهية.
+            skip_expired=True,
         )
+        for batch, taken in slices:
+            # تشغيلة بلا أي طبقة تكلفة (بيانات قديمة: تشغيلة أُنشئت بلا
+            # استلام مقيَّم): تُستهلك طبقات المخزن العامة مع تعليم الشريحة
+            # batch_layers_missing، فلا يمرّ الخلط صامتًا ولا تتعطّل بيانات
+            # قديمة سليمة. أما تشغيلة لها طبقات ولا تكفي فترفض.
+            batch_has_layers = StockCostLayer.objects.filter(
+                company=issue.company, branch=issue.branch, product=issue.product, batch=batch
+            ).exists()
+            slice_cost, slice_breakdown = consume_stock_detail(
+                company=issue.company,
+                branch=issue.branch,
+                product=issue.product,
+                quantity=taken,
+                kind="PROJECT_ISSUE",
+                source_type="material_issue",
+                source_id=issue.pk,
+                created_by=actor,
+                **({} if not batch_has_layers else {"batch": batch}),
+            )
+            total_cost += slice_cost
+            for chunk in slice_breakdown:
+                if not batch_has_layers:
+                    chunk["batch_layers_missing"] = True
+                breakdown.append(chunk)
+            issued_batches.append(
+                {
+                    "batch_id": batch.pk,
+                    "quantity": str(taken),
+                    **({} if batch_has_layers else {"batch_layers_missing": True}),
+                }
+            )
+        # فحص إلزامي: كل شريحة تكلفة يجب أن تخصّ تشغيلة من الشرائح المصروفة،
+        # ومجموع كميات الطبقات = مجموع كميات التشغيلات. لا رجوع صامت لمتوسط
+        # ولا لطبقة تشغيلة أخرى.
+        sliced_batches = {batch.pk for batch, _ in slices}
+        for chunk in breakdown:
+            if chunk.get("batch_layers_missing"):
+                continue
+            if chunk.get("batch_id") not in sliced_batches:
+                raise ValueError(
+                    f"تكلفة صرفية {issue.product.name} جاءت من طبقة تشغيلة غير المصروفة "
+                    f"({chunk.get('batch_id')}) — أُوقفت الصرفية."
+                )
+        if sum(Decimal(chunk["quantity"]) for chunk in breakdown) != issue.quantity:
+            raise ValueError(f"طبقات تكلفة {issue.product.name} لا تساوي كميات التشغيلات المصروفة — أُوقفت الصرفية.")
+    else:
+        total_cost, breakdown = consume_stock_detail(
+            company=issue.company,
+            branch=issue.branch,
+            product=issue.product,
+            quantity=issue.quantity,
+            kind="PROJECT_ISSUE",
+            source_type="material_issue",
+            source_id=issue.pk,
+            created_by=actor,
+        )
+        if tracking == Product.TrackingMode.SERIAL:
+            issued_serials = consume_tracked_stock(
+                company=issue.company,
+                branch=issue.branch,
+                product=issue.product,
+                quantity=issue.quantity,
+            )
     accounts = _accounts(issue.company)
     entry = post_journal(
         company=issue.company,

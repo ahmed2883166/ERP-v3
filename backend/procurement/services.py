@@ -10,6 +10,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from accounting.services import get_account, post_journal, reverse_journal
+from core.posting_dates import assert_not_future
 from audit.services import log_action
 from core.numbering import assign_number, assert_not_before_last_numbered
 from core.services import assert_not_self_approval, next_number
@@ -296,6 +297,14 @@ def compute_landed_allocations(doc) -> list:
     from retail.models import ProductBatch, Stock, StockCostLayer
 
     invoice = doc.purchase_invoice
+    # فرع المستند يجب أن يطابق فرع الفاتورة: البحث عن الرصيد في فرع
+    # آخر لا يجد شيئًا، فيُحسب المتبقي صفرًا وتذهب التكلفة كلها إلى
+    # تكلفة مبيعات (5000) بلا كلمة — بينما البضاعة في فرع الفاتورة.
+    if doc.branch_id != invoice.branch_id:
+        raise ValueError(
+            "فرع مستند التكاليف الإضافية يختلف عن فرع فاتورة الشراء — التكلفة تُحمَّل على مخزون فرع الفاتورة نفسه: "
+            f"المستند في «{doc.branch.name}» والفاتورة في «{invoice.branch.name}»."
+        )
     all_lines = list(invoice.lines.select_related("product", "goods_receipt_line__goods_receipt").all())
     # التكلفة الإضافية (نولون/جمارك/نقل) تُحمَّل على البضاعة وحدها:
     # بند خدمة لا طبقة مخزون له ولا تكلفة مبيعات، فتحميله يرمي نصيبه
@@ -503,20 +512,41 @@ def post_landed_cost(doc, user=None):
         raise ValueError("المستند بلا بنود تكلفة.")
     if doc.total_amount <= 0:
         raise ValueError("إجمالي التكلفة الإضافية يجب أن يكون أكبر من صفر.")
+    # بنود سالبة تُخفي خصومات داخل مستند تكلفة (تكلفة إضافية سالبة
+    # ترفع الربح بلا مستند خصم) — الصافي الموجب لا يكفي مبررًا.
+    negative = doc.cost_lines.filter(amount__lt=0).first()
+    if negative is not None:
+        raise ValueError(
+            f"بند تكلفة «{negative.description or negative.get_kind_display()}» مبلغه سالب — "
+            "التكاليف الإضافية لا تحمل بنودًا سالبة؛ سجّل الخصم في مستنده."
+        )
+    # تاريخ قبل تاريخ الفاتورة يضخّم مخزون فترة لم تكن البضاعة فيها:
+    # القيمة تُقيَّد في تاريخ المستند لا في تاريخ الاستلام.
+    if doc.document_date < doc.purchase_invoice.invoice_date:
+        raise ValueError(
+            f"تاريخ مستند التكاليف ({doc.document_date}) قبل تاريخ فاتورة الشراء "
+            f"({doc.purchase_invoice.invoice_date}) — لا تُحمَّل تكلفة على بضاعة قبل استلامها."
+        )
 
     allocations = compute_landed_allocations(doc)
     inventory_portion = Decimal("0")
     cogs_portion = Decimal("0")
     std_portion = Decimal("0")
+    # نصيب المخزون لكل صنف: القيد يُقيَّد على حساب مخزون الصنف/فئته
+    # (محلّل الحسابات) لا على 1200 الثابت لكل الشركة.
+    inventory_entries = []
     created_allocations = []
     for alloc in allocations:
         method = alloc["method"]
         if method == "STD":
             std_portion += alloc["allocated_amount"]
         else:
-            inventory_portion += (alloc["unit_extra"] * alloc["remaining_quantity"]).quantize(
+            inventory_amount = (alloc["unit_extra"] * alloc["remaining_quantity"]).quantize(
                 CENT, rounding=ROUND_HALF_UP
             )
+            inventory_portion += inventory_amount
+            if inventory_amount:
+                inventory_entries.append((alloc["product"], inventory_amount))
             cogs_portion += (alloc["unit_extra"] * alloc["consumed_quantity"]).quantize(CENT, rounding=ROUND_HALF_UP)
         if method == "FIFO":
             for adj in alloc["layer_adjustments"]:
@@ -603,15 +633,26 @@ def post_landed_cost(doc, user=None):
     if residual != 0:
         if inventory_portion >= cogs_portion and inventory_portion >= std_portion:
             inventory_portion += residual
+            if inventory_entries:
+                index = max(range(len(inventory_entries)), key=lambda i: inventory_entries[i][1])
+                product, value = inventory_entries[index]
+                inventory_entries[index] = (product, value + residual)
         elif cogs_portion >= std_portion:
             cogs_portion += residual
         else:
             std_portion += residual
 
     entry_lines = []
-    if inventory_portion > 0:
-        entry_lines.append(
-            {"account": get_account(doc.company, "1200"), "debit": inventory_portion, "credit": Decimal("0")}
+    if inventory_entries:
+        from retail.accounts import ProductAccountResolver
+
+        entry_lines.extend(
+            ProductAccountResolver(doc.company).lines(
+                inventory_entries,
+                field="inventory_account",
+                side="debit",
+                branch=doc.branch,
+            )
         )
     if cogs_portion > 0:
         entry_lines.append({"account": get_account(doc.company, "5000"), "debit": cogs_portion, "credit": Decimal("0")})
@@ -802,6 +843,9 @@ def post_customer_refund(ref, user=None):
     ref._state.fields_cache.clear()
     if ref.status != ref.Status.DRAFT:
         raise ValueError("الاسترداد ليس في حالة مسودة.")
+    # تاريخ مستقبلي مرفوض: مستند مالي بتاريخ لم يأت بعد يقدّم حركة خزينة
+    # وقيدًا على تاريخ لا وجود له (نفس حارس بقية المستندات).
+    assert_not_future(ref.refund_date, label="تاريخ استرداد العميل")
     # رقم الاسترداد عند الترحيل، وترحيل بتاريخ أقدم من آخر استرداد مرحّل مرفوض.
     assert_not_before_last_numbered(
         ref.company,
@@ -897,6 +941,9 @@ def post_supplier_refund(ref, user=None):
     ref._state.fields_cache.clear()
     if ref.status != ref.Status.DRAFT:
         raise ValueError("الاسترداد ليس في حالة مسودة.")
+    # تاريخ مستقبلي مرفوض: مستند مالي بتاريخ لم يأت بعد يقدّم حركة خزينة
+    # وقيدًا على تاريخ لا وجود له (نفس حارس بقية المستندات).
+    assert_not_future(ref.refund_date, label="تاريخ استرداد المورّد")
     # رقم الاسترداد عند الترحيل، وترحيل بتاريخ أقدم من آخر استرداد مرحّل مرفوض.
     assert_not_before_last_numbered(
         ref.company,

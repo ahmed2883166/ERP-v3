@@ -25,6 +25,7 @@ from .serializers import (
     ChequeClearSerializer,
     ChequeCreateSerializer,
     ChequeDepositSerializer,
+    ChequeReverseClearanceSerializer,
     ChequeSerializer,
     ChequeUpdateSerializer,
 )
@@ -35,6 +36,7 @@ from .services import (
     create_cheque,
     deposit_cheque,
     due_cheques,
+    reverse_cheque_clearance,
     refresh_due_cheques,
 )
 from django.db import transaction
@@ -96,6 +98,7 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
         "deposit": ("cheques", "edit"),
         "clear": ("cheques", "post"),
         "bounce": ("cheques", "reverse"),
+        "reverse_clearance": ("cheques", "reverse"),
         # CHQ-02: إلغاء الشيك يعكس أثره المحاسبي، فيحتاج صلاحية العكس لا التعديل.
         "cancel": ("cheques", "reverse"),
     }
@@ -250,6 +253,22 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
             active_branch=self.get_active_branch(),
             reason=data["reason"],
             bounce_date=data.get("bounce_date"),
+        )
+        return Response(ChequeSerializer(cheque).data)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def reverse_clearance(self, request, pk=None):
+        """عكس تحصيل شيك محصَّل لتصحيح خطأ — بلا تسجيل ارتداد."""
+        cheque = self.get_object()
+        data = _validated(ChequeReverseClearanceSerializer, request)
+        cheque = reverse_cheque_clearance(
+            cheque,
+            user=request.user,
+            active_branch=self.get_active_branch(),
+            reason=data["reason"],
+            restore_status=data.get("restore_status") or None,
+            action_date=data.get("action_date"),
         )
         return Response(ChequeSerializer(cheque).data)
 

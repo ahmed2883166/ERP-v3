@@ -10,6 +10,8 @@
 """
 
 import calendar
+import logging
+import traceback
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 
@@ -42,6 +44,8 @@ from .models import (
 )
 
 ZERO = Decimal("0")
+
+logger = logging.getLogger(__name__)
 
 
 ACCRUED_EXPENSE_ROOT = "2120"
@@ -226,6 +230,10 @@ def record_accrual(
         raise ValidationError("بيان الاستحقاق مطلوب.")
     _validate_expense_account(company, expense_account)
     record_date = _as_date(record_date, "تاريخ تسجيل الاستحقاق")
+    # تاريخ تسجيل مستقبلي يُرحّل مصروفًا لم يقع: قيد بتاريخ لم يأتِ بعد،
+    # ويظهر في أعمار الديون وتنبيهات التأخر قبل أوانه (نفس قاعدة الفواتير).
+    if record_date > timezone.localdate():
+        raise ValidationError("تاريخ تسجيل الاستحقاق لا يمكن أن يكون في المستقبل.")
     if not _date_is_in_open_period(company, record_date):
         raise ValidationError(
             f"تاريخ تسجيل الاستحقاق ({fmt_date_ar(record_date)}) خارج فترة محاسبية مفتوحة — سجّل الاستحقاق بتاريخ تغطيه فترة مفتوحة."
@@ -291,6 +299,12 @@ def pay_accrual(accrual, *, treasury_account, amount, payment_date, created_by=N
     payment_date = _as_date(payment_date, "تاريخ الدفع")
     if payment_date > timezone.localdate():
         raise ValidationError("تاريخ الدفع لا يمكن أن يكون في المستقبل.")
+    # دفع قبل تسجيل الاستحقاق يسبق الحركة التي أنشأته: الخزينة تخرج قبل
+    # أن يُثبت الالتزام، ويصير رصيد 2120 مدينًا في تاريخ الدفع.
+    if payment_date < locked.record_date:
+        raise ValidationError(
+            f"تاريخ الدفع ({fmt_date_ar(payment_date)}) لا يمكن أن يسبق تاريخ تسجيل الاستحقاق ({fmt_date_ar(locked.record_date)})."
+        )
     _validate_treasury_account(locked.company, treasury_account)
     _assert_treasury_branch(treasury_account, branch)
     remaining = locked.remaining_balance
@@ -669,6 +683,21 @@ def run_amortization(company, year, month, user=None, *, branch=None):
                 total_amount += row.amount
         except ValidationError as exc:
             errors.append({"prepayment": prep.id, "error": str(exc)})
+        except Exception as exc:  # noqa: BLE001 — تشغيل جماعي: الخطأ يُسجَّل ولا يُسقط الباقي
+            # كان الاستثناء غير المتوقع (تصادم قيد فريد، خطأ خزينة، أي خلل)
+            # يخرج من الحلقة بعد أن رُحّل ما قبلَه: ترحيل جزئي بلا تقرير
+            # وبلا أثر في الرد. الكتلة الذرية للعنصر تُرجع قيده، والخطأ
+            # يُعاد في errors ليُعالج ويُعاد التشغيل.
+            # الخلل البرمجي لا يُدفن كسطر «error» في دفعة ناجحة: يُسجَّل
+            # كاملًا (traceback) في الرد وفي السجل، ويُعاد التشغيل بعده.
+            logger.exception("فشل استهلاك مصروف مقدم %s لشهر %s-%02d", prep.id, year, month)
+            errors.append(
+                {
+                    "prepayment": prep.id,
+                    "error": str(exc) or exc.__class__.__name__,
+                    "traceback": traceback.format_exc(),
+                }
+            )
     return {
         "year": year,
         "month": month,

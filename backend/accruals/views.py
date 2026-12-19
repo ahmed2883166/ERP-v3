@@ -33,6 +33,7 @@ from .serializers import (
     AmortizeMonthSerializer,
     PrepaymentCreateSerializer,
     PrepaymentSerializer,
+    PrepaymentTerminateSerializer,
 )
 from .services import (
     accrual_installment_rows,
@@ -48,6 +49,7 @@ from .services import (
     reverse_prepayment,
     run_amortization,
     set_accrual_installments,
+    terminate_prepayment,
 )
 
 READ = ("accruals", "view")
@@ -251,6 +253,7 @@ class PrepaymentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
         "reconciliation": READ,
         "aging": READ,
         "reverse": ("accruals", "reverse"),
+        "terminate": ("accruals", "post"),
     }
 
     def get_queryset(self):
@@ -314,6 +317,9 @@ class PrepaymentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
             currency=data.get("currency"),
             proration_start_date=data.get("proration_start_date"),
             idempotency_key=key,
+            cost_center=data.get("cost_center"),
+            tax_amount=data.get("tax_amount") or 0,
+            tax_account=data.get("tax_account"),
         )
 
     @_service_error
@@ -372,6 +378,28 @@ class PrepaymentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
                 status=status.HTTP_403_FORBIDDEN,
             )
         return Response(prepayments_aging(company))
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def terminate(self, request, pk=None):
+        """إنهاء مبكر: رد ما ردّه المورّد + شطب المتبقي على حساب المصروف.
+
+        الجسم: {"termination_date": "2026-12-20", "refund_amount": 4000,
+        "treasury_account": 3, "write_off": true, "reason": "..."}.
+        """
+        prep = self.get_object()
+        data = _validated(PrepaymentTerminateSerializer, request)
+        prep = terminate_prepayment(
+            prep.pk,
+            termination_date=data["termination_date"],
+            refund_amount=data.get("refund_amount") or 0,
+            treasury_account=data.get("treasury_account"),
+            write_off=data.get("write_off", True),
+            reason=data.get("reason") or "",
+            actor=request.user,
+            branch=branch_from_request(request),
+        )
+        return Response(self.get_serializer(prep).data)
 
     @action(detail=True, methods=["post"])
     def reverse(self, request, pk=None):

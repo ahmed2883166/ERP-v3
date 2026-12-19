@@ -153,6 +153,9 @@ class PrepaymentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
             "ledger_account_code",
             "ledger_account_name",
             "total_amount",
+            "tax_amount",
+            "tax_account",
+            "cost_center",
             "months",
             "start_month",
             "proration_start_date",
@@ -261,6 +264,15 @@ class PrepaymentCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Se
     # المورّد والعملة اختياريان: بلا عملة = عملة الشركة.
     supplier = serializers.PrimaryKeyRelatedField(queryset=Supplier.objects.all(), required=False, allow_null=True)
     currency = serializers.PrimaryKeyRelatedField(queryset=Currency.objects.all(), required=False, allow_null=True)
+    # مركز التكلفة (M-007): بُعد تحليلي على سطر المصروف في الاستهلاك والشطب.
+    cost_center = serializers.PrimaryKeyRelatedField(queryset=CostCenter.objects.all(), required=False, allow_null=True)
+    # ضريبة المدخلات المدفوعة مع المقدم: تُقيَّد على حساب الضريبة لا على 1300.
+    tax_amount = serializers.DecimalField(
+        max_digits=15, decimal_places=2, min_value=Decimal("0"), required=False, default=Decimal("0")
+    )
+    tax_account = serializers.PrimaryKeyRelatedField(
+        queryset=ChartOfAccount.objects.all(), required=False, allow_null=True
+    )
     # العمود decimal(15,2): max_digits=18 كان يمرّر مبالغ تتجاوز سعة العمود
     # فتصل لقاعدة البيانات وتخرج 500 بدل رسالة تحقق.
     total_amount = serializers.DecimalField(
@@ -274,6 +286,20 @@ class PrepaymentCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Se
     proration_start_date = serializers.DateField(required=False, allow_null=True)
     description = serializers.CharField(required=False, allow_blank=True, allow_null=True, default="", max_length=1000)
     record_date = BlankableDateField()
+
+
+class PrepaymentTerminateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """إنهاء مبكر لمقدم: تاريخ الإنهاء + ما ردّه المورّد (اختياري) + شطب المتبقي."""
+
+    termination_date = serializers.DateField()
+    refund_amount = serializers.DecimalField(
+        max_digits=15, decimal_places=2, min_value=Decimal("0"), required=False, default=Decimal("0")
+    )
+    treasury_account = serializers.PrimaryKeyRelatedField(
+        queryset=TreasuryAccount.objects.all(), required=False, allow_null=True
+    )
+    write_off = serializers.BooleanField(required=False, default=True)
+    reason = serializers.CharField(required=False, allow_blank=True, allow_null=True, default="", max_length=500)
 
 
 class AmortizeMonthSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):

@@ -79,10 +79,12 @@ class PrepaymentProrationTests(AccrualsTestBase):
         self.assertEqual(sum(amounts), Decimal("0.12"))
         self.assertTrue(all(a >= 0 for a in amounts))
 
-    def test_displayed_monthly_amount_is_the_prorated_first_month(self):
+    def test_first_amount_is_prorated_while_monthly_stays_flat(self):
+        """`monthly_amount` تبقى القسط المستوي (حساب)، و`first_amount` للعرض."""
         resp = self._record(proration_start_date="2025-01-16")
         self.assertEqual(resp.status_code, 201, resp.content)
-        self.assertEqual(Decimal(resp.data["monthly_amount"]), Decimal("516.13"))
+        self.assertEqual(Decimal(resp.data["first_amount"]), Decimal("516.13"))
+        self.assertEqual(Decimal(resp.data["monthly_amount"]), Decimal("1000.00"))
 
     def test_proration_date_outside_start_month_is_rejected(self):
         bad = self._record(proration_start_date="2025-03-05")

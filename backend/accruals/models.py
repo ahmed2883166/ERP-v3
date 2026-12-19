@@ -304,15 +304,19 @@ class Prepayment(models.Model):
 
     @property
     def monthly_amount(self) -> Decimal:
-        """قسط الشهر المعروض: أول شهر فعلي (المتناسب) وإلا القسط المستوي.
+        """قسط الشهر المستوي — يبقى بمعناه الحسابي (total ÷ months).
 
-        العرض كان يعرض total/months دائمًا، فمقدم متناسب يقول في العنوان
-        «القسط 1,000» وأول شهر يُستهلك فعلًا 516.13 — رقم مضلّل.
+        لا يُخلط بالشهر الأول المتناسب: ``amount_for_index`` تعتمد عليه
+        كقسط، فتحويله لرقم متناسب يغيّر حسابًا في مكان آخر بصمت. العرض
+        يستخدم ``first_amount``.
         """
-        first = self.prorated_first_amount
-        if first is not None:
-            return first
         return _q(self.total_amount / Decimal(self.months))
+
+    @property
+    def first_amount(self) -> Decimal:
+        """مبلغ الشهر الأول فعليًا (المتناسب إن طُلب، وإلا القسط المستوي) — للعرض."""
+        first = self.prorated_first_amount
+        return first if first is not None else self.monthly_amount
 
     @property
     def prorated_first_amount(self):

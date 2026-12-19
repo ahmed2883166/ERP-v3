@@ -128,6 +128,7 @@ class PrepaymentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
     expense_account_code = serializers.CharField(source="expense_account.code", read_only=True)
     expense_account_name = serializers.CharField(source="expense_account.name_ar", read_only=True)
     monthly_amount = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
+    first_amount = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
     amortized_amount = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
     remaining_balance = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
     months_amortized = serializers.IntegerField(read_only=True)
@@ -164,6 +165,7 @@ class PrepaymentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
             "record_transaction",
             "status",
             "monthly_amount",
+            "first_amount",
             "amortized_amount",
             "remaining_balance",
             "months_amortized",

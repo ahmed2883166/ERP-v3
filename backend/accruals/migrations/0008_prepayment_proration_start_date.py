@@ -4,15 +4,14 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('accruals', '0007_prepayment_currency_prepayment_supplier'),
+        ("accruals", "0007_prepayment_currency_prepayment_supplier"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='prepayment',
-            name='proration_start_date',
-            field=models.DateField(blank=True, null=True, verbose_name='بداية التناسب بالأيام (اختياري)'),
+            model_name="prepayment",
+            name="proration_start_date",
+            field=models.DateField(blank=True, null=True, verbose_name="بداية التناسب بالأيام (اختياري)"),
         ),
     ]

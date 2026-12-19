@@ -51,6 +51,7 @@ from .models import (
     MaterialIssue,
     MaterialIssueReturn,
     MaterialLoss,
+    ProjectResourceCost,
     ProgressBilling,
     Project,
     RetentionRelease,
@@ -73,6 +74,7 @@ from .serializers import (
     MaterialIssueReturnSerializer,
     MaterialIssueSerializer,
     MaterialLossSerializer,
+    ProjectResourceCostSerializer,
     ProgressBillingSerializer,
     ProjectSerializer,
     RetentionReleaseSerializer,
@@ -96,6 +98,7 @@ from .services import (
     create_subcontractor_payment,
     post_material_issue,
     post_material_loss,
+    post_project_resource_cost,
     project_cost_report,
     release_retention,
     release_subcontractor_retention,
@@ -104,6 +107,7 @@ from .services import (
     reverse_direct_expense,
     reverse_material_issue,
     reverse_material_loss,
+    reverse_project_resource_cost,
     reverse_retention_release,
     reverse_subcontractor_payment,
     submit_billing,
@@ -972,6 +976,72 @@ class MaterialIssueViewSet(
         body["remaining_quantity"] = str(issue.remaining_quantity)
         body["returned_quantity"] = str(issue.returned_quantity)
         return Response(body, status=status.HTTP_201_CREATED)
+
+
+class ProjectResourceCostViewSet(
+    DocumentHistoryMixin, AuditLogMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet
+):
+    """تكاليف العمالة والمعدات على المشاريع (M-024/ب)."""
+
+    audit_resource_type = "project_resource_cost"
+    history_resource_type = "project_resource_cost"
+    queryset = ProjectResourceCost.objects.select_related(
+        "project", "branch", "treasury_account", "cost_center", "company"
+    ).all()
+    serializer_class = ProjectResourceCostSerializer
+    permission_map = {
+        "list": C_READ,
+        "retrieve": C_READ,
+        "history": C_READ,
+        "create": ("contracting", "create"),
+        "update": ("contracting", "edit"),
+        "partial_update": ("contracting", "edit"),
+        "destroy": ("contracting", "delete"),
+        "post": ("contracting", "post"),
+        "reverse": ("contracting", "reverse"),
+    }
+
+    def get_queryset(self):
+        return self.apply_branch_filter(super().get_queryset())
+
+    def perform_create(self, serializer):
+        project = serializer.validated_data["project"]
+        if "branch" not in serializer.validated_data and project.branch_id is not None:
+            serializer.validated_data["branch"] = project.branch
+        fill_branch(serializer, self)
+        branch = serializer.validated_data["branch"]
+        if project.branch_id is not None and project.branch_id != branch.pk:
+            raise DRFValidationError({"project": "المشروع تابع لفرع آخر غير فرع التكلفة."})
+        serializer.save(company=self.get_company())
+        self.log_audit("create", serializer.instance)
+
+    def perform_destroy(self, instance):
+        if instance.status != ProjectResourceCost.Status.DRAFT:
+            raise DRFValidationError("لا يمكن حذف تكلفة مرحّلة — اعكسها بحركة عكسية.")
+        self.log_audit("delete", instance)
+        instance.delete()
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def post(self, request, pk=None):
+        cost = post_project_resource_cost(
+            self.get_object().pk,
+            company=self.get_company(),
+            actor=request.user,
+            branch_scope=write_branch_from_request(request),
+        )
+        return Response(self.get_serializer(cost).data)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        cost = reverse_project_resource_cost(
+            self.get_object().pk,
+            company=self.get_company(),
+            actor=request.user,
+            branch_scope=write_branch_from_request(request),
+        )
+        return Response(self.get_serializer(cost).data)
 
 
 class MaterialLossViewSet(

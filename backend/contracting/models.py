@@ -1009,6 +1009,97 @@ class MaterialIssueReturn(NumberedDocumentMixin, models.Model):
         return f"{self.display_number} — {self.product.name} × {self.quantity}"
 
 
+class ProjectResourceCost(NumberedDocumentMixin, models.Model):
+    """تكلفة عمالة أو معدات على مشروع — ساعات × سعر (M-024/ب).
+
+    قبل هذا المستند كانت تكلفة المشروع تعرف المواد والمصروف المباشر
+    ومقاولي الباطن فقط؛ العمالة والمعدات كانت تُدفع من الخزينة كمصروف
+    عام بلا مشروع ولا تفصيل. هنا التكلفة مهيكلة: نوع (عمالة/معدات)،
+    بيان المورد، الساعات، سعر الساعة، وتاريخ، ومركز تكلفة اختياري.
+    """
+
+    class Kind(models.TextChoices):
+        LABOR = "LABOR", "عمالة"
+        EQUIPMENT = "EQUIPMENT", "معدات"
+
+    class Status(models.TextChoices):
+        DRAFT = "DRAFT", "مسودة"
+        POSTED = "POSTED", "مرحّل"
+        REVERSED = "REVERSED", "معكوس"
+
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة", related_name="project_resource_costs"
+    )
+    branch = models.ForeignKey(
+        "core.Branch", on_delete=models.CASCADE, verbose_name="الفرع", related_name="project_resource_costs"
+    )
+    project = models.ForeignKey(
+        Project, on_delete=models.CASCADE, verbose_name="المشروع", related_name="resource_costs"
+    )
+    kind = models.CharField("النوع", max_length=12, choices=Kind.choices, default=Kind.LABOR)
+    description = models.CharField("البيان", max_length=500)
+    hours = models.DecimalField("الساعات", max_digits=12, decimal_places=2, default=Decimal("0"))
+    rate = models.DecimalField("سعر الساعة", max_digits=15, decimal_places=4, default=Decimal("0"))
+    amount = models.DecimalField("الإجمالي", max_digits=15, decimal_places=2, default=Decimal("0"))
+    cost_date = models.DateField("التاريخ")
+    cost_center = models.ForeignKey(
+        "cost_centers.CostCenter",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="مركز التكلفة",
+        related_name="project_resource_costs",
+    )
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount",
+        on_delete=models.PROTECT,
+        verbose_name="حساب الخزينة",
+        related_name="project_resource_costs",
+    )
+    treasury_transaction = models.ForeignKey(
+        "treasury.TreasuryTransaction",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="حركة الخزينة",
+        related_name="project_resource_costs",
+    )
+    reversal_transaction = models.ForeignKey(
+        "treasury.TreasuryTransaction",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="حركة العكس",
+        related_name="project_resource_cost_reversals",
+    )
+    number = models.CharField("رقم المستند", max_length=64, blank=True, default="")
+    notes = models.TextField("ملاحظات", blank=True)
+    status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.DRAFT)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أنشأه",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "تكلفة عمالة/معدات"
+        verbose_name_plural = "تكاليف العمالة والمعدات"
+        ordering = ["-cost_date", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "number"],
+                condition=~models.Q(number=""),
+                name="uniq_project_resource_cost_company_number",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.get_kind_display()} — {self.description} — {self.amount}"
+
+
 class MaterialLoss(NumberedDocumentMixin, models.Model):
     """إتلاف أو فاقد مواد — خروج مخزون بتكلفته بسبب مصنَّف (M-024).
 

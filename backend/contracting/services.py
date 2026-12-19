@@ -77,6 +77,7 @@ from .models import (
     MaterialIssue,
     MaterialIssueReturn,
     MaterialLoss,
+    ProjectResourceCost,
     ProgressBilling,
     RetentionRelease,
     SubcontractorCertificate,
@@ -2588,6 +2589,123 @@ def reverse_material_loss(loss_id, *, company, actor=None, branch_scope=None) ->
 
 
 # ---------------------------------------------------------------------------
+# تكاليف العمالة والمعدات (M-024/ب)
+# ---------------------------------------------------------------------------
+
+
+@transaction.atomic
+@audited(
+    action="post",
+    resource_type="project_resource_cost",
+    document=ProjectResourceCost,
+    source="cost_id",
+    fields=("number", "branch", "project", "kind", "description", "hours", "rate", "amount", "cost_date", "status"),
+    label_field="number",
+)
+def post_project_resource_cost(cost_id, *, company, actor=None, branch_scope=None) -> ProjectResourceCost:
+    """ترحيل تكلفة عمالة/معدات: مدين 6300 / دائن الخزينة.
+
+    الساعات × السعر = الإجمالي، ويُحفظ على المستند قبل الصرف فلا يتغير
+    المبلغ بعد الترحيل.
+    """
+    cost = (
+        ProjectResourceCost.objects.select_for_update(of=("self",))
+        .select_related("company", "branch", "project", "treasury_account")
+        .get(pk=cost_id, company=company)
+    )
+    _require_company(company, cost.project, "مشروع التكلفة")
+    _require_company(company, cost.branch, "فرع التكلفة")
+    _require_company(company, cost.treasury_account, "حساب خزينة التكلفة")
+    _require_branch_scope(cost.branch, branch_scope, "تكلفة العمالة/المعدات")
+    _require_project_branch(cost.branch, cost.project, "فرع التكلفة")
+    _require_treasury_branch(cost.treasury_account, cost.branch, "حساب خزينة التكلفة")
+    if cost.status != ProjectResourceCost.Status.DRAFT:
+        raise ValueError("لا يمكن ترحيل تكلفة ليست مسودة.")
+    if cost.hours is None or cost.hours <= 0:
+        raise ValueError("الساعات يجب أن تكون أكبر من صفر.")
+    if cost.rate is None or cost.rate < 0:
+        raise ValueError("سعر الساعة لا يكون سالبًا.")
+    amount = _money(cost.hours * cost.rate)
+    if amount <= 0:
+        raise ValueError("إجمالي التكلفة يجب أن يكون أكبر من صفر.")
+    cost.cost_date = assert_not_future(cost.cost_date, label="تاريخ تكلفة العمالة/المعدات", today=clock_today())
+    assert_posting_date_order(
+        company,
+        ProjectResourceCost,
+        "cost_date",
+        cost.cost_date,
+        posted_q=Q(status=ProjectResourceCost.Status.POSTED),
+        label="تكلفة عمالة/معدات",
+        exclude_pk=cost.pk,
+    )
+    assert_project_budget_allows(company, cost.project, amount, actor=actor, label=cost.get_kind_display())
+    _assign_number_shared(cost, "project_resource_cost", "PRC")
+    expense_account = get_or_create_account(company, "6300")
+    txn = post_treasury_transaction(
+        company=company,
+        treasury_account=cost.treasury_account,
+        kind="PAYMENT",
+        amount=amount,
+        transaction_date=cost.cost_date,
+        description=f"{cost.get_kind_display()} — مشروع {cost.project.name}: {cost.description}",
+        counterpart_lines=[
+            {
+                "account": expense_account,
+                "debit": amount,
+                "credit": Decimal("0"),
+                **({"cost_center": cost.cost_center} if cost.cost_center_id else {}),
+            }
+        ],
+        created_by=actor,
+        branch=cost.branch,
+    )
+    cost.amount = amount
+    cost.treasury_transaction = txn
+    cost.status = ProjectResourceCost.Status.POSTED
+    cost.save(update_fields=("number", "amount", "treasury_transaction", "status", "cost_date"))
+    return cost
+
+
+@transaction.atomic
+@audited(
+    action="reverse",
+    resource_type="project_resource_cost",
+    document=ProjectResourceCost,
+    source="cost_id",
+    fields=("number", "branch", "project", "kind", "description", "hours", "rate", "amount", "cost_date", "status"),
+    label_field="number",
+)
+def reverse_project_resource_cost(cost_id, *, company, actor=None, branch_scope=None) -> ProjectResourceCost:
+    """عكس تكلفة عمالة/معدات: حركة خزينة عكسية (قبض) مقابل 6300."""
+    cost = (
+        ProjectResourceCost.objects.select_for_update(of=("self",))
+        .select_related("company", "branch", "project", "treasury_account")
+        .get(pk=cost_id, company=company)
+    )
+    _require_branch_scope(cost.branch, branch_scope, "تكلفة العمالة/المعدات")
+    if cost.status != ProjectResourceCost.Status.POSTED:
+        raise ValueError("لا توجد تكلفة مرحّلة لعكسها.")
+    txn = cost.treasury_transaction
+    if txn is None or txn.journal_entry.status != "POSTED":
+        raise ValueError("التكلفة مرتبطة بقيد غير مرحّل؛ راجع المستندات.")
+    counter = post_treasury_transaction(
+        company=cost.company,
+        treasury_account=cost.treasury_account,
+        kind=TreasuryTransaction.Kind.RECEIPT,
+        amount=cost.amount,
+        transaction_date=max(clock_today(), cost.cost_date),
+        description=f"عكس {cost.get_kind_display()} {document_label(cost)}",
+        counterpart_account=get_or_create_account(cost.company, "6300"),
+        created_by=actor,
+        branch=cost.branch,
+    )
+    cost.reversal_transaction = counter
+    cost.status = ProjectResourceCost.Status.REVERSED
+    cost.save(update_fields=("reversal_transaction", "status"))
+    return cost
+
+
+# ---------------------------------------------------------------------------
 # تقرير تكلفة المشروع
 # ---------------------------------------------------------------------------
 
@@ -2664,7 +2782,17 @@ def project_cost_report(project) -> dict:
         certificate__isnull=True,
     ).aggregate(cash=Sum("amount"), held=Sum("retention_held"))
     subcontractor = _money(certified) + _money((unlinked["cash"] or Decimal("0")) + (unlinked["held"] or Decimal("0")))
-    total_cost = _money(materials + direct + subcontractor)
+    # M-024/ب: العمالة والمعدات المرحّلة صارت بنود تكلفة مهيكلة على المشروع.
+    resource_costs = ProjectResourceCost.objects.filter(
+        project=project,
+        status=ProjectResourceCost.Status.POSTED,
+    ).aggregate(
+        labor=Sum("amount", filter=Q(kind=ProjectResourceCost.Kind.LABOR)),
+        equipment=Sum("amount", filter=Q(kind=ProjectResourceCost.Kind.EQUIPMENT)),
+    )
+    labor_cost = _money(resource_costs["labor"] or Decimal("0"))
+    equipment_cost = _money(resource_costs["equipment"] or Decimal("0"))
+    total_cost = _money(materials + direct + subcontractor + labor_cost + equipment_cost)
     gross_profit = _money(revenue - total_cost)
     profit_after_adjustments = _money(gross_profit + adjustments_net)
     margin = _money(gross_profit * Decimal("100") / revenue if revenue > 0 else Decimal("0"))
@@ -2695,6 +2823,8 @@ def project_cost_report(project) -> dict:
         "materials_cost": _money(materials),
         "direct_expenses": _money(direct),
         "subcontractor_cost": _money(subcontractor),
+        "labor_cost": labor_cost,
+        "equipment_cost": equipment_cost,
         "subcontractor_certified": _money(certified),
         "total_cost": total_cost,
         "gross_profit": gross_profit,

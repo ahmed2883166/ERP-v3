@@ -19,6 +19,7 @@ from .models import (
     MaterialIssue,
     MaterialIssueReturn,
     MaterialLoss,
+    ProjectResourceCost,
     ProgressBilling,
     Project,
     RetentionRelease,
@@ -955,6 +956,56 @@ class MaterialIssueSerializer(
                     old = getattr(self.instance, field)
                     if getattr(new, "pk", new) != getattr(old, "pk", old):
                         raise serializers.ValidationError({field: f"لا يمكن تغيير {label} لصرفية مرحّلة — اعكسها أولًا."})
+        return attrs
+
+
+class ProjectResourceCostSerializer(DisplayNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    """تكلفة عمالة/معدات على مشروع — الإنشاء مسودة، والترحيل عبر الخدمة (M-024/ب)."""
+
+    project_name = serializers.CharField(source="project.name", read_only=True)
+    kind_display = serializers.CharField(source="get_kind_display", read_only=True)
+
+    class Meta:
+        model = ProjectResourceCost
+        fields = [
+            "id",
+            "company",
+            "branch",
+            "project",
+            "project_name",
+            "kind",
+            "kind_display",
+            "description",
+            "hours",
+            "rate",
+            "amount",
+            "cost_date",
+            "cost_center",
+            "treasury_account",
+            "treasury_transaction",
+            "reversal_transaction",
+            "number",
+            "notes",
+            "status",
+            "created_at",
+        ]
+        read_only_fields = [
+            "company",
+            "number",
+            "amount",
+            "treasury_transaction",
+            "reversal_transaction",
+            "status",
+            "created_at",
+        ]
+
+    def validate(self, attrs):
+        hours = attrs.get("hours", getattr(self.instance, "hours", None))
+        rate = attrs.get("rate", getattr(self.instance, "rate", None))
+        if hours is not None and hours <= 0:
+            raise serializers.ValidationError({"hours": "الساعات يجب أن تكون أكبر من صفر."})
+        if rate is not None and rate < 0:
+            raise serializers.ValidationError({"rate": "سعر الساعة لا يكون سالبًا."})
         return attrs
 
 

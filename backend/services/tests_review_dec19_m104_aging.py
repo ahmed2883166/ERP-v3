@@ -31,9 +31,7 @@ class ServiceAgingAndPeriodFilterTests(ServicesBase):
     def test_service_aging_buckets_by_due_date(self):
         invoice, _order = self._posted_service_invoice("500")
         # استحقاق متأخر ٤٥ يومًا: الشريحة ٣١-٦٠.
-        SalesInvoice.objects.filter(pk=invoice.pk).update(
-            due_date=self.today - datetime.timedelta(days=45)
-        )
+        SalesInvoice.objects.filter(pk=invoice.pk).update(due_date=self.today - datetime.timedelta(days=45))
         report = self.client.get("/api/services/reports/")
         self.assertEqual(report.status_code, 200, report.content)
         aging = report.data["aging"]

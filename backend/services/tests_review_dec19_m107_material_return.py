@@ -20,7 +20,9 @@ class MaterialReturnTests(ServicesBase):
         self.product = self.make_product(quantity="10", cost="50", sale="80")
         self.order = self.make_order(amount="500", tax_rate="0")
         self.material = self.add_material(self.order["id"], self.product, quantity="2")
-        self.client.post(f"/api/services/orders/{self.order['id']}/assign/", {"technician": self.technician.pk}, format="json")
+        self.client.post(
+            f"/api/services/orders/{self.order['id']}/assign/", {"technician": self.technician.pk}, format="json"
+        )
         self.client.post(f"/api/services/orders/{self.order['id']}/start/", {}, format="json")
         self.client.post(f"/api/services/orders/{self.order['id']}/consume-materials/", {}, format="json")
         self.stock = Stock.objects.get(
@@ -32,9 +34,7 @@ class MaterialReturnTests(ServicesBase):
         payload = {"material": (material or self.material)["id"]}
         if quantity is not None:
             payload["quantity"] = quantity
-        return self.client.post(
-            f"/api/services/orders/{self.order['id']}/return-material/", payload, format="json"
-        )
+        return self.client.post(f"/api/services/orders/{self.order['id']}/return-material/", payload, format="json")
 
     def test_full_return_restores_stock_and_reverses_journal(self):
         resp = self._return()

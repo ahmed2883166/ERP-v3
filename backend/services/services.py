@@ -1300,9 +1300,7 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
     aging_total = sum(aging_buckets.values(), Decimal("0"))
     aging = {
         "as_of": str(today),
-        "buckets": [
-            {"bucket": key, "amount": str(_money(value))} for key, value in aging_buckets.items()
-        ],
+        "buckets": [{"bucket": key, "amount": str(_money(value))} for key, value in aging_buckets.items()],
         "total": str(_money(aging_total)),
         "invoices": aging_rows,
     }

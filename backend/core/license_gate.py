@@ -5,6 +5,18 @@
 آخر — أمر يدوي، خدمة، Docker، أو ملف تشغيل عُدّل — فكل طلب يُرد بخطأ 503
 برسالة عربية واضحة، فلا تصل الشاشات ولا البيانات.
 
+**قرار أحمد (١٧ ديسمبر ٢٠٢٦): بيانات العميل لا تُحبس مقابل فلوس.**
+لذلك الترخيص المنتهي أو المفقود لا يرفض كل شيء: يتحوّل البرنامج إلى **وضع
+القراءة فقط**:
+
+  * القراءة مسموحة: كل شاشات العرض والتقارير.
+  * الكتابة مقفولة: أي إنشاء أو تعديل أو حذف يُردّ ٤٠٣ برسالة عربية تشرح
+    السبب، وكود `license_read_only`.
+  * النسخ الاحتياطي والاسترجاع والتصدير وتركيب ترخيص جديد والدخول مسموحة
+    دائمًا، فبيانات العميل تخرج معه في أي حال.
+  * الترخيص التالف أو الموقّع بمفتاح آخر أو المرتبط بجهاز آخر ليس «انتهاءً»:
+    يبقى رفضًا كاملًا (٥٠٣)، لأنه عبث أو ملف من جهاز آخر لا انتهاء صلاحية.
+
 ما لا تتأثر به البوابة (مقصود):
   * أوامر الإدارة: `migrate` و`collectstatic` و`license_check` وغيرها تعمل
     قبل الخادم ولا تمر على الطلبات، فتبقى كما هي حتى يُرخّص النظام.
@@ -36,6 +48,19 @@ from . import license_key, licensing
 _logger = logging.getLogger("erp.licensing")
 
 DEFAULT_CACHE_SECONDS = 60
+
+# أسباب تعني «الترخيص انتهى أو لم يُركَّب» — وضع القراءة فقط.
+READ_ONLY_REASONS = frozenset({"expired", "missing"})
+
+# مسارات تعمل بكل الطرق في وضع القراءة فقط: النسخ والاسترجاع والتصدير
+# (بيانات العميل تخرج معه)، تركيب ترخيص جديد، والدخول.
+_ALWAYS_ALLOWED_PREFIXES = (
+    "/api/backup/",
+    "/api/setup/",
+    "/api/auth/",
+)
+
+_READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
 # أوامر تُشغّل قبل الخادم ولا تخدم طلبات: البوابة تتخطاها احتياطًا لو نادى
 # أحدهم الحالة من داخل أمر إداري (لا طلبات فيه أصلًا، لكن لا كسر ولا مفاجأة).
@@ -138,6 +163,7 @@ def _status(ok: bool, reason: str, message: str, license_=None) -> dict:
         "ok": ok,
         "reason": reason,
         "message": message,
+        "read_only": (not ok) and reason in READ_ONLY_REASONS,
         "customer": getattr(license_, "customer", ""),
         "expires": license_.expires.isoformat() if getattr(license_, "expires", None) else "",
     }
@@ -201,6 +227,37 @@ def _wants_json(request: HttpRequest) -> bool:
     return "application/json" in accept and "text/html" not in accept
 
 
+def read_only_allows(method: str, path: str) -> bool:
+    """هل يمرّ هذا الطلب في وضع القراءة فقط؟
+
+    القراءة تمرّ دائمًا، وكذلك مسارات النسخ والاسترجاع والتصدير وتركيب
+    الترخيص والدخول. أي كتابة على مسار آخر تُرفض.
+    """
+    if any(path.startswith(prefix) for prefix in _ALWAYS_ALLOWED_PREFIXES):
+        return True
+    return method.upper() in _READ_METHODS
+
+
+def read_only_response(request: HttpRequest, status: dict) -> HttpResponse:
+    """رد الكتابة في وضع القراءة فقط: ٤٠٣ وكود صريح، لا ٥٠٣ لكل شيء."""
+    message = (
+        "الترخيص غير سارٍ — البرنامج في وضع القراءة فقط: العرض والتقارير والنسخ "
+        "الاحتياطي والاسترجاع والتصدير تعمل، والكتابة موقوفة حتى يُجدَّد الترخيص. "
+        "ركّب الترخيص الجديد من شاشة الترخيص أو من الأداة."
+    )
+    if _wants_json(request):
+        response = JsonResponse(
+            {"detail": message, "code": "license_read_only", "reason": status["reason"]},
+            status=403,
+            json_dumps_params={"ensure_ascii": False},
+        )
+    else:
+        page = _REJECT_PAGE.format(message=escape(message), reason=escape(status["reason"]))
+        response = HttpResponse(page, status=403, content_type="text/html; charset=utf-8")
+    response["Cache-Control"] = "no-store"
+    return response
+
+
 def rejection_response(request: HttpRequest, status: dict) -> HttpResponse:
     """رد الرفض: 503 برسالة عربية — JSON لمسارات الـAPI وصفحة بسيطة للمتصفح."""
     if _wants_json(request):
@@ -230,5 +287,9 @@ class LicenseGateMiddleware:
                 _logger.exception("licensing: تعذّر فحص الترخيص — الطلب مرفوض احتياطًا")
                 status = _status(False, "error", "تعذّر التحقق من الترخيص — راجع المورّد.")
             if not status["ok"]:
+                if status.get("read_only") and read_only_allows(request.method, request.path):
+                    return self.get_response(request)
+                if status.get("read_only"):
+                    return read_only_response(request, status)
                 return rejection_response(request, status)
         return self.get_response(request)

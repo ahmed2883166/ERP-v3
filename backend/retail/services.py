@@ -3730,21 +3730,16 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
                 # لا بالوحدات — نفس القاعدة المكتوبة في سقف المنتج أعلاه —
                 # فالسقف هنا قيمة: (كمية × سعر) للمرتجعات المرحّلة + هذا
                 # المرتجع ≤ قيمة البند الأصلية (M-094).
-                prior_value = (
-                    SalesReturnLine.objects.filter(
-                        invoice_line=line.invoice_line,
-                        sales_return__status=SalesReturn.Status.POSTED,
-                    ).aggregate(
-                        total=_Sum(
-                            ExpressionWrapper(F("quantity") * F("unit_price"), output_field=DecimalField())
-                        )
-                    )["total"]
-                    or Decimal("0")
-                )
+                prior_value = SalesReturnLine.objects.filter(
+                    invoice_line=line.invoice_line,
+                    sales_return__status=SalesReturn.Status.POSTED,
+                ).aggregate(
+                    total=_Sum(ExpressionWrapper(F("quantity") * F("unit_price"), output_field=DecimalField()))
+                )["total"] or Decimal("0")
                 this_value = Decimal(str(line.quantity)) * Decimal(str(line.unit_price or 0))
-                requested_value_by_invoice_line[line.invoice_line_id] = requested_value_by_invoice_line.get(
-                    line.invoice_line_id, Decimal("0")
-                ) + this_value
+                requested_value_by_invoice_line[line.invoice_line_id] = (
+                    requested_value_by_invoice_line.get(line.invoice_line_id, Decimal("0")) + this_value
+                )
                 line_cap = Decimal(str(invoice_line.quantity)) * Decimal(str(invoice_line.unit_price))
                 if prior_value + requested_value_by_invoice_line[line.invoice_line_id] > line_cap:
                     raise ValueError(

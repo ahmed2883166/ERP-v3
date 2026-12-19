@@ -98,6 +98,9 @@ class FinancialApprovalRequest(models.Model):
         TREASURY_MOVEMENT = "TREASURY_MOVEMENT", "حركة خزينة"
         TREASURY_TRANSFER = "TREASURY_TRANSFER", "تحويل خزينة"
         ASSET_PURCHASE = "ASSET_PURCHASE", "شراء أصول"
+        OWNER_CLAIM_SETTLEMENT = "OWNER_CLAIM_SETTLEMENT", "تسوية مطالبة مشحون له"
+        INSURANCE_RELEASE = "INSURANCE_RELEASE", "صرف تأمين صاحب العربية"
+        OWNER_ADVANCE = "OWNER_ADVANCE", "دفعة مقدمة لصاحب العربية"
 
     class Status(models.TextChoices):
         DRAFT = "DRAFT", "مسودة"

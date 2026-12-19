@@ -52,7 +52,9 @@ class DepositDefaultCounterpartTests(TestCase):
 
     def test_receipt_without_counterpart_lands_on_intermediary_account(self):
         self._receipt()
-        self.assertEqual(self._balance("1990"), Decimal("-500.00"))
+        # القبض غير المصنّف على التزام 2190 لا على أصل 1990 (M-015).
+        self.assertEqual(self._balance("2190"), Decimal("-500.00"))
+        self.assertEqual(self._balance("1990"), Decimal("0.00"))
         # لا شيء على حسابات الإيراد: الإيداع ليس إيرادًا.
         self.assertEqual(self._balance("4200"), Decimal("0.00"))
         self.assertEqual(self._balance("4000"), Decimal("0.00"))
@@ -122,4 +124,4 @@ class DepositRevenueCounterpartApiTests(TestCase):
         response = self._post()
         self.assertEqual(response.status_code, 201, response.content)
         txn = TreasuryTransaction.objects.get()
-        self.assertEqual(txn.counterpart_account.code, "1990")
+        self.assertEqual(txn.counterpart_account.code, "2190")

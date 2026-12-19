@@ -96,7 +96,19 @@ SOURCE_GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
         "accounting",
         "قيود محاسبية",
-        ("manual", "journal_entry", "opening_entry", "opening", "closing", "fiscal_year", "accrual", "prepayment"),
+        (
+            "manual",
+            "journal_entry",
+            "opening_entry",
+            "opening",
+            "closing",
+            "fiscal_year",
+            "accrual",
+            "prepayment",
+            # نقل رصيد قبض غير مصنّف 1990 ← 2190 (M-015): إعادة تصنيف
+            # محاسبية تظهر في مجموعتها لا في «مصادر أخرى».
+            "m015_reclass",
+        ),
     ),
 )
 

@@ -144,6 +144,7 @@ class AccountingSettingsSerializer(CompanyScopedRelatedFieldsMixin, serializers.
             "trip_expense_account_name",
             "default_payment_terms_days",
             "max_line_discount_pct",
+            "logistics_payout_approval_threshold",
             "updated_at",
         ]
         read_only_fields = ["company", "updated_at"]

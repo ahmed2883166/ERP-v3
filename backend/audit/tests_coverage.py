@@ -106,6 +106,11 @@ EXEMPT = {
             "يسجّله مسار الفاتورة نفسه، ومسار التحرير (release_waybills_of_deleted_invoice) "
             "يسجّل سطره — تسجيله هنا يعطي حدثين لنفس القرار."
         ),
+        "settle_owner_claim": "غلاف يفوّض _settle_owner_claim_atomic الذرّية التي تكتب الحدث — تسجيله هنا يضاعف الحدث.",
+        "post_owner_advance": "غلاف يفوّض _post_owner_advance_atomic الذرّية التي تكتب الحدث — تسجيله هنا يضاعف الحدث.",
+        "issue_owner_advance": "مسودة ثم ترحيل بنفس الحارس؛ الحدث يكتبه post_owner_advance الذرّي.",
+        "post_insurance_release": "غلاف يفوّض _post_insurance_release_atomic الذرّية التي تكتب الحدث — تسجيله هنا يضاعف الحدث.",
+        "release_insurance": "مسار إفراج يمرّ بالترحيل الذرّي الذي يكتب الحدث؛ لا يكتب مستندًا بنفسه.",
     },
     "treasury.services": {},
     "reconciliation.services": {

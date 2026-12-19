@@ -56,6 +56,9 @@ SALES_COST_CENTER_SOURCES = ("sales_invoice", "sales_return")
 
 FILED_PERIOD_EXEMPT_SOURCES = frozenset(
     {
+        # نقل رصيد قبض غير مصنّف من 1990 إلى 2190 (M-015): إعادة تصنيف
+        # داخل الميزانية لا تمسّ أرقام إقرار القيمة المضافة.
+        "m015_reclass",
         "vat_settlement",
         "vat_adjustment",
         # تسوية خصم المنبع تخرج ما خُصم على فواتير الشراء (2130) ولا تمسّ
@@ -325,6 +328,7 @@ DEFAULT_CHART = [
     ("1155", "عجز عهدة محمَّل على الموظف", ChartOfAccount.Kind.ASSET),
     ("1160", "عهد الموظفين", ChartOfAccount.Kind.ASSET),
     ("2110", "ضريبة كسب العمل المستحقة", ChartOfAccount.Kind.LIABILITY),
+    ("2190", "قبض غير مصنّف", ChartOfAccount.Kind.LIABILITY),
     ("2200", "مستحقات المرتبات", ChartOfAccount.Kind.LIABILITY),
     ("2210", "اشتراكات تأمينات اجتماعية مستحقة", ChartOfAccount.Kind.LIABILITY),
     ("2120", "مصروفات مستحقة", ChartOfAccount.Kind.LIABILITY),
@@ -404,6 +408,7 @@ CONTROL_ACCOUNT_CODES = {
     "2100": "ضريبة القيمة المضافة — الإقرار",
     "2110": "ضريبة كسب العمل المستحقة",
     "2130": "ضريبة خصم منبع مستحقة",
+    "2190": "قبض غير مصنّف",
     "2200": "مستحقات المرتبات",
     "2210": "اشتراكات تأمينات اجتماعية مستحقة",
     "2300": "محجوز ضمان مقاولي الباطن",
@@ -497,6 +502,7 @@ _KNOWN_ACCOUNTS = {
     "1160": ("عهد الموظفين", ChartOfAccount.Kind.ASSET),
     "2110": ("ضريبة كسب العمل المستحقة", ChartOfAccount.Kind.LIABILITY),
     "2120": ("مصروفات مستحقة", ChartOfAccount.Kind.LIABILITY),
+    "2190": ("قبض غير مصنّف", ChartOfAccount.Kind.LIABILITY),
     "2200": ("مستحقات المرتبات", ChartOfAccount.Kind.LIABILITY),
     "2210": ("اشتراكات تأمينات اجتماعية مستحقة", ChartOfAccount.Kind.LIABILITY),
     "6200": ("مصروفات المرتبات والأجور", ChartOfAccount.Kind.EXPENSE),
@@ -549,7 +555,13 @@ def get_or_create_account(company: Company, code: str) -> ChartOfAccount:
     account, _ = ChartOfAccount.objects.get_or_create(
         company=company,
         code=code,
-        defaults={"name_ar": name_ar, "kind": kind},
+        # control_role مثل المزروع: بدونه الحساب المنشأ عند الطلب لا يُسجّل
+        # تحذير الحساب الرقابي عند القيد اليدوي عليه (مراجعة 0054).
+        defaults={
+            "name_ar": name_ar,
+            "kind": kind,
+            "control_role": code if code in CONTROL_ACCOUNT_CODES else "",
+        },
     )
     return account
 
@@ -1183,6 +1195,16 @@ def post_journal(
             raise ValueError("المبالغ لا يمكن أن تكون سالبة.")
         if (debit > 0 and credit > 0) or (debit_fc > 0 and credit_fc > 0):
             raise ValueError("السطر الواحد لا يكون مدينًا ودائنًا معًا.")
+        # 1990 «إيداعات في الطريق» أصل بطبيعته: لا يُقيَّد دائنًا في قيد
+        # جديد. القبض غير المصنّف له حساب التزام مستقل 2190 (M-015)، وإلا
+        # ظهر الرصيد أصولًا سالبة. الاستثناء الوحيد قيد العكس (reversal_of
+        # موجود): يعكس قيدًا قديمًا سجّل على 1990 بأي اتجاه، ومنعُه يتركه
+        # بلا مقابل. لا استثناء افتتاحي: لا مسار إنتاج يمرّره، ونقل الرصيد
+        # القديم (1990 مدين / 2190 دائن) لا يحتاجه.
+        # الفحص يشمل credit_fc أيضًا: سطر بعملة أجنبية قد يحمل الدائن في
+        # المبلغ الأجنبي وحده قبل اشتقاق الأساسي.
+        if account.code == "1990" and reversal_of is None and (credit > 0 or credit_fc > 0):
+            raise ValueError("1990 «إيداعات في الطريق» لا يُقيَّد دائنًا — القبض غير المصنّف على 2190 «قبض غير مصنّف».")
         if is_base:
             debit_fc, credit_fc = debit, credit
         elif has_fc and has_base:

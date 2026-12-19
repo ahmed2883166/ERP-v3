@@ -1141,8 +1141,143 @@ def owner_claim_shipper_outstanding(claim, *, posted_settlements=None):
     return money(claim.amount_applied - consumed)
 
 
-@transaction.atomic
+PAYOUT_APPROVAL_DEFAULT_THRESHOLD = Decimal("50000")
+
+
+def payout_approval_threshold(company):
+    """حد اعتماد صرف النقل للشركة — صفر تعني البوابة مطفية تمامًا."""
+    from accounting.models import AccountingSettings
+
+    value = (
+        AccountingSettings.objects.filter(company=company)
+        .values_list("logistics_payout_approval_threshold", flat=True)
+        .first()
+    )
+    return money(value) if value is not None else PAYOUT_APPROVAL_DEFAULT_THRESHOLD
+
+
+def _assert_payout_approval(
+    company, *, doc_type, document_id, amounts, label, threshold, actor, resource, obj, permission_hint=""
+):
+    """بوابة الصرف/الشطب: فوق الحد يلزم اعتماد مالي معتمد، والقرار يُسجَّل.
+
+    amounts: الأجزاء المطلوب تغطيتها (شطب/صرف) — يُغطّى أكبرها.
+    """
+    from approvals.services import approved_request_covering, require_approved_request
+
+    needed = max([money(value) for value in amounts.values()] or [Decimal("0")])
+    limit = money(threshold) if threshold is not None else ZERO
+    gated = limit > 0 and needed >= limit
+    request = None
+    outcome = "below_threshold"
+    if gated:
+        request = approved_request_covering(company, doc_type, document_id, needed)
+        outcome = "approved" if request is not None else "refused"
+    # قرار البوابة يُسجَّل قبل التنفيذ: الرفض يرفع استثناءً يتراجع بالمعاملة،
+    # فالكتابة هنا في مسار غير معامَلي كي يبقى أثر الرفض في التدقيق.
+    _log(
+        actor,
+        company,
+        "approval_gate",
+        resource,
+        obj,
+        str(needed),
+        {
+            "gate": "payout_approval",
+            "label": label,
+            "amount": str(needed),
+            "threshold": str(limit),
+            "outcome": outcome,
+            "request": request.pk if request is not None else None,
+            "components": {key: str(money(value)) for key, value in amounts.items()},
+            "permission": permission_hint or "approvals:approve",
+        },
+    )
+    if not gated:
+        return None
+    return require_approved_request(company, doc_type, document_id, needed, label=label, threshold=limit)
+
+
+def _guard_payout(doc, *, doc_type, amounts, label, actor, resource):
+    """بوابة الحد لأي صرف/شطب — قبل أي معاملة (الفصل على فعل الاعتماد)."""
+    _assert_payout_approval(
+        doc.company,
+        doc_type=doc_type,
+        document_id=doc.pk,
+        amounts=amounts,
+        label=label,
+        threshold=payout_approval_threshold(doc.company),
+        actor=actor,
+        resource=resource,
+        obj=doc,
+    )
+
+
+def _guard_claim_settlement(claim, *, company, method, amount, write_off, actor):
+    """فصل المهام وبوابة الاعتماد على تسوية المطالبة — قبل أي معاملة.
+
+    تُستدعى خارج معاملة الترحيل كي يبقى أثر قرار الرفض في سجل التدقيق.
+    """
+    from approvals.models import FinancialApprovalRequest
+
+    assert_not_self_approval(company.pk, claim.created_by_id, actor)
+    threshold = payout_approval_threshold(company)
+    payout_amount = money(amount) if method == OwnerClaimSettlement.Method.TREASURY else ZERO
+    write_off_amount = ZERO
+    if write_off:
+        outstanding = owner_claim_shipper_outstanding(claim)
+        write_off_amount = max(money(outstanding) - money(amount), ZERO)
+    _assert_payout_approval(
+        company,
+        doc_type=FinancialApprovalRequest.DocType.OWNER_CLAIM_SETTLEMENT,
+        document_id=claim.pk,
+        amounts={"شطب فرق التسوية": write_off_amount, "صرف التسوية من الخزينة": payout_amount},
+        label=f"تسوية المطالبة {getattr(claim, 'number', '') or claim.pk}",
+        threshold=threshold,
+        actor=actor,
+        resource="owner_claim",
+        obj=claim,
+    )
+
+
 def settle_owner_claim(
+    claim_id,
+    *,
+    company,
+    method,
+    amount,
+    settlement_date=None,
+    treasury_account=None,
+    invoice=None,
+    write_off=False,
+    notes="",
+    actor=None,
+) -> OwnerClaimSettlement:
+    """تسوية مطالبة مستحقة للشركة المشحون لها — بعد فحص الفصل والاعتماد.
+
+    الفحص (فصل الأدوار + بوابة الحد) يجري خارج معاملة الترحيل كي يبقى أثر
+    قرار الرفض في سجل التدقيق، ثم ينتقل التنفيذ إلى المعاملة الذرية.
+    """
+    claim = OwnerClaim.objects.filter(pk=claim_id, company=company).select_related("owner", "waybill").first()
+    if claim is None:
+        raise ValueError("المطالبة غير موجودة.")
+    _guard_claim_settlement(claim, company=company, method=method, amount=amount, write_off=write_off, actor=actor)
+    return _settle_owner_claim_atomic(
+        claim_id,
+        company=company,
+        method=method,
+        amount=amount,
+        settlement_date=settlement_date,
+        treasury_account=treasury_account,
+        invoice=invoice,
+        write_off=write_off,
+        notes=notes,
+        actor=actor,
+    )
+
+
+@transaction.atomic
+def _settle_owner_claim_atomic(
     claim_id,
     *,
     company,
@@ -1175,6 +1310,9 @@ def settle_owner_claim(
         .select_related("company", "owner", "waybill")
         .get(pk=claim_id, company=company)
     )
+    # نفس حارس الفصل والبوابة داخل المعاملة: أي مسار يتخطى الفحص الخارجي
+    # (نداء مباشر للخدمة) يمرّ به هنا أيضًا.
+    assert_not_self_approval(company.pk, claim.created_by_id, actor)
     if claim.destination != OwnerClaim.Destination.SHIPPER:
         raise ValueError("التسوية تخص المطالبات المستحقة للشركة المشحون لها (٢١٢٠) فقط.")
     if claim.status in (OwnerClaim.Status.DRAFT, OwnerClaim.Status.REJECTED, OwnerClaim.Status.REVERSED):
@@ -1464,7 +1602,8 @@ def reverse_driver_custody(custody_id, *, company, actor=None):
 
 
 @transaction.atomic
-def issue_owner_advance(*, company, branch, owner, amount, advance_date, treasury_account, notes="", actor=None):
+def create_owner_advance_draft(*, company, branch, owner, amount, advance_date, treasury_account, notes="", actor=None):
+    """دفعة مقدمة مسودة — بلا حركة خزينة وبلا أي أثر محاسبي قبل الترحيل."""
     amount = money(amount)
     if amount <= 0:
         raise ValueError("مبلغ الدفعة المقدمة يجب أن يكون أكبر من صفر.")
@@ -1479,20 +1618,78 @@ def issue_owner_advance(*, company, branch, owner, amount, advance_date, treasur
         treasury_account=treasury_account,
         notes=notes or "",
         created_by=actor,
+        status=OwnerAdvance.Status.DRAFT,
     )
+    _log(actor, company, "create_draft", "owner_advance", advance, str(amount), {"owner": owner.pk})
+    return advance
+
+
+def post_owner_advance(advance_id, *, company, actor=None):
+    """ترحيل دفعة مقدمة مسودة: فصل الأدوار وبوابة الحد ثم حركة الخزينة.
+
+    الفحص خارج معاملة الترحيل كي يبقى أثر قرار الرفض في سجل التدقيق.
+    """
+    advance = (
+        OwnerAdvance.objects.filter(pk=advance_id, company=company).select_related("owner", "treasury_account").first()
+    )
+    from approvals.models import FinancialApprovalRequest
+
+    if advance is None:
+        raise ValueError("الدفعة المقدمة غير موجودة.")
+    if advance.status != OwnerAdvance.Status.DRAFT:
+        raise ValueError("الدفعة المقدمة مرحّلة بالفعل — لا يُرحَّل المستند مرتين.")
+    _guard_payout(
+        advance,
+        doc_type=FinancialApprovalRequest.DocType.OWNER_ADVANCE,
+        amounts={"الدفعة المقدمة لصاحب العربية": advance.amount},
+        label=f"دفعة مقدمة لصاحب العربية {advance.owner.name}",
+        actor=actor,
+        resource="owner_advance",
+    )
+    return _post_owner_advance_atomic(advance.pk, company=company, actor=actor, checked_amount=advance.amount)
+
+
+@transaction.atomic
+def _post_owner_advance_atomic(advance_id, *, company, actor=None, checked_amount=None):
+    advance = OwnerAdvance.objects.select_for_update(of=("self",)).get(pk=advance_id, company=company)
+    if advance.status != OwnerAdvance.Status.DRAFT:
+        raise ValueError("الدفعة المقدمة مرحّلة بالفعل — لا يُرحَّل المستند مرتين.")
+    if checked_amount is not None and money(advance.amount) != money(checked_amount):
+        # البوابة تُحسب على مبلغ الترحيل النهائي: مسودة زاد مبلغها بعد الفحص
+        # لا تُرحَّل بأرقام قديمة — إعادة المحاولة تفحص المبلغ الجديد.
+        raise ValueError("مبلغ المسودة تغيّر بعد فحص البوابة — أعد الترحيل ليُفحص المبلغ النهائي.")
+    # تحت الحد لا اعتماد فلا فصل أدوار مطلوب: من أنشأ المسودة يترحّلها.
+    # فوق الحد لا يمرّ الترحيل إلا بطلب اعتماد معتمد (والاعتماد نفسه لا
+    # يعتمده منشئ الطلب) — الفصل قائم على فعل الاعتماد لا على الترحيل.
     advance.treasury_transaction = post_treasury_transaction(
         company=company,
-        treasury_account=treasury_account,
+        treasury_account=advance.treasury_account,
         kind="PAYMENT",
-        amount=amount,
+        amount=advance.amount,
         transaction_date=advance.advance_date,
-        description=f"دفعة مقدمة لصاحب العربية {owner.name}",
+        description=f"دفعة مقدمة لصاحب العربية {advance.owner.name}",
         counterpart_account=get_or_create_account(company, "1180"),
         created_by=actor,
     )
-    advance.save(update_fields=["treasury_transaction", "updated_at"])
-    _log(actor, company, "create", "owner_advance", advance, str(amount), {"owner": owner.pk})
+    advance.status = OwnerAdvance.Status.OPEN
+    advance.save(update_fields=["treasury_transaction", "status", "updated_at"])
+    _log(actor, company, "post", "owner_advance", advance, str(advance.amount), {"owner": advance.owner_id})
     return advance
+
+
+def issue_owner_advance(*, company, branch, owner, amount, advance_date, treasury_account, notes="", actor=None):
+    """إصدار دفعة مقدمة في خطوة واحدة — مسودة ثم ترحيل بنفس الحارس."""
+    draft = create_owner_advance_draft(
+        company=company,
+        branch=branch,
+        owner=owner,
+        amount=amount,
+        advance_date=advance_date,
+        treasury_account=treasury_account,
+        notes=notes,
+        actor=actor,
+    )
+    return post_owner_advance(draft.pk, company=company, actor=actor)
 
 
 @transaction.atomic
@@ -1990,7 +2187,10 @@ def reverse_owner_settlement(settlement_id, *, company, actor=None):
 
 
 @transaction.atomic
-def release_insurance(*, company, branch, owner, amount, release_date, treasury_account, notes="", actor=None):
+def create_insurance_release_draft(
+    *, company, branch, owner, amount, release_date, treasury_account, notes="", actor=None
+):
+    """صرف تأمين/ادخار مسودة — بلا حركة خزينة وبلا أثر محاسبي قبل الترحيل."""
     amount = money(amount)
     if amount <= 0:
         raise ValueError("مبلغ صرف التأمين/الادخار يجب أن يكون أكبر من صفر.")
@@ -2011,20 +2211,73 @@ def release_insurance(*, company, branch, owner, amount, release_date, treasury_
         treasury_account=treasury_account,
         notes=notes or "",
         created_by=actor,
+        status=InsuranceRelease.Status.DRAFT,
     )
+    _log(actor, company, "create_draft", "insurance_release", release, str(amount), {"owner": owner.pk})
+    return release
+
+
+def post_insurance_release(release_id, *, company, actor=None):
+    """ترحيل صرف تأمين/ادخار مسودة: فصل الأدوار وبوابة الحد ثم حركة الخزينة."""
+    release = (
+        InsuranceRelease.objects.filter(pk=release_id, company=company)
+        .select_related("owner", "treasury_account")
+        .first()
+    )
+    from approvals.models import FinancialApprovalRequest
+
+    if release is None:
+        raise ValueError("مستند صرف التأمين غير موجود.")
+    if release.status != InsuranceRelease.Status.DRAFT:
+        raise ValueError("مستند صرف التأمين مرحّل بالفعل — لا يُرحَّل مرتين.")
+    _guard_payout(
+        release,
+        doc_type=FinancialApprovalRequest.DocType.INSURANCE_RELEASE,
+        amounts={"صرف تأمين/ادخار صاحب العربية": release.amount},
+        label=f"صرف تأمين صاحب العربية {release.owner.name}",
+        actor=actor,
+        resource="insurance_release",
+    )
+    return _post_insurance_release_atomic(release.pk, company=company, actor=actor, checked_amount=release.amount)
+
+
+@transaction.atomic
+def _post_insurance_release_atomic(release_id, *, company, actor=None, checked_amount=None):
+    release = InsuranceRelease.objects.select_for_update(of=("self",)).get(pk=release_id, company=company)
+    if release.status != InsuranceRelease.Status.DRAFT:
+        raise ValueError("مستند صرف التأمين مرحّل بالفعل — لا يُرحَّل مرتين.")
+    if checked_amount is not None and money(release.amount) != money(checked_amount):
+        raise ValueError("مبلغ المسودة تغيّر بعد فحص البوابة — أعد الترحيل ليُفحص المبلغ النهائي.")
+    # تحت الحد لا اعتماد فلا فصل أدوار مطلوب (نفس قاعدة الدفعة المقدمة).
     release.treasury_transaction = post_treasury_transaction(
         company=company,
-        treasury_account=treasury_account,
+        treasury_account=release.treasury_account,
         kind="PAYMENT",
-        amount=amount,
+        amount=release.amount,
         transaction_date=release.release_date,
-        description=f"صرف تأمين/ادخار صاحب العربية {owner.name}",
+        description=f"صرف تأمين/ادخار صاحب العربية {release.owner.name}",
         counterpart_account=get_or_create_account(company, "2320"),
         created_by=actor,
     )
-    release.save(update_fields=["treasury_transaction", "updated_at"])
-    _log(actor, company, "post", "insurance_release", release, str(amount), {"owner": owner.pk})
+    release.status = InsuranceRelease.Status.POSTED
+    release.save(update_fields=["treasury_transaction", "status", "updated_at"])
+    _log(actor, company, "post", "insurance_release", release, str(release.amount), {"owner": release.owner_id})
     return release
+
+
+def release_insurance(*, company, branch, owner, amount, release_date, treasury_account, notes="", actor=None):
+    """صرف تأمين/ادخار في خطوة واحدة — مسودة ثم ترحيل بنفس الحارس."""
+    draft = create_insurance_release_draft(
+        company=company,
+        branch=branch,
+        owner=owner,
+        amount=amount,
+        release_date=release_date,
+        treasury_account=treasury_account,
+        notes=notes,
+        actor=actor,
+    )
+    return post_insurance_release(draft.pk, company=company, actor=actor)
 
 
 @transaction.atomic

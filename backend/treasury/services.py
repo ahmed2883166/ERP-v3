@@ -554,8 +554,13 @@ def post_treasury_transaction(
     # أُوقف بعد تحميله. الرفض قبل أي قيد أو حركة أو تغيير رصيد.
     if not locked.is_active:
         raise ValueError(f"حساب الخزينة «{locked.name}» غير نشط.")
-    counterpart = counterpart_account or get_account(
-        company, "1990" if kind == TreasuryTransaction.Kind.RECEIPT else "6000"
+    # قبض بلا مقابل: «قبض غير مصنّف» 2190 التزامًا. 1990 «إيداعات في
+    # الطريق» أصل، وكان القبض غير المصنّف يُقيَّد عليه دائنًا فيظهر
+    # أصولًا سالبة بدل التزام (M-015).
+    counterpart = counterpart_account or (
+        get_or_create_account(company, "2190")
+        if kind == TreasuryTransaction.Kind.RECEIPT
+        else get_account(company, "6000")
     )
     # الحساب المقابل لا يكون حساب الخزينة نفسه — الفحص قبل إنشاء
     # الحركة، ويُعاد في _execute_treasury_posting لمسار الحركة القائمة.
@@ -681,8 +686,10 @@ def _execute_treasury_posting(
         from approvals.services import assert_approval_gate
 
         assert_approval_gate(txn, FinancialApprovalRequest.DocType.TREASURY_MOVEMENT)
-    counterpart = txn.counterpart_account or get_account(
-        company, "1990" if kind == TreasuryTransaction.Kind.RECEIPT else "6000"
+    counterpart = txn.counterpart_account or (
+        get_or_create_account(company, "2190")
+        if kind == TreasuryTransaction.Kind.RECEIPT
+        else get_account(company, "6000")
     )
     _assert_counterpart_differs_from_treasury_account(
         treasury_gl_account=locked.account, counterpart=counterpart, counterpart_lines=counterpart_lines

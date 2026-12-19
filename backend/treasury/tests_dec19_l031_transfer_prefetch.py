@@ -14,11 +14,13 @@
 
 import datetime
 from decimal import Decimal
+from unittest.mock import patch
 
 from django.test import TestCase
 
 from accounting.services import get_account
 from retail.tests import make_company
+from treasury import services as treasury_services
 from treasury.models import TreasuryAccount
 from treasury.services import (
     _treasury_balance_prefetch,
@@ -61,6 +63,17 @@ class TransferPrefetchTests(TestCase):
             created_by=self.user,
         )
 
+    def _future_transfer(self, source, target, amount, day):
+        """تحويل بتاريخ مستقبلي — يُبنى بتجاوز صريح لحارس «لا مستند مستقبلي».
+
+        جدولة تحويل بتاريخ لم يأت **ميزة مؤجلة** (الحارس يمنع ترحيلها اليوم
+        لأنها تحرّك الرصيدين قبل تاريخها). هذا التست يختبر أن الرصيد المحسوب
+        بالـprefetch يساوي مسار الحساب الواحد في وجود تحويل مستقبلي، فيُنشئه
+        بنفس المسار ونفس الصفوف مع تجاوز الحارس وحده.
+        """
+        with patch.object(treasury_services, "assert_not_future", side_effect=lambda value, **kwargs: value):
+            return self._transfer(source, target, amount, day)
+
     def _transfer(self, source, target, amount, day):
         return post_treasury_transfer(
             company=self.company,
@@ -78,7 +91,7 @@ class TransferPrefetchTests(TestCase):
         self._receipt(self.cash, "10000", self.today - datetime.timedelta(days=20))
         self._receipt(self.bank, "5000", self.today - datetime.timedelta(days=20))
         # تحويل مستقبلي: لا يخصم من متاح اليوم.
-        self._transfer(self.cash, self.bank, "2000", self.today + datetime.timedelta(days=10))
+        self._future_transfer(self.cash, self.bank, "2000", self.today + datetime.timedelta(days=10))
         # تحويل ماضٍ ثم معكوس: فعّال في تاريخه، بلا أثر اليوم.
         reversed_transfer = self._transfer(self.cash, self.third, "1500", self.today - datetime.timedelta(days=5))
         reverse_treasury_transfer(reversed_transfer, created_by=self.user)
@@ -102,7 +115,7 @@ class TransferPrefetchTests(TestCase):
     def test_prefetched_path_does_not_query_per_account(self):
         """بعد التحميل المسبق: صفر استعلام لكل خزينة — لا واحد لكل صف."""
         self._receipt(self.cash, "10000", self.today - datetime.timedelta(days=20))
-        self._transfer(self.cash, self.bank, "1000", self.today + datetime.timedelta(days=3))
+        self._future_transfer(self.cash, self.bank, "1000", self.today + datetime.timedelta(days=3))
         prefetched = _treasury_balance_prefetch(self.company, self.today)
         with self.assertNumQueries(0):
             for account in (self.cash, self.bank, self.third):

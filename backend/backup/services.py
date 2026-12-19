@@ -2236,11 +2236,35 @@ def request_reset(user):
         raise BackupError("لا توجد شركة نشطة لهذا المستخدم.")
     # النسخة التلقائية قبل أي شيء — هي ضمان عدم فقدان البيانات.
     backup = create_auto_backup(company=company)
+    backup["scope"] = "full"
+    # نسخة شركة للمدير غير المالك: النسخة الكاملة تحتوي كل الشركات ولا
+    # ينزّلها إلا مالك التنصيب، فكان مدير الشركة يخرج من التصفير بلا
+    # نسخة يستعيد منها شركته. هذه نسخة شركته وحدها (تصدير مشفّر)،
+    # ويحمّلها هو بنفسه قبل التأكيد وبعده.
+    company_backup = {}
+    if not getattr(user, "is_superuser", False):
+        try:
+            record, _path = create_company_backup(company, actor=user)
+        except Exception as exc:
+            # تصفير بلا نسخة يستعيد منها المدير هو الخطر نفسه: يُمنع الطلب
+            # برسالة واضحة بدل أن يمسح ويتركه بلا شيء.
+            raise BackupError(f"تعذّر إنشاء نسخة شركتك قبل التصفير: {exc}") from exc
+        company_backup = {
+            "filename": record.filename,
+            "size": record.size_bytes,
+            "created_at": record.created_at.isoformat(),
+            # تُعرض مرة واحدة في الرد ولا تُحفظ في أي مكان.
+            "one_time_password": record.one_time_password,
+            "password_notice": (
+                "كلمة سر فك حزمة نسختك تُعرض الآن مرة واحدة — احفظها خارج البرنامج؛ "
+                "بلا هذه الكلمة لا تُفتح الحزمة."
+            ),
+        }
     summary = deletion_summary(company)
     sessions = active_sessions_count(company)
     token = secrets.token_urlsafe(32)
     expires_at = timezone.now() + timedelta(minutes=RESET_TOKEN_TTL_MINUTES)
-    ResetRequest.objects.create(
+    request_row = ResetRequest.objects.create(
         user=user,
         token_hash=_hash_token(token),
         company_name=company.name,
@@ -2248,13 +2272,19 @@ def request_reset(user):
         backup_filename=backup["filename"],
         backup_size=backup["size"],
         backup_created_at=timezone.now(),
+        company_backup_filename=company_backup.get("filename", ""),
         expires_at=expires_at,
     )
+    # رابط نسخة الشركة يحمل معرّف الطلب: الحارس في الواجهة يتحقق أن الطالب
+    # صاحب الطلب، ويخدم الملف من مجلد شركته وحده.
+    if company_backup:
+        company_backup["download_url"] = f"/backup/reset/{request_row.pk}/company-backup/"
     return {
         "token": token,
         "company_name": company.name,
         "company_id": company.pk,
         "backup": backup,
+        "company_backup": company_backup or None,
         "counts": summary,
         "active_sessions": sessions,
         "expires_at": expires_at.isoformat(),
@@ -2423,6 +2453,13 @@ def confirm_reset(user, token, password, confirmation):
         "size": req.backup_size,
         "download_url": f"/backup/auto/{req.backup_filename}/",
     }
+    if req.company_backup_filename:
+        # نسخة شركة المدير: تبقى على القرص بعد المسح (المسح يزيل الفهرس
+        # لا الملف)، وتُحمَّل من مسار الطلب نفسه.
+        summary["company_backup"] = {
+            "filename": req.company_backup_filename,
+            "download_url": f"/backup/reset/{req.pk}/company-backup/",
+        }
     summary["company_name"] = req.company_name
     return summary
 

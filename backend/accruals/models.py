@@ -399,7 +399,9 @@ class Prepayment(models.Model):
     def remaining_balance(self) -> Decimal:
         # المعكوس لا متبقي عليه — نفس قاعدة الاستحقاق: قيد العكس أعاد
         # المبلغ للخزينة، فالمتبقي صفر لا المبلغ كاملًا.
-        if self.status == self.Status.REVERSED:
+        # والمنتهي مبكرًا كذلك: المتبقي شُطب أو رُدّ، فلا أصل قائم عليه
+        # (وإلا ظهر في الأعمار والمطابقة أصلًا وهميًا بعد الإنهاء — M-005).
+        if self.status in (self.Status.REVERSED, self.Status.COMPLETED):
             return Decimal("0.00")
         return self.total_amount - self.amortized_amount
 

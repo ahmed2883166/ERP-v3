@@ -492,7 +492,9 @@ class WaybillViewSet(DocumentHistoryMixin, AuditLogMixin, CompanyScopedMixin, Br
                 actor=request.user,
                 delivery_date=_date(request.data.get("delivery_date"), "delivery_date"),
                 treasury_account=treasury_id,
-                confirm_negative_treasury=bool(request.data.get("confirm_negative_treasury")),
+                # لا نحوّلها إلى bool هنا: None تعني «اقرأ تأكيد الطلب» كما في
+                # بقية مسارات الصرف، وbool(None)=False كانت تلغي الترويسة (L-027).
+                confirm_negative_treasury=request.data.get("confirm_negative_treasury"),
             )
         )
 

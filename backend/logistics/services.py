@@ -313,7 +313,10 @@ def transition_waybill(
     actor=None,
     delivery_date=None,
     treasury_account=None,
-    confirm_negative_treasury=False,
+    # None = اقرأ التأكيد من الطلب (الترويسة X-Confirm-Negative-Treasury أو
+    # حقل الجسم) عبر الوسيط. False الصريحة كانت تلغي مسار الترويسة، فيصير
+    # مسار التسليم وحده غير متسق مع كل مسارات الصرف (BUG-L027).
+    confirm_negative_treasury=None,
 ):
     waybill = (
         Waybill.objects.select_for_update(of=("self",))

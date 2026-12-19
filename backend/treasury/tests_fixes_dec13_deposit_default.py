@@ -53,6 +53,8 @@ class DepositDefaultCounterpartTests(TestCase):
     def test_receipt_without_counterpart_lands_on_intermediary_account(self):
         self._receipt()
         self.assertEqual(self._balance("2190"), Decimal("-500.00"))
+        # المبلغ انتقل للحساب الالتزام، ولم يتكرر على 1990 (أصل).
+        self.assertEqual(self._balance("1990"), Decimal("0.00"))
         # لا شيء على حسابات الإيراد: الإيداع ليس إيرادًا.
         self.assertEqual(self._balance("4200"), Decimal("0.00"))
         self.assertEqual(self._balance("4000"), Decimal("0.00"))

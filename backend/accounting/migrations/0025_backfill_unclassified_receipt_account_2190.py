@@ -9,10 +9,10 @@ def backfill(apps, schema_editor):
         ChartOfAccount.objects.get_or_create(
             company=company,
             code="2190",
-            defaults={"name": "قبض غير مصنّف — التزام", "kind": "liability", "is_active": True},
+            defaults={"name_ar": "قبض غير مصنّف — التزام", "kind": "liability", "is_active": True},
         )
 
 
 class Migration(migrations.Migration):
-    dependencies = [("accounting", "0021_chartofaccount_control_role"), ("core", "0001_initial")]
+    dependencies = [("accounting", "0021_chartofaccount_control_role")]
     operations = [migrations.RunPython(backfill, migrations.RunPython.noop)]

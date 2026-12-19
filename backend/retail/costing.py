@@ -885,7 +885,7 @@ def _consume_detail(
             layers_qs = layers_qs.filter(pk__in=layer_ids)
         layers = list(layers_qs.select_for_update().filter(quantity__gt=0).order_by(_layer_date_expr(), "id"))
 
-        def _take(layer, take):
+        def _take(layer, take, *, counts_towards_quantity=True):
             """صرف جزء من طبقة وتسجيل شريحته (مع تشغيلتها وسيريالها)."""
             nonlocal total, remaining
             chunk = {
@@ -902,7 +902,8 @@ def _consume_detail(
             total += take * layer.unit_cost
             layer.quantity -= take
             layer.save(update_fields=["quantity"])
-            remaining -= take
+            if counts_towards_quantity:
+                remaining -= take
 
         # تكلفة بعينها للمنتج المتتبع بالسيريال: طبقة كل سيريال تُصرف عند
         # بيع سيريالها هو — لا أقدم طبقة في الصنف. بدونها كان بيع سيارة
@@ -910,14 +911,24 @@ def _consume_detail(
         # ويعلو المخزون بالفارق (CAR-1).
         serial_ids = [row.pk for row in (serials or [])]
         if serial_ids:
-            by_serial = {layer.serial_id: layer for layer in layers if layer.serial_id is not None}
+            # سيريال واحد قد يحمل أكثر من طبقة (شراء + تكاليف واقعة عليه):
+            # كانت الخريطة تحتفظ بطبقة واحدة لكل سيريال فتُصرف واحدة وتبقى
+            # الأخرى بكمية على سيريال مباع. تُصرف طبقاته كلها لحد وحدة.
+            by_serial = {}
+            for layer in layers:
+                if layer.serial_id is not None:
+                    by_serial.setdefault(layer.serial_id, []).append(layer)
             for serial_id in serial_ids:
                 if remaining <= 0:
                     break
-                layer = by_serial.get(serial_id)
-                if layer is None or layer.quantity <= 0:
+                serial_layers = [layer for layer in by_serial.get(serial_id, []) if layer.quantity > 0]
+                if not serial_layers:
                     continue
-                _take(layer, min(layer.quantity, Decimal("1"), remaining))
+                # طبقات السيريال تُصرف كاملة: طبقة الشراء وطبقة التكلفة الواقعة
+                # على نفس الوحدة ليستا وحدتين، بل تكلفتان لوحدة واحدة.
+                for layer in serial_layers:
+                    _take(layer, layer.quantity, counts_towards_quantity=False)
+                remaining -= Decimal("1")
             # سيريال بلا طبقة موسومة (رصيد قديم قبل ربط الطبقة بالسيريال):
             # يُصرف من الطبقات غير الموسومة وحدها، فلا يأخذ تكلفة سيريال آخر.
             layers = [layer for layer in layers if layer.serial_id is None]

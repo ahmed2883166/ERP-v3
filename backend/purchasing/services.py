@@ -801,7 +801,14 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
                 unit_cost=unit_cost_base,
             )
         elif tracking == "SERIAL":
-            serials = list(line.serial_numbers or [])
+            serials = [str(number).strip() for number in (line.serial_numbers or [])]
+            # رقم مكرر في نفس البند يمرّ فحص العدد (سيريالان بكمية ٢) ثم
+            # يُنشئ سيريالًا واحدًا ويترك الآخر بلا تتبع — يُرفض صراحةً.
+            duplicates = sorted({number for number in serials if serials.count(number) > 1})
+            if duplicates:
+                raise ValueError(
+                    f"أرقام سيريال مكررة في البند: {', '.join(duplicates[:5])} — كل سيريال يُذكر مرة واحدة."
+                )
             if len(serials) != serial_units(line.product, line.quantity):
                 raise ValueError(
                     f"عدد السيريالات للمنتج {line.product.name} "

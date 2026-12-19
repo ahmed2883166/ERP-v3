@@ -859,3 +859,93 @@ class CartradeReviewFixesTests(TestCase):
 
         with self.assertRaisesMessage(ValueError, "فرع آخر"):
             assert_vehicles_sellable_on_invoice(invoice)
+
+
+class CartradeSerialCostTests(TestCase):
+    """تكلفة السيريال: طبقاته كلها، والشطب لا يتحمّل تكلفة عربية أخرى."""
+
+    setUp = CartradeTests.setUp
+    vehicle = CartradeTests.vehicle
+
+    def _layers_for(self, vehicle, amounts):
+        from retail.models import ProductSerial, StockCostLayer
+
+        serial = ProductSerial.objects.get(company=self.company, serial_number=vehicle.chassis_number)
+        for amount in amounts:
+            StockCostLayer.objects.create(
+                company=self.company,
+                branch=self.branch,
+                product=self.product,
+                warehouse=None,
+                quantity=Decimal("1"),
+                unit_cost=Decimal(amount),
+                serial=serial,
+                source_type="purchase_invoice",
+                source_id="T",
+            )
+        return serial
+
+    def test_all_layers_of_one_serial_are_consumed(self):
+        """سيريال بطبقتين (شراء + تكلفة واقعة): تُصرف الطبقتان معًا."""
+        from retail.costing import consume_stock_detail
+        from retail.models import ProductSerial, StockCostLayer
+
+        vehicle = self.vehicle("CH-2LAY")
+        # طبقة الشراء موجودة من الاستلام (CAR-1 يوسمها بالسيريال)، ونضيف
+        # عليها طبقة التكلفة الواقعة لنفس الوحدة.
+        self._layers_for(vehicle, ["20000"])
+        serial = ProductSerial.objects.get(company=self.company, serial_number=vehicle.chassis_number)
+
+        value, breakdown = consume_stock_detail(
+            company=self.company,
+            branch=self.branch,
+            product=self.product,
+            quantity=Decimal("1"),
+            kind="SALE",
+            source_type="test_serial_layers",
+            source_id="T1",
+            serials=[serial],
+        )
+
+        self.assertEqual(value, Decimal("520000.00"))
+        self.assertEqual(
+            StockCostLayer.objects.filter(serial=serial, quantity__gt=0).count(), 0, "طبقة فضلت على سيريال مباع"
+        )
+        self.assertEqual(len(breakdown), 2)
+
+    def test_write_off_refuses_a_serial_without_its_own_cost_layer(self):
+        """سيريال قديم بلا طبقة موسومة: لا يُشطب بتكلفة طبقة عربية أخرى."""
+        from .services import write_off_damaged_vehicle
+
+        vehicle = self.vehicle("CH-NOLAYER")
+        from retail.models import ProductSerial, StockCostLayer
+
+        serial = ProductSerial.objects.get(company=self.company, serial_number=vehicle.chassis_number)
+        StockCostLayer.objects.filter(serial=serial).delete()
+
+        with self.assertRaisesMessage(ValueError, "بلا طبقة تكلفة موسومة"):
+            write_off_damaged_vehicle(vehicle, reason="تلف", user=self.user)
+
+    def test_write_off_refuses_a_reserved_vehicle_without_active_reservation(self):
+        """حالة «محجوزة» بلا حجز فعّال: لا شطب."""
+        from .services import write_off_damaged_vehicle
+
+        vehicle = self.vehicle("CH-RESNOSER")
+        self._layers_for(vehicle, ["500000"])
+        Vehicle.objects.filter(pk=vehicle.pk).update(status=Vehicle.Status.RESERVED)
+
+        with self.assertRaisesMessage(ValueError, "محجوزة"):
+            write_off_damaged_vehicle(vehicle, reason="تلف", user=self.user)
+
+    def test_write_off_refuses_zero_cost(self):
+        """قيمة صفر: الشطب بلا قيد يُخرج المخزون بلا خسارة مسجّلة."""
+        from .services import write_off_damaged_vehicle
+
+        vehicle = self.vehicle("CH-ZERO")
+        from retail.models import ProductSerial, StockCostLayer
+
+        serial = ProductSerial.objects.get(company=self.company, serial_number=vehicle.chassis_number)
+        StockCostLayer.objects.filter(serial=serial).update(unit_cost=Decimal("0"))
+
+        with self.assertRaisesMessage(ValueError, "صفر أو سالبة"):
+            write_off_damaged_vehicle(vehicle, reason="تلف", user=self.user)

@@ -768,7 +768,9 @@ def write_off_damaged_vehicle(vehicle, *, reason, write_off_date=None, user=None
         raise ValueError("العربية مباعة — اعكس البيع أولًا ثم اشطب.")
     if v.status == Vehicle.Status.CANCELLED:
         raise ValueError("العربية ملغاة — لا شطب لها.")
-    if v.reservations.filter(status=VehicleReservation.Status.ACTIVE).exists():
+    if v.status == Vehicle.Status.RESERVED or v.reservations.filter(status=VehicleReservation.Status.ACTIVE).exists():
+        # حالة «محجوزة» بلا حجز فعّال (حجز اتلغى أو انتهى بلا تحديث الحالة)
+        # كانت تعدّي الشطب: عربية محجوزة عملاء بيشوفوها تتشطب.
         raise ValueError("العربية محجوزة — حرّر الحجز أولًا ثم اشطبها.")
     if not v.purchase_invoice_line_id or v.purchase_invoice_line.invoice.status != "POSTED":
         raise ValueError("العربية بلا شراء مرحّل — لا شيء يُشطب.")
@@ -784,6 +786,15 @@ def write_off_damaged_vehicle(vehicle, *, reason, write_off_date=None, user=None
     if serial.status != ProductSerial.Status.AVAILABLE:
         raise ValueError(f"سيريال العربية حالته «{serial.get_status_display()}» — لا يُشطب.")
     write_off_date = write_off_date or timezone.localdate()
+    # طبقة موسومة للسيريال نفسه: بلا هذا الفحص كان السيريال القديم (قبل ربط
+    # الطبقات بالسيريال) يدخل FIFO غير الموسوم فيتحمّل 5200/1200 بتكلفة
+    # عربية أخرى — خسارة على غير الحقيقة.
+    from retail.models import StockCostLayer
+
+    if not StockCostLayer.objects.filter(serial=serial, quantity__gt=0).exists():
+        raise ValueError(
+            "سيريال العربية بلا طبقة تكلفة موسومة — الشطب كان هياخد تكلفة طبقة عربية أخرى. صحّح طبقة السيريال أولًا."
+        )
     value, breakdown = consume_stock_detail(
         company=v.company,
         branch=v.branch,
@@ -799,6 +810,10 @@ def write_off_damaged_vehicle(vehicle, *, reason, write_off_date=None, user=None
     )
     value = money(value)
     entry = None
+    if value <= 0:
+        # قيمة صفر أو سالبة = طبقة بلا قيمة أو بيانات فاسدة: الشطب بلا قيد
+        # يُخرج المخزون بلا خسارة مسجّلة (أو بربح وهمي).
+        raise ValueError("تكلفة شطب العربية صفر أو سالبة — راجع طبقات تكلفة الصنف قبل الشطب.")
     if value > 0:
         resolver = ProductAccountResolver(v.company)
         entry = post_journal(

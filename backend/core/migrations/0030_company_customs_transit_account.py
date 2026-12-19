@@ -7,7 +7,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
     dependencies = [
         ("accounting", "0021_chartofaccount_control_role"),
-        ("core", "0028_company_require_cost_center"),
+        ("core", "0029_company_block_over_budget_expense"),
     ]
 
     operations = [

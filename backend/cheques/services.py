@@ -364,6 +364,8 @@ def _default_allocations_for_linked_invoice(cheque, amount, branch):
     if left > 0 or not rows:
         return None
     return rows
+
+
 def _validate_replacement(company, kind, *, customer, supplier, replaces):
     """الشيك المستبدَل: مرتد أو ملغى، من النوع نفسه والشركة نفسها، ولم يُستبدل بعد."""
     old = Cheque.objects.select_for_update().filter(pk=replaces.pk).first()

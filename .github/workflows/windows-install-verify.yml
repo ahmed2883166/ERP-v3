@@ -31,6 +31,8 @@ jobs:
       # بصمة كلمة السر (طول/أعلام) تظهر في لوج الـrunner هنا فقط.
       # على جهاز العميل الوضع مقفول، ومفيش أي كتابة لكلمة السر في لوج.
       ERP_INSTALL_DIAGNOSTICS: "1"
+      # بصمة الكلمة اللي وصلت بايثون على stdin — للمقارنة مع بصمة المتغيّر.
+      ERP_PW_DIAG: "1"
     steps:
       - name: Checkout (read-only token)
         uses: actions/checkout@v4

@@ -29,3 +29,8 @@ else:
             user.check_password(os.environ["ERP_ADMIN_PASSWORD"]),
         )
     )
+
+print(
+    "PROBE-PW-HASH:"
+    + __import__("hashlib").sha256(os.environ["ERP_ADMIN_PASSWORD"].encode()).hexdigest()[:16]
+)

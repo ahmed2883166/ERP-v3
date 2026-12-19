@@ -153,6 +153,15 @@ try {
         Say ("كلمة السر — قبل التنضيف: " + (Get-PasswordFingerprint $AdminPasswordRaw))
         Say ("كلمة السر — بعد التنضيف: " + (Get-PasswordFingerprint $AdminPassword))
         if ($passwordDiffers) { Say "تنبيه: التنضيف غيّر كلمة السر — راجع الأعلام فوق." }
+        # بصمة SHA-256 مختصرة (١٦ حرفًا) للكلمة اللي في المتغيّر. بتتقارن مع
+        # البصمة اللي بايثون بيطبعها للكلمة اللي وصلته على stdin: لو اختلفوا،
+        # الأنبوب هو اللي بيغيّر الكلمة مش الإعداد. تشخيص فقط، ومش سر عملي.
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try {
+            $bytes = [System.Text.Encoding]::UTF8.GetBytes($AdminPassword)
+            $hash = ($sha.ComputeHash($bytes) | ForEach-Object { $_.ToString("x2") }) -join ""
+            Say ("بصمة الكلمة في المتغيّر: " + $hash.Substring(0, 16))
+        } finally { $sha.Dispose() }
     } elseif ($passwordDiffers) {
         # بلا أعلام ولا طول: العميل لازم يعرف إن كلمة السر اتغيّرت، وبس.
         Say "تنبيه: تنظيف الإجابة غيّر كلمة السر اللي كتبتها — راجع كلمة السر قبل ما تكمل."
@@ -293,6 +302,8 @@ password = sys.stdin.readline().rstrip(chr(10) + chr(13))
 username = os.environ.get('ERP_VERIFY_USERNAME', '')
 user = get_user_model().objects.filter(username=username).first()
 print('PASSWORD-CHECK:' + ('OK' if (user is not None and user.check_password(password)) else 'FAIL'))
+if os.environ.get('ERP_PW_DIAG') == '1':
+    print('PW-HASH:' + __import__('hashlib').sha256(password.encode()).hexdigest()[:16])
 '@
         $env:ERP_VERIFY_USERNAME = $AdminUsername
         try {

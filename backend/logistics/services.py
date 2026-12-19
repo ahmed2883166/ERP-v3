@@ -50,6 +50,7 @@ from django.utils import timezone
 from accounting.models import ChartOfAccount, JournalEntry
 from accounting.services import (
     branch_line_q,
+    first_open_entry_date,
     effective_journal_lines,
     get_or_create_account,
     journal_entry_is_effective,
@@ -583,7 +584,6 @@ def reverse_waybill_unbilled_revenue_for_invoice(invoice, *, actor=None):
     return waybills
 
 
-@transaction.atomic
 def restore_waybill_unbilled_revenue_for_invoice(invoice, *, actor=None):
     """إعادة إثبات الإيراد غير المفوتر عند عكس فاتورة الشركة.
 
@@ -610,7 +610,7 @@ def restore_waybill_unbilled_revenue_for_invoice(invoice, *, actor=None):
         ]
         waybill.unbilled_revenue_journal = post_journal(
             company=waybill.company,
-            entry_date=reversal.entry_date,
+            entry_date=first_open_entry_date(waybill.company, reversal.entry_date),
             description=(f"إعادة إثبات إيراد نقل غير مفوتر — بوليصة {waybill.number} (عكس فاتورة {invoice.number})"),
             lines=lines,
             source_type="waybill_unbilled_revenue",

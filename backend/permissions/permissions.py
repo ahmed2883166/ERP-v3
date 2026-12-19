@@ -94,6 +94,8 @@ class ModulePermission(BasePermission):
             return True
         if request.path.endswith(_ALLOWLIST_PATH_SUFFIXES):
             return True
+        if not self._license_allows_write(request, view):
+            return False
 
         # المشرف العام يتجاوز فحص الصلاحية لا فحص تفعيل الوحدة: تعطيل
         # الوحدة للشركة قيد على الشركة نفسها (ترخيص/نطاق عمل)، فلا يفتحه
@@ -121,6 +123,57 @@ class ModulePermission(BasePermission):
         # التي رفضت، فتصبح كل 403 تسمّي صلاحيتها بدل نص عام واحد.
         self.message = _permission_denied_message(module_code, action)
         return False
+
+    def _license_allows_write(self, request, view):
+        """الترخيص يقفل الكتابة على نشاط ليس في ترخيص الجهاز.
+
+        لا يمسّ إلا الطرق الكاتبة (POST/PUT/PATCH/DELETE). نشاط خارج
+        الترخيص بعد تجديد من غير هذا النشاط تبقى بياناته مقروءة ومصدّرة
+        ومطبوعة، لكن لا يُضاف فيها ولا يُعدَّل — ولا يستثنى المشرف العام:
+        الحد على الشركة لا على شخص.
+        """
+        from rest_framework.permissions import SAFE_METHODS
+
+        if request.method in SAFE_METHODS:
+            return True
+        from core.entitlements import allowed_activities_now
+
+        allowed = allowed_activities_now()
+        if allowed is None:
+            return True
+        module_code = self._license_module_code(view)
+        if not module_code:
+            return True
+        from modules.models import Module
+
+        module = Module.objects.filter(code=module_code).select_related("activity").first()
+        if module is None or module.activity_id is None or module.activity.code in allowed:
+            return True
+        label = module.activity.name_ar if module.activity.name_ar else module.activity.code
+        self.message = (
+            f"الترخيص الحالي لا يتضمن نشاط «{label}»: الإضافة والتعديل موقوفان، والعرض والتصدير والطباعة متاحة."
+        )
+        return False
+
+    @classmethod
+    def _license_module_code(cls, view):
+        """كود الوحدة الذي يحكم هذا الطلب، أو None إن لم يتحدد."""
+        required = getattr(view, "required_permission", None)
+        if required is not None:
+            return required[0] if isinstance(required, (tuple, list)) else None
+        perm_map = getattr(view, "permission_map", None)
+        if not perm_map:
+            return None
+        action_key = getattr(view, "action", None)
+        if action_key is not None:
+            required = perm_map.get(action_key)
+        else:
+            required = perm_map.get("get")
+            if required is None:
+                required = perm_map.get("view") or perm_map.get("edit")
+        if required is None:
+            return None
+        return required[0] if isinstance(required, (tuple, list)) else None
 
     @staticmethod
     def _required_pair(request, view):

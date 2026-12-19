@@ -22,6 +22,11 @@ param(
     [string]$AdminPassword = "",
     [string]$AdminEmail = "owner@localhost",
     [int]$Port = 8000,
+    # بيانات الشركة التي تُنشأ مع حساب مديرها (مرة واحدة، على جهاز فاضي)
+    [string]$CompanyName = "",
+    [string]$Activities = "",
+    [string]$CurrencyCode = "",
+    [string]$Country = "",
     [switch]$Force
 )
 
@@ -58,6 +63,10 @@ try {
     if ([string]::IsNullOrWhiteSpace($AdminUsername)) { $AdminUsername = "owner" }
     if ([string]::IsNullOrWhiteSpace($AdminPassword) -and $answers.ContainsKey("AdminPassword")) { $AdminPassword = $answers["AdminPassword"] }
     if ($answers.ContainsKey("Port") -and [int]$answers["Port"] -gt 0) { $Port = [int]$answers["Port"] }
+    if ([string]::IsNullOrWhiteSpace($CompanyName) -and $answers.ContainsKey("CompanyName")) { $CompanyName = $answers["CompanyName"] }
+    if ([string]::IsNullOrWhiteSpace($Activities) -and $answers.ContainsKey("Activities")) { $Activities = $answers["Activities"] }
+    if ([string]::IsNullOrWhiteSpace($CurrencyCode) -and $answers.ContainsKey("CurrencyCode")) { $CurrencyCode = $answers["CurrencyCode"] }
+    if ([string]::IsNullOrWhiteSpace($Country) -and $answers.ContainsKey("Country")) { $Country = $answers["Country"] }
 
     # ---------- 2) بايثون ----------
     $python = $null
@@ -136,21 +145,46 @@ try {
     Say "جهّزنا جداول قاعدة البيانات."
 
     # ---------- 5) حساب المدير (مرة واحدة) ----------
-    if (-not [string]::IsNullOrWhiteSpace($AdminPassword)) {
-        $env:DJANGO_SUPERUSER_PASSWORD = $AdminPassword
-        $existing = & $python (Join-Path $AppRoot "backend\manage.py") shell -c "from django.contrib.auth import get_user_model as g; print(g().objects.filter(username='$AdminUsername').count())" 2>&1
-        $count = 0
-        foreach ($line in @($existing)) { if ($line -match '^\s*(\d+)\s*$') { $count = [int]$Matches[1] } }
-        if ($count -eq 0) {
-            $created = & $python (Join-Path $AppRoot "backend\manage.py") createsuperuser --noinput --username $AdminUsername --email $AdminEmail 2>&1
-            if ($LASTEXITCODE -ne 0) { Fail ("تعذّر إنشاء حساب المدير: " + ($created | Select-Object -Last 3 | Out-String)) }
-            Say ("أُنشئ حساب المدير: " + $AdminUsername)
-        } else {
-            Say ("حساب المدير موجود بالفعل: " + $AdminUsername + " — لم يُغيَّر شيء")
+    # مدير شركة (is_superuser=False) بنفس خدمات مسار الإعداد في الويب، لا مشرف
+    # عام: الحدود تُفرض عليه من أول لحظة، والدخول بكلمة السر يعطي رمز جلسة
+    # فعليًا (المشرف العام بلا جهاز لا يحصل إلا على رمز تسجيل MFA).
+    # جهاز فيه شركة = ترقية: لا حساب جديد ولا كلمة سر مطلوبة.
+    # جهاز فاضي = لازم إجابات كاملة، وأي نقص يفشل التثبيت: تثبيت بلا مدير يعني
+    # تثبيت بلا دخول، وفي وضع الدوسة الواحدة مفيش حد هيقرأ اللوج.
+    $existing = & $python (Join-Path $AppRoot "backend\manage.py") shell -c "from core.models import Company; print(Company.objects.count())" 2>&1
+    $count = 0
+    foreach ($line in @($existing)) { if ($line -match '^\s*(\d+)\s*$') { $count = [int]$Matches[1] } }
+    if ($count -eq 0) {
+        if ([string]::IsNullOrWhiteSpace($AdminPassword)) {
+            Fail "مفيش كلمة سر مدير، والجهاز مفيهوش شركة — التثبيت مش هيكمل. ضع AdminPassword=... في install-answer.ini أو مرّر -AdminPassword."
         }
-        Remove-Item Env:\DJANGO_SUPERUSER_PASSWORD -ErrorAction SilentlyContinue
+        if ($AdminPassword.Trim() -eq "CHANGE_ME") {
+            Fail "كلمة سر المدير لسه القيمة الافتراضية CHANGE_ME — غيّرها في install-answer.ini قبل التثبيت."
+        }
+        if ([string]::IsNullOrWhiteSpace($CompanyName)) {
+            Fail "لازم اسم الشركة. ضعه في install-answer.ini (CompanyName=...) أو مرّره -CompanyName."
+        }
+        $companyArgs = @("--company-name", $CompanyName, "--admin-username", $AdminUsername)
+        if (-not [string]::IsNullOrWhiteSpace($AdminEmail)) { $companyArgs += @("--admin-email", $AdminEmail) }
+        if (-not [string]::IsNullOrWhiteSpace($CurrencyCode)) { $companyArgs += @("--currency-code", $CurrencyCode) }
+        if (-not [string]::IsNullOrWhiteSpace($Country)) { $companyArgs += @("--country", $Country) }
+        if (-not [string]::IsNullOrWhiteSpace($Activities)) { $companyArgs += @("--activities", $Activities) }
+        # كلمة السر على المدخل القياسي، لا على سطر الأوامر
+        $created = ($AdminPassword | & $python (Join-Path $AppRoot "backend\manage.py") create_company_admin @companyArgs 2>&1 | Out-String)
+        if ($LASTEXITCODE -ne 0) { Fail ("تعذّر إنشاء الشركة ومديرها: " + ($created).Trim()) }
+        Say ("أُنشئت الشركة: " + $CompanyName)
+        Say ("مدير الشركة: " + $AdminUsername + " (مدير شركة، لا مشرف عام)")
+        # كلمة السر ما تفضلش على القرص بعد نجاح الإنشاء
+        if (Test-Path -LiteralPath $iniPath -PathType Leaf) {
+            Remove-Item -LiteralPath $iniPath -Force -ErrorAction SilentlyContinue
+            if (Test-Path -LiteralPath $iniPath -PathType Leaf) {
+                Write-Host "تنبيه: install-answer.ini لسه موجود وفيه كلمة سر المدير — احذفه بنفسك بعد ما تحفظ كلمة السر في مكان آمن." -ForegroundColor Red
+            } else {
+                Say "حُذف install-answer.ini لأنه كان فيه كلمة سر المدير — احفظ كلمة السر في مكان آمن الآن."
+            }
+        }
     } else {
-        Say "مفيش كلمة سر مدير في الإجابات — تخطّينا إنشاء الحساب. أنشئه من داخل البرنامج أو من الأداة."
+        Say "توجد شركة على هذا الجهاز بالفعل — لم يُنشأ حساب جديد ولم يُغيَّر شيء."
     }
 
     # ————— مهام المجدول: نسخ (فحص كل ساعة) + فواتير الخدمات (٣:٠٠) + أحداث التأمين (٣:٣٠) —————

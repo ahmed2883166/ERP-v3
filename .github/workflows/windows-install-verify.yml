@@ -75,13 +75,20 @@ jobs:
           DatabaseUrl=postgresql://$($env:ERP_DB_USER):$($env:PGPASSWORD)@127.0.0.1:5432/$($env:ERP_DB_NAME)
           AdminUsername=verify_owner
           AdminPassword=$($env:ERP_ADMIN_PASSWORD)
+          AdminEmail=verify_owner@localhost
+          CompanyName=Verification Company
+          CurrencyCode=EGP
+          Country=EG
           Port=$($env:ERP_PORT)
           "@
-          $ini | Out-File -FilePath build/package/templates/install-answer.ini -Encoding utf8
+          # المثبّت يقرأ install-answer.ini من جذر البرنامج (-AppRoot = جذر الريبو).
+          # كتابته داخل build/package/templates كانت تعني أن الملف لا يُقرأ أصلًا،
+          # فالاسم وكلمة السر ما يوصلوش، وحساب المدير ما بيتعملش (رن 50361960864).
+          $ini | Out-File -FilePath install-answer.ini -Encoding utf8
           # لا تُطبع قيم المفاتيح: كلمة السر موجودة داخل DatabaseUrl نفسها
           # (postgresql://user:pass@host/db)، فالتمويه على «Password=» وحده
           # كان يسيبها ظاهرة في اللوج. نطبع أسماء المفاتيح فقط.
-          Get-Content build/package/templates/install-answer.ini | ForEach-Object {
+          Get-Content install-answer.ini | ForEach-Object {
             if ($_ -match '^\s*([A-Za-z]+)\s*=') { "$($Matches[1])=***" } else { '***' }
           } | Write-Host
 
@@ -97,11 +104,18 @@ jobs:
           # فبيوقف بـ«لازم عنوان قاعدة البيانات» — ده اللي حصل في الرن 50361960864.
           powershell -NoProfile -ExecutionPolicy Bypass -File build/package/templates/install-admrail.ps1 `
             -AppRoot "$env:GITHUB_WORKSPACE" `
-            -DatabaseUrl "postgresql://$($env:ERP_DB_USER):$($env:PGPASSWORD)@127.0.0.1:5432/$($env:ERP_DB_NAME)"
+            -DatabaseUrl "postgresql://$($env:ERP_DB_USER):$($env:PGPASSWORD)@127.0.0.1:5432/$($env:ERP_DB_NAME)" `
+            -CompanyName "Verification Company" `
+            -AdminUsername "verify_owner" `
+            -AdminEmail "verify_owner@localhost" `
+            -AdminPassword $env:ERP_ADMIN_PASSWORD
           if ($LASTEXITCODE -ne 0) { Write-Error "install-admrail.ps1 exited $LASTEXITCODE"; exit 1 }
           Write-Host "installer exit code: 0"
 
-      - name: Start the app and prove it answers on its port
+      - name: Start the app, prove the admin login, then stop it
+        # كل حاجة في خطوة واحدة: العملية اللي بتتفتح في خطوة بتتقفل مع نهايتها،
+        # فالخطوة اللي بعدها كانت بتلاقي البورت مقفول — ده بالظبط سبب فشل خطوة
+        # الإثبات في الرن 50392701815 (الطلب ما وصلش أصلًا).
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -109,24 +123,111 @@ jobs:
           if (-not $env:ENV_FILE) { $env:ENV_FILE = (Resolve-Path '.env' -ErrorAction SilentlyContinue) }
           if (-not $env:ENV_FILE) { Write-Error "installer did not produce a .env"; exit 1 }
           $env:DJANGO_SETTINGS_MODULE = 'erp_v3.settings'
-          $proc = Start-Process -FilePath 'python' -ArgumentList @('manage.py','runserver',"127.0.0.1:$($env:ERP_PORT)",'--noreload') -WorkingDirectory (Join-Path (Get-Location) 'backend') -PassThru -NoNewWindow
-          $ok = $false
-          for ($i = 0; $i -lt 60; $i++) {
-            Start-Sleep -Seconds 2
-            if ($proc.HasExited) { Write-Error "server process exited early with $($proc.ExitCode)"; exit 1 }
-            try {
-              $r = Invoke-WebRequest -Uri "http://127.0.0.1:$($env:ERP_PORT)/" -UseBasicParsing -TimeoutSec 5 -MaximumRedirection 0 -ErrorAction Stop
-              Write-Host "HTTP $($r.StatusCode) from the app"
-              $ok = $true; break
-            } catch {
-              if ($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -gt 0) {
-                Write-Host "HTTP $([int]$_.Exception.Response.StatusCode) (a response counts as up)"
-                $ok = $true; break
+          $base = "http://127.0.0.1:$($env:ERP_PORT)"
+
+          $proc = Start-Process -FilePath 'python' `
+            -ArgumentList @('manage.py','runserver',"127.0.0.1:$($env:ERP_PORT)",'--noreload') `
+            -WorkingDirectory (Join-Path $env:GITHUB_WORKSPACE 'backend') -PassThru -NoNewWindow
+          try {
+            # 1) البرنامج شغال فعلًا: 200 من مسار حقيقي. الـ404 على / كان
+            #    بيتحسب «شغال» وهو مسار غير موجود — فحص بيكذب.
+            $up = $false
+            for ($i = 0; $i -lt 60; $i++) {
+              Start-Sleep -Seconds 2
+              if ($proc.HasExited) { Write-Error "server process exited early with $($proc.ExitCode)"; exit 1 }
+              try {
+                $r = Invoke-WebRequest -Uri "$base/api/auth/csrf/" -UseBasicParsing -TimeoutSec 5 -ErrorAction Stop
+                if ([int]$r.StatusCode -eq 200) { Write-Host "HTTP 200 من /api/auth/csrf/"; $up = $true; break }
+                Write-Host "HTTP $([int]$r.StatusCode) من /api/auth/csrf/ — ليس 200"
+              } catch {
+                if ($_.Exception.Response) { Write-Host "HTTP $([int]$_.Exception.Response.StatusCode) من /api/auth/csrf/ — ليس 200" }
               }
             }
+            if (-not $up) { Write-Error "البرنامج ما رجّعش 200 من /api/auth/csrf/ خلال 120 ثانية"; exit 1 }
+
+            # 2) الحساب في قاعدة البيانات: مدير شركة مربوط بشركته، لا مشرف عام.
+            $check = Join-Path $env:GITHUB_WORKSPACE '.github/ci/check_company_admin.py'
+            if (-not (Test-Path -LiteralPath $check)) { Write-Error "check script not found: $check"; exit 1 }
+            $report = ''
+            $code = 1
+            Push-Location (Join-Path $env:GITHUB_WORKSPACE 'backend')
+            try {
+              # shell -c مع exec: على ويندوز Django بيقفل قراءة stdin ويشغّل السكربت
+              # سطر سطر في الـREPL، والـREPL بيكمل بعد الاستثناء — فكان ممكن يطلع
+              # CHECK:OK وكود خروج 0 والحساب غلط. exec بيرفع الاستثناء وكود الخروج.
+              $report = (& python manage.py shell -c "exec(compile(open(r'$check', encoding='utf-8').read(), r'$check', 'exec'))" 2>&1 | Out-String)
+              $code = $LASTEXITCODE
+            } finally { Pop-Location }
+            Write-Host $report
+            if ($code -ne 0) { Write-Error "فحص الحساب في قاعدة البيانات فشل (exit $code)"; exit 1 }
+            if ($report -notmatch 'CHECK:OK') { Write-Error "فحص الحساب ما أكّدش النجاح (CHECK:OK مش موجود في الخرج)"; exit 1 }
+
+            # 3) دخول حقيقي بكلمة السر: لازم رمز جلسة فعلي. تحدي MFA يعني أن
+            #    الحساب مشرف عام أو مسجّل بجهاز، وده ما يثبتش دخول مدير شركة.
+            $body = @{ username = 'verify_owner'; password = $env:ERP_ADMIN_PASSWORD } | ConvertTo-Json
+            try {
+              $resp = Invoke-RestMethod -Method Post -Uri "$base/api/auth/login/" `
+                -ContentType 'application/json' -Body $body -TimeoutSec 30
+            } catch {
+              Write-Error ("فشل الدخول بحساب المدير: " + $_.Exception.Message)
+              exit 1
+            }
+            $keys = ($resp.PSObject.Properties.Name -join ",")
+            if ($resp.mfa_enrollment_required -or $resp.mfa_required) {
+              Write-Error ("الدخول رجع تحدي MFA بدل رمز جلسة (" + $keys + ") — الحساب مشرف عام أو مسجّل بجهاز، وده لا يثبت دخول مدير شركة.")
+              exit 1
+            }
+            if (-not $resp.token) { Write-Error ("رد الدخول مفيهوش رمز جلسة: " + $keys); exit 1 }
+            if ([string]$resp.user.username -ne 'verify_owner') {
+              Write-Error ("الدخول رجع مستخدمًا مختلفًا: " + [string]$resp.user.username)
+              exit 1
+            }
+            Write-Host "الدخول نجح بحساب المدير وأعاد رمز جلسة."
+
+            # 4) الرمز نفسه مقبول: /api/auth/me/ بالرمز يرجع نفس المستخدم.
+            try {
+              $me = Invoke-RestMethod -Method Get -Uri "$base/api/auth/me/" `
+                -Headers @{ Authorization = "Token $($resp.token)" } -TimeoutSec 30
+            } catch {
+              Write-Error ("الرمز المصدَّر مرفوض في /api/auth/me/: " + $_.Exception.Message)
+              exit 1
+            }
+            if (($me | ConvertTo-Json -Compress -Depth 6) -notmatch 'verify_owner') {
+              Write-Error "‏/api/auth/me/ ما رجّعش المستخدم verify_owner بالرمز المصدَّر"
+              exit 1
+            }
+            Write-Host "الرمز المصدَّر مقبول في /api/auth/me/."
+
+            # 5) كلمة سر غلط لازم تترفض — وإلا المسار مش بيتحقق أصلًا.
+            #    الرد المقاس فعلًا 400 (خطأ تحقق) لا 401، فالمقبول هو 400 أو 401.
+            $wrong = @{ username = 'verify_owner'; password = ($env:ERP_ADMIN_PASSWORD + '-wrong') } | ConvertTo-Json
+            $status = 0
+            try {
+              Invoke-WebRequest -Method Post -Uri "$base/api/auth/login/" `
+                -ContentType 'application/json' -Body $wrong -TimeoutSec 30 -UseBasicParsing | Out-Null
+              $status = 200
+            } catch {
+              if ($_.Exception.Response) { $status = [int]$_.Exception.Response.StatusCode } else { $status = -1 }
+            }
+            if ($status -ne 400 -and $status -ne 401) {
+              Write-Error ("كلمة سر غلط رجعت " + $status + " بدل 400/401 — مسار الدخول مش بيتحقق من كلمة السر")
+              exit 1
+            }
+            Write-Host ("كلمة سر غلط اترفضت بـ" + $status + " — المسار بيتحقق فعلًا.")
+          } finally {
+            if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
+            Start-Sleep -Seconds 1
+            if (-not $proc.HasExited) { Write-Error "السيرفر لسه شغال بعد محاولة الإيقاف"; exit 1 }
+            Write-Host "أُوقف السيرفر — لا عملية باقية بعد الخطوة."
           }
-          if (-not $ok) { Write-Error "the app did not answer on port $($env:ERP_PORT) within 120s"; exit 1 }
-          Write-Host "app answered on 127.0.0.1:$($env:ERP_PORT)"
+
+      - name: Remove the silent answers file (holds the admin password)
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path install-answer.ini) { Remove-Item install-answer.ini -Force }
+          if (Test-Path install-answer.ini) { Write-Error "ملف الإجابات لسه موجود — فيه كلمة سر المدير"; exit 1 }
+          Write-Host "حُذف install-answer.ini."
 
       - name: Seed a backup schedule for the check (throwaway database)
         # -Check بيرفض قاعدة مفيهاش جدول نسخ مفعّل، وده صح على جهاز عميل.
@@ -142,9 +243,14 @@ jobs:
           if (-not $env:ENV_FILE) { Write-Error "the installer produced no .env — the seed needs the app settings"; exit 1 }
           $seed = Join-Path $env:GITHUB_WORKSPACE '.github/ci/seed-backup-schedule.py'
           if (-not (Test-Path -LiteralPath $seed)) { Write-Error "seed script not found: $seed"; exit 1 }
+          # نفس سبب exec في خطوة الإثبات: stdin على ويندوز REPL بيكمل بعد الاستثناء.
           Push-Location backend
-          try { Get-Content -LiteralPath $seed -Raw | python manage.py shell } finally { Pop-Location }
-          if ($LASTEXITCODE -ne 0) { Write-Error "seeding the backup schedule failed ($LASTEXITCODE)"; exit 1 }
+          $seedCode = 1
+          try {
+            & python manage.py shell -c "exec(compile(open(r'$seed', encoding='utf-8').read(), r'$seed', 'exec'))"
+            $seedCode = $LASTEXITCODE
+          } finally { Pop-Location }
+          if ($seedCode -ne 0) { Write-Error "seeding the backup schedule failed ($seedCode)"; exit 1 }
 
       - name: Scheduled tasks check (fails on any problem)
         # كان هنا schtasks /query مع continue-on-error: true — كان بيعدّي أي فشل.

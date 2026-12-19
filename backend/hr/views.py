@@ -3192,6 +3192,7 @@ class EndOfServiceSettlementViewSet(
         "post": ("hr", "post"),
         "pay": ("hr", "post"),
         "reverse": ("hr", "reverse"),
+        "recalculate": ("hr", "edit"),
     }
 
     def get_queryset(self):
@@ -3255,6 +3256,19 @@ class EndOfServiceSettlementViewSet(
                 post_eos_settlement(self.get_object().pk, actor=request.user, branch=branch_from_request(request))
             ).data
         )
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def recalculate(self, request, pk=None):
+        """إعادة احتساب مسودة قديمة بلقطات لا تطابق مدخلاتها.
+
+        رسالة رفض الترحيل تقول «أعد احتساب المسودة»، وكانت الطريقة الوحيدة
+        لتغيير أي مدخل من مدخلات المبلغ — أي تغيير بيانات العمل نفسها. ده
+        المسار الصريح: يعيد بناء اللقطات من الوضع الحالي بلا تغيير أي مدخل.
+        """
+        from .services import recalculate_eos_settlement
+
+        return Response(self.get_serializer(recalculate_eos_settlement(self.get_object())).data)
 
     @_service_error
     @action(detail=True, methods=["post"])

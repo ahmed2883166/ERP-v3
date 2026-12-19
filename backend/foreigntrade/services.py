@@ -9,12 +9,12 @@ from decimal import ROUND_HALF_UP, Decimal
 from django.db import transaction
 from django.utils import timezone
 
-from accounting.services import get_account, journal_entry_is_effective, post_journal
+from accounting.services import get_account, journal_entry_is_effective, post_journal, reverse_journal
 from audit.services import log_action
 from core.numbering import assign_number
 from retail.accounts import resolve_product_accounts
-from retail.costing import receive_stock
-from retail.models import Product, SalesInvoice, SalesReturn
+from retail.costing import consume_stock, receive_stock
+from retail.models import Product, SalesInvoice, SalesReturn, StockMovement
 from retail.serializers import SalesInvoiceSerializer
 
 from .models import (
@@ -24,6 +24,7 @@ from .models import (
     ShipmentLine,
     ShipmentSale,
     ShipmentSaleLine,
+    ShipmentSupplierPayment,
     money,
 )
 
@@ -32,6 +33,8 @@ SUPPLIER_PAYABLE_CODE = "2000"  # الموردون — ذمم دائنة
 VAT_CODE = "2100"  # ضريبة القيمة المضافة (مدخلات على الاستيراد)
 ACCRUED_EXPENSE_CODE = "2120"  # مصروفات مستحقة (شحن/تأمين/رسوم/جمارك)
 COST_VARIANCE_CODE = "5100"  # فروقات التكلفة المعيارية (طريقة STD فقط)
+FX_GAIN_CODE = "4710"  # أرباح فروق عملة
+FX_LOSS_CODE = "5710"  # خسائر فروق عملة
 CUSTOMS_DIFFERENCE_CODE = "5990"  # فروقات تسوية ضريبية — لم يعد يُستخدم في قيد البيان
 
 COUNTER_FIELD = "trade_shipment"
@@ -917,6 +920,207 @@ def cancel_shipment(shipment_id, *, company, actor=None, branch_scope=None) -> S
             shipment,
             f"إلغاء {shipment.display_number}",
             {"event": "trade_shipment_cancelled"},
+        )
+        return shipment
+
+
+def shipment_goods_value_fc(shipment: Shipment) -> Decimal:
+    """قيمة بضاعة الشحنة بالعملة الأجنبية — أساس ذمة المورد الأجنبي."""
+    return money(sum((line.line_total_fc for line in shipment.lines.all()), Decimal("0")))
+
+
+def shipment_supplier_balance(shipment: Shipment) -> dict:
+    """المتبقي على المورد الأجنبي: بالعملة الأجنبية وبالعملة المحلية."""
+    goods_fc = shipment_goods_value_fc(shipment)
+    settled_fc = money(sum((payment.amount_fc for payment in shipment.supplier_payments.all()), Decimal("0")))
+    rate = Decimal(str(shipment.exchange_rate or "1"))
+    return {
+        "goods_fc": goods_fc,
+        "settled_fc": settled_fc,
+        "remaining_fc": money(goods_fc - settled_fc),
+        "remaining_base": money((goods_fc - settled_fc) * rate),
+    }
+
+
+def settle_foreign_supplier(
+    shipment_id,
+    *,
+    company,
+    amount_fc,
+    rate,
+    payment_date,
+    treasury_account,
+    actor=None,
+    branch_scope=None,
+    notes="",
+    entry_date=None,
+):
+    """سداد لمورّد شحنة استيراد: تقفيل الذمة (2000) وفرق العملة المحقق."""
+    amount_fc = Decimal(str(amount_fc))
+    rate = Decimal(str(rate))
+    if amount_fc <= 0:
+        raise ValueError("مبلغ السداد يجب أن يكون أكبر من صفر.")
+    if rate <= 0:
+        raise ValueError("سعر الصرف عند السداد يجب أن يكون أكبر من صفر.")
+    with transaction.atomic():
+        shipment = _locked_shipment(shipment_id, company)
+        _require_branch_scope(branch_scope, shipment, "الشحنة")
+        if shipment.received_at is None:
+            raise ValueError("لا سداد قبل استلام الشحنة — الذمة تُثبت عند الاستلام.")
+        if treasury_account.company_id != company.pk:
+            raise ValueError("حساب السداد لا ينتمي إلى هذه الشركة.")
+        if not treasury_account.is_active:
+            raise ValueError("حساب السداد غير نشط.")
+        if treasury_account.branch_id is not None and treasury_account.branch_id != shipment.branch_id:
+            raise ValueError("حساب السداد في فرع آخر — السداد يُقيَّد على خزينة فرع الشحنة.")
+        if treasury_account.currency_id is not None and treasury_account.currency_id != company.currency_id:
+            raise ValueError("حساب السداد بعملة أجنبية — السداد يُقيَّد بالعملة المحلية.")
+        balance = shipment_supplier_balance(shipment)
+        if amount_fc > balance["remaining_fc"]:
+            raise ValueError(
+                f"مبلغ السداد ({amount_fc}) أكبر من المتبقي على المورد ({balance['remaining_fc']}) — "
+                "سداد أكبر من الذمة مقدمة لا سداد."
+            )
+        booked = money(amount_fc * Decimal(str(shipment.exchange_rate or "1")))
+        paid = money(amount_fc * rate)
+        fx_difference = money(paid - booked)
+        lines = [
+            {"account": get_account(company, SUPPLIER_PAYABLE_CODE), "debit": booked, "credit": Decimal("0")},
+            {"account": treasury_account.account, "debit": Decimal("0"), "credit": paid},
+        ]
+        if fx_difference > 0:
+            lines.append(
+                {"account": get_account(company, FX_LOSS_CODE), "debit": fx_difference, "credit": Decimal("0")}
+            )
+        elif fx_difference < 0:
+            lines.append(
+                {"account": get_account(company, FX_GAIN_CODE), "debit": Decimal("0"), "credit": -fx_difference}
+            )
+        entry = post_journal(
+            company=company,
+            entry_date=entry_date or payment_date,
+            description=f"سداد مورد أجنبي — شحنة {shipment.display_number}",
+            lines=lines,
+            source_type="trade_supplier_settlement",
+            source_id=str(shipment.pk),
+            created_by=actor,
+            branch=shipment.branch,
+        )
+        payment = ShipmentSupplierPayment.objects.create(
+            shipment=shipment,
+            amount_fc=money(amount_fc),
+            rate=rate,
+            amount_base=paid,
+            payment_date=payment_date,
+            treasury_account=treasury_account,
+            journal_entry=entry,
+            notes=notes or "",
+            created_by=actor if getattr(actor, "pk", None) else None,
+        )
+        _log(
+            actor,
+            company,
+            "create",
+            "trade_supplier_payment",
+            shipment,
+            f"سداد مورد أجنبي — شحنة {shipment.display_number}",
+            {
+                "event": "trade_supplier_settled",
+                "amount_fc": str(money(amount_fc)),
+                "rate": str(rate),
+                "amount_base": str(paid),
+                "booked": str(booked),
+                "fx_difference": str(fx_difference),
+                "journal_entry": entry.pk,
+                "remaining_fc": str(money(balance["remaining_fc"] - amount_fc)),
+            },
+        )
+        return payment
+
+
+def reverse_shipment_receipt(
+    shipment_id, *, company, actor=None, branch_scope=None, reason="", entry_date=None
+) -> Shipment:
+    """عكس استلام شحنة: إرجاع المخزون، عكس قيد الاستلام، وإعادة الشحنة إلى «وصلت».
+
+    الاستلام كان بلا عكس: ``cancel_shipment`` يرفض الشحنة المستلمة ويقول
+    «صحّح بالعكس أو بتسوية مخزون»، ولا دالة عكس في الموديول. فالخطأ في شحنة
+    مستلمة (كمية أو سعر أو تكلفة) كان يُصحَّح بتسوية مخزون يدوية تترك قيد
+    الاستلام وذمة المورد الأجنبي (2000) قائمين — مخزون ناقص والتزام باقٍ.
+
+    العكس مش حذف: حركة مخزون عكسية، وقيد عكس مربوط بالأصل، وسطر تدقيق.
+    ولا يُعكس استلام بضاعة خرجت من المخزن (بيع أو صرف) — الصرف يسبق العكس.
+    """
+    with transaction.atomic():
+        shipment = _locked_shipment(shipment_id, company)
+        _require_branch_scope(branch_scope, shipment, "الشحنة")
+        if shipment.received_at is None or shipment.journal_entry_id is None:
+            raise ValueError("الشحنة لم تُستلم بعد — لا يوجد استلام يُعكس.")
+        if shipment.status != Shipment.Status.CLEARED:
+            raise ValueError("لا يُعكس استلام شحنة في حالتها الحالية.")
+        if shipment.sales.exists():
+            raise ValueError("صدرت من الشحنة فاتورة بيع — اعكس البيع أولًا ثم اعكس الاستلام.")
+        movement_date = entry_date or timezone.localdate()
+        reversed_quantities = []
+        for line in shipment.lines.select_related("product").order_by("id"):
+            # الصرف يرفض من نفسه إن لم يكفِ الرصيد — لا نسمح بعكس يترك مخزونًا سالبًا.
+            consume_stock(
+                company=company,
+                branch=shipment.branch,
+                product=line.product,
+                quantity=line.quantity,
+                kind=StockMovement.Kind.PURCHASE_RETURN,
+                source_type="foreigntrade_shipment_reversal",
+                source_id=str(shipment.pk),
+                created_by=actor,
+                warehouse=shipment.warehouse,
+                movement_date=movement_date,
+            )
+            reversed_quantities.append({"product": line.product_id, "quantity": str(line.quantity)})
+        original_entry_id = shipment.journal_entry_id
+        reversal_entry = reverse_journal(
+            shipment.journal_entry,
+            created_by=actor,
+            entry_date=movement_date,
+        )
+        # أساس التكلفة المرحّلة يُصفَّر: الاستلام التالي يبدأ من جديد لا من
+        # أساس شحنة أُلغيت.
+        for line in shipment.lines.all():
+            line.posted_landed_total = money(0)
+            line.save(update_fields=["posted_landed_total"])
+        shipment.posted_goods_value = money(0)
+        shipment.posted_costs_total = money(0)
+        shipment.posted_customs_duty = money(0)
+        shipment.status = Shipment.Status.ARRIVED
+        shipment.received_at = None
+        shipment.received_by = None
+        shipment.journal_entry = None
+        shipment.save(
+            update_fields=[
+                "status",
+                "received_at",
+                "received_by",
+                "journal_entry",
+                "posted_goods_value",
+                "posted_costs_total",
+                "posted_customs_duty",
+                "updated_at",
+            ]
+        )
+        _log(
+            actor,
+            company,
+            "reverse",
+            "trade_shipment",
+            shipment,
+            f"عكس استلام شحنة {shipment.display_number}",
+            {
+                "event": "trade_shipment_receipt_reversed",
+                "reason": reason,
+                "original_journal_entry": original_entry_id,
+                "reversal_journal_entry": reversal_entry.pk,
+                "lines": reversed_quantities,
+            },
         )
         return shipment
 

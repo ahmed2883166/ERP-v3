@@ -163,11 +163,17 @@ class NegativeTreasuryConfirmationRequired(Exception):
 
     def __init__(self, warnings):
         self.warnings = warnings
-        parts = [
-            f"حساب «{w['account_name']}» ({w['account_code']}) رصيده "
-            f"{w['current_balance']} وسيصبح {w['resulting_balance']}"
-            for w in warnings
-        ]
+        parts = []
+        for w in warnings:
+            if isinstance(w, dict):
+                parts.append(
+                    f"حساب «{w['account_name']}» ({w['account_code']}) رصيده "
+                    f"{w['current_balance']} وسيصبح {w['resulting_balance']}"
+                )
+            else:
+                # (كود السبب، الرسالة) — بوابات الرد النقدي في المبيعات:
+                # لا حساب متأثر بعد، السبب هو ما يهم المستخدم.
+                parts.append(str(w[1]))
         super().__init__("تحذير: هذا الترحيل سيُنزل رصيد الخزينة تحت الصفر — " + "؛ ".join(parts) + ". هل أنت متأكد؟")
 
     def __reduce__(self):

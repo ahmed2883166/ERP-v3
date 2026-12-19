@@ -261,7 +261,8 @@ class ApprovalTests(TestCase):
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data["status"], "REJECTED")
         self.assertEqual(resp.data["rejection_reason"], "المبلغ غير مبرر")
-        # المرفوض لا يُرسل مجددًا.
+        # المرفوض لا يُرسل مجددًا — بيد منشئه (غير المنشئ ياخد 403 من حارس الإرسال).
+        self.client.force_authenticate(user=self.user)
         resp = self.client.post(f"/api/approvals/requests/{req_id}/submit/", {}, format="json")
         self.assertEqual(resp.status_code, 400, resp.content)
 

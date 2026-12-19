@@ -60,7 +60,12 @@ def erp_exception_handler(exc, context):
             {
                 "code": exc.code,
                 "detail": str(exc),
-                "warnings": [{k: str(v) for k, v in w.items()} for w in exc.warnings],
+                "warnings": [
+                    {k: str(v) for k, v in w.items()}
+                    if hasattr(w, "items")
+                    else {"reason": str(w[0]), "message": str(w[1])}
+                    for w in exc.warnings
+                ],
             },
             status=409,
         )

@@ -2931,11 +2931,51 @@ def assign_default_components(employee):
     return assigned
 
 
+# أنواع المكافآت الجاهزة التي تُبذر لكل شركة: (الكود، الاسم، طريقة الاحتساب).
+# قرار أحمد (١٧ ديسمبر): نوع المكافأة يفضل بند مرتبات (لا كيان مستقل)،
+# خاضع للضريبة افتراضيًا، ونوعان جاهزان فقط: أداء وعيد. «نهاية الخدمة» لا
+# تُبذر لأن معاملتها القانونية مختلفة ولا تُلبس تسمية مكافأة.
+BONUS_TYPE_SPECS = (
+    ("BONUS-PERF", "مكافأة أداء", PayrollComponent.Method.PERCENT_BASIC),
+    ("BONUS-EID", "مكافأة عيد", PayrollComponent.Method.FIXED),
+)
+
+
+def seed_bonus_types(company):
+    """أنواع المكافآت الجاهزة (أداء، عيد) لشركة — idempotent.
+
+    خاضعة للضريبة افتراضيًا (الافتراضي هو الأمان، والمحاسب يعلّم الإعفاء)،
+    وبلا أثر على أجر التأمين: المكافأة لا تدخل وعاء التأمين أبدًا.
+    منفصلة عن `seed_default_components` لأنها ليست عنصرًا قانونيًا.
+    """
+    expense = _payroll_accounts(company)["expense"]
+    created = []
+    for code, name, method in BONUS_TYPE_SPECS:
+        component, was_created = PayrollComponent.objects.get_or_create(
+            company=company,
+            code=code,
+            defaults={
+                "name_ar": name,
+                "kind": PayrollComponent.Kind.EARNING,
+                "method": method,
+                "base": PayrollComponent.Base.BASIC,
+                "default_value": Decimal("0"),
+                "affects_taxable_base": True,
+                "affects_insurance_base": False,
+                "expense_account": expense,
+            },
+        )
+        if was_created:
+            created.append(component)
+    return created
+
+
 def seed_company_hr_defaults(company):
     """بذرة HR الكاملة لشركة جديدة: جدول الضريبة + قواعد + عناصر."""
     seed_egypt_tax_table()
     ruleset, _ = seed_default_ruleset(company)
     seed_default_components(company)
+    seed_bonus_types(company)
     return ruleset
 
 

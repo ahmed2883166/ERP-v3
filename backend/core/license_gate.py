@@ -53,7 +53,7 @@ from pathlib import Path
 
 from django.conf import settings
 from django.http import HttpRequest, HttpResponse, JsonResponse
-from django.utils import timezone
+from core.clock import today as clock_today
 
 from . import license_key, licensing
 
@@ -312,7 +312,7 @@ def _evaluate(path: Path) -> dict:
         public_key_pem=license_key.PUBLIC_KEY_PEM,
         machine_id=machine_id(),
     )
-    clock = _clock_guard(path, timezone.localdate())
+    clock = _clock_guard(path, clock_today())
     if not status.ok:
         return _status(False, status.reason, status.message, status.license)
     if clock:
@@ -361,9 +361,7 @@ def status_payload(*, force: bool = False) -> dict:
     expires = status.get("expires") or ""
     if expires:
         try:
-            # تاريخ المستخدم لا ساعة السيرفر (قاعدة fixes25 G7): نفس مصدر
-            # باقي الكود، وفارق ساعة لا يغيّر «باقي كام يوم» للعميل.
-            days_left = (date.fromisoformat(expires) - timezone.localdate()).days
+            days_left = (date.fromisoformat(expires) - clock_today()).days
         except ValueError:
             days_left = None
     if status["ok"]:

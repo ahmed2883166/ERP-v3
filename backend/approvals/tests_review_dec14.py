@@ -42,5 +42,8 @@ class ForeignInvoiceDiscountTests(SimpleTestCase):
         pct, amount_base = sales_invoice_discount(_Invoice())
         # 100 دولار × 50 = 5000 جنيه، لا 2 جنيه.
         self.assertEqual(amount_base, Decimal("5000.00"))
-        # النسبة من إجمالي البنود قبل الخصم: 100 ÷ 1100.
-        self.assertEqual(pct, Decimal("9.09"))
+        # النسبة من إجمالي البنود قبل الخصم: 100 ÷ 1100 = 9.0909%.
+        # كانت تُقرَّب نصف-لأعلى فتصير 9.09، وبعد L-017 تُقرَّب **لأعلى**
+        # (الحد لا يُبخس) فتصير 9.10. التست يقيس الضرب في السعر لا التقريب،
+        # فالرقم يتحدّث مع القاعدة الجديدة.
+        self.assertEqual(pct, Decimal("9.10"))

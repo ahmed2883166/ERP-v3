@@ -150,13 +150,16 @@ class StockAdjustmentReversalTests(TestCase):
             warehouse=self.warehouse,
             created_by=self.user,
         )
-        # الطبقات ما زالت كافية (٣ من ٢ المضافة + ٢ الأصلية) — العكس يمر
+        # الطبقات ما زالت كافية (٢ مستلمة + ٢ زيادة − ١ مصروفة = ٣) — العكس يمر
         # ويسحب من طبقة الزيادة الموسومة بالمستند لا من الأصلية.
+        # الرصيد بعد العكس = ١: عكس زيادة (٢) يلزمه نقص الرصيد بمقدارها، وإلا
+        # بقي الرصيد ٣ بلا طبقة تكلفة تقابله وانفصل 1200 عن المخزون. التوقّع
+        # القديم (٣) كان يثبت أن عكس الزيادة بلا أثر على الكمية — وهو غلط.
         reversal = reverse_stock_adjustment(adjustment, user=self.user, reason="تصحيح بعد صرف")
         self.assertEqual(reversal.reversal_of_id, adjustment.pk)
         self.assertEqual(
             Stock.objects.get(company=self.company, product=self.product, warehouse=self.warehouse).quantity,
-            Decimal("3"),
+            Decimal("1"),
         )
 
     def test_branch_level_loss_records_slices_and_reverses_across_warehouses(self):

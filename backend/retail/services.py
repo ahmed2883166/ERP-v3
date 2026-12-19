@@ -8,6 +8,7 @@ import datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from django.db import transaction
+from django.db.models import DecimalField, ExpressionWrapper, F
 from django.db.models import Q as models_Q
 from django.db.models import Sum as models_Sum
 from django.utils import timezone
@@ -3739,9 +3740,36 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
     # بنود المرتجع الحالي على بند الفاتورة نفسه تُجمَع: سطران بـ2 على بند
     # مباعه 2 كانا يمرّان كلٌّ على حدة فيُرد 4 من 2 (A8).
     requested_by_invoice_line = {}
+    requested_value_by_invoice_line = {}
     for line in lines:
         if line.invoice_line_id:
             invoice_line = locked_invoice_lines.get(line.invoice_line_id) or line.invoice_line
+            if line.product.is_service:
+                # بند الخدمة يُجمَّع في الفاتورة بكمية ١ ومبلغ كلي (أجرة وخامات
+                # على نسبة ضريبة واحدة)، فسقف الكمية كان يستهلكه أول مرتجع
+                # جزئي ويُرفض الثاني رغم أن قيمته أقل من المتبقي (مرتجعان
+                # بقيمة ٣٠٠ و٢٠٠ على بند ٥٠٠ مستحيلان). الخدمة تُردّ بالمال
+                # لا بالوحدات — نفس القاعدة المكتوبة في سقف المنتج أعلاه —
+                # فالسقف هنا قيمة: (كمية × سعر) للمرتجعات المرحّلة + هذا
+                # المرتجع ≤ قيمة البند الأصلية (M-094).
+                prior_value = SalesReturnLine.objects.filter(
+                    invoice_line=line.invoice_line,
+                    sales_return__status=SalesReturn.Status.POSTED,
+                ).aggregate(
+                    total=_Sum(ExpressionWrapper(F("quantity") * F("unit_price"), output_field=DecimalField()))
+                )["total"] or Decimal("0")
+                this_value = Decimal(str(line.quantity)) * Decimal(str(line.unit_price or 0))
+                requested_value_by_invoice_line[line.invoice_line_id] = (
+                    requested_value_by_invoice_line.get(line.invoice_line_id, Decimal("0")) + this_value
+                )
+                line_cap = Decimal(str(invoice_line.quantity)) * Decimal(str(invoice_line.unit_price))
+                if prior_value + requested_value_by_invoice_line[line.invoice_line_id] > line_cap:
+                    raise ValueError(
+                        f"قيمة المرتجع من {line.product.name} "
+                        f"({prior_value + requested_value_by_invoice_line[line.invoice_line_id]}) "
+                        f"تتجاوز قيمة البند المباع ({line_cap})."
+                    )
+                continue
             returned_so_far = SalesReturnLine.objects.filter(
                 invoice_line=line.invoice_line,
                 sales_return__status=SalesReturn.Status.POSTED,

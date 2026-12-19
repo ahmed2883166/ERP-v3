@@ -37,9 +37,11 @@ from .services import (
     generate_due_invoices,
     release_billing_cycle,
     release_invoiced_order,
+    renew_contract,
     reopen_order,
     return_order_material,
     service_reports,
+    terminate_contract,
     start_order,
     technician_labor_allocation,
 )
@@ -111,6 +113,8 @@ class ServiceContractViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
         "generate_cycle": POST,
         "generate_due_invoices": POST,
         "cycles": READ,
+        "renew": EDIT,
+        "terminate": POST,
     }
 
     def get_queryset(self):
@@ -154,6 +158,38 @@ class ServiceContractViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
     def cancel(self, request, pk=None):
         contract = cancel_contract(self.get_object().pk, actor=request.user)
         return Response(_fresh_data(ServiceContractSerializer, contract))
+
+    @action(detail=True, methods=["post"])
+    @_service_error
+    def renew(self, request, pk=None):
+        """تجديد بسعر جديد: عقد جديد يبدأ بعد نهاية القديم (MH-009)."""
+        renewed = renew_contract(
+            self.get_object().pk,
+            start_date=_parse_date(request.data.get("start_date"), "start_date"),
+            price=request.data.get("price"),
+            end_date=_parse_date(request.data.get("end_date"), "end_date"),
+            actor=request.user,
+        )
+        return Response(_fresh_data(ServiceContractSerializer, renewed), status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["post"])
+    @_service_error
+    def terminate(self, request, pk=None):
+        """إنهاء منتصف الفترة بتسوية إشعار دائن على الأيام غير المستخدمة (MH-009)."""
+        result = terminate_contract(
+            self.get_object().pk,
+            termination_date=_parse_date(request.data.get("termination_date"), "termination_date"),
+            reason=request.data.get("reason") or "",
+            actor=request.user,
+        )
+        return Response(
+            {
+                "contract": _fresh_data(ServiceContractSerializer, result["contract"]),
+                "settlement": str(result["settlement"]),
+                "credit_note": result["credit_note"].pk if result["credit_note"] is not None else None,
+                "credit_note_number": result["credit_note"].number if result["credit_note"] is not None else None,
+            }
+        )
 
     @action(detail=True, methods=["get"])
     def cycles(self, request, pk=None):

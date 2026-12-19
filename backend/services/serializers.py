@@ -111,9 +111,12 @@ class ServiceContractSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "total_amount",
             "hourly_rate",
             "tax_rate",
+            "currency",
             "billing_day",
             "status",
             "status_display",
+            "renewed_from",
+            "termination_date",
             "notes",
             "open_orders_count",
             "cycles_count",
@@ -121,7 +124,15 @@ class ServiceContractSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "created_at",
             "updated_at",
         ]
-        read_only_fields = ["company", "status", "created_by", "created_at", "updated_at"]
+        read_only_fields = [
+            "company",
+            "status",
+            "renewed_from",
+            "termination_date",
+            "created_by",
+            "created_at",
+            "updated_at",
+        ]
 
     def get_open_orders_count(self, obj):
         return obj.orders.filter(status__in=("DRAFT", "ASSIGNED", "IN_PROGRESS")).count()

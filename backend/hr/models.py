@@ -145,7 +145,13 @@ def employee_service_window(employee):
     الحضور والإجازات خارجه سجلات لفترة لا يعمل فيها الموظف.
     """
     hire = employee.hire_date
-    exits = [day for day in (employee.termination_date, employee.pension_date) if day is not None]
+    if isinstance(hire, str):
+        hire = date.fromisoformat(hire)
+    exits = []
+    for day in (employee.termination_date, employee.pension_date):
+        if day is None:
+            continue
+        exits.append(date.fromisoformat(day) if isinstance(day, str) else day)
     return hire, (min(exits) if exits else None)
 
 
@@ -157,6 +163,10 @@ def assert_inside_service_window(employee, first_day, last_day, field, label):
     خدمة فيها. الفحص هنا لأن شاشة الإدارة والاستيراد يمشيان على clean().
     """
     hire, exit_date = employee_service_window(employee)
+    if isinstance(first_day, str):
+        first_day = date.fromisoformat(first_day)
+    if isinstance(last_day, str):
+        last_day = date.fromisoformat(last_day)
     if hire and first_day and first_day < hire:
         raise ValidationError({field: f"{label} قبل تاريخ التعيين ({hire}) — الموظف لم يكن على رأس العمل."})
     if exit_date and last_day and last_day > exit_date:

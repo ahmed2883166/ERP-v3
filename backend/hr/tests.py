@@ -5,6 +5,7 @@ import datetime
 from decimal import Decimal
 
 from django.test import TestCase, override_settings
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from accounting.models import JournalEntry
@@ -62,7 +63,18 @@ def make_user(company, branch, username, role_name, roles):
     return user
 
 
+# ساعة الاختبارات: اليوم الحقيقي أو نهاية 2027 — أيهما أبعد.
+# تواريخ بيانات HR المثبتة كلها 2027، وحارس «لا مستند مالي بتاريخ لم يأت
+# بعد» يرفض أي حركة خزينة/سند في المستقبل، فالساعة الحقيقية اليوم تجعل
+# بيانات التستات نفسها مستقبلية. الربط بـmax يعني: لا تعود للخلف أبدًا
+# (فلا تنفجر القنبلة بعد 2027 كما كانت قبل 2027)، وتتبع اليوم بعده.
+HR_TEST_TODAY = max(timezone.localdate(), datetime.date(2027, 12, 31))
+
+
+@override_settings(TEST_TODAY=HR_TEST_TODAY)
 class HrTestBase(TestCase):
+    """ساعة ثابتة داخل الاختبارات، مش مستقبلية أبدًا بعد نهاية بياناتها."""
+
     @classmethod
     def setUpTestData(cls):
         cls.company, cls.branch, cls.user, cls.roles = make_company()

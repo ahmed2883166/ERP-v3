@@ -85,8 +85,8 @@ function ConvertTo-AnswerValue {
 
 function Get-PasswordFingerprint {
     <# بصمة تشخيصية بأعلام لا بأحرف: الطول + هل فيها BOM/CR/LF/NUL/تنصيص/مسافة
-       طرفية. الأعلام آمنة إنها تتكتب في لوج على القرص — مفيها أي جزء من الكلمة،
-       حتى لو حد خفّض الحد الأدنى للطول يومًا. #>
+       طرفية. مفيها أي جزء من الكلمة، وبتتعرض على الشاشة في وضع التشخيص فقط —
+       ما تتكتبش في لوج بيتسيب على جهاز العميل. #>
     param([string]$Value)
     $text = [string]$Value
     if ($text.Length -eq 0) { return "طول 0 · فاضية" }
@@ -146,9 +146,26 @@ try {
     # بتعتبر U+FEFF حرفًا مُهمَلًا، فـ"X" -ne "\uFEFFX" بترجع False، وحالة الـBOM
     # بالظبط هي اللي بنطاردها من أول الليل: كانت هتعدّي بصمت.
     $passwordDiffers = -not [string]::Equals($AdminPasswordRaw, $AdminPassword, [System.StringComparison]::Ordinal)
-    Say ("كلمة السر — قبل التنضيف: " + (Get-PasswordFingerprint $AdminPasswordRaw))
-    Say ("كلمة السر — بعد التنضيف: " + (Get-PasswordFingerprint $AdminPassword))
-    if ($passwordDiffers) { Say "تنبيه: التنضيف غيّر كلمة السر — راجع الأعلام فوق." }
+    # البصمة على الشاشة فقط وفي وضع التشخيص، ومش بتتكتب في أي لوج بيتسيب على
+    # جهاز العميل: العميل اللي يفتح اللوج ويلاقي كلام عن كلمة سره بيتخض ويبعته.
+    # بنشغّلها في فحص CI بـERP_INSTALL_DIAGNOSTICS=1.
+    if ($env:ERP_INSTALL_DIAGNOSTICS -eq "1") {
+        Say ("كلمة السر — قبل التنضيف: " + (Get-PasswordFingerprint $AdminPasswordRaw))
+        Say ("كلمة السر — بعد التنضيف: " + (Get-PasswordFingerprint $AdminPassword))
+        if ($passwordDiffers) { Say "تنبيه: التنضيف غيّر كلمة السر — راجع الأعلام فوق." }
+        # بصمة SHA-256 مختصرة (١٦ حرفًا) للكلمة اللي في المتغيّر. بتتقارن مع
+        # البصمة اللي بايثون بيطبعها للكلمة اللي وصلته على stdin: لو اختلفوا،
+        # الأنبوب هو اللي بيغيّر الكلمة مش الإعداد. تشخيص فقط، ومش سر عملي.
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try {
+            $bytes = [System.Text.Encoding]::UTF8.GetBytes($AdminPassword)
+            $hash = ($sha.ComputeHash($bytes) | ForEach-Object { $_.ToString("x2") }) -join ""
+            Say ("بصمة الكلمة في المتغيّر: " + $hash.Substring(0, 16))
+        } finally { $sha.Dispose() }
+    } elseif ($passwordDiffers) {
+        # بلا أعلام ولا طول: العميل لازم يعرف إن كلمة السر اتغيّرت، وبس.
+        Say "تنبيه: تنظيف الإجابة غيّر كلمة السر اللي كتبتها — راجع كلمة السر قبل ما تكمل."
+    }
     $AdminEmail = ConvertTo-AnswerValue $AdminEmail
     $CompanyName = ConvertTo-AnswerValue $CompanyName
     $Activities = ConvertTo-AnswerValue $Activities
@@ -258,30 +275,55 @@ try {
         if (-not [string]::IsNullOrWhiteSpace($CurrencyCode)) { $companyArgs += @("--currency-code", $CurrencyCode) }
         if (-not [string]::IsNullOrWhiteSpace($Country)) { $companyArgs += @("--country", $Country) }
         if (-not [string]::IsNullOrWhiteSpace($Activities)) { $companyArgs += @("--activities", $Activities) }
-        # كلمة السر على المدخل القياسي، لا على سطر الأوامر.
-        # الترميز مثبَّت هنا: أنابيب Windows PowerShell 5.1 بتستخدم $OutputEncoding،
-        # ولو كان ASCII كلمة السر غير الإنجليزية بتوصل "?"، ولو كان Unicode بتوصل
-        # بNUL بين الحروف — والهاش بيتعمل على اللي وصل، فيدخل العميل بكلمة السر
-        # الحقيقية ويفشل. ما نسيبش ده لإعداد الجهاز.
-        $createArgs = @($manage, "create_company_admin") + $companyArgs
-        $createRun = Invoke-Python $python $createArgs -StandardInput ($AdminPassword + "`n")
-        if ($createRun.Code -ne 0) {
-            Fail ("تعذّر إنشاء الشركة ومديرها (exit " + $createRun.Code + "): " + $createRun.Output.Trim())
-        }
-        # تحقق من الهاش نفسه: اللي اتخزن لازم يطابق كلمة السر اللي عندنا. من غير
-        # الفحص ده، حساب بكلمة سر مختلفة بيعدّي التثبيت ويظهر كفشل دخول عند العميل.
-        # الاسم يُمرَّر كـJSON لا بالتوصيل: اسم فيه " أو \ يكسر كود بايثون.
+        # كلمة السر تمرّ في ملف مؤقت بترميز UTF-8 بلا BOM، لا على سطر الأوامر ولا
+        # على الأنبوب. رن 50456213002 أثبت إن الهاش المخزَّن طابق اللي وصل على
+        # stdin ومطابقش اللي في متغيّر البيئة — يعني الأنبوب بيغيّر البايتات.
+        # الملف بيتكتب من نفس المتغيّر بترميز صريح، فمفيش طبقة تانية تغيّر حاجة،
+        # وبيتحذف في finally مهما حصل.
         if ([string]::IsNullOrWhiteSpace($AdminUsername)) {
             Fail "اسم مدير الشركة فاضي — التثبيت مش هيكمل. ضع AdminUsername=... في install-answer.ini."
         }
-        $verifyCode = 'import json, sys; from django.contrib.auth import get_user_model as g; p = sys.stdin.readline().rstrip("\r\n"); name = json.loads(' + (ConvertTo-Json -InputObject $AdminUsername -Compress) + '); u = g().objects.filter(username=name).first(); print("PASSWORD-CHECK:" + ("OK" if (u is not None and u.check_password(p)) else "FAIL"))'
-        $verifyOut = ""
-        $verifyEncoding = $OutputEncoding
-        $OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+        # كود التحقق بلا أي تنصيص مزدوج: PowerShell على ويندوز بتمرّر وسائط
+        # الأوامر الخارجية بقواعد تنصيص خاصة، والتنصيص المزدوج جوّه وسيط -c
+        # بيوصل مشوّه فيقع بايثون بـSyntaxError. الاسم والمسار في متغيّرات بيئة.
+        $verifyCode = @'
+import os
+from django.contrib.auth import get_user_model
+with open(os.environ.get('ERP_VERIFY_PWFILE', ''), encoding='utf-8') as handle:
+    text = handle.read()
+password = text.splitlines()[0] if text.splitlines() else ''
+username = os.environ.get('ERP_VERIFY_USERNAME', '')
+user = get_user_model().objects.filter(username=username).first()
+print('PASSWORD-CHECK:' + ('OK' if (user is not None and user.check_password(password)) else 'FAIL'))
+print('PW-HASH:' + __import__('hashlib').sha256(password.encode()).hexdigest()[:16])
+'@
+        $pwFile = Join-Path ([System.IO.Path]::GetTempPath()) ("erp-admin-pw-" + [guid]::NewGuid().ToString("N") + ".txt")
         try {
-            $verifyOut = (($AdminPassword + "`n") | & $python (Join-Path $AppRoot "backend\manage.py") shell -c $verifyCode 2>&1 | Out-String)
+            [System.IO.File]::WriteAllText($pwFile, $AdminPassword, (New-Object System.Text.UTF8Encoding($false)))
+            $createArgs = @($manage, "create_company_admin") + $companyArgs + @("--admin-password-file", $pwFile)
+            $createRun = Invoke-Python $python $createArgs
+            if ($createRun.Code -ne 0) {
+                Fail ("تعذّر إنشاء الشركة ومديرها (exit " + $createRun.Code + "): " + $createRun.Output.Trim())
+            }
+            # تحقق من الهاش نفسه: اللي اتخزن لازم يطابق كلمة السر اللي عندنا. من غير
+            # الفحص ده، حساب بكلمة سر مختلفة بيعدّي التثبيت ويظهر كفشل دخول عند العميل.
+            $env:ERP_VERIFY_USERNAME = $AdminUsername
+            $env:ERP_VERIFY_PWFILE = $pwFile
+            try {
+                $verifyRun = Invoke-Python $python @((Join-Path $AppRoot "backend\manage.py"), "shell", "-c", $verifyCode)
+            } finally {
+                Remove-Item Env:\ERP_VERIFY_USERNAME -ErrorAction SilentlyContinue
+                Remove-Item Env:\ERP_VERIFY_PWFILE -ErrorAction SilentlyContinue
+            }
         } finally {
-            $OutputEncoding = $verifyEncoding
+            Remove-Item -LiteralPath $pwFile -Force -ErrorAction SilentlyContinue
+        }
+        if ($env:ERP_INSTALL_DIAGNOSTICS -eq "1") { Say ("خرج التحقق: " + $verifyRun.Output.Trim()) }
+        if ($verifyRun.Code -ne 0) {
+            Fail ("تعذّر التحقق من كلمة سر المدير (exit " + $verifyRun.Code + "): " + $verifyRun.Output.Trim())
+        }
+        if ($verifyRun.Output -notmatch 'PASSWORD-CHECK:OK') {
+            Fail ("كلمة السر المخزّنة لمدير الشركة " + $AdminUsername + " لا تطابق كلمة السر المكتوبة — التثبيت مش هيكمل. نتيجة الفحص: " + $verifyRun.Output.Trim() + " — صوّر الرسائل اللي على الشاشة وابعتلنا آخر ٢٠ سطر منها.")
         }
         Say "تحقّق الهاش: PASSWORD-CHECK:OK"
         Say ("أُنشئت الشركة: " + $CompanyName)

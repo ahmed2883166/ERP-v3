@@ -55,9 +55,9 @@ class CollectionReversalDateTests(TestCase):
 
 
 class FutureDatedCollectionReversalTests(TestCase):
-    def test_reversal_not_before_future_dated_receipt(self):
-        # قبض مؤرخ مستقبلًا: عكسه بتاريخ اليوم يسبق القبض نفسه،
-        # فيظهر رصيد الخزينة سالبًا وهميًا ويُرفض العكس.
+    def test_future_dated_receipt_is_refused_and_nothing_to_reverse(self):
+        # كان القبض المستقبلي يُرحّل ثم يُرفض عكسه لأنه يسبقه. بقاعدة
+        # ١٨ ديسمبر صار القبض نفسه مرفوضًا قبل الترحيل، فلا حركة ولا قيد.
         company, branch, user = make_company()
         cash = TreasuryAccount.objects.create(
             company=company,
@@ -68,18 +68,16 @@ class FutureDatedCollectionReversalTests(TestCase):
         )
         future = timezone.localdate() + datetime.timedelta(days=60)
         create_fiscal_year(company, future.year)
-        receipt = post_treasury_transaction(
-            company=company,
-            treasury_account=cash,
-            kind="RECEIPT",
-            amount=Decimal("5000"),
-            transaction_date=future,
-            description="تحصيل مستقبلي",
-            created_by=user,
-        )
-
-        reversal = reverse_journal(receipt.journal_entry, created_by=user)
-
-        self.assertEqual(reversal.entry_date, future)
+        with self.assertRaises(ValueError):
+            post_treasury_transaction(
+                company=company,
+                treasury_account=cash,
+                kind="RECEIPT",
+                amount=Decimal("5000"),
+                transaction_date=future,
+                description="تحصيل مستقبلي",
+                created_by=user,
+            )
         cash.refresh_from_db()
         self.assertEqual(cash.current_balance, Decimal("0"))
+        self.assertFalse(TreasuryTransaction.objects.filter(treasury_account=cash, transaction_date=future).exists())

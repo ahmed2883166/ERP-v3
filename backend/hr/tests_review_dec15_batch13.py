@@ -13,9 +13,9 @@ from unittest import mock
 
 from django.db import connection
 from django.test import TransactionTestCase
-from django.utils import timezone
 
 from core.models import User
+from core.clock import today as clock_today
 from hr.models import (
     Department,
     Employee,
@@ -198,7 +198,9 @@ class FutureSalaryIncreaseTests(HrTestBase):
 
     def test_future_effective_date_keeps_current_salary_and_insurance_wage(self):
         employee = self._employee(code="E-FUT", basic="10000", insured=True, insurance_wage="10000")
-        today = timezone.localdate()
+        # الساعة المثبتة في HrTestBase — التاريخ الحقيقي يقع قبلها فيُحسب
+        # «المستقبلي» ماضيًا ويُطبَّق فورًا.
+        today = clock_today()
         future = today + datetime.timedelta(days=70)
         # شهر مراجعة التأمين = شهر السريان، حتى يُثبت أن الأجر لم يُرفع الآن.
         self.company.insurance_review_month = future.month

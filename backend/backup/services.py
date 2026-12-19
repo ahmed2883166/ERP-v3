@@ -1658,6 +1658,11 @@ def perform_restore(path, *, actor):
     """
     assert_system_backup_admin(actor, getattr(actor, "company", None), action=ACTION_RESTORE)
     company_id = getattr(actor, "company_id", None)
+    # نسخة أخذها البرنامج ومعها بصمتها المسجّلة: تُطابق قبل أي فك أو
+    # استعادة. ملف تغيّر بعد كتابته (تلف جزئي أو تعديل) يُرفض هنا بدل
+    # أن يمر فحص الفهرس ويُكتشف وقت الكارثة. النسخ المرفوعة من خارج
+    # السيرفر بلا بصمة مرافقة، فتبقى على فحص المحتوى.
+    assert_backup_checksum(path)
     with restore_system_lock():
         with plain_backup(path) as payload:
             plain, was_encrypted = payload

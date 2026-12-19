@@ -438,6 +438,7 @@ def record_prepayment(
     created_by=None,
     branch=None,
     ledger_account=None,
+    idempotency_key="",
 ) -> Prepayment:
     """تسجيل مصروف مقدم: مدين 1300 / دائن الخزينة (عبر حركة صرف)."""
     total = _money(total_amount)
@@ -495,6 +496,7 @@ def record_prepayment(
         treasury_account=treasury_account,
         record_transaction=txn,
         created_by=created_by,
+        idempotency_key=(idempotency_key or "").strip(),
     )
     log_action(
         user=created_by,

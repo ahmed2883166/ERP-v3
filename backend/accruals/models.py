@@ -223,6 +223,9 @@ class Prepayment(models.Model):
     months = models.PositiveIntegerField("عدد الشهور")
     start_month = models.DateField("شهر البداية (أول يوم في الشهر)")
     record_date = models.DateField("تاريخ الدفع")
+    # مفتاح من الواجهة يمنع التسجيل المكرر (ضغطتان أو إعادة إرسال): نفس
+    # المفتاح يعيد نفس المصروف المقدم بدل صف ثانٍ وحركة خزينة ثانية.
+    idempotency_key = models.CharField("مفتاح عدم التكرار", max_length=64, blank=True, default="")
     treasury_account = models.ForeignKey(
         "treasury.TreasuryAccount",
         on_delete=models.PROTECT,
@@ -254,6 +257,13 @@ class Prepayment(models.Model):
         constraints = [
             models.CheckConstraint(condition=Q(total_amount__gt=0), name="ck_prepayment_total_positive"),
             models.CheckConstraint(condition=Q(months__gte=1), name="ck_prepayment_months_positive"),
+            # مفتاح عدم التكرار فريد داخل الشركة؛ المفتاح الفارغ (طلب قديم أو
+            # عميل لا يرسل مفتاحًا) لا يدخل في القيد.
+            models.UniqueConstraint(
+                fields=["company", "idempotency_key"],
+                condition=~Q(idempotency_key=""),
+                name="uniq_prepayment_idempotency_key",
+            ),
         ]
 
     def __str__(self):

@@ -3,6 +3,7 @@
 import functools
 
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import IntegrityError
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError as DRFValidationError
@@ -254,17 +255,40 @@ class PrepaymentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
 
     @_service_error
     def create(self, request, *args, **kwargs):
-        """تسجيل مصروف مقدم (مدين 1300 / دائن الخزينة)."""
+        """تسجيل مصروف مقدم (مدين 1300 / دائن الخزينة).
+
+        بمفتاح ``idempotency_key`` يُعاد السجل القائم بدل تسجيل ثانٍ: ضغطتان
+        على الزر كانتا تنشئان مصروفين مقدمين وحركتي خزينة، ويصعب تمييز
+        الصف الصحيح بعدها.
+        """
         company = self.get_company()
         serializer = PrepaymentCreateSerializer(data=request.data, context=self.get_serializer_context())
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
+        key = (data.get("idempotency_key") or "").strip()
+        if key:
+            existing = Prepayment.objects.filter(company=company, idempotency_key=key).first()
+            if existing is not None:
+                return Response(self.get_serializer(existing).data, status=status.HTTP_200_OK)
         treasury_account = data["treasury_account"]
         # نطاق الفرع: صرف المصروف المقدم من خزينة فرع آخر مرفوض لمستخدم
         # محدود بفرع.
         branch = _require_branch(request)
         assert_treasury_in_branch(treasury_account, branch)
-        prep = record_prepayment(
+        try:
+            prep = self._record(company, data, treasury_account, branch, request, key)
+        except IntegrityError:
+            # سباق: طلبان بنفس المفتاح في اللحظة نفسها — القيد الفريد يمنع
+            # الثاني، فنعيد السجل الذي نجح بدل 500. البيانات سليمة أصلاً
+            # (المعاملة تراجعت)، لكن المستخدم يجب أن يرى نجاحًا لا خطأ.
+            existing = Prepayment.objects.filter(company=company, idempotency_key=key).first()
+            if existing is None:
+                raise
+            return Response(self.get_serializer(existing).data, status=status.HTTP_200_OK)
+        return Response(self.get_serializer(prep).data, status=status.HTTP_201_CREATED)
+
+    def _record(self, company, data, treasury_account, branch, request, key):
+        return record_prepayment(
             company=company,
             expense_account=data["expense_account"],
             total_amount=data["total_amount"],
@@ -276,8 +300,8 @@ class PrepaymentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
             created_by=request.user,
             branch=branch,
             ledger_account=data.get("ledger_account"),
+            idempotency_key=key,
         )
-        return Response(self.get_serializer(prep).data, status=status.HTTP_201_CREATED)
 
     @_service_error
     @action(detail=True, methods=["post"])

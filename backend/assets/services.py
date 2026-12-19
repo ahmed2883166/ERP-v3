@@ -3907,6 +3907,65 @@ def complete_asset_movement(movement, user=None, branch=None):
 
 
 @transaction.atomic
+def reverse_asset_movement(movement, user=None, branch=None, reason=""):
+    """عكس نقل مكتمل: يعيد الأصل إلى لقطة ما قبل النقل ويعلّم المستند معكوسًا.
+
+    النقل المكتمل كان نهائيًا: لا عكس له، والإلغاء للمفتوح فقط، فتصحيح نقل
+    أُكمل بالخطأ يحتاج تعديل الأصل يدويًا بلا مستند يشرحه. العكس هنا مستند
+    قائم (حالة REVERSED) يعيد الفرع والأمين والموقع من لقطة المستند نفسه،
+    ويرفض إن كان هناك نقل مكتمل أحدث (عكس الأقدم كان سيدهس حالة أحدث منه).
+    """
+    movement = AssetMovement.objects.select_for_update().get(pk=movement.pk)
+    _assert_branch_scope(movement.asset.branch, branch, "نقل الأصل")
+    if movement.status != AssetMovement.Status.COMPLETED:
+        raise ValueError("لا يمكن عكس نقل غير مكتمل — المفتوح يُلغى، والملغى لا شيء يعكسه.")
+    if movement.from_branch_id is None:
+        # بلا لقطة فرع مصدر لا يوجد ما يُستعاد: المستند كان سيُعلَّم معكوسًا
+        # والأصل يبقى على فرع الوجهة — حالة متضاربة أسوأ من الرفض.
+        raise ValueError("لقطة النقل بلا فرع مصدر — راجع المستند.")
+    asset = Asset.objects.select_for_update().get(pk=movement.asset_id)
+    if asset.status == Asset.Status.DISPOSED:
+        raise ValueError("لا يمكن عكس نقل أصل استُبعد — راجع سجل الأصل.")
+    later = (
+        AssetMovement.objects.filter(asset=asset, status=AssetMovement.Status.COMPLETED)
+        .exclude(pk=movement.pk)
+        .filter(
+            Q(movement_date__gt=movement.movement_date) | Q(movement_date=movement.movement_date, pk__gt=movement.pk)
+        )
+        .exists()
+    )
+    if later:
+        raise ValueError("يوجد نقل مكتمل بعد هذا النقل — اعكس الأحدث أولًا.")
+    # اللقطة تُعاد كما كانت: الفرع المصدر إن وُجد، والأمين المصدر (أو اسم
+    # الموظف المصدر)، والموقع المصدر. الفارغ يعني أنه كان فارغًا.
+    if movement.from_branch_id is not None:
+        asset.branch_id = movement.from_branch_id
+    asset.custodian = movement.from_custodian or (
+        movement.from_employee.full_name_ar if movement.from_employee_id else ""
+    )
+    asset.location = movement.from_location
+    asset.save(update_fields=["branch", "custodian", "location"])
+    movement.status = AssetMovement.Status.REVERSED
+    movement.reversed_at = timezone.now()
+    movement.save(update_fields=["status", "reversed_at"])
+    log_action(
+        user=user,
+        company=movement.company,
+        action="reverse",
+        resource_type="asset",
+        object_id=asset.pk,
+        label=f"عكس نقل {asset.code} ({movement.document_number})",
+        details={
+            "reason": reason or "",
+            "branch": asset.branch_id,
+            "custodian": asset.custodian,
+            "location": asset.location,
+        },
+    )
+    return movement
+
+
+@transaction.atomic
 def cancel_asset_movement(movement, user=None, branch=None):
     """إلغاء نقل مفتوح — لا يمسّ الأصل."""
     movement = AssetMovement.objects.select_for_update().get(pk=movement.pk)

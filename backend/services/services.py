@@ -1136,3 +1136,257 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
         "fixed_under_subscription": fixed_under_subscription,
         "fixed_under_subscription_total": str(_money(fixed_under_subscription_total)),
     }
+
+
+# ---------------------------------------------------------------------------
+# MH-011: توزيع تكلفة عمالة الفنيين على أوامر الشغل والعقود بالساعات
+# ---------------------------------------------------------------------------
+
+
+def technician_labor_allocation(cycle, *, branch=None) -> dict:
+    """توزيع تكلفة عمالة الفنيين في دورة رواتب على أوامر الشغل والعقود بالساعات.
+
+    تحليل ربحية **فقط**: لا قيد ولا ترحيل، ولا تغيير في تكلفة الشركة المسجلة
+    على مركز الموظف — التكلفة تبقى حيث رحّلتها الرواتب، والتوزيع تحليلي.
+
+    القاعدة (قرارات موثقة):
+    - أساس التكلفة = ``PayrollResult.company_cost`` (الأجر + حصة صاحب العمل).
+    - مقام الساعات = ``worked_hours + overtime_hours`` من سجل الحضور في فترة
+      الدورة نفسها، فالوقت غير المفوتَر (إداري/سفر) يُستوعب في المعدل ويظهر
+      «غير موزّع» بدل أن يختفي.
+    - أمر شغل بلا ساعات (``actual_hours`` صفر) لا يأخذ تكلفة، ويُعدّ ويُعلن.
+    - المعدل يُشتق من الدورة ويُعاد حسابه في كل قراءة، وتُعاد معه **بصمة**
+      من مدخلاته: لو تغيّرت الدورة بعد توزيع محفوظ تغيّرت البصمة فيُعرف أن
+      الرقم قديم، ولا يُخلط رقمان.
+    """
+    from hr.models import AttendanceRecord, PayrollResult
+
+    if cycle is None:
+        raise ValueError("دورة الرواتب مطلوبة لتوزيع تكلفة العمالة.")
+    period_start, period_end = cycle.period_start, cycle.period_end
+    if period_start is None or period_end is None:
+        raise ValueError("فترة الدورة غير محددة — لا توزيع بلا فترة.")
+
+    results = list(PayrollResult.objects.filter(cycle=cycle).select_related("employee"))
+    cost_by_employee: dict = {}
+    employee_by_id: dict = {}
+    for result in results:
+        employee_by_id[result.employee_id] = result.employee
+        cost_by_employee[result.employee_id] = cost_by_employee.get(result.employee_id, Decimal("0")) + _money(
+            result.company_cost
+        )
+
+    if not cost_by_employee:
+        return {
+            "cycle": {
+                "id": cycle.pk,
+                "period_start": str(period_start),
+                "period_end": str(period_end),
+                "status": cycle.status,
+            },
+            "technicians": [],
+            "contracts": [],
+            "orders": [],
+            "totals": {"cost": "0.00", "allocated": "0.00", "unallocated": "0.00", "orders_without_hours": 0},
+            "basis": {
+                "total_cost": "0.00",
+                "total_hours": "0.00",
+                "weighted_rate": None,
+                "allocation_rate": "معدل كل فني على حدة: تكلفته ÷ ساعات حضوره",
+            },
+            "fingerprint": _labor_fingerprint(cycle, Decimal("0"), Decimal("0"), []),
+            "note_ar": "لا نتائج رواتب في هذه الدورة — لا توزيع.",
+        }
+
+    orders_qs = ServiceOrder.objects.filter(
+        company_id=cycle.company_id,
+        technician_id__in=list(cost_by_employee),
+        status__in=(ServiceOrder.Status.DONE, ServiceOrder.Status.INVOICED),
+        order_date__gte=period_start,
+        order_date__lte=period_end,
+    ).select_related("contract")
+    if branch is not None:
+        orders_qs = orders_qs.filter(branch_scope_q(branch))
+    orders = list(orders_qs)
+
+    attendance_rows = (
+        AttendanceRecord.objects.filter(
+            employee_id__in=list(cost_by_employee),
+            work_date__gte=period_start,
+            work_date__lte=period_end,
+        )
+        .values("employee_id")
+        .annotate(worked=Sum("worked_hours"), overtime=Sum("overtime_hours"))
+    )
+    attended_hours: dict = {
+        row["employee_id"]: (row["worked"] or Decimal("0")) + (row["overtime"] or Decimal("0"))
+        for row in attendance_rows
+    }
+
+    orders_by_employee: dict = {}
+    for order in orders:
+        orders_by_employee.setdefault(order.technician_id, []).append(order)
+
+    technicians, order_rows, contracts = [], [], {}
+    total_cost = Decimal("0")
+    total_allocated = Decimal("0")
+    total_hours = Decimal("0")
+    without_hours_count = 0
+
+    for employee_id, cost in sorted(cost_by_employee.items(), key=lambda item: str(employee_by_id[item[0]].code)):
+        employee = employee_by_id[employee_id]
+        hours = attended_hours.get(employee_id, Decimal("0"))
+        total_cost += cost
+        total_hours += hours
+        rate = None
+        if hours > 0:
+            rate = (cost / hours).quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
+
+        allocated = Decimal("0")
+        employee_orders = orders_by_employee.get(employee_id, [])
+        order_hours = Decimal("0")
+        reason = ""
+        if rate is None:
+            reason = "لا ساعات حضور مسجلة في فترة الدورة — التكلفة غير موزّعة."
+        elif not any(Decimal(str(row.actual_hours or "0")) > 0 for row in employee_orders):
+            reason = "ساعات حضور مسجلة بلا أوامر شغل مكتملة بساعات في الفترة — التكلفة كلها غير موزّعة."
+        for order in sorted(employee_orders, key=lambda row: (row.order_date or datetime.date.min, row.pk)):
+            hours_on_order = Decimal(str(order.actual_hours or "0"))
+            order_hours += hours_on_order
+            if hours_on_order <= 0:
+                without_hours_count += 1
+                continue
+            share = _money(rate * hours_on_order) if rate is not None else Decimal("0")
+            allocated += share
+            order_rows.append(
+                {
+                    "order_id": order.pk,
+                    "title": order.title,
+                    "contract_id": order.contract_id,
+                    "contract_name": order.contract.title if order.contract_id else "",
+                    "technician_id": employee_id,
+                    "order_date": str(order.order_date) if order.order_date else "",
+                    "actual_hours": str(_hours(hours_on_order)),
+                    "allocated_cost": str(share),
+                }
+            )
+            contract = contracts.setdefault(
+                order.contract_id,
+                {
+                    "contract_id": order.contract_id,
+                    "contract_name": order.contract.title if order.contract_id else "",
+                    "hours": Decimal("0"),
+                    "allocated_cost": Decimal("0"),
+                },
+            )
+            contract["hours"] += hours_on_order
+            contract["allocated_cost"] += share
+
+        total_allocated += allocated
+        technicians.append(
+            {
+                "employee_id": employee_id,
+                "employee_code": employee.code,
+                "employee_name": employee.full_name_ar,
+                "cost": str(_money(cost)),
+                "attended_hours": str(_hours(hours)),
+                "order_hours": str(_hours(order_hours)),
+                "rate_per_hour": str(rate) if rate is not None else None,
+                "allocated_cost": str(_money(allocated)),
+                "unallocated_cost": str(_money(cost - allocated)),
+                "orders_count": len([row for row in employee_orders if Decimal(str(row.actual_hours or "0")) > 0]),
+                "orders_without_hours": len(
+                    [row for row in employee_orders if Decimal(str(row.actual_hours or "0")) <= 0]
+                ),
+                "reason": reason,
+            }
+        )
+
+    unallocated = total_cost - total_allocated
+    note = ""
+    if unallocated < 0:
+        note = (
+            "ساعات الأوامر أكبر من ساعات الحضور المسجلة لبعض الفنيين — الجزء السالب يعني توزيعًا "
+            "يفوق التكلفة، راجع سجلات الحضور."
+        )
+    return {
+        "cycle": {
+            "id": cycle.pk,
+            "period_start": str(period_start),
+            "period_end": str(period_end),
+            "status": cycle.status,
+        },
+        "technicians": technicians,
+        "contracts": sorted(
+            (
+                {
+                    "contract_id": row["contract_id"],
+                    "contract_name": row["contract_name"],
+                    "hours": str(_hours(row["hours"])),
+                    "allocated_cost": str(_money(row["allocated_cost"])),
+                }
+                for row in contracts.values()
+            ),
+            key=lambda item: (item["contract_name"] or "", item["contract_id"] or 0),
+        ),
+        "orders": order_rows,
+        "totals": {
+            "cost": str(_money(total_cost)),
+            "allocated": str(_money(total_allocated)),
+            "unallocated": str(_money(unallocated)),
+            "orders_without_hours": without_hours_count,
+        },
+        # المعدل المجمّع مرجّح وليس المعدل المستخدم: التوزيع يستخدم معدل كل فني
+        # على حدة (تكلفته ÷ ساعاته)، والمجموع هنا معلومة إجمالية فقط.
+        "basis": {
+            "total_cost": str(_money(total_cost)),
+            "total_hours": str(_hours(total_hours)),
+            "weighted_rate": str((total_cost / total_hours).quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP))
+            if total_hours > 0
+            else None,
+            "allocation_rate": "معدل كل فني على حدة: تكلفته ÷ ساعات حضوره",
+        },
+        "fingerprint": _labor_fingerprint(cycle, total_cost, total_hours, orders),
+        "note_ar": " ".join(
+            part
+            for part in (
+                note,
+                "تحليل ربحية: لا قيد ولا ترحيل. الوقت غير المفوتَر يظهر داخل «غير موزّع» لا مخفيًا في الأمر.",
+                "التكلفة والمعدل على مستوى الشركة؛ الفرع يضيّق الأوامر فقط." if branch is not None else "",
+            )
+            if part
+        ),
+    }
+
+
+def _hours(value) -> Decimal:
+    return Decimal(str(value or "0")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def _labor_fingerprint(cycle, total_cost, total_hours, orders) -> str:
+    """بصمة مدخلات التوزيع: تغيّر الدورة أو الأوامر يعني أن توزيعًا محفوظًا قديم.
+
+    ساعات الأوامر أساس التوزيع نفسه، فلا بد أن تدخل البصمة: تعديل
+    ``actual_hours`` لأمر بعد حفظ توزيع يغيّر نصيبه، ولو غابت من البصمة
+    لظهر التوزيع المحفوظ «حاليًا» وهو قديم. تدخل معرّفات الأوامر والعقد
+    كذلك، فتغيير العقد أو إضافة أمر يغيّر البصمة.
+    """
+    import hashlib
+
+    order_digest = hashlib.sha1(
+        "|".join(
+            f"{order.pk}:{_hours(order.actual_hours)}:{order.contract_id or 0}"
+            for order in sorted(orders, key=lambda row: row.pk)
+        ).encode("utf-8")
+    ).hexdigest()
+    raw = "|".join(
+        [
+            str(cycle.pk),
+            str(cycle.status),
+            str(getattr(cycle, "updated_at", "") or ""),
+            str(_money(total_cost)),
+            str(_hours(total_hours)),
+            order_digest,
+        ]
+    )
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]

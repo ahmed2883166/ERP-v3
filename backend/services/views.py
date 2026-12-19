@@ -40,6 +40,7 @@ from .services import (
     reopen_order,
     service_reports,
     start_order,
+    technician_labor_allocation,
 )
 
 READ = ("services", "view")
@@ -380,3 +381,43 @@ class ServiceReportsView(APIView):
         )
         exported = export_response(request, payload, "service-reports", company=company, branch=branch)
         return exported if exported is not None else Response(payload)
+
+
+class TechnicianLaborView(APIView):
+    """توزيع تكلفة عمالة الفنيين على أوامر الشغل والعقود بالساعات (تحليل ربحية).
+
+    قراءة فقط: لا قيد ولا ترحيل. **أداة إدارية على مستوى الشركة**: تحتاج
+    ``services:view`` **و«كل الفروع»** (`core:branch_all`)، لأن التكلفة
+    والمعدل على مستوى الشركة — مستخدم مقيّد بفرع كان يرى أسماء وتكاليف
+    مرتبات موظفي كل الفروع. تمرير ``branch`` يضيّق **الأوامر** فقط، ويُفصح
+    عن ذلك في ``note_ar``.
+    """
+
+    required_permission = READ
+
+    def get(self, request):
+        from core.permissions import can_view_all_branches, company_from_request
+        from hr.models import PayrollCycle
+
+        company = company_from_request(request)
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        # الفحص قبل أي استعلام: مستخدم مقيّد بفرع لا يفرّق بين «دورة موجودة
+        # في شركتي» (403) و«غير موجودة» (404) — كلاهما 403 بلا تسريب وجود.
+        if not can_view_all_branches(request.user, company):
+            return Response(
+                {"detail": "توزيع عمالة الفنيين أداة إدارية على مستوى الشركة — تحتاج صلاحية كل الفروع."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        raw_cycle = request.query_params.get("cycle")
+        if not raw_cycle:
+            return Response({"detail": "cycle مطلوب."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            cycle_id = int(raw_cycle)
+        except (TypeError, ValueError):
+            return Response({"cycle": "معرّف الدورة غير صحيح."}, status=status.HTTP_400_BAD_REQUEST)
+        cycle = PayrollCycle.objects.filter(pk=cycle_id, company=company).first()
+        if cycle is None:
+            return Response({"detail": "دورة الرواتب غير موجودة في هذه الشركة."}, status=status.HTTP_404_NOT_FOUND)
+        branch = branch_from_request(request)
+        return Response(technician_labor_allocation(cycle, branch=branch))

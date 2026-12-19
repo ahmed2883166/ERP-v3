@@ -101,6 +101,7 @@ from .services import (
     create_impairment_reversal,
     create_insurance_claim,
     complete_asset_movement,
+    reverse_asset_movement,
     complete_physical_inventory,
     count_summary,
     create_asset_count,
@@ -1082,6 +1083,7 @@ class AssetMovementViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "destroy": ("assets", "delete"),
         "complete": ("assets", "post"),
         "cancel": ("assets", "post"),
+        "reverse": ("assets", "post"),
     }
 
     def get_queryset(self):
@@ -1148,6 +1150,18 @@ class AssetMovementViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def cancel(self, request, pk=None):
         movement = cancel_asset_movement(
             self.get_object(), user=request.user, branch=write_branch_from_request(request)
+        )
+        return Response(AssetMovementSerializer(movement).data)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        """عكس نقل مكتمل: يعيد الأصل لحالته قبل النقل ويبقي المستند في السجل."""
+        movement = reverse_asset_movement(
+            self.get_object(),
+            user=request.user,
+            branch=write_branch_from_request(request),
+            reason=(request.data.get("reason") or "").strip(),
         )
         return Response(AssetMovementSerializer(movement).data)
 

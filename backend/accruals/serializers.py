@@ -240,8 +240,15 @@ class PrepaymentCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Se
         queryset=ChartOfAccount.objects.all(), required=False, allow_null=True
     )
     treasury_account = serializers.PrimaryKeyRelatedField(queryset=TreasuryAccount.objects.all())
-    total_amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
+    # العمود decimal(15,2): max_digits=18 كان يمرّر مبالغ تتجاوز سعة العمود
+    # فتصل لقاعدة البيانات وتخرج 500 بدل رسالة تحقق.
+    total_amount = serializers.DecimalField(
+        max_digits=15, decimal_places=2, min_value=Decimal("0.01"), max_value=Decimal("9999999999999.99")
+    )
     months = serializers.IntegerField(min_value=1, max_value=120)
+    # مفتاح يمنع التسجيل المكرر عند ضغط الزر مرتين أو إعادة الطلب: نفس
+    # المفتاح يعيد السجل القائم بدل مصروف مقدم ثانٍ وحركة خزينة ثانية.
+    idempotency_key = serializers.CharField(required=False, allow_blank=True, allow_null=True, max_length=64)
     start_month = serializers.DateField()
     description = serializers.CharField(required=False, allow_blank=True, allow_null=True, default="", max_length=1000)
     record_date = BlankableDateField()

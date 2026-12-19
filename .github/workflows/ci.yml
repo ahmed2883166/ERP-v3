@@ -249,6 +249,22 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           exit $code
 
+  # ————— حزمة التنصيب: اختبارات نصية بحتة (بلا قاعدة بيانات) —————
+  # ١٢٦ اختبارًا في ثانية واحدة: تنصيب أدمن الشركة، الترميز، البصمة،
+  # نظافة التنصيب، فحص الشبكة، أسرار الحزمة، إلغاء التنصيب، تشيك ليست
+  # ويندوز، وحارس التسليم. غير مطلوبة للدمج (مش في required checks).
+  package-tests:
+    name: Package tests (نصية)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Tests
+        run: python -m unittest discover -s build/package/tests -p "test_*.py" -v
+
   # ————— الواجهة: بناء + Vitest —————
   frontend:
     name: Frontend (build + Vitest)

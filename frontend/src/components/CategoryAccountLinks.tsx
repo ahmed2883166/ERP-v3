@@ -79,6 +79,7 @@ function AccountSelect({
   value,
   disabled,
   onChange,
+  inherited,
 }: {
   accounts: Account[];
   role: Role;

@@ -87,6 +87,7 @@ from .services import (
     issue_driver_custody,
     issue_owner_advance,
     logistics_reports,
+    shipper_collections_report,
     reject_claim,
     release_insurance,
     release_waybill_invoice,
@@ -1034,6 +1035,26 @@ class LogisticsReportsView(CompanyScopedMixin, APIView):
             date_to=_date(request.query_params.get("date_to"), "date_to"),
         )
         exported = export_response(request, payload, "logistics-reports", company=company, branch=branch)
+        return exported if exported is not None else Response(payload)
+
+
+class ShipperCollectionsView(CompanyScopedMixin, APIView):
+    """تحصيل الشركات المشحون لها: أعمار وكشف ومطابقة 2120 (M-064)."""
+
+    permission_map = {"get": READ}
+
+    def get(self, request):
+        company = self.get_company()
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        branch = branch_from_request(request)
+        payload = shipper_collections_report(
+            company,
+            branch=branch,
+            date_from=_date(request.query_params.get("date_from"), "date_from"),
+            date_to=_date(request.query_params.get("date_to"), "date_to"),
+        )
+        exported = export_response(request, payload, "shipper-collections", company=company, branch=branch)
         return exported if exported is not None else Response(payload)
 
 

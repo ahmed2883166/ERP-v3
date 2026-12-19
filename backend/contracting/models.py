@@ -1009,6 +1009,87 @@ class MaterialIssueReturn(NumberedDocumentMixin, models.Model):
         return f"{self.display_number} — {self.product.name} × {self.quantity}"
 
 
+class MaterialLoss(NumberedDocumentMixin, models.Model):
+    """إتلاف أو فاقد مواد — خروج مخزون بتكلفته بسبب مصنَّف (M-024).
+
+    قبل هذا المستند كان لا سبيل لتسجيل تلف/فاقد: المخزون يُصرف للمشروع أو
+    يُباع، فأي نقص حقيقي كان يظهر كتسوية جرد بلا سبب. هنا الخروج له سبب
+    مكتوب (تلف · فاقد · سرقة · انتهاء صلاحية) وقيد: مدين 6300 لو مربوطًا
+    بمشروع (التكلفة تكلفة المشروع) أو 5200 «فروقات جرد المخزون» لو مستودع
+    عام، ودائن 1200 المخزون.
+    """
+
+    class Reason(models.TextChoices):
+        DAMAGE = "DAMAGE", "تلف"
+        LOSS = "LOSS", "فاقد"
+        THEFT = "THEFT", "سرقة"
+        EXPIRY = "EXPIRY", "انتهاء صلاحية"
+
+    class Status(models.TextChoices):
+        DRAFT = "DRAFT", "مسودة"
+        POSTED = "POSTED", "مرحّل"
+        REVERSED = "REVERSED", "معكوس"
+
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة", related_name="material_losses"
+    )
+    branch = models.ForeignKey(
+        "core.Branch", on_delete=models.CASCADE, verbose_name="الفرع", related_name="material_losses"
+    )
+    project = models.ForeignKey(
+        Project,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="المشروع (إن كان الفاقد في الموقع)",
+        related_name="material_losses",
+    )
+    product = models.ForeignKey(
+        "retail.Product", on_delete=models.PROTECT, verbose_name="الصنف", related_name="material_losses"
+    )
+    quantity = models.DecimalField("الكمية", **QTY)
+    reason = models.CharField("السبب", max_length=12, choices=Reason.choices, default=Reason.DAMAGE)
+    loss_date = models.DateField("التاريخ")
+    unit_cost = models.DecimalField("تكلفة الوحدة", max_digits=15, decimal_places=4, default=Decimal("0"))
+    total_cost = models.DecimalField("إجمالي التكلفة", max_digits=15, decimal_places=2, default=Decimal("0"))
+    # شرائح الطبقات المستهلَكة — العكس يعيدها بعينها لا بمتوسط مخلوط.
+    layer_breakdown = models.JSONField("تفصيل طبقات التكلفة", default=list, blank=True)
+    journal_entry = models.OneToOneField(
+        "accounting.JournalEntry",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="القيد",
+        related_name="material_loss",
+    )
+    number = models.CharField("رقم المستند", max_length=64, blank=True, default="")
+    notes = models.TextField("ملاحظات", blank=True)
+    status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.DRAFT)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أنشأه",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "إتلاف/فاقد مواد"
+        verbose_name_plural = "إتلاف وفاقد المواد"
+        ordering = ["-loss_date", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "number"],
+                condition=~models.Q(number=""),
+                name="uniq_material_loss_company_number",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.display_number} — {self.product.name} × {self.quantity} ({self.get_reason_display()})"
+
+
 class DirectExpense(NumberedDocumentMixin, models.Model):
     """مصروف مباشر على مشروع — صرف خزينة مقابل تكاليف المشاريع (6300)."""
 

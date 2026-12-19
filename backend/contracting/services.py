@@ -76,6 +76,7 @@ from .models import (
     DirectExpense,
     MaterialIssue,
     MaterialIssueReturn,
+    MaterialLoss,
     ProgressBilling,
     RetentionRelease,
     SubcontractorCertificate,
@@ -2439,6 +2440,151 @@ def reverse_direct_expense(expense_id, *, company, actor=None, branch_scope=None
     expense.status = DirectExpense.Status.REVERSED
     expense.save(update_fields=("reversal_transaction", "status"))
     return expense
+
+
+# ---------------------------------------------------------------------------
+# إتلاف وفاقد مواد (M-024)
+# ---------------------------------------------------------------------------
+
+
+@transaction.atomic
+@audited(
+    action="post",
+    resource_type="material_loss",
+    document=MaterialLoss,
+    source="loss_id",
+    fields=("number", "branch", "project", "product", "quantity", "reason", "loss_date", "total_cost", "status"),
+    label_field="number",
+)
+def post_material_loss(loss_id, *, company, actor=None, branch_scope=None) -> MaterialLoss:
+    """ترحيل إتلاف/فاقد: خروج المخزون بتكلفة الطبقات + قيد الخسارة.
+
+    مدين 6300 لو الفاقد على مشروع (تكلفة المشروع)، أو 5200 فروقات جرد
+    المخزون لو مستودع عام / دائن 1200 المخزون.
+    """
+    loss = (
+        MaterialLoss.objects.select_for_update(of=("self",))
+        .select_related("company", "branch", "project", "product")
+        .get(pk=loss_id, company=company)
+    )
+    _require_company(company, loss.branch, "فرع المستند")
+    _require_company(company, loss.product, "صنف المستند")
+    _require_branch_scope(loss.branch, branch_scope, "إتلاف/فاقد المواد")
+    if loss.project_id is not None:
+        _require_company(company, loss.project, "مشروع المستند")
+        _require_project_branch(loss.branch, loss.project, "فرع الإتلاف")
+    if loss.status != MaterialLoss.Status.DRAFT:
+        raise ValueError("لا يمكن ترحيل مستند إتلاف ليس مسودة.")
+    if loss.quantity <= 0:
+        raise ValueError("الكمية يجب أن تكون أكبر من صفر.")
+    loss.loss_date = assert_not_future(loss.loss_date, label="تاريخ الإتلاف/الفاقد", today=clock_today())
+    assert_posting_date_order(
+        company,
+        MaterialLoss,
+        "loss_date",
+        loss.loss_date,
+        posted_q=Q(status=MaterialLoss.Status.POSTED),
+        label="إتلاف/فاقد مواد",
+        exclude_pk=loss.pk,
+    )
+    _assign_number_shared(loss, "material_loss", "ML")
+    total_cost, breakdown = consume_stock_detail(
+        company=loss.company,
+        branch=loss.branch,
+        product=loss.product,
+        quantity=loss.quantity,
+        kind="ADJUSTMENT_LOSS",
+        source_type="material_loss",
+        source_id=loss.pk,
+        created_by=actor,
+    )
+    total_cost = _money(total_cost)
+    if total_cost <= 0:
+        raise ValueError("تكلفة الكمية صفر — راجع أرصدة المخزون قبل الترحيل.")
+    account_code = "6300" if loss.project_id is not None else "5200"
+    entry = post_journal(
+        company=loss.company,
+        entry_date=loss.loss_date,
+        description=(
+            f"{loss.get_reason_display()} مواد — {loss.product.name} × {loss.quantity}"
+            + (f" — مشروع {loss.project.name}" if loss.project_id else "")
+        ),
+        lines=[
+            {"account": get_or_create_account(loss.company, account_code), "debit": total_cost, "credit": Decimal("0")},
+            {"account": get_or_create_account(loss.company, "1200"), "debit": Decimal("0"), "credit": total_cost},
+        ],
+        source_type="material_loss",
+        source_id=loss.pk,
+        created_by=actor,
+        branch=loss.branch,
+    )
+    loss.unit_cost = (total_cost / loss.quantity).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+    loss.total_cost = total_cost
+    loss.layer_breakdown = breakdown
+    loss.journal_entry = entry
+    loss.status = MaterialLoss.Status.POSTED
+    loss.save(
+        update_fields=("number", "unit_cost", "total_cost", "layer_breakdown", "journal_entry", "status", "loss_date")
+    )
+    return loss
+
+
+@transaction.atomic
+@audited(
+    action="reverse",
+    resource_type="material_loss",
+    document=MaterialLoss,
+    source="loss_id",
+    fields=("number", "branch", "project", "product", "quantity", "reason", "loss_date", "total_cost", "status"),
+    label_field="number",
+)
+def reverse_material_loss(loss_id, *, company, actor=None, branch_scope=None) -> MaterialLoss:
+    """عكس إتلاف/فاقد: إعادة الكمية للمخزون بتكلفتها + قيد عكسي."""
+    loss = (
+        MaterialLoss.objects.select_for_update(of=("self",))
+        .select_related("company", "branch", "project", "product")
+        .get(pk=loss_id, company=company)
+    )
+    _require_branch_scope(loss.branch, branch_scope, "إتلاف/فاقد المواد")
+    if loss.status != MaterialLoss.Status.POSTED:
+        raise ValueError("لا يوجد مستند إتلاف مرحّل لعكسه.")
+    if loss.journal_entry is None:
+        raise ValueError("المستند بلا قيد مرحّل.")
+    assert_stock_not_restored(
+        company=loss.company,
+        source_type="material_loss_reverse",
+        source_id=loss.pk,
+        kind="ADJUSTMENT_LOSS",
+    )
+    if loss.layer_breakdown:
+        restore_stock_layers(
+            company=loss.company,
+            branch=loss.branch,
+            product=loss.product,
+            breakdown=loss.layer_breakdown,
+            kind="ADJUSTMENT_LOSS",
+            source_type="material_loss_reverse",
+            source_id=loss.pk,
+            created_by=actor,
+            movement_date=timezone.localdate(),
+        )
+    else:
+        restore_stock(
+            company=loss.company,
+            branch=loss.branch,
+            product=loss.product,
+            quantity=loss.quantity,
+            unit_cost=loss.unit_cost,
+            kind="ADJUSTMENT_LOSS",
+            source_type="material_loss_reverse",
+            source_id=loss.pk,
+            created_by=actor,
+            movement_date=timezone.localdate(),
+        )
+    reverse_journal(loss.journal_entry, created_by=actor)
+    loss.status = MaterialLoss.Status.REVERSED
+    loss.save(update_fields=("status",))
+    return loss
 
 
 # ---------------------------------------------------------------------------

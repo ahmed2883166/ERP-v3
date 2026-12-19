@@ -50,6 +50,7 @@ from .models import (
     DirectExpense,
     MaterialIssue,
     MaterialIssueReturn,
+    MaterialLoss,
     ProgressBilling,
     Project,
     RetentionRelease,
@@ -71,6 +72,7 @@ from .serializers import (
     MaterialIssueReturnCreateSerializer,
     MaterialIssueReturnSerializer,
     MaterialIssueSerializer,
+    MaterialLossSerializer,
     ProgressBillingSerializer,
     ProjectSerializer,
     RetentionReleaseSerializer,
@@ -93,6 +95,7 @@ from .services import (
     create_subcontractor_certificate,
     create_subcontractor_payment,
     post_material_issue,
+    post_material_loss,
     project_cost_report,
     release_retention,
     release_subcontractor_retention,
@@ -100,6 +103,7 @@ from .services import (
     reverse_collection,
     reverse_direct_expense,
     reverse_material_issue,
+    reverse_material_loss,
     reverse_retention_release,
     reverse_subcontractor_payment,
     submit_billing,
@@ -968,6 +972,64 @@ class MaterialIssueViewSet(
         body["remaining_quantity"] = str(issue.remaining_quantity)
         body["returned_quantity"] = str(issue.returned_quantity)
         return Response(body, status=status.HTTP_201_CREATED)
+
+
+class MaterialLossViewSet(
+    DocumentHistoryMixin, AuditLogMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet
+):
+    """إتلاف/فاقد مواد (M-024): إنشاء مسودة ثم ترحيل/عكس عبر الخدمة."""
+
+    audit_resource_type = "material_loss"
+    history_resource_type = "material_loss"
+    queryset = MaterialLoss.objects.select_related("project", "branch", "product", "company", "journal_entry").all()
+    serializer_class = MaterialLossSerializer
+    permission_map = {
+        "list": C_READ,
+        "retrieve": C_READ,
+        "history": C_READ,
+        "create": ("contracting", "create"),
+        "update": ("contracting", "edit"),
+        "partial_update": ("contracting", "edit"),
+        "destroy": ("contracting", "delete"),
+        "post": ("contracting", "post"),
+        "reverse": ("contracting", "reverse"),
+    }
+
+    def get_queryset(self):
+        return self.apply_branch_filter(super().get_queryset())
+
+    def perform_create(self, serializer):
+        fill_branch(serializer, self)
+        serializer.save(company=self.get_company())
+        self.log_audit("create", serializer.instance)
+
+    def perform_destroy(self, instance):
+        if instance.status != MaterialLoss.Status.DRAFT:
+            raise DRFValidationError("لا يمكن حذف مستند مرحّل — اعكسه بقيد عكسي.")
+        self.log_audit("delete", instance)
+        instance.delete()
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def post(self, request, pk=None):
+        loss = post_material_loss(
+            self.get_object().pk,
+            company=self.get_company(),
+            actor=request.user,
+            branch_scope=write_branch_from_request(request),
+        )
+        return Response(self.get_serializer(loss).data)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        loss = reverse_material_loss(
+            self.get_object().pk,
+            company=self.get_company(),
+            actor=request.user,
+            branch_scope=write_branch_from_request(request),
+        )
+        return Response(self.get_serializer(loss).data)
 
 
 class MaterialIssueReturnViewSet(

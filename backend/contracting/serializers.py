@@ -18,6 +18,7 @@ from .models import (
     DirectExpense,
     MaterialIssue,
     MaterialIssueReturn,
+    MaterialLoss,
     ProgressBilling,
     Project,
     RetentionRelease,
@@ -955,6 +956,43 @@ class MaterialIssueSerializer(
                     if getattr(new, "pk", new) != getattr(old, "pk", old):
                         raise serializers.ValidationError({field: f"لا يمكن تغيير {label} لصرفية مرحّلة — اعكسها أولًا."})
         return attrs
+
+
+class MaterialLossSerializer(DisplayNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    """إتلاف/فاقد مواد — الإنشاء مسودة، والترحيل/العكس عبر الخدمة (M-024)."""
+
+    product_name = serializers.CharField(source="product.name", read_only=True)
+    project_name = serializers.CharField(source="project.name", read_only=True)
+    reason_display = serializers.CharField(source="get_reason_display", read_only=True)
+
+    class Meta:
+        model = MaterialLoss
+        fields = [
+            "id",
+            "company",
+            "branch",
+            "project",
+            "project_name",
+            "product",
+            "product_name",
+            "quantity",
+            "reason",
+            "reason_display",
+            "loss_date",
+            "unit_cost",
+            "total_cost",
+            "number",
+            "notes",
+            "status",
+            "journal_entry",
+            "created_at",
+        ]
+        read_only_fields = ["company", "number", "unit_cost", "total_cost", "status", "journal_entry", "created_at"]
+
+    def validate_quantity(self, value):
+        if value is not None and value <= 0:
+            raise serializers.ValidationError("الكمية يجب أن تكون أكبر من صفر.")
+        return value
 
 
 class MaterialIssueReturnSerializer(DisplayNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):

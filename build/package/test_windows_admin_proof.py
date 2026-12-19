@@ -173,6 +173,33 @@ class InstallerTests(unittest.TestCase):
         self.assertTrue(INSTALLER.read_bytes().startswith(b"\xef\xbb\xbf"))
 
 
+class RootEncodingFixTests(unittest.TestCase):
+    """الإصلاح في الجذر: manage.py ونقطة دخول النسخة المترجمة، لا في أمر واحد."""
+
+    def test_manage_py_reconfigures_before_any_command(self):
+        body = (REPO / "backend" / "manage.py").read_text(encoding="utf-8")
+        self.assertIn('reconfigure(errors="replace")', body)
+        self.assertIn("_reconfigure_streams()", body)
+        self.assertLess(body.index("_reconfigure_streams()"), body.index("execute_from_command_line"))
+        self.assertIn("AttributeError", body)
+        self.assertIn("ValueError", body)
+
+    def test_packaged_entry_point_reconfigures_too(self):
+        body = (REPO / "build" / "nuitka" / "erp_entry.py").read_text(encoding="utf-8")
+        self.assertIn('reconfigure(errors="replace")', body)
+        main = body[body.index("def main():") :]
+        self.assertIn("_reconfigure_streams()", main)
+
+    def test_every_python_call_in_the_installer_goes_through_the_wrapper(self):
+        body = read(INSTALLER)
+        self.assertNotIn("& $python", body)
+        self.assertIn("function Invoke-Python", body)
+        self.assertIn("$ErrorActionPreference = $previous", body)
+        self.assertGreaterEqual(body.count("Invoke-Python $python"), 5)
+        # نسخة احتياطية قبل التحديث: مسار العميل اللي عنده تثبيت قائم
+        self.assertIn('"backup_now"', body)
+
+
 class DocsTests(unittest.TestCase):
     def test_readme_does_not_send_the_customer_to_createsuperuser(self):
         body = read(README)

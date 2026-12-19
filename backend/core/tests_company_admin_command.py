@@ -108,3 +108,86 @@ class CreateCompanyAdminTests(TestCase):
         with self.assertRaises(CommandError):
             self.run_command(stdin_text="")
         self.assertFalse(get_user_model().objects.filter(username=USERNAME).exists())
+class RaisingStream:
+    """تدفق يرفض أي حرف غير ASCII — كونسول ويندوز بصفحة cp1252.
+
+    نفس السلوك المقاس على الجهاز: الطباعة العربية ترفع UnicodeEncodeError.
+    """
+
+    def __init__(self):
+        self.text = ""
+
+    def write(self, text):
+        text.encode("ascii")  # يرفع UnicodeEncodeError على العربي
+        self.text += text
+
+    def flush(self):
+        pass
+
+
+class SurvivesNonAsciiStdoutTests(TestCase):
+    def test_command_finishes_and_creates_the_company(self):
+        """بدون الحماية كان الأمر يسقط بعد إنشاء الشركة، فيظهر التثبيت فاشلًا."""
+        stream = RaisingStream()
+        stdin = StringIO(PASSWORD + "\n")
+        with patch("sys.stdin", stdin):
+            call_command(
+                "create_company_admin",
+                company_name="شركة التحقق",
+                currency_code="EGP",
+                country="EG",
+                activities="",
+                admin_username=USERNAME,
+                admin_email="verify_owner@localhost",
+                admin_first_name="",
+                admin_password_file="",
+                no_self_approval_block=False,
+                stdout=stream,
+            )
+        self.assertTrue(Company.objects.exists(), "الشركة لم تُنشأ")
+        user = get_user_model().objects.get(username=USERNAME)
+        self.assertFalse(user.is_superuser)
+        self.assertIn(USERNAME, stream.text)
+
+
+class StreamGuardTests(TestCase):
+    """manage.py يضبط التدفقات قبل أي أمر — وهو ما يحمي الأوامر التسعة عشر الأخرى."""
+
+    def test_reconfigure_is_applied_and_streamio_is_skipped(self):
+        import sys
+        from io import StringIO
+
+        import manage
+
+        calls = []
+
+        class Stream:
+            def reconfigure(self, **kwargs):
+                calls.append(kwargs)
+
+        originals = (sys.stdout, sys.stderr)
+        try:
+            sys.stdout = Stream()
+            sys.stderr = StringIO()
+            manage._reconfigure_streams()
+        finally:
+            sys.stdout, sys.stderr = originals
+        self.assertEqual(calls, [{"errors": "replace"}])
+
+    def test_a_closed_stream_does_not_raise(self):
+        import sys
+        from io import StringIO
+
+        import manage
+
+        originals = (sys.stdout, sys.stderr)
+        try:
+            closed = StringIO()
+            closed.close()
+            sys.stdout = closed
+            sys.stderr = StringIO()
+            manage._reconfigure_streams()  # لا يرفع
+        finally:
+            sys.stdout, sys.stderr = originals
+
+

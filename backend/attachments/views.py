@@ -64,6 +64,28 @@ def _content_matches_extension(upload, ext):
     return False
 
 
+def _module_allows_documents(company, module_code: str, cache: dict | None = None) -> bool:
+    """هل موديول المستند مفعّل للشركة؟
+
+    تعطيل موديول لا يغلق واجهاته وحدها: مرفقات مستنداته (عقود موظفين،
+    فواتير بيع، أذون تشغيل) كانت تبقى مقروءة ومرفوعة ومحذوفة بصلاحية
+    ``attachments`` وحدها، فتصل لموديل أُوقف بقرار من الشركة من الباب
+    الجانبي. وحدات النواة مفعّلة دائمًا، وبلا شركة لا حكم هنا.
+    """
+    if company is None:
+        return True
+    if cache is not None and module_code in cache:
+        return cache[module_code]
+    from modules.models import Module
+    from modules.services import is_module_active
+
+    module = Module.objects.filter(code=module_code).first()
+    allowed = True if module is None or module.is_core else is_module_active(company, module_code)
+    if cache is not None:
+        cache[module_code] = allowed
+    return allowed
+
+
 class AttachmentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
     queryset = Attachment.objects.select_related("content_type", "uploaded_by", "branch").all()
     serializer_class = AttachmentSerializer
@@ -90,9 +112,12 @@ class AttachmentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
         company = self.get_company()
         app_labels = {key.split(".")[0] for key in DOCUMENT_SCOPES}
         readable = []
+        module_cache: dict[str, bool] = {}
         for content_type in ContentType.objects.filter(app_label__in=app_labels):
             scope = DOCUMENT_SCOPES.get(f"{content_type.app_label}.{content_type.model}")
             if scope is None:
+                continue
+            if not _module_allows_documents(company, scope.module, module_cache):
                 continue
             if not user_has_permission_in_request(self.request, company, scope.module, "view"):
                 continue
@@ -245,6 +270,11 @@ class AttachmentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
         if not any(user_has_permission_in_request(request, company, scope.module, action) for action in WRITE_ACTIONS):
             return Response(
                 {"detail": "لا تملك صلاحية تعديل هذا المستند لإرفاق ملف عليه."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        if not _module_allows_documents(company, scope.module):
+            return Response(
+                {"detail": f"وحدة «{app_label}» غير مفعّلة لهذه الشركة — لا يُرفق ملف على مستنداتها."},
                 status=status.HTTP_403_FORBIDDEN,
             )
         if document_requires_payroll(app_label, model_name) and not user_has_permission_in_request(

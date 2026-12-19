@@ -23,8 +23,6 @@ from treasury.models import TreasuryAccount
 
 
 class PosShiftLockTests(TransactionTestCase):
-    serialized_rollback = True
-
     def setUp(self):
         self.company, self.branch, self.user = make_company()
         self.product = Product.objects.create(

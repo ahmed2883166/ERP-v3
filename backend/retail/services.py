@@ -628,6 +628,7 @@ def _customer_invoice_carrying_remaining(
             branch=branch,
             opening_balance=opening_balance,
             refund_leftover=prefetched.get("refund_leftover", {}).get(customer.pk, Decimal("0")),
+            discounts=prefetched.get("discounts", {}),
         )
 
     from django.db.models import F, Sum
@@ -796,6 +797,9 @@ def _customer_invoice_carrying_remaining(
         refund_leftover += max(Decimal("0"), refund - receipt_total)
     # opening_balance: قيمة تاريخية يمرّرها تقرير الأعمار حتى لا
     # يستهلك تحصيلٌ قديم تعديلًا افتتاحيًا مؤرخًا بعد تاريخ التقرير.
+    from logistics.services import claim_discounts_by_invoice
+
+    discounts = claim_discounts_by_invoice(company, [i.pk for i in posted], as_of_date=as_of_date, branch=branch)
     return _carrying_from_parts(
         company,
         customer,
@@ -807,6 +811,7 @@ def _customer_invoice_carrying_remaining(
         branch=branch,
         opening_balance=opening_balance,
         refund_leftover=refund_leftover,
+        discounts=discounts,
     )
 
 
@@ -975,11 +980,12 @@ def _carrying_prefetch(company, as_of_date=None, branch=None):
     ):
         stored[invoice_id] += amount
     # خصومات مطالبات الشركة المرحّلة على فواتير (مدين ٢١٢٠ / دائن ١١٠٠):
-    # سداد غير نقدي يخفّض متبقي الفاتورة، يُقرأ من مستند التسوية القائم.
+    # سداد غير نقدي يخفّض متبقي الفاتورة، منفصل عن النقد المحصَّل.
     from logistics.services import claim_discounts_by_invoice
 
+    discounts = {}
     for invoice_id, amount in claim_discounts_by_invoice(company, posted, as_of_date=as_of_date, branch=branch).items():
-        stored[invoice_id] += amount
+        discounts[invoice_id] = discounts.get(invoice_id, Decimal("0")) + amount
 
     allocated = defaultdict(set)
     allocated_qs = ReceiptAllocation.objects.filter(receipt__company=company)
@@ -1015,6 +1021,7 @@ def _carrying_prefetch(company, as_of_date=None, branch=None):
         "posted": posted,
         "returns": returns,
         "stored": stored,
+        "discounts": discounts,
         "pool": pool,
         "refund_leftover": refund_leftover,
     }
@@ -1032,8 +1039,14 @@ def _carrying_from_parts(
     branch=None,
     opening_balance=None,
     refund_leftover=Decimal("0"),
+    discounts=None,
 ):
-    """حساب المتبقي بالقيمة الدفترية من أجزاء محمّلة — بلا أي استعلام."""
+    """حساب المتبقي بالقيمة الدفترية من أجزاء محمّلة — بلا أي استعلام.
+
+    `discounts`: خصومات المطالبات غير النقدية على الفواتير — تُخصم من
+    المتبقي ولا تُحسب نقدًا محصَّلًا.
+    """
+    discounts = discounts or {}
     from currency.services import _cumulative_invoice_difference, _settled_revaluation_portion
 
     opening = (
@@ -1074,6 +1087,9 @@ def _carrying_from_parts(
             CENT, rounding=ROUND_HALF_UP
         )
         settled = stored.get(inv.pk, Decimal("0"))
+        # الخصم غير النقدي يخفّض المستحق قبل توزيع المجمع، فلا يُحسب نقدًا.
+        discount = min(discounts.get(inv.pk, Decimal("0")), max(owed_orig - settled, Decimal("0")))
+        owed_orig -= discount
         if owed_orig > settled and advance > 0:
             take = min(owed_orig - settled, advance)
             advance -= take
@@ -1271,13 +1287,14 @@ def _payment_map_prefetch(company, customer_ids, as_of_date=None, branch=None):
         stored[invoice_id] += amount
 
     # خصومات مطالبات الشركة المرحّلة على فواتير (مدين ٢١٢٠ / دائن ١١٠٠):
-    # سداد غير نقدي يخفّض متبقي الفاتورة، من مستند التسوية القائم.
+    # سداد غير نقدي يخفّض متبقي الفاتورة — منفصل عن النقد فلا يُقرأ «مدفوعًا».
     from logistics.services import claim_discounts_by_invoice
 
+    discounts = {}
     for invoice_id, amount in claim_discounts_by_invoice(
         company, posted_ids, as_of_date=as_of_date, branch=branch
     ).items():
-        stored[invoice_id] += amount
+        discounts[invoice_id] = discounts.get(invoice_id, Decimal("0")) + amount
 
     allocated = defaultdict(set)
     allocated_qs = ReceiptAllocation.objects.filter(receipt__company=company, receipt__customer_id__in=customer_ids)
@@ -1341,6 +1358,7 @@ def _payment_map_prefetch(company, customer_ids, as_of_date=None, branch=None):
         "returns_doc": returns_doc,
         "direct": direct,
         "stored": stored,
+        "discounts": discounts,
         "allocated": allocated,
         "pool": pool,
         "refund_leftover": refund_leftover,
@@ -1379,6 +1397,8 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None, branch=None, p
             returns_doc = prefetched["returns_doc"].get(customer_id, {})
             direct = prefetched["direct"]
             stored = prefetched["stored"]
+            # نفس شكل المسار غير المحمّل مسبقًا: الخصم غير النقدي منفصل.
+            discounts = {k: v for k, v in prefetched.get("discounts", {}).items() if k in {i.pk for i in posted}}
             allocated_receipt_ids = prefetched["allocated"].get(customer_id, set())
             pool = prefetched["pool"].get(customer_id, Decimal("0"))
             cust = prefetched["customers"].get(customer_id)
@@ -1473,10 +1493,13 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None, branch=None, p
             # ١١٠٠): سداد غير نقدي، من مستند التسوية القائم بلا نقد.
             from logistics.services import claim_discounts_by_invoice
 
+            # خصم المطالبة سداد غير نقدي: يُحفظ منفصلًا عن النقد فلا يظهر
+            # «مدفوعًا» في أي شاشة أو تقرير نقدي.
+            discounts = {}
             for invoice_id, amount in claim_discounts_by_invoice(
                 company, posted_ids, as_of_date=as_of_date, branch=branch
             ).items():
-                stored[invoice_id] = stored.get(invoice_id, Decimal("0")) + amount
+                discounts[invoice_id] = discounts.get(invoice_id, Decimal("0")) + amount
             # مجمع الإيصالات (بلا ربط بفاتورة) — يُخصَّص FIFO.
             # الإيصالات ذات التخصيصات المخزَّنة مستثناة من التجمع (مجموع
             # تخصيصاتها يساوي مبلغها تمامًا)، فلا تُحسب مرتين.
@@ -1550,7 +1573,8 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None, branch=None, p
             )
             paid_direct = direct.get(inv.pk, Decimal("0"))
             paid_stored = stored.get(inv.pk, Decimal("0"))
-            remaining = (owed - paid_direct - paid_stored).quantize(CENT, rounding=ROUND_HALF_UP)
+            discount = discounts.get(inv.pk, Decimal("0"))
+            remaining = (owed - paid_direct - paid_stored - discount).quantize(CENT, rounding=ROUND_HALF_UP)
             if remaining > 0 and pool_returns > 0:
                 take_r = min(remaining, pool_returns)
                 remaining -= take_r
@@ -1561,6 +1585,8 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None, branch=None, p
                 take = min(remaining, pool)
                 pool -= take
             paid_raw = (paid_direct + paid_stored + take).quantize(CENT, rounding=ROUND_HALF_UP)
+            # الزائد نقد بحت: الخصم لا يصنع فائضًا للعميل.
+            discount = min(discount, max(owed - paid_raw, Decimal("0")))
             # مرتجع بعد السداد يخفّض المستحق تحت المدفوع: المدفوع
             # يُسقَّف بالمستحق، والفرق فائض (مقدم للعميل) لا يختفي.
             excess = max(paid_raw - owed, Decimal("0")).quantize(CENT, rounding=ROUND_HALF_UP)
@@ -1577,6 +1603,7 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None, branch=None, p
                 result[inv.pk] = {
                     "payment_status": PAYMENT_STATUS_REVERSED,
                     "paid_amount": Decimal("0"),
+                    "discount_amount": Decimal("0"),
                     "remaining_amount": Decimal("0"),
                     "excess_amount": Decimal("0"),
                     "returned_amount": Decimal("0"),
@@ -1585,21 +1612,24 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None, branch=None, p
                 result[inv.pk] = {
                     "payment_status": None,
                     "paid_amount": Decimal("0"),
+                    "discount_amount": Decimal("0"),
                     "remaining_amount": Decimal("0"),
                     "excess_amount": Decimal("0"),
                     "returned_amount": Decimal("0"),
                 }
             else:
                 owed, paid, excess = allocated.get(inv.pk, (inv.total, Decimal("0"), Decimal("0")))
-                remaining = (owed - paid).quantize(CENT, rounding=ROUND_HALF_UP)
+                discount = discounts.get(inv.pk, Decimal("0"))
+                # المتبقي = المستحق − المسدد نقدًا − المخصوم بمقاصة.
+                remaining = max(owed - paid - discount, Decimal("0")).quantize(CENT, rounding=ROUND_HALF_UP)
                 owed_doc = (
                     inv.total - (inv.wht_amount or Decimal("0")) - returns_doc.get(inv.pk, Decimal("0"))
                 ).quantize(CENT, rounding=ROUND_HALF_UP)
                 if owed <= 0 or owed_doc <= 0:
                     status = PAYMENT_STATUS_RETURNED
-                elif paid <= 0:
+                elif paid + discount <= 0:
                     status = PAYMENT_STATUS_UNPAID
-                elif paid >= owed:
+                elif paid + discount >= owed:
                     # فاتورة مسددة عليها مرتجع: «مسدد» وحدها تخفي المرتجع
                     # عن المراجع، فيظهر إجمالي الفاتورة بلا أثر للرد.
                     status = (
@@ -1612,6 +1642,7 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None, branch=None, p
                 result[inv.pk] = {
                     "payment_status": status,
                     "paid_amount": paid.quantize(CENT, rounding=ROUND_HALF_UP),
+                    "discount_amount": discount.quantize(CENT, rounding=ROUND_HALF_UP),
                     "remaining_amount": max(remaining, Decimal("0")).quantize(CENT, rounding=ROUND_HALF_UP),
                     "excess_amount": excess.quantize(CENT, rounding=ROUND_HALF_UP),
                     # المرتجع المرحّل على هذه الفاتورة: يُعرض سطرًا صريحًا
@@ -1648,6 +1679,7 @@ def sales_invoice_payment_for(context, invoice):
         {
             "payment_status": None,
             "paid_amount": Decimal("0"),
+            "discount_amount": Decimal("0"),
             "remaining_amount": Decimal("0"),
             "excess_amount": Decimal("0"),
             "returned_amount": Decimal("0"),

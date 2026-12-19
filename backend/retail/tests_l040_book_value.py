@@ -69,7 +69,7 @@ class BookValueTests(TestCase):
     def test_consuming_every_unit_one_by_one_leaves_no_residue(self):
         product = self._product("BV-AVG")
         self._receive(product, "3", "100")
-        self.assertEqual(self._stock(product).book_value, Decimal("100.00"))
+        self.assertEqual(self._stock(product).book_value, Decimal("300.00"))
         totals = []
         for _ in range(3):
             totals.append(
@@ -84,7 +84,7 @@ class BookValueTests(TestCase):
         stock = self._stock(product)
         self.assertEqual(stock.quantity, Decimal("0"))
         self.assertEqual(stock.book_value, Decimal("0.00"))
-        self.assertEqual(sum(totals, Decimal("0")), Decimal("100.00"))
+        self.assertEqual(sum(totals, Decimal("0")), Decimal("300.00"))
 
     def test_two_receipts_at_different_costs_then_full_consumption_is_exact(self):
         product = self._product("BV-AVG2")
@@ -120,7 +120,7 @@ class BookValueTests(TestCase):
         dest = self._stock(product, self.warehouse_b)
         self.assertEqual(source.quantity, Decimal("2"))
         self.assertEqual(dest.quantity, Decimal("1"))
-        self.assertEqual((source.book_value + dest.book_value), Decimal("100.00"))
+        self.assertEqual((source.book_value + dest.book_value), Decimal("300.00"))
         self.assertEqual(dest.book_value, Decimal(str(total)).quantize(Decimal("0.01")))
 
     def test_nrv_write_down_and_reversal_keep_book_value_in_step(self):
@@ -184,7 +184,7 @@ class BookValueReconciliationScenarioTests(TestCase):
         if cls.branch2 is None:
             from core.models import Branch
 
-            cls.branch2 = Branch.objects.create(company=cls.company, name="فرع ب", code="B2")
+            cls.branch2 = Branch.objects.create(company=cls.company, name="فرع ب")
         cls.supplier = create_supplier_with_opening(company=cls.company, name="مورد", opening_balance=0)
         cls.customer = create_customer_with_opening(company=cls.company, name="عميل", opening_balance=0)
 

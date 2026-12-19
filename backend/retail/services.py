@@ -3010,8 +3010,6 @@ def reverse_sales_invoice_and_returns(invoice: SalesInvoice, *, created_by=None)
     return reverse_sales_invoice(invoice, created_by=created_by)
 
 
-@transaction.atomic
-@transaction.atomic
 class _TotalsLine:
     """بند وهمي لـ compute_doc_totals: الإجمالي والنسبة فقط.
 

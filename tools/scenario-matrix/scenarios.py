@@ -176,6 +176,11 @@ def s09_adjustment_gain_without_cost_is_refused(ctx, ck):
     from retail.services import post_stock_adjustment
 
     product = ctx.product()
+    # الصنف في الـharness بيتعمل بسعر شراء 50، وده "تكلفة معروفة" فتمرّ الزيادة
+    # (وده سلوك صحيح في الخدمة). الفحص بيقيس حالة "بلا تكلفة معروفة" بالمعنى
+    # المكتوب في الخدمة: لا طبقات ولا سعر شراء.
+    product.purchase_price = D("0")
+    product.save(update_fields=["purchase_price"])
     adjustment = make_adjustment(ctx)
     StockAdjustmentLine.objects.create(
         adjustment=adjustment, product=product, system_quantity=D("0"), counted_quantity=D("5")

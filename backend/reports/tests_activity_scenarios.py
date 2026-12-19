@@ -567,7 +567,7 @@ class AssetsScenarioTests(ActivityScenarioBase):
             {
                 "branch": ctx.branch.pk,
                 "category": category.pk,
-                "name_ar": "معدة سيناريو",
+                # الاسم مولّد من الشجرة (١٩ ديسمبر) فصار للقراءة فقط.
                 "acquisition_date": f"{YEAR}-01-01",
                 "original_cost": "120000",
                 "salvage_value": "0",

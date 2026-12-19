@@ -222,6 +222,24 @@ def activity_limit(license_obj: licensing.License | None) -> set[str] | None:
     return allowed or None
 
 
+def allowed_activities_now() -> set[str] | None:
+    """أنشطة ترخيص هذا الجهاز، أو None حين لا حد (بلا ترخيص مقيِّد/بلا فحص).
+
+    تُستخدم لبوابة الكتابة: نشاط خارج الترخيص يبقى مقروءًا ومصدَّرًا
+    ومطبوعًا، وتُقفل كتابته فقط. لا استعلام ولا حجب حين الفحص متوقف أو
+    حين لا يحدد الترخيص أنشطة.
+    """
+    if not enforcement_on():
+        return None
+    try:
+        license_obj = verified_license()
+    except EntitlementError:
+        # ترخيص غير ساري: البوابة المركزية تحجب الخدمة أصلًا، وليست هذه
+        # بوابتها — فلا نضاعف الرفض هنا برسالة حد أنشطة مضللة.
+        return None
+    return activity_limit(license_obj)
+
+
 def assert_activity_allowed(activity_code: str, *, label: str = "") -> None:
     """يرفض تفعيل نشاط خارج ترخيص الجهاز — وقت التنفيذ لا وقت الإعداد وحده.
 

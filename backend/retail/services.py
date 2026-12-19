@@ -14,6 +14,7 @@ from django.utils import timezone
 
 from accounting.services import (
     EFFECTIVE_STATUSES,
+    NegativeTreasuryConfirmationRequired,
     effective_linked_journal_q,
     entry_active_as_of,
     get_account,
@@ -25,6 +26,7 @@ from accounting.services import (
     treasury_journal_is_effective,
 )
 from audit.services import log_action, log_model_change
+from core.confirmations import negative_treasury_confirmed
 from core.models import Branch
 from core.permissions import assert_document_branch
 from core.numbering import assign_number, assert_not_before_last_numbered, display_number
@@ -453,8 +455,8 @@ def sales_return_ar_amount(sales_return) -> Decimal:
     return (net - cash).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
-def _sales_return_cash_refund_room(company, sales_return) -> Decimal:
-    """سقف الرد النقدي: ما حُصّل على الفاتورة الأصلية ناقص ما رُدّ نقدًا قبلها.
+def _sales_return_cash_collected(company, sales_return) -> Decimal:
+    """النقد المحصَّل فعلًا على الفاتورة الأصلية ناقص ما رُدّ نقدًا قبلها.
 
     "محصّل" = الدفعات المباشرة + تخصيصات الإيصالات + تخصيصات الدفعات
     المقدمة، بسقف مستحق الفاتورة الأصلي (صافي خصم المنبع). بلا هذا
@@ -4059,7 +4061,23 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
     # الخزينة وتُبقي 1100 مدينًا بالثمن — العميل مطالب به والشركة ردّته.
     cash_refund = Decimal("0")
     if sales_return.treasury_account is not None and ar_decrease > 0:
-        cash_refund = min(ar_decrease, _sales_return_cash_refund_room(company, sales_return))
+        # الرد النقدي يطلع من الصندوق فعلًا ولا يتحوّل لرصيد مدين على 1100:
+        # عميل دفع بتحويل بنكي ورجع يطلب كاش لازم ياخد فلوسه، وإلا بقى مدينًا
+        # في كشفه وهو مستلمش حاجة. الحماية بوابة تأكيد صريح، لا تغيير طبيعة
+        # الرد: (١) رد نقدي أكبر من النقد المحصَّل على الفاتورة، و(٢) الصندوق
+        # هيبقى سالب (بوابة post_journal المركزية). أي واحدة منهم بلا تأكيد
+        # توقف الترحيل برد 409.
+        cash_refund = ar_decrease
+        collected_cash = _sales_return_cash_collected(company, sales_return)
+        if cash_refund > collected_cash and not negative_treasury_confirmed():
+            raise NegativeTreasuryConfirmationRequired(
+                [
+                    (
+                        "cash_refund_over_collected_cash",
+                        f"الرد النقدي {cash_refund} أكبر من النقد المحصَّل على الفاتورة {collected_cash}",
+                    )
+                ]
+            )
     if ar_decrease != 0:
         cash_part = cash_refund if ar_decrease > 0 else ar_decrease
         ar_part = ar_decrease - cash_part

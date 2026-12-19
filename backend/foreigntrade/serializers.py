@@ -217,7 +217,9 @@ class ShipmentSerializer(DisplayNumberMixin, CompanyScopedRelatedFieldsMixin, se
             raise serializers.ValidationError({"arrival_date": "تاريخ الوصول لا يسبق تاريخ الشحن."})
         if self.instance is not None:
             if self.instance.received_at is not None:
-                locked = {"supplier", "branch", "currency", "exchange_rate", "direction"}
+                # طريقة التوزيع مقفولة بعد الاستلام: تغييرها يعيد كتابة
+                # التكلفة الواقعة في البنود بينما المخزون وقيده على القديم.
+                locked = {"supplier", "branch", "currency", "exchange_rate", "direction", "allocation_method"}
                 if locked & set(attrs):
                     raise serializers.ValidationError("شحنة مستلمة: لا تعديل في بيانات الشراء بعد الاستلام.")
             if self.instance.status == Shipment.Status.CANCELLED and attrs:

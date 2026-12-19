@@ -215,20 +215,27 @@ export default function ChequesPage() {
 
   const runAction = async (
     cheque: Cheque,
-    actionName: "deposit" | "clear" | "bounce" | "cancel" | "reverse_clearance",
+    actionName: "deposit" | "clear" | "bounce" | "cancel" | "reverse_clearance" | "revert_action",
     confirmText: string,
   ) => {
     if (!window.confirm(confirmText)) return;
     // الارتداد والإلغاء إجراءان يغيّران مصير ورقة الدفع: سبب مكتوب إلزامي
     // (الخادم يرفضهما بلا سبب، فلا يُرسَل طلب سيرفض).
     let reason = "";
-    if (actionName === "bounce" || actionName === "cancel" || actionName === "reverse_clearance") {
+    if (
+      actionName === "bounce" ||
+      actionName === "cancel" ||
+      actionName === "reverse_clearance" ||
+      actionName === "revert_action"
+    ) {
       const entered = window.prompt(
         actionName === "bounce"
           ? "سبب ارتداد الشيك (مطلوب):"
           : actionName === "cancel"
             ? "سبب إلغاء الشيك (مطلوب):"
-            : "سبب عكس التحصيل (مطلوب — تصحيح خطأ، لا ارتداد):",
+            : actionName === "revert_action"
+              ? "سبب عكس الإجراء (مطلوب):"
+              : "سبب عكس التحصيل (مطلوب — تصحيح خطأ، لا ارتداد):",
       );
       if (entered === null) return;
       reason = entered.trim();
@@ -258,7 +265,9 @@ export default function ChequesPage() {
             ? `ارتد الشيك ${cheque.cheque_number}.`
             : actionName === "reverse_clearance"
               ? `عُكس تحصيل الشيك ${cheque.cheque_number} وعاد للانتظار (بلا تسجيل ارتداد).`
-              : `أُلغي الشيك ${cheque.cheque_number}.`,
+              : actionName === "revert_action"
+                ? `عُكس إجراء الشيك ${cheque.cheque_number} ورجع لحالته السابقة.`
+                : `أُلغي الشيك ${cheque.cheque_number}.`,
       );
       reload();
     } catch (e) {
@@ -687,6 +696,20 @@ export default function ChequesPage() {
                             سحب/إلغاء
                           </Button>
                         </>
+                      )}
+                      {(c.status === "UNDER_COLLECTION" ||
+                        c.status === "BOUNCED" ||
+                        c.status === "CANCELLED") && (
+                        <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canBounce} onClick={() =>
+                            runAction(
+                              c,
+                              "revert_action",
+                              `عكس إجراء الشيك ${c.cheque_number}؟ يرجّعه لحالته السابقة (انتظار الاستحقاق) بلا قيد محاسبي، بسبب مكتوب.`,
+                            )
+                          }
+                        >
+                          عكس الإجراء
+                        </Button>
                       )}
                       {c.status === "CLEARED" && (
                         <>

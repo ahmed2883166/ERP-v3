@@ -326,9 +326,9 @@ class AssetSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializ
         read_only_fields = [
             "company",
             "code",
-            # الاسم مولّد من الشجرة (مسار الفئة + الكود + التمييز) — مش
-            # حقل كتابة. الأصول القديمة بأسماء حرة تبقى كما هي.
-            "name_ar",
+            # الاسم مولّد عند الإنشاء (مسار الفئة + الكود + التمييز)، وقابل
+            # للتعديل بعد كده: المستخدم يسمّي أصله كما يريد، والاسم المولّد
+            # يعود وحده لو غيّر الفئة أو التمييز (انظر update).
             "base_cost",
             "acquisition_source",
             "acquisition_journal",
@@ -343,6 +343,9 @@ class AssetSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializ
         # مطلوبة في الطلب (التحقق يسبق create()).
         extra_kwargs = {
             "depreciation_start_date": {"required": False},
+            # الاسم يُولَّد عند الإنشاء (لا يُطلب من الشاشة)، ويُقبل عند
+            # التعديل فيسمّي المستخدم أصله كما يريد.
+            "name_ar": {"required": False, "allow_blank": True},
             # الشاشة ترسل total_units: null لكل طريقة إهلاك غير وحدات الإنتاج،
             # والموديل null=False بقيمة افتراضية صفر — فيُقبل null ويُحوَّل
             # إلى صفر في to_internal_value بدل رفض الحفظ كله.

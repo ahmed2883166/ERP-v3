@@ -36,6 +36,26 @@ def _non_negative(**kwargs):
     )
 
 
+def _assert_shipment_branch(serializer, shipment):
+    """بند/تكلفة فرعها فرع شحنتها: مستخدم محدود بفرع لا يضيف بندًا لشحنة فرع آخر.
+
+    التصفية في القائمة تمنع القراءة والتعديل، لكن الإنشاء يمرّ بـPOST على
+    معرّف شحنة — بلا هذا الحارس يضيف مستخدم فرع بندًا (أو تكلفة) لشحنة
+    فرع لا يخصه فتتغير تكلفتها الواقعة وهو لا يراها.
+    """
+    from core.permissions import branch_from_request, can_view_all_branches
+
+    request = serializer.context.get("request")
+    if request is None:
+        return
+    branch = branch_from_request(request)
+    if branch is None or shipment is None or shipment.branch_id in (None, branch.pk):
+        return
+    if can_view_all_branches(getattr(request, "user", None), shipment.company):
+        return
+    raise serializers.ValidationError({"shipment": "الشحنة من فرع آخر — البند يخص شحنات فرعك."})
+
+
 class ShipmentLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     product_name = serializers.CharField(source="product.name", read_only=True)
     unit_price = _non_negative(max_digits=16, decimal_places=2)
@@ -81,6 +101,7 @@ class ShipmentLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
         product = attrs.get("product", getattr(self.instance, "product", None))
         if shipment is None:
             raise serializers.ValidationError({"shipment": "اختر الشحنة."})
+        _assert_shipment_branch(self, shipment)
         if shipment.received_at is not None:
             raise serializers.ValidationError("بنود شحنة مستلمة لا تُعدّل — صحّح بتسوية مخزون.")
         if shipment.status != Shipment.Status.DRAFT:
@@ -113,6 +134,7 @@ class ShipmentCostSerializer(serializers.ModelSerializer):
         shipment = attrs.get("shipment", getattr(self.instance, "shipment", None))
         if shipment is None:
             raise serializers.ValidationError({"shipment": "اختر الشحنة."})
+        _assert_shipment_branch(self, shipment)
         if shipment.received_at is not None:
             raise serializers.ValidationError("تكاليف شحنة مستلمة لا تُعدّل — صحّح بتسوية مخزون.")
         if shipment.status != Shipment.Status.DRAFT:
@@ -293,6 +315,15 @@ class LetterOfCreditSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
         expiry = attrs.get("expiry_date", getattr(self.instance, "expiry_date", None))
         if opened and expiry and expiry < opened:
             raise serializers.ValidationError({"expiry_date": "تاريخ الانتهاء يسبق تاريخ الفتح."})
+        # اعتماد ملغي لا يعود مفتوحًا بنقرة: الإلغاء قرار مُسجَّل، والرجوع
+        # عنه بلا مستند جديد يمحو أثره من المتابعة البنكية. الاعتماد الجديد
+        # برقم جديد هو الطريق.
+        if (
+            self.instance is not None
+            and self.instance.status == LetterOfCredit.Status.CANCELLED
+            and attrs.get("status", LetterOfCredit.Status.CANCELLED) != LetterOfCredit.Status.CANCELLED
+        ):
+            raise serializers.ValidationError({"status": "اعتماد ملغي لا يُعاد فتحه — أنشئ اعتمادًا جديدًا."})
         return attrs
 
 

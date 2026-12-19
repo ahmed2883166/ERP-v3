@@ -251,7 +251,7 @@ class ShipmentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewS
         return Response(SalesInvoiceSerializer(invoice).data, status=status.HTTP_201_CREATED)
 
 
-class ShipmentLineViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class ShipmentLineViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = ShipmentLine.objects.select_related("product", "shipment").all()
     serializer_class = ShipmentLineSerializer
     filter_backends = [SearchFilter]
@@ -260,9 +260,12 @@ class ShipmentLineViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         **BASE_PERMISSIONS,
     }
     company_field = "shipment__company"
+    # فرع البند فرع شحنته: بلا هذا كان مستخدم فرع يقرأ ويعدّل بنود شحنات
+    # فرع آخر في نفس الشركة (القائمة كانت مصفّاة بالشركة فقط).
+    branch_field = "shipment__branch"
 
     def get_queryset(self):
-        qs = super().get_queryset()
+        qs = self.apply_branch_filter(super().get_queryset())
         shipment = self.request.query_params.get("shipment")
         if shipment:
             qs = qs.filter(shipment_id=_int_param(shipment, "shipment"))
@@ -290,9 +293,12 @@ class ShipmentCostViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         **BASE_PERMISSIONS,
     }
     company_field = "shipment__company"
+    # فرع البند فرع شحنته: بلا هذا كان مستخدم فرع يقرأ ويعدّل بنود شحنات
+    # فرع آخر في نفس الشركة (القائمة كانت مصفّاة بالشركة فقط).
+    branch_field = "shipment__branch"
 
     def get_queryset(self):
-        qs = super().get_queryset()
+        qs = self.apply_branch_filter(super().get_queryset())
         shipment = self.request.query_params.get("shipment")
         if shipment:
             qs = qs.filter(shipment_id=_int_param(shipment, "shipment"))

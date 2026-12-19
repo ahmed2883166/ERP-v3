@@ -3466,6 +3466,20 @@ def record_supplier_advance_from_payment(payment, amount, *, user=None):
         created_by=user,
         branch=payment.branch,
     )
+    log_action(
+        user=user,
+        company=company,
+        action="create",
+        resource_type="supplier_advance",
+        object_id=advance.pk,
+        branch=payment.branch,
+        label=number,
+        details={
+            "amount": str(amount),
+            "supplier": payment.supplier.name,
+            "source_payment": payment.number or payment.pk,
+        },
+    )
     return advance
 
 

@@ -47,11 +47,15 @@ class MaterialReturnTests(ServicesBase):
         self.assertEqual(issue.status, JournalEntry.Status.REVERSED)
         # القيد المعكوس يحمل المبلغ نفسه في الجهة المعاكسة.
         reversal = JournalEntry.objects.get(reversal_of=issue)
-        debits = {line.account.code: line.debit for line in JournalLine.objects.filter(entry=reversal)}
-        credits = {line.account.code: line.credit for line in JournalLine.objects.filter(entry=reversal)}
-        # عكس قيد الصرف: 1200 مدين و5000 دائن بالمبلغ نفسه.
-        self.assertEqual(debits.get("1200"), Decimal("100.00"))
-        self.assertEqual(credits.get("5000"), Decimal("100.00"))
+        issue_sides = {line.account.code: (line.debit, line.credit) for line in JournalLine.objects.filter(entry=issue)}
+        reversal_sides = {
+            line.account.code: (line.debit, line.credit) for line in JournalLine.objects.filter(entry=reversal)
+        }
+        # العكس مرآة قيد الصرف نفسه: نفس الأكواد بالمقلوب — لا رقم حساب
+        # مثبَّت هنا، فأي تغيير في حساب الصرف يتبعه العكس تلقائيًا.
+        self.assertEqual(set(reversal_sides), set(issue_sides))
+        for code, (debit, credit) in issue_sides.items():
+            self.assertEqual(reversal_sides[code], (credit, debit), code)
         # الخامة رجعت «غير مصروفة» فلا تدخل الفوترة.
         detail = self.client.get(f"/api/services/orders/{self.order['id']}/")
         self.assertEqual(detail.data["materials_charge"], "0.00")

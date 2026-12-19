@@ -102,12 +102,14 @@ class SetupLicenseStagingTests(TestCase):
     def test_successful_setup_installs_the_licence(self):
         with self._settings():
             response = self.client_api.post(URL, _payload(_key(self.private)), format="json")
-        self.assertEqual(response.status_code, 201, response.content[:400])
-        self.assertTrue(Company.objects.exists())
-        self.assertTrue(self.license_path.is_file(), "الترخيص لم يُثبَّت بعد نجاح الإعداد")
-        self.assertEqual(self._staged_leftovers(), [], "بقي ملف ترخيص مؤقت بعد النجاح")
-        status = license_gate.license_status(force=True)
-        self.assertTrue(status["ok"], status)
+            self.assertEqual(response.status_code, 201, response.content[:400])
+            self.assertTrue(Company.objects.exists())
+            self.assertTrue(self.license_path.is_file(), "الترخيص لم يُثبَّت بعد نجاح الإعداد")
+            self.assertEqual(self._staged_leftovers(), [], "بقي ملف ترخيص مؤقت بعد النجاح")
+            # الفحص داخل نفس الإعدادات: خارجه LICENSE_FILE يرجع للمسار
+            # الافتراضي، فتُقرأ «حالة» ملف آخر لا الترخيص المُثبَّت للتو.
+            status = license_gate.license_status(force=True)
+            self.assertTrue(status["ok"], status)
 
     def test_failed_setup_leaves_no_licence_behind(self):
         with self._settings():

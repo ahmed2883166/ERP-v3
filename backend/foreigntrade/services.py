@@ -9,12 +9,12 @@ from decimal import ROUND_HALF_UP, Decimal
 from django.db import transaction
 from django.utils import timezone
 
-from accounting.services import get_account, get_or_create_account, post_journal
+from accounting.services import get_account, get_or_create_account, journal_entry_is_effective, post_journal
 from audit.services import log_action
 from core.numbering import assign_number
 from retail.accounts import resolve_product_accounts
 from retail.costing import receive_stock
-from retail.models import Product, SalesInvoice
+from retail.models import Product, SalesInvoice, SalesReturn
 from retail.serializers import SalesInvoiceSerializer
 
 from .models import (
@@ -567,12 +567,51 @@ def create_invoice_from_shipment(
 
 
 def shipment_profitability(shipment: Shipment) -> dict:
-    """ربحية شحنة: إيراد الفواتير المرحّلة − تكلفة الكمية المباعة."""
-    sales = list(shipment.sales.select_related("invoice"))
+    """ربحية شحنة: إيراد الفواتير المرحّلة صافي الخصم والمرتجعات − تكلفة المباع.
+
+    الإيراد كان ``invoice.subtotal`` وحده، فيتجاهل خصم الفاتورة والمرتجعات
+    المرحّلة ويُظهر ربحًا أعلى من الدفتر: فاتورة ٢٨٬٠٠٠ بخصم ٢٬٠٠٠ تُقرأ
+    ٢٨٬٠٠٠، ومرتجع مرحّل لا يُنقص الإيراد ولا التكلفة. الإيراد هنا صافي
+    (قبل الضريبة) كما في تقارير المبيعات، والتكلفة تُنقص بنفس نسبة المرتجع
+    لأن المرتجع يعيد البضاعة للمخزون بتكلفتها.
+    """
+    sales = list(shipment.sales.select_related("invoice").prefetch_related("invoice__returns", "lines"))
     posted = [sale for sale in sales if sale.invoice.status == SalesInvoice.Status.POSTED]
-    revenue = money(sum((sale.invoice.subtotal for sale in posted), Decimal("0")))
-    cogs = money(sum((line.cost_total for sale in posted for line in sale.lines.all()), Decimal("0")))
-    sold_quantity = sum((line.quantity for sale in sales for line in sale.lines.all()), Decimal("0"))
+    revenue = Decimal("0")
+    returns_total = Decimal("0")
+    cogs = Decimal("0")
+    for sale in posted:
+        invoice = sale.invoice
+        gross = money(invoice.subtotal - invoice.discount_total)
+        sale_returns = money(
+            sum(
+                (
+                    money(ret.subtotal - ret.discount_total)
+                    for ret in invoice.returns.all()
+                    if ret.status == SalesReturn.Status.POSTED and journal_entry_is_effective(ret.journal_entry)
+                ),
+                Decimal("0"),
+            )
+        )
+        sale_cogs = money(sum((line.cost_total for line in sale.lines.all()), Decimal("0")))
+        revenue += money(gross - sale_returns)
+        returns_total += sale_returns
+        if sale_returns > 0 and gross > 0:
+            cogs += money(sale_cogs * (gross - sale_returns) / gross)
+        else:
+            cogs += sale_cogs
+    cogs = money(cogs)
+    sold_quantity = sum((line.quantity for sale in posted for line in sale.lines.all()), Decimal("0"))
+    reserved_quantity = sum(
+        (
+            line.quantity
+            for sale in sales
+            if sale.invoice.status not in ShipmentLine.DEAD_SALE_INVOICE_STATUSES
+            and sale.invoice.status != SalesInvoice.Status.POSTED
+            for line in sale.lines.all()
+        ),
+        Decimal("0"),
+    )
     declaration = getattr(shipment, "customs_declaration", None)
     return {
         "shipment": shipment.pk,
@@ -582,13 +621,15 @@ def shipment_profitability(shipment: Shipment) -> dict:
         "costs_total": str(shipment.costs_total),
         "customs_duty": str(shipment.customs_duty),
         "landed_total": str(shipment.landed_total),
-        "revenue": str(revenue),
+        "revenue": str(money(revenue)),
+        "returns": str(money(returns_total)),
         "cogs": str(cogs),
         "gross_profit": str(money(revenue - cogs)),
         "posted_invoices": len(posted),
         "draft_invoices": len(sales) - len(posted),
         "sold_quantity": str(sold_quantity),
-        "remaining_quantity": str(shipment.total_quantity - sold_quantity),
+        "reserved_quantity": str(reserved_quantity),
+        "remaining_quantity": str(shipment.total_quantity - sold_quantity - reserved_quantity),
         "customs_difference": str(declaration.duty_difference) if declaration is not None else "0.00",
     }
 

@@ -7,6 +7,7 @@ get_user_permissions توسّع **كل** أدوار صاحب core:branch_all ع�
 """
 
 from django.test import TestCase
+from rest_framework.authtoken.models import Token
 from rest_framework.test import APIClient
 
 from core.models import User
@@ -40,7 +41,11 @@ class BranchAllAssignmentTests(TestCase):
         user = User.objects.create_user(
             username="branch-admin2", password="x", company=self.company, branch=self.branch
         )
-        self.client.force_authenticate(user=self.company.owner)
+        # توكن حقيقي لا force_authenticate: رفض صنف صلاحيات تحت
+        # force_authenticate بيطلع 401 (DRF يعتبر الطلب غير مُصادَق لأن
+        # successful_authenticator فاضي)، وبالتوكن بيطلع 403 زي العميل الحقيقي.
+        token, _created = Token.objects.get_or_create(user=self.company.owner)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Token {token.key}")
         resp = self.client.post(
             "/api/permissions/user-roles/",
             {"user": user.pk, "role": self.roles["admin"].pk, "branch": self.branch.pk},

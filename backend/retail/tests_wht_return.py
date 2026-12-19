@@ -172,9 +172,9 @@ class SalesReturnWhtTests(TestCase):
             )
             return account
 
-        company, customer, invoice = self._invoice_and_return(quantity="10", return_quantity="4", treasury_account=cash)
-        self._assert_all_views(company, customer, invoice, Decimal("6000.00"))
-        invoice.refresh_from_db()
-        from retail.models import SalesReturn as _SR
+        # الرد النقدي على فاتورة لم تُحصَّل يتوقف الآن على تأكيد صريح
+        # (بوابة 409)، فالمسار الافتراضي لا يخرج نقدًا ولا يمسّ الذمة.
+        from accounting.services import NegativeTreasuryConfirmationRequired
 
-        self.assertEqual(_SR.objects.get(sales_invoice=invoice).refund_cash_amount, Decimal("0.00"))
+        with self.assertRaises(NegativeTreasuryConfirmationRequired):
+            self._invoice_and_return(quantity="10", return_quantity="4", treasury_account=cash)

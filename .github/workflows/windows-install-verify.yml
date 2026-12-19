@@ -170,6 +170,17 @@ jobs:
               $resp = Invoke-RestMethod -Method Post -Uri "$base/api/auth/login/" `
                 -ContentType 'application/json' -Body $body -TimeoutSec 30
             } catch {
+              # جسم الرد هو اللي يقول السبب (بيانات غلط؟ تحقق؟ حظر؟) — من غيره
+              # الرن يقول 400 وبس ونضيّع دورة كاملة في التخمين.
+              $detail = ''
+              if ($_.ErrorDetails) { $detail = [string]$_.ErrorDetails.Message }
+              if (-not $detail -and $_.Exception.Response) {
+                try {
+                  $stream = $_.Exception.Response.GetResponseStream()
+                  $detail = (New-Object System.IO.StreamReader($stream)).ReadToEnd()
+                } catch { $detail = '' }
+              }
+              Write-Host ("جسم رد الدخول: " + $detail)
               Write-Error ("فشل الدخول بحساب المدير: " + $_.Exception.Message)
               exit 1
             }

@@ -245,6 +245,7 @@ const ApprovalsRequestsPage = lazy(() => import("./pages/approvals").then((m) =>
 const DiscountPolicyPage = lazy(() => import("./pages/approvals").then((m) => ({ default: m.DiscountPolicyPage })));
 const AccrualsPage = lazy(() => import("./pages/accruals").then((m) => ({ default: m.AccrualsPage })));
 const PrepaidPage = lazy(() => import("./pages/accruals").then((m) => ({ default: m.PrepaidPage })));
+const PrepaidScenariosPage = lazy(() => import("./pages/accruals").then((m) => ({ default: m.ScenariosPage })));
 const AlertsPage = lazy(() => import("./pages/alerts").then((m) => ({ default: m.AlertsPage })));
 const AuditLogPage = lazy(() => import("./pages/audit/AuditLog"));
 const BackupPage = lazy(() => import("./pages/backup/Backup"));
@@ -1192,6 +1193,7 @@ export default function App() {
                   <Route path="/accruals/new" element={<AccrualsPage />} />
                   <Route path="/prepaid" element={<PrepaidPage />} />
                   <Route path="/prepaid/new" element={<PrepaidPage />} />
+                  <Route path="/prepaid/scenarios" element={<PrepaidScenariosPage />} />
                   <Route path="/import-export" element={<ImportExportPage />} />
                   <Route path="/partners" element={<PartnersPage />} />
                   <Route path="/services/contracts" element={<ServiceContractsPage />} />

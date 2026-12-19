@@ -402,6 +402,10 @@ def assign_role(user, role, company, branch=None, *, actor=None):
     if actor is not None:
         assert_can_assign_role(actor, user, role, company)
         assert_branch_within_actor(actor, company, branch)
+        # دور فيه «كل الفروع» لا يُقيَّد بفرع: الصلاحية على الشركة كلها،
+        # فإسنادها لفرع يوهم أنها مقيدة بينما get_user_permissions توسّع
+        # بها كل أدوار صاحبها على كل الفروع.
+        assert_role_not_branch_scoped_branch_all(role, branch)
     # الفرع جزء من مفتاح التفرّد: إسناد الدور نفسه لفرع آخر يُنشئ إسنادًا
     # جديدًا لذلك الفرع. بـdefaults={"branch": branch} كان يرجّع الإسناد
     # القديم ويكمل بلا خطأ، فيُهمل الفرع الجديد بصمت.
@@ -747,6 +751,22 @@ def assert_can_update_role_assignment(actor, assignment, role, company):
         )
     if is_effective_admin(target, company) and not is_effective_admin(actor, company):
         raise PermissionEscalation("حساب المدير محمي — لا تعديل إسناد دوره إلا مدير آخر في الشركة.")
+
+
+def assert_role_not_branch_scoped_branch_all(role, branch):
+    """دور يحمل core:branch_all لا يُسند على فرع — الإسناد العام وحده.
+
+    الصلاحية نفسها غير قابلة للتقييد بفرع، وget_user_permissions تعامل
+    صاحبها كنطاق «كل الفروع» فتُحتسب **كل** أدواره في كل فرع. إسنادها
+    لفرع يُظهر في الشاشة قيدًا غير موجود.
+    """
+    if branch is None or role is None or role.pk is None:
+        return
+    if "core:branch_all" in role_permission_codes(role):
+        raise PermissionEscalation(
+            "الدور فيه صلاحية «كل الفروع» (core:branch_all) — تُسند على مستوى الشركة بلا فرع؛ "
+            "الفرع لا يقيّدها ويوهم بقيد غير موجود."
+        )
 
 
 def assert_branch_within_actor(actor, company, branch, *, verb="إسناد"):

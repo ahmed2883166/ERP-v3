@@ -123,10 +123,18 @@ class ApprovalBranchScopeTests(TestCase):
         self.assertIn("فرع آخر", str(resp.data))
 
     def test_own_branch_request_can_be_created_and_approved(self):
+        # الإرسال من منشئ الطلب وحده (M-034) — الإنشاء والاعتماد يفضلوا زي ما هما.
         created = self._request(self.movement)
         self.assertEqual(created.status_code, 201, created.content)
-        submitted = self.client.post(f"/api/approvals/requests/{created.data['id']}/submit/", format="json")
+        submitted = self.admin_client.post(f"/api/approvals/requests/{created.data['id']}/submit/", format="json")
         self.assertEqual(submitted.status_code, 200, submitted.content)
         approved = self.client.post(f"/api/approvals/requests/{created.data['id']}/approve/", format="json")
         self.assertEqual(approved.status_code, 200, approved.content)
         self.assertEqual(approved.data["status"], "APPROVED")
+
+    def test_another_user_cannot_submit_someone_elses_draft(self):
+        """طلب مسودة ينشئه المدير — محاسب تاني ما يقدرش يبعته للاعتماد."""
+        created = self._request(self.movement)
+        self.assertEqual(created.status_code, 201, created.content)
+        submitted = self.client.post(f"/api/approvals/requests/{created.data['id']}/submit/", format="json")
+        self.assertEqual(submitted.status_code, 403, submitted.content)

@@ -1122,8 +1122,17 @@ class SalesInvoiceSerializer(
                     or 0
                 )
             gross += Decimal(str(line.get("quantity") or 0)) * Decimal(str(price))
+        # الخصم الكلي = خصم المستند + خصوم البنود: فحص كل واحد على حدة كان
+        # يمرّر 1000 خصم بند + 1000 خصم مستند على فاتورة 10000 (20%) لأن كل
+        # فحص يرى نصف الحقيقة.
+        total_discount = discount_value
+        for line in lines_data:
+            try:
+                total_discount += Decimal(str(line.get("discount_amount") or 0))
+            except (TypeError, ValueError, ArithmeticError):
+                continue
         limit_pct = _max_line_discount_pct(company)
-        if gross <= 0 or discount_value <= (gross * limit_pct / Decimal("100")):
+        if gross <= 0 or total_discount <= (gross * limit_pct / Decimal("100")):
             return
         if not user_has_permission_in_request(request, company, "retail", "approve"):
             raise serializers.ValidationError(

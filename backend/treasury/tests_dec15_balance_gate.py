@@ -262,6 +262,84 @@ class SalesReturnRefundGateTests(TestCase):
         )
         return ret
 
+    # 2ب) بوابتان للرد النقدي: (١) رد أكبر من النقد المحصَّل، (٢) صندوق سالب.
+    def _cash_invoice_and_return(self, *, collected_cash, box_balance, refund_qty="12"):
+        """فاتورة جديدة محصَّلة نقدًا + مرتجع نقدي، برصيد صندوق مضبوط."""
+        invoice = SalesInvoice.objects.create(
+            company=self.company,
+            branch=self.branch,
+            customer=self.customer,
+            invoice_date=self.today,
+            payment_method=SalesInvoice.PaymentMethod.CREDIT,
+        )
+        invoice.lines.create(
+            product=self.product, quantity=Decimal("20"), unit_price=Decimal("100"), tax_rate=Decimal("0")
+        )
+        post_sales_invoice(invoice, created_by=self.user)
+        if collected_cash:
+            create_customer_receipt(
+                company=self.company,
+                branch=self.branch,
+                customer=self.customer,
+                treasury_account=self.cash,
+                amount=Decimal(collected_cash),
+                receipt_date=self.today,
+                allocations=[{"invoice": invoice.pk, "amount": Decimal(collected_cash)}],
+                created_by=self.user,
+            )
+        self.cash.current_balance = Decimal(box_balance)
+        self.cash.save(update_fields=["current_balance"])
+        ret = SalesReturn.objects.create(
+            company=self.company,
+            branch=self.branch,
+            customer=self.customer,
+            sales_invoice=invoice,
+            treasury_account=self.cash,
+            number="SR-GATE-CASH-" + collected_cash + "-" + box_balance,
+            return_date=self.today,
+        )
+        SalesReturnLine.objects.create(
+            sales_return=ret,
+            product=self.product,
+            invoice_line=invoice.lines.get(),
+            quantity=Decimal(refund_qty),
+            unit_price=Decimal("100"),
+            tax_rate=Decimal("0"),
+        )
+        return ret
+
+    def test_cash_refund_within_collected_cash_and_covered_box_passes(self):
+        """نقد محصَّل 1,500 وصندوق 1,500 ورد 1,200 ⇒ يمرّ بلا تأكيد، الصندوق 300."""
+        ret = self._cash_invoice_and_return(collected_cash="1500", box_balance="1500")
+        post_sales_return(ret, created_by=self.user)
+        ret.refresh_from_db()
+        self.assertEqual(ret.status, SalesReturn.Status.POSTED)
+        self.cash.refresh_from_db()
+        self.assertEqual(self.cash.current_balance, Decimal("300"))
+
+    def test_cash_refund_covered_by_collected_but_box_goes_negative_needs_confirmation(self):
+        """نقد محصَّل 1,500، وصرف 1,000 من الصندوق، ورد 1,200 ⇒ البوابة الثانية تطلب تأكيدًا.
+
+        الرصيد بيتقرأ من الدفتر لا من ``current_balance``، فالصندوق بينزل
+        بترحيل صرف حقيقي مش بتعديل حقل.
+        """
+        ret = self._cash_invoice_and_return(collected_cash="1500", box_balance="1500")
+        post_treasury_transaction(
+            company=self.company,
+            treasury_account=self.cash,
+            kind="PAYMENT",
+            amount=Decimal("1000"),
+            transaction_date=self.today,
+            description="صرف نقدي",
+            created_by=self.user,
+        )
+        self.cash.refresh_from_db()
+        self.assertEqual(self.cash.current_balance, Decimal("500"))
+        with self.assertRaises(NegativeTreasuryConfirmationRequired):
+            post_sales_return(ret, created_by=self.user)
+        ret.refresh_from_db()
+        self.assertNotEqual(ret.status, SalesReturn.Status.POSTED)
+
     # 3) الرد النقدي يطلب تأكيد الرصيد السالب بدل الرفض النهائي.
     def test_cash_refund_requires_confirmation_instead_of_outright_refusal(self):
         ret = self._return("12")  # رد 1,200 ورصيد الصندوق 1,000

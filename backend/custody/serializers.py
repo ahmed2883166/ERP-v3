@@ -11,7 +11,7 @@ from hr.models import Employee
 from treasury.models import TreasuryAccount
 
 from .models import Custody, CustodySettlement, CustodySettlementLine
-from .services import CUSTODY_ROOT
+from .services import CUSTODY_ROOT, employee_payable_outstanding
 
 
 class CustodySettlementLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -34,6 +34,16 @@ class CustodySettlementLineSerializer(CompanyScopedRelatedFieldsMixin, serialize
 class CustodySettlementSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     lines = CustodySettlementLineSerializer(many=True, read_only=True)
     total_expenses = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
+    # M-041: مستحق الموظف على هذه التسوية وما سُدّد منه — به يُعرف المتبقي
+    # لكل موظف بلا قيد يدوي على 2200.
+    payable_paid = serializers.SerializerMethodField()
+    payable_outstanding = serializers.SerializerMethodField()
+
+    def get_payable_paid(self, obj):
+        return str(Decimal(str(obj.payable_amount)) - employee_payable_outstanding(obj))
+
+    def get_payable_outstanding(self, obj):
+        return str(employee_payable_outstanding(obj))
 
     class Meta:
         model = CustodySettlement
@@ -52,6 +62,8 @@ class CustodySettlementSerializer(CompanyScopedRelatedFieldsMixin, serializers.M
             "status",
             "lines",
             "total_expenses",
+            "payable_paid",
+            "payable_outstanding",
             "created_at",
         ]
         read_only_fields = [
@@ -185,3 +197,54 @@ class CustodyReversalDateSerializer(serializers.Serializer):
     """تاريخ عكس اختياري (وإلا تاريخ اليوم) — يقبل "" كما ترسله الشاشة."""
 
     reversal_date = BlankableDateField()
+
+
+class CustodyShortfallSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """إقفال عجز عهدة: المبلغ (افتراضيًا كل المتبقي) وسبب مكتوب."""
+
+    company = serializers.PrimaryKeyRelatedField(read_only=True)
+    amount = serializers.CharField(required=False, allow_blank=True, default="")
+    reason = serializers.CharField(max_length=255)
+    settlement_date = serializers.DateField(required=False, allow_null=True)
+    receivable_account = serializers.PrimaryKeyRelatedField(
+        queryset=ChartOfAccount.objects.all(), required=False, allow_null=True
+    )
+
+    def validate_amount(self, value):
+        text = (value or "").strip()
+        if not text:
+            return None
+        try:
+            amount = Decimal(text)
+        except Exception:
+            raise serializers.ValidationError("مبلغ العجز غير صحيح.") from None
+        if amount <= 0:
+            raise serializers.ValidationError("مبلغ العجز يجب أن يكون أكبر من صفر.")
+        return amount
+
+    def validate_reason(self, value):
+        text = (value or "").strip()
+        if not text:
+            raise serializers.ValidationError("سبب إقفال العجز مطلوب.")
+        return text
+
+
+class CustodyPayablePaymentSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """سداد مستحق الموظف من زيادة مصروفات العهدة (مدين 2200 / دائن الخزينة)."""
+
+    company = serializers.PrimaryKeyRelatedField(read_only=True)
+    treasury_account = serializers.PrimaryKeyRelatedField(queryset=TreasuryAccount.objects.all())
+    amount = serializers.CharField(required=False, allow_blank=True, default="")
+    payment_date = serializers.DateField(required=False, allow_null=True)
+
+    def validate_amount(self, value):
+        text = (value or "").strip()
+        if not text:
+            return None
+        try:
+            amount = Decimal(text)
+        except Exception:
+            raise serializers.ValidationError("مبلغ السداد غير صحيح.") from None
+        if amount <= 0:
+            raise serializers.ValidationError("مبلغ السداد يجب أن يكون أكبر من صفر.")
+        return amount

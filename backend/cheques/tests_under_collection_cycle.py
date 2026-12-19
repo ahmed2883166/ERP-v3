@@ -136,10 +136,12 @@ class UnderCollectionCycleTests(TestCase):
         buckets = due_cheques(self.company)
         self.assertIn(cheque.pk, list(buckets["under_collection"].values_list("pk", flat=True)))
         self.assertNotIn(cheque.pk, list(buckets["due_today"].values_list("pk", flat=True)))
-        self.assertNotIn(cheque.pk, list(buckets["overdue"].values_list("pk", flat=True)))
         self.assertNotIn(cheque.pk, list(buckets["due_soon"].values_list("pk", flat=True)))
-        # متأخر متابعةً رغم إيداعه: المال لم يدخل بعد.
+        # متأخر متابعةً رغم إيداعه: المال لم يدخل بعد. صار يظهر في «المتأخر»
+        # بعد M-016؛ قبل الإصلاح كان يختفي منه ومن كل خانة (لا معلّق ولا
+        # محصّل ولا متأخر) فلا يراه أحد.
         self.assertTrue(cheque.is_overdue)
+        self.assertIn(cheque.pk, list(buckets["overdue"].values_list("pk", flat=True)))
 
     def test_collect_after_deposit_posts_the_usual_entry(self):
         cheque = self._cheque()

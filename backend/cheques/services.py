@@ -351,7 +351,11 @@ def deposit_cheque(cheque, *, user=None, deposit_date=None, active_branch=None):
 
 def refresh_due_cheques(company):
     """نقل الشيكات بانتظار الاستحقاق التي بلغت تاريخ استحقاقها إلى
-    حالة «مستحق». يُستدعى عند عرض القوائم — لا تحصيل تلقائي أبدًا."""
+    حالة «مستحق». يُستدعى عند عرض القوائم — لا تحصيل تلقائي أبدًا.
+
+    الشيك المودع للتحصيل لا يُنقل: حالته تسجّل مكان الورقة (عند البنك)،
+    وتأخره يُقرأ من تاريخ استحقاقه في تقرير المتأخر لا بتغيير حالته.
+    """
     today = timezone.localdate()
     return Cheque.objects.filter(
         company=company,
@@ -700,9 +704,21 @@ def due_cheques(company):
         company=company,
         status=Cheque.Status.DUE,
     ).select_related("customer", "supplier", "treasury_account")
+    # الشيك المودع للتحصيل وتجاوز تاريخ استحقاقه متأخر متابعةً: المال لم
+    # يدخل بعد، وغيابه عن «المتأخر» كان يُخفيه عن المتابعة تمامًا (لا هو
+    # معلّق ولا محصّل ولا متأخر). يبقى في خانة «مودع للتحصيل» أيضًا لأن
+    # الخانتين تجيبان سؤالين مختلفين: أين الورقة؟ وهل تأخرت؟
+    overdue = Cheque.objects.filter(
+        company=company,
+        status__in=(Cheque.Status.DUE, Cheque.Status.UNDER_COLLECTION),
+        due_date__lt=today,
+    ).select_related("customer", "supplier", "treasury_account")
+    # تنبيه للمستهلك: `overdue` و`under_collection` متداخلان عن قصد — الشيك
+    # المودع للتحصيل المتجاوز تاريخه يظهر في الخانتين. ممنوع جمع
+    # counts.overdue + counts.under_collection: الناتج يعدّ الشيك مرتين.
     return {
         "due_today": qs.filter(due_date=today),
-        "overdue": qs.filter(due_date__lt=today),
+        "overdue": overdue,
         # الشيكات المودعة للتحصيل: لا معلّقة ولا محصّلة — خانة ثالثة.
         "under_collection": Cheque.objects.filter(
             company=company,

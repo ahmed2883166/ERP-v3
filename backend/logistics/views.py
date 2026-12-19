@@ -952,19 +952,22 @@ class OwnerSettlementViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
         return Response(self.get_serializer(settlement).data)
 
 
-class CustodyAdvanceRefundViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
-    """رد نقدي لعهدة سائق أو دفعة مقدمة (BUG-M067) — إنشاء وعكس فقط."""
+class CustodyAdvanceRefundViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+    """رد نقدي لعهدة سائق أو دفعة مقدمة (BUG-M067) — إنشاء وعكس فقط.
+
+    المستند عليه فرع (فرع العهدة/الدفعة المقدمة)، فقائمته تُصفّى بالفرع:
+    بلا التصفية كان مستخدم فرع يقرأ ردودًا نقدية لفرع آخر بمبالغها وسائقيها
+    وأصحاب عربياتها.
+    """
 
     serializer_class = CustodyAdvanceRefundSerializer
     permission_map = {"list": READ, "retrieve": READ, "create": CREATE, "reverse": CREATE}
     http_method_names = ["get", "post", "head", "options"]
 
     def get_queryset(self):
-        return (
-            CustodyAdvanceRefund.objects.filter(company=self.get_company())
-            .select_related("custody__driver", "advance__owner", "treasury_account")
-            .order_by("-id")
-        )
+        qs = CustodyAdvanceRefund.objects.filter(company=self.get_company())
+        qs = self.apply_branch_filter(qs)
+        return qs.select_related("custody__driver", "advance__owner", "treasury_account").order_by("-id")
 
     @_err
     def create(self, request, *args, **kwargs):

@@ -44,10 +44,10 @@ class AppointmentSearchTests(MedicalBase):
         super().setUp()
         # تواريخ نسبية في المستقبل: M-079 يرفض حجز موعد في يوم ماضٍ،
         # و2026-12-05 صار ماضيًا فكان الـsetUp كله يسقط بـ400.
-        first = clock_today() + datetime.timedelta(days=1)
-        ahead = clock_today() + datetime.timedelta(days=7)
-        self.appt1 = self._make_appointment(when=f"{first.isoformat()}T10:00:00Z")
-        self.appt2 = self._make_appointment(doctor_id=self.doctor2.pk, when=f"{ahead.isoformat()}T11:00:00Z")
+        self.first_day = clock_today() + datetime.timedelta(days=1)
+        self.ahead_day = clock_today() + datetime.timedelta(days=7)
+        self.appt1 = self._make_appointment(when=f"{self.first_day.isoformat()}T10:00:00Z")
+        self.appt2 = self._make_appointment(doctor_id=self.doctor2.pk, when=f"{self.ahead_day.isoformat()}T11:00:00Z")
         self.client.post(f"/api/medical/appointments/{self.appt2['id']}/cancel/", {}, format="json")
 
     def _list(self, query=""):
@@ -75,9 +75,10 @@ class AppointmentSearchTests(MedicalBase):
     def test_date_range_includes_same_day_times(self):
         # date_to يوم الموعد نفسه يجب أن يشمل موعد 10:00 صباحًا
         # (appointment_date حقل DateTime — الفلترة على الجزء التاريخي).
-        resp = self._list("?date_from=2026-12-05&date_to=2026-12-05")
+        day = self.first_day.isoformat()
+        resp = self._list(f"?date_from={day}&date_to={day}")
         self.assertEqual([a["id"] for a in resp.data["results"]], [self.appt1["id"]])
-        resp = self._list("?date_from=2026-12-10")
+        resp = self._list(f"?date_from={(self.first_day + datetime.timedelta(days=2)).isoformat()}")
         self.assertEqual([a["id"] for a in resp.data["results"]], [self.appt2["id"]])
 
     def test_combined_search_and_status(self):

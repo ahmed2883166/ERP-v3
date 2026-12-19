@@ -259,6 +259,16 @@ class WarehouseTransferLine(models.Model):
         default=list,
         blank=True,
     )
+    # بند التحويل الأصلي الذي يعيده هذا البند (M-091): يسمح بإرجاع
+    # جزئي متكرر دون الخلط بين بنود الصنف نفسه، ويُحسب منه المتبقي.
+    reverses_line = models.ForeignKey(
+        "self",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="بند التحويل المعكوس",
+        related_name="reversal_lines",
+    )
     # دليل كل شريحة FIFO: طبقتا المصدر والوجهة والكمية والتكلفة وتاريخ
     # المصدر. التحويل القديم بلا الدليل لا يعيد ترتيبًا غير قابل للإثبات.
     source_layer_dates = models.JSONField(

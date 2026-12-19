@@ -563,6 +563,11 @@ def post_warehouse_transfer(
                 dest_batch = line.batch
         original_line = (reversal_lines or {}).get(line.pk)
         trace = original_line.source_layer_dates if original_line else []
+        partial_trace = False
+        if trace and original_line is not None and Decimal(str(line.quantity)) < Decimal(str(original_line.quantity)):
+            # إرجاع جزئي: دليل مختصر بالكمية المطلوبة، والباقي يظل في الأصل.
+            trace = _partial_trace(trace, line.quantity)
+            partial_trace = True
         # السجل القديم الذي يحفظ تواريخ فقط ليس دليلًا على الطبقات الفعلية.
         if not all("destination_layer_id" in row for row in trace):
             trace = []
@@ -594,6 +599,7 @@ def post_warehouse_transfer(
             detail=True,
             trace_fifo=trace_fifo,
             fifo_reverse_trace=trace,
+            partial_reverse_trace=partial_trace,
         )
         total = costing["total"]
         layer_plan = costing["fifo_trace"]
@@ -772,8 +778,72 @@ def cancel_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -
     return transfer
 
 
+def _reversal_quantities(lines, quantities):
+    """المتبقي القابل للعكس لكل بند، مع احترام الكميات المطلوبة صراحةً."""
+    from .models import WarehouseTransferLine
+
+    requested = {}
+    if quantities:
+        for key, value in quantities.items():
+            requested[int(key)] = Decimal(str(value))
+        unknown = set(requested) - {line.pk for line in lines}
+        if unknown:
+            raise ValueError("كمية عكس لبند لا يخص هذا التحويل.")
+    result = {}
+    for line in lines:
+        reversed_qty = sum(
+            (
+                row.quantity
+                for row in WarehouseTransferLine.objects.filter(reverses_line=line, transfer__status="POSTED")
+            ),
+            Decimal("0"),
+        )
+        remaining = line.quantity - reversed_qty
+        if remaining <= 0:
+            continue
+        ask = requested.get(line.pk, remaining)
+        if ask <= 0:
+            continue
+        if ask > remaining:
+            raise ValueError(f"كمية العكس من {line.product.name} ({ask}) أكبر من المتبقي ({remaining}) — عدّل الكمية.")
+        result[line.pk] = ask
+    return result
+
+
+def _partial_trace(trace, wanted):
+    """شريحة من دليل التحويل الأصلي بكمية مطلوبة (إرجاع جزئي).
+
+    تُقرأ الطبقات الوجهة الحالية: الطبقة التي صُرف بعضها في إرجاع سابق
+    تعطي المتاح منها فقط، فلا يُدَّعى إرجاع كمية غير موجودة. ترتيب
+    الدليل محفوظ، والكمية المطلوبة يجب أن تُغطّى بالكامل.
+    """
+    from retail.models import StockCostLayer
+
+    remaining = Decimal(str(wanted))
+    plan = []
+    for row in trace:
+        if remaining <= 0:
+            break
+        layer = StockCostLayer.objects.filter(pk=row["destination_layer_id"]).values_list("quantity", flat=True).first()
+        if layer is None or layer <= 0:
+            continue
+        take = min(Decimal(str(row["quantity"])), layer, remaining)
+        if take <= 0:
+            continue
+        plan.append({**row, "quantity": str(take)})
+        remaining -= take
+    if remaining > 0:
+        raise ValueError(
+            "دليل طبقات التحويل الأصلي لا يغطي الكمية المطلوبة — صُرف جزء من الكمية في مخزن الوجهة؛ "
+            "اعكس الحركات اللاحقة أولًا أو اطلب كمية أقل."
+        )
+    return plan
+
+
 @transaction.atomic
-def reverse_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None, reason="") -> WarehouseTransfer:
+def reverse_warehouse_transfer(
+    transfer: WarehouseTransfer, *, created_by=None, reason="", quantities=None
+) -> WarehouseTransfer:
     """عكس تحويل مخازن مرحّل بمستند عكسي مربوط بالأصل.
 
     المستند العكسي بنودُه معكوسة الاتجاه (من مخزن الوجهة إلى مخزن
@@ -781,8 +851,11 @@ def reverse_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None, 
     التحويل الأصلي بعينها (source_type/source_id) لا من أقدم طبقة
     في الوجهة، فتعود الكمية بتكلفتها المنقولة نفسها.
 
-    يُرفض: تحويل غير مرحّل، تحويل معكوس من قبل، عكس بلا سبب، أو
-    تحويل صُرف جزء من كميته في الوجهة (الطبقات الأصلية لم تعد كافية).
+    quantities: {line_id: qty} لإرجاع جزء من بند — يُرجع الباقي لاحقًا
+    بمستند عكسي آخر على نفس البند، ولا يُحذف دليل الطبقات من الأصل.
+
+    يُرفض: تحويل غير مرحّل، تحويل معكوس بالكامل، عكس بلا سبب، كمية
+    أكبر من المتبقي، أو صرف جزء من الكمية في الوجهة.
     """
     locked = WarehouseTransfer.objects.select_for_update().get(pk=transfer.pk)
     transfer.__dict__.update(locked.__dict__)
@@ -791,8 +864,8 @@ def reverse_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None, 
         raise ValueError("التحويل ملغي — لا شيء يُعكس.")
     if locked.status != WarehouseTransfer.Status.POSTED:
         raise ValueError("لا يُعكس إلا تحويل مرحّل.")
-    if locked.reverses_id or WarehouseTransfer.objects.filter(reverses=locked).exists():
-        raise ValueError("هذا التحويل معكوس بالفعل — لا يُعكس مرتين.")
+    if locked.reverses_id:
+        raise ValueError("هذا المستند نفسه عكس — لا يُعكس.")
     if not (reason or "").strip():
         raise ValueError("سبب عكس التحويل مطلوب.")
     lines = list(locked.lines.select_related("product").order_by("pk"))
@@ -803,7 +876,12 @@ def reverse_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None, 
     # على سعر الشراء القديم يفسد تقييم الوجهة والتسوية بين الفرعين.
     from retail.models import StockCostLayer
 
+    wanted = _reversal_quantities(lines, quantities)
+    if not wanted:
+        raise ValueError("التحويل معكوس بالكامل — لا كمية متبقية للعكس.")
     for line in lines:
+        if wanted.get(line.pk, Decimal("0")) <= 0:
+            continue
         if resolve_cost_method(locked.company, line.product) != "FIFO":
             continue
         available = sum(
@@ -821,11 +899,11 @@ def reverse_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None, 
             ),
             Decimal("0"),
         )
-        if available < line.quantity:
+        if available < wanted[line.pk]:
             raise ValueError(
                 f"طبقات التحويل الأصلي من {line.product.name} غير كافية للعكس "
-                f"(المتاح {available}، المطلوب {line.quantity}) — صُرف جزء من الكمية في مخزن الوجهة؛ "
-                "اعكس الحركات اللاحقة أولًا أو أنشئ تحويلًا عكسيًا يدويًا بالكمية المتاحة."
+                f"(المتاح {available}، المطلوب {wanted[line.pk]}) — صُرف جزء من الكمية في مخزن الوجهة؛ "
+                "اعكس الحركات اللاحقة أولًا أو اطلب كمية أقل."
             )
     from django.utils import timezone
 
@@ -846,12 +924,15 @@ def reverse_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None, 
     )
     reversal_lines = {}
     for line in lines:
+        if wanted.get(line.pk, Decimal("0")) <= 0:
+            continue
         reversal_line = WarehouseTransferLine.objects.create(
             transfer=reversal,
             product=line.product,
-            quantity=line.quantity,
+            quantity=wanted[line.pk],
             batch=line.batch,
             serial_numbers=list(line.serial_numbers or []),
+            reverses_line=line,
         )
         reversal_lines[reversal_line.pk] = line
     log_action(

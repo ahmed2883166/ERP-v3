@@ -12,7 +12,13 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from core.list_filters import filter_by_date_range, filter_by_status
-from core.permissions import BranchScopedMixin, CompanyScopedMixin, assert_treasury_in_branch, branch_from_request
+from core.permissions import (
+    BranchScopedMixin,
+    CompanyScopedMixin,
+    assert_treasury_in_branch,
+    branch_from_request,
+    can_view_all_branches,
+)
 from permissions.permissions import ModulePermission
 
 from .models import Accrual, AccrualPayment, Amortization, Prepayment
@@ -30,6 +36,7 @@ from .serializers import (
 )
 from .services import (
     accrual_installment_rows,
+    prepayments_reconciliation,
     amortize_prepayment,
     pay_accrual,
     record_accrual,
@@ -240,6 +247,7 @@ class PrepaymentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
         "create": ("accruals", "create"),
         "amortize": ("accruals", "post"),
         "schedule": READ,
+        "reconciliation": READ,
         "reverse": ("accruals", "reverse"),
     }
 
@@ -334,6 +342,21 @@ class PrepaymentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
         )
 
     @_service_error
+    @action(detail=False, methods=["get"], url_path="reconciliation")
+    def reconciliation(self, request):
+        """مطابقة المقدمات: المدفوع/المستهلك/المتبقي مقابل دفتر الأصل (1300).
+
+        تقرير شركة لا تقرير فرع: بلا تصفية صفوف حتى تساوي الإجماليات، ومتاح
+        لمن يرى كل الفروع فقط (محاسب/مالك) — مستخدم فرع لا يرى مطابقة شركة.
+        """
+        company = self.get_company()
+        if not can_view_all_branches(request.user, company):
+            return Response(
+                {"detail": "تقرير مطابقة المقدمات متاح لمن يرى كل الفروع — راجع مدير النظام."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        return Response(prepayments_reconciliation(company))
+
     @action(detail=True, methods=["post"])
     def reverse(self, request, pk=None):
         """عكس تسجيل مصروف مقدم بلا أقساط (حركة خزينة مقابلة)."""

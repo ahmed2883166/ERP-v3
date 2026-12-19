@@ -44,6 +44,7 @@ from .models import (
 )
 
 ZERO = Decimal("0")
+CENT = Decimal("0.01")
 
 logger = logging.getLogger(__name__)
 
@@ -940,6 +941,121 @@ def set_accrual_installments(accrual, installments, *, actor=None):
         details={"installments": len(created), "total": str(total)},
     )
     return created
+
+
+def _prepayment_tree_codes(company, root):
+    """أكواد شجرة حساب الأصل: الجذر وكل أبنائه مهما تعمّقوا — من ``parent``
+    لا من بادئة الكود. حساب فرعي تحت 1300 بكود لا يبدأ بـ"1300" (مثل 1390)
+    كان يسقط من المطابقة، فيقول التقرير «مطابق» وفيه فرق حقيقي.
+    """
+    from accounting.models import ChartOfAccount
+
+    rows = list(ChartOfAccount.objects.filter(company=company).values("id", "code", "parent_id"))
+    by_parent = {}
+    for row in rows:
+        by_parent.setdefault(row["parent_id"], []).append(row)
+    codes = {root.code}
+    seen = set()
+    stack = [root.pk]
+    while stack:
+        pk = stack.pop()
+        if pk in seen:
+            continue
+        seen.add(pk)
+        for child in by_parent.get(pk, []):
+            codes.add(child["code"])
+            stack.append(child["id"])
+    return codes
+
+
+def prepayments_reconciliation(company) -> dict:
+    """مطابقة المصروفات المقدمة: المدفوع / المستهلك / المتبقي مقابل دفتر الأصل.
+
+    الغرض: إثبات أن رصيد حساب المقدم في الدفاتر (شجرة 1300 أو حساب الدليل
+    المختار) يساوي مجموع «المتبقي» على المقدمات المفتوحة — وهو ما لا كان
+    له تقرير. المعكوس يُفصل في عمود وحده ولا يدخل في «المتبقي»، لأن قيد
+    العكس أعاد المبلغ للخزينة وألغى الأصل.
+    """
+    from accounting.services import trial_balance
+
+    # التقرير على مستوى الشركة: سطور الأصل قد تُرحَّل بلا فرع (حركة الخزينة)
+    # بينما قسط الاستهلاك يحمل فرعًا، فتصفية فرعية تُنتج فرقًا وهميًا بين
+    # الدفتر والمتبقي. المطابقة الصحيحة على مستوى الشركة.
+    qs = Prepayment.objects.filter(company=company).select_related("expense_account", "ledger_account")
+    rows = []
+    total = amortized_total = remaining_total = reversed_total = ZERO
+    open_count = reversed_count = 0
+    ledger_ids = set()
+    for prep in qs.order_by("record_date", "id"):
+        amortized = prep.amortized_amount.quantize(CENT)
+        remaining = prep.remaining_balance
+        is_reversed = prep.status == Prepayment.Status.REVERSED
+        rows.append(
+            {
+                "id": prep.pk,
+                "description": prep.description,
+                "record_date": str(prep.record_date),
+                "start_month": str(prep.start_month),
+                "months": prep.months,
+                "months_amortized": prep.months_amortized,
+                "total_amount": str(prep.total_amount),
+                "amortized_amount": str(amortized),
+                "remaining_balance": str(remaining),
+                "status": prep.status,
+                # كل صف مفتوح يجب أن يطابق: الإجمالي = المستهلك + المتبقي.
+                # المعكوس مطابق بحكم العكس نفسه (المبلغ رجع للخزينة)، فلا
+                # يُحسب عليه فرق.
+                "tied_out": (
+                    True if is_reversed else (amortized + remaining).quantize(CENT) == prep.total_amount.quantize(CENT)
+                ),
+            }
+        )
+        total += prep.total_amount
+        amortized_total += amortized
+        if is_reversed:
+            reversed_count += 1
+            reversed_total += prep.total_amount
+        else:
+            open_count += 1
+            remaining_total += remaining
+        ledger_ids.add(prep.ledger_account_id)
+    # رصيد دفتر الأصل من ميزان المراجعة نفسه (نفس مصدر التقارير المالية)،
+    # ويشمل جذر الشجرة للحالات القديمة بلا حساب دليل.
+    root = _prepayment_ledger_account(company)
+    chosen_codes = set(
+        Prepayment.objects.filter(company=company, ledger_account_id__in=[pk for pk in ledger_ids if pk])
+        .values_list("ledger_account__code", flat=True)
+        .distinct()
+    )
+    tree_codes = _prepayment_tree_codes(company, root)
+    ledger_balance = ZERO
+    for row in trial_balance(company)["rows"]:
+        # شجرة الأصل (الجذر + كل الأبناء من parent) + أي حساب دليل اختارته
+        # الشركة خارج الشجرة — فالتقرير يطابق ما رُحّل فعلًا.
+        if row["code"] in tree_codes or row["code"] in chosen_codes:
+            ledger_balance += Decimal(row["balance"])
+    difference = (ledger_balance - remaining_total).quantize(CENT)
+    return {
+        "company": company.id,
+        "rows": rows,
+        "totals": {
+            "total_amount": str(total.quantize(CENT)),
+            "amortized_amount": str(amortized_total.quantize(CENT)),
+            "remaining_balance": str(remaining_total.quantize(CENT)),
+            "reversed_amount": str(reversed_total.quantize(CENT)),
+            "open_count": open_count,
+            "reversed_count": reversed_count,
+        },
+        "ledger_balance": str(ledger_balance.quantize(CENT)),
+        "difference": str(difference),
+        "balanced": difference == ZERO,
+        "tie_scope": "company",
+        "note_ar": (
+            "رصيد دفتر الأصل يساوي مجموع المتبقي على المقدمات المفتوحة."
+            if difference == ZERO
+            else "فرق بين دفتر الأصل والمتبقي على المقدمات — راجع القيود اليدوية على حساب المقدم."
+        ),
+    }
 
 
 def accrual_installment_rows(accrual, *, today=None):

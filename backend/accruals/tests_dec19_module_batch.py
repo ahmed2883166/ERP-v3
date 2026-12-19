@@ -16,6 +16,7 @@ from accounting.services import effective_journal_lines, get_account, seed_defau
 from core.models import Period
 from core.services import create_company_with_setup, create_fiscal_year
 from core.testing import unique_company_name
+from cost_centers.models import CostCenter
 from treasury.models import TreasuryAccount, TreasuryTransaction
 from treasury.services import post_treasury_transaction
 
@@ -224,3 +225,74 @@ class EarlyTerminationTests(_Base):
         self.assertEqual(recon["difference"], "0.00")
         self.assertTrue(recon["balanced"])
         self.assertEqual(recon["totals"]["terminated_count"], 1)
+
+
+class PrepaymentTaxAndCostCenterTests(_Base):
+    """M-007: ضريبة المدخلات ومركز التكلفة على المصروف المقدم."""
+
+    def setUp(self):
+        super().setUp()
+        self.cost_center = CostCenter.objects.create(company=self.company, code="CC-1", name="إدارة")
+        self.vat = get_account(self.company, "2100")
+
+    def _prep_with_tax(self):
+        return record_prepayment(
+            company=self.company,
+            expense_account=self.expense,
+            total_amount=Decimal("10000"),
+            months=10,
+            start_month=datetime.date(2026, 1, 1),
+            description="تأمين سنوي",
+            treasury_account=self.cash,
+            record_date=datetime.date(2026, 1, 1),
+            tax_amount=Decimal("1400"),
+            cost_center=self.cost_center,
+        )
+
+    def test_input_vat_is_not_capitalised_on_the_asset(self):
+        prep = self._prep_with_tax()
+        # المدفوع للمورّد = الصافي + الضريبة، والضريبة على حساب الضريبة لا 1300.
+        self.assertEqual(prep.record_transaction.amount, Decimal("11400.00"))
+        self.assertEqual(gl_balance(self.company, "1300"), Decimal("10000.00"))
+        self.assertEqual(gl_balance(self.company, "2100"), Decimal("1400.00"))
+        # تمويل ٥٠٠٬٠٠٠ في setUp، ثم دفع ١١٬٤٠٠ (صافي + ضريبة).
+        self.assertEqual(gl_balance(self.company, "1000"), Decimal("488600.00"))
+        self.assertEqual(prep.tax_amount, Decimal("1400.00"))
+        self.assertEqual(prep.tax_account_id, self.vat.pk)
+
+    def test_amortization_posts_net_only_and_carries_cost_center(self):
+        prep = self._prep_with_tax()
+        row = amortize_prepayment(prep, 2026, 1)
+        self.assertEqual(row.amount, Decimal("1000.00"))
+        expense_line = row.journal_entry.lines.get(account=self.expense)
+        self.assertEqual(expense_line.debit, Decimal("1000.00"))
+        self.assertEqual(expense_line.cost_center_id, self.cost_center.pk)
+        # الضريبة لم تُستهلك: المتبقي على الأصل = الصافي فقط.
+        self.assertEqual(prep.remaining_balance, Decimal("9000.00"))
+
+    def test_termination_write_off_keeps_cost_center(self):
+        prep = self._prep_with_tax()
+        terminate_prepayment(
+            prep.pk,
+            termination_date=datetime.date(2026, 2, 10),
+            refund_amount=Decimal("4000"),
+            treasury_account=self.cash,
+        )
+        write_off = JournalEntry.objects.filter(source_type="prepayment_termination").get()
+        expense_line = write_off.lines.get(account=self.expense)
+        self.assertEqual(expense_line.debit, Decimal("6000.00"))
+        self.assertEqual(expense_line.cost_center_id, self.cost_center.pk)
+
+    def test_negative_tax_is_refused(self):
+        with self.assertRaisesMessage(ValidationError, "لا يمكن أن تكون سالبة"):
+            record_prepayment(
+                company=self.company,
+                expense_account=self.expense,
+                total_amount=Decimal("1000"),
+                months=2,
+                start_month=datetime.date(2026, 1, 1),
+                description="مقدم",
+                treasury_account=self.cash,
+                record_date=datetime.date(2026, 1, 1),
+                tax_amount=Decimal("-10"),
+            )

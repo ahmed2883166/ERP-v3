@@ -162,15 +162,23 @@ def _reversal_entry_date(entry, reversal_date=None, entry_date=None):
             )
         return parsed
 
-    if _date_is_in_open_period(entry.company, entry.entry_date):
-        return entry.entry_date
+    # بلا تاريخ صريح: **يوم العكس الفعلي**، لا تاريخ القيد الأصلي (L-003) —
+    # نفس سياسة reverse_journal في المحاسبة. تأريخ العكس بتاريخ الأصل كان
+    # يعيد كتابة فترة سابقة ما زالت مفتوحة ويجعلها صافية صفرًا كأن الحركة لم
+    # تقع، بينما تقارير المستندات تعرضها مفتوحة. الأصل يبقى في فترته والعكس
+    # يقع في فترة العكس. وإن كانت فترة اليوم مقفلة (أو غير مغطاة) يُرحَّل
+    # العكس في أول يوم من أول فترة مفتوحة تبدأ بعده.
+    today = timezone.localdate()
+    preferred = max(today, entry.entry_date)
+    if _date_is_in_open_period(entry.company, preferred):
+        return preferred
 
     candidates = (
         Period.objects.filter(
             fiscal_year__company=entry.company,
             is_closed=False,
             fiscal_year__is_closed=False,
-            start_date__gt=entry.entry_date,
+            start_date__gte=preferred,
         )
         .order_by("start_date", "id")
         .values_list("start_date", flat=True)
@@ -179,8 +187,8 @@ def _reversal_entry_date(entry, reversal_date=None, entry_date=None):
         if _date_is_in_open_period(entry.company, candidate):
             return candidate
     raise ValidationError(
-        "لا يمكن عكس القيد بتاريخه الأصلي لأن فترته مقفلة أو غير مغطاة بفترة مفتوحة، "
-        "ولا توجد فترة مفتوحة لاحقة لترحيل قيد العكس — أنشئ أو افتح فترة لاحقة أولًا."
+        "لا يمكن ترحيل قيد العكس: فترة اليوم مقفلة (أو غير مغطاة بفترة مفتوحة) "
+        "ولا توجد فترة مفتوحة لاحقة — أنشئ أو افتح فترة لاحقة أولًا، أو مرّر تاريخ عكس داخل فترة مفتوحة."
     )
 
 
@@ -458,6 +466,9 @@ def record_prepayment(
     currency=None,
     proration_start_date=None,
     idempotency_key="",
+    cost_center=None,
+    tax_amount=0,
+    tax_account=None,
 ) -> Prepayment:
     """تسجيل مصروف مقدم: مدين 1300 / دائن الخزينة (عبر حركة صرف)."""
     total = _money(total_amount)
@@ -503,14 +514,36 @@ def record_prepayment(
             f"شهر بداية المصروف المقدم ({start:%Y-%m}) قبل شهر تاريخ التسجيل "
             f"({record_date:%Y-%m}) — لا يمكن استهلاك مصروف مقدم قبل شهر تسجيله."
         )
+    # ضريبة المدخلات (M-007): المدفوع للمورّد = الصافي + الضريبة، والضريبة
+    # تُقيَّد على حساب الضريبة (مدين) لا على حساب الأصل المقدم — وإلا رُسمِلت
+    # ضريبة قابلة للخصم على 1300 واستُهلكت شهريًا كمصروف.
+    tax = _money(tax_amount or 0)
+    if tax < 0:
+        raise ValidationError("ضريبة المصروف المقدم لا يمكن أن تكون سالبة.")
+    if tax > 0:
+        if tax_account is None:
+            tax_account = resolve_tree_account(company, "2100", None, label="المقدم (ضريبة): ")
+        elif tax_account.company_id != company.pk:
+            raise ValidationError("حساب الضريبة لا يتبع الشركة.")
+    paid_total = total + tax
     txn = post_treasury_transaction(
         company=company,
         treasury_account=treasury_account,
         kind=TreasuryTransaction.Kind.PAYMENT,
-        amount=total,
+        amount=paid_total,
         transaction_date=record_date,
         description=f"مصروف مقدم: {description} ({months} شهر)",
-        counterpart_account=_prepayment_ledger_account(company, ledger_account),
+        # الصافي على حساب الأصل المقدم، والضريبة على حساب الضريبة (M-007).
+        counterpart_lines=(
+            [
+                {"account": _prepayment_ledger_account(company, ledger_account), "debit": total, "credit": ZERO},
+                {"account": tax_account, "debit": tax, "credit": ZERO},
+            ]
+            if tax > 0
+            else None
+        ),
+        counterpart_account=(None if tax > 0 else _prepayment_ledger_account(company, ledger_account)),
+        cost_center=cost_center,
         created_by=created_by,
     )
     # فرع المقدمة: الفرع المُمرَّر، وإلا فرع حساب الخزينة الذي خرجت
@@ -535,6 +568,9 @@ def record_prepayment(
         currency=currency or company.currency,
         proration_start_date=proration_start_date,
         idempotency_key=(idempotency_key or "").strip(),
+        cost_center=cost_center,
+        tax_amount=tax,
+        tax_account=tax_account,
     )
     log_action(
         user=created_by,
@@ -642,7 +678,8 @@ def amortize_prepayment(prepayment, year, month, *, created_by=None, branch=None
         entry_date=period_end,
         description=f"استهلاك مصروف مقدم {year}-{month:02d}: {locked.description}",
         lines=[
-            {"account": locked.expense_account, "debit": amount, "credit": ZERO},
+            # مركز التكلفة على سطر المصروف وحده (M-007) — الأصل ليس بعدًا تحليليًا.
+            {"account": locked.expense_account, "debit": amount, "credit": ZERO, "cost_center": locked.cost_center},
             {
                 "account": _prepayment_ledger_account(locked.company, locked.ledger_account),
                 "debit": ZERO,
@@ -966,7 +1003,12 @@ def terminate_prepayment(
             entry_date=day,
             description=f"شطب متبقٍ لإنهاء مبكر لمصروف مقدم: {prep.description}",
             lines=[
-                {"account": prep.expense_account, "debit": written_off, "credit": ZERO},
+                {
+                    "account": prep.expense_account,
+                    "debit": written_off,
+                    "credit": ZERO,
+                    "cost_center": prep.cost_center,
+                },
                 {
                     "account": _prepayment_ledger_account(prep.company, prep.ledger_account),
                     "debit": ZERO,

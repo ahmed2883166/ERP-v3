@@ -317,6 +317,9 @@ class PrepaymentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
             currency=data.get("currency"),
             proration_start_date=data.get("proration_start_date"),
             idempotency_key=key,
+            cost_center=data.get("cost_center"),
+            tax_amount=data.get("tax_amount") or 0,
+            tax_account=data.get("tax_account"),
         )
 
     @_service_error

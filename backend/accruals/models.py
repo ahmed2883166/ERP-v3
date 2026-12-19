@@ -225,6 +225,30 @@ class Prepayment(models.Model):
         verbose_name="حساب الدليل",
         related_name="prepayment_ledger_accounts",
     )
+    # مركز التكلفة (M-007): بُعد تحليلي على سطر المصروف في قيد الاستهلاك
+    # وفي شطب الإنهاء المبكر — كان المقدم بلا مركز تكلفة فلا يظهر في تقرير
+    # المصروفات التحليلية ولا في تكلفة قسم/عقد. فارغ = بلا مركز.
+    cost_center = models.ForeignKey(
+        "cost_centers.CostCenter",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="مركز التكلفة",
+        related_name="prepayments",
+    )
+    # ضريبة المدخلات المدفوعة مع المقدم (M-007): جزء من المبلغ المدفوع
+    # للمورّد ليس مصروفًا مقدمًا بل ضريبة مدخلات تُخصم، فلا تُرسمل على 1300
+    # ولا تُستهلك شهريًا. total_amount = الصافي، والمبلغ المدفوع = الصافي +
+    # الضريبة. صفر = لا ضريبة (كل السجلات القديمة).
+    tax_amount = models.DecimalField("ضريبة المدخلات المدفوعة", **MONEY, default=Decimal("0"))
+    tax_account = models.ForeignKey(
+        "accounting.ChartOfAccount",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب الضريبة",
+        related_name="prepayment_tax_accounts",
+    )
     # المورّد والعملة: مرجع خارجي على المقدم لمطابقة كشف المورد ومعرفة عملة
     # الالتزام. فارغان للسجلات القديمة (بلا هجرة بيانات)، وعملة فارغة = عملة
     # الشركة. لا تحويل عملات هنا — القيد يُرحَّل بمبلغ المستند كما هو.

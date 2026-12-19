@@ -4894,6 +4894,20 @@ def record_customer_advance_from_receipt(receipt, amount, *, created_by=None):
         created_by=created_by,
         branch=receipt.branch,
     )
+    log_action(
+        user=created_by,
+        company=company,
+        action="create",
+        resource_type="customer_advance",
+        object_id=advance.pk,
+        branch=receipt.branch,
+        label=number,
+        details={
+            "amount": str(amount),
+            "customer": receipt.customer.name,
+            "source_receipt": receipt.number,
+        },
+    )
     return advance
 
 

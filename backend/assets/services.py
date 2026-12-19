@@ -290,9 +290,18 @@ def inherited_asset_accounts(category) -> dict:
 
 
 def missing_asset_category_accounts(category) -> list[str]:
-    """أسماء الحسابات غير المضبوطة **ولا الموروثة** — تنبيه صريح للشاشة."""
+    """أسماء الحسابات غير المضبوطة **ولا الموروثة** — تنبيه صريح للشاشة.
+
+    حساب الفئة نفسها يُحسب مضبوطًا: ``inherited_asset_accounts`` يتخطى
+    الحقول المضبوطة أصلًا، فالاعتماد عليه وحده كان يعتبر كل حساب مربوط
+    على الفئة ناقصًا.
+    """
     inherited = inherited_asset_accounts(category)
-    return [ASSET_ACCOUNT_LABELS[field] for field in ASSET_ACCOUNT_FIELDS if field not in inherited]
+    return [
+        ASSET_ACCOUNT_LABELS[field]
+        for field in ASSET_ACCOUNT_FIELDS
+        if getattr(category, f"{field}_id", None) is None and field not in inherited
+    ]
 
 
 def resolve_asset_accounts(company, category=None, explicit=None):

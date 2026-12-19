@@ -374,6 +374,10 @@ class StockMovement(models.Model):
         DELIVERY = "DELIVERY", "إذن تسليم"
         ADJUSTMENT_GAIN = "ADJUSTMENT_GAIN", "تسوية (زيادة)"
         ADJUSTMENT_LOSS = "ADJUSTMENT_LOSS", "تسوية (عجز)"
+        # تلف بضاعة مصنّف: عجز سببه التلف لا فرق جرد ولا تسوية يدوية.
+        # التصنيف في نوع الحركة نفسه هو ما يجعل تقرير التلف منفصلًا عن
+        # فروقات الجرد، والقيد يبقى على 5200 (لا حساب جديد في الدليل).
+        DAMAGE = "DAMAGE", "تلف"
         PROJECT_ISSUE = "PROJECT_ISSUE", "صرف لمشروع مقاولات"
         OPENING = "OPENING", "رصيد افتتاحي"
         OPENING_REVERSAL = "OPENING_REVERSAL", "عكس رصيد افتتاحي"
@@ -1492,10 +1496,14 @@ class StockAdjustment(NumberedDocumentMixin, models.Model):
     class Kind(models.TextChoices):
         COUNT = "COUNT", "جرد (مطابقة بالفعلي)"
         ADJUSTMENT = "ADJUSTMENT", "تسوية يدوية"
+        # تسوية تلف: بضاعة تالفة تُشطب من المخزون. بلا هذا النوع كان
+        # التلف يُسجَّل «عجز جرد» فيختلط بفروقات العدّ في التقارير.
+        DAMAGE = "DAMAGE", "تلف"
 
     class Status(models.TextChoices):
         DRAFT = "DRAFT", "مسودة"
         POSTED = "POSTED", "مرحّل"
+        REVERSED = "REVERSED", "معكوس"
 
     company = models.ForeignKey(
         "core.Company",
@@ -1526,6 +1534,17 @@ class StockAdjustment(NumberedDocumentMixin, models.Model):
         verbose_name="القيد",
         related_name="stock_adjustment",
     )
+    # مستند العكس المرتبط (M-089): العكس مستند مستقل برقمه وقيده،
+    # ويشير للأصل هنا فلا يُعكس الأصل مرتين.
+    reversal_of = models.ForeignKey(
+        "self",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="عكس التسوية",
+        related_name="reversals",
+    )
+    reversal_reason = models.CharField("سبب العكس", max_length=255, blank=True, default="")
     notes = models.TextField("ملاحظات", blank=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -1545,6 +1564,12 @@ class StockAdjustment(NumberedDocumentMixin, models.Model):
                 fields=["company", "number"],
                 condition=~models.Q(number=""),
                 name="uq_retail_stockadjustment_company_number",
+            ),
+            # تسوية واحدة تُعكس مرة واحدة — قيد قاعدة لا فحص خدمة فقط.
+            models.UniqueConstraint(
+                fields=["reversal_of"],
+                condition=models.Q(reversal_of__isnull=False),
+                name="uq_retail_stockadjustment_reversal_once",
             ),
         ]
         ordering = ["-adjustment_date", "-id"]
@@ -1579,6 +1604,21 @@ class StockAdjustmentLine(models.Model):
         verbose_name="التشغيلة",
         related_name="adjustment_lines",
     )
+
+    # المخزن الذي طُبِّق عليه الفرق فعلًا — يلزم لعكس الزيادة بدقة:
+    # مستند واحد قد يحمل سطرين لنفس الصنف في مخزنين، والمصدر وحده لا
+    # يفصل بينهما.
+    warehouse = models.ForeignKey(
+        "warehouses.Warehouse",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="مخزن التطبيق",
+        related_name="adjustment_lines",
+    )
+    # تفصيل الشرائح المستهلَكة عند ترحيل بند العجز — يُستخدم في العكس
+    # الدقيق (M-089) فلا يرجع المخزون من أقدم طبقة.
+    consumed_breakdown = models.JSONField("تفصيل شرائح العجز", default=list, blank=True)
 
     class Meta:
         verbose_name = "بند تسوية مخزون"
@@ -1966,6 +2006,7 @@ class StockCountSession(NumberedDocumentMixin, models.Model):
         REVIEW = "REVIEW", "بانتظار المراجعة"
         APPROVED = "APPROVED", "معتمد"
         CANCELLED = "CANCELLED", "ملغي"
+        REVERSED = "REVERSED", "معكوس"
 
     company = models.ForeignKey(
         "core.Company",
@@ -2332,6 +2373,17 @@ class CustomerAdvance(NumberedDocumentMixin, models.Model):
     )
     customer = models.ForeignKey(
         "partners.Customer", on_delete=models.PROTECT, verbose_name="العميل", related_name="advances"
+    )
+    # عقد الخدمة الذي تخصه الدفعة المقدمة (اختياري): مقدمة عقد لا تُستهلك
+    # تلقائيًا على فاتورة عقد آخر — التخصيص التلقائي داخل العقد وحده،
+    # وما خرج عنه يحتاج تخصيصًا صريحًا بقرار محاسب (MH-008).
+    contract = models.ForeignKey(
+        "services.ServiceContract",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="عقد الخدمة",
+        related_name="customer_advances",
     )
     treasury_account = models.ForeignKey(
         "treasury.TreasuryAccount",

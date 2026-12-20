@@ -3560,7 +3560,14 @@ def pos_sale(
             object_id=invoice.pk,
             branch=getattr(invoice, "branch", None),
             label=display_number(invoice),
-            details={"source": "pos_override", "self_approved": True, "total": str(invoice.total)},
+            # السبب المكتوب في سجل الاعتماد نفسه: من يسأل «مين اعتمد الخصم
+            # وليه» يلاقي الجوابين في سجل واحد بدل ربط سجلين.
+            details={
+                "source": "pos_override",
+                "self_approved": True,
+                "total": str(invoice.total),
+                "override_reason": reason or None,
+            },
         )
     return post_sales_invoice(invoice, created_by=created_by, pos=True, warehouse=warehouse, location=location)
 

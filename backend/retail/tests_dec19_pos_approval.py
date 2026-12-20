@@ -32,6 +32,14 @@ class PosApprovalRecordingTests(PosServerPriceTests):
         self.assertIsNotNone(log)
         self.assertEqual(log.user_id, self.admin.pk)
         self.assertEqual(log.details.get("source"), "pos_override")
+        # «مين» و«ليه» في سجل واحد: السبب المكتوب في سجل الاعتماد نفسه،
+        # ومعه سجل الإنشاء اللي بيحمل تفاصيل الخصم.
+        self.assertEqual(log.details.get("override_reason"), "خصم عميل دائم")
+        create_log = AuditLog.objects.filter(
+            resource_type="sales_invoice", object_id=invoice.pk, action="create"
+        ).first()
+        self.assertIsNotNone(create_log)
+        self.assertEqual(create_log.details.get("override_reason"), "خصم عميل دائم")
 
     def test_plain_pos_sale_records_no_approval(self):
         resp = self._post(self.admin, self._payload())

@@ -626,7 +626,11 @@ class DeferredCostAndSettlementGuardTests(LogisticsBase):
         balance_before = self.treasury.current_balance
         resp = self.client.post(f"/api/logistics/owner-settlements/{settlement_id}/reverse/", {}, format="json")
         self.assertEqual(resp.status_code, 400, resp.content)
-        self.assertIn("2320", str(resp.data))
+        # السلوك هو المطلوب تثبيته: رفض عكس التسوية لأن التأمين المحتجَز فيها
+        # استُخدم لاحقًا. رقم الحساب في نص الرسالة عرضة للتغيير، والتوكيد عليه
+        # بالحرف يجعل التست يفشل على إعادة صياغة سليمة.
+        self.assertIn("التأمين", str(resp.data))
+        self.assertIn("استُخدم لاحقًا في صرف أو مطالبة", str(resp.data))
         settlement = OwnerSettlement.objects.get(pk=settlement_id)
         self.assertEqual(settlement.status, OwnerSettlement.Status.POSTED)
         self.assertEqual(self.gl("2320"), Decimal("0.00"))

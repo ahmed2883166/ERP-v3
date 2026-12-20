@@ -1012,8 +1012,14 @@ def _budget_overrun_warnings(company, entry_date, prepared, fiscal_years=None):
     القيود تُرحَّل على الحسابات الفرعية. حساب فرعي له سطره الخاص يبقى
     محكومًا بسطره أيضًا (الأخص أولًا) — الفحصان مستقلان.
 
-    حساب بلا سطر موازنة لشهره لا تحذير عليه، وقيد يُنقص المصروف
-    (عكس/تسوية) لا تحذير عليه.
+    الأنواع المشمولة (بند ١٦٦): **المصروف والأصول**. المصروف سقفه حركة
+    الشهر، والأصل سقفه **الرصيد الختامي** (موازنة رأس المال هدف رصيد لا
+    حركة: شراء ٨٠٬٠٠٠ مقابل سقف ٥٠٬٠٠٠ ليس تجاوزًا لو الرصيد تحت السقف).
+    الإيراد مستهدف لا سقف صرف، والالتزام/حقوق الملكية ليسا صرفًا — لا حارس
+    عليهما.
+
+    حساب بلا سطر موازنة لشهره لا تحذير عليه، وقيد يُنقص الرصيد
+    (عكس/تسوية/استبعاد) لا تحذير عليه.
     """
     from django.db.models import Exists, OuterRef, Sum
 
@@ -1023,7 +1029,11 @@ def _budget_overrun_warnings(company, entry_date, prepared, fiscal_years=None):
         entry_date = date.fromisoformat(entry_date)
     deltas = {}
     for account, debit, credit, *_rest in prepared:
-        if account.kind != "expense":
+        # المصروف والأصول فقط: سقف المصروف يقابل حركة الشهر، وسقف الأصل
+        # يقابل **الرصيد الختامي** (شراء أصل ٨٠٬٠٠٠ مقابل موازنة ٥٠٬٠٠٠ ليس
+        # تجاوزًا لو الرصيد ١٠٠٬٠٠٠ تحت السقف). الإيراد مستهدف لا سقف صرف،
+        # والالتزام/حقوق الملكية ليسا صرفًا — فلا تحذير عليهما (بند ١٦٦).
+        if account.kind not in ("expense", "asset"):
             continue
         deltas[account.pk] = deltas.get(account.pk, ZERO) + debit - credit
     deltas = {pk: d for pk, d in deltas.items() if d > 0}
@@ -1054,6 +1064,8 @@ def _budget_overrun_warnings(company, entry_date, prepared, fiscal_years=None):
         .select_related("account")
         .annotate(has_children=Exists(ChartOfAccount.objects.filter(parent=OuterRef("account"))))
     )
+    # الإيراد/الالتزام/حقوق الملكية خارج الحارس: لا سقف صرف عليها.
+    budget_lines = [line for line in budget_lines if line.account.kind in ("expense", "asset")]
     if not budget_lines:
         return []
     subtrees = {}
@@ -1087,25 +1099,53 @@ def _budget_overrun_warnings(company, entry_date, prepared, fiscal_years=None):
     month_end = date(month_start.year, month_start.month, last_day)
     if month_end > fiscal_year.end_date:
         month_end = fiscal_year.end_date
-    actuals = {
-        row["account_id"]: (row["debit"] or ZERO) - (row["credit"] or ZERO)
-        for row in effective_journal_lines(company)
-        .filter(
-            account_id__in=list(subtree_ids),
-            entry__entry_date__gte=month_start,
-            entry__entry_date__lte=month_end,
-        )
-        .exclude(entry__source_type="closing")
-        .values("account_id")
-        .annotate(debit=Sum("debit"), credit=Sum("credit"))
-    }
+    # أساسان مختلفان: حركة الشهر للمصروف، والرصيد الختامي للأصل. كل أساس
+    # يُقرأ باستعلام واحد لحسابات نوعه فقط — فترحيل بلا سطر موازنة على
+    # الأصول لا يدفع استعلام الرصيد أصلًا.
+    expense_ids = set()
+    asset_ids = set()
+    for line in budget_lines:
+        if line.account.kind == "expense":
+            expense_ids |= subtrees[line.account_id]
+        else:
+            asset_ids |= subtrees[line.account_id]
+    actuals = {}
+    if expense_ids:
+        actuals = {
+            row["account_id"]: (row["debit"] or ZERO) - (row["credit"] or ZERO)
+            for row in effective_journal_lines(company)
+            .filter(
+                account_id__in=list(expense_ids),
+                entry__entry_date__gte=month_start,
+                entry__entry_date__lte=month_end,
+            )
+            .exclude(entry__source_type="closing")
+            .values("account_id")
+            .annotate(debit=Sum("debit"), credit=Sum("credit"))
+        }
+    balances = {}
+    if asset_ids:
+        # الرصيد الختامي = كل الحركة حتى آخر الشهر (الافتتاحي جزء من الرصيد،
+        # بخلاف حساب الأداء) — نفس أساس التقرير: `trial_balance` حتى الشهر.
+        balances = {
+            row["account_id"]: (row["debit"] or ZERO) - (row["credit"] or ZERO)
+            for row in effective_journal_lines(company)
+            .filter(account_id__in=list(asset_ids), entry__entry_date__lte=month_end)
+            .values("account_id")
+            .annotate(debit=Sum("debit"), credit=Sum("credit"))
+        }
     warnings = []
     for line in sorted(budget_lines, key=lambda row: row.account.code):
         ids = subtrees[line.account_id]
         delta = sum((deltas.get(pk, ZERO) for pk in ids), ZERO)
         if delta <= 0:
             continue
-        before = sum((actuals.get(pk, ZERO) for pk in ids), ZERO)
+        if line.account.kind == "expense":
+            before = sum((actuals.get(pk, ZERO) for pk in ids), ZERO)
+            basis_ar = "حركة الشهر"
+        else:
+            before = sum((balances.get(pk, ZERO) for pk in ids), ZERO)
+            basis_ar = "الرصيد الختامي"
         after = before + delta
         budget_amount = _to_cents(line.amount or ZERO)
         if after <= budget_amount:
@@ -1118,6 +1158,7 @@ def _budget_overrun_warnings(company, entry_date, prepared, fiscal_years=None):
             "actual_before": _to_cents(before),
             "actual_after": _to_cents(after),
             "overrun_amount": _to_cents(after - budget_amount),
+            "basis_ar": basis_ar,
             "entry_date": entry_date,
         }
         if len(ids) > 1:
@@ -2000,13 +2041,9 @@ def reverse_journal(
     # الآخر في نفس النداء — وإلا قُفلت سنة/فترة الهدف بعد قفل القيد،
     # وذلك يخالف ترتيب الأقفال (سنة ← فترات ← قيد).
     shift_target = None
-    if on_closed_period == CLOSED_PERIOD_NEXT_OPEN and not period_open_for(
-        entry.company, requested_reversal_date
-    ):
+    if on_closed_period == CLOSED_PERIOD_NEXT_OPEN and not period_open_for(entry.company, requested_reversal_date):
         try:
-            shift_target = first_open_entry_date(
-                entry.company, max(requested_reversal_date, prefetch["entry_date"])
-            )
+            shift_target = first_open_entry_date(entry.company, max(requested_reversal_date, prefetch["entry_date"]))
         except ValueError:
             shift_target = None
     _lock_period_rows(
@@ -2185,7 +2222,7 @@ def reverse_journal(
         if not shift_reason:
             raise ValueError(
                 "نقل تاريخ العكس إلى أول يوم مفتوح يحتاج سببًا مكتوبًا — "
-                "مرّر closed_period_shift_reason مع on_closed_period=\"next_open\"."
+                'مرّر closed_period_shift_reason مع on_closed_period="next_open".'
             )
         # أول يوم مفتوح ≥ (تاريخ العكس المطلوب أو تاريخ الأصل): لا يسبق
         # العكس أصله ولا يقع في فترة مقفلة. النقل يُكتب في وصف قيد العكس
@@ -2238,9 +2275,7 @@ def reverse_journal(
         # ودائنًا معًا ورفضه post_journal؛ ويُفضَّل ما لا يحمل مبلغ عملة
         # أجنبية على الجهة المضاف إليها.
         candidates = [
-            line
-            for line in reversed_lines
-            if Decimal(str(line[opposite] or 0)) == 0 and not line.get(f"{side}_fc")
+            line for line in reversed_lines if Decimal(str(line[opposite] or 0)) == 0 and not line.get(f"{side}_fc")
         ]
         if not candidates:
             candidates = [line for line in reversed_lines if Decimal(str(line[opposite] or 0)) == 0]
@@ -2342,9 +2377,7 @@ def reverse_journal(
                     claim.status_before_collection = ""
                 else:
                     # بيانات قديمة بلا لقطة: لا تخمين — تُترك الحالة كما هي.
-                    logger.warning(
-                        "عكس تحصيل بلا status_before_collection — حالة المطالبة %s لم تُغيَّر", claim.pk
-                    )
+                    logger.warning("عكس تحصيل بلا status_before_collection — حالة المطالبة %s لم تُغيَّر", claim.pk)
             elif claim.status_before_collection in (
                 AssetInsuranceClaim.Status.SETTLED_PARTIAL,
                 AssetInsuranceClaim.Status.SETTLED_FULL,
@@ -2367,8 +2400,7 @@ def reverse_journal(
                 # في التقارير.
                 claim.status = (
                     AssetInsuranceClaim.Status.COLLECTED
-                    if claim.approved_amount is not None
-                    and claim.collected_amount >= claim.approved_amount
+                    if claim.approved_amount is not None and claim.collected_amount >= claim.approved_amount
                     else AssetInsuranceClaim.Status.PARTIALLY_COLLECTED
                 )
         else:
@@ -2382,9 +2414,7 @@ def reverse_journal(
                 if claim.approved_amount is not None and claim.collected_amount >= claim.approved_amount
                 else AssetInsuranceClaim.Status.PARTIALLY_COLLECTED
             )
-        claim.save(
-            update_fields=["collected_amount", "status", "status_before_collection", "updated_at"]
-        )
+        claim.save(update_fields=["collected_amount", "status", "status_before_collection", "updated_at"])
     entitlement_claim = root.asset_insurance_entitlements.first()
     if entitlement_claim is not None:
         claim = AssetInsuranceClaim.objects.select_for_update().get(pk=entitlement_claim.pk)

@@ -118,6 +118,8 @@ from .services import (
     preview_salary_increase,
     create_eos_settlement,
     create_recruitment_offer,
+    payroll_debt_aging,
+    preview_eos_settlement,
     decide_recruitment_offer,
     employee_annual_ledger,
     evaluate_interview,
@@ -442,6 +444,7 @@ class EmployeeViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, views
         "leave_balance": HR_READ,
         "end_of_service": HR_PAYROLL_READ,
         "annual_ledger": HR_PAYROLL_READ,
+        "payroll_debt_aging": HR_PAYROLL_READ,
         "export": HR_READ,
     }
 
@@ -671,6 +674,20 @@ class EmployeeViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, views
                 reason=request.query_params.get("reason"),
             )
         )
+
+    @_service_error
+    @action(detail=False, methods=["get"], url_path="payroll-debt-aging")
+    def payroll_debt_aging(self, request):
+        """HR-17: أعمار مديونيات صافي المرتب السالب على الموظفين (1157)."""
+        company = self.get_company()
+        if company is None:
+            raise DRFValidationError("لا توجد شركة نشطة لهذا المستخدم.")
+        as_of = request.query_params.get("as_of")
+        try:
+            as_of_date = date.fromisoformat(as_of) if as_of else None
+        except ValueError:
+            raise DRFValidationError("as_of غير صالح.") from None
+        return Response(payroll_debt_aging(company, as_of=as_of_date))
 
     @_service_error
     @action(detail=True, methods=["get"], url_path="annual-ledger")
@@ -2667,6 +2684,11 @@ class LeavePolicyView(APIView):
             "annual_days": policy.annual_days,
             "sick_days": policy.sick_days,
             "emergency_days": policy.emergency_days,
+            # HR-13: تفعيل الترحيل قرار مالي على كل الأرصدة — يُسجَّل في
+            # التدقيق مع بقية السياسة، وإلا تغيّر بلا أثر يفسّره.
+            "carryover_max_days": policy.carryover_max_days,
+            "carryover_start_year": policy.carryover_start_year,
+            "cap_applies_to_settlement": policy.cap_applies_to_settlement,
         }
         serializer = LeavePolicySerializer(policy, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
@@ -2688,10 +2710,31 @@ class LeavePolicyView(APIView):
                     "annual_days": str(policy.annual_days),
                     "sick_days": str(policy.sick_days),
                     "emergency_days": str(policy.emergency_days),
+                    "carryover_max_days": None if policy.carryover_max_days is None else str(policy.carryover_max_days),
+                    "carryover_start_year": policy.carryover_start_year,
+                    "cap_applies_to_settlement": policy.cap_applies_to_settlement,
                 },
             },
         )
-        return Response(serializer.data)
+        # HR-15: رفع الاستحقاق ليس تعديلًا صامتًا — الرصيد يُحسب من السياسة
+        # مباشرة، فالزيادة ترفع أرصدة الموظفين عن سنوات سابقة أيضًا وتزيد
+        # ما يُدفع عند نهاية الخدمة. تحذير في الشاشة، بلا منع.
+        warnings = []
+        for key, label, old_value, new_value in (
+            ("annual_days", "الاستحقاق السنوي للسنوية", before["annual_days"], policy.annual_days),
+            ("sick_days", "الاستحقاق السنوي للمرضية", before["sick_days"], policy.sick_days),
+            ("emergency_days", "الاستحقاق السنوي للعارضة", before["emergency_days"], policy.emergency_days),
+            ("carryover_max_days", "سقف ترحيل الإجازة", before["carryover_max_days"], policy.carryover_max_days),
+        ):
+            if old_value is None or new_value is None:
+                continue
+            if Decimal(str(new_value)) > Decimal(str(old_value)):
+                warnings.append(
+                    f"رفعت {label} من {old_value} إلى {new_value}. الرصيد يُحسب من السياسة مباشرة، "
+                    "فالزيادة ترفع أرصدة الموظفين عن سنوات سابقة أيضًا، وتزيد بدل الإجازة في تسوية "
+                    "نهاية الخدمة. راجع الأرصدة قبل الاعتماد."
+                )
+        return Response({**serializer.data, "warnings": warnings})
 
 
 class EmployeeBonusViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet):
@@ -3194,6 +3237,8 @@ class EndOfServiceSettlementViewSet(
         "list": HR_PAYROLL_READ,
         "retrieve": HR_PAYROLL_READ,
         "create": ("hr", "create"),
+        # المعاينة تعرض نفس أرقام الإنشاء، فتحتاج نفس صلاحيته.
+        "preview": ("hr", "create"),
         "post": ("hr", "post"),
         "pay": ("hr", "post"),
         "reverse": ("hr", "reverse"),
@@ -3252,6 +3297,48 @@ class EndOfServiceSettlementViewSet(
             branch=branch_from_request(request),
         )
         return Response(self.get_serializer(settlement).data, status=status.HTTP_201_CREATED)
+
+    @_service_error
+    @action(detail=False, methods=["get"])
+    def preview(self, request):
+        """GET /api/hr/eos-settlements/preview/ — أرقام التسوية قبل إنشائها.
+
+        نفس دالة create (eos_settlement_snapshot) ونفس الصلاحية، بلا حفظ.
+        """
+        company = self.get_company()
+        if company is None:
+            raise DRFValidationError("لا توجد شركة نشطة لهذا المستخدم.")
+        employee_id = request.query_params.get("employee")
+        termination_date = request.query_params.get("termination_date")
+        if not employee_id or not termination_date:
+            raise DRFValidationError("employee و termination_date مطلوبان.")
+        try:
+            employee = Employee.objects.get(pk=employee_id, company=company)
+        except (Employee.DoesNotExist, TypeError, ValueError):
+            raise DRFValidationError("الموظف غير موجود في هذه الشركة.") from None
+        self.assert_employee_in_branch(employee)
+        try:
+            termination = date.fromisoformat(str(termination_date))
+        except ValueError:
+            raise DRFValidationError("تاريخ انتهاء الخدمة غير صالح.") from None
+        result = preview_eos_settlement(
+            employee,
+            termination_date=termination,
+            reason=request.query_params.get("reason") or "resignation",
+            unused_leave_days=request.query_params.get("unused_leave_days"),
+        )
+        snapshot = {
+            key: str(value) if isinstance(value, Decimal) else value for key, value in result["snapshot"].items()
+        }
+        return Response(
+            {
+                "employee": result["employee"],
+                "termination_date": str(result["termination_date"]),
+                "reason": result["reason"],
+                **snapshot,
+                "warnings": result["warnings"],
+            }
+        )
 
     @_service_error
     @action(detail=True, methods=["post"])

@@ -36,6 +36,7 @@ interface ComponentForm {
   affects_taxable_base: boolean;
   affects_insurance_base: boolean;
   pay_during_unpaid_leave: boolean;
+  is_recurring: boolean;
   is_active: boolean;
   expense_account: string;
   payable_account: string;
@@ -54,6 +55,8 @@ const EMPTY_FORM: ComponentForm = {
   affects_taxable_base: true,
   affects_insurance_base: false,
   pay_during_unpaid_leave: false,
+  // HR-12ج: البند اليدوي لا يدخل أجر نهاية الخدمة إلا بعلامة صريحة.
+  is_recurring: false,
   is_active: true,
   expense_account: "",
   payable_account: "",
@@ -71,6 +74,7 @@ function toForm(component: PayrollComponent): ComponentForm {
     affects_taxable_base: component.affects_taxable_base === true,
     affects_insurance_base: component.affects_insurance_base === true,
     pay_during_unpaid_leave: component.pay_during_unpaid_leave === true,
+    is_recurring: component.is_recurring === true,
     is_active: component.is_active !== false,
     expense_account: component.expense_account ? String(component.expense_account) : "",
     payable_account: component.payable_account ? String(component.payable_account) : "",
@@ -255,6 +259,7 @@ function PayrollComponentForm({
         affects_taxable_base: form.affects_taxable_base,
         affects_insurance_base: form.affects_insurance_base,
         pay_during_unpaid_leave: form.pay_during_unpaid_leave,
+        is_recurring: form.is_recurring,
         is_active: form.is_active,
         expense_account:
           needsExpenseAccount(form.kind) && form.expense_account
@@ -456,6 +461,14 @@ function PayrollComponentForm({
             type="checkbox"
             checked={form.pay_during_unpaid_leave}
             onChange={(e) => setF("pay_during_unpaid_leave", e.target.checked)}
+          />
+        </label>
+        <label className="field">
+          <span>بدل مستمر (يدخل أجر نهاية الخدمة)</span>
+          <input
+            type="checkbox"
+            checked={form.is_recurring}
+            onChange={(e) => setF("is_recurring", e.target.checked)}
           />
         </label>
         <label className="field">

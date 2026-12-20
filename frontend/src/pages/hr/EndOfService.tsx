@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import { apiGet, apiPost, companyIdOf, fmtMoney, type Employee, type TreasuryAccount } from "../../api";
 import { useAuth } from "../../auth";
@@ -19,12 +19,37 @@ interface Settlement {
   journal_entry: number | null;
 }
 
+// معاينة التسوية قبل الحفظ (HR-14): نفس محرك الحساب بلا ترحيل.
+interface EosPreview {
+  available_leave_days: number | string;
+  unused_leave_days: number | string;
+  unused_leave_amount?: number | string;
+  years_of_service?: number | string;
+  eos_amount?: number | string;
+  net_amount?: number | string;
+  warnings?: string[];
+}
+
 const STATUS: Record<string, string> = {
   draft: "مسودة", posted: "مرحّلة", paid: "تم الصرف", reversed: "معكوسة",
 };
 const REASONS: Record<string, string> = {
   resignation: "استقالة", retirement: "إحالة للمعاش", termination: "إنهاء خدمة", contract_end: "انتهاء عقد",
 };
+
+// الـpreview بيرجّع الـDecimal كنص ("12.00") — نحوّله لرقم قبل أي مقارنة أو عرض.
+// فاضي أو null = القيمة مش محسوبة: منعرضهاش خالص (ممنوع «null» أو صفر مخترع).
+function daysValue(v: number | string | null | undefined): number | null {
+  if (v === null || v === undefined) return null;
+  const raw = String(v).trim();
+  if (raw === "") return null;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : null;
+}
+
+function fmtDays(n: number): string {
+  return n.toLocaleString("en-US", { maximumFractionDigits: 2 });
+}
 
 export default function EndOfServicePage() {
   const { user } = useAuth();
@@ -51,6 +76,43 @@ export default function EndOfServicePage() {
   const [reason, setReason] = useState("resignation");
   const [unusedDays, setUnusedDays] = useState("");
   const [treasuryAccount, setTreasuryAccount] = useState("");
+  // المعاينة تتبع الموظف/التاريخ/السبب، ورقم الأيام إن كتبه المستخدم.
+  const [preview, setPreview] = useState<EosPreview | null>(null);
+  const [previewFailed, setPreviewFailed] = useState(false);
+
+  useEffect(() => {
+    if (!employee || !terminationDate) {
+      setPreview(null);
+      setPreviewFailed(false);
+      return;
+    }
+    let alive = true;
+    // مهلة قصيرة: تغيير الموظف/التاريخ/السبب دفعة واحدة يبعت طلبًا واحدًا.
+    const timer = setTimeout(() => {
+      const q = new URLSearchParams({
+        employee,
+        termination_date: terminationDate,
+        reason,
+      });
+      if (unusedDays.trim() !== "") q.set("unused_leave_days", unusedDays.trim());
+      apiGet<EosPreview>(`/hr/eos-settlements/preview/?${q.toString()}`)
+        .then((data) => {
+          if (!alive) return;
+          setPreview(data);
+          setPreviewFailed(false);
+        })
+        .catch(() => {
+          if (!alive) return;
+          // فشل المعاينة لا يعرض أرقامًا ولا صفرًا — تنبيه هادئ فقط.
+          setPreview(null);
+          setPreviewFailed(true);
+        });
+    }, 300);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [employee, terminationDate, reason, unusedDays]);
 
   const run = async (fn: () => Promise<unknown>) => {
     setError(null); setBusy(true);
@@ -71,6 +133,11 @@ export default function EndOfServicePage() {
       navigate("/hr/end-of-service");
     });
   };
+
+  const pvAvail = preview ? daysValue(preview.available_leave_days) : null;
+  const pvPaid = preview ? daysValue(preview.unused_leave_days) : null;
+  const pvHasValues = pvAvail !== null && pvPaid !== null;
+  const pvDiffer = pvHasValues && pvAvail !== pvPaid;
 
   return (
     <div>
@@ -95,7 +162,34 @@ export default function EndOfServicePage() {
                 {Object.entries(REASONS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
               </select></label>
             <label className="field"><span>أيام إجازة غير مستخدمة (فارغ = الرصيد)</span><input type="number" step="0.5" min="0" value={unusedDays} onChange={(e) => setUnusedDays(e.target.value)} /></label>
+            {employee && terminationDate && (
+              <div style={{ gridColumn: "1 / -1" }}>
+                {previewFailed ? (
+                  <p className="muted small" style={{ margin: 0 }}>تعذّر حساب المعاينة — الأرقام مش معروضة.</p>
+                ) : preview && pvHasValues ? (
+                  <>
+                    <p className="muted small" style={{ margin: 0 }}>
+                      متاح للاستخدام: {fmtDays(pvAvail!)} يوم{" "}
+                      <span className="muted">(بعد سقف الترحيل)</span>
+                      {" · "}
+                      المدفوع في التسوية: {fmtDays(pvPaid!)} يوم{" "}
+                      <span className="muted">(الاستحقاق الكامل)</span>
+                    </p>
+                    {pvDiffer && (
+                      <p className="muted small" style={{ margin: "0.25rem 0 0" }}>
+                        سقف الترحيل بيمنع تكديس الإجازات، ومش بيقصّ المستحق عند نهاية الخدمة.
+                      </p>
+                    )}
+                  </>
+                ) : null}
+              </div>
+            )}
             <div className="form-actions"><button className="btn btn-primary" type="submit" disabled={busy}>إنشاء مسودة التسوية</button><Link className="btn btn-outline-secondary" to="/hr/end-of-service">رجوع للقائمة</Link></div>
+            {(preview?.warnings ?? []).length > 0 && (
+              <ul className="muted small" style={{ gridColumn: "1 / -1", margin: 0, paddingInlineStart: "1.2rem" }}>
+                {(preview?.warnings ?? []).map((w) => <li key={w}>{w}</li>)}
+              </ul>
+            )}
           </form>
           <p className="muted small">المكافأة حسب دولة الشركة وسبب الانتهاء: السعودية نصف شهر لأول 5 سنوات ثم شهر كامل مع تخفيض الاستقالة (لا شيء قبل سنتين، ثلث حتى 5، ثلثان دون 10)؛ ومصر لا مكافأة عامة — حالات قانون 14/2025 فقط (ما بعد الستين م172، وعقد محدد فوق 5 سنوات أنهاه صاحب العمل م154). على الراتب الساري وقت الانتهاء، زائد بدل الإجازات ناقص السلف.</p>
         </Card>

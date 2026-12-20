@@ -2632,6 +2632,8 @@ class PayrollLiabilitySettlementViewSet(HrAuditMixin, BranchScopedMixin, Company
                 description=request.data.get("description") or "",
                 created_by=request.user,
                 branch=branch_from_request(request),
+                insurance_authority=request.data.get("insurance_authority") or "",
+                insurance_period=request.data.get("insurance_period") or "",
             )
             return Response(self.get_serializer(settlement).data, status=status.HTTP_201_CREATED)
         if liability != "net":

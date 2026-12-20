@@ -136,6 +136,9 @@ class ChequeSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeriali
             "partner_name",
             "related_invoice_id",
             "related_invoice_number",
+            "insurance_authority",
+            "insurance_period",
+            "insurance_unallocated",
             "allocations",
             "invoice_link_mismatch",
             "replaces",
@@ -250,6 +253,9 @@ class ChequeCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serial
     allocations = serializers.ListField(child=serializers.DictField(), required=False, allow_null=True)
     # M-013: الشيك المرتد/الملغى الذي يحل هذا الشيك محله.
     replaces = serializers.PrimaryKeyRelatedField(queryset=Cheque.objects.all(), required=False, allow_null=True)
+    # سداد تأمينات الموظفين للجهة: الجهة والشهر بدل المورّد (٢٢١٠).
+    insurance_authority = serializers.CharField(max_length=160, required=False, allow_blank=True, default="")
+    insurance_period = serializers.CharField(max_length=7, required=False, allow_blank=True, default="")
 
     def validate(self, attrs):
         if attrs["due_date"] < attrs["issue_date"]:
@@ -262,7 +268,8 @@ class ChequeCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serial
             if supplier is not None:
                 raise serializers.ValidationError({"supplier": "الشيك الوارد لا يرتبط بمورّد."})
         else:
-            if supplier is None:
+            insurance = bool(attrs.get("insurance_period"))
+            if supplier is None and not insurance:
                 raise serializers.ValidationError({"supplier": "الشيك الصادر يحتاج مورّدًا."})
             if customer is not None:
                 raise serializers.ValidationError({"customer": "الشيك الصادر لا يرتبط بعميل."})

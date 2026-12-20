@@ -73,10 +73,12 @@ class RatioSubAccountAggregationTests(TestCase):
         self.assertEqual(Decimal(components["current_liabilities"]), Decimal("300000.00"))
         self.assertEqual(Decimal(components["current_assets"]), Decimal("530000.00"))
 
-        # 31 يومًا: تحصيل 330/330، مخزون وسداد 200/100.
+        # 31 يومًا: تحصيل 330/330، مخزون 200/100، سداد 200/300.
+        # مقام السداد هو المشتريات (تكلفة 100 + مخزون آخر 200 - أول 0 =
+        # 300 = مشتريات الفترة فعلاً) لا تكلفة المبيعات 100.
         self.assertEqual(ratios["receivables_days"]["value"], "31.0000")
         self.assertEqual(ratios["inventory_days"]["value"], "62.0000")
-        self.assertEqual(ratios["payables_days"]["value"], "62.0000")
+        self.assertEqual(ratios["payables_days"]["value"], "20.6667")
         self.assertEqual(ratios["current_ratio"]["value"], "1.7667")
         self.assertEqual(ratios["quick_ratio"]["value"], "1.1000")
 

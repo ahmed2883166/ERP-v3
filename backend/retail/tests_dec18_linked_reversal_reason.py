@@ -18,7 +18,7 @@ from rest_framework.test import APIClient
 
 from accounting.services import get_account
 from partners.services import create_customer_with_opening
-from retail.models import Product, SalesInvoice, Stock
+from retail.models import Product, SalesInvoice
 from retail.services import pos_sale, reverse_sales_invoice_and_returns
 from retail.tests import make_company
 from treasury.models import TreasuryAccount

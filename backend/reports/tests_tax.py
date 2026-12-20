@@ -369,6 +369,9 @@ class SalesTaxTests(TaxReportBase):
             quantity=Decimal("1"),
             unit_price=Decimal("100"),
             tax_rate=Decimal("14"),
+            # تكلفة صريحة: المرتجع المستقل لا يخمّن التكلفة الحالية —
+            # التست يختبر تقرير الضريبة لا التكلفة.
+            unit_cost=Decimal("50"),
         )
         post_sales_return(ret, created_by=self.user)
         self._buy("PI-1", "10")  # ضريبة 70.00

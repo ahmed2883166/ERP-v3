@@ -1378,6 +1378,8 @@ class LeavePolicySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
             "carryover_max_days",
             "carryover_start_year",
             "cap_applies_to_settlement",
+            # بند ١٦: سقف المرضية يُطبَّق عند الاعتماد — والمفتاح من الشاشة.
+            "enforce_sick_cap",
             # HR-19أ: شرائح أجر الإجازة المرضية (٧٥٪ / ٨٥٪ / بلا أجر).
             "sick_paid_days_first",
             "sick_first_rate",

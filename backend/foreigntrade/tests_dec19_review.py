@@ -16,8 +16,8 @@ from core.services import create_company_with_setup
 from modules.services import activate_activity, activate_core_modules
 from partners.models import Customer, Supplier
 from permissions.services import assign_role, seed_default_roles
-from retail.models import Product, SalesInvoice, SalesReturn
-from retail.services import post_sales_invoice
+from retail.models import Product, SalesInvoice, SalesReturn, SalesReturnLine
+from retail.services import post_sales_invoice, post_sales_return
 
 from .models import Shipment, ShipmentCost, ShipmentLine
 from .services import create_invoice_from_shipment, receive_shipment, shipment_profitability
@@ -106,23 +106,31 @@ class ProfitabilityNetRevenueTests(ReviewBase):
     def test_posted_return_reverses_revenue_and_its_cost(self):
         shipment = self.received_shipment()
         invoice = self.posted_invoice(shipment, discount="2000")
-        # مرتجع ٢٥٪ من قيمة الفاتورة قبل الضريبة: ٦٬٥٠٠ من ٢٦٬٠٠٠.
-        SalesReturn.objects.create(
+        # مرتجع ٢٥٪ من قيمة الفاتورة قبل الضريبة: ٦٬٥٠٠ من ٢٦٬٠٠٠ — ١٠ وحدات
+        # بسعر ٦٥٠، وتكلفتها الفعلية ١٠ × ٥١٠ = ٥٬١٠٠ من بند المرتجع.
+        sales_return = SalesReturn.objects.create(
             company=self.company,
             branch=self.branch,
             customer=self.customer,
             sales_invoice=invoice,
             return_date=datetime.date(2026, 12, 20),
-            status=SalesReturn.Status.POSTED,
-            subtotal=Decimal("6500"),
-            discount_total=Decimal("0"),
+            status=SalesReturn.Status.DRAFT,
         )
+        SalesReturnLine.objects.create(
+            sales_return=sales_return,
+            product=self.product,
+            invoice_line=invoice.lines.get(),
+            quantity=Decimal("10"),
+            unit_price=Decimal("650"),
+            tax_rate=Decimal("0"),
+        )
+        post_sales_return(sales_return, created_by=self.admin)
 
         report = shipment_profitability(shipment)
 
         self.assertEqual(report["returns"], "6500.00")
         self.assertEqual(report["revenue"], "19500.00")
-        self.assertEqual(report["cogs"], "15300.00")  # ٢٠٬٤٠٠ − ٢٥٪
+        self.assertEqual(report["cogs"], "15300.00")  # ٢٠٬٤٠٠ − تكلفة المرتجع ٥٬١٠٠
         self.assertEqual(report["gross_profit"], "4200.00")
 
     def test_reversed_return_does_not_touch_revenue(self):

@@ -822,10 +822,15 @@ def shipment_profitability(shipment: Shipment) -> dict:
     الإيراد كان ``invoice.subtotal`` وحده، فيتجاهل خصم الفاتورة والمرتجعات
     المرحّلة ويُظهر ربحًا أعلى من الدفتر: فاتورة ٢٨٬٠٠٠ بخصم ٢٬٠٠٠ تُقرأ
     ٢٨٬٠٠٠، ومرتجع مرحّل لا يُنقص الإيراد ولا التكلفة. الإيراد هنا صافي
-    (قبل الضريبة) كما في تقارير المبيعات، والتكلفة تُنقص بنفس نسبة المرتجع
-    لأن المرتجع يعيد البضاعة للمخزون بتكلفتها.
+    (قبل الضريبة) كما في تقارير المبيعات.
+
+    تكلفة المرتجع تُقرأ من بنود المرتجع نفسها (``SalesReturnLine.cogs_amount``
+    المحفوظة وقت الترحيل) لا بنسبة من الإيراد: النسبة تفترض أن كل بنود
+    الفاتورة بنفس هامشها، فمرتجع البند الرخيص كان يُنقص التكلفة بنسبة البند
+    الغالي — فاتورة بندين (A سعر ٥٠٠ تكلفة ١٠٠، B سعر ٥٠٠ تكلفة ٤٠٠) ومرتجع
+    A وحده كان يعطي تكلفة ٢٥٠ بدل ٤٠٠، فيُبالغ في الربح ١٥٠.
     """
-    sales = list(shipment.sales.select_related("invoice").prefetch_related("invoice__returns", "lines"))
+    sales = list(shipment.sales.select_related("invoice").prefetch_related("invoice__returns__lines", "lines"))
     posted = [sale for sale in sales if sale.invoice.status == SalesInvoice.Status.POSTED]
     revenue = Decimal("0")
     returns_total = Decimal("0")
@@ -833,23 +838,20 @@ def shipment_profitability(shipment: Shipment) -> dict:
     for sale in posted:
         invoice = sale.invoice
         gross = money(invoice.subtotal - invoice.discount_total)
-        sale_returns = money(
-            sum(
-                (
-                    money(ret.subtotal - ret.discount_total)
-                    for ret in invoice.returns.all()
-                    if ret.status == SalesReturn.Status.POSTED and journal_entry_is_effective(ret.journal_entry)
-                ),
-                Decimal("0"),
-            )
-        )
+        posted_returns = [
+            ret
+            for ret in invoice.returns.all()
+            if ret.status == SalesReturn.Status.POSTED and journal_entry_is_effective(ret.journal_entry)
+        ]
+        sale_returns = money(sum((money(ret.subtotal - ret.discount_total) for ret in posted_returns), Decimal("0")))
         sale_cogs = money(sum((line.cost_total for line in sale.lines.all()), Decimal("0")))
+        # التكلفة المستردة الفعلية — كما سُجّلت على بنود المرتجع وقت الترحيل.
+        returned_cogs = money(
+            sum((line.cogs_amount for ret in posted_returns for line in ret.lines.all()), Decimal("0"))
+        )
         revenue += money(gross - sale_returns)
         returns_total += sale_returns
-        if sale_returns > 0 and gross > 0:
-            cogs += money(sale_cogs * (gross - sale_returns) / gross)
-        else:
-            cogs += sale_cogs
+        cogs += money(sale_cogs - returned_cogs)
     cogs = money(cogs)
     sold_quantity = sum((line.quantity for sale in posted for line in sale.lines.all()), Decimal("0"))
     reserved_quantity = sum(
@@ -1174,7 +1176,9 @@ def profitability_report(company, *, shipment_ids=None) -> list:
     queryset = Shipment.objects.filter(company=company).prefetch_related(
         "lines", "costs", "sales__invoice", "sales__lines"
     )
-    if shipment_ids:
+    # قائمة فارغة تعني «لا شحنة في النطاق» لا «كل الشحنات»: مسار مقيّد
+    # بفرع بلا شحنات كان يرجع كل شحنات الشركة.
+    if shipment_ids is not None:
         queryset = queryset.filter(pk__in=shipment_ids)
     return [shipment_profitability(shipment) for shipment in queryset.order_by("-id")]
 

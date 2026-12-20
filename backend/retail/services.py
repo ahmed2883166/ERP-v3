@@ -6366,6 +6366,20 @@ def create_opening_stock(
             product=product,
             serial_numbers=serial_numbers,
         )
+        # طبقة الافتتاح تُوسم بسيريالاتها مثل الاستلام: بلا هذا الوسم كان
+        # الرصيد الافتتاحي للسيريالات يدخل FIFO غير الموسم، فبيع سيارة
+        # افتتاحية يتصرف بتكلفة أقدم طبقة في الصنف (عيب CAR-1 على الافتتاحي).
+        from .costing import bind_received_layers_to_serials
+
+        bind_received_layers_to_serials(
+            company=company,
+            branch=branch,
+            product=product,
+            serial_numbers=serial_numbers,
+            source_type="opening_stock",
+            source_id=str(entry.pk),
+            warehouse=warehouse,
+        )
     # المخزن المحلول فعليًا (الافتراضي عند عدم التحديد) من الحركة.
     movement = StockMovement.objects.get(
         company=company, source_type="opening_stock", source_id=str(entry.pk), kind=StockMovement.Kind.OPENING

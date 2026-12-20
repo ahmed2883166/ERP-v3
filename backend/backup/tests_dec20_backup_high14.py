@@ -80,6 +80,17 @@ class WipeMediaTests(TransactionTestCase):
         self.assertTrue(default_storage.exists(foreign), "تصفير شركة مسح ملفات شركة تانية")
         self.assertTrue(default_storage.exists(logo_foreign), "تصفير شركة مسح شعار شركة تانية")
 
+    def test_media_failure_does_not_fail_the_wipe(self):
+        """فشل حذف الملفات بعد مسح تم: يُبلَّغ في التقرير ولا يُرجع خطأ."""
+        from unittest import mock
+
+        company, admin, names = self._company_with_files(1)
+        with mock.patch.object(services, "purge_company_media", side_effect=RuntimeError("تخزين مقفول")):
+            report = services.perform_wipe(company, actor=admin)
+        self.assertEqual(report["media_files_deleted"], 0)
+        self.assertIn("تخزين مقفول", report["media_purge_error"])
+        self.assertFalse(Company.objects.filter(pk=company.pk).exists(), "التصفير نفسه لم يكتمل")
+
     def test_report_counts_what_was_deleted(self):
         company, admin, names = self._company_with_files(3)
         report = services.perform_wipe(company, actor=admin)

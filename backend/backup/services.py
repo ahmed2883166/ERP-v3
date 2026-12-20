@@ -2400,11 +2400,13 @@ def _perform_restore_plain(path, restored_from, *, company_id=None, allow_plaint
         swapped = True
         # الجلسات والرموز من وقت النسخة ترجع صالحة بعد التبديل (بند ١٣٨):
         # تُبطَل هنا، وكل مستخدم يسجّل دخول من جديد.
+        session_error = ""
         try:
             cleared = invalidate_restored_sessions()
-        except Exception:
+        except Exception as exc:  # noqa: BLE001 — لا يُسقط استعادة تمت
             logger.warning("تعذّر إبطال الجلسات بعد الاستعادة", exc_info=True)
             cleared = {}
+            session_error = str(exc)
         # قاعدة الرجوع لا تتراكم: يُحتفظ بالأحدث وحدها، والأقدم يُنظّف
         # بعد نجاح التبديل فقط — فشل التنظيف لا يُفشل استعادة تمت.
         try:
@@ -2413,10 +2415,12 @@ def _perform_restore_plain(path, restored_from, *, company_id=None, allow_plaint
             logger.warning("تعذّر تنظيف قواعد الرجوع القديمة", exc_info=True)
         connection.close()
         warnings = []
-        if cleared:
+        if session_error:
+            # فشل الإبطال يعني جلسات من وقت النسخة ما زالت صالحة — يقولها
+            # صراحةً بدل أن يبقى في السجل وحده.
             warnings.append(
-                "أُبطلت كل جلسات الدخول ورموز الواجهة بعد الاستعادة — كل مستخدم (ومنه المدير) "
-                "لازم يسجّل دخول من جديد. كلمات المرور هي المحفوظة في النسخة."
+                "تعذّر إبطال جلسات الدخول ورموز الواجهة بعد الاستعادة — أبطلها يدويًا "
+                f"(الجلسات القديمة قد تكون صالحة). التفاصيل: {session_error}"
             )
         package_summary = None
         media_info = None
@@ -2477,6 +2481,10 @@ def _perform_restore_plain(path, restored_from, *, company_id=None, allow_plaint
             "extras": extras,
             "warnings": warnings,
             "numbering": numbering,
+            # إبلاغ لا تحذير: الاستعادة تمت، والمستخدم لازم يعرف أنه هيسجّل
+            # دخول من جديد (بند ١٣٨). مفتاح مستقل حتى لا يُقرأ كعيب في النسخة.
+            "sessions_invalidated": cleared,
+            "sessions_invalidation_error": session_error,
         }
     finally:
         if not swapped:
@@ -3311,7 +3319,15 @@ def perform_wipe(company, *, actor):
     }
     # الملفات بعد الصفوف: الحذف من التخزين لا يتراجع، فلا يُنفَّذ إلا بعد
     # نجاح معاملة المسح (بند ١٣١).
-    media_files_deleted = purge_company_media(company_id, media_names)
+    media_purge_error = ""
+    try:
+        media_files_deleted = purge_company_media(company_id, media_names)
+    except Exception as exc:  # noqa: BLE001 — المسح تم؛ لا نُفشل الطلب بعده
+        # الملفات تُحذف بعد نجاح المعاملة: فشل الحذف لا يلغي تصفيرًا تم،
+        # ويُبلَّغ صراحةً بدل خطأ ٥٠٠ يعيد المستخدم التصفير كله.
+        logger.warning("تعذّر حذف ملفات الشركة بعد التصفير", exc_info=True)
+        media_files_deleted = 0
+        media_purge_error = str(exc)
     return {
         "deleted": counts,
         "total_deleted": sum(counts.values()),
@@ -3319,6 +3335,7 @@ def perform_wipe(company, *, actor):
         "users_deleted": len(other_user_ids),
         "users_kept": User.objects.count(),
         "media_files_deleted": media_files_deleted,
+        "media_purge_error": media_purge_error,
     }
 
 

@@ -183,7 +183,11 @@ def _account_section_map(company):
     """
     from accounting.models import ChartOfAccount
 
-    accounts = list(ChartOfAccount.objects.filter(company=company).values("code", "parent__code", "name_ar", "kind"))
+    accounts = list(
+        ChartOfAccount.objects.filter(company=company).values(
+            "code", "parent__code", "name_ar", "kind", "statement_class"
+        )
+    )
     parent_of = {a["code"]: a["parent__code"] for a in accounts}
     section_of = {}
     for a in accounts:
@@ -193,6 +197,17 @@ def _account_section_map(company):
         while node:
             chain.add(node)
             node = parent_of.get(node)
+        cls = a.get("statement_class")
+        if cls:
+            # التصنيف الصريح يحكم القسم: أصل غير متداول استثماري، وحقوق
+            # الملكية والخصم غير المتداول تمويلي، وما عداهما تشغيلي.
+            if cls == "NON_CURRENT_ASSET":
+                section_of[code] = "investing"
+            elif cls in ("EQUITY", "NON_CURRENT_LIABILITY"):
+                section_of[code] = "financing"
+            else:
+                section_of[code] = "operating"
+            continue
         if chain & INVESTING_CODES:
             section_of[code] = "investing"
         elif chain & FINANCING_CODES or chain & FINANCING_LIABILITY_CODES:
@@ -436,6 +451,60 @@ def balance_sheet(company, as_of_date, branch=None) -> dict:
         if clearing < 0:
             assets -= clearing
             liabilities += -clearing
+    # تقسيم متداول/غير متداول: يُعرض حين يكون للحسابات تصنيف صريح
+    # (statement_class)، وإلا يبقى البند غائبًا فلا يتغير شكل التقرير
+    # لشركة لم تُصنَّف حساباتها بعد.
+    from accounting.models import ChartOfAccount as _CoA
+
+    _classes = dict(_CoA.objects.filter(company=company).values_list("code", "statement_class"))
+    statement_split = None
+    if any(_classes.values()):
+        _parents = dict(_CoA.objects.filter(company=company).values_list("code", "parent__code"))
+        _names = dict(_CoA.objects.filter(company=company).values_list("code", "name_ar"))
+
+        def _class_of(code, kind):
+            cls = _classes.get(code)
+            if cls:
+                return cls
+            if kind == "asset":
+                node, seen = code, set()
+                while node and node not in seen:
+                    if node in INVESTING_CODES:
+                        return "NON_CURRENT_ASSET"
+                    seen.add(node)
+                    node = _parents.get(node)
+                return "CURRENT_ASSET"
+            if kind == "liability":
+                node, seen = code, set()
+                while node and node not in seen:
+                    name = _names.get(node) or ""
+                    if "قرض" in name or "قروض" in name:
+                        return "NON_CURRENT_LIABILITY"
+                    seen.add(node)
+                    node = _parents.get(node)
+                return "CURRENT_LIABILITY"
+            return {"equity": "EQUITY", "revenue": "REVENUE"}.get(kind, "EXPENSE")
+
+        _split = {
+            "current_assets": Decimal("0"),
+            "non_current_assets": Decimal("0"),
+            "current_liabilities": Decimal("0"),
+            "non_current_liabilities": Decimal("0"),
+        }
+        for row in rows:
+            if row["kind"] not in ("asset", "liability"):
+                continue
+            net = Decimal(row["debit"] or "0") - Decimal(row["credit"] or "0")
+            cls = _class_of(row["code"], row["kind"])
+            if cls == "CURRENT_ASSET":
+                _split["current_assets"] += net
+            elif cls == "NON_CURRENT_ASSET":
+                _split["non_current_assets"] += net
+            elif cls == "CURRENT_LIABILITY":
+                _split["current_liabilities"] += -net
+            elif cls == "NON_CURRENT_LIABILITY":
+                _split["non_current_liabilities"] += -net
+        statement_split = {key: _money(value) for key, value in _split.items()}
     # صافي ربح كل الفترات = إيرادات − كل المصروفات.
     revenue = _kind_net(rows, "revenue")
     expenses = _kind_net(rows, "expense")
@@ -452,6 +521,7 @@ def balance_sheet(company, as_of_date, branch=None) -> dict:
         "total_equity": _money(total_equity),
         "balanced": balanced,
         "difference": _money(assets - liabilities - total_equity),
+        "statement_split": statement_split,
     }
 
 
@@ -559,6 +629,40 @@ def equity_statement(company, date_from, date_to, branch=None) -> dict:
     )
     if branch is not None:
         equity_lines = equity_lines.filter(branch_line_q(branch))
+    # القيود الافتتاحية المرحّلة في أول يوم من الفترة أرصدة بداية لا
+    # حركة داخلها (نفس تعريف _opening_balance_map): تُضمّ إلى رصيد أول
+    # الفترة وتُستبعد من الحركات، وإلا ظهر رأس المال الافتتاحي «حركة
+    # رأس مال» والافتتاحي صفرًا، وخالفت القائمةُ الميزانَ والنسب.
+    equity_lines = equity_lines.exclude(
+        entry__entry_date=date_from,
+        entry__source_type__in=OPENING_SOURCE_TYPES,
+    )
+    opening_entry_rows = (
+        effective_journal_lines(company)
+        .filter(
+            entry__entry_date=date_from,
+            entry__source_type__in=OPENING_SOURCE_TYPES,
+            account__kind="equity",
+        )
+        .values("account__code")
+        .annotate(debit=Sum("debit"), credit=Sum("credit"))
+    )
+    if branch is not None:
+        opening_entry_rows = (
+            effective_journal_lines(company)
+            .filter(
+                entry__entry_date=date_from,
+                entry__source_type__in=OPENING_SOURCE_TYPES,
+                account__kind="equity",
+            )
+            .filter(branch_line_q(branch))
+            .values("account__code")
+            .annotate(debit=Sum("debit"), credit=Sum("credit"))
+        )
+    for row in opening_entry_rows:
+        key = component_of.get(row["account__code"], "other_equity")
+        opening[key] += (row["credit"] or Decimal("0")) - (row["debit"] or Decimal("0"))
+    opening = {key: value.quantize(CENT, rounding=ROUND_HALF_UP) for key, value in opening.items()}
     grouped = equity_lines.values("account__code", "entry__source_type").annotate(
         debit=Sum("debit"), credit=Sum("credit")
     )
@@ -3375,6 +3479,11 @@ def cash_flow(company, date_from, date_to, branch=None):
         entry__entry_date__gte=date_from,
         entry__entry_date__lte=date_to,
         account__code__in=cash_codes,
+    ).exclude(
+        # القيد الافتتاحي (وافتتاحي الخزينة/العميل/المورد) رصيد بداية لا
+        # تدفق: لو دخل التصنيف لظهر شراء الأصل ورأس المال الافتتاحيان
+        # تدفقاتٍ استثمارية وتمويلية في أول يوم من الفترة.
+        entry__source_type__in=OPENING_SOURCE_TYPES,
     )
     if branch is not None:
         cash_lines = cash_lines.filter(branch_line_q(branch))
@@ -3483,6 +3592,18 @@ def cash_flow(company, date_from, date_to, branch=None):
             "net": _money(net),
         }
     opening = _cash_balance(company, date_from - datetime.timedelta(days=1), branch=branch)
+    # نقد القيود الافتتاحية المرحّلة في أول يوم من الفترة يخصّ رصيد
+    # البداية لا التدفق، وإلا اختل «افتتاحي + صافي = ختامي».
+    opening_entry_cash = JournalLine.objects.filter(
+        entry__company=company,
+        entry__status__in=EFFECTIVE_STATUSES,
+        entry__entry_date=date_from,
+        entry__source_type__in=OPENING_SOURCE_TYPES,
+        account__code__in=cash_codes,
+    )
+    if branch is not None:
+        opening_entry_cash = opening_entry_cash.filter(branch_line_q(branch))
+    opening += sum((Decimal(line.debit) - Decimal(line.credit) for line in opening_entry_cash), ZERO)
     closing = _cash_balance(company, date_to, branch=branch)
     return {
         "company": company.id,
@@ -3603,14 +3724,20 @@ def _ratio_components(company, date_from, date_to, branch=None):
     # هرمي من نوع الحساب وسلسلة أبيه.
     from accounting.models import ChartOfAccount as _CoA
 
-    _accounts = list(_CoA.objects.filter(company=company).values("code", "parent__code", "kind", "name_ar"))
+    _accounts = list(
+        _CoA.objects.filter(company=company).values("code", "parent__code", "kind", "name_ar", "statement_class")
+    )
     _parents = {a["code"]: a["parent__code"] for a in _accounts}
     _kinds = {a["code"]: a["kind"] for a in _accounts}
     _names = {a["code"]: a["name_ar"] for a in _accounts}
+    _classes = {a["code"]: a["statement_class"] for a in _accounts}
 
     def _is_current_asset(code):
         if _kinds.get(code) != "asset":
             return False
+        cls = _classes.get(code)
+        if cls:
+            return cls == "CURRENT_ASSET"
         node = code
         while node:
             if node in INVESTING_CODES:
@@ -3629,6 +3756,9 @@ def _ratio_components(company, date_from, date_to, branch=None):
         حين يُضاف حقل تصنيف للحساب يُقرأ منه هنا بدل الاسم."""
         if _kinds.get(code) != "liability":
             return False
+        cls = _classes.get(code)
+        if cls:
+            return cls == "NON_CURRENT_LIABILITY"
         node, seen = code, set()
         while node and node not in seen:
             name = _names.get(node) or ""
@@ -3653,7 +3783,7 @@ def _ratio_components(company, date_from, date_to, branch=None):
                 node = _parents.get(node)
         return total
 
-    fixed_codes = {code for code, section in _account_section_map(company).items() if section == "investing"}
+    clearing_codes = _clearing_codes(company) if branch is not None else set()
 
     def _balance_totals(balances):
         """مجاميع الميزانية من خريطة أرصدة: نوع الحساب يحكم التصنيف،
@@ -3674,10 +3804,27 @@ def _ratio_components(company, date_from, date_to, branch=None):
             sum((balances.get(code, ZERO) for code in balances if _kinds.get(code) == "liability"), ZERO)
             - non_current_liabilities
         )
-        # صافي الأصول الثابتة: 1400/1410 + أي حساب مخصص تابع لهما، حتى لا
-        # يسقط حساب ثابت مخصص من إجمالي الأصول في النسب المالية.
-        fixed_net = sum((balances.get(code, ZERO) for code in fixed_codes), ZERO)
-        total_assets = (current_assets + fixed_net).quantize(CENT, rounding=ROUND_HALF_UP)
+        # جاري بين الفروع (1900) في نطاق فرع: الرصيد الدائن في الفرع
+        # المستلم التزامٌ عليه للفرع المرسل، لا أصل سالب. نفس إعادة
+        # التصنيف التي تجريها ميزانية الفرع، وإلا خالفت النسبُ الميزَنة
+        # لنفس الفرع: أصل متداول سالب وخصوم صفر ونسبة جارية بلا معنى.
+        if clearing_codes:
+            clearing = sum((balances.get(code, ZERO) for code in clearing_codes), ZERO)
+            if clearing < ZERO:
+                current_assets -= clearing
+                current_liabilities += -clearing
+        # أصول غير متداولة = كل أصل ليس متداولًا (شجرة 1400/1410 أو حساب
+        # صنّفه المستخدم NON_CURRENT_ASSET مثل 1500)، فإجمالي الأصول لا
+        # ينقص حين يخرج أصل من المتداول بتصنيف صريح.
+        non_current_assets = sum(
+            (
+                balances.get(code, ZERO)
+                for code in balances
+                if _kinds.get(code) == "asset" and not _is_current_asset(code)
+            ),
+            ZERO,
+        )
+        total_assets = (current_assets + non_current_assets).quantize(CENT, rounding=ROUND_HALF_UP)
         # حقوق الملكية كما في الميزانية: حقوق الملكية + صافي ربح كل
         # الفترات (إيرادات − مصروفات) حتى تاريخ الرصيد.
         equity_kind = sum((balances.get(code, ZERO) for code in balances if _kinds.get(code) == "equity"), ZERO)
@@ -3685,6 +3832,7 @@ def _ratio_components(company, date_from, date_to, branch=None):
         expense_kind = sum((balances.get(code, ZERO) for code in balances if _kinds.get(code) == "expense"), ZERO)
         return {
             "current_assets": current_assets,
+            "non_current_assets": non_current_assets,
             "inventory": inventory,
             "current_liabilities": current_liabilities,
             "non_current_liabilities": non_current_liabilities,

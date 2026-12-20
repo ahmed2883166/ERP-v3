@@ -13,7 +13,7 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from accounting.services import post_journal
-from reports.services import balance_sheet
+from reports.services import balance_sheet, financial_ratios
 from retail.costing import receive_stock
 from retail.models import Product
 from retail.tests import make_company
@@ -122,3 +122,23 @@ class BranchClearingClassificationTests(TestCase):
         self.assertEqual(empty["assets"], "0.00")
         self.assertEqual(empty["liabilities"], "0.00")
         self.assertTrue(empty["balanced"])
+
+    def test_branch_ratios_classify_clearing_like_the_balance_sheet(self):
+        """مكوّنات النسب في الفرع المستلم تصنّف 1900 الدائن التزامًا، كما
+        تفعل ميزانية الفرع — فلا تظهر بأصل سالب ولا تختفي الخصوم."""
+        self._transfer("4")
+        self._sell_transferred_stock("200")
+        receiving = balance_sheet(self.company, self.today, branch=self.branch2)
+        ratios = financial_ratios(
+            self.company,
+            self.today - datetime.timedelta(days=30),
+            self.today,
+            self.today.year - 1,
+            branch=self.branch2,
+        )
+        components = ratios["components"]
+        self.assertEqual(receiving["liabilities"], "200.00")
+        self.assertEqual(components["current_liabilities"], "200.00")
+        self.assertEqual(components["total_liabilities"], "200.00")
+        self.assertEqual(components["current_assets"], "0.00")
+        self.assertEqual(components["total_assets"], "0.00")

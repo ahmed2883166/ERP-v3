@@ -7,6 +7,8 @@
 يحفظان الأثر — لا شطب صامت أبدًا).
 """
 
+from decimal import Decimal
+
 from django.conf import settings
 from django.db import models
 from django.utils import timezone
@@ -104,6 +106,17 @@ class Cheque(models.Model):
         blank=True,
         verbose_name="حساب البنك",
         related_name="cheques",
+    )
+    # سداد تأمينات الموظفين للجهة: الشيك الصادر يحمل الجهة والشهر وقت
+    # التحرير، فيُصرف على ٢٢١٠ بدل ذمة المورّد، ويُنسخ عليه الفرق غير
+    # الموزّع وقت الصرف للعرض. نفس حراسة hr.insurance_payments.
+    insurance_authority = models.CharField("جهة التأمينات", max_length=160, blank=True)
+    insurance_period = models.CharField("شهر التأمينات", max_length=7, blank=True)
+    insurance_unallocated = models.DecimalField(
+        "غير الموزّع من التأمينات",
+        max_digits=15,
+        decimal_places=2,
+        default=Decimal("0"),
     )
     # قيد التحصيل/الصرف + قيد عكسه عند الارتداد (بعد التحصيل).
     journal_entry = models.ForeignKey(

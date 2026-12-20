@@ -512,6 +512,8 @@ def post_treasury_transaction(
     journal_source_type=None,
     journal_source_id=None,
     cost_center=None,
+    insurance_authority="",
+    insurance_period="",
 ) -> TreasuryTransaction:
     """إنشاء حركة خزينة + ترحيل قيدها + تحديث الرصيد.
 
@@ -595,6 +597,8 @@ def post_treasury_transaction(
         counterpart_account=counterpart,
         created_by=created_by,
         cost_center=cost_center,
+        insurance_authority=insurance_authority or "",
+        insurance_period=insurance_period or "",
     )
     posted = _execute_treasury_posting(
         txn,
@@ -675,6 +679,49 @@ def _assert_counterpart_differs_from_treasury_account(*, treasury_gl_account, co
         )
 
 
+def _apply_insurance_payment_guard(txn, *, company, counterpart, counterpart_lines, created_by):
+    """حراسة سداد تأمينات الموظفين على الحركة نفسها (قرار ٢٠/١٢/٢٠٢٦).
+
+    لا مستند سداد منفصل: أي صرف مقابل ٢٢١٠ لازم يحمل الجهة والشهر، ويمر
+    على حارس السقف، ويُخزّن عليه الفرق غير الموزّع. الحراسة هنا لأن كل
+    صرف في البرنامج (نقدية/بنك/تصفية شيك/تسوية التزام) يمر من هذه الدالة.
+    """
+    from hr.insurance_payments import (
+        assert_insurance_payment_terms,
+        clean_authority,
+        is_insurance_payable,
+    )
+
+    hits_payable = is_insurance_payable(counterpart) or any(
+        is_insurance_payable(line.get("account")) for line in (counterpart_lines or [])
+    )
+    if not hits_payable:
+        if txn.insurance_authority or txn.insurance_period:
+            raise ValueError(
+                "حقول التأمينات (الجهة/الشهر) تُملأ فقط حين يكون الحساب المقابل ٢٢١٠ — امسحها أو صحّح الحساب المقابل."
+            )
+        return
+    if txn.kind != TreasuryTransaction.Kind.PAYMENT:
+        # قبض على ٢٢١٠ مشروع (ردّ مبلغ من الجهة أو عكس سداد) ولا يُحمَّل
+        # بجهة وشهر — يُرفض فقط أن تُكتب عليه حقول التأمينات.
+        if txn.insurance_authority or txn.insurance_period:
+            raise ValueError("حقول التأمينات تُملأ على صرف (سداد للجهة) لا على قبض.")
+        return
+    unallocated = assert_insurance_payment_terms(
+        company=company,
+        amount=txn.amount,
+        authority=txn.insurance_authority,
+        period_key=txn.insurance_period,
+        entry_date=txn.transaction_date,
+        user=created_by,
+        exclude_transaction=txn,
+    )
+    txn.insurance_authority = clean_authority(txn.insurance_authority)
+    txn.insurance_period = str(txn.insurance_period).strip()
+    txn.insurance_unallocated = unallocated
+    txn.save(update_fields=["insurance_authority", "insurance_period", "insurance_unallocated"])
+
+
 def _execute_treasury_posting(
     txn,
     locked,
@@ -708,6 +755,14 @@ def _execute_treasury_posting(
     )
     _assert_counterpart_differs_from_treasury_account(
         treasury_gl_account=locked.account, counterpart=counterpart, counterpart_lines=counterpart_lines
+    )
+    # سداد تأمينات الموظفين للجهة: الحراسة على الحركة لا على شاشة بعينها.
+    _apply_insurance_payment_guard(
+        txn,
+        company=company,
+        counterpart=counterpart,
+        counterpart_lines=counterpart_lines,
+        created_by=created_by,
     )
     if kind == TreasuryTransaction.Kind.RECEIPT:
         lines = [{"account": locked.account, "debit": amount, "credit": Decimal("0")}]

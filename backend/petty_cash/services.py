@@ -166,7 +166,8 @@ def _assert_count_date_valid(fund, count_date):
             f"تاريخ الجرد ({count_date}) أقدم من آخر جرد للصندوق ({last.count_date}) — "
             "الجرد يُسجَّل بتسلسل تاريخي حتى لا يُقارن برصيد قديم."
         )
-    if fund.counts.filter(count_date=count_date).exists():
+    # جرد واحد لكل يوم لكل صندوق؛ سطر الإغلاق نوع آخر فلا يحجب جرد اليوم.
+    if fund.counts.filter(count_date=count_date, kind=PettyCashCount.Kind.COUNT).exists():
         raise ValidationError(f"يوجد جرد للصندوق بتاريخ {count_date} بالفعل — جرد واحد لكل يوم.")
     # جرد بتاريخ مستقبلي يقارن نقدًا عُدّ اليوم برصيد لم يتحقق بعد.
     if count_date > clock_today():
@@ -842,6 +843,8 @@ def close_fund(fund, *, treasury_account=None, created_by=None, branch=None) -> 
         PettyCashCount.objects.create(
             fund=locked,
             company=locked.company,
+            # سطر إغلاق لا جرد: جرد اليوم (لو موجود) يبقى كما هو.
+            kind=PettyCashCount.Kind.CLOSING,
             count_date=clock_today(),
             counted_amount=ZERO,
             expected_amount=remaining,

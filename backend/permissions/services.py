@@ -567,12 +567,38 @@ def get_user_permissions(user, company, branch=UNSET_BRANCH):
     return _permission_codes(_role_ids_for_scope(assignments, scope))
 
 
+def module_is_active_for_permissions(company, module_code: str) -> bool:
+    """هل موديول الصلاحية مفعّل للشركة؟ (وحدات النواة دائمًا نعم.)
+
+    الفحص هنا لا في طبقة الـDRF وحدها: مسارات كثيرة (المرفقات، تقارير،
+    الدفتر، التدقيق) تستدعي user_has_permission مباشرة، فكانت تمرّ بعد
+    تعطيل الموديول وتقرأ بياناته (M-030). ووحدة معطّلة تعني «لا واجهة
+    ولا بيانات»، لا «واجهة بلا قائمة». وموديول غير معروف (كود جديد أو
+    اختبار) لا يُحجب: الفحص هنا لإغلاق المعروف لا لفتح المجهول.
+    """
+    if company is None:
+        return True
+    from modules.models import Module
+    from modules.services import is_module_active
+
+    module = Module.objects.filter(code=module_code).first()
+    if module is None or module.is_core:
+        return True
+    return is_module_active(company, module_code)
+
+
 def user_has_permission(user, company, module_code: str, action: str, branch=UNSET_BRANCH) -> bool:
-    """هل يملك المستخدم هذه الصلاحية في هذه الشركة (في الفرع النشط)؟"""
+    """هل يملك المستخدم هذه الصلاحية في هذه الشركة (في الفرع النشط)؟
+
+    موديول معطّل يُلغي صلاحيته ولو كانت مسندة: التعطيل يغلق البيانات
+    لا القائمة فقط.
+    """
     if not user or not user.is_authenticated:
         return False
     if user.is_superuser:
         return True
+    if not module_is_active_for_permissions(company, module_code):
+        return False
     return f"{module_code}:{action}" in get_user_permissions(user, company, branch)
 
 
@@ -632,6 +658,10 @@ def user_has_permission_in_request(request, company, module_code: str, action: s
         return False
     if user.is_superuser:
         return True
+    # موديول معطّل يغلق بياناته هنا أيضًا: المرفقات والتقارير تستدعي هذا
+    # الفحص مباشرة فلا تمرّ بطبقة الصلاحيات التي تحرس الواجهات (M-030).
+    if not module_is_active_for_permissions(company, module_code):
+        return False
     return f"{module_code}:{action}" in permissions_for_request(request, company)
 
 

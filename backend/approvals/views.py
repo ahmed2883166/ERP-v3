@@ -1,5 +1,6 @@
 """واجهات الاعتمادات المالية: سياسة الخصم + طلبات الاعتماد العامة."""
 
+from django.utils import timezone
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -47,6 +48,53 @@ DISCOUNT_POLICY_IGNORED_FIELDS = (
 )
 
 
+def _split_policy_changes(policy, payload):
+    """يفصل توسيع الحدود (يحتاج اعتمادًا) عن تضييقها (يسري فورًا).
+
+    توسيع = رفع رقم، أو إزالة حد (None)، أو تعطيل السياسة. تضييق = خفض رقم،
+    أو تفعيل السياسة. القيمة غير الرقمية تمرّ كما هي ليتولاها المُسلسل.
+    """
+    from decimal import Decimal, InvalidOperation
+
+    def as_decimal(value):
+        if value in (None, ""):
+            return None
+        try:
+            return Decimal(str(value))
+        except (InvalidOperation, TypeError, ValueError):
+            return "invalid"
+
+    relaxing, tightening = {}, {}
+    for field, value in payload.items():
+        if field == "is_active":
+            # تعطيل السياسة توسيع (يرفع ما يُمرَّر بلا اعتماد).
+            (tightening if bool(value) else relaxing)[field] = value
+            continue
+        new, old = as_decimal(value), as_decimal(getattr(policy, field, None)) if policy is not None else None
+        if new == "invalid":
+            tightening[field] = value
+            continue
+        if old is None:
+            # لا حد سابق ⇒ أي رقم جديد تضييق، وNone لا يغيّر شيئًا.
+            if new is not None:
+                tightening[field] = value
+            continue
+        if new is None or (new != "invalid" and new > old):
+            relaxing[field] = value
+        else:
+            tightening[field] = value
+    return relaxing, tightening
+
+
+def _other_approver_exists(company, requester):
+    """هل فيه مستخدم آخر نشط يملك approvals:approve في الشركة؟"""
+    from core.models import User
+    from permissions.services import user_has_permission
+
+    others = User.objects.filter(company=company, is_active=True).exclude(pk=getattr(requester, "pk", None))
+    return any(user_has_permission(user, company, "approvals", "approve") for user in others)
+
+
 class DiscountPolicyView(APIView):
     """سياسة الخصم للشركة (سجل واحد): GET للعرض، PUT للإنشاء/التعديل."""
 
@@ -86,11 +134,142 @@ class DiscountPolicyView(APIView):
         # أسوأ من غيابه. الأعمدة تبقى في القاعدة بلا حذف ولا فقد بيانات،
         # وتعود فعّالة يوم يصبح لهذه المستندات خصم فعلي.
         payload = {key: value for key, value in request.data.items() if key not in DISCOUNT_POLICY_IGNORED_FIELDS}
-        serializer = DiscountApprovalPolicySerializer(policy, data=payload, partial=True)
+        # M-032: رفع الحد بيد واحدة يفتح الباب — يرفع الحد، يمرّر خصمًا فوق
+        # الحد القديم، ثم يعيده. فالتوسيع (رفع حد/تعطيل السياسة) يُحفظ طلبًا
+        # معلّقًا حتى يعتمده مستخدم آخر، والتضييق يسري فورًا.
+        relaxing, tightening = _split_policy_changes(policy, payload)
+        if tightening:
+            serializer = DiscountApprovalPolicySerializer(policy, data=tightening, partial=True)
+            serializer.is_valid(raise_exception=True)
+            serializer.save(company=company, updated_by=request.user)
+            log_discount_policy_change(serializer.instance, user=request.user, before=before)
+            policy = serializer.instance
+            # تضييق لاحق على حقل يُسقط طلب رفعه المعلّق: وإلا عاد الاعتماد
+            # برفع الحد بعد أن خُفِّض (رفع ٢٠٪ معلّق ثم خفض ٥٪ فوري ثم
+            # اعتماد كان يرجع ٢٠٪ ويبخّر الخفض).
+            if policy.pending_changes:
+                still_pending = {
+                    field: value for field, value in policy.pending_changes.items() if field not in tightening
+                }
+                if still_pending != policy.pending_changes:
+                    policy.pending_changes = still_pending
+                    if not still_pending:
+                        policy.pending_requested_by = None
+                        policy.pending_requested_at = None
+                    policy.save(update_fields=["pending_changes", "pending_requested_by", "pending_requested_at"])
+        if relaxing:
+            from permissions.services import user_has_permission as _has_perm
+
+            # من يملك الاعتماد لا يطلب توسيعًا: وإلا رفع أحمد (بصلاحية
+            # اعتماد) ثم رفع غيره فصار الطلب باسم الثاني، فيعتمده أحمد —
+            # اعتماد ذاتي بتبديل الطالب.
+            if _has_perm(request.user, company, "approvals", "approve"):
+                return Response(
+                    {
+                        "detail": (
+                            "من يملك صلاحية اعتماد الخصم لا يطلب توسيع حدوده — الطلب يُقدَّم من مستخدم "
+                            "لا يملك approvals:approve ويعتمده آخر يملكها."
+                        )
+                    },
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+            existing = policy.pending_changes or {}
+            if existing and policy.pending_requested_by_id not in (None, request.user.pk):
+                # الملكية لا تنتقل: طلب قائم باسم مستخدم آخر لا يُدمج فيه
+                # طلب جديد — وإلا صار الرفع الأول باسم من لم يطلبه.
+                return Response(
+                    {"detail": ("يوجد طلب رفع حدود معلّق باسم مستخدم آخر — لازم يُعتمد أو يُلغى قبل تقديم طلب جديد.")},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            policy.pending_changes = {**existing, **relaxing}
+            policy.pending_requested_by = policy.pending_requested_by or request.user
+            policy.pending_requested_at = policy.pending_requested_at or timezone.now()
+            policy.save(update_fields=["pending_changes", "pending_requested_by", "pending_requested_at"])
+            from audit.services import log_action
+
+            # «إرسال للاعتماد» حدث مستقل عن «تعديل»: التغيير لم يسرِ بعد،
+            # والسجل يفرّق بين طلب الرفع وبين سريانه عند الاعتماد.
+            log_action(
+                user=request.user,
+                company=company,
+                action="submit",
+                resource_type="discount_approval_policy",
+                object_id=policy.pk,
+                label=f"طلب رفع حدود خصم — {company.name}",
+                details={"pending_changes": relaxing},
+            )
+            # «مفيش معتمِد تاني» حالة حقيقية في شركة صغيرة: الطلب يعلّق للأبد
+            # بلا سبب مفهوم. الرسالة تقول الحل بالحرف، ولا يُقبل اعتماد ذاتي
+            # بعد مهلة — ده يعيد الثغرة نفسها.
+            other_approver = _other_approver_exists(company, request.user)
+            detail = (
+                "رفع حدود الخصم لا يسري بيد واحدة — الطلب معلّق حتى يعتمده مستخدم آخر "
+                "بصلاحية approvals:approve. التضييق (خفض حد أو تفعيل السياسة) يسري فورًا."
+                if other_approver
+                else (
+                    "الطلب معلّق، ومفيش مستخدم تاني بصلاحية approvals:approve في الشركة يعتمده — "
+                    "محتاج مستخدم تاني بصلاحية approvals:approve يعتمد التوسيع: اعمل واحد من شاشة المستخدمين."
+                )
+            )
+            return Response(
+                {
+                    **DiscountApprovalPolicySerializer(policy).data,
+                    "pending_approval": True,
+                    "pending_changes": policy.pending_changes,
+                    "other_approver_exists": other_approver,
+                    "detail": detail,
+                },
+                status=status.HTTP_202_ACCEPTED,
+            )
+        return Response(DiscountApprovalPolicySerializer(policy).data)
+
+    def post(self, request):
+        """اعتماد تغييرات معلّقة على سياسة الخصم — معتمِد آخر غير الطالب."""
+        from core.permissions import company_from_request
+        from permissions.services import user_has_permission
+
+        company = company_from_request(request)
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        policy = DiscountApprovalPolicy.objects.filter(company=company).first()
+        if policy is None or not policy.pending_changes:
+            return Response({"detail": "لا يوجد تغيير معلّق على سياسة الخصم."}, status=status.HTTP_400_BAD_REQUEST)
+        if not user_has_permission(request.user, company, "approvals", "approve"):
+            return Response(
+                {"detail": "اعتماد رفع حدود الخصم يحتاج صلاحية approvals:approve."}, status=status.HTTP_403_FORBIDDEN
+            )
+        if policy.pending_requested_by_id == request.user.pk:
+            return Response(
+                {"detail": "لا يعتمد طالب رفع الحد تغييره بنفسه — يحتاج معتمِدًا آخر."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        before = discount_policy_snapshot(policy)
+        # إعادة تصنيف الطلب على السياسة **الحالية**: ما لم يبقَ توسيعًا
+        # (حد تغيّر بعده، أو صار مساويًا) يسقط ولا يُطبَّق.
+        still_relaxing, _no_longer = _split_policy_changes(policy, dict(policy.pending_changes))
+        if not still_relaxing:
+            policy.pending_changes = {}
+            policy.pending_requested_by = None
+            policy.pending_requested_at = None
+            policy.save(update_fields=["pending_changes", "pending_requested_by", "pending_requested_at"])
+            return Response(
+                {
+                    **DiscountApprovalPolicySerializer(policy).data,
+                    "detail": "الطلب المعلّق لم يبقَ توسيعًا على الحدود الحالية — لا شيء ليُعتمد.",
+                },
+                status=status.HTTP_200_OK,
+            )
+        applied = dict(still_relaxing)
+        serializer = DiscountApprovalPolicySerializer(policy, data=applied, partial=True)
         serializer.is_valid(raise_exception=True)
         serializer.save(company=company, updated_by=request.user)
-        log_discount_policy_change(serializer.instance, user=request.user, before=before)
-        return Response(serializer.data)
+        policy = serializer.instance
+        policy.pending_changes = {}
+        policy.pending_requested_by = None
+        policy.pending_requested_at = None
+        policy.save(update_fields=["pending_changes", "pending_requested_by", "pending_requested_at"])
+        log_discount_policy_change(policy, user=request.user, before=before)
+        return Response(DiscountApprovalPolicySerializer(policy).data)
 
 
 class FinancialApprovalRequestViewSet(CompanyScopedMixin, viewsets.ModelViewSet):

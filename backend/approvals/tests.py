@@ -97,8 +97,34 @@ class ApprovalTests(TestCase):
         )
 
     # ---------------------------------------------------------- مساعدات
+    def _policy_editor(self):
+        """محرر سياسة بصلاحية تعديل وحدها — من يملك الاعتماد لا يطلب توسيعًا."""
+        from permissions.models import Permission, Role, RolePermission
+
+        if getattr(self, "_policy_editor_user", None) is not None:
+            return self._policy_editor_user
+        role = Role.objects.create(company=self.company, code="policy-editor", name_ar="محرر سياسة")
+        for code in ("approvals:view", "approvals:edit"):
+            RolePermission.objects.create(
+                role=role,
+                permission=Permission.objects.get(module__code="approvals", action=code.split(":")[1]),
+            )
+        user = User.objects.create_user(
+            username="policy-editor", password="pass1234", company=self.company, branch=self.branch
+        )
+        assign_role(user, role, self.company, None)
+        self._policy_editor_user = user
+        return user
+
     def _set_policy(self, **caps):
+        self.client.force_authenticate(user=self._policy_editor())
         resp = self.client.put("/api/approvals/policy/", caps, format="json")
+        # M-032: رفع حد الخصم لا يسري بيد واحدة — الطلب يعلّق (202) حتى
+        # يعتمده مستخدم آخر. التضييق يسري فورًا (200).
+        if resp.status_code == 202:
+            self.client.force_authenticate(user=self.approver)
+            resp = self.client.post("/api/approvals/policy/", {}, format="json")
+        self.client.force_authenticate(user=self.user)
         self.assertEqual(resp.status_code, 200, resp.content)
         return resp.data
 
@@ -187,11 +213,13 @@ class ApprovalTests(TestCase):
         self._set_policy(sales_max_discount_pct="10")
         entry = AuditLog.objects.filter(resource_type="discount_approval_policy", action="create").first()
         self.assertIsNotNone(entry, "إنشاء سياسة الخصم بلا حدث تدقيق")
-        self.assertEqual(entry.user, self.user)
+        # M-032: الطلب من محرر السياسة، وسريان الرفع بتوقيع المعتمِد.
+        self.assertEqual(entry.user, self._policy_editor())
         self.assertEqual(entry.details["snapshot"]["sales_max_discount_pct"], "10.00")
         self._set_policy(sales_max_discount_pct="25")
         entry = AuditLog.objects.filter(resource_type="discount_approval_policy", action="update").first()
         self.assertIsNotNone(entry, "تعديل سياسة الخصم بلا حدث تدقيق")
+        self.assertEqual(entry.user, self.approver, "سريان الرفع يُسجَّل باسم المعتمِد لا الطالب")
         changes = {change["field"]: (change["old"], change["new"]) for change in entry.details["changes"]}
         self.assertEqual(changes["sales_max_discount_pct"], ("10.00", "25.00"))
         # حفظ بلا تغيير فعلي لا يضيف حدثًا.

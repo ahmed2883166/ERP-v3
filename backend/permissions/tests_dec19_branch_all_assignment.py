@@ -60,3 +60,25 @@ class BranchAllAssignmentTests(TestCase):
         # بالتوكن بياخد 403). المهم: الإسناد اترفض ومااتعملش.
         self.assertIn(resp.status_code, (400, 403, 401), resp.content)
         self.assertFalse(UserRole.objects.filter(user=user, role=self.roles["admin"], branch=self.branch).exists())
+
+    def test_adding_branch_all_to_a_branch_assigned_role_is_refused(self):
+        """الحارس على **الإضافة** لا على الوجود: إضافة core:branch_all لدور
+        مسند على فرع تخلق الحالة الموهمة التي أغلقها M-029، فيُرفض الطلب.
+        """
+        from permissions.services import role_permission_codes
+
+        sales = self.roles["sales"] if "sales" in self.roles else self.roles["viewer"]
+        # الدور مسند على فرع فعلًا — الحارس يقيس الإسناد لا القائمة وحدها.
+        seller = User.objects.create_user(username="seller", password="x", company=self.company, branch=self.branch)
+        assign_role(seller, sales, self.company, self.branch)
+        codes = [code for code in role_permission_codes(sales) if code != "core:branch_all"]
+        self.client.force_authenticate(user=self.owner)
+
+        response = self.client.patch(
+            f"/api/permissions/roles/{sales.pk}/",
+            {"permission_codes": [*codes, "core:branch_all"]},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400, response.content)
+        self.assertIn("core:branch_all", str(response.data))

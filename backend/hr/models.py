@@ -1623,18 +1623,20 @@ class PayrollLiabilitySettlement(CompanyScopedModel):
 
 
 class LeavePolicy(models.Model):
-    """سياسة الإجازات السنوية للشركة — أساس رصيد الإجازات.
+    """إصدار مؤرخ من سياسة الإجازات السنوية للشركة — أساس رصيد الإجازات.
 
-    الرصيد السنوي للموظف = الاستحقاق السنوي حسب النوع − المعتمد من
-    طلبات الإجازة في السنة. الأرقام الافتراضية (21/7/6) قابلة للتعديل.
+    السياسة **مؤرخة**: لكل تعديل إصدار بتاريخ سريان، والحساب يقرأ الإصدار
+    الساري في التاريخ الذي يحسبه. رفع الاستحقاق ٢١→٣٠ كان يعدّل الصف
+    الوحيد فيعيد حساب السنوات الماضية بالرقم الجديد (مرحّل ٨٠ ← ١٢٥).
     """
 
-    company = models.OneToOneField(
+    company = models.ForeignKey(
         "core.Company",
         on_delete=models.CASCADE,
         verbose_name="الشركة",
-        related_name="leave_policy",
+        related_name="leave_policy_versions",
     )
+    effective_from = models.DateField("سارية من")
     annual_days = models.DecimalField("الاستحقاق السنوي (سنوية)", max_digits=8, decimal_places=2, default=21)
     sick_days = models.DecimalField("الاستحقاق السنوي (مرضية)", max_digits=8, decimal_places=2, default=7)
     emergency_days = models.DecimalField("الاستحقاق السنوي (عارضة)", max_digits=8, decimal_places=2, default=6)
@@ -1704,6 +1706,10 @@ class LeavePolicy(models.Model):
     class Meta:
         verbose_name = "سياسة إجازات"
         verbose_name_plural = "سياسات الإجازات"
+        ordering = ("-effective_from",)
+        constraints = [
+            models.UniqueConstraint(fields=("company", "effective_from"), name="uq_leave_policy_version"),
+        ]
 
     def __str__(self):
         return f"سياسة إجازات {self.company.name}"

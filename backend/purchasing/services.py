@@ -3835,7 +3835,7 @@ def _reverse_payment_advance(advance, *, user=None):
     return advance
 
 
-def reverse_supplier_payment(payment: SupplierPayment, user=None) -> SupplierPayment:
+def reverse_supplier_payment(payment: SupplierPayment, user=None, entry_date=None) -> SupplierPayment:
     """عكس مترابط لدفعة مورّد: الأصل محفوظ، وقيد العكس يلغي القيد
     وحركة الخزينة (reverse_journal يردّ رصيد الخزينة التشغيلي)،
     فتعود المستحقات والتخصيصات كما كانت لأن كل حسابات المستحق
@@ -3886,7 +3886,7 @@ def reverse_supplier_payment(payment: SupplierPayment, user=None) -> SupplierPay
             raise ValueError(
                 f"السلفة {advance.number} المولودة من هذه الدفعة مستخدمة — اعكس استهلاكها أولًا ثم اعكس الدفعة."
             )
-    reversal = reverse_journal(entry, created_by=user)
+    reversal = reverse_journal(entry, created_by=user, entry_date=entry_date)
     from currency.services import reverse_settled_unrealized_fx
 
     reverse_settled_unrealized_fx(entry, reversal, user=user)

@@ -3956,13 +3956,22 @@ def disburse_loan(
 
 
 # ------------------------------------------------------- رصيد الإجازات ونهاية الخدمة
-def leave_policy_for(company):
-    """سياسة الإجازات للشركة (تُنشأ بالافتراضيات عند الحاجة)."""
+def leave_policy_for(company, on_date=None):
+    """إصدار سياسة الإجازات الساري في تاريخ (أو الإصدار الحالي بلا تاريخ).
+
+    التعديل ينشئ إصدارًا جديدًا بتاريخ سريانه، فيبقى الماضي محسوبًا بالقواعد
+    التي كانت سارية وقتها. النداء بلا تاريخ يُرجع الإصدار الساري اليوم — نفس
+    سلوك ما قبل الإصدارات للشركة ذات الإصدار الواحد.
+    """
     from .models import LeavePolicy
 
     # الترحيل مطفأ افتراضيًا، ويبدأ من سنة إنشاء السياسة عند تفعيله —
     # لا لفّ من سنة تعيين الموظفين القدامى (M-057).
-    defaults = {"carryover_max_days": Decimal("0"), "carryover_start_year": clock_today().year}
+    defaults = {
+        "carryover_max_days": Decimal("0"),
+        "carryover_start_year": clock_today().year,
+        "effective_from": _leave_policy_start_date(company),
+    }
     if getattr(company, "country", "") == "SA":
         # HR-12: نظام العمل السعودي م109 — ٢١ يومًا، وتصبح ٣٠ بعد خمس
         # سنوات خدمة بلا شرط سن. افتراضيات النموذج مصرية (١٠ سنوات أو
@@ -3975,8 +3984,59 @@ def leave_policy_for(company):
                 "long_service_annual_days": Decimal("30"),
             }
         )
-    policy, _ = LeavePolicy.objects.get_or_create(company=company, defaults=defaults)
+    policies = LeavePolicy.objects.filter(company=company)
+    if on_date is None:
+        on_date = clock_today()
+    if isinstance(on_date, str):
+        on_date = date.fromisoformat(on_date)
+    policy = policies.filter(effective_from__lte=on_date).order_by("-effective_from", "-id").first()
+    if policy is not None:
+        return policy
+    # تاريخ قبل أول إصدار: نرجع أقدم إصدار مسجل، وإلا ننشئ الأول.
+    policy = policies.order_by("effective_from", "id").first()
+    if policy is not None:
+        return policy
+    policy, _ = LeavePolicy.objects.get_or_create(
+        company=company, effective_from=defaults["effective_from"], defaults=defaults
+    )
     return policy
+
+
+def leave_policy_versions(company):
+    """كل إصدارات سياسة الإجازات للشركة مرتبة بتاريخ السريان."""
+    from .models import LeavePolicy
+
+    return list(LeavePolicy.objects.filter(company=company).order_by("effective_from", "id"))
+
+
+def policy_version_at(versions, day):
+    """الإصدار الساري في يوم من قائمة إصدارات مرتبة (أو أقدمها)."""
+    chosen = None
+    for version in versions:
+        if version.effective_from <= day:
+            chosen = version
+        else:
+            break
+    return chosen or (versions[0] if versions else None)
+
+
+def _leave_policy_start_date(company):
+    """تاريخ بداية أول إصدار لسياسة شركة جديدة.
+
+    أول سنة مالية لها إن وُجدت (الرصيد يُحسب من بداية عمل الشركة)، وإلا
+    تاريخ إنشاء الشركة، وإلا اليوم — لا تاريخ ثابت يسبق عمر البرنامج.
+    """
+    from core.models import FiscalYear
+
+    fiscal = (
+        FiscalYear.objects.filter(company=company).order_by("start_date").values_list("start_date", flat=True).first()
+    )
+    if fiscal:
+        return fiscal
+    created = getattr(company, "created_at", None)
+    if created is not None:
+        return created.date() if hasattr(created, "date") else created
+    return clock_today()
 
 
 # نافذة «عمل جمعة» الواحدة: سجل واحد في آخر 365 يومًا يكفي.
@@ -4200,7 +4260,9 @@ def leave_balance(employee, year=None, as_of_date=None):
         as_of_date = date.fromisoformat(as_of_date)
     if as_of_date is not None:
         period_end = min(period_end, as_of_date)
-    policy = leave_policy_for(employee.company)
+    # الإصدار الساري خلال السنة المحسوبة، لا إصدار اليوم: سنة ٢٠٢٦
+    # تُقرأ بسياسة ٢٠٢٦ ولو تغيرت في ٢٠٢٧.
+    policy = leave_policy_for(employee.company, on_date=period_end)
     result = {}
     # M-053: الاستحقاق السنوي يتصاعد مع الخدمة (٢١ ← ٣٠ بعد عشر سنوات أو
     # بلوغ الخمسين)، فلا يُقرأ من السياسة مباشرة. المرضية والعارضة ثابتتان.
@@ -4241,7 +4303,7 @@ def sick_leave_pay_split(employee, period_start, period_end, policy=None):
 
     يرجع عدد أيام كل شريحة والنسب؛ صفر في أيام الشريحة = الشريحة غير مفعّلة.
     """
-    policy = policy or leave_policy_for(employee.company)
+    policy = policy or leave_policy_for(employee.company, on_date=period_start)
     first_days = Decimal(str(getattr(policy, "sick_paid_days_first", 90) or 0))
     second_days = Decimal(str(getattr(policy, "sick_paid_days_second", 90) or 0))
     first_rate = Decimal(str(getattr(policy, "sick_first_rate", 75) or 0)) / Decimal("100")
@@ -4351,7 +4413,9 @@ def accumulated_annual_leave(employee, end_date=None) -> Decimal:
     end_date = end_date or clock_today()
     if isinstance(end_date, str):
         end_date = date.fromisoformat(end_date)
-    policy = leave_policy_for(employee.company)
+    versions = leave_policy_versions(employee.company)
+    if not versions:
+        versions = [leave_policy_for(employee.company)]
     hire = employee.hire_date
     if isinstance(hire, str):
         hire = date.fromisoformat(hire)
@@ -4373,9 +4437,20 @@ def accumulated_annual_leave(employee, end_date=None) -> Decimal:
         if segment_end < cursor:
             break
         span_days = (span_end - span_start).days + 1
-        served_days = (segment_end - cursor).days + 1
-        entitlement = annual_entitlement_days(employee, policy, cursor, segment_end)
-        entitled += entitlement * Decimal(served_days) / Decimal(span_days)
+        # كل إصدار سياسة يسري من تاريخه: مقطع الخدمة يتقسم عند تواريخ
+        # الإصدارات، فالاستحقاق المتراكم عن سنة ماضية يُقيَّم بقواعدها
+        # وحدها ولا يقفز لما ترفع الشركة الاستحقاق لاحقًا.
+        entitled_segment = Decimal("0")
+        sub_cursor = cursor
+        while sub_cursor <= segment_end:
+            version = policy_version_at(versions, sub_cursor)
+            later = [item.effective_from for item in versions if item.effective_from > sub_cursor]
+            sub_end = min(segment_end, min(later) - one_day) if later else segment_end
+            rate = annual_entitlement_days(employee, version, sub_cursor, sub_end)
+            sub_days = Decimal((sub_end - sub_cursor).days + 1)
+            entitled_segment += rate * sub_days
+            sub_cursor = sub_end + one_day
+        entitled += entitled_segment / Decimal(span_days)
         cursor = segment_end + one_day
     used = _approved_leave_days(employee, "annual", hire, end_date)
     return max(Decimal("0"), entitled - used).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
@@ -5393,7 +5468,7 @@ def leave_provision_target(employee, as_of=None):
     # فلاج القص على السياسة: ما يُدفع فعلًا في التسوية هو المتاح بعد سقف
     # الترحيل، لا الاستحقاق الكامل. المخصص الذي يتجاهله يُظهر التزامًا
     # أكبر من المدفوع (فرق دائم على 2120 لا يُغلق).
-    policy = leave_policy_for(employee.company)
+    policy = leave_policy_for(employee.company, on_date=as_of)
     if getattr(policy, "cap_applies_to_settlement", False) and days > 0:
         available = Decimal(str(leave_balance(employee, as_of.year)["balances"]["annual"]["remaining"]))
         days = min(days, max(available, Decimal("0")))
@@ -5535,7 +5610,7 @@ def eos_settlement_snapshot(employee, *, termination_date, reason, unused_leave_
     # (الاستحقاق الكامل). الرقمان مقصودان أن يختلفا؛ عرضهما معًا يمنع
     # المفاجأة عند التسوية. والحقل الاختياري على السياسة يسمح لعميل في
     # بلد يسمح بذلك بتطبيق السقف على المستحق — افتراضيًا مقفول.
-    policy = leave_policy_for(employee.company)
+    policy = leave_policy_for(employee.company, on_date=termination_date)
     available_leave_days = Decimal(
         str(leave_balance(employee, termination_date.year)["balances"]["annual"]["remaining"])
     )

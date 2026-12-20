@@ -1364,6 +1364,7 @@ class LeavePolicySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
         fields = [
             "id",
             "company",
+            "effective_from",
             "annual_days",
             "sick_days",
             "emergency_days",
@@ -1383,7 +1384,7 @@ class LeavePolicySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
             "sick_paid_days_second",
             "sick_second_rate",
         ]
-        read_only_fields = ["company"]
+        read_only_fields = ["company", "effective_from"]
 
     def validate(self, attrs):
         attrs = super().validate(attrs)

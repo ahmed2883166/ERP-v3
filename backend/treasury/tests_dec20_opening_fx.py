@@ -88,3 +88,54 @@ class OpeningFxTests(TestCase):
         self.assertEqual(Decimal(row["book_value"]), Decimal("50000.00"))
         self.assertEqual(Decimal(row["difference"]), Decimal("5000.00"))
         self.assertEqual(Decimal(row["unrevalued_base"]), Decimal("0.00"), "الافتتاحي لم يبقَ خارج إعادة التقييم")
+
+    def test_base_only_opening_derives_fc_from_opening_date_rate(self):
+        """افتتاحي أُدخل بالمبلغ الأساسي وحده: يُشتق الأجنبي من سعر تاريخه."""
+        from currency.models import ExchangeRate
+
+        ExchangeRate.objects.create(company=self.company, currency=self.usd, rate_date=self.today, rate=Decimal("27"))
+        account = self._account(currency=self.usd, opening="4050")
+
+        entry = post_treasury_opening(account, user=None, entry_date=self.today)
+
+        self.assertIsNotNone(entry, "حالة مشروعة: المستخدم يعرف المبلغ الأساسي فقط")
+        account.refresh_from_db()
+        self.assertEqual(account.opening_amount_fc, Decimal("150.00"))
+        self.assertEqual(account.opening_rate, Decimal("27.000000"))
+        summary = unrealized_fx_summary(self.company, self.today, rate_by_currency={self.usd.pk: Decimal("30")})
+        row = next(r for r in summary["rows"] if r["treasury_account_id"] == account.pk)
+        self.assertEqual(row["fc_balance"], "150.00")
+        self.assertEqual(Decimal(row["difference"]), Decimal("450.00"), "١٥٠ × (٣٠ − ٢٧)")
+
+    def test_derived_opening_keeps_user_amount_with_rate_15_7(self):
+        """سعر ١٥٫٧: التقريب لا يرفض رقم المستخدم (٤٬٠٥٠ تفضل ٤٬٠٥٠)."""
+        from currency.models import ExchangeRate
+
+        ExchangeRate.objects.create(company=self.company, currency=self.usd, rate_date=self.today, rate=Decimal("15.7"))
+        account = self._account(currency=self.usd, opening="4050")
+
+        entry = post_treasury_opening(account, user=None, entry_date=self.today)
+
+        self.assertIsNotNone(entry)
+        account.refresh_from_db()
+        self.assertEqual(account.opening_balance, Decimal("4050.00"), "رقم المستخدم زي ما كتبه")
+        self.assertEqual(account.opening_amount_fc, Decimal("257.96"))
+        self.assertEqual(account.opening_rate, Decimal("15.700000"))
+
+    def test_derived_opening_with_non_terminating_rate(self):
+        from currency.models import ExchangeRate
+
+        ExchangeRate.objects.create(company=self.company, currency=self.usd, rate_date=self.today, rate=Decimal("15.73"))
+        account = self._account(currency=self.usd, opening="4050")
+
+        post_treasury_opening(account, user=None, entry_date=self.today)
+
+        account.refresh_from_db()
+        self.assertEqual(account.opening_balance, Decimal("4050.00"))
+        self.assertEqual(account.opening_amount_fc, Decimal("257.47"))
+
+    def test_manual_values_keep_the_strict_cent_guard(self):
+        """القيم المكتوبة بإيد: الحارس القديم (قرش) زي ما هو."""
+        account = self._account(currency=self.usd, opening="4050", fc="257.96", rate="15.7")
+        with self.assertRaisesMessage(ValidationError, "لا يساوي"):
+            post_treasury_opening(account, user=None, entry_date=self.today)

@@ -227,10 +227,13 @@ def _origin_weights(company, cash_codes, section_of, date_to, branch=None):
     وحده: أصل الالتزام هو الحاكم — شراء أصل ثابت آجل (مدين 1400
     دائن 2000) ثم السداد تدفق استثماري، وشراء مخزون آجل تشغيلي.
     لذلك تُبنى «شرائح أصل» FIFO لكل حساب مقابل تشغيلي: شريحة عند
-    نشأة الرصيد (دائن التزام/مدين أصل في قيد بلا نقدية) مصنفة
-    بنسبة مقابلات قيد النشأة، وتُستهلك عند التسوية (نقدية أو غيرها)
-    بترتيب النشأة. ما لا شريحة له (رصيد افتتاحي مثلًا) يبقى تشغيليًا.
-    يعيد {(entry_id, code): {section: amount}} لسطور التسوية النقدية.
+    نشأة الرصيد (دائن التزام/مدين أصل — في قيد بلا نقدية أو في قيد
+    فيه نقدية جزئية، فيُبنى الجزء الآجل شريحةً كذلك) مصنفة بنسبة
+    مقابلات قيد النشأة، وتُستهلك عند التسوية (نقدية أو غيرها) بترتيب
+    النشأة. ما لا شريحة له (رصيد افتتاحي مثلًا) يبقى تشغيليًا.
+    يعيد {(entry_id, code): {section: amount}} لسطور المقابل النقدية:
+    سطر التسوية بقسم أصل الرصيد، وسطر النشأة نفسها بأوزان مقابلها
+    (شراء أصل ثابت 40,000 نقدًا و60,000 آجل: النشأة استثمارية).
     """
     from collections import deque
 
@@ -262,10 +265,15 @@ def _origin_weights(company, cash_codes, section_of, date_to, branch=None):
             if kind not in ("liability", "asset"):
                 continue
             debit, credit = Decimal(line["debit"]), Decimal(line["credit"])
-            # نشأة: دائن التزام أو مدين أصل، في قيد بلا نقدية.
+            # نشأة: دائن التزام أو مدين أصل — ولو كان في القيد نقدية.
+            # شراء أصل ثابت 100,000 = 40,000 نقدًا + 60,000 آجل: بلا شريحة
+            # للمبلغ الآجل (كان الشرط `not has_cash`) يُسجَّل الالتزام نفسه
+            # تدفقًا تشغيليًا +60,000 في قيد الشراء، ثم يُسجَّل سداده
+            # تشغيليًا −60,000، فتطلع الاستثمارية −100,000 مرة واحدة
+            # والتشغيلية تتلوث بمبلغ ليس تدفقًا تشغيليًا.
             created = credit if kind == "liability" else debit
             settled = debit if kind == "liability" else credit
-            if created > 0 and not has_cash:
+            if created > 0:
                 # مقابلات النشأة: الطرف الآخر من القيد عدا النقدية والحساب نفسه.
                 others = [l for l in entry_lines if l["account__code"] not in cash_codes and l["account__code"] != code]
                 weights = defaultdict(Decimal)
@@ -282,10 +290,16 @@ def _origin_weights(company, cash_codes, section_of, date_to, branch=None):
                         weights[section] += amount
                 total = sum(weights.values(), Decimal("0"))
                 if total <= 0:
-                    lots[code].append(["operating", created])
-                else:
+                    weights = defaultdict(Decimal, {"operating": created})
+                    total = created
+                for section, weight in weights.items():
+                    lots[code].append([section, created * weight / total])
+                if has_cash:
+                    # في قيد بنقدية يُصنَّف سطر النشأة نفسه بأوزان مقابلها،
+                    # فلا يظهر تدفق تشغيلي مقابل نشأة التزام شراء أصل.
+                    merged = result.setdefault((entry_id, code), defaultdict(Decimal))
                     for section, weight in weights.items():
-                        lots[code].append([section, created * weight / total])
+                        merged[section] += created * weight / total
             if settled > 0:
                 remaining = settled
                 consumed = defaultdict(Decimal)
@@ -3579,6 +3593,8 @@ def cash_flow(company, date_from, date_to, branch=None):
     - تسوية رصيد قائم (سداد موردين/تحصيل عملاء) تُصنَّف بأصل
       الرصيد لا بحساب التسوية: سداد ثمن أصل ثابت اشُتري آجلًا
       استثماري، وسداد ثمن مخزون آجل تشغيلي (شرائح أصل FIFO).
+      وشراء بجزء نقدي وجزء آجل: الجزء الآجل شريحة استثمارية، فلا
+      يظهر تدفق تشغيلي مقابل نشأة التزام شراء أصل، وسداده استثماري.
     - ما عداهما → تشغيلية (تحصيل عملاء، سداد موردين، رواتب...).
     قيد مختلط (نقدية مقابل أصل ثابت + إيراد مثلًا) يُقسَّم بين القسمين
     بنسبة المقابلات لا يُصنَّف كتدفق واحد. قيد تحويل بين حسابي نقدية
@@ -6991,6 +7007,31 @@ def _cfi_other_operating(company, claimed, parents):
     return assets, liabilities
 
 
+def _cfi_period_movement(company, date_from, date_to, codes, branch=None):
+    """(مدين، دائن) لحركة الفترة على أكواد — **بلا قيود الإقفال**.
+
+    التسويات غير النقدية كانت تُحسب **فرق رصيدين تراكميين**، وقيد الإقفال
+    (٣١ ديسمبر) يصفّر حسابات المصروف والإيراد، فالتغير عبر سنة مقفولة صفر
+    مهما كان الإهلاك — فتسوية الإهلاك تطلع صفرًا والقائمة لا تتطابق.
+    الحركة داخل الفترة مع استبعاد قيود الإقفال تُعطي المصروف المحمَّل فعلًا.
+    """
+    if not codes:
+        return ZERO, ZERO
+    lines = (
+        effective_journal_lines(company)
+        .filter(
+            entry__entry_date__gte=date_from,
+            entry__entry_date__lte=date_to,
+            account__code__in=list(codes),
+        )
+        .exclude(entry__source_type="closing")
+    )
+    if branch is not None:
+        lines = lines.filter(branch_line_q(branch))
+    totals = lines.aggregate(debit=Sum("debit"), credit=Sum("credit"))
+    return totals["debit"] or ZERO, totals["credit"] or ZERO
+
+
 def cash_flow_indirect(company, date_from, date_to, branch=None):
     """قائمة التدفقات النقدية بالطريقة غير المباشرة لنفس الفترة.
 
@@ -7025,8 +7066,12 @@ def cash_flow_indirect(company, date_from, date_to, branch=None):
         revenue_roots = tuple(revenue_codes) + tuple(sorted(asset_accounts.get(revenue_key, ())))
         expense_codes = _codes(expense_roots)
         revenue_codes = _codes(revenue_roots)
-        expense_part = _cfi_sum(closing_index, expense_codes) - _cfi_sum(opening_index, expense_codes)
-        revenue_part = _cfi_sum(closing_index, revenue_codes) - _cfi_sum(opening_index, revenue_codes)
+        # الحركة داخل الفترة بلا قيود الإقفال — لا فرق رصيدين تراكميين
+        # (بند #١: الإقفال يصفّر المصروف فتطلع التسوية صفرًا في كل سنة مقفلة).
+        expense_debit, expense_credit = _cfi_period_movement(company, date_from, date_to, expense_codes, branch=branch)
+        revenue_debit, revenue_credit = _cfi_period_movement(company, date_from, date_to, revenue_codes, branch=branch)
+        expense_part = expense_debit - expense_credit
+        revenue_part = revenue_credit - revenue_debit
         # مصروف غير نقدي يُضاف للربح، وإيراد غير نقدي يُخصم منه.
         amount = (expense_part - revenue_part).quantize(CENT, rounding=ROUND_HALF_UP)
         adjustments.append({"key": key, "label": label, "amount": _money(amount)})

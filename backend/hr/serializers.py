@@ -1366,12 +1366,24 @@ class LeavePolicySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
             "carryover_max_days",
             "carryover_start_year",
             "cap_applies_to_settlement",
+            # HR-19أ: شرائح أجر الإجازة المرضية (٧٥٪ / ٨٥٪ / بلا أجر).
+            "sick_paid_days_first",
+            "sick_first_rate",
+            "sick_paid_days_second",
+            "sick_second_rate",
         ]
         read_only_fields = ["company"]
 
     def validate(self, attrs):
         attrs = super().validate(attrs)
-        for field in ("annual_days", "sick_days", "emergency_days", "long_service_annual_days"):
+        for field in (
+            "annual_days",
+            "sick_days",
+            "emergency_days",
+            "long_service_annual_days",
+            "sick_first_rate",
+            "sick_second_rate",
+        ):
             value = attrs.get(field, getattr(self.instance, field, None))
             if value is not None and value < 0:
                 raise serializers.ValidationError({field: "أيام الإجازة في السياسة لا يمكن أن تكون سالبة."})

@@ -177,8 +177,11 @@ class ShipmentCostSerializer(serializers.ModelSerializer):
         _assert_shipment_branch(self, shipment)
         if shipment.received_at is not None:
             raise serializers.ValidationError("تكاليف شحنة مستلمة لا تُعدّل — صحّح بتسوية مخزون.")
-        if shipment.status != Shipment.Status.DRAFT:
-            raise serializers.ValidationError("بنود التكلفة تُعدّل في المسودة فقط.")
+        # FT-FT7: فواتير الشحن والجمارك تصل أثناء الشحن وقبل الاستلام، فقفل
+        # بنود التكلفة على المسودة كان يمنع إدخالها في وقتها. القفل عند
+        # الاستلام (التكلفة الواقعة تُثبَّت فيه) أو عند الإلغاء/الإقفال.
+        if shipment.status in (Shipment.Status.CANCELLED, Shipment.Status.CLOSED):
+            raise serializers.ValidationError("شحنة ملغاة أو مقفولة: لا تُعدّل بنود تكلفتها.")
         return attrs
 
 

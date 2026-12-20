@@ -196,6 +196,14 @@ def receive_shipment(
         _require_branch_scope(branch_scope, shipment, "الشحنة")
         if shipment.status == Shipment.Status.CANCELLED:
             raise ValueError("الشحنة ملغاة — لا يمكن استلامها.")
+        # FT-FT5: مسار الاستلام مسار استيراد (ذمة مورّد أجنبي 2000 والتكلفة
+        # الواقعة داخل المخزون). شحنة تصدير كانت تُستلم وتُسدد بالمسار نفسه
+        # بلا أي فحص اتجاه، فتخرج أرقام مخزون وذمم لا تخص التصدير.
+        if shipment.direction != Shipment.Direction.IMPORT:
+            raise ValueError(
+                "شحنة تصدير: الاستلام والتكلفة الواقعة مسار استيراد (ذمة مورّد أجنبي). "
+                "لا تُستلم شحنة تصدير كاستيراد — مسار التصدير مستقل ولم يُضف بعد."
+            )
         if shipment.received_at is not None:
             raise ValueError("هذه الشحنة استُلمت بالفعل — لا استلام ثانٍ لنفس الشحنة.")
         if shipment.status not in {Shipment.Status.ARRIVED, Shipment.Status.CLEARED}:
@@ -997,6 +1005,10 @@ def settle_foreign_supplier(
     with transaction.atomic():
         shipment = _locked_shipment(shipment_id, company)
         _require_branch_scope(branch_scope, shipment, "الشحنة")
+        # FT-FT5: السداد يقفل ذمة المورّد الأجنبي التي يفتحها الاستلام —
+        # شحنة تصدير لا ذمة مورّد لها في هذا المسار.
+        if shipment.direction != Shipment.Direction.IMPORT:
+            raise ValueError("شحنة تصدير: سداد المورّد الأجنبي مسار استيراد — لا سداد لشحنة تصدير.")
         if shipment.received_at is None:
             raise ValueError("لا سداد قبل استلام الشحنة — الذمة تُثبت عند الاستلام.")
         if treasury_account.company_id != company.pk:

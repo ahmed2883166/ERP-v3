@@ -1689,6 +1689,17 @@ class LeavePolicy(models.Model):
         default=50,
         help_text="بلوغ هذا السن يرفع الاستحقاق السنوي أيضًا. صفر = بلا تصاعد بالسن.",
     )
+    # HR-19أ (قرار ٢٠ ديسمبر ٢٠٢٦): أجر الإجازة المرضية — قانون العمل
+    # المصري: ٧٥٪ لأول ٩٠ يومًا، و٨٥٪ للـ٩٠ التالية، وبعدها بلا أجر.
+    # إعداد على مستوى الشركة (قابل للتغيير)؛ صفر في الأيام = بلا سقف للشريحة.
+    sick_paid_days_first = models.PositiveSmallIntegerField("أيام المرضية بأجر الشريحة الأولى", default=90)
+    sick_first_rate = models.DecimalField(
+        "نسبة أجر الشريحة الأولى (٪)", max_digits=5, decimal_places=2, default=Decimal("75")
+    )
+    sick_paid_days_second = models.PositiveSmallIntegerField("أيام المرضية بأجر الشريحة الثانية", default=90)
+    sick_second_rate = models.DecimalField(
+        "نسبة أجر الشريحة الثانية (٪)", max_digits=5, decimal_places=2, default=Decimal("85")
+    )
 
     class Meta:
         verbose_name = "سياسة إجازات"

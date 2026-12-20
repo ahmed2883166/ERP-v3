@@ -15,7 +15,7 @@ from decimal import Decimal, ROUND_HALF_UP
 
 from django.db.models import Sum
 
-from accounting.services import effective_journal_lines
+from accounting.services import effective_journal_lines, trial_balance
 
 # أقسام التقرير: كل سطر يُنسب إلى قسم بطبيعة حسابه.
 SECTIONS = ("expense", "revenue", "asset", "liability", "equity")
@@ -37,7 +37,7 @@ def _natural_net(kind: str, debit: Decimal, credit: Decimal) -> Decimal:
     return _to_cents(net)
 
 
-def _build_row(code, name, kind, budget, actual, has_budget):
+def _build_row(code, name, kind, budget, actual, has_budget, closing_balance=None):
     """سطر تقرير واحد: مخطط، فعلي، انحراف، وعلامتا التجاوز والانحراف غير الملائم.
 
     `overrun` حرفيًا: الفعلي أكبر من المخطط (يتجاوز السقف) — صحيح للمصروف،
@@ -46,12 +46,22 @@ def _build_row(code, name, kind, budget, actual, has_budget):
     وإلا ظهر كل حساب بصرف بلا موازنة «متجاوزًا» موازنة صفرية لم يعتمدها أحد.
     `unfavorable` هو الانحراف في الاتجاه السيئ حسب طبيعة الحساب، وهو ما
     يُبرَز في الواجهة.
+
+    **حسابات الميزانية (أصل/خصم/حقوق ملكية):** المقياس هو **الرصيد الختامي**
+    مقابل المخطط — الموازنة عليها سقف رصيد مستهدف، لا حركة. لو قيس التجاوز
+    بالحركة لظهر شراء أصل 80,000 مقابل موازنة 50,000 «تجاوزًا» والرصيد 100,000
+    تحت السقف. الحركة تبقى في `actual` كعمود مساعد، والانحراف/التجاوز/الانحراف
+    السيئ تُحسب من `closing_balance`. أما الإيراد/المصروف فالحركة هي المقياس
+    بطبيعتها (`closing_balance = null`).
     """
-    variance = _to_cents(actual - budget)
+    is_balance_sheet = kind in ("asset", "liability", "equity")
+    # أساس المقارنة: الرصيد الختامي لحسابات الميزانية، والحركة لحسابات الأداء.
+    basis = closing_balance if is_balance_sheet and closing_balance is not None else actual
+    variance = _to_cents(basis - budget)
     if kind in BAD_WHEN_ABOVE:
-        unfavorable = has_budget and actual > budget
+        unfavorable = has_budget and basis > budget
     else:
-        unfavorable = has_budget and budget > 0 and actual < budget
+        unfavorable = has_budget and budget > 0 and basis < budget
     return {
         "account_code": code,
         "account_name": name,
@@ -60,9 +70,16 @@ def _build_row(code, name, kind, budget, actual, has_budget):
         "has_budget": has_budget,
         "budgeted": str(budget),
         "actual": str(actual),
+        # حسابات الميزانية: الفعلي **حركة الفترة** لا رصيدًا، فتُعلَن طبيعته
+        # ويُعرض الرصيد الختامي بجانبه. بلا هذا البيان يُقرأ شراء أصل 80,000
+        # «فعليًا» مقابل موازنة رصيد 50,000 كتجاوز +30,000.
+        "basis_ar": "حركة الفترة (بلا الافتتاحي)" if is_balance_sheet else "حركة الفترة (إيراد/مصروف)",
+        "closing_balance": None if closing_balance is None else str(closing_balance),
+        # أساس الانحراف معلن: الرصيد الختامي لحسابات الميزانية، والحركة للأداء.
+        "variance_basis_ar": "الرصيد الختامي" if is_balance_sheet else "حركة الفترة",
         "variance": str(variance),
         "variance_pct": (str(_to_cents(variance / budget * Decimal("100"))) if budget != 0 else None),
-        "overrun": has_budget and actual > budget,
+        "overrun": has_budget and basis > budget,
         "unfavorable": unfavorable,
     }
 
@@ -140,17 +157,6 @@ def budget_vs_actual(company, fiscal_year, up_to_month=None, branch=None) -> dic
     unbranched_qs = None
     if branch is None:
         unbranched_qs = period_qs.filter(branch__isnull=True, entry__branch__isnull=True)
-    actual_rows = {
-        row["account__code"]: row
-        for row in (
-            period_qs
-            # قيود الإقفال تصفّر الإيراد/المصروف إلى حقوق الملكية؛
-            # إدخالها في الفعلي يلغي أداء السنة، فتُستبعد (وعكسها يرث نوعها).
-            .exclude(entry__source_type="closing")
-            .values("account__code", "account__name_ar", "account__kind")
-            .annotate(debit=Sum("debit"), credit=Sum("credit"))
-        )
-    }
     # حساب الأداء (مصروف/إيراد) يقاس بحركة السنة لا برصيده الافتتاحي: قيد
     # افتتاحي على حساب مصروف/إيراد ليس أداءً، وإدخاله يفسد المقارنة (موازنة
     # ٥٠٠٬٠٠٠ وافتتاحي ٢٬٠٠٠٬٠٠٠ يظهر تجاوزًا وهميًا). أما حساب الميزانية
@@ -181,6 +187,15 @@ def budget_vs_actual(company, fiscal_year, up_to_month=None, branch=None) -> dic
             return Decimal("0.00")
         return _natural_net(row["account__kind"], row["debit"], row["credit"])
 
+    # أرصدة آخر الفترة لحسابات الميزانية: الحركة وحدها لا تقول رصيدًا،
+    # وموازنة حساب أصول تُقرأ كهدف رصيد.
+    closing_balances = {}
+    for balance_row in trial_balance(company, date_to=end, branch=branch)["rows"]:
+        net = Decimal(balance_row["debit"] or "0") - Decimal(balance_row["credit"] or "0")
+        if balance_row["kind"] in ("liability", "equity"):
+            net = -net
+        closing_balances[balance_row["code"]] = _to_cents(net)
+
     rows = []
     totals = _totals()
     budgeted_codes = set()
@@ -188,13 +203,31 @@ def budget_vs_actual(company, fiscal_year, up_to_month=None, branch=None) -> dic
         code = row["account__code"]
         budgeted_codes.add(code)
         budget = _to_cents(row["amount"] or Decimal("0"))
-        actual_row = (movement_rows if row["account__kind"] in ("expense", "revenue") else actual_rows).get(code)
+        # الحركة لكل الأنواع: الافتتاحي رصيد بداية لا حركة، ويدخل في
+        # `closing_balance` لا في `actual`. حسابات الميزانية تُقاس في
+        # الانحراف بالرصيد الختامي، والحركة عمود مساعد.
+        actual_row = movement_rows.get(code)
         actual = (
             _natural_net(actual_row["account__kind"], actual_row["debit"], actual_row["credit"])
             if actual_row
             else Decimal("0.00")
         )
-        built = _build_row(code, row["account__name_ar"], row["account__kind"], budget, actual, True)
+        kind = row["account__kind"]
+        closing = closing_balances.get(code)
+        if kind in ("asset", "liability", "equity") and closing is None:
+            # رصيد صفري: `trial_balance` لا يُرجع سطرًا لحساب صافي حركته صفر،
+            # وغيابه يعني رصيدًا صفرًا لا «بلا رصيد». بلا هذا السطر يرجع
+            # الأساس للحركة فيظهر تجاوز وهمي على رصيد صفر.
+            closing = Decimal("0.00")
+        built = _build_row(
+            code,
+            row["account__name_ar"],
+            kind,
+            budget,
+            actual,
+            True,
+            closing_balance=closing,
+        )
         built["unbranched"] = str(_unbranched_of(code, row["account__kind"]))
         rows.append(built)
 
@@ -258,6 +291,10 @@ def budget_vs_actual(company, fiscal_year, up_to_month=None, branch=None) -> dic
             "دون مقارنة موازنة، لأن مقارنتها بموازنة الشركة كلها مضللة."
             if not comparable
             else ""
+        ),
+        "balance_sheet_actual_note_ar": (
+            "فعلي حسابات الميزانية (أصل/خصم/حقوق ملكية) حركة الفترة — إضافات أو تسديد — لا رصيد ختامي؛ "
+            "الرصيد الختامي في عمود «الرصيد الختامي»."
         ),
         "unbranched_totals": _unbranched_totals(rows),
         "unbranched_note_ar": (

@@ -10,7 +10,7 @@ from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_HALF_UP
 from django.db import transaction
 from django.db.models import F, Q, Sum
 
-from accounting.models import ChartOfAccount
+from accounting.models import ChartOfAccount, JournalLine
 from accounting.services import (
     linked_account,
     _check_period_open,
@@ -411,11 +411,48 @@ def certificate_paid_total(certificate: SubcontractorCertificate) -> Decimal:
 
 
 def subcontractor_outstanding(company, contract: SubcontractorContract) -> Decimal:
-    """المستحق لعقد مقاول باطن = قيمة العقد − المعتمَد (شهادات معتمَدة
-    + مدفوعات بلا شهادة). الدفعات المرتبطة بشهادة جزء من الشهادة
-    نفسها فلا تُحسب مرتين."""
+    """**المتبقي التعاقدي** لعقد مقاول باطن = قيمة العقد − المعتمَد (شهادات
+    معتمَدة + مدفوعات بلا شهادة). الدفعات المرتبطة بشهادة جزء من الشهادة
+    نفسها فلا تُحسب مرتين.
+
+    ملاحظة: هذا رقم تعاقدي (سقف ما يمكن اعتماده) وليس مستحقًا دفتريًا —
+    للمستحق الدفتري استخدم `subcontractor_ledger_outstanding`. الرقمان
+    يختلفان بقيمة المحجوز والخصم من المنبع (يُخصمان من ذمة المورد عند
+    الاعتماد)، وبالضريبة المستحقة له.
+    """
     certified = approved_certificates_total(contract) + _unlinked_payments_total(contract)
     return _money(contract.amount - certified)
+
+
+def subcontractor_ledger_outstanding(company, contract: SubcontractorContract) -> Decimal:
+    """المستحق الدفتري لعقد مقاول باطن = رصيد حساب الموردين على قيوده.
+
+    يُجمع من قيود الشهادات وقيود دفعاته (المدين يسدّد الذمة)، ويُدخل مع كل
+    قيد قيدُ عكسه إن وُجد فيتلاشى الزوج وحده — فلا يحتاج فحص حالة المستند.
+
+    الفرق عن `subcontractor_outstanding` مقصود: عقد ١٠٠٬٠٠٠ بشهادة ٣٠٬٠٠٠
+    ومحجوز ١٠٪ متبقيه التعاقدي ٧٠٬٠٠٠، ومستحقه الدفتري ٢٧٬٠٠٠ لأن الاعتماد
+    يقيّد 2000 بالصافي بعد المحجوز والخصم من المنبع.
+    """
+    payable = _accounts(company)["payable"]
+    certificate_entries = list(
+        SubcontractorCertificate.objects.filter(contract=contract, journal_entry__isnull=False).values_list(
+            "journal_entry_id", flat=True
+        )
+    )
+    payment_entries = list(
+        SubcontractorPayment.objects.filter(
+            contract=contract, treasury_transaction__journal_entry__isnull=False
+        ).values_list("treasury_transaction__journal_entry_id", flat=True)
+    )
+    entry_ids = certificate_entries + payment_entries
+    if not entry_ids:
+        return _money(Decimal("0"))
+    totals = JournalLine.objects.filter(
+        Q(entry_id__in=entry_ids) | Q(entry__reversal_of_id__in=entry_ids),
+        account=payable,
+    ).aggregate(debit=Sum("debit"), credit=Sum("credit"))
+    return _money((totals["credit"] or Decimal("0")) - (totals["debit"] or Decimal("0")))
 
 
 @transaction.atomic
@@ -663,6 +700,28 @@ def approve_subcontractor_certificate(
     return certificate
 
 
+def lock_contract_then_certificate(certificate_id, *, company) -> SubcontractorCertificate:
+    """قاعدة ترتيب الأقفال الوحيدة لمستندات مقاولي الباطن: العقد قبل الشهادة.
+
+    المسارات التي تقفل الصفين معًا (اعتماد الشهادة، الدفع على الشهادة، عكس
+    الشهادة) لازم تمشي على الترتيب نفسه؛ مسار يقفل الشهادة ثم العقد يتعارض
+    مع مسار يقفل العقد ثم الشهادة على نفس الصفوف، فتنتظر كل معاملة الأخرى
+    إلى أن تنتهي مدة القفل. أي مسار جديد يقفل الاثنين يمرّ من هنا.
+    """
+    contract_id = (
+        SubcontractorCertificate.objects.filter(pk=certificate_id, company=company)
+        .values_list("contract_id", flat=True)
+        .first()
+    )
+    if contract_id is not None:
+        SubcontractorContract.objects.select_for_update().filter(pk=contract_id).first()
+    return (
+        SubcontractorCertificate.objects.select_for_update()
+        .select_related("contract__project", "company")
+        .get(pk=certificate_id, company=company)
+    )
+
+
 @transaction.atomic
 def reverse_subcontractor_certificate(
     certificate_id, *, company, actor=None, branch_scope=None
@@ -674,19 +733,17 @@ def reverse_subcontractor_certificate(
     بلا هذا العكس كانت الشهادة المعتمَدة نهائية: خطأ في المبلغ أو في العقد
     يترك تكلفة مشروع وذمة ومحجوزًا إلى الأبد وبلا مستند يصحّحها.
     """
-    certificate = (
-        SubcontractorCertificate.objects.select_for_update()
-        .select_related("contract__project", "company")
-        .get(pk=certificate_id, company=company)
-    )
+    # ترتيب الأقفال: العقد ثم الشهادة — كما في الاعتماد والدفع (انظر
+    # lock_contract_then_certificate). كان هنا شهادة ثم عقد، وهو عكس ترتيب
+    # مسار الدفع، فمعاملتان على الشهادة نفسها تنتظر كل منهما الأخرى.
+    certificate = lock_contract_then_certificate(certificate_id, company=company)
     _require_branch_scope(certificate.contract.project.branch, branch_scope, "عكس شهادة أعمال")
     if certificate.status != SubcontractorCertificate.Status.APPROVED:
         raise ValueError("لا توجد شهادة معتمَدة لعكسها.")
     if certificate.journal_entry is None:
         raise ValueError("الشهادة بلا قيد استحقاق مرحّل — راجع المستند.")
-    # قفل صف العقد: العكس يغيّر المحجوز المتاح وصافي المستحق، فلا يتزامن
-    # مع اعتماد شهادة أخرى أو دفع على العقد نفسه.
-    SubcontractorContract.objects.select_for_update().filter(pk=certificate.contract_id).first()
+    # صف العقد مقفول أصلًا في lock_contract_then_certificate: العكس يغيّر
+    # المحجوز المتاح وصافي المستحق، فلا يتزامن مع اعتماد أو دفع على العقد.
     posted_payments = SubcontractorPayment.objects.filter(
         certificate=certificate, status=SubcontractorPayment.Status.POSTED
     ).exists()
@@ -3186,17 +3243,55 @@ def billing_adjustments_totals(billings):
     return additions, deductions, _money(additions - deductions)
 
 
-def project_cost_report(project) -> dict:
+def _live_at_date(queryset, live_statuses, date_field, date_to, reversed_status):
+    """مستندات سارية بتاريخ `date_to`: حالتها الحالية + ما عُكس **بعد** التاريخ.
+
+    بند ١٨٣: فلترة المستخلصات (والشهادات) بالحالة الحالية كانت تخفي مستندًا
+    كان ساريًا في تاريخ التقرير ثم عُكس بعده، فيظهر تقرير فترة سابقة كأن
+    الأعمال لم تُنفَّذ. تاريخ العكس هو تاريخ قيد العكس المرحّل، لا تاريخ
+    المستند. بلا `date_to` تبقى الحالة الحالية وحدها (السلوك القديم).
+    """
+    if date_to is None:
+        return queryset.filter(status__in=live_statuses)
+    live = queryset.filter(status__in=live_statuses, **{f"{date_field}__lte": date_to})
+    reversed_later = queryset.filter(
+        status=reversed_status,
+        **{f"{date_field}__lte": date_to},
+        journal_entry__reversals__entry_date__gt=date_to,
+    )
+    return (live | reversed_later).distinct()
+
+
+def project_cost_report(project, *, date_to=None) -> dict:
     """تقرير تكلفة مشروع + قائمة دخل المشروع (إيراد المستخلصات مقابل التكاليف).
 
     الإيراد يبقى قيمة الأعمال المعتمدة (billing.amount) كما هي، والإضافات
     والخصومات تُعرض سطرًا مستقلًا بجانبه ولا تُدمج فيه؛ صافي الربح بعد
     هذا السطر يطابق أثر قيد المستخلص المرحّل.
+
+    بند ٧٩ — `date_to` تاريخ قطع: بتمريره تُقرأ كل مستندات التقرير بتاريخ
+    مستندها ≤ date_to (تاريخ المستخلص، صرفية المخزن، مرتجع المواد، المصروف
+    المباشر، شهادة ودفعة مقاول الباطن، تكلفة المورد، إتلاف المواد، وقيمة
+    العقد بتاريخ بدايته) بدل الحالة اللحظية التي تجمع كل مرحّل مهما كان
+    تاريخه. بلا `date_to` النتيجة تبقى كما هي حرفيًا.
+
+    ومع التقرير تقدير التكلفة عند الإتمام (EAC): المنفَق حتى تاريخ التقرير
+    + الالتزام المتبقي على عقود مقاولي الباطن السارية (قيمة العقد ناقص
+    المعتمد والمدفوع بلا شهادة، بحد أدنى صفر لكل عقد). الأساس التزامات
+    موقّعة، لا نِسَب إنجاز ولا تنبؤ بسعر.
     """
+
+    def _cut(queryset, field):
+        # بلا date_to: نفس الاستعلام الحالي حرفيًا — لا شرط تاريخ إضافي.
+        return queryset.filter(**{f"{field}__lte": date_to}) if date_to is not None else queryset
+
     billings = list(
-        ProgressBilling.objects.filter(
-            project=project,
-            status__in=(ProgressBilling.Status.APPROVED, ProgressBilling.Status.PAID),
+        _live_at_date(
+            ProgressBilling.objects.filter(project=project),
+            (ProgressBilling.Status.APPROVED, ProgressBilling.Status.PAID),
+            "billing_date",
+            date_to,
+            ProgressBilling.Status.REVERSED,
         )
     )
     revenue = sum((b.amount for b in billings), Decimal("0"))
@@ -3206,38 +3301,56 @@ def project_cost_report(project) -> dict:
     retention_rel = sum((retention_released(b) for b in billings), Decimal("0"))
     collectible = sum((billing_collectible(b) for b in billings), Decimal("0"))
     collected = sum((billing_collected(b) for b in billings), Decimal("0"))
-    materials = MaterialIssue.objects.filter(
-        project=project,
-        status=MaterialIssue.Status.POSTED,
+    materials = _cut(
+        MaterialIssue.objects.filter(
+            project=project,
+            status=MaterialIssue.Status.POSTED,
+        ),
+        "issue_date",
     ).aggregate(total=Sum("total_cost"))["total"] or Decimal("0")
     # مرتجع المواد يعيد شرائح للمخزن بقيد مدين 1200 / دائن 6300، فتكلفة
     # المشروع في الدفتر تنقص بقيمته.
-    material_returns = MaterialIssueReturn.objects.filter(
-        material_issue__project=project,
-        status=MaterialIssueReturn.Status.POSTED,
-    ).filter(effective_linked_journal_q("journal_entry")).aggregate(total=Sum("total_cost"))["total"] or Decimal("0")
+    material_returns = _cut(
+        MaterialIssueReturn.objects.filter(
+            material_issue__project=project,
+            status=MaterialIssueReturn.Status.POSTED,
+        ).filter(effective_linked_journal_q("journal_entry")),
+        "return_date",
+    ).aggregate(total=Sum("total_cost"))["total"] or Decimal("0")
     materials = _money(materials - material_returns)
-    direct = DirectExpense.objects.filter(
-        project=project,
-        status=DirectExpense.Status.POSTED,
+    direct = _cut(
+        DirectExpense.objects.filter(
+            project=project,
+            status=DirectExpense.Status.POSTED,
+        ),
+        "expense_date",
     ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
     # أساس الاستحقاق: تكلفة مقاول الباطن = الأعمال المعتمَدة
     # (شهادات) + مدفوعات بلا شهادة (تُعترف بها عند الدفع). الدفعات
     # المرتبطة بشهادة جزء من الشهادة فلا تُحسب مرتين.
-    certified = SubcontractorCertificate.objects.filter(
-        contract__project=project,
-        status=SubcontractorCertificate.Status.APPROVED,
+    certified = _live_at_date(
+        SubcontractorCertificate.objects.filter(contract__project=project),
+        (SubcontractorCertificate.Status.APPROVED,),
+        "certificate_date",
+        date_to,
+        SubcontractorCertificate.Status.REVERSED,
     ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
-    unlinked = SubcontractorPayment.objects.filter(
-        contract__project=project,
-        status=SubcontractorPayment.Status.POSTED,
-        certificate__isnull=True,
+    unlinked = _cut(
+        SubcontractorPayment.objects.filter(
+            contract__project=project,
+            status=SubcontractorPayment.Status.POSTED,
+            certificate__isnull=True,
+        ),
+        "payment_date",
     ).aggregate(cash=Sum("amount"), held=Sum("retention_held"))
     subcontractor = _money(certified) + _money((unlinked["cash"] or Decimal("0")) + (unlinked["held"] or Decimal("0")))
     # M-024/ب: العمالة والمعدات المرحّلة صارت بنود تكلفة مهيكلة على المشروع.
-    resource_costs = ProjectResourceCost.objects.filter(
-        project=project,
-        status=ProjectResourceCost.Status.POSTED,
+    resource_costs = _cut(
+        ProjectResourceCost.objects.filter(
+            project=project,
+            status=ProjectResourceCost.Status.POSTED,
+        ),
+        "cost_date",
     ).aggregate(
         labor=Sum("amount", filter=Q(kind=ProjectResourceCost.Kind.LABOR)),
         equipment=Sum("amount", filter=Q(kind=ProjectResourceCost.Kind.EQUIPMENT)),
@@ -3246,9 +3359,12 @@ def project_cost_report(project) -> dict:
     equipment_cost = _money(resource_costs["equipment"] or Decimal("0"))
     # CON-8: إتلاف المواد على المشروع يقيّد 6300، فلازم يظهر في تكلفة
     # المشروع وإلا التقرير يقلّل التكلفة ويخفي تجاوز الميزانية.
-    material_losses = MaterialLoss.objects.filter(
-        project=project,
-        status=MaterialLoss.Status.POSTED,
+    material_losses = _cut(
+        MaterialLoss.objects.filter(
+            project=project,
+            status=MaterialLoss.Status.POSTED,
+        ),
+        "loss_date",
     ).aggregate(total=Sum("total_cost"))["total"] or Decimal("0")
     total_cost = _money(materials + direct + subcontractor + labor_cost + equipment_cost + material_losses)
     gross_profit = _money(revenue - total_cost)
@@ -3257,10 +3373,56 @@ def project_cost_report(project) -> dict:
     adjusted_margin = _money(
         profit_after_adjustments * Decimal("100") / adjusted_revenue if adjusted_revenue > 0 else Decimal("0")
     )
-    contract_value = project.contracts.filter(status__in=(Contract.Status.ACTIVE, Contract.Status.COMPLETED)).aggregate(
-        total=Sum("amount")
-    )["total"] or Decimal("0")
+    # قيمة العقد بتاريخ التقرير: عقد لم يبدأ بعد لا يُحسب ضمن قيمة المشروع
+    # حتى تاريخه، وإلا خرجت نسبة الفوترة أقل من الحقيقة.
+    contracts_qs = project.contracts.filter(status__in=(Contract.Status.ACTIVE, Contract.Status.COMPLETED))
+    if date_to is not None:
+        contracts_qs = contracts_qs.filter(Q(start_date__isnull=True) | Q(start_date__lte=date_to))
+    contract_value = contracts_qs.aggregate(total=Sum("amount"))["total"] or Decimal("0")
     billed_pct = _money(revenue * Decimal("100") / contract_value if contract_value > 0 else Decimal("0"))
+    # بند ٧٩ — EAC/ETC من الالتزامات الموقّعة: عقود باطن سارية لم تُستهلك
+    # بالكامل بعد (المتبقي = قيمة العقد − المعتمد − المدفوع بلا شهادة).
+    active_contracts = project.subcontractor_contracts.filter(status=SubcontractorContract.Status.ACTIVE)
+    if date_to is not None:
+        active_contracts = active_contracts.filter(Q(start_date__isnull=True) | Q(start_date__lte=date_to))
+    active_contracts = list(active_contracts)
+    certified_by_contract = {}
+    unlinked_by_contract = {}
+    if active_contracts:
+        certified_by_contract = {
+            row["contract_id"]: _money(row["total"] or Decimal("0"))
+            for row in _live_at_date(
+                SubcontractorCertificate.objects.filter(contract__in=active_contracts),
+                (SubcontractorCertificate.Status.APPROVED,),
+                "certificate_date",
+                date_to,
+                SubcontractorCertificate.Status.REVERSED,
+            )
+            .values("contract_id")
+            .annotate(total=Sum("amount"))
+        }
+        unlinked_by_contract = {
+            row["contract_id"]: _money((row["cash"] or Decimal("0")) + (row["held"] or Decimal("0")))
+            for row in _cut(
+                SubcontractorPayment.objects.filter(
+                    contract__in=active_contracts,
+                    status=SubcontractorPayment.Status.POSTED,
+                    certificate__isnull=True,
+                ),
+                "payment_date",
+            )
+            .values("contract_id")
+            .annotate(cash=Sum("amount"), held=Sum("retention_held"))
+        }
+    remaining_commitment = Decimal("0")
+    for contract in active_contracts:
+        spent = certified_by_contract.get(contract.pk, Decimal("0")) + unlinked_by_contract.get(
+            contract.pk, Decimal("0")
+        )
+        remaining_commitment += max(Decimal("0"), _money(_money(contract.amount) - spent))
+    estimate_to_complete = _money(remaining_commitment)
+    estimate_at_completion = _money(total_cost + estimate_to_complete)
+    forecast_variance = _money(_money(project.budget or Decimal("0")) - estimate_at_completion)
     return {
         "project_id": project.pk,
         "project_name": project.name,
@@ -3285,6 +3447,11 @@ def project_cost_report(project) -> dict:
         "labor_cost": labor_cost,
         "equipment_cost": equipment_cost,
         "subcontractor_certified": _money(certified),
+        # بند ١٩١ — الأساس مقصود: تكلفة مقاول الباطن إجمالي قيمة الشهادة قبل
+        # الخصم من المنبع. الخصم التزام على الشركة تجاه مصلحة الضرائب (دائن
+        # على حساب الخصم عند الاعتماد) لا تخفيض لتكلفة المقاول؛ خصمه من
+        # التكلفة يخفّضها ويضخّم الربح. رصيد الالتزام يظهر في كشف التزاماتها.
+        "subcontractor_cost_basis": "إجمالي شهادة مقاول الباطن قبل الخصم من المنبع — الخصم التزام منفصل",
         "total_cost": total_cost,
         "gross_profit": gross_profit,
         "profit_after_adjustments": profit_after_adjustments,
@@ -3292,6 +3459,10 @@ def project_cost_report(project) -> dict:
         "adjusted_margin_pct": adjusted_margin,
         "budget_variance": _money(project.budget - total_cost),
         "over_budget": bool(project.budget and project.budget > 0 and total_cost > project.budget),
+        "estimate_to_complete": estimate_to_complete,
+        "estimate_at_completion": estimate_at_completion,
+        "forecast_variance": forecast_variance,
+        "date_to": str(date_to) if date_to is not None else "",
     }
 
 
@@ -3315,6 +3486,29 @@ def contract_advance_remaining(contract) -> Decimal:
     )["total"] or Decimal("0")
     remaining = _money(Decimal(total) - Decimal(recovered) - Decimal(refunded))
     return remaining if remaining > 0 else Decimal("0.00")
+
+
+def assert_contract_finally_billed(contract, *, label="إنهاء العقد") -> None:
+    """بوابة الإغلاق الختامية (بند ٦٨): لا يُنهى عقد بلا مستخلص ختامي معتمَد.
+
+    بلا مستخلص ختامي يُغلق العقد على أعمال لم تُستخلص: البنود المنفَّذة بعد
+    آخر مستخلص جزئي تبقى بلا إيراد ولا محجوز، والمحجوز لا يُفرَج عنه، فيُقفل
+    العقد ورصيده في 1100 لا يطابق ما نُفِّذ فعلًا.
+    """
+    final = (
+        contract.billings.filter(
+            kind=ProgressBilling.Kind.FINAL,
+            status__in=(ProgressBilling.Status.APPROVED, ProgressBilling.Status.PAID),
+        )
+        .order_by("-billing_date")
+        .first()
+    )
+    if final is None:
+        raise ValueError(
+            f"لا يمكن {label} قبل مستخلص ختامي معتمَد — أنشئ المستخلص الختامي واعتمده أولًا "
+            "(المستخلص الجزئي لا يقفل حساب العقد)."
+        )
+    return None
 
 
 def assert_contract_advances_settled(contract, *, label="إغلاق العقد") -> Decimal:

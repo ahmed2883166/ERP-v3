@@ -504,7 +504,13 @@ def pre_close_check(
     # شهادات مقاولي الباطن المسودة: اعتمادها بعد الإقفال يرحّل تكلفة
     # مشروع (6300) في سنة مقفلة، فيقلّ ربح السنة الماضية ويزيد ربح
     # التالية. وإقفال السنة وهي مفتوحة يترك مستندًا بلا قيد (M-027).
-    from contracting.models import MaterialIssue, SubcontractorCertificate
+    from contracting.models import (
+        MaterialIssue,
+        MaterialIssueReturn,
+        MaterialLoss,
+        ProjectResourceCost,
+        SubcontractorCertificate,
+    )
 
     certificates = list(
         SubcontractorCertificate.objects.filter(
@@ -552,6 +558,81 @@ def pre_close_check(
             "detail": f"{i.project.name if i.project_id else ''} — {i.product.name if i.product_id else ''} × {i.quantity}",
         },
         hint="رحّل الصرفية أو احذفها قبل الإقفال.",
+    )
+
+    # مرتجعات المواد المسودة: ترحيلها بعد الإقفال يعيد شرائح للمخزن ويقيّد
+    # 6300 في سنة مقفلة — نفس عيب الصرفيات المسودة أعلاه.
+    material_returns = list(
+        MaterialIssueReturn.objects.filter(
+            company=company,
+            status=MaterialIssueReturn.Status.DRAFT,
+            return_date__gte=start,
+            return_date__lte=end,
+        )
+        .select_related("material_issue__project", "product")
+        .order_by("return_date", "id")
+    )
+    _block(
+        "material_issue_returns",
+        "مرتجعات مواد مسودة غير مرحّلة",
+        "/contracting/material-issue-returns",
+        material_returns,
+        lambda r: {
+            "label": getattr(r, "display_number", str(r.pk)),
+            "date": str(r.return_date),
+            "detail": f"{r.material_issue.project.name if r.material_issue.project_id else ''} — "
+            f"{r.product.name if r.product_id else ''} × {r.quantity}",
+        },
+        hint="رحّل المرتجع أو احذفه قبل الإقفال — الترحيل بعد الإقفال يقيّد تكلفة في سنة مقفلة.",
+    )
+
+    # إتلافات المواد المسودة: نفس الأثر (6300 في سنة مقفلة).
+    material_losses = list(
+        MaterialLoss.objects.filter(
+            company=company,
+            status=MaterialLoss.Status.DRAFT,
+            loss_date__gte=start,
+            loss_date__lte=end,
+        )
+        .select_related("project", "product")
+        .order_by("loss_date", "id")
+    )
+    _block(
+        "material_losses",
+        "إتلاف مواد مسودة غير مرحّلة",
+        "/contracting/material-losses",
+        material_losses,
+        lambda loss: {
+            "label": getattr(loss, "display_number", str(loss.pk)),
+            "date": str(loss.loss_date),
+            "detail": f"{loss.project.name if loss.project_id else ''} — {loss.product.name if loss.product_id else ''}",
+        },
+        hint="رحّل الإتلاف أو احذفه قبل الإقفال — الترحيل بعد الإقفال يقيّد تكلفة في سنة مقفلة.",
+    )
+
+    # تكاليف موارد المشروع المسودة (عمالة/معدات): ترحيلها بعد الإقفال
+    # يحمّل المشروع والخزينة في سنة مقفلة.
+    resource_costs = list(
+        ProjectResourceCost.objects.filter(
+            company=company,
+            status=ProjectResourceCost.Status.DRAFT,
+            cost_date__gte=start,
+            cost_date__lte=end,
+        )
+        .select_related("project")
+        .order_by("cost_date", "id")
+    )
+    _block(
+        "project_resource_costs",
+        "تكاليف موارد مشروع مسودة غير مرحّلة",
+        "/contracting/project-resource-costs",
+        resource_costs,
+        lambda c: {
+            "label": getattr(c, "display_number", str(c.pk)),
+            "date": str(c.cost_date),
+            "detail": f"{c.project.name if c.project_id else ''} — {c.description} ({c.amount})",
+        },
+        hint="رحّل التكلفة أو احذفها قبل الإقفال — الترحيل بعد الإقفال يقيّدها في سنة مقفلة.",
     )
 
     # إهلاك مستحق حتى نهاية السنة لم يُرحَّل (كإهلاك ديسمبر المتخطّى):

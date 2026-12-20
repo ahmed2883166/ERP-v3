@@ -5,6 +5,7 @@ from rest_framework import serializers
 from core.serializers import CompanyScopedRelatedFieldsMixin
 
 from .models import MAX_BUDGET_AMOUNT, BudgetLine
+from .services import budget_revision_reason_required
 
 
 class BudgetLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -22,6 +23,15 @@ class BudgetLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
             "max_decimal_places": "المبلغ غير صحيح: خانتان عشريتان على الأكثر.",
             "max_whole_digits": "المبلغ أكبر من المسموح (13 خانة صحيحة وخانتان عشريتان).",
         },
+    )
+    # سبب التعديل: ليس حقل موديل — يُحفظ في نسخة التعديل (بند ١٥٩).
+    # إلزامي فقط حين يكون الشهر عليه تجاوز قائم (انظر validate).
+    reason = serializers.CharField(
+        write_only=True,
+        required=False,
+        allow_blank=True,
+        max_length=255,
+        error_messages={"max_length": "سبب التعديل أطول من المسموح (255 حرفًا)."},
     )
     month = serializers.IntegerField(
         error_messages={
@@ -42,6 +52,7 @@ class BudgetLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
             "account_name",
             "month",
             "amount",
+            "reason",
         ]
         read_only_fields = ["company"]
 
@@ -96,4 +107,15 @@ class BudgetLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
             duplicates = duplicates.exclude(pk=instance.pk)
         if duplicates.exists():
             raise serializers.ValidationError("يوجد سطر موازنة لنفس الحساب والشهر في هذه السنة المالية.")
+        # تعديل سطر شهر عليه تجاوز قائم يحتاج سببًا مكتوبًا: بلا السبب
+        # يُرفع السقف بعد الصرف فيختفي التجاوز بلا تفسير (بند ١٥٩).
+        new_amount = attrs.get("amount")
+        if instance is not None and new_amount is not None and new_amount != instance.amount:
+            if (
+                budget_revision_reason_required(instance.company, fiscal_year, month, account, instance.amount)
+                and not (attrs.get("reason") or "").strip()
+            ):
+                raise serializers.ValidationError(
+                    {"reason": "الشهر عليه تجاوز قائم — تعديل موازنته يحتاج سببًا مكتوبًا."}
+                )
         return attrs

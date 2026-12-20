@@ -123,7 +123,13 @@ EXEMPT = {
         ),
     },
     "accruals.services": {},
-    "budgets.services": {},
+    "budgets.services": {
+        "record_budget_revision": (
+            "نسخة الموازنة نفسها هي سجل الأثر (قديم ← جديد + الفاعل + الوقت + السبب)، وكل مسار "
+            "يستدعيها (save_grid وCRUD السطور) يكتب حدث التدقيق على سطر الموازنة نفسه في نفس "
+            "المعاملة — تسجيلها هنا يعطي حدثين لنفس التغيير."
+        ),
+    },
     "cash_commitments.services": {},
     "cheques.services": {},
     "currency.services": {

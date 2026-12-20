@@ -265,6 +265,7 @@ def budget_vs_actual(company, fiscal_year, up_to_month=None, branch=None) -> dic
             closing_balance=closing,
         )
         built["unbranched"] = str(_to_cents(sum((_unbranched_of(pk) for pk in subtree), Decimal("0.00"))))
+        built["_account_id"] = row["account_id"]
         if len(subtree) > 1:
             # سطر على حساب أب: المخطط سقف شجرته والفعلي مجموعها — يُعلَن
             # حتى لا يُقرأ الرقم على أنه حركة الحساب نفسه.
@@ -293,7 +294,37 @@ def budget_vs_actual(company, fiscal_year, up_to_month=None, branch=None) -> dic
             row["account__code"], row["account__name_ar"], row["account__kind"], Decimal("0.00"), actual, False
         )
         built["unbranched"] = str(_unbranched_of(account_id))
+        built["_account_id"] = account_id
         rows.append(built)
+
+    # أثر تعديل الموازنة (بند ١٥٩): السطر يبيّن إن كانت موازنة شهره عُدّلت
+    # وكم مرة وآخر تعديل. وإن كان الشهر عليه صرف فعلي أصلًا فالتعديل جاء
+    # بعد الترحيل — الرقم المخطط الحالي ليس السقف الذي رُحّل عليه القيد.
+    from .models import BudgetLineRevision
+
+    revisions = {}
+    # إنشاء السطر ليس «تعديلًا»: النسخة التي بلا `old_amount` هي إنشاء،
+    # وعدّها هنا كان يجعل كل سطر موازنة يظهر «عُدّل» من أول يوم.
+    for revision in (
+        BudgetLineRevision.objects.filter(company=company, fiscal_year=fiscal_year, month__in=months)
+        .exclude(old_amount__isnull=True)
+        .values("account_id", "month", "changed_at", "reason")
+    ):
+        revisions.setdefault(revision["account_id"], []).append(revision)
+    for built in rows:
+        account_id = built.pop("_account_id", None)
+        items = revisions.get(account_id) or []
+        if not items:
+            continue
+        latest = max(items, key=lambda item: item["changed_at"])
+        built["revision_count"] = len(items)
+        built["last_revised_at"] = latest["changed_at"].isoformat()
+        built["revised_after_posting"] = Decimal(built["actual"]) != 0
+        built["revision_note_ar"] = (
+            "موازنة الشهر عُدّلت بعد وجود صرف فعلي — الرقم المخطط الحالي ليس السقف الذي رُحّل عليه."
+            if built["revised_after_posting"]
+            else "موازنة الشهر عُدّلت — نسخ التعديل محفوظة."
+        )
 
     rows.sort(key=lambda r: r["account_code"])
     for row in rows:
@@ -354,3 +385,78 @@ def budget_vs_actual(company, fiscal_year, up_to_month=None, branch=None) -> dic
         "rows": rows,
         "totals": totals,
     }
+
+
+def budget_month_actual(company, fiscal_year, month, account) -> Decimal:
+    """صافي حركة الشهر لحساب **وأبنائه** (بلا قيود الإقفال).
+
+    أساس سؤال «هل الشهر عليه تجاوز قائم؟» عند تعديل سطر موازنته (بند ١٥٩):
+    تعديل السقف بعد صرف فعلي فوقه يحتاج سببًا مكتوبًا، وإلا اختفى التجاوز
+    بتعديل رقم. ونفس مدى الحارس: الحساب وشجرته، والشهر كله.
+    """
+    from django.db.models import Sum
+
+    from accounting.models import ChartOfAccount
+
+    children = {}
+    for account_id, parent_id in ChartOfAccount.objects.filter(company=company).values_list("id", "parent"):
+        if parent_id is not None:
+            children.setdefault(parent_id, []).append(account_id)
+    ids = {account.pk}
+    stack = list(children.get(account.pk, ()))
+    while stack:
+        node = stack.pop()
+        if node in ids:
+            continue
+        ids.add(node)
+        stack.extend(children.get(node, ()))
+    month_index = (fiscal_year.start_date.month - 1) + (month - 1)
+    month_start = datetime.date(fiscal_year.start_date.year + month_index // 12, month_index % 12 + 1, 1)
+    last_day = calendar.monthrange(month_start.year, month_start.month)[1]
+    month_end = datetime.date(month_start.year, month_start.month, last_day)
+    if month_end > fiscal_year.end_date:
+        month_end = fiscal_year.end_date
+    total = Decimal("0.00")
+    rows = (
+        effective_journal_lines(company)
+        .filter(
+            account_id__in=list(ids),
+            entry__entry_date__gte=month_start,
+            entry__entry_date__lte=month_end,
+        )
+        .exclude(entry__source_type="closing")
+        .values("account_id", "account__kind")
+        .annotate(debit=Sum("debit"), credit=Sum("credit"))
+    )
+    for row in rows:
+        total += _natural_net(row["account__kind"], row["debit"], row["credit"])
+    return _to_cents(total)
+
+
+def budget_revision_reason_required(company, fiscal_year, month, account, old_amount) -> bool:
+    """تعديل سطر شهر عليه تجاوز قائم يحتاج سببًا مكتوبًا (بند ١٥٩).
+
+    `old_amount = None` إنشاء سطر: لا سقف سابق يُقارَن به، فلا سبب مطلوب.
+    """
+    if old_amount is None:
+        return False
+    return budget_month_actual(company, fiscal_year, month, account) > Decimal(old_amount)
+
+
+def record_budget_revision(
+    *, company, fiscal_year, account, month, old_amount, new_amount, reason="", user=None, source="api"
+):
+    """كتابة نسخة تعديل سطر موازنة — تُنادى من كل مسار يكتب الموازنة."""
+    from .models import BudgetLineRevision
+
+    return BudgetLineRevision.objects.create(
+        company=company,
+        fiscal_year=fiscal_year,
+        account=account,
+        month=month,
+        old_amount=old_amount,
+        new_amount=new_amount,
+        reason=(reason or "")[:255],
+        changed_by=user if getattr(user, "pk", None) else None,
+        source=source,
+    )

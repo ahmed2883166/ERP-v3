@@ -33,7 +33,6 @@ from contracting.serializers import (
 from logistics.serializers import (
     DriverCustodySerializer,
     DriverSerializer,
-    InsuranceReleaseSerializer,
     OwnerAdvanceSerializer,
     OwnerClaimSerializer,
     ShipmentSerializer,
@@ -477,7 +476,6 @@ SCREENS = [
     ("logistics/index.tsx", ("apiPost", "/logistics/claims/"), OwnerClaimSerializer, frozenset()),
     ("logistics/index.tsx", ("apiPost", "/logistics/driver-custodies/"), DriverCustodySerializer, frozenset()),
     ("logistics/index.tsx", ("apiPost", "/logistics/owner-advances/"), OwnerAdvanceSerializer, frozenset()),
-    ("logistics/index.tsx", ("apiPost", "/logistics/insurance-releases/"), InsuranceReleaseSerializer, frozenset()),
     (
         "logistics/index.tsx",
         ("apiPost", "/logistics/invoice-adjustment-items/"),
@@ -490,6 +488,9 @@ SCREENS = [
         OwnerSettlementCreateSerializer,
         frozenset(),
     ),
+    # صرف التأمين/الادخار يُنشأ عبر InsuranceReleaseCreateSerializer وحده؛
+    # `as_draft` و`kind` حقول إنشاء بطبيعتها وليست في مسلسل القراءة، فلا
+    # تُضاف إليه لأجل الاختبار.
     (
         "logistics/index.tsx",
         ("apiPost", "/logistics/insurance-releases/"),
@@ -663,10 +664,6 @@ NOT_SENT = {
     ("logistics/index.tsx", "InsuranceReleaseCreateSerializer"): {
         "branch": "الفرع يُشتق من مستخدم الإنشاء في الخادم (الخدمة تفرضه).",
         "notes": "ملاحظات الإفراج تُضاف بعد تسجيله من صفحة الإفراج.",
-    },
-    ("logistics/index.tsx", "InsuranceReleaseSerializer"): {
-        "branch": "الفرع يُشتق من مستخدم الإنشاء في الخادم.",
-        "notes": "ملاحظات الإفراج تُضاف من صفحة الإفراج بعد تسجيله.",
     },
     ("procurement/GoodsReceipts.tsx", "GoodsReceiptNoteSerializer"): {
         "received_by": "رابط مستخدم؛ الشاشة تسجّل الاسم الحر received_by_name.",

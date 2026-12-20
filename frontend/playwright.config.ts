@@ -35,5 +35,10 @@ export default defineConfig({
     url: "http://127.0.0.1:5199",
     reuseExistingServer: !process.env.CI,
     timeout: 300_000,
+    // مخرجات السيرفر تظهر في اللوج بدل ما تُبتلع: فشل الـwebServer كان
+    // يظهر كمهلة صامتة بلا أي أثر من السيرفر نفسه، وهو أطول وقت ضاع في
+    // تشخيص هذا الفحص.
+    stdout: "pipe",
+    stderr: "pipe",
   },
 });

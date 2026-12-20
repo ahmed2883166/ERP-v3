@@ -3150,7 +3150,10 @@ def _cmp(current, prior):
     current = Decimal(current)
     prior = Decimal(prior)
     variance = (current - prior).quantize(CENT, rounding=ROUND_HALF_UP)
-    if prior == 0:
+    if prior <= ZERO:
+        # أساس غير موجب: النسبة عليه بلا معنى. تحسّن من -100,000 إلى
+        # +50,000 كان يعرض -150% — أي أن التحسّن يبدو انهيارًا. الفرق
+        # يبقى معروضًا، والنسبة تُترك فارغة (None) كما كانت عند الصفر.
         change_pct = None
     else:
         change_pct = str(((variance / prior) * Decimal("100")).quantize(CENT, rounding=ROUND_HALF_UP))
@@ -3661,8 +3664,13 @@ def cash_flow_comparison(company, date_from, date_to, compare_year, branch=None)
 
 
 def _div(numerator, denominator):
-    """قسمة آمنة: المقام صفر ← None (لا قسمة على صفر ولا ما لا نهاية أبدًا)."""
-    if denominator == 0:
+    """قسمة آمنة: المقام غير موجب ← None.
+
+    صفر كان يُرجع None أصلًا (لا قسمة على صفر ولا ما لا نهاية). والسالب
+    يُرجع None كذلك: نسبة بمقام سالب رقم بلا معنى، وقراءتها كأنها نسبة
+    طبيعية تُضلّل — مثل مخزون سالب يعطي «أيام مخزون» بالسالب.
+    """
+    if denominator <= ZERO:
         return None
     return numerator / denominator
 
@@ -3960,6 +3968,10 @@ def financial_ratios(company, date_from, date_to, compare_year, branch=None):
     pri = _ratio_components(company, prior_from, prior_to, branch=branch)
 
     def _days_ratio(balance, base):
+        # رصيد سالب (ذمم/مخزون/موردون) لا يُترجم إلى «أيام» سالبة تُعرض
+        # كأنها طبيعية؛ والمقام غير الموجب يعالجه `_div`.
+        if balance < ZERO:
+            return None
         value = _div(balance, base)
         return None if value is None else value * days
 
@@ -4090,6 +4102,8 @@ def financial_ratios(company, date_from, date_to, compare_year, branch=None):
                 "category_ar": category,
                 "formula_ar": formula,
                 "value": _ratio_str(value),
+                # سبب الفراغ: لا تُعرض نسبة على أساس أو مقام غير موجب.
+                "note_ar": None if value is not None else "لا تُحسب: الأساس أو المقام صفر أو سالب.",
                 "prior_value": _ratio_str(prior_value),
                 "change": change,
                 "basis_ar": _basis_ar(cur, uses_average),

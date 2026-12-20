@@ -215,7 +215,7 @@ class EmployeeApiTests(HrTestBase):
             f"/api/hr/employees/{employee.pk}/change_salary/",
             {
                 "new_salary": "35000",
-                "effective_date": "2027-01-01",
+                "effective_date": "2028-06-01",
                 "change_type": "raise",
                 "reason": "زيادة سنوية",
             },
@@ -228,7 +228,7 @@ class EmployeeApiTests(HrTestBase):
         # زيادة بسريان مستقبلي تبقى في السجل ولا تغيّر راتب البطاقة اليوم
         # (مراجعة 14/12): البطاقة تعكس الراتب الساري، والاحتساب يقرأ التاريخية.
         self.assertEqual(employee.basic_salary, Decimal("30000"))
-        self.assertEqual(salary_for_date(employee, datetime.date(2027, 1, 1)), Decimal("35000.00"))
+        self.assertEqual(salary_for_date(employee, datetime.date(2028, 6, 1)), Decimal("35000.00"))
 
     def test_sa_tax_component_rejected(self):
         company, branch, admin, roles = make_company(country="SA", currency="SAR", username="admin-sa")

@@ -4,6 +4,7 @@
 عبر trial_balance) أو مستند POSTED، فلا يمكن لتقرير أن يختلف عن الدفاتر.
 """
 
+import calendar
 import datetime
 from collections import defaultdict
 from decimal import Decimal, ROUND_HALF_UP
@@ -4905,6 +4906,9 @@ def _tax_cycles(company, date_from, date_to):
             period_start__lte=date_to,
             period_end__gte=date_from,
         )
+        # دورة عُكس قيدها ليست ضريبة قائمة: حالتها تبقى POSTED لكن التزامها
+        # على المصلحة سقط بقيد العكس، فتقرير الضريبة لا يعدّها (بند ٢١٨).
+        .filter(Q(journal_entry__isnull=True) | Q(journal_entry__reversals__isnull=True))
         .order_by("period_start", "id")
         .select_related("rule_set")
     )
@@ -5007,6 +5011,28 @@ def _tax_version_label(country, on_date):
     }
 
 
+def _period_month_slices(period_start, period_end, date_from, date_to):
+    """(شهر، نسبة) لكل شهر تتقاطع فيه الدورة مع فترة التقرير — بأيام الفترة.
+
+    دورة ١٥/١٢–١٤/١ تخص شهرين: ضريبتها كانت تظهر **كاملة** في تقرير
+    ديسمبر وتقرير يناير معًا. التوزيع يوزّعها مرة واحدة، ومجموع النسب = ١.
+    """
+    start = max(period_start, date_from)
+    end = min(period_end, date_to)
+    if end < start:
+        return []
+    total_days = Decimal((period_end - period_start).days + 1)
+    slices = []
+    cursor = start
+    while cursor <= end:
+        month_last = datetime.date(cursor.year, cursor.month, calendar.monthrange(cursor.year, cursor.month)[1])
+        month_end = min(end, month_last)
+        days = Decimal((month_end - cursor).days + 1)
+        slices.append((cursor.strftime("%Y-%m"), days / total_days))
+        cursor = month_end + datetime.timedelta(days=1)
+    return slices
+
+
 def payroll_tax(company, date_from, date_to, branch=None) -> dict:
     """تقرير ضريبة كسب العمل — من سطور الضريبة المخزنة في دورات معتمدة.
 
@@ -5036,6 +5062,7 @@ def payroll_tax(company, date_from, date_to, branch=None) -> dict:
     if pack["has_income_tax"]:
         for cycle in cycles:
             version = _tax_version_label(company.country, cycle.period_end)
+            slices = _period_month_slices(cycle.period_start, cycle.period_end, date_from, date_to)
             results = cycle.results.select_related("employee").prefetch_related("lines")
             results = _payroll_results_in_branch(results, branch)
             for result in results:
@@ -5057,41 +5084,49 @@ def payroll_tax(company, date_from, date_to, branch=None) -> dict:
                     Decimal("0"),
                 )
                 gross = result.earnings_total - refund
-                totals["gross"] += gross
-                totals["tax"] += tax_amount
-                if posted:
-                    totals["tax_posted"] += tax_amount
-                else:
-                    totals["tax_unposted"] += tax_amount
-                totals["net_pay"] += result.net_pay
-                if taxable is not None:
-                    totals["taxable_base"] += taxable
-                rows.append(
-                    {
-                        "employee_code": result.employee.code,
-                        "employee_name": result.employee.full_name_ar,
-                        "cycle_id": cycle.id,
-                        "cycle_status": cycle.status,
-                        "posted": posted,
-                        "period_start": str(cycle.period_start),
-                        "period_end": str(cycle.period_end),
-                        "tax_version": version,
-                        "gross": _money(gross),
-                        "tax_settlement": _money(
-                            sum(
-                                (
-                                    line.amount if line.kind_snapshot == "deduction" else -line.amount
-                                    for line in settlement_lines
-                                ),
-                                Decimal("0"),
-                            )
-                        ),
-                        "taxable_base": _money(taxable) if taxable is not None else None,
-                        "tax": _money(tax_amount),
-                        "bonus_tax": _money(bonus_tax),
-                        "net_pay": _money(result.net_pay),
-                    }
+                settlement_total = sum(
+                    (line.amount if line.kind_snapshot == "deduction" else -line.amount for line in settlement_lines),
+                    Decimal("0"),
                 )
+                # صف لكل شهر تتقاطع فيه الدورة مع الفترة، بالمبلغ موزَّعًا
+                # بأيام الشهر: الدورة العابرة لم تعد تُحسب مرتين (بند ٢١٨).
+                # مفتاح `month` جديد فقط؛ أسماء المفاتيح القائمة كما هي.
+                for month_key, share in slices:
+                    row_gross = (gross * share).quantize(CENT, rounding=ROUND_HALF_UP)
+                    row_tax = (tax_amount * share).quantize(CENT, rounding=ROUND_HALF_UP)
+                    row_bonus = (bonus_tax * share).quantize(CENT, rounding=ROUND_HALF_UP)
+                    row_net = (result.net_pay * share).quantize(CENT, rounding=ROUND_HALF_UP)
+                    row_taxable = (
+                        (taxable * share).quantize(CENT, rounding=ROUND_HALF_UP) if taxable is not None else None
+                    )
+                    totals["gross"] += row_gross
+                    totals["tax"] += row_tax
+                    if posted:
+                        totals["tax_posted"] += row_tax
+                    else:
+                        totals["tax_unposted"] += row_tax
+                    totals["net_pay"] += row_net
+                    if row_taxable is not None:
+                        totals["taxable_base"] += row_taxable
+                    rows.append(
+                        {
+                            "employee_code": result.employee.code,
+                            "employee_name": result.employee.full_name_ar,
+                            "cycle_id": cycle.id,
+                            "cycle_status": cycle.status,
+                            "posted": posted,
+                            "month": month_key,
+                            "period_start": str(cycle.period_start),
+                            "period_end": str(cycle.period_end),
+                            "tax_version": version,
+                            "gross": _money(row_gross),
+                            "tax_settlement": _money((settlement_total * share).quantize(CENT, rounding=ROUND_HALF_UP)),
+                            "taxable_base": _money(row_taxable) if row_taxable is not None else None,
+                            "tax": _money(row_tax),
+                            "bonus_tax": _money(row_bonus),
+                            "net_pay": _money(row_net),
+                        }
+                    )
     ledger_tax = _payroll_ledger_movement(company, "2110", date_from, date_to)
     return {
         "company": company.id,

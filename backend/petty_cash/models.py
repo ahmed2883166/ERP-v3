@@ -368,6 +368,14 @@ class PettyCashCount(models.Model):
         verbose_name="الشركة",
         related_name="petty_cash_counts",
     )
+
+    class Kind(models.TextChoices):
+        COUNT = "count", "جرد"
+        # سطر الإغلاق: ردّ المتبقي للخزينة وتصفير رصيد الصندوق. سجل مستقل
+        # عن جرد اليوم — جرد ثم إقفال في نفس اليوم هو المسار الطبيعي.
+        CLOSING = "closing", "إغلاق"
+
+    kind = models.CharField("النوع", max_length=10, choices=Kind.choices, default=Kind.COUNT)
     count_date = models.DateField("تاريخ الجرد")
     counted_amount = models.DecimalField("المبلغ المعدود", **MONEY)
     expected_amount = models.DecimalField("الرصيد المتوقع", **MONEY)
@@ -396,7 +404,7 @@ class PettyCashCount(models.Model):
         ordering = ["-count_date", "-id"]
         constraints = [
             models.CheckConstraint(condition=Q(counted_amount__gte=0), name="ck_petty_cash_count_nonnegative"),
-            models.UniqueConstraint(fields=["fund", "count_date"], name="uq_petty_cash_count_fund_date"),
+            models.UniqueConstraint(fields=["fund", "count_date", "kind"], name="uq_petty_cash_count_fund_date"),
         ]
 
     def __str__(self):

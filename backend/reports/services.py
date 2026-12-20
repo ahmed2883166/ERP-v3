@@ -4035,8 +4035,37 @@ def subcontractor_payables_report(company, branch=None):
     والمحجوز القائم على 2300، ورصيد 2000 المنسوب للعقد، مع تمييز صريح
     أنها التزامات مقاولي باطن. لا تنشئ ولا تعدّل شيئًا.
     """
-    from contracting.models import SubcontractorContract
+    from accounting.services import EFFECTIVE_STATUSES
+    from contracting.models import SubcontractorCertificate, SubcontractorContract, SubcontractorPayment
     from contracting.services import subcontractor_outstanding, subcontractor_retention_held
+
+    payable_account = ChartOfAccount.objects.filter(company=company, code="2000").first()
+
+    def _ledger_payable(contract):
+        """رصيد 2000 المنسوب للعقد من القيود الفعّالة — لا من قيمة العقد."""
+        if payable_account is None:
+            return Decimal("0")
+        cert_ids = [
+            str(pk) for pk in SubcontractorCertificate.objects.filter(contract=contract).values_list("pk", flat=True)
+        ]
+        pay_ids = [
+            str(pk) for pk in SubcontractorPayment.objects.filter(contract=contract).values_list("pk", flat=True)
+        ]
+        if not cert_ids and not pay_ids:
+            return Decimal("0")
+        agg = (
+            JournalLine.objects.filter(
+                entry__company=company,
+                entry__status__in=EFFECTIVE_STATUSES,
+                account=payable_account,
+            )
+            .filter(
+                Q(entry__source_type="subcontractor_certificate", entry__source_id__in=cert_ids)
+                | Q(entry__source_type__startswith="subcontractor_payment", entry__source_id__in=pay_ids)
+            )
+            .aggregate(debit=Sum("debit"), credit=Sum("credit"))
+        )
+        return (agg["credit"] or Decimal("0")) - (agg["debit"] or Decimal("0"))
 
     contracts = (
         SubcontractorContract.objects.filter(company=company)
@@ -4050,6 +4079,7 @@ def subcontractor_payables_report(company, branch=None):
     for contract in contracts:
         outstanding = subcontractor_outstanding(company, contract)
         held = subcontractor_retention_held(contract)
+        ledger_payable = _ledger_payable(contract)
         rows.append(
             {
                 "contract_id": contract.pk,
@@ -4063,6 +4093,8 @@ def subcontractor_payables_report(company, branch=None):
                 "contract_amount": str(_money(contract.amount)),
                 "certified": str(_money(contract.amount - outstanding)),
                 "outstanding": str(_money(outstanding)),
+                "ledger_payable": _money(ledger_payable),
+                "difference": str(_money(outstanding - ledger_payable)),
                 "retention_held": str(_money(held)),
             }
         )
@@ -4071,6 +4103,8 @@ def subcontractor_payables_report(company, branch=None):
         "label": "التزامات مقاولي الباطن (منفصلة عن الموردين العاديين)",
         "count": len(rows),
         "total_outstanding": str(_money(sum((Decimal(r["outstanding"]) for r in rows), Decimal("0")))),
+        "total_ledger_payable": str(_money(sum((Decimal(r["ledger_payable"]) for r in rows), Decimal("0")))),
+        "total_difference": str(_money(sum((Decimal(r["difference"]) for r in rows), Decimal("0")))),
         "total_retention_held": str(_money(sum((Decimal(r["retention_held"]) for r in rows), Decimal("0")))),
         "rows": rows,
         "read_only": True,

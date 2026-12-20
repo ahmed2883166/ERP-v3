@@ -65,10 +65,6 @@ export default function ChequesPage() {
   const [issueDate, setIssueDate] = useState(today);
   const [dueDate, setDueDate] = useState(today);
   const [partnerId, setPartnerId] = useState<number | "">("");
-  // شيك التأمينات: لا مورّد — الجهة والشهر بدل الذمة، والخادم يصرفه على ٢٢١٠.
-  const [insuranceMode, setInsuranceMode] = useState(false);
-  const [insuranceAuthority, setInsuranceAuthority] = useState("");
-  const [insurancePeriod, setInsurancePeriod] = useState("");
   const [accountId, setAccountId] = useState<number | "">("");
   // خطة التوزيع: فاتورة ← مبلغ. الباقي غير الموزَّع يمشي على الحساب
   // (دفعة مقدمة) عند التحصيل — مش خطأ؛ المرفوض مجموع أكبر من الشيك.
@@ -219,13 +215,8 @@ export default function ChequesPage() {
   };
 
   const createCheque = async () => {
-    const insurance = kind === "ISSUED" && insuranceMode;
-    if (!number || !bankName || !amount || !accountId || (!insurance && !partnerId)) {
+    if (!number || !bankName || !amount || !partnerId || !accountId) {
       setError("أكمل بيانات الشيك: الرقم والبنك والمبلغ والشريك وحساب البنك.");
-      return;
-    }
-    if (insurance && (!insuranceAuthority.trim() || !insurancePeriod.trim())) {
-      setError("شيك التأمينات يحتاج الجهة والشهر (YYYY-MM).");
       return;
     }
     if (planOverAmount) {
@@ -245,13 +236,7 @@ export default function ChequesPage() {
         issue_date: issueDate,
         due_date: dueDate,
         customer: kind === "RECEIVED" ? partnerId : null,
-        supplier: kind === "ISSUED" && !insurance ? partnerId : null,
-        ...(insurance
-          ? {
-              insurance_authority: insuranceAuthority.trim(),
-              insurance_period: insurancePeriod.trim(),
-            }
-          : {}),
+        supplier: kind === "ISSUED" ? partnerId : null,
         treasury_account: accountId,
         // بلا توزيع لا يُرسل الحقل أصلًا: الشيك المربوط بفاتورة يستخدم
         // تخصيصه الافتراضي، والشيك الحر يبقى على سلوك FIFO.
@@ -262,9 +247,6 @@ export default function ChequesPage() {
       setBankName("");
       setAmount("");
       setPartnerId("");
-      setInsuranceMode(false);
-      setInsuranceAuthority("");
-      setInsurancePeriod("");
       setPlan({});
       setInvoiceQuery("");
       setNotes("");
@@ -449,37 +431,6 @@ export default function ChequesPage() {
             تاريخ الاستحقاق
             <DateInput value={dueDate} onChange={setDueDate} />
           </label>
-          {kind === "ISSUED" && (
-            <label style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
-              <input
-                type="checkbox"
-                checked={insuranceMode}
-                onChange={(e) => setInsuranceMode(e.target.checked)}
-              />
-              سداد تأمينات الموظفين للجهة (بدل مورّد)
-            </label>
-          )}
-          {kind === "ISSUED" && insuranceMode && (
-            <>
-              <label>
-                جهة التأمينات
-                <input
-                  value={insuranceAuthority}
-                  onChange={(e) => setInsuranceAuthority(e.target.value)}
-                  placeholder="الهيئة القومية للتأمين الاجتماعي"
-                />
-              </label>
-              <label>
-                شهر التأمينات (YYYY-MM)
-                <input
-                  value={insurancePeriod}
-                  onChange={(e) => setInsurancePeriod(e.target.value)}
-                  placeholder="2026-11"
-                />
-              </label>
-            </>
-          )}
-          {!(kind === "ISSUED" && insuranceMode) && (
           <label>
             {kind === "RECEIVED" ? "العميل" : "المورّد"}
             <select
@@ -496,7 +447,6 @@ export default function ChequesPage() {
               ))}
             </select>
           </label>
-          )}
           <label>
             حساب البنك (للتحصيل/الصرف)
             <select
@@ -613,11 +563,7 @@ export default function ChequesPage() {
       {clearing && (
         <Card title={`تحصيل/صرف الشيك ${clearing.cheque_number} — ${fmtMoney(clearing.amount)}`}>
           <p className="muted">
-            {clearing.insurance_period
-              ? `تأمينات ${clearing.insurance_period} — ${clearing.insurance_authority ?? ""}: `
-              : clearing.kind === "RECEIVED"
-                ? "الشريك: "
-                : "المورّد: "}
+            {clearing.kind === "RECEIVED" ? "الشريك: " : "المورّد: "}
             {clearing.partner_name ?? "—"} — خصّص المبلغ على فواتير مفتوحة، أو اتركها
             كلها بلا تخصيص ليُسجَّل المبلغ دفعة شريك عامة.
           </p>

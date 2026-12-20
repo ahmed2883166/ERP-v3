@@ -2552,14 +2552,6 @@ class PayrollCycleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
 
 
 class PayrollLiabilitySettlementViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
-    """تسويات التزام المرتبات وسداد مستحق الجهة.
-
-    **تغيّر سلوكي (٢٠/١٢/٢٠٢٦):** سداد التأمينات (liability=insurance) بقى
-    يُنسب **لشهر محدد ولجهة** (`insurance_authority` + `insurance_period`
-    بصيغة YYYY-MM) بدل «كل المستحق»: ٢٢١٠ لا يُقفل بلا معرفة الشهر، والسقف
-    اشتراكات ذلك الشهر المرحّلة. بلا الحقلين يُرفض الطلب برسالة واضحة.
-    """
-
     audit_resource_type = "payroll_settlement"
     audit_fields = hr_audit_fields(PayrollLiabilitySettlement)
     audit_branch_path = "treasury_account__branch"
@@ -2640,8 +2632,6 @@ class PayrollLiabilitySettlementViewSet(HrAuditMixin, BranchScopedMixin, Company
                 description=request.data.get("description") or "",
                 created_by=request.user,
                 branch=branch_from_request(request),
-                insurance_authority=request.data.get("insurance_authority") or "",
-                insurance_period=request.data.get("insurance_period") or "",
             )
             return Response(self.get_serializer(settlement).data, status=status.HTTP_201_CREATED)
         if liability != "net":

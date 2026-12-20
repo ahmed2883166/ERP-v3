@@ -116,6 +116,8 @@ function Get-PasswordFingerprint {
     if ($text -ne $text.Trim()) { $flags += "مسافة طرفية" }
     if ($flags.Count -eq 0) { $flags += "عادي" }
     return ("طول " + $text.Length + " · " + ($flags -join " "))
+}
+
 function Get-PortOwner([int]$PortNumber) {
     <# اسم البرنامج الذي يحتل المنفذ، أو "" لو حر. "System" تعني IIS/HTTP.sys. #>
     $conn = $null
@@ -185,7 +187,9 @@ function Test-AdminPassword([string]$Password) {
         if ($script:AppExe) {
             $output = ($Password | & $script:AppExe "check_password" 2>&1 | Out-String)
         } elseif ($script:Python) {
-            $output = ($Password | & $script:Python (Join-Path $AppRoot "backend\manage.py") "check_password" 2>&1 | Out-String)
+            # نفس مسار المطوّر: Python + manage.py، بلا مسار مكتوب مرتين.
+            $checkArgs = @($script:RunnerArgs + @("check_password"))
+            $output = ($Password | & $script:Python @checkArgs 2>&1 | Out-String)
         } else {
             return
         }
@@ -268,6 +272,7 @@ try {
     if ([string]::IsNullOrWhiteSpace($LicenseKeyFile) -and $answers.ContainsKey("LicenseKeyFile")) { $LicenseKeyFile = $answers["LicenseKeyFile"] }
     if ($LicenseKeyFile -and -not [System.IO.Path]::IsPathRooted($LicenseKeyFile)) {
         $LicenseKeyFile = Join-Path $AppRoot $LicenseKeyFile
+    }
     if ([string]::IsNullOrWhiteSpace($Activities) -and $answers.ContainsKey("Activities")) { $Activities = $answers["Activities"] }
     if ([string]::IsNullOrWhiteSpace($CurrencyCode) -and $answers.ContainsKey("CurrencyCode")) { $CurrencyCode = $answers["CurrencyCode"] }
     if ([string]::IsNullOrWhiteSpace($Country) -and $answers.ContainsKey("Country")) { $Country = $answers["Country"] }
@@ -310,16 +315,6 @@ try {
     $CurrencyCode = ConvertTo-AnswerValue $CurrencyCode
     $Country = ConvertTo-AnswerValue $Country
 
-    # ---------- 2) بايثون ----------
-    $python = $null
-    foreach ($name in @("python.exe", "python", "python3")) {
-        $cmd = Get-Command $name -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($cmd -and $cmd.Source) { $python = $cmd.Source; break }
-    }
-    if (-not $python) {
-        Fail "مفيش Python على الجهاز. ثبّت Python 3.12 أو أحدث ثم شغّل الملف ده تاني."
-    }
-
     $envPath = Join-Path $AppRoot ".env"
     $envExists = Test-Path -LiteralPath $envPath -PathType Leaf
 
@@ -337,24 +332,33 @@ try {
     Test-Preflight -AppPort $Port -DatabaseUrl $DatabaseUrl -AllowBusyPort:$envExists
 
     # ---------- 2) مشغّل أوامر البرنامج ----------
-    # الحزمة فيها erp-backend.exe: يشغّل migrate/backup_now/createsuperuser/
-    # license_check بنفس كود Django المترجم. كان المثبّت يطلب Python ويشغّل
-    # backend\manage.py — وهو ملف محظور في الحزمة، فكان التثبيت النظيف
-    # مستحيلًا على جهاز عميل. Python يبقى بديلًا لشجرة تطوير بلا exe فقط.
+    # جهاز العميل عنده ويندوز وبس: بلا Python ولا backend\manage.py (كل ملفات
+    # .py محظورة في الحزمة). كل أمر — migrate، backup_now، create_company_admin،
+    # check_password — بيمشي على backend\erp-backend.exe، وهو نفس كود Django
+    # المترجم. طلب Python هنا كان بيوقف التثبيت النظيف في أول خطوة، وحتى لو
+    # اتنصب Python كان بيفشل عند manage.py الغائب.
+    # Python + manage.py بديل لشجرة تطوير بلا exe، ومش شرط للتثبيت.
     $script:AppExe = Join-Path $AppRoot "backend\erp-backend.exe"
     if (-not (Test-Path -LiteralPath $script:AppExe -PathType Leaf)) { $script:AppExe = Join-Path $AppRoot "backend\erp-backend" }
     if (-not (Test-Path -LiteralPath $script:AppExe -PathType Leaf)) { $script:AppExe = $null }
     $script:Python = $null
+    $runnerArgs = @()
     if (-not $script:AppExe) {
         foreach ($name in @("python.exe", "python", "python3")) {
             $cmd = Get-Command $name -ErrorAction SilentlyContinue | Select-Object -First 1
             if ($cmd -and $cmd.Source) { $script:Python = $cmd.Source; break }
         }
-        if (-not $script:Python) {
-            Fail "مفيش erp-backend.exe في مجلد backend ولا Python على الجهاز. الحزمة ناقصة — أعد نسخها كاملة."
+        $manageFallback = Join-Path $AppRoot "backend\manage.py"
+        if (-not $script:Python -or -not (Test-Path -LiteralPath $manageFallback -PathType Leaf)) {
+            Fail ("مفيش erp-backend.exe في مجلد backend، ولا Python + backend\manage.py. " +
+                  "الحزمة ناقصة أو منسوخة ناقصة — انسخ مجلد البرنامج كامل تاني، والمترجم erp-backend.exe لازم يكون جوه مجلد backend.")
         }
+        $runnerArgs = @($manageFallback)
         Say "تنبيه: مفيش erp-backend.exe — سأستخدم Python على شجرة تطوير."
     }
+    # كل نداء أمر بيتجمّع من (البرنامج + بادئته): exe بلا بادئة، أو python + manage.py.
+    $runnerExe = if ($script:AppExe) { $script:AppExe } else { $script:Python }
+    $script:RunnerArgs = $runnerArgs
 
     # ---------- 3) ملف الإعداد: لا يُلمس لو موجود ----------
     if ($envExists -and -not $Force) {
@@ -403,14 +407,13 @@ try {
 
     # ---------- 4) الترحيلات (آمنة للتكرار) ----------
     $env:ENV_FILE = $envPath
-    $manage = Join-Path $AppRoot "backend\manage.py"
     # على تثبيت قائم: نسخة قبل أي تغيير في المخطط — migrate لا رجوع فيه.
     # ده المسار اللي بيمشيه كل عميل عنده تثبيت قائم وقت أي تحديث.
     if ($envExists) {
-        $pendingRun = Invoke-Python $python @($manage, "migrate", "--check")
+        $pendingRun = Invoke-Python $runnerExe ($runnerArgs + @("migrate", "--check"))
         if ($pendingRun.Code -ne 0) {
             Say "يوجد تحديث للمخطط — نسخة احتياطية قبل التحديث ..."
-            $backupRun = Invoke-Python $python @($manage, "backup_now")
+            $backupRun = Invoke-Python $runnerExe ($runnerArgs + @("backup_now"))
             if ($backupRun.Code -ne 0) {
                 Fail ("تعذّر أخذ نسخة قبل تحديث المخطط — لم يُنفَّذ التحديث: " + ($backupRun.Output | Select-Object -Last 3 | Out-String))
             }
@@ -418,7 +421,7 @@ try {
             if ($backupLine) { Say ("نسخة قبل التحديث: " + ($backupLine -replace "^\s*الملف:\s*", "")) }
         }
     }
-    $migrateRun = Invoke-Python $python @($manage, "migrate", "--noinput")
+    $migrateRun = Invoke-Python $runnerExe ($runnerArgs + @("migrate", "--noinput"))
     if ($migrateRun.Code -ne 0) { Fail ("فشلت تهيئة قاعدة البيانات: " + ($migrateRun.Output | Select-Object -Last 3 | Out-String)) }
     Say "جهّزنا جداول قاعدة البيانات."
 
@@ -429,7 +432,7 @@ try {
     # جهاز فيه شركة = ترقية: لا حساب جديد ولا كلمة سر مطلوبة.
     # جهاز فاضي = لازم إجابات كاملة، وأي نقص يفشل التثبيت: تثبيت بلا مدير يعني
     # تثبيت بلا دخول، وفي وضع الدوسة الواحدة مفيش حد هيقرأ اللوج.
-    $existingRun = Invoke-Python $python @($manage, "shell", "-c", "from core.models import Company; print(Company.objects.count())")
+    $existingRun = Invoke-Python $runnerExe ($runnerArgs + @("shell", "-c", "from core.models import Company; print(Company.objects.count())"))
     $count = 0
     foreach ($line in @($existingRun.Output)) { if ($line -match '^\s*(\d+)\s*$') { $count = [int]$Matches[1] } }
     if ($count -eq 0) {
@@ -487,8 +490,8 @@ print('PW-HASH:' + __import__('hashlib').sha256(password.encode()).hexdigest()[:
         $pwFile = Join-Path ([System.IO.Path]::GetTempPath()) ("erp-admin-pw-" + [guid]::NewGuid().ToString("N") + ".txt")
         try {
             [System.IO.File]::WriteAllText($pwFile, $AdminPassword, (New-Object System.Text.UTF8Encoding($false)))
-            $createArgs = @($manage, "create_company_admin") + $companyArgs + @("--admin-password-file", $pwFile)
-            $createRun = Invoke-Python $python $createArgs
+            $createArgs = $runnerArgs + @("create_company_admin") + $companyArgs + @("--admin-password-file", $pwFile)
+            $createRun = Invoke-Python $runnerExe $createArgs
             if ($createRun.Code -ne 0) {
                 Fail ("تعذّر إنشاء الشركة ومديرها (exit " + $createRun.Code + "): " + $createRun.Output.Trim())
             }
@@ -497,7 +500,7 @@ print('PW-HASH:' + __import__('hashlib').sha256(password.encode()).hexdigest()[:
             $env:ERP_VERIFY_USERNAME = $AdminUsername
             $env:ERP_VERIFY_PWFILE = $pwFile
             try {
-                $verifyRun = Invoke-Python $python @((Join-Path $AppRoot "backend\manage.py"), "shell", "-c", $verifyCode)
+                $verifyRun = Invoke-Python $runnerExe ($runnerArgs + @("shell", "-c", $verifyCode))
             } finally {
                 Remove-Item Env:\ERP_VERIFY_USERNAME -ErrorAction SilentlyContinue
                 Remove-Item Env:\ERP_VERIFY_PWFILE -ErrorAction SilentlyContinue
@@ -534,11 +537,12 @@ print('PW-HASH:' + __import__('hashlib').sha256(password.encode()).hexdigest()[:
     # إن المهام مش متظبطة وإيه اللي يعمله — مش خطأ صامت.
     $scheduler = Join-Path $AppRoot "install-backup-scheduler.ps1"
     $schedulerManual = 'powershell -ExecutionPolicy Bypass -File "' + $scheduler + '"'
-    $expectedWorkDir = Join-Path $AppRoot "backend"
+    # المهمة بتستدعي سكربت المجدول من جذر البرنامج (مش exe مباشرة)، فده مسارها.
+    $expectedWorkDir = $AppRoot
     $expectations = @(
-        @{ Name = "ERP-v3 Scheduled Backups";    Command = "run_scheduled_backups";        Label = "فحص النسخ (كل ساعة — النسخة اليومية ٢:٠٠ ص)"; Required = $true },
-        @{ Name = "ERP-v3 Due Service Invoices"; Command = "generate_due_service_invoices"; Label = "فواتير الخدمات المستحقة (يومي ٣:٠٠ ص)"; Required = $true },
-        @{ Name = "ERP-v3 Due Insurance Events"; Command = "apply_due_insurance_events";   Label = "أحداث التأمين المستحقة (يومي ٣:٣٠ ص)"; Required = $false }
+        @{ Name = "ERP-v3 Scheduled Backups";    Label = "فحص النسخ (كل ساعة — النسخة اليومية ٢:٠٠ ص)" },
+        @{ Name = "ERP-v3 Due Service Invoices"; Label = "فواتير الخدمات المستحقة (يومي ٣:٠٠ ص)" },
+        @{ Name = "ERP-v3 Due Insurance Events"; Label = "أحداث التأمين المستحقة (يومي ٣:٣٠ ص)" }
     )
     if (-not (Test-Path -LiteralPath $scheduler -PathType Leaf)) {
         Say "تنبيه: ملف تسجيل مهام المجدول مش موجود في الحزمة — المهام مش متظبطة. أعد بناء الحزمة أو سجّلها يدويًا."
@@ -591,24 +595,14 @@ print('PW-HASH:' + __import__('hashlib').sha256(password.encode()).hexdigest()[:
             } elseif ($null -ne $schedulerSeconds) {
                 Say ("تسجيل المهام خد " + $schedulerSeconds + " ثانية (المهلة 300).")
             }
-            # فحص كل مهمة على حدة: موجودة؟ وشاورة على مسار النسخة دي؟
+            # فحص كل مهمة على حدة: مسجّلة؟ وعلى مسار النسخة دي؟
+            # وجود الأمر نفسه ما يتفحصش هنا: الحزمة المترجمة مفيهاش ملفات .py،
+            # وسكربت المجدول هو اللي بيسأل الأمر على المشغّل ويرجع بكود فشل لو
+            # أمر إجباري ناقص — والكود ده بيتقرأ تحت. تكرار الفحص هنا كان بيرفض
+            # كل أمر في حزمة مترجمة ويقول للعميل «أعد بناء الحزمة».
             $okList = @()
             $problems = @()
             foreach ($exp in $expectations) {
-                # الأمر لازم يكون تحت commands/ مباشرة (foo.py أو foo/__init__.py) — مش مجلد فرعي
-                $escapedCommand = [regex]::Escape($exp.Command)
-                $commandPattern = "[\\/]management[\\/]commands[\\/]" + $escapedCommand + "(\.py|[\\/]__init__\.py)$"
-                $cmdFile = Get-ChildItem -LiteralPath (Join-Path $AppRoot "backend") -Recurse -File -ErrorAction SilentlyContinue |
-                    Where-Object { $_.FullName -match $commandPattern } |
-                    Select-Object -First 1
-                if (-not $cmdFile) {
-                    if ($exp.Required) {
-                        $problems += ($exp.Label + ": الأمر " + $exp.Command + " مش موجود في الحزمة")
-                    } else {
-                        Say ("تخطي: " + $exp.Label + " — الأمر " + $exp.Command + " لسه مش في الحزمة (بيتضاف في تحديث جاي).")
-                    }
-                    continue
-                }
                 $task = $null
                 try { $task = Get-ScheduledTask -TaskName $exp.Name -ErrorAction SilentlyContinue } catch { $task = $null }
                 if (-not $task) {
@@ -628,7 +622,7 @@ print('PW-HASH:' + __import__('hashlib').sha256(password.encode()).hexdigest()[:
             if (($null -ne $schedulerExit) -and ($schedulerExit -ne 0)) {
                 $problems += ("سكربت تسجيل المهام رجع كود " + $schedulerExit + " — راجع التحذيرات فوق")
             }
-            # تحذيرات سكربت التسجيل نفسه (أمر ملفه موجود بس مش بيتحمّل) بتتعرض دايمًا، مش بس عند الفشل
+            # تحذيرات سكربت التسجيل نفسه (أمر موجود بس مش بيتحمّل) بتتعرض دايمًا، مش بس عند الفشل
             if ($logText) {
                 $warnLines = @($logText -split "`r?`n" | Where-Object { $_.Trim().StartsWith([string][char]0x26A0) })
                 foreach ($warnLine in $warnLines) { Say ("  " + $warnLine.Trim()) }
@@ -653,8 +647,8 @@ print('PW-HASH:' + __import__('hashlib').sha256(password.encode()).hexdigest()[:
         $rng.GetBytes($rawBytes)
         $supportPassword = ([Convert]::ToBase64String($rawBytes)).Replace("+", "-").Replace("/", "_").TrimEnd("=")
         $env:DJANGO_SUPERUSER_PASSWORD = $supportPassword
-        # نفس مسار main: Invoke-Python على manage.py، لا Invoke-App القديم.
-        $createdRun = Invoke-Python $python @($manage, "createsuperuser", "--noinput", "--username", $SupportUsername, "--email", "support@localhost")
+        # نفس مسار main: Invoke-Python على مشغّل الأوامر، لا Invoke-App القديم.
+        $createdRun = Invoke-Python $runnerExe ($runnerArgs + @("createsuperuser", "--noinput", "--username", $SupportUsername, "--email", "support@localhost"))
         Remove-Item Env:\DJANGO_SUPERUSER_PASSWORD -ErrorAction SilentlyContinue
         if ($createdRun.Code -ne 0) {
             Say ("تنبيه: تعذّر إنشاء حساب الدعم: " + ($createdRun.Output | Select-Object -Last 2 | Out-String)) -ForegroundColor Yellow

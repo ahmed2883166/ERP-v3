@@ -201,7 +201,9 @@ class RootEncodingFixTests(unittest.TestCase):
         self.assertNotIn("& $python", body)
         self.assertIn("function Invoke-Python", body)
         self.assertIn("$ErrorActionPreference = $previous", body)
-        self.assertGreaterEqual(body.count("Invoke-Python $python"), 5)
+        # كل نداء بيمشي على مشغّل الأوامر: erp-backend.exe في حزمة العميل،
+        # وPython + manage.py بديل مطوّر فقط (بند ٩٠).
+        self.assertGreaterEqual(body.count("Invoke-Python $runnerExe"), 5)
         # نسخة احتياطية قبل التحديث: مسار العميل اللي عنده تثبيت قائم
         self.assertIn('"backup_now"', body)
 

@@ -374,6 +374,9 @@ def check_structure(root: Path) -> list[str]:
         # المثبّت داخل الحزمة: بدونه التثبيت النظيف يبقى يدويًا بالكامل.
         ("Install-Admrail.cmd", (root / "Install-Admrail.cmd").is_file()),
         ("install-admrail.ps1", (root / "install-admrail.ps1").is_file()),
+        # مجدول النسخ: المثبّت بيشغّله ليجدول مهمة النسخ. غيابه = النسخ التلقائي
+        # على الورق فقط، والمثبّت يقول للعميل «أعد بناء الحزمة» بلا فايدة.
+        ("install-backup-scheduler.ps1", (root / "install-backup-scheduler.ps1").is_file()),
         ("license/", (root / "license").is_dir()),
         ("backups/", (root / "backups").is_dir()),
         ("README-AR.txt", (root / "README-AR.txt").is_file()),

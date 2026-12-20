@@ -359,13 +359,97 @@ def income_statement(company, date_from, date_to, branch=None) -> dict:
     revenue = _kind_net(rows, "revenue") - stock_surplus
     # تكلفة المبيعات: الأكواد الافتراضية + أي حساب اختارته فئة منتجات
     # أو صنف (الربط على مستوى الفئة/الصنف في شاشة التصنيفات).
-    cogs = _account_net(rows, COGS_CODES | _product_account_codes(company)["cogs"])
+    # أكواد تكلفة البضاعة مرة واحدة: نفس المجموعة تُستخدم في الإجمالي
+    # وفي تصنيف البنود، فنداء _product_account_codes مرة ثانية كان يضيف
+    # استعلامًا على مسار لوحة المعلومات التي تنادي القائمة أيضًا.
+    cogs_codes = COGS_CODES | _product_account_codes(company)["cogs"]
+    cogs = _account_net(rows, cogs_codes)
     project_costs = _account_net(rows, PROJECT_COST_CODES)
     std_variance = _account_net(rows, STD_VARIANCE_CODES)
     stock_diff = _account_net(rows, STOCK_DIFF_CODES)
     other_expenses = _kind_net(rows, "expense") - cogs - project_costs - std_variance - stock_diff
     gross_profit = revenue - cogs
     net_income = gross_profit - project_costs - std_variance - stock_diff - other_expenses + stock_surplus
+    # بنود القائمة بالحساب: ورقة الطباعة تعرض كل بند بسطر (مدين/دائن/رصيد)
+    # تحت بنده، فالإجماليات وحدها لا تكفي. البنود تُصنَّف بنفس مجموعات
+    # الأكواد المستخدمة في الإجماليات أعلاه، فلا يظهر سطر في غير بنده.
+    _buckets = {
+        "revenue": [],
+        "cogs": [],
+        "project_costs": [],
+        "standard_cost_variance": [],
+        "stock_difference": [],
+        "other_expenses": [],
+    }
+    for row in rows:
+        if row["kind"] not in ("revenue", "expense"):
+            continue
+        # نفس عُرف الإجماليات: الإيراد دائن موجب، والمصروف مدين موجب،
+        # فمجموع سطور البند يساوي إجماليه بلا قلب إشارة في الورقة.
+        if row["kind"] == "revenue":
+            amount = Decimal(row["credit"] or "0") - Decimal(row["debit"] or "0")
+        else:
+            amount = Decimal(row["debit"] or "0") - Decimal(row["credit"] or "0")
+        code = row["code"]
+        if row["kind"] == "revenue":
+            key = "revenue"
+        elif code in cogs_codes:
+            key = "cogs"
+        elif code in PROJECT_COST_CODES:
+            key = "project_costs"
+        elif code in STD_VARIANCE_CODES:
+            key = "standard_cost_variance"
+        elif code in STOCK_DIFF_CODES:
+            key = "stock_difference"
+        else:
+            key = "other_expenses"
+        if amount == 0:
+            continue
+        _buckets[key].append(
+            {
+                "code": code,
+                "name": row["account"],
+                "debit": _money(row["debit"]),
+                "credit": _money(row["credit"]),
+                "balance": _money(amount),
+            }
+        )
+    _income_totals = {
+        "revenue": revenue,
+        "cogs": cogs,
+        "project_costs": project_costs,
+        "standard_cost_variance": std_variance,
+        "stock_difference": stock_diff,
+        "other_expenses": other_expenses,
+    }
+    _income_labels = {
+        "revenue": "الإيرادات",
+        "cogs": "تكلفة البضاعة المباعة",
+        "project_costs": "تكاليف المشاريع",
+        "standard_cost_variance": "فروق التكلفة المعيارية",
+        "stock_difference": "فروق المخزون",
+        "other_expenses": "مصروفات أخرى",
+    }
+    sections = [
+        {
+            "key": key,
+            "label": _income_labels[key],
+            "total": _money(_income_totals[key]),
+            "lines": sorted(_buckets[key], key=lambda line: line["code"]),
+        }
+        for key in _income_labels
+    ]
+    if stock_surplus:
+        # بند مشتق من قيود تسوية المخزون (4200) لا من حساب واحد: بلا سطور
+        # حسابية، وإجماليه يدخل في صافي الربح أسفل القائمة.
+        sections.append(
+            {
+                "key": "stock_surplus",
+                "label": "فائض الجرد",
+                "total": _money(stock_surplus),
+                "lines": [],
+            }
+        )
     return {
         "company": company.id,
         "date_from": str(date_from),
@@ -379,6 +463,7 @@ def income_statement(company, date_from, date_to, branch=None) -> dict:
         "stock_surplus": _money(stock_surplus),
         "other_expenses": _money(other_expenses),
         "net_income": _money(net_income),
+        "sections": sections,
     }
 
 
@@ -440,6 +525,20 @@ def _clearing_codes(company):
             seen.add(node)
             node = parent_of.get(node)
     return codes
+
+
+# مجموعات ورقة الميزانية المطبوعة: كل بند باسمه ورصيده تحت مجموعته.
+_BALANCE_SECTION_LABELS = {
+    "current_assets": "أصول متداولة",
+    "non_current_assets": "أصول غير متداولة",
+    "assets": "الأصول",
+    "current_liabilities": "خصوم متداولة",
+    "non_current_liabilities": "خصوم طويلة الأجل",
+    "liabilities": "الخصوم",
+    "equity": "حقوق الملكية",
+    "unclassified_assets": "بنود غير مصنفة (أصول)",
+    "unclassified_liabilities": "بنود غير مصنفة (خصوم)",
+}
 
 
 def _closed_year_result(company, as_of_date, branch=None):
@@ -510,42 +609,53 @@ def balance_sheet(company, as_of_date, branch=None) -> dict:
     # لشركة لم تُصنَّف حساباتها بعد.
     from accounting.models import ChartOfAccount as _CoA
 
-    _classes = dict(_CoA.objects.filter(company=company).values_list("code", "statement_class"))
+    # دليل الحسابات يُقرأ باستعلام واحد، وكل المشتقات (التصنيف، الأب،
+    # الاسم، الحسابات التقديرية) تُبنى منه في الذاكرة — لا استعلامات
+    # إضافية على مسار لوحة المعلومات التي تنادي الميزانية أيضًا.
+    _accounts = list(
+        _CoA.objects.filter(company=company)
+        .values("code", "name_ar", "kind", "parent__code", "statement_class", "statement_class_estimated")
+        .order_by("code")
+    )
+    _classes = {account["code"]: account["statement_class"] for account in _accounts}
+    _parents = {account["code"]: account["parent__code"] for account in _accounts}
+    _names = {account["code"]: account["name_ar"] for account in _accounts}
+
+    def _class_of(code, kind):
+        """تصنيف الحساب في القوائم: تصريح المستخدم، وإلا قاعدة الشجرة."""
+        cls = _classes.get(code)
+        if cls:
+            return cls
+        if kind == "asset":
+            node, seen = code, set()
+            while node and node not in seen:
+                if node in INVESTING_CODES:
+                    return "NON_CURRENT_ASSET"
+                seen.add(node)
+                node = _parents.get(node)
+            return "CURRENT_ASSET"
+        if kind == "liability":
+            node, seen = code, set()
+            while node and node not in seen:
+                name = _names.get(node) or ""
+                if "قرض" in name or "قروض" in name:
+                    return "NON_CURRENT_LIABILITY"
+                seen.add(node)
+                node = _parents.get(node)
+            return "CURRENT_LIABILITY"
+        return {"equity": "EQUITY", "revenue": "REVENUE"}.get(kind, "EXPENSE")
+
     # حسابات تصنيفها مستنتج من الاسم (كلمات تمويل مثل «مرابحة»/«تمويل»)
     # ولم يؤكده المستخدم بعد. التصنيف يبقى كما هو فلا يتحرك رقم، لكن
     # التقرير نفسه يعرض التنبيه: المستخدم يفتح الميزانية فيعرف أن فيه
     # N حسابًا يحتاج تأكيدًا — لا أن يكشفه في دليل الحسابات وحده.
-    _estimated_accounts = list(
-        _CoA.objects.filter(company=company, statement_class_estimated=True).order_by("code").values("code", "name_ar")
-    )
+    _estimated_accounts = [
+        {"code": account["code"], "name_ar": account["name_ar"]}
+        for account in _accounts
+        if account["statement_class_estimated"]
+    ]
     statement_split = None
     if any(_classes.values()):
-        _parents = dict(_CoA.objects.filter(company=company).values_list("code", "parent__code"))
-        _names = dict(_CoA.objects.filter(company=company).values_list("code", "name_ar"))
-
-        def _class_of(code, kind):
-            cls = _classes.get(code)
-            if cls:
-                return cls
-            if kind == "asset":
-                node, seen = code, set()
-                while node and node not in seen:
-                    if node in INVESTING_CODES:
-                        return "NON_CURRENT_ASSET"
-                    seen.add(node)
-                    node = _parents.get(node)
-                return "CURRENT_ASSET"
-            if kind == "liability":
-                node, seen = code, set()
-                while node and node not in seen:
-                    name = _names.get(node) or ""
-                    if "قرض" in name or "قروض" in name:
-                        return "NON_CURRENT_LIABILITY"
-                    seen.add(node)
-                    node = _parents.get(node)
-                return "CURRENT_LIABILITY"
-            return {"equity": "EQUITY", "revenue": "REVENUE"}.get(kind, "EXPENSE")
-
         _split = {
             "current_assets": Decimal("0"),
             "non_current_assets": Decimal("0"),
@@ -566,6 +676,191 @@ def balance_sheet(company, as_of_date, branch=None) -> dict:
             elif cls == "NON_CURRENT_LIABILITY":
                 _split["non_current_liabilities"] += -net
         statement_split = {key: _money(value) for key, value in _split.items()}
+
+    # بنود الميزانية من **شجرة الحسابات** لا من قائمة مجموعات ثابتة:
+    # كل حساب بسطر، ومستواه في الشجرة (0 رئيسي، 1 فرعي، …) حتى تُطبع
+    # بمستوياتها. مجموعات «متداول/غير متداول/حقوق ملكية» ترتيب عرض
+    # افتراضي فقط (statement_class)؛ أي تصنيف أو فرع جديد في الشجرة
+    # يظهر تلقائيًا، وأي حساب رصيده صفر يظهر معلَّمًا is_zero كي تخفيه
+    # الواجهة افتراضيًا.
+    _account_by_code = {account["code"]: account for account in _accounts}
+    _children: dict[str, list[str]] = defaultdict(list)
+    for account in _accounts:
+        parent = account["parent__code"]
+        if parent and parent in _account_by_code:
+            _children[parent].append(account["code"])
+    # الرصيد المدين-موجب لكل حساب من الميزان؛ الغائب صفر.
+    _own: dict[str, Decimal] = {}
+    for row in rows:
+        _own[row["code"]] = Decimal(row["debit"] or "0") - Decimal(row["credit"] or "0")
+    # الرصيد التراكمي: حساب رئيسي = رصيده + أرصدة فروعه، فالسطر الرئيسي
+    # يُطبع كمجموع فرعيه لا بصفر.
+    _rolled: dict[str, Decimal] = {}
+
+    def _roll(code: str, seen: frozenset = frozenset()) -> Decimal:
+        if code in _rolled:
+            return _rolled[code]
+        if code in seen:  # شجرة بها حلقة: لا نكرّر الحساب
+            return Decimal("0")
+        total = _own.get(code, Decimal("0"))
+        for child in _children.get(code, ()):
+            total += _roll(child, seen | {code})
+        _rolled[code] = total
+        return total
+
+    # ربط كل حساب أصل بحساب مجمعه: الربط موجود في البرنامج داخل فئات
+    # الأصول (AssetCategory.asset_account ↔ accumulated_depreciation_account)،
+    # فالسطر الأصل يظهر تحته مجمعه ثم صافيه — لا مجمع واحد مجمّع في آخر
+    # القسم. الحساب بلا فئة يظل سطرًا مستقلًا (لا يختفي).
+    from assets.models import AssetCategory
+
+    _contra_by_asset: dict[str, list[str]] = defaultdict(list)
+    _contra_owner: dict[str, str] = {}
+    for asset_code, accum_code in AssetCategory.objects.filter(company=company).values_list(
+        "asset_account__code", "accumulated_depreciation_account__code"
+    ):
+        if not asset_code or not accum_code:
+            continue
+        if accum_code not in _contra_by_asset[asset_code]:
+            _contra_by_asset[asset_code].append(accum_code)
+        _contra_owner[accum_code] = asset_code
+
+    def _section_key(account) -> str | None:
+        """قسم البند من تصنيف الحساب في الشجرة.
+
+        تصنيف صريح (statement_class) هو المصدر. وبلا تصنيف: تُطبَّق قاعدة
+        الشجرة الصريحة فقط (استثمار في الأصول، اسم قرض في الخصوم)؛ وما لا
+        تنطبق عليه قاعدة يذهب إلى «بنود غير مصنفة» بدل أن يُحشر في متداول
+        أو يختفي — فلا يضيع رقم من الورقة.
+        """
+        kind = account["kind"]
+        code = account["code"]
+        # المجمع يتبع قسم أصله: مجمع إهلاك أصول ثابتة لا يذهب إلى «غير مصنف»
+        # لأن تصنيفه فارغ، وإلا انفصل عن الأصل الذي يخصمه.
+        owner = _contra_owner.get(code)
+        if owner and owner in _account_by_code:
+            return _section_key(_account_by_code[owner])
+        if kind == "equity":
+            return "equity"
+        explicit = _classes.get(code)
+        if kind == "asset":
+            if explicit == "NON_CURRENT_ASSET":
+                return "non_current_assets"
+            if explicit == "CURRENT_ASSET":
+                return "current_assets"
+            node, seen = code, set()
+            while node and node not in seen:
+                if node in INVESTING_CODES:
+                    return "non_current_assets"
+                seen.add(node)
+                node = _parents.get(node)
+            if not any(_classes.values()):
+                return "assets"
+            return "unclassified_assets"
+        if kind == "liability":
+            if explicit == "NON_CURRENT_LIABILITY":
+                return "non_current_liabilities"
+            if explicit == "CURRENT_LIABILITY":
+                return "current_liabilities"
+            node, seen = code, set()
+            while node and node not in seen:
+                name = _names.get(node) or ""
+                if "قرض" in name or "قروض" in name:
+                    return "non_current_liabilities"
+                seen.add(node)
+                node = _parents.get(node)
+            if not any(_classes.values()):
+                return "liabilities"
+            return "unclassified_liabilities"
+        return None
+
+    _section_lines: dict[str, list[dict]] = defaultdict(list)
+    _section_totals: dict[str, Decimal] = defaultdict(lambda: Decimal("0"))
+    # مجاميع فرعية لكل مجموعة: الإجمالي قبل المجمعات (الحسابات الموجبة)،
+    # المجمعات (السلبية، مثل مجمع الإهلاك)، وصافي المجموعة — حتى تُطبع
+    # ورقة تفصيلية: تكلفة ← مجمع ← صافي، لا مجموع واحد مدموج.
+    _section_cost: dict[str, Decimal] = defaultdict(lambda: Decimal("0"))
+    _section_contra: dict[str, Decimal] = defaultdict(lambda: Decimal("0"))
+    _section_roots: dict[str, list[str]] = defaultdict(list)
+    for account in _accounts:
+        key = _section_key(account)
+        if key is None:
+            continue
+        code = account["code"]
+        parent = account["parent__code"]
+        # جذر المجموعة: حساب بلا أب أو أبوه في مجموعة أخرى.
+        if not parent or parent not in _account_by_code or _section_key(_account_by_code[parent]) != key:
+            _section_roots[key].append(code)
+        sign = Decimal("-1") if account["kind"] in ("liability", "equity") else Decimal("1")
+        own_amount = _own.get(code, Decimal("0")) * sign
+        if own_amount > 0:
+            _section_cost[key] += own_amount
+        elif own_amount < 0:
+            _section_contra[key] += own_amount
+        _rolled_amount = _roll(code) * sign
+        _section_lines[key].append(
+            {
+                "code": code,
+                "name": account["name_ar"],
+                "debit": _money(_own.get(code, Decimal("0")) if _own.get(code, Decimal("0")) > 0 else Decimal("0")),
+                "credit": _money(-_own.get(code, Decimal("0")) if _own.get(code, Decimal("0")) < 0 else Decimal("0")),
+                "balance": _money(_rolled_amount),
+                "is_zero": _rolled_amount == 0,
+                # مجمعات هذا الأصل (أكواد) إن كان له مجمع مربوط.
+                "contra_codes": list(_contra_by_asset.get(code, [])),
+                # الحساب نفسه مجمع لأصل آخر: يُطبع تحت أصله لا مستقبلًا.
+                "contra_of": _contra_owner.get(code),
+            }
+        )
+    # المستوى داخل المجموعة: من الجذور ننزل بالفروع.
+    _level: dict[str, int] = {}
+
+    def _walk(code: str, level: int, key: str) -> None:
+        _level[code] = level
+        for child in _children.get(code, ()):
+            if _section_key(_account_by_code[child]) == key:
+                _walk(child, level + 1, key)
+
+    for key, roots in _section_roots.items():
+        for root in roots:
+            _walk(root, 0, key)
+            _section_totals[key] += _roll(root) * (
+                Decimal("-1") if _account_by_code[root]["kind"] in ("liability", "equity") else Decimal("1")
+            )
+    # التسمية من تصنيفات الشجرة نفسها (StatementClass) لا من نص مكتوب هنا،
+    # فأي تسمية يغيّرها المستخدم في الشجرة تظهر في الورقة كما هي.
+    _class_labels = dict(_CoA.StatementClass.choices)
+    _key_labels = {
+        "current_assets": _class_labels.get("CURRENT_ASSET", _BALANCE_SECTION_LABELS["current_assets"]),
+        "non_current_assets": _class_labels.get("NON_CURRENT_ASSET", _BALANCE_SECTION_LABELS["non_current_assets"]),
+        "current_liabilities": _class_labels.get("CURRENT_LIABILITY", _BALANCE_SECTION_LABELS["current_liabilities"]),
+        "non_current_liabilities": _class_labels.get(
+            "NON_CURRENT_LIABILITY", _BALANCE_SECTION_LABELS["non_current_liabilities"]
+        ),
+        "equity": _class_labels.get("EQUITY", _BALANCE_SECTION_LABELS["equity"]),
+        "assets": _BALANCE_SECTION_LABELS["assets"],
+        "liabilities": _BALANCE_SECTION_LABELS["liabilities"],
+        "unclassified_assets": _BALANCE_SECTION_LABELS["unclassified_assets"],
+        "unclassified_liabilities": _BALANCE_SECTION_LABELS["unclassified_liabilities"],
+    }
+    balance_sections = []
+    for key in _BALANCE_SECTION_LABELS:
+        if key not in _section_lines:
+            continue
+        lines = sorted(_section_lines[key], key=lambda line: line["code"])
+        for line in lines:
+            line["level"] = _level.get(line["code"], 0)
+        balance_sections.append(
+            {
+                "key": key,
+                "label": _key_labels[key],
+                "total": _money(_section_totals.get(key, Decimal("0"))),
+                "cost_total": _money(_section_cost.get(key, Decimal("0"))),
+                "contra_total": _money(_section_contra.get(key, Decimal("0"))),
+                "net_total": _money(_section_totals.get(key, Decimal("0"))),
+                "lines": lines,
+            }
+        )
     # صافي ربح كل الفترات = إيرادات − كل المصروفات.
     revenue = _kind_net(rows, "revenue")
     expenses = _kind_net(rows, "expense")
@@ -593,6 +888,7 @@ def balance_sheet(company, as_of_date, branch=None) -> dict:
             else None
         ),
         "statement_split": statement_split,
+        "sections": balance_sections,
         "estimated_class_count": len(_estimated_accounts),
         "estimated_class_accounts": _estimated_accounts,
     }

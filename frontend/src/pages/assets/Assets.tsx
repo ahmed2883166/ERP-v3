@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from "react";
+import { useMemo, useRef, useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
@@ -27,6 +27,7 @@ import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
 import { AttachmentsCard } from "../../components/Attachments";
+import { TablePrintPreview } from "../../components/TablePrint";
 
 function today(): string {
   return todayISO();
@@ -58,6 +59,9 @@ export default function RegisterPage() {
   const [formError, setFormError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  // حاوية الجداول المعروضة: ورقة الطباعة تنسخها كما هي ببنودها.
+  const printRef = useRef<HTMLDivElement>(null);
+  const [showPrint, setShowPrint] = useState(false);
   const [saving, setSaving] = useState(false);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [search, setSearch] = useState("");
@@ -353,7 +357,13 @@ export default function RegisterPage() {
             : "الأصول ومكوناتها، الاقتناء نقدًا من أي حساب خزينة أو بنك أو بفاتورة مورّد، والاستبعاد والاستبدال"
         }
       />
-      {success && <div className="alert alert-success">{success}</div>}
+
+      <div className="no-print" style={{ marginBottom: "0.75rem" }}>
+        <button type="button" className="btn btn-outline-secondary" onClick={() => setShowPrint(true)}>
+          طباعة / PDF
+        </button>
+      </div>
+      <div ref={printRef}>      {success && <div className="alert alert-success">{success}</div>}
 
       {isNew && (
         <div style={{ marginBottom: "0.75rem" }}>
@@ -1249,6 +1259,15 @@ export default function RegisterPage() {
       )}
 
         </>
+      )}
+      </div>
+      {showPrint && (
+        <TablePrintPreview
+          source={printRef}
+          docType="assets_register"
+          title="سجل الأصول الثابتة"
+          onClose={() => setShowPrint(false)}
+        />
       )}
     </div>
   );

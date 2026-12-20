@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiDelete,
@@ -29,6 +29,7 @@ import { ReportToolbar } from "../../components/ReportToolbar";
 import { DateInput } from "../../components/DateInput";
 import { TableEmpty } from "../../components/TableEmpty";
 import { resolveDefaultBranch } from "../../hooks/useDefaultBranch";
+import { TablePrintPreview } from "../../components/TablePrint";
 
 type Row = Record<string, any>;
 const today = () => todayISO();
@@ -959,8 +960,11 @@ export function LogisticsReportsPage() {
               {cols.length === 0 && (
                 <TableEmpty colSpan={1} text="لا توجد بيانات بعد." />
               )}{(rows??[]).map((r,i)=><tr key={i}>{cols.map(([key])=><td key={key}>{cell(key,r[key])}</td>)}</tr>)}</tbody></table></div></Card>;
-  return <div><PageHeader title="تقارير النقل" subtitle="بوالص وربح وتحصيل شركات وأرصدة أصحاب عربيات وعهد سائقين."/>
-    <Card title="الفترة"><div className="form-grid"><DateField label="من" value={dateFrom} onChange={setDateFrom}/><DateField label="إلى" value={dateTo} onChange={setDateTo}/></div><ReportToolbar path="/logistics/reports/" query={query} disabled={!report.data}/></Card>
+  // حاوية الجداول المعروضة: ورقة الطباعة تنسخها كما هي ببنودها.
+  const printRef = useRef<HTMLDivElement>(null);
+  const [showPrint, setShowPrint] = useState(false);
+  return <div ref={printRef}><PageHeader title="تقارير النقل" subtitle="بوالص وربح وتحصيل شركات وأرصدة أصحاب عربيات وعهد سائقين."/>
+    <Card title="الفترة"><div className="form-grid"><DateField label="من" value={dateFrom} onChange={setDateFrom}/><DateField label="إلى" value={dateTo} onChange={setDateTo}/></div><ReportToolbar path="/logistics/reports/" query={query} disabled={!report.data} onPrint={() => setShowPrint(true)}/></Card>
     {report.loading?<Loading/>:<>
       {table("حسب الشركة المشحون لها",report.data?.by_shipper,[["name","الشركة"],["waybills","بوالص"],["client_total","صافي إيراد مفوتر"],["adjustments_total","إضافات/خصومات"],["returns_total","مرتجعات"],["in_transit_client_total","في الطريق"],["uninvoiced_client_total","مسلم غير مفوتر"],["deferred_cost","تكلفة مؤجلة"],["profit","الربح"]])}
       {table("حسب المندوب",report.data?.by_delegate,[["name","المندوب"],["waybills","بوالص"],["client_total","صافي إيراد مفوتر"],["returns_total","مرتجعات"],["in_transit_client_total","في الطريق"],["profit","الربح"]])}
@@ -983,5 +987,13 @@ export function LogisticsReportsPage() {
       {table("أرصدة أصحاب العربيات",report.data?.owner_balances,[["name","صاحب العربية"],["insurance_balance","تأمين/ادخار"],["claims_remaining","مطالبات"],["custody_remaining","عهد"],["advances_remaining","دفعات مقدمة"]])}
       {table("عهد السائقين",report.data?.driver_custody_balances,[["name","السائق"],["owner_name","صاحب العربية"],["balance","رصيد العهدة"]])}
     </>}
+      {showPrint && (
+        <TablePrintPreview
+          source={printRef}
+          docType="logistics_report"
+          title="تقارير النقل"
+          onClose={() => setShowPrint(false)}
+        />
+      )}
   </div>;
 }

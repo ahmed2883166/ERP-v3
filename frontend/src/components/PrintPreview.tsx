@@ -37,6 +37,14 @@ export type PrintDocType =
   | "vat_return"
   | "income_statement"
   | "balance_sheet"
+  | "equity_statement"
+  | "assets_register"
+  | "assets_depreciation"
+  | "withholding_tax"
+  | "budgets_report"
+  | "logistics_report"
+  | "services_report"
+  | "project_cost_report"
   | "general_ledger"
   | "partner_statement"
   | "ar_aging"
@@ -89,6 +97,14 @@ export const PRINT_DOC_TYPE_LABELS: Record<PrintDocType, string> = {
   cartrade_profitability: "ربحية العربيات",
   income_statement: "قائمة الدخل",
   balance_sheet: "الميزانية العمومية",
+  equity_statement: "قائمة التغيرات في حقوق الملكية",
+  assets_register: "سجل الأصول الثابتة",
+  assets_depreciation: "الإهلاك",
+  withholding_tax: "تقرير خصم المنبع",
+  budgets_report: "الموازنة: مخطط مقابل فعلي",
+  logistics_report: "تقارير النقل",
+  services_report: "تقارير الخدمات",
+  project_cost_report: "تقارير تكلفة المشاريع",
   general_ledger: "دفتر الأستاذ العام",
   partner_statement: "كشف حساب عميل/مورد",
   ar_aging: "أعمار الذمم المدينة",
@@ -151,6 +167,12 @@ interface PrintPreviewProps {
   children?: ReactNode;
   /** تاريخ الإعداد الظاهر في الترويسة (افتراضيًا اليوم بصيغة dd/mm/yyyy). */
   printDate?: string;
+  /** اسم الفرع للتقارير (ورقة المستند تجيب فرعها من الخادم). غيابه = «كل الفروع». */
+  branchName?: string;
+  /** شريط خيارات الورقة (مستوى التفصيل/الأعمدة/التوقيعات) — يُخفى عند الطباعة. */
+  optionsBar?: ReactNode;
+  /** توقيعا المحاسب والمدير أسفل الورقة (افتراضيًا يظهران). */
+  showSignatures?: boolean;
   onClose: () => void;
   /** اختيار قالب الورقة — يُخفى في صفحة عرض المستند الأصلي. */
   showTemplates?: boolean;
@@ -204,6 +226,9 @@ export function PrintPreview({
   totals,
   children,
   printDate,
+  branchName,
+  optionsBar,
+  showSignatures = true,
   onClose,
   paper = "a4",
   showTemplates = true,
@@ -237,6 +262,8 @@ export function PrintPreview({
   // اسم الشركة: من ورقة المستند، وإلا من الصفحة، وإلا من ترويسة التقارير
   // (كانت التقارير التي لا تمرّر companyName تطبع «شركتي» رغم وصول الاسم).
   const sheetBranch = document?.branch;
+  // التقارير لا ترسل ورقة مستند، فكان الفرع يغيب عن ورقها بالكامل.
+  const reportBranch = sheetBranch?.name ?? branchName ?? "كل الفروع";
   const sheetCurrency = document?.currency;
   const sheetMeta = document?.meta ?? meta;
   const sheetTotals = document?.totals ?? totals;
@@ -336,6 +363,7 @@ export function PrintPreview({
             ))}
           </div>
           )}
+          {optionsBar}
           <ErrorBox message={saveError} />
           <div className="erp-modal-actions">
             <button type="button" className="btn btn-primary" onClick={() => window.print()}>
@@ -364,7 +392,7 @@ export function PrintPreview({
                 />
               )}
               <span className="print-company-name">{sheetCompany || "شركتي"}</span>
-              {sheetBranch && <span className="print-branch">فرع: {sheetBranch.name}</span>}
+              <span className="print-branch">فرع: {reportBranch}</span>
               {sheetBranch?.address && <span className="print-branch-address">{sheetBranch.address}</span>}
               {document ? <PrintContact company={document.company} /> : header ? <PrintContact company={header} /> : null}
             </div>
@@ -436,13 +464,14 @@ export function PrintPreview({
               <span>{document.amount_in_words}</span>
             </div>
           )}
-          <div className="print-foot">
-            <span>توقيع المحاسب: ______________</span>
-            <span>توقيع المدير: ______________</span>
-          </div>
+          {showSignatures && (
+            <div className="print-foot">
+              <span>توقيع المحاسب: ______________</span>
+              <span>توقيع المدير: ______________</span>
+            </div>
+          )}
           <div className="print-page-foot">
-            {sheetCompany || "شركتي"}
-            {sheetBranch ? ` — ${sheetBranch.name}` : ""} — {sheetTitle}
+            {sheetCompany || "شركتي"} — {reportBranch} — {sheetTitle}
           </div>
         </div>
       </div>

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   assetsApi,
   companyIdOf,
@@ -14,6 +14,7 @@ import { ReportToolbar } from "../../components/ReportToolbar";
 import { fmtDateDMY } from "../../dates";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
+import { TablePrintPreview } from "../../components/TablePrint";
 
 /** شهر من الخادم بصيغة YYYY-MM يُعرض MM/YYYY — نفس صيغة التواريخ في البرنامج. */
 const fmtMonthMY = (value: string) => {
@@ -39,6 +40,9 @@ export default function ReportsPage() {
     null,
   );
   const [actionError, setActionError] = useState<string | null>(null);
+  // حاوية الجداول المعروضة: ورقة الطباعة تنسخها كما هي ببنودها.
+  const printRef = useRef<HTMLDivElement>(null);
+  const [showPrint, setShowPrint] = useState(false);
   const [success, setSuccess] = useState<string | null>(null);
 
   const register = useLoad(
@@ -121,6 +125,12 @@ export default function ReportsPage() {
       />
       <ErrorBox message={actionError} />
       {success && <div className="alert-success">{success}</div>}
+      <div className="no-print" style={{ marginBottom: "0.75rem" }}>
+        <Button variant="outline-secondary" type="button" onClick={() => setShowPrint(true)}>
+          طباعة / PDF
+        </Button>
+      </div>
+      <div ref={printRef}>
       <Card title="سجل الأصول">
         <ReportToolbar
           path="/assets/reports/register/"
@@ -343,6 +353,15 @@ export default function ReportsPage() {
           </div>
         )}
       </Card>
+      )}
+      </div>
+      {showPrint && (
+        <TablePrintPreview
+          source={printRef}
+          docType="assets_register"
+          title="تقارير الأصول الثابتة"
+          onClose={() => setShowPrint(false)}
+        />
       )}
     </div>
   );

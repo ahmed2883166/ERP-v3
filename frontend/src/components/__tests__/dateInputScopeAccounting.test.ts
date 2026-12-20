@@ -30,7 +30,6 @@ const SCOPE = [
   "pages/reports/Ratios.tsx",
   "pages/reports/SalesTax.tsx",
   "pages/reports/SocialInsurance.tsx",
-  "pages/reports/Statements.tsx",
   "pages/reports/TrialBalanceComparison.tsx",
   "pages/Reports.tsx",
   "pages/accounting/OpeningEntry.tsx",

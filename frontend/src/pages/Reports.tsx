@@ -1,6 +1,6 @@
 // Commercial reports (read-only, reports:view). Seven pages sharing one
 // filter shell: date range (default current month) or as-of date.
-import { useState } from "react";
+import { Fragment, useState, type ReactElement } from "react";
 import {
   apiGet,
   companyIdOf,
@@ -8,6 +8,8 @@ import {
   type ApAging,
   type ArAging,
   type BalanceSheet,
+  type BalanceSheetLine,
+  type BalanceSheetSection,
   type IncomeStatement,
   type SalesByCustomerRow,
   type SalesByPeriodRow,
@@ -19,7 +21,7 @@ import {
   ComparisonTable,
   type BalanceSheetComparison,
   type IncomeStatementComparison,
-} from "./reports/Statements";
+} from "./reports/ComparisonTable";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { PrintPreview } from "../components/PrintPreview";
 import { monthStart, today } from "./commercial";
@@ -28,6 +30,8 @@ import { ReportToolbar } from "../components/ReportToolbar";
 import { ReportEmpty } from "../components/ReportEmpty";
 import { ReportPrint } from "../components/ReportPrint";
 import { fmtPeriodArLong } from "../datesAr";
+import { fmtDateDMY } from "../dates";
+import { PrintOptionsBar, usePrintOptions, type PrintOptions } from "../components/printOptions";
 import { DateInput } from "../components/DateInput";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
@@ -170,6 +174,10 @@ export function IncomeStatementPage() {
   const companyId = companyIdOf(user);
   const p = usePeriod();
   const [showPrint, setShowPrint] = useState(false);
+  const { options: printOptions, setOptions: setPrintOptions, saveDefault: savePrintDefault } = usePrintOptions(
+    "income_statement",
+    user?.id,
+  );
   // سنة المقارنة اختيارية: حين تُملأ يرجع الخادم أعمدة السابق والفرق والتغير.
   const yearQuery = p.appliedYear ? `&compare_year=${p.appliedYear}` : "";
   const rep = useReport<IncomeStatement | IncomeStatementComparison>(
@@ -258,30 +266,283 @@ export function IncomeStatementPage() {
         onClose={() => setShowPrint(false)}
       />
     ) : single ? (
-      <ReportPrint
-        docType="income_statement"
-        title="قائمة الدخل"
-        period={fmtPeriodArLong(p.applied.from, p.applied.to)}
-        sections={[
-          {
-            columns: ["البند", "القيمة"],
-            numericFrom: 1,
-            rows: [
-              ["الإيرادات", fmtMoney(single.revenue)],
-              ["تكلفة البضاعة المباعة", fmtMoney(single.cogs)],
-              ["مجمل الربح", fmtMoney(single.gross_profit)],
-              ["فروق التكلفة المعيارية", fmtMoney(single.standard_cost_variance)],
-              ["فروق المخزون", fmtMoney(single.stock_difference)],
-              ["تكاليف المشاريع", fmtMoney(single.project_costs)],
-              ["مصروفات أخرى", fmtMoney(single.other_expenses)],
-            ],
-            totalRow: ["صافي الربح", fmtMoney(single.net_income)],
-          },
-        ]}
-        onClose={() => setShowPrint(false)}
-      />
+      // بلا سنة مقارنة: الورقة تعرض بنود القائمة سطرًا لكل حساب (مدين/
+      // دائن/رصيد) تحت بنودها، ثم مجمل الربح وصافي الربح.
+      single.sections && single.sections.length > 0 ? (
+        <PrintPreview
+          docType="income_statement"
+          title="قائمة الدخل"
+          showSignatures={printOptions.signatures}
+          optionsBar={
+            <PrintOptionsBar
+              options={printOptions}
+              onChange={setPrintOptions}
+              onSaveDefault={savePrintDefault}
+            />
+          }
+          meta={[
+            { label: "الفترة", value: `${fmtDateDMY(p.applied.from)} ← ${fmtDateDMY(p.applied.to)}` },
+          ]}
+          onClose={() => setShowPrint(false)}
+        >
+          <LineSectionsPaper
+            options={printOptions}
+            sections={single.sections}
+            footer={[
+              { label: "مجمل الربح", value: fmtMoney(single.gross_profit) },
+              { label: "صافي الربح", value: fmtMoney(single.net_income) },
+            ]}
+          />
+        </PrintPreview>
+      ) : (
+        <ReportPrint
+          docType="income_statement"
+          title="قائمة الدخل"
+          period={fmtPeriodArLong(p.applied.from, p.applied.to)}
+          sections={[
+            {
+              columns: ["البند", "القيمة"],
+              numericFrom: 1,
+              rows: [
+                ["الإيرادات", fmtMoney(single.revenue)],
+                ["تكلفة البضاعة المباعة", fmtMoney(single.cogs)],
+                ["مجمل الربح", fmtMoney(single.gross_profit)],
+                ["فروق التكلفة المعيارية", fmtMoney(single.standard_cost_variance)],
+                ["فروق المخزون", fmtMoney(single.stock_difference)],
+                ["تكاليف المشاريع", fmtMoney(single.project_costs)],
+                ["مصروفات أخرى", fmtMoney(single.other_expenses)],
+              ],
+              totalRow: ["صافي الربح", fmtMoney(single.net_income)],
+            },
+          ]}
+          onClose={() => setShowPrint(false)}
+        />
+      )
     ) : null)}
     </>
+  );
+}
+
+/** ورقة بنود موحّدة: كل حساب بسطر (مدين/دائن/رصيد) تحت بنده، وإجمالي
+ *  كل بند، ثم إجماليات القائمة في الآخر — تُستخدم في الدخل والميزانية. */
+function LineSectionsPaper({
+  sections,
+  footer,
+  options = { detail: "lines_codes", columns: "debit_credit", showZeros: false, signatures: true },
+}: {
+  sections: BalanceSheetSection[];
+  footer?: { label: string; value: string }[];
+  options?: PrintOptions;
+}) {
+  const colSpan = options.columns === "balance" ? 2 : 4;
+  return (
+    <table className="table dense">
+      <thead>
+        <tr>
+          <th>البيان</th>
+          {options.columns === "debit_credit" && (
+            <>
+              <th className="num">مدين</th>
+              <th className="num">دائن</th>
+            </>
+          )}
+          <th className="num">الرصيد</th>
+        </tr>
+      </thead>
+      <tbody>
+        {sections.map((section) => {
+          const lines = options.showZeros ? section.lines : section.lines.filter((line) => !line.is_zero);
+          if (options.detail !== "totals" && lines.length === 0 && Number(section.total) === 0) return null;
+          return (
+            <Fragment key={section.key}>
+              <tr className="print-bs-group">
+                <td colSpan={colSpan}>{section.label}</td>
+              </tr>
+              {options.detail !== "totals" &&
+                lines.map((line) => (
+                  <tr key={`${section.key}-${line.code}`}>
+                    <td style={{ paddingRight: `${(line.level ?? 0) * 12}px` }}>
+                      {options.detail === "lines_codes" ? `${line.code} — ${line.name}` : line.name}
+                    </td>
+                    {options.columns === "debit_credit" && (
+                      <>
+                        <td className="num">{fmtMoney(line.debit)}</td>
+                        <td className="num">{fmtMoney(line.credit)}</td>
+                      </>
+                    )}
+                    <td className="num">{fmtMoney(line.balance)}</td>
+                  </tr>
+                ))}
+              <tr className="print-bs-total">
+                <td>إجمالي {section.label}</td>
+                <td colSpan={colSpan - 1} />
+                <td className="num">{fmtMoney(section.total)}</td>
+              </tr>
+            </Fragment>
+          );
+        })}
+      </tbody>
+      {footer && footer.length > 0 && (
+        <tfoot>
+          {footer.map((row) => (
+            <tr key={row.label}>
+              <td>
+                <strong>{row.label}</strong>
+              </td>
+              <td colSpan={colSpan - 1} />
+              <td className="num">
+                <strong>{row.value}</strong>
+              </td>
+            </tr>
+          ))}
+        </tfoot>
+      )}
+    </table>
+  );
+}
+
+/** ورقة الميزانية المطبوعة: عمودان — الأصول | الخصوم وحقوق الملكية.
+ *  البنود من شجرة الحسابات: كل حساب بسطر بمستواه، والمجموعة بإجماليها
+ *  قبل المجمعات ثم المجمعات ثم صافي المجموعة، والإجماليان في الآخر. */
+export function BalanceSheetPaper({
+  data,
+  options = { detail: "lines_codes", columns: "debit_credit", showZeros: false, signatures: true },
+}: {
+  data: BalanceSheet;
+  options?: PrintOptions;
+}) {
+  const sections = data.sections ?? [];
+  // المجموعات من تصنيف الشجرة: غير المصنّف له قسمه فلا يضيع رقم.
+  const assetKeys = ["current_assets", "non_current_assets", "assets", "unclassified_assets"];
+  const liabilityKeys = [
+    "current_liabilities",
+    "non_current_liabilities",
+    "liabilities",
+    "unclassified_liabilities",
+  ];
+  const visible = (lines: BalanceSheetLine[]) =>
+    options.showZeros ? lines : lines.filter((line) => !line.is_zero);
+  const assetSections = sections.filter((section) => assetKeys.includes(section.key));
+  const liabilitySections = sections.filter((section) => liabilityKeys.includes(section.key));
+  const equitySection = sections.find((section) => section.key === "equity");
+  const totalLiabilitiesAndEquity = Number(data.liabilities) + Number(data.total_equity);
+  const colSpan = options.columns === "balance" ? 2 : 4;
+  const groupRow = (label: string, key: string) => (
+    <tr className="print-bs-group" key={key}>
+      <td colSpan={colSpan}>{label}</td>
+    </tr>
+  );
+  const lineRows = (lines: BalanceSheetLine[]) =>
+    lines.map((line) => (
+      <tr key={line.code}>
+        <td style={{ paddingRight: `${(line.level ?? 0) * 12}px` }}>
+          {options.detail === "lines_codes" ? `${line.code} — ${line.name}` : line.name}
+        </td>
+        {options.columns === "debit_credit" && (
+          <>
+            <td className="num">{fmtMoney(line.debit)}</td>
+            <td className="num">{fmtMoney(line.credit)}</td>
+          </>
+        )}
+        <td className="num">{fmtMoney(line.balance)}</td>
+      </tr>
+    ));
+  const subtotalRow = (label: string, value: string, key: string) => (
+    <tr className="print-bs-total" key={key}>
+      <td>{label}</td>
+      <td colSpan={colSpan - 1} />
+      <td className="num">{fmtMoney(value)}</td>
+    </tr>
+  );
+  // سطور المجموعة بترتيب أحمد: كل أصل، تحته مجمعه بالسالب، تحته صافي
+  // الأصل؛ والمجمع لا يُطبع مرتين (يُتخطى حين يُطبع تحت أصله).
+  const orderedRows = (lines: BalanceSheetLine[]) => {
+    const byCode = new Map(lines.map((line) => [line.code, line]));
+    const rendered = new Set<string>();
+    const rows: ReactElement[] = [];
+    for (const line of lines) {
+      if (rendered.has(line.code) || line.contra_of) continue;
+      rows.push(...lineRows([line]));
+      rendered.add(line.code);
+      const contras = (line.contra_codes ?? [])
+        .map((code) => byCode.get(code))
+        .filter((contra): contra is BalanceSheetLine => Boolean(contra));
+      let net = Number(line.balance);
+      for (const contra of contras) {
+        rows.push(
+          ...lineRows([{ ...contra, level: (line.level ?? 0) + 1 }]),
+        );
+        rendered.add(contra.code);
+        net += Number(contra.balance);
+      }
+      if (contras.length > 0) {
+        rows.push(subtotalRow(`صافي ${line.name}`, String(net), `asset-net-${line.code}`));
+      }
+    }
+    // مجمعات بلا أصل مربوط داخل نفس المجموعة تبقى سطورًا مستقلة.
+    for (const line of lines) {
+      if (!rendered.has(line.code)) rows.push(...lineRows([line]));
+    }
+    return rows;
+  };
+  const sectionBlock = (section: BalanceSheetSection) => {
+    const lines = visible(section.lines);
+    // مجموعة كل سطورها صفرية ومخفية لا تُطبع كعنوان بإجمالي صفر.
+    if (options.detail !== "totals" && lines.length === 0 && Number(section.total) === 0) return null;
+    const hasContra = Number(section.contra_total ?? 0) !== 0;
+    return (
+      <Fragment key={section.key}>
+        {groupRow(section.label, `group-${section.key}`)}
+        {options.detail !== "totals" && orderedRows(lines)}
+        {hasContra
+          ? subtotalRow(`صافي ${section.label}`, section.net_total ?? section.total, `net-${section.key}`)
+          : subtotalRow(`إجمالي ${section.label}`, section.total, `total-${section.key}`)}
+      </Fragment>
+    );
+  };
+  const headRow = (
+    <thead>
+      <tr>
+        <th>البيان</th>
+        {options.columns === "debit_credit" && (
+          <>
+            <th className="num">مدين</th>
+            <th className="num">دائن</th>
+          </>
+        )}
+        <th className="num">الرصيد</th>
+      </tr>
+    </thead>
+  );
+  return (
+    <div>
+      <div className="print-bs-grid">
+        <table>
+          {headRow}
+          <tbody>
+            {assetSections.map(sectionBlock)}
+            {subtotalRow("إجمالي الأصول", String(data.assets), "assets-total")}
+          </tbody>
+        </table>
+        <table>
+          {headRow}
+          <tbody>
+            {liabilitySections.map(sectionBlock)}
+            {subtotalRow("إجمالي الخصوم", String(data.liabilities), "liabilities-total")}
+            {groupRow("حقوق الملكية", "group-equity")}
+            {options.detail !== "totals" && equitySection && lineRows(visible(equitySection.lines))}
+            {Number(data.net_income) !== 0 &&
+              subtotalRow("صافي ربح الفترات", String(data.net_income), "net-income")}
+            {subtotalRow("إجمالي حقوق الملكية", String(data.total_equity), "equity-total")}
+            {subtotalRow("إجمالي الخصوم وحقوق الملكية", String(totalLiabilitiesAndEquity), "total-both")}
+          </tbody>
+        </table>
+      </div>
+      <p className="print-bs-equal">
+        إجمالي الأصول {fmtMoney(data.assets)} = إجمالي الخصوم وحقوق الملكية{" "}
+        {fmtMoney(totalLiabilitiesAndEquity)} — الفرق {fmtMoney(data.difference)}
+      </p>
+    </div>
   );
 }
 
@@ -292,10 +553,22 @@ export function BalanceSheetPage() {
   const [applied, setApplied] = useState(today());
   const [compareYear, setCompareYear] = useState("");
   const [appliedYear, setAppliedYear] = useState("");
+  const [showPrint, setShowPrint] = useState(false);
+  // فلتر الفرع: الورقة تمشي على فلتر الشاشة («كل الفروع» لو مفيش اختيار).
+  const [branchId, setBranchId] = useState("");
+  const [appliedBranch, setAppliedBranch] = useState("");
+  const branches = useLoad(
+    () => apiGet<{ id: number; name: string }[]>(`/core/branches/?company=${companyId}`),
+    [companyId],
+  );
+  const { options, setOptions, saveDefault } = usePrintOptions("balance_sheet", user?.id);
   const yearQuery = appliedYear ? `&compare_year=${appliedYear}` : "";
+  const branchQuery = appliedBranch ? `&branch=${appliedBranch}` : "";
+  const branchName =
+    (branches.data ?? []).find((branch) => String(branch.id) === appliedBranch)?.name ?? "كل الفروع";
   const rep = useReport<BalanceSheet | BalanceSheetComparison>(
-    `/reports/balance-sheet/?company=${companyId}&as_of=${applied}${yearQuery}`,
-    [companyId, applied, appliedYear],
+    `/reports/balance-sheet/?company=${companyId}&as_of=${applied}${yearQuery}${branchQuery}`,
+    [companyId, applied, appliedYear, appliedBranch],
   );
   const cmp = rep.data && "comparison" in rep.data ? rep.data : null;
   const single = cmp ? null : (rep.data as BalanceSheet | null);
@@ -310,8 +583,11 @@ export function BalanceSheetPage() {
       ]
     : [];
   return (
+    <>
     <ReportShell
       title="الميزانية العمومية"
+      onPrint={() => setShowPrint(true)}
+      printDisabled={!rep.data}
       exportUrl={`/reports/balance-sheet/?company=${companyId}&as_of=${applied}${yearQuery}`}
       subtitle="الأصول = الخصوم + حقوق الملكية"
       filters={
@@ -331,6 +607,17 @@ export function BalanceSheetPage() {
               onChange={(e) => setCompareYear(e.target.value)}
             />
           </label>
+          <label className="field">
+            <span>الفرع</span>
+            <select value={branchId} onChange={(e) => setBranchId(e.target.value)}>
+              <option value="">كل الفروع</option>
+              {(branches.data ?? []).map((branch) => (
+                <option key={branch.id} value={branch.id}>
+                  {branch.name}
+                </option>
+              ))}
+            </select>
+          </label>
           <div className="form-actions">
             <Button
               variant="primary"
@@ -338,6 +625,7 @@ export function BalanceSheetPage() {
               onClick={() => {
                 setApplied(asOf);
                 setAppliedYear(compareYear.trim());
+                setAppliedBranch(branchId);
               }}
             >
               عرض
@@ -375,6 +663,27 @@ export function BalanceSheetPage() {
         </>
       )}
     </ReportShell>
+    {showPrint && single && (
+      <PrintPreview
+        docType="balance_sheet"
+        paper="a4-landscape"
+        title="الميزانية العمومية"
+        branchName={branchName}
+        showSignatures={options.signatures}
+        optionsBar={<PrintOptionsBar options={options} onChange={setOptions} onSaveDefault={saveDefault} />}
+        meta={[
+          { label: "في تاريخ", value: fmtDateDMY(applied) },
+          {
+            label: "حالة الميزانية",
+            value: single.balanced ? "متوازنة" : `غير متوازنة — الفرق ${fmtMoney(single.difference)}`,
+          },
+        ]}
+        onClose={() => setShowPrint(false)}
+      >
+        <BalanceSheetPaper data={single} options={options} />
+      </PrintPreview>
+    )}
+    </>
   );
 }
 
@@ -417,6 +726,11 @@ export function EquityStatementPage() {
     `/reports/equity-statement/?company=${companyId}&date_from=${p.applied.from}&date_to=${p.applied.to}`,
     [companyId, p.applied.from, p.applied.to],
   );
+  const [showPrint, setShowPrint] = useState(false);
+  const { options: equityOptions, setOptions: setEquityOptions, saveDefault: saveEquityDefault } = usePrintOptions(
+    "equity_statement",
+    user?.id,
+  );
   const movementCells = (m: EquityMovements) => (
     <>
       <td className="num">{fmtMoney(m.period_profit)}</td>
@@ -427,8 +741,11 @@ export function EquityStatementPage() {
     </>
   );
   return (
+    <>
     <ReportShell
       title="قائمة التغيرات في حقوق الملكية"
+      onPrint={() => setShowPrint(true)}
+      printDisabled={!rep.data}
       exportUrl={`/reports/equity-statement/?company=${companyId}&date_from=${p.applied.from}&date_to=${p.applied.to}`}
       subtitle="رصيد أول الفترة + حركات الفترة = رصيد آخر الفترة لكل مكوّن"
       filters={<PeriodFilters dateFrom={p.dateFrom} dateTo={p.dateTo} setDateFrom={p.setDateFrom} setDateTo={p.setDateTo} onApply={p.apply} />}
@@ -491,6 +808,91 @@ export function EquityStatementPage() {
         </>
       )}
     </ReportShell>
+    {showPrint && rep.data && (
+      <PrintPreview
+        docType="equity_statement"
+        paper="a4-landscape"
+        title="قائمة التغيرات في حقوق الملكية"
+        showSignatures={equityOptions.signatures}
+        optionsBar={
+          <PrintOptionsBar
+            options={equityOptions}
+            onChange={setEquityOptions}
+            onSaveDefault={saveEquityDefault}
+          />
+        }
+        meta={[
+          { label: "الفترة", value: `${fmtDateDMY(p.applied.from)} ← ${fmtDateDMY(p.applied.to)}` },
+        ]}
+        onClose={() => setShowPrint(false)}
+      >
+        <table className="table dense">
+          <thead>
+            <tr>
+              <th>المكوّن</th>
+              <th className="num">رصيد أول الفترة</th>
+              <th className="num">صافي ربح الفترة</th>
+              <th className="num">إقفال الربح</th>
+              <th className="num">حركات رأس المال</th>
+              <th className="num">إعادة التقييم</th>
+              <th className="num">حركات أخرى</th>
+              <th className="num">إجمالي الحركة</th>
+              <th className="num">رصيد آخر الفترة</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rep.data.components.map((c) => (
+              <tr key={c.key}>
+                <td>
+                  {c.label}
+                  {c.codes.length > 0 ? ` (${c.codes.join("، ")})` : ""}
+                </td>
+                <td className="num">{fmtMoney(c.opening)}</td>
+                <td className="num">{fmtMoney(c.movements.period_profit)}</td>
+                <td className="num">{fmtMoney(c.movements.profit_closing)}</td>
+                <td className="num">{fmtMoney(c.movements.capital_movements)}</td>
+                <td className="num">{fmtMoney(c.movements.revaluation_movements)}</td>
+                <td className="num">{fmtMoney(c.movements.other_movements)}</td>
+                <td className="num">{fmtMoney(c.movement_total)}</td>
+                <td className="num">{fmtMoney(c.closing)}</td>
+              </tr>
+            ))}
+          </tbody>
+          <tfoot>
+            <tr>
+              <td>
+                <strong>الإجمالي</strong>
+              </td>
+              <td className="num">
+                <strong>{fmtMoney(rep.data.totals.opening)}</strong>
+              </td>
+              <td className="num">
+                <strong>{fmtMoney(rep.data.totals.movements.period_profit)}</strong>
+              </td>
+              <td className="num">
+                <strong>{fmtMoney(rep.data.totals.movements.profit_closing)}</strong>
+              </td>
+              <td className="num">
+                <strong>{fmtMoney(rep.data.totals.movements.capital_movements)}</strong>
+              </td>
+              <td className="num">
+                <strong>{fmtMoney(rep.data.totals.movements.revaluation_movements)}</strong>
+              </td>
+              <td className="num">
+                <strong>{fmtMoney(rep.data.totals.movements.other_movements)}</strong>
+              </td>
+              <td className="num">
+                <strong>{fmtMoney(rep.data.totals.movement_total)}</strong>
+              </td>
+              <td className="num">
+                <strong>{fmtMoney(rep.data.totals.closing)}</strong>
+              </td>
+            </tr>
+          </tfoot>
+        </table>
+      </PrintPreview>
+    )}
+    </>
   );
 }
 

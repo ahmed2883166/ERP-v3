@@ -1792,6 +1792,83 @@ textarea:focus {
     border: 0;
   }
 }
+/* ورقة الميزانية: الأصول في عمود والخصوم وحقوق الملكية في العمود الثاني،
+   كل بند بسطر مدين/دائن/رصيد — شكل الميزانية المتعارف عليه لا جدول مسطّح. */
+/* جدول منسوخ من الشاشة: يطبع بعرض الورقة كاملًا وبلا أزرار الشاشة. */
+.print-cloned .table-wrap {
+  overflow: visible;
+}
+.print-cloned .btn,
+.print-cloned .no-print {
+  display: none !important;
+}
+.print-cloned table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.78rem;
+}
+.print-cloned th,
+.print-cloned td {
+  border-bottom: 1px solid #ddd;
+  padding: 2px 4px;
+}
+.print-cloned h3,
+.print-cloned .card-title {
+  font-size: 0.85rem;
+  margin: 0.4rem 0 0.2rem;
+}
+.print-bs-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.6rem;
+  align-items: start;
+}
+.print-bs-grid table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.78rem;
+}
+.print-bs-grid th,
+.print-bs-grid td {
+  border-bottom: 1px solid #ddd;
+  padding: 2px 4px;
+}
+.print-bs-grid .print-bs-group td {
+  background: #f1f3f5;
+  font-weight: 700;
+}
+.print-bs-grid .print-bs-total td {
+  border-top: 1.5px solid #333;
+  font-weight: 700;
+}
+.print-bs-equal {
+  margin-top: 0.4rem;
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+/* شريط خيارات الورقة داخل نافذة المعاينة (لا يُطبع). */
+.print-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  align-items: flex-end;
+  margin: 0.5rem 0;
+  padding: 0.5rem;
+  border: 1px solid #e3e6ea;
+  border-radius: 6px;
+  background: #fafbfc;
+}
+.print-options .field {
+  margin: 0;
+}
+.print-options select {
+  min-width: 10rem;
+}
+.print-options .checkbox-field {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
 .print-branch {
   display: block;
   font-size: 0.8rem;
@@ -1965,6 +2042,15 @@ textarea:focus {
 
 /* ---- الطباعة: يُطبع المستند فقط، بلا واجهة التطبيق ---- */
 @media print {
+  /* رؤوس الجداول تتكرر أعلى كل صفحة، والسطر لا يُقطع بين صفحتين —
+     ورقة متعددة الصفحات كانت تفقد العنوان بعد الصفحة الأولى. */
+  .print-area thead {
+    display: table-header-group;
+  }
+  .print-area tr,
+  .print-area .print-total-row {
+    break-inside: avoid;
+  }
   /* إخفاء هيكل التطبيق: القائمة الجانبية والشريط العلوي وأدوات المعاينة. */
   .sidebar,
   .sidebar-backdrop,

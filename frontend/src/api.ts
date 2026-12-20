@@ -2137,6 +2137,39 @@ export interface IncomeStatement {
   stock_difference: number;
   other_expenses: number;
   net_income: number;
+  /** بنود القائمة بمجموعاتها — ورقة الطباعة تعرضها سطرًا لكل حساب. */
+  sections?: BalanceSheetSection[];
+}
+
+/** سطر بند في الميزانية: الحساب واسمه ومدينه ودائنه ورصيده. */
+export interface BalanceSheetLine {
+  code: string;
+  name: string;
+  debit: string;
+  credit: string;
+  balance: string;
+  /** مستوى الحساب في شجرة الحسابات: 0 رئيسي، 1 فرعي… */
+  level?: number;
+  /** رصيده صفر: يُخفى في الطباعة افتراضيًا. */
+  is_zero?: boolean;
+  /** أكواد مجمعات هذا الأصل (من فئات الأصول) — تُطبع تحته بالسالب. */
+  contra_codes?: string[];
+  /** هذا الحساب مجمع لأصل آخر: يُطبع تحت أصله لا مستقبلًا. */
+  contra_of?: string | null;
+}
+
+/** مجموعة بنود (أصول متداولة، خصوم طويلة الأجل، حقوق الملكية…). */
+export interface BalanceSheetSection {
+  key: string;
+  label: string;
+  total: string;
+  /** الإجمالي قبل المجمعات (الحسابات الموجبة). */
+  cost_total?: string;
+  /** المجمعات (سالبة، مثل مجمع الإهلاك). */
+  contra_total?: string;
+  /** صافي المجموعة = قبل المجمعات + المجمعات. */
+  net_total?: string;
+  lines: BalanceSheetLine[];
 }
 
 export interface BalanceSheet {
@@ -2147,6 +2180,8 @@ export interface BalanceSheet {
   total_equity: number;
   balanced: boolean;
   difference: number;
+  /** بنود الميزانية بمجموعاتها — ورقة الطباعة تعرضها سطرًا لكل حساب. */
+  sections?: BalanceSheetSection[];
 }
 
 export interface ArAgingBuckets {

@@ -1,6 +1,6 @@
 // نقل الأصول بين الفروع/الأمناء — إنشاء نقل مفتوح ← إكمال (يطبَّق على
 // الأصل) أو إلغاء. أصل مستبعد لا يُنقل، ونقل مفتوح واحد فقط لكل أصل.
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   assetsApi,
@@ -23,6 +23,7 @@ import {
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
+import { TablePrintPreview } from "../../components/TablePrint";
 
 export default function TransfersPage() {
   const { user } = useAuth();
@@ -150,6 +151,10 @@ export default function TransfersPage() {
   // يعرف المستخدم من أين يُنقل، بدل نموذج أعمى.
   const selectedAsset = (assets.data ?? []).find((a) => String(a.id) === assetId);
 
+  // حاوية الجداول المعروضة: ورقة الطباعة تنسخها كما هي ببنودها.
+  // (قبل أي return شرطي: الخطّافات لا تُنادى بعد خروج مبكر.)
+  const printRef = useRef<HTMLDivElement>(null);
+  const [showPrint, setShowPrint] = useState(false);
   if (list.loading || assets.loading) return <Loading />;
   return (
     <div>
@@ -157,7 +162,13 @@ export default function TransfersPage() {
         title={isNew ? "نقل أصل جديد" : "نقل الأصول"}
         subtitle={isNew ? "املأ البيانات واحفظ — ترجع للسجل تلقائيًا" : "نقل أصل بين فرع/موظف/أمين/موقع مع سجل كامل لكل نقل"}
       />
-      {isNew && (
+
+      <div className="no-print" style={{ marginBottom: "0.75rem" }}>
+        <button type="button" className="btn btn-outline-secondary" onClick={() => setShowPrint(true)}>
+          طباعة / PDF
+        </button>
+      </div>
+      <div ref={printRef}>      {isNew && (
         <div style={{ marginBottom: "0.75rem" }}>
           <Link className="btn btn-outline-secondary" to="/assets/movements">← رجوع للسجل</Link>
         </div>
@@ -372,6 +383,15 @@ export default function TransfersPage() {
         )}
       </Card>
         </>
+      )}
+      </div>
+      {showPrint && (
+        <TablePrintPreview
+          source={printRef}
+          docType="assets_register"
+          title="حركات الأصول"
+          onClose={() => setShowPrint(false)}
+        />
       )}
     </div>
   );

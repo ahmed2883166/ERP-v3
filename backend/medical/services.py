@@ -19,9 +19,9 @@ import datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from django.db import connection, transaction
-from django.db.models import Sum
+from django.db.models import Max, Sum
 
-from accounting.models import JournalEntry, JournalLine
+from accounting.models import ChartOfAccount, JournalEntry, JournalLine
 from accounting.services import get_or_create_account, period_open_for, post_journal, reverse_journal
 from audit.decorators import audited
 from audit.services import log_action
@@ -54,6 +54,7 @@ from .audit_trail import (
 from .models import (
     Appointment,
     InsuranceClaim,
+    InsuranceOpeningReceivable,
     LabOrder,
     MedicalInvoiceAdjustment,
     MedicalInvoiceAdjustmentItem,
@@ -1060,6 +1061,38 @@ def update_draft_invoice(invoice_id, *, company, examination_fee=None, notes=Non
     return invoice
 
 
+ADJUSTMENT_ALLOWED_KINDS = {
+    # MED-M2: الحساب المقابل لبند الإضافة/الخصم محصور بنوع الحساب.
+    # إضافة على المريض دخل، فحسابها إيراد (4xxx). والخصم/الحملة في العُرف
+    # المحاسبي تخفيض إيراد (مدين على 4xxx) أو تكلفة نتحملها (6xxx).
+    # أصول وخصوم وحقوق ملكية ممنوعة: قيد بند على 3200 يزيد حقوق الملكية
+    # بدل الإيراد فلا يظهر في قائمة الدخل أصلًا.
+    "ADDITION": (ChartOfAccount.Kind.REVENUE,),
+    "DEDUCTION": (ChartOfAccount.Kind.REVENUE, ChartOfAccount.Kind.EXPENSE),
+}
+
+
+def assert_adjustment_account(kind, account, *, label=""):
+    """حساب بند إضافة/خصم داخل القائمة البيضاء لنوعه — وإلا رفض صريح."""
+    if account is None:
+        return
+    allowed = ADJUSTMENT_ALLOWED_KINDS.get(kind)
+    if allowed is None:
+        return
+    if account.kind in allowed:
+        return
+    if kind == "ADDITION":
+        rule = "بند الإضافة يُقيَّد على حساب إيرادات (4xxx) فقط"
+    else:
+        rule = "بند الخصم يُقيَّد على حساب إيراد (4xxx) أو مصروف (6xxx) فقط"
+    name = f" «{label}»" if label else ""
+    raise ValueError(
+        f"حساب البند{name} ({account.code} — {account.name_ar}) من نوع "
+        f"«{account.get_kind_display()}» — {rule}؛ أصول وخصوم وحقوق ملكية ممنوعة، "
+        "لأن القيد عليها يخرج البند من قائمة الدخل إلى الميزانية."
+    )
+
+
 @transaction.atomic
 @audited(
     action="post",
@@ -1100,6 +1133,9 @@ def post_visit_invoice(invoice_id, *, company, actor=None) -> VisitInvoice:
             or not adj.account.is_active
         ):
             raise ValueError("بند إضافة/خصم لا يخص مريض الفاتورة أو حسابه تابع لشركة أخرى أو غير نشط.")
+        # MED-M2: الحساب المقابل لنوع البند — إضافة على الإيراد، وخصم على
+        # الإيراد أو المصروف. يغطي البنود القديمة التي سبقت الحارس.
+        assert_adjustment_account(adj.kind, adj.account, label=adj.name)
     refresh_visit_invoice_totals(invoice)
     lines_total = invoice_lines_total(invoice)
     total = invoice.total_amount
@@ -1585,6 +1621,119 @@ def reverse_visit_payment(payment_id, *, company, actor=None) -> VisitPayment:
 
 
 @transaction.atomic
+def create_insurance_opening_receivable(
+    *,
+    company,
+    branch,
+    patient,
+    insurance_company,
+    amount,
+    as_of_date,
+    policy_number="",
+    notes="",
+    actor=None,
+):
+    """ذمة تأمين افتتاحية مربوطة بمريض (MED-M5) — مدين 1120 / دائن 3100.
+
+    القيد الافتتاحي العام يرفض 1120 (حساب رقابي)، فرصيد سابق على شركات
+    التأمين لا مكان له إلا هنا: الوثيقة تسمّي المريض وشركة التأمين
+    والمبلغ وتاريخ الرصيد، فتبقى الذمة قابلة للتحصيل والتسوية بدل أن
+    تكون رقمًا بلا صاحب.
+    """
+    amount = _money(amount)
+    if amount <= 0:
+        raise ValueError("مبلغ الذمة الافتتاحية يجب أن يكون أكبر من صفر.")
+    insurance_company = (insurance_company or "").strip()
+    if not insurance_company:
+        raise ValueError("شركة التأمين مطلوبة — الذمة بلا شركة تأمين لا تُحصَّل.")
+    if patient is None or patient.company_id != company.pk:
+        raise ValueError("المريض لا ينتمي إلى شركة الذمة.")
+    if branch is None or branch.company_id != company.pk:
+        raise ValueError("فرع الذمة لا ينتمي إلى الشركة.")
+    as_of_date = _claim_event_date(as_of_date, "تاريخ رصيد الذمة")
+    if InsuranceOpeningReceivable.objects.filter(
+        company=company,
+        patient=patient,
+        insurance_company=insurance_company,
+        as_of_date=as_of_date,
+        status=InsuranceOpeningReceivable.Status.POSTED,
+    ).exists():
+        raise ValueError(
+            f"يوجد رصيد افتتاحي مسجَّل بالفعل للمريض {patient.name} مع «{insurance_company}» "
+            f"بتاريخ {as_of_date} — اعكس القديم أولًا إن كان خطأً."
+        )
+    row = InsuranceOpeningReceivable.objects.create(
+        company=company,
+        branch=branch,
+        patient=patient,
+        insurance_company=insurance_company,
+        policy_number=(policy_number or "").strip(),
+        amount=amount,
+        as_of_date=as_of_date,
+        notes=(notes or "").strip(),
+        created_by=actor,
+    )
+    accounts = _accounts(company)
+    row.journal_entry = post_journal(
+        company=company,
+        entry_date=as_of_date,
+        description=f"رصيد افتتاحي — ذمة تأمين {insurance_company} على المريض {patient.name}",
+        lines=[
+            {"account": accounts["insurance_receivable"], "debit": amount, "credit": Decimal("0")},
+            {"account": get_or_create_account(company, "3100"), "debit": Decimal("0"), "credit": amount},
+        ],
+        source_type="medical_insurance_opening",
+        source_id=row.pk,
+        created_by=actor,
+        branch=branch,
+    )
+    row.save(update_fields=("journal_entry",))
+    return row
+
+
+@transaction.atomic
+def reverse_insurance_opening_receivable(row_id, *, company, actor=None, reason):
+    """عكس ذمة تأمين افتتاحية — قيد عكسي وسبب إلزامي."""
+    reason = (reason or "").strip()
+    if len(reason) < 5:
+        raise ValueError("سبب عكس الذمة الافتتاحية مطلوب (5 أحرف على الأقل).")
+    row = InsuranceOpeningReceivable.objects.select_for_update().get(pk=row_id, company=company)
+    if row.status != InsuranceOpeningReceivable.Status.POSTED:
+        raise ValueError("الذمة معكوسة بالفعل.")
+    if row.journal_entry_id:
+        reverse_journal(row.journal_entry, created_by=actor)
+    row.status = InsuranceOpeningReceivable.Status.REVERSED
+    row.notes = (row.notes + f"\nعكس: {reason}").strip()
+    row.save(update_fields=("status", "notes"))
+    return row
+
+
+def _claim_event_date(value, label):
+    """تاريخ حدث مطالبة (MED-M7): المُدخل أو اليوم، ورفض المستقبل.
+
+    تواريخ التقديم والقرار والتسوية كانت `localdate()` دائمًا، فلا يمكن
+    إدخال مطالبة قديمة بتاريخها الحقيقي ولا قيد قرارها في شهره. تُقبل
+    الآن صراحةً، ويُرفض التاريخ المستقبلي لأن الحدث لم يقع بعد.
+    """
+    if value in (None, ""):
+        return clock_today()
+    if isinstance(value, datetime.datetime):
+        day = value.date()
+    elif isinstance(value, datetime.date):
+        day = value
+    elif isinstance(value, str):
+        try:
+            day = datetime.date.fromisoformat(value.strip())
+        except ValueError as exc:
+            raise ValueError(f"{label} غير صحيح — استخدم الصيغة YYYY-MM-DD.") from exc
+    else:
+        raise ValueError(f"{label} غير صحيح — استخدم الصيغة YYYY-MM-DD.")
+    if day > clock_today():
+        raise ValueError(f"{label} ({day}) في المستقبل — لا يُسجَّل حدث لم يقع بعد.")
+    return day
+
+
+@transaction.atomic
 @audited(
     action="submit",
     resource_type="insurance_claim",
@@ -1596,8 +1745,12 @@ def reverse_visit_payment(payment_id, *, company, actor=None) -> VisitPayment:
     label_field="number",
     details=claim_created,
 )
-def submit_insurance_claim(invoice_id, *, company, actor=None) -> InsuranceClaim:
-    """تقديم مطالبة تأمين على فاتورة مرحّلة لها حصة تأمين."""
+def submit_insurance_claim(invoice_id, *, company, actor=None, submitted_date=None) -> InsuranceClaim:
+    """تقديم مطالبة تأمين على فاتورة مرحّلة لها حصة تأمين.
+
+    submitted_date اختياري (MED-M7): مطالبة قديمة تُقدَّم بتاريخها الحقيقي؛
+    ولا يسبق تاريخ التقديم تاريخ الفاتورة (استحقاق لم يوجد بعد).
+    """
     invoice = (
         VisitInvoice.objects.select_for_update()
         .select_related(
@@ -1628,7 +1781,12 @@ def submit_insurance_claim(invoice_id, *, company, actor=None) -> InsuranceClaim
         )
     claim.claimed_amount = invoice.insurance_share
     claim.status = InsuranceClaim.Status.SUBMITTED
-    claim.submitted_date = clock_today()
+    claim.submitted_date = _claim_event_date(submitted_date, "تاريخ تقديم المطالبة")
+    if invoice.invoice_date and claim.submitted_date < invoice.invoice_date:
+        raise ValueError(
+            f"تاريخ تقديم المطالبة ({claim.submitted_date}) قبل تاريخ الفاتورة "
+            f"({invoice.invoice_date}) — لا مطالبة على استحقاق لم يوجد بعد."
+        )
     claim.save(update_fields=("claimed_amount", "status", "submitted_date"))
     return claim
 
@@ -1644,7 +1802,7 @@ def submit_insurance_claim(invoice_id, *, company, actor=None) -> InsuranceClaim
     details=claim_decided,
 )
 def decide_insurance_claim(
-    claim_id, decision, approved_amount=None, notes="", *, company, actor=None
+    claim_id, decision, approved_amount=None, notes="", *, company, actor=None, decision_date=None
 ) -> InsuranceClaim:
     """قرار على مطالبة مقدَّمة: اعتماد كلي / جزئي / رفض.
 
@@ -1698,7 +1856,11 @@ def decide_insurance_claim(
             "أولًا بعكس تحصيلها، ثم تسجيل القرار، حتى لا تصبح ذمة التأمين سالبة."
         )
     rejected = _money(claimed - approved)
-    decision_date = clock_today()
+    decision_date = _claim_event_date(decision_date, "تاريخ قرار المطالبة")
+    if claim.submitted_date and decision_date < claim.submitted_date:
+        raise ValueError(
+            f"تاريخ القرار ({decision_date}) قبل تاريخ تقديم المطالبة ({claim.submitted_date}) — صحّح أحد التاريخين."
+        )
     if rejected > 0:
         accounts = _accounts(claim.company)
         entry = post_journal(
@@ -1777,7 +1939,7 @@ def dispute_insurance_claim(claim_id, notes="", *, company, actor=None) -> Insur
     label_field="number",
     details=lambda before, after, result: {"event": "resubmit", "resubmission_count": result.resubmission_count},
 )
-def resubmit_insurance_claim(claim_id, *, company, actor=None) -> InsuranceClaim:
+def resubmit_insurance_claim(claim_id, *, company, actor=None, submitted_date=None) -> InsuranceClaim:
     """إعادة تقديم مطالبة مرفوضة أو معترَض عليها — تعود SUBMITTED
     ليُبت فيها من جديد. المطالبة كان جزءها المرفوض قد أُعيد تصنيفه
     على المريض بقيد (رفض كامل أو اعتماد جزئي)؛ إعادة التقديم تعكس
@@ -1837,7 +1999,12 @@ def resubmit_insurance_claim(claim_id, *, company, actor=None) -> InsuranceClaim
     claim.decision_date = None
     claim.decision_notes = ""
     claim.status = InsuranceClaim.Status.SUBMITTED
-    claim.submitted_date = clock_today()
+    claim.submitted_date = _claim_event_date(submitted_date, "تاريخ إعادة تقديم المطالبة")
+    if claim.submitted_date < claim.invoice.invoice_date:
+        raise ValueError(
+            f"تاريخ إعادة التقديم ({claim.submitted_date}) قبل تاريخ الفاتورة "
+            f"({claim.invoice.invoice_date}) — صحّح التاريخ."
+        )
     claim.resubmission_count = (claim.resubmission_count or 0) + 1
     claim.save(
         update_fields=(
@@ -1863,7 +2030,7 @@ def resubmit_insurance_claim(claim_id, *, company, actor=None) -> InsuranceClaim
     label_field="number",
     details=claim_settled,
 )
-def settle_insurance_claim(claim_id, *, company, actor=None) -> InsuranceClaim:
+def settle_insurance_claim(claim_id, *, company, actor=None, settlement_date=None) -> InsuranceClaim:
     """تسوية مطالبة معتمَدة بعد اكتمال تحصيل المستحق التأميني —
     حالة مستقلة SETTLED تغلق دورة المتابعة."""
     claim = InsuranceClaim.objects.select_for_update().select_related("invoice").get(pk=claim_id, company=company)
@@ -1874,7 +2041,18 @@ def settle_insurance_claim(claim_id, *, company, actor=None) -> InsuranceClaim:
         raise ValueError("لا يمكن تسوية مطالبة غير معتمَدة.")
     if insurance_outstanding(claim.invoice) != Decimal("0"):
         raise ValueError("لا يمكن تسوية المطالبة قبل تحصيل المستحق التأميني كاملًا.")
+    settled_on = _claim_event_date(settlement_date, "تاريخ تسوية المطالبة")
+    if claim.decision_date and settled_on < claim.decision_date:
+        raise ValueError(
+            f"تاريخ التسوية ({settled_on}) قبل تاريخ قرار المطالبة ({claim.decision_date}) — صحّح أحد التاريخين."
+        )
+    last_collection = claim.invoice.payments.filter(
+        kind=VisitPayment.Kind.INSURANCE,
+        status=VisitPayment.Status.POSTED,
+    ).aggregate(last=Max("payment_date"))["last"]
+    if last_collection and settled_on < last_collection:
+        raise ValueError(f"تاريخ التسوية ({settled_on}) قبل آخر تحصيل تأمين ({last_collection}) — تسوية تسبق ما تُسوّيه.")
     claim.status = InsuranceClaim.Status.SETTLED
-    claim.settlement_date = clock_today()
+    claim.settlement_date = settled_on
     claim.save(update_fields=("status", "settlement_date"))
     return claim

@@ -8,6 +8,7 @@ from core.serializers import CompanyScopedRelatedFieldsMixin
 from core.permissions import company_from_request, write_branch_from_request
 
 from .models import (
+    InsuranceOpeningReceivable,
     Appointment,
     InsuranceClaim,
     LabOrder,
@@ -23,6 +24,7 @@ from .models import (
 )
 from .scoping import scope_patients
 from .services import (
+    assert_adjustment_account,
     assert_branch_in_scope,
     assert_visit_branch_scope,
     assert_doctor_bookable,
@@ -562,6 +564,39 @@ class VisitInvoiceLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
         read_only_fields = ["invoice"]
 
 
+class InsuranceOpeningReceivableSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    patient_name = serializers.CharField(source="patient.name", read_only=True)
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
+
+    class Meta:
+        model = InsuranceOpeningReceivable
+        fields = [
+            "id",
+            "company",
+            "branch",
+            "patient",
+            "patient_name",
+            "insurance_company",
+            "policy_number",
+            "amount",
+            "as_of_date",
+            "status",
+            "status_display",
+            "journal_entry",
+            "notes",
+            "created_at",
+        ]
+        read_only_fields = ["company", "status", "journal_entry", "created_at"]
+
+    def validate(self, attrs):
+        patient = attrs.get("patient", getattr(self.instance, "patient", None))
+        request = self.context.get("request")
+        if request is not None and patient is not None:
+            if not scope_patients(Patient.objects.filter(pk=patient.pk), request).exists():
+                raise serializers.ValidationError({"patient": "ملف المريض خارج نطاق فرعك."})
+        return attrs
+
+
 class MedicalInvoiceAdjustmentItemSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     patient_name = serializers.CharField(source="patient.name", read_only=True)
     account_name = serializers.CharField(source="account.name_ar", read_only=True)
@@ -604,6 +639,14 @@ class MedicalInvoiceAdjustmentItemSerializer(CompanyScopedRelatedFieldsMixin, se
             raise serializers.ValidationError({"account": "الحساب تابع لشركة أخرى."})
         if account is not None and not account.is_active:
             raise serializers.ValidationError({"account": "الحساب غير نشط — اختر حسابًا نشطًا."})
+        # MED-M2: الحساب المقابل محصور بنوع البند (إضافة ⇒ إيراد، خصم ⇒
+        # إيراد أو مصروف) — الفحص على السيرفر لا في الشاشة وحدها.
+        kind = attrs.get("kind", getattr(self.instance, "kind", None))
+        name = attrs.get("name", getattr(self.instance, "name", ""))
+        try:
+            assert_adjustment_account(kind, account, label=name)
+        except ValueError as exc:
+            raise serializers.ValidationError({"account": str(exc)}) from exc
         for field in ("value", "tax_rate"):
             value = attrs.get(field, getattr(self.instance, field, 0))
             if value is not None and value < 0:

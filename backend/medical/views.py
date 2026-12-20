@@ -18,6 +18,7 @@ from core.list_filters import filter_by_date_range, filter_by_status
 from core.permissions import BranchScopedMixin, CompanyScopedMixin, branch_from_request, write_branch_from_request
 
 from .models import (
+    InsuranceOpeningReceivable,
     Appointment,
     InsuranceClaim,
     LabOrder,
@@ -32,6 +33,7 @@ from .models import (
 )
 from .scoping import scope_patients
 from .serializers import (
+    InsuranceOpeningReceivableSerializer,
     AppointmentSerializer,
     InsuranceClaimSerializer,
     LabOrderSerializer,
@@ -65,6 +67,8 @@ from .services import (
     reverse_visit_invoice,
     reverse_visit_payment,
     settle_insurance_claim,
+    create_insurance_opening_receivable,
+    reverse_insurance_opening_receivable,
     submit_insurance_claim,
     update_draft_invoice,
 )
@@ -673,8 +677,71 @@ class VisitInvoiceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelV
     @_service_error
     @action(detail=True, methods=["post"])
     def submit_claim(self, request, pk=None):
-        claim = submit_insurance_claim(self.get_object().pk, company=self.get_company(), actor=request.user)
+        claim = submit_insurance_claim(
+            self.get_object().pk,
+            company=self.get_company(),
+            actor=request.user,
+            submitted_date=request.data.get("submitted_date"),
+        )
         return Response(InsuranceClaimSerializer(claim).data, status=status.HTTP_201_CREATED)
+
+
+class InsuranceOpeningReceivableViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    """ذمم التأمين الافتتاحية (MED-M5) — 1120 بتفصيل مريض وشركة تأمين."""
+
+    queryset = InsuranceOpeningReceivable.objects.select_related("patient", "branch").all()
+    serializer_class = InsuranceOpeningReceivableSerializer
+    permission_map = {
+        "list": READ,
+        "retrieve": READ,
+        "create": ("medical", "post"),
+        "update": ("medical", "edit"),
+        "partial_update": ("medical", "edit"),
+        "destroy": ("medical", "delete"),
+        "reverse": ("medical", "reverse"),
+    }
+    http_method_names = ["get", "post", "head", "options"]
+
+    def get_queryset(self):
+        return self.apply_branch_filter(super().get_queryset())
+
+    @_service_error
+    def create(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        row = create_insurance_opening_receivable(
+            company=self.get_company(),
+            branch=data["branch"],
+            patient=data["patient"],
+            insurance_company=data.get("insurance_company", ""),
+            amount=data.get("amount"),
+            as_of_date=data.get("as_of_date"),
+            policy_number=data.get("policy_number", ""),
+            notes=data.get("notes", ""),
+            actor=request.user,
+        )
+        return Response(self.get_serializer(row).data, status=status.HTTP_201_CREATED)
+
+    def update(self, request, *args, **kwargs):
+        return Response(
+            {"detail": "الذمة الافتتاحية لا تُعدَّل — اعكسها وأدخل رصيدًا صحيحًا."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    def perform_destroy(self, instance):
+        raise DRFValidationError("لا يمكن حذف ذمة افتتاحية — اعكسها بقيد عكسي وسبب.")
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        row = reverse_insurance_opening_receivable(
+            self.get_object().pk,
+            company=self.get_company(),
+            actor=request.user,
+            reason=request.data.get("reason"),
+        )
+        return Response(self.get_serializer(row).data)
 
 
 class VisitPaymentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
@@ -753,6 +820,7 @@ class InsuranceClaimViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mode
             notes=request.data.get("decision_notes", ""),
             company=self.get_company(),
             actor=request.user,
+            decision_date=request.data.get("decision_date"),
         )
         return Response(self.get_serializer(claim).data)
 
@@ -770,11 +838,21 @@ class InsuranceClaimViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mode
     @_service_error
     @action(detail=True, methods=["post"])
     def resubmit(self, request, pk=None):
-        claim = resubmit_insurance_claim(self.get_object().pk, company=self.get_company(), actor=request.user)
+        claim = resubmit_insurance_claim(
+            self.get_object().pk,
+            company=self.get_company(),
+            actor=request.user,
+            submitted_date=request.data.get("submitted_date"),
+        )
         return Response(self.get_serializer(claim).data)
 
     @_service_error
     @action(detail=True, methods=["post"])
     def settle(self, request, pk=None):
-        claim = settle_insurance_claim(self.get_object().pk, company=self.get_company(), actor=request.user)
+        claim = settle_insurance_claim(
+            self.get_object().pk,
+            company=self.get_company(),
+            actor=request.user,
+            settlement_date=request.data.get("settlement_date"),
+        )
         return Response(self.get_serializer(claim).data)

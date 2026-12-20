@@ -768,6 +768,24 @@ class SalesInvoice(NumberedDocumentMixin, models.Model):
         # رقم بصيغة أخرى فصار «INV-500» و«INV-00500» رقمين مختلفين لقارئ واحد.
         # المسودة وحدها: المستند المرحّل لا يُعدَّل رقمه أصلًا، ومستند قديم أو
         # مستورد برقم بصيغة أخرى يظل قابلًا للترحيل كما هو.
+        # طريقة الدفع تتبع نوع حساب الخزينة: فاتورة BANK على درج نقدي تُقيَّد
+        # الدفعة بنكًا بينما النقد يدخل الدرج فعلًا، وإغلاق الوردية يحسب
+        # النقد وحده فيظهر عجز وهمي — والعكس في النقدي على حساب بنكي.
+        # الحارس هنا لا في المسلسل وحده: الاستيراد وأي كتابة خدمية تتجاوز
+        # المسلسل، والفرق يظهر في التسوية بعد شهور.
+        if self.treasury_account_id and self.payment_method in (
+            self.PaymentMethod.CASH,
+            self.PaymentMethod.BANK,
+        ):
+            from treasury.models import TreasuryAccount
+
+            kind = self.treasury_account.kind
+            if self.payment_method == self.PaymentMethod.CASH and kind != TreasuryAccount.Kind.CASH:
+                raise ValidationError(
+                    {"treasury_account": "الفاتورة النقدية تحتاج حساب خزينة نقديًا (صندوق)، لا حسابًا بنكيًا."}
+                )
+            if self.payment_method == self.PaymentMethod.BANK and kind == TreasuryAccount.Kind.CASH:
+                raise ValidationError({"treasury_account": "الفاتورة البنكية تحتاج حساب خزينة بنكيًا، لا صندوقًا نقديًا."})
         if self.status == self.Status.DRAFT and (self.number or "").strip():
             from core.numbering import manual_number_problem
 

@@ -4,6 +4,7 @@ from rest_framework.routers import DefaultRouter
 from .views import (
     AppointmentViewSet,
     InsuranceClaimViewSet,
+    InsuranceOpeningReceivableViewSet,
     LabOrderViewSet,
     MedicalInvoiceAdjustmentItemViewSet,
     MedicalInvoiceAdjustmentViewSet,
@@ -23,6 +24,9 @@ router.register("prescriptions", PrescriptionViewSet)
 router.register("prescription-lines", PrescriptionLineViewSet)
 router.register("lab-orders", LabOrderViewSet)
 router.register("visit-invoices", VisitInvoiceViewSet)
+router.register(
+    "insurance-opening-receivables", InsuranceOpeningReceivableViewSet, basename="medical-insurance-opening"
+)
 router.register("invoice-adjustment-items", MedicalInvoiceAdjustmentItemViewSet, basename="medical-adjustment-item")
 router.register("invoice-adjustments", MedicalInvoiceAdjustmentViewSet, basename="medical-adjustment")
 router.register("visit-payments", VisitPaymentViewSet)

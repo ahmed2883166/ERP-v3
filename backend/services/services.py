@@ -227,6 +227,19 @@ def terminate_contract(contract_id, *, termination_date, reason="", actor=None) 
         raise ValueError("تاريخ الإنهاء يسبق بداية العقد.")
     if contract.end_date is not None and termination_date > contract.end_date:
         raise ValueError("تاريخ الإنهاء بعد نهاية العقد — العقد منتهٍ أصلًا.")
+    # SVC-2: الإنهاء كان يتجاهل ما بعد شهر الإنهاء — دورات مولّدة بعده
+    # تُفوتر على عميل أنهى الخدمة، وأوامر مفتوحة/منفذة تبقى بلا مسار.
+    if contract.orders.filter(status__in=OPEN_ORDER_STATUSES).exists():
+        raise ValueError("العقد له أوامر شغل مفتوحة — أنهِها أو ألغِها قبل الإنهاء.")
+    if contract.orders.filter(status=ServiceOrder.Status.DONE, sales_invoice__isnull=True).exists():
+        raise ValueError("العقد له أوامر منفذة غير مفوترة — فوترها قبل الإنهاء وإلا بقيت بلا مسار فوترة.")
+    future_cycles = list(
+        contract.billing_cycles.filter(period_start__gt=termination_date)
+        .exclude(status=ServiceBillingCycle.Status.CANCELLED)
+        .order_by("period_start")
+    )
+    if any(cycle.sales_invoice_id is not None for cycle in future_cycles):
+        raise ValueError("فيه دورات فوترة بعد تاريخ الإنهاء ولها فاتورة — اعكس أو أشعر دائنًا لها قبل الإنهاء.")
     cycle = (
         ServiceBillingCycle.objects.select_for_update()
         .filter(
@@ -254,6 +267,11 @@ def terminate_contract(contract_id, *, termination_date, reason="", actor=None) 
     if contract.end_date is None or contract.end_date > termination_date:
         contract.end_date = termination_date
     contract.save(update_fields=["status", "termination_date", "end_date", "updated_at"])
+    # الدورات المستقبلية المولّدة بلا فاتورة تُلغى مع الإنهاء: بقاؤها
+    # «مولّدة» يعني فوترة شهر بعد انتهاء الخدمة.
+    for future_cycle in future_cycles:
+        future_cycle.status = ServiceBillingCycle.Status.CANCELLED
+        future_cycle.save(update_fields=["status"])
     _log(
         actor,
         contract.company,

@@ -17,6 +17,9 @@ class PosApprovalRecordingTests(PosServerPriceTests):
     def _sale_with_discount(self):
         body = self._payload()
         body["invoice_discount"] = "10"
+        # LM-001 (PR #485، أحدث من التست): أي خصم في نقطة البيع يشترط
+        # سببًا مكتوبًا — الحارس أُضيف بعد كتابة التست فصار الرفض 400.
+        body["override_reason"] = "خصم عميل دائم"
         return self._post(self.admin, body)
 
     def test_discounted_pos_sale_records_who_approved(self):

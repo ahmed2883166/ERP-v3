@@ -4374,7 +4374,8 @@ def social_insurance(company, date_from, date_to, branch=None) -> dict:
             cfg = _insurance_config(cycle, employee)
             raw_base = None
             for line in lines["employee_insurance"] + lines["employer_insurance"]:
-                raw = (line.calculation_snapshot or {}).get("insurance_base")
+                snap = line.calculation_snapshot or {}
+                raw = snap.get("declared_insurance_wage") or snap.get("insurance_base")
                 if raw is not None:
                     raw_base = Decimal(str(raw))
                     break

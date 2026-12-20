@@ -6792,14 +6792,20 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
             ),
             Decimal("0"),
         )
-        consumptions = SupplierAdvanceConsumption.objects.filter(
-            effective_linked_journal_q("journal_entry"),
-            advance__company=company,
-            advance__supplier=partner,
-            reversed=False,
-            **({"advance__branch": branch} if branch is not None else {}),
-        ).select_related("advance", "invoice")
-        opening -= sum((c.amount for c in consumptions.filter(consumption_date__lt=date_from)), Decimal("0"))
+        # بند ١٨٢ (المسار الخامس): استهلاك عُكس لاحقًا كان يختفي من كشف
+        # تاريخي يسبق العكس. الفعّال حتى تاريخ العكس يُحسب بتاريخ نهاية
+        # الكشف (date_to) لا بحالة اليوم.
+        from purchasing.services import advance_consumptions_active_as_of
+
+        consumptions = advance_consumptions_active_as_of(
+            SupplierAdvanceConsumption.objects.filter(
+                advance__company=company,
+                advance__supplier=partner,
+                **({"advance__branch": branch} if branch is not None else {}),
+            ).select_related("advance", "invoice"),
+            date_to,
+        )
+        opening -= sum((c.amount for c in consumptions if c.consumption_date < date_from), Decimal("0"))
         # الدفعات المقدمة أصل 1190 منفصل: لا تخفض الذمة ولا تظهر
         # رصيدًا سالبًا، بل رصيد مقدم مستقل في الكشف.
         advances = SupplierAdvance.objects.filter(
@@ -6808,7 +6814,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
             **({"branch": branch} if branch is not None else {}),
         ).exclude(status=SupplierAdvance.Status.REVERSED)
         advance_opening = sum((a.amount for a in advances.filter(advance_date__lt=date_from)), Decimal("0")) - sum(
-            (c.amount for c in consumptions.filter(consumption_date__lt=date_from)), Decimal("0")
+            (c.amount for c in consumptions if c.consumption_date < date_from), Decimal("0")
         )
         for adv in advances.filter(advance_date__gte=date_from, advance_date__lte=date_to):
             advance_events.append((adv.advance_date, 1, "دفعة مقدمة للمورّد", adv.number, adv.amount))
@@ -6848,7 +6854,9 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                             delta,
                         )
                     )
-        for c in consumptions.filter(consumption_date__gte=date_from, consumption_date__lte=date_to):
+        for c in consumptions:
+            if not (date_from <= c.consumption_date <= date_to):
+                continue
             advance_events.append((c.consumption_date, 2, "استهلاك دفعة مقدمة", c.invoice.number, -c.amount))
             events.append(
                 (c.consumption_date, 3, "استهلاك دفعة مقدمة", c.invoice.number, c.amount, Decimal("0"), -c.amount)

@@ -2413,6 +2413,40 @@ def landed_docs_as_of(company, *, supplier=None, branch=None, as_of_date=None):
     ]
 
 
+def advance_consumptions_active_as_of(consumption_qs, as_of_date):
+    """صفوف استهلاك مقدمات المورّدين الفعّالة حتى تاريخ — قائمة مرتبة.
+
+    بند ١٨٢: صف عُكس لاحقًا كان يُستبعد من كل التواريخ (`reversed=False`)،
+    فيختفي من كشف مورّد تاريخي يسبق العكس. فعّال حتى تاريخ عكس قيده ثم
+    يسقط — نفس قاعدة المرتجعات والإيصالات.
+    """
+    from django.db.models import Q
+
+    if as_of_date is None:
+        return list(
+            consumption_qs.filter(reversed=False)
+            .filter(effective_linked_journal_q("journal_entry"))
+            .order_by("consumption_date", "id")
+        )
+    candidates = list(
+        consumption_qs.filter(consumption_date__lte=as_of_date)
+        .filter(Q(journal_entry__isnull=True) | Q(journal_entry__status__in=EFFECTIVE_STATUSES))
+        .select_related("journal_entry")
+        .order_by("consumption_date", "id")
+    )
+    flips = journal_reversal_flips([row.journal_entry_id for row in candidates])
+    return [
+        row
+        for row in candidates
+        if entry_active_as_of(
+            row.journal_entry_id,
+            flips,
+            as_of_date,
+            entry_status=row.journal_entry.status if row.journal_entry_id else None,
+        )
+    ]
+
+
 def _advance_consumption_as_of(consumption_qs, as_of_date):
     """استهلاك مقدمات الموردين الفعّال حتى تاريخ — {invoice_id: مبلغ}.
 
@@ -2422,31 +2456,9 @@ def _advance_consumption_as_of(consumption_qs, as_of_date):
     """
     from collections import defaultdict
 
-    from django.db.models import F, Q
-    from django.db.models.functions import Coalesce
 
     out = defaultdict(Decimal)
-    if as_of_date is None:
-        rows = consumption_qs.filter(reversed=False).filter(effective_linked_journal_q("journal_entry")).annotate(
-            total=Coalesce(F("settled_base"), F("amount"))
-        )
-        for row in rows.values("invoice_id", "total"):
-            out[row["invoice_id"]] += row["total"] or Decimal("0")
-        return out
-    candidates = list(
-        consumption_qs.filter(consumption_date__lte=as_of_date)
-        .filter(Q(journal_entry__isnull=True) | Q(journal_entry__status__in=EFFECTIVE_STATUSES))
-        .select_related("journal_entry")
-    )
-    flips = journal_reversal_flips([row.journal_entry_id for row in candidates])
-    for row in candidates:
-        if not entry_active_as_of(
-            row.journal_entry_id,
-            flips,
-            as_of_date,
-            entry_status=row.journal_entry.status if row.journal_entry_id else None,
-        ):
-            continue
+    for row in advance_consumptions_active_as_of(consumption_qs, as_of_date):
         out[row.invoice_id] += row.settled_base if row.settled_base is not None else row.amount
     return out
 

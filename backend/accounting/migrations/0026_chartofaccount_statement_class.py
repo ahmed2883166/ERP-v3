@@ -30,7 +30,10 @@ def backfill_statement_class(apps, schema_editor):
         if kind == "asset":
             value = "NON_CURRENT_ASSET" if {"1400", "1410"} & set(chain) else "CURRENT_ASSET"
         elif kind == "liability":
-            named_loan = any(("قرض" in name_of.get((company_id, node), "") or "قروض" in name_of.get((company_id, node), "")) for node in chain)
+            named_loan = any(
+                ("قرض" in name_of.get((company_id, node), "") or "قروض" in name_of.get((company_id, node), ""))
+                for node in chain
+            )
             value = "NON_CURRENT_LIABILITY" if named_loan else "CURRENT_LIABILITY"
         elif kind == "equity":
             value = "EQUITY"

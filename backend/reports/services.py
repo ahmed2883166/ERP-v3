@@ -182,7 +182,9 @@ def _account_section_map(company):
     from accounting.models import ChartOfAccount
 
     accounts = list(
-        ChartOfAccount.objects.filter(company=company).values("code", "parent__code", "name_ar", "kind", "statement_class")
+        ChartOfAccount.objects.filter(company=company).values(
+            "code", "parent__code", "name_ar", "kind", "statement_class"
+        )
     )
     parent_of = {a["code"]: a["parent__code"] for a in accounts}
     section_of = {}

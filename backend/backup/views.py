@@ -173,6 +173,9 @@ class BackupStatusView(_BackupBase):
                     if company_wide
                     else []
                 ),
+                # مؤشر التقدم: شاشة النسخ تقرأه فتعرف أن العملية ما زالت
+                # شغالة بدل ما تقف ساكتة ثم تبدأ نسخة ثانية.
+                "progress": services.read_backup_progress(),
                 "secondary": _secondary_payload(request) if company_wide else None,
                 "scheduler": services.scheduler_status(_admin_company(request)) if company_wide else None,
                 # ماذا ستحتوي النسخة القادمة وما سيبقى خارجها (مرفقات،

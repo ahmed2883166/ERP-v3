@@ -460,6 +460,91 @@ def backup_dir():
 
 
 # ---------------------------------------------------------------------------
+# مؤشر تقدم النسخة/التصدير — ملف صغير يقرأه شاشة النسخ
+# ---------------------------------------------------------------------------
+
+PROGRESS_FILENAME = ".backup-progress.json"
+# بعد هذه المدة بلا تحديث يُعدّ المؤشر مهجورًا (عملية ماتت أو انقطع الطلب)
+# فلا تظل الشاشة تقول «جاري النسخ» للأبد.
+PROGRESS_STALE_SECONDS = 600
+PROGRESS_PHASES = {
+    "starting": "تهيئة النسخة",
+    "dump": "جاري أخذ نسخة قاعدة البيانات",
+    "media": "جاري تجميع المرفقات",
+    "package": "جاري بناء الحزمة",
+    "encrypt": "جاري التشفير",
+    "export": "جاري تصدير بيانات الشركة",
+    "secondary": "جاري النسخ إلى الوجهة الثانية",
+    "done": "اكتملت النسخة",
+    "failed": "فشلت النسخة",
+}
+
+
+def progress_path():
+    """ملف المؤشر خارج مجلد النسخ: قائمة النسخ تُعرض للمستخدم، وملف حالة
+    داخلي بينها يبدو نسخة تالفة. اسمه يحمل اسم القاعدة حتى لا يتشارك
+    تنصيبان على نفس الجهاز مؤشرًا واحدًا."""
+    try:
+        database = str(db_settings().get("NAME") or "erp")
+    except Exception:
+        database = "erp"
+    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", database)
+    return Path(tempfile.gettempdir()) / f"erp-v3-backup-progress-{safe}.json"
+
+
+def write_backup_progress(phase, **extra):
+    """يسجّل طور العملية الحالية — كتابة ذرية صغيرة، لا تُفشل العملية.
+
+    الشاشة كانت تقف ساكتة حتى تنتهي النسخة أو تنتهي مهلة الخادم، فيظن
+    المستخدم أنها فشلت فيبدأ نسخة ثانية فوق الأولى. المؤشر ملف صغير
+    (لا صف قاعدة) لأن النسخة نفسها قد تعمل قبل أي كتابة في القاعدة.
+    """
+    if not extra.get("started_at"):
+        # الطور الجديد يكمل نفس العملية: وقت البداية يُحفظ من الطور السابق
+        # حتى يقيس elapsed زمن النسخة كلها لا زمن آخر طور.
+        extra["started_at"] = read_backup_progress().get("started_at") or time.time()
+    payload = {
+        "phase": phase,
+        "label": PROGRESS_PHASES.get(phase, phase),
+        "started_at": extra.pop("started_at", None) or time.time(),
+        "updated_at": time.time(),
+        **extra,
+    }
+    try:
+        path = progress_path()
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        logger.warning("تعذّر كتابة مؤشر تقدم النسخة", exc_info=True)
+    return payload
+
+
+def read_backup_progress():
+    """حالة العملية كما تراها الشاشة: جارية؟ في أي طور؟ ومنذ متى؟"""
+    try:
+        payload = json.loads(progress_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"running": False, "phase": "", "label": "", "elapsed_seconds": 0}
+    updated = float(payload.get("updated_at") or 0)
+    age = max(0.0, time.time() - updated)
+    running = payload.get("phase") not in ("done", "failed") and age < PROGRESS_STALE_SECONDS
+    started = float(payload.get("started_at") or updated or time.time())
+    return {
+        "running": running,
+        "phase": payload.get("phase", ""),
+        "label": payload.get("label", ""),
+        "started_at": payload.get("started_at"),
+        "updated_at": updated or None,
+        "elapsed_seconds": int(max(0.0, time.time() - started)),
+        "stale": age >= PROGRESS_STALE_SECONDS,
+        "filename": payload.get("filename", ""),
+        "kind": payload.get("kind", ""),
+        "detail": payload.get("detail", ""),
+    }
+
+
+# ---------------------------------------------------------------------------
 # محتويات الحزمة: المرفقات والمفاتيح والترخيص
 # ---------------------------------------------------------------------------
 
@@ -886,8 +971,15 @@ def write_encrypted_backup(output_path):
     القفل العام (مشترك): لا تُقرأ القاعدة لنسخة بينما تُبدّل استعادة أو
     يجري تصفير — وإلا خرجت نسخة من قاعدة في منتصف إعادة تسميتها.
     """
+    write_backup_progress("starting", started_at=time.time(), kind="full")
     with maintenance_lock(shared=True):
-        return _write_encrypted_backup_locked(output_path)
+        try:
+            result = _write_encrypted_backup_locked(output_path)
+        except BaseException as exc:
+            write_backup_progress("failed", kind="full", detail=str(exc)[:200])
+            raise
+    write_backup_progress("done", kind="full", filename=Path(output_path).name)
+    return result
 
 
 def _write_encrypted_backup_locked(output_path):
@@ -926,7 +1018,9 @@ def _write_encrypted_backup_locked(output_path):
         plain = work / f"plain-{time.time_ns()}-{secrets.token_hex(8)}.dump"
         fd = os.open(plain, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         os.close(fd)
+        write_backup_progress("dump", kind="full")
         run_pg_dump(plain)
+        write_backup_progress("media", kind="full")
         # جرد المرفقات قبل الـdump كان يترك فجوة: ملف يُكتب أثناء الـdump
         # يظهر في القاعدة ولا يظهر في الحزمة (أو العكس) فتُستعاد قاعدة
         # تشير إلى ملف غائب. إعادة المسح بعد انتهاء الـdump تجعل الجرد
@@ -948,6 +1042,7 @@ def _write_encrypted_backup_locked(output_path):
             if not ok:
                 raise BackupError(f"النسخة لم تجتز التحقق بعد إنشائها: {reason}")
         bundle_path = work / f"package-{time.time_ns()}-{secrets.token_hex(8)}.tar"
+        write_backup_progress("package", kind="full")
         try:
             manifest = package.build_package(
                 bundle_path,
@@ -962,6 +1057,7 @@ def _write_encrypted_backup_locked(output_path):
             )
         except package.PackageError as exc:
             raise BackupError(str(exc))
+        write_backup_progress("encrypt", kind="full")
         try:
             crypto.encrypt_file(bundle_path, output_path, key)
         except (crypto.BackupCryptoError, OSError) as exc:
@@ -2046,6 +2142,8 @@ def perform_restore(path, *, actor):
             )
     result["encrypted"] = was_encrypted
     result["legacy_unencrypted"] = not was_encrypted
+    bundle = getattr(payload, "bundle", None)
+    result["field_key"] = check_package_field_key(bundle) if bundle is not None else None
     return result
 
 
@@ -2073,9 +2171,15 @@ def restore_bundle_media(bundle, *, target=None):
     files = 0
     total = 0
     verified = 0
+    skipped = 0
     errors = []
     mismatches = []
     seen = set()
+    # لقطة المرفقات التي ستُستبدل: الاستعادة كانت تكتب فوق المرفق القائم
+    # بلا رجعة، فملف خاطئ في الحزمة يمحو الأصل السليم نهائيًا. الأصل
+    # يُنقل إلى مجلد لقطة صريح قبل الاستبدال، ويعود بنقل الملف من هناك.
+    snapshot_dir = root / f".pre-restore-{timezone.now().strftime('%Y%m%d_%H%M%S')}"
+    snapshot_files = 0
     for dirpath, dirnames, filenames in os.walk(source):
         dirnames.sort()
         rel_dir = Path(dirpath).relative_to(source)
@@ -2108,10 +2212,29 @@ def restore_bundle_media(bundle, *, target=None):
             if digest and source_digest != digest:
                 mismatches.append({"file": rel, "reason": "بصمة ملف الحزمة لا تطابق البيان"})
                 continue
-            # كتابة ذرية: ملف مؤقت ثم استبدال، فلا يبقى مرفق نصف مكتوب.
+            # ملف مطابق موجود بالفعل: لا يُنسخ ولا يُلمس (إعادة التشغيل
+            # بعد انقطاع تكمل من حيث توقفت بدل أن تعيد كل شيء).
             dest = dest_dir / name
+            if dest.is_file():
+                try:
+                    if (size is None or dest.stat().st_size == int(size)) and (
+                        not digest or _sha256_file(dest) == digest
+                    ):
+                        skipped += 1
+                        files += 1
+                        total += dest.stat().st_size
+                        verified += 1
+                        continue
+                except OSError:
+                    pass
+            # كتابة ذرية: ملف مؤقت ثم استبدال، فلا يبقى مرفق نصف مكتوب.
             tmp = dest_dir / f".{name}.restore-tmp"
             try:
+                if dest.is_file():
+                    snap_dest = snapshot_dir / rel
+                    snap_dest.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.move(str(dest), str(snap_dest))
+                    snapshot_files += 1
                 shutil.copy2(src, tmp)
                 os.replace(tmp, dest)
             except OSError as exc:
@@ -2142,6 +2265,9 @@ def restore_bundle_media(bundle, *, target=None):
     return {
         "files": files,
         "bytes": total,
+        "skipped": skipped,
+        "snapshot_dir": str(snapshot_dir) if snapshot_files else "",
+        "snapshot_files": snapshot_files,
         "errors": errors,
         "mismatches": mismatches,
         "verified": verified,
@@ -2161,6 +2287,40 @@ def _expected_media(bundle):
         digest = str(item[2]) if len(item) > 2 and item[2] else ""
         expected[rel] = (size, digest)
     return expected
+
+
+def check_package_field_key(bundle):
+    """يقارن مفتاح تشفير الحقول في الحزمة بمفتاح السيرفر الحالي.
+
+    الحزمة تحمل مفتاح تشفير الحقول (لازم لفك أرقام الموظفين وحساباتهم
+    بعد الاستعادة على جهاز آخر). لا يُكتب فوق مفتاح السيرفر — كتابته
+    فوق مفتاح قائم تجعل الحقول القديمة غير قابلة للفك. لكن إن اختلف
+    المفتاحان فالحقول المشفّرة في النسخة لن تُقرأ بالمفتاح الحالي،
+    وعلى المشرف أن يعرف ذلك قبل أن يفتح الشاشة ويجدها فارغة.
+    """
+    keys_dir = Path(getattr(bundle, "keys_dir", "") or "")
+    key_file = keys_dir / "field_encryption.key"
+    if not key_file.is_file():
+        return {"present": False, "match": None, "message": ""}
+    try:
+        packaged = key_file.read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        return {"present": True, "match": None, "message": f"تعذّرت قراءة مفتاح الحزمة: {exc}"}
+    current = (package_keys().get("field_encryption.key") or "").strip()
+    if not current:
+        message = (
+            "لا يوجد مفتاح تشفير حقول مضبوط على هذا السيرفر — الحقول المشفّرة في النسخة "
+            "لن تُقرأ حتى تضبط مفتاح الحزمة (محفوظ في مجلد المفاتيح المستخرج)."
+        )
+        return {"present": True, "match": False, "message": message, "keys_dir": str(keys_dir)}
+    match = packaged == current
+    message = (
+        ""
+        if match
+        else "مفتاح تشفير الحقول في الحزمة يختلف عن مفتاح السيرفر الحالي — "
+        "الحقول المشفّرة تحتاج مفتاح الحزمة (محفوظ في مجلد المفاتيح المستخرج)."
+    )
+    return {"present": True, "match": match, "message": message, "keys_dir": str(keys_dir)}
 
 
 def stage_bundle_extras(bundle):
@@ -3144,9 +3304,11 @@ def create_company_backup(company, *, actor=None, prefix="erp-v3-company", passw
 
         password = secrets.token_urlsafe(18)
         one_time_password = password
+    write_backup_progress("export", started_at=time.time(), kind="company")
     try:
         manifest = company_export.export_company(company, path, password=password)
     except Exception as exc:
+        write_backup_progress("failed", kind="company", detail=str(exc)[:200])
         CompanyBackup.objects.create(
             company=company,
             filename=path.name,
@@ -3173,6 +3335,7 @@ def create_company_backup(company, *, actor=None, prefix="erp-v3-company", passw
         label=f"نسخة شركة: {record.filename}",
         details={"rows": record.rows_count, "files": record.files_count, "size": record.size_bytes},
     )
+    write_backup_progress("done", kind="company", filename=path.name)
     # كلمة السر المولّدة تُعرض مرة واحدة في الرد، ولا تُحفظ في أي مكان.
     record.one_time_password = one_time_password
     return record, path

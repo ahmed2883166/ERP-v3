@@ -76,6 +76,7 @@ from .models import (
     InsuranceRelease,
     OwnerAdvance,
     OwnerAgreement,
+    OwnerProfile,
     OwnerClaim,
     OwnerClaimSettlement,
     OwnerSettlement,
@@ -4269,3 +4270,120 @@ def vehicle_alerts(company, *, branch=None, today=None):
                     remaining_km=remaining,
                 )
     return rows
+
+
+# مفاتيح المال في صف تقرير أعمار أصحاب العربيات — تُشتق منها الإجماليات،
+# وتوكيد داخلي يمنع إضافة مفتاح للصف بلا إجمالي (خطأ `KeyError: 'current'`).
+OWNERS_AGING_MONEY_KEYS = (
+    "balance",
+    "overdue",
+    "insurance",
+    "claims",
+    "custody",
+    "advances",
+)
+OWNERS_AGING_BUCKET_KEYS = ("current", "1_30", "31_60", "61_90", "over_90")
+
+
+def owners_aging_report(company, *, branch=None, date_from=None, date_to=None) -> dict:
+    """أعمار أصحاب العربيات: رصيد 2120 وشرائحه لكل صاحب، مع بقية أرصدته.
+
+    الأرقام لا تُحسب هنا من المستندات: الرصيد والشرائح من
+    `shipper_collections_report(...)["claim_liability_2120"]` (نفس مصدر شاشة
+    تحصيل الشحّانين)، والتأمين والمطالبات والعهد والدفعات من
+    `logistics_reports(...)["owner_balances"]` — فالشاشتان تتطابقان على نفس
+    الشركة بالضرورة. آخر حركة من أحدث سطر قيد على 2120 لذلك الصاحب.
+
+    قائمة الأصحاب = ملفات أصحاب العربيات ∪ مالكو العربيات ∪ من له مستند في
+    2120 أو رصيد في التقارير: صاحب بلا حركة يظهر بصف أصفار لا يختفي.
+    """
+    from partners.models import Supplier
+
+    as_of = date_to or clock_today()
+    collections = shipper_collections_report(company, branch=branch, date_from=date_from, date_to=as_of)
+    section = collections["claim_liability_2120"]
+    balances = {
+        row["owner_id"]: row
+        for row in logistics_reports(company, branch=branch, date_from=date_from, date_to=as_of)["owner_balances"]
+    }
+    aging_by_owner = {row["owner_id"]: row for row in section.get("owners", [])}
+
+    # آخر حركة لكل صاحب: أحدث سطر قيد على 2120 نفسه.
+    last_movement: dict[int, dict] = {}
+    for line in section.get("lines", []):
+        owner_id = line.get("owner_id")
+        if owner_id is None:
+            continue
+        current = last_movement.get(owner_id)
+        if current is None or line["date"] > current["date"]:
+            last_movement[owner_id] = {
+                "date": line["date"],
+                "entry_number": line.get("entry_number") or "",
+                "document": line.get("document_number") or line.get("document_type") or "",
+            }
+
+    owner_ids = set(aging_by_owner) | set(balances) | set(last_movement)
+    owner_ids.update(OwnerProfile.objects.filter(company=company).values_list("owner_id", flat=True))
+    vehicles = Vehicle.objects.filter(company=company).exclude(owner__isnull=True)
+    if branch is not None:
+        vehicles = vehicles.filter(branch=branch)
+    owner_ids.update(vehicles.values_list("owner_id", flat=True))
+    names = dict(Supplier.objects.filter(company=company, pk__in=owner_ids).values_list("pk", "name"))
+
+    zero = str(money(ZERO))
+    rows = []
+    for owner_id in sorted(owner_ids, key=lambda pk: names.get(pk, "")):
+        aging_row = aging_by_owner.get(owner_id) or {}
+        buckets = aging_row.get("aging") or {}
+        balance_row = balances.get(owner_id) or {}
+        buckets_out = {key: str(buckets.get(key, zero)) for key in OWNERS_AGING_BUCKET_KEYS}
+        overdue = sum(
+            (Decimal(buckets_out[key]) for key in OWNERS_AGING_BUCKET_KEYS if key != "current"),
+            ZERO,
+        )
+        net = Decimal(aging_row.get("net_2120") or zero)
+        state = aging_row.get("state") or ("credit" if net > 0 else ("debit" if net < 0 else "settled"))
+        rows.append(
+            {
+                "owner_id": owner_id,
+                "owner_name": names.get(owner_id, aging_row.get("owner_name") or ""),
+                "balance": str(net),
+                "state": state,
+                "state_note": aging_row.get("state_note")
+                or ("رصيد مدين: مسوّى بأكثر من المطالبات المسجّلة عليه — راجع تسوياته" if state == "debit" else ""),
+                "aging": buckets_out,
+                "overdue": str(money(overdue)),
+                "insurance": balance_row.get("insurance_balance") or zero,
+                "claims": balance_row.get("claims_remaining") or zero,
+                "custody": balance_row.get("custody_remaining") or zero,
+                "advances": balance_row.get("advances_remaining") or zero,
+                "last_movement": last_movement.get(owner_id),
+            }
+        )
+
+    # الإجماليات مشتقة من الصفوف نفسها: أي مفتاح مال جديد يظهر هنا تلقائيًا،
+    # والتوكيد يمنع صفًا بمفتاح بلا إجمالي.
+    for row in rows:
+        missing = [key for key in OWNERS_AGING_MONEY_KEYS if key not in row]
+        if missing:
+            raise AssertionError(f"صف أعمار أصحاب العربيات بلا مفاتيح مال: {missing}")
+    totals = {key: str(money(sum((Decimal(row[key]) for row in rows), ZERO))) for key in OWNERS_AGING_MONEY_KEYS}
+    totals["aging"] = {
+        key: str(money(sum((Decimal(row["aging"][key]) for row in rows), ZERO))) for key in OWNERS_AGING_BUCKET_KEYS
+    }
+    totals["owners"] = len(rows)
+    totals["debit_owners"] = sum(1 for row in rows if row["state"] == "debit")
+    totals["credit_owners"] = sum(1 for row in rows if row["state"] == "credit")
+
+    return {
+        "company": company.id,
+        "date_from": str(date_from) if date_from else None,
+        "date_to": str(as_of),
+        "branch": branch.id if branch is not None else None,
+        "rows": rows,
+        "totals": totals,
+        "sources": {
+            "balance_2120": "shipper_collections_report.claim_liability_2120",
+            "balances": "logistics_reports.owner_balances",
+        },
+    }

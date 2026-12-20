@@ -1031,6 +1031,7 @@ def auto_document(title, payload):
 # ---------------------------------------------------------------------------
 
 REPORT_SPECS = {
+    "owners-aging": ("أعمار أصحاب العربيات", None),
     "dashboard-summary": ("لوحة المعلومات — ملخص إداري", _dashboard_summary),
     "income-statement": ("قائمة الدخل", _income_statement),
     "balance-sheet": ("الميزانية العمومية", _balance_sheet),

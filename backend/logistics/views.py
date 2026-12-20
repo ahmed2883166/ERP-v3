@@ -114,6 +114,7 @@ from .services import (
     waybill_profit_report,
     unbilled_revenue_report,
     vehicle_alerts,
+    owners_aging_report,
 )
 
 READ = ("logistics", "view")
@@ -1222,6 +1223,26 @@ class ShipperCollectionsView(CompanyScopedMixin, APIView):
             date_to=_date(request.query_params.get("date_to"), "date_to"),
         )
         exported = export_response(request, payload, "shipper-collections", company=company, branch=branch)
+        return exported if exported is not None else Response(payload)
+
+
+class OwnersAgingView(CompanyScopedMixin, APIView):
+    """أعمار أصحاب العربيات: رصيد 2120 وشرائحه لكل صاحب (قراءة فقط)."""
+
+    permission_map = {"get": READ}
+
+    def get(self, request):
+        company = self.get_company()
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        branch = branch_from_request(request)
+        payload = owners_aging_report(
+            company,
+            branch=branch,
+            date_from=_date(request.query_params.get("date_from"), "date_from"),
+            date_to=_date(request.query_params.get("date_to"), "date_to"),
+        )
+        exported = export_response(request, payload, "owners-aging", company=company, branch=branch)
         return exported if exported is not None else Response(payload)
 
 

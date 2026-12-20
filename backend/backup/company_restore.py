@@ -20,6 +20,7 @@
 import json
 import os
 import tempfile
+import time
 import zipfile
 from hashlib import sha256
 from pathlib import Path
@@ -325,6 +326,28 @@ def _company_field_values(row):
     return values
 
 
+def _safety_export(company, *, password):
+    """نسخة أمان من الشركة القائمة **قبل** استبدالها (بند ١١١).
+
+    `--replace` يمحو بيانات الشركة نهائيًا ثم يكتب بيانات النسخة. كان ذلك
+    يحدث بلا أي نسخة من الحالة التي كانت عليها: خطأ في اختيار الملف أو
+    استرجاع نسخة قديمة = ضياع العمل بلا رجعة. النسخة تُؤخذ بنفس كلمة سر
+    العملية، ولو فشلت لا يُستبدل شيء.
+    """
+    from . import services
+    from .company_export import export_company
+
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    out_path = Path(services.backup_dir()) / f"company-safety-{company.pk}-{stamp}.zip"
+    manifest = export_company(company, out_path, password=password)
+    packaged = out_path.parent / (manifest.get("container") or {}).get("file", out_path.name)
+    if not packaged.is_file() or packaged.stat().st_size == 0:
+        raise CompanyBackupError(
+            f"تعذّر أخذ نسخة أمان من الشركة «{company.name}» قبل الاستبدال — لم يُغيَّر شيء."
+        )
+    return {"path": str(packaged), "sha256": (manifest.get("container") or {}).get("sha256", "")}
+
+
 def _create_company(payload_row, actor, currency_code=""):
     """شركة جديدة من صف النسخة: اسم فريد، عملة موجودة، مالك = المنفّذ.
 
@@ -426,6 +449,7 @@ def restore_company(
     dry_run=False,
     password=None,
     allow_repeat=False,
+    safety_password=None,
 ):
     """استرجاع نسخة شركة. يعيد تقريرًا: الشركة الهدف، الأعداد، الميزان.
 
@@ -454,6 +478,7 @@ def restore_company(
             fingerprint=fingerprint,
             filename=Path(path).name,
             allow_repeat=allow_repeat,
+            safety_password=safety_password or password,
         )
     finally:
         package.close()
@@ -531,6 +556,7 @@ def _restore(
     fingerprint="",
     filename="",
     allow_repeat=False,
+    safety_password=None,
 ):
     company_rows = package.rows.get(COMPANY_LABEL) or []
     if len(company_rows) != 1:
@@ -579,6 +605,7 @@ def _restore(
     order = insertion_order({label: package.rows[label] for label in labels})
 
     written_files = []
+    safety = None
     try:
         with transaction.atomic():
             if target_company is None:
@@ -586,6 +613,8 @@ def _restore(
             else:
                 company = target_company
                 if replace:
+                    # نسخة أمان قبل المحو: الاستبدال لا رجعة فيه (بند ١١١).
+                    safety = _safety_export(company, password=safety_password or "")
                     _delete_company_data(company)
                     _apply_company_values(company, payload_company, package_currency)
             pk_map = {"__company__": company.pk}
@@ -604,6 +633,18 @@ def _restore(
             _restore_files(package, pk_map, written_files)
             report = _verify(package, company, pk_map)
             report["m2m"] = m2m_report
+            if safety is not None:
+                report["safety_backup"] = safety
+            # المستخدمون المسترجعون بكلمة مرور معطّلة عمدًا؛ المالك يحتاج
+            # أسماءهم ليضبط لهم كلمات مرور بدل شكاوى «مش قادر أدخل» (بند ١١١).
+            disabled = sorted(
+                {
+                    str(row.get("username") or "")
+                    for row in (package.rows.get(USER_LABEL) or [])
+                    if row.get("username")
+                }
+            )
+            report["users_disabled"] = disabled
             if fingerprint:
                 from .models import CompanyRestoreRecord
 

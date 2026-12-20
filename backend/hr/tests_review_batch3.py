@@ -28,7 +28,7 @@ from hr.services import (
     change_employee_salary,
     salary_for_date,
 )
-from hr.tests import HrTestBase, make_company, make_user
+from hr.tests import FUTURE_LATER, HrTestBase, make_company, make_user
 from permissions.models import Permission, Role, RolePermission
 from permissions.services import assign_role
 from treasury.models import TreasuryAccount
@@ -97,7 +97,7 @@ class FutureSalaryTests(HrTestBase):
         employee.refresh_from_db()
         self.assertEqual(employee.basic_salary, Decimal("30000.00"))
         self.assertEqual(salary_for_date(employee, datetime.date(2026, 12, 14)), Decimal("30000.00"))
-        self.assertEqual(salary_for_date(employee, datetime.date(2028, 6, 1)), Decimal("40000.00"))
+        self.assertEqual(salary_for_date(employee, FUTURE_LATER), Decimal("40000.00"))
 
     def test_effective_salary_change_updates_current_basic(self):
         employee = self._employee(code="E002", basic="30000")
@@ -518,8 +518,8 @@ class SalaryIncreaseBranchTests(HrTestBase):
         # الفرعين، والراتب الساري اليوم لم يتغيّر (مراجعة 15/12 — بند D4).
         self.assertEqual(first.basic_salary, Decimal("30000.00"))
         self.assertEqual(second.basic_salary, Decimal("20000.00"))
-        self.assertEqual(salary_for_date(first, datetime.date(2028, 6, 1)), Decimal("33000.00"))
-        self.assertEqual(salary_for_date(second, datetime.date(2028, 6, 1)), Decimal("22000.00"))
+        self.assertEqual(salary_for_date(first, FUTURE_LATER), Decimal("33000.00"))
+        self.assertEqual(salary_for_date(second, FUTURE_LATER), Decimal("22000.00"))
 
 
 class HrAuditBranchLeakTests(HrTestBase):

@@ -9,14 +9,17 @@
 import datetime
 from decimal import Decimal
 
+from django.test import TestCase
+
 from accounting.models import JournalEntry
 from accounting.services import effective_journal_lines
-from logistics.models import OwnerSettlement
+from logistics.models import OwnerSettlement, OwnerSettlementLine, Waybill
 from logistics.services import (
     post_legacy_savings_reclassification,
     preview_legacy_savings_reclassification,
 )
-from partners.models import Supplier
+from partners.models import Customer, Supplier
+from retail.tests import make_company
 
 from .tests import LogisticsBase
 
@@ -185,3 +188,94 @@ class LegacySavingsReclassificationApiTests(LegacySavingsReclassificationTests):
             format="json",
         )
         self.assertEqual(resp.status_code, 403, resp.content)
+
+
+class PerOwnerReclassificationTests(TestCase):
+    """مراجعة خارجية على بند ٦٥: المجموع سليم والتفصيل لكل صاحب ممكن يطلع غلط.
+
+    إعادة التصنيف تُرحَّل **لكل صاحب بمبلغه** — نسبته من تركيب تسوياته هو،
+    وقيد مستقل بمصدره (source_id = رقم الصاحب). لو رُحّلت مرة واحدة بنسبة
+    الشركة، كل صاحب يشوف رقمًا ليس نصيبه والمجموع يفضل سليمًا.
+    """
+
+    def setUp(self):
+        self.company, self.branch, self.user = make_company()
+        self.today = datetime.date.today()
+        self.supplier_a = Supplier.objects.create(company=self.company, name="صاحب أ")
+        self.supplier_b = Supplier.objects.create(company=self.company, name="صاحب ب")
+
+    def _legacy(self, owner, amount):
+        OwnerSettlement.objects.create(
+            company=self.company,
+            branch=self.branch,
+            owner=owner,
+            settlement_date=self.today - datetime.timedelta(days=90),
+            withholding_total=Decimal(amount),
+            status=OwnerSettlement.Status.POSTED,
+        )
+
+    def _composition(self, owner, insurance, savings):
+        settlement = OwnerSettlement.objects.create(
+            company=self.company,
+            branch=self.branch,
+            owner=owner,
+            settlement_date=self.today - datetime.timedelta(days=30),
+            withholding_total=Decimal(insurance) + Decimal(savings),
+            status=OwnerSettlement.Status.POSTED,
+        )
+        for kind, amount in (("INSURANCE", insurance), ("SAVINGS", savings)):
+            waybill = Waybill.objects.create(
+                company=self.company,
+                branch=self.branch,
+                shipper=Customer.objects.create(company=self.company, name=f"شاحن {owner.pk}-{kind}"),
+                owner=owner,
+                origin="القاهرة",
+                destination="المنصورة",
+                pickup_date=self.today - datetime.timedelta(days=60),
+                status=Waybill.Status.DELIVERED,
+                client_price=Decimal("1000"),
+                owner_price=Decimal("900"),
+                withholding_type=kind,
+            )
+            OwnerSettlementLine.objects.create(
+                settlement=settlement,
+                waybill=waybill,
+                entitlement=Decimal(amount),
+                withholding=Decimal(amount),
+            )
+        return settlement
+
+    def _gl(self, code):
+        rows = effective_journal_lines(self.company).filter(account__code=code)
+        return sum((r.debit - r.credit for r in rows), Decimal("0"))
+
+    def test_each_owner_gets_its_own_share_not_a_company_ratio(self):
+        # أ: وعاء ١٠٠٠ بتركيب ادخار ٣٠٠/تأمين ٧٠٠ ⇒ ٣٠٠
+        self._legacy(self.supplier_a, "1000")
+        self._composition(self.supplier_a, insurance="700", savings="300")
+        # ب: وعاء ٢٠٠٠ بتركيب ادخار ٨٠٠/تأمين ٢٠٠ ⇒ ١٦٠٠
+        self._legacy(self.supplier_b, "2000")
+        self._composition(self.supplier_b, insurance="200", savings="800")
+
+        preview = preview_legacy_savings_reclassification(self.company)
+        by_owner = {row["owner_id"]: row for row in preview["rows"]}
+        self.assertEqual(Decimal(by_owner[self.supplier_a.pk]["proposed_amount"]), Decimal("300"))
+        self.assertEqual(Decimal(by_owner[self.supplier_b.pk]["proposed_amount"]), Decimal("1600"))
+
+        for row in preview["rows"]:
+            post_legacy_savings_reclassification(
+                self.company, row=row, actor=self.user, entry_date=self.today, confirmed=True
+            )
+
+        # كل صاحب بقيده: نصيبه من ٢٣٢١ هو نسبته هو، لا نسبة الشركة.
+        entries = JournalEntry.objects.filter(company=self.company, source_type="legacy_savings_reclass")
+        self.assertEqual(entries.count(), 2)
+        per_owner = {}
+        for entry in entries:
+            line = entry.lines.filter(account__code="2321").first()
+            per_owner[int(entry.source_id)] = line.credit
+        self.assertEqual(per_owner[self.supplier_a.pk], Decimal("300"))
+        self.assertEqual(per_owner[self.supplier_b.pk], Decimal("1600"))
+        # والمجموع سليم كذلك: ٣٠٠ + ١٦٠٠.
+        self.assertEqual(self._gl("2320"), Decimal("1900"))
+        self.assertEqual(self._gl("2321"), Decimal("-1900"))

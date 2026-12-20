@@ -987,6 +987,13 @@ def bounce_cheque(cheque, *, user=None, active_branch=None, reason="", bounce_da
         bounce_date = parse_date(bounce_date)
         if bounce_date is None:
             raise ValueError("تاريخ الارتداد غير صحيح.")
+    # بند 30: تاريخ الإجراء يحكم قيد العكس، فلا يُقبل تاريخ مستقبلي (ارتداد
+    # لم يقع بعد) ولا تاريخ يسبق إصدار الشيك نفسه (حدث قبل وجود الورقة).
+    today = clock_today()
+    if bounce_date > today:
+        raise ValueError(f"تاريخ الارتداد {bounce_date} في المستقبل — سجّل الارتداد بتاريخ حدوثه.")
+    if cheque.issue_date is not None and bounce_date < cheque.issue_date:
+        raise ValueError(f"تاريخ الارتداد {bounce_date} يسبق تاريخ إصدار الشيك {cheque.issue_date}.")
     if cheque.status in (
         Cheque.Status.PENDING,
         Cheque.Status.UNDER_COLLECTION,
@@ -1044,7 +1051,7 @@ def bounce_cheque(cheque, *, user=None, active_branch=None, reason="", bounce_da
         receipt = CustomerReceipt.objects.filter(pk=cheque.clearance_receipt_id, company=cheque.company).first()
         if receipt is None:
             raise ValueError("إيصال التحصيل المرتبط بالشيك غير موجود — راجع سجل التدقيق.")
-        reversal = reverse_customer_receipt(receipt, created_by=user).reversal_entry
+        reversal = reverse_customer_receipt(receipt, created_by=user, entry_date=bounce_date).reversal_entry
     elif cheque.kind == Cheque.Kind.ISSUED and cheque.clearance_payment_id:
         from purchasing.models import SupplierPayment
         from purchasing.services import reverse_supplier_payment
@@ -1052,12 +1059,12 @@ def bounce_cheque(cheque, *, user=None, active_branch=None, reason="", bounce_da
         payment = SupplierPayment.objects.filter(pk=cheque.clearance_payment_id, company=cheque.company).first()
         if payment is None:
             raise ValueError("دفعة المورّد المرتبطة بالشيك غير موجودة — راجع سجل التدقيق.")
-        reversal = reverse_supplier_payment(payment, user=user).reversal_entry
+        reversal = reverse_supplier_payment(payment, user=user, entry_date=bounce_date).reversal_entry
     else:
         # شيك محصَّل قديم بلا معرّف المستند (قبل ربط الشيك بالمستند):
         # العكس على القيد وحده، والمستند غير معروف فلا يُمسّ. هذا ارتداد
         # فعلًا، فيُعلَم العكس بذلك ليكتب حالة الشيك.
-        reversal = reverse_journal(entry, created_by=user, _cheque_bounce_reversal=True)
+        reversal = reverse_journal(entry, created_by=user, entry_date=bounce_date, _cheque_bounce_reversal=True)
     if reversal is None:
         raise ValueError("تعذّر عكس مستند الشيك — راجع سجل التدقيق.")
     # الشيك المؤجل: عكس التصفية وحده يترك 2105 دائنًا بقيد الإصدار،
@@ -1401,6 +1408,23 @@ def _cheque_open_at(cheque, as_of_date):
         # بلا تاريخ إجراء (شيك قديم) لا نعرف متى أُلغي: يُستبعد من التقرير
         # التاريخي بدل أن يُخمّن.
         return bool(cheque.action_date and cheque.action_date > as_of_date)
+    # إعادة بناء من **كل** أحداث التحصيل لا من الزوج الحالي (قيد + عكس):
+    # الشيك الذي حُصّل ثم ارتد ثم أُعيد تحصيله يحمل في الملف قيد التحصيل
+    # الأخير وحده، فتقرير تاريخي بين التحصيل الأول والارتداد كان يراه
+    # مفتوحًا وهو محصَّل وقتها. كل تحصيل مسجَّل في `ChequeClearance`،
+    # ولكل قيد عكوسه (`reversal_of`) بتاريخه: الورقة مفتوحة في تاريخ إن
+    # لم يكن لها تحصيل سارٍ فيه.
+    clearances = list(cheque.clearances.select_related("journal_entry").order_by("journal_entry__entry_date"))
+    if clearances:
+        for clearance in clearances:
+            entry = clearance.journal_entry
+            if entry.entry_date > as_of_date:
+                continue
+            reversal = entry.reversals.filter(entry_date__lte=as_of_date).order_by("entry_date", "id").first()
+            if reversal is None:
+                return False
+        return True
+    # بيانات قبل `ChequeClearance`: الزوج الحالي هو ما لدينا.
     entry = cheque.journal_entry
     if entry is not None and entry.entry_date <= as_of_date:
         reversal = cheque.reversal_entry

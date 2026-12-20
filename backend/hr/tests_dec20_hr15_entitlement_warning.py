@@ -9,7 +9,6 @@ from decimal import Decimal
 
 from django.test import override_settings
 
-from hr.models import LeavePolicy
 from hr.services import leave_policy_for
 from hr.tests import HrTestBase
 
@@ -45,5 +44,6 @@ class LeaveEntitlementWarningTests(HrTestBase):
         self.assertEqual(data["warnings"], [], "نفس القيمة مش زيادة")
         lowered = Decimal(policy.annual_days) - Decimal("2")
         data = self._put(annual_days=str(lowered))
-        self.assertEqual(LeavePolicy.objects.get(company=self.company).annual_days, lowered)
+        # السياسة صارت إصدارات: القراءة بالإصدار الساري، لا صف وحيد للشركة.
+        self.assertEqual(leave_policy_for(self.company).annual_days, lowered)
         self.assertEqual(data["warnings"], [], "التخفيض مش زيادة")

@@ -9467,7 +9467,7 @@ def _reverse_receipt_advance(advance, *, created_by=None):
 
 
 @transaction.atomic
-def reverse_customer_receipt(receipt: CustomerReceipt, *, created_by=None) -> CustomerReceipt:
+def reverse_customer_receipt(receipt: CustomerReceipt, *, created_by=None, entry_date=None) -> CustomerReceipt:
     """عكس إيصال تحصيل: القيد وحركة الخزينة والمستند معًا.
 
     الأصل يبقى محفوظًا، وقيد العكس يلغي القيد (reverse_journal يردّ رصيد
@@ -9515,7 +9515,7 @@ def reverse_customer_receipt(receipt: CustomerReceipt, *, created_by=None) -> Cu
                 f"الدفعة المقدمة {advance.number} المولودة من هذا الإيصال مستخدمة — "
                 "اعكس تخصيصاتها/اعترافاتها/ردودها أولًا ثم اعكس الإيصال."
             )
-    reversal = reverse_journal(entry, created_by=created_by)
+    reversal = reverse_journal(entry, created_by=created_by, entry_date=entry_date)
     from currency.services import reverse_settled_unrealized_fx
 
     reverse_settled_unrealized_fx(entry, reversal, user=created_by)

@@ -2700,6 +2700,35 @@ class LeavePolicyView(APIView):
         }
         serializer = LeavePolicySerializer(policy, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
+        # تعديل السياسة ينشئ **إصدارًا جديدًا بتاريخ اليوم** ولا يمسّ ماضيها:
+        # الصف الوحيد كان يُعدَّل فيُعاد حساب السنوات الماضية بالرقم الجديد
+        # (مرحّل ٨٠ ← ١٢٥ عند رفع الاستحقاق ٢١→٣٠). الإصدار الساري اليوم
+        # يُحدَّث في مكانه (لا نسختان بنفس التاريخ).
+        from core.clock import today as clock_today
+
+        from .models import LeavePolicy
+
+        effective_today = clock_today()
+        if policy.effective_from < effective_today:
+            policy = LeavePolicy.objects.create(
+                company=company,
+                effective_from=effective_today,
+                annual_days=policy.annual_days,
+                sick_days=policy.sick_days,
+                emergency_days=policy.emergency_days,
+                carryover_max_days=policy.carryover_max_days,
+                carryover_start_year=policy.carryover_start_year,
+                cap_applies_to_settlement=policy.cap_applies_to_settlement,
+                long_service_years=policy.long_service_years,
+                long_service_annual_days=policy.long_service_annual_days,
+                long_service_age=policy.long_service_age,
+                sick_paid_days_first=policy.sick_paid_days_first,
+                sick_first_rate=policy.sick_first_rate,
+                sick_paid_days_second=policy.sick_paid_days_second,
+                sick_second_rate=policy.sick_second_rate,
+            )
+            serializer = LeavePolicySerializer(policy, data=request.data, partial=True)
+            serializer.is_valid(raise_exception=True)
         serializer.save()
         # سياسة الإجازات أساس رصيد كل الموظفين، وتعديلها كان يمر بلا سجل
         # تدقيق (الشاشة APIView لا يمر عليها HrAuditMixin).
@@ -2713,6 +2742,7 @@ class LeavePolicyView(APIView):
             object_id=policy.pk,
             label="سياسة الإجازات",
             details={
+                "version_effective_from": str(policy.effective_from),
                 "before": {key: str(value) for key, value in before.items()},
                 "after": {
                     "annual_days": str(policy.annual_days),
@@ -2724,9 +2754,9 @@ class LeavePolicyView(APIView):
                 },
             },
         )
-        # HR-15: رفع الاستحقاق ليس تعديلًا صامتًا — الرصيد يُحسب من السياسة
-        # مباشرة، فالزيادة ترفع أرصدة الموظفين عن سنوات سابقة أيضًا وتزيد
-        # ما يُدفع عند نهاية الخدمة. تحذير في الشاشة، بلا منع.
+        # HR-15: رفع الاستحقاق ليس تعديلًا صامتًا. منذ صارت السياسة مؤرخة،
+        # الزيادة تسري من تاريخ اليوم ولا تعيد كتابة السنوات الماضية؛ التحذير
+        # يوضّح من أين تسري، ويبقى بلا منع.
         warnings = []
         for key, label, old_value, new_value in (
             ("annual_days", "الاستحقاق السنوي للسنوية", before["annual_days"], policy.annual_days),
@@ -2738,9 +2768,9 @@ class LeavePolicyView(APIView):
                 continue
             if Decimal(str(new_value)) > Decimal(str(old_value)):
                 warnings.append(
-                    f"رفعت {label} من {old_value} إلى {new_value}. الرصيد يُحسب من السياسة مباشرة، "
-                    "فالزيادة ترفع أرصدة الموظفين عن سنوات سابقة أيضًا، وتزيد بدل الإجازة في تسوية "
-                    "نهاية الخدمة. راجع الأرصدة قبل الاعتماد."
+                    f"رفعت {label} من {old_value} إلى {new_value}. يسري الإصدار الجديد من "
+                    f"{policy.effective_from}، والسنوات الماضية تبقى بالقواعد التي كانت سارية وقتها؛ "
+                    "بدل الإجازة في تسوية نهاية الخدمة يُحسب على المتراكم من الإصدارات."
                 )
         return Response({**serializer.data, "warnings": warnings})
 

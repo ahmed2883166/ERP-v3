@@ -1852,6 +1852,11 @@ def document_owned_journal_screen(entry):
     return None
 
 
+# ماذا يقع حين يقع تاريخ العكس داخل فترة مقفلة (reverse_journal).
+CLOSED_PERIOD_REJECT = "reject"
+CLOSED_PERIOD_NEXT_OPEN = "next_open"
+
+
 @transaction.atomic
 def reverse_journal(
     entry: JournalEntry,
@@ -1862,6 +1867,8 @@ def reverse_journal(
     _asset_replacement_reversal=False,
     _document_reversal=False,
     _cheque_bounce_reversal=False,
+    on_closed_period: str = CLOSED_PERIOD_REJECT,
+    closed_period_shift_reason: str = "",
 ) -> JournalEntry:
     """عكس قيد مرحّل: قيد جديد معكوس + القيد الأصلي يصبح REVERSED.
 
@@ -1884,6 +1891,16 @@ def reverse_journal(
     تاريخ الأصل أو اليوم، أيهما أبعد). إعادة فتح سنة مالية تمرّر
     تاريخ نهاية السنة عمدًا حتى يلغي قيد العكس قيد الإقفال داخل
     السنة نفسها فتعود أرصدة الإيرادات والمصروفات ظاهرة فيها.
+
+    on_closed_period: ماذا يقع حين يكون تاريخ العكس داخل فترة مقفلة.
+    ``CLOSED_PERIOD_REJECT`` (الافتراضي) يرفض برسالة تسمّي تاريخ العكس
+    وأقرب فترة مفتوحة، فيختار المستخدم: تاريخًا داخل فترة مفتوحة، أو
+    فتح الفترة. ``CLOSED_PERIOD_NEXT_OPEN`` ينقل العكس إلى أول يوم مفتوح،
+    ولا يُقبل إلا بسبب مكتوب في closed_period_shift_reason، ويُكتب النقل
+    وسببه في وصف قيد العكس ليُقرأ في الدفتر. النقل الصامت كان يُخفي العكس
+    في شهر آخر: عكس فاتورة أو دفعة أو شيك في شهر مقفول يُرحَّل في الشهر
+    التالي بلا إشارة، فلا يتغيّر تقرير الشهر المقفول ويتلوّث تقرير الشهر
+    الذي بعده.
     """
     # ترتيب الأقفال موحّد مع الإقفال وإعادة فتح السنة (سنة ← فترات ←
     # قيد): العكس كان يقفل القيد أولًا ثم يطلب قفل السنة في
@@ -1892,6 +1909,11 @@ def reverse_journal(
     # بلا قفل لمعرفة الصفوف المطلوبة، ثم تُقفل السنة والفترات، ثم يُقفل
     # القيد ويُقرأ من جديد قبل الحكم على حالته (عكسان متزامنان كانا
     # يقرآن POSTED معًا فيُنشآن قيدي عكس لأصل واحد).
+    if on_closed_period not in (CLOSED_PERIOD_REJECT, CLOSED_PERIOD_NEXT_OPEN):
+        raise ValueError(
+            f"قيمة on_closed_period غير معروفة: {on_closed_period!r} — المسموح "
+            f"{CLOSED_PERIOD_REJECT!r} (رفض) أو {CLOSED_PERIOD_NEXT_OPEN!r} (نقل لأول فترة مفتوحة)."
+        )
     prefetch = JournalEntry.objects.filter(pk=entry.pk).values("entry_date", "reversal_of_id").first()
     if prefetch is None:
         raise ValueError("القيد غير موجود.")
@@ -1913,7 +1935,15 @@ def reverse_journal(
         .order_by("pk")
         .first()
     )
-    _lock_period_rows(entry.company, [prefetch["entry_date"], clock_today()])
+    # تاريخ العكس المطلوب يدخل قفل الصفوف قبل قفل القيد: قفل فترة بعد قفل
+    # القيد يخالف ترتيب الأقفال المعلن (سنة ← فترات ← قيد) ويفتح باب جمود
+    # مع الإقفال/إعادة فتح السنة حين يقع تاريخ صريح في شهر آخر.
+    requested_reversal_date = entry_date
+    if isinstance(requested_reversal_date, str):
+        requested_reversal_date = date.fromisoformat(requested_reversal_date)
+    if requested_reversal_date is None:
+        requested_reversal_date = max(clock_today(), prefetch["entry_date"])
+    _lock_period_rows(entry.company, [prefetch["entry_date"], clock_today(), requested_reversal_date])
     entry = JournalEntry.objects.select_for_update().get(pk=entry.pk)
     if entry.status != JournalEntry.Status.POSTED:
         raise ValueError("لا يمكن عكس قيد غير مرحّل.")
@@ -1937,6 +1967,8 @@ def reverse_journal(
             confirm_negative_treasury=confirm_negative_treasury,
             _asset_replacement_reversal=_asset_replacement_reversal,
             _document_reversal=_document_reversal,
+            on_closed_period=on_closed_period,
+            closed_period_shift_reason=closed_period_shift_reason,
         )
     if depth % 2 == 1 and cheque is not None and cheque.journal_entry_id != root_id:
         raise ValueError("لا يمكن إعادة أثر تحصيل شيك قديم بعد تحصيله مرة أخرى. صحّح التحصيل الحالي من سجل الشيكات.")
@@ -2036,26 +2068,44 @@ def reverse_journal(
         # مصدر «النهاردة» الواحد (core/clock): يحترم TEST_TODAY فتستطيع
         # سيناريوهات الاختبار التاريخية عكس قيودها داخل سنتها.
         reversal_date = max(clock_today(), entry.entry_date)
-    # إقفال فترة التاريخ المطلوب لا يحبس العكس: عكس مستند قديم بعد إقفال
-    # فترته كان يرجع بخطأ «الفترة مقفلة» فيستحيل عكس المستند أو تصحيحه.
-    # القاعدة: يُؤرَّخ العكس في أول يوم مفتوح ≥ تاريخ الأصل/اليوم، لا في
-    # «اليوم» وحده — إقفال الشهر الجاري كان يمنع كل عكس حتى لو الشهر
-    # التالي مفتوح، فيبقى المستند الخاطئ غير قابل للتصحيح.
+    shifted_from = None
+    shift_reason = ""
+    # إقفال فترة تاريخ العكس: الافتراضي رفض صريح، لا نقل صامت. العكس بلا
+    # تاريخ كان ينزلق تلقائيًا لأول يوم مفتوح (بند ١٤: إقفال الشهر الجاري
+    # كان يحبس كل عكس)، لكن الانزلاق الصامت كان يُخفي العكس في شهر آخر:
+    # عكس فاتورة أو دفعة أو شيك في شهر مقفول يُرحَّل في الشهر التالي بلا
+    # إشارة، فلا يتغيّر تقرير الشهر المقفول ويتلوّث تقرير الشهر الذي بعده.
+    # فصار النقل اختيارًا معلَنًا: المستدعي يطلبه بـon_closed_period="next_open"
+    # ويقول سببه؛ وإلا رُفض العكس برسالة تسمّي التاريخ وتترك للمستخدم
+    # القرار: تاريخ داخل فترة مفتوحة، أو فتح الفترة.
     if not period_open_for(entry.company, reversal_date):
-        today = clock_today()
-        if entry_date is None:
-            # بلا تاريخ صريح: العكس يقع في أول يوم مفتوح ≥ (اليوم أو تاريخ
-            # الأصل) عبر first_open_entry_date — إقفال الشهر الجاري كان
-            # يحبس كل عكس حتى لو الشهر التالي مفتوح (بند ١٤).
-            reversal_date = first_open_entry_date(entry.company, max(today, entry.entry_date))
-        else:
-            # تاريخ صريح في فترة مقفلة: رفض صريح لا نقل صامت. المستدعي طلب
-            # تاريخًا بعينه، والنقل الصامت كان يخفي العكس في شهر آخر — شهر
-            # قسط مقفول كان يُعكس في شهر التنفيذ فيتضاعف المصروف التاريخي.
+        if on_closed_period == CLOSED_PERIOD_REJECT:
+            # الرسالة تعطي المستخدم اختيارًا عمليًا: تاريخ داخل الفترة
+            # المفتوحة التالية (إن وُجدت)، أو فتح الفترة.
+            try:
+                suggestion = first_open_entry_date(entry.company, max(reversal_date, entry.entry_date))
+            except ValueError:
+                suggestion = None
             raise ValueError(
-                f"فترة تاريخ العكس ({fmt_date_ar(reversal_date)}) مقفلة — لا يمكن ترحيل عكس بتاريخ داخل فترة مقفلة. "
-                "اختر تاريخًا داخل فترة مفتوحة أو افتح الفترة أولًا."
+                f"فترة تاريخ العكس ({fmt_date_ar(reversal_date)}) مقفلة — لا يمكن ترحيل عكس داخل فترة مقفلة. "
+                + (
+                    f"أقرب فترة مفتوحة تبدأ في {fmt_date_ar(suggestion)}: اختر تاريخًا داخلها، "
+                    "أو افتح الفترة ثم أعد المحاولة."
+                    if suggestion is not None
+                    else "افتح الفترة ثم أعد المحاولة."
+                )
             )
+        shift_reason = (closed_period_shift_reason or "").strip()
+        if not shift_reason:
+            raise ValueError(
+                "نقل تاريخ العكس إلى أول يوم مفتوح يحتاج سببًا مكتوبًا — "
+                "مرّر closed_period_shift_reason مع on_closed_period=\"next_open\"."
+            )
+        # أول يوم مفتوح ≥ (تاريخ العكس المطلوب أو تاريخ الأصل): لا يسبق
+        # العكس أصله ولا يقع في فترة مقفلة. النقل يُكتب في وصف قيد العكس
+        # بسببه، فيُقرأ في الدفتر لماذا وقع العكس في شهر غير شهر المستند.
+        shifted_from = reversal_date
+        reversal_date = first_open_entry_date(entry.company, max(reversal_date, entry.entry_date))
     _check_period_open(entry.company, reversal_date)
 
     reversed_lines = [
@@ -2094,7 +2144,15 @@ def reverse_journal(
     new_entry = post_journal(
         company=entry.company,
         entry_date=reversal_date,
-        description=f"عكس قيد {entry.number} بتاريخ {fmt_date_ar(entry.entry_date)}: {entry.description}",
+        description=(
+            f"عكس قيد {entry.number} بتاريخ {fmt_date_ar(entry.entry_date)}: {entry.description}"
+            + (
+                f" — نُقل تاريخ العكس من {fmt_date_ar(shifted_from)} إلى {fmt_date_ar(reversal_date)}"
+                f" لأن الفترة مقفلة: {shift_reason}"
+                if shifted_from is not None
+                else ""
+            )
+        ),
         lines=reversed_lines,
         source_type=entry.source_type,
         source_id=entry.source_id,

@@ -1367,10 +1367,12 @@ def consume_stock_at_cost(
             raise ValueError(f"الكمية المتاحة من {product.name} غير كافية.")
 
     stock.quantity -= quantity
-    if method == "AVG":
-        stock.book_value = (
-            Decimal("0") if stock.quantity == 0 else (stock.book_value - total).quantize(CENT, rounding=ROUND_HALF_UP)
-        )
+    # L-040: القيمة الدفترية تنقص بالمبلغ المرحّل على 1200 في كل الطرق —
+    # كانت تنقص للمتوسط وحده، فيبقى book_value أعلى من رصيد 1200 بعد أي
+    # عجز/تسوية FIFO ويظهر فرق دائم في تقرير المطابقة.
+    stock.book_value = (
+        Decimal("0") if stock.quantity == 0 else (stock.book_value - total).quantize(CENT, rounding=ROUND_HALF_UP)
+    )
     stock.save(update_fields=["quantity", "average_cost", "average_cost_initialized", "book_value"])
     _log_movement(
         company=company,

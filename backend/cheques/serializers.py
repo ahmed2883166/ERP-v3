@@ -35,11 +35,16 @@ class ChequeBounceFeeSerializer(serializers.Serializer):
     """رسوم ارتداد: مبلغ، حساب المصروف، وحساب الخزينة الذي خصمها (اختياري)."""
 
     amount = serializers.DecimalField(max_digits=15, decimal_places=2, min_value=Decimal("0.01"))
-    expense_account = serializers.PrimaryKeyRelatedField(queryset=ChartOfAccount.objects.all())
+    expense_account = serializers.PrimaryKeyRelatedField(
+        queryset=ChartOfAccount.objects.all(), required=False, allow_null=True
+    )
     treasury_account = serializers.PrimaryKeyRelatedField(
         queryset=TreasuryAccount.objects.all(), required=False, allow_null=True
     )
     fee_date = serializers.DateField(required=False)
+    # ارتداد حقيقي ثانٍ في نفس اليوم: تأكيد صريح + سبب (TRE-6).
+    confirm_duplicate_bounce = serializers.BooleanField(required=False, default=False)
+    duplicate_bounce_reason = serializers.CharField(required=False, allow_blank=True, default="")
 
 
 class ChequeReplaceSerializer(serializers.Serializer):

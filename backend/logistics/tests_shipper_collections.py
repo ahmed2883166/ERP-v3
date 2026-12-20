@@ -110,7 +110,8 @@ class ShipperCollectionsReportTests(LogisticsBase):
         self.assertEqual(Decimal(today["totals"]["billed"]), Decimal("10000.00"))
         self.assertEqual(today["shippers"][0]["shipper_id"], self.shipper.pk)
 
-    def test_collections_remaining_and_aging_come_from_the_payment_map(self):
+    def test_collections_remaining_and_aging_are_the_as_of_open_balance(self):
+        """«متبقٍ» والأعمار رصيد كما في التاريخ، لا متبقي فواتير الفترة."""
         self._posted_invoice()
         CustomerReceipt.objects.create(
             company=self.company,
@@ -126,6 +127,24 @@ class ShipperCollectionsReportTests(LogisticsBase):
         self.assertEqual(Decimal(row["collected"]), Decimal("4000.00"))
         self.assertEqual(Decimal(row["remaining"]), Decimal("6000.00"))
         self.assertEqual(Decimal(row["aging"]["total"]), Decimal("6000.00"))
+
+    def test_a_shipper_with_only_pre_period_invoices_still_shows_his_open_balance(self):
+        """شحّان فواتيره كلها قبل الفترة ورصيده لسه مفتوح: يظهر بمتبقٍ، والإجمالي يشمله.
+
+        كان الجدول يُبنى من فواتير الفترة وحدها، فسقط الشحّان من الجدول ومن
+        إجمالي «متبقٍ» معًا — فيعرض التقرير رصيدًا أقل من الحقيقة.
+        """
+        self._posted_invoice()  # فاتورة معترف بها النهاردة برصيد 10,000
+        tomorrow = str(self.today + datetime.timedelta(days=1))
+        report = self._report(date_from=tomorrow, date_to=tomorrow)
+        self.assertEqual(Decimal(report["totals"]["billed"]), Decimal("0.00"))
+        self.assertEqual(Decimal(report["totals"]["collected"]), Decimal("0.00"))
+        row = next((r for r in report["shippers"] if r["shipper_id"] == self.shipper.pk), None)
+        self.assertIsNotNone(row, "شحّان له رصيد مفتوح سقط من الجدول")
+        self.assertEqual(Decimal(row["billed"]), Decimal("0.00"))
+        self.assertEqual(Decimal(row["remaining"]), Decimal("10000.00"))
+        self.assertEqual(Decimal(row["aging"]["total"]), Decimal("10000.00"))
+        self.assertEqual(Decimal(report["totals"]["remaining"]), Decimal("10000.00"))
 
     def test_2120_closing_equals_opening_plus_movement_and_ties_to_trial_balance(self):
         claim = self._claim_with_entry()

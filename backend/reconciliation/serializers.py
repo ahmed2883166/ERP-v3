@@ -46,6 +46,8 @@ class BankReconciliationSerializer(CompanyScopedRelatedFieldsMixin, serializers.
 
 class StatementLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     matched_entry_number = serializers.CharField(source="matched_entry.number", read_only=True, default=None)
+    matched_total = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
+    match_status = serializers.CharField(read_only=True)
 
     class Meta:
         model = StatementLine
@@ -57,6 +59,8 @@ class StatementLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
             "amount",
             "matched_entry",
             "matched_entry_number",
+            "matched_total",
+            "match_status",
             "reference",
             "source",
             "import_batch",

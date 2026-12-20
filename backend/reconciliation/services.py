@@ -641,6 +641,11 @@ def compute_summary(recon):
             return ZERO
         return (line.amount - allocated_by_line.get(line.pk, ZERO)).quantize(CENT, rounding=ROUND_HALF_UP)
 
+    def _line_status(line, allocated):
+        if line.matched_entry_id or abs(allocated) >= abs(line.amount):
+            return "MATCHED"
+        return "PARTIALLY_MATCHED" if allocated != 0 else "UNMATCHED"
+
     unmatched_lines = [l for l in lines if _line_unmatched(l) != 0]
     statement_lines_total = sum(
         (l.amount for l in lines),
@@ -753,6 +758,9 @@ def compute_summary(recon):
                 "matched_entry_number": (l.matched_entry.number if l.matched_entry else None),
                 "allocated_amount": (l.amount if l.matched_entry_id else allocated_by_line.get(l.pk, ZERO)),
                 "unmatched_amount": _line_unmatched(l),
+                # حالة مشتقة بلا عمود جديد: غير مطابَق / جزئي / كامل.
+                "matched_total": (l.amount if l.matched_entry_id else allocated_by_line.get(l.pk, ZERO)),
+                "match_status": _line_status(l, allocated_by_line.get(l.pk, ZERO)),
                 # فواتير البند: كل مستند سداد مطابَق بكل فواتيره (إيصال
                 # ودفعة معًا لو الاثنان على القيد نفسه)، مع حالة الفاتورة
                 # حتى تُعرض وإن كانت مدفوعة أو ملغاة.
@@ -797,7 +805,7 @@ def create_bank_fee_from_line(*, recon, line, expense_account=None, amount=None,
     """
     _require_draft(recon)
     account = recon.treasury_account
-    if line.matched_entry_id or line.match_allocations.exists():
+    if line.matched_entry_id:
         raise ValueError("بند الكشف مطابَق بالفعل — اعكس المطابقة أولًا.")
     if line.reconciliation_id != recon.pk:
         raise ValueError("بند الكشف لا يتبع هذه المطابقة.")
@@ -808,11 +816,20 @@ def create_bank_fee_from_line(*, recon, line, expense_account=None, amount=None,
         raise ValueError("بند الكشف ليس سحبًا — رسوم البنك تُسجَّل من بند سالب (سحب).")
     if fee > abs(line.amount):
         raise ValueError("مبلغ الرسوم أكبر من مبلغ بند الكشف.")
+    # رسالة صريحة بدل خطأ المتبقي العام: المستخدم يعرف فورًا إن الرسوم
+    # أكبر من المتبقي في البند، لا إن المطابقة فشلت لسبب غامض.
+    summary_now = compute_summary(recon)
+    row_now = next((row for row in summary_now["statement_lines"] if row["id"] == line.pk), None)
+    remaining_amount = abs(row_now["unmatched_amount"]) if row_now else abs(line.amount)
+    if fee > remaining_amount:
+        raise ValueError(f"الرسوم أكبر من المتبقي في البند ({remaining_amount}) — البند مطابَق جزئيًا بالفعل.")
     bank_account = account.account
     if bank_account is None:
         raise ValueError("حساب البنك غير مربوط بحساب دليل — اربطه أولًا.")
     if expense_account is None:
-        expense_account = get_or_create_account(recon.company, "6000")
+        # الافتراضي حساب البنوك والعمولات المستقل (6010)، ويبقى قابلًا
+        # للتغيير بباراميتر لكل عملية.
+        expense_account = get_or_create_account(recon.company, "6010")
     if expense_account.company_id != recon.company_id:
         raise ValueError("حساب الرسوم لا يتبع الشركة.")
     if expense_account.kind != "expense":
@@ -1026,7 +1043,7 @@ def delete_statement_line(*, recon, line, user=None):
 
 
 @transaction.atomic
-def match_statement_line(*, recon, line, journal_entry, user=None):
+def match_statement_line(*, recon, line, journal_entry, user=None, amount=None):
     """مطابقة بند كشف بقيد دفتري من بنود هذه المطابقة
     (قيود الفترة أو المعلّق الافتتاحي)."""
     recon, line = _lock_recon_and_line(recon, line)
@@ -1036,42 +1053,58 @@ def match_statement_line(*, recon, line, journal_entry, user=None):
         raise ValueError("القيد الدفتري غير موجود.") from exc
     if journal_entry.company_id != recon.company_id:
         raise ValueError("القيد الدفتري لا ينتمي إلى هذه الشركة.")
-    items = {
-        i["entry_id"]: i
-        for i in book_items(
-            recon.company,
-            recon.treasury_account,
-            recon.period_start,
-            recon.period_end,
-        )
-    }
-    if journal_entry.pk not in items:
+    summary = compute_summary(recon)
+    book = {i["entry_id"]: i for i in summary["book_items"]}
+    if journal_entry.pk not in book:
         raise ValueError("القيد الدفتري ليس من بنود هذه المطابقة.")
-    # مطابقة مفردة: المبلغ يجب أن يطابق القيد تمامًا — الاختلاف
-    # يُعالج بتوزيعات المطابقة الجزئية، لا بمطابقة صامتة خاطئة.
-    book_amount = items[journal_entry.pk]["amount"]
-    if Decimal(line.amount) != book_amount:
+    item = book[journal_entry.pk]
+    line_row = next((row for row in summary["statement_lines"] if row["id"] == line.pk), None)
+    line_remaining = line_row["unmatched_amount"] if line_row else line.amount
+    # مطابقة جزئية: يُقبل أي مبلغ لا يتجاوز المتبقي من البند ومن القيد،
+    # وتجاوز المتبقي يُرفض صراحةً. المبلغ الافتراضي هو كامل المتبقي من
+    # القيد، فيبقى السلوك القديم كما هو حين يتساوى القيد والبند.
+    if line_remaining == 0:
+        raise ValueError("بند الكشف مطابَق بالكامل بالفعل.")
+    requested = (
+        item["unmatched_amount"]
+        if amount in (None, "")
+        else Decimal(str(amount)).quantize(CENT, rounding=ROUND_HALF_UP)
+    )
+    if requested == 0:
+        raise ValueError("مبلغ المطابقة يجب أن يكون غير صفر.")
+    if (requested > 0) != (Decimal(line.amount) > 0):
+        raise ValueError("مبلغ المطابقة يجب أن يكون بنفس إشارة بند الكشف.")
+    if (requested > 0) != (item["unmatched_amount"] > 0):
+        raise ValueError(f"القيد {journal_entry.number} بإشارة مخالفة لبند الكشف.")
+    if abs(requested) > abs(item["unmatched_amount"]):
         raise ValueError(
-            f"مبلغ بند الكشف ({line.amount}) لا يطابق مبلغ القيد الدفتري ({book_amount}) — "
-            "استخدم توزيعات المطابقة للمطابقة الجزئية."
+            f"مبلغ المطابقة ({requested}) يتجاوز المتبقي غير المطابَق من القيد "
+            f"{journal_entry.number} ({item['unmatched_amount']})."
         )
-    if line.match_allocations.exists():
-        raise ValueError("لهذا البند توزيعات مطابقة — فكّها أولًا قبل المطابقة المفردة.")
-    if StatementMatchAllocation.objects.filter(
-        statement_line__reconciliation=recon, journal_entry=journal_entry
-    ).exists():
-        raise ValueError("هذا القيد له توزيع مطابقة بالفعل — استخدم تأكيد التوزيعات.")
-    if (
-        StatementLine.objects.filter(
-            reconciliation=recon,
-            matched_entry=journal_entry,
+    if abs(requested) > abs(line_remaining):
+        raise ValueError(f"مبلغ المطابقة ({requested}) يتجاوز المتبقي من بند الكشف ({line_remaining}).")
+    if abs(requested) == abs(line_remaining) == abs(item["unmatched_amount"]) and not line.match_allocations.exists():
+        # مطابقة كاملة للبند والقيد معًا: نفس الشكل القديم (matched_entry)،
+        # فلا تتغيّر قراءة البنود القديمة ولا تحتاج البيانات هجرة. أما تغطية
+        # البند كاملًا بجزء من القيد فتُسجَّل توزيعًا كي يظهر متبقي القيد.
+        line.matched_entry = journal_entry
+        line.save(update_fields=["matched_entry"])
+    else:
+        existing = (
+            StatementMatchAllocation.objects.select_for_update()
+            .filter(statement_line=line, journal_entry=journal_entry)
+            .first()
         )
-        .exclude(pk=line.pk)
-        .exists()
-    ):
-        raise ValueError("هذا القيد مطابَق ببند كشف آخر بالفعل.")
-    line.matched_entry = journal_entry
-    line.save(update_fields=["matched_entry"])
+        if existing is None:
+            StatementMatchAllocation.objects.create(
+                statement_line=line,
+                journal_entry=journal_entry,
+                amount=requested,
+                created_by=user,
+            )
+        else:
+            existing.amount = (existing.amount + requested).quantize(CENT, rounding=ROUND_HALF_UP)
+            existing.save(update_fields=["amount"])
     # قرار المطابقة: أي بند كشف قُوبل بأي قيد دفتري.
     log_action(
         user=user,
@@ -1083,7 +1116,7 @@ def match_statement_line(*, recon, line, journal_entry, user=None):
         details={
             "event": "statement_line_matched",
             "line": line.pk,
-            "amount": str(line.amount),
+            "amount": str(requested),
             "journal_entry": journal_entry.pk,
             "entry_number": journal_entry.number,
         },

@@ -74,6 +74,7 @@ STD_VARIANCE_CODES = {"5100"}
 STOCK_DIFF_CODES = {"5200"}
 OTHER_EXPENSE_CODES = {
     "6000",
+    "6010",  # مصروفات بنكية وعمولات
     "6100",
     "6200",
     "6210",

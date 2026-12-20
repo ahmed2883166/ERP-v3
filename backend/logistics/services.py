@@ -405,6 +405,11 @@ def transition_waybill(
                 },
             )
         waybill.delivery_date = delivery_date or waybill.delivery_date or clock_today()
+        # بند ٦٠: التسليم واقعة حدثت بالفعل، فتاريخه لا يقع في المستقبل — وإلا
+        # رُحّل الإيراد والتكلفة في سنة لم تبدأ بعد، وظهر ربح شحنة لم تُسلَّم
+        # في تقرير سنة قادمة.
+        if waybill.delivery_date > clock_today():
+            raise ValueError(f"تاريخ التسليم ({waybill.delivery_date}) في المستقبل — سجّل التسليم بتاريخ اليوم أو قبله.")
         # T-02: تسليم قبل التحميل يقلب تسلسل التواريخ — تاريخ التسليم
         # لا يسبق تاريخ التحميل المسجَّل على البوليصة.
         if waybill.pickup_date is not None and waybill.delivery_date < waybill.pickup_date:
@@ -567,7 +572,14 @@ def reverse_waybill_delivery(waybill_id, *, company, actor=None, reason, entry_d
     live_line = waybill.settlement_lines.filter(reversed_at__isnull=True).order_by("pk").first()
     if live_line is not None:
         raise ValueError(f"البوليصة داخلة في تسوية صاحب العربية #{live_line.settlement_id} — اعكس التسوية أولًا.")
-    claim = waybill.claims.order_by("pk").first()
+    # بند ٦٢: المطالبة المعكوسة/المرفوضة ليست خصمًا قائمًا — الحارس كان يقرأ
+    # أول مطالبة مهما كانت حالتها، فتبقى البوليصة محبوسة على تسليم خاطئ إلى
+    # الأبد بعد عكس مطالبتها.
+    claim = (
+        waybill.claims.exclude(status__in=(OwnerClaim.Status.REVERSED, OwnerClaim.Status.REJECTED))
+        .order_by("pk")
+        .first()
+    )
     if claim is not None:
         raise ValueError(
             f"على البوليصة مطالبة #{claim.pk} بمبلغ {money(claim.amount)} — اعكس المطالبة أولًا ثم اعكس التسليم."

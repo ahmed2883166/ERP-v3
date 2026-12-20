@@ -112,8 +112,9 @@ def assert_not_before_last_numbered(
     last = qs.order_by(f"-{date_field}").values_list(date_field, flat=True).first()
     if last is not None and value < last:
         raise ValueError(
-            f"لا يمكن ترحيل {label} بتاريخ {fmt_date_ar(value)} — آخر مستند مرحّل من النوع نفسه بتاريخ {fmt_date_ar(last)}. "
-            f"أقدم تاريخ مسموح: {fmt_date_ar(last)}."
+            f"لا يمكن ترحيل {label} بتاريخ {fmt_date_ar(value)} — آخر {label} مُرقَّم بتاريخ {fmt_date_ar(last)}. "
+            f"سجّل من {fmt_date_ar(last)} فصاعدًا، أو صحّح تاريخ المستند. "
+            f"(أقدم تاريخ مسموح: {fmt_date_ar(last)}.)"
         )
 
 
@@ -241,6 +242,7 @@ def assert_posting_date_order(
     raise ValueError(
         f"لا يمكن ترحيل {label or 'المستند'} بتاريخ {fmt_date_ar(document_date)}: "
         f"آخر مستند مرحّل من النوع نفسه بتاريخ {fmt_date_ar(last)}، "
+        f"سجّل من {fmt_date_ar(last)} فصاعدًا، أو صحّح تاريخ المستند. "
         f"فأقدم تاريخ مسموح للترحيل هو {fmt_date_ar(last)}."
     )
 

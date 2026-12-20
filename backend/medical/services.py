@@ -36,6 +36,7 @@ from treasury.services import post_treasury_transaction
 from .audit_trail import (
     APPOINTMENT_AUDIT_FIELDS,
     INSURANCE_CLAIM_AUDIT_FIELDS,
+    INSURANCE_OPENING_AUDIT_FIELDS,
     LAB_ORDER_AUDIT_FIELDS,
     PRESCRIPTION_AUDIT_FIELDS,
     VISIT_AUDIT_FIELDS,
@@ -1621,6 +1622,14 @@ def reverse_visit_payment(payment_id, *, company, actor=None) -> VisitPayment:
 
 
 @transaction.atomic
+@audited(
+    action="create",
+    resource_type="insurance_opening_receivable",
+    document=InsuranceOpeningReceivable,
+    fields=INSURANCE_OPENING_AUDIT_FIELDS,
+    log_document="result",
+    label_field="insurance_company",
+)
 def create_insurance_opening_receivable(
     *,
     company,
@@ -1692,6 +1701,14 @@ def create_insurance_opening_receivable(
 
 
 @transaction.atomic
+@audited(
+    action="reverse",
+    resource_type="insurance_opening_receivable",
+    document=InsuranceOpeningReceivable,
+    source="row_id",
+    fields=INSURANCE_OPENING_AUDIT_FIELDS,
+    label_field="insurance_company",
+)
 def reverse_insurance_opening_receivable(row_id, *, company, actor=None, reason):
     """عكس ذمة تأمين افتتاحية — قيد عكسي وسبب إلزامي."""
     reason = (reason or "").strip()

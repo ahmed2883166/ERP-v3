@@ -44,6 +44,17 @@ VISIT_INVOICE_AUDIT_FIELDS = (
 
 VISIT_PAYMENT_AUDIT_FIELDS = ("branch", "invoice", "treasury_account", "kind", "payment_date", "amount", "status")
 
+INSURANCE_OPENING_AUDIT_FIELDS = (
+    "branch",
+    "patient",
+    "insurance_company",
+    "policy_number",
+    "amount",
+    "as_of_date",
+    "status",
+    "journal_entry",
+)
+
 INSURANCE_CLAIM_AUDIT_FIELDS = (
     "invoice",
     "number",

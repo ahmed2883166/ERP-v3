@@ -2,9 +2,11 @@
 
 from core.models import Company, NumberedDocumentMixin
 
+import datetime
 from decimal import Decimal
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator
 from django.db import models
 from django.db.models import Q
@@ -633,6 +635,77 @@ class RoutePrice(models.Model):
         verbose_name = "سعر خط سير"
         verbose_name_plural = "أسعار خطوط السير"
         ordering = ["shipper__name", "origin", "destination", "-effective_from"]
+
+    # حقول هوية السعر وفترته: تداخلها مع صف آخر يمنع تسعير بوليصة بسعرين.
+    PRICING_KEY_FIELDS = (
+        "shipper",
+        "branch",
+        "origin",
+        "destination",
+        "vehicle_type",
+        "effective_from",
+        "effective_to",
+        "is_active",
+    )
+
+    def clean(self):
+        """سعران ساريان لنفس الخط في نفس الفترة مرفوضان — على الموديل لا السيريالايزر وحده.
+
+        حارس التداخل كان في السيريالايزر فقط، وأدمن Django يحفظ عبر ModelForm
+        فيتجاوز السيريالايزر: صفّان متداخلان من الأدمن يتركان `lookup_route_price`
+        يختار أحدهما بـ`-effective_from, -id`، فتُسعَّر البوليصة بسعر غير الذي
+        يراه من أدخل السعر. نفس مبدأ `price` (MinValueValidator على الموديل).
+        تعديل صف قديم متداخل في حقل غير السعر/الفترة يبقى مسموحًا: البيانات
+        القديمة ما تتحبسش.
+        """
+        super().clean()
+        if self.effective_to and self.effective_from and self.effective_to < self.effective_from:
+            raise ValidationError({"effective_to": "تاريخ انتهاء السعر قبل بدايته."})
+        if not self.is_active or self.company_id is None or self.shipper_id is None:
+            return
+        if self.pk and not self._pricing_key_changed():
+            return
+        rows = type(self).objects.filter(company_id=self.company_id, shipper_id=self.shipper_id, is_active=True)
+        rows = rows.filter(branch_id=self.branch_id) if self.branch_id else rows.filter(branch__isnull=True)
+        if self.vehicle_type:
+            rows = rows.filter(vehicle_type=self.vehicle_type)
+        if self.pk:
+            rows = rows.exclude(pk=self.pk)
+        origin_text = normalize_city_name(self.origin)
+        destination_text = normalize_city_name(self.destination)
+        new_start = self.effective_from or datetime.date.min
+        new_end = self.effective_to or datetime.date.max
+        for row in rows:
+            same_origin = (row.from_city_id is not None and row.from_city_id == self.from_city_id) or (
+                normalize_city_name(row.origin) == origin_text
+            )
+            same_destination = (row.to_city_id is not None and row.to_city_id == self.to_city_id) or (
+                normalize_city_name(row.destination) == destination_text
+            )
+            if not (same_origin and same_destination):
+                continue
+            row_start = row.effective_from or datetime.date.min
+            row_end = row.effective_to or datetime.date.max
+            if new_start <= row_end and row_start <= new_end:
+                raise ValidationError(
+                    {
+                        "effective_from": (
+                            f"يوجد سعر سارٍ لنفس الخط في هذه الفترة ({row.origin} → {row.destination}) — "
+                            "عدّل السعر القائم أو أنشئ فترة لا تتداخل معه."
+                        )
+                    }
+                )
+
+    def _pricing_key_changed(self) -> bool:
+        """هل تغيّر مفتاح السعر/فترته عن المحفوظ؟ تعديل الملاحظات وحده لا يُعاد فحصه."""
+        stored = type(self).objects.filter(pk=self.pk).values(*self.PRICING_KEY_FIELDS).first()
+        if stored is None:
+            return True
+        for field in self.PRICING_KEY_FIELDS:
+            value = getattr(self, f"{field}_id") if field in ("shipper", "branch") else getattr(self, field)
+            if stored[field] != value:
+                return True
+        return False
 
     def save(self, *args, **kwargs):
         if self.from_city_id:

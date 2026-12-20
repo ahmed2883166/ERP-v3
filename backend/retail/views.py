@@ -903,7 +903,8 @@ class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScoped
     def reverse(self, request, pk=None):
         # العكس قرار خطير: سبب مكتوب مطلوب ويُسجَّل في التدقيق (الترحيل
         # نفسه يطلب تأكيدًا؛ العكس كان يمرّ بلا سبب ولا أثر في السجل).
-        reason = str(_validated(SalesInvoiceReasonSerializer, request).get("reason") or "").strip()
+        payload = _validated(SalesInvoiceReasonSerializer, request)
+        reason = str(payload.get("reason") or "").strip()
         if not reason:
             return Response(
                 {"detail": "عكس الفاتورة يحتاج سببًا مكتوبًا يُسجَّل في سجل التدقيق."},
@@ -911,7 +912,12 @@ class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScoped
             )
         invoice = self.get_object()
         try:
-            reverse_sales_invoice(invoice, created_by=request.user, reason=reason)
+            reverse_sales_invoice(
+                invoice,
+                created_by=request.user,
+                reason=reason,
+                unit_cost_override=payload.get("unit_cost"),
+            )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(invoice).data)
@@ -929,14 +935,20 @@ class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScoped
                 status=status.HTTP_400_BAD_REQUEST,
             )
         invoice = self.get_object()
-        reason = str(_validated(SalesInvoiceReasonSerializer, request).get("reason") or "").strip()
+        payload = _validated(SalesInvoiceReasonSerializer, request)
+        reason = str(payload.get("reason") or "").strip()
         if not reason:
             return Response(
                 {"detail": "عكس الفاتورة مع مرتجعاتها يحتاج سببًا مكتوبًا يُسجَّل في سجل التدقيق."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
         try:
-            reverse_sales_invoice_and_returns(invoice, created_by=request.user, reason=reason)
+            reverse_sales_invoice_and_returns(
+                invoice,
+                created_by=request.user,
+                reason=reason,
+                unit_cost_override=payload.get("unit_cost"),
+            )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(invoice).data)

@@ -120,6 +120,9 @@ class UnlinkedReturnCapTests(_RetailBase):
             quantity=Decimal(qty),
             unit_price=Decimal(price),
             tax_rate=Decimal("0"),
+            # تكلفة صريحة: المرتجع غير المرتبط بسطر فاتورة لم يعد يخمّن
+            # التكلفة الحالية — وهذا التست يختبر سقف الكمية لا التكلفة.
+            unit_cost=Decimal("50"),
         )
         return ret
 

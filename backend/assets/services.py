@@ -993,6 +993,23 @@ def _whole_months(value: Decimal) -> Decimal:
     return Decimal(value).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
 
 
+def _elapsed_whole_months(start, on_date) -> Decimal:
+    """شهور كاملة منقضية بين تاريخين — نفس حارس اليوم في _remaining_life_months.
+
+    `_elapsed_months_between` تحسب كسر اليوم بلا حارس، فشهر كامل منقضي يظهر
+    14.4667 إن كان يوم التاريخ قبل يوم البداية. مقام المتناقص (العمر الكلي
+    = المنقضي + المتبقي) لازم شهور صحيحة مثل قسط القسط الثابت، وإلا اختلف
+    معدل المتناقص عن عمر الأصل الفعلي.
+    """
+    if on_date <= start:
+        return ZERO
+    days_in_month = calendar.monthrange(on_date.year, on_date.month)[1]
+    elapsed = Decimal((on_date.year - start.year) * 12 + (on_date.month - start.month)) + Decimal(
+        max(0, on_date.day - start.day)
+    ) / Decimal(days_in_month)
+    return _whole_months(elapsed)
+
+
 def _remaining_months_at(asset, component, start, life, on_date, changes=None) -> Decimal:
     """العمر المتبقي في تاريخ ما شهورًا صحيحة مع تغييرات التقدير السارية."""
     if changes is None:
@@ -1153,12 +1170,12 @@ def _depreciation_charge(asset: Asset, component, interval_start, interval_end) 
     applicable_changes = [c for c in changes if c.effective_date <= interval_start]
     if applicable_changes:
         latest = applicable_changes[-1]
-        declining_denominator = _elapsed_months_between(start, latest.effective_date) + Decimal(
+        declining_denominator = _elapsed_whole_months(start, latest.effective_date) + Decimal(
             str(latest.new_remaining_life_months)
         )
     elif changes:
         first = changes[0]
-        declining_denominator = _elapsed_months_between(start, first.effective_date) + Decimal(
+        declining_denominator = _elapsed_whole_months(start, first.effective_date) + Decimal(
             str(first.old_remaining_life_months)
         )
     if declining_denominator <= 0:
@@ -1763,7 +1780,7 @@ def change_asset_estimate(
         if asset.depreciation_method == Asset.Method.UNITS_OF_PRODUCTION:
             return _q(base / units) if units and units > 0 else ZERO
         if asset.depreciation_method == Asset.Method.DECLINING_BALANCE:
-            denominator = _elapsed_months_between(start, effective_date) + remaining
+            denominator = _elapsed_whole_months(start, effective_date) + remaining
             if denominator <= 0:
                 denominator = Decimal(life)
             return _q(book_at * (rate / Decimal("100")) / denominator)

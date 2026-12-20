@@ -54,10 +54,17 @@ class ContractAdvanceRefundTests(_Fixtures, TestCase):
             user=self.approver,
         )
 
+    def _finalise_the_billing(self):
+        """بند ٦٨: إغلاق العقد يحتاج مستخلصًا ختاميًا معتمَدًا قبل بوابة المقدمة."""
+        from .models import ProgressBilling
+
+        self.billing.kind = ProgressBilling.Kind.FINAL
+        self.billing.save(update_fields=["kind"])
+
     def _advance_with_short_execution(self):
         """عقد 1,000,000، مقدمة 100,000، منفَّذ 800,000 ⇒ 20,000 عالقة في 2140."""
         advance = self._advance()
-        self._billing(quantity=D("800"), billing_date=datetime.date(YEAR, 6, 30))
+        self.billing = self._billing(quantity=D("800"), billing_date=datetime.date(YEAR, 6, 30))
         self.assertEqual(self.gl("2140"), D("-20000"))
         self.assertEqual(advance.remaining_amount, D("20000.00"))
         return advance
@@ -95,6 +102,7 @@ class ContractAdvanceRefundTests(_Fixtures, TestCase):
             assert_contract_advances_settled(self.contract)
 
         refund_contract_advance(advance.pk, company=self.company, user=self.approver)
+        self._finalise_the_billing()
 
         serializer = ContractSerializer(self.contract, data={"status": Contract.Status.COMPLETED}, partial=True)
         self.assertTrue(serializer.is_valid(), serializer.errors)
@@ -154,7 +162,9 @@ class ContractAdvanceRefundTests(_Fixtures, TestCase):
     def test_closing_gate_passes_when_the_advance_was_fully_recovered(self):
         """المستخلص الختامي يسترد المتبقي كله — لا رد ولا بوابة."""
         self._advance()
-        self._billing(quantity=D("1000"), billing_date=datetime.date(YEAR, 9, 30))
+        self.billing = self._billing(quantity=D("1000"), billing_date=datetime.date(YEAR, 9, 30))
+        # المستخلص هنا هو الختامي فعلًا (يسترد المتبقي كله) — بند ٦٨ يطلب وسمه.
+        self._finalise_the_billing()
         self.assertEqual(self.gl("2140"), D("0"))
         self.assertEqual(assert_contract_advances_settled(self.contract), D("0.00"))
         serializer = ContractSerializer(self.contract, data={"status": Contract.Status.COMPLETED}, partial=True)

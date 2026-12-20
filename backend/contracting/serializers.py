@@ -272,11 +272,13 @@ class ContractSerializer(
             # مسوّاة في 2140 — عقد يُنهى بمنفَّذ أقل من قيمته لا يبلغ
             # المستخلص الختامي، فيبقى الفرق عالقًا في 2140 بلا مستند.
             if status in (Contract.Status.COMPLETED, Contract.Status.CANCELLED):
-                from .services import assert_contract_advances_settled
+                from .services import assert_contract_advances_settled, assert_contract_finally_billed
 
                 label = "إنهاء العقد" if status == Contract.Status.COMPLETED else "إلغاء العقد"
                 try:
                     assert_contract_advances_settled(self.instance, label=label)
+                    if status == Contract.Status.COMPLETED:
+                        assert_contract_finally_billed(self.instance, label=label)
                 except ValueError as exc:
                     raise serializers.ValidationError({"status": str(exc)}) from exc
         start = attrs.get("start_date") or getattr(self.instance, "start_date", None)
@@ -733,6 +735,7 @@ class ProgressBillingSerializer(
         ]
         read_only_fields = [
             "company",
+            "kind",
             "amount",
             "late_penalty_amount",
             "advance_deducted",
@@ -819,6 +822,19 @@ class ProgressBillingSerializer(
                 boq_item = line.get("boq_item") if isinstance(line, dict) else None
                 if boq_item is not None and boq_item.project_id != project.pk:
                     raise serializers.ValidationError({"lines": "بند مقايسة يخص مشروعًا آخر."})
+        # بند ٦٨: مستخلص ختامي واحد لكل عقد (القيد في القاعدة، والرسالة هنا).
+        kind = attrs.get("kind", getattr(self.instance, "kind", None))
+        if kind == ProgressBilling.Kind.FINAL and contract is not None:
+            clash = ProgressBilling.objects.filter(contract=contract, kind=ProgressBilling.Kind.FINAL).exclude(
+                status=ProgressBilling.Status.REVERSED
+            )
+            if self.instance is not None:
+                clash = clash.exclude(pk=self.instance.pk)
+            other = clash.first()
+            if other is not None:
+                raise serializers.ValidationError(
+                    {"kind": f"للعقد مستخلص ختامي بالفعل ({other.display_number}) — اعكسه قبل إنشاء بديله."}
+                )
         return attrs
 
     def create(self, validated_data):
@@ -1198,6 +1214,12 @@ class ContractingInvoiceAdjustmentItemSerializer(CompanyScopedRelatedFieldsMixin
             "updated_at",
         ]
         read_only_fields = ["company", "created_at", "updated_at"]
+
+    def validate_tax_rate(self, value):
+        """نسبة الضريبة بين 0 و100 — فوقها ليست ضريبة بل غلط إدخال."""
+        if value is not None and (value < 0 or value > 100):
+            raise serializers.ValidationError("نسبة الضريبة يجب أن تكون بين 0 و 100.")
+        return value
 
     def validate(self, attrs):
         customer = attrs.get("customer", getattr(self.instance, "customer", None))

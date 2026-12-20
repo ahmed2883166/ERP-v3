@@ -3,6 +3,7 @@
 كل مستند مرحّل لا يُحذف — العكس فقط. أخطاء الخدمات تتحول إلى 400.
 """
 
+import datetime
 import functools
 from decimal import Decimal
 
@@ -291,8 +292,16 @@ class ProjectViewSet(AuditLogMixin, BranchScopedMixin, CompanyScopedMixin, views
 
     @action(detail=True, methods=["get"])
     def cost_report(self, request, pk=None):
+        """تقرير تكلفة المشروع — `?date_to=YYYY-MM-DD` يقرأ التقرير بتاريخ قطع (بند ٧٩)."""
         project = self.get_object()
-        return Response(project_cost_report(project))
+        raw = (request.query_params.get("date_to") or "").strip()
+        if not raw:
+            return Response(project_cost_report(project))
+        try:
+            date_to = datetime.date.fromisoformat(raw)
+        except ValueError as exc:
+            raise DRFValidationError({"date_to": "تاريخ القطع غير صحيح — استخدم YYYY-MM-DD."}) from exc
+        return Response(project_cost_report(project, date_to=date_to))
 
 
 class ContractViewSet(AuditLogMixin, _ProjectDocumentBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet):

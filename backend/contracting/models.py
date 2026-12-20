@@ -641,6 +641,12 @@ class ProgressBilling(NumberedDocumentMixin, models.Model):
         PAID = "PAID", "مدفوع"
         REVERSED = "REVERSED", "معكوس"
 
+    class Kind(models.TextChoices):
+        """نوع المستخلص: جزئي أثناء التنفيذ، وختامي واحد يقفل حساب العقد (بند ٦٨)."""
+
+        PARTIAL = "PARTIAL", "مستخلص جزئي"
+        FINAL = "FINAL", "مستخلص ختامي"
+
     company = models.ForeignKey(
         "core.Company",
         on_delete=models.CASCADE,
@@ -662,6 +668,7 @@ class ProgressBilling(NumberedDocumentMixin, models.Model):
         related_name="billings",
     )
     number = models.CharField("رقم المستخلص", max_length=64, blank=True, default="")
+    kind = models.CharField("نوع المستخلص", max_length=8, choices=Kind.choices, default=Kind.PARTIAL)
     billing_date = models.DateField("التاريخ")
     retention_rate = models.DecimalField(
         "نسبة محجوز الضمان %",
@@ -723,6 +730,13 @@ class ProgressBilling(NumberedDocumentMixin, models.Model):
                 fields=["company", "number"],
                 condition=~models.Q(number=""),
                 name="uniq_progress_billing_company_number",
+            ),
+            # بند ٦٨: مستخلص ختامي واحد لكل عقد — العقد لا يُغلق بمستخلصين
+            # ختاميين، والمعكوس لا يمنع إنشاء بديله.
+            models.UniqueConstraint(
+                fields=["contract"],
+                condition=models.Q(kind="FINAL") & ~models.Q(status="REVERSED") & models.Q(contract__isnull=False),
+                name="uniq_final_billing_per_contract",
             ),
         ]
 
@@ -1655,6 +1669,9 @@ class ContractingInvoiceAdjustmentItem(models.Model):
         constraints = [
             models.CheckConstraint(condition=models.Q(value__gte=0), name="contracting_adj_item_value_nonneg"),
             models.CheckConstraint(condition=models.Q(tax_rate__gte=0), name="contracting_adj_item_tax_nonneg"),
+            # بند متوسط: نسبة الضريبة بلا حد أعلى كانت تقبل 150% و500% فتنفخ
+            # فاتورة العميل. النسبة بين 0 و100 كسائر نسب البرنامج.
+            models.CheckConstraint(condition=models.Q(tax_rate__lte=100), name="contracting_adj_item_tax_max"),
         ]
 
 

@@ -517,6 +517,23 @@ def collect_alerts(company, branch=None, today=None):
                     "/backup",
                 )
             )
+        elif schedule.last_status == "PARTIAL":
+            # نسخة واحدة على نفس الجهاز ليست نسخة: فشل الوجهة الثانية
+            # يظهر تنبيهًا ظاهرًا ولو نجحت الأساسية.
+            alerts.append(
+                _alert(
+                    "backup_secondary_failed",
+                    "warning",
+                    "النسخة الاحتياطية الثانية (الخارجية) فشلت",
+                    (schedule.last_error or "النسخة الأساسية ناجحة، والنسخة الخارجية مفقودة.")
+                    + (
+                        f" — إعادة محاولة الثانية {timezone.localtime(schedule.next_retry_at):%Y-%m-%d %H:%M}"
+                        if schedule.next_retry_at
+                        else " — توقفت المحاولات، راجع الوجهة الثانية"
+                    ),
+                    "/backup",
+                )
+            )
         elif schedule.is_overdue():
             due = schedule.next_due_at()
             alerts.append(

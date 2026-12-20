@@ -609,9 +609,11 @@ class SecondaryBackupTests(TestCase):
         )
         with patch("backup.services.run_pg_dump", side_effect=lambda p: Path(p).write_bytes(b"PGDMP-FAKE")):
             run = run_scheduled_backup(schedule)
-        # ١٩/م-٤: فشل الوجهة الثانية بقى يظهر على حالة التشغيل نفسها (FAILED)
-        # بدل ما يفضل OK — النسخة الأساسية موجودة، بس التشغيل مش ناجح بالكامل.
-        self.assertEqual(run.status, BackupRun.STATUS_FAILED)
+        # ١٩/م-٤: فشل الوجهة الثانية بقى يظهر على حالة التشغيل نفسها بدل
+        # ما يفضل OK — النسخة الأساسية موجودة، بس التشغيل مش ناجح بالكامل.
+        # (بند ١٠٠) الحالة «جزئية» لا «فاشلة»: الأساسية سليمة، وإعادة
+        # المحاولة تقع على الثانية وحدها.
+        self.assertEqual(run.status, BackupRun.STATUS_PARTIAL)
         self.assertEqual(run.secondary_status, "FAILED")
         self.assertTrue(run.secondary_error)
         self.assertTrue((self.primary / run.filename).exists())

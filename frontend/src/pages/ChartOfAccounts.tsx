@@ -541,7 +541,7 @@ export default function ChartOfAccountsPage() {
               <div key={a.id} className="list-group-item d-flex justify-content-between align-items-center gap-2">
                 <span>
                   <strong>{a.code}</strong> — {a.name_ar}{" "}
-                  <StatusBadge tone="warning">تقديري</StatusBadge>
+                  <StatusBadge tone="amber">تقديري</StatusBadge>
                 </span>
                 <Button variant="outline-secondary" size="sm" type="button" onClick={() => setForm({ kind: "edit", account: a })}>
                   افتح الحساب

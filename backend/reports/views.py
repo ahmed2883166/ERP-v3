@@ -442,7 +442,15 @@ class StockReportView(_ReportView):
         from permissions.services import user_has_permission_in_request
 
         with_cost = user_has_permission_in_request(request, company, "retail", "view_cost")
-        payload = services.stock_report(company, branch_id=branch.pk if branch else None, with_cost=with_cost)
+        # تاريخ التقرير: بدونه رصيد اليوم؛ وبتاريخ ماضٍ رصيد ذلك التاريخ من
+        # دفتر الحركة. تاريخ بصيغة خاطئة يرد 400 لا يُتجاهل ويُقرأ اليوم.
+        raw_as_of = (request.query_params.get("as_of") or "").strip()
+        as_of = _parse_date(raw_as_of, None)
+        if raw_as_of and as_of is None:
+            return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
+        payload = services.stock_report(
+            company, branch_id=branch.pk if branch else None, with_cost=with_cost, as_of=as_of
+        )
         return self._respond(request, "stock", payload)
 
 
@@ -458,6 +466,26 @@ class BatchReconciliationView(_ReportView):
         branch = self._branch(request)
         payload = services.batch_reconciliation(company, branch_id=branch.pk if branch else None)
         return self._respond(request, "batch-reconciliation", payload)
+
+
+class InventoryBookValueReconciliationView(_ReportView):
+    """مطابقة قيمة المخزون الدفترية مع رصيد 1200 لكل فرع.
+
+    `inventory_book_value_reconciliation` كانت معرَّفة ومختبَرة بلا أي
+    مستدعٍ: لا مسار API ولا شاشة، فالفرق بين قيمة صفوف المخزون ورصيد
+    حساب المخزون (حركة رُحّلت على 1200 بلا تحديث قيمة الصف أو العكس)
+    لا يراه أحد. هنا يُعرض الفرق لكل فرع مع عدد الفروع التي تحتاج مراجعة.
+    """
+
+    required_activity = "retail"
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        branch = self._branch(request)
+        payload = services.inventory_book_value_reconciliation(company, branch_id=branch.pk if branch else None)
+        return self._respond(request, "inventory-book-value", payload)
 
 
 class DashboardSummaryView(_ReportView):

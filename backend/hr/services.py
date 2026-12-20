@@ -2973,6 +2973,14 @@ def payroll_pack_note(cycle):
     return insurance_pack_expiry(company, on_date)["message"]
 
 
+def _pack_version_year(version):
+    """سنة إصدار حزمة التأمينات من نص الإصدار («2026-01-01» ← 2026)."""
+    try:
+        return int(str(version)[:4])
+    except (TypeError, ValueError):
+        return None
+
+
 def insurance_pack_status(company):
     """هل نسب التأمينات في مجموعة قواعد الشركة مطابقة للحزمة القانونية الحالية؟
 
@@ -2995,6 +3003,7 @@ def insurance_pack_status(company):
             "stale": False,
             "message": "",
             "rule_set": None,
+            "year_drift": False,
             "expired": expiry["expired"],
             "valid_until": expiry["valid_until"],
             "expiry_message": expiry["message"],
@@ -3017,6 +3026,7 @@ def insurance_pack_status(company):
             "rule_set": rule_set.pk,
             "stored_version": stored_version,
             "current_version": current_version,
+            "year_drift": False,
             "expired": expiry["expired"],
             "valid_until": expiry["valid_until"],
             "expiry_message": expiry["message"],
@@ -3030,8 +3040,25 @@ def insurance_pack_status(company):
             str(stored_rates.get(key)) != str(current_rates.get(key))
             for key in ("min_base", "max_base", "employee_rate", "employer_rate")
         )
+    # M-049: مجموعة القواعد تُبذر بلا تاريخ انتهاء، فحدود أجر الاشتراك تظل
+    # سارية بعد انتهاء سنتها بلا تنبيه — والحد الأدنى والأقصى يتغيّران
+    # سنويًا. سنة الإصدار تُقارَن بالسنة الجارية، فيظهر التنبيه حتى لو لم
+    # تتغيّر أرقام الحزمة في الكود.
+    stored_year = _pack_version_year(stored_version or current_version)
+    current_year = clock_today().year
+    year_drift = bool(stored_year and stored_year < current_year)
+    # الانتهاء والانحراف سنتان مختلفتان: حزمة منتهية لها تنبيهها الخاص
+    # (insurance_pack_expiry)، فلا تُلبس تنبيه «سنة إصدار قديمة» أيضًا.
+    if year_drift and not expiry["expired"]:
+        stale = True
     message = ""
-    if stale:
+    if year_drift and not expiry["expired"]:
+        message = (
+            f"حدود ونسب التأمينات في مجموعة القواعد من إصدار {stored_year} وتُطبَّق على سنة {current_year}: "
+            "الحد الأدنى والأقصى لأجر الاشتراك يتغيّران سنويًا. راجع أرقام السنة الحالية وأنشئ مجموعة "
+            "قواعد جديدة بتاريخ سريان أول يناير، وإلا استمر احتساب الاشتراكات على حدود السنة الماضية."
+        )
+    elif stale:
         message = (
             "نسب وحدود التأمينات في مجموعة القواعد هذه لم تعد مطابقة للحزمة القانونية الحالية "
             f"({company.country} — إصدار {current_version or 'غير محدد'}). "
@@ -3045,6 +3072,7 @@ def insurance_pack_status(company):
         "rule_set": rule_set.pk,
         "stored_version": stored_version,
         "current_version": current_version,
+        "year_drift": year_drift,
         "expired": expiry["expired"],
         "valid_until": expiry["valid_until"],
         "expiry_message": expiry["message"],

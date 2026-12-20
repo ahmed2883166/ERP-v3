@@ -25,6 +25,7 @@ from hashlib import sha256
 from pathlib import Path
 
 from django.apps import apps
+from django.core.exceptions import FieldDoesNotExist
 from django.contrib.auth.hashers import make_password
 from django.core.files.base import ContentFile
 from django.db import transaction
@@ -37,6 +38,7 @@ from .company_export import (
     DATA_DIR,
     FORMAT_NAME,
     FORMAT_VERSION,
+    M2M_DIR,
     MANIFEST_NAME,
     CompanyBackupError,
     manifest_checksum_ok,
@@ -77,6 +79,7 @@ class BackupPackage:
         if not manifest_checksum_ok(self.manifest):
             raise CompanyBackupError("بصمة ترويسة النسخة لا تطابق محتواها — الملف عُدّل بعد إنشائه.")
         self.rows = {}
+        self.m2m = {}
         self._load_tables()
 
     def _load_tables(self):
@@ -102,6 +105,27 @@ class BackupPackage:
             if len(rows) != int(meta.get("rows", len(rows))):
                 raise CompanyBackupError(f"عدد صفوف «{label}» لا يطابق الترويسة.")
             self.rows[label] = rows
+        self._load_m2m()
+
+    def _load_m2m(self):
+        """روابط many-to-many المصدَّرة (بصمتها) — قد تكون غائبة في نسخة قديمة."""
+        for key, meta in (self.manifest.get("m2m") or {}).items():
+            name = meta.get("file") or f"{M2M_DIR}/{key}.jsonl"
+            try:
+                payload = self.zip.read(name)
+            except KeyError as exc:
+                raise CompanyBackupError(f"جدول وصل ناقص من النسخة: {key}.") from exc
+            if sha256(payload).hexdigest() != meta.get("sha256"):
+                raise CompanyBackupError(f"بصمة جدول الوصل «{key}» لا تطابق الترويسة — الملف تالف.")
+            pairs = []
+            for line in payload.decode("utf-8").splitlines():
+                if not line.strip():
+                    continue
+                try:
+                    pairs.append(json.loads(line))
+                except json.JSONDecodeError as exc:
+                    raise CompanyBackupError(f"سطر تالف في جدول الوصل «{key}».") from exc
+            self.m2m[key] = {**meta, "pairs": pairs}
 
     def file_entries(self):
         return [entry for entry in (self.manifest.get("files") or []) if not entry.get("missing")]
@@ -556,8 +580,10 @@ def _restore(
                 pk_map[label] = inserted
             # تمريرة ثانية: مراجع مؤجلة (حلقات بين الموديلات).
             _apply_pending(pending, pk_map)
+            m2m_report = _restore_m2m(package, pk_map)
             _restore_files(package, pk_map, written_files)
             report = _verify(package, company, pk_map)
+            report["m2m"] = m2m_report
             if fingerprint:
                 from .models import CompanyRestoreRecord
 
@@ -720,6 +746,43 @@ def _apply_pending(pending, pk_map):
             updates[key] = new_id
         if updates:
             type(obj).objects.filter(pk=obj.pk).update(**updates)
+
+
+def _restore_m2m(package, pk_map):
+    """إعادة ربط many-to-many بمفاتيح الصفوف الجديدة.
+
+    جدول الوصل التلقائي لا يدخل في `pk_map` (لا يُدرج كصف مستقل)، فتُربط
+    الروابط هنا بعد إدراج الطرفين: مفتاح قديم ← مفتاح جديد لكل جهة.
+    رابط طرفه غير موجود (صف لم يُصدَّر) يُعدّ ويُذكر في التقرير، ولا
+    يُسقط الاسترجاع.
+    """
+    created = 0
+    unresolved = 0
+    for _key, entry in (getattr(package, "m2m", None) or {}).items():
+        try:
+            model = apps.get_model(entry["model"])
+            field = model._meta.get_field(entry["field"])
+        except (LookupError, FieldDoesNotExist):
+            unresolved += len(entry["pairs"])
+            continue
+        through = field.remote_field.through
+        source_name = field.m2m_field_name()
+        target_name = field.m2m_reverse_field_name()
+        left_map = pk_map.get(entry["model"]) or {}
+        right_map = pk_map.get(entry["target"]) or {}
+        rows = []
+        for pair in entry["pairs"]:
+            left = left_map.get(pair.get("left"))
+            right = right_map.get(pair.get("right"))
+            if left is None or right is None:
+                unresolved += 1
+                continue
+            # المعرّفات تُكتب في عمود المفتاح (_id) لا في واصف العلاقة.
+            rows.append(through(**{f"{source_name}_id": left, f"{target_name}_id": right}))
+        if rows:
+            through._default_manager.bulk_create(rows, ignore_conflicts=True, batch_size=500)
+            created += len(rows)
+    return {"rows": created, "unresolved": unresolved}
 
 
 def _restore_files(package, pk_map, written_files):

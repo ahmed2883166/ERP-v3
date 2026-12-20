@@ -1,6 +1,7 @@
 """خدمات النواة: إنشاء شركة جديدة بكل بنيتها الافتراضية."""
 
 import calendar
+import logging
 from datetime import date
 
 from django.db import transaction
@@ -9,6 +10,8 @@ from django.utils import timezone
 from .country_features import is_known_country
 from .dates_ar import fmt_date_ar
 from .models import Branch, Company, Currency, FiscalYear, Period, Sequence
+
+logger = logging.getLogger(__name__)
 
 
 def get_or_create_currency(code: str) -> Currency:
@@ -136,6 +139,16 @@ def next_number(company, counter_field: str, prefix: str) -> str:
     return f"{prefix}-{sequence.value:05d}"
 
 
+def _is_duplicate_company_name_error(exc) -> bool:
+    """هل IntegrityError سببه قيد اسم الشركة الموحَّد (لا قيد آخر)؟"""
+    parts = [str(exc)]
+    cause = getattr(exc, "__cause__", None)
+    if cause is not None:
+        parts.append(str(cause))
+    text = " ".join(parts)
+    return "uniq_company_name_normalized" in text
+
+
 @transaction.atomic
 def create_company_with_setup(
     *,
@@ -183,8 +196,15 @@ def create_company_with_setup(
             # يتغيّر عندها، بخلاف الشركات الموجودة التي يبقى مفتاحها مقفولًا.
             post_dated_cheques_enabled=True,
         )
-    except IntegrityError:
-        raise ValueError(f"يوجد شركة بالاسم «{clean_name}» بالفعل — اختر اسمًا آخر.") from None
+    except IntegrityError as exc:
+        # كل IntegrityError كان يُترجم لرسالة «الاسم موجود» — رسالة كاذبة
+        # توجّه المستخدم لمكان غلط. الحقيقة قد تكون مرجعًا ناقصًا (عملة غير
+        # مسجّلة) أو أي قيد آخر. الاسم المكرر وحده يقول «الاسم موجود»،
+        # وغيرُه يقول رسالة صادقة وتفاصيله في سجل الخادم.
+        if _is_duplicate_company_name_error(exc):
+            raise ValueError(f"يوجد شركة بالاسم «{clean_name}» بالفعل — اختر اسمًا آخر.") from None
+        logger.warning("create_company_with_setup: IntegrityError غير متوقع", exc_info=True)
+        raise ValueError("تعذّر إنشاء الشركة: مرجع أو بيانات مطلوبة ناقصة (تفاصيل تقنية في سجل الخادم).") from None
     Branch.objects.create(company=company, name="الفرع الرئيسي", is_main=True)
     # السنة المالية الافتراضية عند إنشاء الشركة تتبع التاريخ الحقيقي لا ساعة
     # التشغيل: هي "السنة التي أُنشئت فيها الشركة"، لا تاريخ مستند مالي.

@@ -15,6 +15,7 @@ from .models import (
     Contract,
     ContractAdvance,
     ContractAdvanceRecovery,
+    ContractAdvanceRefund,
     ContractPenaltySettlement,
     ContractingInvoiceAdjustment,
     ContractingInvoiceAdjustmentItem,
@@ -267,6 +268,17 @@ class ContractSerializer(
                 raise serializers.ValidationError(
                     {"status": f"لا يمكن الانتقال من حالة «{self.instance.get_status_display()}» إلى «{status}»."}
                 )
+            # بوابة إغلاق العقد: لا إنهاء ولا إلغاء وعليه دفعة مقدمة غير
+            # مسوّاة في 2140 — عقد يُنهى بمنفَّذ أقل من قيمته لا يبلغ
+            # المستخلص الختامي، فيبقى الفرق عالقًا في 2140 بلا مستند.
+            if status in (Contract.Status.COMPLETED, Contract.Status.CANCELLED):
+                from .services import assert_contract_advances_settled
+
+                label = "إنهاء العقد" if status == Contract.Status.COMPLETED else "إلغاء العقد"
+                try:
+                    assert_contract_advances_settled(self.instance, label=label)
+                except ValueError as exc:
+                    raise serializers.ValidationError({"status": str(exc)}) from exc
         start = attrs.get("start_date") or getattr(self.instance, "start_date", None)
         end = attrs.get("end_date") or getattr(self.instance, "end_date", None)
         if start and end and end < start:
@@ -1238,6 +1250,7 @@ class ContractAdvanceSerializer(
     contract_number = serializers.CharField(source="contract.display_number", read_only=True)
     contract_title = serializers.CharField(source="contract.title", read_only=True)
     recovered_amount = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
+    refunded_amount = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
     remaining_amount = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
     recoveries = ContractAdvanceRecoverySerializer(many=True, read_only=True)
 
@@ -1257,6 +1270,7 @@ class ContractAdvanceSerializer(
             "treasury_account",
             "treasury_transaction",
             "recovered_amount",
+            "refunded_amount",
             "remaining_amount",
             "recoveries",
             "status",
@@ -1267,10 +1281,40 @@ class ContractAdvanceSerializer(
             "number",
             "treasury_transaction",
             "recovered_amount",
+            "refunded_amount",
             "remaining_amount",
             "recoveries",
             "status",
         ]
+
+
+class ContractAdvanceRefundSerializer(
+    CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
+):
+    """رد/تسوية المتبقي من دفعة مقدمة — بلا مبلغ = رد المتبقي كله."""
+
+    advance_number = serializers.CharField(source="advance.display_number", read_only=True)
+
+    class Meta:
+        model = ContractAdvanceRefund
+        fields = [
+            "id",
+            "advance",
+            "advance_number",
+            "treasury_account",
+            "treasury_transaction",
+            "amount",
+            "refund_date",
+            "reversed",
+            "notes",
+            "created_at",
+        ]
+        read_only_fields = ["treasury_transaction", "reversed", "created_at"]
+        extra_kwargs = {
+            "amount": {"required": False},
+            "refund_date": {"required": False},
+            "treasury_account": {"required": False},
+        }
 
 
 class ContractPenaltySettlementSerializer(

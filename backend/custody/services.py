@@ -472,6 +472,16 @@ def reverse_settlement(settlement_id, *, actor=None, reversal_date=None, branch=
     custody = Custody.objects.select_for_update().get(pk=settlement.custody_id)
     if custody.status == Custody.Status.REVERSED:
         raise ValidationError("العهدة معكوسة — لا يمكن عكس تسويتها.")
+    # بند ٤٤: مستحق الموظف من زيادة مصروفات العهدة قد يكون سُدّد فعلًا. عكس
+    # التسوية يعكس قيد مصروفاتها (ومنه دائن 2200) بينما حركة السداد تبقى،
+    # فيصير 2200 مدينًا بمبلغ السداد بلا مستحق يقابله ويظهر الموظف مدينًا
+    # للشركة بمبلغ قبضه. يُرفض قبل أي أثر ويُوجَّه لعكس حركة السداد أولًا.
+    paid_payable = _payable_paid_amount(settlement)
+    if paid_payable > 0:
+        raise ValidationError(
+            f"سُدّد من مستحق هذه التسوية {paid_payable} — عكسها يترك حساب 2200 مدينًا بمبلغ السداد "
+            "بلا مستحق يقابله. اعكس حركة سداد المستحق من شاشة الخزينة أولًا ثم اعكس التسوية."
+        )
     # TRE-8: عكس التسوية يعيد فتح العهدة (OPEN/PARTIALLY_SETTLED). فإن كان
     # للموظف عهدة مفتوحة أخرى — صُرفت بعد إقفال هذه — يصطدم الوضعان بقيد
     # التفرد uq_custody_one_open_per_employee بعد ترحيل العكس، فينفجر الطلب
@@ -774,4 +784,117 @@ def custody_ledger(company, employee, *, branch=None) -> dict:
         "employee_name": employee.full_name_ar,
         "custodies": rows,
         "totals": totals,
+    }
+
+
+# شرائح أعمار العهد: العمر من تاريخ الصرف حتى تاريخ التقرير.
+CUSTODY_AGING_BUCKETS = [
+    ("d0_30", "٠–٣٠ يوم"),
+    ("d31_60", "٣١–٦٠ يوم"),
+    ("d61_90", "٦١–٩٠ يوم"),
+    ("d91_180", "٩١–١٨٠ يوم"),
+    ("d180_plus", "أكثر من ١٨٠ يوم"),
+]
+
+
+def _custody_aging_bucket(days):
+    if days <= 30:
+        return "d0_30"
+    if days <= 60:
+        return "d31_60"
+    if days <= 90:
+        return "d61_90"
+    if days <= 180:
+        return "d91_180"
+    return "d180_plus"
+
+
+def _custody_remaining_as_of(custody, as_of_date) -> Decimal:
+    """المتبقي من العهدة كما في تاريخ التقرير لا بحالتها اليوم.
+
+    التسوية المسجَّلة بعد التاريخ لم تكن قائمة وقتها، والمسوَّاة ثم
+    المعكوسة بعده كانت قائمة. الحكم من تواريخ المستندات نفسها — نفس
+    قاعدة تقارير الشيكات التاريخية — لأن القراءة من الحالة الحالية
+    تُخرج عهدة كانت مفتوحة من تقرير شهرها.
+    """
+    if custody.status == Custody.Status.REVERSED:
+        reversal = custody.reversal_transaction
+        # بلا تاريخ عكس معروف لا يُخمَّن: تُستبعد من التقرير التاريخي.
+        if reversal is None or reversal.transaction_date <= as_of_date:
+            return ZERO
+    covered = ZERO
+    for settlement in custody.settlements.all():
+        if settlement.settlement_date > as_of_date:
+            continue
+        amount = (
+            _money(settlement.covered_expense) + _money(settlement.returned_amount) + _money(settlement.shortage_amount)
+        )
+        if settlement.status == CustodySettlement.Status.POSTED:
+            covered += amount
+        elif settlement.status == CustodySettlement.Status.REVERSED:
+            reversal = settlement.reversal_transaction
+            if reversal is not None and reversal.transaction_date > as_of_date:
+                covered += amount
+    return _money(custody.amount) - covered
+
+
+def custody_aging(company, *, as_of_date=None, branch=None) -> dict:
+    """أعمار العهد المفتوحة بشرائح ومجاميع (بند ٢٢٨).
+
+    العهدة تخرج نقدًا من الخزينة وتبقى أمانة في يد الموظف حتى التسوية،
+    وبلا تقرير أعمار لا يُعرف كم أمانة قائمة ولا منذ متى — وهي أول ما
+    يُسأل عنه في الجرد. الشريحة من تاريخ الصرف حتى تاريخ التقرير،
+    والمبلغ هو المتبقي غير المسوَّى (لا مبلغ العهدة الأصلي: عهدة مسدَّدة
+    جزئيًا لا يُعرض مسدَّدها كأنه قائم).
+    """
+    as_of_date = as_of_date or clock_today()
+    if isinstance(as_of_date, str):
+        from django.utils.dateparse import parse_date
+
+        parsed = parse_date(as_of_date)
+        if parsed is None:
+            raise ValidationError("تاريخ التقرير غير صحيح (YYYY-MM-DD).")
+        as_of_date = parsed
+    if branch is not None and not isinstance(branch, int):
+        branch = branch.pk
+    custodies = (
+        Custody.objects.filter(company=company, issue_date__lte=as_of_date)
+        .select_related("employee", "reversal_transaction")
+        .prefetch_related("settlements__reversal_transaction")
+        .order_by("issue_date", "pk")
+    )
+    if branch is not None:
+        custodies = custodies.filter(employee__branch_id=branch)
+    rows = []
+    totals = {key: ZERO for key, _ in CUSTODY_AGING_BUCKETS}
+    counts = {key: 0 for key, _ in CUSTODY_AGING_BUCKETS}
+    for custody in custodies:
+        remaining = _custody_remaining_as_of(custody, as_of_date)
+        if remaining <= 0:
+            continue
+        days = (as_of_date - custody.issue_date).days
+        key = _custody_aging_bucket(days)
+        totals[key] += remaining
+        counts[key] += 1
+        rows.append(
+            {
+                "custody": custody.pk,
+                "employee": custody.employee_id,
+                "employee_name": custody.employee.full_name_ar,
+                "issue_date": str(custody.issue_date),
+                "days": days,
+                "amount": str(_money(custody.amount)),
+                "remaining": str(remaining),
+                "bucket": key,
+            }
+        )
+    return {
+        "as_of_date": str(as_of_date),
+        "buckets": [
+            {"key": key, "label": label, "total": str(totals[key]), "count": counts[key]}
+            for key, label in CUSTODY_AGING_BUCKETS
+        ],
+        "rows": rows,
+        "grand_total": str(sum(totals.values(), ZERO)),
+        "open_count": len(rows),
     }

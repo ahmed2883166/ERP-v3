@@ -626,7 +626,13 @@ class SubcontractorCertificateViewSet(_ProjectDocumentBranchMixin, CompanyScoped
         serializer.instance = certificate
 
     def perform_destroy(self, instance):
-        raise DRFValidationError("لا يمكن حذف شهادة أعمال مسجلة — الشهادة المعتمَدة لها قيد استحقاق.")
+        # المسودة بلا قيد استحقاق: حذفها هو المسار الوحيد لإخراجها من مانع
+        # الإقفال (المعتمَدة لها قيد استحقاق ولا تُحذف). كان الحذف مرفوضًا
+        # للمسودة أيضًا، فمسودة بتاريخ فترة مقفلة تحبس الإقفال بلا مخرج:
+        # لا تُحذف، ولا تُعتمد لأن الاعتماد يرحّل في فترة مقفلة.
+        if instance.status != SubcontractorCertificate.Status.DRAFT:
+            raise DRFValidationError("لا يمكن حذف شهادة معتمَدة — لها قيد استحقاق مرحّل.")
+        instance.delete()
 
     @_service_error
     @action(detail=True, methods=["post"])

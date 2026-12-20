@@ -227,6 +227,14 @@ class ResetRequest(models.Model):
     # نسخة الشركة وحدها (تصدير مشفّر) لمدير غير مالك: النسخة الكاملة
     # تحتوي كل الشركات ولا ينزّلها إلا المشرف العام.
     company_backup_filename = models.CharField("ملف نسخة الشركة", max_length=128, blank=True, default="")
+    # مهلة رابط نسخة الشركة مستقلة عن مهلة رمز التصفير: الرمز للتأكيد
+    # (دقائق)، والرابط لتنزيل نسخة يستعيد منها المدير بعد المسح (أيام).
+    # كان الرابط يورث مهلة الرمز فيموت بعد 10 دقائق ويبقى المدير بلا
+    # مسار إلى نسخته. و`company_backup_received_at` يُغلق الرابط فور
+    # تأكيد الاستلام، فلا يبقى مفتاحًا مفتوحًا لبقية المدة.
+    company_backup_expires_at = models.DateTimeField("انتهاء صلاحية رابط نسخة الشركة", null=True, blank=True)
+    company_backup_downloaded_at = models.DateTimeField("آخر تنزيل لنسخة الشركة", null=True, blank=True)
+    company_backup_received_at = models.DateTimeField("تأكيد استلام نسخة الشركة", null=True, blank=True)
     created_at = models.DateTimeField("وقت الطلب", auto_now_add=True)
     expires_at = models.DateTimeField("تنتهي الصلاحية")
     used_at = models.DateTimeField("وقت التنفيذ", null=True, blank=True)
@@ -242,6 +250,46 @@ class ResetRequest(models.Model):
     @property
     def is_used(self):
         return self.used_at is not None
+
+
+class CompanyRestoreRecord(models.Model):
+    """بصمة كل حزمة شركة استُعيدت على هذا التنصيب.
+
+    استرجاع الحزمة نفسها مرتين يكرّر بيانات الشركة كاملة بصمت: شركتان
+    متطابقتان، أو استبدال حديث بنسخة قديمة بضغطة ثانية. البصمة تجعل
+    التكرار قرارًا صريحًا (allow_repeat) لا نتيجة إعادة محاولة.
+    """
+
+    fingerprint = models.CharField("بصمة الحزمة", max_length=64, db_index=True)
+    filename = models.CharField("اسم الملف", max_length=255, blank=True, default="")
+    source_company_id = models.PositiveIntegerField("معرّف الشركة في الحزمة", null=True, blank=True)
+    source_company_name = models.CharField("اسم الشركة في الحزمة", max_length=255, blank=True, default="")
+    company = models.ForeignKey(
+        "core.Company",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="restore_records",
+        verbose_name="الشركة الناتجة",
+    )
+    replaced = models.BooleanField("استبدال شركة قائمة", default=False)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="company_restore_records",
+        verbose_name="الفاعل",
+    )
+    created_at = models.DateTimeField("وقت الاسترجاع", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "سجل استرجاع شركة"
+        verbose_name_plural = "سجلات استرجاع الشركات"
+        ordering = ("-created_at",)
+
+    def __str__(self):
+        return f"{self.filename or self.fingerprint[:12]} — {self.created_at:%Y-%m-%d %H:%M}"
 
 
 class RestoreRequest(models.Model):

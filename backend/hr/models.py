@@ -2073,6 +2073,17 @@ class EndOfServiceSettlement(CompanyScopedModel):
         RETIREMENT = "retirement", "إحالة للمعاش"
         TERMINATION = "termination", "إنهاء خدمة"
         CONTRACT_END = "contract_end", "انتهاء عقد"
+        # السعودية م80: فصل مشروع لسبب تأديبي — لا مكافأة نهاية خدمة.
+        DISMISSAL_ART80 = "dismissal_art80", "فصل وفق المادة 80 (بلا مكافأة)"
+
+    class Article85Basis(models.TextChoices):
+        """أسباب المادة 85 السعودية: استقالة بلا إشعار تبقى بالمكافأة الكاملة."""
+
+        EMPLOYER_BREACH = "employer_breach", "إخلال صاحب العمل بالتزاماته"
+        MARRIAGE = "marriage", "زواج العاملة خلال ٦ أشهر من العقد"
+        CHILDBIRTH = "childbirth", "وضع العاملة خلال ٣ أشهر من العقد"
+        MILITARY = "military", "استدعاء للخدمة العسكرية"
+        COURT = "court", "حكم قضائي لصالح العامل"
 
     class Status(models.TextChoices):
         DRAFT = "draft", "مسودة"
@@ -2083,6 +2094,15 @@ class EndOfServiceSettlement(CompanyScopedModel):
     employee = models.ForeignKey(Employee, on_delete=models.PROTECT, related_name="eos_settlements")
     termination_date = models.DateField("تاريخ انتهاء الخدمة")
     reason = models.CharField("سبب الانتهاء", max_length=16, choices=Reason.choices, default=Reason.RESIGNATION)
+    # م85: الاستقالة بسبب موثق تُبقي المكافأة كاملة بلا تنقيص م84.
+    # فارغ = استقالة عادية تُنقص حسب مدة الخدمة.
+    article_85_basis = models.CharField(
+        "أساس المادة 85",
+        max_length=20,
+        choices=Article85Basis.choices,
+        blank=True,
+        help_text="يُملأ للاستقالة بسبب موثق فقط؛ يبقي المكافأة كاملة.",
+    )
     status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.DRAFT)
     years_of_service = models.DecimalField("سنوات الخدمة", max_digits=10, decimal_places=2)
     months_due = models.DecimalField("الأشهر المستحقة", max_digits=10, decimal_places=2)

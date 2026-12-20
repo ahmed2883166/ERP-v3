@@ -38,6 +38,7 @@ from .services import (
     close_fund,
     count_fund,
     handover_fund,
+    petty_cash_ledger_summary,
     reverse_expense,
     reverse_settlement,
     settle_fund,
@@ -105,6 +106,7 @@ class PettyCashFundViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Model
         "handover": ("petty_cash", "post"),
         "close": ("petty_cash", "post"),
         "cancel_funding": ("petty_cash", "post"),
+        "summary": READ,
     }
 
     def get_queryset(self):
@@ -277,6 +279,11 @@ class PettyCashFundViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Model
             branch=branch,
         )
         return Response(PettyCashCustodianHandoverSerializer(record).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=False, methods=["get"])
+    def summary(self, request):
+        """ملخص الصناديق مقابل حساب 1020 في الدليل (بند ٢٢٨)."""
+        return Response(petty_cash_ledger_summary(self.get_company()))
 
     @_service_error
     @action(detail=True, methods=["post"], url_path="cancel-funding")

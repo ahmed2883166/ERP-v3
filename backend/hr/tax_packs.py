@@ -27,19 +27,23 @@ COUNTRY_PACKS = {
         "tax_table_code": "EG_INCOME_TAX",
         "tax_table_name_ar": "ضريبة الدخل — قانون 7 لسنة 2024",
         "tax_law_reference": "قانون 7 لسنة 2024",
-        "insurance": {
-            "min_base": "2700",
-            "max_base": "16700",
-            "employee_rate": "11",
-            "employer_rate": "18.75",
-        },
+        # سجل مؤرخ لأرقام التأمينات: كل إصدار بمداه وتاريخه. الحساب يقرأ
+        # الإصدار الساري في تاريخ الدورة، لا أرقامًا واحدة تُستخدم للأبد.
+        "insurance_history": [
+            {
+                "valid_from": "2026-01-01",
+                "valid_to": "2026-12-31",
+                "confirmed": True,
+                "source": "قانون التأمينات الاجتماعية — أرقام ٢٠٢٦",
+                "min_base": "2700",
+                "max_base": "16700",
+                "employee_rate": "11",
+                "employer_rate": "18.75",
+            },
+        ],
         # إصدار حزمة التأمينات: يتغيّر وحده حين تتغيّر الأرقام القانونية،
         # فتُقارَن به مجموعة قواعد كل شركة قائمة ويظهر تنبيه إن كانت قديمة.
         "insurance_version": "2026-01-01",
-        # أرقام التأمينات أعلاه هي أرقام سنة ٢٠٢٦ وحدها: بعد ٣١ ديسمبر ٢٠٢٦
-        # تصبح حزمة منتهية، فيُنبَّه المستخدم صراحةً بدل أن تُحتسب سنة جديدة
-        # بأرقام السنة السابقة بلا إشارة. الحساب لا يتوقف — التنبيه فقط.
-        "insurance_valid_until": "2026-12-31",
         # أنواع العقود التي يُبنى عليها نطاق قرار زيادة الراتب (قانون العمل
         # المصري). «أخرى» ليست فلترًا تلقائيًا: المستخدم يعلّم الموظفين بنفسه،
         # والاختيار محصور في من نوعه خارج الأنواع الثلاثة المسماة.
@@ -58,21 +62,25 @@ COUNTRY_PACKS = {
         "tax_table_name_ar": "",
         "tax_law_reference": "لا ضريبة دخل على الرواتب — GOSI",
         # سعودي (النظام القائم): معاش 9% + أخطار 2% (صاحب عمل) + ساند 0.75%.
-        "insurance": {
-            "min_base": "1500",
-            "max_base": "45000",
-            "employee_rate": "9.75",
-            "employer_rate": "11.75",
-            # الأخطار المهنية ٢%: حدها الأدنى 1500 للخاضعين للمعاش (GOSI FAQ10)،
-            # و400 لغير الخاضعين فقط (حزمة المقيمين أدناه).
-            "hazard_rate": "2",
-            "hazard_min_base": "1500",
-            "hazard_max_base": "45000",
-        },
+        # الأخطار المهنية ٢%: حدها الأدنى 1500 للخاضعين للمعاش (GOSI FAQ10)،
+        # و400 لغير الخاضعين فقط (حزمة المقيمين أدناه).
+        "insurance_history": [
+            {
+                "valid_from": "2026-01-01",
+                "valid_to": "2026-12-31",
+                "confirmed": True,
+                "source": "GOSI — حدود ٢٠٢٦",
+                "min_base": "1500",
+                "max_base": "45000",
+                "employee_rate": "9.75",
+                "employer_rate": "11.75",
+                "hazard_rate": "2",
+                "hazard_min_base": "1500",
+                "hazard_max_base": "45000",
+            },
+        ],
         # إصدار الحزمة الأساسية (شريحة المعاش تُحسب بتاريخ الدورة لا هنا).
         "insurance_version": "2026-01-01",
-        # حدود ونِسب ٢٠٢٦ وحدها — نفس قاعدة مصر: تنبيه بعد انتهاء السنة.
-        "insurance_valid_until": "2026-12-31",
         # غير سعودي: أخطار مهنية 2% من صاحب العمل فقط.
         "insurance_expat": {
             "min_base": "400",
@@ -88,6 +96,18 @@ COUNTRY_PACKS = {
         # حزمة السعودية هنا حين تُعرَّف أنواعها.
     },
 }
+
+
+# الحزمة الحية = أحدث إصدار في السجل المؤرخ. مصدر واحد للأرقام:
+# لا تُكتب الأرقام مرتين (في السجل وفي "insurance") فتختلفا يوم التحديث.
+for _pack in COUNTRY_PACKS.values():
+    _history = _pack.get("insurance_history") or []
+    if _history:
+        _pack["insurance"] = {
+            key: value
+            for key, value in _history[-1].items()
+            if key not in ("valid_from", "valid_to", "confirmed", "source")
+        }
 
 
 # شريحة المعاش المتصاعدة (النظام الجديد لـ GOSI — أول تسجيل في 3 يوليو
@@ -152,6 +172,38 @@ def gosi_pension_rate(on_date, is_new_law: bool) -> str:
     return rate
 
 
+def insurance_history_for(country):
+    """سجل إصدارات أرقام التأمينات المؤرخة لبلد (نسخة لا تُعدَّل)."""
+    pack = COUNTRY_PACKS.get(country) or {}
+    return [dict(entry) for entry in (pack.get("insurance_history") or [])]
+
+
+def insurance_entry_for_date(country, on_date=None):
+    """الإصدار الساري في تاريخ وحالته: confirmed أو carried_forward.
+
+    carried_forward = التاريخ بعد آخر إصدار مؤكد، فالأرقام المستخدمة هي
+    أرقام السنة السابقة. الحساب يكمل (إيقاف الرواتب أول يناير ضرر أكبر)
+    لكن الحالة تُرجع صريحة لتظهر على الكشف بدل أن تمرّ صامتة.
+    """
+    if on_date is None:
+        on_date = clock_today()
+    if isinstance(on_date, str):
+        on_date = date.fromisoformat(on_date)
+    history = insurance_history_for(country)
+    if not history:
+        raise ValidationError(f"لا يوجد سجل مؤرخ لأرقام تأمينات البلد ({country}).")
+    for entry in history:
+        start = date.fromisoformat(str(entry["valid_from"]))
+        end = date.fromisoformat(str(entry["valid_to"])) if entry.get("valid_to") else None
+        if on_date >= start and (end is None or on_date <= end):
+            return entry, "confirmed"
+    last = history[-1]
+    last_end = date.fromisoformat(str(last["valid_to"])) if last.get("valid_to") else None
+    if last_end is not None and on_date > last_end:
+        return last, "carried_forward"
+    raise ValidationError(f"تاريخ {on_date} يسبق أول إصدار مؤرخ لأرقام تأمينات البلد ({country}).")
+
+
 def pack_insurance_config(country, is_saudi_national=True, on_date=None, is_new_law=False):
     """إعدادات التأمينات الافتراضية للبلد (من الحزمة).
 
@@ -165,11 +217,16 @@ def pack_insurance_config(country, is_saudi_national=True, on_date=None, is_new_
     if country == "SA" and is_saudi_national:
         on_date = on_date or clock_today()
         pension = gosi_pension_rate(on_date, is_new_law)
-        config = dict(pack["insurance"])
+        config = dict(insurance_entry_for_date(country, on_date)[0])
+        config.pop("valid_from", None)
+        config.pop("valid_to", None)
+        config.pop("confirmed", None)
+        config.pop("source", None)
         config["employee_rate"] = str(Decimal(pension) + Decimal("0.75"))  # معاش + ساند
         config["employer_rate"] = str(Decimal(pension) + Decimal("2") + Decimal("0.75"))  # معاش + أخطار + ساند
         return config
-    return dict(pack["insurance"])
+    entry = insurance_entry_for_date(country, on_date)[0]
+    return {key: value for key, value in entry.items() if key not in ("valid_from", "valid_to", "confirmed", "source")}
 
 
 def insurance_uses_live_pack(country):
@@ -190,8 +247,8 @@ def insurance_pack_version(country):
 
 def insurance_valid_until(country):
     """آخر يوم تسري فيه أرقام حزمة التأمينات لبلد (None إن لم تُحدَّد)."""
-    pack = COUNTRY_PACKS.get(country) or {}
-    raw = pack.get("insurance_valid_until")
+    history = insurance_history_for(country)
+    raw = history[-1].get("valid_to") if history else (COUNTRY_PACKS.get(country) or {}).get("insurance_valid_until")
     if not raw:
         return None
     return date.fromisoformat(str(raw)) if isinstance(raw, str) else raw

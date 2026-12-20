@@ -160,6 +160,10 @@ class ForeignAccountUnpricedBaseTests(TestCase):
             account=get_account(self.company, "1010"),
             currency=self.usd,
             opening_balance=Decimal("5000"),
+            # بند ٤٩: خزينة أجنبية برصيد افتتاحي تحتاج مبلغًا أجنبيًا وسعرًا
+            # (100$ × 50 = 5,000) — نفس أثر الإعداد السابق بلا تغيير في التست.
+            opening_amount_fc=Decimal("100"),
+            opening_rate=Decimal("50"),
             current_balance=Decimal("0"),
         )
         post_treasury_opening(self.account, user=self.user, entry_date=datetime.date(2026, 1, 5))

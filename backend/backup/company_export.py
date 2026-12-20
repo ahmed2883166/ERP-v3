@@ -21,24 +21,29 @@
 
 import hashlib
 import json
+import logging
 import os
 import subprocess
 import tempfile
 import zipfile
+from contextlib import contextmanager
 from datetime import date, datetime, time
 from decimal import Decimal
 from pathlib import Path
 
 from django.apps import apps
 from django.conf import settings
+from django.db import connections, transaction
 from django.db.models import Sum
 from django.utils import timezone
 
 from . import company_graph
 
+EXPORT_SNAPSHOT_ALIAS = "company_export_snapshot"
 FORMAT_NAME = "erp-v3-company-backup"
 FORMAT_VERSION = 1
 MANIFEST_NAME = "manifest.json"
+logger = logging.getLogger(__name__)
 DATA_DIR = "data"
 FILES_DIR = "files"
 
@@ -154,7 +159,7 @@ def _storage_path(name):
 # ---------------------------------------------------------------- ميزان المراجعة
 
 
-def trial_balance(company):
+def trial_balance(company, using=None):
     """إجماليات ميزان المراجعة لشركة: مدين/دائن ونص بصمة السطور.
 
     تُستخدم للتحقق بعد الاسترجاع: نفس الحسابات بنفس الأرصدة = نفس
@@ -165,6 +170,7 @@ def trial_balance(company):
 
     rows = (
         JournalLine.objects.filter(entry__company=company, entry__status="POSTED")
+        .using(using)
         .values("account__code")
         .annotate(debit=Sum("debit"), credit=Sum("credit"))
         .order_by("account__code")
@@ -198,6 +204,43 @@ def _jsonl_bytes(rows):
     return "".join(chunks).encode("utf-8")
 
 
+@contextmanager
+def _snapshot():
+    """لقطة قراءة واحدة للتصدير على **اتصال مخصص** بمعاملة REPEATABLE READ.
+
+    التصدير لا يقرأ على اتصال الطلب: مسار الـAPI يعمل داخل معاملة
+    ATOMIC_REQUESTS، ولا يمكن تغيير مستوى العزل بعد أول استعلام فيها.
+    هنا يُفتح alias مؤقت (اتصال ثانٍ لنفس القاعدة) وتُبدأ عليه معاملة
+    REPEATABLE READ قبل أي استعلام، فكل الجداول تُقرأ من نقطة زمنية
+    واحدة: قيد يُرحَّل أثناء التصدير لا يدخل نصفه في الحزمة.
+
+    يعيد اسم الاتصال الذي تُنفَّذ عليه الاستعلامات (`using`).
+    """
+    alias = EXPORT_SNAPSHOT_ALIAS
+    # اتصال ثانٍ لنفس القاعدة بلا تسجيله في `connections.databases`:
+    # التسجيل يعني alias دائمًا يمرّ على كل استعلام، والتسجيل المؤقت
+    # يُرفض داخل TestCase (Django يمنع اتصالات غير معلنة). الاتصال
+    # يُبنى من إعدادات `default` (وهي إعدادات قاعدة الاختبار أثناء
+    # الاختبارات) ويُغلق ويُنسى في النهاية.
+    snapshot = connections.create_connection("default")
+    snapshot.alias = alias
+    setattr(connections._connections, alias, snapshot)
+    try:
+        with transaction.atomic(using=alias):
+            with snapshot.cursor() as cursor:
+                cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            yield alias
+    finally:
+        try:
+            snapshot.close()
+        except Exception:
+            logger.warning("تعذّر إغلاق اتصال لقطة التصدير", exc_info=True)
+        try:
+            delattr(connections._connections, alias)
+        except AttributeError:
+            pass
+
+
 def export_company(company, out_path, *, actor=None, password=None):
     """تصدير شركة إلى حزمة **مشفّرة**. يعيد الـmanifest المكتوب.
 
@@ -221,20 +264,10 @@ def export_company(company, out_path, *, actor=None, password=None):
     scoped = company_graph.scoped_models()
     excluded_models = dict(company_graph.SKIP_MODELS)
     excluded_fields = {}
-    rows_by_model = {}
-    table_counts = {}
-
-    for label, (model, path) in scoped.items():
-        excluded = company_graph.excluded_field_names(model)
-        if excluded:
-            excluded_fields[label] = sorted(excluded)
-        queryset = company_graph.filter_for_company(model, company, path).order_by("pk")
-        rows = [row_to_dict(model, obj, excluded) for obj in queryset.iterator(chunk_size=2000)]
-        rows_by_model[label] = rows
-        table_counts[label] = len(rows)
-
-    file_entries = collect_file_entries(company, rows_by_model)
-    totals = trial_balance(company)
+    table_meta = {}
+    file_entries = []
+    seen_files = set()
+    table_rows = 0
 
     out_path = Path(out_path)
     # الحزمة المشفرة تحمل امتدادًا صريحًا، فلا تُخلط مع ZIP مفتوح.
@@ -257,23 +290,57 @@ def export_company(company, out_path, *, actor=None, password=None):
         },
         "tables": {},
         "files": [],
-        "totals": totals,
+        "totals": {},
         "excluded_models": excluded_models,
         "excluded_fields": excluded_fields,
-        "counts": {"models": len(table_counts), "rows": sum(table_counts.values()), "files": len(file_entries)},
+        "counts": {},
     }
 
     try:
         with zipfile.ZipFile(tmp_name, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
-            for label, rows in rows_by_model.items():
-                payload = _jsonl_bytes(rows)
-                name = f"{DATA_DIR}/{label}.jsonl"
-                archive.writestr(name, payload)
-                manifest["tables"][label] = {
-                    "file": name,
-                    "rows": table_counts[label],
-                    "sha256": hashlib.sha256(payload).hexdigest(),
-                }
+            # قراءة كل الجداول من لقطة واحدة: قيد يُرحَّل أثناء التصدير كان
+            # يجعل الحزمة نصفها قبل القيد ونصفها بعده، فلا تُستعاد أصلًا
+            # (مراجع معلّقة أو ميزان لا يطابق). والكتابة سطرًا بسطر إلى
+            # الأرشيف بدل جمع كل الصفوف في الذاكرة.
+            with _snapshot() as snapshot_alias:
+                manifest["snapshot"] = "repeatable-read"
+                for label, (model, path) in scoped.items():
+                    excluded = company_graph.excluded_field_names(model)
+                    if excluded:
+                        excluded_fields[label] = sorted(excluded)
+                    queryset = (
+                        company_graph.filter_for_company(model, company, path).using(snapshot_alias).order_by("pk")
+                    )
+                    name = f"{DATA_DIR}/{label}.jsonl"
+                    digest = hashlib.sha256()
+                    rows = 0
+                    file_fields = list(_file_fields(model))
+                    with archive.open(name, "w") as sink:
+                        for obj in queryset.iterator(chunk_size=2000):
+                            row = row_to_dict(model, obj, excluded)
+                            line = (json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
+                            sink.write(line)
+                            digest.update(line)
+                            rows += 1
+                            for field in file_fields:
+                                storage_name = row.get(field.attname) or ""
+                                if not storage_name or storage_name in seen_files:
+                                    continue
+                                seen_files.add(storage_name)
+                                file_entries.append(
+                                    {
+                                        "model": label,
+                                        "field": field.name,
+                                        "row_id": row.get("id"),
+                                        "storage_name": storage_name,
+                                        "original_name": row.get("original_name") or Path(storage_name).name,
+                                    }
+                                )
+                    table_meta[label] = {"file": name, "rows": rows, "sha256": digest.hexdigest()}
+                    table_rows += rows
+                totals = trial_balance(company, using=snapshot_alias)
+            manifest["tables"] = table_meta
+            manifest["totals"] = totals
             for index, entry in enumerate(file_entries):
                 storage_name = entry["storage_name"]
                 disk_path = _storage_path(storage_name)
@@ -295,6 +362,11 @@ def export_company(company, out_path, *, actor=None, password=None):
                 manifest["files"].append(
                     {**base, "zip_path": zip_path, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
                 )
+            manifest["counts"] = {
+                "models": len(table_meta),
+                "rows": table_rows,
+                "files": len(file_entries),
+            }
             manifest["checksum"] = _manifest_checksum(manifest)
             archive.writestr(MANIFEST_NAME, json.dumps(manifest, ensure_ascii=False, indent=1, sort_keys=True))
 

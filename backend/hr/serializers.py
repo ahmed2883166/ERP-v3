@@ -1716,7 +1716,7 @@ class EndOfServiceSettlementSerializer(ValidatedModelSerializer):
         return str(snapshot["available_leave_days"])
 
     # HR-02: تغيير أي مدخل للمبلغ يعيد احتسابه من الخدمة نفسها.
-    RECALC_FIELDS = ("employee", "termination_date", "reason", "unused_leave_days")
+    RECALC_FIELDS = ("employee", "termination_date", "reason", "article_85_basis", "unused_leave_days")
 
     class Meta:
         model = EndOfServiceSettlement
@@ -1728,6 +1728,7 @@ class EndOfServiceSettlementSerializer(ValidatedModelSerializer):
             "employee_code",
             "termination_date",
             "reason",
+            "article_85_basis",
             "status",
             "years_of_service",
             "months_due",

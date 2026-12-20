@@ -62,7 +62,16 @@ class UnrevaluedBaseTests(TestCase):
 
     def test_foreign_account_with_only_opening_balance_is_not_skipped(self):
         """خزينة أجنبية رصيدها كله افتتاحي: تُعرض ولا تُسقَط من الإجمالي."""
+        # بند ٤٩: الافتتاحي بعملة أجنبية يُرحَّل بمبلغ أجنبي وسعر صرف، ثم
+        # يُفرَّغان هنا لمحاكاة سجل قديم (قبل الإصلاح) ليبقى مغطًّى مسار
+        # العرض الصريح في unrevalued_base بدل أن يُفقد بصمت.
+        self.usd_account.opening_amount_fc = Decimal("100")
+        self.usd_account.opening_rate = Decimal("50")
+        self.usd_account.save(update_fields=["opening_amount_fc", "opening_rate"])
         post_treasury_opening(self.usd_account, user=self.user, entry_date=JAN_05)
+        self.usd_account.opening_amount_fc = None
+        self.usd_account.opening_rate = None
+        self.usd_account.save(update_fields=["opening_amount_fc", "opening_rate"])
         ExchangeRate.objects.create(company=self.company, currency=self.usd, rate_date=JAN_31, rate=Decimal("55"))
 
         summary = unrealized_fx_summary(self.company, JAN_31)
@@ -83,7 +92,16 @@ class UnrevaluedBaseTests(TestCase):
         )
 
     def test_opening_balance_on_foreign_account_is_reported_not_lost(self):
+        # بند ٤٩: الافتتاحي بعملة أجنبية يُرحَّل بمبلغ أجنبي وسعر صرف، ثم
+        # يُفرَّغان هنا لمحاكاة سجل قديم (قبل الإصلاح) ليبقى مغطًّى مسار
+        # العرض الصريح في unrevalued_base بدل أن يُفقد بصمت.
+        self.usd_account.opening_amount_fc = Decimal("100")
+        self.usd_account.opening_rate = Decimal("50")
+        self.usd_account.save(update_fields=["opening_amount_fc", "opening_rate"])
         post_treasury_opening(self.usd_account, user=self.user, entry_date=JAN_05)
+        self.usd_account.opening_amount_fc = None
+        self.usd_account.opening_rate = None
+        self.usd_account.save(update_fields=["opening_amount_fc", "opening_rate"])
         self._receipt("100", "50", JAN_10)
         ExchangeRate.objects.create(company=self.company, currency=self.usd, rate_date=JAN_31, rate=Decimal("55"))
 

@@ -380,9 +380,18 @@ class ResetCompanyBackupDownloadView(_BackupBase):
             return Response({"detail": "طلب التصفير غير موجود."}, status=status.HTTP_404_NOT_FOUND)
         if not getattr(request.user, "is_superuser", False) and req.user_id != request.user.pk:
             return Response({"detail": "هذه النسخة تخص طلب تصفير آخر."}, status=status.HTTP_403_FORBIDDEN)
-        # الصلاحية تنتهي بانتهاء الطلب: رابط قديم لا يبقى مفتاحًا دائمًا
-        # لنسخة مشفّرة، وكلمة سرها عُرضت مرة واحدة في وقته.
-        if timezone.now() > req.expires_at:
+        # صلاحية الرابط مستقلة عن مهلة رمز التأكيد: الرمز للتأكيد (دقائق)،
+        # والرابط لتنزيل نسخة يستعيد منها المدير بعد المسح (أيام). كان
+        # الرابط يورث مهلة الرمز فيموت بعد 10 دقائق ويبقى المدير بعد المسح
+        # بلا مسار إلى نسخته. الطلبات القديمة بلا مدة مستقلة تبقى على مهلة
+        # الرمز (الأضيق)، وتأكيد الاستلام يُغلق الرابط فورًا.
+        if req.company_backup_received_at is not None:
+            return Response(
+                {"detail": "تم تأكيد استلام هذه النسخة — رابطها مغلق. النسخة نفسها تبقى على السيرفر."},
+                status=status.HTTP_410_GONE,
+            )
+        link_expires_at = req.company_backup_expires_at or req.expires_at
+        if timezone.now() > link_expires_at:
             return Response(
                 {"detail": "انتهت صلاحية رابط النسخة — اطلب تصفيرًا جديدًا يأخذ نسخة أحدث."},
                 status=status.HTTP_410_GONE,
@@ -410,6 +419,9 @@ class ResetCompanyBackupDownloadView(_BackupBase):
                 status=status.HTTP_404_NOT_FOUND,
             )
         path = resolved
+        # تسجيل آخر تنزيل: دليل استلام، وشرط لتأكيد الاستلام الذي يُغلق الرابط.
+        downloaded_at = timezone.now()
+        ResetRequest.objects.filter(pk=req.pk).update(company_backup_downloaded_at=downloaded_at)
         log_action(
             user=request.user,
             company=_admin_company(request),
@@ -418,11 +430,64 @@ class ResetCompanyBackupDownloadView(_BackupBase):
             label=filename,
             details={"reset_request_id": req.pk, "company_id": req.company_id, "scope": "company"},
         )
-        return FileResponse(
+        response = FileResponse(
             open(path, "rb"),
             as_attachment=True,
             filename=filename,
             content_type="application/octet-stream",
+        )
+        response["X-Company-Backup-Expires"] = link_expires_at.isoformat()
+        return response
+
+
+class ResetCompanyBackupReceivedView(APIView):
+    """تأكيد استلام نسخة الشركة — يُغلق رابطها بعد أن وصلت لصاحبها.
+
+    الملف نسخة مشفّرة كاملة لشركة واحدة، فبقاء رابطها مفتوحًا أيامًا بعد
+    الاستلام مفتاح بلا داعٍ. التأكيد لا يحذف الملف (يُستعاد منه بعد
+    المسح) — يغلق الرابط وحده.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        from .models import ResetRequest
+
+        req = ResetRequest.objects.filter(pk=pk).first()
+        if req is None:
+            return Response({"detail": "طلب التصفير غير موجود."}, status=status.HTTP_404_NOT_FOUND)
+        if not getattr(request.user, "is_superuser", False) and req.user_id != request.user.pk:
+            return Response({"detail": "هذه النسخة تخص طلب تصفير آخر."}, status=status.HTTP_403_FORBIDDEN)
+        if req.company_backup_received_at is not None:
+            return Response(
+                {
+                    "detail": "الاستلام مؤكّد من قبل — الرابط مغلق.",
+                    "received_at": req.company_backup_received_at.isoformat(),
+                }
+            )
+        if not req.company_backup_filename:
+            return Response({"detail": "طلب التصفير هذا لا يحمل نسخة شركة."}, status=status.HTTP_404_NOT_FOUND)
+        # تأكيد بلا تنزيل مسجّل يغلق الرابط على نسخة لم تُستلم بعد.
+        if req.company_backup_downloaded_at is None:
+            return Response(
+                {"detail": "لم يُسجّل تنزيل لهذه النسخة — نزّلها أولًا ثم أكّد استلامها."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        now = timezone.now()
+        ResetRequest.objects.filter(pk=req.pk).update(company_backup_received_at=now, company_backup_expires_at=now)
+        log_action(
+            user=request.user,
+            company=_admin_company(request),
+            action=ACTION_DOWNLOAD,
+            resource_type="backup",
+            label=req.company_backup_filename,
+            details={"reset_request_id": req.pk, "company_id": req.company_id, "stage": "received"},
+        )
+        return Response(
+            {
+                "detail": "تم تأكيد استلام النسخة وأُغلق رابطها. الملف يبقى على السيرفر للاستعادة.",
+                "received_at": now.isoformat(),
+            }
         )
 
 

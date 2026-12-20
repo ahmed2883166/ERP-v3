@@ -15,7 +15,7 @@ from django.utils import timezone
 from audit.models import AuditLog
 from audit.services import log_action
 from backup.models import ResetRequest
-from backup.services import confirm_reset, deletion_summary, perform_wipe
+from backup.services import backup_dir, confirm_reset, deletion_summary, perform_wipe
 from core.models import Company, User
 from retail.models import Product
 from retail.tests import make_company
@@ -81,6 +81,9 @@ class CompanyScopedWipeTests(TestCase):
 
     def test_confirm_reset_scoped_and_reset_event_survives(self):
         token = "g6-reset-token"
+        # البند 92: المسح يشترط وجود نسخة الطلب على القرص بحجمها المسجّل.
+        (backup_dir() / "auto.dump").write_bytes(b"x")
+        self.addCleanup((backup_dir() / "auto.dump").unlink, True)
         ResetRequest.objects.create(
             user=self.user,
             token_hash=hashlib.sha256(token.encode("utf-8")).hexdigest(),

@@ -3,12 +3,14 @@
 from decimal import Decimal, InvalidOperation
 import datetime
 
+from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import Q
 
 from accounting.models import JournalEntry
 from accounting.services import (
     NegativeTreasuryConfirmationRequired,
+    control_account_reason,
     entry_active_as_of,
     journal_reversal_flips,
     get_account,
@@ -271,6 +273,28 @@ def _root_codes(account):
     return codes
 
 
+# الحسابان الرقابيان الوحيدان اللذان يصح ربط الخزينة بهما: 1000 الصندوق
+# و1010 البنك — هما وجه الخزينة التشغيلي نفسه، ومطابقتهما على الحركات لا
+# على دفتر مستندات آخر. أي حساب رقابي غيرهما (1100 ذمم، 1020 نثريات،
+# 1160 عهد، 2000 موردون…) دفتر فرعي لمستنداته، فربط خزينة به يخلط رصيدًا
+# نقديًا مع ذمم وينقسم رصيده بين مسارين.
+_TREASURY_CONTROL_ROLES = frozenset({"1000", "1010"})
+
+
+def _assert_not_foreign_control_account(account):
+    """حساب رقابي غير نقدي/بنكي لا يُربط بخزينة (بند ٤٨)."""
+    role = (getattr(account, "control_role", "") or "").strip()
+    if not role or role in _TREASURY_CONTROL_ROLES:
+        return
+    reason = control_account_reason(account) or role
+    raise TreasuryLinkError(
+        "account",
+        f"حساب {account.code} ({account.name_ar}) حساب رقابي لدفتر {reason} — لا يُربط كحساب خزينة: "
+        "ربطه يخلط رصيدًا نقديًا مع دفتر فرعي لمستنداته فينقسم رصيده بين الاثنين. "
+        "اربط الخزينة بحساب نقدية/بنك (1000 أو 1010 أو فرع منهما).",
+    )
+
+
 def validate_treasury_account_links(*, company, kind, account, branch, instance=None):
     """التحقق من ترابط حساب الخزينة قبل الإنشاء أو التعديل.
 
@@ -285,6 +309,7 @@ def validate_treasury_account_links(*, company, kind, account, branch, instance=
         raise TreasuryLinkError("branch", "الفرع لا ينتمي إلى هذه الشركة.")
     if account is None:
         return
+    _assert_not_foreign_control_account(account)
     if account.kind != "asset":
         raise TreasuryLinkError("account", "حساب الدليل يجب أن يكون حساب أصول مناسبًا للخزينة.")
     codes = _root_codes(account)
@@ -414,6 +439,25 @@ def post_treasury_opening(account, *, user=None, entry_date=None):
         TreasuryAccount.objects.select_for_update(of=("self",)).select_related("account", "branch").get(pk=account.pk)
     )
     opening = Decimal(locked.opening_balance or 0)
+    foreign = locked.currency_id is not None and locked.currency_id != locked.company.currency_id
+    if foreign and opening != 0 and (locked.opening_amount_fc is None or locked.opening_rate is None):
+        # بند ٤٩: رصيد افتتاحي بعملة أجنبية بلا مبلغ أجنبي وسعر صرف كان
+        # يُرحَّل كأنه عملة الشركة (١٠٬٠٠٠ دولار تصبح ١٠٬٠٠٠ جنيهًا)
+        # ويخرج من إعادة التقييم، فيبقى فرق العملة عليه بلا حساب.
+        raise ValidationError(
+            "الرصيد الافتتاحي لهذه الخزينة بعملة أجنبية: أدخل «الرصيد الافتتاحي بالعملة الأجنبية» "
+            "و«سعر صرف الرصيد الافتتاحي» ليُرحَّل القيد بتحويل صحيح ولتدخل الخزينة في إعادة التقييم."
+        )
+    if foreign and locked.opening_amount_fc is not None and locked.opening_rate is not None:
+        computed = (Decimal(locked.opening_amount_fc) * Decimal(locked.opening_rate)).quantize(Decimal("0.01"))
+        if opening != 0 and abs(opening - computed) > Decimal("0.01"):
+            raise ValidationError(
+                f"الرصيد الافتتاحي ({opening}) لا يساوي المبلغ الأجنبي × السعر ({computed}) — صحّح أحدهما قبل الترحيل."
+            )
+        if opening != computed:
+            locked.opening_balance = computed
+            locked.save(update_fields=["opening_balance"])
+            opening = computed
     if opening == 0:
         return None
     # القيد القائم وحده (POSTED وأصلي) يمنع ترحيل ثانٍ: قيد معكوس لا
@@ -1733,6 +1777,14 @@ def unrealized_fx_summary(company, as_of, rate_by_currency=None, branch=None):
             (row.amount for row in prior_adjustments if _fx_adjustment_active_as_of(row, flips, as_of)),
             Decimal("0"),
         )
+        # بند ٤٩: الرصيد الافتتاحي بالعملة الأجنبية يدخل طرفي المقارنة
+        # (مبلغًا أجنبيًا وقيمة دفترية بسعر افتتاحه)، فيُعاد تقييمه ويخرج
+        # من الجزء غير المُعاد تقييمه بدل أن يبقى خارجه للأبد.
+        if account.opening_amount_fc is not None and account.opening_rate is not None:
+            opening_fc = Decimal(account.opening_amount_fc)
+            if opening_fc != 0:
+                fc_balance += opening_fc
+                book_value += (opening_fc * Decimal(account.opening_rate)).quantize(Decimal("0.01"))
         ledger_balance = available_balance_as_of(account, as_of)
         unrevalued_base = (ledger_balance - book_value).quantize(Decimal("0.01"))
         # التخطي لا يكون إلا لخزينة فارغة تمامًا. إسقاط الصف بمجرد أن

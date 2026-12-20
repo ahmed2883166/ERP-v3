@@ -513,13 +513,14 @@ class TreasuryTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mo
     branch_field = "from_account__branch"
     filter_backends = [SearchFilter]
     search_fields = ["description", "from_account__name", "to_account__name"]
-    http_method_names = ["get", "post", "head", "options"]
+    http_method_names = ["get", "post", "delete", "head", "options"]
     permission_map = {
         "list": ("treasury", "view"),
         "retrieve": ("treasury", "view"),
         "create": ("treasury", "post"),
         "reverse": ("treasury", "reverse"),
         "post": ("treasury", "post"),
+        "destroy": ("treasury", "delete"),
     }
 
     def get_queryset(self):
@@ -532,6 +533,25 @@ class TreasuryTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mo
         qs = filter_by_status(qs, self.request, "status")
         qs = filter_by_date_range(qs, self.request, "transfer_date")
         return qs
+
+    def perform_destroy(self, instance):
+        """حذف مسودة تحويل — مخرج المسودة المعلّقة.
+
+        المسودة بلا قيد ولا حركة خزينة، فحذفها لا يمسّ الدفاتر. بلا هذا
+        المخرج كانت مسودة مؤرخة في سنة تُقفل بعدها تُحبس للأبد: ترحيلها
+        يرفضه حارس الفترة المقفلة، وحذفها غير متاح (405)، ولا مسار ثالث.
+        """
+        if instance.status != TreasuryTransfer.Status.DRAFT:
+            raise ValidationError({"detail": "لا يُحذف تحويل مرحّل أو معكوس — اعكسه من مساره."})
+        log_model_change(
+            instance=instance,
+            fields=("from_account", "to_account", "amount", "transfer_date", "status"),
+            action="delete",
+            resource_type="treasury_transfer",
+            user=self.request.user,
+            label=str(instance),
+        )
+        instance.delete()
 
     def create(self, request, *args, **kwargs):
         company = self.get_company()
@@ -634,7 +654,7 @@ class TreasuryFxTransactionViewSet(CompanyScopedMixin, BranchScopedMixin, viewse
     branch_field = "treasury_account__branch"
     filter_backends = [SearchFilter]
     search_fields = ["description", "treasury_account__name", "currency__code"]
-    http_method_names = ["get", "post", "head", "options"]
+    http_method_names = ["get", "post", "delete", "head", "options"]
     permission_map = {
         "list": ("treasury", "view"),
         "retrieve": ("treasury", "view"),
@@ -644,6 +664,7 @@ class TreasuryFxTransactionViewSet(CompanyScopedMixin, BranchScopedMixin, viewse
         "reverse": ("treasury", "reverse"),
         "unrealized": ("treasury", "view"),
         "post_unrealized": ("treasury", "post"),
+        "destroy": ("treasury", "delete"),
     }
 
     def get_queryset(self):
@@ -651,6 +672,26 @@ class TreasuryFxTransactionViewSet(CompanyScopedMixin, BranchScopedMixin, viewse
         qs = filter_by_status(qs, self.request, "status")
         qs = filter_by_date_range(qs, self.request, "transaction_date")
         return qs
+
+    def perform_destroy(self, instance):
+        """حذف مسودة حركة عملة — مخرج المسودة المعلّقة.
+
+        المسودة بلا قيد ولا حركة خزينة، فحذفها لا يمسّ الدفاتر. بلا هذا
+        المخرج كانت مسودة مؤرخة في سنة تُقفل بعدها تُحبس للأبد: ترحيلها
+        يرفضه حارس الفترة المقفلة، وحذفها غير متاح (405)، ولا مسار ثالث.
+        المرحّلة والمعكوسة لها مسار العكس فلا تُحذف.
+        """
+        if instance.status != TreasuryFxTransaction.Status.DRAFT:
+            raise ValidationError({"detail": "لا تُحذف حركة مرحّلة أو معكوسة — اعكسها من مسارها."})
+        log_model_change(
+            instance=instance,
+            fields=("kind", "amount_fc", "exchange_rate", "transaction_date", "treasury_account", "status"),
+            action="delete",
+            resource_type="treasury_fx_transaction",
+            user=self.request.user,
+            label=str(instance),
+        )
+        instance.delete()
 
     def _account(self, company, raw):
         if raw in (None, ""):

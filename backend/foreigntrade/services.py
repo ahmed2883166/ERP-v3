@@ -853,7 +853,22 @@ def shipment_profitability(shipment: Shipment) -> dict:
         returns_total += sale_returns
         cogs += money(sale_cogs - returned_cogs)
     cogs = money(cogs)
-    sold_quantity = sum((line.quantity for sale in posted for line in sale.lines.all()), Decimal("0"))
+    # الكمية المباعة صافية المرتجعات (بند ١٩٥): مرتجع ٢٠ من ١٠٠ مباع كان
+    # يُقرأ ١٠٠ مباع، فتظهر الشحنة وكأن بضاعتها كلها خرجت للعميل بينما
+    # جزء منها رجع للمخزن. المرتجع غير الفعّال (معكوس القيد) لا يُخصم.
+    returned_quantity = sum(
+        (
+            line.quantity
+            for sale in posted
+            for ret in sale.invoice.returns.all()
+            if ret.status == SalesReturn.Status.POSTED and journal_entry_is_effective(ret.journal_entry)
+            for line in ret.lines.all()
+        ),
+        Decimal("0"),
+    )
+    sold_quantity = (
+        sum((line.quantity for sale in posted for line in sale.lines.all()), Decimal("0")) - returned_quantity
+    )
     reserved_quantity = sum(
         (
             line.quantity

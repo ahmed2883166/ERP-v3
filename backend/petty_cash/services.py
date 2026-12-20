@@ -566,6 +566,26 @@ def settle_fund(
         funding_date = locked.created_at.date()
     if settlement_date < funding_date:
         raise ValidationError(f"تاريخ التسوية ({settlement_date}) أقدم من تاريخ تمويل الصندوق ({funding_date}).")
+    # المبلغ المعتمد سقفٌ في كل تاريخ: ما يلزم لإعادة التعبئة يُحسب على رصيد
+    # تاريخ التسوية لا على رصيد اليوم. تسوية مؤرخة قبل مصروفات لاحقة كانت
+    # تُحسب على رصيد اليوم (بعد خصم تلك المصروفات) فترفع رصيد ذلك التاريخ
+    # فوق المبلغ المعتمد — سقف الصندوق يُكسر بأثر رجعي بلا أي رفض.
+    balance_on_date = locked.balance_as_of(settlement_date)
+    needed_on_date = max(ZERO, locked.approved_amount - balance_on_date)
+    if needed_on_date <= 0:
+        raise ValidationError(
+            f"الصندوق ممتلئ بالفعل بتاريخ {settlement_date} (رصيده حينها {balance_on_date} من المعتمد "
+            f"{locked.approved_amount}) — لا شيء يُعاد تعبئته في هذا التاريخ."
+        )
+    if replenishment_amount is None and amount > needed_on_date:
+        # المبلغ الافتراضي محسوب على رصيد اليوم؛ يُقصّ إلى ما يلزم في تاريخ
+        # التسوية نفسه فلا تتجاوز إعادة التعبئة الرجعية السقف.
+        amount = needed_on_date
+    if amount > needed_on_date:
+        raise ValidationError(
+            f"إعادة التعبئة ({amount}) بتاريخ {settlement_date} تتجاوز ما يلزم لإعادة الصندوق إلى المبلغ "
+            f"المعتمد حينها ({needed_on_date}) — الرصيد في ذلك التاريخ {balance_on_date}."
+        )
     txn = post_treasury_transaction(
         company=locked.company,
         treasury_account=treasury_account,
@@ -671,6 +691,16 @@ def count_fund(fund, *, counted_amount, count_date=None, notes="", created_by=No
     # المقارنة. بلا تاريخ: المتوقع هو الرصيد الحالي كله.
     expected = locked.balance_as_of(count_date) if explicit_date else locked.current_balance
     difference = counted - expected
+    # عجز الجرد يُرحَّل بتاريخ الجرد، فجرد مؤرخ قبل حركات لاحقة يخصم عجزه من
+    # الرصيد اليوم أيضًا: العجز الأكبر من الرصيد الحالي يعني أن حركات لاحقة
+    # صرفت نقدًا عدّه الجرد ناقصًا أصلًا، فيصير 1020 دائنًا بلا نقد يقابله
+    # (والرصيد السالب كان يُرفض عند الصرف والإغلاق، فلا يُقبل من الجرد).
+    if difference < 0 and locked.current_balance + difference < 0:
+        raise ValidationError(
+            f"عجز الجرد ({-difference}) بتاريخ {count_date} أكبر من رصيد الصندوق الحالي "
+            f"({locked.current_balance}) — حركات لاحقة صرفت من نقد عدّه هذا الجرد ناقصًا؛ "
+            "صحّح حركات ما بعد تاريخ الجرد أو اردد النقد ثم أعد الجرد."
+        )
     # المستند أولًا ثم قيده: source_id يشير للجرد نفسه (كان يشير
     # للصندوق)، والقيد يُرحَّل على فرع الصندوق.
     count = PettyCashCount.objects.create(
@@ -828,7 +858,7 @@ def close_fund(fund, *, treasury_account=None, created_by=None, branch=None) -> 
     if remaining > 0:
         _validate_treasury_account(locked.company, treasury_account)
         _assert_treasury_on_fund_branch(locked, treasury_account)
-        post_treasury_transaction(
+        closing_txn = post_treasury_transaction(
             company=locked.company,
             treasury_account=treasury_account,
             kind=TreasuryTransaction.Kind.RECEIPT,
@@ -837,7 +867,13 @@ def close_fund(fund, *, treasury_account=None, created_by=None, branch=None) -> 
             description=f"ردّ متبقي صندوق نثريات {locked.name} عند الإغلاق",
             counterpart_account=_petty_cash_account(locked.company),
             created_by=created_by,
+            journal_source_type="petty_cash_fund_close",
+            journal_source_id=str(locked.pk),
         )
+        # الحركة مربوطة بالصندوق: عكسها من شاشة الخزينة كان يردّ 1020 مدينًا
+        # والصندوق مغلق برصيد صفر، فينفصل الحساب عن صندوقه بلا مسار. الربط
+        # يجعل حارس المستندات يرفض عكسها ويوجّه لشاشة النثريات.
+        locked.closing_transaction = closing_txn
         # المتبقي عاد للخزينة: سجّله كفرق جرد سالب حتى يظل رصيد
         # الصندوق المحسوب صفرًا بعد الإغلاق (ومطابقًا لـ 1020).
         PettyCashCount.objects.create(
@@ -853,7 +889,7 @@ def close_fund(fund, *, treasury_account=None, created_by=None, branch=None) -> 
             created_by=created_by,
         )
     locked.status = PettyCashFund.Status.CLOSED
-    locked.save(update_fields=["status"])
+    locked.save(update_fields=["status", "closing_transaction"])
     log_action(
         user=created_by,
         company=locked.company,
@@ -864,3 +900,51 @@ def close_fund(fund, *, treasury_account=None, created_by=None, branch=None) -> 
         details={"returned": str(remaining)},
     )
     return locked
+
+
+def petty_cash_ledger_summary(company) -> dict:
+    """ملخص صناديق النثريات مقابل حساب 1020 في الدليل (بند ٢٢٨).
+
+    أرصدة الصناديق تُحسب من مستنداتها (تمويل − مصروف + فروق)، ورصيد 1020
+    يُقرأ من القيود الفعّالة. بلا هذا الملخص كان الفرق بين الاثنين لا
+    يظهر في أي تقرير: صندوق رصيده 5,000 و1020 فيه 7,000 يمرّ صامتًا.
+    الفرق يُعرض كما هو ولا يُخفى.
+    """
+    from django.db.models import Sum
+
+    from accounting.models import ChartOfAccount
+    from accounting.services import effective_journal_lines
+
+    funds = PettyCashFund.objects.filter(company=company).select_related("custodian").order_by("code", "pk")
+    rows = []
+    total = ZERO
+    for fund in funds:
+        balance = fund.current_balance
+        total += balance
+        rows.append(
+            {
+                "fund": fund.pk,
+                "code": fund.code,
+                "name": fund.name,
+                "custodian": fund.custodian_id,
+                "custodian_name": fund.custodian.full_name_ar,
+                "status": fund.status,
+                "approved_amount": str(_money(fund.approved_amount)),
+                "balance": str(balance),
+            }
+        )
+    account = ChartOfAccount.objects.filter(company=company, code=PETTY_CASH_ACCOUNT_CODE).first()
+    gl_balance = ZERO
+    if account is not None:
+        agg = (
+            effective_journal_lines(company).filter(account=account).aggregate(debit=Sum("debit"), credit=Sum("credit"))
+        )
+        gl_balance = (agg["debit"] or ZERO) - (agg["credit"] or ZERO)
+    return {
+        "funds": rows,
+        "funds_total": str(total),
+        "gl_account_code": PETTY_CASH_ACCOUNT_CODE,
+        "gl_balance": str(gl_balance),
+        "difference": str(total - gl_balance),
+        "reconciled": total == gl_balance,
+    }

@@ -137,6 +137,28 @@ def _date_is_in_open_period(company, day) -> bool:
     return all(not period.is_closed and not period.fiscal_year.is_closed for period in periods)
 
 
+def _first_open_date_after(company, day):
+    """أول يوم في أول فترة مفتوحة تبدأ في ``day`` أو بعده — أو None.
+
+    يُستخدم لترحيل تصحيح شهر مقفل (قسط عُكس بعد نهاية شهره) في فترة
+    مفتوحة لاحقة بدل تركه معلقًا بلا مخرج.
+    """
+    candidates = (
+        Period.objects.filter(
+            fiscal_year__company=company,
+            is_closed=False,
+            fiscal_year__is_closed=False,
+            start_date__gte=day,
+        )
+        .order_by("start_date", "id")
+        .values_list("start_date", flat=True)
+    )
+    for candidate in candidates:
+        if _date_is_in_open_period(company, candidate):
+            return candidate
+    return None
+
+
 def _reversal_entry_date(entry, reversal_date=None, entry_date=None):
     """تاريخ قيد عكس استحقاق/استهلاك وفق سياسة الفترات المقفلة.
 
@@ -693,10 +715,21 @@ def amortize_prepayment(prepayment, year, month, *, created_by=None, branch=None
     # بصمت داخل فترة مقفلة (M-004)؛ الآن يُرفض برسالة واضحة، ويُتخطّى في
     # التشغيل الجماعي بدل إسقاط الدفعة.
     if not _date_is_in_open_period(locked.company, period_end):
-        raise ValidationError(
-            f"شهر {year}-{month:02d} يقع في فترة محاسبية مقفلة (أو سنة مقفلة) — "
-            "لا يُرحَّل استهلاك مصروف مقدم داخل فترة مقفلة. افتح الفترة أو استهلكه في فترة مفتوحة."
-        )
+        # استثناء واحد: قسط الشهر نفسه عُكس بعد نهاية شهره (تصحيح وقع في
+        # فترة لاحقة مفتوحة). إعادة ترحيله في شهره المقفل مستحيلة، وتركه
+        # بلا مسار كان يُبقي مبلغه معلقًا على حساب المصروف المقدم (1300)
+        # بلا مخرج ويُبقي المقدم نشطًا للأبد (بند ٢٥) — يُرحَّل في أول
+        # فترة مفتوحة لاحقة بتأريخها.
+        reversed_after_month_end = Amortization.objects.filter(
+            prepayment=locked, year=year, month=month, status=Amortization.Status.REVERSED
+        ).exists()
+        recovery_date = _first_open_date_after(locked.company, period_end) if reversed_after_month_end else None
+        if recovery_date is None:
+            raise ValidationError(
+                f"شهر {year}-{month:02d} يقع في فترة محاسبية مقفلة (أو سنة مقفلة) — "
+                "لا يُرحَّل استهلاك مصروف مقدم داخل فترة مقفلة. افتح الفترة أو استهلكه في فترة مفتوحة."
+            )
+        period_end = recovery_date
     journal = post_journal(
         company=locked.company,
         entry_date=period_end,
@@ -847,16 +880,24 @@ def due_prepayment_amortization(company, up_to):
     )
     for prep in prepayments:
         posted = set()
+        posted_only = set()
+        recovery = {}
         for a in prep.amortizations.all():
             if a.status == Amortization.Status.POSTED:
                 posted.add((a.year, a.month))
+                posted_only.add((a.year, a.month))
             elif a.status == Amortization.Status.REVERSED and a.journal_entry_id is not None:
                 reversed_on = reversed_entry_dates.get(a.journal_entry_id)
                 month_end = _month_end(a.year, a.month)
                 if reversed_on is not None and reversed_on >= month_end:
                     # عُكس بعد نهاية شهره: التصحيح وقع في فترة لاحقة، فلا
                     # يُطالب إقفال سنةٍ لاحقة بترحيل قسط شهر مقفل بلا مخرج.
+                    # لكنه يبقى **مبلغًا مستحق الاستهلاك** يُرحَّل في أول فترة
+                    # مفتوحة (بند ٢٥): بلا إظهاره يبقى رصيده معلقًا على 1300.
                     posted.add((a.year, a.month))
+                    recovery[(a.year, a.month)] = a.amount
+        for key in posted_only:
+            recovery.pop(key, None)
         due = []
         for index in range(prep.months):
             first = prep.month_at_index(index)
@@ -872,15 +913,19 @@ def due_prepayment_amortization(company, up_to):
                 if amount <= 0:
                     continue
                 due.append((month_end, amount))
-        if due:
+        if due or recovery:
             rows.append(
                 {
                     "prepayment_id": prep.pk,
                     "description": prep.description,
                     "months": len(due),
                     "amount": sum((amount for _day, amount in due), ZERO),
-                    "first_due_date": due[0][0],
-                    "last_due_date": due[-1][0],
+                    "first_due_date": due[0][0] if due else None,
+                    "last_due_date": due[-1][0] if due else None,
+                    # أقساط شهرها مقفل لكنها عُكست بعد نهايته: تُرحَّل في أول
+                    # فترة مفتوحة — تُعرض هنا حتى لا يبقى مبلغها معلقًا بلا مسار.
+                    "recovery_months": len(recovery),
+                    "recovery_amount": sum(recovery.values(), ZERO),
                 }
             )
     return rows

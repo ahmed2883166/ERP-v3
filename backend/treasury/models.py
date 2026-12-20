@@ -29,6 +29,15 @@ class TreasuryAccount(models.Model):
         related_name="treasury_accounts",
     )
     opening_balance = models.DecimalField("الرصيد الافتتاحي", max_digits=15, decimal_places=2, default=Decimal("0"))
+    # الرصيد الافتتاحي بالعملة الأجنبية وسعر صرفه (بند ٤٩): بلا هذين
+    # الحقلين كان الافتتاحي يُرحَّل كأنه عملة الشركة ويخرج من إعادة
+    # التقييم، فيبقى فرق العملة عليه بلا حساب أبدًا.
+    opening_amount_fc = models.DecimalField(
+        "الرصيد الافتتاحي بالعملة الأجنبية", max_digits=15, decimal_places=2, null=True, blank=True
+    )
+    opening_rate = models.DecimalField(
+        "سعر صرف الرصيد الافتتاحي", max_digits=14, decimal_places=6, null=True, blank=True
+    )
     current_balance = models.DecimalField("الرصيد الحالي", max_digits=15, decimal_places=2, default=Decimal("0"))
     # عملة الحساب: فارغة = عملة الشركة الأساسية. الرصيد الحالي
     # بالعملة الأساسية دائمًا؛ العملة للعرض ولإعادة التقييم.

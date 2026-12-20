@@ -43,6 +43,7 @@ from .services import (
     preview_treasury_fx,
     create_treasury_fx,
     reverse_treasury_fx,
+    settle_closed_fx_position,
     unrealized_fx_summary,
     reverse_treasury_transfer,
     treasury_reconciliation,
@@ -130,7 +131,31 @@ class TreasuryAccountViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
         "unlinked": ("treasury", "view"),
         "adopt": ("treasury", "create"),
         "transfer_destinations": ("treasury", "post"),
+        "settle_closed_fx": ("treasury", "post"),
     }
+
+    @action(detail=True, methods=["post"], url_path="settle-closed-fx")
+    def settle_closed_fx(self, request, pk=None):
+        """TRE-2 (٢): تسوية بقية مركز أجنبي أُغلق — بسبب مكتوب، وبمعاينة اختيارية."""
+        company = self.get_company()
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        account = self.get_object()
+        reason = request.data.get("reason") or ""
+        as_of = request.data.get("as_of") or request.data.get("date")
+        preview = str(request.data.get("preview", "")).lower() in ("1", "true", "yes")
+        try:
+            result = settle_closed_fx_position(
+                company,
+                account,
+                reason=reason,
+                as_of=as_of,
+                user=request.user,
+                dry_run=preview,
+            )
+        except (ValueError, TypeError) as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(result, status=status.HTTP_200_OK if preview else status.HTTP_201_CREATED)
 
     @action(detail=False, methods=["get"], url_path="transfer-destinations")
     def transfer_destinations(self, request):

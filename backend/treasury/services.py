@@ -1926,6 +1926,15 @@ def unrealized_fx_summary(company, as_of, rate_by_currency=None, branch=None):
             [doc.treasury_transaction.journal_entry_id for doc in docs if doc.treasury_transaction_id]
             + [row.entry_id for row in prior_adjustments]
         )
+        # TRE-2 (٢): مركز سُوّي بقيد صريح لا يُعلَّم مرة أخرى — صفّ التسوية
+        # يغيّر book_value فيبقى unrevalued_base ظاهرًا بعدها، والعلم كان
+        # سيطلب تسوية ثانية أبدًا.
+        settled = TreasuryFxRevaluationAdjustment.objects.filter(
+            treasury_account=account,
+            entry__source_type="fx_settlement",
+            entry__status=JournalEntry.Status.POSTED,
+            entry__reversal_of__isnull=True,
+        ).exists()
         fc_balance = Decimal("0")
         book_value = Decimal("0")
         for doc in docs:
@@ -1989,6 +1998,10 @@ def unrealized_fx_summary(company, as_of, rate_by_currency=None, branch=None):
                 "difference": str(difference),
                 "ledger_balance": str(ledger_balance),
                 "unrevalued_base": str(unrevalued_base),
+                # TRE-2 (٢): مركز أُغلق (صفر أجنبي) وبقيت قيمة في الأستاذ
+                # لا تدخل طرفي المقارنة. إعادة التقييم تقفل book_value
+                # وحدها؛ هذا العلم يقول للمستخدم إن هناك ما يُسوّى صريحًا.
+                "needs_settlement": fc_balance == 0 and unrevalued_base != 0 and not settled,
             }
         )
         total += difference
@@ -2101,3 +2114,129 @@ def post_unrealized_fx(company, as_of, *, user=None, branch=None):
         details={"total_difference": summary["total_difference"], "as_of": str(as_of)},
     )
     return summary
+
+
+@transaction.atomic
+def settle_closed_fx_position(company, treasury_account, *, reason, as_of=None, user=None, dry_run=False):
+    """TRE-2 (٢): تسوية مستقلة لبقية مركز أجنبي أُغلق.
+
+    خزينة أجنبية رصيدها الأجنبي صفر (مركز أُغلق) وبين رصيد الأستاذ
+    وقيمتها الدفترية فرق: هذا الجزء لا يحمل مبلغًا أجنبيًا محفوظًا، فلا
+    تدخله إعادة التقييم في طرفي المقارنة ويبقى في الأستاذ أبدًا
+    (`unrevalued_base`). إعادة التقييم تقفل `book_value` وحدها؛ هذه
+    الدالة تقفل الجزء الآخر على فروق العملة المحققة بسبب مكتوب.
+
+    لا تُنادى تلقائيًا من إعادة التقييم: الترحيل التلقائي يغطي خطأ بيانات
+    بدل أن يظهره. إعادة التقييم تعلّم الحساب (`needs_settlement`)
+    والمستخدم يقرر.
+    """
+    reason = (reason or "").strip()
+    if not reason:
+        raise ValueError("سبب التسوية مطلوب — قيد بلا سبب لا يُراجع لاحقًا.")
+    as_of = _require_date(as_of, "تاريخ التسوية") if as_of else clock_today()
+    account = (
+        TreasuryAccount.objects.select_for_update(of=("self",))
+        .select_related("account", "currency")
+        .filter(pk=treasury_account.pk, company=company)
+        .first()
+    )
+    if account is None:
+        raise ValueError("حساب الخزينة لا يتبع الشركة.")
+    if account.currency_id is None or account.currency_id == company.currency_id:
+        raise ValueError(f"خزينة «{account.name}» بعملة الشركة الأساسية — لا مركز أجنبي يُسوّى.")
+    fc_balance, book_value = _fx_book_state(account, as_of)
+    if fc_balance != 0:
+        raise ValueError(
+            f"خزينة «{account.name}» ({account.currency.code}) مركزها لم يُغلق بعد: الرصيد الأجنبي "
+            f"{fc_balance} بتاريخ {as_of} — التسوية للمركز المقفول (صفر) وحده."
+        )
+    residual = _money(available_balance_as_of(account, as_of) - book_value)
+    if residual == 0:
+        raise ValueError(f"لا بقية تُسوّى في خزينة «{account.name}» ({account.currency.code}) بتاريخ {as_of}.")
+    amount = abs(residual)
+    # صفّ التعديل يغيّر book_value بالمقدار نفسه، فيبقى `unrevalued_base`
+    # ظاهرًا بعد التسوية — ولهذا التسوية تُحرس بقيد سابق لا بالبقية وحدها:
+    # بلا الحارس كان تشغيل ثانٍ يرحّل قيدًا ثانيًا للبقية نفسها.
+    from .models import TreasuryFxRevaluationAdjustment
+
+    previous = (
+        TreasuryFxRevaluationAdjustment.objects.filter(
+            treasury_account=account,
+            entry__company=company,
+            entry__source_type="fx_settlement",
+            entry__status=JournalEntry.Status.POSTED,
+            entry__reversal_of__isnull=True,
+        )
+        .select_related("entry")
+        .order_by("-pk")
+        .first()
+    )
+    if previous is not None and not dry_run:
+        raise ValueError(
+            f"مركز خزينة «{account.name}» ({account.currency.code}) سُوّي بالفعل في القيد "
+            f"{previous.entry.number} — اعكس القيد ثم أعد التسوية، وإلا تكررت البقية مرتين."
+        )
+    # المركز أُغلق فالفرق محقق: يُقيَّد على أرباح/خسائر فروق العملة المحققة.
+    # رصيد أستاذ أقل من الدفتري (بقية سالبة) يعني قيمة ناقصة تُضاف: مدين
+    # الخزينة / دائن الأرباح. وأكثر منه يعني قيمة زائدة تُشطب: مدين الخسائر.
+    field = "realized_fx_gain_account" if residual < 0 else "realized_fx_loss_account"
+    from accounting.services import linked_account
+
+    fx_account = linked_account(company, field)
+    lines = [
+        {
+            "account": account.account,
+            "debit": amount if residual < 0 else Decimal("0"),
+            "credit": Decimal("0") if residual < 0 else amount,
+        },
+        {
+            "account": fx_account,
+            "debit": Decimal("0") if residual < 0 else amount,
+            "credit": amount if residual < 0 else Decimal("0"),
+        },
+    ]
+    result = {
+        "treasury_account_id": account.pk,
+        "treasury_account": account.name,
+        "currency": account.currency.code,
+        "as_of": str(as_of),
+        "unrevalued_base": str(residual),
+        "amount": str(amount),
+        "realized_fx_account": fx_account.code,
+        "reason": reason,
+    }
+    if dry_run:
+        return {**result, "posted": False}
+    entry = post_journal(
+        company=company,
+        entry_date=as_of,
+        description=(f"تسوية مركز أجنبي مقفول — {account.name} ({account.currency.code}) {amount}: {reason}"),
+        lines=lines,
+        source_type="fx_settlement",
+        created_by=user,
+        branch=account.branch,
+    )
+    # الرصيد التشغيلي يتحرك مع الدليل مثل إعادة التقييم: قيد على حساب
+    # الخزينة وحده كان يترك شاشة المطابقة على فرق دائم لا يُغلق.
+    account.current_balance -= residual
+    account.save(update_fields=["current_balance"])
+    # صفّ التعديل هو مصدر `available_balance_as_of` التاريخي: بلا كتابته
+    # يتحرك الرصيد التشغيلي وحده ويبقى «المتاح حتى تاريخ» قبل التسوية
+    # غلطًا بمقدار البقية. نفس ما يفعله post_unrealized_fx.
+    TreasuryFxRevaluationAdjustment.objects.create(entry=entry, treasury_account=account, amount=-residual)
+    log_action(
+        user=user,
+        company=company,
+        action="post",
+        resource_type="treasury_fx_settlement",
+        object_id=entry.pk,
+        label=f"تسوية مركز أجنبي مقفول — {account.name}",
+        details={
+            "treasury_account_id": account.pk,
+            "currency": account.currency.code,
+            "unrevalued_base": str(residual),
+            "reason": reason,
+            "as_of": str(as_of),
+        },
+    )
+    return {**result, "posted": True, "journal_entry_id": entry.pk, "journal_entry": entry.number}

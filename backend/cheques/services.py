@@ -467,6 +467,9 @@ def create_cheque(
     # بند 44: الشيك الصادر المؤجل يُرحَّل عند الإصدار (مفتاح الشركة
     # post_dated_cheques_enabled، مطفّي افتراضيًا فلا أثر رجعي).
     post_dated.post_issue(cheque, user=created_by, branch=branch)
+    # بند ٣٢: الشيك الوارد المؤجل يُرحّل عند الاستلام (مدين أوراق قبض /
+    # دائن العميل) بنفس مفتاح الشركة.
+    post_dated.post_receipt(cheque, user=created_by, branch=branch)
     log_action(
         user=created_by,
         company=company,
@@ -854,24 +857,61 @@ def clear_cheque(
     # لا تحصيل/صرف قبل إصدار الشيك أصلًا.
     if clear_date < cheque.issue_date:
         raise ValueError(f"تاريخ التحصيل/الصرف ({clear_date}) يسبق تاريخ إصدار الشيك ({cheque.issue_date}).")
-    if cheque.kind == Cheque.Kind.RECEIVED:
-        from retail.services import create_customer_receipt
-
-        receipt = create_customer_receipt(
+    # بند ٣٢: الشيك الوارد المؤجل ليس له إيصال عميل، فالتوزيع الذي عدّله
+    # المستخدم في شاشة التحصيل يعيش على خطة الشيك ويُحسب منه في الأعمار.
+    # بلا هذا الفحص كان التوزيع يُحفظ في الخطة ويُتجاهل في القيد بلا رسالة.
+    if cheque.kind == Cheque.Kind.RECEIVED and cheque.post_dated_receipt_entry_id and allocations:
+        _validate_plan_rows(
             company=cheque.company,
-            branch=branch,
+            kind=cheque.kind,
             customer=cheque.customer,
-            treasury_account=account,
+            supplier=cheque.supplier,
+            branch=branch,
+            plan=[
+                {
+                    "invoice_id": _invoice_id(
+                        row.get("invoice") if row.get("invoice") is not None else row.get("invoice_id")
+                    ),
+                    "amount": Decimal(str(row.get("amount") or "0")),
+                }
+                for row in allocations
+            ],
             amount=cheque.amount,
-            receipt_date=clear_date,
-            notes=f"تحصيل شيك رقم {cheque.cheque_number} — {cheque.bank_name}",
-            allocations=allocations,
-            created_by=user,
-            confirm_negative_treasury=confirm_negative_treasury,
-            manual_allocations=manual_allocations,
         )
-        cheque.clearance_receipt_id = receipt.pk
-        cheque.journal_entry = receipt.treasury_transaction.journal_entry
+    if cheque.kind == Cheque.Kind.RECEIVED:
+        # بند ٣٢: الشيك الوارد المؤجل سُدّدت ذمته عند الاستلام، فتحصيله
+        # يقفل «أوراق قبض» وحده: مدين البنك / دائن أوراق قبض — لا إيصال
+        # عميل ثانٍ يُدين 1100 مرتين.
+        receipt_interim = post_dated.post_receipt_clearance(
+            cheque,
+            user=user,
+            treasury_account=account,
+            clear_date=clear_date,
+            confirm_negative_treasury=confirm_negative_treasury,
+            branch=branch,
+        )
+        if receipt_interim is not None:
+            cheque.journal_entry = receipt_interim.journal_entry
+            receipt = None
+        else:
+            from retail.services import create_customer_receipt
+
+            receipt = create_customer_receipt(
+                company=cheque.company,
+                branch=branch,
+                customer=cheque.customer,
+                treasury_account=account,
+                amount=cheque.amount,
+                receipt_date=clear_date,
+                notes=f"تحصيل شيك رقم {cheque.cheque_number} — {cheque.bank_name}",
+                allocations=allocations,
+                created_by=user,
+                confirm_negative_treasury=confirm_negative_treasury,
+                manual_allocations=manual_allocations,
+            )
+        if receipt is not None:
+            cheque.clearance_receipt_id = receipt.pk
+            cheque.journal_entry = receipt.treasury_transaction.journal_entry
     else:
         # الشيك المؤجل سُدّد عند الإصدار (مدين 2000 / دائن 2105)، فتحصيله
         # يُقفل الوسيط وحده: مدين 2105 / دائن البنك — لا دفعة مورد ثانية
@@ -1061,7 +1101,11 @@ def bounce_cheque(cheque, *, user=None, active_branch=None, reason="", bounce_da
         # 2105). ارتداده قبل الصرف كان يُعلّمه مرتدًا ويترك قيد الإصدار
         # قائمًا، فيبقى 2000 مدينًا و2105 دائنًا على التزام سُدِّد مرتين
         # عند الاستبدال. محو أثر الإصدار هنا كالإلغاء تمامًا.
-        if cheque.post_dated_issue_payment_id or cheque.post_dated_interim_entry_id:
+        if (
+            cheque.post_dated_issue_payment_id
+            or cheque.post_dated_receipt_entry_id
+            or cheque.post_dated_interim_entry_id
+        ):
             post_dated.undo_issue(cheque, user=user)
         cheque.status = Cheque.Status.BOUNCED
         cheque.bounced_at = timezone.now()
@@ -1127,7 +1171,11 @@ def bounce_cheque(cheque, *, user=None, active_branch=None, reason="", bounce_da
         raise ValueError("تعذّر عكس مستند الشيك — راجع سجل التدقيق.")
     # الشيك المؤجل: عكس التصفية وحده يترك 2105 دائنًا بقيد الإصدار،
     # فمحو أثر الإصدار واجب — وإلا بقيت ذمة المورد مسدَّدة على شيك ارتد.
-    if cheque.post_dated_issue_payment_id:
+    if (
+        cheque.post_dated_issue_payment_id
+        or cheque.post_dated_receipt_entry_id
+        or cheque.post_dated_interim_entry_id
+    ):
         post_dated.undo_issue(cheque, user=user)
     cheque.reversal_entry = reversal
     cheque.save(update_fields=["reversal_entry"])
@@ -1239,7 +1287,11 @@ def reverse_cheque_clearance(
         raise ValueError("تعذّر عكس مستند الشيك — راجع سجل التدقيق.")
     # تصحيح تحصيل شيك مؤجل: يُردّ أثر الإصدار كذلك، وإلا بقيت ذمة المورد
     # مسدَّدة و2105 دائنًا على شيك عاد لحالة ما قبل التحصيل.
-    if cheque.post_dated_issue_payment_id:
+    if (
+        cheque.post_dated_issue_payment_id
+        or cheque.post_dated_receipt_entry_id
+        or cheque.post_dated_interim_entry_id
+    ):
         post_dated.undo_issue(cheque, user=user)
     # العكس العام لم يعد يلمس حالة الشيك (cheque_bounce=False)، فلم يبقَ
     # إلا ربط قيد العكس؛ الحالة المطلوبة كُتبت قبل العكس.
@@ -1320,7 +1372,11 @@ def cancel_cheque(cheque, *, user=None, active_branch=None, reason="", cancel_da
             raise ValueError("تاريخ الإلغاء غير صحيح.")
     # شيك مؤجل أُلغي قبل التحصيل: قيد الإصدار يُعكس كاملًا (ذمة المورد
     # ترجع، والوسيط يُقفل) — الشيك لم يُصرف فلا يبقى له أثر.
-    if cheque.post_dated_issue_payment_id:
+    if (
+        cheque.post_dated_issue_payment_id
+        or cheque.post_dated_receipt_entry_id
+        or cheque.post_dated_interim_entry_id
+    ):
         post_dated.undo_issue(cheque, user=user)
     cheque.status = Cheque.Status.CANCELLED
     cheque.cancel_reason = reason[:255]

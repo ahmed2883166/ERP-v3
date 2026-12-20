@@ -144,6 +144,14 @@ class Cheque(models.Model):
         null=True,
         blank=True,
     )
+    post_dated_receipt_entry = models.ForeignKey(
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="قيد استلام الشيك الوارد المؤجل",
+        related_name="post_dated_received_cheques",
+    )
     post_dated_interim_entry = models.ForeignKey(
         "accounting.JournalEntry",
         on_delete=models.PROTECT,

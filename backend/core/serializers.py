@@ -344,6 +344,9 @@ class CompanySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
             "prevent_self_approval",
             "sales_invoice_approval_required",
             "manual_journal_approval_threshold",
+            # بند ٣٢: مفتاح ترحيل الشيكات المؤجلة يُرجَع في إعدادات
+            # الشركة حتى تعرضه الشاشة (الواجهة لدى وكيل آخر).
+            "post_dated_cheques_enabled",
             "default_cost_method",
             "require_cost_center_on_expense",
             "block_over_budget_expense",

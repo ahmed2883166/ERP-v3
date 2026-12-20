@@ -107,6 +107,7 @@ from .services import (
     reverse_owner_claim_settlement,
     reverse_owner_settlement,
     reverse_trip_expense,
+    reverse_waybill_delivery,
     transition_waybill,
     trip_expense_default_account,
     trip_profitability_report,
@@ -402,6 +403,7 @@ class WaybillViewSet(DocumentHistoryMixin, AuditLogMixin, CompanyScopedMixin, Br
         "start_transit": EDIT,
         "deliver": POST,
         "cancel": EDIT,
+        "reverse_delivery": EDIT,
         "create_invoice": POST,
         "release_invoice": POST,
         "history": READ,
@@ -521,6 +523,20 @@ class WaybillViewSet(DocumentHistoryMixin, AuditLogMixin, CompanyScopedMixin, Br
         return self._response(
             transition_waybill(
                 self.get_object().pk, Waybill.Status.CANCELLED, company=self.get_company(), actor=request.user
+            )
+        )
+
+    @action(detail=True, methods=["post"], url_path="reverse-delivery")
+    @_err
+    def reverse_delivery(self, request, pk=None):
+        """T-04: عكس تسليم بوليصة سُلّمت بالخطأ — يعكس قيود التسليم ويعيدها «في الطريق»."""
+        return self._response(
+            reverse_waybill_delivery(
+                self.get_object().pk,
+                company=self.get_company(),
+                actor=request.user,
+                reason=request.data.get("reason"),
+                entry_date=_date(request.data.get("entry_date"), "entry_date"),
             )
         )
 

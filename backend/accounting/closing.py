@@ -505,6 +505,59 @@ def pre_close_check(company, fiscal_year):
         _depreciation_label,
     )
 
+    # بوالص نقل لم تُسلَّم بعد وتاريخها داخل السنة (T-03): تسليمها بعد
+    # الإقفال يرفضه حارس الفترة المقفلة، فتبقى شحنة منفذة بلا إيراد في
+    # سنتها. البوليصة بلا تاريخ استلام تُنسب لسنة إنشائها.
+    from logistics.models import InsuranceRelease, Waybill
+
+    open_waybills = list(
+        Waybill.objects.filter(
+            Q(pickup_date__gte=start, pickup_date__lte=end)
+            | Q(pickup_date__isnull=True, created_at__date__gte=start, created_at__date__lte=end)
+        )
+        .exclude(
+            status__in=(
+                Waybill.Status.DELIVERED,
+                Waybill.Status.INVOICED,
+                Waybill.Status.SETTLED,
+                Waybill.Status.CANCELLED,
+            )
+        )
+        .order_by("pickup_date", "id")
+    )
+    _block(
+        "logistics_waybills_open",
+        "بوالص نقل لم تُسلَّم بعد داخل السنة — سلّمها أو ألغِها قبل الإقفال",
+        "/logistics/waybills",
+        open_waybills,
+        lambda w: {
+            "label": w.number or str(w.pk),
+            "date": str(w.pickup_date or w.created_at.date()),
+            "detail": f"{w.get_status_display()} — {w.client_price}",
+        },
+        hint="التسليم بعد الإقفال مرفوض في فترة مقفلة، فتُفقد إيرادات السنة.",
+    )
+    # مسودات صرف تأمين داخل السنة: ترحيلها بعد الإقفال مرفوض.
+    draft_releases = list(
+        InsuranceRelease.objects.filter(
+            company=company,
+            status=InsuranceRelease.Status.DRAFT,
+            release_date__gte=start,
+            release_date__lte=end,
+        ).order_by("release_date", "id")
+    )
+    _block(
+        "logistics_insurance_draft",
+        "مسودات صرف تأمين داخل السنة — رحّلها أو احذفها قبل الإقفال",
+        "/logistics/insurance-releases",
+        draft_releases,
+        lambda r: {
+            "label": f"صرف تأمين #{r.pk} — {r.owner.name}",
+            "date": str(r.release_date),
+            "detail": f"مسودة — {r.amount}",
+        },
+    )
+
     # أقساط استهلاك مصروفات مقدمة مستحقة حتى نهاية السنة لم تُرحَّل
     # (كتأمين أو إيجار سنة لم تُستهلك أقساطه): إقفال السنة قبلها
     # يرفض ترحيلها بعدها في الفترة المقفلة فيقلّ المصروف ويزيد

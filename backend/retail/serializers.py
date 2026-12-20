@@ -1045,6 +1045,24 @@ class SalesInvoiceSerializer(
         # تُبقي النسبة قابلة للضبط قبل الترحيل، لكن داخل المدى المعقول).
         if wht_rate is not None and (Decimal(str(wht_rate or "0")) < 0 or Decimal(str(wht_rate or "0")) > 100):
             raise serializers.ValidationError({"wht_rate": "نسبة خصم المنبع بين 0 و 100."})
+        # نفس حارس الموديل، لكن بمفتاح الحقل حتى تعرض الشاشة الخطأ على
+        # حساب الخزينة نفسه بدل خطأ عام.
+        account = attrs.get("treasury_account", getattr(self.instance, "treasury_account", None))
+        if account is not None and payment_method in (
+            SalesInvoice.PaymentMethod.CASH,
+            SalesInvoice.PaymentMethod.BANK,
+        ):
+            from treasury.models import TreasuryAccount
+
+            kind = getattr(account, "kind", None)
+            if payment_method == SalesInvoice.PaymentMethod.CASH and kind != TreasuryAccount.Kind.CASH:
+                raise serializers.ValidationError(
+                    {"treasury_account": "الفاتورة النقدية تحتاج حساب خزينة نقديًا (صندوق)، لا حسابًا بنكيًا."}
+                )
+            if payment_method == SalesInvoice.PaymentMethod.BANK and kind == TreasuryAccount.Kind.CASH:
+                raise serializers.ValidationError(
+                    {"treasury_account": "الفاتورة البنكية تحتاج حساب خزينة بنكيًا، لا صندوقًا نقديًا."}
+                )
         if payment_method != SalesInvoice.PaymentMethod.CREDIT and Decimal(str(wht_rate or "0")) > 0:
             raise serializers.ValidationError(
                 {"wht_rate": "خصم المنبع للفاتورة الآجلة فقط — لا يُحسب في فاتورة نقدي/بنك/مختلط."}

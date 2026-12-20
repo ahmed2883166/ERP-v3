@@ -36,7 +36,10 @@ from .models import ChartOfAccount, JournalEntry
 from .services import post_journal
 
 # حسابات مغطاة بتدفقات أخرى — ممنوعة في القيد الافتتاحي العام.
-EXCLUDED_OPENING_CODES = {"1100", "2000", "1000", "1010"}
+# 1120 (ذمم شركات التأمين) مستبعد كذلك (MED-M5): حساب رقابي لا يُقيَّد
+# بلا مستند فرعي، ورصيده الافتتاحي يُدخل من «ذمم التأمين الافتتاحية»
+# مربوطًا بمريض وشركة تأمين، وإلا صارت الذمة يتيمة لا تُحصَّل.
+EXCLUDED_OPENING_CODES = {"1100", "2000", "1000", "1010", "1120"}
 # حسابات رقابية لها دفتر فرعي بمستنداته (صندوق النثريات ١٠٢٠، العهد
 # ١١٦٠): رصيدها الافتتاحي يُدخل من صندوقه/عهدته، وإدخاله هنا يترك
 # الفرق معلقًا في حساب الرقابة بلا مستند يبرره كل السنوات.
@@ -198,7 +201,7 @@ def post_opening_entry(company, lines, entry_date, user=None, branch=None) -> Jo
         if account.code in EXCLUDED_OPENING_CODES:
             raise ValueError(
                 f"الحساب {account.code} ({account.name_ar}) مغطى بتدفق "
-                "افتتاحي آخر (عميل/مورّد/خزينة) — لا يُدخل في القيد "
+                "افتتاحي آخر (عميل/مورّد/خزينة/ذمم تأمين) — لا يُدخل في القيد "
                 "الافتتاحي العام حتى لا يُرحَّل مرتين."
             )
         if account.kind in (ChartOfAccount.Kind.REVENUE, ChartOfAccount.Kind.EXPENSE):

@@ -5376,7 +5376,14 @@ def create_customer_receipt(
     # الجزء غير الموزَّع (توزيع يدوي) يصير دفعة مقدمة مستندية لا رقمًا قاعدًا.
     allocated_total = sum((alloc for _inv, alloc, _fx in checked_allocations), Decimal("0"))
     unallocated = amount - allocated_total
-    if manual_allocations and unallocated > 0:
+    # الجزء غير الموزَّع يصير دفعة مقدمة مستندية في حالتين: توزيع يدوي
+    # تركه المستخدم بلا فواتير، أو إيصال بلا أي فاتورة مفتوحة على العميل
+    # (الشاشة ترسل manual_allocations=false حين لا تجد فاتورة تختارها).
+    # الحالة الثانية كانت تسجّل المبلغ دائنًا على 1100 بلا مستند: العميل
+    # يظهر مدينًا وهو دافع، ولا دفعة مقدمة تُخصم على أول فاتورة.
+    # إيصال بتوزيع تلقائي (FIFO) على فواتير قائمة لا يُنشئ دفعة مقدمة،
+    # وإلا صار المبلغ مخصومًا مرتين: مرة بالعرض FIFO ومرة بالاستهلاك.
+    if unallocated > 0 and (manual_allocations or (not checked_allocations and outstanding <= 0)):
         record_customer_advance_from_receipt(receipt, unallocated, created_by=created_by)
     for invoice, alloc_amount, fx in checked_allocations:
         ReceiptAllocation.objects.create(
@@ -7840,7 +7847,13 @@ def ship_stock_transfer(transfer: StockTransfer, *, created_by=None, shipped_dat
                     raise ValueError(f"السيريال {number} ليس متاحًا للشحن (حالته: {row.get_status_display()}).")
             for row in rows:
                 row.status = ProductSerial.Status.IN_TRANSIT
-                row.save(update_fields=["status"])
+                # CAR-11: الكمية عند الشحن تنتقل إلى مخزن عبور **فرع
+                # الوجهة**، فالسيريال يتبعها إلى فرع الوجهة (وهو في الطريق)
+                # بدل أن يبقى في فرع المصدر: بقاؤه كان يقسم تقارير الفرعين
+                # بين مخزون في فرع وسيريال في فرع آخر، ويظهر الفرق صريحًا
+                # في تحويل عابر لرأس السنة. الاستلام يكتفي بتحويل الحالة.
+                row.branch = transfer.to_branch
+                row.save(update_fields=["status", "branch"])
         line.unit_cost = (total / line.quantity).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
         line.shipped_quantity = line.quantity
         line.received_quantity = Decimal("0")

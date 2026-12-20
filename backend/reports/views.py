@@ -338,6 +338,20 @@ class MedicalReceivablesAgingView(_ReportView):
         return self._respond(request, "medical-receivables-aging", payload)
 
 
+class ControlAccountGapsView(_ReportView):
+    """أرصدة رقابية بلا تفصيل — رصيد الدفتر مقابل الدفتر الفرعي (MED-M5ب)."""
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        as_of = _parse_date(request.query_params.get("as_of"), clock_today())
+        if as_of is None:
+            return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
+        payload = services.control_account_gaps(company, as_of, branch=self._branch(request))
+        return self._respond(request, "control-account-gaps", payload)
+
+
 class ApAgingView(_ReportView):
     """أعمار الذمم الدائنة — مرآة أعمار الذمم المدينة لجانب الموردين."""
 

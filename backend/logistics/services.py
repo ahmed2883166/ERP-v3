@@ -404,6 +404,13 @@ def transition_waybill(
                 },
             )
         waybill.delivery_date = delivery_date or waybill.delivery_date or clock_today()
+        # T-02: تسليم قبل التحميل يقلب تسلسل التواريخ — تاريخ التسليم
+        # لا يسبق تاريخ التحميل المسجَّل على البوليصة.
+        if waybill.pickup_date is not None and waybill.delivery_date < waybill.pickup_date:
+            raise ValueError(
+                f"تاريخ التسليم ({waybill.delivery_date}) يسبق تاريخ التحميل ({waybill.pickup_date}) — "
+                "صحّح أحد التاريخين."
+            )
         waybill.delivered_at = timezone.now()
         if waybill.owner_journal_id is None:
             # الحسابات مربوطة بالشركة لا محفورة في الكود؛ غياب أي ربط
@@ -517,6 +524,107 @@ def transition_waybill(
         waybill,
         display_number(waybill),
         {"from_status": previous_status, "to_status": target},
+    )
+    return waybill
+
+
+@transaction.atomic
+def reverse_waybill_delivery(waybill_id, *, company, actor=None, reason, entry_date=None):
+    """عكس تسليم بوليصة سُلّمت بالخطأ (T-04).
+
+    التسليم يرحّل قيدين (مستحق صاحب العربية + الإيراد غير المفوتر)، وربما
+    قيد خزينة لمصروفات دفعناها عنه. وإن كانت البوليصة مكررة أو لم تتحرك
+    فعلًا فلا كان للمستند أن يخرج من التسليم إلا بقيد يدوي يفصل المستند عن
+    الدفتر. هنا يُعكس كل ما رحّله التسليم بقيد عكسي موثّق، وتعود البوليصة
+    «في الطريق» فيمكن تصحيح بياناتها أو إلغاؤها أو تسليمها في تاريخها
+    الصحيح.
+
+    حراس (كلها ترفض قبل أي ترحيل):
+    - الحالة «تم التسليم» فقط: المفوترة والمسوّاة لهما مسار عكس مستندي
+      (إلغاء الفاتورة/عكس التسوية) لا يُختصر بعكس التسليم تحتهما.
+    - لا سطر تسوية حي، ولا مطالبة على البوليصة، ولا عهدة سائق خُصم منها
+      شيء: خصم مبني على واقعة تسليم لا يجوز أن يبقى بعد إلغائها.
+    - سبب إلزامي: العكس يمحو أثرًا محاسبيًا، فلابد من تفسير في السجل.
+
+    ما يُعاد: الحالة و«في الطريق»، وتاريخ التسليم/وقته يُفرَّغان، وربط
+    القيود المنعكسة يُفرَّغ حتى يُرحّل التسليم الجديد قيوده من جديد. القيود
+    القديمة تبقى ظاهرة (POSTED ثم REVERSED) ومربوطة بـ reversal_of، وسجل
+    التدقيق يحمل أرقامها وتاريخ التسليم الملغى.
+    """
+    reason = (reason or "").strip()
+    if len(reason) < 5:
+        raise ValueError("سبب عكس التسليم مطلوب (5 أحرف على الأقل) — عكس قيد بلا سبب يمحو أثرًا محاسبيًا بلا تفسير.")
+    waybill = (
+        Waybill.objects.select_for_update(of=("self",))
+        .select_related("company", "shipper", "owner")
+        .get(pk=waybill_id, company=company)
+    )
+    if waybill.status != Waybill.Status.DELIVERED:
+        raise ValueError(f"عكس التسليم متاح للبوليصة المسلَّمة فقط — حالتها الآن «{waybill.get_status_display()}».")
+    if waybill.sales_invoice_id is not None:
+        raise ValueError("البوليصة مرتبطة بفاتورة شركة — ألغِ الفاتورة أولًا ثم اعكس التسليم.")
+    live_line = waybill.settlement_lines.filter(reversed_at__isnull=True).order_by("pk").first()
+    if live_line is not None:
+        raise ValueError(f"البوليصة داخلة في تسوية صاحب العربية #{live_line.settlement_id} — اعكس التسوية أولًا.")
+    claim = waybill.claims.order_by("pk").first()
+    if claim is not None:
+        raise ValueError(
+            f"على البوليصة مطالبة #{claim.pk} بمبلغ {money(claim.amount)} — اعكس المطالبة أولًا ثم اعكس التسليم."
+        )
+    custody = waybill.driver_custodies.filter(amount_recovered__gt=0).order_by("pk").first()
+    if custody is not None:
+        raise ValueError(f"عهدة سائق #{custody.pk} خُصم منها {money(custody.amount_recovered)} — اعكس الخصم أولًا.")
+
+    reversal_date = entry_date or timezone.localdate()
+    reversed_ids = []
+    # قيد مصروفات دفعناها عن صاحب العربية عند التسليم: قيد خزينة، وعكسه
+    # يردّ الرصيد في المعاملة نفسها (انظر reverse_journal).
+    extras_entries = JournalEntry.objects.filter(
+        company=waybill.company,
+        source_type="waybill_extras_payment",
+        source_id=str(waybill.pk),
+        status=JournalEntry.Status.POSTED,
+    ).order_by("pk")
+    for entry in list(extras_entries):
+        reverse_journal(entry, created_by=actor, entry_date=reversal_date)
+        reversed_ids.append(entry.pk)
+    for field in ("unbilled_revenue_journal", "owner_journal"):
+        entry = getattr(waybill, field)
+        if entry is not None and entry.status == JournalEntry.Status.POSTED:
+            reverse_journal(entry, created_by=actor, entry_date=reversal_date)
+            reversed_ids.append(entry.pk)
+
+    previous_delivery_date = waybill.delivery_date
+    waybill.status = Waybill.Status.IN_TRANSIT
+    waybill.delivery_date = None
+    waybill.delivered_at = None
+    waybill.unbilled_revenue_journal = None
+    waybill.owner_journal = None
+    waybill.save(
+        update_fields=[
+            "status",
+            "delivery_date",
+            "delivered_at",
+            "unbilled_revenue_journal",
+            "owner_journal",
+            "updated_at",
+        ]
+    )
+    _log(
+        actor,
+        waybill.company,
+        "reverse_delivery",
+        "waybill",
+        waybill,
+        display_number(waybill),
+        {
+            "from_status": Waybill.Status.DELIVERED,
+            "to_status": Waybill.Status.IN_TRANSIT,
+            "reason": reason,
+            "cancelled_delivery_date": str(previous_delivery_date) if previous_delivery_date else "",
+            "reversed_journals": reversed_ids,
+            "reversal_date": str(reversal_date),
+        },
     )
     return waybill
 
@@ -748,6 +856,13 @@ def create_invoice_from_waybills(
             raise ValueError("كل بوالص الفاتورة يجب أن تكون من نفس الفرع.")
         if waybill.status not in (Waybill.Status.DELIVERED, Waybill.Status.SETTLED) or waybill.sales_invoice_id:
             raise ValueError(f"البوليصة {waybill.number} ليست مسلمة غير مفوترة.")
+        # T-02: فاتورة بتاريخ قبل التسليم تُثبت إيرادًا قبل وقوع الخدمة.
+        resolved_invoice_date = invoice_date or timezone.localdate()
+        if waybill.delivery_date is not None and resolved_invoice_date < waybill.delivery_date:
+            raise ValueError(
+                f"تاريخ الفاتورة ({resolved_invoice_date}) يسبق تسليم البوليصة {waybill.number} "
+                f"({waybill.delivery_date}) — فوتر بتاريخ التسليم أو بعده."
+            )
         amounts = compute_waybill_amounts(waybill)
         if amounts["client_total"] <= 0:
             raise ValueError(f"البوليصة {waybill.number} بلا مبلغ قابل للفوترة.")
@@ -1029,7 +1144,11 @@ def approve_claim(claim_id, *, company, actor=None):
         raise ValueError("المطالبة تحتاج مبلغًا موجبًا وسببًا موثقًا.")
     if claim.deduction_source == OwnerClaim.Source.INSURANCE:
         claim.owner = _lock_owner(claim.owner_id, claim.company)
-        balance = money(insurance_balance(claim.owner, claim.company))
+        # رصيد التأمين في **تاريخ المطالبة** لا اليوم (T-01): مطالبة بتاريخ
+        # سابق للتسوية التي كوّنت الرصيد كانت تُخصم من رصيد لم يكن موجودًا
+        # بعد، فيصير 2320 مدينًا في سنة سابقة (وتُقفل عليها) بدل أن تُخصم
+        # من رصيد لاحق.
+        balance = money(insurance_balance(claim.owner, claim.company, as_of=claim.claim_date))
         # المطالبة تُخصم من التأمين بقدر المتاح، لا كل شيء أو لا شيء: كان
         # رصيد أقل من المطالبة يرفض الاعتماد كله، فيبقى الخصم معلّقًا على
         # رصيد لا يزيد إلا بتسويات جديدة. الآن يُخصم المتاح من التأمين،
@@ -1904,6 +2023,13 @@ def create_owner_settlement(
             raise ValueError("كل بوالص التسوية يجب أن تكون من نفس الفرع.")
         if waybill.status not in (Waybill.Status.DELIVERED, Waybill.Status.INVOICED) or waybill.settlement_id:
             raise ValueError(f"البوليصة {waybill.number} ليست مسلمة غير مسوّاة.")
+        # T-02: تسوية بتاريخ يسبق تسليم البوليصة تُرحّل خصومات ونقدًا قبل
+        # وقوع الخدمة، وتقلب أرصدة سنة سابقة.
+        if waybill.delivery_date is not None and settlement_date < waybill.delivery_date:
+            raise ValueError(
+                f"تاريخ التسوية ({settlement_date}) يسبق تسليم البوليصة {waybill.number} "
+                f"({waybill.delivery_date}) — سوِّ بتاريخ التسليم أو بعده."
+            )
         amounts = compute_waybill_amounts(waybill)
         gross += amounts["owner_gross"]
         withholding += money(waybill.withholding_amount)
@@ -2404,7 +2530,8 @@ def create_insurance_release_draft(
     # RISK-013: نفس قفل صاحب العربية الموحّد — العمليات المتزامنة
     # تتسلسل والثانية ترى الرصيد بعد الأولى فيُرفض ما يتجاوز المتبقي.
     owner = _lock_owner(owner.pk, company)
-    balance = insurance_balance(owner, company, kind=kind)
+    # الرصيد بتاريخ الصرف لا اليوم (T-01)، ولنوع الصرف نفسه (T-07).
+    balance = insurance_balance(owner, company, as_of=release_date or clock_today(), kind=kind)
     if amount > balance:
         label = "التأمين" if kind == InsuranceRelease.Kind.INSURANCE else "الادخار"
         raise ValueError(f"رصيد {label} ({balance}) لا يكفي للصرف ({amount}).")
@@ -2459,7 +2586,7 @@ def _post_insurance_release_atomic(release_id, *, company, actor=None, checked_a
     # المسودة لا تستهلك الرصيد. القفل وإعادة الفحص هنا (داخل معاملة الترحيل)
     # هما ما يمنع صرفًا يتجاوز الرصيد تحت التزامن — RISK-013.
     owner = _lock_owner(release.owner_id, company)
-    balance = insurance_balance(owner, company, kind=release.kind)
+    balance = insurance_balance(owner, company, as_of=release.release_date, kind=release.kind)
     if money(release.amount) > balance:
         label = "التأمين" if release.kind == InsuranceRelease.Kind.INSURANCE else "الادخار"
         raise ValueError(f"رصيد {label} ({balance}) لا يكفي للصرف ({release.amount}).")

@@ -321,7 +321,11 @@ def income_statement(company, date_from, date_to, branch=None) -> dict:
     rows = trial_balance(company, date_from=date_from, date_to=date_to, exclude_closing=True, branch=branch)["rows"]
     # الإجماليات بحسب النوع حتى لا يسقط حساب إيراد/مصروف مخصص أو
     # منشأ عند الحاجة؛ التصنيفات الفرعية تبقى بمجموعات الأكواد.
-    revenue = _kind_net(rows, "revenue")
+    # فائض الجرد كان يُعترف به داخل 4200 فيظهر ضمن «إيراد» القائمة
+    # (2025: إيراد 8,465 بدل مبيعات 8,400). يُفصل الآن بندًا مستقلًا
+    # كالعجز في 5200، فيبقى رقم الإيراد مبيعاتٍ خالصة والصافي كما هو.
+    stock_surplus = _stock_surplus_net(company, date_from, date_to, branch)
+    revenue = _kind_net(rows, "revenue") - stock_surplus
     # تكلفة المبيعات: الأكواد الافتراضية + أي حساب اختارته فئة منتجات
     # أو صنف (الربط على مستوى الفئة/الصنف في شاشة التصنيفات).
     cogs = _account_net(rows, COGS_CODES | _product_account_codes(company)["cogs"])
@@ -330,7 +334,7 @@ def income_statement(company, date_from, date_to, branch=None) -> dict:
     stock_diff = _account_net(rows, STOCK_DIFF_CODES)
     other_expenses = _kind_net(rows, "expense") - cogs - project_costs - std_variance - stock_diff
     gross_profit = revenue - cogs
-    net_income = gross_profit - project_costs - std_variance - stock_diff - other_expenses
+    net_income = gross_profit - project_costs - std_variance - stock_diff - other_expenses + stock_surplus
     return {
         "company": company.id,
         "date_from": str(date_from),
@@ -341,9 +345,33 @@ def income_statement(company, date_from, date_to, branch=None) -> dict:
         "project_costs": _money(project_costs),
         "standard_cost_variance": _money(std_variance),
         "stock_difference": _money(stock_diff),
+        "stock_surplus": _money(stock_surplus),
         "other_expenses": _money(other_expenses),
         "net_income": _money(net_income),
     }
+
+
+def _stock_surplus_net(company, date_from, date_to, branch=None):
+    """فائض الجرد المعترف به إيرادًا (4200) من قيود تسوية المخزون وحدها.
+
+    قيود `stock_adjustment` تحمل الزيادة دائنة على 4200 والعجز مدينًا على
+    5200؛ نأخذ صافي 4200 في تلك القيود فقط، فلا يدخل في الحساب أي إيراد
+    آخر على 4200 (خدمات، مبيعات متنوعة).
+    """
+    lines = effective_journal_lines(company).filter(
+        entry__source_type="stock_adjustment",
+        account__code="4200",
+    )
+    if date_from:
+        lines = lines.filter(entry__entry_date__gte=date_from)
+    if date_to:
+        lines = lines.filter(entry__entry_date__lte=date_to)
+    if branch is not None:
+        lines = lines.filter(branch_line_q(branch))
+    total = Decimal("0")
+    for line in lines:
+        total += Decimal(line.credit or 0) - Decimal(line.debit or 0)
+    return total.quantize(CENT, rounding=ROUND_HALF_UP)
 
 
 def _kind_net(rows, kind):
@@ -1143,6 +1171,73 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
         "net_total": _money(total - advances_total),
         "overdue": _money(overdue_total),
         "customers": customers,
+    }
+
+
+def control_account_gaps(company, as_of_date, branch=None) -> dict:
+    """أرصدة رقابية بلا تفصيل (MED-M5ب): رصيد الدفتر مقابل الدفتر الفرعي.
+
+    الحساب الرقابي (control_role) يحمل رصيدًا واحدًا في الدفتر ويجب أن
+    يساوي مجموع مستنداته الفرعية. الفرق يعني قيدًا على الحساب بلا مستند
+    — ذمة بلا صاحب لا تُحصَّل ولا تُسوَّى (رصيد 1120 يتيم قعد سنوات في
+    المراجعة). التقرير يعرض الفرق صريحًا لكل حساب، والحسابات التي لا
+    دفتر فرعي معروف لها تُعرض «بلا دفتر فرعي» ليُراجعها المحاسب يدويًا.
+    """
+    from accounting.services import control_account_reason, trial_balance
+
+    def _dec(value):
+        return Decimal(str(value)).quantize(Decimal("0.01"))
+
+    # الدفتر الفرعي المعروف لكل دور رقابي. غياب الدالة = لا نعرف مطابقه
+    # آليًا، فلا نزعم تطابقًا ولا نخفي الرصيد: يُعرض كبند يحتاج مراجعة.
+    known = {
+        "1100": lambda: _dec(ar_aging(company, as_of_date, branch=branch)["total"]),
+        "1120": lambda: _dec(medical_receivables_aging(company, as_of_date, branch=branch)["total"]),
+    }
+    rows = []
+    for row in trial_balance(company, date_to=as_of_date, branch=branch)["rows"]:
+        account = ChartOfAccount.objects.filter(company=company, code=row["code"]).first()
+        if account is None:
+            continue
+        reason = control_account_reason(account)
+        if reason is None:
+            continue
+        ledger = _dec(row["closing_balance"])
+        resolver = known.get(row["code"])
+        if resolver is None:
+            rows.append(
+                {
+                    "code": row["code"],
+                    "account": row["account"],
+                    "control_for": reason,
+                    "ledger_balance": str(ledger),
+                    "subledger_total": None,
+                    "difference": None,
+                    "status": "بلا دفتر فرعي",
+                }
+            )
+            continue
+        subledger = resolver()
+        difference = _dec(ledger - subledger)
+        rows.append(
+            {
+                "code": row["code"],
+                "account": row["account"],
+                "control_for": reason,
+                "ledger_balance": str(ledger),
+                "subledger_total": str(subledger),
+                "difference": str(difference),
+                "status": "مطابق" if difference == Decimal("0") else "فرق يحتاج تسوية",
+            }
+        )
+    gaps = [r for r in rows if r["status"] == "فرق يحتاج تسوية"]
+    return {
+        "company": company.id,
+        "as_of": str(as_of_date),
+        "rows": rows,
+        "gap_count": len(gaps),
+        "gap_total": str(_dec(sum((Decimal(r["difference"]) for r in gaps), Decimal("0")))),
+        "unmapped_count": len([r for r in rows if r["status"] == "بلا دفتر فرعي"]),
     }
 
 

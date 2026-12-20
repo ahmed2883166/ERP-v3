@@ -6,6 +6,7 @@ from .views import (
     MedicalReceivablesAgingView,
     ArAgingView,
     BalanceSheetView,
+    ControlAccountGapsView,
     CashFlowIndirectView,
     CashFlowView,
     DashboardSummaryView,
@@ -34,6 +35,7 @@ from .views import (
 )
 
 urlpatterns = [
+    path("control-account-gaps/", ControlAccountGapsView.as_view(), name="control-account-gaps"),
     path("dashboard-summary/", DashboardSummaryView.as_view(), name="dashboard-summary"),
     path("income-statement/", IncomeStatementView.as_view(), name="income-statement"),
     path("balance-sheet/", BalanceSheetView.as_view(), name="balance-sheet"),

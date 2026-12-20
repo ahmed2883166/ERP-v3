@@ -10,7 +10,12 @@ from decimal import Decimal
 
 from django.db import IntegrityError, transaction
 
-from logistics.models import OwnerSettlement, OwnerSettlementLine, SettlementDeduction
+from logistics.models import (
+    OwnerSettlement,
+    OwnerSettlementLine,
+    RoutePrice,
+    SettlementDeduction,
+)
 from logistics.tests import LogisticsBase
 
 
@@ -32,10 +37,28 @@ class SettlementSoftReverseTests(LogisticsBase):
         return resp.data["id"]
 
     def _settled_waybill(self):
-        self.route_price(price="10000")
-        wb = self.waybill()
-        self.deliver(wb["id"])
+        # التسوية في 2026-05-20، وحارس T-02 يرفض تسوية قبل تاريخ التسليم
+        # (خصم نقد قبل وقوع الخدمة). فالبوليصة تُحمَّل وتُسلَّم في أبريل،
+        # والتستات تبقى تختبر عكس التسوية لا الحارس.
+        price = self.route_price(price="10000")
+        # سعر الخط ساري من 2026-01-01: البوليصة بقت في أبريل، وسعر
+        # المساعد يبدأ من (اليوم − 30) فلا يسري على تاريخ أبريل.
+        RoutePrice.objects.filter(pk=price["id"]).update(effective_from=datetime.date(2026, 1, 1))
+        wb = self.waybill(pickup_date="2026-04-01")
+        self._deliver_on(wb["id"], "2026-04-01")
         return wb["id"]
+
+    def _deliver_on(self, waybill_id, delivery_date):
+        for action in ("confirm", "start-transit"):
+            resp = self.client.post(f"/api/logistics/waybills/{waybill_id}/{action}/", {}, format="json")
+            self.assertEqual(resp.status_code, 200, resp.content)
+        resp = self.client.post(
+            f"/api/logistics/waybills/{waybill_id}/deliver/",
+            {"delivery_date": delivery_date},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        return resp.data
 
     def test_reversal_keeps_lines_and_deductions_marked(self):
         """العكس يوسم السطور والخصومات ولا يحذفها، والمستند يبقى REVERSED."""

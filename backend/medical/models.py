@@ -548,6 +548,73 @@ class VisitInvoiceLine(models.Model):
         return f"{self.get_kind_display()} — {self.description}: {self.amount}"
 
 
+class InsuranceOpeningReceivable(models.Model):
+    """ذمة تأمين افتتاحية مربوطة بمريض — MED-M5.
+
+    القيد الافتتاحي العام لا يُدخل رصيد 1120: حساب رقابي بلا مستند
+    فرعي يعطي ذمة يتيمة لا تُحصَّل ولا تُسوَّى (رصيد 3,000 قعد خمس
+    سنوات في المراجعة). هذه الوثيقة تُرحّل الرصيد السابق لكل مريض/
+    شركة تأمين بقيد مدين 1120 / دائن 3100، فيبقى الرصيد مسمّى وصاحبُه
+    معروفًا وقابلًا للتحصيل والتسوية.
+    """
+
+    class Status(models.TextChoices):
+        POSTED = "POSTED", "مرحّل"
+        REVERSED = "REVERSED", "معكوس"
+
+    company = models.ForeignKey(
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
+        related_name="insurance_opening_receivables",
+    )
+    branch = models.ForeignKey(
+        "core.Branch",
+        on_delete=models.PROTECT,
+        verbose_name="الفرع",
+        related_name="insurance_opening_receivables",
+    )
+    patient = models.ForeignKey(
+        Patient,
+        on_delete=models.PROTECT,
+        verbose_name="المريض",
+        related_name="insurance_opening_receivables",
+    )
+    insurance_company = models.CharField("شركة التأمين", max_length=180)
+    policy_number = models.CharField("رقم الوثيقة", max_length=64, blank=True)
+    amount = models.DecimalField("المبلغ", **MONEY)
+    as_of_date = models.DateField("تاريخ الرصيد")
+    status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.POSTED)
+    journal_entry = models.ForeignKey(
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="قيد الرصيد الافتتاحي",
+        related_name="insurance_opening_receivables",
+    )
+    notes = models.TextField("ملاحظات", blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="insurance_opening_receivables",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = "ذمة تأمين افتتاحية"
+        verbose_name_plural = "ذمم التأمين الافتتاحية"
+        ordering = ["-id"]
+        constraints = [
+            models.CheckConstraint(condition=models.Q(amount__gt=0), name="medical_ins_opening_amount_pos"),
+        ]
+
+    def __str__(self):
+        return f"{self.patient} — {self.insurance_company} — {self.amount}"
+
+
 class VisitPayment(models.Model):
     """تحصيل من فاتورة زيارة — من المريض أو من التأمين."""
 

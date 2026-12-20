@@ -600,7 +600,8 @@ class DeferredCostAndSettlementGuardTests(LogisticsBase):
                 "branch": self.branch.pk,
                 "owner": self.owner.pk,
                 "waybill_ids": [wb["id"]],
-                "settlement_date": "2026-05-20",
+                # التسوية لا تسبق التسليم (T-02): التاريخ بعد تسليم البوليصة.
+                "settlement_date": str(self.today),
                 "treasury_account": self.treasury.pk,
                 "confirm_negative_treasury": True,
             },
@@ -613,7 +614,7 @@ class DeferredCostAndSettlementGuardTests(LogisticsBase):
             {
                 "owner": self.owner.pk,
                 "amount": "1000",
-                "release_date": "2026-06-20",
+                "release_date": str(self.today),
                 "treasury_account": self.treasury.pk,
                 "confirm_negative_treasury": True,
             },
@@ -636,12 +637,12 @@ class DeferredCostAndSettlementGuardTests(LogisticsBase):
         self.assertEqual(resp.status_code, 200, resp.content)
         release = InsuranceRelease.objects.get(pk=release_id)
         reversal = release.treasury_transaction.journal_entry.reversals.get()
-        self.assertEqual(reversal.entry_date, datetime.date(2026, 6, 20))
+        self.assertEqual(reversal.entry_date, self.today)
         resp = self.client.post(f"/api/logistics/owner-settlements/{settlement_id}/reverse/", {}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         settlement.refresh_from_db()
-        self.assertEqual(settlement.journal_entry.reversals.get().entry_date, datetime.date(2026, 5, 20))
+        self.assertEqual(settlement.journal_entry.reversals.get().entry_date, self.today)
         self.assertEqual(
             settlement.treasury_transaction.journal_entry.reversals.get().entry_date,
-            datetime.date(2026, 5, 20),
+            self.today,
         )

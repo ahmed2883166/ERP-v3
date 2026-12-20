@@ -1331,6 +1331,7 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                         "taxable_base_before_employee_insurance": str(taxable_base + amount),
                         "taxable_base": str(taxable_base),
                         "insurance_base": str(insurance_base),
+                        "declared_insurance_wage": str(declared_insurance_wage),
                     },
                 )
             )
@@ -1367,6 +1368,7 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                         "taxable_base_before_employee_insurance": str(taxable_base_before_employee_insurance),
                         "taxable_base": str(taxable_base),
                         "insurance_base": str(insurance_base),
+                        "declared_insurance_wage": str(declared_insurance_wage),
                         # لقطة تفصيل الحصة: بلا هذه المفاتيح ما تقدرش تفرّق
                         # بعد سنة سطر 176.25 من 166.25 ولا تعرف أي حزمة أنتجته.
                         "employer_rate": str(rule_configuration.get("insurance", {}).get("employer_rate", "")),

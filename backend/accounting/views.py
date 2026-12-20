@@ -431,6 +431,21 @@ class TrialBalanceView(APIView):
 
     required_permission = ("accounting", "view")
 
+    @staticmethod
+    def _date_param(value):
+        """نص تاريخ الواجهة ← date أو None؛ False للنص غير الصحيح.
+
+        كان النص الخام يُمرَّر إلى `trial_balance` بلا تحليل: صيغة خاطئة
+        تصل إلى `date.fromisoformat` داخل الخدمة فترجع 500، وفترة معكوسة
+        تمرّ بلا اعتراض.
+        """
+        if not value:
+            return None
+        try:
+            return datetime.date.fromisoformat(str(value))
+        except ValueError:
+            return False
+
     def get(self, request):
         # الشركة من الطلب وحده: لا احتياطي ?company=<id> يتيح قراءة ميزان
         # شركة أخرى بمجرد تخمين معرّفها — الشركة النشطة هي النطاق دائمًا.
@@ -441,8 +456,19 @@ class TrialBalanceView(APIView):
         # ترحيل/عكس قيد — فلا يرى المستخدم رصيدًا قديمًا بعد ترحيله.
         from django.core.cache import cache
 
-        date_from = request.query_params.get("date_from")
-        date_to = request.query_params.get("date_to")
+        date_from = self._date_param(request.query_params.get("date_from"))
+        date_to = self._date_param(request.query_params.get("date_to"))
+        if date_from is False or date_to is False:
+            return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
+        if date_from is not None and date_to is not None and date_from > date_to:
+            # فترة معكوسة: يوم واحد (من = إلى) مقبول، والمعكوس يُرفض صراحةً
+            # بدل ميزان بأرقام لا معنى لها.
+            return Response(
+                {"detail": f"الفترة معكوسة: تاريخ البداية {date_from} بعد تاريخ النهاية {date_to}."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        date_from = date_from.isoformat() if date_from else None
+        date_to = date_to.isoformat() if date_to else None
         # نطاق الفرع كما في تقارير /reports: الاختيار الصريح، وإلا فرع
         # المستخدم — فمستخدم محدود بفرع لا يقرأ ميزان فرع آخر؛ وكل
         # الفروع (شاملة القيود بلا فرع) لمدير الشركة/حامل branch:all.

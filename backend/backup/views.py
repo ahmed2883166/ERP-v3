@@ -38,7 +38,7 @@ from permissions.services import permission_is_company_wide
 from . import services
 from .models import BackupRun, BackupSchedule, CompanyBackup
 from .serializers import BackupRunSerializer, BackupScheduleSerializer, CompanyBackupSerializer
-from .services import ACTION_DOWNLOAD, BackupError, backup_dir, is_test_database
+from .services import ACTION_DOWNLOAD, BackupError, backup_dir, is_test_database, safe_backup_path
 
 # اسم ملف نسخة محفوظة: معرّف الشركة (c<id>) اختياري لأن الملفات القديمة
 # سابقة له، والملكية تُتحقق من السجل على أي حال.
@@ -337,7 +337,7 @@ class AutoBackupDownloadView(_SystemBackupBase):
             owner_company_id = services.verify_backup_file_owner(request.user, filename)
         except BackupError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_403_FORBIDDEN)
-        path = backup_dir() / filename
+        path = safe_backup_path(filename)
         if not path.exists():
             return Response({"detail": "ملف النسخة غير موجود."}, status=status.HTTP_404_NOT_FOUND)
         # تنزيل نسخة كاملة عملية إدارية حساسة: لا ملف بلا سجل محفوظ.

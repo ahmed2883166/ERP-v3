@@ -178,6 +178,26 @@ def db_settings():
     }
 
 
+def safe_backup_path(filename):
+    """مسار ملف نسخة داخل مجلد النسخ — أو رفض (بند ١٤٧).
+
+    اسم الملف يأتي من صف في القاعدة، وكان يُضم للمسار بلا تحقق: اسم فيه
+    `../` (أو مسار مطلق) يحذف أو يقرأ ملفًا **خارج** مجلد النسخ. أي اسم
+    يشير خارج الجذر يُرفض بخطأ صريح بدل أن يُنفَّذ.
+    """
+    name = str(filename or "").strip()
+    if not name:
+        raise BackupError("اسم ملف النسخة فارغ.")
+    root = backup_dir().resolve()
+    candidate = Path(name)
+    if candidate.is_absolute() or ".." in candidate.parts:
+        raise BackupError(f"اسم ملف النسخة غير آمن (يشير خارج مجلد النسخ): {name}")
+    resolved = (root / candidate).resolve()
+    if resolved != root and root not in resolved.parents:
+        raise BackupError(f"اسم ملف النسخة غير آمن (يشير خارج مجلد النسخ): {name}")
+    return resolved
+
+
 def delete_backup_run(run, *, actor=None):
     """حذف سجل نسخة قديمة وملفها — مع حماية آخر نسخة سليمة.
 
@@ -202,7 +222,7 @@ def delete_backup_run(run, *, actor=None):
         raise ValueError("لا تُحذف آخر نسخة سليمة — احتفظ بنسخة واحدة على الأقل قبل حذفها.")
     filename = (run.filename or "").strip()
     if filename:
-        path = backup_dir() / filename
+        path = safe_backup_path(filename)
         try:
             if path.is_file():
                 path.unlink()
@@ -1100,7 +1120,7 @@ def create_auto_backup(company=None):
     تُحذف تلقائيًا ويُحتفظ بآخر AUTO_BACKUP_KEEP نسخ فقط.
     """
     filename = backup_filename_now(prefix=AUTO_BACKUP_PREFIX, company=company)
-    path = backup_dir() / filename
+    path = safe_backup_path(filename)
     write_encrypted_backup(path)
     size = path.stat().st_size
     secondary = copy_to_secondary(company, path, prefix=AUTO_BACKUP_PREFIX, keep=AUTO_BACKUP_KEEP)
@@ -1304,7 +1324,7 @@ def _run_scheduled_backup_locked(schedule):
         status=BackupRun.STATUS_RUNNING,
     )
     filename = backup_filename_now(prefix=SCHEDULED_BACKUP_PREFIX, company=schedule.company)
-    path = backup_dir() / filename
+    path = safe_backup_path(filename)
     delay = getattr(settings, "BACKUP_RETRY_DELAY_SECONDS", SCHEDULED_BACKUP_RETRY_DELAY_SECONDS)
     last_error = None
     for attempt in range(1, SCHEDULED_BACKUP_MAX_ATTEMPTS + 1):
@@ -1453,7 +1473,7 @@ def retry_secondary_copy(schedule, run=None):
         run = BackupRun.objects.filter(schedule=schedule, status=BackupRun.STATUS_PARTIAL).order_by("-pk").first()
     if run is None or not run.filename:
         return None
-    path = backup_dir() / run.filename
+    path = safe_backup_path(run.filename)
     if not path.is_file():
         run.secondary_retry_exhausted = True
         run.secondary_retry_at = None
@@ -2378,6 +2398,13 @@ def _perform_restore_plain(path, restored_from, *, company_id=None, allow_plaint
         _restore_plain_to_database(path, tmp_db, allow_plaintext=allow_plaintext)
         _swap_databases(target, tmp_db, prev_db)
         swapped = True
+        # الجلسات والرموز من وقت النسخة ترجع صالحة بعد التبديل (بند ١٣٨):
+        # تُبطَل هنا، وكل مستخدم يسجّل دخول من جديد.
+        try:
+            cleared = invalidate_restored_sessions()
+        except Exception:
+            logger.warning("تعذّر إبطال الجلسات بعد الاستعادة", exc_info=True)
+            cleared = {}
         # قاعدة الرجوع لا تتراكم: يُحتفظ بالأحدث وحدها، والأقدم يُنظّف
         # بعد نجاح التبديل فقط — فشل التنظيف لا يُفشل استعادة تمت.
         try:
@@ -2386,6 +2413,11 @@ def _perform_restore_plain(path, restored_from, *, company_id=None, allow_plaint
             logger.warning("تعذّر تنظيف قواعد الرجوع القديمة", exc_info=True)
         connection.close()
         warnings = []
+        if cleared:
+            warnings.append(
+                "أُبطلت كل جلسات الدخول ورموز الواجهة بعد الاستعادة — كل مستخدم (ومنه المدير) "
+                "لازم يسجّل دخول من جديد. كلمات المرور هي المحفوظة في النسخة."
+            )
         package_summary = None
         media_info = None
         extras = None
@@ -2500,6 +2532,43 @@ def numbering_rollback_warning(state):
     if not (state.get("sequences") or state.get("legacy_counters")):
         return None
     return NUMBERING_ROLLBACK_WARNING
+
+
+# جداول جلسات/رموز تُبطَل بعد أي استعادة (بند ١٣٨). القاعدة المستعادة نسخة
+# من الماضي: رمز أُبطل بعد أخذ النسخة يرجع صالحًا (انتحال جلسة)، وتحديات
+# مصادقة معلّقة ترجع كأنها حيّة. الاستعادة تبديل قاعدة كامل، فكل ما بُني
+# على «من سجّل دخوله الآن» يسقط.
+RESTORE_INVALIDATED_TABLES = (
+    "django_session",
+    "authtoken_token",
+    "core_mfachallenge",
+    "core_passwordresettoken",
+    "core_passwordresetsession",
+)
+
+
+def invalidate_restored_sessions():
+    """يحذف الجلسات والرموز من القاعدة **المستعادة** ويعيد ما حُذف.
+
+    يُنادى بعد نجاح التبديل فقط: قبل التبديل نكون على القاعدة القديمة.
+    الجدول الغائب (تثبيت بلا تطبيق معيّن) يُتخطى بلا فشل.
+    """
+    from django.db import ProgrammingError
+
+    cleared = {}
+    connection.close()
+    for table in RESTORE_INVALIDATED_TABLES:
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute(f'DELETE FROM "{table}"')
+                cleared[table] = cursor.rowcount
+        except ProgrammingError:
+            connection.rollback()
+            continue
+    connection.close()
+    if any(cleared.values()):
+        logger.warning("أُبطلت جلسات/رموز بعد الاستعادة: %s", cleared)
+    return cleared
 
 
 def _swap_databases(target, tmp_db, prev_db):
@@ -3084,6 +3153,90 @@ def _detach_audit_references(company, other_user_ids):
         )
 
 
+def company_media_names(company):
+    """أسماء كل ملفات الشركة في التخزين — **قبل** حذف صفوفها (بند ١٣١).
+
+    ملفات المرفقات تُحذف بإشارة `post_delete` عند حذف صفها، لكن حقول
+    ملفات أخرى (شعار الشركة، إيصالات الإضافات اللوجستية) لا إشارة لها:
+    تبقى على القرص بعد «التصفير». تُجمع هنا من كل حقل ملف في أي موديل
+    مربوط بشركة، فالتصفير يشملها كلها.
+    """
+    names = set()
+    logo = getattr(company, "logo", None)
+    if logo and getattr(logo, "name", ""):
+        names.add(logo.name)
+    for model in apps.get_models():
+        if not any(getattr(field, "name", "") == "company" for field in model._meta.fields):
+            continue
+        file_fields = [
+            field for field in model._meta.concrete_fields if field.get_internal_type() in {"FileField", "ImageField"}
+        ]
+        if not file_fields:
+            continue
+        try:
+            rows = model.objects.filter(company=company).values_list(*[field.attname for field in file_fields])
+        except Exception:  # noqa: BLE001 — موديل بلا عمود company فعلي
+            continue
+        for row in rows:
+            for value in row:
+                if value:
+                    names.add(value)
+    return names
+
+
+def purge_media_files(names):
+    """يحذف أسماء ملفات من التخزين. يعيد عدد ما حُذف فعلًا."""
+    from django.core.files.storage import default_storage
+
+    removed = 0
+    for name in sorted(names):
+        try:
+            if default_storage.exists(name):
+                default_storage.delete(name)
+                removed += 1
+        except OSError:
+            logger.warning("تعذّر حذف ملف للشركة: %s", name)
+    return removed
+
+
+def company_media_files(company_id):
+    """ملفات مرفقات الشركة الباقية تحت بادئتها (يتامى بلا صف)."""
+    from django.core.files.storage import default_storage
+
+    prefix = f"attachments/{company_id}/"
+    found = []
+    try:
+        directories, files = default_storage.listdir(prefix)
+    except (NotImplementedError, FileNotFoundError, OSError):
+        return found
+    found.extend(prefix + name for name in files)
+    for directory in directories:
+        found.extend(company_media_files_under(default_storage, prefix + directory + "/"))
+    return found
+
+
+def company_media_files_under(storage, prefix):
+    """ملفات تحت بادئة معيّنة."""
+    found = []
+    try:
+        directories, files = storage.listdir(prefix)
+    except (NotImplementedError, FileNotFoundError, OSError):
+        return found
+    found.extend(prefix + name for name in files)
+    for directory in directories:
+        found.extend(company_media_files_under(storage, prefix + directory + "/"))
+    return found
+
+
+def purge_company_media(company_id, names=()):
+    """يحذف ملفات الشركة: المعلومة قبل الحذف + يتامى مجلد المرفقات."""
+    removed = purge_media_files(names)
+    removed += purge_media_files(company_media_files(company_id))
+    if removed:
+        logger.warning("حُذفت %s ملفات للشركة %s بعد التصفير", removed, company_id)
+    return removed
+
+
 def perform_wipe(company, *, actor):
     """مسح بيانات شركة واحدة فقط في معاملة واحدة.
 
@@ -3108,6 +3261,12 @@ def perform_wipe(company, *, actor):
     counts = {model._meta.label: qs.count() for model, qs in scoped.items()}
     # حسابات الشركة قبل المسح: حذف صف الشركة يجعل company على مستخدميها
     # NULL (SET_NULL)، فلا يمكن تعدادهم بعده.
+    # المعرّف قبل أي حذف: بعد حذف صف الشركة يصبح `company.pk` بلا قيمة،
+    # ومسار ملفاتها في التخزين يعتمد عليه.
+    company_id = company.pk
+    # أسماء الملفات قبل أي حذف: بعضها (الشعار، إيصالات الإضافات) لا إشارة
+    # تحذف ملفه مع صفّه.
+    media_names = company_media_names(company)
     company_user_ids = list(User.objects.filter(company=company).values_list("pk", flat=True))
     other_user_ids = [pk for pk in company_user_ids if pk != getattr(actor, "pk", None)]
     with transaction.atomic():
@@ -3150,12 +3309,16 @@ def perform_wipe(company, *, actor):
     remaining = {
         model._meta.label: qs.count() for model, qs in _company_scoped_querysets(company).items() if qs.count()
     }
+    # الملفات بعد الصفوف: الحذف من التخزين لا يتراجع، فلا يُنفَّذ إلا بعد
+    # نجاح معاملة المسح (بند ١٣١).
+    media_files_deleted = purge_company_media(company_id, media_names)
     return {
         "deleted": counts,
         "total_deleted": sum(counts.values()),
         "remaining": remaining,
         "users_deleted": len(other_user_ids),
         "users_kept": User.objects.count(),
+        "media_files_deleted": media_files_deleted,
     }
 
 
@@ -3170,7 +3333,7 @@ def _assert_reset_backups_present(req):
     filename = str(req.backup_filename or "")
     if not filename or filename != Path(filename).name:
         raise BackupError("طلب التصفير لا يحمل اسم نسخة صالحًا — اطلب تصفيرًا جديدًا.")
-    path = backup_dir() / filename
+    path = safe_backup_path(filename)
     if not path.is_file():
         raise BackupError(
             "نسخة الطلب الاحتياطية لم تعد موجودة على السيرفر — لم يُمسح شيء. اطلب تصفيرًا جديدًا يأخذ نسخة جديدة."

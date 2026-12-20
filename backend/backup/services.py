@@ -174,6 +174,50 @@ def db_settings():
     }
 
 
+def delete_backup_run(run, *, actor=None):
+    """حذف سجل نسخة قديمة وملفها — مع حماية آخر نسخة سليمة.
+
+    النسخ السابقة تُتراكم على القرص (كل نسخة كاملة من قاعدة البيانات)،
+    فبلا مسار حذف يمتلئ القرص. الحماية: لا تُحذف نسخة جارية، ولا آخر نسخة
+    ناجحة للشركة (تبقى نسخة واحدة سليمة على الأقل)، والملف يُحذف قبل
+    السجل — فإن تعذّر حذفه لا يُحذف السجل ويبقى للمستخدم أن يعيد المحاولة.
+    """
+    from audit.services import log_action
+
+    from .models import BackupRun
+
+    if run.status == BackupRun.STATUS_RUNNING:
+        raise ValueError("نسخة جارية الآن — انتظر انتهاءها قبل الحذف.")
+    newer_ok = (
+        BackupRun.objects.filter(company_id=run.company_id, status=BackupRun.STATUS_OK)
+        .exclude(pk=run.pk)
+        .filter(started_at__gt=run.started_at)
+        .exists()
+    )
+    if run.status == BackupRun.STATUS_OK and not newer_ok:
+        raise ValueError("لا تُحذف آخر نسخة سليمة — احتفظ بنسخة واحدة على الأقل قبل حذفها.")
+    filename = (run.filename or "").strip()
+    if filename:
+        path = backup_dir() / filename
+        try:
+            if path.is_file():
+                path.unlink()
+        except OSError as exc:
+            raise ValueError(f"تعذّر حذف ملف النسخة «{filename}»: {exc}") from exc
+    details = {"deleted_backup_run_id": run.pk, "filename": filename, "status": run.status}
+    company = run.company
+    run.delete()
+    log_action(
+        user=actor,
+        company=company,
+        action="delete",
+        resource_type="backup_run",
+        label=filename,
+        details=details,
+    )
+    return True
+
+
 def is_test_database():
     """True عندما تكون القاعدة الحالية قاعدة اختبار Django."""
     return db_settings()["NAME"].startswith("test_") or "test" in sys.argv

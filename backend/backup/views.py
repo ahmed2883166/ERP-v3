@@ -25,6 +25,7 @@ from django.utils import timezone
 from django.utils.decorators import method_decorator
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
+from rest_framework.exceptions import ValidationError as DRFValidationError
 from rest_framework.permissions import BasePermission, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -657,7 +658,15 @@ class BackupRunViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
     permission_map = {
         "list": ("backup", "view"),
         "retrieve": ("backup", "view"),
+        "destroy": ("backup", "manage"),
     }
+    http_method_names = ["get", "delete", "head", "options"]
+
+    def perform_destroy(self, instance):
+        try:
+            services.delete_backup_run(instance, actor=self.request.user)
+        except ValueError as exc:
+            raise DRFValidationError(str(exc)) from exc
 
 
 # ---------------------------------------------------- نسخ الشركة الواحدة

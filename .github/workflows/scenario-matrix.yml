@@ -12,9 +12,10 @@ on:
         required: false
         default: "main"
 
+# نفس قاعدة ci.yml: main لا يُلغى وهو شغّال، وفرع محدد يجوز إلغاء رنّه.
 concurrency:
-  group: scenario-matrix-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.ref == 'refs/heads/main' && 'scenario-matrix-main' || format('scenario-matrix-{0}', github.ref) }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   DEBUG: "true"

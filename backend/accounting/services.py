@@ -2009,9 +2009,20 @@ def reverse_journal(
     # فتح سنة تمرّر نهاية السنة عمدًا).
     if not period_open_for(entry.company, reversal_date):
         today = clock_today()
-        if period_open_for(entry.company, today) and (entry_date is None or entry_date == entry.entry_date):
-            candidate = max(today, entry.entry_date)
-            reversal_date = candidate if period_open_for(entry.company, candidate) else today
+        if entry_date is None:
+            # بلا تاريخ صريح: العكس يقع اليوم، فعكس مستند قديم بعد إقفال
+            # فترته يظل ممكنًا (سياسة L-003) بلا رسالة.
+            if period_open_for(entry.company, today):
+                candidate = max(today, entry.entry_date)
+                reversal_date = candidate if period_open_for(entry.company, candidate) else today
+        else:
+            # تاريخ صريح في فترة مقفلة: رفض صريح لا نقل صامت. المستدعي طلب
+            # تاريخًا بعينه، والنقل الصامت كان يخفي العكس في شهر آخر — شهر
+            # قسط مقفول كان يُعكس في شهر التنفيذ فيتضاعف المصروف التاريخي.
+            raise ValueError(
+                f"فترة تاريخ العكس ({fmt_date_ar(reversal_date)}) مقفلة — لا يمكن ترحيل عكس بتاريخ داخل فترة مقفلة. "
+                "اختر تاريخًا داخل فترة مفتوحة أو افتح الفترة أولًا."
+            )
     _check_period_open(entry.company, reversal_date)
 
     reversed_lines = [

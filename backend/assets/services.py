@@ -1423,7 +1423,11 @@ def _reverse_installments_after(asset, up_to_date, user=None):
             continue
         entries[entry.pk] = entry
     for entry in entries.values():
-        reverse_journal(entry, created_by=user)
+        # العكس بتاريخ القسط نفسه لا بيوم التنفيذ: القسط القديم وشطبه
+        # وإعادة ترحيله كلها في شهرها التاريخي، فيظهر مصروف الشهر
+        # الصحيح (‏1052.63) لا القديم + الجديد (‏3052.63) في الشهر
+        # التاريخي وعكس معلّق في شهر التنفيذ (AST-5).
+        reverse_journal(entry, created_by=user, entry_date=entry.entry_date)
     if entries:
         # القيد المجمّع يحمل إهلاك كل وحدات الأصل في الشهر: عكسه لأجل وحدة
         # واحدة كان يمحو نصيب بقية الوحدات حتى إعادة تشغيل يدوية، فيظهر

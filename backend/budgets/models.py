@@ -23,9 +23,11 @@ class BudgetLine(models.Model):
         verbose_name="السنة المالية",
         related_name="budget_lines",
     )
+    # الحذف محمي: CASCADE كان يمحو تاريخ موازنة الحساب مع الحساب، فتتغيّر
+    # تقارير سنوات سابقة بلا أثر (BG-11). حساب له سطر موازنة يُعطَّل لا يُحذف.
     account = models.ForeignKey(
         "accounting.ChartOfAccount",
-        on_delete=models.CASCADE,
+        on_delete=models.PROTECT,
         verbose_name="الحساب",
         related_name="budget_lines",
     )

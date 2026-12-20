@@ -1118,10 +1118,6 @@ export interface Cheque {
   is_overdue?: boolean;
   treasury_account?: number | null;
   treasury_account_name?: string | null;
-  /** شيك تأمينات: الجهة والشهر قبل الصرف، وغير الموزّع بعد الصرف. */
-  insurance_authority?: string;
-  insurance_period?: string;
-  insurance_unallocated?: string | number;
   journal_entry?: number | null;
   journal_entry_number?: string | null;
   reversal_entry_number?: string | null;
@@ -1174,11 +1170,6 @@ export interface TreasuryTx {
   transaction_date: string;
   description?: string;
   counterpart_account?: number | null;
-  /** سداد تأمينات الموظفين للجهة: الجهة والشهر على الحركة نفسها. */
-  insurance_authority?: string;
-  insurance_period?: string;
-  /** ما بقي غير موزّع على الشهر بعد هذه الحركة (يُخزَّن وقت الترحيل). */
-  insurance_unallocated?: string | number;
 }
 
 export interface PaymentTerm {

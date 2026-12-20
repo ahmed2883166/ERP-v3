@@ -3,9 +3,9 @@
 from decimal import Decimal
 
 from rest_framework import status, viewsets
-from rest_framework.decorators import action
-from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.exceptions import ValidationError
 from rest_framework.filters import SearchFilter
+from rest_framework.decorators import action
 from rest_framework.response import Response
 
 from accounting.models import ChartOfAccount
@@ -498,11 +498,7 @@ class TreasuryTransactionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets
                 description=data.get("description") or "",
                 counterpart_account=counterpart,
                 created_by=request.user,
-                insurance_authority=data.get("insurance_authority") or "",
-                insurance_period=data.get("insurance_period") or "",
             )
-        except PermissionDenied:
-            raise
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         # الحدث يسجّله post_treasury_transaction نفسه — لا تكرار من الواجهة.

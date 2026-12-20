@@ -2695,17 +2695,7 @@ def payroll_entity_dues(company, branch=None, as_of=None):
 
 @transaction.atomic
 def settle_entity_liability(
-    *,
-    company,
-    treasury_account,
-    liability,
-    amount,
-    settlement_date,
-    description="",
-    created_by=None,
-    branch=None,
-    insurance_authority="",
-    insurance_period="",
+    *, company, treasury_account, liability, amount, settlement_date, description="", created_by=None, branch=None
 ):
     """سداد مستحق الجهة (ضريبة 2110 أو تأمينات 2210) من الخزينة.
 
@@ -2741,10 +2731,6 @@ def settle_entity_liability(
         counterpart_account=account,
         created_by=created_by,
         branch=branch,
-        # سداد التأمينات يحمل الجهة والشهر على الحركة نفسها؛ حارس
-        # hr.insurance_payments يرفض صرف ٢٢١٠ بلا الجهتين.
-        insurance_authority=insurance_authority,
-        insurance_period=insurance_period,
     )
     settlement = PayrollLiabilitySettlement.objects.create(
         company=company,

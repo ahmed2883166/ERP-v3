@@ -74,9 +74,9 @@ class RestaurantOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
     tax_total = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
     lines = RestaurantOrderLineSerializer(many=True, required=False)
     returns = serializers.SerializerMethodField()
-    # علامة صريحة في كل استجابة: الموديول مسجَّل كموديول مثال في سجل
-    # الموديولات، لكن «مدفوع» يرحّل قبضًا وقيده فعليًا (إيراد + ضريبة
-    # بنود)، والمرتجع يعكس نصيبه — والملاحظة تشرح ذلك للمستخدم.
+    # علامة صريحة في كل استجابة: الموديول نشاط حقيقي (is_demo=False في
+    # MODULE_META)، و«مدفوع» يرحّل قبضًا وقيده فعليًا (إيراد + ضريبة بنود)،
+    # والمرتجع يعكس نصيبه — والملاحظة تشرح ذلك للمستخدم.
     is_demo = serializers.SerializerMethodField()
     accounting_note = serializers.SerializerMethodField()
     branch_name = serializers.CharField(source="branch.name", read_only=True, default=None)

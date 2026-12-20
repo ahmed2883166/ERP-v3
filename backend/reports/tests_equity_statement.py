@@ -107,9 +107,14 @@ class EquityStatementTests(TestCase):
         self.assertEqual(Decimal(by_key["opening_balance"]["opening"]), Decimal("20000.00"))
         self.assertEqual(Decimal(by_key["opening_balance"]["closing"]), Decimal("20000.00"))
         self.assertEqual(Decimal(by_key["retained_earnings"]["opening"]), Decimal("20000.00"))
+        # بند ١٦: الخصم النقدي على 3200 صار سطر «توزيعات» مستقلًا.
+        self.assertEqual(
+            Decimal(by_key["retained_earnings"]["movements"]["distributions"]),
+            Decimal("-5000.00"),
+        )
         self.assertEqual(
             Decimal(by_key["retained_earnings"]["movements"]["other_movements"]),
-            Decimal("-5000.00"),
+            Decimal("0.00"),
         )
         self.assertEqual(Decimal(by_key["retained_earnings"]["closing"]), Decimal("15000.00"))
         self.assertEqual(
@@ -137,7 +142,9 @@ class EquityStatementTests(TestCase):
         self.assertEqual(Decimal(by_key["retained_earnings"]["movement_total"]), Decimal("20000.00"))
         self.assertEqual(Decimal(by_key["retained_earnings"]["closing"]), Decimal("40000.00"))
         self.assertEqual(Decimal(by_key["current_profit"]["movements"]["period_profit"]), Decimal("25000.00"))
-        self.assertEqual(Decimal(by_key["current_profit"]["movements"]["profit_closing"]), Decimal("-25000.00"))
+        # الإقفال مفتاحان (بند ١٦): الربح غير المقفل يحمل خروجه في
+        # profit_closing_out، والأرباح المرحلة تحمل دخوله في profit_closing.
+        self.assertEqual(Decimal(by_key["current_profit"]["movements"]["profit_closing_out"]), Decimal("-25000.00"))
         self.assertEqual(Decimal(by_key["current_profit"]["closing"]), Decimal("0.00"))
         self.assertEqual(Decimal(result["totals"]["movement_total"]), Decimal("88000.00"))
         self.assertEqual(Decimal(result["total_equity"]), Decimal("228000.00"))

@@ -548,9 +548,14 @@ _EQUITY_COMPONENTS = (
 )
 _EQUITY_MOVEMENT_KEYS = (
     "period_profit",
+    # الإقفال تحويل داخلي بين مكوّنين: +X على الأرباح المرحلة (profit_closing)
+    # و‎−X‎ على الربح غير المقفل (profit_closing_out). مفتاحان صريحان بدل مفتاح
+    # واحد يجمع صفرًا فيُقرأ «مفيش إقفال».
     "profit_closing",
+    "profit_closing_out",
     "capital_movements",
     "revaluation_movements",
+    "distributions",
     "other_movements",
 )
 
@@ -680,7 +685,7 @@ def equity_statement(company, date_from, date_to, branch=None) -> dict:
         key = component_of.get(row["account__code"], "other_equity")
         net = (row["credit"] or Decimal("0")) - (row["debit"] or Decimal("0"))
         if row["entry__source_type"] == "closing":
-            movement = "profit_closing"
+            movement = "profit_closing_out" if key == "current_profit" else "profit_closing"
         elif key == "capital":
             movement = "capital_movements"
         elif key == "revaluation_reserve":
@@ -688,12 +693,39 @@ def equity_statement(company, date_from, date_to, branch=None) -> dict:
         else:
             movement = "other_movements"
         movements[key][movement] += net
+    # التوزيعات: خصم صافٍ على الأرباح المرحلة (3200) مقابله **نقد/بنك** —
+    # لا إقفال ولا حركة رأس مال. شرط المقابل مقصود: خصم على 3200 مقابله
+    # مصروف أو ذمم هو تسوية سنة سابقة لا توزيع، ويبقى في «أخرى» حتى لا
+    # يُصنَّف توزيعًا غلطًا. وتوزيع بلا حركة نقدية (دائن لحساب مستحق) يبقى
+    # في «أخرى» أيضًا: لا علامة في البيانات تفرّقه عن أي خصم آخر.
+    retained_codes = [code for code, key in component_of.items() if key == "retained_earnings"]
+    if retained_codes:
+        # نفس تعريف النقدية في الملف (`_cash_codes`): CASH_CODES ∪ الخزينة.
+        cash_codes = _cash_codes(company)
+        debits = {
+            row["entry_id"]: (row["credit"] or Decimal("0")) - (row["debit"] or Decimal("0"))
+            for row in equity_lines.filter(account__code__in=retained_codes)
+            .values("entry_id")
+            .annotate(debit=Sum("debit"), credit=Sum("credit"))
+        }
+        debits = {entry_id: net for entry_id, net in debits.items() if net < 0}
+        if debits and cash_codes:
+            cash_entries = set(
+                effective_journal_lines(company)
+                .filter(entry_id__in=list(debits), account__code__in=cash_codes)
+                .values_list("entry_id", flat=True)
+            )
+            distributed = sum((debits[entry_id] for entry_id in cash_entries), Decimal("0"))
+            if distributed:
+                movements["retained_earnings"]["other_movements"] -= distributed
+                movements["retained_earnings"]["distributions"] += distributed
+
     # مكوّن الربح غير المقفل: ربح الفترة من قائمة الدخل، وإقفاله هو
     # الباقي حتى يصل رصيده الافتتاحي إلى الختامي (يساوي سالب ما
     # رحّله قيد الإقفال إلى الأرباح المرحلة في الحالة المعتادة).
     period_profit = Decimal(income_statement(company, date_from, date_to, branch=branch)["net_income"])
     movements["current_profit"]["period_profit"] = period_profit
-    movements["current_profit"]["profit_closing"] = (
+    movements["current_profit"]["profit_closing_out"] = (
         closing["current_profit"] - opening["current_profit"] - period_profit
     ).quantize(CENT, rounding=ROUND_HALF_UP)
 

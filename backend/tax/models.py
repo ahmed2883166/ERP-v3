@@ -159,6 +159,9 @@ class VatReturn(models.Model):
         # أُلغيت بقيد عكس مستندها. الإقفال إجراء صريح يقرره المحاسب بسبب
         # مكتوب — لا يقع تلقائيًا أبدًا.
         OFFSET = "OFFSET", "مسوّى مقابل رصيد دائن"
+        # رصيد دائن استُرد نقدًا بالكامل: حركة قبض على الخزينة مقابل 2100.
+        # مشتق من صفوف الاسترداد مثل SETTLED، لا يُضبط يدويًا.
+        REFUND = "REFUND", "مسترد (رصيد دائن)"
 
     company = models.ForeignKey(
         "core.Company",
@@ -267,6 +270,8 @@ class VatReturn(models.Model):
             return "DRAFT"
         if self.status == self.Status.OFFSET:
             return "OFFSET"
+        if self.status == self.Status.REFUND:
+            return "REFUND"
         net = self.net_payable or Decimal("0")
         if net <= 0:
             return "NONE"
@@ -359,6 +364,86 @@ class VatReturnPayment(models.Model):
 
     def __str__(self):
         return f"دفعة {self.amount} — إقرار {self.vat_return.period_key}"
+
+    @property
+    def is_cancelled(self) -> bool:
+        return self.cancelled_at is not None
+
+
+class VatReturnRefund(models.Model):
+    """استرداد رصيد دائن لإقرار قيمة مضافة — حركة قبض على الخزينة مقابل 2100.
+
+    الرصيد الدائن لا يُسترد تلقائيًا: يُرحّل افتتاحيًا إلى إقرار الشهر
+    التالي حتى يُستهلك، والاسترداد النقدي إجراء صريح. بلا هذا الصف كان
+    الإقرار يبقى «مقدَّمًا» بعد رد النقد بلا مبلغ ولا تاريخ ولا أثر، فلا
+    يُعرف من الدفاتر أُعيد النقد أم لا. الصف يبقى بعد إلغائه (موسومًا)
+    مثل دفعات السداد، ولا يُحذف.
+    """
+
+    vat_return = models.ForeignKey(
+        VatReturn,
+        on_delete=models.PROTECT,
+        verbose_name="الإقرار",
+        related_name="refunds",
+    )
+    amount = models.DecimalField("المبلغ المسترد", max_digits=15, decimal_places=2)
+    refund_date = models.DateField("تاريخ الاسترداد الفعلي")
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount",
+        on_delete=models.PROTECT,
+        verbose_name="حساب الخزينة",
+        related_name="vat_refunds",
+    )
+    treasury_transaction = models.OneToOneField(
+        "treasury.TreasuryTransaction",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="حركة الخزينة",
+        related_name="vat_refund",
+    )
+    reversal_entry = models.OneToOneField(
+        "accounting.JournalEntry",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="قيد إلغاء الاسترداد",
+        related_name="vat_refund_reversal",
+    )
+    cancelled_at = models.DateTimeField("وقت الإلغاء", null=True, blank=True)
+    cancelled_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="ألغاه",
+        related_name="cancelled_vat_refunds",
+    )
+    cancel_reason = models.CharField("سبب الإلغاء", max_length=300, blank=True)
+    note = models.CharField("ملاحظة", max_length=300, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أنشأه",
+        related_name="vat_refunds_created",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "استرداد رصيد دائن لإقرار قيمة مضافة"
+        verbose_name_plural = "استردادات أرصدة إقرارات القيمة المضافة"
+        ordering = ["refund_date", "pk"]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(amount__gt=0),
+                name="ck_vat_refund_amount_positive",
+            ),
+        ]
+
+    def __str__(self):
+        return f"استرداد {self.amount} — إقرار {self.vat_return.period_key}"
 
     @property
     def is_cancelled(self) -> bool:

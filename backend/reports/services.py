@@ -4856,6 +4856,31 @@ TAX_FINAL_CYCLE_STATUSES = (
     PayrollCycle.Status.PAID,
 )
 
+# الدورات التي لها قيد فعلي في الدفاتر: الاعتماد يجمد الأرقام لكنه لا
+# يرحّل قيدًا، فالمعتمد غير المرحّل ليس التزامًا في 2110/2210 بعد. التقرير
+# يعرضه موسومًا «غير مرحّل» ويطابق المرحّل وحده بالحركة الدفترية.
+POSTED_CYCLE_STATUSES = (PayrollCycle.Status.POSTED, PayrollCycle.Status.PAID)
+
+
+def _payroll_ledger_movement(company, account_code, date_from, date_to) -> str:
+    """حركة حساب من قيود المرتبات داخل الفترة (دائن − مدين) — مطابقة دفترية.
+
+    تُقرأ من القيود المرحّلة وحدها (source_type=payroll)، فالفارق بين ما
+    يعرضه التقرير عن الدورات المرحّلة وهذه الحركة يعني قيدًا ناقصًا أو
+    إعادة تصنيف، ولا يعني دورة معتمدة لم تُرحّل (تلك مفصولة بوسمها).
+    """
+    from accounting.services import EFFECTIVE_STATUSES, get_or_create_account
+
+    totals = JournalLine.objects.filter(
+        entry__company=company,
+        entry__status__in=EFFECTIVE_STATUSES,
+        entry__source_type="payroll",
+        entry__entry_date__gte=date_from,
+        entry__entry_date__lte=date_to,
+        account=get_or_create_account(company, account_code),
+    ).aggregate(credit=Sum("credit"), debit=Sum("debit"))
+    return _money((totals["credit"] or Decimal("0")) - (totals["debit"] or Decimal("0")))
+
 
 def _tax_cycles(company, date_from, date_to):
     """دورات المرتبات المعتمدة المتداخلة مع الفترة — مرتبة زمنيًا."""
@@ -4880,15 +4905,30 @@ def _statutory_lines(result):
     طريقة احتساب) — لذا لا يُستبعد سطر العرض هنا؛ السطران المقترنان
     بلا method فلا يدخلان التصنيف أصلًا.
     """
-    out = {"tax": [], "employee_insurance": [], "employer_insurance": []}
+    out = {
+        "tax": [],
+        "bonus_tax": [],
+        "employee_insurance": [],
+        "employer_insurance": [],
+        "insurance_receivable": [],
+    }
     for line in result.lines.all():
         method = (line.calculation_snapshot or {}).get("method")
         if method == "progressive_tax":
             out["tax"].append(line)
+        elif method == "bonus_marginal_tax":
+            # ضريبة المكافأة (فرق سنوي يُستقطع مرة واحدة) ضريبة دخل على
+            # المرتب كضريبة الشرائح: إغفالها كان يخفض إقرار شهر الصرف.
+            out["bonus_tax"].append(line)
         elif method == "employee_insurance":
             out["employee_insurance"].append(line)
         elif method == "employer_insurance":
             out["employer_insurance"].append(line)
+        elif line.code_snapshot == "INS-RECV":
+            # تأمينات إجازة بدون راتب المحمَّلة على الموظف: مديونية على
+            # الموظف (1156) والالتزام الكامل على 2210 — سطر بلا طريقة
+            # احتساب، فالتصنيف بالكود لا بالطريقة.
+            out["insurance_receivable"].append(line)
     return out
 
 
@@ -4974,6 +5014,8 @@ def payroll_tax(company, date_from, date_to, branch=None) -> dict:
         "gross": Decimal("0"),
         "taxable_base": Decimal("0"),
         "tax": Decimal("0"),
+        "tax_posted": Decimal("0"),
+        "tax_unposted": Decimal("0"),
         "net_pay": Decimal("0"),
     }
     employees_seen = set()
@@ -4985,7 +5027,10 @@ def payroll_tax(company, date_from, date_to, branch=None) -> dict:
                 results = results.filter(employee__branch=branch)
             for result in results:
                 lines = _statutory_lines(result)
-                tax_amount = sum((l.amount for l in lines["tax"]), Decimal("0"))
+                # ضريبة الدخل على المرتب = ضريبة الشرائح + ضريبة المكافأة.
+                bonus_tax = sum((l.amount for l in lines["bonus_tax"]), Decimal("0"))
+                tax_amount = sum((l.amount for l in lines["tax"]), Decimal("0")) + bonus_tax
+                posted = cycle.status in POSTED_CYCLE_STATUSES
                 taxable = None
                 if lines["tax"]:
                     raw = lines["tax"][0].calculation_snapshot.get("taxable_base")
@@ -5001,6 +5046,10 @@ def payroll_tax(company, date_from, date_to, branch=None) -> dict:
                 gross = result.earnings_total - refund
                 totals["gross"] += gross
                 totals["tax"] += tax_amount
+                if posted:
+                    totals["tax_posted"] += tax_amount
+                else:
+                    totals["tax_unposted"] += tax_amount
                 totals["net_pay"] += result.net_pay
                 if taxable is not None:
                     totals["taxable_base"] += taxable
@@ -5009,6 +5058,8 @@ def payroll_tax(company, date_from, date_to, branch=None) -> dict:
                         "employee_code": result.employee.code,
                         "employee_name": result.employee.full_name_ar,
                         "cycle_id": cycle.id,
+                        "cycle_status": cycle.status,
+                        "posted": posted,
                         "period_start": str(cycle.period_start),
                         "period_end": str(cycle.period_end),
                         "tax_version": version,
@@ -5024,9 +5075,11 @@ def payroll_tax(company, date_from, date_to, branch=None) -> dict:
                         ),
                         "taxable_base": _money(taxable) if taxable is not None else None,
                         "tax": _money(tax_amount),
+                        "bonus_tax": _money(bonus_tax),
                         "net_pay": _money(result.net_pay),
                     }
                 )
+    ledger_tax = _payroll_ledger_movement(company, "2110", date_from, date_to)
     return {
         "company": company.id,
         "country": company.country,
@@ -5038,7 +5091,9 @@ def payroll_tax(company, date_from, date_to, branch=None) -> dict:
         "tax_table": _tax_version_label(company.country, date_to),
         "note_ar": (
             "الضريبة من سطور دورات المرتبات المعتمدة فقط؛ الدورات المسودة "
-            "أو المحسوبة أو تحت المراجعة تُستبعد لأن أرقامها قد تتغير."
+            "أو المحسوبة أو تحت المراجعة تُستبعد لأن أرقامها قد تتغير. "
+            "«المرحّل» من الدورات المرحّلة/المصروفة وحدها ويطابق حركة 2110 "
+            "في الفترة؛ «غير المرحّل» دورة معتمدة لم يُرحَّل قيدها بعد."
             if pack["has_income_tax"]
             else "لا تُطبق ضريبة دخل على رواتب الموظفين في السعودية؛ انظر تقرير التأمينات الاجتماعية (GOSI)."
         ),
@@ -5047,6 +5102,10 @@ def payroll_tax(company, date_from, date_to, branch=None) -> dict:
             "gross": _money(totals["gross"]),
             "taxable_base": _money(totals["taxable_base"]),
             "tax": _money(totals["tax"]),
+            "tax_posted": _money(totals["tax_posted"]),
+            "tax_unposted": _money(totals["tax_unposted"]),
+            "ledger_tax": ledger_tax,
+            "ledger_tax_difference": _money(totals["tax_posted"] - Decimal(ledger_tax)),
             "net_pay": _money(totals["net_pay"]),
             "employee_count": len(employees_seen),
             "cycle_count": len(cycles),
@@ -5068,7 +5127,14 @@ def social_insurance(company, date_from, date_to, branch=None) -> dict:
     pack = get_tax_pack(company.country)
     cycles = list(_tax_cycles(company, date_from, date_to))
     rows = []
-    totals = {"employee_share": Decimal("0"), "employer_share": Decimal("0")}
+    totals = {
+        "employee_share": Decimal("0"),
+        "employer_share": Decimal("0"),
+        "insurance_receivable": Decimal("0"),
+        "employee_share_posted": Decimal("0"),
+        "employer_share_posted": Decimal("0"),
+        "receivable_posted": Decimal("0"),
+    }
     employees_seen = set()
     for cycle in cycles:
         results = cycle.results.select_related("employee").prefetch_related("lines")
@@ -5076,8 +5142,13 @@ def social_insurance(company, date_from, date_to, branch=None) -> dict:
             results = results.filter(employee__branch=branch)
         for result in results:
             lines = _statutory_lines(result)
-            if not lines["employee_insurance"] and not lines["employer_insurance"]:
+            if (
+                not lines["employee_insurance"]
+                and not lines["employer_insurance"]
+                and not lines["insurance_receivable"]
+            ):
                 continue
+            posted = cycle.status in POSTED_CYCLE_STATUSES
             employee = result.employee
             cfg = _insurance_config(cycle, employee)
             raw_base = None
@@ -5091,14 +5162,25 @@ def social_insurance(company, date_from, date_to, branch=None) -> dict:
             hazard_capped = _capped_hazard_base(raw_base, cfg) if raw_base is not None else None
             employee_share = sum((l.amount for l in lines["employee_insurance"]), Decimal("0"))
             employer_share = sum((l.amount for l in lines["employer_insurance"]), Decimal("0"))
+            # تأمينات الإجازة بدون راتب المحمَّلة على الموظف: التزام كامل
+            # على 2210 يقابله مديونية عليه في 1156 — تُعرض سطرًا مستقلًا
+            # ولا تُضاف لحصة صاحب العمل (الشركة لا تتحملها).
+            receivable = sum((l.amount for l in lines["insurance_receivable"]), Decimal("0"))
             employees_seen.add(result.employee_id)
             totals["employee_share"] += employee_share
             totals["employer_share"] += employer_share
+            totals["insurance_receivable"] += receivable
+            if posted:
+                totals["employee_share_posted"] += employee_share
+                totals["employer_share_posted"] += employer_share
+                totals["receivable_posted"] += receivable
             row = {
                 "employee_code": employee.code,
                 "employee_name": employee.full_name_ar,
                 "is_saudi_national": employee.is_saudi_national,
                 "cycle_id": cycle.id,
+                "cycle_status": cycle.status,
+                "posted": posted,
                 "period_start": str(cycle.period_start),
                 "period_end": str(cycle.period_end),
                 "insurance_base": _money(capped) if capped is not None else None,
@@ -5109,6 +5191,7 @@ def social_insurance(company, date_from, date_to, branch=None) -> dict:
                 "employer_rate": str(cfg["employer_rate"]),
                 "employee_share": _money(employee_share),
                 "employer_share": _money(employer_share),
+                "insurance_receivable": _money(receivable),
             }
             if cfg.get("hazard_rate") not in (None, ""):
                 # فرع أخطار مهنية منفصل (السعودية): أجر الأخطار بحدوده المستقلة.
@@ -5116,6 +5199,8 @@ def social_insurance(company, date_from, date_to, branch=None) -> dict:
                 row["hazard_rate"] = str(cfg.get("hazard_rate"))
             rows.append(row)
     system = "التأمينات الاجتماعية" if company.country == "EG" else "التأمينات الاجتماعية GOSI"
+    ledger_insurance = _payroll_ledger_movement(company, "2210", date_from, date_to)
+    posted_total = totals["employee_share_posted"] + totals["employer_share_posted"] + totals["receivable_posted"]
     return {
         "company": company.id,
         "country": company.country,
@@ -5124,12 +5209,28 @@ def social_insurance(company, date_from, date_to, branch=None) -> dict:
         "date_to": str(date_to),
         "system_name_ar": system,
         "note_ar": "من سطور التأمينات المخزنة في دورات معتمدة فقط؛ "
-        "الأجر الخاضع مقيد بالحدين الأدنى والأقصى من مجموعة قواعد الدورة.",
+        "الأجر الخاضع مقيد بالحدين الأدنى والأقصى من مجموعة قواعد الدورة. "
+        "الإجمالي = حصة الموظف + حصة صاحب العمل؛ تأمينات الإجازة بدون راتب "
+        "المحمَّلة على الموظف مديونية عليه (1156) لا مصروف على الشركة، وتظهر "
+        "في «إجمالي الالتزام» الذي يطابق حركة 2210 في الفترة.",
         "rows": rows,
         "totals": {
             "employee_share": _money(totals["employee_share"]),
             "employer_share": _money(totals["employer_share"]),
+            "insurance_receivable": _money(totals["insurance_receivable"]),
+            # «الإجمالي» كما كان: حصة الموظف + حصة صاحب العمل (تكلفة/استقطاع
+            # المرتب). مديونية الإجازة بدون راتب ليست مصروفًا على الشركة —
+            # تُعرض وحدها وتُضاف فقط في «إجمالي الالتزام» المطابَق بـ2210.
             "total": _money(totals["employee_share"] + totals["employer_share"]),
+            "total_liability": _money(
+                totals["employee_share"] + totals["employer_share"] + totals["insurance_receivable"]
+            ),
+            "posted_liability": _money(posted_total),
+            "unposted_liability": _money(
+                totals["employee_share"] + totals["employer_share"] + totals["insurance_receivable"] - posted_total
+            ),
+            "ledger_insurance": ledger_insurance,
+            "ledger_insurance_difference": _money(posted_total - Decimal(ledger_insurance)),
             "employee_count": len(employees_seen),
             "cycle_count": len(cycles),
         },

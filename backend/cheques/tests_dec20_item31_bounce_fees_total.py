@@ -12,6 +12,7 @@ from decimal import Decimal
 from accounting.services import get_account
 from cheques.models import Cheque
 from cheques.services import bounce_cheque, bounce_fees_total, charge_bounce_fee, with_bounce_fees
+from treasury.models import TreasuryTransaction
 from treasury.services import post_treasury_transaction
 
 from .tests_dec19_bounce_replacement_and_fee import ChequeReplaceBase
@@ -67,6 +68,29 @@ class BounceFeesTotalTests(ChequeReplaceBase):
         }
         self.assertEqual(totals[with_fee.pk], Decimal("150.00"))
         self.assertEqual(totals[plain.pk], Decimal("0"))
+
+    def test_draft_journal_is_not_a_bounce_fee(self):
+        """قيد مسودة ليس رسومًا واقعة: الفلتر على POSTED وحده.
+
+        الحارس المطلوب ضد الريجرشن: لو أُزيل شرط الحالة، حركة مسودة
+        تُحسب رسومًا على الشيك.
+        """
+        self._fund_bank()
+        cheque = self._bounced_with_fee("CH-FEE-9", "150")
+        movement = TreasuryTransaction.objects.filter(
+            journal_entry__source_type="cheque_bounce_fee",
+            journal_entry__source_id=str(cheque.pk),
+        ).first()
+        self.assertIsNotNone(movement)
+        journal = movement.journal_entry
+        journal.status = "DRAFT"
+        journal.save(update_fields=["status"])
+        self.assertEqual(bounce_fees_total(cheque), Decimal("0"))
+        rows = {
+            row.pk: row.bounce_fees_total
+            for row in with_bounce_fees(Cheque.objects.filter(company=self.company))
+        }
+        self.assertEqual(rows[cheque.pk], Decimal("0"))
 
     def test_list_endpoint_exposes_the_total(self):
         self._fund_bank()

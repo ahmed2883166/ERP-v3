@@ -74,6 +74,7 @@ vi.mock("../../permissions", () => ({
   usePermissions: () => ({ roles: [], permissions: [], loading: false, hasPerm: () => true }),
 }));
 
+import { assetsApi } from "../../api";
 import AssetsReportsPage from "../assets/Reports";
 
 describe("تقارير الأصول — حركة الإهلاك للفترة", () => {
@@ -87,6 +88,9 @@ describe("تقارير الأصول — حركة الإهلاك للفترة", (
     fireEvent.change(monthInput, { target: { value: "2026-12" } });
 
     await waitFor(() => expect(screen.getByText(/إجمالي الإهلاك المرحّل في 12\/2026/)).toBeTruthy());
+    // الفترة تُطلب من الخادم: لا نجيب كل أقساط الشركة ونفلتر في المتصفح.
+    const call = vi.mocked(assetsApi.depreciations.list).mock.calls.at(-1)!;
+    expect(call[1]).toMatchObject({ periodFrom: "2026-12-01", periodTo: "2026-12-31" });
     // 500 + 250 لشهر ديسمبر، والـ999 لشهر نوفمبر خارج الفترة.
     expect(screen.getAllByText(/750\.00/).length).toBeGreaterThan(0);
     expect(screen.queryByText(/999\.00/)).toBeNull();

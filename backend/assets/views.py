@@ -801,6 +801,15 @@ class AssetDepreciationViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet
         asset_id = self.request.query_params.get("asset")
         if asset_id:
             qs = qs.filter(asset_id=asset_id)
+        # فلتر الفترة على الخادم: تقرير «حركة الإهلاك للفترة» كان يجيب كل
+        # أقساط الشركة ويفلتر الشهر في المتصفح — حمل لا داعي له على شركة
+        # بآلاف الأقساط.
+        period_from = self.request.query_params.get("period_from")
+        period_to = self.request.query_params.get("period_to")
+        if period_from:
+            qs = qs.filter(period_date__gte=period_from)
+        if period_to:
+            qs = qs.filter(period_date__lte=period_to)
         return qs
 
 

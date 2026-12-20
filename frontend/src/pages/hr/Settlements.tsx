@@ -43,6 +43,10 @@ export default function SettlementsPage() {
   const [amount, setAmount] = useState("");
   const [settlementDate, setSettlementDate] = useState(today());
   const [description, setDescription] = useState("");
+  // سداد التأمينات يُنسب لجهة وشهر: ٢٢١٠ لا يُقفل بلا الشهرين (حراسة
+  // hr.insurance_payments ترفض الصرف بدونهما).
+  const [insuranceAuthority, setInsuranceAuthority] = useState("");
+  const [insurancePeriod, setInsurancePeriod] = useState("");
 
   const balance = useLoad(() => hrApi.settlements.availableBalance());
   const entityDues = useLoad<EntityDues>(() => hrApi.settlements.entityDues());
@@ -66,6 +70,10 @@ export default function SettlementsPage() {
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if (liability === "insurance" && (!insuranceAuthority.trim() || !insurancePeriod.trim())) {
+      setFormError("سداد التأمينات يحتاج الجهة والشهر (YYYY-MM) — بدونهما لا يُقفل مستحق ٢٢١٠.");
+      return;
+    }
     setFormError(null);
     setSaving(true);
     try {
@@ -76,9 +84,17 @@ export default function SettlementsPage() {
         amount: Number(amount),
         settlement_date: settlementDate,
         description: description || "",
+        ...(liability === "insurance"
+          ? {
+              insurance_authority: insuranceAuthority.trim(),
+              insurance_period: insurancePeriod.trim(),
+            }
+          : {}),
       });
       setCycle("");
       setLiability("net");
+      setInsuranceAuthority("");
+      setInsurancePeriod("");
       setAmount("");
       setDescription("");
       await refresh();
@@ -170,6 +186,30 @@ export default function SettlementsPage() {
                 </span>
               )}
             </label>
+            {liability === "insurance" && (
+              <>
+                <label className="field">
+                  <span>جهة التأمينات *</span>
+                  <input
+                    value={insuranceAuthority}
+                    onChange={(e) => setInsuranceAuthority(e.target.value)}
+                    placeholder="الهيئة القومية للتأمين الاجتماعي"
+                  />
+                </label>
+                <label className="field">
+                  <span>شهر التأمينات * (YYYY-MM)</span>
+                  <input
+                    value={insurancePeriod}
+                    onChange={(e) => setInsurancePeriod(e.target.value)}
+                    placeholder="2026-11"
+                  />
+                </label>
+                <p className="muted small" style={{ gridColumn: "1 / -1" }}>
+                  سداد التأمينات بقفل شهرًا محددًا للجهة (لا «كل المستحق»)، ولا يُقبل أكثر من
+                  اشتراكات ذلك الشهر المرحّلة.
+                </p>
+              </>
+            )}
             <label className="field">
               <span>الدورة (اختياري)</span>
               <select

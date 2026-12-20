@@ -174,6 +174,18 @@ class TreasuryTransaction(models.Model):
         verbose_name="مركز التكلفة",
         related_name="treasury_transactions",
     )
+    # سداد تأمينات الموظفين للجهة (قرار ٢٠/١٢/٢٠٢٦): لا مستند سداد منفصل،
+    # الحماية على الحركة نفسها. الجهة والشهر يُملآن فقط حين يكون الحساب
+    # المقابل ٢٢١٠، والحراسة في hr.insurance_payments تمنع بلا جهة/شهر،
+    # وتمنع تجاوز المرحّل للشهر، وتخزّن الفرق غير الموزّع هنا ليُعرض.
+    insurance_authority = models.CharField("جهة التأمينات", max_length=160, blank=True)
+    insurance_period = models.CharField("شهر التأمينات", max_length=7, blank=True)
+    insurance_unallocated = models.DecimalField(
+        "غير الموزّع من التأمينات",
+        max_digits=15,
+        decimal_places=2,
+        default=Decimal("0"),
+    )
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,

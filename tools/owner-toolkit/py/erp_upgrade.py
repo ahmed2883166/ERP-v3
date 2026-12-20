@@ -37,6 +37,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import shutil
 import sys
 import time
@@ -63,6 +64,9 @@ PRESERVED_DIRS = {
 SKIP_SUFFIXES = {".pyc", ".pyo", ".log", ".tmp", ".swp"}
 
 VERSION_META = "upgrade.json"
+# سجل التحديث الجاري (بند ١٠٢): انقطاع في منتصف نسخ الملفات كان يترك
+# كودًا مختلطًا بلا أثر يدل على ما جرى ولا من أين يُرجَع.
+JOURNAL_NAME = ".upgrade-journal.json"
 
 
 class UpgradeError(Exception):
@@ -222,6 +226,82 @@ def _in_install_backup_dir(root: Path) -> Path:
     return root / "backend" / "backups"
 
 
+def journal_path(install: Path) -> Path:
+    """مسار سجل التحديث — داخل مجلد النسخ المحفوظ فلا يُنسخ ولا يُحذف كملف كود."""
+    return _in_install_backup_dir(install) / JOURNAL_NAME
+
+
+def read_journal(install: Path) -> dict | None:
+    path = journal_path(install)
+    if not path.is_file():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"state": "corrupt", "path": str(path)}
+    if isinstance(payload, dict):
+        payload.setdefault("state", "unknown")
+        payload["path"] = str(path)
+        return payload
+    return {"state": "corrupt", "path": str(path)}
+
+
+def _write_journal(install: Path, payload: dict) -> Path:
+    """كتابة ذرّية: ملف مؤقت ثم استبدال، فلا يبقى سجل نصف مكتوب."""
+    path = journal_path(install)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {**payload, "install": str(install), "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S")}
+    temp = path.with_suffix(path.suffix + ".tmp")
+    with open(temp, "w", encoding="utf-8") as handle:
+        json.dump(payload, handle, ensure_ascii=False)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temp, path)
+    return path
+
+
+def _interrupted(install: Path) -> dict | None:
+    """سجل تحديث لم يُكمل — التثبيت في حالة غير معروفة."""
+    journal = read_journal(install)
+    if journal is None:
+        return None
+    if journal.get("state") in {"done", "recovered"}:
+        return None
+    return journal
+
+
+def recover(install: Path, version: Path | None = None, *, dry_run: bool = False) -> dict:
+    """إرجاع تثبيت انقطع تحديثه من لقطة الإصدار المسجَّلة في السجل."""
+    assert_install(install, role="التثبيت")
+    journal = read_journal(install)
+    if journal is None:
+        raise UpgradeError("لا يوجد سجل تحديث في هذا التثبيت — لا شيء يُرجَع.")
+    if journal.get("state") in {"done", "recovered"}:
+        return {"install": str(install), "state": journal["state"], "nothing_to_do": True}
+    target = version or (Path(journal["snapshot"]) if journal.get("snapshot") else None)
+    if target is None:
+        raise UpgradeError(
+            "التحديث انقطع قبل تسجيل لقطة الإصدار — حدّد اللقطة صراحةً: recover --version <مجلد اللقطة>."
+        )
+    if not target.is_dir():
+        raise UpgradeError(f"لقطة الإرجاع غير موجودة: {target}")
+    report = restore(install, target, dry_run=dry_run)
+    if not dry_run:
+        _write_journal(
+            install,
+            {
+                "state": "recovered",
+                "snapshot": str(target),
+                "started_at": journal.get("started_at"),
+                "source": journal.get("source"),
+                "recovered_from": str(target),
+            },
+        )
+    report["state"] = "recovered"
+    report["journal"] = str(journal_path(install))
+    return report
+
+
 def snapshot(install: Path, versions: Path, *, keep: int = 3, label: str = "", protect: tuple[str, ...] = ()) -> dict:
     """لقطة للإصدار الحالي (كود + .env + ترخيص) خارج مجلد البرنامج."""
     shape = assert_install(install, role="التثبيت")
@@ -272,8 +352,20 @@ def snapshot(install: Path, versions: Path, *, keep: int = 3, label: str = "", p
     return {"snapshot": str(target), "files": copied, "meta": meta, "pruned": pruned}
 
 
-def apply_update(install: Path, source: Path, *, dry_run: bool = False, delete_stale: bool = False) -> dict:
-    """نسخ كود الإصدار الجديد فوق التثبيت، مع الحفاظ على بيانات العميل."""
+def apply_update(
+    install: Path,
+    source: Path,
+    *,
+    dry_run: bool = False,
+    delete_stale: bool = False,
+    snapshot_path: Path | None = None,
+) -> dict:
+    """نسخ كود الإصدار الجديد فوق التثبيت، مع الحفاظ على بيانات العميل.
+
+    التحديث يسجّل نفسه في `JOURNAL_NAME` قبل أول ملف: انقطاع في المنتصف
+    (كهرباء، إغلاق، فشل) يترك أثرًا يُكتشف في المحاولة التالية ويُرجَع منه
+    بدل أن يُكمل فوق كود مختلط.
+    """
     install_shape = assert_install(install, role="التثبيت")
     source_shape = assert_install(source, role="الحزمة الجديدة")
     if install_shape != source_shape:
@@ -282,10 +374,30 @@ def apply_update(install: Path, source: Path, *, dry_run: bool = False, delete_s
             "لا يُنقل تثبيت مصدر إلى حزمة مترجمة أو العكس."
         )
     _guard_paths(install, source, other_role="الحزمة الجديدة")
+    pending = _interrupted(install)
+    if pending is not None and not dry_run:
+        raise UpgradeError(
+            "تحديث سابق انقطع في منتصف نسخ الملفات، والتثبيت الآن بكود مختلط. "
+            f"ارجع أولًا من اللقطة: erp_upgrade.py recover --install \"{install}\""
+            + (f" --version \"{pending.get('snapshot')}\"" if pending.get("snapshot") else "")
+            + f" (بداية المحاولة المنقطعة: {pending.get('started_at') or 'غير مسجّلة'})."
+        )
     before = env_sha256(install)
     copied = 0
     unchanged = 0
     planned: list[str] = []
+    if not dry_run:
+        _write_journal(
+            install,
+            {
+                "state": "in-progress",
+                "started_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                "source": str(source),
+                "snapshot": str(snapshot_path) if snapshot_path else "",
+                "delete_stale": bool(delete_stale),
+                "env_sha256_before": before,
+            },
+        )
     for relative in iter_files(source, include_preserved=False):
         target = install / relative
         origin = source / relative
@@ -313,7 +425,30 @@ def apply_update(install: Path, source: Path, *, dry_run: bool = False, delete_s
                 continue
     after = env_sha256(install)
     if not dry_run and before and after != before:
+        _write_journal(
+            install,
+            {
+                "state": "failed",
+                "started_at": read_journal(install).get("started_at") if read_journal(install) else "",
+                "source": str(source),
+                "snapshot": str(snapshot_path) if snapshot_path else "",
+                "error": "تغيّر .env أثناء التحديث",
+            },
+        )
         raise UpgradeError("تغيّر .env أثناء التحديث — أوقف العمل وارجع للقطة الإصدار فورًا.")
+    if not dry_run:
+        journal = read_journal(install) or {}
+        _write_journal(
+            install,
+            {
+                "state": "done",
+                "started_at": journal.get("started_at", ""),
+                "source": str(source),
+                "snapshot": str(snapshot_path) if snapshot_path else "",
+                "copied": copied,
+                "deleted": len(deleted),
+            },
+        )
     return {
         "install": str(install),
         "source": str(source),
@@ -471,6 +606,12 @@ def main(argv: list[str]) -> int:
         action="store_true",
         help="حذف ملفات الكود التي لم تعد في الإصدار الجديد (بيانات العميل لا تُمس).",
     )
+    p.add_argument("--snapshot", default="", help="مجلد لقطة الإصدار (يُسجَّل في سجل التحديث للإرجاع).")
+
+    p = sub.add_parser("recover")
+    p.add_argument("--install", required=True)
+    p.add_argument("--version", default="", help="مجلد اللقطة (افتراضيًا المسجَّل في السجل).")
+    p.add_argument("--dry-run", action="store_true")
 
     p = sub.add_parser("restore")
     p.add_argument("--install", required=True)
@@ -507,6 +648,13 @@ def main(argv: list[str]) -> int:
                 _resolved(Path(args.source)),
                 dry_run=args.dry_run,
                 delete_stale=args.delete_stale,
+                snapshot_path=_resolved(Path(args.snapshot)) if args.snapshot else None,
+            )
+        elif args.command == "recover":
+            payload = recover(
+                _resolved(Path(args.install)),
+                _resolved(Path(args.version)) if args.version else None,
+                dry_run=args.dry_run,
             )
         elif args.command == "restore":
             payload = restore(

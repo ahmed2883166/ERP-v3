@@ -371,5 +371,183 @@ class ClientShapeEnvTests(unittest.TestCase):
         self.assertTrue((self.install / "system" / "data" / "media" / "photo.jpg").is_file())
 
 
+class UpgradeJournalTests(unittest.TestCase):
+    """بند ١٠٢: انقطاع في منتصف نسخ الملفات كان يترك كودًا مختلطًا بلا أثر."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.install = make_source_install(base / "install", version="v5", code="old")
+        self.source = make_source_install(base / "package", version="v6", code="new")
+        (self.source / ".env").unlink()
+        (self.source / "license" / "license.json").unlink()
+        (self.source / "backend" / "media" / "invoice.pdf").unlink()
+        self.versions = base / "versions"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _interrupt(self):
+        """تحديث انقطع في منتصفه: بعض الملفات جديدة وبعضها قديم، والسجل مفتوح."""
+        erp_upgrade._write_journal(
+            self.install,
+            {"state": "in-progress", "started_at": "2026-12-20T10:00:00", "source": str(self.source)},
+        )
+        (self.install / "backend" / "settings.py").write_text("# new\n", encoding="utf-8")
+        return erp_upgrade.read_journal(self.install)
+
+    def test_successful_update_records_done(self):
+        erp_upgrade.apply_update(self.install, self.source)
+        journal = erp_upgrade.read_journal(self.install)
+        self.assertIsNotNone(journal, "التحديث الناجح لازم يسجّل نفسه")
+        self.assertEqual(journal["state"], "done")
+        self.assertIsNone(erp_upgrade._interrupted(self.install))
+
+    def test_interrupted_update_blocks_the_next_apply(self):
+        self._interrupt()
+        with self.assertRaises(erp_upgrade.UpgradeError) as caught:
+            erp_upgrade.apply_update(self.install, self.source)
+        message = str(caught.exception)
+        self.assertIn("انقطع", message)
+        self.assertIn("recover", message)
+
+    def test_journal_lives_outside_code_files(self):
+        """السجل في مجلد النسخ المحفوظ: لا يُنسخ في اللقطة ولا يُحذف كملف قديم."""
+        erp_upgrade.apply_update(self.install, self.source)
+        path = erp_upgrade.journal_path(self.install)
+        self.assertEqual(path.parent, self.install / "backend" / "backups")
+        report = erp_upgrade.apply_update(self.install, self.source)
+        self.assertNotIn(str(path.relative_to(self.install)).replace("\\", "/"), report["stale_in_install"])
+
+    def test_recover_restores_the_snapshot_and_closes_the_journal(self):
+        snap = erp_upgrade.snapshot(self.install, self.versions, keep=1, label="قبل التحديث")
+        self._interrupt()
+        erp_upgrade.apply_update  # noqa: B018 — لا نكمل فوق كود مختلط
+        report = erp_upgrade.recover(self.install, Path(snap["snapshot"]))
+        self.assertEqual(report["state"], "recovered")
+        self.assertIn("old", (self.install / "backend" / "settings.py").read_text(encoding="utf-8"))
+        self.assertEqual(erp_upgrade.read_journal(self.install)["state"], "recovered")
+        # بعد الرجوع يقدر التحديث يكمل
+        erp_upgrade.apply_update(self.install, self.source)
+        self.assertIn("new", (self.install / "backend" / "settings.py").read_text(encoding="utf-8"))
+
+    def test_recover_without_a_journal_is_refused(self):
+        with self.assertRaises(erp_upgrade.UpgradeError) as caught:
+            erp_upgrade.recover(self.install)
+        self.assertIn("لا يوجد سجل", str(caught.exception))
+
+    def test_recover_uses_the_snapshot_recorded_in_the_journal(self):
+        snap = erp_upgrade.snapshot(self.install, self.versions, keep=1)
+        erp_upgrade._write_journal(
+            self.install,
+            {"state": "in-progress", "started_at": "2026-12-20T10:00:00", "snapshot": snap["snapshot"]},
+        )
+        (self.install / "backend" / "settings.py").write_text("# half copied\n", encoding="utf-8")
+        report = erp_upgrade.recover(self.install)
+        self.assertEqual(report["state"], "recovered")
+        self.assertIn("old", (self.install / "backend" / "settings.py").read_text(encoding="utf-8"))
+
+    def test_cli_apply_records_the_snapshot_and_recover_reads_it(self):
+        snap = erp_upgrade.snapshot(self.install, self.versions, keep=1)
+        code = erp_upgrade.main(
+            [
+                "apply",
+                "--install",
+                str(self.install),
+                "--source",
+                str(self.source),
+                "--snapshot",
+                snap["snapshot"],
+            ]
+        )
+        self.assertEqual(code, 0)
+        journal = erp_upgrade.read_journal(self.install)
+        self.assertEqual(journal["snapshot"], snap["snapshot"])
+
+
+
+class PowerShellWiringTests(unittest.TestCase):
+    """الغياب مطلوب أيضًا: مساعد التحديث صحيح لكن الـPS1 لا يمرّر اللقطة = لا إرجاع."""
+
+    def setUp(self):
+        self.ps1 = (Path(__file__).resolve().parents[1] / "lib" / "Admrail-Upgrade.ps1").read_text(
+            encoding="utf-8-sig"
+        )
+
+    def test_apply_passes_the_snapshot_to_the_helper(self):
+        line = next((l for l in self.ps1.splitlines() if '"apply", "--install"' in l), "")
+        self.assertTrue(line, "لم يُعثر على نداء apply في الـPS1")
+        self.assertIn('"--snapshot"', line, "التحديث لا يمرّر اللقطة — سجل التحديث يبقى بلا مرجع إرجاع")
+        self.assertIn("$snapshot.snapshot", line)
+
+    def test_snapshot_is_taken_before_the_code_is_copied(self):
+        body = self.ps1
+        snap_at = body.index('"snapshot", "--install"')
+        apply_at = body.index('"apply", "--install"')
+        self.assertLess(snap_at, apply_at, "النسخ قبل اللقطة = لا شبكة أمان")
+
+
+
+class RollbackOrderTests(unittest.TestCase):
+    """بند ١٠٤: ترتيب الرجوع — قاعدة أولًا ثم كود، والتبديل محمي برجوع الاسم."""
+
+    def setUp(self):
+        self.ps1 = (Path(__file__).resolve().parents[1] / "lib" / "Admrail-Upgrade.ps1").read_text(
+            encoding="utf-8-sig"
+        )
+        self.undo = self.ps1[self.ps1.index("function Undo-ErpInstall") :]
+
+    def test_database_swap_happens_before_code_restore(self):
+        swap_at = self.undo.index('Say "تبديل القاعدتين')
+        code_at = self.undo.index('"restore", "--install"')
+        self.assertLess(
+            swap_at,
+            code_at,
+            "الكود يُرجَع قبل القاعدة: فشل التبديل يترك كودًا قديمًا على قاعدة جديدة",
+        )
+
+    def test_failed_swap_renames_the_database_back(self):
+        """الغياب الأخطر: تبديل بنصفين — الشوط الأول نجح والثاني فشل."""
+        self.assertIn("Rename-PgDatabase -OldName $dbSetAside -NewName $parts.Database", self.undo)
+        catch_at = self.undo.index("فشل تبديل قاعدة الرجوع")
+        self.assertIn("لم يُرجَع الكود", self.undo[catch_at : catch_at + 200])
+
+    def test_swap_is_wrapped_in_a_single_guard(self):
+        swap_at = self.undo.index('Say "تبديل القاعدتين')
+        guard_at = self.undo.index("try {", swap_at)
+        self.assertLess(swap_at, guard_at)
+        self.assertLess(guard_at, self.undo.index('"restore", "--install"'))
+
+
+
+class SnapshotSecretsTests(unittest.TestCase):
+    """بند ١٠٥: أسرار اللقطة — تشفير .env في الشكلين، وغياب المسار الصريح."""
+
+    def setUp(self):
+        self.ps1 = (Path(__file__).resolve().parents[1] / "lib" / "Admrail-Upgrade.ps1").read_text(
+            encoding="utf-8-sig"
+        )
+        self.protect = self.ps1[self.ps1.index("function Protect-ErpSnapshotSecrets") :]
+        self.protect = self.protect[: self.protect.index("function Restore-ErpSnapshotSecrets")]
+
+    def test_both_env_shapes_are_sealed(self):
+        self.assertIn('"install\\.env"', self.protect)
+        self.assertIn('"install\\system\\.env"', self.protect, "‏.env الحزمة المترجمة يبقى صريحًا في اللقطة")
+
+    def test_plain_env_is_deleted_after_sealing(self):
+        self.assertIn("Remove-Item -LiteralPath $envFile -Force", self.protect)
+
+    def test_restore_accepts_both_sealed_shapes(self):
+        restore = self.ps1[self.ps1.index("function Restore-ErpSnapshotSecrets") :]
+        self.assertIn('install\\.env.enc', restore)
+        self.assertIn('install\\system\\.env.enc', restore)
+
+    def test_snapshot_is_protected_before_any_code_change(self):
+        protect_at = self.ps1.index("Protect-ErpSnapshotSecrets -Snapshot")
+        apply_at = self.ps1.index('"apply", "--install"')
+        self.assertLess(protect_at, apply_at, "اللقطة تُحمى بعد نسخ الكود = نافذة انكشاف")
+
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

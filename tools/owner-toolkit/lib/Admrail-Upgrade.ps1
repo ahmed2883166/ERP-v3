@@ -183,19 +183,23 @@ function Protect-ErpSnapshotSecrets {
     #>
     param([Parameter(Mandatory = $true)][string]$Snapshot, [scriptblock]$OnLine)
     function Say([string]$Text) { if ($OnLine) { & $OnLine $Text }; Write-ToolkitLog $Text }
-    $result = [pscustomobject]@{ Encrypted = $false; Restricted = $false }
-    $envFile = Join-Path $Snapshot "install\.env"
-    if (Test-Path -LiteralPath $envFile -PathType Leaf) {
+    $result = [pscustomobject]@{ Encrypted = $false; Restricted = $false; Files = @() }
+    # شكل المصدر: install\.env — شكل الحزمة المترجمة: install\system\.env.
+    # الاثنان يُشفّران؛ الأول وحده كان يترك .env الحزمة صريحًا في اللقطة.
+    foreach ($relative in @("install\.env", "install\system\.env")) {
+        $envFile = Join-Path $Snapshot $relative
+        if (-not (Test-Path -LiteralPath $envFile -PathType Leaf)) { continue }
         try {
-            $sealed = Join-Path $Snapshot "install\.env.enc"
+            $sealed = $envFile + ".enc"
             $null = Invoke-ErpBackupHelper -Arguments @("encrypt", $envFile, $sealed) -TimeoutSec 300
             if (Test-Path -LiteralPath $sealed -PathType Leaf) {
                 Remove-Item -LiteralPath $envFile -Force
                 $result.Encrypted = $true
-                Say "أسرار اللقطة اتشفّرت بمفتاح النسخ."
+                $result.Files += $relative
+                Say ("أسرار اللقطة اتشفّرت بمفتاح النسخ: " + $relative)
             }
         } catch {
-            Write-ToolkitLog ("تعذّر تشفير .env في اللقطة: " + $_.Exception.Message) "WARN"
+            Write-ToolkitLog ("تعذّر تشفير " + $relative + " في اللقطة: " + $_.Exception.Message) "WARN"
         }
     }
     try {
@@ -222,9 +226,10 @@ function Restore-ErpSnapshotSecrets {
     <# فك تشفير .env من اللقطة إلى التثبيت المستهدف بعد الرجوع #>
     param([Parameter(Mandatory = $true)][string]$Version, [Parameter(Mandatory = $true)]$Layout, [scriptblock]$OnLine)
     function Say([string]$Text) { if ($OnLine) { & $OnLine $Text }; Write-ToolkitLog $Text }
-    $sealed = Join-Path $Version "install\.env.enc"
-    if (-not (Test-Path -LiteralPath $sealed -PathType Leaf)) { return $false }
     $plain = if ($Layout.Shape -eq "client") { Join-Path $Layout.AppRoot ".env" } else { Join-Path $Layout.Root ".env" }
+    $candidates = @((Join-Path $Version "install\.env.enc"), (Join-Path $Version "install\system\.env.enc"))
+    $sealed = $candidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+    if (-not $sealed) { return $false }
     $null = Invoke-ErpBackupHelper -Arguments @("decrypt", $sealed, $plain) -TimeoutSec 300
     $copied = Join-Path $Layout.Root (if ($Layout.Shape -eq "client") { "system\.env.enc" } else { ".env.enc" })
     if (Test-Path -LiteralPath $copied -PathType Leaf) { Remove-Item -LiteralPath $copied -Force }
@@ -297,7 +302,9 @@ function Update-ErpInstall {
     $verified = $null
     try {
         Say "نسخ الكود الجديد ..."
-        $applied = Invoke-ErpUpgradeHelper -Arguments @("apply", "--install", $layout.Root, "--source", $sourceRoot, "--delete-stale")
+        # بند ١٠٢: اللقطة تُسجَّل في سجل التحديث، فانقطاع في منتصف النسخ
+        # يُكتشف في المحاولة التالية ويُرجَع منه بدل إكمال كود مختلط.
+        $applied = Invoke-ErpUpgradeHelper -Arguments @("apply", "--install", $layout.Root, "--source", $sourceRoot, "--delete-stale", "--snapshot", [string]$snapshot.snapshot)
         Say ("ملفات تغيّرت: " + $applied.copied + " — بلا تغيير: " + $applied.unchanged + " — حُذف من الإصدار القديم: " + $applied.deleted_count)
 
         $verified = Invoke-ErpUpgradeHelper -Arguments @("verify", "--install", $layout.Root, "--env-sha256", [string]$snapshot.meta.env_sha256)
@@ -449,19 +456,34 @@ function Undo-ErpInstall {
         Say "تنبيه: لقطة الإصدار دي ليس فيها نسخة قاعدة — رجع الكود فقط. راجع .env والقاعدة يدويًا."
     }
 
-    # 3) الكود و.env والترخيص
-    $restored = Invoke-ErpUpgradeHelper -Arguments @("restore", "--install", $layout.Root, "--version", $Version)
-    Say ("ملفات أُعيدت: " + $restored.restored)
-    $null = Restore-ErpSnapshotSecrets -Version $Version -Layout $layout -OnLine $OnLine
-
-    # 4) تبديل الاسمين: الحالية تُترك للمراجعة، والمستعادة تاخد مكانها
+    # 3) تبديل القاعدتين **قبل** إرجاع الكود (بند ١٠٤): لو التبديل فشل
+    #    (انقطاع شبكة أو قاعدة) نرجّع الاسم القديم ونقف، والتثبيت يبقى على
+    #    كوده الحالي مع قاعدته الحالية — لا كود قديم على قاعدة جديدة ولا
+    #    قاعدة باسم غير موجود. الاثنان في try واحد لأن أي نجاح جزئي هنا
+    #    يترك التثبيت غير قابل للتشغيل.
     if ($tempDb) {
         $parts = Get-DatabaseUrlParts -Url (Get-EnvValue -Key "DATABASE_URL" -Path $layout.EnvPath)
         Say "تبديل القاعدتين ..."
-        $null = Rename-PgDatabase -OldName $parts.Database -NewName $dbSetAside
-        $null = Rename-PgDatabase -OldName $tempDb -NewName $parts.Database
-        $dbRestored = $parts.Database
+        try {
+            $null = Rename-PgDatabase -OldName $parts.Database -NewName $dbSetAside
+            try {
+                $null = Rename-PgDatabase -OldName $tempDb -NewName $parts.Database
+            } catch {
+                # الشوط الأول نجح والثاني فشل: نرجّع الاسم الأصلي فورًا.
+                try { $null = Rename-PgDatabase -OldName $dbSetAside -NewName $parts.Database } catch { }
+                throw
+            }
+            $dbRestored = $parts.Database
+        } catch {
+            throw ("فشل تبديل قاعدة الرجوع — لم يُرجَع الكود ولا الترخيص، والتثبيت كما هو. " +
+                "راجع اتصال PostgreSQL ثم أعد المحاولة. التفاصيل: " + $_.Exception.Message)
+        }
     }
+
+    # 4) الكود و.env والترخيص — بعد نجاح القاعدة
+    $restored = Invoke-ErpUpgradeHelper -Arguments @("restore", "--install", $layout.Root, "--version", $Version)
+    Say ("ملفات أُعيدت: " + $restored.restored)
+    $null = Restore-ErpSnapshotSecrets -Version $Version -Layout $layout -OnLine $OnLine
 
     Say "الرجوع اكتمل."
     return [pscustomobject]@{

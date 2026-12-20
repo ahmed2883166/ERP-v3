@@ -300,7 +300,10 @@ class BalanceSheetCompletenessTests(TestCase):
         self.assertEqual(Decimal(result["liabilities"]), Decimal("850.00"))
         # حقوق ملكية: أرباح مرحلة 3200 = صافي ربح 400 بعد الإقفال
         self.assertEqual(Decimal(result["equity"]), Decimal("400.00"))
-        self.assertEqual(Decimal(result["net_income"]), Decimal("0.00"))
+        # صافي ربح السنة يبقى ظاهرًا بعد الإقفال (يُقرأ من قيد الإقفال، لأن
+        # الميزان صفّر حسابات النتيجة)، والحقوق لا تُضاعف: 3200 يحتويه أصلًا.
+        self.assertEqual(Decimal(result["net_income"]), Decimal("400.00"))
+        self.assertEqual(Decimal(result["total_equity"]), Decimal("400.00"))
 
     def test_every_seeded_or_lazy_account_is_classified_exactly_once(self):
         from accounting.models import ChartOfAccount
@@ -416,11 +419,13 @@ class IncomeStatementAfterClosingTests(TestCase):
         self.assertEqual(tb.get("6000", Decimal("0")), Decimal("0"))
         self.assertEqual(tb.get("3200"), Decimal("-200000"))
         # الميزانية تحتفظ بالإقفال: متوازنة، حقوق الملكية = الربح،
-        # وصافي ربح الفترة فيها صفر (رحّل إلى 3200).
+        # وصافي ربح الفترة يبقى 200000 (يُقرأ من قيد الإقفال بعد أن صفّر
+        # الميزانُ حسابات النتيجة) بلا مضاعفة فوق 3200.
         bs = balance_sheet(self.company, self.end)
         self.assertTrue(bs["balanced"], bs)
         self.assertEqual(Decimal(bs["equity"]), Decimal("200000.00"))
-        self.assertEqual(Decimal(bs["net_income"]), Decimal("0.00"))
+        self.assertEqual(Decimal(bs["net_income"]), Decimal("200000.00"))
+        self.assertEqual(Decimal(bs["total_equity"]), Decimal("200000.00"))
 
     def test_income_statement_comparison_and_ratios_after_closing(self):
         from accounting.closing import close_fiscal_year

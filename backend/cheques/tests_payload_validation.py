@@ -49,6 +49,13 @@ class ChequePayloadTests(TestCase):
             account=get_account(cls.company, "1000"),
         )
         cls.today = datetime.date.today()
+        # بند ٣٢: كل شيك وارد مؤجل يُرَحّل «أوراق قبض» عند الاستلام، فربط
+        # الحساب شرط لقيام الشيك أصلًا (الحارس يرفض بلا ربط).
+        from accounting.services import accounting_settings
+
+        settings_row = accounting_settings(cls.company)
+        settings_row.notes_receivable_account = get_account(cls.company, "1120")
+        settings_row.save(update_fields=["notes_receivable_account"])
 
     def setUp(self):
         self.client = APIClient()

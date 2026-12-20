@@ -14,7 +14,7 @@ from decimal import Decimal
 from django.test import TestCase
 from rest_framework.test import APIClient
 
-from accounting.services import get_account
+from accounting.services import accounting_settings, get_account
 from cheques.models import Cheque
 from cheques.services import bounce_cheque, charge_bounce_fee, create_cheque, replace_cheque
 from partners.services import create_customer_with_opening, create_supplier_with_opening
@@ -35,6 +35,12 @@ class ChequeReplaceBase(TestCase):
             account=get_account(cls.company, "1010"),
             branch=cls.branch,
         )
+        # بند ٣٢: استلام الشيك الوارد المؤجل يُرحّل «مدين أوراق قبض / دائن
+        # العميل»، فالحساب لازم يكون مربوطًا قبل إنشاء أي شيك وارد. التستات
+        # هنا عن رسوم الارتداد، فلا تُفشل بسبب ربط لا يخصها.
+        settings_row = accounting_settings(cls.company)
+        settings_row.notes_receivable_account = get_account(cls.company, "1120")
+        settings_row.save(update_fields=["notes_receivable_account"])
         cls.today = datetime.date.today()
 
     def setUp(self):

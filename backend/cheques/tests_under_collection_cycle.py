@@ -108,11 +108,15 @@ class UnderCollectionCycleTests(TestCase):
             created_by=self.user,
         )
 
-    def _assert_books(self, bank, receivable):
+    def _assert_books(self, bank, receivable, outstanding):
+        # بند ٣٢: استلام الشيك الوارد المؤجل يقفل ذمة العميل على «أوراق
+        # قبض» (1120) — فـ1100 يبقى صفرًا حتى التحصيل، والأعمار تتبعه.
+        # المستحق الفاتوري (`customer_outstanding`) لا يتحرك لأن التسوية
+        # تعيش على خطة الشيك.
         self.assertEqual(self._gl("1010"), bank)
         self.assertEqual(self._gl("1100"), receivable)
-        self.assertEqual(customer_outstanding(self.company, self.customer), receivable)
         self.assertEqual(self._ar_report(), self._gl("1100"))
+        self.assertEqual(customer_outstanding(self.company, self.customer), outstanding)
 
     # -- الانتقالات -----------------------------------------------------------
     def test_deposit_moves_status_without_any_ledger_effect(self):
@@ -124,7 +128,7 @@ class UnderCollectionCycleTests(TestCase):
         self.assertIsNone(cheque.journal_entry)
         self.assertIsNone(cheque.cleared_at)
         # لا نقد ولا ذمة تحرّكت.
-        self._assert_books(Decimal("0.00"), Decimal("300.00"))
+        self._assert_books(Decimal("0.00"), Decimal("0.00"), Decimal("300.00"))
 
     def test_deposited_cheque_is_neither_pending_nor_collected(self):
         # شيك استحق أمس (إصدار قبل أسبوع) ومودع اليوم.
@@ -150,7 +154,7 @@ class UnderCollectionCycleTests(TestCase):
     def test_collect_after_deposit_posts_the_usual_entry(self):
         cheque = self._cheque()
         deposit_cheque(cheque, user=self.user, deposit_date=self.today)
-        self._assert_books(Decimal("0.00"), Decimal("300.00"))
+        self._assert_books(Decimal("0.00"), Decimal("0.00"), Decimal("300.00"))
         clear_cheque(
             cheque,
             user=self.user,
@@ -159,7 +163,7 @@ class UnderCollectionCycleTests(TestCase):
         )
         cheque.refresh_from_db()
         self.assertEqual(cheque.status, Cheque.Status.CLEARED)
-        self._assert_books(Decimal("300.00"), Decimal("0.00"))
+        self._assert_books(Decimal("300.00"), Decimal("0.00"), Decimal("300.00"))
 
     def test_bounce_after_deposit_reverses_nothing(self):
         cheque = self._cheque()
@@ -170,7 +174,9 @@ class UnderCollectionCycleTests(TestCase):
         # لم يُرحَّل شيء في الإيداع، فلا قيد عكس ولا أثر على الأرصدة.
         self.assertIsNone(cheque.journal_entry)
         self.assertIsNone(cheque.reversal_entry)
-        self._assert_books(Decimal("0.00"), Decimal("300.00"))
+        # بند ٣٢: الارتداد قبل التحصيل يمحو أثر الاستلام (undo_issue) فيرجع
+        # 1100 مدينًا بالذمة كما كان قبل الشيك.
+        self._assert_books(Decimal("0.00"), Decimal("300.00"), Decimal("300.00"))
 
     def test_withdraw_deposited_cheque_by_cancel(self):
         # L-006: الشيك المودع لا يُلغى مباشرةً (يبقى في البنك والدفاتر
@@ -183,7 +189,8 @@ class UnderCollectionCycleTests(TestCase):
         cheque.refresh_from_db()
         self.assertEqual(cheque.status, Cheque.Status.CANCELLED)
         self.assertIsNone(cheque.deposit_date)
-        self._assert_books(Decimal("0.00"), Decimal("300.00"))
+        # الإلغاء يمحو أثر الاستلام كذلك — الذمة تعود على 1100.
+        self._assert_books(Decimal("0.00"), Decimal("300.00"), Decimal("300.00"))
 
     # -- الحراسة --------------------------------------------------------------
     def test_cannot_deposit_a_cleared_cheque(self):
@@ -229,7 +236,7 @@ class UnderCollectionCycleTests(TestCase):
             )
         cheque.refresh_from_db()
         self.assertEqual(cheque.status, Cheque.Status.UNDER_COLLECTION)
-        self._assert_books(Decimal("0.00"), Decimal("300.00"))
+        self._assert_books(Decimal("0.00"), Decimal("0.00"), Decimal("300.00"))
 
     # -- الواجهة --------------------------------------------------------------
     def test_api_deposit_endpoint_returns_under_collection(self):
@@ -246,4 +253,4 @@ class UnderCollectionCycleTests(TestCase):
         self.assertEqual(response.data["status_display"], "مودع للتحصيل")
         self.assertEqual(response.data["deposit_date"], str(self.today))
         self.assertIsNone(response.data["journal_entry"])
-        self._assert_books(Decimal("0.00"), Decimal("300.00"))
+        self._assert_books(Decimal("0.00"), Decimal("0.00"), Decimal("300.00"))

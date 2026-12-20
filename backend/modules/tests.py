@@ -3,7 +3,7 @@
 from django.test import TestCase
 from rest_framework.test import APIClient
 
-from accounting.services import seed_default_chart
+from accounting.services import accounting_settings, get_account, seed_default_chart
 from core.models import User
 from core.services import create_company_with_setup
 from core.testing import unique_company_name
@@ -22,6 +22,12 @@ from permissions.services import assign_role, seed_default_roles
 def make_company():
     company = create_company_with_setup(name=unique_company_name())
     seed_default_chart(company)
+    # بند ٣٢: استلام الشيك الوارد المؤجل يُرحّل «مدين أوراق قبض (1120) /
+    # دائن العميل»، فالشركة الاختبارية تربط الحساب كأن دليل حساباتها اتظبط،
+    # وإلا كل تست بيفعّل الشيك المؤجل بيفشل على ربط لا يخصه.
+    settings_row = accounting_settings(company)
+    settings_row.notes_receivable_account = get_account(company, "1120")
+    settings_row.save(update_fields=["notes_receivable_account"])
     activate_core_modules(company)
     roles = seed_default_roles(company)
     branch = company.branches.filter(is_main=True).first()

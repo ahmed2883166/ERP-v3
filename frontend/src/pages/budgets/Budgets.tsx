@@ -8,7 +8,7 @@
 //   /budgets       القائمة: فلاتر السنة + تقرير «مخطط مقابل فعلي».
 //   /budgets/grid  الفورم: شبكة الإدخال (12 شهرًا لكل حساب) والحفظ.
 // السنة المالية المختارة في المسار (`?fy=`) حتى تبقى عند التنقل بين الشاشتين.
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate, useSearchParams } from "react-router-dom";
 import {
   apiGet,
@@ -25,6 +25,7 @@ import { ReportToolbar } from "../../components/ReportToolbar";
 import { fmtDateDMY } from "../../dates";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
+import { TablePrintPreview } from "../../components/TablePrint";
 
 interface BudgetRow {
   account_code: string;
@@ -452,8 +453,12 @@ export function BudgetsPage() {
   }
 
   // ---------- شاشة القائمة: مخطط مقابل فعلي ----------
+  // حاوية الجداول المعروضة: ورقة الطباعة تنسخها كما هي ببنودها.
+  const printRef = useRef<HTMLDivElement>(null);
+  const [showPrint, setShowPrint] = useState(false);
   return (
-    <div>
+    <>
+    <div ref={printRef}>
       <PageHeader
         title="موازنات الشركة"
         subtitle="مبلغ مخطط لكل حساب ولكل شهر من السنة المالية — ترحيل يتجاوز موازنة شهره يوقف حتى تأكيد صريح"
@@ -492,6 +497,7 @@ export function BudgetsPage() {
             path="/budgets/report/"
             query={`company=${companyId}&fiscal_year=${fyId}${upToMonth ? `&month=${upToMonth}` : ""}`}
             disabled={!report.data}
+          onPrint={() => setShowPrint(true)}
           />
           {report.loading ? (
             <Loading />
@@ -576,5 +582,14 @@ export function BudgetsPage() {
         </Card>
       )}
     </div>
+      {showPrint && (
+        <TablePrintPreview
+          source={printRef}
+          docType="budgets_report"
+          title="الموازنة: مخطط مقابل فعلي"
+          onClose={() => setShowPrint(false)}
+        />
+      )}
+    </>
   );
 }

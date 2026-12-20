@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from "react";
+import { useMemo, useRef, useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiDelete,
@@ -33,6 +33,7 @@ import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
 import { resolveDefaultBranch } from "../../hooks/useDefaultBranch";
+import { TablePrintPreview } from "../../components/TablePrint";
 
 type Money = string | number | null | undefined;
 
@@ -1711,8 +1712,11 @@ export function ServiceReportsPage() {
     { key: "amount", header: "القيمة الثابتة", numeric: true, render: (row) => money(row.amount) },
   ];
 
+  // حاوية الجداول المعروضة: ورقة الطباعة تنسخها كما هي ببنودها.
+  const printRef = useRef<HTMLDivElement>(null);
+  const [showPrint, setShowPrint] = useState(false);
   return (
-    <div>
+    <div ref={printRef}>
       <PageHeader
         title="تقارير الخدمات"
         subtitle="الإيراد قبل الضريبة من فواتير مبيعات مرحّلة فقط — المسودات والمعكوسة لا تدخل الإيراد"
@@ -1732,6 +1736,7 @@ export function ServiceReportsPage() {
           path={reportUrl.split("?")[0]}
           query={reportUrl.split("?")[1] ?? ""}
           disabled={!data}
+        onPrint={() => setShowPrint(true)}
         />
         <div className="form-actions">
           {(dateFrom || dateTo) && (
@@ -1865,6 +1870,14 @@ export function ServiceReportsPage() {
           </Card>
         </>
       ) : null}
+      {showPrint && (
+        <TablePrintPreview
+          source={printRef}
+          docType="services_report"
+          title="تقارير الخدمات"
+          onClose={() => setShowPrint(false)}
+        />
+      )}
     </div>
   );
 }

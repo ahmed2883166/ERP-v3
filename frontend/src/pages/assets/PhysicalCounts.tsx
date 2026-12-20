@@ -1,7 +1,7 @@
 // الجرد الفعلي للأصول — يقارن المتوقع (من السجل) بالمعدود فعليًا
 // (موجود/مفقود/منقول)، ثم تُسوَّى الفروقات سطرًا سطرًا بعد الإتمام:
 // تأكيد النقل (ينشئ نقلًا مكتملًا) أو تصحيح العدّ أو تثبيت الفقدان.
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import { assetsApi, companyIdOf, type Asset } from "../../api";
 import { useAuth } from "../../auth";
@@ -19,6 +19,7 @@ import { DateInput } from "../../components/DateInput";
 import { AssetCountCard } from "./Assets";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
+import { TablePrintPreview } from "../../components/TablePrint";
 
 interface LineDraft {
   counted_branch: string;
@@ -238,6 +239,10 @@ export default function PhysicalCountsPage() {
     setDirty((prev) => ({ ...prev, [lineId]: true }));
   };
 
+  // حاوية الجداول المعروضة: ورقة الطباعة تنسخها كما هي ببنودها.
+  // (قبل أي return شرطي: الخطّافات لا تُنادى بعد خروج مبكر.)
+  const printRef = useRef<HTMLDivElement>(null);
+  const [showPrint, setShowPrint] = useState(false);
   if (list.loading) return <Loading />;
   return (
     <div>
@@ -245,7 +250,13 @@ export default function PhysicalCountsPage() {
         title={isNew ? "جرد أصول جديد" : "جرد الأصول الفعلي"}
         subtitle={isNew ? "اختر نطاق الجرد وابدأ الجلسة — التسوية بعد العد" : "مقارنة المتوقع بالمعدود فعليًا وتسوية الفروقات (منقول/مفقود)"}
       />
-      {isNew && (
+
+      <div className="no-print" style={{ marginBottom: "0.75rem" }}>
+        <button type="button" className="btn btn-outline-secondary" onClick={() => setShowPrint(true)}>
+          طباعة / PDF
+        </button>
+      </div>
+      <div ref={printRef}>      {isNew && (
         <div style={{ marginBottom: "0.75rem" }}>
           <Link className="btn btn-outline-secondary" to="/assets/physical-counts">← رجوع للقائمة</Link>
         </div>
@@ -506,6 +517,15 @@ export default function PhysicalCountsPage() {
         {(list.data ?? []).length === 0 && <EmptyState title="لا توجد جلسات جرد بعد." />}
       </Card>
         </>
+      )}
+      </div>
+      {showPrint && (
+        <TablePrintPreview
+          source={printRef}
+          docType="assets_register"
+          title="الجرد الفعلي للأصول"
+          onClose={() => setShowPrint(false)}
+        />
       )}
     </div>
   );

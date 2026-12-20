@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { Link, useMatch } from "react-router-dom";
 import {
   assetsApi,
@@ -8,6 +8,7 @@ import {
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad } from "../../components/ui";
+import { TablePrintPreview } from "../../components/TablePrint";
 import { fmtDateDMY } from "../../dates";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
@@ -77,13 +78,22 @@ export default function DepreciationPage() {
     }
   };
 
+  // حاوية الجداول المعروضة: ورقة الطباعة تنسخها كما هي ببنودها.
+  const printRef = useRef<HTMLDivElement>(null);
+  const [showPrint, setShowPrint] = useState(false);
   return (
     <div>
       <PageHeader
         title={isRun ? "تشغيل إهلاك شهر" : "الإهلاك الشهري"}
         subtitle="تشغيل القسط الثابت لكل الأصول النشطة المقتناة — قيد واحد لكل أصل (مصروف الإهلاك / مجمع الإهلاك). إعادة التشغيل للشهر نفسه آمنة: الوحدات المرحّلة تُتخطّى."
       />
-      {isRun && (
+
+      <div className="no-print" style={{ marginBottom: "0.75rem" }}>
+        <button type="button" className="btn btn-outline-secondary" onClick={() => setShowPrint(true)}>
+          طباعة / PDF
+        </button>
+      </div>
+      <div ref={printRef}>      {isRun && (
         <div style={{ marginBottom: "0.75rem" }}>
           <Link className="btn btn-outline-secondary" to="/assets/depreciation">← رجوع لسجل الأقساط</Link>
         </div>
@@ -201,6 +211,15 @@ export default function DepreciationPage() {
         )}
       </Card>
         </>
+      )}
+      </div>
+      {showPrint && (
+        <TablePrintPreview
+          source={printRef}
+          docType="assets_depreciation"
+          title="الإهلاك"
+          onClose={() => setShowPrint(false)}
+        />
       )}
     </div>
   );

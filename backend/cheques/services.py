@@ -26,10 +26,11 @@ from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from accounting.models import JournalEntry
-from accounting.services import get_or_create_account, reverse_journal
+from accounting.services import get_account, get_or_create_account, reverse_journal
 from audit.services import log_action
 from core.dates_ar import fmt_date_ar
 from core.permissions import assert_treasury_in_branch
+from hr.insurance_payments import INSURANCE_PAYABLE_CODE, PERIOD_PATTERN, clean_authority
 from treasury.services import post_treasury_transaction
 from treasury.models import TreasuryAccount, TreasuryTransaction
 
@@ -211,6 +212,10 @@ def _validate_plan_rows(*, company, kind, customer, supplier, branch, plan, amou
     """
     if not plan:
         return
+    # شيك التأمينات لا طرف له ولا فواتير: توزيعه على فواتير مورد
+    # يُسقط القراءة على supplier=None قبل أي فحص آخر.
+    if kind == Cheque.Kind.ISSUED and supplier is None:
+        raise ValueError("شيك التأمينات لا يُوزَّع على فواتير — يُقفل مستحق ٢٢١٠ عند صرفه.")
     total = sum((row["amount"] for row in plan), Decimal("0"))
     if total > Decimal(str(amount)):
         raise ValueError(f"مجموع التوزيع ({total}) أكبر من مبلغ الشيك ({amount}).")
@@ -288,6 +293,8 @@ def create_cheque(
     created_by=None,
     replaces=None,
     allocations=None,
+    insurance_authority="",
+    insurance_period="",
 ):
     """تسجيل شيك جديد — بلا أي قيد محاسبي (وعد فقط).
 
@@ -307,6 +314,19 @@ def create_cheque(
     related_invoice_number = _text(related_invoice_number, label="رقم الفاتورة المرتبطة", max_length=INVOICE_NUMBER_MAX)
     notes = _text(notes, label="الملاحظات", max_length=4000)
     related_invoice_id = _invoice_id(related_invoice_id)
+    # سداد تأمينات الموظفين للجهة بشيك صادر: الجهة والشهر يحلان محل
+    # المورّد (الحساب المقابل ٢٢١٠)، ويُفحصان هنا باكرًا حتى لا يُسجَّل
+    # شيك بلا مقصد ثم يُرفض عند الصرف.
+    insurance_authority = clean_authority(insurance_authority)
+    insurance_period = str(insurance_period or "").strip()
+    if bool(insurance_authority) != bool(insurance_period):
+        raise ValueError("شيك التأمينات يحتاج الجهة والشهر معًا.")
+    if insurance_period and not PERIOD_PATTERN.match(insurance_period):
+        raise ValueError("شهر التأمينات مطلوب بصيغة YYYY-MM (مثال 2026-11).")
+    if insurance_period and kind != Cheque.Kind.ISSUED:
+        raise ValueError("شهر التأمينات يُسجَّل على شيك صادر فقط.")
+    if insurance_period and allocations:
+        raise ValueError("شيك التأمينات لا يُوزَّع على فواتير — يُقفل مستحق ٢٢١٠ مباشرة.")
     # تواريخ الواجهة تصل نصًا — نحوّلها إلى date قبل الحفظ حتى تبقى
     # خصائص النموذج (مثل is_overdue) صحيحة على النسخة في الذاكرة.
     from django.utils.dateparse import parse_date
@@ -327,11 +347,14 @@ def create_cheque(
         if customer.company_id != company.pk:
             raise ValueError("العميل لا ينتمي إلى هذه الشركة.")
     elif kind == Cheque.Kind.ISSUED:
-        if supplier is None:
+        # شيك التأمينات بلا مورّد: مقابله الجهة (٢٢١٠) لا ذمة مورد.
+        if supplier is None and not insurance_period:
             raise ValueError("الشيك الصادر يحتاج مورّدًا.")
         if customer is not None:
             raise ValueError("الشيك الصادر لا يرتبط بعميل.")
-        if supplier.company_id != company.pk:
+        # شيك التأمينات بلا مورّد: قراءة supplier.company_id عليه كانت
+        # تسقط بـAttributeError قبل أي حفظ.
+        if supplier is not None and supplier.company_id != company.pk:
             raise ValueError("المورّد لا ينتمي إلى هذه الشركة.")
     else:
         raise ValueError("نوع الشيك غير صحيح.")
@@ -396,6 +419,8 @@ def create_cheque(
                 branch=branch,
                 created_by=created_by,
                 replaces=replaces,
+                insurance_authority=insurance_authority,
+                insurance_period=insurance_period,
             )
         _store_plan(cheque, plan, created_by=created_by)
     except IntegrityError as exc:
@@ -828,6 +853,31 @@ def clear_cheque(
         )
         if interim_txn is not None:
             cheque.journal_entry = interim_txn.journal_entry
+        elif cheque.insurance_period:
+            # شيك التأمينات: مدين ٢٢١٠ / دائن البنك — نفس مسار الدفع القائم
+            # (post_treasury_transaction) مع حراسة hr.insurance_payments:
+            # لا شيك يخرج بلا جهة وشهر وبلا سقف المرحّل للشهر.
+            txn = post_treasury_transaction(
+                company=cheque.company,
+                treasury_account=account,
+                kind=TreasuryTransaction.Kind.PAYMENT,
+                amount=cheque.amount,
+                transaction_date=clear_date,
+                description=(
+                    f"سداد تأمينات {cheque.insurance_period} — {cheque.insurance_authority} "
+                    f"(شيك {cheque.cheque_number} — {cheque.bank_name})"
+                ),
+                counterpart_account=get_account(cheque.company, INSURANCE_PAYABLE_CODE),
+                created_by=user,
+                confirm_negative_treasury=confirm_negative_treasury,
+                branch=branch,
+                journal_source_type="cheque_insurance_settlement",
+                journal_source_id=str(cheque.pk),
+                insurance_authority=cheque.insurance_authority,
+                insurance_period=cheque.insurance_period,
+            )
+            cheque.insurance_unallocated = txn.insurance_unallocated
+            cheque.journal_entry = txn.journal_entry
         else:
             from purchasing.services import create_supplier_payment
 
@@ -907,6 +957,7 @@ def clear_cheque(
             "related_invoice_id",
             "related_invoice_number",
             "invoice_link_mismatch",
+            "insurance_unallocated",
         ]
     )
     ChequeClearance.objects.create(cheque=cheque, journal_entry=cheque.journal_entry)

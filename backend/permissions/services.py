@@ -29,7 +29,9 @@ PER_MODULE_ACTIONS = {
     "accounting": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
     "treasury": ["view", "create", "edit", "delete", "post", "reverse"],
     # view_payroll: شاشة المرتبات صلاحية مستقلة عن بقية الموارد البشرية (قرار 16/12).
-    "hr": ["view", "view_payroll", "create", "edit", "delete", "post", "reverse", "approve"],
+    # insurance_settle: سداد تأمينات الموظفين للجهة صرف نقدي على ٢٢١٠،
+    # لا تعديل بيانات موظف — صلاحية مستقلة (قرار ٢٠/١٢).
+    "hr": ["view", "view_payroll", "create", "edit", "delete", "post", "reverse", "approve", "insurance_settle"],
     "partners": ["view", "create", "edit", "delete"],
     # view_cost: رؤية متوسط التكلفة وقيمة المخزون صلاحية مستقلة (قرار 18/12):
     # أي مستخدم retail كان يرى تكاليف المخزون وقيمه.
@@ -273,6 +275,9 @@ DEFAULT_ROLE_PERMISSIONS["finance_manager"] = [
     # لا يُمنح للمحاسب المبذور (قرار المالك ٢٠/١٢) — المحاسب ياخده بمنح فردي
     # حين تحتاجه شركته. فهو الوحيد غير «view» في هذا الدور، وذاك مقصود.
     ("tax", "vat_reopen_offset"),
+    # سداد تأمينات الموظفين للجهة: صرف نقدي على ٢٢١٠ — للمدير المالي
+    # والمدير فقط افتراضيًا (قرار المالك ٢٠/١٢)، كفتح إقرار المقاصة.
+    ("hr", "insurance_settle"),
 ]
 
 # أكواد الأدوار القديمة التي تقابلها خريطة احتياطي في _legacy_permissions:

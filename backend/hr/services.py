@@ -2696,7 +2696,17 @@ def payroll_entity_dues(company, branch=None, as_of=None):
 
 @transaction.atomic
 def settle_entity_liability(
-    *, company, treasury_account, liability, amount, settlement_date, description="", created_by=None, branch=None
+    *,
+    company,
+    treasury_account,
+    liability,
+    amount,
+    settlement_date,
+    description="",
+    created_by=None,
+    branch=None,
+    insurance_authority=None,
+    insurance_period=None,
 ):
     """سداد مستحق الجهة (ضريبة 2110 أو تأمينات 2210) من الخزينة.
 
@@ -2705,6 +2715,13 @@ def settle_entity_liability(
     """
     if liability not in ENTITY_LIABILITY_ACCOUNTS:
         raise ValidationError("نوع الالتزام غير معروف — استخدم tax أو insurance.")
+    if liability == "insurance" and (not insurance_authority or not insurance_period):
+        # لا قيمة افتراضية هنا: الجهة والشهر يحددهما المستخدم على المستند.
+        # بلا الجهتين لا يُعرف أي مستحق على ٢٢١٠ يُقفل، فالحارس في
+        # hr.insurance_payments يرفض الصرف — والرسالة تُقال هنا مبكرًا.
+        raise ValidationError(
+            "سداد التأمينات يحتاج الجهة والشهر (YYYY-MM) على المستند — بدونهما لا يُعرف أي مستحق على ٢٢١٠ يُقفل."
+        )
     _assert_branch_scope(branch, treasury_account=treasury_account)
     amount = money(amount)
     if amount <= 0:
@@ -2732,6 +2749,10 @@ def settle_entity_liability(
         counterpart_account=account,
         created_by=created_by,
         branch=branch,
+        # سداد التأمينات يحمل الجهة والشهر على الحركة نفسها؛ حارس
+        # hr.insurance_payments يرفض صرف ٢٢١٠ بلا الجهتين.
+        insurance_authority=insurance_authority,
+        insurance_period=insurance_period,
     )
     settlement = PayrollLiabilitySettlement.objects.create(
         company=company,

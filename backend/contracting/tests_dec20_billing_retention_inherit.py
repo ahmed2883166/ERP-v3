@@ -11,7 +11,6 @@ from decimal import Decimal
 from django.test import TestCase
 from rest_framework.test import APIClient
 
-from accounting.services import get_account
 from contracting.models import BillingLine, BOQItem, Contract, Project, ProgressBilling
 from contracting.services import approve_billing
 from contracting.tests import make_approver, make_company

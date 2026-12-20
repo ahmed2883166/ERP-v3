@@ -101,7 +101,12 @@ class BankFeeFromLineTests(_Base):
         self.assertEqual(entry.source_type, "bank_fee")
         self.assertEqual(entry.entry_date, datetime.date(2026, 1, 20))
         by_code = {row.account.code: row for row in entry.lines.all()}
-        self.assertEqual(by_code["6000"].debit, Decimal("250.00"))
+        # الحساب الافتراضي للرسوم هو 6010 «مصروفات بنكية وعمولات»
+        # (accounting/services.py:344) — تغيّر عن 6000 في 9f411704 مع تعليق
+        # في الخدمة، وبقي التوقع هنا على القديم فسقط بKeyError. و6000
+        # «مصروفات عمومية وإدارية» (accounting/services.py:341) مكان آخر
+        # تمامًا: خلط عمولات البنك فيه يشوّه تحليل المصروفات.
+        self.assertEqual(by_code["6010"].debit, Decimal("250.00"))
         self.assertEqual(by_code["1010"].credit, Decimal("250.00"))
         line.refresh_from_db()
         self.assertEqual(line.matched_entry_id, entry.pk)

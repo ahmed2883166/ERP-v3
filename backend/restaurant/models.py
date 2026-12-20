@@ -141,6 +141,10 @@ class RestaurantOrderLine(models.Model):
     tax_rate = models.DecimalField("نسبة الضريبة %", max_digits=5, decimal_places=2, default=Decimal("0"))
     # ما رُجّع من هذا البند: لا يتجاوز الكمية، والباقي وحده قابل للترجيع.
     returned_quantity = models.DecimalField("المرتجع من الكمية", max_digits=12, decimal_places=3, default=Decimal("0"))
+    # سبب بيع البند بأقل من سعر القائمة (خصم). السعر كان يجي من العميل حرًّا
+    # بلا مقارنة بالقائمة، فصنف سعره 1000 يُباع بـ1.00 صامتًا. النقص مسموح
+    # بشرط سبب مكتوب يُحفظ مع البند ويظهر في تفاصيل الطلب.
+    price_override_reason = models.CharField("سبب مخالفة سعر القائمة", max_length=255, blank=True, default="")
 
     class Meta:
         verbose_name = "بند طلب"

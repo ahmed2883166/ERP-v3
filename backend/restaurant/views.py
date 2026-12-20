@@ -58,6 +58,29 @@ ORDER_AUDIT_FIELDS = (
     "cancellation_reason",
 )
 
+
+def _price_override_details(order):
+    """بنود الطلب اللي اتباعت بأقل من سعر القائمة — سطر لكل بند في التدقيق.
+
+    الحالة والإجماليات بس كانت في `ORDER_AUDIT_FIELDS`، فخصم على بند مسجّل
+    على البند نفسه لكن سجل التدقيق مش شايفه: اللي يسأل «مين خصم وليه»
+    يفتح كل طلب لوحده. السطر بيحمل الصنف والكمية والسعرين والسبب.
+    """
+    rows = []
+    for line in order.lines.select_related("menu_item").all():
+        if not (line.price_override_reason or "").strip():
+            continue
+        rows.append(
+            {
+                "item": line.menu_item.name if line.menu_item_id else (line.description or ""),
+                "qty": str(line.quantity),
+                "unit_price": str(line.unit_price),
+                "list_price": str(line.menu_item.price) if line.menu_item_id else "",
+                "reason": line.price_override_reason,
+            }
+        )
+    return rows
+
 # مراحل الطلب بالترتيب. الحالة لا ترجع لمرحلة سابقة، والمدفوع والملغي
 # حالتان نهائيتان لا تُعدَّلان — وإلا صار المدفوع قيد الانتظار بلا أثر.
 _STATUS_RANK = {
@@ -181,7 +204,24 @@ class RestaurantOrderViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
             raise ValidationError({"branch": "الطلب يحتاج فرعًا — قبضه يكون في خزينة فرعه."})
         if not serializer.validated_data.get("lines") and not serializer.validated_data.get("total_amount"):
             raise ValidationError({"lines": "أضف بندًا واحدًا على الأقل (أو إجماليًا للطلب القديم بلا بنود)."})
+        # RES-6: حارس السعر والتوفر على مسار الإنشاء نفسه، لا في السيريالايزر
+        # وحده — أي مسار إنشاء آخر يمرّ من نفس الدالة.
+        from .services import RestaurantLinePriceError, assert_line_price_allowed
+
+        for row in serializer.validated_data.get("lines") or []:
+            try:
+                assert_line_price_allowed(
+                    row.get("menu_item"),
+                    row.get("unit_price") or 0,
+                    row.get("price_override_reason") or "",
+                )
+            except RestaurantLinePriceError as exc:
+                raise ValidationError({"lines": str(exc)}) from exc
         order = serializer.save(company=self.get_company())
+        details = audit_values(order, ORDER_AUDIT_FIELDS)
+        overrides = _price_override_details(order)
+        if overrides:
+            details["price_overrides"] = overrides
         log_action(
             user=self.request.user,
             company=order.company,
@@ -189,7 +229,7 @@ class RestaurantOrderViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
             resource_type="restaurant_order",
             object_id=order.pk,
             label=f"طاولة {order.table_number}",
-            details=audit_values(order, ORDER_AUDIT_FIELDS),
+            details=details,
             document=order,
         )
 
@@ -212,6 +252,9 @@ class RestaurantOrderViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
         if order.status == RestaurantOrder.Status.PAID and "lines" in requested:
             raise ValidationError({"lines": "طلب مدفوع — لا تُعدَّل بنوده بعد الدفع (مسارها مرتجع بكميات)."})
         before = audit_values(order, ORDER_AUDIT_FIELDS)
+        # لقطة بنود الخصم قبل إعادة كتابة البنود: تعديل السبب وحده لا يظهر في
+        # changes، ومقارنة اللقطتين تفصل «تغيّر فعلي» عن «حفظ بلا تغيير».
+        before_overrides = _price_override_details(order)
         check_status_transition(order.status, requested.get("status", order.status))
         # الطلب المدفوع: مبلغه هو ما دُفع فعلًا — لا يُعدَّل بعد الدفع
         # (تعديله يغيّر رقمًا دُفع من غير أي مسار عكس أو أثر).
@@ -236,7 +279,13 @@ class RestaurantOrderViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
         # كل تغيير يُسجَّل لا تغيير الحالة وحده: تغيير الطاولة أو المبلغ أو
         # الفرع بلا سطر تدقيق يفتح بابًا لتعديل صامت.
         changes = audit_changes(before, after)
-        if changes:
+        overrides = _price_override_details(order)
+        # سطر التدقيق للتغيير الفعلي فقط: أي PATCH على طلب فيه بند مخالف كان
+        # يكتب سطرًا بـchanges فارغة، فيتضخم السجل ويصير عدد التعديلات مقياسًا كاذبًا.
+        if changes or overrides != before_overrides:
+            details = {"changes": changes}
+            if overrides:
+                details["price_overrides"] = overrides
             log_action(
                 user=self.request.user,
                 company=order.company,
@@ -244,7 +293,7 @@ class RestaurantOrderViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
                 resource_type="restaurant_order",
                 object_id=order.pk,
                 label=f"طاولة {order.table_number}",
-                details={"changes": changes},
+                details=details,
                 document=order,
             )
 

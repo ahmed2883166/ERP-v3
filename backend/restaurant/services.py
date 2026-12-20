@@ -38,6 +38,37 @@ def _money(value) -> Decimal:
     return Decimal(str(value or "0")).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
+class RestaurantLinePriceError(Exception):
+    """بند مخالف لقائمة الأسعار — رسالته تُعرض للمستخدم كما هي."""
+
+
+def assert_line_price_allowed(item, unit_price, reason: str = "") -> None:
+    """RES-6: حارس سعر وتوفر البند على الخادم.
+
+    السعر كان يجي من العميل حرًّا: صنف سعره 1000 وغير متاح يُباع بـ1.00
+    ويُمرَّر بلا اعتراض. القاعدة: الصنف غير المتاح لا يُباع، وسعر البند لا
+    يزيد على سعر القائمة، والنقص يحتاج سببًا مكتوبًا يُحفظ مع البند.
+    الحارس هنا لا في السيريالايزر وحده، فأي مسار إنشاء (API أو استيراد)
+    يمرّ من نفس الدالة.
+    """
+    if item is None:
+        return
+    if not item.is_available:
+        raise RestaurantLinePriceError(
+            f"الصنف «{item.name}» غير متاح الآن — أعد تفعيله من القائمة قبل بيعه."
+        )
+    listed = _money(item.price)
+    unit = _money(unit_price)
+    if unit > listed:
+        raise RestaurantLinePriceError(
+            f"سعر الوحدة للصنف «{item.name}» ({unit}) أعلى من سعر القائمة ({listed}) — لا يُباع بأعلى من سعره."
+        )
+    if unit < listed and not (reason or "").strip():
+        raise RestaurantLinePriceError(
+            f"سعر الوحدة للصنف «{item.name}» ({unit}) أقل من سعر القائمة ({listed}) — اكتب سبب الخصم."
+        )
+
+
 def order_totals(order) -> tuple[Decimal, Decimal]:
     """(الإجمالي قبل الضريبة، الضريبة) من بنود الطلب.
 

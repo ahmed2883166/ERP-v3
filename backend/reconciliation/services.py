@@ -1008,7 +1008,7 @@ def create_bank_fee_from_line(*, recon, line, expense_account=None, amount=None,
         created_by=user,
         branch=account.branch,
     )
-    _match_line_to_entry(recon=recon, line=line, entry=entry, entry_date=entry_date, user=user)
+    _match_line_to_entry(recon=recon, line=line, entry=entry, entry_date=entry_date, user=user, amount=fee)
     # رسوم من بند الكشف = مصروف جديد + مطابقة بند: قرار مالي يُسجَّل بمن اتخذه
     # وبأي بند وبأي مبلغ. كان الدالة بلا حدث تدقيق (حارس التغطية يلقطها).
     log_action(
@@ -1083,7 +1083,7 @@ def create_bank_income_from_line(*, recon, line, income_account=None, amount=Non
         created_by=user,
         branch=account.branch,
     )
-    _match_line_to_entry(recon=recon, line=line, entry=entry, entry_date=entry_date, user=user)
+    _match_line_to_entry(recon=recon, line=line, entry=entry, entry_date=entry_date, user=user, amount=value)
     log_action(
         user=user,
         company=recon.company,
@@ -1104,18 +1104,41 @@ def create_bank_income_from_line(*, recon, line, income_account=None, amount=Non
     return entry
 
 
-def _match_line_to_entry(*, recon, line, entry, entry_date, user):
+def _match_line_to_entry(*, recon, line, entry, entry_date, user, amount=None):
     """يطابق بند الكشف بالقيد؛ ولو القيد رُحّل في فترة لاحقة يُطابَق مباشرة.
 
     بند ٥٢: القيد المرحّل في أول فترة مفتوحة بعد تاريخ البند لا يظهر في
     بنود مطابقة الشهر الأصلي (بنود المطابقة قيود فترتها)، فتمريره على
-    ``match_statement_line`` كان يرفضه ويترك البند معلّقًا من جديد. هنا
-    تُسجَّل المطابقة على البند نفسه مع تدقيق يوضّح تاريخ القيد.
+    ``match_statement_line`` كان يرفضه ويترك البند معلّقًا من جديد.
+
+    المبلغ الجزئي يُسجَّل **توزيعًا** لا ``matched_entry``: علم المطابقة
+    يعني «البند مقفول بالكامل» (‏``_line_unmatched`` تُصفّر أي بند له
+    matched_entry)، فتعليم بند ١٠٠ مطابَق بعد إيراد ٥٠ كان يُخفي الـ٥٠
+    الباقية من فرق المطابقة وتطلع المطابقة متوازنة وهي ليست كذلك.
     """
-    if entry_date == line.line_date:
-        return match_statement_line(recon=recon, line=line, journal_entry=entry, user=user)
-    line.matched_entry = entry
-    line.save(update_fields=["matched_entry"])
+    # المسار العادي أولًا: match_statement_line بيعرف يعمل المطابقة الكاملة
+    # أو التوزيع الجزئي بنفسه. ويُستدعى كذلك لو القيد مرحّل في فترة لاحقة
+    # وقيدُه داخل بنود المطابقة (حالة التاريخ المنقول داخل نفس الفترة).
+    # المبلغ بإشارة بند الكشف: مبلغ المطابقة يجب أن يطابق إشارة البند
+    # (رسوم −٥٠٠ تُطابَق بـ−٥٠٠ لا بـ+٥٠٠).
+    raw = Decimal(str(amount if amount not in (None, "") else line.amount)).quantize(CENT, rounding=ROUND_HALF_UP)
+    requested = abs(raw) if line.amount > 0 else -abs(raw)
+    try:
+        return match_statement_line(recon=recon, line=line, journal_entry=entry, user=user, amount=requested)
+    except ValueError as exc:
+        if "ليس من بنود هذه المطابقة" not in str(exc):
+            raise
+    line_remaining = (line.amount - _line_allocated_total(line)).quantize(CENT, rounding=ROUND_HALF_UP)
+    if abs(requested) >= abs(line_remaining):
+        line.matched_entry = entry
+        line.save(update_fields=["matched_entry"])
+    else:
+        StatementMatchAllocation.objects.create(
+            statement_line=line,
+            journal_entry=entry,
+            amount=requested,
+            created_by=user,
+        )
     log_action(
         user=user,
         company=recon.company,
@@ -1127,11 +1150,19 @@ def _match_line_to_entry(*, recon, line, entry, entry_date, user):
             "event": "statement_line_matched",
             "statement_line": line.pk,
             "journal_entry": entry.pk,
+            "amount": str(requested),
             "line_date": str(line.line_date),
             "entry_date": str(entry_date),
         },
     )
     return None
+
+
+def _line_allocated_total(line):
+    """إجمالي ما طوبق على البند من توزيعات (بلا علم المطابقة الكامل)."""
+    return StatementMatchAllocation.objects.filter(statement_line=line).aggregate(total=Sum("amount"))[
+        "total"
+    ] or ZERO
 
 
 def _require_draft(recon):

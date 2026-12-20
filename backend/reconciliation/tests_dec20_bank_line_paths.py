@@ -124,3 +124,36 @@ class BankLinePathTests(TestCase):
         )
         with self.assertRaisesMessage(ValueError, "ليس إيداعًا"):
             create_bank_income_from_line(recon=recon, line=line)
+
+    def test_partial_income_on_moved_date_keeps_remaining_in_difference(self):
+        """بند ١٠٠ مرحّل في فترة لاحقة وإيراد ٥٠: الـ٥٠ الباقية تظهر في الفرق."""
+        self._close_2025()
+        settings, _ = AccountingSettings.objects.get_or_create(company=self.company)
+        settings.bank_income_account = get_account(self.company, "4200")
+        settings.save()
+        recon = self._recon(2025, 3)
+        line = add_statement_line(
+            recon=recon, line_date=datetime.date(2025, 3, 12), description="إيداع", amount=Decimal("100")
+        )
+
+        entry = create_bank_income_from_line(recon=recon, line=line, amount=Decimal("50"))
+
+        entry.refresh_from_db()
+        self.assertEqual(entry.entry_date, datetime.date(2026, 1, 1))
+        line.refresh_from_db()
+        self.assertIsNone(line.matched_entry_id, "البند ليس مقفولًا بالكامل")
+        row = next(r for r in compute_summary(recon)["statement_lines"] if r["id"] == line.pk)
+        self.assertEqual(row["unmatched_amount"], Decimal("50.00"), "الباقي لا يختفي من المطابقة")
+        self.assertGreater(abs(row["unmatched_amount"]), 0, "البند يبقى جزئيًا لا مقفولًا")
+
+    def test_partial_fee_on_moved_date_keeps_remaining_in_difference(self):
+        self._close_2025()
+        recon = self._recon(2025, 3)
+        line = add_statement_line(
+            recon=recon, line_date=datetime.date(2025, 3, 10), description="رسم كشف", amount=Decimal("-500")
+        )
+
+        create_bank_fee_from_line(recon=recon, line=line, amount=Decimal("200"))
+
+        row = next(r for r in compute_summary(recon)["statement_lines"] if r["id"] == line.pk)
+        self.assertEqual(row["unmatched_amount"], Decimal("-300.00"))

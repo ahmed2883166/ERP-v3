@@ -655,6 +655,11 @@ class SalesInvoice(NumberedDocumentMixin, models.Model):
     approved_at = models.DateTimeField("وقت الاعتماد", null=True, blank=True)
     subtotal = models.DecimalField("الإجمالي قبل الضريبة", **MONEY, default=Decimal("0"))
     discount_total = models.DecimalField("خصم الفاتورة", **MONEY, default=Decimal("0"))
+    # خصم تعديل السعر اليدوي (نقطة البيع): الفرق بين سعر الكتالوج وسعر
+    # البيع المخفَّض، بعملة الفاتورة. لا يدخل discount_total (السعر نفسه
+    # هو المخفَّض، فطرحه ثانيةً يخصم مرتين)، لكنه خصم فعلي: سياسة الخصم
+    # وتقاريرها تقرأه، وإلا رأت خصمًا أقل من الحقيقة (LM-001).
+    manual_price_discount = models.DecimalField("خصم تعديل السعر اليدوي", **MONEY, default=Decimal("0"))
     tax_total = models.DecimalField("الضريبة", **MONEY, default=Decimal("0"))
     total = models.DecimalField("الإجمالي", **MONEY, default=Decimal("0"))
     # عملة الفاتورة: فارغة = عملة الشركة الأساسية. بنود الفاتورة
@@ -880,6 +885,9 @@ class SalesPayment(models.Model):
     class Meta:
         verbose_name = "دفعة فاتورة"
         verbose_name_plural = "دفعات الفواتير"
+        # مطابقة وردية نقطة البيع: دفعات درج واحد في نافذة زمنية (M-039).
+        # بلا فهرس مركب كان الإغلاق يمسح كل دفعات الخزينة عبر التاريخ.
+        indexes = [models.Index(fields=["treasury_account", "method", "created_at"])]
 
     def __str__(self):
         return f"{self.invoice.number} — {self.amount} ({self.get_method_display()})"
@@ -1798,6 +1806,11 @@ class PosSession(models.Model):
         verbose_name="أغلقها",
         related_name="closed_pos_sessions",
     )
+
+    # لقطة تقرير Z وقت الإقفال: الأرقام كما أُقفلت الوردية. تُقرأ منها
+    # تقارير الوردية بدل إعادة حسابها لاحقًا، فلا تتغير بعد عكس مستند
+    # لاحق ولا تناقض الإقفال (M-038).
+    z_report = models.JSONField("لقطة تقرير Z", default=dict, blank=True)
 
     class Meta:
         verbose_name = "جلسة نقطة بيع"

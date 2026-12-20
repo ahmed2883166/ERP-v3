@@ -62,3 +62,16 @@ class FxReceiptAfterRevaluationTests(TestCase):
         message = str(ctx.exception)
         self.assertIn("بنك دولار TRE-2", message)
         self.assertIn("USD", message)
+    def test_receipt_without_currency_tracked_counterpart_has_no_difference(self):
+        # الطرف المقابل في حركة الخزينة حساب دليل بلا ربط شريك، فالقيمة
+        # الدفترية له غير معروفة: القبض يُرحّل بالمبلغ الأساسي بلا فرق.
+        self._doc("RECEIPT", "1000", "50", datetime.date(2026, 1, 10))
+        self._doc("RECEIPT", "200", "60", datetime.date(2026, 1, 20))
+        self.assertEqual(_balance(self.company, "4710"), Decimal("0.00"))
+        self.assertEqual(_balance(self.company, "5710"), Decimal("0.00"))
+        # والقيمة الدفترية للخزينة = مجموع ما دُفع فعلًا.
+        summary = unrealized_fx_summary(
+            self.company, datetime.date(2026, 1, 31), rate_by_currency={self.usd.pk: Decimal("60")}
+        )
+        row = next(r for r in summary["rows"] if r["treasury_account_id"] == self.account.pk)
+        self.assertEqual(row["book_value"], "62000.00")

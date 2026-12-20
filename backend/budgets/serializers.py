@@ -53,8 +53,23 @@ class BudgetLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
             "month",
             "amount",
             "reason",
+            "branch",
+            "cost_center",
         ]
         read_only_fields = ["company"]
+
+    def validate_branch(self, value):
+        """الفرع من شركة المستخدم وحدها (نطاق السطر، بند ١٥٣)."""
+        company = self._company()
+        if value is not None and company is not None and value.company_id != company.pk:
+            raise serializers.ValidationError("الفرع لا يتبع هذه الشركة.")
+        return value
+
+    def validate_cost_center(self, value):
+        company = self._company()
+        if value is not None and company is not None and value.company_id != company.pk:
+            raise serializers.ValidationError("مركز التكلفة لا يتبع هذه الشركة.")
+        return value
 
     def validate_month(self, value):
         if value < 1 or value > 12:
@@ -97,11 +112,15 @@ class BudgetLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
             raise serializers.ValidationError("السنة المالية مقفلة — أعد فتحها أولًا لتعديل موازنتها.")
         if company is None or fiscal_year is None or account is None or month is None:
             return attrs
+        # التفرّد بنطاق السطر: نفس الحساب والشهر يمكن أن يكون له سطر شركة
+        # وسطر فرع (وسطر مركز) — كل نطاق سقفه.
         duplicates = BudgetLine.objects.filter(
             company=company,
             fiscal_year=fiscal_year,
             account=account,
             month=month,
+            branch=pick("branch"),
+            cost_center=pick("cost_center"),
         )
         if instance is not None:
             duplicates = duplicates.exclude(pk=instance.pk)

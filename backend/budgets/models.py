@@ -33,16 +33,43 @@ class BudgetLine(models.Model):
     )
     month = models.PositiveIntegerField("الشهر (1-12)")
     amount = models.DecimalField("المبلغ المخطط", max_digits=15, decimal_places=2, default=Decimal("0"))
+    # نطاق السطر (بند ١٥٣): فراغ = مستوى الشركة (كل الفروع / كل المراكز)،
+    # وهو معنى كل سطر قائم قبل الهجرة فلا يتغيّر أي رقم. سطر بفرع يحكم
+    # فرعه فقط، وسطر بمركز تكلفة يحكم مركزه فقط — والأخص أولًا.
+    # الحذف محمي: سطر موازنة تاريخ سنة مالية لا يُمسح بحذف فرع أو مركز.
+    branch = models.ForeignKey(
+        "core.Branch",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الفرع",
+        related_name="budget_lines",
+    )
+    cost_center = models.ForeignKey(
+        "cost_centers.CostCenter",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="مركز التكلفة",
+        related_name="budget_lines",
+    )
 
     class Meta:
         verbose_name = "سطر موازنة"
         verbose_name_plural = "موازنات الشركة"
-        unique_together = [("company", "fiscal_year", "account", "month")]
         ordering = ["fiscal_year", "account__code", "month"]
         constraints = [
             models.CheckConstraint(
                 condition=models.Q(month__gte=1) & models.Q(month__lte=12),
                 name="ck_budget_month_range",
+            ),
+            # التفرّد بالبُعدين الجديدين. `nulls_distinct=False` ضروري: في
+            # PostgreSQL اعتبار NULL مختلفًا كان يسمح بسطرين متطابقين على
+            # مستوى الشركة لنفس الحساب والشهر.
+            models.UniqueConstraint(
+                fields=["company", "fiscal_year", "account", "month", "branch", "cost_center"],
+                name="uniq_budget_line_scope",
+                nulls_distinct=False,
             ),
         ]
 
@@ -83,6 +110,24 @@ class BudgetLineRevision(models.Model):
         related_name="budget_revisions",
     )
     month = models.PositiveIntegerField("الشهر (1-12)")
+    # نطاق السطر وقت التعديل — النسخة تحمل نطاقها، فتعديل سطر فرع لا
+    # يُقرأ كتعديل على سطر الشركة.
+    branch = models.ForeignKey(
+        "core.Branch",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الفرع",
+        related_name="budget_revisions",
+    )
+    cost_center = models.ForeignKey(
+        "cost_centers.CostCenter",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="مركز التكلفة",
+        related_name="budget_revisions",
+    )
     # None في `old_amount` = إنشاء سطر، وفي `new_amount` = حذف سطر.
     old_amount = models.DecimalField("المبلغ قبل", max_digits=15, decimal_places=2, null=True, blank=True)
     new_amount = models.DecimalField("المبلغ بعد", max_digits=15, decimal_places=2, null=True, blank=True)

@@ -4862,13 +4862,17 @@ def collect_insurance_claim(
         treasury_transaction=txn,
         created_by=user,
     )
+    # أول تحصيل على المطالبة يلتقط حالتها الحالية كلقطة: هي الحالة التي
+    # تُستعاد عند عكس التحصيل. لا تُستنتج الحالة من المبلغ في أي اتجاه.
+    if claim.collected_amount == 0:
+        claim.status_before_collection = claim.status
     claim.collected_amount = _q(claim.collected_amount + amount)
     claim.status = (
         AssetInsuranceClaim.Status.COLLECTED
         if claim.outstanding_amount == 0
         else AssetInsuranceClaim.Status.PARTIALLY_COLLECTED
     )
-    claim.save(update_fields=["collected_amount", "status", "updated_at"])
+    claim.save(update_fields=["collected_amount", "status", "status_before_collection", "updated_at"])
     log_action(
         user=user,
         company=asset.company,

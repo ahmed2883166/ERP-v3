@@ -108,9 +108,11 @@ class ClosedPeriodReversalOptInTests(TestCase):
     # تاريخ صريح في فترة مفتوحة: يترحّل عادي -------------------------------
 
     def test_explicit_date_in_an_open_period_posts_normally(self):
+        # مايو مفتوح وتاريخه بعد تاريخ القيد وغير مستقبلي؛ يونيو (شهر
+        # «اليوم») مقفول فيُرفض المسار الافتراضي.
         self._close_months(6)
-        reversal = reverse_journal(self.entry, created_by=self.user, entry_date=datetime.date(2026, 7, 2))
-        self.assertEqual(reversal.entry_date, datetime.date(2026, 7, 2))
+        reversal = reverse_journal(self.entry, created_by=self.user, entry_date=datetime.date(2026, 5, 15))
+        self.assertEqual(reversal.entry_date, datetime.date(2026, 5, 15))
         self.assertEqual(reversal.reversal_of_id, self.entry.pk)
         self.entry.refresh_from_db()
         self.assertEqual(self.entry.status, JournalEntry.Status.REVERSED)

@@ -1679,6 +1679,13 @@ class AssetInsuranceClaim(models.Model):
         related_name="asset_insurance_approval_reversals",
     )
     collected_amount = models.DecimalField("المحصل", **MONEY, default=Decimal("0"))
+    # قاعدة الحالة: **لا تُشتق من مجموع المال** — مبلغ صفر لا يعني «معتمدة».
+    # الحالة تتغيّر بإجراء صريح (اعتماد، رفض، منازعة، تسوية، تحصيل)، والعكس
+    # يعيد الحالة السابقة. لهذا تُلتقط الحالة قبل أول تحصيل هنا وتُستعاد عند
+    # عكس التحصيل، بدل استنتاجها من المقارنة بالمعتمد أو بالصفر.
+    status_before_collection = models.CharField(
+        "الحالة قبل التحصيل", max_length=24, choices=Status.choices, blank=True, default=""
+    )
     status = models.CharField("الحالة", max_length=24, choices=Status.choices, default=Status.SUBMITTED)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,

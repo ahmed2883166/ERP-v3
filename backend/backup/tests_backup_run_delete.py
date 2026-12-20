@@ -25,9 +25,7 @@ class DeleteBackupRunTests(TestCase):
             status=BackupRun.STATUS_OK,
         )
         # started_at يُضبط تلقائيًا عند الإنشاء — نُثبّت الترتيب صراحة.
-        BackupRun.objects.filter(pk=self.older.pk).update(
-            started_at=timezone.now() - datetime.timedelta(days=2)
-        )
+        BackupRun.objects.filter(pk=self.older.pk).update(started_at=timezone.now() - datetime.timedelta(days=2))
         BackupRun.objects.filter(pk=self.newer.pk).update(started_at=timezone.now())
 
     def _touch_file(self, name):

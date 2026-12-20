@@ -76,6 +76,10 @@ class ChartOfAccountViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             from .services import tree_account_ids
 
             qs = qs.filter(pk__in=tree_account_ids(company_from_request(self.request), tree_root))
+        # ?estimated=1: الحسابات التي جاء تصنيفها من تخمين الاسم — شاشة
+        # دليل الحسابات تعرضها في قائمة «تصنيف تقديري — أكّده».
+        if self.request.query_params.get("estimated") in ("1", "true"):
+            qs = qs.filter(statement_class_estimated=True)
         return qs
 
     def perform_create(self, serializer):

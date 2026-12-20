@@ -71,6 +71,15 @@ class ChartOfAccount(models.Model):
         null=True,
         blank=True,
     )
+    # التصنيف جاء من تخمين الاسم (كلمات تمويل مثل «مرابحة» أو «تمويل»)
+    # لا من كود ولا من تعديل يدوي. يُعرض في قائمة «تصنيف تقديري — أكّده»
+    # في دليل الحسابات، لأن المستخدم لا يعرف أن التصنيف تقديري إلا إذا
+    # قاله البرنامج. التعديل اليدوي للتصنيف يمسح العلامة.
+    statement_class_estimated = models.BooleanField(
+        "تصنيف تقديري",
+        default=False,
+        help_text="التصنيف مستنتج من اسم الحساب — يحتاج تأكيدًا من المستخدم.",
+    )
 
     class Meta:
         verbose_name = "حساب"
@@ -80,6 +89,18 @@ class ChartOfAccount(models.Model):
 
     def __str__(self):
         return f"{self.code} — {self.name_ar}"
+
+    def derive_statement_class(self):
+        """يحسب التصنيف وعلامة «تقديري» من نوع الحساب وسلسلة أسمائه وأكواده."""
+        from .statement_class import derive_statement_class
+
+        names, codes, node, seen = [], [], self, set()
+        while node is not None and (node.pk is None or node.pk not in seen):
+            seen.add(node.pk)
+            names.append(node.name_ar or "")
+            codes.append(node.code or "")
+            node = node.parent
+        return derive_statement_class(self.kind, names, codes)
 
     def ancestors(self):
         """سلسلة الآباء من الجذر حتى الأب المباشر (بلا الحساب نفسه)."""
@@ -124,6 +145,12 @@ class ChartOfAccount(models.Model):
         # الشجرة لا تدور: حساب لا يكون أبًا لنفسه ولا لأحد أبنائه.
         # الفحص هنا لا في الواجهة وحدها، فأي مسار (API، إدارة، أمر) يمر به.
         self.assert_parent_allowed(self.parent)
+        # حساب جديد بلا تصنيف يأخذه من نوعه واسمه عند الإنشاء (وإلا بقي
+        # بلا تصنيف فاستخدم التقرير القاعدة القديمة). الحساب الموجود لا
+        # يُمسّ: تصنيفه الممسوح يدويًا (NULL) يبقى «القاعدة القديمة» كما
+        # في هجرة 0026، والتعديل اليدوي يحمل تصنيفًا فلا يُغيَّر.
+        if self._state.adding and not self.statement_class:
+            self.statement_class, self.statement_class_estimated = self.derive_statement_class()
         return super().save(*args, **kwargs)
 
 

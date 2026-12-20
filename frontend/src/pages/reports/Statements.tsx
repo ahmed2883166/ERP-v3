@@ -3,6 +3,7 @@
 // الحالي / السابق / الفرق / نسبة التغير.
 // ملاحظة: الصفحتان غير موصولتين بالقوائم بعد — التوصيل بعد دفع الطبي.
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { apiGet, companyIdOf, fmtMoney } from "../../api";
 import { useAuth } from "../../auth";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
@@ -53,6 +54,9 @@ interface BalanceSheetData {
   total_equity: string;
   balanced: boolean;
   difference: string;
+  /** عدد الحسابات التي تصنيفها مستنتج من الاسم ولم يؤكده المستخدم بعد. */
+  estimated_class_count?: number;
+  estimated_class_accounts?: { code: string; name_ar: string }[];
 }
 
 export interface BalanceSheetComparison {
@@ -308,6 +312,19 @@ export function BalanceSheetComparisonPage() {
             )}
             {rep.data.current.balanced && rep.data.prior.balanced && (
               <div className="success-box">الميزانيتان متوازنتان.</div>
+            )}
+            {(rep.data.current.estimated_class_count ?? 0) > 0 && (
+              <div className="alert alert-warning">
+                فيه {rep.data.current.estimated_class_count} حساب تصنيفه (متداول/غير متداول) مستنتج من اسمه ومحتاج تأكيدك —
+                الأرقام محسوبة على تصنيفه الحالي. راجعها من <Link to="/accounting/accounts">دليل الحسابات</Link>:
+                <ul className="mb-0 mt-1">
+                  {rep.data.current.estimated_class_accounts?.map((a) => (
+                    <li key={a.code}>
+                      <strong>{a.code}</strong> — {a.name_ar}
+                    </li>
+                  ))}
+                </ul>
+              </div>
             )}
             <p className="muted">
               في تاريخ: {fmtDateDMY(rep.data.as_of)} — تقارن بـ {fmtDateDMY(rep.data.prior_as_of)}

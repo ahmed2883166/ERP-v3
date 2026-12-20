@@ -457,6 +457,15 @@ def balance_sheet(company, as_of_date, branch=None) -> dict:
     from accounting.models import ChartOfAccount as _CoA
 
     _classes = dict(_CoA.objects.filter(company=company).values_list("code", "statement_class"))
+    # حسابات تصنيفها مستنتج من الاسم (كلمات تمويل مثل «مرابحة»/«تمويل»)
+    # ولم يؤكده المستخدم بعد. التصنيف يبقى كما هو فلا يتحرك رقم، لكن
+    # التقرير نفسه يعرض التنبيه: المستخدم يفتح الميزانية فيعرف أن فيه
+    # N حسابًا يحتاج تأكيدًا — لا أن يكشفه في دليل الحسابات وحده.
+    _estimated_accounts = list(
+        _CoA.objects.filter(company=company, statement_class_estimated=True)
+        .order_by("code")
+        .values("code", "name_ar")
+    )
     statement_split = None
     if any(_classes.values()):
         _parents = dict(_CoA.objects.filter(company=company).values_list("code", "parent__code"))
@@ -522,6 +531,8 @@ def balance_sheet(company, as_of_date, branch=None) -> dict:
         "balanced": balanced,
         "difference": _money(assets - liabilities - total_equity),
         "statement_split": statement_split,
+        "estimated_class_count": len(_estimated_accounts),
+        "estimated_class_accounts": _estimated_accounts,
     }
 
 
@@ -3738,12 +3749,21 @@ def _ratio_components(company, date_from, date_to, branch=None):
         cls = _classes.get(code)
         if cls:
             return cls == "CURRENT_ASSET"
-        node = code
-        while node:
+        # لا تصنيف على الحساب: القاعدة القديمة (شجرة 1400/1410) **مع**
+        # اسم صريح «طويلة الأجل»/«غير متداول». بلا الاسم كان أي أصل
+        # طويل الأجل خارج 1400/1410 (تأمينات مدفوعة طويلة الأجل،
+        # استثمارات) يُحسب متداولًا فيقلب نسبة التداول.
+        from accounting.statement_class import derive_statement_class
+
+        node, seen, names = code, set(), []
+        while node and node not in seen:
+            seen.add(node)
             if node in INVESTING_CODES:
                 return False
+            names.append(_names.get(node) or "")
             node = _parents.get(node)
-        return True
+        value, _estimated = derive_statement_class("asset", names, [])
+        return value == "CURRENT_ASSET"
 
     def _is_non_current_liability(code):
         """خصم غير متداول: التزام طويل الأجل — حساب التزام اسمه «قرض» أو
@@ -3759,14 +3779,21 @@ def _ratio_components(company, date_from, date_to, branch=None):
         cls = _classes.get(code)
         if cls:
             return cls == "NON_CURRENT_LIABILITY"
-        node, seen = code, set()
+        # بلا تصنيف على الحساب: القاعدة الاسمية المشتركة (accounting/
+        # statement_class.py) — «طويلة الأجل»/«غير متداول» قاطع،
+        # و«قصيرة الأجل» متداول، وكلمات التمويل (مرابحة، إجارة منتهية
+        # بالتمليك، صكوك، تسهيلات، تمويل، قرض) غير متداول تقديرًا حتى
+        # يؤكده المستخدم. القاعدة القديمة كانت «قرض/قروض» فقط، فكانت
+        # شركة خليجية تصنّف مرابحتها خصمًا متداولًا.
+        from accounting.statement_class import derive_statement_class
+
+        node, seen, names = code, set(), []
         while node and node not in seen:
-            name = _names.get(node) or ""
-            if "قرض" in name or "قروض" in name:
-                return True
             seen.add(node)
+            names.append(_names.get(node) or "")
             node = _parents.get(node)
-        return False
+        value, _estimated = derive_statement_class("liability", names, [])
+        return value == "NON_CURRENT_LIABILITY"
 
     def _root_and_descendants(roots, balances):
         """مجموع أرصدة جذور وحساباتها التابعة في أي عمق (مثل 1101 تحت

@@ -1,7 +1,7 @@
 from django.db import transaction
-from django.utils import timezone
 from rest_framework import serializers
 
+from accounting.services import period_open_for
 from core.clock import today as clock_today
 from core.serializers import CompanyScopedRelatedFieldsMixin
 
@@ -111,10 +111,10 @@ class PatientSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
         instance = self.instance
         birth = attrs.get("date_of_birth", getattr(instance, "date_of_birth", None))
         age = attrs.get("age", getattr(instance, "age", None))
-        if birth is not None and birth > timezone.localdate():
+        if birth is not None and birth > clock_today():
             raise serializers.ValidationError({"date_of_birth": "تاريخ الميلاد لا يكون في المستقبل."})
         if birth is not None and age is not None:
-            today = timezone.localdate()
+            today = clock_today()
             years = today.year - birth.year - ((today.month, today.day) < (birth.month, birth.day))
             if int(age) != years:
                 raise serializers.ValidationError(
@@ -269,8 +269,15 @@ class VisitSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializ
                 _refuse_field("doctor", exc)
         # M-079: الزيارة خدمة وقعت — تاريخها لا يكون في المستقبل.
         visit_date = attrs.get("visit_date", getattr(self.instance, "visit_date", None))
-        if visit_date is not None and visit_date > timezone.localdate():
+        if visit_date is not None and visit_date > clock_today():
             raise serializers.ValidationError({"visit_date": "تاريخ الزيارة لا يكون في المستقبل — سجّلها يوم حدوثها."})
+        # MED-M9: زيارة بتاريخ سنة مقفلة تُقبل ثم يستحيل صرف روشتتها أو
+        # فوترتها (القيد في فترة مقفلة) — فتُرفض من أول خطوة برسالة واضحة.
+        company = getattr(self.instance, "company", None) or company_from_request(self.context.get("request"))
+        if visit_date is not None and company is not None and not period_open_for(company, visit_date):
+            raise serializers.ValidationError(
+                {"visit_date": "تاريخ الزيارة في فترة محاسبية مقفلة — سجّل الزيارة في فترة مفتوحة."}
+            )
         branch = attrs.get("branch", getattr(self.instance, "branch", None))
         if branch is None:
             return attrs

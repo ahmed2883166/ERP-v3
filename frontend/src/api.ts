@@ -1556,11 +1556,22 @@ export interface BackupRun {
   finished_at: string | null;
 }
 
+export interface ResetCompanyBackupInfo {
+  filename: string;
+  size?: number;
+  created_at?: string;
+  download_url: string;
+  one_time_password?: string;
+  password_notice?: string;
+}
+
 export interface ResetRequestData {
   token: string;
   company_name: string;
   company_id: number;
   backup: AutoBackupInfo;
+  /** نسخة شركة المدير (تصدير مشفّر) — للمدير غير المالك، وكلمة سرها تُعرض مرة واحدة. */
+  company_backup?: ResetCompanyBackupInfo | null;
   counts: { by_model: Record<string, number>; total_rows: number };
   active_sessions: number;
   expires_at: string;
@@ -1714,6 +1725,9 @@ export interface PurchaseInvoice {
   branch?: number | null;
   purchase_order?: number | null;
   branch_name?: string;
+  /** مخزن الاستلام (MH-007): فارغ = المخزن الافتراضي للفرع. */
+  warehouse?: number | null;
+  warehouse_name?: string;
   subtotal?: number;
   tax_total?: number;
   total?: number;

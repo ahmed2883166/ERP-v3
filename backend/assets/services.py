@@ -952,10 +952,16 @@ def _adjustment_events(asset: Asset, component):
 
 
 def _remaining_life_months(start, life, event_date) -> Decimal:
-    """العمر المتبقي بالشهور (كسري) من تاريخ حدث حتى نهاية العمر الأصلي."""
+    """العمر المتبقي بالشهور (كسري) من تاريخ حدث حتى نهاية العمر الأصلي.
+
+    الشهور الكاملة المنقضية تُحسب من الشهر، والكسر من الفرق بين اليومين
+    بلا زيادة يوم: حدث في أول الشهر نفسه الذي بدأ فيه الأصل لا يكون قد
+    استهلك أي جزء من الشهر (زيادة اليوم كانت تعطي 35.97 شهرًا بدل 36
+    لحدث 1 يناير، فيرتفع قسط السنة التالية ويُعوَّض في التسوية الأخيرة).
+    """
     days_in_month = calendar.monthrange(event_date.year, event_date.month)[1]
     elapsed = Decimal((event_date.year - start.year) * 12 + (event_date.month - start.month)) + Decimal(
-        event_date.day - start.day + 1
+        max(0, event_date.day - start.day)
     ) / Decimal(days_in_month)
     return Decimal(life) - elapsed
 
@@ -1248,7 +1254,20 @@ def _depreciation_charge(asset: Asset, component, interval_start, interval_end) 
                 charge = per_unit * Decimal(str(units))
             elif method == Asset.Method.DECLINING_BALANCE:
                 rate = _declining_rate_at(asset, component, cursor)
-                charge = book_value * rate / declining_denominator * Decimal(days) / Decimal(days_in_month)
+                declining = book_value * rate / declining_denominator * Decimal(days) / Decimal(days_in_month)
+                # تحويل للقسط الثابت متى صار أكبر من المتناقص (AST-7): القاعدة
+                # المتعارف عليها في المتناقص المضاعف. بلا التحويل يبقى القسط
+                # صغيرًا طوال العمر ثم يبتلعه المتبقي كله في الشهر الأخير
+                # (2,799 شهريًا ثم 81,185 في ديسمبر). التحويل دائم طبيعيًا لأن
+                # القسط الثابت يرتفع كل شهر بنقص الأشهر المتبقية، فلا يعود
+                # المتناقص أكبر بعد نقطة التقاطع.
+                remaining_months = _remaining_months_at(asset, component, start, life, cursor, changes)
+                straight = (
+                    (chargeable / remaining_months) * Decimal(days) / Decimal(days_in_month)
+                    if remaining_months > 0
+                    else declining
+                )
+                charge = max(declining, straight)
             else:
                 charge = monthly * Decimal(days) / Decimal(days_in_month)
             if method != Asset.Method.UNITS_OF_PRODUCTION and _closes_useful_life(
@@ -1754,7 +1773,7 @@ def change_asset_estimate(
 
     # سريان مستقبلي: الحدث مسجّل بتاريخه، والسجل الحالي يبقى على تقديره
     # القديم حتى تاريخ السريان — وإلا تغيّر إهلاك الشهور الحالية قبل أوانه.
-    if effective_date > timezone.localdate():
+    if effective_date > clock_today():
         log_action(
             user=user,
             company=asset.company,
@@ -2700,7 +2719,7 @@ def depreciation_schedule(asset: Asset, as_of=None):
     - وحدات الإنتاج: لا قسط شهري ثابت ولا إسقاط (يعتمد على الإنتاج
       الفعلي) — يُعرض قسط الوحدة الواحدة بدلًا منه.
     """
-    as_of = as_of or timezone.localdate()
+    as_of = as_of or clock_today()
     units_out = []
     totals = {"cost": ZERO, "accumulated": ZERO, "net_book_value": ZERO, "monthly": ZERO}
     for component, cost, salvage, life, start in asset.units():
@@ -2711,6 +2730,11 @@ def depreciation_schedule(asset: Asset, as_of=None):
             rate = Decimal(str(asset.declining_rate or "0")) / Decimal("100")
             book_value = Decimal(str(cost)) - accumulated
             monthly = _q(book_value * rate / Decimal(life)) if life > 0 else ZERO
+            # نفس قاعدة التحويل للقسط الثابت المستخدمة في التشغيل (AST-7):
+            # القسط المعروض = الأكبر من المتناقص والثابت على المتبقي.
+            months_left = _remaining_months_at(asset, component, start, life, as_of)
+            if months_left > 0 and remaining > 0:
+                monthly = max(monthly, _q(remaining / months_left))
         elif method == Asset.Method.UNITS_OF_PRODUCTION:
             monthly = _per_unit_rate(cost, salvage, _unit_total_units(asset, component))
         else:
@@ -2745,7 +2769,12 @@ def depreciation_schedule(asset: Asset, as_of=None):
                 days_in_month = calendar.monthrange(cursor.year, cursor.month)[1]
                 days = (seg_end - cursor).days + 1
                 if method == Asset.Method.DECLINING_BALANCE:
-                    amount = min(_q(book_value * rate / Decimal(life) * Decimal(days) / Decimal(days_in_month)), left)
+                    declining = book_value * rate / Decimal(life) * Decimal(days) / Decimal(days_in_month)
+                    months_left = _remaining_months_at(asset, component, start, life, cursor, all_changes)
+                    straight = (
+                        (left / months_left) * Decimal(days) / Decimal(days_in_month) if months_left > 0 else declining
+                    )
+                    amount = min(_q(max(declining, straight)), left)
                     book_value -= amount
                 else:
                     amount = min(_q(monthly * Decimal(days) / Decimal(days_in_month)), left)
@@ -3122,6 +3151,10 @@ def _historical_unit_value(asset, component, event_date):
 def _check_adjustment_date(asset, component, event_date, label):
     """رفض ما يكسر التسلسل فعلًا فقط: قبل الاقتناء/بداية إهلاك
     الوحدة، أو على/بعد استبعادها. ما عدا ذلك يُحسب تاريخيًا."""
+    # AST-3: لا حدث قيمة بتاريخ مستقبلي — اضمحلال أو إعادة تقييم مؤرخة في
+    # المستقبل كانت تُخصم/تُضاف في أرصدة اليوم قبل حدوثها.
+    if event_date > clock_today():
+        raise ValueError(f"تاريخ {label} ({event_date}) في المستقبل — لا يُسجَّل حدث قيمة بتاريخ لم يأت بعد.")
     start = asset.depreciation_start_date
     if component is not None and component.depreciation_start_date:
         start = component.depreciation_start_date
@@ -3785,7 +3818,7 @@ def reverse_impairment_reversal(
         id__gt=reversal.pk,
     ).exists():
         raise ValueError("يوجد عكس اضمحلال أحدث مرحّل — ألغه أولًا.")
-    reversal_date = _as_date(reversal_date, "تاريخ الإلغاء") if reversal_date else timezone.localdate()
+    reversal_date = _as_date(reversal_date, "تاريخ الإلغاء") if reversal_date else clock_today()
     if reversal_date < reversal.event_date:
         raise ValueError("تاريخ إلغاء العكس يسبق تاريخ العكس نفسه.")
     entry = reverse_journal(reversal.journal_entry, created_by=user, entry_date=reversal_date)
@@ -3904,7 +3937,11 @@ def create_asset_movement(
         raise ValueError("لا يمكن نقل أصل مستبعد.")
     if asset.movements.filter(status=AssetMovement.Status.OPEN).exists():
         raise ValueError("للأصل نقل مفتوح بالفعل — أكمله أو ألغه أولًا.")
-    movement_date = _as_date(movement_date or timezone.localdate(), "تاريخ النقل")
+    movement_date = _as_date(movement_date or clock_today(), "تاريخ النقل")
+    # AST-3: نقل بتاريخ مستقبلي كان يفتح حركة تُكمل اليوم وتغيّر فرع الأصل
+    # وأرصدة الفروع قبل وقوع النقل. تاريخ النقل لا يتجاوز اليوم.
+    if movement_date > clock_today():
+        raise ValueError(f"تاريخ النقل ({movement_date}) في المستقبل — لا يُسجَّل نقل بتاريخ لم يأت بعد.")
     if to_branch is not None and to_branch.company_id != company.id:
         raise ValueError("فرع الوجهة لا يتبع الشركة.")
     if to_employee is not None and to_employee.company_id != company.id:

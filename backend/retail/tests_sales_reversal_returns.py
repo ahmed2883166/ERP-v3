@@ -1,5 +1,6 @@
-"""سياسة عكس فاتورة بيع لها مرتجعات: بلا مرتجع مسموح، مسودة مرفوضة،
-مرحّل مرفوض مباشرةً وله مسار مرتبط يصفّر 1200/1210/5000 و1100."""
+"""سياسة عكس فاتورة بيع لها مرتجعات: بلا مرتجع مسموح، مرتجع مسودة لا
+يمنع العكس (L-038 — مسودة بلا أثر)، مرحّل مرفوض مباشرةً وله مسار مرتبط
+يصفّر 1200/1210/5000 و1100."""
 
 import datetime
 from decimal import Decimal
@@ -188,13 +189,15 @@ class SalesReversalReturnsTests(TestCase):
         for code in ("1100", "1200", "4000", "5000"):
             self.assertEqual(gl(self.company, code), Decimal("0"))
 
-    def test_draft_return_blocks_reversal(self):
+    def test_draft_return_does_not_block_reversal(self):
+        """L-038: المسودة بلا قيد ولا حركة مخزون فلا تحجز الفاتورة."""
         invoice = self._invoice()
-        self._return(invoice)
-        with self.assertRaisesMessage(ValueError, "مرتجع مسودة"):
-            reverse_sales_invoice(invoice, created_by=self.user)
-        with self.assertRaisesMessage(ValueError, "مرتجع مسودة"):
-            reverse_sales_invoice_and_returns(invoice, created_by=self.user, reason="عكس مرتبط في اختبار")
+        draft = self._return(invoice)
+        reverse_sales_invoice(invoice, created_by=self.user)
+        invoice.refresh_from_db()
+        draft.refresh_from_db()
+        self.assertEqual(invoice.status, SalesInvoice.Status.REVERSED)
+        self.assertEqual(draft.status, SalesReturn.Status.DRAFT)
 
     def test_posted_return_refused_direct_linked_path_reconciles(self):
         invoice = self._invoice()

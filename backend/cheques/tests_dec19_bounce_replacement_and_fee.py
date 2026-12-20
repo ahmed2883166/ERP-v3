@@ -75,6 +75,9 @@ class ChequeReplacementTests(ChequeReplaceBase):
         bounced.refresh_from_db()
         self.assertIn("CH-NEW", bounced.notes)
         self.assertIn("CH-OLD", replacement.notes)
+        # الربط الحقيقي بالأصل (كان نصًّا في الملاحظات فقط).
+        self.assertEqual(replacement.replaces_id, bounced.pk)
+        self.assertEqual(bounced.replaced_by.first().pk, replacement.pk)
         # الورقة الجديدة مستند كامل: نفس الطرف والمبلغ والنوع وحساب البنك.
         self.assertEqual(replacement.amount, Decimal("1500"))
         self.assertEqual(replacement.kind, bounced.kind)

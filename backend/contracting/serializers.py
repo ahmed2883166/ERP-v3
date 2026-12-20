@@ -13,6 +13,9 @@ from .models import (
     BillingLine,
     BOQItem,
     Contract,
+    ContractAdvance,
+    ContractAdvanceRecovery,
+    ContractPenaltySettlement,
     ContractingInvoiceAdjustment,
     ContractingInvoiceAdjustmentItem,
     DirectExpense,
@@ -681,6 +684,7 @@ class ProgressBillingSerializer(
             "tax_rate",
             "amount",
             "late_penalty_amount",
+            "advance_deducted",
             "retention_amount",
             "net_amount",
             "adjustments_total",
@@ -698,6 +702,7 @@ class ProgressBillingSerializer(
             "company",
             "amount",
             "late_penalty_amount",
+            "advance_deducted",
             "retention_amount",
             "net_amount",
             "adjustments_total",
@@ -1216,3 +1221,77 @@ class ContractingInvoiceAdjustmentSerializer(CompanyScopedRelatedFieldsMixin, se
         if amount is not None and amount < 0:
             raise serializers.ValidationError({"amount": "مبلغ البند لا يكون سالبًا."})
         return attrs
+
+
+class ContractAdvanceRecoverySerializer(serializers.ModelSerializer):
+    billing_number = serializers.CharField(source="billing.display_number", read_only=True)
+
+    class Meta:
+        model = ContractAdvanceRecovery
+        fields = ["id", "advance", "billing", "billing_number", "amount", "recovery_date", "status"]
+        read_only_fields = fields
+
+
+class ContractAdvanceSerializer(
+    DisplayNumberMixin, CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
+):
+    contract_number = serializers.CharField(source="contract.display_number", read_only=True)
+    contract_title = serializers.CharField(source="contract.title", read_only=True)
+    recovered_amount = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
+    remaining_amount = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
+    recoveries = ContractAdvanceRecoverySerializer(many=True, read_only=True)
+
+    class Meta:
+        model = ContractAdvance
+        fields = [
+            "id",
+            "company",
+            "branch",
+            "contract",
+            "contract_number",
+            "contract_title",
+            "number",
+            "advance_date",
+            "amount",
+            "recovery_rate",
+            "treasury_account",
+            "treasury_transaction",
+            "recovered_amount",
+            "remaining_amount",
+            "recoveries",
+            "status",
+            "notes",
+        ]
+        read_only_fields = [
+            "company",
+            "number",
+            "treasury_transaction",
+            "recovered_amount",
+            "remaining_amount",
+            "recoveries",
+            "status",
+        ]
+
+
+class ContractPenaltySettlementSerializer(
+    DisplayNumberMixin, CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
+):
+    contract_number = serializers.CharField(source="contract.display_number", read_only=True)
+
+    class Meta:
+        model = ContractPenaltySettlement
+        fields = [
+            "id",
+            "company",
+            "contract",
+            "contract_number",
+            "number",
+            "settlement_date",
+            "amount",
+            "journal_entry",
+            "status",
+            "notes",
+        ]
+        read_only_fields = ["company", "number", "journal_entry", "status"]
+        # بلا مبلغ = تسوية الغرامة المتبقية كلها (الافتراضي في الخدمة).
+        extra_kwargs = {"amount": {"required": False}}

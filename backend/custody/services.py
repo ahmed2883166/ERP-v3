@@ -19,7 +19,6 @@ from decimal import Decimal
 
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
-from django.utils import timezone
 
 from accounting.models import JournalEntry
 from cost_centers.services import assert_expense_cost_center
@@ -61,9 +60,12 @@ def _reversal_date(value, *, not_before=None, label="تاريخ العكس"):
     M-042: لا يسبق تاريخ المستند الأصلي. عكس بتاريخ أقدم من المستند
     يعيد كتابة فترة سابقة بأثر رجعي، وكان يُقبل بلا فحص. والافتراضي
     (من غير تاريخ) لا يسبق المستند إن كان مؤرخًا في المستقبل.
+
+    TRE-2: ولا يتجاوز اليوم. عكس مستقبلي يفتح العهدة الآن ويترك قيد
+    العكس معلقًا في المستقبل، فتُسوّى العهدة ثانية ويتضاعف المصروف.
     """
     if value is None:
-        resolved = timezone.localdate()
+        resolved = clock_today()
         if not_before is not None and resolved < not_before:
             resolved = not_before
     elif isinstance(value, str):
@@ -77,6 +79,12 @@ def _reversal_date(value, *, not_before=None, label="تاريخ العكس"):
         raise ValidationError(
             f"{label} ({fmt_date_ar(resolved)}) لا يسبق تاريخ المستند الأصلي ({fmt_date_ar(not_before)})."
         )
+    # TRE-2: عكس بتاريخ مستقبلي كان يفتح العهدة اليوم ويؤرخ قيد العكس في
+    # تاريخ لم يأت بعد، فتُسوّى العهدة مرة ثانية عند وصول ذلك التاريخ
+    # وتتضاعف المصروفات. العكس حركة نقدية فعلية: لا تاريخ بعد اليوم.
+    today = clock_today()
+    if resolved > today:
+        raise ValidationError(f"{label} ({fmt_date_ar(resolved)}) في المستقبل — لا يُعكس مستند بتاريخ لم يأت بعد.")
     return resolved
 
 
@@ -244,7 +252,7 @@ def settle_custody(
         raise ValidationError("لا يمكن تسوية عهدة مغلقة.")
     if locked.status == Custody.Status.REVERSED:
         raise ValidationError("لا يمكن تسوية عهدة معكوسة.")
-    settlement_date = settlement_date or timezone.localdate()
+    settlement_date = settlement_date or clock_today()
     if isinstance(settlement_date, str):
         settlement_date = datetime.date.fromisoformat(settlement_date)
     # تسوية بتاريخ قبل صرف العهدة: المصروفات الموثقة تُرحّل قبل وجود
@@ -257,6 +265,17 @@ def settle_custody(
     today = clock_today()
     if settlement_date > today:
         raise ValidationError(f"تاريخ التسوية ({settlement_date}) مستقبلي — سوِّ العهدة بتاريخ اليوم ({today}) أو أقدم.")
+    # تسوية رجعية قبل تسوية سابقة على نفس العهدة: تُرحَّل حركة نقد بتاريخ
+    # يسبق حركة مسجلة بعده، فيُعاد كتابة خط زمن النقد وتظهر العهدة كأنها
+    # سُوّيت قبل أن يُصرف منها (TRE-12). التسوية التالية تُؤرَّخ بعد السابقة.
+    previous = (
+        locked.settlements.filter(status=CustodySettlement.Status.POSTED).order_by("-settlement_date", "-id").first()
+    )
+    if previous is not None and settlement_date < previous.settlement_date:
+        raise ValidationError(
+            f"تاريخ التسوية ({settlement_date}) يسبق تسوية سابقة على نفس العهدة "
+            f"({previous.settlement_date}) — سوِّ بتاريخ التسوية السابقة أو بعده."
+        )
     returned = _money(returned_amount or ZERO)
     if returned < 0:
         raise ValidationError("المبلغ المرتجع لا يمكن أن يكون سالبًا.")

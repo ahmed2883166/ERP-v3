@@ -97,6 +97,18 @@ class RoleWriteSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeri
         # كود الدور فريد داخل الشركة (unique_together على النموذج). بلا فحص
         # صريح هنا يصل التكرار إلى قاعدة البيانات فيرمي IntegrityError
         # ويصير 500 بدل رسالة 400 واضحة.
+        # دور مسند على فرع لا يُمنح core:branch_all: الصلاحية تعمل على
+        # الشركة كلها، فمنحها لدور مسند على فرع يعيد الحالة الموهمة التي
+        # أغلقها M-029 من مسار الإسناد (إسناد فرعي يبدو مقيّدًا وليس كذلك).
+        codes = attrs.get("permission_codes")
+        if role is not None and role.pk is not None and codes is not None and "core:branch_all" in codes:
+            if UserRole.objects.filter(role=role, branch__isnull=False).exists():
+                raise serializers.ValidationError(
+                    {
+                        "permission_codes": "الدور مسند على فرع — صلاحية كل الفروع (core:branch_all) تعمل على "
+                        "الشركة كلها. انقل إسنادات الدور إلى مستوى الشركة (بلا فرع) ثم امنحها."
+                    }
+                )
         duplicate_code = attrs.get("code")
         if company is not None and duplicate_code:
             duplicates = Role.objects.filter(company=company, code=duplicate_code)

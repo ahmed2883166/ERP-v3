@@ -91,6 +91,7 @@ from .models import (
     StockTransferReceipt,
     StockTransferReceiptLine,
 )
+from core.clock import today as clock_today
 
 CENT = Decimal("0.01")
 
@@ -2221,6 +2222,12 @@ def post_sales_invoice(
         ):
             raise ValueError("بند إضافة/خصم لا يخص عميل الفاتورة أو حسابه تابع لشركة أخرى أو غير نشط.")
     compute_invoice_totals(invoice)
+    # عربية بيع: سيريال مربوط بعربية في موديول العربيات يمرّ من حارسه هنا —
+    # الفاتورة العادية كانت تتخطى حارس sell_vehicle فتُباع عربية محجوزة
+    # بعربون لغير حاجزها (أو تُباع مرتين) بلا أي رفض.
+    from cartrade.services import assert_vehicles_sellable_on_invoice
+
+    assert_vehicles_sellable_on_invoice(invoice)
     # بوابة الخصم على أرقام المستند الحالية — قبل أي خصم مخزون أو قيد.
     assert_discount_authorized(invoice, created_by=created_by)
     from approvals.models import FinancialApprovalRequest
@@ -2374,6 +2381,9 @@ def post_sales_invoice(
                 if tracking == Product.TrackingMode.BATCH
                 and _batch_has_cost_layers(invoice.company, invoice.branch, line.product, line.batch)
                 else None,
+                # سيريالات البند: تكلفة بعينها — طبقة كل سيريال تُصرف وحدها
+                # لا أقدم طبقة في الصنف (CAR-1).
+                serials=serial_rows if tracking == Product.TrackingMode.SERIAL else None,
             )
             line.layer_breakdown = breakdown
             line_consumed_cogs = cogs
@@ -2586,6 +2596,11 @@ def post_sales_invoice(
     # دائن 1100) فلا تبقى ذمة على العميل سدّدها مقدمًا، ولا إيراد
     # ثانٍ — الإيراد في قيد الفاتورة وحده. مرآة استهلاك دفعات الموردين.
     consume_customer_advances_on_invoice(invoice, user=created_by)
+    # عربون حجز العربية التزام على 2140 لا دفعة مقدمة في retail، فدفعات
+    # العملاء أعلاه لا تراه: يُطبَّق هنا على الفاتورة أياً كان مسار إنشائها.
+    from cartrade.services import apply_reservation_deposits_to_invoice
+
+    apply_reservation_deposits_to_invoice(invoice, user=created_by)
     # بوالص النقل: الإيراد غير المفوتر يُعكس هنا (أُثبت عند التسليم)،
     # والتكلفة المؤجلة للبوالص القديمة تُثبت في شهر الفوترة نفسه.
     from logistics.services import (
@@ -2748,19 +2763,15 @@ def _invoice_returns_policy(invoice: SalesInvoice):
     """سياسة عكس فاتورة بيع لها مرتجعات (موثقة):
 
     - بلا مرتجعات: العكس المباشر مسموح.
-    - مرتجع مسودة: مرفوض — رحّل المرتجع أو احذفه أولًا (وإلا عكس
-      الفاتورة قيود مرتجع لم تُرحَّل بعد).
+    - مرتجع مسودة: لا يمنع العكس (L-038) — المسودة بلا قيد ولا حركة
+      مخزون، فحجز الفاتورة بسببها كان يمنع تصحيح فاتورة تُرك لها مرتجع
+      مسودة. المسودة تبقى كما هي، وترحيلها بعد العكس مرفوض أصلًا لأن
+      الترحيل يشترط فاتورة مرحّلة، فتُحذف من شاشة المرتجعات.
     - مرتجع مرحّل: العكس المباشر مرفوض — اعكس المرتجع أولًا
       (reverse_sales_return) أو استخدم المسار المرتبط
       reverse_sales_invoice_and_returns الذي يعكس المرتجعات ثم الفاتورة.
     """
     returns = _invoice_returns(invoice)
-    draft = [r for r in returns if r.status == SalesReturn.Status.DRAFT]
-    if draft:
-        # المسودة بلا رقم (الرقم يُمنح عند الترحيل) فكانت الرسالة تخرج
-        # بأقواس فارغة ولا تدل على المستند المانع. يُذكر معرّفه بدلًا منه.
-        numbers = ", ".join(r.number or f"مسودة #{r.pk}" for r in draft)
-        raise ValueError(f"الفاتورة بها مرتجع مسودة ({numbers}) — رحّل المرتجع أو احذفه أولًا قبل عكس الفاتورة.")
     posted = [r for r in returns if r.status == SalesReturn.Status.POSTED]
     if posted:
         numbers = ", ".join(r.number for r in posted)
@@ -2837,7 +2848,7 @@ def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None, reason="") 
 
     # تاريخ حركة الاستعادة: يوم العكس نفسه (تاريخ قيد العكس) — لا تاريخ
     # الترحيل، وإلا ظهر أثر العكس في فترة غلط في دفتر الحركة والتقارير.
-    reversal_date = timezone.localdate()
+    reversal_date = clock_today()
     # حارس مستوى المستند: مرة واحدة قبل الأسطر (كل سطر يعيد شرائحه).
     assert_stock_not_restored(
         company=invoice.company,
@@ -2919,6 +2930,12 @@ def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None, reason="") 
                     company=invoice.company, branch=invoice.branch, product=line.product, serial_numbers=numbers
                 )
     reverse_journal(invoice.journal_entry, created_by=created_by)
+    # بيع عربية: عكس الفاتورة يُرجع الحجز فعّالًا والعربية محجوزة ويُلغي قيد
+    # تطبيق العربون — وإلا بقيت العربية مباعة والحجز محوّلًا والـ2140/1100
+    # تحمل أثر بيع ملغى.
+    from cartrade.services import release_reservations_for_invoice
+
+    release_reservations_for_invoice(invoice, user=created_by)
     from logistics.services import (
         restore_waybill_unbilled_revenue_for_invoice,
         reverse_waybill_costs_for_invoice,
@@ -2958,6 +2975,11 @@ def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None, reason="") 
             "to_status": invoice.status,
             "total": str(invoice.total),
             "reason": (reason or "")[:500],
+            # مرتجعات مسودة باقية بلا أثر (L-038): تُذكر في التدقيق حتى
+            # يُعرف ما تُرك على الفاتورة بعد عكسها.
+            "draft_returns_left": [
+                r.number or f"#{r.pk}" for r in _invoice_returns(invoice) if r.status == SalesReturn.Status.DRAFT
+            ],
         },
     )
     # فاتورة نقل معكوسة: بوالصها ترجع «مسلمة» لا «مفوترة».
@@ -2972,7 +2994,8 @@ def reverse_sales_invoice_and_returns(invoice: SalesInvoice, *, created_by=None,
     """المسار المرتبط لعكس فاتورة بها مرتجعات مرحّلة: يعكس كل مرتجع
     مرحّل أولًا (فيعيد المخزون والقيود لحال ما قبل المرتجع)، ثم يعكس
     الفاتورة نفسها — فيتصفّر أثر 1200/1210/5000 ورصيد العميل 1100.
-    مرتجع مسودة يرفض المسار كله (رحّله أو احذفه أولًا).
+    مرتجع مسودة لا يمنع المسار (L-038): لا يُرحَّل ولا يُعكس — مسودة بلا
+    أثر، وترحيلها بعد العكس مرفوض لأن الفاتورة لم تبق مرحّلة.
 
     L-020: هذا المسار أخطر من العكس المفرد (يعكس الفاتورة **وكل**
     مرتجعاتها)، وكان يمرّ بلا سبب مكتوب ولا أثر في التدقيق بينما
@@ -2982,10 +3005,6 @@ def reverse_sales_invoice_and_returns(invoice: SalesInvoice, *, created_by=None,
     if invoice.status != SalesInvoice.Status.POSTED:
         raise ValueError("لا يمكن عكس فاتورة غير مرحّلة.")
     returns = _invoice_returns(invoice)
-    draft = [r for r in returns if r.status == SalesReturn.Status.DRAFT]
-    if draft:
-        numbers = ", ".join(r.number for r in draft)
-        raise ValueError(f"الفاتورة بها مرتجع مسودة ({numbers}) — رحّل المرتجع أو احذفه أولًا قبل العكس المرتبط.")
     for sales_return in sorted(returns, key=lambda r: r.pk, reverse=True):
         if sales_return.status == SalesReturn.Status.POSTED:
             reverse_sales_return(sales_return, created_by=created_by)
@@ -3077,14 +3096,22 @@ def _resolve_pos_lines(*, company, items, customer, price_overrides=None, can_ov
         if quantity <= 0:
             raise ValueError("الكمية يجب أن تكون أكبر من صفر.")
         list_price = resolve_price(company=company, kind="SALE", product=product, partner=customer, quantity=quantity)
-        unit_price = list_price if list_price is not None else product.sale_price
+        catalog_price = list_price if list_price is not None else product.sale_price
+        unit_price = catalog_price
         tax_rate = product.tax_rate
         if product.pk in overrides:
             raw_price, raw_tax = overrides[product.pk]
             unit_price = _decimal(raw_price, "سعر الوحدة المعتمد")
             if raw_tax not in (None, ""):
                 tax_rate = _decimal(raw_tax, "نسبة الضريبة المعتمدة")
-            used_overrides[product.pk] = {"unit_price": unit_price, "tax_rate": tax_rate}
+            # سعر الكتالوج يُحفظ مع التعديل: الفرق عنه خصم فعلي (LM-001)،
+            # فلا بد من قياسه على سياسة خصم الشركة ومن تسجيله في التدقيق.
+            used_overrides[product.pk] = {
+                "unit_price": unit_price,
+                "tax_rate": tax_rate,
+                "catalog_price": catalog_price,
+                "quantity": quantity,
+            }
         # تتبع التشغيلة/السيريال من البند نفسه: بند بلا تشغيلة/سيريالات
         # كان يُنشأ ثم يرفضه الترحيل (المنتج متتبع) فتتعطل نقطة البيع.
         batch = None
@@ -3133,6 +3160,96 @@ def _resolve_pos_lines(*, company, items, customer, price_overrides=None, can_ov
     return resolved, used_overrides
 
 
+def _pos_default_adjustment_discount(company, customer, net_before_adjustments):
+    """خصم بنود العميل الافتراضية كما ستُطبَّق على الفاتورة — بلا حفظ.
+
+    المعاينة كانت تحسب بلا هذه البنود بينما البيع يطبّقها، فتعدّي الشاشة
+    المعاينة ثم يرفض البيع بـ400. نفس شروط `apply_sales_invoice_adjustments`
+    ونفس معادلة النسبة (من الصافي بعد خصم المستند وقبل الضريبة).
+    """
+    if customer is None:
+        return Decimal("0")
+    from .models import SalesInvoiceAdjustmentItem
+
+    items = SalesInvoiceAdjustmentItem.objects.filter(
+        company=company,
+        customer=customer,
+        is_active=True,
+        apply_by_default=True,
+        account__company=company,
+        account__is_active=True,
+    ).order_by("sort_order", "id")
+    discount = Decimal("0")
+    for item in items:
+        if item.kind != SalesInvoiceAdjustmentItem.Kind.DEDUCTION:
+            continue
+        if item.calc_type == SalesInvoiceAdjustmentItem.CalcType.PERCENT:
+            amount = (net_before_adjustments * item.value / Decimal("100")).quantize(CENT, rounding=ROUND_HALF_UP)
+        else:
+            amount = item.value.quantize(CENT, rounding=ROUND_HALF_UP)
+        discount += amount
+    return discount
+
+
+def _pos_effective_discount(
+    resolved_items, used_overrides, invoice_discount, adjustments=(), extra_discount=Decimal("0")
+):
+    """(النسبة %، مبلغ الخصم الفعلي، فرق السعر اليدوي) لسلة نقطة البيع.
+
+    الخصم الفعلي = خصومات البنود + خصم الفاتورة + **فرق السعر اليدوي**
+    عن سعر الكتالوج + **بنود الخصم المرنة للعميل**. تعديل السعر لأسفل
+    خصم فعلي: كان يمرّ خارج سياسة خصم الشركة تمامًا لأن السعر المخفَّض
+    لا يظهر في أي حقل خصم (LM-001)، والنسبة كانت تُقاس على السعر
+    المخفَّض نفسه فتبدو أصغر من حقيقتها. وبنود العميل المرنة تُطبَّق بعد
+    الإنشاء، فتُحسب هنا من صفوفها المطبَّقة لا تُترك خارج الفحص.
+    """
+    manual = Decimal("0")
+    gross = Decimal("0")
+    line_discounts = Decimal("0")
+    for product, quantity, unit_price, _tax_rate, discount_amount, _batch, _serials in resolved_items:
+        override = used_overrides.get(product.pk)
+        catalog_price = override["catalog_price"] if override else unit_price
+        gross += quantity * catalog_price
+        line_discounts += discount_amount
+        if override and catalog_price > unit_price:
+            manual += (catalog_price - unit_price) * quantity
+    # بند خصم مرن مبلغه سالب في signed_amount (يُضاف للإجمالي الفرعي).
+    adjustment_discounts = sum(
+        (-adjustment.signed_amount for adjustment in adjustments if (adjustment.signed_amount or 0) < 0),
+        Decimal("0"),
+    )
+    amount = (
+        line_discounts + Decimal(invoice_discount or 0) + manual + adjustment_discounts + Decimal(extra_discount or 0)
+    ).quantize(CENT, rounding=ROUND_HALF_UP)
+    # نفس تقريب الفاتورة والمرتجع (لأعلى) — كانت لأقرب قرشين هنا فقط،
+    # فالسلة الواحدة تُحسب 15.00% عند الكاشير و15.01% عند الاعتماد.
+    from approvals.services import discount_percentage
+
+    pct = discount_percentage(amount, gross)
+    return pct, amount, manual
+
+
+def _assert_pos_discount_within_policy(company, pct, amount):
+    """سياسة خصم الشركة تحكم سلة نقطة البيع قبل ترحيلها (LM-001).
+
+    نقطة البيع تُرحّل البيع فورًا، فلا يوجد مستند بعد لتعليق طلب اعتماد
+    مالي عليه؛ فوق الحد تُرفض السلة برسالة توجّه لفاتورة بيع عادية
+    تُعتمد ماليًا — لا يُنشأ بيع فوق السياسة بلا اعتماد.
+    """
+    if amount <= 0:
+        return
+    from approvals.models import FinancialApprovalRequest
+    from approvals.services import check_discount_policy
+
+    blocked, cap_reason = check_discount_policy(company, FinancialApprovalRequest.DocType.SALES_INVOICE, pct, amount)
+    if not blocked:
+        return
+    raise ValueError(
+        f"البيع مرفوض: {cap_reason} الخصم الفعلي {pct}% ({amount}) يشمل فرق السعر اليدوي عن سعر الكتالوج. "
+        "نقطة البيع لا تُرحّل خصمًا فوق حد الشركة — أنشئ فاتورة بيع عادية واعتمدها ماليًا أولًا."
+    )
+
+
 def preview_pos_sale(
     *, company, items, customer=None, invoice_discount=Decimal("0"), price_overrides=None, can_override_price=False
 ):
@@ -3155,7 +3272,7 @@ def preview_pos_sale(
     invoice_discount = _decimal(invoice_discount or "0", "خصم الفاتورة")
     if invoice_discount < 0:
         raise ValueError("خصم الفاتورة لا يمكن أن يكون سالبًا.")
-    resolved, _used = _resolve_pos_lines(
+    resolved, used_overrides = _resolve_pos_lines(
         company=company,
         items=items,
         customer=customer,
@@ -3163,6 +3280,7 @@ def preview_pos_sale(
         can_override_price=can_override_price,
         branch=None,
     )
+    # نفس سقف السياسة الذي يحكم الترحيل: الشاشة تُظهر الرفض قبل البيع لا بعده.
     totals_lines = []
     rows = []
     for product, quantity, unit_price, tax_rate, discount_amount, _batch, _serials in resolved:
@@ -3180,6 +3298,15 @@ def preview_pos_sale(
             }
         )
     subtotal, discount_total, tax_total, total = compute_doc_totals(totals_lines, invoice_discount)
+    # نفس سقف السياسة الذي يحكم الترحيل — بعد بنود العميل الافتراضية:
+    # الشاشة تُظهر الرفض قبل البيع لا بعده.
+    preview_pct, preview_amount, _manual = _pos_effective_discount(
+        resolved,
+        used_overrides,
+        invoice_discount,
+        extra_discount=_pos_default_adjustment_discount(company, customer, subtotal - discount_total),
+    )
+    _assert_pos_discount_within_policy(company, preview_pct, preview_amount)
     return {
         "lines": rows,
         "subtotal": str(subtotal),
@@ -3205,6 +3332,7 @@ def pos_sale(
     location=None,
     can_override_price=False,
     price_overrides=None,
+    override_reason=None,
 ) -> SalesInvoice:
     """بيع سريع (نقطة بيع): إنشاء فاتورة من items وترحيلها فورًا.
 
@@ -3214,19 +3342,51 @@ def pos_sale(
     payments: للدفع المختلط قائمة {method, treasury_account, amount}.
     warehouse/location (اختياريان): مخزن/موقع الصرف — المفقود يُحلّ
     إلى المخزن الافتراضي للفرع.
+    override_reason: سبب مكتوب لأي تعديل سعر/ضريبة أو خصم — إلزامي
+    ويُسجَّل في سجل التدقيق (LM-001).
 
     وردية مفتوحة شرط للبيع، ودرج واحد لها: النقدية لا تدخل إلا
     خزينة الجلسة نفسها — اختيار خزينة نقدية أخرى مرفوض حتى لا
     تختلط نقدية درجين في مطابقة إغلاق واحدة.
     """
     payment_method = str(payment_method or SalesInvoice.PaymentMethod.CASH).upper()
+    # قفل صف الوردية **مشترك** مع الإغلاق: بيع بدأ قبل الإغلاق ويرحّل بعده
+    # كان يزيد الخزينة بعد حساب المتوقع، فيطلع فرق بين الدرج ومحضر الإغلاق.
+    # الإغلاق بيقفل نفس الصف (`close_pos_session`)، فالترتيب واحد ولا
+    # deadlock. بعد القفل تُعاد قراءة الحالة: وردية اتقفلت أثناء انتظارنا
+    # تُرفض، والبيع ما يترحّلش عليها.
+    # حارس الدفعات المختلطة (M-040): كانت تُتجاهل صامتة مع طريقة غير
+    # مختلطة، وMIXED بلا سطور يمرّ بلا قبض.
+    payments = list(payments or [])
+    if payment_method == SalesInvoice.PaymentMethod.MIXED and not payments:
+        raise ValueError("الدفع المختلط يحتاج سطر دفعة واحدًا على الأقل (نقدي/بنكي).")
+    if payments and payment_method != SalesInvoice.PaymentMethod.MIXED:
+        # شاشة البيع ترسل سطر الدفعة مع النقدي/البنكي، والخدمة تعيد بناء
+        # دفعة النقد/البنك عند الترحيل (_sync_invoice_payments). لا نرفض
+        # السطر، لكن لا نمرّره وهو يخالف طريقة الفاتورة أو حساب خزينتها.
+        for pay in payments:
+            line_method = str(pay.get("method") or SalesPayment.Method.CASH).upper()
+            if line_method not in SalesPayment.Method.values:
+                raise ValueError("طريقة الدفعة غير معروفة — نقدي (CASH) أو بنكي (BANK).")
+            if line_method != payment_method:
+                raise ValueError(f"طريقة سطر الدفعة ({line_method}) تخالف طريقة الفاتورة ({payment_method}).")
+            account = pay.get("treasury_account")
+            if account is None:
+                raise ValueError("سطر الدفعة يحتاج حساب خزينة (نقدي أو بنكي).")
+            account_id = getattr(account, "pk", account)
+            if treasury_account is not None and account_id != getattr(treasury_account, "pk", treasury_account):
+                raise ValueError("حساب سطر الدفعة يخالف حساب خزينة الفاتورة.")
     session = (
-        PosSession.objects.filter(company=company, branch=branch, status=PosSession.Status.OPEN)
+        PosSession.objects.select_for_update()
+        .filter(company=company, branch=branch, status=PosSession.Status.OPEN)
         .order_by("-opened_at")
         .first()
     )
     if session is None:
         raise ValueError("لا توجد وردية نقطة بيع مفتوحة لهذا الفرع — افتح جلسة أولًا.")
+    session.refresh_from_db(fields=["status"])
+    if session.status != PosSession.Status.OPEN:
+        raise ValueError("الوردية اتقفلت — افتح وردية جديدة قبل البيع.")
     from treasury.models import TreasuryAccount
 
     def _check_cash(account, method):
@@ -3284,11 +3444,20 @@ def pos_sale(
         overriding = True
     if overriding and not can_override_price:
         raise ValueError("تعديل سعر الوحدة أو الضريبة أو الخصم في نقطة البيع يحتاج صلاحية الاعتماد.")
+    # LM-001: السعر اليدوي والخصم كانا بلا سبب وبلا حد.
+    # (١) السبب: تعديل يقلّل الإيراد بلا تفسير مكتوب لا يُسجَّل في الدفتر.
+    # (٢) الحد: فرق السعر اليدوي عن سعر الكتالوج خصم فعلي (كان يمرّ
+    #     خارج سياسة خصم الشركة تمامًا لأن unit_price المخفَّض لا يظهر
+    #     في أي حقل خصم)، فيُقاس مع خصومات البنود وخصم الفاتورة على نفس
+    #     حدود سياسة خصم فاتورة البيع.
+    reason = str(override_reason or "").strip()
+    if overriding and len(reason) < 3:
+        raise ValueError("تعديل السعر أو الخصم في نقطة البيع يحتاج سببًا مكتوبًا (٣ أحرف على الأقل) يُسجَّل في سجل التدقيق.")
     invoice = SalesInvoice.objects.create(
         company=company,
         branch=branch,
         customer=customer,
-        invoice_date=timezone.localdate(),
+        invoice_date=clock_today(),
         payment_method=payment_method,
         treasury_account=treasury_account,
         discount_total=Decimal(str(invoice_discount or "0")),
@@ -3316,19 +3485,41 @@ def pos_sale(
     if payment_method == SalesInvoice.PaymentMethod.MIXED and payments:
         from treasury.models import TreasuryAccount
 
+        seen_accounts = set()
         for pay in payments:
-            account = pay["treasury_account"]
+            account = pay.get("treasury_account")
+            if account is None:
+                raise ValueError("سطر الدفعة يحتاج حساب خزينة (نقدي أو بنكي).")
             if isinstance(account, int):
                 account = TreasuryAccount.objects.get(pk=account, company=company)
+            if account.pk in seen_accounts:
+                raise ValueError("حساب خزينة مكرر في الدفعات — اجمع المبلغ في سطر واحد لكل حساب.")
+            seen_accounts.add(account.pk)
+            method = str(pay.get("method") or SalesPayment.Method.CASH).upper()
+            if method not in SalesPayment.Method.values:
+                raise ValueError("طريقة الدفعة غير معروفة — نقدي (CASH) أو بنكي (BANK).")
+            amount = _decimal(pay.get("amount"), "مبلغ الدفعة")
+            if amount <= 0:
+                raise ValueError("مبلغ الدفعة يجب أن يكون أكبر من صفر.")
             SalesPayment.objects.create(
                 invoice=invoice,
                 treasury_account=account,
-                method=str(pay.get("method", "CASH")).upper(),
-                amount=Decimal(str(pay["amount"])),
+                method=method,
+                amount=amount,
             )
     apply_sales_invoice_adjustments(invoice)
+    # الفحص بعد تطبيق بنود العميل المرنة لا قبلها: بند خصم افتراضي على
+    # العميل (٢٠% مثلًا) كان يُطبَّق بعد الفحص، فتعدّي السلة بخصم صفر
+    # ثم يصبح البيع فوق سياسة الشركة بلا اعتماد (LM-001).
+    effective_pct, effective_discount, manual_price_discount = _pos_effective_discount(
+        resolved_items, used_overrides, invoice_discount, adjustments=invoice.adjustments.all()
+    )
+    _assert_pos_discount_within_policy(company, effective_pct, effective_discount)
+    # فرق السعر اليدوي يُثبَّت على المستند لا في سجل التدقيق وحده: تقارير
+    # الخصم وأي بوابة لاحقة (مرتجع/اعتماد) تقرأ المستند.
+    invoice.manual_price_discount = manual_price_discount
     compute_invoice_totals(invoice)
-    invoice.save(update_fields=["subtotal", "discount_total", "tax_total", "total"])
+    invoice.save(update_fields=["subtotal", "discount_total", "tax_total", "total", "manual_price_discount"])
     log_action(
         user=created_by,
         company=company,
@@ -3340,8 +3531,16 @@ def pos_sale(
         details={
             "total": str(invoice.total),
             "source": "pos",
+            "override_reason": reason or None,
+            "manual_price_discount": str(manual_price_discount),
+            "discount_pct": str(effective_pct),
             "price_overrides": [
-                {"product": product_id, "unit_price": str(values["unit_price"]), "tax_rate": str(values["tax_rate"])}
+                {
+                    "product": product_id,
+                    "unit_price": str(values["unit_price"]),
+                    "tax_rate": str(values["tax_rate"]),
+                    "catalog_price": str(values["catalog_price"]),
+                }
                 for product_id, values in sorted(used_overrides.items())
             ],
         },
@@ -4236,6 +4435,27 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
                     )
                 ]
             )
+    # بوابة الاعتماد (M-035): المرتجع كان خارج بوابة الاعتماد كله — لا نوع
+    # مستند له في FinancialApprovalRequest ولا resolver، فمرتجع برد نقدي
+    # 100,000 كان يمرّ بلا اعتماد. الحدود من سياسة خصم فاتورة البيع (المرتجع
+    # عكس البيع، فلا إعداد جديد)، والمبلغ المحكوم هو الأكبر بين الخصم
+    # والرد النقدي المحسوب هنا، وأي تجاوز يحتاج اعتمادًا معتمدًا من غير
+    # منشئ المرتجع. تُستدعى بعد حساب الرد النقدي وقبل أي ترحيل أو حركة خزينة.
+    from approvals.models import FinancialApprovalRequest
+    from approvals.services import assert_approval_gate
+
+    sales_return.refund_cash_amount = cash_refund if sales_return.treasury_account_id else None
+    # يُحفظ قبل البوابة: `resolve_document` يعيد قراءة الصف من القاعدة
+    # لقطةً للطلب، فقيمة في الذاكرة وحدها تجعل الطلب يسجل ردًا نقديًا صفرًا
+    # ولا يغطي البوابة أبدًا — مرتجع فوق الحد بلا أي مخرج.
+    if sales_return.pk is not None:
+        sales_return.save(update_fields=["refund_cash_amount"])
+    assert_approval_gate(
+        sales_return,
+        FinancialApprovalRequest.DocType.SALES_RETURN,
+        require_independent_approver=True,
+        document_created_by_id=sales_return.created_by_id or getattr(created_by, "pk", None),
+    )
     if ar_decrease != 0:
         if ar_decrease > 0:
             # المرتجع إشعار دائن على الذمة: 1100 يُخفَّض بقيمته كاملة، ثم
@@ -4346,10 +4566,12 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
 
 
 @transaction.atomic
-def reverse_sales_return(sales_return: SalesReturn, *, created_by=None, branch=None) -> SalesReturn:
+def reverse_sales_return(sales_return: SalesReturn, *, created_by=None, branch=None, reason="") -> SalesReturn:
     """عكس مرتجع مرحّل: خصم المخزون مجددًا + عكس قيده + رد مبلغ الخزينة.
 
     branch: الفرع النشط للطلب (None = كل الفروع) — مرتجع فرع آخر مرفوض.
+    reason: سبب العكس — يُسجَّل في تدقيق المرتجع. العكس المرتبط يمرّره
+    بصيغة «عكس مرتبط: <سبب الفاتورة>» فلا يبقى في السجل حدث عكس بلا تفسير.
     """
     assert_document_branch(sales_return, branch, label="المرتجع")
     # قفل صف المرتجع قبل قراءة حالته — كترحيله تمامًا. عكسان متزامنان
@@ -4462,7 +4684,7 @@ def reverse_sales_return(sales_return: SalesReturn, *, created_by=None, branch=N
         resource_type="sales_return",
         object_id=sales_return.pk,
         label=display_number(sales_return),
-        details={"total": str(sales_return.total)},
+        details={"total": str(sales_return.total), "reason": str(reason or "").strip() or None},
     )
     return sales_return
 
@@ -4512,7 +4734,7 @@ def accept_quotation(quotation: SalesQuotation, *, created_by=None, branch=None)
             SalesQuotation.Status.SENT,
         ):
             raise ValueError("لا يمكن قبول عرض بهذه الحالة.")
-        if quotation.valid_until and quotation.valid_until < timezone.localdate():
+        if quotation.valid_until and quotation.valid_until < clock_today():
             expired = True
         else:
             assign_number(quotation, "quotation_counter", "QUOT")
@@ -4545,7 +4767,7 @@ def convert_quotation_to_order(quotation: SalesQuotation, *, created_by=None, br
         customer=quotation.customer,
         quotation=quotation,
         number=number,
-        order_date=timezone.localdate(),
+        order_date=clock_today(),
         status=SalesOrder.Status.CONFIRMED,
         discount_total=quotation.discount_total,
         created_by=created_by,
@@ -4948,7 +5170,10 @@ def sales_invoice_settlements(invoice):
         receipt = row.receipt
         cheque = cheques.get(receipt.pk)
         if cheque is not None:
-            settled_on = cheque.cleared_at.date() if cheque.cleared_at else receipt.receipt_date
+            # `cleared_at` مخزَّن UTC؛ `.date()` عليه يعطي تاريخ UTC لا تاريخ
+            # القاهرة — شيك حُرِّر بعد منتصف الليل بقليل كان يظهر بتاريخ الأمس
+            # في كشف الفاتورة (وكان بيوقع تستات نافذة ١٢–٢ فجرًا كل يوم).
+            settled_on = timezone.localtime(cheque.cleared_at).date() if cheque.cleared_at else receipt.receipt_date
             rows.append(
                 {
                     "source": "cheque",
@@ -5051,7 +5276,7 @@ def create_customer_receipt(
     customer = _Customer.objects.select_for_update().get(pk=customer.pk)
     if customer.company_id != company.pk:
         raise ValueError("العميل لا يتبع هذه الشركة — لا يمكن تسجيل تحصيل له عليها.")
-    receipt_date = receipt_date or timezone.localdate()
+    receipt_date = receipt_date or clock_today()
     checked_allocations = _validate_allocations(
         company, branch, customer, allocations, amount, receipt_date=receipt_date, manual=manual_allocations
     )
@@ -6419,10 +6644,21 @@ def z_report(*, company, branch, report_date):
             bank_total += pay.amount
     returns_total = sum((r.total for r in returns), Decimal("0"))
     returns_count = returns.count()
+
     # مرتجع على حساب بنكي لا يخفض نقدية الدرج.
+    # النقد الخارج فعلًا هو `refund_cash_amount` (بعد خصم المنبع وأي جزء
+    # ردّه على الذمة) لا إجمالي المرتجع: مرتجع ١٠٠٠ عليه خصم منبع ١٪ يخرج
+    # من الدرج ٩٩٠، وخصم ١٠٠٠ كان يخلق عجزًا وهميًا ١٠ في الوردية وفي Z.
+    # السجلات القديمة (NULL) تبقى على السلوك التاريخي (total) — لا إعادة
+    # حساب رجعية لورديات مقفولة.
+    def _cash_out(row):
+        if row.refund_cash_amount is not None:
+            return Decimal(str(row.refund_cash_amount))
+        return row.total
+
     cash_returns = sum(
         (
-            r.total
+            _cash_out(r)
             for r in returns.select_related("treasury_account")
             if r.treasury_account_id is not None and r.treasury_account.kind == "CASH"
         ),
@@ -6506,8 +6742,28 @@ def close_pos_session(session: PosSession, *, counted_cash, closed_by=None, bran
             company=session.company,
             source_type="sales_invoice",
             source_id__in=[str(p.invoice_id) for p in cash_payments],
+            created_at__gte=session.opened_at,
         ).values_list("source_id", "created_at")
     )
+    # وردية سابقة مغلقة تحتوي وقت قبض الدفعة: الدفعة اتحسبت هناك بالفعل.
+    # بلا ده كانت دفعة قُبضت في وردية أ ورُحّلت فاتورتها في وردية ب تُحسب
+    # مرتين (المتوقع يتضخم والفرق وهمي). القاعدة: الوردية الأولى التي
+    # قبضت النقد هي التي تحسبه.
+    prior_closed = list(
+        PosSession.objects.filter(
+            company=session.company,
+            branch_id=session.branch_id,
+            treasury_account_id=session.treasury_account_id,
+            status=PosSession.Status.CLOSED,
+            closed_at__isnull=False,
+        )
+        .exclude(pk=session.pk)
+        .values_list("opened_at", "closed_at")
+    )
+
+    def _counted_in_prior_shift(received_at) -> bool:
+        return any(opened <= received_at <= closed for opened, closed in prior_closed)
+
     cash_sales = Decimal("0")
     for payment in cash_payments:
         received_at = payment.created_at
@@ -6517,13 +6773,19 @@ def close_pos_session(session: PosSession, *, counted_cash, closed_by=None, bran
         if received_at is None:
             # دفعة قديمة بلا وقت قبض ولا قيد فاتورة: لا تُنسَب لوردية.
             continue
-        if session.opened_at <= received_at <= now:
-            cash_sales += payment.amount
+        if not (session.opened_at <= received_at <= now):
+            continue
+        if _counted_in_prior_shift(received_at):
+            continue
+        cash_sales += payment.amount
     # المرتجع: تاريخ الترحيل (قيده) — مرتجع أُنشئ مسودةً في وردية ورُحّل في
     # التالية ينتمي للتالية، والمرتجع بلا قيد (بيانات قديمة) يُقاس بإنشائه.
     cash_returns = sum(
         (
-            r.total
+            # النقد الخارج فعلًا لا إجمالي المرتجع: خصم المنبع (أو أي جزء
+            # رُدّ على الذمة) لم يخرج من الدرج، وخصمه كان يخلق عجزًا وهميًا.
+            # القديم (NULL) يبقى على total بلا إعادة حساب رجعية.
+            (Decimal(str(r.refund_cash_amount)) if r.refund_cash_amount is not None else r.total)
             for r in SalesReturn.objects.filter(
                 company=session.company,
                 branch=session.branch,
@@ -6616,6 +6878,24 @@ def close_pos_session(session: PosSession, *, counted_cash, closed_by=None, bran
     session.status = PosSession.Status.CLOSED
     session.closed_at = now
     session.closed_by = closed_by
+    # لقطة Z: نفس أرقام الإقفال محفوظة على الجلسة، فإعادة قراءة التقرير
+    # بعد شهور لا تتغير بعكس مستند لاحق (M-038).
+    session.z_report = {
+        "opened_at": session.opened_at.isoformat() if session.opened_at else None,
+        "closed_at": now.isoformat(),
+        "branch": session.branch_id,
+        "treasury_account": session.treasury_account_id,
+        "opening_balance": str(session.opening_balance),
+        "cash_sales": str(cash_sales),
+        "other_cash_receipts": str(other_cash_receipts),
+        "cash_returns": str(cash_returns),
+        "drawer_payments": str(drawer_payments),
+        "reversal_into_drawer": str(reversal_into_drawer),
+        "reversal_out_of_drawer": str(reversal_out_of_drawer),
+        "expected_cash": str(session.expected_cash),
+        "counted_cash": str(session.counted_cash),
+        "cash_difference": str(session.cash_difference),
+    }
     session.save(
         update_fields=[
             "expected_cash",
@@ -6624,6 +6904,7 @@ def close_pos_session(session: PosSession, *, counted_cash, closed_by=None, bran
             "status",
             "closed_at",
             "closed_by",
+            "z_report",
         ]
     )
     # إغلاق الوردية ومطابقة الدرج: الفرق بين المتوقع والمعدود هو بيت القصيد.
@@ -6763,6 +7044,7 @@ def post_delivery_note(note: DeliveryNote, *, created_by=None, warehouse=None, l
             if tracking == Product.TrackingMode.BATCH
             and _batch_has_cost_layers(note.company, note.branch, line.product, line.batch)
             else None,
+            serials=serial_rows if tracking == Product.TrackingMode.SERIAL else None,
         )
         line.layer_breakdown = breakdown
         line.total_cost = cogs
@@ -6831,7 +7113,7 @@ def cancel_delivery_note(note: DeliveryNote, *, created_by=None) -> DeliveryNote
     from .tracking import return_serials
 
     # يوم الإلغاء (العكس) لا تاريخ إنشاء الحركة.
-    cancel_date = timezone.localdate()
+    cancel_date = clock_today()
     assert_stock_not_restored(
         company=note.company,
         source_type="delivery_note_cancel",
@@ -7671,7 +7953,7 @@ def receive_stock_transfer(
         company=transfer.company,
         transfer=transfer,
         number="",
-        receipt_date=receipt_date or timezone.localdate(),
+        receipt_date=receipt_date or clock_today(),
         received_by=received_by,
         received_by_name=received_by_name or "",
         close_transfer=bool(close_transfer),
@@ -8042,7 +8324,7 @@ def create_customer_advance(
     customer = _Customer.objects.select_for_update().get(pk=customer.pk)
     if customer.company_id != company.pk:
         raise ValueError("العميل لا يتبع هذه الشركة — لا يمكن تسجيل دفعة مقدمة له عليها.")
-    advance_date = advance_date or timezone.localdate()
+    advance_date = advance_date or clock_today()
     number = next_number(company, "customer_advance_counter", "ADV")
     # حساب الالتزام داخل شجرة 2140 (المختار، وإلا الجذر).
     advance_account = resolve_tree_account(company, DEFERRED_REVENUE_CODE, ledger_account, label="الدفعة المقدمة: ")
@@ -8116,7 +8398,7 @@ def recognize_customer_advance(
     remaining = advance.amount - advance.recognized_amount - advance.allocated_amount - advance.refunded_amount
     if amount > remaining:
         raise ValueError(f"مبلغ الاعتراف ({amount}) أكبر من المتبقي من الدفعة المقدمة ({remaining}).")
-    recognition_date = recognition_date or timezone.localdate()
+    recognition_date = recognition_date or clock_today()
     if recognition_date < advance.advance_date:
         raise ValueError("تاريخ الاعتراف بالإيراد لا يسبق تاريخ الدفعة المقدمة.")
     # الاعتراف على فاتورة كان يُثبت إيرادًا بلا ربط محاسبي بالذمة،
@@ -8485,7 +8767,7 @@ def allocate_customer_advance(advance, *, invoice, amount, allocation_date=None,
     remaining_advance = advance.amount - advance.recognized_amount - advance.allocated_amount - advance.refunded_amount
     if amount > remaining_advance:
         raise ValueError(f"مبلغ التخصيص ({amount}) أكبر من المتبقي من الدفعة المقدمة ({remaining_advance}).")
-    allocation_date = allocation_date or timezone.localdate()
+    allocation_date = allocation_date or clock_today()
     if allocation_date < advance.advance_date:
         raise ValueError("تاريخ التخصيص لا يسبق تاريخ الدفعة المقدمة.")
     # متبقي الفاتورة يشمل خصم المنبع والمرتجعات والدفعات والإيصالات
@@ -8784,7 +9066,7 @@ def refund_customer_advance(
         raise ValueError("حساب الخزينة لا ينتمي إلى شركة الدفعة المقدمة.")
     if treasury_account.branch_id is not None and treasury_account.branch_id != advance.branch_id:
         raise ValueError("حساب الخزينة لا يطابق فرع الدفعة المقدمة — اختر خزينة من نفس الفرع.")
-    refund_date = refund_date or timezone.localdate()
+    refund_date = refund_date or clock_today()
     if refund_date < advance.advance_date:
         raise ValueError("تاريخ الرد لا يسبق تاريخ الدفعة المقدمة.")
     txn = post_treasury_transaction(
@@ -8913,6 +9195,7 @@ def _reverse_receipt_advance(advance, *, created_by=None):
     return advance
 
 
+@transaction.atomic
 def reverse_customer_receipt(receipt: CustomerReceipt, *, created_by=None) -> CustomerReceipt:
     """عكس إيصال تحصيل: القيد وحركة الخزينة والمستند معًا.
 
@@ -9064,7 +9347,7 @@ def reverse_stock_adjustment(adjustment, *, user=None, reason="", allow_count_se
         company=locked.company,
         branch=locked.branch,
         kind=locked.kind,
-        adjustment_date=timezone.localdate(),
+        adjustment_date=clock_today(),
         # المسودة أولًا: بند التسوية يرفض الحفظ تحت مستند غير مسودة
         # (حارس StockAdjustmentLine)، فيُرقّى المستند بعد بناء بنوده.
         status=StockAdjustment.Status.DRAFT,

@@ -17,7 +17,7 @@ from warehouses.models import Warehouse
 
 from . import services
 from .exporting import export_response, requested_format
-from django.utils import timezone
+from core.clock import today as clock_today
 
 
 def _get_company(request):
@@ -82,9 +82,9 @@ class _ReportView(APIView):
     def _period(self, request):
         date_from = _parse_date(
             request.query_params.get("date_from"),
-            timezone.localdate().replace(day=1),
+            clock_today().replace(day=1),
         )
-        date_to = _parse_date(request.query_params.get("date_to"), timezone.localdate())
+        date_to = _parse_date(request.query_params.get("date_to"), clock_today())
         if date_from is None or date_to is None:
             return (
                 None,
@@ -204,7 +204,7 @@ class BalanceSheetView(_ReportView):
         company, err = _get_company(request)
         if err:
             return err
-        as_of = _parse_date(request.query_params.get("as_of"), timezone.localdate())
+        as_of = _parse_date(request.query_params.get("as_of"), clock_today())
         if as_of is None:
             return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
         compare_year, err = self._compare_year(request)
@@ -239,7 +239,7 @@ class TrialBalanceComparisonView(_ReportView):
         if err:
             return err
         date_from = _parse_date(request.query_params.get("date_from"), None)
-        date_to = _parse_date(request.query_params.get("date_to"), timezone.localdate())
+        date_to = _parse_date(request.query_params.get("date_to"), clock_today())
         if date_from is None and request.query_params.get("date_from"):
             return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
         if date_to is None:
@@ -315,7 +315,7 @@ class ArAgingView(_ReportView):
         company, err = _get_company(request)
         if err:
             return err
-        as_of = _parse_date(request.query_params.get("as_of"), timezone.localdate())
+        as_of = _parse_date(request.query_params.get("as_of"), clock_today())
         if as_of is None:
             return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
         payload = services.ar_aging(company, as_of, branch=self._branch(request))
@@ -331,7 +331,7 @@ class MedicalReceivablesAgingView(_ReportView):
         company, err = _get_company(request)
         if err:
             return err
-        as_of = _parse_date(request.query_params.get("as_of"), timezone.localdate())
+        as_of = _parse_date(request.query_params.get("as_of"), clock_today())
         if as_of is None:
             return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
         payload = services.medical_receivables_aging(company, as_of, branch=self._branch(request))
@@ -345,7 +345,7 @@ class ApAgingView(_ReportView):
         company, err = _get_company(request)
         if err:
             return err
-        as_of = _parse_date(request.query_params.get("as_of"), timezone.localdate())
+        as_of = _parse_date(request.query_params.get("as_of"), clock_today())
         if as_of is None:
             return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
         payload = services.ap_aging(company, as_of, branch=self._branch(request))

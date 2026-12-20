@@ -65,18 +65,20 @@ class ChequeBounceCancelTests(ChequeActionsBase):
         self.assertEqual(cheque.status, Cheque.Status.PENDING)
 
     def test_bounce_records_reason_and_action_date(self):
+        # TRE-3: تاريخ الإجراء لا يكون في المستقبل — يُختبر بتاريخ ماضٍ.
+        action_date = self.today - datetime.timedelta(days=1)
         cheque = self._cheque()
         resp = self.client.post(
             f"/api/cheques/cheques/{cheque.pk}/bounce/",
-            {"reason": "رصيد غير كافٍ", "bounce_date": "2027-01-10"},
+            {"reason": "رصيد غير كافٍ", "bounce_date": action_date.isoformat()},
             format="json",
         )
         self.assertEqual(resp.status_code, 200, resp.content)
         cheque.refresh_from_db()
         self.assertEqual(cheque.status, Cheque.Status.BOUNCED)
         self.assertEqual(cheque.bounce_reason, "رصيد غير كافٍ")
-        self.assertEqual(cheque.action_date, datetime.date(2027, 1, 10))
-        self.assertEqual(resp.data["action_date"], "2027-01-10")
+        self.assertEqual(cheque.action_date, action_date)
+        self.assertEqual(resp.data["action_date"], action_date.isoformat())
 
     def test_bounce_defaults_action_date_to_today(self):
         cheque = self._cheque()
@@ -99,16 +101,17 @@ class ChequeBounceCancelTests(ChequeActionsBase):
         """كان المرتد يبقى مرتدًا للأبد بلا مسار إقفال."""
         cheque = self._cheque()
         self.client.post(f"/api/cheques/cheques/{cheque.pk}/bounce/", {"reason": "مرتجع من البنك"}, format="json")
+        cancel_date = self.today - datetime.timedelta(days=1)
         resp = self.client.post(
             f"/api/cheques/cheques/{cheque.pk}/cancel/",
-            {"reason": "استُبدل بشيك جديد", "cancel_date": "2027-01-12"},
+            {"reason": "استُبدل بشيك جديد", "cancel_date": cancel_date.isoformat()},
             format="json",
         )
         self.assertEqual(resp.status_code, 200, resp.content)
         cheque.refresh_from_db()
         self.assertEqual(cheque.status, Cheque.Status.CANCELLED)
         self.assertEqual(cheque.cancel_reason, "استُبدل بشيك جديد")
-        self.assertEqual(cheque.action_date, datetime.date(2027, 1, 12))
+        self.assertEqual(cheque.action_date, cancel_date)
 
     def test_cancelled_number_can_be_reused(self):
         cheque = self._cheque(number="CH-REUSE")

@@ -191,3 +191,10 @@ class ConvertReservationSerializer(serializers.Serializer):
     )
     tax_code = serializers.PrimaryKeyRelatedField(queryset=TaxCode.objects.all(), required=False, allow_null=True)
     tax_rate = serializers.DecimalField(max_digits=5, decimal_places=2, required=False)
+
+
+class WriteOffSerializer(serializers.Serializer):
+    """شطب عربية تالفة: السبب إلزامي والتاريخ افتراضيًا اليوم."""
+
+    reason = serializers.CharField()
+    write_off_date = serializers.DateField(required=False)

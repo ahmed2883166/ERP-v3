@@ -1,0 +1,182 @@
+"""بند 44: الشيك الصادر المؤجل بتاريخ مستقبلي — قيد عند الإصدار.
+
+المشكلة: الشيك الصادر كان «وعدًا» بلا قيد حتى التحصيل، فشيك صادر بتاريخ
+بعد شهر لا يظهر له أثر: ذمة المورد (2000) تبقى كأن الشيك لم يُحرَّر،
+ورصيد البنك في الميزان أعلى من الحقيقي، ولا شيء تراه المطابقة البنكية.
+
+الحل (قرار المراجعة):
+- عند الإصدار: مدين 2000 المورد / دائن 2105 «شيكات صادرة مستحقة».
+- عند التحصيل: مدين 2105 / دائن البنك.
+
+التنفيذ يعيد استخدام المسارات القائمة بدل كتابة قيد يدوي:
+- دفعة المورد تُرحَّل عند الإصدار (تُغلق الفواتير وتُخصَّص بالمنطق نفسه
+  الذي كان يعمل عند التحصيل) — مدين 2000 / دائن البنك.
+- ثم حركة خزينة قبض على الحساب الوسيط بنفس المبلغ — مدين البنك / دائن 2105.
+  حصيلة الاثنين: مدين 2000 / دائن 2105، والبنك بلا أثر صافٍ.
+- وعند التحصيل حركة خزينة صرف واحدة: مدين 2105 / دائن البنك.
+
+بهذا تبقى التخصيصات والذمم على مسارها المعتاد (وتُعكس بالارتداد عبر
+reverse_supplier_payment كما كان)، والحساب الوسيط يُقفل عند التحصيل.
+
+مفتاح الشركة `post_dated_cheques_enabled`: مطفّي افتراضيًا، فلا يتغيّر
+سلوك شركة قائمة ولا يُمسّ شيك سُجّل قبل تشغيله (لا أثر رجعي): القيد
+يُكتب عند الإنشاء فقط، ولا هجرة بيانات ولا Backfill.
+"""
+
+from decimal import Decimal
+
+from django.db import transaction
+
+from accounting.models import JournalEntry
+from accounting.services import get_or_create_account, reverse_journal
+from core.clock import today as clock_today
+from treasury.models import TreasuryTransaction
+from treasury.services import post_treasury_transaction
+
+from .models import Cheque
+
+# حساب وسيط لكل شركة، يُنشأ تلقائيًا عند أول استخدام (لا يحتاج إعدادًا يدويًا).
+INTERIM_ACCOUNT_CODE = "2105"
+INTERIM_ACCOUNT_NAME = "شيكات صادرة مستحقة"
+
+
+def enabled(company) -> bool:
+    """مفتاح الشركة: تشغيل الشيك المؤجل. مطفّي افتراضيًا."""
+    return bool(getattr(company, "post_dated_cheques_enabled", False))
+
+
+def is_post_dated_issued(cheque) -> bool:
+    """شيك صادر تاريخ استحقاقه بعد اليوم — هو وحده ما يُرحَّل عند الإصدار."""
+    if cheque.kind != Cheque.Kind.ISSUED:
+        return False
+    return bool(cheque.due_date and cheque.due_date > clock_today())
+
+
+def interim_account(company):
+    return get_or_create_account(company, INTERIM_ACCOUNT_CODE)
+
+
+def _plan_allocations(cheque):
+    """خطة الشيك كتخصيصات للدفعة — فقط لو غطّت المبلغ كاملًا.
+
+    خطة ناقصة لا تُمرَّر: create_supplier_payment يرفض تخصيصًا لا يساوي
+    المبلغ، والسداد يبقى على مستوى المورّد (FIFO للعرض) كما كان.
+    """
+    rows = [
+        {"invoice": row.invoice_id, "amount": row.amount}
+        for row in cheque.allocations.all()
+        if row.invoice_id and row.amount
+    ]
+    if not rows:
+        return None
+    if sum((row["amount"] for row in rows), Decimal("0")) != cheque.amount:
+        return None
+    return rows
+
+
+@transaction.atomic
+def post_issue(cheque, *, user=None, branch=None):
+    """يُرحّل أثر الشيك المؤجل عند الإصدار. يعيد الدفعة أو None.
+
+    لا يفعل شيئًا لو المفتاح مقفول أو الشيك غير مؤجل أو سبق ترحيله.
+    """
+    if cheque.post_dated_issue_payment_id or cheque.post_dated_interim_entry_id:
+        return None
+    if not enabled(cheque.company) or not is_post_dated_issued(cheque):
+        return None
+    if cheque.treasury_account_id is None:
+        raise ValueError("الشيك الصادر المؤجل يحتاج حساب بنك حتى يُسجَّل قيده عند الإصدار — اختر البنك المسحوب عليه.")
+    from purchasing.services import create_supplier_payment
+
+    if branch is None:
+        # فرع الشيك أولًا، ثم فرع البنك، ثم فرع المستخدم، ثم الرئيسي —
+        # نفس قاعدة التحصيل حتى يقع قيد الإصدار على فرع الشيك لا غيره.
+        from .services import _cheque_branch
+
+        branch = _cheque_branch(cheque, user=user, account=cheque.treasury_account)
+    account = interim_account(cheque.company)
+    # القيد الوسيط أولًا: البنك يُدان بالمبلغ ثم تُخصم منه الدفعة، فلا
+    # يمرّ الرصيد بمنطقة سالبة في منتصف العملية ولو كان الرصيد صفرًا.
+    interim = post_treasury_transaction(
+        company=cheque.company,
+        treasury_account=cheque.treasury_account,
+        kind=TreasuryTransaction.Kind.RECEIPT,
+        amount=cheque.amount,
+        transaction_date=cheque.issue_date,
+        description=f"قيد وسيط: شيك صادر مؤجل رقم {cheque.cheque_number} — {cheque.bank_name}",
+        counterpart_account=account,
+        created_by=user,
+        branch=branch,
+        journal_source_type="cheque_post_dated",
+        journal_source_id=cheque.pk,
+    )
+    payment = create_supplier_payment(
+        company=cheque.company,
+        branch=branch,
+        supplier=cheque.supplier,
+        treasury_account=cheque.treasury_account,
+        payment_date=cheque.issue_date,
+        amount=cheque.amount,
+        notes=f"شيك صادر مؤجل رقم {cheque.cheque_number} — {cheque.bank_name}",
+        user=user,
+        allocations=_plan_allocations(cheque),
+    )
+    cheque.post_dated_issue_payment_id = payment.pk
+    cheque.post_dated_interim_entry = interim.journal_entry
+    cheque.save(update_fields=["post_dated_issue_payment_id", "post_dated_interim_entry"])
+    return payment
+
+
+@transaction.atomic
+def post_clearance(cheque, *, user=None, treasury_account, clear_date, confirm_negative_treasury=None, branch=None):
+    """تصفية الشيك المؤجل عند التحصيل: مدين 2105 / دائن البنك.
+
+    يعيد حركة الخزينة (وقيدها) أو None لو الشيك ليس على المسار المؤجل.
+    """
+    if cheque.post_dated_issue_payment_id is None:
+        return None
+    account = interim_account(cheque.company)
+    return post_treasury_transaction(
+        company=cheque.company,
+        treasury_account=treasury_account,
+        kind=TreasuryTransaction.Kind.PAYMENT,
+        amount=cheque.amount,
+        transaction_date=clear_date,
+        description=f"تحصيل شيك صادر مؤجل رقم {cheque.cheque_number} — {cheque.bank_name}",
+        counterpart_account=account,
+        created_by=user,
+        branch=branch if branch is not None else cheque.branch,
+        confirm_negative_treasury=confirm_negative_treasury,
+        journal_source_type="cheque_post_dated_clearance",
+        journal_source_id=cheque.pk,
+    )
+
+
+@transaction.atomic
+def undo_issue(cheque, *, user=None):
+    """يلغي أثر الإصدار (إلغاء الشيك أو ارتداده): يردّ الذمم ويُقفل الوسيط.
+
+    عكس الدفعة يعيد رصيد المورد وتخصيصات فواتيره، وعكس القيد الوسيط يردّ
+    البنك. الأثران معًا يمحوان قيد الإصدار، فيبقى الشيك بلا أثر محاسبي
+    كأنه لم يُحرَّر — وهو الصحيح لشيك أُلغي أو ارتد قبل التحصيل.
+    """
+    if not cheque.post_dated_issue_payment_id and not cheque.post_dated_interim_entry_id:
+        return None
+    reversal = None
+    if cheque.post_dated_issue_payment_id:
+        from purchasing.models import SupplierPayment
+        from purchasing.services import reverse_supplier_payment
+
+        payment = SupplierPayment.objects.filter(pk=cheque.post_dated_issue_payment_id, company=cheque.company).first()
+        if payment is None:
+            raise ValueError("دفعة إصدار الشيك المؤجل غير موجودة — راجع سجل التدقيق.")
+        if payment.status != "REVERSED":
+            reversal = reverse_supplier_payment(payment, user=user).reversal_entry
+    if cheque.post_dated_interim_entry_id:
+        entry = JournalEntry.objects.filter(pk=cheque.post_dated_interim_entry_id, company=cheque.company).first()
+        if entry is not None and entry.status != JournalEntry.Status.REVERSED:
+            reverse_journal(entry, created_by=user)
+    cheque.post_dated_issue_payment_id = None
+    cheque.post_dated_interim_entry = None
+    cheque.save(update_fields=["post_dated_issue_payment_id", "post_dated_interim_entry"])
+    return reversal

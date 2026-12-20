@@ -134,10 +134,14 @@ class ChequePayloadTests(TestCase):
 
     def test_partial_update_rejects_unknown_field(self):
         cheque_id = self._create().data["id"]
+        # `amount` كان مثالًا على «حقل غير قابل للتعديل» — وبقى **مسموحًا**
+        # بقرار TRE-11 (تعديل قبل التحصيل مع سطر تدقيق، مغطّى في
+        # tests_dec20_tre11). الحقن هنا بحقل غير موجود فعلًا، فيبقى التست
+        # على معناه: الحقل المجهول يُرفض.
         resp = self.client.patch(
             f"/api/cheques/cheques/{cheque_id}/",
-            {"amount": "9999"},
+            {"bogus": 1},
             format="json",
         )
         self.assertEqual(resp.status_code, 400, resp.content)
-        self.assertIn("amount", resp.data)
+        self.assertIn("bogus", resp.data)

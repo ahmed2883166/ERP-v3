@@ -17,13 +17,13 @@ from django.db import transaction
 
 
 from .models import Product, ProductBatch, ProductSerial
-from django.utils import timezone
+from core.clock import today as clock_today
 
 CENT = Decimal("0.01")
 
 
 def _today():
-    return timezone.localdate()
+    return clock_today()
 
 
 def _clean_serials(raw):
@@ -163,7 +163,7 @@ def validate_batch_for_sale(batch, *, product, branch, quantity, on_date=None):
     if batch.is_expired_on(on_date):
         raise ValueError(
             f"التشغيلة {batch.batch_number} منتهية الصلاحية ({batch.expiry_date}) بتاريخ المستند "
-            f"({on_date or timezone.localdate()}) — لا يمكن البيع منها."
+            f"({on_date or clock_today()}) — لا يمكن البيع منها."
         )
     if batch.quantity < Decimal(str(quantity)):
         raise ValueError(f"كمية التشغيلة {batch.batch_number} غير كافية (المتاح {batch.quantity}، المطلوب {quantity}).")

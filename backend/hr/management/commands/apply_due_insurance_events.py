@@ -7,10 +7,10 @@
 """
 
 from django.core.management.base import BaseCommand
-from django.utils import timezone
 
 from hr.models import Employee
 from hr.services import sync_insurance_state
+from core.clock import today as clock_today
 
 
 class Command(BaseCommand):
@@ -20,7 +20,7 @@ class Command(BaseCommand):
         parser.add_argument("--company", type=int, default=None, help="رقم الشركة (الافتراضي: كل الشركات)")
 
     def handle(self, *args, **options):
-        today = timezone.localdate()
+        today = clock_today()
         employees = Employee.objects.all()
         if options["company"]:
             employees = employees.filter(company_id=options["company"])

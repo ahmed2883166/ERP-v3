@@ -224,6 +224,9 @@ class ResetRequest(models.Model):
     backup_filename = models.CharField("ملف النسخة الاحتياطية", max_length=128)
     backup_size = models.BigIntegerField("حجم النسخة (بايت)", default=0)
     backup_created_at = models.DateTimeField("وقت إنشاء النسخة")
+    # نسخة الشركة وحدها (تصدير مشفّر) لمدير غير مالك: النسخة الكاملة
+    # تحتوي كل الشركات ولا ينزّلها إلا المشرف العام.
+    company_backup_filename = models.CharField("ملف نسخة الشركة", max_length=128, blank=True, default="")
     created_at = models.DateTimeField("وقت الطلب", auto_now_add=True)
     expires_at = models.DateTimeField("تنتهي الصلاحية")
     used_at = models.DateTimeField("وقت التنفيذ", null=True, blank=True)

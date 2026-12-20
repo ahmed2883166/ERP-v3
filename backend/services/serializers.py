@@ -163,6 +163,9 @@ class ServiceContractSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
         if self.instance is not None and self.instance.status in (
             ServiceContract.Status.COMPLETED,
             ServiceContract.Status.CANCELLED,
+            # «منتهٍ بتسوية» عقد انتهى فعلًا وله إشعار دائن على دوراته:
+            # تعديل عميله أو تواريخه أو قيمه بعد التسوية يخلّ بما سُوّي.
+            ServiceContract.Status.TERMINATED,
         ):
             protected = {"customer", "branch", "billing_mode", "price", "total_amount", "start_date", "end_date"}
             if protected.intersection(attrs):
@@ -185,10 +188,17 @@ class ServiceContractSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             )
             billed_order = ServiceOrder.objects.filter(contract=instance, sales_invoice__isnull=False).exists()
             if cycles.exists() or billed_order:
-                frozen = {"customer", "branch"}.intersection(attrs)
+                # العملة وبداية العقد تُجمَّدان مع العميل والفرع: الدورات
+                # المولّدة بُنيت على عملة العقد وتواريخه، فتغييرهما يجعل
+                # الدورات التالية تُفوتر بأساس آخر بلا أي أثر في السابقة.
+                frozen = {
+                    field: getattr(attrs[field], "pk", attrs[field])
+                    for field in ("customer", "branch", "currency", "start_date")
+                    if field in attrs and attrs[field] != getattr(instance, field)
+                }
                 if frozen:
                     raise serializers.ValidationError(
-                        "العقد له دورة فوترة مولّدة — لا يمكن تعديل العميل أو الفرع بعدها."
+                        "العقد له دورة فوترة مولّدة — لا يمكن تعديل العميل أو الفرع أو العملة أو تاريخ البدء بعدها."
                     )
                 last_end = cycles.order_by("-period_end").values_list("period_end", flat=True).first()
                 new_end = attrs.get("end_date")
@@ -457,8 +467,14 @@ class ServiceOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
     def get_billable_amount(self, obj):
         from .services import order_billable_amount
 
-        monthly = obj.contract_id and obj.contract.billing_mode == ServiceContract.BillingMode.MONTHLY
-        return str(order_billable_amount(obj, include_service=not monthly))
+        # نفس قاعدة الفوترة الفعلية (create_invoice_from_orders و
+        # generate_billing_cycle): أمر تحت اشتراك شهري بمبلغ ثابت تغطيه قيمة
+        # الاشتراك فلا تُحتسب خدمته؛ أما أمر بلا مبلغ ثابت (أجرة ساعات) أو
+        # «خارج نطاق الاشتراك» فيُفوتر، وكان الـAPI يعرض صفرًا بينما
+        # الفاتورة الدورية تُدرج الساعات (M-102).
+        monthly = bool(obj.contract_id) and obj.contract.billing_mode == ServiceContract.BillingMode.MONTHLY
+        covered_by_subscription = monthly and (obj.amount or Decimal("0")) > 0 and not obj.bill_outside_subscription
+        return str(order_billable_amount(obj, include_service=not covered_by_subscription))
 
     def validate_checklist(self, value):
         return _normalize_checklist(value)

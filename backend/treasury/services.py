@@ -439,9 +439,14 @@ def post_treasury_opening(account, *, user=None, entry_date=None):
         "debit": amount if opening < 0 else Decimal("0"),
         "credit": amount if opening > 0 else Decimal("0"),
     }
+    # تاريخ مستقبلي يفتح رصيدًا تشغيليًا لم يقع بعد (TRE-7)، و
+    # timezone.localdate() ممنوعة بقاعدة الساعة الموحّدة.
+    entry_date = assert_not_future(
+        entry_date or clock_today(), label="تاريخ القيد الافتتاحي للخزينة", today=clock_today()
+    )
     entry = post_journal(
         company=locked.company,
-        entry_date=entry_date or timezone.localdate(),
+        entry_date=entry_date,
         description=f"رصيد افتتاحي — {locked.name}",
         lines=[cash_line, equity_line],
         source_type="treasury_opening",
@@ -982,7 +987,7 @@ def post_existing_treasury_transfer(transfer, *, created_by=None, confirm_negati
 def _execute_treasury_transfer(transfer, *, confirm_negative_treasury=None, created_by=None) -> TreasuryTransfer:
     company = transfer.company
     amount = transfer.amount
-    transfer_date = transfer.transfer_date
+    transfer_date = assert_not_future(transfer.transfer_date, label="تاريخ تحويل الخزينة", today=clock_today())
     description = transfer.description
     # بوابة الاعتماد قبل أي قيد أو تحريك رصيد: طلب مفتوح/مرفوض
     # بلا اعتماد يغطي المبلغ يحظر الترحيل (بلا طلب = لا بوابة،
@@ -1369,8 +1374,6 @@ def weekly_negative_treasury_report(company, *, days=7, end=None, branch=None) -
     حركة بلا فرع معروف لا تظهر إلا في تقرير الشركة كلها (None).
     """
 
-    from django.utils import timezone
-
     from audit.models import AuditLog
 
     end = end or timezone.now()
@@ -1471,7 +1474,7 @@ def preview_treasury_fx(
         "exchange_rate": str(rate),
         "currency_code": currency.code,
         "kind": kind,
-        "transaction_date": str(transaction_date or timezone.localdate()),
+        "transaction_date": str(transaction_date or clock_today()),
         "balance_before": str(balance_before),
         "balance_after": str(balance_after),
         "negative_warning": balance_after < 0,
@@ -1598,7 +1601,7 @@ def reverse_treasury_fx(doc, *, created_by=None, confirm_negative_treasury=None)
         treasury_account=doc.treasury_account,
         kind=opposite,
         amount=doc.base_amount,
-        transaction_date=timezone.localdate(),
+        transaction_date=clock_today(),
         description=f"عكس {doc.get_kind_display()} بعملة أجنبية — {doc.description}"[:500],
         counterpart_account=doc.counterpart_account,
         created_by=created_by or doc.created_by,

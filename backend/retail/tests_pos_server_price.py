@@ -114,6 +114,8 @@ class PosServerPriceTests(TestCase):
     def test_override_with_approve_permission_posts_and_is_audited(self):
         body = self._payload()
         body["price_overrides"] = [{"product": self.product.pk, "unit_price": "90"}]
+        # سبب مكتوب إلزامي لأي تعديل سعر (LM-001).
+        body["override_reason"] = "عرض خاص بموافقة المدير"
         resp = self._post(self.admin, body)
         self.assertEqual(resp.status_code, 201, resp.content)
         invoice = SalesInvoice.objects.get()
@@ -174,7 +176,7 @@ class PosServerPriceTests(TestCase):
         }
         preview = self._preview(self.admin, body)
         self.assertEqual(preview.status_code, 200, preview.content)
-        posted = self._post(self.admin, body)
+        posted = self._post(self.admin, {**body, "override_reason": "خصم عميل دائم"})
         self.assertEqual(posted.status_code, 201, posted.content)
         invoice = SalesInvoice.objects.get()
         self.assertEqual(Decimal(preview.data["subtotal"]), invoice.subtotal)

@@ -1473,6 +1473,11 @@ class UserViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
         from .email_change import EmailChangeError, cancel_pending_email
 
         user = self.get_object()
+        # نفس حارس حساب المدير الذي يحكم إعادة تعيين كلمة المرور: إلغاء
+        # تغيير بريد معلّق لحساب المدير بصلاحية core:manage وحدها يقطع على
+        # صاحبه استكمال تصحيح بريده، ويُبقي الحساب على عنوان قديم لا يملكه
+        # أو يمنع استعادته — تدخّل في حساب لا يملكه الفاعل (L-010).
+        self._assert_admin_account_guard(user, verb="إلغاء تغيير بريده المعلّق", closing_account=False)
         try:
             cancelled = cancel_pending_email(user, actor=request.user)
         except EmailChangeError as exc:
@@ -1596,7 +1601,7 @@ class FiscalYearViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         يُعاد فحص الموانع هنا أيضًا (وليس في المعاينة فقط) — فإن وُجد
         مانع يُرفض الإقفال وتُعاد قائمة الموانع كاملة مع الرد.
         """
-        from accounting.closing import close_fiscal_year, pre_close_check
+        from accounting.closing import close_fiscal_year, pre_close_check, pre_close_notices
 
         assert_company_wide_admin(self.request.user, self.get_company(), action="إقفال السنة المالية")
         fy = self.get_object()
@@ -1611,7 +1616,11 @@ class FiscalYearViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             )
         except ValueError as exc:
             return Response(
-                {"detail": str(exc), "blockers": pre_close_check(self.get_company(), fy)},
+                {
+                    "detail": str(exc),
+                    "blockers": pre_close_check(self.get_company(), fy),
+                    "notices": pre_close_notices(self.get_company(), fy),
+                },
                 status=status.HTTP_400_BAD_REQUEST,
             )
         return Response(

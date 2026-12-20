@@ -19,6 +19,7 @@ from audit.services import log_action, log_model_change
 from core.numbering import assert_not_before_last_numbered, assign_number, display_number
 
 from .models import StorageLocation, Warehouse, WarehouseTransfer
+from core.clock import today as clock_today
 
 CENT = Decimal("0.01")
 DEFAULT_CODE = "MAIN"
@@ -905,7 +906,6 @@ def reverse_warehouse_transfer(
                 f"(المتاح {available}، المطلوب {wanted[line.pk]}) — صُرف جزء من الكمية في مخزن الوجهة؛ "
                 "اعكس الحركات اللاحقة أولًا أو اطلب كمية أقل."
             )
-    from django.utils import timezone
 
     from .models import WarehouseTransferLine
 
@@ -917,7 +917,7 @@ def reverse_warehouse_transfer(
         branch=locked.to_warehouse.branch,
         from_warehouse=locked.to_warehouse,
         to_warehouse=locked.from_warehouse,
-        transfer_date=timezone.localdate(),
+        transfer_date=clock_today(),
         notes=reason.strip(),
         reverses=locked,
         created_by=created_by,

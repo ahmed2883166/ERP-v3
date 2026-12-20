@@ -235,6 +235,68 @@ class AccrualPaymentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Read
         return Response(self.get_serializer(payment).data)
 
 
+IDEMPOTENT_PREPAYMENT_FIELDS = (
+    ("total_amount", "المبلغ"),
+    ("months", "عدد الشهور"),
+    ("start_month", "شهر البداية"),
+    ("record_date", "تاريخ الدفع"),
+    ("expense_account", "حساب المصروف"),
+    ("ledger_account", "حساب الدليل"),
+    ("treasury_account", "حساب الخزينة"),
+    ("supplier", "المورّد"),
+    ("currency", "العملة"),
+    ("cost_center", "مركز التكلفة"),
+    ("tax_amount", "الضريبة"),
+    ("tax_account", "حساب الضريبة"),
+    ("proration_start_date", "بداية التناسب"),
+    ("description", "البيان"),
+)
+
+
+def _assert_same_idempotent_payload(existing, data):
+    """نفس مفتاح عدم التكرار لا يُقبل إلا بنفس البيانات.
+
+    إعادة الإرسال الحقيقية (ضغطتان، إعادة محاولة بعد انقطاع) تحمل نفس
+    الحقول فتُعيد السجل القائم كما هو. اختلاف أي حقل مالي أو مرجعي يعني
+    طلبًا آخر بالمفتاح نفسه، وإعادة السجل القديم كانت تُسقط الطلب الجديد
+    بصمت. الرسالة تسمّي الحقول المختلفة فيصحّح المستخدم المفتاح.
+    """
+    changed = []
+    foreign_keys = {
+        "expense_account",
+        "ledger_account",
+        "treasury_account",
+        "supplier",
+        "currency",
+        "cost_center",
+        "tax_account",
+    }
+    for field, label in IDEMPOTENT_PREPAYMENT_FIELDS:
+        # الحقل غير المرسل يعني «الافتراضي» (حساب دليل مشتق، عملة الشركة…)
+        # فلا يُقارن بقيمة محسوبة في السجل القائم.
+        if field not in data:
+            continue
+        sent = data.get(field)
+        if field in foreign_keys:
+            sent = getattr(sent, "pk", None)
+            current = getattr(existing, f"{field}_id", None)
+        else:
+            current = getattr(existing, field, None)
+        if field == "description":
+            sent = (sent or "").strip()
+            current = (current or "").strip()
+        if sent is None and current is None:
+            continue
+        if sent != current:
+            changed.append(label)
+    if changed:
+        raise DRFValidationError(
+            "مفتاح عدم التكرار مستخدم لمصروف مقدم آخر ببيانات مختلفة ("
+            + "، ".join(changed)
+            + "). استخدم مفتاحًا جديدًا للتسجيل الجديد، أو أعد الإرسال بنفس البيانات."
+        )
+
+
 class PrepaymentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
     queryset = Prepayment.objects.select_related("expense_account", "treasury_account", "company").prefetch_related(
         "amortizations"
@@ -282,6 +344,11 @@ class PrepaymentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
         if key:
             existing = Prepayment.objects.filter(company=company, idempotency_key=key).first()
             if existing is not None:
+                # نفس المفتاح ببيانات مختلفة = طلب آخر أُرسل بالخطأ بنفس
+                # المفتاح، لا إعادة إرسال: إعادة السجل القديم كانت تُخفي
+                # المقدم الجديد بصمت (L: مفتاح عدم التكرار يتجاهل اختلاف
+                # البيانات). نرفض ونسمّي الحقول المختلفة.
+                _assert_same_idempotent_payload(existing, data)
                 return Response(self.get_serializer(existing).data, status=status.HTTP_200_OK)
         treasury_account = data["treasury_account"]
         # نطاق الفرع: صرف المصروف المقدم من خزينة فرع آخر مرفوض لمستخدم

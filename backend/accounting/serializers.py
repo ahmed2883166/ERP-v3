@@ -226,7 +226,10 @@ class JournalEntrySerializer(DisplayNumberMixin, CompanyScopedRelatedFieldsMixin
             "currency_code",
             "exchange_rate",
         ]
-        read_only_fields = ["id", "company", "number", "status", "created_at"]
+        # العملة وسعر الصرف لا يُعدّلان بعد الإنشاء: تعديلهما يغيّر أساس
+        # كل سطور القيد بلا إعادة فحص اتساق المدين/الدائن بالعملة الأجنبية
+        # (M-035). القيد المسودة يُرحَّل بأسعاره التي أُنشئ بها.
+        read_only_fields = ["id", "company", "number", "status", "created_at", "currency", "exchange_rate"]
 
     def get_source_label(self, obj):
         return source_label(obj.source_type)

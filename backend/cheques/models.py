@@ -10,6 +10,7 @@
 from django.conf import settings
 from django.db import models
 from django.utils import timezone
+from core.clock import today as clock_today
 
 
 class Cheque(models.Model):
@@ -134,6 +135,23 @@ class Cheque(models.Model):
         null=True,
         blank=True,
     )
+    # بند 44: الشيك الصادر المؤجل يُرحَّل عند الإصدار (مدين 2000 / دائن
+    # 2105) بدل انتظار التحصيل. الحقلان يحفظان أثر الإصدار لعكسه عند
+    # الإلغاء أو الارتداد قبل التحصيل — بلا حفظهما يبقى قيد الإصدار
+    # معلّقًا على شيك لم يُصرف أبدًا.
+    post_dated_issue_payment_id = models.PositiveIntegerField(
+        "دفعة إصدار الشيك المؤجل",
+        null=True,
+        blank=True,
+    )
+    post_dated_interim_entry = models.ForeignKey(
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="قيد الشيك المؤجل الوسيط",
+        related_name="post_dated_cheques",
+    )
     # الشيك البديل (M-013): الشيك المرتد أو الملغى يُستبدل بشيك جديد من
     # العميل/المورّد، والربط بينهما مستند. بلا ربط كان البديل يظهر شيكًا
     # مستقلًا والأصل يبقى مرتدًا بلا أثر لما حلّ محله.
@@ -147,9 +165,18 @@ class Cheque(models.Model):
     )
     notes = models.TextField("ملاحظات", blank=True)
     cleared_at = models.DateTimeField("وقت التحصيل/الصرف", null=True, blank=True)
+    # TRE-10: التاريخ التجاري للإجراء منفصل عن وقت الإدخال. التقارير
+    # والأعمار تحتاج يوم التحصيل/الارتداد الذي وقع فعلًا (قد يُدخل
+    # متأخرًا)، والتدقيق يحتاج وقت الإدخال — الحقلان القديمان
+    # (cleared_at/bounced_at) يبقيان وقت الإدخال، وهذان تاريخ العمل.
+    cleared_date = models.DateField("تاريخ التحصيل/الصرف", null=True, blank=True)
+    bounced_date = models.DateField("تاريخ الارتداد", null=True, blank=True)
     # تاريخ إيداع الشيك في البنك للتحصيل — تاريخ عمل لا يرحّل شيئًا،
     # ويُثبت متى خرج الشيك من الدرج.
     deposit_date = models.DateField("تاريخ الإيداع", null=True, blank=True)
+    # الإيداع الثاني بعد الارتداد لا يكتب فوق تاريخ الإيداع الأول:
+    # deposit_date يبقى آخر إيداع، وهذا يبقى أول مرة خرج فيها الشيك.
+    first_deposit_date = models.DateField("تاريخ أول إيداع", null=True, blank=True)
     bounced_at = models.DateTimeField("وقت الارتداد", null=True, blank=True)
     # سبب وتاريخ إجراء الارتداد/الإلغاء: إجراء يغيّر مصير ورقة دفع، فلا
     # يمر بلا سبب مكتوب ولا بتاريخ عمل. كان الشيك يُعلَّم مرتدًا/ملغى
@@ -197,7 +224,7 @@ class Cheque(models.Model):
 
         return (
             self.status in (self.Status.PENDING, self.Status.UNDER_COLLECTION, self.Status.DUE)
-            and self.due_date < timezone.localdate()
+            and self.due_date < clock_today()
         )
 
 

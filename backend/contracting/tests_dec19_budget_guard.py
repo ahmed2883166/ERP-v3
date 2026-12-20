@@ -165,11 +165,19 @@ class LatePenaltyTests(_Fixtures, TestCase):
         approved = approve_billing(self._billing().pk, company=self.company, actor=self.approver)
         self.assertEqual(approved.late_penalty_amount, D("0"))
 
-    def test_penalty_larger_than_the_billing_is_refused(self):
-        from .services import approve_billing
+    def test_penalty_larger_than_the_billing_is_settled_separately(self):
+        from .services import approve_billing, late_penalty_outstanding
 
         self.contract.amount = D("1000000")
         self.contract.actual_delivery_date = datetime.date(2026, 12, 19)
         self.contract.save(update_fields=["amount", "actual_delivery_date"])
-        with self.assertRaisesMessage(ValueError, "غرامة التأخير"):
-            approve_billing(self._billing(datetime.date(2026, 12, 19)).pk, company=self.company, actor=self.approver)
+        approved = approve_billing(
+            self._billing(datetime.date(2026, 12, 19)).pk, company=self.company, actor=self.approver
+        )
+        # الغرامة (سقف 10% = 100,000) أكبر من المستخلص (40,000): لا تُخصم فيه
+        # ولا يُرفض — الباقي يبقى مستحقًا ويُسوّى بمستند مستقل.
+        self.assertEqual(approved.status, self.ProgressBilling.Status.APPROVED)
+        # تُخصم قيمة المستخلص كلها (40,000) ويبقى 60,000 لتسوية مستقلة.
+        self.assertEqual(approved.late_penalty_amount, D("40000.00"))
+        self.assertEqual(approved.amount, D("0.00"))
+        self.assertEqual(late_penalty_outstanding(self.contract, datetime.date(2026, 12, 19))["due"], D("60000.00"))

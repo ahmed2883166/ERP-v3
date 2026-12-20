@@ -1432,7 +1432,7 @@ export default function InvoicesPage() {
                                 canReverse &&
                                 Number(inv.returned_amount ?? 0) > 0 && (
                                   <Button variant="outline-danger" size="sm" type="button" disabled={busyId === inv.id} onClick={() => void reverseWithReturns(inv)}
-                                    title="يعكس المرتجعات المرحّلة أولًا ثم الفاتورة — لا يعمل مع مرتجع مسودة"
+                                    title="يعكس المرتجعات المرحّلة أولًا ثم الفاتورة — مرتجع المسودة يبقى كما هو"
                                   >
                                     عكس مع المرتجعات
                                   </Button>

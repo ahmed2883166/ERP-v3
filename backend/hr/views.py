@@ -153,6 +153,7 @@ from .services import (
     settle_entity_liability,
     settle_payroll_liability,
 )
+from core.clock import today as clock_today
 
 HR_READ = ("hr", "view")
 # شاشة المرتبات صلاحية مستقلة عن بقية الموارد البشرية (قرار 16/12):
@@ -554,7 +555,7 @@ class EmployeeViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, views
             buffer.getvalue(),
             content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         )
-        response["Content-Disposition"] = f'attachment; filename="employees-{timezone.localdate().isoformat()}.xlsx"'
+        response["Content-Disposition"] = f'attachment; filename="employees-{clock_today().isoformat()}.xlsx"'
         return response
 
     def perform_create(self, serializer):
@@ -661,7 +662,7 @@ class EmployeeViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, views
         # الأجر الأخير = الأساسي + البدلات الثابتة (لا الأساسي وحده).
         from .services import last_wage_for_eos
 
-        target = end_date or timezone.localdate()
+        target = end_date or clock_today()
         return Response(
             end_of_service_amount(
                 employee,
@@ -843,8 +844,9 @@ class EmployeeComponentViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, Company
                 raise DRFValidationError({"department": "اختر الإدارة."})
             employees = employees.filter(department_id=department)
         if not can_view_all_branches(request.user, company):
-            branch = getattr(request.user, "branch", None)
-            employees = employees.filter(branch=branch) if branch else employees.none()
+            # get_active_branch يرفع «حسابك غير مرتبط بفرع» بدل «لا موظفين
+            # في هذا النطاق» لمستخدم بلا فرع (L-013).
+            employees = employees.filter(branch=self.get_active_branch())
         employees = employees.order_by("code")
         if not employees.exists():
             raise DRFValidationError({"detail": "لا موظفين في هذا النطاق."})
@@ -1676,7 +1678,7 @@ class InsuranceSettingsView(APIView):
         from .services import calculate_component, insurance_config_for
 
         employee_id = request.query_params.get("employee")
-        on = request.query_params.get("on") or timezone.localdate()
+        on = request.query_params.get("on") or clock_today()
         employee = Employee.objects.filter(company=company, pk=employee_id).first()
         if employee is None:
             return Response({"detail": "اختر موظفًا من الشركة."}, status=status.HTTP_400_BAD_REQUEST)
@@ -1758,7 +1760,7 @@ class InsuranceSettingsView(APIView):
             _insurance_period_payload(ruleset, company)
             for ruleset in PayrollRuleSet.objects.filter(company=company).order_by("-effective_from", "-id")
         ]
-        today = timezone.localdate()
+        today = clock_today()
         current = next(
             (
                 period
@@ -2036,7 +2038,7 @@ class TaxSettingsView(APIView):
             .filter(Q(company__isnull=True) | Q(company=company))
             .order_by("-valid_from", "-id")
         )
-        today = timezone.localdate()
+        today = clock_today()
         payload = []
         current_id = None
         for version in versions:
@@ -2080,7 +2082,7 @@ class TaxSettingsView(APIView):
         employee = Employee.objects.filter(company=company, pk=request.query_params.get("employee")).first()
         if employee is None:
             raise DRFValidationError({"detail": "اختر موظفًا من الشركة."})
-        on = request.query_params.get("on") or timezone.localdate()
+        on = request.query_params.get("on") or clock_today()
         cycle = PayrollCycle.objects.filter(company=company, period_end=on).first()
         if cycle is None:
             cycle = (
@@ -2532,6 +2534,9 @@ class PayrollLiabilitySettlementViewSet(HrAuditMixin, BranchScopedMixin, Company
         "partial_update": ("hr", "edit"),
         "destroy": ("hr", "delete"),
         "available_balance": HR_PAYROLL_READ,
+        # شاشة التسويات بتقرأ `dues` قبل أي إدخال — بلا مفتاح هنا كان الـ
+        # permission_map بيرفضها 403 حتى للـadmin فتظهر الشاشة فاضية.
+        "dues": HR_PAYROLL_READ,
         "reverse": ("hr", "reverse"),
     }
 

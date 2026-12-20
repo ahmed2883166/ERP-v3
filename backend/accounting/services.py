@@ -321,6 +321,7 @@ DEFAULT_CHART = [
     ("1300", "مصروفات مدفوعة مقدمًا", ChartOfAccount.Kind.ASSET),
     ("2000", "الموردون — ذمم دائنة", ChartOfAccount.Kind.LIABILITY),
     ("2100", "ضريبة مستحقة", ChartOfAccount.Kind.LIABILITY),
+    ("2105", "شيكات صادرة مستحقة", ChartOfAccount.Kind.LIABILITY),
     ("3000", "رأس المال", ChartOfAccount.Kind.EQUITY),
     ("3100", "رصيد افتتاحي", ChartOfAccount.Kind.EQUITY),
     ("3200", "أرباح مرحلة", ChartOfAccount.Kind.EQUITY),
@@ -385,7 +386,10 @@ DEFAULT_CHART = [
     ("1190", "دفعات مقدمة للموردين", ChartOfAccount.Kind.ASSET),
     ("1220", "تكلفة نقل مؤجلة — بوالص مسلمة لم تُفوتر", ChartOfAccount.Kind.ASSET),
     ("1230", "ذمم غير مفوترة — بوالص مسلمة", ChartOfAccount.Kind.ASSET),
-    ("2320", "تأمين وادخار أصحاب العربيات المحتجَز", ChartOfAccount.Kind.LIABILITY),
+    ("2320", "تأمين أصحاب العربيات المحتجَز", ChartOfAccount.Kind.LIABILITY),
+    # ادخار صاحب العربية التزام مستقل عن التأمين (T-07): الخلط في حساب
+    # واحد كان يجعل رصيد التأمين في التقرير مجموع الاثنين.
+    ("2321", "ادخار أصحاب العربيات المحتجَز", ChartOfAccount.Kind.LIABILITY),
     ("5300", "مصروفات خدمات مشتراة", ChartOfAccount.Kind.EXPENSE),
     ("4010", "إيرادات نقل غير مفوترة", ChartOfAccount.Kind.REVENUE),
     # إيداع خزينة بلا مصدر محدد: كان يُرحَّل افتراضيًا على 4200 «إيرادات
@@ -430,7 +434,8 @@ CONTROL_ACCOUNT_CODES = {
     "2200": "مستحقات المرتبات",
     "2210": "اشتراكات تأمينات اجتماعية مستحقة",
     "2300": "محجوز ضمان مقاولي الباطن",
-    "2320": "تأمين وادخار أصحاب العربيات المحتجَز",
+    "2320": "تأمين أصحاب العربيات المحتجَز",
+    "2321": "ادخار أصحاب العربيات المحتجَز",
 }
 
 # نوع الحساب المتوقع لكل كود في الدليل الافتراضي. يُستخدم للتحقق أن الحساب
@@ -498,6 +503,8 @@ _KNOWN_ACCOUNTS = {
     # الفرع غير متوازنة (والشركة متوازنة لأن القيد على 1200 وحده).
     "1900": ("حساب جاري بين الفروع", ChartOfAccount.Kind.ASSET),
     "2020": ("بضاعة مستلمة لم تُفوتر", ChartOfAccount.Kind.LIABILITY),
+    # بند 44: الشيك الصادر المؤجل يُدان به المورد ويُقيَّد الوسيط حتى التحصيل.
+    "2105": ("شيكات صادرة مستحقة", ChartOfAccount.Kind.LIABILITY),
     "5100": ("فروقات التكلفة المعيارية", ChartOfAccount.Kind.EXPENSE),
     "5200": ("فروقات جرد المخزون", ChartOfAccount.Kind.EXPENSE),
     "5700": ("شطب أدوية مصروفة", ChartOfAccount.Kind.EXPENSE),
@@ -556,7 +563,8 @@ _KNOWN_ACCOUNTS = {
     "1190": ("دفعات مقدمة للموردين", ChartOfAccount.Kind.ASSET),
     "1220": ("تكلفة نقل مؤجلة — بوالص مسلمة لم تُفوتر", ChartOfAccount.Kind.ASSET),
     "1240": ("أعمال تحت التنفيذ", ChartOfAccount.Kind.ASSET),
-    "2320": ("تأمين وادخار أصحاب العربيات المحتجَز", ChartOfAccount.Kind.LIABILITY),
+    "2320": ("تأمين أصحاب العربيات المحتجَز", ChartOfAccount.Kind.LIABILITY),
+    "2321": ("ادخار أصحاب العربيات المحتجَز", ChartOfAccount.Kind.LIABILITY),
     # خدمات مشتراة من موردين (بنود منتج خدمة في فاتورة الشراء): مصروف
     # مباشر — لا تدخل المخزون ولا طبقات التكلفة.
     "5300": ("مصروفات خدمات مشتراة", ChartOfAccount.Kind.EXPENSE),
@@ -1060,6 +1068,88 @@ def _notify_budget_overrun(company, entry, warnings, created_by):
 
 
 @transaction.atomic
+def post_draft_journal(
+    entry,
+    *,
+    created_by=None,
+    confirm_negative_treasury=None,
+    confirm_budget_overrun=None,
+) -> JournalEntry:
+    """ترحيل قيد يدوي مسودة: بوابة الاعتماد ثم الترقيم ثم نفس بوابات الترحيل.
+
+    القيد اليدوي كان يتعمل مرحّلًا في خطوة واحدة، فماكانش ممكن إنه يبقى
+    مسودة تُعتمد (M-035). دلوقتي القيد اللي مدين مصروفاته فوق حد الشركة
+    يُتحفظ مسودة، ويُرقَّم ويُرحَّل من هنا بعد اعتماد معتمد من غير منشئه.
+    """
+    from approvals.models import FinancialApprovalRequest
+    from approvals.services import assert_manual_journal_approval
+
+    locked = JournalEntry.objects.select_for_update().get(pk=entry.pk)
+    if locked.status != JournalEntry.Status.DRAFT:
+        raise ValueError("لا يمكن ترحيل قيد ليس مسودة.")
+    prepared = [
+        (
+            line.account,
+            line.debit or Decimal("0"),
+            line.credit or Decimal("0"),
+            line.description or "",
+            line.cost_center,
+            line.debit_fc or Decimal("0"),
+            line.credit_fc or Decimal("0"),
+            line.branch,
+        )
+        for line in locked.lines.select_related("account", "cost_center", "branch")
+    ]
+    if not prepared:
+        raise ValueError("القيد بلا سطور.")
+    # البوابة أولًا: لا ترقيم ولا أثر قبل اعتماد معتمد من غير المنشئ.
+    assert_manual_journal_approval(
+        locked,
+        doc_type=FinancialApprovalRequest.DocType.MANUAL_JOURNAL,
+        created_by_id=locked.created_by_id or getattr(created_by, "pk", None),
+    )
+    # الفترة قد تُقفل بين إنشاء المسودة وترحيلها: الفحص وقت الترحيل لا وقت الإنشاء.
+    _check_period_open(locked.company, locked.entry_date)
+    # اتساق العملة الأجنبية: سعر الصرف على القيد هو أساس كل سطوره، فأي
+    # تغيير له بعد الإنشاء يُكتشف هنا قبل الترقيم (M-035).
+    rate = locked.exchange_rate or Decimal("1")
+    for line in locked.lines.all():
+        for base, foreign in ((line.debit, line.debit_fc), (line.credit, line.credit_fc)):
+            # سماحية متناسبة مع المبلغ: سعر الصرف مخزّن بـ6 منازل، فأقصى خطأ
+            # من تقريب السعر نفسه = المبلغ الأجنبي × 0.0000005. سماحية 2 قرش
+            # ثابتة كانت ترفض قيدًا سليمًا بمبلغ أجنبي كبير (M-035).
+            tolerance = max(Decimal("0.02"), abs(Decimal(foreign or 0)) * Decimal("0.000001"))
+            if foreign and abs(Decimal(base or 0) - _to_cents(Decimal(foreign) * rate)) > tolerance:
+                raise ValueError("سعر صرف القيد لا يطابق سطوره — لا يُرحَّل قيد عُدّل سعر صرفه بعد إنشائه. أنشئ قيدًا جديدًا.")
+    _assert_reconciliation_period_not_closed(locked.company, locked.entry_date, prepared)
+    negative_warnings = _negative_treasury_warnings(locked.company, locked.entry_date, prepared)
+    confirmed = negative_treasury_confirmed() if confirm_negative_treasury is None else bool(confirm_negative_treasury)
+    if negative_warnings and not confirmed:
+        raise NegativeTreasuryConfirmationRequired(negative_warnings)
+    _lock_period_month(locked.company, locked.entry_date)
+    budget_warnings = _budget_overrun_warnings(locked.company, locked.entry_date, prepared)
+    budget_confirmed = budget_overrun_confirmed() if confirm_budget_overrun is None else bool(confirm_budget_overrun)
+    if budget_warnings and not budget_confirmed:
+        raise BudgetOverrunConfirmationRequired(budget_warnings)
+    locked.number = next_number(locked.company, "journal_counter", "JE")
+    locked.status = JournalEntry.Status.POSTED
+    locked.save(update_fields=["number", "status"])
+    # أرصدة الفترة تُحسب من القيود المرحّلة: قيد يتحول من مسودة إلى مرحّل
+    # يجب أن يدخل AccountPeriodBalance وإلا غاب عن ميزان المراجعة.
+    recompute_balances_for_entry(locked)
+    log_action(
+        user=created_by,
+        company=locked.company,
+        action="post",
+        resource_type="journal_entry",
+        object_id=locked.pk,
+        label=locked.number,
+        details={"description": locked.description, "from_draft": True},
+    )
+    return locked
+
+
+@transaction.atomic
 def post_journal(
     *,
     company,
@@ -1080,6 +1170,7 @@ def post_journal(
     branch=None,
     reversal_of=None,
     allow_inactive=False,
+    as_draft=False,
 ) -> JournalEntry:
     """ترحيل قيد متوازن. lines: قائمة dicts فيها account (كائن أو كود) وdebit وcredit
 
@@ -1394,7 +1485,7 @@ def post_journal(
         if budget_warnings and not budget_confirmed:
             raise BudgetOverrunConfirmationRequired(budget_warnings)
 
-    number = next_number(company, "journal_counter", "JE")
+    number = "" if as_draft else next_number(company, "journal_counter", "JE")
 
     # حد الحقل 500 حرف: بيان أطول (وصف مستند طويل، أو بيان قيد عكسي
     # يضم بيان الأصل) كان يصل للقاعدة فيفشل الترحيل بخطأ 500. يُقصّ
@@ -1405,7 +1496,7 @@ def post_journal(
         branch=branch,
         number=number,
         entry_date=entry_date,
-        status=JournalEntry.Status.POSTED,
+        status=JournalEntry.Status.DRAFT if as_draft else JournalEntry.Status.POSTED,
         description=description,
         source_type=source_type,
         source_id=str(source_id),
@@ -1436,11 +1527,11 @@ def post_journal(
     log_action(
         user=created_by,
         company=company,
-        action="post",
+        action="create" if as_draft else "post",
         resource_type="journal_entry",
         object_id=entry.pk,
-        label=entry.number,
-        details={"description": description},
+        label=entry.display_number,
+        details={"description": description, "draft": True} if as_draft else {"description": description},
     )
     if not source_type:
         # قيد يدوي (بلا مستند مصدر) على حساب رقابي: مسموح — لكن يُسجَّل
@@ -1781,7 +1872,7 @@ def reverse_journal(
         .order_by("pk")
         .first()
     )
-    _lock_period_rows(entry.company, [prefetch["entry_date"], timezone.localdate()])
+    _lock_period_rows(entry.company, [prefetch["entry_date"], clock_today()])
     entry = JournalEntry.objects.select_for_update().get(pk=entry.pk)
     if entry.status != JournalEntry.Status.POSTED:
         raise ValueError("لا يمكن عكس قيد غير مرحّل.")
@@ -1910,7 +2001,7 @@ def reverse_journal(
     # إلا إذا طلب المستدعي تاريخًا صريحًا مختلفًا عن تاريخ الأصل (إعادة
     # فتح سنة تمرّر نهاية السنة عمدًا).
     if not period_open_for(entry.company, reversal_date):
-        today = timezone.localdate()
+        today = clock_today()
         if period_open_for(entry.company, today) and (entry_date is None or entry_date == entry.entry_date):
             candidate = max(today, entry.entry_date)
             reversal_date = candidate if period_open_for(entry.company, candidate) else today

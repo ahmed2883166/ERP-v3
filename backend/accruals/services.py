@@ -19,7 +19,6 @@ from decimal import Decimal, InvalidOperation
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import Q
-from django.utils import timezone
 
 from accounting.models import JournalEntry
 from accounting.services import (
@@ -244,7 +243,7 @@ def record_accrual(
     record_date = _as_date(record_date, "تاريخ تسجيل الاستحقاق")
     # تاريخ تسجيل مستقبلي يُرحّل مصروفًا لم يقع: قيد بتاريخ لم يأتِ بعد،
     # ويظهر في أعمار الديون وتنبيهات التأخر قبل أوانه (نفس قاعدة الفواتير).
-    if record_date > timezone.localdate():
+    if record_date > clock_today():
         raise ValidationError("تاريخ تسجيل الاستحقاق لا يمكن أن يكون في المستقبل.")
     if not _date_is_in_open_period(company, record_date):
         raise ValidationError(
@@ -309,7 +308,7 @@ def pay_accrual(accrual, *, treasury_account, amount, payment_date, created_by=N
     # cheques): الفترة قد تكون مفتوحة، فلا شيء يمنعه غير هذا الفحص.
     # الطلب يصل نصًا أو تاريخًا، فيُطبَّع قبل المقارنة.
     payment_date = _as_date(payment_date, "تاريخ الدفع")
-    if payment_date > timezone.localdate():
+    if payment_date > clock_today():
         raise ValidationError("تاريخ الدفع لا يمكن أن يكون في المستقبل.")
     # دفع قبل تسجيل الاستحقاق يسبق الحركة التي أنشأته: الخزينة تخرج قبل
     # أن يُثبت الالتزام، ويصير رصيد 2120 مدينًا في تاريخ الدفع.
@@ -597,7 +596,7 @@ def _assert_not_future_month(year: int, month: int, *, label: str = "") -> None:
     قيدًا بتاريخ مستقبلي يؤثر في أرصدة لم تحدث. شهر اليوم الحالي مسموح:
     قسطه واقع في هذا الشهر وإن كان تاريخ القيد آخر يومه.
     """
-    today = timezone.localdate()
+    today = clock_today()
     if (year, month) > (today.year, today.month):
         raise ValidationError(
             f"شهر {year}-{month:02d} لم يأتِ بعد — {label or 'العملية'} تتم في شهرها، "
@@ -799,19 +798,42 @@ def due_prepayment_amortization(company, up_to):
 
     القسط مستحق إذا انتهى شهره في ``up_to`` أو قبله (تاريخ قيد
     الاستهلاك آخر يوم في الشهر)، ولم يوجد له قسط مرحّل — المعكوس
-    لا يُحسب مرحّلًا فيعود الشهر مستحقًا. المصروف المكتمل أو المعكوس
+    لا يُحسب مرحّلًا فيعود الشهر مستحقًا — إلا إذا وقع قيد عكسه بعد
+    ``up_to`` (تصحيح في فترة لاحقة مفتوحة) فلا يُطالب به إقفال هذه
+    السنة. المصروف المكتمل أو المعكوس
     لا مستحق عليه، ولا قسط لشهر قبل شهر تسجيل المقدم. تُجمَّع
     الأقساط لكل مصروف مقدم: عدد الشهور ومجموعها وأقدم شهر مستحق.
     يستخدمه فحص ما قبل إقفال السنة كمانع كالإهلاك المستحق.
     """
     rows = []
+    # قسط عُكس بقيد عكس مؤرَّخ بعد نهاية شهره: التصحيح وقع في فترة لاحقة
+    # مفتوحة، فلا يُطالب إقفال سنةٍ لاحقة بترحيله من جديد (كان يعود
+    # مستحقًا فتتوقف السنة بلا مخرج لأن شهره مقفل). أما العكس المؤرَّخ
+    # داخل شهره نفسه فيُبقي الشهر مستحقًا — القسط لم يُستهلك فعلًا.
+    original_entries = Amortization.objects.filter(prepayment__company=company).values("journal_entry_id")
+    reversal_entries = JournalEntry.objects.filter(reversal_of__in=original_entries).values_list(
+        "reversal_of_id", "entry_date"
+    )
+    reversed_entry_dates = {}
+    for original_id, entry_date in reversal_entries:
+        reversed_entry_dates[original_id] = entry_date
     prepayments = (
         Prepayment.objects.filter(company=company, status=Prepayment.Status.ACTIVE)
         .prefetch_related("amortizations")
         .order_by("id")
     )
     for prep in prepayments:
-        posted = {(a.year, a.month) for a in prep.amortizations.all() if a.status == Amortization.Status.POSTED}
+        posted = set()
+        for a in prep.amortizations.all():
+            if a.status == Amortization.Status.POSTED:
+                posted.add((a.year, a.month))
+            elif a.status == Amortization.Status.REVERSED and a.journal_entry_id is not None:
+                reversed_on = reversed_entry_dates.get(a.journal_entry_id)
+                month_end = _month_end(a.year, a.month)
+                if reversed_on is not None and reversed_on >= month_end:
+                    # عُكس بعد نهاية شهره: التصحيح وقع في فترة لاحقة، فلا
+                    # يُطالب إقفال سنةٍ لاحقة بترحيل قسط شهر مقفل بلا مخرج.
+                    posted.add((a.year, a.month))
         due = []
         for index in range(prep.months):
             first = prep.month_at_index(index)
@@ -903,6 +925,11 @@ def reverse_prepayment(prepayment_id, *, actor=None, branch=None) -> Prepayment:
         raise ValidationError("المصروف المقدم بلا حركة دفع مرحّلة؛ راجع المستندات.")
     if txn.journal_entry.status != JournalEntry.Status.POSTED:
         raise ValidationError("قيد دفع المصروف المقدم ليس مرحّلًا؛ راجع المستندات.")
+    # AST-9: العكس يعكس القيد كما رُحّل: الصافي على حساب الأصل المقدم
+    # والضريبة على حسابها. ردّ الإجمالي على 1300 وحده كان يترك 1300 مدينًا
+    # بالضريبة و2100 محمّلًا بضريبة بلا مقابل — كسر دائم في الحسابين.
+    ledger = _prepayment_ledger_account(prep.company, prep.ledger_account)
+    tax = _money(prep.tax_amount or 0)
     post_treasury_transaction(
         company=prep.company,
         treasury_account=txn.treasury_account,
@@ -910,7 +937,15 @@ def reverse_prepayment(prepayment_id, *, actor=None, branch=None) -> Prepayment:
         amount=txn.amount,
         transaction_date=_reversal_entry_date(txn.journal_entry),
         description=f"عكس مصروف مقدم: {prep.description}",
-        counterpart_account=_prepayment_ledger_account(prep.company, prep.ledger_account),
+        counterpart_lines=(
+            [
+                {"account": ledger, "debit": ZERO, "credit": prep.total_amount},
+                {"account": prep.tax_account, "debit": ZERO, "credit": tax},
+            ]
+            if tax > 0 and prep.tax_account_id
+            else None
+        ),
+        counterpart_account=(None if tax > 0 and prep.tax_account_id else ledger),
         created_by=actor,
     )
     prep.status = Prepayment.Status.REVERSED
@@ -960,7 +995,7 @@ def terminate_prepayment(
         raise ValidationError("هذا المصروف المقدم مكتمل/منتهٍ بالفعل.")
     _assert_treasury_branch(prep.treasury_account, branch)
     day = _as_date(termination_date, "تاريخ الإنهاء المبكر")
-    if day > timezone.localdate():
+    if day > clock_today():
         raise ValidationError("تاريخ الإنهاء المبكر لا يمكن أن يكون في المستقبل.")
     if day < prep.record_date:
         raise ValidationError(
@@ -1153,7 +1188,7 @@ def prepayments_aging(company, *, today=None) -> dict:
     والشرائح تقيس بُعد الشهر عن اليوم (٠-٣ / ٣-٦ / ٦-١٢ / أكثر من ١٢).
     المعكوس والمكتمل خارج الحساب لأنهما ليسا أصلًا قائمًا.
     """
-    today = today or timezone.localdate()
+    today = today or clock_today()
     # حد الـ١٢ شهرًا: أول الشهر الذي يبعد ١٢ شهرًا عن شهر اليوم (شهر البداية
     # يُقارن بأول يوم، فلا يدخل شهر الحد نفسه في المتداول).
     horizon = date(today.year + (today.month - 1 + 12) // 12, (today.month - 1 + 12) % 12 + 1, 1)
@@ -1347,7 +1382,7 @@ def prepayments_reconciliation(company) -> dict:
 
 def accrual_installment_rows(accrual, *, today=None):
     """صفوف الجدول للعرض: مبلغ/مدفوع/متبقٍ/حالة/متأخر لكل قسط."""
-    today = today or timezone.localdate()
+    today = today or clock_today()
     # الاستحقاق المعكوس ألغى قيده: كل قسط متبقيه صفر ولا واحد «متأخر».
     # العكس ممنوع مع دفعات مرحّلة، لكنه مسموح مع جدول أقساط بلا دفعات،
     # وكان الجدول يعرض المبلغ كاملًا متبقيًا ومتأخرًا مع أن الدفاتر صفر.

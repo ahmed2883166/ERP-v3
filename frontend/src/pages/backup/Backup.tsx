@@ -819,6 +819,25 @@ export default function BackupPage() {
                   >
                     حمّل النسخة الاحتياطية قبل التصفير
                   </Button>}
+                  {resetReq.company_backup?.download_url && (
+                    <>
+                      <Button variant="outline-secondary" type="button" onClick={() =>
+                          void downloadFile(
+                            resetReq.company_backup!.download_url,
+                            resetReq.company_backup!.filename,
+                          )
+                        }
+                      >
+                        حمّل نسخة شركتك قبل التصفير
+                      </Button>
+                      {resetReq.company_backup.one_time_password && (
+                        <p className="muted">
+                          كلمة سر فك الحزمة: <code>{resetReq.company_backup.one_time_password}</code>{" "}
+                          — تُعرض مرة واحدة، احفظها خارج البرنامج.
+                        </p>
+                      )}
+                    </>
+                  )}
                   <ErrorBox message={dlError} />
                   <p className="muted">
                     سيُمسح {resetReq.counts.total_rows} صفًا من الشركة «

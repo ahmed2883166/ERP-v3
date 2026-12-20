@@ -103,7 +103,7 @@ class RestaurantDemoModuleTests(TestCase):
         self.assertEqual(JournalEntry.objects.count(), before + 1, "مدفوع يُرحّل قيدًا واحدًا")
         order = RestaurantOrder.objects.get(pk=resp.data["id"])
         self.assertIsNotNone(order.treasury_transaction_id)
-        self.assertTrue(resp.data["is_demo"])
+        self.assertFalse(resp.data["is_demo"])
         self.assertIn("قبض خزينة", resp.data["accounting_note"])
 
     def test_status_change_to_paid_posts_receipt(self):

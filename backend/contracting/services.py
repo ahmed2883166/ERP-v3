@@ -8,8 +8,7 @@
 from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_HALF_UP
 
 from django.db import transaction
-from django.db.models import Q, Sum
-from django.utils import timezone
+from django.db.models import F, Q, Sum
 
 from accounting.models import ChartOfAccount
 from accounting.services import (
@@ -38,14 +37,16 @@ from retail.costing import (
 )
 from accounting.services import effective_linked_journal_q
 from treasury.models import TreasuryTransaction
-from treasury.services import post_treasury_transaction
+from treasury.services import post_treasury_transaction, reverse_treasury_transaction
 
 from .audit_trail import (
     BILLING_AUDIT_FIELDS,
     CERTIFICATE_AUDIT_FIELDS,
     COLLECTION_AUDIT_FIELDS,
+    CONTRACT_ADVANCE_AUDIT_FIELDS,
     DIRECT_EXPENSE_AUDIT_FIELDS,
     MATERIAL_ISSUE_AUDIT_FIELDS,
+    PENALTY_SETTLEMENT_AUDIT_FIELDS,
     RETENTION_RELEASE_AUDIT_FIELDS,
     SUBCONTRACTOR_PAYMENT_AUDIT_FIELDS,
     adjustments_applied,
@@ -55,10 +56,14 @@ from .audit_trail import (
     billing_reversed,
     certificate_approved,
     certificate_created,
+    contract_advance_created,
+    contract_advance_reversed,
     direct_expense_created,
     direct_expense_reversed,
     material_issue_posted,
     material_issue_reversed,
+    penalty_settlement_created,
+    penalty_settlement_reversed,
     retention_release_doc_label,
     retention_release_label,
     retention_release_created,
@@ -71,6 +76,9 @@ from .models import (
     BillingCollection,
     BillingLine,
     Contract,
+    ContractAdvance,
+    ContractAdvanceRecovery,
+    ContractPenaltySettlement,
     ContractingInvoiceAdjustment,
     ContractingInvoiceAdjustmentItem,
     DirectExpense,
@@ -184,6 +192,8 @@ def _accounts(company):
         "inventory": get_or_create_account(company, "1200"),
         "project_cost": get_or_create_account(company, "6300"),
         "tax": get_or_create_account(company, "2100"),
+        # دفعات العملاء المقدمة: تُقبض على 2140 وتُسترد داخل قيد المستخلص.
+        "advance": get_or_create_account(company, "2140"),
     }
 
 
@@ -1036,7 +1046,11 @@ def late_penalty_for(contract, as_of):
     """
     if contract is None or contract.end_date is None:
         return {"days": 0, "amount": Decimal("0"), "rate": Decimal("0"), "cap": Decimal("0"), "capped": False}
-    delivered = contract.actual_delivery_date or as_of
+    # التسليم الفعلي المسجَّل لا يُلغي تاريخ المستخلص: مستخلص بتاريخ أقدم
+    # من التسليم يُحسب على تاريخه هو، لا على أيام تأخير لم تقع بعد.
+    delivered = as_of
+    if contract.actual_delivery_date is not None:
+        delivered = min(contract.actual_delivery_date, as_of) if as_of is not None else contract.actual_delivery_date
     if delivered is None or delivered <= contract.end_date:
         return {"days": 0, "amount": Decimal("0"), "rate": Decimal("0"), "cap": Decimal("0"), "capped": False}
     days = (delivered - contract.end_date).days
@@ -1054,6 +1068,44 @@ def late_penalty_for(contract, as_of):
         "capped": raw > cap,
         "raw": raw,
     }
+
+
+def late_penalty_deducted(contract, *, exclude_billing=None) -> Decimal:
+    """ما خُصم فعلًا من غرامة تأخير العقد: مستخلصات معتمدة/مدفوعة + تسويات.
+
+    المخصوم يُقرأ من `late_penalty_amount` المحفوظة على المستخلصات
+    المعتمدة (لا يُعاد حسابها بتغيّر شروط العقد لاحقًا) ومن تسويات
+    الغرامة المرحّلة.
+    """
+    if contract is None:
+        return Decimal("0.00")
+    billings = ProgressBilling.objects.filter(
+        contract=contract,
+        status__in=(ProgressBilling.Status.APPROVED, ProgressBilling.Status.PAID),
+    )
+    if exclude_billing is not None and getattr(exclude_billing, "pk", None) is not None:
+        billings = billings.exclude(pk=exclude_billing.pk)
+    from_billings = billings.aggregate(total=Sum("late_penalty_amount"))["total"] or Decimal("0")
+    from_settlements = ContractPenaltySettlement.objects.filter(
+        contract=contract,
+        status=ContractPenaltySettlement.Status.POSTED,
+    ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
+    return _money(Decimal(from_billings) + Decimal(from_settlements))
+
+
+def late_penalty_outstanding(contract, as_of, *, exclude_billing=None) -> dict:
+    """غرامة التأخير المستحقة حتى تاريخ = التراكمي − المخصوم سابقًا.
+
+    التراكمي في `late_penalty_for` يُحسب من `end_date` إلى التسليم الفعلي
+    أو `as_of`، فبلا طرح المخصوم كان كل مستخلص بعد التسليم يُخصم الغرامة
+    كلها مرة أخرى. الفرق هو ما يُخصم الآن، والباقي يظهر كـ`due`.
+    """
+    info = late_penalty_for(contract, as_of)
+    deducted = late_penalty_deducted(contract, exclude_billing=exclude_billing)
+    due = _money(info["amount"] - deducted)
+    if due < 0:
+        due = Decimal("0.00")
+    return {**info, "deducted": deducted, "due": due}
 
 
 def billing_gross(billing: ProgressBilling) -> Decimal:
@@ -1273,6 +1325,80 @@ def cancel_billing(billing_id, *, company, actor=None, branch_scope=None) -> Pro
     return billing
 
 
+def _recover_contract_advances(billing: ProgressBilling, *, executed, gross, net, retention, actor=None):
+    """استرداد الدفعات المقدمة على العقد داخل قيد المستخلص: مدين 2140 / دائن 1100.
+
+    - النسبة: نسبة كل دفعة × قيمة المنفَّذ، وكل دفعة تستهلك حصتها وحدها
+      (دفعة بنسبة 0% لا تستهلك حصة دفعة أخرى).
+    - الختامي: مجموع المعتمد + قيمة المنفَّذ (قبل الغرامة) بلغ قيمة العقد
+      ⇒ يُسترد المتبقي كله، فلا يبقى رصيد عالق في 2140.
+    - السقف: المتبقي من الدفعات، والصافي + المحجوز في الختامي: ما زاد على
+      الصافي يُخصم من المحجوز في نفس القيد (retention_reduction).
+    """
+    if billing.contract_id is None:
+        return [], Decimal("0.00")
+    contract = billing.contract
+    advances = list(
+        ContractAdvance.objects.select_for_update()
+        .filter(contract=contract, status=ContractAdvance.Status.POSTED)
+        .order_by("advance_date", "pk")
+    )
+    if not advances:
+        return [], Decimal("0.00")
+    remaining_total = _money(sum((advance.remaining_amount for advance in advances), Decimal("0")))
+    if remaining_total <= 0:
+        return [], Decimal("0.00")
+    net = _money(max(net, Decimal("0")))
+    retention = _money(max(retention, Decimal("0")))
+    capacity = _money(net + retention)
+    if capacity <= 0:
+        return [], Decimal("0.00")
+    contract_amount = _money(contract.amount or Decimal("0"))
+    # المنفَّذ التراكمي قبل هذا المستخلص = مجموع سطور المستخلصات المعتمدة،
+    # لا مجموع `amount` المحفوظ بعد الغرامة: الغرامة تخفض amount ولا تنقص
+    # العمل المنفَّذ، فبالمقارنة بـamount كان المستخلص الختامي لا يُعرف
+    # ويبقى رصيد عالق في 2140.
+    approved_before = BillingLine.objects.filter(
+        billing__contract=contract,
+        billing__status__in=(ProgressBilling.Status.APPROVED, ProgressBilling.Status.PAID),
+    ).exclude(billing=billing).aggregate(total=Sum(F("executed_quantity") * F("unit_price")))["total"] or Decimal("0")
+    # الختامي يُقاس بقيمة المنفَّذ قبل الغرامة: الغرامة تخفض الإيراد لا
+    # العمل المنفَّذ، وبقياسه بعدها كان يبقى رصيد في 2140 بعد آخر مستخلص.
+    is_final = contract_amount > 0 and _money(Decimal(approved_before) + executed) >= contract_amount
+    allocations = []
+    left = capacity
+    for advance in advances:
+        if left <= 0:
+            break
+        share = advance.remaining_amount
+        if not is_final:
+            rate = advance.recovery_rate or Decimal("0")
+            if rate <= 0:
+                continue
+            share = min(share, _money(gross * rate / Decimal("100")))
+        take = _money(min(share, left))
+        if take <= 0:
+            continue
+        allocations.append((advance, take))
+        left = _money(left - take)
+    total = _money(sum((take for _advance, take in allocations), Decimal("0")))
+    if total <= 0:
+        return [], Decimal("0.00")
+    retention_reduction = _money(max(total - net, Decimal("0")))
+    recoveries = [
+        ContractAdvanceRecovery.objects.create(
+            advance=advance,
+            billing=billing,
+            amount=take,
+            recovery_date=billing.billing_date,
+            status=ContractAdvanceRecovery.Status.POSTED,
+            created_by=actor,
+        )
+        for advance, take in allocations
+    ]
+    return recoveries, retention_reduction
+
+
 @transaction.atomic
 @audited(
     action="approve",
@@ -1351,23 +1477,30 @@ def approve_billing(billing_id, *, company, actor=None, branch_scope=None) -> Pr
                 f"({other + billing_qty}) تتجاوز كمية المقايسة "
                 f"({boq_item.quantity})."
             )
-    gross = billing_gross(billing)
-    if gross <= 0:
+    executed = billing_gross(billing)
+    if executed <= 0:
         raise ValueError("إجمالي المستخلص يجب أن يكون أكبر من صفر.")
+    # قفل صف العقد قبل أي حساب يعتمد عليه: الغرامة التراكمية والمخصوم
+    # سابقًا واسترداد الدفعات المقدمة كلها على العقد، فبلا القفل هنا كان
+    # اعتمدان متزامنان على بندين مختلفين يخصمان الغرامة نفسها مرتين.
+    contract = None
+    if billing.contract_id is not None:
+        contract = Contract.objects.select_for_update().get(pk=billing.contract_id, company=company)
+        billing.contract = contract
     # M-019: غرامة التأخير بند خصم من إيراد العقد (4300)، تُحسب من شروط
     # العقد عند الاعتماد، وتُخصم قبل المحجوز والضريبة فلا تُحتسب ضريبة على
-    # ما لم يستحقه المقاول.
-    penalty = _money(
-        late_penalty_for(billing.contract if billing.contract_id is not None else None, billing.billing_date)["amount"]
-    )
-    if penalty >= gross:
-        raise ValueError(f"غرامة التأخير ({penalty}) تساوي أو تتجاوز قيمة المستخلص ({gross}).")
-    gross = _money(gross - penalty)
+    # ما لم يستحقه المقاول. المخصوم في مستخلصات سابقة يُطرح، فلا تتكرر
+    # الغرامة في كل مستخلص بعد تاريخ التسليم.
+    penalty_due = late_penalty_outstanding(contract, billing.billing_date, exclude_billing=billing)["due"]
+    # الغرامة لا تزيد على قيمة المنفَّذ، والباقي يبقى مستحقًا ويُخصم من
+    # مستخلص لاحق أو يُسوّى بمستند مستقل. ولا تُترك بلا خصم لأنها تساوي
+    # القيمة: غرامة 39,999 تُخصم و40,000 لا تُخصم كان فرقًا بلا معنى.
+    penalty = _money(min(penalty_due, executed))
+    gross = _money(executed - penalty)
     # سقف العقد: مجموع المستخلصات المعتمدة/المدفوعة على العقد +
     # هذا المستخلص لا يتجاوز قيمة العقد (عقد 100,000 لا يعتمد
     # مستخلصات بـ120,000). قفل صف العقد يسلّسل اعتمادين متزامنين.
-    if billing.contract_id is not None:
-        contract = Contract.objects.select_for_update().get(pk=billing.contract_id, company=company)
+    if contract is not None:
         approved_total = ProgressBilling.objects.filter(
             contract=contract,
             status__in=(ProgressBilling.Status.APPROVED, ProgressBilling.Status.PAID),
@@ -1408,12 +1541,29 @@ def approve_billing(billing_id, *, company, actor=None, branch_scope=None) -> Pr
     net = _money(gross + adj_total + tax_total - retention)
     if net < 0:
         raise ValueError("صافي المستخلص بعد الخصومات سالب.")
+    # الدفعات المقدمة على العقد: تُسترد بنسبة من قيمة المنفَّذ داخل قيد
+    # المستخلص نفسه (مدين 2140 / دائن 1100) بسقف المتبقي منها، وفي
+    # المستخلص الختامي يُسترد المتبقي كله — فلا يبقى رصيد عالق في 2140.
+    advance_recoveries, retention_reduction = _recover_contract_advances(
+        billing, executed=executed, gross=gross, net=net, retention=retention, actor=actor
+    )
+    advance_deducted = _money(sum((recovery.amount for recovery in advance_recoveries), Decimal("0")))
+    # ما زاد على صافي المستخلص يُخصم من المحجوز في القيد نفسه، فيبقى
+    # القيد متوازنًا ويصل 2140 إلى صفر في المستخلص الختامي.
+    retention = _money(retention - retention_reduction)
+    net = _money(net - advance_deducted + retention_reduction)
     accounts = _accounts(billing.company)
     journal_lines = [
         {"account": accounts["receivable"], "debit": net, "credit": Decimal("0")},
         {"account": accounts["retention_receivable"], "debit": retention, "credit": Decimal("0")},
-        {"account": accounts["revenue"], "debit": Decimal("0"), "credit": gross},
+        # الإيراد يُسجَّل بقيمة المنفَّذ، والغرامة بند خصم صريح تحته: مستخلص
+        # تغطيه الغرامة كله يبقى له قيد غير صفري بدل رفض الترحيل.
+        {"account": accounts["revenue"], "debit": Decimal("0"), "credit": executed},
     ]
+    if penalty > 0:
+        journal_lines.append({"account": accounts["revenue"], "debit": penalty, "credit": Decimal("0")})
+    if advance_deducted > 0:
+        journal_lines.append({"account": accounts["advance"], "debit": advance_deducted, "credit": Decimal("0")})
     for adj in adjustments:
         if adj.kind == ContractingInvoiceAdjustmentItem.Kind.ADDITION:
             journal_lines.append({"account": adj.account, "debit": Decimal("0"), "credit": adj.amount})
@@ -1435,6 +1585,7 @@ def approve_billing(billing_id, *, company, actor=None, branch_scope=None) -> Pr
     )
     billing.amount = gross
     billing.late_penalty_amount = penalty
+    billing.advance_deducted = advance_deducted
     billing.retention_amount = retention
     billing.net_amount = net
     billing.adjustments_total = adj_total
@@ -1446,6 +1597,7 @@ def approve_billing(billing_id, *, company, actor=None, branch_scope=None) -> Pr
             "number",
             "amount",
             "late_penalty_amount",
+            "advance_deducted",
             "retention_amount",
             "net_amount",
             "adjustments_total",
@@ -1476,6 +1628,10 @@ def reverse_billing(billing_id, *, company, actor=None, branch_scope=None) -> Pr
     )
     _assert_billing_documents(billing, company)
     _require_branch_scope(billing.project.branch, branch_scope, "المستخلص")
+    # قفل صف العقد: العكس يعيد حالة المقدمة والغرامة، فلا يتزامن مع اعتماد
+    # مستخلص آخر على العقد نفسه يقرأ مخصومًا قديمًا.
+    if billing.contract_id is not None:
+        Contract.objects.select_for_update().filter(pk=billing.contract_id).first()
     if billing.status != ProgressBilling.Status.APPROVED:
         raise ValueError("لا يوجد مستخلص معتمَد لعكسه (اعكس التحصيلات أولًا).")
     if billing_collected(billing) > 0:
@@ -1496,6 +1652,13 @@ def reverse_billing(billing_id, *, company, actor=None, branch_scope=None) -> Pr
             "لا يُعكس مستند إقراره نهائي. أصدر مستندًا تصحيحيًا (مستخلصًا بخصم/إضافة) بتاريخ في فترة لاحقة."
         )
     reverse_journal(billing.journal_entry, created_by=actor)
+    # استرداد الدفعة المقدمة يعود للمتبقي: القيد العكسي يرجّع رصيد 2140،
+    # والسجل يعود غير فعّال فلا يُحتسب مستردًا مرتين.
+    for recovery in billing.advance_recoveries.filter(status=ContractAdvanceRecovery.Status.POSTED):
+        # قفل صف الدفعة: عكس متزامن مع استرداد جديد لا يقرأ متبقيًا قديمًا.
+        ContractAdvance.objects.select_for_update().filter(pk=recovery.advance_id).first()
+        recovery.status = ContractAdvanceRecovery.Status.REVERSED
+        recovery.save(update_fields=("status",))
     billing.status = ProgressBilling.Status.REVERSED
     billing.save(update_fields=("status",))
     return billing
@@ -1633,7 +1796,7 @@ def reverse_collection(collection_id, *, company, actor=None, branch_scope=None)
         treasury_account=collection.treasury_account,
         kind=TreasuryTransaction.Kind.PAYMENT,
         amount=collection.amount,
-        transaction_date=timezone.localdate(),
+        transaction_date=clock_today(),
         description=f"عكس تحصيل مستخلص {document_label(collection.billing)}",
         counterpart_account=get_or_create_account(collection.company, "1100"),
         created_by=actor,
@@ -1690,7 +1853,7 @@ def release_retention(
     accounts = _accounts(billing.company)
     entry = post_journal(
         company=billing.company,
-        entry_date=release_date or timezone.localdate(),
+        entry_date=release_date or clock_today(),
         description=f"إفراج عن محجوز ضمان مستخلص {document_label(billing)}",
         lines=[
             {"account": accounts["receivable"], "debit": amount, "credit": Decimal("0")},
@@ -1704,7 +1867,7 @@ def release_retention(
     release = RetentionRelease.objects.create(
         company=billing.company,
         billing=billing,
-        release_date=release_date or timezone.localdate(),
+        release_date=release_date or clock_today(),
         amount=amount,
         journal_entry=entry,
         created_by=actor,
@@ -2029,7 +2192,7 @@ def reverse_material_issue(issue_id, *, company, actor=None, branch_scope=None) 
             source_id=issue.pk,
             created_by=actor,
             # يوم العكس لا تاريخ الترحيل.
-            movement_date=timezone.localdate(),
+            movement_date=clock_today(),
         )
     else:
         restore_stock(
@@ -2042,7 +2205,7 @@ def reverse_material_issue(issue_id, *, company, actor=None, branch_scope=None) 
             source_type="material_issue_reverse",
             source_id=issue.pk,
             created_by=actor,
-            movement_date=timezone.localdate(),
+            movement_date=clock_today(),
         )
     # التشغيلات التي خرجت عند الصرف تعود برصيدها: المخزون العام كان
     # يرجع وحده فتبقى التشغيلات ناقصة ويختلف الرصيدان.
@@ -2395,7 +2558,7 @@ def reverse_material_issue_return(return_id, *, company, actor=None, branch_scop
                 Warehouse.objects.filter(pk=warehouse_id, company=company).first() if warehouse_id is not None else None
             ),
             # يوم عكس المرتجع لا تاريخ الترحيل.
-            movement_date=timezone.localdate(),
+            movement_date=clock_today(),
         )
     # نفس التشغيلات التي ردّها المرتجع تخرج من رصيدها عند عكسه.
     if issue.product.tracking_mode == Product.TrackingMode.BATCH:
@@ -2694,7 +2857,7 @@ def reverse_material_loss(loss_id, *, company, actor=None, branch_scope=None) ->
             source_type="material_loss_reverse",
             source_id=loss.pk,
             created_by=actor,
-            movement_date=timezone.localdate(),
+            movement_date=clock_today(),
         )
     else:
         restore_stock(
@@ -2707,7 +2870,7 @@ def reverse_material_loss(loss_id, *, company, actor=None, branch_scope=None) ->
             source_type="material_loss_reverse",
             source_id=loss.pk,
             created_by=actor,
-            movement_date=timezone.localdate(),
+            movement_date=clock_today(),
         )
     reverse_journal(loss.journal_entry, created_by=actor)
     loss.status = MaterialLoss.Status.REVERSED
@@ -2961,3 +3124,273 @@ def project_cost_report(project) -> dict:
         "budget_variance": _money(project.budget - total_cost),
         "over_budget": bool(project.budget and project.budget > 0 and total_cost > project.budget),
     }
+
+
+# ---------------------------------------------------------------------------
+# الدفعات المقدمة على عقود المقاولات
+# ---------------------------------------------------------------------------
+
+
+def contract_advance_remaining(contract) -> Decimal:
+    """المتبقي من الدفعات المقدمة المرحّلة على العقد (غير المسترد)."""
+    if contract is None:
+        return Decimal("0.00")
+    advances = ContractAdvance.objects.filter(contract=contract, status=ContractAdvance.Status.POSTED)
+    total = advances.aggregate(total=Sum("amount"))["total"] or Decimal("0")
+    recovered = ContractAdvanceRecovery.objects.filter(
+        advance__in=advances,
+        status=ContractAdvanceRecovery.Status.POSTED,
+    ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
+    remaining = _money(Decimal(total) - Decimal(recovered))
+    return remaining if remaining > 0 else Decimal("0.00")
+
+
+@transaction.atomic
+@audited(
+    action="post",
+    resource_type="contract_advance",
+    document=ContractAdvance,
+    fields=CONTRACT_ADVANCE_AUDIT_FIELDS,
+    log_document="result",
+    label_field="number",
+    details=contract_advance_created,
+)
+def create_contract_advance(
+    *,
+    company,
+    contract,
+    treasury_account,
+    advance_date,
+    amount,
+    recovery_rate=None,
+    branch=None,
+    notes="",
+    user=None,
+    branch_scope=None,
+) -> ContractAdvance:
+    """دفعة مقدمة على عقد مقاولات: مدين الخزينة/البنك / دائن 2140.
+
+    لا تمس إيرادًا ولا ذمة عميل، وتُسترد لاحقًا من المستخلصات بنسبة
+    `recovery_rate` من قيمة كل مستخلص معتمد. مجموع الدفعات المقدمة على
+    العقد لا يتجاوز قيمته.
+    """
+    amount = _money(amount)
+    if amount <= 0:
+        raise ValueError("مبلغ الدفعة المقدمة يجب أن يكون أكبر من صفر.")
+    contract = (
+        Contract.objects.select_for_update(of=("self",))
+        .select_related("project", "project__branch")
+        .get(pk=contract.pk, company=company)
+    )
+    _require_company(company, contract.project, "مشروع العقد")
+    _require_branch_scope(contract.project.branch, branch_scope, "دفعة مقدمة على العقد")
+    if contract.status == Contract.Status.CANCELLED:
+        raise ValueError("لا دفعة مقدمة على عقد ملغى.")
+    if branch is None:
+        branch = contract.project.branch
+    if branch is not None:
+        if branch.company_id != company.pk:
+            raise ValueError("فرع الدفعة المقدمة لا يتبع هذه الشركة.")
+        if contract.project.branch_id is not None and branch.pk != contract.project.branch_id:
+            raise ValueError("فرع الدفعة المقدمة لا يطابق فرع المشروع — سجّلها على فرع المشروع.")
+    if treasury_account.company_id != company.pk:
+        raise ValueError("حساب الخزينة لا ينتمي إلى هذه الشركة.")
+    if branch is not None and treasury_account.branch_id is not None and treasury_account.branch_id != branch.pk:
+        raise ValueError("حساب الخزينة من فرع آخر — اختر خزينة من فرع المشروع.")
+    advance_date = assert_not_future(advance_date, label="تاريخ الدفعة المقدمة")
+    rate = _money(recovery_rate if recovery_rate is not None else Decimal("10.00"))
+    if rate < 0 or rate > 100:
+        raise ValueError("نسبة استرداد الدفعة المقدمة يجب أن تكون بين 0 و 100.")
+    contract_amount = _money(contract.amount or Decimal("0"))
+    if contract_amount <= 0:
+        raise ValueError("قيمة العقد صفر — لا دفعة مقدمة على عقد بلا قيمة.")
+    # لا محل لاسترداد دفعة جديدة إذا لم يبقَ عمل يُفوتر: المقدمة كانت
+    # ستبقى في 2140 بلا مستخلص يستردها.
+    invoiced = ProgressBilling.objects.filter(
+        contract=contract,
+        status__in=(ProgressBilling.Status.APPROVED, ProgressBilling.Status.PAID),
+    ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
+    if _money(Decimal(invoiced)) >= contract_amount:
+        raise ValueError("العقد مكتمل الفواتير — لا دفعة مقدمة تُسترد من مستخلصات متبقية.")
+    already = ContractAdvance.objects.filter(
+        contract=contract,
+        status=ContractAdvance.Status.POSTED,
+    ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
+    projected = _money(Decimal(already) + amount)
+    if contract_amount > 0 and projected > contract_amount:
+        raise ValueError(f"مجموع الدفعات المقدمة على العقد ({projected}) يتجاوز قيمة العقد ({contract_amount}).")
+    assert_posting_date_order(
+        company,
+        ContractAdvance,
+        "advance_date",
+        advance_date,
+        posted_q=Q(status=ContractAdvance.Status.POSTED),
+        label="دفعة مقدمة على عقد",
+    )
+    txn = post_treasury_transaction(
+        company=company,
+        treasury_account=treasury_account,
+        kind=TreasuryTransaction.Kind.RECEIPT,
+        amount=amount,
+        transaction_date=advance_date,
+        description=f"دفعة مقدمة على عقد {document_label(contract)} — {contract.title}",
+        counterpart_account=get_or_create_account(company, "2140"),
+        created_by=user,
+        branch=branch,
+    )
+    return ContractAdvance.objects.create(
+        company=company,
+        branch=branch,
+        contract=contract,
+        number=_next_number(company, "contract_advance_counter", "CADV"),
+        advance_date=advance_date,
+        amount=amount,
+        recovery_rate=rate,
+        treasury_account=treasury_account,
+        treasury_transaction=txn,
+        status=ContractAdvance.Status.POSTED,
+        notes=notes,
+        created_by=user,
+    )
+
+
+@transaction.atomic
+@audited(
+    action="reverse",
+    resource_type="contract_advance",
+    document=ContractAdvance,
+    source="advance_id",
+    fields=CONTRACT_ADVANCE_AUDIT_FIELDS,
+    label_field="number",
+    details=contract_advance_reversed,
+)
+def reverse_contract_advance(advance_id, *, company, actor=None, branch_scope=None) -> ContractAdvance:
+    """عكس دفعة مقدمة: مرفوض إن استُردّ منها شيء في مستخلص معتمد."""
+    advance = (
+        ContractAdvance.objects.select_for_update(of=("self",))
+        .select_related("contract", "contract__project", "treasury_transaction")
+        .get(pk=advance_id, company=company)
+    )
+    _require_branch_scope(advance.branch, branch_scope, "عكس الدفعة المقدمة")
+    if advance.status != ContractAdvance.Status.POSTED:
+        raise ValueError("لا توجد دفعة مقدمة مرحّلة لعكسها.")
+    if advance.recoveries.filter(status=ContractAdvanceRecovery.Status.POSTED).exists():
+        raise ValueError("الدفعة المقدمة استُردّت في مستخلصات معتمدة — اعكس المستخلصات أولًا.")
+    if advance.treasury_transaction is None:
+        raise ValueError("الدفعة المقدمة بلا حركة خزينة مرحّلة.")
+    reverse_treasury_transaction(advance.treasury_transaction, created_by=actor, from_document=True)
+    advance.status = ContractAdvance.Status.REVERSED
+    advance.save(update_fields=("status",))
+    return advance
+
+
+@transaction.atomic
+@audited(
+    action="post",
+    resource_type="contract_penalty_settlement",
+    document=ContractPenaltySettlement,
+    fields=PENALTY_SETTLEMENT_AUDIT_FIELDS,
+    log_document="result",
+    label_field="number",
+    details=penalty_settlement_created,
+)
+def settle_late_penalty(
+    *,
+    company,
+    contract,
+    settlement_date,
+    amount=None,
+    notes="",
+    user=None,
+    branch_scope=None,
+) -> ContractPenaltySettlement:
+    """تسوية غرامة تأخير تجاوزت قيمة المستخلصات: مدين 4300 / دائن 1100.
+
+    الغرامة التراكمية تُخصم من كل مستخلص بما لا يزيد على قيمة المنفَّذ
+    فيه، فما زاد لا يجد مستخلصًا يستوعبه (عقد منتهٍ بلا مستخلصات كافية).
+    التسوية تُثبته تخفيضًا لإيراد العقد مقابل رصيد دائن للعميل — يُرد أو
+    يُخصم من مستحقات لاحقة — بدل أن يبقى غير مسجَّل. المبلغ الافتراضي هو
+    الغرامة المتبقية كلها.
+    """
+    contract = (
+        Contract.objects.select_for_update(of=("self",))
+        .select_related("project", "project__branch")
+        .get(pk=contract.pk, company=company)
+    )
+    _require_company(company, contract.project, "مشروع العقد")
+    _require_branch_scope(contract.project.branch, branch_scope, "تسوية غرامة تأخير")
+    settlement_date = assert_not_future(settlement_date, label="تاريخ تسوية غرامة التأخير")
+    outstanding = late_penalty_outstanding(contract, settlement_date)["due"]
+    if outstanding <= 0:
+        raise ValueError("لا توجد غرامة تأخير متبقية على العقد — لا شيء يُسوّى.")
+    amount = outstanding if amount is None else _money(amount)
+    if amount <= 0:
+        raise ValueError("مبلغ التسوية يجب أن يكون أكبر من صفر.")
+    if amount > outstanding:
+        raise ValueError(f"مبلغ التسوية ({amount}) يتجاوز الغرامة المتبقية ({outstanding}).")
+    assert_posting_date_order(
+        company,
+        ContractPenaltySettlement,
+        "settlement_date",
+        settlement_date,
+        posted_q=Q(status=ContractPenaltySettlement.Status.POSTED),
+        label="تسوية غرامة تأخير",
+    )
+    accounts = _accounts(company)
+    entry = post_journal(
+        company=company,
+        entry_date=settlement_date,
+        description=f"تسوية غرامة تأخير عقد {document_label(contract)} — {contract.title}",
+        lines=[
+            {"account": accounts["revenue"], "debit": amount, "credit": Decimal("0")},
+            {"account": accounts["receivable"], "debit": Decimal("0"), "credit": amount},
+        ],
+        source_type="contract_penalty_settlement",
+        source_id=contract.pk,
+        created_by=user,
+        branch=contract.project.branch,
+    )
+    return ContractPenaltySettlement.objects.create(
+        company=company,
+        contract=contract,
+        number=_next_number(company, "contract_penalty_counter", "CPEN"),
+        settlement_date=settlement_date,
+        amount=amount,
+        journal_entry=entry,
+        status=ContractPenaltySettlement.Status.POSTED,
+        notes=notes,
+        created_by=user,
+    )
+
+
+@transaction.atomic
+@audited(
+    action="reverse",
+    resource_type="contract_penalty_settlement",
+    document=ContractPenaltySettlement,
+    source="settlement_id",
+    fields=PENALTY_SETTLEMENT_AUDIT_FIELDS,
+    label_field="number",
+    details=penalty_settlement_reversed,
+)
+def reverse_late_penalty_settlement(
+    settlement_id, *, company, actor=None, branch_scope=None
+) -> ContractPenaltySettlement:
+    """عكس تسوية غرامة تأخير بقيد عكسي — تعود الغرامة متبقية على العقد."""
+    settlement = (
+        ContractPenaltySettlement.objects.select_for_update(of=("self",))
+        .select_related("contract", "contract__project", "journal_entry")
+        .get(pk=settlement_id, company=company)
+    )
+    _require_branch_scope(settlement.contract.project.branch, branch_scope, "عكس تسوية غرامة تأخير")
+    # قفل صف العقد: عكس التسوية يغيّر المخصوم من الغرامة، فلا يتزامن مع
+    # اعتماد مستخلص يقرأ الرصيد نفسه.
+    Contract.objects.select_for_update().filter(pk=settlement.contract_id).first()
+    if settlement.status != ContractPenaltySettlement.Status.POSTED:
+        raise ValueError("لا توجد تسوية مرحّلة لعكسها.")
+    if settlement.journal_entry is None:
+        raise ValueError("التسوية بلا قيد مرحّل.")
+    reverse_journal(settlement.journal_entry, created_by=actor)
+    settlement.status = ContractPenaltySettlement.Status.REVERSED
+    settlement.save(update_fields=("status",))
+    return settlement

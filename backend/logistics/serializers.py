@@ -638,6 +638,7 @@ class OwnerAgreementSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
             "withholding_fixed",
             "release_month",
             "release_day",
+            "enforce_release_date",
             "notes",
             "is_active",
             "insurance_balance",
@@ -1360,6 +1361,9 @@ class WaybillSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
         "withholding_amount",
         "shipper",
         "owner",
+        # المندوب: عمولات المندوب تُنسب إليه وتُحسب من البوليصة، فتغييره
+        # بعد التأكيد ينقل عمولة مستند مؤكد إلى مندوب آخر بلا أثر.
+        "delegate",
         # الفرع: نقله بعد التأكيد يغيّر قيده وتقرير فرعه وفاتورته.
         "branch",
         # الشحنة مصدر بيانات البوليصة المالية (العميل/المسار/السعر).
@@ -1707,6 +1711,12 @@ class InsuranceReleaseCreateSerializer(CompanyScopedRelatedFieldsMixin, serializ
     amount = serializers.DecimalField(max_digits=14, decimal_places=2, min_value=Decimal("0.01"))
     release_date = serializers.DateField(required=False, allow_null=True)
     notes = serializers.CharField(required=False, allow_blank=True, default="")
+    # صرف التأمين كمسودة: نفس حقل الدفعة المقدمة، وكان الفرع في الشاشة
+    # يقرأه قبل التحقق فلا يصل إليه أبدًا (مسار ميت). إعلانه هنا يجعله
+    # مقبولًا ويُرحَّل عبر post_document بعد المراجعة.
+    as_draft = serializers.BooleanField(required=False, default=False)
+    # T-07: صرف تأمين (2320) أو ادخار (2321) — كلٌّ من رصيده.
+    kind = serializers.ChoiceField(choices=["INSURANCE", "SAVINGS"], required=False, default="INSURANCE")
 
     def validate(self, attrs):
         company = self._company()
@@ -1838,6 +1848,7 @@ class InsuranceReleaseSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
             "branch",
             "owner",
             "owner_name",
+            "kind",
             "amount",
             "release_date",
             "treasury_account",

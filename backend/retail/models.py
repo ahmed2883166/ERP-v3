@@ -9,6 +9,7 @@ from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.utils import timezone
+from core.clock import today as clock_today
 
 MONEY = {"max_digits": 14, "decimal_places": 2}
 
@@ -346,6 +347,21 @@ class StockCostLayer(models.Model):
         verbose_name="التشغيلة",
         related_name="cost_layers",
     )
+    # السيريال الذي جاءت منه الطبقة (للمنتجات المتتبعة بالسيريال).
+    # الوحدة المتتبعة بالسيريال تُكلَّف بتكلفتها هي (تحديد بعينه) لا
+    # بأقدم طبقة في المخزن: سيارة مستلمة بـ٧٠٠ ألف تُباع بسيارة أخرى
+    # مستلمة بـ٥٠٠ ألف لو صُرفت الطبقات بترتيب FIFO على مستوى الصنف
+    # (الموديل) — فيقلّ 5000 ويعلو 1200 بالفارق. تُوسم طبقة الاستلام
+    # بسيريالها فتُصرف وحدها عند بيع ذلك السيريال. NULL = طبقة غير
+    # موسومة (صنف غير متتبع بالسيريال، أو حركة سبقت ربط الطبقة).
+    serial = models.ForeignKey(
+        "retail.ProductSerial",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="السيريال",
+        related_name="cost_layers",
+    )
     quantity = models.DecimalField("الكمية المتبقية", max_digits=14, decimal_places=3)
     unit_cost = models.DecimalField("تكلفة الوحدة", max_digits=14, decimal_places=4)
     # تاريخ استلام الطبقة (تاريخ المستند) — ترتيب FIFO يمشي عليه:
@@ -360,6 +376,7 @@ class StockCostLayer(models.Model):
         verbose_name = "طبقة تكلفة"
         verbose_name_plural = "طبقات التكلفة"
         ordering = ["created_at", "id"]
+        indexes = [models.Index(fields=["serial"], name="stock_layer_serial_idx")]
 
     def __str__(self):
         return f"{self.product.name} @ {self.branch.name}: {self.quantity} × {self.unit_cost}"
@@ -638,6 +655,11 @@ class SalesInvoice(NumberedDocumentMixin, models.Model):
     approved_at = models.DateTimeField("وقت الاعتماد", null=True, blank=True)
     subtotal = models.DecimalField("الإجمالي قبل الضريبة", **MONEY, default=Decimal("0"))
     discount_total = models.DecimalField("خصم الفاتورة", **MONEY, default=Decimal("0"))
+    # خصم تعديل السعر اليدوي (نقطة البيع): الفرق بين سعر الكتالوج وسعر
+    # البيع المخفَّض، بعملة الفاتورة. لا يدخل discount_total (السعر نفسه
+    # هو المخفَّض، فطرحه ثانيةً يخصم مرتين)، لكنه خصم فعلي: سياسة الخصم
+    # وتقاريرها تقرأه، وإلا رأت خصمًا أقل من الحقيقة (LM-001).
+    manual_price_discount = models.DecimalField("خصم تعديل السعر اليدوي", **MONEY, default=Decimal("0"))
     tax_total = models.DecimalField("الضريبة", **MONEY, default=Decimal("0"))
     total = models.DecimalField("الإجمالي", **MONEY, default=Decimal("0"))
     # عملة الفاتورة: فارغة = عملة الشركة الأساسية. بنود الفاتورة
@@ -863,6 +885,9 @@ class SalesPayment(models.Model):
     class Meta:
         verbose_name = "دفعة فاتورة"
         verbose_name_plural = "دفعات الفواتير"
+        # مطابقة وردية نقطة البيع: دفعات درج واحد في نافذة زمنية (M-039).
+        # بلا فهرس مركب كان الإغلاق يمسح كل دفعات الخزينة عبر التاريخ.
+        indexes = [models.Index(fields=["treasury_account", "method", "created_at"])]
 
     def __str__(self):
         return f"{self.invoice.number} — {self.amount} ({self.get_method_display()})"
@@ -1782,6 +1807,11 @@ class PosSession(models.Model):
         related_name="closed_pos_sessions",
     )
 
+    # لقطة تقرير Z وقت الإقفال: الأرقام كما أُقفلت الوردية. تُقرأ منها
+    # تقارير الوردية بدل إعادة حسابها لاحقًا، فلا تتغير بعد عكس مستند
+    # لاحق ولا تناقض الإقفال (M-038).
+    z_report = models.JSONField("لقطة تقرير Z", default=dict, blank=True)
+
     class Meta:
         verbose_name = "جلسة نقطة بيع"
         verbose_name_plural = "جلسات نقاط البيع"
@@ -1852,7 +1882,7 @@ class ProductBatch(NumberedDocumentMixin, models.Model):
         """
         if self.expiry_date is None:
             return False
-        return self.expiry_date < (on_date or timezone.localdate())
+        return self.expiry_date < (on_date or clock_today())
 
 
 class ProductSerial(NumberedDocumentMixin, models.Model):
@@ -1865,6 +1895,10 @@ class ProductSerial(NumberedDocumentMixin, models.Model):
         # مشحون في تحويل مخزون بخطوتين ولم يُستلم بعد — غير متاح للبيع
         # في أي فرع حتى يؤكد فرع الوجهة الاستلام.
         IN_TRANSIT = "IN_TRANSIT", "في الطريق (تحويل لم يُستلم)"
+        # تالف/مشطوب: خرج من المخزون بقيد شطب (مدين 5200 / دائن 1200).
+        # كانت الوحدة التالفة تبقى AVAILABLE في المخزون بلا شطب ولا مصروف،
+        # فتُحسب في الجرد وفي تقييم المخزون كأنها قابلة للبيع.
+        DAMAGED = "DAMAGED", "تالف (مشطوب)"
 
     company = models.ForeignKey(
         "core.Company",

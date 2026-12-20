@@ -2,14 +2,17 @@
 إجراءات صريحة من المحاسب؛ المشاهد يعرض فقط."""
 
 import functools
+from decimal import Decimal
 
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db.models import Sum
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError as DRFValidationError
 from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
 
+from audit.services import log_action
 from core.list_filters import filter_by_date_range, filter_by_status
 from core.pagination import DefaultPagination
 from core.permissions import (
@@ -47,7 +50,7 @@ from .services import (
     set_cheque_allocations,
 )
 from django.db import transaction
-from django.utils import timezone
+from core.clock import today as clock_today
 
 READ = ("cheques", "view")
 
@@ -138,9 +141,9 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
             qs = qs.filter(customer__name__icontains=partner) | qs.filter(supplier__name__icontains=partner)
         due = self.request.query_params.get("due")
         if due == "today":
-            qs = qs.filter(due_date=timezone.localdate(), status__in=(Cheque.Status.PENDING, Cheque.Status.DUE))
+            qs = qs.filter(due_date=clock_today(), status__in=(Cheque.Status.PENDING, Cheque.Status.DUE))
         elif due == "overdue":
-            qs = qs.filter(due_date__lt=timezone.localdate(), status__in=(Cheque.Status.PENDING, Cheque.Status.DUE))
+            qs = qs.filter(due_date__lt=clock_today(), status__in=(Cheque.Status.PENDING, Cheque.Status.DUE))
         return qs
 
     def _with_invoice_status(self, data):
@@ -245,8 +248,77 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
                     assert_treasury_in_branch(account, branch_from_request(request))
                 cheque.treasury_account = account
                 changed.append("treasury_account")
+            # TRE-11: المبلغ والاستحقاق والطرف — قبل التحصيل فقط (الحالة
+            # أعلاه PENDING/DUE)، بفحص اتساق النوع والتوزيع، وتدقيق بالقديم
+            # والجديد.
+            audit_changes = {}
+            if "amount" in data and data["amount"] != cheque.amount:
+                new_amount = data["amount"]
+                allocated = cheque.allocations.aggregate(total=Sum("amount"))["total"] or Decimal("0")
+                if allocated > new_amount:
+                    return Response(
+                        {
+                            "detail": (
+                                f"مجموع التوزيع على الفواتير ({allocated}) أكبر من المبلغ الجديد ({new_amount}) — "
+                                "عدّل التوزيع أولًا."
+                            )
+                        },
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                audit_changes["amount"] = {"old": str(cheque.amount), "new": str(new_amount)}
+                cheque.amount = new_amount
+                changed.append("amount")
+            if "due_date" in data and data["due_date"] != cheque.due_date:
+                new_due = data["due_date"]
+                if new_due < cheque.issue_date:
+                    return Response(
+                        {"detail": "تاريخ الاستحقاق لا يمكن أن يكون قبل تاريخ الإصدار."},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                audit_changes["due_date"] = {"old": str(cheque.due_date), "new": str(new_due)}
+                cheque.due_date = new_due
+                changed.append("due_date")
+            if "customer" in data or "supplier" in data:
+                customer = data.get("customer", cheque.customer)
+                supplier = data.get("supplier", cheque.supplier)
+                if cheque.kind == Cheque.Kind.RECEIVED:
+                    if customer is None or supplier is not None:
+                        return Response(
+                            {"detail": "الشيك الوارد يرتبط بعميل واحد بلا مورّد."},
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
+                else:
+                    if supplier is None or customer is not None:
+                        return Response(
+                            {"detail": "الشيك الصادر يرتبط بمورّد واحد بلا عميل."},
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
+                if "customer" in data and customer != cheque.customer:
+                    audit_changes["customer"] = {
+                        "old": str(cheque.customer_id),
+                        "new": str(getattr(customer, "pk", None)),
+                    }
+                    cheque.customer = customer
+                    changed.append("customer")
+                if "supplier" in data and supplier != cheque.supplier:
+                    audit_changes["supplier"] = {
+                        "old": str(cheque.supplier_id),
+                        "new": str(getattr(supplier, "pk", None)),
+                    }
+                    cheque.supplier = supplier
+                    changed.append("supplier")
             if changed:
                 cheque.save(update_fields=changed)
+            if audit_changes:
+                log_action(
+                    user=request.user,
+                    company=cheque.company,
+                    action="update",
+                    resource_type="cheque",
+                    object_id=cheque.pk,
+                    label=f"شيك {cheque.cheque_number}",
+                    details={"changes": audit_changes},
+                )
             # خطة التوزيع تُستبدل كاملة عبر خدمتها (تحقق الفواتير والفرع)،
             # وبعدها يُعاد قراءة الشيك لأن الخطة تكتب الفاتورة الأساسية.
             if "allocations" in data:

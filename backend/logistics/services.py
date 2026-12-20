@@ -40,6 +40,7 @@
 - صرف التأمين/الادخار: مدين 2320 / دائن الخزينة.
 """
 
+import calendar
 import datetime
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
@@ -157,7 +158,7 @@ def lookup_route_price(*, company, shipper, origin, destination, vehicle_type=""
     كان أحدث سعر لفرع آخر يغيّر تسعير بوليصة فرع لا يخصّه. بلا branch
     (بحث عام) يبقى السلوك كما كان: أي فرع.
     """
-    on_date = on_date or timezone.localdate()
+    on_date = on_date or clock_today()
     qs = RoutePrice.objects.filter(
         company=company,
         shipper=shipper,
@@ -402,7 +403,7 @@ def transition_waybill(
                     "confirmed": True,
                 },
             )
-        waybill.delivery_date = delivery_date or waybill.delivery_date or timezone.localdate()
+        waybill.delivery_date = delivery_date or waybill.delivery_date or clock_today()
         waybill.delivered_at = timezone.now()
         if waybill.owner_journal_id is None:
             # الحسابات مربوطة بالشركة لا محفورة في الكود؛ غياب أي ربط
@@ -806,7 +807,7 @@ def create_invoice_from_waybills(
             "company": company,
             "branch": first.branch,
             "customer": first.shipper,
-            "invoice_date": invoice_date or timezone.localdate(),
+            "invoice_date": invoice_date or clock_today(),
             "payment_method": SalesInvoice.PaymentMethod.CREDIT,
             "discount_total": ZERO,
             "notes": (
@@ -947,27 +948,51 @@ def release_waybill_invoice(waybill_id, *, company, actor=None):
     return waybill
 
 
-def insurance_balance(owner, company=None, as_of=None) -> Decimal:
-    """رصيد التأمين/الادخار: محتجَز في تسويات مرحّلة − مصروف − مطالبات منه.
+def insurance_balance(owner, company=None, as_of=None, kind=InsuranceRelease.Kind.INSURANCE) -> Decimal:
+    """رصيد التأمين أو الادخار: محتجَز في تسويات مرحّلة − مصروف − مطالبات.
 
     الرصيد الحالي يُحسب على تاريخ <= اليوم: تسوية أو صرف أو مطالبة بتاريخ
     مستقبلي لم تحدث بعد، فلا تُغيّر رصيد اليوم.
+
+    النوع يفصل الرصيدين (T-07): احتجاز كل بوليصة يحمل نوعه، والصرف يخصم
+    من رصيد نوعه، ومطالبات التأمين لا تمسّ الادخار. الاحتجازات القديمة بلا
+    نوع معروف تُحسب تأمينًا كما كانت.
     """
     day = as_of or clock_today()
     settlements = OwnerSettlement.objects.filter(
         owner=owner, status=OwnerSettlement.Status.POSTED, settlement_date__lte=day
     )
     releases = InsuranceRelease.objects.filter(
-        owner=owner, status=InsuranceRelease.Status.POSTED, release_date__lte=day
+        owner=owner, status=InsuranceRelease.Status.POSTED, release_date__lte=day, kind=kind
     )
-    claims = OwnerClaim.objects.filter(owner=owner, deduction_source=OwnerClaim.Source.INSURANCE, claim_date__lte=day)
     if company is not None:
         settlements = settlements.filter(company=company)
         releases = releases.filter(company=company)
-        claims = claims.filter(company=company)
-    withheld = settlements.aggregate(total=Sum("withholding_total"))["total"] or ZERO
+    # التقسيم من سطور التسوية (نوع البوليصة)، والتسويات القديمة بلا سطور
+    # تُحسب كلها تأمينًا كما كانت — لا يضيع رصيد قائم بسبب التقسيم.
+    withheld = ZERO
+    for settlement in settlements.prefetch_related("lines__waybill"):
+        lines = [line for line in settlement.lines.all() if line.reversed_at is None]
+        if not lines:
+            if kind == InsuranceRelease.Kind.INSURANCE:
+                withheld += money(settlement.withholding_total)
+            continue
+        for line in lines:
+            line_kind = line.waybill.withholding_type
+            if kind == InsuranceRelease.Kind.SAVINGS:
+                if line_kind == OwnerAgreement.WithholdingType.SAVINGS:
+                    withheld += money(line.withholding)
+            elif line_kind != OwnerAgreement.WithholdingType.SAVINGS:
+                withheld += money(line.withholding)
     released = releases.aggregate(total=Sum("amount"))["total"] or ZERO
-    claimed = claims.aggregate(total=Sum("amount_applied"))["total"] or ZERO
+    claimed = ZERO
+    if kind == InsuranceRelease.Kind.INSURANCE:
+        claims = OwnerClaim.objects.filter(
+            owner=owner, deduction_source=OwnerClaim.Source.INSURANCE, claim_date__lte=day
+        )
+        if company is not None:
+            claims = claims.filter(company=company)
+        claimed = claims.aggregate(total=Sum("amount_applied"))["total"] or ZERO
     return money(withheld - released - claimed)
 
 
@@ -1352,7 +1377,7 @@ def _settle_owner_claim_atomic(
     مرتين. حالة المطالبة نفسها تبقى تعبّر عن الخصم من صاحب العربية.
     """
     amount = money(amount)
-    settlement_date = assert_not_future(settlement_date or timezone.localdate(), label="تاريخ تسوية المطالبة")
+    settlement_date = assert_not_future(settlement_date or clock_today(), label="تاريخ تسوية المطالبة")
     claim = (
         OwnerClaim.objects.select_for_update(of=("self",))
         .select_related("company", "owner", "waybill")
@@ -1598,7 +1623,7 @@ def issue_driver_custody(
         driver=driver,
         owner=owner,
         amount=amount,
-        custody_date=custody_date or timezone.localdate(),
+        custody_date=custody_date or clock_today(),
         treasury_account=treasury_account,
         notes=notes or "",
         created_by=actor,
@@ -1662,7 +1687,7 @@ def create_owner_advance_draft(*, company, branch, owner, amount, advance_date, 
         branch=branch,
         owner=owner,
         amount=amount,
-        advance_date=advance_date or timezone.localdate(),
+        advance_date=advance_date or clock_today(),
         treasury_account=treasury_account,
         notes=notes or "",
         created_by=actor,
@@ -1850,7 +1875,7 @@ def create_owner_settlement(
     مرجع النقص الدائم هو تفاصيل السجل التدقيقي (`shortfalls`)، لأن
     `deduction_shortfalls` على الاستجابة مؤقت ويضيع لو قُرئ المستند تاني.
     """
-    settlement_date = assert_not_future(settlement_date or timezone.localdate(), label="تاريخ تسوية صاحب العربية")
+    settlement_date = assert_not_future(settlement_date or clock_today(), label="تاريخ تسوية صاحب العربية")
     ids = sorted({int(i) for i in (waybill_ids or [])})
     if not ids:
         raise ValueError("اختر بوليصة واحدة على الأقل للتسوية.")
@@ -1868,6 +1893,10 @@ def create_owner_settlement(
     transport_cost_account = linked_account(company, "transport_cost_account")
     lines_data = []
     gross = withholding = owner_extras = commission = ZERO
+    # احتجاز التأمين والادخار منفصلان في الدفاتر (T-07): كل بوليصة تحمل
+    # نوع احتجازها، فيُقيَّد نصيب كل نوع على حسابه بدل خلط الاثنين في 2320.
+    withholding_insurance = ZERO
+    withholding_savings = ZERO
     posted_payable_total = ZERO
     netted_extras = ZERO
     for waybill in waybills:
@@ -1878,6 +1907,10 @@ def create_owner_settlement(
         amounts = compute_waybill_amounts(waybill)
         gross += amounts["owner_gross"]
         withholding += money(waybill.withholding_amount)
+        if waybill.withholding_type == OwnerAgreement.WithholdingType.INSURANCE:
+            withholding_insurance += money(waybill.withholding_amount)
+        elif waybill.withholding_type == OwnerAgreement.WithholdingType.SAVINGS:
+            withholding_savings += money(waybill.withholding_amount)
         owner_extras += amounts["extras"]["OWNER"]
         commission += money(waybill.commission_amount)
         # الالتزام المقيّد فعلًا في 2000 عند التسليم: بوالص ما قبل تخفيض
@@ -2025,8 +2058,10 @@ def create_owner_settlement(
     debit_2000 = money(posted_payable_total - net_paid)
     if debit_2000 > 0:
         journal_lines.append({"account": owner_payable_account, "debit": debit_2000})
-        if withholding > 0:
-            journal_lines.append({"account": get_or_create_account(company, "2320"), "credit": withholding})
+        if withholding_insurance > 0:
+            journal_lines.append({"account": get_or_create_account(company, "2320"), "credit": withholding_insurance})
+        if withholding_savings > 0:
+            journal_lines.append({"account": get_or_create_account(company, "2321"), "credit": withholding_savings})
         if cost_credit > 0:
             # مصروف على صاحب العربية دفعناه نحن: خرج من الخزينة على التكلفة
             # فعلًا، فيُسترد من مستحقه ويُخفَّض به المصروف المسجل — لا إيراد
@@ -2133,7 +2168,7 @@ def create_custody_advance_refund(
     amount = money(amount)
     if amount <= 0:
         raise ValueError("مبلغ الرد يجب أن يكون أكبر من صفر.")
-    refund_date = assert_not_future(refund_date or timezone.localdate(), label="تاريخ الرد")
+    refund_date = assert_not_future(refund_date or clock_today(), label="تاريخ الرد")
     if kind == CustodyAdvanceRefund.Kind.CUSTODY:
         if custody_id is None or advance_id is not None:
             raise ValueError("رد العهدة يحتاج عهدة سائق فقط، بلا دفعة مقدمة.")
@@ -2322,28 +2357,64 @@ def reverse_owner_settlement(settlement_id, *, company, actor=None):
     return settlement
 
 
+def _assert_release_date_allowed(owner, company, kind, release_date):
+    """موعد الصرف المتفق عليه يصبح ملزمًا عند تفعيله (T-07).
+
+    الحقلان كانا يُحفظان ولا يقرأهما أحد. عند تفعيل ``enforce_release_date``
+    على اتفاق صاحب العربية الساري، لا يُصرف تأمين/ادخار قبل يوم الصرف
+    المتفق عليه في سنة الصرف — برسالة تذكر الموعد.
+    """
+    if release_date is None:
+        return
+    agreement = effective_owner_agreement(company, owner, release_date)
+    if agreement is None or not agreement.enforce_release_date:
+        return
+    month = min(max(int(agreement.release_month or 12), 1), 12)
+    last_day = calendar.monthrange(release_date.year, month)[1]
+    day = min(max(int(agreement.release_day or last_day), 1), last_day)
+    due = datetime.date(release_date.year, month, day)
+    if release_date < due:
+        raise ValueError(
+            f"موعد صرف التأمين/الادخار المتفق عليه {due} — لا يُصرف قبل موعده. عدّل تاريخ الصرف أو موعد الاتفاق."
+        )
+
+
 @transaction.atomic
 def create_insurance_release_draft(
-    *, company, branch, owner, amount, release_date, treasury_account, notes="", actor=None
+    *,
+    company,
+    branch,
+    owner,
+    amount,
+    release_date,
+    treasury_account,
+    notes="",
+    actor=None,
+    kind=InsuranceRelease.Kind.INSURANCE,
 ):
     """صرف تأمين/ادخار مسودة — بلا حركة خزينة وبلا أثر محاسبي قبل الترحيل."""
     amount = money(amount)
     if amount <= 0:
         raise ValueError("مبلغ صرف التأمين/الادخار يجب أن يكون أكبر من صفر.")
+    if kind not in (InsuranceRelease.Kind.INSURANCE, InsuranceRelease.Kind.SAVINGS):
+        raise ValueError("نوع الصرف يجب أن يكون تأمينًا أو ادخارًا.")
     release_date = assert_not_future(release_date, label="تاريخ صرف التأمين/الادخار")
+    _assert_release_date_allowed(owner, company, kind, release_date or timezone.localdate())
     assert_treasury_in_branch(treasury_account, branch)
     # RISK-013: نفس قفل صاحب العربية الموحّد — العمليات المتزامنة
     # تتسلسل والثانية ترى الرصيد بعد الأولى فيُرفض ما يتجاوز المتبقي.
     owner = _lock_owner(owner.pk, company)
-    balance = insurance_balance(owner, company)
+    balance = insurance_balance(owner, company, kind=kind)
     if amount > balance:
-        raise ValueError(f"رصيد التأمين/الادخار ({balance}) لا يكفي للصرف ({amount}).")
+        label = "التأمين" if kind == InsuranceRelease.Kind.INSURANCE else "الادخار"
+        raise ValueError(f"رصيد {label} ({balance}) لا يكفي للصرف ({amount}).")
     release = InsuranceRelease.objects.create(
         company=company,
         branch=branch,
         owner=owner,
+        kind=kind,
         amount=amount,
-        release_date=release_date or timezone.localdate(),
+        release_date=release_date or clock_today(),
         treasury_account=treasury_account,
         notes=notes or "",
         created_by=actor,
@@ -2388,9 +2459,10 @@ def _post_insurance_release_atomic(release_id, *, company, actor=None, checked_a
     # المسودة لا تستهلك الرصيد. القفل وإعادة الفحص هنا (داخل معاملة الترحيل)
     # هما ما يمنع صرفًا يتجاوز الرصيد تحت التزامن — RISK-013.
     owner = _lock_owner(release.owner_id, company)
-    balance = insurance_balance(owner, company)
+    balance = insurance_balance(owner, company, kind=release.kind)
     if money(release.amount) > balance:
-        raise ValueError(f"رصيد التأمين/الادخار ({balance}) لا يكفي للصرف ({release.amount}).")
+        label = "التأمين" if release.kind == InsuranceRelease.Kind.INSURANCE else "الادخار"
+        raise ValueError(f"رصيد {label} ({balance}) لا يكفي للصرف ({release.amount}).")
     # تحت الحد لا اعتماد فلا فصل أدوار مطلوب (نفس قاعدة الدفعة المقدمة).
     release.treasury_transaction = post_treasury_transaction(
         company=company,
@@ -2399,7 +2471,9 @@ def _post_insurance_release_atomic(release_id, *, company, actor=None, checked_a
         amount=release.amount,
         transaction_date=release.release_date,
         description=f"صرف تأمين/ادخار صاحب العربية {release.owner.name}",
-        counterpart_account=get_or_create_account(company, "2320"),
+        counterpart_account=get_or_create_account(
+            company, "2320" if release.kind == InsuranceRelease.Kind.INSURANCE else "2321"
+        ),
         created_by=actor,
     )
     release.status = InsuranceRelease.Status.POSTED
@@ -2408,7 +2482,18 @@ def _post_insurance_release_atomic(release_id, *, company, actor=None, checked_a
     return release
 
 
-def release_insurance(*, company, branch, owner, amount, release_date, treasury_account, notes="", actor=None):
+def release_insurance(
+    *,
+    company,
+    branch,
+    owner,
+    amount,
+    release_date,
+    treasury_account,
+    notes="",
+    actor=None,
+    kind=InsuranceRelease.Kind.INSURANCE,
+):
     """صرف تأمين/ادخار في خطوة واحدة — مسودة ثم ترحيل بنفس الحارس.
 
     البوابة تبقى خارج أي معاملة (أثر الرفض يُكتب في سجل التدقيق ولا يتراجع)،
@@ -2423,6 +2508,7 @@ def release_insurance(*, company, branch, owner, amount, release_date, treasury_
         treasury_account=treasury_account,
         notes=notes,
         actor=actor,
+        kind=kind,
     )
     try:
         return post_insurance_release(draft.pk, company=company, actor=actor)
@@ -2715,11 +2801,29 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
         row["collected"] += paid
         row["outstanding"] += remaining if remaining is not None else max(net_total - paid, ZERO)
 
-    owners = {}
-    for wb in waybills:
-        owners[wb.owner_id] = wb.owner
+    # تعداد الأصحاب = اتحاد البوالص + المطالبات + العهد + الدفعات داخل
+    # النطاق: صاحب عربية له مطالبة/عهدة/دفعة في الفرع بلا بوليصة فيه كان
+    # يسقط من التقرير كليًا وتُفقد أرقامه صامتة.
+    from partners.models import Supplier
+
+    # branch=NULL يعني «غير منسوب»: يظهر في تقرير كل الفروع فقط ولا
+    # يتوزّع على فرع بعينه (نفس قاعدة فلتر البوالص القائم).
+    owner_ids = {wb.owner_id for wb in waybills}
+    for model in (
+        OwnerClaim,
+        DriverCustody,
+        OwnerAdvance,
+        OwnerSettlement,
+        OwnerClaimSettlement,
+        InsuranceRelease,
+    ):
+        scoped = model.objects.filter(company=company)
+        if branch is not None:
+            scoped = scoped.filter(branch=branch)
+        owner_ids.update(scoped.values_list("owner_id", flat=True))
+    owners = list(Supplier.objects.filter(pk__in=owner_ids))
     owner_balances = []
-    for owner in owners.values():
+    for owner in owners:
         unsettled = sum(
             (
                 compute_waybill_amounts(wb)["owner_gross"]
@@ -2730,10 +2834,20 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
             ),
             ZERO,
         )
+        # تقرير مقيّد بفرع لا يعرض مطالبات/عهد/دفعات فرع آخر: تُصفّى هذه
+        # الأقسام بالفرع مثل البوالص، وتبقى على مستوى الشركة فقط لمن يملك
+        # كل الفروع (branch=None).
+        claims_qs = OwnerClaim.objects.filter(company=company, owner=owner)
+        custodies_qs = DriverCustody.objects.filter(company=company, owner=owner)
+        advances_qs = OwnerAdvance.objects.filter(company=company, owner=owner)
+        if branch is not None:
+            claims_qs = claims_qs.filter(branch=branch)
+            custodies_qs = custodies_qs.filter(branch=branch)
+            advances_qs = advances_qs.filter(branch=branch)
         claims_open = sum(
             (
                 c.remaining
-                for c in OwnerClaim.objects.filter(company=company, owner=owner).exclude(
+                for c in claims_qs.exclude(
                     status__in=(
                         OwnerClaim.Status.DRAFT,
                         OwnerClaim.Status.REJECTED,
@@ -2744,23 +2858,16 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
             ),
             ZERO,
         )
-        # العهد والدفعات المقدمة تُجمع على مستوى الشركة (بلا تصفية بالفرع)
-        # مثل التأمين والمطالبات، وتُعرض في قسم «على مستوى الشركة».
         custody_remaining = sum(
-            (
-                c.remaining
-                for c in DriverCustody.objects.filter(company=company, owner=owner).exclude(
-                    status=DriverCustody.Status.REVERSED
-                )
-            ),
+            (c.remaining for c in custodies_qs.exclude(status=DriverCustody.Status.REVERSED)),
             ZERO,
         )
+        # المسودة لم تُصرف بعد ولا قيد لها: عدّها مستحقًا كان يُظهر على
+        # صاحب العربية دينًا لم يقبضه (T-06).
         advances_remaining = sum(
             (
                 a.remaining
-                for a in OwnerAdvance.objects.filter(company=company, owner=owner).exclude(
-                    status=OwnerAdvance.Status.REVERSED
-                )
+                for a in advances_qs.exclude(status__in=(OwnerAdvance.Status.DRAFT, OwnerAdvance.Status.REVERSED))
             ),
             ZERO,
         )
@@ -2770,7 +2877,9 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
                 "owner_id": owner.pk,
                 "name": owner.name,
                 "unsettled_entitlement": str(money(unsettled)),
-                "insurance_balance": str(insurance_balance(owner, company)),
+                # تقرير لفترة ماضية يعرض رصيد التأمين بتاريخ نهايتها لا رصيد
+                # اليوم (T-06).
+                "insurance_balance": str(insurance_balance(owner, company, as_of=date_to)),
                 "open_claims": str(money(claims_open)),
                 "claims_remaining": str(money(claims_open)),
                 "custody_remaining": str(money(custody_remaining)),
@@ -2779,11 +2888,10 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
         )
 
     custody_rows = {}
-    for custody in (
-        DriverCustody.objects.filter(company=company)
-        .exclude(status=DriverCustody.Status.REVERSED)
-        .select_related("driver", "owner")
-    ):
+    custody_query = DriverCustody.objects.filter(company=company).exclude(status=DriverCustody.Status.REVERSED)
+    if branch is not None:
+        custody_query = custody_query.filter(branch=branch)
+    for custody in custody_query.select_related("driver", "owner"):
         row = custody_rows.setdefault(
             custody.driver_id,
             {"id": custody.driver_id, "name": custody.driver.name, "owner": custody.owner.name, "balance": ZERO},
@@ -2840,7 +2948,9 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
         ],
         "owner_balances": sorted(owner_balances, key=lambda r: r["name"]),
         # أقسام على مستوى الشركة لا تتبع الفرع المختار (تُعرض معنونة كذلك).
-        "company_level_sections": ["owner_balances", "driver_custody_balances"],
+        # مع تقرير مقيّد بفرع صارت هذه الأقسام مصفّاة بالفرع، فلا تُعنون
+        # «على مستوى الشركة» بعد الآن.
+        "company_level_sections": ([] if branch is not None else ["owner_balances", "driver_custody_balances"]),
         "driver_custody_balances": [
             {**row, "balance": str(money(row["balance"]))}
             for row in sorted(custody_rows.values(), key=lambda r: r["name"])
@@ -2897,7 +3007,7 @@ def shipper_collections_report(company, *, branch=None, date_from=None, date_to=
     from retail.models import CustomerReceipt, SalesInvoice
     from retail.services import sales_invoice_payment_map
 
-    as_of = date_to or timezone.localdate()
+    as_of = date_to or clock_today()
     start = date_from or as_of.replace(month=1, day=1)
 
     def _fmt(value):
@@ -3258,7 +3368,7 @@ def unbilled_revenue_report(company, *, as_of_date=None, branch=None):
     """
     from accounting.services import accounting_settings
 
-    as_of = as_of_date or timezone.localdate()
+    as_of = as_of_date or clock_today()
     qs = (
         Waybill.objects.filter(
             company=company,
@@ -3434,7 +3544,7 @@ def post_trip_expense(
         raise ValueError("نوع المصروف غير صحيح.")
     if payment_source not in TripExpense.PaymentSource.values:
         raise ValueError("طريقة الدفع غير صحيحة.")
-    expense_date = expense_date or timezone.localdate()
+    expense_date = expense_date or clock_today()
     if isinstance(expense_date, str):
         expense_date = datetime.date.fromisoformat(expense_date)
     if odometer_km in ("", None):
@@ -3967,7 +4077,7 @@ def trip_profitability_report(company, *, branch=None, date_from=None, date_to=N
 
 def vehicle_alerts(company, *, branch=None, today=None):
     """تنبيهات مستندات العربيات: رخصة، تأمين، صيانة دورية (قراءة فقط)."""
-    today = today or timezone.localdate()
+    today = today or clock_today()
     soon = today + datetime.timedelta(days=VEHICLE_SOON_DAYS)
     qs = Vehicle.objects.filter(company=company).exclude(status=Vehicle.Status.INACTIVE)
     if branch is not None:

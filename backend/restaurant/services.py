@@ -24,6 +24,7 @@ from treasury.models import TreasuryAccount, TreasuryTransaction
 from treasury.services import post_treasury_transaction
 
 from .models import RestaurantOrder, RestaurantOrderLine, RestaurantOrderReturn, RestaurantOrderReturnLine
+from core.clock import today as clock_today
 
 ZERO = Decimal("0")
 CENT = Decimal("0.01")
@@ -107,7 +108,7 @@ def post_restaurant_order(order: RestaurantOrder, user=None) -> RestaurantOrder:
             treasury_account=treasury,
             kind=TreasuryTransaction.Kind.RECEIPT,
             amount=total,
-            transaction_date=timezone.localdate(),
+            transaction_date=clock_today(),
             description=f"طلب مطعم — طاولة {order.table_number}",
             counterpart_lines=counterpart_lines,
             created_by=user,
@@ -215,7 +216,7 @@ def return_restaurant_order(order: RestaurantOrder, items=None, *, reason="", us
             treasury_account=treasury,
             kind=TreasuryTransaction.Kind.PAYMENT,
             amount=total,
-            transaction_date=timezone.localdate(),
+            transaction_date=clock_today(),
             description=f"مرتجع طلب مطعم — طاولة {order.table_number}",
             counterpart_lines=counterpart_lines,
             created_by=user,
@@ -226,7 +227,7 @@ def return_restaurant_order(order: RestaurantOrder, items=None, *, reason="", us
 
     document = RestaurantOrderReturn.objects.create(
         order=order,
-        return_date=timezone.localdate(),
+        return_date=clock_today(),
         subtotal=refund_subtotal,
         tax_total=refund_tax,
         total=total,
@@ -325,7 +326,7 @@ def cancel_paid_order(order: RestaurantOrder, *, reason, user=None, confirm_nega
             treasury_account=receipt.treasury_account,
             kind=TreasuryTransaction.Kind.PAYMENT,
             amount=total,
-            transaction_date=timezone.localdate(),
+            transaction_date=clock_today(),
             description=f"إلغاء طلب مطعم — طاولة {order.table_number}",
             counterpart_lines=counterpart_lines,
             created_by=user,

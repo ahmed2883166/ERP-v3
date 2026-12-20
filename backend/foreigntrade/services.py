@@ -28,6 +28,7 @@ from .models import (
     ShipmentSupplierPayment,
     money,
 )
+from core.clock import today as clock_today
 
 # الحسابات المستخدمة — أكواد الدليل الافتراضي، وتُقرأ من دليل الشركة.
 SUPPLIER_PAYABLE_CODE = "2000"  # الموردون — ذمم دائنة
@@ -222,7 +223,7 @@ def receive_shipment(
         # الاستلام بمخزونه في شهر وقيده في شهر آخر — فرق دائم بين المخزون
         # والدفتر في أي تقرير فترة، بلا مستند يفسّره. تاريخ الحركة يمرّ
         # على حارس الفترة المقفلة في ``post_journal`` بدل تخطيه.
-        entry_date = movement_date or shipment.arrival_date or timezone.localdate()
+        entry_date = movement_date or shipment.arrival_date or clock_today()
         # صنف متتبع بالتشغيلة: بند الشحنة لا يحمل رقم تشغيلة ولا تاريخ
         # صلاحية، فالاستلام كان يزيد المخزون العام والطبقات ويترك رصيد
         # التشغيلات صفرًا — مخزون فعلي بلا تتبع. يُرفض الاستلام كله قبل
@@ -475,7 +476,7 @@ def post_value_delta(
         if money(debits) != money(credits):
             raise ValueError(f"قيد فرق القيمة غير متوازن ({money(debits)} مقابل {money(credits)}).")
 
-        posted_date = entry_date or timezone.localdate()
+        posted_date = entry_date or clock_today()
         description = f"تعديل قيمة شحنة {shipment.display_number}"
         if reason:
             description = f"{description} — {reason}"
@@ -620,7 +621,7 @@ def post_customs_declaration(declaration_id, *, company, actor=None, branch_scop
         if lines:
             entry = post_journal(
                 company=company,
-                entry_date=declaration.declaration_date or timezone.localdate(),
+                entry_date=declaration.declaration_date or clock_today(),
                 description=f"بيان جمركي {declaration.declaration_no or declaration.shipment.display_number}",
                 lines=lines,
                 source_type="foreigntrade_customs",
@@ -760,7 +761,7 @@ def create_invoice_from_shipment(
         "company": shipment.company,
         "branch": shipment.branch,
         "customer": customer,
-        "invoice_date": invoice_date or timezone.localdate(),
+        "invoice_date": invoice_date or clock_today(),
         "payment_method": SalesInvoice.PaymentMethod.CREDIT,
         "discount_total": money(discount_total) if discount_total is not None else Decimal("0"),
         "notes": notes or f"بيع من شحنة {shipment.display_number}",
@@ -915,7 +916,7 @@ def arrive_shipment(shipment_id, *, company, actor=None, branch_scope=None, arri
                 raise ValueError("تاريخ الوصول لا يسبق تاريخ الشحن.")
             shipment.arrival_date = arrival_date
         if shipment.arrival_date is None:
-            shipment.arrival_date = timezone.localdate()
+            shipment.arrival_date = clock_today()
         shipment.status = Shipment.Status.ARRIVED
         shipment.save(update_fields=["status", "arrival_date", "updated_at"])
         _log(
@@ -1091,7 +1092,7 @@ def reverse_shipment_receipt(
             raise ValueError("لا يُعكس استلام شحنة في حالتها الحالية.")
         if shipment.sales.exists():
             raise ValueError("صدرت من الشحنة فاتورة بيع — اعكس البيع أولًا ثم اعكس الاستلام.")
-        movement_date = entry_date or timezone.localdate()
+        movement_date = entry_date or clock_today()
         reversed_quantities = []
         for line in shipment.lines.select_related("product").order_by("id"):
             # الصرف يرفض من نفسه إن لم يكفِ الرصيد — لا نسمح بعكس يترك مخزونًا سالبًا.

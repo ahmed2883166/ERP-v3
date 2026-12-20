@@ -4,7 +4,6 @@ from decimal import Decimal, ROUND_DOWN, ROUND_HALF_UP
 
 from django.db import transaction
 from django.db.models import Q
-from django.utils import timezone
 
 from accounting.services import (
     EFFECTIVE_STATUSES,
@@ -28,6 +27,7 @@ from retail.tracking import serial_units
 from retail.costing import (
     _resolve_warehouse,
     adjust_stock_value,
+    bind_received_layers_to_serials,
     consume_stock,
     receive_stock,
     remove_receipt_layers,
@@ -57,6 +57,8 @@ from .models import (
     SupplierQuote,
     SupplierRFQ,
 )
+from core.clock import today as clock_today
+from django.utils import timezone
 
 CENT = Decimal("0.01")
 
@@ -375,6 +377,21 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
     assert_approval_gate(invoice, FinancialApprovalRequest.DocType.PURCHASE_INVOICE)
     if invoice.asset_id and invoice.goods_receipt_id:
         raise ValueError("فاتورة اقتناء أصل لا تُربط بإذن استلام بضاعة — افصل أحدهما عن الفاتورة.")
+    # مخزن الاستلام (MH-007): فاتورة مباشرة تستلم في مخزنها المحدد؛
+    # وفاتورة إذن استلام لا تستلم شيئًا فمخزنها يجب أن يطابق مخزن الإذن
+    # إن حُدد، وإلا كان الحقل زينة تُوهم بمخزن غير الذي استُلم فيه.
+    if invoice.warehouse_id is not None:
+        if invoice.warehouse.company_id != invoice.company_id:
+            raise ValueError("مخزن الاستلام لا يتبع شركة الفاتورة.")
+        if invoice.branch_id is not None and invoice.warehouse.branch_id != invoice.branch_id:
+            raise ValueError("مخزن الاستلام لا يتبع فرع الفاتورة — اختر مخزنًا من نفس الفرع.")
+        if not invoice.warehouse.is_active:
+            raise ValueError(f"مخزن الاستلام {invoice.warehouse.code} غير نشط.")
+        if invoice.goods_receipt_id is not None and invoice.goods_receipt.warehouse_id != invoice.warehouse_id:
+            raise ValueError(
+                f"مخزن الاستلام ({invoice.warehouse.code}) لا يطابق مخزن إذن الاستلام "
+                f"({invoice.goods_receipt.warehouse.code}) — البضاعة استُلمت في مخزن الإذن."
+            )
     if invoice.asset_id:
         # فاتورة اقتناء أصل: بلا بنود مخزون — القيد مدين حساب الأصل
         # (1400 أو حساب الأصل نفسه) / دائن الموردين (2000) بإجمالي الفاتورة.
@@ -765,6 +782,8 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
             source_id=str(line.pk),
             created_by=user,
             batch=receipt_batch,
+            # مخزن الفاتورة المحدد، وإلا المخزن الافتراضي للفرع (MH-007).
+            warehouse=invoice.warehouse,
             movement_date=invoice.invoice_date,
         )
         inventory_value += result["inventory_value"]
@@ -782,13 +801,30 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
                 unit_cost=unit_cost_base,
             )
         elif tracking == "SERIAL":
-            serials = list(line.serial_numbers or [])
+            serials = [str(number).strip() for number in (line.serial_numbers or [])]
+            # رقم مكرر في نفس البند يمرّ فحص العدد (سيريالان بكمية ٢) ثم
+            # يُنشئ سيريالًا واحدًا ويترك الآخر بلا تتبع — يُرفض صراحةً.
+            duplicates = sorted({number for number in serials if serials.count(number) > 1})
+            if duplicates:
+                raise ValueError(
+                    f"أرقام سيريال مكررة في البند: {', '.join(duplicates[:5])} — كل سيريال يُذكر مرة واحدة."
+                )
             if len(serials) != serial_units(line.product, line.quantity):
                 raise ValueError(
                     f"عدد السيريالات للمنتج {line.product.name} "
                     f"({len(serials)}) لا يساوي الكمية المستلمة ({line.quantity})."
                 )
             create_serials(company=invoice.company, branch=invoice.branch, product=line.product, serial_numbers=serials)
+            # طبقة كل سيريال موسومة بسيريالها: تكلفة بعينها عند البيع (CAR-1).
+            bind_received_layers_to_serials(
+                company=invoice.company,
+                branch=invoice.branch,
+                product=line.product,
+                serial_numbers=serials,
+                source_type="purchase_invoice_line",
+                source_id=str(line.pk),
+                warehouse=invoice.warehouse,
+            )
 
     if grn is not None:
         # إقفال 2020 بقيمة الاستلام؛ وفرق سعر الفاتورة عن تكلفة
@@ -1162,7 +1198,7 @@ def reverse_purchase_invoice(
                 source_id=line.pk,
             ),
             # يوم عكس الفاتورة لا تاريخ الترحيل.
-            movement_date=timezone.localdate(),
+            movement_date=clock_today(),
         )
         # عكس التتبع: خصم الكمية من التشغيلة المستلمة (يُرفض إن
         # صُرف جزء منها بالفعل)، وحذف السيريالات المنشأة عند الاستلام
@@ -2156,7 +2192,7 @@ def reverse_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     from retail.costing import restore_stock
 
     # يوم العكس نفسه: الحركة والقيود في الفترة نفسها.
-    reversal_date = timezone.localdate()
+    reversal_date = clock_today()
     lines = list(
         pr.lines.select_related("product", "invoice_line", "invoice_line__goods_receipt_line__goods_receipt").all()
     )
@@ -3505,7 +3541,9 @@ def purchase_invoice_settlements(invoice):
         payment = row.payment
         cheque = cheques.get(payment.pk)
         if cheque is not None:
-            settled_on = cheque.cleared_at.date() if cheque.cleared_at else payment.payment_date
+            # نفس سبب نظيره في retail: `cleared_at` مخزَّن UTC، و`.date()`
+            # عليه يعطي تاريخ الأمس لدقيقة ما بعد منتصف الليل بالقاهرة.
+            settled_on = timezone.localtime(cheque.cleared_at).date() if cheque.cleared_at else payment.payment_date
             rows.append(
                 {
                     "source": "cheque",
@@ -3960,7 +3998,7 @@ def award_rfq(rfq: SupplierRFQ, *, quote_id, user=None) -> PurchaseOrder:
         raise ValueError("العرض غير موجود في هذا الطلب.")
     if quote.status != SupplierQuote.Status.SENT:
         raise ValueError("لا يمكن الترسية إلا على عرض مُرسل من المورد.")
-    if quote.valid_until is not None and quote.valid_until < timezone.localdate():
+    if quote.valid_until is not None and quote.valid_until < clock_today():
         raise ValueError("انتهت صلاحية هذا العرض — لا يمكن الترسية عليه.")
     rfq_lines = list(rfq.lines.all())
     quote_lines = {l.rfq_line_id: l for l in quote.lines.all()}
@@ -4201,6 +4239,15 @@ def post_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
                     f"({len(serials)}) لا يساوي الكمية المستلمة ({line.received_quantity})."
                 )
             create_serials(company=grn.company, branch=grn.branch, product=line.product, serial_numbers=serials)
+            bind_received_layers_to_serials(
+                company=grn.company,
+                branch=grn.branch,
+                product=line.product,
+                serial_numbers=serials,
+                source_type="goods_receipt_line",
+                source_id=str(line.pk),
+                warehouse=getattr(grn, "warehouse", None),
+            )
 
     entry_lines = list(
         ProductAccountResolver(grn.company).lines(inventory_entries, field="inventory_account", side="debit")
@@ -4289,7 +4336,7 @@ def reverse_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
                 )
             ),
             # يوم عكس الإذن لا تاريخ الترحيل.
-            movement_date=timezone.localdate(),
+            movement_date=clock_today(),
         )
         from retail.models import ProductBatch, ProductSerial
 
@@ -4394,7 +4441,7 @@ def create_supplier_advance(
     supplier = Supplier.objects.select_for_update().get(pk=supplier.pk)
     if supplier.company_id != company.pk:
         raise ValueError("المورّد لا يتبع هذه الشركة — لا يمكن تسجيل دفعة مقدمة له عليها.")
-    advance_date = advance_date or timezone.localdate()
+    advance_date = advance_date or clock_today()
     number = next_number(company, "supplier_advance_counter", "SADV")
     # حساب الدفعة المقدمة داخل شجرة 1190 (المختار، وإلا الجذر).
     advance_account = resolve_tree_account(company, SUPPLIER_ADVANCE_CODE, ledger_account, label="الدفعة المقدمة: ")

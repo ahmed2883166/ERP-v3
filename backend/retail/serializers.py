@@ -61,7 +61,7 @@ from .models import (
     StockTransferReceipt,
 )
 from .services import apply_sales_invoice_adjustments, compute_invoice_totals, sales_invoice_payment_for
-from django.utils import timezone
+from core.clock import today as clock_today
 
 
 def _price_from_list(company, customer, price_list, product, on_date, quantity=None):
@@ -881,6 +881,7 @@ class SalesInvoiceSerializer(
             "gross_line_subtotal",
             "line_discount_total",
             "discount_total",
+            "manual_price_discount",
             "tax_total",
             "total",
             "currency",
@@ -1001,9 +1002,7 @@ class SalesInvoiceSerializer(
         if invoice_date is None and self.instance is not None:
             invoice_date = self.instance.invoice_date
         if invoice_date is None:
-            from django.utils import timezone
-
-            invoice_date = timezone.localdate()
+            invoice_date = clock_today()
         # عميل موقوف لا يُباع له (بند محتمل من مراجعة 15 ديسمبر).
         customer_obj = attrs.get("customer", getattr(self.instance, "customer", None))
         if customer_obj is not None and not customer_obj.is_active:
@@ -1231,7 +1230,7 @@ class SalesInvoiceSerializer(
         adjustments_data = validated_data.pop("adjustments", None)
         if not lines_data:
             raise serializers.ValidationError("الفاتورة تحتاج بندًا واحدًا على الأقل.")
-        validated_data.setdefault("invoice_date", timezone.localdate())
+        validated_data.setdefault("invoice_date", clock_today())
         self._assert_price_change_allowed(
             lines_data,
             company=validated_data["company"],
@@ -1269,7 +1268,7 @@ class SalesInvoiceSerializer(
                 _, rate = resolve_rate_for_invoice(
                     validated_data["company"],
                     currency,
-                    validated_data.get("invoice_date", timezone.localdate()),
+                    validated_data.get("invoice_date", clock_today()),
                     validated_data.get("exchange_rate"),
                 )
             except ValueError as exc:
@@ -1406,13 +1405,22 @@ class SalesInvoiceSerializer(
                 "branch",
                 "exchange_rate",
                 "discount_total",
+                # طريقة الدفع وحساب التحصيل شرط تعاقدي أيضًا: فاتورة خدمة
+                # بُنيت من أمر/دورة آجلة كانت تُحوَّل نقديًا (فتُرحّل على
+                # الصندوق بدل الذمة)، والخدمة تحسبها آجلة (M-099).
+                # `wht_rate` **ليس** مجمّدًا: خصم المنبع يتحدد من بيانات
+                # المورّد على الفاتورة، لا من البوليصة — قاعدة مراجعة ١٦/١٢
+                # وتستها بالاسم (`test_withholding_rate_still_settable_before_posting`).
+                "payment_method",
+                "treasury_account",
             }.intersection(validated_data)
             if frozen or lines_data is not None or adjustments_data is not None:
                 raise serializers.ValidationError(
                     "الفاتورة منشأة من "
                     + " و".join(linked)
                     + " — لا يمكن تعديل عميلها أو بنودها أو عملتها أو تاريخها أو فرعها أو خصمها"
-                    " أو سعر صرفها أو بنود إضافتها. ألغِها وأنشئها من جديد من المستند."
+                    " أو سعر صرفها أو طريقة دفعها أو حساب تحصيلها أو بنود إضافتها."
+                    " ألغِها وأنشئها من جديد من المستند."
                 )
         if lines_data is not None:
             self._assert_price_change_allowed(
@@ -1613,7 +1621,7 @@ class SalesQuotationSerializer(
         lines_data = validated_data.pop("lines", [])
         if not lines_data:
             raise serializers.ValidationError("العرض يحتاج بندًا واحدًا على الأقل.")
-        validated_data.setdefault("quotation_date", timezone.localdate())
+        validated_data.setdefault("quotation_date", clock_today())
         with transaction.atomic():
             company = validated_data["company"]
             quotation = SalesQuotation.objects.create(**validated_data)
@@ -1768,7 +1776,7 @@ class SalesOrderSerializer(
         lines_data = validated_data.pop("lines", [])
         if not lines_data:
             raise serializers.ValidationError("الأمر يحتاج بندًا واحدًا على الأقل.")
-        validated_data.setdefault("order_date", timezone.localdate())
+        validated_data.setdefault("order_date", clock_today())
         with transaction.atomic():
             company = validated_data["company"]
             order = SalesOrder.objects.create(**validated_data)
@@ -2060,7 +2068,7 @@ class SalesReturnSerializer(
         lines_data = validated_data.pop("lines", [])
         if not lines_data:
             raise serializers.ValidationError("المرتجع يحتاج بندًا واحدًا على الأقل.")
-        validated_data.setdefault("return_date", timezone.localdate())
+        validated_data.setdefault("return_date", clock_today())
         with transaction.atomic():
             sales_return = SalesReturn.objects.create(**validated_data)
             for line_data in lines_data:
@@ -2214,7 +2222,7 @@ class CustomerReceiptSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
         from .services import create_customer_receipt
 
         company = validated_data.pop("company", None) or self.context["request"].user.company
-        validated_data.setdefault("receipt_date", timezone.localdate())
+        validated_data.setdefault("receipt_date", clock_today())
         allocations = validated_data.pop("allocations_input", None)
         manual_allocations = validated_data.pop("manual_allocations", False)
         return create_customer_receipt(
@@ -2343,7 +2351,7 @@ class StockTransferSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMix
         lines_data = validated_data.pop("lines", [])
         if not lines_data:
             raise serializers.ValidationError("التحويل يحتاج بندًا واحدًا على الأقل.")
-        validated_data.setdefault("transfer_date", timezone.localdate())
+        validated_data.setdefault("transfer_date", clock_today())
         with transaction.atomic():
             transfer = StockTransfer.objects.create(**validated_data)
             for line_data in lines_data:
@@ -2434,7 +2442,7 @@ class StockAdjustmentSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
         lines_data = validated_data.pop("lines", [])
         if not lines_data:
             raise serializers.ValidationError("التسوية تحتاج بندًا واحدًا على الأقل.")
-        validated_data.setdefault("adjustment_date", timezone.localdate())
+        validated_data.setdefault("adjustment_date", clock_today())
         with transaction.atomic():
             adjustment = StockAdjustment.objects.create(**validated_data)
             self._replace_lines(adjustment, lines_data)
@@ -2489,6 +2497,12 @@ class StockAdjustmentSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
 
 
 class PosSessionSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    # حساب الخزينة (الدرج) إلزامي: وردية بلا درج لا يمكن مطابقتها ولا
+    # عدّها، وكان غيابه يتخطى حارس فرع الحساب (M-037).
+    treasury_account = serializers.PrimaryKeyRelatedField(
+        queryset=TreasuryAccount.objects.all(),
+        error_messages={"required": "اختر حساب خزينة الوردية (الدرج)."},
+    )
     branch_name = serializers.CharField(source="branch.name", read_only=True)
     treasury_account_name = serializers.CharField(source="treasury_account.name", read_only=True)
 
@@ -2697,7 +2711,7 @@ class DeliveryNoteSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixi
         lines_data = validated_data.pop("lines", [])
         if not lines_data:
             raise serializers.ValidationError("إذن التسليم يحتاج بندًا واحدًا على الأقل.")
-        validated_data.setdefault("delivery_date", timezone.localdate())
+        validated_data.setdefault("delivery_date", clock_today())
         with transaction.atomic():
             note = DeliveryNote.objects.create(**validated_data)
             for line_data in lines_data:
@@ -2848,7 +2862,7 @@ class StockCountSessionSerializer(DocumentNumberMixin, CompanyScopedRelatedField
 
         products_data = validated_data.pop("products", [])
         lines_data = validated_data.pop("lines", [])
-        validated_data.setdefault("count_date", timezone.localdate())
+        validated_data.setdefault("count_date", clock_today())
         with transaction.atomic():
             session = StockCountSession.objects.create(**validated_data)
             self._create_lines(session, lines_data, products_data)
@@ -2933,7 +2947,7 @@ class InventoryValuationAssessmentSerializer(
         return attrs
 
     def create(self, validated_data):
-        validated_data.setdefault("assessment_date", timezone.localdate())
+        validated_data.setdefault("assessment_date", clock_today())
         # الرقم يُمنح عند الترحيل — لا رقم لمسودة تقييم.
         return InventoryValuationAssessment.objects.create(**validated_data)
 
@@ -3272,11 +3286,28 @@ class PosPriceOverrideSerializer(CompanyScopedRelatedFieldsMixin, serializers.Se
 
 
 class PosPaymentSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
-    """سطر دفع مختلط: طريقة الدفع وحساب الخزينة والمبلغ."""
+    """سطر دفع مختلط: طريقة الدفع وحساب الخزينة والمبلغ.
 
-    method = serializers.CharField(max_length=20)
+    الطريقة مقيدة بطريقتي الدفعة الفعليتين في `SalesPayment.Method` — كانت
+    نصًا حرًا فيُخزَّن أي نص في `SalesPayment.method` بلا فحص (M-040).
+    والحساب مطلوب: سطر بلا حساب كان يمر من المسلسل ثم يسقط في الخدمة
+    (500) أو يُكتب بلا خزينة.
+    """
+
+    method = serializers.ChoiceField(
+        choices=SalesPayment.Method.choices,
+        error_messages={
+            "invalid_choice": "طريقة الدفعة غير معروفة — نقدي (CASH) أو بنكي (BANK).",
+            "required": "سطر الدفعة يحتاج طريقة صريحة: نقدي (CASH) أو بنكي (BANK).",
+        },
+    )
     treasury_account = serializers.PrimaryKeyRelatedField(
-        queryset=TreasuryAccount.objects.all(), required=False, allow_null=True
+        queryset=TreasuryAccount.objects.all(),
+        error_messages={
+            "required": "سطر الدفعة يحتاج حساب خزينة (نقدي أو بنكي).",
+            "null": "سطر الدفعة يحتاج حساب خزينة (نقدي أو بنكي).",
+            "does_not_exist": "حساب الخزينة غير موجود في شركتك.",
+        },
     )
     amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
 
@@ -3313,11 +3344,47 @@ class PosSaleSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer)
     # مخزن/موقع الصرف: اختياريان، والافتراضي للفرع عند الغياب.
     warehouse = serializers.IntegerField(required=False, allow_null=True, min_value=1)
     location = serializers.IntegerField(required=False, allow_null=True, min_value=1)
+    # سبب مكتوب لأي تعديل سعر/ضريبة أو خصم — إلزامي في الخدمة ويُسجَّل في
+    # سجل التدقيق (LM-001). وجوده هنا يمنع إسقاطه بصمت من الحمولة.
+    override_reason = serializers.CharField(required=False, allow_blank=True, allow_null=True, max_length=500)
 
     def validate_items(self, value):
         if not value:
             raise serializers.ValidationError("لا توجد أصناف للبيع.")
         return value
+
+    def validate(self, attrs):
+        """حارس الدفعات المختلطة: النوع والحساب والتناسق مع طريقة الفاتورة (M-040).
+
+        كانت الدفعات تُقبل في أي حالة: سطر بطريقة مجهولة يُخزَّن كما هو،
+        وسطر بلا حساب يسقط في الخدمة (500)، وMIXED بلا سطور يمرّ فتخرج
+        فاتورة مختلطة بلا دفعة، وحساب مكرر يفتح سطرين على الخزينة نفسها.
+        شاشة البيع ترسل سطر الدفعة مع النقدي/البنكي أيضًا (والخدمة تعيد
+        بناء دفعة النقد/البنك عند الترحيل)، فلا نرفضه — لكن لا نمرّره وهو
+        يخالف طريقة دفع الفاتورة أو حساب خزينتها.
+        """
+        payments = attrs.get("payments") or []
+        method = attrs.get("payment_method") or SalesInvoice.PaymentMethod.CASH
+        if method == SalesInvoice.PaymentMethod.MIXED and not payments:
+            raise serializers.ValidationError({"payments": "الدفع المختلط يحتاج سطر دفعة واحدًا على الأقل (نقدي/بنكي)."})
+        invoice_account = attrs.get("treasury_account")
+        invoice_account_id = getattr(invoice_account, "pk", invoice_account)
+        seen_accounts = set()
+        for row in payments:
+            account = row.get("treasury_account")
+            account_id = getattr(account, "pk", account)
+            if account_id in seen_accounts:
+                raise serializers.ValidationError(
+                    {"payments": "حساب خزينة مكرر في الدفعات — اجمع المبلغ في سطر واحد لكل حساب."}
+                )
+            seen_accounts.add(account_id)
+            if method == SalesInvoice.PaymentMethod.MIXED:
+                continue
+            if row.get("method") != method:
+                raise serializers.ValidationError({"payments": "طريقة سطر الدفعة تخالف طريقة دفع الفاتورة."})
+            if invoice_account_id is not None and account_id != invoice_account_id:
+                raise serializers.ValidationError({"payments": "حساب سطر الدفعة يخالف حساب خزينة الفاتورة."})
+        return attrs
 
 
 class PosPreviewSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):

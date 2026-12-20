@@ -27,6 +27,7 @@ from .models import (
     CustomerAdvanceAllocation,
     CustomerAdvanceRecognition,
     CustomerAdvanceRefund,
+    CustomerAdvanceScheduleLine,
     CustomerReceipt,
     DeliveryNote,
     DeliveryNoteLine,
@@ -3266,6 +3267,8 @@ class CustomerAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "allocated_amount",
             "refunded_amount",
             "lock_auto_allocation",
+            "service_start_date",
+            "service_months",
             "remaining_amount",
             "status",
             "notes",
@@ -3336,6 +3339,45 @@ class CustomerAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             # بلا عقدها فيتجاوز تخصيصها التلقائي حدود العقد (MH-008).
             contract=validated_data.get("contract"),
         )
+
+
+class CustomerAdvanceScheduleLineSerializer(serializers.ModelSerializer):
+    """سطر إطفاء إيراد مقدم كما تعرضه شاشة الدفعة المقدمة (بند ٢٦)."""
+
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
+    recognition_amount = serializers.DecimalField(
+        source="recognition.amount", max_digits=14, decimal_places=2, read_only=True
+    )
+
+    class Meta:
+        model = CustomerAdvanceScheduleLine
+        fields = [
+            "id",
+            "sequence",
+            "period_year",
+            "period_month",
+            "period_end",
+            "amount",
+            "status",
+            "status_display",
+            "posted_at",
+            "recognition",
+            "recognition_amount",
+        ]
+        read_only_fields = fields
+
+
+class CustomerAdvanceSchedulePostSerializer(serializers.Serializer):
+    """ترحيل سطر إطفاء: إما ``line_id`` أو رقم الشهر ``period_year``/``period_month``."""
+
+    line_id = serializers.IntegerField(required=False)
+    period_year = serializers.IntegerField(required=False, min_value=2000, max_value=2100)
+    period_month = serializers.IntegerField(required=False, min_value=1, max_value=12)
+
+    def validate(self, attrs):
+        if attrs.get("line_id") is None and not (attrs.get("period_year") and attrs.get("period_month")):
+            raise serializers.ValidationError("حدد سطر الإطفاء (line_id) أو سنة وشهر السطر.")
+        return attrs
 
 
 class SalesInvoiceReasonSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):

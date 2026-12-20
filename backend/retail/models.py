@@ -2813,6 +2813,11 @@ class CustomerAdvance(NumberedDocumentMixin, models.Model):
     # عند ترحيل الفواتير حتى يُقفل المفتاح. التخصيص اليدوي وحده لا يخرج
     # الدفعة: يستثني مبلغه فقط (allocated_amount)، والباقي يظل مؤهلًا.
     lock_auto_allocation = models.BooleanField("قفل التخصيص التلقائي", default=False)
+    # مدة الخدمة التي تخصها الدفعة المقدمة (بند ٢٢/٢٦): بوجودها يُولَّد جدول
+    # إطفاء شهري، ويُعترف بالإيراد سطرًا سطرًا بدل تصفير 2140 يوم القبض.
+    # مستند قديم بلا مدة يبقى على مساره القديم (اعتراف مباشر).
+    service_start_date = models.DateField("بداية مدة الخدمة", null=True, blank=True)
+    service_months = models.PositiveSmallIntegerField("عدد شهور الخدمة", null=True, blank=True)
     status = models.CharField("الحالة", max_length=24, choices=Status.choices, default=Status.OPEN)
     notes = models.TextField("ملاحظات", blank=True)
     created_by = models.ForeignKey(
@@ -2880,6 +2885,54 @@ class CustomerAdvanceRecognition(models.Model):
 
     def __str__(self):
         return f"{self.advance.number} — {self.amount}"
+
+
+class CustomerAdvanceScheduleLine(models.Model):
+    """سطر إطفاء شهري لدفعة مقدمة ذات مدة خدمة (بند ٢٢/٢٦).
+
+    الجدول يُولَّد مرة واحدة عند تسجيل المدة، ويقسّم مبلغ الدفعة على
+    شهور الخدمة. الإيراد لا يُعترف به إلا بترحيل سطر شهره (مدين 2140 /
+    دائن الإيراد)، فلا يُصفَّر الالتزام يوم القبض لخدمة لم تُؤدَّ بعد.
+    السطر المرحّل يبقى مرتبطًا بقيد الاعتراف؛ وعكس الاعتراف يعيده
+    PENDING ليُرحَّل من جديد.
+    """
+
+    class Status(models.TextChoices):
+        PENDING = "PENDING", "غير مرحّل"
+        POSTED = "POSTED", "مرحّل"
+        REVERSED = "REVERSED", "معكوس"
+
+    advance = models.ForeignKey(
+        "retail.CustomerAdvance",
+        on_delete=models.CASCADE,
+        verbose_name="الدفعة المقدمة",
+        related_name="schedule_lines",
+    )
+    sequence = models.PositiveSmallIntegerField("الترتيب")
+    period_year = models.PositiveSmallIntegerField("السنة")
+    period_month = models.PositiveSmallIntegerField("الشهر")
+    period_end = models.DateField("نهاية الشهر")
+    amount = models.DecimalField("المبلغ", **MONEY)
+    status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.PENDING)
+    recognition = models.OneToOneField(
+        "retail.CustomerAdvanceRecognition",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="قيد الاعتراف",
+        related_name="schedule_line",
+    )
+    posted_at = models.DateTimeField("تاريخ الترحيل", null=True, blank=True)
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "سطر إطفاء دفعة مقدمة"
+        verbose_name_plural = "سطور إطفاء الدفعات المقدمة"
+        ordering = ["advance", "sequence"]
+        unique_together = [("advance", "sequence")]
+
+    def __str__(self):
+        return f"{self.advance.number} — {self.period_year}-{self.period_month:02d} ({self.amount})"
 
 
 class CustomerAdvanceAllocation(models.Model):

@@ -909,12 +909,6 @@ def _carrying_prefetch(company, as_of_date=None, branch=None):
             .filter(return_date__lte=as_of_date)
             .select_related("journal_entry")
         )
-    return_rows = return_candidates
-    for ret in return_rows:
-        per_customer = returns[ret.customer_id]
-        per_customer[ret.sales_invoice_id] = per_customer.get(ret.sales_invoice_id, Decimal("0")) + (
-            sales_return_ar_amount(ret)
-        )
 
     # إيصالات فعّالة حتى التاريخ: المعكوسة كانت فعّالة قبل تاريخ عكسها،
     # فتُخصم من فواتيرها في تقرير تاريخي سابق للعكس (وإلا انتفخت ذمم 1100
@@ -993,6 +987,14 @@ def _carrying_prefetch(company, as_of_date=None, branch=None):
                 ),
             )
         }
+    # بند ١٧٧: خريطة المرتجعات تُبنى بعد تصفية الفعّال حتى التاريخ —
+    # كانت تُبنى من المرشّحين قبل التصفية، فمرتجع معكوس يخصم من فاتورته
+    # بعد تاريخ عكسه أيضًا، فتنقص الأعمار عن رصيد 1100.
+    for ret in return_rows:
+        per_customer = returns[ret.customer_id]
+        per_customer[ret.sales_invoice_id] = per_customer.get(ret.sales_invoice_id, Decimal("0")) + (
+            sales_return_ar_amount(ret)
+        )
     stored_qs = ReceiptAllocation.objects.filter(invoice__company=company, receipt_id__in=active_receipt_ids)
     if branch is not None:
         stored_qs = stored_qs.filter(invoice__branch=branch)

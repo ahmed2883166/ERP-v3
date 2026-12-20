@@ -12,6 +12,8 @@ from retail.models import Product
 
 
 class ImportNegativeTaxRateTests(ImportExportTestBase):
+    modules = ("retail",)
+
     def test_negative_tax_rate_is_row_error(self):
         res = self.upload(
             "products",

@@ -3,6 +3,7 @@ from rest_framework.routers import DefaultRouter
 
 from .views import (
     ContractAdvanceViewSet,
+    ContractAdvanceRefundViewSet,
     ContractPenaltySettlementViewSet,
     MaterialLossViewSet,
     ProjectResourceCostViewSet,
@@ -30,6 +31,7 @@ router = DefaultRouter()
 router.register("projects", ProjectViewSet, basename="project")
 router.register("contracts", ContractViewSet, basename="contract")
 router.register("contract-advances", ContractAdvanceViewSet, basename="contract-advance")
+router.register("contract-advance-refunds", ContractAdvanceRefundViewSet, basename="contract-advance-refund")
 router.register(
     "contract-penalty-settlements", ContractPenaltySettlementViewSet, basename="contract-penalty-settlement"
 )

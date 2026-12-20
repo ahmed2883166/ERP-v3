@@ -44,12 +44,14 @@ from .audit_trail import (
     CERTIFICATE_AUDIT_FIELDS,
     COLLECTION_AUDIT_FIELDS,
     CONTRACT_ADVANCE_AUDIT_FIELDS,
+    CONTRACT_ADVANCE_REFUND_AUDIT_FIELDS,
     DIRECT_EXPENSE_AUDIT_FIELDS,
     MATERIAL_ISSUE_AUDIT_FIELDS,
     PENALTY_SETTLEMENT_AUDIT_FIELDS,
     RETENTION_RELEASE_AUDIT_FIELDS,
     SUBCONTRACTOR_PAYMENT_AUDIT_FIELDS,
     adjustments_applied,
+    advance_refund_label,
     billing_approved,
     billing_was_collected,
     billing_collection_reversed,
@@ -57,6 +59,8 @@ from .audit_trail import (
     certificate_approved,
     certificate_created,
     contract_advance_created,
+    contract_advance_refunded,
+    contract_advance_refund_reversed,
     contract_advance_reversed,
     direct_expense_created,
     direct_expense_reversed,
@@ -78,6 +82,7 @@ from .models import (
     Contract,
     ContractAdvance,
     ContractAdvanceRecovery,
+    ContractAdvanceRefund,
     ContractPenaltySettlement,
     ContractingInvoiceAdjustment,
     ContractingInvoiceAdjustmentItem,
@@ -3153,8 +3158,27 @@ def contract_advance_remaining(contract) -> Decimal:
         advance__in=advances,
         status=ContractAdvanceRecovery.Status.POSTED,
     ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
-    remaining = _money(Decimal(total) - Decimal(recovered))
+    refunded = ContractAdvanceRefund.objects.filter(advance__in=advances, reversed=False).aggregate(
+        total=Sum("amount")
+    )["total"] or Decimal("0")
+    remaining = _money(Decimal(total) - Decimal(recovered) - Decimal(refunded))
     return remaining if remaining > 0 else Decimal("0.00")
+
+
+def assert_contract_advances_settled(contract, *, label="إغلاق العقد") -> Decimal:
+    """بوابة إغلاق العقد: لا إنهاء/إلغاء وعليه مقدمة غير مسوّاة في 2140.
+
+    العقد يُغلق بمنفَّذ أقل من قيمته فلا يبلغ المستخلص الختامي، وتبقى
+    حصة من المقدمة معلقة في 2140 للأبد بلا مستند. البوابة تمنع الإغلاق
+    حتى تُرد المتبقي أو تُعكس الدفعة نفسها.
+    """
+    remaining = contract_advance_remaining(contract)
+    if remaining > 0:
+        raise ValueError(
+            f"على العقد دفعة مقدمة غير مسوّاة ({remaining}) في حساب 2140 — "
+            f"ردّ المتبقي بمستند رد من الدفعة المقدمة أو اعكس الدفعة قبل {label}."
+        )
+    return remaining
 
 
 @transaction.atomic
@@ -3288,12 +3312,123 @@ def reverse_contract_advance(advance_id, *, company, actor=None, branch_scope=No
         raise ValueError("لا توجد دفعة مقدمة مرحّلة لعكسها.")
     if advance.recoveries.filter(status=ContractAdvanceRecovery.Status.POSTED).exists():
         raise ValueError("الدفعة المقدمة استُردّت في مستخلصات معتمدة — اعكس المستخلصات أولًا.")
+    if advance.refunds.filter(reversed=False).exists():
+        raise ValueError("الدفعة المقدمة رُدّ منها جزء — اعكس مستند الرد أولًا ثم اعكس الدفعة.")
     if advance.treasury_transaction is None:
         raise ValueError("الدفعة المقدمة بلا حركة خزينة مرحّلة.")
     reverse_treasury_transaction(advance.treasury_transaction, created_by=actor, from_document=True)
     advance.status = ContractAdvance.Status.REVERSED
     advance.save(update_fields=("status",))
     return advance
+
+
+@transaction.atomic
+@audited(
+    action="refund",
+    resource_type="contract_advance",
+    document=ContractAdvance,
+    source="advance_id",
+    fields=CONTRACT_ADVANCE_AUDIT_FIELDS,
+    label_field="number",
+    details=contract_advance_refunded,
+)
+def refund_contract_advance(
+    advance_id,
+    *,
+    company,
+    amount=None,
+    refund_date=None,
+    treasury_account=None,
+    notes="",
+    user=None,
+    branch_scope=None,
+) -> ContractAdvanceRefund:
+    """رد/تسوية المتبقي من دفعة مقدمة: مدين 2140 / دائن الخزينة.
+
+    المتبقي هو ما لم يُسترد في مستخلصات معتمدة ولم يُرد سابقًا. الافتراضي
+    ردّه كله، فلا تبقى في 2140 حصة معلقة بعد إغلاق عقد بمنفَّذ أقل من
+    قيمته. لا يمس الإيراد ولا ذمة العميل — تخفيض لالتزام الإيراد المقدم
+    مقابل نقد خارج من الخزينة.
+    """
+    advance = (
+        ContractAdvance.objects.select_for_update(of=("self",))
+        .select_related("contract", "contract__project", "branch", "treasury_account")
+        .get(pk=advance_id, company=company)
+    )
+    _require_company(company, advance.contract.project, "مشروع العقد")
+    _require_branch_scope(advance.branch, branch_scope, "رد من الدفعة المقدمة")
+    if advance.status != ContractAdvance.Status.POSTED:
+        raise ValueError("الدفعة المقدمة معكوسة — لا رد منها.")
+    remaining = advance.remaining_amount
+    if remaining <= 0:
+        raise ValueError("لا رصيد غير مسترد من الدفعة المقدمة — لا شيء يُرد.")
+    amount = remaining if amount is None else _money(amount)
+    if amount <= 0:
+        raise ValueError("مبلغ الرد يجب أن يكون أكبر من صفر.")
+    if amount > remaining:
+        raise ValueError(f"مبلغ الرد ({amount}) يتجاوز المتبقي غير المسترد من الدفعة ({remaining}).")
+    treasury_account = treasury_account or advance.treasury_account
+    if treasury_account.company_id != company.pk:
+        raise ValueError("حساب الخزينة لا ينتمي إلى هذه الشركة.")
+    if (
+        advance.branch_id is not None
+        and treasury_account.branch_id is not None
+        and treasury_account.branch_id != advance.branch_id
+    ):
+        raise ValueError("حساب الخزينة من فرع آخر — اختر خزينة من فرع الدفعة المقدمة.")
+    refund_date = assert_not_future(refund_date or clock_today(), label="تاريخ رد الدفعة المقدمة")
+    if refund_date < advance.advance_date:
+        raise ValueError("تاريخ الرد لا يسبق تاريخ الدفعة المقدمة.")
+    accounts = _accounts(company)
+    txn = post_treasury_transaction(
+        company=company,
+        treasury_account=treasury_account,
+        kind=TreasuryTransaction.Kind.PAYMENT,
+        amount=amount,
+        transaction_date=refund_date,
+        description=(f"رد من دفعة مقدمة على عقد {document_label(advance.contract)} — {advance.contract.title}"),
+        counterpart_account=accounts["advance"],
+        created_by=user,
+        branch=advance.branch,
+    )
+    return ContractAdvanceRefund.objects.create(
+        advance=advance,
+        treasury_account=treasury_account,
+        treasury_transaction=txn,
+        amount=amount,
+        refund_date=refund_date,
+        notes=notes,
+        created_by=user,
+    )
+
+
+@transaction.atomic
+@audited(
+    action="reverse",
+    resource_type="contract_advance_refund",
+    document=ContractAdvanceRefund,
+    source="refund_id",
+    fields=CONTRACT_ADVANCE_REFUND_AUDIT_FIELDS,
+    log_document="result",
+    label=advance_refund_label,
+    details=contract_advance_refund_reversed,
+)
+def reverse_contract_advance_refund(refund_id, *, company, actor=None, branch_scope=None) -> ContractAdvanceRefund:
+    """عكس مستند رد: حركة خزينة عكسية تعيد المبلغ إلى التزام 2140."""
+    refund = (
+        ContractAdvanceRefund.objects.select_for_update(of=("self",))
+        .select_related("advance", "advance__contract", "advance__contract__project", "treasury_transaction")
+        .get(pk=refund_id, advance__company=company)
+    )
+    _require_branch_scope(refund.advance.branch, branch_scope, "عكس رد الدفعة المقدمة")
+    if refund.reversed:
+        raise ValueError("مستند الرد معكوس بالفعل.")
+    if refund.treasury_transaction is None:
+        raise ValueError("مستند الرد بلا حركة خزينة مرحّلة.")
+    reverse_treasury_transaction(refund.treasury_transaction, created_by=actor, from_document=True)
+    refund.reversed = True
+    refund.save(update_fields=("reversed",))
+    return refund
 
 
 @transaction.atomic

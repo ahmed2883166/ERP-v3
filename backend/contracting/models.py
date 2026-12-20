@@ -890,6 +890,9 @@ class ContractAdvance(NumberedDocumentMixin, models.Model):
     تُسترد بنسبة من قيمة كل مستخلص يُعتمد (مدين 2140 / دائن 1100 داخل قيد
     المستخلص) بسقف المتبقي منها، وعند المستخلص الختامي — بلوغ مجموع
     المعتمد قيمة العقد — يُسترد المتبقي كله فلا يبقى رصيد عالقًا في 2140.
+    والعقد الذي يُنهى بمنفَّذ أقل من قيمته (أو يُلغى) لا يبلغ الختامي،
+    فيُصفّى فرق المقدمة بمستند رد/تسوية (ContractAdvanceRefund) نقدًا
+    للعميل، ولا يُقفل العقد وفي 2140 رصيد مقدمة غير مسوّى.
     """
 
     class Status(models.TextChoices):
@@ -975,10 +978,16 @@ class ContractAdvance(NumberedDocumentMixin, models.Model):
         return Decimal(total).quantize(Decimal("0.01"))
 
     @property
+    def refunded_amount(self):
+        """المردود منها بمستندات رد غير معكوسة."""
+        total = self.refunds.filter(reversed=False).aggregate(total=models.Sum("amount"))["total"] or Decimal("0")
+        return Decimal(total).quantize(Decimal("0.01"))
+
+    @property
     def remaining_amount(self):
         if self.status == ContractAdvance.Status.REVERSED:
             return Decimal("0.00")
-        remaining = Decimal(self.amount or 0) - self.recovered_amount
+        remaining = Decimal(self.amount or 0) - self.recovered_amount - self.refunded_amount
         if remaining < 0:
             remaining = Decimal("0")
         return remaining.quantize(Decimal("0.01"))
@@ -1026,6 +1035,60 @@ class ContractAdvanceRecovery(models.Model):
 
     def __str__(self):
         return f"{self.advance.display_number} ← {self.billing.display_number}: {self.amount}"
+
+
+class ContractAdvanceRefund(models.Model):
+    """رد/تسوية الجزء غير المسترد من دفعة مقدمة: مدين 2140 / دائن الخزينة.
+
+    المستخلصات تسترد نسبة من كل مستخلص معتمد، والمستخلص الختامي يسترد
+    المتبقي كله عند بلوغ المنفَّذ قيمة العقد. عقد يُنهى بمنفَّذ أقل من
+    قيمته — أو يُلغى — لا يبلغ الختامي، فيبقى فرق المقدمة عالقًا في 2140
+    بلا مسار. هذا المستند يُصفّي الفرق نقدًا للعميل، ويُعكس بحركة خزينة
+    عكسية فتعود الدفعة كما كانت.
+    """
+
+    advance = models.ForeignKey(
+        ContractAdvance,
+        on_delete=models.PROTECT,
+        verbose_name="الدفعة المقدمة",
+        related_name="refunds",
+    )
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount",
+        on_delete=models.PROTECT,
+        verbose_name="حساب الخزينة/البنك",
+        related_name="contract_advance_refunds",
+    )
+    treasury_transaction = models.OneToOneField(
+        "treasury.TreasuryTransaction",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حركة الخزينة",
+        related_name="contract_advance_refund",
+    )
+    amount = models.DecimalField("المبلغ", **MONEY)
+    refund_date = models.DateField("تاريخ الرد")
+    reversed = models.BooleanField("معكوس", default=False)
+    notes = models.TextField("ملاحظات", blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أنشأها",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    audit_branch_field = "advance__branch"
+
+    class Meta:
+        verbose_name = "رد من دفعة مقدمة على عقد"
+        verbose_name_plural = "ردود الدفعات المقدمة على عقود المقاولات"
+        ordering = ["-refund_date", "-id"]
+
+    def __str__(self):
+        return f"{self.advance.display_number} — رد {self.amount}"
 
 
 class ContractPenaltySettlement(NumberedDocumentMixin, models.Model):

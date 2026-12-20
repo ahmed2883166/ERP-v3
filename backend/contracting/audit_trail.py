@@ -101,8 +101,9 @@ CONTRACT_ADVANCE_AUDIT_FIELDS = (
     "status",
 )
 
-PENALTY_SETTLEMENT_AUDIT_FIELDS = ("contract", "number", "settlement_date", "amount", "status", "journal_entry")
+CONTRACT_ADVANCE_REFUND_AUDIT_FIELDS = ("advance", "treasury_account", "amount", "refund_date", "reversed")
 
+PENALTY_SETTLEMENT_AUDIT_FIELDS = ("contract", "number", "settlement_date", "amount", "status", "journal_entry")
 BILLING_LINE_AUDIT_FIELDS = ("billing", "boq_item", "executed_quantity", "unit_price")
 
 COLLECTION_AUDIT_FIELDS = ("branch", "billing", "treasury_account", "number", "collection_date", "amount", "status")
@@ -340,6 +341,31 @@ def contract_advance_reversed(before, after, result):
         "status_from": (before or {}).get("status"),
         "status_to": result.status,
     }
+
+
+def contract_advance_refunded(before, after, result):
+    return {
+        "contract": result.advance.contract_id,
+        "advance": result.advance_id,
+        "advance_number": result.advance.display_number,
+        "amount": _money(result.amount),
+        "treasury_transaction": result.treasury_transaction_id,
+        "remaining_after": _money(result.advance.remaining_amount),
+    }
+
+
+def contract_advance_refund_reversed(before, after, result):
+    return {
+        "contract": result.advance.contract_id,
+        "advance": result.advance_id,
+        "advance_number": result.advance.display_number,
+        "amount": _money(result.amount),
+        "remaining_after": _money(result.advance.remaining_amount),
+    }
+
+
+def advance_refund_label(before, after, result):
+    return f"رد من دفعة مقدمة — {result.advance.display_number}"
 
 
 def penalty_settlement_created(before, after, result):

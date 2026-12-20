@@ -45,6 +45,7 @@ from .models import (
     BOQItem,
     Contract,
     ContractAdvance,
+    ContractAdvanceRefund,
     ContractPenaltySettlement,
     ContractingInvoiceAdjustment,
     ContractingInvoiceAdjustmentItem,
@@ -68,6 +69,7 @@ from .serializers import (
     BillingLineSerializer,
     BOQItemSerializer,
     ContractAdvanceSerializer,
+    ContractAdvanceRefundSerializer,
     ContractPenaltySettlementSerializer,
     ContractSerializer,
     ContractingInvoiceAdjustmentItemSerializer,
@@ -92,7 +94,9 @@ from .services import (
     MATERIAL_ISSUE_RETURN_AUDIT_FIELDS,
     approve_billing,
     create_contract_advance,
+    refund_contract_advance,
     reverse_contract_advance,
+    reverse_contract_advance_refund,
     reverse_late_penalty_settlement,
     settle_late_penalty,
     create_material_issue_return,
@@ -1395,6 +1399,67 @@ class ContractAdvanceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
             branch_scope=write_branch_from_request(request),
         )
         return Response(self.get_serializer(advance).data)
+
+
+class ContractAdvanceRefundViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    """رد/تسوية المتبقي من دفعة مقدمة — تصفية 2140 عند إغلاق عقد بمنفَّذ أقل من قيمته."""
+
+    queryset = ContractAdvanceRefund.objects.select_related(
+        "advance", "advance__contract", "advance__contract__project", "treasury_account", "treasury_transaction"
+    ).all()
+    serializer_class = ContractAdvanceRefundSerializer
+    # الرد بلا فرع مباشر: فرعه فرع الدفعة المقدمة.
+    branch_field = "advance__branch"
+    permission_map = {
+        "list": C_READ,
+        "retrieve": C_READ,
+        "create": ("contracting", "post"),
+        "update": ("contracting", "edit"),
+        "partial_update": ("contracting", "edit"),
+        "destroy": ("contracting", "delete"),
+        "reverse": ("contracting", "reverse"),
+    }
+    http_method_names = ["get", "post", "delete", "head", "options"]
+
+    def get_queryset(self):
+        return self.apply_branch_filter(super().get_queryset())
+
+    def create(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            self.perform_create(serializer)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        headers = self.get_success_headers(serializer.data)
+        return Response(serializer.data, status=status.HTTP_201_CREATED, headers=headers)
+
+    def perform_create(self, serializer):
+        refund = refund_contract_advance(
+            serializer.validated_data["advance"].pk,
+            company=self.get_company(),
+            amount=serializer.validated_data.get("amount"),
+            refund_date=serializer.validated_data.get("refund_date"),
+            treasury_account=serializer.validated_data.get("treasury_account"),
+            notes=serializer.validated_data.get("notes", ""),
+            user=self.request.user,
+            branch_scope=write_branch_from_request(self.request),
+        )
+        serializer.instance = refund
+
+    def perform_destroy(self, instance):
+        raise DRFValidationError("لا يمكن حذف مستند رد مسجّل — اعكسه بحركة خزينة عكسية.")
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        refund = reverse_contract_advance_refund(
+            self.get_object().pk,
+            company=self.get_company(),
+            actor=request.user,
+            branch_scope=write_branch_from_request(request),
+        )
+        return Response(self.get_serializer(refund).data)
 
 
 class ContractPenaltySettlementViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):

@@ -48,3 +48,63 @@ class BudgetLine(models.Model):
 
     def __str__(self):
         return f"{self.fiscal_year.name} — {self.account.code} — شهر {self.month}: {self.amount}"
+
+
+class BudgetLineRevision(models.Model):
+    """نسخة من تعديل سطر موازنة: من كم إلى كم، من عدّله ومتى ولماذا (بند ١٥٩).
+
+    الموازنة رقم معلن يُقارَن به الصرف، فتعديله بعد الترحيل يغيّر الحكم على
+    قيود سبق أن مرّت: رفع السقف بعد تجاوز يمحو التجاوز من التقرير. النسخة
+    تُبقي الأثر كاملًا (المبلغ قبل وبعد، الفاعل، الوقت، السبب)، فيبقى تعديل
+    الموازنة رجعيًا مرئيًا لا صامتًا. لا قفل يمنع التعديل — القرار تعديل
+    مشروع بشرط الأثر، لا منع.
+    """
+
+    class Source(models.TextChoices):
+        GRID = "grid", "شبكة الموازنة"
+        API = "api", "شاشة السطر"
+
+    company = models.ForeignKey(
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
+        related_name="budget_revisions",
+    )
+    fiscal_year = models.ForeignKey(
+        "core.FiscalYear",
+        on_delete=models.CASCADE,
+        verbose_name="السنة المالية",
+        related_name="budget_revisions",
+    )
+    account = models.ForeignKey(
+        "accounting.ChartOfAccount",
+        on_delete=models.PROTECT,
+        verbose_name="الحساب",
+        related_name="budget_revisions",
+    )
+    month = models.PositiveIntegerField("الشهر (1-12)")
+    # None في `old_amount` = إنشاء سطر، وفي `new_amount` = حذف سطر.
+    old_amount = models.DecimalField("المبلغ قبل", max_digits=15, decimal_places=2, null=True, blank=True)
+    new_amount = models.DecimalField("المبلغ بعد", max_digits=15, decimal_places=2, null=True, blank=True)
+    reason = models.CharField("سبب التعديل", max_length=255, blank=True)
+    changed_by = models.ForeignKey(
+        "core.User",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="عدّله",
+        related_name="budget_revisions",
+    )
+    changed_at = models.DateTimeField("وقت التعديل", auto_now_add=True)
+    source = models.CharField("المصدر", max_length=16, choices=Source.choices, default=Source.API)
+
+    class Meta:
+        verbose_name = "نسخة تعديل موازنة"
+        verbose_name_plural = "نسخ تعديل الموازنات"
+        ordering = ["fiscal_year", "account__code", "month", "changed_at"]
+        indexes = [
+            models.Index(fields=["company", "fiscal_year", "account", "month"], name="budget_rev_scope_idx"),
+        ]
+
+    def __str__(self):
+        return f"{self.account_id} — شهر {self.month}: {self.old_amount} ← {self.new_amount}"

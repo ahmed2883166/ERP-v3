@@ -68,7 +68,10 @@ class BudgetGridAuditTests(TestCase):
         self.assertEqual(change["old"], "500.00")
         self.assertEqual(change["new"], "900.00")
 
-        self._save([{"account": self.expense.pk, "month": 1, "amount": "0"}])
+        # الحذف الفعلي من شاشة السطر (DELETE) — لا بإدخال صفر في الشبكة.
+        line = BudgetLine.objects.get(company=self.company)
+        resp = self.client.delete(f"/api/budgets/lines/{line.pk}/")
+        self.assertEqual(resp.status_code, 204, resp.content)
 
         deleted = self._events("delete")
         self.assertEqual(deleted.count(), 1)

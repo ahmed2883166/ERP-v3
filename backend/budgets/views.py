@@ -23,7 +23,7 @@ from core.permissions import (
 
 from .models import MAX_BUDGET_AMOUNT, BudgetLine
 from .serializers import BudgetLineSerializer
-from .services import budget_vs_actual
+from .services import budget_revision_reason_required, budget_vs_actual, record_budget_revision
 
 READ = ("budgets", "view")
 MANAGE = ("budgets", "manage")
@@ -59,6 +59,42 @@ class BudgetLineViewSet(AuditLogMixin, CompanyWideWriteMixin, CompanyScopedMixin
         self.assert_company_wide_write("تعديل الموازنات")
         line = serializer.save(company=self.get_company())
         self.log_audit("create", line)
+        record_budget_revision(
+            company=line.company,
+            fiscal_year=line.fiscal_year,
+            account=line.account,
+            month=line.month,
+            old_amount=None,
+            new_amount=line.amount,
+            reason=serializer.validated_data.get("reason", ""),
+            user=self.audit_actor(),
+            source="api",
+        )
+
+    def perform_update(self, serializer):
+        """تعديل سطر: نسخة تعديل تحمل المبلغ القديم والجديد (بند ١٥٩).
+
+        التدقيق وحده لا يكفي: سجل التدقيق عرض عام لكل المستندات، ونسخة
+        الموازنة هي ما يُقرأ في التقرير («السطر عُدّل بعد الترحيل»).
+        """
+        self.assert_company_wide_write("تعديل الموازنات")
+        instance = serializer.instance
+        old_amount = instance.amount
+        super().perform_update(serializer)
+        line = serializer.instance
+        if line.amount == old_amount:
+            return
+        record_budget_revision(
+            company=line.company,
+            fiscal_year=line.fiscal_year,
+            account=line.account,
+            month=line.month,
+            old_amount=old_amount,
+            new_amount=line.amount,
+            reason=serializer.validated_data.get("reason", ""),
+            user=self.audit_actor(),
+            source="api",
+        )
 
     def get_queryset(self):
         """سطور سنة مالية واحدة: `?fiscal_year=` إلزامي في القائمة.
@@ -87,15 +123,35 @@ class BudgetLineViewSet(AuditLogMixin, CompanyWideWriteMixin, CompanyScopedMixin
         # يمر من هنا بلا مُسلسل فلا بد من فحصه.
         if instance.fiscal_year.is_closed:
             raise ValidationError({"detail": CLOSED_YEAR_DETAIL})
+        self.assert_company_wide_write("تعديل الموازنات")
+        record_budget_revision(
+            company=instance.company,
+            fiscal_year=instance.fiscal_year,
+            account=instance.account,
+            month=instance.month,
+            old_amount=instance.amount,
+            new_amount=None,
+            reason=self.request.data.get("reason", "") if hasattr(self.request, "data") else "",
+            user=self.audit_actor(),
+            source="api",
+        )
         super().perform_destroy(instance)
 
     @action(detail=False, methods=["post"], url_path="save-grid")
     def save_grid(self, request):
         """حفظ شبكة موازنة دفعة واحدة:
-        {fiscal_year, lines: [{account (كود أو معرّف), month, amount}]}.
-        مبلغ صفر يحذف السطر إن وُجد.
-        الرد: `saved` عدد السطور المكتوبة، و`deleted` عدد المحذوفة (صفوف
-        حقيقية في القاعدة، لا خلايا أُرسلت بصفر).
+        {fiscal_year, lines: [{account (كود أو معرّف), month, amount, reason}]}.
+
+        **مبلغ صفر سطر حقيقي يقفل الصرف** على الحساب في الشهر (قرار ٢٠
+        ديسمبر ٢٠٢٦): «ممنوع الصرف» لا يُعبَّر عنه بحذف السطر، لأن الحذف
+        يعني «لا سقف». مسح سطر الموازنة يبقى بزر الحذف على شاشة السطر.
+
+        كل صف مكتوب يُسجَّل حدث تدقيق **ونسخة تعديل** (قديم ← جديد +
+        الفاعل + الوقت). وتعديل سطر شهر عليه تجاوز قائم يحتاج `reason`
+        مكتوبًا، وإلا اختفى التجاوز بتعديل رقم (بند ١٥٩).
+
+        الرد: `saved` سطور مكتوبة، `frozen` منها بصفر (تجميد)، و`deleted`
+        يبقى صفرًا — الشبكة لا تحذف.
         """
         # حفظ شبكة الموازنة يكتب موازنة الشركة كلها (بلا حقل فرع) —
         # نفس حارس تعديل الموازنات، لا تكفيه budgets:manage وحدها.
@@ -179,7 +235,11 @@ class BudgetLineViewSet(AuditLogMixin, CompanyWideWriteMixin, CompanyScopedMixin
                 errors.append(f"الصف {index}: صف مكرر لنفس الحساب والشهر.")
                 continue
             seen.add(key)
-            parsed.append((account, month, amount))
+            reason = raw.get("reason")
+            if reason is not None and not isinstance(reason, str):
+                errors.append(f"الصف {index}: السبب يجب أن يكون نصًا.")
+                continue
+            parsed.append((account, month, amount, (reason or "").strip()))
         if errors:
             return Response(
                 {"detail": "لم يُحفظ أي صف: " + " ".join(errors), "errors": errors},
@@ -187,6 +247,7 @@ class BudgetLineViewSet(AuditLogMixin, CompanyWideWriteMixin, CompanyScopedMixin
             )
         saved = 0
         deleted = 0
+        frozen = 0
         # ترتيب الكتابة ثابت (حساب ثم شهر) لا ترتيب الطلب: حفظان متزامنان
         # لنفس السنة بترتيبين مختلفين كانا يقفلان صفوفًا في اتجاهين متعاكسين
         # فيقتل PostgreSQL أحدهما بجمود (deadlock = خطأ 500).
@@ -200,49 +261,29 @@ class BudgetLineViewSet(AuditLogMixin, CompanyWideWriteMixin, CompanyScopedMixin
             fiscal_year = FiscalYear.objects.select_for_update().get(pk=fiscal_year.pk)
             if fiscal_year.is_closed:
                 return Response({"detail": CLOSED_YEAR_DETAIL}, status=status.HTTP_400_BAD_REQUEST)
-            for account, month, amount in parsed:
+            for account, month, amount, reason in parsed:
                 label = f"{fiscal_year.name} — {account.code} — شهر {month}"
-                if amount == 0:
-                    # المبلغ صفر يحذف سطر الشهر؛ المحذوف يُعدّ وحده ولا يدخل
-                    # في `saved` (صفر يعني «لم يُكتب سطر»): عدّاد واحد يخلط
-                    # الكتابة بالحذف يعطي المستخدم رقمًا لا يطابق ما حدث.
-                    existing = (
-                        BudgetLine.objects.select_for_update()
-                        .filter(company=company, fiscal_year=fiscal_year, account=account, month=month)
-                        .first()
-                    )
-                    if existing is None:
-                        continue
-                    removed = existing
-                    existing.delete()
-                    deleted += 1
-                    # الحذف من الشبكة تعديلٌ لموازنة معلنة كالكتابة تمامًا:
-                    # يُسجّل بالحدث نفسه ومنه يُعرف المبلغ الذي كان.
-                    log_action(
-                        user=getattr(request, "user", None),
-                        company=company,
-                        action="delete",
-                        resource_type="budget_line",
-                        object_id=removed.pk,
-                        label=label,
-                        details={
-                            "snapshot": {
-                                "fiscal_year": fiscal_year.pk,
-                                "account": account.pk,
-                                "month": month,
-                                "amount": str(_audit_amount(removed.amount)),
-                            }
-                        },
-                    )
-                    continue
-                # الحفظ من الشبكة كان يكتب الموازنة بلا أي أثر: تعديل رقم
-                # مقارنةً به يُصرف كان يختفي بلا سجل (بند ١٦٠). كل صف
-                # مكتوب يُسجّل هنا كما يسجّله مزيج الواجهة على مسار CRUD.
+                # المبلغ صفر **سطر حقيقي** يقفل الصرف على الحساب في الشهر
+                # (قرار ٢٠ ديسمبر ٢٠٢٦): «ممنوع الصرف» لا يُعبَّر عنه بحذف
+                # السطر — الحذف يعني «لا سقف». مسح سطر الموازنة يبقى بزر
+                # الحذف على شاشة السطر (DELETE)، لا بإدخال صفر في الشبكة.
                 line = (
                     BudgetLine.objects.select_for_update()
                     .filter(company=company, fiscal_year=fiscal_year, account=account, month=month)
                     .first()
                 )
+                old_amount = None if line is None else line.amount
+                if budget_revision_reason_required(company, fiscal_year, month, account, old_amount):
+                    if not reason:
+                        return Response(
+                            {
+                                "detail": (
+                                    f"الصف ({account.code} — شهر {month}): الشهر عليه تجاوز قائم، "
+                                    "فتعديل موازنته يحتاج سببًا مكتوبًا."
+                                )
+                            },
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
                 if line is None:
                     line = BudgetLine.objects.create(
                         company=company,
@@ -267,6 +308,17 @@ class BudgetLineViewSet(AuditLogMixin, CompanyWideWriteMixin, CompanyScopedMixin
                             }
                         },
                     )
+                    record_budget_revision(
+                        company=company,
+                        fiscal_year=fiscal_year,
+                        account=account,
+                        month=month,
+                        old_amount=None,
+                        new_amount=amount,
+                        reason=reason,
+                        user=getattr(request, "user", None),
+                        source="grid",
+                    )
                 elif line.amount != amount:
                     before = str(_audit_amount(line.amount))
                     line.amount = amount
@@ -284,8 +336,23 @@ class BudgetLineViewSet(AuditLogMixin, CompanyWideWriteMixin, CompanyScopedMixin
                             ]
                         },
                     )
+                    record_budget_revision(
+                        company=company,
+                        fiscal_year=fiscal_year,
+                        account=account,
+                        month=month,
+                        old_amount=old_amount,
+                        new_amount=amount,
+                        reason=reason,
+                        user=getattr(request, "user", None),
+                        source="grid",
+                    )
+                if amount == 0:
+                    frozen += 1
                 saved += 1
-        return Response({"saved": saved, "deleted": deleted})
+        # `deleted` يبقى في الرد بصفر: الشبكة لا تحذف سطرًا بإدخال صفر
+        # (صفر = تجميد). حذف السطر من شاشة السطر (DELETE) وحدها تحذفه.
+        return Response({"saved": saved, "deleted": deleted, "frozen": frozen})
 
 
 class BudgetReportView(APIView):

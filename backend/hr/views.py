@@ -1392,12 +1392,7 @@ class EmployeeLoanViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, CompanyScope
         treasury_account_id = request.data.get("treasury_account")
         if not treasury_account_id:
             raise DRFValidationError("treasury_account مطلوب.")
-        from treasury.models import TreasuryAccount
-
-        try:
-            treasury_account = TreasuryAccount.objects.get(pk=treasury_account_id)
-        except (TreasuryAccount.DoesNotExist, TypeError, ValueError):
-            raise DRFValidationError("حساب الخزينة غير موجود.") from None
+        treasury_account = _scoped_treasury_account(self.get_company(), treasury_account_id)
         txn, installments = disburse_loan(
             loan,
             treasury_account,
@@ -2222,7 +2217,8 @@ class TaxSettingsView(APIView):
                     {"detail": "هذا إصدار عام مشترك بين الشركات؛ لا يُعدَّل من شاشة الشركة. أضف إصدارًا خاصًا بشركتك."},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
-            return Response({"detail": "الإصدار يخص شركة أخرى."}, status=status.HTTP_403_FORBIDDEN)
+            # 404 لا 403: «يخص شركة أخرى» يكشف وجود الإصدار لمن لا يملكه.
+            return Response({"detail": "الإصدار غير موجود."}, status=status.HTTP_404_NOT_FOUND)
         used = self._used_periods(company, version)
         if used:
             return Response(
@@ -2608,12 +2604,7 @@ class PayrollLiabilitySettlementViewSet(HrAuditMixin, BranchScopedMixin, Company
         cycle_id = request.data.get("cycle")
         if not treasury_account_id or amount is None or not settlement_date:
             raise DRFValidationError("treasury_account و amount و settlement_date مطلوبة.")
-        from treasury.models import TreasuryAccount
-
-        try:
-            treasury_account = TreasuryAccount.objects.get(pk=treasury_account_id)
-        except (TreasuryAccount.DoesNotExist, TypeError, ValueError):
-            raise DRFValidationError("حساب الخزينة غير موجود.") from None
+        treasury_account = _scoped_treasury_account(company, treasury_account_id)
         cycle = None
         if cycle_id:
             try:
@@ -2856,18 +2847,28 @@ _HR_CRUD_PERMISSIONS = {
 }
 
 
+def _scoped_treasury_account(company, account_id):
+    """حساب الخزينة داخل شركة الطلب فقط، وحساب شركة أخرى «غير موجود».
+
+    الرسالة الموحّدة مقصودة: «حساب الخزينة غير موجود» بدل «لا يتبع شركتك»،
+    وإلا صار فرق الردّين دليلًا على وجود الحساب في شركة أخرى.
+    """
+    from treasury.models import TreasuryAccount
+
+    qs = TreasuryAccount.objects.all() if company is None else TreasuryAccount.objects.filter(company=company)
+    try:
+        return qs.get(pk=account_id)
+    except (TreasuryAccount.DoesNotExist, TypeError, ValueError):
+        raise DRFValidationError("حساب الخزينة غير موجود.") from None
+
+
 def _treasury_account_from(request, required=True):
     account_id = request.data.get("treasury_account")
     if not account_id:
         if required:
             raise DRFValidationError("treasury_account مطلوب.")
         return None
-    from treasury.models import TreasuryAccount
-
-    try:
-        return TreasuryAccount.objects.get(pk=account_id)
-    except (TreasuryAccount.DoesNotExist, TypeError, ValueError):
-        raise DRFValidationError("حساب الخزينة غير موجود.") from None
+    return _scoped_treasury_account(company_from_request(request), account_id)
 
 
 class RecruitmentRequestViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):

@@ -404,7 +404,10 @@ class JournalEntryViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanyScoped
                 entry,
                 created_by=request.user,
                 confirm_negative_treasury=request.data.get("confirm_negative_treasury"),
-                confirm_budget_overrun=request.data.get("confirm_budget_overrun"),
+                # تأكيد تجاوز الموازنة لا يُمرَّر من الجسم مباشرة: الوسيط
+                # يلتقطه من الترويسة/الجسم ويضعه في سياق الطلب، فيُفحص
+                # معه شرط الصلاحية `budgets:override` (بند ١٦٥).
+                confirm_budget_overrun=None,
             )
         except (ValueError, ChartOfAccount.DoesNotExist, CostCenter.DoesNotExist) as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)

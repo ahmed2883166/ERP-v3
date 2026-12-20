@@ -217,6 +217,36 @@ class BudgetOverrunConfirmationRequired(Exception):
         return (self.__class__, (self.warnings,))
 
 
+class BudgetOverrunConfirmationForbidden(Exception):
+    """تأكيد تجاوز الموازنة بلا صلاحية `budgets:override` (بند ١٦٥).
+
+    التأكيد فعل صلاحية لا مجرد علم في الطلب: المستخدم يرى التحذير ثم يؤكده
+    — لكن من لا يملك `budgets:override` لا يتخطى سقف الموازنة بإرسال
+    `confirm_budget_overrun=true` أو الترويسة. التحذير للمستخدم، والتخطي
+    لصلاحية (نفس مبدأ اعتماد المستندات).
+    """
+
+    code = "budget_overrun_confirmation_forbidden"
+
+    def __init__(self, warnings):
+        self.warnings = warnings
+        super().__init__("تخطي تحذير تجاوز الموازنة يحتاج صلاحية «تجاوز الموازنة» — اطلبها من مدير الشركة.")
+
+
+def _budget_confirm_authorized(company, user) -> bool:
+    """هل يملك المستخدم صلاحية تخطي تحذير تجاوز الموازنة؟
+
+    المشرف العام يملك كل شيء (نفس قاعدة `user_has_permission`)، وبلا
+    مستخدم (مسار نظامي) لا صلاحية تُفحص — فيُرفض التأكيد القادم من طلب
+    بلا فاعل معروف.
+    """
+    from permissions.services import user_has_permission
+
+    if user is None or not getattr(user, "pk", None):
+        return False
+    return user_has_permission(user, company, "budgets", "override")
+
+
 def effective_journal_lines(company=None):
     """سطور القيود الداخلة في الأرصدة (مرحّلة + معكوسة)."""
     qs = JournalLine.objects.filter(entry__status__in=EFFECTIVE_STATUSES)
@@ -1194,6 +1224,10 @@ def post_draft_journal(
     _lock_period_month(locked.company, locked.entry_date)
     budget_warnings = _budget_overrun_warnings(locked.company, locked.entry_date, prepared)
     budget_confirmed = budget_overrun_confirmed() if confirm_budget_overrun is None else bool(confirm_budget_overrun)
+    if budget_warnings and budget_confirmed and confirm_budget_overrun is None:
+        # التأكيد جاء من الطلب نفسه (ترويسة/جسم): صلاحية مستقلة عن الترحيل.
+        if not _budget_confirm_authorized(locked.company, created_by):
+            raise BudgetOverrunConfirmationForbidden(budget_warnings)
     if budget_warnings and not budget_confirmed:
         raise BudgetOverrunConfirmationRequired(budget_warnings)
     locked.number = next_number(locked.company, "journal_counter", "JE")
@@ -1547,6 +1581,10 @@ def post_journal(
         budget_confirmed = (
             budget_overrun_confirmed() if confirm_budget_overrun is None else bool(confirm_budget_overrun)
         )
+        if budget_warnings and budget_confirmed and confirm_budget_overrun is None:
+            # التأكيد من الطلب نفسه يحتاج `budgets:override` (بند ١٦٥).
+            if not _budget_confirm_authorized(company, created_by):
+                raise BudgetOverrunConfirmationForbidden(budget_warnings)
         if budget_warnings and not budget_confirmed:
             raise BudgetOverrunConfirmationRequired(budget_warnings)
 

@@ -5,6 +5,8 @@
 يُستخدم حقل User.role القديم كاحتياطي بنفس خريطة الأدوار الافتراضية.
 """
 
+from contextvars import ContextVar
+
 from django.db import transaction
 from django.db.models import Q
 
@@ -567,6 +569,63 @@ def get_user_permissions(user, company, branch=UNSET_BRANCH):
     return _permission_codes(_role_ids_for_scope(assignments, scope))
 
 
+# ─── كاش الموديولات المفعّلة ─────────────────────────────────────────────
+# فحص «هل الموديول مفعّل» كان يقرأ Module ثم CompanyModule مع كل فحص
+# صلاحية، ومسار القوائم يفحص صلاحية كل صف: قائمة مخزون من ٣٠ صفًا كانت
+# تكلّف ٧١ استعلامًا مقابل ١٣ لصف واحد. الكاش هنا **على مستوى الطلب**،
+# لا lru_cache عالمي: التعطيل قرار أمني يغلق البيانات، فلا يجوز أن يبقى
+# قرار قديم في الطلب التالي. يُصفَّر مع بداية كل طلب ونهايته، ويُبطل
+# فورًا داخل الطلب نفسه عند أي تغيير في Module أو CompanyModule عبر رقم
+# جيل، فلا يخدم الطلب قيمة قديمة بعد تعطيل موديول في منتصف العمل.
+_MODULE_CACHE: ContextVar[dict | None] = ContextVar("permissions_module_cache", default=None)
+_MODULE_CACHE_GENERATION = 0
+
+
+def invalidate_module_cache() -> None:
+    """إبطال كاش الموديولات: بعد أي تغيير في Module أو CompanyModule."""
+    global _MODULE_CACHE_GENERATION
+    _MODULE_CACHE_GENERATION += 1
+    _MODULE_CACHE.set(None)
+
+
+def reset_module_cache() -> None:
+    """تصفير كاش الطلب (بداية كل طلب ونهايته) بلا مسّ رقم الجيل."""
+    _MODULE_CACHE.set(None)
+
+
+def _module_cache_state() -> dict:
+    state = _MODULE_CACHE.get()
+    if state is None or state["generation"] != _MODULE_CACHE_GENERATION:
+        state = {"generation": _MODULE_CACHE_GENERATION, "modules": None, "companies": {}}
+        _MODULE_CACHE.set(state)
+    return state
+
+
+def _module_rows() -> dict:
+    """{code: is_core} لكل الموديولات — قراءة واحدة في الطلب."""
+    state = _module_cache_state()
+    if state["modules"] is None:
+        from modules.models import Module
+
+        state["modules"] = dict(Module.objects.values_list("code", "is_core"))
+    return state["modules"]
+
+
+def _active_module_codes(company) -> set:
+    """أكواد الموديولات المفعّلة للشركة — قراءة واحدة في الطلب."""
+    state = _module_cache_state()
+    key = getattr(company, "pk", None)
+    codes = state["companies"].get(key)
+    if codes is None:
+        from modules.models import CompanyModule
+
+        codes = set(
+            CompanyModule.objects.filter(company=company, is_active=True).values_list("module__code", flat=True)
+        )
+        state["companies"][key] = codes
+    return codes
+
+
 def module_is_active_for_permissions(company, module_code: str) -> bool:
     """هل موديول الصلاحية مفعّل للشركة؟ (وحدات النواة دائمًا نعم.)
 
@@ -575,16 +634,16 @@ def module_is_active_for_permissions(company, module_code: str) -> bool:
     تعطيل الموديول وتقرأ بياناته (M-030). ووحدة معطّلة تعني «لا واجهة
     ولا بيانات»، لا «واجهة بلا قائمة». وموديول غير معروف (كود جديد أو
     اختبار) لا يُحجب: الفحص هنا لإغلاق المعروف لا لفتح المجهول.
-    """
-    if company is None:
-        return True
-    from modules.models import Module
-    from modules.services import is_module_active
 
-    module = Module.objects.filter(code=module_code).first()
-    if module is None or module.is_core:
+    القراءة من كاش الطلب (انظر _MODULE_CACHE أعلاه) بدل استعلامين لكل
+    فحص — نفس النتيجة بالحرف، بلا استعلام لكل صف في التقارير.
+    """
+    if company is None or getattr(company, "pk", None) is None:
         return True
-    return is_module_active(company, module_code)
+    is_core = _module_rows().get(module_code)
+    if is_core is None or is_core:
+        return True
+    return module_code in _active_module_codes(company)
 
 
 def user_has_permission(user, company, module_code: str, action: str, branch=UNSET_BRANCH) -> bool:

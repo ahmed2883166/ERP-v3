@@ -622,6 +622,8 @@ class SubcontractorCertificateViewSet(_ProjectDocumentBranchMixin, CompanyScoped
             notes=serializer.validated_data.get("notes", ""),
             user=self.request.user,
             branch_scope=write_branch_from_request(self.request),
+            tax_rate=serializer.validated_data.get("tax_rate", 0),
+            withholding_rate=serializer.validated_data.get("withholding_rate", 0),
         )
         serializer.instance = certificate
 
@@ -644,6 +646,7 @@ class SubcontractorCertificateViewSet(_ProjectDocumentBranchMixin, CompanyScoped
             branch_scope=write_branch_from_request(request),
         )
         return Response(self.get_serializer(certificate).data)
+
 
 
 class ProgressBillingViewSet(

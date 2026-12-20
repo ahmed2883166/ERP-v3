@@ -12,6 +12,7 @@ from django.db.models import F, Q, Sum
 
 from accounting.models import ChartOfAccount
 from accounting.services import (
+    linked_account,
     _check_period_open,
     account_in_tree,
     get_or_create_account,
@@ -428,7 +429,17 @@ def subcontractor_outstanding(company, contract: SubcontractorContract) -> Decim
     details=certificate_created,
 )
 def create_subcontractor_certificate(
-    *, company, contract, certificate_date, amount, notes="", user=None, branch_scope=None, lines=None
+    *,
+    company,
+    contract,
+    certificate_date,
+    amount,
+    notes="",
+    user=None,
+    branch_scope=None,
+    lines=None,
+    tax_rate=Decimal("0"),
+    withholding_rate=Decimal("0"),
 ) -> SubcontractorCertificate:
     """إنشاء مسودة شهادة أعمال — الاعتماد هو ما يرحّل قيد الاستحقاق.
 
@@ -461,12 +472,19 @@ def create_subcontractor_certificate(
         raise ValueError("قيمة الشهادة يجب أن تكون أكبر من صفر.")
     # شهادة بتاريخ مستقبل تُرحّل تكلفة مشروع لم تُنفَّذ بعد (M-021).
     certificate_date = assert_not_future(certificate_date, label="تاريخ شهادة مقاول الباطن", today=clock_today())
+    for label, rate in (("ضريبة القيمة المضافة", tax_rate), ("الخصم من المنبع", withholding_rate)):
+        if rate is None:
+            rate = Decimal("0")
+        if rate < 0 or rate > 100:
+            raise ValueError(f"نسبة {label} يجب أن تكون بين 0 و 100.")
     certificate = SubcontractorCertificate.objects.create(
         company=company,
         contract=contract,
         certificate_date=certificate_date,
         amount=amount,
         notes=notes,
+        tax_rate=tax_rate or Decimal("0"),
+        withholding_rate=withholding_rate or Decimal("0"),
         created_by=user,
     )
     for line in lines or []:
@@ -574,17 +592,48 @@ def approve_subcontractor_certificate(
         exclude_pk=certificate.pk,
     )
     _assign_number_shared(certificate, "subcontractor_certificate_counter", "SCT")
+    # ضريبة القيمة المضافة على المدخلات والخصم من المنبع (بند ٧٠): بلا
+    # ضريبة يُقيَّد مستحق المقاول ناقصًا بمقدار الضريبة، وبلا خصم منبع
+    # يُقيَّد مستحقًا كاملًا فيُنقص إقرار الخصم من المنبع. النسبتان
+    # اختياريتان: صفر = السلوك القديم حرفيًا (شهادات قائمة لا تتغير).
+    tax_rate = certificate.tax_rate or Decimal("0")
+    withholding_rate = certificate.withholding_rate or Decimal("0")
+    if tax_rate < 0 or tax_rate > 100:
+        raise ValueError("نسبة ضريبة القيمة المضافة يجب أن تكون بين 0 و 100.")
+    if withholding_rate < 0 or withholding_rate > 100:
+        raise ValueError("نسبة الخصم من المنبع يجب أن تكون بين 0 و 100.")
+    vat = _money(certificate.amount * tax_rate / Decimal("100"))
+    withholding = _money(certificate.amount * withholding_rate / Decimal("100"))
+    if retention + withholding > certificate.amount:
+        raise ValueError(
+            f"المحجوز ({retention}) والخصم من المنبع ({withholding}) يتجاوزان قيمة الشهادة "
+            f"({certificate.amount}) — لا يبقى مستحق للمقاول."
+        )
     accounts = _accounts(certificate.company)
     lines = [
         {"account": accounts["project_cost"], "debit": certificate.amount, "credit": Decimal("0")},
         {
             "account": accounts["payable"],
             "debit": Decimal("0"),
-            "credit": _money(certificate.amount - retention),
+            "credit": _money(certificate.amount - retention - withholding + vat),
         },
     ]
     if retention > 0:
         lines.append({"account": accounts["retention_payable"], "debit": Decimal("0"), "credit": retention})
+    if vat > 0:
+        # لا كود حساب محفور: الحساب من ربط الحسابات المحاسبية للشركة،
+        # وغياب الربط يوقف الترحيل برسالة تسمّي الربط الناقص.
+        lines.append(
+            {"account": linked_account(certificate.company, "input_vat_account"), "debit": vat, "credit": Decimal("0")}
+        )
+    if withholding > 0:
+        lines.append(
+            {
+                "account": linked_account(certificate.company, "withholding_tax_account"),
+                "debit": Decimal("0"),
+                "credit": withholding,
+            }
+        )
     entry = post_journal(
         company=certificate.company,
         entry_date=certificate.certificate_date,
@@ -598,8 +647,19 @@ def approve_subcontractor_certificate(
     )
     certificate.journal_entry = entry
     certificate.retention_amount = retention
+    certificate.tax_amount = vat
+    certificate.withholding_amount = withholding
     certificate.status = SubcontractorCertificate.Status.APPROVED
-    certificate.save(update_fields=("number", "journal_entry", "retention_amount", "status"))
+    certificate.save(
+        update_fields=(
+            "number",
+            "journal_entry",
+            "retention_amount",
+            "tax_amount",
+            "withholding_amount",
+            "status",
+        )
+    )
     return certificate
 
 

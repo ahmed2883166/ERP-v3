@@ -635,12 +635,24 @@ class SubcontractorCertificateSerializer(
             "number",
             "certificate_date",
             "amount",
+            "tax_rate",
+            "withholding_rate",
+            "tax_amount",
+            "withholding_amount",
             "retention_amount",
             "notes",
             "status",
             "journal_entry",
         ]
-        read_only_fields = ["company", "number", "status", "journal_entry", "retention_amount"]
+        read_only_fields = [
+            "company",
+            "number",
+            "status",
+            "journal_entry",
+            "tax_amount",
+            "withholding_amount",
+            "retention_amount",
+        ]
 
 
 class BillingLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):

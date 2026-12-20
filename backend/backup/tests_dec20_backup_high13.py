@@ -62,5 +62,11 @@ class RestoreSessionInvalidationTests(TransactionTestCase):
         self.assertLess(swap_at, invalidate_at, "الإبطال قبل التبديل — يحذف جلسات القاعدة القديمة فقط")
 
     def test_user_is_told_about_the_logout(self):
+        """إبلاغ لا تحذير: مفتاح مستقل في التقرير، وليس داخل warnings."""
         source = inspect.getsource(services._perform_restore_plain)
-        self.assertIn("أُبطلت كل جلسات الدخول", source, "الاستعادة لا تُبلّغ المستخدم بإعادة الدخول")
+        self.assertIn('"sessions_invalidated": cleared', source, "التقرير لا يحمل نتيجة إبطال الجلسات")
+
+    def test_failed_invalidation_becomes_a_visible_warning(self):
+        """فشل الإبطال = جلسات قديمة قد تكون صالحة: يقولها صراحةً."""
+        source = inspect.getsource(services._perform_restore_plain)
+        self.assertIn("تعذّر إبطال جلسات الدخول", source)

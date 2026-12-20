@@ -272,10 +272,15 @@ class ActivityScenarioBase(TestCase):
         cogs="0",
         project_costs="0",
         other_expenses="0",
+        confirm_no_payroll_months=None,
     ):
         fiscal_year = FiscalYear.objects.get(company=ctx.company, name=str(YEAR))
-        self.assertEqual(pre_close_check(ctx.company, fiscal_year), [])
-        closed_year, closing_entry = close_fiscal_year(ctx.company, fiscal_year, user=ctx.admin)
+        self.assertEqual(
+            pre_close_check(ctx.company, fiscal_year, confirmed_no_payroll_months=confirm_no_payroll_months), []
+        )
+        closed_year, closing_entry = close_fiscal_year(
+            ctx.company, fiscal_year, user=ctx.admin, confirm_no_payroll_months=confirm_no_payroll_months
+        )
         self.assertTrue(closed_year.is_closed)
         self.assertIsNotNone(closing_entry)
 
@@ -807,20 +812,39 @@ class HrPayrollScenarioTests(ActivityScenarioBase):
         self.assert_money(self.gl(ctx.company, "2110"), "-9381.46")
         self.assert_money(self.gl(ctx.company, "2210"), "-9936.50")
         self.assert_cash_matches_gl(ctx, "153055.46")
+        # سيناريو مرتبات: مخصص الإجازات يُرحَّل فعلاً قبل الإقفال — تأكيد
+        # تجاوزه هنا كان هيخفي 42 ألف من قائمة الدخل في التست نفسه.
+        provision = self.post_ok(ctx, "/api/hr/employees/leave-provision/", {"as_of": f"{YEAR}-12-31"}, status=200)
+        self.assertIsNotNone(provision["entry_id"])
+        provision_entry = JournalEntry.objects.get(pk=provision["entry_id"])
+        # المبلغ من القيد نفسه لا رقم مكتوب بالإيد: مجموع مدين مصروف الإجازات
+        # (6200) في قيد المخصص، ويُقارن بعده برصيد الحساب وبالمخصص (2120).
+        provision_amount = provision_entry.lines.filter(account__code="6200").aggregate(total=Sum("debit"))[
+            "total"
+        ] or Decimal("0")
+        self.assertGreater(provision_amount, Decimal("0"))
+        self.assert_money(self.gl(ctx.company, "6200"), Decimal("60000") + provision_amount)
+        self.assert_money(self.gl(ctx.company, "2120"), -provision_amount)
+        # الأرقام المشتقة من القيد: المصروف +42,000 والصافي −42,000 والالتزام +42,000.
+        other_expenses = Decimal("66262.50") + provision_amount
+        net = Decimal("-66262.50") - provision_amount
+        liabilities = Decimal("19317.96") + provision_amount
         self.assert_statements_before_close(
             ctx,
             revenue="0",
-            other_expenses="66262.50",
-            net="-66262.50",
+            other_expenses=other_expenses,
+            net=net,
             assets="153055.46",
-            liabilities="19317.96",
+            liabilities=liabilities,
         )
         self.close_and_assert_carry(
             ctx,
-            net="-66262.50",
+            net=net,
             assets="153055.46",
-            liabilities="19317.96",
-            other_expenses="66262.50",
+            liabilities=liabilities,
+            other_expenses=other_expenses,
+            # السيناريو مش عن المرتبات — الموظف متعيّن بلا دورة مرتبات، فالتجاوز مقصود هنا.
+            confirm_no_payroll_months=[f"{YEAR}-{m:02d}" for m in range(3, 13)],
         )
 
 
@@ -997,7 +1021,15 @@ class TransportScenarioTests(ActivityScenarioBase):
             net="700",
             assets="100700",
         )
-        self.close_and_assert_carry(ctx, net="700", assets="100700", revenue="10200", other_expenses="9500")
+        # السيناريو مش عن المرتبات — الموظف متعيّن بلا دورة مرتبات، فالتجاوز مقصود هنا.
+        self.close_and_assert_carry(
+            ctx,
+            net="700",
+            assets="100700",
+            revenue="10200",
+            other_expenses="9500",
+            confirm_no_payroll_months=[f"{YEAR}-{m:02d}" for m in range(1, 13)],
+        )
 
 
 class MedicalScenarioTests(ActivityScenarioBase):
@@ -1133,7 +1165,15 @@ class MedicalScenarioTests(ActivityScenarioBase):
             net="450",
             assets="100450",
         )
-        self.close_and_assert_carry(ctx, net="450", assets="100450", revenue="550", cogs="100")
+        # السيناريو مش عن المرتبات — الموظف متعيّن بلا دورة مرتبات، فالتجاوز مقصود هنا.
+        self.close_and_assert_carry(
+            ctx,
+            net="450",
+            assets="100450",
+            revenue="550",
+            cogs="100",
+            confirm_no_payroll_months=[f"{YEAR}-{m:02d}" for m in range(1, 13)],
+        )
 
 
 @override_settings(TEST_TODAY=datetime.date(YEAR, 12, 31))
@@ -1312,7 +1352,15 @@ class ServicesScenarioTests(ActivityScenarioBase):
             net="3790",
             assets="103790",
         )
-        self.close_and_assert_carry(ctx, net="3790", assets="103790", revenue="3940", cogs="150")
+        # السيناريو مش عن المرتبات — الموظف متعيّن بلا دورة مرتبات، فالتجاوز مقصود هنا.
+        self.close_and_assert_carry(
+            ctx,
+            net="3790",
+            assets="103790",
+            revenue="3940",
+            cogs="150",
+            confirm_no_payroll_months=[f"{YEAR}-{m:02d}" for m in range(1, 13)],
+        )
 
 
 class GeneralClosingScenarioTests(ActivityScenarioBase):

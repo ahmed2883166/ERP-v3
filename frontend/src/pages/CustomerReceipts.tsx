@@ -22,6 +22,13 @@ import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
 import { RowActions } from "../components/RowActions";
 
+/** مفتاح عدم تكرار لإيصال العميل (ضغطتان/إعادة إرسال = إيصال واحد). */
+function newReceiptKey(): string {
+  const cryptoObj = globalThis.crypto as Crypto | undefined;
+  if (cryptoObj?.randomUUID) return cryptoObj.randomUUID();
+  return `rcpt-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 export default function CustomerReceiptsPage() {
   const [historyDoc, setHistoryDoc] = useState<{ id: number; number?: string | null; display_number?: string | null } | null>(null);
   const { user } = useAuth();
@@ -36,6 +43,10 @@ export default function CustomerReceiptsPage() {
 
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  // مفتاح الإيصال: يُولَّد مع بدء نموذج جديد، ويثبت على إعادة الإرسال/الخطأ،
+  // ويتبدّل بعد نجاح الحفظ فقط — فدبل-كليك أو retry شبكة لا ينشئ إيصالين
+  // ولا سلفتين ولا حركتي خزينة.
+  const [receiptKey, setReceiptKey] = useState(() => newReceiptKey());
   const [customer, setCustomer] = useState("");
   const [branch, setBranch] = useDefaultBranch();
   const [treasuryAccount, setTreasuryAccount] = useState("");
@@ -146,7 +157,10 @@ export default function CustomerReceiptsPage() {
           : undefined,
         // المستخدم وزّع بنفسه: الباقي على الحساب لا FIFO على فواتير لم يخترها.
         manual_allocations: hasAllocations,
+        idempotency_key: receiptKey,
       });
+      // إيصال جديد بعد النجاح: مفتاح جديد، فلا يُعاد استخدام مفتاح إيصال محفوظ.
+      setReceiptKey(newReceiptKey());
       setAmount("");
       setNotes("");
       setAllocations({});

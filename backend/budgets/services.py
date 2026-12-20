@@ -122,13 +122,26 @@ def budget_vs_actual(company, fiscal_year, up_to_month=None, branch=None) -> dic
         from django.db.models import Q
 
         actual_qs = actual_qs.filter(Q(entry__branch=branch) | Q(entry__branch__isnull=True))
+    period_qs = actual_qs.filter(entry__entry_date__gte=fiscal_year.start_date, entry__entry_date__lte=end)
     actual_rows = {
         row["account__code"]: row
         for row in (
-            actual_qs.filter(entry__entry_date__gte=fiscal_year.start_date, entry__entry_date__lte=end)
+            period_qs
             # قيود الإقفال تصفّر الإيراد/المصروف إلى حقوق الملكية؛
             # إدخالها في الفعلي يلغي أداء السنة، فتُستبعد (وعكسها يرث نوعها).
             .exclude(entry__source_type="closing")
+            .values("account__code", "account__name_ar", "account__kind")
+            .annotate(debit=Sum("debit"), credit=Sum("credit"))
+        )
+    }
+    # حساب الأداء (مصروف/إيراد) يقاس بحركة السنة لا برصيده الافتتاحي: قيد
+    # افتتاحي على حساب مصروف/إيراد ليس أداءً، وإدخاله يفسد المقارنة (موازنة
+    # ٥٠٠٬٠٠٠ وافتتاحي ٢٬٠٠٠٬٠٠٠ يظهر تجاوزًا وهميًا). أما حساب الميزانية
+    # (أصل/خصم/حقوق) فسقفه رصيد مستهدف، والافتتاحي جزء من ذلك الرصيد فيبقى.
+    movement_rows = {
+        row["account__code"]: row
+        for row in (
+            period_qs.exclude(entry__source_type__in=("closing", "opening"))
             .values("account__code", "account__name_ar", "account__kind")
             .annotate(debit=Sum("debit"), credit=Sum("credit"))
         )
@@ -141,7 +154,7 @@ def budget_vs_actual(company, fiscal_year, up_to_month=None, branch=None) -> dic
         code = row["account__code"]
         budgeted_codes.add(code)
         budget = _to_cents(row["amount"] or Decimal("0"))
-        actual_row = actual_rows.get(code)
+        actual_row = (movement_rows if row["account__kind"] in ("expense", "revenue") else actual_rows).get(code)
         actual = (
             _natural_net(actual_row["account__kind"], actual_row["debit"], actual_row["credit"])
             if actual_row
@@ -153,10 +166,10 @@ def budget_vs_actual(company, fiscal_year, up_to_month=None, branch=None) -> dic
     # (has_budget = False) حتى لا يخفّض إجمالي الفعلي نفقات أو إيرادات
     # حقيقية. حسابات الميزانية (أصل/خصم/حقوق ملكية) لا تُدخَل بلا موازنة:
     # حركتها مركز مالي لا أداء، وحضورها بلا سطر موازنة ضجيج لا تقرير.
-    for code in sorted(actual_rows):
+    for code in sorted(movement_rows):
         if code in budgeted_codes:
             continue
-        row = actual_rows[code]
+        row = movement_rows[code]
         if row["account__kind"] not in ("expense", "revenue"):
             continue
         actual = _natural_net(row["account__kind"], row["debit"], row["credit"])

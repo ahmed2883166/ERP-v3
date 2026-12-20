@@ -345,6 +345,7 @@ class SubcontractorCertificate(NumberedDocumentMixin, models.Model):
     class Status(models.TextChoices):
         DRAFT = "DRAFT", "مسودة"
         APPROVED = "APPROVED", "معتمَدة"
+        REVERSED = "REVERSED", "معكوسة"
 
     company = models.ForeignKey(
         "core.Company",

@@ -664,6 +664,66 @@ def approve_subcontractor_certificate(
 
 
 @transaction.atomic
+def reverse_subcontractor_certificate(
+    certificate_id, *, company, actor=None, branch_scope=None
+) -> SubcontractorCertificate:
+    """عكس شهادة أعمال معتمَدة: قيد عكسي يلغي استحقاق 6300/2000/2300
+    (وضريبة المدخلات والخصم من المنبع إن وُجدا)، والمستند يصبح REVERSED
+    فلا يُحتسب في تكلفة العقد ولا في المحجوز ولا في الكميات المعتمدة.
+
+    بلا هذا العكس كانت الشهادة المعتمَدة نهائية: خطأ في المبلغ أو في العقد
+    يترك تكلفة مشروع وذمة ومحجوزًا إلى الأبد وبلا مستند يصحّحها.
+    """
+    certificate = (
+        SubcontractorCertificate.objects.select_for_update()
+        .select_related("contract__project", "company")
+        .get(pk=certificate_id, company=company)
+    )
+    _require_branch_scope(certificate.contract.project.branch, branch_scope, "عكس شهادة أعمال")
+    if certificate.status != SubcontractorCertificate.Status.APPROVED:
+        raise ValueError("لا توجد شهادة معتمَدة لعكسها.")
+    if certificate.journal_entry is None:
+        raise ValueError("الشهادة بلا قيد استحقاق مرحّل — راجع المستند.")
+    # قفل صف العقد: العكس يغيّر المحجوز المتاح وصافي المستحق، فلا يتزامن
+    # مع اعتماد شهادة أخرى أو دفع على العقد نفسه.
+    SubcontractorContract.objects.select_for_update().filter(pk=certificate.contract_id).first()
+    posted_payments = SubcontractorPayment.objects.filter(
+        certificate=certificate, status=SubcontractorPayment.Status.POSTED
+    ).exists()
+    if posted_payments:
+        raise ValueError(
+            f"على الشهادة {document_label(certificate)} دفعات مرحّلة — اعكس الدفعات أولًا ثم اعكس الشهادة."
+        )
+    # المحجوز مجمَّع على العقد: عكس الشهادة يزيل محجوزها، فلا يجوز أن يصبح
+    # المتاح سالبًا (محجوز صُرف بالفعل على حساب شهادة أخرى أو هذه).
+    remaining = _money(subcontractor_retention_held(certificate.contract) - (certificate.retention_amount or 0))
+    if remaining < 0:
+        raise ValueError(
+            f"عكس الشهادة يجعل محجوز الضمان للعقد سالبًا ({remaining}) — "
+            "راجع مستندات صرف المحجوز واعكس الصرف اللازم أولًا."
+        )
+    # تاريخ العكس = يوم العكس الفعلي (لا تاريخ الشهادة، ولا يوم يناسب
+    # السيستم): نمرّره صريحًا لأن reverse_journal بلا تاريخ صريح ينقل
+    # العكس بصمت إلى أول يوم مفتوح (سلوك مقصود لمسار الفواتير — بند ١٤)،
+    # وعكس الشهادة يجب أن يقع يوم العكس أو يُرفض، لا أن يظهر في شهر آخر.
+    reversal_date = max(clock_today(), certificate.certificate_date)
+    reverse_journal(certificate.journal_entry, created_by=actor, entry_date=reversal_date)
+    certificate.status = SubcontractorCertificate.Status.REVERSED
+    certificate.save(update_fields=("status",))
+    log_action(
+        user=actor,
+        company=company,
+        action="reverse",
+        resource_type="subcontractor_certificate",
+        object_id=certificate.pk,
+        branch=certificate.contract.project.branch,
+        label=certificate.display_number,
+        details={"amount": str(certificate.amount), "retention": str(certificate.retention_amount)},
+    )
+    return certificate
+
+
+@transaction.atomic
 @audited(
     action="create",
     resource_type="subcontractor_payment",

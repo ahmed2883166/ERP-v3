@@ -93,6 +93,8 @@ from .services import (
     issue_driver_custody,
     issue_owner_advance,
     logistics_reports,
+    post_legacy_savings_reclassification,
+    preview_legacy_savings_reclassification,
     shipper_collections_report,
     reject_claim,
     release_insurance,
@@ -1024,6 +1026,8 @@ class InsuranceReleaseViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mo
         "create": POST,
         "post_document": POST,
         "reverse": REVERSE,
+        "legacy_savings_preview": READ,
+        "legacy_savings_reclassify": POST,
     }
 
     def get_queryset(self):
@@ -1093,6 +1097,48 @@ class InsuranceReleaseViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mo
     def reverse(self, request, pk=None):
         release = reverse_insurance_release(self.get_object().pk, company=self.get_company(), actor=request.user)
         return Response(self.get_serializer(release).data)
+
+    @action(detail=False, methods=["get"], url_path="legacy-savings/preview")
+    @_err
+    def legacy_savings_preview(self, request):
+        """بند ٦٥: معاينة إعادة تصنيف ادخار ما قبل فصل ٢٣٢٠/٢٣٢١ — بلا ترحيل."""
+        company = self.get_company()
+        owner = None
+        owner_id = request.query_params.get("owner")
+        if owner_id:
+            from partners.models import Supplier
+
+            owner = Supplier.objects.filter(pk=owner_id, company=company).first()
+            if owner is None:
+                raise DRFValidationError({"owner": "صاحب العربية غير موجود في هذه الشركة."})
+        as_of = _date(request.query_params.get("as_of"), "as_of")
+        return Response(preview_legacy_savings_reclassification(company, owner=owner, as_of=as_of))
+
+    @action(detail=False, methods=["post"], url_path="legacy-savings/reclassify")
+    @_err
+    def legacy_savings_reclassify(self, request):
+        """بند ٦٥: ترحيل قيد إعادة التصنيف بعد تأكيد صريح، بالمبلغ المعروض."""
+        company = self.get_company()
+        row = request.data.get("row") or {}
+        if not isinstance(row, dict) or not row.get("owner_id"):
+            raise DRFValidationError(
+                {"row": "أرسل صف المعاينة كما هو (فيه owner_id والمبلغ والاتجاه) — الترحيل لا يعيد حساب المبلغ."}
+            )
+        confirmed = request.data.get("confirmed") is True
+        entry = post_legacy_savings_reclassification(
+            company,
+            row=row,
+            actor=request.user,
+            entry_date=_date(request.data.get("entry_date"), "entry_date"),
+            confirmed=confirmed,
+        )
+        amount = "0"
+        if entry.lines.exists():
+            amount = str(entry.lines.first().debit)
+        return Response(
+            {"journal_entry_id": entry.pk, "entry_date": str(entry.entry_date), "amount": amount},
+            status=status.HTTP_201_CREATED,
+        )
 
 
 class TripExpenseViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):

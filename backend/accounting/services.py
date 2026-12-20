@@ -614,6 +614,8 @@ ACCOUNT_SETTING_LABELS = {
     "realized_fx_gain_account": "أرباح فروق عملة محققة",
     "realized_fx_loss_account": "خسائر فروق عملة محققة",
     "bank_income_account": "إيرادات/فروق بنكية",
+    "input_vat_account": "ضريبة القيمة المضافة على المدخلات",
+    "withholding_tax_account": "الخصم من المنبع",
 }
 
 

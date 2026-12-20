@@ -484,6 +484,22 @@ class AccountingSettings(models.Model):
         verbose_name="حساب المصروفات المستحقة",
         related_name="settings_accrued_expense",
     )
+    input_vat_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب ضريبة القيمة المضافة على المدخلات",
+        related_name="settings_input_vat",
+    )
+    withholding_tax_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب الخصم من المنبع",
+        related_name="settings_withholding_tax",
+    )
     trip_expense_account = models.ForeignKey(
         ChartOfAccount,
         on_delete=models.PROTECT,

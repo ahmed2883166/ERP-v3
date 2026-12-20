@@ -361,6 +361,16 @@ class SubcontractorCertificate(NumberedDocumentMixin, models.Model):
     number = models.CharField("رقم الشهادة", max_length=64, blank=True, default="")
     certificate_date = models.DateField("تاريخ الشهادة")
     amount = models.DecimalField("قيمة الأعمال المعتمَدة", **MONEY)
+    # ضريبة القيمة المضافة والخصم من المنبع على شهادة مقاول الباطن.
+    # صفر افتراضيًا = السلوك القديم بالحرف (شهادات قائمة بلا ضريبة ولا خصم).
+    tax_rate = models.DecimalField(
+        "نسبة ضريبة القيمة المضافة %", max_digits=7, decimal_places=4, default=Decimal("0")
+    )
+    withholding_rate = models.DecimalField(
+        "نسبة الخصم من المنبع %", max_digits=7, decimal_places=4, default=Decimal("0")
+    )
+    tax_amount = models.DecimalField("ضريبة القيمة المضافة", **MONEY, default=Decimal("0"))
+    withholding_amount = models.DecimalField("المخصوم من المنبع", **MONEY, default=Decimal("0"))
     retention_amount = models.DecimalField("محجوز الضمان المحتجَز", **MONEY, default=Decimal("0"))
     notes = models.TextField("ملاحظات", blank=True)
     status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.DRAFT)

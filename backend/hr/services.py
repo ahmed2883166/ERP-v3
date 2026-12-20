@@ -2050,6 +2050,88 @@ def _payroll_accounts(company):
     }
 
 
+def _payroll_loan_lines(results):
+    """سطور أقساط السلف الفعلية في نتائج فرع (بلا سطور العرض)."""
+    return [
+        line
+        for result in results
+        for line in result.lines.all()
+        if line.code_snapshot.startswith("LOAN-") and line.kind_snapshot == "deduction" and not line.display_only
+    ]
+
+
+def _settle_loan_installments(cycle, results):
+    """تسوية أقساط السلف عند **الترحيل** لا عند الصرف.
+
+    قيد الترحيل بيدائن 1150 فورًا (القسط اتحصّل من الأجر)، فلازم السلفة
+    تنقص في نفس اللحظة؛ تحديثها عند الصرف كان يترك فرقًا بين الدفتر
+    والشاشة (10,000 في ديسمبر). الصرف بعد كده كاش ومالوش دعوة بالسلفة.
+    """
+    loan_lines = _payroll_loan_lines(results)
+    if not loan_lines:
+        return
+    locked_installments = {
+        item.pk: item
+        for item in LoanInstallment.objects.select_for_update()
+        .select_related("loan")
+        .filter(pk__in=[line.calculation_snapshot.get("installment_id") for line in loan_lines])
+    }
+    locked_loans = {
+        loan.pk: loan
+        for loan in EmployeeLoan.objects.select_for_update().filter(
+            pk__in={item.loan_id for item in locked_installments.values()}
+        )
+    }
+    for line in loan_lines:
+        installment = locked_installments[line.calculation_snapshot.get("installment_id")]
+        remaining = money(installment.amount - installment.paid_amount)
+        if line.amount > remaining:
+            raise ValidationError("قيمة قسط السلفة المرحّل تتجاوز الرصيد المستحق.")
+        loan = locked_loans[installment.loan_id]
+        installment.loan = loan
+        if line.amount > money(loan.outstanding_balance):
+            raise ValidationError("خصم السلفة يتجاوز رصيدها المستحق؛ راجع التسوية قبل الترحيل.")
+        installment.paid_amount = money(installment.paid_amount + line.amount)
+        installment.status = (
+            LoanInstallment.Status.PAID
+            if installment.paid_amount >= installment.amount
+            else LoanInstallment.Status.PARTIAL
+        )
+        installment.paid_date = cycle.payment_date if installment.status == LoanInstallment.Status.PAID else None
+        installment.payroll_cycle = cycle
+        installment.save(update_fields=("paid_amount", "paid_date", "status", "payroll_cycle"))
+        loan.outstanding_balance = max(Decimal("0"), money(loan.outstanding_balance - line.amount))
+        if loan.outstanding_balance == 0:
+            loan.status = EmployeeLoan.Status.SETTLED
+        loan.save(update_fields=("outstanding_balance", "status"))
+
+
+def _restore_loan_installments(results):
+    """إرجاع أقساط السلف عند عكس **الترحيل** (عكس الصرف لا يمسّها)."""
+    for line in _payroll_loan_lines(results):
+        installment = (
+            LoanInstallment.objects.select_for_update()
+            .select_related("loan")
+            .get(pk=line.calculation_snapshot.get("installment_id"))
+        )
+        installment.paid_amount = money(max(Decimal("0"), installment.paid_amount - line.amount))
+        installment.status = (
+            LoanInstallment.Status.PAID
+            if installment.paid_amount >= installment.amount
+            else LoanInstallment.Status.DUE
+            if installment.paid_amount == 0
+            else LoanInstallment.Status.PARTIAL
+        )
+        installment.paid_date = None
+        installment.payroll_cycle = None
+        installment.save(update_fields=("paid_amount", "paid_date", "status", "payroll_cycle"))
+        loan = installment.loan
+        loan.outstanding_balance = money(loan.outstanding_balance + line.amount)
+        if loan.status == EmployeeLoan.Status.SETTLED:
+            loan.status = EmployeeLoan.Status.ACTIVE
+        loan.save(update_fields=("outstanding_balance", "status"))
+
+
 @transaction.atomic
 def post_payroll_cycle(cycle_id, actor=None):
     """ترحيل استحقاق دورة المرتبات: قيد لكل فرع عبر post_journal."""
@@ -2397,6 +2479,8 @@ def post_payroll_cycle(cycle_id, actor=None):
 
         branch = Branch.objects.get(pk=branch_id, company=cycle.company)
         PayrollPosting.objects.create(cycle=cycle, branch=branch, journal_entry=entry)
+        # القسط يتسوّى مع القيد الذي يعترف بخصمه، لا مع الصرف.
+        _settle_loan_installments(cycle, results)
         posted.append(
             {
                 "branch_id": branch.pk,
@@ -2513,53 +2597,6 @@ def pay_payroll_cycle(cycle_id, treasury_account_id, actor=None, branch_scope=No
         posting.save(
             update_fields=("payment_treasury_transaction", "payment_journal_entry", "payment_reversal_transaction")
         )
-        # HR-11: أقساط الفرع تُقرأ وتُقفل باستعلام واحد لكل جدول بدل
-        # استعلامين لكل سطر قسط. نفس القفل ونفس الترتيب ونفس الرسائل.
-        loan_lines = [
-            line
-            for result in results
-            for line in result.lines.all()
-            if line.code_snapshot.startswith("LOAN-") and line.kind_snapshot == "deduction" and not line.display_only
-        ]
-        locked_installments = {
-            item.pk: item
-            for item in LoanInstallment.objects.select_for_update()
-            .select_related("loan")
-            .filter(pk__in=[line.calculation_snapshot.get("installment_id") for line in loan_lines])
-        }
-        locked_loans = {
-            loan.pk: loan
-            for loan in EmployeeLoan.objects.select_for_update().filter(
-                pk__in={item.loan_id for item in locked_installments.values()}
-            )
-        }
-        for line in loan_lines:
-            installment_id = line.calculation_snapshot.get("installment_id")
-            installment = locked_installments[installment_id]
-            remaining = money(installment.amount - installment.paid_amount)
-            if line.amount > remaining:
-                raise ValidationError("قيمة قسط السلفة المرحّل تتجاوز الرصيد المستحق.")
-            loan = locked_loans[installment.loan_id]
-            installment.loan = loan
-            if line.amount > money(loan.outstanding_balance):
-                raise ValidationError("خصم السلفة يتجاوز رصيدها المستحق؛ راجع التسوية قبل الصرف.")
-            installment.paid_amount = money(installment.paid_amount + line.amount)
-            installment.status = (
-                LoanInstallment.Status.PAID
-                if installment.paid_amount >= installment.amount
-                else LoanInstallment.Status.PARTIAL
-            )
-            installment.paid_date = cycle.payment_date if installment.status == LoanInstallment.Status.PAID else None
-            installment.payroll_cycle = cycle
-            installment.save(update_fields=("paid_amount", "paid_date", "status", "payroll_cycle"))
-            loan = installment.loan
-            loan.outstanding_balance = max(
-                Decimal("0"),
-                money(loan.outstanding_balance - line.amount),
-            )
-            if loan.outstanding_balance == 0:
-                loan.status = EmployeeLoan.Status.SETTLED
-            loan.save(update_fields=("outstanding_balance", "status"))
         paid.append(
             {
                 "branch_id": posting.branch_id,
@@ -2615,34 +2652,6 @@ def reverse_payroll_payment(cycle_id, actor=None):
         )
         posting.payment_reversal_transaction = counter
         posting.save(update_fields=("payment_reversal_transaction",))
-        for result in [
-            row
-            for row in cycle.results.select_related("employee").prefetch_related("lines")
-            if (row.branch_id or row.employee.branch_id) == posting.branch_id
-        ]:
-            for line in result.lines.filter(
-                code_snapshot__startswith="LOAN-",
-                kind_snapshot="deduction",
-                display_only=False,
-            ):
-                installment_id = line.calculation_snapshot.get("installment_id")
-                installment = LoanInstallment.objects.select_for_update().select_related("loan").get(pk=installment_id)
-                installment.paid_amount = money(max(Decimal("0"), installment.paid_amount - line.amount))
-                installment.status = (
-                    LoanInstallment.Status.PAID
-                    if installment.paid_amount >= installment.amount
-                    else LoanInstallment.Status.DUE
-                    if installment.paid_amount == 0
-                    else LoanInstallment.Status.PARTIAL
-                )
-                installment.paid_date = None
-                installment.payroll_cycle = None
-                installment.save(update_fields=("paid_amount", "paid_date", "status", "payroll_cycle"))
-                loan = installment.loan
-                loan.outstanding_balance = money(loan.outstanding_balance + line.amount)
-                if loan.status == EmployeeLoan.Status.SETTLED:
-                    loan.status = EmployeeLoan.Status.ACTIVE
-                loan.save(update_fields=("outstanding_balance", "status"))
         reversed_items.append(
             {
                 "branch_id": posting.branch_id,
@@ -2697,6 +2706,10 @@ def reverse_payroll_posting(cycle_id, actor=None):
         reversal = reverse_journal(entry, created_by=actor)
         posting.is_current = False
         posting.save(update_fields=("is_current",))
+        # عكس الترحيل يرجّع أقساط السلف: القيد الذي خصمها اتلغى.
+        _restore_loan_installments(
+            cycle.results.select_related("employee").prefetch_related("lines").filter(branch_id=posting.branch_id)
+        )
         reversed_items.append(
             {
                 "branch_id": posting.branch_id,

@@ -19,6 +19,7 @@ import {
   type PriceList,
   type Product,
   type ProductBatch,
+  type ProductUnit,
   type TreasuryAccount,
   type WarehouseOption,
 } from "../api";
@@ -53,6 +54,8 @@ import { previewSalesInvoiceTotals } from "../invoiceTotals";
 
 interface DraftLine {
   product: string;
+  /** الوحدة التي أُدخل بها السطر (id) — فارغة = الوحدة الأساسية للصنف. */
+  unit: string;
   quantity: number;
   price: number;
   batch: string;
@@ -182,7 +185,7 @@ export default function InvoicesPage() {
   // مخزن الصرف: اختياري — بلا اختيار يُصرف من المخزن الافتراضي للفرع.
   const [warehouse, setWarehouse] = useState("");
   const [lines, setLines] = useState<DraftLine[]>([
-    { product: "", quantity: 1, price: 0, batch: "", serial_numbers: "" },
+    { product: "", unit: "", quantity: 1, price: 0, batch: "", serial_numbers: "" },
   ]);
 
   // رابط القائمة مع فلاتر البحث/الحالة/التاريخ — في وضع «بانتظار اعتمادي» لا يُرسَل ?status=.
@@ -206,6 +209,12 @@ export default function InvoicesPage() {
   );
   const products = useLoad<Product[]>(
     () => apiGet<Product[]>(`/retail/products/?company=${companyId}`),
+    [companyId],
+  );
+  // وحدات الأصناف: الوحدة الأساسية تُختار تلقائيًا أول ما يُختار الصنف،
+  // والبديلة (كرتونة…) تُظهر سعرها وتُحوَّل كميتها للأساس في المخزون.
+  const productUnits = useLoad<ProductUnit[]>(
+    () => apiGet<ProductUnit[]>(`/retail/product-units/?company=${companyId}`),
     [companyId],
   );
   // أرصدة الفرع لكل صنف — تحذير فوري وقت كتابة السطر بدل انتظار
@@ -370,14 +379,42 @@ export default function InvoicesPage() {
     return p ? Number(p.sale_price) : 0;
   };
 
+  // وحدات الصنف المعروضة في السطر: الأساسية ثم البديلة.
+  const unitOptionsFor = (productId: string) => {
+    const product = (products.data ?? []).find((p) => String(p.id) === productId);
+    if (!product) return [] as { id: number; name: string; factor: number }[];
+    const options: { id: number; name: string; factor: number }[] = [];
+    if (product.base_unit) {
+      options.push({ id: product.base_unit, name: product.base_unit_name ?? product.unit ?? "", factor: 1 });
+    }
+    for (const row of (productUnits.data ?? []).filter((r) => r.product === product.id && r.is_active !== false)) {
+      options.push({ id: row.unit, name: row.unit_name ?? String(row.unit), factor: Number(row.factor) });
+    }
+    return options;
+  };
+
+  // سعر الوحدة: سعرها الخاص إن حُدِّد، وإلا سعر الأساس × المعامل.
+  const priceForUnit = (productId: string, unitId: string): number | null => {
+    if (!unitId) return null;
+    const product = (products.data ?? []).find((p) => String(p.id) === productId);
+    if (!product) return null;
+    const row = (productUnits.data ?? []).find((r) => r.product === product.id && r.unit === Number(unitId));
+    if (!row) return Number(product.sale_price ?? 0);
+    if (row.sale_price != null && row.sale_price !== "") return Number(row.sale_price);
+    return Number(((Number(product.sale_price ?? 0) * Number(row.factor)) || 0).toFixed(2));
+  };
+
   const pickProduct = async (i: number, productId: string) => {
     let price = catalogPrice(productId);
     if (productId) {
       const resolved = await resolveLinePrice(productId, lines[i]?.quantity);
       if (resolved != null) price = resolved;
     }
+    // الوحدة الأساسية تُملأ أوتوماتيك مع السعر — والبديلة يغيّرها المستخدم.
+    const baseUnit = (products.data ?? []).find((p) => String(p.id) === productId)?.base_unit;
     setLine(i, {
       product: productId,
+      unit: baseUnit ? String(baseUnit) : "",
       price,
       batch: "",
       serial_numbers: "",
@@ -485,6 +522,7 @@ export default function InvoicesPage() {
         adjustments: adjustmentSelection.payload,
         lines: validLines.map((l) => ({
           product: Number(l.product),
+          unit: l.unit ? Number(l.unit) : null,
           quantity: l.quantity,
           price: l.price,
           batch: l.batch ? Number(l.batch) : null,
@@ -495,7 +533,7 @@ export default function InvoicesPage() {
         })),
       });
       setLines([
-        { product: "", quantity: 1, price: 0, batch: "", serial_numbers: "" },
+        { product: "", unit: "", quantity: 1, price: 0, batch: "", serial_numbers: "" },
       ]);
       setCurrency("");
       setWhtRate("");
@@ -988,6 +1026,7 @@ export default function InvoicesPage() {
               label="بنود فاتورة البيع"
               columns={[
                 { key: "product", label: "المنتج" },
+                { key: "unit", label: "الوحدة" },
                 { key: "quantity", label: "الكمية" },
                 { key: "price", label: "السعر" },
                 { key: "total", label: "الإجمالي" },
@@ -1072,6 +1111,35 @@ export default function InvoicesPage() {
                             </details>
                           )}
                         </td>
+                        <td className="invoice-unit-cell erp-table-unit-cell">
+                          <select
+                            className="erp-table-unit"
+                            aria-label="الوحدة"
+                            value={l.unit}
+                            disabled={!l.product || unitOptionsFor(l.product).length <= 1}
+                            title={
+                              unitOptionsFor(l.product).length <= 1
+                                ? "الصنف بوحدة واحدة — عرّف وحدات بديلة من شاشة الصنف."
+                                : "الوحدة تُملأ أوتوماتيك من الصنف؛ تغييرها يغيّر السعر ويحوّل الكمية للمخزون."
+                            }
+                            onChange={(e) => {
+                              const nextUnit = e.target.value;
+                              const unitPrice = priceForUnit(l.product, nextUnit);
+                              setLine(i, {
+                                unit: nextUnit,
+                                price: unitPrice != null ? unitPrice : l.price,
+                                price_manual: false,
+                              });
+                            }}
+                          >
+                            {l.product && unitOptionsFor(l.product).length === 0 && <option value="">—</option>}
+                            {unitOptionsFor(l.product).map((u) => (
+                              <option key={u.id} value={String(u.id)}>
+                                {u.name}
+                              </option>
+                            ))}
+                          </select>
+                        </td>
                         <td className="invoice-number-cell erp-table-number-cell">
                           <input
                             className="erp-table-numeric"
@@ -1148,6 +1216,7 @@ export default function InvoicesPage() {
                   ...prev,
                   {
                     product: "",
+                    unit: "",
                     quantity: 1,
                     price: 0,
                     batch: "",

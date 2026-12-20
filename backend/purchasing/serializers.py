@@ -31,6 +31,7 @@ from .models import (
     SupplierRFQLine,
 )
 from .services import assert_rfq_in_branch, purchase_invoice_payment_for
+from retail.uom import resolve_line_unit
 from core.clock import today as clock_today
 
 
@@ -229,6 +230,8 @@ class PurchaseInvoiceLineSerializer(CompanyScopedRelatedFieldsMixin, serializers
 
     product_name = serializers.CharField(source="product.name", read_only=True)
     tax_code_name = serializers.CharField(source="tax_code.name", read_only=True)
+    # وحدة الإدخال ومعاملها (يُحسب في الخادم ويُحفظ لقطةً على السطر).
+    unit_name = serializers.CharField(source="unit.name", read_only=True)
     quantity = serializers.DecimalField(max_digits=14, decimal_places=3, min_value=Decimal("0.0001"))
     unit_cost = serializers.DecimalField(max_digits=14, decimal_places=2, min_value=Decimal("0"))
 
@@ -241,6 +244,9 @@ class PurchaseInvoiceLineSerializer(CompanyScopedRelatedFieldsMixin, serializers
             "purchase_order_line",
             "goods_receipt_line",
             "quantity",
+            "unit",
+            "unit_name",
+            "unit_factor",
             "unit_cost",
             "tax_rate",
             "tax_code",
@@ -250,7 +256,7 @@ class PurchaseInvoiceLineSerializer(CompanyScopedRelatedFieldsMixin, serializers
             "expiry_date",
             "serial_numbers",
         ]
-        read_only_fields = ["line_total"]
+        read_only_fields = ["line_total", "unit_factor"]
 
     def validate_purchase_order_line(self, pol):
         company = self._company()
@@ -289,6 +295,14 @@ class PurchaseInvoiceLineSerializer(CompanyScopedRelatedFieldsMixin, serializers
         error = line_tax_rate_error(attrs.get("tax_rate"))
         if error:
             raise serializers.ValidationError({"tax_rate": error})
+        # وحدة السطر ومعاملها من وحدات الصنف نفسها — لا رقم من الواجهة.
+        if "unit" in attrs or self.instance is None:
+            product = attrs.get("product", getattr(self.instance, "product", None))
+            try:
+                unit_obj, factor = resolve_line_unit(product, attrs.get("unit"))
+            except ValueError as exc:
+                raise serializers.ValidationError({"unit": str(exc)}) from exc
+            attrs["unit"] = unit_obj
         return attrs
 
 
@@ -304,8 +318,10 @@ def _line_duplicate_signature(line):
     batch = ""
     if getattr(product, "tracking_mode", None) == "BATCH":
         batch = (line.get("batch_number") or "").strip()
+    unit = line.get("unit")
     return (
         getattr(product, "pk", product),
+        getattr(unit, "pk", unit),
         Decimal(str(line.get("unit_cost") or 0)),
         Decimal(str(line.get("tax_rate") or 0)),
         batch,
@@ -614,6 +630,7 @@ class PurchaseReturnLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.
     company_lookups = {"invoice_line": "invoice"}
 
     product_name = serializers.CharField(source="product.name", read_only=True)
+    unit_name = serializers.CharField(source="unit.name", read_only=True)
 
     class Meta:
         model = PurchaseReturnLine
@@ -623,6 +640,9 @@ class PurchaseReturnLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.
             "product_name",
             "invoice_line",
             "quantity",
+            "unit",
+            "unit_name",
+            "unit_factor",
             "unit_cost",
             "tax_rate",
             "line_total",
@@ -630,7 +650,17 @@ class PurchaseReturnLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.
             "batch",
             "serial_numbers",
         ]
-        read_only_fields = ["line_total", "removed_cost"]
+        read_only_fields = ["line_total", "removed_cost", "unit_factor"]
+
+    def validate(self, attrs):
+        if "unit" in attrs or self.instance is None:
+            product = attrs.get("product", getattr(self.instance, "product", None))
+            try:
+                unit_obj, factor = resolve_line_unit(product, attrs.get("unit"))
+            except ValueError as exc:
+                raise serializers.ValidationError({"unit": str(exc)}) from exc
+            attrs["unit"] = unit_obj
+        return attrs
 
 
 class PurchaseReturnSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):

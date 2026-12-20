@@ -701,10 +701,14 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
             line.nonrec_tax_applied_quantity = Decimal("0")
             line.save(update_fields=["nonrec_tax_applied_to_stock", "nonrec_tax_applied_quantity", "price_variance"])
             continue
+        # كمية المخزون بالوحدة الأساسية (الطبقات والتقييم بها دائمًا)؛
+        # والمال يبقى على كمية الإدخال × سعرها أعلاه.
+        base_qty = line.base_quantity()
+        base_unit_cost = line.base_unit_cost()
         if grn is not None:
             # لا استلام مخزون هنا: القيمة التي دخلت 2020 عند إذن
             # الاستلام (تكلفة الإذن × الكمية المفوترة) هي ما يُقفل.
-            grni_clearing += (line.quantity * line.goods_receipt_line.unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
+            grni_clearing += (base_qty * line.goods_receipt_line.unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
             # الضريبة غير القابلة للاسترداد تكلفة: تُضاف لقيمة
             # طبقة/متوسط الاستلام حتى يساوي دفتر المخزون 1200 —
             # في مخزن إذن الاستلام نفسه لا المخزن الافتراضي.
@@ -733,8 +737,8 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
             # 5100 — يُربط بالبند (وبند الإذن) ليعكس المرتجع نصيبه.
             _rate = Decimal(str(invoice.exchange_rate)) if invoice.exchange_rate else Decimal("1")
             line.price_variance = (
-                (line.quantity * line.unit_cost * _rate).quantize(CENT, rounding=ROUND_HALF_UP)
-                - (line.quantity * line.goods_receipt_line.unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
+                (base_qty * base_unit_cost * _rate).quantize(CENT, rounding=ROUND_HALF_UP)
+                - (base_qty * line.goods_receipt_line.unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
             ).quantize(CENT, rounding=ROUND_HALF_UP)
             line.save(update_fields=["nonrec_tax_applied_to_stock", "nonrec_tax_applied_quantity", "price_variance"])
             continue
@@ -742,9 +746,11 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
         # يأخذان نفس مبلغ البند الموزَّع، بما فيه الضريبة المرسملة.
         line_nonrec_base = nonrec_costs[index]
         allocated_cost = net_costs[index] + line_nonrec_base
-        unit_cost_base = line.unit_cost * rate + line_nonrec_base / line.quantity
-        if (unit_cost_base * line.quantity).quantize(CENT, rounding=ROUND_HALF_UP) != allocated_cost:
-            unit_cost_base = allocated_cost / line.quantity
+        # تكلفة الوحدة الأساسية = سعر وحدة الإدخال ÷ المعامل (بلا تقريب
+        # مبكر)، والضريبة المرسملة تُوزَّع على الكمية الأساسية.
+        unit_cost_base = base_unit_cost * rate + line_nonrec_base / base_qty
+        if (unit_cost_base * base_qty).quantize(CENT, rounding=ROUND_HALF_UP) != allocated_cost:
+            unit_cost_base = allocated_cost / base_qty
         # المطبَّق فعليًا على المخزون: كامل الضريبة موزعة على كمية
         # البند (STD: لا رسملة، الفرق على 5100) — للمرتجع لاحقًا.
         if resolve_cost_method(invoice.company, line.product) == "STD":
@@ -752,7 +758,7 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
             line.nonrec_tax_applied_quantity = Decimal("0")
         else:
             line.nonrec_tax_applied_to_stock = line_nonrec_base
-            line.nonrec_tax_applied_quantity = line.quantity
+            line.nonrec_tax_applied_quantity = base_qty
         # فاتورة مباشرة: المخزون دخل بسعر الفاتورة نفسه فلا فرق سعر.
         line.price_variance = Decimal("0")
         line.save(update_fields=["nonrec_tax_applied_to_stock", "nonrec_tax_applied_quantity", "price_variance"])
@@ -776,7 +782,7 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
             company=invoice.company,
             branch=invoice.branch,
             product=line.product,
-            quantity=line.quantity,
+            quantity=base_qty,
             unit_cost=unit_cost_base,
             source_type="purchase_invoice_line",
             source_id=str(line.pk),
@@ -797,7 +803,7 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
                 product=line.product,
                 batch_number=line.batch_number.strip(),
                 expiry_date=line.expiry_date,
-                quantity=line.quantity,
+                quantity=base_qty,
                 unit_cost=unit_cost_base,
             )
         elif tracking == "SERIAL":
@@ -809,10 +815,10 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
                 raise ValueError(
                     f"أرقام سيريال مكررة في البند: {', '.join(duplicates[:5])} — كل سيريال يُذكر مرة واحدة."
                 )
-            if len(serials) != serial_units(line.product, line.quantity):
+            if len(serials) != serial_units(line.product, base_qty):
                 raise ValueError(
                     f"عدد السيريالات للمنتج {line.product.name} "
-                    f"({len(serials)}) لا يساوي الكمية المستلمة ({line.quantity})."
+                    f"({len(serials)}) لا يساوي الكمية المستلمة بالوحدة الأساسية ({base_qty})."
                 )
             create_serials(company=invoice.company, branch=invoice.branch, product=line.product, serial_numbers=serials)
             # طبقة كل سيريال موسومة بسيريالها: تكلفة بعينها عند البيع (CAR-1).
@@ -986,13 +992,13 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
     if grn is not None:
         for line in lines:
             grl = line.goods_receipt_line
-            grl.invoiced_quantity += line.quantity
+            grl.invoiced_quantity += line.base_quantity()
             grl.save(update_fields=["invoiced_quantity"])
     elif invoice.purchase_order_id:
         for line in lines:
             if line.purchase_order_line_id:
                 pol = line.purchase_order_line
-                pol.received_quantity += line.quantity
+                pol.received_quantity += line.base_quantity()
                 pol.save(update_fields=["received_quantity"])
         refresh_order_receipt_status(invoice.purchase_order, user=user)
     consume_supplier_advances(invoice, user=user)
@@ -1131,12 +1137,12 @@ def reverse_purchase_invoice(
             grl = locked_grls.get(line.goods_receipt_line_id)
             if grl is None:
                 raise ValueError("بند إذن الاستلام غير موجود — لا يمكن عكس الفاتورة.")
-            if grl.invoiced_quantity < line.quantity:
+            if grl.invoiced_quantity < line.base_quantity():
                 raise ValueError(
-                    f"المفوتر على بند الإذن ({grl.invoiced_quantity}) أقل من كمية العكس ({line.quantity}) — "
-                    "راجع المرتجعات أو العكس السابق على هذا البند."
+                    f"المفوتر على بند الإذن ({grl.invoiced_quantity}) أقل من كمية العكس "
+                    f"({line.base_quantity()}) — راجع المرتجعات أو العكس السابق على هذا البند."
                 )
-            grl.invoiced_quantity -= line.quantity
+            grl.invoiced_quantity -= line.base_quantity()
             grl.save(update_fields=["invoiced_quantity"])
         reverse_journal(invoice.journal_entry, created_by=user)
         invoice.status = PurchaseInvoice.Status.REVERSED
@@ -1167,10 +1173,12 @@ def reverse_purchase_invoice(
         # المخزون أعلى من 1200 بعد عكس الفاتورة.
         from currency.services import convert_to_base
 
-        unit_cost_base = convert_to_base(line.unit_cost, invoice.exchange_rate)
+        # السحب من المخزون بالوحدة الأساسية — نفس ما استُلم عند الترحيل.
+        reverse_base_qty = line.base_quantity()
+        unit_cost_base = convert_to_base(line.base_unit_cost(), invoice.exchange_rate)
         applied_tax = line.nonrec_tax_applied_to_stock or Decimal("0")
-        if applied_tax > 0 and line.quantity > 0:
-            unit_cost_base = (unit_cost_base + applied_tax / line.quantity).quantize(
+        if applied_tax > 0 and reverse_base_qty > 0:
+            unit_cost_base = (unit_cost_base + applied_tax / reverse_base_qty).quantize(
                 Decimal("0.0001"), rounding=ROUND_HALF_UP
             )
         if line.product.is_service:
@@ -1182,7 +1190,7 @@ def reverse_purchase_invoice(
             company=invoice.company,
             branch=invoice.branch,
             product=line.product,
-            quantity=line.quantity,
+            quantity=reverse_base_qty,
             unit_cost=unit_cost_base,
             source_type="purchase_invoice_line",
             source_id=str(line.pk),
@@ -1214,9 +1222,9 @@ def reverse_purchase_invoice(
                 batch_number=line.batch_number.strip(),
             ).first()
             if batch is not None:
-                if batch.quantity < line.quantity:
+                if batch.quantity < reverse_base_qty:
                     raise ValueError(f"تم صرف جزء من تشغيلة {batch.batch_number} — لا يمكن عكس فاتورة الشراء.")
-                batch.quantity -= line.quantity
+                batch.quantity -= reverse_base_qty
                 batch.save(update_fields=["quantity"])
         elif tracking == "SERIAL":
             serials = list(line.serial_numbers or [])
@@ -1260,7 +1268,7 @@ def reverse_purchase_invoice(
         for line in lines:
             if line.purchase_order_line_id in locked_pols:
                 pol = locked_pols[line.purchase_order_line_id]
-                pol.received_quantity -= line.quantity
+                pol.received_quantity -= line.base_quantity()
                 pol.save(update_fields=["received_quantity"])
         invoice.purchase_order = po
         refresh_order_receipt_status(po, user=user)
@@ -1438,7 +1446,9 @@ def _validate_return_quantities(pr, lines):
         invoice_line = resolved[line.pk]
         if invoice_line is not None:
             resolved[line.pk] = locked[invoice_line.pk]
-            requested[invoice_line.pk] = requested.get(invoice_line.pk, Decimal("0")) + line.quantity
+            # السقف بالوحدة الأساسية: بند الفاتورة والمرتجع قد يكونان
+            # بوحدتين مختلفتين (كرتونة شراء/قطعة إرجاع).
+            requested[invoice_line.pk] = requested.get(invoice_line.pk, Decimal("0")) + line.base_quantity()
     for invoice_line_id, quantity in requested.items():
         invoice_line = locked[invoice_line_id]
         prior = Decimal("0")
@@ -1457,20 +1467,20 @@ def _validate_return_quantities(pr, lines):
         )
         for prior_line in prior_lines:
             if prior_line.invoice_line_id == invoice_line_id:
-                prior += prior_line.quantity
+                prior += prior_line.quantity * prior_line.resolve_unit_factor()
                 continue
             # مرتجع قديم مرتبط بالفاتورة بلا بند صريح: يُحسب فقط إن
             # كان يُحلّ إلى بند الفاتورة نفسه بقاعدة الربط نفسها.
             try:
                 if _return_invoice_line(prior_line.purchase_return, prior_line).pk == invoice_line_id:
-                    prior += prior_line.quantity
+                    prior += prior_line.quantity * prior_line.resolve_unit_factor()
             except ValueError:
                 continue
-        returnable = invoice_line.quantity - prior
+        returnable = invoice_line.base_quantity() - prior
         if quantity > returnable:
             raise ValueError(
                 f"كمية مرتجع {invoice_line.product.name} ({quantity}) تتجاوز المتبقي القابل للإرجاع "
-                f"من بند فاتورة الشراء الأصلية ({returnable} من أصل {invoice_line.quantity}، "
+                f"من بند فاتورة الشراء الأصلية ({returnable} من أصل {invoice_line.base_quantity()}، "
                 f"بعد مرتجعات مرحّلة سابقة {prior})."
             )
     return resolved
@@ -1488,9 +1498,10 @@ def _applied_nonrec_share(invoice_line, return_quantity):
     applied_qty = invoice_line.nonrec_tax_applied_quantity or Decimal("0")
     if applied <= 0 or applied_qty <= 0:
         return Decimal("0")
+    # الكميات بالوحدة الأساسية — نفس أساس كمية التوزيع المحفوظة.
     prior_qty = sum(
         (
-            rl.quantity
+            rl.quantity * rl.resolve_unit_factor()
             for rl in PurchaseReturnLine.objects.filter(
                 invoice_line=invoice_line, purchase_return__status=PurchaseReturn.Status.POSTED
             )
@@ -1517,15 +1528,19 @@ def _price_variance_share(invoice_line, return_quantity, prior_quantity=Decimal(
     if invoice_line is None or not invoice_line.goods_receipt_line_id:
         return Decimal("0")
     total_variance = invoice_line.price_variance
+    # كل الكميات هنا بالوحدة الأساسية — نفس أساس ترحيل الفاتورة.
+    invoice_base_qty = invoice_line.base_quantity()
     if total_variance is None:
         from currency.services import posted_invoice_exchange_rate
 
         rate = posted_invoice_exchange_rate(invoice_line.invoice)
         total_variance = (
-            (invoice_line.quantity * invoice_line.unit_cost * Decimal(str(rate))).quantize(CENT, rounding=ROUND_HALF_UP)
-            - (invoice_line.quantity * invoice_line.goods_receipt_line.unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
+            (invoice_base_qty * invoice_line.base_unit_cost() * Decimal(str(rate))).quantize(
+                CENT, rounding=ROUND_HALF_UP
+            )
+            - (invoice_base_qty * invoice_line.goods_receipt_line.unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
         ).quantize(CENT, rounding=ROUND_HALF_UP)
-    if total_variance == 0 or invoice_line.quantity <= 0:
+    if total_variance == 0 or invoice_base_qty <= 0:
         return Decimal("0")
     prior_posted = Decimal("0")
     for rl in (
@@ -1541,19 +1556,19 @@ def _price_variance_share(invoice_line, return_quantity, prior_quantity=Decimal(
         .select_related("purchase_return")
     ):
         if rl.invoice_line_id == invoice_line.pk:
-            prior_posted += rl.quantity
+            prior_posted += rl.quantity * rl.resolve_unit_factor()
             continue
         try:
             if _return_invoice_line(rl.purchase_return, rl).pk == invoice_line.pk:
-                prior_posted += rl.quantity
+                prior_posted += rl.quantity * rl.resolve_unit_factor()
         except ValueError:
             continue
     prior = prior_posted + prior_quantity
 
     def _cumulative(qty):
-        if qty >= invoice_line.quantity:
+        if qty >= invoice_base_qty:
             return total_variance
-        return (total_variance * qty / invoice_line.quantity).quantize(CENT, rounding=ROUND_HALF_UP)
+        return (total_variance * qty / invoice_base_qty).quantize(CENT, rounding=ROUND_HALF_UP)
 
     return (_cumulative(prior + return_quantity) - _cumulative(prior)).quantize(CENT, rounding=ROUND_HALF_UP)
 
@@ -1835,6 +1850,9 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
             line.removed_layers = []
             line.save(update_fields=["removed_cost", "removed_layers"])
             continue
+        # كمية المخزون المرتجعة بالوحدة الأساسية (المرتجع قد يكون بكرتونة
+        # والشراء بالقطعة أو العكس)؛ والمال يبقى على كمية الإدخال وسعرها.
+        ret_base_qty = line.base_quantity()
         applied_share = None
         removed_layers = []
         # فرق سعر الاستلام عن متوسط المخزون (AVG) — يُملأ من محرك التكلفة.
@@ -1854,11 +1872,11 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
             # المطبَّقة فعليًا على المخزون — بفاتورة إذن بعد بيع جزئي
             # وُزّعت الضريبة على المتبقي، فنصيب وحدة المرتجع أكبر من
             # ضريبة الوحدة الأصلية؛ وبند قديم بلا حفظ يرجع للأصلية.
-            applied_share = _applied_nonrec_share(invoice_line, line.quantity)
+            applied_share = _applied_nonrec_share(invoice_line, ret_base_qty)
             if applied_share is not None:
                 nonrec_per_unit = (
-                    (applied_share / line.quantity).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
-                    if line.quantity
+                    (applied_share / ret_base_qty).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+                    if ret_base_qty
                     else Decimal("0")
                 )
             else:
@@ -1878,7 +1896,7 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
                 company=pr.company,
                 branch=pr.branch,
                 product=line.product,
-                quantity=line.quantity,
+                quantity=ret_base_qty,
                 unit_cost=unit_cost,
                 source_type=source_type,
                 source_id=source_id,
@@ -1893,7 +1911,7 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
                 movement_date=pr.return_date,
                 insufficient_layer_message=(
                     f"الكمية المتبقية في طبقة فاتورة الشراء من {line.product.name} "
-                    f"لا تكفي لمرتجع {line.quantity} — صُرف جزء منها بالفعل، "
+                    f"لا تكفي لمرتجع {ret_base_qty} — صُرف جزء منها بالفعل، "
                     "فلا يُسحب الباقي من طبقات أخرى بسعر مختلف."
                 ),
             )
@@ -1902,7 +1920,7 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
                 company=pr.company,
                 branch=pr.branch,
                 product=line.product,
-                quantity=line.quantity,
+                quantity=ret_base_qty,
                 # مرتجع مشتريات صريح: كان الافتراضي SALE، فظهرت الحركة في
                 # دفتر المخزون بيعًا وخرجت من فلتر «مرتجع مشتريات».
                 kind=StockMovement.Kind.PURCHASE_RETURN,
@@ -1944,11 +1962,11 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
             if invoice_line is not None and invoice_line.goods_receipt_line_id:
                 share = _price_variance_share(
                     invoice_line,
-                    line.quantity,
+                    ret_base_qty,
                     prior_quantity=variance_prior_qty.get(invoice_line.pk, Decimal("0")),
                 )
                 variance_prior_qty[invoice_line.pk] = (
-                    variance_prior_qty.get(invoice_line.pk, Decimal("0")) + line.quantity
+                    variance_prior_qty.get(invoice_line.pk, Decimal("0")) + ret_base_qty
                 )
             # فرق القيمة المسحوبة عن تكلفة الاستلام + نصيب فرق سعر
             # الفاتورة الأصلي: كلاهما على 5100. موجب = خرجت البضاعة بأعلى
@@ -1968,13 +1986,13 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
         if tracking == "BATCH":
             if line.batch_id is None:
                 raise ValueError(f"المنتج {line.product.name} متتبع بالتشغيلة — حدّد التشغيلة المرتجعة في بند المرتجع.")
-            consume_batch(line.batch, line.quantity, product=line.product, branch=pr.branch, company=pr.company)
+            consume_batch(line.batch, ret_base_qty, product=line.product, branch=pr.branch, company=pr.company)
         elif tracking == "SERIAL":
             serials = list(line.serial_numbers or [])
-            if len(serials) != serial_units(line.product, line.quantity):
+            if len(serials) != serial_units(line.product, ret_base_qty):
                 raise ValueError(
                     f"عدد السيريالات للمنتج {line.product.name} "
-                    f"({len(serials)}) لا يساوي الكمية المرتجعة ({line.quantity})."
+                    f"({len(serials)}) لا يساوي الكمية المرتجعة بالوحدة الأساسية ({ret_base_qty})."
                 )
             return_serials_to_supplier(
                 company=pr.company, branch=pr.branch, product=line.product, serial_numbers=serials
@@ -2198,7 +2216,10 @@ def reverse_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     )
     for line in lines:
         invoice_line = _return_invoice_line(pr, line)
-        unit_cost = line.removed_cost / line.quantity if line.quantity else Decimal("0")
+        # الكمية بالوحدة الأساسية: التكلفة المسحوبة وُزّعت على الكمية
+        # الأساسية وقت الترحيل، فالعكس يعيدها بنفس الأساس.
+        reverse_ret_qty = line.base_quantity()
+        unit_cost = line.removed_cost / reverse_ret_qty if reverse_ret_qty else Decimal("0")
         if invoice_line is not None:
             if invoice_line.goods_receipt_line_id:
                 source_type, source_id = "goods_receipt_line", str(invoice_line.goods_receipt_line_id)
@@ -2208,7 +2229,7 @@ def reverse_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
                 company=pr.company,
                 branch=pr.branch,
                 product=line.product,
-                quantity=line.quantity,
+                quantity=reverse_ret_qty,
                 unit_cost=unit_cost,
                 source_type=source_type,
                 source_id=source_id,
@@ -2222,7 +2243,7 @@ def reverse_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
                 company=pr.company,
                 branch=pr.branch,
                 product=line.product,
-                quantity=line.quantity,
+                quantity=reverse_ret_qty,
                 unit_cost=unit_cost,
                 source_type="purchase_return_reversal",
                 source_id=str(line.pk),
@@ -2239,7 +2260,7 @@ def reverse_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
         tracking = line.product.tracking_mode
         if tracking == "BATCH" and line.batch_id:
             batch = ProductBatch.objects.select_for_update().get(pk=line.batch_id)
-            batch.quantity += line.quantity
+            batch.quantity += reverse_ret_qty
             batch.save(update_fields=["quantity"])
         elif tracking == "SERIAL":
             serials = list(line.serial_numbers or [])

@@ -10,6 +10,8 @@ MODULE_META = {
     "description_ar": "المنتجات والباركود والمخزون وفواتير المبيعات ونقطة البيع، والمشتريات والتقارير التجارية.",
     "menus": [
         {"key": "products", "label_ar": "المنتجات", "path": "/retail/products", "icon": "box"},
+        # وحدات القياس ومعامل التحويل (طلب أحمد ٢٠ ديسمبر ٢٠٢٦).
+        {"key": "units", "label_ar": "وحدات القياس", "path": "/retail/units", "icon": "box"},
         {"key": "invoices", "label_ar": "فواتير المبيعات", "path": "/retail/invoices", "icon": "receipt"},
         {"key": "quotations", "label_ar": "عروض الأسعار", "path": "/retail/quotations", "icon": "quote"},
         {"key": "orders", "label_ar": "أوامر البيع", "path": "/retail/orders", "icon": "order"},

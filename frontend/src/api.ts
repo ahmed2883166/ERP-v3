@@ -1291,11 +1291,33 @@ export interface Category {
   missing_accounts?: string[];
 }
 
+export interface UnitOfMeasure {
+  id: number;
+  company?: number;
+  name: string;
+  is_active?: boolean;
+}
+
+export interface ProductUnit {
+  id: number;
+  product: number;
+  unit: number;
+  unit_name?: string;
+  factor: string | number;
+  purchase_price?: string | number | null;
+  sale_price?: string | number | null;
+  barcode?: string | null;
+  is_active?: boolean;
+}
+
 export interface Product {
   id: number;
   name: string;
   sku?: string;
   unit?: string;
+  /** الوحدة الأساسية للصنف (id) — كل الأرصدة والطبقات بها. */
+  base_unit?: number | null;
+  base_unit_name?: string;
   is_service?: boolean;
   barcode?: string;
   sale_price: number;

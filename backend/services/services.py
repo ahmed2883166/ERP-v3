@@ -149,6 +149,21 @@ def renew_contract(contract_id, *, start_date=None, price=None, end_date=None, a
         raise ValueError("سعر التجديد غير صحيح.")
     if new_price <= 0 and contract.billing_mode == ServiceContract.BillingMode.MONTHLY:
         raise ValueError("تجديد اشتراك شهري يحتاج قيمة شهرية أكبر من صفر.")
+    # تجديد يبدأ داخل فترة سبق توليد دورتها في العقد الحالي: العقد القديم
+    # ينتهي قبل بداية الجديد، لكن دورته المولّدة تغطي الشهر كاملًا — فتُفوتر
+    # الأيام المشتركة مرتين (دورة القديم كاملة + دورة الجديد من تاريخ البدء).
+    billed = (
+        contract.billing_cycles.exclude(status=ServiceBillingCycle.Status.CANCELLED)
+        .filter(period_end__gte=new_start)
+        .order_by("period_start")
+        .first()
+    )
+    if billed is not None:
+        raise ValueError(
+            f"التجديد يبدأ {new_start} داخل فترة مولّدة للعقد الحالي "
+            f"({billed.period_start} — {billed.period_end}) — الشهر مفوتر بالفعل. "
+            f"ابدأ التجديد بعد {billed.period_end} أو ألغِ الدورة أولًا."
+        )
     # القديم ينتهي قبل بداية الجديد بيوم: لا فترة مشتركة تُفوتر مرتين.
     old_end = new_start - datetime.timedelta(days=1)
     if contract.start_date is not None and old_end < contract.start_date:

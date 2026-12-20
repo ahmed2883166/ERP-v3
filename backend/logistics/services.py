@@ -1112,6 +1112,27 @@ def insurance_balance(owner, company=None, as_of=None, kind=InsuranceRelease.Kin
     return money(withheld - released - claimed)
 
 
+def _settlement_withholding_by_kind(settlement) -> dict:
+    """احتجاز التسوية مقسومًا بنوع البوليصة — بنفس تقسيم `insurance_balance`.
+
+    التسوية القديمة بلا سطور تُحسب كلها تأمينًا كما في الرصيد، فلا يختلف
+    الحارس عن الحساب الذي يحمي رصيده.
+    """
+    totals = {InsuranceRelease.Kind.INSURANCE: ZERO, InsuranceRelease.Kind.SAVINGS: ZERO}
+    lines = [line for line in settlement.lines.select_related("waybill") if line.reversed_at is None]
+    if not lines:
+        totals[InsuranceRelease.Kind.INSURANCE] = money(settlement.withholding_total)
+        return totals
+    for line in lines:
+        kind = (
+            InsuranceRelease.Kind.SAVINGS
+            if line.waybill.withholding_type == OwnerAgreement.WithholdingType.SAVINGS
+            else InsuranceRelease.Kind.INSURANCE
+        )
+        totals[kind] = money(totals[kind] + line.withholding)
+    return totals
+
+
 def _lock_owner(owner_id, company):
     """قفل موحّد على صف صاحب العربية لكل عملية تخصم من رصيد تأمينه.
 
@@ -2431,14 +2452,24 @@ def reverse_owner_settlement(settlement_id, *, company, actor=None):
         raise ValueError(f"مطالبة هذه التسوية (#{paid_claim}) سُدّدت للشركة المشحون لها — اعكس تسوية المطالبة أولًا.")
     if settlement.withholding_total > 0:
         settlement.owner = _lock_owner(settlement.owner_id, settlement.company)
-        remaining_insurance = money(
-            insurance_balance(settlement.owner, settlement.company) - settlement.withholding_total
-        )
-        if remaining_insurance < 0:
-            raise ValueError(
-                "لا يمكن عكس هذه التسوية لأن تأمين/ادخار صاحب العربية المحتجَز فيها "
-                "استُخدم لاحقًا في صرف أو مطالبة؛ اعكس الصرف/المطالبة أولًا حتى لا يصبح رصيد 2320 مدينًا."
-            )
+        # الحارس كان يقارن إجمالي احتجاز التسوية (تأمين + ادخار) برصيد
+        # **التأمين** وحده: تسوية ادخار صُرف رصيدها تمرّ لأن رصيد التأمين
+        # سليم فيصبح 2321 مدينًا، وتسوية ادخار لم يُصرف منها شيء تُرفض بلا
+        # سبب. الفحص صار لكل نوع على رصيده هو.
+        withheld_by_kind = _settlement_withholding_by_kind(settlement)
+        for kind, label in (
+            (InsuranceRelease.Kind.INSURANCE, "التأمين"),
+            (InsuranceRelease.Kind.SAVINGS, "الادخار"),
+        ):
+            withheld = withheld_by_kind[kind]
+            if withheld <= 0:
+                continue
+            remaining = money(insurance_balance(settlement.owner, settlement.company, kind=kind) - withheld)
+            if remaining < 0:
+                raise ValueError(
+                    f"لا يمكن عكس هذه التسوية لأن {label} صاحب العربية المحتجَز فيها "
+                    "استُخدم لاحقًا في صرف أو مطالبة؛ اعكس الصرف/المطالبة أولًا حتى لا يصبح رصيد الحساب مدينًا."
+                )
     if settlement.treasury_transaction_id and settlement.treasury_transaction.journal_entry_id:
         # reverse_journal يردّ رصيد الخزينة في المعاملة نفسها.
         reverse_journal(

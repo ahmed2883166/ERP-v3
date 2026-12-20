@@ -10,6 +10,7 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/me",
   "/modules",
   "/retail/products",
+  "/retail/units",
   "/retail/invoices",
   "/retail/pos",
   "/retail/stock",
@@ -262,6 +263,7 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
           (m.module === "retail" &&
             [
               "/retail/products",
+              "/retail/units",
               "/retail/invoices",
               "/retail/quotations",
               "/retail/orders",

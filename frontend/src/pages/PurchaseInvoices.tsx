@@ -7,6 +7,7 @@ import {
   apiPost,
   companyIdOf,
   fmtMoney,
+  type ProductUnit,
   type PurchaseInvoice,
   type PurchaseOrder,
   type WarehouseOption,
@@ -87,6 +88,11 @@ export default function PurchaseInvoicesPage() {
   const isNew = Boolean(useMatch("/purchasing/invoices/new"));
   const navigate = useNavigate();
   const lookups = useLookups(companyId);
+  // وحدات الأصناف: عمود «الوحدة» في سطر فاتورة الشراء (كرتونة/قطعة).
+  const productUnits = useLoad<ProductUnit[]>(
+    () => apiGet<ProductUnit[]>(`/retail/product-units/?company=${companyId}`),
+    [companyId],
+  );
 
   const [formError, setFormError] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<number | null>(null);
@@ -358,6 +364,7 @@ export default function PurchaseInvoicesPage() {
               : null
             : (l.link ?? null),
           goods_receipt_line: goodsReceipt ? (l.link ?? null) : null,
+          unit: l.unit ? Number(l.unit) : null,
           quantity: l.quantity,
           unit_cost: l.unit_price,
           tax_rate: l.tax_rate,
@@ -613,6 +620,7 @@ export default function PurchaseInvoicesPage() {
                 onDate={invoiceDate}
                 tableLayout
                 showTotal={false}
+                units={productUnits.data ?? []}
               />
             </div>
             <div className="invoice-summary invoice-total-bar" aria-label="ملخص إجماليات فاتورة الشراء">

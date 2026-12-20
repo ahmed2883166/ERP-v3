@@ -4976,6 +4976,12 @@ def reverse_asset_adjustment(adjustment, *, user=None, reason="", event_date=Non
         event_date = parsed
     if event_date < adjustment.event_date:
         raise ValueError(f"تاريخ العكس ({event_date}) يسبق تاريخ التعديل ({adjustment.event_date}).")
+    # إعادة التقييم تعدّل تكلفة الوحدة (_apply_cost_change)؛ عكس القيد وحده
+    # كان يردّ الأستاذ ويترك السجل على التكلفة المعدّلة، فتُحسب الإهلاكات
+    # اللاحقة على أساس لا وجود له في الدفاتر ويبقى سجل الأصل مخالفًا للأستاذ.
+    cost_delta = ZERO
+    if adjustment.kind == AssetAdjustment.Kind.REVALUATION:
+        cost_delta = adjustment.amount if _is_revaluation_up(adjustment) else -adjustment.amount
     reversal_entry = reverse_journal(
         adjustment.journal_entry,
         created_by=user,
@@ -4993,6 +4999,11 @@ def reverse_asset_adjustment(adjustment, *, user=None, reason="", event_date=Non
         journal_entry=reversal_entry,
         created_by=user,
     )
+    if cost_delta:
+        # العكس يعيد التكلفة كما كانت ثم يعيد حساب الأقساط اللاحقة على
+        # الأساس الأصلي (بقيود تصحيح مؤرخة عند كل قسط).
+        _apply_cost_change(adjustment.asset, adjustment.component, -cost_delta)
+        _recalculate_later_depreciation(adjustment.asset, adjustment.component, event_date, user=user)
     log_action(
         user=user,
         company=adjustment.asset.company,
@@ -5030,6 +5041,13 @@ def reverse_adjustment_reversal(reversal, *, user=None, reason="", event_date=No
     reversal.status = AssetAdjustmentReversal.Status.REVERSED
     reversal.reversal_journal = undo_entry
     reversal.save(update_fields=["status", "reversal_journal"])
+    if reversal.adjustment.kind == AssetAdjustment.Kind.REVALUATION:
+        # إلغاء العكس يعيد أثر إعادة التقييم كاملًا: القيد وتكلفة السجل معًا.
+        cost_delta = (
+            reversal.adjustment.amount if _is_revaluation_up(reversal.adjustment) else -reversal.adjustment.amount
+        )
+        _apply_cost_change(reversal.asset, reversal.component, cost_delta)
+        _recalculate_later_depreciation(reversal.asset, reversal.component, event_date, user=user)
     log_action(
         user=user,
         company=reversal.asset.company,

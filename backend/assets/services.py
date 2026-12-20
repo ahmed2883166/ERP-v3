@@ -2625,7 +2625,7 @@ def _sync_disposal_journal_reversal(disposal, reversal_entry, *, applied, user=N
 
 
 @transaction.atomic
-def reverse_disposal(disposal: AssetDisposal, user=None, branch=None) -> AssetDisposal:
+def reverse_disposal(disposal: AssetDisposal, user=None, branch=None, entry_date=None) -> AssetDisposal:
     """عكس استبعاد أصل/مكوّن بقيد عكسي وإعادة الحالة كما كانت.
 
     المستند الأصلي يبقى مربوطًا بقيد العكس (تدقيق)، وحركة الخزينة
@@ -2654,7 +2654,7 @@ def reverse_disposal(disposal: AssetDisposal, user=None, branch=None) -> AssetDi
             _check_no_later_unit_movements(asset, comp, disposal.disposal_date, "استبعاد الأصل")
     # reverse_journal يزامن المستند والحالة والتكلفة في المعاملة نفسها
     # (نفس مسار العكس المباشر من دفتر اليومية) فلا تكرار هنا.
-    reverse_journal(disposal.journal_entry, created_by=user)
+    reverse_journal(disposal.journal_entry, created_by=user, entry_date=entry_date)
     disposal.refresh_from_db()
     return disposal
 
@@ -4882,7 +4882,7 @@ def collect_insurance_claim(
 
 
 @transaction.atomic
-def reverse_insurance_collection(collection, user=None, branch=None) -> AssetInsuranceCollection:
+def reverse_insurance_collection(collection, user=None, branch=None, entry_date=None) -> AssetInsuranceCollection:
     """عكس تحصيل خاطئ: قيد عكسي يرد الخزينة والذمة، والمطالبة
     ينقص محصلها وتعود حالتها (معتمدة/جزئية) — المزامنة في
     `accounting.reverse_journal` حتى يعمل العكس من المحاسبة العامة
@@ -4892,7 +4892,7 @@ def reverse_insurance_collection(collection, user=None, branch=None) -> AssetIns
     collection = AssetInsuranceCollection.objects.select_for_update().get(pk=collection.pk)
     if collection.is_reversed:
         raise ValueError("هذا التحصيل معكوس بالفعل.")
-    reverse_journal(collection.journal_entry, created_by=user)
+    reverse_journal(collection.journal_entry, created_by=user, entry_date=entry_date)
     collection.refresh_from_db()
     log_action(
         user=user,
@@ -4907,7 +4907,7 @@ def reverse_insurance_collection(collection, user=None, branch=None) -> AssetIns
 
 
 @transaction.atomic
-def reverse_insurance_approval(claim, user=None, branch=None) -> AssetInsuranceClaim:
+def reverse_insurance_approval(claim, user=None, branch=None, entry_date=None) -> AssetInsuranceClaim:
     """عكس اعتماد المطالبة: قيد عكسي يلغي الذمة والإيراد وتعود
     المطالبة مقدمة (يمكن إعادة اعتمادها بمبلغ مصحح). يشترط ألا
     يوجد تحصيل قائم — اعكس التحصيلات أولًا. العكس المكرر مرفوض
@@ -4926,7 +4926,7 @@ def reverse_insurance_approval(claim, user=None, branch=None) -> AssetInsuranceC
         raise ValueError("لا قيد استحقاق على هذه المطالبة.")
     if claim.collections.filter(reversal_journal__isnull=True).exists():
         raise ValueError("يوجد تحصيل قائم — اعكس التحصيلات أولًا ثم اعكس الاعتماد.")
-    reverse_journal(claim.entitlement_journal, created_by=user)
+    reverse_journal(claim.entitlement_journal, created_by=user, entry_date=entry_date)
     claim.refresh_from_db()
     if settled:
         # مزامنة عكس الاستحقاق تعيد الحالة إلى «مقدمة»؛ التسوية الملغاة

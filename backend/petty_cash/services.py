@@ -486,7 +486,7 @@ def add_expense(
 
 
 @transaction.atomic
-def reverse_expense(expense_id, *, actor=None, branch=None) -> PettyCashExpense:
+def reverse_expense(expense_id, *, actor=None, branch=None, entry_date=None) -> PettyCashExpense:
     """عكس مصروف صندوق بقيد عكسي — يُستعاد رصيد الصندوق."""
     expense = PettyCashExpense.objects.select_for_update().select_related("fund").get(pk=expense_id)
     # صندوق مغلق ردّ متبقيه للخزينة: عكس مصروف بعده يعيد المبلغ
@@ -507,7 +507,7 @@ def reverse_expense(expense_id, *, actor=None, branch=None) -> PettyCashExpense:
         raise ValidationError("هذا المصروف معكوس بالفعل.")
     if expense.journal is None or expense.journal.status != JournalEntry.Status.POSTED:
         raise ValidationError("المصروف بلا قيد مرحّل؛ راجع المستندات.")
-    reverse_journal(expense.journal, created_by=actor, _document_reversal=True)
+    reverse_journal(expense.journal, created_by=actor, _document_reversal=True, entry_date=entry_date)
     expense.status = PettyCashExpense.Status.REVERSED
     expense.save(update_fields=["status"])
     log_action(

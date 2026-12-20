@@ -2715,7 +2715,7 @@ def reverse_payroll_payment(cycle_id, actor=None):
 
 
 @transaction.atomic
-def reverse_payroll_posting(cycle_id, actor=None):
+def reverse_payroll_posting(cycle_id, actor=None, entry_date=None):
     """عكس ترحيل الاستحقاق: قيد عكسي لكل قيد فرع — الدورة تعود معتمدة
     ويمكن إعادة ترحيلها. لا يُسمح به بعد الصرف (اعكس الصرف أولًا)."""
     cycle = PayrollCycle.objects.select_for_update().select_related("company").get(pk=cycle_id)
@@ -2741,7 +2741,7 @@ def reverse_payroll_posting(cycle_id, actor=None):
         if entry.status != JournalEntry.Status.POSTED:
             continue
         _assert_reversal_keeps_liabilities_positive(cycle, entry)
-        reversal = reverse_journal(entry, created_by=actor)
+        reversal = reverse_journal(entry, created_by=actor, entry_date=entry_date)
         posting.is_current = False
         posting.save(update_fields=("is_current",))
         # عكس الترحيل يرجّع أقساط السلف: القيد الذي خصمها اتلغى.
@@ -6383,7 +6383,7 @@ def pay_eos_settlement(settlement_id, treasury_account=None, actor=None, branch=
 
 
 @transaction.atomic
-def reverse_eos_settlement(settlement_id, actor=None, branch=None):
+def reverse_eos_settlement(settlement_id, actor=None, branch=None, entry_date=None):
     """عكس صريح: الصرف أولًا (قبض يعيد الصافي لـ2200)، ثم الترحيل بقيد عكسي
     مع إعادة حالة الموظف وسلفه من اللقطات — بلا حذف أي أثر."""
     settlement = (
@@ -6414,7 +6414,7 @@ def reverse_eos_settlement(settlement_id, actor=None, branch=None):
         return settlement
     if settlement.status != EndOfServiceSettlement.Status.POSTED:
         raise ValidationError("لا يوجد ترحيل أو صرف لعكسه في هذه التسوية.")
-    reversal = reverse_journal(settlement.journal_entry, created_by=actor)
+    reversal = reverse_journal(settlement.journal_entry, created_by=actor, entry_date=entry_date)
     for alloc in settlement.loan_allocation or []:
         loan = EmployeeLoan.objects.select_for_update().get(pk=alloc["loan_id"])
         for inst in alloc.get("installments", []):
@@ -6801,7 +6801,7 @@ def settle_trip_difference(trip_id, treasury_account, actor=None, branch=None):
 
 
 @transaction.atomic
-def reverse_business_trip(trip_id, actor=None, branch=None):
+def reverse_business_trip(trip_id, actor=None, branch=None, entry_date=None):
     """عكس مرحلي: التسوية بقيد عكسي (قبل رد/صرف الفرق)، أو السلفة بقبض عكسي."""
     trip = (
         BusinessTrip.objects.select_for_update(of=("self",))
@@ -6815,7 +6815,7 @@ def reverse_business_trip(trip_id, actor=None, branch=None):
         and not trip.difference_transaction_id
     ):
         if trip.settlement_journal_entry_id:
-            reverse_journal(trip.settlement_journal_entry, created_by=actor)
+            reverse_journal(trip.settlement_journal_entry, created_by=actor, entry_date=entry_date)
             trip.settlement_journal_entry = None
         trip.actual_amount = None
         trip.actual_amount_base = None

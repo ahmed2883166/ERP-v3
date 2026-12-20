@@ -2886,8 +2886,7 @@ def _invoice_advance_policy(invoice):
 
 @transaction.atomic
 def reverse_sales_invoice(
-    invoice: SalesInvoice, *, created_by=None, reason="", unit_cost_override=None
-) -> SalesInvoice:
+    invoice: SalesInvoice, *, created_by=None, reason="", unit_cost_override=None, entry_date=None) -> SalesInvoice:
     """عكس فاتورة مرحّلة: إعادة المخزون بتكلفته الأصلية + عكس القيد.
 
     الجزء المسلَّم مسبقًا بإذن تسليم لا يُعاد للمخزون (البضاعة عند
@@ -3024,7 +3023,7 @@ def reverse_sales_invoice(
                 return_serials(
                     company=invoice.company, branch=invoice.branch, product=line.product, serial_numbers=numbers
                 )
-    reverse_journal(invoice.journal_entry, created_by=created_by)
+    reverse_journal(invoice.journal_entry, created_by=created_by, entry_date=entry_date)
     # بيع عربية: عكس الفاتورة يُرجع الحجز فعّالًا والعربية محجوزة ويُلغي قيد
     # تطبيق العربون — وإلا بقيت العربية مباعة والحجز محوّلًا والـ2140/1100
     # تحمل أثر بيع ملغى.
@@ -4718,7 +4717,7 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
 
 
 @transaction.atomic
-def reverse_sales_return(sales_return: SalesReturn, *, created_by=None, branch=None, reason="") -> SalesReturn:
+def reverse_sales_return(sales_return: SalesReturn, *, created_by=None, branch=None, reason="", entry_date=None) -> SalesReturn:
     """عكس مرتجع مرحّل: خصم المخزون مجددًا + عكس قيده + رد مبلغ الخزينة.
 
     branch: الفرع النشط للطلب (None = كل الفروع) — مرتجع فرع آخر مرفوض.
@@ -4831,7 +4830,7 @@ def reverse_sales_return(sales_return: SalesReturn, *, created_by=None, branch=N
             else sales_return_net_amount(sales_return)
         )
         locked.save(update_fields=["current_balance"])
-    reverse_journal(sales_return.journal_entry, created_by=created_by)
+    reverse_journal(sales_return.journal_entry, created_by=created_by, entry_date=entry_date)
     sales_return.status = SalesReturn.Status.REVERSED
     sales_return.save(update_fields=["status"])
     log_action(
@@ -7257,7 +7256,7 @@ def post_delivery_note(note: DeliveryNote, *, created_by=None, warehouse=None, l
 
 
 @transaction.atomic
-def cancel_delivery_note(note: DeliveryNote, *, created_by=None) -> DeliveryNote:
+def cancel_delivery_note(note: DeliveryNote, *, created_by=None, entry_date=None) -> DeliveryNote:
     """إلغاء إذن تسليم.
 
     - المسودة: تُلغى بلا أي أثر.
@@ -7338,7 +7337,7 @@ def cancel_delivery_note(note: DeliveryNote, *, created_by=None) -> DeliveryNote
         )
         order_line.save(update_fields=["delivered_quantity", "delivered_cost"])
     if note.journal_entry_id:
-        reverse_journal(note.journal_entry, created_by=created_by)
+        reverse_journal(note.journal_entry, created_by=created_by, entry_date=entry_date)
     note.status = DeliveryNote.Status.CANCELLED
     note.save(update_fields=["status"])
     log_action(
@@ -8389,8 +8388,7 @@ def post_nrv_assessment(
 
 @transaction.atomic
 def reverse_nrv_assessment(
-    assessment: InventoryValuationAssessment, *, created_by=None, branch=None
-) -> InventoryValuationAssessment:
+    assessment: InventoryValuationAssessment, *, created_by=None, branch=None, entry_date=None) -> InventoryValuationAssessment:
     """عكس تقييم NRV: إعادة الطبقات/المتوسط بالضبط + عكس القيد.
 
     يُرفض إن صُرف جزء من الكمية المخفَّضة أو تغيّرت التكلفة بعد
@@ -8408,7 +8406,7 @@ def reverse_nrv_assessment(
         snapshot=assessment.snapshot,
         nrv_per_unit=assessment.nrv_per_unit,
     )
-    reversal = reverse_journal(assessment.journal_entry, created_by=created_by)
+    reversal = reverse_journal(assessment.journal_entry, created_by=created_by, entry_date=entry_date)
     # حركة عكس بكمية صفر: القيمة رجعت للطبقات/المتوسطات، فلولاها لا يظهر
     # ردّ التخفيض في دفتر حركة المخزون ويبقى رصيد الفترة ناقصًا بلا أثر.
     log_stock_movement(
@@ -8817,7 +8815,7 @@ def _reset_schedule_line_for(recognition):
 
 
 @transaction.atomic
-def reverse_customer_advance_recognition(recognition, *, created_by=None) -> CustomerAdvanceRecognition:
+def reverse_customer_advance_recognition(recognition, *, created_by=None, entry_date=None) -> CustomerAdvanceRecognition:
     """عكس اعتراف: قيد عكسي يعيد المبلغ إلى التزام الإيراد المقدم.
 
     عكس القيد نفسه (reverse_journal) يزامن علم الاعتراف و
@@ -8867,7 +8865,7 @@ def reverse_customer_advance_recognition(recognition, *, created_by=None) -> Cus
         return recognition
     if advance.status == CustomerAdvance.Status.REVERSED:
         raise ValueError("الدفعة المقدمة معكوسة — لا يمكن عكس اعتراف منها.")
-    reverse_journal(head, created_by=created_by)
+    reverse_journal(head, created_by=created_by, entry_date=entry_date)
     recognition.refresh_from_db()
     advance.refresh_from_db()
     _log_advance_recognition_reversal(recognition, advance, created_by)
@@ -8876,7 +8874,7 @@ def reverse_customer_advance_recognition(recognition, *, created_by=None) -> Cus
 
 
 @transaction.atomic
-def reverse_customer_advance(advance, *, created_by=None, confirm_negative_treasury=None) -> CustomerAdvance:
+def reverse_customer_advance(advance, *, created_by=None, confirm_negative_treasury=None, entry_date=None) -> CustomerAdvance:
     """عكس الدفعة المقدمة نفسها: عكس قيد القبض ورد رصيد الخزينة.
 
     يُرفض إن وُجد اعتراف قائم بالإيراد — اعكس الاعترافات أولًا حتى
@@ -8893,7 +8891,7 @@ def reverse_customer_advance(advance, *, created_by=None, confirm_negative_treas
         raise ValueError("الدفعة مردود منها للعميل — اعكس الردود أولًا ثم اعكس الدفعة.")
     txn = advance.treasury_transaction
     if txn is not None and txn.journal_entry_id:
-        reverse_journal(txn.journal_entry, created_by=created_by, confirm_negative_treasury=confirm_negative_treasury)
+        reverse_journal(txn.journal_entry, created_by=created_by, confirm_negative_treasury=confirm_negative_treasury, entry_date=entry_date)
     advance.status = CustomerAdvance.Status.REVERSED
     advance.save(update_fields=["status"])
     log_action(
@@ -9249,7 +9247,7 @@ def consume_customer_advances_on_invoice(invoice, user=None):
 
 
 @transaction.atomic
-def reverse_customer_advance_allocation(allocation, *, created_by=None) -> CustomerAdvanceAllocation:
+def reverse_customer_advance_allocation(allocation, *, created_by=None, entry_date=None) -> CustomerAdvanceAllocation:
     """عكس تخصيص: يعود المبلغ التزامًا مفتوحًا (2140) وتعود ذمة الفاتورة (1100).
 
     إن كان القيد قائمًا فعكسُه يزامن التخصيص والدفعة في المعاملة نفسها
@@ -9268,7 +9266,7 @@ def reverse_customer_advance_allocation(allocation, *, created_by=None) -> Custo
 
         journal_number = allocation.journal_entry.number
         settlement_entry = allocation.journal_entry
-        reversal = reverse_journal(settlement_entry, created_by=created_by)
+        reversal = reverse_journal(settlement_entry, created_by=created_by, entry_date=entry_date)
         # فرق العملة المحقق وإعادة التصنيف المرتبطان بالتخصيص يُعكسان معه:
         # بدونهما يبقى 1100 ناقصًا بالقيمة الدفترية بعد عكس التخصيص،
         # والخسارة المحققة قائمة، ونصيب الفرق يخرج من المتبقي في
@@ -9447,8 +9445,7 @@ def refund_customer_advance(
 
 @transaction.atomic
 def reverse_customer_advance_refund(
-    refund, *, created_by=None, confirm_negative_treasury=None
-) -> CustomerAdvanceRefund:
+    refund, *, created_by=None, confirm_negative_treasury=None, entry_date=None) -> CustomerAdvanceRefund:
     """عكس رد: قيد عكسي يعيد المبلغ إلى التزام الإيراد المقدم ويردّ الخزينة."""
     refund = CustomerAdvanceRefund.objects.select_for_update().get(pk=refund.pk)
     if refund.reversed:
@@ -9456,7 +9453,7 @@ def reverse_customer_advance_refund(
     advance = CustomerAdvance.objects.select_for_update().get(pk=refund.advance_id)
     txn = refund.treasury_transaction
     if txn is not None and txn.journal_entry_id:
-        reverse_journal(txn.journal_entry, created_by=created_by, confirm_negative_treasury=confirm_negative_treasury)
+        reverse_journal(txn.journal_entry, created_by=created_by, confirm_negative_treasury=confirm_negative_treasury, entry_date=entry_date)
         refund.refresh_from_db()
         advance.refresh_from_db()
         log_action(

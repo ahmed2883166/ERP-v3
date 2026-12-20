@@ -2998,8 +2998,10 @@ def register_report(company, branch=None):
             }
         )
         # غير المقتنى خارج الإجماليات أيضًا: لا قيد 1400 له بعد، فإدخاله
-        # يضخّم تكلفة السجل والقيمة الدفترية عن الدفتر.
-        if asset.status != Asset.Status.DISPOSED and asset.is_acquired:
+        # يضخّم تكلفة السجل والقيمة الدفترية عن الدفتر. والملغى كذلك: إلغاء
+        # الاقتناء يعكس قيد 1400 والنقد ويسقط الأصل من الدفتر، فبقاؤه في
+        # الإجمالي (كان يُستثنى «مستبعد» وحده) يضخّم الأصول بأصل غير موجود.
+        if asset.status == Asset.Status.ACTIVE and asset.is_acquired:
             totals["cost"] += asset.original_cost
             totals["accumulated"] += accumulated
             totals["net_book_value"] += nbv
@@ -4101,11 +4103,17 @@ def _post_asset_branch_transfer(asset, from_branch, to_branch, movement, user):
     )
 
 
+@transaction.atomic
 def complete_asset_movement(movement, user=None, branch=None):
     """إكمال النقل: يطبّق الوجهة على الأصل (فرع/أمين/موقع) ويغلق النقل.
 
     يعيد فحص الاستبعاد لحظة الإكمال — أصل استُبعد بعد فتح النقل لا يُنقل.
     الحقول المرسَلة فقط تُطبَّق؛ ما لم يُرسَل يبقى كما هو.
+
+    ذرّية: كان الحفظ على الأصل يسبق قيد التحويل بلا معاملة، ففشل القيد
+    (فترة مقفلة، حساب ناقص) يترك أصلًا متنقلًا في السجل والدفتر على الفرع
+    القديم — سجل يخالف الدفتر بلا مستند يفسّره. الآن كلاهما في معاملة
+    واحدة: إما ينقل الاثنين أو لا يتحرك شيء.
     """
     from django.utils import timezone
 

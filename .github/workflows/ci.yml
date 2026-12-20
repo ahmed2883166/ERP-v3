@@ -281,4 +281,8 @@ jobs:
         run: npx playwright install --with-deps chromium
       - name: Screens (Playwright)
         working-directory: frontend
-        run: npm run test:screens
+        # `vite preview` يخدم dist: غياب البناء يجعل كل شاشة فارغة ثم مهلة
+        # ٣٠٠ ثانية. الفحص هنا يفشل في ثانية برسالة واضحة بدل الانتظار.
+        run: |
+          test -f dist/index.html || { echo "::error::dist/index.html غير موجود — خطوة البناء لم تنتج شيئًا"; exit 1; }
+          npm run test:screens

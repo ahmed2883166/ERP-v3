@@ -149,6 +149,43 @@ class ClosedPeriodReversalOptInTests(TestCase):
         self.assertIn("20/06/2026", reversal.description)
         self.assertIn("01/01/2027", reversal.description)
 
+    def test_shift_note_survives_a_long_original_description(self):
+        """post_journal يقصّ البيان عند ٥٠٠ حرف — سطر النقل يُكتب أولًا فلا يُقصّ."""
+        self._close_months(6, 7, 8, 9, 10, 11, 12)
+        self.entry.description = "ب" * 450
+        self.entry.save(update_fields=["description"])
+        reversal = reverse_journal(
+            self.entry,
+            created_by=self.user,
+            on_closed_period=CLOSED_PERIOD_NEXT_OPEN,
+            closed_period_shift_reason="عكس مستند ديسمبر بعد إقفاله",
+        )
+        self.assertIn("نُقل تاريخ العكس", reversal.description)
+        self.assertIn("01/01/2027", reversal.description)
+        self.assertLessEqual(len(reversal.description), 500)
+
+    def test_shift_is_written_to_the_audit_details(self):
+        from audit.models import AuditLog
+
+        self._close_months(6, 7, 8, 9, 10, 11, 12)
+        reason = "عكس مستند ديسمبر بعد إقفاله"
+        reverse_journal(
+            self.entry,
+            created_by=self.user,
+            on_closed_period=CLOSED_PERIOD_NEXT_OPEN,
+            closed_period_shift_reason=reason,
+        )
+        audit = (
+            AuditLog.objects.filter(company=self.company, action="reverse", object_id=self.entry.pk)
+            .order_by("-id")
+            .first()
+        )
+        shift = audit.details.get("closed_period_shift")
+        self.assertIsNotNone(shift)
+        self.assertEqual(shift["from"], "2026-06-20")
+        self.assertEqual(shift["to"], "2027-01-01")
+        self.assertEqual(shift["reason"], reason)
+
     def test_shift_without_a_written_reason_is_refused(self):
         self._close_months(6, 7, 8, 9, 10, 11, 12)
         with self.assertRaisesMessage(ValueError, "سببًا مكتوبًا"):

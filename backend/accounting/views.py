@@ -420,7 +420,9 @@ class JournalEntryViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanyScoped
                 status=status.HTTP_400_BAD_REQUEST,
             )
         try:
-            new_entry = reverse_journal(entry, created_by=request.user)
+            new_entry = reverse_journal(
+                entry, created_by=request.user, entry_date=request.data.get("entry_date") or None
+            )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(JournalEntrySerializer(new_entry).data)

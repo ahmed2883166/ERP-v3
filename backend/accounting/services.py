@@ -1914,6 +1914,11 @@ def reverse_journal(
     # بلا قفل لمعرفة الصفوف المطلوبة، ثم تُقفل السنة والفترات، ثم يُقفل
     # القيد ويُقرأ من جديد قبل الحكم على حالته (عكسان متزامنان كانا
     # يقرآن POSTED معًا فيُنشآن قيدي عكس لأصل واحد).
+    # تاريخ العكس قد يصل نصًا من الـAPI: يُطبَّع هنا مرة واحدة، فقيمة
+    # غير صالحة ترفع ValueError (٤٠٠ عند الشاشة) لا TypeError لاحقًا في
+    # مقارنة نص بتاريخ.
+    if isinstance(entry_date, str):
+        entry_date = date.fromisoformat(entry_date.strip()) if entry_date.strip() else None
     if on_closed_period not in (CLOSED_PERIOD_REJECT, CLOSED_PERIOD_NEXT_OPEN):
         raise ValueError(
             f"قيمة on_closed_period غير معروفة: {on_closed_period!r} — المسموح "
@@ -1948,7 +1953,24 @@ def reverse_journal(
         requested_reversal_date = date.fromisoformat(requested_reversal_date)
     if requested_reversal_date is None:
         requested_reversal_date = max(clock_today(), prefetch["entry_date"])
-    _lock_period_rows(entry.company, [prefetch["entry_date"], clock_today(), requested_reversal_date])
+    # مسار النقل الصريح: هدف النقل يُحسب بقرواءة بلا أقفال ويُقفل هو
+    # الآخر في نفس النداء — وإلا قُفلت سنة/فترة الهدف بعد قفل القيد،
+    # وذلك يخالف ترتيب الأقفال (سنة ← فترات ← قيد).
+    shift_target = None
+    if on_closed_period == CLOSED_PERIOD_NEXT_OPEN and not period_open_for(
+        entry.company, requested_reversal_date
+    ):
+        try:
+            shift_target = first_open_entry_date(
+                entry.company, max(requested_reversal_date, prefetch["entry_date"])
+            )
+        except ValueError:
+            shift_target = None
+    _lock_period_rows(
+        entry.company,
+        [prefetch["entry_date"], clock_today(), requested_reversal_date]
+        + ([shift_target] if shift_target is not None else []),
+    )
     entry = JournalEntry.objects.select_for_update().get(pk=entry.pk)
     if entry.status != JournalEntry.Status.POSTED:
         raise ValueError("لا يمكن عكس قيد غير مرحّل.")
@@ -2184,14 +2206,18 @@ def reverse_journal(
     new_entry = post_journal(
         company=entry.company,
         entry_date=reversal_date,
+        # سطر النقل يُكتب **قبل** بيان الأصل لا بعده: post_journal يقصّ
+        # البيان عند ٥٠٠ حرف، وبيان أصلي طويل كان يقصّ سطر النقل فيرجع
+        # النقل صامتًا كما كان قبل الإصلاح. والسبب محدود الطول ليبقى
+        # السطر كاملًا داخل الحد.
         description=(
-            f"عكس قيد {entry.number} بتاريخ {fmt_date_ar(entry.entry_date)}: {entry.description}"
-            + (
-                f" — نُقل تاريخ العكس من {fmt_date_ar(shifted_from)} إلى {fmt_date_ar(reversal_date)}"
-                f" لأن الفترة مقفلة: {shift_reason}"
+            (
+                f"نُقل تاريخ العكس من {fmt_date_ar(shifted_from)} إلى {fmt_date_ar(reversal_date)} "
+                f"لأن الفترة مقفلة: {shift_reason[:180]} — "
                 if shifted_from is not None
                 else ""
             )
+            + f"عكس قيد {entry.number} بتاريخ {fmt_date_ar(entry.entry_date)}: {entry.description}"
         ),
         lines=reversed_lines,
         source_type=entry.source_type,
@@ -2452,11 +2478,22 @@ def reverse_journal(
         resource_type="journal_entry",
         object_id=entry.pk,
         label=entry.number,
-        details=(
-            {"reversed_by": new_entry.number, "rounding_absorbed": rounding_note}
-            if rounding_note is not None
-            else {"reversed_by": new_entry.number}
-        ),
+        details={
+            "reversed_by": new_entry.number,
+            **(
+                {
+                    "closed_period_shift": {
+                        "from": shifted_from.isoformat(),
+                        "to": reversal_date.isoformat(),
+                        "reason": shift_reason,
+                        "on_closed_period": on_closed_period,
+                    }
+                }
+                if shifted_from is not None
+                else {}
+            ),
+            **({"rounding_absorbed": rounding_note} if rounding_note is not None else {}),
+        },
     )
     return new_entry
 

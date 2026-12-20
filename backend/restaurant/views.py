@@ -6,6 +6,8 @@
 وaccounting_note تشرح القيد.
 """
 
+import datetime
+
 from rest_framework import viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied, ValidationError
@@ -22,6 +24,7 @@ from core.permissions import (
 )
 
 from .models import MenuItem, RestaurantOrder
+from .reports import restaurant_activity_report
 from .services import (
     RestaurantPostingError,
     cancel_paid_order,
@@ -40,6 +43,7 @@ EDIT = {
     "destroy": ("restaurant", "delete"),
     "returns": ("restaurant", "edit"),
     "cancel": ("restaurant", "edit"),
+    "activity": READ,
 }
 
 # حقول الطلب التي تُلتقط في سجل التدقيق: ماذا كان الطلب وما صار.
@@ -75,6 +79,17 @@ _TERMINAL_STATUSES = (
     RestaurantOrder.Status.CANCELLED,
 )
 _RETURN_STATUSES = (RestaurantOrder.Status.PARTIALLY_RETURNED, RestaurantOrder.Status.RETURNED)
+
+
+def _query_date(request, field):
+    """تاريخ من بارامترات الطلب — 400 برسالة عربية بدل 500 على تاريخ غلط."""
+    raw = request.query_params.get(field)
+    if raw in (None, ""):
+        return None
+    try:
+        return datetime.date.fromisoformat(str(raw))
+    except ValueError as exc:
+        raise ValidationError({field: "تاريخ غير صحيح (YYYY-MM-DD)."}) from exc
 
 
 def check_status_transition(old_status, new_status):
@@ -255,6 +270,20 @@ class RestaurantOrderViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
             document=order,
         )
         return Response(self.get_serializer(order).data)
+
+    @action(detail=False, methods=["get"], url_path="activity")
+    def activity(self, request):
+        """بند ٢٣٤: تقرير نشاط المطعم (يومًا بيوم) — من تاريخ الحركة في الدفتر."""
+        company = self.get_company()
+        # نطاق الفرع نفس نطاق القائمة: مستخدم مقيّد بفرع يرى فرعه وحده.
+        branch = self.get_active_branch()
+        report = restaurant_activity_report(
+            company,
+            branch=branch,
+            date_from=_query_date(request, "date_from"),
+            date_to=_query_date(request, "date_to"),
+        )
+        return Response(report)
 
     @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):

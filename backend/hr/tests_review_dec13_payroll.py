@@ -186,7 +186,7 @@ class SameMonthIncreaseTests(HrTestBase):
                 "scope": "list",
                 "increase_type": "percent",
                 "value": "10",
-                "effective_year": 2027,
+                "effective_year": 2028,
                 "effective_month": 1,
                 "employees": [self._employee(code="E001", basic="10000").pk],
             },
@@ -205,10 +205,10 @@ class SameMonthIncreaseTests(HrTestBase):
         resp = self.client.post(f"/api/hr/salary-increase-decisions/{first}/apply/", {}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         employee = Employee.objects.get(company=self.company, code="E001")
-        # السريان يناير 2027 مستقبلي: الزيادة في السجل التاريخي وحده
+        # السريان يناير 2028 مستقبلي: الزيادة في السجل التاريخي وحده
         # (مراجعة 15/12 — بند D4).
         self.assertEqual(employee.basic_salary, Decimal("10000.00"))
-        self.assertEqual(salary_for_date(employee, datetime.date(2027, 1, 1)), Decimal("11000.00"))
+        self.assertEqual(salary_for_date(employee, datetime.date(2028, 1, 1)), Decimal("11000.00"))
 
         # قرار ثانٍ بنفس تاريخ السريان: تطبيقه كان يحسب من الراتب الأصلي فيمحو الأول.
         resp = self.client.post(
@@ -218,7 +218,7 @@ class SameMonthIncreaseTests(HrTestBase):
                 "scope": "list",
                 "increase_type": "percent",
                 "value": "20",
-                "effective_year": 2027,
+                "effective_year": 2028,
                 "effective_month": 1,
                 "employees": [employee.pk],
             },
@@ -231,7 +231,7 @@ class SameMonthIncreaseTests(HrTestBase):
         resp = self.client.post(f"/api/hr/salary-increase-decisions/{second}/apply/", {}, format="json")
         self.assertEqual(resp.status_code, 400, resp.content)
         employee.refresh_from_db()
-        self.assertEqual(salary_for_date(employee, datetime.date(2027, 1, 1)), Decimal("11000.00"))
+        self.assertEqual(salary_for_date(employee, datetime.date(2028, 1, 1)), Decimal("11000.00"))
         self.assertEqual(SalaryIncreaseDecision.objects.get(pk=second).status, "approved")
 
 

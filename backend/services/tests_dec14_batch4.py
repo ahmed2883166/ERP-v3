@@ -20,14 +20,18 @@ class BillingCyclePerMonthTests(ServicesBase):
         first, created = generate_billing_cycle(contract["id"], period_day=self.today, actor=self.admin)
         self.assertTrue(created)
 
-        # تعديل تاريخ بدء الاشتراك لنفس الشهر: الفترة المحسوبة تتغيّر
-        # (بداية من منتصف الشهر) لكن الشهر نفسه لا يُفوتر مرتين.
+        # بعد وجود دورة مولّدة صار للعقد أساس مرحّل، فتعديل تاريخ البدء
+        # (أو العميل/الفرع/العملة) يُرفض صراحة: الدورة المولّدة بُنيت على
+        # الأساس القديم، وتعديله يجعل التالية تُفوتر بأساس آخر بلا أثر في
+        # السابقة. الرفض هو السلوك الصحيح، لا خطأ في الحفظ.
         resp = self.client.patch(
             f"/api/services/contracts/{contract['id']}/",
             {"start_date": str(self.today.replace(day=min(15, self.today.day)))},
             format="json",
         )
-        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("دورة فوترة مولّدة", str(resp.data))
+        # ولا دورة ثانية: الشهر نفسه ما زال يُفوتر مرة واحدة.
         second, created_again = generate_billing_cycle(contract["id"], period_day=self.today, actor=self.admin)
         self.assertFalse(created_again)
         self.assertEqual(second.pk, first.pk)
@@ -37,6 +41,26 @@ class BillingCyclePerMonthTests(ServicesBase):
             .count(),
             1,
         )
+
+    def test_editing_contract_dates_before_any_cycle_is_allowed(self):
+        """الحدّ الآخر: عقد بلا دورة مولّدة — تعديل تاريخ البدء يعدّي.
+
+        الحارس يقف عند وجود أساس مرحّل فقط؛ عقد لم تُولَّد له دورة يبقى
+        قابلًا للتعديل، وإلا مُنع تصحيح عقد أُنشئ بالغلط.
+        """
+        contract = self.make_contract(
+            billing_mode="MONTHLY",
+            price="3100",
+            start_date=str(self.today.replace(day=1)),
+        )
+        self.activate_contract(contract["id"])
+        self.assertFalse(ServiceBillingCycle.objects.filter(contract_id=contract["id"]).exists())
+        resp = self.client.patch(
+            f"/api/services/contracts/{contract['id']}/",
+            {"start_date": str(self.today.replace(day=min(15, self.today.day)))},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
 
 
 class UnbilledHourlyChargeTests(ServicesBase):

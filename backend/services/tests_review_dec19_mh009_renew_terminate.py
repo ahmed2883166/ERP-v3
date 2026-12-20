@@ -10,6 +10,8 @@
 import datetime
 from decimal import Decimal
 
+from django.test import override_settings
+
 from retail.models import SalesInvoice, SalesReturn
 from retail.services import invoice_remaining_for_allocation
 from services.models import ServiceContract
@@ -57,7 +59,18 @@ class RenewContractTests(ServicesBase):
         self.assertEqual(second.status_code, 400, second.content)
 
 
+@override_settings(TEST_TODAY=datetime.date(2026, 12, 19))
 class TerminateContractTests(ServicesBase):
+    """ساعة مثبتة على 2026-12-19: التست بيقيس «ديسمبر ٣١ يومًا، مستخدم ١٩،
+    غير مستخدم ١٢ ⇒ 3100 × 12/31 = 1200». بلا تثبيت، الرقم بيتغيّر كل يوم
+    بيمر — نجح يوم ١٩ وفشل يوم ٢٠ (1100). التوقع نفسه ما اتغيّرش."""
+
+    def setUp(self):
+        super().setUp()
+        # الخدمة تحسب من تاريخ الإنهاء، والتست يمرّره من `self.today`، و`self.today`
+        # في القاعدة تاريخ حقيقي. تثبيته هنا يوحّد الاثنين على يوم واحد.
+        self.today = datetime.date(2026, 12, 19)
+
     def _monthly_contract_with_posted_cycle(self):
         contract = self.make_contract(
             title="اشتراك شهري",

@@ -497,8 +497,8 @@ class SalaryIncreaseBranchTests(HrTestBase):
             increase_type=SalaryIncreaseDecision.IncreaseType.PERCENT,
             value=Decimal("10"),
             scope=SalaryIncreaseDecision.Scope.ALL,
-            effective_year=2027,
-            effective_month=1,
+            effective_year=2028,
+            effective_month=6,
             created_by=self.approver,
         )
         self.client.force_authenticate(user=self.user)
@@ -518,8 +518,8 @@ class SalaryIncreaseBranchTests(HrTestBase):
         # الفرعين، والراتب الساري اليوم لم يتغيّر (مراجعة 15/12 — بند D4).
         self.assertEqual(first.basic_salary, Decimal("30000.00"))
         self.assertEqual(second.basic_salary, Decimal("20000.00"))
-        self.assertEqual(salary_for_date(first, datetime.date(2027, 1, 1)), Decimal("33000.00"))
-        self.assertEqual(salary_for_date(second, datetime.date(2027, 1, 1)), Decimal("22000.00"))
+        self.assertEqual(salary_for_date(first, datetime.date(2028, 6, 1)), Decimal("33000.00"))
+        self.assertEqual(salary_for_date(second, datetime.date(2028, 6, 1)), Decimal("22000.00"))
 
 
 class HrAuditBranchLeakTests(HrTestBase):

@@ -14,7 +14,11 @@ from approvals.services import sales_invoice_discount
 
 
 class _Line:
-    def __init__(self, discount):
+    def __init__(self, discount, quantity=Decimal("1"), unit_price=Decimal("1100")):
+        # البند: 1 × 1100 = 1100 دولار، وخصمه 100 — الإجمالي قبل الخصم
+        # (1100) هو مقام النسبة، لا `subtotal` بعد خصم البند.
+        self.quantity = quantity
+        self.unit_price = unit_price
         self.discount_amount = discount
 
 
@@ -35,6 +39,10 @@ class _Invoice:
         self.subtotal_fc = Decimal("1000")
         self.discount_total_fc = Decimal("0")
         self.discount_total = Decimal("0")
+        # خصم تعديل السعر اليدوي وبنود الخصم المرنة: لا شيء في هذه الفاتورة،
+        # لكن `invoice_discount_components` يقرأهما دائمًا.
+        self.manual_price_discount = Decimal("0")
+        self.adjustments = _Manager([])
 
 
 class ForeignInvoiceDiscountTests(SimpleTestCase):

@@ -27,6 +27,24 @@ from treasury.models import TreasuryAccount
 SESSIONS_URL = "/api/retail/pos-sessions/"
 
 
+def _backfill_drawer_migration():
+    """هجرة تعبئة فرع درج نقطة البيع — تُوجد بالاسم لا بالرقم.
+
+    رقم الهجرة يتغيّر مع كل هجرة تُدرج قبله (كان 0058 وصار غيره)، والتست
+    الذي يستوردها برقمها ينكسر بلا أي تغيير في السلوك. البحث بالاسم يبقي
+    التست يقيس الهجرة نفسها مهما تغيّر رقمها.
+    """
+    import pkgutil
+    from importlib import import_module
+
+    import retail.migrations as package
+
+    for info in pkgutil.iter_modules(package.__path__):
+        if "backfill_pos_drawer_branch" in info.name:
+            return import_module(f"retail.migrations.{info.name}")
+    raise AssertionError("هجرة backfill_pos_drawer_branch غير موجودة في retail.migrations")
+
+
 class PosSessionGuardsTests(TestCase):
     @classmethod
     def setUpTestData(cls):
@@ -237,7 +255,6 @@ class PosSessionGuardsTests(TestCase):
     def test_backfill_migration_links_existing_drawer_to_its_branch(self):
         """هجرة التعبئة: حساب درج بلا فرع مستخدم في وردية ياخد فرعها."""
         from django.apps import apps as global_apps
-        from importlib import import_module
 
         branchless = TreasuryAccount.objects.create(
             company=self.company,
@@ -250,7 +267,7 @@ class PosSessionGuardsTests(TestCase):
             company=self.company, branch=self.branch, treasury_account=branchless, opening_balance=Decimal("0")
         )
 
-        migration = import_module("retail.migrations.0058_backfill_pos_drawer_branch")
+        migration = _backfill_drawer_migration()
         migration.forwards(global_apps, None)
 
         branchless.refresh_from_db()
@@ -262,8 +279,6 @@ class PosSessionGuardsTests(TestCase):
         كانت الهجرة تختار أول وردية بصمت وتمرّ، فيبقى فرع الحساب غلط على
         إحدى الورديتين بلا أثر يراجعه المالك.
         """
-        from importlib import import_module
-
         from django.apps import apps as global_apps
 
         from core.models import Branch
@@ -286,8 +301,8 @@ class PosSessionGuardsTests(TestCase):
             opening_balance=Decimal("0"),
         )
 
-        migration = import_module("retail.migrations.0058_backfill_pos_drawer_branch")
-        with self.assertLogs("retail.migrations.0058_backfill_pos_drawer_branch", level="WARNING") as logs:
+        migration = _backfill_drawer_migration()
+        with self.assertLogs(migration.__name__, level="WARNING") as logs:
             migration.forwards(global_apps, None)
 
         branchless.refresh_from_db()

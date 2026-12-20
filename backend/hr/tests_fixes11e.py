@@ -78,26 +78,26 @@ class SalaryHistoryTests(HrTestBase):
     def test_previous_salary_ordering_and_conflicting_backdate_refused(self):
         employee = self._employee(code="S001", basic="10000", hire="2026-01-01")
 
-        feb = change_employee_salary(employee, "12000", datetime.date(2027, 2, 1), "raise")
-        mar = change_employee_salary(employee, "13000", datetime.date(2027, 3, 1), "raise")
+        feb = change_employee_salary(employee, "12000", datetime.date(2028, 2, 1), "raise")
+        mar = change_employee_salary(employee, "13000", datetime.date(2028, 3, 1), "raise")
 
         self.assertEqual(feb.previous_salary, Decimal("10000.00"))
         self.assertEqual(mar.previous_salary, Decimal("12000.00"))
-        self.assertEqual(salary_for_date(employee, datetime.date(2027, 1, 31)), Decimal("10000.00"))
-        self.assertEqual(salary_for_date(employee, datetime.date(2027, 2, 1)), Decimal("12000.00"))
-        self.assertEqual(salary_for_date(employee, datetime.date(2027, 2, 28)), Decimal("12000.00"))
-        self.assertEqual(salary_for_date(employee, datetime.date(2027, 3, 1)), Decimal("13000.00"))
+        self.assertEqual(salary_for_date(employee, datetime.date(2028, 1, 31)), Decimal("10000.00"))
+        self.assertEqual(salary_for_date(employee, datetime.date(2028, 2, 1)), Decimal("12000.00"))
+        self.assertEqual(salary_for_date(employee, datetime.date(2028, 2, 28)), Decimal("12000.00"))
+        self.assertEqual(salary_for_date(employee, datetime.date(2028, 3, 1)), Decimal("13000.00"))
 
         with self.assertRaises(ValidationError):
-            change_employee_salary(employee, "12500", datetime.date(2027, 2, 15), "correction")
+            change_employee_salary(employee, "12500", datetime.date(2028, 2, 15), "correction")
         with self.assertRaises(ValidationError):
-            change_employee_salary(employee, "14000", datetime.date(2027, 3, 1), "correction")
+            change_employee_salary(employee, "14000", datetime.date(2028, 3, 1), "correction")
         self.assertEqual(employee.salary_history.count(), 2)
         employee.refresh_from_db()
-        # راتبا التغييرين بسريان 2027 (مستقبلي): البطاقة تبقى على الساري اليوم،
+        # راتبا التغييرين بسريان 2028 (مستقبلي): البطاقة تبقى على الساري اليوم،
         # والسجل يحمل الجديد لكل تاريخ سريانه (مراجعة 14/12).
         self.assertEqual(employee.basic_salary, Decimal("10000.00"))
-        self.assertEqual(salary_for_date(employee, datetime.date(2027, 3, 1)), Decimal("13000.00"))
+        self.assertEqual(salary_for_date(employee, datetime.date(2028, 3, 1)), Decimal("13000.00"))
 
     def test_salary_change_affects_future_payroll_not_past_period(self):
         employee = self._employee(

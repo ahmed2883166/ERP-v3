@@ -55,12 +55,13 @@ class DispenseDateTests(MedicalBase):
         open_year(self.company, today)
         if old_visit_date.year != today.year:
             open_year(self.company, old_visit_date)
-        # فترة الزيارة القديمة مقفلة: الصرف المتأخر يجب ألا يعود إليها.
-        close_period_containing(self.company, old_visit_date)
-
         visit = self._make_visit_on(old_visit_date)
         product = self._make_product()
         rx = self._make_prescription(visit["id"], product, qty="2")
+        # فترة الزيارة القديمة تُقفل بعد تسجيل الزيارة وقبل الصرف: تسجيل
+        # زيارة في فترة مقفلة مرفوض بذاته، والمقصود هنا ألا يعود الصرف
+        # المتأخر إلى فترة الزيارة.
+        close_period_containing(self.company, old_visit_date)
         self._dispense(rx["id"])
 
         entry = JournalEntry.objects.get(
@@ -76,11 +77,14 @@ class DispenseDateTests(MedicalBase):
 
     def test_closed_period_for_dispense_date_refuses_and_consumes_nothing(self):
         today = timezone.localdate()
-        close_period_containing(self.company, today)
 
+        # الزيارة والروشتة تُسجَّلان في فترة مفتوحة: تسجيل زيارة في فترة
+        # مقفلة مرفوض بذاته (وهو حدّ مختلف يُختبر في مكانه). المقصود هنا
+        # الصرف المتأخر، فيُقفل اليوم بعد التسجيل وقبل الصرف.
         visit = self._make_visit()
         product = self._make_product()
         rx = self._make_prescription(visit["id"], product, qty="2")
+        close_period_containing(self.company, today)
         resp = self.client.post(f"/api/medical/prescriptions/{rx['id']}/dispense/", {}, format="json")
         self.assertEqual(resp.status_code, 400, resp.content)
         self.assertIn("فترة مقفلة", str(resp.data))

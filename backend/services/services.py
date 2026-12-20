@@ -1490,6 +1490,19 @@ def release_services_for_invoice(invoice, actor=None, *, draft_invoice=False) ->
 # ---------------------------------------------------------------------------
 
 
+def _service_report_company_amount(invoice, amount):
+    """مبلغ بند خدمي بالعملة الأساسية بسعر ترحيل فاتورته."""
+    from currency.services import posted_invoice_exchange_rate
+
+    if amount is None:
+        return Decimal("0")
+    if invoice is None or invoice.currency_id is None or invoice.currency_id == invoice.company.currency_id:
+        return Decimal(str(amount))
+    return (Decimal(str(amount)) * posted_invoice_exchange_rate(invoice)).quantize(
+        Decimal("0.01"), rounding=ROUND_HALF_UP
+    )
+
+
 def service_reports(*, company, branch=None, date_from=None, date_to=None) -> dict:
     """إيراد مرحّل فقط + أوامر مفتوحة + منفذة غير مفوترة."""
     orders = ServiceOrder.objects.filter(company=company)
@@ -1509,31 +1522,38 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
 
     def grouped(order_qs, cycle_qs, order_key, cycle_key, order_label, cycle_label):
         totals = {}
-        for row in order_qs.values(order_key, order_label).annotate(
-            total=Sum("billed_amount"), invoices=Count("sales_invoice", distinct=True)
-        ):
-            key = row[order_key]
-            totals[key] = {
-                "id": key,
-                "name": row[order_label] or "بدون عقد",
-                "revenue": _money(row["total"]),
-                "invoices": row["invoices"],
-            }
-        for row in cycle_qs.values(cycle_key, cycle_label).annotate(
-            total=Sum("amount"), invoices=Count("sales_invoice", distinct=True)
-        ):
-            key = row[cycle_key]
+
+        def label(obj, path):
+            value = obj
+            for part in path.split("__"):
+                value = getattr(value, part, None)
+                if value is None:
+                    return None
+            return value
+
+        def bucket(key, name):
             if key not in totals:
-                totals[key] = {
-                    "id": key,
-                    "name": row[cycle_label] or "بدون عقد",
-                    "revenue": Decimal("0"),
-                    "invoices": 0,
-                }
-            totals[key]["revenue"] = _money(totals[key]["revenue"] + (row["total"] or Decimal("0")))
-            # عدد الفواتير لا يُجمع ساذجًا: أمر ودورته قد يشتركان في الفاتورة
-            # نفسها، فمجموع العدّين يعدّها مرتين.
-            totals[key]["invoices"] = max(totals[key]["invoices"], row["invoices"] or 0)
+                totals[key] = {"id": key, "name": name or "بدون عقد", "revenue": Decimal("0"), "invoices": set()}
+            return totals[key]
+
+        # بند ٢٣٢: `billed_amount` و`amount` بعملة الفاتورة، فتُحوَّل كل
+        # فاتورة بسعر ترحيلها قبل الجمع — وإلا خرج إيراد بعملة أجنبية خامًا
+        # (١٬٠٠٠ بدل ٥٠٬٠٠٠). التحويل لكل صف يمنع جمع عملتين بلا تحويل.
+        for order in order_qs.select_related("sales_invoice"):
+            row = bucket(label(order, order_key), label(order, order_label))
+            row["revenue"] += _service_report_company_amount(order.sales_invoice, order.billed_amount)
+            if order.sales_invoice_id:
+                row["invoices"].add(order.sales_invoice_id)
+        for cycle in cycle_qs.select_related("sales_invoice"):
+            row = bucket(label(cycle, cycle_key), label(cycle, cycle_label))
+            row["revenue"] += _service_report_company_amount(cycle.sales_invoice, cycle.amount)
+            if cycle.sales_invoice_id:
+                row["invoices"].add(cycle.sales_invoice_id)
+        # عدد الفواتير لا يُجمع ساذجًا: أمر ودورته قد يشتركان في الفاتورة
+        # نفسها، فمجموعة المعرّفات تعدّها مرة واحدة.
+        for row in totals.values():
+            row["invoices"] = len(row["invoices"])
+            row["revenue"] = _money(row["revenue"])
         return [
             {**row, "revenue": str(row["revenue"])}
             for row in sorted(totals.values(), key=lambda r: r["revenue"], reverse=True)
@@ -1565,12 +1585,16 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
         row["name"] = customer_names.get(row["id"]) or "بدون عميل"
 
     period_totals = {}
-    for invoice_date, amount in posted_orders.values_list("sales_invoice__invoice_date", "billed_amount"):
-        key = invoice_date.strftime("%Y-%m")
-        period_totals[key] = period_totals.get(key, Decimal("0")) + amount
-    for invoice_date, amount in posted_cycles.values_list("sales_invoice__invoice_date", "amount"):
-        key = invoice_date.strftime("%Y-%m")
-        period_totals[key] = period_totals.get(key, Decimal("0")) + amount
+    for order in posted_orders.select_related("sales_invoice"):
+        key = order.sales_invoice.invoice_date.strftime("%Y-%m")
+        period_totals[key] = period_totals.get(key, Decimal("0")) + _service_report_company_amount(
+            order.sales_invoice, order.billed_amount
+        )
+    for cycle in posted_cycles.select_related("sales_invoice"):
+        key = cycle.sales_invoice.invoice_date.strftime("%Y-%m")
+        period_totals[key] = period_totals.get(key, Decimal("0")) + _service_report_company_amount(
+            cycle.sales_invoice, cycle.amount
+        )
     # بنود الإضافة/الخصم المرنة على فاتورة الخدمة (الافتراضية للعميل أو
     # المختارة) تدخل إجمالي الفاتورة ولا تدخل الإيراد المحسوب من
     # billed_amount — فيقول التقرير 500 والفاتورة 600، وأي مطابقة إيراد

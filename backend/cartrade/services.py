@@ -874,6 +874,17 @@ def reverse_vehicle_sale(vehicle, user=None, branch_scope=None):
     return v
 
 
+def _to_company_currency(invoice, amount):
+    """مبلغ بند بعملة الفاتورة محوَّل للعملة الأساسية بسعر الترحيل."""
+    from currency.services import posted_invoice_exchange_rate
+
+    if invoice is None or amount is None:
+        return money(amount or Decimal("0"))
+    if invoice.currency_id is None or invoice.currency_id == invoice.company.currency_id:
+        return money(amount)
+    return money(Decimal(str(amount)) * posted_invoice_exchange_rate(invoice))
+
+
 def vehicle_profitability(company, branch=None, date_from=None, date_to=None):
     qs = Vehicle.objects.filter(company=company).select_related(
         "purchase_invoice_line__invoice", "sale_invoice_line__invoice"
@@ -888,10 +899,16 @@ def vehicle_profitability(company, branch=None, date_from=None, date_to=None):
             continue
         if date_to and (not sale_date or str(sale_date) > str(date_to)):
             continue
-        purchase = money(v.purchase_cost)
+        purchase = _to_company_currency(
+            v.purchase_invoice_line.invoice if v.purchase_invoice_line_id else None, v.purchase_cost
+        )
         landed = money(v.landed_cost_total)
         total = money(purchase + landed)
-        price = money(sale.line_total) if sale else Decimal("0.00")
+        # بند ٢٣٥: إجمالي البند بعملة الفاتورة، وتكلفة السيارة بالأساسي.
+        # طرحهما كما هما كان يعطي ربحًا −68,000 لمبيعات بعملة أجنبية بدل
+        # 20,000؛ التحويل بسعر ترحيل الفاتورة (لا بسعر اليوم).
+        sale_invoice = sale.invoice if sale else None
+        price = _to_company_currency(sale_invoice, sale.line_total) if sale else Decimal("0.00")
         tax = money(price * money(sale.tax_rate) / Decimal("100")) if sale else Decimal("0.00")
         profit = money(price - total) if sale else Decimal("0.00")
         rows.append(

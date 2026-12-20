@@ -897,8 +897,122 @@ def _partners_with_future_opening_adjustment(company, partner_type, as_of_date):
     return {int(i) for i in ids if str(i).isdigit()}
 
 
-def _contracting_open_items(company, as_of_date, branch=None):
-    """مستخلصات المقاولات المعتمدة غير المحصَّلة — بنود ذمم على عميل المشروع.
+def _entry_credit_on(entry, code):
+    """دائن حساب معيّن داخل قيد محمّل السطور، أو None إن لم يظهر فيه."""
+    total = Decimal("0")
+    found = False
+    for line in entry.lines.all():
+        if line.account.code == code:
+            total += line.credit
+            found = True
+    return total if found else None
+
+
+def _cartrade_deposit_credit_rows(company, as_of_date, branch=None, partner=None):
+    """تطبيقات عربون حجز عربية الفعّالة حتى التاريخ — دائن 1100 بلا إيصال.
+
+    «تطبيق العربون» يُرحّل مدين 2140 / دائن 1100، وليس إيصال تحصيل ولا
+    تخصيص دفعة مقدمة، فلا يراه تقرير الأعمار ولا كشف الحساب: سيارة بمليون
+    وعربون 200,000 تظهر أعمارها 1,000,000 ودفترها 800,000. القيد هو الحكم
+    (مبلغه الدائن على 1100)، والحجز يعطي العميل وفاتورته، والقلبات تعطي
+    فعّاليته في التاريخ المطلوب.
+    """
+    from accounting.models import JournalEntry
+    from accounting.services import entry_active_as_of, journal_reversal_flips
+    from cartrade.models import VehicleReservation
+
+    entries = list(
+        JournalEntry.objects.filter(
+            company=company,
+            source_type="cartrade_reservation_apply",
+            entry_date__lte=as_of_date,
+            status__in=EFFECTIVE_STATUSES,
+            **({"branch": branch} if branch is not None else {}),
+        )
+        .prefetch_related("lines__account")
+        .order_by("entry_date", "id")
+    )
+    if not entries:
+        return []
+    reservation_ids = [int(e.source_id) for e in entries if str(e.source_id).isdigit()]
+    reservations = {
+        str(res.pk): res
+        for res in VehicleReservation.objects.filter(company=company, pk__in=reservation_ids).select_related(
+            "sale_invoice"
+        )
+        if res.sale_invoice_id is not None
+    }
+    flips = journal_reversal_flips([e.pk for e in entries])
+    rows = []
+    for entry in entries:
+        reservation = reservations.get(entry.source_id or "")
+        if reservation is None:
+            continue
+        if partner is not None and reservation.customer_id != partner.pk:
+            continue
+        if not entry_active_as_of(entry.pk, flips, as_of_date, entry_status=entry.status):
+            continue
+        amount = _entry_credit_on(entry, "1100")
+        if not amount:
+            continue
+        rows.append(
+            {
+                "customer_id": reservation.customer_id,
+                "invoice_id": reservation.sale_invoice_id,
+                "invoice_number": reservation.sale_invoice.number,
+                "entry_id": entry.pk,
+                "date": entry.entry_date,
+                "amount": amount.quantize(CENT, rounding=ROUND_HALF_UP),
+            }
+        )
+    return rows
+
+
+def _contract_penalty_credits(company, as_of_date, branch=None, partner=None):
+    """تسويات غرامة تأخير المقاولات الفعّالة حتى التاريخ — دائن 1100 مستقل.
+
+    التسوية تُرحّل مدين 4300 / دائن 1100 لمبلغ الغرامة الذي تجاوز قيمة
+    المستخلصات، فلا مستخلص يستوعبه: تقرير الأعمار يبقى أعلى من 1100
+    بمقدارها وكشف الحساب لا يرى سطرها (غرامة 30,000 تُخفض 1100 ولا
+    تُخفض الأعمار). تُعاد بعقدها وعميله وتاريخها ومبلغها.
+    """
+    from accounting.services import entry_active_as_of, journal_reversal_flips
+    from contracting.models import ContractPenaltySettlement
+
+    rows = list(
+        ContractPenaltySettlement.objects.filter(
+            company=company,
+            settlement_date__lte=as_of_date,
+            contract__project__client__isnull=False,
+            journal_entry__isnull=False,
+            journal_entry__status__in=EFFECTIVE_STATUSES,
+            **({"contract__project__branch": branch} if branch is not None else {}),
+        ).select_related("contract__project")
+    )
+    if not rows:
+        return []
+    flips = journal_reversal_flips([row.journal_entry_id for row in rows])
+    out = []
+    for row in rows:
+        if partner is not None and row.contract.project.client_id != partner.pk:
+            continue
+        if not entry_active_as_of(row.journal_entry_id, flips, as_of_date, entry_status=row.journal_entry.status):
+            continue
+        out.append(
+            {
+                "contract_id": row.contract_id,
+                "customer_id": row.contract.project.client_id,
+                "number": row.number or f"تسوية غرامة {row.pk}",
+                "entry_id": row.journal_entry_id,
+                "date": row.settlement_date,
+                "amount": Decimal(row.amount).quantize(CENT, rounding=ROUND_HALF_UP),
+            }
+        )
+    return out
+
+
+def _contracting_open_items_with_credits(company, as_of_date, branch=None):
+    """مستخلصات المقاولات المعتمدة غير المحصَّلة + رصيد الغرامة الدائن المتبقي.
 
     تقرير أعمار الذمم كان يُبنى من فواتير البيع وحدها، بينما مستخلص
     المقاولات يرحّل ذممًا على 1100 باسم عميل المشروع. النتيجة: شركة
@@ -928,7 +1042,7 @@ def _contracting_open_items(company, as_of_date, branch=None):
     if branch is not None:
         qs = qs.filter(project__branch=branch)
     if not qs:
-        return []
+        return [], {}
     # شرط التاريخ على التحصيل والإفراج أيضًا: تحصيل جرى بعد تاريخ
     # التقرير لا يخصم من مستحق ذلك التاريخ (مستخلص 1 فبراير بـ72,000
     # وتحصيل 50,000 في 5 فبراير → تقرير 3 فبراير = 72,000 لا 22,000).
@@ -950,6 +1064,15 @@ def _contracting_open_items(company, as_of_date, branch=None):
         .values_list("billing_id")
         .annotate(total=Sum("amount"))
     )
+    # تسويات الغرامة المستقلة تخفّض 1100 بلا مستخلص يحملها، فتُخصم من
+    # مستحقات مستخلصات عقدها بالأقدم أولًا؛ وما لم يجده مستخلص مفتوح يبقى
+    # رصيدًا دائنًا للعميل (يُعرض مقدمًا) فلا تفصل الأعمار عن الدفتر.
+    penalty_left = {}
+    for penalty in _contract_penalty_credits(company, as_of_date, branch):
+        bucket = penalty_left.setdefault(
+            penalty["contract_id"], {"customer_id": penalty["customer_id"], "left": Decimal("0")}
+        )
+        bucket["left"] += penalty["amount"]
     items = []
     for billing in qs:
         due = (
@@ -957,6 +1080,12 @@ def _contracting_open_items(company, as_of_date, branch=None):
             + (releases.get(billing.pk) or Decimal("0"))
             - (collections.get(billing.pk) or Decimal("0"))
         )
+        if due > 0:
+            bucket = penalty_left.get(billing.contract_id)
+            if bucket is not None and bucket["left"] > 0:
+                take = min(due, bucket["left"])
+                due -= take
+                bucket["left"] -= take
         if due <= 0:
             continue
         items.append(
@@ -967,7 +1096,13 @@ def _contracting_open_items(company, as_of_date, branch=None):
                 "label": billing.number,
             }
         )
-    return items
+    credits = {bucket["customer_id"]: bucket["left"] for bucket in penalty_left.values() if bucket["left"] > 0}
+    return items, credits
+
+
+def _contracting_open_items(company, as_of_date, branch=None):
+    """البنود وحدها من `_contracting_open_items_with_credits`."""
+    return _contracting_open_items_with_credits(company, as_of_date, branch)[0]
 
 
 def ar_aging(company, as_of_date, branch=None) -> dict:
@@ -1120,6 +1255,12 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
     # عند تحديد فرع) — لا تُخصم هنا مرة ثانية، وبمبالغها النقدية
     # خاصةً لا بقيمتها الدفترية.
 
+    # تطبيق عربون حجز عربية (مدين 2140 / دائن 1100): قيد بلا إيصال وبلا
+    # تخصيص دفعة مقدمة، فبلا إدخاله تبقى الأعمار بإجمالي الفاتورة بينما
+    # 1100 ناقص العربون. يُخصم من فاتورة الحجز نفسها أولًا ثم بالأقدم.
+    for deposit_row in _cartrade_deposit_credit_rows(company, as_of_date, branch=branch):
+        _allocate(deposit_row["customer_id"], deposit_row["amount"], preferred_invoice_id=deposit_row["invoice_id"])
+
     def _bucket_for_age(age_days):
         """شريحة العمر — نفس حدود الشرائح أدناه، دالة واحدة للفواتير والافتتاحي."""
         if age_days <= 0:
@@ -1203,7 +1344,7 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
 
     # مستخلصات المقاولات المعتمدة غير المحصَّلة: ذمم على عميل المشروع
     # بتاريخ المستخلص — كانت غائبة عن الأعمار تمامًا.
-    contracting_items = _contracting_open_items(company, as_of_date, branch)
+    contracting_items, contracting_credits = _contracting_open_items_with_credits(company, as_of_date, branch)
     for item in contracting_items:
         age = (as_of_date - item["date"]).days
         if age <= 0:
@@ -1268,6 +1409,10 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
     for cust_id, opening in opening_remaining.items():
         if opening < 0:
             per_customer_advances[cust_id] = per_customer_advances.get(cust_id, Decimal("0")) - opening
+    # رصيد دائن من تسوية غرامة تجاوزت مستحقات العقد: دائن 1100 بلا مستخلص
+    # يحمله، يُعرض رصيدًا دائنًا للعميل فيُطابق net_total صافي 1100.
+    for cust_id, credit in contracting_credits.items():
+        per_customer_advances[cust_id] = per_customer_advances.get(cust_id, Decimal("0")) + credit
     advances_total = sum(per_customer_advances.values(), Decimal("0"))
     for cust_id in per_customer_advances:
         if cust_id not in per_customer:
@@ -1348,11 +1493,33 @@ def control_account_gaps(company, as_of_date, branch=None) -> dict:
     def _dec(value):
         return Decimal(str(value)).quantize(Decimal("0.01"))
 
-    # الدفتر الفرعي المعروف لكل دور رقابي. غياب الدالة = لا نعرف مطابقه
-    # آليًا، فلا نزعم تطابقًا ولا نخفي الرصيد: يُعرض كبند يحتاج مراجعة.
+    # أساس الدفتر الفرعي لكل دور رقابي. الدور (control_role) هو الحكم لا
+    # الكود: دليل مخصص قد يضع الدور على كود آخر. والحسابان لا يتقاسمان
+    # أساسًا واحدًا: فاتورة الزيارة ترحّل حصة المريض على 1100 وحصة التأمين
+    # على 1120، فمقارنة 1100 بأعمار الذمم وحدها تُظهر حصة المريض فرقًا
+    # (10,000) ومقارنة 1120 بإجمالي أعمار المرضى والتأمين تُظهر حصة المريض
+    # فرقًا معاكسًا — فرقان وهميان والدفتر سليم.
+    cache = {}
+
+    def _medical_aging():
+        if "medical" not in cache:
+            cache["medical"] = medical_receivables_aging(company, as_of_date, branch=branch)
+        return cache["medical"]
+
+    def _ar_aging():
+        if "ar" not in cache:
+            cache["ar"] = ar_aging(company, as_of_date, branch=branch)
+        return cache["ar"]
+
     known = {
-        "1100": lambda: _dec(ar_aging(company, as_of_date, branch=branch)["total"]),
-        "1120": lambda: _dec(medical_receivables_aging(company, as_of_date, branch=branch)["total"]),
+        "1100": (
+            "أعمار الذمم المدينة + ذمم المرضى",
+            lambda: _dec(_ar_aging()["net_total"]) + _dec(_medical_aging()["patient_total"]),
+        ),
+        "1120": (
+            "أعمار ذمم شركات التأمين",
+            lambda: _dec(_medical_aging()["insurance_total"]),
+        ),
     }
     rows = []
     for row in trial_balance(company, date_to=as_of_date, branch=branch)["rows"]:
@@ -1363,7 +1530,8 @@ def control_account_gaps(company, as_of_date, branch=None) -> dict:
         if reason is None:
             continue
         ledger = _dec(row["closing_balance"])
-        resolver = known.get(row["code"])
+        role = (getattr(account, "control_role", "") or "").strip()
+        resolver = known.get(role)
         if resolver is None:
             rows.append(
                 {
@@ -1373,11 +1541,13 @@ def control_account_gaps(company, as_of_date, branch=None) -> dict:
                     "ledger_balance": str(ledger),
                     "subledger_total": None,
                     "difference": None,
+                    "basis": None,
                     "status": "بلا دفتر فرعي",
                 }
             )
             continue
-        subledger = resolver()
+        basis, resolve = resolver
+        subledger = resolve()
         difference = _dec(ledger - subledger)
         rows.append(
             {
@@ -1387,6 +1557,7 @@ def control_account_gaps(company, as_of_date, branch=None) -> dict:
                 "ledger_balance": str(ledger),
                 "subledger_total": str(subledger),
                 "difference": str(difference),
+                "basis": basis,
                 "status": "مطابق" if difference == Decimal("0") else "فرق يحتاج تسوية",
             }
         )
@@ -5460,6 +5631,12 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                 **({"sales_invoice__branch": branch} if branch is not None else {}),
             ).select_related("journal_entry", "sales_invoice")
         )
+        # مصادر خصم غير نقدي أخرى على 1100 لا تُبنى من إيصال ولا تخصيص دفعة
+        # مقدمة: تطبيق عربون حجز عربية (مدين 2140 / دائن 1100) وتسوية غرامة
+        # تأخير مقاولات (مدين 4300 / دائن 1100). بلا سطرها يزيد رصيد الكشف
+        # عن رصيد 1100 بنفس المبلغ.
+        deposit_applications = _cartrade_deposit_credit_rows(company, date_to, branch=branch, partner=partner)
+        penalty_settlements = _contract_penalty_credits(company, date_to, branch=branch, partner=partner)
         doc_flips = journal_reversal_flips(
             [inv.journal_entry_id for inv in invoices]
             + [ret.journal_entry_id for ret in returns]
@@ -5468,6 +5645,8 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                 for rcpt in receipts
             ]
             + [sett.journal_entry_id for sett in claim_settlements]
+            + [row["entry_id"] for row in deposit_applications]
+            + [row["entry_id"] for row in penalty_settlements]
         )
         opening = opening_base if branch is None else Decimal("0")
         opening += sum(
@@ -5500,6 +5679,32 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                         -amount,
                         "مقاصة مطالبة",
                         "عكس مقاصة مطالبة",
+                    )
+                    if move_date < date_from
+                ),
+                Decimal("0"),
+            )
+        for row, label, reverse_label in (
+            (row, "تطبيق عربون حجز عربية", "عكس تطبيق عربون حجز عربية") for row in deposit_applications
+        ):
+            opening += sum(
+                (
+                    delta
+                    for move_date, delta, _label in _moves(
+                        doc_flips, row["entry_id"], row["date"], -row["amount"], label, reverse_label
+                    )
+                    if move_date < date_from
+                ),
+                Decimal("0"),
+            )
+        for row, label, reverse_label in (
+            (row, "تسوية غرامة تأخير", "عكس تسوية غرامة تأخير") for row in penalty_settlements
+        ):
+            opening += sum(
+                (
+                    delta
+                    for move_date, delta, _label in _moves(
+                        doc_flips, row["entry_id"], row["date"], -row["amount"], label, reverse_label
                     )
                     if move_date < date_from
                 ),
@@ -5845,6 +6050,26 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                             delta,
                         )
                     )
+        for row, number, label, reverse_label in [
+            (row, row["invoice_number"], "تطبيق عربون حجز عربية", "عكس تطبيق عربون حجز عربية")
+            for row in deposit_applications
+        ] + [(row, row["number"], "تسوية غرامة تأخير", "عكس تسوية غرامة تأخير") for row in penalty_settlements]:
+            for move_date, delta, move_label in _moves(
+                doc_flips, row["entry_id"], row["date"], -row["amount"], label, reverse_label
+            ):
+                if not (date_from <= move_date <= date_to):
+                    continue
+                events.append(
+                    (
+                        move_date,
+                        3,
+                        move_label,
+                        number or "",
+                        delta if delta > 0 else Decimal("0"),
+                        -delta if delta < 0 else Decimal("0"),
+                        delta,
+                    )
+                )
         # تخصيص دفعة مقدمة على فاتورة يسدّد ذمة 1100 (دائن) في تاريخه،
         # وعكس قيده يعيد فتحها — بلا هذين السطرين لا يطابق رصيد الكشف
         # رصيد 1100 بعد أي تخصيص.

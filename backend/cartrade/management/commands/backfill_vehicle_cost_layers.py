@@ -29,6 +29,8 @@ class Command(BaseCommand):
         self.stdout.write(f"بلا شراء مرحّل (لا طبقة لها أصلًا): {len(result['no_purchase'])}")
         self.stdout.write(f"خارج المخزون (مباعة/مرتجعة/تالفة): {len(result['not_in_stock'])}")
         self.stdout.write(f"تحتاج مراجعة بالعين: {len(result['unmatched'])}")
+        if result["not_serial_tracked"]:
+            self.stdout.write(f"{len(result['not_serial_tracked'])} رصيد افتتاحي مش متتبّع بالسيريال — مش محتاج ربط")
         for item in result["unmatched"]:
             if item.get("vehicle_id"):
                 where = f"عربية {item['vehicle_id']}، بند شراء {item['purchase_invoice_line_id']}"

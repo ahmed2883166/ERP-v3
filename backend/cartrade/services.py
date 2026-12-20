@@ -929,6 +929,7 @@ def backfill_vehicle_cost_layers(*, company=None, dry_run=False):
         "already": [],
         "no_purchase": [],
         "not_in_stock": [],
+        "not_serial_tracked": [],
         "unmatched": [],
     }
     groups = {}
@@ -1049,6 +1050,22 @@ def backfill_vehicle_cost_layers(*, company=None, dry_run=False):
                 )
             continue
         numbers = [str(number).strip() for number in (entry.serial_numbers or []) if str(number).strip()]
+        if not numbers:
+            # صنف غير متتبَّع بالسيريال (أو تشغيلي): الافتتاحي ما بيدخلش سيريالات،
+            # فمالوش طبقات تُوسم. مش «محتاج مراجعة» — لو دخل التقرير ده هيدفن
+            # الحالات الحقيقية تحت عشرات سطور فارغة.
+            result["not_serial_tracked"].append(
+                {
+                    "vehicle_id": None,
+                    "chassis_number": "",
+                    "company_id": entry.company_id,
+                    "branch_id": entry.branch_id,
+                    "purchase_invoice_line_id": None,
+                    "opening_stock_id": entry.pk,
+                    "reason": "رصيد افتتاحي لصنف غير متتبَّع بالسيريال — لا يحتاج ربط",
+                }
+            )
+            continue
         serials = {
             serial.serial_number: serial
             for serial in ProductSerial.objects.filter(
@@ -1072,6 +1089,20 @@ def backfill_vehicle_cost_layers(*, company=None, dry_run=False):
             and not StockCostLayer.objects.filter(serial=serials[number], quantity__gt=0).exists()
         ]
         total_quantity = sum((layer.quantity for layer in layers), Decimal("0"))
+        # حارس البند المختلط — نفس حارس مسار فواتير الشراء (سطر ٩٧٩):
+        # `bind_received_layers_to_serials` تحذف طبقات المصدر وتعيد إنشاءها
+        # (costing.py:1024)، فهي بتمسّ **كل** طبقات البند لا غير الموسومة فقط.
+        # لو بعضها مربوط بسيريال (داتا تاريخية غير متسقة) ومجموع الكميات
+        # يصادف عدد السيريالات الحرة، الربط كان هيعيد تقسيمها ويحذف طبقة
+        # مربوطة من سيريالها. فلا تُلمس: تُعرض للمراجعة.
+        if StockCostLayer.objects.filter(
+            source_type="opening_stock", source_id=str(entry.pk), quantity__gt=0, serial__isnull=False
+        ).exists():
+            for number in free or [""]:
+                result["unmatched"].append(
+                    opening_row(entry, number, "طبقات بند الافتتاح مربوطة جزئيًا — راجعها بالعين")
+                )
+            continue
         if total_quantity != Decimal(len(free)):
             for number in free or [""]:
                 result["unmatched"].append(

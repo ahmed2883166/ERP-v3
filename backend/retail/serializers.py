@@ -3221,6 +3221,11 @@ class SalesInvoiceReasonSerializer(CompanyScopedRelatedFieldsMixin, serializers.
     """
 
     reason = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")
+    # تكلفة الوحدة الصريحة لعكس فاتورة بلا تاريخ تكلفة (حركة صرف أو
+    # طبقة) — بدل التخمين بالتكلفة الحالية.
+    unit_cost = serializers.DecimalField(
+        max_digits=14, decimal_places=4, required=False, allow_null=True, min_value=Decimal("0.0001")
+    )
 
 
 class SalesInvoicePostSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
@@ -3318,7 +3323,15 @@ class PosItemSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer)
     المسلسل يرفضهما كحقلين مجهولين فيفشل بيع أي صنف متتبع.
     """
 
-    product = serializers.PrimaryKeyRelatedField(queryset=Product.objects.all())
+    product = serializers.PrimaryKeyRelatedField(
+        queryset=Product.objects.all(),
+        error_messages={
+            # الشاشة عربية: رسالة DRF الإنجليزية على صنف غلط في وش الكاشير
+            # عيب واجهة. الرسالة هنا فقط، والـqueryset كما هو.
+            "does_not_exist": "الصنف بالمعرف «{pk_value}» غير موجود في هذه الشركة.",
+            "incorrect_type": "معرف الصنف غير صحيح ({data_type}).",
+        },
+    )
     quantity = serializers.DecimalField(max_digits=14, decimal_places=3, min_value=Decimal("0.001"))
     discount_amount = serializers.DecimalField(
         max_digits=18, decimal_places=2, min_value=Decimal("0"), required=False, default=Decimal("0")

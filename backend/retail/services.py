@@ -45,8 +45,11 @@ from .costing import (
     consume_stock_detail,
     consume_stock_layers,
     current_unit_cost,
+    fifo_cost_for_quantity,
+    historical_sale_unit_cost,
     log_stock_movement,
     receive_stock,
+    resolve_cost_method,
     restore_nrv_write_down,
     assert_stock_not_restored,
     restore_stock,
@@ -2815,7 +2818,9 @@ def _invoice_advance_policy(invoice):
 
 
 @transaction.atomic
-def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None, reason="") -> SalesInvoice:
+def reverse_sales_invoice(
+    invoice: SalesInvoice, *, created_by=None, reason="", unit_cost_override=None
+) -> SalesInvoice:
     """عكس فاتورة مرحّلة: إعادة المخزون بتكلفته الأصلية + عكس القيد.
 
     الجزء المسلَّم مسبقًا بإذن تسليم لا يُعاد للمخزون (البضاعة عند
@@ -2825,6 +2830,9 @@ def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None, reason="") 
 
     سياسة المرتجعات: انظر _invoice_returns_policy — مرتجع مسودة أو
     مرحّل يمنع العكس المباشر.
+
+    unit_cost_override: تكلفة الوحدة الصريحة لسطر بلا أي تاريخ تكلفة
+    (حركة صرف أو طبقة) — لا تُخمَّن بالتكلفة الحالية؛ وبلاها يُرفض.
     """
     if invoice.status != SalesInvoice.Status.POSTED:
         raise ValueError("لا يمكن عكس فاتورة غير مرحّلة.")
@@ -2879,7 +2887,26 @@ def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None, reason="") 
             else Decimal("0")
         )
         if not unit_cost:
-            unit_cost = line.unit_cost or current_unit_cost(invoice.company, invoice.branch, line.product)
+            # بيع قديم بلا تكلفة على السطر: تُقرأ من حركة الصرف المسجّلة
+            # للمستند أو من طبقة FIFO قائمة — لا من التكلفة الحالية، وإلا
+            # اختلف عكس تكلفة البضاعة المباعة عن التكلفة الأصلية. وبلا
+            # تاريخ إطلاقًا: تكلفة صريحة من طلب العكس، وإلا رفض واضح.
+            try:
+                unit_cost = line.unit_cost or historical_sale_unit_cost(
+                    company=invoice.company,
+                    branch=invoice.branch,
+                    product=line.product,
+                    source_type="sales_invoice",
+                    source_id=invoice.number,
+                )
+            except ValueError:
+                if unit_cost_override is None:
+                    raise ValueError(
+                        f"لا يمكن تحديد التكلفة الأصلية لبيع «{line.product.name}» — "
+                        "حدّد تكلفة الوحدة صراحةً في طلب العكس، أو شغّل init_stock_costs "
+                        "لبناء تكلفة المخزون التاريخية."
+                    ) from None
+                unit_cost = Decimal(str(unit_cost_override))
         # تُعاد الكمية إلى نفس المخزن الذي صُرفت منه عند البيع.
         restore_warehouse = _movement_warehouse(
             invoice.company, line.product, "sales_invoice", invoice.number, kind=StockMovement.Kind.SALE
@@ -2990,7 +3017,9 @@ def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None, reason="") 
 
 
 @transaction.atomic
-def reverse_sales_invoice_and_returns(invoice: SalesInvoice, *, created_by=None, reason="") -> SalesInvoice:
+def reverse_sales_invoice_and_returns(
+    invoice: SalesInvoice, *, created_by=None, reason="", unit_cost_override=None
+) -> SalesInvoice:
     """المسار المرتبط لعكس فاتورة بها مرتجعات مرحّلة: يعكس كل مرتجع
     مرحّل أولًا (فيعيد المخزون والقيود لحال ما قبل المرتجع)، ثم يعكس
     الفاتورة نفسها — فيتصفّر أثر 1200/1210/5000 ورصيد العميل 1100.
@@ -3008,7 +3037,9 @@ def reverse_sales_invoice_and_returns(invoice: SalesInvoice, *, created_by=None,
     for sales_return in sorted(returns, key=lambda r: r.pk, reverse=True):
         if sales_return.status == SalesReturn.Status.POSTED:
             reverse_sales_return(sales_return, created_by=created_by)
-    return reverse_sales_invoice(invoice, created_by=created_by, reason=str(reason).strip())
+    return reverse_sales_invoice(
+        invoice, created_by=created_by, reason=str(reason).strip(), unit_cost_override=unit_cost_override
+    )
 
 
 class _TotalsLine:
@@ -3089,7 +3120,14 @@ def _resolve_pos_lines(*, company, items, customer, price_overrides=None, can_ov
         if product in (None, ""):
             raise ValueError("كل بند يحتاج صنفًا.")
         if isinstance(product, (int, str)):
-            product = Product.objects.get(pk=product, company=company)
+            # معرف صنف غلط (أو صنف شركة أخرى) كان يرمي DoesNotExist خامًا
+            # فيصل للشاشة نص إنجليزي بلا اسم الصنف؛ رسالة عربية صريحة
+            # بالمعرف المرفوض أوضح للمستخدم.
+            raw_id = product
+            try:
+                product = Product.objects.get(pk=product, company=company)
+            except (Product.DoesNotExist, ValueError, TypeError):
+                raise ValueError(f"الصنف بالمعرف «{raw_id}» غير موجود في هذه الشركة.") from None
         elif product.company_id != company.pk:
             raise ValueError("المنتج لا ينتمي إلى شركة البيع.")
         quantity = _decimal(item.get("quantity"), "الكمية")
@@ -4222,8 +4260,27 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
             continue
         if line.invoice_line_id:
             line.unit_cost = line.invoice_line.unit_cost or line.unit_cost
+        if not line.unit_cost and line.invoice_line_id:
+            # تكلفة أصلية مفقودة على سطر بيع قديم: تُقرأ من حركة الصرف
+            # المسجّلة للمستند أو من طبقة FIFO قائمة، ولا تُخمَّن بالتكلفة
+            # الحالية — عكس COGS بغير التكلفة الأصلية يخالف الدفتر.
+            line.unit_cost = historical_sale_unit_cost(
+                company=sales_return.company,
+                branch=sales_return.branch,
+                product=line.product,
+                source_type="sales_invoice",
+                source_id=line.invoice_line.invoice.number,
+                warehouse=warehouse,
+            )
         if not line.unit_cost:
-            line.unit_cost = current_unit_cost(sales_return.company, sales_return.branch, line.product)
+            # مرتجع مستقل (بلا سطر فاتورة) بلا تكلفة على السطر: لا تُخمَّن
+            # بالتكلفة الحالية — تُطلب تكلفة الوحدة صراحةً، وإلا عكس
+            # المرتجع تكلفة لا علاقة لها بالبيع الأصلي.
+            raise ValueError(
+                f"حدّد تكلفة الوحدة لسطر المرتجع «{line.product.name}» — "
+                "لا توجد تكلفة أصلية على سطر فاتورة ولا تكلفة مدخلة، "
+                "والتكلفة الحالية لا تُستخدم بديلًا في أي مسار مرتجع."
+            )
         restore_warehouse = warehouse
         if restore_warehouse is None and line.invoice_line_id:
             restore_warehouse = _movement_warehouse(
@@ -7399,6 +7456,17 @@ def count_session_variances(session: StockCountSession) -> list:
             unit_cost = line.batch.unit_cost
         else:
             unit_cost = current_unit_cost(session.company, session.branch, line.product)
+        difference_value = (diff * unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
+        if diff < 0 and not line.batch_id and resolve_cost_method(session.company, line.product) == "FIFO":
+            # العجز يُستهلك عند الترحيل من أقدم طبقة (FIFO)، لا بآخر طبقة
+            # التي يعيدها current_unit_cost — فقيمة الفرق المعروضة كانت
+            # تخالف قيد 5200/1200. تُقيَّم بنفس ترتيب الصرف.
+            difference_value = -fifo_cost_for_quantity(
+                company=session.company,
+                branch=session.branch,
+                product=line.product,
+                quantity=-diff,
+            )
         rows.append(
             {
                 "line_id": line.pk,
@@ -7409,7 +7477,7 @@ def count_session_variances(session: StockCountSession) -> list:
                 "counted_quantity": str(line.counted_quantity),
                 "difference": str(diff),
                 "unit_cost": str(unit_cost),
-                "difference_value": str((diff * unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)),
+                "difference_value": str(difference_value),
             }
         )
     return rows

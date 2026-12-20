@@ -132,6 +132,9 @@ class Product(models.Model):
     standard_cost = models.DecimalField(
         "التكلفة المعيارية", **MONEY, default=Decimal("0"), validators=[MinValueValidator(Decimal("0"))]
     )
+    # متوسط التكلفة/الطبقات مُقدَّر بسعر الشراء لرصيد لم تُهيَّأ تكلفته
+    # التاريخية — علامة للمحاسب لا سلوك حسابي جديد.
+    cost_estimated = models.BooleanField("تكلفة مقدَّرة (سعر شراء بديل)", default=False)
     reorder_level = models.DecimalField("حد إعادة الطلب", max_digits=14, decimal_places=3, default=Decimal("0"))
     # منتج خدمة: يُفوتر كإيراد بلا مخزون ولا تكلفة بضاعة عند ترحيل
     # فاتورة المبيعات (الخامات الفعلية تُصرف من أمر الشغل نفسه).

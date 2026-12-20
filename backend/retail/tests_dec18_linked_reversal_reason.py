@@ -42,7 +42,19 @@ class LinkedReversalReasonTests(TestCase):
         cls.product = Product.objects.create(
             company=cls.company, name="صنف", sku="L020-1", sale_price=Decimal("100"), cost_method="FIFO"
         )
-        Stock.objects.create(company=cls.company, branch=cls.branch, product=cls.product, quantity=Decimal("10"))
+        # رصيد بطبقة تكلفة حقيقية: العكس بلا تكلفة تاريخية يُرفض الآن،
+        # وهذا التست يختبر إلزام السبب لا التكلفة.
+        from retail.costing import receive_stock
+
+        receive_stock(
+            company=cls.company,
+            branch=cls.branch,
+            product=cls.product,
+            quantity=Decimal("10"),
+            unit_cost=Decimal("40"),
+            source_type="test",
+            source_id="l020-seed",
+        )
 
     def setUp(self):
         self.client = APIClient()

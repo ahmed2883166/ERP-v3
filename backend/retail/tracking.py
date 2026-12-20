@@ -131,6 +131,10 @@ def adjust_batch_unit_cost(*, company, branch, product, batch_number, unit_delta
     (تكلفة المنتج الحالية). يعيد True إن عُدّلت تشغيلة فعلًا.
     """
     unit_delta = Decimal(str(unit_delta))
+    if not unit_delta.is_finite():
+        # تأكيد على مستوى الدالة: قسمة على كمية توزيع صفرية تُنتج NaN/Infinity
+        # فتُحفظ تكلفة وحدة تالفة في التشغيلة بدل رفض واضح.
+        raise ValueError("مقدار تعديل تكلفة وحدة التشغيلة غير صالح (ليس رقمًا منتهيًا).")
     if not batch_number or unit_delta == 0:
         return False
     batch = (

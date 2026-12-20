@@ -206,6 +206,12 @@ const DepartmentsPage = lazy(() => import("./pages/hr/OrgStructure").then((m) =>
 const JobGradesPage = lazy(() => import("./pages/hr/OrgStructure").then((m) => ({ default: m.JobGradesPage })));
 const JobPositionsPage = lazy(() => import("./pages/hr/OrgStructure").then((m) => ({ default: m.JobPositionsPage })));
 const LeavePolicyPage = lazy(() => import("./pages/hr/LeavePolicy").then((m) => ({ default: m.LeavePolicyPage })));
+const LeaveProvisionPage = lazy(() =>
+  import("./pages/hr/LeaveProvision").then((m) => ({ default: m.LeaveProvisionPage })),
+);
+const EosProvisionPage = lazy(() =>
+  import("./pages/hr/EosProvision").then((m) => ({ default: m.EosProvisionPage })),
+);
 const LeavePage = lazy(() => import("./pages/hr").then((m) => ({ default: m.LeavePage })));
 const LoansPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.LoansPage })));
 const PayrollPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.PayrollPage })));
@@ -1155,6 +1161,8 @@ export default function App() {
                   <Route path="/hr/leave-policy/edit" element={<LeavePolicyPage />} />
                   <Route path="/hr/attendance" element={<AttendancePage />} />
                   <Route path="/hr/attendance/new" element={<AttendancePage />} />
+                  <Route path="/hr/leave-provision" element={<LeaveProvisionPage />} />
+                  <Route path="/hr/eos-provision" element={<EosProvisionPage />} />
                   <Route path="/hr/leave" element={<LeavePage />} />
                   <Route path="/hr/leave/new" element={<LeavePage />} />
                   <Route path="/hr/payroll" element={<PayrollPage />} />

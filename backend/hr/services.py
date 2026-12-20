@@ -4775,7 +4775,14 @@ def eos_provision_target(company, as_of=None):
         if amount == 0:
             continue
         total += amount
-        rows.append({"employee_id": employee.pk, "employee_code": employee.code, "amount": str(amount)})
+        rows.append(
+            {
+                "employee_id": employee.pk,
+                "employee_code": employee.code,
+                "employee_name": employee.full_name_ar,
+                "amount": str(amount),
+            }
+        )
     return money(total), rows
 
 

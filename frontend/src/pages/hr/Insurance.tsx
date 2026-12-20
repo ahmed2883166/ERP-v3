@@ -452,6 +452,17 @@ export default function InsurancePage() {
                     </tr>
                   </tbody>
                 </table>
+                {/* بند ١١: التحذير كان في الـAPI وحده — القسط المعروض هنا
+                    ناقص عن التزام الشركة الحقيقي بلا أي إشارة في الشاشة. */}
+                {preview.wage_warning ? (
+                  <div className="alert alert-warning" role="alert" style={{ marginTop: "0.75rem" }}>
+                    الأجر التأميني {fmtMoney(preview.insurance_wage)} لا يغطي البدلات المستمرة (
+                    {fmtMoney(preview.wage_warning.allowances)}) — المتوقع{" "}
+                    {fmtMoney(preview.wage_warning.expected_wage)} والفرق{" "}
+                    {fmtMoney(preview.wage_warning.wage_gap)} شهريًا (
+                    {fmtMoney(preview.wage_warning.monthly_gap)} على القسط).
+                  </div>
+                ) : null}
               </div>
             )}
           </Card>

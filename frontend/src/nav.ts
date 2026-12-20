@@ -105,6 +105,8 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/hr/job-grades",
   "/hr/job-positions",
   "/hr/leave-policy",
+  "/hr/leave-provision",
+  "/hr/eos-provision",
   "/hr/attendance",
   "/hr/leave",
   "/hr/payroll",
@@ -421,6 +423,13 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
             "/hr/salary-increases",
             "/hr/end-of-service",
           ].includes(m.path),
+      },
+      {
+        // مخصصات الإجازات ونهاية الخدمة التزامات مالية لا بنود حضور:
+        // مجموعة مستقلة تحت الموارد البشرية بدل حشرها في «الحضور والإجازات».
+        key: "hr-provisions",
+        label: "المخصصات",
+        test: (m) => ["/hr/leave-provision", "/hr/eos-provision"].includes(m.path),
       },
       {
         key: "hr-other",

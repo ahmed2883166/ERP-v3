@@ -119,7 +119,11 @@ from .services import (
     create_eos_settlement,
     create_recruitment_offer,
     payroll_debt_aging,
+    due_leave_provision,
+    eos_provision_target,
+    insurance_wage_gap,
     post_eos_provision,
+    posted_eos_provision,
     post_leave_provision,
     preview_eos_settlement,
     decide_recruitment_offer,
@@ -681,31 +685,72 @@ class EmployeeViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, views
         )
 
     @_service_error
-    @action(detail=False, methods=["post"], url_path="leave-provision")
+    @action(detail=False, methods=["get", "post"], url_path="leave-provision")
     def leave_provision(self, request):
-        """ترحيل فرق مخصص الإجازات حتى تاريخ (شهريًا قبل الإقفال)."""
+        """مخصص الإجازات حتى تاريخ: GET معاينة (الفرق لكل موظف)، POST ترحيل.
+
+        الشاشة تحتاج الرقم **قبل** الترحيل (من عليه فرق وكم)، وإلا فتح
+        المستخدم زرًا لا يعرف ما سيقيّده. نفس مصدر مانع الإقفال.
+        """
         company = self.get_company()
         if company is None:
             raise DRFValidationError("لا توجد شركة نشطة لهذا المستخدم.")
-        raw = request.data.get("as_of")
+        raw = request.query_params.get("as_of") if request.method == "GET" else request.data.get("as_of")
         try:
             as_of = date.fromisoformat(raw) if raw else None
         except ValueError:
             raise DRFValidationError("as_of غير صالح.") from None
+        if request.method == "GET":
+            target = as_of or clock_today()
+            rows = due_leave_provision(company, target)
+            return Response(
+                {
+                    "as_of": str(target),
+                    "rows": rows,
+                    "total_delta": str(sum((Decimal(row["delta"]) for row in rows), Decimal("0"))),
+                }
+            )
         return Response(post_leave_provision(company, as_of=as_of, actor=request.user))
 
     @_service_error
-    @action(detail=False, methods=["post"], url_path="eos-provision")
+    @action(detail=False, methods=["get", "post"], url_path="eos-provision")
     def eos_provision(self, request):
-        """ترحيل فرق مخصص نهاية الخدمة حتى تاريخ — اختياري (بلا ترحيل تلقائي)."""
+        """مخصص نهاية الخدمة: GET معاينة (الهدف والمرحَّل والفرق)، POST ترحيل.
+
+        الشاشة تحتاج الرقم قبل الترحيل — نفس نمط مخصص الإجازات.
+        """
         company = self.get_company()
         if company is None:
             raise DRFValidationError("لا توجد شركة نشطة لهذا المستخدم.")
-        raw = request.data.get("as_of")
+        raw = request.query_params.get("as_of") if request.method == "GET" else request.data.get("as_of")
         try:
             as_of = date.fromisoformat(raw) if raw else None
         except ValueError:
             raise DRFValidationError("as_of غير صالح.") from None
+        if request.method == "GET":
+            target_date = as_of or clock_today()
+            target, rows = eos_provision_target(company, target_date)
+            # المعاينة للعرض: ربط الحسابات مطلوب للترحيل لا للقراءة، فغيابه
+            # يُرجع رسالة صريحة بدل 400 يمنع فتح الشاشة أصلًا.
+            try:
+                posted = posted_eos_provision(company)
+                accounts_linked = True
+                accounts_message = ""
+            except (DjangoValidationError, ValueError) as exc:
+                posted = Decimal("0.00")
+                accounts_linked = False
+                accounts_message = "; ".join(exc.messages) if hasattr(exc, "messages") else str(exc)
+            return Response(
+                {
+                    "as_of": str(target_date),
+                    "target": str(target),
+                    "posted": str(posted),
+                    "delta": str(target - posted),
+                    "rows": rows,
+                    "accounts_linked": accounts_linked,
+                    "accounts_message": accounts_message,
+                }
+            )
         return Response(post_eos_provision(company, as_of=as_of, actor=request.user))
 
     @_service_error
@@ -1810,6 +1855,13 @@ class InsuranceSettingsView(APIView):
                     {"hazard_rate": two_places(insurance.get("hazard_rate") or 0)}
                     if insurance.get("hazard_rate") not in (None, "")
                     else {}
+                ),
+                # بند ١١: تحذير فرق البدلات المستمرة خارج أجر الاشتراك. كان
+                # محسوبًا في الخدمة ويظهر على ملف الموظف وحده، فشاشة معاينة
+                # التأمينات تعرض قسطًا ناقصًا بلا أي إشارة.
+                "wage_warning": insurance_wage_gap(
+                    employee,
+                    on_date=date.fromisoformat(on) if isinstance(on, str) else on,
                 ),
             }
         )

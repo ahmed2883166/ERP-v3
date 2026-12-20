@@ -463,19 +463,26 @@ class FullYearCycleTests(TestCase):
         rows27 = trial_balance(self.company, date_from=start27, date_to=end27)["rows"]
         self.assertTrue(all(Decimal(r["debit"]) == 0 and Decimal(r["credit"]) == 0 for r in rows27))
 
-        # 6) التدفقات النقدية: 40,000 + 3,240 = 43,240 ولا فرق تسوية.
+        # 6) التدفقات النقدية: القيد الافتتاحي (نقدية/حقوق ملكية 40,000)
+        # **ليس تدفقًا** — هو رصيد بداية، لا حركة. النقدية الافتتاحية
+        # 40,000 + صافي التدفق 98,320 = الختامية 138,320، والفرق صفر.
         cf = cash_flow(self.company, date_from=start26, date_to=end26)
 
         # التقسيم: التشغيل = التحصيلات 20,520 − المدفوعات 13,680 − الإيجار 3,600
-        # = 3,240؛ والتمويل = قيد افتتاحي الخزينة 40,000 (نقدية/حقوق ملكية).
+        # = 3,240؛ والتمويل = 88,500 **بدون** القيد الافتتاحي.
         # تحصيل رصيد العميل الافتتاحي تشغيل لا تمويل: انخفاض المدينين تدفق
         # تشغيلي مهما كان تاريخ نشأة الرصيد.
-        self.assertEqual(Decimal(str(cf["net_cash_flow"])), Decimal("138320.00"))
+        self.assertEqual(Decimal(str(cf["opening_cash"])), Decimal("40000.00"))
+        self.assertEqual(Decimal(str(cf["net_cash_flow"])), Decimal("98320.00"))
         self.assertEqual(Decimal(str(cf["closing_cash"])), Decimal("138320.00"))
+        self.assertEqual(
+            Decimal(str(cf["net_cash_flow"])),
+            Decimal(str(cf["closing_cash"])) - Decimal(str(cf["opening_cash"])),
+        )
         self.assertEqual(Decimal(str(cf["check_difference"])), Decimal("0.00"))
         self.assertEqual(Decimal(str(cf["operating"]["net"])), Decimal("49920.00"))
         self.assertEqual(Decimal(str(cf["investing"]["net"])), Decimal("-3600.00"))
-        self.assertEqual(Decimal(str(cf["financing"]["net"])), Decimal("88500.00"))
+        self.assertEqual(Decimal(str(cf["financing"]["net"])), Decimal("48500.00"))
         self.assertEqual(Decimal(str(cf["fx_effect"])), Decimal("3500.00"))
         self.assertEqual(Decimal(str(cf["transfers"]["net"])), Decimal("0.00"))
 

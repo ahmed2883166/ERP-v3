@@ -74,6 +74,10 @@ const BatchReconciliationPage = lazy(() =>
   import("./pages/Reports").then((m) => ({ default: m.BatchReconciliationPage })),
 );
 const AnalyticalExpensesPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.AnalyticalExpensesPage })));
+// ميزان المراجعة بسنة مقارنة — كان الرابط يحوّل للميزان العادي بلا مقارنة.
+const TrialBalanceComparisonPage = lazy(() =>
+  import("./pages/reports/TrialBalanceComparison").then((m) => ({ default: m.TrialBalanceComparisonPage })),
+);
 const FxReclassReviewPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.FxReclassReviewPage })));
 const PurchasePriceVariancePage = lazy(() =>
   import("./pages/reports").then((m) => ({ default: m.PurchasePriceVariancePage })),
@@ -1060,7 +1064,7 @@ export default function App() {
                   {/* المقارنة اندمجت داخل شاشتي قائمة الدخل والميزانية بخانة «سنة مقارنة»، فالروابط القديمة تحوّل للأصل. */}
                   <Route path="/reports/income-statement-comparison" element={<Navigate to="/reports/income-statement" replace />} />
                   <Route path="/reports/balance-sheet-comparison" element={<Navigate to="/reports/balance-sheet" replace />} />
-                  <Route path="/reports/trial-balance-comparison" element={<Navigate to="/accounting/trial-balance" replace />} />
+                  <Route path="/reports/trial-balance-comparison" element={<TrialBalanceComparisonPage />} />
                   <Route path="/reports/cash-flow" element={<CashFlowPage />} />
                   <Route path="/reports/cash-flow-indirect" element={<CashFlowIndirectPage />} />
                   <Route path="/reports/equity-statement" element={<EquityStatementPage />} />

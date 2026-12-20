@@ -81,9 +81,12 @@ export default function EndOfServicePage() {
   const [previewFailed, setPreviewFailed] = useState(false);
 
   useEffect(() => {
+    // أي تغيير في الموظف/التاريخ/السبب/الأيام يُفرّغ المعاينة فورًا: كانت
+    // أرقام الموظف السابق تبقى معروضة أثناء المهلة القصيرة (٣٠٠ م.ث) وزمن
+    // الطلب، فيُقرأ رصيد إجازاته ومكافأته على أنها للموظف الجديد.
+    setPreview(null);
+    setPreviewFailed(false);
     if (!employee || !terminationDate) {
-      setPreview(null);
-      setPreviewFailed(false);
       return;
     }
     let alive = true;

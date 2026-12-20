@@ -347,6 +347,9 @@ class CompanySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
             "default_cost_method",
             "require_cost_center_on_expense",
             "block_over_budget_expense",
+            # بند ٣٢: مفتاح الشيكات الصادرة المؤجلة كان في الموديل وحده، فلا
+            # سبيل لتفعيله من الشاشة. يُعرض ويُكتب كبقية إعدادات الشركة.
+            "post_dated_cheques_enabled",
             "insurance_wage_policy",
             "insurance_review_month",
             "logo",

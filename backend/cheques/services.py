@@ -23,6 +23,8 @@ import datetime
 from decimal import Decimal, InvalidOperation
 
 from django.db import IntegrityError, transaction
+from django.db.models import CharField, DecimalField, OuterRef, Subquery, Sum
+from django.db.models.functions import Cast, Coalesce
 from django.utils import timezone
 
 from accounting.models import JournalEntry
@@ -39,6 +41,62 @@ from core.clock import today as clock_today
 from . import post_dated
 
 ZERO = Decimal("0")
+
+# ربط رسوم الارتداد بالشيك: الحركة تُوسم بمصدر قيدها لا بعمود في الشيك
+# (انظر charge_bounce_fee) — المصدر هو الحقيقة الوحيدة، فلا يُكرَّر المبلغ
+# في مكانين يتفرقان.
+BOUNCE_FEE_SOURCE = "cheque_bounce_fee"
+
+
+def bounce_fees_total(cheque):
+    """مجموع رسوم الارتداد المرحّلة على شيك — صفر لو لم تُسجَّل رسوم.
+
+    يُقرأ من حركات الخزينة الموسومة بمصدر `cheque_bounce_fee` ورقم الشيك،
+    والمقيدة فقط (مسودة القيد ليست رسومًا واقعة). والمحسوب مسبقًا من
+    `with_bounce_fees` يُستخدم إن وُجد فلا استعلام لكل صف.
+    """
+    annotated = getattr(cheque, "bounce_fees_total", None)
+    if annotated is not None:
+        return annotated
+    total = (
+        TreasuryTransaction.objects.filter(
+            company_id=cheque.company_id,
+            journal_entry__source_type=BOUNCE_FEE_SOURCE,
+            journal_entry__source_id=str(cheque.pk),
+            journal_entry__status=JournalEntry.Status.POSTED,
+        ).aggregate(total=Sum("amount"))["total"]
+        or ZERO
+    )
+    cheque.bounce_fees_total = total
+    return total
+
+
+def with_bounce_fees(queryset):
+    """مجموع رسوم الارتداد لكل شيك في استعلام واحد (لا استعلام لكل صف).
+
+    الصفحة تحمل حتى ١٠٠ شيك، وقراءة الرسوم صفًا صفًا تعني ١٠٠ استعلام
+    إضافي لكل صفحة. الـSubquery يستخدم شرط الربط الموثوق نفسه.
+    """
+    fees = (
+        TreasuryTransaction.objects.filter(
+            journal_entry__source_type=BOUNCE_FEE_SOURCE,
+            journal_entry__source_id=Cast(OuterRef("pk"), output_field=CharField()),
+            journal_entry__status=JournalEntry.Status.POSTED,
+        )
+        .order_by()
+        .values("journal_entry__source_id")
+        .annotate(total=Sum("amount"))
+        .values("total")
+    )
+    return queryset.annotate(
+        bounce_fees_total=Coalesce(
+            Subquery(fees, output_field=DecimalField(max_digits=15, decimal_places=2)),
+            ZERO,
+            output_field=DecimalField(max_digits=15, decimal_places=2),
+        )
+    )
+
+
 # حدود الحقول النصية في النموذج — تُفحص هنا فتصل الرسالة عربية واضحة
 # بدل خطأ قاعدة بيانات أو قصّ صامت.
 CHEQUE_NUMBER_MAX = 64

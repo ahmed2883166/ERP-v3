@@ -372,6 +372,24 @@ export default function CompaniesPage() {
       setSaving(false);
     }
   };
+  // بند ٣٢: مفتاح الشيكات المؤجلة كان في الموديل وبلا واجهة، فلا سبيل لتفعيله.
+  const togglePostDatedCheques = async (enabled: boolean) => {
+    if (!current || !canEditCompany) return;
+    setSaving(true);
+    setSaveError(null);
+    try {
+      await apiPatch(`/core/companies/${current.id}/`, { post_dated_cheques_enabled: enabled });
+      companies.setData(
+        (companies.data ?? []).map((c) =>
+          c.id === current.id ? { ...c, post_dated_cheques_enabled: enabled } : c,
+        ),
+      );
+    } catch (e) {
+      setSaveError(e instanceof Error ? e.message : "تعذر حفظ الإعداد.");
+    } finally {
+      setSaving(false);
+    }
+  };
   const canManageAllBranches = hasPerm("core:branch_all");
   const canCreateBranch = canManageAllBranches && hasPerm("core:create");
   const canEditBranch = canManageAllBranches && hasPerm("core:edit");
@@ -549,6 +567,23 @@ export default function CompaniesPage() {
                     {current.require_cost_center_on_expense === true
                       ? "مفعّل: مستندات المصروف (المصروف المباشر، النثريات، تسوية العهد) ترفض الحفظ بلا مركز تكلفة، ويُورَّث مركز المشروع إن لم يُختر مركز."
                       : "موقوف (الافتراضي): مركز التكلفة اختياري ولا يمنع الحفظ — وجود مراكز نشطة وحده لا يُلزم بشيء."}
+                  </p>
+                  <label style={{ marginTop: "0.75rem" }}>
+                    <input
+                      type="checkbox"
+                      checked={current.post_dated_cheques_enabled === true}
+                      disabled={saving}
+                      onChange={(e) => void togglePostDatedCheques(e.target.checked)}
+                    />{" "}
+                    ترحيل الشيكات الصادرة المؤجلة عند الإصدار
+                  </label>
+                  <p className="muted">
+                    {current.post_dated_cheques_enabled === true
+                      ? "مفعّل: الشيك الصادر المؤجل (استحقاقه بعد اليوم) يُرحَّل قيده عند الإصدار — مدين المورّد / دائن ٢١٠٥ «شيكات صادرة مستحقة» — ويُقفل الحساب الوسيط عند الصرف. المورّد يظهر مسددًا والشيك لم يُصرف بعد."
+                      : "موقوف (الافتراضي): الشيك يُسجّل بلا قيد، والقيد يُرحَّل عند الصرف فقط — البنك لا يتأثر قبل الصرف."}
+                  </p>
+                  <p className="muted">
+                    لا أثر رجعي: الشيكات المسجلة قبل التفعيل لا تتغير، والقيد يُكتب للشيك الجديد وحده.
                   </p>
                   {saveError ? <ErrorBox message={saveError} /> : null}
                 </>

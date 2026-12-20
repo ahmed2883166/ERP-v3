@@ -741,6 +741,8 @@ export interface Company {
   sales_invoice_approval_required?: boolean;
   // بند ٨٧: إلزام مركز التكلفة على مستندات المصروف (إعداد شركة، مطفّي افتراضيًا).
   require_cost_center_on_expense?: boolean;
+  // بند ٣٢: ترحيل الشيكات الصادرة المؤجلة عند الإصدار (مطفّي افتراضيًا).
+  post_dated_cheques_enabled?: boolean;
 }
 
 export interface Activity {
@@ -1122,11 +1124,20 @@ export interface Cheque {
   journal_entry_number?: string | null;
   reversal_entry_number?: string | null;
   notes?: string;
+  /** تواريخ الإقفال/الارتداد الفعلية (يوم التحصيل أو الارتداد) — سجل تاريخي. */
+  cleared_date?: string | null;
+  bounced_date?: string | null;
+  first_deposit_date?: string | null;
   cleared_at?: string | null;
   deposit_date?: string | null;
   bounced_at?: string | null;
   bounce_reason?: string;
   cancel_reason?: string;
+  /** مجموع رسوم الارتداد المسجَّلة على الشيك (من حركات الخزينة). */
+  bounce_fees_total?: string;
+  /** سلسلة الاستبدال: الشيك الذي حلّ محل هذا، أو البديل الذي حلّ محله. */
+  replaces_number?: string | null;
+  replaced_by?: { id: number; cheque_number: string; status: string; amount: string }[];
   action_date?: string | null;
   created_at?: string;
 }
@@ -1146,6 +1157,13 @@ export interface DueCheques {
   due_soon: Cheque[];
   /** مودع للتحصيل وفات تاريخ استحقاقه — يحتاج سؤالًا للبنك. */
   under_collection_overdue?: Cheque[];
+  /** مودع للتحصيل ولم يُصفَّ بعد — خرج من الدرج ولم يدخل النقد. */
+  under_collection?: Cheque[];
+  /** عدد كل مجموعة على الخادم: القوائم مقسّمة على صفحات فطولها ليس العدد. */
+  counts?: Record<string, number>;
+  has_next?: Record<string, boolean>;
+  page?: number;
+  page_size?: number;
 }
 
 export interface TreasuryTransfer {

@@ -11,7 +11,7 @@ import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { ReportToolbar } from "../../components/ReportToolbar";
-import { fmtDateDMY } from "../../dates";
+import { fmtDateDMY, todayISO } from "../../dates";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
 import { TablePrintPreview } from "../../components/TablePrint";
@@ -44,6 +44,9 @@ export default function ReportsPage() {
   const printRef = useRef<HTMLDivElement>(null);
   const [showPrint, setShowPrint] = useState(false);
   const [success, setSuccess] = useState<string | null>(null);
+  // حركة الإهلاك لشهر: الشاشة كانت تعرض السجل والجدول والاستبعادات
+  // والاستبدالات، ولا تعرض ما رُحّل فعلاً في فترة (مجموع الأقساط وقيودها).
+  const [movementMonth, setMovementMonth] = useState(() => todayISO().slice(0, 7));
 
   const register = useLoad(
     () => assetsApi.registerReport(companyId ?? 0),
@@ -64,6 +67,39 @@ export default function ReportsPage() {
         : Promise.resolve(null),
     [selectedId],
   );
+  const depreciations = useLoad(
+    () => assetsApi.depreciations.list(companyId ?? 0),
+    [companyId],
+  );
+  // أقساط الشهر المختار مجمّعة على الأصل: القسط يُرحَّل لوحدة (أصل أو مكوّن)
+  // وقيد الشهر مجمّع، فالعرض على مستوى الأصل مع عدد وحداته وقيوده.
+  const movement = (() => {
+    const rows = (depreciations.data ?? []).filter((d) =>
+      String(d.period_date ?? "").startsWith(movementMonth),
+    );
+    const byAsset = new Map<
+      number,
+      { code: string; name: string; units: number; amount: number; entries: Set<string> }
+    >();
+    for (const d of rows) {
+      const row = byAsset.get(d.asset) ?? {
+        code: d.asset_code ?? String(d.asset),
+        name: d.asset_name ?? "",
+        units: 0,
+        amount: 0,
+        entries: new Set<string>(),
+      };
+      row.units += 1;
+      row.amount += Number(d.amount ?? 0);
+      if (d.journal_number) row.entries.add(d.journal_number);
+      byAsset.set(d.asset, row);
+    }
+    const list = [...byAsset.values()].sort((a, b) => a.code.localeCompare(b.code));
+    const total = list.reduce((sum, r) => sum + r.amount, 0);
+    const entries = new Set<string>();
+    for (const r of list) for (const e of r.entries) entries.add(e);
+    return { rows: list, total, units: rows.length, entries: entries.size };
+  })();
 
   const reverseDisposal = async (disposal: AssetDisposal) => {
     const target = disposal.component_code
@@ -121,7 +157,7 @@ export default function ReportsPage() {
     <div>
       <PageHeader
         title="تقارير الأصول الثابتة"
-        subtitle="سجل الأصول بقيمه الدفترية، جدول الإهلاك، وسجل الاستبعادات والاستبدالات"
+        subtitle="سجل الأصول بقيمه الدفترية، جدول الإهلاك، حركة الإهلاك للفترة، وسجل الاستبعادات والاستبدالات"
       />
       <ErrorBox message={actionError} />
       {success && <div className="alert-success">{success}</div>}
@@ -178,6 +214,58 @@ export default function ReportsPage() {
                           جدول الإهلاك
                         </Button>
                       </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
+      </Card>
+
+      <Card title="حركة الإهلاك للفترة">
+        <div className="form-grid no-print">
+          <label className="field">
+            <span>الشهر</span>
+            <input
+              type="month"
+              value={movementMonth}
+              onChange={(e) => setMovementMonth(e.target.value)}
+            />
+          </label>
+        </div>
+        {depreciations.loading ? (
+          <Loading />
+        ) : depreciations.error ? (
+          <ErrorBox message={depreciations.error} />
+        ) : movement.rows.length === 0 ? (
+          <EmptyState title={`لا إهلاك مرحّل في ${fmtMonthMY(movementMonth)} — شغّل إهلاك الشهر من شاشة الإهلاك.`} />
+        ) : (
+          <>
+            <p>
+              إجمالي الإهلاك المرحّل في {fmtMonthMY(movementMonth)}:{" "}
+              <strong>{fmtMoney(movement.total)}</strong> — {movement.units} قسطًا
+              على {movement.rows.length} أصلًا — {movement.entries} قيدًا.
+            </p>
+            <div className="table-wrap">
+              <table className="table table--dense">
+                <thead>
+                  <tr>
+                    <th>الكود</th>
+                    <th>الأصل</th>
+                    <th className="num">أقساط</th>
+                    <th className="num">الإهلاك</th>
+                    <th>القيود</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {movement.rows.map((r) => (
+                    <tr key={r.code}>
+                      <td>{r.code}</td>
+                      <td>{r.name}</td>
+                      <td className="num">{r.units}</td>
+                      <td className="num">{fmtMoney(r.amount)}</td>
+                      <td>{[...r.entries].join("، ") || "—"}</td>
                     </tr>
                   ))}
                 </tbody>

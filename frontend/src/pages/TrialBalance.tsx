@@ -160,6 +160,14 @@ export default function TrialBalancePage() {
             <Button variant="primary" type="submit" disabled={loading}>
               {loading ? "جارٍ التحميل…" : "عرض الميزان"}
             </Button>
+            {/* الميزان العادي يعرض حركة فترة واحدة؛ المقارنة بسنة سابقة
+                كانت مدمجة في رابط يحوّل لهذه الشاشة فيضيع الطلب. */}
+            <Link
+              className="btn btn-outline-secondary"
+              to={`/reports/trial-balance-comparison?date_from=${dateFrom}&date_to=${dateTo}`}
+            >
+              مقارنة بسنة سابقة
+            </Link>
           </div>
         </form>
         <ErrorBox message={error} />

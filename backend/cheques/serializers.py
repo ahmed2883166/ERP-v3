@@ -86,6 +86,14 @@ class ChequeSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeriali
     replaced_by = serializers.SerializerMethodField()
     # خطة التوزيع: فواتير محددة بمبالغ — رابط لكل فاتورة في الشاشة.
     allocations = serializers.SerializerMethodField()
+    # رسوم الارتداد: مجموع حركات الخزينة الموسومة بمصدر cheque_bounce_fee
+    # لهذا الشيك. لا عمود في الموديل — المصدر هو الربط الموثوق.
+    bounce_fees_total = serializers.SerializerMethodField()
+
+    def get_bounce_fees_total(self, obj):
+        from .services import bounce_fees_total
+
+        return str(bounce_fees_total(obj))
 
     def get_allocations(self, obj):
         rows = list(obj.allocations.all())
@@ -162,6 +170,7 @@ class ChequeSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeriali
             "bounce_reason",
             "cancel_reason",
             "action_date",
+            "bounce_fees_total",
             "created_at",
         ]
         read_only_fields = [
@@ -188,6 +197,7 @@ class ChequeSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeriali
             "bounce_reason",
             "cancel_reason",
             "action_date",
+            "bounce_fees_total",
             "created_at",
             "is_overdue",
         ]

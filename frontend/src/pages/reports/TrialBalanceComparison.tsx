@@ -45,13 +45,19 @@ export function TrialBalanceComparisonPage() {
   const { user } = useAuth();
   const companyId = companyIdOf(user);
   const thisYear = new Date().getFullYear();
-  const [dateFrom, setDateFrom] = useState(monthStart());
-  const [dateTo, setDateTo] = useState(today());
+  // الفترة من الرابط إن وُجدت (وصول من ميزان المراجعة العادي)، وإلا الشهر الحالي.
+  const urlParams = new URLSearchParams(window.location.search);
+  const linkedFrom = urlParams.get("date_from") ?? "";
+  const linkedTo = urlParams.get("date_to") ?? "";
+  const initialFrom = linkedFrom || monthStart();
+  const initialTo = linkedTo || today();
+  const [dateFrom, setDateFrom] = useState(initialFrom);
+  const [dateTo, setDateTo] = useState(initialTo);
   const [compareYear, setCompareYear] = useState(thisYear - 1);
   const [showPrint, setShowPrint] = useState(false);
   const [applied, setApplied] = useState({
-    from: monthStart(),
-    to: today(),
+    from: initialFrom,
+    to: initialTo,
     year: thisYear - 1,
   });
   const rep = useLoad<TrialBalanceComparison>(

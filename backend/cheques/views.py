@@ -47,6 +47,7 @@ from .services import (
     reverse_cheque_clearance,
     revert_cheque_action,
     refresh_due_cheques,
+    with_bounce_fees,
     replace_cheque,
     set_cheque_allocations,
 )
@@ -145,7 +146,8 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
             qs = qs.filter(due_date=clock_today(), status__in=(Cheque.Status.PENDING, Cheque.Status.DUE))
         elif due == "overdue":
             qs = qs.filter(due_date__lt=clock_today(), status__in=(Cheque.Status.PENDING, Cheque.Status.DUE))
-        return qs
+        # رسوم الارتداد لكل صف في استعلام واحد بدل استعلام لكل شيك.
+        return with_bounce_fees(qs)
 
     def _with_invoice_status(self, data):
         """حالة سداد كل فاتورة في توزيع الشيك — نداء واحد للصفحة لا لكل شيك."""
@@ -541,7 +543,9 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
         for key, qs in groups.items():
             qs = self.apply_branch_filter(qs)
             counts[key] = qs.count()
-            payload[key] = ChequeSerializer(qs[offset : offset + page_size], many=True).data
+            # التوسيم قبل التقطيع: annotate بعد slice على queryset مقطوع غير مضمون.
+            page_qs = with_bounce_fees(qs)[offset : offset + page_size]
+            payload[key] = ChequeSerializer(page_qs, many=True).data
             has_next[key] = offset + page_size < counts[key]
         payload["counts"] = counts
         payload["has_next"] = has_next

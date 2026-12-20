@@ -234,6 +234,58 @@ class Product(models.Model):
             raise ValidationError({"tax_rate": tax_error})
 
 
+class StandardCostPeriod(models.Model):
+    """فترة تكلفة معيارية مؤرخة لصنف — سعر المعيار في تاريخه.
+
+    التكلفة المعيارية كانت حقلًا واحدًا على الصنف، فقراءة تاريخ ماضٍ
+    تأخذ سعر اليوم: تغيير المعيار اليوم يعيد تقييم تقارير السنة الماضية
+    بلا قيد ولا إشعار (بند ٢٠٦). كل سعر معياري يُسجّل فترة (من/إلى)،
+    والقراءة بتاريخ الحركة تختار الفترة السارية فيه.
+    """
+
+    company = models.ForeignKey(
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
+        related_name="standard_cost_periods",
+    )
+    product = models.ForeignKey(
+        Product,
+        on_delete=models.CASCADE,
+        verbose_name="الصنف",
+        related_name="standard_cost_periods",
+    )
+    unit_cost = models.DecimalField("التكلفة المعيارية", max_digits=14, decimal_places=4)
+    effective_from = models.DateField("سارية من")
+    effective_to = models.DateField("سارية حتى", null=True, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أنشأها",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = "فترة تكلفة معيارية"
+        verbose_name_plural = "فترات التكلفة المعيارية"
+        ordering = ("-effective_from",)
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(effective_to__isnull=True) | models.Q(effective_to__gte=models.F("effective_from")),
+                name="ck_retail_standard_cost_dates",
+            ),
+            models.UniqueConstraint(
+                fields=["product", "effective_from"],
+                name="uq_retail_standard_cost_period",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.product.name} — {self.unit_cost} من {self.effective_from}"
+
+
 class Stock(models.Model):
     """رصيد منتج في مخزن — صف واحد لكل (فرع، مخزن، منتج).
 

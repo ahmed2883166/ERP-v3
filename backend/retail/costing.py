@@ -317,11 +317,52 @@ def resolve_cost_method(company, product) -> str:
     return company.default_cost_method or "FIFO"
 
 
-def standard_unit_cost(product: Product) -> Decimal:
-    """التكلفة المعيارية للمنتج — صفر تعني سعر الشراء."""
+def _standard_or_purchase(product, period_cost=None) -> Decimal:
+    """التكلفة المعيارية من فترة مؤرخة إن وُجدت، وإلا حقل الصنف، وإلا سعر الشراء."""
+    if period_cost is not None:
+        return period_cost
     if product.standard_cost and product.standard_cost > 0:
         return product.standard_cost
     return product.purchase_price
+
+
+def standard_unit_cost(product: Product, on_date=None) -> Decimal:
+    """التكلفة المعيارية للمنتج — صفر تعني سعر الشراء.
+
+    on_date: سعر ذلك التاريخ من فترات التكلفة المعيارية (StandardCostPeriod).
+    بلا تاريخ: أحدث فترة (سعر اليوم). الصنف بلا فترات يُقرأ من حقله كما كان
+    — توافق للخلف مع بيانات سابقة للترحيل — وإلا فسعر الشراء. التقييم
+    التاريخي (دفتر الحركة بتاريخ) يمرّر تاريخه، فلا يقرأ سعر اليوم لتاريخ
+    ماضٍ.
+    """
+    period_cost = standard_cost_map(company=product.company, product_ids=[product.pk], on_date=on_date).get(product.pk)
+    return _standard_or_purchase(product, period_cost)
+
+
+def standard_cost_map(*, company, product_ids, on_date=None) -> dict:
+    """التكلفة المعيارية السارية لكل صنف في تاريخ — استعلام واحد.
+
+    يعيد {product_id: unit_cost} للأصناف التي لها فترة سارية في on_date
+    فقط؛ الصنف بلا فترة يُقرأ من حقله كما كان (توافق للخلف مع بيانات
+    سابقة للترحيل). بلا تاريخ: أحدث فترة مفتوحة أو الأحدث عمومًا.
+    """
+    from django.db.models import Q
+
+    from .models import StandardCostPeriod
+
+    product_ids = [pk for pk in product_ids if pk is not None]
+    if not product_ids:
+        return {}
+    periods = StandardCostPeriod.objects.filter(company=company, product_id__in=product_ids)
+    if on_date is not None:
+        periods = periods.filter(effective_from__lte=on_date).filter(
+            Q(effective_to__isnull=True) | Q(effective_to__gte=on_date)
+        )
+    costs = {}
+    for row in periods.order_by("product_id", "-effective_from").values("product_id", "unit_cost", "effective_from"):
+        # الأحدث السارية في التاريخ أولًا: ما سبق لا يُكتب فوقه.
+        costs.setdefault(row["product_id"], row["unit_cost"])
+    return costs
 
 
 def _get_stock(company, branch, product, warehouse=None, lock=True) -> Stock:
@@ -577,6 +618,9 @@ def stock_values_for_rows(*, company, stocks, own_scope_ids=None) -> dict:
         branch_layer_qty[branch_key] += layer_qty[key]
         branch_layer_value[branch_key] += layer_value[key]
 
+    # التكلفة المعيارية لفتراتها المؤرخة باستعلام واحد لكل الأصناف (لا
+    # استعلام لكل صنف معياري داخل الحلقة).
+    std_costs = standard_cost_map(company=company, product_ids=product_ids)
     default_method = company.default_cost_method or "FIFO"
     # متوسّط AVG يُحسب لكل صف على حدة؛ وصف بلا مخزن يجمع صفوف فرعه.
     branch_stocks = defaultdict(list)
@@ -603,7 +647,7 @@ def stock_values_for_rows(*, company, stocks, own_scope_ids=None) -> dict:
             elif method == "AVG":
                 total = sum((stock.quantity * _avg_unit_cost(stock, product) for _ in (0,)), Decimal("0"))
             else:
-                total = own_scope * standard_unit_cost(product)
+                total = own_scope * _standard_or_purchase(product, std_costs.get(product.pk))
             values[stock.pk] = total.quantize(CENT, rounding=ROUND_HALF_UP)
             continue
         if stock.warehouse_id is None:
@@ -631,7 +675,7 @@ def stock_values_for_rows(*, company, stocks, own_scope_ids=None) -> dict:
             peers = branch_stocks[(stock.branch_id, stock.product_id)] if stock.warehouse_id is None else [stock]
             total = sum((peer.quantity * _avg_unit_cost(peer, product) for peer in peers), Decimal("0"))
         else:
-            total = scope * standard_unit_cost(product)
+            total = scope * _standard_or_purchase(product, std_costs.get(product.pk))
         values[stock.pk] = total.quantize(CENT, rounding=ROUND_HALF_UP)
     return values
 
@@ -792,7 +836,11 @@ def receive_stock(
             )
         stock.average_cost_initialized = True
     elif method == "STD":
-        variance = ((unit_cost - standard_unit_cost(product)) * quantity).quantize(CENT, rounding=ROUND_HALF_UP)
+        # سعر المعيار الساري في تاريخ الاستلام لا سعر اليوم: استلام مؤرخ
+        # في الماضي كان يحسب فرق التكلفة بسعر لم يكن ساريًا حينها.
+        variance = (
+            (unit_cost - standard_unit_cost(product, on_date=_movement_date(movement_date))) * quantity
+        ).quantize(CENT, rounding=ROUND_HALF_UP)
 
     # L-040: القيمة الدفترية تزيد بالمبلغ المرحّل فعلًا على حساب المخزون
     # (لا بالكمية × المتوسط المقرَّب)، فهي المرجع الذي يُصفّي فرق التقريب.

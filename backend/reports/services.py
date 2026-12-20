@@ -32,7 +32,7 @@ from purchasing.models import (
     SupplierAdvanceConsumption,
     SupplierPayment,
 )
-from retail.costing import stock_values_for_rows
+from retail.costing import standard_cost_map, stock_values_for_rows
 from retail.models import (
     CustomerAdvance,
     CustomerAdvanceAllocation,
@@ -2679,7 +2679,25 @@ def stock_ledger(
         """طريقة التكلفة الفعلية: طريقة الصنف وإلا طريقة الشركة (كما في محرك التكلفة)."""
         return (product_meta.get(product_id) or {}).get("cost_method") or default_method
 
+    # مجموع حركات كل (صنف، مخزن) حتى تاريخ التقرير — تُستخدم في المطابقة
+    # وفي تقييم رصيد قديم بلا طبقات.
+    ledger_by_product_warehouse = {}
+    for (_branch_id, warehouse_id, product_id), quantity in closing_by_key.items():
+        key = (product_id, warehouse_id)
+        ledger_by_product_warehouse[key] = ledger_by_product_warehouse.get(key, Decimal("0")) + quantity
+
+    # التكلفة المعيارية السارية في تاريخ التقرير (فترات مؤرخة) — استعلام واحد.
+    # بلا تاريخ (تقرير حتى اليوم) تُقرأ من حقل الصنف كما كانت.
+    standard_costs = standard_cost_map(
+        company=company,
+        product_ids={product_id for product_id, _warehouse_id in set(layer_totals) | set(stock_rows)},
+        on_date=date_to,
+    )
+
     balance_totals = {}
+    # كمية الطبقات لكل مفتاح — مرجع المطابقة، منفصلة عن كمية التقييم بعد
+    # إضافة الرصيد القديم غير المغطى بالطبقات.
+    layer_quantities = {}
     for key in set(layer_totals) | set(stock_rows) | set(after_totals):
         product_id, warehouse_id = key
         method = _cost_method(product_id)
@@ -2687,18 +2705,39 @@ def stock_ledger(
         net_quantity, net_value = after_totals.get(key, (Decimal("0"), Decimal("0")))
         nrv_restore = _nrv_restore(product_id, warehouse_id)
         if method == "FIFO":
-            quantity, value = layer_totals.get(key, (Decimal("0"), Decimal("0")))
-            balance_totals[key] = (quantity - net_quantity, value - net_value + nrv_restore)
+            layer_quantity, layer_value = layer_totals.get(key, (Decimal("0"), Decimal("0")))
+            row = stock_rows.get(key)
+            # كمية الرصيد: صف المخزون إن وُجد (محرك التكلفة يرى الرصيد كله،
+            # وطبقاته قد تكون ناقصة لرصيد قديم)، وإلا الطبقات وحدها.
+            base_quantity = (row["quantity"] or Decimal("0")) if row is not None else layer_quantity
+            quantity = base_quantity - net_quantity
+            value = layer_value - net_value + nrv_restore
+            layers_at_date = layer_quantity - net_quantity
+            layer_quantities[key] = layers_at_date
+            uncovered = quantity - layers_at_date
+            if uncovered > 0:
+                # رصيد قديم بلا طبقات: الجزء غير المغطى يُقيَّم بسعر الشراء —
+                # نفس قاعدة stock_value الموثقة — وإلا قرأ الدفتر قيمة صفر
+                # لرصيد قائم بينما تقرير المخزون يقيمه ٥٠٠.
+                value += uncovered * ((product_meta.get(product_id) or {}).get("purchase_price") or Decimal("0"))
+            balance_totals[key] = (quantity, value)
             continue
         row = stock_rows.get(key)
         if row is None:
             balance_totals[key] = (Decimal("0"), Decimal("0"))
+            layer_quantities[key] = Decimal("0")
             continue
         meta = product_meta.get(product_id) or {}
         current_quantity = row["quantity"] or Decimal("0")
         quantity = current_quantity - net_quantity
+        layer_quantities[key] = quantity
         if method == "STD":
-            unit_cost = meta.get("standard_cost") or meta.get("purchase_price") or Decimal("0")
+            unit_cost = (
+                standard_costs.get(product_id)
+                or meta.get("standard_cost")
+                or meta.get("purchase_price")
+                or Decimal("0")
+            )
             balance_totals[key] = (quantity, quantity * unit_cost)
             continue
         unit_cost = row["average_cost"] or Decimal("0")
@@ -2709,11 +2748,7 @@ def stock_ledger(
         # الصرف لا يغيّر المتوسط، فالفرق يعيد قيمة تاريخ التقرير بالضبط.
         balance_totals[key] = (quantity, current_quantity * unit_cost - net_value + nrv_restore)
 
-    # المطابقة: مجموع الحركات لكل (صنف، مخزن) من الخريطة المجمَّعة نفسها.
-    ledger_by_product_warehouse = {}
-    for (_branch_id, warehouse_id, product_id), quantity in closing_by_key.items():
-        key = (product_id, warehouse_id)
-        ledger_by_product_warehouse[key] = ledger_by_product_warehouse.get(key, Decimal("0")) + quantity
+    # المطابقة: مجموع الحركات لكل (صنف، مخزن) مقابل كمية الطبقات.
     keys = set(ledger_by_product_warehouse) | set(balance_totals)
     product_ids = {key[0] for key in keys}
     product_names = dict(Product.objects.filter(company=company, pk__in=product_ids).values_list("id", "name"))
@@ -2721,7 +2756,7 @@ def stock_ledger(
     mismatches = []
     for key in sorted(keys, key=lambda k: (k[0], k[1] or 0)):
         ledger_quantity = ledger_by_product_warehouse.get(key, Decimal("0"))
-        layer_quantity = balance_totals.get(key, (Decimal("0"), Decimal("0")))[0]
+        layer_quantity = layer_quantities.get(key, Decimal("0"))
         difference = ledger_quantity - layer_quantity
         if difference != 0:
             mismatches.append(

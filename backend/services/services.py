@@ -224,6 +224,9 @@ def terminate_contract(contract_id, *, termination_date, reason="", actor=None) 
     أيام الفترة) × قيمة الدورة، وتُردّ **بإشعار دائن على فاتورة الدورة
     نفسها** (مرتجع بند خدمة) لا بفاتورة سالبة ولا قيد يدوي — فينخفض إيراد
     الخدمة (4100) وتنخفض ذمة العميل معًا، وتظهر في الأعمار وكشف العميل.
+    فاتورة مسدّدة كليًا أو جزئيًا: ما زاد عن الذمة المستحقة يتحول إلى
+    مقدمة عميل (2140) بدل قلب 1100 سالبًا — يُخصم من فاتورة لاحقة أو
+    يُردّ بمستند رد مقدمة، ولا يخرج نقد صامتًا من خزينة لم يخترها أحد.
     """
     contract = (
         ServiceContract.objects.select_for_update(of=("self",))
@@ -342,7 +345,7 @@ def _credit_note_for_cycle(invoice, amount, credit_date, *, actor=None, reason="
             "total",
         ]
     )
-    return post_sales_return(credit, created_by=actor)
+    return post_sales_return(credit, created_by=actor, excess_to_customer_advance=True)
 
 
 # ---------------------------------------------------------------------------

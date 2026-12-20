@@ -73,7 +73,7 @@ class MaintenanceLockTests(TestCase):
         self.addCleanup((backup_dir() / data["backup"]["filename"]).unlink, True)
         self._hold()
         with self.assertRaises(services.BackupError) as ctx:
-            confirm_reset(self.user, data["token"], ADMIN_PASSWORD, self.company.name)
+            confirm_reset(self.user, data["token"], ADMIN_PASSWORD, self.company.name, company_backup_acknowledged=True)
         self.assertEqual(str(ctx.exception), services.MAINTENANCE_BUSY_MESSAGE)
         # لا مسح ولا حرق للرمز.
         self.assertTrue(Company.objects.filter(pk=self.company.pk).exists())

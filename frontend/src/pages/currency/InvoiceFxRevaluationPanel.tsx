@@ -168,7 +168,7 @@ export function InvoiceFxRevaluationPanel({
               <tbody>
                 {preview.details.map((d) => (
                   <tr key={`${d.invoice_kind}-${d.invoice_id}`}>
-                    <td>{d.invoice_kind === "SALES" ? "بيع" : "شراء"} {d.invoice_number}</td>
+                    <td>{d.invoice_kind === "SALES" ? "بيع" : d.invoice_kind === "SHIPMENT" ? "شحنة" : "شراء"} {d.invoice_number}</td>
                     <td>{d.partner_name}</td>
                     <td className="num">{fmtMoney(d.remaining_fc)} {preview.currency}</td>
                     <td className="num">{fmtMoney(d.carrying_base)}</td>
@@ -189,7 +189,7 @@ export function InvoiceFxRevaluationPanel({
             <tbody>
               {rows.map((r) => (
                 <tr key={r.id}>
-                  <td>{r.invoice_kind === "SALES" ? "بيع" : "شراء"} {r.invoice_number}</td>
+                  <td>{r.invoice_kind === "SALES" ? "بيع" : r.invoice_kind === "SHIPMENT" ? "شحنة" : "شراء"} {r.invoice_number}</td>
                   <td className="nowrap">{fmtDateDMY(r.as_of_date)}</td><td className="num">{fmtMoney(r.difference)}</td>
                   <td className="num">{fmtMoney(r.cumulative_difference)}</td><td>{r.journal_number ?? "—"}</td>
                   <td>

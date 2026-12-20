@@ -52,6 +52,11 @@ KEYS_README = "اقرأني.txt"
 # سقف عدد أعضاء الحزمة: حماية من tar مصنوع ليستهلك الذاكرة/الوقت.
 MAX_MEMBERS = 500_000
 
+# لقطات مرفقات ما قبل الاستعادة داخل MEDIA_ROOT (services.restore_bundle_media):
+# ليست مرفقات حية، ودخولها النسخة التالية يضخّمها بلا حد (كل استعادة
+# تضيف نسخة من المرفقات المستبدلة داخل النسخ اللاحقة).
+PRE_RESTORE_PREFIX = ".pre-restore-"
+
 KEYS_README_TEXT = """المفاتيح في هذه الحزمة
 =====================
 
@@ -127,8 +132,13 @@ def scan_media(media_root):
 
     files, notes = [], []
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        # لقطات ما قبل الاستعادة لا تدخل النسخة: هي نسخ من مرفقات
+        # استُبدلت، وحملها في كل نسخة تالية يضخّم النسخ بلا حد.
+        dirnames[:] = sorted(name for name in dirnames if not name.startswith(PRE_RESTORE_PREFIX))
         dirnames.sort()
         for name in sorted(filenames):
+            if name.startswith(PRE_RESTORE_PREFIX):
+                continue
             full = Path(dirpath) / name
             try:
                 info = full.lstat()

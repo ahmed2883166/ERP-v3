@@ -649,7 +649,7 @@ def _cumulative_invoice_difference(kind, invoice_id, as_of_date=None):
 
     from accounting.services import EFFECTIVE_STATUSES, entry_active_as_of, journal_reversal_flips
 
-    field = "sales_invoice_id" if kind == "SALES" else "purchase_invoice_id"
+    field = {"SALES": "sales_invoice_id", "SHIPMENT": "shipment_id"}.get(kind, "purchase_invoice_id")
     # بند ١٨١: إعادة تقييم عُكست لاحقًا كانت تسقط من كل التواريخ، فيُمحى
     # أثر شهرها من تقرير تاريخي يسبق العكس. القاعدة التاريخية: فعّالة حتى
     # تاريخ عكسها ثم تسقط — نفس قاعدة المرتجعات والإيصالات.
@@ -817,7 +817,12 @@ def _settled_revaluation_portion(kind, invoice_id, as_of_date=None):
 
 
 def invoice_revaluation_preview(company: Company, currency: Currency, as_of_date, branch=None):
-    """معاينة إعادة تقييم كل فاتورة مفتوحة بعملة أجنبية — بلا ترحيل."""
+    """معاينة إعادة تقييم كل ذمة مفتوحة بعملة أجنبية — بلا ترحيل.
+
+    فواتير بيع/شراء مفتوحة + ذمم موردي شحنات استيراد مستلمة (FT-2):
+    الشحنة ليست فاتورة شراء، فكانت ذمتها على 2000 خارج إعادة
+    التقييم ويظهر فرقها كله عند السداد في سنة تالية.
+    """
     if currency.pk == company.currency_id:
         raise ValueError("عملة الشركة الأساسية لا تُعاد تقييمها.")
     rate = get_rate_for_date(company, currency, as_of_date)
@@ -837,7 +842,9 @@ def invoice_revaluation_preview(company: Company, currency: Currency, as_of_date
         as_of_date__gt=as_of_date,
     )
     if branch is not None:
-        later = later.filter(Q(sales_invoice__branch=branch) | Q(purchase_invoice__branch=branch))
+        later = later.filter(
+            Q(sales_invoice__branch=branch) | Q(purchase_invoice__branch=branch) | Q(shipment__branch=branch)
+        )
     if later.exists():
         raise ValueError("توجد إعادة تقييم فواتير مرحّلة بتاريخ أحدث — لا يمكن التشغيل بتاريخ أقدم منها.")
 
@@ -931,6 +938,47 @@ def invoice_revaluation_preview(company: Company, currency: Currency, as_of_date
                     "difference": str(diff),
                 }
             )
+    # FT-2: ذمم موردي شحنات الاستيراد المستلمة بعملة أجنبية — التزام
+    # على 2000 كفاتورة الشراء. المستلم حتى تاريخ الإقفال فقط (قيد
+    # الاستلام بتاريخه)، والسدادات حتى التاريخ نفسه تخرج من المتبقي.
+    from foreigntrade.models import Shipment
+    from foreigntrade.services import shipment_supplier_carrying
+
+    shipments_qs = Shipment.objects.filter(
+        company=company,
+        currency=currency,
+        direction=Shipment.Direction.IMPORT,
+        received_at__isnull=False,
+        journal_entry__isnull=False,
+        journal_entry__entry_date__lte=as_of_date,
+        journal_entry__status="POSTED",
+    ).exclude(status=Shipment.Status.CANCELLED)
+    if branch is not None:
+        shipments_qs = shipments_qs.filter(branch=branch)
+    for shipment in shipments_qs.select_related("supplier", "journal_entry").order_by("id"):
+        carrying_state = shipment_supplier_carrying(shipment, as_of_date=as_of_date)
+        remaining_fc = carrying_state["remaining_fc"]
+        if remaining_fc <= 0:
+            continue
+        carrying = carrying_state["carrying_base"]
+        target = _to_cents(remaining_fc * rate)
+        details.append(
+            {
+                "invoice_kind": "SHIPMENT",
+                "invoice_id": shipment.pk,
+                "invoice_number": shipment.display_number,
+                "partner_name": shipment.supplier.name if shipment.supplier_id else "",
+                "invoice_date": str(shipment.journal_entry.entry_date),
+                "account_code": "2000",
+                "original_rate": str(shipment.exchange_rate),
+                "remaining_fc": str(remaining_fc),
+                "remaining_base_original": str(carrying_state["remaining_original_base"]),
+                "cumulative_difference": str(carrying_state["cumulative_difference"]),
+                "carrying_base": str(carrying),
+                "target_base": str(target),
+                "difference": str(_to_cents(target - carrying)),
+            }
+        )
     return {
         "currency": currency.code,
         "currency_name": currency.name_ar,
@@ -1002,6 +1050,8 @@ def revalue_open_invoices(company: Company, currency: Currency, as_of_date, user
                 **(
                     {"sales_invoice_id": d["invoice_id"]}
                     if d["invoice_kind"] == "SALES"
+                    else {"shipment_id": d["invoice_id"]}
+                    if d["invoice_kind"] == "SHIPMENT"
                     else {"purchase_invoice_id": d["invoice_id"]}
                 ),
             ).exists()
@@ -1045,6 +1095,10 @@ def revalue_open_invoices(company: Company, currency: Currency, as_of_date, user
                 from retail.models import SalesInvoice as _SI
 
                 inv_branch = _SI.objects.filter(pk=d["invoice_id"]).values_list("branch_id", flat=True).first()
+            elif kind == "SHIPMENT":
+                from foreigntrade.models import Shipment as _Shipment
+
+                inv_branch = _Shipment.objects.filter(pk=d["invoice_id"]).values_list("branch_id", flat=True).first()
             else:
                 from purchasing.models import PurchaseInvoice as _PI
 
@@ -1053,7 +1107,7 @@ def revalue_open_invoices(company: Company, currency: Currency, as_of_date, user
                 company=company,
                 entry_date=as_of_date,
                 description=(
-                    f"إعادة تقييم فاتورة {'بيع' if kind == 'SALES' else 'شراء'} "
+                    f"إعادة تقييم {'شحنة استيراد' if kind == 'SHIPMENT' else 'فاتورة بيع' if kind == 'SALES' else 'فاتورة شراء'} "
                     f"{d['invoice_number']} ({currency.code} بسعر {preview['rate']})"
                 ),
                 lines=lines,
@@ -1068,6 +1122,7 @@ def revalue_open_invoices(company: Company, currency: Currency, as_of_date, user
                 invoice_kind=kind,
                 sales_invoice_id=d["invoice_id"] if kind == "SALES" else None,
                 purchase_invoice_id=d["invoice_id"] if kind == "PURCHASE" else None,
+                shipment_id=d["invoice_id"] if kind == "SHIPMENT" else None,
                 as_of_date=as_of_date,
                 rate=Decimal(preview["rate"]),
                 remaining_fc=Decimal(d["remaining_fc"]),

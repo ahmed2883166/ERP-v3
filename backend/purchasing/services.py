@@ -3668,6 +3668,8 @@ def create_supplier_payment(
     confirm_negative_treasury=None,
     draft=False,
     manual_allocations=False,
+    journal_source_type=None,
+    journal_source_id=None,
 ) -> SupplierPayment:
     """دفعة لمورّد عبر الخزينة — مرفوضة عند تجاوز المستحق.
 
@@ -3730,11 +3732,23 @@ def create_supplier_payment(
     )
     if draft:
         return payment
-    return post_supplier_payment(payment, user=user, confirm_negative_treasury=confirm_negative_treasury)
+    return post_supplier_payment(
+        payment,
+        user=user,
+        confirm_negative_treasury=confirm_negative_treasury,
+        journal_source_type=journal_source_type,
+        journal_source_id=journal_source_id,
+    )
 
 
 @transaction.atomic
-def post_supplier_payment(payment: SupplierPayment, user=None, confirm_negative_treasury=None) -> SupplierPayment:
+def post_supplier_payment(
+    payment: SupplierPayment,
+    user=None,
+    confirm_negative_treasury=None,
+    journal_source_type=None,
+    journal_source_id=None,
+) -> SupplierPayment:
     """ترحيل مسودة دفعة مورّد: بوابة الاعتماد أولًا (طلب مفتوح/مرفوض
     أو اعتماد لا يغطي المبلغ يرفض قبل أي حركة خزينة أو قيد)، ثم
     إعادة التحقق من المستحق والتخصيصات تحت قفل المورّد، ثم حركة
@@ -3820,6 +3834,8 @@ def post_supplier_payment(payment: SupplierPayment, user=None, confirm_negative_
         created_by=user,
         confirm_negative_treasury=confirm_negative_treasury,
         branch=payment.branch,
+        journal_source_type=journal_source_type,
+        journal_source_id=journal_source_id,
     )
     # الجزء غير المحقق الذي خرج مع هذه الدفعة يُنقل إلى المحقق: الرصيد
     # المسدد خرج من الميزانية، فلا يجوز أن يبقى فرقه في 4720/5720.

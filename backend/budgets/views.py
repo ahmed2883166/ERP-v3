@@ -17,16 +17,28 @@ from reports.exporting import export_response
 from core.permissions import (
     CompanyScopedMixin,
     CompanyWideWriteMixin,
+    assert_company_wide_admin,
     company_from_request,
     report_branch_from_request,
 )
 
 from .models import MAX_BUDGET_AMOUNT, BudgetLine
 from .serializers import BudgetLineSerializer
-from .services import budget_revision_reason_required, budget_vs_actual, record_budget_revision
+from .services import (
+    approve_budget,
+    assert_budget_editable,
+    budget_plan_payload,
+    budget_revision_reason_required,
+    budget_vs_actual,
+    record_budget_revision,
+    start_budget_revision,
+)
 
 READ = ("budgets", "view")
 MANAGE = ("budgets", "manage")
+# اعتماد الموازنة وقفلها وفتح مراجعتها صلاحية مستقلة عن إدخالها (م-1):
+# من يُدخل الأرقام لا يعتمدها بنفسه بالضرورة.
+APPROVE = ("budgets", "approve")
 # رسالة واحدة لرفض الكتابة في سنة مقفلة: الشبكة وسطورها القياسية.
 CLOSED_YEAR_DETAIL = "السنة المالية مقفلة — أعد فتحها أولًا لتعديل موازنتها."
 
@@ -55,8 +67,21 @@ class BudgetLineViewSet(AuditLogMixin, CompanyWideWriteMixin, CompanyScopedMixin
         "save_grid": MANAGE,
     }
 
+    def _lock_budget_year(self, company, fiscal_year):
+        """قفل صف السنة وفحص قفل الاعتماد (م-1) قبل أي كتابة سطر.
+
+        الطلب ذري، فالقفل يبقى لنهايته ويتسلسل مع اعتماد متزامن يقفل
+        السنة نفسها — لا تعديل يتسلل بين لقطة الاعتماد وقفله.
+        """
+        FiscalYear.objects.select_for_update().get(pk=fiscal_year.pk, company=company)
+        try:
+            assert_budget_editable(company, fiscal_year)
+        except ValueError as exc:
+            raise ValidationError({"detail": str(exc)})
+
     def perform_create(self, serializer):
         self.assert_company_wide_write("تعديل الموازنات")
+        self._lock_budget_year(self.get_company(), serializer.validated_data["fiscal_year"])
         line = serializer.save(company=self.get_company())
         self.log_audit("create", line)
         record_budget_revision(
@@ -81,6 +106,7 @@ class BudgetLineViewSet(AuditLogMixin, CompanyWideWriteMixin, CompanyScopedMixin
         """
         self.assert_company_wide_write("تعديل الموازنات")
         instance = serializer.instance
+        self._lock_budget_year(instance.company, serializer.validated_data.get("fiscal_year", instance.fiscal_year))
         old_amount = instance.amount
         super().perform_update(serializer)
         line = serializer.instance
@@ -127,6 +153,7 @@ class BudgetLineViewSet(AuditLogMixin, CompanyWideWriteMixin, CompanyScopedMixin
         # يمر من هنا بلا مُسلسل فلا بد من فحصه.
         if instance.fiscal_year.is_closed:
             raise ValidationError({"detail": CLOSED_YEAR_DETAIL})
+        self._lock_budget_year(instance.company, instance.fiscal_year)
         self.assert_company_wide_write("تعديل الموازنات")
         record_budget_revision(
             company=instance.company,
@@ -180,6 +207,11 @@ class BudgetLineViewSet(AuditLogMixin, CompanyWideWriteMixin, CompanyScopedMixin
         # الدفعة كلها قبل التحقق من الصفوف (نفس نتيجة أي رفض آخر).
         if fiscal_year.is_closed:
             return Response({"detail": CLOSED_YEAR_DETAIL}, status=status.HTTP_400_BAD_REQUEST)
+        # موازنة معتمدة مقفلة (م-1): الشبكة لا تكتب فوقها — مراجعة أولًا.
+        try:
+            assert_budget_editable(company, fiscal_year)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         # تحقق كامل من كل الصفوف قبل أي كتابة: صف واحد غير صحيح
         # يرفض الدفعة كلها، فلا حفظ جزئي ولا حذف جزئي.
         from accounting.models import ChartOfAccount
@@ -285,6 +317,11 @@ class BudgetLineViewSet(AuditLogMixin, CompanyWideWriteMixin, CompanyScopedMixin
             fiscal_year = FiscalYear.objects.select_for_update().get(pk=fiscal_year.pk)
             if fiscal_year.is_closed:
                 return Response({"detail": CLOSED_YEAR_DETAIL}, status=status.HTTP_400_BAD_REQUEST)
+            # اعتماد متزامن أثناء التحقق: القفل يُفحص ثانية بعد قفل السنة.
+            try:
+                assert_budget_editable(company, fiscal_year)
+            except ValueError as exc:
+                return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
             for account, month, amount, reason, branch_obj, center_obj in parsed:
                 label = f"{fiscal_year.name} — {account.code} — شهر {month}"
                 if branch_obj is not None:
@@ -469,3 +506,96 @@ class BudgetReportView(APIView):
         # التصدير من نفس النتيجة المعروضة (نفس السنة والفترة والفرع).
         exported = export_response(request, payload, "budget-report", company=company, branch=branch)
         return exported if exported is not None else Response(payload)
+
+
+def _plan_fiscal_year(request):
+    """(شركة، سنة مالية) لطلبات خطة الموازنة — أو (None, رد خطأ)."""
+    company = company_from_request(request)
+    if company is None:
+        return None, Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+    fy_id = request.query_params.get("fiscal_year") or (
+        request.data.get("fiscal_year") if hasattr(request, "data") else None
+    )
+    try:
+        fiscal_year = FiscalYear.objects.get(pk=fy_id, company=company)
+    except (FiscalYear.DoesNotExist, TypeError, ValueError):
+        return None, Response({"detail": "السنة المالية غير موجودة."}, status=status.HTTP_400_BAD_REQUEST)
+    return (company, fiscal_year), None
+
+
+class BudgetPlanView(APIView):
+    """حالة اعتماد موازنة سنة: مسودة/معتمدة مقفلة/مراجعة مفتوحة (م-1)."""
+
+    required_permission = READ
+
+    def get(self, request):
+        found, error = _plan_fiscal_year(request)
+        if error is not None:
+            return error
+        company, fiscal_year = found
+        return Response({"fiscal_year": fiscal_year.pk, **budget_plan_payload(company, fiscal_year)})
+
+
+class BudgetApproveView(APIView):
+    """اعتماد الموازنة وقفلها نسخةً مرقمة (م-1) — صلاحية اعتماد مستقلة."""
+
+    required_permission = APPROVE
+
+    def post(self, request):
+        found, error = _plan_fiscal_year(request)
+        if error is not None:
+            return error
+        company, fiscal_year = found
+        assert_company_wide_admin(request.user, company, action="اعتماد الموازنة")
+        try:
+            plan = approve_budget(company, fiscal_year, user=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        log_action(
+            user=request.user,
+            company=company,
+            action="approve",
+            resource_type="budget_plan",
+            object_id=plan.pk,
+            label=f"اعتماد موازنة {fiscal_year.name} — نسخة {plan.approved_version}",
+            details={"approved_version": plan.approved_version, "fiscal_year": fiscal_year.pk},
+        )
+        return Response({"fiscal_year": fiscal_year.pk, **budget_plan_payload(company, fiscal_year)})
+
+
+class BudgetReviseView(APIView):
+    """فتح مراجعة على موازنة معتمدة بسبب مكتوب (م-1).
+
+    التعديل بعدها على المسودة، والنسخة المعتمدة تبقى حاكمة للحارس
+    والتقرير حتى اعتماد المراجعة نسخةً جديدة.
+    """
+
+    required_permission = APPROVE
+
+    def post(self, request):
+        found, error = _plan_fiscal_year(request)
+        if error is not None:
+            return error
+        company, fiscal_year = found
+        assert_company_wide_admin(request.user, company, action="فتح مراجعة موازنة")
+        reason = request.data.get("reason", "") if hasattr(request, "data") else ""
+        if not isinstance(reason, str):
+            return Response({"detail": "سبب المراجعة يجب أن يكون نصًا."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            plan = start_budget_revision(company, fiscal_year, user=request.user, reason=reason)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        log_action(
+            user=request.user,
+            company=company,
+            action="update",
+            resource_type="budget_plan",
+            object_id=plan.pk,
+            label=f"فتح مراجعة موازنة {fiscal_year.name} — بعد النسخة {plan.approved_version}",
+            details={
+                "approved_version": plan.approved_version,
+                "fiscal_year": fiscal_year.pk,
+                "reason": plan.revision_reason,
+            },
+        )
+        return Response({"fiscal_year": fiscal_year.pk, **budget_plan_payload(company, fiscal_year)})

@@ -36,6 +36,7 @@ from .serializers import (
 )
 from .services import (
     assert_amount_edit_allowed,
+    assert_post_dated_terms_edit_allowed,
     bounce_cheque,
     cancel_cheque,
     charge_bounce_fee,
@@ -246,7 +247,11 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
             if "notes" in data:
                 cheque.notes = "" if data["notes"] is None else str(data["notes"])
                 changed.append("notes")
-            if "treasury_account" in data:
+            if "treasury_account" in data and data["treasury_account"] != cheque.treasury_account:
+                try:
+                    assert_post_dated_terms_edit_allowed(cheque, field_label="حساب البنك")
+                except ValueError as exc:
+                    return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
                 account = data["treasury_account"]
                 if account is not None:
                     assert_treasury_in_branch(account, branch_from_request(request))
@@ -279,6 +284,10 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
                 cheque.amount = new_amount
                 changed.append("amount")
             if "due_date" in data and data["due_date"] != cheque.due_date:
+                try:
+                    assert_post_dated_terms_edit_allowed(cheque, field_label="تاريخ الاستحقاق")
+                except ValueError as exc:
+                    return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
                 new_due = data["due_date"]
                 if new_due < cheque.issue_date:
                     return Response(
@@ -303,6 +312,12 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
                             {"detail": "الشيك الصادر يرتبط بمورّد واحد بلا عميل."},
                             status=status.HTTP_400_BAD_REQUEST,
                         )
+                if (("customer" in data and customer != cheque.customer)
+                        or ("supplier" in data and supplier != cheque.supplier)):
+                    try:
+                        assert_post_dated_terms_edit_allowed(cheque, field_label="طرف الشيك")
+                    except ValueError as exc:
+                        return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
                 if "customer" in data and customer != cheque.customer:
                     audit_changes["customer"] = {
                         "old": str(cheque.customer_id),

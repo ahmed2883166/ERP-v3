@@ -642,6 +642,14 @@ class ShipmentSupplierPayment(models.Model):
     amount_fc = models.DecimalField("المبلغ بالعملة الأجنبية", **MONEY)
     rate = models.DecimalField("سعر الصرف عند السداد", **RATE)
     amount_base = models.DecimalField("المبلغ المدفوع بالعملة المحلية", **MONEY)
+    # لقطة القيمة الدفترية للجزء المسدد وقت السداد (FT-2): الذمة قد
+    # تكون أُعيد تقييمها بسعر إقفال قبل السداد، فيُقفل السداد قيمتها
+    # الدفترية لا قيمتها بسعر الشحنة، ونصيبها من فرق إعادة التقييم
+    # (carrying_settled − settled_base_original) يخرج معها ويُنقل من
+    # غير المحقق (5720/4720) إلى المحقق (5710/4710). فارغة للسدادات
+    # القديمة قبل إعادة تقييم الشحنات — نصيبها صفر كما كان.
+    carrying_settled = models.DecimalField("القيمة الدفترية المسددة", **MONEY, null=True, blank=True)
+    settled_base_original = models.DecimalField("نصيب السداد من الذمة الأصلية", **MONEY, null=True, blank=True)
     payment_date = models.DateField("تاريخ السداد")
     treasury_account = models.ForeignKey(
         "treasury.TreasuryAccount",

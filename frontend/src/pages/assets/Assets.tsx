@@ -115,12 +115,14 @@ export default function RegisterPage() {
   // انخفاض قيمة / إعادة تقييم / إنتاج
   const [impairAmount, setImpairAmount] = useState("");
   const [impairDate, setImpairDate] = useState(today());
+  const [impairComponent, setImpairComponent] = useState("");
   const [recoverableValue, setRecoverableValue] = useState("");
   const [reversalDate, setReversalDate] = useState(today());
   const [reversalComponent, setReversalComponent] = useState("");
   const [reversalsReloadKey, setReversalsReloadKey] = useState(0);
   const [revalueAmount, setRevalueAmount] = useState("");
   const [revalueDate, setRevalueDate] = useState(today());
+  const [revalueComponent, setRevalueComponent] = useState("");
   const [prodUnits, setProdUnits] = useState("");
   const [prodDate, setProdDate] = useState(today());
   // الإنتاج يُسجَّل على الجزء الأساسي أو على مكوّن بعينه، ومعه ملاحظة الوردية.
@@ -1171,6 +1173,19 @@ export default function RegisterPage() {
                 الدفترية دون تغيير التكلفة.
               </p>
               <label>
+                الوحدة
+                <select value={impairComponent} onChange={(e) => setImpairComponent(e.target.value)}>
+                  <option value="">الجزء الأساسي</option>
+                  {(selected.components ?? [])
+                    .filter((c) => c.status === "ACTIVE")
+                    .map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.code} — {c.name_ar}
+                      </option>
+                    ))}
+                </select>
+              </label>
+              <label>
                 مبلغ الانخفاض
                 <input type="number" min="0" step="0.01" value={impairAmount} onChange={(e) => setImpairAmount(e.target.value)} />
               </label>
@@ -1184,6 +1199,7 @@ export default function RegisterPage() {
                       assetsApi.assets.impair(selected.id, {
                         amount: Number(impairAmount),
                         event_date: impairDate,
+                        component: impairComponent ? Number(impairComponent) : null,
                       }),
                     "تم تسجيل انخفاض القيمة وترحيل قيده.",
                   )
@@ -1325,6 +1341,19 @@ export default function RegisterPage() {
                 النقص: من الاحتياطي أولًا ثم مصروف الإهلاك.
               </p>
               <label>
+                الوحدة
+                <select value={revalueComponent} onChange={(e) => setRevalueComponent(e.target.value)}>
+                  <option value="">الجزء الأساسي</option>
+                  {(selected.components ?? [])
+                    .filter((c) => c.status === "ACTIVE")
+                    .map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.code} — {c.name_ar}
+                      </option>
+                    ))}
+                </select>
+              </label>
+              <label>
                 القيمة الدفترية الجديدة
                 <input type="number" min="0" step="0.01" value={revalueAmount} onChange={(e) => setRevalueAmount(e.target.value)} />
               </label>
@@ -1338,6 +1367,7 @@ export default function RegisterPage() {
                       assetsApi.assets.revalue(selected.id, {
                         new_book_value: Number(revalueAmount),
                         event_date: revalueDate,
+                        component: revalueComponent ? Number(revalueComponent) : null,
                       }),
                     "تمت إعادة التقييم وترحيل قيدها.",
                   )

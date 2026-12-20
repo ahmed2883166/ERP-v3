@@ -45,6 +45,8 @@ class TreasuryAccountSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "branch",
             "branch_name",
             "opening_balance",
+            "opening_amount_fc",
+            "opening_rate",
             "current_balance",
             "posted_balance",
             "is_active",
@@ -65,6 +67,14 @@ class TreasuryAccountSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             raise serializers.ValidationError(
                 {"opening_balance": "الرصيد الافتتاحي مرحّل بقيد ولا يُعدَّل — استخدم حركة خزينة أو قيدًا."}
             )
+        # ب-1: المبلغ الأجنبي الفعلي وسعره جزء من قيد الافتتاح وإعادة
+        # التقييم — لا يُعدَّلان بعد الإنشاء مثل الافتتاحي نفسه.
+        if instance is not None:
+            for field in ("opening_amount_fc", "opening_rate"):
+                if field in attrs and attrs[field] != getattr(instance, field):
+                    raise serializers.ValidationError(
+                        {field: "الرصيد الافتتاحي بالعملة الأجنبية وسعره مرحّلان بقيد ولا يُعدَّلان."}
+                    )
         company = instance.company if instance is not None else None
         if company is None:
             request = self.context.get("request")
@@ -177,6 +187,7 @@ class TreasuryFxTransactionSerializer(OptionalTextFieldsMixin, serializers.Model
             "description",
             "counterpart_account",
             "counterpart_account_name",
+            "counterpart_book_amount",
             "status",
             "status_display",
             "treasury_transaction",
@@ -266,6 +277,10 @@ class TreasuryFxCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Se
     transaction_date = BlankableDateField()
     description = serializers.CharField(required=False, allow_blank=True, default="", max_length=500)
     counterpart_account = serializers.PrimaryKeyRelatedField(queryset=ChartOfAccount.objects.all())
+    # ب-2: قيمة الذمة الدفترية التي يقفلها القبض (اختيارية).
+    counterpart_book_amount = serializers.DecimalField(
+        max_digits=18, decimal_places=2, required=False, allow_null=True, min_value=Decimal("0.01")
+    )
 
 
 class TreasuryAccountOpeningDateSerializer(serializers.Serializer):

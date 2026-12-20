@@ -281,7 +281,7 @@ class InvoiceRevaluationViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSe
     from .serializers import FxInvoiceRevaluationSerializer as _Serializer
 
     queryset = _Model.objects.select_related(
-        "currency", "sales_invoice", "purchase_invoice", "journal_entry", "reversal_journal"
+        "currency", "sales_invoice", "purchase_invoice", "shipment", "journal_entry", "reversal_journal"
     ).all()
     serializer_class = _Serializer
     permission_map = {
@@ -302,7 +302,9 @@ class InvoiceRevaluationViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSe
             if can_view_all_branches(getattr(self.request, "user", None), self.get_company()):
                 return qs
             return qs.none()
-        return qs.filter(Q(sales_invoice__branch=branch) | Q(purchase_invoice__branch=branch))
+        return qs.filter(
+            Q(sales_invoice__branch=branch) | Q(purchase_invoice__branch=branch) | Q(shipment__branch=branch)
+        )
 
     @action(detail=True, methods=["post"])
     def reverse(self, request, pk=None):

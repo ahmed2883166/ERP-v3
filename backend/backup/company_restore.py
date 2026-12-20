@@ -35,7 +35,7 @@ from django.utils import timezone
 
 from audit.services import log_action
 
-from . import company_graph
+from . import company_graph, ref_identity
 from .company_export import (
     DATA_DIR,
     FORMAT_NAME,
@@ -230,7 +230,7 @@ def _scoped_labels():
     return _SCOPED_LABELS
 
 
-def _remap(values, label, pk_map, unresolved):
+def _remap(values, label, pk_map, unresolved, global_map=None):
     """ترجمة مراجع FK إلى المفاتيح الجديدة.
 
     المرجع الذي لم يُدرَج بعد (حلقة بين موديلين، أو مرجع ذاتي لصف لاحق)
@@ -251,8 +251,13 @@ def _remap(values, label, pk_map, unresolved):
             values[key] = pk_map["__company__"]
             continue
         if target not in _scoped_labels():
-            # مرجع عام (عملة، نوع محتوى، موديول...): يبقى كما هو،
-            # وقد تحققت وجوده في _preflight_global_refs قبل أي كتابة.
+            # مرجع عام (عملة، نوع محتوى، موديول...): يُعاد ربطه بهويته
+            # من الـmanifest (بند ٢٠) — الرقم وحده على تنصيب آخر قد يعني
+            # شيئًا مختلفًا. نسخة قديمة بلا هويات: يبقى الرقم كما هو بعد
+            # فحص وجوده في _preflight_global_refs.
+            mapped = (global_map or {}).get(target, {}).get(old)
+            if mapped is not None:
+                values[key] = mapped
             continue
         mapping = pk_map.get(target)
         if mapping is not None and old in mapping:
@@ -364,8 +369,14 @@ def _create_company(payload_row, actor, currency_code=""):
         counter += 1
     values["name"] = name
     currency = values.pop("currency_id", None)
-    if currency is not None and not Currency.objects.filter(pk=currency).exists():
-        currency = _currency_by_code(payload_row.get("__currency_code__") or currency_code)
+    code = payload_row.get("__currency_code__") or currency_code
+    if code:
+        # بالكود دائمًا متى وُجد (بند ٢١): الرقم الموجود في الوجهة قد
+        # يكون عملة مختلفة (مصدر EGP برقم ٥، وجهة رقم ٥ = USD) فكان
+        # يُقبل كما هو وتتغيّر كل مبالغ الشركة بصمت.
+        currency = _currency_by_code(code)
+    elif currency is not None and not Currency.objects.filter(pk=currency).exists():
+        currency = _currency_by_code(code)
     if currency is None and not Currency.objects.exists():
         raise CompanyBackupError("لا توجد عملة في الوجهة — لا يمكن إنشاء الشركة المستعادة.")
     if currency is None:
@@ -619,8 +630,11 @@ def _restore(
 
     # مخطط النسخة أولًا: جداول/حقول لا يعرفها هذا الإصدار كانت تُهمل بصمت.
     _assert_schema_matches(package)
+    # هوية المراجع العامة أولًا: غيابها في الوجهة رفض قبل أي كتابة،
+    # لا ربط بالرقم الموجود صدفةً (بندا ٢٠/٢١).
+    global_map = _global_pk_map(package)
     # تحقق مسبق من مراجع الموديلات العامة (عملات، أنواع محتوى...) قبل أي كتابة.
-    _preflight_global_refs(package)
+    _preflight_global_refs(package, global_map)
 
     if dry_run:
         return {
@@ -658,14 +672,21 @@ def _restore(
                     continue
                 model, _path = scoped[label]
                 excluded = company_graph.excluded_field_names(model)
-                inserted = _insert_rows(label, model, package.rows[label], excluded, pk_map, company, pending)
+                inserted = _insert_rows(
+                    label, model, package.rows[label], excluded, pk_map, company, pending, global_map
+                )
                 pk_map[label] = inserted
             # تمريرة ثانية: مراجع مؤجلة (حلقات بين الموديلات).
             _apply_pending(pending, pk_map)
-            m2m_report = _restore_m2m(package, pk_map)
+            # معرّفات عادية بلا FK (بند ٢٢): تُعاد ربطها بالمفاتيح
+            # الجديدة، وما لا يُحلّ يُصفَّر ويُعدّ في التقرير.
+            plain_report = _restore_plain_refs(package, pk_map)
+            m2m_report = _restore_m2m(package, pk_map, global_map)
             _restore_files(package, pk_map, written_files)
             report = _verify(package, company, pk_map)
             report["m2m"] = m2m_report
+            report["plain_refs"] = plain_report
+            report["global_refs"] = {label: len(mapping) for label, mapping in sorted(global_map.items()) if mapping}
             if safety is not None:
                 report["safety_backup"] = safety
             # المستخدمون المسترجعون بكلمة مرور معطّلة عمدًا؛ المالك يحتاج
@@ -739,12 +760,16 @@ def _apply_company_values(company, payload_row, currency_code=""):
     """تحديث حقول الشركة القائمة من النسخة (بلا الاسم ولا المالك)."""
     values = _company_field_values(payload_row)
     values.pop("name", None)
-    if (
+    code = payload_row.get("__currency_code__") or currency_code
+    if code and "currency_id" in values:
+        # بالكود دائمًا (بند ٢١) لا بالرقم الموجود صدفةً في الوجهة.
+        values["currency_id"] = _currency_by_code(code)
+    elif (
         "currency_id" in values
         and not apps.get_model("core.Currency").objects.filter(pk=values["currency_id"]).exists()
     ):
         # الاستبدال كان يُبقي عملة الشركة القديمة بصمت؛ نطابق الكود أو نرفض.
-        values["currency_id"] = _currency_by_code(payload_row.get("__currency_code__") or currency_code)
+        values["currency_id"] = _currency_by_code(code)
     for key, value in values.items():
         setattr(company, key, value)
     company.save()
@@ -782,9 +807,49 @@ def _assert_schema_matches(package):
         )
 
 
-def _preflight_global_refs(package):
-    """كل مرجع إلى موديل عام يجب أن يكون موجودًا في الوجهة."""
+def _global_pk_map(package):
+    """خريطة {موديل عام: {رقم المصدر: رقم الوجهة}} بهوية الـmanifest.
+
+    هوية غائبة من الوجهة = رفض قبل أي كتابة (بند ٢٠): الربط بالرقم
+    الموجود صدفةً يربط الصف بمعنى مختلف (عملة/صلاحية/جدول ضريبي آخر)
+    ويمرّ الميزان. نسخة قديمة بلا `global_refs` تعيد خريطة فارغة
+    ويبقى فحص الوجود القديم في `_preflight_global_refs`.
+    """
+    global_refs = package.manifest.get("global_refs") or {}
+    out = {}
+    missing = []
+    for label, identities in global_refs.items():
+        if label not in ref_identity.GLOBAL_IDENTITY_FIELDS:
+            continue
+        mapping = {}
+        for old_pk, identity in (identities or {}).items():
+            try:
+                old_id = int(old_pk)
+            except (TypeError, ValueError):
+                continue
+            new_id = ref_identity.resolve_global_identity(label, identity)
+            if new_id is None:
+                missing.append(ref_identity.identity_text(label, identity))
+            else:
+                mapping[old_id] = new_id
+        out[label] = mapping
+    if missing:
+        raise CompanyBackupError(
+            "النسخة تشير إلى مراجع عامة غير موجودة بهويتها في هذه القاعدة: "
+            + "، ".join(sorted(missing)[:5])
+            + ". أضفها أولًا (عملة/موديول/صلاحية/جدول ضريبي) ثم أعد الاسترجاع؛ لم تُكتب أي بيانات."
+        )
+    return out
+
+
+def _preflight_global_refs(package, global_map=None):
+    """كل مرجع إلى موديل عام يجب أن يُحلّ في الوجهة قبل أي كتابة.
+
+    بهويات الـmanifest: كل رقم مستخدم يجب أن يكون في الخريطة.
+    بلا هويات (نسخة قديمة): فحص الوجود بالرقم كما كان.
+    """
     scoped = company_graph.scoped_models()
+    has_identities = bool(package.manifest.get("global_refs"))
     missing = set()
     for label, rows in package.rows.items():
         if label not in scoped or label == COMPANY_LABEL:
@@ -800,8 +865,21 @@ def _preflight_global_refs(package):
             ids = {row.get(field.attname) for row in rows if row.get(field.attname) is not None}
             if not ids:
                 continue
+            if has_identities and target in ref_identity.GLOBAL_IDENTITY_FIELDS:
+                resolved = set((global_map or {}).get(target) or {})
+                missing |= {(target, pk) for pk in ids - resolved}
+                continue
             existing = set(field.related_model.objects.filter(pk__in=ids).values_list("pk", flat=True))
             missing |= {(target, pk) for pk in ids - existing}
+    # روابط M2M نحو مرجع عام: طرفها الأيمن يُحلّ بالهوية أيضًا.
+    for entry in (getattr(package, "m2m", None) or {}).values():
+        if not entry.get("global_target"):
+            continue
+        target = entry.get("target")
+        ids = {pair.get("right") for pair in entry.get("pairs") or [] if pair.get("right") is not None}
+        if has_identities and target in ref_identity.GLOBAL_IDENTITY_FIELDS:
+            resolved = set((global_map or {}).get(target) or {})
+            missing |= {(target, pk) for pk in ids - resolved}
     if missing:
         sample = ", ".join(f"{target}#{pk}" for target, pk in sorted(missing)[:5])
         raise CompanyBackupError(
@@ -810,7 +888,7 @@ def _preflight_global_refs(package):
         )
 
 
-def _insert_rows(label, model, rows, excluded, pk_map, company, pending):
+def _insert_rows(label, model, rows, excluded, pk_map, company, pending, global_map=None):
     """إدراج صفوف موديل واحد بمفاتيح جديدة. يعيد {القديم: الجديد}.
 
     `bulk_create` عمدًا: يتجاوز `save()` وإشارات النماذج، فلا يعيد
@@ -825,7 +903,7 @@ def _insert_rows(label, model, rows, excluded, pk_map, company, pending):
             values = _sanitize_user(values, company)
         values.pop("id", None)
         unresolved = []
-        values = _remap(values, label, pk_map, unresolved)
+        values = _remap(values, label, pk_map, unresolved, global_map)
         if "company_id" in values:
             values["company_id"] = company.pk
         obj = model(**values)
@@ -872,7 +950,109 @@ def _apply_pending(pending, pk_map):
             type(obj).objects.filter(pk=obj.pk).update(**updates)
 
 
-def _restore_m2m(package, pk_map):
+def _remap_json_ids(value, pk_map, stats):
+    """معرّفات داخل شرائح JSON (layer_id/warehouse_id/batch_id) بمفاتيح جديدة.
+
+    غير المحلول يصير None ويُعدّ: شريحة تشير لطبقة غريبة أخطر من
+    شريحة بلا طبقة (مسار المخزون القديم يتعامل مع None صراحةً).
+    """
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            target = ref_identity.JSON_ID_KEYS.get(key)
+            if target and isinstance(item, int) and item:
+                new_id = (pk_map.get(target) or {}).get(item)
+                if new_id is None:
+                    stats["cleared"] += 1
+                    out[key] = None
+                else:
+                    stats["remapped"] += 1
+                    out[key] = new_id
+            else:
+                out[key] = _remap_json_ids(item, pk_map, stats)
+        return out
+    if isinstance(value, list):
+        return [_remap_json_ids(item, pk_map, stats) for item in value]
+    return value
+
+
+def _restore_plain_refs(package, pk_map):
+    """إعادة ربط المعرّفات العادية بلا FK (بند ٢٢) بعد إدراج كل الصفوف.
+
+    شيك على فاتورة ٩٠٠، مرفق على مستند، طلب اعتماد، مصدر قيد/حركة،
+    ملاحظة مستند، ومعرّفات JSON طبقات التكلفة: كلها كانت تمرّ برقمها
+    الأصلي فتشير في الوجهة إلى مستند غريب. هنا تُترجم بالمفتاح
+    الجديد عبر سجل `ref_identity`، وما لا يُحلّ (نوع مجهول أو صف
+    خارج النسخة) يُصفَّر ويُذكر في التقرير — لا إشارة صامتة لغيره.
+    """
+    scoped = company_graph.scoped_models()
+    global_refs = package.manifest.get("global_refs") or {}
+    stats = {"remapped": 0, "cleared": 0}
+    cleared_sample = []
+    for label, rows in package.rows.items():
+        if label not in scoped or label == COMPANY_LABEL:
+            continue
+        model = scoped[label][0]
+        plain_fields = [
+            field
+            for field in ref_identity.plain_id_fields(model)
+            if (label, field.name) not in ref_identity.PLAIN_ID_EXEMPT
+        ]
+        json_fields = [field for field in model._meta.concrete_fields if field.name in ref_identity.JSON_ID_FIELDS]
+        if not plain_fields and not json_fields:
+            continue
+        row_map = pk_map.get(label) or {}
+        updates = {}  # field name -> [instances]
+        extra_fields = set()
+        for row in rows:
+            new_pk = row_map.get(row.get("id"))
+            if new_pk is None:
+                continue
+            values = {}
+            for field in plain_fields:
+                old = row.get(field.name)
+                if old in (None, "", 0, "0"):
+                    continue
+                if isinstance(old, str) and not old.strip().isdigit():
+                    # مرجع نصي خارجي لا مفتاح صف: يبقى كما هو.
+                    continue
+                old_id = int(old)
+                target = ref_identity.plain_id_target(label, field.name, row, package.rows, global_refs)
+                new_id = (pk_map.get(target) or {}).get(old_id) if target else None
+                if target == COMPANY_LABEL:
+                    new_id = pk_map.get("__company__")
+                if new_id is None:
+                    values[field.name] = ref_identity.cleared_value(field)
+                    stats["cleared"] += 1
+                    if len(cleared_sample) < 20:
+                        cleared_sample.append(
+                            {"model": label, "field": field.name, "old_id": old_id, "target": target or "مجهول"}
+                        )
+                    # طلب اعتماد مفتوح على مستند لا يُحلّ: تصفيره وحده قد
+                    # يصطدم بقيد «طلب مفتوح واحد لكل مستند» ويبقى اعتمادًا
+                    # معلّقًا على لا شيء — يُلغى ويُعدّ في التقرير.
+                    if label == "approvals.FinancialApprovalRequest" and row.get("status") in {"DRAFT", "PENDING"}:
+                        values["status"] = "CANCELLED"
+                        extra_fields.add("status")
+                else:
+                    values[field.name] = str(new_id) if field.get_internal_type() == "CharField" else new_id
+                    stats["remapped"] += 1
+            for field in json_fields:
+                raw = row.get(field.name)
+                if not raw:
+                    continue
+                before = dict(stats)
+                values[field.name] = _remap_json_ids(raw, pk_map, stats)
+                if stats == before:
+                    values.pop(field.name, None)
+            if values:
+                updates.setdefault(tuple(sorted(values)), []).append(model(pk=new_pk, **values))
+        for field_names, instances in updates.items():
+            model.objects.bulk_update(instances, list(field_names), batch_size=500)
+    return {**stats, "cleared_sample": cleared_sample}
+
+
+def _restore_m2m(package, pk_map, global_map=None):
     """إعادة ربط many-to-many بمفاتيح الصفوف الجديدة.
 
     جدول الوصل التلقائي لا يدخل في `pk_map` (لا يُدرج كصف مستقل)، فتُربط
@@ -893,7 +1073,8 @@ def _restore_m2m(package, pk_map):
         source_name = field.m2m_field_name()
         target_name = field.m2m_reverse_field_name()
         left_map = pk_map.get(entry["model"]) or {}
-        right_map = pk_map.get(entry["target"]) or {}
+        # هدف عام (مجموعات/صلاحيات مستخدم): يُحلّ بهويته لا برقمه.
+        right_map = pk_map.get(entry["target"]) or (global_map or {}).get(entry["target"]) or {}
         rows = []
         for pair in entry["pairs"]:
             left = left_map.get(pair.get("left"))

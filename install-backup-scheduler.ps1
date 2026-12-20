@@ -332,7 +332,7 @@ foreach ($spec in $specs) {
         # مقفول/على البطارية ما كانت لتعمل أبدًا بلا أي خطأ ظاهر.
         $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -RestartCount 3 `
             -RestartInterval (New-TimeSpan -Minutes 10) -AllowStartIfOnBatteries `
-            -DontStopIfGoingOnBatteries -WakeToRun -ExecutionTimeLimit (New-TimeSpan -Hours 2)
+            -DontStopIfGoingOnBatteries -WakeToRun -ExecutionTimeLimit (New-TimeSpan -Hours 12)
         # حساب خدمة: تعمل والمستخدم غير مسجّل دخول، وبأعلى صلاحية.
         $principal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
         Register-ScheduledTask -TaskName $spec.Name -Action $action -Trigger $trigger `

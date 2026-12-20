@@ -697,6 +697,10 @@ def create_invoice_from_shipment(
     invoice_lines = []
     zero_price_reasons: list[dict] = []
     sale_snapshots = []
+    # FT-3: كميات بند الشحنة نفسه تُجمَع قبل فحص المتبقي — صفان 60+60
+    # على شحنة 100 كان كلٌّ منهما ≤ المتبقي فيمرّان، والفاتورة 120
+    # تُباع 20 منها من مخزون خارج الشحنة ومتبقي الشحنة يصير سالبًا.
+    requested_by_shipment_line: dict[int, Decimal] = {}
     for row in lines:
         line_id = row.get("shipment_line") or row.get("line")
         try:
@@ -709,8 +713,12 @@ def create_invoice_from_shipment(
         quantity = Decimal(str(row.get("quantity") or 0))
         if quantity <= 0:
             raise ValueError("كمية البيع يجب أن تكون أكبر من صفر.")
-        if quantity > line.remaining_quantity:
-            raise ValueError(f"الكمية المطلوبة من «{line.product.name}» أكبر من المتبقي ({line.remaining_quantity}).")
+        requested_by_shipment_line[line.pk] = requested_by_shipment_line.get(line.pk, Decimal("0")) + quantity
+        if requested_by_shipment_line[line.pk] > line.remaining_quantity:
+            raise ValueError(
+                f"الكمية المطلوبة من «{line.product.name}» ({requested_by_shipment_line[line.pk]}) "
+                f"أكبر من المتبقي ({line.remaining_quantity})."
+            )
         unit_price = row.get("unit_price")
         # سعر صفر مسموح **موثّقًا** (عينة/هدية): يُشترط سبب في سطر البند،
         # والسعر السالب مرفوض دائمًا. الصفر بلا سبب يبقى مرفوضًا.
@@ -996,16 +1004,94 @@ def shipment_goods_value_fc(shipment: Shipment) -> Decimal:
     return money(sum((line.line_total_fc for line in shipment.lines.all()), Decimal("0")))
 
 
-def shipment_supplier_balance(shipment: Shipment) -> dict:
-    """المتبقي على المورد الأجنبي: بالعملة الأجنبية وبالعملة المحلية."""
+def _effective_supplier_payments(shipment: Shipment, *, as_of_date=None):
+    """سدادات المورد الفعّالة محاسبيًا (قيدها مرحّل غير معكوس)."""
+    payments = [
+        payment
+        for payment in shipment.supplier_payments.select_related("journal_entry").order_by("payment_date", "id")
+        if journal_entry_is_effective(payment.journal_entry)
+    ]
+    if as_of_date is not None:
+        payments = [payment for payment in payments if payment.payment_date <= as_of_date]
+    return payments
+
+
+def shipment_supplier_carrying(shipment: Shipment, *, as_of_date=None) -> dict:
+    """حالة ذمة مورد الشحنة: متبقٍ أجنبي وقيمته الدفترية بالأساسي.
+
+    القيمة الدفترية = المتبقي الأصلي بسعر الشحنة (قيمة البضاعة
+    المرحّلة − نصيب السدادات منها) + فروق إعادة التقييم التراكمية
+    − نصيب السدادات السابقة من تلك الفروق. بلا إعادة تقييم تساوي
+    المتبقي × سعر الشحنة كما كانت.
+    """
     goods_fc = shipment_goods_value_fc(shipment)
-    settled_fc = money(sum((payment.amount_fc for payment in shipment.supplier_payments.all()), Decimal("0")))
+    payments = _effective_supplier_payments(shipment, as_of_date=as_of_date)
+    settled_fc = money(sum((payment.amount_fc for payment in payments), Decimal("0")))
+    remaining_fc = money(goods_fc - settled_fc)
     rate = Decimal(str(shipment.exchange_rate or "1"))
+    # الأساس المرحّل فعليًا لقيمة البضاعة (يشمل فروق القيمة المرحّلة)؛
+    # شحنة لم تُستلم بعد أساسها صفر فيُقرأ من بنودها الحالية.
+    posted_goods = money(shipment.posted_goods_value) if shipment.received_at is not None else money(goods_fc * rate)
+    if posted_goods == 0 and goods_fc > 0:
+        # شحنة قديمة استُلمت قبل تثبيت الأساس المرحّل: قيمتها من بنودها.
+        posted_goods = money(goods_fc * rate)
+    settled_original = money(
+        sum(
+            (
+                payment.settled_base_original
+                if payment.settled_base_original is not None
+                else money(payment.amount_fc * rate)
+                for payment in payments
+            ),
+            Decimal("0"),
+        )
+    )
+    remaining_original = money(posted_goods - settled_original)
+    from currency.models import FxInvoiceRevaluation
+    from accounting.models import JournalEntry
+
+    revaluations = FxInvoiceRevaluation.objects.filter(
+        shipment=shipment,
+        status=FxInvoiceRevaluation.Status.POSTED,
+        journal_entry__status=JournalEntry.Status.POSTED,
+    )
+    if as_of_date is not None:
+        revaluations = revaluations.filter(as_of_date__lte=as_of_date)
+    cumulative = money(sum((row.difference for row in revaluations), Decimal("0")))
+    settled_portion = money(
+        sum(
+            (
+                (payment.carrying_settled - payment.settled_base_original)
+                for payment in payments
+                if payment.carrying_settled is not None and payment.settled_base_original is not None
+            ),
+            Decimal("0"),
+        )
+    )
     return {
         "goods_fc": goods_fc,
         "settled_fc": settled_fc,
-        "remaining_fc": money(goods_fc - settled_fc),
-        "remaining_base": money((goods_fc - settled_fc) * rate),
+        "remaining_fc": remaining_fc,
+        "remaining_original_base": remaining_original,
+        "cumulative_difference": cumulative,
+        "settled_revaluation_portion": settled_portion,
+        "carrying_base": money(remaining_original + cumulative - settled_portion),
+    }
+
+
+def shipment_supplier_balance(shipment: Shipment) -> dict:
+    """المتبقي على المورد الأجنبي: بالعملة الأجنبية وبالعملة المحلية.
+
+    remaining_base هي القيمة الدفترية (بعد إعادة التقييم إن وُجدت)،
+    لا المتبقي بسعر الشحنة الأصلي — وإلا قال المستند رقمًا والدفتر
+    رقمًا آخر بعد إعادة تقييم آخر السنة.
+    """
+    carrying = shipment_supplier_carrying(shipment)
+    return {
+        "goods_fc": carrying["goods_fc"],
+        "settled_fc": carrying["settled_fc"],
+        "remaining_fc": carrying["remaining_fc"],
+        "remaining_base": carrying["carrying_base"],
     }
 
 
@@ -1046,19 +1132,45 @@ def settle_foreign_supplier(
             raise ValueError("حساب السداد في فرع آخر — السداد يُقيَّد على خزينة فرع الشحنة.")
         if treasury_account.currency_id is not None and treasury_account.currency_id != company.currency_id:
             raise ValueError("حساب السداد بعملة أجنبية — السداد يُقيَّد بالعملة المحلية.")
-        balance = shipment_supplier_balance(shipment)
+        carrying = shipment_supplier_carrying(shipment)
+        balance = {
+            "remaining_fc": carrying["remaining_fc"],
+            "remaining_base": carrying["carrying_base"],
+        }
         if amount_fc > balance["remaining_fc"]:
             raise ValueError(
                 f"مبلغ السداد ({amount_fc}) أكبر من المتبقي على المورد ({balance['remaining_fc']}) — "
                 "سداد أكبر من الذمة مقدمة لا سداد."
             )
-        booked = money(amount_fc * Decimal(str(shipment.exchange_rate or "1")))
+        # FT-2: السداد يقفل القيمة الدفترية للجزء المسدد — الذمة قد
+        # تكون أُعيد تقييمها بسعر إقفال (2000 زادت/نقصت بفرق غير
+        # محقق على 5720/4720). إقفالها بسعر الشحنة الأصلي كان يترك
+        # فرق إعادة التقييم معلّقًا على 2000 و5720 بعد سداد كامل.
+        # السداد الكلي يقفل القيمة الدفترية كلها بالقرش، والجزئي
+        # بنسبته من المتبقي الأجنبي.
+        if amount_fc == carrying["remaining_fc"]:
+            booked = carrying["carrying_base"]
+            settled_original = carrying["remaining_original_base"]
+        else:
+            ratio = amount_fc / carrying["remaining_fc"]
+            booked = money(carrying["carrying_base"] * ratio)
+            settled_original = money(carrying["remaining_original_base"] * ratio)
         paid = money(amount_fc * rate)
         fx_difference = money(paid - booked)
-        lines = [
-            {"account": get_account(company, SUPPLIER_PAYABLE_CODE), "debit": booked, "credit": Decimal("0")},
-            {"account": treasury_account.account, "debit": Decimal("0"), "credit": paid},
-        ]
+        # نصيب الجزء المسدد من فرق إعادة التقييم غير المحقق: موجب =
+        # الالتزام زاد (خسارة غير محققة على 5720) فيُنقل لمحقق بعد
+        # قيد السداد، وإلا بقي في حساب غير محقق بعد تحققه.
+        unrealized_portion = money(booked - settled_original)
+        lines = []
+        if booked > 0:
+            lines.append(
+                {"account": get_account(company, SUPPLIER_PAYABLE_CODE), "debit": booked, "credit": Decimal("0")}
+            )
+        elif booked < 0:
+            lines.append(
+                {"account": get_account(company, SUPPLIER_PAYABLE_CODE), "debit": Decimal("0"), "credit": -booked}
+            )
+        lines.append({"account": treasury_account.account, "debit": Decimal("0"), "credit": paid})
         if fx_difference > 0:
             lines.append(
                 {"account": get_account(company, FX_LOSS_CODE), "debit": fx_difference, "credit": Decimal("0")}
@@ -1082,12 +1194,31 @@ def settle_foreign_supplier(
             amount_fc=money(amount_fc),
             rate=rate,
             amount_base=paid,
+            carrying_settled=booked,
+            settled_base_original=settled_original,
             payment_date=payment_date,
             treasury_account=treasury_account,
             journal_entry=entry,
             notes=notes or "",
             created_by=actor if getattr(actor, "pk", None) else None,
         )
+        if unrealized_portion:
+            # نقل نصيب السداد من غير المحقق إلى المحقق: خسارة غير
+            # محققة (التزام زاد) مدين 5710/دائن 5720، وربح غير محقق
+            # مدين 4720/دائن 4710 — نفس آلية سداد الفواتير الأجنبية.
+            # reclassify تتوقع موجبًا = ربح غير محقق، ونصيب الالتزام
+            # موجب = خسارة، فتُمرَّر الإشارة معكوسة.
+            from currency.services import reclassify_settled_unrealized_fx
+
+            reclassify_settled_unrealized_fx(
+                company=company,
+                unrealized=-unrealized_portion,
+                entry_date=entry_date or payment_date,
+                settlement_entry=entry,
+                user=actor,
+                branch=shipment.branch,
+                label=f"سداد مورد شحنة {shipment.display_number}",
+            )
         _log(
             actor,
             company,
@@ -1131,6 +1262,59 @@ def reverse_shipment_receipt(
             raise ValueError("لا يُعكس استلام شحنة في حالتها الحالية.")
         if shipment.sales.exists():
             raise ValueError("صدرت من الشحنة فاتورة بيع — اعكس البيع أولًا ثم اعكس الاستلام.")
+        # FT-4: سداد قائم للمورد الأجنبي أقفل الذمة (2000) بقيد سداد —
+        # عكس الاستلام فوقه يدين 2000 مرة ثانية فيصير مدينًا بمبلغ
+        # السداد معلّقًا بلا مستند رد من المورد. عكس المدفوعات وحدها
+        # لا يكفي ولا يوجد مسار له هنا: يُرفض العكس حتى تُسوّى الذمة
+        # بمستند رد/تسوية موثق، فلا تُمحى حركة نقد حقيقية بالعكس.
+        settled_fc = money(
+            sum(
+                (
+                    payment.amount_fc
+                    for payment in shipment.supplier_payments.select_related("journal_entry")
+                    if journal_entry_is_effective(payment.journal_entry)
+                ),
+                Decimal("0"),
+            )
+        )
+        if settled_fc > 0:
+            raise ValueError(
+                f"سُدّد للمورد الأجنبي {settled_fc} من ذمة هذه الشحنة — لا يُعكس الاستلام فوق سداد قائم "
+                "وإلا بقيت ذمة مدينة معلّقة على 2000 بلا مستند رد. سوِّ السداد بمستند رد من المورد أولًا."
+            )
+        # إعادة تقييم مرحّلة على ذمة الشحنة قيّدت فرقًا على 2000/5720 —
+        # عكس الاستلام وحده يتركها معلّقة. تُعكس إعادة التقييم أولًا
+        # من سجل إعادة تقييم العملات ثم يُعكس الاستلام.
+        from currency.models import FxInvoiceRevaluation
+
+        if FxInvoiceRevaluation.objects.filter(
+            shipment=shipment,
+            status=FxInvoiceRevaluation.Status.POSTED,
+            journal_entry__status="POSTED",
+        ).exists():
+            raise ValueError(
+                "على ذمة هذه الشحنة إعادة تقييم عملة مرحّلة — اعكسها من سجل إعادة تقييم العملات أولًا "
+                "ثم اعكس الاستلام، وإلا بقي فرقها معلّقًا على 2000."
+            )
+        # فرق قيمة مرحّل بعد الاستلام قيدُه مستقل عن قيد الاستلام —
+        # عكس الاستلام وحده يترك فرقه على المخزون/2000/2120.
+        from accounting.models import JournalEntry
+
+        if (
+            JournalEntry.objects.filter(
+                company=company,
+                source_type="foreigntrade_shipment",
+                source_id=str(shipment.pk),
+                status=JournalEntry.Status.POSTED,
+                reversal_of__isnull=True,
+            )
+            .exclude(pk=shipment.journal_entry_id)
+            .exists()
+        ):
+            raise ValueError(
+                "على هذه الشحنة قيد فرق قيمة مرحّل بعد الاستلام — لا يُعكس الاستلام وحده "
+                "وإلا بقي فرق القيمة معلّقًا في الدفاتر. صحّح القيمة بتسوية قيمة موثقة بدل عكس الاستلام."
+            )
         movement_date = entry_date or clock_today()
         reversed_quantities = []
         for line in shipment.lines.select_related("product").order_by("id"):

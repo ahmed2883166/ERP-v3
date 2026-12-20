@@ -1368,8 +1368,15 @@ def _contracting_open_items_with_credits(company, as_of_date, branch=None):
     نفس معادلة `contracting.services.billing_outstanding`؛ المحجوز غير
     المُفرَج يبقى في 1310 لا في 1100 فلا يدخل الأعمار.
     """
+    from accounting.services import entry_active_as_of
     from contracting.models import BillingCollection, ProgressBilling, RetentionRelease
 
+    # فعّالية تاريخية لا حالة اليوم: مستخلص/تحصيل/إفراج عُكس لاحقًا كان
+    # فعّالًا قبل تاريخ عكسه، فاستبعاده بحالة POSTED وحدها كان يعيد كتابة
+    # الماضي (مستخلص 72,000 وتحصيل 50,000 عُكس لاحقًا → أعمار قبل العكس
+    # 72,000 بدل 22,000). المعكوس يدخل الاستعلام وتُحسم فعّاليته بقلبات
+    # قيده (المستخلص/الإفراج) أو بتاريخ حركة عكسه (التحصيل: عكسه حركة
+    # خزينة صرف جديدة لا قلبة لقيد التحصيل نفسه).
     qs = (
         ProgressBilling.objects.filter(
             company=company,
@@ -1377,39 +1384,87 @@ def _contracting_open_items_with_credits(company, as_of_date, branch=None):
             status__in=[
                 ProgressBilling.Status.APPROVED,
                 ProgressBilling.Status.PAID,
+                ProgressBilling.Status.REVERSED,
             ],
             project__client__isnull=False,
             journal_entry__isnull=False,
-            journal_entry__status="POSTED",
+            journal_entry__status__in=EFFECTIVE_STATUSES,
         )
-        .select_related("project")
+        .select_related("project", "journal_entry")
         .order_by("billing_date", "id")
     )
     if branch is not None:
         qs = qs.filter(project__branch=branch)
-    if not qs:
+    billings = list(qs)
+    if not billings:
         return [], {}
+    collection_rows = list(
+        BillingCollection.objects.filter(
+            billing__in=billings,
+            status__in=[BillingCollection.Status.POSTED, BillingCollection.Status.REVERSED],
+            collection_date__lte=as_of_date,
+        ).select_related("treasury_transaction__journal_entry", "reversal_transaction")
+    )
+    release_rows = list(
+        RetentionRelease.objects.filter(
+            billing__in=billings,
+            status__in=[RetentionRelease.Status.POSTED, RetentionRelease.Status.REVERSED],
+            release_date__lte=as_of_date,
+        ).select_related("journal_entry")
+    )
+    flips = journal_reversal_flips(
+        [billing.journal_entry_id for billing in billings]
+        + [row.journal_entry_id for row in release_rows]
+        + [
+            row.treasury_transaction.journal_entry_id
+            for row in collection_rows
+            if row.treasury_transaction_id and row.treasury_transaction.journal_entry_id
+        ]
+    )
+    billings = [
+        billing
+        for billing in billings
+        if entry_active_as_of(billing.journal_entry_id, flips, as_of_date, entry_status=billing.journal_entry.status)
+    ]
+    if not billings:
+        return [], {}
+    active_ids = {billing.pk for billing in billings}
     # شرط التاريخ على التحصيل والإفراج أيضًا: تحصيل جرى بعد تاريخ
     # التقرير لا يخصم من مستحق ذلك التاريخ (مستخلص 1 فبراير بـ72,000
     # وتحصيل 50,000 في 5 فبراير → تقرير 3 فبراير = 72,000 لا 22,000).
-    collections = dict(
-        BillingCollection.objects.filter(
-            billing__in=qs,
-            status=BillingCollection.Status.POSTED,
-            collection_date__lte=as_of_date,
+    collections = {}
+    for row in collection_rows:
+        if row.billing_id not in active_ids:
+            continue
+        entry_id = (
+            row.treasury_transaction.journal_entry_id
+            if row.treasury_transaction_id and row.treasury_transaction.journal_entry_id
+            else None
         )
-        .values_list("billing_id")
-        .annotate(total=Sum("amount"))
-    )
-    releases = dict(
-        RetentionRelease.objects.filter(
-            billing__in=qs,
-            status=RetentionRelease.Status.POSTED,
-            release_date__lte=as_of_date,
-        )
-        .values_list("billing_id")
-        .annotate(total=Sum("amount"))
-    )
+        entry_status = row.treasury_transaction.journal_entry.status if entry_id else None
+        if not entry_active_as_of(entry_id, flips, as_of_date, entry_status=entry_status):
+            continue
+        if row.status == BillingCollection.Status.REVERSED:
+            reversal_date = row.reversal_transaction.transaction_date if row.reversal_transaction_id else None
+            # معكوس بلا حركة عكس مؤرخة (بيانات قديمة): لا يُعرف متى سقط،
+            # فيُعامل كساقط من الأصل كما كان فلتر POSTED يفعل.
+            if reversal_date is None or reversal_date <= as_of_date:
+                continue
+        collections[row.billing_id] = collections.get(row.billing_id, Decimal("0")) + row.amount
+    releases = {}
+    for row in release_rows:
+        if row.billing_id not in active_ids:
+            continue
+        if not entry_active_as_of(
+            row.journal_entry_id,
+            flips,
+            as_of_date,
+            entry_status=row.journal_entry.status if row.journal_entry_id else None,
+        ):
+            continue
+        if row.status == RetentionRelease.Status.REVERSED and not row.journal_entry_id:
+            continue
+        releases[row.billing_id] = releases.get(row.billing_id, Decimal("0")) + row.amount
     # تسويات الغرامة المستقلة تخفّض 1100 بلا مستخلص يحملها، فتُخصم من
     # مستحقات مستخلصات عقدها بالأقدم أولًا؛ وما لم يجده مستخلص مفتوح يبقى
     # رصيدًا دائنًا للعميل (يُعرض مقدمًا) فلا تفصل الأعمار عن الدفتر.
@@ -1420,7 +1475,8 @@ def _contracting_open_items_with_credits(company, as_of_date, branch=None):
         )
         bucket["left"] += penalty["amount"]
     items = []
-    for billing in qs:
+    surplus = {}
+    for billing in billings:
         due = (
             (billing.net_amount or Decimal("0"))
             + (releases.get(billing.pk) or Decimal("0"))
@@ -1432,7 +1488,14 @@ def _contracting_open_items_with_credits(company, as_of_date, branch=None):
                 take = min(due, bucket["left"])
                 due -= take
                 bucket["left"] -= take
-        if due <= 0:
+        if due < 0:
+            # فائض تحصيل فوق المستحق رصيد دائن للعميل على 1100: تخطّيه
+            # كان يفصل صافي الأعمار عن الدفتر بمقداره، فيُعرض مقدمًا
+            # كرصيد الغرامة المتبقي تمامًا.
+            customer_id = billing.project.client_id
+            surplus[customer_id] = surplus.get(customer_id, Decimal("0")) - due
+            continue
+        if due == 0:
             continue
         items.append(
             {
@@ -1442,7 +1505,12 @@ def _contracting_open_items_with_credits(company, as_of_date, branch=None):
                 "label": billing.number,
             }
         )
-    credits = {bucket["customer_id"]: bucket["left"] for bucket in penalty_left.values() if bucket["left"] > 0}
+    credits = {}
+    for bucket in penalty_left.values():
+        if bucket["left"] > 0:
+            credits[bucket["customer_id"]] = credits.get(bucket["customer_id"], Decimal("0")) + bucket["left"]
+    for customer_id, amount in surplus.items():
+        credits[customer_id] = credits.get(customer_id, Decimal("0")) + amount
     return items, credits
 
 
@@ -5649,31 +5717,64 @@ def _purchase_tax_split(model, company, date_from, date_to, date_field, branch=N
     }
 
 
+def _tax_flip_rows(docs, date_from, date_to):
+    """قلبات عكس قيود مستندات ضريبة واقعة داخل الفترة: [(المستند، الإشارة، التاريخ)].
+
+    قاعدة فواتير البيع نفسها: المستند المعكوس لاحقًا يبقى في شهره كما
+    أُعلن في إقراره، وقيد العكس يُخصم من شهر العكس. استبعاد المعكوس
+    بحالة اليوم كان يمحو ضريبة شهر الإقرار ولا يُظهر سالبًا في شهر العكس
+    (مستخلص ضريبته 14,000 في يناير عُكس في فبراير → صفر في الشهرين).
+    الإشارة −1 للعكس و+1 لعكس العكس، بتاريخ قيد القلبة نفسه.
+    """
+    docs = list(docs)
+    if not docs:
+        return []
+    flips = journal_reversal_flips([doc.journal_entry_id for doc in docs])
+    rows = []
+    for doc in docs:
+        for flip_date, sign in flips.get(doc.journal_entry_id, []):
+            if date_from <= flip_date <= date_to:
+                rows.append((doc, sign, flip_date))
+    return rows
+
+
 def _contracting_tax_totals(company, date_from, date_to, branch=None):
-    """ضريبة مستخلصات المقاولات المعتمَدة/المدفوعة بقيد فعّال — مخرجات.
+    """ضريبة مستخلصات المقاولات المعتمَدة/المدفوعة — مخرجات.
 
     الأساس = المنفَّذ + صافي الإضافات/الخصومات، والضريبة هي
     tax_total المخزَّنة (إيراد + بنود) كما رُحّلت على 2100.
-    المعكوسة مستبعدة، والمعتمَدة التي عُكس قيدها مباشرة مستبعدة
-    بفحص القيد الفعّال فتطابق الدفاتر.
+    المعكوس لاحقًا يبقى في شهر مستخلصه ويُخصم في شهر قيد عكسه
+    (انظر `_tax_flip_rows`)، عكسًا للمستند أو لقيدِه مباشرة سواء.
     """
     from contracting.models import ProgressBilling
 
-    agg = ProgressBilling.objects.filter(
+    base = ProgressBilling.objects.filter(
         company=company,
-        status__in=[ProgressBilling.Status.APPROVED, ProgressBilling.Status.PAID],
-        billing_date__gte=date_from,
-        billing_date__lte=date_to,
-    ).filter(journal_entry__status="POSTED")
+        status__in=[
+            ProgressBilling.Status.APPROVED,
+            ProgressBilling.Status.PAID,
+            ProgressBilling.Status.REVERSED,
+        ],
+        journal_entry__isnull=False,
+    )
     if branch is not None:
         # المستخلص لا يحمل فرعًا بنفسه؛ فرعه فرع المشروع.
-        agg = agg.filter(project__branch=branch)
-    agg = agg.aggregate(count=Count("id"), amount=Sum("amount"), adj=Sum("adjustments_total"), tax=Sum("tax_total"))
-    return {
-        "count": agg["count"] or 0,
-        "subtotal": (agg["amount"] or Decimal("0")) + (agg["adj"] or Decimal("0")),
-        "tax": agg["tax"] or Decimal("0"),
-    }
+        base = base.filter(project__branch=branch)
+    agg = base.filter(billing_date__gte=date_from, billing_date__lte=date_to).aggregate(
+        count=Count("id"), amount=Sum("amount"), adj=Sum("adjustments_total"), tax=Sum("tax_total")
+    )
+    count = agg["count"] or 0
+    subtotal = (agg["amount"] or Decimal("0")) + (agg["adj"] or Decimal("0"))
+    tax = agg["tax"] or Decimal("0")
+    flipped = base.filter(
+        journal_entry__reversals__entry_date__gte=date_from,
+        journal_entry__reversals__entry_date__lte=date_to,
+    ).distinct()
+    for doc, sign, _flip_date in _tax_flip_rows(flipped, date_from, date_to):
+        count += sign
+        subtotal += sign * ((doc.amount or Decimal("0")) + (doc.adjustments_total or Decimal("0")))
+        tax += sign * (doc.tax_total or Decimal("0"))
+    return {"count": count, "subtotal": subtotal, "tax": tax}
 
 
 def _medical_tax_totals(company, date_from, date_to, branch=None):
@@ -5682,22 +5783,33 @@ def _medical_tax_totals(company, date_from, date_to, branch=None):
     الفاتورة ترحّل ضريبتها على 2100 كغيرها من فواتير المبيعات، وكانت
     خارج الإقرار (لا مصدر آخر يقرأها) فيبقى رصيد 2100 أكبر من صافي
     الإقرار بالمبلغ نفسه. الأساس = الإجمالي − الضريبة المخزَّنة.
+    المعكوسة لاحقًا تبقى في شهرها وتُخصم في شهر قيد عكسها.
     """
     from medical.models import VisitInvoice
 
-    docs = VisitInvoice.objects.filter(
+    base = VisitInvoice.objects.filter(
         company=company,
-        status=VisitInvoice.Status.POSTED,
-        invoice_date__gte=date_from,
-        invoice_date__lte=date_to,
-    ).filter(journal_entry__status="POSTED")
+        status__in=[VisitInvoice.Status.POSTED, VisitInvoice.Status.REVERSED],
+        journal_entry__isnull=False,
+    )
     if branch is not None:
-        docs = docs.filter(branch=branch)
-    agg = docs.aggregate(count=Count("id"), total=Sum("total_amount"), tax=Sum("tax_total"))
+        base = base.filter(branch=branch)
+    agg = base.filter(invoice_date__gte=date_from, invoice_date__lte=date_to).aggregate(
+        count=Count("id"), total=Sum("total_amount"), tax=Sum("tax_total")
+    )
+    count = agg["count"] or 0
     total = agg["total"] or Decimal("0")
     tax = agg["tax"] or Decimal("0")
+    flipped = base.filter(
+        journal_entry__reversals__entry_date__gte=date_from,
+        journal_entry__reversals__entry_date__lte=date_to,
+    ).distinct()
+    for doc, sign, _flip_date in _tax_flip_rows(flipped, date_from, date_to):
+        count += sign
+        total += sign * (doc.total_amount or Decimal("0"))
+        tax += sign * (doc.tax_total or Decimal("0"))
     return {
-        "count": agg["count"] or 0,
+        "count": count,
         "subtotal": (total - tax).quantize(CENT, rounding=ROUND_HALF_UP),
         "tax": tax.quantize(CENT, rounding=ROUND_HALF_UP),
     }
@@ -5779,36 +5891,63 @@ def _sales_tax_monthly(company, date_from, date_to, branch=None):
         month = row["return_date"].strftime("%Y-%m")
         bucket = months.setdefault(month, {"output_tax": Decimal("0"), "input_tax": Decimal("0")})
         bucket["output_tax"] -= row["tax"] or Decimal("0")
-    # فواتير الزيارات الطبية: ضريبتها على 2100 كفواتير المبيعات تمامًا،
-    # فتظهر في شهرها بلا حاجة لمصدر آخر.
+    # فواتير الزيارات الطبية ومستخلصات المقاولات: ضريبتها على 2100
+    # كفواتير المبيعات تمامًا، فتظهر في شهر مستندها، وعكسها اللاحق
+    # سالبًا في شهر قيد العكس لا محوًا من الشهرين (انظر _tax_flip_rows).
     from medical.models import VisitInvoice as _MVI
 
-    medical_docs = _MVI.objects.filter(
+    medical_base = _MVI.objects.filter(
         company=company,
-        status=_MVI.Status.POSTED,
-        invoice_date__gte=date_from,
-        invoice_date__lte=date_to,
-    ).filter(journal_entry__status="POSTED")
+        status__in=[_MVI.Status.POSTED, _MVI.Status.REVERSED],
+        journal_entry__isnull=False,
+    )
     if branch is not None:
-        medical_docs = medical_docs.filter(branch=branch)
-    for row in medical_docs.values("invoice_date").annotate(tax=Sum("tax_total")).order_by("invoice_date"):
+        medical_base = medical_base.filter(branch=branch)
+    for row in (
+        medical_base.filter(invoice_date__gte=date_from, invoice_date__lte=date_to)
+        .values("invoice_date")
+        .annotate(tax=Sum("tax_total"))
+        .order_by("invoice_date")
+    ):
         month = row["invoice_date"].strftime("%Y-%m")
         bucket = months.setdefault(month, {"output_tax": Decimal("0"), "input_tax": Decimal("0")})
         bucket["output_tax"] += row["tax"] or Decimal("0")
+    medical_flipped = medical_base.filter(
+        journal_entry__reversals__entry_date__gte=date_from,
+        journal_entry__reversals__entry_date__lte=date_to,
+    ).distinct()
+    for doc, sign, flip_date in _tax_flip_rows(medical_flipped, date_from, date_to):
+        bucket = months.setdefault(flip_date.strftime("%Y-%m"), {"output_tax": Decimal("0"), "input_tax": Decimal("0")})
+        bucket["output_tax"] += sign * (doc.tax_total or Decimal("0"))
     from contracting.models import ProgressBilling
 
-    billings = ProgressBilling.objects.filter(
+    billing_base = ProgressBilling.objects.filter(
         company=company,
-        status__in=[ProgressBilling.Status.APPROVED, ProgressBilling.Status.PAID],
-        billing_date__gte=date_from,
-        billing_date__lte=date_to,
-    ).filter(journal_entry__status="POSTED")
+        status__in=[
+            ProgressBilling.Status.APPROVED,
+            ProgressBilling.Status.PAID,
+            ProgressBilling.Status.REVERSED,
+        ],
+        journal_entry__isnull=False,
+    )
     if branch is not None:
-        billings = billings.filter(project__branch=branch)
-    for row in billings.values("billing_date").annotate(tax=Sum("tax_total")).order_by("billing_date"):
+        billing_base = billing_base.filter(project__branch=branch)
+    for row in (
+        billing_base.filter(billing_date__gte=date_from, billing_date__lte=date_to)
+        .values("billing_date")
+        .annotate(tax=Sum("tax_total"))
+        .order_by("billing_date")
+    ):
         month = row["billing_date"].strftime("%Y-%m")
         bucket = months.setdefault(month, {"output_tax": Decimal("0"), "input_tax": Decimal("0")})
         bucket["output_tax"] += row["tax"] or Decimal("0")
+    billing_flipped = billing_base.filter(
+        journal_entry__reversals__entry_date__gte=date_from,
+        journal_entry__reversals__entry_date__lte=date_to,
+    ).distinct()
+    for doc, sign, flip_date in _tax_flip_rows(billing_flipped, date_from, date_to):
+        bucket = months.setdefault(flip_date.strftime("%Y-%m"), {"output_tax": Decimal("0"), "input_tax": Decimal("0")})
+        bucket["output_tax"] += sign * (doc.tax_total or Decimal("0"))
     # المدخلات شهريًا من التقسيم لكل مستند (قابلة فقط).
     from purchasing.models import PurchaseInvoice as _PI
     from purchasing.models import PurchaseReturn as _PR
@@ -6436,33 +6575,57 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
         )
         # بند ٣٢: الشيك الوارد المؤجل المستلَم سدادٌ على 1100 بلا إيصال —
         # بلا سطره هنا يقول الكشف إن الفاتورة مفتوحة بينما الدفتر مسدَّد.
+        # الاستلام قبل الفترة يدخل الافتتاحي (كان يظهر حركة داخل فترة
+        # استلامه فقط فلا يتصل كشفا شهرين: يناير يغلق 40,000 وفبراير
+        # يفتح 100,000)، وعكس قيد الاستلام (ارتداد) حركة بتاريخ قيد العكس.
         from retail.services import _post_dated_received_settlements
 
         cheque_totals = {}
         for settlement in _post_dated_received_settlements(
-            company, as_of_date=date_to, branch=branch
+            company, as_of_date=date_to, branch=branch, include_inactive=True
         ):
             if settlement["customer_id"] != partner.pk:
                 continue
             key = settlement["cheque_id"]
             row = cheque_totals.setdefault(
-                key, {"date": settlement["date"], "number": settlement["cheque_number"], "amount": Decimal("0")}
+                key,
+                {
+                    "date": settlement["date"],
+                    "number": settlement["cheque_number"],
+                    "amount": Decimal("0"),
+                    "entry_id": settlement.get("entry_id"),
+                    "entry_status": settlement.get("entry_status"),
+                },
             )
             row["amount"] += settlement["amount"]
+        cheque_flips = journal_reversal_flips([row["entry_id"] for row in cheque_totals.values()])
         for row in cheque_totals.values():
-            if not (date_from <= row["date"] <= date_to):
+            # قيد معكوس بلا قلبة مسجلة (بيانات قديمة): لا تاريخ عكس معروف
+            # فلا يظهر الاستلام أصلًا، كما كان فلتر الفعّالية يفعل.
+            if row["entry_status"] == JournalEntry.Status.REVERSED and not cheque_flips.get(row["entry_id"]):
                 continue
-            events.append(
-                (
-                    row["date"],
-                    3,
-                    "استلام شيك وارد مؤجل",
-                    row["number"],
-                    Decimal("0"),
-                    row["amount"],
-                    -row["amount"],
-                )
-            )
+            for move_date, delta, label in _moves(
+                cheque_flips,
+                row["entry_id"],
+                row["date"],
+                -row["amount"],
+                "استلام شيك وارد مؤجل",
+                "عكس استلام شيك وارد مؤجل",
+            ):
+                if move_date < date_from:
+                    opening += delta
+                elif move_date <= date_to:
+                    events.append(
+                        (
+                            move_date,
+                            3,
+                            label,
+                            row["number"],
+                            delta if delta > 0 else Decimal("0"),
+                            -delta if delta < 0 else Decimal("0"),
+                            delta,
+                        )
+                    )
         for sett in claim_settlements:
             amount = _gl_amount(sett, "1100", "credit")
             if amount is None:
@@ -6548,47 +6711,186 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
             ),
             Decimal("0"),
         )
+        # استرداد نقدي للعميل: قيده مدين 1100 / دائن الخزينة، فهو يعيد
+        # فتح ذمة سدّدها إيصاله. كان غائبًا عن الكشف كليًا (استرداد
+        # 30,000 كشفه صفر ودفتره 30,000)؛ يدخل افتتاحيًا وحركة، وعكس
+        # قيده حركة بتاريخ قيد العكس.
+        from procurement.models import CustomerRefund
 
-        # مستخلصات المقاولات على عميل المشروع قبل بداية الكشف: المستخلص
-        # والإفراج عن المحجوز والتحصيل كلها حركات على ذمة العميل، وكانت
-        # غائبة عن الافتتاحي فيبدأ الكشف من صفر ويخالف 1100 بعد أول شهر.
+        cash_refunds = list(
+            CustomerRefund.objects.filter(
+                company=company,
+                customer=partner,
+                status__in=(CustomerRefund.Status.POSTED, CustomerRefund.Status.REVERSED),
+                **({"branch": branch} if branch is not None else {}),
+            )
+            .filter(
+                Q(treasury_transaction__isnull=True)
+                | Q(treasury_transaction__journal_entry__isnull=True)
+                | Q(treasury_transaction__journal_entry__status__in=EFFECTIVE_STATUSES)
+            )
+            .select_related("treasury_transaction__journal_entry")
+            .order_by("refund_date", "id")
+        )
+        refund_flips = journal_reversal_flips(
+            [
+                row.treasury_transaction.journal_entry_id
+                for row in cash_refunds
+                if row.treasury_transaction_id and row.treasury_transaction.journal_entry_id
+            ]
+        )
+        for row in cash_refunds:
+            entry_id = (
+                row.treasury_transaction.journal_entry_id
+                if row.treasury_transaction_id and row.treasury_transaction.journal_entry_id
+                else None
+            )
+            if (
+                entry_id is not None
+                and row.treasury_transaction.journal_entry.status == JournalEntry.Status.REVERSED
+                and not refund_flips.get(entry_id)
+            ):
+                continue
+            for move_date, delta, label in _moves(
+                refund_flips, entry_id, row.refund_date, row.amount, "استرداد نقدي للعميل", "عكس استرداد نقدي للعميل"
+            ):
+                if move_date < date_from:
+                    opening += delta
+                elif move_date <= date_to:
+                    events.append(
+                        (
+                            move_date,
+                            3,
+                            label,
+                            row.number,
+                            delta if delta > 0 else Decimal("0"),
+                            -delta if delta < 0 else Decimal("0"),
+                            delta,
+                        )
+                    )
+
+        # مستخلصات المقاولات على عميل المشروع: المستخلص والإفراج عن
+        # المحجوز والتحصيل كلها حركات على ذمة العميل، افتتاحيًا وحركة.
+        # بفعّالية تاريخية: المعكوس لاحقًا يبقى في شهره وعكسه حركة في
+        # شهر العكس (المستخلص/الإفراج بقلبة قيده، والتحصيل بتاريخ حركة
+        # خزينة عكسه) — فلتر POSTED وحده كان يمحو تحصيلًا من كشف شهره
+        # لمجرد عكسه في شهر لاحق.
         from contracting.models import BillingCollection as _BillingCollection
         from contracting.models import ProgressBilling as _ProgressBilling
         from contracting.models import RetentionRelease as _RetentionRelease
 
-        _contract_bills = _ProgressBilling.objects.filter(
-            company=company,
-            project__client=partner,
-            status__in=[_ProgressBilling.Status.APPROVED, _ProgressBilling.Status.PAID],
-            journal_entry__isnull=False,
-            journal_entry__status="POSTED",
-            **({"project__branch": branch} if branch is not None else {}),
+        _contract_bills = list(
+            _ProgressBilling.objects.filter(
+                company=company,
+                project__client=partner,
+                status__in=[
+                    _ProgressBilling.Status.APPROVED,
+                    _ProgressBilling.Status.PAID,
+                    _ProgressBilling.Status.REVERSED,
+                ],
+                journal_entry__isnull=False,
+                journal_entry__status__in=EFFECTIVE_STATUSES,
+                **({"project__branch": branch} if branch is not None else {}),
+            ).order_by("billing_date", "id")
         )
-        opening += sum(
-            (billing.net_amount or Decimal("0") for billing in _contract_bills.filter(billing_date__lt=date_from)),
-            Decimal("0"),
+        _contract_releases = list(
+            _RetentionRelease.objects.filter(
+                billing__in=_contract_bills,
+                status__in=[_RetentionRelease.Status.POSTED, _RetentionRelease.Status.REVERSED],
+            )
+            .select_related("billing")
+            .order_by("release_date", "id")
         )
-        opening += sum(
-            (
-                release.amount
-                for release in _RetentionRelease.objects.filter(
-                    billing__in=_contract_bills,
-                    status=_RetentionRelease.Status.POSTED,
-                    release_date__lt=date_from,
+        _contract_collections = list(
+            _BillingCollection.objects.filter(
+                billing__in=_contract_bills,
+                status__in=[_BillingCollection.Status.POSTED, _BillingCollection.Status.REVERSED],
+            )
+            .select_related("billing", "treasury_transaction__journal_entry", "reversal_transaction")
+            .order_by("collection_date", "id")
+        )
+        _contract_flips = journal_reversal_flips(
+            [billing.journal_entry_id for billing in _contract_bills]
+            + [release.journal_entry_id for release in _contract_releases]
+            + [
+                collection.treasury_transaction.journal_entry_id
+                for collection in _contract_collections
+                if collection.treasury_transaction_id and collection.treasury_transaction.journal_entry_id
+            ]
+        )
+        contracting_moves = []
+        for billing in _contract_bills:
+            for move_date, delta, label in _moves(
+                _contract_flips,
+                billing.journal_entry_id,
+                billing.billing_date,
+                billing.net_amount or Decimal("0"),
+                "مستخلص مقاولات",
+                "عكس مستخلص مقاولات",
+            ):
+                if delta:
+                    contracting_moves.append((move_date, 1, label, billing.number, delta))
+        for release in _contract_releases:
+            if release.status == _RetentionRelease.Status.REVERSED and not release.journal_entry_id:
+                continue
+            for move_date, delta, label in _moves(
+                _contract_flips,
+                release.journal_entry_id,
+                release.release_date,
+                release.amount,
+                "إفراج عن محجوز مستخلص",
+                "عكس إفراج عن محجوز مستخلص",
+            ):
+                contracting_moves.append((move_date, 2, label, release.billing.number, delta))
+        for collection in _contract_collections:
+            entry_id = (
+                collection.treasury_transaction.journal_entry_id
+                if collection.treasury_transaction_id and collection.treasury_transaction.journal_entry_id
+                else None
+            )
+            if collection.status == _BillingCollection.Status.REVERSED and not collection.reversal_transaction_id:
+                # معكوس بلا حركة عكس مؤرخة: قلبة قيد التحصيل إن وُجدت هي
+                # تاريخ السقوط، وإلا لا يظهر التحصيل أصلًا (بيانات قديمة).
+                if not _contract_flips.get(entry_id):
+                    continue
+                for move_date, delta, label in _moves(
+                    _contract_flips,
+                    entry_id,
+                    collection.collection_date,
+                    -collection.amount,
+                    "تحصيل مستخلص",
+                    "عكس تحصيل مستخلص",
+                ):
+                    contracting_moves.append((move_date, 3, label, collection.number, delta))
+                continue
+            contracting_moves.append(
+                (collection.collection_date, 3, "تحصيل مستخلص", collection.number, -collection.amount)
+            )
+            if collection.reversal_transaction_id:
+                contracting_moves.append(
+                    (
+                        collection.reversal_transaction.transaction_date,
+                        3,
+                        "عكس تحصيل مستخلص",
+                        collection.number,
+                        collection.amount,
+                    )
                 )
-            ),
-            Decimal("0"),
-        )
-        opening -= sum(
-            (
-                collection.amount
-                for collection in _BillingCollection.objects.filter(
-                    billing__in=_contract_bills,
-                    status=_BillingCollection.Status.POSTED,
-                    collection_date__lt=date_from,
-                )
-            ),
-            Decimal("0"),
+            else:
+                # قيد تحصيل عُكس مباشرة من شاشة القيود بلا عكس مستند:
+                # قلبته تعيد فتح الذمة بتاريخها.
+                for flip_date, sign in _contract_flips.get(entry_id, []):
+                    contracting_moves.append(
+                        (
+                            flip_date,
+                            3,
+                            "عكس تحصيل مستخلص" if sign < 0 else "تحصيل مستخلص",
+                            collection.number,
+                            -collection.amount * sign,
+                        )
+                    )
+        opening += sum(
+            (delta for move_date, _o, _l, _n, delta in contracting_moves if move_date < date_from), Decimal("0")
         )
 
         # الدفعات المقدمة التزام إيراد مقدم 2140 منفصل عن ذمة 1100:
@@ -6686,19 +6988,25 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                 status__in=EFFECTIVE_STATUSES,
             ).values_list("source_id", "id")
         )
+        reclass_flips = journal_reversal_flips(list(reclass_entries.values()))
         for adv in advance_rows:
             entry_id = reclass_entries.get(str(adv.pk))
             if entry_id is None:
                 continue
             for move_date, delta, label in _moves(
-                doc_flips,
+                reclass_flips,
                 entry_id,
                 adv.advance_date,
                 adv.amount,
                 "دفعة مقدمة من إيصال تحصيل",
                 "عكس دفعة مقدمة من إيصال تحصيل",
             ):
-                if date_from <= move_date <= date_to:
+                if move_date < date_from:
+                    # إعادة التصنيف قبل الفترة حركة على 1100 كالإيصال الذي
+                    # ولّدها: بلا دخولها الافتتاحي ينقص رصيد الكشف التالي
+                    # عن الدفتر بمقدار المقدمة.
+                    opening += delta
+                elif move_date <= date_to:
                     events.append(
                         (
                             move_date,
@@ -6760,6 +7068,18 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
             (delta for ev_date, _o, _t, _n, delta in all_advance_events if ev_date < date_from), Decimal("0")
         )
         advance_events.extend(ev for ev in all_advance_events if date_from <= ev[0] <= date_to)
+        # تخصيص مقدمة قبل الفترة سدّد ذمة 1100 في شهره، فلا بد أن يدخل
+        # افتتاحي الكشف التالي (فاتورة 100,000 وتخصيص 40,000 في يناير →
+        # يناير يغلق 60,000 وفبراير كان يفتح 100,000). وقلبات عكسه قبل
+        # الفترة تعيد فتح الذمة في الافتتاحي نفسه.
+        for alloc in allocation_rows:
+            if not alloc.journal_entry_id and alloc.reversed:
+                continue
+            if alloc.allocation_date < date_from:
+                opening -= alloc.amount
+            for flip_date, flip_depth in flips.get(alloc.journal_entry_id, []):
+                if flip_date < date_from:
+                    opening += alloc.amount if flip_depth % 2 == 1 else -alloc.amount
         for inv in invoices:
             amount = inv.total - (inv.wht_amount or Decimal("0"))
             for move_date, delta, label in _moves(
@@ -6914,68 +7234,20 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                             -alloc.amount,
                         )
                     )
-        # مستخلصات المقاولات على عميل المشروع: كانت غائبة عن كشف
-        # الحساب تمامًا فيظهر عميل مدين بـ15,000 ورصيده في الكشف صفر.
-        # القيود بنفس تواريخ الدفاتر: المستخلص (الصافي) بتاريخه،
-        # الإفراج عن المحجوز بتاريخ الإفراج، والتحصيل بتاريخه.
-        from contracting.models import BillingCollection, ProgressBilling, RetentionRelease
-
-        billing_qs = ProgressBilling.objects.filter(
-            company=company,
-            project__client=partner,
-            status__in=[ProgressBilling.Status.APPROVED, ProgressBilling.Status.PAID],
-            journal_entry__isnull=False,
-            journal_entry__status="POSTED",
-            **({"project__branch": branch} if branch is not None else {}),
-        )
-        for billing in billing_qs.filter(billing_date__gte=date_from, billing_date__lte=date_to).order_by(
-            "billing_date", "id"
-        ):
-            amount = billing.net_amount or Decimal("0")
-            if amount:
-                events.append((billing.billing_date, 1, "مستخلص مقاولات", billing.number, amount, Decimal("0"), amount))
-        for release in (
-            RetentionRelease.objects.filter(
-                billing__in=billing_qs,
-                status=RetentionRelease.Status.POSTED,
-                release_date__gte=date_from,
-                release_date__lte=date_to,
-            )
-            .select_related("billing")
-            .order_by("release_date", "id")
-        ):
-            events.append(
-                (
-                    release.release_date,
-                    2,
-                    "إفراج عن محجوز مستخلص",
-                    release.billing.number,
-                    release.amount,
-                    Decimal("0"),
-                    release.amount,
+        # حركات المستخلصات داخل الفترة من نفس قائمة الافتتاحي التاريخية.
+        for move_date, order, label, number, delta in contracting_moves:
+            if date_from <= move_date <= date_to:
+                events.append(
+                    (
+                        move_date,
+                        order,
+                        label,
+                        number,
+                        delta if delta > 0 else Decimal("0"),
+                        -delta if delta < 0 else Decimal("0"),
+                        delta,
+                    )
                 )
-            )
-        for collection in (
-            BillingCollection.objects.filter(
-                billing__in=billing_qs,
-                status=BillingCollection.Status.POSTED,
-                collection_date__gte=date_from,
-                collection_date__lte=date_to,
-            )
-            .select_related("billing")
-            .order_by("collection_date", "id")
-        ):
-            events.append(
-                (
-                    collection.collection_date,
-                    3,
-                    "تحصيل مستخلص",
-                    collection.number,
-                    Decimal("0"),
-                    collection.amount,
-                    -collection.amount,
-                )
-            )
         for move_date, order, label, number, diff in _fx_revaluation_moves(
             company, partner=partner, partner_type="customer", branch=branch
         ):

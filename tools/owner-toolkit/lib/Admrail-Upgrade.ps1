@@ -186,7 +186,7 @@ function Protect-ErpSnapshotSecrets {
     $result = [pscustomobject]@{ Encrypted = $false; Restricted = $false; Files = @() }
     # شكل المصدر: install\.env — شكل الحزمة المترجمة: install\system\.env.
     # الاثنان يُشفّران؛ الأول وحده كان يترك .env الحزمة صريحًا في اللقطة.
-    foreach ($relative in @("install\.env", "install\system\.env")) {
+    foreach ($relative in @("install\.env", "install\.env.local", "install\system\.env", "install\system\.env.local")) {
         $envFile = Join-Path $Snapshot $relative
         if (-not (Test-Path -LiteralPath $envFile -PathType Leaf)) { continue }
         try {
@@ -233,6 +233,14 @@ function Restore-ErpSnapshotSecrets {
     $null = Invoke-ErpBackupHelper -Arguments @("decrypt", $sealed, $plain) -TimeoutSec 300
     $copied = Join-Path $Layout.Root (if ($Layout.Shape -eq "client") { "system\.env.enc" } else { ".env.enc" })
     if (Test-Path -LiteralPath $copied -PathType Leaf) { Remove-Item -LiteralPath $copied -Force }
+    foreach ($localRelative in @("install\.env.local.enc", "install\system\.env.local.enc")) {
+        $localSealed = Join-Path $Version $localRelative
+        if (Test-Path -LiteralPath $localSealed -PathType Leaf) {
+            $localPlain = Join-Path (Split-Path $plain -Parent) ".env.local"
+            $null = Invoke-ErpBackupHelper -Arguments @("decrypt", $localSealed, $localPlain) -TimeoutSec 300
+            break
+        }
+    }
     Say ("أُعيد .env من اللقطة المشفّرة إلى " + $plain)
     return $true
 }

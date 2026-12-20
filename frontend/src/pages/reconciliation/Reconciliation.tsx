@@ -224,6 +224,32 @@ export default function ReconciliationPage() {
     }
   };
 
+  const doBankLineEntry = async (lineId: number, amount: number) => {
+    if (!selected) return;
+    const income = amount > 0;
+    if (
+      !window.confirm(
+        income
+          ? "تسجيل هذا البند الموجب إيرادًا بنكيًا ومطابقته؟ سيُرحَّل قيد مدين البنك / دائن حساب الإيراد البنكي المربوط."
+          : "تسجيل هذا البند السالب رسومًا بنكية ومطابقته؟ سيُرحَّل قيد مدين حساب الرسوم / دائن البنك.",
+      )
+    )
+      return;
+    setBusy(true);
+    setError(null);
+    try {
+      await apiPost(
+        `/reconciliation/reconciliations/${selected.id}/statement-lines/${lineId}/${income ? "bank-income" : "bank-fee"}/`,
+        {},
+      );
+      reload();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "تعذّر تسجيل البند.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const doComplete = async () => {
     if (!selected) return;
     if (
@@ -660,10 +686,16 @@ export default function ReconciliationPage() {
                                 فك المطابقة
                               </Button>
                             ) : (
-                              <Button variant="outline-danger" size="sm" type="button" disabled={busy} onClick={() => deleteLine(l.id)}
-                              >
-                                حذف
-                              </Button>
+                              <>
+                                <Button variant="outline-secondary" size="sm" type="button" disabled={busy} onClick={() => doBankLineEntry(l.id, Number(l.amount))}
+                                >
+                                  {Number(l.amount) > 0 ? "إيراد بنكي" : "رسوم بنكية"}
+                                </Button>{" "}
+                                <Button variant="outline-danger" size="sm" type="button" disabled={busy} onClick={() => deleteLine(l.id)}
+                                >
+                                  حذف
+                                </Button>
+                              </>
                             )}
                           </>
                         )}

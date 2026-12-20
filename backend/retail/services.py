@@ -483,11 +483,15 @@ def sales_return_ar_amount(sales_return) -> Decimal:
     ومرتجع بلا حساب خزينة يخصم كله من 1100.
     """
     net = sales_return_net_amount(sales_return)
-    if sales_return.treasury_account_id is None:
-        return net
+    # النصيب المخزَّن وقت الترحيل هو الحكم حتى بلا خزينة: إشعار دائن
+    # على فاتورة مسدّدة يحوّل ما زاد عن ذمتها إلى مقدمة عميل (2140)،
+    # فلا يخصم من 1100 إلا الجزء الذي كان مستحقًا فعلًا. المرتجعات
+    # القديمة بلا قيمة مخزَّنة تبقى على سلوكها (كله على الذمة).
     stored = sales_return.refund_ar_amount
     if stored is not None:
         return Decimal(stored).quantize(CENT, rounding=ROUND_HALF_UP)
+    if sales_return.treasury_account_id is None:
+        return net
     cash = sales_return.refund_cash_amount
     if cash is None:
         return Decimal("0")
@@ -937,7 +941,7 @@ def _customer_invoice_carrying_remaining(
     )
 
 
-def _post_dated_received_settlements(company, as_of_date=None, branch=None):
+def _post_dated_received_settlements(company, as_of_date=None, branch=None, include_inactive=False):
     """بند ٣٢: الشيك الوارد المؤجل المستلَم سدادٌ للعميل.
 
     استلام الشيك يرحّل مدين أوراق قبض / دائن 1100 بقيد مباشر (بلا إيصال
@@ -945,6 +949,10 @@ def _post_dated_received_settlements(company, as_of_date=None, branch=None):
     مسدَّد. هنا يُترجم الشيك إلى سطور سداد: خطة الشيك (ما عدّله المستخدم)
     فاتورةً فاتورة، والباقي غير الموزَّع يُحسب نقدًا محصَّلًا فيُوزَّع FIFO
     كأي تحصيل. مصدر واحد للأعمار و`customer_outstanding` وكشف العميل.
+
+    include_inactive: لكشف الحساب وحده — شيك عُكس قيد استلامه لاحقًا
+    (ارتداد) يبقى في الصفوف مع `entry_id` حتى يعرض الكشف الاستلام في
+    شهره والعكس في شهر قيد العكس؛ الأعمار تبقى على الفعّال فقط.
     """
     from accounting.services import entry_active_as_of, journal_reversal_flips
     from cheques.models import Cheque
@@ -969,7 +977,7 @@ def _post_dated_received_settlements(company, as_of_date=None, branch=None):
         # بلا تاريخ (customer_outstanding) يُفحص القيد حتى اليوم — تخطّي
         # الفحص كان يعدّ قيد استلام عُكس يدويًا سدادًا، فيتفرّق المستحق عن
         # الكشف والأعمار في نفس الحالة التي يقفلها هذا المسار.
-        if not entry_active_as_of(
+        if not include_inactive and not entry_active_as_of(
             cheque.post_dated_receipt_entry_id,
             flips,
             as_of_date if as_of_date is not None else clock_today(),
@@ -987,6 +995,8 @@ def _post_dated_received_settlements(company, as_of_date=None, branch=None):
                     "cheque_id": cheque.pk,
                     "cheque_number": cheque.cheque_number,
                     "date": cheque.issue_date,
+                    "entry_id": cheque.post_dated_receipt_entry_id,
+                    "entry_status": entry.status if entry is not None else None,
                 }
             )
             covered += row.amount
@@ -1000,6 +1010,8 @@ def _post_dated_received_settlements(company, as_of_date=None, branch=None):
                     "cheque_id": cheque.pk,
                     "cheque_number": cheque.cheque_number,
                     "date": cheque.issue_date,
+                    "entry_id": cheque.post_dated_receipt_entry_id,
+                    "entry_status": entry.status if entry is not None else None,
                 }
             )
     return rows
@@ -4179,13 +4191,24 @@ def _restore_layer_warehouse(restore_warehouse, breakdown):
 
 
 @transaction.atomic
-def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=None, branch=None) -> SalesReturn:
+def post_sales_return(
+    sales_return: SalesReturn,
+    *,
+    created_by=None,
+    warehouse=None,
+    branch=None,
+    excess_to_customer_advance=False,
+) -> SalesReturn:
     """ترحيل مرتجع: إعادة المخزون بتكلفة البيع الأصلية + قيد عكس البيع.
 
     الكمية تعود إلى نفس المخزن الذي صُرفت منه عند البيع (من حركة البيع
     الأصلية)؛ warehouse الصريح يتقدم عليها، والمفقود يُحلّ إلى الافتراضي.
 
     branch: الفرع النشط للطلب (None = كل الفروع) — مرتجع فرع آخر مرفوض.
+    excess_to_customer_advance: إشعار دائن بلا رد نقدي (تسوية إنهاء عقد
+    خدمة مثلًا) على فاتورة مسدّدة كليًا أو جزئيًا — ما زاد عن الذمة
+    المستحقة فعلًا لا يقلب 1100 سالبًا، بل يُقيَّد التزام مقدمة عميل
+    (2140 دائن) يُخصم من فواتير لاحقة أو يُردّ بمستند رد مقدمة.
     """
     assert_document_branch(sales_return, branch, label="المرتجع")
     locked = SalesReturn.objects.select_for_update().get(pk=sales_return.pk)
@@ -4735,7 +4758,36 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
         document_created_by_id=sales_return.created_by_id or getattr(created_by, "pk", None),
     )
     if ar_decrease != 0:
-        if ar_decrease > 0:
+        if (
+            ar_decrease > 0
+            and excess_to_customer_advance
+            and sales_return.treasury_account_id is None
+            and sales_return.sales_invoice_id is not None
+        ):
+            # تسوية بلا رد نقدي: الذمة تُخفَّض بقدر المستحق عليها فقط،
+            # والزائد (العميل سدّد أكثر مما بقي مستحقًا بعد التسوية)
+            # التزام مقدمة على 2140 — لا ذمة مدينة سالبة على 1100 ولا
+            # نقد يخرج بلا مستند رد. المستحق بالقيمة الدفترية للفاتورة
+            # الأجنبية، وبمتبقي التخصيص للأساسية (دفعات مباشرة +
+            # تخصيصات إيصالات + تخصيصات مقدمات − مرتجعات سابقة).
+            if return_is_foreign_currency(sales_return):
+                from currency.services import sales_invoice_carrying
+
+                _remaining_fc, outstanding = sales_invoice_carrying(
+                    company,
+                    sales_return.sales_invoice,
+                    max(sales_return.return_date, clock_today()),
+                )
+            else:
+                outstanding = invoice_remaining_for_allocation(company, sales_return.sales_invoice)
+            ar_portion = min(ar_decrease, max(outstanding, Decimal("0"))).quantize(CENT, rounding=ROUND_HALF_UP)
+            advance_portion = (ar_decrease - ar_portion).quantize(CENT, rounding=ROUND_HALF_UP)
+            sales_return.refund_ar_amount = ar_portion
+            if ar_portion:
+                journal_lines.append({"account": get_account(company, "1100"), "credit": ar_portion})
+            if advance_portion:
+                journal_lines.append({"account": get_account(company, "2140"), "credit": advance_portion})
+        elif ar_decrease > 0:
             # المرتجع إشعار دائن على الذمة: 1100 يُخفَّض بقيمته كاملة، ثم
             # الكاش الخارج يقفل منه ما حُصّل فعلًا فقط. الزيادة رصيد للعميل
             # عندنا ⇒ دفعة مقدمة (2140)، لا ذمة مدينة على 1100.

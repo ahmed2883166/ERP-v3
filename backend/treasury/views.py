@@ -744,6 +744,7 @@ class TreasuryFxTransactionViewSet(CompanyScopedMixin, BranchScopedMixin, viewse
                 transaction_date=data.get("transaction_date"),
                 description=data.get("description") or "",
                 counterpart_account=data["counterpart_account"],
+                counterpart_book_amount=data.get("counterpart_book_amount"),
                 created_by=request.user,
             )
         except (ValueError, TypeError) as exc:

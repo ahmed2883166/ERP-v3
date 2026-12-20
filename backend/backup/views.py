@@ -476,6 +476,13 @@ class ResetCompanyBackupReceivedView(APIView):
                 {"detail": "لم يُسجّل تنزيل لهذه النسخة — نزّلها أولًا ثم أكّد استلامها."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        # وإغلاق الرابط بلا تأكيد حفظ كلمة السر المعروضة مرة واحدة
+        # يترك صاحبها بملف لا يُفتح ولا رابط (بند ٢٥).
+        if not bool(request.data.get("password_saved")):
+            return Response(
+                {"detail": "أكّد حفظ كلمة سر فك النسخة خارج البرنامج أولًا — بلا هذه الكلمة لا تُفتح الحزمة."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         now = timezone.now()
         ResetRequest.objects.filter(pk=req.pk).update(company_backup_received_at=now, company_backup_expires_at=now)
         log_action(
@@ -639,6 +646,7 @@ class ResetConfirmView(_SystemBackupBase):
                 token=request.data.get("token") or "",
                 password=request.data.get("password") or "",
                 confirmation=request.data.get("confirmation") or "",
+                company_backup_acknowledged=bool(request.data.get("company_backup_acknowledged")),
             )
         except services.BackupNotAllowed as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_403_FORBIDDEN)

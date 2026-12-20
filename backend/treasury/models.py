@@ -245,6 +245,13 @@ class TreasuryFxTransaction(models.Model):
         verbose_name="الحساب المقابل",
         related_name="treasury_fx_transactions",
     )
+    # ب-2: القيمة الدفترية (بالأساسية) للذمة التي يُقفلها القبض — بلا
+    # ربط شريك على المستند هي الطريقة الصريحة لقياس فرق العملة المحقق
+    # عند القبض: المقابل يُقفل بها والفرق عن الأساسي ربح/خسارة محققة.
+    # فارغة = قبض عادي بلا ذمة مقفلة (المقابل بالمبلغ الأساسي كما كان).
+    counterpart_book_amount = models.DecimalField(
+        "القيمة الدفترية للطرف المقابل", max_digits=15, decimal_places=2, null=True, blank=True
+    )
     status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.DRAFT)
     treasury_transaction = models.OneToOneField(
         TreasuryTransaction,

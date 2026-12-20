@@ -3458,6 +3458,26 @@ def _recalculate_later_depreciation(asset, component, event_date, user=None):
         previous = row
 
 
+def _assert_value_unit_exists(asset: Asset, component, label: str):
+    """وحدة أساسية صفرية مع مكوّنات نشطة ليست وحدة قيمة.
+
+    أصل مكوّناته كاملًا (base_cost صفر): حدث قيمة بلا اختيار مكوّن كان
+    يقع على «الجزء الأساسي» الوهمي — الاضمحلال يُرفض بقيمة دفترية صفر،
+    وإعادة التقييم إلى قيمة الأصل تخلق أساسيًا جديدًا فوق المكوّنات
+    فتتضاعف التكلفة (300,000 مكوّنات + تقييم 330,000 = 630,000).
+    الحل اختيار المكوّن نفسه، لا حدث على وحدة لا تكلفة لها.
+    """
+    if component is not None:
+        return
+    if Decimal(str(asset.base_cost or 0)) > 0:
+        return
+    if asset.components.filter(status=AssetComponent.Status.ACTIVE).exists():
+        raise ValueError(
+            f"تكلفة هذا الأصل موزعة كلها على مكوّناته والجزء الأساسي صفر — "
+            f"اختر المكوّن المقصود بـ{label} بدل الجزء الأساسي."
+        )
+
+
 @transaction.atomic
 def record_impairment(asset: Asset, amount, event_date, user=None, component=None, notes="") -> AssetAdjustment:
     """انخفاض قيمة (اضمحلال): مدين مصروف الإهلاك / دائن مجمع الإهلاك.
@@ -3479,6 +3499,7 @@ def record_impairment(asset: Asset, amount, event_date, user=None, component=Non
             raise ValueError("المكوّن لا يتبع هذا الأصل.")
         if component.status != AssetComponent.Status.ACTIVE:
             raise ValueError("المكوّن غير نشط (مستبعد أو مستبدَل) — لا انخفاض قيمة على وحدة خارج السجل.")
+    _assert_value_unit_exists(asset, component, "انخفاض القيمة")
     _check_adjustment_date(asset, component, event_date, "انخفاض القيمة")
     _check_no_later_value_events(asset, component, event_date, "انخفاض القيمة")
     _cost, _salv, _acc, historical_nbv = _historical_unit_value(asset, component, event_date)
@@ -3558,6 +3579,7 @@ def record_revaluation(
             raise ValueError("المكوّن لا يتبع هذا الأصل.")
         if component.status != AssetComponent.Status.ACTIVE:
             raise ValueError("المكوّن غير نشط (مستبعد أو مستبدَل) — لا إعادة تقييم على وحدة خارج السجل.")
+    _assert_value_unit_exists(asset, component, "إعادة التقييم")
     _check_adjustment_date(asset, component, event_date, "إعادة التقييم")
     _check_no_later_value_events(asset, component, event_date, "إعادة التقييم")
     cost, salvage, _acc, historical_nbv = _historical_unit_value(asset, component, event_date)
@@ -3801,6 +3823,7 @@ def _validate_impairment_reversal_unit(asset: Asset, component, event_date):
             raise ValueError("المكوّن لا يتبع هذا الأصل.")
         if component.status != AssetComponent.Status.ACTIVE:
             raise ValueError("المكوّن غير نشط.")
+    _assert_value_unit_exists(asset, component, "عكس الاضمحلال")
     if asset.adjustments.filter(component=component, kind=AssetAdjustment.Kind.REVALUATION).exists():
         # أصل معاد تقييمه: عكس اضمحلاله يُعالج عبر احتياطي إعادة
         # التقييم لا دخلًا — خارج نطاق هذا المستند، ولا يُرحَّل خطأً.

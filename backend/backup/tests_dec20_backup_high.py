@@ -99,7 +99,9 @@ class ResetCompanyLinkTests(TestCase):
         data, row = self._request()
         first = self.client.get(f"/api/backup/reset/{row.pk}/company-backup/")
         self.assertEqual(first.status_code, 200, _msg(first))
-        ack = self.client.post(f"/api/backup/reset/{row.pk}/company-backup/received/")
+        ack = self.client.post(
+            f"/api/backup/reset/{row.pk}/company-backup/received/", {"password_saved": True}, format="json"
+        )
         self.assertEqual(ack.status_code, 200, _msg(ack))
         again = self.client.get(f"/api/backup/reset/{row.pk}/company-backup/")
         self.assertEqual(again.status_code, 410, _msg(again))
@@ -148,7 +150,7 @@ class ResetBackupPresenceTests(TestCase):
         data, row = self._request()
         (backup_dir() / row.backup_filename).unlink()
         with self.assertRaises(services.BackupError) as ctx:
-            confirm_reset(self.user, data["token"], ADMIN_PASSWORD, self.company.name)
+            confirm_reset(self.user, data["token"], ADMIN_PASSWORD, self.company.name, company_backup_acknowledged=True)
         self.assertIn("لم يُمسح شيء", str(ctx.exception))
         # لا مسح: الشركة وفروعها كما هي، والرمز ما زال غير مستخدم.
         self.assertTrue(Company.objects.filter(pk=self.company.pk).exists())
@@ -160,14 +162,14 @@ class ResetBackupPresenceTests(TestCase):
         with open(backup_dir() / row.backup_filename, "ab") as handle:
             handle.write(b"tampered")
         with self.assertRaises(services.BackupError):
-            confirm_reset(self.user, data["token"], ADMIN_PASSWORD, self.company.name)
+            confirm_reset(self.user, data["token"], ADMIN_PASSWORD, self.company.name, company_backup_acknowledged=True)
         self.assertTrue(Company.objects.filter(pk=self.company.pk).exists())
 
     def test_confirm_refused_when_company_copy_missing(self):
         data, row = self._request()
         (backup_dir() / "companies" / f"c{self.company.pk}" / row.company_backup_filename).unlink()
         with self.assertRaises(services.BackupError) as ctx:
-            confirm_reset(self.user, data["token"], ADMIN_PASSWORD, self.company.name)
+            confirm_reset(self.user, data["token"], ADMIN_PASSWORD, self.company.name, company_backup_acknowledged=True)
         self.assertIn("نسخة شركتك", str(ctx.exception))
         self.assertTrue(Company.objects.filter(pk=self.company.pk).exists())
 

@@ -161,7 +161,9 @@ class ResetCompanyBackupTests(TestCase):
     def test_copy_survives_reset_and_stays_downloadable(self):
         data, row = self._request()
         filename = data["company_backup"]["filename"]
-        summary = confirm_reset(self.user, data["token"], ADMIN_PASSWORD, self.company.name)
+        summary = confirm_reset(
+            self.user, data["token"], ADMIN_PASSWORD, self.company.name, company_backup_acknowledged=True
+        )
         # التصفير بيفضّي `core_user.branch_id` لكل حسابات الشركة الباقية،
         # فالكائن في الذاكرة بيفضل شايل فرعًا اتحذف — و`log_action` بياخد
         # فرع الفاعل من الكائن، فيكتب صف تدقيق بيشاور على فرع ميت ويفشل
@@ -206,7 +208,9 @@ class ResetCompanyBackupTests(TestCase):
             label="حدث نظامي على فرع الشركة",
         )
         data, row = self._request()
-        summary = confirm_reset(self.user, data["token"], ADMIN_PASSWORD, self.company.name)
+        summary = confirm_reset(
+            self.user, data["token"], ADMIN_PASSWORD, self.company.name, company_backup_acknowledged=True
+        )
         self.assertGreater(summary["total_deleted"], 0)
         # السجل نفسه باقٍ (الدليل لا يُمحى)، ومفصول عن الشركة والفرع المحذوفين.
         from audit.models import AuditLog

@@ -37,7 +37,7 @@ from django.db import connections, transaction
 from django.db.models import Count, Sum
 from django.utils import timezone
 
-from . import company_graph
+from . import company_graph, ref_identity
 
 EXPORT_SNAPSHOT_ALIAS = "company_export_snapshot"
 FORMAT_NAME = "erp-v3-company-backup"
@@ -142,8 +142,11 @@ def collect_m2m_entries(model, rows, scoped_labels, using=None):
     for field in m2m_fields(model):
         target = field.related_model
         target_label = target._meta.label
-        if target_label not in scoped_labels:
-            # هدف خارج نطاق الشركة (مرجع عام): لا يُنقل.
+        if target_label not in scoped_labels and target_label not in ref_identity.GLOBAL_IDENTITY_FIELDS:
+            # هدف خارج نطاق الشركة وبلا هوية ثابتة مسجلة: لا يُنقل.
+            # أما المرجع العام ذو الهوية (مجموعات/صلاحيات مستخدم) فيُصدَّر
+            # وتُكتب هويته في الـmanifest فيعيد الاسترجاع ربطه بها لا برقمه
+            # (بندا ١٨/٢٠: كان المستخدم يرجع بلا مجموعات بصمت).
             continue
         through = field.remote_field.through
         source_name = field.m2m_field_name()
@@ -159,6 +162,7 @@ def collect_m2m_entries(model, rows, scoped_labels, using=None):
             "model": model._meta.label,
             "field": field.name,
             "target": target_label,
+            "global_target": target_label not in scoped_labels,
             "rows": [{"left": left, "right": right} for left, right in pairs],
         }
     return out
@@ -335,6 +339,10 @@ def export_company(company, out_path, *, actor=None, password=None):
     file_entries = []
     seen_files = set()
     table_rows = 0
+    # معرّفات المراجع العامة المستخدمة فعلًا (عملة/موديول/صلاحية/نوع
+    # محتوى/جدول ضريبي/مجموعة): هويتها تُكتب في الـmanifest فيعيد
+    # الاسترجاع الربط بالهوية لا بالرقم (بندا ٢٠/٢١).
+    global_ids = {}
 
     out_path = Path(out_path)
     # الحزمة المشفرة تحمل امتدادًا صريحًا، فلا تُخلط مع ZIP مفتوح.
@@ -383,9 +391,20 @@ def export_company(company, out_path, *, actor=None, password=None):
                     rows = 0
                     row_ids = []
                     file_fields = list(_file_fields(model))
+                    global_fk_fields = [
+                        (field.attname, field.related_model._meta.label)
+                        for field in model._meta.concrete_fields
+                        if field.is_relation
+                        and field.related_model is not None
+                        and field.related_model._meta.label not in scoped
+                    ]
                     with archive.open(name, "w") as sink:
                         for obj in queryset.iterator(chunk_size=2000):
                             row = row_to_dict(model, obj, excluded)
+                            for attname, target_label in global_fk_fields:
+                                value = row.get(attname)
+                                if value is not None:
+                                    global_ids.setdefault(target_label, set()).add(value)
                             line = (json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
                             sink.write(line)
                             digest.update(line)
@@ -427,7 +446,12 @@ def export_company(company, out_path, *, actor=None, password=None):
                             "model": entry["model"],
                             "field": entry["field"],
                             "target": entry["target"],
+                            "global_target": bool(entry.get("global_target")),
                         }
+                        if entry.get("global_target"):
+                            global_ids.setdefault(entry["target"], set()).update(
+                                pair["right"] for pair in entry["rows"]
+                            )
                 warnings = []
                 totals = trial_balance(company, using=snapshot_alias)
                 if totals["unposted_entries"]:
@@ -441,6 +465,20 @@ def export_company(company, out_path, *, actor=None, password=None):
                         + " سطرًا). القيود تُصدَّر وتُسترجع، لكن ميزان المراجعة يحسب المرحّل فقط — "
                         "راجعها قبل الاعتماد."
                     )
+                # هويات المراجع العامة من نفس لقطة القراءة: الرقم وحده لا
+                # يكفي على تنصيب آخر (٥ = EGP هنا وقد تكون USD هناك).
+                global_refs = {}
+                for target_label, ids in sorted(global_ids.items()):
+                    identities = ref_identity.global_identities(target_label, ids, using=snapshot_alias)
+                    if identities:
+                        global_refs[target_label] = identities
+                    missing = {str(pk) for pk in ids} - set(identities)
+                    if missing and target_label in ref_identity.GLOBAL_IDENTITY_FIELDS:
+                        warnings.append(
+                            f"مراجع عامة بلا هوية قابلة للنقل في «{target_label}»: {len(missing)} — "
+                            "الاسترجاع على تنصيب آخر سيرفضها صراحة بدل ربطها بالرقم."
+                        )
+                manifest["global_refs"] = global_refs
             manifest["tables"] = table_meta
             manifest["m2m"] = m2m_meta
             manifest["totals"] = totals

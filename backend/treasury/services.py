@@ -423,31 +423,6 @@ def unlinked_ledger_accounts(company):
     )
 
 
-def _derive_opening_fc(account, opening_base, entry_date):
-    """يشتق المبلغ الأجنبي وسعر الصرف لافتتاحي أُدخل بالمبلغ الأساسي.
-
-    يعيد (amount_fc, rate) أو None لو لا يوجد سعر صرف للعملة حتى تاريخ
-    الافتتاح — الاشتقاق بلا سعر مخمَّن، والسعر يُخزَّن على الخزينة فيظهر
-    في إعادة التقييم والتدقيق.
-    """
-    from currency.models import ExchangeRate
-
-    if account.currency_id is None:
-        return None
-    rate_date = entry_date or clock_today()
-    rate_row = (
-        ExchangeRate.objects.filter(company=account.company, currency_id=account.currency_id, rate_date__lte=rate_date)
-        .order_by("-rate_date", "-id")
-        .first()
-    )
-    if rate_row is None or not rate_row.rate:
-        return None
-    rate = Decimal(rate_row.rate)
-    if rate <= 0:
-        return None
-    return (Decimal(opening_base) / rate).quantize(Decimal("0.01")), rate
-
-
 @transaction.atomic
 def post_treasury_opening(account, *, user=None, entry_date=None):
     """قيد افتتاحي فعلي لحساب خزينة: مدين حسابه / دائن 3100.
@@ -464,38 +439,29 @@ def post_treasury_opening(account, *, user=None, entry_date=None):
         TreasuryAccount.objects.select_for_update(of=("self",)).select_related("account", "branch").get(pk=account.pk)
     )
     opening = Decimal(locked.opening_balance or 0)
-    derived_now = False
     foreign = locked.currency_id is not None and locked.currency_id != locked.company.currency_id
-    if foreign and opening != 0 and (locked.opening_amount_fc is None or locked.opening_rate is None):
-        # بند ٤٩: رصيد افتتاحي بعملة أجنبية بلا مبلغ أجنبي وسعر صرف كان
-        # يُرحَّل كأنه عملة الشركة (١٠٬٠٠٠ دولار تصبح ١٠٬٠٠٠ جنيهًا)
-        # ويخرج من إعادة التقييم، فيبقى فرق العملة عليه بلا حساب.
-        # لكن إدخال الافتتاحي بالمبلغ الأساسي وحده حالة مشروعة (المستخدم
-        # يعرف ٤٬٠٥٠ جنيهًا ولا يعرف كم دولارًا): يُشتق المبلغ الأجنبي من
-        # سعر صرف تاريخ الافتتاح ويُخزَّن معه، فلا رقم مخمَّن ولا خروج من
-        # إعادة التقييم. بلا سعر صرف متاح لا يُرحَّل شيء ويُطلب الربطان.
-        derived = _derive_opening_fc(locked, opening, entry_date)
-        if derived is None:
+    if foreign and (opening != 0 or locked.opening_amount_fc is not None or locked.opening_rate is not None):
+        # ب-1: الافتتاحي الأجنبي يُلزم بمبلغه الأجنبي الفعلي وسعره الفعلي.
+        # الاشتقاق السابق من سعر جدول الصرف في تاريخ الافتتاح كان يخترع
+        # مبلغًا أجنبيًا لم يملكه المستخدم (30,000 جنيه هي 1,000$ بسعر 30
+        # لكن الجدول 31 فيُشتق 967.74$ وينقص فرق إعادة التقييم 1,065
+        # صامتًا). بلا الرقمين الفعليين لا يُرحَّل شيء.
+        if locked.opening_amount_fc is None or locked.opening_rate is None:
             raise ValidationError(
                 "الرصيد الافتتاحي لهذه الخزينة بعملة أجنبية: أدخل «الرصيد الافتتاحي بالعملة الأجنبية» "
-                "و«سعر صرف الرصيد الافتتاحي» — أو سجّل سعر صرف للعملة في تاريخ الافتتاح ليُشتق المبلغ الأجنبي."
+                "الفعلي و«سعر صرف الرصيد الافتتاحي» الفعلي — لا يُشتق المبلغ الأجنبي من سعر جدول الصرف، "
+                "لأنه قد يخالف ما تملكه فعلًا ويشوّه فرق إعادة التقييم."
             )
-        locked.opening_amount_fc, locked.opening_rate = derived
-        locked.save(update_fields=["opening_amount_fc", "opening_rate"])
-        derived_now = True
-    if foreign and locked.opening_amount_fc is not None and locked.opening_rate is not None:
+        if Decimal(locked.opening_amount_fc) == 0 or Decimal(locked.opening_rate) <= 0:
+            raise ValidationError(
+                "المبلغ الأجنبي الافتتاحي وسعر صرفه يجب أن يكونا أكبر من صفر — صحّحهما قبل الترحيل."
+            )
         computed = (Decimal(locked.opening_amount_fc) * Decimal(locked.opening_rate)).quantize(Decimal("0.01"))
-        # رقم المستخدم لا يُغيَّر: الاشتقاق راحة لإعادة التقييم لا تصحيح له.
-        # وفي الحالة المشتقة يكون فرق التقريب محصورًا في نصف قرش على المبلغ
-        # الأجنبي مضروبًا في السعر — أي 0.005 × السعر + 0.01، لا قرش واحد.
-        tolerance = Decimal("0.01")
-        if derived_now:
-            tolerance = (Decimal("0.005") * Decimal(locked.opening_rate) + Decimal("0.01")).quantize(Decimal("0.01"))
-        if opening != 0 and abs(opening - computed) > tolerance:
+        if opening != 0 and abs(opening - computed) > Decimal("0.01"):
             raise ValidationError(
                 f"الرصيد الافتتاحي ({opening}) لا يساوي المبلغ الأجنبي × السعر ({computed}) — صحّح أحدهما قبل الترحيل."
             )
-        if opening == 0 and not derived_now:
+        if opening == 0:
             locked.opening_balance = computed
             locked.save(update_fields=["opening_balance"])
             opening = computed
@@ -1614,6 +1580,7 @@ def create_treasury_fx(
     description="",
     counterpart_account,
     created_by=None,
+    counterpart_book_amount=None,
 ):
     """ينشئ مسودة حركة بعملة أجنبية — لا حركة خزينة ولا قيد قبل الترحيل."""
     from .models import TreasuryFxTransaction
@@ -1634,6 +1601,16 @@ def create_treasury_fx(
         raise ValueError("الحساب المقابل لا ينتمي إلى هذه الشركة.")
     if kind not in (TreasuryTransaction.Kind.RECEIPT, TreasuryTransaction.Kind.PAYMENT):
         raise ValueError("نوع الحركة غير صحيح.")
+    # ب-2: القيمة الدفترية للمقابل لقبض يُقفل ذمة أجنبية فقط — على
+    # الصرف الفرق المحقق يُقاس من سعر دفتر الخزينة (بند ٥٠) فلا معنى لها.
+    if counterpart_book_amount not in (None, ""):
+        if kind != TreasuryTransaction.Kind.RECEIPT:
+            raise ValueError("القيمة الدفترية للطرف المقابل تُدخل على القبض فقط — فرق الصرف يُقاس من سعر دفتر الخزينة.")
+        counterpart_book_amount = _money(counterpart_book_amount)
+        if counterpart_book_amount <= 0:
+            raise ValueError("القيمة الدفترية للطرف المقابل يجب أن تكون أكبر من صفر.")
+    else:
+        counterpart_book_amount = None
     transaction_date = _require_date(transaction_date, "تاريخ الحركة")
     doc = TreasuryFxTransaction.objects.create(
         company=company,
@@ -1646,6 +1623,7 @@ def create_treasury_fx(
         transaction_date=transaction_date,
         description=description,
         counterpart_account=counterpart_account,
+        counterpart_book_amount=counterpart_book_amount,
         created_by=created_by,
     )
     _log_treasury_fx(doc, created_by, "create")
@@ -1656,15 +1634,13 @@ def create_treasury_fx(
 def post_treasury_fx(doc, *, created_by=None, confirm_negative_treasury=None):
     """ترحيل مسودة بعملة أجنبية: حركة خزينة بالمبلغ الأساسي وقيدها.
 
-    فرق العملة المحقق يُقيَّد عند الصرف لأن الطرف المقابل يُقفل بقيمته
-    الدفترية لا بسعر اليوم (بند ٥٠). أما القبض فالطرف المقابل في هذه
-    الدالة حساب دليل بلا ربط شريك — لا يوجد على المستند مرجع لعميل أو
-    مورّد ولا عملة للذمة، فالقيمة الدفترية للطرف غير معروفة هنا، ولذلك
-    لا يُقيَّد فرق: مدين الخزينة = دائن الطرف = المبلغ الأساسي.
-    وفروق الذمم المتتبَّعة بعملة تُعالَج في مسار الفاتورة والسداد
-    (`currency.services`)، لا في حركة الخزينة.
-    لو أُضيف مستقبلًا ربط شريك على المستند، فرع القبض لازم يُعاد النظر
-    فيه ويُقيَّد الفرق.
+    فرق العملة المحقق يُقيَّد عند الصرف لأن الخزينة تُستهلك بسعر دفترها
+    لا بسعر اليوم (بند ٥٠)، وعند القبض الذي يُقفل ذمة أجنبية (ب-2) إذا
+    أُدخلت قيمة الذمة الدفترية على المستند: المقابل يُقفل بها والفرق
+    عن المبلغ الأساسي ربح/خسارة محققة. قبض بلا قيمة دفترية (لا ذمة
+    مقفلة) يبقى مدين الخزينة = دائن الطرف = المبلغ الأساسي. فروق الذمم
+    المتتبَّعة بفاتورة تُعالَج أيضًا في مسار الفاتورة والسداد
+    (`currency.services`).
     """
     from .models import TreasuryFxTransaction
 
@@ -1700,6 +1676,25 @@ def post_treasury_fx(doc, *, created_by=None, confirm_negative_treasury=None):
                 },
             ]
             amount = book_amount
+    if doc.kind == TreasuryTransaction.Kind.RECEIPT and doc.counterpart_book_amount is not None:
+        # ب-2: قبض 1,000$ بسعر 46 يُقفل ذمة دفتريتها 45,000: مدين
+        # الخزينة 46,000 / دائن الذمة 45,000 / دائن ربح محقق 1,000.
+        # بلا هذا كان الفرق يُدفن في الذمة فتبقى دائنة 1,000 للأبد.
+        book_amount = _money(doc.counterpart_book_amount)
+        difference = _money(doc.base_amount - book_amount)
+        if difference != 0:
+            from accounting.services import linked_account
+
+            field = "realized_fx_gain_account" if difference > 0 else "realized_fx_loss_account"
+            fx_account = linked_account(doc.company, field)
+            counterpart_lines = [
+                {"account": doc.counterpart_account, "debit": Decimal("0"), "credit": book_amount},
+                {
+                    "account": fx_account,
+                    "debit": Decimal("0") if difference > 0 else abs(difference),
+                    "credit": abs(difference) if difference > 0 else Decimal("0"),
+                },
+            ]
     # TRE-2: لا سحب أجنبي يفوق المتاح — رصيد سالب خطأ مستخدم لا فرق تقييم.
     fc_available, _book = _fx_book_state(doc.treasury_account, doc.transaction_date)
     if doc.kind == TreasuryTransaction.Kind.PAYMENT and doc.amount_fc > fc_available:
@@ -1743,6 +1738,19 @@ def reverse_treasury_fx(doc, *, created_by=None, confirm_negative_treasury=None)
         if doc.kind == TreasuryTransaction.Kind.RECEIPT
         else TreasuryTransaction.Kind.RECEIPT
     )
+    # العكس مرآة القيد الأصلي كاملًا: سطور المقابل (بما فيها فرق العملة
+    # المحقق قبضًا ب-2 أو صرفًا بند ٥٠) تنعكس مدينًا/دائنًا، لا سطر
+    # مقابل واحد بالمبلغ — وإلا بقي الربح/الخسارة المحققة بعد العكس.
+    counterpart_lines = None
+    original_entry = doc.treasury_transaction.journal_entry if doc.treasury_transaction_id else None
+    if original_entry is not None:
+        mirror = [
+            {"account": line.account, "debit": line.credit, "credit": line.debit}
+            for line in original_entry.lines.select_related("account")
+            if line.account_id != doc.treasury_account.account_id
+        ]
+        if len(mirror) > 1:
+            counterpart_lines = mirror
     txn = post_treasury_transaction(
         company=doc.company,
         treasury_account=doc.treasury_account,
@@ -1751,6 +1759,7 @@ def reverse_treasury_fx(doc, *, created_by=None, confirm_negative_treasury=None)
         transaction_date=clock_today(),
         description=f"عكس {doc.get_kind_display()} بعملة أجنبية — {doc.description}"[:500],
         counterpart_account=doc.counterpart_account,
+        counterpart_lines=counterpart_lines,
         created_by=created_by or doc.created_by,
         confirm_negative_treasury=confirm_negative_treasury,
         branch=doc.treasury_account.branch,

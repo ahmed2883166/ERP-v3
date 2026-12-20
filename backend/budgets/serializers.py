@@ -5,7 +5,7 @@ from rest_framework import serializers
 from core.serializers import CompanyScopedRelatedFieldsMixin
 
 from .models import MAX_BUDGET_AMOUNT, BudgetLine
-from .services import budget_revision_reason_required
+from .services import assert_budget_editable, budget_revision_reason_required
 
 
 class BudgetLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -110,6 +110,12 @@ class BudgetLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
         # الفحص هنا يغطي الإنشاء والتعديل (ومنها PATCH) لا شبكة الحفظ وحدها.
         if fiscal_year is not None and fiscal_year.is_closed:
             raise serializers.ValidationError("السنة المالية مقفلة — أعد فتحها أولًا لتعديل موازنتها.")
+        # موازنة معتمدة مقفلة (م-1): لا إنشاء ولا تعديل سطر حتى تُفتح مراجعة.
+        if company is not None and fiscal_year is not None:
+            try:
+                assert_budget_editable(company, fiscal_year)
+            except ValueError as exc:
+                raise serializers.ValidationError(str(exc))
         if company is None or fiscal_year is None or account is None or month is None:
             return attrs
         # التفرّد بنطاق السطر: نفس الحساب والشهر يمكن أن يكون له سطر شركة

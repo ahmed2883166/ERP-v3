@@ -4786,19 +4786,59 @@ def eos_provision_target(company, as_of=None):
     return money(total), rows
 
 
-def posted_eos_provision(company):
-    """رصيد مخصص نهاية الخدمة المرحَّل (دائن − مدين) من قيود المخصص وحدها."""
+def posted_eos_provision(company, account=None):
+    """رصيد مخصص نهاية الخدمة المرحَّل (دائن − مدين).
+
+    يشمل قيود بناء المخصص واستهلاكه في تسويات نهاية الخدمة (سطور موسومة
+    ``[EOS-PROVISION-EMP-``) — بلا الاستهلاك كان ترحيل المخصص التالي يرى
+    الرصيد قبل التسوية فيعكس الفرق ثانية فوق ما استهلكته التسوية.
+    عكس التسوية يعيد السطر نفسه معكوسًا بنفس الوسم فيعود الرصيد كما كان.
+    """
     from accounting.services import effective_journal_lines, linked_account
 
-    account = linked_account(company, "eos_provision_account")
+    account = account or linked_account(company, "eos_provision_account")
     agg = (
         effective_journal_lines(company)
-        .filter(entry__source_type="hr_eos_provision", account=account)
+        .filter(
+            Q(entry__source_type="hr_eos_provision")
+            | Q(
+                entry__source_type="eos_settlement",
+                description__contains="[EOS-PROVISION-EMP-",
+            ),
+            account=account,
+        )
         .aggregate(debit=Sum("debit"), credit=Sum("credit"))
     )
     return money((agg["credit"] or Decimal("0")) - (agg["debit"] or Decimal("0")))
 
 
+def _eos_provision_consumption(company, eos_amount):
+    """(حساب المخصص، المستهلَك) لمكافأة تسوية: بقدر الرصيد المرحَّل فقط.
+
+    المخصص مجمّع على مستوى الشركة لا لكل موظف، فالاستهلاك بسقف الرصيد
+    القائم، والزيادة عن المخصص وحدها مصروف في قيد التسوية. شركة لم
+    ترحّل مخصصًا قط (ولا ربط عندها) تسوّي كما كانت: المكافأة كلها
+    مصروف. أما مخصص مرحَّل ثم انكسر ربطه فالتسوية تُرفض برسالة الربط —
+    تمريرها بمصروف كامل كان يضاعف المصروف ويترك الالتزام معلقًا.
+    قفل صف الحساب يمنع تسويتين متزامنتين من استهلاك الرصيد نفسه مرتين.
+    """
+    from accounting.services import effective_journal_lines, linked_account
+
+    eos_amount = money(eos_amount)
+    if eos_amount <= 0:
+        return None, Decimal("0")
+    try:
+        account = linked_account(company, "eos_provision_account")
+    except ValueError:
+        if effective_journal_lines(company).filter(entry__source_type="hr_eos_provision").exists():
+            raise
+        return None, Decimal("0")
+    ChartOfAccount.objects.select_for_update().filter(pk=account.pk).first()
+    balance = posted_eos_provision(company, account=account)
+    return account, money(min(max(balance, Decimal("0")), eos_amount))
+
+
+@transaction.atomic
 def post_eos_provision(company, as_of=None, actor=None):
     """ترحيل فرق مخصص نهاية الخدمة — زر اختياري، بلا ترحيل تلقائي.
 
@@ -4812,8 +4852,11 @@ def post_eos_provision(company, as_of=None, actor=None):
     as_of = as_of or clock_today()
     provision_account = linked_account(company, "eos_provision_account")
     expense_account = linked_account(company, "eos_provision_expense_account")
+    # نفس قفل حساب المخصص في التسوية: ترحيل المخصص وتسوية متزامنان
+    # لا يقرآن الرصيد نفسه فيستهلكانه/يعكسانه مرتين.
+    ChartOfAccount.objects.select_for_update().filter(pk=provision_account.pk).first()
     target, rows = eos_provision_target(company, as_of)
-    current = posted_eos_provision(company)
+    current = posted_eos_provision(company, account=provision_account)
     delta = money(target - current)
     entry = None
     if delta != 0:
@@ -6135,6 +6178,13 @@ def post_eos_settlement(settlement_id, actor=None, branch=None):
     # يستثني المنتهين فلا يراه أحد. يُردّ على نفس حساب المصروف (عكس
     # تراكم سابق) ويصفّر رصيد الموظف.
     provision_orphan = money(provision_balance - provision_used)
+    # مكافأة نهاية الخدمة تُستهلك من مخصصها المرحَّل بقدر رصيده — تحميلها
+    # كلها على المصروف كان يضاعفه (مرة عند بناء المخصص ومرة عند التسوية)
+    # ويترك الالتزام قائمًا حتى إعادة ترحيل المخصص. الزيادة وحدها مصروف.
+    eos_provision_account, eos_provision_used = _eos_provision_consumption(
+        company=settlement.company, eos_amount=settlement.eos_amount
+    )
+    eos_expense = money(settlement.eos_amount - eos_provision_used)
     # «لا مبالغ» = مستحقات صفر وخصم سلف صفر: تُرحَّل بلا قيد وتبقى المديونية
     # على حسابها. غير كده يبقى خطأً صريحًا أو قيدًا.
     zero_amounts = gross <= 0 and settlement.loan_deduction <= 0
@@ -6201,13 +6251,25 @@ def post_eos_settlement(settlement_id, actor=None, branch=None):
     if remaining != 0:
         raise ValidationError("خصم السلف في التسوية لا يطابق أرصدة السلف الحالية؛ أعد إنشاء التسوية.")
     lines = []
-    if gross > 0:
+    expense_debit = money(eos_expense + leave_expense)
+    if expense_debit > 0:
         lines.append(
             {
                 "account": expense,
-                "debit": money(settlement.eos_amount + leave_expense),
+                "debit": expense_debit,
                 "credit": Decimal("0"),
                 "description": f"مكافأة نهاية خدمة وبدل إجازات — {employee.full_name_ar}",
+            }
+        )
+    if eos_provision_used > 0:
+        lines.append(
+            {
+                "account": eos_provision_account,
+                "debit": eos_provision_used,
+                "credit": Decimal("0"),
+                "description": (
+                    f"مكافأة نهاية خدمة من المخصص — {employee.full_name_ar} [EOS-PROVISION-EMP-{employee.pk}]"
+                ),
             }
         )
     if provision_used > 0:

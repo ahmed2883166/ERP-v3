@@ -13,7 +13,9 @@ import calendar
 import datetime
 from decimal import Decimal, ROUND_HALF_UP
 
-from django.db.models import Sum
+from django.db import transaction
+from django.db.models import Q, Sum
+from django.utils import timezone
 
 from accounting.services import effective_journal_lines, trial_balance
 
@@ -156,6 +158,7 @@ def _merge_comparison(current, prior):
     المقارنة وحدها يبقى في التقرير بأرقامه السابقة وأصفارًا في الحالية،
     فلا يختفي حساب كان له حركة.
     """
+
     # المفتاح مركّب: كود الحساب + نطاقه (فرع/مركز). بعد ١٥٣ صار للحساب
     # الواحد أكثر من سطر (شركة · فرع أ · فرع ب · مركز)، والمفتاح بالكود
     # وحده كان يجعل الأسطر تتصادم في قاموس الفترة السابقة: واحد يبقى
@@ -200,6 +203,154 @@ def _merge_comparison(current, prior):
     current["compare_period"] = prior["period"]
 
 
+APPROVED_LOCK_DETAIL = (
+    "الموازنة معتمدة ومقفلة — لا تُعدَّل سطورها مباشرة. افتح مراجعة بسبب مكتوب "
+    "(صلاحية اعتماد الموازنة)، وتبقى النسخة المعتمدة حاكمة حتى اعتماد المراجعة."
+)
+
+
+def get_budget_plan(company, fiscal_year):
+    """حالة اعتماد موازنة السنة إن وُجدت — غيابها مسودة لم تُعتمد قط."""
+    from .models import BudgetPlan
+
+    return BudgetPlan.objects.filter(company=company, fiscal_year=fiscal_year).first()
+
+
+def budget_plan_payload(company, fiscal_year) -> dict:
+    """حالة الاعتماد كما تخرج في التقرير وواجهة الخطة."""
+    plan = get_budget_plan(company, fiscal_year)
+    if plan is None:
+        return {
+            "status": "draft",
+            "status_ar": "مسودة (لم تُعتمد بعد)",
+            "approved_version": 0,
+            "approved_by": None,
+            "approved_at": None,
+            "revision_reason": "",
+            "governing": "draft",
+            "locked": False,
+        }
+    return {
+        "status": plan.status,
+        "status_ar": plan.get_status_display(),
+        "approved_version": plan.approved_version,
+        "approved_by": getattr(plan.approved_by, "username", None),
+        "approved_at": plan.approved_at.isoformat() if plan.approved_at else None,
+        "revision_reason": plan.revision_reason,
+        "governing": "approved_snapshot" if plan.approved_version else "draft",
+        "locked": plan.status == plan.Status.APPROVED,
+    }
+
+
+def assert_budget_editable(company, fiscal_year):
+    """قفل المعتمدة (م-1): أي كتابة سطور أثناء الاعتماد تُرفض صراحة."""
+    plan = get_budget_plan(company, fiscal_year)
+    if plan is not None and plan.status == plan.Status.APPROVED:
+        raise ValueError(APPROVED_LOCK_DETAIL)
+
+
+def governing_budget_lines(company, fiscal_year, months=None):
+    """استعلام السطور الحاكمة: آخر نسخة معتمدة إن وُجدت، وإلا المسودة.
+
+    هذا هو قلب م-1: بعد الاعتماد لا يقرأ الحارس ولا التقرير سطور المسودة،
+    فرفع سطر أثناء مراجعة مفتوحة (أو بأي مسار آخر) لا يمحو تجاوزًا قائمًا
+    حتى تُعتمد المراجعة نسخةً مرقمة جديدة.
+    """
+    from .models import BudgetApprovedLine, BudgetLine
+
+    plan = get_budget_plan(company, fiscal_year)
+    if plan is not None and plan.approved_version:
+        qs = BudgetApprovedLine.objects.filter(
+            company=company,
+            fiscal_year=fiscal_year,
+            version=plan.approved_version,
+        )
+    else:
+        qs = BudgetLine.objects.filter(company=company, fiscal_year=fiscal_year)
+    if months is not None:
+        qs = qs.filter(month__in=months)
+    return qs
+
+
+@transaction.atomic
+def approve_budget(company, fiscal_year, user=None):
+    """اعتماد الموازنة: لقطة مرقمة من المسودة وقفل التعديل (م-1).
+
+    الاعتماد على مسودة أولى ينتج النسخة ١، واعتماد مراجعة مفتوحة ينتج
+    النسخة التالية؛ النسخ السابقة تبقى محفوظة. سنة مقفلة أو موازنة
+    معتمدة أصلًا بلا مراجعة مفتوحة تُرفض.
+    """
+    from core.models import FiscalYear
+
+    from .models import BudgetApprovedLine, BudgetLine, BudgetPlan
+
+    # قفل صف السنة ثم الخطة: اعتمادان متزامنان لا ينتجان نسختين برقم واحد،
+    # وحفظ شبكة متزامن يتسلسل مع الاعتماد على قفل السنة نفسه.
+    fiscal_year = FiscalYear.objects.select_for_update().get(pk=fiscal_year.pk, company=company)
+    if fiscal_year.is_closed:
+        raise ValueError("السنة المالية مقفلة — لا تُعتمد موازنتها بعد إقفالها.")
+    plan, _ = BudgetPlan.objects.select_for_update().get_or_create(company=company, fiscal_year=fiscal_year)
+    if plan.status == plan.Status.APPROVED:
+        raise ValueError("الموازنة معتمدة أصلًا ومقفلة — افتح مراجعة بسبب أولًا إن لزم تعديل.")
+    lines = list(
+        BudgetLine.objects.filter(company=company, fiscal_year=fiscal_year).order_by(
+            "account__code", "month", "branch_id", "cost_center_id"
+        )
+    )
+    if not lines:
+        raise ValueError("لا سطور موازنة لاعتمادها — أدخل الموازنة أولًا.")
+    version = plan.approved_version + 1
+    BudgetApprovedLine.objects.bulk_create(
+        [
+            BudgetApprovedLine(
+                plan=plan,
+                company=company,
+                fiscal_year=fiscal_year,
+                version=version,
+                account_id=line.account_id,
+                month=line.month,
+                amount=line.amount,
+                branch_id=line.branch_id,
+                cost_center_id=line.cost_center_id,
+            )
+            for line in lines
+        ]
+    )
+    plan.status = plan.Status.APPROVED
+    plan.approved_version = version
+    plan.approved_by = user if getattr(user, "pk", None) else None
+    plan.approved_at = timezone.now()
+    plan.revision_reason = ""
+    plan.revision_opened_by = None
+    plan.revision_opened_at = None
+    plan.save()
+    return plan
+
+
+@transaction.atomic
+def start_budget_revision(company, fiscal_year, user=None, reason=""):
+    """فتح مراجعة على موازنة معتمدة: تعديل المسودة بسبب، والمعتمدة حاكمة."""
+    from core.models import FiscalYear
+
+    from .models import BudgetPlan
+
+    reason = (reason or "").strip()
+    if not reason:
+        raise ValueError("فتح مراجعة على موازنة معتمدة يحتاج سببًا مكتوبًا.")
+    fiscal_year = FiscalYear.objects.select_for_update().get(pk=fiscal_year.pk, company=company)
+    if fiscal_year.is_closed:
+        raise ValueError("السنة المالية مقفلة — لا تُراجَع موازنتها بعد إقفالها.")
+    plan = BudgetPlan.objects.select_for_update().filter(company=company, fiscal_year=fiscal_year).first()
+    if plan is None or plan.status != plan.Status.APPROVED:
+        raise ValueError("لا موازنة معتمدة مقفلة لفتح مراجعة عليها — المسودة تُعدَّل مباشرة ثم تُعتمد.")
+    plan.status = plan.Status.REVISING
+    plan.revision_reason = reason[:255]
+    plan.revision_opened_by = user if getattr(user, "pk", None) else None
+    plan.revision_opened_at = timezone.now()
+    plan.save()
+    return plan
+
+
 def budget_vs_actual(
     company,
     fiscal_year,
@@ -236,8 +387,6 @@ def budget_vs_actual(
     from accounting.models import ChartOfAccount
     from accounting.services import branch_line_q
 
-    from .models import BudgetLine
-
     months, start, end = _month_window(
         fiscal_year,
         up_to_month=up_to_month,
@@ -247,13 +396,16 @@ def budget_vs_actual(
     )
     month_from, month_to = months[0], months[-1]
 
+    # السطور الحاكمة (م-1): آخر نسخة معتمدة إن اعتُمدت الموازنة، وإلا
+    # المسودة — تعديل مسودة أثناء مراجعة لا يغيّر أرقام هذا التقرير.
+    governing_qs = governing_budget_lines(company, fiscal_year, months=months)
+    if branch is not None:
+        # تقرير فرع (م-6/ن-1): سطور الفرع المطلوب + سطر الشركة (سقف أعلى
+        # يُعرض ولا يُقارَن بفعلي فرع واحد). سطور فروع أخرى لا تظهر أصلًا —
+        # كانت تظهر بفعلي صفر وانحراف ملغى وملاحظة تنفي وجود موازنة فرع.
+        governing_qs = governing_qs.filter(Q(branch_id=branch.pk) | Q(branch__isnull=True))
     budget_rows = list(
-        BudgetLine.objects.filter(
-            company=company,
-            fiscal_year=fiscal_year,
-            month__in=months,
-        )
-        .values(
+        governing_qs.values(
             "account_id",
             "account__code",
             "account__name_ar",
@@ -448,6 +600,13 @@ def budget_vs_actual(
         )
         built["unbranched"] = str(_to_cents(sum((_unbranched_of(pk) for pk in subtree), Decimal("0.00"))))
         built["_account_id"] = row["account_id"]
+        built["_branch_id"] = line_branch_id
+        built["_cost_center_id"] = line_center_id
+        # قابلية مقارنة السطر (م-6/ن-1): في تقرير فرع لا يُقارَن إلا سطر
+        # الفرع نفسه بفعليه؛ سطر الشركة سقف أعلى وسطر المركز وحده نطاقه
+        # كل الفروع، فمقارنتهما بفعلي فرع واحد انحراف مضلل يُلغى للسطر
+        # وحده لا للتقرير كله.
+        built["comparable"] = branch is None or line_branch_id == branch.pk
         built["scope"] = (
             "company"
             if not scoped
@@ -496,6 +655,9 @@ def budget_vs_actual(
         )
         built["unbranched"] = str(_unbranched_of(account_id))
         built["_account_id"] = account_id
+        built["_branch_id"] = None
+        built["_cost_center_id"] = None
+        built["comparable"] = branch is None
         rows.append(built)
 
     # أثر تعديل الموازنة (بند ١٥٩): السطر يبيّن إن كانت موازنة شهره عُدّلت
@@ -509,15 +671,18 @@ def budget_vs_actual(
     for revision in (
         BudgetLineRevision.objects.filter(company=company, fiscal_year=fiscal_year, month__in=months)
         .exclude(old_amount__isnull=True)
-        .values("account_id", "month", "changed_at", "reason")
+        .values("account_id", "branch_id", "cost_center_id", "month", "changed_at", "reason")
     ):
-        revisions.setdefault(revision["account_id"], []).append(revision)
+        # مفتاح النطاق كاملًا (ن-4): تعديل سطر فرع لا يعلّم سطر الشركة
+        # ولا سطر فرع آخر لنفس الحساب «عُدّلت».
+        key = (revision["account_id"], revision["branch_id"], revision["cost_center_id"])
+        revisions.setdefault(key, []).append(revision)
     for built in rows:
         # `_account_id` يبقى على السطر حتى تُحسب الإجماليات أدناه: بناء
         # `cap_accounts` منه بعد حذفه كان يجعلها {None}، فيُسقط فعلي كل
         # حساب آخر له سطر (بند ١٥٣ — ترتيب الحذف).
-        account_id = built.get("_account_id")
-        items = revisions.get(account_id) or []
+        key = (built.get("_account_id"), built.get("_branch_id"), built.get("_cost_center_id"))
+        items = revisions.get(key) or []
         if not items:
             continue
         latest = max(items, key=lambda item: item["changed_at"])
@@ -537,9 +702,7 @@ def budget_vs_actual(
     # `_account_id` هنا معرّف حقيقي لكل سطر (يُحذف بعد الإجماليات)، والفلتر
     # الصريح على None حزام أمان: مجموعة فيها None كانت تُسقط فعلي كل حساب
     # آخر لأن `None in {None}` صحيح.
-    cap_accounts = {
-        row["_account_id"] for row in rows if row.get("cap_only") and row.get("_account_id") is not None
-    }
+    cap_accounts = {row["_account_id"] for row in rows if row.get("cap_only") and row.get("_account_id") is not None}
     for row in rows:
         if row.get("nested"):
             # مبلغه محسوب داخل سطر أب — إضافته هنا عدٌّ مزدوج.
@@ -548,7 +711,11 @@ def budget_vs_actual(
         if row.get("cap_only"):
             bucket["actual"] += Decimal(row["actual"])
             continue
-        bucket["budgeted"] += Decimal(row["budgeted"])
+        # تقرير فرع: مخطط الإجمالي من سطور الفرع القابلة للمقارنة وحدها —
+        # سطر شركة بلا سطر فرع وسطر مركز وحده لا يدخلان مخطط الفرع،
+        # وإلا قورن فعلي فرع بسقف شركة/مركز في الإجمالي (م-6/ن-1).
+        if branch is None or row.get("comparable"):
+            bucket["budgeted"] += Decimal(row["budgeted"])
         if row.get("_account_id") in cap_accounts:
             continue
         bucket["actual"] += Decimal(row["actual"])
@@ -564,23 +731,35 @@ def budget_vs_actual(
             _to_cents(Decimal(totals[section]["actual"]) - Decimal(totals[section]["budgeted"]))
         )
 
-    # نطاق المقارنة: الموازنة على مستوى الشركة (لا فرع لسطورها)، فلا يجوز
-    # مقارنتها بفعلي فرع واحد — انحراف مضلل يوهم بفرق لا وجود له. عند طلب
-    # فرع: الفعلي يبقى مفلترًا للفرع، والمقارنة (انحراف/تجاوز) تُلغى وتُعلَن
-    # `comparable=false` مع تعليق صريح، بدل رقم لا معنى له.
-    # بعد الإجماليات: المفتاح الداخلي لا يخرج في الرد.
+    # نطاق المقارنة (م-6/ن-1): في تقرير فرع تُقارَن سطور الفرع نفسه
+    # بفعليها (انحراف وتجاوز حقيقيان)، ويُلغى الانحراف للسطر غير القابل
+    # وحده (سطر شركة سقف أعلى، سطر مركز وحده، حساب بلا موازنة) بدل إلغاء
+    # مقارنة التقرير كله. قسم بلا سطر فرع قابل للمقارنة انحراف إجماليه
+    # ملغى — فعلي فرع بلا مخطط فرع لا انحراف له.
+    comparable_sections = {
+        row["section"] for row in rows if row.get("comparable") and row.get("has_budget") and not row.get("nested")
+    }
+    if branch is not None:
+        for row in rows:
+            if not row.get("comparable"):
+                row["variance"] = None
+                row["variance_pct"] = None
+                row["overrun"] = False
+                row["unfavorable"] = False
+        for section, bucket in totals.items():
+            if section == "net":
+                if not ({"revenue", "expense"} & comparable_sections):
+                    bucket["variance"] = None
+            elif section not in comparable_sections:
+                bucket["variance"] = None
+    comparable = branch is None or bool(comparable_sections)
+    has_branch_lines = branch is not None and any(row.get("comparable") and row.get("has_budget") for row in rows)
+    # بعد الإجماليات: المفاتيح الداخلية لا تخرج في الرد.
     for row in rows:
         row.pop("_account_id", None)
-
-    comparable = branch is None
-    if not comparable:
-        for row in rows:
-            row["variance"] = None
-            row["variance_pct"] = None
-            row["overrun"] = False
-            row["unfavorable"] = False
-        for section, bucket in totals.items():
-            bucket["variance"] = None
+        row.pop("_branch_id", None)
+        row.pop("_cost_center_id", None)
+    plan_payload = budget_plan_payload(company, fiscal_year)
     payload = {
         "fiscal_year": fiscal_year.name,
         "up_to_month": up_to_month,
@@ -597,17 +776,29 @@ def budget_vs_actual(
         "date_from": str(start),
         "date_to": str(end),
         "scope": "branch" if branch is not None else "company",
-        "budget_scope": "company",
+        "budget_scope": "branch" if has_branch_lines else "company",
         "comparable": comparable,
+        "budget_plan": plan_payload,
         "scope_note": (
-            "الموازنة مسجّلة على مستوى الشركة (بلا فرع) — الأرقام هنا فعلية الفرع المطلوب "
-            "دون مقارنة موازنة، لأن مقارنتها بموازنة الشركة كلها مضللة."
-            if not comparable
-            else ""
+            "لا سطور موازنة لهذا الفرع — الأرقام هنا فعلية الفرع المطلوب دون مقارنة، "
+            "لأن مقارنتها بموازنة الشركة كلها مضللة. سطر الشركة المعروض سقف أعلى لا مخطط فرع."
+            if branch is not None and not comparable
+            else (
+                "المقارنة على سطور موازنة الفرع المطلوب؛ سطر الشركة المعروض سقف أعلى "
+                "لا يُقارَن بفعلي فرع واحد (انحرافه ملغى)."
+                if has_branch_lines
+                else ""
+            )
         ),
+        # ن-3: الملاحظة تصف الأساسين كما يُحسبان فعلًا — الانحراف على
+        # الرصيد الختامي، وعمود الفعلي حركة الفترة.
         "balance_sheet_actual_note_ar": (
-            "فعلي حسابات الميزانية (أصل/خصم/حقوق ملكية) حركة الفترة — إضافات أو تسديد — لا رصيد ختامي؛ "
-            "الرصيد الختامي في عمود «الرصيد الختامي»."
+            "حسابات الميزانية (أصل/خصم/حقوق ملكية): الانحراف والتجاوز على الرصيد الختامي "
+            "مقابل المخطط، وعمود «الفعلي» حركة الفترة (إضافات أو تسديد) عمود مساعد — "
+            "الرصيد الختامي في عموده."
+        ),
+        "net_note_ar": (
+            "الصافي = إيرادات − مصروفات فقط (لا يشمل أصولًا أو خصومًا أو حقوق ملكية) — ليس صافي ربح الشركة الكلي."
         ),
         "unbranched_totals": _unbranched_totals(rows),
         "unbranched_note_ar": (
@@ -664,8 +855,10 @@ def budget_month_actual(company, fiscal_year, month, account, branch=None, cost_
         qs = qs.filter(branch_line_q(branch))
     if cost_center is not None:
         qs = qs.filter(cost_center_id=getattr(cost_center, "pk", cost_center))
+    # الافتتاحي رصيد بداية لا صرف شهر (ن-2): إدخاله هنا كان يطلب سبب
+    # تعديل لتجاوز وهمي والتقرير يعرض الفعلي ضمن المخطط.
     rows = (
-        qs.exclude(entry__source_type="closing")
+        qs.exclude(entry__source_type__in=("closing", "opening"))
         .values("account_id", "account__kind")
         .annotate(debit=Sum("debit"), credit=Sum("credit"))
     )

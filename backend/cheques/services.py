@@ -713,6 +713,11 @@ def set_cheque_allocations(cheque, allocations, *, user=None, active_branch=None
     _assert_cheque_in_scope(cheque, active_branch)
     if cheque.status not in (Cheque.Status.PENDING, Cheque.Status.DUE):
         raise ValueError("لا يمكن تعديل توزيع شيك بعد تحصيله أو ارتداده أو إلغائه.")
+    # صادر مؤجل رُحّلت دفعته بتخصيصاتها عند الإصدار: تغيير الخطة بعده
+    # يفصلها عن تخصيصات الدفعة القائمة. الوارد خطته تُطبَّق عند التحصيل
+    # فتبقى قابلة للتعديل قبله.
+    if cheque.kind == Cheque.Kind.ISSUED and cheque.post_dated_issue_payment_id:
+        assert_post_dated_terms_edit_allowed(cheque, field_label="توزيع الشيك على الفواتير")
     plan = _plan_rows(allocations)
     if plan:
         _validate_plan_rows(
@@ -1061,23 +1066,64 @@ def clear_cheque(
     return cheque
 
 
-def assert_amount_edit_allowed(cheque, new_amount):
-    """بند 40: منع تعديل مبلغ شيك مؤجل رُحّل قيد إصداره.
+def post_dated_entry_posted(cheque):
+    """هل للشيك قيد مؤجل قائم (غير معكوس) — إصدار صادر أو استلام وارد؟
 
-    قيد الإصدار (مدين 2000 / دائن 2105) كُتب بمبلغ الشيك وقت الإصدار،
-    وتحصيله يُقفل 2105 بمبلغ الشيك الحالي. تعديل المبلغ بعد الترحيل
-    يترك فرقًا دائمًا في 2105 (10,000 مرحّلة ثم 12,000 عند الصرف =
-    2,000 مدين للأبد) ولا يُحرّك ذمة المورد. التصحيح المسموح: عكس
-    الإصدار (إلغاء/ارتداد) ثم شيك جديد بالمبلغ الصحيح.
+    رابط قيد الاستلام يبقى بعد عكسه (لتعرف إعادة التحصيل أنه مؤجل)،
+    فالرابط وحده لا يعني قيدًا قائمًا: الحالة هي الفيصل.
     """
-    if not (cheque.post_dated_issue_payment_id or cheque.post_dated_interim_entry_id):
-        return
+    from accounting.models import JournalEntry
+
+    entry_ids = [
+        entry_id
+        for entry_id in (cheque.post_dated_interim_entry_id, cheque.post_dated_receipt_entry_id)
+        if entry_id
+    ]
+    if entry_ids and JournalEntry.objects.filter(pk__in=entry_ids).exclude(
+        status=JournalEntry.Status.REVERSED
+    ).exists():
+        return True
+    if cheque.post_dated_issue_payment_id:
+        from purchasing.models import SupplierPayment
+
+        return SupplierPayment.objects.filter(pk=cheque.post_dated_issue_payment_id).exclude(
+            status="REVERSED"
+        ).exists()
+    return False
+
+
+def assert_amount_edit_allowed(cheque, new_amount):
+    """بند 40 + جديد2: منع تعديل مبلغ شيك مؤجل رُحّل قيده — صادرًا أو واردًا.
+
+    قيد الإصدار (مدين 2000 / دائن 2105) وقيد الاستلام (مدين أوراق قبض /
+    دائن 1100) كُتبا بمبلغ الشيك وقت الترحيل، وتحصيله يُقفل الوسيط/أوراق
+    القبض بمبلغ الشيك الحالي. تعديل المبلغ بعد الترحيل يترك فرقًا دائمًا
+    (10,000 مرحّلة ثم 12,000 عند التحصيل = 2,000 للأبد) ولا يُحرّك ذمة
+    الطرف. التصحيح المسموح: عكس الإصدار/الاستلام ثم شيك جديد.
+    """
     if new_amount is None or _money(new_amount, label="مبلغ الشيك") == cheque.amount:
         return
+    if not post_dated_entry_posted(cheque):
+        return
     raise ValueError(
-        "الشيك المؤجل رُحّل عند إصداره بمبلغ "
-        f"{cheque.amount} — لا يمكن تعديل مبلغه بعد الترحيل، وإلا بقي فرق دائم في 2105. "
-        "اعكس الإصدار (ألغِ الشيك أو اعكس ارتداده) ثم سجّل شيكًا جديدًا بالمبلغ الصحيح."
+        "الشيك المؤجل رُحّل قيده بمبلغ "
+        f"{cheque.amount} — لا يمكن تعديل مبلغه بعد الترحيل، وإلا بقي فرق دائم في 2105/أوراق القبض. "
+        "اعكس الإصدار/الاستلام (ألغِ الشيك أو اعكس ارتداده) ثم سجّل شيكًا جديدًا بالمبلغ الصحيح."
+    )
+
+
+def assert_post_dated_terms_edit_allowed(cheque, *, field_label):
+    """جديد2: منع تعديل طرف/استحقاق/بنك شيك مؤجل رُحّل قيده.
+
+    تغيير المورّد/العميل بعد قيد الإصدار/الاستلام يترك الطرف القديم
+    مسددًا/مخصومًا والجديد قائمًا بلا قيد، وتغيير الاستحقاق/البنك يفصل
+    الشيك عن قيد وسيطه وتاريخه. التصحيح: عكس القيد ثم شيك جديد.
+    """
+    if not post_dated_entry_posted(cheque):
+        return
+    raise ValueError(
+        f"الشيك المؤجل رُحّل قيده بالفعل — لا يمكن تعديل {field_label} بعد الترحيل، "
+        "وإلا انفصل الشيك عن قيده وذمة طرفه. اعكس الإصدار/الاستلام ثم سجّل شيكًا جديدًا."
     )
 
 

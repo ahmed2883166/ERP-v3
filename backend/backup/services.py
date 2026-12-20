@@ -74,6 +74,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from contextlib import contextmanager
 from datetime import timedelta
@@ -212,13 +213,16 @@ def delete_backup_run(run, *, actor=None):
 
     if run.status == BackupRun.STATUS_RUNNING:
         raise ValueError("نسخة جارية الآن — انتظر انتهاءها قبل الحذف.")
+    usable = (BackupRun.STATUS_OK, BackupRun.STATUS_PARTIAL)
     newer_ok = (
-        BackupRun.objects.filter(company_id=run.company_id, status=BackupRun.STATUS_OK)
+        BackupRun.objects.filter(company_id=run.company_id, status__in=usable)
         .exclude(pk=run.pk)
         .filter(started_at__gt=run.started_at)
         .exists()
     )
-    if run.status == BackupRun.STATUS_OK and not newer_ok:
+    # PARTIAL أساسيّتها سليمة: حذفها وهي الوحيدة يترك صفر نسخ ويكسر
+    # إعادة محاولة الوجهة الثانية التي تعتمد على ملفها.
+    if run.status in usable and not newer_ok:
         raise ValueError("لا تُحذف آخر نسخة سليمة — احتفظ بنسخة واحدة على الأقل قبل حذفها.")
     filename = (run.filename or "").strip()
     if filename:
@@ -793,7 +797,7 @@ def _prune_dir(directory, prefix, keep, company=None, keep_days=None):
     # عدد النسخ إن كان الاحتفاظ كبيرًا، والنسخة الأقدم من النافذة لا قيمة
     # استعادة لها. الاحتفاظ بالعدد يبقى سقفًا أدنى — الأحدث لا يُمسّ أبدًا.
     if cutoff is not None:
-        for old in files[:keep]:
+        for old in files[1:keep]:  # الأحدث لا يُمسّ بالعمر أبدًا ولو تجاوز النافذة
             if old.name in protected:
                 continue
             try:
@@ -1232,17 +1236,25 @@ def scheduler_status(company, now=None):
         else None
     )
     last_success = (
-        BackupRun.objects.filter(company=company, status=BackupRun.STATUS_OK).order_by("-started_at").first()
+        BackupRun.objects.filter(
+            company=company, status__in=(BackupRun.STATUS_OK, BackupRun.STATUS_PARTIAL)
+        )
+        .order_by("-started_at")
+        .first()
         if company
         else None
     )
     next_due = min((s.next_due_at(now) for s in active if s.next_due_at(now)), default=None)
     overdue = [s for s in active if s.is_overdue(now)]
     failed = [s for s in active if s.consecutive_failures > 0]
+    # PARTIAL ليست إعدادًا سليمًا: الأساسية موجودة لكن الوجهة الثانية
+    # ميتة، وإخفاؤها وراء setup_ok كان يطمئن المدير كذبًا.
+    secondary_failed = bool(last_run and last_run.status == BackupRun.STATUS_PARTIAL)
     return {
         "configured": bool(active),
         "active_schedules": len(active),
-        "setup_ok": bool(active) and not overdue and not failed,
+        "setup_ok": bool(active) and not overdue and not failed and not secondary_failed,
+        "secondary_failed": secondary_failed,
         "overdue": bool(overdue),
         "failed_schedules": len(failed),
         "last_run_at": last_run.started_at.isoformat() if last_run else None,
@@ -2197,11 +2209,22 @@ def restore_bundle_media(bundle, *, target=None):
     seen = set()
     # لقطة المرفقات التي ستُستبدل: الاستعادة كانت تكتب فوق المرفق القائم
     # بلا رجعة، فملف خاطئ في الحزمة يمحو الأصل السليم نهائيًا. الأصل
-    # يُنقل إلى مجلد لقطة صريح قبل الاستبدال، ويعود بنقل الملف من هناك.
-    snapshot_dir = root / f".pre-restore-{timezone.now().strftime('%Y%m%d_%H%M%S')}"
+    # يُنسخ إلى مجلد لقطة صريح قبل الاستبدال (لا يُنقل: نقل الأصل ثم
+    # فشل نسخ البديل كان يترك الوجهة بلا ملف أصلًا — كسر جديد)، ويعود
+    # بنسخ الملف من هناك. الاسم فريد حتى لا تتصادم استعادتان في ثانية.
+    snapshot_dir = root / f".pre-restore-{timezone.now().strftime('%Y%m%d_%H%M%S')}-{secrets.token_hex(4)}"
     snapshot_files = 0
+    ignored_snapshots = 0
     for dirpath, dirnames, filenames in os.walk(source):
-        dirnames.sort()
+        # حزمة قديمة حملت لقطات ما قبل استعادة سابقة داخلها: ليست
+        # مرفقات حية، فلا تُستعاد فوق الحية ولا تُحسب ناقصة.
+        kept = []
+        for dirname in dirnames:
+            if dirname.startswith(package.PRE_RESTORE_PREFIX):
+                ignored_snapshots += 1
+            else:
+                kept.append(dirname)
+        dirnames[:] = sorted(kept)
         rel_dir = Path(dirpath).relative_to(source)
         dest_dir = root / rel_dir
         try:
@@ -2253,7 +2276,9 @@ def restore_bundle_media(bundle, *, target=None):
                 if dest.is_file():
                     snap_dest = snapshot_dir / rel
                     snap_dest.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.move(str(dest), str(snap_dest))
+                    # نسخ لا نقل: فشل نسخ البديل بعدها يترك الأصل في
+                    # مكانه، واللقطة نسخة إضافية لا المكان الوحيد.
+                    shutil.copy2(dest, snap_dest)
                     snapshot_files += 1
                 shutil.copy2(src, tmp)
                 os.replace(tmp, dest)
@@ -2279,20 +2304,59 @@ def restore_bundle_media(bundle, *, target=None):
             files += 1
             total += written_size
             verified += 1
-    # ما وعد به البيان ولم يصل: حزمة ناقصة تُقال صراحةً.
+    # ما وعد به البيان ولم يصل: حزمة ناقصة تُقال صراحةً. لقطات ما قبل
+    # استعادة داخل حزمة قديمة مستثناة: لم تعد مرفقات حية أصلًا.
     for rel in sorted(set(expected) - seen):
+        if any(part.startswith(package.PRE_RESTORE_PREFIX) for part in Path(rel).parts):
+            continue
         mismatches.append({"file": rel, "reason": "مذكور في البيان وغير موجود في الحزمة"})
+    # تقليم اللقطات: كانت تتراكم داخل MEDIA_ROOT بلا حد، وكل نسخة
+    # تالية تحملها فتتضخم. يُحتفظ بأحدث لقطتين (الحالية والسابقة)
+    # ويُحذف الأقدم، وفشل الحذف يُقال ولا يُسقط استعادة تمت.
+    snapshot_pruned, prune_errors = prune_pre_restore_snapshots(root)
+    errors.extend(prune_errors)
     return {
         "files": files,
         "bytes": total,
         "skipped": skipped,
         "snapshot_dir": str(snapshot_dir) if snapshot_files else "",
         "snapshot_files": snapshot_files,
+        "snapshot_pruned": snapshot_pruned,
+        "ignored_snapshots": ignored_snapshots,
         "errors": errors,
         "mismatches": mismatches,
         "verified": verified,
         "target": str(root),
     }
+
+
+# عدد لقطات مرفقات ما قبل الاستعادة المحتفظ بها في MEDIA_ROOT.
+PRE_RESTORE_SNAPSHOT_KEEP = 2
+
+
+def prune_pre_restore_snapshots(root, keep=PRE_RESTORE_SNAPSHOT_KEEP):
+    """يحذف لقطات `.pre-restore-*` الأقدم من أحدث `keep` لقطة.
+
+    يعيد (عدد المحذوف, [أخطاء]). اللقطة الأحدث لا تُمسّ أبدًا ولو
+    كان `keep` صفرًا من مستدعٍ خاطئ: هي رجوع الاستعادة الأخيرة.
+    """
+    root = Path(root)
+    if not root.is_dir():
+        return 0, []
+    snapshots = sorted(
+        (item for item in root.iterdir() if item.is_dir() and item.name.startswith(package.PRE_RESTORE_PREFIX)),
+        key=lambda item: item.name,
+        reverse=True,
+    )
+    pruned = 0
+    errors = []
+    for old in snapshots[max(keep, 1) :]:
+        try:
+            shutil.rmtree(old)
+            pruned += 1
+        except OSError as exc:
+            errors.append(f"تعذّر تقليم لقطة مرفقات قديمة «{old.name}»: {exc}")
+    return pruned, errors
 
 
 def _expected_media(bundle):
@@ -2675,7 +2739,16 @@ def stage_restore_upload(upload):
     بـ mkdtemp (0700) والملف بـ mkstemp (0600)، ولا يُقرأ إلا من خطوة
     التأكيد التي تحمل مساره في سجل الطلب.
     """
+    declared = getattr(upload, "size", None)
+    if declared is not None and declared > MAX_UPLOAD_BYTES:
+        raise BackupError("ملف الاستعادة أكبر من الحد المسموح (2 غيغابايت).")
     prune_stale_restore_staging()
+    try:
+        free = shutil.disk_usage(tempfile.gettempdir()).free
+    except OSError:
+        free = None
+    if free is not None and declared is not None and free < declared:
+        raise BackupError("لا توجد مساحة كافية على القرص لاستلام ملف الاستعادة.")
     work = Path(tempfile.mkdtemp(prefix=RESTORE_STAGING_PREFIX))
     fd, name = tempfile.mkstemp(prefix="upload-", suffix=".dump", dir=work)
     digest = hashlib.sha256()
@@ -2683,8 +2756,10 @@ def stage_restore_upload(upload):
     try:
         with os.fdopen(fd, "wb") as dest:
             for chunk in upload.chunks():
-                digest.update(chunk)
                 size += len(chunk)
+                if size > MAX_UPLOAD_BYTES:
+                    raise BackupError("ملف الاستعادة أكبر من الحد المسموح (2 غيغابايت).")
+                digest.update(chunk)
                 dest.write(chunk)
     except BaseException:
         shutil.rmtree(work, ignore_errors=True)
@@ -2804,6 +2879,34 @@ def _release_restore_reservation(request_pk, filename, digest, user, error):
         logger.warning("تعذّر تسجيل فشل الاستعادة", exc_info=True)
 
 
+@contextmanager
+def _restore_heartbeat(staged):
+    """قلب نابض لمجلد الحجز أثناء استعادة طويلة.
+
+    كنس المجلدات المحجوزة يحمي طلبًا استُخدم خلال ساعة؛ استعادة أطول
+    من ساعة كانت تعود قابلة للكنس من مجدول ساعي فيختفي مصدرها
+    منتصفها. لمس وقت تعديل المجلد كل دقيقة يجعل الكنس يراه حيًّا
+    ما دامت العملية تعمل، وحجز مهجور فعلًا يتوقف قلبه فيُكنس.
+    """
+    stop = threading.Event()
+
+    def beat():
+        while not stop.wait(60):
+            try:
+                os.utime(staged.parent)
+                os.utime(staged)
+            except OSError:
+                pass
+
+    thread = threading.Thread(target=beat, daemon=True, name="restore-heartbeat")
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join(timeout=5)
+
+
 def confirm_restore(user, token, password, confirmation):
     """الخطوة 2 من الاستعادة: رمز + كلمة سر المشرف + كتابة اسم القاعدة.
 
@@ -2870,7 +2973,8 @@ def confirm_restore(user, token, password, confirmation):
         # actor إلزامي في perform_restore (الاستعادة تبدّل قاعدة كل الشركات
         # فلا تُترك لدور مقيّد بفرع): استدعاؤه بلا actor كان يرمي TypeError
         # فيفشل التأكيد دائمًا بعد استهلاك الرمز وحذف الملف المحجوز.
-        result = perform_restore(staged, actor=user)
+        with _restore_heartbeat(staged):
+            result = perform_restore(staged, actor=user)
     except Exception as exc:
         # فشل قبل التبديل: كان الرمز يُحرق والملف المحجوز (قد يكون غيغابايت)
         # يُحذف، فيضطر المدير لرفعه من جديد بلا سبب. الحجز يُفرج عنه
@@ -3369,11 +3473,17 @@ def _assert_reset_backups_present(req):
         raise BackupError("نسخة شركتك التي أُخذت مع الطلب لم تعد موجودة على السيرفر — لم يُمسح شيء. اطلب تصفيرًا جديدًا.")
 
 
-def confirm_reset(user, token, password, confirmation):
+def confirm_reset(user, token, password, confirmation, *, company_backup_acknowledged=False):
     """الخطوة 2 من التصفير: رمز + كلمة سر المدير + كتابة اسم الشركة.
 
     الترتيب: الرمز، ثم كلمة السر، ثم الاسم، ثم المسح. أي خطأ يرفض
     التصفير دون مسح أي صف.
+
+    طلب يحمل نسخة شركة للمدير (غير المشرف) لا يُمسح إلا بتأكيد صريح
+    أنه نزّل النسخة وحفظ كلمة سرها المعروضة مرة واحدة (بند ٢٥): كان
+    المدير يؤكّد ثم يكتشف ضياع كلمة السر فيملك ملفًا لا يُفتح وشركة
+    ممسوحة. التأكيد علم صريح من الشاشة، لا استنتاج من تنزيل مسجّل
+    وحده (التنزيل لا يثبت حفظ كلمة السر).
     """
     from .models import ResetRequest
 
@@ -3405,6 +3515,11 @@ def confirm_reset(user, token, password, confirmation):
             raise BackupError("كلمة سر مدير الشركة غير صحيحة.")
         if (confirmation or "").strip() != req.company_name:
             raise BackupError("اسم الشركة المكتوب غير مطابق لاسم الشركة.")
+        if req.company_backup_filename and not company_backup_acknowledged:
+            raise BackupError(
+                "لم يُؤكَّد حفظ نسخة شركتك وكلمة سرها — نزّل نسخة الشركة واحفظ كلمة سر فكّها "
+                "(تُعرض مرة واحدة) خارج البرنامج، ثم علّم على تأكيد الحفظ وأعد التأكيد. لم يُمسح شيء."
+            )
         # النسخة التي يعتمد عليها الطلب تُفحص لحظة المسح لا لحظة الطلب:
         # تقليم النسخ التلقائية (أو حذف يدوي) قد يزيلها فيبقى المسح بلا
         # نسخة يستعيد منها أحد — وهذا أسوأ من رفض التصفير. الفحص داخل
@@ -3434,6 +3549,7 @@ def confirm_reset(user, token, password, confirmation):
                     # لماذا: طلب تصفير مؤكَّد بكلمة سر مدير الشركة وكتابة اسمها.
                     "reason": "تصفير مؤكَّد بكلمة سر المدير وكتابة اسم الشركة",
                     "company_backup_filename": req.company_backup_filename,
+                    "company_backup_acknowledged": bool(company_backup_acknowledged),
                 },
             )
             summary = perform_wipe(company, actor=user)

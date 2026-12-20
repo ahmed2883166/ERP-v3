@@ -59,7 +59,8 @@ PER_MODULE_ACTIONS = {
     "import_export": ["view", "create"],
     "currency": ["view", "manage"],
     # override: تجاوز ميزانية المشروع في المقاولات عند تفعيل المنع (M-020).
-    "budgets": ["view", "manage", "override"],
+    # approve: اعتماد الموازنة وقفلها وفتح مراجعتها (م-1) — مستقلة عن manage.
+    "budgets": ["view", "manage", "override", "approve"],
     # vat_reopen_offset: فتح إقرار مقفل مقابل رصيد دائن قرار خطير يغيّر
     # رقمًا سبق الإقرار عنه، فلا يُمنح مع manage.
     "tax": ["view", "manage", "vat_reopen_offset"],
@@ -273,6 +274,8 @@ DEFAULT_ROLE_PERMISSIONS["finance_manager"] = [
     # لا يُمنح للمحاسب المبذور (قرار المالك ٢٠/١٢) — المحاسب ياخده بمنح فردي
     # حين تحتاجه شركته. فهو الوحيد غير «view» في هذا الدور، وذاك مقصود.
     ("tax", "vat_reopen_offset"),
+    # اعتماد الموازنة وقفلها قرار مدير مالي (م-1)، لا إدخالها.
+    ("budgets", "approve"),
 ]
 
 # أكواد الأدوار القديمة التي تقابلها خريطة احتياطي في _legacy_permissions:

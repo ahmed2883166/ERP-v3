@@ -23,6 +23,7 @@ from .serializers import (
 )
 from .services import (
     create_bank_fee_from_line,
+    create_bank_income_from_line,
     _summary_for_api,
     add_statement_line,
     complete_reconciliation,
@@ -80,6 +81,8 @@ class BankReconciliationViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.
         "delete_statement_line": ("reconciliation", "edit"),
         "match": ("reconciliation", "edit"),
         "unmatch": ("reconciliation", "edit"),
+        "bank_fee": ("reconciliation", "post"),
+        "bank_income": ("reconciliation", "post"),
         "complete": ("reconciliation", "post"),
         "reopen": ("reconciliation", "post"),
         "import_preview": ("reconciliation", "edit"),
@@ -209,6 +212,45 @@ class BankReconciliationViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.
             recon=recon,
             line=line,
             expense_account=expense_account,
+            amount=request.data.get("amount"),
+            user=request.user,
+        )
+        return Response(
+            {
+                "journal_entry": entry.pk,
+                "entry_number": entry.number,
+                "entry_date": str(entry.entry_date),
+                "statement_line": line.pk,
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
+    @_service_error
+    @action(detail=True, methods=["post"], url_path=r"statement-lines/(?P<line_id>[^/.]+)/bank-income")
+    def bank_income(self, request, pk=None, line_id=None):
+        """إيراد/فرق بنكي من بند كشف موجب: قيد مرحّل + مطابقة البند (ب-5).
+
+        الخدمة موجودة منذ بند ٥٢ لكن بلا endpoint فالمستخدم بلا مسار
+        للفرق الموجب. الحساب الافتراضي ربط «إيراد بنكي» في الإعدادات،
+        ويُمرَّر حساب صريح اختياريًا كما في الرسوم.
+        """
+        recon = self.get_object()
+        try:
+            line = StatementLine.objects.prefetch_related("match_allocations").get(pk=line_id)
+        except (StatementLine.DoesNotExist, ValueError):
+            return Response({"detail": "بند الكشف غير موجود."}, status=status.HTTP_404_NOT_FOUND)
+        income_account = None
+        raw_account = request.data.get("income_account")
+        if raw_account:
+            from accounting.models import ChartOfAccount
+
+            income_account = ChartOfAccount.objects.filter(pk=raw_account, company=recon.company).first()
+            if income_account is None:
+                return Response({"detail": "حساب الإيراد غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+        entry = create_bank_income_from_line(
+            recon=recon,
+            line=line,
+            income_account=income_account,
             amount=request.data.get("amount"),
             user=request.user,
         )

@@ -27,11 +27,29 @@ import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
 import { TablePrintPreview } from "../../components/TablePrint";
 
+interface BudgetPlanState {
+  status: string;
+  status_ar: string;
+  approved_version: number;
+  approved_by: string | null;
+  approved_at: string | null;
+  revision_reason: string;
+  governing: string;
+  locked: boolean;
+}
+
 interface BudgetRow {
   account_code: string;
   account_name: string;
   kind: string;
   section: string;
+  scope?: string;
+  branch?: number;
+  branch_name?: string;
+  cost_center?: number;
+  cost_center_name?: string;
+  cap_only?: boolean;
+  comparable?: boolean;
   has_budget: boolean;
   budgeted: string;
   actual: string;
@@ -65,6 +83,8 @@ interface BudgetReport {
   comparable?: boolean;
   /** شرح عربي يوضح سبب إلغاء المقارنة — يُعرض كما هو من الخادم. */
   scope_note?: string | null;
+  budget_plan?: BudgetPlanState;
+  net_note_ar?: string;
   rows: BudgetRow[];
   totals: Record<string, BudgetSectionTotals>;
 }
@@ -125,6 +145,7 @@ export function BudgetsPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
   const canManage = hasPerm("budgets:manage") && hasPerm("core:branch_all");
+  const canApprove = hasPerm("budgets:approve") && hasPerm("core:branch_all");
   const companyId = companyIdOf(user);
 
   // الشاشتان منفصلتان: القائمة/التقرير وشبكة الإدخال.
@@ -209,6 +230,61 @@ export function BudgetsPage() {
         : null,
     [companyId, fyId, upToMonth, refreshKey, isGrid],
   );
+
+  // حالة الاعتماد/القفل (م-1): المعتمدة مقفلة، والمراجعة بسبب وتبقى
+  // النسخة المعتمدة حاكمة حتى اعتماد المراجعة.
+  const plan = useLoad<BudgetPlanState | null>(
+    async () =>
+      fyId
+        ? apiGet<BudgetPlanState>(`/budgets/plan/?company=${companyId}&fiscal_year=${fyId}`)
+        : null,
+    [companyId, fyId, refreshKey],
+  );
+  const planLocked = Boolean(plan.data?.locked);
+  const [planBusy, setPlanBusy] = useState(false);
+  const approvePlan = async () => {
+    if (!fyId) return;
+    if (!window.confirm("اعتماد الموازنة وقفلها؟ بعد الاعتماد لا تُعدَّل إلا بمراجعة مرقمة بسبب.")) return;
+    setPlanBusy(true);
+    setFormError(null);
+    try {
+      await apiPost("/budgets/plan/approve/", { company: companyId, fiscal_year: Number(fyId) });
+      setRefreshKey((k) => k + 1);
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر اعتماد الموازنة");
+    } finally {
+      setPlanBusy(false);
+    }
+  };
+  const revisePlan = async () => {
+    if (!fyId) return;
+    const reason = window.prompt("سبب فتح مراجعة على الموازنة المعتمدة (إلزامي):") ?? "";
+    if (!reason.trim()) return;
+    setPlanBusy(true);
+    setFormError(null);
+    try {
+      await apiPost("/budgets/plan/revise/", {
+        company: companyId,
+        fiscal_year: Number(fyId),
+        reason: reason.trim(),
+      });
+      setRefreshKey((k) => k + 1);
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر فتح المراجعة");
+    } finally {
+      setPlanBusy(false);
+    }
+  };
+  const planNote = plan.data ? (
+    <p className="muted">
+      حالة الموازنة: {plan.data.status_ar}
+      {plan.data.approved_version ? ` — النسخة المعتمدة ${plan.data.approved_version}` : ""}
+      {plan.data.status === "revising"
+        ? ` — مراجعة مفتوحة (${plan.data.revision_reason})، والنسخة المعتمدة ما زالت حاكمة حتى اعتماد المراجعة.`
+        : ""}
+      {planLocked ? " — التعديل مقفل حتى فتح مراجعة." : ""}
+    </p>
+  ) : null;
 
   const grouped = useMemo(() => {
     const map = new Map<number, { account: BudgetLine; months: Record<number, string> }>();
@@ -345,6 +421,8 @@ export function BudgetsPage() {
         <Card title="السنة المالية">
           <div className="form-grid">{yearField}</div>
           {fy && <p className="muted">فترة السنة: {fyRangeLabel(fy)}</p>}
+          {planNote}
+          {formError && <ErrorBox message={formError} />}
         </Card>
         {fy && (
           <Card title="شبكة الموازنة — مبلغ مخطط لكل شهر">
@@ -360,7 +438,7 @@ export function BudgetsPage() {
                     <select
                       value={accountId}
                       onChange={(e) => setAccountId(e.target.value)}
-                      disabled={!canManage}
+                      disabled={!canManage || planLocked}
                     >
                       <option value="">اختر حسابًا…</option>
                       {accounts.map((a) => (
@@ -371,7 +449,7 @@ export function BudgetsPage() {
                     </select>
                   </label>
                   <div className="form-actions">
-                    <Button variant="primary" type="button" onClick={addAccount} disabled={!canManage || !accountId}>
+                    <Button variant="primary" type="button" onClick={addAccount} disabled={!canManage || planLocked || !accountId}>
                       إضافة
                     </Button>
                   </div>
@@ -406,7 +484,7 @@ export function BudgetsPage() {
                                   onChange={(e) =>
                                     setAmount(g.account.account, m, e.target.value)
                                   }
-                                  disabled={!canManage}
+                                  disabled={!canManage || planLocked}
                                 />
                               </td>
                             ))}
@@ -430,7 +508,7 @@ export function BudgetsPage() {
                 </p>
                 {formError && <ErrorBox message={formError} />}
                 <div className="form-actions">
-                  <Button variant="primary" type="submit" disabled={!canManage || saving}>
+                  <Button variant="primary" type="submit" disabled={!canManage || planLocked || saving}>
                     {saving ? "جارٍ الحفظ…" : "حفظ الموازنة"}
                   </Button>
                   <Link
@@ -480,16 +558,28 @@ export function BudgetsPage() {
           </label>
         </div>
         {fy && <p className="muted">فترة السنة: {fyRangeLabel(fy)}</p>}
-        {canManage && (
-          <div className="form-actions">
+        {planNote}
+        {formError && <ErrorBox message={formError} />}
+        <div className="form-actions">
+          {canManage && (
             <Link
               className="btn btn-primary"
               to={fyId ? `/budgets/grid?fy=${fyId}` : "/budgets/grid"}
             >
-              تعديل شبكة الموازنة
+              {planLocked ? "عرض شبكة الموازنة (مقفلة)" : "تعديل شبكة الموازنة"}
             </Link>
-          </div>
-        )}
+          )}
+          {canApprove && fy && !planLocked && (
+            <Button variant="primary" type="button" onClick={approvePlan} disabled={planBusy}>
+              {plan.data?.status === "revising" ? "اعتماد المراجعة وقفلها" : "اعتماد الموازنة وقفلها"}
+            </Button>
+          )}
+          {canApprove && fy && planLocked && (
+            <Button variant="primary" type="button" onClick={revisePlan} disabled={planBusy}>
+              فتح مراجعة بسبب
+            </Button>
+          )}
+        </div>
       </Card>
       {fy && (
         <Card title="مخطط مقابل فعلي">
@@ -519,6 +609,7 @@ export function BudgetsPage() {
                   {report.data.scope_note}
                 </div>
               ) : null}
+              {report.data.net_note_ar ? <p className="muted">{report.data.net_note_ar}</p> : null}
               <div className="table-wrap">
                 <table className="table">
                   <thead>
@@ -533,9 +624,15 @@ export function BudgetsPage() {
                   </thead>
                   <tbody>
                     {report.data.rows.map((r) => (
-                      <tr key={r.account_code} className={r.unfavorable ? "row-danger" : undefined}>
+                      <tr
+                        key={`${r.account_code}:${r.branch ?? ""}:${r.cost_center ?? ""}`}
+                        className={r.unfavorable ? "row-danger" : undefined}
+                      >
                         <td>
                           {r.account_code} — {r.account_name}
+                          {r.branch_name ? ` — فرع ${r.branch_name}` : ""}
+                          {r.cost_center_name ? ` — مركز ${r.cost_center_name}` : ""}
+                          {r.cap_only ? " — سقف شركة" : ""}
                         </td>
                         <td className="num">{fmtMoney(r.budgeted)}</td>
                         <td className="num">{fmtMoney(r.actual)}</td>

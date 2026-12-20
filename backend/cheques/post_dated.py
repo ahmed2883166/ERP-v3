@@ -127,6 +127,10 @@ def post_issue(cheque, *, user=None, branch=None):
         notes=f"شيك صادر مؤجل رقم {cheque.cheque_number} — {cheque.bank_name}",
         user=user,
         allocations=_plan_allocations(cheque),
+        # وسم قيد الدفعة بمصدر الشيك المؤجل: التسوية البنكية تستبعد زوج
+        # الإصدار بمصدر قيده لا برابط حي يمسحه الارتداد/الإلغاء (جديد4).
+        journal_source_type="cheque_post_dated",
+        journal_source_id=cheque.pk,
     )
     cheque.post_dated_issue_payment_id = payment.pk
     cheque.post_dated_interim_entry = interim.journal_entry

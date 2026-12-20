@@ -1023,7 +1023,7 @@ def _budget_overrun_warnings(company, entry_date, prepared, fiscal_years=None, e
     """
     from django.db.models import Exists, OuterRef, Sum
 
-    from budgets.models import BudgetLine
+    from budgets.services import governing_budget_lines
 
     if isinstance(entry_date, str):
         entry_date = date.fromisoformat(entry_date)
@@ -1086,8 +1086,10 @@ def _budget_overrun_warnings(company, entry_date, prepared, fiscal_years=None, e
     # `has_children` يُحسب مع نفس الاستعلام: أكثر الحسابات بلا أبناء، فقراءة
     # شجرة الحسابات كلها (استعلام إضافي في كل ترحيل) لا تُدفع إلا حين يوجد
     # سطر على حساب أب فعلًا.
+    # السطور الحاكمة (م-1): آخر نسخة معتمدة إن اعتُمدت الموازنة، وإلا
+    # المسودة — رفع سطر مسودة أثناء مراجعة لا يرفع السقف الحاكم.
     budget_lines = list(
-        BudgetLine.objects.filter(company=company, fiscal_year=fiscal_year, month=month)
+        governing_budget_lines(company, fiscal_year, months=[month])
         .select_related("account")
         .annotate(has_children=Exists(ChartOfAccount.objects.filter(parent=OuterRef("account"))))
     )
@@ -1136,6 +1138,8 @@ def _budget_overrun_warnings(company, entry_date, prepared, fiscal_years=None, e
             expense_ids |= subtrees[line.account_id]
         else:
             asset_ids |= subtrees[line.account_id]
+    # فعلي المصروف حركة الشهر بلا الافتتاحي (ن-2): الافتتاحي رصيد بداية
+    # لا صرف، وإدخاله كان يولّد تحذير تجاوز وهميًا يخالف التقرير.
     actuals = {}
     if expense_ids:
         actuals = {
@@ -1146,7 +1150,7 @@ def _budget_overrun_warnings(company, entry_date, prepared, fiscal_years=None, e
                 entry__entry_date__gte=month_start,
                 entry__entry_date__lte=month_end,
             )
-            .exclude(entry__source_type="closing")
+            .exclude(entry__source_type__in=("closing", "opening"))
             .values("account_id")
             .annotate(debit=Sum("debit"), credit=Sum("credit"))
         }
@@ -1183,7 +1187,7 @@ def _budget_overrun_warnings(company, entry_date, prepared, fiscal_years=None, e
                     entry__entry_date__gte=month_start,
                     entry__entry_date__lte=month_end,
                 )
-                .exclude(entry__source_type="closing")
+                .exclude(entry__source_type__in=("closing", "opening"))
                 .values("account_id")
                 .annotate(debit=Sum("debit"), credit=Sum("credit"))
             }

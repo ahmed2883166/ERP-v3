@@ -12,6 +12,7 @@ import {
   companyIdOf,
   type AutoBackupInfo,
   type BackupRun,
+  type BackupPackageSummary,
   type BackupSchedule,
   type BackupStatus,
   type ResetRequestData,
@@ -53,6 +54,7 @@ type RestoreTicket = {
   database: string;
   confirmation: string;
   expires_in_minutes: number;
+  package?: BackupPackageSummary | null;
 };
 
 /**
@@ -286,6 +288,7 @@ export default function BackupPage() {
   const [reqError, setReqError] = useState<string | null>(null);
   const [managerPassword, setManagerPassword] = useState("");
   const [typedName, setTypedName] = useState("");
+  const [companyBackupAck, setCompanyBackupAck] = useState(false);
   const [confirmBusy, setConfirmBusy] = useState(false);
   const [confirmError, setConfirmError] = useState<string | null>(null);
   const [resetDone, setResetDone] = useState<ResetSummary | null>(null);
@@ -299,6 +302,7 @@ export default function BackupPage() {
       setResetReq(data);
       setManagerPassword("");
       setTypedName("");
+      setCompanyBackupAck(false);
       setReloadKey((k) => k + 1);
     } catch (e) {
       setReqError(e instanceof Error ? e.message : "تعذّر طلب التصفير.");
@@ -317,6 +321,7 @@ export default function BackupPage() {
         token: resetReq.token,
         password: managerPassword,
         confirmation: typedName,
+        company_backup_acknowledged: companyBackupAck,
       });
       setResetDone(data);
       setResetReq(null);
@@ -749,6 +754,25 @@ export default function BackupPage() {
                     {restoreTicket.filename} ({fmtSize(restoreTicket.size)}) — أكمل
                     التأكيد خلال {restoreTicket.expires_in_minutes} دقائق.
                   </p>
+                  {restoreTicket.package ? (
+                    restoreTicket.package.complete ? (
+                      <p className="muted small">
+                        الحزمة كاملة: قاعدة البيانات + المرفقات + المفاتيح + الترخيص
+                        {restoreTicket.package.created_at
+                          ? ` — أُنشئت ${fmtDateTimeDMY(restoreTicket.package.created_at)}`
+                          : ""}
+                      </p>
+                    ) : (
+                      <div className="alert alert-warning" role="alert">
+                        <strong>الحزمة ناقصة — راجع قبل التأكيد:</strong>
+                        <ul>
+                          {restoreTicket.package.missing.map((item) => (
+                            <li key={item}>{item}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )
+                  ) : null}
                   <label className="field">
                     <span>كلمة سر المشرف العام</span>
                     <input
@@ -865,6 +889,18 @@ export default function BackupPage() {
                       : " — لا توجد جلسات نشطة لمستخدمين آخرين."}{" "}
                     الرمز صالح {resetReq.expires_in_minutes} دقائق فقط.
                   </p>
+                  {resetReq.company_backup && (
+                    <label className="field">
+                      <span>
+                        <input
+                          type="checkbox"
+                          checked={companyBackupAck}
+                          onChange={(e) => setCompanyBackupAck(e.target.checked)}
+                        />{" "}
+                        نزّلت نسخة شركتي وحفظت كلمة سر فكّها خارج البرنامج *
+                      </span>
+                    </label>
+                  )}
                   <label className="field">
                     <span>كلمة سر مدير الشركة *</span>
                     <input
@@ -887,7 +923,7 @@ export default function BackupPage() {
                     >
                       إلغاء
                     </Button>
-                    <Button variant="danger" type="button" disabled={ confirmBusy || !managerPassword || typedName.trim() !== resetReq.company_name } onClick={confirmReset}>
+                    <Button variant="danger" type="button" disabled={ confirmBusy || !managerPassword || typedName.trim() !== resetReq.company_name || (!!resetReq.company_backup && !companyBackupAck) } onClick={confirmReset}>
                       {confirmBusy ? "جارٍ التصفير…" : "تأكيد التصفير نهائيًا"}
                     </Button>
                   </div>

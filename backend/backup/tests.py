@@ -357,6 +357,7 @@ class BackupTests(TestCase):
             data["token"],
             ADMIN_PASSWORD,
             self.company.name,
+            company_backup_acknowledged=True,
         )
         # التصفير مقيّد بشركة الطالب: الشركة الثانية لا تُمسّ.
         self.assertEqual(Company.objects.count(), 1)

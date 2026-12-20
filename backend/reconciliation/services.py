@@ -67,10 +67,32 @@ def _post_dated_interim_entry_ids(company, treasury_account):
     صافيهما صفر، لكن كلًّا منهما بند دفتري على الحساب: يظهران بندين
     معلّقين ±المبلغ فتستحيل المطابقة. حركة البنك الحقيقية هي قيد
     التحصيل (2105/البنك) وحده.
+
+    جديد4: الاستبعاد بمصدر القيد (`cheque_post_dated`) لا بالرابط الحي
+    على الشيك — الارتداد/الإلغاء يمسح `post_dated_issue_payment_id`
+    فكانت الحركتان وعكساهما يعودون بنودًا معلقة ±المبلغ بلا مقابل كشف.
+    قيدا الزوج موسومان بالمصدر نفسه ورقم الشيك، وقيد العكس ينسخ مصدر
+    أصله، فيبقى الاستبعاد ثابتًا مهما تغيّرت حالة الشيك. الرابط الحي
+    يبقى للبيانات القديمة التي رُحّلت دفعتها قبل الوسم.
     """
     from cheques.models import Cheque
     from purchasing.models import SupplierPayment
 
+    cheque_ids = [
+        str(pk)
+        for pk in Cheque.objects.filter(company=company, treasury_account=treasury_account).values_list(
+            "pk", flat=True
+        )
+    ]
+    ids = set()
+    if cheque_ids:
+        ids |= set(
+            JournalEntry.objects.filter(
+                company=company,
+                source_type="cheque_post_dated",
+                source_id__in=cheque_ids,
+            ).values_list("id", flat=True)
+        )
     rows = list(
         Cheque.objects.filter(
             company=company,
@@ -78,7 +100,7 @@ def _post_dated_interim_entry_ids(company, treasury_account):
             post_dated_issue_payment_id__isnull=False,
         ).values_list("post_dated_issue_payment_id", "post_dated_interim_entry_id")
     )
-    ids = {interim_id for _payment_id, interim_id in rows if interim_id}
+    ids |= {interim_id for _payment_id, interim_id in rows if interim_id}
     payment_ids = [payment_id for payment_id, _interim_id in rows if payment_id]
     if payment_ids:
         ids |= set(
@@ -87,6 +109,12 @@ def _post_dated_interim_entry_ids(company, treasury_account):
                 treasury_transaction__journal_entry__isnull=False,
             ).values_list("treasury_transaction__journal_entry_id", flat=True)
         )
+    # سلسلة العكس: عكس قيد مستبعد يُستبعد مثله ولو لم ينسخ المصدر.
+    frontier = set(ids)
+    while frontier:
+        found = set(JournalEntry.objects.filter(reversal_of_id__in=frontier).values_list("id", flat=True)) - ids
+        ids |= found
+        frontier = found
     return ids
 
 

@@ -107,6 +107,8 @@ export default function TreasuryPage() {
   // حساب الدليل مطلوب عند السيرفر: بلا اختياره يفشل الإنشاء 400.
   const [accAccount, setAccAccount] = useState("");
   const [accOpening, setAccOpening] = useState("");
+  const [accOpeningFc, setAccOpeningFc] = useState("");
+  const [accOpeningRate, setAccOpeningRate] = useState("");
 
   const [txAccount, setTxAccount] = useState("");
   const [txKind, setTxKind] = useState("RECEIPT");
@@ -367,11 +369,17 @@ export default function TreasuryPage() {
         account: Number(accAccount),
         currency: accCurrency ? Number(accCurrency) : null,
         opening_balance: accOpening ? Number(accOpening) : 0,
+        // ب-1: الافتتاحي الأجنبي بمبلغه الفعلي وسعره الفعلي — الخادم
+        // يرفض الاشتقاق من سعر الجدول.
+        opening_amount_fc: accOpeningFc ? Number(accOpeningFc) : null,
+        opening_rate: accOpeningRate ? Number(accOpeningRate) : null,
       });
       setAccName("");
       setAccCurrency("");
       setAccAccount("");
       setAccOpening("");
+      setAccOpeningFc("");
+      setAccOpeningRate("");
       await refreshAccounts();
       await refreshRecon();
       // العنوان بيوعد بالرجوع للقائمة بعد الحفظ — نرجع فعلاً للقائمة.
@@ -766,6 +774,30 @@ export default function TreasuryPage() {
                   ))}
               </select>
             </label>
+            {accCurrency && (
+              <>
+                <label className="field">
+                  <span>الرصيد الافتتاحي بالعملة الأجنبية (الفعلي) *</span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={accOpeningFc}
+                    onChange={(e) => setAccOpeningFc(e.target.value)}
+                    placeholder="0.00"
+                  />
+                </label>
+                <label className="field">
+                  <span>سعر صرف الرصيد الافتتاحي (الفعلي) *</span>
+                  <input
+                    type="number"
+                    step="0.000001"
+                    value={accOpeningRate}
+                    onChange={(e) => setAccOpeningRate(e.target.value)}
+                    placeholder="0.00"
+                  />
+                </label>
+              </>
+            )}
             <div className="form-actions">
               <Button variant="primary" type="submit" disabled={savingAcc}>
                 {savingAcc ? "جارٍ الحفظ…" : "إضافة حساب"}

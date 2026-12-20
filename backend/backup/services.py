@@ -1321,6 +1321,15 @@ def sweep_backup_orphans(now=None):
         candidates = list(Path(backup_dir()).glob(".erp-v3-plain-*"))
     except OSError:
         candidates = []
+    # ملف فك التشفير المؤقت (.restore-*) في مجلد النظام: نص صريح لحزمة
+    # كاملة يبقى بعد انقطاع. يُحذف بعد نافذة الأمان وحدها.
+    for leftover in Path(tempfile.gettempdir()).glob(".restore-*"):
+        try:
+            if leftover.is_file() and leftover.stat().st_mtime < cutoff.timestamp():
+                leftover.unlink()
+                plain_dirs += 1
+        except OSError:
+            logger.warning("تعذّر حذف ملف فك تشفير يتيم: %s", leftover)
     for work in candidates:
         try:
             if work.is_dir() and work.stat().st_mtime < cutoff.timestamp():

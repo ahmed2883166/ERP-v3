@@ -116,6 +116,54 @@ def _file_fields(model):
             yield field
 
 
+M2M_DIR = "m2m"
+
+
+def m2m_fields(model):
+    """حقول many-to-many ذات جدول وصل تلقائي في موديل."""
+    for field in model._meta.local_many_to_many:
+        through = field.remote_field.through
+        if through is not None and through._meta.auto_created:
+            yield field
+
+
+def collect_m2m_entries(model, rows, scoped_labels, using=None):
+    """روابط many-to-many لصفوف موديل: {اسم: {model, field, target, rows}}.
+
+    جدول الوصل التلقائي لا يمر على `company_graph` (لا حقل company فيه)،
+    فكان يُهمَل كليًا في التصدير: قرار «زيادة ٤٠ موظفًا» في مجموعة أو
+    مستخدم في عدة أدوار يرجع صفرًا بعد الاسترجاع. هنا تُقرأ روابط
+    الصفوف المصدَّرة نفسها فقط.
+    """
+    out = {}
+    ids = [row.get("id") for row in rows if row.get("id") is not None]
+    if not ids:
+        return out
+    for field in m2m_fields(model):
+        target = field.related_model
+        target_label = target._meta.label
+        if target_label not in scoped_labels:
+            # هدف خارج نطاق الشركة (مرجع عام): لا يُنقل.
+            continue
+        through = field.remote_field.through
+        source_name = field.m2m_field_name()
+        target_name = field.m2m_reverse_field_name()
+        pairs = list(
+            through._default_manager.using(using)
+            .filter(**{f"{source_name}__in": ids})
+            .values_list(source_name, target_name)
+        )
+        if not pairs:
+            continue
+        out[f"{model._meta.label}.{field.name}"] = {
+            "model": model._meta.label,
+            "field": field.name,
+            "target": target_label,
+            "rows": [{"left": left, "right": right} for left, right in pairs],
+        }
+    return out
+
+
 def collect_file_entries(company, rows_by_model):
     """كل ملف تابع للشركة، مع صفّه الأصلي (لربطه بعد الاسترجاع).
 
@@ -265,6 +313,7 @@ def export_company(company, out_path, *, actor=None, password=None):
     excluded_models = dict(company_graph.SKIP_MODELS)
     excluded_fields = {}
     table_meta = {}
+    m2m_meta = {}
     file_entries = []
     seen_files = set()
     table_rows = 0
@@ -314,6 +363,7 @@ def export_company(company, out_path, *, actor=None, password=None):
                     name = f"{DATA_DIR}/{label}.jsonl"
                     digest = hashlib.sha256()
                     rows = 0
+                    row_ids = []
                     file_fields = list(_file_fields(model))
                     with archive.open(name, "w") as sink:
                         for obj in queryset.iterator(chunk_size=2000):
@@ -322,6 +372,8 @@ def export_company(company, out_path, *, actor=None, password=None):
                             sink.write(line)
                             digest.update(line)
                             rows += 1
+                            if row.get("id") is not None:
+                                row_ids.append({"id": row.get("id")})
                             for field in file_fields:
                                 storage_name = row.get(field.attname) or ""
                                 if not storage_name or storage_name in seen_files:
@@ -338,8 +390,25 @@ def export_company(company, out_path, *, actor=None, password=None):
                                 )
                     table_meta[label] = {"file": name, "rows": rows, "sha256": digest.hexdigest()}
                     table_rows += rows
+                    # جداول الوصل (many-to-many) لا تظهر كجداول: تُصدَّر
+                    # روابط الصفوف نفسها، وإلا ضاعت المجموعات والأدوار.
+                    for key, entry in collect_m2m_entries(model, row_ids, set(scoped), using=snapshot_alias).items():
+                        payload = "".join(
+                            json.dumps(pair, ensure_ascii=False, sort_keys=True) + "\n" for pair in entry["rows"]
+                        ).encode("utf-8")
+                        m2m_name = f"{M2M_DIR}/{key}.jsonl"
+                        archive.writestr(m2m_name, payload)
+                        m2m_meta[key] = {
+                            "file": m2m_name,
+                            "rows": len(entry["rows"]),
+                            "sha256": hashlib.sha256(payload).hexdigest(),
+                            "model": entry["model"],
+                            "field": entry["field"],
+                            "target": entry["target"],
+                        }
                 totals = trial_balance(company, using=snapshot_alias)
             manifest["tables"] = table_meta
+            manifest["m2m"] = m2m_meta
             manifest["totals"] = totals
             for index, entry in enumerate(file_entries):
                 storage_name = entry["storage_name"]

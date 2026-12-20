@@ -576,7 +576,7 @@ def reverse_waybill_delivery(waybill_id, *, company, actor=None, reason, entry_d
     if custody is not None:
         raise ValueError(f"عهدة سائق #{custody.pk} خُصم منها {money(custody.amount_recovered)} — اعكس الخصم أولًا.")
 
-    reversal_date = entry_date or timezone.localdate()
+    reversal_date = entry_date or clock_today()
     reversed_ids = []
     # قيد مصروفات دفعناها عن صاحب العربية عند التسليم: قيد خزينة، وعكسه
     # يردّ الرصيد في المعاملة نفسها (انظر reverse_journal).
@@ -858,7 +858,7 @@ def create_invoice_from_waybills(
         if waybill.status not in (Waybill.Status.DELIVERED, Waybill.Status.SETTLED) or waybill.sales_invoice_id:
             raise ValueError(f"البوليصة {waybill.number} ليست مسلمة غير مفوترة.")
         # T-02: فاتورة بتاريخ قبل التسليم تُثبت إيرادًا قبل وقوع الخدمة.
-        resolved_invoice_date = invoice_date or timezone.localdate()
+        resolved_invoice_date = invoice_date or clock_today()
         if waybill.delivery_date is not None and resolved_invoice_date < waybill.delivery_date:
             raise ValueError(
                 f"تاريخ الفاتورة ({resolved_invoice_date}) يسبق تسليم البوليصة {waybill.number} "
@@ -2526,7 +2526,7 @@ def create_insurance_release_draft(
     if kind not in (InsuranceRelease.Kind.INSURANCE, InsuranceRelease.Kind.SAVINGS):
         raise ValueError("نوع الصرف يجب أن يكون تأمينًا أو ادخارًا.")
     release_date = assert_not_future(release_date, label="تاريخ صرف التأمين/الادخار")
-    _assert_release_date_allowed(owner, company, kind, release_date or timezone.localdate())
+    _assert_release_date_allowed(owner, company, kind, release_date or clock_today())
     assert_treasury_in_branch(treasury_account, branch)
     # RISK-013: نفس قفل صاحب العربية الموحّد — العمليات المتزامنة
     # تتسلسل والثانية ترى الرصيد بعد الأولى فيُرفض ما يتجاوز المتبقي.

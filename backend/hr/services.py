@@ -3380,7 +3380,7 @@ def insurance_wage_gap(employee, on_date=None):
     # HR-11: أجر الاشتراك يشمل البدلات المستمرة (سكن/انتقال) لا الأساسي
     # وحده. المقارنة بالأساسي وحده كانت تمرّر بدل سكن كاملًا خارج أجر
     # التأمين بلا أي تحذير، فيقل الاشتراك الشهري بفرق البدل.
-    on_date = on_date or timezone.localdate()
+    on_date = on_date or clock_today()
     allowances = continuous_allowances_for_date(employee, on_date)
     expected_wage = basic + allowances
     if insured_wage >= expected_wage:

@@ -606,8 +606,11 @@ def pre_close_check(
     # سنتها. البوليصة بلا تاريخ استلام تُنسب لسنة إنشائها.
     from logistics.models import InsuranceRelease, Waybill
 
+    # بند ٦٤: الفلتر بالشركة أولًا — بلا `company=company` يقرأ مانع إقفال شركةٍ
+    # بوالص شركة أخرى، فتُمنع شركة من الإقفال بسبب عمل لا يخصها.
     open_waybills = list(
-        Waybill.objects.filter(
+        Waybill.objects.filter(company=company)
+        .filter(
             Q(pickup_date__gte=start, pickup_date__lte=end)
             | Q(pickup_date__isnull=True, created_at__date__gte=start, created_at__date__lte=end)
         )

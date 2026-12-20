@@ -630,6 +630,66 @@ def preview_payroll_cycle(cycle_id, actor=None):
         return payload
 
 
+ANNUAL_SETTLEMENT_CYCLE_STATUSES = (
+    PayrollCycle.Status.APPROVED,
+    PayrollCycle.Status.POSTED,
+    PayrollCycle.Status.PAID,
+)
+
+
+def annual_settlement_year(cycle):
+    """السنة الميلادية التي تُسوَّى ضريبيًا في هذه الدورة، أو None.
+
+    الدورة التي **تحتوي ٣١/١٢** تسوّي تلك السنة. الشرط القديم كان
+    `period_end.month == 12`، فدورة ١٥/١٢–١٤/١ كانت تُفلت من التسوية
+    تمامًا: تُحسب ضريبة سنة كاملة على وعاء شهري مكافئ ولا تُصحَّح أبدًا،
+    وكذلك أي شركة دوراتها لا تنتهي في ديسمبر.
+
+    ولو مفيش دورة تغطي ٣١/١٢ (شركة بدأت في مارس مثلًا)، أول دورة في السنة
+    الجديدة تسوّي السنة اللي فاتت — بشرط ألا تكون هناك دورة أقدم في نفس
+    السنة، فالتسوية مرة واحدة في السنة.
+    """
+    for year in (cycle.period_start.year, cycle.period_end.year):
+        if cycle.period_start <= date(year, 12, 31) <= cycle.period_end:
+            return year
+    previous_year = cycle.period_start.year - 1
+    if (
+        PayrollCycle.objects.filter(
+            company_id=cycle.company_id,
+            period_start__gte=date(cycle.period_start.year, 1, 1),
+            period_start__lt=cycle.period_start,
+        )
+        .exclude(pk=cycle.pk)
+        .exists()
+    ):
+        return None
+    covered = (
+        PayrollCycle.objects.filter(
+            company_id=cycle.company_id,
+            period_start__lte=date(previous_year, 12, 31),
+            period_end__gte=date(previous_year, 12, 31),
+            status__in=ANNUAL_SETTLEMENT_CYCLE_STATUSES,
+        )
+        .exclude(pk=cycle.pk)
+        .exists()
+    )
+    if covered:
+        return None
+    # سنة مالهاش أي دورة = مفيش داتا تتسوّى؛ دورة أول تشغيل في يوليو ما
+    # تسوّيش سنة فاضية قبلها (التسوية للاستحقاق المتراكم لا للفراغ).
+    has_previous_activity = (
+        PayrollCycle.objects.filter(
+            company_id=cycle.company_id,
+            period_end__gte=date(previous_year, 1, 1),
+            period_end__lte=date(previous_year, 12, 31),
+            status__in=ANNUAL_SETTLEMENT_CYCLE_STATUSES,
+        )
+        .exclude(pk=cycle.pk)
+        .exists()
+    )
+    return previous_year if has_previous_activity else None
+
+
 @transaction.atomic
 def annual_tax_adjustment(
     cycle,
@@ -639,6 +699,7 @@ def annual_tax_adjustment(
     tax_config,
     current_bonus_taxable=None,
     current_bonus_tax=None,
+    year=None,
 ):
     """فرق التسوية الضريبية السنوية عن السنة **الميلادية** — None لو لا تسوية.
 
@@ -653,8 +714,11 @@ def annual_tax_adjustment(
     في خمس سنوات). ضريبة المكافأة تُحسب بالفرق السنوي داخل وعاء يشملها،
     فالتسوية يجب أن تقيس الوعاء نفسه.
     """
-    year_start = date(cycle.period_end.year, 1, 1)
-    year_end = date(cycle.period_end.year, 12, 31)
+    # السنة المسوّاة: سنة الدورة اللي تحتوي ٣١/١٢ (annual_settlement_year)،
+    # لا سنة period_end — دورة ١٥/١٢–١٤/١ تنتهي في السنة الجديدة.
+    year = int(year or cycle.period_end.year)
+    year_start = date(year, 1, 1)
+    year_end = date(year, 12, 31)
     if not tax_config:
         return None
     if (
@@ -695,11 +759,7 @@ def annual_tax_adjustment(
         amount = Decimal(str(line.amount or 0))
         snapshot = line.calculation_snapshot or {}
         carry_year = snapshot.get("carry_origin_year")
-        if (
-            line.code_snapshot == "TAX-SETTLE-CARRY"
-            and carry_year is not None
-            and str(carry_year) != str(cycle.period_end.year)
-        ):
+        if line.code_snapshot == "TAX-SETTLE-CARRY" and carry_year is not None and str(carry_year) != str(year):
             # رصيد تسوية سنة سابقة يُخصم في دورة لاحقة: ليس ضريبة مدفوعة عن
             # هذه السنة، وعدّه مدفوعًا كان يردّه في تسوية ديسمبر التالية.
             continue
@@ -1718,20 +1778,24 @@ def calculate_payroll_cycle(cycle_id, actor=None):
             for day in (employee.termination_date, employee.pension_date)
             if day and cycle.period_start <= day <= cycle.period_end
         ]
+        # HR-6: التسوية السنوية في الدورة اللي تحتوي ٣١/١٢ (أو أول دورة بعد
+        # نهاية السنة لما مفيش دورة تغطيها) — مش في دورة نهايتها شهر ١٢.
+        settlement_year = annual_settlement_year(cycle)
+        annual_due = settlement_year is not None
         # HR-6أ: غياب سطر الضريبة من ديسمبر كان يُسقط التسوية السنوية كلها
         # بصمت. من دفع ضريبة في دورة مرحّلة هذه السنة يُسوَّى على أوعية
         # السنة كلها وضريبة الشهر صفر — لا يُسوَّى من لم يدفع ضريبة قط.
         settle_without_tax_line = False
-        if tax_line is None and (cycle.period_end.month == 12 or service_end):
+        if tax_line is None and (annual_due or service_end):
             settle_without_tax_line = PayrollResultLine.objects.filter(
                 result__employee=employee,
                 result__cycle__company_id=cycle.company_id,
-                result__cycle__period_end__year=cycle.period_end.year,
+                result__cycle__period_end__year=settlement_year or cycle.period_end.year,
                 result__cycle__period_end__lt=cycle.period_end,
                 result__cycle__status__in=(PayrollCycle.Status.POSTED, PayrollCycle.Status.PAID),
                 code_snapshot="TAX",
             ).exists()
-        if (tax_line is not None and (cycle.period_end.month == 12 or service_end)) or settle_without_tax_line:
+        if (tax_line is not None and (annual_due or service_end)) or settle_without_tax_line:
             tax_config = (rule_configuration or {}).get("tax") or {}
             if tax_line is not None:
                 settlement_base = Decimal(str((tax_line[6] or {}).get("taxable_base") or 0))
@@ -1756,6 +1820,7 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                 tax_config,
                 cycle_bonus_taxable,
                 settlement_bonus_tax,
+                year=settlement_year or cycle.period_end.year,
             )
             if adjustment is not None:
                 is_deduction = adjustment > 0
@@ -1779,7 +1844,7 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                         calculation_snapshot={
                             "annual_settlement": True,
                             "carry_forward": str(carry_forward),
-                            "annual_year": cycle.period_end.year,
+                            "annual_year": settlement_year or cycle.period_end.year,
                             "taxable_base": str(settlement_base),
                             "annual_adjustment": str(adjustment),
                             "payable_account_id": settlement_account_id,

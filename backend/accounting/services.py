@@ -1869,6 +1869,7 @@ def reverse_journal(
     _cheque_bounce_reversal=False,
     on_closed_period: str = CLOSED_PERIOD_REJECT,
     closed_period_shift_reason: str = "",
+    allow_earlier_than_original: bool = False,
 ) -> JournalEntry:
     """عكس قيد مرحّل: قيد جديد معكوس + القيد الأصلي يصبح REVERSED.
 
@@ -1901,6 +1902,10 @@ def reverse_journal(
     في شهر آخر: عكس فاتورة أو دفعة أو شيك في شهر مقفول يُرحَّل في الشهر
     التالي بلا إشارة، فلا يتغيّر تقرير الشهر المقفول ويتلوّث تقرير الشهر
     الذي بعده.
+
+    allow_earlier_than_original: تاريخ عكس صريح يسبق تاريخ القيد الأصلي
+    مرفوض افتراضيًا — لا يُعكس قيد بتاريخ قبل وقوعه. يُمرَّر فقط في
+    مسار يعرف ما يفعل ويسمّيه (مثل إعادة فتح سنة تكتب تاريخًا أقدم).
     """
     # ترتيب الأقفال موحّد مع الإقفال وإعادة فتح السنة (سنة ← فترات ←
     # قيد): العكس كان يقفل القيد أولًا ثم يطلب قفل السنة في
@@ -1969,6 +1974,7 @@ def reverse_journal(
             _document_reversal=_document_reversal,
             on_closed_period=on_closed_period,
             closed_period_shift_reason=closed_period_shift_reason,
+            allow_earlier_than_original=allow_earlier_than_original,
         )
     if depth % 2 == 1 and cheque is not None and cheque.journal_entry_id != root_id:
         raise ValueError("لا يمكن إعادة أثر تحصيل شيك قديم بعد تحصيله مرة أخرى. صحّح التحصيل الحالي من سجل الشيكات.")
@@ -2068,6 +2074,16 @@ def reverse_journal(
         # مصدر «النهاردة» الواحد (core/clock): يحترم TEST_TODAY فتستطيع
         # سيناريوهات الاختبار التاريخية عكس قيودها داخل سنتها.
         reversal_date = max(clock_today(), entry.entry_date)
+    # تاريخ عكس صريح يسبق تاريخ القيد الأصلي: رفض افتراضي. عكس قيد بتاريخ
+    # قبل وقوعه يقلب ترتيب الأثر في الأستاذ (يظهر العكس قبل الأصل) ويُفسد
+    # رصيد الخزينة كما في ذلك التاريخ. المسار الذي يحتاجه فعلًا يمرّر
+    # allow_earlier_than_original ويسمّي سببه.
+    if reversal_date < entry.entry_date and not allow_earlier_than_original:
+        raise ValueError(
+            f"تاريخ العكس ({fmt_date_ar(reversal_date)}) يسبق تاريخ القيد الأصلي "
+            f"({fmt_date_ar(entry.entry_date)}) — لا يمكن ترحيل عكس قيد بتاريخ قبل وقوعه. "
+            "اختر تاريخًا مساويًا لتاريخ القيد أو لاحقًا."
+        )
     shifted_from = None
     shift_reason = ""
     # إقفال فترة تاريخ العكس: الافتراضي رفض صريح، لا نقل صامت. العكس بلا
@@ -2133,14 +2149,38 @@ def reverse_journal(
     # يُمتص في أكبر سطر ليبقى العكس قابلًا للترحيل وتُصفَّر المحصلة.
     rev_debit = sum((Decimal(str(l["debit"] or 0)) for l in reversed_lines), Decimal("0"))
     rev_credit = sum((Decimal(str(l["credit"] or 0)) for l in reversed_lines), Decimal("0"))
+    rounding_note = None
     if rev_debit != rev_credit:
         diff = rev_debit - rev_credit
-        if diff > 0:
-            target = max(reversed_lines, key=lambda l: Decimal(str(l["credit"] or 0)))
-            target["credit"] = Decimal(str(target["credit"] or 0)) + diff
-        else:
-            target = max(reversed_lines, key=lambda l: Decimal(str(l["debit"] or 0)))
-            target["debit"] = Decimal(str(target["debit"] or 0)) - diff
+        # الفرق فرق في العملة الأساسية. يُوضع في أكبر سطر على الجهة
+        # الناقصة، ويُفضَّل سطر بلا مبلغ عملة أجنبية: إضافة فرق أساسي
+        # إلى مبلغ بعملة أجنبية تكسر علاقة الأساسي بالأجنبي في السطر
+        # نفسه وتجعل العكس غير مطابق للأصل في العملتين. وأي امتصاص
+        # يُسجَّل في تفاصيل التدقيق بمبلغه وسطره — قيد غير متوازن
+        # يُعكس بامتصاص صامت كان يمرّ بلا أثر يُراجَع.
+        side = "credit" if diff > 0 else "debit"
+        opposite = "debit" if side == "credit" else "credit"
+        # السطر المرشح لا يحمل مبلغًا على الجهة المقابلة، وإلا صار مدينًا
+        # ودائنًا معًا ورفضه post_journal؛ ويُفضَّل ما لا يحمل مبلغ عملة
+        # أجنبية على الجهة المضاف إليها.
+        candidates = [
+            line
+            for line in reversed_lines
+            if Decimal(str(line[opposite] or 0)) == 0 and not line.get(f"{side}_fc")
+        ]
+        if not candidates:
+            candidates = [line for line in reversed_lines if Decimal(str(line[opposite] or 0)) == 0]
+        target = max(candidates or reversed_lines, key=lambda line: Decimal(str(line[side] or 0)))
+        before = Decimal(str(target[side] or 0))
+        target[side] = before + diff if side == "credit" else before - diff
+        rounding_note = {
+            "imbalance": str(diff),
+            "absorbed_side": side,
+            "absorbed_account": getattr(target["account"], "code", str(target["account"])),
+            "amount_before": str(before),
+            "amount_after": str(target[side]),
+            "line_had_foreign_currency": bool(target.get(f"{side}_fc")),
+        }
     new_entry = post_journal(
         company=entry.company,
         entry_date=reversal_date,
@@ -2412,7 +2452,11 @@ def reverse_journal(
         resource_type="journal_entry",
         object_id=entry.pk,
         label=entry.number,
-        details={"reversed_by": new_entry.number},
+        details=(
+            {"reversed_by": new_entry.number, "rounding_absorbed": rounding_note}
+            if rounding_note is not None
+            else {"reversed_by": new_entry.number}
+        ),
     )
     return new_entry
 

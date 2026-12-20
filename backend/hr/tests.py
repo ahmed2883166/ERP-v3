@@ -5,7 +5,7 @@ import datetime
 from decimal import Decimal
 
 from django.test import TestCase, override_settings
-from django.utils import timezone
+
 from rest_framework.test import APIClient
 
 from accounting.models import JournalEntry
@@ -68,7 +68,32 @@ def make_user(company, branch, username, role_name, roles):
 # بعد» يرفض أي حركة خزينة/سند في المستقبل، فالساعة الحقيقية اليوم تجعل
 # بيانات التستات نفسها مستقبلية. الربط بـmax يعني: لا تعود للخلف أبدًا
 # (فلا تنفجر القنبلة بعد 2027 كما كانت قبل 2027)، وتتبع اليوم بعده.
-HR_TEST_TODAY = max(timezone.localdate(), datetime.date(2027, 12, 31))
+# ساعة HR ثابتة لا تتحرك مع الوقت. الربط بـmax(اليوم، …) كان يجعل كل
+# تاريخ «مستقبلي» مكتوب بإيد يصبح ماضيًا بعد سنتين فتنقلب تستات الزيادات.
+HR_TEST_TODAY = datetime.date(2027, 12, 31)
+
+
+def future_month_start(months=1):
+    """أول شهر بعد HR_TEST_TODAY بـ`months` — مشتق من الثابت، لا مكتوب بإيد."""
+    year = HR_TEST_TODAY.year + (HR_TEST_TODAY.month - 1 + months) // 12
+    month = (HR_TEST_TODAY.month - 1 + months) % 12 + 1
+    return datetime.date(year, month, 1)
+
+
+def future_month_end(months=1):
+    """آخر يوم في الشهر المشتق من HR_TEST_TODAY."""
+    start = future_month_start(months)
+    year = start.year + (start.month == 12)
+    month = start.month % 12 + 1
+    return datetime.date(year, month, 1) - datetime.timedelta(days=1)
+
+
+# التواريخ المستقبلية المستخدمة في تستات HR — كلها مشتقة من الثابت.
+FUTURE_START = future_month_start(1)  # 2028-01-01
+FUTURE_END = future_month_end(1)  # 2028-01-31
+FUTURE_START_2 = future_month_start(2)  # 2028-02-01
+FUTURE_START_3 = future_month_start(3)  # 2028-03-01
+FUTURE_LATER = future_month_start(6)  # 2028-06-01
 
 
 @override_settings(TEST_TODAY=HR_TEST_TODAY)
@@ -215,7 +240,7 @@ class EmployeeApiTests(HrTestBase):
             f"/api/hr/employees/{employee.pk}/change_salary/",
             {
                 "new_salary": "35000",
-                "effective_date": "2028-06-01",
+                "effective_date": str(FUTURE_LATER),
                 "change_type": "raise",
                 "reason": "زيادة سنوية",
             },
@@ -228,7 +253,7 @@ class EmployeeApiTests(HrTestBase):
         # زيادة بسريان مستقبلي تبقى في السجل ولا تغيّر راتب البطاقة اليوم
         # (مراجعة 14/12): البطاقة تعكس الراتب الساري، والاحتساب يقرأ التاريخية.
         self.assertEqual(employee.basic_salary, Decimal("30000"))
-        self.assertEqual(salary_for_date(employee, datetime.date(2028, 6, 1)), Decimal("35000.00"))
+        self.assertEqual(salary_for_date(employee, FUTURE_LATER), Decimal("35000.00"))
 
     def test_sa_tax_component_rejected(self):
         company, branch, admin, roles = make_company(country="SA", currency="SAR", username="admin-sa")

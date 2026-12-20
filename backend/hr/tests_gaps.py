@@ -22,7 +22,7 @@ from hr.models import (
     SalaryIncreaseDecision,
 )
 from hr.services import disburse_loan, salary_for_date
-from hr.tests import HrTestBase
+from hr.tests import FUTURE_LATER, HrTestBase, future_month_end, future_month_start
 
 FEB_2027 = (datetime.date(2027, 2, 1), datetime.date(2027, 2, 28))
 
@@ -115,10 +115,10 @@ class SalaryIncreaseTests(HrTestBase):
         # السريان فبراير 2027 مستقبلي: الزيادة في السجل التاريخي وحده،
         # وبطاقة الموظف تبقى على الراتب الساري اليوم (مراجعة 15/12 — بند D4).
         self.assertEqual(emp.basic_salary, Decimal("30000.00"))
-        self.assertEqual(salary_for_date(emp, datetime.date(2028, 6, 1)), Decimal("33000.00"))
+        self.assertEqual(salary_for_date(emp, FUTURE_LATER), Decimal("33000.00"))
         self.assertEqual(other.basic_salary, Decimal("10000"))
         history = emp.salary_history.get()
-        self.assertEqual(history.effective_date, datetime.date(2028, 6, 1))
+        self.assertEqual(history.effective_date, FUTURE_LATER)
         self.assertEqual(history.previous_salary, Decimal("30000.00"))
         # لا يُطبَّق مرتين
         resp = self.client.post(f"/api/hr/salary-increase-decisions/{decision_id}/apply/", {}, format="json")
@@ -130,7 +130,7 @@ class SalaryIncreaseTests(HrTestBase):
         self.assertEqual(
             PayrollResult.objects.get(cycle_id=jan, employee=emp).basic_salary_snapshot, Decimal("30000.00")
         )
-        feb = self._cycle(period=(datetime.date(2028, 6, 1), datetime.date(2028, 6, 30)), payment="2028-07-05")
+        feb = self._cycle(period=(FUTURE_LATER, future_month_end(6)), payment=str(future_month_start(7)))
         self._run_cycle_to(feb, "calculated")
         self.assertEqual(
             PayrollResult.objects.get(cycle_id=feb, employee=emp).basic_salary_snapshot, Decimal("33000.00")
@@ -251,7 +251,7 @@ class BonusRunTests(HrTestBase):
             len([line for line in result.lines.all() if line.calculation_snapshot.get("method") == "bonus_run"]), 1
         )
         # دورة فبراير لا تسحبها مرة أخرى
-        feb = self._cycle(period=(datetime.date(2028, 6, 1), datetime.date(2028, 6, 30)), payment="2028-07-05")
+        feb = self._cycle(period=(FUTURE_LATER, future_month_end(6)), payment=str(future_month_start(7)))
         self._run_cycle_to(feb, "calculated")
         feb_result = PayrollResult.objects.get(cycle_id=feb, employee=emp)
         self.assertEqual(

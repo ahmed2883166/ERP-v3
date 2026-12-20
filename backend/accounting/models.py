@@ -87,6 +87,10 @@ class ChartOfAccount(models.Model):
         unique_together = [("company", "code")]
         ordering = ["company", "code"]
 
+    # تنبيه: الحارس هنا على `Model.delete()` وحده. `QuerySet.delete()`
+    # (filter(...).delete()) يتخطاه ولا ينادي هذه الدالة؛ الحماية تحته من
+    # قاعدة البيانات نفسها (BudgetLine.account = PROTECT يرمي ProtectedError).
+    # مسار جماعي يحتاج رسالة عربية يمرّ على هذه الدالة صفًا صفًا.
     def delete(self, *args, **kwargs):
         """منع حذف حساب له أثر محاسبي أو موازنة — في كل المسارات لا في الشاشة وحدها.
 

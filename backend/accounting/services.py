@@ -5,6 +5,7 @@
 """
 
 import calendar
+import logging
 from datetime import date, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 
@@ -17,6 +18,7 @@ from core.models import Branch, Company, Currency, FiscalYear, Period
 from audit.services import log_action
 from core.cache_utils import bump_company_cache_version
 from core.confirmations import budget_overrun_confirmed, negative_treasury_confirmed
+from core.posting_dates import assert_not_future
 from core.clock import today as clock_today
 from core.services import next_number
 from cost_centers.models import CostCenter
@@ -1852,6 +1854,8 @@ def document_owned_journal_screen(entry):
     return None
 
 
+logger = logging.getLogger(__name__)
+
 # ماذا يقع حين يقع تاريخ العكس داخل فترة مقفلة (reverse_journal).
 CLOSED_PERIOD_REJECT = "reject"
 CLOSED_PERIOD_NEXT_OPEN = "next_open"
@@ -2096,6 +2100,11 @@ def reverse_journal(
         # مصدر «النهاردة» الواحد (core/clock): يحترم TEST_TODAY فتستطيع
         # سيناريوهات الاختبار التاريخية عكس قيودها داخل سنتها.
         reversal_date = max(clock_today(), entry.entry_date)
+    # تاريخ العكس مستقبلًا مرفوض: كانت الشاشات لا تستطيع تمرير تاريخ أصلًا،
+    # وبعد فتح entry_date في الـendpoints صار بإمكان أي حامل صلاحية عكس أن
+    # يؤرّخ قيدًا في سنة لم تأت — وهو ما تمنعه كل مسارات الترحيل الأخرى عبر
+    # assert_not_future (core/posting_dates).
+    assert_not_future(entry_date, label="تاريخ العكس")
     # تاريخ عكس صريح يسبق تاريخ القيد الأصلي: رفض افتراضي. عكس قيد بتاريخ
     # قبل وقوعه يقلب ترتيب الأثر في الأستاذ (يظهر العكس قبل الأصل) ويُفسد
     # رصيد الخزينة كما في ذلك التاريخ. المسار الذي يحتاجه فعلًا يمرّر
@@ -2143,6 +2152,10 @@ def reverse_journal(
         # العكس أصله ولا يقع في فترة مقفلة. النقل يُكتب في وصف قيد العكس
         # بسببه، فيُقرأ في الدفتر لماذا وقع العكس في شهر غير شهر المستند.
         shifted_from = reversal_date
+        # الهدف يُحسب هنا مرة ثانية بعد الأقفال (كان حُسب قبلها ليدخل في
+        # قفل الصفوف). نافذة ضيقة: لو وقع إقفال بين الحسابين قد يختلف
+        # التاريخ عن المقفل — والتحقق النهائي في _check_period_open يرفض
+        # أي تاريخ مقفل، فلا يُرحَّل في فترة مقفلة بأي حال.
         reversal_date = first_open_entry_date(entry.company, max(reversal_date, entry.entry_date))
     _check_period_open(entry.company, reversal_date)
 
@@ -2277,13 +2290,62 @@ def reverse_journal(
         collection.reversal_journal = new_entry if applied else None
         collection.save(update_fields=["reversal_journal"])
         claim.collected_amount += -collection.amount if applied else collection.amount
-        if claim.collected_amount == 0:
-            claim.status = AssetInsuranceClaim.Status.APPROVED
-        elif claim.approved_amount is not None and claim.collected_amount >= claim.approved_amount:
-            claim.status = AssetInsuranceClaim.Status.COLLECTED
+        # الحالة لا تُشتق من مجموع المال: صفر ليس معناه «معتمدة»، ومطالبة
+        # مرفوضة أو مسوَّاة كانت تعود APPROVED بمجرد وصول المحصل للصفر.
+        # عكس التحصيل يستعيد الحالة المخزّنة قبل التحصيل؛ وإعادة تطبيق
+        # التحصيل تلتقط الحالة الحالية كلقطة جديدة ثم تصبح محصّلة.
+        if applied:
+            if claim.collected_amount <= 0:
+                # آخر تحصيل أُعيد: تعود المطالبة لحالتها قبل التحصيل بالحرف
+                # (معتمدة أو مسوَّاة أو مرفوضة)، لا «معتمدة» بحكم أن المبلغ صفر.
+                if claim.status_before_collection:
+                    claim.status = claim.status_before_collection
+                    claim.status_before_collection = ""
+                else:
+                    # بيانات قديمة بلا لقطة: لا تخمين — تُترك الحالة كما هي.
+                    logger.warning(
+                        "عكس تحصيل بلا status_before_collection — حالة المطالبة %s لم تُغيَّر", claim.pk
+                    )
+            elif claim.status_before_collection in (
+                AssetInsuranceClaim.Status.SETTLED_PARTIAL,
+                AssetInsuranceClaim.Status.SETTLED_FULL,
+            ):
+                # التحصيل ما زال قائمًا جزئيًا، لكن المستند **مسوَّى**:
+                # تُستعاد حالة التسوية بدل وصف التحصيل، فلا يمحو عكسُ تحصيلٍ
+                # أثرَ التسوية. المبلغ المحصل يوصف في التقارير.
+                claim.status = claim.status_before_collection
+            else:
+                # استثناء مقصود لقاعدة «لا حالة من مبلغ»: هنا المبلغ يصف
+                # **التحصيلات القائمة نفسها** (عُكس تحصيل من اثنين وما زال
+                # هناك تحصيل)، فالحالة تصف واقع التحصيل لا تستنتج حكمًا عن
+                # المطالبة. الحالة التي قبل التحصيل محفوظة في اللقطة ولا
+                # تُمسّ إلا عند صفر المحصل.
+                #
+                # وحالة التسوية (SETTLED_PARTIAL/SETTLED_FULL) مستثناة: التحصيل
+                # مسموح عليها صراحةً، وهي تصف **المستند** لا التحصيل، فكتابة
+                # «محصّلة جزئيًا» فوقها عند عكس تحصيل من اثنين تمحو أثر
+                # التسوية حتى يصل المحصل للصفر. تبقى كما هي، والمبلغ يوصف
+                # في التقارير.
+                claim.status = (
+                    AssetInsuranceClaim.Status.COLLECTED
+                    if claim.approved_amount is not None
+                    and claim.collected_amount >= claim.approved_amount
+                    else AssetInsuranceClaim.Status.PARTIALLY_COLLECTED
+                )
         else:
-            claim.status = AssetInsuranceClaim.Status.PARTIALLY_COLLECTED
-        claim.save(update_fields=["collected_amount", "status", "updated_at"])
+            # إعادة تطبيق تحصيل: اللقطة تُحفظ في **أول** تحصيل فقط، وإلا
+            # كتبت فوق نفسها عند كل إعادة (تحصيل أ ثم ب ثم عكس ب ثم عكس أ
+            # كان يرجع PARTIALLY بدل APPROVED).
+            if not claim.status_before_collection:
+                claim.status_before_collection = claim.status
+            claim.status = (
+                AssetInsuranceClaim.Status.COLLECTED
+                if claim.approved_amount is not None and claim.collected_amount >= claim.approved_amount
+                else AssetInsuranceClaim.Status.PARTIALLY_COLLECTED
+            )
+        claim.save(
+            update_fields=["collected_amount", "status", "status_before_collection", "updated_at"]
+        )
     entitlement_claim = root.asset_insurance_entitlements.first()
     if entitlement_claim is not None:
         claim = AssetInsuranceClaim.objects.select_for_update().get(pk=entitlement_claim.pk)

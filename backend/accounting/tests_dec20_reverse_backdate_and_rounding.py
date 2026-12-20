@@ -54,6 +54,12 @@ class BackdatedReversalTests(TestCase):
         self.entry.refresh_from_db()
         self.assertEqual(self.entry.status, JournalEntry.Status.POSTED)
 
+    def test_future_reversal_date_is_refused(self):
+        """بعد فتح entry_date في الشاشات: تاريخ مستقبلي مرفوض مثل بقية المستندات."""
+        with self.assertRaisesMessage(ValueError, "في المستقبل"):
+            reverse_journal(self.entry, created_by=self.user, entry_date=datetime.date(2026, 7, 1))
+        self.assertFalse(JournalEntry.objects.filter(reversal_of=self.entry).exists())
+
     def test_named_exception_allows_an_earlier_date(self):
         reversal = reverse_journal(
             self.entry,

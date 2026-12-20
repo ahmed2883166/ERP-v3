@@ -3260,6 +3260,10 @@ class CustomerAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
     refunds = CustomerAdvanceRefundSerializer(many=True, read_only=True)
     ledger_account_code = serializers.SerializerMethodField()
     ledger_account_name = serializers.SerializerMethodField()
+    # بند ٢٧: مفتاح عدم التكرار يُرسل ولا يُعرض في المخرجات.
+    idempotency_key = serializers.CharField(
+        required=False, allow_blank=True, allow_null=True, max_length=64, write_only=True
+    )
 
     class Meta:
         model = CustomerAdvance
@@ -3288,6 +3292,7 @@ class CustomerAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "service_months",
             "remaining_amount",
             "status",
+            "idempotency_key",
             "notes",
             "created_at",
             "recognitions",
@@ -3355,6 +3360,7 @@ class CustomerAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             # عقد الخدمة كان يُقبل في المسلسل ثم يُسقَط هنا: الدفعة تُحفظ
             # بلا عقدها فيتجاوز تخصيصها التلقائي حدود العقد (MH-008).
             contract=validated_data.get("contract"),
+            idempotency_key=validated_data.get("idempotency_key") or "",
         )
 
 

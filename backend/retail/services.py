@@ -8481,6 +8481,7 @@ def create_customer_advance(
     confirm_negative_treasury=None,
     ledger_account=None,
     contract=None,
+    idempotency_key="",
 ) -> CustomerAdvance:
     """دفعة مقدمة قبل الفاتورة: قبض خزينة مقابل التزام إيراد مقدم 2140.
 
@@ -8535,6 +8536,7 @@ def create_customer_advance(
         amount=amount,
         notes=notes,
         created_by=created_by,
+        idempotency_key=(idempotency_key or "").strip(),
     )
     log_action(
         user=created_by,

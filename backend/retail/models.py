@@ -2819,6 +2819,10 @@ class CustomerAdvance(NumberedDocumentMixin, models.Model):
     service_start_date = models.DateField("بداية مدة الخدمة", null=True, blank=True)
     service_months = models.PositiveSmallIntegerField("عدد شهور الخدمة", null=True, blank=True)
     status = models.CharField("الحالة", max_length=24, choices=Status.choices, default=Status.OPEN)
+    # بند ٢٧: مفتاح عدم التكرار. ضغطة مزدوجة أو إعادة محاولة بعد انقطاع
+    # كانت تنشئ سلفتين وحركتي خزينة لنفس القبض. المفتاح فريد داخل الشركة
+    # (ولا يُشترط: المستندات القديمة والإنشاء اليدوي بلا مفتاح).
+    idempotency_key = models.CharField("مفتاح عدم التكرار", max_length=64, blank=True, default="")
     notes = models.TextField("ملاحظات", blank=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, verbose_name="أنشأها"
@@ -2830,6 +2834,13 @@ class CustomerAdvance(NumberedDocumentMixin, models.Model):
         verbose_name_plural = "الدفعات المقدمة من العملاء"
         unique_together = [("company", "number")]
         ordering = ["-advance_date", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("company", "idempotency_key"),
+                condition=~models.Q(idempotency_key=""),
+                name="uq_customer_advance_idempotency_key",
+            )
+        ]
 
     def __str__(self):
         return f"{self.number} — {self.amount}"

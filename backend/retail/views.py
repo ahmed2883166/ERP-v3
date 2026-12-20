@@ -1,6 +1,6 @@
 from decimal import Decimal
 
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import Case, DecimalField, F, OuterRef, Prefetch, ProtectedError, Q, Subquery, Sum, When
 from rest_framework.exceptions import ValidationError as DRFValidationError
 from django.db.models.lookups import IsNull
@@ -2520,6 +2520,47 @@ class InventoryValuationAssessmentViewSet(CompanyScopedMixin, BranchScopedMixin,
         return Response(self.get_serializer(assessment).data)
 
 
+def _assert_same_advance_payload(existing, data):
+    """نفس مفتاح عدم التكرار لا يُقبل إلا بنفس البيانات (بند ٢٧).
+
+    إعادة الإرسال الحقيقية (ضغطتان، إعادة محاولة بعد انقطاع) تحمل نفس
+    الحقول فتُعيد السجل القائم. اختلاف أي حقل مرجعي أو مالي يعني طلبًا
+    آخر بالمفتاح نفسه، وإعادة السجل القديم تُسقط الطلب الجديد بصمت.
+    """
+    checks = (
+        ("customer", "العميل", True),
+        ("treasury_account", "حساب الخزينة", True),
+        ("ledger_account", "حساب الالتزام", True),
+        ("contract", "عقد الخدمة", True),
+        ("amount", "المبلغ", False),
+        ("notes", "الملاحظات", False),
+    )
+    changed = []
+    for field, label, is_fk in checks:
+        # الحقل غير المرسل يعني «الافتراضي» فلا يُقارن بقيمة محسوبة.
+        if field not in data:
+            continue
+        sent = data.get(field)
+        if is_fk:
+            sent = getattr(sent, "pk", None)
+            current = getattr(existing, f"{field}_id", None)
+        else:
+            current = getattr(existing, field, None)
+        if field == "notes":
+            sent = (sent or "").strip()
+            current = (current or "").strip()
+        if sent is None and current is None:
+            continue
+        if sent != current:
+            changed.append(label)
+    if changed:
+        raise DRFValidationError(
+            "المفتاح نفسه مستخدم ببيانات مختلفة ("
+            + "، ".join(changed)
+            + ") — طلبان مختلفان لا يحملان مفتاحًا واحدًا؛ صحّح المفتاح أو البيانات."
+        )
+
+
 class CustomerAdvanceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     """دفعات مقدمة من العملاء: إنشاء + اعتراف بالإيراد + عكس."""
 
@@ -2579,8 +2620,23 @@ class CustomerAdvanceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        company = self.get_company()
+        key = (serializer.validated_data.get("idempotency_key") or "").strip()
+        if key:
+            existing = CustomerAdvance.objects.filter(company=company, idempotency_key=key).first()
+            if existing is not None:
+                _assert_same_advance_payload(existing, serializer.validated_data)
+                return Response(self.get_serializer(existing).data, status=status.HTTP_200_OK)
         try:
             self.perform_create(serializer)
+        except IntegrityError:
+            # سباق: طلبان بنفس المفتاح في اللحظة نفسها — القيد الفريد يمنع
+            # الثاني فتُلغى حركته ومعاملته، ونُعيد السجل الذي نجح بدل 500.
+            existing = CustomerAdvance.objects.filter(company=company, idempotency_key=key).first() if key else None
+            if existing is None:
+                raise
+            _assert_same_advance_payload(existing, serializer.validated_data)
+            return Response(self.get_serializer(existing).data, status=status.HTTP_200_OK)
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         headers = self.get_success_headers(serializer.data)

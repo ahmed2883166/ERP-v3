@@ -6,6 +6,11 @@
 services:
   db:
     restart: unless-stopped
+    # صورة postgres الرسمية تشحن contrib، و`btree_gist` منه — وهو شرط
+    # هجرة hr.0027 (قيد منع تداخل فترات الخدمة). لو استبدلت الصورة بصورة
+    # بلا contrib، الهجرة تفشل برسالة عربية وتوقف التشغيل بدل ما تكمّل
+    # بقاعدة نص-مرحّلة. للتأكد: SELECT * FROM pg_available_extensions
+    # WHERE name = 'btree_gist';
     image: postgres:19-alpine
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-erp}
@@ -18,7 +23,17 @@ services:
       # مع `docker compose down` ثم `up` (قاعدة فاضية).
       - pgdata:/var/lib/postgresql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-erp}"]
+      # فحصان في اختبار واحد: جاهزية القاعدة **و** توفّر امتداد btree_gist
+      # (شرط هجرة hr.0027). الفحص الثاني يقيس ولا يفترض: لو الصورة بلا contrib
+      # أو المزوّد المُدار مش مسموح له بالامتداد، الحاوية تُعلَن unhealthy و
+      # الـbackend لا يبدأ (depends_on: service_healthy) — بدل ما يبدأ ويكسر
+      # الهجرة في منتصفها. للتشغيل اليدوي: psql -tAc "SELECT 1 FROM
+      # pg_available_extensions WHERE name = 'btree_gist'"
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${POSTGRES_USER:-erp} && psql -U ${POSTGRES_USER:-erp} -d ${POSTGRES_DB:-erp_v3} -tAc \"SELECT 1 FROM pg_available_extensions WHERE name = 'btree_gist'\" | grep -q 1",
+        ]
       interval: 5s
       timeout: 5s
       retries: 10

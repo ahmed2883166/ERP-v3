@@ -43,6 +43,7 @@ class ChequeReplacementTests(TestCase):
         return create_cheque(
             company=self.company,
             kind=Cheque.Kind.RECEIVED,
+            allocate_to_balance=True,
             cheque_number=number,
             bank_name="بنك مصر",
             amount=Decimal(amount),
@@ -66,6 +67,8 @@ class ChequeReplacementTests(TestCase):
                 "due_date": str(self.today + datetime.timedelta(days=30)),
                 "customer": self.customer.pk,
                 "treasury_account": self.bank.pk,
+                # بند ٢٢٧: الشيك الوارد يُعلن تصنيفه — هنا رصيد العميل.
+                "allocate_to_balance": True,
                 "replaces": old.pk,
             },
             format="json",

@@ -51,6 +51,7 @@ class ChequeBatch5Tests(TestCase):
         return create_cheque(
             company=self.company,
             kind=kind,
+            allocate_to_balance=True,
             cheque_number=number,
             bank_name=bank_name,
             amount=Decimal("300"),

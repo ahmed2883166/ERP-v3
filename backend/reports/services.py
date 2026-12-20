@@ -1451,66 +1451,6 @@ def _contracting_open_items(company, as_of_date, branch=None):
     return _contracting_open_items_with_credits(company, as_of_date, branch)[0]
 
 
-def _post_dated_received_settlements(company, as_of_date, branch=None):
-    """بند ٣٢: الشيك الوارد المؤجل المستلَم سدادٌ للعميل في الأعمار.
-
-    استلام الشيك يرحّل مدين أوراق قبض / دائن 1100 بقيد مباشر (بلا إيصال
-    عميل، حتى لا يدخل البنك)، فتظل الفاتورة مفتوحة في تقرير الأعمار بينما
-    1100 مسدَّد. هنا يُحسب الشيك سدادًا على فواتير العميل حتى تاريخ
-    التقرير: القيد فعّال حتى تاريخ عكسه (ارتداد/إلغاء) ثم يسقط.
-    """
-    from accounting.services import entry_active_as_of, journal_reversal_flips
-    from cheques.models import Cheque
-
-    cheques = list(
-        Cheque.objects.filter(
-            company=company,
-            kind=Cheque.Kind.RECEIVED,
-            post_dated_receipt_entry_id__isnull=False,
-            issue_date__lte=as_of_date,
-            **({"branch": branch} if branch is not None else {}),
-        ).select_related("post_dated_receipt_entry")
-        .prefetch_related("allocations")
-    )
-    if not cheques:
-        return []
-    flips = journal_reversal_flips([c.post_dated_receipt_entry_id for c in cheques])
-    rows = []
-    for cheque in cheques:
-        entry = cheque.post_dated_receipt_entry
-        if not entry_active_as_of(
-            cheque.post_dated_receipt_entry_id,
-            flips,
-            as_of_date,
-            entry_status=entry.status if entry is not None else None,
-        ):
-            continue
-        # خطة الشيك (ما عدّله المستخدم في شاشة التحصيل) تُحترم فاتورةً
-        # فاتورة؛ والباقي غير الموزَّع يُوزَّع FIFO كأي تحصيل.
-        plan = list(cheque.allocations.all().order_by("id"))
-        if plan:
-            covered = Decimal("0")
-            for row in plan:
-                rows.append(
-                    {"customer_id": cheque.customer_id, "amount": row.amount, "invoice_id": row.invoice_id}
-                )
-                covered += row.amount
-            remainder = cheque.amount - covered
-            if remainder > 0:
-                rows.append(
-                    {"customer_id": cheque.customer_id, "amount": remainder, "invoice_id": cheque.related_invoice_id}
-                )
-        else:
-            rows.append(
-                {
-                    "customer_id": cheque.customer_id,
-                    "amount": cheque.amount,
-                    "invoice_id": cheque.related_invoice_id,
-                }
-            )
-    return rows
-
-
 def ar_aging(company, as_of_date, branch=None) -> dict:
     """أعمار الذمم المدينة: تحصيلات ومرتجعات تُوزَّع على أقدم الفواتير أولًا (FIFO).
 
@@ -1667,13 +1607,9 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
     for deposit_row in _cartrade_deposit_credit_rows(company, as_of_date, branch=branch):
         _allocate(deposit_row["customer_id"], deposit_row["amount"], preferred_invoice_id=deposit_row["invoice_id"])
 
-    # بند ٣٢: شيك وارد مؤجل مستلَم = سداد على فواتير عميله (قيد 1100 قائم).
-    for settlement in _post_dated_received_settlements(company, as_of_date, branch=branch):
-        _allocate(
-            settlement["customer_id"],
-            settlement["amount"],
-            preferred_invoice_id=settlement["invoice_id"],
-        )
+    # بند ٣٢: سداد الشيك الوارد المؤجل يصل من مساعد القيمة الدفترية
+    # (`retail.services._carrying_prefetch`) — مصدر واحد للأعمار والكشف
+    # والمستحق، فلا يُخصم هنا مرة ثانية.
 
     def _bucket_for_age(age_days):
         """شريحة العمر — نفس حدود الشرائح أدناه، دالة واحدة للفواتير والافتتاحي."""
@@ -1827,6 +1763,25 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
     # يحمله، يُعرض رصيدًا دائنًا للعميل فيُطابق net_total صافي 1100.
     for cust_id, credit in contracting_credits.items():
         per_customer_advances[cust_id] = per_customer_advances.get(cust_id, Decimal("0")) + credit
+    # بند «زيادة الشيك الوارد المؤجل عن المديونية»: الباقي بعد كل فواتير
+    # العميل رصيد لصالحه (دفعة مقدمة) — يُعلن في advances ويُستهلك في أول
+    # فاتورة قادمة، بدل أن يختفي بينما 1100 دائن.
+    from retail.services import _customer_invoice_carrying_remaining
+
+    leftover_candidates = set(per_customer) | set(per_customer_advances) | set(carrying_prefetch["pool"])
+    for cust_id in leftover_candidates:
+        customer_row = Customer.objects.filter(company=company, pk=cust_id).first()
+        if customer_row is None:
+            continue
+        leftover = _customer_invoice_carrying_remaining(
+            company,
+            customer_row,
+            as_of_date=as_of_date,
+            branch=branch,
+            prefetched=carrying_prefetch,
+        ).get("_pool_leftover", Decimal("0"))
+        if leftover > 0:
+            per_customer_advances[cust_id] = per_customer_advances.get(cust_id, Decimal("0")) + leftover
     advances_total = sum(per_customer_advances.values(), Decimal("0"))
     for cust_id in per_customer_advances:
         if cust_id not in per_customer:
@@ -6479,6 +6434,35 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
             ),
             Decimal("0"),
         )
+        # بند ٣٢: الشيك الوارد المؤجل المستلَم سدادٌ على 1100 بلا إيصال —
+        # بلا سطره هنا يقول الكشف إن الفاتورة مفتوحة بينما الدفتر مسدَّد.
+        from retail.services import _post_dated_received_settlements
+
+        cheque_totals = {}
+        for settlement in _post_dated_received_settlements(
+            company, as_of_date=date_to, branch=branch
+        ):
+            if settlement["customer_id"] != partner.pk:
+                continue
+            key = settlement["cheque_id"]
+            row = cheque_totals.setdefault(
+                key, {"date": settlement["date"], "number": settlement["cheque_number"], "amount": Decimal("0")}
+            )
+            row["amount"] += settlement["amount"]
+        for row in cheque_totals.values():
+            if not (date_from <= row["date"] <= date_to):
+                continue
+            events.append(
+                (
+                    row["date"],
+                    3,
+                    "استلام شيك وارد مؤجل",
+                    row["number"],
+                    Decimal("0"),
+                    row["amount"],
+                    -row["amount"],
+                )
+            )
         for sett in claim_settlements:
             amount = _gl_amount(sett, "1100", "credit")
             if amount is None:

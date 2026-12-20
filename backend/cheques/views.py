@@ -210,6 +210,7 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
             created_by=request.user,
             replaces=data.get("replaces"),
             allocations=data.get("allocations") or None,
+            allocate_to_balance=bool(data.get("allocate_to_balance")),
         )
         return Response(ChequeSerializer(cheque).data, status=status.HTTP_201_CREATED)
 

@@ -152,6 +152,20 @@ class Cheque(models.Model):
         verbose_name="قيد استلام الشيك الوارد المؤجل",
         related_name="post_dated_received_cheques",
     )
+    # بند ٢٢٧: تصنيف تخصيص الشيك الوارد — فواتير محددة أم رصيد العميل
+    # المعلن. العمود يجعل النوع ظاهرًا في السجل بدل تخمينه من غياب الخطة:
+    # 1100 بلا تصنيف كان يترك الأعمار والدفتر يقولان رقمين مختلفين.
+    class AllocationMode(models.TextChoices):
+        INVOICES = "INVOICES", "فواتير محددة"
+        BALANCE = "BALANCE", "رصيد العميل"
+
+    allocation_mode = models.CharField(
+        "تصنيف التخصيص",
+        max_length=12,
+        choices=AllocationMode.choices,
+        blank=True,
+        default="",
+    )
     post_dated_interim_entry = models.ForeignKey(
         "accounting.JournalEntry",
         on_delete=models.PROTECT,

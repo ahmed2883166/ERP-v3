@@ -34,6 +34,7 @@ class ChequeSearchTests(TestCase):
         cls.ch1 = create_cheque(
             company=cls.company,
             kind=Cheque.Kind.RECEIVED,
+            allocate_to_balance=True,
             cheque_number="CH-101",
             bank_name="بنك مصر",
             amount=Decimal("1000"),
@@ -58,6 +59,7 @@ class ChequeSearchTests(TestCase):
         cls.ch3 = create_cheque(
             company=cls.company,
             kind=Cheque.Kind.RECEIVED,
+            allocate_to_balance=True,
             cheque_number="CH-303",
             bank_name="بنك مصر",
             amount=Decimal("3000"),

@@ -74,6 +74,8 @@ class ChequePayloadTests(TestCase):
             "treasury_account": self.bank.pk,
             "related_invoice_number": "",
             "notes": "",
+            # بند ٢٢٧: الشيك الوارد يُعلن تصنيفه — هنا رصيد العميل.
+            "allocate_to_balance": True,
         }
         body.update(overrides)
         return body

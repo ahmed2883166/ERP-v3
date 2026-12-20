@@ -114,6 +114,10 @@ export default function ChequesPage() {
   // خطة التوزيع: فاتورة ← مبلغ. الباقي غير الموزَّع يمشي على الحساب
   // (دفعة مقدمة) عند التحصيل — مش خطأ؛ المرفوض مجموع أكبر من الشيك.
   const [plan, setPlan] = useState<Record<number, number>>({});
+  // «الشيك على حساب العميل»: الشيك بلا خطة فواتير لازم يقول صراحةً أين
+  // يقع مبلغه، وإلا رفضه الخادم (cheques/services.py) بـ400.
+  // يُقفل تلقائيًا بمجرد إضافة سطر خطة — التوزيع هو الذي يحدد المصير.
+  const [allocateToBalance, setAllocateToBalance] = useState(true);
   const [invoiceQuery, setInvoiceQuery] = useState("");
   const [notes, setNotes] = useState("");
   // تحصيل/صرف مع تخصيص على فواتير (الحزمة ب): الشيك قيد التحصيل + مبالغ التخصيص.
@@ -283,9 +287,11 @@ export default function ChequesPage() {
         customer: kind === "RECEIVED" ? partnerId : null,
         supplier: kind === "ISSUED" ? partnerId : null,
         treasury_account: accountId,
-        // بلا توزيع لا يُرسل الحقل أصلًا: الشيك المربوط بفاتورة يستخدم
-        // تخصيصه الافتراضي، والشيك الحر يبقى على سلوك FIFO.
+        // الحقلان يُرسلان دائمًا وبشكل صريح: خطة فواتير ⇒ توزيع بلا رصيد،
+        // وبلا خطة ⇒ الشيك على حساب العميل (أو رصيد حر إن ألغى المستخدم
+        // الخانة). إغفال الحقل كان يجعل الشيك الحر 400 بلا سبب مفهوم.
         allocations: planRows.length > 0 ? planRows : undefined,
+        allocate_to_balance: planRows.length > 0 ? false : allocateToBalance,
         notes,
       });
       setNumber("");
@@ -293,6 +299,7 @@ export default function ChequesPage() {
       setAmount("");
       setPartnerId("");
       setPlan({});
+      setAllocateToBalance(true);
       setInvoiceQuery("");
       setNotes("");
       setMsg("سُجّل الشيك — بلا أي قيد محاسبي حتى تحصيله.");
@@ -527,6 +534,22 @@ export default function ChequesPage() {
             </select>
           </label>
           <div style={{ gridColumn: "1 / -1" }}>
+            <label style={{ display: "block", marginBottom: "0.35rem" }}>
+              <input
+                type="checkbox"
+                checked={planRows.length > 0 ? false : allocateToBalance}
+                disabled={planRows.length > 0}
+                onChange={(e) => setAllocateToBalance(e.target.checked)}
+              />{" "}
+              الشيك على حساب {kind === "RECEIVED" ? "العميل" : "المورّد"} (رصيد مفتوح)
+            </label>
+            <p className="muted" style={{ fontSize: "0.8rem", margin: "0 0 0.35rem" }}>
+              {planRows.length > 0
+                ? "موقوف: خطة الفواتير أدناه هي التي تحدد أين يقع المبلغ."
+                : allocateToBalance
+                  ? "المبلغ كله على حساب الطرف كدفعة مقدمة حتى التحصيل."
+                  : "المبلغ رصيد حر بلا ربط بحساب الطرف — يحتاج مراجعة المحاسب."}
+            </p>
             <div className="card-subtitle">توزيع الشيك على فواتير (اختياري)</div>
             <p className="muted" style={{ fontSize: "0.85rem", margin: "0.25rem 0" }}>
               اختر الفواتير التي يسددها هذا الشيك واكتب المبلغ أمام كل واحدة. المجموع لا يتجاوز مبلغ الشيك،

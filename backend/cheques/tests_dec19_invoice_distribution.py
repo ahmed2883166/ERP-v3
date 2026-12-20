@@ -128,6 +128,8 @@ class ChequeDistributionTests(TestCase):
         return create_cheque(
             company=self.company,
             kind=kind,
+            # بند ٢٢٧: الشيك الوارد بلا خطة يُعلن تخصيصه لرصيد العميل.
+            allocate_to_balance=kind == Cheque.Kind.RECEIVED,
             cheque_number=number,
             bank_name="بنك التوزيع",
             amount=Decimal(amount),
@@ -278,6 +280,7 @@ class ChequeDistributionTests(TestCase):
         cheque = create_cheque(
             company=self.company,
             kind=Cheque.Kind.RECEIVED,
+            allocate_to_balance=True,
             cheque_number="PLAN-10",
             bank_name="بنك التوزيع",
             amount=Decimal("100"),

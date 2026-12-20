@@ -107,6 +107,7 @@ class ChequeLinkedInvoiceTests(TestCase):
         cheque = create_cheque(
             company=self.company,
             kind=Cheque.Kind.RECEIVED,
+            allocate_to_balance=True,
             cheque_number="900001",
             bank_name="بنك",
             amount=Decimal("1000"),
@@ -163,6 +164,7 @@ class ChequeLinkedInvoiceTests(TestCase):
         cheque = create_cheque(
             company=self.company,
             kind=Cheque.Kind.RECEIVED,
+            allocate_to_balance=True,
             cheque_number="900003",
             bank_name="بنك",
             amount=Decimal("1000"),

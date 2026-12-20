@@ -793,7 +793,9 @@ def write_off_damaged_vehicle(vehicle, *, reason, write_off_date=None, user=None
 
     if not StockCostLayer.objects.filter(serial=serial, quantity__gt=0).exists():
         raise ValueError(
-            "سيريال العربية بلا طبقة تكلفة موسومة — الشطب كان هياخد تكلفة طبقة عربية أخرى. صحّح طبقة السيريال أولًا."
+            "سيريال العربية بلا طبقة تكلفة موسومة — الشطب كان هياخد تكلفة طبقة عربية أخرى. "
+            "لو العربية مستلمة قبل ربط الطبقات بالسيريال شغّل الأمر: "
+            "python manage.py backfill_vehicle_cost_layers — يربط طبقة كل عربية بسيريالها، ثم أعد المحاولة."
         )
     value, breakdown = consume_stock_detail(
         company=v.company,
@@ -883,6 +885,128 @@ def _to_company_currency(invoice, amount):
     if invoice.currency_id is None or invoice.currency_id == invoice.company.currency_id:
         return money(amount)
     return money(Decimal(str(amount)) * posted_invoice_exchange_rate(invoice))
+
+
+@transaction.atomic
+def backfill_vehicle_cost_layers(*, company=None, dry_run=False):
+    """ربط طبقات تكلفة العربيات المستلمة قبل CAR-1 بسيريالاتها — لمرة واحدة.
+
+    هجرة 0060 أضافت العمود `StockCostLayer.serial` فقط: كل عربية استُلمت
+    قبل الإصلاح طبقتها بلا سيريال، فصرفها يمشي FIFO على مستوى الصنف (الموديل)
+    وتتحمّل تكلفة عربية أخرى — نفس عيب CAR-1 على البيانات القائمة، والأرقام
+    التاريخية تفضل غلطًا حتى لو الكود الجديد سليم.
+
+    المطابقة بدليل المستند لا بالتخمين: الطبقة تُنسب لبند فاتورة الشراء الذي
+    أنشأها (`source_type="purchase_invoice_line"` و`source_id` = رقم البند)،
+    والعربية تُنسب لبندها (`Vehicle.purchase_invoice_line`). البند الواحد كل
+    وحداته بنفس تكلفة الوحدة، فترتيب الوحدات على السيريالات لا يغيّر أي رقم.
+
+    التقسيم نفسه يتم بدالة الاستلام `bind_received_layers_to_serials` — لا
+    نسخة ثانية من المنطق ([[erp-v3-work]]: لا تكرار).
+
+    ما لا يُطابق لا يُخمَّن: يُرجع في `unmatched` بالسبب ليُراجع بالعين.
+    آمن عند إعادة التشغيل: العربية المربوطة تُعدّ `already` ولا تُمسّ.
+    """
+    from retail.costing import bind_received_layers_to_serials
+    from retail.models import ProductSerial, StockCostLayer
+
+    def row(vehicle, reason=None):
+        return {
+            "vehicle_id": vehicle.pk,
+            "chassis_number": vehicle.chassis_number,
+            "company_id": vehicle.company_id,
+            "branch_id": vehicle.branch_id,
+            "purchase_invoice_line_id": vehicle.purchase_invoice_line_id,
+            "reason": reason,
+        }
+
+    qs = Vehicle.objects.select_related("company", "branch", "product", "purchase_invoice_line__invoice")
+    if company is not None:
+        qs = qs.filter(company=company)
+    result = {
+        "dry_run": bool(dry_run),
+        "bound": [],
+        "already": [],
+        "no_purchase": [],
+        "not_in_stock": [],
+        "unmatched": [],
+    }
+    groups = {}
+    for v in qs.order_by("company_id", "purchase_invoice_line_id", "id"):
+        line = v.purchase_invoice_line if v.purchase_invoice_line_id else None
+        if line is None or line.invoice.status != "POSTED":
+            # عربية لم تُستلم بفاتورة شراء مرحّلة: لا طبقة لها أصلًا، فلا شيء يُربط.
+            result["no_purchase"].append(row(v, "بلا شراء مرحّل — لا طبقة تكلفة لها"))
+            continue
+        serial = ProductSerial.objects.filter(
+            company_id=v.company_id,
+            branch_id=v.branch_id,
+            product_id=v.product_id,
+            serial_number=v.chassis_number,
+        ).first()
+        if serial is None:
+            result["unmatched"].append(row(v, "سيريال العربية غير موجود في المخزون"))
+            continue
+        if StockCostLayer.objects.filter(serial=serial, quantity__gt=0).exists():
+            result["already"].append(row(v, "الطبقة مربوطة بسيريالها بالفعل"))
+            continue
+        if serial.status != ProductSerial.Status.AVAILABLE:
+            # خرجت من المخزون (مباعة/مرتجعة/تالفة): طبقتها استُهلكت أو شُطبت،
+            # ولا يُعاد ربط طبقة عربية أخرى بها.
+            result["not_in_stock"].append(row(v, f"السيريال حالته «{serial.get_status_display()}» — خارج المخزون"))
+            continue
+        groups.setdefault((v.purchase_invoice_line_id, v.product_id, v.branch_id), []).append((v, serial))
+
+    for (line_id, product_id, branch_id), items in groups.items():
+        layers = list(
+            StockCostLayer.objects.select_for_update().filter(
+                source_type="purchase_invoice_line",
+                source_id=str(line_id),
+                product_id=product_id,
+                branch_id=branch_id,
+                quantity__gt=0,
+            )
+        )
+        if not layers:
+            for v, _serial in items:
+                result["unmatched"].append(row(v, "لا طبقة استلام على بند الشراء — راجع استلامها"))
+            continue
+        if any(layer.serial_id for layer in layers):
+            # بند مختلط: بعض طبقاته مربوطة. إعادة التقسيم كانت ستفكّ ربطها،
+            # فلا تُلمس — تُعرض للمراجعة.
+            for v, _serial in items:
+                result["unmatched"].append(row(v, "طبقات البند مربوطة جزئيًا — راجعها بالعين"))
+            continue
+        total_quantity = sum((layer.quantity for layer in layers), Decimal("0"))
+        if total_quantity != Decimal(len(items)):
+            for v, _serial in items:
+                result["unmatched"].append(
+                    row(
+                        v,
+                        f"كمية طبقات البند {total_quantity} لا تساوي عدد العربيات غير المربوطة {len(items)}",
+                    )
+                )
+            continue
+        if dry_run:
+            for v, _serial in items:
+                result["bound"].append(row(v, "سيُربط (تجربة بلا كتابة)"))
+            continue
+        bound_count = bind_received_layers_to_serials(
+            company=items[0][0].company,
+            branch=items[0][0].branch,
+            product=items[0][0].product,
+            serial_numbers=[v.chassis_number for v, _serial in items],
+            source_type="purchase_invoice_line",
+            source_id=str(line_id),
+            warehouse=layers[0].warehouse,
+        )
+        if bound_count:
+            for v, _serial in items:
+                result["bound"].append(row(v, "رُبطت طبقتها بسيريالها"))
+        else:
+            for v, _serial in items:
+                result["unmatched"].append(row(v, "تعذّر ربط الطبقات — راجعها بالعين"))
+    return result
 
 
 def vehicle_profitability(company, branch=None, date_from=None, date_to=None):

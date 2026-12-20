@@ -911,6 +911,17 @@ def _customer_invoice_carrying_remaining(
     from logistics.services import claim_discounts_by_invoice
 
     discounts = claim_discounts_by_invoice(company, [i.pk for i in posted], as_of_date=as_of_date, branch=branch)
+    # بند ٣٢: نفس مصدر سداد الشيك المؤجل — مسار عميل واحد.
+    pool_holder = {customer.pk: pool}
+    _apply_post_dated_settlements(
+        company,
+        as_of_date=as_of_date,
+        branch=branch,
+        posted_for=lambda customer_id: posted,
+        stored=stored,
+        pool=pool_holder,
+    )
+    pool = pool_holder[customer.pk]
     return _carrying_from_parts(
         company,
         customer,
@@ -924,6 +935,99 @@ def _customer_invoice_carrying_remaining(
         refund_leftover=refund_leftover,
         discounts=discounts,
     )
+
+
+def _post_dated_received_settlements(company, as_of_date=None, branch=None):
+    """بند ٣٢: الشيك الوارد المؤجل المستلَم سدادٌ للعميل.
+
+    استلام الشيك يرحّل مدين أوراق قبض / دائن 1100 بقيد مباشر (بلا إيصال
+    عميل حتى لا يدخل البنك)، فتبقى الفاتورة مفتوحة في التقارير بينما 1100
+    مسدَّد. هنا يُترجم الشيك إلى سطور سداد: خطة الشيك (ما عدّله المستخدم)
+    فاتورةً فاتورة، والباقي غير الموزَّع يُحسب نقدًا محصَّلًا فيُوزَّع FIFO
+    كأي تحصيل. مصدر واحد للأعمار و`customer_outstanding` وكشف العميل.
+    """
+    from accounting.services import entry_active_as_of, journal_reversal_flips
+    from cheques.models import Cheque
+
+    cheques = list(
+        Cheque.objects.filter(
+            company=company,
+            kind=Cheque.Kind.RECEIVED,
+            post_dated_receipt_entry_id__isnull=False,
+            issue_date__lte=as_of_date if as_of_date is not None else datetime.date.max,
+            **({"branch": branch} if branch is not None else {}),
+        )
+        .select_related("post_dated_receipt_entry")
+        .prefetch_related("allocations")
+    )
+    if not cheques:
+        return []
+    flips = journal_reversal_flips([c.post_dated_receipt_entry_id for c in cheques])
+    rows = []
+    for cheque in cheques:
+        entry = cheque.post_dated_receipt_entry
+        # بلا تاريخ (customer_outstanding) يُفحص القيد حتى اليوم — تخطّي
+        # الفحص كان يعدّ قيد استلام عُكس يدويًا سدادًا، فيتفرّق المستحق عن
+        # الكشف والأعمار في نفس الحالة التي يقفلها هذا المسار.
+        if not entry_active_as_of(
+            cheque.post_dated_receipt_entry_id,
+            flips,
+            as_of_date if as_of_date is not None else clock_today(),
+            entry_status=entry.status if entry is not None else None,
+        ):
+            continue
+        plan = list(cheque.allocations.all().order_by("id"))
+        covered = Decimal("0")
+        for row in plan:
+            rows.append(
+                {
+                    "customer_id": cheque.customer_id,
+                    "amount": row.amount,
+                    "invoice_id": row.invoice_id,
+                    "cheque_id": cheque.pk,
+                    "cheque_number": cheque.cheque_number,
+                    "date": cheque.issue_date,
+                }
+            )
+            covered += row.amount
+        remainder = cheque.amount - covered
+        if remainder > 0:
+            rows.append(
+                {
+                    "customer_id": cheque.customer_id,
+                    "amount": remainder,
+                    "invoice_id": cheque.related_invoice_id,
+                    "cheque_id": cheque.pk,
+                    "cheque_number": cheque.cheque_number,
+                    "date": cheque.issue_date,
+                }
+            )
+    return rows
+
+
+def _apply_post_dated_settlements(company, *, as_of_date, branch, posted_for, stored, pool):
+    """يُسقط سداد الشيكات المؤجلة على فواتير العميل — منطق واحد لمسارين.
+
+    خطة الشيك فاتورةً فاتورة أولًا، والباقي غير الموزَّع (أو فاتورة خارج
+    المتبقي) يُحسب نقدًا محصَّلًا فيُوزَّع FIFO في `_carrying_from_parts`.
+    """
+    for settlement in _post_dated_received_settlements(company, as_of_date=as_of_date, branch=branch):
+        customer_id = settlement["customer_id"]
+        invoice_id = settlement["invoice_id"]
+        invoices = {inv.pk: inv for inv in posted_for(customer_id)}
+        invoice = invoices.get(invoice_id) if invoice_id else None
+        if invoice is None:
+            pool[customer_id] += settlement["amount"]
+            continue
+        # الخطة لا تُسدد فوق مستحق الفاتورة: الزيادة تعود نقدًا محصَّلًا
+        # فيُوزَّع FIFO على بقية فواتير العميل بدل أن تضيع.
+        owed = invoice.total - (invoice.wht_amount or Decimal("0"))
+        already = stored.get(invoice_id, Decimal("0"))
+        take = min(settlement["amount"], max(owed - already, Decimal("0")))
+        if take > 0:
+            stored[invoice_id] = already + take
+        if settlement["amount"] - take > 0:
+            pool[customer_id] += settlement["amount"] - take
 
 
 def _carrying_prefetch(company, as_of_date=None, branch=None):
@@ -1124,6 +1228,16 @@ def _carrying_prefetch(company, as_of_date=None, branch=None):
         pool[receipt.customer_id] += cash - settled
         refund_leftover[receipt.customer_id] += max(Decimal("0"), refund - receipt_total)
 
+    # بند ٣٢: الشيك الوارد المؤجل المستلَم سداد — مصدره واحد للجميع.
+    _apply_post_dated_settlements(
+        company,
+        as_of_date=as_of_date,
+        branch=branch,
+        posted_for=lambda customer_id: posted.get(customer_id, []),
+        stored=stored,
+        pool=pool,
+    )
+
     return {
         "posted": posted,
         "returns": returns,
@@ -1236,6 +1350,9 @@ def _carrying_from_parts(
     # استرداد نقدي أكبر مما سدده إيصاله (بلا فواتير مفتوحة تكفي):
     # رصيد مدين للعميل بلا فاتورة — يبقى مستحقًا ولا يُسقط.
     result["_refund_leftover"] = refund_leftover
+    # نقد محصَّل لم تجد له فاتورة: رصيد لصالح العميل (دفعة مقدمة) — يُعلن
+    # بدل أن يضيع، ويُستهلك تلقائيًا في أول فاتورة قادمة.
+    result["_pool_leftover"] = max(pool, Decimal("0")).quantize(CENT, rounding=ROUND_HALF_UP)
     return result
 
 
@@ -1267,9 +1384,17 @@ def customer_outstanding(company, customer) -> Decimal:
     carrying = _customer_invoice_carrying_remaining(company, customer)
     opening_consumed = carrying.pop("_opening_consumed", Decimal("0"))
     refund_leftover = carrying.pop("_refund_leftover", Decimal("0"))
+    # بند «زيادة الشيك عن المديونية»: الباقي بعد كل الفواتير رصيد لصالح
+    # العميل — يُخصم فيظهر المستحق دائنًا كما في ١١٠٠، لا صفرًا.
+    pool_leftover = carrying.pop("_pool_leftover", Decimal("0"))
     remaining = sum((rem for _owed, rem, _orig in carrying.values()), Decimal("0"))
     return (
-        (customer.opening_balance or Decimal("0")) - opening_consumed + remaining - unlinked_returns + refund_leftover
+        (customer.opening_balance or Decimal("0"))
+        - opening_consumed
+        + remaining
+        - unlinked_returns
+        + refund_leftover
+        - pool_leftover
     ).quantize(CENT, rounding=ROUND_HALF_UP)
 
 

@@ -141,7 +141,15 @@ class DuplicateReturnLinesTests(TestCase):
             sales_invoice=invoice,
             return_date=self.today,
         )
-        ret.lines.create(product=self.product, quantity=Decimal("2"), unit_price=Decimal("400"), tax_rate=Decimal("0"))
+        # تكلفة صريحة: المرتجع غير المرتبط بسطر فاتورة لا يخمّن التكلفة
+        # الحالية — التست يختبر سقف الكمية لا التكلفة.
+        ret.lines.create(
+            product=self.product,
+            quantity=Decimal("2"),
+            unit_price=Decimal("400"),
+            tax_rate=Decimal("0"),
+            unit_cost=Decimal("400"),
+        )
         post_sales_return(ret, created_by=self.user)
         ret.refresh_from_db()
         self.assertEqual(ret.status, SalesReturn.Status.POSTED)

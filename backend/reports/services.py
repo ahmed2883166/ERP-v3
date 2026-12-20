@@ -3197,6 +3197,23 @@ def _cmp(current, prior):
     }
 
 
+def _change_pct_note(comparison):
+    """ملاحظة على مستوى المقارنة: أي بند بلا نسبة تغير ولماذا.
+
+    خانة النسبة الفارغة تُقرأ «مفيش تغير» أو «بيانات ناقصة» — والحقيقة أن
+    أساس المقارنة صفر أو سالب، فالنسبة عليه بلا معنى والفرق وحده هو المعنى.
+    الملاحظة تذكر البنود وأساسها، ولا تظهر إن كانت كل النسب محسوبة.
+    """
+    suppressed = [
+        f"{key} (الأساس {row['prior']})"
+        for key, row in comparison.items()
+        if row.get("change_pct") is None and Decimal(row["prior"]) <= ZERO
+    ]
+    if not suppressed:
+        return None
+    return "بنود بلا نسبة تغير لأن أساسها صفر أو سالب — الفرق معروض، والنسبة عليه بلا معنى: " + "، ".join(suppressed)
+
+
 def _balance_map(company, date_from=None, date_to=None, branch=None):
     """رصيد موقَّع لكل حساب (موجب دائمًا في اتجاه طبيعة الحساب):
     الأصول/المصروفات = مدين − دائن، الخصوم/حقوق الملكية/الإيرادات = دائن − مدين."""
@@ -3279,6 +3296,7 @@ def income_statement_comparison(company, date_from, date_to, compare_year, branc
         "other_expenses",
         "net_income",
     )
+    comparison = {k: _cmp(current[k], prior[k]) for k in keys}
     return {
         "company": company.id,
         "date_from": str(date_from),
@@ -3288,7 +3306,8 @@ def income_statement_comparison(company, date_from, date_to, compare_year, branc
         "prior_date_to": str(prior_to),
         "current": current,
         "prior": prior,
-        "comparison": {k: _cmp(current[k], prior[k]) for k in keys},
+        "comparison": comparison,
+        "change_pct_note_ar": _change_pct_note(comparison),
     }
 
 
@@ -3298,6 +3317,7 @@ def balance_sheet_comparison(company, as_of_date, compare_year, branch=None):
     current = balance_sheet(company, as_of_date, branch=branch)
     prior = balance_sheet(company, prior_as_of, branch=branch)
     keys = ("assets", "liabilities", "equity", "net_income", "total_equity", "difference")
+    comparison = {k: _cmp(current[k], prior[k]) for k in keys}
     return {
         "company": company.id,
         "as_of": str(as_of_date),
@@ -3305,7 +3325,8 @@ def balance_sheet_comparison(company, as_of_date, compare_year, branch=None):
         "prior_as_of": str(prior_as_of),
         "current": current,
         "prior": prior,
-        "comparison": {k: _cmp(current[k], prior[k]) for k in keys},
+        "comparison": comparison,
+        "change_pct_note_ar": _change_pct_note(comparison),
     }
 
 
@@ -3692,6 +3713,7 @@ def cash_flow_comparison(company, date_from, date_to, compare_year, branch=None)
         "current": current,
         "prior": prior,
         "comparison": comparison,
+        "change_pct_note_ar": _change_pct_note(comparison),
     }
 
 

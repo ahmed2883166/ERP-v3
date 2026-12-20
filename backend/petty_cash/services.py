@@ -408,6 +408,22 @@ def add_expense(
         raise ValidationError(
             f"المصروف ({amount}) يتجاوز رصيد الصندوق في {expense_date} ({balance}) — أعد تعبئة الصندوق أولًا."
         )
+    # مصروف بتاريخ قبل آخر جرد أو آخر تسوية: الجرد سجّل فرقًا محسوبًا
+    # على رصيد لحظة الجرد، وإدخال مصروف قبله يغيّر ذلك الرصيد بأثر
+    # رجعي فيصير الفرق المسجَّل بلا أساس و«المتوقع» في الجرد لا يطابق
+    # الدفاتر. نفس قاعدة الجرد والتسوية: الحركة تُسجَّل بتسلسل تاريخي.
+    last_count = locked.counts.order_by("-count_date", "-pk").first()
+    if last_count is not None and expense_date < last_count.count_date:
+        raise ValidationError(
+            f"تاريخ المصروف ({expense_date}) أقدم من آخر جرد للصندوق ({last_count.count_date}) — "
+            "سجّله بتاريخ الجرد أو بعده حتى لا يتغيّر رصيد جُرد بالفعل."
+        )
+    last_settlement = locked.settlements.order_by("-settlement_date", "-pk").first()
+    if last_settlement is not None and expense_date < last_settlement.settlement_date:
+        raise ValidationError(
+            f"تاريخ المصروف ({expense_date}) أقدم من آخر تسوية للصندوق ({last_settlement.settlement_date}) — "
+            "سجّله بتاريخ التسوية أو بعده."
+        )
     # مصروف مؤرخ قبل جرد/تسوية لاحقة يمرّ من فحص تاريخه (الرصيد حينها
     # كافٍ) لكنه يجعل رصيد الصندوق الحالي سالبًا: عجز الجرد اللاحق
     # سُجّل بالفعل على النقد، فيُخصم المصروف مرة أخرى. الرصيد الحالي
@@ -485,9 +501,7 @@ def reverse_expense(expense_id, *, actor=None, branch=None) -> PettyCashExpense:
         status=PettyCashSettlement.Status.POSTED,
         settlement_date__gte=expense.expense_date,
     ).exists():
-        raise ValidationError(
-            "الصندوق اتجدد بعد المصروف — اعكس التجديد الأول أو سجّل قيد تصحيح."
-        )
+        raise ValidationError("الصندوق اتجدد بعد المصروف — اعكس التجديد الأول أو سجّل قيد تصحيح.")
     if expense.status != PettyCashExpense.Status.POSTED:
         raise ValidationError("هذا المصروف معكوس بالفعل.")
     if expense.journal is None or expense.journal.status != JournalEntry.Status.POSTED:

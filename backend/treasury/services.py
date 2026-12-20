@@ -987,9 +987,7 @@ def post_existing_treasury_transfer(transfer, *, created_by=None, confirm_negati
 def _execute_treasury_transfer(transfer, *, confirm_negative_treasury=None, created_by=None) -> TreasuryTransfer:
     company = transfer.company
     amount = transfer.amount
-    transfer_date = assert_not_future(
-        transfer.transfer_date, label="تاريخ تحويل الخزينة", today=clock_today()
-    )
+    transfer_date = assert_not_future(transfer.transfer_date, label="تاريخ تحويل الخزينة", today=clock_today())
     description = transfer.description
     # بوابة الاعتماد قبل أي قيد أو تحريك رصيد: طلب مفتوح/مرفوض
     # بلا اعتماد يغطي المبلغ يحظر الترحيل (بلا طلب = لا بوابة،

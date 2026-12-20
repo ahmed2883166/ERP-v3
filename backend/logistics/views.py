@@ -1045,6 +1045,7 @@ class InsuranceReleaseViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mo
                 treasury_account=treasury,
                 notes=data.get("notes") or "",
                 actor=request.user,
+                kind=data.get("kind") or "INSURANCE",
             )
             return Response(self.get_serializer(draft).data, status=status.HTTP_201_CREATED)
         release = release_insurance(
@@ -1056,6 +1057,7 @@ class InsuranceReleaseViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mo
             treasury_account=treasury,
             notes=data.get("notes") or "",
             actor=request.user,
+            kind=data.get("kind") or "INSURANCE",
         )
         return Response(self.get_serializer(release).data, status=status.HTTP_201_CREATED)
 

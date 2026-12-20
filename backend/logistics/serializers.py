@@ -638,6 +638,7 @@ class OwnerAgreementSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
             "withholding_fixed",
             "release_month",
             "release_day",
+            "enforce_release_date",
             "notes",
             "is_active",
             "insurance_balance",
@@ -1714,6 +1715,8 @@ class InsuranceReleaseCreateSerializer(CompanyScopedRelatedFieldsMixin, serializ
     # يقرأه قبل التحقق فلا يصل إليه أبدًا (مسار ميت). إعلانه هنا يجعله
     # مقبولًا ويُرحَّل عبر post_document بعد المراجعة.
     as_draft = serializers.BooleanField(required=False, default=False)
+    # T-07: صرف تأمين (2320) أو ادخار (2321) — كلٌّ من رصيده.
+    kind = serializers.ChoiceField(choices=["INSURANCE", "SAVINGS"], required=False, default="INSURANCE")
 
     def validate(self, attrs):
         company = self._company()
@@ -1845,6 +1848,7 @@ class InsuranceReleaseSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
             "branch",
             "owner",
             "owner_name",
+            "kind",
             "amount",
             "release_date",
             "treasury_account",

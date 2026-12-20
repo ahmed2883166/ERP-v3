@@ -428,7 +428,7 @@ class InvoiceAndSettlementTests(LogisticsBase):
         self.route_price(price="10000")
         self.client.post(
             "/api/logistics/owner-agreements/",
-            {"owner": self.owner.pk, "withholding_type": "SAVINGS", "withholding_fixed": "1000"},
+            {"owner": self.owner.pk, "withholding_type": "INSURANCE", "withholding_fixed": "1000"},
             format="json",
         )
         wb = self.waybill()

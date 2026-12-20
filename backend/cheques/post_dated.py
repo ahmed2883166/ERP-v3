@@ -85,9 +85,7 @@ def post_issue(cheque, *, user=None, branch=None):
     if not enabled(cheque.company) or not is_post_dated_issued(cheque):
         return None
     if cheque.treasury_account_id is None:
-        raise ValueError(
-            "الشيك الصادر المؤجل يحتاج حساب بنك حتى يُسجَّل قيده عند الإصدار — اختر البنك المسحوب عليه."
-        )
+        raise ValueError("الشيك الصادر المؤجل يحتاج حساب بنك حتى يُسجَّل قيده عند الإصدار — اختر البنك المسحوب عليه.")
     from purchasing.services import create_supplier_payment
 
     if branch is None:
@@ -169,17 +167,13 @@ def undo_issue(cheque, *, user=None):
         from purchasing.models import SupplierPayment
         from purchasing.services import reverse_supplier_payment
 
-        payment = SupplierPayment.objects.filter(
-            pk=cheque.post_dated_issue_payment_id, company=cheque.company
-        ).first()
+        payment = SupplierPayment.objects.filter(pk=cheque.post_dated_issue_payment_id, company=cheque.company).first()
         if payment is None:
             raise ValueError("دفعة إصدار الشيك المؤجل غير موجودة — راجع سجل التدقيق.")
         if payment.status != "REVERSED":
             reversal = reverse_supplier_payment(payment, user=user).reversal_entry
     if cheque.post_dated_interim_entry_id:
-        entry = JournalEntry.objects.filter(
-            pk=cheque.post_dated_interim_entry_id, company=cheque.company
-        ).first()
+        entry = JournalEntry.objects.filter(pk=cheque.post_dated_interim_entry_id, company=cheque.company).first()
         if entry is not None and entry.status != JournalEntry.Status.REVERSED:
             reverse_journal(entry, created_by=user)
     cheque.post_dated_issue_payment_id = None

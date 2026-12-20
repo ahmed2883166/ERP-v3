@@ -1689,6 +1689,13 @@ def post_treasury_fx(doc, *, created_by=None, confirm_negative_treasury=None):
                 },
             ]
             amount = book_amount
+    # TRE-2: لا سحب أجنبي يفوق المتاح — رصيد سالب خطأ مستخدم لا فرق تقييم.
+    fc_available, _book = _fx_book_state(doc.treasury_account, doc.transaction_date)
+    if doc.kind == TreasuryTransaction.Kind.PAYMENT and doc.amount_fc > fc_available:
+        raise ValueError(
+            f"الرصيد الأجنبي في خزينة «{doc.treasury_account.name}» بعملة {doc.currency.code} لا يكفي: "
+            f"المتاح {fc_available} والمطلوب {doc.amount_fc} — لا يُسحب أكثر من المتاح."
+        )
     txn = post_treasury_transaction(
         company=doc.company,
         treasury_account=doc.treasury_account,

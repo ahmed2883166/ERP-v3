@@ -925,6 +925,18 @@ def _verify(package, company, pk_map):
             mismatches.append({"table": label, "expected": meta, "actual": actual})
     totals_expected = package.manifest.get("totals") or {}
     totals_actual = trial_balance(company)
+    # قيود المسودة تُصدَّر ولا تدخل الميزان؛ مقارنتها تمنع أن يمرّ الاسترجاع
+    # «ناجحًا» وقد ضاعت (بند ١٤٣).
+    for key in ("unposted_entries", "unposted_lines"):
+        if key in totals_expected and int(totals_expected.get(key) or 0) != int(totals_actual.get(key) or 0):
+            mismatches.append(
+                {
+                    "table": "قيود غير مرحّلة",
+                    "expected": totals_expected.get(key),
+                    "actual": totals_actual.get(key),
+                }
+            )
+            break
     if str(totals_expected.get("sha256")) != totals_actual["sha256"]:
         mismatches.append(
             {

@@ -201,8 +201,6 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
             supplier=data.get("supplier"),
             related_invoice_id=data.get("related_invoice_id") or None,
             related_invoice_number=data.get("related_invoice_number") or "",
-            insurance_authority=data.get("insurance_authority") or "",
-            insurance_period=data.get("insurance_period") or "",
             treasury_account=account,
             notes=data.get("notes") or "",
             branch=self.get_branch_for_create(),

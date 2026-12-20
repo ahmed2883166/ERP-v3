@@ -82,11 +82,6 @@ def post_issue(cheque, *, user=None, branch=None):
     """
     if cheque.post_dated_issue_payment_id or cheque.post_dated_interim_entry_id:
         return None
-    # شيك التأمينات: لا مورّد ولا فواتير تُغلق، فيبقى قيده عند الصرف وحده
-    # (مدين ٢٢١٠ / دائن البنك). المسار الوسيط 2105 قائم على دفعة مورد
-    # تُغلق فواتيره، فلا معنى له هنا.
-    if cheque.insurance_period:
-        return None
     if not enabled(cheque.company) or not is_post_dated_issued(cheque):
         return None
     if cheque.treasury_account_id is None:

@@ -3369,6 +3369,8 @@ export interface ProjectCostReport {
   collected: number;
   outstanding: number;
   materials_cost: number;
+  // CON-8: إتلاف/فاقد المواد على المشروع — سطر مستقل عشان زيادة التكلفة تبان بسببها.
+  material_losses_cost?: number;
   direct_expenses: number;
   subcontractor_cost: number;
   total_cost: number;

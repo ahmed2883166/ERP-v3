@@ -111,6 +111,27 @@ export function OpeningEntryPage() {
     return { debit, credit, diff: debit - credit };
   }, [amounts, rows]);
 
+  // تغيير النطاق (فرع ↔ شركة) كان يُبقي المبالغ المكتوبة كما هي، فتُرحَّل
+  // أرصدة كُتبت لفرع على نطاق آخر بلا أي تحذير. المبالغ تُمسح مع تأكيد
+  // صريح إن كان فيها شيء.
+  const changeScope = (next: string) => {
+    if (next === (scope ?? "")) return;
+    const hasAmounts = Object.values(amounts).some(
+      (v) => Number(v.debit || 0) !== 0 || Number(v.credit || 0) !== 0,
+    );
+    if (
+      hasAmounts &&
+      !window.confirm(
+        "تغيير نطاق القيد يمسح المبالغ المكتوبة — المبالغ تُرحَّل على النطاق المعروض فقط. أكمل؟",
+      )
+    )
+      return;
+    setAmounts({});
+    setError(null);
+    setNote(null);
+    setScope(next);
+  };
+
   const setAmount = (code: string, side: "debit" | "credit", value: string) => {
     setAmounts((a) => ({
       ...a,
@@ -227,7 +248,11 @@ export function OpeningEntryPage() {
               <div className="form-grid">
                 <label className="field">
                   <span>نطاق القيد</span>
-                  <select value={scope ?? ""} onChange={(e) => setScope(e.target.value)} disabled={!canPost || !companyWide}>
+                  <select
+                    value={scope ?? ""}
+                    onChange={(e) => changeScope(e.target.value)}
+                    disabled={!canPost || !companyWide}
+                  >
                     {companyWide && <option value="">قيد الشركة (بلا فرع) — أصول والتزامات مشتركة</option>}
                     {(branches.data ?? []).filter((b) => companyWide || String(b.id) === userBranch).map((b) => (
                       <option key={b.id} value={String(b.id)}>

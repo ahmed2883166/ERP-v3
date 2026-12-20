@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   assetsApi,
   companyIdOf,
@@ -67,9 +67,23 @@ export default function ReportsPage() {
         : Promise.resolve(null),
     [selectedId],
   );
+  // الفترة تُفلتر على الخادم: الشهر المختار فقط، لا كل أقساط الشركة.
+  const movementRange = useMemo(() => {
+    const [year, month] = movementMonth.split("-").map((v) => Number(v));
+    if (!year || !month) return { from: "", to: "" };
+    const lastDay = new Date(year, month, 0).getDate();
+    return {
+      from: `${movementMonth}-01`,
+      to: `${movementMonth}-${String(lastDay).padStart(2, "0")}`,
+    };
+  }, [movementMonth]);
   const depreciations = useLoad(
-    () => assetsApi.depreciations.list(companyId ?? 0),
-    [companyId],
+    () =>
+      assetsApi.depreciations.list(companyId ?? 0, {
+        periodFrom: movementRange.from,
+        periodTo: movementRange.to,
+      }),
+    [companyId, movementRange.from, movementRange.to],
   );
   // أقساط الشهر المختار مجمّعة على الأصل: القسط يُرحَّل لوحدة (أصل أو مكوّن)
   // وقيد الشهر مجمّع، فالعرض على مستوى الأصل مع عدد وحداته وقيوده.

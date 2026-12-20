@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   apiGet,
   apiPost,
@@ -43,6 +43,11 @@ export default function FiscalYearsPage() {
   const companyId = companyIdOf(user);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [preview, setPreview] = useState<ClosingPreview | null>(null);
+  // المعاينة المعروضة تخص أي سنة: الإقفال يتحقق منها قبل الإرسال، فلا
+  // يُقفل سنة بمعاينة سنة أخرى.
+  const [previewForId, setPreviewForId] = useState<number | null>(null);
+  // تسلسل طلبات المعاينة: رد متأخر لسنة سابقة كان يطمس معاينة السنة المختارة.
+  const previewSeq = useRef(0);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -141,8 +146,10 @@ export default function FiscalYearsPage() {
 
   const loadPreview = async (id: number) => {
     if (!canPreviewClose) return;
+    const seq = ++previewSeq.current;
     setSelectedId(id);
     setPreview(null);
+    setPreviewForId(null);
     setPreviewError(null);
     setActionError(null);
     setActionMsg(null);
@@ -151,16 +158,22 @@ export default function FiscalYearsPage() {
       const data = await apiGet<ClosingPreview>(
         `/core/fiscal-years/${id}/preview_close/?company=${companyId}`,
       );
+      // رد لسنة لم تعد مختارة: يُهمل ولا يطمس المعاينة الحالية.
+      if (previewSeq.current !== seq) return;
       setPreview(data);
+      setPreviewForId(id);
     } catch (e) {
+      if (previewSeq.current !== seq) return;
       setPreviewError(e instanceof Error ? e.message : "تعذّر تحميل المعاينة.");
     } finally {
-      setPreviewLoading(false);
+      if (previewSeq.current === seq) setPreviewLoading(false);
     }
   };
 
   const doClose = async () => {
-    if (!canClose || !selected || !preview?.can_close) return;
+    // المعاينة لازم تكون لنفس السنة المختارة: معاينة سنة أخرى قد تكون
+    // «قابلة للإقفال» فتمرّر إقفال سنة لم تُفحص.
+    if (!canClose || !selected || !preview?.can_close || previewForId !== selected.id) return;
     setBusy(true);
     setActionError(null);
     setActionMsg(null);
@@ -173,6 +186,7 @@ export default function FiscalYearsPage() {
         `تم إقفال السنة ${selected.name} بنجاح — قيد الإقفال رقم ${data.closing_entry_number ?? "—"}.`,
       );
       setPreview(null);
+      setPreviewForId(null);
       setReloadKey((k) => k + 1);
     } catch (e) {
       setActionError(e instanceof Error ? e.message : "تعذّر الإقفال.");

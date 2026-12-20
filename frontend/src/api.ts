@@ -3969,9 +3969,14 @@ export const assetsApi = {
     create: (body: unknown) => apiPost<AssetComponent>("/assets/components/", body),
   },
   depreciations: {
-    list: (company: number, opts?: { asset?: number }) =>
+    list: (company: number, opts?: { asset?: number; periodFrom?: string; periodTo?: string }) =>
       apiGet<AssetDepreciation[]>(
-        `/assets/depreciations/${qs({ company, asset: opts?.asset })}`,
+        `/assets/depreciations/${qs({
+          company,
+          asset: opts?.asset,
+          period_from: opts?.periodFrom,
+          period_to: opts?.periodTo,
+        })}`,
       ),
   },
   disposals: {

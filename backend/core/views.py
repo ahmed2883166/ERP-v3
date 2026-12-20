@@ -75,6 +75,15 @@ from .session_auth import (
 logger = logging.getLogger(__name__)
 
 
+def _confirm_list(value):
+    """قائمة تأكيد من نص أو قائمة: النص الواحد عنصر واحد، لا حروفه."""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value]
+    return [str(item) for item in value]
+
+
 def _truthy(value):
     """قراءة علم من حمولة الطلب: JSON قد يرسل true أو "true" أو "1"."""
     if isinstance(value, bool):
@@ -1588,8 +1597,23 @@ class FiscalYearViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         from accounting.closing import preview_close
 
         fy = self.get_object()
+        # HR-18: تجاوز صريح لأشهر بلا دورة مرتبات (مرتبات مش على النظام).
+        confirm = request.query_params.getlist("confirm_no_payroll_months") or request.data.get(
+            "confirm_no_payroll_months"
+        )
         try:
-            data = preview_close(self.get_company(), fy)
+            data = preview_close(
+                self.get_company(),
+                fy,
+                confirmed_no_payroll_months=confirm,
+                confirmed_leave_provision_unposted=_truthy(
+                    request.query_params.get("confirm_leave_provision_unposted")
+                ),
+                confirmed_logistics_waybills_open=_truthy(request.query_params.get("confirm_logistics_waybills_open")),
+                confirmed_logistics_insurance_draft=_truthy(
+                    request.query_params.get("confirm_logistics_insurance_draft")
+                ),
+            )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(data)
@@ -1613,6 +1637,12 @@ class FiscalYearViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
                 fy,
                 user=request.user,
                 allow_early_close=_truthy(request.data.get("allow_early_close")),
+                # HR-18: تأكيد صريح من المستخدم بأشهر بلا دورة مرتبات.
+                # نص واحد ⇒ عنصر واحد: لفّ النص كان يمرّر حروفه شهرًا شهرًا.
+                confirm_no_payroll_months=_confirm_list(request.data.get("confirm_no_payroll_months")),
+                confirm_leave_provision_unposted=_truthy(request.data.get("confirm_leave_provision_unposted")),
+                confirm_logistics_waybills_open=_truthy(request.data.get("confirm_logistics_waybills_open")),
+                confirm_logistics_insurance_draft=_truthy(request.data.get("confirm_logistics_insurance_draft")),
             )
         except ValueError as exc:
             return Response(

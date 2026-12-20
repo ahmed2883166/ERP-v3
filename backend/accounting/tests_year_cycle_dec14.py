@@ -411,7 +411,15 @@ class FullYearCycleTests(TestCase):
         self.assertEqual(Decimal(str(is_before["net_income"])), Decimal("7100.00"))
 
         # 3) الإقفال.
-        close_fiscal_year(self.company, self.fy26, user=self.user, allow_early_close=True)
+        # المخصص مش موضوع التست: تجاوز مسجَّل في التدقيق حتى تبقى التستات
+        # عن دورة السنة (حركة → إقفال → إعادة فتح).
+        close_fiscal_year(
+            self.company,
+            self.fy26,
+            user=self.user,
+            allow_early_close=True,
+            confirm_leave_provision_unposted=True,
+        )
         self.fy26.refresh_from_db()
         self.assertTrue(self.fy26.is_closed)
         self.assertIsNotNone(self.fy26.closing_entry_id)
@@ -499,7 +507,15 @@ class FullYearCycleTests(TestCase):
 
     def test_backdated_entry_into_closed_year_is_refused(self):
         self.run_year()
-        close_fiscal_year(self.company, self.fy26, user=self.user, allow_early_close=True)
+        # المخصص مش موضوع التست: تجاوز مسجَّل في التدقيق حتى تبقى التستات
+        # عن دورة السنة (حركة → إقفال → إعادة فتح).
+        close_fiscal_year(
+            self.company,
+            self.fy26,
+            user=self.user,
+            allow_early_close=True,
+            confirm_leave_provision_unposted=True,
+        )
         with self.assertRaisesMessage(ValueError, "مقفل"):
             post_journal(
                 company=self.company,
@@ -521,7 +537,15 @@ class FullYearCycleTests(TestCase):
 
     def test_reopen_edit_and_close_again(self):
         self.run_year()
-        close_fiscal_year(self.company, self.fy26, user=self.user, allow_early_close=True)
+        # المخصص مش موضوع التست: تجاوز مسجَّل في التدقيق حتى تبقى التستات
+        # عن دورة السنة (حركة → إقفال → إعادة فتح).
+        close_fiscal_year(
+            self.company,
+            self.fy26,
+            user=self.user,
+            allow_early_close=True,
+            confirm_leave_provision_unposted=True,
+        )
 
         reopen_fiscal_year(self.company, self.fy26, user=self.user)
         self.fy26.refresh_from_db()
@@ -539,7 +563,15 @@ class FullYearCycleTests(TestCase):
             ],
             created_by=self.user,
         )
-        close_fiscal_year(self.company, self.fy26, user=self.user, allow_early_close=True)
+        # المخصص مش موضوع التست: تجاوز مسجَّل في التدقيق حتى تبقى التستات
+        # عن دورة السنة (حركة → إقفال → إعادة فتح).
+        close_fiscal_year(
+            self.company,
+            self.fy26,
+            user=self.user,
+            allow_early_close=True,
+            confirm_leave_provision_unposted=True,
+        )
         self.fy26.refresh_from_db()
         self.assertTrue(self.fy26.is_closed)
 

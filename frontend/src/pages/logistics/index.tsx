@@ -608,7 +608,8 @@ export function OwnerSettlementsPage() {
   const reports=useLoad<Row>(()=>apiGet(`/logistics/reports/?company=${common.companyId ?? 0}`),[common.companyId]);
   const [custody,setCustody]=useState<Row>({waybill:"",driver:"",amount:"",custody_date:today(),treasury_account:""});
   const [advance,setAdvance]=useState<Row>({amount:"",advance_date:today(),treasury_account:""});
-  const [release,setRelease]=useState<Row>({amount:"",release_date:today(),treasury_account:""});
+  // T-07: صرف تأمين (2320) أو ادخار (2321) — كلٌّ من رصيده؛ والمسودة تُرحَّل لاحقًا.
+  const [release,setRelease]=useState<Row>({amount:"",release_date:today(),treasury_account:"",kind:"INSURANCE",as_draft:false});
   const toggle=(ids:number[],set:(v:number[])=>void,id:number,checked:boolean)=>set(checked?[...ids,id]:ids.filter((x)=>x!==id));
   // مبلغ موجب قبل الصرف: الحقل الفارغ كان يُرسل صفرًا فيرفضه الخادم برسالة بعيدة.
   const requirePositive=(label:string,raw:unknown):number|null=>{const text=String(raw??"").trim();const n=text===""?NaN:Number(text);if(!Number.isFinite(n)||n<=0){setError(`${label}: أدخل مبلغًا أكبر من صفر.`);return null;}return n;};
@@ -652,14 +653,16 @@ export function OwnerSettlementsPage() {
       <Button plain type="button" className="btn btn-outline-primary" disabled={!canPost} onClick={()=>{const amount=requirePositive("مبلغ الدفعة المقدمة",advance.amount);if(amount===null)return;if(!window.confirm(`صرف دفعة مقدمة بمبلغ ${money(amount)}؟ سيُرحَّل قيد خزينة.`))return;void run(()=>apiPost("/logistics/owner-advances/",{owner:Number(owner),amount:advance.amount,advance_date:advance.advance_date,treasury_account:Number(advance.treasury_account)}),"تم صرف الدفعة المقدمة");}}>صرف دفعة مقدمة</Button>
       <Field label="صرف تأمين/ادخار محتجَز" type="number" value={release.amount} onChange={(v)=>setRelease({...release,amount:v})}/>
       <Select label="خزينة صرف التأمين" value={release.treasury_account} onChange={(v)=>setRelease({...release,treasury_account:v})} options={(common.treasury.data??[]).map((t)=>({id:t.id,name:t.name}))}/>
-      <Button plain type="button" className="btn btn-outline-success" disabled={!canPost} onClick={()=>{const amount=requirePositive("مبلغ إفراج التأمين",release.amount);if(amount===null)return;if(!window.confirm(`صرف تأمين/ادخار بمبلغ ${money(amount)}؟ سيُرحَّل قيد خزينة.`))return;void run(()=>apiPost("/logistics/insurance-releases/",{owner:Number(owner),amount:release.amount,release_date:release.release_date,treasury_account:Number(release.treasury_account)}),"تم صرف التأمين/الادخار");}}>صرف التأمين</Button>
+      <Select label="نوع الإفراج" value={release.kind} onChange={(v)=>setRelease({...release,kind:v})} options={[{id:"INSURANCE",name:"تأمين محتجَز (2320)"},{id:"SAVINGS",name:"ادخار (2321)"}]}/>
+      <label className="field"><span>حفظ كمسودة</span><input type="checkbox" checked={Boolean(release.as_draft)} onChange={(e)=>setRelease({...release,as_draft:e.target.checked})}/></label>
+      <Button plain type="button" className="btn btn-outline-success" disabled={!canPost} onClick={()=>{const amount=requirePositive("مبلغ إفراج التأمين",release.amount);if(amount===null)return;if(!window.confirm(`${release.as_draft?"حفظ مسودة صرف":"صرف"} ${release.kind==="SAVINGS"?"ادخار":"تأمين"} بمبلغ ${money(amount)}؟${release.as_draft?"":" سيُرحَّل قيد خزينة."}`))return;void run(()=>apiPost("/logistics/insurance-releases/",{owner:Number(owner),amount:release.amount,release_date:release.release_date,treasury_account:Number(release.treasury_account),kind:release.kind,as_draft:Boolean(release.as_draft)}),release.as_draft?"تم حفظ مسودة صرف التأمين/الادخار":"تم صرف التأمين/الادخار");}}>صرف التأمين</Button>
     </div></Card>
     <Card title="قائمة صرف التأمين/الادخار">
       <p className="muted small">الصرف المرحّل يُعكس من هنا: يردّ حركة الخزينة وقيدها ويعيد المستند «معكوسًا» فلا يُحسب في رصيد التأمين/الادخار.</p>
       {!owner?<p className="muted">اختر صاحب العربية لعرض صرف التأمين/الادخار.</p>:
         releases.loading?<Loading/>:(releases.data??[]).length===0?<p className="muted">لا صرف تأمين/ادخار لهذا الصاحب.</p>:
-        <div className="table-wrap"><table className="table"><thead><tr><th>التاريخ</th><th>المبلغ</th><th>الحالة</th><th>إجراءات</th></tr></thead><tbody>
-          {(releases.data??[]).map((r)=><tr key={r.id}><td>{fmtDateDMY(r.release_date)}</td><td className="num">{money(r.amount)}</td><td><StatusBadge tone={tone(r.status)}>{r.status_display}</StatusBadge></td><td>{canReverse&&r.status==="POSTED"&&<ReverseButton onClick={()=>{if(!window.confirm(`عكس صرف التأمين بمبلغ ${money(r.amount)}؟ سيُعكس قيد الخزينة. لا يمكن التراجع.`))return;void run(async()=>{await apiPost(`/logistics/insurance-releases/${r.id}/reverse/`,{});releases.setData(await apiGet(`/logistics/insurance-releases/?company=${common.companyId ?? 0}&owner=${owner}`));},"تم عكس صرف التأمين");}}/>}</td></tr>)}
+        <div className="table-wrap"><table className="table"><thead><tr><th>التاريخ</th><th>النوع</th><th>المبلغ</th><th>الحالة</th><th>إجراءات</th></tr></thead><tbody>
+          {(releases.data??[]).map((r)=><tr key={r.id}><td>{fmtDateDMY(r.release_date)}</td><td>{r.kind==="SAVINGS"?"ادخار":"تأمين"}</td><td className="num">{money(r.amount)}</td><td><StatusBadge tone={tone(r.status)}>{r.status_display}</StatusBadge></td><td>{canReverse&&r.status==="POSTED"&&<ReverseButton onClick={()=>{if(!window.confirm(`عكس صرف التأمين بمبلغ ${money(r.amount)}؟ سيُعكس قيد الخزينة. لا يمكن التراجع.`))return;void run(async()=>{await apiPost(`/logistics/insurance-releases/${r.id}/reverse/`,{});releases.setData(await apiGet(`/logistics/insurance-releases/?company=${common.companyId ?? 0}&owner=${owner}`));},"تم عكس صرف التأمين");}}/>}</td></tr>)}
         </tbody></table></div>}
     </Card>
     <Card title="عكس عهدة سائق أو دفعة مقدمة">

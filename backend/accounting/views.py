@@ -108,11 +108,8 @@ class ChartOfAccountViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
         from rest_framework.exceptions import ValidationError as DRFValidationError
 
-        # حذف حساب عليه قيود يرمي ProtectedError (500) بدل رسالة عربية.
-        if instance.journal_lines.exists():
-            raise DRFValidationError("لا يمكن حذف حساب عليه قيود مرحّلة.")
-        if instance.children.exists():
-            raise DRFValidationError("لا يمكن حذف حساب له حسابات فرعية.")
+        # الفحوص نفسها في ChartOfAccount.delete (كل المسارات لا الشاشة وحدها)؛
+        # هنا يبقى تحويل ProtectedError من بقية المفاتيح إلى رسالة عربية.
         try:
             instance.delete()
         except ProtectedError:

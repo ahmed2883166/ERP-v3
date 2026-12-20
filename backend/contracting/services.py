@@ -2792,6 +2792,11 @@ def post_material_loss(loss_id, *, company, actor=None, branch_scope=None) -> Ma
     total_cost = _money(total_cost)
     if total_cost <= 0:
         raise ValueError("تكلفة الكمية صفر — راجع أرصدة المخزون قبل الترحيل.")
+    # CON-8: الإتلاف على مشروع يخضع لحارس الميزانية (M-020) مثل الصرفية
+    # والمصروف المباشر. الترتيب بعد استهلاك الطبقات ضرورة: التكلفة لا
+    # تُعرف قبلها. الرفض داخل @transaction.atomic يرجّع استهلاك المخزون.
+    if loss.project_id is not None:
+        assert_project_budget_allows(loss.company, loss.project, total_cost, actor=actor, label="إتلاف/فاقد مواد")
     account_code = "6300" if loss.project_id is not None else "5200"
     entry = post_journal(
         company=loss.company,
@@ -3082,7 +3087,13 @@ def project_cost_report(project) -> dict:
     )
     labor_cost = _money(resource_costs["labor"] or Decimal("0"))
     equipment_cost = _money(resource_costs["equipment"] or Decimal("0"))
-    total_cost = _money(materials + direct + subcontractor + labor_cost + equipment_cost)
+    # CON-8: إتلاف المواد على المشروع يقيّد 6300، فلازم يظهر في تكلفة
+    # المشروع وإلا التقرير يقلّل التكلفة ويخفي تجاوز الميزانية.
+    material_losses = MaterialLoss.objects.filter(
+        project=project,
+        status=MaterialLoss.Status.POSTED,
+    ).aggregate(total=Sum("total_cost"))["total"] or Decimal("0")
+    total_cost = _money(materials + direct + subcontractor + labor_cost + equipment_cost + material_losses)
     gross_profit = _money(revenue - total_cost)
     profit_after_adjustments = _money(gross_profit + adjustments_net)
     margin = _money(gross_profit * Decimal("100") / revenue if revenue > 0 else Decimal("0"))
@@ -3111,6 +3122,7 @@ def project_cost_report(project) -> dict:
         "collected": _money(collected),
         "outstanding": _money(collectible - collected),
         "materials_cost": _money(materials),
+        "material_losses_cost": _money(material_losses),
         "direct_expenses": _money(direct),
         "subcontractor_cost": _money(subcontractor),
         "labor_cost": labor_cost,

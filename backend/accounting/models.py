@@ -87,6 +87,26 @@ class ChartOfAccount(models.Model):
         unique_together = [("company", "code")]
         ordering = ["company", "code"]
 
+    def delete(self, *args, **kwargs):
+        """منع حذف حساب له أثر محاسبي أو موازنة — في كل المسارات لا في الشاشة وحدها.
+
+        حذف حساب عليه سطور موازنة يمحو تاريخ موازنة سنوات سابقة ويغيّر
+        تقاريرها بأثر رجعي (BG-11)، وحساب عليه قيود أو فروع يُعطَّل لا يُحذف.
+        الرسالة عربية صريحة هنا حتى لا يصل المسار غير المتوقع (أدمن، سكربت)
+        إلى ProtectedError كـ500 بلا شرح.
+        """
+        from rest_framework.exceptions import ValidationError as DRFValidationError
+
+        if self.journal_lines.exists():
+            raise DRFValidationError("لا يمكن حذف حساب عليه قيود مرحّلة.")
+        if self.children.exists():
+            raise DRFValidationError("لا يمكن حذف حساب له حسابات فرعية.")
+        if self.budget_lines.exists():
+            raise DRFValidationError(
+                "لا يمكن حذف حساب له سطور موازنة — عطّله بدل حذفه حتى لا يُمحى تاريخ موازنة سنوات سابقة."
+            )
+        return super().delete(*args, **kwargs)
+
     def __str__(self):
         return f"{self.code} — {self.name_ar}"
 

@@ -6,7 +6,7 @@ from decimal import Decimal
 from django.test import TestCase
 from rest_framework.test import APIClient
 
-from assets.models import Asset, AssetCategory, AssetEstimateChange
+from assets.models import Asset, AssetCategory, AssetDepreciation, AssetEstimateChange
 from assets.services import (
     acquire_asset_cash,
     change_asset_estimate,
@@ -187,3 +187,74 @@ class AssetEstimateChangeTests(TestCase):
                 user=self.user,
             )
         self.assertEqual(AssetEstimateChange.objects.count(), 0)
+
+
+class EstimateChangeDocumentMatchesLedgerTests(TestCase):
+    """مستند تغيير التقدير لازم يقول نفس القسط اللي الدفتر شحنه.
+
+    مسار أول تغيير تقدير كان بيحسب العمر المتبقي كسريًا (44.9) فيطلع
+    «القسط القديم» في المستند 2004.45 بينما الدفتر شحن 2000.00 لنفس
+    الشهر — رقم في مستند يخالف الدفتر (قرار 2026-12-20: شهور صحيحة).
+    """
+
+    def setUp(self):
+        self.company, self.branch, self.user = make_company()
+        for year in (2020, 2021, 2022):
+            create_fiscal_year(self.company, year)
+        self.cash = TreasuryAccount.objects.create(
+            company=self.company,
+            name="الصندوق",
+            kind=TreasuryAccount.Kind.CASH,
+            account=get_account(self.company, "1000"),
+        )
+        post_treasury_transaction(
+            company=self.company,
+            treasury_account=self.cash,
+            kind="RECEIPT",
+            amount=Decimal("500000"),
+            transaction_date=datetime.date(2020, 1, 17),
+            description="تمويل",
+        )
+        seed_asset_categories(self.company)
+        self.category = AssetCategory.objects.get(company=self.company, code="equipment")
+        accounts = resolve_asset_accounts(self.company, category=self.category)
+        asset = Asset.objects.create(
+            company=self.company,
+            branch=self.branch,
+            category=self.category,
+            code=next_asset_code(self.company),
+            name_ar="معدة اقتناء نص الشهر",
+            acquisition_date=datetime.date(2020, 1, 17),
+            depreciation_start_date=datetime.date(2020, 1, 17),
+            original_cost=Decimal("120000"),
+            base_cost=Decimal("120000"),
+            salvage_value=Decimal("0"),
+            useful_life_months=60,
+            asset_account=accounts["asset_account"],
+            accumulated_depreciation_account=accounts["accumulated_depreciation_account"],
+            depreciation_expense_account=accounts["depreciation_expense_account"],
+            disposal_gain_account=accounts["disposal_gain_account"],
+            disposal_loss_account=accounts["disposal_loss_account"],
+        )
+        acquire_asset_cash(asset, self.cash.pk, user=self.user)
+        self.asset = Asset.objects.get(pk=asset.pk)
+
+    def test_first_estimate_change_document_matches_the_ledger(self):
+        for month in range(1, 13):
+            run_monthly_depreciation(self.company, 2020, month, user=self.user)
+        for month in (1, 2, 3):
+            run_monthly_depreciation(self.company, 2021, month, user=self.user)
+        march = AssetDepreciation.objects.get(asset=self.asset, period_date=datetime.date(2021, 3, 31))
+        self.assertEqual(march.amount, Decimal("2000.00"))
+
+        # سريان 1 أبريل: المسافة الكسرية بلا حارس اليوم تعطي 45.53 شهرًا
+        # (‏14.4667 منقضية بدل 15)، والصحيح 45 شهرًا.
+        record = change_asset_estimate(
+            self.asset,
+            effective_date=datetime.date(2021, 4, 1),
+            reason="مراجعة العمر الإنتاجي",
+            new_remaining_life_months=40,
+            user=self.user,
+        )
+        self.assertEqual(record.old_remaining_life_months, Decimal("45.00"))
+        self.assertEqual(record.previous_monthly_amount, march.amount)

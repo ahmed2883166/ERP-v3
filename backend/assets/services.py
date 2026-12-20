@@ -980,20 +980,37 @@ def _elapsed_months_between(start, on_date) -> Decimal:
     ) / Decimal(days_in_month)
 
 
+def _whole_months(value: Decimal) -> Decimal:
+    """العمر المتبقي شهورًا صحيحة — تقريب لأقرب شهر، ونصف الشهر لأعلى.
+
+    قسط الإهلاك الشهري يُقسم على عدد فترات شهرية كاملة: جدول الإهلاك لازم
+    يطابق عدد الفترات المرحّلة، وبواقي الكسر لا تُقفل أبدًا وتربك المطابقة
+    (‏60000 على 57.03 شهرًا = 1052.04، وعلى 57 = 1052.63). التقريب لأقرب
+    شهر لا لأعلى: لأعلى يُنهي الأصل قبل نهاية عمره بقسط أعلى من اللازم،
+    ولأسفل يمتد بعد العمر ويترك قسطًا أخيرًا مضاعفًا. ما يتبقى من كسر
+    يُقفل في القسط الأخير (انظر تسوية نهاية العمر في جدول الإهلاك).
+    """
+    return Decimal(value).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+
+
 def _remaining_months_at(asset, component, start, life, on_date, changes=None) -> Decimal:
-    """العمر المتبقي في تاريخ ما مع مراعاة تغييرات التقدير السارية."""
+    """العمر المتبقي في تاريخ ما شهورًا صحيحة مع تغييرات التقدير السارية."""
     if changes is None:
         changes = _estimate_changes(asset, component)
     applicable = [c for c in changes if c.effective_date <= on_date]
     if applicable:
         latest = applicable[-1]
-        return Decimal(str(latest.new_remaining_life_months)) - _elapsed_months_between(latest.effective_date, on_date)
+        return _whole_months(
+            Decimal(str(latest.new_remaining_life_months)) - _elapsed_months_between(latest.effective_date, on_date)
+        )
     if changes:
         # قبل أول تغيير: المتبقي الأصلي كما كان لحظة ذلك التغيير
         # مضافًا إليه ما بين التاريخ وتاريخ السريان.
         first = changes[0]
-        return Decimal(str(first.old_remaining_life_months)) + _elapsed_months_between(on_date, first.effective_date)
-    return _remaining_life_months(start, life, on_date)
+        return _whole_months(
+            Decimal(str(first.old_remaining_life_months)) + _elapsed_months_between(on_date, first.effective_date)
+        )
+    return _whole_months(_remaining_life_months(start, life, on_date))
 
 
 def _remaining_units_at(asset, component, on_date, changes=None) -> Decimal:
@@ -1699,7 +1716,11 @@ def change_asset_estimate(
     if changes:
         old_remaining = _remaining_months_at(asset, component, start, life, effective_date, changes)
     else:
-        old_remaining = Decimal(life) - _elapsed_months_between(start, effective_date)
+        # أول تغيير تقدير: نفس دالة العمر المتبقي ونفس قاعدة الشهور
+        # الصحيحة. الحساب المباشر هنا كان بلا حارس اليوم (شهر كامل منقضي
+        # يظهر 14.4667 إن كان يوم السريان قبل يوم الاقتناء) وبلا تقريب،
+        # فيخرج المستند بقسط قديم يخالف قسط الدفتر لنفس الشهر.
+        old_remaining = _whole_months(_remaining_life_months(start, life, effective_date))
     old_remaining = old_remaining.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     new_salvage = old_salvage if new_salvage_value is None else _q(parse(new_salvage_value, "القيمة التخريدية"))
     new_remaining = (
@@ -1749,6 +1770,21 @@ def change_asset_estimate(
         return _q(base / remaining) if remaining > 0 else ZERO
 
     previous_monthly = monthly_for(old_salvage, old_remaining, old_rate, old_units)
+    # «القسط السابق» في المستند لازم يطابق الدفتر: يُقرأ من آخر قسط مرحّل
+    # فعليًا (غير جزئي) قبل تاريخ السريان بدل إعادة اشتقاقه من القيمة
+    # الدفترية — الاشتقاق يعطي رقمًا يخالف ما شُحن فعلًا (‏2022.94 مقابل
+    # 2000.00 في أصل اقتُنِي في نص الشهر)، والمحاسب يرى رقمين لنفس الشهر.
+    if asset.depreciation_method != Asset.Method.UNITS_OF_PRODUCTION:
+        posted = (
+            AssetDepreciation.objects.filter(
+                asset=asset, component=component, period_date__lt=effective_date, is_partial=False
+            )
+            .order_by("-period_date")
+            .values_list("amount", flat=True)
+            .first()
+        )
+        if posted is not None:
+            previous_monthly = _q(posted)
     new_monthly = monthly_for(new_salvage, new_remaining, new_rate, new_units)
 
     record = AssetEstimateChange.objects.create(

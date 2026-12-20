@@ -115,10 +115,12 @@ class Fixes10AssetsTests(TestCase):
         # سياسة fixes14: الفاتورة الثانية (2 يناير) رسملة لاحقة
         # لبداية الإهلاك، فلا تدخل في فترة قبل تاريخها: يناير
         # مقسوم عند 2 يناير بين أساس 70000 وأساس 120000 على
-        # العمر المتبقي = 1948.25، لا قسط 120000/60 = 2000 كاملًا
+        # العمر المتبقي، لا قسط 120000/60 = 2000 كاملًا
         # (انظر tests_capitalization_event لفاتورة 15 يناير).
-        self.assertEqual(asset.accumulated_depreciation, Decimal("1948.25"))
-        self.assertEqual(gl_balance(self.company, "1410"), Decimal("-1948.25"))
+        # العمر المتبقي شهور صحيحة (قرار 2026-12-20): 1946.24 لا
+        # 1948.25 التي كانت تحسب على عمر كسري (59.0323 شهرًا).
+        self.assertEqual(asset.accumulated_depreciation, Decimal("1946.24"))
+        self.assertEqual(gl_balance(self.company, "1410"), Decimal("-1946.24"))
 
     # ---------------------------------------------------------- بند 5
     def test_backdated_impairment_recalculates_later_installments(self):

@@ -89,12 +89,10 @@ class BackdatedAdjustmentTests(TestCase):
         # أقساط أبريل/مايو أُعيد حسابها على الأساس الجديد:
         # 130000/57 = 2280.70 شهريًا، فالمجمع 6000+4561.40=10561.40
         # والقيمة الحالية 136000 − 10561.40 = 125438.60.
-        # 130000 على العمر المتبقي الكسري عند 2026-03-31 = 57.0323 شهرًا
-        # (‏30/31 يومًا) ⇒ 2279.40 شهريًا لا 130000/57 = 2280.70،
-        # فأبريل+مايو 4558.81 والمجمع 6000 + 4558.81 = 10558.81.
-        # الفرق توقيت يُقفل في آخر العمر.
-        self.assertEqual(asset.accumulated_depreciation, Decimal("10558.82"))
-        self.assertEqual(asset.net_book_value, Decimal("125441.18"))
+        # العمر المتبقي شهور صحيحة (قرار 2026-12-20): 57 لا 57.0323،
+        # فلا فرق توقيت من كسر الشهر.
+        self.assertEqual(asset.accumulated_depreciation, Decimal("10561.40"))
+        self.assertEqual(asset.net_book_value, Decimal("125438.60"))
 
     def test_backdated_impairment_uses_historical_cap(self):
         asset = self._asset()
@@ -104,12 +102,9 @@ class BackdatedAdjustmentTests(TestCase):
         record_impairment(asset, amount=Decimal("10000"), event_date=datetime.date(2026, 1, 31), user=self.user)
         asset.refresh_from_db()
         # قسط فبراير أُعيد حسابه على الأساس الجديد: 108000 على العمر
-        # المتبقي الكسري عند 2026-01-31 = 59.0323 شهرًا
-        # (‏_remaining_life_months: 30/31 يومًا) = 1829.51،
-        # فالقيمة الحالية 108000 − 1829.51 = 106170.49. الفرق عن
-        # 108000/59 = 1830.51 فرق توقيت يُقفل في آخر العمر —
-        # يشهد به FullLifeDepreciationTests أدناه.
-        self.assertEqual(asset.net_book_value, Decimal("106170.49"))
+        # المتبقي شهور صحيحة (قرار 2026-12-20) عند 2026-01-31 = 59 شهرًا،
+        # فالقسط 108000/59 = 1830.51 والقيمة الحالية 106169.49.
+        self.assertEqual(asset.net_book_value, Decimal("106169.49"))
         # أكبر من القيمة التاريخية في تاريخه يُرفض.
         with self.assertRaises(ValueError):
             record_impairment(asset, amount=Decimal("200000"), event_date=datetime.date(2026, 1, 31), user=self.user)

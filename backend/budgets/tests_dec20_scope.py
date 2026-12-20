@@ -177,3 +177,166 @@ class BudgetScopeTests(TestCase):
         self.assertNotIn("cap_only", row)
         self.assertEqual(row["actual"], "400.00")
         self.assertEqual(report["totals"]["expense"]["budgeted"], "1000.00")
+
+
+class ScopeComparisonTests(TestCase):
+    """المقارنة بين فترتين بمفتاح النطاق (بند ١٥٣ + ١٧٢).
+
+    بعد إضافة الفرع/المركز صار للحساب الواحد أكثر من سطر. مفتاح المقارنة
+    بكود الحساب وحده كان يجعل الأسطر تتصادم، فيأخذ سطر الشركة مقارنة سطر
+    فرع، وتظهر سطور الفروع بمقارنة صفرية.
+    """
+
+    def setUp(self):
+        self.company, self.main_branch, self.user = make_company()
+        self.fy = create_fiscal_year(self.company, 2026)
+        self.branch_b = self.company.branches.create(name="فرع ب")
+        self.expense = get_account(self.company, "6000")
+        self.cash = get_account(self.company, "1000")
+        for month, company_amount, branch_amount in ((1, "1000", "300"), (2, "1200", "400")):
+            BudgetLine.objects.create(
+                company=self.company,
+                fiscal_year=self.fy,
+                account=self.expense,
+                month=month,
+                amount=Decimal(company_amount),
+            )
+            BudgetLine.objects.create(
+                company=self.company,
+                fiscal_year=self.fy,
+                account=self.expense,
+                month=month,
+                amount=Decimal(branch_amount),
+                branch=self.branch_b,
+            )
+        for month, branch_amount, main_amount in ((1, "200", "500"), (2, "250", "600")):
+            for amount, branch in ((branch_amount, self.branch_b), (main_amount, self.main_branch)):
+                post_journal(
+                    company=self.company,
+                    branch=branch,
+                    entry_date=datetime.date(2026, month, 15),
+                    description="مصروف",
+                    lines=[
+                        {"account": self.expense, "debit": Decimal(amount), "credit": Decimal("0")},
+                        {"account": self.cash, "debit": Decimal("0"), "credit": Decimal(amount)},
+                    ],
+                    confirm_negative_treasury=True,
+                    confirm_budget_overrun=True,
+                )
+
+    def _payload(self):
+        return budget_vs_actual(
+            self.company,
+            self.fy,
+            month_from=2,
+            month_to=2,
+            compare={"month_from": 1, "month_to": 1},
+        )
+
+    def test_each_scope_gets_its_own_comparison(self):
+        rows = {row["scope"]: row for row in self._payload()["rows"] if row["account_code"] == "6000"}
+
+        # سطر الشركة يقارن بسطر الشركة السابق (شهر ١: مخطط ١٠٠٠، فعلي ٧٠٠).
+        self.assertEqual(rows["company"]["prior_budgeted"], "1000.00")
+        self.assertEqual(rows["company"]["prior_actual"], "700.00")
+        self.assertEqual(rows["company"]["delta_actual"], "150.00")
+
+        # سطر الفرع يقارن بسطر الفرع السابق (شهر ١: مخطط ٣٠٠، فعلي ٢٠٠).
+        self.assertEqual(rows["branch"]["prior_budgeted"], "300.00")
+        self.assertEqual(rows["branch"]["prior_actual"], "200.00")
+        self.assertEqual(rows["branch"]["delta_actual"], "50.00")
+
+    def test_unscoped_row_takes_the_company_row_not_the_first_in_the_dict(self):
+        """سطر بلا نطاق يأخذ مقارنة سطر الشركة — المفتاح يحسم، لا الترتيب."""
+        rows = {row["scope"]: row for row in self._payload()["rows"] if row["account_code"] == "6000"}
+
+        self.assertEqual(rows["company"]["prior_actual"], "700.00")
+        self.assertNotEqual(rows["company"]["prior_actual"], "200.00")
+        self.assertTrue(rows["company"].get("cap_only"))
+
+    def test_no_row_is_left_without_a_prior_match(self):
+        rows = [row for row in self._payload()["rows"] if row["account_code"] == "6000"]
+
+        for row in rows:
+            self.assertIn("prior_actual", row)
+        self.assertEqual(sorted(row["scope"] for row in rows), ["branch", "company"])
+
+
+class ScopeTotalsTests(TestCase):
+    """إجمالي الفعلي لا يُسقط حسابًا ولا يعدّه مرتين (بند ١٥٣).
+
+    سطر الشركة (سقف) + سطور فروع (توزيع): فعلي الشركة ١٠٠٬٠٠٠ = ٦٠٬٠٠٠ + ٤٠٬٠٠٠
+    يجب أن يظهر مرة واحدة، وحساب آخر بلا موازنة يجب أن يظهر فعليه كاملًا.
+    """
+
+    def setUp(self):
+        self.company, self.main_branch, self.user = make_company()
+        self.fy = create_fiscal_year(self.company, 2026)
+        self.branch_b = self.company.branches.create(name="فرع ب")
+        self.expense = get_account(self.company, "6000")
+        self.other = get_account(self.company, "6100")
+        self.cash = get_account(self.company, "1000")
+        BudgetLine.objects.create(
+            company=self.company, fiscal_year=self.fy, account=self.expense, month=1, amount=Decimal("100000")
+        )
+        BudgetLine.objects.create(
+            company=self.company,
+            fiscal_year=self.fy,
+            account=self.expense,
+            month=1,
+            amount=Decimal("60000"),
+            branch=self.main_branch,
+        )
+        BudgetLine.objects.create(
+            company=self.company,
+            fiscal_year=self.fy,
+            account=self.expense,
+            month=1,
+            amount=Decimal("40000"),
+            branch=self.branch_b,
+        )
+        for amount, branch in (("60000", self.main_branch), ("40000", self.branch_b)):
+            post_journal(
+                company=self.company,
+                branch=branch,
+                entry_date=datetime.date(2026, 1, 15),
+                description="مصروف",
+                lines=[
+                    {"account": self.expense, "debit": Decimal(amount), "credit": Decimal("0")},
+                    {"account": self.cash, "debit": Decimal("0"), "credit": Decimal(amount)},
+                ],
+                confirm_negative_treasury=True,
+                confirm_budget_overrun=True,
+            )
+        # حساب آخر بلا سطر موازنة، فعليه ٥٠٠ — يجب أن يدخل الإجمالي.
+        post_journal(
+            company=self.company,
+            branch=self.main_branch,
+            entry_date=datetime.date(2026, 1, 16),
+            description="مصروف آخر",
+            lines=[
+                {"account": self.other, "debit": Decimal("500"), "credit": Decimal("0")},
+                {"account": self.cash, "debit": Decimal("0"), "credit": Decimal("500")},
+            ],
+            confirm_negative_treasury=True,
+            confirm_budget_overrun=True,
+        )
+
+    def test_company_total_is_counted_once(self):
+        report = budget_vs_actual(self.company, self.fy)
+
+        self.assertEqual(report["totals"]["expense"]["actual"], "100500.00")
+        self.assertEqual(report["totals"]["expense"]["budgeted"], "100000.00")
+
+    def test_unbudgeted_account_keeps_its_actual(self):
+        report = budget_vs_actual(self.company, self.fy)
+        row = {row["account_code"]: row for row in report["rows"]}["6100"]
+
+        self.assertFalse(row["has_budget"])
+        self.assertEqual(row["actual"], "500.00")
+        self.assertEqual(report["totals"]["expense"]["actual"], "100500.00")
+
+    def test_private_key_is_not_returned(self):
+        report = budget_vs_actual(self.company, self.fy)
+        for row in report["rows"]:
+            self.assertNotIn("_account_id", row)

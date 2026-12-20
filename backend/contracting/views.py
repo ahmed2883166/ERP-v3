@@ -103,6 +103,7 @@ from .services import (
     post_material_issue_return,
     reverse_material_issue_return,
     approve_subcontractor_certificate,
+    reverse_subcontractor_certificate,
     collect_billing,
     create_direct_expense,
     create_subcontractor_certificate,
@@ -599,6 +600,7 @@ class SubcontractorCertificateViewSet(_ProjectDocumentBranchMixin, CompanyScoped
         "partial_update": ("contracting", "edit"),
         "destroy": ("contracting", "delete"),
         "approve": ("contracting", "post"),
+        "reverse": ("contracting", "reverse"),
     }
     http_method_names = ["get", "post", "delete", "head", "options"]
 
@@ -647,6 +649,16 @@ class SubcontractorCertificateViewSet(_ProjectDocumentBranchMixin, CompanyScoped
         )
         return Response(self.get_serializer(certificate).data)
 
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        certificate = reverse_subcontractor_certificate(
+            self.get_object().pk,
+            company=self.get_company(),
+            actor=request.user,
+            branch_scope=write_branch_from_request(request),
+        )
+        return Response(self.get_serializer(certificate).data)
 
 
 class ProgressBillingViewSet(

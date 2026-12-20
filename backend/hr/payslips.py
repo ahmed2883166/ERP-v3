@@ -19,9 +19,6 @@ from decimal import Decimal
 
 from django.db.models import Q, Sum
 from django.utils import timezone
-from openpyxl import Workbook
-from openpyxl.styles import Alignment, Font, PatternFill
-from openpyxl.utils import get_column_letter
 
 from .models import EmployeeLoan, PayrollCycle, PayrollResult
 
@@ -498,7 +495,15 @@ def _csv_amount(row: dict) -> str:
 
 def bank_workbook(data: dict) -> io.BytesIO:
     """ملف Excel: ورقة «التحويل» بصفوف صالحة فقط، وورقة «مراجعة»
-    بكل مستبعد وسببه، وورقة «ملخص» — لا يُسقط أحد بلا أثر."""
+    بكل مستبعد وسببه، وورقة «ملخص» — لا يُسقط أحد بلا أثر.
+
+    openpyxl يُستورد هنا لا في أعلى الملف: استيراده يستغرق ~١٧٠ مللي
+    ويُحمّل مع كل استيراد لـhr.views، وأكثر المسارات هناك ليست تصديرًا.
+    """
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
     wb = Workbook()
     ws = wb.active
     ws.title = "التحويل البنكي"

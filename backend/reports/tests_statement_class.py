@@ -2,8 +2,10 @@
 
 قرار أحمد (٢٠/١٢/٢٠٢٦): الاعتماد على اسم الحساب («قرض») مش تصنيف
 محاسبي، و«كل أصل مش تحت 1400 = متداول» بيحط الأصول غير الملموسة في
-السيولة. الحقل صريح، وNULL يعني القاعدة القديمة بالحرف فلا يتغير أي
-رقم لحساب لم يُصنَّف.
+السيولة. الحقل صريح، وNULL يعني القاعدة الاسمية الموسّعة: كلمة مدة
+صريحة («طويلة الأجل»/«قصيرة الأجل») قاطعة، وكلمات التمويل (مرابحة،
+إجارة منتهية بالتمليك، صكوك، تسهيلات، تمويل، قرض) تصنّف غير متداول
+تقديرًا حتى يؤكده المستخدم.
 """
 
 from decimal import Decimal
@@ -57,7 +59,10 @@ class StatementClassTests(TestCase):
     def _classify(self, code, value):
         ChartOfAccount.objects.filter(company=self.company, code=code).update(statement_class=value)
 
-    def test_null_class_keeps_the_old_name_and_code_rules(self):
+    def test_null_class_keeps_the_old_numbers(self):
+        # «تمويل بنكي» بلا تصنيف صريح: كلمة تمويل تصنيفها **تقديري**،
+        # فلا تحرّك رقمًا — الحساب يبقى خصمًا متداولًا كما كانت القاعدة
+        # القديمة تحسبه، ويتعلّم «تقديري» حتى يؤكده المستخدم.
         components = self._components()
         self.assertEqual(components["current_liabilities"], "50000.00")
         self.assertEqual(components["non_current_liabilities"], "0.00")

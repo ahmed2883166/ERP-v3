@@ -132,6 +132,8 @@ function AccountForm({
   const [nameEn, setNameEn] = useState(editing?.name_en ?? "");
   const [kind, setKind] = useState(editing?.kind ?? "");
   const [isActive, setIsActive] = useState(editing?.is_active !== false);
+  // تصنيف القوائم: يختاره المستخدم بنفسه فيمسح علامة «تقديري» على الخادم.
+  const [statementClass, setStatementClass] = useState(editing?.statement_class ?? "");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
@@ -199,6 +201,7 @@ function AccountForm({
         name_en: nameEn.trim(),
         kind: effectiveKind,
         parent: parentId ? Number(parentId) : null,
+        ...(statementClass ? { statement_class: statementClass } : {}),
       };
       if (editing) {
         await apiPatch(`/accounting/accounts/${editing.id}/?company=${companyId}`, { ...body, is_active: isActive });
@@ -292,6 +295,37 @@ function AccountForm({
             </select>
           )}
           {parent ? <small className="muted">يأخذ نوع الحساب الأب تلقائيًا.</small> : null}
+          {effectiveKind === "asset" || effectiveKind === "liability" ? (
+            <div className="mt-2">
+              <label className="form-label" htmlFor="account-statement-class">
+                التصنيف في القوائم
+              </label>
+              <select
+                id="account-statement-class"
+                className="form-select"
+                value={statementClass}
+                onChange={(e) => setStatementClass(e.target.value)}
+              >
+                <option value="">— تصنيف تلقائي —</option>
+                {effectiveKind === "asset" ? (
+                  <>
+                    <option value="CURRENT_ASSET">أصل متداول</option>
+                    <option value="NON_CURRENT_ASSET">أصل غير متداول</option>
+                  </>
+                ) : (
+                  <>
+                    <option value="CURRENT_LIABILITY">خصم متداول</option>
+                    <option value="NON_CURRENT_LIABILITY">خصم غير متداول</option>
+                  </>
+                )}
+              </select>
+              {editing?.statement_class_estimated ? (
+                <small className="muted">
+                  التصنيف الحالي مستنتج من اسم الحساب — اختيارك هنا يثبّته ويمسح علامة «تقديري».
+                </small>
+              ) : null}
+            </div>
+          ) : null}
           {treasuryRoot ? (
             <small className="muted">
               سيُنشأ له سجل {treasuryRoot === "1010" ? "بنك" : "خزينة"} تلقائيًا ويظهر في شاشة الخزينة والبنوك ومطابقة البنك.
@@ -419,6 +453,10 @@ export default function ChartOfAccountsPage() {
 
   const all = useMemo(() => accounts.data ?? [], [accounts.data]);
   const tree = useMemo(() => buildTree(all), [all]);
+  // الحسابات اللي تصنيفها جه من تخمين الاسم (كلمات تمويل مثل «مرابحة»
+  // أو «تمويل»). المستخدم مش هيعرف إن التصنيف تقديري إلا لو البرنامج
+  // قاله، فيتعرضوا في قائمة تحتاج تأكيدًا.
+  const estimated = useMemo(() => all.filter((a) => a.statement_class_estimated), [all]);
 
   const reload = async () => {
     accounts.setData(await apiGet<Account[]>(`/accounting/accounts/?company=${companyId}`));
@@ -492,6 +530,27 @@ export default function ChartOfAccountsPage() {
   return (
     <div>
       <PageHeader title="دليل الحسابات" subtitle="شجرة الحسابات: افتح الفرع لترى حساباته الفرعية، وأضف فرعًا جديدًا تحت أي حساب" />
+      {estimated.length > 0 && (
+        <Card title={`تصنيف تقديري — أكّده (${estimated.length})`}>
+          <p className="muted">
+            تصنيف الحسابات دي (متداول/غير متداول) مستنتج من اسمها، مش من كود ولا من اختيارك. كلمات التمويل زي «مرابحة»
+            و«تسهيلات» و«تمويل» ممكن تكون قصيرة الأجل، فافتح الحساب وأكّد تصنيفه.
+          </p>
+          <div className="list-group">
+            {estimated.map((a) => (
+              <div key={a.id} className="list-group-item d-flex justify-content-between align-items-center gap-2">
+                <span>
+                  <strong>{a.code}</strong> — {a.name_ar}{" "}
+                  <StatusBadge tone="warning">تقديري</StatusBadge>
+                </span>
+                <Button variant="outline-secondary" size="sm" type="button" onClick={() => setForm({ kind: "edit", account: a })}>
+                  افتح الحساب
+                </Button>
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
       {hasLogistics && (
       <Card title="ربط الحسابات المحاسبية">
         <p className="muted">

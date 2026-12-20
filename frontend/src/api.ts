@@ -866,6 +866,8 @@ export interface Account {
   kind?: string;
   parent?: number | null;
   is_active?: boolean;
+  statement_class?: string | null;
+  statement_class_estimated?: boolean;
 }
 
 export interface JournalLine {

@@ -60,6 +60,10 @@ class ChartOfAccountSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
             kind = attrs.get("kind", getattr(self.instance, "kind", None))
             if parent is not None and kind and parent.kind != kind:
                 raise serializers.ValidationError({"kind": "نوع الحساب الفرعي لازم يطابق نوع الحساب الأب."})
+        # تصنيف اختاره المستخدم بنفسه: يمسح علامة «تقديري»، فالقاعدة
+        # المستنتجة من الاسم لم تعد هي المصدر.
+        if "statement_class" in attrs:
+            attrs["statement_class_estimated"] = False
         return attrs
 
     def validate_parent(self, value):
@@ -78,8 +82,19 @@ class ChartOfAccountSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
 
     class Meta:
         model = ChartOfAccount
-        fields = ["id", "company", "code", "name_ar", "name_en", "kind", "parent", "is_active"]
-        read_only_fields = ["company"]
+        fields = [
+            "id",
+            "company",
+            "code",
+            "name_ar",
+            "name_en",
+            "kind",
+            "parent",
+            "is_active",
+            "statement_class",
+            "statement_class_estimated",
+        ]
+        read_only_fields = ["company", "statement_class_estimated"]
 
 
 class AccountingSettingsSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):

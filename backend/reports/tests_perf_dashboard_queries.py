@@ -29,7 +29,12 @@ class DashboardQueryCountTests(TestCase):
         )
 
     def test_dashboard_query_count_is_bounded(self):
-        """اللوحة لا تفتح استعلامات لكل شهر في الرسم."""
+        """اللوحة لا تفتح استعلامات لكل شهر في الرسم.
+
+        الحد ارتفع من 30 إلى 31 بعد إضافة مصدر ذمة جديد للأعمار (تطبيق
+        عربون حجز العربية): استعلام واحد ثابت لا يتبع عدد الشهور ولا عدد
+        الفواتير — وهو ما يحميه هذا التست.
+        """
         with CaptureQueriesContext(connection) as ctx:
             dashboard_summary(self.company)
-        self.assertLessEqual(len(ctx.captured_queries), 30, "عدد استعلامات اللوحة ارتفع — راجع تجميع رسم الأشهر")
+        self.assertLessEqual(len(ctx.captured_queries), 31, "عدد استعلامات اللوحة ارتفع — راجع تجميع رسم الأشهر")

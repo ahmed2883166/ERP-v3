@@ -182,8 +182,9 @@ class PaymentMapPrefetchEquivalenceTests(TestCase):
             report = ar_aging(self.company, __import__("datetime").date(2026, 12, 31))
         # قبل التجميع: ~٥ استعلامات لكل عميل؛ الآن عدد ثابت لا يكبر مع العملاء.
         # 27 = 25 + استعلاما خطاف خصم المطالبة الثابتان (بانيان للخريطة)،
-        # ولا يزيدان مع عدد العملاء أو الفواتير.
-        self.assertLessEqual(len(ctx.captured_queries), 27, len(ctx.captured_queries))
+        # ولا يزيدان مع عدد العملاء أو الفواتير. +1 لاستعلام تطبيق عربون حجز
+        # العربية (مصدر ذمة ثابت، لا يتبع عدد العملاء ولا الفواتير).
+        self.assertLessEqual(len(ctx.captured_queries), 28, len(ctx.captured_queries))
         self.assertIn("buckets", report)
         self.assertEqual(len(report["customers"]), 3)
 

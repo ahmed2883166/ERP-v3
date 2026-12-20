@@ -2915,18 +2915,22 @@ def _deducted_by_as_of(*, company, branch, as_of, field):
     الحالي (حالة النهارده) وتقدمه بتاريخ فترة ماضية. الخصم التاريخي هو
     صف SettlementDeduction على تسوية مرحّلة تاريخها <= as_of ولم يُعكس.
     """
-    qs = SettlementDeduction.objects.filter(
+    base = SettlementDeduction.objects.filter(
         settlement__company=company,
         settlement__status=OwnerSettlement.Status.POSTED,
-        settlement__settlement_date__lte=as_of,
-        reversed_at__isnull=True,
     )
     if branch is not None:
-        qs = qs.filter(settlement__branch=branch)
+        base = base.filter(settlement__branch=branch)
     key = f"{field}_id"
-    return {
+    # مستندات لها صفوف خصم مرحّلة أصلًا (بأي تاريخ) — وحدها يُعتمد عليها.
+    # مستند قديم بلا صفوف خصم (مرحّل قبل وجود الصفوف) لا تاريخ لخصمه،
+    # فمرجعه حقله المحفوظ نفسه، وإلا ظهر «مفتوحًا» في تقرير ماضي وهو مسوّى.
+    with_rows = set(base.exclude(**{f"{field}__isnull": True}).values_list(key, flat=True))
+    qs = base.filter(settlement__settlement_date__lte=as_of, reversed_at__isnull=True)
+    totals = {
         row[key]: money(row["total"]) for row in qs.values(key).annotate(total=Sum("amount")) if row[key] is not None
     }
+    return totals, with_rows
 
 
 def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
@@ -3219,13 +3223,34 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
     # يُقرأ من مستنداته ومخصوماته حتى ذلك التاريخ. وبلا تاريخ (تقرير مفتوح)
     # المرجع اليوم، والنتيجة زي ما كانت بالحرف.
     as_of = date_to
-    claim_deductions = _deducted_by_as_of(company=company, branch=branch, as_of=as_of, field="claim") if as_of else {}
-    custody_deductions = (
-        _deducted_by_as_of(company=company, branch=branch, as_of=as_of, field="custody") if as_of else {}
+    claim_deductions, claims_with_rows = (
+        _deducted_by_as_of(company=company, branch=branch, as_of=as_of, field="claim") if as_of else ({}, set())
     )
-    advance_deductions = (
-        _deducted_by_as_of(company=company, branch=branch, as_of=as_of, field="advance") if as_of else {}
+    custody_deductions, custodies_with_rows = (
+        _deducted_by_as_of(company=company, branch=branch, as_of=as_of, field="custody") if as_of else ({}, set())
     )
+    advance_deductions, advances_with_rows = (
+        _deducted_by_as_of(company=company, branch=branch, as_of=as_of, field="advance") if as_of else ({}, set())
+    )
+    # المطالبة لها مصدر تاريخ ثانٍ غير صفوف الخصم: مستند تسويتها
+    # (`OwnerClaimSettlement`) بتاريخ `settlement_date`. مستند قديم بلا
+    # صفوف خصم لا يُقرأ بحقله المحفوظ قبل التأكد أنه بلا تسوية مرحّلة أصلًا،
+    # وإلا ظهرت مطالبة اتسوّت في مارس «مسوّاة» في تقرير يناير.
+    claims_with_settlements: set = set()
+    claim_settlements_by_as_of: dict = {}
+    if as_of:
+        claim_settlements = OwnerClaimSettlement.objects.filter(
+            claim__company=company, status=OwnerClaimSettlement.Status.POSTED
+        )
+        if branch is not None:
+            claim_settlements = claim_settlements.filter(claim__branch=branch)
+        claims_with_settlements = set(claim_settlements.values_list("claim_id", flat=True))
+        claim_settlements_by_as_of = {
+            row["claim_id"]: money(row["total"])
+            for row in claim_settlements.filter(settlement_date__lte=as_of, reversed_at__isnull=True)
+            .values("claim_id")
+            .annotate(total=Sum("amount"))
+        }
     settled_waybills_by_as_of = set()
     if as_of:
         settled_waybills_by_as_of = set(
@@ -3235,6 +3260,15 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
                 settlement__settlement_date__lte=as_of,
                 reversed_at__isnull=True,
             ).values_list("waybill_id", flat=True)
+        )
+        # تسوية قديمة بلا سطور: البوليصة مربوطة بها (`settlement_id`) وهي
+        # مسوّاة قبل التاريخ، فتُعدّ مسوّاة كما كان يقرأها المسار القديم.
+        settled_waybills_by_as_of |= set(
+            Waybill.objects.filter(
+                company=company,
+                settlement__status=OwnerSettlement.Status.POSTED,
+                settlement__settlement_date__lte=as_of,
+            ).values_list("pk", flat=True)
         )
     owner_balances = []
     for owner in owners:
@@ -3282,10 +3316,22 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
             for claim in claims_qs.filter(claim_date__lte=as_of).exclude(
                 status__in=(OwnerClaim.Status.DRAFT, OwnerClaim.Status.REJECTED, OwnerClaim.Status.REVERSED)
             ):
+                # استثناء قديم مقصود: مطالبة التأمين تُخصم من رصيد ٢٣٢٠
+                # وقت اعتمادها، و`amount_applied` هنا قيمة تاريخية ثابتة
+                # (تاريخ المطالبة نفسه) لا حالة النهاردة — فلا تُقاس بقاعدة
+                # «صفوف الخصم أو تسوية المطالبة» ولا تحتاج تصحيح تاريخ.
                 if claim.deduction_source == OwnerClaim.Source.INSURANCE:
                     applied = money(claim.amount_applied)
-                else:
+                elif claim.pk in claims_with_rows:
                     applied = claim_deductions.get(claim.pk, ZERO)
+                elif claim.pk in claims_with_settlements:
+                    # بلا صفوف خصم لكن لها تسوية مطالبة: التاريخ من مستند
+                    # التسوية — صفر قبل تاريخه، ومبلغه بعده.
+                    applied = claim_settlements_by_as_of.get(claim.pk, ZERO)
+                else:
+                    # بلا صفوف خصم وبلا تسوية مرحّلة خالص: لا تاريخ لخصمها،
+                    # فحقلها المحفوظ هو المرجع (لا تُعرض مفتوحة وهي مسوّاة).
+                    applied = money(claim.amount_applied)
                 if (
                     claim.remainder_claims.filter(claim_date__lte=as_of)
                     .exclude(status__in=(OwnerClaim.Status.REVERSED, OwnerClaim.Status.REJECTED))
@@ -3296,14 +3342,30 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
                 claims_open += max(money(claim.amount - applied), ZERO)
             custody_remaining = sum(
                 (
-                    max(money(c.amount - custody_deductions.get(c.pk, ZERO)), ZERO)
+                    max(
+                        money(
+                            c.amount
+                            - (
+                                custody_deductions.get(c.pk, ZERO)
+                                if c.pk in custodies_with_rows
+                                else c.amount_recovered
+                            )
+                        ),
+                        ZERO,
+                    )
                     for c in custodies_qs.filter(custody_date__lte=as_of).exclude(status=DriverCustody.Status.REVERSED)
                 ),
                 ZERO,
             )
             advances_remaining = sum(
                 (
-                    max(money(a.amount - advance_deductions.get(a.pk, ZERO)), ZERO)
+                    max(
+                        money(
+                            a.amount
+                            - (advance_deductions.get(a.pk, ZERO) if a.pk in advances_with_rows else a.amount_recovered)
+                        ),
+                        ZERO,
+                    )
                     for a in advances_qs.filter(advance_date__lte=as_of).exclude(
                         status__in=(OwnerAdvance.Status.DRAFT, OwnerAdvance.Status.REVERSED)
                     )
@@ -3348,7 +3410,19 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
             {"id": custody.driver_id, "name": custody.driver.name, "owner": custody.owner.name, "balance": ZERO},
         )
         row["balance"] += (
-            max(money(custody.amount - custody_deductions.get(custody.pk, ZERO)), ZERO) if as_of else custody.remaining
+            max(
+                money(
+                    custody.amount
+                    - (
+                        custody_deductions.get(custody.pk, ZERO)
+                        if custody.pk in custodies_with_rows
+                        else custody.amount_recovered
+                    )
+                ),
+                ZERO,
+            )
+            if as_of
+            else custody.remaining
         )
 
     period_rows = {}

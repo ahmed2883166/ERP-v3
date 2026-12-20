@@ -4684,6 +4684,154 @@ def fixed_allowances_for_date(employee, on_date):
     return continuous_allowances_for_date(employee, on_date, include_percent=False)
 
 
+def component_in_eos_base(component):
+    """هل يدخل بند الاستحقاق في وعاء أجر نهاية الخدمة؟
+
+    قرار ٢٠ ديسمبر ٢٠٢٦: البدل المنتظم جزء من الأجر الأخير، لكن بدل
+    FORMULA يعتمد على سياق الشهر (أيام/حضور/إجمالي سابق) فلا يُقيَّم خارج
+    دورة مرتبات — تقييمه بـ٣٠ يومًا يخترع رقمًا غير موجود في أي كشف.
+    العلامة الصريحة `is_recurring` («بدل مستمر — يدخل أجر نهاية الخدمة»)
+    هي المفتاح: الثابت والنسبي داخلان افتراضيًا، وFORMULA واليدوي بقرار
+    المستخدم على البند.
+    """
+    if component is None or component.kind != PayrollComponent.Kind.EARNING:
+        return False
+    if component.is_recurring:
+        return True
+    return component.method in (PayrollComponent.Method.FIXED, PayrollComponent.Method.PERCENT_BASIC)
+
+
+def eos_provision_target(company, as_of=None):
+    """مخصص نهاية الخدمة المستحق حتى تاريخ: مكافأة كل موظف عامل بلا سبب إنهاء.
+
+    تقدير الالتزام لا صرف: `end_of_service_amount` بلا سبب = استحقاق
+    تقديري (السعودية المكافأة الكاملة، ومصر ما بعد سن التقاعد فقط).
+    """
+    as_of = as_of or clock_today()
+    total = Decimal("0")
+    rows = []
+    employees = (
+        Employee.objects.filter(company=company, hire_date__lte=as_of)
+        .filter(Q(termination_date__isnull=True) | Q(termination_date__gte=as_of))
+        .order_by("code")
+    )
+    for employee in employees:
+        try:
+            calc = end_of_service_amount(employee, end_date=as_of)
+        except ValueError:
+            continue
+        amount = money(calc.get("amount") or 0)
+        if amount == 0:
+            continue
+        total += amount
+        rows.append({"employee_id": employee.pk, "employee_code": employee.code, "amount": str(amount)})
+    return money(total), rows
+
+
+def posted_eos_provision(company):
+    """رصيد مخصص نهاية الخدمة المرحَّل (دائن − مدين) من قيود المخصص وحدها."""
+    from accounting.services import effective_journal_lines, linked_account
+
+    account = linked_account(company, "eos_provision_account")
+    agg = (
+        effective_journal_lines(company)
+        .filter(entry__source_type="hr_eos_provision", account=account)
+        .aggregate(debit=Sum("debit"), credit=Sum("credit"))
+    )
+    return money((agg["credit"] or Decimal("0")) - (agg["debit"] or Decimal("0")))
+
+
+def post_eos_provision(company, as_of=None, actor=None):
+    """ترحيل فرق مخصص نهاية الخدمة — زر اختياري، بلا ترحيل تلقائي.
+
+    الفرق = الهدف (مكافأة كل موظف عامل حتى التاريخ) − المرحَّل، فلا يتضاعف
+    المخصص ولا يبقى قديمًا. الحسابان مربوطان من إعدادات المحاسبة، وغياب أي
+    ربط يوقف العملية برسالة تسمّي الربط الناقص (نمط فروق العملة المحققة) —
+    مفيش كود حساب محفور ولا إنشاء تلقائي في شجرة الحسابات.
+    """
+    from accounting.services import linked_account, post_journal
+
+    as_of = as_of or clock_today()
+    provision_account = linked_account(company, "eos_provision_account")
+    expense_account = linked_account(company, "eos_provision_expense_account")
+    target, rows = eos_provision_target(company, as_of)
+    current = posted_eos_provision(company)
+    delta = money(target - current)
+    entry = None
+    if delta != 0:
+        label = f"مخصص نهاية الخدمة حتى {as_of}"
+        if delta > 0:
+            lines = [
+                {"account": expense_account, "debit": delta, "credit": Decimal("0"), "description": label},
+                {"account": provision_account, "debit": Decimal("0"), "credit": delta, "description": label},
+            ]
+        else:
+            amount = money(-delta)
+            lines = [
+                {"account": provision_account, "debit": amount, "credit": Decimal("0"), "description": label},
+                {"account": expense_account, "debit": Decimal("0"), "credit": amount, "description": label},
+            ]
+        entry = post_journal(
+            company=company,
+            entry_date=as_of,
+            description=label,
+            lines=lines,
+            source_type="hr_eos_provision",
+        )
+        log_action(
+            user=actor,
+            company=company,
+            action="post",
+            resource_type="eos_provision",
+            object_id=entry.pk,
+            branch=None,
+            label=label,
+            details={"as_of": str(as_of), "target": str(target), "delta": str(delta)},
+        )
+    return {
+        "as_of": str(as_of),
+        "target": str(target),
+        "posted": str(current),
+        "delta": str(delta),
+        "entry_id": entry.pk if entry else None,
+        "employees": rows,
+    }
+
+
+def last_posted_payroll_wage(employee, on_date):
+    """أجر آخر مرتب **مرحّل** للموظف: الأساسي المحتسب + بنود الاستحقاق المعلَّمة.
+
+    قرار ٢٠ ديسمبر ٢٠٢٦: وعاء نهاية الخدمة يُقرأ من آخر مرتب فعلي مرحّل لا
+    يُحسب من الصفر — رقم موجود في كشف مرتب حقيقي، والبدل الداخل في الوعاء
+    معلَّم على بنده. يرجع None لو مفيش دورة مرحّلة حتى التاريخ (فيسقط
+    الحساب على الأجر التعاقدي الحالي).
+    """
+    result = (
+        PayrollResult.objects.filter(
+            employee=employee,
+            cycle__company_id=employee.company_id,
+            cycle__status__in=(PayrollCycle.Status.POSTED, PayrollCycle.Status.PAID),
+            cycle__period_end__lte=on_date,
+        )
+        .select_related("cycle")
+        .order_by("-cycle__period_end", "-id")
+        .first()
+    )
+    if result is None:
+        return None
+    total = Decimal(str(result.basic_salary_snapshot or 0))
+    for line in result.lines.select_related("component"):
+        if line.display_only or line.kind_snapshot != PayrollComponent.Kind.EARNING:
+            continue
+        # سطور نظامية ليست أجرًا: BASIC محسوب في اللقطة، والتسويات رد/خصم ضريبة.
+        if line.code_snapshot in ("BASIC", "TAX-SETTLE", "TAX-SETTLE-CARRY"):
+            continue
+        if not component_in_eos_base(line.component):
+            continue
+        total += Decimal(str(line.amount or 0))
+    return money(total)
+
+
 def last_wage_for_eos(employee, on_date):
     """الأجر الأخير لمكافأة نهاية الخدمة وبدل الإجازة: الأساسي + البدلات المستمرة.
 
@@ -4692,6 +4840,9 @@ def last_wage_for_eos(employee, on_date):
     (نسبة من الأساسي) مستمر كذلك، فكان استبعاده يخفض الأجر الأخير بنصيبه
     كله (M-054).
     """
+    posted = last_posted_payroll_wage(employee, on_date)
+    if posted is not None:
+        return posted
     return money(salary_for_date(employee, on_date) + continuous_allowances_for_date(employee, on_date))
 
 

@@ -616,6 +616,8 @@ ACCOUNT_SETTING_LABELS = {
     "bank_income_account": "إيرادات/فروق بنكية",
     "input_vat_account": "ضريبة القيمة المضافة على المدخلات",
     "withholding_tax_account": "الخصم من المنبع",
+    "eos_provision_account": "مخصص نهاية الخدمة",
+    "eos_provision_expense_account": "مصروف مخصص نهاية الخدمة",
 }
 
 

@@ -492,6 +492,35 @@ class AccountingSettings(models.Model):
         verbose_name="حساب مصروفات الرحلات",
         related_name="settings_trip_expense",
     )
+    # فروق العملة المحققة (بند ٥٠): تُقيَّد وقت الصرف من خزينة بعملة
+    # أجنبية بسعر يخالف سعر الدفتر. ربطان منفصلان عن غير المحققة (4720/5720)
+    # ولا كود محفور في الكود: غياب الربط يوقف الصرف برسالة تسمّيه.
+    realized_fx_gain_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب أرباح فروق عملة محققة",
+        related_name="settings_realized_fx_gain",
+    )
+    # إيرادات/فروق بنكية من بند كشف موجب (بند ٥٢): ربط صريح بدل كود محفور،
+    # وغيابه يوقف العملية برسالة تسمّيه.
+    bank_income_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب إيرادات/فروق بنكية",
+        related_name="settings_bank_income",
+    )
+    realized_fx_loss_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب خسائر فروق عملة محققة",
+        related_name="settings_realized_fx_loss",
+    )
     default_payment_terms_days = models.PositiveIntegerField(
         "مهلة السداد الافتراضية (أيام)",
         default=30,

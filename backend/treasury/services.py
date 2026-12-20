@@ -1605,15 +1605,43 @@ def post_treasury_fx(doc, *, created_by=None, confirm_negative_treasury=None):
     )
     if doc.status != TreasuryFxTransaction.Status.DRAFT:
         raise ValueError("لا يُرحَّل إلا مستند مسودة.")
+    amount = doc.base_amount
+    counterpart_lines = None
+    if doc.kind == TreasuryTransaction.Kind.PAYMENT:
+        # بند ٥٠: الصرف من خزينة أجنبية يستهلك القيمة الدفترية بسعر الدفتر
+        # لا بسعر الصرف، والفرق بينهما فرق عملة محقق يُقيَّد الآن على ربط
+        # «أرباح/خسائر فروق عملة محققة» — وإلا بقي الربح المحقق ممحوًا في
+        # القيمة الدفترية وضخّم الفرق غير المحقق.
+        fc_balance, book_value = _fx_book_state(doc.treasury_account, doc.transaction_date)
+        if fc_balance <= 0:
+            raise ValueError("لا رصيد أجنبي في الخزينة قبل هذا الصرف — لا يمكن تحديد سعر الدفتر.")
+        book_rate = (book_value / fc_balance).quantize(Decimal("0.000001"))
+        book_amount = (doc.amount_fc * book_rate).quantize(Decimal("0.01"))
+        difference = _money(doc.base_amount - book_amount)
+        if difference != 0:
+            from accounting.services import linked_account
+
+            field = "realized_fx_gain_account" if difference > 0 else "realized_fx_loss_account"
+            fx_account = linked_account(doc.company, field)
+            counterpart_lines = [
+                {"account": doc.counterpart_account, "debit": doc.base_amount, "credit": Decimal("0")},
+                {
+                    "account": fx_account,
+                    "debit": Decimal("0") if difference > 0 else abs(difference),
+                    "credit": abs(difference) if difference > 0 else Decimal("0"),
+                },
+            ]
+            amount = book_amount
     txn = post_treasury_transaction(
         company=doc.company,
         treasury_account=doc.treasury_account,
         kind=doc.kind,
-        amount=doc.base_amount,
+        amount=amount,
         transaction_date=doc.transaction_date,
         description=doc.description
         or f"{doc.get_kind_display()} {doc.amount_fc} {doc.currency.code} بسعر {doc.exchange_rate}",
         counterpart_account=doc.counterpart_account,
+        counterpart_lines=counterpart_lines,
         created_by=created_by or doc.created_by,
         confirm_negative_treasury=confirm_negative_treasury,
         branch=doc.treasury_account.branch,
@@ -1644,7 +1672,7 @@ def reverse_treasury_fx(doc, *, created_by=None, confirm_negative_treasury=None)
         company=doc.company,
         treasury_account=doc.treasury_account,
         kind=opposite,
-        amount=doc.base_amount,
+        amount=_fx_book_amount(doc),
         transaction_date=clock_today(),
         description=f"عكس {doc.get_kind_display()} بعملة أجنبية — {doc.description}"[:500],
         counterpart_account=doc.counterpart_account,
@@ -1695,6 +1723,64 @@ def _fx_adjustment_active_as_of(row, flips, as_of):
     if row.entry_id is None:
         return True
     return entry_active_as_of(row.entry_id, flips, as_of, row.entry.status)
+
+
+def _fx_book_state(account, as_of):
+    """(الرصيد الأجنبي، القيمة الدفترية) لخزينة حتى تاريخ — مكوّنات التقييم نفسها.
+
+    القيمة الدفترية تُبنى من المستندات الأجنبية الفعّالة (بمبلغ الخزينة
+    المرحّل، وهو ما استُهلك من الدفتر فعلًا) زائد تسويات إعادة التقييم
+    الفعّالة. تُستخدم لمعرفة سعر الدفتر لحظة الصرف (بند ٥٠).
+    """
+    from .models import TreasuryFxRevaluationAdjustment, TreasuryFxTransaction
+
+    docs = list(
+        TreasuryFxTransaction.objects.filter(
+            company=account.company_id, treasury_account=account, transaction_date__lte=as_of
+        )
+        .exclude(status=TreasuryFxTransaction.Status.DRAFT)
+        .select_related("treasury_transaction__journal_entry", "reversal_transaction")
+    )
+    prior_adjustments = list(
+        TreasuryFxRevaluationAdjustment.objects.filter(
+            treasury_account=account, entry__company=account.company_id, entry__entry_date__lte=as_of
+        )
+        .exclude(entry__status=JournalEntry.Status.DRAFT)
+        .select_related("entry")
+    )
+    flips = journal_reversal_flips(
+        [doc.treasury_transaction.journal_entry_id for doc in docs if doc.treasury_transaction_id]
+        + [row.entry_id for row in prior_adjustments]
+    )
+    fc_balance = Decimal("0")
+    book_value = Decimal("0")
+    for doc in docs:
+        if not _fx_document_active_as_of(doc, flips, as_of):
+            continue
+        sign = Decimal("1") if doc.kind == TreasuryTransaction.Kind.RECEIPT else Decimal("-1")
+        fc_balance += sign * doc.amount_fc
+        book_value += sign * _fx_book_amount(doc)
+    book_value += sum(
+        (row.amount for row in prior_adjustments if _fx_adjustment_active_as_of(row, flips, as_of)),
+        Decimal("0"),
+    )
+    if account.opening_amount_fc is not None and account.opening_rate is not None:
+        opening_fc = Decimal(account.opening_amount_fc)
+        if opening_fc != 0:
+            fc_balance += opening_fc
+            book_value += (opening_fc * Decimal(account.opening_rate)).quantize(Decimal("0.01"))
+    return fc_balance, book_value
+
+
+def _fx_book_amount(doc):
+    """القيمة الدفترية التي استهلكها/أضافها المستند الأجنبي.
+
+    للقبض: المبلغ الأساسي وقت الشراء. للصرف: المبلغ المرحّل على الخزينة،
+    وهو سعر الدفتر × المبلغ الأجنبي بعد إصلاح بند ٥٠ (بند الفرق المحقق).
+    """
+    if doc.treasury_transaction_id is not None:
+        return _money(doc.treasury_transaction.amount)
+    return _money(doc.base_amount)
 
 
 def unrealized_fx_summary(company, as_of, rate_by_currency=None, branch=None):
@@ -1772,7 +1858,7 @@ def unrealized_fx_summary(company, as_of, rate_by_currency=None, branch=None):
                 continue
             sign = Decimal("1") if doc.kind == TreasuryTransaction.Kind.RECEIPT else Decimal("-1")
             fc_balance += sign * doc.amount_fc
-            book_value += sign * doc.base_amount
+            book_value += sign * _fx_book_amount(doc)
         book_value += sum(
             (row.amount for row in prior_adjustments if _fx_adjustment_active_as_of(row, flips, as_of)),
             Decimal("0"),

@@ -27,8 +27,10 @@ from django.utils import timezone
 from accounting.models import JournalEntry
 from accounting.services import (
     effective_journal_lines,
+    first_open_entry_date,
     get_or_create_account,
     journal_reversal_flips,
+    linked_account,
     post_journal,
 )
 from audit.services import log_action
@@ -986,10 +988,17 @@ def create_bank_fee_from_line(*, recon, line, expense_account=None, amount=None,
         raise ValueError("حساب الرسوم لا يتبع الشركة.")
     if expense_account.kind != "expense":
         raise ValueError(f"الحساب {expense_account.code} ليس حساب مصروف.")
+    # بند ٥٢: بند رسوم بتاريخ داخل فترة مقفلة كان يُرفض ترحيله، فيبقى البند
+    # غير مطابَق بلا أي مسار يصفّيه والمطابقة لا تكتمل. يُرحَّل القيد في أول
+    # يوم مفتوح بعد تاريخ البند، ويبقى تاريخ البند في الوصف والتدقيق.
+    entry_date = first_open_entry_date(recon.company, line.line_date)
+    description = f"رسوم بنكية — {line.description or 'كشف البنك'}"
+    if entry_date != line.line_date:
+        description = f"{description} (تاريخ البند {line.line_date})"
     entry = post_journal(
         company=recon.company,
-        entry_date=line.line_date,
-        description=f"رسوم بنكية — {line.description or 'كشف البنك'}",
+        entry_date=entry_date,
+        description=description,
         lines=[
             {"account": expense_account, "debit": fee, "credit": ZERO},
             {"account": bank_account, "debit": ZERO, "credit": fee},
@@ -999,7 +1008,7 @@ def create_bank_fee_from_line(*, recon, line, expense_account=None, amount=None,
         created_by=user,
         branch=account.branch,
     )
-    match_statement_line(recon=recon, line=line, journal_entry=entry, user=user)
+    _match_line_to_entry(recon=recon, line=line, entry=entry, entry_date=entry_date, user=user)
     # رسوم من بند الكشف = مصروف جديد + مطابقة بند: قرار مالي يُسجَّل بمن اتخذه
     # وبأي بند وبأي مبلغ. كان الدالة بلا حدث تدقيق (حارس التغطية يلقطها).
     log_action(
@@ -1015,9 +1024,114 @@ def create_bank_fee_from_line(*, recon, line, expense_account=None, amount=None,
             "amount": str(fee),
             "expense_account": expense_account.code,
             "journal_entry": entry.pk,
+            "line_date": str(line.line_date),
+            "entry_date": str(entry_date),
         },
     )
     return entry
+
+
+def create_bank_income_from_line(*, recon, line, income_account=None, amount=None, user=None):
+    """إيراد/فرق بنكي من بند كشف موجب (بند ٥٢): قيد + مطابقة البند.
+
+    البند الموجب (إيداع/فرق لصالح البنك) لم يكن له أي مسار: مسار الرسوم
+    يرفض الموجب، فيبقى البند غير مطابَق بلا طريق والمطابقة لا تكتمل.
+    القيد: مدين حساب البنك / دائن حساب الإيراد المربوط في إعدادات
+    المحاسبة — بلا كود محفور، وغياب الربط يوقف العملية برسالة تسمّيه.
+    """
+    _require_draft(recon)
+    account = recon.treasury_account
+    if line.matched_entry_id:
+        raise ValueError("بند الكشف مطابَق بالفعل — اعكس المطابقة أولًا.")
+    if line.reconciliation_id != recon.pk:
+        raise ValueError("بند الكشف لا يتبع هذه المطابقة.")
+    value = Decimal(str(amount if amount not in (None, "") else abs(line.amount)))
+    if value <= 0:
+        raise ValueError("مبلغ الإيراد يجب أن يكون أكبر من صفر.")
+    if line.amount <= 0:
+        raise ValueError("بند الكشف ليس إيداعًا — الإيراد البنكي يُسجَّل من بند موجب.")
+    if value > abs(line.amount):
+        raise ValueError("مبلغ الإيراد أكبر من مبلغ بند الكشف.")
+    summary_now = compute_summary(recon)
+    row_now = next((row for row in summary_now["statement_lines"] if row["id"] == line.pk), None)
+    remaining_amount = abs(row_now["unmatched_amount"]) if row_now else abs(line.amount)
+    if value > remaining_amount:
+        raise ValueError(f"الإيراد أكبر من المتبقي في البند ({remaining_amount}) — البند مطابَق جزئيًا بالفعل.")
+    bank_account = account.account
+    if bank_account is None:
+        raise ValueError("حساب البنك غير مربوط بحساب دليل — اربطه أولًا.")
+    if income_account is None:
+        income_account = linked_account(recon.company, "bank_income_account")
+    if income_account.company_id != recon.company_id:
+        raise ValueError("حساب الإيراد لا يتبع الشركة.")
+    if income_account.kind != "revenue":
+        raise ValueError(f"الحساب {income_account.code} ليس حساب إيراد.")
+    entry_date = first_open_entry_date(recon.company, line.line_date)
+    description = f"إيراد بنكي — {line.description or 'كشف البنك'}"
+    if entry_date != line.line_date:
+        description = f"{description} (تاريخ البند {line.line_date})"
+    entry = post_journal(
+        company=recon.company,
+        entry_date=entry_date,
+        description=description,
+        lines=[
+            {"account": bank_account, "debit": value, "credit": ZERO},
+            {"account": income_account, "debit": ZERO, "credit": value},
+        ],
+        source_type="bank_income",
+        source_id=str(line.pk),
+        created_by=user,
+        branch=account.branch,
+    )
+    _match_line_to_entry(recon=recon, line=line, entry=entry, entry_date=entry_date, user=user)
+    log_action(
+        user=user,
+        company=recon.company,
+        action="create",
+        resource_type="bank_income",
+        object_id=line.pk,
+        label=f"إيراد بنكي — {line.description or 'كشف البنك'}",
+        details={
+            "reconciliation": recon.pk,
+            "statement_line": line.pk,
+            "amount": str(value),
+            "income_account": income_account.code,
+            "journal_entry": entry.pk,
+            "line_date": str(line.line_date),
+            "entry_date": str(entry_date),
+        },
+    )
+    return entry
+
+
+def _match_line_to_entry(*, recon, line, entry, entry_date, user):
+    """يطابق بند الكشف بالقيد؛ ولو القيد رُحّل في فترة لاحقة يُطابَق مباشرة.
+
+    بند ٥٢: القيد المرحّل في أول فترة مفتوحة بعد تاريخ البند لا يظهر في
+    بنود مطابقة الشهر الأصلي (بنود المطابقة قيود فترتها)، فتمريره على
+    ``match_statement_line`` كان يرفضه ويترك البند معلّقًا من جديد. هنا
+    تُسجَّل المطابقة على البند نفسه مع تدقيق يوضّح تاريخ القيد.
+    """
+    if entry_date == line.line_date:
+        return match_statement_line(recon=recon, line=line, journal_entry=entry, user=user)
+    line.matched_entry = entry
+    line.save(update_fields=["matched_entry"])
+    log_action(
+        user=user,
+        company=recon.company,
+        action="update",
+        resource_type="bank_reconciliation",
+        object_id=recon.pk,
+        label=f"مطابقة {recon.treasury_account.name} — {recon.year}-{recon.month:02d}",
+        details={
+            "event": "statement_line_matched",
+            "statement_line": line.pk,
+            "journal_entry": entry.pk,
+            "line_date": str(line.line_date),
+            "entry_date": str(entry_date),
+        },
+    )
+    return None
 
 
 def _require_draft(recon):

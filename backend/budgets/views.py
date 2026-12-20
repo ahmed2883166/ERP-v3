@@ -11,6 +11,7 @@ from rest_framework.views import APIView
 
 from accounting.services import get_account
 from audit.mixins import AuditLogMixin
+from audit.services import log_action
 from core.models import FiscalYear
 from reports.exporting import export_response
 from core.permissions import (
@@ -28,6 +29,11 @@ READ = ("budgets", "view")
 MANAGE = ("budgets", "manage")
 # رسالة واحدة لرفض الكتابة في سنة مقفلة: الشبكة وسطورها القياسية.
 CLOSED_YEAR_DETAIL = "السنة المالية مقفلة — أعد فتحها أولًا لتعديل موازنتها."
+
+
+def _audit_amount(amount):
+    """مبلغ سطر الموازنة كما يُسجَّل في التدقيق: دائمًا بخانتين عشريتين."""
+    return Decimal(amount).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
 class BudgetLineViewSet(AuditLogMixin, CompanyWideWriteMixin, CompanyScopedMixin, viewsets.ModelViewSet):
@@ -195,22 +201,89 @@ class BudgetLineViewSet(AuditLogMixin, CompanyWideWriteMixin, CompanyScopedMixin
             if fiscal_year.is_closed:
                 return Response({"detail": CLOSED_YEAR_DETAIL}, status=status.HTTP_400_BAD_REQUEST)
             for account, month, amount in parsed:
+                label = f"{fiscal_year.name} — {account.code} — شهر {month}"
                 if amount == 0:
                     # المبلغ صفر يحذف سطر الشهر؛ المحذوف يُعدّ وحده ولا يدخل
                     # في `saved` (صفر يعني «لم يُكتب سطر»): عدّاد واحد يخلط
                     # الكتابة بالحذف يعطي المستخدم رقمًا لا يطابق ما حدث.
-                    removed, _ = BudgetLine.objects.filter(
-                        company=company, fiscal_year=fiscal_year, account=account, month=month
-                    ).delete()
-                    deleted += removed
+                    existing = (
+                        BudgetLine.objects.select_for_update()
+                        .filter(company=company, fiscal_year=fiscal_year, account=account, month=month)
+                        .first()
+                    )
+                    if existing is None:
+                        continue
+                    removed = existing
+                    existing.delete()
+                    deleted += 1
+                    # الحذف من الشبكة تعديلٌ لموازنة معلنة كالكتابة تمامًا:
+                    # يُسجّل بالحدث نفسه ومنه يُعرف المبلغ الذي كان.
+                    log_action(
+                        user=getattr(request, "user", None),
+                        company=company,
+                        action="delete",
+                        resource_type="budget_line",
+                        object_id=removed.pk,
+                        label=label,
+                        details={
+                            "snapshot": {
+                                "fiscal_year": fiscal_year.pk,
+                                "account": account.pk,
+                                "month": month,
+                                "amount": str(_audit_amount(removed.amount)),
+                            }
+                        },
+                    )
                     continue
-                BudgetLine.objects.update_or_create(
-                    company=company,
-                    fiscal_year=fiscal_year,
-                    account=account,
-                    month=month,
-                    defaults={"amount": amount},
+                # الحفظ من الشبكة كان يكتب الموازنة بلا أي أثر: تعديل رقم
+                # مقارنةً به يُصرف كان يختفي بلا سجل (بند ١٦٠). كل صف
+                # مكتوب يُسجّل هنا كما يسجّله مزيج الواجهة على مسار CRUD.
+                line = (
+                    BudgetLine.objects.select_for_update()
+                    .filter(company=company, fiscal_year=fiscal_year, account=account, month=month)
+                    .first()
                 )
+                if line is None:
+                    line = BudgetLine.objects.create(
+                        company=company,
+                        fiscal_year=fiscal_year,
+                        account=account,
+                        month=month,
+                        amount=amount,
+                    )
+                    log_action(
+                        user=getattr(request, "user", None),
+                        company=company,
+                        action="create",
+                        resource_type="budget_line",
+                        object_id=line.pk,
+                        label=label,
+                        details={
+                            "snapshot": {
+                                "fiscal_year": fiscal_year.pk,
+                                "account": account.pk,
+                                "month": month,
+                                "amount": str(_audit_amount(amount)),
+                            }
+                        },
+                    )
+                elif line.amount != amount:
+                    before = str(_audit_amount(line.amount))
+                    line.amount = amount
+                    line.save(update_fields=["amount"])
+                    log_action(
+                        user=getattr(request, "user", None),
+                        company=company,
+                        action="update",
+                        resource_type="budget_line",
+                        object_id=line.pk,
+                        label=label,
+                        details={
+                            "changes": [
+                                {"field": "amount", "key": "amount", "old": before, "new": str(_audit_amount(amount))}
+                            ]
+                        },
+                    )
                 saved += 1
         return Response({"saved": saved, "deleted": deleted})
 

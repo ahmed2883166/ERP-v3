@@ -5,9 +5,11 @@
 """
 
 import datetime
+import hashlib
+import json
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import DecimalField, ExpressionWrapper, F
 from django.db.models import Q as models_Q
 from django.db.models import Sum as models_Sum
@@ -5243,6 +5245,59 @@ def _validate_allocations(company, branch, customer, allocations, amount, receip
     return checked
 
 
+def customer_receipt_idempotency_payload_hash(
+    *, branch, customer, treasury_account, amount, receipt_date, notes="", allocations=None, manual_allocations=False
+):
+    """بصمة الحقول المؤثرة في إيصال العميل، لمقارنة إعادة الإرسال بنفس المفتاح."""
+
+    def _pk(value):
+        return getattr(value, "pk", value)
+
+    def _money(value):
+        if value is None:
+            return None
+        try:
+            return format(Decimal(str(value)).quantize(CENT, rounding=ROUND_HALF_UP), "f")
+        except (InvalidOperation, TypeError, ValueError):
+            # البصمة لا تستبدل تحقق الخدمة: اجعل المدخل غير الصحيح قابلاً للبصم
+            # ثم دع _validate_allocations يعيده كخطأ طلب واضح.
+            return str(value)
+
+    day = receipt_date
+    if isinstance(day, str):
+        day = datetime.date.fromisoformat(day)
+    normalized_allocations = []
+    for item in allocations or []:
+        invoice = item.get("invoice") or item.get("invoice_id")
+        normalized_allocations.append(
+            {
+                "invoice": _pk(invoice),
+                "amount": _money(item.get("amount")),
+                "amount_fc": _money(item.get("amount_fc")),
+            }
+        )
+    normalized_allocations.sort(
+        key=lambda item: (
+            str(item["invoice"]),
+            item["amount"] or "",
+            item["amount_fc"] or "",
+        )
+    )
+    payload = {
+        "branch": _pk(branch),
+        "customer": _pk(customer),
+        "treasury_account": _pk(treasury_account),
+        "amount": _money(amount),
+        "receipt_date": day.isoformat() if day else None,
+        "notes": (notes or "").strip(),
+        "allocations": normalized_allocations,
+        "manual_allocations": bool(manual_allocations),
+    }
+    serialized = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+
+@transaction.atomic
 def record_customer_advance_from_receipt(receipt, amount, *, created_by=None):
     """رصيد دائن من إيصال جزئي التخصيص ⇒ دفعة مقدمة حقيقية قابلة للاستهلاك.
 
@@ -5258,21 +5313,38 @@ def record_customer_advance_from_receipt(receipt, amount, *, created_by=None):
     if amount <= 0:
         return None
     company = receipt.company
+    idempotency_key = f"receipt:{receipt.pk}"
+    existing = CustomerAdvance.objects.filter(company=company, idempotency_key=idempotency_key).first()
+    if existing is not None:
+        if existing.source_receipt_id != receipt.pk or existing.amount != amount:
+            raise ValueError("مفتاح دفعة الإيصال مستخدم لبيانات مختلفة.")
+        return existing
     advance_account = resolve_tree_account(company, DEFERRED_REVENUE_CODE, None, label="الدفعة المقدمة: ")
-    number = _next_number(company, "customer_advance_counter", "ADV")
-    advance = CustomerAdvance.objects.create(
-        company=company,
-        branch=receipt.branch,
-        customer=receipt.customer,
-        treasury_account=receipt.treasury_account,
-        ledger_account=advance_account,
-        source_receipt=receipt,
-        number=number,
-        advance_date=receipt.receipt_date,
-        amount=amount,
-        notes=f"رصيد دائن من إيصال التحصيل {receipt.number}",
-        created_by=created_by,
-    )
+    try:
+        with transaction.atomic():
+            number = _next_number(company, "customer_advance_counter", "ADV")
+            advance = CustomerAdvance.objects.create(
+                company=company,
+                branch=receipt.branch,
+                customer=receipt.customer,
+                treasury_account=receipt.treasury_account,
+                ledger_account=advance_account,
+                source_receipt=receipt,
+                number=number,
+                advance_date=receipt.receipt_date,
+                amount=amount,
+                notes=f"رصيد دائن من إيصال التحصيل {receipt.number}",
+                created_by=created_by,
+                idempotency_key=idempotency_key,
+            )
+    except IntegrityError:
+        # تكرار عاملين للصف نفسه: القيد الفريد يحسم السباق، ثم نعيد السلفة الموجودة.
+        existing = CustomerAdvance.objects.filter(company=company, idempotency_key=idempotency_key).first()
+        if existing is None:
+            raise
+        if existing.source_receipt_id != receipt.pk or existing.amount != amount:
+            raise ValueError("مفتاح دفعة الإيصال مستخدم لبيانات مختلفة.")
+        return existing
     post_journal(
         company=company,
         entry_date=receipt.receipt_date,
@@ -5395,6 +5467,7 @@ def create_customer_receipt(
     created_by=None,
     confirm_negative_treasury=None,
     manual_allocations=False,
+    idempotency_key="",
 ) -> CustomerReceipt:
     """إيصال تحصيل: قبض خزينة مقابل ذمم العميل (حساب 1100).
 
@@ -5432,6 +5505,25 @@ def create_customer_receipt(
     customer = _Customer.objects.select_for_update().get(pk=customer.pk)
     if customer.company_id != company.pk:
         raise ValueError("العميل لا يتبع هذه الشركة — لا يمكن تسجيل تحصيل له عليها.")
+    idempotency_key = (idempotency_key or "").strip()
+    idempotency_payload_hash = ""
+    if idempotency_key:
+        idempotency_payload_hash = customer_receipt_idempotency_payload_hash(
+            branch=branch,
+            customer=customer,
+            treasury_account=treasury_account,
+            amount=amount,
+            receipt_date=receipt_date,
+            notes=notes,
+            allocations=allocations,
+            manual_allocations=manual_allocations,
+        )
+        existing = CustomerReceipt.objects.filter(company=company, idempotency_key=idempotency_key).first()
+        if existing is not None:
+            if existing.idempotency_payload_hash != idempotency_payload_hash:
+                raise ValueError("مفتاح عدم التكرار مستخدم لإيصال ببيانات مختلفة.")
+            existing._idempotent_replay = True
+            return existing
     receipt_date = receipt_date or clock_today()
     checked_allocations = _validate_allocations(
         company, branch, customer, allocations, amount, receipt_date=receipt_date, manual=manual_allocations
@@ -5528,6 +5620,8 @@ def create_customer_receipt(
         settled_carrying=settled_carrying,
         notes=notes,
         created_by=created_by,
+        idempotency_key=idempotency_key,
+        idempotency_payload_hash=idempotency_payload_hash,
     )
     # الجزء غير الموزَّع (توزيع يدوي) يصير دفعة مقدمة مستندية لا رقمًا قاعدًا.
     allocated_total = sum((alloc for _inv, alloc, _fx in checked_allocations), Decimal("0"))

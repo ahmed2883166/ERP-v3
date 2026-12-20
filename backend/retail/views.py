@@ -113,6 +113,7 @@ from .services import (
     cancel_count_session,
     cancel_delivery_note,
     close_pos_session,
+    customer_receipt_idempotency_payload_hash,
     compute_invoice_totals,
     create_opening_stock,
     reverse_opening_stock,
@@ -1497,10 +1498,59 @@ class CustomerReceiptViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanySco
         qs = filter_by_date_range(qs, self.request, "receipt_date")
         return self.apply_branch_filter(qs)
 
+    def create(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        fill_branch(serializer, self)
+        company = self.get_company()
+        self._idempotent_replay = False
+        data = serializer.validated_data
+        key = (data.get("idempotency_key") or "").strip()
+
+        def replay_response(existing):
+            expected_hash = customer_receipt_idempotency_payload_hash(
+                branch=data.get("branch"),
+                customer=data["customer"],
+                treasury_account=data["treasury_account"],
+                amount=data["amount"],
+                receipt_date=data.get("receipt_date"),
+                notes=data.get("notes", ""),
+                allocations=data.get("allocations_input"),
+                manual_allocations=data.get("manual_allocations", False),
+            )
+            if existing.idempotency_payload_hash != expected_hash:
+                return Response(
+                    {"detail": "مفتاح عدم التكرار مستخدم لإيصال ببيانات مختلفة."},
+                    status=status.HTTP_409_CONFLICT,
+                )
+            return Response(self.get_serializer(existing).data, status=status.HTTP_200_OK)
+
+        if key:
+            existing = CustomerReceipt.objects.filter(company=company, idempotency_key=key).first()
+            if existing is not None:
+                return replay_response(existing)
+        try:
+            self.perform_create(serializer)
+        except IntegrityError:
+            # طلبان متزامنان بالمفتاح نفسه: قيد الشركة/المفتاح هو الحارس.
+            existing = CustomerReceipt.objects.filter(company=company, idempotency_key=key).first() if key else None
+            if existing is None:
+                raise
+            return replay_response(existing)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        if self._idempotent_replay:
+            return Response(serializer.data, status=status.HTTP_200_OK)
+        headers = self.get_success_headers(serializer.data)
+        return Response(serializer.data, status=status.HTTP_201_CREATED, headers=headers)
+
     def perform_create(self, serializer):
         fill_branch(serializer, self)
         company = self.get_company()
         receipt = serializer.save(company=company)
+        if getattr(receipt, "_idempotent_replay", False):
+            self._idempotent_replay = True
+            return
         log_action(
             user=self.request.user,
             company=company,
@@ -1523,15 +1573,6 @@ class CustomerReceiptViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanySco
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(receipt).data)
 
-    def create(self, request, *args, **kwargs):
-        serializer = self.get_serializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        try:
-            self.perform_create(serializer)
-        except ValueError as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-        headers = self.get_success_headers(serializer.data)
-        return Response(serializer.data, status=status.HTTP_201_CREATED, headers=headers)
 
 
 # ---------------------------------------------------------------------------

@@ -327,8 +327,16 @@ foreach ($spec in $specs) {
             $at = [datetime]::Today.AddHours([int]$spec.Hour).AddMinutes([int]$spec.Minute)
             $trigger = New-ScheduledTaskTrigger -Daily -At $at
         }
-        $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 10)
-        Register-ScheduledTask -TaskName $spec.Name -Action $action -Trigger $trigger -Settings $settings -Force | Out-Null
+        # بند ١٠١: مهمة افتراضية تعمل فقط والمستخدم مسجّل دخول، وتتوقف على
+        # البطارية، ولا توقظ الجهاز — أي نسخة احتياطية ليلية على لابتوب
+        # مقفول/على البطارية ما كانت لتعمل أبدًا بلا أي خطأ ظاهر.
+        $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -RestartCount 3 `
+            -RestartInterval (New-TimeSpan -Minutes 10) -AllowStartIfOnBatteries `
+            -DontStopIfGoingOnBatteries -WakeToRun -ExecutionTimeLimit (New-TimeSpan -Hours 2)
+        # حساب خدمة: تعمل والمستخدم غير مسجّل دخول، وبأعلى صلاحية.
+        $principal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
+        Register-ScheduledTask -TaskName $spec.Name -Action $action -Trigger $trigger `
+            -Settings $settings -Principal $principal -Force | Out-Null
         $registered += $spec.Label
         if ($spec.Mode -eq "hourly") {
             Write-Host ("تم تثبيت '" + $spec.Name + "' (فحص كل ساعة: بتنفّذ النسخ المستحقة وتعيد المحاولة بعد ساعة عند الفشل).")

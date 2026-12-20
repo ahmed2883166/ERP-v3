@@ -182,7 +182,7 @@ class BankReconciliationViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.
     def delete_statement_line(self, request, pk=None, line_id=None):
         recon = self.get_object()
         try:
-            line = StatementLine.objects.get(pk=line_id)
+            line = StatementLine.objects.prefetch_related("match_allocations").get(pk=line_id)
         except (StatementLine.DoesNotExist, ValueError):
             return Response({"detail": "بند الكشف غير موجود."}, status=status.HTTP_404_NOT_FOUND)
         delete_statement_line(recon=recon, line=line)
@@ -194,7 +194,7 @@ class BankReconciliationViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.
         """رسوم بنكية من بند الكشف مباشرة: قيد مصروف مرحّل + مطابقة البند (L-033)."""
         recon = self.get_object()
         try:
-            line = StatementLine.objects.get(pk=line_id)
+            line = StatementLine.objects.prefetch_related("match_allocations").get(pk=line_id)
         except (StatementLine.DoesNotExist, ValueError):
             return Response({"detail": "بند الكشف غير موجود."}, status=status.HTTP_404_NOT_FOUND)
         expense_account = None
@@ -227,7 +227,9 @@ class BankReconciliationViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.
     def match(self, request, pk=None):
         recon = self.get_object()
         try:
-            line = StatementLine.objects.get(pk=request.data.get("statement_line"))
+            line = StatementLine.objects.prefetch_related("match_allocations").get(
+                pk=request.data.get("statement_line")
+            )
         except (StatementLine.DoesNotExist, TypeError, ValueError):
             return Response({"detail": "بند الكشف غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
         try:
@@ -242,7 +244,9 @@ class BankReconciliationViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.
     def unmatch(self, request, pk=None):
         recon = self.get_object()
         try:
-            line = StatementLine.objects.get(pk=request.data.get("statement_line"))
+            line = StatementLine.objects.prefetch_related("match_allocations").get(
+                pk=request.data.get("statement_line")
+            )
         except (StatementLine.DoesNotExist, TypeError, ValueError):
             return Response({"detail": "بند الكشف غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
         line = unmatch_statement_line(recon=recon, line=line)
@@ -341,7 +345,9 @@ class BankReconciliationViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.
         """تأكيد توزيعات مطابقة بند كشف على قيد/عدة قيود دفترية."""
         recon = self.get_object()
         try:
-            line = StatementLine.objects.get(pk=request.data.get("statement_line"))
+            line = StatementLine.objects.prefetch_related("match_allocations").get(
+                pk=request.data.get("statement_line")
+            )
         except (StatementLine.DoesNotExist, TypeError, ValueError):
             return Response({"detail": "بند الكشف غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
         allocations = request.data.get("allocations")

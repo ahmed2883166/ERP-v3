@@ -3179,14 +3179,10 @@ def shipper_collections_report(company, *, branch=None, date_from=None, date_to=
     payment_map = (
         sales_invoice_payment_map(company, list(SalesInvoice.objects.filter(pk__in=invoice_ids))) if invoice_ids else {}
     )
-    remaining_by_shipper: dict[int, Decimal] = {}
     discount_by_shipper: dict[int, Decimal] = {}
     for shipper_id, ids in invoices_by_shipper.items():
         for pk in ids:
             row = payment_map.get(pk) or {}
-            remaining_by_shipper[shipper_id] = remaining_by_shipper.get(shipper_id, Decimal("0")) + money(
-                row.get("remaining_amount") or Decimal("0")
-            )
             discount_by_shipper[shipper_id] = discount_by_shipper.get(shipper_id, Decimal("0")) + money(
                 row.get("discount_amount") or Decimal("0")
             )
@@ -3213,8 +3209,33 @@ def shipper_collections_report(company, *, branch=None, date_from=None, date_to=
     aging = ar_aging(company, as_of, branch)
     aging_by_customer = {row["customer_id"]: row for row in aging["customers"]}
 
+    # «متبقٍ» هو الرصيد المفتوح كما في التاريخ، لا متبقي فواتير الفترة وحدها:
+    # شحّان فواتيره كلها قبل الفترة كان يسقط من الجدول ومن الإجماليات معًا،
+    # فيظهر متبقٍ أقل من الحقيقة (والأعمار بترجع من ar_aging أصلًا). النطاق
+    # يبقى الشحّانين — أي عميل ظهر على بوليصة — لا كل عملاء الشركة.
+    remaining_by_shipper: dict[int, Decimal] = {}
+    for shipper_id in set(invoices_by_shipper) | set(names):
+        buckets = aging_by_customer.get(shipper_id)
+        if buckets is None:
+            if shipper_id in invoices_by_shipper:
+                remaining_by_shipper[shipper_id] = ZERO
+            continue
+        remaining_by_shipper[shipper_id] = money(Decimal(str(buckets.get("total") or "0")))
+    # الشحّان اللي رصيده صفر ومفيش له فواتير في الفترة ماله لازمة في التقرير.
+    shipper_ids = {
+        shipper_id
+        for shipper_id, balance in remaining_by_shipper.items()
+        if shipper_id in invoices_by_shipper or money(balance) != ZERO
+    }
+
     shippers = []
-    for shipper_id in sorted(invoices_by_shipper, key=lambda pk: -billed_by_shipper.get(pk, Decimal("0"))):
+    for shipper_id in sorted(
+        shipper_ids,
+        key=lambda pk: (
+            -billed_by_shipper.get(pk, Decimal("0")),
+            -remaining_by_shipper.get(pk, Decimal("0")),
+        ),
+    ):
         buckets = aging_by_customer.get(shipper_id) or {}
         shippers.append(
             {

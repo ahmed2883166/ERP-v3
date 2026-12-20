@@ -25,7 +25,8 @@ from decimal import Decimal, InvalidOperation
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
-from accounting.services import reverse_journal
+from accounting.models import JournalEntry
+from accounting.services import get_or_create_account, reverse_journal
 from audit.services import log_action
 from core.dates_ar import fmt_date_ar
 from core.permissions import assert_treasury_in_branch
@@ -1190,6 +1191,24 @@ def cancel_cheque(cheque, *, user=None, active_branch=None, reason="", cancel_da
         raise ValueError(
             "الشيك مودع في البنك — ارجع الإيداع أولًا (عكس الإيداع) ثم ألغِه، حتى لا يبقى الشيك عند البنك والدفاتر تلغيه."
         )
+    # الشيك المرتد الذي خُصمت رسومه لا يُلغى قبل عكس الرسوم: الإلغاء يترك
+    # مصروفًا مرحّلًا بلا مستند يبرره (TRE-6).
+    if cheque.status == Cheque.Status.BOUNCED:
+        fee_txn = (
+            TreasuryTransaction.objects.filter(
+                company=cheque.company,
+                journal_entry__source_type="cheque_bounce_fee",
+                journal_entry__source_id=str(cheque.pk),
+                journal_entry__status=JournalEntry.Status.POSTED,
+            )
+            .select_related("journal_entry")
+            .first()
+        )
+        if fee_txn is not None:
+            raise ValueError(
+                "رسوم الارتداد متخصومة على هذا الشيك (الحركة "
+                f"{fee_txn.pk}) — اعكس رسوم الارتداد الأول ثم ألغِ الشيك، وإلا بقي مصروف بلا مستند."
+            )
     # الشيك المرتد يُلغى أيضًا: ورقة ارتدت ولن تُستخدم تُغلق بدل أن تبقى
     # مرتدة بلا نهاية. المصفّى لا يُلغى (قيده قائم) — يُعكس أولًا.
     if cheque.status not in (
@@ -1436,11 +1455,13 @@ def charge_bounce_fee(
     cheque,
     *,
     amount,
-    expense_account,
+    expense_account=None,
     treasury_account=None,
     fee_date=None,
     user=None,
     active_branch=None,
+    confirm_duplicate_bounce=False,
+    duplicate_bounce_reason="",
 ):
     """رسوم ارتداد يخصمها البنك على الشيك المرتد — صرف من الخزينة.
 
@@ -1454,13 +1475,34 @@ def charge_bounce_fee(
     Cheque.objects.select_for_update().get(pk=cheque.pk)
     cheque.refresh_from_db()
     _assert_cheque_in_scope(cheque, active_branch)
-    if cheque.status not in (Cheque.Status.BOUNCED, Cheque.Status.CANCELLED):
+    # TRE-6: الرسوم على الشيك المرتد وحده. الشيك الملغى لم يُعرض على البنك
+    # أصلًا فلا رسوم ارتداد عليه — وكان مقبولًا فرُسمت رسوم على إلغاء.
+    if cheque.status != Cheque.Status.BOUNCED:
         raise ValueError(f"رسوم الارتداد تُسجَّل على شيك مرتد — حالة الشيك {cheque.get_status_display()}.")
+    # TRE-6: رسوم مكررة على نفس الارتداد: رسوم واحدة لكل شيك/تاريخ إجراء.
+    duplicate = TreasuryTransaction.objects.filter(
+        company=cheque.company,
+        journal_entry__source_type="cheque_bounce_fee",
+        journal_entry__source_id=str(cheque.pk),
+        journal_entry__status=JournalEntry.Status.POSTED,
+    )
+    for txn in duplicate.select_related("journal_entry"):
+        if cheque.action_date is None or txn.transaction_date == cheque.action_date:
+            if not confirm_duplicate_bounce:
+                raise ValueError(
+                    f"رسوم ارتداد مسجَّلة بالفعل لهذا الشيك في الحركة {txn.pk} — لا تُسجَّل الرسوم مرتين على نفس "
+                    "الارتداد. لو ده ارتداد جديد فعلًا في نفس اليوم، أعد الإرسال بتأكيد صريح "
+                    "(confirm_duplicate_bounce) وسبب مكتوب."
+                )
+            if not (duplicate_bounce_reason or "").strip():
+                raise ValueError("سبب تسجيل رسوم ارتداد ثانية في نفس اليوم مطلوب — التكرار بلا سبب لا يُقبل.")
     fee = _money(amount, label="رسوم الارتداد")
     if fee <= 0:
         raise ValueError("رسوم الارتداد يجب أن تكون أكبر من صفر.")
     if expense_account is None:
-        raise ValueError("حساب المصروف الذي تتحمله الرسوم مطلوب.")
+        # الافتراضي: حساب البنوك والعمولات المستقل (6010) — قابل للتغيير
+        # بباراميتر لكل عملية.
+        expense_account = get_or_create_account(cheque.company, "6010")
     if expense_account.company_id != cheque.company_id:
         raise ValueError("حساب المصروف لا ينتمي إلى شركة الشيك.")
     account = treasury_account or cheque.treasury_account

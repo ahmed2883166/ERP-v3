@@ -178,10 +178,24 @@ class ReconciliationTests(TestCase):
             amount=Decimal("450"),
             user=self.user,
         )
-        with self.assertRaisesMessage(ValueError, "لا يطابق مبلغ القيد"):
+        # المطابقة الافتراضية بكامل متبقي القيد (500) تتجاوز البند (450)
+        # فتُرفض؛ والمطابقة الجزئية بمبلغ صريح 450 تُقبل ويبقى من القيد 50.
+        with self.assertRaisesMessage(ValueError, "يتجاوز المتبقي من بند الكشف"):
             match_statement_line(recon=recon, line=line, journal_entry=receipt.journal_entry, user=self.user)
         line.refresh_from_db()
         self.assertIsNone(line.matched_entry_id)
+        match_statement_line(
+            recon=recon,
+            line=line,
+            journal_entry=receipt.journal_entry,
+            user=self.user,
+            amount=Decimal("450"),
+        )
+        line.refresh_from_db()
+        self.assertEqual(line.matched_total, Decimal("450.00"))
+        self.assertEqual(line.match_status, "MATCHED")
+        book = {i["entry_id"]: i for i in compute_summary(recon)["book_items"]}
+        self.assertEqual(book[receipt.journal_entry_id]["unmatched_amount"], Decimal("50.00"))
 
     def test_complete_refused_with_nonzero_difference(self):
         self._receipt(500)

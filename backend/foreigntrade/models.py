@@ -36,6 +36,7 @@ RATE = {"max_digits": 18, "decimal_places": 6}
 
 CENT = Decimal("0.01")
 UNIT4 = Decimal("0.0001")
+QTY_STEP = Decimal("0.001")
 
 
 def money(value) -> Decimal:
@@ -303,9 +304,64 @@ class ShipmentLine(models.Model):
         )
 
     @property
+    def returned_quantity(self) -> Decimal:
+        """كميات المرتجعات المرحّلة على فواتير هذا البند — موزَّعة نسبيًا.
+
+        المرتجع يُسجَّل على الفاتورة لا على بند الشحنة، والصنف الواحد قد يكون
+        على أكثر من بند شحنة دُمجت بنودها في سطر فاتورة واحد. لذلك يُوزَّع كل
+        مرتجع على بنود الشحنة بنسبة الكمية المباعة من كل بند: مرتجع ١٠ على
+        بندين بيع منهما ٣٠ و٢٠ يعطي ٦ و٤ — لا ١٠ لكل بند (تحرير مرتين).
+        والباقي من التقريب على آخر بند، فيساوي مجموع الأنصبة المرتجعَ بالضبط.
+        """
+        from accounting.services import journal_entry_is_effective
+        from retail.models import SalesReturn
+
+        total = Decimal("0")
+        for sale in self._live_sales():
+            invoice = sale.sale.invoice
+            if invoice.status != self.POSTED_SALE_INVOICE_STATUS:
+                continue
+            siblings = list(
+                ShipmentSaleLine.objects.filter(sale_id=sale.sale_id, shipment_line__product_id=self.product_id)
+                .order_by("shipment_line_id")
+                .values_list("shipment_line_id", "quantity")
+            )
+            sold_total = sum((quantity for _line_id, quantity in siblings), Decimal("0"))
+            if sold_total <= 0:
+                continue
+            returned = sum(
+                (
+                    line.quantity
+                    for ret in invoice.returns.all()
+                    if ret.status == SalesReturn.Status.POSTED and journal_entry_is_effective(ret.journal_entry)
+                    for line in ret.lines.all()
+                    if line.product_id == self.product_id
+                ),
+                Decimal("0"),
+            )
+            if returned <= 0:
+                continue
+            remaining = returned
+            for index, (line_id, quantity) in enumerate(siblings):
+                share = (
+                    (returned * quantity / sold_total).quantize(QTY_STEP, rounding=ROUND_HALF_UP)
+                    if index < len(siblings) - 1
+                    else remaining
+                )
+                remaining -= share
+                if line_id == self.pk:
+                    # نصيب البند لا يزيد عن كميته المباعة في هذا البيع.
+                    total += min(share, sale.quantity)
+        return total
+
+    @property
     def remaining_quantity(self) -> Decimal:
-        """المتاح لفاتورة جديدة: الكمية − المباع − المحجوز."""
-        return self.quantity - self.sold_quantity - self.reserved_quantity
+        """المتاح لفاتورة جديدة: الكمية − (المباع − المرتجع) − المحجوز.
+
+        المرتجع المرحّل يعيد الكمية للشحنة، فبلا خصمه تبقى الكمية المرتجعة
+        محجوزة للأبد: فاتورة ٥٠ من شحنة ١٠٠ ومرتجع ١٠ تبقى «٥٠ متبقيًا».
+        """
+        return self.quantity - (self.sold_quantity - self.returned_quantity) - self.reserved_quantity
 
     def __str__(self):
         return f"{self.product_id and self.product.name} × {self.quantity}"

@@ -472,6 +472,28 @@ def reverse_settlement(settlement_id, *, actor=None, reversal_date=None, branch=
     custody = Custody.objects.select_for_update().get(pk=settlement.custody_id)
     if custody.status == Custody.Status.REVERSED:
         raise ValidationError("العهدة معكوسة — لا يمكن عكس تسويتها.")
+    # TRE-8: عكس التسوية يعيد فتح العهدة (OPEN/PARTIALLY_SETTLED). فإن كان
+    # للموظف عهدة مفتوحة أخرى — صُرفت بعد إقفال هذه — يصطدم الوضعان بقيد
+    # التفرد uq_custody_one_open_per_employee بعد ترحيل العكس، فينفجر الطلب
+    # بخطأ قاعدة بيانات بعد أن يكون القيد العكسي قد رُحّل. نرفض قبل أي أثر.
+    covered_after = custody.covered_amount - (
+        settlement.covered_expense + settlement.returned_amount + settlement.shortage_amount
+    )
+    if covered_after < custody.amount:
+        other_open = (
+            Custody.objects.filter(
+                company_id=custody.company_id,
+                employee_id=custody.employee_id,
+                status__in=[Custody.Status.OPEN, Custody.Status.PARTIALLY_SETTLED],
+            )
+            .exclude(pk=custody.pk)
+            .first()
+        )
+        if other_open is not None:
+            raise ValidationError(
+                f"الموظف عليه عهدة مفتوحة أخرى (#{other_open.pk}) — عكس هذه التسوية يعيد فتح العهدة "
+                "ويتعارض معها. اقفل العهدة الأخرى أو اعكس صرفها أولًا."
+            )
     reversal_date = _reversal_date(reversal_date, not_before=settlement.settlement_date, label="تاريخ عكس التسوية")
 
     if settlement.expense_journal is not None:

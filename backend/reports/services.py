@@ -4681,55 +4681,6 @@ def _medical_tax_totals(company, date_from, date_to, branch=None):
     }
 
 
-def _restaurant_tax_totals(company, date_from, date_to, branch=None):
-    """ضريبة طلبات المطعم المدفوعة ومرتجعاتها — مخرجات.
-
-    طلب المطعم المدفوع يرحّل ضريبته على 2100 مع قبض الخزينة، لكنه لم يكن
-    داخل الإقرار: لا مصدر يقرأه، فرصيد 2100 يزيد بصافي الإقرار بالمبلغ
-    نفسه، ثم يدخل إقرار الشهر التالي افتتاحيًا — فتظهر الضريبة في الشهر
-    التالي دائمًا بدل شهرها.
-
-    تاريخ الطلب هو تاريخ حركة القبض (نفس تاريخ قيد 2100) فتطابق الشهر
-    القيد ولا تختلق تاريخًا جديدًا. المرتجع يُخصم في شهر تاريخه هو، كما
-    تفعل مرتجعات المبيعات.
-    """
-    from restaurant.models import RestaurantOrder, RestaurantOrderReturn
-
-    paid_statuses = (
-        RestaurantOrder.Status.PAID,
-        RestaurantOrder.Status.PARTIALLY_RETURNED,
-        RestaurantOrder.Status.RETURNED,
-    )
-    orders = RestaurantOrder.objects.filter(
-        company=company,
-        status__in=paid_statuses,
-        treasury_transaction__isnull=False,
-        treasury_transaction__transaction_date__gte=date_from,
-        treasury_transaction__transaction_date__lte=date_to,
-    )
-    if branch is not None:
-        orders = orders.filter(branch=branch)
-    orders_agg = orders.aggregate(count=Count("id"), subtotal=Sum("subtotal"), tax=Sum("tax_total"))
-    returns = RestaurantOrderReturn.objects.filter(
-        order__company=company,
-        return_date__gte=date_from,
-        return_date__lte=date_to,
-    )
-    if branch is not None:
-        returns = returns.filter(order__branch=branch)
-    returns_agg = returns.aggregate(count=Count("id"), subtotal=Sum("subtotal"), tax=Sum("tax_total"))
-    subtotal = (orders_agg["subtotal"] or Decimal("0")) - (returns_agg["subtotal"] or Decimal("0"))
-    tax = (orders_agg["tax"] or Decimal("0")) - (returns_agg["tax"] or Decimal("0"))
-    return {
-        "count": (orders_agg["count"] or 0) - (returns_agg["count"] or 0),
-        "orders": orders_agg["count"] or 0,
-        "returns": returns_agg["count"] or 0,
-        "subtotal": subtotal.quantize(CENT, rounding=ROUND_HALF_UP),
-        "tax": tax.quantize(CENT, rounding=ROUND_HALF_UP),
-        "returns_tax": (returns_agg["tax"] or Decimal("0")).quantize(CENT, rounding=ROUND_HALF_UP),
-    }
-
-
 def _sales_tax_monthly(company, date_from, date_to, branch=None):
     """ضريبة المخرجات/المدخلات شهريًا — المرتجع يُحسب في شهر تاريخه.
 

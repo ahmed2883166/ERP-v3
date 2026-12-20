@@ -2587,6 +2587,7 @@ export interface PayrollRuleSet {
   retirement_age: number;
   is_active?: boolean;
   created_at?: string;
+  insurance_pack_warning?: string;
 }
 
 export interface PayrollResultLine {
@@ -2613,6 +2614,7 @@ export interface PayrollResult {
   net_pay: number;
   company_cost: number;
   calculation_snapshot?: Record<string, unknown>;
+  pack_note?: string;
   lines?: PayrollResultLine[];
 }
 

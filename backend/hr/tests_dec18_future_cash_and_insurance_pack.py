@@ -9,7 +9,7 @@
 import datetime
 from decimal import Decimal
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from hr import tax_packs
@@ -119,6 +119,9 @@ class InsurancePackStalenessTests(TestCase):
 
         return PayrollRuleSet.objects.get(company=self.company)
 
+    # تاريخ مثبَّت داخل سنة الحزمة: الحزمة تنتهي ٣١ ديسمبر ٢٠٢٦، وبعدها
+    # التنبيه يظهر بحق ويصير التست كاذبًا على نفسه.
+    @override_settings(TEST_TODAY=datetime.date(2026, 12, 20))
     def test_fresh_ruleset_has_no_warning(self):
         rule_set = self._rule_set()
         status = insurance_pack_status(self.company)

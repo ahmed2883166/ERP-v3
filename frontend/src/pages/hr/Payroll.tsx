@@ -108,6 +108,9 @@ export default function PayrollPage() {
     () => hrApi.ruleSets.list(companyId ?? 0),
     [companyId],
   );
+  // حزمة التأمينات المختارة: تنبيهها (قواعد قديمة أو حزمة منتهية) يظهر على
+  // شاشة الرواتب نفسها، لأن الحساب يكمل ولا يجوز أن يمرّ الرقم بلا تفسير.
+  const selectedRuleSet = (ruleSets.data ?? []).find((r) => String(r.id) === ruleSet);
   const treasuryAccounts = useLoad<TreasuryAccount[]>(
     () => apiGet<TreasuryAccount[]>(`/treasury/accounts/?company=${companyId}`),
     [companyId],
@@ -228,6 +231,9 @@ export default function PayrollPage() {
                 ))}
               </select>
             </label>
+            {selectedRuleSet?.insurance_pack_warning ? (
+              <div className="alert alert-warning" role="status">{selectedRuleSet.insurance_pack_warning}</div>
+            ) : null}
             <div className="form-actions">
               <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الإنشاء…" : "إنشاء الدورة"}
@@ -455,7 +461,10 @@ export default function PayrollPage() {
                       {(cycle.results ?? []).map((r) => (
                         <Fragment key={r.id}>
                           <tr>
-                            <td>{r.employee_code} — {r.employee_name}</td>
+                            <td>
+                              {r.employee_code} — {r.employee_name}
+                              {r.pack_note ? <div className="muted small">{r.pack_note}</div> : null}
+                            </td>
                             <td className="num">{fmtMoney(r.basic_salary_snapshot)}</td>
                             <td className="num">{fmtMoney(r.earnings_total)}</td>
                             <td className="num">{fmtMoney(r.employee_deductions_total)}</td>

@@ -132,6 +132,11 @@ def return_restaurant_order(order: RestaurantOrder, items=None, *, reason="", us
 
     items: [{"line": <id>, "quantity": "1.000"}]. الطلب القديم بلا بنود
     يُرجَّع كاملًا بلا items، ومرة واحدة.
+
+    **بلا حارس فترة القبض عمدًا — مش عيب ولا يُصلَّح:** المرتجع عملية جديدة
+    (مردودات مبيعات) تُرحَّل في الشهر الحالي المفتوح، حتى لو كان شهر القبض
+    مقفولًا. الإلغاء وحده يلزم فترة القبض مفتوحة لأنه يعكس تحصيلًا داخل
+    فترته. الفرق مقصود (قرار ٢٠ ديسمبر ٢٠٢٦)؛ راجع `cancel_paid_order`.
     """
     order = RestaurantOrder.objects.select_for_update(of=("self",)).select_related("company", "branch").get(pk=order.pk)
     if order.status not in (RestaurantOrder.Status.PAID, RestaurantOrder.Status.PARTIALLY_RETURNED):
@@ -167,6 +172,16 @@ def return_restaurant_order(order: RestaurantOrder, items=None, *, reason="", us
         if not requested:
             raise RestaurantPostingError("اختر البنود والكميات المرتجعة.")
         by_id = {line.pk: line for line in lines}
+        # ما رُجّع من كل بند قبل الآن (مبالغ مخزَّنة لا معاد اشتقاقها): آخر
+        # كمية من بند تُرجَّع بالباقي الفعلي لا بنسبة مقرَّبة، وإلا ضاع أو
+        # زاد قرش في كل طلب كسري — الإجمالي المرتجع لا يساوي إجمالي الطلب
+        # أبدًا مع التقريب المتكرر.
+        refunded_before = {
+            row["order_line_id"]: (row["subtotal"], row["tax_total"])
+            for row in RestaurantOrderReturnLine.objects.filter(order_line__in=lines)
+            .values("order_line_id")
+            .annotate(subtotal=models.Sum("subtotal"), tax_total=models.Sum("tax_total"))
+        }
         for line_id, quantity in requested.items():
             line = by_id.get(line_id)
             if line is None:
@@ -178,11 +193,36 @@ def return_restaurant_order(order: RestaurantOrder, items=None, *, reason="", us
                 raise RestaurantPostingError(
                     f"الكمية المرتجعة من «{line.description or line.menu_item_id}» أكبر من المتبقي ({remaining})."
                 )
-            line_subtotal = _money(quantity * (line.unit_price or ZERO))
-            line_tax = _money(line_subtotal * (line.tax_rate or ZERO) / Decimal("100"))
+            if quantity == remaining:
+                # البند خلص: الباقي الفعلي من مبالغه المخزَّنة، فالمرتجعات
+                # المتتابعة تجمع بالضبط ما رُحّل للبند.
+                done_subtotal, done_tax = refunded_before.get(line.pk, (ZERO, ZERO))
+                line_subtotal = _money(line.line_subtotal - (done_subtotal or ZERO))
+                line_tax = _money(line.line_tax - (done_tax or ZERO))
+            else:
+                line_subtotal = _money(quantity * (line.unit_price or ZERO))
+                line_tax = _money(line_subtotal * (line.tax_rate or ZERO) / Decimal("100"))
             refund_subtotal = _money(refund_subtotal + line_subtotal)
             refund_tax = _money(refund_tax + line_tax)
             refund_lines.append((line, quantity, line_subtotal, line_tax))
+
+    if refund_lines and all(
+        (line.quantity or ZERO) - ((line.returned_quantity or ZERO) + requested.get(line.pk, ZERO)) <= 0
+        for line in lines
+    ):
+        # هذا المرتجع يكمل الطلب: إجمالي الطلب مقرَّب من **مجموع** بنوده لا
+        # من كل بند وحده، فمجموع بواقي البنود قد يختلف عنه بقرش. الفرق
+        # يُحمَّل على آخر بند حتى يساوي ما رُدَّ فعلًا ما رُحّل للطلب.
+        previous = order.returns.aggregate(subtotal=models.Sum("subtotal"), tax_total=models.Sum("tax_total"))
+        order_subtotal = _money(order.subtotal or order.total_amount)
+        order_tax = _money(order.tax_total)
+        gap_subtotal = _money(order_subtotal - (previous["subtotal"] or ZERO) - refund_subtotal)
+        gap_tax = _money(order_tax - (previous["tax_total"] or ZERO) - refund_tax)
+        if gap_subtotal or gap_tax:
+            line, quantity, line_subtotal, line_tax = refund_lines[-1]
+            refund_lines[-1] = (line, quantity, _money(line_subtotal + gap_subtotal), _money(line_tax + gap_tax))
+            refund_subtotal = _money(refund_subtotal + gap_subtotal)
+            refund_tax = _money(refund_tax + gap_tax)
 
     total = _money(refund_subtotal + refund_tax)
     if total <= 0:

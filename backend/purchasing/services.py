@@ -2371,6 +2371,86 @@ def _invoice_active_as_of_q(model, as_of_date):
     )
 
 
+def landed_docs_as_of(company, *, supplier=None, branch=None, as_of_date=None):
+    """مستندات التكاليف الإضافية الفعّالة حتى تاريخ — قائمة مرتبة.
+
+    بند ١٨٢ (التكاليف): مستند عُكس لاحقًا كان يسقط من كل التواريخ
+    (`status=POSTED`)، فيختفي التزامه من تقرير يسبق العكس. فعّال حتى
+    تاريخ عكس قيده ثم يسقط — نفس قاعدة المرتجعات والإيصالات.
+    """
+    from django.db.models import Q
+
+    from procurement.models import LandedCostDocument
+
+    qs = LandedCostDocument.objects.filter(company=company, **({"supplier": supplier} if supplier else {}))
+    if branch is not None:
+        qs = qs.filter(branch=branch)
+    if as_of_date is None:
+        return list(
+            qs.filter(status=LandedCostDocument.Status.POSTED)
+            .filter(effective_linked_journal_q("journal_entry"))
+            .order_by("document_date", "id")
+        )
+    candidates = list(
+        qs.filter(
+            status__in=(LandedCostDocument.Status.POSTED, LandedCostDocument.Status.REVERSED),
+            document_date__lte=as_of_date,
+        )
+        .filter(Q(journal_entry__isnull=True) | Q(journal_entry__status__in=EFFECTIVE_STATUSES))
+        .select_related("journal_entry")
+        .order_by("document_date", "id")
+    )
+    flips = journal_reversal_flips([doc.journal_entry_id for doc in candidates])
+    return [
+        doc
+        for doc in candidates
+        if entry_active_as_of(
+            doc.journal_entry_id,
+            flips,
+            as_of_date,
+            entry_status=doc.journal_entry.status if doc.journal_entry_id else None,
+        )
+    ]
+
+
+def _advance_consumption_as_of(consumption_qs, as_of_date):
+    """استهلاك مقدمات الموردين الفعّال حتى تاريخ — {invoice_id: مبلغ}.
+
+    بند ١٨٢: استهلاك عُكس لاحقًا كان يُستبعد من كل التواريخ (`reversed=False`)،
+    فتُعاد فاتورة المورّد مفتوحة في تقرير تاريخي يسبق العكس. فعّال حتى
+    تاريخ العكس ثم يسقط — نفس قاعدة المرتجعات والإيصالات.
+    """
+    from collections import defaultdict
+
+    from django.db.models import F, Q
+    from django.db.models.functions import Coalesce
+
+    out = defaultdict(Decimal)
+    if as_of_date is None:
+        rows = consumption_qs.filter(reversed=False).filter(effective_linked_journal_q("journal_entry")).annotate(
+            total=Coalesce(F("settled_base"), F("amount"))
+        )
+        for row in rows.values("invoice_id", "total"):
+            out[row["invoice_id"]] += row["total"] or Decimal("0")
+        return out
+    candidates = list(
+        consumption_qs.filter(consumption_date__lte=as_of_date)
+        .filter(Q(journal_entry__isnull=True) | Q(journal_entry__status__in=EFFECTIVE_STATUSES))
+        .select_related("journal_entry")
+    )
+    flips = journal_reversal_flips([row.journal_entry_id for row in candidates])
+    for row in candidates:
+        if not entry_active_as_of(
+            row.journal_entry_id,
+            flips,
+            as_of_date,
+            entry_status=row.journal_entry.status if row.journal_entry_id else None,
+        ):
+            continue
+        out[row.invoice_id] += row.settled_base if row.settled_base is not None else row.amount
+    return out
+
+
 def _invoice_carrying_remaining(company, supplier, as_of_date=None, branch=None, opening_balance=None, prefetched=None):
     """المتبقي بالقيمة الدفترية لكل فاتورة شراء مرحّلة لمورّد.
 
@@ -2385,7 +2465,6 @@ def _invoice_carrying_remaining(company, supplier, as_of_date=None, branch=None,
     from django.db.models import F, Sum
     from django.db.models.functions import Coalesce
 
-    from procurement.models import LandedCostDocument
 
     if prefetched is not None:
         return _carrying_from_parts(
@@ -2503,18 +2582,12 @@ def _invoice_carrying_remaining(company, supplier, as_of_date=None, branch=None,
     # استهلاك الدفعات المقدمة تسوية للفاتورة كالدفع تمامًا، وإلا ظهرت
     # الفاتورة غير مسددة وسُمح بدفعها نقدًا مرة ثانية.
     consumption_qs = SupplierAdvanceConsumption.objects.filter(
-        effective_linked_journal_q("journal_entry"),
         invoice__supplier_id=supplier.pk,
         invoice__company=company,
-        reversed=False,
         **({"advance__branch": branch} if branch is not None else {}),
     )
-    if as_of_date is not None:
-        consumption_qs = consumption_qs.filter(consumption_date__lte=as_of_date)
-    for row in consumption_qs.annotate(total=Sum(Coalesce(F("settled_base"), F("amount")))).values(
-        "invoice_id", "total"
-    ):
-        stored[row["invoice_id"]] = stored.get(row["invoice_id"], Decimal("0")) + (row["total"] or Decimal("0"))
+    for invoice_id, amount in _advance_consumption_as_of(consumption_qs, as_of_date).items():
+        stored[invoice_id] = stored.get(invoice_id, Decimal("0")) + amount
     allocated_qs = PaymentAllocation.objects.filter(
         payment__company=company,
         payment__supplier_id=supplier.pk,
@@ -2537,15 +2610,7 @@ def _invoice_carrying_remaining(company, supplier, as_of_date=None, branch=None,
     # تدخل المستحق والأعمار، ويستهلكها فائض تجمع الدفعات بعد
     # الفواتير FIFO بتاريخ المستند. المعكوسة/غير الفعّالة القيد
     # مستبعدة، فعكس المستند يزيلها من الذمة كما يزيلها من الدفتر.
-    landed_qs = LandedCostDocument.objects.filter(
-        company=company,
-        supplier=supplier,
-        status=LandedCostDocument.Status.POSTED,
-        **({"branch": branch} if branch is not None else {}),
-    ).filter(effective_linked_journal_q("journal_entry"))
-    if as_of_date is not None:
-        landed_qs = landed_qs.filter(document_date__lte=as_of_date)
-    landed = list(landed_qs.order_by("document_date", "id"))
+    landed = landed_docs_as_of(company, supplier=supplier, branch=branch, as_of_date=as_of_date)
     return _carrying_from_parts(
         company,
         supplier,
@@ -2576,7 +2641,6 @@ def _purchase_carrying_prefetch(company, as_of_date=None, branch=None):
     from django.db.models import F, Sum
     from django.db.models.functions import Coalesce
 
-    from procurement.models import LandedCostDocument
 
     posted = defaultdict(list)
     posted_qs = (
@@ -2674,17 +2738,11 @@ def _purchase_carrying_prefetch(company, as_of_date=None, branch=None):
     for row in stored_qs.values("invoice_id").annotate(total=Sum(Coalesce(F("settled_base"), F("amount")))):
         stored[row["invoice_id"]] += row["total"] or Decimal("0")
     consumption_qs = SupplierAdvanceConsumption.objects.filter(
-        effective_linked_journal_q("journal_entry"),
         invoice__company=company,
-        reversed=False,
         **({"advance__branch": branch} if branch is not None else {}),
     )
-    if as_of_date is not None:
-        consumption_qs = consumption_qs.filter(consumption_date__lte=as_of_date)
-    for row in consumption_qs.annotate(total=Sum(Coalesce(F("settled_base"), F("amount")))).values(
-        "invoice_id", "total"
-    ):
-        stored[row["invoice_id"]] += row["total"] or Decimal("0")
+    for invoice_id, amount in _advance_consumption_as_of(consumption_qs, as_of_date).items():
+        stored[invoice_id] += amount
 
     allocated_qs = PaymentAllocation.objects.filter(
         payment__company=company, **({"payment__branch": branch} if branch is not None else {})
@@ -2702,14 +2760,7 @@ def _purchase_carrying_prefetch(company, as_of_date=None, branch=None):
         pool[pay.supplier_id] += pay.settled_base if pay.settled_base is not None else pay.amount
 
     landed = defaultdict(list)
-    landed_qs = LandedCostDocument.objects.filter(
-        company=company,
-        status=LandedCostDocument.Status.POSTED,
-        **({"branch": branch} if branch is not None else {}),
-    ).filter(effective_linked_journal_q("journal_entry"))
-    if as_of_date is not None:
-        landed_qs = landed_qs.filter(document_date__lte=as_of_date)
-    for doc in landed_qs.order_by("document_date", "id"):
+    for doc in landed_docs_as_of(company, branch=branch, as_of_date=as_of_date):
         landed[doc.supplier_id].append(doc)
 
     return {

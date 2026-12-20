@@ -1961,10 +1961,14 @@ def medical_receivables_aging(company, as_of_date, branch=None) -> dict:
         }
 
     paid = {"PATIENT": {}, "INSURANCE": {}}
+    # بند ١٨٠: تحصيل فبراير لا يُخصم من أعمار يناير — بلا فلتر التاريخ كان
+    # تقرير أي تاريخ سابق للتحصيل يقرأه مسدَّدًا (حصة يناير 10,000 حُصّلت
+    # في فبراير ⇒ أعمار يناير صفر بدل 10,000).
     for row in (
         VisitPayment.objects.filter(
             invoice__in=invoices,
             status=VisitPayment.Status.POSTED,
+            payment_date__lte=as_of_date,
         )
         .values("invoice_id", "kind")
         .annotate(total=Sum("amount"))
@@ -2114,18 +2118,14 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
 
     partner_ids = {inv.supplier_id for inv in invoices}
     # PP-01: مستحق تكاليف إضافية قد لا يكون مورّد أي فاتورة (ناقل).
-    from procurement.models import LandedCostDocument
 
-    partner_ids |= set(
-        LandedCostDocument.objects.filter(
-            company=company,
-            status=LandedCostDocument.Status.POSTED,
-            document_date__lte=as_of_date,
-            **({"branch": branch} if branch is not None else {}),
-        )
-        .filter(effective_linked_journal_q("journal_entry"))
-        .values_list("supplier_id", flat=True)
-    )
+    from purchasing.services import landed_docs_as_of
+
+    # بند ١٨٢: مستند تكاليف عُكس لاحقًا كان يسقط من كل التواريخ، فيغيب
+    # مورّده من التقرير التاريخي. القاعدة التاريخية في landed_docs_as_of.
+    partner_ids |= {
+        doc.supplier_id for doc in landed_docs_as_of(company, branch=branch, as_of_date=as_of_date)
+    }
     if branch is None:
         partner_ids |= set(
             Supplier.objects.filter(company=company).exclude(opening_balance=0).values_list("pk", flat=True)

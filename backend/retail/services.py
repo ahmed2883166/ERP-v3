@@ -577,20 +577,53 @@ def _customer_refunds_by_receipt(company, *, customer=None, customer_ids=None, a
 
     from procurement.models import CustomerRefund
 
-    qs = CustomerRefund.objects.filter(company=company, status=CustomerRefund.Status.POSTED).filter(
-        effective_linked_journal_q("treasury_transaction__journal_entry")
-    )
+    qs = CustomerRefund.objects.filter(company=company)
     if customer is not None:
         qs = qs.filter(customer=customer)
     if customer_ids is not None:
         qs = qs.filter(customer_id__in=customer_ids)
-    if as_of_date is not None:
-        qs = qs.filter(refund_date__lte=as_of_date)
     if branch is not None:
         qs = qs.filter(branch=branch)
     out = defaultdict(Decimal)
-    for customer_id, receipt_id, amount in qs.values_list("customer_id", "receipt_id", "amount"):
-        out[(customer_id, receipt_id)] += amount
+    if as_of_date is None:
+        for customer_id, receipt_id, amount in (
+            qs.filter(status=CustomerRefund.Status.POSTED)
+            .filter(effective_linked_journal_q("treasury_transaction__journal_entry"))
+            .values_list("customer_id", "receipt_id", "amount")
+        ):
+            out[(customer_id, receipt_id)] += amount
+        return out
+    # بند ١٨٢: استرداد عُكس لاحقًا كان يسقط من كل التواريخ، فيُعاد فتح
+    # ما سدده إيصاله في تقرير تاريخي يسبق العكس. فعّال حتى تاريخ عكسه.
+    candidates = list(
+        qs.filter(
+            status__in=(CustomerRefund.Status.POSTED, CustomerRefund.Status.REVERSED),
+            refund_date__lte=as_of_date,
+        )
+        .filter(
+            models_Q(treasury_transaction__isnull=True)
+            | models_Q(treasury_transaction__journal_entry__isnull=True)
+            | models_Q(treasury_transaction__journal_entry__status__in=EFFECTIVE_STATUSES)
+        )
+        .select_related("treasury_transaction__journal_entry")
+    )
+    flips = journal_reversal_flips(
+        [ref.treasury_transaction.journal_entry_id if ref.treasury_transaction_id else None for ref in candidates]
+    )
+    for ref in candidates:
+        entry_id = ref.treasury_transaction.journal_entry_id if ref.treasury_transaction_id else None
+        if not entry_active_as_of(
+            entry_id,
+            flips,
+            as_of_date,
+            entry_status=(
+                ref.treasury_transaction.journal_entry.status
+                if ref.treasury_transaction_id and ref.treasury_transaction.journal_entry_id
+                else None
+            ),
+        ):
+            continue
+        out[(ref.customer_id, ref.receipt_id)] += ref.amount
     return out
 
 
@@ -634,6 +667,44 @@ def _invoice_active_as_of_q(model, as_of_date):
     return models_Q(status=model.Status.POSTED) | models_Q(
         status=model.Status.REVERSED, journal_entry__reversals__entry_date__gt=as_of_date
     )
+
+
+def _advance_allocations_as_of(advance_qs, as_of_date):
+    """تخصيصات الدفعات المقدمة الفعّالة حتى تاريخ — {invoice_id: مبلغ}.
+
+    بند ١٨٢: تخصيص عُكس لاحقًا كان يسقط من كل التواريخ، فيُعاد فتح
+    فاتورته في تقرير تاريخي يسبق العكس. فعّال حتى تاريخ عكسه فقط
+    (نفس قاعدة المرتجعات والإيصالات).
+    """
+    from collections import defaultdict
+
+    from django.db.models import F
+    from django.db.models.functions import Coalesce
+
+    out = defaultdict(Decimal)
+    if as_of_date is None:
+        rows = advance_qs.filter(effective_linked_journal_q("journal_entry")).annotate(
+            net=Coalesce(F("settled_base"), F("amount"))
+        )
+        for invoice_id, amount in rows.values_list("invoice_id", "net"):
+            out[invoice_id] += amount or Decimal("0")
+        return out
+    candidates = list(
+        advance_qs.filter(allocation_date__lte=as_of_date)
+        .filter(models_Q(journal_entry__isnull=True) | models_Q(journal_entry__status__in=EFFECTIVE_STATUSES))
+        .select_related("journal_entry")
+    )
+    flips = journal_reversal_flips([row.journal_entry_id for row in candidates])
+    for row in candidates:
+        if not entry_active_as_of(
+            row.journal_entry_id,
+            flips,
+            as_of_date,
+            entry_status=row.journal_entry.status if row.journal_entry_id else None,
+        ):
+            continue
+        out[row.invoice_id] += row.settled_base if row.settled_base is not None else row.amount
+    return out
 
 
 def _customer_invoice_carrying_remaining(
@@ -808,16 +879,10 @@ def _customer_invoice_carrying_remaining(
     # تخصيصات الدفعات المقدمة على فواتير هذا العميل: قيدها مدين 2140 /
     # دائن 1100، فتخفض المتبقي بالقيمة الدفترية مثل تخصيص الإيصال —
     # بلاها يزيد مجموع متبقي الفواتير على رصيد 1100.
-    advance_qs = CustomerAdvanceAllocation.objects.filter(invoice__company=company, invoice__customer=customer).filter(
-        effective_linked_journal_q("journal_entry")
-    )
-    if as_of_date is not None:
-        advance_qs = advance_qs.filter(allocation_date__lte=as_of_date)
+    advance_qs = CustomerAdvanceAllocation.objects.filter(invoice__company=company, invoice__customer=customer)
     if branch is not None:
         advance_qs = advance_qs.filter(invoice__branch=branch)
-    for invoice_id, amount in advance_qs.annotate(net=Coalesce(F("settled_base"), F("amount"))).values_list(
-        "invoice_id", "net"
-    ):
+    for invoice_id, amount in _advance_allocations_as_of(advance_qs, as_of_date).items():
         stored[invoice_id] = stored.get(invoice_id, Decimal("0")) + amount
     pool_qs = CustomerReceipt.objects.filter(company=company, pk__in=active_receipt_ids).select_related(
         "treasury_transaction__journal_entry"
@@ -1014,16 +1079,10 @@ def _carrying_prefetch(company, as_of_date=None, branch=None):
             stored[invoice_id] += amount
         refund_leftover[customer_id] += leftover
     # تخصيصات الدفعات المقدمة (مدين 2140 / دائن 1100) تخفض متبقي فاتورتها.
-    advance_qs = CustomerAdvanceAllocation.objects.filter(invoice__company=company).filter(
-        effective_linked_journal_q("journal_entry")
-    )
-    if as_of_date is not None:
-        advance_qs = advance_qs.filter(allocation_date__lte=as_of_date)
+    advance_qs = CustomerAdvanceAllocation.objects.filter(invoice__company=company)
     if branch is not None:
         advance_qs = advance_qs.filter(invoice__branch=branch)
-    for invoice_id, amount in advance_qs.annotate(net=Coalesce(F("settled_base"), F("amount"))).values_list(
-        "invoice_id", "net"
-    ):
+    for invoice_id, amount in _advance_allocations_as_of(advance_qs, as_of_date).items():
         stored[invoice_id] += amount
     # خصومات مطالبات الشركة المرحّلة على فواتير (مدين ٢١٢٠ / دائن ١١٠٠):
     # سداد غير نقدي يخفّض متبقي الفاتورة، منفصل عن النقد المحصَّل.

@@ -394,6 +394,32 @@ def _grant_split_permissions_to_existing_roles(roles):
                 RolePermission.objects.get_or_create(role=role, permission=permission)
 
 
+def assert_branch_all_assignment_company_wide(actor, company, role, branch, *, verb="إسناد"):
+    """دور فيه صلاحية كل الفروع يُسند على مستوى الشركة، لا على فرع.
+
+    core:branch_all تعمل على الشركة كلها: صاحبها غير مقيّد بفرع، وأدواره
+    كلها تُحتسب في أي فرع (انظر get_user_permissions). فإسناد دور يحملها
+    على فرع واحد يوهم بقيد غير موجود: يقرأ المدير «مقيّد بفرع كذا» ويصير
+    صاحب الدور على كل الفروع (M-029).
+
+    الحارس على مسار المستخدم وحده (actor موجود)، فالبذر الداخلي والسكربتات
+    تمر كما هي، وترحيل permissions.0021 ينقل الإسنادات القائمة إلى مستوى
+    الشركة بنفس النطاق الفعلي فلا يفقد أحد وصولًا.
+    """
+    if actor is None or not getattr(actor, "is_authenticated", False):
+        return
+    if getattr(actor, "is_superuser", False):
+        return
+    if company is None or role is None or branch is None:
+        return
+    if "core:branch_all" not in role_permission_codes(role):
+        return
+    raise PermissionEscalation(
+        f"{verb} دور فيه صلاحية كل الفروع (core:branch_all) على فرع يوهم بقيد غير موجود — "
+        "هذه الصلاحية تعمل على الشركة كلها. أسند الدور على مستوى الشركة (بلا فرع)."
+    )
+
+
 def assign_role(user, role, company, branch=None, *, actor=None):
     """إسناد دور لمستخدم داخل شركة (وفرع اختياري).
 
@@ -904,7 +930,19 @@ def assert_not_stripping_own_role(actor, company, role, new_codes):
 
 # صلاحيات لا يمنحها إلا المدير العام (دور admin): بيانات مرتبات أفراد،
 # فقرار منحها إداري — ولا يكفي أن يملكها الفاعل نفسه.
-ADMIN_ONLY_GRANTS = frozenset({"reports:view_payroll", "permissions:manage"})
+ADMIN_ONLY_GRANTS = frozenset(
+    {
+        "reports:view_payroll",
+        "permissions:manage",
+        # L-014: صلاحيات تتجاوز نطاق الفرع أو تمسّ النظام كله — منحها
+        # لدور غير دور المدير كان يمرّ، فيصير حاملها يرى كل الفروع أو
+        # يستعيد نسخة على كل الشركة أو يدير الحسابات العامة.
+        "core:manage",
+        "core:branch_all",
+        "branch:all",
+        "backup:restore",
+    }
+)
 
 
 def assert_admin_only_grants(actor, company, new_codes):

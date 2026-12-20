@@ -83,6 +83,11 @@ class DiscountApprovalPolicy(models.Model):
                 self.payment_max_discount_pct,
                 self.payment_max_discount_amount,
             ),
+            # المرتجع عكس البيع: نفس حدوده، فلا إعداد جديد (M-035).
+            FinancialApprovalRequest.DocType.SALES_RETURN: (
+                self.sales_max_discount_pct,
+                self.sales_max_discount_amount,
+            ),
         }
         return mapping.get(doc_type, (None, None))
 
@@ -95,6 +100,8 @@ class FinancialApprovalRequest(models.Model):
         PURCHASE_INVOICE = "PURCHASE_INVOICE", "فاتورة شراء"
         PURCHASE_ORDER = "PURCHASE_ORDER", "أمر شراء"
         SUPPLIER_PAYMENT = "SUPPLIER_PAYMENT", "دفعة مورّد"
+        SALES_RETURN = "SALES_RETURN", "مرتجع بيع"
+        MANUAL_JOURNAL = "MANUAL_JOURNAL", "قيد يدوي"
         TREASURY_MOVEMENT = "TREASURY_MOVEMENT", "حركة خزينة"
         TREASURY_TRANSFER = "TREASURY_TRANSFER", "تحويل خزينة"
         ASSET_PURCHASE = "ASSET_PURCHASE", "شراء أصول"

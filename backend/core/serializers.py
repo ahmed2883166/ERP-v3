@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from django.db import IntegrityError, transaction
 from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied
@@ -341,6 +343,7 @@ class CompanySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
             "activities",
             "prevent_self_approval",
             "sales_invoice_approval_required",
+            "manual_journal_approval_threshold",
             "default_cost_method",
             "require_cost_center_on_expense",
             "block_over_budget_expense",
@@ -458,7 +461,8 @@ class CompanySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
         مستند (كل اعتماد يرفضه assert_not_self_approval) بلا تدخل مدير
         النظام — وهو إعداد شركة لا إعداد نظام.
         """
-        if "prevent_self_approval" not in attrs:
+        touched = [key for key in ("prevent_self_approval", "manual_journal_approval_threshold") if key in attrs]
+        if not touched:
             return attrs
         request = self.context.get("request")
         user = getattr(request, "user", None)
@@ -472,15 +476,25 @@ class CompanySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
         ):
             # مدير الشركة على شركته: مسموح، ويُسجَّل في التدقيق.
             return attrs
-        new_value = bool(attrs["prevent_self_approval"])
-        if self.instance is None:
-            # الإنشاء: لا يُنشأ إعداد معطَّل إلا من مشرف عام.
-            allowed = new_value
-        else:
-            # التعديل: إرسال القيمة نفسها ليس تغييرًا فلا يُرفض.
-            allowed = new_value == self.instance.prevent_self_approval
-        if not allowed:
-            raise PermissionDenied("تغيير إعداد «منع اعتماد المنشئ لمستنده» متاح لمدير الشركة على شركته وللمشرف العام؛")
+        if "prevent_self_approval" in attrs:
+            new_value = bool(attrs["prevent_self_approval"])
+            if self.instance is None:
+                # الإنشاء: لا يُنشأ إعداد معطَّل إلا من مشرف عام.
+                allowed = new_value
+            else:
+                # التعديل: إرسال القيمة نفسها ليس تغييرًا فلا يُرفض.
+                allowed = new_value == self.instance.prevent_self_approval
+            if not allowed:
+                raise PermissionDenied(
+                    "تغيير إعداد «منع اعتماد المنشئ لمستنده» متاح لمدير الشركة على شركته وللمشرف العام؛"
+                )
+        if "manual_journal_approval_threshold" in attrs and self.instance is not None:
+            # نفس حارس prevent_self_approval: رفع حد اعتماد القيد اليدوي
+            # لمليون يُلغي الضابط، فلا يغيّره إلا مدير الشركة على شركته
+            # (ويُسجَّل في التدقيق) أو المشرف العام.
+            new_threshold = Decimal(str(attrs["manual_journal_approval_threshold"]))
+            if new_threshold != self.instance.manual_journal_approval_threshold:
+                raise PermissionDenied("تغيير «حد اعتماد القيد اليدوي» متاح لمدير الشركة على شركته وللمشرف العام؛")
         return attrs
 
 

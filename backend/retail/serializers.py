@@ -881,6 +881,7 @@ class SalesInvoiceSerializer(
             "gross_line_subtotal",
             "line_discount_total",
             "discount_total",
+            "manual_price_discount",
             "tax_total",
             "total",
             "currency",
@@ -2496,6 +2497,12 @@ class StockAdjustmentSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
 
 
 class PosSessionSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    # حساب الخزينة (الدرج) إلزامي: وردية بلا درج لا يمكن مطابقتها ولا
+    # عدّها، وكان غيابه يتخطى حارس فرع الحساب (M-037).
+    treasury_account = serializers.PrimaryKeyRelatedField(
+        queryset=TreasuryAccount.objects.all(),
+        error_messages={"required": "اختر حساب خزينة الوردية (الدرج)."},
+    )
     branch_name = serializers.CharField(source="branch.name", read_only=True)
     treasury_account_name = serializers.CharField(source="treasury_account.name", read_only=True)
 
@@ -3279,11 +3286,28 @@ class PosPriceOverrideSerializer(CompanyScopedRelatedFieldsMixin, serializers.Se
 
 
 class PosPaymentSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
-    """سطر دفع مختلط: طريقة الدفع وحساب الخزينة والمبلغ."""
+    """سطر دفع مختلط: طريقة الدفع وحساب الخزينة والمبلغ.
 
-    method = serializers.CharField(max_length=20)
+    الطريقة مقيدة بطريقتي الدفعة الفعليتين في `SalesPayment.Method` — كانت
+    نصًا حرًا فيُخزَّن أي نص في `SalesPayment.method` بلا فحص (M-040).
+    والحساب مطلوب: سطر بلا حساب كان يمر من المسلسل ثم يسقط في الخدمة
+    (500) أو يُكتب بلا خزينة.
+    """
+
+    method = serializers.ChoiceField(
+        choices=SalesPayment.Method.choices,
+        error_messages={
+            "invalid_choice": "طريقة الدفعة غير معروفة — نقدي (CASH) أو بنكي (BANK).",
+            "required": "سطر الدفعة يحتاج طريقة صريحة: نقدي (CASH) أو بنكي (BANK).",
+        },
+    )
     treasury_account = serializers.PrimaryKeyRelatedField(
-        queryset=TreasuryAccount.objects.all(), required=False, allow_null=True
+        queryset=TreasuryAccount.objects.all(),
+        error_messages={
+            "required": "سطر الدفعة يحتاج حساب خزينة (نقدي أو بنكي).",
+            "null": "سطر الدفعة يحتاج حساب خزينة (نقدي أو بنكي).",
+            "does_not_exist": "حساب الخزينة غير موجود في شركتك.",
+        },
     )
     amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
 
@@ -3320,11 +3344,47 @@ class PosSaleSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer)
     # مخزن/موقع الصرف: اختياريان، والافتراضي للفرع عند الغياب.
     warehouse = serializers.IntegerField(required=False, allow_null=True, min_value=1)
     location = serializers.IntegerField(required=False, allow_null=True, min_value=1)
+    # سبب مكتوب لأي تعديل سعر/ضريبة أو خصم — إلزامي في الخدمة ويُسجَّل في
+    # سجل التدقيق (LM-001). وجوده هنا يمنع إسقاطه بصمت من الحمولة.
+    override_reason = serializers.CharField(required=False, allow_blank=True, allow_null=True, max_length=500)
 
     def validate_items(self, value):
         if not value:
             raise serializers.ValidationError("لا توجد أصناف للبيع.")
         return value
+
+    def validate(self, attrs):
+        """حارس الدفعات المختلطة: النوع والحساب والتناسق مع طريقة الفاتورة (M-040).
+
+        كانت الدفعات تُقبل في أي حالة: سطر بطريقة مجهولة يُخزَّن كما هو،
+        وسطر بلا حساب يسقط في الخدمة (500)، وMIXED بلا سطور يمرّ فتخرج
+        فاتورة مختلطة بلا دفعة، وحساب مكرر يفتح سطرين على الخزينة نفسها.
+        شاشة البيع ترسل سطر الدفعة مع النقدي/البنكي أيضًا (والخدمة تعيد
+        بناء دفعة النقد/البنك عند الترحيل)، فلا نرفضه — لكن لا نمرّره وهو
+        يخالف طريقة دفع الفاتورة أو حساب خزينتها.
+        """
+        payments = attrs.get("payments") or []
+        method = attrs.get("payment_method") or SalesInvoice.PaymentMethod.CASH
+        if method == SalesInvoice.PaymentMethod.MIXED and not payments:
+            raise serializers.ValidationError({"payments": "الدفع المختلط يحتاج سطر دفعة واحدًا على الأقل (نقدي/بنكي)."})
+        invoice_account = attrs.get("treasury_account")
+        invoice_account_id = getattr(invoice_account, "pk", invoice_account)
+        seen_accounts = set()
+        for row in payments:
+            account = row.get("treasury_account")
+            account_id = getattr(account, "pk", account)
+            if account_id in seen_accounts:
+                raise serializers.ValidationError(
+                    {"payments": "حساب خزينة مكرر في الدفعات — اجمع المبلغ في سطر واحد لكل حساب."}
+                )
+            seen_accounts.add(account_id)
+            if method == SalesInvoice.PaymentMethod.MIXED:
+                continue
+            if row.get("method") != method:
+                raise serializers.ValidationError({"payments": "طريقة سطر الدفعة تخالف طريقة دفع الفاتورة."})
+            if invoice_account_id is not None and account_id != invoice_account_id:
+                raise serializers.ValidationError({"payments": "حساب سطر الدفعة يخالف حساب خزينة الفاتورة."})
+        return attrs
 
 
 class PosPreviewSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):

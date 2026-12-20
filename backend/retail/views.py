@@ -929,6 +929,12 @@ class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScoped
                 status=status.HTTP_400_BAD_REQUEST,
             )
         invoice = self.get_object()
+        reason = str(_validated(SalesInvoiceReasonSerializer, request).get("reason") or "").strip()
+        if not reason:
+            return Response(
+                {"detail": "عكس الفاتورة مع مرتجعاتها يحتاج سببًا مكتوبًا يُسجَّل في سجل التدقيق."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         try:
             reverse_sales_invoice_and_returns(invoice, created_by=request.user, reason=reason)
         except ValueError as exc:
@@ -984,6 +990,7 @@ class PosSaleView(APIView):
                 location=location,
                 can_override_price=user_has_permission(request.user, company, "retail", "approve"),
                 price_overrides=payload.get("price_overrides"),
+                override_reason=payload.get("override_reason"),
             )
         except (ValueError, Product.DoesNotExist) as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
@@ -1938,12 +1945,35 @@ class PosSessionViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelVie
             # قفل الفرع يُسلسل فتح ورديتين متزامنتين: الثانية ترى الأولى
             # بعد الالتزام فتُرفض (لا فحص بلا قفل ولا قيد فريد جزئي).
             Branch.objects.select_for_update().get(pk=branch.pk)
-            if PosSession.objects.filter(
-                company=company,
-                branch_id=branch.pk,
-                status=PosSession.Status.OPEN,
-            ).exists():
-                raise ValidationError("توجد جلسة مفتوحة بالفعل لهذا الفرع.")
+            # وردية لكل درج: القيد على (الفرع، حساب الخزينة) لا على الفرع
+            # وحده — فرع فيه كاشيرين يفتح ورديتين على درجين مختلفين، وتقرير
+            # Z لكل درج (M-037).
+            account = serializer.validated_data.get("treasury_account")
+            if (
+                account is not None
+                and PosSession.objects.filter(
+                    company=company,
+                    branch_id=branch.pk,
+                    treasury_account=account,
+                    status=PosSession.Status.OPEN,
+                ).exists()
+            ):
+                raise ValidationError("يوجد درج مفتوح بالفعل على هذا الحساب في هذا الفرع — أقفله أولًا.")
+            # حساب الوردية على فرعها نفسه: حساب بلا فرع يظهر في كل الفروع
+            # فيُعدّ درجه في كل وردية (عدّ مزدوج) — M-037.
+            if account is not None and account.branch_id != branch.pk:
+                # استثناء الإعداد الأول: شركة بفرع واحد وحساب درج بلا فرع
+                # ولم تُستخدم في وردية قبلها — يُقبل بدل إقفال الشاشة.
+                single_branch_setup = (
+                    account.branch_id is None
+                    and company.branches.count() == 1
+                    and not PosSession.objects.filter(treasury_account=account).exists()
+                )
+                if not single_branch_setup:
+                    raise ValidationError(
+                        "حساب خزينة الوردية يجب أن يكون على فرع الوردية نفسه — الحساب بلا فرع يُعدّ في كل "
+                        "الفروع فيتضاعف عدّ النقدية. اربط الحساب بالفرع أو اختر حسابًا عليه."
+                    )
             serializer.save(company=company, opened_by=self.request.user)
 
     @action(detail=True, methods=["post"])
@@ -1951,6 +1981,23 @@ class PosSessionViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelVie
 
         session = self.get_object()
         counted = _validated(PosSessionCloseSerializer, request)["counted_cash"]
+        # إقفال وردية فتحها غيرك بلا ضابط: أي مستخدم يملك retail:post كان
+        # يقفل درج غيره ويعدّل مطابقته (M-037). الحارس هنا.
+        if session.opened_by_id and session.opened_by_id != request.user.pk:
+            from core.permissions import can_view_all_branches
+            from permissions.services import user_has_permission
+
+            if not (
+                user_has_permission(request.user, session.company, "retail", "approve")
+                or can_view_all_branches(request.user, session.company)
+            ):
+                return Response(
+                    {
+                        "detail": "إقفال وردية فتحها غيرك يحتاج صلاحية اعتماد المبيعات (retail:approve) — "
+                        "اطلب من مدير الفرع إقفالها أو عدّها."
+                    },
+                    status=status.HTTP_403_FORBIDDEN,
+                )
         try:
             close_pos_session(session, counted_cash=counted, closed_by=request.user, branch=self.get_active_branch())
         except ValueError as exc:
@@ -1969,6 +2016,27 @@ class ZReportView(APIView):
         company = company_from_request(request)
         if company is None:
             return Response({"detail": "الشركة مطلوبة."}, status=status.HTTP_400_BAD_REQUEST)
+        # تقرير وردية (M-038): ?session=<id> يقرأ لقطة الإقفال المحفوظة على
+        # الجلسة — نفس أرقام الإقفال، ولا تتغير بعكس مستند لاحق.
+        session_id = request.query_params.get("session")
+        if session_id:
+            from core.permissions import can_view_all_branches
+
+            session = PosSession.objects.filter(company=company, pk=session_id).select_related("branch").first()
+            if session is None:
+                return Response({"detail": "الجلسة غير موجودة."}, status=status.HTTP_404_NOT_FOUND)
+            if not can_view_all_branches(request.user, company) and session.branch_id != getattr(
+                request.user, "branch_id", None
+            ):
+                return Response({"detail": "ليس لديك صلاحية عرض وردية فرع آخر."}, status=status.HTTP_403_FORBIDDEN)
+            if session.status != PosSession.Status.CLOSED or not session.z_report:
+                return Response(
+                    {"detail": "الوردية لم تُقفل بعد — تقرير Z يُقرأ بعد الإقفال."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            data = dict(session.z_report)
+            data.update({"session": session.pk, "branch_name": session.branch.name, "closed_by": session.closed_by_id})
+            return Response(data)
         branch_id = request.query_params.get("branch")
         if not branch_id:
             return Response({"detail": "الفرع مطلوب."}, status=status.HTTP_400_BAD_REQUEST)

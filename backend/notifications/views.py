@@ -4,6 +4,7 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.validators import validate_email
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 from rest_framework.throttling import SimpleRateThrottle
 
@@ -45,7 +46,6 @@ class EmailLogViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
         ويرسل اختبار SMTP باسم الشركة من داخل فرعه — نطاق يتجاوز فرعه في
         بيانات لا يملكها. نفس قاعدة سياسة الخصم: دور عام (بلا فرع) فقط.
         """
-        from rest_framework.exceptions import PermissionDenied
 
         from permissions.services import permission_is_company_wide
 

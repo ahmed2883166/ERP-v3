@@ -109,7 +109,12 @@ class ReversedUnlinkedReturnAgingTests(TestCase):
             format="json",
         )
         self.assertEqual(resp.status_code, 201, resp.content)
-        return SalesReturn.objects.get(pk=resp.data["id"])
+        sales_return = SalesReturn.objects.get(pk=resp.data["id"])
+        # سياسة #560: المرتجع بلا تكلفة أصلية على سطر الفاتورة يحتاج تكلفة
+        # مدخلة — التكلفة الحالية لا تُستخدم بديلًا في أي مسار مرتجع. الحقل
+        # للقراءة فقط في الـAPI، فتُضبط على السطر مباشرة في التجهيز.
+        sales_return.lines.update(unit_cost=Decimal("100"))
+        return sales_return
 
     def test_reversed_unlinked_return_agrees_with_the_ledger_before_and_after(self):
         customer = self._posted_invoice()

@@ -275,15 +275,24 @@ class PurchaseInvoiceLineSerializer(CompanyScopedRelatedFieldsMixin, serializers
         # اختيار كود ضريبي يملأ النسبة المخزنة على البند إن لم تُرسل
         # نسبة صريحة — النسبة الصريحة دائمًا تتغلب، والمخزنة بعدها
         # مصدر الحقيقة للتقارير والإقرار.
-        if data.get("tax_code") and "tax_rate" not in data:
+        if data.get("tax_code"):
             from tax.models import TaxCode
+            from tax.services import assert_tax_rate_matches_code
 
             try:
                 code = TaxCode.objects.get(pk=data["tax_code"])
             except (TaxCode.DoesNotExist, ValueError, TypeError):
                 pass  # يرفضه تحقق حقل tax_code نفسه برسالة واضحة.
             else:
-                data["tax_rate"] = str(code.rate)
+                # نسبة صريحة تخالف نسبة الكود = تصنيف مغلوط (كود «معفاة»
+                # بنسبة 14% كان يُرحّل ضريبة تحت تصنيف معفاة). النسبة
+                # تُؤخذ من الكود أو يُحذف الكود.
+                try:
+                    assert_tax_rate_matches_code(code, data.get("tax_rate"))
+                except ValueError as exc:
+                    raise serializers.ValidationError({"tax_rate": str(exc)}) from None
+                if "tax_rate" not in data:
+                    data["tax_rate"] = str(code.rate)
         return super().to_internal_value(data)
 
     def validate(self, attrs):
@@ -346,6 +355,17 @@ class PurchaseInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
     paid_amount = serializers.SerializerMethodField()
     remaining_amount = serializers.SerializerMethodField()
     excess_amount = serializers.SerializerMethodField()
+
+    def validate_wht_rate(self, value):
+        """نسبة خصم المنبع 0–100 برسالة على الحقل نفسه.
+
+        بلا الفحص: −٣٪ تُرحّل صفرًا بصمت و١٥٠٪ تُرجع خطأ قيد غير متوازن
+        لا يدل على السبب. القاعدة نفسها في الموديل وقيد قاعدة البيانات.
+        """
+        rate = Decimal(str(value or "0"))
+        if rate < 0 or rate > 100:
+            raise serializers.ValidationError("نسبة خصم المنبع بين 0 و 100.")
+        return value
 
     class Meta:
         model = PurchaseInvoice

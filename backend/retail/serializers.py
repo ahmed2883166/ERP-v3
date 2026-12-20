@@ -287,15 +287,24 @@ class ProductSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
         if "barcode" in data and isinstance(data.get("barcode"), str) and not data["barcode"].strip():
             data["barcode"] = None
         # اختيار كود ضريبي يملأ نسبة الصنف من الكود إن لم تُرسل نسبة صريحة.
-        if data.get("tax_code") and "tax_rate" not in data:
+        if data.get("tax_code"):
             from tax.models import TaxCode
+            from tax.services import assert_tax_rate_matches_code
 
             try:
                 code = TaxCode.objects.get(pk=data["tax_code"])
             except (TaxCode.DoesNotExist, ValueError, TypeError):
-                pass  # يرفضه تحقق الحقل نفسه برسالة واضحة.
+                pass  # يرفضه تحقق حقل tax_code نفسه برسالة واضحة.
             else:
-                data["tax_rate"] = str(code.rate)
+                # نسبة صريحة تخالف نسبة الكود = تصنيف مغلوط (كود «معفاة»
+                # بنسبة 14% كان يُرحّل ضريبة تحت تصنيف معفاة). النسبة
+                # تُؤخذ من الكود أو يُحذف الكود.
+                try:
+                    assert_tax_rate_matches_code(code, data.get("tax_rate"))
+                except ValueError as exc:
+                    raise serializers.ValidationError({"tax_rate": str(exc)}) from None
+                if "tax_rate" not in data:
+                    data["tax_rate"] = str(code.rate)
         return super().to_internal_value(data)
 
     def validate(self, attrs):
@@ -686,15 +695,23 @@ class SalesInvoiceLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
         # اختيار كود ضريبي يملأ النسبة المخزنة على البند إن لم تُرسل
         # نسبة صريحة — النسبة الصريحة دائمًا تتغلب، والمخزنة بعدها
         # مصدر الحقيقة للتقارير والإقرار.
-        if data.get("tax_code") and "tax_rate" not in data:
+        if data.get("tax_code"):
             from tax.models import TaxCode
+            from tax.services import assert_tax_rate_matches_code
 
             try:
                 code = TaxCode.objects.get(pk=data["tax_code"])
             except (TaxCode.DoesNotExist, ValueError, TypeError):
                 pass  # يرفضه تحقق حقل tax_code نفسه برسالة واضحة.
             else:
-                data["tax_rate"] = str(code.rate)
+                # نسبة صريحة تخالف نسبة الكود = تصنيف مغلوط (كود «معفاة»
+                # بنسبة 14% كان يُرحّل ضريبة تحت تصنيف معفاة).
+                try:
+                    assert_tax_rate_matches_code(code, data.get("tax_rate"))
+                except ValueError as exc:
+                    raise serializers.ValidationError({"tax_rate": str(exc)}) from None
+                if "tax_rate" not in data:
+                    data["tax_rate"] = str(code.rate)
         return super().to_internal_value(data)
 
     def validate(self, attrs):

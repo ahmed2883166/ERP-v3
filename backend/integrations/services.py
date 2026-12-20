@@ -988,6 +988,25 @@ def approve_zakat(obj: ZakatReturn, user=None):
     # يرحّل استحقاقًا بتاريخ مستقبلي ويسمح بسداد زكاة لم تستحق بعد.
     if obj.period_end >= clock_today():
         raise ValueError(f"لا يُعتمد إقرار عن فترة لم تنته بعد (تنتهي في {obj.period_end}).")
+    # إقرار معتمد/مسدد آخر بنفس الفترة (أو متداخل معها) يعني استحقاقًا
+    # مزدوجًا على 2220: اعتمادان لفترة واحدة يضاعف الالتزام الذي لم يُدفع
+    # بعد. الفترة تُعتمد مرة واحدة؛ صحّح الإقرار القائم أو ألغِه أولًا.
+    overlap = (
+        ZakatReturn.objects.filter(
+            company=obj.company,
+            status__in=(ZakatReturn.Status.APPROVED, ZakatReturn.Status.PAID),
+            period_start__lte=obj.period_end,
+            period_end__gte=obj.period_start,
+        )
+        .exclude(pk=obj.pk)
+        .order_by("period_start")
+        .first()
+    )
+    if overlap is not None:
+        raise ValueError(
+            f"يوجد إقرار زكاة معتمد/مسدد لفترة متداخلة "
+            f"({overlap.period_start} — {overlap.period_end}) — الفترة الواحدة تُعتمد مرة واحدة."
+        )
     assert_not_self_approval(obj.company_id, obj.created_by_id, user)
     # الاعتماد يعتمد **المخزَّن**: النسبة والمبلغ ثُبِّتا عند الإنشاء،
     # وإعادة الحساب هنا كانت تُعيد تسعير إقرار قائم لو تغيّر مكوّن أو
@@ -1147,6 +1166,14 @@ def pay_zakat(
         payment_date = _dt.date.fromisoformat(payment_date)
     if payment_date > clock_today():
         raise ValueError(f"تاريخ السداد ({payment_date}) مستقبلي — لا يُسدَّد مبلغ لم يُدفع بعد.")
+    # الزكاة تستحق بانتهاء الفترة: سداد مؤرَّخ قبل نهايتها يجعل 2220
+    # مدينًا قبل وجود الالتزام (رصيد سالب في حساب التزام) ويخرج نقدية عن
+    # زكاة لم تُحتسب بعد.
+    if payment_date < obj.period_end:
+        raise ValueError(
+            f"تاريخ السداد ({payment_date}) قبل نهاية فترة الإقرار ({obj.period_end}) — "
+            "الزكاة تستحق بانتهاء الفترة، لا قبلها."
+        )
     outstanding = _money(obj.amount - zakat_paid_total(obj))
     if outstanding <= 0:
         raise ValueError("الإقرار مسدد بالكامل.")

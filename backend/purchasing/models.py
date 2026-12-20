@@ -7,6 +7,7 @@ from decimal import Decimal, ROUND_HALF_UP
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 
 MONEY = {"max_digits": 14, "decimal_places": 2}
@@ -228,7 +229,15 @@ class PurchaseInvoice(NumberedDocumentMixin, models.Model):
     total_fc = models.DecimalField("الإجمالي (عملة أجنبية)", **MONEY, default=Decimal("0"))
     # خصم المنبع: نسبة على الصافي قبل الضريبة؛ يخفّض المستحق للمورّد
     # (2000) ويُثبت دائنًا على 2130 «ضريبة خصم منبع مستحقة».
-    wht_rate = models.DecimalField("نسبة خصم المنبع %", max_digits=5, decimal_places=2, default=Decimal("0"))
+    # نسبة خصم المنبع 0–100: −٣٪ كانت تُرحّل صفرًا بصمت، و١٥٠٪ تُرجع
+    # رسالة عامة من قيد التوازن بدل خطأ على الحقل نفسه.
+    wht_rate = models.DecimalField(
+        "نسبة خصم المنبع %",
+        max_digits=5,
+        decimal_places=2,
+        default=Decimal("0"),
+        validators=[MinValueValidator(Decimal("0")), MaxValueValidator(Decimal("100"))],
+    )
     wht_amount = models.DecimalField("خصم المنبع", **MONEY, default=Decimal("0"))
     wht_amount_fc = models.DecimalField("خصم المنبع (عملة أجنبية)", **MONEY, default=Decimal("0"))
     journal_entry = models.OneToOneField(
@@ -269,6 +278,12 @@ class PurchaseInvoice(NumberedDocumentMixin, models.Model):
                 fields=["company", "number"],
                 condition=~models.Q(number=""),
                 name="uq_purchasing_purchaseinvoice_company_number",
+            ),
+            # نسبة خصم المنبع 0–100 على قاعدة البيانات أيضًا، لا على
+            # المسار البرمجي وحده (لوحة الإدارة والاستيراد والسكربتات).
+            models.CheckConstraint(
+                condition=models.Q(wht_rate__gte=0) & models.Q(wht_rate__lte=100),
+                name="ck_purchaseinvoice_wht_rate_range",
             ),
         ]
         ordering = ["-invoice_date", "-id"]

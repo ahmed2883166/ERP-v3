@@ -9034,6 +9034,13 @@ def allocate_customer_advance(advance, *, invoice, amount, allocation_date=None,
     allocation_date = allocation_date or clock_today()
     if allocation_date < advance.advance_date:
         raise ValueError("تاريخ التخصيص لا يسبق تاريخ الدفعة المقدمة.")
+    # بند ٢٤: تخصيص بتاريخ قبل تاريخ الفاتورة يقع في فترة قبل وجود الفاتورة:
+    # ذمة تظهر مسددة والتزام مدين في شهر لم يكن فيه التزام.
+    if allocation_date < invoice.invoice_date:
+        raise ValueError(
+            f"تاريخ التخصيص ({allocation_date}) يسبق تاريخ الفاتورة ({invoice.invoice_date}) — "
+            "خصّص بتاريخ الفاتورة أو بعده."
+        )
     # متبقي الفاتورة يشمل خصم المنبع والمرتجعات والدفعات والإيصالات
     # وتخصيصات الدفعات المقدمة القائمة — فمجموع التخصيصات لا يتجاوز
     # إجمالي الفاتورة أبدًا.

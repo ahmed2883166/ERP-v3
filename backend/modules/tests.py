@@ -63,6 +63,17 @@ class RegistryTests(TestCase):
         module_activities = {m["activity"] for m in REGISTRY if m["activity"]}
         self.assertEqual(module_activities, activity_codes)
 
+    def test_restaurant_activity_blurb_does_not_promise_cogs(self):
+        """RES-11: المطعم يرحّل بيعًا وضريبة وخزينة فقط — لا مخزون ولا تكلفة بضاعة.
+
+        وصف النشاط يصل للمالك عبر ``sync_registry`` ← ``ActivityType``، فادعاؤه
+        «تكلفة بضاعة في الدفاتر» كان يَعِد بقيد لا يُرحَّل أبدًا:
+        ``post_restaurant_order`` لا يمسّ 1200 ولا 5000.
+        """
+        blurb = next(a for a in ACTIVITIES if a["code"] == "restaurant")["description_ar"]
+        self.assertNotIn("تكلفة بضاعة في الدفاتر", blurb)
+        self.assertIn("بلا مخزون", REGISTRY_BY_CODE["restaurant"]["description_ar"])
+
 
 class ActivationTests(TestCase):
     def setUp(self):

@@ -9,8 +9,10 @@
 
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 from datetime import timedelta
 from pathlib import Path
 
@@ -154,6 +156,12 @@ class SecureTransportSettingsTests(TestCase):
         # إعدادات الإنتاج تفرض FIELD_ENCRYPTION_KEY (حارس settings) — يُمرَّر
         # كما يمرّره .env الحقيقي، وإلا وقف التحميل قبل فحص الكوكيز.
         env["FIELD_ENCRYPTION_KEY"] = "secure-transport-test-key-not-a-real-fernet-key"
+        # ملف مفتاح الحقول في مجلد مؤقت: المسار الافتراضي backups/ داخل الريبو،
+        # فكانت العملية المنفصلة تقرأ ملفًا كتبته تستات أخرى (أو تكتب فيه)
+        # فتصير النتيجة تابعة لترتيب التشغيل وتلوّث شجرة المشروع.
+        key_dir = tempfile.mkdtemp(prefix="secure-settings-key-")
+        self.addCleanup(shutil.rmtree, key_dir, ignore_errors=True)
+        env["FIELD_ENCRYPTION_KEY_FILE"] = str(Path(key_dir) / "field_encryption.key")
         env.setdefault("DATABASE_URL", "postgres://postgres:@/erp_v3?host=/tmp/pgdata2")
         completed = subprocess.run(
             [sys.executable, "-c", SECURE_SETTINGS_SCRIPT, BACKEND_DIR],

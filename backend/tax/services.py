@@ -562,7 +562,7 @@ def withholding_tax_report(company: Company, date_from, date_to, branch=None) ->
 VAT_RETURN_SOURCES = ("vat_settlement", "vat_adjustment")
 
 
-def _vat_prior_declared_outstanding(company, period_start, period_end) -> Decimal:
+def _vat_prior_declared_outstanding(company, period_start, period_end, as_of_end=False) -> Decimal:
     """المستحق القائم على إقرارات سابقة **لحظة أول يوم** في الفترة.
 
     «المستحق» = صافي الإقرار ناقص ما سُدّد منه نقدًا قبل بداية الفترة، لا
@@ -572,6 +572,10 @@ def _vat_prior_declared_outstanding(company, period_start, period_end) -> Decima
 
     صفوف المقاصة (بلا حساب خزينة) لا تُحتسب سدادًا نقديًا: لا حركة لها في
     2100، ولها مسارها المستقل أدناه.
+
+    `as_of_end=True` يقيس المستحق **آخر** الفترة بدل أولها (سداد واقع داخل
+    الفترة يُخصم): يُستخدم في سطر التسوية المعروض مع الإقرار فقط، ولا يدخل
+    حساب الافتتاحي ولا صافي الإقرار.
     """
     from django.db.models import Q, Sum
 
@@ -595,7 +599,7 @@ def _vat_prior_declared_outstanding(company, period_start, period_end) -> Decima
             vat_return=prior_return,
             cancelled_at__isnull=True,
             treasury_account__isnull=False,
-            payment_date__lt=period_start,
+            **({"payment_date__lte": period_end} if as_of_end else {"payment_date__lt": period_start}),
         ).filter(
             Q(treasury_transaction__isnull=True)
             | Q(treasury_transaction__journal_entry__status=JournalEntry.Status.POSTED)
@@ -603,6 +607,42 @@ def _vat_prior_declared_outstanding(company, period_start, period_end) -> Decima
         remaining = _to_cents(prior_return.net_payable) - _to_cents(paid_before)
         if remaining > 0:
             total += remaining
+    return _to_cents(total)
+
+
+def _vat_paid_this_period(company, period_start, period_end) -> Decimal:
+    """صافي التسوية النقدية على إقرار **الفترة الجارية** داخل فترته.
+
+    المصدر حركات الخزينة الموسومة `vat_settlement` على هذا الإقرار، لا جدول
+    الدفعات: مسار الاسترداد (صافي سالب) يضبط قيد التسوية ولا يُسجّل صف دفعة،
+    فقراءة السجل كانت تُظهر إقرارًا دائنًا استُرد نقدًا كأنه غير مسوّى
+    (دين مسجَّل: يُغلق بصف دفعة سالب بعد فك قيد `ck_vat_payment_amount_positive`
+    بهجرة). السداد موجب والاسترداد سالب، فيبقى السطر = صافي الحركة النقدية.
+
+    `_vat_prior_declared_outstanding` تغطي الإقرارات السابقة فقط، فإقرار الشهر
+    المسدَّد أو المسترد داخل الشهر كان يبقى في سطر التسوية مستحقًا كاملًا على
+    شهر مسدَّد. هذا الحقل يخصمه، فيبقى السطر = رصيد 2100 آخر الفترة.
+
+    صفوف المقاصة (بلا خزينة) لا تدخل: لا حركة نقدية لها ولا أثر في 2100.
+    """
+    from accounting.models import JournalEntry
+    from treasury.models import TreasuryTransaction
+
+    rows = TreasuryTransaction.objects.filter(
+        company=company,
+        journal_entry__source_type="vat_settlement",
+        journal_entry__source_id__in=[
+            str(pk)
+            for pk in VatReturn.objects.filter(
+                company=company, period_start=period_start, period_end=period_end
+            ).values_list("pk", flat=True)
+        ],
+        journal_entry__status=JournalEntry.Status.POSTED,
+        transaction_date__lte=period_end,
+    ).values_list("kind", "amount")
+    total = Decimal("0")
+    for kind, amount in rows:
+        total += amount if kind == TreasuryTransaction.Kind.PAYMENT else -amount
     return _to_cents(total)
 
 
@@ -624,6 +664,20 @@ def vat_opening_balance(company: Company, period_start, period_end=None) -> Deci
     ثم يُستبعد المستحق القائم على إقرارات سابقة لحظة أول الفترة (لا
     صافيها كاملًا): إقرار سابق مُعلن لا يُعاد إعلانه، والمُعلن منه هو
     الباقي عليه فعلًا.
+
+    **القاعدة صريحة:** الافتتاحي = رصيد 2100 قبل الفترة **ناقص** المستحق
+    الباقي على الإقرارات السابقة، لأن المستحق مُعلَن في إقرار سابق فلا
+    يُعلَن مرتين. والهوية التي تربط الإقرار بالدفتر:
+
+        رصيد 2100 آخر الفترة = المستحق الباقي على الإقرارات السابقة آخر الفترة
+                              + صافي الإقرار
+
+    وتُعرض حدودها في `vat_preview` (`prior_declared_outstanding`،
+    `period_net`، `paid_this_period`، `total_payable`) حتى تُقرأ المطابقة بلا
+    حساب يدوي. عكس
+    فاتورة سابقة داخل الشهر يخفض صافي الإقرار (الفاتورة تُخصم من صافي
+    المستندات مرة واحدة في `_vat_documents_tax`) ولا يمسّ المستحق المُعلَن،
+    فيظهر الفرق 1,400 في السطر صراحةً لا مخفيًا.
 
     موجب = رصيد دائن (مستحق علينا يُرحّل من شهور سابقة)، سالب = رصيد مدين
     (لنا). الرصيد الدائن المتبقي في 2100 آخر شهر هو نفسه الافتتاحي في الشهر
@@ -742,6 +796,12 @@ def vat_preview(company: Company, period_start, period_end) -> dict:
     # الصافي = الرصيد الافتتاحي + مخرجات − مدخلات + حركات أخرى: هو نفسه
     # رصيد 2100 آخر الفترة، فتسويته تصفّر الحساب بلا بقية.
     net = vat_net_payable(output, input_tax, opening, other)
+    # سطر التسوية مع الدفتر: المستحق الباقي على الإقرارات السابقة آخر الفترة
+    # + صافي الإقرار = رصيد 2100 آخر الفترة. لا يدخل أي منهما في حساب
+    # `net_payable`؛ الغرض عرض المطابقة كاملة بدل أن يحسبها القارئ بيده.
+    prior_outstanding = _vat_prior_declared_outstanding(company, period_start, period_end, as_of_end=True)
+    paid_this_period = _vat_paid_this_period(company, period_start, period_end)
+    total_payable = _to_cents(prior_outstanding + net - paid_this_period)
     return {
         "period_start": str(period_start),
         "period_end": str(period_end),
@@ -751,6 +811,14 @@ def vat_preview(company: Company, period_start, period_end) -> dict:
         "input_tax": str(_to_cents(input_tax)),
         "other_movements": str(other),
         "net_payable": str(net),
+        # سطر التسوية: المستحق على الإقرارات السابقة (آخر الفترة) + صافي
+        # الإقرار = رصيد 2100 آخر الفترة.
+        "prior_declared_outstanding": str(prior_outstanding),
+        "period_net": str(net),
+        # السداد النقدي على إقرار الفترة نفسها داخل فترته: يُخصم من السطر
+        # وإلا ظهر شهر مسدَّد بالكامل مستحقًا.
+        "paid_this_period": str(paid_this_period),
+        "total_payable": str(total_payable),
         # رصيد دائن آخر الفترة: يُرحّل افتتاحيًا للشهر التالي ولا يُسترد تلقائيًا.
         "carry_forward": str(_to_cents(-net) if net < 0 else Decimal("0.00")),
         "by_code": vat_by_code(company, period_start, period_end),

@@ -19,7 +19,7 @@ from core.services import create_company_with_setup
 from core.testing import unique_company_name
 from hr.models import Department, Employee, JobPosition
 from import_export.services import ENTITY_DEFS
-from modules.services import activate_core_modules
+from modules.services import activate_activity, activate_core_modules
 from partners.models import Customer, Supplier
 from permissions.models import Permission, Role
 from permissions.services import assign_role, seed_default_roles
@@ -28,10 +28,19 @@ from accounting.services import seed_default_chart
 from hr.services import seed_company_hr_defaults
 
 
-def make_company(username="admin"):
+def make_company(username="admin", modules=()):
+    """شركة تستات الاستيراد/التصدير.
+
+    `modules` أنشطة تُفعَّل صراحة (مثل `("retail",)`). الافتراضي **بلا
+    أنشطة**: شركة على النواة وحدها. كان تفعيل retail ضمنيًا في كل شركة
+    يجعل بوابة الموديول (M-030) بلا معنى في التستات — فالتست اللي بيمسّ
+    أصنافًا يقول بنفسه إنه في شركة فيها retail، والبوابة تفضل مقيسة.
+    """
     company = create_company_with_setup(name=unique_company_name(), currency_code="EGP", country="EG")
     seed_default_chart(company)
     activate_core_modules(company)
+    for module_code in modules:
+        activate_activity(company, module_code)
     roles = seed_default_roles(company)
     seed_company_hr_defaults(company)
     branch = company.branches.filter(is_main=True).first()
@@ -84,8 +93,12 @@ PRODUCT_HEADERS_10 = [
 
 
 class ImportExportTestBase(TestCase):
+    # الأنشطة المفعّلة في شركة التست — كلاس بيشتغل على أصناف/مخزون يعلن
+    # `modules = ("retail",)` بنفسه؛ الافتراضي بلا أنشطة.
+    modules = ()
+
     def setUp(self):
-        self.company, self.branch, self.user, self.roles = make_company()
+        self.company, self.branch, self.user, self.roles = make_company(modules=self.modules)
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
 
@@ -169,6 +182,8 @@ class EntitiesTests(ImportExportTestBase):
 
 
 class ProductsImportTests(ImportExportTestBase):
+    modules = ("retail",)
+
     def test_ten_columns_map_five_extra_ignored(self):
         """ملف من 10 أعمدة — نطابق 5 فقط والباقي يُتجاهل تمامًا."""
         mapping = {"name": 0, "sku": 1, "category": 2, "sale_price": 5, "purchase_price": 4}
@@ -335,6 +350,8 @@ class PartnersImportTests(ImportExportTestBase):
 
 
 class ImportAtomicityTests(ImportExportTestBase):
+    modules = ("retail",)
+
     """قيمة خارج حدود العمود المالي لا تُنتج 500 ولا تترك صفوفًا محفوظة (SM-06).
 
     قبل الإصلاح: خلية 1e20 كانت تمرّ من التحقق ثم ترفع DataError من قاعدة
@@ -538,6 +555,8 @@ class PartnersImportPermissionTests(ImportExportTestBase):
 
 
 class EntityImportOwnershipTests(ImportExportTestBase):
+    modules = ("retail",)
+
     """استيراد كل كيان يتطلب صلاحية الموديول الذي ينشئ فيه.
 
     دور المبيعات يملك import_export:create بلا hr:create، وكان يستورد
@@ -657,6 +676,8 @@ class EmployeesImportTests(ImportExportTestBase):
 
 
 class ExportTemplateTests(ImportExportTestBase):
+    modules = ("retail",)
+
     def test_export_products_readable_xlsx(self):
         Product.objects.create(company=self.company, name="قلم", sku="P001", sale_price=5)
         Product.objects.create(company=self.company, name="دفتر", sku="P002", sale_price=7)
@@ -692,6 +713,8 @@ def make_role(company, code, name_ar, pairs):
 
 
 class ExportEntityPermissionTests(ImportExportTestBase):
+    modules = ("retail",)
+
     """تصدير كل كيان يتطلب صلاحية الموديول الذي يملك بياناته (SM-01).
 
     قبل الإصلاح: export_workbook("employees") كان متاحًا لحامل
@@ -777,6 +800,8 @@ class ExportEntityPermissionTests(ImportExportTestBase):
 
 
 class PermissionsTests(ImportExportTestBase):
+    modules = ("retail",)
+
     def test_viewer_cannot_import_but_can_export(self):
         viewer = make_user(self.company, self.branch, "viewer1", "viewer", self.roles)
         self.client.force_authenticate(user=viewer)

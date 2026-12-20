@@ -27,6 +27,8 @@ class ImportFullCleanTests(ImportExportTestBase):
 
 
 class ImportBatchAuditTests(ImportExportTestBase):
+    modules = ("retail",)
+
     def test_one_audit_row_per_batch(self):
         from audit.models import AuditLog
 
@@ -49,6 +51,8 @@ class ImportBatchAuditTests(ImportExportTestBase):
 
 
 class ImportRowSavepointTests(ImportExportTestBase):
+    modules = ("retail",)
+
     """صف يرفضه full_clean يُتخطّى وحده بدل ما يُرجع الملف كله.
 
     الباركود المكرر مثال حقيقي: `_validate_rows` لا يفحصه، والقيد

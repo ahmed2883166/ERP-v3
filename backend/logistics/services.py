@@ -2908,6 +2908,27 @@ def reverse_insurance_release(release_id, *, company, actor=None):
     return release
 
 
+def _deducted_by_as_of(*, company, branch, as_of, field):
+    """{رقم المستند: المخصوم منه فعليًا حتى تاريخ} من خصومات التسويات المرحّلة.
+
+    بند ٦٣: التقارير كانت بتقرأ حقل `amount_recovered`/`amount_applied`
+    الحالي (حالة النهارده) وتقدمه بتاريخ فترة ماضية. الخصم التاريخي هو
+    صف SettlementDeduction على تسوية مرحّلة تاريخها <= as_of ولم يُعكس.
+    """
+    qs = SettlementDeduction.objects.filter(
+        settlement__company=company,
+        settlement__status=OwnerSettlement.Status.POSTED,
+        settlement__settlement_date__lte=as_of,
+        reversed_at__isnull=True,
+    )
+    if branch is not None:
+        qs = qs.filter(settlement__branch=branch)
+    key = f"{field}_id"
+    return {
+        row[key]: money(row["total"]) for row in qs.values(key).annotate(total=Sum("amount")) if row[key] is not None
+    }
+
+
 def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
     """تقارير نقل مطابقة للدفاتر.
 
@@ -3193,6 +3214,28 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
             scoped = scoped.filter(branch=branch)
         owner_ids.update(scoped.values_list("owner_id", flat=True))
     owners = list(Supplier.objects.filter(pk__in=owner_ids))
+    # بند ٦٣: التقارير كانت بتقرأ أرصدة المطالبات والعهد والدفعات "النهارده"
+    # وتقدمها بتاريخ فترة ماضية. لما يكون في تاريخ نهاية فترة، كل رقم
+    # يُقرأ من مستنداته ومخصوماته حتى ذلك التاريخ. وبلا تاريخ (تقرير مفتوح)
+    # المرجع اليوم، والنتيجة زي ما كانت بالحرف.
+    as_of = date_to
+    claim_deductions = _deducted_by_as_of(company=company, branch=branch, as_of=as_of, field="claim") if as_of else {}
+    custody_deductions = (
+        _deducted_by_as_of(company=company, branch=branch, as_of=as_of, field="custody") if as_of else {}
+    )
+    advance_deductions = (
+        _deducted_by_as_of(company=company, branch=branch, as_of=as_of, field="advance") if as_of else {}
+    )
+    settled_waybills_by_as_of = set()
+    if as_of:
+        settled_waybills_by_as_of = set(
+            OwnerSettlementLine.objects.filter(
+                settlement__company=company,
+                settlement__status=OwnerSettlement.Status.POSTED,
+                settlement__settlement_date__lte=as_of,
+                reversed_at__isnull=True,
+            ).values_list("waybill_id", flat=True)
+        )
     owner_balances = []
     for owner in owners:
         unsettled = sum(
@@ -3201,7 +3244,7 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
                 for wb in waybills
                 if wb.owner_id == owner.pk
                 and metrics[wb.pk]["status"] in (Waybill.Status.DELIVERED, Waybill.Status.INVOICED)
-                and not wb.settlement_id
+                and (wb.pk not in settled_waybills_by_as_of if as_of else not wb.settlement_id)
             ),
             ZERO,
         )
@@ -3233,15 +3276,50 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
             (c.remaining for c in custodies_qs.exclude(status=DriverCustody.Status.REVERSED)),
             ZERO,
         )
+        if as_of:
+            # نفس الأرقام لكن بمستندات ومخصومات حتى تاريخ نهاية الفترة.
+            claims_open = ZERO
+            for claim in claims_qs.filter(claim_date__lte=as_of).exclude(
+                status__in=(OwnerClaim.Status.DRAFT, OwnerClaim.Status.REJECTED, OwnerClaim.Status.REVERSED)
+            ):
+                if claim.deduction_source == OwnerClaim.Source.INSURANCE:
+                    applied = money(claim.amount_applied)
+                else:
+                    applied = claim_deductions.get(claim.pk, ZERO)
+                if (
+                    claim.remainder_claims.filter(claim_date__lte=as_of)
+                    .exclude(status__in=(OwnerClaim.Status.REVERSED, OwnerClaim.Status.REJECTED))
+                    .exists()
+                ):
+                    # الباقي انتقل لمطالبة مستقلة حتى التاريخ: الأصلية بلا متبقي.
+                    continue
+                claims_open += max(money(claim.amount - applied), ZERO)
+            custody_remaining = sum(
+                (
+                    max(money(c.amount - custody_deductions.get(c.pk, ZERO)), ZERO)
+                    for c in custodies_qs.filter(custody_date__lte=as_of).exclude(status=DriverCustody.Status.REVERSED)
+                ),
+                ZERO,
+            )
+            advances_remaining = sum(
+                (
+                    max(money(a.amount - advance_deductions.get(a.pk, ZERO)), ZERO)
+                    for a in advances_qs.filter(advance_date__lte=as_of).exclude(
+                        status__in=(OwnerAdvance.Status.DRAFT, OwnerAdvance.Status.REVERSED)
+                    )
+                ),
+                ZERO,
+            )
         # المسودة لم تُصرف بعد ولا قيد لها: عدّها مستحقًا كان يُظهر على
         # صاحب العربية دينًا لم يقبضه (T-06).
-        advances_remaining = sum(
-            (
-                a.remaining
-                for a in advances_qs.exclude(status__in=(OwnerAdvance.Status.DRAFT, OwnerAdvance.Status.REVERSED))
-            ),
-            ZERO,
-        )
+        if not as_of:
+            advances_remaining = sum(
+                (
+                    a.remaining
+                    for a in advances_qs.exclude(status__in=(OwnerAdvance.Status.DRAFT, OwnerAdvance.Status.REVERSED))
+                ),
+                ZERO,
+            )
         owner_balances.append(
             {
                 "id": owner.pk,
@@ -3262,12 +3340,16 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
     custody_query = DriverCustody.objects.filter(company=company).exclude(status=DriverCustody.Status.REVERSED)
     if branch is not None:
         custody_query = custody_query.filter(branch=branch)
+    if as_of:
+        custody_query = custody_query.filter(custody_date__lte=as_of)
     for custody in custody_query.select_related("driver", "owner"):
         row = custody_rows.setdefault(
             custody.driver_id,
             {"id": custody.driver_id, "name": custody.driver.name, "owner": custody.owner.name, "balance": ZERO},
         )
-        row["balance"] += custody.remaining
+        row["balance"] += (
+            max(money(custody.amount - custody_deductions.get(custody.pk, ZERO)), ZERO) if as_of else custody.remaining
+        )
 
     period_rows = {}
     for wb in waybills:

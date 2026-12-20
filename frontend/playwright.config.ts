@@ -21,9 +21,13 @@ export default defineConfig({
   },
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"], viewport: { width: 1280, height: 900 } } }],
   webServer: {
-    command: "npm run dev -- --port 5199 --strictPort",
+    // في الـCI نخدم البناء الجاهز بدل dev server: `vite dev` على رنر بارد
+    // بياخد أكتر من ١٢٠ ثانية في أول تحميل (تحويل الوحدات عند الطلب)، وكان
+    // يفشل بخطأ «Timed out waiting 120000ms from config.webServer» قبل أي
+    // شاشة. البناء يخلص قبل الاختبارات بخطوة `npm run build` في الـworkflow.
+    command: process.env.CI ? "npx vite preview --port 5199 --strictPort" : "npm run dev -- --port 5199 --strictPort",
     url: "http://127.0.0.1:5199",
     reuseExistingServer: !process.env.CI,
-    timeout: 120_000,
+    timeout: 300_000,
   },
 });

@@ -325,8 +325,12 @@ def _company_field_values(row):
     return values
 
 
-def _create_company(payload_row, actor):
-    """شركة جديدة من صف النسخة: اسم فريد، عملة موجودة، مالك = المنفّذ."""
+def _create_company(payload_row, actor, currency_code=""):
+    """شركة جديدة من صف النسخة: اسم فريد، عملة موجودة، مالك = المنفّذ.
+
+    العملة تُطابق بكودها من البيان؛ ولا تُستبدل بأول عملة في القاعدة
+    (بند ١٠٩): الاستبدال الصامت يغيّر كل مبالغ الشركة المستعادة.
+    """
     Company = apps.get_model(COMPANY_LABEL)
     Currency = apps.get_model("core.Currency")
     values = _company_field_values(payload_row)
@@ -339,17 +343,30 @@ def _create_company(payload_row, actor):
     values["name"] = name
     currency = values.pop("currency_id", None)
     if currency is not None and not Currency.objects.filter(pk=currency).exists():
-        code = (payload_row.get("__currency_code__") or "").strip()
-        fallback = Currency.objects.filter(code=code).first() if code else None
-        fallback = fallback or Currency.objects.order_by("pk").first()
-        if fallback is None:
-            raise CompanyBackupError("لا توجد عملة في الوجهة — لا يمكن إنشاء الشركة المستعادة.")
-        currency = fallback.pk
+        currency = _currency_by_code(payload_row.get("__currency_code__") or currency_code)
+    if currency is None and not Currency.objects.exists():
+        raise CompanyBackupError("لا توجد عملة في الوجهة — لا يمكن إنشاء الشركة المستعادة.")
     if currency is None:
         raise CompanyBackupError("النسخة لا تحمل عملة الشركة.")
     values["currency_id"] = currency
     values["owner_id"] = getattr(actor, "pk", None)
     return Company.objects.create(**values)
+
+
+def _currency_by_code(code):
+    """معرّف العملة من كودها، أو رفض صريح بلا تخمين (بند ١٠٩)."""
+    Currency = apps.get_model("core.Currency")
+    text = str(code or "").strip()
+    if text:
+        match = Currency.objects.filter(code__iexact=text).first()
+        if match is not None:
+            return match.pk
+    available = ", ".join(Currency.objects.order_by("code").values_list("code", flat=True)[:10])
+    raise CompanyBackupError(
+        f"عملة الشركة في النسخة ({text or 'غير مذكورة'}) غير موجودة في هذه القاعدة. "
+        "لن تُستبدل بأول عملة متاحة، لأن ذلك يغيّر كل مبالغ الشركة بصمت. "
+        f"أضف العملة أولًا ثم أعد الاسترجاع (المتاح حاليًا: {available or 'لا شيء'})."
+    )
 
 
 def model_dependency_order(labels):
@@ -541,6 +558,8 @@ def _restore(
                 "أضف --force-posted مع رمز التأكيد إن كنت متأكدًا."
             )
 
+    # مخطط النسخة أولًا: جداول/حقول لا يعرفها هذا الإصدار كانت تُهمل بصمت.
+    _assert_schema_matches(package)
     # تحقق مسبق من مراجع الموديلات العامة (عملات، أنواع محتوى...) قبل أي كتابة.
     _preflight_global_refs(package)
 
@@ -555,6 +574,7 @@ def _restore(
         }
 
     scoped = company_graph.scoped_models()
+    package_currency = str((package.manifest.get("company") or {}).get("currency") or "")
     labels = [label for label in package.rows if label in scoped]
     order = insertion_order({label: package.rows[label] for label in labels})
 
@@ -562,12 +582,12 @@ def _restore(
     try:
         with transaction.atomic():
             if target_company is None:
-                company = _create_company(payload_company, actor)
+                company = _create_company(payload_company, actor, package_currency)
             else:
                 company = target_company
                 if replace:
                     _delete_company_data(company)
-                    _apply_company_values(company, payload_company)
+                    _apply_company_values(company, payload_company, package_currency)
             pk_map = {"__company__": company.pk}
             pending = []
             for label in order:
@@ -645,7 +665,7 @@ def _resolve_company(target):
     return company
 
 
-def _apply_company_values(company, payload_row):
+def _apply_company_values(company, payload_row, currency_code=""):
     """تحديث حقول الشركة القائمة من النسخة (بلا الاسم ولا المالك)."""
     values = _company_field_values(payload_row)
     values.pop("name", None)
@@ -653,10 +673,43 @@ def _apply_company_values(company, payload_row):
         "currency_id" in values
         and not apps.get_model("core.Currency").objects.filter(pk=values["currency_id"]).exists()
     ):
-        values.pop("currency_id")
+        # الاستبدال كان يُبقي عملة الشركة القديمة بصمت؛ نطابق الكود أو نرفض.
+        values["currency_id"] = _currency_by_code(payload_row.get("__currency_code__") or currency_code)
     for key, value in values.items():
         setattr(company, key, value)
     company.save()
+
+
+def _assert_schema_matches(package):
+    """النسخة لا تُستعاد على مخطط يجهل جداولها أو حقولها (بند ١١٢).
+
+    نسخة من إصدار أحدث كانت تُستعاد «بنجاح»: الجداول التي لا يعرفها هذا
+    الإصدار تُصفّى في `_restore`، والحقول الغريبة تُهمل في `_decode_row`،
+    فيعود تقرير ناجح ببيانات ناقصة بلا أي تحذير.
+    """
+    scoped = company_graph.scoped_models()
+    problems = []
+    unknown_tables = sorted(label for label in package.rows if label not in scoped)
+    if unknown_tables:
+        problems.append("جداول لا يعرفها هذا الإصدار: " + ", ".join(unknown_tables[:5]))
+    for label, rows in package.rows.items():
+        entry = scoped.get(label)
+        if entry is None:
+            continue
+        known = {field.attname for field in entry[0]._meta.concrete_fields}
+        extra = set()
+        for row in rows:
+            extra |= {key for key in row if key not in known}
+            if len(extra) > 20:
+                break
+        if extra:
+            problems.append(f"حقول لا يعرفها هذا الإصدار في «{label}»: " + ", ".join(sorted(extra)[:5]))
+    if problems:
+        raise CompanyBackupError(
+            "النسخة أُخذت من إصدار مختلف من البرنامج — "
+            + "؛ ".join(problems)
+            + ". رقِّ البرنامج إلى إصدار النسخة نفسه ثم أعد الاسترجاع؛ لم تُكتب أي بيانات."
+        )
 
 
 def _preflight_global_refs(package):
@@ -664,7 +717,8 @@ def _preflight_global_refs(package):
     scoped = company_graph.scoped_models()
     missing = set()
     for label, rows in package.rows.items():
-        if label not in scoped:
+        if label not in scoped or label == COMPANY_LABEL:
+            # صف الشركة لا يُدرج بمفتاحه: عملته تُطابق بكودها في _create_company.
             continue
         model = scoped[label][0]
         for field in model._meta.concrete_fields:

@@ -1914,8 +1914,26 @@ def create_wht_settlement(company, period_start, period_end, user=None, notes=""
     from .models import WhtSettlement, WhtSettlementLine
 
     period_key = f"{period_start:%Y-%m}"
-    if WhtSettlement.objects.filter(company=company, period_key=period_key).exists():
-        raise ValueError(f"يوجد مستند تسوية لشهر {period_key} بالفعل — لا يُنشأ مستندان لنفس الفترة.")
+    if period_end < period_start:
+        raise ValueError("فترة التسوية غير صحيحة: نهايتها قبل بدايتها.")
+    # مستند الفترة واحد لكل شركة. مفتاح الشهر يحرس الشهر التقويمي وحده،
+    # ففترة ١٥ يناير — ١٤ فبراير كانت تمرّ بجانب مستند ١–٣١ يناير وتُسوّي
+    # الخصم نفسه مرتين. الحارس هنا على التداخل الفعلي لا على المفتاح.
+    overlap = (
+        WhtSettlement.objects.filter(
+            company=company,
+            period_start__lte=period_end,
+            period_end__gte=period_start,
+        )
+        .order_by("period_start")
+        .first()
+    )
+    if overlap is not None:
+        raise ValueError(
+            f"فترة التسوية ({period_start} — {period_end}) تتداخل مع مستند قائم "
+            f"({overlap.period_key}: {overlap.period_start} — {overlap.period_end}) — "
+            "الخصم نفسه لا يُسوّى مرتين؛ صحّح الفترة أو استخدم المستند القائم."
+        )
     report = withholding_tax_report(company, period_start, period_end)
     rows = report.get("suppliers") or []
     if not rows:
@@ -2043,6 +2061,16 @@ def pay_wht_settlement(
     locked = WhtSettlement.objects.select_for_update().get(pk=settlement.pk)
     if locked.status == WhtSettlement.Status.PAID:
         raise ValueError("هذا المستند مسدد بالكامل.")
+    # تاريخ السداد الفعلي: لا مستقبل (مال لم يُدفع) ولا قبل نهاية الفترة
+    # (الخصم لم يصبح مستحقًا للمصلحة بعد، فسداد 2130 قبله يجعله مدينًا بلا
+    # التزام مقابل ويُخرج نقدية عن خصم لم يُورَّد).
+    if payment_date > clock_today():
+        raise ValueError(f"تاريخ السداد ({payment_date}) مستقبلي — لا يُسدَّد مبلغ لم يُدفع بعد.")
+    if payment_date < locked.period_end:
+        raise ValueError(
+            f"تاريخ السداد ({payment_date}) قبل نهاية فترة المستند ({locked.period_end}) — "
+            "الخصم يُورَّد للمصلحة بعد انتهاء الفترة، لا قبلها."
+        )
     paid = wht_settlement_paid_total(locked)
     remaining = _to_cents((locked.total_withheld or Decimal("0")) - paid)
     if remaining <= 0:

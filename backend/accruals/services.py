@@ -256,6 +256,29 @@ def record_accrual(
         raise ValidationError(
             f"تاريخ الاستحقاق ({fmt_date_ar(due_date)}) لا يمكن أن يسبق تاريخ التسجيل ({fmt_date_ar(record_date)})."
         )
+    # عكس استحقاق سابق في الشهر نفسه بقيد مؤرخ في فترة لاحقة ثم إعادة ترحيل
+    # البديل في الشهر الأصلي يضاعف أثر السنة الأصلية: الأصل يبقى فيها والعكس
+    # يقع في سنة أخرى، فتظهر السنة الأصلية مصروفًا مضاعفًا والعكس معلّقًا في
+    # السنة التالية (AST-11). لا يُسمح بالمسار المزدوج صامتًا.
+    month_start = record_date.replace(day=1)
+    later_reversal = (
+        JournalEntry.objects.filter(
+            company=company,
+            reversal_of__isnull=False,
+            reversal_of__entry_date__gte=month_start,
+            reversal_of__entry_date__lte=record_date,
+            entry_date__gt=record_date,
+            status=JournalEntry.Status.POSTED,
+        )
+        .order_by("entry_date")
+        .first()
+    )
+    if later_reversal is not None:
+        raise ValidationError(
+            "سبق عكس استحقاق في هذا الشهر بقيد مؤرخ في فترة لاحقة "
+            f"({fmt_date_ar(later_reversal.entry_date)}) — إعادة الترحيل الآن تضاعف مصروف الشهر في سنته الأصلية. "
+            "اعكس الاستحقاق القديم بتاريخه الأصلي، أو سجّل البديل بتاريخ قيد العكس."
+        )
     liability_account = _accrual_ledger_account(company, ledger_account)
     journal = post_journal(
         company=company,

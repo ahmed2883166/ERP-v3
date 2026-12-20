@@ -1674,7 +1674,13 @@ class FiscalYearViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             if period is None:
                 return Response({"detail": "الفترة المطلوبة لا تنتمي إلى هذه السنة المالية."}, status=400)
         try:
-            fy = reopen_fiscal_year(self.get_company(), fy, user=request.user, period=period)
+            fy = reopen_fiscal_year(
+                self.get_company(),
+                fy,
+                user=request.user,
+                period=period,
+                reason=request.data.get("reason") if hasattr(request, "data") else "",
+            )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(FiscalYearSerializer(fy).data)

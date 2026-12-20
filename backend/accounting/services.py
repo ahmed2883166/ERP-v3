@@ -1743,34 +1743,13 @@ def _sync_documents_with_reversal(root, *, applied, reversal_entry, user=None, c
         # الإقرار قابلًا للتسوية من جديد، وعكس العكس يعيدها.
         vat_return.settlement_entry = None if applied else root
         vat_return.save(update_fields=["settlement_entry"])
-        # قيد التسوية اليدوية جزء من التسوية نفسها: عكس قيد التسوية
-        # وحده كان يترك قيد التسوية اليدوية فعّالًا في الدفتر بينما
-        # الإقرار لم يعد مسوَّى (1,400 في الدفتر مقابل صافي 1,500).
-        adjustment_entry = (
-            JournalEntry.objects.select_for_update()
-            .filter(
-                company=root.company,
-                source_type="vat_adjustment",
-                source_id=str(vat_return.pk),
-                status=JournalEntry.Status.POSTED,
-            )
-            .first()
-        )
-        if adjustment_entry is not None and applied:
-            reverse_journal(adjustment_entry, created_by=user, _document_reversal=True)
-            vat_return.adjustment = Decimal("0")
-            vat_return.adjustment_reason = ""
-            # الصافي المخزَّن يتبع التسوية: صفره بلا إعادة حسابه كان يبقي
-            # 860 مستحقة على 2100 صار رصيده −140.
-            from tax.services import vat_net_payable
-
-            vat_return.net_payable = vat_net_payable(
-                vat_return.output_tax,
-                vat_return.input_tax,
-                vat_return.opening_balance,
-                vat_return.adjustment + vat_return.other_movements,
-            )
-            vat_return.save(update_fields=["adjustment", "adjustment_reason", "net_payable"])
+        # التسوية اليدوية جزء من **الإقرار المقدَّم** لا من السداد: عكس
+        # السداد يرد النقد ويفتح الإقرار للتسوية من جديد، ولا يمسّ ما
+        # أُعلن للمصلحة. تصفيرها هنا كان يغيّر صافي إقرار مقدَّم بأثر
+        # رجعي (800 → 700 في سيناريو ٢٠ ديسمبر) ويُلغي قيد التسوية
+        # اليدوية من الدفتر بلا مستند. التصحيح يكون بإقرار معدّل أو
+        # تسوية الشهر التالي — لا بإعادة كتابة الماضي. (تغيير سلوك
+        # مقصود، ٢٠ ديسمبر ٢٠٢٦، بقرار المالك.)
         log_action(
             user=user,
             company=root.company,

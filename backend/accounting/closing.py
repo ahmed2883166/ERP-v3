@@ -1163,7 +1163,22 @@ def close_fiscal_year(
 
 
 @transaction.atomic
-def reopen_fiscal_year(company, fiscal_year, *, user=None, period=None):
+def _has_finance_manager_role(user, company) -> bool:
+    """مدير مالي أو أعلى (admin/superuser) — لإعادة فتح سنة بعدها نشاط."""
+    if user is None:
+        return False
+    if getattr(user, "is_superuser", False):
+        return True
+    from permissions.models import UserRole
+
+    return UserRole.objects.filter(
+        company=company,
+        user=user,
+        role__code__in=("admin", "finance_manager"),
+    ).exists()
+
+
+def reopen_fiscal_year(company, fiscal_year, *, user=None, period=None, reason=""):
     """إعادة فتح سنة مقفلة: عكس قيد الإقفال + استعادة فتراتها.
 
     A1: تُرفض إعادة الفتح إن كانت سنة لاحقة مقفلة — تُفتح السنوات
@@ -1199,6 +1214,27 @@ def reopen_fiscal_year(company, fiscal_year, *, user=None, period=None):
             f"تحذير: لا يمكن إعادة فتح {fiscal_year.name} وسنة لاحقة مقفلة ({names}) — "
             "أعد فتح السنوات بالترتيب العكسي، الأحدث أولًا، ثم هذه السنة."
         )
+    # إعادة فتح سنة بعدها نشاط مرحّل تغيّر المرحلة بأثر رجعي: أرصدة سنة
+    # لاحقة (وأرصدة افتتاحها) كانت مبنية على إقفال هذه السنة. الحُرّاس
+    # الحالية تمنع الفتح فوق سنة مقفلة، لكنها لا تمنع فتح سنة قديمة بعد
+    # سنة عمل مفتوحة. لذلك: سبب مكتوب + صلاحية مدير مالي أو أعلى +
+    # تسجيل السبب في التدقيق.
+    later_activity = JournalEntry.objects.filter(
+        company=company,
+        entry_date__gt=fiscal_year.end_date,
+        status__in=(JournalEntry.Status.POSTED, JournalEntry.Status.REVERSED),
+    ).exists()
+    reason = str(reason or "").strip()
+    if later_activity:
+        if not reason:
+            raise ValueError(
+                f"إعادة فتح {fiscal_year.name} بعدها قيود مرحّلة تحتاج سببًا مكتوبًا يُسجَّل في سجل التدقيق (reason)."
+            )
+        if not _has_finance_manager_role(user, company):
+            raise ValueError(
+                f"إعادة فتح {fiscal_year.name} بعدها قيود مرحّلة تحتاج صلاحية مدير مالي أو أعلى — "
+                "الأثر رجعي على أرصدة السنوات اللاحقة ليس إجراءً محاسبيًا عاديًا."
+            )
     if period is not None and period.fiscal_year_id != fiscal_year.pk:
         raise ValueError("الفترة المطلوبة لا تنتمي إلى هذه السنة المالية.")
     if period is not None:
@@ -1251,6 +1287,9 @@ def reopen_fiscal_year(company, fiscal_year, *, user=None, period=None):
         details={
             "closing_entry": entry.number if entry else None,
             "reopened_periods": [p.name for p in to_open],
+            # السبب يُسجَّل دائمًا إن أُرسل، وإلزامي حين يوجد نشاط لاحق.
+            "reason": reason or None,
+            "retroactive": later_activity,
         },
     )
     return fiscal_year

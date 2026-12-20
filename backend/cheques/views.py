@@ -35,6 +35,7 @@ from .serializers import (
     ChequeUpdateSerializer,
 )
 from .services import (
+    assert_amount_edit_allowed,
     bounce_cheque,
     cancel_cheque,
     charge_bounce_fee,
@@ -254,6 +255,12 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
             audit_changes = {}
             if "amount" in data and data["amount"] != cheque.amount:
                 new_amount = data["amount"]
+                # بند 40: الشيك المؤجل رُحّل قيد إصداره بالمبلغ القديم —
+                # تعديله الآن يترك فرقًا دائمًا في 2105 عند الصرف.
+                try:
+                    assert_amount_edit_allowed(cheque, new_amount)
+                except ValueError as exc:
+                    return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
                 allocated = cheque.allocations.aggregate(total=Sum("amount"))["total"] or Decimal("0")
                 if allocated > new_amount:
                     return Response(

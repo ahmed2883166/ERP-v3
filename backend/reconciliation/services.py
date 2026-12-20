@@ -690,35 +690,92 @@ def compute_summary(recon):
     statement_chain = None
     if previous is not None and previous.statement_balance is not None:
         previous_balance = Decimal(previous.statement_balance).quantize(CENT, rounding=ROUND_HALF_UP)
-        expected_statement = (previous_balance + statement_lines_total).quantize(CENT, rounding=ROUND_HALF_UP)
+        # بند 53: حركة الشهر الحالي وحدها تتجاهل شهورًا فاتت بلا مطابقة،
+        # فمطابقة صحيحة لشهر بعد فجوة كانت تُرفض برصيد متوقع ناقص (فبراير
+        # 165,000 مقابل متوقع 155,000 لأن حركة يناير لم تُحسب). حركة المدى
+        # كله تُجمع: كل بنود كشف الحساب بعد آخر مطابقة مكتملة وحتى نهاية
+        # هذا الشهر، أيًّا كان الشهر الذي سُجّلت فيه.
+        chain_lines_total = (
+            StatementLine.objects.filter(
+                reconciliation__company=recon.company,
+                reconciliation__treasury_account=account,
+                line_date__gt=previous.period_end,
+                line_date__lte=end,
+            ).aggregate(total=Sum("amount"))["total"]
+            or ZERO
+        ).quantize(CENT, rounding=ROUND_HALF_UP)
+        expected_statement = (previous_balance + chain_lines_total).quantize(CENT, rounding=ROUND_HALF_UP)
+        # الشهور بين آخر مطابقة مكتملة وهذا الشهر التي لا مطابقة لها أصلًا:
+        # بلا مطابقة لا تُسجَّل حركتها، فلا يصح الحكم على التسلسل.
+        gap_months = []
+        cursor_year, cursor_month = previous.year, previous.month
+        while True:
+            cursor_month += 1
+            if cursor_month > 12:
+                cursor_year, cursor_month = cursor_year + 1, 1
+            if (cursor_year, cursor_month) >= (recon.year, recon.month):
+                break
+            if not BankReconciliation.objects.filter(
+                company=recon.company,
+                treasury_account=account,
+                year=cursor_year,
+                month=cursor_month,
+            ).exists():
+                gap_months.append(f"{cursor_year}-{cursor_month:02d}")
         statement_chain = {
             "previous_id": previous.pk,
             "previous_month": f"{previous.year}-{previous.month:02d}",
             "previous_balance": str(previous_balance),
-            "lines_total": str(statement_lines_total),
+            "lines_total": str(chain_lines_total),
+            "gap_months": gap_months,
             "expected_balance": str(expected_statement),
             "statement_balance": str(statement),
             "ok": expected_statement == statement,
         }
         if expected_statement != statement:
-            blockers.append(
-                {
-                    "kind": "statement_chain",
-                    "title": "رصيد الكشف لا يساوي رصيد الشهر السابق + حركة الشهر",
-                    "path": "/reconciliation",
-                    "count": 1,
-                    "items": [
-                        {
-                            "label": statement_chain["previous_month"],
-                            "date": str(start),
-                            "detail": (
-                                f"رصيد {statement_chain['previous_month']}: {previous_balance} + حركة الشهر: "
-                                f"{statement_lines_total} = {expected_statement}، والمسجَّل {statement}"
-                            ),
-                        }
-                    ],
-                }
-            )
+            if gap_months:
+                # الرسالة الصحيحة هنا «طابق الشهور بالترتيب»: الرصيد المتوقع
+                # ناقص لأن حركة شهر كامل غير مسجَّلة، لا لأن رصيدًا أُدخل خطأ.
+                blockers.append(
+                    {
+                        "kind": "statement_chain_gap",
+                        "title": "شهور بلا مطابقة بين آخر مطابقة مكتملة وهذا الشهر",
+                        "path": "/reconciliation",
+                        "count": len(gap_months),
+                        "items": [
+                            {
+                                "label": month,
+                                "date": str(start),
+                                "detail": (
+                                    f"لا مطابقة لهذا الشهر، فحركته غير محسوبة في التسلسل — "
+                                    f"طابق الشهور بالترتيب: {', '.join(gap_months)}. "
+                                    f"المتوقع من آخر رصيد مكتمل ({statement_chain['previous_month']}): "
+                                    f"{expected_statement}، والمسجَّل {statement}"
+                                ),
+                            }
+                            for month in gap_months[:10]
+                        ],
+                    }
+                )
+            else:
+                blockers.append(
+                    {
+                        "kind": "statement_chain",
+                        "title": "رصيد الكشف لا يساوي رصيد الشهر السابق + حركة الشهر",
+                        "path": "/reconciliation",
+                        "count": 1,
+                        "items": [
+                            {
+                                "label": statement_chain["previous_month"],
+                                "date": str(start),
+                                "detail": (
+                                    f"رصيد {statement_chain['previous_month']}: {previous_balance} + حركة الشهر: "
+                                    f"{chain_lines_total} = {expected_statement}، والمسجَّل {statement}"
+                                ),
+                            }
+                        ],
+                    }
+                )
     if is_foreign_account(account):
         unpriced = fx_unpriced_entries(account, start, end)
         if unpriced:

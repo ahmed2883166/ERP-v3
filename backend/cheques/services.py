@@ -936,6 +936,26 @@ def clear_cheque(
     return cheque
 
 
+def assert_amount_edit_allowed(cheque, new_amount):
+    """بند 40: منع تعديل مبلغ شيك مؤجل رُحّل قيد إصداره.
+
+    قيد الإصدار (مدين 2000 / دائن 2105) كُتب بمبلغ الشيك وقت الإصدار،
+    وتحصيله يُقفل 2105 بمبلغ الشيك الحالي. تعديل المبلغ بعد الترحيل
+    يترك فرقًا دائمًا في 2105 (10,000 مرحّلة ثم 12,000 عند الصرف =
+    2,000 مدين للأبد) ولا يُحرّك ذمة المورد. التصحيح المسموح: عكس
+    الإصدار (إلغاء/ارتداد) ثم شيك جديد بالمبلغ الصحيح.
+    """
+    if not (cheque.post_dated_issue_payment_id or cheque.post_dated_interim_entry_id):
+        return
+    if new_amount is None or _money(new_amount, label="مبلغ الشيك") == cheque.amount:
+        return
+    raise ValueError(
+        "الشيك المؤجل رُحّل عند إصداره بمبلغ "
+        f"{cheque.amount} — لا يمكن تعديل مبلغه بعد الترحيل، وإلا بقي فرق دائم في 2105. "
+        "اعكس الإصدار (ألغِ الشيك أو اعكس ارتداده) ثم سجّل شيكًا جديدًا بالمبلغ الصحيح."
+    )
+
+
 @transaction.atomic
 def bounce_cheque(cheque, *, user=None, active_branch=None, reason="", bounce_date=None):
     """ارتداد شيك.
@@ -972,6 +992,12 @@ def bounce_cheque(cheque, *, user=None, active_branch=None, reason="", bounce_da
         Cheque.Status.UNDER_COLLECTION,
         Cheque.Status.DUE,
     ):
+        # بند 39: الشيك الصادر المؤجل رُحّل قيد إصداره (مدين 2000 / دائن
+        # 2105). ارتداده قبل الصرف كان يُعلّمه مرتدًا ويترك قيد الإصدار
+        # قائمًا، فيبقى 2000 مدينًا و2105 دائنًا على التزام سُدِّد مرتين
+        # عند الاستبدال. محو أثر الإصدار هنا كالإلغاء تمامًا.
+        if cheque.post_dated_issue_payment_id or cheque.post_dated_interim_entry_id:
+            post_dated.undo_issue(cheque, user=user)
         cheque.status = Cheque.Status.BOUNCED
         cheque.bounced_at = timezone.now()
         cheque.bounced_date = bounce_date

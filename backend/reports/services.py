@@ -462,9 +462,7 @@ def balance_sheet(company, as_of_date, branch=None) -> dict:
     # التقرير نفسه يعرض التنبيه: المستخدم يفتح الميزانية فيعرف أن فيه
     # N حسابًا يحتاج تأكيدًا — لا أن يكشفه في دليل الحسابات وحده.
     _estimated_accounts = list(
-        _CoA.objects.filter(company=company, statement_class_estimated=True)
-        .order_by("code")
-        .values("code", "name_ar")
+        _CoA.objects.filter(company=company, statement_class_estimated=True).order_by("code").values("code", "name_ar")
     )
     statement_split = None
     if any(_classes.values()):

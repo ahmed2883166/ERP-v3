@@ -85,9 +85,7 @@ def reclassify(apps, schema_editor):
         if current != _class_of_0026(kind, names, chain):
             # تصنيف اختاره المستخدم بنفسه — لا يُمسّ.
             continue
-        ChartOfAccount.objects.filter(pk=row["pk"]).update(
-            statement_class=value, statement_class_estimated=estimated
-        )
+        ChartOfAccount.objects.filter(pk=row["pk"]).update(statement_class=value, statement_class_estimated=estimated)
 
 
 def unflag(apps, schema_editor):

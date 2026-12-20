@@ -140,9 +140,7 @@ class MigrationKeepsNumbersTests(TestCase):
 
         from reports.services import balance_sheet
 
-        migration = importlib.import_module(
-            "accounting.migrations.0027_chartofaccount_statement_class_estimated"
-        )
+        migration = importlib.import_module("accounting.migrations.0027_chartofaccount_statement_class_estimated")
         before = balance_sheet(self.company, self.date_to)
         migration.reclassify(django_apps, None)
         after = balance_sheet(self.company, self.date_to)
@@ -166,9 +164,7 @@ class MigrationKeepsNumbersTests(TestCase):
 
         from reports.services import balance_sheet
 
-        migration = importlib.import_module(
-            "accounting.migrations.0027_chartofaccount_statement_class_estimated"
-        )
+        migration = importlib.import_module("accounting.migrations.0027_chartofaccount_statement_class_estimated")
         liability = ChartOfAccount.objects.create(
             company=self.company, code="2556", name_ar="التزامات طويلة الأجل", kind="liability"
         )
@@ -191,9 +187,7 @@ class MigrationKeepsNumbersTests(TestCase):
 
         from django.apps import apps as django_apps
 
-        migration = importlib.import_module(
-            "accounting.migrations.0027_chartofaccount_statement_class_estimated"
-        )
+        migration = importlib.import_module("accounting.migrations.0027_chartofaccount_statement_class_estimated")
         manual = ChartOfAccount.objects.create(
             company=self.company, code="2555", name_ar="مرابحة موردين", kind="liability"
         )
@@ -214,9 +208,7 @@ class MigrationKeepsNumbersTests(TestCase):
 
         from reports.services import balance_sheet
 
-        migration = importlib.import_module(
-            "accounting.migrations.0027_chartofaccount_statement_class_estimated"
-        )
+        migration = importlib.import_module("accounting.migrations.0027_chartofaccount_statement_class_estimated")
         asset = ChartOfAccount.objects.create(
             company=self.company, code="1158", name_ar="أصول غير متداولة — حصة", kind="asset"
         )

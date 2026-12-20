@@ -164,8 +164,16 @@ class ChartOfAccount(models.Model):
         # تصنيف — يُمنع؛ الاسم والتنشيط يبقيان قابلين للتعديل.
         if self.pk:
             old = ChartOfAccount.objects.filter(pk=self.pk).values("code", "kind").first()
-            if old and (old["code"] != self.code or old["kind"] != self.kind) and self.journal_lines.exists():
-                raise ValidationError("لا يمكن تغيير كود أو نوع حساب عليه قيود مرحّلة.")
+            if old and (old["code"] != self.code or old["kind"] != self.kind):
+                if self.journal_lines.exists():
+                    raise ValidationError("لا يمكن تغيير كود أو نوع حساب عليه قيود مرحّلة.")
+                # سطر الموازنة يقارن بسقف مربوط بنوع الحساب: تغيير النوع
+                # يحوّل مقارنة الحركة إلى مقارنة رصيد ختامي (أو العكس)
+                # فيقلب معنى التجاوز بلا أي أثر (بند ١٦٨).
+                if self.budget_lines.exists():
+                    raise ValidationError(
+                        "لا يمكن تغيير كود أو نوع حساب عليه سطر موازنة — احذف سطر الموازنة أو أنشئ حسابًا جديدًا."
+                    )
         # الشجرة لا تدور: حساب لا يكون أبًا لنفسه ولا لأحد أبنائه.
         # الفحص هنا لا في الواجهة وحدها، فأي مسار (API، إدارة، أمر) يمر به.
         self.assert_parent_allowed(self.parent)

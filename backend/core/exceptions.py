@@ -70,6 +70,10 @@ def erp_exception_handler(exc, context):
             },
             status=409,
         )
+    # تأكيد تجاوز الموازنة بلا صلاحية: 403 صريح — ليس تحذيرًا يُعاد إرساله
+    # بالعلم، بل فعل صلاحية (بند ١٦٥).
+    if getattr(exc, "code", None) == "budget_overrun_confirmation_forbidden":
+        return Response({"code": exc.code, "detail": str(exc)}, status=403)
     if isinstance(exc, RestrictedError):
         # حذف سجل محمي بـRESTRICT (مثل فرع عليه إسنادات أدوار): 400
         # برسالة مفهومة، لا 500 — وRestrictedError صنف فرعي من

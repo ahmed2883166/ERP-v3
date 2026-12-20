@@ -6678,8 +6678,11 @@ def top_suppliers(company, date_from, date_to, limit=10, branch=None) -> dict:
 # ملاحظتان محاسبيتان مقصودتان:
 # - تخفيض NRV يُضاف كتسوية غير نقدية، ويُستبعد أثره من تغير المخزون (وإلا
 #   عُدّ مرتين: مرة كخسارة غير نقدية ومرة كنقص مخزون يبدو تحصيلًا).
-# - أثر فروق العملة على النقدية يأتي عبر تسوية فروق العملة في الربح، فلا
-#   يُضاف سطر fx_effect المباشر مرة ثانية في الطريقة غير المباشرة.
+# - فروق العملة تُحسب مرة واحدة: ربح/خسارة إعادة التقييم تُعكس في تسوية
+#   «فروق إعادة تقييم العملة» داخل التسويات، وأثرها على أرصدة الذمم يُستبعد
+#   من تغير رأس المال العامل (إعادة التقييم تغيير قياس لا حركة)، وأثرها على
+#   النقدية يظهر سطرًا واحدًا `fx_effect` مأخوذًا من القائمة المباشرة — لا
+#   يُضاف مرتين ولا يُترك في «غير مصنف».
 
 # التصنيف في المجموعتين أدناه يمشي على شجرة الحسابات لا على مطابقة الكود
 # حرفيًا: كل حساب تحت جذر داخل المجموعة يدخل مع جذره في أي عمق (1101 تحت
@@ -6756,6 +6759,32 @@ def _cfi_sum(index, codes):
     for code in codes:
         total += _cfi_signed(index.get(code))
     return total
+
+
+def _cfi_fx_movements(company, date_from, date_to, branch=None):
+    """أثر إعادة تقييم العملة لكل حساب في الفترة (قيود `fx_`)، بالاتجاه الطبيعي.
+
+    إعادة التقييم تغيّر رصيد الذمم والنقد بلا تدفق حقيقي، وربحها داخل صافي
+    الربح أصلًا؛ فبلا استبعادها من تغير رأس المال العامل تُحسب مرتين.
+    """
+    from accounting.services import effective_journal_lines
+
+    qs = effective_journal_lines(company).filter(
+        entry__entry_date__gte=date_from,
+        entry__entry_date__lte=date_to,
+        entry__source_type__startswith="fx_",
+    )
+    if branch is not None:
+        from accounting.services import branch_line_q
+
+        qs = qs.filter(branch_line_q(branch))
+    movements = defaultdict(lambda: ZERO)
+    for row in qs.values("account__code", "account__kind", "debit", "credit"):
+        net = Decimal(row["debit"] or 0) - Decimal(row["credit"] or 0)
+        if row["account__kind"] in ("liability", "equity", "revenue"):
+            net = -net
+        movements[row["account__code"]] += net
+    return movements
 
 
 def _cfi_account_tree(company):
@@ -6871,6 +6900,7 @@ def cash_flow_indirect(company, date_from, date_to, branch=None):
 
     nrv_amount = Decimal(next(a["amount"] for a in adjustments if a["key"] == "nrv_write_down"))
 
+    fx_movements = _cfi_fx_movements(company, date_from, date_to, branch=branch)
     working_capital = []
     working_capital_total = ZERO
     product_accounts = _product_account_codes(company)
@@ -6882,6 +6912,10 @@ def cash_flow_indirect(company, date_from, date_to, branch=None):
         liability_codes = _codes(liability_codes)
         asset_change = _cfi_sum(closing_index, asset_codes) - _cfi_sum(opening_index, asset_codes)
         liability_change = _cfi_sum(closing_index, liability_codes) - _cfi_sum(opening_index, liability_codes)
+        # أثر إعادة تقييم العملة على الذمم ليس حركة رأس مال عامل: ربحة داخل
+        # صافي الربح، وإدخاله في التغير يحسبه مرتين. يُستبعد من الطرفين.
+        asset_change -= sum((fx_movements.get(code, ZERO) for code in asset_codes), ZERO)
+        liability_change -= sum((fx_movements.get(code, ZERO) for code in liability_codes), ZERO)
         if key == "inventory":
             # تخفيض NRV أنقص المخزون بلا نقد: يُستبعد من التغير النقدي.
             asset_change += nrv_amount
@@ -6896,13 +6930,19 @@ def cash_flow_indirect(company, date_from, date_to, branch=None):
         )
         working_capital_total += amount
 
+    # أثر إعادة التقييم في قائمة الدخل يُعكَس أصلًا في تسوية «فروق إعادة
+    # تقييم العملة»؛ فالمطلوب هنا فقط ألا يدخل تغير رأس المال العامل، وأن
+    # يظهر جزؤه النقدي في بند أثر فروق العملة.
     operating_net = (net_income + adjustments_total + working_capital_total).quantize(CENT, rounding=ROUND_HALF_UP)
     investing_net = Decimal(str(direct["investing"]["net"]))
     financing_net = Decimal(str(direct["financing"]["net"]))
     transfers_net = Decimal(str(direct["transfers"]["net"]))
     direct_net = Decimal(str(direct["net_cash_flow"]))
 
-    subtotal = operating_net + investing_net + financing_net + transfers_net
+    # أثر فروق العملة على النقدية: بند صريح كما في القائمة المباشرة —
+    # بلا سطر له يقع الفرق في «غير مصنف».
+    fx_effect = Decimal(str(direct["fx_effect"]))
+    subtotal = operating_net + investing_net + financing_net + transfers_net + fx_effect
     unclassified = (direct_net - subtotal).quantize(CENT, rounding=ROUND_HALF_UP)
     total_net = (subtotal + unclassified).quantize(CENT, rounding=ROUND_HALF_UP)
     return {
@@ -6928,6 +6968,7 @@ def cash_flow_indirect(company, date_from, date_to, branch=None):
             "net": _money(financing_net),
         },
         "transfers": {"net": _money(transfers_net)},
+        "fx_effect": _money(fx_effect),
         "unclassified": _money(unclassified),
         "difference": _money(unclassified),
         "reconciles": unclassified == ZERO,

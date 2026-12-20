@@ -149,6 +149,14 @@ class SecureTransportSettingsTests(TestCase):
     def test_flags_follow_debug_and_proxy(self):
         """الإعدادات الحقيقية للوحدة: تُقرأ بإعادة تحميلها في عملية منفصلة."""
         env = dict(os.environ)
+        # التست بيثبت سلوك الإعدادات الافتراضية، فبيثبّت البيئة بدل ما يرثها
+        # من الـrunner: بدون DJANGO_SETTINGS_MODULE تموت العملية المنفصلة،
+        # وDJANGO_TESTING أو اسم قاعدة يبدأ بـtest_ يخليها تحسب نفسها
+        # «اختبار» فتتخطّى بلوك الإنتاج كله، وSECURE_HSTS_SECONDS أو
+        # SECURE_COOKIES أو ERP_DOCKER_LAN بتغيّر الناتج أو توقف التحميل.
+        env["DJANGO_SETTINGS_MODULE"] = "erp_v3.settings"
+        for _name in ("DJANGO_TESTING", "SECURE_HSTS_SECONDS", "SECURE_COOKIES", "ERP_DOCKER_LAN"):
+            env.pop(_name, None)
         env.pop("SECURE_SSL_REDIRECT", None)
         env["SECRET_KEY"] = "x" * 60
         env["ALLOWED_HOSTS"] = "erp.example.com"

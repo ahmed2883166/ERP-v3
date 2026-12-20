@@ -3008,6 +3008,139 @@ def register_report(company, branch=None):
     return {"rows": rows, "totals": {k: str(v) for k, v in totals.items()}}
 
 
+def register_reconciliation(company, branch=None):
+    """مطابقة سجل الأصول بأرصدة حسابات الفئات في الأستاذ (بند ٢٢٤).
+
+    تقرير السجل يعطي تكلفة ومجمعًا وقيمة دفترية من **مستندات** الأصول،
+    والأستاذ يعطي نفس المعنى من **القيود** على حساب الفئة. كانا رقمين
+    منفصلين لا يلتقيان: فرق بينهما (قيد ناقص، أصل بلا ترحيل، فئة مربوطة
+    بحساب آخر) لا يظهر في أي مخرج، فيُقفل العميل على سجل يخالف ميزانه
+    بلا إنذار.
+
+    المطابقة **قراءة فقط**: لا تُصلح شيئًا ولا تكتب رقمًا. وتُجمَّع
+    **بالحساب لا بالفئة**: عدة فئات تتشارك حسابًا واحدًا (الفئات السبع
+    المزروعة كلها على 1400/1410)، فمقارنة كل فئة على حدة كانت تقرأ رصيد
+    الحساب نفسه سبع مرات وتُعلن فرقًا وهميًا في ست منها. الفئة بلا حساب
+    مربوطة تُقارن على حساب النظام القياسي (1400/1410) — وهو ما تُرحَّل
+    عليه فعلًا — وإن غاب الحسابان تُعلَن في ``unmapped`` ولا تُحسب.
+    """
+    from django.db.models import Sum
+
+    from accounting.services import effective_journal_lines
+
+    day = clock_today()
+    month_end = day.replace(day=calendar.monthrange(day.year, day.month)[1])
+    value_maps = _register_value_maps(company, day, month_end)
+    system = standard_asset_accounts(company)
+
+    assets = Asset.objects.filter(company=company).select_related("category")
+    if branch is not None:
+        assets = assets.filter(branch=branch)
+    categories = {category.pk: category for category in AssetCategory.objects.filter(company=company)}
+
+    groups = {}
+    category_group = {}
+    unmapped = []
+    for category in categories.values():
+        asset_account = category.asset_account or system.get("asset_account")
+        accumulated_account = category.accumulated_depreciation_account or system.get(
+            "accumulated_depreciation_account"
+        )
+        if asset_account is None or accumulated_account is None:
+            unmapped.append({"category": category.name_ar, "category_id": category.pk})
+            continue
+        key = (asset_account.pk, accumulated_account.pk)
+        group = groups.setdefault(
+            key,
+            {
+                "asset_account": asset_account,
+                "accumulated_account": accumulated_account,
+                "categories": [],
+                "cost": ZERO,
+                "accumulated": ZERO,
+                "assets": 0,
+            },
+        )
+        group["categories"].append(category.name_ar)
+        # الانتماء بالمعرّف لا بالاسم: `name_ar` مش فريد، فئتان بنفس الاسم
+        # على حسابين مختلفين كانتا بتتنسبا لنفس الزوج (اللي اتبني أخيرًا)،
+        # فأصول فئة تتحسب على حساب فئة تانية — وده بالظبط اللي التقرير
+        # اتعمل عشان يكشفه.
+        category_group[category.pk] = key
+    for asset in assets:
+        if asset.status != Asset.Status.ACTIVE or not asset.is_acquired:
+            continue
+        key = category_group.get(asset.category_id)
+        if key is None:
+            continue
+        group = groups[key]
+        group["cost"] += asset.original_cost
+        group["accumulated"] += _accumulated_from_maps(asset, value_maps, "")
+        group["assets"] += 1
+
+    account_ids = {account_id for key in groups for account_id in key}
+    ledger = {account_id: ZERO for account_id in account_ids}
+    if account_ids:
+        lines = effective_journal_lines(company).filter(account_id__in=account_ids)
+        if branch is not None:
+            lines = lines.filter(branch=branch)
+        for row in lines.values("account_id").annotate(debit=Sum("debit"), credit=Sum("credit")):
+            ledger[row["account_id"]] = _q((row["debit"] or ZERO) - (row["credit"] or ZERO))
+
+    rows = []
+    totals = {"register_cost": ZERO, "register_accumulated": ZERO, "ledger_cost": ZERO, "ledger_accumulated": ZERO}
+    for key in sorted(groups, key=lambda item: groups[item]["asset_account"].code):
+        group = groups[key]
+        asset_account = group["asset_account"]
+        accumulated_account = group["accumulated_account"]
+        register_cost = _q(group["cost"])
+        register_accumulated = _q(group["accumulated"])
+        # حساب الأصل مدين بطبيعته، ومجمع الإهلاك دائن — فالمقارنة بالرصيد
+        # الموجب لكل منهما لا بالمدين الصافي.
+        ledger_cost = _q(ledger.get(asset_account.pk, ZERO))
+        ledger_accumulated = _q(-ledger.get(accumulated_account.pk, ZERO))
+        cost_difference = _q(register_cost - ledger_cost)
+        accumulated_difference = _q(register_accumulated - ledger_accumulated)
+        totals["register_cost"] += register_cost
+        totals["register_accumulated"] += register_accumulated
+        totals["ledger_cost"] += ledger_cost
+        totals["ledger_accumulated"] += ledger_accumulated
+        rows.append(
+            {
+                "asset_account": asset_account.code,
+                "accumulated_account": accumulated_account.code,
+                "categories": sorted(group["categories"]),
+                "assets": group["assets"],
+                "register_cost": str(register_cost),
+                "register_accumulated": str(register_accumulated),
+                "ledger_cost": str(ledger_cost),
+                "ledger_accumulated": str(ledger_accumulated),
+                "cost_difference": str(cost_difference),
+                "accumulated_difference": str(accumulated_difference),
+                "matches": cost_difference == ZERO and accumulated_difference == ZERO,
+            }
+        )
+    return {
+        "branch": branch.pk if branch is not None else None,
+        "rows": rows,
+        "unmapped": unmapped,
+        "basis_note": (
+            "رصيد الحساب في الأستاذ يشمل كل حركة عليه — قيد اقتناء أو قيد يدوي أو رصيد "
+            "افتتاحي — لا مستندات الأصول وحدها. فقيد يدوي على حساب الأصل يظهر فرقًا، "
+            "وهو المطلوب: التقرير يكشف أن السجل والأستاذ لا يتطابقان."
+        ),
+        "totals": {
+            "register_cost": str(_q(totals["register_cost"])),
+            "register_accumulated": str(_q(totals["register_accumulated"])),
+            "ledger_cost": str(_q(totals["ledger_cost"])),
+            "ledger_accumulated": str(_q(totals["ledger_accumulated"])),
+            "cost_difference": str(_q(totals["register_cost"] - totals["ledger_cost"])),
+            "accumulated_difference": str(_q(totals["register_accumulated"] - totals["ledger_accumulated"])),
+        },
+        "matches": all(row["matches"] for row in rows) and not unmapped,
+    }
+
+
 ACCT_REVALUATION_SURPLUS = "3210"
 
 

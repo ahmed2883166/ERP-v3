@@ -16,6 +16,7 @@ from .views import (
     AssetReplacementViewSet,
     AssetViewSet,
     DepreciationRunView,
+    RegisterReconciliationView,
     RegisterReportView,
 )
 
@@ -38,4 +39,9 @@ urlpatterns = [
     path("", include(router.urls)),
     path("depreciation-runs/", DepreciationRunView.as_view(), name="asset-depreciation-run"),
     path("reports/register/", RegisterReportView.as_view(), name="asset-register-report"),
+    path(
+        "reports/register/reconciliation/",
+        RegisterReconciliationView.as_view(),
+        name="asset-register-reconciliation",
+    ),
 ]

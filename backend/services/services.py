@@ -1611,6 +1611,8 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
         adjustment_invoices = adjustment_invoices.filter(invoice_date__lte=date_to)
     invoice_adjustments = []
     invoice_adjustments_total = Decimal("0")
+    invoice_discounts = []
+    invoice_discounts_total = Decimal("0")
     for invoice in adjustment_invoices.distinct().prefetch_related("adjustments").order_by("invoice_date", "id"):
         # البنود بعملة الفاتورة (SalesInvoiceAdjustment.amount)، والتقرير
         # بالعملة الأساسية: جمعها خامًا كان يُدخل بند 100 دولار كأنه 100
@@ -1619,10 +1621,28 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
             (_service_report_company_amount(invoice, adjustment.signed_amount) for adjustment in invoice.adjustments.all()),
             Decimal("0"),
         )
+        # خصم رأس الفاتورة: `discount_total` مخزَّن بالعملة الأساسية
+        # (compute_invoice_totals يحوّله قبل الحفظ)، فلا يُضرب في سعر الصرف
+        # مرة ثانية. التقرير مكانش بيقراه أصلًا ففاتورة إجماليها 100,000
+        # عليها خصم 10,000 كانت تظهر 100,000.
+        discount = invoice.discount_total or Decimal("0")
+        if net == 0 and discount == 0:
+            continue
+        key = invoice.invoice_date.strftime("%Y-%m")
+        if discount != 0:
+            invoice_discounts_total -= discount
+            period_totals[key] = period_totals.get(key, Decimal("0")) - discount
+            invoice_discounts.append(
+                {
+                    "invoice": invoice.pk,
+                    "number": invoice.number,
+                    "invoice_date": str(invoice.invoice_date),
+                    "discount": str(_money(-discount)),
+                }
+            )
         if net == 0:
             continue
         invoice_adjustments_total += net
-        key = invoice.invoice_date.strftime("%Y-%m")
         period_totals[key] = period_totals.get(key, Decimal("0")) + net
         invoice_adjustments.append(
             {
@@ -1845,6 +1865,8 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
         "aging": aging,
         "invoice_adjustments": invoice_adjustments,
         "invoice_adjustments_total": str(_money(invoice_adjustments_total)),
+        "invoice_discounts": invoice_discounts,
+        "invoice_discounts_total": str(_money(invoice_discounts_total)),
         "open_by_technician": open_by_technician,
         "unassigned_open": unassigned_open,
         "unbilled_done": unbilled,

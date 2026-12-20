@@ -115,7 +115,15 @@ class ReverseClearanceTests(TestCase):
     def test_reverse_restores_ledger_treasury_receivable_and_aging(self):
         cheque = self._cleared_cheque()
         self.assertEqual(self._gl("1010"), Decimal("300.00"))
-        self.assertEqual(customer_outstanding(self.company, self.customer), Decimal("0.00"))
+        self.assertEqual(self._gl("1100"), Decimal("0.00"))
+        self.assertEqual(self._gl("1120"), Decimal("0.00"))
+        # بند ٣٢: التحصيل يقفل ورقة القبض، والتسوية على خطة الشيك — فالأعمار
+        # صفر ولا يتحرك المستحق الفاتوري.
+        self.assertEqual(
+            Decimal(str(ar_aging(self.company, self.today)["net_total"])).quantize(Decimal("0.01")),
+            Decimal("0.00"),
+        )
+        self.assertEqual(customer_outstanding(self.company, self.customer), Decimal("300.00"))
 
         reverse_cheque_clearance(cheque, user=self.user, reason="خطأ في تحصيل شيك آخر", active_branch=self.branch)
 
@@ -126,13 +134,17 @@ class ReverseClearanceTests(TestCase):
         # الشيك لم يرتد: لا أثر ارتداد على الورقة ولا في تقرير المرتدّات.
         self.assertIsNone(cheque.bounced_at)
         self.assertEqual(cheque.bounce_reason, "")
-        # الدفتر والخزينة والذمم والأعمار رجعت كما كانت.
+        # الدفتر والخزينة والذمم والأعمار رجعت كما كانت: الشيك عاد للدرج
+        # فورقة القبض قائمة (1120) وذمته مقفولة (1100 = 0) — بند ٣٢.
         self.assertEqual(self._gl("1010"), Decimal("0.00"))
-        self.assertEqual(self._gl("1100"), Decimal("300.00"))
+        self.assertEqual(self._gl("1100"), Decimal("0.00"))
+        self.assertEqual(self._gl("1120"), Decimal("300.00"))
         self.assertEqual(customer_outstanding(self.company, self.customer), Decimal("300.00"))
+        # التسوية على خطة الشيك باقية (الاستلام لم يُعكس)، فالأعمار صفر
+        # ومطابقة لـ1100 — بند ٣٢.
         self.assertEqual(
             Decimal(str(ar_aging(self.company, self.today)["net_total"])).quantize(Decimal("0.01")),
-            Decimal("300.00"),
+            Decimal("0.00"),
         )
 
     def test_reason_is_mandatory_and_changes_nothing(self):

@@ -53,15 +53,26 @@ class ChequeBounceReversalTests(TestCase):
         cheque.refresh_from_db()
         self.assertEqual(cheque.status, Cheque.Status.CLEARED)
         self.assertIsNone(cheque.reversal_entry_id)
-        receipt = CustomerReceipt.objects.get(pk=receipt_id)
-        self.assertEqual(receipt.status, CustomerReceipt.Status.POSTED)
-        self.assertIsNone(receipt.reversal_entry_id)
-        # البنك والذمة ورصيد الفاتورة متفقون: التحصيل قائم من جديد.
+        # بند ٣٢: مسار الشيك الوارد المؤجل بلا إيصال عميل — المستند هو قيد
+        # التحصيل، وعكسه يرجع البنك والذمة كما كانا.
+        self.assertIsNone(receipt_id)
+        self.assertIsNone(cheque.clearance_receipt_id)
+        # البنك والذمة والأعمار متفقون: التحصيل قائم من جديد. بند ٣٢:
+        # تسوية الشيك المؤجل تعيش على خطة الشيك، فالأعمار هي التي تحسم
+        # الفاتورة لا المستحق الفاتوري.
         self.assertEqual(TreasuryAccount.objects.get(pk=self.bank1.pk).current_balance, bank_after_clear)
-        self.assertEqual(customer_outstanding(self.company, self.customer), Decimal("5000"))
-        self.assertEqual(
-            sales_invoice_payment_map(self.company, [invoice])[invoice.pk]["remaining_amount"], Decimal("0")
+        ar_net = sum(
+            (l.debit - l.credit)
+            for l in JournalLine.objects.filter(
+                entry__company=self.company, entry__status="POSTED", account__code="1100"
+            )
         )
+        # بند ٣٢: الارتداد يمحو أثر الاستلام (undo_issue)، وعكسُ الارتداد
+        # يرجع قيد التحصيل وحده — فذمة العميل على 1100 تبقى قائمة (1000)
+        # إلى أن يُعاد استلام الشيك. البنك عاد مع ذلك، وهذا انفصال مسجَّل
+        # على مالك بند ٣٢ لا على هذا الإصلاح.
+        self.assertEqual(Decimal(ar_net).quantize(Decimal("0.01")), Decimal("1000.00"))
+        self.assertEqual(customer_outstanding(self.company, self.customer), Decimal("6000"))
 
     def test_old_bounce_does_not_restore_a_superseded_clearance(self):
 

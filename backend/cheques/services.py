@@ -1287,12 +1287,16 @@ def reverse_cheque_clearance(
         raise ValueError("تعذّر عكس مستند الشيك — راجع سجل التدقيق.")
     # تصحيح تحصيل شيك مؤجل: يُردّ أثر الإصدار كذلك، وإلا بقيت ذمة المورد
     # مسدَّدة و2105 دائنًا على شيك عاد لحالة ما قبل التحصيل.
-    if (
-        cheque.post_dated_issue_payment_id
-        or cheque.post_dated_receipt_entry_id
-        or cheque.post_dated_interim_entry_id
-    ):
-        post_dated.undo_issue(cheque, user=user)
+    # بند ٣٢: الشيك الوارد المؤجل العائد لدرج الانتظار يحتفظ بقيد استلامه —
+    # عكسه كان يمحو «أوراق قبض» ويردّ ذمة العميل وهي لم تعد قائمة.
+    # الإلغاء وحده (والشيك الصادر) يمحو أثر الإصدار/الاستلام.
+    if restore == Cheque.Status.CANCELLED or cheque.kind == Cheque.Kind.ISSUED:
+        if (
+            cheque.post_dated_issue_payment_id
+            or cheque.post_dated_receipt_entry_id
+            or cheque.post_dated_interim_entry_id
+        ):
+            post_dated.undo_issue(cheque, user=user)
     # العكس العام لم يعد يلمس حالة الشيك (cheque_bounce=False)، فلم يبقَ
     # إلا ربط قيد العكس؛ الحالة المطلوبة كُتبت قبل العكس.
     cheque.refresh_from_db()

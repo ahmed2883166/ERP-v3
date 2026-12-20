@@ -7,7 +7,7 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from accounting.models import ChartOfAccount, JournalEntry
-from accounting.services import get_account, seed_default_chart
+from accounting.services import accounting_settings, get_account, seed_default_chart
 from core.models import User
 from core.services import create_company_with_setup
 from core.testing import unique_company_name
@@ -21,6 +21,11 @@ from treasury.models import TreasuryAccount
 def make_company():
     company = create_company_with_setup(name=unique_company_name())
     seed_default_chart(company)
+    # بند ٣٢: استلام الشيك الوارد المؤجل يُرحّل «مدين أوراق قبض (1120) /
+    # دائن العميل» — تربط الشركة الاختبارية الحساب كأن دليل حساباتها اتظبط.
+    settings_row = accounting_settings(company)
+    settings_row.notes_receivable_account = get_account(company, "1120")
+    settings_row.save(update_fields=["notes_receivable_account"])
     activate_core_modules(company)
     activate_activity(company, "retail")
     roles = seed_default_roles(company)

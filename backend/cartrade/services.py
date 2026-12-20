@@ -1006,6 +1006,101 @@ def backfill_vehicle_cost_layers(*, company=None, dry_run=False):
         else:
             for v, _serial in items:
                 result["unmatched"].append(row(v, "تعذّر ربط الطبقات — راجعها بالعين"))
+
+    # الرصيد الافتتاحي: عربية داخلة برصيد افتتاحي مالهاش صف Vehicle خالص
+    # (Vehicle مربوط ببند شراء)، فتمريرة الشراء فوق لا تراها. تُربط هنا بنفس
+    # دالة الاستلام، بدليل بند الافتتاح نفسه: `OpeningStock.serial_numbers`
+    # هي قائمة السيريالات اللي دخلت بالرصيد.
+    from retail.models import OpeningStock
+
+    def opening_row(entry, number, reason):
+        return {
+            "vehicle_id": None,
+            "chassis_number": number,
+            "company_id": entry.company_id,
+            "branch_id": entry.branch_id,
+            "purchase_invoice_line_id": None,
+            "opening_stock_id": entry.pk,
+            "reason": reason,
+        }
+
+    opening_layers = StockCostLayer.objects.select_for_update().filter(
+        source_type="opening_stock", serial__isnull=True, quantity__gt=0
+    )
+    if company is not None:
+        opening_layers = opening_layers.filter(company=company)
+    opening_groups = {}
+    for layer in opening_layers:
+        opening_groups.setdefault((layer.source_id, layer.product_id, layer.branch_id), []).append(layer)
+    for (entry_id, product_id, branch_id), layers in opening_groups.items():
+        entry = OpeningStock.objects.filter(pk=entry_id).first() if str(entry_id).isdigit() else None
+        if entry is None:
+            for layer in layers:
+                result["unmatched"].append(
+                    {
+                        "vehicle_id": None,
+                        "chassis_number": "",
+                        "company_id": layers[0].company_id,
+                        "branch_id": branch_id,
+                        "purchase_invoice_line_id": None,
+                        "opening_stock_id": entry_id,
+                        "reason": "طبقة افتتاحي بلا بند افتتاح مطابق — راجعها بالعين",
+                    }
+                )
+            continue
+        numbers = [str(number).strip() for number in (entry.serial_numbers or []) if str(number).strip()]
+        serials = {
+            serial.serial_number: serial
+            for serial in ProductSerial.objects.filter(
+                company_id=entry.company_id,
+                branch_id=entry.branch_id,
+                product_id=product_id,
+                serial_number__in=numbers,
+            )
+        }
+        if len(serials) != len(numbers):
+            missing = [number for number in numbers if number not in serials]
+            for number in missing or [""]:
+                result["unmatched"].append(
+                    opening_row(entry, number, "سيريالات بند الافتتاح غير موجودة في المخزون — راجعها بالعين")
+                )
+            continue
+        free = [
+            number
+            for number in numbers
+            if serials[number].status == ProductSerial.Status.AVAILABLE
+            and not StockCostLayer.objects.filter(serial=serials[number], quantity__gt=0).exists()
+        ]
+        total_quantity = sum((layer.quantity for layer in layers), Decimal("0"))
+        if total_quantity != Decimal(len(free)):
+            for number in free or [""]:
+                result["unmatched"].append(
+                    opening_row(
+                        entry,
+                        number,
+                        f"كمية طبقات الافتتاحي {total_quantity} لا تساوي عدد السيريالات غير المربوطة {len(free)}",
+                    )
+                )
+            continue
+        if dry_run:
+            for number in free:
+                result["bound"].append(opening_row(entry, number, "سيُربط (تجربة بلا كتابة)"))
+            continue
+        bound_count = bind_received_layers_to_serials(
+            company=entry.company,
+            branch=entry.branch,
+            product=entry.product,
+            serial_numbers=free,
+            source_type="opening_stock",
+            source_id=str(entry.pk),
+            warehouse=layers[0].warehouse,
+        )
+        if bound_count:
+            for number in free:
+                result["bound"].append(opening_row(entry, number, "رُبطت طبقتها بسيريالها"))
+        else:
+            for number in free:
+                result["unmatched"].append(opening_row(entry, number, "تعذّر ربط الطبقات — راجعها بالعين"))
     return result
 
 

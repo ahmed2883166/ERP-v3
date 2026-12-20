@@ -24,7 +24,9 @@ from django.test import TestCase
 from modules.services import activate_core_modules
 from partners.models import Customer, Supplier
 from permissions.services import assign_role, seed_default_roles
-from retail.models import Product, ProductSerial, Stock, StockCostLayer
+from retail.models import OpeningStock, Product, ProductSerial, Stock, StockCostLayer
+from retail.costing import consume_stock_detail
+from retail.services import create_opening_stock
 from tax.models import TaxCode
 from treasury.models import TreasuryAccount
 from treasury.services import post_treasury_transaction
@@ -190,6 +192,44 @@ class VehicleLayerBackfillTests(TestCase):
         self.assertIn("لا تساوي عدد العربيات", result["unmatched"][0]["reason"])
         self.assertEqual(self.unbound_layers().count(), 1)
 
+    def test_partially_bound_line_is_reported_and_left_untouched(self):
+        """بند فيه عربية مربوطة وأخرى لأ: مفيش ربط تلقائي للتانى، والاتنين في التقرير.
+
+        إعادة تقسيم البند كانت هتفكّ ربط العربية الأولى وتعيد توزيع الوحدات،
+        فالبند المختلط يُعرض للمراجعة بالعين ولا يُلمس: الطبقة المربوطة تفضل
+        على سيريالها، وغير المربوطة تفضل بلا سيريال.
+        """
+        first = self.legacy_vehicle("J", "500000")
+        second = self.legacy_vehicle("K", "600000")
+        line = first.purchase_invoice_line
+        serial_j = ProductSerial.objects.get(company=self.company, serial_number="J")
+        layer_j = StockCostLayer.objects.get(
+            source_type="purchase_invoice_line", source_id=str(line.pk), product=self.product
+        )
+        layer_j.serial = serial_j
+        layer_j.save(update_fields=["serial"])
+        # العربية التانية على نفس بند الشراء، وطبقتها لسه بلا سيريال.
+        Vehicle.objects.filter(pk=second.pk).update(purchase_invoice_line=line)
+        layer_k = StockCostLayer.objects.get(
+            source_type="purchase_invoice_line", source_id=str(second.purchase_invoice_line_id)
+        )
+        layer_k.source_id = str(line.pk)
+        layer_k.save(update_fields=["source_id"])
+        layers_before = sorted(StockCostLayer.objects.filter(company=self.company).values_list("id", "serial_id"))
+
+        result = backfill_vehicle_cost_layers(company=self.company)
+
+        self.assertEqual([item["chassis_number"] for item in result["already"]], ["J"])
+        self.assertEqual([item["chassis_number"] for item in result["unmatched"]], ["K"])
+        self.assertIn("مربوطة جزئيًا", result["unmatched"][0]["reason"])
+        self.assertEqual(result["bound"], [])
+        layers_after = sorted(StockCostLayer.objects.filter(company=self.company).values_list("id", "serial_id"))
+        self.assertEqual(layers_after, layers_before)
+        layer_j.refresh_from_db()
+        layer_k.refresh_from_db()
+        self.assertEqual(layer_j.serial_id, serial_j.pk)
+        self.assertIsNone(layer_k.serial_id)
+
     def test_dry_run_writes_nothing(self):
         self.legacy_vehicle("F", "500000")
 
@@ -236,3 +276,76 @@ class VehicleLayerBackfillTests(TestCase):
         StockCostLayer.objects.filter(serial=serial).delete()
         with self.assertRaisesMessage(ValueError, "backfill_vehicle_cost_layers"):
             write_off_damaged_vehicle(vehicle, reason="تلف", user=self.user)
+
+    def legacy_opening_stock(self, numbers, cost):
+        """رصيد افتتاحي بحالة ما قبل CAR-5: سيريالات موجودة وطبقة واحدة بلا سيريال."""
+        entry = create_opening_stock(
+            company=self.company,
+            branch=self.branch,
+            product=self.product,
+            quantity=Decimal(len(numbers)),
+            unit_cost=Decimal(cost),
+            opening_date=datetime.date(2026, 1, 1),
+            serial_numbers=list(numbers),
+            created_by=self.user,
+        )
+        StockCostLayer.objects.filter(source_type="opening_stock", source_id=str(entry.pk)).delete()
+        StockCostLayer.objects.create(
+            company=self.company,
+            branch=self.branch,
+            product=self.product,
+            quantity=Decimal(len(numbers)),
+            unit_cost=Decimal(cost),
+            source_type="opening_stock",
+            source_id=str(entry.pk),
+            received_date=datetime.date(2026, 1, 1),
+        )
+        return OpeningStock.objects.get(pk=entry.pk)
+
+    def test_legacy_opening_stock_vehicles_are_bound_without_a_vehicle_row(self):
+        """عربية افتتاحية قديمة مالهاش صف Vehicle: الأمر بيربطها من بند الافتتاح.
+
+        الافتتاحي الأرخص (٤٠٠ ألف) أقدم من الأغلى (٦٠٠ ألف): بلا ربط كان صرف
+        الأغلى ياخد ٤٠٠ ألف (FIFO). بعد الأمر بياخد ٦٠٠ ألف.
+        """
+        self.legacy_opening_stock(["OP-OLD"], "400000")
+        self.legacy_opening_stock(["OP-NEW"], "600000")
+        self.assertFalse(StockCostLayer.objects.filter(company=self.company, serial__isnull=False).exists())
+
+        result = backfill_vehicle_cost_layers(company=self.company)
+
+        self.assertEqual(sorted(item["chassis_number"] for item in result["bound"]), ["OP-NEW", "OP-OLD"])
+        self.assertEqual(result["unmatched"], [])
+        self.assertFalse(StockCostLayer.objects.filter(company=self.company, serial__isnull=True).exists())
+        new_serial = ProductSerial.objects.get(company=self.company, serial_number="OP-NEW")
+        cogs, _breakdown = consume_stock_detail(
+            company=self.company,
+            branch=self.branch,
+            product=self.product,
+            quantity=Decimal("1"),
+            serials=[new_serial],
+            source_type="test",
+            source_id="opening-new",
+        )
+        self.assertEqual(cogs, Decimal("600000.00"))
+
+    def test_opening_stock_dry_run_writes_nothing(self):
+        self.legacy_opening_stock(["OP-DRY"], "500000")
+
+        result = backfill_vehicle_cost_layers(company=self.company, dry_run=True)
+
+        self.assertEqual(len(result["bound"]), 1)
+        self.assertTrue(StockCostLayer.objects.filter(company=self.company, serial__isnull=True).exists())
+
+    def test_opening_stock_layer_quantity_mismatch_is_reported(self):
+        """بند افتتاحي بطبقة كمية ٢ وسيريال واحد متاح: مايتخمّنش، بيتعرض للمراجعة."""
+        self.legacy_opening_stock(["OP-M1", "OP-M2"], "500000")
+        ProductSerial.objects.filter(company=self.company, serial_number="OP-M2").update(
+            status=ProductSerial.Status.SOLD
+        )
+
+        result = backfill_vehicle_cost_layers(company=self.company)
+
+        self.assertEqual(result["bound"], [])
+        self.assertTrue(any("لا تساوي عدد السيريالات" in item["reason"] for item in result["unmatched"]))
+        self.assertTrue(StockCostLayer.objects.filter(company=self.company, serial__isnull=True).exists())

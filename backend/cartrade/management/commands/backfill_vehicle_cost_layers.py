@@ -30,10 +30,11 @@ class Command(BaseCommand):
         self.stdout.write(f"خارج المخزون (مباعة/مرتجعة/تالفة): {len(result['not_in_stock'])}")
         self.stdout.write(f"تحتاج مراجعة بالعين: {len(result['unmatched'])}")
         for item in result["unmatched"]:
-            self.stdout.write(
-                f"  - شاسيه {item['chassis_number']} (عربية {item['vehicle_id']}، "
-                f"بند شراء {item['purchase_invoice_line_id']}): {item['reason']}"
-            )
+            if item.get("vehicle_id"):
+                where = f"عربية {item['vehicle_id']}، بند شراء {item['purchase_invoice_line_id']}"
+            else:
+                where = f"رصيد افتتاحي {item.get('opening_stock_id')}"
+            self.stdout.write(f"  - {item['chassis_number']} ({where}): {item['reason']}")
         if result["not_in_stock"]:
             self.stdout.write("خارج المخزون بالتفصيل:")
             for item in result["not_in_stock"]:

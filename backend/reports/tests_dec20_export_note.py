@@ -4,6 +4,9 @@
 بلا نسبة تغير لأن أساسها صفر أو سالب. المقارنات تحمل الملاحظة على
 `Section.note` (تُطبع تحت الجدول في xlsx وcsv)، وتصدير التدفقات على
 `Document.notes`.
+
+كل تست هنا **يبني الحالة المسكوتة بنفسه** ويؤكد وجود الملاحظة قبل ما يقيس
+وصولها للتصدير — لا تخطٍّ صامت عند غياب الملاحظة.
 """
 
 from decimal import Decimal
@@ -40,6 +43,7 @@ class ComparisonExportNoteTests(TestCase):
         )
 
     def _negative_prior_revenue(self):
+        """إيراد سالب في سنة المقارنة (مرتجع) وإيراد موجب في السنة الحالية."""
         self._journal(
             self.prior_to,
             [
@@ -57,22 +61,38 @@ class ComparisonExportNoteTests(TestCase):
             "EXP-CURRENT",
         )
 
+    def _cash_sale_only_in_current_year(self):
+        """حركة نقدية في السنة الحالية وصفر في سنة المقارنة ⇒ كل أساسات التدفق صفر."""
+        self._journal(
+            self.date_to,
+            [
+                {"account": "1000", "debit": Decimal("1000"), "credit": Decimal("0")},
+                {"account": "4000", "debit": Decimal("0"), "credit": Decimal("1000")},
+            ],
+            "CF-CURRENT",
+        )
+
     def test_income_statement_export_carries_the_note(self):
         self._negative_prior_revenue()
         payload = income_statement_comparison(self.company, self.date_from, self.date_to, self.prior_year)
         self.assertIsNotNone(payload["change_pct_note_ar"])
+        self.assertIn("revenue (", payload["change_pct_note_ar"])
         document = build_document("income-statement", payload)
         notes = [section.note for section in document.sections if section.note]
         self.assertEqual(len(notes), 1)
         self.assertIn("الأساس", notes[0])
 
     def test_cash_flow_export_carries_the_note(self):
-        self._negative_prior_revenue()
+        """الحالة مسكوتة فعلًا: سنة المقارنة صفرية فكل نسب التدفق بلا أساس."""
+        self._cash_sale_only_in_current_year()
         payload = cash_flow_comparison(self.company, self.date_from, self.date_to, self.prior_year)
-        if not payload.get("change_pct_note_ar"):
-            self.skipTest("لا بند مسكوت في هذه الأرقام")
+        # نؤكد أولًا أن الحالة بلا نسبة تغير أصلًا — لا تخطٍّ صامت.
+        self.assertIsNone(payload["comparison"]["operating"]["change_pct"])
+        note = payload["change_pct_note_ar"]
+        self.assertIsNotNone(note)
+        self.assertIn("operating (", note)
         document = build_document("cash-flow", payload)
-        self.assertIn(payload["change_pct_note_ar"], document.notes)
+        self.assertEqual(document.notes, [note])
 
     def test_export_without_suppression_has_no_note(self):
         """بلا بند مسكوت: مفيش سطر ملاحظة في الملف."""

@@ -63,6 +63,7 @@ from .models import (
     CustomerAdvanceAllocation,
     CustomerAdvanceRecognition,
     CustomerAdvanceRefund,
+    CustomerAdvanceScheduleLine,
     CustomerReceipt,
     DeliveryNote,
     InventoryValuationAssessment,
@@ -8500,6 +8501,7 @@ def recognize_customer_advance(
     created_by=None,
     sales_invoice=None,
     allow_unlinked=True,
+    schedule_line=None,
 ) -> CustomerAdvanceRecognition:
     """نقل جزء/كل الالتزام إلى الإيراد عند استحقاقه: مدين 2140 / دائن إيراد.
 
@@ -8517,6 +8519,13 @@ def recognize_customer_advance(
     remaining = advance.amount - advance.recognized_amount - advance.allocated_amount - advance.refunded_amount
     if amount > remaining:
         raise ValueError(f"مبلغ الاعتراف ({amount}) أكبر من المتبقي من الدفعة المقدمة ({remaining}).")
+    # بند ٢٢: مقدمة لها جدول إطفاء لا يُعترف بإيرادها دفعة واحدة — وإلا
+    # صُفِّر 2140 يوم القبض قبل أداء الخدمة. المسار الوحيد ترحيل سطر الشهر.
+    if schedule_line is None and advance.schedule_lines.exists():
+        raise ValueError(
+            "هذه الدفعة المقدمة لها جدول إطفاء: الإيراد يُعترف به سطرًا سطرًا بترحيل سطر شهره، "
+            "لا اعترافًا مجمّعًا يصفّر الالتزام قبل أداء الخدمة."
+        )
     recognition_date = recognition_date or clock_today()
     if recognition_date < advance.advance_date:
         raise ValueError("تاريخ الاعتراف بالإيراد لا يسبق تاريخ الدفعة المقدمة.")
@@ -8576,6 +8585,11 @@ def recognize_customer_advance(
     advance.recognized_amount += amount
     advance.status = _advance_status(advance)
     advance.save(update_fields=["recognized_amount", "status"])
+    if schedule_line is not None:
+        schedule_line.recognition = recognition
+        schedule_line.status = CustomerAdvanceScheduleLine.Status.POSTED
+        schedule_line.posted_at = timezone.now()
+        schedule_line.save(update_fields=["recognition", "status", "posted_at"])
     log_action(
         user=created_by,
         company=advance.company,
@@ -8613,6 +8627,134 @@ def _log_advance_recognition_reversal(recognition, advance, created_by):
     )
 
 
+def generate_advance_schedule(advance, *, created_by=None):
+    """يولّد جدول إطفاء شهري لمقدمة لها مدة خدمة (بند ٢٢/٢٦).
+
+    يقسّم المبلغ على شهور الخدمة وآخر سطر يستوعب فرق التقريب، فلا يضيع
+    قرش ولا يزيد الإجمالي على المبلغ المسجَّل. يُشترط أن تكون الدفعة
+    بلا أي استهلاك بعد (اعتراف/تخصيص/رد)، وإلا فسد الجدول مع الواقع.
+    """
+    advance = CustomerAdvance.objects.select_for_update().get(pk=advance.pk)
+    if advance.service_start_date is None or not advance.service_months:
+        raise ValueError("حدد بداية مدة الخدمة وعدد شهورها أولًا — الجدول يُبنى على المدة.")
+    if advance.service_months <= 0:
+        raise ValueError("عدد شهور الخدمة يجب أن يكون أكبر من صفر.")
+    if advance.status == CustomerAdvance.Status.REVERSED:
+        raise ValueError("الدفعة المقدمة معكوسة — لا جدول إطفاء عليها.")
+    consumed = advance.recognized_amount + advance.allocated_amount + advance.refunded_amount
+    if consumed > 0:
+        raise ValueError(
+            f"لا يمكن توليد جدول إطفاء بعد بدء استهلاك الدفعة (المستهلك {consumed}) — "
+            "الجدول يُولَّد قبل أي اعتراف أو تخصيص أو رد."
+        )
+    if advance.schedule_lines.exists():
+        raise ValueError("لهذه الدفعة جدول إطفاء بالفعل.")
+    months = advance.service_months
+    base = (advance.amount / months).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    year, month = advance.service_start_date.year, advance.service_start_date.month
+    lines = []
+    allocated = Decimal("0")
+    for index in range(months):
+        amount = base if index < months - 1 else advance.amount - allocated
+        allocated += amount
+        period_end = _month_end_date(year, month)
+        lines.append(
+            CustomerAdvanceScheduleLine(
+                advance=advance,
+                sequence=index + 1,
+                period_year=year,
+                period_month=month,
+                period_end=period_end,
+                amount=amount,
+            )
+        )
+        year, month = (year + 1, 1) if month == 12 else (year, month + 1)
+    CustomerAdvanceScheduleLine.objects.bulk_create(lines)
+    log_action(
+        user=created_by,
+        company=advance.company,
+        action="generate_schedule",
+        resource_type="customer_advance",
+        object_id=advance.pk,
+        branch=getattr(advance, "branch", None),
+        label=advance.number,
+        details={"months": months, "amount": str(advance.amount), "service_start": str(advance.service_start_date)},
+    )
+    return list(advance.schedule_lines.order_by("sequence"))
+
+
+def _month_end_date(year, month):
+    return datetime.date(year + (month == 12), month % 12 + 1, 1) - datetime.timedelta(days=1)
+
+
+@transaction.atomic
+def post_advance_schedule_line(line, *, created_by=None) -> CustomerAdvanceScheduleLine:
+    """يرحّل سطر إطفاء: يعترف بإيراد شهره فقط (مدين 2140 / دائن الإيراد).
+
+    لا يُرحَّل سطر شهر لم ينتهِ بعد (إيراد لم يُكتسب)، ولا سطر مرحّل أو
+    معكوس، ولا سطر دفعة معكوسة.
+    """
+    line = CustomerAdvanceScheduleLine.objects.select_for_update().select_related("advance").get(pk=line.pk)
+    if line.status == CustomerAdvanceScheduleLine.Status.POSTED:
+        raise ValueError("سطر الإطفاء مرحّل بالفعل.")
+    if line.status == CustomerAdvanceScheduleLine.Status.REVERSED:
+        raise ValueError("سطر الإطفاء معكوس.")
+    if line.advance.status == CustomerAdvance.Status.REVERSED:
+        raise ValueError("الدفعة المقدمة معكوسة — لا اعتراف إيراد منها.")
+    today = clock_today()
+    if line.period_end > today:
+        raise ValueError(f"شهر {line.period_year}-{line.period_month:02d} لم ينتهِ بعد — لا يُعترف بإيراد لم يُكتسب.")
+    recognize_customer_advance(
+        line.advance,
+        amount=line.amount,
+        recognition_date=line.period_end,
+        created_by=created_by,
+        schedule_line=line,
+    )
+    line.refresh_from_db()
+    log_action(
+        user=created_by,
+        company=line.advance.company,
+        action="post_schedule_line",
+        resource_type="customer_advance",
+        object_id=line.advance_id,
+        branch=getattr(line.advance, "branch", None),
+        label=f"{line.advance.number}/{line.sequence}",
+        details={"amount": str(line.amount), "period": f"{line.period_year}-{line.period_month:02d}"},
+    )
+    return line
+
+
+def due_advance_schedule_lines(company, up_to):
+    """سطور إطفاء مستحقة (شهرها انتهى) ولم تُرحَّل — مانع إقفال (بند ٢٦)."""
+    return (
+        CustomerAdvanceScheduleLine.objects.filter(
+            advance__company=company,
+            advance__status__in=[
+                CustomerAdvance.Status.OPEN,
+                CustomerAdvance.Status.PARTIALLY_RECOGNIZED,
+                CustomerAdvance.Status.PARTIALLY_ALLOCATED,
+                CustomerAdvance.Status.PARTIALLY_REFUNDED,
+            ],
+            status=CustomerAdvanceScheduleLine.Status.PENDING,
+            period_end__lte=up_to,
+        )
+        .select_related("advance")
+        .order_by("period_end", "advance_id", "sequence")
+    )
+
+
+def _reset_schedule_line_for(recognition):
+    """عكس اعتراف سطر جدول يعيد السطر PENDING ليُرحَّل من جديد (بند ٢٦)."""
+    line = CustomerAdvanceScheduleLine.objects.filter(recognition=recognition).first()
+    if line is None:
+        return
+    line.recognition = None
+    line.status = CustomerAdvanceScheduleLine.Status.PENDING
+    line.posted_at = None
+    line.save(update_fields=["recognition", "status", "posted_at"])
+
+
 @transaction.atomic
 def reverse_customer_advance_recognition(recognition, *, created_by=None) -> CustomerAdvanceRecognition:
     """عكس اعتراف: قيد عكسي يعيد المبلغ إلى التزام الإيراد المقدم.
@@ -8637,6 +8779,7 @@ def reverse_customer_advance_recognition(recognition, *, created_by=None) -> Cus
         advance.status = _advance_status(advance)
         advance.save(update_fields=["recognized_amount", "status"])
         _log_advance_recognition_reversal(recognition, advance, created_by)
+        _reset_schedule_line_for(recognition)
         return recognition
     # رأس سلسلة العكس وعدد قلباتها: فردي = أثر الاعتراف ملغًى في
     # الأستاذ، زوجي = مطبَّق. العكس يكون على الرأس المرحّل وحده.
@@ -8659,6 +8802,7 @@ def reverse_customer_advance_recognition(recognition, *, created_by=None) -> Cus
             advance.status = _advance_status(advance)
         advance.save(update_fields=["recognized_amount", "status"])
         _log_advance_recognition_reversal(recognition, advance, created_by)
+        _reset_schedule_line_for(recognition)
         return recognition
     if advance.status == CustomerAdvance.Status.REVERSED:
         raise ValueError("الدفعة المقدمة معكوسة — لا يمكن عكس اعتراف منها.")
@@ -8666,6 +8810,7 @@ def reverse_customer_advance_recognition(recognition, *, created_by=None) -> Cus
     recognition.refresh_from_db()
     advance.refresh_from_db()
     _log_advance_recognition_reversal(recognition, advance, created_by)
+    _reset_schedule_line_for(recognition)
     return recognition
 
 

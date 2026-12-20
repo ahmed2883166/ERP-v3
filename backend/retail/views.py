@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from django.db import transaction
 from django.db.models import Case, DecimalField, F, OuterRef, Prefetch, ProtectedError, Q, Subquery, Sum, When
 from rest_framework.exceptions import ValidationError as DRFValidationError
@@ -31,6 +33,7 @@ from .models import (
     CustomerAdvance,
     CustomerAdvanceAllocation,
     CustomerAdvanceRecognition,
+    CustomerAdvanceScheduleLine,
     CustomerAdvanceRefund,
     CustomerReceipt,
     DeliveryNote,
@@ -62,6 +65,8 @@ from .serializers import (
     CustomerAdvanceAutoAllocationLockSerializer,
     CustomerAdvanceRecognizeSerializer,
     CustomerAdvanceRefundRequestSerializer,
+    CustomerAdvanceScheduleLineSerializer,
+    CustomerAdvanceSchedulePostSerializer,
     CustomerAdvanceSerializer,
     CustomerReceiptSerializer,
     DeliveryNoteSerializer,
@@ -2541,6 +2546,8 @@ class CustomerAdvanceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
         "list": RETAIL_READ,
         "retrieve": RETAIL_READ,
         "create": ("retail", "create"),
+        "schedule": RETAIL_READ,
+        "post_line": ("retail", "post"),
         "recognize": ("retail", "post"),
         "allocate": ("retail", "post"),
         "refund": ("retail", "post"),
@@ -2601,6 +2608,53 @@ class CustomerAdvanceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
                 sales_invoice=invoice,
                 allow_unlinked=allow_unlinked,
             )
+        except (ValueError, TypeError) as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(self.get_object()).data)
+
+    @action(detail=True, methods=["get"])
+    def schedule(self, request, pk=None):
+        """جدول إطفاء الدفعة المقدمة: السطور بحالتها وإجمالياتها (بند ٢٦)."""
+        advance = self.get_object()
+        lines = list(advance.schedule_lines.order_by("sequence"))
+        data = CustomerAdvanceScheduleLineSerializer(lines, many=True).data
+        posted = [line for line in lines if line.status == CustomerAdvanceScheduleLine.Status.POSTED]
+        pending = [line for line in lines if line.status == CustomerAdvanceScheduleLine.Status.PENDING]
+        return Response(
+            {
+                "advance": advance.pk,
+                "number": advance.number,
+                "service_start_date": advance.service_start_date,
+                "service_months": advance.service_months,
+                "lines": data,
+                "totals": {
+                    "lines": len(lines),
+                    "posted_lines": len(posted),
+                    "pending_lines": len(pending),
+                    "posted_amount": str(sum((line.amount for line in posted), Decimal("0"))),
+                    "pending_amount": str(sum((line.amount for line in pending), Decimal("0"))),
+                },
+            }
+        )
+
+    @action(detail=True, methods=["post"], url_path="post-line")
+    def post_line(self, request, pk=None):
+        """ترحيل سطر إطفاء: يعترف بإيراد شهره فقط (مدين 2140 / دائن الإيراد)."""
+        from .services import post_advance_schedule_line
+
+        advance = self.get_object()
+        try:
+            payload = _validated(CustomerAdvanceSchedulePostSerializer, request, context=self.get_serializer_context())
+            lines = advance.schedule_lines.order_by("sequence")
+            if payload.get("line_id") is not None:
+                line = lines.filter(pk=payload["line_id"]).first()
+            else:
+                line = lines.filter(period_year=payload["period_year"], period_month=payload["period_month"]).first()
+            if line is None:
+                return Response(
+                    {"detail": "سطر الإطفاء غير موجود في جدول هذه الدفعة."}, status=status.HTTP_404_NOT_FOUND
+                )
+            post_advance_schedule_line(line, created_by=request.user)
         except (ValueError, TypeError) as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(self.get_object()).data)

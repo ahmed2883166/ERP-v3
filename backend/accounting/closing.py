@@ -678,6 +678,25 @@ def pre_close_check(
         },
     )
 
+    # سطور إطفاء إيراد مقدم (دفعات مقدمة بمدة خدمة) انتهى شهرها ولم
+    # تُرحَّل (بند ٢٦): إقفال السنة قبلها يترك الالتزام 2140 أعلى والإيراد
+    # أقل من حقيقتهما، وترحيلها بعد الإقفال يرفضه حارس الفترة المقفلة.
+    from retail.services import due_advance_schedule_lines
+
+    _block(
+        "advance_schedule_due",
+        "إطفاء إيراد مقدم مستحق لم يُرحَّل حتى نهاية السنة — رحّل سطور الإطفاء أولًا",
+        "/customer-advances",
+        list(due_advance_schedule_lines(company, end)),
+        lambda r: {
+            "label": f"{r.advance.number} — {r.advance.customer.name}",
+            "date": str(r.period_end),
+            "detail": f"سطر {r.sequence} — {r.amount}",
+        },
+        hint="كل سطر يعترف بإيراد شهره (مدين 2140 / دائن الإيراد). "
+        "ترحيله بعد الإقفال يرفضه حارس الفترة المقفلة، فيبقى الالتزام والإيراد مخالفين للواقع.",
+    )
+
     # مستندات مخزون/أصول مسودة أو مفتوحة داخل السنة: ترحيلها بعد
     # الإقفال مرفوض في الفترة المقفلة، فتضيع فروقها من السنة.
     from assets.models import AssetImpairmentReversal

@@ -547,36 +547,65 @@ def _ratios(payload):
 
 def _payroll_tax(payload):
     totals = payload.get("totals") or {}
-    table = Section(
-        title="ضريبة كسب العمل على الرواتب",
-        columns=[
-            _text("employee_code", "كود الموظف"),
-            _text("employee_name", "الموظف"),
-            _date("period_start", "بداية الدورة"),
-            _date("period_end", "نهاية الدورة"),
-            _money("gross", "الإجمالي"),
-            _money("taxable_base", "الوعاء الخاضع"),
-            _money("tax", "الضريبة"),
+    rows = list(payload.get("rows") or [])
+    row_keys = {key for row in rows for key in row}
+    columns = [
+        _text("employee_code", "كود الموظف"),
+        _text("employee_name", "الموظف"),
+        _date("period_start", "بداية الدورة"),
+        _date("period_end", "نهاية الدورة"),
+        _money("gross", "الإجمالي"),
+        _money("taxable_base", "الوعاء الخاضع"),
+        _money("tax", "الضريبة"),
+    ]
+    # بند ١٨: ضريبة المكافأة (فرق سنوي) مدموجة داخل «الضريبة»، فبلا عمود
+    # يميّزها يقرأها المراجع ضريبة شرائح. تُضاف لو الرد يحملها فقط، فلا
+    # يظهر عمود فاضي على رد قديم.
+    if "bonus_tax" in row_keys:
+        columns.append(_money("bonus_tax", "منها ضريبة مكافأة"))
+    # بند ١٧: «الضريبة» تشمل دورات معتمدة غير مرحّلة — بلا وسم الترحيل
+    # تُقرأ كالتزام قائم في 2110 وهي ليست كذلك بعد.
+    if "posted" in row_keys:
+        columns.append(_bool("posted", "مرحّل للدفتر"))
+    columns.extend(
+        [
             _money("tax_settlement", "تسوية ضريبية سنوية"),
             _money("net_pay", "الصافي"),
-        ],
-        rows=list(payload.get("rows") or []),
-        totals={
-            "gross": totals.get("gross"),
-            "taxable_base": totals.get("taxable_base"),
-            "tax": totals.get("tax"),
-            "net_pay": totals.get("net_pay"),
-        },
+        ]
     )
-    summary = _kv(
-        _pairs(
-            ("البلد", payload.get("country_name_ar")),
-            ("جدول الضريبة المطبَّق", payload.get("tax_table")),
-            ("المرجع القانوني", payload.get("tax_law_reference")),
-            ("عدد الموظفين", totals.get("employee_count")),
-            ("عدد الدورات", totals.get("cycle_count")),
+    table_totals = {
+        "gross": totals.get("gross"),
+        "taxable_base": totals.get("taxable_base"),
+        "tax": totals.get("tax"),
+        "net_pay": totals.get("net_pay"),
+    }
+    if "bonus_tax" in row_keys:
+        table_totals["bonus_tax"] = totals.get("bonus_tax")
+    table = Section(
+        title="ضريبة كسب العمل على الرواتب",
+        columns=columns,
+        rows=rows,
+        totals=table_totals,
+    )
+    summary_pairs = _pairs(
+        ("البلد", payload.get("country_name_ar")),
+        ("جدول الضريبة المطبَّق", payload.get("tax_table")),
+        ("المرجع القانوني", payload.get("tax_law_reference")),
+        ("عدد الموظفين", totals.get("employee_count")),
+        ("عدد الدورات", totals.get("cycle_count")),
+    )
+    # مطابقة الدفتر (بند ١٧): المرحّل مقابل حركة 2110 داخل الفترة. تُضاف
+    # فقط لو الرد يحمل مجاميع المطابقة.
+    if any(key in totals for key in ("tax_posted", "tax_unposted", "ledger_tax", "ledger_tax_difference")):
+        summary_pairs.extend(
+            _pairs(
+                ("الضريبة المرحّلة", totals.get("tax_posted")),
+                ("الضريبة غير المرحّلة", totals.get("tax_unposted")),
+                ("ضريبة كسب العمل في الدفتر (2110)", totals.get("ledger_tax")),
+                ("فرق التقرير عن الدفتر", totals.get("ledger_tax_difference")),
+            )
         )
-    )
+    summary = _kv(summary_pairs)
     document = Document(title="تقرير ضريبة كسب العمل", sections=[table, summary])
     if payload.get("note_ar"):
         document.notes.append(payload["note_ar"])
@@ -585,6 +614,8 @@ def _payroll_tax(payload):
 
 def _social_insurance(payload):
     totals = payload.get("totals") or {}
+    rows = list(payload.get("rows") or [])
+    row_keys = {key for row in rows for key in row}
     columns = [
         _text("employee_code", "كود الموظف"),
         _text("employee_name", "الموظف"),
@@ -609,24 +640,50 @@ def _social_insurance(payload):
             _money("employer_share", "حصة صاحب العمل"),
         ]
     )
+    # بند ١٨: تأمينات الإجازة بدون راتب المحمَّلة على الموظف (INS-RECV)
+    # صارت سطرًا في الرد — بلا عمودها يقل المطبوع عن التزام 2210.
+    if "insurance_receivable" in row_keys:
+        columns.append(_money("insurance_receivable", "تأمينات يتحملها الموظف (مديونية)"))
+    table_totals = {
+        "employee_share": totals.get("employee_share"),
+        "employer_share": totals.get("employer_share"),
+    }
+    if "insurance_receivable" in row_keys:
+        table_totals["insurance_receivable"] = totals.get("insurance_receivable")
     table = Section(
         title="التأمينات الاجتماعية",
         columns=columns,
-        rows=list(payload.get("rows") or []),
-        totals={
-            "employee_share": totals.get("employee_share"),
-            "employer_share": totals.get("employer_share"),
-        },
+        rows=rows,
+        totals=table_totals,
     )
-    summary = _kv(
-        _pairs(
-            ("البلد", payload.get("country_name_ar")),
-            ("النظام المطبَّق", payload.get("system_name_ar")),
-            ("إجمالي الحصتين", totals.get("total")),
-            ("عدد الموظفين", totals.get("employee_count")),
-            ("عدد الدورات", totals.get("cycle_count")),
+    summary_pairs = _pairs(
+        ("البلد", payload.get("country_name_ar")),
+        ("النظام المطبَّق", payload.get("system_name_ar")),
+        ("إجمالي الحصتين", totals.get("total")),
+        ("عدد الموظفين", totals.get("employee_count")),
+        ("عدد الدورات", totals.get("cycle_count")),
+    )
+    # مطابقة الدفتر (بند ١٧): المرحّل مقابل حركة 2210 داخل الفترة.
+    if any(
+        key in totals
+        for key in (
+            "total_liability",
+            "posted_liability",
+            "unposted_liability",
+            "ledger_insurance",
+            "ledger_insurance_difference",
         )
-    )
+    ):
+        summary_pairs.extend(
+            _pairs(
+                ("إجمالي الالتزام (2210)", totals.get("total_liability")),
+                ("المرحّل من الالتزام", totals.get("posted_liability")),
+                ("غير المرحّل من الالتزام", totals.get("unposted_liability")),
+                ("التأمينات في الدفتر (2210)", totals.get("ledger_insurance")),
+                ("فرق التقرير عن الدفتر", totals.get("ledger_insurance_difference")),
+            )
+        )
+    summary = _kv(summary_pairs)
     document = Document(title="تقرير التأمينات الاجتماعية", sections=[table, summary])
     if payload.get("note_ar"):
         document.notes.append(payload["note_ar"])

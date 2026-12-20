@@ -11,9 +11,8 @@
 
 import datetime
 from decimal import Decimal
-from unittest.mock import patch
 
-from django.db import IntegrityError
+from django.db import IntegrityError, transaction
 from django.test import TestCase
 
 from accounting.services import get_account
@@ -89,24 +88,45 @@ class AdvanceIdempotencyTests(TestCase):
         self.assertEqual(second.status_code, 201, second.content)
         self.assertNotEqual(first.data["id"], second.data["id"])
 
-    def test_race_loser_returns_the_winner_instead_of_500(self):
-        """الطلب الثاني يمرّ من الفحص الأول قبل أن يلتزم الأول — القيد الفريد يفصل."""
+    def test_second_insert_with_same_key_is_refused_by_the_database(self):
+        """السباق الحقيقي: القيد الفريد في القاعدة هو الحارس، لا فحص مسبق.
 
-        def lose_the_race(view, serializer):
-            data = serializer.validated_data
-            create_customer_advance(
-                company=self.company,
-                branch=data["branch"],
-                customer=data["customer"],
-                treasury_account=data["treasury_account"],
-                amount=data["amount"],
-                advance_date=data.get("advance_date"),
-                created_by=self.user,
-                idempotency_key=(data.get("idempotency_key") or ""),
-            )
-            raise IntegrityError("duplicate key value violates unique constraint")
+        الخدمة تُنادى مرتين بنفس المفتاح بلا أي فحص مسبق — الطلب الثاني
+        يصل إلى ``INSERT`` ويُرفض بـ ``IntegrityError`` من القاعدة. لو
+        القيد الفريد اتشال من الهجرة التست بيفشل، ولو المعاملة ما كانتش
+        ذرّية كان القبض الثاني هيفضل في الخزينة. فالتست بيحرس القيد
+        والذرّية معًا، مش محاكاة لخطأ.
+        """
+        create_customer_advance(
+            company=self.company,
+            branch=self.branch,
+            customer=self.customer,
+            treasury_account=self.treasury,
+            amount=Decimal("1000"),
+            advance_date=self.today,
+            created_by=self.user,
+            idempotency_key="adv-race",
+        )
+        self.treasury.refresh_from_db()
+        balance_after_first = self.treasury.current_balance
+        self.assertEqual(balance_after_first, Decimal("51000"))
 
-        with patch("retail.views.CustomerAdvanceViewSet.perform_create", autospec=True, side_effect=lose_the_race):
-            resp = self.client.post(URL, self._payload(idempotency_key="adv-race"), format="json")
-        self.assertEqual(resp.status_code, 200, resp.content)
+        # نص الخطأ يسمّي القيد الفريد نفسه: الفشل من القاعدة لا من فحص
+        # بايثون. لو القيد اتشال، الإدراج الثاني بينجح والتست بيفشل.
+        with self.assertRaisesMessage(IntegrityError, "uq_customer_advance_idempotency_key"):
+            # المعاملة الداخلية تُبقي معاملة التست صالحة بعد الخطأ.
+            with transaction.atomic():
+                create_customer_advance(
+                    company=self.company,
+                    branch=self.branch,
+                    customer=self.customer,
+                    treasury_account=self.treasury,
+                    amount=Decimal("1000"),
+                    advance_date=self.today,
+                    created_by=self.user,
+                    idempotency_key="adv-race",
+                )
+
         self.assertEqual(CustomerAdvance.objects.filter(company=self.company, idempotency_key="adv-race").count(), 1)
+        self.treasury.refresh_from_db()
+        self.assertEqual(self.treasury.current_balance, balance_after_first)

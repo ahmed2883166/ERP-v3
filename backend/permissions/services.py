@@ -60,7 +60,9 @@ PER_MODULE_ACTIONS = {
     "currency": ["view", "manage"],
     # override: تجاوز ميزانية المشروع في المقاولات عند تفعيل المنع (M-020).
     "budgets": ["view", "manage", "override"],
-    "tax": ["view", "manage"],
+    # vat_reopen_offset: فتح إقرار مقفل مقابل رصيد دائن قرار خطير يغيّر
+    # رقمًا سبق الإقرار عنه، فلا يُمنح مع manage.
+    "tax": ["view", "manage", "vat_reopen_offset"],
     # integrations:view لازم تبقى مزروعة — ليست بوابة الخادم (واجهاته تعلن
     # صلاحيات tax/hr) لكنها بوابة الواجهة: بنود /integrations/* ترجع من
     # /modules/my-menus/ بـmodule="integrations"، والواجهة تفحص
@@ -267,6 +269,10 @@ DEFAULT_ROLE_PERMISSIONS["finance_manager"] = [
     # view_cost ليست إجراء "view" فتُضاف صراحةً: المدير المالي يرى التكاليف والقيم.
     ("retail", "view_cost"),
     ("reports", "view_payroll"),
+    # فتح إقرار قيمة مضافة مقفل مقابل رصيد دائن: قرار محاسب أول/مدير مالي،
+    # لا يُمنح للمحاسب المبذور (قرار المالك ٢٠/١٢) — المحاسب ياخده بمنح فردي
+    # حين تحتاجه شركته. فهو الوحيد غير «view» في هذا الدور، وذاك مقصود.
+    ("tax", "vat_reopen_offset"),
 ]
 
 # أكواد الأدوار القديمة التي تقابلها خريطة احتياطي في _legacy_permissions:

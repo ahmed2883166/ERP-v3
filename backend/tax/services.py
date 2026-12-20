@@ -1682,6 +1682,11 @@ def reverse_vat_settlement(vat_return: VatReturn, *, user=None) -> VatReturn:
 
     locked = _lock_vat_return(vat_return)
     if locked.settlement_entry_id is None:
+        if locked.status == VatReturn.Status.OFFSET:
+            raise ValueError(
+                "هذا الإقرار مقفل مقابل رصيد دائن — لا تسوية نقدية تُعكس. "
+                "لفتحه استخدم «فتح إقرار مقفل» (reopen) بسبب مكتوب."
+            )
         raise ValueError("الإقرار غير مسوَّى — لا تسوية تُعكس.")
     if locked.settlement_entry.status != JournalEntry.Status.POSTED:
         raise ValueError("قيد التسوية معكوس بالفعل.")
@@ -1718,6 +1723,11 @@ def reverse_vat_settlement(vat_return: VatReturn, *, user=None) -> VatReturn:
         details={"settlement_reversal": str(locked.settlement_entry_id), "treasury_transaction": txn.pk},
     )
     return locked
+
+
+# ملاحظة دفعة المقاصة: بها يُتعرَّف على دفعة المقاصة عند فتح الإقرار،
+# فلا تُلغى أي دفعة أخرى (نقدية أو جزئية) بالخطأ.
+OFFSET_PAYMENT_NOTE = "مقاصة مقابل رصيد دائن"
 
 
 @transaction.atomic
@@ -1769,7 +1779,7 @@ def settle_vat_return_by_offset(vat_return: VatReturn, *, reason, user=None) -> 
         treasury_account=None,
         treasury_transaction=None,
         created_by=user,
-        note="مقاصة مقابل رصيد دائن",
+        note=OFFSET_PAYMENT_NOTE,
     )
     vat_return.status = VatReturn.Status.OFFSET
     vat_return.offset_reason = reason
@@ -1793,6 +1803,87 @@ def settle_vat_return_by_offset(vat_return: VatReturn, *, reason, user=None) -> 
     )
     _sync_vat_return(passed, vat_return)
     return vat_return
+
+
+@transaction.atomic
+def reopen_vat_return_by_offset(vat_return: VatReturn, *, reason, user=None) -> VatReturn:
+    """فتح إقرار أُقفل مقابل رصيد دائن (OFFSET) — إلغاء قرار لا عكس قيد.
+
+    المقاصة ليست سدادًا نقديًا: لا قيد ولا حركة خزينة ولا أثر في 2100،
+    والأثر الوحيد المسجَّل قرار إداري (الحالة + السبب + من قرره + وقت).
+    فالتراجع عنها **إلغاء ذلك القرار** وإعادة الإقرار إلى حالته المشتقة
+    من الدفعات الحيّة — بلا قيد عكسي ولا أثر في الدفتر، تمامًا كما لم
+    يُرحَّل قيد عند الإقفال.
+
+    لا يُفتح إقرار OFFSET إن كان بعده إقرار مقدَّم أو مسدَّد: أرقام
+    اللاحق صدرت على أساس الإقفال، ففتح السابق يغيّر ما أُعلن عنه.
+    """
+    reason = str(reason or "").strip()
+    passed = vat_return
+    locked = _lock_vat_return(vat_return)
+    if locked.status != VatReturn.Status.OFFSET:
+        raise ValueError("هذا الإقرار ليس مقفلًا مقابل رصيد دائن — لا شيء يُفتح.")
+    if not reason:
+        raise ValueError("فتح إقرار مقفل يحتاج سببًا مكتوبًا يُسجَّل في سجل التدقيق.")
+    later = VatReturn.objects.filter(
+        company=locked.company,
+        period_start__gt=locked.period_end,
+        status__in=(VatReturn.Status.SUBMITTED, VatReturn.Status.SETTLED),
+    ).exists()
+    if later:
+        raise ValueError("لا يُفتح إقرار سُوّي بعده إقرار مقدَّم — افتح اللاحق أولًا أو ابدأ من آخر فترة مقدَّمة.")
+    from accounting.services import period_open_for
+
+    if not period_open_for(locked.company, locked.period_end):
+        raise ValueError("السنة المالية مقفولة — لا يُعدَّل إقرار داخلها.")
+    before = {
+        "status": locked.status,
+        "net_payable": str(locked.net_payable),
+        "balance": str(vat_account_balance(locked.company)),
+    }
+    # الدفعة التي أنشأتها المقاصة تُلغى (لا تُحذف) — نفس عرف cancel_vat_payment.
+    cancelled = 0
+    for payment in VatReturnPayment.objects.select_for_update().filter(
+        vat_return=locked,
+        treasury_transaction__isnull=True,
+        note=OFFSET_PAYMENT_NOTE,
+        cancelled_at__isnull=True,
+    ):
+        payment.cancelled_at = timezone.now()
+        payment.cancelled_by = user
+        payment.cancel_reason = "فتح إقرار مقفل مقابل رصيد دائن"
+        payment.save(update_fields=["cancelled_at", "cancelled_by", "cancel_reason"])
+        cancelled += 1
+    locked.offset_reason = ""
+    locked.offset_settled_at = None
+    locked.offset_settled_by = None
+    # SUBMITTED صراحةً أولًا: `_refresh_vat_payment_state` لا ترجع من OFFSET
+    # بمساراتها العادية (للإقفال مسار صريح)، فنضبط الحالة قبل الاشتقاق.
+    locked.status = VatReturn.Status.SUBMITTED
+    locked.save(update_fields=["status", "offset_reason", "offset_settled_at", "offset_settled_by"])
+    _refresh_vat_payment_state(locked, user)
+    locked.refresh_from_db()
+    log_action(
+        user=user,
+        company=locked.company,
+        action="reopen",
+        resource_type="vat_return",
+        object_id=locked.pk,
+        label=locked.period_key,
+        details={
+            "event": "vat_return_offset_reopened",
+            "reason": reason,
+            "before": before,
+            "after": {
+                "status": locked.status,
+                "balance": str(vat_account_balance(locked.company)),
+                "paid": str(vat_return_paid_amount(locked)),
+            },
+            "cancelled_payments": cancelled,
+        },
+    )
+    _sync_vat_return(passed, locked)
+    return locked
 
 
 def wht_account_balance(company):

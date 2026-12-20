@@ -4708,9 +4708,41 @@ def _ratio_components(company, date_from, date_to, branch=None):
             return closing[key]
         return ((opening[key] + closing[key]) / 2).quantize(CENT, rounding=ROUND_HALF_UP)
 
+    # مصروف الفائدة: بحث بالاسم لأن دليل الحسابات لا يحمل دورًا للفائدة،
+    # والربط الصريح يحتاج شاشة إعداد لا يستخدمها العميل فتظل النسبة
+    # «غير محسوبة» للأبد. المطابقة معلنة في مخرج التقرير ليراها المحاسب.
+    from accounting.models import ChartOfAccount as _InterestCoA, JournalLine as _InterestLine
+
+    interest_accounts = [
+        account
+        for account in _InterestCoA.objects.filter(company=company, kind="expense").order_by("code")
+        if any(word in account.name_ar for word in ("فائدة", "فوائد", "interest"))
+        and not any(word in account.name_ar for word in ("دخل", "استثمار", "عائد"))
+    ]
+    interest_expense = ZERO
+    interest_rows = []
+    if interest_accounts:
+        branch_scope = Q(entry__branch=branch) | Q(entry__branch__isnull=True) if branch is not None else Q()
+        for account in interest_accounts:
+            agg = _InterestLine.objects.filter(
+                branch_scope,
+                entry__company=company,
+                entry__status__in=(JournalEntry.Status.POSTED, JournalEntry.Status.REVERSED),
+                entry__entry_date__gte=date_from,
+                entry__entry_date__lte=date_to,
+                account=account,
+            ).aggregate(debit=Sum("debit"), credit=Sum("credit"))
+            amount = (agg["debit"] or ZERO) - (agg["credit"] or ZERO)
+            if amount == ZERO:
+                continue
+            interest_expense += amount
+            interest_rows.append({"code": account.code, "name": account.name_ar, "amount": str(_money(amount))})
+
     return {
         "closing": closing,
         "opening": opening,
+        "interest_expense": interest_expense,
+        "interest_accounts": interest_rows,
         # طول الفترة نفسها: نسبة الأيام تُحسب على أيام فترتها، لا على أيام
         # فترة المقارنة. فبراير ٢٩ يومًا مقابل ٢٨ كان يستخدم ٢٩ للاتنين.
         "days": Decimal((date_to - date_from).days + 1),
@@ -4739,6 +4771,8 @@ RATIO_UNITS = {
     "current_ratio": ("times", "مضاعف (×)"),
     "quick_ratio": ("times", "مضاعف (×)"),
     "debt_to_equity": ("times", "مضاعف (×)"),
+    "asset_turnover": ("times", "مضاعف (×)"),
+    "interest_coverage": ("times", "مضاعف (×)"),
     "receivables_days": ("days", "أيام"),
     "inventory_days": ("days", "أيام"),
     "payables_days": ("days", "أيام"),
@@ -4853,6 +4887,22 @@ def financial_ratios(company, date_from, date_to, compare_year, branch=None):
             False,
         ),
         (
+            "interest_coverage",
+            "تغطية الفائدة",
+            "مديونية",
+            "EBIT ÷ مصروف الفائدة — EBIT هنا = صافي الربح + مصروف الفائدة",
+            lambda c: _div(c["net_income"] + c["interest_expense"], c["interest_expense"]),
+            False,
+        ),
+        (
+            "asset_turnover",
+            "معدل دوران الأصول",
+            "كفاءة التشغيل",
+            "الإيرادات ÷ متوسط إجمالي الأصول",
+            lambda c: _div(c["revenue"], c["average"]["total_assets"]),
+            True,
+        ),
+        (
             "receivables_days",
             "أيام التحصيل",
             "كفاءة",
@@ -4901,10 +4951,24 @@ def financial_ratios(company, date_from, date_to, compare_year, branch=None):
                 # الوحدة صريحة لكل مفتاح — الواجهة تعرض على أساسها.
                 "unit": RATIO_UNITS[key][0],
                 "unit_ar": RATIO_UNITS[key][1],
-                "value": _ratio_str(value),
+                "value": (
+                    _money(value) if RATIO_UNITS[key][0] == "money" and value is not None else _ratio_str(value)
+                ),
                 # سبب الفراغ: لا تُعرض نسبة على أساس أو مقام غير موجب.
-                "note_ar": None if value is not None else "لا تُحسب: الأساس أو المقام صفر أو سالب.",
-                "prior_value": _ratio_str(prior_value),
+                "note_ar": (
+                    None
+                    if value is not None
+                    else (
+                        "لا تُحسب: لا مصروف فائدة معروف."
+                        if key == "interest_coverage" and not cur["interest_accounts"]
+                        else "لا تُحسب: الأساس أو المقام صفر أو سالب."
+                    )
+                ),
+                "prior_value": (
+                    _money(prior_value)
+                    if RATIO_UNITS[key][0] == "money" and prior_value is not None
+                    else _ratio_str(prior_value)
+                ),
                 "change": change,
                 "basis_ar": _basis_ar(cur, uses_average),
                 "prior_basis_ar": _basis_ar(pri, uses_average),
@@ -4945,6 +5009,17 @@ def financial_ratios(company, date_from, date_to, compare_year, branch=None):
             "prior_note_ar": None if pri["averaging_used"] else NO_OPENING_NOTE_AR,
             "prior_components": _averaging_components(pri),
         },
+        # رأس المال العامل مبلغ لا نسبة: مكانه حقل مستقل، لا قائمة النسب.
+        "working_capital": {
+            "value": _money(cur["closing"]["current_assets"] - cur["closing"]["current_liabilities"]),
+            "prior_value": _money(pri["closing"]["current_assets"] - pri["closing"]["current_liabilities"]),
+            "unit": "money",
+        },
+        "interest_expense_accounts": cur["interest_accounts"],
+        "interest_expense_definition_ar": (
+            "مصروف الفائدة = مجموع حركة حسابات المصروفات التي اسمها فيه فائدة/فوائد/interest "
+            "(بلا دخل/استثمار/عائد). EBIT = صافي الربح + مصروف الفائدة."
+        ),
         "ratios": ratios,
     }
 

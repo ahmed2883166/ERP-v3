@@ -120,6 +120,7 @@ from .services import (
     record_production,
     reject_insurance_claim,
     record_revaluation,
+    register_reconciliation,
     register_report,
     replace_component,
     reverse_disposal,
@@ -817,7 +818,11 @@ class AssetDisposalViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
     def reverse(self, request, pk=None):
         """عكس الاستبعاد بقيد عكسي وإعادة حالة الأصل/المكوّن."""
         disposal = reverse_disposal(
-            self.get_object(), user=request.user, branch=write_branch_from_request(self.request), entry_date=request.data.get("entry_date") or None)
+            self.get_object(),
+            user=request.user,
+            branch=write_branch_from_request(self.request),
+            entry_date=request.data.get("entry_date") or None,
+        )
         return Response(AssetDisposalSerializer(disposal).data)
 
 
@@ -1084,6 +1089,22 @@ class RegisterReportView(APIView):
         branch = branch_read_scope(request)
         payload = register_report(company, branch=branch)
         exported = export_response(request, payload, "asset-register", company=company, branch=branch)
+        return exported if exported is not None else Response(payload)
+
+
+class RegisterReconciliationView(APIView):
+    """مطابقة سجل الأصول بأرصدة حسابات الفئات في الأستاذ (بند ٢٢٤)."""
+
+    permission_classes = [ModulePermission]
+    required_permission = ("assets", "view")
+
+    def get(self, request):
+        company = getattr(request.user, "company", None)
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        branch = branch_read_scope(request)
+        payload = register_reconciliation(company, branch=branch)
+        exported = export_response(request, payload, "asset-register-reconciliation", company=company, branch=branch)
         return exported if exported is not None else Response(payload)
 
 
@@ -1384,7 +1405,11 @@ class AssetInsuranceClaimViewSet(
     @action(detail=True, methods=["post"], url_path="reverse-approval")
     def reverse_approval(self, request, pk=None):
         claim = reverse_insurance_approval(
-            self.get_object(), user=request.user, branch=write_branch_from_request(request), entry_date=request.data.get("entry_date") or None)
+            self.get_object(),
+            user=request.user,
+            branch=write_branch_from_request(request),
+            entry_date=request.data.get("entry_date") or None,
+        )
         return Response(AssetInsuranceClaimSerializer(claim).data)
 
     @_service_error
@@ -1396,7 +1421,12 @@ class AssetInsuranceClaimViewSet(
         collection = claim.collections.filter(pk=serializer.validated_data["collection"]).first()
         if collection is None:
             return Response({"detail": "التحصيل غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
-        reverse_insurance_collection(collection, user=request.user, branch=write_branch_from_request(request), entry_date=request.data.get("entry_date") or None)
+        reverse_insurance_collection(
+            collection,
+            user=request.user,
+            branch=write_branch_from_request(request),
+            entry_date=request.data.get("entry_date") or None,
+        )
         claim = self.get_queryset().get(pk=pk)
         return Response(AssetInsuranceClaimSerializer(claim).data)
 

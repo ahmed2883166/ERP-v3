@@ -107,9 +107,6 @@ class TreasuryTransactionSerializer(CompanyScopedRelatedFieldsMixin, serializers
             "counterpart_name",
             "cost_center",
             "journal_entry",
-            "insurance_authority",
-            "insurance_period",
-            "insurance_unallocated",
             "created_at",
         ]
         read_only_fields = ["company", "journal_entry", "created_at"]
@@ -214,10 +211,6 @@ class TreasuryTransactionCreateSerializer(CompanyScopedRelatedFieldsMixin, seria
     )
     # تأكيد صريح لاعتبار القبض إيرادًا؛ الواجهة ترسله من نافذة التأكيد فقط.
     confirm_revenue_counterpart = serializers.BooleanField(required=False, default=False)
-    # سداد تأمينات الموظفين للجهة: الجهة والشهر على الحركة نفسها (إلزاميان
-    # حين يكون الحساب المقابل ٢٢١٠ — الحراسة في الخدمة هي من يفحص ذلك).
-    insurance_authority = serializers.CharField(required=False, allow_blank=True, default="", max_length=160)
-    insurance_period = serializers.CharField(required=False, allow_blank=True, default="", max_length=7)
 
     def validate(self, attrs):
         # حركة يدوية على خزينة بعملة أجنبية بلا مبلغ أجنبي: القيد بالأساسي

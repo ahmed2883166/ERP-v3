@@ -130,6 +130,7 @@ export default function CostReportPage() {
                   {moneyRow("المحصَّل", r.collected)}
                   {moneyRow("المستحق المتبقي", r.outstanding, true)}
                   {moneyRow("تكلفة المواد (صرفيات مرحّلة)", r.materials_cost)}
+                  {moneyRow("إتلاف/فاقد مواد", r.material_losses_cost)}
                   {moneyRow("المصروفات المباشرة", r.direct_expenses)}
                   {moneyRow("تكلفة مقاولي الباطن (نقدي + محجوز)", r.subcontractor_cost)}
                   {moneyRow("إجمالي التكلفة", r.total_cost, true)}

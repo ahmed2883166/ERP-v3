@@ -1612,7 +1612,13 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
     invoice_adjustments = []
     invoice_adjustments_total = Decimal("0")
     for invoice in adjustment_invoices.distinct().prefetch_related("adjustments").order_by("invoice_date", "id"):
-        net = sum((adjustment.signed_amount for adjustment in invoice.adjustments.all()), Decimal("0"))
+        # البنود بعملة الفاتورة (SalesInvoiceAdjustment.amount)، والتقرير
+        # بالعملة الأساسية: جمعها خامًا كان يُدخل بند 100 دولار كأنه 100
+        # جنيه. التحويل بسعر ترحيل الفاتورة نفسها، صفًا بصف كما في الإيراد.
+        net = sum(
+            (_service_report_company_amount(invoice, adjustment.signed_amount) for adjustment in invoice.adjustments.all()),
+            Decimal("0"),
+        )
         if net == 0:
             continue
         invoice_adjustments_total += net

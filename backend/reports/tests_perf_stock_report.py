@@ -80,7 +80,9 @@ class StockReportBatchTests(TestCase):
 
     def test_stock_report_runs_in_a_handful_of_queries(self):
         # قبل الإصلاح: استعلامان لكل صف (٢٤٠١ استعلامًا على ١٢٠٠ صنف).
-        with self.assertNumQueries(2):
+        # الاستعلام الثالث: فترات التكلفة المعيارية المؤرخة لكل الأصناف
+        # باستعلام واحد مجمّع (بند ٢٠٦) — لا استعلام لكل صنف معياري.
+        with self.assertNumQueries(3):
             report = stock_report(self.company)
         self.assertEqual(len(report["rows"]), Stock.objects.filter(company=self.company).count())
 

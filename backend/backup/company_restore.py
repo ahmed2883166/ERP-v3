@@ -22,6 +22,7 @@ import os
 import tempfile
 import time
 import zipfile
+from contextlib import contextmanager
 from hashlib import sha256
 from pathlib import Path
 
@@ -342,9 +343,7 @@ def _safety_export(company, *, password):
     manifest = export_company(company, out_path, password=password)
     packaged = out_path.parent / (manifest.get("container") or {}).get("file", out_path.name)
     if not packaged.is_file() or packaged.stat().st_size == 0:
-        raise CompanyBackupError(
-            f"تعذّر أخذ نسخة أمان من الشركة «{company.name}» قبل الاستبدال — لم يُغيَّر شيء."
-        )
+        raise CompanyBackupError(f"تعذّر أخذ نسخة أمان من الشركة «{company.name}» قبل الاستبدال — لم يُغيَّر شيء.")
     return {"path": str(packaged), "sha256": (manifest.get("container") or {}).get("sha256", "")}
 
 
@@ -461,29 +460,32 @@ def restore_company(
     وكلاهما يحدث بصمت لو لم تُسجّل البصمة.
     """
     fingerprint = package_fingerprint(path)
-    # الفحص قبل فك التشفير: حزمة غيغابايت لا تُفك لملف مؤقت كي نرفضها بعده.
-    if not dry_run:
-        _reject_repeat(fingerprint, allow_repeat)
-    plain_path, temporary = open_encrypted(path, password)
-    package = BackupPackage(plain_path)
-    try:
-        return _restore(
-            package,
-            target=target,
-            replace=replace,
-            confirm=confirm,
-            force_posted=force_posted,
-            actor=actor,
-            dry_run=dry_run,
-            fingerprint=fingerprint,
-            filename=Path(path).name,
-            allow_repeat=allow_repeat,
-            safety_password=safety_password or password,
-        )
-    finally:
-        package.close()
-        if temporary is not None:
-            Path(temporary).unlink(missing_ok=True)
+    # القفل على البصمة يغطي **كل** المسار: الفحص، فك التشفير، والكتابة.
+    # حصره في الفحص وحده كان يترك نافذة: الثاني يعدّي الفحص قبل أن يسجّل
+    # الأول سطره، فينشئان شركتين من نفس الحزمة.
+    with _fingerprint_lock(fingerprint):
+        if not dry_run:
+            _reject_repeat(fingerprint, allow_repeat)
+        plain_path, temporary = open_encrypted(path, password)
+        package = BackupPackage(plain_path)
+        try:
+            return _restore(
+                package,
+                target=target,
+                replace=replace,
+                confirm=confirm,
+                force_posted=force_posted,
+                actor=actor,
+                dry_run=dry_run,
+                fingerprint=fingerprint,
+                filename=Path(path).name,
+                allow_repeat=allow_repeat,
+                safety_password=safety_password or password,
+            )
+        finally:
+            package.close()
+            if temporary is not None:
+                Path(temporary).unlink(missing_ok=True)
 
 
 def package_fingerprint(path):
@@ -494,6 +496,37 @@ def package_fingerprint(path):
         return sha256_file(path)
     except OSError as exc:
         raise CompanyBackupError(f"تعذّر قراءة ملف النسخة: {exc}") from exc
+
+
+@contextmanager
+def _fingerprint_lock(fingerprint):
+    """قفل استشاري (حاجز) على بصمة الحزمة — بند مراجعة الاستعادة المتزامنة.
+
+    `_reject_repeat` بيفحص وجود سجل سابق **قبل** المعاملة، ومفيش قيد فريد
+    على البصمة (`--allow-repeat` استرجاع مشروع لنفس الملف، فالقيد الفريد
+    كان هيرفضه). طلبان متزامنان لنفس الحزمة كانا يعدّان الفحص معًا
+    فينشئان شركتين وبيانات مكررة. القفل بيسلّسلهما: الثاني **ينتظر**،
+    وبعدها يلاقي سجل الأول فيرفض برسالة التكرار (أو يعدّي لو
+    `--allow-repeat`). القفل على قاعدة الصيانة مثل بقية أقفال المشروع.
+    """
+    from .services import _maintenance_conn
+
+    key = f"erp-v3-company-restore:{fingerprint}"
+    conn = _maintenance_conn()
+    try:
+        conn.execute("SELECT pg_advisory_lock(hashtext(%s))", (key,))
+        try:
+            yield
+        finally:
+            try:
+                conn.execute("SELECT pg_advisory_unlock(hashtext(%s))", (key,))
+            except Exception:  # noqa: BLE001 — إغلاق الاتصال يحرر قفل الجلسة
+                pass
+    finally:
+        try:
+            conn.close()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def previous_restore(fingerprint):
@@ -638,11 +671,7 @@ def _restore(
             # المستخدمون المسترجعون بكلمة مرور معطّلة عمدًا؛ المالك يحتاج
             # أسماءهم ليضبط لهم كلمات مرور بدل شكاوى «مش قادر أدخل» (بند ١١١).
             disabled = sorted(
-                {
-                    str(row.get("username") or "")
-                    for row in (package.rows.get(USER_LABEL) or [])
-                    if row.get("username")
-                }
+                {str(row.get("username") or "") for row in (package.rows.get(USER_LABEL) or []) if row.get("username")}
             )
             report["users_disabled"] = disabled
             if fingerprint:

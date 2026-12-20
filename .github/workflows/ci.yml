@@ -40,8 +40,13 @@ on:
 # PR ⇒ مجموعته المعتادة `ci-<ref>` والإلغاء مفعّل: الدفع الجديد يلغي رن الـPR
 # السابق (سلوك صحيح ومطلوب).
 concurrency:
-  group: ${{ github.ref == 'refs/heads/main' && 'ci-main' || format('ci-{0}', github.ref) }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: ci-${{ github.ref }}
+  # `false` حرفيًا لا تعبير: أي تعبير في هذا الموضع غير موثوق عندنا — جرّبنا
+  # `github.event_name` ثم `github.ref`، والاثنان رجّعا قيمة غلط فقتلا الرن
+  # الشغّال (٦٢ رن main ملغى قبل الإصلاح الأول، و٧ بعده). الرن الجديد ينتظر
+  # في الطابور بدل أن يقتل الشغّال؛ GitHub يحتفظ بمعلّق واحد لكل مجموعة
+  # فالمعلّق الأقدم يُسقط تلقائيًا. الثمن المقبول: رن الـPR لا يلغي سابقه.
+  cancel-in-progress: false
 
 env:
   DEBUG: "true"

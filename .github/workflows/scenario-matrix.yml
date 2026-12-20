@@ -14,8 +14,9 @@ on:
 
 # نفس قاعدة ci.yml: main لا يُلغى وهو شغّال، وفرع محدد يجوز إلغاء رنّه.
 concurrency:
-  group: ${{ github.ref == 'refs/heads/main' && 'scenario-matrix-main' || format('scenario-matrix-{0}', github.ref) }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: scenario-matrix-${{ github.ref }}
+  # نفس قاعدة ci.yml: `false` حرفيًا — لا تعبيرات في هذا الموضع.
+  cancel-in-progress: false
 
 env:
   DEBUG: "true"

@@ -67,6 +67,15 @@ def _build_row(code, name, kind, budget, actual, has_budget):
     }
 
 
+def _unbranched_totals(rows):
+    """إجمالي «بلا فرع» لكل قسم: مجموع الفروع + هذا = إجمالي الشركة."""
+    buckets = {section: Decimal("0.00") for section in SECTIONS}
+    for row in rows:
+        section = row["section"]
+        buckets[section] = buckets.get(section, Decimal("0.00")) + Decimal(row.get("unbranched") or "0.00")
+    return {section: {"actual": str(_to_cents(value))} for section, value in buckets.items()}
+
+
 def _totals():
     return {section: {"budgeted": Decimal("0.00"), "actual": Decimal("0.00")} for section in SECTIONS}
 
@@ -117,12 +126,20 @@ def budget_vs_actual(company, fiscal_year, up_to_month=None, branch=None) -> dic
     )
     actual_qs = effective_journal_lines(company)
     if branch is not None:
-        # الفعلي بنطاق فرع المستخدم: الموازنة نفسها على مستوى الشركة (بلا
-        # فرع)، لكن نفقات/إيرادات الفروع الأخرى ليست من حقه في التقرير.
-        from django.db.models import Q
+        # الفعلي بنطاق فرع المستخدم: **فرع السطر** إن وُجد وإلا فرع القيد
+        # (نفس `branch_line_q` التي تستخدمها التقارير كلها). الفلتر القديم
+        # كان على `entry__branch` وحده، فسطر مصروف فرعه ب داخل قيد فرعه أ
+        # كان يسقط من فعلي ب.
+        from accounting.services import branch_line_q
 
-        actual_qs = actual_qs.filter(Q(entry__branch=branch) | Q(entry__branch__isnull=True))
+        actual_qs = actual_qs.filter(branch_line_q(branch))
     period_qs = actual_qs.filter(entry__entry_date__gte=fiscal_year.start_date, entry__entry_date__lte=end)
+    # ما ليس على أي فرع (لا فرع سطر ولا فرع قيد): لا يدخل فعلي فرع معيّن —
+    # وإلا تكرر في كل فرع عند الجمع — لكنه يظهر في سطر «بلا فرع» على نطاق
+    # الشركة، فتبقى الهوية: مجموع الفروع + بلا فرع = إجمالي الشركة.
+    unbranched_qs = None
+    if branch is None:
+        unbranched_qs = period_qs.filter(branch__isnull=True, entry__branch__isnull=True)
     actual_rows = {
         row["account__code"]: row
         for row in (
@@ -146,6 +163,23 @@ def budget_vs_actual(company, fiscal_year, up_to_month=None, branch=None) -> dic
             .annotate(debit=Sum("debit"), credit=Sum("credit"))
         )
     }
+    unbranched_rows = {}
+    if unbranched_qs is not None:
+        unbranched_rows = {
+            row["account__code"]: row
+            for row in (
+                unbranched_qs.exclude(entry__source_type="closing")
+                .values("account__code", "account__name_ar", "account__kind")
+                .annotate(debit=Sum("debit"), credit=Sum("credit"))
+            )
+        }
+
+    def _unbranched_of(code, kind):
+        """صافي ما ليس على أي فرع للحساب — صفر حين لا يوجد."""
+        row = unbranched_rows.get(code)
+        if not row:
+            return Decimal("0.00")
+        return _natural_net(row["account__kind"], row["debit"], row["credit"])
 
     rows = []
     totals = _totals()
@@ -160,7 +194,9 @@ def budget_vs_actual(company, fiscal_year, up_to_month=None, branch=None) -> dic
             if actual_row
             else Decimal("0.00")
         )
-        rows.append(_build_row(code, row["account__name_ar"], row["account__kind"], budget, actual, True))
+        built = _build_row(code, row["account__name_ar"], row["account__kind"], budget, actual, True)
+        built["unbranched"] = str(_unbranched_of(code, row["account__kind"]))
+        rows.append(built)
 
     # حسابات مصروف/إيراد لها حركة فعلية بلا سطر موازنة: تظهر بمخطط صفر
     # (has_budget = False) حتى لا يخفّض إجمالي الفعلي نفقات أو إيرادات
@@ -175,7 +211,9 @@ def budget_vs_actual(company, fiscal_year, up_to_month=None, branch=None) -> dic
         actual = _natural_net(row["account__kind"], row["debit"], row["credit"])
         if actual == 0:
             continue
-        rows.append(_build_row(code, row["account__name_ar"], row["account__kind"], Decimal("0.00"), actual, False))
+        built = _build_row(code, row["account__name_ar"], row["account__kind"], Decimal("0.00"), actual, False)
+        built["unbranched"] = str(_unbranched_of(code, row["account__kind"]))
+        rows.append(built)
 
     rows.sort(key=lambda r: r["account_code"])
     for row in rows:
@@ -220,6 +258,11 @@ def budget_vs_actual(company, fiscal_year, up_to_month=None, branch=None) -> dic
             "دون مقارنة موازنة، لأن مقارنتها بموازنة الشركة كلها مضللة."
             if not comparable
             else ""
+        ),
+        "unbranched_totals": _unbranched_totals(rows),
+        "unbranched_note_ar": (
+            "سطر «بلا فرع / على مستوى الشركة»: قيود ليست على أي فرع — لا تدخل فعلي فرع معيّن "
+            "(وإلا تكررت عند الجمع)، ومجموع الفروع + بلا فرع = إجمالي الشركة."
         ),
         "rows": rows,
         "totals": totals,

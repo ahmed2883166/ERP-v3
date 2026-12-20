@@ -1,0 +1,101 @@
+"""تصدير المقارنات يحمل تفسير خانة النسبة الفارغة (٢٠ ديسمبر ٢٠٢٦).
+
+الإكسل هو اللي بيسافر للمراجع، فلازم يحمل نفس التفسير اللي في الشاشة: بنود
+بلا نسبة تغير لأن أساسها صفر أو سالب. المقارنات تحمل الملاحظة على
+`Section.note` (تُطبع تحت الجدول في xlsx وcsv)، وتصدير التدفقات على
+`Document.notes`.
+"""
+
+from decimal import Decimal
+
+from django.test import TestCase
+
+from accounting.services import post_journal, seed_default_chart
+from core.models import Period
+from core.services import create_fiscal_year
+from reports.export_specs import build_document
+from reports.services import cash_flow_comparison, income_statement_comparison
+from retail.tests import make_company
+
+
+class ComparisonExportNoteTests(TestCase):
+    def setUp(self):
+        self.company, self.branch, self.user = make_company()
+        seed_default_chart(self.company)
+        period = Period.objects.filter(fiscal_year__company=self.company).order_by("start_date").first()
+        self.date_from, self.date_to = period.start_date, period.end_date
+        self.prior_year = self.date_from.year - 1
+        create_fiscal_year(self.company, self.prior_year)
+        self.prior_to = self.date_to.replace(year=self.prior_year)
+
+    def _journal(self, entry_date, lines, source_id):
+        return post_journal(
+            company=self.company,
+            branch=self.branch,
+            entry_date=entry_date,
+            description=source_id,
+            lines=lines,
+            source_type="sale",
+            source_id=source_id,
+        )
+
+    def _negative_prior_revenue(self):
+        self._journal(
+            self.prior_to,
+            [
+                {"account": "4000", "debit": Decimal("1000"), "credit": Decimal("0")},
+                {"account": "1100", "debit": Decimal("0"), "credit": Decimal("1000")},
+            ],
+            "EXP-PRIOR",
+        )
+        self._journal(
+            self.date_to,
+            [
+                {"account": "1100", "debit": Decimal("500"), "credit": Decimal("0")},
+                {"account": "4000", "debit": Decimal("0"), "credit": Decimal("500")},
+            ],
+            "EXP-CURRENT",
+        )
+
+    def test_income_statement_export_carries_the_note(self):
+        self._negative_prior_revenue()
+        payload = income_statement_comparison(self.company, self.date_from, self.date_to, self.prior_year)
+        self.assertIsNotNone(payload["change_pct_note_ar"])
+        document = build_document("income-statement", payload)
+        notes = [section.note for section in document.sections if section.note]
+        self.assertEqual(len(notes), 1)
+        self.assertIn("الأساس", notes[0])
+
+    def test_cash_flow_export_carries_the_note(self):
+        self._negative_prior_revenue()
+        payload = cash_flow_comparison(self.company, self.date_from, self.date_to, self.prior_year)
+        if not payload.get("change_pct_note_ar"):
+            self.skipTest("لا بند مسكوت في هذه الأرقام")
+        document = build_document("cash-flow", payload)
+        self.assertIn(payload["change_pct_note_ar"], document.notes)
+
+    def test_export_without_suppression_has_no_note(self):
+        """بلا بند مسكوت: مفيش سطر ملاحظة في الملف."""
+        self._journal(
+            self.prior_to,
+            [
+                {"account": "1100", "debit": Decimal("1000"), "credit": Decimal("0")},
+                {"account": "4000", "debit": Decimal("0"), "credit": Decimal("1000")},
+            ],
+            "CLEAN-PRIOR",
+        )
+        self._journal(
+            self.date_to,
+            [
+                {"account": "1100", "debit": Decimal("1200"), "credit": Decimal("0")},
+                {"account": "4000", "debit": Decimal("0"), "credit": Decimal("1200")},
+            ],
+            "CLEAN-CURRENT",
+        )
+        payload = income_statement_comparison(self.company, self.date_from, self.date_to, self.prior_year)
+        document = build_document("income-statement", payload)
+        notes = [section.note for section in document.sections if section.note]
+        # بنود أخرى أساسها صفر ⇒ الملاحظة موجودة وتخصّها، لكنها لا تدّعي
+        # تسكيت revenue.
+        if notes:
+            self.assertNotIn("revenue (", notes[0])

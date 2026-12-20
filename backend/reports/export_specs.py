@@ -123,6 +123,10 @@ def _comparison_section(payload, labels, title):
             _percent("change_pct", "التغير %"),
         ],
         rows=rows,
+        # تفسير خانة النسبة الفارغة: الأساس صفر أو سالب — الفرق معروض
+        # والنسبة عليه بلا معنى. السطر يظهر تحت الجدول في Excel/CSV أيضًا،
+        # فالملف اللي يسافر للمراجع يحمل نفس التفسير اللي في الشاشة.
+        note=payload.get("change_pct_note_ar") or "",
     )
 
 
@@ -413,7 +417,12 @@ def _cash_flow(payload):
             ],
             rows=rows,
         )
-        return Document(title="قائمة التدفقات النقدية — مقارنة", sections=[table])
+        return Document(
+            title="قائمة التدفقات النقدية — مقارنة",
+            sections=[table],
+            # نفس تفسير خانة النسبة الفارغة في تصدير المقارنة.
+            notes=[payload["change_pct_note_ar"]] if payload.get("change_pct_note_ar") else [],
+        )
     rows = []
     for key, label in _CASH_SECTIONS:
         block = payload.get(key) or {}

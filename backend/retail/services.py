@@ -8552,6 +8552,15 @@ def create_customer_advance(
 
 
 @transaction.atomic
+def _recognized_amount_as_of(advance, day=None) -> Decimal:
+    """إجمالي الاعترافات غير المعكوسة **حتى تاريخ** — لا كل ما أُنشئ."""
+    day = day or clock_today()
+    total = CustomerAdvanceRecognition.objects.filter(
+        advance=advance, reversed=False, recognition_date__lte=day
+    ).aggregate(total=models_Sum("amount"))["total"]
+    return Decimal(str(total or "0")).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
 def recognize_customer_advance(
     advance,
     *,
@@ -8590,6 +8599,14 @@ def recognize_customer_advance(
     recognition_date = recognition_date or clock_today()
     if recognition_date < advance.advance_date:
         raise ValueError("تاريخ الاعتراف بالإيراد لا يسبق تاريخ الدفعة المقدمة.")
+    # بند ٢٢: الاعتراف واقعة استحقاق — تاريخه لا يقع في المستقبل. الاعتراف
+    # بتاريخ لاحق كان يزيد recognized_amount فورًا، فيُحتسب إيراد لم يُكتسب
+    # بعد في متبقي الدفعة وحالتها وتخصيصها.
+    if recognition_date > clock_today():
+        raise ValueError(
+            f"تاريخ الاعتراف ({recognition_date}) في المستقبل — الإيراد لا يُعترف به قبل استحقاقه. "
+            "سجّله بتاريخ الاستحقاق أو قبله."
+        )
     # الاعتراف على فاتورة كان يُثبت إيرادًا بلا ربط محاسبي بالذمة،
     # فيتضاعف الإيراد عند ترحيل الفاتورة وتبقى ذمة العميل رغم سداده
     # (مراجعة 15 ديسمبر). البديل: تخصيص الدفعة على الفاتورة.
@@ -8643,7 +8660,10 @@ def recognize_customer_advance(
         notes=notes,
         created_by=created_by,
     )
-    advance.recognized_amount += amount
+    # المعترف به يُعاد حسابه من الاعترافات **بتاريخها** حتى اليوم، لا بجمع
+    # تراكمي عند الإنشاء: اعتراف قديم بتاريخ مستقبلي (بيانات سابقة للحارس
+    # أعلاه) يبقى خارج المتبقي حتى يحين تاريخه.
+    advance.recognized_amount = _recognized_amount_as_of(advance)
     advance.status = _advance_status(advance)
     advance.save(update_fields=["recognized_amount", "status"])
     if schedule_line is not None:

@@ -647,14 +647,39 @@ def _cumulative_invoice_difference(kind, invoice_id, as_of_date=None):
 
     from .models import FxInvoiceRevaluation
 
+    from accounting.services import EFFECTIVE_STATUSES, entry_active_as_of, journal_reversal_flips
+
     field = "sales_invoice_id" if kind == "SALES" else "purchase_invoice_id"
-    rows = FxInvoiceRevaluation.objects.filter(
-        **{field: invoice_id},
-        status=FxInvoiceRevaluation.Status.POSTED,
-        journal_entry__status=JournalEntry.Status.POSTED,
-    )
+    # بند ١٨١: إعادة تقييم عُكست لاحقًا كانت تسقط من كل التواريخ، فيُمحى
+    # أثر شهرها من تقرير تاريخي يسبق العكس. القاعدة التاريخية: فعّالة حتى
+    # تاريخ عكسها ثم تسقط — نفس قاعدة المرتجعات والإيصالات.
     if as_of_date is not None:
-        rows = rows.filter(as_of_date__lte=as_of_date)
+        candidates = list(
+            FxInvoiceRevaluation.objects.filter(
+                **{field: invoice_id},
+                status=FxInvoiceRevaluation.Status.POSTED,
+                as_of_date__lte=as_of_date,
+            )
+            .filter(Q(journal_entry__isnull=True) | Q(journal_entry__status__in=EFFECTIVE_STATUSES))
+            .select_related("journal_entry")
+        )
+        flips = journal_reversal_flips([row.journal_entry_id for row in candidates])
+        rows = [
+            row
+            for row in candidates
+            if entry_active_as_of(
+                row.journal_entry_id,
+                flips,
+                as_of_date,
+                entry_status=row.journal_entry.status if row.journal_entry_id else None,
+            )
+        ]
+    else:
+        rows = FxInvoiceRevaluation.objects.filter(
+            **{field: invoice_id},
+            status=FxInvoiceRevaluation.Status.POSTED,
+            journal_entry__status=JournalEntry.Status.POSTED,
+        )
     return _to_cents(sum((r.difference for r in rows), Decimal("0")))
 
 

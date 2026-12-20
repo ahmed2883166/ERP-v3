@@ -33,7 +33,6 @@ from accounting.services import (
 )
 from audit.services import log_action
 from core.clock import today as clock_today
-from core.models import FiscalYear
 from core.services import assert_not_self_approval
 from treasury.models import TreasuryAccount, TreasuryTransaction
 from treasury.services import post_treasury_transaction
@@ -483,6 +482,17 @@ def _log_payroll_calculation(cycle, *, actor, previous, totals, net_by_employee)
     )
 
 
+# الدورات التي «تحجز» بندًا ماليًا بمجرد احتسابها (قسط سلفة، رصيد ضريبة
+# مرحّل): الترحيل ليس شرط الحجز، وإلا حمله أكثر من دورة فتضاعف الخصم.
+_CLAIMING_CYCLE_STATUSES = (
+    PayrollCycle.Status.CALCULATED,
+    PayrollCycle.Status.REVIEW,
+    PayrollCycle.Status.APPROVED,
+    PayrollCycle.Status.POSTED,
+    PayrollCycle.Status.PAID,
+)
+
+
 def _installments_deducted_in_posted_cycles(employee_ids, *, exclude_cycle=None):
     """معرّفات أقساط السلف المحجوزة في دورة أخرى (محسوبة أو ما بعدها).
 
@@ -494,13 +504,7 @@ def _installments_deducted_in_posted_cycles(employee_ids, *, exclude_cycle=None)
     lines = PayrollResultLine.objects.filter(
         result__employee_id__in=employee_ids,
         code_snapshot__startswith="LOAN-",
-        result__cycle__status__in=(
-            PayrollCycle.Status.CALCULATED,
-            PayrollCycle.Status.REVIEW,
-            PayrollCycle.Status.APPROVED,
-            PayrollCycle.Status.POSTED,
-            PayrollCycle.Status.PAID,
-        ),
+        result__cycle__status__in=_CLAIMING_CYCLE_STATUSES,
     ).select_related("result__cycle")
     if exclude_cycle is not None:
         lines = lines.exclude(result__cycle=exclude_cycle)
@@ -511,28 +515,18 @@ def _installments_deducted_in_posted_cycles(employee_ids, *, exclude_cycle=None)
     }
 
 
-@transaction.atomic
-def _fiscal_bounds(cycle):
-    """حدود السنة المالية التي تقع فيها نهاية فترة الدورة (وإلا السنة الميلادية)."""
-    fiscal = FiscalYear.objects.filter(
-        company=cycle.company,
-        start_date__lte=cycle.period_end,
-        end_date__gte=cycle.period_end,
-    ).first()
-    if fiscal:
-        return fiscal.start_date, fiscal.end_date
-    return date(cycle.period_end.year, 1, 1), date(cycle.period_end.year, 12, 31)
-
-
 def _prior_bonus_taxable(cycle, employee):
     """مجموع المكافآت الخاضعة للضريبة التي صُرفت لهذا الموظف في دورات مرحّلة
-    سابقة داخل نفس السنة المالية — أساس حساب ضريبة المكافأة تراكميًا.
+    سابقة داخل نفس السنة **الميلادية** — أساس حساب ضريبة المكافأة تراكميًا.
 
     تُقرأ من لقطة سطور النتائج (bonus_line_id) لا من الدورة نفسها، فتبقى
     صحيحة حتى لو تغيّر البند بعد ذلك؛ وتُستثنى الدورة الحالية لأن نتائجها
     تُمسح وتُعاد كتابتها.
     """
-    start, end = _fiscal_bounds(cycle)
+    # النافذة ميلادية كالتسوية السنوية (`annual_tax_adjustment`): نافذة السنة
+    # المالية كانت تجمع مكافأة يناير مع مكافآت السنة المالية السابقة، فتصعد
+    # شريحتها (٥٬٤٠٠ بدل ١٬٩٥٠) ثم تُردّ في التسوية السنوية.
+    start, end = date(cycle.period_end.year, 1, 1), date(cycle.period_end.year, 12, 31)
     snapshots = (
         PayrollResultLine.objects.filter(
             result__employee=employee,
@@ -624,7 +618,15 @@ def preview_payroll_cycle(cycle_id, actor=None):
 
 
 @transaction.atomic
-def annual_tax_adjustment(cycle, employee, current_base, current_tax, tax_config, current_bonus_taxable=None):
+def annual_tax_adjustment(
+    cycle,
+    employee,
+    current_base,
+    current_tax,
+    tax_config,
+    current_bonus_taxable=None,
+    current_bonus_tax=None,
+):
     """فرق التسوية الضريبية السنوية عن السنة **الميلادية** — None لو لا تسوية.
 
     الحساب الشهري يطبّق الشرائح على الوعاء السنوي المكافئ (الشهري × 12)،
@@ -678,8 +680,17 @@ def annual_tax_adjustment(cycle, employee, current_base, current_tax, tax_config
     prior_tax = Decimal("0")
     for line in prior_lines:
         amount = Decimal(str(line.amount or 0))
-        prior_tax += -amount if line.kind_snapshot == "earning" else amount
         snapshot = line.calculation_snapshot or {}
+        carry_year = snapshot.get("carry_origin_year")
+        if (
+            line.code_snapshot == "TAX-SETTLE-CARRY"
+            and carry_year is not None
+            and str(carry_year) != str(cycle.period_end.year)
+        ):
+            # رصيد تسوية سنة سابقة يُخصم في دورة لاحقة: ليس ضريبة مدفوعة عن
+            # هذه السنة، وعدّه مدفوعًا كان يردّه في تسوية ديسمبر التالية.
+            continue
+        prior_tax += -amount if line.kind_snapshot == "earning" else amount
         if line.code_snapshot == "TAX":
             prior_base += Decimal(str(snapshot.get("taxable_base") or 0))
         elif line.code_snapshot.endswith("-BONUS"):
@@ -691,7 +702,10 @@ def annual_tax_adjustment(cycle, employee, current_base, current_tax, tax_config
     annual_base = max(Decimal("0"), prior_base + current_base + current_bonus - exemption)
     annual_base = (annual_base / Decimal("10")).to_integral_value(rounding=ROUND_DOWN) * Decimal("10")
     due = annual_income_tax(annual_base, tax_config)
-    paid = prior_tax + current_tax
+    # ضريبة مكافأة الدورة الحالية (TAX-BONUS) خُصمت فعلًا في هذه الدورة:
+    # إغفالها يجعل المخصوم بلا ضريبة المكافأة والوعاء بها، فتُخصم مرتين
+    # (مكافأة ديسمبر ٦٠٬٠٠٠ على وعاء ٣٠٬٠٠٠: خصم زائد ١٣٬٥٠٠).
+    paid = prior_tax + current_tax + Decimal(str(current_bonus_tax or 0))
     adjustment = money(due - paid)
     return adjustment if adjustment != 0 else None
 
@@ -871,19 +885,26 @@ def calculate_payroll_cycle(cycle_id, actor=None):
     # مرحّل/مصروف لكل موظف فيه carry_forward > 0. التسوية السنوية تُقيَّد
     # بالصافي المتاح، والباقي يفضل رصيدًا على الموظف يُخصم من أول دورة
     # فيها صافي متاح (نفس منطق أقساط السلف).
+    # الحجز من أول دورة تحمل الرصيد لا من الترحيل: دورتان محسوبتان غير
+    # مرحلتين كانتا تخصمان الرصيد نفسه (١٬٠٠٠ تصير ٢٬٠٠٠) — نفس قاعدة
+    # أقساط السلف أعلاه.
     carried_tax_by_employee = {}
     for line in (
         PayrollResultLine.objects.filter(
             result__cycle__company_id=cycle.company_id,
-            result__cycle__status__in=(PayrollCycle.Status.POSTED, PayrollCycle.Status.PAID),
+            result__cycle__status__in=_CLAIMING_CYCLE_STATUSES,
             code_snapshot__in=("TAX-SETTLE", "TAX-SETTLE-CARRY"),
         )
+        .exclude(result__cycle=cycle)
         .select_related("result")
         .order_by("result__cycle__period_end", "id")
     ):
-        carry = Decimal(str((line.calculation_snapshot or {}).get("carry_forward") or 0))
+        snapshot = line.calculation_snapshot or {}
+        carry = Decimal(str(snapshot.get("carry_forward") or 0))
         if carry > 0:
-            carried_tax_by_employee[line.result.employee_id] = carry
+            # سنة أصل الرصيد من التسوية التي أنشأته: تسوية السنة التالية لا
+            # تحسبه ضريبة مدفوعة عنها.
+            carried_tax_by_employee[line.result.employee_id] = (carry, snapshot.get("annual_year"))
         else:
             carried_tax_by_employee.pop(line.result.employee_id, None)
     net_by_employee = {}
@@ -1610,7 +1631,7 @@ def calculate_payroll_cycle(cycle_id, actor=None):
         # HR-6ب: الرصيد المرحّل من التسوية الضريبية يُخصم من أول صافي
         # متاح، والباقي يُرحّل تاني (سلسلة عبر الدورات). سطر صفري للعرض
         # فقط لما مفيش صافي متاح — عشان الرصيد يفضل معروف مش يضيع.
-        carried_tax = carried_tax_by_employee.get(employee.pk, Decimal("0"))
+        carried_tax, carried_tax_origin_year = carried_tax_by_employee.get(employee.pk, (Decimal("0"), None))
         if carried_tax > 0:
             available_for_tax_carry = money(max(Decimal("0.00"), earnings - deductions))
             taken = money(min(carried_tax, available_for_tax_carry))
@@ -1624,7 +1645,11 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                     PayrollComponent.Kind.DEDUCTION,
                     taken,
                     taken <= 0,
-                    {"tax_settlement_carry": True, "carry_forward": str(money(carried_tax - taken))},
+                    {
+                        "tax_settlement_carry": True,
+                        "carry_forward": str(money(carried_tax - taken)),
+                        "carry_origin_year": carried_tax_origin_year,
+                    },
                 )
             )
         result = PayrollResult.objects.create(
@@ -1692,6 +1717,13 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                 settlement_base = taxable_base
                 settlement_tax = Decimal("0")
                 settlement_account_id = None
+            # ضريبة المكافأة المحسوبة في هذه الدورة نفسها (TAX-BONUS) تدخل
+            # المخصوم: الوعاء السنوي يشمل المكافأة، فبلا إضافتها تُخصم
+            # ضريبتها مرتين في ديسمبر.
+            settlement_bonus_tax = next(
+                (Decimal(str(line[4] or 0)) for line in lines if line[1].endswith("-BONUS")),
+                Decimal("0"),
+            )
             adjustment = annual_tax_adjustment(
                 cycle,
                 employee,
@@ -1699,6 +1731,7 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                 settlement_tax,
                 tax_config,
                 cycle_bonus_taxable,
+                settlement_bonus_tax,
             )
             if adjustment is not None:
                 is_deduction = adjustment > 0
@@ -2159,6 +2192,28 @@ def post_payroll_cycle(cycle_id, actor=None):
                             "description": line.name_snapshot,
                         }
                     )
+                elif line.code_snapshot == "SICK-DED" and not line.display_only:
+                    # الجزء غير المدفوع من المرضية ليس التزامًا على أحد: يخفّض
+                    # مصروف المرتب نفسه على حساب سطر BASIC. بلا هذا الفرع كان
+                    # السطر يسقط على مسار الاستقطاع العام فيُطلب له حساب
+                    # مستحقات غير موجود، فيُرفض ترحيل الدورة كلها.
+                    basic_account = _snapshot_account(line, "expense_account_id")
+                    if basic_account is None:
+                        for basic_line in result.lines.all():
+                            if basic_line.code_snapshot == "BASIC":
+                                basic_account = _snapshot_account(basic_line, "expense_account_id")
+                                break
+                    account = basic_account or accounts["expense"]
+                    if line.amount > 0:
+                        lines.append(
+                            {
+                                "account": account,
+                                "debit": Decimal("0"),
+                                "credit": line.amount,
+                                "description": line.name_snapshot,
+                                "cost_center": _center(account),
+                            }
+                        )
                 elif line.kind_snapshot == "deduction" and not line.display_only:
                     if line.code_snapshot.startswith("LOAN-"):
                         installment_id = line.calculation_snapshot.get("installment_id")

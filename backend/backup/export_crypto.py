@@ -35,6 +35,11 @@ MAGIC = b"ADMRAIL-EXP1\n"
 FORMAT_VERSION = 1
 KDF_NAME = "pbkdf2-hmac-sha256"
 KDF_ITERATIONS = 240_000
+# بند ١٣٠: عدد التكرارات يأتي من ترويسة الملف. بلا سقف، ترويسة معدَّلة
+# بـ«مليار تكرار» تُشغّل الخادم دقائق/ساعات على طلب واحد (حجب خدمة بملف
+# واحد). السقف أعلى من أي قيمة واقعية بكثير، فالنسخ الحقيقية لا تتأثر.
+MAX_KDF_ITERATIONS = 2_000_000
+MIN_KDF_ITERATIONS = 10_000
 SALT_BYTES = 16
 IV_BYTES = 16
 KEY_BYTES = 32
@@ -116,6 +121,12 @@ def decrypt_bytes(blob: bytes, password: str) -> bytes:
         iterations = int(header["iterations"])
     except (KeyError, ValueError) as exc:
         raise ExportCryptoError("ترويسة الحزمة ناقصة.") from exc
+    if not MIN_KDF_ITERATIONS <= iterations <= MAX_KDF_ITERATIONS:
+        # القيمة من الملف لا منّا: تُرفض قبل أي اشتقاق مفتاح.
+        raise ExportCryptoError(
+            "عدد تكرارات فك التشفير في ترويسة الحزمة خارج المدى المقبول "
+            f"({iterations}) — الحزمة غير سليمة أو معدَّلة، ولم يُنفَّذ أي اشتقاق."
+        )
 
     key, mac_key = _derive(password, salt, iterations)
     unsigned = {k: v for k, v in header.items() if k != "mac"}

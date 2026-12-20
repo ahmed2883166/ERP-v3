@@ -115,9 +115,9 @@ class BackupRunSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeri
     def get_package(self, obj):
         if not obj.filename or not _company_wide(self):
             return None
-        from .services import backup_dir, read_backup_package_info
+        from .services import read_backup_package_info, safe_backup_path
 
-        return read_backup_package_info(backup_dir() / obj.filename)
+        return read_backup_package_info(safe_backup_path(obj.filename))
 
     class Meta:
         model = BackupRun

@@ -1955,15 +1955,18 @@ def _perform_restore_plain(path, restored_from, *, company_id=None, allow_plaint
                 "ولا مفاتيح الحقول ولا الترخيص — لو استعدتها على جهاز آخر ستحتاج نسخ المرفقات "
                 "والمفتاح والترخيص يدويًا."
             )
-        # ما بعد الاستعادة: البيانات رجعت لتاريخ النسخة، والبرنامج يعمل
-        # الآن على أرقام وحالات ذلك التاريخ. هذا تحذير لا خطأ — الاستعادة
-        # تمت — لكن إسكاته يعني مستندات بأرقام مكررة ووردية مفتوحة على
-        # متوقع قديم، ولا أحد يعرف لماذا.
-        warnings.append(
-            "بعد الاستعادة: ترقيم المستندات رجع لتاريخ النسخة — أي مستند أُصدر بعده برقم أكبر "
-            "قد يتكرر رقمه. راجع العدادات قبل إصدار أي مستند جديد، وأغلق أي وردية/مستند مفتوح "
-            "ورد من النسخة قبل البيع."
-        )
+        # ما بعد الاستعادة: الترقيم قد يرجع لتاريخ النسخة، فيتكرر رقم
+        # مستند جديد مع رقم صدر بعد النسخة. التحذير يُقال فقط عندما يكون
+        # هناك ترقيم فعلًا في القاعدة المستعادة — شركة بلا مستندات مرقّمة
+        # لا خطر عليها، وتحذير دائم في كل استعادة يفقد معناه.
+        numbering = None
+        try:
+            numbering = numbering_rollback_state()
+        except Exception:
+            logger.warning("تعذّرت قراءة عدّادات الترقيم بعد الاستعادة", exc_info=True)
+        text = numbering_rollback_warning(numbering)
+        if text:
+            warnings.append(text)
         return {
             "database": target,
             "previous_database": prev_db,
@@ -1972,11 +1975,62 @@ def _perform_restore_plain(path, restored_from, *, company_id=None, allow_plaint
             "media": media_info,
             "extras": extras,
             "warnings": warnings,
+            "numbering": numbering,
         }
     finally:
         if not swapped:
             _drop_database_quiet(tmp_db)
         connection.close()
+
+
+NUMBERING_ROLLBACK_WARNING = (
+    "بعد الاستعادة: ترقيم المستندات رجع لتاريخ النسخة — أي مستند أُصدر بعده برقم أكبر "
+    "قد يتكرر رقمه. راجع العدادات قبل إصدار أي مستند جديد، وأغلق أي وردية/مستند مفتوح "
+    "ورد من النسخة قبل البيع."
+)
+
+
+def numbering_rollback_state():
+    """هل في القاعدة الحالية ترقيم مستندات فعلًا؟ (يُقرأ بعد الاستعادة)
+
+    يقرأ عدّادات الترقيم الحالية: جدول `core_sequence` (الترقيم الحديث)،
+    وحقول `*_counter` على الشركة (الترقيم القديم). أي قيمة موجبة تعني أن
+    الاستعادة أعادت ترقيمًا إلى تاريخ النسخة، وأن مستندًا جديدًا قد يأخذ
+    رقمًا صدر قبل الاستعادة.
+    """
+    from core.models import Company, Sequence
+
+    sequences = Sequence.objects.filter(value__gt=0)
+    counters = sequences.count()
+    highest = sequences.aggregate(top=models.Max("value"))["top"] or 0
+    legacy_fields = [
+        field.name
+        for field in Company._meta.concrete_fields
+        if field.name.endswith("_counter") and field.get_internal_type() in {"PositiveIntegerField", "IntegerField"}
+    ]
+    legacy_total = 0
+    legacy_highest = 0
+    if legacy_fields:
+        for row in Company.objects.values_list(*legacy_fields):
+            for value in row:
+                number = int(value or 0)
+                legacy_total += number
+                legacy_highest = max(legacy_highest, number)
+    return {
+        "sequences": counters,
+        "highest": int(highest),
+        "legacy_counters": legacy_total,
+        "legacy_highest": legacy_highest,
+    }
+
+
+def numbering_rollback_warning(state):
+    """نص التحذير إن كان الترقيم سيرجع فعلًا، وإلا None."""
+    if not state:
+        return None
+    if not (state.get("sequences") or state.get("legacy_counters")):
+        return None
+    return NUMBERING_ROLLBACK_WARNING
 
 
 def _swap_databases(target, tmp_db, prev_db):

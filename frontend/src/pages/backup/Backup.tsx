@@ -224,6 +224,8 @@ export default function BackupPage() {
   const [restoreResult, setRestoreResult] = useState<{
     previous_database: string;
     restored_from: string;
+    /** تحذيرات الاستعادة: ترقيم رجع لتاريخ النسخة، مرفقات ناقصة... */
+    warnings?: string[];
   } | null>(null);
 
   const uploadRestore = async (e: FormEvent) => {
@@ -257,6 +259,7 @@ export default function BackupPage() {
       const data = await apiPost<{
         previous_database: string;
         restored_from: string;
+        warnings?: string[];
       }>("/backup/restore/confirm/", {
         token: restoreTicket.token,
         password: restorePassword,
@@ -777,12 +780,24 @@ export default function BackupPage() {
               )}
               <ErrorBox message={restoreError} />
               {restoreResult ? (
-                <p>
-                  <StatusBadge tone="green">تمت الاستعادة</StatusBadge> من{" "}
-                  {restoreResult.restored_from} — القاعدة القديمة محفوظة باسم{" "}
-                  <code>{restoreResult.previous_database}</code> (احذفها يدويًا
-                  بعد التأكد من سلامة البيانات).
-                </p>
+                <>
+                  <p>
+                    <StatusBadge tone="green">تمت الاستعادة</StatusBadge> من{" "}
+                    {restoreResult.restored_from} — القاعدة القديمة محفوظة باسم{" "}
+                    <code>{restoreResult.previous_database}</code> (احذفها يدويًا
+                    بعد التأكد من سلامة البيانات).
+                  </p>
+                  {restoreResult.warnings && restoreResult.warnings.length > 0 ? (
+                    <div className="alert alert-warning" role="alert">
+                      <strong>اقرأ قبل أن تكمل العمل:</strong>
+                      <ul>
+                        {restoreResult.warnings.map((warning) => (
+                          <li key={warning}>{warning}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  ) : null}
+                </>
               ) : null}
             </Card>
           ) : null}

@@ -313,6 +313,9 @@ class EncryptedPackageTests(TransactionTestCase):
         self.assertEqual(result["media"]["files"], 3)
         self.assertTrue((self.media / "invoices" / "a.pdf").is_file())
         self.assertTrue((self.media / "photo.png").is_file())
+        # هذه القاعدة بلا مستندات مرقّمة، فتحذير الترقيم لا يظهر — وقاعدة
+        # الظهور/الغياب نفسها مُثبتة في tests_restore_warnings.
+        self.assertEqual(result["numbering"]["sequences"], 0)
         self.assertEqual(result["warnings"], [])
         # المفاتيح والترخيص تُركا في مكان صريح لا فوق إعدادات السيرفر.
         self.assertTrue(Path(result["extras"]["keys_dir"]).is_dir())

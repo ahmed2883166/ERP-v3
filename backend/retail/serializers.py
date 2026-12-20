@@ -2345,6 +2345,9 @@ class CustomerReceiptSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
     # توزيع يدوي: المستخدم اختار الفواتير بنفسه، فالباقي غير الموزَّع يبقى
     # على حساب العميل بدل توزيع FIFO تلقائي على فواتير لم يخترها.
     manual_allocations = serializers.BooleanField(write_only=True, required=False, default=False)
+    idempotency_key = serializers.CharField(
+        write_only=True, required=False, allow_blank=True, allow_null=True, max_length=64
+    )
 
     class Meta:
         model = CustomerReceipt
@@ -2368,6 +2371,7 @@ class CustomerReceiptSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "allocations",
             "allocations_input",
             "manual_allocations",
+            "idempotency_key",
         ]
         read_only_fields = ["company", "number", "treasury_transaction", "created_at", "status", "reversal_entry"]
         # الفرع يُملأ من فرع المستخدم عند الإنشاء (fill_branch) إن لم يُرسل.
@@ -2419,9 +2423,9 @@ class CustomerReceiptSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
         from .services import create_customer_receipt
 
         company = validated_data.pop("company", None) or self.context["request"].user.company
-        validated_data.setdefault("receipt_date", clock_today())
         allocations = validated_data.pop("allocations_input", None)
         manual_allocations = validated_data.pop("manual_allocations", False)
+        idempotency_key = validated_data.pop("idempotency_key", "") or ""
         return create_customer_receipt(
             company=company,
             branch=validated_data["branch"],
@@ -2433,6 +2437,7 @@ class CustomerReceiptSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             allocations=allocations,
             created_by=self.context["request"].user,
             manual_allocations=manual_allocations,
+            idempotency_key=idempotency_key,
         )
 
 

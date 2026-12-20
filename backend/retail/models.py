@@ -1609,6 +1609,9 @@ class CustomerReceipt(NumberedDocumentMixin, models.Model):
     # عند غياب رابط القيد، لا القيمة الأصلية.
     settled_carrying = models.DecimalField("المسدد من القيمة الدفترية", null=True, blank=True, **MONEY)
     notes = models.TextField("ملاحظات", blank=True)
+    # مفتاح طلب اختياري: يحمي إعادة إرسال POST من إنشاء إيصال وحركة خزينة ثانية.
+    idempotency_key = models.CharField("مفتاح عدم التكرار", max_length=64, blank=True, default="")
+    idempotency_payload_hash = models.CharField(max_length=64, blank=True, default="", editable=False)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
@@ -1639,6 +1642,13 @@ class CustomerReceipt(NumberedDocumentMixin, models.Model):
         verbose_name_plural = "إيصالات التحصيل"
         unique_together = [("company", "number")]
         ordering = ["-receipt_date", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("company", "idempotency_key"),
+                condition=~models.Q(idempotency_key=""),
+                name="uq_customer_receipt_idempotency_key",
+            )
+        ]
 
     def __str__(self):
         return f"{self.number} — {self.amount}"

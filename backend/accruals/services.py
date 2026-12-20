@@ -815,8 +815,17 @@ def run_amortization(company, year, month, user=None, *, branch=None):
                     skipped.append({"prepayment": locked.id, "reason": "قسط الشهر صفر بعد التقريب"})
                     continue
                 if not _date_is_in_open_period(locked.company, _month_end(year, month)):
-                    skipped.append({"prepayment": locked.id, "reason": "فترة الشهر مقفلة"})
-                    continue
+                    # قسط الشهر نفسه عُكس بعد نهاية شهره: `amortize_prepayment`
+                    # تعرف إعادة ترحيله في أول فترة مفتوحة (بند ٢٥)، لكن الفحص
+                    # هنا كان يتخطّى المقدم قبل استدعائها فيبقى المبلغ معلقًا
+                    # على 1300 بلا مخرج من التشغيل الجماعي. يُمرَّر للدالة
+                    # وحدها الحالة المعكوسة؛ المقفول بلا عكس يبقى متخطّى.
+                    reversed_here = Amortization.objects.filter(
+                        prepayment=locked, year=year, month=month, status=Amortization.Status.REVERSED
+                    ).exists()
+                    if not reversed_here:
+                        skipped.append({"prepayment": locked.id, "reason": "فترة الشهر مقفلة"})
+                        continue
                 row = amortize_prepayment(locked, year, month, created_by=user, branch=branch)
                 posted.append({"prepayment": locked.id, "amount": str(row.amount), "journal": row.journal_entry.number})
                 total_amount += row.amount

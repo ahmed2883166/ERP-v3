@@ -91,9 +91,14 @@ class WarehouseSummaryQueryCountTests(TestCase):
                 warehouse=warehouse,
             )
         with CaptureQueriesContext(connection) as ctx:
-            rows = warehouse_stock_summary(company=company, warehouse=warehouse)
+            summary = warehouse_stock_summary(company=company, warehouse=warehouse)
+        rows = summary["rows"]
         self.assertEqual(len(rows), 6)
         self.assertEqual(rows[0]["value"], "50.00")
+        # بند ٢٠٦: الصف بيحمل حالته، والملخص بيعدّ الحالات.
+        self.assertEqual(rows[0]["book_value_state"], "OK")
+        self.assertEqual(summary["below_layers_count"], 0)
+        self.assertEqual(summary["unvalued_count"], 0)
         # ٦ أصناف: استعلامان لكل صف (قديم) = ١٣+ استعلامًا؛ المجمّع ≤ ٦.
         self.assertLessEqual(len(ctx.captured_queries), 6, [q["sql"][:80] for q in ctx.captured_queries])
 

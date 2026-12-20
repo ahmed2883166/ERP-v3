@@ -134,6 +134,9 @@ class AccountingSettingsSerializer(CompanyScopedRelatedFieldsMixin, serializers.
     trip_expense_account_name = serializers.CharField(
         source="trip_expense_account.name_ar", read_only=True, default=None
     )
+    interest_expense_accounts = serializers.PrimaryKeyRelatedField(
+        many=True, required=False, queryset=ChartOfAccount.objects.all()
+    )
 
     class Meta:
         model = AccountingSettings
@@ -158,6 +161,9 @@ class AccountingSettingsSerializer(CompanyScopedRelatedFieldsMixin, serializers.
             "trip_expense_account",
             "trip_expense_account_code",
             "trip_expense_account_name",
+            # حسابات مصروف الفائدة لتغطية الفائدة (مفتاح interest_expense_accounts):
+            # فارغة = مطابقة بالاسم في التقارير.
+            "interest_expense_accounts",
             "default_payment_terms_days",
             "max_line_discount_pct",
             "logistics_payout_approval_threshold",
@@ -177,6 +183,22 @@ class AccountingSettingsSerializer(CompanyScopedRelatedFieldsMixin, serializers.
                 label = ChartOfAccount.Kind(kind).label
                 raise serializers.ValidationError(
                     {field: f"الحساب {account.code} نوعه {account.get_kind_display()} — المطلوب حساب {label}."}
+                )
+        # حسابات مصروف الفائدة: كلها مصروفات من نفس الشركة. الربط هو مصدر
+        # المقام في تغطية الفائدة، فحساب إيراد أو أصل هنا يقلب النسبة.
+        for account in attrs.get("interest_expense_accounts", []):
+            if company is not None and account.company_id != company.pk:
+                raise serializers.ValidationError(
+                    {"interest_expense_accounts": "الحساب المحاسبي يجب أن يتبع نفس الشركة."}
+                )
+            if account.kind != ChartOfAccount.Kind.EXPENSE:
+                raise serializers.ValidationError(
+                    {
+                        "interest_expense_accounts": (
+                            f"الحساب {account.code} نوعه {account.get_kind_display()} — "
+                            "مصروف الفائدة يُربط بحسابات المصروفات فقط."
+                        )
+                    }
                 )
         return attrs
 

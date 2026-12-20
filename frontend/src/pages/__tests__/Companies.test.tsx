@@ -105,6 +105,24 @@ describe("شركة: إعداد منع الاعتماد الذاتي", () => {
     expect(screen.getByLabelText(/فاتورة البيع تحتاج إرسال واعتماد/)).toBeTruthy();
   });
 
+  it("يعرض مفتاح الشيكات المؤجلة ويرسل post_dated_cheques_enabled", async () => {
+    // بند ٣٢: المفتاح كان في الموديل وبلا واجهة.
+    authState.user = { ...authState.user, is_superuser: false };
+    permState.canManage = true;
+    render(
+      <MemoryRouter>
+        <CompaniesPage />
+      </MemoryRouter>,
+    );
+    const toggle = (await screen.findByLabelText(
+      /ترحيل الشيكات الصادرة المؤجلة عند الإصدار/,
+    )) as HTMLInputElement;
+    expect(toggle.checked).toBe(false);
+    fireEvent.click(toggle);
+    await waitFor(() => expect(vi.mocked(apiPatch)).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(apiPatch).mock.calls[0][1]).toEqual({ post_dated_cheques_enabled: true });
+  });
+
   it("يعرض المفتاح للمشرف العام", async () => {
     authState.user = { ...authState.user, is_superuser: true };
     render(

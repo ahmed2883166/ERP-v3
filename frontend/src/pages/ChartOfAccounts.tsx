@@ -201,7 +201,10 @@ function AccountForm({
         name_en: nameEn.trim(),
         kind: effectiveKind,
         parent: parentId ? Number(parentId) : null,
-        ...(statementClass ? { statement_class: statementClass } : {}),
+        // «تصنيف تلقائي» يعني تفريغ التصنيف، لا حذف الحقل من الطلب: الحقل
+        // المحذوف يُبقي التصنيف القديم في PATCH فلا يتحقق ما اختاره المستخدم.
+        // null يمسحه فيرجع الحساب لقاعدة الاستنتاج الافتراضية.
+        statement_class: statementClass || null,
       };
       if (editing) {
         await apiPatch(`/accounting/accounts/${editing.id}/?company=${companyId}`, { ...body, is_active: isActive });

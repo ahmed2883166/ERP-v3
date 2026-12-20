@@ -35,11 +35,14 @@ import { fmtDateTimeDMY } from "../../dates";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
 
-function fmtSize(bytes: number | null | undefined): string {
+export function fmtSize(bytes: number | null | undefined): string {
   if (bytes == null) return "—";
   if (bytes < 1024) return `${bytes} بايت`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} ك.ب`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} م.ب`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} م.ب`;
+  // نسخة قاعدة بيانات كاملة تتجاوز الجيجابايت سريعًا، وكانت تُعرض
+  // «٣٤٥٦.٧ م.ب» — رقم لا يُقرأ. الجيجابايت فوق ذلك.
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} ج.ب`;
 }
 
 /** رمز تأكيد الاستعادة: يعود من خطوة رفع الملف ولا يبدّل شيئًا بعد. */

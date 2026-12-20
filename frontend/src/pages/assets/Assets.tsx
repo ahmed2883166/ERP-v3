@@ -88,6 +88,23 @@ export default function RegisterPage() {
   const [categoryError, setCategoryError] = useState<string | null>(null);
   const [location, setLocation] = useState("");
   const [custodian, setCustodian] = useState("");
+  // مكوّنات الأصل وقت الإنشاء: الخادم يدعم إضافتها (/assets/components/)
+  // وكانت الشاشة تعرض الاستبدال فقط، فلا سبيل لتعريف أصل بمكوناته من البداية.
+  // تكلفة المكوّن تقسيم لتكلفة الأصل القائمة (الجزء الأساسي ينقص بها).
+  const [componentRows, setComponentRows] = useState<
+    { code: string; name_ar: string; cost: string; life: string }[]
+  >([]);
+  const componentRowsTotal = componentRows.reduce((sum, r) => sum + Number(r.cost || 0), 0);
+  const addComponentRow = () =>
+    setComponentRows((rows) => [...rows, { code: "", name_ar: "", cost: "", life: "60" }]);
+  const updateComponentRow = (
+    index: number,
+    field: "code" | "name_ar" | "cost" | "life",
+    value: string,
+  ) =>
+    setComponentRows((rows) => rows.map((row, i) => (i === index ? { ...row, [field]: value } : row)));
+  const removeComponentRow = (index: number) =>
+    setComponentRows((rows) => rows.filter((_, i) => i !== index));
 
   // اقتناء نقدي / فاتورة
   const [acqTreasury, setAcqTreasury] = useState("");
@@ -292,6 +309,29 @@ export default function RegisterPage() {
       setFormError("القيمة التخريدية لا تكون أكبر من تكلفة الأصل.");
       return;
     }
+    // سطر مكوّن ببعض البيانات فقط لا يُحفظ صامتًا: إما يُكمل أو يُحذف.
+    const filled = componentRows.filter(
+      (r) => r.code.trim() || r.name_ar.trim() || r.cost.trim(),
+    );
+    const incomplete = filled.find(
+      (r) =>
+        !r.code.trim() ||
+        !r.name_ar.trim() ||
+        !(Number(r.cost) > 0) ||
+        !(Number(r.life) > 0),
+    );
+    if (incomplete) {
+      setFormError("أكمل كل مكوّن: الكود والاسم والتكلفة والعمر بالأشهر (أو احذف السطر).");
+      return;
+    }
+    // المكوّنات جزء من تكلفة الأصل لا زيادة عليها: مجموعها لا يتجاوزها.
+    const componentsTotal = filled.reduce((sum, r) => sum + Number(r.cost), 0);
+    if (componentsTotal > Number(cost || "0")) {
+      setFormError(
+        `مجموع تكلفة المكونات (${fmtMoney(componentsTotal)}) أكبر من تكلفة الأصل — المكونات تقسيم للتكلفة القائمة لا تكلفة إضافية.`,
+      );
+      return;
+    }
     setFormError(null);
     setSaving(true);
     try {
@@ -315,12 +355,31 @@ export default function RegisterPage() {
         insurance_expiry: insuranceExpiry || null,
         location,
         custodian,
+        // المكوّنات تُنشأ مع الأصل في الطلب نفسه (`components_data`)، لا
+        // بطلبات تالية على معرّفه: الخادم يتحقق من مجموعها، يقتطعها من
+        // الجزء الأساسي، ويكتبها في المعاملة نفسها — فأصل بمكوّنات ناقصة
+        // لا يوجد إطلاقًا (الطلب كله ينجح أو يُرفض برسالة تسمّي السبب).
+        ...(filled.length > 0
+          ? {
+              components_data: filled.map((row) => ({
+                code: row.code.trim(),
+                name_ar: row.name_ar.trim(),
+                original_cost: Number(row.cost),
+                useful_life_months: Number(row.life),
+              })),
+            }
+          : {}),
       });
-      setSuccess(`أُنشئ الأصل ${created.code} — سجّل اقتناءه من بطاقته أدناه.`);
+      setSuccess(
+        filled.length === 0
+          ? `أُنشئ الأصل ${created.code} — سجّل اقتناءه من بطاقته أدناه.`
+          : `أُنشئ الأصل ${created.code} بـ${filled.length} مكوّنًا — سجّل اقتناءه من بطاقته أدناه.`,
+      );
       setDistinguisher("");
       setCost("");
       setLocation("");
       setCustodian("");
+      setComponentRows([]);
       await refresh();
       // الشاشتان منفصلتان: بعد الحفظ نرجع للسجل.
       navigate("/assets/register");
@@ -463,6 +522,90 @@ export default function RegisterPage() {
               العهدة / المسؤول
               <input value={custodian} onChange={(e) => setCustodian(e.target.value)} />
             </label>
+            <div style={{ gridColumn: "1 / -1" }}>
+              <h3>مكوّنات الأصل (اختياري)</h3>
+              <p className="muted" style={{ marginTop: 0 }}>
+                المكوّن جزء من تكلفة الأصل: مجموع تكاليفه يُقتطع من الجزء الأساسي،
+                فالتكلفة الإجمالية تبقى كما كتبتها. عرّف هنا الأجزاء الكبيرة التي
+                تُهلَك أو تُستبدل منفصلة (محرك، صندوق، مكيّف).
+              </p>
+              {componentRows.length > 0 && (
+                <div className="table-wrap">
+                  <table className="table table--dense">
+                    <thead>
+                      <tr>
+                        <th>الكود</th>
+                        <th>الاسم</th>
+                        <th>التكلفة</th>
+                        <th>العمر (شهر)</th>
+                        <th></th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {componentRows.map((row, i) => (
+                        <tr key={i}>
+                          <td>
+                            <input
+                              aria-label={`كود المكوّن ${i + 1}`}
+                              value={row.code}
+                              onChange={(e) => updateComponentRow(i, "code", e.target.value)}
+                            />
+                          </td>
+                          <td>
+                            <input
+                              aria-label={`اسم المكوّن ${i + 1}`}
+                              value={row.name_ar}
+                              onChange={(e) => updateComponentRow(i, "name_ar", e.target.value)}
+                            />
+                          </td>
+                          <td>
+                            <input
+                              aria-label={`تكلفة المكوّن ${i + 1}`}
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              value={row.cost}
+                              onChange={(e) => updateComponentRow(i, "cost", e.target.value)}
+                            />
+                          </td>
+                          <td>
+                            <input
+                              aria-label={`عمر المكوّن ${i + 1}`}
+                              type="number"
+                              min="1"
+                              value={row.life}
+                              onChange={(e) => updateComponentRow(i, "life", e.target.value)}
+                            />
+                          </td>
+                          <td>
+                            <Button variant="outline-danger" size="sm" type="button" onClick={() => removeComponentRow(i)}>
+                              حذف
+                            </Button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+              <Button variant="outline-primary" type="button" onClick={addComponentRow}>
+                + إضافة مكوّن
+              </Button>
+              {componentRows.length > 0 && (
+                <p className="muted">
+                  الموزّع على المكونات: {fmtMoney(componentRowsTotal)} —{" "}
+                  {Number(cost || 0) - componentRowsTotal < 0 ? (
+                    // الزيادة تُقال صريحة: «الباقي (٥٠٠٫٠٠)» قوسان يقرأهما
+                    // المستخدم ٥٠٠ موجبة وهي سالب.
+                    <span style={{ color: "var(--danger)" }}>
+                      المكونات تزيد {fmtMoney(componentRowsTotal - Number(cost || 0))} عن تكلفة الأصل
+                    </span>
+                  ) : (
+                    <>الباقي للجزء الأساسي: {fmtMoney(Number(cost || 0) - componentRowsTotal)}</>
+                  )}
+                </p>
+              )}
+            </div>
             <Button variant="primary" type="submit" disabled={saving}>
               {saving ? "جارٍ الحفظ…" : "إنشاء الأصل"}
             </Button>

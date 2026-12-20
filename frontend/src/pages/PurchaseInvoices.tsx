@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { useDefaultBranch } from "../hooks/useDefaultBranch";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
@@ -124,6 +124,12 @@ export default function PurchaseInvoicesPage() {
   // مخزن الاستلام (MH-007): فارغ = المخزن الافتراضي للفرع. بلا هذا الحقل
   // كانت الفاتورة المباشرة تستلم في الافتراضي دائمًا ولو للشركة مخزنان.
   const [warehouse, setWarehouse] = useState("");
+  // تغيير الفرع يفرّغ مخزن الاستلام: قائمة المخازن تتبع الفرع، وقيمة
+  // المستودع القديم كانت تبقى في الحالة وتُرسل مع الفاتورة وهي ليست من
+  // مخازن الفرع الجديد (المنتقي يعرض فراغًا والحقل يُرسل رقمًا قديمًا).
+  useEffect(() => {
+    setWarehouse("");
+  }, [branch]);
   // رقم فاتورة الشراء: خانة ظاهرة في الترويسة من أول لحظة (قرار ١٨/١٢).
   // فارغة = الرقم التلقائي عند الترحيل؛ مكتوبة = تُفحص عند الترحيل وترفض
   // لو مكررة. الكتابة اليدوية لمن يملك صلاحية الترحيل.

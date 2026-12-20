@@ -26,6 +26,51 @@ import { Button } from "../../components/Button";
 import { RowActions } from "../../components/RowActions";
 import { EmptyState } from "../../components/EmptyState";
 
+const CLOSED_STATUSES = new Set(["CLEARED", "BOUNCED", "CANCELLED"]);
+
+/** عدد الأيام من تاريخ إلى آخر (موجب = ماضٍ، سالب = مستقبل). */
+function daysBetween(from: string | null | undefined, to: string): number | null {
+  if (!from) return null;
+  const a = Date.parse(`${String(from).slice(0, 10)}T00:00:00`);
+  const b = Date.parse(`${to.slice(0, 10)}T00:00:00`);
+  if (Number.isNaN(a) || Number.isNaN(b)) return null;
+  return Math.round((b - a) / 86400000);
+}
+
+/**
+ * أعمار الشيك في عمود التواريخ: عمره من الإصدار، وتأخره عن الاستحقاق.
+ * كان العمود يعرض تواريخ فقط، والورقة المتأخرة ٤٠ يومًا تبدو كالمتأخرة يومًا.
+ */
+function ChequeAging({
+  issueDate,
+  dueDate,
+  status,
+  today,
+}: {
+  issueDate: string;
+  dueDate: string;
+  status: string;
+  today: string;
+}) {
+  const age = daysBetween(issueDate, today);
+  const overdue = daysBetween(dueDate, today);
+  const closed = CLOSED_STATUSES.has(status);
+  return (
+    <>
+      {age != null && age >= 0 && (
+        <div className="text-muted" style={{ fontSize: "0.75rem" }}>
+          عمر {age} يوم
+        </div>
+      )}
+      {!closed && overdue != null && overdue > 0 && (
+        <div style={{ fontSize: "0.75rem", color: "var(--danger)" }}>
+          متأخر {overdue} يوم
+        </div>
+      )}
+    </>
+  );
+}
+
 /**
  * الشيكات الآجلة:
  * - سجل شيكات واردة (من عملاء) وصادرة (لموردين)؛ التسجيل بلا أي قيد.
@@ -337,6 +382,13 @@ export default function ChequesPage() {
   const overdue = due.data?.overdue ?? [];
   const depositedOverdue = due.data?.under_collection_overdue ?? [];
   const dueSoon = due.data?.due_soon ?? [];
+  // المودع للتحصيل ولم يُصفَّ بعد: الشيك خرج من الدرج ولم يدخل النقد —
+  // كان الخادم يرسله في مجموعة `under_collection` والشاشة تتجاهله تمامًا.
+  const underCollection = due.data?.under_collection ?? [];
+  // كل مجموعة مقسّمة على صفحات (١٠٠ صف)، فطول المصفوفة ليس العدد الحقيقي.
+  const groupCount = (key: string, rows: Cheque[]) =>
+    due.data?.counts?.[key] ?? rows.length;
+  const anyTruncated = Object.values(due.data?.has_next ?? {}).some(Boolean);
 
   return (
     <div>
@@ -358,30 +410,41 @@ export default function ChequesPage() {
 
       {!isNew && (
         <>
-      {(overdue.length > 0 || dueToday.length > 0 || depositedOverdue.length > 0) && (
+      {(overdue.length > 0 || dueToday.length > 0 || depositedOverdue.length > 0 || dueSoon.length > 0 || underCollection.length > 0) && (
         <Card title="شيكات مستحقة">
           {overdue.length > 0 && (
             <p style={{ color: "var(--danger)" }}>
-              متأخرة ({overdue.length}):{" "}
+              متأخرة ({groupCount("overdue", overdue)}):{" "}
               {overdue.map((c) => `${c.cheque_number} — ${c.partner_name}`).join("، ")}
             </p>
           )}
           {depositedOverdue.length > 0 && (
             <p style={{ color: "var(--danger)" }}>
-              مودعة للتحصيل وفات استحقاقها ({depositedOverdue.length}):{" "}
+              منها مودعة للتحصيل وفات استحقاقها ({groupCount("under_collection_overdue", depositedOverdue)}):{" "}
               {depositedOverdue.map((c) => `${c.cheque_number} — ${c.partner_name}`).join("، ")}
             </p>
           )}
           {dueToday.length > 0 && (
             <p>
-              تستحق اليوم ({dueToday.length}):{" "}
+              تستحق اليوم ({groupCount("due_today", dueToday)}):{" "}
               {dueToday.map((c) => `${c.cheque_number} — ${c.partner_name}`).join("، ")}
+            </p>
+          )}
+          {underCollection.length > 0 && (
+            <p>
+              مودعة للتحصيل ولم تُصفَّ بعد ({groupCount("under_collection", underCollection)}):{" "}
+              {underCollection.map((c) => `${c.cheque_number} — ${c.partner_name}`).join("، ")}
             </p>
           )}
           {dueSoon.length > 0 && (
             <p className="muted">
-              تستحق خلال 7 أيام ({dueSoon.length}):{" "}
+              تستحق خلال 7 أيام ({groupCount("due_soon", dueSoon)}):{" "}
               {dueSoon.map((c) => `${c.cheque_number} (${fmtDateDMY(c.due_date)})`).join("، ")}
+            </p>
+          )}
+          {anyTruncated && (
+            <p className="muted">
+              تُعرض أول صفحة من كل مجموعة — باقي الشيكات في السجل أدناه.
             </p>
           )}
         </Card>
@@ -777,17 +840,61 @@ export default function ChequesPage() {
                         {fmtDateDMY(c.due_date)}
                         {c.is_overdue ? " — متأخر" : ""}
                       </div>
-                    </td>
-                    <td>
-                      <ChequeStatusBadge status={c.status} />
                       {c.deposit_date && (
                         <div className="text-muted" style={{ fontSize: "0.75rem" }}>
                           إيداع {fmtDateDMY(c.deposit_date)}
                         </div>
                       )}
+                      {c.cleared_date && (
+                        <div className="text-muted" style={{ fontSize: "0.75rem" }}>
+                          تصفية {fmtDateDMY(c.cleared_date)}
+                        </div>
+                      )}
+                      {c.bounced_date && (
+                        <div style={{ fontSize: "0.75rem", color: "var(--danger)" }}>
+                          ارتداد {fmtDateDMY(c.bounced_date)}
+                        </div>
+                      )}
+                      <ChequeAging
+                        issueDate={c.issue_date}
+                        dueDate={c.due_date}
+                        status={c.status}
+                        today={today}
+                      />
+                      {c.action_date && (
+                        <div className="text-muted" style={{ fontSize: "0.75rem" }}>
+                          إجراء {fmtDateDMY(c.action_date)}
+                          {c.bounce_reason ? ` — ${c.bounce_reason}` : ""}
+                          {c.cancel_reason ? ` — ${c.cancel_reason}` : ""}
+                        </div>
+                      )}
+                      {(c.replaces_number || (c.replaced_by ?? []).length > 0) && (
+                        <div className="text-muted" style={{ fontSize: "0.75rem" }}>
+                          {c.replaces_number ? `بديل عن ${c.replaces_number}` : ""}
+                          {c.replaces_number && (c.replaced_by ?? []).length > 0 ? " · " : ""}
+                          {(c.replaced_by ?? []).length > 0
+                            ? `استُبدل بـ ${(c.replaced_by ?? [])
+                                .map((r) => r.cheque_number)
+                                .join("، ")}`
+                            : ""}
+                        </div>
+                      )}
+                    </td>
+                    <td>
+                      <ChequeStatusBadge status={c.status} />
                       {c.journal_entry_number && (
                         <div className="text-muted" style={{ fontSize: "0.75rem" }}>
                           قيد {c.journal_entry_number}
+                        </div>
+                      )}
+                      {c.reversal_entry_number && (
+                        <div className="text-muted" style={{ fontSize: "0.75rem" }}>
+                          قيد عكسي {c.reversal_entry_number}
+                        </div>
+                      )}
+                      {Number(c.bounce_fees_total ?? 0) > 0 && (
+                        <div className="text-muted" style={{ fontSize: "0.75rem" }}>
+                          رسوم ارتداد {fmtMoney(c.bounce_fees_total)}
                         </div>
                       )}
                     </td>

@@ -133,3 +133,55 @@ class LegacySavingsReclassificationTests(LogisticsBase):
         self.assertEqual(
             JournalEntry.objects.filter(company=self.company, source_type="legacy_savings_reclass").count(), 1
         )
+
+
+class LegacySavingsReclassificationApiTests(LegacySavingsReclassificationTests):
+    """مسارات الـAPI اللي الشاشة هتناديها: معاينة ثم ترحيل بتأكيد صريح."""
+
+    def _preview(self, **params):
+        return self.client.get("/api/logistics/insurance-releases/legacy-savings/preview/", params)
+
+    def test_preview_endpoint_returns_rows_without_posting(self):
+        self._modern_settlement("700", "300")
+        resp = self._preview()
+        self.assertEqual(resp.status_code, 200, resp.content)
+        row = resp.data["rows"][0]
+        self.assertEqual(Decimal(row["proposed_amount"]), Decimal("300"))
+        self.assertEqual(row["direction"], "to_savings")
+        self.assertEqual(self._gl("2320"), Decimal("0"))
+
+    def test_reclassify_endpoint_refuses_without_explicit_confirmation(self):
+        self._modern_settlement("700", "300")
+        row = self._preview().data["rows"][0]
+        resp = self.client.post(
+            "/api/logistics/insurance-releases/legacy-savings/reclassify/",
+            {"row": row},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("تأكيد", str(resp.content, "utf-8"))
+        self.assertEqual(self._gl("2320"), Decimal("0"))
+
+    def test_reclassify_endpoint_posts_the_previewed_amount(self):
+        self._modern_settlement("700", "300")
+        row = self._preview().data["rows"][0]
+        resp = self.client.post(
+            "/api/logistics/insurance-releases/legacy-savings/reclassify/",
+            {"row": row, "confirmed": True},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.assertEqual(self._gl("2320"), Decimal("300"))
+        self.assertEqual(self._gl("2321"), Decimal("-300"))
+
+    def test_viewer_can_preview_but_cannot_post(self):
+        self._modern_settlement("700", "300")
+        row = self._preview().data["rows"][0]
+        self.client.force_authenticate(user=self.viewer)
+        self.assertEqual(self._preview().status_code, 200)
+        resp = self.client.post(
+            "/api/logistics/insurance-releases/legacy-savings/reclassify/",
+            {"row": row, "confirmed": True},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 403, resp.content)

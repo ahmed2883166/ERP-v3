@@ -115,9 +115,16 @@ class ResetCompanyBackupTests(TestCase):
         self.assertEqual(resp.status_code, 400, _msg(resp))
 
     def test_expired_request_link_refused(self):
-        """رابط قديم لا يبقى مفتاحًا دائمًا لنسخة مشفّرة."""
+        """رابط قديم لا يبقى مفتاحًا دائمًا لنسخة مشفّرة.
+
+        مهلة الرابط مستقلة عن مهلة رمز التأكيد (بند 137): يُقاس انتهاؤه
+        بـ`company_backup_expires_at`، ومهلة الرمز وحدها لا تغلقه.
+        """
         _data, row = self._request()
-        ResetRequest.objects.filter(pk=row.pk).update(expires_at=timezone.now() - timedelta(minutes=1))
+        ResetRequest.objects.filter(pk=row.pk).update(
+            expires_at=timezone.now() - timedelta(minutes=1),
+            company_backup_expires_at=timezone.now() - timedelta(minutes=1),
+        )
         resp = self.client.get(f"/api/backup/reset/{row.pk}/company-backup/")
         self.assertEqual(resp.status_code, 410, _msg(resp))
 

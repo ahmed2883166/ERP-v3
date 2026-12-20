@@ -244,24 +244,31 @@ def bonus_marginal_tax(monthly_base, prior_one_off, new_one_off, rule_configurat
     return money(annual_income_tax(with_new, tax) - annual_income_tax(without_new, tax))
 
 
-def employer_insurance_amount(insurance, insurance_base):
+def employer_insurance_amount(insurance, insurance_base, base_is_final=False):
     """حصة صاحب العمل مع فصل الأخطار المهنية عن المعاش/ساند.
 
     الأخطار (٢%) تُحسب على الأجر الفعلي بحد أدنى مستقل (400) لا بحد المعاش
     (1500)، فحد واحد للجميع كان يرفع الحصة على الأجور الصغيرة.
+
+    `base_is_final=True`: الأساس أساس الفترة النهائي (مقسوم بالأيام ومقصوص
+    لكل شريحة)، فلا يُقص أو يُرفع مرة أخرى — وإلا عاد الشهر الجزئي كاملًا.
     """
     minimum = Decimal(str(insurance.get("min_base") or 0))
     maximum = Decimal(str(insurance.get("max_base") or 0)) or Decimal("999999999")
     rate = Decimal(str(insurance.get("employer_rate") or 0))
     hazard_rate = Decimal(str(insurance.get("hazard_rate") or 0))
-    base = min(max(insurance_base, minimum), maximum)
     if hazard_rate > rate:
         raise ValidationError("نسبة الأخطار المهنية لا تزيد عن نسبة صاحب العمل الكلية.")
+    if base_is_final:
+        base = insurance_base
+        hazard_base = insurance_base
+    else:
+        base = min(max(insurance_base, minimum), maximum)
+        hazard_min = Decimal(str(insurance.get("hazard_min_base") or 0))
+        hazard_max = Decimal(str(insurance.get("hazard_max_base") or 0)) or maximum
+        hazard_base = min(max(insurance_base, hazard_min), hazard_max)
     if hazard_rate <= 0:
         return base * rate / Decimal("100")
-    hazard_min = Decimal(str(insurance.get("hazard_min_base") or 0))
-    hazard_max = Decimal(str(insurance.get("hazard_max_base") or 0)) or maximum
-    hazard_base = min(max(insurance_base, hazard_min), hazard_max)
     return base * (rate - hazard_rate) / Decimal("100") + hazard_base * hazard_rate / Decimal("100")
 
 
@@ -302,8 +309,14 @@ def calculate_component(
     insurance_base=None,
     base_amount=None,
     formula_values=None,
+    insurance_base_final=False,
 ):
-    """احتساب قيمة عنصر المرتب وفق نوعه وقواعده ومدخلاته."""
+    """احتساب قيمة عنصر المرتب وفق نوعه وقواعده ومدخلاته.
+
+    `insurance_base_final=True`: الأساس الممرَّر هو أساس الفترة النهائي بعد
+    تناسب الأيام وقص كل شريحة على حدة، فلا يُقص مرة ثانية هنا. القص الثاني
+    كان يرفع شهرًا جزئيًا (١٥ يومًا بأجر ٢٧٠٠) من ١٣٥٠ إلى الحد الأدنى ٢٧٠٠.
+    """
     value = assigned_value if assigned_value is not None else component.default_value
     rule_configuration = rule_configuration or {}
     taxable_base = taxable_base if taxable_base is not None else basic_salary
@@ -347,9 +360,9 @@ def calculate_component(
         rate = _config_decimal(insurance, rate_key)
         if minimum < 0 or maximum < minimum or rate < 0 or rate > 100:
             raise ValidationError("إعدادات التأمينات غير صحيحة؛ راجع الحد الأدنى والأقصى والنسبة.")
-        contribution_base = min(max(insurance_base, minimum), maximum)
+        contribution_base = insurance_base if insurance_base_final else min(max(insurance_base, minimum), maximum)
         if component.method == component.Method.EMPLOYER_INSURANCE:
-            amount = employer_insurance_amount(insurance, insurance_base)
+            amount = employer_insurance_amount(insurance, insurance_base, base_is_final=insurance_base_final)
         else:
             amount = contribution_base * rate / Decimal("100")
     elif component.method == component.Method.PROGRESSIVE_TAX:
@@ -817,8 +830,14 @@ def calculate_payroll_cycle(cycle_id, actor=None):
     # حلّ تاريخه بعد آخر قراءة للملف كان يبقى غير مطبَّق، فيُحتسب الشهر
     # بتأمينات على موظف موقوف أو بأجر تأميني قديم. القراءة بتاريخ نهاية
     # الفترة لا بتاريخ اليوم: إعادة احتساب شهر قديم تُعيد حالته وقتها.
+    #
+    # لكن **لا تتجاوز اليوم**: دورة شهر لم يحل بعد تحمل حدثًا مستقبليًا
+    # (إنهاء ١٥ من الشهر)، وكان تطبيقه بحدود نهاية الفترة يقلب ملف الموظف
+    # اليوم ويصفّر أساس الشهر كله. الحدث يُطبَّق يوم يحل تاريخه ويُعاد
+    # الاحتساب عنده.
+    _state_as_of = min(cycle.period_end, clock_today())
     for employee in employees:
-        sync_insurance_state(employee, as_of=cycle.period_end, actor=actor)
+        sync_insurance_state(employee, as_of=_state_as_of, actor=actor)
     # إعادة الاحتساب تمسح النتائج السابقة: تُقرأ إجمالياتها أولًا ليظهر
     # في سجل التدقيق ما تغيّر بالضبط.
     previous = _payroll_results_snapshot(cycle)
@@ -1123,11 +1142,13 @@ def calculate_payroll_cycle(cycle_id, actor=None):
         # أولًا: (١٠٬٠٠٠ + ١٦٬٧٠٠) ÷ ٢ = ١٣٬٣٥٠. القص بعد الترجيح يخالف
         # قاعدة «السقف لكل فترة تأمين» ويرفع القسط بلا سند.
         _, _, _min_base, _max_base = _insurance_rates(cycle, employee)
+        # الأجر التأميني للفترة يُقرأ من الأحداث المؤرخة لا من بطاقة الموظف
+        # اليوم: تمرير أجر اليوم كـ fallback كان يجعل إعادة احتساب مارس (بعد
+        # رفع يوليو) تحتسب بأجر يوليو ١٦٬٧٠٠ بدل أجر مارس ١٠٬٠٠٠.
         insurance_base_prorated = insurance_base_for_period(
             employee,
             cycle.period_start,
             cycle.period_end,
-            fallback_wage=declared_insurance_wage,
             min_base=_min_base,
             max_base=_max_base,
         )
@@ -1151,9 +1172,9 @@ def calculate_payroll_cycle(cycle_id, actor=None):
         ]
         rule_configuration = _rule_configuration_for(cycle, employee)
 
-        def safe_component_amount(*args):
+        def safe_component_amount(*args, **kwargs):
             try:
-                return calculate_component(*args)
+                return calculate_component(*args, **kwargs)
             except (InvalidOperation, TypeError, ValueError, KeyError, IndexError) as exc:
                 raise ValidationError("إعدادات أحد مكونات المرتبات غير صالحة؛ راجع مجموعة القواعد السنوية.") from exc
 
@@ -1215,6 +1236,7 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                     rule_configuration=rule_configuration,
                 ),
                 {"gross": earnings},
+                insurance_base_final=True,
             )
             # البدلات الثابتة تُنسب بأيام الاستحقاق دائمًا، لا في الإجازة
             # بدون راتب وحدها: استقالة/تعيين في نص الشهر كان يعطي البدل
@@ -1356,6 +1378,7 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                 rule_configuration,
                 taxable_base,
                 insurance_base,
+                insurance_base_final=True,
             )
             deductions += amount
             taxable_base = max(Decimal("0"), taxable_base - amount)
@@ -1391,6 +1414,7 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                 rule_configuration,
                 taxable_base,
                 insurance_base,
+                insurance_base_final=True,
             )
             if component.method == component.Method.PROGRESSIVE_TAX:
                 deductions += amount
@@ -3470,8 +3494,12 @@ def insurance_base_segments(employee, period_start, period_end, *, fallback_wage
                 previous = next_event.previous_wage_snapshot
                 if previous is not None and Decimal(str(previous)) > 0:
                     wage = Decimal(str(previous))
+    # حدث بتاريخ **لم يحل بعد** لا يغيّر حساب فترة حاضرة/مستقبلية: إنهاء
+    # ١٥ من الشهر مسجَّل اليوم كان يقسم الشهر ويصفّر نصفه قبل أن يقع، وملف
+    # الموظف يُقلب معه. القطع عند اليوم: ما وقع فقط يسري.
+    events_cutoff = min(period_end, clock_today())
     events = []
-    for event in employee.insurance_events.filter(event_date__gte=period_start, event_date__lte=period_end).order_by(
+    for event in employee.insurance_events.filter(event_date__gte=period_start, event_date__lte=events_cutoff).order_by(
         "event_date", "id"
     ):
         previous = None if event.previous_wage_snapshot is None else Decimal(str(event.previous_wage_snapshot))
@@ -3491,7 +3519,7 @@ def insurance_base_segments(employee, period_start, period_end, *, fallback_wage
     exits = [day for day in (employee.termination_date, employee.pension_date) if day]
     if exits:
         last_day = min(exits)
-        if period_start <= last_day < period_end:
+        if period_start <= last_day < period_end and last_day <= events_cutoff:
             boundaries.append((last_day + timedelta(days=1), Decimal("0"), None))
     boundaries.sort(key=lambda item: item[0])
     segments = []
@@ -3526,7 +3554,15 @@ def insurance_base_for_period(employee, period_start, period_end, *, fallback_wa
 
 
 def _clamp_insurance_base(wage, min_base=None, max_base=None):
+    """قص الأجر التأميني على حدود الحزمة — بلا رفع الصفر.
+
+    صفر ليس أجرًا تحت الحد الأدنى: هو «لا تأمين» في هذا المقطع (قبل التعيين،
+    أو بعد الإنهاء/الإيقاف). رفعه إلى الحد الأدنى كان يسعّر أيامًا بلا تأمين
+    ويحوّل شهرًا جزئيًا إلى شهر كامل.
+    """
     wage = Decimal(str(wage or 0))
+    if wage <= 0:
+        return Decimal("0")
     if min_base:
         wage = max(wage, Decimal(str(min_base)))
     if max_base:
@@ -4373,18 +4409,29 @@ def employee_service_spans(employee, as_of=None):
     return spans
 
 
+def _service_years_since(employee, start_floor, end_date):
+    """سنوات الخدمة داخل الفترات المسجَّلة بعد ``start_floor``.
+
+    الفجوة بين فترتين ليست خدمة: جمع `_service_years(hire, end)` يمرّ عليها
+    ويحتسبها سنوات خدمة في مكافأة نهاية الخدمة (فترتان بفجوة ١٨ شهرًا كانت
+    تعطي ٤٢٬٠٠٠ بدل ٣٦٬٠٤٩٫٣٢).
+    """
+    total = Decimal("0")
+    for start, end in employee_service_spans(employee, end_date):
+        span_start = max(start, start_floor) if start_floor is not None else start
+        span_end = end or end_date
+        if span_end < span_start:
+            continue
+        total += _service_years(span_start, span_end)
+    return total
+
+
 def service_years_total(employee, as_of=None):
     """سنوات الخدمة = مجموع الفترات غير المتصلة (بالكسور التناسبية)."""
     as_of = as_of or clock_today()
     if isinstance(as_of, str):
         as_of = date.fromisoformat(as_of)
-    total = Decimal("0")
-    for start, end in employee_service_spans(employee, as_of):
-        span_end = end or as_of
-        if span_end < start:
-            continue
-        total += _service_years(start, span_end)
-    return total
+    return _service_years_since(employee, None, as_of)
 
 
 def _service_years(start, end_date) -> Decimal:
@@ -4508,7 +4555,7 @@ def last_wage_for_eos(employee, on_date):
     return money(salary_for_date(employee, on_date) + continuous_allowances_for_date(employee, on_date))
 
 
-def end_of_service_amount(employee, end_date=None, salary=None, reason=None) -> dict:
+def end_of_service_amount(employee, end_date=None, salary=None, reason=None, article_85_basis=None) -> dict:
     """مكافأة نهاية الخدمة حسب دولة الشركة وسبب الانتهاء، على آخر راتب.
 
     السعودية (نظام العمل م84/85): نصف شهر عن كل سنة من أول 5 ثم شهر
@@ -4535,12 +4582,25 @@ def end_of_service_amount(employee, end_date=None, salary=None, reason=None) -> 
         hire = date.fromisoformat(hire)
     if end_date < hire:
         raise ValueError("تاريخ نهاية الخدمة يسبق تاريخ التعيين.")
-    years = _service_years(hire, end_date)
+    # سنوات المكافأة = مجموع فترات الخدمة المسجَّلة لا من التعيين إلى اليوم:
+    # الفجوة بين فترتين لا تُدفع عنها مكافأة.
+    years = service_years_total(employee, as_of=end_date)
     country = employee.company.country
     if country == "SA":
         months = _half_then_full_months(years)
         rule = "السعودية م84: نصف شهر لأول 5 سنوات ثم شهر كامل، والكسر تناسبي"
-        if reason == "resignation":
+        if reason == "dismissal_art80":
+            # م80: فصل مشروع لسبب تأديبي موثق — لا مكافأة. كان يُعامل
+            # «إنهاء خدمة» فيأخذ المكافأة كاملة (90,000 بعد 10 سنوات).
+            months = Decimal("0")
+            rule = "السعودية م80: فصل مشروع لسبب تأديبي موثق — لا مكافأة نهاية خدمة"
+        elif reason == "resignation" and article_85_basis:
+            # م85: استقالة بسبب موثق (إخلال صاحب العمل، زواج، وضع، خدمة
+            # عسكرية، حكم قضائي) تُبقي المكافأة كاملة بلا تنقيص.
+            if article_85_basis not in {"employer_breach", "marriage", "childbirth", "military", "court"}:
+                raise ValueError("أساس المادة 85 غير معروف.")
+            rule = "السعودية م85: استقالة بسبب موثق — المكافأة كاملة بلا تنقيص"
+        elif reason == "resignation":
             if years < 2:
                 share = Decimal("0")
             elif years <= 5:
@@ -4579,7 +4639,7 @@ def end_of_service_amount(employee, end_date=None, salary=None, reason=None) -> 
             # مدة ما بعد التقاعد تبدأ من اليوم التالي لتاريخ بلوغ السن:
             # يوم البلوغ نفسه آخر يوم خدمة قبل التقاعد، فلا يُحسب يومًا
             # كاملًا في المدة التي تُدفع عنها المكافأة.
-            post_retirement_years = _service_years(max(hire, retired_on + timedelta(days=1)), end_date)
+            post_retirement_years = _service_years_since(employee, retired_on + timedelta(days=1), end_date)
             months = _half_then_full_months(post_retirement_years)
             rule = (
                 f"مصر قانون 14/2025 م172: نصف شهر لأول 5 سنوات بعد سن التقاعد "
@@ -5330,6 +5390,13 @@ def leave_provision_target(employee, as_of=None):
     """
     as_of = as_of or clock_today()
     days = Decimal(str(accumulated_annual_leave(employee, end_date=as_of) or 0))
+    # فلاج القص على السياسة: ما يُدفع فعلًا في التسوية هو المتاح بعد سقف
+    # الترحيل، لا الاستحقاق الكامل. المخصص الذي يتجاهله يُظهر التزامًا
+    # أكبر من المدفوع (فرق دائم على 2120 لا يُغلق).
+    policy = leave_policy_for(employee.company)
+    if getattr(policy, "cap_applies_to_settlement", False) and days > 0:
+        available = Decimal(str(leave_balance(employee, as_of.year)["balances"]["annual"]["remaining"]))
+        days = min(days, max(available, Decimal("0")))
     if days <= 0:
         return money(Decimal("0"))
     salary = Decimal(str(last_wage_for_eos(employee, as_of) or 0))
@@ -5439,14 +5506,16 @@ def post_leave_provision(company, as_of=None, actor=None):
     return {"as_of": str(as_of), "entry_id": entry.pk if entry else None, "rows": rows}
 
 
-def eos_settlement_snapshot(employee, *, termination_date, reason, unused_leave_days=None):
+def eos_settlement_snapshot(employee, *, termination_date, reason, unused_leave_days=None, article_85_basis=None):
     """لقطات حساب نهاية الخدمة من مدخلاتها — المصدر الوحيد للمبلغ.
 
     الإنشاء والتعديل والترحيل كلهم يمرون من هنا، فلا يفترق المبلغ عن
     تاريخ الانتهاء وسببه ورصيد السلف والإجازات."""
     # الأجر الأخير = الأساسي + البدلات الثابتة السارية وقت الانتهاء.
     salary = last_wage_for_eos(employee, termination_date)
-    calc = end_of_service_amount(employee, end_date=termination_date, salary=salary, reason=reason)
+    calc = end_of_service_amount(
+        employee, end_date=termination_date, salary=salary, reason=reason, article_85_basis=article_85_basis
+    )
     if unused_leave_days is None:
         # BUG-013: المتراكم عبر سنوات الخدمة، لا رصيد سنة الإنهاء فقط.
         unused_leave_days = accumulated_annual_leave(employee, end_date=termination_date)
@@ -5502,7 +5571,9 @@ def eos_settlement_snapshot(employee, *, termination_date, reason, unused_leave_
     }
 
 
-def preview_eos_settlement(employee, *, termination_date, reason="resignation", unused_leave_days=None):
+def preview_eos_settlement(
+    employee, *, termination_date, reason="resignation", unused_leave_days=None, article_85_basis=None
+):
     """معاينة أرقام تسوية نهاية الخدمة قبل إنشائها — بلا حفظ ولا ترحيل.
 
     لا تحسب شيئًا من عندها: تنادي eos_settlement_snapshot نفسها التي يبني
@@ -5515,6 +5586,7 @@ def preview_eos_settlement(employee, *, termination_date, reason="resignation", 
         termination_date=termination_date,
         reason=reason,
         unused_leave_days=unused_leave_days,
+        article_85_basis=article_85_basis,
     )
     warnings = []
     if (
@@ -5543,6 +5615,7 @@ def recalculate_eos_settlement(
     employee=_EOS_UNSET,
     termination_date=_EOS_UNSET,
     reason=_EOS_UNSET,
+    article_85_basis=_EOS_UNSET,
     unused_leave_days=_EOS_UNSET,
 ):
     """HR-02: أي تغيير في مدخلات المسودة يعيد احتساب المبلغ فورًا."""
@@ -5556,6 +5629,7 @@ def recalculate_eos_settlement(
     employee = settlement.employee if employee is _EOS_UNSET else employee
     termination_date = settlement.termination_date if termination_date is _EOS_UNSET else termination_date
     reason = settlement.reason if reason is _EOS_UNSET else reason
+    article_85_basis = settlement.article_85_basis if article_85_basis is _EOS_UNSET else article_85_basis
     leave_days = settlement.unused_leave_days if unused_leave_days is _EOS_UNSET else unused_leave_days
     # الموظف الجديد لازم يتبع شركة التسوية: تغييره لموظف شركة أخرى كان
     # يترك المستند على شركة الموظف القديم ويحتسب له مبلغًا من قواعد أخرى.
@@ -5567,10 +5641,12 @@ def recalculate_eos_settlement(
         termination_date=termination_date,
         reason=reason,
         unused_leave_days=leave_days,
+        article_85_basis=article_85_basis,
     )
     settlement.employee = employee
     settlement.termination_date = termination_date
     settlement.reason = reason
+    settlement.article_85_basis = article_85_basis or ""
     previous_net = settlement.net_amount
     for field, value in snapshot.items():
         setattr(settlement, field, value)
@@ -5599,6 +5675,7 @@ def create_eos_settlement(
     *,
     termination_date,
     reason="resignation",
+    article_85_basis="",
     unused_leave_days=None,
     expense_account=None,
     notes="",
@@ -5619,6 +5696,7 @@ def create_eos_settlement(
         termination_date=termination_date,
         reason=reason,
         unused_leave_days=unused_leave_days,
+        article_85_basis=article_85_basis,
     )
     # HR-14: «المتاح للاستخدام» رقم عرض لا حقل في المستند.
     snapshot.pop("available_leave_days", None)
@@ -5627,6 +5705,7 @@ def create_eos_settlement(
         employee=employee,
         termination_date=termination_date,
         reason=reason,
+        article_85_basis=article_85_basis,
         expense_account=expense_account,
         notes=notes,
         created_by=actor,

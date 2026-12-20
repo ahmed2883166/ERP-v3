@@ -196,6 +196,8 @@ def fx_book_balance(treasury_account, date_to):
     total = opening
     for doc in _fx_docs(treasury_account, date_to=date_to, as_of=date_to):
         total += _fx_signed(doc)
+    for transfer in _fx_transfers(treasury_account, date_to=date_to, as_of=date_to):
+        total += _fx_transfer_signed(treasury_account, transfer)
     return total.quantize(CENT, rounding=ROUND_HALF_UP)
 
 
@@ -223,6 +225,28 @@ def fx_book_items(treasury_account, start, end):
                 "currency_code": doc.currency.code,
             }
         )
+    for transfer in _fx_transfers(treasury_account, date_from=start, date_to=end, as_of=end):
+        entry = transfer.journal_entry
+        if entry is None:
+            continue
+        amount = _fx_transfer_signed(treasury_account, transfer).quantize(CENT, rounding=ROUND_HALF_UP)
+        if amount == 0:
+            continue
+        items.append(
+            {
+                "entry_id": entry.pk,
+                "number": entry.number,
+                "entry_date": str(transfer.transfer_date),
+                "description": transfer.description or entry.description or "",
+                "debit": amount if amount > 0 else ZERO,
+                "credit": -amount if amount < 0 else ZERO,
+                "amount": amount,
+                "carried": False,
+                "carried_from": None,
+                "currency_code": treasury_account.currency.code,
+            }
+        )
+    items.sort(key=lambda i: (i["entry_date"], i["entry_id"]))
     return items
 
 
@@ -239,6 +263,13 @@ def fx_unpriced_entries(treasury_account, start, end):
         .exclude(treasury_transaction__journal_entry__isnull=True)
         .values_list("treasury_transaction__journal_entry_id", flat=True)
     )
+    # تحويل بنفس عملة الحساب له مبلغ أجنبي محفوظ، فهو ليس «قيدًا بعملة
+    # الشركة»: يُطابَق ببنده في الكشف بدل أن يمنع الإكمال (بند ٢٠٩).
+    transfer_entry_ids = {
+        transfer.journal_entry_id
+        for transfer in _fx_transfers(treasury_account, date_from=start, date_to=end, as_of=end)
+        if transfer.journal_entry_id
+    }
     lines = (
         effective_journal_lines(treasury_account.company)
         .filter(
@@ -247,6 +278,7 @@ def fx_unpriced_entries(treasury_account, start, end):
             entry__entry_date__lte=end,
         )
         .exclude(entry_id__in=entry_ids)
+        .exclude(entry_id__in=transfer_entry_ids)
         # TRE-4: قيود معروفة المصدر ليست «قيودًا يدوية»: الافتتاحي نقطة
         # البداية، وإعادة التقييم فرق عملة محسوب، وقيود الخزائن الشقيقة
         # تخص حسابًا آخر. كانت تُعرض موانع فتُقفل مطابقة البنك الأجنبي
@@ -268,6 +300,48 @@ def fx_unpriced_entries(treasury_account, start, end):
         }
         for row in lines
     ]
+
+
+def _fx_transfers(treasury_account, date_from=None, date_to=None, *, as_of=None):
+    """تحويلات الخزينة بعملة الحساب الأجنبية نفسها (بند ٢٠٩).
+
+    التحويل بين حسابين بعملة أجنبية واحدة يحمل مبلغه الأجنبي وسعر صرفه على
+    المستند (`amount_fc`). إسقاطه من رصيد المطابقة كان يجعل رصيد الحساب
+    صفرًا بعد أن استقبل 100 دولار، ويُعرض «قيدًا بعملة الشركة» في مانع
+    يدوي وهو مستند معروف المبلغ بعملة الحساب — فتُستحيل مطابقة البنك
+    الأجنبي مع أي تحويل. الحكم بنفس عملة الطرفين حتى يكون المبلغ الأجنبي
+    بعملة الحساب لا بعملة أخرى.
+    """
+    from treasury.models import TreasuryTransfer
+
+    currency_id = getattr(treasury_account, "currency_id", None)
+    if currency_id is None:
+        return []
+    statuses = [TreasuryTransfer.Status.POSTED]
+    if as_of is not None:
+        statuses.append(TreasuryTransfer.Status.REVERSED)
+    qs = (
+        TreasuryTransfer.objects.filter(company=treasury_account.company, status__in=statuses)
+        .filter(Q(from_account=treasury_account) | Q(to_account=treasury_account))
+        .filter(from_account__currency_id=currency_id, to_account__currency_id=currency_id)
+        .select_related("from_account", "to_account", "journal_entry", "reversal_entry")
+    )
+    if date_from is not None:
+        qs = qs.filter(transfer_date__gte=date_from)
+    if date_to is not None:
+        qs = qs.filter(transfer_date__lte=date_to)
+    rows = list(qs.order_by("transfer_date", "pk"))
+    if as_of is not None:
+        # التحويل المعكوس كان فعّالًا حتى تاريخ العكس: قراءة الحالة الحالية
+        # تمحو أثره من كشوف سابقة بأثر رجعي.
+        rows = [row for row in rows if row.reversal_entry is None or row.reversal_entry.entry_date > as_of]
+    return rows
+
+
+def _fx_transfer_signed(treasury_account, transfer):
+    """موجب للتحويل الداخل، سالب للخارج — بعملة الحساب."""
+    amount = Decimal(transfer.amount_fc or 0)
+    return amount if transfer.to_account_id == treasury_account.pk else -amount
 
 
 def book_balance(company, treasury_account, date_to):
@@ -1315,7 +1389,11 @@ def reopen_reconciliation(recon, *, user=None):
     recon = BankReconciliation.objects.select_for_update().get(pk=recon.pk)
     if recon.status != BankReconciliation.Status.COMPLETED:
         raise ValueError("المطابقة ليست مكتملة.")
-    newer = (
+    # بند ٥٧: الرفض يسمّي المطابقات الأحدث بالترتيب الذي تُفتح به (الأحدث
+    # أولًا). رسالة «توجد مطابقة أحدث» وحدها كانت تسيب المستخدم يدوّر على
+    # الشهور بنفسه، وفتح القديمة تلقائيًا مع الأحدث كان يسيب فترتين مفتوحتين
+    # على نفس الحساب بلا رصيد واحد يُعتمد عليه.
+    newer = list(
         BankReconciliation.objects.filter(
             company=recon.company,
             treasury_account=recon.treasury_account,
@@ -1324,10 +1402,15 @@ def reopen_reconciliation(recon, *, user=None):
         .filter(
             models_Q_year_month_after(recon.year, recon.month),
         )
-        .exists()
+        .order_by("-year", "-month")
+        .values_list("year", "month")
     )
     if newer:
-        raise ValueError("لا يمكن إعادة الفتح — توجد مطابقة أحدث لنفس الحساب.")
+        labels = "، ".join(f"{year}/{month:02d}" for year, month in newer)
+        raise ValueError(
+            f"لا يمكن إعادة فتح مطابقة {recon.year}/{recon.month:02d} — فيه مطابقات أحدث لنفس الحساب لازم تتفتح الأول، "
+            f"من الأحدث للأقدم: {labels}."
+        )
     recon.carried_items.all().delete()
     recon.status = BankReconciliation.Status.DRAFT
     recon.book_balance = None

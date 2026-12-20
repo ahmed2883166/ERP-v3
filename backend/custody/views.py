@@ -22,6 +22,7 @@ from .serializers import (
     CustodySettleSerializer,
 )
 from .services import (
+    custody_aging,
     custody_ledger,
     issue_custody,
     pay_employee_payable,
@@ -79,6 +80,7 @@ class CustodyViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSe
         "create": ("custody", "create"),
         "settle": ("custody", "post"),
         "ledger": READ,
+        "aging": READ,
         "reverse_issue": ("custody", "reverse"),
     }
 
@@ -175,6 +177,19 @@ class CustodyViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSe
         if employee is None:
             raise DRFValidationError({"employee": "الموظف غير موجود في هذه الشركة."})
         return Response(custody_ledger(company, employee, branch=self.get_active_branch()))
+
+    @_service_error
+    @action(detail=False, methods=["get"])
+    def aging(self, request):
+        """أعمار العهد المفتوحة بشرائح حتى تاريخ (بند ٢٢٨)."""
+        company = self.get_company()
+        return Response(
+            custody_aging(
+                company,
+                as_of_date=request.query_params.get("as_of") or None,
+                branch=self.get_active_branch(),
+            )
+        )
 
     @_service_error
     @action(detail=True, methods=["post"])

@@ -16,7 +16,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from django.core.files.base import ContentFile
-from django.test import TestCase, override_settings
+from django.test import TransactionTestCase, override_settings
 from django.contrib.contenttypes.models import ContentType
 from rest_framework.test import APIClient
 
@@ -85,7 +85,7 @@ def _add_data(company, branch, user, tag, amount="1500.25"):
     return entry, customer, attachment
 
 
-class CompanyBackupRestoreTests(TestCase):
+class CompanyBackupRestoreTests(TransactionTestCase):
     def setUp(self):
         self.company, self.branch, self.user = make_company()
         self.other, self.other_branch, self.other_user = make_second_company("b")
@@ -207,7 +207,7 @@ class CompanyBackupRestoreTests(TestCase):
         self.assertEqual(Company.objects.count(), companies_before)
 
 
-class CompanyBackupAPITests(TestCase):
+class CompanyBackupAPITests(TransactionTestCase):
     def setUp(self):
         self.company, self.branch, self.admin = make_company()
         _add_data(self.company, self.branch, self.admin, "الأولى")
@@ -264,7 +264,7 @@ class CompanyBackupAPITests(TestCase):
         self.assertEqual(response.status_code, 403)
 
 
-class CompanyBackupRestoreAuthorizationTests(TestCase):
+class CompanyBackupRestoreAuthorizationTests(TransactionTestCase):
     """الاسترجاع من الواجهة: شركة جديدة فقط، ونسخة شركتك وحدها."""
 
     def setUp(self):

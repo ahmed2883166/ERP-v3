@@ -95,6 +95,10 @@ BACKUP_MAGIC = b"PGDMP"
 # بصمة مخطط ERP-v3 داخل النسخة — جداول لا توجد إلا في هذا البرنامج.
 REQUIRED_TOC_TABLES = ("core_company", "audit_auditlog", "modules_module")
 RESET_TOKEN_TTL_MINUTES = 10
+# مهلة رابط نسخة الشركة مستقلة عن مهلة رمز التصفير: الرمز للتأكيد
+# (دقائق)، والرابط لتنزيل نسخة يستعيد منها المدير بعد المسح (أيام).
+# الرابط لا يزال مقيّدًا بصاحب الطلب ومصادقته، ويُغلق فور تأكيد الاستلام.
+RESET_COMPANY_BACKUP_TTL_DAYS = 7
 AUTO_BACKUP_KEEP = 5
 AUTO_BACKUP_PREFIX = "erp-v3-auto-backup-"
 COMPANY_TAG = "c"  # يلي البادئة في اسم الملف: erp-v3-auto-backup-c3-...
@@ -622,6 +626,22 @@ def read_backup_settings(company):
     return BackupSettings.objects.filter(company=company).first()
 
 
+def pending_reset_backups():
+    """أسماء النسخ التي يعتمد عليها طلب تصفير معلّق — لا يمسّها التقليم.
+
+    طلب التصفير يأخذ نسخته ثم ينتظر تأكيدًا؛ حذف تلك النسخة قبل التأكيد
+    يترك المسح بلا مرجع يُستعاد منه. الطلبات المنتهية أو المستخدمة لا
+    تحمي شيئًا.
+    """
+    from .models import ResetRequest
+
+    return set(
+        ResetRequest.objects.filter(used_at__isnull=True, expires_at__gt=timezone.now())
+        .exclude(backup_filename="")
+        .values_list("backup_filename", flat=True)
+    )
+
+
 def _prune_dir(directory, prefix, keep, company=None, keep_days=None):
     """حذف النسخ القديمة والاحتفاظ بآخر `keep` نسخة — ولا تقل عن نسخة واحدة.
 
@@ -642,6 +662,10 @@ def _prune_dir(directory, prefix, keep, company=None, keep_days=None):
     company_id = company if isinstance(company, int) else getattr(company, "pk", None)
     if company_id is not None:
         files = [path for path in files if backup_file_company_id(path.name) == company_id]
+    # نسخة يعتمد عليها طلب تصفير معلّق لا يمسّها التقليم: حذفها يجعل
+    # المسح بلا نسخة يستعيد منها أحد. الحماية داخل التقليم نفسه لأن
+    # التقليم قد يعمل بين الطلب والتأكيد.
+    protected = pending_reset_backups()
     keep = max(1, int(keep or 0))
     days = keep_days
     if days is None:
@@ -649,6 +673,8 @@ def _prune_dir(directory, prefix, keep, company=None, keep_days=None):
     cutoff = time.time() - (int(days) * 86400) if days and int(days) > 0 else None
     removed = 0
     for old in files[keep:]:
+        if old.name in protected:
+            continue
         try:
             old.unlink()
             removed += 1
@@ -663,6 +689,8 @@ def _prune_dir(directory, prefix, keep, company=None, keep_days=None):
     # استعادة لها. الاحتفاظ بالعدد يبقى سقفًا أدنى — الأحدث لا يُمسّ أبدًا.
     if cutoff is not None:
         for old in files[:keep]:
+            if old.name in protected:
+                continue
             try:
                 if old.stat().st_mtime < cutoff:
                     old.unlink()
@@ -788,6 +816,27 @@ def run_pg_dump(output_path):
     return Path(output_path)
 
 
+def _rescan_media_after_dump(first_files, first_notes):
+    """إعادة جرد المرفقات بعد pg_dump وملاحظة ما تغيّر بين المسحتين.
+
+    النسخة تشمل القاعدة والمرفقات معًا، فمسح المرفقات قبل الـdump يجعل
+    ملفًا كُتب أثناءه داخل القاعدة وخارج الحزمة (أو العكس): نسخة تبدو
+    سليمة وتفشل عند الاستعادة. المسح الثاني بعد الـdump يقلّص الفجوة
+    إلى أضيق نافذة، ويُسجّل الفرق صريحًا في البيان (أُضيف/اختفى).
+    """
+    second_files, second_notes = package.scan_media(media_root_path())
+    first = {name for name, _size in first_files}
+    second = {name for name, _size in second_files}
+    added = sorted(second - first)
+    removed = sorted(first - second)
+    notes = list(second_notes)
+    if added:
+        notes.append(f"المرفقات: {len(added)} ملفًا أُضيف أثناء أخذ النسخة وضُمّ إلى الحزمة (بعد إعادة المسح).")
+    if removed:
+        notes.append(f"المرفقات: {len(removed)} ملفًا اختفى أثناء أخذ النسخة — القاعدة قد تشير إلى ملف غائب من الحزمة.")
+    return second_files, notes
+
+
 def app_version():
     """إصدار البرنامج كما يسجّله بيان الحزمة (فارغًا إن لم يكن معروفًا)."""
     for name in ("APP_VERSION", "VERSION"):
@@ -799,6 +848,16 @@ def app_version():
 
 def write_encrypted_backup(output_path):
     """حزمة نسخة كاملة مشفرة في output_path — المسار الوحيد لإنشاء نسخة.
+
+    القفل العام (مشترك): لا تُقرأ القاعدة لنسخة بينما تُبدّل استعادة أو
+    يجري تصفير — وإلا خرجت نسخة من قاعدة في منتصف إعادة تسميتها.
+    """
+    with maintenance_lock(shared=True):
+        return _write_encrypted_backup_locked(output_path)
+
+
+def _write_encrypted_backup_locked(output_path):
+    """بناء الحزمة نفسها — تُستدعى تحت قفل الصيانة المشترك فقط.
 
     1. تحميل المفتاح أولًا (غيابه يفشل قبل أي pg_dump).
     2. جرد المرفقات وحساب المساحة: الحزمة تحمل القاعدة + المرفقات، ثم
@@ -834,6 +893,19 @@ def write_encrypted_backup(output_path):
         fd = os.open(plain, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         os.close(fd)
         run_pg_dump(plain)
+        # جرد المرفقات قبل الـdump كان يترك فجوة: ملف يُكتب أثناء الـdump
+        # يظهر في القاعدة ولا يظهر في الحزمة (أو العكس) فتُستعاد قاعدة
+        # تشير إلى ملف غائب. إعادة المسح بعد انتهاء الـdump تجعل الجرد
+        # أقرب ما يمكن إلى لحظة بناء الحزمة، وتُسجّل ما تغيّر بين المسحتين
+        # في ملاحظات البيان بدل أن يضيع.
+        media_files, media_notes = _rescan_media_after_dump(media_files, media_notes)
+        fresh_count, fresh_bytes = package.media_totals(media_files)
+        if fresh_bytes > media_bytes:
+            assert_disk_space(
+                output_path,
+                required_bytes=max(floor, (fresh_bytes + (database_size_bytes() or 0)) * 2),
+            )
+        media_bytes = fresh_bytes
         # تحقق قبل التشفير (والملف الصريح بين أيدينا): رأس pg_dump + فهرس
         # pg_restore -l + بصمة جداول البرنامج. نسخة لا تُقرأ ليست نسخة،
         # والفشل هنا فشل صريح لا نجاح.
@@ -1446,10 +1518,73 @@ RESTORE_BUSY_MESSAGE = (
     "استعادة أخرى جارية الآن على قاعدة البيانات هذه — انتظر انتهاءها ثم أعد المحاولة. "
     "لم يُمسّ شيء في قاعدة البيانات الحالية."
 )
+# قفل صيانة عام ثانٍ: نسخة كاملة (مشتركة) لا تتزامن مع استعادة أو تصفير
+# (حصرية). مفتاح مستقل عن مفتاح الاستعادة كي تبقى رسالة «استعادة أخرى
+# جارية» دقيقة لاستعادتين متزامنتين، ويظهر للنسخ/التصفير سببها الصحيح.
+MAINTENANCE_LOCK_KEY = "erp-v3-maintenance-system-wide"
+MAINTENANCE_BUSY_MESSAGE = (
+    "عملية صيانة أخرى جارية الآن (نسخة كاملة أو استعادة أو تصفير) — انتظر انتهاءها ثم أعد المحاولة. لم يُمسّ شيء."
+)
 # حد PostgreSQL لطول اسم القاعدة (63 بايت).
 DB_NAME_MAX_BYTES = 63
 # عدد قواعد الرجوع المحفوظة بعد نجاح الاستعادة: الأحدث وحدها.
 PREV_DATABASE_KEEP = 1
+
+
+@contextmanager
+def _restore_only_lock():
+    """قفل الاستعادة الأصلي: استعادتان متزامنتان لا تتصادمان أبدًا."""
+    conn = _maintenance_conn()
+    try:
+        acquired = conn.execute("SELECT pg_try_advisory_lock(hashtext(%s))", (RESTORE_SYSTEM_LOCK_KEY,)).fetchone()[0]
+        if not acquired:
+            logger.warning("رُفضت استعادة ثانية — استعادة أخرى جارية الآن")
+            raise BackupError(RESTORE_BUSY_MESSAGE)
+        try:
+            yield
+        finally:
+            try:
+                conn.execute("SELECT pg_advisory_unlock(hashtext(%s))", (RESTORE_SYSTEM_LOCK_KEY,))
+            except Exception:
+                # إغلاق الاتصال يحرر قفل الجلسة تلقائيًا في PostgreSQL.
+                logger.warning("تعذّر تحرير قفل الاستعادة صراحة", exc_info=True)
+    finally:
+        # الإغلاق الصريح لا يعتمد على جامع القمامة: اتصال يبقى حيًّا
+        # يحتفظ بقفل جلسته ويقفل كل عملية صيانة تالية بلا سبب.
+        conn.close()
+
+
+@contextmanager
+def maintenance_lock(*, shared=False):
+    """قفل صيانة عام: نسخة كاملة لا تتزامن مع استعادة أو تصفير.
+
+    النسخ تأخذ القفل مشتركًا (نسختان متزامنتان لا تتمانعان)، والاستعادة
+    والتصفير يأخذانه حصريًا: لا تُكتب نسخة ولا يُمسح شيء بينما تُبدّل
+    القاعدة، ولا يُبدّل شيء بينما تُقرأ القاعدة لنسخة. كان القفل للاستعادة
+    وحدها، فكتابة أو نسخ أو تصفير تتزامن مع التبديل وتقرأ قاعدة في منتصف
+    إعادة تسميتها.
+    """
+    acquire_sql = (
+        "SELECT pg_try_advisory_lock_shared(hashtext(%s))" if shared else "SELECT pg_try_advisory_lock(hashtext(%s))"
+    )
+    release_sql = (
+        "SELECT pg_advisory_unlock_shared(hashtext(%s))" if shared else "SELECT pg_advisory_unlock(hashtext(%s))"
+    )
+    conn = _maintenance_conn()
+    try:
+        acquired = conn.execute(acquire_sql, (MAINTENANCE_LOCK_KEY,)).fetchone()[0]
+        if not acquired:
+            logger.warning("رُفضت عملية صيانة (%s) — عملية أخرى جارية", "مشتركة" if shared else "حصرية")
+            raise BackupError(MAINTENANCE_BUSY_MESSAGE)
+        try:
+            yield
+        finally:
+            try:
+                conn.execute(release_sql, (MAINTENANCE_LOCK_KEY,))
+            except Exception:
+                logger.warning("تعذّر تحرير قفل الصيانة صراحة", exc_info=True)
+    finally:
+        conn.close()
 
 
 @contextmanager
@@ -1464,22 +1599,11 @@ def restore_system_lock():
     صراحة في النهاية، أو تلقائيًا لو ماتت العملية أو انقطع اتصالها — فلا
     يبقى الاستعادة مقفولة للأبد.
 
-    استعادة ثانية أثناء الأولى تُرفض فورًا بـBackupError برسالة صريحة،
-    بدل أن تتصادم معها على اسم قاعدة الاستعادة أو قاعدة الرجوع.
+    وفوقه قفل الصيانة العام (حصري): لا نسخة ولا تصفير بينما تُبدّل القاعدة.
     """
-    with _maintenance_conn() as conn:
-        acquired = conn.execute("SELECT pg_try_advisory_lock(hashtext(%s))", (RESTORE_SYSTEM_LOCK_KEY,)).fetchone()[0]
-        if not acquired:
-            logger.warning("رُفضت استعادة ثانية — استعادة أخرى جارية الآن")
-            raise BackupError(RESTORE_BUSY_MESSAGE)
-        try:
+    with _restore_only_lock():
+        with maintenance_lock():
             yield
-        finally:
-            try:
-                conn.execute("SELECT pg_advisory_unlock(hashtext(%s))", (RESTORE_SYSTEM_LOCK_KEY,))
-            except Exception:
-                # إغلاق الاتصال يحرر قفل الجلسة تلقائيًا في PostgreSQL.
-                logger.warning("تعذّر تحرير قفل الاستعادة صراحة", exc_info=True)
 
 
 def _restore_db_name(target, kind, *, company_id=None):
@@ -2082,9 +2206,26 @@ def _sha256_file(path):
 
 
 def prune_stale_restore_staging(now=None):
-    """حذف مجلدات الاستعادة المحجوزة التي انتهت مهلتها بلا تأكيد."""
+    """حذف مجلدات الاستعادة المحجوزة التي انتهت مهلتها بلا تأكيد.
+
+    مجلد يعتمد عليه طلب استعادة معلّق (لم يُستخدم ولم تنتهِ مهلته) لا
+    يُحذف ولو تجاوز عمره المهلة: حذفه يمحو ملفًا ينتظر تأكيدًا — وكان
+    تأكيد فاشل يحرق الرمز ويحذف الملف، فالملف الباقي للمحاولة الثانية
+    يجب ألا يمحوه التنظيف قبل انتهاء الرمز.
+    """
+    from .models import RestoreRequest
+
     cutoff = (now or time.time()) - RESTORE_TOKEN_TTL_MINUTES * 60
+    pending = {
+        str(Path(path).parent)
+        for path in RestoreRequest.objects.filter(used_at__isnull=True, expires_at__gt=timezone.now()).values_list(
+            "staged_path", flat=True
+        )
+        if path
+    }
     for work in Path(tempfile.gettempdir()).glob(f"{RESTORE_STAGING_PREFIX}*"):
+        if str(work) in pending:
+            continue
         try:
             if work.is_dir() and work.stat().st_mtime < cutoff:
                 shutil.rmtree(work, ignore_errors=True)
@@ -2203,6 +2344,31 @@ def request_restore(user, upload):
     }
 
 
+def _release_restore_reservation(request_pk, filename, digest, user, error):
+    """يفرج عن حجز الاستعادة بعد فشل قبل التبديل ويُبقي الملف للمحاولة الثانية.
+
+    التوثيق والتفريغ محاطان بـtry: قد يكون الفشل بعد تبديل القاعدة، فالقاعدة
+    الجديدة قد لا تحمل صف الطلب — وفشل التوثيق لا يحجب الخطأ الأصلي.
+    """
+    from .models import RestoreRequest
+
+    try:
+        RestoreRequest.objects.filter(pk=request_pk).update(used_at=None)
+    except Exception:
+        logger.warning("تعذّر الإفراج عن حجز الاستعادة بعد فشل", exc_info=True)
+    try:
+        log_action(
+            user=user,
+            company=getattr(user, "company", None),
+            action="restore",
+            resource_type="restore",
+            label=filename,
+            details={"stage": "failed", "sha256": digest, "error": str(error)[:300]},
+        )
+    except Exception:
+        logger.warning("تعذّر تسجيل فشل الاستعادة", exc_info=True)
+
+
 def confirm_restore(user, token, password, confirmation):
     """الخطوة 2 من الاستعادة: رمز + كلمة سر المشرف + كتابة اسم القاعدة.
 
@@ -2264,7 +2430,14 @@ def confirm_restore(user, token, password, confirmation):
         # فلا تُترك لدور مقيّد بفرع): استدعاؤه بلا actor كان يرمي TypeError
         # فيفشل التأكيد دائمًا بعد استهلاك الرمز وحذف الملف المحجوز.
         result = perform_restore(staged, actor=user)
-    finally:
+    except Exception as exc:
+        # فشل قبل التبديل: كان الرمز يُحرق والملف المحجوز (قد يكون غيغابايت)
+        # يُحذف، فيضطر المدير لرفعه من جديد بلا سبب. الحجز يُفرج عنه
+        # ويبقى الملف حتى انتهاء مهلة الرمز، فيعيد المحاولة بالرمز نفسه
+        # وبالملف الذي تحقّقت بصمته فعلاً.
+        _release_restore_reservation(req.pk, filename, req.sha256, user, exc)
+        raise
+    else:
         shutil.rmtree(staged.parent, ignore_errors=True)
     try:
         # بلا شركة عن قصد: القاعدة الجديدة قد لا تحمل الشركة أو المستخدم
@@ -2430,26 +2603,38 @@ def request_reset(user):
     # طلب جديد يُبطل الطلبات السابقة المعلّقة: كل طلب يحمل نسخة شركة
     # وكلمة سر صالحة، فتركها حيّة يعني نسخة قديمة وكلمة سر تعمل بعد
     # طلب أحدث — سطح هجوم بلا داعٍ.
-    ResetRequest.objects.filter(user=user, used_at__isnull=True, expires_at__gt=timezone.now()).update(
-        expires_at=timezone.now()
-    )
     token = secrets.token_urlsafe(32)
     expires_at = timezone.now() + timedelta(minutes=RESET_TOKEN_TTL_MINUTES)
-    request_row = ResetRequest.objects.create(
-        user=user,
-        token_hash=_hash_token(token),
-        company_name=company.name,
-        company_id=company.pk,
-        backup_filename=backup["filename"],
-        backup_size=backup["size"],
-        backup_created_at=timezone.now(),
-        company_backup_filename=company_backup.get("filename", ""),
-        expires_at=expires_at,
+    company_backup_expires_at = (
+        timezone.now() + timedelta(days=RESET_COMPANY_BACKUP_TTL_DAYS) if company_backup else None
     )
+    # إبطال الطلبات السابقة وإنشاء الطلب الجديد في معاملة واحدة: العرض
+    # صار بلا معاملة طلب (لأجل لقطة تصدير الشركة)، فلا يبقى طلب بلا رمز
+    # ولا رمز بلا طلب لو انقطع الطلب في المنتصف.
+    with transaction.atomic():
+        ResetRequest.objects.filter(user=user, used_at__isnull=True, expires_at__gt=timezone.now()).update(
+            expires_at=timezone.now(), company_backup_expires_at=timezone.now()
+        )
+        request_row = ResetRequest.objects.create(
+            user=user,
+            token_hash=_hash_token(token),
+            company_name=company.name,
+            company_id=company.pk,
+            backup_filename=backup["filename"],
+            backup_size=backup["size"],
+            backup_created_at=timezone.now(),
+            company_backup_filename=company_backup.get("filename", ""),
+            company_backup_expires_at=company_backup_expires_at,
+            expires_at=expires_at,
+        )
     # رابط نسخة الشركة يحمل معرّف الطلب: الحارس في الواجهة يتحقق أن الطالب
     # صاحب الطلب، ويخدم الملف من مجلد شركته وحده.
     if company_backup:
         company_backup["download_url"] = f"/backup/reset/{request_row.pk}/company-backup/"
+        # مدة الرابط منفصلة عن مدة الرمز: الرمز 10 دقائق للتأكيد، والرابط
+        # أيام لتنزيل نسخة يستعيد منها المدير بعد المسح.
+        company_backup["expires_at"] = company_backup_expires_at.isoformat()
+        company_backup["expires_in_days"] = RESET_COMPANY_BACKUP_TTL_DAYS
     return {
         "token": token,
         "company_name": company.name,
@@ -2610,6 +2795,36 @@ def perform_wipe(company, *, actor):
     }
 
 
+def _assert_reset_backups_present(req):
+    """النسخ التي يعتمد عليها طلب التصفير موجودة وسليمة لحظة المسح.
+
+    النسخة التلقائية تُكتب لحظة الطلب، لكن التقليم (أو حذف يدوي) قد
+    يزيلها قبل التأكيد — فيُمسح البرنامج بلا نسخة يستعيد منها أحد. الفحص
+    يشمل الحجم المسجّل والبصمة (ملف .sha256 بجوار النسخة) ونسخة الشركة
+    إن كانت للطلب واحدة، ويحدث داخل معاملة المسح قبل أي حذف.
+    """
+    filename = str(req.backup_filename or "")
+    if not filename or filename != Path(filename).name:
+        raise BackupError("طلب التصفير لا يحمل اسم نسخة صالحًا — اطلب تصفيرًا جديدًا.")
+    path = backup_dir() / filename
+    if not path.is_file():
+        raise BackupError(
+            "نسخة الطلب الاحتياطية لم تعد موجودة على السيرفر — لم يُمسح شيء. اطلب تصفيرًا جديدًا يأخذ نسخة جديدة."
+        )
+    if req.backup_size and path.stat().st_size != req.backup_size:
+        raise BackupError("حجم نسخة الطلب تغيّر بعد إنشائها — لم يُمسح شيء. اطلب تصفيرًا جديدًا.")
+    # بصمة مسجّلة بجوار النسخة: ملف تغيّر بعد كتابته يُرفض قبل المسح لا بعده.
+    assert_backup_checksum(path)
+    company_copy = str(req.company_backup_filename or "")
+    if not company_copy:
+        return
+    if company_copy != Path(company_copy).name or not req.company_id:
+        raise BackupError("اسم ملف نسخة الشركة في الطلب غير صالح — لم يُمسح شيء.")
+    company_path = backup_dir() / "companies" / f"c{req.company_id}" / company_copy
+    if not company_path.is_file():
+        raise BackupError("نسخة شركتك التي أُخذت مع الطلب لم تعد موجودة على السيرفر — لم يُمسح شيء. اطلب تصفيرًا جديدًا.")
+
+
 def confirm_reset(user, token, password, confirmation):
     """الخطوة 2 من التصفير: رمز + كلمة سر المدير + كتابة اسم الشركة.
 
@@ -2646,30 +2861,38 @@ def confirm_reset(user, token, password, confirmation):
             raise BackupError("كلمة سر مدير الشركة غير صحيحة.")
         if (confirmation or "").strip() != req.company_name:
             raise BackupError("اسم الشركة المكتوب غير مطابق لاسم الشركة.")
+        # النسخة التي يعتمد عليها الطلب تُفحص لحظة المسح لا لحظة الطلب:
+        # تقليم النسخ التلقائية (أو حذف يدوي) قد يزيلها فيبقى المسح بلا
+        # نسخة يستعيد منها أحد — وهذا أسوأ من رفض التصفير. الفحص داخل
+        # المعاملة قبل أي حذف.
+        _assert_reset_backups_present(req)
         # حجز ذري للاستخدام مرة واحدة قبل المسح: التحديث المشروط لا
         # ينجح إلا إن كان الرمز ما زال غير مستخدم لحظة الحجز.
         reserved = ResetRequest.objects.filter(pk=req.pk, used_at__isnull=True).update(used_at=timezone.now())
         if reserved != 1:
             raise BackupError("رمز التصفير مستخدم من قبل — اطلب رمزًا جديدًا.")
         company = user.company
-        # تسجيل الحدث قبل المسح — سجل التدقيق لا يُمحى بالتصفير،
-        # فيبقى حدث التصفير نفسه دليلًا بعد حذف الشركة.
-        log_action(
-            user=user,
-            company=company,
-            action="reset",
-            resource_type="reset",
-            label=f"تصفير البرنامج — {req.company_name}",
-            details={
-                "backup_filename": req.backup_filename,
-                "backup_size": req.backup_size,
-                "company_id": req.company_id,
-                # لماذا: طلب تصفير مؤكَّد بكلمة سر مدير الشركة وكتابة اسمها.
-                "reason": "تصفير مؤكَّد بكلمة سر المدير وكتابة اسم الشركة",
-                "company_backup_filename": req.company_backup_filename,
-            },
-        )
-        summary = perform_wipe(company, actor=user)
+        # قفل الصيانة العام (حصري): تصفير أثناء استعادة أو نسخة كاملة
+        # يمسح صفوفًا في قاعدة يجري تبديلها أو تُقرأ لنسخة.
+        with maintenance_lock():
+            # تسجيل الحدث قبل المسح — سجل التدقيق لا يُمحى بالتصفير،
+            # فيبقى حدث التصفير نفسه دليلًا بعد حذف الشركة.
+            log_action(
+                user=user,
+                company=company,
+                action="reset",
+                resource_type="reset",
+                label=f"تصفير البرنامج — {req.company_name}",
+                details={
+                    "backup_filename": req.backup_filename,
+                    "backup_size": req.backup_size,
+                    "company_id": req.company_id,
+                    # لماذا: طلب تصفير مؤكَّد بكلمة سر مدير الشركة وكتابة اسمها.
+                    "reason": "تصفير مؤكَّد بكلمة سر المدير وكتابة اسم الشركة",
+                    "company_backup_filename": req.company_backup_filename,
+                },
+            )
+            summary = perform_wipe(company, actor=user)
     summary["backup"] = {
         "filename": req.backup_filename,
         "size": req.backup_size,

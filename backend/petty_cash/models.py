@@ -86,6 +86,17 @@ class PettyCashFund(models.Model):
         verbose_name="قيد التمويل",
         related_name="petty_cash_fundings",
     )
+    # حركة ردّ المتبقي عند الإغلاق. كانت تُرحّل بلا رابط يرجع للصندوق،
+    # فتُقرأ "حركة يدوية" ويُعكسها شاشة الخزينة: يرجع 1020 مدينًا والصندوق
+    # مغلق ورصيده صفر، فينفصل الحساب عن صندوقه بلا مسار إصلاح.
+    closing_transaction = models.OneToOneField(
+        "treasury.TreasuryTransaction",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حركة ردّ المتبقي عند الإغلاق",
+        related_name="petty_cash_fund_closing",
+    )
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,

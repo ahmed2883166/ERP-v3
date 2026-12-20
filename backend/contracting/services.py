@@ -936,6 +936,10 @@ def reverse_subcontractor_payment(payment_id, *, company, actor=None, branch_sco
     txn = payment.treasury_transaction
     if txn is None or txn.journal_entry.status != "POSTED":
         raise ValueError("الدفعة مرتبطة بقيد غير مرحّل؛ راجع المستندات.")
+    # تاريخ العكس = يوم العكس الفعلي لا تاريخ الأصل (سياسة reverse_journal:
+    # العكس يقع في فترته ويُلغي أثر الأصل، ولا يُحبس في فترة الأصل المقفلة
+    # فيصبح المستند غير قابل للعكس للأبد). ولا يسبق تاريخ الأصل.
+    reversal_date = max(payment.payment_date, clock_today())
     _assert_payment_retention_can_be_reversed(payment)
     # دفعة مرتبطة بشهادة سدّدت ذمة (2000)؛ دفعة بلا شهادة اعترفت
     # بتكلفة (6300) — العكس يعكس الطرف نفسه.
@@ -945,10 +949,8 @@ def reverse_subcontractor_payment(payment_id, *, company, actor=None, branch_sco
         treasury_account=payment.treasury_account,
         kind=TreasuryTransaction.Kind.RECEIPT,
         amount=payment.amount,
-        # تاريخ العكس الافتراضي = تاريخ الدفعة الأصلية (سياسة المشروع:
-        # العكس بتاريخ القيد الأصلي) — لا تاريخ اليوم.
-        transaction_date=payment.payment_date,
-        description=f"عكس دفعة مقاول باطن {document_label(payment)} بتاريخ {fmt_date_ar(payment.payment_date)}",
+        transaction_date=reversal_date,
+        description=f"عكس دفعة مقاول باطن {document_label(payment)} بتاريخ {fmt_date_ar(reversal_date)}",
         counterpart_account=get_or_create_account(payment.company, counterpart_code),
         created_by=actor,
         # نفس فرع المستند الأصلي: قيد عكس بلا فرع يجعل تقارير الفرع
@@ -959,8 +961,8 @@ def reverse_subcontractor_payment(payment_id, *, company, actor=None, branch_sco
         accounts = _accounts(payment.company)
         post_journal(
             company=payment.company,
-            entry_date=payment.payment_date,
-            description=f"عكس محجوز ضمان دفعة مقاول الباطن {document_label(payment)} بتاريخ {fmt_date_ar(payment.payment_date)}",
+            entry_date=reversal_date,
+            description=f"عكس محجوز ضمان دفعة مقاول الباطن {document_label(payment)} بتاريخ {fmt_date_ar(reversal_date)}",
             lines=[
                 {
                     "account": accounts["retention_payable"],
@@ -1006,15 +1008,18 @@ def reverse_subcontractor_retention_release(release_id, *, company, actor=None, 
     if txn is None or txn.journal_entry_id is None or txn.journal_entry.status != "POSTED":
         raise ValueError("صرف المحجوز مرتبط بقيد غير مرحّل — راجع المستند قبل العكس.")
     accounts = _accounts(company)
+    # تاريخ العكس = يوم العكس الفعلي، لا تاريخ الصرف الأصلي: تأريخه بالأصل
+    # يحبس العكس في فترة مقفلة فيصبح الصرف غير قابل للعكس للأبد.
+    reversal_date = max(release.release_date, clock_today())
     counter = post_treasury_transaction(
         company=company,
         treasury_account=release.treasury_account,
         kind=TreasuryTransaction.Kind.RECEIPT,
         amount=release.amount,
-        transaction_date=release.release_date,
+        transaction_date=reversal_date,
         description=(
             f"عكس صرف محجوز ضمان مقاول الباطن {release.contract.subcontractor.name} "
-            f"— {release.display_number} بتاريخ {fmt_date_ar(release.release_date)}"
+            f"— {release.display_number} بتاريخ {fmt_date_ar(reversal_date)}"
         ),
         counterpart_account=accounts["retention_payable"],
         created_by=actor,

@@ -384,12 +384,21 @@ def restore_company(
     actor=None,
     dry_run=False,
     password=None,
+    allow_repeat=False,
 ):
     """استرجاع نسخة شركة. يعيد تقريرًا: الشركة الهدف، الأعداد، الميزان.
 
     `target`: None أو "new" = شركة جديدة؛ وإلا معرّف/اسم شركة قائمة (مع
     `replace`). أي استبدال يحتاج `confirm` = رمز `confirmation_code`.
+
+    الحزمة نفسها لا تُستعاد مرتين على التنصيب نفسه إلا بـ`allow_repeat`:
+    الاسترجاع الثاني يكرّر البيانات كاملة أو يستبدل شركة حديثة بنسخة قديمة،
+    وكلاهما يحدث بصمت لو لم تُسجّل البصمة.
     """
+    fingerprint = package_fingerprint(path)
+    # الفحص قبل فك التشفير: حزمة غيغابايت لا تُفك لملف مؤقت كي نرفضها بعده.
+    if not dry_run:
+        _reject_repeat(fingerprint, allow_repeat)
     plain_path, temporary = open_encrypted(path, password)
     package = BackupPackage(plain_path)
     try:
@@ -401,11 +410,45 @@ def restore_company(
             force_posted=force_posted,
             actor=actor,
             dry_run=dry_run,
+            fingerprint=fingerprint,
+            filename=Path(path).name,
+            allow_repeat=allow_repeat,
         )
     finally:
         package.close()
         if temporary is not None:
             Path(temporary).unlink(missing_ok=True)
+
+
+def package_fingerprint(path):
+    """بصمة الحزمة كما سُلّمت (المشفرة كما هي) — ثابتة بين محاولات الاسترجاع."""
+    from .company_export import sha256_file
+
+    try:
+        return sha256_file(path)
+    except OSError as exc:
+        raise CompanyBackupError(f"تعذّر قراءة ملف النسخة: {exc}") from exc
+
+
+def previous_restore(fingerprint):
+    """سجل استرجاع سابق لنفس البصمة، أو None."""
+    from .models import CompanyRestoreRecord
+
+    return CompanyRestoreRecord.objects.filter(fingerprint=fingerprint).order_by("-created_at").first()
+
+
+def _reject_repeat(fingerprint, allow_repeat):
+    """يرفض استرجاع حزمة سبق استرجاعها على هذا التنصيب إلا بإذن صريح."""
+    if allow_repeat or not fingerprint:
+        return
+    previous = previous_restore(fingerprint)
+    if previous is None:
+        return
+    raise CompanyBackupError(
+        f"هذه النسخة استُعيدت على هذا التنصيب من قبل ({previous.created_at:%Y-%m-%d %H:%M}) — "
+        "استرجاعها ثانيةً يكرّر بياناتها كاملة أو يستبدل شركة أحدث بنسخة أقدم. "
+        "إن كنت متأكدًا أعد الأمر بـ--allow-repeat."
+    )
 
 
 def open_encrypted(path, password):
@@ -435,7 +478,19 @@ def open_encrypted(path, password):
     return Path(temp_name), temp_name
 
 
-def _restore(package, *, target, replace, confirm, force_posted, actor, dry_run):
+def _restore(
+    package,
+    *,
+    target,
+    replace,
+    confirm,
+    force_posted,
+    actor,
+    dry_run,
+    fingerprint="",
+    filename="",
+    allow_repeat=False,
+):
     company_rows = package.rows.get(COMPANY_LABEL) or []
     if len(company_rows) != 1:
         raise CompanyBackupError("النسخة يجب أن تحتوي شركة واحدة بالضبط.")
@@ -503,6 +558,18 @@ def _restore(package, *, target, replace, confirm, force_posted, actor, dry_run)
             _apply_pending(pending, pk_map)
             _restore_files(package, pk_map, written_files)
             report = _verify(package, company, pk_map)
+            if fingerprint:
+                from .models import CompanyRestoreRecord
+
+                CompanyRestoreRecord.objects.create(
+                    fingerprint=fingerprint,
+                    filename=filename[:255],
+                    source_company_id=payload_company.get("id"),
+                    source_company_name=str(payload_company.get("name") or "")[:255],
+                    company=company,
+                    replaced=target_company is not None,
+                    created_by=actor if getattr(actor, "pk", None) else None,
+                )
             log_action(
                 user=actor,
                 company=company,

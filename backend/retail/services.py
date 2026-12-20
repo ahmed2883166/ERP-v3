@@ -4163,6 +4163,15 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
     for line in lines:
         if line.invoice_line_id:
             invoice_line = locked_invoice_lines.get(line.invoice_line_id) or line.invoice_line
+            # سقف سعر الوحدة: بند بِيع بـ100 يُردّ بـ1000 يخرج نقدًا بلا مقابل.
+            # السقف كان في السيريالايزر وحده، فكان يُمسك طلب الـAPI فقط:
+            # استدعاء الخدمة مباشرة (استيراد/مسار داخلي/أكشن آخر) كان يمرّر
+            # سعرًا أعلى من البند ويردّ أكثر مما بيع. المرجع هنا.
+            if Decimal(str(line.unit_price or 0)) > Decimal(str(invoice_line.unit_price)):
+                raise ValueError(
+                    f"سعر الوحدة في مرتجع «{line.product.name}» ({line.unit_price}) يتجاوز سعر بند "
+                    f"الفاتورة الأصلية ({invoice_line.unit_price}) — لا يُردّ أكثر مما بيع."
+                )
             if line.product.is_service:
                 # بند الخدمة يُجمَّع في الفاتورة بكمية ١ ومبلغ كلي (أجرة وخامات
                 # على نسبة ضريبة واحدة)، فسقف الكمية كان يستهلكه أول مرتجع

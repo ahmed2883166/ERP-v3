@@ -51,6 +51,11 @@ class Command(BaseCommand):
         parser.add_argument("--confirm", default="", help="رمز تأكيد الاستبدال.")
         parser.add_argument("--force-posted", action="store_true", help="السماح بالاستبدال رغم وجود قيود مرحّلة.")
         parser.add_argument("--dry-run", action="store_true", help="فحص الملف بلا أي كتابة.")
+        parser.add_argument(
+            "--allow-repeat",
+            action="store_true",
+            help="السماح باسترجاع حزمة استُعيدت على هذا التنصيب من قبل (يكرّر بياناتها).",
+        )
         parser.add_argument("--password-file", default="", help="ملف فيه كلمة سر الحزمة المشفرة")
         parser.add_argument(
             "--password-stdin",
@@ -90,6 +95,7 @@ class Command(BaseCommand):
                 force_posted=bool(options.get("force_posted")),
                 dry_run=bool(options.get("dry_run")),
                 password=password,
+                allow_repeat=bool(options.get("allow_repeat")),
             )
         except CompanyBackupError as exc:
             raise CommandError(str(exc)) from exc

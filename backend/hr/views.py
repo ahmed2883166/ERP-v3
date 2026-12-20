@@ -3308,6 +3308,7 @@ class EndOfServiceSettlementViewSet(
             employee,
             termination_date=date.fromisoformat(str(termination_date)),
             reason=request.data.get("reason") or "resignation",
+            article_85_basis=request.data.get("article_85_basis") or "",
             unused_leave_days=request.data.get("unused_leave_days"),
             expense_account=expense_account,
             notes=request.data.get("notes") or "",
@@ -3343,6 +3344,7 @@ class EndOfServiceSettlementViewSet(
             employee,
             termination_date=termination,
             reason=request.query_params.get("reason") or "resignation",
+            article_85_basis=request.query_params.get("article_85_basis") or "",
             unused_leave_days=request.query_params.get("unused_leave_days"),
         )
         snapshot = {

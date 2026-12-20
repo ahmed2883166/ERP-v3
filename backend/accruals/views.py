@@ -282,6 +282,13 @@ def _assert_same_idempotent_payload(existing, data):
             current = getattr(existing, f"{field}_id", None)
         else:
             current = getattr(existing, field, None)
+        # التاريخ غير المرسل يعني «اليوم» (الخدمة تشتقه)، فلا يُقارن بتاريخ
+        # محسوب في السجل القائم: إعادة الإرسال بشاشة لا ترسل record_date
+        # كانت تُرفض كاذبًا بأن البيانات مختلفة.
+        if sent is None and field in {"record_date", "proration_start_date"}:
+            continue
+        if field == "tax_amount" and sent is None:
+            sent = 0
         if field == "description":
             sent = (sent or "").strip()
             current = (current or "").strip()
@@ -364,6 +371,10 @@ class PrepaymentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
             existing = Prepayment.objects.filter(company=company, idempotency_key=key).first()
             if existing is None:
                 raise
+            # نفس فحص المسار العادي: طلب بنفس المفتاح وبيانات مختلفة ليس
+            # إعادة إرسال، وإعادة السجل القائم هنا كانت تُسقط الطلب الجديد
+            # بصمت (سباق: كلٌّ مرّ من الفحص الأول قبل أن يلتزم الآخر).
+            _assert_same_idempotent_payload(existing, data)
             return Response(self.get_serializer(existing).data, status=status.HTTP_200_OK)
         return Response(self.get_serializer(prep).data, status=status.HTTP_201_CREATED)
 

@@ -9,7 +9,8 @@ from collections import defaultdict
 from decimal import Decimal, ROUND_HALF_UP
 
 from django.core.exceptions import ValidationError
-from django.db.models import Count, Q, Sum
+from django.db.models import Count, DecimalField, F, Q, Sum
+from django.db.models.functions import Coalesce
 
 from accounting.models import ChartOfAccount, JournalEntry, JournalLine
 from accounting.services import (
@@ -441,6 +442,44 @@ def _clearing_codes(company):
     return codes
 
 
+def _closed_year_result(company, as_of_date, branch=None):
+    """نتيجة سنة **مقفولة** من قيد إقفالها، أو None لو الفترة مفتوحة.
+
+    القاعدة المعتمدة: نتيجة سنة مقفولة تظهر **داخل حقوق الملكية** (الأرباح
+    المرحلة 3200)، ولا تُعرض في سطر «صافي ربح الفترة» — فقراءة الميزان بعد
+    الإقفال ترجع صفرًا، وهذا هو الصواب لا العيب. لكن الرقم نفسه يبقى مطلوبًا
+    للعرض، فيُقرأ من قيد الإقفال: صافي أثره على حسابات النتيجة (مدين − دائن)
+    هو نفسه ما نُقل إلى 3200. الحقل وصفي فقط: لا يدخل في صافي ربح الفترة
+    ولا في أي إجمالي، فالميزانية تبقى متوازنة بنفس أرقامها.
+
+    None حين: لا سنة مالية تغطي التاريخ، أو السنة مفتوحة، أو سنة مقفولة بلا
+    قيد إقفال مسجَّل — فلا يُضاف حقل ولا تتغير أي قراءة قديمة.
+    """
+    from core.models import FiscalYear
+
+    fiscal_year = (
+        FiscalYear.objects.filter(company=company, start_date__lte=as_of_date, end_date__gte=as_of_date)
+        .order_by("-start_date")
+        .first()
+    )
+    if fiscal_year is None or not fiscal_year.is_closed:
+        return None
+    qs = effective_journal_lines(company).filter(
+        entry__source_type="closing",
+        entry__entry_date__gte=fiscal_year.start_date,
+        entry__entry_date__lte=fiscal_year.end_date,
+        account__kind__in=("revenue", "expense"),
+    )
+    if branch is not None:
+        qs = qs.filter(branch_line_q(branch))
+    totals = qs.aggregate(debit=Sum("debit"), credit=Sum("credit"))
+    if not (totals.get("debit") or totals.get("credit")):
+        return None
+    # سطور الإقفال تعكس أرصدة النتيجة: الإيراد يُدان والمصروف يُدان له،
+    # فـ(مدين − دائن) على حسابات النتيجة = صافي الربح المنقول إلى 3200.
+    return (totals["debit"] or ZERO) - (totals["credit"] or ZERO)
+
+
 def balance_sheet(company, as_of_date, branch=None) -> dict:
     """الميزانية في تاريخ: أصول = خصوم + حقوق ملكية + صافي ربح كل الفترات.
 
@@ -533,6 +572,10 @@ def balance_sheet(company, as_of_date, branch=None) -> dict:
     net_income = revenue - expenses
     total_equity = equity + net_income
     balanced = assets == (liabilities + total_equity)
+    # نتيجة سنة مقفولة: تبقى داخل حقوق الملكية ولا تدخل سطر صافي ربح الفترة
+    # (الذي يبقى صفرًا بعد الإقفال). الحقلان وصفيان للعرض فقط — صفر أثر على
+    # أي رقم أو إجمالي أو توازن.
+    closed_result = _closed_year_result(company, as_of_date, branch)
     return {
         "company": company.id,
         "as_of": str(as_of_date),
@@ -543,6 +586,12 @@ def balance_sheet(company, as_of_date, branch=None) -> dict:
         "total_equity": _money(total_equity),
         "balanced": balanced,
         "difference": _money(assets - liabilities - total_equity),
+        "net_income_closed": _money(closed_result) if closed_result is not None else None,
+        "net_income_note_ar": (
+            "السنة المالية مقفلة — نتيجة السنة نُقلت إلى الأرباح المرحلة (3200) داخل حقوق الملكية، وليست صافي ربح الفترة"
+            if closed_result is not None
+            else None
+        ),
         "statement_split": statement_split,
         "estimated_class_count": len(_estimated_accounts),
         "estimated_class_accounts": _estimated_accounts,
@@ -2086,8 +2135,12 @@ def _document_discount_by_product(
     branch,
     posted_status,
     date_field,
+    rate_field=None,
 ):
     """حصص خصم المستند لكل منتج من بنود مستندات الفترة.
+
+    rate_field: سعر صرف المستند — تُضرب حصة كل منتج فيه فترجع الحصص
+    بالأساسي مثل الإيراد المجمّع، لا بعملة المستند.
 
     نفس توزيع retail.services.compute_doc_totals: نسبة إجمالي كل بند من
     إجمالي المستند بأكبر البواقي، فمجموع الحصص = خصم المستند بالضبط بلا
@@ -2107,11 +2160,10 @@ def _document_discount_by_product(
     }
     if branch is not None:
         filters[f"{parent_field}__branch"] = branch
-    rows = (
-        line_model.objects.filter(**filters)
-        .values(parent_field, discount_field, "product_id", "line_total")
-        .order_by(parent_field)
-    )
+    fields = [parent_field, discount_field, "product_id", "line_total"]
+    if rate_field:
+        fields.append(rate_field)
+    rows = line_model.objects.filter(**filters).values(*fields).order_by(parent_field)
     per_document = defaultdict(list)
     for row in rows:
         per_document[row[parent_field]].append(row)
@@ -2119,7 +2171,9 @@ def _document_discount_by_product(
     for document_rows in per_document.values():
         totals = [Decimal(row["line_total"] or "0") for row in document_rows]
         subtotal = sum(totals, Decimal("0"))
-        discount = Decimal(document_rows[0][discount_field] or "0")
+        # التوزيع بعملة المستند (النسب لا تتغيّر) ثم التحويل للأساسي.
+        rate = Decimal(str(document_rows[0].get(rate_field) or "1")) if rate_field else Decimal("1")
+        discount = Decimal(document_rows[0][discount_field] or "0") * rate
         for row, share in zip(document_rows, _allocate_discount(totals, subtotal, discount)):
             shares[row["product_id"]] += share
     return shares
@@ -2138,7 +2192,12 @@ def sales_by_product(company, date_from, date_to, branch=None) -> dict:
         .values("product__id", "product__name", "product__sku")
         .annotate(
             quantity=Sum("quantity"),
-            revenue=Sum("line_total"),
+            # الإيراد بالأساسي: سطر فاتورة بعملة أجنبية قيمته بعملة الفاتورة،
+            # وجمعه كما هو مع سطر بالجنيه يخلط عملتين ويقارنه بتكلفة بالأساسي.
+            revenue=Sum(
+                F("line_total") * F("invoice__exchange_rate"),
+                output_field=DecimalField(max_digits=24, decimal_places=6),
+            ),
             cogs=Sum("cogs_amount"),
         )
         .order_by("-revenue")
@@ -2157,7 +2216,12 @@ def sales_by_product(company, date_from, date_to, branch=None) -> dict:
         .values("product__id", "product__name", "product__sku")
         .annotate(
             quantity=Sum("quantity"),
-            revenue=Sum("line_total"),
+            # المرتجع بعملة فاتورته: سعر صرف المرتجع قد يكون فارغًا (مرتجع
+            # بالعملة الأساسية) فيُقرأ ١.
+            revenue=Sum(
+                F("line_total") * Coalesce(F("sales_return__exchange_rate"), Decimal("1")),
+                output_field=DecimalField(max_digits=24, decimal_places=6),
+            ),
             cogs=Sum("cogs_amount"),
         )
     )
@@ -2178,6 +2242,7 @@ def sales_by_product(company, date_from, date_to, branch=None) -> dict:
         branch,
         SalesInvoice.Status.POSTED,
         "invoice_date",
+        rate_field="invoice__exchange_rate",
     )
     by_product = {}
     for row in lines:
@@ -2201,6 +2266,7 @@ def sales_by_product(company, date_from, date_to, branch=None) -> dict:
         branch,
         SalesReturn.Status.POSTED,
         "return_date",
+        rate_field="sales_return__exchange_rate",
     )
     for row in returns:
         entry = by_product.setdefault(

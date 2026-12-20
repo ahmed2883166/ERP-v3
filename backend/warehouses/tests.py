@@ -809,7 +809,7 @@ class WarehouseBranchIsolationTests(TestCase):
             f"/api/warehouses/warehouses/{self.wh_other.pk}/stock/", HTTP_X_BRANCH="all", format="json"
         )
         self.assertEqual(resp.status_code, 200, resp.content)
-        self.assertEqual([row["quantity"] for row in resp.data], ["7.000"])
+        self.assertEqual([row["quantity"] for row in resp.data["rows"]], ["7.000"])
         resp = self.client.get("/api/warehouses/locations/", HTTP_X_BRANCH="all", format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual({row["id"] for row in resp.data["results"]}, {self.loc_own.pk, self.loc_other.pk})

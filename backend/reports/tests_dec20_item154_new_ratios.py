@@ -63,5 +63,8 @@ class NewRatioTests(TestCase):
         self.assertIn("interest_coverage", rows)
         # لا حساب فائدة في الدليل: null برسالة صريحة، مش صفر ومش قسمة على صفر.
         self.assertIsNone(rows["interest_coverage"]["value"])
-        self.assertEqual(rows["interest_coverage"]["note_ar"], "لا تُحسب: لا مصروف فائدة معروف.")
+        # الرسالة تعدّد حسابات المصروف التي نظر فيها التقرير ليربط المستخدم حسابها.
+        self.assertIn("لا يوجد حساب مصروف مطابق للفائدة", rows["interest_coverage"]["note_ar"])
+        self.assertIn("6010", rows["interest_coverage"]["note_ar"])
+        self.assertIsNone(report["interest_expense_source"])
         self.assertEqual(report["interest_expense_accounts"], [])

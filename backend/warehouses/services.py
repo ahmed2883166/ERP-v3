@@ -330,8 +330,14 @@ def location_balance(*, company, warehouse, location, product) -> Decimal:
 
 
 def warehouse_stock_summary(*, company, warehouse):
-    """أرصدة مخزن: منتج + كمية + متوسط تكلفة + قيمة (من محرك التكلفة)."""
-    from retail.costing import stock_values_for_rows
+    """أرصدة مخزن: منتج + كمية + متوسط تكلفة + قيمة (من محرك التكلفة).
+
+    بند ٢٠٦: الصف بيحمل كمان قيمة طبقاته والفرق بينها وبين قيمته الدفترية
+    وحالته (``book_value_state``)، والتقرير بيعدّ الحالات: قيمة موجبة تحت
+    الطبقات، وأصنافًا غير مُقيَّمة (كمية بلا قيمة وبلا طبقات). الحالة كانت
+    موجودة في القاعدة ولا تظهر في أي مخرج، فتُقرأ كأن كل شيء سليم.
+    """
+    from retail.costing import book_value_states, stock_values_for_rows
     from retail.models import Stock
 
     stocks = list(
@@ -345,8 +351,17 @@ def warehouse_stock_summary(*, company, warehouse):
     # قيمة كل صف باستعلام مجمّع واحد بدل استعلامين لكل صنف (N+1): شاشة
     # مخزن فيه مئات الأصناف كانت تفتح مئات الاستعلامات.
     values = stock_values_for_rows(company=company, stocks=stocks)
+    states = book_value_states(company=company, stocks=stocks)
     rows = []
+    below_layers = 0
+    unvalued = 0
     for stock in stocks:
+        state = states.get(stock.pk) or {}
+        label = state.get("state", "OK")
+        if label == "BELOW_LAYERS":
+            below_layers += 1
+        elif label == "UNVALUED":
+            unvalued += 1
         rows.append(
             {
                 "product_id": stock.product_id,
@@ -357,9 +372,17 @@ def warehouse_stock_summary(*, company, warehouse):
                 "quantity": str(stock.quantity),
                 "average_cost": str(stock.average_cost),
                 "value": str(values.get(stock.pk, Decimal("0"))),
+                "book_value": str(state.get("book_value", Decimal("0"))),
+                "layers_value": str(state.get("layers_value", Decimal("0"))),
+                "book_value_gap": str(state.get("gap", Decimal("0"))),
+                "book_value_state": label,
             }
         )
-    return rows
+    return {
+        "rows": rows,
+        "below_layers_count": below_layers,
+        "unvalued_count": unvalued,
+    }
 
 
 def _add_batch_quantity(batch, quantity, unit_cost):

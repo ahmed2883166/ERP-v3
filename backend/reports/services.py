@@ -13,7 +13,7 @@ from django.core.exceptions import ValidationError
 from django.db.models import Count, DecimalField, F, Q, Sum
 from django.db.models.functions import Coalesce
 
-from accounting.models import ChartOfAccount, JournalEntry, JournalLine
+from accounting.models import AccountingSettings, ChartOfAccount, JournalEntry, JournalLine
 from accounting.services import (
     EFFECTIVE_STATUSES,
     branch_line_q,
@@ -4503,6 +4503,111 @@ def _opening_balance_map(company, date_from, branch=None):
     return balances
 
 
+# كلمات تدل على مصروف فائدة في اسم الحساب (عربي أو إنجليزي).
+INTEREST_NAME_WORDS = ("فائدة", "فوائد", "تمويل", "interest", "finance cost", "financing cost")
+# ما يخرج من المطابقة: حساب اسمه دخل/استثمار/عائد ليس مصروف فائدة.
+INTEREST_EXCLUDE_WORDS = ("دخل", "استثمار", "عائد", "income", "investment", "yield")
+# أقصى عدد حسابات مرشحة يُعدَّد في الرسالة؛ الباقي في حقل التقرير.
+INTEREST_CANDIDATES_IN_MESSAGE = 20
+
+
+def _interest_name_matches(account) -> bool:
+    """هل يدل اسم الحساب (العربي أو الإنجليزي) على مصروف فائدة؟
+
+    الاسم الإنجليزي `name_en` يُقرأ كما العربي: حساب «Interest Expense»
+    كان لا يُطابق كلمة `interest` لأن المقارنة كانت حسّاسة لحالة الحرف
+    وفي العربي وحده، فيسقط من مقام تغطية الفائدة وتطلع النسبة أكبر من
+    الحقيقة. المقارنة الآن بحروف صغيرة على الاسمين معًا، والاستثمار/
+    العائد/الدخل مستبعد كما كان.
+    """
+    names = " ".join(name for name in (account.name_ar, account.name_en) if name).lower()
+    if any(word in names for word in INTEREST_EXCLUDE_WORDS):
+        return False
+    return any(word in names for word in INTEREST_NAME_WORDS)
+
+
+def _account_subtrees(company, accounts):
+    """{معرّف الحساب: شجرته} — الحساب وأبناؤه وأحفاده.
+
+    الحساب المربوط صريحًا يمثل شجرته: ربط أب «مصروفات تمويلية» والحركة
+    على أبنائه كان يترك المقام ناقصًا فتطلع التغطية أكبر من الحقيقة —
+    نفس العيب الذي وُضع الربط لمنعه. مسار المطابقة بالاسم يبقى على
+    الحساب نفسه: الابن الذي اسمه فيه «فوائد» يتطابق ويُحسب وحده.
+    """
+    children = defaultdict(list)
+    for account_id, parent_id in ChartOfAccount.objects.filter(company=company).values_list("id", "parent_id"):
+        if parent_id is not None:
+            children[parent_id].append(account_id)
+    subtrees = {}
+    for account in accounts:
+        found = {account.pk}
+        stack = list(children.get(account.pk, ()))
+        while stack:
+            node = stack.pop()
+            if node in found:
+                continue
+            found.add(node)
+            stack.extend(children.get(node, ()))
+        subtrees[account.pk] = found
+    return subtrees
+
+
+def _interest_expense_accounts(company):
+    """(حسابات مصروف الفائدة، مصدرها، حسابات المصروف التي لم تُطابق).
+
+    المصدر "mapping" حين تُربط الحسابات صريحًا في «ربط الحسابات المحاسبية»
+    (AccountingSettings.interest_expense_accounts) — وهي وحدها المصدر
+    عندئذ، فلا اسم يتغلّب على ربط المستخدم. وبدون الربط المصدر "name"
+    بمطابقة الاسم، وNone حين لا مطابقة: النسبة لا تُحسب وتُعدَّد حسابات
+    المصروف التي نظر فيها التقرير ليربط المستخدم حسابها.
+    """
+    settings_row = AccountingSettings.objects.filter(company=company).first()
+    if settings_row is not None:
+        mapped = list(settings_row.interest_expense_accounts.filter(kind=ChartOfAccount.Kind.EXPENSE).order_by("code"))
+        if mapped:
+            return mapped, "mapping", []
+    expense_accounts = list(
+        ChartOfAccount.objects.filter(company=company, kind=ChartOfAccount.Kind.EXPENSE).order_by("code")
+    )
+    matched = [account for account in expense_accounts if _interest_name_matches(account)]
+    if matched:
+        return matched, "name", []
+    return [], None, expense_accounts
+
+
+def _interest_expense_note(components) -> str:
+    """رسالة مصدر مصروف الفائدة — تُعلن الربط أو الالتباس كما يُعلن المقام."""
+    accounts = components["interest_expense_matched_accounts"]
+    listing = "، ".join(f"{row['code']} {row['name_ar']}" for row in accounts)
+    if components["interest_expense_source"] == "mapping":
+        return f"مصروف الفائدة من الربط الصريح في ربط الحسابات المحاسبية: {listing}."
+    if len(accounts) > 1:
+        return (
+            f"مصروف الفائدة مجموع {len(accounts)} حسابات مطابقة بالاسم: {listing} — "
+            "اضبط ربط حسابات مصروف الفائدة ليكون هو المصدر."
+        )
+    return f"مصروف الفائدة من مطابقة الاسم: {listing} — اضبط الربط الصريح ليكون هو المصدر."
+
+
+def _interest_coverage_note(components) -> str:
+    """سبب عدم حساب تغطية الفائدة — تعدّد الحسابات حين لا مطابقة."""
+    if components["interest_expense_source"] is None:
+        candidates = components["interest_expense_unmatched_accounts"]
+        if not candidates:
+            return "لا تُحسب: لا مصروف فائدة معروف."
+        listing = "، ".join(f"{row['code']} {row['name_ar']}" for row in candidates[:INTEREST_CANDIDATES_IN_MESSAGE])
+        rest = len(candidates) - INTEREST_CANDIDATES_IN_MESSAGE
+        if rest > 0:
+            listing += f"، و{rest} حسابًا آخر"
+        return (
+            "لا تُحسب: لا يوجد حساب مصروف مطابق للفائدة. حسابات المصروف الموجودة: "
+            f"{listing} — اربط حسابات مصروف الفائدة من شاشة ربط الحسابات المحاسبية."
+        )
+    if components["interest_expense"] == ZERO:
+        return "لا تُحسب: لا حركة على حسابات مصروف الفائدة في الفترة."
+    return "لا تُحسب: الأساس أو المقام صفر أو سالب."
+
+
 def _ratio_components(company, date_from, date_to, branch=None):
     """مكوّنات النسب لفترة: قائمة دخل الفترة + أرصدة بدايتها ونهايتها ومتوسطها.
 
@@ -4708,41 +4813,52 @@ def _ratio_components(company, date_from, date_to, branch=None):
             return closing[key]
         return ((opening[key] + closing[key]) / 2).quantize(CENT, rounding=ROUND_HALF_UP)
 
-    # مصروف الفائدة: بحث بالاسم لأن دليل الحسابات لا يحمل دورًا للفائدة،
-    # والربط الصريح يحتاج شاشة إعداد لا يستخدمها العميل فتظل النسبة
-    # «غير محسوبة» للأبد. المطابقة معلنة في مخرج التقرير ليراها المحاسب.
-    from accounting.models import ChartOfAccount as _InterestCoA, JournalLine as _InterestLine
-
-    interest_accounts = [
-        account
-        for account in _InterestCoA.objects.filter(company=company, kind="expense").order_by("code")
-        if any(word in account.name_ar for word in ("فائدة", "فوائد", "interest"))
-        and not any(word in account.name_ar for word in ("دخل", "استثمار", "عائد"))
-    ]
+    # مصروف الفائدة: الربط الصريح أولًا، وبعده مطابقة الاسم على العربي
+    # والإنجليزي. حساب واحد مطابق من بين حسابين كان يجعل المقام ناقصًا
+    # فتطلع التغطية أكبر من الحقيقة بلا تحذير — والمطابقة الآن تجمع كل
+    # الحسابات المطابقة، ورسالة التقرير تعلن المصدر وتعدّد الحسابات.
+    interest_accounts, interest_source, interest_candidates = _interest_expense_accounts(company)
     interest_expense = ZERO
     interest_rows = []
     if interest_accounts:
         branch_scope = Q(entry__branch=branch) | Q(entry__branch__isnull=True) if branch is not None else Q()
+        # الربط الصريح يُجمع بشجرة الحساب: الأب المربوط يحمل حركة أبنائه.
+        # مسار الاسم يُجمع على الحساب نفسه فقط.
+        subtree_ids = _account_subtrees(company, interest_accounts) if interest_source == "mapping" else {}
         for account in interest_accounts:
-            agg = _InterestLine.objects.filter(
+            scope = subtree_ids.get(account.pk) or {account.pk}
+            agg = JournalLine.objects.filter(
                 branch_scope,
                 entry__company=company,
                 entry__status__in=(JournalEntry.Status.POSTED, JournalEntry.Status.REVERSED),
                 entry__entry_date__gte=date_from,
                 entry__entry_date__lte=date_to,
-                account=account,
+                account_id__in=scope,
             ).aggregate(debit=Sum("debit"), credit=Sum("credit"))
             amount = (agg["debit"] or ZERO) - (agg["credit"] or ZERO)
             if amount == ZERO:
                 continue
             interest_expense += amount
-            interest_rows.append({"code": account.code, "name": account.name_ar, "amount": str(_money(amount))})
+            row = {"code": account.code, "name": account.name_ar, "amount": str(_money(amount))}
+            if len(scope) > 1:
+                # المبلغ مجموع شجرة الحساب لا حركته وحده — يُعلَن في التقرير.
+                row["includes_children"] = True
+                row["aggregated_accounts"] = len(scope) - 1
+            interest_rows.append(row)
 
     return {
         "closing": closing,
         "opening": opening,
         "interest_expense": interest_expense,
         "interest_accounts": interest_rows,
+        "interest_expense_source": interest_source,
+        "interest_expense_matched_accounts": [
+            {"code": account.code, "name_ar": account.name_ar, "name_en": account.name_en}
+            for account in interest_accounts
+        ],
+        "interest_expense_unmatched_accounts": [
+            {"code": account.code, "name_ar": account.name_ar} for account in interest_candidates
+        ],
         # طول الفترة نفسها: نسبة الأيام تُحسب على أيام فترتها، لا على أيام
         # فترة المقارنة. فبراير ٢٩ يومًا مقابل ٢٨ كان يستخدم ٢٩ للاتنين.
         "days": Decimal((date_to - date_from).days + 1),
@@ -4959,8 +5075,8 @@ def financial_ratios(company, date_from, date_to, compare_year, branch=None):
                     None
                     if value is not None
                     else (
-                        "لا تُحسب: لا مصروف فائدة معروف."
-                        if key == "interest_coverage" and not cur["interest_accounts"]
+                        _interest_coverage_note(cur)
+                        if key == "interest_coverage"
                         else "لا تُحسب: الأساس أو المقام صفر أو سالب."
                     )
                 ),
@@ -5016,9 +5132,17 @@ def financial_ratios(company, date_from, date_to, compare_year, branch=None):
             "unit": "money",
         },
         "interest_expense_accounts": cur["interest_accounts"],
+        # مصدر مصروف الفائدة ومآل الحسابات التي لم تُطابق: النسبة لا تُعرض
+        # بلا بيان كيف حُسب مقامها أو لماذا لم يُحسب.
+        "interest_expense_source": cur["interest_expense_source"],
+        "interest_expense_note_ar": (
+            _interest_expense_note(cur) if cur["interest_expense_matched_accounts"] else _interest_coverage_note(cur)
+        ),
+        "interest_expense_unmatched_accounts": cur["interest_expense_unmatched_accounts"],
         "interest_expense_definition_ar": (
-            "مصروف الفائدة = مجموع حركة حسابات المصروفات التي اسمها فيه فائدة/فوائد/interest "
-            "(بلا دخل/استثمار/عائد). EBIT = صافي الربح + مصروف الفائدة."
+            "مصروف الفائدة = الحسابات المربوطة في ربط الحسابات المحاسبية إن وُجدت، وإلا حسابات "
+            "المصروف التي اسمها فيه فائدة/فوائد/تمويل/interest/finance cost (عربي أو إنجليزي) "
+            "بلا دخل/استثمار/عائد. EBIT = صافي الربح + مصروف الفائدة."
         ),
         "ratios": ratios,
     }

@@ -729,6 +729,102 @@ def stock_value(company, branch, product, warehouse=None) -> Decimal:
 
 
 @transaction.atomic
+def _guard_book_value_floor(*, stock, product, new_value, method):
+    """قيمة دفترية سالبة تُرفض قبل كتابتها (بند ٢٠٦).
+
+    الصرف بيخصم من ``stock.book_value`` المرصود للصف. لو الرقم المرصود أقل
+    من تكلفة الصرف (فرق قديم سابق للحارس، أو إعادة تقييم ناقصة)، كان
+    الخصم يترك قيمة سالبة — رقم غلط محاسبيًا لا يُقرأ منه شيء، وبيتراكم
+    مع كل حركة بعدها. السالب مرفوض في كل طرق التكلفة، لا FIFO وحده.
+
+    الفرق اللي بينزل بالقيمة تحت الطبقات ولسه فوق الصفر **يمرّ** ويُعلَن
+    (``book_value_states``): إيقاف صرف صنف على فرق قديم يمنع بيعه، والضرر
+    أكبر من الفرق نفسه.
+
+    وأساس صفري (صنف قديم عمره ما اتقيّم: كمية و``book_value = 0`` وبلا
+    طبقات) **يمرّ** كذلك: الناتج السالب هنا مش فرق حصل بعد الحارس، ومنع
+    صرفه يوقف بيع صنف قائم على حالة موجودة قبل الإصلاح. يظهر موسومًا
+    ``UNVALUED`` في تقرير المخزن بدل ما يوقف الشغل.
+    """
+    if new_value >= 0 or stock.book_value <= 0:
+        return
+    raise ValueError(
+        f"القيمة الدفترية للصنف {product.name} ({product.sku}) هتنزل تحت الصفر: "
+        f"الرصيد الحالي {stock.book_value} وتكلفة الحركة أكبر منه "
+        f"(الطريقة {method}). راجع تكلفة الطبقات أو سوِّ الفرق قبل الصرف."
+    )
+
+
+def book_value_states(*, company, stocks) -> dict:
+    """حالة القيمة الدفترية لكل صف مقابل قيمة طبقاته (بند ٢٠٦).
+
+    ``book_value`` رقم مرصود يُخصم منه عند كل صرف، وطبقات التكلفة هي مصدر
+    التقييم. الفرق بينهما لا يُصلَح بإعادة كتابة ماضٍ (فترة مقفولة رقمها
+    اتقفل) ولا يُسكت عنه: يُعلَن بحالة لكل صف في تقرير المخزن.
+
+    الحالات:
+    - ``OK``: القيمة مساوية للطبقات أو فوقها.
+    - ``BELOW_LAYERS``: قيمة موجبة أقل من الطبقات — فرق قديم حقيقي.
+    - ``UNVALUED``: كمية بلا قيمة دفترية وبلا طبقات (صنف قديم لم يُقيَّم،
+      وقد تصل قيمته لسالب بعد صرف) — لا يُعدّ سالبًا حقيقيًا.
+    - ``NEGATIVE``: قيمة سالبة **مع** طبقات — سالب متراكم حقيقي.
+    """
+    from collections import defaultdict
+
+    from django.db.models import DecimalField, F, Sum
+
+    from .models import StockCostLayer
+
+    stocks = list(stocks)
+    if not stocks:
+        return {}
+    money = DecimalField(max_digits=24, decimal_places=6)
+    layer_value = defaultdict(Decimal)
+    for row in (
+        StockCostLayer.objects.filter(
+            company=company,
+            branch_id__in={stock.branch_id for stock in stocks},
+            product_id__in={stock.product_id for stock in stocks},
+            quantity__gt=0,
+        )
+        .values("branch_id", "product_id", "warehouse_id")
+        .annotate(value=Sum(F("quantity") * F("unit_cost"), output_field=money))
+    ):
+        layer_value[(row["branch_id"], row["warehouse_id"], row["product_id"])] = row["value"] or Decimal("0")
+
+    states = {}
+    for stock in stocks:
+        if stock.warehouse_id is None:
+            # صف بلا مخزن يُقيَّم على الفرع كله، فيُقارن بطبقات فرعه.
+            layered = sum(
+                (
+                    value
+                    for (branch_id, _warehouse_id, product_id), value in layer_value.items()
+                    if branch_id == stock.branch_id and product_id == stock.product_id
+                ),
+                Decimal("0"),
+            )
+        else:
+            layered = layer_value.get((stock.branch_id, stock.warehouse_id, stock.product_id), Decimal("0"))
+        layered = layered.quantize(CENT, rounding=ROUND_HALF_UP)
+        book_value = (stock.book_value or Decimal("0")).quantize(CENT, rounding=ROUND_HALF_UP)
+        if book_value < 0 and layered > 0:
+            state = "NEGATIVE"
+        elif book_value <= 0 and layered == 0 and stock.quantity > 0:
+            state = "UNVALUED"
+        elif book_value < layered:
+            state = "BELOW_LAYERS"
+        else:
+            state = "OK"
+        states[stock.pk] = {
+            "layers_value": layered,
+            "book_value": book_value,
+            "gap": (book_value - layered).quantize(CENT, rounding=ROUND_HALF_UP),
+            "state": state,
+        }
+    return states
+
+
 def receive_stock(
     *,
     company,
@@ -1147,9 +1243,11 @@ def _consume_detail(
                 (total / quantity).quantize(COST4, rounding=ROUND_HALF_UP) if quantity else Decimal("0")
             )
     stock.quantity -= quantity
-    stock.book_value = (
+    new_book_value = (
         Decimal("0") if stock.quantity == 0 else (stock.book_value - total).quantize(CENT, rounding=ROUND_HALF_UP)
     )
+    _guard_book_value_floor(stock=stock, product=product, new_value=new_book_value, method=method)
+    stock.book_value = new_book_value
     update_fields = ["quantity", "book_value"]
     if method == "AVG" and stock.quantity == 0:
         # L-040: مسار الصرف التفصيلي كان يُصفّر القيمة الدفترية عند النفاد
@@ -1418,9 +1516,11 @@ def consume_stock_at_cost(
     # L-040: القيمة الدفترية تنقص بالمبلغ المرحّل على 1200 في كل الطرق —
     # كانت تنقص للمتوسط وحده، فيبقى book_value أعلى من رصيد 1200 بعد أي
     # عجز/تسوية FIFO ويظهر فرق دائم في تقرير المطابقة.
-    stock.book_value = (
+    new_book_value = (
         Decimal("0") if stock.quantity == 0 else (stock.book_value - total).quantize(CENT, rounding=ROUND_HALF_UP)
     )
+    _guard_book_value_floor(stock=stock, product=product, new_value=new_book_value, method=method)
+    stock.book_value = new_book_value
     stock.save(update_fields=["quantity", "average_cost", "average_cost_initialized", "book_value"])
     _log_movement(
         company=company,
@@ -2176,11 +2276,13 @@ def remove_receipt_layers(
                 if stock.average_cost < 0:
                     stock.average_cost = Decimal("0")
     # L-040: القيمة تخرج بمبلغ القيد نفسه، وتُصفّى عند نفاد الرصيد.
-    stock.book_value = (
+    new_book_value = (
         Decimal("0")
         if stock.quantity == quantity
         else (stock.book_value - total).quantize(CENT, rounding=ROUND_HALF_UP)
     )
+    _guard_book_value_floor(stock=stock, product=product, new_value=new_book_value, method=method)
+    stock.book_value = new_book_value
     stock.quantity -= quantity
     stock.save(update_fields=["quantity", "average_cost", "average_cost_initialized", "book_value"])
     _log_movement(

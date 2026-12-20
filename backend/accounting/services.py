@@ -1036,7 +1036,11 @@ def _budget_overrun_warnings(company, entry_date, prepared, fiscal_years=None):
         if account.kind not in ("expense", "asset"):
             continue
         deltas[account.pk] = deltas.get(account.pk, ZERO) + debit - credit
-    deltas = {pk: d for pk, d in deltas.items() if d > 0}
+    # لا يُستبعد حساب صافي حركته في القيد سالب: تسوية دائنة على حساب فرعي
+    # تحت أب له موازنة تُخفّض صافي الشجرة، واستبعادها قبل الجمع كان يحسب
+    # الشجرة بالحركات الموجبة وحدها فيصدر تحذير تجاوز أكبر من الحقيقي
+    # (١٠٠ مصروف − ٨٠ تسوية = ٢٠، لا ١٠٠). الاستبعاد الصحيح بعد الجمع:
+    # شجرة صافي حركتها ≤ صفر لا تحذير عليها (`delta <= 0` أدناه).
     if not deltas:
         return []
     if fiscal_years is None:

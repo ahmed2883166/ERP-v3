@@ -56,6 +56,21 @@ class DiscountApprovalPolicy(models.Model):
     )
     updated_at = models.DateTimeField("آخر تعديل", auto_now=True)
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+    # رفع حد الخصم (أو تعطيل السياسة) لا يسري بيد واحدة: يُحفظ هنا كطلب
+    # معلّق حتى يعتمده مستخدم آخر بصلاحية approvals:approve. بلا ذلك يكفي
+    # رفع الحد ثم ترحيل خصم ٩٠٪ ثم إعادته في خطوتين، والتدقيق يسجّل ولا
+    # يمنع (M-032). التضييق (خفض حد أو تفعيل السياسة) يسري فورًا: يقيّد
+    # لا يوسّع.
+    pending_changes = models.JSONField("تغييرات معلّقة (رفع حدود)", default=dict, blank=True)
+    pending_requested_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="pending_discount_policy_changes",
+        verbose_name="طالب رفع الحد",
+    )
+    pending_requested_at = models.DateTimeField("وقت طلب رفع الحد", null=True, blank=True)
 
     class Meta:
         verbose_name = "سياسة اعتماد الخصومات"

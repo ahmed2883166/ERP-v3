@@ -208,15 +208,11 @@ class ModulePermission(BasePermission):
         الوحدات نفسها، فتبقى مفتوحة لإعادة التفعيل). بلا شركة
         لا حكم هنا — فحص الصلاحية نفسه سيرفض.
         """
-        if company is None:
-            return True
-        from modules.models import Module
-        from modules.services import is_module_active
+        # نفس الحكم المستخدم في الفحوص المباشرة (المرفقات والتقارير
+        # والدفتر والتدقيق) — تعريف واحد فلا تتباعد البوابتان (M-030).
+        from permissions.services import module_is_active_for_permissions
 
-        module = Module.objects.filter(code=module_code).first()
-        if module is None or module.is_core:
-            return True
-        return is_module_active(company, module_code)
+        return module_is_active_for_permissions(company, module_code)
 
     @staticmethod
     def _company(request):

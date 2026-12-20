@@ -54,12 +54,27 @@ class RestaurantOrderLineSerializer(CompanyScopedRelatedFieldsMixin, serializers
             "description",
             "quantity",
             "unit_price",
+            "price_override_reason",
             "tax_rate",
             "returned_quantity",
             "line_subtotal",
             "line_tax",
         ]
         read_only_fields = ["returned_quantity", "line_subtotal", "line_tax"]
+
+    def validate(self, attrs):
+        # RES-6: السعر والتوفر من القائمة لا من العميل. الحارس نفسه في
+        # services.assert_line_price_allowed (يُستدعى من كل مسار إنشاء).
+        from .services import RestaurantLinePriceError, assert_line_price_allowed
+
+        item = attrs.get("menu_item") or getattr(self.instance, "menu_item", None)
+        unit_price = attrs.get("unit_price", getattr(self.instance, "unit_price", Decimal("0")))
+        reason = attrs.get("price_override_reason", getattr(self.instance, "price_override_reason", ""))
+        try:
+            assert_line_price_allowed(item, unit_price, reason)
+        except RestaurantLinePriceError as exc:
+            raise serializers.ValidationError({"unit_price": str(exc)}) from exc
+        return attrs
 
 
 class RestaurantOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -152,13 +167,26 @@ class RestaurantOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
         if lines is None:
             return
         order.lines.all().delete()
+        from .services import RestaurantLinePriceError, assert_line_price_allowed
+
         for row in lines:
+            # RES-6: الحارس هنا أيضًا حتى لا يعتمد على validate وحده —
+            # أي كتابة بنود من هذا السيريالايزر تمرّ من نفس القاعدة.
+            try:
+                assert_line_price_allowed(
+                    row.get("menu_item"),
+                    row.get("unit_price") or Decimal("0"),
+                    row.get("price_override_reason") or "",
+                )
+            except RestaurantLinePriceError as exc:
+                raise serializers.ValidationError({"lines": str(exc)}) from exc
             RestaurantOrderLine.objects.create(
                 order=order,
                 menu_item=row.get("menu_item"),
                 description=row.get("description") or "",
                 quantity=row.get("quantity") or Decimal("1"),
                 unit_price=row.get("unit_price") or Decimal("0"),
+                price_override_reason=row.get("price_override_reason") or "",
                 tax_rate=row.get("tax_rate") or Decimal("0"),
             )
         self._refresh_totals(order)

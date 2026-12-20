@@ -25,9 +25,10 @@ from purchasing.services import (
     create_supplier_payment,
     post_purchase_invoice,
     post_purchase_return,
+    purchase_invoice_payment_map,
     supplier_outstanding,
 )
-from reports.services import ar_aging, partner_statement
+from reports.services import ap_aging, ar_aging, partner_statement
 from retail.models import Product, SalesInvoice, SalesInvoiceLine, SalesReturn, SalesReturnLine
 from retail.services import (
     create_customer_receipt,
@@ -256,6 +257,18 @@ class FxPurchaseReturnSettlementTests(_FxBase):
         # والمحقق على 5720/4710 بندٌ مستقل (البند ١٤).
         self.assertEqual(gl(self.company, "2000"), Decimal("0"))
         self.assertEqual(supplier_outstanding(self.company, self.supplier), Decimal("0.00"))
+        # جانب الشراء كان بيتأكد من الدفتر والمستحق فقط: الكشف والأعمار
+        # كانوا ممكن يفضلوا على رصيد شبحي والدفتر صفر — وهو بالظبط اللي
+        # البند عايز يمنعه. الثلاثة لازم يتفقوا.
+        statement = partner_statement(self.company, "supplier", self.supplier, DAY_0, DAY_2)
+        self.assertEqual(Decimal(str(statement["closing_balance"])), Decimal("0"))
+        self.assertEqual(Decimal(str(ap_aging(self.company, DAY_2)["net_total"])), Decimal("0"))
+        self.assertEqual(
+            purchase_invoice_payment_map(self.company, [self.invoice], as_of_date=DAY_2)[self.invoice.pk][
+                "remaining_amount"
+            ],
+            Decimal("0"),
+        )
 
     def test_partial_pay_return_then_pay_rest(self):
         """إعادة تقييم → سداد 400$ → مرتجع 300$ → سداد 300$."""

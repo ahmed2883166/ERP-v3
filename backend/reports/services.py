@@ -3681,6 +3681,12 @@ OPENING_SOURCE_TYPES = (
 
 # بنود الميزانية التي تُحسب نسبها على متوسط أول وآخر الفترة.
 AVERAGED_COMPONENT_KEYS = ("receivables", "inventory", "payables", "total_assets", "total_equity")
+# ذمم مدينة تجارية: عملاء، أوراق قبض، ذمم غير مفوترة، محجوز ضمان مستخلصات.
+TRADE_RECEIVABLE_ROOTS = {"1100", "1120", "1230", "1310"}
+# ذمم دائنة تجارية: موردون، بضاعة مستلمة لم تُفوترة، محجوز ضمان مقاولي الباطن.
+TRADE_PAYABLE_ROOTS = {"2000", "2020", "2300"}
+# كلمات تدل على أن الالتزام ليس تجاريًا (شراء أصل رأسمالي).
+NON_TRADE_PAYABLE_WORDS = ("شراء أصل", "أصل ثابت", "أصول ثابتة", "رأسمالي")
 
 NO_OPENING_NOTE_AR = "لا رصيد افتتاحي قبل بداية الفترة — استُخدم رصيد آخر الفترة في نسب الدوران والعائد."
 
@@ -3808,6 +3814,35 @@ def _ratio_components(company, date_from, date_to, branch=None):
                 node = _parents.get(node)
         return total
 
+    def _trade_payables(balances):
+        """ذمم دائنة **تجارية** فقط: موردون 2000 + بضاعة مستلمة لم تُفوتر
+        2020 + محجوز ضمان مقاولي الباطن 2300.
+
+        التزام شراء أصل رأسمالي ليس موردًا: وجوده في أيام السداد يضخم
+        الرقم بلا معنى (تقرير ٢٠ ديسمبر: 220 يومًا بسبب 60,000 شراء أصل).
+        يُستبعد بالتصنيف غير المتداول أو بالاسم الصريح.
+        """
+        total = ZERO
+        for code, balance in balances.items():
+            node, seen, names = code, set(), []
+            in_tree = False
+            while node and node not in seen:
+                seen.add(node)
+                names.append(_names.get(node) or "")
+                if node in TRADE_PAYABLE_ROOTS:
+                    in_tree = True
+                    break
+                node = _parents.get(node)
+            if not in_tree:
+                continue
+            if _classes.get(code) == "NON_CURRENT_LIABILITY":
+                continue
+            joined = " ".join(names)
+            if any(word in joined for word in NON_TRADE_PAYABLE_WORDS):
+                continue
+            total += balance
+        return total
+
     clearing_codes = _clearing_codes(company) if branch is not None else set()
 
     def _balance_totals(balances):
@@ -3864,8 +3899,16 @@ def _ratio_components(company, date_from, date_to, branch=None):
             "total_assets": total_assets,
             "total_liabilities": current_liabilities + non_current_liabilities,
             "total_equity": (equity_kind + revenue_kind - expense_kind).quantize(CENT, rounding=ROUND_HALF_UP),
-            "receivables": _root_and_descendants({"1100", "1120"}, balances),
-            "payables": _root_and_descendants({"2000"}, balances),
+            # ذمم تجارية فقط: عملاء 1100 وأوراق قبض 1120 وذمم غير مفوترة
+            # 1230 (بوالص مسلمة لم تُفوتر) ومحجوز ضمان مستخلصات 1310.
+            # 1140 (ضريبة خصم منبع مدينة) ليست ذمة تجارية فلا تُحسب في
+            # أيام التحصيل — وإلا بدت الذمم أكبر مما هي.
+            "receivables": _root_and_descendants(TRADE_RECEIVABLE_ROOTS, balances),
+            # موردون تجاريون: شجرة 2000 + بضاعة مستلمة لم تُفوتر 2020 +
+            # محجوز ضمان مقاولي الباطن 2300، **بلا التزامات غير تجارية**
+            # (مثل التزام شراء أصل ثابت) — التزام شراء أصل ليس موردًا،
+            # ويدخوله في أيام السداد يضخم الرقم بلا معنى.
+            "payables": _trade_payables(balances),
         }
 
     closing = _balance_totals(closing_bal)
@@ -3918,6 +3961,18 @@ def financial_ratios(company, date_from, date_to, compare_year, branch=None):
     def _days_ratio(balance, base):
         value = _div(balance, base)
         return None if value is None else value * days
+
+    def _purchases(components):
+        """المشتريات = تكلفة البضاعة المباعة + مخزون آخر الفترة − مخزون
+        أولها. مقام أيام السداد للموردين هو المشتريات لا تكلفة المبيعات:
+        الفرق بينهما حركة المخزون داخل الفترة — بضاعة لم تُشترَ بعد أو
+        شُترت ولم تُسدد. وبلا مخزون (أو بمخزون سالب) يُرجع لتكلفة المبيعات.
+        """
+        try:
+            value = components["cogs"] + components["closing"]["inventory"] - components["opening"]["inventory"]
+        except (KeyError, TypeError):
+            return components["cogs"]
+        return value if value > ZERO else components["cogs"]
 
     # العنصر السادس: هل النسبة تُحسب على متوسط أول وآخر الفترة.
     specs = [
@@ -3991,7 +4046,7 @@ def financial_ratios(company, date_from, date_to, compare_year, branch=None):
             "receivables_days",
             "أيام التحصيل",
             "كفاءة",
-            "(متوسط العملاء ÷ الإيرادات) × أيام الفترة — المتوسط = (أول الفترة + آخر الفترة) ÷ 2",
+            "(متوسط الذمم التجارية ÷ الإيرادات) × أيام الفترة — الذمم = عملاء 1100 وأوراق قبض 1120 وذمم غير مفوترة 1230 ومحجوز ضمان 1310، بلا ضريبة خصم منبع 1140؛ المتوسط = (أول الفترة + آخر الفترة) ÷ 2",
             lambda c: _days_ratio(c["average"]["receivables"], c["revenue"]),
             True,
         ),
@@ -4007,8 +4062,8 @@ def financial_ratios(company, date_from, date_to, compare_year, branch=None):
             "payables_days",
             "أيام السداد للموردين",
             "كفاءة",
-            "(متوسط الموردين ÷ تكلفة البضاعة المباعة) × أيام الفترة — المقام تكلفة البضاعة المباعة لا المشتريات الآجلة",
-            lambda c: _days_ratio(c["average"]["payables"], c["cogs"]),
+            "(متوسط الموردين التجاريين ÷ المشتريات) × أيام الفترة — الموردون = 2000 و2020 و2300 بلا التزام شراء أصل، والمشتريات = تكلفة البضاعة المباعة + مخزون آخر الفترة − مخزون أولها",
+            lambda c: _days_ratio(c["average"]["payables"], _purchases(c)),
             True,
         ),
     ]

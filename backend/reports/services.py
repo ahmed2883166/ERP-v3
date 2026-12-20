@@ -3391,6 +3391,10 @@ def trial_balance_comparison(company, date_from, date_to, compare_year, branch=N
             "prior_debit": _money(pri["totals"]["debit"]),
             "prior_credit": _money(pri["totals"]["credit"]),
         },
+        # إجماليا المدين/الدائن هنا **حركة الفترة** لا أرصدة ختامية: مدين
+        # السنة يبلغ أضعاف الأصول لأن كل قيد يمرّ على الطرفين. التسمية
+        # صريحة حتى لا تُقارن بأصول الميزانية فيُقرأ فرق وهمي.
+        "totals_label_ar": "حركة الفترة (مدين/دائن) — ليست أرصدة",
     }
 
 
@@ -4002,6 +4006,24 @@ def _ratio_components(company, date_from, date_to, branch=None):
 _RATIO_FLOW_KEYS = ("revenue", "gross_profit", "net_income", "cogs")
 
 
+# وحدة كل نسبة — مفتاح بمفتاح، لا شرط على اللاحقة: نسبة التداول
+# (1.4) مضاعف لا كسر، ولو ضربتها الواجهة في ١٠٠ تُعرض «١٤٠%» — رقم غلط
+# بثقة. أي مفتاح جديد بلا وحدة هنا يُفشل التست (لا افتراضي صامت).
+RATIO_UNITS = {
+    "gross_margin": ("ratio", "نسبة (٠ إلى ١)"),
+    "net_margin": ("ratio", "نسبة (٠ إلى ١)"),
+    "roa": ("ratio", "نسبة (٠ إلى ١)"),
+    "roe": ("ratio", "نسبة (٠ إلى ١)"),
+    "debt_to_assets": ("ratio", "نسبة (٠ إلى ١)"),
+    "current_ratio": ("times", "مضاعف (×)"),
+    "quick_ratio": ("times", "مضاعف (×)"),
+    "debt_to_equity": ("times", "مضاعف (×)"),
+    "receivables_days": ("days", "أيام"),
+    "inventory_days": ("days", "أيام"),
+    "payables_days": ("days", "أيام"),
+}
+
+
 def financial_ratios(company, date_from, date_to, compare_year, branch=None):
     """النسب المالية — الحالية + سنة المقارنة، كلها من القيود المرحّلة.
 
@@ -4155,6 +4177,9 @@ def financial_ratios(company, date_from, date_to, compare_year, branch=None):
                 "label_ar": label,
                 "category_ar": category,
                 "formula_ar": formula,
+                # الوحدة صريحة لكل مفتاح — الواجهة تعرض على أساسها.
+                "unit": RATIO_UNITS[key][0],
+                "unit_ar": RATIO_UNITS[key][1],
                 "value": _ratio_str(value),
                 # سبب الفراغ: لا تُعرض نسبة على أساس أو مقام غير موجب.
                 "note_ar": None if value is not None else "لا تُحسب: الأساس أو المقام صفر أو سالب.",

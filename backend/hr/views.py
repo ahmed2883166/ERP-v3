@@ -119,6 +119,7 @@ from .services import (
     create_eos_settlement,
     create_recruitment_offer,
     payroll_debt_aging,
+    post_eos_provision,
     post_leave_provision,
     preview_eos_settlement,
     decide_recruitment_offer,
@@ -448,6 +449,7 @@ class EmployeeViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, views
         "payroll_debt_aging": HR_PAYROLL_READ,
         # ترحيل مخصص الإجازات حركة مالية: صلاحية الترحيل لا العرض.
         "leave_provision": ("hr", "post"),
+        "eos_provision": ("hr", "post"),
         "export": HR_READ,
     }
 
@@ -691,6 +693,20 @@ class EmployeeViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, views
         except ValueError:
             raise DRFValidationError("as_of غير صالح.") from None
         return Response(post_leave_provision(company, as_of=as_of, actor=request.user))
+
+    @_service_error
+    @action(detail=False, methods=["post"], url_path="eos-provision")
+    def eos_provision(self, request):
+        """ترحيل فرق مخصص نهاية الخدمة حتى تاريخ — اختياري (بلا ترحيل تلقائي)."""
+        company = self.get_company()
+        if company is None:
+            raise DRFValidationError("لا توجد شركة نشطة لهذا المستخدم.")
+        raw = request.data.get("as_of")
+        try:
+            as_of = date.fromisoformat(raw) if raw else None
+        except ValueError:
+            raise DRFValidationError("as_of غير صالح.") from None
+        return Response(post_eos_provision(company, as_of=as_of, actor=request.user))
 
     @_service_error
     @action(detail=False, methods=["get"], url_path="payroll-debt-aging")

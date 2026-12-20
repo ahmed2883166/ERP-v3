@@ -529,6 +529,22 @@ class AccountingSettings(models.Model):
         verbose_name="حساب إيرادات/فروق بنكية",
         related_name="settings_bank_income",
     )
+    eos_provision_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب مخصص نهاية الخدمة",
+        related_name="settings_eos_provision",
+    )
+    eos_provision_expense_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب مصروف مخصص نهاية الخدمة",
+        related_name="settings_eos_provision_expense",
+    )
     realized_fx_loss_account = models.ForeignKey(
         ChartOfAccount,
         on_delete=models.PROTECT,

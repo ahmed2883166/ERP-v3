@@ -4349,11 +4349,8 @@ def owners_aging_report(company, *, branch=None, date_from=None, date_to=None) -
                 "owner_name": names.get(owner_id, aging_row.get("owner_name") or ""),
                 "balance": str(net),
                 "state": state,
-                "state_note": aging_row.get("state_note") or (
-                    "رصيد مدين: مسوّى بأكثر من المطالبات المسجّلة عليه — راجع تسوياته"
-                    if state == "debit"
-                    else ""
-                ),
+                "state_note": aging_row.get("state_note")
+                or ("رصيد مدين: مسوّى بأكثر من المطالبات المسجّلة عليه — راجع تسوياته" if state == "debit" else ""),
                 "aging": buckets_out,
                 "overdue": str(money(overdue)),
                 "insurance": balance_row.get("insurance_balance") or zero,

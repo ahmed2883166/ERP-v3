@@ -76,7 +76,10 @@ class OwnersAgingTests(LogisticsBase):
         for row in self.report["rows"]:
             self.assertEqual(set(row), ROW_CONTRACT)
             self.assertEqual(set(row["aging"]), set(OWNERS_AGING_BUCKET_KEYS))
-        self.assertEqual(set(self.report["totals"]), set(OWNERS_AGING_MONEY_KEYS) | {"aging", "owners", "debit_owners", "credit_owners"})
+        self.assertEqual(
+            set(self.report["totals"]),
+            set(OWNERS_AGING_MONEY_KEYS) | {"aging", "owners", "debit_owners", "credit_owners"},
+        )
         self.assertEqual(set(self.report["totals"]["aging"]), set(OWNERS_AGING_BUCKET_KEYS))
 
     def test_totals_equal_sum_of_rows(self):

@@ -114,10 +114,6 @@ export default function TreasuryPage() {
   const [txDate, setTxDate] = useState(today());
   const [txDesc, setTxDesc] = useState("");
   const [txCounterpart, setTxCounterpart] = useState("");
-  // سداد تأمينات الموظفين للجهة: الحقلان يظهران حين يكون الحساب المقابل
-  // ٢٢١٠، والخادم يرفض صرفًا عليه بلا جهة وشهر (hr.insurance_payments).
-  const [txInsuranceAuthority, setTxInsuranceAuthority] = useState("");
-  const [txInsurancePeriod, setTxInsurancePeriod] = useState("");
 
   const [trFrom, setTrFrom] = useState("");
   const [trTo, setTrTo] = useState("");
@@ -387,19 +383,11 @@ export default function TreasuryPage() {
     }
   };
 
-  const txCounterpartRow = (counterpartAccounts.data ?? []).find(
-    (a) => String(a.id) === txCounterpart,
-  );
-  const txIsInsurance =
-    txKind === "PAYMENT" && txCounterpartRow?.code === "2210";
-
   const submitTx = async (e: FormEvent) => {
     e.preventDefault();
     if (!companyId) return;
     if (!(Number(txAmount) > 0)) return setTxError("أدخل مبلغًا أكبر من صفر.");
     if (!txAccount) return setTxError("اختر حساب الخزينة.");
-    if (txIsInsurance && (!txInsuranceAuthority.trim() || !txInsurancePeriod.trim()))
-      return setTxError("سداد التأمينات يحتاج الجهة والشهر (YYYY-MM).");
     setTxError(null);
     // قبض على حساب إيراد = اعتبار الإيداع إيرادًا. الخادم يطلبه صريحًا،
     // وهنا نأخذه بتأكيد من المستخدم حتى لا يضخّم الإيداع الإيراد بصمت.
@@ -424,18 +412,10 @@ export default function TreasuryPage() {
         description: txDesc,
         counterpart_account: txCounterpart ? Number(txCounterpart) : null,
         ...(revenueCounterpart ? { confirm_revenue_counterpart: true } : {}),
-        ...(txIsInsurance
-          ? {
-              insurance_authority: txInsuranceAuthority.trim(),
-              insurance_period: txInsurancePeriod.trim(),
-            }
-          : {}),
       });
       setTxAmount("");
       setTxDesc("");
       setTxCounterpart("");
-      setTxInsuranceAuthority("");
-      setTxInsurancePeriod("");
       await refreshTx();
       await refreshAccounts();
       await refreshRecon();
@@ -858,26 +838,6 @@ export default function TreasuryPage() {
                   ))}
                 </select>
               </label>
-              {txIsInsurance && (
-                <>
-                  <label className="field">
-                    <span>جهة التأمينات *</span>
-                    <input
-                      value={txInsuranceAuthority}
-                      onChange={(e) => setTxInsuranceAuthority(e.target.value)}
-                      placeholder="الهيئة القومية للتأمين الاجتماعي"
-                    />
-                  </label>
-                  <label className="field">
-                    <span>شهر التأمينات * (YYYY-MM)</span>
-                    <input
-                      value={txInsurancePeriod}
-                      onChange={(e) => setTxInsurancePeriod(e.target.value)}
-                      placeholder="2026-11"
-                    />
-                  </label>
-                </>
-              )}
               <label className="field">
                 <span>البيان</span>
                 <input
@@ -1084,7 +1044,6 @@ export default function TreasuryPage() {
                   <th>النوع</th>
                   <th className="num">المبلغ</th>
                   <th>البيان</th>
-                  <th>التأمينات</th>
                 </tr>
               </thead>
               <tbody>
@@ -1100,14 +1059,6 @@ export default function TreasuryPage() {
                     </td>
                     <td className="num">{fmtMoney(t.amount)}</td>
                     <td>{t.description ?? "—"}</td>
-                    <td>
-                      {t.insurance_authority
-                        ? `${t.insurance_period ?? ""} — ${t.insurance_authority}` +
-                          (Number(t.insurance_unallocated) > 0
-                            ? ` · غير موزّع ${fmtMoney(Number(t.insurance_unallocated))}`
-                            : "")
-                        : "—"}
-                    </td>
                   </tr>
                 ))}
               </tbody>

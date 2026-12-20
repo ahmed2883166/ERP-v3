@@ -32,9 +32,6 @@ class Permission(models.Model):
         # فتح إقرار قيمة مضافة أُقفل مقابل رصيد دائن (OFFSET): إلغاء قرار
         # محاسبي سبق الإقرار عنه — صلاحية مستقلة لا تُمنح مع tax:manage.
         VAT_REOPEN_OFFSET = "vat_reopen_offset", "فتح إقرار مقاصة"
-        # سداد تأمينات الموظفين للجهة: صرف نقدي على ٢٢١٠، لا تعديل بيانات
-        # موظف — منفصلة عن hr:edit وعن treasury:post (قرار ٢٠/١٢).
-        INSURANCE_SETTLE = "insurance_settle", "سداد التأمينات للجهة"
 
     module = models.ForeignKey(
         "modules.Module",

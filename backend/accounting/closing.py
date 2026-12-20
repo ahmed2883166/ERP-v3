@@ -661,6 +661,52 @@ def pre_close_check(
             hint="مسودة صرف التأمين تُرحَّل بعد الإقفال فيرفضها حارس الفترة المقفلة؛ "
             "لو مش هتُرحَّل على النظام، أكّد التجاوز صراحةً.",
         )
+    # بند ٦١: مسودات دفعات أصحاب العربيات ومطالباتهم داخل السنة. كانت
+    # المستندات دي تتعلق بلا مانع ولا قائمة تحذير: تُرحَّل بعد الإقفال
+    # فيرفضها حارس الفترة المقفلة، فتضيع الحركة أو يُعاد الإقفال. ما فيش
+    # تجاوز هنا لأن المسودة تُرحَّل أو تُحذف — مفيش مستند حقيقي يعلق.
+    from logistics.models import OwnerAdvance, OwnerClaim
+
+    draft_advances = list(
+        OwnerAdvance.objects.filter(
+            company=company,
+            status=OwnerAdvance.Status.DRAFT,
+            advance_date__gte=start,
+            advance_date__lte=end,
+        ).order_by("advance_date", "id")
+    )
+    _block(
+        "logistics_owner_advance_draft",
+        "مسودات دفعات مقدمة لأصحاب عربيات داخل السنة — رحّلها أو احذفها قبل الإقفال",
+        "/logistics/owner-advances",
+        draft_advances,
+        lambda a: {
+            "label": f"دفعة مقدمة #{a.pk} — {a.owner.name}",
+            "date": str(a.advance_date),
+            "detail": f"مسودة — {a.amount}",
+        },
+        hint="الدفعة المقدمة المسودة ترحّلها بعد الإقفال فيرفضها حارس الفترة المقفلة؛ رحّلها أو احذفها.",
+    )
+    draft_claims = list(
+        OwnerClaim.objects.filter(
+            company=company,
+            status=OwnerClaim.Status.DRAFT,
+            claim_date__gte=start,
+            claim_date__lte=end,
+        ).order_by("claim_date", "id")
+    )
+    _block(
+        "logistics_owner_claim_draft",
+        "مسودات مطالبات على أصحاب عربيات داخل السنة — اعتمدها أو احذفها قبل الإقفال",
+        "/logistics/owner-claims",
+        draft_claims,
+        lambda c: {
+            "label": f"مطالبة #{c.pk} — {c.owner.name}",
+            "date": str(c.claim_date),
+            "detail": f"مسودة — {c.amount}",
+        },
+        hint="المطالبة المسودة تُعتمد بعد الإقفال فيرحّل اعتمادها قيدًا في فترة مقفلة؛ اعتمدها أو احذفها.",
+    )
 
     # أقساط استهلاك مصروفات مقدمة مستحقة حتى نهاية السنة لم تُرحَّل
     # (كتأمين أو إيجار سنة لم تُستهلك أقساطه): إقفال السنة قبلها

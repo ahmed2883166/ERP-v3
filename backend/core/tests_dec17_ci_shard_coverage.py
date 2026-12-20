@@ -15,7 +15,10 @@ from django.conf import settings
 from django.test import SimpleTestCase
 
 BACKEND = Path(settings.BASE_DIR)
-WORKFLOW = BACKEND.parent / ".github" / "workflows" / "ci.yml"
+WORKFLOW_DIR = BACKEND.parent / ".github" / "workflows"
+# الـworkflow اتقسم إلى ملفين (main لا يُلغى + فرع يلغي رنّه) في #547،
+# والحارس فضل بيقرأ ci.yml المحذوف فوقع بـFileNotFoundError بدل ما يفحص.
+WORKFLOWS = ("ci-main.yml", "ci-branch.yml")
 
 # أسماء طرق DRF التي تستدعيها البنية نفسها (لا الـrouter): تسمية أكشن بها
 # تحجبها على مستوى الكلاس فتُمرَّر WSGIRequest بدل self.
@@ -35,13 +38,34 @@ RESERVED_METHODS = {
 NOT_APPS = {"erp_v3", "scripts", "media", "static", "staticfiles", "templates", "logs", "locale"}
 
 
+def _workflow_texts():
+    """نصوص ملفات الـworkflow الموجودة فعلًا — ورسالة واضحة لو مفيش ولا واحد.
+
+    حارس يقرأ ملفًا واحدًا محذوفًا يسقط بـFileNotFoundError بلا رسالة تفهم
+    السبب، ويبقى معطّلًا بصمت. هنا الغياب نفسه فشل صريح: بلا مصدر شظايا ما
+    فيش ضمان إن أي تطبيق بيتشغّل في CI.
+    """
+    texts = {}
+    for name in WORKFLOWS:
+        path = WORKFLOW_DIR / name
+        if path.exists():
+            texts[name] = path.read_text(encoding="utf-8")
+    if not texts:
+        raise AssertionError(
+            f"ملفات الـworkflow مش موجودة في {WORKFLOW_DIR}: {'، '.join(WORKFLOWS)} — "
+            "حارس تغطية الشظايا بلا مصدر، فلا يضمن إن أي تطبيق بيتشغّل في CI."
+        )
+    return texts
+
+
 def _sharded_apps():
-    text = WORKFLOW.read_text(encoding="utf-8")
     apps = []
-    # الشظايا بقت تُبنى من job shard_matrix بصيغة {"apps": "..."} — النمط
-    # يقبل الصيغتين (YAML خام وJSON داخل الوركفلو) عشان الحارس يفضل شغّال.
-    for match in re.finditer(r'apps"?\s*:\s*"([^"]+)"', text):
-        apps.extend(match.group(1).split())
+    # الشظايا تُبنى من job shard_matrix بصيغة {"apps": "..."} — النمط يقبل
+    # الصيغتين (YAML خام وJSON داخل الوركفلو)، ويُجمع من كل ملفات الـworkflow
+    # لأن الشظايا موزّعة على أكتر من ملف بعد #547.
+    for text in _workflow_texts().values():
+        for match in re.finditer(r'apps"?\s*:\s*"([^"]+)"', text):
+            apps.extend(match.group(1).split())
     return set(apps)
 
 
@@ -58,6 +82,11 @@ def _apps_with_tests():
 
 
 class CiShardCoverageTests(SimpleTestCase):
+    def test_workflow_files_exist(self):
+        """مصدر الشظايا موجود — وإلا الحارس معطّل بلا أن يشتكي."""
+        texts = _workflow_texts()
+        self.assertTrue(texts, f"مفيش أي ملف من {WORKFLOWS} في {WORKFLOW_DIR}")
+
     def test_every_app_with_tests_runs_in_a_ci_shard(self):
         missing = sorted(_apps_with_tests() - _sharded_apps())
         self.assertEqual(missing, [], f"تطبيقات لها اختبارات ولا شارد يشغّلها: {missing}")

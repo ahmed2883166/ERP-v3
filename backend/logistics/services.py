@@ -40,6 +40,7 @@
 - صرف التأمين/الادخار: مدين 2320 / دائن الخزينة.
 """
 
+import calendar
 import datetime
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
@@ -947,27 +948,51 @@ def release_waybill_invoice(waybill_id, *, company, actor=None):
     return waybill
 
 
-def insurance_balance(owner, company=None, as_of=None) -> Decimal:
-    """رصيد التأمين/الادخار: محتجَز في تسويات مرحّلة − مصروف − مطالبات منه.
+def insurance_balance(owner, company=None, as_of=None, kind=InsuranceRelease.Kind.INSURANCE) -> Decimal:
+    """رصيد التأمين أو الادخار: محتجَز في تسويات مرحّلة − مصروف − مطالبات.
 
     الرصيد الحالي يُحسب على تاريخ <= اليوم: تسوية أو صرف أو مطالبة بتاريخ
     مستقبلي لم تحدث بعد، فلا تُغيّر رصيد اليوم.
+
+    النوع يفصل الرصيدين (T-07): احتجاز كل بوليصة يحمل نوعه، والصرف يخصم
+    من رصيد نوعه، ومطالبات التأمين لا تمسّ الادخار. الاحتجازات القديمة بلا
+    نوع معروف تُحسب تأمينًا كما كانت.
     """
     day = as_of or clock_today()
     settlements = OwnerSettlement.objects.filter(
         owner=owner, status=OwnerSettlement.Status.POSTED, settlement_date__lte=day
     )
     releases = InsuranceRelease.objects.filter(
-        owner=owner, status=InsuranceRelease.Status.POSTED, release_date__lte=day
+        owner=owner, status=InsuranceRelease.Status.POSTED, release_date__lte=day, kind=kind
     )
-    claims = OwnerClaim.objects.filter(owner=owner, deduction_source=OwnerClaim.Source.INSURANCE, claim_date__lte=day)
     if company is not None:
         settlements = settlements.filter(company=company)
         releases = releases.filter(company=company)
-        claims = claims.filter(company=company)
-    withheld = settlements.aggregate(total=Sum("withholding_total"))["total"] or ZERO
+    # التقسيم من سطور التسوية (نوع البوليصة)، والتسويات القديمة بلا سطور
+    # تُحسب كلها تأمينًا كما كانت — لا يضيع رصيد قائم بسبب التقسيم.
+    withheld = ZERO
+    for settlement in settlements.prefetch_related("lines__waybill"):
+        lines = [line for line in settlement.lines.all() if line.reversed_at is None]
+        if not lines:
+            if kind == InsuranceRelease.Kind.INSURANCE:
+                withheld += money(settlement.withholding_total)
+            continue
+        for line in lines:
+            line_kind = line.waybill.withholding_type
+            if kind == InsuranceRelease.Kind.SAVINGS:
+                if line_kind == OwnerAgreement.WithholdingType.SAVINGS:
+                    withheld += money(line.withholding)
+            elif line_kind != OwnerAgreement.WithholdingType.SAVINGS:
+                withheld += money(line.withholding)
     released = releases.aggregate(total=Sum("amount"))["total"] or ZERO
-    claimed = claims.aggregate(total=Sum("amount_applied"))["total"] or ZERO
+    claimed = ZERO
+    if kind == InsuranceRelease.Kind.INSURANCE:
+        claims = OwnerClaim.objects.filter(
+            owner=owner, deduction_source=OwnerClaim.Source.INSURANCE, claim_date__lte=day
+        )
+        if company is not None:
+            claims = claims.filter(company=company)
+        claimed = claims.aggregate(total=Sum("amount_applied"))["total"] or ZERO
     return money(withheld - released - claimed)
 
 
@@ -1868,6 +1893,10 @@ def create_owner_settlement(
     transport_cost_account = linked_account(company, "transport_cost_account")
     lines_data = []
     gross = withholding = owner_extras = commission = ZERO
+    # احتجاز التأمين والادخار منفصلان في الدفاتر (T-07): كل بوليصة تحمل
+    # نوع احتجازها، فيُقيَّد نصيب كل نوع على حسابه بدل خلط الاثنين في 2320.
+    withholding_insurance = ZERO
+    withholding_savings = ZERO
     posted_payable_total = ZERO
     netted_extras = ZERO
     for waybill in waybills:
@@ -1878,6 +1907,10 @@ def create_owner_settlement(
         amounts = compute_waybill_amounts(waybill)
         gross += amounts["owner_gross"]
         withholding += money(waybill.withholding_amount)
+        if waybill.withholding_type == OwnerAgreement.WithholdingType.INSURANCE:
+            withholding_insurance += money(waybill.withholding_amount)
+        elif waybill.withholding_type == OwnerAgreement.WithholdingType.SAVINGS:
+            withholding_savings += money(waybill.withholding_amount)
         owner_extras += amounts["extras"]["OWNER"]
         commission += money(waybill.commission_amount)
         # الالتزام المقيّد فعلًا في 2000 عند التسليم: بوالص ما قبل تخفيض
@@ -2025,8 +2058,10 @@ def create_owner_settlement(
     debit_2000 = money(posted_payable_total - net_paid)
     if debit_2000 > 0:
         journal_lines.append({"account": owner_payable_account, "debit": debit_2000})
-        if withholding > 0:
-            journal_lines.append({"account": get_or_create_account(company, "2320"), "credit": withholding})
+        if withholding_insurance > 0:
+            journal_lines.append({"account": get_or_create_account(company, "2320"), "credit": withholding_insurance})
+        if withholding_savings > 0:
+            journal_lines.append({"account": get_or_create_account(company, "2321"), "credit": withholding_savings})
         if cost_credit > 0:
             # مصروف على صاحب العربية دفعناه نحن: خرج من الخزينة على التكلفة
             # فعلًا، فيُسترد من مستحقه ويُخفَّض به المصروف المسجل — لا إيراد
@@ -2322,26 +2357,62 @@ def reverse_owner_settlement(settlement_id, *, company, actor=None):
     return settlement
 
 
+def _assert_release_date_allowed(owner, company, kind, release_date):
+    """موعد الصرف المتفق عليه يصبح ملزمًا عند تفعيله (T-07).
+
+    الحقلان كانا يُحفظان ولا يقرأهما أحد. عند تفعيل ``enforce_release_date``
+    على اتفاق صاحب العربية الساري، لا يُصرف تأمين/ادخار قبل يوم الصرف
+    المتفق عليه في سنة الصرف — برسالة تذكر الموعد.
+    """
+    if release_date is None:
+        return
+    agreement = effective_owner_agreement(company, owner, release_date)
+    if agreement is None or not agreement.enforce_release_date:
+        return
+    month = min(max(int(agreement.release_month or 12), 1), 12)
+    last_day = calendar.monthrange(release_date.year, month)[1]
+    day = min(max(int(agreement.release_day or last_day), 1), last_day)
+    due = datetime.date(release_date.year, month, day)
+    if release_date < due:
+        raise ValueError(
+            f"موعد صرف التأمين/الادخار المتفق عليه {due} — لا يُصرف قبل موعده. عدّل تاريخ الصرف أو موعد الاتفاق."
+        )
+
+
 @transaction.atomic
 def create_insurance_release_draft(
-    *, company, branch, owner, amount, release_date, treasury_account, notes="", actor=None
+    *,
+    company,
+    branch,
+    owner,
+    amount,
+    release_date,
+    treasury_account,
+    notes="",
+    actor=None,
+    kind=InsuranceRelease.Kind.INSURANCE,
 ):
     """صرف تأمين/ادخار مسودة — بلا حركة خزينة وبلا أثر محاسبي قبل الترحيل."""
     amount = money(amount)
     if amount <= 0:
         raise ValueError("مبلغ صرف التأمين/الادخار يجب أن يكون أكبر من صفر.")
+    if kind not in (InsuranceRelease.Kind.INSURANCE, InsuranceRelease.Kind.SAVINGS):
+        raise ValueError("نوع الصرف يجب أن يكون تأمينًا أو ادخارًا.")
     release_date = assert_not_future(release_date, label="تاريخ صرف التأمين/الادخار")
+    _assert_release_date_allowed(owner, company, kind, release_date or timezone.localdate())
     assert_treasury_in_branch(treasury_account, branch)
     # RISK-013: نفس قفل صاحب العربية الموحّد — العمليات المتزامنة
     # تتسلسل والثانية ترى الرصيد بعد الأولى فيُرفض ما يتجاوز المتبقي.
     owner = _lock_owner(owner.pk, company)
-    balance = insurance_balance(owner, company)
+    balance = insurance_balance(owner, company, kind=kind)
     if amount > balance:
-        raise ValueError(f"رصيد التأمين/الادخار ({balance}) لا يكفي للصرف ({amount}).")
+        label = "التأمين" if kind == InsuranceRelease.Kind.INSURANCE else "الادخار"
+        raise ValueError(f"رصيد {label} ({balance}) لا يكفي للصرف ({amount}).")
     release = InsuranceRelease.objects.create(
         company=company,
         branch=branch,
         owner=owner,
+        kind=kind,
         amount=amount,
         release_date=release_date or clock_today(),
         treasury_account=treasury_account,
@@ -2388,9 +2459,10 @@ def _post_insurance_release_atomic(release_id, *, company, actor=None, checked_a
     # المسودة لا تستهلك الرصيد. القفل وإعادة الفحص هنا (داخل معاملة الترحيل)
     # هما ما يمنع صرفًا يتجاوز الرصيد تحت التزامن — RISK-013.
     owner = _lock_owner(release.owner_id, company)
-    balance = insurance_balance(owner, company)
+    balance = insurance_balance(owner, company, kind=release.kind)
     if money(release.amount) > balance:
-        raise ValueError(f"رصيد التأمين/الادخار ({balance}) لا يكفي للصرف ({release.amount}).")
+        label = "التأمين" if release.kind == InsuranceRelease.Kind.INSURANCE else "الادخار"
+        raise ValueError(f"رصيد {label} ({balance}) لا يكفي للصرف ({release.amount}).")
     # تحت الحد لا اعتماد فلا فصل أدوار مطلوب (نفس قاعدة الدفعة المقدمة).
     release.treasury_transaction = post_treasury_transaction(
         company=company,
@@ -2399,7 +2471,9 @@ def _post_insurance_release_atomic(release_id, *, company, actor=None, checked_a
         amount=release.amount,
         transaction_date=release.release_date,
         description=f"صرف تأمين/ادخار صاحب العربية {release.owner.name}",
-        counterpart_account=get_or_create_account(company, "2320"),
+        counterpart_account=get_or_create_account(
+            company, "2320" if release.kind == InsuranceRelease.Kind.INSURANCE else "2321"
+        ),
         created_by=actor,
     )
     release.status = InsuranceRelease.Status.POSTED
@@ -2408,7 +2482,18 @@ def _post_insurance_release_atomic(release_id, *, company, actor=None, checked_a
     return release
 
 
-def release_insurance(*, company, branch, owner, amount, release_date, treasury_account, notes="", actor=None):
+def release_insurance(
+    *,
+    company,
+    branch,
+    owner,
+    amount,
+    release_date,
+    treasury_account,
+    notes="",
+    actor=None,
+    kind=InsuranceRelease.Kind.INSURANCE,
+):
     """صرف تأمين/ادخار في خطوة واحدة — مسودة ثم ترحيل بنفس الحارس.
 
     البوابة تبقى خارج أي معاملة (أثر الرفض يُكتب في سجل التدقيق ولا يتراجع)،
@@ -2423,6 +2508,7 @@ def release_insurance(*, company, branch, owner, amount, release_date, treasury_
         treasury_account=treasury_account,
         notes=notes,
         actor=actor,
+        kind=kind,
     )
     try:
         return post_insurance_release(draft.pk, company=company, actor=actor)

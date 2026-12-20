@@ -535,6 +535,10 @@ class OwnerAgreement(models.Model):
     withholding_fixed = models.DecimalField("احتجاز ثابت للبوليصة", **MONEY, default=Decimal("0"))
     release_month = models.PositiveSmallIntegerField("شهر الصرف", default=12)
     release_day = models.PositiveSmallIntegerField("يوم الصرف", default=31)
+    # موعد الصرف كان حقلًا ميتًا لا يفحصه أحد (T-07). بتفعيله يصبح ملزمًا:
+    # لا يُصرف تأمين/ادخار قبل موعده المتفق عليه في سنة الاحتجاز. الافتراضي
+    # معطّل حتى لا تُمنع صرفيات قائمة على اتفاقات قديمة بلا اتفاق صريح.
+    enforce_release_date = models.BooleanField("إلزام موعد الصرف", default=False)
     notes = models.TextField("ملاحظات", blank=True)
     is_active = models.BooleanField("نشط", default=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -1406,6 +1410,10 @@ class InsuranceRelease(models.Model):
         POSTED = "POSTED", "مرحّل"
         REVERSED = "REVERSED", "معكوس"
 
+    class Kind(models.TextChoices):
+        INSURANCE = "INSURANCE", "تأمين"
+        SAVINGS = "SAVINGS", "ادخار"
+
     company = models.ForeignKey("core.Company", on_delete=models.CASCADE, related_name="insurance_releases")
     branch = models.ForeignKey(
         "core.Branch",
@@ -1418,6 +1426,9 @@ class InsuranceRelease(models.Model):
     owner = models.ForeignKey(
         "partners.Supplier", on_delete=models.PROTECT, verbose_name="صاحب العربية", related_name="insurance_releases"
     )
+    # نوع الصرف: تأمين من 2320 أو ادخار من 2321 — الرصيد والالتزام
+    # والحساب المقابل يتبعان النوع (T-07).
+    kind = models.CharField("النوع", max_length=16, choices=Kind.choices, default=Kind.INSURANCE)
     amount = models.DecimalField("مبلغ الصرف", **MONEY)
     release_date = models.DateField("تاريخ الصرف")
     treasury_account = models.ForeignKey(

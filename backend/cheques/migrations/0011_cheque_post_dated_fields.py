@@ -3,7 +3,6 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
         ("accounting", "0025_merge_20261219_0810"),
         ("cheques", "0010_cheque_bounced_date_cheque_cleared_date_and_more"),

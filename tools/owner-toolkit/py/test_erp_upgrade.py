@@ -549,5 +549,79 @@ class SnapshotSecretsTests(unittest.TestCase):
 
 
 
+class RecoverCompletenessTests(unittest.TestCase):
+    """مراجعة خارجية على دفعة ٨: الرجوع كان يترك ملفات الإصدار الأحدث."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.install = make_source_install(base / "install", version="v5", code="old")
+        self.source = make_source_install(base / "package", version="v6", code="new")
+        (self.source / ".env").unlink()
+        (self.source / "license" / "license.json").unlink()
+        (self.source / "backend" / "media" / "invoice.pdf").unlink()
+        (self.source / "backend" / "backups" / "erp-v3-backup-1.dump").unlink()
+        (self.source / "backend" / "module_added_in_v6.py").write_text("# new module\n", encoding="utf-8")
+        self.versions = base / "versions"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _interrupt_half_updated(self, snapshot):
+        """تحديث انقطع بعد نسخ ملفات الإصدار الجديد."""
+        erp_upgrade._write_journal(
+            self.install,
+            {"state": "in-progress", "started_at": "2026-12-20T10:00:00", "snapshot": snapshot},
+        )
+        (self.install / "backend" / "settings.py").write_text("# new\n", encoding="utf-8")
+        (self.install / "backend" / "module_added_in_v6.py").write_text("# new module\n", encoding="utf-8")
+
+    def test_recover_removes_files_added_by_the_newer_version(self):
+        snap = erp_upgrade.snapshot(self.install, self.versions, keep=1)
+        self._interrupt_half_updated(snap["snapshot"])
+        report = erp_upgrade.recover(self.install)
+        added = self.install / "backend" / "module_added_in_v6.py"
+        self.assertFalse(added.is_file(), "الرجوع خلّى ملف الإصدار الأحدث = كود مختلط")
+        self.assertIn("backend/module_added_in_v6.py", report["removed"])
+        self.assertIn("old", (self.install / "backend" / "settings.py").read_text(encoding="utf-8"))
+
+    def test_recover_keeps_client_data(self):
+        snap = erp_upgrade.snapshot(self.install, self.versions, keep=1)
+        self._interrupt_half_updated(snap["snapshot"])
+        erp_upgrade.recover(self.install)
+        self.assertTrue((self.install / ".env").is_file())
+        self.assertTrue((self.install / "backend" / "media" / "invoice.pdf").is_file())
+        self.assertTrue((self.install / "backend" / "backups" / "erp-v3-backup-1.dump").is_file())
+
+    def test_plain_restore_still_leaves_extras_unless_asked(self):
+        """السلوك الافتراضي محفوظ: الحذف يحتاج طلبًا صريحًا."""
+        snap = erp_upgrade.snapshot(self.install, self.versions, keep=1)
+        erp_upgrade.apply_update(self.install, self.source, snapshot_path=Path(snap["snapshot"]))
+        added = self.install / "backend" / "module_added_in_v6.py"
+        erp_upgrade.restore(self.install, Path(snap["snapshot"]))
+        self.assertTrue(added.is_file())
+
+
+class UndoDatabaseRollbackTests(unittest.TestCase):
+    """مراجعة خارجية (ب): فشل إرجاع الكود بعد نجاح تبديل القاعدة."""
+
+    def setUp(self):
+        self.ps1 = (Path(__file__).resolve().parents[1] / "lib" / "Admrail-Upgrade.ps1").read_text(
+            encoding="utf-8-sig"
+        )
+        self.undo = self.ps1[self.ps1.index("function Undo-ErpInstall") :]
+
+    def test_code_restore_is_guarded_and_renames_the_database_back(self):
+        restore_at = self.undo.index('"restore", "--install"')
+        tail = self.undo[restore_at:]
+        self.assertIn("catch {", tail, "إرجاع الكود بلا حماية")
+        self.assertIn("Rename-PgDatabase -OldName $dbSetAside -NewName $parts.Database", tail)
+
+    def test_undo_restore_deletes_newer_files(self):
+        restore_at = self.undo.index('"restore", "--install"')
+        self.assertIn('"--delete-extras"', self.undo[restore_at : restore_at + 300])
+
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

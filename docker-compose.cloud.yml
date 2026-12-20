@@ -5,6 +5,13 @@
 # المنافذ المفتوحة للخارج: 80 و 443 فقط. قاعدة البيانات داخلية تمامًا.
 services:
   db:
+    logging:
+      # تدوير سجلات Docker (بند ١٤٢): بلا حد، سجل الحاوية ينمو بلا سقف
+      # حتى يملأ قرص السيرفر وتتوقف القاعدة والبرنامج.
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
     restart: unless-stopped
     # صورة postgres الرسمية تشحن contrib، و`btree_gist` منه — وهو شرط
     # هجرة hr.0027 (قيد منع تداخل فترات الخدمة). لو استبدلت الصورة بصورة
@@ -39,6 +46,13 @@ services:
       retries: 10
 
   backend:
+    logging:
+      # تدوير سجلات Docker (بند ١٤٢): بلا حد، سجل الحاوية ينمو بلا سقف
+      # حتى يملأ قرص السيرفر وتتوقف القاعدة والبرنامج.
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
     restart: unless-stopped
     build:
       context: .
@@ -101,6 +115,13 @@ services:
         condition: service_healthy
 
   web:
+    logging:
+      # تدوير سجلات Docker (بند ١٤٢): بلا حد، سجل الحاوية ينمو بلا سقف
+      # حتى يملأ قرص السيرفر وتتوقف القاعدة والبرنامج.
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
     restart: unless-stopped
     build:
       context: ./frontend

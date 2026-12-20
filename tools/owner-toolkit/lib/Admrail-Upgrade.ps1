@@ -480,10 +480,32 @@ function Undo-ErpInstall {
         }
     }
 
-    # 4) الكود و.env والترخيص — بعد نجاح القاعدة
-    $restored = Invoke-ErpUpgradeHelper -Arguments @("restore", "--install", $layout.Root, "--version", $Version)
-    Say ("ملفات أُعيدت: " + $restored.restored)
-    $null = Restore-ErpSnapshotSecrets -Version $Version -Layout $layout -OnLine $OnLine
+    # 4) الكود و.env والترخيص — بعد نجاح القاعدة. حذف الزوائد إجباري:
+    #    ملفات الإصدار الأحدث الباقية = كود مختلط، وهو عكس غرض الرجوع.
+    #    وأي فشل هنا **يرجّع القاعدة لاسمها السابق**: قاعدة مستعادة مع كود
+    #    جديد تثبيت مش قايم، والخطأ لازم يرجع الحالة كلها لوراء لا نصفها.
+    try {
+        $restored = Invoke-ErpUpgradeHelper -Arguments @(
+            "restore", "--install", $layout.Root, "--version", $Version, "--delete-extras"
+        )
+        Say ("ملفات أُعيدت: " + $restored.restored + " — حُذف من الإصدار الأحدث: " + $restored.removed_count)
+        $null = Restore-ErpSnapshotSecrets -Version $Version -Layout $layout -OnLine $OnLine
+    } catch {
+        $restoreError = $_.Exception.Message
+        if ($dbRestored) {
+            try {
+                $null = Rename-PgDatabase -OldName $parts.Database -NewName ($parts.Database + "_rollback_failed")
+                $null = Rename-PgDatabase -OldName $dbSetAside -NewName $parts.Database
+                $dbRestored = ""
+                Say "فشل إرجاع الكود — أُعيدت القاعدة إلى حالتها السابقة."
+            } catch {
+                Write-ToolkitLog ("تعذّر إرجاع القاعدة بعد فشل إرجاع الكود: " + $_.Exception.Message) "ERROR"
+            }
+        }
+        throw ("فشل إرجاع ملفات الكود: " + $restoreError + " — القاعدة الحالية: " +
+            $(if ($dbRestored) { $dbRestored } else { "كما كانت قبل الرجوع (أُعيد اسمها)" }) +
+            ". راجع السجلات قبل أي محاولة أخرى.")
+    }
 
     Say "الرجوع اكتمل."
     return [pscustomobject]@{

@@ -34,7 +34,7 @@ from pathlib import Path
 from django.apps import apps
 from django.conf import settings
 from django.db import connections, transaction
-from django.db.models import Sum
+from django.db.models import Count, Sum
 from django.utils import timezone
 
 from . import company_graph
@@ -233,11 +233,29 @@ def trial_balance(company, using=None):
         total_credit += credit
         lines.append([row["account__code"], str(debit), str(credit)])
     digest = hashlib.sha256(json.dumps(lines, ensure_ascii=False).encode("utf-8")).hexdigest()
+    # بند ١٤٣: الميزان كان يحسب المرحّل فقط، فقيود المسودة تُصدَّر كصفوف لكنها
+    # لا تدخل التحقق — ضياعها بعد الاسترجاع كان يمرّ «ناجحًا». تُحسب هنا
+    # وتُقارن بعد الاسترجاع، والتصدير يُحذّر منها صراحة.
+    unposted = (
+        JournalLine.objects.filter(entry__company=company)
+        .exclude(entry__status="POSTED")
+        .using(using)
+        .aggregate(
+            lines=Count("pk"),
+            entries=Count("entry_id", distinct=True),
+            debit=Sum("debit"),
+            credit=Sum("credit"),
+        )
+    )
     return {
         "accounts": len(lines),
         "total_debit": str(total_debit),
         "total_credit": str(total_credit),
         "sha256": digest,
+        "unposted_lines": int(unposted.get("lines") or 0),
+        "unposted_entries": int(unposted.get("entries") or 0),
+        "unposted_debit": str(unposted.get("debit") or Decimal("0")),
+        "unposted_credit": str(unposted.get("credit") or Decimal("0")),
     }
 
 
@@ -406,10 +424,23 @@ def export_company(company, out_path, *, actor=None, password=None):
                             "field": entry["field"],
                             "target": entry["target"],
                         }
+                warnings = []
                 totals = trial_balance(company, using=snapshot_alias)
+                if totals["unposted_entries"]:
+                    # البيانات موجودة في الحزمة، لكن الميزان لا يعكسها؛ المالك
+                    # لازم يعرف قبل ما يعتمد النسخة (بند ١٤٣).
+                    warnings.append(
+                        "النسخة تحوي "
+                        + str(totals["unposted_entries"])
+                        + " قيدًا غير مرحّل ("
+                        + str(totals["unposted_lines"])
+                        + " سطرًا). القيود تُصدَّر وتُسترجع، لكن ميزان المراجعة يحسب المرحّل فقط — "
+                        "راجعها قبل الاعتماد."
+                    )
             manifest["tables"] = table_meta
             manifest["m2m"] = m2m_meta
             manifest["totals"] = totals
+            manifest["warnings"] = warnings
             for index, entry in enumerate(file_entries):
                 storage_name = entry["storage_name"]
                 disk_path = _storage_path(storage_name)

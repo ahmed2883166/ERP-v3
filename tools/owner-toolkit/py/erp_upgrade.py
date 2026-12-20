@@ -285,7 +285,7 @@ def recover(install: Path, version: Path | None = None, *, dry_run: bool = False
         )
     if not target.is_dir():
         raise UpgradeError(f"لقطة الإرجاع غير موجودة: {target}")
-    report = restore(install, target, dry_run=dry_run)
+    report = restore(install, target, dry_run=dry_run, delete_extras=True)
     if not dry_run:
         _write_journal(
             install,
@@ -465,8 +465,14 @@ def apply_update(
     }
 
 
-def restore(install: Path, version: Path, *, dry_run: bool = False) -> dict:
-    """إرجاع الكود و.env والترخيص من لقطة إصدار."""
+def restore(install: Path, version: Path, *, dry_run: bool = False, delete_extras: bool = False) -> dict:
+    """إرجاع الكود و.env والترخيص من لقطة إصدار.
+
+    `delete_extras`: حذف ملفات كود موجودة في التثبيت وليست في اللقطة.
+    إرجاع بلا حذف يترك ملفات الإصدار الأحدث مكانها = كود مختلط، وهو
+    بالضبط ما يُفترض أن يمنعه الرجوع (بند ١٠٤/١٠٢). بيانات العميل
+    (`_preserved`) لا تُمس.
+    """
     assert_install(install, role="التثبيت")
     tree = version / "install"
     if not tree.is_dir():
@@ -483,10 +489,25 @@ def restore(install: Path, version: Path, *, dry_run: bool = False) -> dict:
         if not dry_run:
             _copy_file(tree / relative, install / relative)
         restored += 1
+    removed: list[str] = []
+    if delete_extras:
+        for relative in iter_files(install, include_preserved=False):
+            if (tree / relative).is_file():
+                continue
+            if _preserved(relative):
+                continue
+            removed.append(str(relative))
+            if not dry_run:
+                try:
+                    (install / relative).unlink()
+                except OSError:
+                    continue
     return {
         "install": str(install),
         "version": str(version),
         "restored": restored,
+        "removed": removed[:200],
+        "removed_count": len(removed),
         "meta": meta,
         "dry_run": dry_run,
     }
@@ -617,6 +638,11 @@ def main(argv: list[str]) -> int:
     p.add_argument("--install", required=True)
     p.add_argument("--version", required=True)
     p.add_argument("--dry-run", action="store_true")
+    p.add_argument(
+        "--delete-extras",
+        action="store_true",
+        help="حذف ملفات الكود التي ليست في اللقطة (رجوع بلا كود مختلط).",
+    )
 
     p = sub.add_parser("verify")
     p.add_argument("--install", required=True)
@@ -661,6 +687,7 @@ def main(argv: list[str]) -> int:
                 _resolved(Path(args.install)),
                 _resolved(Path(args.version)),
                 dry_run=args.dry_run,
+                delete_extras=args.delete_extras,
             )
         elif args.command == "verify":
             payload = verify(_resolved(Path(args.install)), expected_env=args.env_sha256)

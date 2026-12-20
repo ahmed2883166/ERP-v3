@@ -489,8 +489,25 @@ def consume_order_materials(order_id, actor=None, material_ids=None, issue_date=
     return consumed_now
 
 
+def _accounting_completion_date(order):
+    """التاريخ المحاسبي لإنجاز الأمر.
+
+    `completed_date` هو المصدر؛ الصفوف القديمة (قبل إدخال الحقل) بلا تاريخ
+    محاسبي، فنرجع تاريخ `completed_at` المحلي **كتقريب** لا كحقيقة: وقت
+    التسجيل قد يختلف عن يوم التنفيذ، فمن يراجع بيانات قديمة يعرف أن تاريخ
+    الإنجاز فيها تقريبي. هذا التعليق هو التوثيق المقصود.
+    """
+    if order.completed_date is not None:
+        return order.completed_date
+    if order.completed_at is not None:
+        return timezone.localtime(order.completed_at).date()
+    return None
+
+
 @transaction.atomic
-def complete_order(order_id, *, actual_hours=None, completion_notes=None, actor=None) -> ServiceOrder:
+def complete_order(
+    order_id, *, actual_hours=None, completion_notes=None, completed_date=None, actor=None
+) -> ServiceOrder:
     order = _locked_order(order_id)
     if order.status == ServiceOrder.Status.DONE:
         # إعادة إرسال الإنجاز آمنة: تصرف أي خامة متبقية فقط، بلا تكرار.
@@ -528,10 +545,23 @@ def complete_order(order_id, *, actual_hours=None, completion_notes=None, actor=
         order.actual_hours = actual_hours
     if completion_notes is not None:
         order.completion_notes = str(completion_notes)
+    # التاريخ المحاسبي: افتراضيًا «النهاردة» من الساعة المركزية، ويُدخَل
+    # صراحةً عند التسجيل المتأخر (أمر اتنفّذ ١٠ يناير واتسجّل ٣١ يناير).
+    # لا مستقبل ولا تاريخ يسبق اليوم المجدول للأمر؛ والفترة المقفولة
+    # يمنعها post_journal عند ترحيل قيد التكلفة.
+    accounting_date = completed_date or clock_today()
+    if accounting_date > clock_today():
+        raise ValueError(f"تاريخ الإنجاز ({accounting_date}) في المستقبل — لا يُسجَّل تنفيذ لم يحدث.")
+    earliest = order.order_date or order.scheduled_date
+    if earliest is not None and accounting_date < earliest:
+        raise ValueError(f"تاريخ الإنجاز ({accounting_date}) يسبق تاريخ الأمر ({earliest}) — راجع التاريخ.")
     consume_order_materials(order.pk, actor=actor)
     order.status = ServiceOrder.Status.DONE
     order.completed_at = timezone.now()
-    order.save(update_fields=["actual_hours", "completion_notes", "status", "completed_at", "updated_at"])
+    order.completed_date = accounting_date
+    order.save(
+        update_fields=["actual_hours", "completion_notes", "status", "completed_at", "completed_date", "updated_at"]
+    )
     # الإنجاز هو لحظة الاعتراف بالتكلفة: تُنقل خامات الأمر من أعمال تحت
     # التنفيذ (1240) إلى تكلفة الخدمة (5000) بقيد واحد.
     _transfer_order_wip(order, actor=actor)
@@ -566,7 +596,10 @@ def _transfer_order_wip(order, *, actor=None, to_wip=False):
         description = f"إنجاز أمر شغل — تحويل تكلفة الخامات من أعمال تحت التنفيذ: {order.title}"
     entry = post_journal(
         company=order.company,
-        entry_date=clock_today(),
+        # تاريخ القيد = تاريخ الإنجاز المحاسبي لا تاريخ اليوم: تكلفة أمر
+        # اتنفّذ في يناير لا تنزل في ديسمبر. (كان clock_today() فتنفصل
+        # التكلفة عن الإيراد في التقارير الشهرية.)
+        entry_date=_accounting_completion_date(order) or clock_today(),
         description=description,
         lines=lines,
         source_type="service_wip_transfer",
@@ -595,7 +628,8 @@ def reopen_order(order_id, actor=None) -> ServiceOrder:
         raise ValueError("لا يمكن إعادة فتح أمر ليس منفذًا.")
     order.status = ServiceOrder.Status.IN_PROGRESS
     order.completed_at = None
-    order.save(update_fields=["status", "completed_at", "updated_at"])
+    order.completed_date = None
+    order.save(update_fields=["status", "completed_at", "completed_date", "updated_at"])
     # إعادة الفتح تُرجع التكلفة إلى أعمال تحت التنفيذ: الأمر صار غير منجز
     # فلا تبقى تكلفته مصروفًا في شهر سابق لإنجازه.
     _transfer_order_wip(order, actor=actor, to_wip=True)
@@ -980,9 +1014,8 @@ def create_invoice_from_orders(*, company, order_ids, invoice_date=None, actor=N
     today = clock_today()
     if invoice_date > today:
         raise ValueError(f"تاريخ الفاتورة ({invoice_date}) في المستقبل — لا تُفوتر خدمة بتاريخ لم يأت بعد.")
-    completion_days = [
-        timezone.localtime(order.completed_at).date() for order in orders if order.completed_at is not None
-    ]
+    # الحارس يقارن بالتاريخ المحاسبي للإنجاز لا بلحظة التسجيل.
+    completion_days = [day for day in (_accounting_completion_date(order) for order in orders) if day is not None]
     if completion_days and invoice_date < min(completion_days):
         raise ValueError(
             f"تاريخ الفاتورة ({invoice_date}) يسبق تاريخ إنجاز أمر الشغل ({min(completion_days)}) — "
@@ -1101,11 +1134,24 @@ def generate_billing_cycle(contract_id, *, period_day=None, invoice_date=None, a
             sales_invoice__isnull=True,
         )
         .filter(
-            Q(completed_at__date__gte=start, completed_at__date__lte=end)
-            | Q(completed_at__isnull=True, scheduled_date__gte=start, scheduled_date__lte=end)
+            # الاختيار بالتاريخ المحاسبي للإنجاز، ومعه completed_at للصفوف
+            # القديمة التي لم يُسجَّل لها تاريخ محاسبي بعد.
+            Q(completed_date__gte=start, completed_date__lte=end)
+            | Q(
+                completed_date__isnull=True,
+                completed_at__date__gte=start,
+                completed_at__date__lte=end,
+            )
+            | Q(
+                completed_date__isnull=True,
+                completed_at__isnull=True,
+                scheduled_date__gte=start,
+                scheduled_date__lte=end,
+            )
             # أمر بمبلغ ثابت فاتته دورته (اكتمل بعد توليد دورة شهره): يستدركه
             # أول دورة تالية فيُفوتر مرة واحدة ولا يضيع أبدًا.
-            | Q(amount__gt=0, completed_at__date__lt=start)
+            | Q(amount__gt=0, completed_date__lt=start)
+            | Q(amount__gt=0, completed_date__isnull=True, completed_at__date__lt=start)
         )
         .order_by("id")
     )
@@ -1584,7 +1630,7 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
         # في «غير المفوتر» داخل تقرير يناير. الفلتر هنا على تاريخ الإنجاز
         # (ومعه تاريخ الأمر لو الأمر قديم بلا وقت إنجاز مسجّل) — M-104.
         if date_from or date_to:
-            done_day = timezone.localtime(order.completed_at).date() if order.completed_at else None
+            done_day = _accounting_completion_date(order)
             done_day = done_day or order.scheduled_date or order.order_date
             if done_day is None:
                 continue
@@ -1632,9 +1678,8 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
         .order_by("completed_at", "id")
     )
     for order in fixed_orders:
-        if order.completed_at is not None:
-            reference_day = timezone.localtime(order.completed_at).date()
-        else:
+        reference_day = _accounting_completion_date(order)
+        if reference_day is None:
             reference_day = order.scheduled_date or order.order_date or today
         period_start, period_end = _period_for(order.contract, reference_day)
         fixed_under_subscription_total += order.amount

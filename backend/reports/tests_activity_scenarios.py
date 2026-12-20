@@ -44,7 +44,6 @@ from reports.services import balance_sheet, income_statement
 from retail.costing import stock_value
 from retail.models import Product, Stock
 from retail.services import customer_outstanding
-from services.models import ServiceOrder
 from treasury.models import TreasuryAccount, TreasuryTransaction
 from treasury.services import post_treasury_transaction
 from warehouses.models import Warehouse
@@ -1231,10 +1230,12 @@ class ServicesScenarioTests(ActivityScenarioBase):
                 f"/api/services/orders/{order['id']}/consume-materials/",
                 {"issue_date": str(issue_date)},
             )
+            # تاريخ الإنجاز المحاسبي صريح: الأمر اتنفّذ في التاريخ اللي
+            # بيمثّله السيناريو، لا في «النهاردة» المثبَّتة على آخر السنة.
             self.post_ok(
                 ctx,
                 f"/api/services/orders/{order['id']}/complete/",
-                {"actual_hours": "2", "completion_notes": "تم"},
+                {"actual_hours": "2", "completion_notes": "تم", "completed_date": str(issue_date)},
             )
             return order
 
@@ -1263,18 +1264,16 @@ class ServicesScenarioTests(ActivityScenarioBase):
             start_date=f"{YEAR}-02-01",
             billing_day=1,
         )
-        subscription_order = completed_order(
+        # الأثر (إنشاء أمر الاشتراك) هو المقصود؛ المرجع غير مستخدم بعدها.
+        completed_order(
             contract_id=monthly["id"],
             scheduled=datetime.date(YEAR, 2, 10),
             amount="0",
             quantity="1",
             issue_date=datetime.date(YEAR, 2, 10),
         )
-        # دورة الاشتراك تختار الأوامر بتاريخ الإنجاز؛ نثبّته على تاريخ
-        # السيناريو بدل تاريخ تشغيل الاختبار.
-        ServiceOrder.objects.filter(pk=subscription_order["id"]).update(
-            completed_at=timezone.make_aware(datetime.datetime(YEAR, 2, 10, 12, 0))
-        )
+        # دورة الاشتراك تختار الأوامر بتاريخ الإنجاز المحاسبي، وقد أُدخل
+        # صراحةً في أمر الإنجاز أعلاه — فلا حاجة للكتابة المباشرة في القاعدة.
         cycle = self.post_ok(
             ctx,
             f"/api/services/contracts/{monthly['id']}/generate-cycle/",
@@ -1300,7 +1299,10 @@ class ServicesScenarioTests(ActivityScenarioBase):
         self.assert_money(self.gl(ctx.company, "1100"), "0")
         self.assert_money(self.gl(ctx.company, "2000"), "0")
         self.assert_money(self.gl(ctx.company, "1200"), "350")
-        self.assert_money(self.gl(ctx.company, "4000"), "-3940")
+        # إيراد الخدمات يُرحَّل على 4100 «إيرادات الخدمات» لا 4000 «إيرادات
+        # المبيعات»: بند فاتورة الخدمة بيتبني على منتج الخدمة وربطه بحساب
+        # الخدمات. كان التوقع على 4000 فيقرأ صفرًا مهما صحّ الترحيل.
+        self.assert_money(self.gl(ctx.company, "4100"), "-3940")
         self.assert_money(self.gl(ctx.company, "5000"), "150")
         self.assert_cash_matches_gl(ctx, "103440")
         self.assert_statements_before_close(

@@ -276,6 +276,13 @@ class ServiceOrder(models.Model):
     actual_hours = models.DecimalField("ساعات التنفيذ الفعلية", **QTY, default=Decimal("0"))
     completion_notes = models.TextField("ملاحظات الإنجاز", blank=True)
     completed_at = models.DateTimeField("وقت الإنجاز", null=True, blank=True)
+    # التاريخ المحاسبي للإنجاز: هو اللي تحته تُنقل تكلفة الخامات إلى 5000
+    # ويُقاس عليه حارس «لا إيراد قبل التنفيذ»، لا لحظة التسجيل. السبب: أمر
+    # اتنفّذ ١٠ يناير واتسجّل ٣١ يناير لازم تكلفته وإيراده يقعوا في يناير،
+    # وإلا ظهرت التكلفة في شهر والإيراد في شهر آخر. في التشغيل العادي
+    # يساوي «النهاردة»؛ ويُدخَل صراحةً عند التسجيل المتأخر أو المراجعة
+    # التاريخية. completed_at يبقى اللحظة الحقيقية للتدقيق والترتيب.
+    completed_date = models.DateField("تاريخ الإنجاز المحاسبي", null=True, blank=True)
     sales_invoice = models.ForeignKey(
         "retail.SalesInvoice",
         on_delete=models.SET_NULL,

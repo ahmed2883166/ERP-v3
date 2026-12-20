@@ -350,6 +350,9 @@ class ServiceOrderViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
             self.get_object().pk,
             actual_hours=request.data.get("actual_hours"),
             completion_notes=request.data.get("completion_notes"),
+            # تاريخ الإنجاز المحاسبي: يُدخَل عند التسجيل المتأخر؛ افتراضيًا
+            # «النهاردة» من الساعة المركزية.
+            completed_date=_parse_date(request.data.get("completed_date"), "completed_date"),
             actor=request.user,
         )
         return self._order_response(order)

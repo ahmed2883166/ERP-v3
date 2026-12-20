@@ -4,6 +4,7 @@
 فلا يوجد أي إنشاء مباشر لقيود مرحّلة خارج هذه الخدمة.
 """
 
+import calendar
 from datetime import date, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 
@@ -968,24 +969,30 @@ def _lock_period_month(company, entry_date):
 def _budget_overrun_warnings(company, entry_date, prepared, fiscal_years=None):
     """حسابات مصروف سيتجاوز بها هذا القيد سطر موازنة شهره المعتمد.
 
-    الفعلي محسوب داخل شهر القيد فقط (سطر الموازنة شهري) من السطور
-    الفعّالة حتى تاريخ القيد، مستبعدًا قيود الإقفال. حساب بلا سطر
-    موازنة لشهره لا تحذير عليه، وقيد يُنقص المصروف (عكس/تسوية)
-    لا تحذير عليه.
+    الفعلي يُقاس على **الشهر كله** (من أوله إلى آخره) لا من أوله حتى تاريخ
+    القيد: قيد مؤرَّخ رجعيًا في شهر له قيود لاحقة كان يقرأ فعليًا حتى تاريخه
+    وحده فيمرّ بلا تحذير، ثم يصبح مجموع الشهر فوق الموازنة بلا أي تحذير
+    (بند ١٦١). سطر الموازنة شهري، فسقفه يقابله مجموع الشهر لا جزء منه.
+
+    حساب أب له سطر موازنة يحكم على **مجموع شجرته**: الصرف على الأبناء
+    والأحفاد يدخل تحت سقفه (بند ١٦٣)، وإلا كان سطر الأب بلا معنى لأن
+    القيود تُرحَّل على الحسابات الفرعية. حساب فرعي له سطره الخاص يبقى
+    محكومًا بسطره أيضًا (الأخص أولًا) — الفحصان مستقلان.
+
+    حساب بلا سطر موازنة لشهره لا تحذير عليه، وقيد يُنقص المصروف
+    (عكس/تسوية) لا تحذير عليه.
     """
-    from django.db.models import Sum
+    from django.db.models import Exists, OuterRef, Sum
 
     from budgets.models import BudgetLine
 
     if isinstance(entry_date, str):
         entry_date = date.fromisoformat(entry_date)
     deltas = {}
-    accounts = {}
     for account, debit, credit, *_rest in prepared:
         if account.kind != "expense":
             continue
         deltas[account.pk] = deltas.get(account.pk, ZERO) + debit - credit
-        accounts[account.pk] = account
     deltas = {pk: d for pk, d in deltas.items() if d > 0}
     if not deltas:
         return []
@@ -1004,45 +1011,86 @@ def _budget_overrun_warnings(company, entry_date, prepared, fiscal_years=None):
     month = (entry_date.year - fiscal_year.start_date.year) * 12 + entry_date.month - fiscal_year.start_date.month + 1
     if not 1 <= month <= 12:
         return []
-    lines = {
-        line.account_id: line.amount
-        for line in BudgetLine.objects.filter(
-            company=company, fiscal_year=fiscal_year, month=month, account_id__in=list(deltas)
-        )
-    }
-    if not lines:
+    # سطور الموازنة كلها — لا سطور حسابات القيد وحدها: سطر على حساب أب
+    # يحكم على أبنائه، والقيد يُرحَّل على ابن لا على الأب.
+    # `has_children` يُحسب مع نفس الاستعلام: أكثر الحسابات بلا أبناء، فقراءة
+    # شجرة الحسابات كلها (استعلام إضافي في كل ترحيل) لا تُدفع إلا حين يوجد
+    # سطر على حساب أب فعلًا.
+    budget_lines = list(
+        BudgetLine.objects.filter(company=company, fiscal_year=fiscal_year, month=month)
+        .select_related("account")
+        .annotate(has_children=Exists(ChartOfAccount.objects.filter(parent=OuterRef("account"))))
+    )
+    if not budget_lines:
         return []
+    subtrees = {}
+    if any(line.has_children for line in budget_lines):
+        children = {}
+        for account_id, parent_id in ChartOfAccount.objects.filter(company=company).values_list("id", "parent"):
+            if parent_id is not None:
+                children.setdefault(parent_id, []).append(account_id)
+        for line in budget_lines:
+            if not line.has_children:
+                subtrees[line.account_id] = {line.account_id}
+                continue
+            found = {line.account_id}
+            stack = list(children.get(line.account_id, ()))
+            while stack:
+                node = stack.pop()
+                if node in found:
+                    continue
+                found.add(node)
+                stack.extend(children.get(node, ()))
+            subtrees[line.account_id] = found
+    else:
+        for line in budget_lines:
+            subtrees[line.account_id] = {line.account_id}
+    subtree_ids = set()
+    for ids in subtrees.values():
+        subtree_ids |= ids
     month_index = (fiscal_year.start_date.month - 1) + (month - 1)
     month_start = date(fiscal_year.start_date.year + month_index // 12, month_index % 12 + 1, 1)
+    last_day = calendar.monthrange(month_start.year, month_start.month)[1]
+    month_end = date(month_start.year, month_start.month, last_day)
+    if month_end > fiscal_year.end_date:
+        month_end = fiscal_year.end_date
     actuals = {
         row["account_id"]: (row["debit"] or ZERO) - (row["credit"] or ZERO)
         for row in effective_journal_lines(company)
         .filter(
-            account_id__in=list(lines),
+            account_id__in=list(subtree_ids),
             entry__entry_date__gte=month_start,
-            entry__entry_date__lte=entry_date,
+            entry__entry_date__lte=month_end,
         )
         .exclude(entry__source_type="closing")
         .values("account_id")
         .annotate(debit=Sum("debit"), credit=Sum("credit"))
     }
     warnings = []
-    for pk in sorted(lines, key=lambda p: accounts[p].code):
-        before = actuals.get(pk, ZERO)
-        after = before + deltas[pk]
-        if after > lines[pk]:
-            warnings.append(
-                {
-                    "account_code": accounts[pk].code,
-                    "account_name": accounts[pk].name_ar,
-                    "month": month,
-                    "budget_amount": _to_cents(lines[pk]),
-                    "actual_before": _to_cents(before),
-                    "actual_after": _to_cents(after),
-                    "overrun_amount": _to_cents(after - lines[pk]),
-                    "entry_date": entry_date,
-                }
-            )
+    for line in sorted(budget_lines, key=lambda row: row.account.code):
+        ids = subtrees[line.account_id]
+        delta = sum((deltas.get(pk, ZERO) for pk in ids), ZERO)
+        if delta <= 0:
+            continue
+        before = sum((actuals.get(pk, ZERO) for pk in ids), ZERO)
+        after = before + delta
+        budget_amount = _to_cents(line.amount or ZERO)
+        if after <= budget_amount:
+            continue
+        warning = {
+            "account_code": line.account.code,
+            "account_name": line.account.name_ar,
+            "month": month,
+            "budget_amount": budget_amount,
+            "actual_before": _to_cents(before),
+            "actual_after": _to_cents(after),
+            "overrun_amount": _to_cents(after - budget_amount),
+            "entry_date": entry_date,
+        }
+        if len(ids) > 1:
+            # سطر على حساب أب: الرقم مجموع شجرته لا حركة الحساب وحده.
+            warning["includes_children"] = True
+        warnings.append(warning)
     return warnings
 
 

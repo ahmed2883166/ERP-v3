@@ -115,6 +115,8 @@ def budget_vs_actual(company, fiscal_year, up_to_month=None, branch=None) -> dic
     يوليو: الشهر 1 = يوليو والشهر 4 = أكتوبر، ونهاية الفترة تُحسب من
     `start_date` بنفس الترتيب، فيتطابق فلتر السطور مع مدى القيود الفعلية.
     """
+    from accounting.models import ChartOfAccount
+
     from .models import BudgetLine
 
     if up_to_month is not None:
@@ -137,10 +139,35 @@ def budget_vs_actual(company, fiscal_year, up_to_month=None, branch=None) -> dic
             fiscal_year=fiscal_year,
             month__in=months,
         )
-        .values("account__code", "account__name_ar", "account__kind")
+        .values("account_id", "account__code", "account__name_ar", "account__kind")
         .annotate(amount=Sum("amount"))
         .order_by("account__code")
     )
+    # شجرة الحسابات من قراءة واحدة: سطر موازنة على حساب أب يقابل سقفه مجموع
+    # شجرته (بند ١٦٣)، لأن القيود تُرحَّل على الحسابات الفرعية لا على الأب.
+    # بلا هذا التجميع كان سطر الأب يظهر بمخطط كامل وفعلي صفر، وأبناؤه
+    # يظهرون كل واحد على حدة بلا سقف — والرقابة على الأب غير قائمة.
+    children = {}
+    code_of = {}
+    for account_id, code, parent_id in ChartOfAccount.objects.filter(company=company).values_list(
+        "id", "code", "parent"
+    ):
+        code_of[account_id] = code
+        if parent_id is not None:
+            children.setdefault(parent_id, []).append(account_id)
+
+    def _subtree(account_id):
+        """الحساب وأبناؤه وأحفاده — سقف واحد يقابل مجموعهم."""
+        found = {account_id}
+        stack = list(children.get(account_id, ()))
+        while stack:
+            node = stack.pop()
+            if node in found:
+                continue
+            found.add(node)
+            stack.extend(children.get(node, ()))
+        return found
+
     actual_qs = effective_journal_lines(company)
     if branch is not None:
         # الفعلي بنطاق فرع المستخدم: **فرع السطر** إن وُجد وإلا فرع القيد
@@ -162,27 +189,27 @@ def budget_vs_actual(company, fiscal_year, up_to_month=None, branch=None) -> dic
     # ٥٠٠٬٠٠٠ وافتتاحي ٢٬٠٠٠٬٠٠٠ يظهر تجاوزًا وهميًا). أما حساب الميزانية
     # (أصل/خصم/حقوق) فسقفه رصيد مستهدف، والافتتاحي جزء من ذلك الرصيد فيبقى.
     movement_rows = {
-        row["account__code"]: row
+        row["account_id"]: row
         for row in (
             period_qs.exclude(entry__source_type__in=("closing", "opening"))
-            .values("account__code", "account__name_ar", "account__kind")
+            .values("account_id", "account__code", "account__name_ar", "account__kind")
             .annotate(debit=Sum("debit"), credit=Sum("credit"))
         )
     }
     unbranched_rows = {}
     if unbranched_qs is not None:
         unbranched_rows = {
-            row["account__code"]: row
+            row["account_id"]: row
             for row in (
                 unbranched_qs.exclude(entry__source_type="closing")
-                .values("account__code", "account__name_ar", "account__kind")
+                .values("account_id", "account__code", "account__name_ar", "account__kind")
                 .annotate(debit=Sum("debit"), credit=Sum("credit"))
             )
         }
 
-    def _unbranched_of(code, kind):
+    def _unbranched_of(account_id):
         """صافي ما ليس على أي فرع للحساب — صفر حين لا يوجد."""
-        row = unbranched_rows.get(code)
+        row = unbranched_rows.get(account_id)
         if not row:
             return Decimal("0.00")
         return _natural_net(row["account__kind"], row["debit"], row["credit"])
@@ -198,27 +225,36 @@ def budget_vs_actual(company, fiscal_year, up_to_month=None, branch=None) -> dic
 
     rows = []
     totals = _totals()
-    budgeted_codes = set()
+    # شجرة كل سطر موازنة تُحسب أولًا: السطر الفرعي الذي يغطيه سطر أب له
+    # موازنة يظهر في مكانه (بسطره) لكنه لا يدخل الإجماليات، وإلا حُسب
+    # مرتين: مرة داخل الأب ومرة في سطره.
+    subtrees = {row["account_id"]: _subtree(row["account_id"]) for row in budget_rows}
+    covered_ids = set()
+    for ids in subtrees.values():
+        covered_ids |= ids
     for row in budget_rows:
         code = row["account__code"]
-        budgeted_codes.add(code)
+        subtree = subtrees[row["account_id"]]
         budget = _to_cents(row["amount"] or Decimal("0"))
         # الحركة لكل الأنواع: الافتتاحي رصيد بداية لا حركة، ويدخل في
         # `closing_balance` لا في `actual`. حسابات الميزانية تُقاس في
         # الانحراف بالرصيد الختامي، والحركة عمود مساعد.
-        actual_row = movement_rows.get(code)
-        actual = (
-            _natural_net(actual_row["account__kind"], actual_row["debit"], actual_row["credit"])
-            if actual_row
-            else Decimal("0.00")
-        )
+        actual = Decimal("0.00")
+        for pk in subtree:
+            actual_row = movement_rows.get(pk)
+            if actual_row is None:
+                continue
+            actual += _natural_net(actual_row["account__kind"], actual_row["debit"], actual_row["credit"])
+        actual = _to_cents(actual)
         kind = row["account__kind"]
-        closing = closing_balances.get(code)
-        if kind in ("asset", "liability", "equity") and closing is None:
-            # رصيد صفري: `trial_balance` لا يُرجع سطرًا لحساب صافي حركته صفر،
-            # وغيابه يعني رصيدًا صفرًا لا «بلا رصيد». بلا هذا السطر يرجع
-            # الأساس للحركة فيظهر تجاوز وهمي على رصيد صفر.
-            closing = Decimal("0.00")
+        closing = None
+        if kind in ("asset", "liability", "equity"):
+            closing = _to_cents(
+                sum(
+                    (closing_balances[code_of[pk]] for pk in subtree if code_of.get(pk) in closing_balances),
+                    Decimal("0.00"),
+                )
+            )
         built = _build_row(
             code,
             row["account__name_ar"],
@@ -228,28 +264,42 @@ def budget_vs_actual(company, fiscal_year, up_to_month=None, branch=None) -> dic
             True,
             closing_balance=closing,
         )
-        built["unbranched"] = str(_unbranched_of(code, row["account__kind"]))
+        built["unbranched"] = str(_to_cents(sum((_unbranched_of(pk) for pk in subtree), Decimal("0.00"))))
+        if len(subtree) > 1:
+            # سطر على حساب أب: المخطط سقف شجرته والفعلي مجموعها — يُعلَن
+            # حتى لا يُقرأ الرقم على أنه حركة الحساب نفسه.
+            built["includes_children"] = True
+            built["aggregated_accounts"] = len(subtree) - 1
+        if any(row["account_id"] in other and other != subtree for other in subtrees.values()):
+            # سطر فرعي يغطيه سطر أب له موازنة: يبقى معروضًا بسطره وسقفه،
+            # ولا يدخل الإجماليات (الأب يحمله).
+            built["nested"] = True
         rows.append(built)
 
     # حسابات مصروف/إيراد لها حركة فعلية بلا سطر موازنة: تظهر بمخطط صفر
     # (has_budget = False) حتى لا يخفّض إجمالي الفعلي نفقات أو إيرادات
     # حقيقية. حسابات الميزانية (أصل/خصم/حقوق ملكية) لا تُدخَل بلا موازنة:
     # حركتها مركز مالي لا أداء، وحضورها بلا سطر موازنة ضجيج لا تقرير.
-    for code in sorted(movement_rows):
-        if code in budgeted_codes:
+    for account_id in sorted(movement_rows, key=lambda pk: movement_rows[pk]["account__code"]):
+        if account_id in covered_ids:
             continue
-        row = movement_rows[code]
+        row = movement_rows[account_id]
         if row["account__kind"] not in ("expense", "revenue"):
             continue
         actual = _natural_net(row["account__kind"], row["debit"], row["credit"])
         if actual == 0:
             continue
-        built = _build_row(code, row["account__name_ar"], row["account__kind"], Decimal("0.00"), actual, False)
-        built["unbranched"] = str(_unbranched_of(code, row["account__kind"]))
+        built = _build_row(
+            row["account__code"], row["account__name_ar"], row["account__kind"], Decimal("0.00"), actual, False
+        )
+        built["unbranched"] = str(_unbranched_of(account_id))
         rows.append(built)
 
     rows.sort(key=lambda r: r["account_code"])
     for row in rows:
+        if row.get("nested"):
+            # مبلغه محسوب داخل سطر أب — إضافته هنا عدٌّ مزدوج.
+            continue
         bucket = totals[row["section"]]
         bucket["budgeted"] += Decimal(row["budgeted"])
         bucket["actual"] += Decimal(row["actual"])

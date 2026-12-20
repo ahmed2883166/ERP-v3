@@ -145,6 +145,7 @@ class ChequeSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeriali
             "related_invoice_id",
             "related_invoice_number",
             "allocations",
+            "allocation_mode",
             "invoice_link_mismatch",
             "replaces",
             "replaces_number",
@@ -190,6 +191,7 @@ class ChequeSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeriali
             "clearance_receipt_id",
             "clearance_payment_id",
             "invoice_link_mismatch",
+            "allocation_mode",
             "allocations",
             "cleared_at",
             "deposit_date",
@@ -230,6 +232,12 @@ class ChequeReverseClearanceSerializer(CompanyScopedRelatedFieldsMixin, serializ
 
 
 class ChequeCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    # بند ٢٢٧: إعلان رصيد العميل بدل الفواتير. الافتراضي `None` حتى
+    # يُحسم من الحمولة نفسها: بلا `allocations` الشيك يُخصَّص على رصيد
+    # العميل تلقائيًا (توافق مع الواجهة القائمة التي لا ترسل الحقل)، ومع
+    # خطة فواتير يبقى False فلا خصم مزدوج.
+    allocate_to_balance = serializers.BooleanField(required=False, allow_null=True, default=None)
+
     """تسجيل شيك: الحمولة تُفحص كمسلسل قبل الخدمة.
 
     كان الـView يقرأ `request.data` مباشرة: مبلغ نصي أو سالب يصل إلى الخدمة،
@@ -279,6 +287,11 @@ class ChequeCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serial
         account = attrs.get("treasury_account")
         if account is not None and account.kind != TreasuryAccount.Kind.BANK:
             raise serializers.ValidationError({"treasury_account": "حساب البنك يجب أن يكون من نوع بنك."})
+        # بند ٢٢٧: التصنيف الافتراضي من الحمولة نفسها — بلا خطة فواتير
+        # يُخصَّص الشيك على رصيد العميل (توافق مع واجهة لا ترسل الحقل)،
+        # ومع خطة فواتير يبقى False فلا خصم مزدوج.
+        if attrs.get("allocate_to_balance") is None:
+            attrs["allocate_to_balance"] = not attrs.get("allocations")
         return attrs
 
 

@@ -160,7 +160,7 @@ def post_clearance(cheque, *, user=None, treasury_account, clear_date, confirm_n
 
 
 @transaction.atomic
-def post_receipt(cheque, *, user=None, branch=None):
+def post_receipt(cheque, *, user=None, branch=None, force=False):
     """بند ٣٢: الشيك الوارد المؤجل — قيد واحد مباشر عند الاستلام.
 
     مدين أوراق قبض / دائن العميل (1100) — **بلا أي سطر على البنك**:
@@ -170,7 +170,11 @@ def post_receipt(cheque, *, user=None, branch=None):
     """
     if cheque.post_dated_receipt_entry_id:
         return None
-    if not enabled(cheque.company) or not is_post_dated_received(cheque):
+    if not enabled(cheque.company):
+        return None
+    # force: إعادة ترحيل قيد الاستلام لشيك مؤجل سبق استلامه ثم ارتد بعد
+    # التحصيل — تاريخ استحقاقه قد يكون مضى، وهو ما زال ورقة مؤجلة.
+    if not force and not is_post_dated_received(cheque):
         return None
     notes = linked_account(cheque.company, "notes_receivable_account")
     entry = post_journal(
@@ -192,6 +196,31 @@ def post_receipt(cheque, *, user=None, branch=None):
 
 
 @transaction.atomic
+def ensure_receipt_entry(cheque, *, user=None, branch=None):
+    """يضمن أن الشيك المؤجل له قيد استلام قائم — يعيده لو انعكس.
+
+    ارتداد شيك مؤجل بعد تحصيله يمحو أثر استلامه (undo_issue)، فإعادة
+    تحصيله كانت تُحوّله إلى إيصال عميل عادي: الأرقام تتفق لكن الشيك يفقد
+    رابطه بقيد استلامه ويخرج من تقارير الشيك المؤجل. هنا يُرحّل الاستلام
+    من جديد قبل التحصيل، فيبقى الشيك مؤجلًا في السجل والحركة معًا.
+    """
+    if cheque.kind != Cheque.Kind.RECEIVED or not enabled(cheque.company):
+        return None
+    # بلا رابط استلام سابق لا شيء يُعاد: الشيك العادي (غير المؤجل) مساره
+    # إيصال عميل عند التحصيل، ولا يُرحَّل له قيد استلام إطلاقًا.
+    if not cheque.post_dated_receipt_entry_id:
+        return None
+    from accounting.models import JournalEntry
+
+    entry = JournalEntry.objects.filter(pk=cheque.post_dated_receipt_entry_id).first()
+    if entry is not None and entry.status != JournalEntry.Status.REVERSED:
+        return entry
+    # القيد معكوس: يُفكّ الربط ليُرحَّل استلام جديد صحيح.
+    cheque.post_dated_receipt_entry = None
+    cheque.save(update_fields=["post_dated_receipt_entry"])
+    return post_receipt(cheque, user=user, branch=branch, force=True)
+
+
 def post_receipt_clearance(cheque, *, user=None, treasury_account, clear_date, confirm_negative_treasury=None, branch=None):
     """تحصيل الشيك الوارد المؤجل: مدين البنك / دائن أوراق قبض."""
     if cheque.post_dated_receipt_entry_id is None:
@@ -252,9 +281,8 @@ def undo_issue(cheque, *, user=None):
         if receipt_entry.status != JournalEntry.Status.REVERSED:
             reverse_journal(receipt_entry, created_by=user)
     cheque.post_dated_issue_payment_id = None
-    cheque.post_dated_receipt_entry = None
+    # قيد الاستلام يبقى مربوطًا (معكوسًا) حتى تعرف إعادة التحصيل أنه شيك
+    # مؤجل سبق استلامه — محوه كان يُحوّل الشيك إلى إيصال عميل عادي.
     cheque.post_dated_interim_entry = None
-    cheque.save(
-        update_fields=["post_dated_issue_payment_id", "post_dated_receipt_entry", "post_dated_interim_entry"]
-    )
+    cheque.save(update_fields=["post_dated_issue_payment_id", "post_dated_interim_entry"])
     return reversal

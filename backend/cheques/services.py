@@ -346,6 +346,7 @@ def create_cheque(
     created_by=None,
     replaces=None,
     allocations=None,
+    allocate_to_balance=False,
 ):
     """تسجيل شيك جديد — بلا أي قيد محاسبي (وعد فقط).
 
@@ -356,6 +357,12 @@ def create_cheque(
     كسطور خطة (ChequeAllocation) ولا ترحّل شيئًا؛ تُنفَّذ تخصيصات فعلية
     عند التحصيل/الصرف. مجموعها لا يتجاوز مبلغ الشيك، والباقي يبقى على
     الحساب عند التحصيل بدل توزيع FIFO صامت.
+
+    بند ٢٢٧: الشيك الوارد لا يُسجَّل بلا تصنيف — إمّا `allocations`
+    (فواتير محددة) أو `allocate_to_balance=True` (رصيد العميل معلنًا).
+    بلا الاثنين يُرفض برسالة تسمّي الخيارين: شيك وارد بلا تصنيف يترك
+    1100 دائنًا بلا فاتورة تحمله، فتختلف الأعمار عن الدفتر بلا أن يظهر
+    سبب. الاستدعاء الداخلي الذي يريد رصيد العميل يمرّر العلم صراحةً.
     """
     amount = _money(amount, label="مبلغ الشيك")
     if amount <= 0:
@@ -394,6 +401,17 @@ def create_cheque(
     else:
         raise ValueError("نوع الشيك غير صحيح.")
     plan = _plan_rows(allocations)
+    # بند ٢٢٧: لا سكوت على شيك وارد بلا تصنيف.
+    if kind == Cheque.Kind.RECEIVED and not plan and not allocate_to_balance:
+        raise ValueError(
+            "الشيك الوارد لازم يتخصص: حدّد فواتير التوزيع (allocations)، "
+            "أو أعلن تخصيصه لرصيد العميل (allocate_to_balance) — لا يُسجَّل شيك وارد بلا تصنيف."
+        )
+    allocation_mode = ""
+    if plan:
+        allocation_mode = Cheque.AllocationMode.INVOICES
+    elif kind == Cheque.Kind.RECEIVED:
+        allocation_mode = Cheque.AllocationMode.BALANCE
     if plan:
         _validate_plan_rows(
             company=company,
@@ -454,6 +472,7 @@ def create_cheque(
                 branch=branch,
                 created_by=created_by,
                 replaces=replaces,
+                allocation_mode=allocation_mode,
             )
         _store_plan(cheque, plan, created_by=created_by)
     except IntegrityError as exc:
@@ -711,8 +730,13 @@ def set_cheque_allocations(cheque, allocations, *, user=None, active_branch=None
     _store_plan(cheque, plan, created_by=user)
     cheque.related_invoice_id = related_invoice_id
     cheque.invoice_link_mismatch = None
+    # بند ٢٢٧: التصنيف يتبع آخر إعلان — خطة فواتير أم رصيد عميل معلن.
+    if plan:
+        cheque.allocation_mode = Cheque.AllocationMode.INVOICES
+    else:
+        cheque.allocation_mode = Cheque.AllocationMode.BALANCE
     # related_invoice_number لا يُكتب: يبقى نصًا تاريخيًا لشيكات ما قبل التوزيع.
-    cheque.save(update_fields=["related_invoice_id", "invoice_link_mismatch"])
+    cheque.save(update_fields=["related_invoice_id", "invoice_link_mismatch", "allocation_mode"])
     log_action(
         user=user,
         company=cheque.company,
@@ -882,6 +906,9 @@ def clear_cheque(
         # بند ٣٢: الشيك الوارد المؤجل سُدّدت ذمته عند الاستلام، فتحصيله
         # يقفل «أوراق قبض» وحده: مدين البنك / دائن أوراق قبض — لا إيصال
         # عميل ثانٍ يُدين 1100 مرتين.
+        # إعادة تحصيل شيك مؤجل ارتد: قيد استلامه معكوس — يُرحَّل من جديد
+        # قبل التحصيل فيبقى الشيك مؤجلًا بدل أن يصير إيصال عميل عادي.
+        post_dated.ensure_receipt_entry(cheque, user=user, branch=branch)
         receipt_interim = post_dated.post_receipt_clearance(
             cheque,
             user=user,
@@ -1449,6 +1476,9 @@ def revert_cheque_action(cheque, *, user=None, active_branch=None, reason="", ac
     if previous == Cheque.Status.BOUNCED:
         cheque.bounce_reason = ""
         cheque.bounced_at = None
+        # بند ٤٣: تاريخ الارتداد التجاري يُمسح معه — كان يبقى فيظل الشيك
+        # «مرتدًا بتاريخ» في الأعمار والتقارير بعد إلغاء الارتداد.
+        cheque.bounced_date = None
     if previous == Cheque.Status.UNDER_COLLECTION:
         cheque.deposit_date = None
     cheque.action_date = action_date
@@ -1458,10 +1488,18 @@ def revert_cheque_action(cheque, *, user=None, active_branch=None, reason="", ac
             "cancel_reason",
             "bounce_reason",
             "bounced_at",
+            "bounced_date",
             "deposit_date",
             "action_date",
         ]
     )
+    # بند ٤٣: عكس إلغاء شيك صادر مؤجل كان يرجّعه «بانتظار» بلا قيد إصدار،
+    # لأن الإلغاء محا أثر الإصدار (undo_issue) ولا شيء يعيده — فيبقى الشيك
+    # بلا أثر محاسبي وهو قائم من جديد. يُرحَّل الإصدار من جديد هنا.
+    if previous == Cheque.Status.CANCELLED:
+        from . import post_dated as post_dated_module
+
+        post_dated_module.post_issue(cheque, user=user)
     log_action(
         user=user,
         company=cheque.company,
@@ -1574,6 +1612,12 @@ def cheque_aging(company, *, as_of_date=None, branch=None, kind=None, base_query
     rows = (base_queryset if base_queryset is not None else Cheque.objects.filter(company=company)).select_related(
         "journal_entry", "reversal_entry"
     )
+    # بند ٢٢٦: الأصل المستبدَل ورقة أُغلقت بالبديل — بقاؤه مع بديله يضاعف
+    # الإجمالي (60,000 لدين 30,000). يُستبعد الأصل ويبقى البديل وحده.
+    replaced_ids = Cheque.objects.filter(company=company, replaces_id__isnull=False).values_list(
+        "replaces_id", flat=True
+    )
+    rows = rows.exclude(pk__in=replaced_ids)
     if branch is not None:
         rows = rows.filter(branch=branch)
     if kind:
@@ -1647,7 +1691,12 @@ def charge_bounce_fee(
     # أصلًا فلا رسوم ارتداد عليه — وكان مقبولًا فرُسمت رسوم على إلغاء.
     if cheque.status != Cheque.Status.BOUNCED:
         raise ValueError(f"رسوم الارتداد تُسجَّل على شيك مرتد — حالة الشيك {cheque.get_status_display()}.")
-    # TRE-6: رسوم مكررة على نفس الارتداد: رسوم واحدة لكل شيك/تاريخ إجراء.
+    # TRE-6 + بند ٣٣: رسوم واحدة لكل ارتداد. المقارنة بتاريخ **الارتداد**
+    # لا بتاريخ حركة الرسوم: ارتداد واحد برسوم مسجَّلة في اليوم التالي كان
+    # يمرّ لأن التاريخين مختلفان، فيُخصم المصروف مرتين على نفس الورقة.
+    # ارتداد جديد فعليًا يحدّث `bounced_date` فيصبح تاريخه بعد الرسوم
+    # السابقة، فيُقبل بحرية.
+    bounce_day = cheque.bounced_date or cheque.action_date
     duplicate = TreasuryTransaction.objects.filter(
         company=cheque.company,
         journal_entry__source_type="cheque_bounce_fee",
@@ -1655,18 +1704,24 @@ def charge_bounce_fee(
         journal_entry__status=JournalEntry.Status.POSTED,
     )
     for txn in duplicate.select_related("journal_entry"):
-        if cheque.action_date is None or txn.transaction_date == cheque.action_date:
+        if bounce_day is None or txn.transaction_date >= bounce_day:
             if not confirm_duplicate_bounce:
                 raise ValueError(
                     f"رسوم ارتداد مسجَّلة بالفعل لهذا الشيك في الحركة {txn.pk} — لا تُسجَّل الرسوم مرتين على نفس "
-                    "الارتداد. لو ده ارتداد جديد فعلًا في نفس اليوم، أعد الإرسال بتأكيد صريح "
+                    "الارتداد. لو ده ارتداد جديد فعلًا على نفس الورقة، أعد الإرسال بتأكيد صريح "
                     "(confirm_duplicate_bounce) وسبب مكتوب."
                 )
             if not (duplicate_bounce_reason or "").strip():
-                raise ValueError("سبب تسجيل رسوم ارتداد ثانية في نفس اليوم مطلوب — التكرار بلا سبب لا يُقبل.")
+                raise ValueError("سبب تسجيل رسوم ارتداد ثانية مطلوب — التكرار بلا سبب لا يُقبل.")
     fee = _money(amount, label="رسوم الارتداد")
     if fee <= 0:
         raise ValueError("رسوم الارتداد يجب أن تكون أكبر من صفر.")
+    # بند ٣٣: الرسوم لا تتجاوز قيمة الشيك — رسوم 30,000 على شيك 10,000
+    # مصروف لا يبرره البنك.
+    if cheque.amount is not None and fee > cheque.amount:
+        raise ValueError(
+            f"رسوم الارتداد ({fee}) أكبر من مبلغ الشيك ({cheque.amount}) — راجع قيمة الرسوم."
+        )
     if expense_account is None:
         # الافتراضي: حساب البنوك والعمولات المستقل (6010) — قابل للتغيير
         # بباراميتر لكل عملية.
@@ -1768,10 +1823,20 @@ def replace_cheque(
         branch=cheque.branch,
         created_by=user,
         # البديل ورقة أخرى للالتزام نفسه: توزيعه على الفواتير يُنسخ.
+        # بند ٢٨: البديل ورقة أخرى للالتزام نفسه، فقيمة التخصيص الأجنبية
+        # (amount_fc) تُنسخ معه — بلاها يضيع مبلغ العملة الأجنبية ويُعاد
+        # حساب السداد بالعملة المحلية وحدها.
         allocations=[
-            {"invoice": row.invoice_id, "amount": row.amount} for row in cheque.allocations.all().order_by("id")
+            {"invoice": row.invoice_id, "amount": row.amount, "amount_fc": row.amount_fc}
+            for row in cheque.allocations.all().order_by("id")
         ]
         or None,
+        # بند ٢٢٧: البديل يرث تصنيف الأصل — شيك وارد بلا خطة يبقى «رصيد
+        # عميل» صريحًا، وإلا رُفض الاستبدال برسالة «لازم يتخصص».
+        allocate_to_balance=(
+            cheque.kind == Cheque.Kind.RECEIVED
+            and cheque.allocation_mode != Cheque.AllocationMode.INVOICES
+        ),
     )
     stamp = f"استُبدل بالشيك رقم {replacement.cheque_number}"
     old_notes = (cheque.notes or "").strip()

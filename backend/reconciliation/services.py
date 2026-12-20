@@ -59,6 +59,37 @@ def _signed_amount(row):
     return (row["debit"] or ZERO) - (row["credit"] or ZERO)
 
 
+def _post_dated_interim_entry_ids(company, treasury_account):
+    """قيدا إصدار الشيك المؤجل على هذا الحساب (بند ٤٢).
+
+    الإصدار المؤجل يرحّل حركتين متعاكستين على البنك نفسه: قيد وسيط
+    (مدين البنك / دائن 2105) ودفعة مورّد (مدين 2000 / دائن البنك).
+    صافيهما صفر، لكن كلًّا منهما بند دفتري على الحساب: يظهران بندين
+    معلّقين ±المبلغ فتستحيل المطابقة. حركة البنك الحقيقية هي قيد
+    التحصيل (2105/البنك) وحده.
+    """
+    from cheques.models import Cheque
+    from purchasing.models import SupplierPayment
+
+    rows = list(
+        Cheque.objects.filter(
+            company=company,
+            treasury_account=treasury_account,
+            post_dated_issue_payment_id__isnull=False,
+        ).values_list("post_dated_issue_payment_id", "post_dated_interim_entry_id")
+    )
+    ids = {interim_id for _payment_id, interim_id in rows if interim_id}
+    payment_ids = [payment_id for payment_id, _interim_id in rows if payment_id]
+    if payment_ids:
+        ids |= set(
+            SupplierPayment.objects.filter(
+                pk__in=payment_ids,
+                treasury_transaction__journal_entry__isnull=False,
+            ).values_list("treasury_transaction__journal_entry_id", flat=True)
+        )
+    return ids
+
+
 def _sibling_entry_ids(company, treasury_account):
     """قيود خزائن أخرى تشترك مع هذا الحساب في حساب الدليل نفسه.
 
@@ -137,6 +168,17 @@ def _fx_docs(treasury_account, date_from=None, date_to=None, *, as_of=None):
     if date_to is not None:
         qs = qs.filter(transaction_date__lte=date_to)
     docs = list(qs.order_by("transaction_date", "pk"))
+    # بند ٤٢: زوج الإصدار المؤجل حركة داخلية صافية صفر على البنك، فلا يدخل
+    # بنود المطابقة — لا في الفترة ولا فيما قبلها (نفس استبعاد book_items).
+    interim_ids = _post_dated_interim_entry_ids(treasury_account.company, treasury_account)
+    if interim_ids:
+        docs = [
+            doc
+            for doc in docs
+            if not (
+                doc.treasury_transaction_id and doc.treasury_transaction.journal_entry_id in interim_ids
+            )
+        ]
     if as_of is not None and docs:
         flips = journal_reversal_flips(
             [doc.treasury_transaction.journal_entry_id for doc in docs if doc.treasury_transaction_id]
@@ -488,6 +530,11 @@ def _pre_period_outstanding(company, treasury_account, period_start, gap_end=Non
         )
         .exclude(entry__source_type="treasury_opening")
     )
+    # بند ٤٢: نفس استبعاد book_items — أول مطابقة للحساب (أو شهر بعد فجوة)
+    # تمرّ من هنا، فبلا الاستبعاد يرجع الزوج بندين معلّقين ±المبلغ.
+    interim_ids = _post_dated_interim_entry_ids(company, treasury_account)
+    if interim_ids:
+        lines = lines.exclude(entry_id__in=interim_ids)
     sibling_ids = _sibling_entry_ids(company, treasury_account)
     if sibling_ids:
         lines = lines.exclude(entry_id__in=sibling_ids)
@@ -595,6 +642,11 @@ def book_items(company, treasury_account, start, end):
     # أول مطابقة كان يظهر «إيداعًا بالطريق» لا يقابله سطر كشف أبدًا فيستحيل
     # إكمال المطابقة.
     lines = lines.exclude(entry__source_type="treasury_opening")
+    # بند ٤٢: زوج الإصدار المؤجل حركة داخلية صافية صفر على البنك —
+    # يُستبعد من بنود المطابقة، ويبقى قيد التحصيل هو حركة البنك.
+    interim_ids = _post_dated_interim_entry_ids(company, treasury_account)
+    if interim_ids:
+        lines = lines.exclude(entry_id__in=interim_ids)
     sibling_ids = _sibling_entry_ids(company, treasury_account)
     if sibling_ids:
         lines = lines.exclude(entry_id__in=sibling_ids)

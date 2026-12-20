@@ -87,6 +87,7 @@ class ReverseClearanceTests(TestCase):
         return create_cheque(
             company=self.company,
             kind=Cheque.Kind.RECEIVED,
+            allocate_to_balance=True,
             cheque_number=number,
             bank_name="بنك مصر",
             amount=Decimal("300"),
@@ -118,12 +119,13 @@ class ReverseClearanceTests(TestCase):
         self.assertEqual(self._gl("1100"), Decimal("0.00"))
         self.assertEqual(self._gl("1120"), Decimal("0.00"))
         # بند ٣٢: التحصيل يقفل ورقة القبض، والتسوية على خطة الشيك — فالأعمار
-        # صفر ولا يتحرك المستحق الفاتوري.
+        # صفر، والمستحق الفاتوري صفر كذلك لأن ذمة العميل سُدّت عند الاستلام
+        # (1100 دائن بقيمة الشيك) — المصدر واحد للأعمار والمستحق.
         self.assertEqual(
             Decimal(str(ar_aging(self.company, self.today)["net_total"])).quantize(Decimal("0.01")),
             Decimal("0.00"),
         )
-        self.assertEqual(customer_outstanding(self.company, self.customer), Decimal("300.00"))
+        self.assertEqual(customer_outstanding(self.company, self.customer), Decimal("0.00"))
 
         reverse_cheque_clearance(cheque, user=self.user, reason="خطأ في تحصيل شيك آخر", active_branch=self.branch)
 
@@ -139,7 +141,9 @@ class ReverseClearanceTests(TestCase):
         self.assertEqual(self._gl("1010"), Decimal("0.00"))
         self.assertEqual(self._gl("1100"), Decimal("0.00"))
         self.assertEqual(self._gl("1120"), Decimal("300.00"))
-        self.assertEqual(customer_outstanding(self.company, self.customer), Decimal("300.00"))
+        # ورقة القبض قائمة وذمة العميل مقفولة على 1100 ⇒ المستحق صفر،
+        # مطابقًا للأعمار والدليل (بند ٣٢: مصدر واحد).
+        self.assertEqual(customer_outstanding(self.company, self.customer), Decimal("0.00"))
         # التسوية على خطة الشيك باقية (الاستلام لم يُعكس)، فالأعمار صفر
         # ومطابقة لـ1100 — بند ٣٢.
         self.assertEqual(

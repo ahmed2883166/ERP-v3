@@ -92,6 +92,7 @@ class ChequeTests(TestCase):
         return create_cheque(
             company=self.company,
             kind=Cheque.Kind.RECEIVED,
+            allocate_to_balance=True,
             cheque_number=number,
             bank_name="بنك مصر",
             amount=Decimal(amount),
@@ -137,9 +138,8 @@ class ChequeTests(TestCase):
         self.assertEqual(customer_line.credit, Decimal("1000"))
         self.assertEqual([l for l in lines if l.account.code == "1010"], [])
         # ذمة العميل سُدّت عند الاستلام لا عند التحصيل — والأثر يظهر في
-        # رصيد 1100 وفي الأعمار؛ بند ٣٢ يترك التوزيع على خطة الشيك، فلا
-        # يغيّر `customer_outstanding` (المبني على الأرصدة الافتتاحية
-        # والفواتير) عند الاستلام.
+        # رصيد 1100 وفي الأعمار وفي `customer_outstanding` معًا (مصدر واحد):
+        # افتتاحي 5,000 ناقص شيك 1,000 = 4,000.
         from accounting.services import effective_journal_lines
         from retail.services import customer_outstanding
 
@@ -148,13 +148,14 @@ class ChequeTests(TestCase):
             for l in effective_journal_lines(self.company).filter(account=get_account(self.company, "1100"))
         )
         self.assertEqual(ar_net, Decimal("-1000"))
-        self.assertEqual(customer_outstanding(self.company, self.customer), Decimal("5000"))
+        self.assertEqual(customer_outstanding(self.company, self.customer), Decimal("4000"))
 
     def test_create_validates_kind_partner_and_dates(self):
         with self.assertRaisesMessage(ValueError, "يحتاج عميلًا"):
             create_cheque(
                 company=self.company,
                 kind=Cheque.Kind.RECEIVED,
+                allocate_to_balance=True,
                 cheque_number="X1",
                 bank_name="بنك",
                 amount=Decimal("100"),
@@ -166,6 +167,7 @@ class ChequeTests(TestCase):
             create_cheque(
                 company=self.company,
                 kind=Cheque.Kind.RECEIVED,
+                allocate_to_balance=True,
                 cheque_number="X2",
                 bank_name="بنك",
                 amount=Decimal("100"),
@@ -205,9 +207,9 @@ class ChequeTests(TestCase):
             for l in effective_journal_lines(self.company).filter(account=get_account(self.company, "1100"))
         )
         self.assertEqual(ar_net, Decimal("-1000"))
-        # بند ٣٢: التسوية تعيش على خطة الشيك (والأعمار)، فلا يتحرك
-        # `customer_outstanding` المبني على الأرصدة الافتتاحية والفواتير.
-        self.assertEqual(customer_outstanding(self.company, self.customer), Decimal("5000"))
+        # بند ٣٢: التسوية تعيش على خطة الشيك، والمستحق يتحرك مع 1100
+        # (مصدر واحد) — 4,000 بعد شيك 1,000 على افتتاحي 5,000.
+        self.assertEqual(customer_outstanding(self.company, self.customer), Decimal("4000"))
         self.bank.refresh_from_db()
         self.assertEqual(self.bank.current_balance, bank_before + Decimal("1000"))
         self.assertIsNone(cheque.clearance_receipt_id)  # بند ٣٢: قيد خزينة مباشر بلا إيصال عميل
@@ -377,6 +379,8 @@ class ChequeTests(TestCase):
                 "due_date": str(self.today + datetime.timedelta(days=10)),
                 "customer": self.customer.pk,
                 "treasury_account": self.bank.pk,
+                # بند ٢٢٧: الشيك الوارد يُعلن تصنيفه — هنا رصيد العميل.
+                "allocate_to_balance": True,
             },
             format="json",
         )
@@ -428,6 +432,7 @@ class ChequeClearanceConcurrencyTests(TransactionTestCase):
         self.cheque = create_cheque(
             company=self.company,
             kind=Cheque.Kind.RECEIVED,
+            allocate_to_balance=True,
             cheque_number="CH-CONC-1",
             bank_name="بنك مصر",
             amount=Decimal("1000"),

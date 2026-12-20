@@ -5,6 +5,7 @@ from decimal import Decimal
 
 from django.db.models import Sum
 from django.test import TestCase, override_settings
+from rest_framework.test import APIClient
 
 from accounting.models import JournalLine
 from accounting.services import EFFECTIVE_STATUSES, accounting_settings, get_account
@@ -95,6 +96,7 @@ class PostDatedReceivedTests(TestCase):
         return create_cheque(
             company=self.company,
             kind=Cheque.Kind.RECEIVED,
+            allocate_to_balance=True,
             cheque_number=number,
             bank_name="بنك مصر",
             amount=Decimal("10000"),
@@ -221,3 +223,54 @@ class PostDatedReceivedTests(TestCase):
         with self.assertRaises(ValueError) as ctx:
             self._received("CH-B32-N")
         self.assertIn("أوراق قبض", str(ctx.exception))
+
+class PostDatedReceivedApiGuardTests(TestCase):
+    """بند ٣٢: غياب ربط «أوراق قبض» يرفض الطلب برسالة عربية — لا 500 ولا شيك."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.user = make_company()
+        cls.today = datetime.date.today()
+        create_fiscal_year(cls.company, cls.today.year)
+        cls.branch = cls.company.branches.filter(is_main=True).first()
+        cls.bank = TreasuryAccount.objects.create(
+            company=cls.company,
+            branch=cls.branch,
+            name="بنك ٣٢ API",
+            kind=TreasuryAccount.Kind.BANK,
+            account=get_account(cls.company, "1010"),
+            opening_balance=Decimal("50000"),
+            current_balance=Decimal("50000"),
+        )
+        cls.customer = create_customer_with_opening(company=cls.company, name="عميل ٣٢ API", opening_balance=0)
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+
+    def test_missing_notes_link_returns_400_and_creates_nothing(self):
+        from accounting.models import JournalEntry
+
+        settings_row = accounting_settings(self.company)
+        settings_row.notes_receivable_account = None
+        settings_row.save(update_fields=["notes_receivable_account"])
+        before_entries = JournalEntry.objects.filter(company=self.company).count()
+        res = self.client.post(
+            "/api/cheques/cheques/",
+            {
+                "kind": "RECEIVED",
+                "cheque_number": "CH-API-NOLINK",
+                "bank_name": "بنك مصر",
+                "amount": "10000",
+                "issue_date": str(self.today),
+                "due_date": str(self.today + datetime.timedelta(days=30)),
+                "customer": self.customer.pk,
+                "treasury_account": self.bank.pk,
+                "allocate_to_balance": True,
+            },
+            format="json",
+        )
+        self.assertEqual(res.status_code, 400, res.content)
+        self.assertIn("أوراق قبض", str(res.data))
+        self.assertFalse(Cheque.objects.filter(company=self.company, cheque_number="CH-API-NOLINK").exists())
+        self.assertEqual(JournalEntry.objects.filter(company=self.company).count(), before_entries)

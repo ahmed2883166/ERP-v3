@@ -100,6 +100,7 @@ class ChequeCycleTests(TestCase):
         cheque = create_cheque(
             company=self.company,
             kind=Cheque.Kind.RECEIVED,
+            allocate_to_balance=True,
             cheque_number="123456",
             bank_name="البنك التجاري",
             amount=Decimal("300"),
@@ -117,9 +118,9 @@ class ChequeCycleTests(TestCase):
         # بند ٣٢: ذمة العميل أُقفلت على أوراق القبض عند الاستلام.
         self.assertEqual(self._gl("1100"), Decimal("0.00"))
         self.assertEqual(self._gl("1120"), Decimal("300.00"))
-        # التسوية تعيش على خطة الشيك: المستحق الفاتوري لا يتحرك، والأعمار
-        # و1100 يتفقان.
-        self.assertEqual(customer_outstanding(self.company, self.customer), Decimal("300.00"))
+        # التسوية تعيش على خطة الشيك، والمستحق يتحرك مع 1100 (مصدر واحد):
+        # فاتورة 300 سُدّدت بشيك 300 ⇒ صفر.
+        self.assertEqual(customer_outstanding(self.company, self.customer), Decimal("0.00"))
         self.assertEqual(self._ar_report(), self._gl("1100"))
 
         # تحصيل بتاريخ الاستحقاق (مستقبلي) مرفوض: لا قيد في فترة لم تحدث.
@@ -152,6 +153,7 @@ class ChequeCycleTests(TestCase):
         cheque = create_cheque(
             company=self.company,
             kind=Cheque.Kind.RECEIVED,
+            allocate_to_balance=True,
             cheque_number="654321",
             bank_name="البنك التجاري",
             amount=Decimal("300"),
@@ -180,6 +182,7 @@ class ChequeCycleTests(TestCase):
         cheque = create_cheque(
             company=self.company,
             kind=Cheque.Kind.RECEIVED,
+            allocate_to_balance=True,
             cheque_number="777",
             bank_name="بنك مصر",
             amount=Decimal("300"),

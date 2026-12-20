@@ -121,7 +121,9 @@ class ChequeBounceReversalTests(TestCase):
             pk__in=[first_receipt_id, latest_receipt_id],
             status=CustomerReceipt.Status.POSTED,
         ).count()
-        self.assertEqual((delta, receivable, effective_receipts), (Decimal("8000"), Decimal("-8000"), 1))
+        # بند ٣٢: الشيك الوارد المؤجل لا يكوّن إيصال عميل عند التحصيل —
+        # مستنده قيد التحصيل وحده، فعدد الإيصالات الفعّالة صفر.
+        self.assertEqual((delta, receivable, effective_receipts), (Decimal("8000"), Decimal("-8000"), 0))
         self.assertIn("تحصيل شيك قديم", error or "")
         cheque.refresh_from_db()
         self.assertEqual(cheque.clearance_receipt_id, latest_receipt_id)

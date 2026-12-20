@@ -106,6 +106,7 @@ class ChequeFixTests(TestCase):
         return create_cheque(
             company=self.company,
             kind=kind,
+            allocate_to_balance=True,
             cheque_number=number,
             bank_name="بنك مصر",
             amount=amount,
@@ -410,6 +411,7 @@ class ChequeNumberRaceTests(TransactionTestCase):
                 cheque = create_cheque(
                     company=self.company,
                     kind=Cheque.Kind.RECEIVED,
+                    allocate_to_balance=True,
                     cheque_number="RACE-1",
                     bank_name="بنك مصر",
                     amount=Decimal("100"),
@@ -461,6 +463,7 @@ class ChequeBounceRestoresTreasuryTests(TestCase):
         cheque = create_cheque(
             company=self.company,
             kind=Cheque.Kind.RECEIVED,
+            allocate_to_balance=True,
             cheque_number="BR-1",
             bank_name="بنك مصر",
             amount=Decimal("1000"),

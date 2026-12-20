@@ -4643,6 +4643,9 @@ def _ratio_components(company, date_from, date_to, branch=None):
     return {
         "closing": closing,
         "opening": opening,
+        # طول الفترة نفسها: نسبة الأيام تُحسب على أيام فترتها، لا على أيام
+        # فترة المقارنة. فبراير ٢٩ يومًا مقابل ٢٨ كان يستخدم ٢٩ للاتنين.
+        "days": Decimal((date_to - date_from).days + 1),
         "average": {key: _average(key) for key in AVERAGED_COMPONENT_KEYS},
         "averaging_used": averaging_used,
         "revenue": Decimal(isd["revenue"]),
@@ -4693,13 +4696,13 @@ def financial_ratios(company, date_from, date_to, compare_year, branch=None):
     cur = _ratio_components(company, date_from, date_to, branch=branch)
     pri = _ratio_components(company, prior_from, prior_to, branch=branch)
 
-    def _days_ratio(balance, base):
+    def _days_ratio(balance, base, period_days):
         # رصيد سالب (ذمم/مخزون/موردون) لا يُترجم إلى «أيام» سالبة تُعرض
         # كأنها طبيعية؛ والمقام غير الموجب يعالجه `_div`.
         if balance < ZERO:
             return None
         value = _div(balance, base)
-        return None if value is None else value * days
+        return None if value is None else value * period_days
 
     def _purchases(components):
         """المشتريات = تكلفة البضاعة المباعة + مخزون آخر الفترة − مخزون
@@ -4786,7 +4789,7 @@ def financial_ratios(company, date_from, date_to, compare_year, branch=None):
             "أيام التحصيل",
             "كفاءة",
             "(متوسط الذمم التجارية ÷ الإيرادات) × أيام الفترة — الذمم = عملاء 1100 وأوراق قبض 1120 وذمم غير مفوترة 1230 ومحجوز ضمان 1310، بلا ضريبة خصم منبع 1140؛ المتوسط = (أول الفترة + آخر الفترة) ÷ 2",
-            lambda c: _days_ratio(c["average"]["receivables"], c["revenue"]),
+            lambda c: _days_ratio(c["average"]["receivables"], c["revenue"], c["days"]),
             True,
         ),
         (
@@ -4794,7 +4797,7 @@ def financial_ratios(company, date_from, date_to, compare_year, branch=None):
             "أيام المخزون",
             "كفاءة",
             "(متوسط المخزون ÷ تكلفة البضاعة المباعة) × أيام الفترة — المتوسط = (أول الفترة + آخر الفترة) ÷ 2",
-            lambda c: _days_ratio(c["average"]["inventory"], c["cogs"]),
+            lambda c: _days_ratio(c["average"]["inventory"], c["cogs"], c["days"]),
             True,
         ),
         (
@@ -4802,7 +4805,7 @@ def financial_ratios(company, date_from, date_to, compare_year, branch=None):
             "أيام السداد للموردين",
             "كفاءة",
             "(متوسط الموردين التجاريين ÷ المشتريات) × أيام الفترة — الموردون = 2000 و2020 و2300 بلا التزام شراء أصل، والمشتريات = تكلفة البضاعة المباعة + مخزون آخر الفترة − مخزون أولها",
-            lambda c: _days_ratio(c["average"]["payables"], _purchases(c)),
+            lambda c: _days_ratio(c["average"]["payables"], _purchases(c), c["days"]),
             True,
         ),
     ]

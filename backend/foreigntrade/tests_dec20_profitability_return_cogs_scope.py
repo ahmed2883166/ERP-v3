@@ -160,10 +160,11 @@ class ProfitabilityBranchScopeTests(TradeBase):
     def test_branch_restricted_user_sees_only_own_branch_shipments(self):
         response = self._client().get("/api/foreigntrade/profitability/")
         self.assertEqual(response.status_code, 200, response.content[:400])
-        rows = response.json()
+        rows = response.json()["rows"]
         self.assertEqual([row["shipment"] for row in rows], [self.own_shipment.pk])
 
     def test_branch_restricted_user_cannot_request_other_branch_shipment(self):
         response = self._client().get(f"/api/foreigntrade/profitability/?shipment={self.other_shipment.pk}")
         self.assertEqual(response.status_code, 200, response.content[:400])
-        self.assertEqual(response.json(), [])
+        self.assertEqual(response.json()["rows"], [])
+        self.assertEqual(response.json()["included_count"], 0)

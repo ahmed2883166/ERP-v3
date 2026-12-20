@@ -879,6 +879,15 @@ def shipment_profitability(shipment: Shipment) -> dict:
         ),
         Decimal("0"),
     )
+    # بند ٢٣٦: بنود التكلفة (شحن/تأمين/رسوم جمركية/ميناء/نقل داخلي/أخرى) لها
+    # تصنيف على المستند، لكن التقرير كان يعرض مجموعها رقمًا واحدًا
+    # (``costs_total``) بلا تفصيل — فلا يُقرأ من أين جاءت الزيادة ولا تُقارن
+    # شحنة بأخرى. التفصيل هنا **بنود التكلفة وحدها** ومجموعه يساوي
+    # ``costs_total`` بالقرش؛ الرسم الجمركي المستحق ليس بند تكلفة، له حقله
+    # المستقل ``customs_duty`` ولا يُضمّ إلى التفصيل حتى لا يُحسب مرتين.
+    costs_by_kind = {kind: Decimal("0") for kind in ShipmentCost.Kind.values}
+    for cost in shipment.costs.all():
+        costs_by_kind[cost.kind] = costs_by_kind.get(cost.kind, Decimal("0")) + cost.amount
     declaration = getattr(shipment, "customs_declaration", None)
     return {
         "shipment": shipment.pk,
@@ -886,6 +895,7 @@ def shipment_profitability(shipment: Shipment) -> dict:
         "status": shipment.status,
         "goods_value": str(shipment.goods_value),
         "costs_total": str(shipment.costs_total),
+        "costs_by_kind": {kind: str(money(amount)) for kind, amount in costs_by_kind.items()},
         "customs_duty": str(shipment.customs_duty),
         "landed_total": str(shipment.landed_total),
         "revenue": str(money(revenue)),
@@ -1186,8 +1196,20 @@ def reverse_shipment_receipt(
         return shipment
 
 
-def profitability_report(company, *, shipment_ids=None) -> list:
-    """ربحية كل شحنة (أو شحنات محددة) — صفوف جاهزة للتقرير."""
+def profitability_report(company, *, shipment_ids=None, date_from=None, date_to=None) -> list:
+    """ربحية كل شحنة (أو شحنات محددة) — صفوف جاهزة للتقرير.
+
+    الفترة (بند ٢٣٦): التقرير كان بلا مدة، فكان يعطي ربحية كل شحنات الشركة
+    من أول يوم في رقم واحد — لا يُقرأ منه ربح الشهر ولا يُقارن بفترة سابقة.
+    الفترة تُقصّ على ``shipping_date``، وهو نفس الحقل الذي تُفلتر به قائمة
+    الشحنات (``ShipmentViewSet``)، فلا يختلف نطاق التقرير عن نطاق القائمة.
+    بلا ``date_from``/``date_to`` النتيجة كما كانت بالحرف: كل الشحنات.
+
+    الشحنة بلا تاريخ شحن لا تدخل تقريرًا بفترة — لا تاريخ لها يوضع في مدة،
+    وفلترة ``__gte`` تُسقطها. إسقاطها مقصود ومعلن هنا لا صامت.
+    """
+    if date_from is not None and date_to is not None and date_from > date_to:
+        raise ValueError("فترة التقرير معكوسة: تاريخ البداية بعد تاريخ النهاية.")
     queryset = Shipment.objects.filter(company=company).prefetch_related(
         "lines", "costs", "sales__invoice", "sales__lines"
     )
@@ -1195,6 +1217,10 @@ def profitability_report(company, *, shipment_ids=None) -> list:
     # بفرع بلا شحنات كان يرجع كل شحنات الشركة.
     if shipment_ids is not None:
         queryset = queryset.filter(pk__in=shipment_ids)
+    if date_from is not None:
+        queryset = queryset.filter(shipping_date__gte=date_from)
+    if date_to is not None:
+        queryset = queryset.filter(shipping_date__lte=date_to)
     return [shipment_profitability(shipment) for shipment in queryset.order_by("-id")]
 
 

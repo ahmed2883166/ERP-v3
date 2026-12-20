@@ -17,6 +17,18 @@ MODULE_META = {
         {"key": "leave-policy", "label_ar": "سياسة الإجازات", "path": "/hr/leave-policy", "icon": "calendar"},
         {"key": "attendance", "label_ar": "الحضور", "path": "/hr/attendance", "icon": "clock"},
         {"key": "leave", "label_ar": "الإجازات", "path": "/hr/leave", "icon": "calendar"},
+        {
+            "key": "leave-provision",
+            "label_ar": "مخصص الإجازات",
+            "path": "/hr/leave-provision",
+            "icon": "calendar",
+        },
+        {
+            "key": "eos-provision",
+            "label_ar": "مخصص نهاية الخدمة",
+            "path": "/hr/eos-provision",
+            "icon": "payroll",
+        },
         {"key": "loans", "label_ar": "السلف", "path": "/hr/loans", "icon": "loan"},
         {"key": "payroll", "label_ar": "دورات المرتبات", "path": "/hr/payroll", "icon": "payroll"},
         {

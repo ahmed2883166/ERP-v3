@@ -2520,6 +2520,14 @@ export interface InsurancePreview {
   employer_rate: string;
   employee_share: string;
   employer_share: string;
+  // بند ١١: فرق البدلات المستمرة خارج أجر الاشتراك — يُعرض في الشاشة.
+  wage_warning?: {
+    allowances: string;
+    expected_wage: string;
+    wage_gap: string;
+    monthly_gap: string;
+    is_review_month?: boolean;
+  } | null;
 }
 
 export interface EmployeeComponentBulkRow {

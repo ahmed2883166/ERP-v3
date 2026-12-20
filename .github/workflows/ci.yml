@@ -270,3 +270,11 @@ jobs:
       - name: Build
         working-directory: frontend
         run: npm run build
+      - name: Playwright browser
+        # سيناريو الشاشات: كل شاشة تفتح بلا تمرير أفقي وبلا أرقام مقصوصة.
+        # كروميوم فقط — لا يحتاج قاعدة بيانات، والـAPI معترَض داخل التست.
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+      - name: Screens (Playwright)
+        working-directory: frontend
+        run: npm run test:screens

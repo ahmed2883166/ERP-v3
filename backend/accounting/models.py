@@ -529,6 +529,14 @@ class AccountingSettings(models.Model):
         verbose_name="حساب إيرادات/فروق بنكية",
         related_name="settings_bank_income",
     )
+    notes_receivable_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="أوراق قبض",
+        related_name="+",
+    )
     eos_provision_account = models.ForeignKey(
         ChartOfAccount,
         on_delete=models.PROTECT,

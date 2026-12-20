@@ -621,6 +621,7 @@ ACCOUNT_SETTING_LABELS = {
     "withholding_tax_account": "الخصم من المنبع",
     "eos_provision_account": "مخصص نهاية الخدمة",
     "eos_provision_expense_account": "مصروف مخصص نهاية الخدمة",
+    "notes_receivable_account": "أوراق قبض",
 }
 
 

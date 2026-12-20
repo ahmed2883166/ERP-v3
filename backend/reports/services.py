@@ -1451,6 +1451,66 @@ def _contracting_open_items(company, as_of_date, branch=None):
     return _contracting_open_items_with_credits(company, as_of_date, branch)[0]
 
 
+def _post_dated_received_settlements(company, as_of_date, branch=None):
+    """بند ٣٢: الشيك الوارد المؤجل المستلَم سدادٌ للعميل في الأعمار.
+
+    استلام الشيك يرحّل مدين أوراق قبض / دائن 1100 بقيد مباشر (بلا إيصال
+    عميل، حتى لا يدخل البنك)، فتظل الفاتورة مفتوحة في تقرير الأعمار بينما
+    1100 مسدَّد. هنا يُحسب الشيك سدادًا على فواتير العميل حتى تاريخ
+    التقرير: القيد فعّال حتى تاريخ عكسه (ارتداد/إلغاء) ثم يسقط.
+    """
+    from accounting.services import entry_active_as_of, journal_reversal_flips
+    from cheques.models import Cheque
+
+    cheques = list(
+        Cheque.objects.filter(
+            company=company,
+            kind=Cheque.Kind.RECEIVED,
+            post_dated_receipt_entry_id__isnull=False,
+            issue_date__lte=as_of_date,
+            **({"branch": branch} if branch is not None else {}),
+        ).select_related("post_dated_receipt_entry")
+        .prefetch_related("allocations")
+    )
+    if not cheques:
+        return []
+    flips = journal_reversal_flips([c.post_dated_receipt_entry_id for c in cheques])
+    rows = []
+    for cheque in cheques:
+        entry = cheque.post_dated_receipt_entry
+        if not entry_active_as_of(
+            cheque.post_dated_receipt_entry_id,
+            flips,
+            as_of_date,
+            entry_status=entry.status if entry is not None else None,
+        ):
+            continue
+        # خطة الشيك (ما عدّله المستخدم في شاشة التحصيل) تُحترم فاتورةً
+        # فاتورة؛ والباقي غير الموزَّع يُوزَّع FIFO كأي تحصيل.
+        plan = list(cheque.allocations.all().order_by("id"))
+        if plan:
+            covered = Decimal("0")
+            for row in plan:
+                rows.append(
+                    {"customer_id": cheque.customer_id, "amount": row.amount, "invoice_id": row.invoice_id}
+                )
+                covered += row.amount
+            remainder = cheque.amount - covered
+            if remainder > 0:
+                rows.append(
+                    {"customer_id": cheque.customer_id, "amount": remainder, "invoice_id": cheque.related_invoice_id}
+                )
+        else:
+            rows.append(
+                {
+                    "customer_id": cheque.customer_id,
+                    "amount": cheque.amount,
+                    "invoice_id": cheque.related_invoice_id,
+                }
+            )
+    return rows
+
+
 def ar_aging(company, as_of_date, branch=None) -> dict:
     """أعمار الذمم المدينة: تحصيلات ومرتجعات تُوزَّع على أقدم الفواتير أولًا (FIFO).
 
@@ -1606,6 +1666,14 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
     # 1100 ناقص العربون. يُخصم من فاتورة الحجز نفسها أولًا ثم بالأقدم.
     for deposit_row in _cartrade_deposit_credit_rows(company, as_of_date, branch=branch):
         _allocate(deposit_row["customer_id"], deposit_row["amount"], preferred_invoice_id=deposit_row["invoice_id"])
+
+    # بند ٣٢: شيك وارد مؤجل مستلَم = سداد على فواتير عميله (قيد 1100 قائم).
+    for settlement in _post_dated_received_settlements(company, as_of_date, branch=branch):
+        _allocate(
+            settlement["customer_id"],
+            settlement["amount"],
+            preferred_invoice_id=settlement["invoice_id"],
+        )
 
     def _bucket_for_age(age_days):
         """شريحة العمر — نفس حدود الشرائح أدناه، دالة واحدة للفواتير والافتتاحي."""

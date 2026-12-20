@@ -28,7 +28,7 @@ from decimal import Decimal
 from django.db import transaction
 
 from accounting.models import JournalEntry
-from accounting.services import get_or_create_account, reverse_journal
+from accounting.services import get_account, get_or_create_account, linked_account, post_journal, reverse_journal
 from core.clock import today as clock_today
 from treasury.models import TreasuryTransaction
 from treasury.services import post_treasury_transaction
@@ -48,6 +48,13 @@ def enabled(company) -> bool:
 def is_post_dated_issued(cheque) -> bool:
     """شيك صادر تاريخ استحقاقه بعد اليوم — هو وحده ما يُرحَّل عند الإصدار."""
     if cheque.kind != Cheque.Kind.ISSUED:
+        return False
+    return bool(cheque.due_date and cheque.due_date > clock_today())
+
+
+def is_post_dated_received(cheque) -> bool:
+    """شيك وارد تاريخ استحقاقه بعد اليوم (بند ٣٢)."""
+    if cheque.kind != Cheque.Kind.RECEIVED:
         return False
     return bool(cheque.due_date and cheque.due_date > clock_today())
 
@@ -153,6 +160,60 @@ def post_clearance(cheque, *, user=None, treasury_account, clear_date, confirm_n
 
 
 @transaction.atomic
+def post_receipt(cheque, *, user=None, branch=None):
+    """بند ٣٢: الشيك الوارد المؤجل — قيد واحد مباشر عند الاستلام.
+
+    مدين أوراق قبض / دائن العميل (1100) — **بلا أي سطر على البنك**:
+    الشيك ورقة في الدرج لم تلمس البنك بعد، فأي حركة بنكية هنا تُدخل
+    قبضًا وصرفًا لم يحدثا في كشف البنك وتعطّل المطابقة. الحساب من ربط
+    الحسابات (`notes_receivable_account`) لا من كود محفور.
+    """
+    if cheque.post_dated_receipt_entry_id:
+        return None
+    if not enabled(cheque.company) or not is_post_dated_received(cheque):
+        return None
+    notes = linked_account(cheque.company, "notes_receivable_account")
+    entry = post_journal(
+        company=cheque.company,
+        entry_date=cheque.issue_date,
+        description=f"استلام شيك وارد مؤجل رقم {cheque.cheque_number} — {cheque.bank_name}",
+        lines=[
+            {"account": notes, "debit": cheque.amount, "credit": Decimal("0")},
+            {"account": get_account(cheque.company, "1100"), "debit": Decimal("0"), "credit": cheque.amount},
+        ],
+        created_by=user,
+        branch=branch,
+        source_type="cheque_post_dated",
+        source_id=cheque.pk,
+    )
+    cheque.post_dated_receipt_entry = entry
+    cheque.save(update_fields=["post_dated_receipt_entry"])
+    return entry
+
+
+@transaction.atomic
+def post_receipt_clearance(cheque, *, user=None, treasury_account, clear_date, confirm_negative_treasury=None, branch=None):
+    """تحصيل الشيك الوارد المؤجل: مدين البنك / دائن أوراق قبض."""
+    if cheque.post_dated_receipt_entry_id is None:
+        return None
+    notes = linked_account(cheque.company, "notes_receivable_account")
+    return post_treasury_transaction(
+        company=cheque.company,
+        treasury_account=treasury_account,
+        kind=TreasuryTransaction.Kind.RECEIPT,
+        amount=cheque.amount,
+        transaction_date=clear_date,
+        description=f"تحصيل شيك وارد مؤجل رقم {cheque.cheque_number} — {cheque.bank_name}",
+        counterpart_account=notes,
+        created_by=user,
+        branch=branch if branch is not None else cheque.branch,
+        confirm_negative_treasury=confirm_negative_treasury,
+        journal_source_type="cheque_post_dated_clearance",
+        journal_source_id=cheque.pk,
+    )
+
+
+@transaction.atomic
 def undo_issue(cheque, *, user=None):
     """يلغي أثر الإصدار (إلغاء الشيك أو ارتداده): يردّ الذمم ويُقفل الوسيط.
 
@@ -160,7 +221,13 @@ def undo_issue(cheque, *, user=None):
     البنك. الأثران معًا يمحوان قيد الإصدار، فيبقى الشيك بلا أثر محاسبي
     كأنه لم يُحرَّر — وهو الصحيح لشيك أُلغي أو ارتد قبل التحصيل.
     """
-    if not cheque.post_dated_issue_payment_id and not cheque.post_dated_interim_entry_id:
+    if (
+        not cheque.post_dated_issue_payment_id
+        and not cheque.post_dated_interim_entry_id
+        and not cheque.post_dated_receipt_entry_id
+    ):
+        # بند ٣٢: الشيك الوارد المؤجل له قيد استلام وحده (بلا دفعة إصدار ولا
+        # وسيط) — الحراسة القديمة كانت تُخرج منه فلا يُعكس قيده أبدًا.
         return None
     reversal = None
     if cheque.post_dated_issue_payment_id:
@@ -176,7 +243,18 @@ def undo_issue(cheque, *, user=None):
         entry = JournalEntry.objects.filter(pk=cheque.post_dated_interim_entry_id, company=cheque.company).first()
         if entry is not None and entry.status != JournalEntry.Status.REVERSED:
             reverse_journal(entry, created_by=user)
+    if cheque.post_dated_receipt_entry_id:
+        receipt_entry = JournalEntry.objects.filter(
+            pk=cheque.post_dated_receipt_entry_id, company=cheque.company
+        ).first()
+        if receipt_entry is None:
+            raise ValueError("قيد استلام الشيك المؤجل غير موجود — راجع سجل التدقيق.")
+        if receipt_entry.status != JournalEntry.Status.REVERSED:
+            reverse_journal(receipt_entry, created_by=user)
     cheque.post_dated_issue_payment_id = None
+    cheque.post_dated_receipt_entry = None
     cheque.post_dated_interim_entry = None
-    cheque.save(update_fields=["post_dated_issue_payment_id", "post_dated_interim_entry"])
+    cheque.save(
+        update_fields=["post_dated_issue_payment_id", "post_dated_receipt_entry", "post_dated_interim_entry"]
+    )
     return reversal

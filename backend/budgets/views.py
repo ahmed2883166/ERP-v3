@@ -69,6 +69,8 @@ class BudgetLineViewSet(AuditLogMixin, CompanyWideWriteMixin, CompanyScopedMixin
             reason=serializer.validated_data.get("reason", ""),
             user=self.audit_actor(),
             source="api",
+            branch=line.branch,
+            cost_center=line.cost_center,
         )
 
     def perform_update(self, serializer):
@@ -94,6 +96,8 @@ class BudgetLineViewSet(AuditLogMixin, CompanyWideWriteMixin, CompanyScopedMixin
             reason=serializer.validated_data.get("reason", ""),
             user=self.audit_actor(),
             source="api",
+            branch=line.branch,
+            cost_center=line.cost_center,
         )
 
     def get_queryset(self):
@@ -134,6 +138,8 @@ class BudgetLineViewSet(AuditLogMixin, CompanyWideWriteMixin, CompanyScopedMixin
             reason=self.request.data.get("reason", "") if hasattr(self.request, "data") else "",
             user=self.audit_actor(),
             source="api",
+            branch=instance.branch,
+            cost_center=instance.cost_center,
         )
         super().perform_destroy(instance)
 
@@ -218,6 +224,24 @@ class BudgetLineViewSet(AuditLogMixin, CompanyWideWriteMixin, CompanyScopedMixin
             if amount != amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP):
                 errors.append(f"الصف {index}: المبلغ غير صحيح.")
                 continue
+            branch_ref = raw.get("branch")
+            center_ref = raw.get("cost_center")
+            branch_obj = None
+            center_obj = None
+            if branch_ref not in (None, ""):
+                from core.models import Branch
+
+                branch_obj = Branch.objects.filter(pk=branch_ref, company=company).first()
+                if branch_obj is None:
+                    errors.append(f"الصف {index}: الفرع غير موجود في هذه الشركة.")
+                    continue
+            if center_ref not in (None, ""):
+                from cost_centers.models import CostCenter
+
+                center_obj = CostCenter.objects.filter(pk=center_ref, company=company).first()
+                if center_obj is None:
+                    errors.append(f"الصف {index}: مركز التكلفة غير موجود في هذه الشركة.")
+                    continue
             if isinstance(account_ref, str):
                 try:
                     account = get_account(company, account_ref)
@@ -230,7 +254,7 @@ class BudgetLineViewSet(AuditLogMixin, CompanyWideWriteMixin, CompanyScopedMixin
                 except (ChartOfAccount.DoesNotExist, TypeError, ValueError):
                     errors.append(f"الصف {index}: الحساب غير موجود في هذه الشركة.")
                     continue
-            key = (account.pk, month)
+            key = (account.pk, month, getattr(branch_obj, "pk", None), getattr(center_obj, "pk", None))
             if key in seen:
                 errors.append(f"الصف {index}: صف مكرر لنفس الحساب والشهر.")
                 continue
@@ -239,7 +263,7 @@ class BudgetLineViewSet(AuditLogMixin, CompanyWideWriteMixin, CompanyScopedMixin
             if reason is not None and not isinstance(reason, str):
                 errors.append(f"الصف {index}: السبب يجب أن يكون نصًا.")
                 continue
-            parsed.append((account, month, amount, (reason or "").strip()))
+            parsed.append((account, month, amount, (reason or "").strip(), branch_obj, center_obj))
         if errors:
             return Response(
                 {"detail": "لم يُحفظ أي صف: " + " ".join(errors), "errors": errors},
@@ -251,7 +275,7 @@ class BudgetLineViewSet(AuditLogMixin, CompanyWideWriteMixin, CompanyScopedMixin
         # ترتيب الكتابة ثابت (حساب ثم شهر) لا ترتيب الطلب: حفظان متزامنان
         # لنفس السنة بترتيبين مختلفين كانا يقفلان صفوفًا في اتجاهين متعاكسين
         # فيقتل PostgreSQL أحدهما بجمود (deadlock = خطأ 500).
-        parsed.sort(key=lambda row: (row[0].pk, row[1]))
+        parsed.sort(key=lambda row: (row[0].pk, row[1], getattr(row[4], "pk", 0) or 0, getattr(row[5], "pk", 0) or 0))
         with transaction.atomic():
             # قفل صف السنة المالية قبل أي كتابة: كل كتابة موازنة لهذه السنة
             # تمر من هنا، فيتسلسل الحفظان المتزامنان بدل أن يتصادما على
@@ -261,19 +285,32 @@ class BudgetLineViewSet(AuditLogMixin, CompanyWideWriteMixin, CompanyScopedMixin
             fiscal_year = FiscalYear.objects.select_for_update().get(pk=fiscal_year.pk)
             if fiscal_year.is_closed:
                 return Response({"detail": CLOSED_YEAR_DETAIL}, status=status.HTTP_400_BAD_REQUEST)
-            for account, month, amount, reason in parsed:
+            for account, month, amount, reason, branch_obj, center_obj in parsed:
                 label = f"{fiscal_year.name} — {account.code} — شهر {month}"
+                if branch_obj is not None:
+                    label += f" — {branch_obj.name}"
+                if center_obj is not None:
+                    label += f" — {center_obj.name}"
                 # المبلغ صفر **سطر حقيقي** يقفل الصرف على الحساب في الشهر
                 # (قرار ٢٠ ديسمبر ٢٠٢٦): «ممنوع الصرف» لا يُعبَّر عنه بحذف
                 # السطر — الحذف يعني «لا سقف». مسح سطر الموازنة يبقى بزر
                 # الحذف على شاشة السطر (DELETE)، لا بإدخال صفر في الشبكة.
                 line = (
                     BudgetLine.objects.select_for_update()
-                    .filter(company=company, fiscal_year=fiscal_year, account=account, month=month)
+                    .filter(
+                        company=company,
+                        fiscal_year=fiscal_year,
+                        account=account,
+                        month=month,
+                        branch=branch_obj,
+                        cost_center=center_obj,
+                    )
                     .first()
                 )
                 old_amount = None if line is None else line.amount
-                if budget_revision_reason_required(company, fiscal_year, month, account, old_amount):
+                if budget_revision_reason_required(
+                    company, fiscal_year, month, account, old_amount, branch=branch_obj, cost_center=center_obj
+                ):
                     if not reason:
                         return Response(
                             {
@@ -291,6 +328,8 @@ class BudgetLineViewSet(AuditLogMixin, CompanyWideWriteMixin, CompanyScopedMixin
                         account=account,
                         month=month,
                         amount=amount,
+                        branch=branch_obj,
+                        cost_center=center_obj,
                     )
                     log_action(
                         user=getattr(request, "user", None),
@@ -318,6 +357,8 @@ class BudgetLineViewSet(AuditLogMixin, CompanyWideWriteMixin, CompanyScopedMixin
                         reason=reason,
                         user=getattr(request, "user", None),
                         source="grid",
+                        branch=branch_obj,
+                        cost_center=center_obj,
                     )
                 elif line.amount != amount:
                     before = str(_audit_amount(line.amount))
@@ -346,6 +387,8 @@ class BudgetLineViewSet(AuditLogMixin, CompanyWideWriteMixin, CompanyScopedMixin
                         reason=reason,
                         user=getattr(request, "user", None),
                         source="grid",
+                        branch=branch_obj,
+                        cost_center=center_obj,
                     )
                 if amount == 0:
                     frozen += 1

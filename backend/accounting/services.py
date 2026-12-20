@@ -999,7 +999,7 @@ def _lock_period_month(company, entry_date):
         cursor.execute("SELECT pg_advisory_xact_lock(%s, %s)", [company.pk, entry_date.year * 100 + entry_date.month])
 
 
-def _budget_overrun_warnings(company, entry_date, prepared, fiscal_years=None):
+def _budget_overrun_warnings(company, entry_date, prepared, fiscal_years=None, entry_branch=None):
     """حسابات مصروف سيتجاوز بها هذا القيد سطر موازنة شهره المعتمد.
 
     الفعلي يُقاس على **الشهر كله** (من أوله إلى آخره) لا من أوله حتى تاريخ
@@ -1027,15 +1027,38 @@ def _budget_overrun_warnings(company, entry_date, prepared, fiscal_years=None):
 
     if isinstance(entry_date, str):
         entry_date = date.fromisoformat(entry_date)
+    # نطاق سطر الموازنة (بند ١٥٣): فراغ = مستوى الشركة، وفرع/مركز = نطاقه.
+    # لذلك تُجمع حركات القيد على أربعة مفاتيح: الحساب، (الحساب، الفرع)،
+    # (الحساب، المركز)، (الحساب، الفرع، المركز) — كل مفتاح يُبنى فقط لو
+    # احتاجه سطر موازنة فعلي.
+    entry_branch_id = getattr(entry_branch, "pk", entry_branch)
     deltas = {}
-    for account, debit, credit, *_rest in prepared:
+    deltas_by_branch = {}
+    deltas_by_center = {}
+    deltas_by_scope = {}
+    for prepared_line in prepared:
+        account, debit, credit = prepared_line[0], prepared_line[1], prepared_line[2]
         # المصروف والأصول فقط: سقف المصروف يقابل حركة الشهر، وسقف الأصل
         # يقابل **الرصيد الختامي** (شراء أصل ٨٠٬٠٠٠ مقابل موازنة ٥٠٬٠٠٠ ليس
         # تجاوزًا لو الرصيد ١٠٠٬٠٠٠ تحت السقف). الإيراد مستهدف لا سقف صرف،
         # والالتزام/حقوق الملكية ليسا صرفًا — فلا تحذير عليهما (بند ١٦٦).
         if account.kind not in ("expense", "asset"):
             continue
-        deltas[account.pk] = deltas.get(account.pk, ZERO) + debit - credit
+        amount = debit - credit
+        line_branch = prepared_line[7] if len(prepared_line) > 7 else None
+        line_center = prepared_line[4] if len(prepared_line) > 4 else None
+        scope_branch_id = getattr(line_branch, "pk", line_branch) or entry_branch_id
+        scope_center_id = getattr(line_center, "pk", line_center)
+        deltas[account.pk] = deltas.get(account.pk, ZERO) + amount
+        if scope_branch_id is not None:
+            key = (account.pk, scope_branch_id)
+            deltas_by_branch[key] = deltas_by_branch.get(key, ZERO) + amount
+        if scope_center_id is not None:
+            key = (account.pk, scope_center_id)
+            deltas_by_center[key] = deltas_by_center.get(key, ZERO) + amount
+        if scope_branch_id is not None and scope_center_id is not None:
+            key = (account.pk, scope_branch_id, scope_center_id)
+            deltas_by_scope[key] = deltas_by_scope.get(key, ZERO) + amount
     # لا يُستبعد حساب صافي حركته في القيد سالب: تسوية دائنة على حساب فرعي
     # تحت أب له موازنة تُخفّض صافي الشجرة، واستبعادها قبل الجمع كان يحسب
     # الشجرة بالحركات الموجبة وحدها فيصدر تحذير تجاوز أكبر من الحقيقي
@@ -1138,17 +1161,67 @@ def _budget_overrun_warnings(company, entry_date, prepared, fiscal_years=None):
             .values("account_id")
             .annotate(debit=Sum("debit"), credit=Sum("credit"))
         }
+    # قراءات نطاقية عند الطلب فقط: كل نطاق (فرع/مركز) يُقرأ مرة واحدة
+    # ويُخزَّن — تقرير بلا سطور نطاقية لا يدفع أي استعلام إضافي.
+    scoped_cache = {}
+
+    def _scoped_maps(branch_id, center_id):
+        key = (branch_id, center_id)
+        if key in scoped_cache:
+            return scoped_cache[key]
+        base = effective_journal_lines(company)
+        if branch_id is not None:
+            base = base.filter(branch_line_q(Branch.objects.get(pk=branch_id)))
+        if center_id is not None:
+            base = base.filter(cost_center_id=center_id)
+        scoped_actuals = {}
+        if expense_ids:
+            scoped_actuals = {
+                row["account_id"]: (row["debit"] or ZERO) - (row["credit"] or ZERO)
+                for row in base.filter(
+                    account_id__in=list(expense_ids),
+                    entry__entry_date__gte=month_start,
+                    entry__entry_date__lte=month_end,
+                )
+                .exclude(entry__source_type="closing")
+                .values("account_id")
+                .annotate(debit=Sum("debit"), credit=Sum("credit"))
+            }
+        scoped_balances = {}
+        if asset_ids:
+            scoped_balances = {
+                row["account_id"]: (row["debit"] or ZERO) - (row["credit"] or ZERO)
+                for row in base.filter(account_id__in=list(asset_ids), entry__entry_date__lte=month_end)
+                .values("account_id")
+                .annotate(debit=Sum("debit"), credit=Sum("credit"))
+            }
+        scoped_cache[key] = (scoped_actuals, scoped_balances)
+        return scoped_cache[key]
+
     warnings = []
     for line in sorted(budget_lines, key=lambda row: row.account.code):
         ids = subtrees[line.account_id]
-        delta = sum((deltas.get(pk, ZERO) for pk in ids), ZERO)
+        line_branch_id = line.branch_id
+        line_center_id = line.cost_center_id
+        if line_branch_id is None and line_center_id is None:
+            delta = sum((deltas.get(pk, ZERO) for pk in ids), ZERO)
+        elif line_center_id is None:
+            delta = sum((deltas_by_branch.get((pk, line_branch_id), ZERO) for pk in ids), ZERO)
+        elif line_branch_id is None:
+            delta = sum((deltas_by_center.get((pk, line_center_id), ZERO) for pk in ids), ZERO)
+        else:
+            delta = sum((deltas_by_scope.get((pk, line_branch_id, line_center_id), ZERO) for pk in ids), ZERO)
         if delta <= 0:
             continue
+        if line_branch_id is None and line_center_id is None:
+            scope_actuals, scope_balances = actuals, balances
+        else:
+            scope_actuals, scope_balances = _scoped_maps(line_branch_id, line_center_id)
         if line.account.kind == "expense":
-            before = sum((actuals.get(pk, ZERO) for pk in ids), ZERO)
+            before = sum((scope_actuals.get(pk, ZERO) for pk in ids), ZERO)
             basis_ar = "حركة الشهر"
         else:
-            before = sum((balances.get(pk, ZERO) for pk in ids), ZERO)
+            before = sum((scope_balances.get(pk, ZERO) for pk in ids), ZERO)
             basis_ar = "الرصيد الختامي"
         after = before + delta
         budget_amount = _to_cents(line.amount or ZERO)
@@ -1163,6 +1236,15 @@ def _budget_overrun_warnings(company, entry_date, prepared, fiscal_years=None):
             "actual_after": _to_cents(after),
             "overrun_amount": _to_cents(after - budget_amount),
             "basis_ar": basis_ar,
+            "scope": (
+                "company"
+                if line_branch_id is None and line_center_id is None
+                else (
+                    "branch"
+                    if line_center_id is None
+                    else ("cost_center" if line_branch_id is None else "branch_cost_center")
+                )
+            ),
             "entry_date": entry_date,
         }
         if len(ids) > 1:
@@ -1267,7 +1349,7 @@ def post_draft_journal(
     if negative_warnings and not confirmed:
         raise NegativeTreasuryConfirmationRequired(negative_warnings)
     _lock_period_month(locked.company, locked.entry_date)
-    budget_warnings = _budget_overrun_warnings(locked.company, locked.entry_date, prepared)
+    budget_warnings = _budget_overrun_warnings(locked.company, locked.entry_date, prepared, entry_branch=locked.branch)
     budget_confirmed = budget_overrun_confirmed() if confirm_budget_overrun is None else bool(confirm_budget_overrun)
     if budget_warnings and budget_confirmed and confirm_budget_overrun is None:
         # التأكيد جاء من الطلب نفسه (ترويسة/جسم): صلاحية مستقلة عن الترحيل.
@@ -1622,7 +1704,9 @@ def post_journal(
         # فيمرّان معًا بلا تأكيد. القفل هو نفسه الذي تأخذه إعادة حساب
         # أرصدة الشهر، فلا ترتيب أقفال جديد.
         _lock_period_month(company, entry_date)
-        budget_warnings = _budget_overrun_warnings(company, entry_date, prepared, fiscal_years=fiscal_years)
+        budget_warnings = _budget_overrun_warnings(
+            company, entry_date, prepared, fiscal_years=fiscal_years, entry_branch=branch
+        )
         budget_confirmed = (
             budget_overrun_confirmed() if confirm_budget_overrun is None else bool(confirm_budget_overrun)
         )

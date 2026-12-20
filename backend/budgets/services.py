@@ -225,6 +225,7 @@ def budget_vs_actual(
     السابقة. التقرير التراكمي القديم (`up_to_month`) باقٍ كما هو.
     """
     from accounting.models import ChartOfAccount
+    from accounting.services import branch_line_q
 
     from .models import BudgetLine
 
@@ -243,9 +244,18 @@ def budget_vs_actual(
             fiscal_year=fiscal_year,
             month__in=months,
         )
-        .values("account_id", "account__code", "account__name_ar", "account__kind")
+        .values(
+            "account_id",
+            "account__code",
+            "account__name_ar",
+            "account__kind",
+            "branch_id",
+            "branch__name",
+            "cost_center_id",
+            "cost_center__name",
+        )
         .annotate(amount=Sum("amount"))
-        .order_by("account__code")
+        .order_by("account__code", "branch_id", "cost_center_id")
     )
     # شجرة الحسابات من قراءة واحدة: سطر موازنة على حساب أب يقابل سقفه مجموع
     # شجرته (بند ١٦٣)، لأن القيود تُرحَّل على الحسابات الفرعية لا على الأب.
@@ -317,6 +327,51 @@ def budget_vs_actual(
             )
         }
 
+    # نطاق السطر (بند ١٥٣): سطر بفرع/مركز يقارن بحركة نطاقه هو، لا بحركة
+    # الشركة كلها. كل نطاق يُقرأ مرة واحدة ويُخزَّن — تقرير بلا سطور نطاقية
+    # لا يدفع أي استعلام إضافي.
+    scope_movement_cache = {}
+    scope_closing_cache = {}
+
+    def _scope_movement(branch_id, center_id):
+        key = (branch_id, center_id)
+        if key in scope_movement_cache:
+            return scope_movement_cache[key]
+        from core.models import Branch
+
+        qs = period_qs.exclude(entry__source_type__in=("closing", "opening"))
+        if branch_id is not None:
+            qs = qs.filter(branch_line_q(Branch.objects.get(pk=branch_id)))
+        if center_id is not None:
+            qs = qs.filter(cost_center_id=center_id)
+        scope_movement_cache[key] = {
+            row["account_id"]: row
+            for row in qs.values("account_id", "account__code", "account__name_ar", "account__kind").annotate(
+                debit=Sum("debit"), credit=Sum("credit")
+            )
+        }
+        return scope_movement_cache[key]
+
+    def _scope_closing(branch_id, center_id):
+        key = (branch_id, center_id)
+        if key in scope_closing_cache:
+            return scope_closing_cache[key]
+        from core.models import Branch
+
+        qs = effective_journal_lines(company).filter(entry__entry_date__lte=end)
+        if branch_id is not None:
+            qs = qs.filter(branch_line_q(Branch.objects.get(pk=branch_id)))
+        if center_id is not None:
+            qs = qs.filter(cost_center_id=center_id)
+        balances = {}
+        for row in qs.values("account__code", "account__kind").annotate(debit=Sum("debit"), credit=Sum("credit")):
+            net = Decimal(row["debit"] or "0") - Decimal(row["credit"] or "0")
+            if row["account__kind"] in ("liability", "equity"):
+                net = -net
+            balances[row["account__code"]] = _to_cents(net)
+        scope_closing_cache[key] = balances
+        return balances
+
     def _unbranched_of(account_id):
         """صافي ما ليس على أي فرع للحساب — صفر حين لا يوجد."""
         row = unbranched_rows.get(account_id)
@@ -342,16 +397,23 @@ def budget_vs_actual(
     covered_ids = set()
     for ids in subtrees.values():
         covered_ids |= ids
+    scoped_accounts = {
+        row["account_id"] for row in budget_rows if row["branch_id"] is not None or row["cost_center_id"] is not None
+    }
     for row in budget_rows:
         code = row["account__code"]
         subtree = subtrees[row["account_id"]]
         budget = _to_cents(row["amount"] or Decimal("0"))
+        line_branch_id = row["branch_id"]
+        line_center_id = row["cost_center_id"]
+        scoped = line_branch_id is not None or line_center_id is not None
+        source_rows = _scope_movement(line_branch_id, line_center_id) if scoped else movement_rows
         # الحركة لكل الأنواع: الافتتاحي رصيد بداية لا حركة، ويدخل في
         # `closing_balance` لا في `actual`. حسابات الميزانية تُقاس في
         # الانحراف بالرصيد الختامي، والحركة عمود مساعد.
         actual = Decimal("0.00")
         for pk in subtree:
-            actual_row = movement_rows.get(pk)
+            actual_row = source_rows.get(pk)
             if actual_row is None:
                 continue
             actual += _natural_net(actual_row["account__kind"], actual_row["debit"], actual_row["credit"])
@@ -359,9 +421,10 @@ def budget_vs_actual(
         kind = row["account__kind"]
         closing = None
         if kind in ("asset", "liability", "equity"):
+            balances = _scope_closing(line_branch_id, line_center_id) if scoped else closing_balances
             closing = _to_cents(
                 sum(
-                    (closing_balances[code_of[pk]] for pk in subtree if code_of.get(pk) in closing_balances),
+                    (balances[code_of[pk]] for pk in subtree if code_of.get(pk) in balances),
                     Decimal("0.00"),
                 )
             )
@@ -376,6 +439,25 @@ def budget_vs_actual(
         )
         built["unbranched"] = str(_to_cents(sum((_unbranched_of(pk) for pk in subtree), Decimal("0.00"))))
         built["_account_id"] = row["account_id"]
+        built["scope"] = (
+            "company"
+            if not scoped
+            else (
+                "branch"
+                if line_center_id is None
+                else ("cost_center" if line_branch_id is None else "branch_cost_center")
+            )
+        )
+        if line_branch_id is not None:
+            built["branch"] = line_branch_id
+            built["branch_name"] = row["branch__name"]
+        if line_center_id is not None:
+            built["cost_center"] = line_center_id
+            built["cost_center_name"] = row["cost_center__name"]
+        if not scoped and row["account_id"] in scoped_accounts:
+            # سطر الشركة على حساب له سطور فروع: سقف أعلى لا توزيع — يُعرض
+            # للمقارنة ولا يدخل الإجماليات (وإلا جُمع السقف مع توزيعاته).
+            built["cap_only"] = True
         if len(subtree) > 1:
             # سطر على حساب أب: المخطط سقف شجرته والفعلي مجموعها — يُعلَن
             # حتى لا يُقرأ الرقم على أنه حركة الحساب نفسه.
@@ -437,12 +519,21 @@ def budget_vs_actual(
         )
 
     rows.sort(key=lambda r: r["account_code"])
+    # إجمالي المخطط من التوزيعات (سطور الفروع/المراكز)، وإجمالي الفعلي من
+    # سطر الشركة (يغطي صرف كل الفروع). سطر الشركة الذي تحته توزيعات سقف
+    # أعلى لا يدخل المخطط، وسطوره لا تُجمع في الفعلي — وإلا حُسب الصرف مرتين.
+    cap_accounts = {row.get("_account_id") for row in rows if row.get("cap_only")}
     for row in rows:
         if row.get("nested"):
             # مبلغه محسوب داخل سطر أب — إضافته هنا عدٌّ مزدوج.
             continue
         bucket = totals[row["section"]]
+        if row.get("cap_only"):
+            bucket["actual"] += Decimal(row["actual"])
+            continue
         bucket["budgeted"] += Decimal(row["budgeted"])
+        if row.get("_account_id") in cap_accounts:
+            continue
         bucket["actual"] += Decimal(row["actual"])
 
     totals["net"] = {
@@ -511,7 +602,7 @@ def budget_vs_actual(
     return payload
 
 
-def budget_month_actual(company, fiscal_year, month, account) -> Decimal:
+def budget_month_actual(company, fiscal_year, month, account, branch=None, cost_center=None) -> Decimal:
     """صافي حركة الشهر لحساب **وأبنائه** (بلا قيود الإقفال).
 
     أساس سؤال «هل الشهر عليه تجاوز قائم؟» عند تعديل سطر موازنته (بند ١٥٩):
@@ -541,14 +632,19 @@ def budget_month_actual(company, fiscal_year, month, account) -> Decimal:
     if month_end > fiscal_year.end_date:
         month_end = fiscal_year.end_date
     total = Decimal("0.00")
+    qs = effective_journal_lines(company).filter(
+        account_id__in=list(ids),
+        entry__entry_date__gte=month_start,
+        entry__entry_date__lte=month_end,
+    )
+    if branch is not None:
+        from accounting.services import branch_line_q
+
+        qs = qs.filter(branch_line_q(branch))
+    if cost_center is not None:
+        qs = qs.filter(cost_center_id=getattr(cost_center, "pk", cost_center))
     rows = (
-        effective_journal_lines(company)
-        .filter(
-            account_id__in=list(ids),
-            entry__entry_date__gte=month_start,
-            entry__entry_date__lte=month_end,
-        )
-        .exclude(entry__source_type="closing")
+        qs.exclude(entry__source_type="closing")
         .values("account_id", "account__kind")
         .annotate(debit=Sum("debit"), credit=Sum("credit"))
     )
@@ -557,18 +653,33 @@ def budget_month_actual(company, fiscal_year, month, account) -> Decimal:
     return _to_cents(total)
 
 
-def budget_revision_reason_required(company, fiscal_year, month, account, old_amount) -> bool:
+def budget_revision_reason_required(
+    company, fiscal_year, month, account, old_amount, branch=None, cost_center=None
+) -> bool:
     """تعديل سطر شهر عليه تجاوز قائم يحتاج سببًا مكتوبًا (بند ١٥٩).
 
     `old_amount = None` إنشاء سطر: لا سقف سابق يُقارَن به، فلا سبب مطلوب.
     """
     if old_amount is None:
         return False
-    return budget_month_actual(company, fiscal_year, month, account) > Decimal(old_amount)
+    return budget_month_actual(company, fiscal_year, month, account, branch=branch, cost_center=cost_center) > Decimal(
+        old_amount
+    )
 
 
 def record_budget_revision(
-    *, company, fiscal_year, account, month, old_amount, new_amount, reason="", user=None, source="api"
+    *,
+    company,
+    fiscal_year,
+    account,
+    month,
+    old_amount,
+    new_amount,
+    reason="",
+    user=None,
+    source="api",
+    branch=None,
+    cost_center=None,
 ):
     """كتابة نسخة تعديل سطر موازنة — تُنادى من كل مسار يكتب الموازنة."""
     from .models import BudgetLineRevision
@@ -578,6 +689,8 @@ def record_budget_revision(
         fiscal_year=fiscal_year,
         account=account,
         month=month,
+        branch=branch,
+        cost_center=cost_center,
         old_amount=old_amount,
         new_amount=new_amount,
         reason=(reason or "")[:255],

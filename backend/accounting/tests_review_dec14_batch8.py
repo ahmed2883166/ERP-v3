@@ -178,7 +178,7 @@ class BudgetOverrunRaceTests(TransactionTestCase):
 
         real_warnings = accounting_services._budget_overrun_warnings
 
-        def slow_warnings(company_arg, entry_date, prepared, fiscal_years=None):
+        def slow_warnings(company_arg, entry_date, prepared, fiscal_years=None, entry_branch=None):
             # كلا الترحيلين يقرأ الفعلي قبل أن يثبّت أحدهما: التزامن الذي
             # كان يسمح لقيدين تحت الموازنة بالمرور معًا فوقها.
             if not getattr(threading.current_thread(), "_barrier_done", False):
@@ -187,7 +187,9 @@ class BudgetOverrunRaceTests(TransactionTestCase):
                 except threading.BrokenBarrierError:
                     pass
                 threading.current_thread()._barrier_done = True
-            return real_warnings(company_arg, entry_date, prepared, fiscal_years=fiscal_years)
+            return real_warnings(
+                company_arg, entry_date, prepared, fiscal_years=fiscal_years, entry_branch=entry_branch
+            )
 
         def worker(amount):
             try:

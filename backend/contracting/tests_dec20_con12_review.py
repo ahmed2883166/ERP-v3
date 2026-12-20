@@ -31,7 +31,12 @@ TODAY = datetime.date(YEAR, 12, 19)
 
 
 class _Base(TestCase):
-    setUp = ContractingCon1Tests.setUp
+    def setUp(self):
+        # العقد بنسبة محجوز ٠ لأن هذه التستات لا تختبر المحجوز: المستخلص
+        # هنا بنسبة ٠ (حارس بند ٦٩ يرفض نسبة أقل من نسبة العقد).
+        ContractingCon1Tests.setUp(self)
+        self.contract.retention_rate = D("0")
+        self.contract.save(update_fields=["retention_rate"])
 
     def gl(self, code):
         rows = effective_journal_lines(self.company).filter(account__code=code)

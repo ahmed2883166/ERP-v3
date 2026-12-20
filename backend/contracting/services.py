@@ -1497,6 +1497,15 @@ def approve_billing(billing_id, *, company, actor=None, branch_scope=None) -> Pr
     if billing.contract_id is not None:
         contract = Contract.objects.select_for_update().get(pk=billing.contract_id, company=company)
         billing.contract = contract
+        # المحجوز يُحتجز بنسبة العقد: مستخلص بنسبة أقل (أو صفر) يترك جزءًا
+        # من محجوز الضمان غير محتجز فلا يُطالب به العميل عند التسليم،
+        # ويخالف شرط العقد. النسبة الأعلى مسموحة (احتجاز أشد ليس عيبًا).
+        contract_rate = contract.retention_rate or Decimal("0")
+        if billing.retention_rate < contract_rate:
+            raise ValueError(
+                f"نسبة محجوز الضمان في المستخلص ({billing.retention_rate}%) أقل من نسبة العقد "
+                f"({contract_rate}%) — المحجوز يُحتجز بنسبة العقد؛ عدّل النسبة أو عدّل العقد."
+            )
     # M-019: غرامة التأخير بند خصم من إيراد العقد (4300)، تُحسب من شروط
     # العقد عند الاعتماد، وتُخصم قبل المحجوز والضريبة فلا تُحتسب ضريبة على
     # ما لم يستحقه المقاول. المخصوم في مستخلصات سابقة يُطرح، فلا تتكرر
@@ -1510,6 +1519,24 @@ def approve_billing(billing_id, *, company, actor=None, branch_scope=None) -> Pr
     # سقف العقد: مجموع المستخلصات المعتمدة/المدفوعة على العقد +
     # هذا المستخلص لا يتجاوز قيمة العقد (عقد 100,000 لا يعتمد
     # مستخلصات بـ120,000). قفل صف العقد يسلّسل اعتمادين متزامنين.
+    # مستخلص بلا عقد (مسموح: أعمال بلا عقد رسمي) كان يفلت من أي سقف:
+    # مشروع بقيمة عقد 100,000 يقبل مستخلصات بلا عقد بـ120,000. السقف هنا
+    # قيمة عقود المشروع (غير الملغاة) ومجموع منفَّذ مستخلصات المشروع كلها —
+    # بلا عقد لا يوجد سقف آخر، ومشروع بلا أي عقد يبقى بلا سقف (لا رقم نقيّسه به).
+    if contract is None:
+        ceiling = Contract.objects.filter(project=billing.project).exclude(
+            status=Contract.Status.CANCELLED
+        ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
+        if ceiling > 0:
+            project_executed = ProgressBilling.objects.filter(
+                project=billing.project,
+                status__in=(ProgressBilling.Status.APPROVED, ProgressBilling.Status.PAID),
+            ).exclude(pk=billing.pk).aggregate(total=Sum("amount"))["total"] or Decimal("0")
+            if project_executed + executed > ceiling:
+                raise ValueError(
+                    f"المستخلص بلا عقد: مجموع منفَّذ مستخلصات المشروع ({project_executed + executed}) "
+                    f"يتجاوز قيمة عقود المشروع ({ceiling}). اربط المستخلص بعقد أو عدّل قيمته."
+                )
     if contract is not None:
         approved_total = ProgressBilling.objects.filter(
             contract=contract,

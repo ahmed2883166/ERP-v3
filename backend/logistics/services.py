@@ -2741,7 +2741,12 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
         "sales_invoice__journal_entry",
         "owner_journal",
         "cost_recognition_journal",
+        "unbilled_revenue_journal",
     )
+    # بند ٢٣٠: كل قراءة للفاتورة أو للحالة تكون **حتى نهاية الفترة**
+    # المطلوبة، لا حتى اليوم. تقرير شهر قديم لا يتغير لأن مستندًا تحرك
+    # اليوم. وبلا تاريخ نهاية (تقرير مفتوح) المرجع هو اليوم.
+    as_of = date_to
     if branch is not None:
         waybills_qs = waybills_qs.filter(branch=branch)
     if date_from:
@@ -2758,18 +2763,27 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
         )
     )
 
-    def invoice_is_effective(wb):
+    def invoice_is_effective(wb, as_of=None):
+        """فاتورة سارية **حتى تاريخ الفترة**، لا حتى اليوم.
+
+        بند ٢٣٠: بوليصة سُوّيت أو فُوترت بعد نهاية الفترة كانت تخرج من
+        تقرير الشهر القديم بأثر رجعي، لأن القراءة كانت بحالة النهارده.
+        """
         invoice = wb.sales_invoice
-        return bool(
+        if not (
             invoice
             and invoice.status == SalesInvoice.Status.POSTED
             and journal_entry_is_effective(invoice.journal_entry)
-        )
+        ):
+            return False
+        if as_of is not None and invoice.journal_entry.entry_date > as_of:
+            return False
+        return True
 
-    def effective_status(wb):
+    def effective_status(wb, as_of=None):
         if wb.status == Waybill.Status.CANCELLED:
             return wb.status
-        if invoice_is_effective(wb):
+        if invoice_is_effective(wb, as_of):
             return Waybill.Status.SETTLED if wb.settlement_id else Waybill.Status.INVOICED
         if wb.status in (Waybill.Status.DELIVERED, Waybill.Status.INVOICED, Waybill.Status.SETTLED):
             # فاتورة معكوسة/مسودة لا تجعلها مفوترة أو مسوّاة في التقرير.
@@ -2778,17 +2792,19 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
 
     # توزيع مبالغ الفاتورة (بنود مرنة ومرتجعات) على بوالصها بنسبة
     # قيمة كل بوليصة من إجمالي بوالص الفاتورة كلها، لا المختارة فقط.
-    effective_invoice_ids = {wb.sales_invoice_id for wb in waybills if invoice_is_effective(wb)}
+    effective_invoice_ids = {wb.sales_invoice_id for wb in waybills if invoice_is_effective(wb, as_of)}
     invoice_weights = {}
+    document_weight_waybills = 0
     if effective_invoice_ids:
         for other in Waybill.objects.filter(
             company=company, sales_invoice_id__in=effective_invoice_ids
         ).prefetch_related("extra_charges"):
             if other.status == Waybill.Status.CANCELLED:
                 continue
-            invoice_weights.setdefault(other.sales_invoice_id, {})[other.pk] = compute_waybill_amounts(other)[
-                "client_total"
-            ]
+            weight, weight_source = _waybill_weight(other, as_of=as_of)
+            if weight_source == "document":
+                document_weight_waybills += 1
+            invoice_weights.setdefault(other.sales_invoice_id, {})[other.pk] = weight
 
     def allocate(invoice_id, total):
         """{waybill_id: share} بمليم مضبوط حين كل بوالص الفاتورة مختارة."""
@@ -2810,7 +2826,7 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
     invoice_amounts = {}
     for wb in waybills:
         invoice = wb.sales_invoice
-        if not invoice_is_effective(wb) or invoice.pk in invoice_amounts:
+        if not invoice_is_effective(wb, as_of) or invoice.pk in invoice_amounts:
             continue
         adjustments = list(invoice.transport_adjustments.all()) + list(invoice.adjustments.all())
         rate = Decimal(str(invoice.exchange_rate or "1"))
@@ -2837,7 +2853,7 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
     metrics = {}
     for wb in waybills:
         amounts = compute_waybill_amounts(wb)
-        status = effective_status(wb)
+        status = effective_status(wb, as_of)
         deferred = _deferred_waybill_cost(wb)
         cost_recognized = bool(wb.cost_recognition_journal_id and wb.cost_recognition_journal.status == "POSTED")
         row = {
@@ -2856,7 +2872,7 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
         }
         if status == Waybill.Status.CANCELLED:
             pass
-        elif invoice_is_effective(wb):
+        elif invoice_is_effective(wb, as_of):
             shares = allocated.get(wb.sales_invoice_id, {})
             row["adjustments_total"] = shares.get("adjustments", {}).get(wb.pk, ZERO)
             row["returns_total"] = shares.get("returns_pretax", {}).get(wb.pk, ZERO)
@@ -2946,7 +2962,7 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
     invoices = []
     seen_invoices = set()
     for wb in waybills:
-        if invoice_is_effective(wb) and wb.sales_invoice_id not in seen_invoices:
+        if invoice_is_effective(wb, as_of) and wb.sales_invoice_id not in seen_invoices:
             seen_invoices.add(wb.sales_invoice_id)
             invoices.append(wb.sales_invoice)
     payments = sales_invoice_payment_map(company, invoices)
@@ -3100,6 +3116,21 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
     }
     return {
         "summary": summary,
+        # بند ٢٣٠: إفصاح الأساس — الحالة والوزن يُقرآن حتى نهاية الفترة لا حتى اليوم،
+        # فما هنا رقم دفتر بتاريخه لا صورة الحالة الحالية. البوالص القديمة
+        # بلا قيد تسليم وزنها من سعر المستند (تقديري) وعددها معلن.
+        "basis_note": (
+            "التقرير يُقرأ حتى نهاية الفترة المطلوبة: الفاتورة السارية تاريخ قيدها، "
+            "ووزن توزيع إيراد الفاتورة من قيد التسليم لا من سعر المستند الحالي. "
+            "تقرير شهر مضى لا يتغير لأن مستندًا تحرك اليوم."
+        ),
+        "weight_basis": {
+            "document_fallback_waybills": document_weight_waybills,
+            "note": (
+                "document_fallback_waybills = بوالص قديمة بلا قيد تسليم، وزن توزيعها من سعر "
+                "المستند وهو تقديري لا رقم دفتر."
+            ),
+        },
         "by_shipper": grouped(lambda wb: wb.shipper_id, lambda wb: wb.shipper.name),
         "by_delegate": grouped(lambda wb: wb.delegate_id or 0, lambda wb: wb.delegate_name or "بدون مندوب"),
         "by_owner": grouped(lambda wb: wb.owner_id, lambda wb: wb.owner.name),
@@ -3953,6 +3984,41 @@ def _waybill_ledger_cost(waybill, amounts) -> Decimal:
     return money(cost)
 
 
+def _waybill_delivery_revenue(waybill) -> Decimal:
+    """إيراد البوليصة المقيد في الدفتر عند التسليم (دائن 4xxx).
+
+    هذا هو الأساس التاريخي لتوزيع إيراد الفاتورة: القيد المُترحّل عند
+    التسليم لا يتغير بعد ترحيله، بخلاف سعر المستند الحالي الذي يعيد كتابة
+    تقرير شهر قديم كلما عُدّل. القيد المعكوس يبقى مرجعًا تاريخيًا لمبلغ
+    التسليم وقت وقوعه.
+    """
+    entry = waybill.unbilled_revenue_journal
+    if entry is None:
+        return ZERO
+    return money(-_entry_amount(entry, ("4",)))
+
+
+def _waybill_weight(waybill, *, as_of=None):
+    """(وزن توزيع إيراد الفاتورة، مصدره) للبوليصة.
+
+    بند ٢٣٠: الوزن من الدفتر (قيد التسليم) لا من سعر المستند الحالي. بوليصة
+    قديمة بلا قيد تسليم (بيانات قبل نقل الاعتراف) ترجع لسعر المستند، والمصدر
+    يُعاد مع الوزن حتى يُعلَن في مخرج التقرير بدل أن يُخلط برقم الدفتر.
+    """
+    ledger = _waybill_delivery_revenue(waybill)
+    if ledger > 0 and (as_of is None or waybill.delivery_date is None or waybill.delivery_date <= as_of):
+        return ledger, "ledger"
+    return max(money(compute_waybill_amounts(waybill)["client_total"]), ZERO), "document"
+
+
+def _waybill_has_delivery_effect(waybill) -> bool:
+    """هل للبوليصة أثر دفتري من التسليم؟ (قيد مستحق أو إيراد غير مفوتر)"""
+    for journal in (waybill.owner_journal, waybill.unbilled_revenue_journal, waybill.cost_recognition_journal):
+        if journal is not None and journal_entry_is_effective(journal):
+            return True
+    return False
+
+
 def waybill_profit_report(company, *, branch=None, date_from=None, date_to=None):
     """تقرير ربح البوليصة: رقم الدفتر هو المعتمد، وربح المستند للمقارنة.
 
@@ -3973,7 +4039,10 @@ def waybill_profit_report(company, *, branch=None, date_from=None, date_to=None)
         "sales_invoice__journal_entry",
         "cost_recognition_journal",
         "owner_journal",
+        "unbilled_revenue_journal",
     )
+    # بند ٢٣٠: مرجع التقرير نهاية فترته لا اليوم.
+    as_of = date_to
     if branch is not None:
         waybills_qs = waybills_qs.filter(branch=branch)
     if date_from:
@@ -4019,16 +4088,25 @@ def waybill_profit_report(company, *, branch=None, date_from=None, date_to=None)
             )
         )
         total = money(total - returns_total)
-        weights = [max(money(compute_waybill_amounts(wb)["client_total"]), ZERO) for wb in group]
+        # بند ٢٣٠: وزن التوزيع من الدفتر (قيد التسليم) لا من سعر المستند
+        # الحالي، فلا يتغيّر نصيب بوليصة من إيراد فاتورة قديمة بعد تعديل سعرها.
+        # البوليصة الملغاة لا وزن لها ولا تستهلك نصيبًا (بند ١٩٢).
+        live = [wb for wb in group if wb.status != Waybill.Status.CANCELLED]
+        weights = [_waybill_weight(wb, as_of=as_of)[0] for wb in live]
         weight_total = sum(weights, ZERO)
-        for waybill, weight in zip(group, weights):
+        for waybill, weight in zip(live, weights):
             share = ZERO if weight_total == 0 else money(total * weight / weight_total)
             invoice_revenue[waybill.pk] = share
             returns_by_waybill[waybill.pk] = ZERO if weight_total == 0 else money(returns_total * weight / weight_total)
+        if live and weight_total == 0 and len(live) == 1:
+            invoice_revenue[live[0].pk] = total
 
     rows = []
     for waybill in waybills:
-        if waybill.status == Waybill.Status.CANCELLED:
+        # بند ٢٣٠: الحالة من أثرها الدفتري لا من الحالة الحالية — بوليصة
+        # ملغاة بلا قيد تسليم ليس لها صف أصلًا (لا تختفي بوليصة كانت مسلّمة
+        # في الفترة لأنها أُلغيت بعدها؛ الإلغاء بعد التسليم غير متاح أصلًا).
+        if waybill.status == Waybill.Status.CANCELLED and not _waybill_has_delivery_effect(waybill):
             continue
         amounts = compute_waybill_amounts(waybill)
         ledger_revenue = invoice_revenue.get(waybill.pk, ZERO)
@@ -4037,6 +4115,7 @@ def waybill_profit_report(company, *, branch=None, date_from=None, date_to=None)
         ledger_cost = _waybill_ledger_cost(waybill, amounts)
         ledger_profit = money(ledger_revenue - ledger_cost)
         document_profit = money(amounts["profit_amount"])
+        weight_value, weight_source = _waybill_weight(waybill, as_of=as_of)
         rows.append(
             {
                 "id": waybill.pk,
@@ -4057,6 +4136,10 @@ def waybill_profit_report(company, *, branch=None, date_from=None, date_to=None)
                 "document_profit": str(document_profit),
                 "document_profit_label": "للمقارنة",
                 "difference": str(money(document_profit - ledger_profit)),
+                # بند ٢٣٠: مصدر وزن التوزيع يُعلَن لكل صف. "document" يعني
+                # بوليصة قديمة بلا قيد تسليم فوزنها تقديري، لا رقم دفتر.
+                "revenue_weight_source": weight_source,
+                "revenue_weight": str(weight_value),
             }
         )
 
@@ -4067,8 +4150,18 @@ def waybill_profit_report(company, *, branch=None, date_from=None, date_to=None)
         "basis": "ledger",
         "basis_note": (
             "الرقم المعتمد هو رقم الدفتر (قيد الفاتورة وقيد إثبات التكلفة). "
-            "ربح البوليصة من المستند يظهر للمقارنة فقط ولا يدخل في الإجمالي المعتمد."
+            "ربح البوليصة من المستند يظهر للمقارنة فقط ولا يدخل في الإجمالي المعتمد. "
+            "توزيع إيراد الفاتورة على بوالصها بوزن قيد التسليم لا بسعر المستند الحالي (بند ٢٣٠)، "
+            "والحالة تُقرأ حتى نهاية الفترة المطلوبة لا حتى اليوم."
         ),
+        "weight_basis": {
+            "ledger": sum(1 for row in rows if row["revenue_weight_source"] == "ledger"),
+            "document": sum(1 for row in rows if row["revenue_weight_source"] == "document"),
+            "note": (
+                "ledger = وزن من قيد التسليم في الدفتر. document = بوليصة قديمة بلا قيد تسليم، "
+                "وزنها من سعر المستند وهو تقديري ولا يدخل في رقم معتمد."
+            ),
+        },
         "policy_note": (
             "سياسة ١٨ ديسمبر: مرتجع العميل يخفّض الإيراد وحده؛ تكلفة النقل ومستحق صاحب "
             "العربية المعترف بهما عند التسليم يبقيان كما هما ما لم يوجد مستند مطالبة "

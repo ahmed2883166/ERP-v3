@@ -917,7 +917,10 @@ def treasury_reconciliation(company, branch=None):
     rows = []
     for accounts in groups.values():
         gl_account = accounts[0].account
-        lines = effective_journal_lines(company).filter(account=gl_account)
+        # بند ٢١٠: قيد مؤرخ في المستقبل على حساب البنك يدخل جانب الدليل ولا
+        # يدخل الرصيد التشغيلي (المعروض حتى اليوم)، فيظهر فرق وهمي بقدره.
+        # المطابقة تقرأ الدفاتر حتى اليوم لا حتى آخر قيد مرحّل.
+        lines = effective_journal_lines(company).filter(account=gl_account, entry__entry_date__lte=clock_today())
         if branch is not None:
             lines = lines.filter(branch_line_q(branch))
         agg = lines.aggregate(debit=Sum("debit"), credit=Sum("credit"))
@@ -1463,11 +1466,17 @@ def weekly_negative_treasury_report(company, *, days=7, end=None, branch=None) -
 
     end = end or timezone.now()
     start = end - datetime.timedelta(days=days)
+    # بند ٢١٣: التقرير عن الحركات التي وقعت في الأسبوع، لا عن التأكيدات التي
+    # سُجّلت فيه. نافذة السجل تُوسَّع (تأكيد متأخر لحركة داخل الأسبوع) ثم
+    # يُرشَّح كل سطر بتاريخ الحركة نفسه.
+    scan_start = start - datetime.timedelta(days=30)
+    window_from = start.date().isoformat()
+    window_to = end.date().isoformat()
     logs = (
         AuditLog.objects.filter(
             company=company,
             action="confirm_negative_treasury",
-            created_at__gte=start,
+            created_at__gte=scan_start,
             created_at__lte=end,
         )
         .select_related("user")
@@ -1490,6 +1499,13 @@ def weekly_negative_treasury_report(company, *, days=7, end=None, branch=None) -
         for warning in (log.details or {}).get("warnings", []):
             branch_ids = _negative_log_branch_ids(log, warning)
             if branch is not None and branch.pk not in branch_ids:
+                continue
+            entry_date = warning.get("entry_date")
+            if entry_date:
+                if not (window_from <= str(entry_date) <= window_to):
+                    continue
+            elif not (window_from <= log.created_at.date().isoformat() <= window_to):
+                # سجل قديم بلا تاريخ حركة محفوظ: يُحكم بوقت التأكيد كما كان.
                 continue
             rows.append(
                 {
@@ -1978,7 +1994,6 @@ def post_unrealized_fx(company, as_of, *, user=None, branch=None):
     مبالغ القيد مع خزائن الفرع الذي يُرحَّل بفرعه.
     """
     summary = unrealized_fx_summary(company, as_of, branch=branch)
-    total = Decimal(summary["total_difference"])
     rows = [row for row in summary["rows"] if Decimal(row["difference"]) != 0]
     # إعادة الضغط على «ترحيل الفرق» كانت تُرحّل الفرق نفسه مرة أخرى:
     # الحساب يقارن القيمة الدفترية الأصلية بسعر الإقفال ولا يرى القيد
@@ -2004,8 +2019,13 @@ def post_unrealized_fx(company, as_of, *, user=None, branch=None):
     # «ترحيل الفرق» في تاريخ سبق ترحيله ينتهي بلا أثر.
     if not rows:
         return summary
-    gain_account = get_or_create_account(company, FX_GAIN_UNREALIZED) if total > 0 else None
-    loss_account = get_or_create_account(company, FX_LOSS_UNREALIZED) if total < 0 else None
+    # بند ٥١: المكسب والخسارة لا يُقاصّان في سطر واحد. كان الإجمالي الصافي
+    # وحده هو ما يُرحَّل على 4720 أو 5720، فخسارة 500 داخل مكسب صافٍ 500
+    # كانت تختفي تمامًا من حساب الخسائر ويظهر الربح 500 بدل 1,000. الآن
+    # يُرحَّل مجمّع المكاسب على 4720 ومجمّع الخسائر على 5720 — والقيد يظل
+    # متوازنًا لأن أسطر الخزائن تحمل الفروق نفسها بالاتجاه المعاكس.
+    gain_total = sum((Decimal(row["difference"]) for row in rows if Decimal(row["difference"]) > 0), Decimal("0"))
+    loss_total = sum((-Decimal(row["difference"]) for row in rows if Decimal(row["difference"]) < 0), Decimal("0"))
     lines = []
     for row in rows:
         difference = Decimal(row["difference"])
@@ -2014,10 +2034,22 @@ def post_unrealized_fx(company, as_of, *, user=None, branch=None):
             lines.append({"account": account.account, "debit": difference, "credit": Decimal("0")})
         else:
             lines.append({"account": account.account, "debit": Decimal("0"), "credit": -difference})
-    if total > 0:
-        lines.append({"account": gain_account, "debit": Decimal("0"), "credit": total})
-    elif total < 0:
-        lines.append({"account": loss_account, "debit": -total, "credit": Decimal("0")})
+    if gain_total > 0:
+        lines.append(
+            {
+                "account": get_or_create_account(company, FX_GAIN_UNREALIZED),
+                "debit": Decimal("0"),
+                "credit": gain_total,
+            }
+        )
+    if loss_total > 0:
+        lines.append(
+            {
+                "account": get_or_create_account(company, FX_LOSS_UNREALIZED),
+                "debit": loss_total,
+                "credit": Decimal("0"),
+            }
+        )
     entry = post_journal(
         company=company,
         entry_date=as_of,

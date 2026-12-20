@@ -157,9 +157,11 @@ class UnrealizedFxRepeatTests(TestCase):
         eur_account.refresh_from_db()
         self.assertEqual(self.usd_account.current_balance, Decimal("5500.00"))
         self.assertEqual(eur_account.current_balance, Decimal("5500.00"))
-        # الصافي صفر: لا ربح ولا خسارة غير محققة.
-        self.assertEqual(gl_balance(self.company, "4720"), Decimal("0.00"))
-        self.assertEqual(gl_balance(self.company, "5720"), Decimal("0.00"))
+        # بند ٥١ (٢٠ ديسمبر): المكسب والخسارة لا يُقاصّان. الصافي صفر يعني
+        # ألا أثر صافٍ في الربح، لا أن تختفي الخسارة: 4720 دائن 500 و5720
+        # مدين 500 — كلاهما بقيمته الإجمالية، والقيد يظل متوازنًا.
+        self.assertEqual(gl_balance(self.company, "4720"), Decimal("-500.00"))
+        self.assertEqual(gl_balance(self.company, "5720"), Decimal("500.00"))
 
     def test_branch_scope_matches_the_posted_entry(self):
         """قيد إعادة التقييم يحمل فرعًا: لا يرحّل فروق فروع أخرى في قيده."""

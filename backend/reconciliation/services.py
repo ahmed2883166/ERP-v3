@@ -346,6 +346,41 @@ def _fx_transfer_signed(treasury_account, transfer):
     return amount if transfer.to_account_id == treasury_account.pk else -amount
 
 
+def documents_without_entries(company, treasury_account, start, end):
+    """مستندات على الحساب بلا قيد محاسبي — استثناءات لا فروق مطابقة (بند ٥٥).
+
+    الشيك الوارد المودع للتحصيل ولم يُحصَّل بعد: الدفاتر لا تحمل له قيدًا حتى
+    التحصيل، والكشف لا يعرفه بعد. عرضه «إيداعًا بالطريق» كان يظبّط الكشف على
+    دفاتر ناقصة — الإيداع بالطريق فرق توقيت بين قيد قائم وكشف لم يلحقه. هنا
+    يُعرض صريحًا لقائمة استثناءات، ولا يدخل الفرق المحسوب ولا الموانع.
+    """
+    from cheques.models import Cheque
+
+    cheques = Cheque.objects.filter(
+        company=company,
+        treasury_account=treasury_account,
+        kind=Cheque.Kind.RECEIVED,
+        status=Cheque.Status.UNDER_COLLECTION,
+        deposit_date__gte=start,
+        deposit_date__lte=end,
+    ).order_by("deposit_date", "pk")
+    rows = []
+    for cheque in cheques:
+        if cheque.clearance_receipt_id is not None or cheque.journal_entry_id is not None:
+            continue
+        rows.append(
+            {
+                "kind": "cheque_without_entry",
+                "document": f"شيك وارد {cheque.cheque_number}",
+                "date": str(cheque.deposit_date),
+                "amount": str(cheque.amount),
+                "detail": "مودع للتحصيل بلا قيد محاسبي — لا يُحسب كإيداع بالطريق",
+                "cheque": cheque.pk,
+            }
+        )
+    return rows
+
+
 def book_balance(company, treasury_account, date_to):
     """الرصيد الدفتري لحساب البنك حتى تاريخ معيّن.
 
@@ -892,6 +927,8 @@ def compute_summary(recon):
         )
     return {
         "currency_code": (account.currency.code if is_foreign_account(account) else None),
+        # استثناءات: مستندات بلا قيد — تُعرض ولا تدخل الفرق (بند ٥٥).
+        "exceptions": documents_without_entries(recon.company, account, start, end),
         "book_balance": book,
         "statement_balance": statement,
         "statement_lines_total": statement_lines_total,

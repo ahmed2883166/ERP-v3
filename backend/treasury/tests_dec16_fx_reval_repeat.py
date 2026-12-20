@@ -54,6 +54,13 @@ class UnrealizedFxRepeatTests(TestCase):
         self.eur = get_or_create_currency("EUR")
         self.usd_account = self._account("بنك دولار", self.usd, self.branch, "1010")
         self.counterpart = get_account(self.company, "1100")
+        # بند ٥٠: الصرف بسعر يخالف سعر الدفتر يحتاج ربط حسابي للفرق المحقق.
+        from accounting.models import AccountingSettings
+
+        settings, _ = AccountingSettings.objects.get_or_create(company=self.company)
+        settings.realized_fx_gain_account = get_account(self.company, "4710")
+        settings.realized_fx_loss_account = get_account(self.company, "5710")
+        settings.save()
 
     def _account(self, name, currency, branch, code):
         return TreasuryAccount.objects.create(
@@ -200,19 +207,23 @@ class UnrealizedFxRepeatTests(TestCase):
         post_unrealized_fx(self.company, JAN_31, user=self.user)
         self._payment(self.usd_account, self.usd, "100", "50", datetime.date(2026, 2, 10))
 
+        # بند ٥٠: الصرف بسعر ٥٠ وسعر الدفتر ٥٥ (بعد تقييم يناير) يستهلك
+        # القيمة الدفترية بسعر الدفتر ويعترف بخسارة محققة ٥٠٠ وقت الصرف،
+        # فلم يبقَ في الدفتر شيء يُرحَّل عند إغلاق المركز.
+        self.assertEqual(gl_balance(self.company, "5710"), Decimal("500.00"), "الخسارة المحققة وقت الصرف")
         summary = unrealized_fx_summary(self.company, FEB_28)
-        self.assertEqual(summary["rows"][0]["fc_balance"], "0.00")
-        self.assertEqual(summary["total_difference"], "-500.00")
+        self.assertEqual(summary["rows"], [], "لا صف: المركز مغلق والدفتر مستهلك")
+        self.assertEqual(summary["total_difference"], "0.00", "لا فرق غير محقق بعد إغلاق المركز")
         result = post_unrealized_fx(self.company, FEB_28, user=self.user)
-        self.assertIn("journal_entry_id", result)
+        self.assertNotIn("journal_entry_id", result, "لا شيء يُرحَّل: الدفتر استُهلك بسعره")
         self.usd_account.refresh_from_db()
-        # القيمة الدفترية المتبقية بعد إغلاق المركز تُصفَّر، وربح يناير غير
-        # المحقق يُلغى — لا يبقى 500 في الحساب بلا رصيد أجنبي يقابلها.
         self.assertEqual(self.usd_account.current_balance, Decimal("0.00"))
-        # ربح يناير غير المحقق (دائن 4720) يُقابله خسارة إغلاق المركز
-        # (مدين 5720): صافي الأثر على الدخل صفر، والحسابان لا يبقيان مفتوحين.
+        # ربح يناير غير المحقق (دائن 4720 بـ٥٠٠) قابله خسارة محققة بنفس
+        # المبلغ عند الصرف (مدين 5710)، فصافي الأثر على الدخل صفر بلا قيد
+        # إغلاق — لا يبقى 500 في حساب غير محقق بلا رصيد أجنبي يقابلها.
         self.assertEqual(gl_balance(self.company, "4720"), Decimal("-500.00"))
-        self.assertEqual(gl_balance(self.company, "5720"), Decimal("500.00"))
+        self.assertEqual(gl_balance(self.company, "5710"), Decimal("500.00"))
+        self.assertEqual(gl_balance(self.company, "5720"), Decimal("0.00"))
 
     def test_adjustments_are_tracked_per_account_and_entry(self):
         """كل قيد إعادة تقييم يسجّل أثره على كل خزينة على حدة."""

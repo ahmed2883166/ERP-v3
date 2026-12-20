@@ -460,11 +460,43 @@ class ProfitabilityViewSet(BranchScopedMixin, viewsets.ViewSet):
     filter_backends = [SearchFilter]
 
     def list(self, request):
+        """ربحية الشحنات لنطاق المستخدم، وبفترة اختيارية (بند ٢٣٦).
+
+        الفترة تُقرأ من ``?date_from=``/``?date_to=`` على تاريخ الشحن — نفس
+        حقل قائمة الشحنات. تاريخ غير صحيح أو فترة معكوسة يُرفضان 400 بدل
+        تجاهلهما صامتين: تقرير مالي بفترة فُهمت غلط يعطي رقمًا غلط بلا إنذار.
+        """
         company = company_from_request(request)
         if company is None:
             return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        date_from = _parse_date(request.query_params.get("date_from"), "date_from")
+        date_to = _parse_date(request.query_params.get("date_to"), "date_to")
+        if date_from is not None and date_to is not None and date_from > date_to:
+            return Response(
+                {"detail": "فترة التقرير معكوسة: تاريخ البداية بعد تاريخ النهاية."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         scoped = self.apply_branch_filter(Shipment.objects.filter(company=company))
         ids = request.query_params.get("shipment")
         if ids:
             scoped = scoped.filter(pk=_int_param(ids, "shipment"))
-        return Response(profitability_report(company, shipment_ids=list(scoped.values_list("pk", flat=True))))
+        rows = profitability_report(
+            company,
+            shipment_ids=list(scoped.values_list("pk", flat=True)),
+            date_from=date_from,
+            date_to=date_to,
+        )
+        # الشحنة بلا تاريخ شحن لا تدخل تقريرًا بفترة. إسقاطها معلن في مخرج
+        # التقرير نفسه لا في وصف الدالة وحدها: مستخدم يقرأ مجموعًا ناقصًا
+        # بلا أن يعرف أن شحنات خرجت من الحساب يبني قرارًا على رقم غلط.
+        # بلا فترة لا شيء يُسقط، فالعدّاد صفر.
+        excluded = 0
+        if date_from is not None or date_to is not None:
+            excluded = scoped.filter(shipping_date__isnull=True).count()
+        return Response(
+            {
+                "rows": rows,
+                "included_count": len(rows),
+                "excluded_without_shipping_date": excluded,
+            }
+        )

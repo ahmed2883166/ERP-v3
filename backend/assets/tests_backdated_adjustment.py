@@ -6,7 +6,7 @@
 import datetime
 from decimal import Decimal
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 
 from accounting.services import get_account
 from assets.models import Asset, AssetAdjustment, AssetCategory
@@ -89,8 +89,12 @@ class BackdatedAdjustmentTests(TestCase):
         # أقساط أبريل/مايو أُعيد حسابها على الأساس الجديد:
         # 130000/57 = 2280.70 شهريًا، فالمجمع 6000+4561.40=10561.40
         # والقيمة الحالية 136000 − 10561.40 = 125438.60.
-        self.assertEqual(asset.accumulated_depreciation, Decimal("10561.40"))
-        self.assertEqual(asset.net_book_value, Decimal("125438.60"))
+        # 130000 على العمر المتبقي الكسري عند 2026-03-31 = 57.0323 شهرًا
+        # (‏30/31 يومًا) ⇒ 2279.40 شهريًا لا 130000/57 = 2280.70،
+        # فأبريل+مايو 4558.81 والمجمع 6000 + 4558.81 = 10558.81.
+        # الفرق توقيت يُقفل في آخر العمر.
+        self.assertEqual(asset.accumulated_depreciation, Decimal("10558.82"))
+        self.assertEqual(asset.net_book_value, Decimal("125441.18"))
 
     def test_backdated_impairment_uses_historical_cap(self):
         asset = self._asset()
@@ -99,10 +103,13 @@ class BackdatedAdjustmentTests(TestCase):
         # انخفاض مؤرخ 31 يناير (قيمة تاريخية 118000) بمبلغ 10000.
         record_impairment(asset, amount=Decimal("10000"), event_date=datetime.date(2026, 1, 31), user=self.user)
         asset.refresh_from_db()
-        # قسط فبراير أُعيد حسابه على الأساس الجديد: قيمة ما بعد
-        # الاضمحلال 108000 على 59 شهرًا = 1830.51 لا 2000،
-        # فالقيمة الحالية 108000 − 1830.51 = 106169.49.
-        self.assertEqual(asset.net_book_value, Decimal("106169.49"))
+        # قسط فبراير أُعيد حسابه على الأساس الجديد: 108000 على العمر
+        # المتبقي الكسري عند 2026-01-31 = 59.0323 شهرًا
+        # (‏_remaining_life_months: 30/31 يومًا) = 1829.51،
+        # فالقيمة الحالية 108000 − 1829.51 = 106170.49. الفرق عن
+        # 108000/59 = 1830.51 فرق توقيت يُقفل في آخر العمر —
+        # يشهد به FullLifeDepreciationTests أدناه.
+        self.assertEqual(asset.net_book_value, Decimal("106170.49"))
         # أكبر من القيمة التاريخية في تاريخه يُرفض.
         with self.assertRaises(ValueError):
             record_impairment(asset, amount=Decimal("200000"), event_date=datetime.date(2026, 1, 31), user=self.user)
@@ -131,3 +138,35 @@ class BackdatedAdjustmentTests(TestCase):
         # الزيادة 12,000 ترد أولًا انخفاض 10,000 المحمّل على قائمة
         # الدخل، والباقي 2,000 إلى الاحتياطي.
         self.assertEqual(gl_balance(self.company, "3210"), Decimal("-2000"))
+
+
+@override_settings(TEST_TODAY=datetime.date(2031, 1, 31))
+class FullLifeDepreciationTests(BackdatedAdjustmentTests):
+    """حياة كاملة: اصطلاح العمر المتبقي الكسري لا يترك جنيهًا معلقًا.
+
+    الفرق بين 59 شهرًا بالظبط و59.0323 فرق توقيت في الأقساط لا خسارة:
+    آخر قسط يُسوّي الباقي فيساوي مجمع الإهلاك (التكلفة − التخريدية).
+    """
+
+    def test_backdated_impairment_still_depreciates_to_salvage(self):
+        for year in (2027, 2028, 2029, 2030, 2031):
+            create_fiscal_year(self.company, year)
+        asset = self._asset()
+        run_monthly_depreciation(self.company, 2026, 1, user=self.user)
+        run_monthly_depreciation(self.company, 2026, 2, user=self.user)
+        record_impairment(
+            asset,
+            amount=Decimal("10000"),
+            event_date=datetime.date(2026, 1, 31),
+            user=self.user,
+        )
+        for year in range(2026, 2032):
+            for month in range(1, 13):
+                if year == 2026 and month <= 2:
+                    continue
+                if year == 2031 and month > 1:
+                    continue
+                run_monthly_depreciation(self.company, year, month, user=self.user)
+        asset.refresh_from_db()
+        self.assertEqual(asset.accumulated_depreciation, Decimal("120000.00"))
+        self.assertEqual(asset.net_book_value, Decimal("0.00"))

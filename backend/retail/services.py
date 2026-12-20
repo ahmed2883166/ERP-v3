@@ -8846,6 +8846,11 @@ def reverse_customer_advance_recognition(recognition, *, created_by=None, entry_
     القيد قد عُكس من اليومية قبل هذه المزامنة وبقي السجل غير
     متزامن (recognized_amount ما زال محسوبًا)، يُصلَح السجل وحده
     بلا قيد جديد، فلا يبقى الاعتراف عالقًا لا يُعكس ولا تُعكس دفعته.
+
+    المعترف به يُعاد حسابه من الاعترافات الباقية **بتاريخها** (بند ٢٢)
+    لا بخصم مبلغ الاعتراف من الرصيد: اعتراف مسجَّل بتاريخ مستقبلي لم
+    يكن محسوبًا في الرصيد أصلًا، فخصمه عند عكسه كان يجعل الرصيد سالبًا
+    بمقدار لم يُعترف به قط.
     """
     recognition = CustomerAdvanceRecognition.objects.select_for_update().get(pk=recognition.pk)
     advance = CustomerAdvance.objects.select_for_update().get(pk=recognition.advance_id)
@@ -8856,7 +8861,7 @@ def reverse_customer_advance_recognition(recognition, *, created_by=None, entry_
             raise ValueError("الدفعة المقدمة معكوسة — لا يمكن عكس اعتراف منها.")
         recognition.reversed = True
         recognition.save(update_fields=["reversed"])
-        advance.recognized_amount -= recognition.amount
+        advance.recognized_amount = _recognized_amount_as_of(advance)
         advance.status = _advance_status(advance)
         advance.save(update_fields=["recognized_amount", "status"])
         _log_advance_recognition_reversal(recognition, advance, created_by)
@@ -8878,7 +8883,7 @@ def reverse_customer_advance_recognition(recognition, *, created_by=None, entry_
         # حالة قديمة: القيد عُكس من اليومية ولم يُزامَن السجل.
         recognition.reversed = True
         recognition.save(update_fields=["reversed"])
-        advance.recognized_amount -= recognition.amount
+        advance.recognized_amount = _recognized_amount_as_of(advance)
         if advance.status != CustomerAdvance.Status.REVERSED:
             advance.status = _advance_status(advance)
         advance.save(update_fields=["recognized_amount", "status"])

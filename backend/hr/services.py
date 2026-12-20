@@ -78,6 +78,7 @@ from .tax_packs import (
     get_tax_pack,
     insurance_pack_version,
     insurance_uses_live_pack,
+    insurance_valid_until,
     named_contract_type_codes,
     pack_insurance_config,
 )
@@ -2936,6 +2937,42 @@ def seed_default_ruleset(company):
     return ruleset, True
 
 
+def insurance_pack_expiry(company, on_date=None):
+    """هل أرقام حزمة التأمينات المستخدمة منتهية الصلاحية في تاريخ؟
+
+    أرقام الحزمة تخص سنة بعينها؛ بعد آخر يوم فيها تُحتسب السنة الجديدة بأرقام
+    السنة السابقة بلا إشارة. هنا التنبيه فقط — **الحساب لا يتوقف** (إيقاف
+    الرواتب في أول يناير حتى نزول حزمة جديدة ضرر أكبر من أسبوع بأرقام قديمة).
+    """
+    from core.clock import today as clock_today
+
+    on_date = on_date or clock_today()
+    if isinstance(on_date, str):
+        on_date = date.fromisoformat(on_date)
+    valid_until = insurance_valid_until(company.country)
+    expired = valid_until is not None and on_date > valid_until
+    message = ""
+    if expired:
+        message = (
+            f"حزمة تأمينات {valid_until.year} منتهية — الأرقام المستخدمة مش محدَّثة. "
+            f"آخر يوم سريان لها {valid_until}؛ حدِّث الحزمة القانونية لسنة {on_date.year}."
+        )
+    return {"expired": expired, "valid_until": valid_until, "message": message}
+
+
+def payroll_pack_note(cycle):
+    """ملاحظة سطر كشف المرتب: هل حُسب على حزمة تأمينات منتهية؟
+
+    الحساب يكمل (قرار ٢٠ ديسمبر ٢٠٢٦) لكن السطر يقولها صريحًا، فلا يخرج كشف
+    بأرقام سنة سابقة بلا تفسير.
+    """
+    company = getattr(cycle, "company", None)
+    if company is None:
+        return ""
+    on_date = cycle.period_end or cycle.period_start
+    return insurance_pack_expiry(company, on_date)["message"]
+
+
 def insurance_pack_status(company):
     """هل نسب التأمينات في مجموعة قواعد الشركة مطابقة للحزمة القانونية الحالية؟
 
@@ -2950,9 +2987,18 @@ def insurance_pack_status(company):
     """
     from .models import PayrollRuleSet
 
+    expiry = insurance_pack_expiry(company)
     rule_set = PayrollRuleSet.objects.filter(company=company, is_active=True).order_by("-effective_from", "-id").first()
     if rule_set is None:
-        return {"checked": False, "stale": False, "message": "", "rule_set": None}
+        return {
+            "checked": False,
+            "stale": False,
+            "message": "",
+            "rule_set": None,
+            "expired": expiry["expired"],
+            "valid_until": expiry["valid_until"],
+            "expiry_message": expiry["message"],
+        }
     configuration = rule_set.configuration if isinstance(rule_set.configuration, dict) else {}
     try:
         current_version = insurance_pack_version(company.country)
@@ -2971,6 +3017,9 @@ def insurance_pack_status(company):
             "rule_set": rule_set.pk,
             "stored_version": stored_version,
             "current_version": current_version,
+            "expired": expiry["expired"],
+            "valid_until": expiry["valid_until"],
+            "expiry_message": expiry["message"],
         }
     if stored_version:
         stale = str(stored_version) != str(current_version)
@@ -2996,6 +3045,9 @@ def insurance_pack_status(company):
         "rule_set": rule_set.pk,
         "stored_version": stored_version,
         "current_version": current_version,
+        "expired": expiry["expired"],
+        "valid_until": expiry["valid_until"],
+        "expiry_message": expiry["message"],
     }
 
 

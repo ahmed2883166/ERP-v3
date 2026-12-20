@@ -25,7 +25,12 @@ from django.db.models import Q, Sum
 from django.utils import timezone
 
 from accounting.models import JournalEntry
-from accounting.services import effective_journal_lines, get_or_create_account, post_journal
+from accounting.services import (
+    effective_journal_lines,
+    get_or_create_account,
+    journal_reversal_flips,
+    post_journal,
+)
 from audit.services import log_action
 from treasury.models import TreasuryAccount
 
@@ -107,19 +112,35 @@ def is_foreign_account(treasury_account):
     return currency_id is not None and company_currency_id is not None and currency_id != company_currency_id
 
 
-def _fx_docs(treasury_account, date_from=None, date_to=None):
-    """مستندات حركة العملة الأجنبية المرحّلة على الحساب (غير المعكوسة)."""
-    from treasury.models import TreasuryFxTransaction
+def _fx_docs(treasury_account, date_from=None, date_to=None, *, as_of=None):
+    """مستندات حركة العملة الأجنبية على الحساب.
 
-    qs = TreasuryFxTransaction.objects.filter(
-        treasury_account=treasury_account,
-        status=TreasuryFxTransaction.Status.POSTED,
-    ).select_related("treasury_transaction")
+    بلا ``as_of`` تُستبعد المعكوسة كلها (السلوك القديم). وبـ``as_of``
+    يبقى المستند المعكوس *بعد* التاريخ فعّالًا في التاريخ (TRE-9): عكس
+    مستند في ٢٠٢٥ كان يمحي أثره من مطابقة ٢٠٢٤ عند إعادة حسابها، فيتغيّر
+    رصيد سنة مقفولة بأثر رجعي. التقييم بدالة الخزينة نفسها المستخدمة في
+    ``unrealized_fx_summary`` فلا يخالف التقرير التاريخي رصيد الأستاذ.
+    """
+    from treasury.models import TreasuryFxTransaction
+    from treasury.services import _fx_document_active_as_of
+
+    statuses = [TreasuryFxTransaction.Status.POSTED]
+    if as_of is not None:
+        statuses.append(TreasuryFxTransaction.Status.REVERSED)
+    qs = TreasuryFxTransaction.objects.filter(treasury_account=treasury_account, status__in=statuses).select_related(
+        "treasury_transaction", "treasury_transaction__journal_entry", "currency"
+    )
     if date_from is not None:
         qs = qs.filter(transaction_date__gte=date_from)
     if date_to is not None:
         qs = qs.filter(transaction_date__lte=date_to)
-    return qs.order_by("transaction_date", "pk")
+    docs = list(qs.order_by("transaction_date", "pk"))
+    if as_of is not None and docs:
+        flips = journal_reversal_flips(
+            [doc.treasury_transaction.journal_entry_id for doc in docs if doc.treasury_transaction_id]
+        )
+        docs = [doc for doc in docs if _fx_document_active_as_of(doc, flips, as_of)]
+    return docs
 
 
 def _fx_signed(doc):
@@ -173,7 +194,7 @@ def fx_book_balance(treasury_account, date_to):
     """الرصيد الدفتري بالعملة الأجنبية حتى تاريخ: افتتاحي + حركات fx المرحّلة."""
     opening = _fx_opening_fc(treasury_account)
     total = opening
-    for doc in _fx_docs(treasury_account, date_to=date_to):
+    for doc in _fx_docs(treasury_account, date_to=date_to, as_of=date_to):
         total += _fx_signed(doc)
     return total.quantize(CENT, rounding=ROUND_HALF_UP)
 
@@ -181,7 +202,7 @@ def fx_book_balance(treasury_account, date_to):
 def fx_book_items(treasury_account, start, end):
     """بنود دفترية بعملة الحساب الأجنبية: مستند حركة لكل قيدها."""
     items = []
-    for doc in _fx_docs(treasury_account, date_from=start, date_to=end):
+    for doc in _fx_docs(treasury_account, date_from=start, date_to=end, as_of=end):
         entry = doc.treasury_transaction.journal_entry if doc.treasury_transaction_id else None
         if entry is None:
             continue
@@ -328,7 +349,7 @@ def _pre_period_outstanding(company, treasury_account, period_start, gap_end=Non
     before = gap_end if gap_end is not None else period_start - datetime.timedelta(days=1)
     if is_foreign_account(treasury_account):
         rows = []
-        for doc in _fx_docs(treasury_account, date_to=before):
+        for doc in _fx_docs(treasury_account, date_to=before, as_of=before):
             entry = doc.treasury_transaction.journal_entry if doc.treasury_transaction_id else None
             if entry is None:
                 continue

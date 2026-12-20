@@ -13,6 +13,7 @@
 الزكاة شأن تجاري وليست من المرتبات.
 """
 
+from datetime import date
 from decimal import Decimal
 
 from django.core.exceptions import ValidationError
@@ -35,6 +36,10 @@ COUNTRY_PACKS = {
         # إصدار حزمة التأمينات: يتغيّر وحده حين تتغيّر الأرقام القانونية،
         # فتُقارَن به مجموعة قواعد كل شركة قائمة ويظهر تنبيه إن كانت قديمة.
         "insurance_version": "2026-01-01",
+        # أرقام التأمينات أعلاه هي أرقام سنة ٢٠٢٦ وحدها: بعد ٣١ ديسمبر ٢٠٢٦
+        # تصبح حزمة منتهية، فيُنبَّه المستخدم صراحةً بدل أن تُحتسب سنة جديدة
+        # بأرقام السنة السابقة بلا إشارة. الحساب لا يتوقف — التنبيه فقط.
+        "insurance_valid_until": "2026-12-31",
         # أنواع العقود التي يُبنى عليها نطاق قرار زيادة الراتب (قانون العمل
         # المصري). «أخرى» ليست فلترًا تلقائيًا: المستخدم يعلّم الموظفين بنفسه،
         # والاختيار محصور في من نوعه خارج الأنواع الثلاثة المسماة.
@@ -66,6 +71,8 @@ COUNTRY_PACKS = {
         },
         # إصدار الحزمة الأساسية (شريحة المعاش تُحسب بتاريخ الدورة لا هنا).
         "insurance_version": "2026-01-01",
+        # حدود ونِسب ٢٠٢٦ وحدها — نفس قاعدة مصر: تنبيه بعد انتهاء السنة.
+        "insurance_valid_until": "2026-12-31",
         # غير سعودي: أخطار مهنية 2% من صاحب العمل فقط.
         "insurance_expat": {
             "min_base": "400",
@@ -179,3 +186,12 @@ def insurance_pack_version(country):
     """إصدار حزمة التأمينات لبلد (None إن لم توجد حزمة)."""
     pack = COUNTRY_PACKS.get(country) or {}
     return pack.get("insurance_version")
+
+
+def insurance_valid_until(country):
+    """آخر يوم تسري فيه أرقام حزمة التأمينات لبلد (None إن لم تُحدَّد)."""
+    pack = COUNTRY_PACKS.get(country) or {}
+    raw = pack.get("insurance_valid_until")
+    if not raw:
+        return None
+    return date.fromisoformat(str(raw)) if isinstance(raw, str) else raw

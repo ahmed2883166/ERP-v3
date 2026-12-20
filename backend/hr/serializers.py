@@ -1020,7 +1020,10 @@ class PayrollRuleSetSerializer(ValidatedModelSerializer):
 
         if obj.company_id is None:
             return ""
-        return insurance_pack_status(obj.company).get("message", "")
+        status = insurance_pack_status(obj.company)
+        # تنبيهان مختلفان على نفس الشاشة: قواعد قديمة (نسخة/أرقام) وحزمة
+        # انتهت صلاحيتها. كلاهما يعني «الأرقام المستخدمة مش محدَّثة».
+        return status.get("message") or status.get("expiry_message", "")
 
     def validate(self, attrs):
         company = attrs.get("company", getattr(self.instance, "company", None))
@@ -1146,6 +1149,13 @@ class PayrollResultSerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
     employee_name = serializers.CharField(source="employee.full_name_ar", read_only=True)
     employee_code = serializers.CharField(source="employee.code", read_only=True)
     lines = PayrollResultLineSerializer(many=True, read_only=True)
+    # السطر محسوب على حزمة تأمينات منتهية؟ الحساب يكمل، والكشف يقولها.
+    pack_note = serializers.SerializerMethodField()
+
+    def get_pack_note(self, obj):
+        from hr.services import payroll_pack_note
+
+        return payroll_pack_note(obj.cycle) if obj.cycle_id else ""
 
     class Meta:
         model = PayrollResult
@@ -1162,6 +1172,7 @@ class PayrollResultSerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
             "net_pay",
             "company_cost",
             "calculation_snapshot",
+            "pack_note",
             "lines",
         ]
 

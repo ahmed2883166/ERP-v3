@@ -11,7 +11,7 @@
 from datetime import date
 from decimal import Decimal
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from hr.models import Employee, PayrollComponent, PayrollResult, PayrollRuleSet
@@ -258,6 +258,8 @@ class InsuranceShareSingleDefinitionTests(TestCase):
         # الحد الأدنى المخزن كان 400 (حزمة قديمة) والحي 1500: الصف يتبع الحي.
         self.assertEqual(cfg["min_base"], Decimal("1500"))
 
+    # نفس تثبيت التاريخ: حزمة ٢٠٢٦ تنتهي ٣١ ديسمبر، وبعدها التنبيه بحق.
+    @override_settings(TEST_TODAY=date(2026, 12, 20))
     def test_saudi_pack_version_change_raises_no_warning(self):
         self._old_ruleset_without_hazard_keys()
         status = insurance_pack_status(self.company)

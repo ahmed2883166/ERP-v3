@@ -4052,6 +4052,55 @@ def to_branch_id_or_none(branch):
 
 
 @transaction.atomic
+@transaction.atomic
+def _post_asset_branch_transfer(asset, from_branch, to_branch, movement, user):
+    """قيد نقل الأصل بين فرعين — بلا هذا القيد يبقى الأصل في ميزانية الفرع القديم.
+
+    التكلفة والمجمع ينتقلان معًا (لا التكلفة وحدها) حتى يبقى صافي الأصل
+    صحيحًا في الفرعين، والطرف المقابل «جاري بين الفروع» (1900) كما في
+    تحويل المخازن بين الفروع (A10): بلا هذا الحساب يفقد الفرع المرسل أصلًا
+    بلا مقابل ويكتسبه المستلم بلا مقابل، فتختل ميزانية الفرعين.
+    """
+    from accounting.services import get_or_create_account, post_journal
+
+    cost = _q(Decimal(str(asset.original_cost)))
+    accumulated = _q(Decimal(str(asset.accumulated_as_of(movement.movement_date))))
+    if cost <= 0:
+        return None
+    net = _q(cost - accumulated)
+    clearing = get_or_create_account(asset.company, "1900")
+    lines = [
+        # التكلفة تنتقل: مدين الفرع الجديد، دائن الفرع القديم.
+        {"account": asset.asset_account, "branch": to_branch, "debit": cost, "credit": ZERO},
+        {"account": asset.asset_account, "branch": from_branch, "debit": ZERO, "credit": cost},
+        # المجمع ينتقل معها: دائن الجديد، مدين القديم.
+        {
+            "account": asset.accumulated_depreciation_account,
+            "branch": to_branch,
+            "debit": ZERO,
+            "credit": accumulated,
+        },
+        {
+            "account": asset.accumulated_depreciation_account,
+            "branch": from_branch,
+            "debit": accumulated,
+            "credit": ZERO,
+        },
+        # جاري بين الفروع بصافي القيمة الدفترية: يوازن كل فرع على حدة.
+        {"account": clearing, "branch": to_branch, "debit": ZERO, "credit": net},
+        {"account": clearing, "branch": from_branch, "debit": net, "credit": ZERO},
+    ]
+    return post_journal(
+        company=asset.company,
+        entry_date=movement.movement_date,
+        description=f"نقل أصل بين فرعين: {asset.name_ar} ({movement.document_number})",
+        source_type="asset_branch_transfer",
+        source_id=str(movement.pk),
+        created_by=user,
+        lines=lines,
+    )
+
+
 def complete_asset_movement(movement, user=None, branch=None):
     """إكمال النقل: يطبّق الوجهة على الأصل (فرع/أمين/موقع) ويغلق النقل.
 
@@ -4070,6 +4119,7 @@ def complete_asset_movement(movement, user=None, branch=None):
         raise ValueError("نقل الأصل يخص فرعًا آخر خارج نطاقك.")
     if asset.status == Asset.Status.DISPOSED:
         raise ValueError("لا يمكن إكمال نقل أصل استُبعد.")
+    previous_branch = asset.branch
     if movement.to_branch is not None:
         asset.branch = movement.to_branch
     if movement.to_employee is not None:
@@ -4079,6 +4129,10 @@ def complete_asset_movement(movement, user=None, branch=None):
     if movement.to_location:
         asset.location = movement.to_location
     asset.save(update_fields=["branch", "custodian", "location"])
+    # نقل بين فرعين يحرّك رصيد الأصل في الدفتر لا في السجل وحده: بلا قيد
+    # يبقى 1400/1410 على الفرع القديم فتظهر ميزانية كل فرع خطأ (AST-4).
+    if movement.to_branch_id and movement.to_branch_id != previous_branch.pk and asset.is_acquired:
+        _post_asset_branch_transfer(asset, previous_branch, movement.to_branch, movement, user)
     movement.status = AssetMovement.Status.COMPLETED
     movement.completed_at = timezone.now()
     movement.save(update_fields=["status", "completed_at"])

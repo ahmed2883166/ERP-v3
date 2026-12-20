@@ -18,7 +18,18 @@ from retail.models import Product, Stock
 from treasury.models import TreasuryAccount
 
 
-def make_company():
+def make_company(*, assign_admin_to_branch: bool = True):
+    """شركة جاهزة للاختبار + مديرها.
+
+    **تحذير:** ``assign_admin_to_branch=True`` (الافتراضي، للتوافق مع
+    الاختبارات القائمة) يسند دور ``admin`` — الحامل لـ``core:branch_all`` —
+    على فرع **بلا actor**، أي متجاوزًا ``assert_role_not_branch_scoped_branch_all``.
+    ده يبني حالة **غير مشروعة في الإنتاج**: ``create_company_with_setup``
+    بيسند الدور نفسه بلا فرع (core/services.py)، فالحالة لا تُخلق هناك.
+    أي اختبار جديد بيقيس سلوك إسناد الأدوار أو صلاحية كل الفروع لازم
+    يمرّر ``assign_admin_to_branch=False``؛ والـTrue هنا للحفاظ على شكل
+    البيانات اللي التستات القديمة بتبني عليه فقط.
+    """
     company = create_company_with_setup(name=unique_company_name(), currency_code="EGP", country="EG")
     seed_default_chart(company)
     activate_core_modules(company)
@@ -32,7 +43,7 @@ def make_company():
         company=company,
         branch=branch,
     )
-    assign_role(user, roles["admin"], company, branch)
+    assign_role(user, roles["admin"], company, branch if assign_admin_to_branch else None)
     return company, branch, user
 
 

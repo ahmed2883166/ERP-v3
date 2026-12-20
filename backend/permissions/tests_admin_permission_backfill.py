@@ -116,25 +116,48 @@ class AdminPermissionBackfillTests(TestCase):
         self.assertFalse(RolePermission.objects.filter(role=self.admin_role, permission=permission).exists())
 
     def test_branch_scoped_role_cannot_be_given_branch_all(self):
-        """الدور المسند على فرع يُرفض كتابة `core:branch_all` عليه.
+        """إضافة `core:branch_all` لدور مسند على فرع تُرفض.
 
-        الصلاحية تعمل على الشركة كلها؛ منحها لدور مسند على فرع يعيد الحالة
-        الموهمة التي أغلقها M-029 (إسناد فرعي يبدو مقيّدًا وليس كذلك).
+        الحارس على **الإضافة** لا على الوجود: الدور القياسي (admin) مسند
+        لفرع ويحمل الصلاحية أصلًا، فمنع «وجودها» كان يرفض أي تعديل صلاحيات
+        عليه (400) بلا أن يمنع الحالة الموهمة. الحالة تُخلق بالإضافة، فهنا
+        دور لا يحملها ومسند على فرع، ثم تُضاف له ⇒ 400.
+        """
+        self._new_module_permission()
+        grant_missing_admin_permissions()
+        client = APIClient()
+        client.force_authenticate(user=self.root)
+        # دور لا يحمل core:branch_all، ومسند على فرع (setUp).
+        self.assertNotIn("core:branch_all", role_permission_codes(self.sales_role))
+        self.assertTrue(UserRole.objects.filter(role=self.sales_role, branch__isnull=False).exists())
+        codes = role_permission_codes(self.sales_role)
+        response = client.patch(
+            f"/api/permissions/roles/{self.sales_role.pk}/",
+            {"permission_codes": [*codes, "core:branch_all"]},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 400, response.content)
+        self.assertIn("core:branch_all", str(response.data))
+
+    def test_unchanged_codes_on_a_branch_scoped_role_are_allowed(self):
+        """إعادة كتابة القائمة نفسها على دور مسند لفرع تحمل branch_all ⇒ 200.
+
+        الدور القياسي مسند لفرع ويحمل الصلاحية؛ لو عاد حارس «موجودة في
+        القائمة» لرفض تعديل أي صلاحية على الدور القياسي في كل شركة.
         """
         self._new_module_permission()
         grant_missing_admin_permissions()
         self.assertTrue(UserRole.objects.filter(role=self.admin_role, branch__isnull=False).exists())
+        self.assertIn("core:branch_all", role_permission_codes(self.admin_role))
         client = APIClient()
         client.force_authenticate(user=self.root)
         codes = role_permission_codes(self.admin_role)
-        self.assertIn("core:branch_all", codes)
         response = client.patch(
             f"/api/permissions/roles/{self.admin_role.pk}/",
             {"permission_codes": codes},
             format="json",
         )
-        self.assertEqual(response.status_code, 400, response.content)
-        self.assertIn("core:branch_all", str(response.data))
+        self.assertEqual(response.status_code, 200, response.content)
 
     def test_re_adding_by_the_owner_clears_the_removal_mark(self):
         module, permission = self._new_module_permission()

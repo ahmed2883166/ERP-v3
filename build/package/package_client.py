@@ -344,6 +344,11 @@ LAUNCHER_FILES = (
     "uninstall-admrail.ps1",
 )
 
+# ملفات تُنسخ من جذر المستودع لا من templates: مجدول النسخ يعيش في الجذر لأن
+# أداة المالك وREADME يشيرون إليه هناك، ولازم يدخل الحزمة بنفس الاسم — بدونه
+# لا تُسجَّل مهمة النسخ على جهاز العميل أصلًا، والميزة تبقى على الورق.
+ROOT_LAUNCHER_FILES = ("install-backup-scheduler.ps1",)
+
 
 def write_launchers(out: Path) -> None:
     for name in LAUNCHER_FILES:
@@ -354,6 +359,12 @@ def write_launchers(out: Path) -> None:
         shutil.copy2(source, target)
         if name.endswith(".sh"):
             target.chmod(0o755)
+    for name in ROOT_LAUNCHER_FILES:
+        source = ROOT / name
+        if not source.is_file():
+            raise SystemExit(f"ملف ناقص في جذر المستودع: {name}")
+        shutil.copy2(source, out / name)
+        log(f"ملف من جذر المستودع كُتب في الحزمة: {name}")
     # البوابة تُشغَّل هنا لا في الفحص اليدوي فقط: ملف .ps1 فقد BOM في دمج
     # سابق ووصل إلى رن ويندوز، فسقط المثبّت قبل أن يبدأ. البناء نفسه يفشل الآن.
     sys.path.insert(0, str(HERE))

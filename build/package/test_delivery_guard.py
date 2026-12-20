@@ -191,6 +191,7 @@ class StructureTests(unittest.TestCase):
             launcher,
             "Install-Admrail.cmd",
             "install-admrail.ps1",
+            "install-backup-scheduler.ps1",
             "Check-Package.cmd",
             "Check-Package.ps1",
             verify_package.FINGERPRINT_NAME,

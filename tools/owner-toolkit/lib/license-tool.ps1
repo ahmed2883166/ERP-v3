@@ -243,7 +243,8 @@ function Protect-SecretFile {
     try {
         $account = (whoami).Trim()
         if (-not $account) { return }
-        & icacls $Path /inheritance:r /grant:r "$account:(R,W)" | Out-Null
+        # ${account} بأقواس: "$account:" بتتقري كمتغيّر بـscope فتفشل قبل التنفيذ.
+        & icacls $Path /inheritance:r /grant:r "${account}:(R,W)" | Out-Null
     } catch {
         Write-Log ("تعذّر تقييد صلاحيات " + $Path + ": " + $_.Exception.Message)
     }

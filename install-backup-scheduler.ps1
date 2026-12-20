@@ -15,7 +15,16 @@
 #
 # أمر مش موجود في الحزمة ما يتسجّلش: المهمة الاختيارية بتتخطى بسطر في السجل،
 # وبتتسجّل تلقائيًا في أول تثبيت بعد ما التحديث اللي بيضيف الأمر يدخل.
-# وجود الأمر بيتأكد منه بـ manage.py help (مش وجود الملف بس).
+# وجود الأمر بيتأكد منه بتشغيل help على مشغّل الأوامر نفسه (مش وجود ملف .py:
+# الحزمة المترجمة مفيهاش ملفات .py أصلًا).
+#
+# مشغّل الأوامر: backend\erp-backend.exe في حزمة العميل المترجمة — العميل عنده
+# ويندوز وبس، بلا Python وبلا manage.py. Python + manage.py بديل للمطوّر على
+# شجرة مصدر بلا exe، ومش شرط لتسجيل المهام.
+#
+# المهمة المسجّلة بتستدعي هذا السكربت بـ-RunCommand: Task Scheduler بيسجّل
+# برنامج ووسائط بس، ومفيش طريقة تسجّل متغيّرات بيئة للمهمة. الوضع ده يضبط
+# مسارات الحزمة (.env والنسخ والوسائط) ثم يشغّل الأمر على exe.
 #
 # -Check بيقيس الحالة الفعلية: الأمر موجود وبيتحمّل، المهمة مسجّلة، آخر نتيجة
 # تشغيل، وكمان فحص صحة جدول النسخ نفسه (متأخر/فاشل/مفيش جدول مفعّل) — كود
@@ -29,56 +38,157 @@
 # الاستخدام من مجلد البرنامج:
 #   powershell -ExecutionPolicy Bypass -File install-backup-scheduler.ps1
 #   powershell -ExecutionPolicy Bypass -File install-backup-scheduler.ps1 -Check
-param([switch]$Check)
+#   powershell -ExecutionPolicy Bypass -File install-backup-scheduler.ps1 -RunCommand run_scheduled_backups
+param([switch]$Check, [string]$RunCommand = "")
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $backend = Join-Path $root "backend"
-$python = Join-Path $root ".venv\Scripts\python.exe"
-if (-not (Test-Path $python)) { $python = "python" }
+$scriptPath = $PSCommandPath
+if (-not $scriptPath) { $scriptPath = $MyInvocation.MyCommand.Path }
 
-function Invoke-Python {
-    <# تشغيل أمر Python وجمع الخرج وكود الخروج بدون ما نرمي استثناء على stderr. #>
+# PowerShell نفسه لتسجيل المهمة: المهمة بتستدعي هذا السكربت مش exe مباشرة،
+# عشان الوضع -RunCommand يضبط بيئة الحزمة قبل التشغيل.
+$psExe = "powershell.exe"
+if ($env:SystemRoot) {
+    $systemPowerShell = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+    if (Test-Path -LiteralPath $systemPowerShell -PathType Leaf) { $psExe = $systemPowerShell }
+}
+
+function Resolve-ErpCommandRunner {
+    <#
+      مشغّل أوامر البرنامج على هذا الجهاز:
+        * erp-backend.exe — الحزمة المترجمة اللي بتتسلّم للعميل (مفيها Python ولا manage.py).
+        * Python + manage.py — شجرة تطوير بلا exe. بديل للمطوّر فقط.
+      أماكن الـexe المحتملة: backend\ (باني الحزمة)، system\ (حزمة أداة المالك)، والجذر.
+      يرجع $null لو مفيش أي مشغّل — النداء بيرد برسالة عربية مش باستثناء.
+    #>
+    param([string]$AppRoot)
+    foreach ($folder in @((Join-Path $AppRoot "backend"), (Join-Path $AppRoot "system"), $AppRoot)) {
+        foreach ($name in @("erp-backend.exe", "erp-backend")) {
+            $candidate = Join-Path $folder $name
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+                return [pscustomobject]@{ File = $candidate; Prefix = @(); WorkingDirectory = $folder; Kind = "exe" }
+            }
+        }
+    }
+    $manage = Join-Path $backend "manage.py"
+    if (Test-Path -LiteralPath $manage -PathType Leaf) {
+        $python = Join-Path $root ".venv\Scripts\python.exe"
+        if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
+            $command = Get-Command python -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($command -and $command.Source) { $python = $command.Source } else { $python = "python" }
+        }
+        return [pscustomobject]@{ File = $python; Prefix = @($manage); WorkingDirectory = $backend; Kind = "python" }
+    }
+    return $null
+}
+
+function Invoke-Runner {
+    <# تشغيل أمر واحد على مشغّل الأوامر وجمع الخرج وكود الخروج بلا استثناء على stderr. #>
     param([Parameter(Mandatory = $true)][string[]]$Arguments)
+    if (-not $script:Runner) {
+        return [pscustomobject]@{ ExitCode = -1; Output = "مفيش مشغّل أوامر: لا erp-backend.exe ولا Python + manage.py." }
+    }
     $previous = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
+    $pushed = $false
     try {
-        $output = (& $python @Arguments 2>&1 | Out-String)
+        Push-Location $script:Runner.WorkingDirectory
+        $pushed = $true
+        $callArguments = @($script:Runner.Prefix + $Arguments)
+        $output = (& $script:Runner.File @callArguments 2>&1 | Out-String)
         $code = $LASTEXITCODE
+        if ($null -eq $code) { $code = -1 }
     } catch {
         $output = [string]$_.Exception.Message
         $code = -1
     } finally {
+        if ($pushed) { Pop-Location }
         $ErrorActionPreference = $previous
     }
     return [pscustomobject]@{ ExitCode = $code; Output = $output }
 }
 
+function Initialize-PackageEnvironment {
+    <#
+      بيئة الحزمة المترجمة قبل تشغيل exe: نفس المسارات اللي ملف التشغيل
+      (start-admrail.ps1) بيضبطها. المهمة المجدولة بتشتغل في عملية جديدة بلا
+      بيئة، فلولا ENV_FILE كان erp-backend.exe يدوّر .env في مجلد البناء القديم
+      بدل جذر الحزمة، وياخد نسخه في backend\backups بدل مجلد النسخ اللي البرنامج
+      بيعرضه. شجرة التطوير مش محتاجة ده (settings بتقرا .env من جذر الريبو).
+    #>
+    param([string]$AppRoot, [string]$RunnerDirectory)
+    $envRoot = $AppRoot
+    foreach ($candidate in @($AppRoot, $RunnerDirectory)) {
+        if ($candidate -and (Test-Path -LiteralPath (Join-Path $candidate ".env") -PathType Leaf)) { $envRoot = $candidate; break }
+    }
+    $envFile = Join-Path $envRoot ".env"
+    if (Test-Path -LiteralPath $envFile -PathType Leaf) {
+        [Environment]::SetEnvironmentVariable("ENV_FILE", $envFile, "Process")
+    }
+    foreach ($pair in @(
+        @{ Key = "BACKUP_DIR"; Path = "backups" },
+        @{ Key = "ERP_MEDIA_ROOT"; Path = "media" },
+        @{ Key = "ERP_STATIC_ROOT"; Path = "static" })) {
+        $folder = Join-Path $envRoot $pair.Path
+        if (-not (Test-Path -LiteralPath $folder -PathType Container)) {
+            try { New-Item -ItemType Directory -Force -Path $folder | Out-Null } catch { }
+        }
+        if (Test-Path -LiteralPath $folder -PathType Container) {
+            [Environment]::SetEnvironmentVariable($pair.Key, $folder, "Process")
+        }
+    }
+    $license = Join-Path $envRoot "license\license.json"
+    if (Test-Path -LiteralPath $license -PathType Leaf) {
+        [Environment]::SetEnvironmentVariable("ERP_LICENSE_FILE", $license, "Process")
+    }
+}
+
 function Get-ManagementCommandState {
     <#
       حالة أمر Django: "ok" أو "missing" أو "broken: <سبب>".
-      مسار الملف لازم يكون تحت commands/ مباشرة (foo.py أو foo/__init__.py) — مش
-      مجلد فرعي جوه commands/. وبعدين الفحص الحقيقي: manage.py help <command>،
-      لأن وجود الملف مش معناه إن Django بيحمّله كأمر.
+      الفحص الحقيقي هو تشغيل الأمر نفسه بـhelp على مشغّل الأوامر: وجود ملف .py
+      مش دليل (الحزمة المترجمة مفيهاش ملفات .py)، ووجود الأمر جوه exe مش معناه
+      إنه بيتحمّل.
     #>
     param([Parameter(Mandatory = $true)][string]$Command)
-    $exists = $false
-    if (Test-Path -LiteralPath $backend -PathType Container) {
-        $escaped = [regex]::Escape($Command)
-        $pattern = "[\\/]management[\\/]commands[\\/]" + $escaped + "(\.py|[\\/]__init__\.py)$"
-        $file = Get-ChildItem -LiteralPath $backend -Recurse -File -ErrorAction SilentlyContinue |
-            Where-Object { $_.FullName -match $pattern } |
-            Select-Object -First 1
-        $exists = [bool]$file
-    }
-    if (-not $exists) { return "missing" }
-    Push-Location $backend
-    try { $probe = Invoke-Python -Arguments @("manage.py", "help", $Command) } finally { Pop-Location }
+    if (-not $script:Runner) { return "missing" }
+    $probe = Invoke-Runner -Arguments @("help", $Command)
     if ($probe.ExitCode -eq 0) { return "ok" }
     if ($probe.Output -match "Unknown command") { return "missing" }
     $line = @($probe.Output -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -Last 1)
     if ($line.Count -eq 0) { return ("broken: كود " + $probe.ExitCode) }
     return ("broken: " + $line[0].Trim())
+}
+
+$script:Runner = Resolve-ErpCommandRunner -AppRoot $root
+if ($script:Runner -and $script:Runner.Kind -eq "exe") {
+    Initialize-PackageEnvironment -AppRoot $root -RunnerDirectory $script:Runner.WorkingDirectory
+}
+
+if ($RunCommand) {
+    <#  وضع تنفيذ المهمة: المهمة المسجّلة بتستدعي السكربت ده، فيضبط بيئة الحزمة
+        ويشغّل الأمر على exe ويكمل بكود خروجه. #>
+    if (-not $script:Runner) {
+        Write-Host ("توقف: مفيش erp-backend.exe في مجلد backend ولا Python + backend\manage.py — مش قادر أشغّل " + $RunCommand + ". الحزمة ناقصة: انسخ مجلد البرنامج كامل من جديد.")
+        exit 1
+    }
+    $taskCode = 1
+    $pushed = $false
+    try {
+        Push-Location $script:Runner.WorkingDirectory
+        $pushed = $true
+        $taskArguments = @($script:Runner.Prefix + @($RunCommand))
+        & $script:Runner.File @taskArguments
+        if ($null -ne $LASTEXITCODE) { $taskCode = $LASTEXITCODE }
+    } catch {
+        Write-Host ("توقف: تعذّر تشغيل " + $RunCommand + " — " + $_.Exception.Message)
+        $taskCode = 1
+    } finally {
+        if ($pushed) { Pop-Location }
+    }
+    exit $taskCode
 }
 
 $specs = @(
@@ -104,7 +214,7 @@ if ($Check) {
             continue
         }
         if ($state.StartsWith("broken")) {
-            $problems += ($spec.Label + ": الأمر " + $spec.Command + " ملفه موجود بس مش بيتحمّل — " + $state.Substring(8))
+            $problems += ($spec.Label + ": الأمر " + $spec.Command + " موجود في الحزمة بس مش بيتحمّل — " + $state.Substring(8))
             Write-Host ("✗ " + $spec.Label + ": الأمر " + $spec.Command + " مش بيتحمّل — " + $state.Substring(8))
         }
         $task = $null
@@ -165,8 +275,7 @@ if ($Check) {
             $problems += ($spec.Label + ": تعذّرت قراءة حالة المهمة — " + $_.Exception.Message)
         }
     }
-    Push-Location $backend
-    try { $schedule = Invoke-Python -Arguments @("manage.py", "run_scheduled_backups", "--check") } finally { Pop-Location }
+    $schedule = Invoke-Runner -Arguments @("run_scheduled_backups", "--check")
     if ($schedule.Output.Trim()) { Write-Host $schedule.Output.Trim() }
     if ($schedule.ExitCode -ne 0) {
         $problems += ("جدول النسخ: الفحص رجع كود " + $schedule.ExitCode + " — الجدول متوقف أو متأخر أو مش مفعّل")
@@ -199,15 +308,18 @@ foreach ($spec in $specs) {
         if ($spec.Required) {
             # أمر إجباري مكسور = فشل تثبيت، والمهمة مش هتتسجّل: مهمة أمرها بيرمي
             # كل ليلة بتضيف ضجيج وفشل متكرر فوق المشكلة الأصلية.
-            Write-Host ("⚠ " + $spec.Label + ": الأمر " + $spec.Command + " ملفه موجود بس مش بيتحمّل (" + $state.Substring(8) + ") — فشل تثبيت: أمر إجباري مش بيتحمّل، والمهمة مش هتتسجّل.")
+            Write-Host ("⚠ " + $spec.Label + ": الأمر " + $spec.Command + " موجود في الحزمة بس مش بيتحمّل (" + $state.Substring(8) + ") — فشل تثبيت: أمر إجباري مش بيتحمّل، والمهمة مش هتتسجّل.")
             $errors += ($spec.Label + ": الأمر " + $spec.Command + " مش بيتحمّل — " + $state.Substring(8))
             continue
         }
-        Write-Host ("⚠ " + $spec.Label + ": الأمر " + $spec.Command + " ملفه موجود بس مش بيتحمّل (" + $state.Substring(8) + ") — هنسجّله برضه، بس راجع الحزمة.")
+        Write-Host ("⚠ " + $spec.Label + ": الأمر " + $spec.Command + " موجود في الحزمة بس مش بيتحمّل (" + $state.Substring(8) + ") — هنسجّله برضه، بس راجع الحزمة.")
     }
     # كل مهمة لوحدها: فشل تسجيلها ما يمنعش تسجيل اللي بعدها
     try {
-        $action = New-ScheduledTaskAction -Execute $python -Argument ("manage.py " + $spec.Command) -WorkingDirectory $backend
+        # المهمة بتستدعي هذا السكربت بـ-RunCommand مش exe مباشرة: الوضع ده يضبط
+        # مسارات الحزمة ثم يشغّل الأمر على erp-backend.exe.
+        $arguments = '-NoProfile -ExecutionPolicy Bypass -File "' + $scriptPath + '" -RunCommand ' + $spec.Command
+        $action = New-ScheduledTaskAction -Execute $psExe -Argument $arguments -WorkingDirectory $root
         if ($spec.Mode -eq "hourly") {
             # فحص كل ساعة: بينفّذ المستحق ويعيد المحاولة بعد ساعة
             $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(5) -RepetitionInterval (New-TimeSpan -Hours 1)

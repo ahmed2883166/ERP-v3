@@ -38,7 +38,9 @@ $script:PackageSecretPatterns = @(
     @{ Name = "مفتاح تشفير الحقول"; Regex = "FIELD_ENCRYPTION_KEY[ \t]*[=:][ \t]*[A-Za-z0-9_\-+/=]{40,}" },
     @{ Name = "مفتاح تشفير النسخ"; Regex = "BACKUP_ENCRYPTION_KEY[ \t]*[=:][ \t]*[A-Za-z0-9_\-+/=]{40,}" },
     # client.json في حزمة الأداة يحمل كلمة سر دور قاعدة البيانات نصًّا.
-    @{ Name = "كلمة سر قاعدة البيانات في ملف"; Regex = "\"(db_)?password\"[ \t]*:[ \t]*\"[^\"\s]{4,}\"" },
+    # نص واحد التنصيص: PowerShell ما بيعرفش \" كـescape جوه string مزدوج، فالسطر
+    # المزدوج كان بيقفل النص عند أول " والملف كله ما بيتفسرش.
+    @{ Name = "كلمة سر قاعدة البيانات في ملف"; Regex = '"(db_)?password"[ \t]*:[ \t]*"[^"\s]{4,}"' },
     # ملفات أسرار المورّد: لا تدخل حزمة عميل بأي حال.
     @{ Name = "ملف مفتاح المورّد"; Regex = "private-key\.json|owner-license-key\.enc|admrail-license\.pem" }
 )

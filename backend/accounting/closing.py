@@ -9,6 +9,7 @@
 العكس)، فالمحصلة صفر لقيد معكوس — لا يُستخدم أبدًا فلتر POSTED فقط.
 """
 
+from datetime import date, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 
 from django.db import transaction
@@ -147,7 +148,23 @@ def _closing_line_specs(rows):
     return specs
 
 
-def pre_close_check(company, fiscal_year):
+def _as_list(value):
+    """قائمة من قيمة قد تكون نصًا واحدًا: نص ⇒ عنصر واحد لا حروفه."""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value]
+    return [str(item) for item in value]
+
+
+def pre_close_check(
+    company,
+    fiscal_year,
+    confirmed_no_payroll_months=None,
+    confirmed_leave_provision_unposted=False,
+    confirmed_logistics_waybills_open=False,
+    confirmed_logistics_insurance_draft=False,
+):
     """قائمة موانع الإقفال: كل مستند غير مرحّل/غير معتمد داخل السنة.
 
     الإقفال ليس تلقائيًا — لا يُغلق عام وفيه عمل معلّق قد يرحّل قيد
@@ -323,6 +340,63 @@ def pre_close_check(company, fiscal_year):
             "date": str(c.period_end),
             "detail": c.get_status_display(),
         },
+    )
+
+    # HR-18: شهر داخل السنة وعليه موظفون بلا دورة مرتبات أصلًا. المانع
+    # السابق يمسك الدورات القائمة غير المرحّلة؛ أما الشهر الذي لم تُنشأ
+    # له دورة فليس له صف، فتُقفل السنة ومرتب شهر كامل بلا مصروف ولا
+    # التزام — ثم يُكتشف بعد الإقفال فيُسجَّل في سنة غلط أو يُنسى.
+    from hr.models import Employee
+
+    covered_cycles = list(
+        PayrollCycle.objects.filter(company=company, period_start__lte=end, period_end__gte=start).values_list(
+            "period_start", "period_end"
+        )
+    )
+    confirmed_months = set(_as_list(confirmed_no_payroll_months))
+    missing_months = []
+    month_cursor = date(start.year, start.month, 1)
+    while month_cursor <= end:
+        if month_cursor.month == 12:
+            month_end = date(month_cursor.year + 1, 1, 1) - timedelta(days=1)
+        else:
+            month_end = date(month_cursor.year, month_cursor.month + 1, 1) - timedelta(days=1)
+        window_start = max(month_cursor, start)
+        window_end = min(month_end, end)
+        # شهر بلا موظف واحد في الخدمة ليس مانعًا: لا مرتب فيه أصلًا.
+        on_payroll = (
+            Employee.objects.filter(company=company, hire_date__lte=window_end)
+            .filter(Q(termination_date__isnull=True) | Q(termination_date__gte=window_start))
+            .exists()
+        )
+        if on_payroll and not any(
+            period_start <= window_end and period_end >= window_start for period_start, period_end in covered_cycles
+        ):
+            label = f"{window_start.year}-{window_start.month:02d}"
+            # تجاوز صريح مسجَّل: الشهر مؤكَّد ألّا مرتبات له على النظام.
+            # (لا `continue`: تقدُّم المؤشر في آخر الحلقة كان بيتخطّاه.)
+            if label not in confirmed_months:
+                employees = (
+                    Employee.objects.filter(company=company, hire_date__lte=window_end)
+                    .filter(Q(termination_date__isnull=True) | Q(termination_date__gte=window_start))
+                    .count()
+                )
+                missing_months.append({"month": label, "date": window_start, "employees": employees})
+        month_cursor = date(month_cursor.year + (month_cursor.month == 12), month_cursor.month % 12 + 1, 1)
+    _block(
+        "payroll_months_missing",
+        "أشهر بلا دورة مرتبات",
+        "/hr/payroll",
+        missing_months,
+        lambda row: {
+            "label": row["month"],
+            "date": str(row["date"]),
+            "detail": f"عليه {row['employees']} موظف ومفيهوش دورة مرتبات — لو مرتباته مش على النظام، أكّد التجاوز",
+        },
+        hint=(
+            "أنشئ دورة الشهر واحتسبها واعتمدها ورحّلها قبل إقفال السنة، أو صحّح تواريخ "
+            "التعيين/انتهاء الخدمة إن كان الشهر بلا موظفين فعلًا."
+        ),
     )
 
     visits = list(
@@ -505,6 +579,28 @@ def pre_close_check(company, fiscal_year):
         _depreciation_label,
     )
 
+    # مخصص الإجازات: سنة تُقفل والمخصص غير مرحَّل تظهر بربح أعلى من
+    # حقيقته (الالتزام قائم ولم يُسجَّل). نفس نمط الإهلاك: حركة صريحة،
+    # ومانع عند الإقفال، وتجاوز صريح مسجَّل عند الحاجة.
+    from hr.services import due_leave_provision
+
+    if not confirmed_leave_provision_unposted:
+        _block(
+            "leave_provision_due",
+            "مخصص إجازات غير مرحَّل حتى نهاية السنة — رحّل المخصص أولًا",
+            "/hr/employees",
+            due_leave_provision(company, end),
+            lambda r: {
+                "label": r["employee_code"],
+                "date": str(end),
+                "detail": (f"{r['employee_name']} — الهدف {r['target']} والمرحَّل {r['posted']} (الفرق {r['delta']})"),
+            },
+            hint=(
+                "ارحّل مخصص الإجازات بتاريخ نهاية السنة من شاشة الموظفين "
+                "(POST /api/hr/employees/leave-provision/) — الإقفال قبله يجعل الربح أعلى من حقيقته."
+            ),
+        )
+
     # بوالص نقل لم تُسلَّم بعد وتاريخها داخل السنة (T-03): تسليمها بعد
     # الإقفال يرفضه حارس الفترة المقفلة، فتبقى شحنة منفذة بلا إيراد في
     # سنتها. البوليصة بلا تاريخ استلام تُنسب لسنة إنشائها.
@@ -525,18 +621,20 @@ def pre_close_check(company, fiscal_year):
         )
         .order_by("pickup_date", "id")
     )
-    _block(
-        "logistics_waybills_open",
-        "بوالص نقل لم تُسلَّم بعد داخل السنة — سلّمها أو ألغِها قبل الإقفال",
-        "/logistics/waybills",
-        open_waybills,
-        lambda w: {
-            "label": w.number or str(w.pk),
-            "date": str(w.pickup_date or w.created_at.date()),
-            "detail": f"{w.get_status_display()} — {w.client_price}",
-        },
-        hint="التسليم بعد الإقفال مرفوض في فترة مقفلة، فتُفقد إيرادات السنة.",
-    )
+    if not confirmed_logistics_waybills_open:
+        _block(
+            "logistics_waybills_open",
+            "بوالص نقل لم تُسلَّم بعد داخل السنة — سلّمها أو ألغِها قبل الإقفال",
+            "/logistics/waybills",
+            open_waybills,
+            lambda w: {
+                "label": w.number or str(w.pk),
+                "date": str(w.pickup_date or w.created_at.date()),
+                "detail": f"{w.get_status_display()} — {w.client_price}",
+            },
+            hint="التسليم بعد الإقفال مرفوض في فترة مقفلة، فتُفقد إيرادات السنة. "
+            "لو الشحنة مش هتتسلّم على النظام، أكّد التجاوز صراحةً.",
+        )
     # مسودات صرف تأمين داخل السنة: ترحيلها بعد الإقفال مرفوض.
     draft_releases = list(
         InsuranceRelease.objects.filter(
@@ -546,17 +644,20 @@ def pre_close_check(company, fiscal_year):
             release_date__lte=end,
         ).order_by("release_date", "id")
     )
-    _block(
-        "logistics_insurance_draft",
-        "مسودات صرف تأمين داخل السنة — رحّلها أو احذفها قبل الإقفال",
-        "/logistics/insurance-releases",
-        draft_releases,
-        lambda r: {
-            "label": f"صرف تأمين #{r.pk} — {r.owner.name}",
-            "date": str(r.release_date),
-            "detail": f"مسودة — {r.amount}",
-        },
-    )
+    if not confirmed_logistics_insurance_draft:
+        _block(
+            "logistics_insurance_draft",
+            "مسودات صرف تأمين داخل السنة — رحّلها أو احذفها قبل الإقفال",
+            "/logistics/insurance-releases",
+            draft_releases,
+            lambda r: {
+                "label": f"صرف تأمين #{r.pk} — {r.owner.name}",
+                "date": str(r.release_date),
+                "detail": f"مسودة — {r.amount}",
+            },
+            hint="مسودة صرف التأمين تُرحَّل بعد الإقفال فيرفضها حارس الفترة المقفلة؛ "
+            "لو مش هتُرحَّل على النظام، أكّد التجاوز صراحةً.",
+        )
 
     # أقساط استهلاك مصروفات مقدمة مستحقة حتى نهاية السنة لم تُرحَّل
     # (كتأمين أو إيجار سنة لم تُستهلك أقساطه): إقفال السنة قبلها
@@ -762,7 +863,14 @@ def _prior_open_year_blocker(company, fiscal_year):
     }
 
 
-def preview_close(company, fiscal_year):
+def preview_close(
+    company,
+    fiscal_year,
+    confirmed_no_payroll_months=None,
+    confirmed_leave_provision_unposted=False,
+    confirmed_logistics_waybills_open=False,
+    confirmed_logistics_insurance_draft=False,
+):
     """معاينة قيد الإقفال قبل تنفيذه: صفوف الإقفال وصافي الربح/الخسارة
     + قائمة موانع الإقفال (إن وُجدت) — بلا ترحيل.
 
@@ -774,7 +882,14 @@ def preview_close(company, fiscal_year):
         raise ValueError("السنة المالية لا تنتمي إلى هذه الشركة.")
     if fiscal_year.is_closed:
         raise ValueError("السنة المالية مقفلة بالفعل.")
-    blockers = pre_close_check(company, fiscal_year)
+    blockers = pre_close_check(
+        company,
+        fiscal_year,
+        confirmed_no_payroll_months=confirmed_no_payroll_months,
+        confirmed_leave_provision_unposted=confirmed_leave_provision_unposted,
+        confirmed_logistics_waybills_open=confirmed_logistics_waybills_open,
+        confirmed_logistics_insurance_draft=confirmed_logistics_insurance_draft,
+    )
     prior_open = _prior_open_year_blocker(company, fiscal_year)
     if prior_open is not None:
         blockers = [prior_open, *blockers]
@@ -854,7 +969,17 @@ def pre_close_notices(company, fiscal_year):
 
 
 @transaction.atomic
-def close_fiscal_year(company, fiscal_year, *, user=None, allow_early_close=False):
+def close_fiscal_year(
+    company,
+    fiscal_year,
+    *,
+    user=None,
+    allow_early_close=False,
+    confirm_no_payroll_months=None,
+    confirm_leave_provision_unposted=False,
+    confirm_logistics_waybills_open=False,
+    confirm_logistics_insurance_draft=False,
+):
     """إقفال سنة مالية: قيد إقفال واحد + غلق السنة وفتراتها.
 
     القواعد:
@@ -908,10 +1033,53 @@ def close_fiscal_year(company, fiscal_year, *, user=None, allow_early_close=Fals
             + "، ".join(prior_open["items"])
             + " — أقفلها أولًا."
         )
-    blockers = pre_close_check(company, fiscal_year)
+    confirmed_months = _as_list(confirm_no_payroll_months)
+    blockers = pre_close_check(
+        company,
+        fiscal_year,
+        confirmed_no_payroll_months=confirmed_months,
+        confirmed_leave_provision_unposted=bool(confirm_leave_provision_unposted),
+        confirmed_logistics_waybills_open=bool(confirm_logistics_waybills_open),
+        confirmed_logistics_insurance_draft=bool(confirm_logistics_insurance_draft),
+    )
     if blockers:
         summary = "؛ ".join(f"{b['title']}: {b['count']}" for b in blockers)
         raise ValueError(f"لا يمكن الإقفال — توجد موانع يجب معالجتها أولًا: {summary}.")
+    for action, confirmed in (
+        ("confirm_logistics_waybills_open", confirm_logistics_waybills_open),
+        ("confirm_logistics_insurance_draft", confirm_logistics_insurance_draft),
+    ):
+        if confirmed:
+            log_action(
+                user=user,
+                company=company,
+                action=action,
+                resource_type="fiscal_year",
+                object_id=fiscal_year.pk,
+                label=fiscal_year.name,
+                details={"fiscal_year": fiscal_year.name},
+            )
+    if confirm_leave_provision_unposted:
+        log_action(
+            user=user,
+            company=company,
+            action="confirm_leave_provision_unposted",
+            resource_type="fiscal_year",
+            object_id=fiscal_year.pk,
+            label=fiscal_year.name,
+            details={"fiscal_year": fiscal_year.name},
+        )
+    if confirmed_months:
+        # التجاوز الصريح أثر يجب أن يُقرأ لاحقًا: من أكّد، وأي شهر، وأي سنة.
+        log_action(
+            user=user,
+            company=company,
+            action="confirm_no_payroll_months",
+            resource_type="fiscal_year",
+            object_id=fiscal_year.pk,
+            label=fiscal_year.name,
+            details={"fiscal_year": fiscal_year.name, "months": sorted(confirmed_months)},
+        )
     rows, net = _pl_balances(company, fiscal_year)
     entry = None
     # إعادة إقفال بعد إعادة فتح فترة واحدة (يونيو مثلًا): فترة نهاية

@@ -1838,6 +1838,8 @@ def _payroll_accounts(company):
         "insurance_receivable": get_or_create_account(company, "1156"),
         # HR-17: صافي المرتب السالب مديونية على الموظف، لا التزام سالب على الشركة.
         "employee_debt": get_or_create_account(company, PAYROLL_DEBT_ACCOUNT),
+        # مخصص الإجازات: التزام على نفس جذر المستحقات (2120) بوسم خاص.
+        "leave_provision": get_or_create_account(company, LEAVE_PROVISION_LIABILITY),
     }
 
 
@@ -5054,6 +5056,130 @@ def assert_no_pending_payroll_loan_deduction(employee):
         )
 
 
+# مخصص الإجازات: نفس حسابي المصروف والالتزام الموجودين في الشجرة —
+# لا كود جديد. 2120 هو جذر «مصروفات مستحقة» ويُوسم سطر المخصص بـ
+# [LEAVE-EMP-<id>] حتى لا يختلط ببقية المستحقات على نفس الحساب.
+LEAVE_PROVISION_EXPENSE = "6200"
+LEAVE_PROVISION_LIABILITY = "2120"
+
+
+def leave_provision_target(employee, as_of=None):
+    """قيمة الإجازات السنوية المتراكمة غير المستخدمة حتى تاريخ، بالمال.
+
+    الاستحقاق المتراكم × أجر اليوم (الأجر الساري ÷ 30) — نفس أساس بدل
+    الإجازة في تسوية نهاية الخدمة، فلا يفترق المخصص عن المدفوع فعلًا.
+    """
+    as_of = as_of or clock_today()
+    days = Decimal(str(accumulated_annual_leave(employee, end_date=as_of) or 0))
+    if days <= 0:
+        return money(Decimal("0"))
+    salary = Decimal(str(last_wage_for_eos(employee, as_of) or 0))
+    return money(salary / Decimal("30") * days)
+
+
+def employee_leave_provision(employee):
+    """رصيد مخصص الإجازات المرحَّل على الموظف (دائن الحساب − مدينه)."""
+    from accounting.models import JournalLine
+
+    rows = JournalLine.objects.filter(
+        entry__company=employee.company,
+        entry__status=JournalEntry.Status.POSTED,
+        account__code=LEAVE_PROVISION_LIABILITY,
+        description__contains=f"[LEAVE-EMP-{employee.pk}]",
+    ).aggregate(debit=Sum("debit"), credit=Sum("credit"))
+    return money((rows["credit"] or Decimal("0")) - (rows["debit"] or Decimal("0")))
+
+
+def due_leave_provision(company, as_of):
+    """موظفون مخصص إجازاتهم غير مرحَّل حتى التاريخ (الهدف ≠ المرحَّل).
+
+    مانع إقفال: سنة تُقفل والمخصص ناقص تظهر بربح أعلى من حقيقته، وسنة
+    تُقفل والمخصص زائد تُظهر ربحًا أقل.
+    """
+    rows = []
+    employees = (
+        Employee.objects.filter(company=company, hire_date__lte=as_of)
+        .filter(Q(termination_date__isnull=True) | Q(termination_date__gte=as_of))
+        .order_by("code")
+    )
+    for employee in employees:
+        target = leave_provision_target(employee, as_of)
+        posted = employee_leave_provision(employee)
+        delta = money(target - posted)
+        if delta == 0:
+            continue
+        rows.append(
+            {
+                "employee_code": employee.code,
+                "employee_name": employee.full_name_ar,
+                "target": str(target),
+                "posted": str(posted),
+                "delta": str(delta),
+            }
+        )
+    return rows
+
+
+def post_leave_provision(company, as_of=None, actor=None):
+    """ترحيل فرق مخصص الإجازات: مدين مصروف / دائن مخصص، أو العكس عند النقص.
+
+    الفرق لكل موظف = الهدف − الرصيد المرحَّل، فلا يتضاعف المخصص ولا يبقى
+    قديمًا. إعادة التشغيل لنفس التاريخ لا تُنشئ قيدًا (الفرق صفر).
+    """
+    as_of = as_of or clock_today()
+    expense = get_or_create_account(company, LEAVE_PROVISION_EXPENSE)
+    liability = get_or_create_account(company, LEAVE_PROVISION_LIABILITY)
+    lines = []
+    rows = []
+    employees = (
+        Employee.objects.filter(company=company, hire_date__lte=as_of)
+        .filter(Q(termination_date__isnull=True) | Q(termination_date__gte=as_of))
+        .order_by("code")
+    )
+    for employee in employees:
+        target = leave_provision_target(employee, as_of)
+        current = employee_leave_provision(employee)
+        delta = money(target - current)
+        if delta == 0:
+            continue
+        tag = f"[LEAVE-EMP-{employee.pk}]"
+        if delta > 0:
+            label = f"مخصص إجازات {employee.full_name_ar} {tag} حتى {as_of}"
+            lines.append({"account": expense, "debit": delta, "credit": Decimal("0"), "description": label})
+            lines.append({"account": liability, "debit": Decimal("0"), "credit": delta, "description": label})
+        else:
+            amount = money(-delta)
+            label = f"تخفيض مخصص إجازات {employee.full_name_ar} {tag} حتى {as_of}"
+            lines.append({"account": liability, "debit": amount, "credit": Decimal("0"), "description": label})
+            lines.append({"account": expense, "debit": Decimal("0"), "credit": amount, "description": label})
+        rows.append(
+            {
+                "employee_id": employee.pk,
+                "employee_code": employee.code,
+                "target": str(target),
+                "delta": str(delta),
+            }
+        )
+    entry = None
+    if lines:
+        entry = post_journal(
+            company=company,
+            entry_date=as_of,
+            description=f"مخصص إجازات حتى {as_of}",
+            lines=lines,
+        )
+        log_action(
+            user=actor,
+            company=company,
+            action="post",
+            resource_type="leave_provision",
+            object_id=entry.pk,
+            label=f"مخصص إجازات حتى {as_of}",
+            details={"employees": len(rows), "as_of": str(as_of)},
+        )
+    return {"as_of": str(as_of), "entry_id": entry.pk if entry else None, "rows": rows}
+
+
 def eos_settlement_snapshot(employee, *, termination_date, reason, unused_leave_days=None):
     """لقطات حساب نهاية الخدمة من مدخلاتها — المصدر الوحيد للمبلغ.
 
@@ -5311,6 +5437,17 @@ def post_eos_settlement(settlement_id, actor=None, branch=None):
             "لقطات التسوية لا تطابق مدخلاتها الحالية (تغيّر الراتب أو بيانات الخدمة بعد إنشائها)؛ أعد احتساب المسودة قبل الترحيل."
         )
     gross = money(settlement.eos_amount + settlement.unused_leave_amount)
+    # بدل الإجازة المدفوع يُخصم من مخصص الإجازات بقدر ما دُفع فعلًا — لا
+    # يُسجَّل مصروفًا ثانيًا (كان المصروف يتضاعف: مرة عند بناء المخصص ومرة
+    # عند التسوية). الزيادة عن المخصص المرحَّل وحدها تُصبح مصروفًا.
+    provision_balance = employee_leave_provision(employee)
+    provision_used = money(min(provision_balance, settlement.unused_leave_amount))
+    leave_expense = money(settlement.unused_leave_amount - provision_used)
+    # الالتزام اليتيم: مخصص أكبر من البدل المدفوع (تراكم/ترحيل زائد) كان
+    # يبقى على 2120 للأبد بعد خروج الموظف، لأن due_leave_provision
+    # يستثني المنتهين فلا يراه أحد. يُردّ على نفس حساب المصروف (عكس
+    # تراكم سابق) ويصفّر رصيد الموظف.
+    provision_orphan = money(provision_balance - provision_used)
     # «لا مبالغ» = مستحقات صفر وخصم سلف صفر: تُرحَّل بلا قيد وتبقى المديونية
     # على حسابها. غير كده يبقى خطأً صريحًا أو قيدًا.
     zero_amounts = gross <= 0 and settlement.loan_deduction <= 0
@@ -5381,9 +5518,37 @@ def post_eos_settlement(settlement_id, actor=None, branch=None):
         lines.append(
             {
                 "account": expense,
-                "debit": gross,
+                "debit": money(settlement.eos_amount + leave_expense),
                 "credit": Decimal("0"),
                 "description": f"مكافأة نهاية خدمة وبدل إجازات — {employee.full_name_ar}",
+            }
+        )
+    if provision_used > 0:
+        lines.append(
+            {
+                "account": accounts["leave_provision"],
+                "debit": provision_used,
+                "credit": Decimal("0"),
+                "description": (f"بدل إجازات من المخصص — {employee.full_name_ar} [LEAVE-EMP-{employee.pk}]"),
+            }
+        )
+    if provision_orphan > 0:
+        lines.append(
+            {
+                "account": accounts["leave_provision"],
+                "debit": provision_orphan,
+                "credit": Decimal("0"),
+                "description": (
+                    f"تصفية مخصص إجازات زائد عند نهاية الخدمة — {employee.full_name_ar} [LEAVE-EMP-{employee.pk}]"
+                ),
+            }
+        )
+        lines.append(
+            {
+                "account": expense,
+                "debit": Decimal("0"),
+                "credit": provision_orphan,
+                "description": (f"عكس مخصص إجازات زائد — {employee.full_name_ar} [LEAVE-EMP-{employee.pk}]"),
             }
         )
     # سطر دائن لكل حساب سلفة على حدة (1150 أو الحساب المخصص للسلفة):

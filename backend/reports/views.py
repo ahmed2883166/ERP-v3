@@ -91,6 +91,17 @@ class _ReportView(APIView):
                 None,
                 Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST),
             )
+        if date_from > date_to:
+            # فترة معكوسة: أيامها سالبة فتُحسب نسب وأرقام بلا معنى (٣١ ديسمبر
+            # ← ١ يناير = ‎−٣٦٣‎ يومًا). الرفض صريح بدل رقم صامت خاطئ.
+            return (
+                None,
+                None,
+                Response(
+                    {"detail": f"الفترة معكوسة: تاريخ البداية {date_from} بعد تاريخ النهاية {date_to}."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                ),
+            )
         return date_from, date_to, None
 
     def _compare_year(self, request):
@@ -244,6 +255,11 @@ class TrialBalanceComparisonView(_ReportView):
             return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
         if date_to is None:
             return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
+        if date_from is not None and date_from > date_to:
+            return Response(
+                {"detail": f"الفترة معكوسة: تاريخ البداية {date_from} بعد تاريخ النهاية {date_to}."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         compare_year, err = self._compare_year(request)
         if err:
             return err

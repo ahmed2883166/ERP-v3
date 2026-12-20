@@ -5,25 +5,28 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('accounting', '0031_eos_provision_accounts'),
-        ('core', '0032_company_manual_journal_approval_threshold'),
-        ('partners', '0004_customer_payment_terms_days_and_more'),
-        ('retail', '0070_customer_advance_schedule'),
-        ('services', '0007_serviceorder_completed_date'),
-        ('treasury', '0014_treasury_opening_fx'),
+        ("accounting", "0031_eos_provision_accounts"),
+        ("core", "0032_company_manual_journal_approval_threshold"),
+        ("partners", "0004_customer_payment_terms_days_and_more"),
+        ("retail", "0070_customer_advance_schedule"),
+        ("services", "0007_serviceorder_completed_date"),
+        ("treasury", "0014_treasury_opening_fx"),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='customeradvance',
-            name='idempotency_key',
-            field=models.CharField(blank=True, default='', max_length=64, verbose_name='مفتاح عدم التكرار'),
+            model_name="customeradvance",
+            name="idempotency_key",
+            field=models.CharField(blank=True, default="", max_length=64, verbose_name="مفتاح عدم التكرار"),
         ),
         migrations.AddConstraint(
-            model_name='customeradvance',
-            constraint=models.UniqueConstraint(condition=models.Q(('idempotency_key', ''), _negated=True), fields=('company', 'idempotency_key'), name='uq_customer_advance_idempotency_key'),
+            model_name="customeradvance",
+            constraint=models.UniqueConstraint(
+                condition=models.Q(("idempotency_key", ""), _negated=True),
+                fields=("company", "idempotency_key"),
+                name="uq_customer_advance_idempotency_key",
+            ),
         ),
     ]

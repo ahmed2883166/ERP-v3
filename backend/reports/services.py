@@ -441,45 +441,6 @@ def _clearing_codes(company):
     return codes
 
 
-def _closed_year_net_income(company, as_of_date, branch=None):
-    """صافي ربح سنة **مقفولة** من قيد إقفالها، أو None لو الفترة مفتوحة.
-
-    قيد الإقفال يصفّر حسابات النتيجة (إيرادات/مصروفات) وينقل الربح إلى
-    الأرباح المرحلة (3200). فقراءة (إيراد − مصروف) من الميزان بعد الإقفال
-    ترجع صفرًا، ويضيع رقم السنة من أي تقرير بيقراها بتاريخ داخل السنة
-    المقفولة. الصافي هنا = سالب أثر قيد الإقفال على حسابات النتيجة، وهو
-    نفس الرقم الذي نُقل إلى 3200.
-
-    None (لا تغيير) حين: لا سنة مالية تغطي التاريخ، أو السنة مفتوحة، أو
-    سنة مقفولة بلا قيد إقفال مسجَّل — فيبقى السلوك القديم بلا مفاجآت.
-    """
-    from core.models import FiscalYear
-
-    fiscal_year = (
-        FiscalYear.objects.filter(company=company, start_date__lte=as_of_date, end_date__gte=as_of_date)
-        .order_by("-start_date")
-        .first()
-    )
-    if fiscal_year is None or not fiscal_year.is_closed:
-        return None
-    qs = effective_journal_lines(company).filter(
-        entry__source_type="closing",
-        entry__entry_date__gte=fiscal_year.start_date,
-        entry__entry_date__lte=fiscal_year.end_date,
-        account__kind__in=("revenue", "expense"),
-    )
-    if branch is not None:
-        qs = qs.filter(branch_line_q(branch))
-    revenue = qs.filter(account__kind="revenue").aggregate(debit=Sum("debit"), credit=Sum("credit"))
-    expense = qs.filter(account__kind="expense").aggregate(debit=Sum("debit"), credit=Sum("credit"))
-    if not any(revenue.get(key) or expense.get(key) for key in ("debit", "credit")):
-        return None
-    closing_net = ((revenue["credit"] or ZERO) - (revenue["debit"] or ZERO)) - (
-        (expense["debit"] or ZERO) - (expense["credit"] or ZERO)
-    )
-    return -closing_net
-
-
 def balance_sheet(company, as_of_date, branch=None) -> dict:
     """الميزانية في تاريخ: أصول = خصوم + حقوق ملكية + صافي ربح كل الفترات.
 
@@ -570,15 +531,7 @@ def balance_sheet(company, as_of_date, branch=None) -> dict:
     revenue = _kind_net(rows, "revenue")
     expenses = _kind_net(rows, "expense")
     net_income = revenue - expenses
-    # سنة مقفولة: الربح صار داخل الأرباح المرحلة (3200) وقيد الإقفال صفّر
-    # حسابات النتيجة، فالصافي يُقرأ من قيد الإقفال. والحقوق لا تُضاعف:
-    # إضافة الربح مرة ثانية فوق 3200 تُخرج الميزانية من التوازن.
-    closed_net = _closed_year_net_income(company, as_of_date, branch)
-    if closed_net is None:
-        total_equity = equity + net_income
-    else:
-        net_income = closed_net
-        total_equity = equity
+    total_equity = equity + net_income
     balanced = assets == (liabilities + total_equity)
     return {
         "company": company.id,

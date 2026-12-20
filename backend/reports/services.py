@@ -6903,6 +6903,49 @@ def _cfi_group_codes(index, roots, parents):
     return matched
 
 
+def _cfi_other_operating(company, claimed, parents):
+    """أصول/خصوم متداولة لم تدخل أي مجموعة مسمّاة — بحقل التصنيف لا بالكود.
+
+    مجموعات رأس المال العامل المسمّاة تعمل بقوائم جذور ثابتة، فأي حساب
+    تشغيلي مخصص بلا أب (مقدمة إيجار 1350 مثلًا) كان يسقط من رأس المال
+    العامل ويظهر في «غير مصنف» كأن الطريقتين لا تتطابقان — فرق وهمي.
+
+    المستبعدون:
+    - **النقد والبنك** (`_cash_codes`: 1000/1010/1020 ∪ حسابات الخزينة):
+      تغيّرها هو موضوع القائمة، وإدخالها في رأس المال العامل يحسبه مرتين.
+    - **1900 بين الفروع**: تحويل بين فرعين ليس تدفقًا تشغيليًا.
+    - **ما استُهلك في مجموعة مسمّاة** (`claimed`)، فلا يتكرر رصيد.
+
+    التصنيف فارغ (حساب قديم لم يُصنَّف بعد) ⇒ يبقى خارج المجموعة: لا نغيّر
+    رقمًا بحساب لا تصنيف له.
+    """
+    from accounting.models import ChartOfAccount
+
+    # نفس تعريف النقدية في الملف (`_cash_codes`): CASH_CODES الثابتة ∪ حسابات
+    # الخزينة. إعادة اشتقاقها من حسابات الخزينة وحدها كانت تُسقط 1010/1020
+    # غير المربوطة بخزينة، فيُحسب رصيدها مرتين (رأس مال عامل + نقدية).
+    cash_codes = _cash_codes(company)
+    assets, liabilities = set(), set()
+    rows = ChartOfAccount.objects.filter(
+        company=company,
+        statement_class__in=("CURRENT_ASSET", "CURRENT_LIABILITY"),
+    ).values_list("code", "statement_class")
+    for code, statement_class in rows:
+        if code in claimed or code in cash_codes:
+            continue
+        node, seen, under_interbranch = code, set(), False
+        while node and node not in seen:
+            if node == "1900":
+                under_interbranch = True
+                break
+            seen.add(node)
+            node = parents.get(node)
+        if under_interbranch:
+            continue
+        (assets if statement_class == "CURRENT_ASSET" else liabilities).add(code)
+    return assets, liabilities
+
+
 def cash_flow_indirect(company, date_from, date_to, branch=None):
     """قائمة التدفقات النقدية بالطريقة غير المباشرة لنفس الفترة.
 
@@ -6975,6 +7018,27 @@ def cash_flow_indirect(company, date_from, date_to, branch=None):
             }
         )
         working_capital_total += amount
+
+    # الحسابات التشغيلية التي لم تدخل أي مجموعة مسمّاة: تُصنّف بحقل
+    # `statement_class` لا بقائمة جذور ثابتة. حساب متداول مخصص بلا أب (مثل
+    # 1350 مقدمات) كان يسقط في «غير مصنف» فيُعلن فرقًا وهميًا بين الطريقتين.
+    other_assets, other_liabilities = _cfi_other_operating(company, claimed, parents)
+    if other_assets or other_liabilities:
+        other_asset_change = _cfi_sum(closing_index, other_assets) - _cfi_sum(opening_index, other_assets)
+        other_liability_change = _cfi_sum(closing_index, other_liabilities) - _cfi_sum(opening_index, other_liabilities)
+        other_asset_change -= sum((fx_movements.get(code, ZERO) for code in other_assets), ZERO)
+        other_liability_change -= sum((fx_movements.get(code, ZERO) for code in other_liabilities), ZERO)
+        other_amount = (other_liability_change - other_asset_change).quantize(CENT, rounding=ROUND_HALF_UP)
+        working_capital.append(
+            {
+                "key": "other_operating",
+                "label": "أصول وخصوم تشغيلية أخرى (مصنّفة متداول)",
+                "change": _money(other_liability_change - other_asset_change),
+                "amount": _money(other_amount),
+            }
+        )
+        working_capital_total += other_amount
+        claimed |= other_assets | other_liabilities
 
     # أثر إعادة التقييم في قائمة الدخل يُعكَس أصلًا في تسوية «فروق إعادة
     # تقييم العملة»؛ فالمطلوب هنا فقط ألا يدخل تغير رأس المال العامل، وأن

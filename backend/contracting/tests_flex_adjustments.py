@@ -199,6 +199,10 @@ class ContractingFlexAdjustmentTests(TestCase):
         # منفذ 100,000، محجوز 5% = 5,000، إضافة 2,000 وخصم 3,000
         # وكلاهما بضريبة 14%: صافي الضريبة (2,000-3,000)*14% = -140
         # فيُرحَّل مدينًا لا دائنًا، والصافي 93,860 والقيد متوازن 102,000.
+        # نسبة العقد ٥٪ مطابقة لنسبة المستخلص (حارس بند ٦٩ يرفض نسبة أقل
+        # من نسبة العقد) — التست يختبر صافي الضريبة السالب لا المحجوز.
+        self.contract.retention_rate = Decimal("5")
+        self.contract.save(update_fields=("retention_rate",))
         billing = self._billing(qty="100")
         billing.retention_rate = Decimal("5")
         billing.save(update_fields=("retention_rate",))

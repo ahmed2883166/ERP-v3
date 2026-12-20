@@ -16,7 +16,11 @@ TODAY = datetime.date(2026, 6, 20)
 
 @override_settings(TEST_TODAY=TODAY)
 class ReverseCollectionClockTests(TestCase):
-    setUp = ContractingCon1Tests.setUp
+    def setUp(self):
+        ContractingCon1Tests.setUp(self)
+        # العقد بنسبة محجوز ٠: المستخلص هنا بنسبة ٠ (حارس بند ٦٩).
+        self.contract.retention_rate = D("0")
+        self.contract.save(update_fields=["retention_rate"])
 
     def test_reversing_a_collection_dated_today_passes(self):
         billing = ProgressBilling.objects.create(

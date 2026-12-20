@@ -681,7 +681,14 @@ class ProgressBillingViewSet(
 
     def perform_create(self, serializer):
         self.assert_scope_branch(serializer.validated_data)
-        serializer.save(company=self.get_company())
+        contract = serializer.validated_data.get("contract")
+        # مستخلص على عقد بلا نسبة محجوز مرسلة يرث نسبة العقد: الافتراضي ٥٪
+        # العام كان يترك محجوزًا أقل من شرط العقد بصمت. الاعتماد يبقى
+        # الحارس (يرفض نسبة أقل من نسبة العقد).
+        if contract is not None and "retention_rate" not in serializer.validated_data:
+            serializer.save(company=self.get_company(), retention_rate=contract.retention_rate)
+        else:
+            serializer.save(company=self.get_company())
         self.log_audit("create", serializer.instance)
 
     def perform_destroy(self, instance):

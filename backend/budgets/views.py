@@ -356,30 +356,73 @@ class BudgetLineViewSet(AuditLogMixin, CompanyWideWriteMixin, CompanyScopedMixin
 
 
 class BudgetReportView(APIView):
-    """تقرير موازنة مقابل فعلي — GET ?company=&fiscal_year=&month=."""
+    """تقرير موازنة مقابل فعلي.
+
+    GET ?company=&fiscal_year= ثم الفترة بإحدى ثلاث طرق (بند ١٧٢):
+    - `?month=3` التراكمي من أول السنة حتى الشهر ٣ (السلوك القديم).
+    - `?quarter=2` الربع الثاني وحده.
+    - `?month_from=4&month_to=6` أي مدى، ومنه الشهر الواحد (`4` و`4`).
+    وللمقارنة بين فترتين: `?compare_quarter=1` أو
+    `?compare_from_month=1&compare_to_month=3`.
+    """
 
     required_permission = READ
+
+    def _int_param(self, request, name, low, high):
+        """قيمة عددية اختيارية داخل مدى — None إن لم تُطلب."""
+        raw = request.query_params.get(name)
+        if raw in (None, ""):
+            return None
+        try:
+            value = int(raw)
+        except (TypeError, ValueError):
+            raise ValidationError({"detail": f"{name} يجب أن يكون رقمًا صحيحًا."})
+        if value < low or value > high:
+            raise ValidationError({"detail": f"{name} يجب أن يكون من {low} إلى {high}."})
+        return value
 
     def get(self, request):
         company = company_from_request(request)
         if company is None:
             return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
         fy_id = request.query_params.get("fiscal_year")
-        month = request.query_params.get("month")
         try:
             fiscal_year = FiscalYear.objects.get(pk=fy_id, company=company)
         except (FiscalYear.DoesNotExist, TypeError, ValueError):
             return Response({"detail": "السنة المالية غير موجودة."}, status=status.HTTP_400_BAD_REQUEST)
-        up_to_month = None
-        if month:
-            try:
-                up_to_month = int(month)
-                if up_to_month < 1 or up_to_month > 12:
-                    raise ValueError
-            except ValueError:
-                return Response({"detail": "الشهر يجب أن يكون 1..12."}, status=status.HTTP_400_BAD_REQUEST)
+        up_to_month = self._int_param(request, "month", 1, 12)
+        quarter = self._int_param(request, "quarter", 1, 4)
+        month_from = self._int_param(request, "month_from", 1, 12)
+        month_to = self._int_param(request, "month_to", 1, 12)
+        compare_quarter = self._int_param(request, "compare_quarter", 1, 4)
+        compare_from = self._int_param(request, "compare_from_month", 1, 12)
+        compare_to = self._int_param(request, "compare_to_month", 1, 12)
+        if quarter is not None and (month_from is not None or month_to is not None or up_to_month is not None):
+            return Response(
+                {"detail": "اختَر فترة واحدة: quarter أو month_from/month_to أو month."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if month_from is not None and month_to is not None and month_from > month_to:
+            return Response({"detail": "فترة معكوسة: شهر البداية بعد شهر النهاية."}, status=status.HTTP_400_BAD_REQUEST)
+        compare = None
+        if compare_quarter is not None:
+            compare = {"quarter": compare_quarter}
+        elif compare_from is not None or compare_to is not None:
+            compare = {"month_from": compare_from, "month_to": compare_to}
         branch = report_branch_from_request(request)
-        payload = budget_vs_actual(company, fiscal_year, up_to_month, branch=branch)
-        # التصدير من نفس النتيجة المعروضة (نفس السنة المالية والشهر والفرع).
+        try:
+            payload = budget_vs_actual(
+                company,
+                fiscal_year,
+                up_to_month,
+                branch=branch,
+                month_from=month_from,
+                month_to=month_to,
+                quarter=quarter,
+                compare=compare,
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        # التصدير من نفس النتيجة المعروضة (نفس السنة والفترة والفرع).
         exported = export_response(request, payload, "budget-report", company=company, branch=branch)
         return exported if exported is not None else Response(payload)

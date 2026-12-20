@@ -97,7 +97,111 @@ def _totals():
     return {section: {"budgeted": Decimal("0.00"), "actual": Decimal("0.00")} for section in SECTIONS}
 
 
-def budget_vs_actual(company, fiscal_year, up_to_month=None, branch=None) -> dict:
+def _month_bounds(fiscal_year, month):
+    """(أول يوم، آخر يوم) للشهر رقم `month` داخل السنة المالية (1 = أول شهر).
+
+    الشهر بالترتيب داخل السنة المالية لا برقمه الميلادي — نفس معنى
+    `BudgetLine.month` — والنهاية تُقصّ عند نهاية السنة.
+    """
+    start = fiscal_year.start_date
+    month_index = (start.month - 1) + (month - 1)
+    first = datetime.date(start.year + month_index // 12, month_index % 12 + 1, 1)
+    last_day = calendar.monthrange(first.year, first.month)[1]
+    last = datetime.date(first.year, first.month, last_day)
+    if last > fiscal_year.end_date:
+        last = fiscal_year.end_date
+    return first, last
+
+
+def _month_window(fiscal_year, up_to_month=None, month_from=None, month_to=None, quarter=None):
+    """نافذة التقرير: (قائمة الأشهر، أول يوم، آخر يوم).
+
+    ثلاث طرق لاختيار الفترة، وكلها بترتيب الشهر داخل السنة المالية:
+    - `quarter` (1..4): ربع مستقل = ثلاثة أشهر.
+    - `month_from`/`month_to`: أي مدى، ومنه الشهر الواحد (`من = إلى`).
+    - `up_to_month`: التراكمي من أول السنة حتى الشهر (السلوك القديم).
+    بلا أي منها: السنة كاملة.
+    """
+    if quarter is not None:
+        if not isinstance(quarter, int) or not 1 <= quarter <= 4:
+            raise ValueError("الربع يجب أن يكون من 1 إلى 4.")
+        month_from, month_to = (quarter - 1) * 3 + 1, quarter * 3
+    if month_from is None and month_to is None:
+        month_from, month_to = 1, (up_to_month if up_to_month is not None else 12)
+    month_from = month_from if month_from is not None else 1
+    month_to = month_to if month_to is not None else month_from
+    if not 1 <= month_from <= 12 or not 1 <= month_to <= 12:
+        raise ValueError("الشهر يجب أن يكون من 1 إلى 12.")
+    if month_from > month_to:
+        raise ValueError("فترة معكوسة: شهر البداية بعد شهر النهاية.")
+    return (
+        list(range(month_from, month_to + 1)),
+        _month_bounds(fiscal_year, month_from)[0],
+        _month_bounds(fiscal_year, month_to)[1],
+    )
+
+
+def _period_label(month_from, month_to):
+    """وسم الفترة بالعربية — شهر واحد أو مدى."""
+    if month_from == month_to:
+        return f"الشهر {month_from} من السنة المالية"
+    return f"الشهور {month_from}–{month_to} من السنة المالية"
+
+
+def _merge_comparison(current, prior):
+    """دمج فترة المقارنة في التقرير الحالي (بند ١٧٢).
+
+    لكل سطر: مخطط وفعلي الفترة السابقة، والفرق، ونسبة التغير (فارغة حين
+    تكون فترة المقارنة صفرًا — النسبة عليها بلا معنى). وحساب ظهر في فترة
+    المقارنة وحدها يبقى في التقرير بأرقامه السابقة وأصفارًا في الحالية،
+    فلا يختفي حساب كان له حركة.
+    """
+    prior_rows = {row["account_code"]: row for row in prior["rows"]}
+    for row in current["rows"]:
+        match = prior_rows.pop(row["account_code"], None)
+        prior_budgeted = Decimal(match["budgeted"]) if match else Decimal("0.00")
+        prior_actual = Decimal(match["actual"]) if match else Decimal("0.00")
+        row["prior_budgeted"] = str(_to_cents(prior_budgeted))
+        row["prior_actual"] = str(_to_cents(prior_actual))
+        row["prior_variance"] = str(_to_cents(prior_actual - prior_budgeted))
+        delta = Decimal(row["actual"]) - prior_actual
+        row["delta_actual"] = str(_to_cents(delta))
+        row["delta_pct"] = str(_to_cents(delta / prior_actual * Decimal("100"))) if prior_actual != 0 else None
+    for row in prior_rows.values():
+        row["prior_budgeted"] = row["budgeted"]
+        row["prior_actual"] = row["actual"]
+        row["prior_variance"] = row.get("variance")
+        row["budgeted"] = "0.00"
+        row["actual"] = "0.00"
+        row["variance"] = "0.00"
+        row["variance_pct"] = None
+        row["delta_actual"] = str(_to_cents(-Decimal(row["prior_actual"])))
+        row["delta_pct"] = None
+        row["overrun"] = False
+        row["unfavorable"] = False
+        row["unbranched"] = "0.00"
+        row["only_in_prior"] = True
+        current["rows"].append(row)
+    current["rows"].sort(key=lambda r: r["account_code"])
+    for section, bucket in current["totals"].items():
+        prior_bucket = prior["totals"].get(section) or {"budgeted": "0.00", "actual": "0.00"}
+        bucket["prior_budgeted"] = prior_bucket["budgeted"]
+        bucket["prior_actual"] = prior_bucket["actual"]
+        bucket["delta_actual"] = str(_to_cents(Decimal(bucket["actual"]) - Decimal(prior_bucket["actual"])))
+    current["compare_period"] = prior["period"]
+
+
+def budget_vs_actual(
+    company,
+    fiscal_year,
+    up_to_month=None,
+    branch=None,
+    *,
+    month_from=None,
+    month_to=None,
+    quarter=None,
+    compare=None,
+) -> dict:
     """تقرير موازنة مقابل فعلي لسنة مالية.
 
     السطور: كل حساب له سطر موازنة (أي طبيعة)، زائد كل حساب مصروف أو إيراد
@@ -114,24 +218,24 @@ def budget_vs_actual(company, fiscal_year, up_to_month=None, branch=None) -> dic
     نفس معنى `BudgetLine.month` — لا رقم الشهر الميلادي. سنة مالية تبدأ
     يوليو: الشهر 1 = يوليو والشهر 4 = أكتوبر، ونهاية الفترة تُحسب من
     `start_date` بنفس الترتيب، فيتطابق فلتر السطور مع مدى القيود الفعلية.
+
+    **فترات مستقلة (بند ١٧٢):** `quarter=1..4` ربع مستقل، و
+    `month_from`/`month_to` أي مدى (ومنه الشهر الواحد)، و`compare` فترة
+    مقارنة بنفس الصيغة تُضيف لكل سطر مخطط/فعلي/فرق/نسبة تغير الفترة
+    السابقة. التقرير التراكمي القديم (`up_to_month`) باقٍ كما هو.
     """
     from accounting.models import ChartOfAccount
 
     from .models import BudgetLine
 
-    if up_to_month is not None:
-        months = [m for m in range(1, 13) if m <= up_to_month]
-        # نهاية الشهر المطلوب: بداية السنة + (الشهر − 1) شهرًا.
-        start = fiscal_year.start_date
-        month_index = (start.month - 1) + (up_to_month - 1)
-        month_date = datetime.date(start.year + month_index // 12, month_index % 12 + 1, 1)
-        last_day = calendar.monthrange(month_date.year, month_date.month)[1]
-        end = datetime.date(month_date.year, month_date.month, last_day)
-        if end > fiscal_year.end_date:
-            end = fiscal_year.end_date
-    else:
-        months = list(range(1, 13))
-        end = fiscal_year.end_date
+    months, start, end = _month_window(
+        fiscal_year,
+        up_to_month=up_to_month,
+        month_from=month_from,
+        month_to=month_to,
+        quarter=quarter,
+    )
+    month_from, month_to = months[0], months[-1]
 
     budget_rows = list(
         BudgetLine.objects.filter(
@@ -177,13 +281,19 @@ def budget_vs_actual(company, fiscal_year, up_to_month=None, branch=None) -> dic
         from accounting.services import branch_line_q
 
         actual_qs = actual_qs.filter(branch_line_q(branch))
-    period_qs = actual_qs.filter(entry__entry_date__gte=fiscal_year.start_date, entry__entry_date__lte=end)
+    period_qs = actual_qs.filter(entry__entry_date__gte=start, entry__entry_date__lte=end)
     # ما ليس على أي فرع (لا فرع سطر ولا فرع قيد): لا يدخل فعلي فرع معيّن —
     # وإلا تكرر في كل فرع عند الجمع — لكنه يظهر في سطر «بلا فرع» على نطاق
     # الشركة، فتبقى الهوية: مجموع الفروع + بلا فرع = إجمالي الشركة.
     unbranched_qs = None
     if branch is None:
-        unbranched_qs = period_qs.filter(branch__isnull=True, entry__branch__isnull=True)
+        # نفس أساس `movement_rows` في استبعاد الافتتاحي والإقفال: الافتتاحي
+        # رصيد بداية لا حركة، وإدخاله هنا وحده كان يجعل «بلا فرع» يحمل رقمًا
+        # ليس في فعلي الشركة أصلًا — فتنكسر هوية: مجموع الفروع + بلا فرع =
+        # إجمالي الشركة (بند ١٧٦، سيناريو ١٢٬٠٠٠).
+        unbranched_qs = period_qs.filter(branch__isnull=True, entry__branch__isnull=True).exclude(
+            entry__source_type__in=("closing", "opening")
+        )
     # حساب الأداء (مصروف/إيراد) يقاس بحركة السنة لا برصيده الافتتاحي: قيد
     # افتتاحي على حساب مصروف/إيراد ليس أداءً، وإدخاله يفسد المقارنة (موازنة
     # ٥٠٠٬٠٠٠ وافتتاحي ٢٬٠٠٠٬٠٠٠ يظهر تجاوزًا وهميًا). أما حساب الميزانية
@@ -359,10 +469,20 @@ def budget_vs_actual(company, fiscal_year, up_to_month=None, branch=None) -> dic
             row["unfavorable"] = False
         for section, bucket in totals.items():
             bucket["variance"] = None
-    return {
+    payload = {
         "fiscal_year": fiscal_year.name,
         "up_to_month": up_to_month,
-        "date_from": str(fiscal_year.start_date),
+        "month_from": month_from,
+        "month_to": month_to,
+        "period": {
+            "month_from": month_from,
+            "month_to": month_to,
+            "months": months,
+            "label_ar": _period_label(month_from, month_to),
+            "date_from": str(start),
+            "date_to": str(end),
+        },
+        "date_from": str(start),
         "date_to": str(end),
         "scope": "branch" if branch is not None else "company",
         "budget_scope": "company",
@@ -385,6 +505,10 @@ def budget_vs_actual(company, fiscal_year, up_to_month=None, branch=None) -> dic
         "rows": rows,
         "totals": totals,
     }
+    if compare:
+        prior = budget_vs_actual(company, fiscal_year, branch=branch, **compare)
+        _merge_comparison(payload, prior)
+    return payload
 
 
 def budget_month_actual(company, fiscal_year, month, account) -> Decimal:

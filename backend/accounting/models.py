@@ -20,6 +20,21 @@ class ChartOfAccount(models.Model):
         REVENUE = "revenue", "إيرادات"
         EXPENSE = "expense", "مصروفات"
 
+    class StatementClass(models.TextChoices):
+        """تصنيف الحساب في القوائم: متداول/غير متداول ونوعه.
+
+        فراغ (NULL) = تُستخدم القاعدة القديمة (الاسم والكود) كما كانت
+        قبل إضافة الحقل، فالترحيل يملأ القيم بالقواعد القديمة نفسها
+        ولا يتغير أي رقم في تقرير."""
+
+        CURRENT_ASSET = "CURRENT_ASSET", "أصل متداول"
+        NON_CURRENT_ASSET = "NON_CURRENT_ASSET", "أصل غير متداول"
+        CURRENT_LIABILITY = "CURRENT_LIABILITY", "خصم متداول"
+        NON_CURRENT_LIABILITY = "NON_CURRENT_LIABILITY", "خصم غير متداول"
+        EQUITY = "EQUITY", "حقوق ملكية"
+        REVENUE = "REVENUE", "إيراد"
+        EXPENSE = "EXPENSE", "مصروف"
+
     company = models.ForeignKey(
         "core.Company",
         on_delete=models.CASCADE,
@@ -45,6 +60,17 @@ class ChartOfAccount(models.Model):
     # لأي حساب في دليل مخصص. الحقل هو مصدر الحقيقة: القيد اليدوي على حساب
     # دورُه رقابي يُسجَّل تحذيرًا في سجل التدقيق (انظر post_journal).
     control_role = models.CharField("الدور الرقابي", max_length=64, blank=True, default="")
+
+    # تصنيف القوائم (متداول/غير متداول). الفراغ يعني: استخدم القاعدة
+    # القديمة (اسم الحساب للخصم، وشجرة 1400/1410 للأصل) — فلا يتغير
+    # رقم في أي تقرير لحساب لم يُعدّل تصنيفه بعد.
+    statement_class = models.CharField(
+        "تصنيف القوائم",
+        max_length=32,
+        choices=StatementClass.choices,
+        null=True,
+        blank=True,
+    )
 
     class Meta:
         verbose_name = "حساب"

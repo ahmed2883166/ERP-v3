@@ -156,9 +156,18 @@ def _merge_comparison(current, prior):
     المقارنة وحدها يبقى في التقرير بأرقامه السابقة وأصفارًا في الحالية،
     فلا يختفي حساب كان له حركة.
     """
-    prior_rows = {row["account_code"]: row for row in prior["rows"]}
+    # المفتاح مركّب: كود الحساب + نطاقه (فرع/مركز). بعد ١٥٣ صار للحساب
+    # الواحد أكثر من سطر (شركة · فرع أ · فرع ب · مركز)، والمفتاح بالكود
+    # وحده كان يجعل الأسطر تتصادم في قاموس الفترة السابقة: واحد يبقى
+    # والباقي ياخد مقارنة صفرية أو مقارنة نطاق آخر — ومنها سطر الشركة
+    # المعلَّم `cap_only` الذي يقارن بسطر فرع. الترتيب لا يحسم شيئًا هنا:
+    # المفتاح وحده هو الذي يقرر أي سطر سابق يقابل أي سطر حالي.
+    def _row_key(row):
+        return (row["account_code"], row.get("branch"), row.get("cost_center"))
+
+    prior_rows = {_row_key(row): row for row in prior["rows"]}
     for row in current["rows"]:
-        match = prior_rows.pop(row["account_code"], None)
+        match = prior_rows.pop(_row_key(row), None)
         prior_budgeted = Decimal(match["budgeted"]) if match else Decimal("0.00")
         prior_actual = Decimal(match["actual"]) if match else Decimal("0.00")
         row["prior_budgeted"] = str(_to_cents(prior_budgeted))
@@ -504,7 +513,10 @@ def budget_vs_actual(
     ):
         revisions.setdefault(revision["account_id"], []).append(revision)
     for built in rows:
-        account_id = built.pop("_account_id", None)
+        # `_account_id` يبقى على السطر حتى تُحسب الإجماليات أدناه: بناء
+        # `cap_accounts` منه بعد حذفه كان يجعلها {None}، فيُسقط فعلي كل
+        # حساب آخر له سطر (بند ١٥٣ — ترتيب الحذف).
+        account_id = built.get("_account_id")
         items = revisions.get(account_id) or []
         if not items:
             continue
@@ -522,7 +534,12 @@ def budget_vs_actual(
     # إجمالي المخطط من التوزيعات (سطور الفروع/المراكز)، وإجمالي الفعلي من
     # سطر الشركة (يغطي صرف كل الفروع). سطر الشركة الذي تحته توزيعات سقف
     # أعلى لا يدخل المخطط، وسطوره لا تُجمع في الفعلي — وإلا حُسب الصرف مرتين.
-    cap_accounts = {row.get("_account_id") for row in rows if row.get("cap_only")}
+    # `_account_id` هنا معرّف حقيقي لكل سطر (يُحذف بعد الإجماليات)، والفلتر
+    # الصريح على None حزام أمان: مجموعة فيها None كانت تُسقط فعلي كل حساب
+    # آخر لأن `None in {None}` صحيح.
+    cap_accounts = {
+        row["_account_id"] for row in rows if row.get("cap_only") and row.get("_account_id") is not None
+    }
     for row in rows:
         if row.get("nested"):
             # مبلغه محسوب داخل سطر أب — إضافته هنا عدٌّ مزدوج.
@@ -551,6 +568,10 @@ def budget_vs_actual(
     # مقارنتها بفعلي فرع واحد — انحراف مضلل يوهم بفرق لا وجود له. عند طلب
     # فرع: الفعلي يبقى مفلترًا للفرع، والمقارنة (انحراف/تجاوز) تُلغى وتُعلَن
     # `comparable=false` مع تعليق صريح، بدل رقم لا معنى له.
+    # بعد الإجماليات: المفتاح الداخلي لا يخرج في الرد.
+    for row in rows:
+        row.pop("_account_id", None)
+
     comparable = branch is None
     if not comparable:
         for row in rows:

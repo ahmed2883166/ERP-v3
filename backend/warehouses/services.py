@@ -331,18 +331,22 @@ def location_balance(*, company, warehouse, location, product) -> Decimal:
 
 def warehouse_stock_summary(*, company, warehouse):
     """أرصدة مخزن: منتج + كمية + متوسط تكلفة + قيمة (من محرك التكلفة)."""
-    from retail.costing import stock_value
+    from retail.costing import stock_values_for_rows
     from retail.models import Stock
 
-    rows = []
-    for stock in (
+    stocks = list(
         Stock.objects.filter(
             company=company,
             warehouse=warehouse,
         )
         .select_related("product")
         .order_by("product__name")
-    ):
+    )
+    # قيمة كل صف باستعلام مجمّع واحد بدل استعلامين لكل صنف (N+1): شاشة
+    # مخزن فيه مئات الأصناف كانت تفتح مئات الاستعلامات.
+    values = stock_values_for_rows(company=company, stocks=stocks)
+    rows = []
+    for stock in stocks:
         rows.append(
             {
                 "product_id": stock.product_id,
@@ -352,7 +356,7 @@ def warehouse_stock_summary(*, company, warehouse):
                 "warehouse_code": warehouse.code,
                 "quantity": str(stock.quantity),
                 "average_cost": str(stock.average_cost),
-                "value": str(stock_value(company, warehouse.branch, stock.product, warehouse=warehouse)),
+                "value": str(values.get(stock.pk, Decimal("0"))),
             }
         )
     return rows

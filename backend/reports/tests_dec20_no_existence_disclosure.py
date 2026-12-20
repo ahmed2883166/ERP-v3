@@ -84,6 +84,7 @@ class NoExistenceDisclosureTests(TestCase):
 
     def test_other_company_treasury_account_is_not_found(self):
         from hr.views import _scoped_treasury_account
+
         with self.assertRaises(DRFValidationError) as ctx:
             _scoped_treasury_account(self.company, self.other_account.pk)
         self.assertIn("حساب الخزينة غير موجود", str(ctx.exception.detail))

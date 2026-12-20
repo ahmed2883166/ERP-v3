@@ -867,25 +867,6 @@ def calculate_payroll_cycle(cycle_id, actor=None):
         .order_by("due_date", "id")
     ):
         installments_by_employee.setdefault(installment.loan.employee_id, []).append(installment)
-    # HR-6ب (قرار ٢٠ ديسمبر): رصيد التسوية الضريبية المرحّل — آخر سطر
-    # مرحّل/مصروف لكل موظف فيه carry_forward > 0. التسوية السنوية تُقيَّد
-    # بالصافي المتاح، والباقي يفضل رصيدًا على الموظف يُخصم من أول دورة
-    # فيها صافي متاح (نفس منطق أقساط السلف).
-    carried_tax_by_employee = {}
-    for line in (
-        PayrollResultLine.objects.filter(
-            result__cycle__company_id=cycle.company_id,
-            result__cycle__status__in=(PayrollCycle.Status.POSTED, PayrollCycle.Status.PAID),
-            code_snapshot__in=("TAX-SETTLE", "TAX-SETTLE-CARRY"),
-        )
-        .select_related("result")
-        .order_by("result__cycle__period_end", "id")
-    ):
-        carry = Decimal(str((line.calculation_snapshot or {}).get("carry_forward") or 0))
-        if carry > 0:
-            carried_tax_by_employee[line.result.employee_id] = carry
-        else:
-            carried_tax_by_employee.pop(line.result.employee_id, None)
     net_by_employee = {}
     for employee in employees:
         assignments = assignments_by_employee.get(employee.pk, [])
@@ -1574,59 +1555,6 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                         {"open_debt": str(open_debt), "recovered": str(recovery)},
                     )
                 )
-        # HR-19أ: الجزء غير المدفوع من الإجازة المرضية (٧٥٪ / ٨٥٪ / بلا أجر).
-        # الأجر اليومي = الأساسي ÷ أيام الدورة، والاستقطاع هو الفرق عن
-        # الأجر الكامل، فيظهر سطرًا واضحًا في كشف المرتب.
-        sick_split = sick_leave_pay_split(employee, cycle.period_start, cycle.period_end)
-        sick_unpaid_value = Decimal("0")
-        if sick_split["days"] > 0 and daily_divisor:
-            daily_rate = money(basic_amount / daily_divisor)
-            sick_unpaid_value = money(
-                daily_rate
-                * (
-                    sick_split["days_first"] * (Decimal("1") - sick_split["first_rate"])
-                    + sick_split["days_second"] * (Decimal("1") - sick_split["second_rate"])
-                    + sick_split["days_unpaid"]
-                )
-            )
-        if sick_unpaid_value > 0:
-            deductions += sick_unpaid_value
-            lines.append(
-                (
-                    None,
-                    "SICK-DED",
-                    "استقطاع إجازة مرضية",
-                    PayrollComponent.Kind.DEDUCTION,
-                    sick_unpaid_value,
-                    False,
-                    {
-                        "sick_days": str(sick_split["days"]),
-                        "days_first": str(sick_split["days_first"]),
-                        "days_second": str(sick_split["days_second"]),
-                        "days_unpaid": str(sick_split["days_unpaid"]),
-                    },
-                )
-            )
-        # HR-6ب: الرصيد المرحّل من التسوية الضريبية يُخصم من أول صافي
-        # متاح، والباقي يُرحّل تاني (سلسلة عبر الدورات). سطر صفري للعرض
-        # فقط لما مفيش صافي متاح — عشان الرصيد يفضل معروف مش يضيع.
-        carried_tax = carried_tax_by_employee.get(employee.pk, Decimal("0"))
-        if carried_tax > 0:
-            available_for_tax_carry = money(max(Decimal("0.00"), earnings - deductions))
-            taken = money(min(carried_tax, available_for_tax_carry))
-            if taken > 0:
-                deductions += taken
-            lines.append(
-                (
-                    None,
-                    "TAX-SETTLE-CARRY",
-                    "تسوية ضريبية مرحّلة",
-                    PayrollComponent.Kind.DEDUCTION,
-                    taken,
-                    taken <= 0,
-                    {"tax_settlement_carry": True, "carry_forward": str(money(carried_tax - taken))},
-                )
-            )
         result = PayrollResult.objects.create(
             cycle=cycle,
             employee=employee,
@@ -1703,14 +1631,6 @@ def calculate_payroll_cycle(cycle_id, actor=None):
             if adjustment is not None:
                 is_deduction = adjustment > 0
                 amount = money(abs(adjustment))
-                # HR-6ب: الخصم لا يهبط بالصافي تحت الصفر — يُخصم المتاح
-                # فقط والباقي رصيد مرحّل يُخصم من الدورات الجاية، بدل ما
-                # يوقف ترحيل ديسمبر للشركة كلها بسبب موظف واحد.
-                carry_forward = Decimal("0.00")
-                if is_deduction:
-                    available_for_settlement = money(max(Decimal("0.00"), earnings - deductions))
-                    carry_forward = money(max(Decimal("0.00"), amount - available_for_settlement))
-                    amount = money(min(amount, available_for_settlement))
                 pending_lines.append(
                     PayrollResultLine(
                         result=result,
@@ -1718,10 +1638,9 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                         name_snapshot="تسوية ضريبية (خصم/ردّ)",
                         kind_snapshot="deduction" if is_deduction else "earning",
                         amount=amount,
-                        display_only=amount <= 0,
+                        display_only=False,
                         calculation_snapshot={
                             "annual_settlement": True,
-                            "carry_forward": str(carry_forward),
                             "annual_year": cycle.period_end.year,
                             "taxable_base": str(settlement_base),
                             "annual_adjustment": str(adjustment),
@@ -1730,11 +1649,10 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                         },
                     )
                 )
-                if amount > 0:
-                    if is_deduction:
-                        deductions += amount
-                    else:
-                        earnings += amount
+                if is_deduction:
+                    deductions += amount
+                else:
+                    earnings += amount
                 result.earnings_total = money(earnings)
                 result.employee_deductions_total = money(deductions)
                 result.net_pay = money(earnings - deductions)
@@ -2035,7 +1953,7 @@ def post_payroll_cycle(cycle_id, actor=None):
                 component = line.component
                 if line.code_snapshot in ("EMPLOYER_SHARE_DISPLAY", "EMPLOYER_SHARE_OFFSET"):
                     continue
-                if line.code_snapshot in ("TAX-SETTLE", "TAX-SETTLE-CARRY") and not line.display_only:
+                if line.code_snapshot == "TAX-SETTLE" and not line.display_only:
                     # التسوية على حساب الضريبة المستحقة وحده: استقطاع دائن
                     # وردّ مدين، والصافي أصلاً يشمل الردّ/الخصم.
                     tax_payable = (
@@ -2696,7 +2614,17 @@ def payroll_entity_dues(company, branch=None, as_of=None):
 
 @transaction.atomic
 def settle_entity_liability(
-    *, company, treasury_account, liability, amount, settlement_date, description="", created_by=None, branch=None
+    *,
+    company,
+    treasury_account,
+    liability,
+    amount,
+    settlement_date,
+    description="",
+    created_by=None,
+    branch=None,
+    insurance_authority=None,
+    insurance_period=None,
 ):
     """سداد مستحق الجهة (ضريبة 2110 أو تأمينات 2210) من الخزينة.
 
@@ -2705,6 +2633,13 @@ def settle_entity_liability(
     """
     if liability not in ENTITY_LIABILITY_ACCOUNTS:
         raise ValidationError("نوع الالتزام غير معروف — استخدم tax أو insurance.")
+    if liability == "insurance" and (not insurance_authority or not insurance_period):
+        # لا قيمة افتراضية هنا: الجهة والشهر يحددهما المستخدم على المستند.
+        # بلا الجهتين لا يُعرف أي مستحق على ٢٢١٠ يُقفل، فالحارس في
+        # hr.insurance_payments يرفض الصرف — والرسالة تُقال هنا مبكرًا.
+        raise ValidationError(
+            "سداد التأمينات يحتاج الجهة والشهر (YYYY-MM) على المستند — بدونهما لا يُعرف أي مستحق على ٢٢١٠ يُقفل."
+        )
     _assert_branch_scope(branch, treasury_account=treasury_account)
     amount = money(amount)
     if amount <= 0:
@@ -2732,6 +2667,10 @@ def settle_entity_liability(
         counterpart_account=account,
         created_by=created_by,
         branch=branch,
+        # سداد التأمينات يحمل الجهة والشهر على الحركة نفسها؛ حارس
+        # hr.insurance_payments يرفض صرف ٢٢١٠ بلا الجهتين.
+        insurance_authority=insurance_authority,
+        insurance_period=insurance_period,
     )
     settlement = PayrollLiabilitySettlement.objects.create(
         company=company,
@@ -4110,46 +4049,6 @@ def leave_balance(employee, year=None, as_of_date=None):
             "remaining": str(available - used_days),
         }
     return {"employee": employee.pk, "year": year, "balances": result}
-
-
-def sick_leave_pay_split(employee, period_start, period_end, policy=None):
-    """تقسيم أيام الإجازة المرضية في فترة على شرائح الأجر (HR-19أ).
-
-    قانون العمل المصري: ٧٥٪ من الأجر لأول ٩٠ يومًا مرضية في السنة، و٨٥٪
-    للـ٩٠ التالية، وبعدها بلا أجر. الشرائح تُحسب على أيام السنة الميلادية
-    التراكمية (المعتمدة قبل الفترة + أيام الفترة)، فالفترة العابرة للشريحة
-    تُقسَّم بينها بدل أن تأخذ نسبة واحدة.
-
-    يرجع عدد أيام كل شريحة والنسب؛ صفر في أيام الشريحة = الشريحة غير مفعّلة.
-    """
-    policy = policy or leave_policy_for(employee.company)
-    first_days = Decimal(str(getattr(policy, "sick_paid_days_first", 90) or 0))
-    second_days = Decimal(str(getattr(policy, "sick_paid_days_second", 90) or 0))
-    first_rate = Decimal(str(getattr(policy, "sick_first_rate", 75) or 0)) / Decimal("100")
-    second_rate = Decimal(str(getattr(policy, "sick_second_rate", 85) or 0)) / Decimal("100")
-    year_start = date(period_start.year, 1, 1)
-    used_before = Decimal("0")
-    if period_start > year_start:
-        used_before = Decimal(str(_approved_leave_days(employee, "sick", year_start, period_start - timedelta(days=1))))
-    days = Decimal(str(_approved_leave_days(employee, "sick", period_start, period_end)))
-    remaining = days
-    first_take = Decimal("0")
-    second_take = Decimal("0")
-    if first_days > 0:
-        first_take = min(remaining, max(Decimal("0"), first_days - used_before))
-        remaining -= first_take
-    if second_days > 0 and remaining > 0:
-        used_in_second = max(Decimal("0"), used_before - first_days)
-        second_take = min(remaining, max(Decimal("0"), second_days - used_in_second))
-        remaining -= second_take
-    return {
-        "days": days,
-        "days_first": first_take,
-        "days_second": second_take,
-        "days_unpaid": remaining,
-        "first_rate": first_rate,
-        "second_rate": second_rate,
-    }
 
 
 def _leave_entitlement_for_period(employee, entitlement, period_start, period_end):

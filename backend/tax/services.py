@@ -470,6 +470,11 @@ def withholding_tax_report(company: Company, date_from, date_to, branch=None) ->
             return_date__gte=date_from,
             return_date__lte=date_to,
             purchase_invoice__wht_rate__gt=0,
+            # مرتجع فاتورة معكوسة: عكس الفاتورة يُنشئ مرتجعات مرحّلة
+            # لكمياتها المستلمة، والفاتورة نفسها خرجت من الحساب بحالة
+            # REVERSED — فعدّ مرتجعها يخصم الخصم مرتين ويظهر رصيد سالب
+            # لا وجود له في الدفتر.
+            purchase_invoice__status=PurchaseInvoice.Status.POSTED,
         ).values("supplier__id", "supplier__name", "subtotal", "purchase_invoice__wht_rate")
         for row in returns:
             rate = row["purchase_invoice__wht_rate"] or Decimal("0")
@@ -531,6 +536,9 @@ def withholding_tax_report(company: Company, date_from, date_to, branch=None) ->
             return_date__gte=date_from,
             return_date__lte=date_to,
             sales_invoice__wht_rate__gt=0,
+            # نفس قاعدة مرتجع الشراء: مرتجع فاتورة معكوسة لا يخصم حصته
+            # مرة ثانية بعد أن خرجت الفاتورة نفسها من الحساب.
+            sales_invoice__status=SalesInvoice.Status.POSTED,
         ).values(
             "customer__id",
             "customer__name",
@@ -560,6 +568,29 @@ def withholding_tax_report(company: Company, date_from, date_to, branch=None) ->
 
     sup_rows, sup_base, sup_wht = _per_supplier()
     cus_rows, cus_base, cus_wht = _per_customer()
+    # الرصيد المستحق القائم آخر الفترة، لا حركة الفترة وحدها: التقرير
+    # كان يعرض خصمًا خُصم فعلًا في فاتورة أُعيدت، أو خصمًا لسنة سابقة،
+    # بلا رصيد يقابله على 2130/1140.
+    from accounting.models import JournalEntry, JournalLine
+
+    def _closing(code, sign):
+        """رصيد الحساب حتى تاريخ التقرير من القيود الفعّالة.
+
+        القيد المعكوس يبقى داخلًا وقيد عكسه يعادله، فما رُحّل بعد تاريخ
+        التقرير لا يغيّر رصيده (إقفال لاحق لا يعيد كتابة ماضٍ).
+        """
+        branch_scope = (
+            Q(entry__branch=branch) | Q(entry__branch__isnull=True) if branch is not None else Q()
+        )
+        agg = JournalLine.objects.filter(
+            branch_scope,
+            entry__company=company,
+            entry__status__in=(JournalEntry.Status.POSTED, JournalEntry.Status.REVERSED),
+            entry__entry_date__lte=date_to,
+            account__code=code,
+        ).aggregate(debit=dj_models.Sum("debit"), credit=dj_models.Sum("credit"))
+        return str(_to_cents(sign * ((agg["debit"] or Decimal("0")) - (agg["credit"] or Decimal("0")))))
+
     return {
         "company": company.id,
         "date_from": str(date_from),
@@ -575,6 +606,11 @@ def withholding_tax_report(company: Company, date_from, date_to, branch=None) ->
             "supplier_wht": str(_to_cents(sup_wht)),
             "customer_base": str(_to_cents(cus_base)),
             "customer_wht": str(_to_cents(cus_wht)),
+        },
+        # 2130 التزام (دائن موجب) و1140 أصل (مدين موجب).
+        "outstanding": {
+            "payable_2130": _closing("2130", -1),
+            "receivable_1140": _closing("1140", 1),
         },
     }
 

@@ -87,3 +87,39 @@ describe("القيد الافتتاحي — نطاق القيد", () => {
     expect((screen.getByText(/1300 — مخزون/).closest("tr")!.querySelectorAll("input")[0] as HTMLInputElement).value).toBe("300");
   });
 });
+
+describe("القيد الافتتاحي — السنة المالية المقفولة", () => {
+  it("تعطّل الزر وتقول السبب قبل الإرسال", async () => {
+    vi.mocked(apiGet).mockImplementation((path: string) => {
+      if (path.startsWith("/core/branches/")) {
+        return Promise.resolve([{ id: 1, name: "الفرع الأول" }] as never);
+      }
+      if (path.startsWith("/accounting/opening-entry/")) {
+        return Promise.resolve({
+          posted: false,
+          excluded_codes: [],
+          period_open: false,
+          period_name: "2024",
+        } as never);
+      }
+      if (path.startsWith("/accounting/accounts/")) {
+        return Promise.resolve([
+          { id: 7, code: "1300", name_ar: "مخزون", kind: "asset", parent: null, is_active: true },
+        ] as never);
+      }
+      return Promise.resolve([] as never);
+    });
+    render(
+      <MemoryRouter>
+        <OpeningEntryPage />
+      </MemoryRouter>,
+    );
+    const note = await screen.findByText(/السنة المالية مقفولة/);
+    expect(note.textContent).toContain("2024");
+    const submit = screen.getByRole("button", { name: /ترحيل القيد الافتتاحي/ }) as HTMLButtonElement;
+    expect(submit.disabled).toBe(true);
+    // التاريخ يُرسل مع الحالة حتى يعرف الخادم أي سنة نفحص.
+    const urls = vi.mocked(apiGet).mock.calls.map((c) => String(c[0]));
+    expect(urls.some((u) => u.includes("/accounting/opening-entry/") && u.includes("date="))).toBe(true);
+  });
+});

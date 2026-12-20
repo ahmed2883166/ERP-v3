@@ -27,10 +27,13 @@
   ميزان كل الفروع. الواجهة ترسل الفرع المختار في المنتقي.
 """
 
+from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 
 from django.db import models as dj_models
 from django.db import transaction
+
+from core.models import Period
 
 from .models import ChartOfAccount, JournalEntry
 from .services import post_journal
@@ -112,8 +115,14 @@ def opening_entry_entries(company) -> list:
     return rows
 
 
-def opening_entry_status(company, branch=None) -> dict:
-    """حالة القيد الافتتاحي في نطاق (فرع أو الشركة) + المغطى بتدفقات أخرى."""
+def opening_entry_status(company, branch=None, entry_date=None) -> dict:
+    """حالة القيد الافتتاحي في نطاق (فرع أو الشركة) + المغطى بتدفقات أخرى.
+
+    entry_date (اختياري): تاريخ القيد المختار في الشاشة — يُضاف له
+    ``period_open`` و``period_name`` من **نفس** قاعدة الترحيل
+    (``period_open_for``)، فيعرف المستخدم أن السنة مقفولة قبل الإرسال بدل
+    أن يكتشفها من 400. بلا تاريخ: الرد كما كان بالحرف (توافق خلفي).
+    """
     from partners.models import Customer, Supplier
     from treasury.models import TreasuryAccount
 
@@ -131,6 +140,25 @@ def opening_entry_status(company, branch=None) -> dict:
         ta.account.code
         for ta in TreasuryAccount.objects.filter(company=company, account__isnull=False).select_related("account")
     }
+    period_open = None
+    period_name = None
+    if entry_date is not None:
+        from accounting.services import period_open_for
+
+        if isinstance(entry_date, str):
+            entry_date = date.fromisoformat(entry_date)
+        period_open = period_open_for(company, entry_date)
+        covering = (
+            Period.objects.filter(
+                fiscal_year__company=company,
+                start_date__lte=entry_date,
+                end_date__gte=entry_date,
+            )
+            .select_related("fiscal_year")
+            .first()
+        )
+        period_name = covering.fiscal_year.name if covering is not None else None
+
     return {
         "already_posted": entry is not None,
         "journal_number": entry.number if entry else None,
@@ -139,6 +167,8 @@ def opening_entry_status(company, branch=None) -> dict:
         "scope": "branch" if branch is not None else "company",
         "entries": opening_entry_entries(company),
         "branch_note_ar": "لكل فرع قيد افتتاحي مستقل، وقيود مشتركة واحدة بلا فرع (المقر) تظهر في ميزان كل الفروع فقط.",
+        "period_open": period_open,
+        "period_name": period_name,
         "excluded_codes": sorted(EXCLUDED_OPENING_CODES | CONTROL_SUBLEDGER_CODES | linked_codes),
         "covered": {
             "customers_opening": str(customers_total),

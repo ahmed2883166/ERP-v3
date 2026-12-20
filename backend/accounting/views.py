@@ -527,7 +527,15 @@ class OpeningEntryView(APIView):
             ):
                 return Response({"detail": "الفرع خارج نطاقك."}, status=status.HTTP_403_FORBIDDEN)
             branch = requested
-        return Response(opening_entry_status(company, branch))
+        # ?date=YYYY-MM-DD: فحص السنة المالية المختارة قبل الإرسال (period_open).
+        raw_date = request.query_params.get("date")
+        entry_date = None
+        if raw_date:
+            try:
+                entry_date = datetime.date.fromisoformat(str(raw_date))
+            except ValueError:
+                return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(opening_entry_status(company, branch, entry_date=entry_date))
 
     def post(self, request):
         from permissions.services import user_has_permission

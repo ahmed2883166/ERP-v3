@@ -1078,7 +1078,10 @@ class MedicalScenarioTests(ActivityScenarioBase):
         # الصرف يُرحَّل بتاريخ الصرف الفعلي (MD-02) لا تاريخ الزيارة؛
         # السيناريو في سنة 2027 والتنفيذ اليوم، فيُثبَّت تاريخ الصرف على
         # تاريخ الزيارة حتى تبقى الدورة كلها داخل سنتها.
-        with mock.patch("medical.services.timezone.localdate", return_value=datetime.date(YEAR, 1, 10)):
+        # الساعة في `medical.services` بقت `clock_today()` (كونسول الساعة الموحّد)
+        # ولا يوجد `timezone` في الموديول، فـpatch على `timezone.localdate` صار
+        # AttributeError. التثبيت الصحيح هو نفس مفتاح المشروع: TEST_TODAY.
+        with override_settings(TEST_TODAY=datetime.date(YEAR, 1, 10)):
             self.post_ok(ctx, f"/api/medical/prescriptions/{prescription['id']}/dispense/")
         invoice = self.post_ok(
             ctx,

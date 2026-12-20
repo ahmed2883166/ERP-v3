@@ -10,6 +10,7 @@ import {
   type Partner,
   type PriceList,
   type Product,
+  type ProductUnit,
   type TreasuryAccount,
 } from "../api";
 import { useLoad } from "../components/ui";
@@ -68,6 +69,8 @@ export function useLookups(companyId: number | null): Lookups {
 /** One editable document line: price = sale price or unit cost. */
 export interface PricedLineDraft {
   product: string;
+  /** الوحدة التي أُدخل بها السطر (id) — تُملأ أوتوماتيك من الصنف. */
+  unit?: string;
   quantity: number;
   unit_price: number;
   tax_rate: number;
@@ -179,6 +182,7 @@ export function PricedLinesEditor({
   onDate,
   tableLayout = false,
   showTotal = true,
+  units,
 }: {
   lines: PricedLineDraft[];
   onChange: (lines: PricedLineDraft[]) => void;
@@ -199,6 +203,9 @@ export function PricedLinesEditor({
   tableLayout?: boolean;
   /** Hide the line editor's rollup when a detailed document summary follows. */
   showTotal?: boolean;
+  /** وحدات الأصناف: عند تمريرها يظهر عمود «الوحدة» (فاتورة الشراء).
+   *  الشاشات التي لا تمررها (أوامر/عروض) تبقى بلا عمود ولا تُرسل وحدة. */
+  units?: ProductUnit[];
 }) {
   // آخر نسخة من البنود: حلّ السعر غير متزامن، وكتابة سطر من نسخة قديمة
   // كانت تمحو سطرًا أُضيف في الأثناء (ضغطة «إضافة سطر» أثناء انتظار الخادم).
@@ -238,12 +245,39 @@ export function PricedLinesEditor({
     }
   };
 
+  // وحدات الصنف: الأساسية أولًا ثم البديلة (كرتونة بمعاملها).
+  const unitOptionsFor = (productId: string) => {
+    const product = products.find((x) => String(x.id) === productId);
+    if (!product) return [] as { id: number; name: string; factor: number }[];
+    const options: { id: number; name: string; factor: number }[] = [];
+    if (product.base_unit) {
+      options.push({ id: product.base_unit, name: product.base_unit_name ?? product.unit ?? "", factor: 1 });
+    }
+    for (const row of (units ?? []).filter((r) => r.product === product.id && r.is_active !== false)) {
+      options.push({ id: row.unit, name: row.unit_name ?? String(row.unit), factor: Number(row.factor) });
+    }
+    return options;
+  };
+
+  // سعر الوحدة: سعرها الخاص إن حُدِّد، وإلا سعر الأساس × المعامل.
+  const priceForUnit = (productId: string, unitId: string): number | null => {
+    const product = products.find((x) => String(x.id) === productId);
+    if (!product || !unitId) return null;
+    const row = (units ?? []).find((r) => r.product === product.id && r.unit === Number(unitId));
+    if (!row) return saleMode ? Number(product.sale_price ?? 0) : Number(product.purchase_price ?? 0);
+    const own = saleMode ? row.sale_price : row.purchase_price;
+    if (own != null && own !== "") return Number(own);
+    const base = saleMode ? Number(product.sale_price ?? 0) : Number(product.purchase_price ?? 0);
+    return Number((base * Number(row.factor)).toFixed(2));
+  };
+
   const pickProduct = (i: number, productId: string) => {
     const p = products.find((x) => String(x.id) === productId);
     // سعر الكتالوج يُكتب فورًا (استجابة الشاشة)، ثم يُستبدل بسعر القائمة أو
     // الشريك حين يصل من الخادم — بلا انتظار يعطّل الكتابة في السطر.
     setLine(i, {
       product: productId,
+      unit: p?.base_unit ? String(p.base_unit) : "",
       unit_price: catalogPrice(productId),
       tax_rate: p ? Number(p.tax_rate ?? 0) : 0,
       price_manual: false,
@@ -300,6 +334,7 @@ export function PricedLinesEditor({
   if (tableLayout) {
     const columns = [
       { key: "product", label: "المنتج" },
+      ...(units ? [{ key: "unit", label: "الوحدة" }] : []),
       { key: "quantity", label: "الكمية" },
       { key: "price", label: priceLabel },
       { key: "tax", label: "ضريبة %" },
@@ -365,6 +400,33 @@ export function PricedLinesEditor({
                     </details>
                   )}
                 </td>
+                {units && (
+                  <td className="erp-table-unit-cell">
+                    <select
+                      className="erp-table-unit"
+                      aria-label="الوحدة"
+                      value={l.unit ?? ""}
+                      disabled={!l.product || unitOptionsFor(l.product).length <= 1}
+                      title="الوحدة تُملأ أوتوماتيك من الصنف؛ تغييرها يغيّر السعر ويحوّل الكمية للمخزون."
+                      onChange={(e) => {
+                        const nextUnit = e.target.value;
+                        const unitPrice = priceForUnit(l.product, nextUnit);
+                        setLine(i, {
+                          unit: nextUnit,
+                          unit_price: unitPrice != null ? unitPrice : l.unit_price,
+                          price_manual: false,
+                        });
+                      }}
+                    >
+                      {l.product && unitOptionsFor(l.product).length === 0 && <option value="">—</option>}
+                      {unitOptionsFor(l.product).map((u) => (
+                        <option key={u.id} value={String(u.id)}>
+                          {u.name}
+                        </option>
+                      ))}
+                    </select>
+                  </td>
+                )}
                 <td className="erp-table-number-cell">
                   <input
                     className="erp-table-numeric"

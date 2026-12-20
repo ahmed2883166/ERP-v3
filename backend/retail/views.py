@@ -1,5 +1,6 @@
 from django.db import transaction
-from django.db.models import Case, DecimalField, F, OuterRef, Prefetch, Q, Subquery, Sum, When
+from django.db.models import Case, DecimalField, F, OuterRef, Prefetch, ProtectedError, Q, Subquery, Sum, When
+from rest_framework.exceptions import ValidationError as DRFValidationError
 from django.db.models.lookups import IsNull
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
@@ -39,6 +40,7 @@ from .models import (
     Product,
     ProductBatch,
     ProductSerial,
+    ProductUnit,
     SalesInvoice,
     SalesInvoiceAdjustment,
     SalesInvoiceAdjustmentItem,
@@ -52,6 +54,7 @@ from .models import (
     StockMovement,
     StockTransfer,
     StockTransferReceipt,
+    UnitOfMeasure,
 )
 from .serializers import (
     CategorySerializer,
@@ -95,6 +98,8 @@ from .serializers import (
     StockSerializer,
     StockTransferReceiptSerializer,
     StockTransferSerializer,
+    UnitOfMeasureSerializer,
+    ProductUnitSerializer,
 )
 from .services import (
     accept_quotation,
@@ -249,6 +254,62 @@ class CategoryViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             object_id=category_id,
             label=label,
         )
+
+
+class UnitOfMeasureViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    """وحدات القياس للشركة — الشاشة التي يُدخَل فيها القياس.
+
+    الحذف ممنوع لوحدة مستخدمة (صنف أساسي/بديل أو مستند مرحّل): الإيقاف
+    بديله، فالمستندات القديمة تظل تحمل اسم الوحدة ومعاملها.
+    """
+
+    queryset = UnitOfMeasure.objects.all()
+    serializer_class = UnitOfMeasureSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["name"]
+    permission_map = {
+        "list": RETAIL_READ,
+        "retrieve": RETAIL_READ,
+        "create": ("retail", "create"),
+        "update": ("retail", "edit"),
+        "partial_update": ("retail", "edit"),
+        "destroy": ("retail", "delete"),
+    }
+
+    def perform_destroy(self, instance):
+        try:
+            super().perform_destroy(instance)
+        except ProtectedError as exc:
+            raise DRFValidationError(
+                {"detail": "الوحدة مستخدمة في صنف أو مستند ولا يمكن حذفها — أوقفها بدلًا من ذلك."}
+            ) from exc
+
+
+class ProductUnitViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    """الوحدات البديلة للأصناف: وحدة + معامل تحويل + سعر لكل وحدة."""
+
+    # الشركة تُشتق من الصنف: ProductUnit نفسها بلا حقل company (الوحدة
+    # والصنف كلاهما داخل شركة واحدة)، فالفلترة عبر مسار الصنف.
+    company_field = "product__company"
+    queryset = ProductUnit.objects.select_related("product", "unit").all()
+    serializer_class = ProductUnitSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["product__name", "unit__name"]
+    permission_map = {
+        "list": RETAIL_READ,
+        "retrieve": RETAIL_READ,
+        "create": ("retail", "create"),
+        "update": ("retail", "edit"),
+        "partial_update": ("retail", "edit"),
+        "destroy": ("retail", "delete"),
+    }
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        product = self.request.query_params.get("product")
+        if product:
+            qs = qs.filter(product_id=product)
+        return qs
 
 
 class ProductViewSet(CompanyScopedMixin, viewsets.ModelViewSet):

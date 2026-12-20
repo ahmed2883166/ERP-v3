@@ -1,6 +1,17 @@
 import { useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
-import { apiDelete, apiGet, apiPost, apiPut, companyIdOf, fmtMoney, type Category, type Product } from "../api";
+import {
+  apiDelete,
+  apiGet,
+  apiPost,
+  apiPut,
+  companyIdOf,
+  fmtMoney,
+  type Category,
+  type Product,
+  type ProductUnit,
+  type UnitOfMeasure,
+} from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Card, CreatePermissionNotice, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
@@ -28,6 +39,12 @@ export default function ProductsPage() {
   const [sku, setSku] = useState("");
   // الوحدة: افتراضي «قطعة» كما في الموديل.
   const [unit, setUnit] = useState("قطعة");
+  // الوحدة الأساسية المسجّلة (شاشة وحدات القياس) — فارغة = الوحدة النصية.
+  const [baseUnit, setBaseUnit] = useState("");
+  // الوحدات البديلة للصنف: وحدة + معامل تحويل + سعر لكل وحدة.
+  const [altUnits, setAltUnits] = useState<
+    { id?: number; unit: string; factor: string; purchase_price: string; sale_price: string }[]
+  >([]);
   // منتج خدمة: بلا مخزون ولا تكلفة بضاعة — يُفوتر كإيراد فقط.
   const [isService, setIsService] = useState(false);
   const [barcode, setBarcode] = useState("");
@@ -71,6 +88,11 @@ export default function ProductsPage() {
     () => apiGet<Category[]>(`/retail/categories/?company=${companyId}`),
     [companyId],
   );
+  // وحدات القياس المعرَّفة للشركة — منها الوحدة الأساسية والوحدات البديلة.
+  const units = useLoad<UnitOfMeasure[]>(
+    () => apiGet<UnitOfMeasure[]>(`/retail/units/?company=${companyId}`),
+    [companyId],
+  );
 
   const refresh = async () => {
     products.setData(await apiGet<Product[]>(listUrl()));
@@ -80,6 +102,8 @@ export default function ProductsPage() {
     setName("");
     setSku("");
     setUnit("قطعة");
+    setBaseUnit("");
+    setAltUnits([]);
     setIsService(false);
     setBarcode("");
     setCategory("");
@@ -93,6 +117,21 @@ export default function ProductsPage() {
   const startEdit = (p: Product) => {
     setEditingId(p.id);
     setName(p.name);
+    setBaseUnit(p.base_unit ? String(p.base_unit) : "");
+    setAltUnits([]);
+    void apiGet<ProductUnit[]>(`/retail/product-units/?product=${p.id}`)
+      .then((rows) =>
+        setAltUnits(
+          rows.map((row) => ({
+            id: row.id,
+            unit: String(row.unit),
+            factor: String(row.factor),
+            purchase_price: row.purchase_price == null ? "" : String(row.purchase_price),
+            sale_price: row.sale_price == null ? "" : String(row.sale_price),
+          })),
+        ),
+      )
+      .catch(() => setAltUnits([]));
     setSku(p.sku ?? "");
     setUnit(p.unit || "قطعة");
     setIsService(Boolean(p.is_service));
@@ -147,11 +186,13 @@ export default function ProductsPage() {
     setFormError(null);
     setSaving(true);
     try {
+      const baseUnitName = (units.data ?? []).find((u) => String(u.id) === baseUnit)?.name;
       const payload = {
         company: companyId,
         name,
         sku: sku.trim(),
-        unit: unit.trim() || "قطعة",
+        unit: (baseUnitName || unit).trim() || "قطعة",
+        base_unit: baseUnit ? Number(baseUnit) : null,
         is_service: isService,
         barcode: barcode || null,
         category: category ? Number(category) : null,
@@ -166,10 +207,27 @@ export default function ProductsPage() {
         standard_cost: costMethod === "STD" && standardCost ? Number(standardCost) : 0,
         reorder_level: reorderLevel ? Number(reorderLevel) : 0,
       };
+      let saved: Product;
       if (editingId) {
-        await apiPut<Product>(`/retail/products/${editingId}/?company=${companyId}`, payload);
+        saved = await apiPut<Product>(`/retail/products/${editingId}/?company=${companyId}`, payload);
       } else {
-        await apiPost<Product>("/retail/products/", payload);
+        saved = await apiPost<Product>("/retail/products/", payload);
+      }
+      // الوحدات البديلة تُحفظ على الصنف نفسه بعد إنشائه/تحديثه.
+      for (const row of altUnits) {
+        if (!row.unit || !row.factor) continue;
+        const body = {
+          product: saved.id,
+          unit: Number(row.unit),
+          factor: row.factor,
+          purchase_price: row.purchase_price === "" ? null : row.purchase_price,
+          sale_price: row.sale_price === "" ? null : row.sale_price,
+        };
+        if (row.id) {
+          await apiPut<ProductUnit>(`/retail/product-units/${row.id}/?company=${companyId}`, body);
+        } else {
+          await apiPost<ProductUnit>("/retail/product-units/", body);
+        }
       }
       resetForm();
       await refresh();
@@ -220,12 +278,32 @@ export default function ProductsPage() {
             <input value={sku} onChange={(e) => setSku(e.target.value)} required />
           </label>
           <label className="field">
-            <span>الوحدة</span>
-            <input value={unit} onChange={(e) => setUnit(e.target.value)} placeholder="قطعة" />
+            <span>الوحدة الأساسية</span>
+            <select
+              value={baseUnit}
+              onChange={(e) => {
+                setBaseUnit(e.target.value);
+                const picked = (units.data ?? []).find((u) => String(u.id) === e.target.value);
+                if (picked) setUnit(picked.name);
+              }}
+            >
+              <option value="">— بدون (تُستخدم الوحدة النصية) —</option>
+              {(units.data ?? [])
+                .filter((u) => u.is_active !== false)
+                .map((u) => (
+                  <option key={u.id} value={String(u.id)}>
+                    {u.name}
+                  </option>
+                ))}
+            </select>
             <small className="muted">
-              وصفية فقط: كل الكميات في الشراء والبيع والمخزون بالوحدة الأساسية نفسها — لا يوجد
-              تحويل عبوات (كرتونة/دستة) إلى وحدات.
+              كل أرصدة المخزون وطبقات التكلفة تُحسب بالوحدة الأساسية. الوحدات البديلة (كرتونة…)
+              تُعرَّف بالأسفل بمعامل تحويل وسعر لكل وحدة.
             </small>
+          </label>
+          <label className="field">
+            <span>اسم الوحدة في المستندات</span>
+            <input value={unit} onChange={(e) => setUnit(e.target.value)} placeholder="قطعة" />
           </label>
           <label className="field">
             <span>الباركود</span>
@@ -356,6 +434,130 @@ export default function ProductsPage() {
               placeholder="صفر = بلا حد"
             />
           </label>
+          <div className="field" style={{ gridColumn: "1 / -1" }}>
+            <span>الوحدات البديلة (كرتونة، دستة…) — معامل التحويل إلى الوحدة الأساسية</span>
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>الوحدة</th>
+                    <th className="num">المعامل</th>
+                    <th className="num">سعر الشراء</th>
+                    <th className="num">سعر البيع</th>
+                    <th>حذف</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {altUnits.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="muted">
+                        لا وحدات بديلة — الصنف يُشرى ويُباع بالوحدة الأساسية فقط.
+                      </td>
+                    </tr>
+                  ) : (
+                    altUnits.map((row, index) => (
+                      <tr key={row.id ?? `new-${index}`}>
+                        <td>
+                          <select
+                            value={row.unit}
+                            onChange={(e) =>
+                              setAltUnits((prev) =>
+                                prev.map((item, i) => (i === index ? { ...item, unit: e.target.value } : item)),
+                              )
+                            }
+                          >
+                            <option value="">— اختر الوحدة —</option>
+                            {(units.data ?? [])
+                              .filter((u) => String(u.id) !== baseUnit && u.is_active !== false)
+                              .map((u) => (
+                                <option key={u.id} value={String(u.id)}>
+                                  {u.name}
+                                </option>
+                              ))}
+                          </select>
+                        </td>
+                        <td className="num">
+                          <input
+                            className="erp-table-numeric"
+                            type="number"
+                            min="0.000001"
+                            step="0.000001"
+                            aria-label="المعامل"
+                            value={row.factor}
+                            onChange={(e) =>
+                              setAltUnits((prev) =>
+                                prev.map((item, i) => (i === index ? { ...item, factor: e.target.value } : item)),
+                              )
+                            }
+                          />
+                        </td>
+                        <td className="num">
+                          <input
+                            className="erp-table-numeric"
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            aria-label="سعر الشراء للوحدة"
+                            placeholder="سعر الأساس × المعامل"
+                            value={row.purchase_price}
+                            onChange={(e) =>
+                              setAltUnits((prev) =>
+                                prev.map((item, i) =>
+                                  i === index ? { ...item, purchase_price: e.target.value } : item,
+                                ),
+                              )
+                            }
+                          />
+                        </td>
+                        <td className="num">
+                          <input
+                            className="erp-table-numeric"
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            aria-label="سعر البيع للوحدة"
+                            placeholder="سعر الأساس × المعامل"
+                            value={row.sale_price}
+                            onChange={(e) =>
+                              setAltUnits((prev) =>
+                                prev.map((item, i) => (i === index ? { ...item, sale_price: e.target.value } : item)),
+                              )
+                            }
+                          />
+                        </td>
+                        <td>
+                          <Button
+                            variant="outline-secondary"
+                            type="button"
+                            onClick={() => {
+                              const rowId = altUnits[index]?.id;
+                              setAltUnits((prev) => prev.filter((_, i) => i !== index));
+                              if (rowId) {
+                                void apiDelete(`/retail/product-units/${rowId}/?company=${companyId}`).catch(() =>
+                                  setFormError("تعذّر حذف الوحدة البديلة"),
+                                );
+                              }
+                            }}
+                          >
+                            حذف
+                          </Button>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+            <Button
+              variant="outline-secondary"
+              type="button"
+              onClick={() =>
+                setAltUnits((prev) => [...prev, { unit: "", factor: "", purchase_price: "", sale_price: "" }])
+              }
+            >
+              + وحدة بديلة
+            </Button>
+          </div>
           <div className="form-actions">
             <Button variant="primary" type="submit" disabled={saving}>
               {saving ? "جارٍ الحفظ…" : editingId ? "حفظ التعديل" : "حفظ المنتج"}

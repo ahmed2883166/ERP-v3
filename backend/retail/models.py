@@ -78,6 +78,148 @@ class Category(models.Model):
                 raise ValidationError({field: "الحساب يجب أن يتبع نفس الشركة."})
 
 
+class UnitFactorMixin(models.Model):
+    """معامل الوحدة لقطة تُحسب في مكان واحد — الموديل نفسه.
+
+    القاعدة: أي سطر مستند (بيع/شراء/مرتجع) يحمل `unit` و`unit_factor`.
+    المعامل يُحسب عند الحفظ فقط إن كان فارغًا أو تغيّرت الوحدة، ثم يبقى
+    لقطة لا تتغيّر مع تغيّر معامل الصنف لاحقًا. الحساب هنا لا في
+    السيريالايزر، فأي مسار — API، استيراد، ORM مباشر — يطلع بنفس النتيجة.
+    """
+
+    class Meta:
+        abstract = True
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._loaded_unit_id = self.unit_id
+
+    @classmethod
+    def from_db(cls, db, field_names, values):
+        instance = super().from_db(db, field_names, values)
+        instance._loaded_unit_id = instance.unit_id
+        return instance
+
+    def resolve_unit_factor(self) -> Decimal:
+        """المعامل المحفوظ، أو يُحسب من وحدة الصنف إن لم يُحفظ بعد."""
+        if self.unit_factor is not None:
+            return self.unit_factor
+        if not self.unit_id:
+            return Decimal("1")
+        from .uom import factor_to_base
+
+        return factor_to_base(self.product, self.unit)
+
+    def base_quantity(self) -> Decimal:
+        """كمية المخزون بالوحدة الأساسية = الكمية بوحدة الإدخال × المعامل."""
+        return (self.quantity * self.resolve_unit_factor()).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
+
+    def save(self, *args, **kwargs):
+        # لقطة: تُحسب عند الإنشاء أو عند تغيير الوحدة فقط، لا مع كل حفظ
+        # (وإلا غيّر تعديل معامل الصنف مستندًا قديمًا عند أول حفظ لاحق).
+        if self.unit_factor is None or self.unit_id != getattr(self, "_loaded_unit_id", None):
+            self.unit_factor = self.resolve_unit_factor()
+        self._loaded_unit_id = self.unit_id
+        super().save(*args, **kwargs)
+
+
+class UnitOfMeasure(models.Model):
+    """وحدة قياس للشركة (كرتونة، قطعة، كيلو، متر…) — شاشة «وحدات القياس».
+
+    الوحدة الأساسية للصنف واحدة، وكل الأرصدة وطبقات التكلفة والتقييم
+    تُحفظ بها؛ والوحدات البديلة تُعرَّف على الصنف بمعامل تحويل
+    (الكرتونة = ١٢ قطعة) في `ProductUnit`.
+    """
+
+    company = models.ForeignKey(
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
+        related_name="units_of_measure",
+    )
+    name = models.CharField("الاسم", max_length=64)
+    is_active = models.BooleanField("نشط", default=True)
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "وحدة قياس"
+        verbose_name_plural = "وحدات القياس"
+        unique_together = [("company", "name")]
+        ordering = ["name"]
+
+    def clean(self):
+        super().clean()
+        if not (self.name or "").strip():
+            raise ValidationError({"name": "اسم الوحدة مطلوب."})
+
+    def save(self, *args, **kwargs):
+        self.name = (self.name or "").strip()
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return self.name
+
+
+class ProductUnit(models.Model):
+    """وحدة بديلة للصنف بمعامل تحويل إلى وحدته الأساسية.
+
+    factor = كم وحدة أساسية في وحدة واحدة من هذه الوحدة
+    (الكرتونة بمعامل ١٢ = ١٢ قطعة). الكمية في المخزون والتكلفة
+    تُحسب دائمًا: الكمية بوحدة الإدخال × المعامل.
+    الأسعار اختيارية: فارغة = تُشتق من سعر الوحدة الأساسية × المعامل
+    في الواجهة، والبند يحفظ سعره ومعامله وقت الإدخال.
+    """
+
+    product = models.ForeignKey(
+        "Product",
+        on_delete=models.CASCADE,
+        verbose_name="الصنف",
+        related_name="units",
+    )
+    unit = models.ForeignKey(
+        UnitOfMeasure,
+        on_delete=models.PROTECT,
+        verbose_name="الوحدة",
+        related_name="product_units",
+    )
+    factor = models.DecimalField(
+        "المعامل (كم وحدة أساسية في هذه الوحدة)",
+        max_digits=18,
+        decimal_places=6,
+        validators=[MinValueValidator(Decimal("0.000001"))],
+    )
+    purchase_price = models.DecimalField(
+        "سعر الشراء", **MONEY, null=True, blank=True, validators=[MinValueValidator(Decimal("0"))]
+    )
+    sale_price = models.DecimalField(
+        "سعر البيع", **MONEY, null=True, blank=True, validators=[MinValueValidator(Decimal("0"))]
+    )
+    barcode = models.CharField("باركود الوحدة", max_length=64, null=True, blank=True)
+    is_active = models.BooleanField("نشط", default=True)
+
+    class Meta:
+        verbose_name = "وحدة بديلة للصنف"
+        verbose_name_plural = "وحدات الصنف البديلة"
+        unique_together = [("product", "unit")]
+        ordering = ["product", "factor"]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(factor__gt=0),
+                name="ck_product_unit_factor_positive",
+            ),
+        ]
+
+    def clean(self):
+        super().clean()
+        if self.factor is not None and self.factor <= 0:
+            raise ValidationError({"factor": "المعامل يجب أن يكون أكبر من صفر."})
+        if self.unit_id and self.product_id and self.unit.company_id != self.product.company_id:
+            raise ValidationError({"unit": "الوحدة يجب أن تتبع نفس شركة الصنف."})
+
+    def __str__(self):
+        return f"{self.product.name} — {self.unit.name} × {self.factor}"
+
+
 class Product(models.Model):
     company = models.ForeignKey(
         "core.Company",
@@ -97,6 +239,17 @@ class Product(models.Model):
     sku = models.CharField("كود الصنف", max_length=64)
     barcode = models.CharField("الباركود", max_length=64, null=True, blank=True)
     unit = models.CharField("الوحدة", max_length=32, default="قطعة")
+    # الوحدة الأساسية للصنف: كل أرصدة المخزون وطبقات التكلفة والتقييم
+    # تُحفظ بها. فارغة = تُقرأ الوحدة النصية `unit` أعلاه كما هي، فلا
+    # يتغيّر شيء في الأصناف القديمة. الوحدات البديلة في ProductUnit.
+    base_unit = models.ForeignKey(
+        "UnitOfMeasure",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الوحدة الأساسية",
+        related_name="base_products",
+    )
     # الأسعار غير سالبة: full_clean يرفضها في أي مسار كتابة، والقيد في
     # قاعدة البيانات يمنع حتى الكتابة المباشرة (استيراد/سكربت/إصلاح يدوي).
     purchase_price = models.DecimalField(
@@ -849,7 +1002,7 @@ class SalesInvoice(NumberedDocumentMixin, models.Model):
                 raise ValidationError({"number": problem})
 
 
-class SalesInvoiceLine(models.Model):
+class SalesInvoiceLine(UnitFactorMixin, models.Model):
     invoice = models.ForeignKey(
         SalesInvoice,
         on_delete=models.CASCADE,
@@ -863,6 +1016,22 @@ class SalesInvoiceLine(models.Model):
         related_name="invoice_lines",
     )
     quantity = models.DecimalField("الكمية", max_digits=14, decimal_places=3)
+    # الوحدة التي أُدخل بها البند ومعاملها وقت الإدخال (لقطة محفوظة):
+    # تغيير معامل الصنف لاحقًا لا يغيّر مستندًا قديمًا أبدًا — نفس مبدأ
+    # سعر الصرف المحفوظ على الفاتورة. الكمية أعلاه بوحدة الإدخال،
+    # و`base_quantity` هي كمية المخزون بالوحدة الأساسية.
+    unit = models.ForeignKey(
+        "UnitOfMeasure",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الوحدة",
+        related_name="+",
+    )
+    # فارغ = يُحسب من وحدة الصنف عند الحفظ ثم يبقى لقطة (UnitFactorMixin).
+    unit_factor = models.DecimalField(
+        "معامل الوحدة إلى الوحدة الأساسية", max_digits=18, decimal_places=6, null=True, blank=True, default=None
+    )
     unit_price = models.DecimalField("سعر الوحدة", **MONEY)
     description = models.CharField("وصف البند", max_length=255, blank=True)
     tax_rate = models.DecimalField("نسبة الضريبة %", max_digits=5, decimal_places=2, default=Decimal("0"))
@@ -1323,7 +1492,7 @@ class SalesReturn(NumberedDocumentMixin, models.Model):
         return f"{self.number} — {self.total}"
 
 
-class SalesReturnLine(models.Model):
+class SalesReturnLine(UnitFactorMixin, models.Model):
     sales_return = models.ForeignKey(
         SalesReturn,
         on_delete=models.CASCADE,
@@ -1345,6 +1514,19 @@ class SalesReturnLine(models.Model):
         related_name="return_lines",
     )
     quantity = models.DecimalField("الكمية", max_digits=14, decimal_places=3)
+    # الوحدة ومعاملها وقت الإدخال (لقطة محفوظة) — نفس منطق بند الفاتورة.
+    unit = models.ForeignKey(
+        "UnitOfMeasure",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الوحدة",
+        related_name="+",
+    )
+    # فارغ = يُحسب من وحدة الصنف عند الحفظ ثم يبقى لقطة (UnitFactorMixin).
+    unit_factor = models.DecimalField(
+        "معامل الوحدة إلى الوحدة الأساسية", max_digits=18, decimal_places=6, null=True, blank=True, default=None
+    )
     unit_price = models.DecimalField("سعر الوحدة", **MONEY)
     tax_rate = models.DecimalField("نسبة الضريبة %", max_digits=5, decimal_places=2, default=Decimal("0"))
     discount_amount = models.DecimalField("خصم البند", **MONEY, default=Decimal("0"))

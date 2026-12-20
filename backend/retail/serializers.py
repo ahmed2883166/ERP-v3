@@ -37,6 +37,8 @@ from .models import (
     Product,
     ProductBatch,
     ProductSerial,
+    ProductUnit,
+    UnitOfMeasure,
     ReceiptAllocation,
     SalesInvoice,
     SalesInvoiceAdjustment,
@@ -61,6 +63,7 @@ from .models import (
     StockTransferReceipt,
 )
 from .services import apply_sales_invoice_adjustments, compute_invoice_totals, sales_invoice_payment_for
+from .uom import resolve_line_unit
 from core.clock import today as clock_today
 
 
@@ -158,8 +161,93 @@ class CategorySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeria
         return validate_product_account_kinds(attrs, self.instance, company)
 
 
+class UnitOfMeasureSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    """وحدة قياس للشركة — شاشة «وحدات القياس»."""
+
+    class Meta:
+        model = UnitOfMeasure
+        fields = ["id", "company", "name", "is_active", "created_at"]
+        read_only_fields = ["company", "created_at"]
+
+    def validate_name(self, value):
+        value = (value or "").strip()
+        if not value:
+            raise serializers.ValidationError("اسم الوحدة مطلوب.")
+        if len(value) > 64:
+            raise serializers.ValidationError("اسم الوحدة أطول من المسموح (64 حرفًا).")
+        company = self._company()
+        if company is not None:
+            duplicates = UnitOfMeasure.objects.filter(company=company, name=value)
+            if self.instance is not None:
+                duplicates = duplicates.exclude(pk=self.instance.pk)
+            if duplicates.exists():
+                raise serializers.ValidationError("يوجد وحدة بنفس الاسم في هذه الشركة.")
+        return value
+
+    def validate(self, attrs):
+        # الشركة تأتي من الطلب (CompanyScopedMixin.perform_create) لا من
+        # الـbody؛ ولو مرّرت صريحةً فلا بد أن تطابق شركة الطلب.
+        request_company = self._company()
+        if request_company is None:
+            raise serializers.ValidationError({"company": "لا توجد شركة نشطة."})
+        sent = attrs.get("company")
+        if sent is not None and sent.pk != request_company.pk:
+            raise serializers.ValidationError({"company": "الوحدة تُعرَّف داخل شركة الطلب فقط."})
+        attrs["company"] = request_company
+        return attrs
+
+
+class ProductUnitSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    """وحدة بديلة للصنف بمعامل تحويل إلى وحدته الأساسية."""
+
+    unit_name = serializers.CharField(source="unit.name", read_only=True)
+
+    class Meta:
+        model = ProductUnit
+        fields = [
+            "id",
+            "product",
+            "unit",
+            "unit_name",
+            "factor",
+            "purchase_price",
+            "sale_price",
+            "barcode",
+            "is_active",
+        ]
+
+    def validate_factor(self, value):
+        if value is None or Decimal(str(value)) <= 0:
+            raise serializers.ValidationError("المعامل يجب أن يكون أكبر من صفر.")
+        return value
+
+    def validate(self, attrs):
+        product = attrs.get("product", getattr(self.instance, "product", None))
+        unit = attrs.get("unit", getattr(self.instance, "unit", None))
+        if product is None or unit is None:
+            raise serializers.ValidationError("الصنف والوحدة مطلوبان.")
+        if unit.company_id != product.company_id:
+            raise serializers.ValidationError({"unit": "الوحدة يجب أن تتبع نفس شركة الصنف."})
+        if product.base_unit_id and product.base_unit_id == unit.pk:
+            raise serializers.ValidationError({"unit": "هذه هي الوحدة الأساسية للصنف — عرّف عليها الوحدات البديلة فقط."})
+        duplicates = ProductUnit.objects.filter(product=product, unit=unit)
+        if self.instance is not None:
+            duplicates = duplicates.exclude(pk=self.instance.pk)
+        if duplicates.exists():
+            raise serializers.ValidationError({"unit": "هذه الوحدة معرَّفة على الصنف بالفعل."})
+        barcode = attrs.get("barcode")
+        if barcode:
+            clash = ProductUnit.objects.filter(product__company_id=product.company_id, barcode=barcode)
+            if self.instance is not None:
+                clash = clash.exclude(pk=self.instance.pk)
+            if clash.exists():
+                raise serializers.ValidationError({"barcode": "باركود الوحدة مستخدم لوحدة أخرى في نفس الشركة."})
+        return attrs
+
+
 class ProductSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     category_name = serializers.CharField(source="category.name", read_only=True)
+    base_unit_name = serializers.CharField(source="base_unit.name", read_only=True)
 
     class Meta:
         model = Product
@@ -172,6 +260,8 @@ class ProductSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
             "sku",
             "barcode",
             "unit",
+            "base_unit",
+            "base_unit_name",
             "purchase_price",
             "sale_price",
             "tax_rate",
@@ -535,6 +625,9 @@ def _max_line_discount_pct(company) -> Decimal:
 class SalesInvoiceLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     product_name = serializers.CharField(source="product.name", read_only=True)
     tax_code_name = serializers.CharField(source="tax_code.name", read_only=True)
+    # الوحدة التي أُدخل بها البند؛ معاملها يُحسب في الخادم من وحدات
+    # الصنف (لا يُقبل من الواجهة) ويُحفظ على السطر لقطةً وقت الإدخال.
+    unit_name = serializers.CharField(source="unit.name", read_only=True)
     quantity = serializers.DecimalField(max_digits=14, decimal_places=3, min_value=Decimal("0.0001"))
     # السعر اختياري: يُحلّ من قائمة الأسعار (شريحة الكمية) إن لم ترسله الواجهة.
     unit_price = serializers.DecimalField(max_digits=14, decimal_places=2, min_value=Decimal("0"), required=False)
@@ -557,6 +650,9 @@ class SalesInvoiceLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
             "product",
             "product_name",
             "quantity",
+            "unit",
+            "unit_name",
+            "unit_factor",
             "unit_price",
             "price",
             "description",
@@ -572,7 +668,14 @@ class SalesInvoiceLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
             "batch",
             "serial_numbers",
         ]
-        read_only_fields = ["line_total", "unit_cost", "cogs_amount", "delivered_quantity", "delivered_cogs"]
+        read_only_fields = [
+            "line_total",
+            "unit_cost",
+            "cogs_amount",
+            "delivered_quantity",
+            "delivered_cogs",
+            "unit_factor",
+        ]
         extra_kwargs = {"unit_price": {"required": False}}
 
     def to_internal_value(self, data):
@@ -601,6 +704,14 @@ class SalesInvoiceLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
         كان يجعل صافي البند سالبًا فيمر إجمالي سالب إلى القيد.
         """
         product = attrs.get("product", getattr(self.instance, "product", None))
+        # وحدة السطر: تُحل على وحدات الصنف نفسها (أساسية أو بديلة)،
+        # ومعاملها يُحسب هنا ويُحفظ على السطر — لا يُقبل رقم من الواجهة.
+        if "unit" in attrs or self.instance is None:
+            try:
+                unit_obj, factor = resolve_line_unit(product, attrs.get("unit"))
+            except ValueError as exc:
+                raise serializers.ValidationError({"unit": str(exc)}) from exc
+            attrs["unit"] = unit_obj
         # صنف موقوف لا يُباع (بند محتمل من مراجعة 15 ديسمبر): الإيقاف يعني
         # «لا مزيد من التعامل»، وبند فاتورة عليه يخرجه للمخزون والذمة رغمه.
         # (المرتجع لا يُمنع: صنف أُوقف بعد بيعه يبقى قابلًا للرد.)
@@ -1365,6 +1476,7 @@ class SalesInvoiceSerializer(
                 line = SalesInvoiceLine.objects.create(
                     invoice=invoice,
                     product=product,
+                    unit=line_data.get("unit"),
                     quantity=line_data["quantity"],
                     unit_price=resolved_price,
                     description=line_data.get("description", ""),
@@ -1529,6 +1641,7 @@ class SalesInvoiceSerializer(
                     line = SalesInvoiceLine.objects.create(
                         invoice=instance,
                         product=product,
+                        unit=line_data.get("unit"),
                         quantity=line_data["quantity"],
                         unit_price=line_data["unit_price"]
                         if line_data.get("unit_price") is not None
@@ -1917,6 +2030,7 @@ class SalesReturnLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
     company_lookups = {"invoice_line": "invoice"}
 
     product_name = serializers.CharField(source="product.name", read_only=True)
+    unit_name = serializers.CharField(source="unit.name", read_only=True)
 
     class Meta:
         model = SalesReturnLine
@@ -1926,6 +2040,9 @@ class SalesReturnLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "product_name",
             "invoice_line",
             "quantity",
+            "unit",
+            "unit_name",
+            "unit_factor",
             "unit_price",
             "tax_rate",
             "discount_amount",
@@ -1935,7 +2052,7 @@ class SalesReturnLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "batch",
             "serial_numbers",
         ]
-        read_only_fields = ["line_total", "unit_cost", "cogs_amount"]
+        read_only_fields = ["line_total", "unit_cost", "cogs_amount", "unit_factor"]
 
     def validate(self, attrs):
         """أرقام بند المرتجع تُفحص قبل الحفظ — نفس حراسة بنود الفاتورة.
@@ -1952,6 +2069,13 @@ class SalesReturnLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             raise serializers.ValidationError({"unit_price": "سعر الوحدة لا يكون سالبًا."})
         product = attrs.get("product", getattr(self.instance, "product", None))
         invoice_line = attrs.get("invoice_line", getattr(self.instance, "invoice_line", None))
+        # وحدة السطر ومعاملها من وحدات الصنف — لقطة وقت الإدخال.
+        if "unit" in attrs or self.instance is None:
+            try:
+                unit_obj, factor = resolve_line_unit(product, attrs.get("unit"))
+            except ValueError as exc:
+                raise serializers.ValidationError({"unit": str(exc)}) from exc
+            attrs["unit"] = unit_obj
         tax_rate = attrs.get("tax_rate")
         if tax_rate is None:
             if invoice_line is not None:
@@ -2132,6 +2256,7 @@ class SalesReturnSerializer(
                     sales_return=sales_return,
                     product=product,
                     invoice_line=invoice_line,
+                    unit=line_data.get("unit"),
                     quantity=line_data["quantity"],
                     unit_price=line_data["unit_price"]
                     if line_data.get("unit_price") is not None

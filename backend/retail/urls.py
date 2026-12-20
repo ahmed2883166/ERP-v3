@@ -26,12 +26,16 @@ from .views import (
     StockMovementViewSet,
     StockTransferViewSet,
     StockViewSet,
+    UnitOfMeasureViewSet,
+    ProductUnitViewSet,
     ZReportView,
 )
 
 router = DefaultRouter()
 router.register("categories", CategoryViewSet)
 router.register("products", ProductViewSet)
+router.register("units", UnitOfMeasureViewSet)
+router.register("product-units", ProductUnitViewSet)
 router.register("stock", StockViewSet)
 router.register("opening-stock", OpeningStockViewSet)
 router.register("cost-layers", StockCostLayerViewSet)

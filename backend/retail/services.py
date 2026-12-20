@@ -2301,7 +2301,10 @@ def post_sales_invoice(
             line.delivered_cogs = Decimal("0")
             line.save(update_fields=["unit_cost", "cogs_amount", "delivered_quantity", "delivered_cogs"])
             continue
-        qty_to_consume = line.quantity
+        # كمية المخزون بالوحدة الأساسية (كرتونة × ١٢ = ١٢ قطعة)؛ والمال
+        # يبقى على كمية الإدخال وسعرها أعلاه، فالمستند لا يتغيّر رقمه.
+        line_base_qty = line.base_quantity()
+        qty_to_consume = line_base_qty
         line_delivered_cogs = Decimal("0")
         line_delivered_qty = Decimal("0")
         if invoice.sales_order_id:
@@ -2397,9 +2400,11 @@ def post_sales_invoice(
             elif tracking == Product.TrackingMode.SERIAL:
                 sell_serials(serial_rows)
         line_cogs = (line_delivered_cogs + line_consumed_cogs).quantize(CENT, rounding=ROUND_HALF_UP)
+        # التكلفة تُحفظ للوحدة الأساسية دائمًا: المرتجعات وعكس الفاتورة
+        # يضربانها في الكمية الأساسية، فلا تختلط بوحدة الإدخال.
         line.unit_cost = (
-            (line_cogs / line.quantity).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
-            if line.quantity
+            (line_cogs / line_base_qty).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+            if line_base_qty
             else Decimal("0")
         )
         line.cogs_amount = line_cogs
@@ -2868,7 +2873,8 @@ def reverse_sales_invoice(
         if line.product.is_service:
             continue
         delivered_qty = line.delivered_quantity or Decimal("0")
-        restore_qty = line.quantity - delivered_qty
+        # الكميات هنا كلها بالوحدة الأساسية (المسلَّمة والمُصروفة).
+        restore_qty = line.base_quantity() - delivered_qty
         if delivered_qty > 0 and invoice.sales_order_id:
             for ol in invoice.sales_order.lines.filter(product=line.product).all():
                 if delivered_qty <= 0:
@@ -3630,12 +3636,14 @@ def _prior_return_line_values(invoice_id, exclude_pk=None):
     if exclude_pk:
         rows = rows.exclude(sales_return_id=exclude_pk)
     qty, net, unlinked = {}, {}, Decimal("0")
-    for row in rows.values("invoice_line_id", "quantity", "line_total"):
+    for row in rows.values("invoice_line_id", "quantity", "unit_factor", "line_total"):
         if row["invoice_line_id"] is None:
             unlinked += row["line_total"] or Decimal("0")
             continue
         key = row["invoice_line_id"]
-        qty[key] = qty.get(key, Decimal("0")) + (row["quantity"] or Decimal("0"))
+        # الكمية بالوحدة الأساسية: المقارنة مع كمية بند الفاتورة (أساسية)
+        # لا تصح لو كان المرتجع السابق بوحدة إدخال مختلفة.
+        qty[key] = qty.get(key, Decimal("0")) + (row["quantity"] or Decimal("0")) * (row["unit_factor"] or Decimal("1"))
         net[key] = net.get(key, Decimal("0")) + (row["line_total"] or Decimal("0"))
     return qty, net, unlinked
 
@@ -3884,16 +3892,16 @@ def _validate_return_tracking(sales_return: SalesReturn, lines) -> dict:
                         for row in invoice_line.serials.select_related("serial").all()
                         if row.serial.status == ProductSerial.Status.SOLD
                     }
-                    numbers = [n for n in sold_numbers if n in still_sold][: int(line.quantity)]
+                    numbers = [n for n in sold_numbers if n in still_sold][: int(line.base_quantity())]
                 foreign = [n for n in numbers if n not in set(sold_numbers)]
                 if foreign:
                     raise ValueError(
                         f"السيريال {foreign[0]} لم يُبع في بند الفاتورة الأصلي — لا يمكن ردّه على هذه الفاتورة."
                     )
-            if Decimal(len(numbers)) != line.quantity:
+            if Decimal(len(numbers)) != line.base_quantity():
                 raise ValueError(
                     f"عدد السيريالات المُعادة للمنتج {line.product.name} "
-                    f"({len(numbers)}) لا يساوي الكمية ({line.quantity})."
+                    f"({len(numbers)}) لا يساوي الكمية بالوحدة الأساسية ({line.base_quantity()})."
                 )
             plan[line.pk] = {"serial_numbers": numbers}
     return plan
@@ -3936,15 +3944,16 @@ def _inherit_invoice_document_discount(sales_return: SalesReturn, lines) -> None
         if not line.invoice_line_id:
             continue
         invoice_line = by_pk.get(line.invoice_line_id)
-        if invoice_line is None or (invoice_line.quantity or Decimal("0")) <= 0:
+        invoice_base_qty = invoice_line.base_quantity() if invoice_line is not None else Decimal("0")
+        if invoice_line is None or invoice_base_qty <= 0:
             continue
         gross_line = invoice_line.line_total or Decimal("0")
         net_line = gross_line - shares[invoice_line.pk]
         cum_qty = min(
-            prior_qty.get(invoice_line.pk, Decimal("0")) + (line.quantity or Decimal("0")),
-            invoice_line.quantity,
+            prior_qty.get(invoice_line.pk, Decimal("0")) + line.base_quantity(),
+            invoice_base_qty,
         )
-        net_cum = (net_line * cum_qty / invoice_line.quantity).quantize(CENT, rounding=ROUND_HALF_UP)
+        net_cum = (net_line * cum_qty / invoice_base_qty).quantize(CENT, rounding=ROUND_HALF_UP)
         # المتبقي من صافي البند بعد ما رُدّ فعلًا في المرتجعات السابقة:
         # مرتجع قديم سُجّل بسعر البند قبل الإصلاح لا يُعوَّض هنا بردّ زائد.
         target_net = net_cum - prior_net.get(invoice_line.pk, Decimal("0"))
@@ -3955,9 +3964,7 @@ def _inherit_invoice_document_discount(sales_return: SalesReturn, lines) -> None
         # سقف هذا المرتجع: حصته هو من خصم بند الفاتورة بحسب كميته، فلا
         # يبتلع مرتجع واحد خصم مرتجع آخر (كان مرتجع زائد الكمية يظهر
         # بصافي صفر بدل خطأ الكمية).
-        cap = (shares[invoice_line.pk] * (line.quantity or Decimal("0")) / invoice_line.quantity).quantize(
-            CENT, rounding=ROUND_HALF_UP
-        )
+        cap = (shares[invoice_line.pk] * line.base_quantity() / invoice_base_qty).quantize(CENT, rounding=ROUND_HALF_UP)
         inherited = min(max(inherited, Decimal("0")), gross, cap)
         # خصم بند أدخله المستخدم أكبر من الموروث يبقى كما هو (ردّ أقل)،
         # فلا يرفع الإصلاح قيمة الردّ فوق ما اختاره المستخدم.
@@ -4055,7 +4062,9 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
     if return_invoice_ids:
         for invoice_line in SalesInvoiceLine.objects.filter(invoice_id__in=return_invoice_ids):
             key = (invoice_line.invoice_id, invoice_line.product_id)
-            invoiced_products[key] = invoiced_products.get(key, Decimal("0")) + Decimal(str(invoice_line.quantity))
+            # السقف بالوحدة الأساسية: بنود الفاتورة والمرتجعات قد تكون
+            # بوحدات مختلفة (كرتونة/قطعة)، فالمقارنة لا تصلح إلا بالأساس.
+            invoiced_products[key] = invoiced_products.get(key, Decimal("0")) + invoice_line.base_quantity()
     # المرتجعات المرحّلة السابقة على هذه الفواتير — مرتبطة بندًا كانت أو
     # غير مرتبطة. بلا طرحها كان مرتجعان بلا ربط بند (بسعر صفر) يمرّان
     # كلٌّ على حدة فوق المباع: السقف كان يقارن بمباع الفاتورة وحده.
@@ -4063,12 +4072,13 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
     for row in (
         _posted_return_lines_for_invoices(return_invoice_ids)
         .exclude(sales_return=sales_return)
-        .values("product_id", "quantity", "sales_return__sales_invoice_id", "invoice_line__invoice_id")
+        .values("product_id", "quantity", "unit_factor", "sales_return__sales_invoice_id", "invoice_line__invoice_id")
     ):
         key = (row["invoice_line__invoice_id"] or row["sales_return__sales_invoice_id"], row["product_id"])
         if key[0] is None:
             continue
-        prior_returned[key] = prior_returned.get(key, Decimal("0")) + Decimal(str(row["quantity"]))
+        prior_qty = Decimal(str(row["quantity"])) * Decimal(str(row["unit_factor"] or 1))
+        prior_returned[key] = prior_returned.get(key, Decimal("0")) + prior_qty
     requested_by_product = {}
     for line in lines:
         if line.invoice_line_id and line.invoice_line.invoice.branch_id != sales_return.branch_id:
@@ -4109,7 +4119,7 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
             if sold is None:
                 raise ValueError(f"المنتج {line.product.name} ليس في الفاتورة الأصلية — لا يمكن ردّه عليها.")
             key = (cap_invoice_id, line.product_id)
-            requested_by_product[key] = requested_by_product.get(key, Decimal("0")) + Decimal(str(line.quantity))
+            requested_by_product[key] = requested_by_product.get(key, Decimal("0")) + line.base_quantity()
             total_returned = prior_returned.get(key, Decimal("0")) + requested_by_product[key]
             if total_returned > sold:
                 raise ValueError(
@@ -4201,15 +4211,17 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
                     prior_qty = SalesReturnLine.objects.filter(
                         invoice_line=line.invoice_line,
                         sales_return__status=SalesReturn.Status.POSTED,
-                    ).aggregate(total=_Sum("quantity"))["total"] or Decimal("0")
-                    requested_qty_by_invoice_line[line.invoice_line_id] = requested_qty_by_invoice_line.get(
-                        line.invoice_line_id, Decimal("0")
-                    ) + Decimal(str(line.quantity))
+                    ).aggregate(
+                        total=_Sum(ExpressionWrapper(F("quantity") * F("unit_factor"), output_field=DecimalField()))
+                    )["total"] or Decimal("0")
+                    requested_qty_by_invoice_line[line.invoice_line_id] = (
+                        requested_qty_by_invoice_line.get(line.invoice_line_id, Decimal("0")) + line.base_quantity()
+                    )
                     total_qty = prior_qty + requested_qty_by_invoice_line[line.invoice_line_id]
-                    if total_qty > invoice_line.quantity:
+                    if total_qty > invoice_line.base_quantity():
                         raise ValueError(
                             f"كمية المرتجع من {line.product.name} ({total_qty}) "
-                            f"تتجاوز الكمية المباعة ({invoice_line.quantity})، "
+                            f"تتجاوز الكمية المباعة ({invoice_line.base_quantity()})، "
                             f"وقيمة المرتجع ({total_value}) تتجاوز قيمة البند المباع ({line_cap})."
                         )
                     raise ValueError(
@@ -4219,15 +4231,17 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
             returned_so_far = SalesReturnLine.objects.filter(
                 invoice_line=line.invoice_line,
                 sales_return__status=SalesReturn.Status.POSTED,
-            ).aggregate(total=_Sum("quantity"))["total"] or Decimal("0")
-            requested_by_invoice_line[line.invoice_line_id] = requested_by_invoice_line.get(
-                line.invoice_line_id, Decimal("0")
-            ) + Decimal(str(line.quantity))
-            if returned_so_far + requested_by_invoice_line[line.invoice_line_id] > invoice_line.quantity:
+            ).aggregate(total=_Sum(ExpressionWrapper(F("quantity") * F("unit_factor"), output_field=DecimalField())))[
+                "total"
+            ] or Decimal("0")
+            requested_by_invoice_line[line.invoice_line_id] = (
+                requested_by_invoice_line.get(line.invoice_line_id, Decimal("0")) + line.base_quantity()
+            )
+            if returned_so_far + requested_by_invoice_line[line.invoice_line_id] > invoice_line.base_quantity():
                 raise ValueError(
                     f"كمية المرتجع من {line.product.name} "
                     f"({returned_so_far + requested_by_invoice_line[line.invoice_line_id]}) "
-                    f"تتجاوز الكمية المباعة ({invoice_line.quantity})."
+                    f"تتجاوز الكمية المباعة ({invoice_line.base_quantity()})."
                 )
 
     # سقف إجمالي المرتجع: فحص الكمية أدناه لا يرى بنودًا غير مرتبطة
@@ -4290,6 +4304,9 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
                 "لا توجد تكلفة أصلية على سطر فاتورة ولا تكلفة مدخلة، "
                 "والتكلفة الحالية لا تُستخدم بديلًا في أي مسار مرتجع."
             )
+        # كمية المخزون المُعادة بالوحدة الأساسية (المرتجع قد يكون بكرتونة
+        # والبيع بقطعة)؛ والمال يبقى على كمية الإدخال وسعرها.
+        ret_base_qty = line.base_quantity()
         restore_warehouse = warehouse
         if restore_warehouse is None and line.invoice_line_id:
             restore_warehouse = _movement_warehouse(
@@ -4310,8 +4327,8 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
                 prior.extend(rl.layer_breakdown or [])
             available = subtract_breakdowns(line.invoice_line.layer_breakdown, prior)
             available_qty = sum((Decimal(str(c["quantity"])) for c in available), Decimal("0"))
-            if available_qty >= line.quantity:
-                taken, _remaining = allocate_breakdown(available, line.quantity)
+            if available_qty >= ret_base_qty:
+                taken, _remaining = allocate_breakdown(available, ret_base_qty)
                 line.layer_breakdown = taken
                 exact_cogs = sum(
                     (Decimal(str(c["quantity"])) * Decimal(str(c["unit_cost"])) for c in taken), Decimal("0")
@@ -4336,17 +4353,17 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
             # المقرّب لأربع منازل: 1000 وحدة بتكلفة 100.03 تُخزَّن
             # وحدتها 0.1000 فيضيع 3 قروش عند الرد.
             fallback_unit = line.unit_cost
-            if line.invoice_line_id and line.invoice_line.quantity:
+            if line.invoice_line_id and line.invoice_line.base_quantity():
                 invoice_cogs = line.invoice_line.cogs_amount or Decimal("0")
                 if invoice_cogs > 0:
-                    # نصيب الوحدة من التكلفة الأصلية الدقيقة مباشرة.
-                    fallback_unit = invoice_cogs / line.invoice_line.quantity
+                    # نصيب الوحدة الأساسية من التكلفة الأصلية الدقيقة مباشرة.
+                    fallback_unit = invoice_cogs / line.invoice_line.base_quantity()
                     line.unit_cost = fallback_unit
             restore_stock(
                 company=sales_return.company,
                 branch=sales_return.branch,
                 product=line.product,
-                quantity=line.quantity,
+                quantity=ret_base_qty,
                 unit_cost=fallback_unit,
                 kind=StockMovement.Kind.SALES_RETURN,
                 source_type="sales_return",
@@ -4364,7 +4381,7 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
             batch_id = tracking_plan.get(line.pk, {}).get("batch_id")
             if batch_id is not None:
                 locked = ProductBatch.objects.select_for_update().get(pk=batch_id)
-                locked.quantity += line.quantity
+                locked.quantity += ret_base_qty
                 locked.save(update_fields=["quantity"])
                 # التشغيلة المستنتجة تُحفظ على سطر المرتجع نفسه: بلا حفظها
                 # يبقى السطر بلا تشغيلة، فتضيع تشغيلته من التقارير وتتبع
@@ -4378,12 +4395,12 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
         if exact_cogs is not None:
             line.cogs_amount = exact_cogs
             line.unit_cost = (
-                (exact_cogs / line.quantity).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
-                if line.quantity
+                (exact_cogs / ret_base_qty).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+                if ret_base_qty
                 else Decimal("0")
             )
         else:
-            line.cogs_amount = (line.quantity * line.unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
+            line.cogs_amount = (ret_base_qty * line.unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
         line.save(update_fields=["unit_cost", "cogs_amount", "layer_breakdown", "batch"])
         cogs_total += line.cogs_amount
 
@@ -4694,14 +4711,15 @@ def reverse_sales_return(sales_return: SalesReturn, *, created_by=None, branch=N
             # بلا تفصيل طبقات: الخصم بقيمة المرتجع المحاسبية الأصلية
             # (cogs_amount) لا بالمتوسط الحالي بعد حركات لاحقة، حتى
             # تنقص قيمة المخزون بمقدار عكس القيد نفسه على 1200.
+            reverse_base_qty = line.base_quantity()
             original_unit_cost = (
-                line.cogs_amount / line.quantity if line.quantity and line.cogs_amount else line.unit_cost
+                line.cogs_amount / reverse_base_qty if reverse_base_qty and line.cogs_amount else line.unit_cost
             )
             consume_stock_at_cost(
                 company=sales_return.company,
                 branch=sales_return.branch,
                 product=line.product,
-                quantity=line.quantity,
+                quantity=reverse_base_qty,
                 unit_cost=original_unit_cost,
                 kind=StockMovement.Kind.SALES_RETURN,
                 source_type="sales_return_reverse",
@@ -4720,14 +4738,18 @@ def reverse_sales_return(sales_return: SalesReturn, *, created_by=None, branch=N
                 batch = line.invoice_line.batch
             if batch is not None:
                 consume_batch(
-                    batch, line.quantity, product=line.product, branch=sales_return.branch, company=sales_return.company
+                    batch,
+                    line.base_quantity(),
+                    product=line.product,
+                    branch=sales_return.branch,
+                    company=sales_return.company,
                 )
         elif tracking == Product.TrackingMode.SERIAL:
             numbers = list(line.serial_numbers or [])
             if not numbers and line.invoice_line_id:
                 numbers = [
                     row.serial.serial_number
-                    for row in line.invoice_line.serials.select_related("serial").all()[: int(line.quantity)]
+                    for row in line.invoice_line.serials.select_related("serial").all()[: int(line.base_quantity())]
                 ]
             rows = validate_serials_for_sale(
                 company=sales_return.company, branch=sales_return.branch, product=line.product, serial_numbers=numbers

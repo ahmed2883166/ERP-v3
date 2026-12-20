@@ -48,6 +48,7 @@ const ModulesPage = lazy(() => import("./pages/Modules"));
 const PartnersPage = lazy(() => import("./pages/Partners"));
 const PosPage = lazy(() => import("./pages/Pos"));
 const ProductsPage = lazy(() => import("./pages/Products"));
+const UnitsPage = lazy(() => import("./pages/Units"));
 const PurchaseInvoicesPage = lazy(() => import("./pages/PurchaseInvoices"));
 const PurchaseInvoiceDetailPage = lazy(() => import("./pages/PurchaseInvoiceDetail"));
 const PurchaseOrdersPage = lazy(() => import("./pages/PurchaseOrders"));
@@ -985,6 +986,7 @@ export default function App() {
                   <Route path="/modules" element={<RequireAnyPerm perms={["core:manage", "modules:view"]}><ModulesPage /></RequireAnyPerm>} />
                   <Route path="/retail/products" element={<ProductsPage />} />
                   <Route path="/retail/products/new" element={<ProductsPage />} />
+                  <Route path="/retail/units" element={<UnitsPage />} />
                   <Route path="/retail/invoices" element={<InvoicesPage />} />
                   <Route path="/retail/invoices/new" element={<InvoicesPage />} />
                   <Route path="/retail/invoices/:id" element={<InvoiceDetailPage />} />

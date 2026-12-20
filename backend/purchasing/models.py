@@ -1,6 +1,7 @@
 """نماذج المشتريات: أمر شراء، فاتورة شراء (استلام)، مرتجع مورّد، دفعة مورّد."""
 
 from core.models import NumberedDocumentMixin
+from retail.models import UnitFactorMixin
 
 from decimal import Decimal, ROUND_HALF_UP
 
@@ -289,7 +290,7 @@ class PurchaseInvoice(NumberedDocumentMixin, models.Model):
                 raise ValidationError({"number": problem})
 
 
-class PurchaseInvoiceLine(NumberedDocumentMixin, models.Model):
+class PurchaseInvoiceLine(UnitFactorMixin, NumberedDocumentMixin, models.Model):
     invoice = models.ForeignKey(
         PurchaseInvoice,
         on_delete=models.CASCADE,
@@ -322,6 +323,21 @@ class PurchaseInvoiceLine(NumberedDocumentMixin, models.Model):
         related_name="invoice_lines",
     )
     quantity = models.DecimalField("الكمية المستلمة", max_digits=14, decimal_places=3)
+    # الوحدة التي أُدخل بها البند ومعاملها وقت الإدخال (لقطة محفوظة):
+    # الكمية أعلاه بوحدة الإدخال (كرتونة)، و`base_quantity` هي كمية
+    # المخزون بالوحدة الأساسية (قطعة) — الطبقات والتكلفة بها دائمًا.
+    unit = models.ForeignKey(
+        "retail.UnitOfMeasure",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الوحدة",
+        related_name="+",
+    )
+    # فارغ = يُحسب من وحدة الصنف عند الحفظ ثم يبقى لقطة (UnitFactorMixin).
+    unit_factor = models.DecimalField(
+        "معامل الوحدة إلى الوحدة الأساسية", max_digits=18, decimal_places=6, null=True, blank=True, default=None
+    )
     unit_cost = models.DecimalField("تكلفة الوحدة", **MONEY)
     tax_rate = models.DecimalField("نسبة الضريبة %", max_digits=5, decimal_places=2, default=Decimal("0"))
     # الكود الضريبي المرجعي للبند — يملأ النسبة المخزنة عند الإدخال،
@@ -364,6 +380,11 @@ class PurchaseInvoiceLine(NumberedDocumentMixin, models.Model):
     class Meta:
         verbose_name = "بند فاتورة شراء"
         verbose_name_plural = "بنود فواتير الشراء"
+
+    def base_unit_cost(self) -> Decimal:
+        """تكلفة الوحدة الأساسية = سعر وحدة الإدخال ÷ المعامل (بلا تقريب مبكر)."""
+        factor = self.resolve_unit_factor()
+        return (self.unit_cost / factor) if factor else self.unit_cost
 
     def save(self, *args, **kwargs):
         self.line_total = (self.quantity * self.unit_cost).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
@@ -450,7 +471,7 @@ class PurchaseReturn(NumberedDocumentMixin, models.Model):
         return f"{self.number} — {self.supplier.name}"
 
 
-class PurchaseReturnLine(models.Model):
+class PurchaseReturnLine(UnitFactorMixin, models.Model):
     purchase_return = models.ForeignKey(
         PurchaseReturn,
         on_delete=models.CASCADE,
@@ -472,6 +493,19 @@ class PurchaseReturnLine(models.Model):
         related_name="return_lines",
     )
     quantity = models.DecimalField("الكمية", max_digits=14, decimal_places=3)
+    # الوحدة ومعاملها وقت الإدخال (لقطة محفوظة) — نفس منطق بند الفاتورة.
+    unit = models.ForeignKey(
+        "retail.UnitOfMeasure",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الوحدة",
+        related_name="+",
+    )
+    # فارغ = يُحسب من وحدة الصنف عند الحفظ ثم يبقى لقطة (UnitFactorMixin).
+    unit_factor = models.DecimalField(
+        "معامل الوحدة إلى الوحدة الأساسية", max_digits=18, decimal_places=6, null=True, blank=True, default=None
+    )
     unit_cost = models.DecimalField("تكلفة الوحدة (سعر المورّد)", **MONEY)
     tax_rate = models.DecimalField("نسبة الضريبة %", max_digits=5, decimal_places=2, default=Decimal("0"))
     line_total = models.DecimalField("إجمالي البند", **MONEY, default=Decimal("0"))
@@ -493,6 +527,11 @@ class PurchaseReturnLine(models.Model):
     class Meta:
         verbose_name = "بند مرتجع مورّد"
         verbose_name_plural = "بنود مرتجعات الموردين"
+
+    def base_unit_cost(self) -> Decimal:
+        """تكلفة الوحدة الأساسية = سعر وحدة الإدخال ÷ المعامل."""
+        factor = self.resolve_unit_factor()
+        return (self.unit_cost / factor) if factor else self.unit_cost
 
     def save(self, *args, **kwargs):
         self.line_total = (self.quantity * self.unit_cost).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)

@@ -448,8 +448,13 @@ class CustomsDeclarationViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.
         return _fresh(CustomsDeclarationSerializer, declaration)
 
 
-class ProfitabilityViewSet(viewsets.ViewSet):
-    """ربحية الشحنات — قراءة فقط."""
+class ProfitabilityViewSet(BranchScopedMixin, viewsets.ViewSet):
+    """ربحية الشحنات — قراءة فقط، مصفّاة بفرع المستخدم.
+
+    كانت الشركة وحدها نطاقها: مستخدم مقيّد بفرع كان يقرأ إيراد وتكلفة
+    وربح شحنات فروع أخرى في نفس الشركة. التصفية بنفس mixin قوائم الشحنات
+    (`ShipmentViewSet`) فلا منطق نطاق ثانٍ.
+    """
 
     permission_map = {"list": READ}
     filter_backends = [SearchFilter]
@@ -458,6 +463,8 @@ class ProfitabilityViewSet(viewsets.ViewSet):
         company = company_from_request(request)
         if company is None:
             return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        scoped = self.apply_branch_filter(Shipment.objects.filter(company=company))
         ids = request.query_params.get("shipment")
-        shipment_ids = [_int_param(ids, "shipment")] if ids else None
-        return Response(profitability_report(company, shipment_ids=shipment_ids))
+        if ids:
+            scoped = scoped.filter(pk=_int_param(ids, "shipment"))
+        return Response(profitability_report(company, shipment_ids=list(scoped.values_list("pk", flat=True))))

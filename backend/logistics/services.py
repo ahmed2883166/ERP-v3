@@ -4236,7 +4236,10 @@ def trip_profitability_report(company, *, branch=None, date_from=None, date_to=N
         expenses_total = money(sum((money(e.amount) for e in expenses), ZERO))
         # إيراد الرحلة يخص فترة تاريخها وحدها؛ صف رحلة خارج الفترة يحمل
         # مصروفها الواقع في الفترة وإيراده صفر، فلا يُحتسب الإيراد مرتين.
-        revenue = money(trip.revenue) if in_period else money(ZERO)
+        # بند ١٩٣: إيراد الرحلة يُحتسب لرحلة وقعت فعلًا. رحلة ملغاة أو
+        # مخططة (أو جارية لم تنته) إيرادها رقم إداري على مستندها بلا إيراد
+        # دفتري مقابل، فإدخالها في التقرير ينتج ربحًا بلا إيراد.
+        revenue = money(trip.revenue) if in_period and trip.status == Trip.Status.COMPLETED else money(ZERO)
         profit = money(revenue - expenses_total)
         distance = Decimal(trip.distance_km or 0)
         by_trip.append(
@@ -4282,7 +4285,10 @@ def trip_profitability_report(company, *, branch=None, date_from=None, date_to=N
             },
         )
         row["trips"] += 1
-        row["revenue"] += money(trip.revenue)
+        # نفس قاعدة صف الرحلة: إيراد مكتمل فقط (بند ١٩٣)، وإلا اختلف مجموع
+        # جدول العربيات عن مجموع جدول الرحلات.
+        if trip.status == Trip.Status.COMPLETED:
+            row["revenue"] += money(trip.revenue)
         row["distance_km"] += Decimal(trip.distance_km or 0)
     for expense in period_expenses:
         row = vehicles.setdefault(
@@ -4355,7 +4361,9 @@ def trip_profitability_report(company, *, branch=None, date_from=None, date_to=N
         "basis_note": (
             "جدول «ربحية كل رحلة» وجدول «ربحية العربيات» والإجماليات كلهم على أساس الفترة: "
             "مصروفات الفترة بتاريخ المصروف، وإيراد رحلات الفترة. رحلة سابقة لها مصروف في "
-            "هذه الفترة تظهر بصف بإيراد صفر وتكلفة مصروفها، فلا يختفي مصروف ولا يختلف مجموع."
+            "هذه الفترة تظهر بصف بإيراد صفر وتكلفة مصروفها، فلا يختفي مصروف ولا يختلف مجموع. "
+            "الإيراد لرحلات مكتملة فقط (بند ١٩٣): رحلة مخططة أو ملغاة أو جارية إيرادها رقم "
+            "إداري على مستندها بلا إيراد دفتري، فلا تُحسب ربحًا."
         ),
     }
 

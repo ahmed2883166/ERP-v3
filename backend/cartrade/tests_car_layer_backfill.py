@@ -337,6 +337,82 @@ class VehicleLayerBackfillTests(TestCase):
         self.assertEqual(len(result["bound"]), 1)
         self.assertTrue(StockCostLayer.objects.filter(company=self.company, serial__isnull=True).exists())
 
+    def test_opening_stock_of_a_non_serial_product_is_not_a_review_item(self):
+        """رصيد افتتاحي لصنف عادي (بلا سيريالات): بيتعدّ في سلة لوحده، مش «محتاج مراجعة»."""
+        plain = Product.objects.create(
+            company=self.company, name="أسمنت", sku="CEM", tracking_mode=Product.TrackingMode.NONE
+        )
+        create_opening_stock(
+            company=self.company,
+            branch=self.branch,
+            product=plain,
+            quantity=Decimal("100"),
+            unit_cost=Decimal("1000"),
+            opening_date=datetime.date(2026, 1, 1),
+            created_by=self.user,
+        )
+        self.legacy_opening_stock(["OP-MIX"], "500000")
+
+        result = backfill_vehicle_cost_layers(company=self.company)
+
+        # الصنف العادي مش في «محتاج مراجعة» ولا بيتحسب من ضمن العربيات.
+        self.assertEqual(result["unmatched"], [])
+        self.assertEqual(len(result["not_serial_tracked"]), 1)
+        self.assertIn("غير متتبَّع بالسيريال", result["not_serial_tracked"][0]["reason"])
+        # والعربية الحقيقية اتربطت في نفس التمريرة.
+        self.assertEqual([item["chassis_number"] for item in result["bound"]], ["OP-MIX"])
+        out = io.StringIO()
+        call_command("backfill_vehicle_cost_layers", company=self.company.pk, stdout=out)
+        self.assertIn("1 رصيد افتتاحي مش متتبّع بالسيريال", out.getvalue())
+
+    def test_partially_bound_opening_stock_is_never_re_split(self):
+        """افتتاحي فيه طبقة مربوطة وأخرى لأ ومجموع الكميات = السيريالات الحرة.
+
+        `bind_received_layers_to_serials` تحذف كل طبقات المصدر وتعيد إنشاءها،
+        فبلا حارس صريح كان الربط هيمسح الطبقة المربوطة ويعيد تقسيمها على
+        سيريالات تانية. البيانات غير المتسقة دي تُعرض للمراجعة وما تتلمسش.
+        """
+        from retail.tracking import create_serials
+
+        entry = self.legacy_opening_stock(["OP-P1", "OP-P2"], "500000")
+        StockCostLayer.objects.filter(source_type="opening_stock", source_id=str(entry.pk)).delete()
+        create_serials(company=self.company, branch=self.branch, product=self.product, serial_numbers=["FOREIGN"])
+        foreign = ProductSerial.objects.get(company=self.company, serial_number="FOREIGN")
+        bound_layer = StockCostLayer.objects.create(
+            company=self.company,
+            branch=self.branch,
+            product=self.product,
+            quantity=Decimal("1"),
+            unit_cost=Decimal("500000"),
+            source_type="opening_stock",
+            source_id=str(entry.pk),
+            serial=foreign,
+            received_date=datetime.date(2026, 1, 1),
+        )
+        free_layer = StockCostLayer.objects.create(
+            company=self.company,
+            branch=self.branch,
+            product=self.product,
+            quantity=Decimal("1"),
+            unit_cost=Decimal("500000"),
+            source_type="opening_stock",
+            source_id=str(entry.pk),
+            received_date=datetime.date(2026, 1, 1),
+        )
+        layers_before = sorted(StockCostLayer.objects.filter(company=self.company).values_list("id", "serial_id"))
+
+        result = backfill_vehicle_cost_layers(company=self.company)
+
+        self.assertEqual(result["bound"], [])
+        self.assertTrue(any("مربوطة جزئيًا" in item["reason"] for item in result["unmatched"]))
+        # ولا طبقة اتحذفت ولا اتعاد تقسيمها.
+        layers_after = sorted(StockCostLayer.objects.filter(company=self.company).values_list("id", "serial_id"))
+        self.assertEqual(layers_after, layers_before)
+        bound_layer.refresh_from_db()
+        free_layer.refresh_from_db()
+        self.assertEqual(bound_layer.serial_id, foreign.pk)
+        self.assertIsNone(free_layer.serial_id)
+
     def test_opening_stock_layer_quantity_mismatch_is_reported(self):
         """بند افتتاحي بطبقة كمية ٢ وسيريال واحد متاح: مايتخمّنش، بيتعرض للمراجعة."""
         self.legacy_opening_stock(["OP-M1", "OP-M2"], "500000")

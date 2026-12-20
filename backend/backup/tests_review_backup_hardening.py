@@ -183,12 +183,16 @@ class SecondaryFailureIsFailureTests(TestCase):
             with patch("backup.services.copy_to_secondary", return_value=failed):
                 run = services.run_scheduled_backup(self.schedule)
 
-        self.assertEqual(run.status, BackupRun.STATUS_FAILED)
+        # (بند ١٠٠) الأساسية نجحت: الحالة «جزئية»، وإعادة المحاولة تخصّ
+        # النسخة الثانية وحدها (بلا pg_dump جديد) وتبقى مجدولة.
+        self.assertEqual(run.status, BackupRun.STATUS_PARTIAL)
         self.assertEqual(run.secondary_status, "FAILED")
         self.assertIn("النسخة الثانية فشلت", run.error)
         self.schedule.refresh_from_db()
-        self.assertEqual(self.schedule.last_status, BackupRun.STATUS_FAILED)
+        self.assertEqual(self.schedule.last_status, BackupRun.STATUS_PARTIAL)
         self.assertIsNotNone(self.schedule.next_retry_at)
+        self.assertIsNotNone(run.secondary_retry_at)
+        self.assertEqual(run.secondary_attempts, 1)
 
 
 class AgeRetentionTests(TestCase):

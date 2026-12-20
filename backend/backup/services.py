@@ -752,13 +752,43 @@ def verify_backup_file_owner(user, filename):
     return owner
 
 
+def _copy_verified(source, dest):
+    """نسخ ذرّي مع مطابقة SHA-256 — يعيد البصمة أو يرفع BackupError.
+
+    الملف المؤقت في مجلد الوجهة نفسه (استبدال ذري على نفس نظام الملفات)،
+    ويُحذف في كل مسار فشل، فلا يبقى في الوجهة الثانية ملف نصف مكتوب
+    ولا ملف مؤقت يتكرر مع كل محاولة.
+    """
+    source = Path(source)
+    dest = Path(dest)
+    expected = _sha256_file(source)
+    tmp = dest.with_name(f".{dest.name}.part-{secrets.token_hex(6)}")
+    try:
+        with open(source, "rb") as src, open(tmp, "wb") as out:
+            shutil.copyfileobj(src, out, length=1024 * 1024)
+            out.flush()
+            os.fsync(out.fileno())
+        shutil.copystat(source, tmp)
+        actual = _sha256_file(tmp)
+        if actual != expected:
+            raise BackupError("نسخة الوجهة الثانية لا تطابق بصمة الأصل — أُلغيت.")
+        os.replace(tmp, dest)
+        return actual
+    finally:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            logger.warning("تعذّر حذف ملف نسخة مؤقت في الوجهة الثانية: %s", tmp)
+
+
 def copy_to_secondary(company, primary_path, *, prefix, keep):
     """نسخ نسخة جديدة إلى الوجهة الثانية إن ضُبطت.
 
     لا يرفع استثناءً ولا يحذف الأساسية أبدًا؛ يعيد نتيجة صريحة
     {configured, ok, path, error, warning} وتُسجَّل في إعدادات الشركة.
     """
-    result = {"configured": False, "ok": False, "path": "", "error": "", "warning": None}
+    result = {"configured": False, "ok": False, "path": "", "error": "", "warning": None, "sha256": ""}
     settings_obj = get_backup_settings(company)
     if settings_obj is None or not settings_obj.secondary_dir.strip():
         return result
@@ -770,7 +800,11 @@ def copy_to_secondary(company, primary_path, *, prefix, keep):
             raise BackupError("رُفض نسخ ملف غير مشفر إلى الوجهة الثانية.")
         dest_dir, _ = validate_secondary_dir(settings_obj.secondary_dir)
         dest = dest_dir / Path(primary_path).name
-        shutil.copy2(primary_path, dest)
+        # نسخ ذرّي ببصمة: ملف نصف مكتوب في الوجهة الثانية (انقطاع كهرباء،
+        # قرص شبكة يسقط) يبدو نسخة سليمة ويُكتشف وقت الكارثة فقط. يُكتب
+        # إلى ملف مؤقت في المجلد نفسه، تُطابق بصمته، ثم يُستبدل ذريًا.
+        digest = _copy_verified(primary_path, dest)
+        result["sha256"] = digest
         # نفس بادئة الملفات الفعلية (بلا وسم شركة): الوسم يُطابق داخل
         # _prune_dir بحسب معرّف الشركة في اسم الملف — وبادئة موسومة كانت
         # لا تطابق ملفًا بلا وسم فلا يُقلَّم شيء في الوجهة الثانية أبدًا.
@@ -1058,6 +1092,12 @@ def prune_manual_backups(directory=None, keep=MANUAL_BACKUP_KEEP, keep_days=None
 SCHEDULED_BACKUP_MAX_ATTEMPTS = 3
 SCHEDULED_BACKUP_RETRY_DELAY_SECONDS = 60
 SCHEDULED_BACKUP_RETRY_AFTER_MINUTES = 60
+# إعادة محاولة النسخة الثانية وحدها: النسخة الأساسية نجحت، فلا داعي
+# لإعادة pg_dump كل ساعة. بعد هذا الحد يتوقف التكرار ويظهر تنبيه ظاهر
+# للمالك بدل محاولة أبدية صامتة.
+BACKUP_ORPHAN_HOURS = 6
+BACKUP_SECONDARY_MAX_ATTEMPTS = 3
+BACKUP_SECONDARY_RETRY_AFTER_MINUTES = 60
 
 
 def scheduler_status(company, now=None):
@@ -1132,6 +1172,16 @@ def run_scheduled_backup(schedule):
             finished_at=timezone.now(),
         )
     try:
+        last = BackupRun.objects.filter(schedule=schedule).order_by("-pk").first()
+        if (
+            last is not None
+            and last.status == BackupRun.STATUS_PARTIAL
+            and last.secondary_retry_at is not None
+            and not last.secondary_retry_exhausted
+            and timezone.now() >= last.secondary_retry_at
+        ):
+            # الاستحقاق هنا للنسخة الثانية وحدها: الأساسية موجودة وسليمة.
+            return retry_secondary_copy(schedule, last)
         return _run_scheduled_backup_locked(schedule)
     finally:
         try:
@@ -1185,10 +1235,14 @@ def _run_scheduled_backup_locked(schedule):
             run.secondary_status = "OK" if secondary["ok"] else "FAILED"
             run.secondary_error = secondary["error"]
             if not secondary["ok"]:
-                # نسخة ثانية مفقودة = نسخة واحدة فقط: تُعرض فشلًا صريحًا
-                # ويُعاد التشغيل، لا نجاحًا بدفعة خفية تحت السجادة.
-                run.status = BackupRun.STATUS_FAILED
+                # نسخة ثانية مفقودة = نسخة واحدة فقط على نفس الجهاز، فلا
+                # تُعرض نجاحًا كاملًا. لكنها ليست فشل النسخة نفسها: الأساسية
+                # سليمة، فالحالة «جزئية» وإعادة المحاولة تقع على النسخ
+                # الخارجي وحده بلا pg_dump جديد.
+                run.status = BackupRun.STATUS_PARTIAL
                 run.error = f"النسخة الأساسية نجحت، لكن النسخة الثانية فشلت: {secondary['error']}"
+                run.secondary_attempts = 1
+                run.secondary_retry_at = timezone.now() + timedelta(minutes=BACKUP_SECONDARY_RETRY_AFTER_MINUTES)
     else:
         run.status = BackupRun.STATUS_FAILED
         run.error = str(last_error)
@@ -1212,6 +1266,12 @@ def _run_scheduled_backup_locked(schedule):
         schedule.last_success_at = run.finished_at
         schedule.consecutive_failures = 0
         schedule.next_retry_at = None
+    elif run.status == BackupRun.STATUS_PARTIAL:
+        # الأساسية نجحت: ليست فشلًا متتاليًا، لكن الثانية تُعاد وحدها
+        # حتى تنجح أو تنفد المحاولات فيظهر تنبيه ظاهر.
+        schedule.last_success_at = run.finished_at
+        schedule.consecutive_failures = 0
+        schedule.next_retry_at = run.secondary_retry_at
     else:
         schedule.consecutive_failures = (schedule.consecutive_failures or 0) + 1
         schedule.next_retry_at = run.finished_at + timedelta(minutes=SCHEDULED_BACKUP_RETRY_AFTER_MINUTES)
@@ -1231,8 +1291,124 @@ def _run_scheduled_backup_locked(schedule):
             "next_retry_at",
         ]
     )
-    if run.status == BackupRun.STATUS_OK:
+    if run.status in (BackupRun.STATUS_OK, BackupRun.STATUS_PARTIAL):
+        # التقليم عند نجاح الأساسية ولو فشلت الثانية: النسخة الأساسية
+        # موجودة، وترك التقليم معلّقًا كان يملأ القرص بلا سبب.
         prune_scheduled_backups(keep=schedule.keep_n, company=schedule.company)
+    return run
+
+
+def sweep_backup_orphans(now=None):
+    """كنس بقايا العمليات المقطوعة (كهرباء، قتل العملية، إعادة تشغيل).
+
+    ثلاثة أنواع من اليتامى: تشغيل نسخة بقي RUNNING للأبد فلا أحد يعرف
+    أنه فشل، ومجلد نص صريح مؤقت بقي على القرص بعد انقطاع (نسخة غير
+    مشفرة على القرص — أخطر ما يمكن أن يتركه انقطاع)، ومجلدات استعادة
+    محجوزة انتهت مهلتها. يُستدعى مع كل تشغيل للمجدول، فلا تحتاج يد.
+    """
+    from .models import BackupRun
+
+    now = now or timezone.now()
+    cutoff = now - timedelta(hours=BACKUP_ORPHAN_HOURS)
+    stale = BackupRun.objects.filter(status=BackupRun.STATUS_RUNNING, started_at__lt=cutoff)
+    marked = stale.update(
+        status=BackupRun.STATUS_FAILED,
+        error="انقطعت العملية قبل اكتمالها (توقف السيرفر أو انقطاع الكهرباء) — لم تُكتمل النسخة.",
+        finished_at=now,
+    )
+    plain_dirs = 0
+    try:
+        candidates = list(Path(backup_dir()).glob(".erp-v3-plain-*"))
+    except OSError:
+        candidates = []
+    for work in candidates:
+        try:
+            if work.is_dir() and work.stat().st_mtime < cutoff.timestamp():
+                shutil.rmtree(work, ignore_errors=True)
+                plain_dirs += 1
+        except OSError:
+            logger.warning("تعذّر حذف مجلد نص صريح يتيم: %s", work)
+    prune_stale_restore_staging(now=now.timestamp())
+    if marked or plain_dirs:
+        logger.warning("كُنس يتامى النسخ: %s تشغيل معلّق، %s مجلد نص صريح", marked, plain_dirs)
+    return {"runs": marked, "plain_dirs": plain_dirs}
+
+
+def retry_secondary_copy(schedule, run=None):
+    """إعادة محاولة النسخة الثانية وحدها — بلا pg_dump جديد.
+
+    النسخة الأساسية أُخذت ونجحت، والمفقود هو النسخة الخارجية التي تنقذ
+    الشركة لو مات الجهاز. إعادة التشغيل كلها كل ساعة كانت تعيد الـdump
+    بلا داعٍ؛ هنا يُنسخ الملف الموجود مرة أخرى، وبعد نفاد المحاولات
+    يتوقف التكرار ويظهر تنبيه ظاهر للمالك.
+    """
+    from .models import BackupRun
+
+    if run is None:
+        run = BackupRun.objects.filter(schedule=schedule, status=BackupRun.STATUS_PARTIAL).order_by("-pk").first()
+    if run is None or not run.filename:
+        return None
+    path = backup_dir() / run.filename
+    if not path.is_file():
+        run.secondary_retry_exhausted = True
+        run.secondary_retry_at = None
+        run.error = (
+            f"النسخة الأساسية «{run.filename}» لم تعد موجودة — لا يمكن إعادة نسخها إلى الوجهة الثانية. "
+            "خذ نسخة جديدة من صفحة النسخ."
+        )
+        run.save(update_fields=["secondary_retry_exhausted", "secondary_retry_at", "error"])
+        schedule.last_error = run.error
+        schedule.next_retry_at = None
+        schedule.save(update_fields=["last_error", "next_retry_at"])
+        logger.error("تعذّرت إعادة محاولة النسخة الثانية لشركة %s: الملف مفقود", schedule.company_id)
+        return run
+    run.secondary_attempts = (run.secondary_attempts or 0) + 1
+    secondary = copy_to_secondary(schedule.company, path, prefix=SCHEDULED_BACKUP_PREFIX, keep=schedule.keep_n)
+    if secondary["ok"]:
+        run.status = BackupRun.STATUS_OK
+        run.secondary_status = "OK"
+        run.secondary_error = ""
+        run.secondary_retry_at = None
+        run.error = ""
+        schedule.last_status = BackupRun.STATUS_OK
+        schedule.last_success_at = timezone.now()
+        schedule.last_error = ""
+        schedule.next_retry_at = None
+        schedule.consecutive_failures = 0
+        prune_scheduled_backups(keep=schedule.keep_n, company=schedule.company)
+        logger.info("نجحت إعادة محاولة النسخة الثانية لشركة %s", schedule.company_id)
+    else:
+        run.secondary_status = "FAILED"
+        run.secondary_error = secondary["error"]
+        run.error = f"النسخة الأساسية نجحت، لكن النسخة الثانية فشلت: {secondary['error']}"
+        exhausted = run.secondary_attempts >= BACKUP_SECONDARY_MAX_ATTEMPTS
+        run.secondary_retry_exhausted = exhausted
+        run.secondary_retry_at = (
+            None if exhausted else timezone.now() + timedelta(minutes=BACKUP_SECONDARY_RETRY_AFTER_MINUTES)
+        )
+        schedule.last_status = BackupRun.STATUS_PARTIAL
+        schedule.last_error = run.error
+        schedule.next_retry_at = run.secondary_retry_at
+        if exhausted:
+            schedule.last_error = (
+                f"{run.error} — توقفت إعادة المحاولة بعد {run.secondary_attempts} محاولات: "
+                "راجع الوجهة الثانية (القرص/المسار) ثم خذ نسخة جديدة."
+            )
+            logger.error("نفدت محاولات النسخة الثانية لشركة %s — تنبيه للمالك", schedule.company_id)
+    run.save(
+        update_fields=[
+            "status",
+            "error",
+            "secondary_status",
+            "secondary_error",
+            "secondary_attempts",
+            "secondary_retry_at",
+            "secondary_retry_exhausted",
+        ]
+    )
+    schedule.save(
+        update_fields=["last_status", "last_success_at", "last_error", "next_retry_at", "consecutive_failures"]
+    )
     return run
 
 
@@ -2182,6 +2358,8 @@ def _swap_databases(target, tmp_db, prev_db):
 
 RESTORE_TOKEN_TTL_MINUTES = 10
 RESTORE_STAGING_PREFIX = "erp-v3-restore-stage-"
+# نافذة حماية الاستعادة الجارية: ما دام الطلب محجوزًا خلالها لا يُحذف ملفه.
+RESTORE_IN_FLIGHT_HOURS = 1
 
 # نص الرفض الموحد لغير المشرف العام.
 RESTORE_SUPERUSER_REQUIRED = (
@@ -2223,8 +2401,19 @@ def prune_stale_restore_staging(now=None):
         )
         if path
     }
+    # استعادة جارية الآن (حجزها مستخدم قبل قليل) لا يُحذف ملفها ولو تجاوز
+    # عمر المجلد المهلة: استعادة كبيرة تستغرق أطول من مهلة الرمز، وحذف
+    # الملف في منتصفها يترك القاعدة نصف مستعادة بلا مصدر.
+    in_flight = {
+        str(Path(path).parent)
+        for path in RestoreRequest.objects.filter(
+            used_at__gte=timezone.now() - timedelta(hours=RESTORE_IN_FLIGHT_HOURS)
+        ).values_list("staged_path", flat=True)
+        if path
+    }
+    protected = pending | in_flight
     for work in Path(tempfile.gettempdir()).glob(f"{RESTORE_STAGING_PREFIX}*"):
-        if str(work) in pending:
+        if str(work) in protected:
             continue
         try:
             if work.is_dir() and work.stat().st_mtime < cutoff:
@@ -2402,6 +2591,12 @@ def confirm_restore(user, token, password, confirmation):
         staged = Path(req.staged_path)
         if not staged.exists():
             raise BackupError("ملف النسخة المحجوز لم يعد موجودًا — ارفع الملف من جديد.")
+        # تحديث وقت التعديل: تنظيف المجلدات المؤقتة يمشي على mtime،
+        # فاستعادة تستغرق أطول من المهلة كانت قابلة للحذف تحت قدميها.
+        try:
+            os.utime(staged)
+        except OSError:
+            logger.warning("تعذّر تحديث وقت ملف الاستعادة المحجوز", exc_info=True)
         if _sha256_file(staged) != req.sha256:
             raise BackupError("ملف النسخة المحجوز تغيّر بعد الرفع — ارفعه من جديد.")
         # حجز ذري قبل التبديل: لا يُستهلك الرمز مرتين.

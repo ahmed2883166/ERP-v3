@@ -158,10 +158,14 @@ class BackupRun(models.Model):
     STATUS_OK = "OK"
     STATUS_FAILED = "FAILED"
     STATUS_SKIPPED = "SKIPPED"
+    # الأساسية نجحت والثانية (الخارجية) فشلت: ليست فشلًا كاملًا، وليست
+    # نجاحًا — نسخة واحدة على نفس الجهاز ليست نسخة.
+    STATUS_PARTIAL = "PARTIAL"
     STATUS_CHOICES = (
         (STATUS_RUNNING, "جارٍ"),
         (STATUS_OK, "ناجحة"),
         (STATUS_FAILED, "فاشلة"),
+        (STATUS_PARTIAL, "جزئية — الأساسية نجحت والثانية فشلت"),
         (STATUS_SKIPPED, "تم تخطيها — تشغيل آخر جارٍ"),
     )
 
@@ -189,6 +193,11 @@ class BackupRun(models.Model):
     )
     error = models.TextField("الخطأ", blank=True, default="")
     attempts = models.PositiveIntegerField("عدد المحاولات", default=1)
+    # إعادة محاولة الوجهة الثانية وحدها (بلا pg_dump جديد): النسخة
+    # الأساسية سليمة، والمفقود هو النسخة الخارجية.
+    secondary_attempts = models.PositiveIntegerField("محاولات النسخة الثانية", default=0)
+    secondary_retry_at = models.DateTimeField("إعادة محاولة النسخة الثانية", null=True, blank=True)
+    secondary_retry_exhausted = models.BooleanField("توقفت إعادة محاولة الثانية", default=False)
     secondary_status = models.CharField("حالة النسخة الثانية", max_length=16, blank=True, default="")
     secondary_error = models.TextField("خطأ النسخة الثانية", blank=True, default="")
     started_at = models.DateTimeField("بدأ", auto_now_add=True)

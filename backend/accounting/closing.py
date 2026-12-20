@@ -874,6 +874,72 @@ def pre_close_check(
         },
     )
 
+    # مطابقة البنك: الإقفال كان يمرّ وحساب بنك لم يُطابَق كشفه لشهر نهاية
+    # السنة، فيبقى الفرق مفتوحًا داخل سنة مقفلة بلا مسار لتسويته — الفرق
+    # يصبح دائمًا لأن قيود التسوية بعد الإقفال مرفوضة.
+    from reconciliation.models import BankReconciliation
+    from treasury.models import TreasuryAccount, TreasuryFxRevaluationAdjustment
+
+    reconciled = set(
+        BankReconciliation.objects.filter(
+            company=company,
+            year=end.year,
+            month=end.month,
+            status=BankReconciliation.Status.COMPLETED,
+        ).values_list("treasury_account_id", flat=True)
+    )
+    unreconciled_banks = [
+        account
+        for account in TreasuryAccount.objects.filter(
+            company=company, kind=TreasuryAccount.Kind.BANK, is_active=True
+        ).order_by("name")
+        if account.pk not in reconciled
+    ]
+    _block(
+        "bank_reconciliation",
+        "حسابات بنك بلا مطابقة كشف مكتملة لشهر نهاية السنة",
+        "/reconciliation",
+        unreconciled_banks,
+        lambda a: {
+            "label": a.name,
+            "date": str(end),
+            "detail": f"{end.year}-{end.month:02d}",
+        },
+        hint="أكمل مطابقة كشف البنك لهذا الشهر قبل الإقفال؛ بعد الإقفال لا تُرحَّل قيود تسوية الفرق.",
+    )
+
+    # فروق العملة غير المحققة: إقفال سنة بلا إعادة تقييم لأرصدة العملات
+    # الأجنبية يثبّت سعر صرف قديم على أصل/التزام قائم، فيظهر الربح أو
+    # الخسارة في سنة تالية لا تخصها.
+    foreign_accounts = list(
+        TreasuryAccount.objects.filter(company=company, is_active=True, currency__isnull=False)
+        .exclude(currency=company.currency)
+        .order_by("name")
+    )
+    if foreign_accounts:
+        revalued = set(
+            TreasuryFxRevaluationAdjustment.objects.filter(
+                entry__company=company,
+                entry__status=JournalEntry.Status.POSTED,
+                entry__source_type="fx_revaluation",
+                entry__entry_date__gte=start,
+                entry__entry_date__lte=end,
+            ).values_list("treasury_account_id", flat=True)
+        )
+        stale = [account for account in foreign_accounts if account.pk not in revalued]
+        _block(
+            "fx_revaluation",
+            "حسابات بعملة أجنبية بلا إعادة تقييم داخل السنة",
+            "/treasury",
+            stale,
+            lambda a: {
+                "label": a.name,
+                "date": str(end),
+                "detail": f"{a.currency.code if a.currency else ''} — {a.current_balance}",
+            },
+            hint="شغّل إعادة تقييم فروق العملة لتاريخ نهاية السنة قبل الإقفال.",
+        )
+
     return blockers
 
 

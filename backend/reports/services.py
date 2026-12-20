@@ -4882,6 +4882,20 @@ def _payroll_ledger_movement(company, account_code, date_from, date_to) -> str:
     return _money((totals["credit"] or Decimal("0")) - (totals["debit"] or Decimal("0")))
 
 
+def _payroll_results_in_branch(results, branch):
+    """صفوف الفرع بلقطة فرعها وقت الاحتساب، لا بفرع الموظف الحالي.
+
+    التصفية على `employee__branch` كانت تكتب الماضي بفرع اليوم: نقل موظف
+    من فرع إلى آخر يجعل صفوف دورات الفرع القديم تظهر في تقرير الفرع
+    الجديد وتختفي من تقرير فرعها الأصلي (فرق 500 في الصف). النتيجة تحمل
+    لقطة `branch_id` من وقت الاحتساب وهي المرجع؛ الصفوف القديمة بلا لقطة
+    (بيانات ما قبل العمود) تُنسب لفرع الموظف الحالي حتى لا تختفي.
+    """
+    if branch is None:
+        return results
+    return results.filter(Q(branch=branch) | Q(branch__isnull=True, employee__branch=branch))
+
+
 def _tax_cycles(company, date_from, date_to):
     """دورات المرتبات المعتمدة المتداخلة مع الفترة — مرتبة زمنيًا."""
     return (
@@ -5023,8 +5037,7 @@ def payroll_tax(company, date_from, date_to, branch=None) -> dict:
         for cycle in cycles:
             version = _tax_version_label(company.country, cycle.period_end)
             results = cycle.results.select_related("employee").prefetch_related("lines")
-            if branch is not None:
-                results = results.filter(employee__branch=branch)
+            results = _payroll_results_in_branch(results, branch)
             for result in results:
                 lines = _statutory_lines(result)
                 # ضريبة الدخل على المرتب = ضريبة الشرائح + ضريبة المكافأة.
@@ -5138,8 +5151,7 @@ def social_insurance(company, date_from, date_to, branch=None) -> dict:
     employees_seen = set()
     for cycle in cycles:
         results = cycle.results.select_related("employee").prefetch_related("lines")
-        if branch is not None:
-            results = results.filter(employee__branch=branch)
+        results = _payroll_results_in_branch(results, branch)
         for result in results:
             lines = _statutory_lines(result)
             if (

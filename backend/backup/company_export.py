@@ -394,8 +394,12 @@ def export_company(company, out_path, *, actor=None, password=None):
                                 row_ids.append({"id": row.get("id")})
                             for field in file_fields:
                                 storage_name = row.get(field.attname) or ""
-                                if not storage_name or storage_name in seen_files:
+                                if not storage_name:
                                     continue
+                                # بند ١٣٢: كل صف يشير للملف يُسجَّل، ولو كان
+                                # الملف نفسه مشتركًا بين صفوف. تخطّي الثاني
+                                # كان يرجّعه من الاستعادة بلا ملف (حقل يشير
+                                # لمسار غير موجود).
                                 seen_files.add(storage_name)
                                 file_entries.append(
                                     {
@@ -441,6 +445,7 @@ def export_company(company, out_path, *, actor=None, password=None):
             manifest["m2m"] = m2m_meta
             manifest["totals"] = totals
             manifest["warnings"] = warnings
+            written_members = {}
             for index, entry in enumerate(file_entries):
                 storage_name = entry["storage_name"]
                 disk_path = _storage_path(storage_name)
@@ -456,16 +461,22 @@ def export_company(company, out_path, *, actor=None, password=None):
                     # في الـmanifest ليعرفه مالكها.
                     manifest["files"].append({**base, "zip_path": "", "missing": True})
                     continue
+                if storage_name in written_members:
+                    # الملف مكتوب مرة واحدة في الحزمة، وكل صف يشير إليه
+                    # له سطر في البيان (بند ١٣٢).
+                    manifest["files"].append({**base, **written_members[storage_name]})
+                    continue
                 data = disk_path.read_bytes()
                 zip_path = f"{FILES_DIR}/{index:06d}{Path(storage_name).suffix}"
                 archive.writestr(zip_path, data)
-                manifest["files"].append(
-                    {**base, "zip_path": zip_path, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
-                )
+                member = {"zip_path": zip_path, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+                written_members[storage_name] = member
+                manifest["files"].append({**base, **member})
             manifest["counts"] = {
                 "models": len(table_meta),
                 "rows": table_rows,
                 "files": len(file_entries),
+                "unique_files": len(written_members),
             }
             manifest["checksum"] = _manifest_checksum(manifest)
             archive.writestr(MANIFEST_NAME, json.dumps(manifest, ensure_ascii=False, indent=1, sort_keys=True))

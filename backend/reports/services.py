@@ -2392,6 +2392,7 @@ def stock_ledger(
     branch=None,
     page=1,
     page_size=DEFAULT_LEDGER_PAGE_SIZE,
+    with_movements=True,
 ) -> dict:
     """دفتر حركة المخزون لصنف/مخزن/فترة — مجمَّعًا في قاعدة البيانات.
 
@@ -2414,6 +2415,10 @@ def stock_ledger(
     صف في الذاكرة، فلا استعلام لكل حساب. تقييم مخزن يخص مخزنه (أو فرعه إن
     كان تقييمًا شاملًا بمخزن فارغ) ولا يُطبّق على مخزن آخر. تقييم مؤرخ بعد
     date_to لا يُقرأ.
+
+    with_movements=False: التقييم والمطابقة فقط، بلا سطور الحركة — يستهلكه
+    تقرير المخزون بتاريخ (stock_report(as_of=...)) فلا يُجلب كل حركة إلى
+    الذاكرة لقراءة أرصدة تاريخ.
     """
     from django.db.models import F, Q, Sum
     from django.db.models.functions import Coalesce
@@ -2551,17 +2556,19 @@ def stock_ledger(
         out=Coalesce(Sum("quantity", filter=Q(quantity__lt=0)), Decimal("0")),
     )
     count = period.count()
-    ordered = period.select_related("product", "warehouse", "branch").order_by("ledger_date", "id")
-    if paged:
-        pages = max(1, (count + page_size - 1) // page_size)
-        page = min(page, pages)
-        offset = (page - 1) * page_size
-        page_movements = list(ordered[offset : offset + page_size])
-    else:
-        # تصدير: كل السطور في ملف واحد.
-        pages = 1
-        page = 1
-        page_movements = list(ordered)
+    pages = 1
+    page = 1
+    page_movements = []
+    if with_movements:
+        ordered = period.select_related("product", "warehouse", "branch").order_by("ledger_date", "id")
+        if paged:
+            pages = max(1, (count + page_size - 1) // page_size)
+            page = min(page, pages)
+            offset = (page - 1) * page_size
+            page_movements = list(ordered[offset : offset + page_size])
+        else:
+            # تصدير: كل السطور في ملف واحد.
+            page_movements = list(ordered)
 
     # رصيد ما قبل أول سطر في الصفحة لكل مفتاح ظاهر فيها — استعلام واحد.
     running = {}
@@ -2905,11 +2912,18 @@ def batch_reconciliation(company, branch_id=None) -> dict:
     }
 
 
-def stock_report(company, branch_id=None, *, with_cost=True) -> dict:
+def stock_report(company, branch_id=None, *, with_cost=True, as_of=None) -> dict:
     """تقرير المخزون: الكمية + قيمة التكلفة (بطريقة التكلفة المختارة لكل منتج).
 
     with_cost=False (مستخدم بلا retail:view_cost): الكميات تظهر، وأرقام
     التكلفة/القيمة تُعاد None لا صفرًا — صفر يعني تكلفة صفر.
+
+    as_of: تاريخ التقرير. بلا تمريره (أو بتاريخ اليوم أو بعده) يُقرأ رصيد
+    المخزون الحالي كما هو. بتاريخ ماضٍ تُقرأ الكمية والقيمة من دفتر الحركة
+    على ذلك التاريخ بنفس منطق `stock_ledger` — عكس حركات ما بعده وتقييمات
+    NRV اللاحقة — لا من صفوف المخزون التي تحمل رصيد اليوم؛ وإلا قرأ
+    المستخدم تقرير فترة ماضية بأرقام اليوم. لا منطق تقييم ثانٍ هنا:
+    التقييم يُطلب من stock_ledger(with_movements=False).
     """
     stocks = (
         Stock.objects.filter(company=company)
@@ -2919,6 +2933,14 @@ def stock_report(company, branch_id=None, *, with_cost=True) -> dict:
     if branch_id:
         stocks = stocks.filter(branch_id=branch_id)
     stocks = list(stocks)
+    historical = None
+    if as_of is not None and as_of < clock_today():
+        report_branch = Branch.objects.filter(company=company, pk=branch_id).first() if branch_id else None
+        ledger = stock_ledger(company, date_to=as_of, branch=report_branch, page_size=None, with_movements=False)
+        historical = {
+            (row["product_id"], row["warehouse_id"]): (Decimal(row["quantity"]), Decimal(row["cost_value"]))
+            for row in ledger["valuation"]
+        }
     # صف بلا مخزن (رصيد قديم قبل تعدد المخازن) بجانب صفوف مخازن لنفس
     # الصنف/الفرع يُضاعف الرصيد والقيمة: الرصيد انتقل إلى المخازن وبقي
     # الصف القديم مكانه. يُستبعد من الإجماليات ويُعلَن في تنبيه برقم
@@ -2935,31 +2957,39 @@ def stock_report(company, branch_id=None, *, with_cost=True) -> dict:
     # حد إعادة الطلب معرّف على المنتج لا على المخزن؛ لذلك يُقارن
     # بإجمالي رصيد المنتج في الفرع عبر كل مخازنه، لا برصيد كل مخزن وحده.
     branch_quantities = defaultdict(Decimal)
+    # قيم كل الصفوف باستعلام واحد مجمّع بدل استعلامين لكل صف (N+1) — على
+    # رصيد اليوم فقط؛ تقرير التاريخ يقرأ قيمه من دفتر الحركة.
+    values = (
+        stock_values_for_rows(company=company, stocks=stocks, own_scope_ids=set(unassigned))
+        if historical is None
+        else {}
+    )
+
+    def _quantity_and_value(stock):
+        """كمية الصف وقيمته: رصيد اليوم، أو رصيد تاريخ التقرير إن حُدّد."""
+        if historical is None:
+            return stock.quantity, values.get(stock.pk, Decimal("0"))
+        return historical.get((stock.product_id, stock.warehouse_id), (Decimal("0"), Decimal("0")))
+
     for stock in stocks:
         if stock.pk in unassigned:
             continue
-        branch_quantities[(stock.branch_id, stock.product_id)] += stock.quantity
-    # قيم كل الصفوف باستعلام واحد مجمّع بدل استعلامين لكل صف (N+1).
-    values = stock_values_for_rows(company=company, stocks=stocks, own_scope_ids=set(unassigned))
+        branch_quantities[(stock.branch_id, stock.product_id)] += _quantity_and_value(stock)[0]
     rows = []
     total_value = Decimal("0")
     excluded_quantity = Decimal("0")
     excluded_value = Decimal("0")
     for stock in stocks:
         branch_quantity = branch_quantities[(stock.branch_id, stock.product_id)]
-        value = values.get(stock.pk, Decimal("0"))
+        quantity, value = _quantity_and_value(stock)
         is_unassigned = stock.pk in unassigned
         if is_unassigned:
             # يظهر السطر للعلم، لكنه لا يدخل الإجمالي (وإلا تضاعف الرصيد).
-            excluded_quantity += stock.quantity
+            excluded_quantity += quantity
             excluded_value += value
         else:
             total_value += value
-        unit_cost = (
-            (value / stock.quantity).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
-            if stock.quantity
-            else Decimal("0")
-        )
+        unit_cost = (value / quantity).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP) if quantity else Decimal("0")
         rows.append(
             {
                 "product_id": stock.product_id,
@@ -2970,7 +3000,7 @@ def stock_report(company, branch_id=None, *, with_cost=True) -> dict:
                 "warehouse_id": stock.warehouse_id,
                 "warehouse_name": stock.warehouse.name if stock.warehouse_id else None,
                 "warehouse_code": stock.warehouse.code if stock.warehouse_id else None,
-                "quantity": str(stock.quantity),
+                "quantity": str(quantity),
                 "branch_quantity": str(branch_quantity),
                 # بلا صلاحية عرض التكلفة: None لا صفر — صفر يعني تكلفة صفر.
                 "unit_cost": str(unit_cost) if with_cost else None,
@@ -2997,6 +3027,7 @@ def stock_report(company, branch_id=None, *, with_cost=True) -> dict:
     return {
         "company": company.id,
         "branch_id": branch_id,
+        "as_of": str(as_of) if as_of is not None else None,
         "rows": rows,
         "total_value": _money(total_value) if with_cost else None,
         "excluded_unassigned": notice,

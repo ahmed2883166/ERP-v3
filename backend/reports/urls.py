@@ -15,6 +15,7 @@ from .views import (
     StockLedgerView,
     GeneralLedgerView,
     IncomeStatementView,
+    InventoryBookValueReconciliationView,
     PartnerStatementView,
     PayrollTaxView,
     PurchaseByProductView,
@@ -66,6 +67,11 @@ urlpatterns = [
     ),
     path("fx-reclass-review/", FxReclassReviewView.as_view(), name="fx-reclass-review"),
     path("stock-ledger/", StockLedgerView.as_view(), name="stock-ledger"),
+    path(
+        "inventory-book-value/",
+        InventoryBookValueReconciliationView.as_view(),
+        name="inventory-book-value-reconciliation",
+    ),
     path("subcontractor-payables/", SubcontractorPayablesView.as_view(), name="subcontractor-payables"),
     path("ratios/", RatiosView.as_view(), name="financial-ratios"),
     # التقارير الضريبية حسب البلد — من النواة (تقرأ النتائج المخزنة فقط).

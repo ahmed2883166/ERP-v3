@@ -1345,6 +1345,11 @@ class PayrollCycle(CompanyScopedModel):
         default=Status.DRAFT,
     )
     rule_set = models.ForeignKey(PayrollRuleSet, null=True, blank=True, on_delete=models.PROTECT)
+    # بند ٢٢١: لقطة إعدادات مجموعة القواعد وقت أول احتساب. قراءة
+    # `rule_set.configuration` الحية كانت تجعل دورة قديمة تُحتسب بقواعد
+    # عُدّلت بعدها (سقف تأمينات أو نسبة ضريبة)، فتعطي مبلغًا غير مبلغها
+    # المرحّل. اللقطة تُكتب مرة واحدة ولا تُستبدل بإعادة الاحتساب.
+    rule_configuration_snapshot = models.JSONField("لقطة إعدادات القواعد", default=dict, blank=True)
     journal_entry = models.OneToOneField(
         "accounting.JournalEntry",
         null=True,

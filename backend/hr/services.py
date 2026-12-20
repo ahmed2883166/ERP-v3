@@ -398,6 +398,39 @@ def insurance_config_for(company, employee, on_date=None, stored=None):
     return insurance
 
 
+def _cycle_rule_configuration(cycle):
+    """إعدادات القواعد التي تُحتسب بها الدورة: لقطتها المؤرخة، وإلا الحية.
+
+    الدورة التي حُسبت مرة تُقرأ بلقطتها ولو تغيّرت مجموعة القواعد بعدها،
+    فلا يعيد تعديلُ سقف التأمينات كتابةَ مبلغ دورة قائمة (بند ٢٢١).
+    """
+    snapshot = getattr(cycle, "rule_configuration_snapshot", None)
+    if isinstance(snapshot, dict) and snapshot:
+        return {key: value for key, value in snapshot.items() if key != "_snapshot"}
+    rule_set = cycle.rule_set
+    return rule_set.configuration if rule_set is not None and isinstance(rule_set.configuration, dict) else {}
+
+
+def _snapshot_cycle_rule_configuration(cycle):
+    """تثبيت لقطة إعدادات القواعد على الدورة عند أول احتساب (مرة واحدة)."""
+    snapshot = getattr(cycle, "rule_configuration_snapshot", None)
+    if isinstance(snapshot, dict) and snapshot:
+        return False
+    if cycle.rule_set is None:
+        return False
+    configuration = cycle.rule_set.configuration if isinstance(cycle.rule_set.configuration, dict) else {}
+    cycle.rule_configuration_snapshot = {
+        **configuration,
+        "_snapshot": {
+            "rule_set": cycle.rule_set_id,
+            "effective_from": str(cycle.rule_set.effective_from),
+            "insurance_version": configuration.get("insurance_version"),
+        },
+    }
+    cycle.save(update_fields=("rule_configuration_snapshot", "updated_at"))
+    return True
+
+
 def _insurance_configuration_for(cycle, employee):
     """قواعد التأمينات لموظف في دورة — مصدر واحد لسطور INS-EMP/INS-EMPR
     وللإجماليات في كتلة الشهر الجزئي (كانت تقرأ configuration الخام فتعطي
@@ -408,7 +441,9 @@ def _insurance_configuration_for(cycle, employee):
     rule_set = cycle.rule_set
     if rule_set is None:
         raise ValidationError("دورة المرتبات بلا مجموعة قواعد؛ اختر مجموعة قواعد سارية قبل الاحتساب.")
-    configuration = rule_set.configuration if isinstance(rule_set.configuration, dict) else {}
+    # بند ٢٢١: اللقطة المؤرخة على الدورة أولًا؛ الإعدادات الحية للمجموعة
+    # تُقرأ فقط لدورة لم تُحتسب بعد (بلا لقطة).
+    configuration = _cycle_rule_configuration(cycle)
     return insurance_config_for(cycle.company, employee, on_date=cycle.period_end, stored=configuration)
 
 
@@ -421,7 +456,7 @@ def _rule_configuration_for(cycle, employee):
     rule_set = cycle.rule_set
     if rule_set is None:
         raise ValidationError("دورة المرتبات بلا مجموعة قواعد؛ اختر مجموعة قواعد سارية قبل الاحتساب.")
-    configuration = rule_set.configuration.copy() if isinstance(rule_set.configuration, dict) else {}
+    configuration = _cycle_rule_configuration(cycle).copy()
     configuration["insurance"] = _insurance_configuration_for(cycle, employee)
     if cycle.company.country == "SA":
         configuration["tax"] = None
@@ -831,6 +866,9 @@ def calculate_payroll_cycle(cycle_id, actor=None):
             cycle.rule_set.effective_to and cycle.rule_set.effective_to < cycle.period_end
         ):
             raise ValidationError("مجموعة القواعد لا تغطي كامل فترة المرتبات.")
+        # أول احتساب يثبّت إعدادات القواعد على الدورة؛ إعادة الاحتساب
+        # بعد تعديل المجموعة لا تغيّر مبلغ دورة حُسبت من قبل.
+        _snapshot_cycle_rule_configuration(cycle)
     if (
         PayrollCycle.objects.filter(
             company=cycle.company,

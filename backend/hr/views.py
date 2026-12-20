@@ -1122,8 +1122,17 @@ def _assert_leave_balance(leave):
 
     from hr.services import leave_balance
 
-    if leave.kind in (LeaveRequest.Kind.UNPAID, LeaveRequest.Kind.SICK):
+    if leave.kind == LeaveRequest.Kind.UNPAID:
         return
+    # بند ١٦ (HR-19): المرضية ليها سقف = الاستحقاق السنوي في سياسة الشركة
+    # (`sick_days`)، والاعتماد اللي يتعداه يُرفض برسالة تقول السقف والمعتمد
+    # والمطلوب. المفتاح `enforce_sick_cap` يسمح بشركة استحقاقها مفتوح.
+    if leave.kind == LeaveRequest.Kind.SICK:
+        from hr.services import leave_policy_for
+
+        policy = leave_policy_for(leave.employee.company, on_date=leave.start_date)
+        if policy is None or not getattr(policy, "enforce_sick_cap", True):
+            return
     try:
         requested = Decimal(str(leave.days))
     except (InvalidOperation, TypeError, ValueError):
@@ -1147,6 +1156,14 @@ def _assert_leave_balance(leave):
         portion = _leave_working_days(leave.employee, seg_start, seg_end) * daily
         available = Decimal(entry["remaining"])
         if portion > available:
+            if leave.kind == LeaveRequest.Kind.SICK:
+                cap = Decimal(entry["entitlement"])
+                used = Decimal(entry["used"])
+                raise DRFValidationError(
+                    f"سقف الإجازة المرضية السنوي في {year} هو {cap} يوم، المعتمد {used} يوم، "
+                    f"ونصيب الطلب من السنة {portion.quantize(Decimal('0.01'))} يوم — "
+                    "تعدّى السقف. عدّل عدد الأيام أو ارفض الطلب."
+                )
             raise DRFValidationError(
                 f"رصيد الإجازة المتاح في {year} هو {available} يوم، ونصيب الطلب من السنة "
                 f"{portion.quantize(Decimal('0.01'))} يوم. عدّل عدد الأيام أو ارفض الطلب."

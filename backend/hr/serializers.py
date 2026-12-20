@@ -217,6 +217,16 @@ class EmployeeSerializer(PayrollFieldsHiddenMixin, ValidatedModelSerializer):
     # تحذير أجر التأمين: يظهر في شاشة الموظف حين يقل أجر التأمين عن
     # الأساسي (سياسة «تحذير فقط») مع أثر التأمينات الشهري بالأرقام.
     insurance_wage_warning = serializers.SerializerMethodField()
+    # HR-17: مديونية صافي المرتب السالب على الموظف — تظهر في ملفه.
+    payroll_debt = serializers.SerializerMethodField()
+
+    def get_payroll_debt(self, obj):
+        """بيانات مرتّبات: لا تُعرض لمن لا يملك مشاهدة المرتبات."""
+        from .services import employee_payroll_debt
+
+        if obj is None or obj.pk is None or not self._can_view_payroll(obj):
+            return None
+        return str(employee_payroll_debt(obj))
 
     def get_insurance_wage_warning(self, obj):
         """التحذير يظهر في شهر المراجعة فقط — لا تحذير متكرر طول السنة."""
@@ -255,6 +265,7 @@ class EmployeeSerializer(PayrollFieldsHiddenMixin, ValidatedModelSerializer):
             "is_insured",
             "insurance_wage",
             "insurance_wage_warning",
+            "payroll_debt",
             "is_saudi_national",
             "is_gosi_new_law",
             "employment_status",
@@ -423,6 +434,7 @@ class PayrollComponentSerializer(ValidatedModelSerializer):
             "affects_taxable_base",
             "affects_insurance_base",
             "pay_during_unpaid_leave",
+            "is_recurring",
             "is_active",
             "expense_account",
             "payable_account",
@@ -1348,6 +1360,12 @@ class LeavePolicySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
             "long_service_years",
             "long_service_annual_days",
             "long_service_age",
+            # M-057 (HR-13): حقلا الترحيل كانا في النموذج والخدمة وحدهما،
+            # وغائبين عن الـAPI — فترحيل الإجازة كان مستحيل التفعيل من
+            # الشاشة (الافتراضي صفر = لا ترحيل) ويبقى ميزة ميتة.
+            "carryover_max_days",
+            "carryover_start_year",
+            "cap_applies_to_settlement",
         ]
         read_only_fields = ["company"]
 
@@ -1359,6 +1377,13 @@ class LeavePolicySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
                 raise serializers.ValidationError({field: "أيام الإجازة في السياسة لا يمكن أن تكون سالبة."})
         # M-053: استحقاق التصاعد لا يقل عن الاستحقاق الأساسي — سياسة تُخفّض
         # الاستحقاق بعد عشر سنوات خدمة ليست تصاعدًا بل خطأ إدخال.
+        # HR-13: سقف الترحيل لا يكون سالبًا، وسنة البداية داخل نطاق معقول.
+        carryover = attrs.get("carryover_max_days", getattr(self.instance, "carryover_max_days", None))
+        if carryover is not None and carryover < 0:
+            raise serializers.ValidationError({"carryover_max_days": "سقف الترحيل لا يكون سالبًا."})
+        start_year = attrs.get("carryover_start_year", getattr(self.instance, "carryover_start_year", None))
+        if start_year is not None and not (2000 <= start_year <= 2100):
+            raise serializers.ValidationError({"carryover_start_year": "سنة بدء الترحيل غير منطقية."})
         base = attrs.get("annual_days", getattr(self.instance, "annual_days", None))
         higher = attrs.get("long_service_annual_days", getattr(self.instance, "long_service_annual_days", None))
         if base is not None and higher is not None and higher < base:
@@ -1649,6 +1674,24 @@ class SalaryIncreasePreviewSerializer(SalaryIncreaseDecisionSerializer):
 class EndOfServiceSettlementSerializer(ValidatedModelSerializer):
     employee_name = serializers.CharField(source="employee.full_name_ar", read_only=True)
     employee_code = serializers.CharField(source="employee.code", read_only=True)
+    # HR-14: «المتاح للاستخدام» (بعد سقف الترحيل) بجانب «المدفوع» —
+    # الرقمان قد يختلفان، والفرق مقصود ومعروض لا مخفي.
+    available_leave_days = serializers.SerializerMethodField()
+
+    def get_available_leave_days(self, obj):
+        from .services import eos_settlement_snapshot
+
+        try:
+            snapshot = eos_settlement_snapshot(
+                obj.employee,
+                termination_date=obj.termination_date,
+                reason=obj.reason,
+                unused_leave_days=obj.unused_leave_days,
+            )
+        except Exception:  # لقطة للعرض فقط: فشلها لا يُسقط المستند
+            return None
+        return str(snapshot["available_leave_days"])
+
     # HR-02: تغيير أي مدخل للمبلغ يعيد احتسابه من الخدمة نفسها.
     RECALC_FIELDS = ("employee", "termination_date", "reason", "unused_leave_days")
 
@@ -1668,6 +1711,7 @@ class EndOfServiceSettlementSerializer(ValidatedModelSerializer):
             "salary_snapshot",
             "eos_amount",
             "unused_leave_days",
+            "available_leave_days",
             "unused_leave_amount",
             "loan_deduction",
             "loan_carryover",

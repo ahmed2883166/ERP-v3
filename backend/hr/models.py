@@ -629,6 +629,10 @@ class PayrollComponent(CompanyScopedModel):
     affects_taxable_base = models.BooleanField("يؤثر في الوعاء الضريبي", default=False)
     affects_insurance_base = models.BooleanField("يؤثر في أجر التأمين", default=False)
     pay_during_unpaid_leave = models.BooleanField("يُصرف أثناء الإجازة بدون راتب", default=False)
+    # HR-12ج (قرار ٢٠ ديسمبر ٢٠٢٦): البند اليدوي متغيّر بطبيعته، فلا يدخل
+    # أجر نهاية الخدمة إلا بعلامة صريحة. «أي بند يدوي له قيمة مسندة =
+    # مستمر» تخمين؛ العلامة تجعل الاستمرار قرارًا واعيًا على البند.
+    is_recurring = models.BooleanField("بدل مستمر (يدخل أجر نهاية الخدمة)", default=False)
     is_active = models.BooleanField("نشط", default=True)
     expense_account = models.ForeignKey(
         "accounting.ChartOfAccount",
@@ -1654,6 +1658,15 @@ class LeavePolicy(models.Model):
         null=True,
         blank=True,
         help_text="الترحيل يبدأ من هذه السنة ولا يلفّ لما قبلها. فارغ = لا ترحيل.",
+    )
+    # HR-14: هل سقف الترحيل يمسّ **المستحق عند نهاية الخدمة** كذلك؟
+    # مقفول افتراضيًا: السقف سياسة استخدام (منع تكديس الإجازات) لا إسقاط
+    # لحق مكتسب، والبدل يُدفع عن الاستحقاق الكامل عبر سنوات الخدمة.
+    # يُفعَّل صراحةً فقط حيث يسمح قانون البلد بذلك.
+    cap_applies_to_settlement = models.BooleanField(
+        "سقف الترحيل يمسّ بدل نهاية الخدمة",
+        default=False,
+        help_text="مقفول افتراضيًا: السقف للاستخدام فقط، والبدل يُدفع عن الاستحقاق الكامل.",
     )
     # M-053: تصاعد الاستحقاق السنوي مع الخدمة — قانون العمل ١٢/٢٠٠٣ م٤٧:
     # ٢١ يومًا، وتصبح ٣٠ بعد إتمام ١٠ سنوات خدمة أو بلوغ سن الخمسين.

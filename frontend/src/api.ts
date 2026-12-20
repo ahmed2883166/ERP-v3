@@ -2309,6 +2309,13 @@ export interface LeavePolicy {
   long_service_years?: number | string;
   long_service_annual_days?: number | string;
   long_service_age?: number | string;
+  // HR-13: ترحيل الإجازة السنوية — فراغ السقف = بلا سقف (يُرسَل null،
+  // وليس صفرًا الذي يعني «لا ترحيل»).
+  carryover_max_days?: number | string | null;
+  carryover_start_year?: number | string | null;
+  // HR-14: هل سقف الترحيل يمسّ بدل نهاية الخدمة؟ مقفول افتراضيًا —
+  // تفعيله يقلّل مستحقات الموظف عند نهاية الخدمة.
+  cap_applies_to_settlement?: boolean | null;
 }
 
 export interface EmployeeContract {
@@ -2348,6 +2355,7 @@ export interface PayrollComponent {
   affects_insurance_base?: boolean;
   used_in_bonus_runs?: boolean;
   pay_during_unpaid_leave?: boolean;
+  is_recurring?: boolean;
   is_active?: boolean;
   expense_account?: number | null;
   payable_account?: number | null;

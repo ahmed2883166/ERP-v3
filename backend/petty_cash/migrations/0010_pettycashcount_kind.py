@@ -19,27 +19,30 @@ def unbackfill_kind(apps, schema_editor):
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('accounting', '0025_merge_20261219_0810'),
-        ('core', '0032_company_manual_journal_approval_threshold'),
-        ('petty_cash', '0009_handover_adjustment_journal'),
+        ("accounting", "0025_merge_20261219_0810"),
+        ("core", "0032_company_manual_journal_approval_threshold"),
+        ("petty_cash", "0009_handover_adjustment_journal"),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 
     operations = [
         migrations.RemoveConstraint(
-            model_name='pettycashcount',
-            name='uq_petty_cash_count_fund_date',
+            model_name="pettycashcount",
+            name="uq_petty_cash_count_fund_date",
         ),
         migrations.AddField(
-            model_name='pettycashcount',
-            name='kind',
-            field=models.CharField(choices=[('count', 'جرد'), ('closing', 'إغلاق')], default='count', max_length=10, verbose_name='النوع'),
+            model_name="pettycashcount",
+            name="kind",
+            field=models.CharField(
+                choices=[("count", "جرد"), ("closing", "إغلاق")], default="count", max_length=10, verbose_name="النوع"
+            ),
         ),
         migrations.RunPython(backfill_kind, unbackfill_kind),
         migrations.AddConstraint(
-            model_name='pettycashcount',
-            constraint=models.UniqueConstraint(fields=('fund', 'count_date', 'kind'), name='uq_petty_cash_count_fund_date'),
+            model_name="pettycashcount",
+            constraint=models.UniqueConstraint(
+                fields=("fund", "count_date", "kind"), name="uq_petty_cash_count_fund_date"
+            ),
         ),
     ]

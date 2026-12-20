@@ -34,9 +34,7 @@ class CloseOnCountDayTests(PettyCashTestBase):
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data["status"], "CLOSED")
         self.assertEqual(Decimal(resp.data["current_balance"]), Decimal("0"))
-        kinds = sorted(
-            PettyCashCount.objects.filter(fund_id=fund["id"]).values_list("kind", flat=True)
-        )
+        kinds = sorted(PettyCashCount.objects.filter(fund_id=fund["id"]).values_list("kind", flat=True))
         self.assertEqual(kinds, ["closing", "count"], "سطر جرد + سطر إغلاق، بلا تكرار ولا فقد")
 
     def test_second_count_on_the_same_day_is_still_refused(self):

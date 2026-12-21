@@ -862,14 +862,29 @@ export default function InvoicesPage() {
       {isNew && (
         <div className="doc-hero" aria-label="حالة الفاتورة">
           <div>
-            <span className="invoice-create-caption">رقم الفاتورة</span>
-            <strong className="invoice-create-number">
-              {manualNumber.trim() || nextNumber.data?.next_number || "INV-…"}
-            </strong>
+            {/* قرار ١٨/١٢: خانة رقم الفاتورة في الترويسة وحدها — كان الرقم
+                يظهر مرتين (ترويسة + حقل في «بيانات الفاتورة») بعد الدفعة ٤. */}
+            <label className="invoice-hero-number">
+              <span className="invoice-create-caption">رقم الفاتورة</span>
+              <input
+                type="text"
+                maxLength={32}
+                className="invoice-create-number"
+                placeholder="اتركه فارغًا ليأخذ الرقم التالي عند الترحيل"
+                value={manualNumber}
+                onChange={(e) => setManualNumber(e.target.value)}
+                disabled={!canPost}
+                title={
+                  canPost
+                    ? "رقم تكتبه بنفسك — يُفحص عند الترحيل ويرفض لو مستخدم"
+                    : "كتابة الرقم يدويًا تحتاج صلاحية ترحيل فواتير البيع"
+                }
+              />
+            </label>
             <div className="doc-hero-note">
               {manualNumber.trim()
                 ? "رقم مكتوب يدويًا — يُفحص عند الترحيل ويرفض لو مستخدم"
-                : "الرقم التالي المتوقع — يُثبَّت فعليًا عند الترحيل"}
+                : `الرقم التالي المتوقع: ${nextNumber.data?.next_number ?? "INV-…"} — يُثبَّت فعليًا عند الترحيل`}
             </div>
           </div>
           <div className="doc-hero-actions">
@@ -905,27 +920,6 @@ export default function InvoicesPage() {
               )}
               <Card title="بيانات الفاتورة">
             <div className="form-grid invoice-fields-grid">
-              <label className="field">
-                <span>رقم الفاتورة</span>
-                <input
-                  type="text"
-                  maxLength={32}
-                  placeholder="اتركه فارغًا ليأخذ الرقم التالي عند الترحيل"
-                  value={manualNumber}
-                  onChange={(e) => setManualNumber(e.target.value)}
-                  disabled={!canPost}
-                  title={
-                    canPost
-                      ? "رقم تكتبه بنفسك — يُفحص عند الترحيل ويرفض لو مستخدم"
-                      : "كتابة الرقم يدويًا تحتاج صلاحية ترحيل فواتير البيع"
-                  }
-                />
-                <small className="muted">
-                  {canPost
-                    ? "بصيغة INV-00042، أو اتركه فارغًا ليأخذ الرقم التالي تلقائيًا عند الترحيل."
-                    : "يُرقّم تلقائيًا عند الترحيل."}
-                </small>
-              </label>
               <label className="field invoice-field-date">
                 <span>تاريخ الفاتورة</span>
                 <DateInput value={invoiceDate} onChange={(v) => setInvoiceDate(v)} required />

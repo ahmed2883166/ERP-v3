@@ -38,6 +38,9 @@ vi.mock("../../../api", () => ({
       schedule: vi.fn(),
     },
   },
+  // مطابقة السجل بالأستاذ (دفعة ٤) تُقرأ بـapiGet: بلا تصديرها من الـmock
+  // تفشل الشاشة بـ"No apiGet export is defined on the mock".
+  apiGet: vi.fn(() => Promise.resolve({ rows: [], unmapped: [], matches: true })),
   companyIdOf: () => 1,
   fmtMoney: (value: unknown) => String(value ?? 0),
 }));

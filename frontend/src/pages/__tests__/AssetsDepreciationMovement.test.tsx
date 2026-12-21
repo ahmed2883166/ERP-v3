@@ -8,7 +8,11 @@ vi.mock("../../api", async (importOriginal) => {
   const original = await importOriginal<typeof import("../../api")>();
   return {
     ...original,
-    apiGet: vi.fn(),
+    // مطابقة السجل بالأستاذ (دفعة ٤) صارت تقرأ apiGet؛ mock بلا قيمة
+    // مرجعة يجعل useLoad يقرأ undefined.then فينفجر التست بلا علاقة بالشاشة.
+    apiGet: vi.fn(() =>
+      Promise.resolve({ rows: [], unmapped: [], matches: true }),
+    ),
     apiPost: vi.fn(),
     assetsApi: {
       ...original.assetsApi,

@@ -74,6 +74,26 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+.doc-hero .invoice-hero-number {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+.doc-hero input.invoice-create-number {
+  width: 12ch;
+  padding: 0.1rem 0.4rem;
+  border: 1px solid var(--doc-hero-border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--doc-hero-text);
+  font: inherit;
+  font-size: 1.35rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+.doc-hero input.invoice-create-number:disabled {
+  opacity: 0.65;
+}
 .doc-hero .invoice-create-status {
   background: var(--doc-chip-bg);
   color: var(--doc-chip-text);

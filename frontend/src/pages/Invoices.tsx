@@ -1431,6 +1431,7 @@ export default function InvoicesPage() {
               </label>
             </div>
               </Card>
+            <div className="invoice-footer">
             <div className="invoice-action-bar">
             <ErrorBox message={formError} />
             <div className="form-actions">
@@ -1509,6 +1510,7 @@ export default function InvoicesPage() {
               </div>
             </div>
             </aside>
+            </div>
         </form>
       )}
 

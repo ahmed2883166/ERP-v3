@@ -134,6 +134,17 @@
   background: var(--doc-total-bg);
   color: var(--doc-total-text);
 }
+/* شريط الحفظ وكارت الإجمالي على سطر واحد ملزوق تحت البنود: الشريط يمين
+   والكارت شمال، فلا فراغ رأسي ولا كارت وحيد في الركن. */
+.invoice-footer {
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 0.75rem 1rem;
+  margin-top: -0.6rem;
+}
+.invoice-footer .invoice-totals { margin-inline-start: auto; }
 /* شريط إجراءات منفصل عن الأرقام: الحفظ قرار، لا جزء من كارت الحساب. */
 .invoice-action-bar {
   display: flex;

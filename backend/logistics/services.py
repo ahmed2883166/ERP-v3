@@ -1019,6 +1019,8 @@ def create_invoice_from_waybills(
             name=item.name,
             kind=item.kind,
             amount=amount,
+            calc_type=item.calc_type,
+            value=item.value,
             account=item.account,
             tax_rate=item.tax_rate,
         )

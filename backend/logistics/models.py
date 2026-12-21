@@ -1595,6 +1595,15 @@ class TransportInvoiceAdjustment(models.Model):
     name = models.CharField("الاسم", max_length=128)
     kind = models.CharField("النوع", max_length=12, choices=TransportInvoiceAdjustmentItem.Kind.choices)
     amount = models.DecimalField("المبلغ", **MONEY)
+    # لقطة تعريف البند وقت التطبيق — نفس مبدأ بند البيع: الورقة تعرض النسبة
+    # التي حُسب بها المبلغ فعلًا، لا نسبة التعريف بعد تغييرها.
+    calc_type = models.CharField(
+        "طريقة الحساب",
+        max_length=12,
+        choices=TransportInvoiceAdjustmentItem.CalcType.choices,
+        default=TransportInvoiceAdjustmentItem.CalcType.FIXED,
+    )
+    value = models.DecimalField("قيمة التعريف وقت التطبيق", max_digits=14, decimal_places=4, default=Decimal("0"))
     account = models.ForeignKey(
         "accounting.ChartOfAccount", on_delete=models.PROTECT, related_name="applied_transport_adjustments"
     )

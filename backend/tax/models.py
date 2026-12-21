@@ -302,6 +302,7 @@ class VatReturnPayment(models.Model):
         verbose_name="الإقرار",
         related_name="payments",
     )
+    # موجب = سداد نقدي، سالب = استرداد رصيد دائن من نفس الإقرار.
     amount = models.DecimalField("المبلغ", max_digits=15, decimal_places=2)
     payment_date = models.DateField("تاريخ السداد الفعلي")
     # فارغ في صف المقاصة: إقفال مقابل رصيد دائن بلا حركة خزينة، لكنه
@@ -355,12 +356,11 @@ class VatReturnPayment(models.Model):
         verbose_name = "دفعة إقرار قيمة مضافة"
         verbose_name_plural = "دفعات إقرارات القيمة المضافة"
         ordering = ["payment_date", "pk"]
-        constraints = [
-            models.CheckConstraint(
-                condition=models.Q(amount__gt=0),
-                name="ck_vat_payment_amount_positive",
-            ),
-        ]
+        # لا قيد «المبلغ موجب»: صف الدفعة صار يحمل **الحركة النقدية الموقعة**
+        # على الإقرار — موجب سداد، سالب استرداد رصيد دائن. الاسترداد كان
+        # يُرحّل قيدًا في الخزينة بلا صف في السجل، فيبقى الدين موثّقًا في
+        # تعليق كود لا في البيانات. القيد يُسقط بهجرة 0012.
+        constraints = []
 
     def __str__(self):
         return f"دفعة {self.amount} — إقرار {self.vat_return.period_key}"

@@ -1964,13 +1964,26 @@ class TransportInvoiceAdjustmentSerializer(CompanyScopedRelatedFieldsMixin, seri
             "kind",
             "kind_display",
             "amount",
+            "calc_type",
+            "value",
             "account",
             "account_name",
             "tax_rate",
             "created_at",
             "updated_at",
         ]
-        read_only_fields = ["invoice", "item", "name", "kind", "account", "tax_rate", "created_at", "updated_at"]
+        read_only_fields = [
+            "invoice",
+            "item",
+            "name",
+            "kind",
+            "calc_type",
+            "value",
+            "account",
+            "tax_rate",
+            "created_at",
+            "updated_at",
+        ]
 
 
 class TripExpenseSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):

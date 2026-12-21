@@ -19,6 +19,7 @@ from .views import (
     InventoryTurnoverView,
     InventoryBookValueReconciliationView,
     PartnerStatementView,
+    PeriodComparisonView,
     PayrollTaxView,
     PurchaseByProductView,
     PurchaseBySupplierView,
@@ -36,6 +37,7 @@ from .views import (
     StockReportView,
     TopSuppliersView,
     TrialBalanceComparisonView,
+    WorkingCapitalView,
 )
 
 urlpatterns = [
@@ -84,6 +86,12 @@ urlpatterns = [
     ),
     path("subcontractor-payables/", SubcontractorPayablesView.as_view(), name="subcontractor-payables"),
     path("ratios/", RatiosView.as_view(), name="financial-ratios"),
+    path("working-capital/", WorkingCapitalView.as_view(), name="working-capital"),
+    path(
+        "period-comparison/",
+        PeriodComparisonView.as_view(),
+        name="period-comparison",
+    ),
     # التقارير الضريبية حسب البلد — من النواة (تقرأ النتائج المخزنة فقط).
     path("payroll-tax/", PayrollTaxView.as_view(), name="payroll-tax"),
     path("social-insurance/", SocialInsuranceView.as_view(), name="social-insurance"),

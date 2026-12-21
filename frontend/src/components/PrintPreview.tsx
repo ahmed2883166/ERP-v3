@@ -64,7 +64,9 @@ export type PrintDocType =
   | "stock_ledger"
   | "dead_stock"
   | "inventory_turnover"
-  | "cartrade_profitability";
+  | "cartrade_profitability"
+  | "working_capital"
+  | "period_comparison";
 
 export const PRINT_DOC_TYPE_LABELS: Record<PrintDocType, string> = {
   sales_invoice: "فاتورة بيع",
@@ -99,6 +101,8 @@ export const PRINT_DOC_TYPE_LABELS: Record<PrintDocType, string> = {
   dead_stock: "المخزون الراكد",
   inventory_turnover: "دوران المخزون",
   cartrade_profitability: "ربحية العربيات",
+  working_capital: "رأس المال العامل",
+  period_comparison: "مقارنة فترة بفترة",
   income_statement: "قائمة الدخل",
   balance_sheet: "الميزانية العمومية",
   equity_statement: "قائمة التغيرات في حقوق الملكية",

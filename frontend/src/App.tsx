@@ -87,6 +87,13 @@ const TopSuppliersPage = lazy(() =>
   import("./pages/reports").then((m) => ({ default: m.TopSuppliersPage })),
 );
 const StockLedgerPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.StockLedgerPage })));
+const WorkingCapitalPage = lazy(() =>
+  import("./pages/reports").then((m) => ({ default: m.WorkingCapitalPage })),
+);
+const PeriodComparisonPage = lazy(() =>
+  import("./pages/reports").then((m) => ({ default: m.PeriodComparisonPage })),
+);
+
 const DeadStockPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.DeadStockPage })));
 const InventoryTurnoverPage = lazy(() =>
   import("./pages/reports").then((m) => ({ default: m.InventoryTurnoverPage })),
@@ -1129,6 +1136,8 @@ export default function App() {
                   <Route path="/reports/cash-flow-indirect" element={<CashFlowIndirectPage />} />
                   <Route path="/reports/equity-statement" element={<EquityStatementPage />} />
                   <Route path="/reports/ratios" element={<RatiosPage />} />
+                  <Route path="/reports/working-capital" element={<WorkingCapitalPage />} />
+                  <Route path="/reports/period-comparison" element={<PeriodComparisonPage />} />
                   <Route path="/reports/payroll-tax" element={<PayrollTaxPage />} />
                   <Route path="/reports/social-insurance" element={<SocialInsurancePage />} />
                   <Route path="/reports/sales-tax" element={<SalesTaxPage />} />

@@ -95,6 +95,18 @@ MODULE_META = {
             "icon": "chart",
         },
         {"key": "ratios", "label_ar": "النسب المالية", "path": "/reports/ratios", "icon": "gauge"},
+        {
+            "key": "working-capital",
+            "label_ar": "رأس المال العامل",
+            "path": "/reports/working-capital",
+            "icon": "wallet",
+        },
+        {
+            "key": "period-comparison",
+            "label_ar": "مقارنة فترة بفترة",
+            "path": "/reports/period-comparison",
+            "icon": "chart",
+        },
         # التقارير الضريبية حسب البلد.
         {"key": "payroll-tax", "label_ar": "ضريبة كسب العمل", "path": "/reports/payroll-tax", "icon": "receipt"},
         {

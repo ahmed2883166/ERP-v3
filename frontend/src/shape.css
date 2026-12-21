@@ -175,7 +175,17 @@
   white-space: nowrap;
 }
 .invoice-lines-table td, .invoice-lines-table th { white-space: nowrap; }
-.invoice-lines-table .invoice-product-cell { white-space: normal; min-width: 230px; }
+/* أعمدة السطر: «الصنف» يأخذ ما تبقّى بعد أعمدة معلومة العرض، فلا ينضغط
+   الاسم حتى يُقطع حرفًا حرفًا (كان ٨ أعمدة تتقاسم عرض البطاقة الضيّقة). */
+.invoice-lines-table col.erp-table-col--stock { width: 7.5rem; }
+.invoice-lines-table col.erp-table-col--unit { width: 6rem; }
+.invoice-lines-table .invoice-product-cell { white-space: normal; min-width: 0; }
+.invoice-lines-table .invoice-product-control select { text-overflow: ellipsis; }
+.invoice-lines-table .invoice-product-meta {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .invoice-stock-pill {
   display: inline-flex;
   align-items: center;

@@ -4322,7 +4322,7 @@ def post_sales_return(
             if line.invoice_line_id:
                 continue
             candidates = invoice_lines_by_product.get(line.product_id, [])
-            if len(candidates) == 1:
+            if len(candidates) == 1 and not line.product.is_service:
                 line.invoice_line = candidates[0]
                 line.save(update_fields=["invoice_line"])
     # كمية المباع لكل (فاتورة، منتج) في نطاق هذا المرتجع: فاتورة الرأس

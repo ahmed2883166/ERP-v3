@@ -13,6 +13,7 @@ from accounting.closing import close_fiscal_year
 from accounting.models import JournalEntry
 from accounting.services import post_journal
 from accounting.tests import make_company
+from core.models import FiscalYear
 from core.services import create_fiscal_year
 from partners.services import create_customer_with_opening, create_supplier_with_opening
 
@@ -80,10 +81,26 @@ class OpeningBalanceDateTests(TestCase):
                 opening_date=datetime.date(2025, 3, 15),
             )
 
-    def test_default_remains_today_when_no_date_given(self):
+    def test_default_is_fiscal_year_start_when_no_date_given(self):
+        """سيارات ٦: رصيد افتتاحي بلا تاريخ يُرحَّل بأول السنة المالية الجارية.
+
+        كان الافتراضي تاريخ اليوم، فرصيد «منذ بداية السنة» يظهر في الدفاتر
+        بتاريخ فتح الملف ويحمّل الحركة والتقارير على شهر خاطئ. تغيّر الافتراضي
+        بعد كتابة هذا التست، والعمر في تقارير الأعمار لا يتأثر (L-034: تاريخ
+        افتراضي كهذا لا يُستخدم أساسًا للعمر)."""
         customer = create_customer_with_opening(company=self.company, name="عميل جديد", opening_balance=Decimal("700"))
         entry = JournalEntry.objects.get(source_type="customer_opening", source_id=str(customer.pk))
-        self.assertEqual(entry.entry_date, datetime.date.today())
+        fiscal_year = (
+            FiscalYear.objects.filter(
+                company=self.company,
+                start_date__lte=datetime.date.today(),
+                end_date__gte=datetime.date.today(),
+            )
+            .order_by("-start_date")
+            .first()
+        )
+        self.assertIsNotNone(fiscal_year)
+        self.assertEqual(entry.entry_date, fiscal_year.start_date)
 
 
 class ClosingRetainedLineTests(TestCase):

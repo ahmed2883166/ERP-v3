@@ -181,7 +181,9 @@ class ForeignAccountUnpricedBaseTests(TestCase):
                 "amount": "1000",
                 "transaction_date": str(datetime.date(2026, 1, 20)),
                 "description": "قبض بالأساسي",
-                "counterpart_account": get_account(self.company, "1100").pk,
+                # 6000 لا 1100: الأخير حساب رقابي لدفتر العملاء وله حارسه
+                # الخاص، وكان يسبق حارس العملة فيخفي ما يقيسه التست.
+                "counterpart_account": get_account(self.company, "6000").pk,
             },
             format="json",
         )
@@ -209,7 +211,8 @@ class ForeignAccountUnpricedBaseTests(TestCase):
                 "amount": "1000",
                 "transaction_date": str(datetime.date(2026, 1, 20)),
                 "description": "قبض",
-                "counterpart_account": get_account(self.company, "1100").pk,
+                # 6000 حساب غير رقابي — 1100 مرفوض كطرف حركة خزينة يدوية.
+                "counterpart_account": get_account(self.company, "6000").pk,
             },
             format="json",
         )

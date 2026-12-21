@@ -117,12 +117,13 @@ class SalesInvoiceChargesPrintTests(TestCase):
 
         self.assertEqual(
             [
-                (c["name"], c["kind"], c["kind_label"], c["amount"], c["tax_rate"], c["tax_amount"])
+                (c["name"], c["kind"], c["kind_label"], c["percent"], c["amount"], c["tax_rate"], c["tax_amount"])
                 for c in doc["charges"]
             ],
             [
-                ("نقل إضافي", "ADDITION", "إضافة", "500.00", "14", "70.00"),
-                ("خصم عميل", "DEDUCTION", "خصم", "-200.00", "14", "-28.00"),
+                # إضافة مقطوعة: بلا نسبة. خصم نسبي 2%: النسبة تُطبع كما حُسبت.
+                ("نقل إضافي", "ADDITION", "إضافة", "", "500.00", "14", "70.00"),
+                ("خصم عميل", "DEDUCTION", "خصم", "2", "-200.00", "14", "-28.00"),
             ],
         )
         totals = self._totals(doc)
@@ -141,6 +142,17 @@ class SalesInvoiceChargesPrintTests(TestCase):
         self.assertEqual(
             totals["الإجمالي الفرعي للأصناف"] + totals["صافي الإضافات والخصومات"], Decimal(invoice["subtotal"])
         )
+
+    def test_percent_is_snapshotted_and_survives_definition_change(self):
+        """تغيير تعريف البند بعد التطبيق لا يغيّر ورقة فاتورة قديمة."""
+        invoice = self._create()
+        self.ded_item.value = Decimal("5")
+        self.ded_item.name = "خصم متغيّر"
+        self.ded_item.save()
+
+        doc = self._print(invoice["id"])
+        deduction = next(c for c in doc["charges"] if c["kind"] == "DEDUCTION")
+        self.assertEqual((deduction["name"], deduction["percent"], deduction["amount"]), ("خصم عميل", "2", "-200.00"))
 
     def test_invoice_without_charges_has_no_charge_section(self):
         invoice = self._create(adjustments=[])

@@ -144,6 +144,8 @@ export interface PrintCharge {
   name: string;
   kind: string;
   kind_label: string;
+  /** نسبة التعريف وقت التطبيق («2») لبند نسبي، وفارغة لبند مقطوع. */
+  percent?: string;
   /** المبلغ موقّعًا: موجب للإضافة، سالب للخصم — مجموع السطور = الإجمالي. */
   amount: string;
   tax_rate: string;
@@ -283,6 +285,7 @@ export function PrintPreview({
   // بنود الإضافة/الخصم: تظهر قسمًا مستقلًا بعد جدول الأصناف وقبل الإجماليات.
   const sheetCharges = document?.charges ?? [];
   const showChargeTax = sheetCharges.some((c) => c.tax_amount !== "0.00" || (c.tax_rate !== "" && c.tax_rate !== "0"));
+  const showChargePercent = sheetCharges.some((c) => Boolean(c.percent));
 
   useEffect(() => {
     if (!companyId) return;
@@ -472,6 +475,7 @@ export function PrintPreview({
                   <tr>
                     <th>البند</th>
                     <th>النوع</th>
+                    {showChargePercent && <th>النسبة</th>}
                     <th>المبلغ</th>
                     {showChargeTax && <th>الضريبة</th>}
                   </tr>
@@ -481,11 +485,17 @@ export function PrintPreview({
                     <tr key={index}>
                       <td>{charge.name}</td>
                       <td>{charge.kind_label}</td>
-                      <td>{charge.amount}</td>
+                      {showChargePercent && <td>{charge.percent ? `${charge.percent}%` : "—"}</td>}
+                      <td>
+                        {/* المبلغ موقّع؛ عزل الرقم LTR يمنع انتقال «-» إلى آخر الرقم في سطر عربي. */}
+                        <bdi dir="ltr">{charge.amount}</bdi>
+                      </td>
                       {showChargeTax && (
                         <td>
-                          {charge.tax_amount}
-                          {charge.tax_rate !== "0" && charge.tax_rate !== "" ? ` (${charge.tax_rate}%)` : ""}
+                          <bdi dir="ltr">
+                            {charge.tax_amount}
+                            {charge.tax_rate !== "0" && charge.tax_rate !== "" ? ` (${charge.tax_rate}%)` : ""}
+                          </bdi>
                         </td>
                       )}
                     </tr>

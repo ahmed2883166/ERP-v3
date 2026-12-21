@@ -94,8 +94,24 @@ describe("ورقة المستند في معاينة الطباعة", () => {
       ...sheet,
       doc_type: "sales_invoice",
       charges: [
-        { name: "نقل إضافي", kind: "ADDITION", kind_label: "إضافة", amount: "500.00", tax_rate: "14", tax_amount: "70.00" },
-        { name: "خصم عميل", kind: "DEDUCTION", kind_label: "خصم", amount: "-200.00", tax_rate: "14", tax_amount: "-28.00" },
+        {
+          name: "نقل إضافي",
+          kind: "ADDITION",
+          kind_label: "إضافة",
+          percent: "",
+          amount: "500.00",
+          tax_rate: "14",
+          tax_amount: "70.00",
+        },
+        {
+          name: "خصم عميل",
+          kind: "DEDUCTION",
+          kind_label: "خصم",
+          percent: "2",
+          amount: "-200.00",
+          tax_rate: "14",
+          tax_amount: "-28.00",
+        },
       ],
       totals: [
         { label: "الإجمالي الفرعي للأصناف", value: "10,000.00" },
@@ -119,6 +135,9 @@ describe("ورقة المستند في معاينة الطباعة", () => {
     expect(text).toContain("خصم عميل");
     expect(text).toContain("-200.00");
     expect(text).toContain("-28.00 (14%)");
+    // عمود النسبة يظهر لأن أحد البنود نسبي، وبند مقطوع يُطبع بشرطة.
+    expect(text).toContain("النسبة");
+    expect(text).toContain("2%");
     // القسم بين جدول الأصناف والإجماليات.
     const charges = container.querySelector(".print-charges") as Element;
     const body = container.querySelector(".print-body") as Element;

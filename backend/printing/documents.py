@@ -263,14 +263,17 @@ def _applied_charges(invoice):
 def _charge_row(adj) -> dict:
     """سطر بند إضافة/خصم على الورقة بعملة الفاتورة.
 
-    اللقطة تحفظ الاسم والنوع والمبلغ ونسبة الضريبة، ولا تحفظ نسبة
-    التعريف وقت التطبيق؛ فالورقة تطبع المبلغ الناتج ونسبة ضريبته، ولا
-    تعيد حساب نسبة من تعريف قد تغيّر بعد الفاتورة.
+    اللقطة تحفظ الاسم والنوع والمبلغ ونسبة الضريبة وطريقة الحساب وقيمة
+    التعريف وقت التطبيق؛ فالورقة تطبع «2%» التي حُسب بها المبلغ فعلًا، لا
+    نسبة تعريف قد تغيّر بعد الفاتورة.
     """
     return {
         "name": _text(adj.name),
         "kind": adj.kind,
         "kind_label": CHARGE_KIND_LABELS.get(adj.kind, adj.kind),
+        # النسبة تُعرض لبند نسبي فقط؛ البند المقطوع قيمته بالعملة الأساسية
+        # وقت التعريف فلا تُطبع كنسبة.
+        "percent": fmt_percent(adj.value) if adj.calc_type == "PERCENT" else "",
         "amount": fmt_money(adj.signed_amount),
         "tax_rate": fmt_percent(adj.tax_rate),
         "tax_amount": fmt_money(adj.signed_tax),

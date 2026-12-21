@@ -3156,6 +3156,16 @@ class SalesInvoiceAdjustment(models.Model):
     name = models.CharField("الاسم", max_length=128)
     kind = models.CharField("النوع", max_length=12, choices=SalesInvoiceAdjustmentItem.Kind.choices)
     amount = models.DecimalField("المبلغ", **MONEY)
+    # لقطة تعريف البند وقت التطبيق: النسبة أو المبلغ المقطوع. `amount`
+    # ناتج الحساب، وهذان يبقيان للعرض على الورقة مهما تغيّر التعريف بعدها
+    # (تغيير «2%» إلى «5%» لا يغيّر ورقة فاتورة قديمة).
+    calc_type = models.CharField(
+        "طريقة الحساب",
+        max_length=12,
+        choices=SalesInvoiceAdjustmentItem.CalcType.choices,
+        default=SalesInvoiceAdjustmentItem.CalcType.FIXED,
+    )
+    value = models.DecimalField("قيمة التعريف وقت التطبيق", max_digits=14, decimal_places=4, default=Decimal("0"))
     account = models.ForeignKey(
         "accounting.ChartOfAccount", on_delete=models.PROTECT, related_name="applied_sales_adjustments"
     )

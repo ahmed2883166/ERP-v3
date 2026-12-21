@@ -364,9 +364,7 @@ class SubcontractorCertificate(NumberedDocumentMixin, models.Model):
     amount = models.DecimalField("قيمة الأعمال المعتمَدة", **MONEY)
     # ضريبة القيمة المضافة والخصم من المنبع على شهادة مقاول الباطن.
     # صفر افتراضيًا = السلوك القديم بالحرف (شهادات قائمة بلا ضريبة ولا خصم).
-    tax_rate = models.DecimalField(
-        "نسبة ضريبة القيمة المضافة %", max_digits=7, decimal_places=4, default=Decimal("0")
-    )
+    tax_rate = models.DecimalField("نسبة ضريبة القيمة المضافة %", max_digits=7, decimal_places=4, default=Decimal("0"))
     withholding_rate = models.DecimalField(
         "نسبة الخصم من المنبع %", max_digits=7, decimal_places=4, default=Decimal("0")
     )

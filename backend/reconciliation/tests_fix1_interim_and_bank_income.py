@@ -77,9 +77,7 @@ class InterimAfterBounceTests(TestCase):
             month=self.today.month,
             statement_balance=Decimal("100500"),
         )
-        line = add_statement_line(
-            recon=recon, line_date=self.today, description="فائدة بنكية", amount=Decimal("500")
-        )
+        line = add_statement_line(recon=recon, line_date=self.today, description="فائدة بنكية", amount=Decimal("500"))
         client = APIClient()
         client.force_authenticate(user=self.user)
         res = client.post(

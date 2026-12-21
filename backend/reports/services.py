@@ -2214,9 +2214,7 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
 
     # بند ١٨٢: مستند تكاليف عُكس لاحقًا كان يسقط من كل التواريخ، فيغيب
     # مورّده من التقرير التاريخي. القاعدة التاريخية في landed_docs_as_of.
-    partner_ids |= {
-        doc.supplier_id for doc in landed_docs_as_of(company, branch=branch, as_of_date=as_of_date)
-    }
+    partner_ids |= {doc.supplier_id for doc in landed_docs_as_of(company, branch=branch, as_of_date=as_of_date)}
     if branch is None:
         partner_ids |= set(
             Supplier.objects.filter(company=company).exclude(opening_balance=0).values_list("pk", flat=True)
@@ -5090,9 +5088,7 @@ def financial_ratios(company, date_from, date_to, compare_year, branch=None):
                 # الوحدة صريحة لكل مفتاح — الواجهة تعرض على أساسها.
                 "unit": RATIO_UNITS[key][0],
                 "unit_ar": RATIO_UNITS[key][1],
-                "value": (
-                    _money(value) if RATIO_UNITS[key][0] == "money" and value is not None else _ratio_str(value)
-                ),
+                "value": (_money(value) if RATIO_UNITS[key][0] == "money" and value is not None else _ratio_str(value)),
                 # سبب الفراغ: لا تُعرض نسبة على أساس أو مقام غير موجب.
                 "note_ar": (
                     None

@@ -80,9 +80,7 @@ def _post_dated_interim_entry_ids(company, treasury_account):
 
     cheque_ids = [
         str(pk)
-        for pk in Cheque.objects.filter(company=company, treasury_account=treasury_account).values_list(
-            "pk", flat=True
-        )
+        for pk in Cheque.objects.filter(company=company, treasury_account=treasury_account).values_list("pk", flat=True)
     ]
     ids = set()
     if cheque_ids:
@@ -203,9 +201,7 @@ def _fx_docs(treasury_account, date_from=None, date_to=None, *, as_of=None):
         docs = [
             doc
             for doc in docs
-            if not (
-                doc.treasury_transaction_id and doc.treasury_transaction.journal_entry_id in interim_ids
-            )
+            if not (doc.treasury_transaction_id and doc.treasury_transaction.journal_entry_id in interim_ids)
         ]
     if as_of is not None and docs:
         flips = journal_reversal_flips(
@@ -1277,9 +1273,7 @@ def _match_line_to_entry(*, recon, line, entry, entry_date, user, amount=None):
 
 def _line_allocated_total(line):
     """إجمالي ما طوبق على البند من توزيعات (بلا علم المطابقة الكامل)."""
-    return StatementMatchAllocation.objects.filter(statement_line=line).aggregate(total=Sum("amount"))[
-        "total"
-    ] or ZERO
+    return StatementMatchAllocation.objects.filter(statement_line=line).aggregate(total=Sum("amount"))["total"] or ZERO
 
 
 def _require_draft(recon):

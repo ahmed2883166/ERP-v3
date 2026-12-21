@@ -11,7 +11,6 @@ from decimal import Decimal
 from django.test import TestCase
 
 from accounting.models import JournalEntry
-from accounting.services import get_account
 from core.services import create_fiscal_year
 from partners.services import create_customer_with_opening
 from purchasing.tests import make_company
@@ -80,9 +79,7 @@ class SingleUserSalesCycleTests(TestCase):
         # ضريبة ولا تكلفة) كان هيعدّي على فحص الإجمالي.
         per_account = {}
         for line in entry.lines.select_related("account"):
-            per_account[line.account.code] = per_account.get(line.account.code, D("0")) + (
-                line.debit - line.credit
-            )
+            per_account[line.account.code] = per_account.get(line.account.code, D("0")) + (line.debit - line.credit)
         self.assertEqual(per_account.get("1100"), D("228.00"))  # ذمة العميل
         self.assertEqual(per_account.get("2100"), D("-28.00"))  # ضريبة المبيعات (دائن)
         self.assertEqual(per_account.get("5000"), D("100.00"))  # تكلفة المبيعات

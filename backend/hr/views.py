@@ -2514,7 +2514,9 @@ class PayrollCycleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
     def reverse_posting(self, request, pk=None):
         self._assert_company_wide_cycle("عكس ترحيل")
         cycle = self.get_object()
-        result = reverse_payroll_posting(cycle.pk, actor=request.user, entry_date=request.data.get("entry_date") or None)
+        result = reverse_payroll_posting(
+            cycle.pk, actor=request.user, entry_date=request.data.get("entry_date") or None
+        )
         return Response(result)
 
     # ————— قسائم الرواتب وملف التحويل البنكي —————
@@ -3519,7 +3521,12 @@ class EndOfServiceSettlementViewSet(
     def reverse(self, request, pk=None):
         return Response(
             self.get_serializer(
-                reverse_eos_settlement(self.get_object().pk, actor=request.user, branch=branch_from_request(request), entry_date=request.data.get("entry_date") or None)
+                reverse_eos_settlement(
+                    self.get_object().pk,
+                    actor=request.user,
+                    branch=branch_from_request(request),
+                    entry_date=request.data.get("entry_date") or None,
+                )
             ).data
         )
 
@@ -3718,7 +3725,12 @@ class BusinessTripViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, CompanyScope
     def reverse(self, request, pk=None):
         return Response(
             self.get_serializer(
-                reverse_business_trip(self.get_object().pk, actor=request.user, branch=branch_from_request(request), entry_date=request.data.get("entry_date") or None)
+                reverse_business_trip(
+                    self.get_object().pk,
+                    actor=request.user,
+                    branch=branch_from_request(request),
+                    entry_date=request.data.get("entry_date") or None,
+                )
             ).data
         )
 

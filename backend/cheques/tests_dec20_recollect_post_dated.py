@@ -135,9 +135,7 @@ class RecollectPostDatedChequeTests(TestCase):
         entry = JournalEntry.objects.get(pk=cheque.post_dated_receipt_entry_id)
         self.assertEqual(entry.status, JournalEntry.Status.POSTED)
         # والشيك يظهر في تقارير الشيك المؤجل.
-        self.assertTrue(
-            Cheque.objects.filter(pk=cheque.pk, post_dated_receipt_entry__isnull=False).exists()
-        )
+        self.assertTrue(Cheque.objects.filter(pk=cheque.pk, post_dated_receipt_entry__isnull=False).exists())
         # ومفيش إيصال عميل عادي اتكوّن بدل المسار المؤجل.
         self.assertIsNone(cheque.clearance_receipt_id)
 

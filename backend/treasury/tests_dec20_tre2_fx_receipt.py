@@ -62,6 +62,7 @@ class FxReceiptAfterRevaluationTests(TestCase):
         message = str(ctx.exception)
         self.assertIn("بنك دولار TRE-2", message)
         self.assertIn("USD", message)
+
     def test_receipt_without_currency_tracked_counterpart_has_no_difference(self):
         # الطرف المقابل في حركة الخزينة حساب دليل بلا ربط شريك، فالقيمة
         # الدفترية له غير معروفة: القبض يُرحّل بالمبلغ الأساسي بلا فرق.

@@ -100,9 +100,7 @@ class ContractRateRetentionTests(TestCase):
             retention_rate=D("5"),
             tax_rate=D("0"),
         )
-        BillingLine.objects.create(
-            billing=billing, boq_item=self.boq, executed_quantity=D("100"), unit_price=D("1000")
-        )
+        BillingLine.objects.create(billing=billing, boq_item=self.boq, executed_quantity=D("100"), unit_price=D("1000"))
         approved = approve_billing(billing.pk, company=self.company, actor=self.approver)
         approved.refresh_from_db()
         self.assertEqual(approved.amount, D("100000.00"))

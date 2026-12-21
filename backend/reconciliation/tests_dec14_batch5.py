@@ -172,6 +172,8 @@ class ForeignOpeningBalanceTests(TestCase):
             currency=self.usd,
             account=get_account(self.company, "1010"),
             opening_balance=Decimal("4050"),
+            opening_amount_fc=Decimal("150"),
+            opening_rate=Decimal("27"),
         )
         post_treasury_opening(self.bank, user=self.user, entry_date=datetime.date(2026, 1, 1))
 

@@ -4,15 +4,29 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('assets', '0020_asset_distinguisher_assetcategory_parent_and_more'),
+        ("assets", "0020_asset_distinguisher_assetcategory_parent_and_more"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='assetinsuranceclaim',
-            name='status_before_collection',
-            field=models.CharField(blank=True, choices=[('SUBMITTED', 'مطالبة مقدمة'), ('APPROVED', 'معتمدة (مستحقة)'), ('PARTIALLY_COLLECTED', 'محصلة جزئيًا'), ('COLLECTED', 'محصلة بالكامل'), ('REJECTED', 'مرفوضة'), ('DISPUTED', 'منازع فيها'), ('SETTLED_PARTIAL', 'تسوية جزئية'), ('SETTLED_FULL', 'تسوية كاملة')], default='', max_length=24, verbose_name='الحالة قبل التحصيل'),
+            model_name="assetinsuranceclaim",
+            name="status_before_collection",
+            field=models.CharField(
+                blank=True,
+                choices=[
+                    ("SUBMITTED", "مطالبة مقدمة"),
+                    ("APPROVED", "معتمدة (مستحقة)"),
+                    ("PARTIALLY_COLLECTED", "محصلة جزئيًا"),
+                    ("COLLECTED", "محصلة بالكامل"),
+                    ("REJECTED", "مرفوضة"),
+                    ("DISPUTED", "منازع فيها"),
+                    ("SETTLED_PARTIAL", "تسوية جزئية"),
+                    ("SETTLED_FULL", "تسوية كاملة"),
+                ],
+                default="",
+                max_length=24,
+                verbose_name="الحالة قبل التحصيل",
+            ),
         ),
     ]

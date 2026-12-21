@@ -748,9 +748,7 @@ def reverse_subcontractor_certificate(
         certificate=certificate, status=SubcontractorPayment.Status.POSTED
     ).exists()
     if posted_payments:
-        raise ValueError(
-            f"على الشهادة {document_label(certificate)} دفعات مرحّلة — اعكس الدفعات أولًا ثم اعكس الشهادة."
-        )
+        raise ValueError(f"على الشهادة {document_label(certificate)} دفعات مرحّلة — اعكس الدفعات أولًا ثم اعكس الشهادة.")
     # المحجوز مجمَّع على العقد: عكس الشهادة يزيل محجوزها، فلا يجوز أن يصبح
     # المتاح سالبًا (محجوز صُرف بالفعل على حساب شهادة أخرى أو هذه).
     remaining = _money(subcontractor_retention_held(certificate.contract) - (certificate.retention_amount or 0))
@@ -1701,9 +1699,9 @@ def approve_billing(billing_id, *, company, actor=None, branch_scope=None) -> Pr
     # قيمة عقود المشروع (غير الملغاة) ومجموع منفَّذ مستخلصات المشروع كلها —
     # بلا عقد لا يوجد سقف آخر، ومشروع بلا أي عقد يبقى بلا سقف (لا رقم نقيّسه به).
     if contract is None:
-        ceiling = Contract.objects.filter(project=billing.project).exclude(
-            status=Contract.Status.CANCELLED
-        ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
+        ceiling = Contract.objects.filter(project=billing.project).exclude(status=Contract.Status.CANCELLED).aggregate(
+            total=Sum("amount")
+        )["total"] or Decimal("0")
         if ceiling > 0:
             project_executed = ProgressBilling.objects.filter(
                 project=billing.project,

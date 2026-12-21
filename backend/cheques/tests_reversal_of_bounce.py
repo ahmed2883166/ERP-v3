@@ -15,7 +15,7 @@ from accounting.services import reverse_journal
 from purchasing.models import SupplierPayment
 from purchasing.services import supplier_outstanding
 from retail.models import CustomerReceipt
-from retail.services import customer_outstanding, sales_invoice_payment_map
+from retail.services import customer_outstanding
 from treasury.models import TreasuryAccount
 
 from django.db import connection

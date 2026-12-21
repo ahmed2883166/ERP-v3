@@ -44,8 +44,7 @@ class RestoreSessionInvalidationTests(TransactionTestCase):
 
         with connection.cursor() as cursor:
             cursor.execute(
-                "SELECT to_regclass('authtoken_token') IS NOT NULL, "
-                "to_regclass('core_mfachallenge') IS NOT NULL"
+                "SELECT to_regclass('authtoken_token') IS NOT NULL, to_regclass('core_mfachallenge') IS NOT NULL"
             )
             has_token, has_challenge = cursor.fetchone()
         cleared = services.invalidate_restored_sessions()

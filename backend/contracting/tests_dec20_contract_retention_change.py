@@ -70,9 +70,7 @@ class ContractRetentionChangeTests(TestCase):
         self.assertEqual(response.status_code, 200, getattr(response, "data", None))
         billing.refresh_from_db()
         self.assertEqual(billing.retention_rate, D("10.00"))
-        BillingLine.objects.create(
-            billing=billing, boq_item=self.boq, executed_quantity=D("100"), unit_price=D("1000")
-        )
+        BillingLine.objects.create(billing=billing, boq_item=self.boq, executed_quantity=D("100"), unit_price=D("1000"))
         approved = approve_billing(billing.pk, company=self.company, actor=self.approver)
         approved.refresh_from_db()
         self.assertEqual(approved.status, ProgressBilling.Status.APPROVED)
@@ -80,9 +78,7 @@ class ContractRetentionChangeTests(TestCase):
 
     def test_raise_rate_with_approved_billing_is_refused(self):
         billing = self._draft_billing()
-        BillingLine.objects.create(
-            billing=billing, boq_item=self.boq, executed_quantity=D("100"), unit_price=D("1000")
-        )
+        BillingLine.objects.create(billing=billing, boq_item=self.boq, executed_quantity=D("100"), unit_price=D("1000"))
         approve_billing(billing.pk, company=self.company, actor=self.approver)
         response = self._raise_rate()
         self.assertEqual(response.status_code, 400)

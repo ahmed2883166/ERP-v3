@@ -188,7 +188,6 @@ class PostDatedReceivedTests(TestCase):
         cheque.refresh_from_db()
         self.assertNotEqual(cheque.status, Cheque.Status.CLEARED)
 
-
     def test_receipt_posts_one_entry_with_no_bank_line(self):
         self._invoice()
         self.bank.refresh_from_db()
@@ -223,6 +222,7 @@ class PostDatedReceivedTests(TestCase):
         with self.assertRaises(ValueError) as ctx:
             self._received("CH-B32-N")
         self.assertIn("أوراق قبض", str(ctx.exception))
+
 
 class PostDatedReceivedApiGuardTests(TestCase):
     """بند ٣٢: غياب ربط «أوراق قبض» يرفض الطلب برسالة عربية — لا 500 ولا شيك."""

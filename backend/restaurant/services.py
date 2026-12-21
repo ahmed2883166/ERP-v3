@@ -54,9 +54,7 @@ def assert_line_price_allowed(item, unit_price, reason: str = "") -> None:
     if item is None:
         return
     if not item.is_available:
-        raise RestaurantLinePriceError(
-            f"الصنف «{item.name}» غير متاح الآن — أعد تفعيله من القائمة قبل بيعه."
-        )
+        raise RestaurantLinePriceError(f"الصنف «{item.name}» غير متاح الآن — أعد تفعيله من القائمة قبل بيعه.")
     listed = _money(item.price)
     unit = _money(unit_price)
     if unit > listed:

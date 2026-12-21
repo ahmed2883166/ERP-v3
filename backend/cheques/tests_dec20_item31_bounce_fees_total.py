@@ -86,10 +86,7 @@ class BounceFeesTotalTests(ChequeReplaceBase):
         journal.status = "DRAFT"
         journal.save(update_fields=["status"])
         self.assertEqual(bounce_fees_total(cheque), Decimal("0"))
-        rows = {
-            row.pk: row.bounce_fees_total
-            for row in with_bounce_fees(Cheque.objects.filter(company=self.company))
-        }
+        rows = {row.pk: row.bounce_fees_total for row in with_bounce_fees(Cheque.objects.filter(company=self.company))}
         self.assertEqual(rows[cheque.pk], Decimal("0"))
 
     def test_list_endpoint_exposes_the_total(self):

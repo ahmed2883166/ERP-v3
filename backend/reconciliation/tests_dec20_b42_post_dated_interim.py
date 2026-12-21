@@ -87,8 +87,6 @@ class PostDatedInterimReconciliationTests(TestCase):
         recon = self._recon(due.year, due.month)
         items = book_items(self.company, self.bank, recon.period_start, recon.period_end)
         in_period = [
-            i["amount"]
-            for i in items
-            if str(recon.period_start) <= str(i["entry_date"]) <= str(recon.period_end)
+            i["amount"] for i in items if str(recon.period_start) <= str(i["entry_date"]) <= str(recon.period_end)
         ]
         self.assertEqual(in_period, [Decimal("-10000.00")])

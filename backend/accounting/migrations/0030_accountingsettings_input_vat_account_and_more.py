@@ -5,20 +5,33 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('accounting', '0029_bank_income_account'),
+        ("accounting", "0029_bank_income_account"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='accountingsettings',
-            name='input_vat_account',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='settings_input_vat', to='accounting.chartofaccount', verbose_name='حساب ضريبة القيمة المضافة على المدخلات'),
+            model_name="accountingsettings",
+            name="input_vat_account",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="settings_input_vat",
+                to="accounting.chartofaccount",
+                verbose_name="حساب ضريبة القيمة المضافة على المدخلات",
+            ),
         ),
         migrations.AddField(
-            model_name='accountingsettings',
-            name='withholding_tax_account',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='settings_withholding_tax', to='accounting.chartofaccount', verbose_name='حساب الخصم من المنبع'),
+            model_name="accountingsettings",
+            name="withholding_tax_account",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="settings_withholding_tax",
+                to="accounting.chartofaccount",
+                verbose_name="حساب الخصم من المنبع",
+            ),
         ),
     ]

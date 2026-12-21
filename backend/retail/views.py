@@ -983,7 +983,9 @@ class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScoped
                 invoice,
                 created_by=request.user,
                 reason=reason,
-                unit_cost_override=payload.get("unit_cost"), entry_date=request.data.get("entry_date") or None)
+                unit_cost_override=payload.get("unit_cost"),
+                entry_date=request.data.get("entry_date") or None,
+            )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(invoice).data)
@@ -1447,7 +1449,12 @@ class SalesReturnViewSet(
     def reverse(self, request, pk=None):
         sales_return = self.get_object()
         try:
-            reverse_sales_return(sales_return, created_by=request.user, branch=self.get_active_branch(), entry_date=request.data.get("entry_date") or None)
+            reverse_sales_return(
+                sales_return,
+                created_by=request.user,
+                branch=self.get_active_branch(),
+                entry_date=request.data.get("entry_date") or None,
+            )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(sales_return).data)
@@ -1572,7 +1579,6 @@ class CustomerReceiptViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanySco
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(receipt).data)
-
 
 
 # ---------------------------------------------------------------------------
@@ -2555,7 +2561,12 @@ class InventoryValuationAssessmentViewSet(CompanyScopedMixin, BranchScopedMixin,
     def reverse(self, request, pk=None):
         assessment = self.get_object()
         try:
-            reverse_nrv_assessment(assessment, created_by=request.user, branch=self.get_active_branch(), entry_date=request.data.get("entry_date") or None)
+            reverse_nrv_assessment(
+                assessment,
+                created_by=request.user,
+                branch=self.get_active_branch(),
+                entry_date=request.data.get("entry_date") or None,
+            )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(assessment).data)
@@ -2822,7 +2833,9 @@ class CustomerAdvanceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
         if allocation is None:
             return Response({"detail": "التخصيص غير موجود."}, status=status.HTTP_404_NOT_FOUND)
         try:
-            reverse_customer_advance_allocation(allocation, created_by=request.user, entry_date=request.data.get("entry_date") or None)
+            reverse_customer_advance_allocation(
+                allocation, created_by=request.user, entry_date=request.data.get("entry_date") or None
+            )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(self.get_object()).data)
@@ -2836,7 +2849,9 @@ class CustomerAdvanceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
         if refund is None:
             return Response({"detail": "الرد غير موجود."}, status=status.HTTP_404_NOT_FOUND)
         try:
-            reverse_customer_advance_refund(refund, created_by=request.user, entry_date=request.data.get("entry_date") or None)
+            reverse_customer_advance_refund(
+                refund, created_by=request.user, entry_date=request.data.get("entry_date") or None
+            )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(self.get_object()).data)
@@ -2847,7 +2862,9 @@ class CustomerAdvanceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
 
         advance = self.get_object()
         try:
-            reverse_customer_advance(advance, created_by=request.user, entry_date=request.data.get("entry_date") or None)
+            reverse_customer_advance(
+                advance, created_by=request.user, entry_date=request.data.get("entry_date") or None
+            )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(self.get_object()).data)
@@ -2861,7 +2878,9 @@ class CustomerAdvanceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
         if recognition is None:
             return Response({"detail": "الاعتراف غير موجود."}, status=status.HTTP_404_NOT_FOUND)
         try:
-            reverse_customer_advance_recognition(recognition, created_by=request.user, entry_date=request.data.get("entry_date") or None)
+            reverse_customer_advance_recognition(
+                recognition, created_by=request.user, entry_date=request.data.get("entry_date") or None
+            )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(self.get_object()).data)

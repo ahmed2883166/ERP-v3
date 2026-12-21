@@ -142,6 +142,7 @@ class ReceivedChequeAllocationModeTests(TestCase):
         )
         self.assertEqual(cheque.allocation_mode, "")
 
+
 class AllocationModeApiDefaultTests(TestCase):
     """بند ٢٢٧: الافتراضي من الحمولة — بلا خطة ⇒ رصيد العميل، ومع خطة ⇒ فواتير."""
 
@@ -188,6 +189,7 @@ class AllocationModeApiDefaultTests(TestCase):
         cheque = Cheque.objects.get(pk=res.data["id"])
         self.assertEqual(cheque.allocation_mode, Cheque.AllocationMode.BALANCE)
         self.assertEqual(cheque.allocations.count(), 0)
+
     def test_allocations_payload_disables_the_balance_default(self):
         from cheques.serializers import ChequeCreateSerializer
 

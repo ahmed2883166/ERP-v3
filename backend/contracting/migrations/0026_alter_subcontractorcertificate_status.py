@@ -4,15 +4,19 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('contracting', '0025_subcontractorcertificate_tax_amount_and_more'),
+        ("contracting", "0025_subcontractorcertificate_tax_amount_and_more"),
     ]
 
     operations = [
         migrations.AlterField(
-            model_name='subcontractorcertificate',
-            name='status',
-            field=models.CharField(choices=[('DRAFT', 'مسودة'), ('APPROVED', 'معتمَدة'), ('REVERSED', 'معكوسة')], default='DRAFT', max_length=16, verbose_name='الحالة'),
+            model_name="subcontractorcertificate",
+            name="status",
+            field=models.CharField(
+                choices=[("DRAFT", "مسودة"), ("APPROVED", "معتمَدة"), ("REVERSED", "معكوسة")],
+                default="DRAFT",
+                max_length=16,
+                verbose_name="الحالة",
+            ),
         ),
     ]

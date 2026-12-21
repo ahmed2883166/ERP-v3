@@ -117,7 +117,6 @@ class ReverseCertificateTests(TestCase):
         with self.assertRaisesMessage(ValueError, "اعكس الدفعات أولًا"):
             reverse_subcontractor_certificate(certificate.pk, company=self.company, actor=self.approver)
 
-
     def test_reversal_is_excluded_from_every_aggregation(self):
         """كل تجميع للمبالغ المحجوزة/المعتمدة يستبعد المعكوسة (قرار main)."""
         from contracting.services import project_cost_report
@@ -138,9 +137,9 @@ class ReverseCertificateTests(TestCase):
 
         certificate = self._approved()
         today = clock_today()
-        Period.objects.filter(
-            fiscal_year__company=self.company, start_date__lte=today, end_date__gte=today
-        ).update(is_closed=True)
+        Period.objects.filter(fiscal_year__company=self.company, start_date__lte=today, end_date__gte=today).update(
+            is_closed=True
+        )
         with self.assertRaisesMessage(ValueError, "مقفلة"):
             reverse_subcontractor_certificate(certificate.pk, company=self.company, actor=self.approver)
         certificate.refresh_from_db()
@@ -157,9 +156,7 @@ class ReverseCertificateTests(TestCase):
         # سنة تالية مفتوحة: لو الكود بينقل العكس، هيلاقي مكان يرحّل فيه.
         create_fiscal_year(self.company, YEAR + 1)
         today = clock_today()
-        current = Period.objects.get(
-            fiscal_year__company=self.company, start_date__lte=today, end_date__gte=today
-        )
+        current = Period.objects.get(fiscal_year__company=self.company, start_date__lte=today, end_date__gte=today)
         current.is_closed = True
         current.save(update_fields=["is_closed"])
         next_period = (

@@ -488,6 +488,42 @@ def sales_return_ar_amount(sales_return) -> Decimal:
     # فلا يخصم من 1100 إلا الجزء الذي كان مستحقًا فعلًا. المرتجعات
     # القديمة بلا قيمة مخزَّنة تبقى على سلوكها (كله على الذمة).
     stored = sales_return.refund_ar_amount
+    invoice = sales_return.sales_invoice if sales_return.sales_invoice_id else None
+    foreign = (
+        invoice is not None
+        and invoice.currency_id is not None
+        and invoice.currency_id != sales_return.company.currency_id
+    )
+    if foreign:
+        # مستهلكو هذه الدالة يخصمونها من المستحق بالأساس الأصلي، بينما
+        # refund_ar_amount المخزَّن لمرتجع أجنبي هو نصيب الذمة بالقيمة
+        # الدفترية (بعد نصيبه من إعادة التقييم). خصم الدفتري من الأصلي
+        # ثم خصم نصيب إعادة التقييم مرة ثانية في _carrying_from_parts
+        # كان يصغّر المتبقي الأجنبي عن المسدد فعلًا. الأصلي هنا هو صافي
+        # المرتجع بسعر الفاتورة؛ ونصيب إعادة التقييم يخرج وحده عبر
+        # _sales_returned_revaluation_portion. الاستثناءان:
+        # - إشعار دائن على فاتورة مسدّدة بالكامل: لا دائن على 1100
+        #   أصلًا (المخزَّن صفر والزائد مقدمة 2140) فلا خصم من المستحق.
+        # - رد نقدي من خزينة: الجزء الذي أقفل ذمة محصّلة (مدين 1100 في
+        #   القيد) لا يُخصم من المستحق الأصلي مرة ثانية.
+        if sales_return.treasury_account_id is None:
+            if stored is not None and Decimal(stored) == 0:
+                return Decimal("0")
+            return net
+        cash = sales_return.refund_cash_amount
+        if cash is None:
+            return Decimal("0")
+        if stored is not None and sales_return.journal_entry_id:
+            from django.db.models import Sum
+
+            from accounting.models import JournalLine
+
+            ar_credit = JournalLine.objects.filter(
+                entry_id=sales_return.journal_entry_id, account__code="1100"
+            ).aggregate(total=Sum("credit"))["total"] or Decimal("0")
+            settle_ar = Decimal(ar_credit) - Decimal(stored)
+            return (net - settle_ar).quantize(CENT, rounding=ROUND_HALF_UP)
+        return (net - cash).quantize(CENT, rounding=ROUND_HALF_UP)
     if stored is not None:
         return Decimal(stored).quantize(CENT, rounding=ROUND_HALF_UP)
     if sales_return.treasury_account_id is None:
@@ -3025,7 +3061,8 @@ def _invoice_advance_policy(invoice):
 
 @transaction.atomic
 def reverse_sales_invoice(
-    invoice: SalesInvoice, *, created_by=None, reason="", unit_cost_override=None, entry_date=None) -> SalesInvoice:
+    invoice: SalesInvoice, *, created_by=None, reason="", unit_cost_override=None, entry_date=None
+) -> SalesInvoice:
     """عكس فاتورة مرحّلة: إعادة المخزون بتكلفته الأصلية + عكس القيد.
 
     الجزء المسلَّم مسبقًا بإذن تسليم لا يُعاد للمخزون (البضاعة عند
@@ -4896,7 +4933,9 @@ def post_sales_return(
 
 
 @transaction.atomic
-def reverse_sales_return(sales_return: SalesReturn, *, created_by=None, branch=None, reason="", entry_date=None) -> SalesReturn:
+def reverse_sales_return(
+    sales_return: SalesReturn, *, created_by=None, branch=None, reason="", entry_date=None
+) -> SalesReturn:
     """عكس مرتجع مرحّل: خصم المخزون مجددًا + عكس قيده + رد مبلغ الخزينة.
 
     branch: الفرع النشط للطلب (None = كل الفروع) — مرتجع فرع آخر مرفوض.
@@ -8673,7 +8712,8 @@ def post_nrv_assessment(
 
 @transaction.atomic
 def reverse_nrv_assessment(
-    assessment: InventoryValuationAssessment, *, created_by=None, branch=None, entry_date=None) -> InventoryValuationAssessment:
+    assessment: InventoryValuationAssessment, *, created_by=None, branch=None, entry_date=None
+) -> InventoryValuationAssessment:
     """عكس تقييم NRV: إعادة الطبقات/المتوسط بالضبط + عكس القيد.
 
     يُرفض إن صُرف جزء من الكمية المخفَّضة أو تغيّرت التكلفة بعد
@@ -9122,7 +9162,9 @@ def _reset_schedule_line_for(recognition):
 
 
 @transaction.atomic
-def reverse_customer_advance_recognition(recognition, *, created_by=None, entry_date=None) -> CustomerAdvanceRecognition:
+def reverse_customer_advance_recognition(
+    recognition, *, created_by=None, entry_date=None
+) -> CustomerAdvanceRecognition:
     """عكس اعتراف: قيد عكسي يعيد المبلغ إلى التزام الإيراد المقدم.
 
     عكس القيد نفسه (reverse_journal) يزامن علم الاعتراف و
@@ -9186,7 +9228,9 @@ def reverse_customer_advance_recognition(recognition, *, created_by=None, entry_
 
 
 @transaction.atomic
-def reverse_customer_advance(advance, *, created_by=None, confirm_negative_treasury=None, entry_date=None) -> CustomerAdvance:
+def reverse_customer_advance(
+    advance, *, created_by=None, confirm_negative_treasury=None, entry_date=None
+) -> CustomerAdvance:
     """عكس الدفعة المقدمة نفسها: عكس قيد القبض ورد رصيد الخزينة.
 
     يُرفض إن وُجد اعتراف قائم بالإيراد — اعكس الاعترافات أولًا حتى
@@ -9203,7 +9247,12 @@ def reverse_customer_advance(advance, *, created_by=None, confirm_negative_treas
         raise ValueError("الدفعة مردود منها للعميل — اعكس الردود أولًا ثم اعكس الدفعة.")
     txn = advance.treasury_transaction
     if txn is not None and txn.journal_entry_id:
-        reverse_journal(txn.journal_entry, created_by=created_by, confirm_negative_treasury=confirm_negative_treasury, entry_date=entry_date)
+        reverse_journal(
+            txn.journal_entry,
+            created_by=created_by,
+            confirm_negative_treasury=confirm_negative_treasury,
+            entry_date=entry_date,
+        )
     advance.status = CustomerAdvance.Status.REVERSED
     advance.save(update_fields=["status"])
     log_action(
@@ -9757,7 +9806,8 @@ def refund_customer_advance(
 
 @transaction.atomic
 def reverse_customer_advance_refund(
-    refund, *, created_by=None, confirm_negative_treasury=None, entry_date=None) -> CustomerAdvanceRefund:
+    refund, *, created_by=None, confirm_negative_treasury=None, entry_date=None
+) -> CustomerAdvanceRefund:
     """عكس رد: قيد عكسي يعيد المبلغ إلى التزام الإيراد المقدم ويردّ الخزينة."""
     refund = CustomerAdvanceRefund.objects.select_for_update().get(pk=refund.pk)
     if refund.reversed:
@@ -9765,7 +9815,12 @@ def reverse_customer_advance_refund(
     advance = CustomerAdvance.objects.select_for_update().get(pk=refund.advance_id)
     txn = refund.treasury_transaction
     if txn is not None and txn.journal_entry_id:
-        reverse_journal(txn.journal_entry, created_by=created_by, confirm_negative_treasury=confirm_negative_treasury, entry_date=entry_date)
+        reverse_journal(
+            txn.journal_entry,
+            created_by=created_by,
+            confirm_negative_treasury=confirm_negative_treasury,
+            entry_date=entry_date,
+        )
         refund.refresh_from_db()
         advance.refresh_from_db()
         log_action(

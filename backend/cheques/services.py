@@ -1066,7 +1066,7 @@ def clear_cheque(
     return cheque
 
 
-def post_dated_entry_posted(cheque):
+def has_post_dated_entry_posted(cheque):
     """هل للشيك قيد مؤجل قائم (غير معكوس) — إصدار صادر أو استلام وارد؟
 
     رابط قيد الاستلام يبقى بعد عكسه (لتعرف إعادة التحصيل أنه مؤجل)،
@@ -1075,20 +1075,17 @@ def post_dated_entry_posted(cheque):
     from accounting.models import JournalEntry
 
     entry_ids = [
-        entry_id
-        for entry_id in (cheque.post_dated_interim_entry_id, cheque.post_dated_receipt_entry_id)
-        if entry_id
+        entry_id for entry_id in (cheque.post_dated_interim_entry_id, cheque.post_dated_receipt_entry_id) if entry_id
     ]
-    if entry_ids and JournalEntry.objects.filter(pk__in=entry_ids).exclude(
-        status=JournalEntry.Status.REVERSED
-    ).exists():
+    if (
+        entry_ids
+        and JournalEntry.objects.filter(pk__in=entry_ids).exclude(status=JournalEntry.Status.REVERSED).exists()
+    ):
         return True
     if cheque.post_dated_issue_payment_id:
         from purchasing.models import SupplierPayment
 
-        return SupplierPayment.objects.filter(pk=cheque.post_dated_issue_payment_id).exclude(
-            status="REVERSED"
-        ).exists()
+        return SupplierPayment.objects.filter(pk=cheque.post_dated_issue_payment_id).exclude(status="REVERSED").exists()
     return False
 
 
@@ -1103,7 +1100,7 @@ def assert_amount_edit_allowed(cheque, new_amount):
     """
     if new_amount is None or _money(new_amount, label="مبلغ الشيك") == cheque.amount:
         return
-    if not post_dated_entry_posted(cheque):
+    if not has_post_dated_entry_posted(cheque):
         return
     raise ValueError(
         "الشيك المؤجل رُحّل قيده بمبلغ "
@@ -1119,7 +1116,7 @@ def assert_post_dated_terms_edit_allowed(cheque, *, field_label):
     مسددًا/مخصومًا والجديد قائمًا بلا قيد، وتغيير الاستحقاق/البنك يفصل
     الشيك عن قيد وسيطه وتاريخه. التصحيح: عكس القيد ثم شيك جديد.
     """
-    if not post_dated_entry_posted(cheque):
+    if not has_post_dated_entry_posted(cheque):
         return
     raise ValueError(
         f"الشيك المؤجل رُحّل قيده بالفعل — لا يمكن تعديل {field_label} بعد الترحيل، "
@@ -1244,11 +1241,7 @@ def bounce_cheque(cheque, *, user=None, active_branch=None, reason="", bounce_da
         raise ValueError("تعذّر عكس مستند الشيك — راجع سجل التدقيق.")
     # الشيك المؤجل: عكس التصفية وحده يترك 2105 دائنًا بقيد الإصدار،
     # فمحو أثر الإصدار واجب — وإلا بقيت ذمة المورد مسدَّدة على شيك ارتد.
-    if (
-        cheque.post_dated_issue_payment_id
-        or cheque.post_dated_receipt_entry_id
-        or cheque.post_dated_interim_entry_id
-    ):
+    if cheque.post_dated_issue_payment_id or cheque.post_dated_receipt_entry_id or cheque.post_dated_interim_entry_id:
         post_dated.undo_issue(cheque, user=user)
     cheque.reversal_entry = reversal
     cheque.save(update_fields=["reversal_entry"])
@@ -1449,11 +1442,7 @@ def cancel_cheque(cheque, *, user=None, active_branch=None, reason="", cancel_da
             raise ValueError("تاريخ الإلغاء غير صحيح.")
     # شيك مؤجل أُلغي قبل التحصيل: قيد الإصدار يُعكس كاملًا (ذمة المورد
     # ترجع، والوسيط يُقفل) — الشيك لم يُصرف فلا يبقى له أثر.
-    if (
-        cheque.post_dated_issue_payment_id
-        or cheque.post_dated_receipt_entry_id
-        or cheque.post_dated_interim_entry_id
-    ):
+    if cheque.post_dated_issue_payment_id or cheque.post_dated_receipt_entry_id or cheque.post_dated_interim_entry_id:
         post_dated.undo_issue(cheque, user=user)
     cheque.status = Cheque.Status.CANCELLED
     cheque.cancel_reason = reason[:255]
@@ -1765,9 +1754,7 @@ def charge_bounce_fee(
     # بند ٣٣: الرسوم لا تتجاوز قيمة الشيك — رسوم 30,000 على شيك 10,000
     # مصروف لا يبرره البنك.
     if cheque.amount is not None and fee > cheque.amount:
-        raise ValueError(
-            f"رسوم الارتداد ({fee}) أكبر من مبلغ الشيك ({cheque.amount}) — راجع قيمة الرسوم."
-        )
+        raise ValueError(f"رسوم الارتداد ({fee}) أكبر من مبلغ الشيك ({cheque.amount}) — راجع قيمة الرسوم.")
     if expense_account is None:
         # الافتراضي: حساب البنوك والعمولات المستقل (6010) — قابل للتغيير
         # بباراميتر لكل عملية.
@@ -1880,8 +1867,7 @@ def replace_cheque(
         # بند ٢٢٧: البديل يرث تصنيف الأصل — شيك وارد بلا خطة يبقى «رصيد
         # عميل» صريحًا، وإلا رُفض الاستبدال برسالة «لازم يتخصص».
         allocate_to_balance=(
-            cheque.kind == Cheque.Kind.RECEIVED
-            and cheque.allocation_mode != Cheque.AllocationMode.INVOICES
+            cheque.kind == Cheque.Kind.RECEIVED and cheque.allocation_mode != Cheque.AllocationMode.INVOICES
         ),
     )
     stamp = f"استُبدل بالشيك رقم {replacement.cheque_number}"

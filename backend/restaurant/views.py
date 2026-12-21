@@ -81,6 +81,7 @@ def _price_override_details(order):
         )
     return rows
 
+
 # مراحل الطلب بالترتيب. الحالة لا ترجع لمرحلة سابقة، والمدفوع والملغي
 # حالتان نهائيتان لا تُعدَّلان — وإلا صار المدفوع قيد الانتظار بلا أثر.
 _STATUS_RANK = {
@@ -194,9 +195,7 @@ class RestaurantOrderViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
         # (كليًا أو جزئيًا) يمرّ فيُنشأ طلب «مرتجع» بلا فاتورة ولا قيد ولا
         # مسار استرداد، فيظهر مرتجع على بيع لم يقع.
         if requested_status in _FINAL_STATUSES:
-            raise ValidationError(
-                {"status": "لا يُنشأ طلب بحالة نهائية (مدفوع/ملغي/مرتجع) — ابدأ بقيد الانتظار."}
-            )
+            raise ValidationError({"status": "لا يُنشأ طلب بحالة نهائية (مدفوع/ملغي/مرتجع) — ابدأ بقيد الانتظار."})
         self._default_branch_for_company_wide_user(serializer)
         fill_branch(serializer, self)
         # الطلب يُقبض في خزينة فرعه وقت الدفع، فبلا فرع لا مسار للقبض.

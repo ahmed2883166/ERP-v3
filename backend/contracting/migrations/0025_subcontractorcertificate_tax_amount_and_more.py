@@ -5,30 +5,37 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('contracting', '0024_contractadvancerefund'),
+        ("contracting", "0024_contractadvancerefund"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='subcontractorcertificate',
-            name='tax_amount',
-            field=models.DecimalField(decimal_places=2, default=Decimal('0'), max_digits=15, verbose_name='ضريبة القيمة المضافة'),
+            model_name="subcontractorcertificate",
+            name="tax_amount",
+            field=models.DecimalField(
+                decimal_places=2, default=Decimal("0"), max_digits=15, verbose_name="ضريبة القيمة المضافة"
+            ),
         ),
         migrations.AddField(
-            model_name='subcontractorcertificate',
-            name='tax_rate',
-            field=models.DecimalField(decimal_places=4, default=Decimal('0'), max_digits=7, verbose_name='نسبة ضريبة القيمة المضافة %'),
+            model_name="subcontractorcertificate",
+            name="tax_rate",
+            field=models.DecimalField(
+                decimal_places=4, default=Decimal("0"), max_digits=7, verbose_name="نسبة ضريبة القيمة المضافة %"
+            ),
         ),
         migrations.AddField(
-            model_name='subcontractorcertificate',
-            name='withholding_amount',
-            field=models.DecimalField(decimal_places=2, default=Decimal('0'), max_digits=15, verbose_name='المخصوم من المنبع'),
+            model_name="subcontractorcertificate",
+            name="withholding_amount",
+            field=models.DecimalField(
+                decimal_places=2, default=Decimal("0"), max_digits=15, verbose_name="المخصوم من المنبع"
+            ),
         ),
         migrations.AddField(
-            model_name='subcontractorcertificate',
-            name='withholding_rate',
-            field=models.DecimalField(decimal_places=4, default=Decimal('0'), max_digits=7, verbose_name='نسبة الخصم من المنبع %'),
+            model_name="subcontractorcertificate",
+            name="withholding_rate",
+            field=models.DecimalField(
+                decimal_places=4, default=Decimal("0"), max_digits=7, verbose_name="نسبة الخصم من المنبع %"
+            ),
         ),
     ]

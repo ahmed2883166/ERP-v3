@@ -225,7 +225,9 @@ def ensure_receipt_entry(cheque, *, user=None, branch=None):
     return post_receipt(cheque, user=user, branch=branch, force=True)
 
 
-def post_receipt_clearance(cheque, *, user=None, treasury_account, clear_date, confirm_negative_treasury=None, branch=None):
+def post_receipt_clearance(
+    cheque, *, user=None, treasury_account, clear_date, confirm_negative_treasury=None, branch=None
+):
     """تحصيل الشيك الوارد المؤجل: مدين البنك / دائن أوراق قبض."""
     if cheque.post_dated_receipt_entry_id is None:
         return None

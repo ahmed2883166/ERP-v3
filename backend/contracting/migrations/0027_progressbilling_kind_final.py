@@ -5,22 +5,32 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('accounting', '0031_eos_provision_accounts'),
-        ('contracting', '0026_alter_subcontractorcertificate_status'),
-        ('core', '0032_company_manual_journal_approval_threshold'),
+        ("accounting", "0031_eos_provision_accounts"),
+        ("contracting", "0026_alter_subcontractorcertificate_status"),
+        ("core", "0032_company_manual_journal_approval_threshold"),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='progressbilling',
-            name='kind',
-            field=models.CharField(choices=[('PARTIAL', 'مستخلص جزئي'), ('FINAL', 'مستخلص ختامي')], default='PARTIAL', max_length=8, verbose_name='نوع المستخلص'),
+            model_name="progressbilling",
+            name="kind",
+            field=models.CharField(
+                choices=[("PARTIAL", "مستخلص جزئي"), ("FINAL", "مستخلص ختامي")],
+                default="PARTIAL",
+                max_length=8,
+                verbose_name="نوع المستخلص",
+            ),
         ),
         migrations.AddConstraint(
-            model_name='progressbilling',
-            constraint=models.UniqueConstraint(condition=models.Q(('kind', 'FINAL'), models.Q(('status', 'REVERSED'), _negated=True), ('contract__isnull', False)), fields=('contract',), name='uniq_final_billing_per_contract'),
+            model_name="progressbilling",
+            constraint=models.UniqueConstraint(
+                condition=models.Q(
+                    ("kind", "FINAL"), models.Q(("status", "REVERSED"), _negated=True), ("contract__isnull", False)
+                ),
+                fields=("contract",),
+                name="uniq_final_billing_per_contract",
+            ),
         ),
     ]

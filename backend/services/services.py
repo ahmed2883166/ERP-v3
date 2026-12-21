@@ -1621,7 +1621,10 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
         # بالعملة الأساسية: جمعها خامًا كان يُدخل بند 100 دولار كأنه 100
         # جنيه. التحويل بسعر ترحيل الفاتورة نفسها، صفًا بصف كما في الإيراد.
         net = sum(
-            (_service_report_company_amount(invoice, adjustment.signed_amount) for adjustment in invoice.adjustments.all()),
+            (
+                _service_report_company_amount(invoice, adjustment.signed_amount)
+                for adjustment in invoice.adjustments.all()
+            ),
             Decimal("0"),
         )
         # خصم رأس الفاتورة: `discount_total` مخزَّن بالعملة الأساسية

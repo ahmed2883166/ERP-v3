@@ -61,7 +61,9 @@ class KeyLocationTests(SimpleTestCase):
                 moved = crypto.migrate_legacy_key_file()
             self.assertEqual(moved, self.base / "keys" / "backup_encryption.key")
             self.assertFalse(legacy.exists(), "المفتاح القديم لسه جوّه مجلد النسخ")
-            self.assertEqual(moved.read_text(encoding="utf-8").strip(), text, "نص المفتاح تغيّر — النسخ القديمة هتبقى غير قابلة للفك")
+            self.assertEqual(
+                moved.read_text(encoding="utf-8").strip(), text, "نص المفتاح تغيّر — النسخ القديمة هتبقى غير قابلة للفك"
+            )
             recorded.assert_called_once()
 
     def test_legacy_configured_path_is_relocated_on_load(self):
@@ -95,7 +97,9 @@ class KeyLocationTests(SimpleTestCase):
         self.assertIn("داخل مجلد النسخ", str(caught.exception))
 
     def test_new_key_is_created_outside_and_with_private_mode(self):
-        with override_settings(BASE_DIR=self.base, BACKUP_ENCRYPTION_KEY="", BACKUP_ENCRYPTION_KEY_FILE="", BACKUP_DIR=""):
+        with override_settings(
+            BASE_DIR=self.base, BACKUP_ENCRYPTION_KEY="", BACKUP_ENCRYPTION_KEY_FILE="", BACKUP_DIR=""
+        ):
             with mock.patch.object(crypto, "record_key_file_in_env"):
                 text, created = crypto.ensure_backup_key()
             self.assertTrue(created)

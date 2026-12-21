@@ -5,16 +5,22 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('accounting', '0032_b32_post_dated_received'),
-        ('cheques', '0011_cheque_post_dated_fields'),
+        ("accounting", "0032_b32_post_dated_received"),
+        ("cheques", "0011_cheque_post_dated_fields"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='cheque',
-            name='post_dated_receipt_entry',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='post_dated_received_cheques', to='accounting.journalentry', verbose_name='قيد استلام الشيك الوارد المؤجل'),
+            model_name="cheque",
+            name="post_dated_receipt_entry",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="post_dated_received_cheques",
+                to="accounting.journalentry",
+                verbose_name="قيد استلام الشيك الوارد المؤجل",
+            ),
         ),
     ]

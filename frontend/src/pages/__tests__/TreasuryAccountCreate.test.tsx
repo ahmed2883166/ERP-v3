@@ -112,6 +112,8 @@ describe("TreasuryPage — إنشاء حساب خزينة", () => {
       account: 12,
       currency: null,
       opening_balance: 5000,
+      opening_amount_fc: null,
+      opening_rate: null,
     });
     expect(payload).not.toHaveProperty("company");
     // بعد الحفظ تُحدَّث القائمة والمطابقة.

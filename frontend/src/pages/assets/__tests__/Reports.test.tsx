@@ -31,6 +31,9 @@ vi.mock("../../../api", () => ({
     replacements: {
       list: vi.fn(),
     },
+    depreciations: {
+      list: vi.fn(),
+    },
     assets: {
       schedule: vi.fn(),
     },
@@ -58,6 +61,7 @@ describe("ReportsPage — عكس استبعاد الأصل", () => {
     });
     vi.mocked(assetsApi.disposals.list).mockResolvedValue([disposal]);
     vi.mocked(assetsApi.replacements.list).mockResolvedValue([]);
+    vi.mocked(assetsApi.depreciations.list).mockResolvedValue([]);
     vi.mocked(assetsApi.disposals.reverse).mockResolvedValue({
       ...disposal,
       reversal_journal: 12,

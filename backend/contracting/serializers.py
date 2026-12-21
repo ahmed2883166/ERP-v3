@@ -322,9 +322,9 @@ class ContractSerializer(
         # لو بقيت على النسبة القديمة لرفضها حارس الاعتماد (نسبة أقل من نسبة
         # العقد) وبقيت محبوسة يحتاج المستخدم لتعديلها بيده.
         if contract.retention_rate != previous_rate:
-            ProgressBilling.objects.filter(
-                contract=contract, status=ProgressBilling.Status.DRAFT
-            ).update(retention_rate=contract.retention_rate)
+            ProgressBilling.objects.filter(contract=contract, status=ProgressBilling.Status.DRAFT).update(
+                retention_rate=contract.retention_rate
+            )
         return contract
 
 

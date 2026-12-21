@@ -2456,7 +2456,6 @@ def _advance_consumption_as_of(consumption_qs, as_of_date):
     """
     from collections import defaultdict
 
-
     out = defaultdict(Decimal)
     for row in advance_consumptions_active_as_of(consumption_qs, as_of_date):
         out[row.invoice_id] += row.settled_base if row.settled_base is not None else row.amount
@@ -2476,7 +2475,6 @@ def _invoice_carrying_remaining(company, supplier, as_of_date=None, branch=None,
     """
     from django.db.models import F, Sum
     from django.db.models.functions import Coalesce
-
 
     if prefetched is not None:
         return _carrying_from_parts(
@@ -2652,7 +2650,6 @@ def _purchase_carrying_prefetch(company, as_of_date=None, branch=None):
 
     from django.db.models import F, Sum
     from django.db.models.functions import Coalesce
-
 
     posted = defaultdict(list)
     posted_qs = (

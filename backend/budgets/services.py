@@ -324,6 +324,17 @@ def approve_budget(company, fiscal_year, user=None):
     plan.revision_opened_by = None
     plan.revision_opened_at = None
     plan.save()
+    from audit.services import log_action
+
+    log_action(
+        user=user,
+        company=company,
+        action="approve",
+        resource_type="budget_plan",
+        object_id=plan.pk,
+        label=f"اعتماد موازنة {fiscal_year.name} — نسخة {plan.approved_version}",
+        details={"approved_version": plan.approved_version, "fiscal_year": fiscal_year.pk},
+    )
     return plan
 
 
@@ -348,6 +359,21 @@ def start_budget_revision(company, fiscal_year, user=None, reason=""):
     plan.revision_opened_by = user if getattr(user, "pk", None) else None
     plan.revision_opened_at = timezone.now()
     plan.save()
+    from audit.services import log_action
+
+    log_action(
+        user=user,
+        company=company,
+        action="update",
+        resource_type="budget_plan",
+        object_id=plan.pk,
+        label=f"فتح مراجعة موازنة {fiscal_year.name} — بعد النسخة {plan.approved_version}",
+        details={
+            "approved_version": plan.approved_version,
+            "fiscal_year": fiscal_year.pk,
+            "reason": plan.revision_reason,
+        },
+    )
     return plan
 
 

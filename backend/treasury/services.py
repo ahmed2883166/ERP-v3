@@ -453,9 +453,7 @@ def post_treasury_opening(account, *, user=None, entry_date=None):
                 "لأنه قد يخالف ما تملكه فعلًا ويشوّه فرق إعادة التقييم."
             )
         if Decimal(locked.opening_amount_fc) == 0 or Decimal(locked.opening_rate) <= 0:
-            raise ValidationError(
-                "المبلغ الأجنبي الافتتاحي وسعر صرفه يجب أن يكونا أكبر من صفر — صحّحهما قبل الترحيل."
-            )
+            raise ValidationError("المبلغ الأجنبي الافتتاحي وسعر صرفه يجب أن يكونا أكبر من صفر — صحّحهما قبل الترحيل.")
         computed = (Decimal(locked.opening_amount_fc) * Decimal(locked.opening_rate)).quantize(Decimal("0.01"))
         if opening != 0 and abs(opening - computed) > Decimal("0.01"):
             raise ValidationError(

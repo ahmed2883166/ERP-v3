@@ -19,7 +19,9 @@ D = Decimal
 
 
 class InvoiceDiscountTests(ServicesBase):
-    def _invoice(self, number, *, currency=None, exchange_rate=D("1"), subtotal="100000", discount="10000", total="90000"):
+    def _invoice(
+        self, number, *, currency=None, exchange_rate=D("1"), subtotal="100000", discount="10000", total="90000"
+    ):
         return SalesInvoice.objects.create(
             company=self.company,
             branch=self.branch,

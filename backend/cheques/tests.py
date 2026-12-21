@@ -458,7 +458,9 @@ class ChequeClearanceConcurrencyTests(TransactionTestCase):
         self.assertIn("لا يمكن تحصيل/صرف", errs[0][1])
         self.cheque.refresh_from_db()
         self.assertEqual(self.cheque.status, Cheque.Status.CLEARED)
-        self.assertEqual(CustomerReceipt.objects.filter(pk=self.cheque.clearance_receipt_id).count(), 0)  # بند ٣٢: بلا إيصال
+        self.assertEqual(
+            CustomerReceipt.objects.filter(pk=self.cheque.clearance_receipt_id).count(), 0
+        )  # بند ٣٢: بلا إيصال
         self.assertEqual(JournalEntry.objects.filter(pk=self.cheque.journal_entry_id).count(), 1)
         self.bank.refresh_from_db()
         self.assertEqual(self.bank.current_balance, Decimal("11000"))

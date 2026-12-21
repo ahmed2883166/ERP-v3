@@ -1236,9 +1236,7 @@ def scheduler_status(company, now=None):
         else None
     )
     last_success = (
-        BackupRun.objects.filter(
-            company=company, status__in=(BackupRun.STATUS_OK, BackupRun.STATUS_PARTIAL)
-        )
+        BackupRun.objects.filter(company=company, status__in=(BackupRun.STATUS_OK, BackupRun.STATUS_PARTIAL))
         .order_by("-started_at")
         .first()
         if company

@@ -55,9 +55,7 @@ class BillingRetentionInheritTests(TestCase):
         return self.client.post("/api/contracting/billings/", payload, format="json")
 
     def _approve(self, billing):
-        BillingLine.objects.create(
-            billing=billing, boq_item=self.boq, executed_quantity=D("10"), unit_price=D("10000")
-        )
+        BillingLine.objects.create(billing=billing, boq_item=self.boq, executed_quantity=D("10"), unit_price=D("10000"))
         return approve_billing(billing.pk, company=self.company, actor=self.approver)
 
     def test_create_without_rate_inherits_contract_rate(self):

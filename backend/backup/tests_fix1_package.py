@@ -49,9 +49,7 @@ class PreRestoreSnapshotTests(SimpleTestCase):
                 (old / "a.txt").write_text("older")
                 past = time.time() - 86400
                 os.utime(old, (past, past))
-            result = services.restore_bundle_media(
-                _bundle(source, [["a.txt", 4, ""]]), target=target
-            )
+            result = services.restore_bundle_media(_bundle(source, [["a.txt", 4, ""]]), target=target)
             self.assertEqual((target / "a.txt").read_text(), "new!")
             self.assertEqual(result["snapshot_files"], 1)
             self.assertEqual(result["snapshot_pruned"], 1)
@@ -75,9 +73,7 @@ class PreRestoreSnapshotTests(SimpleTestCase):
                 return real_copy2(src, dst, *args, **kwargs)
 
             with mock.patch.object(services.shutil, "copy2", side_effect=flaky):
-                result = services.restore_bundle_media(
-                    _bundle(source, [["a.txt", 4, ""]]), target=target
-                )
+                result = services.restore_bundle_media(_bundle(source, [["a.txt", 4, ""]]), target=target)
             self.assertEqual(len(result["errors"]), 1)
             self.assertEqual((target / "a.txt").read_text(), "old")
 

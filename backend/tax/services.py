@@ -579,9 +579,7 @@ def withholding_tax_report(company: Company, date_from, date_to, branch=None) ->
         القيد المعكوس يبقى داخلًا وقيد عكسه يعادله، فما رُحّل بعد تاريخ
         التقرير لا يغيّر رصيده (إقفال لاحق لا يعيد كتابة ماضٍ).
         """
-        branch_scope = (
-            Q(entry__branch=branch) | Q(entry__branch__isnull=True) if branch is not None else Q()
-        )
+        branch_scope = Q(entry__branch=branch) | Q(entry__branch__isnull=True) if branch is not None else Q()
         agg = JournalLine.objects.filter(
             branch_scope,
             entry__company=company,

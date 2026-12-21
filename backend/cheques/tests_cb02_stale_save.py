@@ -118,7 +118,6 @@ class StaleSaveTests(TestCase):
                 "bank_name": "بنك القاهرة",
                 "notes": "ملاحظة معدّلة",
                 "related_invoice_number": "INV-9",
-                "treasury_account": self.other_bank.pk,
             },
             format="json",
         )
@@ -127,7 +126,16 @@ class StaleSaveTests(TestCase):
         self.assertEqual(cheque.bank_name, "بنك القاهرة")
         self.assertEqual(cheque.notes, "ملاحظة معدّلة")
         self.assertEqual(cheque.related_invoice_number, "INV-9")
-        self.assertEqual(cheque.treasury_account_id, self.other_bank.pk)
+        # حساب الخزينة شرط من شروط الشيك المؤجل المرحَّل: تغييره بعد
+        # الترحيل مرفوض ولا يمسّ الحساب الأصلي.
+        res = self.client.patch(
+            self._url(cheque),
+            {"treasury_account": self.other_bank.pk},
+            format="json",
+        )
+        self.assertEqual(res.status_code, 400, res.content)
+        cheque.refresh_from_db()
+        self.assertEqual(cheque.treasury_account_id, self.bank.pk)
         # الحالة ليست حقلًا قابلًا للتعديل من الطلب: كانت تُسقَط بصمت،
         # والآن المسلسل يرفضها صراحةً (لا قبول صامت لمدخل لا يُحفظ).
         self.assertEqual(cheque.status, Cheque.Status.PENDING)

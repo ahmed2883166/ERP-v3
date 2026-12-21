@@ -4,15 +4,20 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('cheques', '0012_b32_post_dated_received'),
+        ("cheques", "0012_b32_post_dated_received"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='cheque',
-            name='allocation_mode',
-            field=models.CharField(blank=True, choices=[('INVOICES', 'فواتير محددة'), ('BALANCE', 'رصيد العميل')], default='', max_length=12, verbose_name='تصنيف التخصيص'),
+            model_name="cheque",
+            name="allocation_mode",
+            field=models.CharField(
+                blank=True,
+                choices=[("INVOICES", "فواتير محددة"), ("BALANCE", "رصيد العميل")],
+                default="",
+                max_length=12,
+                verbose_name="تصنيف التخصيص",
+            ),
         ),
     ]

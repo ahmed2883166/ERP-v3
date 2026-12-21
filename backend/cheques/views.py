@@ -312,8 +312,9 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
                             {"detail": "الشيك الصادر يرتبط بمورّد واحد بلا عميل."},
                             status=status.HTTP_400_BAD_REQUEST,
                         )
-                if (("customer" in data and customer != cheque.customer)
-                        or ("supplier" in data and supplier != cheque.supplier)):
+                if ("customer" in data and customer != cheque.customer) or (
+                    "supplier" in data and supplier != cheque.supplier
+                ):
                     try:
                         assert_post_dated_terms_edit_allowed(cheque, field_label="طرف الشيك")
                     except ValueError as exc:

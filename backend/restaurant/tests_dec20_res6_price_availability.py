@@ -24,9 +24,7 @@ class LinePriceAndAvailabilityTests(TestCase):
         self.company, self.branch, self.user = make_company()
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
-        self.steak = MenuItem.objects.create(
-            company=self.company, name="ستيك", price=Decimal("1000"), category="أكل"
-        )
+        self.steak = MenuItem.objects.create(company=self.company, name="ستيك", price=Decimal("1000"), category="أكل")
 
     def _post(self, unit_price, reason=None, item=None):
         line = {
@@ -80,9 +78,7 @@ class LinePriceAndAvailabilityTests(TestCase):
             ORDERS_URL,
             {
                 "table_number": "T2",
-                "lines": [
-                    {"description": "صنف حر", "quantity": "1", "unit_price": "50", "tax_rate": "0"}
-                ],
+                "lines": [{"description": "صنف حر", "quantity": "1", "unit_price": "50", "tax_rate": "0"}],
             },
             format="json",
         )
@@ -100,9 +96,7 @@ class PriceOverrideAuditTests(TestCase):
         self.company, self.branch, self.user = make_company()
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
-        self.steak = MenuItem.objects.create(
-            company=self.company, name="ستيك", price=Decimal("1000"), category="أكل"
-        )
+        self.steak = MenuItem.objects.create(company=self.company, name="ستيك", price=Decimal("1000"), category="أكل")
 
     def _post(self, unit_price, reason=None):
         line = {
@@ -154,9 +148,7 @@ class PriceOverrideAuditNoiseTests(TestCase):
         self.company, self.branch, self.user = make_company()
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
-        self.steak = MenuItem.objects.create(
-            company=self.company, name="ستيك", price=Decimal("1000"), category="أكل"
-        )
+        self.steak = MenuItem.objects.create(company=self.company, name="ستيك", price=Decimal("1000"), category="أكل")
         resp = self.client.post(
             ORDERS_URL,
             {

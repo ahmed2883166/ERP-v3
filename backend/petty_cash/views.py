@@ -339,7 +339,12 @@ class PettyCashExpenseViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Re
     def reverse(self, request, pk=None):
         """عكس مصروف صندوق بقيد عكسي."""
         expense = self.get_object()
-        expense = reverse_expense(expense.pk, actor=request.user, branch=branch_from_request(request), entry_date=request.data.get("entry_date") or None)
+        expense = reverse_expense(
+            expense.pk,
+            actor=request.user,
+            branch=branch_from_request(request),
+            entry_date=request.data.get("entry_date") or None,
+        )
         return Response(self.get_serializer(expense).data)
 
 

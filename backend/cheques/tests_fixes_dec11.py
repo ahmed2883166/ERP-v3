@@ -22,7 +22,7 @@ from modules.tests import make_company
 from partners.models import Customer, Supplier
 from permissions.services import assign_role, seed_default_roles
 from purchasing.models import PurchaseInvoice
-from retail.models import CustomerReceipt, SalesInvoice
+from retail.models import SalesInvoice
 from retail.services import customer_outstanding, sales_invoice_payment_map
 from treasury.models import TreasuryAccount
 

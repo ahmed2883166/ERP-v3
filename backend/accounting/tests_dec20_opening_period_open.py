@@ -79,9 +79,7 @@ class OpeningEntryPeriodOpenTests(TestCase):
 
     def test_without_date_the_response_is_unchanged(self):
         """توافق خلفي: بلا ?date= لا يظهر أي مفتاح جديد بقيمة تُغيّر السلوك."""
-        response = self.client.get(
-            f"/api/accounting/opening-entry/?company={self.company.pk}&branch=company"
-        )
+        response = self.client.get(f"/api/accounting/opening-entry/?company={self.company.pk}&branch=company")
         self.assertEqual(response.status_code, 200, response.data)
         self.assertIsNone(response.data["period_open"])
 

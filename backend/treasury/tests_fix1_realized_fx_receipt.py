@@ -15,9 +15,7 @@ from treasury.tests_dec17_partials import make_company
 
 def _balance(company, code):
     lines = effective_journal_lines(company).filter(account__code=code)
-    return sum((line.debit for line in lines), Decimal("0")) - sum(
-        (line.credit for line in lines), Decimal("0")
-    )
+    return sum((line.debit for line in lines), Decimal("0")) - sum((line.credit for line in lines), Decimal("0"))
 
 
 class RealizedFxOnReceiptTests(TestCase):

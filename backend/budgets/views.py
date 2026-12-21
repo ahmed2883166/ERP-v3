@@ -548,18 +548,9 @@ class BudgetApproveView(APIView):
         company, fiscal_year = found
         assert_company_wide_admin(request.user, company, action="اعتماد الموازنة")
         try:
-            plan = approve_budget(company, fiscal_year, user=request.user)
+            approve_budget(company, fiscal_year, user=request.user)
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-        log_action(
-            user=request.user,
-            company=company,
-            action="approve",
-            resource_type="budget_plan",
-            object_id=plan.pk,
-            label=f"اعتماد موازنة {fiscal_year.name} — نسخة {plan.approved_version}",
-            details={"approved_version": plan.approved_version, "fiscal_year": fiscal_year.pk},
-        )
         return Response({"fiscal_year": fiscal_year.pk, **budget_plan_payload(company, fiscal_year)})
 
 
@@ -582,20 +573,7 @@ class BudgetReviseView(APIView):
         if not isinstance(reason, str):
             return Response({"detail": "سبب المراجعة يجب أن يكون نصًا."}, status=status.HTTP_400_BAD_REQUEST)
         try:
-            plan = start_budget_revision(company, fiscal_year, user=request.user, reason=reason)
+            start_budget_revision(company, fiscal_year, user=request.user, reason=reason)
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-        log_action(
-            user=request.user,
-            company=company,
-            action="update",
-            resource_type="budget_plan",
-            object_id=plan.pk,
-            label=f"فتح مراجعة موازنة {fiscal_year.name} — بعد النسخة {plan.approved_version}",
-            details={
-                "approved_version": plan.approved_version,
-                "fiscal_year": fiscal_year.pk,
-                "reason": plan.revision_reason,
-            },
-        )
         return Response({"fiscal_year": fiscal_year.pk, **budget_plan_payload(company, fiscal_year)})

@@ -60,6 +60,20 @@ MODULE_META = {
             "icon": "warehouse",
         },
         {
+            "key": "dead-stock",
+            "label_ar": "المخزون الراكد",
+            "path": "/reports/dead-stock",
+            "activity": "retail",
+            "icon": "warehouse",
+        },
+        {
+            "key": "inventory-turnover",
+            "label_ar": "دوران المخزون",
+            "path": "/reports/inventory-turnover",
+            "activity": "retail",
+            "icon": "gauge",
+        },
+        {
             "key": "batch-reconciliation",
             "label_ar": "مطابقة المخزون والتشغيلات",
             "path": "/reports/batch-reconciliation",

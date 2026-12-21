@@ -87,6 +87,10 @@ const TopSuppliersPage = lazy(() =>
   import("./pages/reports").then((m) => ({ default: m.TopSuppliersPage })),
 );
 const StockLedgerPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.StockLedgerPage })));
+const DeadStockPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.DeadStockPage })));
+const InventoryTurnoverPage = lazy(() =>
+  import("./pages/reports").then((m) => ({ default: m.InventoryTurnoverPage })),
+);
 const SubcontractorPayablesPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.SubcontractorPayablesPage })));
 const ApAgingPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.ApAgingPage })));
 const MedicalReceivablesAgingPage = lazy(() =>
@@ -1138,6 +1142,8 @@ export default function App() {
                   />
                   <Route path="/reports/top-suppliers" element={<TopSuppliersPage />} />
                   <Route path="/reports/stock-ledger" element={<StockLedgerPage />} />
+                  <Route path="/reports/dead-stock" element={<DeadStockPage />} />
+                  <Route path="/reports/inventory-turnover" element={<InventoryTurnoverPage />} />
                   <Route path="/reports/subcontractor-payables" element={<SubcontractorPayablesPage />} />
                   <Route path="/cost-centers" element={<CostCentersPage />} />
                   <Route path="/cost-centers/new" element={<CostCentersPage />} />

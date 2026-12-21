@@ -4301,8 +4301,11 @@ def batch_reconciliation(company, branch_id=None) -> dict:
     }
 
 
-def stock_report(company, branch_id=None, *, with_cost=True, as_of=None) -> dict:
+def stock_report(company, branch_id=None, *, with_cost=True, as_of=None, slow_days=90) -> dict:
     """تقرير المخزون: الكمية + قيمة التكلفة (بطريقة التكلفة المختارة لكل منتج).
+
+    slow_days: حد الركود بالأيام (افتراضيًا ٩٠). تقرير المخزون الراكد
+    يمرّره ليقرأ نفس العلم بنفس التعريف، فلا تعريفان للركود في البرنامج.
 
     with_cost=False (مستخدم بلا retail:view_cost): الكميات تظهر، وأرقام
     التكلفة/القيمة تُعاد None لا صفرًا — صفر يعني تكلفة صفر.
@@ -4389,7 +4392,7 @@ def stock_report(company, branch_id=None, *, with_cost=True, as_of=None) -> dict
         return {
             "last_movement_date": str(last) if last is not None else None,
             "days_since_last_movement": days,
-            "slow_moving": bool(quantity > 0 and days is not None and days > 90),
+            "slow_moving": bool(quantity > 0 and days is not None and days > slow_days),
             "stock_age_bucket": (
                 "unknown"
                 if days is None
@@ -4447,6 +4450,9 @@ def stock_report(company, branch_id=None, *, with_cost=True, as_of=None) -> dict
                 # بلا صلاحية عرض التكلفة: None لا صفر — صفر يعني تكلفة صفر.
                 "unit_cost": str(unit_cost) if with_cost else None,
                 "value": _money(value) if with_cost else None,
+                # القيمة قبل التقريب لقرشين — تقرير المخزون الراكد يجمعها
+                # فيطابق إجمالي تقرير المخزون بالقرش لا بالتقريب.
+                "value_amount": str(value) if with_cost else None,
                 "reorder_level": str(stock.product.reorder_level),
                 "low_stock": bool(stock.product.reorder_level > 0 and branch_quantity <= stock.product.reorder_level),
                 # رصيد قديم بلا مخزن استُبعد من الإجمالي لأن الصنف له
@@ -4482,6 +4488,7 @@ def stock_report(company, branch_id=None, *, with_cost=True, as_of=None) -> dict
                     "branch_quantity": str(branch_quantities[(meta.get("branch_id"), key[0])]),
                     "unit_cost": str(unit_cost) if with_cost else None,
                     "value": _money(value) if with_cost else None,
+                    "value_amount": str(value) if with_cost else None,
                     "reorder_level": str(product.reorder_level) if product else "0",
                     "low_stock": False,
                     "unassigned": False,
@@ -4579,8 +4586,252 @@ def stock_report(company, branch_id=None, *, with_cost=True, as_of=None) -> dict
         "total_value": _money(total_value) if with_cost else None,
         "excluded_unassigned": notice,
         "slow_moving_count": sum(1 for row in rows if row.get("slow_moving")),
-        "slow_moving_threshold_days": 90,
+        "slow_moving_threshold_days": slow_days,
         "reorder_suggestions": reorder_suggestions,
+        "generated_at": timezone.localtime().isoformat(),
+    }
+
+
+# ---------------------------------------------------------------------------
+# تحليل المخزون (P1): المخزون الراكد ودوران المخزون لكل صنف.
+# ---------------------------------------------------------------------------
+
+DEAD_STOCK_MAX_DAYS = 3650
+
+
+def dead_stock_report(company, *, days=90, as_of=None, branch_id=None, with_cost=True) -> dict:
+    """المخزون الراكد — أصناف برصيد موجب لم تتحرك منذ `days` يومًا أو أكثر.
+
+    كل صف يُقرأ من `stock_report` نفسها (الكمية والقيمة وآخر حركة لكل
+    صنف/مخزن)، فلا استعلام تقييم ثانٍ ولا تعريف ثانٍ للركود: نفس الحد
+    الذي يوسم به صف المخزون يُستخدم هنا. القيمة بتكلفة الطبقات كما هي
+    بلا تخفيض — تخفيض المخزون الراكد قرار محاسبي (مخصص) لا يُنشئه تقرير.
+
+    صنف بلا أي حركة مسجّلة (رصيد افتتاحي لم يتحرك قط) لا يُستبعد: يُعرض
+    في خانة «بلا حركة مسجّلة» لأن عمره غير معروف، وهو أولى بالمراجعة من
+    صنف عُرف تاريخ آخر حركة له.
+    """
+    threshold = max(1, min(int(days or 90), DEAD_STOCK_MAX_DAYS))
+    report = stock_report(company, branch_id, with_cost=with_cost, as_of=as_of, slow_days=threshold)
+    rows = []
+    total_quantity = Decimal("0")
+    total_value = Decimal("0")
+    inventory_value = Decimal("0")
+    inventory_items = 0
+    for row in report["rows"]:
+        # صف بلا مخزن مستبعد من إجمالي تقرير المخزون (رصيد مكرر) — لا يدخل
+        # إجمالي هذا التقرير بدوره، وإلا اختلفت النسبة عن قيمة المخزون.
+        if row.get("unassigned"):
+            continue
+        quantity = Decimal(row.get("quantity") or "0")
+        value = Decimal(row.get("value_amount") or "0") if with_cost else Decimal("0")
+        if quantity > 0:
+            inventory_items += 1
+        inventory_value += value
+        if quantity <= 0:
+            continue
+        since = row.get("days_since_last_movement")
+        if since is not None and since < threshold:
+            continue
+        bucket = (
+            "never"
+            if since is None
+            else "upto_180"
+            if since <= 180
+            else "upto_365"
+            if since <= 365
+            else "over_365"
+        )
+        total_quantity += quantity
+        total_value += value
+        rows.append(
+            {
+                "product_id": row["product_id"],
+                "product_name": row["product_name"],
+                "sku": row["sku"],
+                "branch_id": row["branch_id"],
+                "branch_name": row["branch_name"],
+                "warehouse_id": row["warehouse_id"],
+                "warehouse_name": row["warehouse_name"],
+                "quantity": str(quantity),
+                "unit_cost": row["unit_cost"],
+                "value": _money(value) if with_cost else None,
+                "last_movement_date": row["last_movement_date"],
+                "days_since_last_movement": since,
+                "age_bucket": bucket,
+            }
+        )
+    rows.sort(key=lambda r: (Decimal(r["value"] or "0"), r["product_name"]), reverse=True)
+    bucket_labels = (
+        ("never", "بلا حركة مسجّلة"),
+        ("upto_180", "حتى 180 يومًا"),
+        ("upto_365", "من 181 إلى 365 يومًا"),
+        ("over_365", "أكثر من سنة"),
+    )
+    buckets = []
+    for key, label in bucket_labels:
+        bucket_rows = [r for r in rows if r["age_bucket"] == key]
+        bucket_value = sum((Decimal(r["value"] or "0") for r in bucket_rows), Decimal("0"))
+        buckets.append(
+            {
+                "key": key,
+                "label_ar": label,
+                "count": len(bucket_rows),
+                "quantity": str(sum((Decimal(r["quantity"]) for r in bucket_rows), Decimal("0"))),
+                "value": _money(bucket_value) if with_cost else None,
+            }
+        )
+    share_pct = (
+        str((total_value * Decimal("100") / inventory_value).quantize(CENT, rounding=ROUND_HALF_UP))
+        if with_cost and inventory_value > 0
+        else None
+    )
+    return {
+        "company": company.id,
+        "as_of": str(report["as_of"]) if report.get("as_of") else None,
+        "branch_id": branch_id,
+        "threshold_days": threshold,
+        "rows": rows,
+        "count": len(rows),
+        "inventory_items": inventory_items,
+        "total_quantity": str(total_quantity),
+        "total_value": _money(total_value) if with_cost else None,
+        "inventory_value": _money(inventory_value) if with_cost else None,
+        "share_pct": share_pct,
+        "buckets": buckets,
+        "cost_basis_ar": "تكلفة طبقات التكلفة كما في تقرير المخزون — بلا تخفيض قيمة",
+        "note_ar": (
+            "الركود يُقاس بعدد الأيام منذ آخر حركة مخزون (أي نوع حركة) حتى تاريخ التقرير، "
+            f"والحد المختار {threshold} يومًا. التقرير لا يُنشئ قيد تخفيض؛ المخصص قرار محاسبي."
+        ),
+        "read_only": True,
+        "generated_at": timezone.localtime().isoformat(),
+    }
+
+
+def inventory_turnover_report(company, date_from, date_to, branch=None) -> dict:
+    """دوران المخزون لكل صنف: تكلفة البضاعة المباعة ÷ متوسط قيمة المخزون.
+
+    المصدران الموجودان، بلا حساب ثالث:
+      * تكلفة البضاعة المباعة لكل صنف من `sales_by_product` (بنود
+        الفواتير المرحّلة ناقص المرتجعات — نفس تكلفة البيع المرحّلة).
+      * قيمة المخزون من تقييم `stock_ledger` في اليوم السابق لبداية
+        الفترة وآخر يوم فيها، بنفس أساس تقرير المخزون بتاريخ.
+
+    إجمالي الشركة يُقرأ من مكوّنات شاشة النسب (`_ratio_components`) — نفس
+    المصدر — فيطابق معدل دوران المخزون المعروض هناك. مجموع الأصناف قد
+    يختلف عن الإجمالي (حركات تخفيض/تلف على 5000 لا تخص بند بيع، وأصناف
+    بلا مبيعات، وأرصدة بلا مخزن)؛ الفرق يُعلن في `reconciliation` برقمه
+    ولا يُخفى ولا يُجبَر على التطابق.
+    """
+    period_days = (date_to - date_from).days + 1
+    if period_days <= 0:
+        raise ValidationError("الفترة معكوسة: تاريخ النهاية قبل تاريخ البداية.")
+    sales = sales_by_product(company, date_from, date_to, branch=branch)
+    cogs_by_product = defaultdict(Decimal)
+    units_by_product = defaultdict(Decimal)
+    names = {}
+    for row in sales["rows"]:
+        product_id = row["product_id"]
+        cogs_by_product[product_id] += Decimal(row["cogs"] or "0")
+        units_by_product[product_id] += Decimal(row["quantity"] or "0")
+        names[product_id] = (row["product_name"], row["sku"])
+    opening_date = date_from - datetime.timedelta(days=1)
+    opening = defaultdict(Decimal)
+    closing = defaultdict(Decimal)
+    for target, as_of in ((opening, opening_date), (closing, date_to)):
+        ledger = stock_ledger(company, date_to=as_of, branch=branch, page_size=None, with_movements=False)
+        for row in ledger["valuation"]:
+            target[row["product_id"]] += Decimal(row["cost_value"] or "0")
+            if row["product_id"] not in names:
+                names[row["product_id"]] = (row["product_name"], "")
+    # أساس المتوسط: نفس قاعدة شاشة النسب — بلا رصيد افتتاحي لا يُقسم على
+    # صفر نصف الفترة (يضخّم الدوران)، فيُقرأ رصيد آخر الفترة. وتُطبَّق
+    # القاعدة على الصنف أيضًا: صنف أول شراء له داخل الفترة ليس متوسطه صفرًا
+    # ونصفًا، بل رصيد آخر الفترة.
+    components = _ratio_components(company, date_from, date_to, branch=branch)
+    averaging_used = components["averaging_used"]
+    rows = []
+    for product_id in sorted(set(cogs_by_product) | set(opening) | set(closing)):
+        cogs = cogs_by_product.get(product_id, Decimal("0"))
+        opening_value = opening.get(product_id, Decimal("0"))
+        closing_value = closing.get(product_id, Decimal("0"))
+        averaged = averaging_used and opening_value > 0
+        average_value = (opening_value + closing_value) / 2 if averaged else closing_value
+        turnover = _div(cogs, average_value) if cogs > 0 and average_value > 0 else None
+        reason = None
+        if turnover is None:
+            if cogs <= 0:
+                reason = "لا تكلفة مبيعات في الفترة — لا يُحسب دوران بلا بيع"
+            else:
+                reason = "لا متوسط مخزون موجب — لا يُحسب دوران على مخزون صفر"
+        rows.append(
+            {
+                "product_id": product_id,
+                "product_name": names.get(product_id, ("", ""))[0],
+                "sku": names.get(product_id, ("", ""))[1],
+                "quantity_sold": str(units_by_product.get(product_id, Decimal("0"))),
+                "cogs": _money(cogs),
+                "opening_value": _money(opening_value),
+                "closing_value": _money(closing_value),
+                "average_value": _money(average_value),
+                "average_basis_ar": (
+                    "متوسط أول وآخر الفترة" if averaged else "رصيد آخر الفترة (لا رصيد افتتاحي للصنف)"
+                ),
+                "turnover": _ratio_str(turnover),
+                "days_on_hand": (
+                    str((Decimal(period_days) / turnover).quantize(CENT, rounding=ROUND_HALF_UP))
+                    if turnover
+                    else None
+                ),
+                "reason_ar": reason,
+            }
+        )
+    rows.sort(key=lambda r: Decimal(r["cogs"]), reverse=True)
+    item_cogs = sum((Decimal(r["cogs"]) for r in rows), Decimal("0"))
+    item_average = sum((Decimal(r["average_value"]) for r in rows), Decimal("0"))
+    item_turnover = _div(item_cogs, item_average)
+    company_cogs = components["cogs"]
+    company_average = components["average"]["inventory"]
+    company_turnover = _div(company_cogs, company_average)
+    return {
+        "company": company.id,
+        "date_from": str(date_from),
+        "date_to": str(date_to),
+        "period_days": period_days,
+        "rows": rows,
+        "count": len(rows),
+        "item_totals": {
+            "cogs": _money(item_cogs),
+            "average_inventory": _money(item_average),
+            "turnover": _ratio_str(item_turnover),
+            "days_on_hand": (
+                str((Decimal(period_days) / item_turnover).quantize(CENT, rounding=ROUND_HALF_UP))
+                if item_turnover
+                else None
+            ),
+        },
+        "company_totals": {
+            "cogs": _money(company_cogs),
+            "average_inventory": _money(company_average),
+            "turnover": _ratio_str(company_turnover),
+            "days_on_hand": (
+                str((Decimal(period_days) / company_turnover).quantize(CENT, rounding=ROUND_HALF_UP))
+                if company_turnover
+                else None
+            ),
+        },
+        "reconciliation": {
+            "cogs_difference": _money(item_cogs - company_cogs),
+            "average_inventory_difference": _money(item_average - company_average),
+            "note_ar": (
+                "إجمالي الشركة من شاشة النسب (نفس مكوّناتها): تكلفة البضاعة المباعة من قائمة الدخل "
+                "ومتوسط المخزون من الميزانية. مجموع الأصناف يقرأ تكلفة بنود البيع ومرتجعاتها وقيمة "
+                "المخزون المقيّمة بالطبقات؛ الفرق — إن وجد — سببه حركات على حساب التكلفة بلا بند بيع "
+                "(تلف/تسويات/فروق تقييم) أو أرصدة بلا مخزن أو أصناف بلا طبقات."
+            ),
+        },
+        "read_only": True,
         "generated_at": timezone.localtime().isoformat(),
     }
 

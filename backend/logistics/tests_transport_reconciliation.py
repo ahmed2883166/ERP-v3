@@ -135,16 +135,18 @@ class TransportReconciliationTests(LogisticsBase):
         self.assertEqual(resp.status_code, 201, resp.content)
         self.assertEqual(self.gl("1100"), Decimal("0.00"))
 
-        # مالك 1: مستحق 16,300 − تأمين 1,630 = صافي 14,670.
+        # مالك 1: مستحق 16,300 − تأمين 1,630 = 14,670، ناقص خصم منبع ١٪
+        # على (16,300 − 1,630 = 14,670) = 146.70 ⇒ صافي 14,523.30.
         settlement_1 = self._settle(self.owner, [wb_a["id"], wb_c["id"]])
         self.assertEqual(settlement_1["gross_entitlement"], "16300.00")
         self.assertEqual(settlement_1["withholding_total"], "1630.00")
-        self.assertEqual(settlement_1["net_paid"], "14670.00")
-        # مالك 2: مستحق 9,000 − تأمين 450 = صافي 8,550.
+        self.assertEqual(settlement_1["net_paid"], "14523.30")
+        # مالك 2: مستحق 9,000 − تأمين 450 = 8,550، ناقص خصم منبع ١٪ = 85.50
+        # ⇒ صافي 8,464.50.
         settlement_2 = self._settle(self.owner2, [wb_b["id"]])
         self.assertEqual(settlement_2["gross_entitlement"], "9000.00")
         self.assertEqual(settlement_2["withholding_total"], "450.00")
-        self.assertEqual(settlement_2["net_paid"], "8550.00")
+        self.assertEqual(settlement_2["net_paid"], "8464.50")
 
         # لا مستحق متبقٍّ لأصحاب العربيات، واحتجاز التأمين كله التزام قائم.
         self.assertEqual(self.gl("2000"), Decimal("0.00"))
@@ -159,16 +161,16 @@ class TransportReconciliationTests(LogisticsBase):
         )
         self.assertEqual(
             sum((s.net_paid for s in settlements), Decimal("0")),
-            Decimal("23220.00"),
+            Decimal("22987.80"),
         )
 
         # النقد المحتفظ به = الربح 5,200 + التزام التأمين 2,080.
         self.treasury.refresh_from_db()
-        self.assertEqual(self.treasury.current_balance, Decimal("107280.00"))
-        self.assertEqual(self.gl("1000"), Decimal("7280.00"))
+        self.assertEqual(self.treasury.current_balance, Decimal("107512.20"))
+        self.assertEqual(self.gl("1000"), Decimal("7512.20"))
         self.assertEqual(
             self.gl("1000"),
-            Decimal("5200.00") + Decimal("2080.00"),
+            Decimal("5200.00") + Decimal("2080.00") + Decimal("232.20"),
         )
 
         # كل البوالص مفوترة ومسوّاة، وكل قيد متوازن، وميزان الأستاذ صفر.

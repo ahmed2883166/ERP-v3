@@ -53,7 +53,7 @@ class OwnerBorneChargeMatchesLedgerTests(LogisticsBase):
             format="json",
         )
         self.assertEqual(resp.status_code, 201, resp.content)
-        self.assertEqual(resp.data["net_paid"], "8500.00")
+        self.assertEqual(resp.data["net_paid"], "8410.00")  # 8500 − خصم منبع ١٪ على 9000 = 90
         self.assertEqual(resp.data["owner_extras_total"], "500.00")
         # لا تخفيض تكلفة ثانٍ في التسوية ولا إيراد وهمي: ربح الدفتر 1,500.
         self.assertEqual(self.gl("6100"), Decimal("8500.00"))
@@ -96,7 +96,7 @@ class WaybillProfitMatchesLedgerTests(LogisticsBase):
         self.assertEqual(self.gl("6100"), Decimal("8500.00"))
         self.assertEqual(self.gl("2000"), Decimal("-8500.00"))
         settlement = self._settle(wb["id"])
-        self.assertEqual(settlement["net_paid"], "8500.00")
+        self.assertEqual(settlement["net_paid"], "8410.00")  # 8500 − خصم منبع ١٪ على 9000 = 90
         self.assertEqual(self._ledger_profit(), Decimal("1500.00"))
         self.assertEqual(self.gl("2000"), Decimal("0.00"))
 
@@ -107,7 +107,7 @@ class WaybillProfitMatchesLedgerTests(LogisticsBase):
         self.add_addition(wb["id"], amount="500", bearer="OWNER", paid_by="USER", reimburse_to="NONE")
         delivered = self.deliver(wb["id"], treasury_account=self.treasury.pk)
         settlement = self._settle(wb["id"])
-        self.assertEqual(settlement["net_paid"], "8500.00")
+        self.assertEqual(settlement["net_paid"], "8410.00")  # 8500 − خصم منبع ١٪ على 9000 = 90
         self.assertEqual(Decimal(delivered["profit_amount"]), self._ledger_profit())
         self.assertEqual(self._ledger_profit(), Decimal("1000.00"))
         self.assertEqual(self.gl("2000"), Decimal("0.00"))

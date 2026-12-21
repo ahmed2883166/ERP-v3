@@ -17,12 +17,26 @@ from permissions.services import assign_role, seed_default_roles
 from treasury.models import TreasuryAccount
 
 
+def _link_owner_accounts(company):
+    """ربط حسابات بنود تصفية صاحب العربية — التسوية ترفض بلا ربط."""
+    from accounting.services import accounting_settings
+
+    row = accounting_settings(company)
+    row.owner_insurance_account = get_account(company, "2320")
+    row.owner_savings_account = get_account(company, "2321")
+    row.withholding_tax_account = get_account(company, "2130")
+    row.transport_commission_account = get_account(company, "4000")
+    row.save()
+
+
 class InsuranceReleaseConcurrencyTests(TransactionTestCase):
     serialized_rollback = True
 
     def test_concurrent_releases_reject_excess(self):
         company = create_company_with_setup(name="شركة نقل")
         seed_default_chart(company)
+        # بنود تصفية صاحب العربية على مفاتيح ربط صريحة (لا كود محفور في الخدمة).
+        _link_owner_accounts(company)
         activate_core_modules(company)
         activate_activity(company, "logistics")
         roles = seed_default_roles(company)
@@ -88,6 +102,8 @@ class InsuranceClaimReleaseConcurrencyTests(TransactionTestCase):
 
         company = create_company_with_setup(name="شركة نقل")
         seed_default_chart(company)
+        # بنود تصفية صاحب العربية على مفاتيح ربط صريحة (لا كود محفور في الخدمة).
+        _link_owner_accounts(company)
         activate_core_modules(company)
         activate_activity(company, "logistics")
         roles = seed_default_roles(company)
@@ -177,6 +193,8 @@ class InsuranceReleaseLockTests(TransactionTestCase):
     def test_two_concurrent_releases_of_seven_hundred_on_a_thousand(self):
         company = create_company_with_setup(name="شركة نقل")
         seed_default_chart(company)
+        # بنود تصفية صاحب العربية على مفاتيح ربط صريحة (لا كود محفور في الخدمة).
+        _link_owner_accounts(company)
         activate_core_modules(company)
         activate_activity(company, "logistics")
         roles = seed_default_roles(company)

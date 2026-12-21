@@ -12,8 +12,9 @@
   (integrations.services.build_qr_payload)، فيُعاد استخدامها بدل نسخة ثانية.
 
 كل باني يُرجع القاموس نفسه (title/company/branch/currency/meta/columns/
-rows/totals/amount_in_words/qr_svg)، فتقرأ الواجهة شكلًا واحدًا لكل
-المستندات.
+rows/charges/totals/amount_in_words/qr_svg)، فتقرأ الواجهة شكلًا واحدًا
+لكل المستندات. `charges` بنود الإضافة/الخصم المرنة المطبقة على المستند
+(فارغة لغير فاتورة البيع).
 """
 
 import base64
@@ -47,6 +48,18 @@ def fmt_qty(value) -> str:
     if normalized == normalized.to_integral_value():
         return f"{int(normalized)}"
     return f"{normalized:f}"
+
+
+def fmt_percent(value) -> str:
+    """نسبة على الورقة بلا أصفار زائدة («14» لا «14.0000»)."""
+    rate = Decimal(value or 0)
+    if rate == rate.to_integral_value():
+        return f"{int(rate)}"
+    return f"{rate.normalize():f}"
+
+
+# نوع بند الإضافة/الخصم كما يُطبع على الورقة.
+CHARGE_KIND_LABELS = {"ADDITION": "إضافة", "DEDUCTION": "خصم"}
 
 
 # طرق الدفع كما تُطبع على الورقة (القيم المخزّنة إنجليزية).
@@ -217,6 +230,7 @@ def _base(company, doc_type: str, title: str, branch, currency, template: str) -
         "meta": [],
         "columns": [],
         "rows": [],
+        "charges": [],
         "totals": [],
         "amount_in_words": "",
         "qr_svg": "",
@@ -233,6 +247,78 @@ def _invoice_currency(invoice, company):
 # ---------------------------------------------------------------------------
 # المبيعات
 # ---------------------------------------------------------------------------
+
+
+def _applied_charges(invoice):
+    """بنود الإضافة/الخصم المطبقة على الفاتورة: بيع/خدمة ثم نقل.
+
+    كلاهما بنود مرنة مطبقة بعملة الفاتورة، ومجمولهما داخل الإجمالي
+    الفرعي المحفوظ (retail.services.compute_invoice_totals) — فتُطبع
+    سطورًا مستقلة ويُطرح صافيها من الفرعي، فلا ازدواج ولا انحراف عن
+    الإجمالي المحفوظ.
+    """
+    return list(invoice.transport_adjustments.all()) + list(invoice.adjustments.all())
+
+
+def _charge_row(adj) -> dict:
+    """سطر بند إضافة/خصم على الورقة بعملة الفاتورة.
+
+    اللقطة تحفظ الاسم والنوع والمبلغ ونسبة الضريبة وطريقة الحساب وقيمة
+    التعريف وقت التطبيق؛ فالورقة تطبع «2%» التي حُسب بها المبلغ فعلًا، لا
+    نسبة تعريف قد تغيّر بعد الفاتورة.
+    """
+    return {
+        "name": _text(adj.name),
+        "kind": adj.kind,
+        "kind_label": CHARGE_KIND_LABELS.get(adj.kind, adj.kind),
+        # النسبة تُعرض لبند نسبي فقط؛ البند المقطوع قيمته بالعملة الأساسية
+        # وقت التعريف فلا تُطبع كنسبة.
+        "percent": fmt_percent(adj.value) if adj.calc_type == "PERCENT" else "",
+        "amount": fmt_money(adj.signed_amount),
+        "tax_rate": fmt_percent(adj.tax_rate),
+        "tax_amount": fmt_money(adj.signed_tax),
+    }
+
+
+def _sales_invoice_totals(invoice, company, charges, net_charges) -> list[tuple]:
+    """سطور إجماليات فاتورة البيع بعملة الفاتورة، مرتّبة كما تُقرأ محاسبيًا.
+
+    الترتيب: الإجمالي الفرعي للأصناف، ثم صافي بنود الإضافة/الخصم، ثم خصم
+    المستند، ثم الضريبة، ثم الإجمالي. مجموع سطور الورقة يساوي الإجمالي
+    المطبوع بالحرف: أصناف + صافي البنود = الإجمالي الفرعي المحفوظ، ثم
+    − الخصم + الضريبة = الإجمالي.
+    """
+    foreign = bool(invoice.currency_id and invoice.currency_id != company.currency_id)
+    if foreign and invoice.total_fc is not None:
+        # الورقة بعملة الفاتورة: سطور الأصناف والبنود بها، فالإجماليات
+        # أيضًا؛ والإجمالي بالأساسي يبقى سطرًا مستقلًا للقراءة المحاسبية.
+        subtotal = invoice.subtotal_fc
+        discount = invoice.discount_total_fc
+        tax = invoice.tax_total_fc
+        wht = invoice.wht_amount_fc
+        total = invoice.total_fc
+        base_total = invoice.total
+    else:
+        subtotal = invoice.subtotal
+        discount = invoice.discount_total
+        tax = invoice.tax_total
+        wht = invoice.wht_amount
+        total = invoice.total
+        base_total = None
+    # بلا بنود تبقى الورقة كما هي اليوم («الإجمالي الفرعي»)؛ ومع البنود
+    # يتضح أن السطر للأصناف وحدها لأن صافي البنود صار سطرًا مستقبلًا.
+    subtotal_label = "الإجمالي الفرعي للأصناف" if charges else "الإجمالي الفرعي"
+    totals = [(subtotal_label, subtotal - net_charges, False)]
+    if charges:
+        totals.append(("صافي الإضافات والخصومات", net_charges, False))
+    totals.append(("الخصم", discount, False))
+    totals.append(("الضريبة", tax, False))
+    if wht:
+        totals.append(("خصم ضريبة الخصم والإضافة", wht, False))
+    totals.append(("الإجمالي", total, True))
+    if base_total is not None:
+        totals.append(("الإجمالي بالأساسي", base_total, True))
+    return totals
 
 
 def build_sales_invoice(invoice, company, template: str) -> dict:
@@ -267,19 +353,10 @@ def build_sales_invoice(invoice, company, template: str) -> dict:
         )
         for line in invoice.lines.all()
     ]
-    totals = [
-        ("الإجمالي الفرعي", invoice.subtotal, False),
-        ("الخصم", invoice.discount_total, False),
-        ("الضريبة", invoice.tax_total, False),
-    ]
-    if invoice.wht_amount:
-        totals.append(("خصم ضريبة الخصم والإضافة", invoice.wht_amount, False))
-    totals.append(("الإجمالي", invoice.total, True))
-    if invoice.currency_id and invoice.currency_id != company.currency_id:
-        # `invoice.total` أساسي أصلًا (والأجنبي في `total_fc`)؛ ضربه في سعر
-        # الصرف مرة ثانية كان يُظهر 5,700 × 50 = 285,000 في ورقة العميل.
-        totals.append(("الإجمالي بالأساسي", invoice.total, True))
-    doc["totals"] = _totals(totals)
+    applied = _applied_charges(invoice)
+    doc["charges"] = [_charge_row(adj) for adj in applied]
+    net_charges = sum((adj.signed_amount for adj in applied), Decimal("0"))
+    doc["totals"] = _totals(_sales_invoice_totals(invoice, company, doc["charges"], net_charges))
     doc["amount_in_words"] = amount_in_words(words_total, currency)
     doc["qr_svg"], doc["qr_note"] = _einvoice_qr(invoice)
     return doc

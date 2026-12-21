@@ -4634,13 +4634,7 @@ def dead_stock_report(company, *, days=90, as_of=None, branch_id=None, with_cost
         if since is not None and since < threshold:
             continue
         bucket = (
-            "never"
-            if since is None
-            else "upto_180"
-            if since <= 180
-            else "upto_365"
-            if since <= 365
-            else "over_365"
+            "never" if since is None else "upto_180" if since <= 180 else "upto_365" if since <= 365 else "over_365"
         )
         total_quantity += quantity
         total_value += value
@@ -4780,9 +4774,7 @@ def inventory_turnover_report(company, date_from, date_to, branch=None) -> dict:
                 ),
                 "turnover": _ratio_str(turnover),
                 "days_on_hand": (
-                    str((Decimal(period_days) / turnover).quantize(CENT, rounding=ROUND_HALF_UP))
-                    if turnover
-                    else None
+                    str((Decimal(period_days) / turnover).quantize(CENT, rounding=ROUND_HALF_UP)) if turnover else None
                 ),
                 "reason_ar": reason,
             }

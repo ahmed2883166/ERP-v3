@@ -524,9 +524,7 @@ class InventoryTurnoverView(_ReportView):
         date_from, date_to, err = self._period(request)
         if err:
             return err
-        payload = services.inventory_turnover_report(
-            company, date_from, date_to, branch=self._branch(request)
-        )
+        payload = services.inventory_turnover_report(company, date_from, date_to, branch=self._branch(request))
         return self._respond(request, "inventory-turnover", payload)
 
 

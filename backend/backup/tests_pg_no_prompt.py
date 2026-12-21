@@ -80,7 +80,11 @@ class PgToolsDoNotPromptTests(SimpleTestCase):
             with self.assertRaises(services.BackupError) as ctx:
                 services.run_pg_dump("/tmp/does-not-need-to-exist.dump")
         message = str(ctx.exception)
-        self.assertIn("something in another language", message)
+        # بند ٣٥: التفصيل الخام للأداة يبقى في سجل السيرفر وحده (قد يحمل
+        # مسار خادم داخليًا أو اسم مستخدم القاعدة)، والرسالة عربية ثابتة
+        # تذكر بيانات الاتصال. التست كان يطلب النص الخام في الرسالة، وهو
+        # ما رفضه بند ٣٥ — ويبقى مقصوده محفوظًا: لا مطابقة لنص إنجليزي.
+        self.assertNotIn("something in another language", message)
         self.assertIn("DATABASE_URL", message)
 
     def test_dump_and_restore_never_prompt_for_password(self):

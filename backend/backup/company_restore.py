@@ -937,6 +937,16 @@ def _assert_schema_matches(package):
         extra = present - set(known)
         if extra:
             problems.append(f"حقول لا يعرفها هذا الإصدار في «{label}»: " + ", ".join(sorted(extra)[:5]))
+        # بصمة المخطط تحكي عن الحقول المُعلنة وقت النسخ، لا عن صفوفها: صف
+        # جاء من إصدار أحدث بمخطط معلن قديم كان يمرّ ويُهمل حقله الجديد
+        # بصمت في _decode_row. نفحص مفاتيح الصفوف نفسها أيضًا.
+        row_extra = set()
+        for row in package.rows.get(label) or []:
+            row_extra |= set(row) - set(known)
+        if row_extra:
+            problems.append(
+                f"صفوف «{label}» تحمل حقولًا لا يعرفها هذا الإصدار: " + ", ".join(sorted(row_extra)[:5])
+            )
         excluded = company_graph.excluded_field_names(model)
         for attname, field in known.items():
             if attname in present or attname == "id" or field.name in excluded:

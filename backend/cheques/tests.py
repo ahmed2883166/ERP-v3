@@ -221,11 +221,27 @@ class ChequeTests(TestCase):
         clear_cheque(cheque, user=self.user, confirm_negative_treasury=True)
         cheque.refresh_from_db()
         self.assertEqual(cheque.status, Cheque.Status.CLEARED)
+        # fix3-5: الشيك الصادر المستحق اليوم أو بعده يُرحَّل عند الإصدار
+        # (مدين 2000 / دائن 2105 «شيكات صادرة مستحقة»)، فقيد التحصيل يقفل
+        # الوسيط وحده: مدين 2105 / دائن البنك — لا دفعة مورد ثانية تُدين
+        # 2000 مرتين. سداد المورد يتحقق على قيد الإصدار أدناه.
         lines = list(cheque.journal_entry.lines.all())
-        supp_line = [l for l in lines if l.account.code == "2000"][0]
+        interim_line = [l for l in lines if l.account.code == "2105"][0]
         bank_line = [l for l in lines if l.account.code == "1010"][0]
-        self.assertEqual(supp_line.debit, Decimal("1000"))
+        self.assertEqual(interim_line.debit, Decimal("1000"))
         self.assertEqual(bank_line.credit, Decimal("1000"))
+        self.assertIsNotNone(cheque.post_dated_issue_payment_id)
+        from purchasing.models import SupplierPayment
+
+        issue_payment = SupplierPayment.objects.get(pk=cheque.post_dated_issue_payment_id)
+        issue_lines = list(issue_payment.treasury_transaction.journal_entry.lines.all())
+        issue_supplier = [l for l in issue_lines if l.account.code == "2000"][0]
+        self.assertEqual(issue_supplier.debit, Decimal("1000"))
+        # الوسيط 2105 يُدان عند الإصدار في قيد وسيط مستقل (مدين البنك /
+        # دائن 2105) ويسده قيد التحصيل أعلاه.
+        interim_lines = list(cheque.post_dated_interim_entry.lines.all())
+        interim_credit = [l for l in interim_lines if l.account.code == "2105"][0]
+        self.assertEqual(interim_credit.credit, Decimal("1000"))
         from purchasing.services import supplier_outstanding
 
         self.assertEqual(supplier_outstanding(self.company, self.supplier), Decimal("2000"))

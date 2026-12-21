@@ -114,8 +114,11 @@ describe("شركة: إعداد منع الاعتماد الذاتي", () => {
         <CompaniesPage />
       </MemoryRouter>,
     );
+    // بند ٣٢: المفتاح كان في الموديل وبلا واجهة. النص الحالي يغطي
+    // الاتجاهين (fix3-5: الصادر والوارد)، فالتست القديم كان يبحث عن
+    // «الصادرة» وحدها فيفشل على الاسم الصحيح.
     const toggle = (await screen.findByLabelText(
-      /ترحيل الشيكات الصادرة المؤجلة عند الإصدار/,
+      /ترحيل الشيكات المؤجلة/,
     )) as HTMLInputElement;
     expect(toggle.checked).toBe(false);
     fireEvent.click(toggle);

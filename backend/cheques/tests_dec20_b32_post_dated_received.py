@@ -154,6 +154,50 @@ class PostDatedReceivedTests(TestCase):
         self.assertEqual(Decimal(report["buckets"]["over_90"]), Decimal("2000.00"))
         self.assertEqual(Decimal(report["buckets"]["1_30"]), Decimal("0.00"))
 
+    def test_clearance_rewrites_the_plan_with_the_edited_allocation(self):
+        """بند ٣٢: توزيع شاشة التحصيل يُكتب على خطة الشيك — الأعمار تُقرأ منها.
+
+        قبل الإصلاح كان التوزيع يُتحقَّق منه ثم يُهمل، فتبقى الخطة كما
+        وُضعت عند الاستلام (FIFO) وتخالف ما أدخله المستخدم.
+        """
+        from .models import ChequeAllocation
+
+        old_invoice = self._invoice_dated("SI-B32-PLAN-OLD", Decimal("7000"), 120)
+        new_invoice = self._invoice_dated("SI-B32-PLAN-NEW", Decimal("5000"), 5)
+        cheque = self._received("CH-B32-PLAN")
+        due = self.today + datetime.timedelta(days=30)
+        with override_settings(TEST_TODAY=due):
+            clear_cheque(
+                cheque,
+                user=self.user,
+                treasury_account=self.bank,
+                clear_date=due,
+                allocations=[
+                    {"invoice": old_invoice.pk, "amount": "2000"},
+                    {"invoice": new_invoice.pk, "amount": "8000"},
+                ],
+            )
+        rows = {row.invoice_id: row.amount for row in ChequeAllocation.objects.filter(cheque=cheque).order_by("id")}
+        self.assertEqual(rows, {old_invoice.pk: Decimal("2000.00"), new_invoice.pk: Decimal("8000.00")})
+
+    def test_settlement_read_helper_does_not_write(self):
+        """دالة حساب سداد الشيك المؤجل قراءة فقط — لذلك لا حدث تدقيق لها."""
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        from retail.services import post_dated_settled_on_invoice
+
+        invoice = self._invoice("SI-B32-READ")
+        self._received("CH-B32-READ")
+        with CaptureQueriesContext(connection) as ctx:
+            post_dated_settled_on_invoice(self.company, invoice)
+        writes = [
+            q["sql"]
+            for q in ctx.captured_queries
+            if q["sql"].lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE"))
+        ]
+        self.assertEqual(writes, [])
+
     def test_allocation_to_another_customer_invoice_is_refused(self):
         other = create_customer_with_opening(company=self.company, name="عميل آخر ٣٢", opening_balance=0)
         foreign = SalesInvoice.objects.create(

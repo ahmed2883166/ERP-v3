@@ -909,8 +909,18 @@ def clear_cheque(
         )
     if cheque.kind == Cheque.Kind.RECEIVED and cheque.post_dated_receipt_entry_id:
         # بند ٣٢: السداد وقع عند الاستلام (خطة الشيك على الفواتير + قيد
-        # 1120/1100)، فلا تخصيص جديد عند التحصيل — محاولته تُرفض لأن
-        # الفاتورة المربوطة سُدّدت أصلًا فيبقى متبقيها صفرًا.
+        # 1120/1100)، فلا إيصال عميل جديد عند التحصيل. لكن التوزيع الذي
+        # عدّله المستخدم في شاشة التحصيل يُكتب على خطة الشيك — الأعمار
+        # تُحسب من الخطة (`_apply_post_dated_settlements`)، فإهماله كان
+        # يُبقي التوزيع الافتراضي عند الاستلام ويخالف ما أدخله المستخدم
+        # (فاتورة قديمة تظهر مسدَّدة رغم تخصيص ٢٠٠٠ عليها فقط).
+        if allocations_given and allocations:
+            plan = _plan_rows(allocations)
+            _store_plan(cheque, plan, created_by=user)
+            primary_id, _ = _plan_primary(plan, cheque.kind, cheque.company)
+            if primary_id is not None and primary_id != cheque.related_invoice_id:
+                cheque.related_invoice_id = primary_id
+                cheque.save(update_fields=["related_invoice_id"])
         allocations = []
         manual_allocations = False
     if cheque.kind == Cheque.Kind.RECEIVED:
@@ -1000,7 +1010,9 @@ def clear_cheque(
     # الحقيقي لا نية قديمة تغيّرت أثناء التحصيل.
     # الشيك المؤجل نُفِّذت خطته عند الإصدار؛ تحصيله بلا تخصيصات جديدة لا
     # يمحو الخطة (وإلا اختفى توزيع تم فعلًا من الشاشة).
-    if allocations or not cheque.post_dated_issue_payment_id:
+    # الشيك المؤجل الوارد نُفِّذت خطته عند الاستلام، وخطة التحصيل كُتبت في
+    # فرع بند ٣٢ أعلاه؛ محوها هنا بخطة فارغة كان يمسح توزيع المستخدم.
+    if allocations or not (cheque.post_dated_issue_payment_id or cheque.post_dated_receipt_entry_id):
         _store_plan(
             cheque,
             [

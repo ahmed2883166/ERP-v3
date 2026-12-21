@@ -71,6 +71,11 @@ EXEMPT = {
         "consume_customer_advances_on_invoice": (
             "مغلّف دفعة عند ترحيل الفاتورة: كل تخصيص داخلي يمرّ بـ_post_customer_advance_allocation الذي يسجّل حدثه بنفسه."
         ),
+        "post_dated_settled_on_invoice": (
+            "دالة قراءة فقط — بترجع مبلغًا (ما سدّدته الشيكات الواردة المؤجلة على فاتورة) ولا تكتب صفًا؛ "
+            "الاسم يبدأ بـpost_ فالتقطها حارس التغطية. يثبت خلوّها من الكتابة اختبار "
+            "cheques/tests_dec20_b32_post_dated_received.py::test_settlement_read_helper_does_not_write."
+        ),
     },
     "assets.services": {
         "post_partial_depreciation": (

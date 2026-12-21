@@ -85,7 +85,10 @@ class StockReportBatchTests(TestCase):
         # الرابع: آخر حركة مخزنية لكل صنف/مخزن (MAX(movement_date) مجمّعة
         # في استعلام واحد) — عمود «آخر حركة» أُضيف بعد كتابة التست، وما
         # يحميه الحارس قائم: العدد ثابت لا يتبع عدد الأصناف.
-        with self.assertNumQueries(4):
+        # الخامس (دفعة ٤): الوارد من بنود أوامر الشراء المعتمدة/الجزئية
+        # لقائمة حد الطلب — استعلام واحد لكل البنود. القياس: ٦ أصناف + ٦ بنود
+        # أوامر شراء زادت الصفوف من ٤ إلى ١١ وبقي العدد ٥.
+        with self.assertNumQueries(5):
             report = stock_report(self.company)
         self.assertEqual(len(report["rows"]), Stock.objects.filter(company=self.company).count())
 

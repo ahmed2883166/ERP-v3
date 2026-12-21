@@ -1234,14 +1234,27 @@ def _consume_detail(
         total = quantity * unit
 
     total = total.quantize(CENT, rounding=ROUND_HALF_UP)
-    if method == "AVG" and stock.quantity == quantity and stock.book_value != total:
-        # L-040: نفاد الرصيد — يُصرف ما تبقّى في القيمة الدفترية بالضبط
-        # فيُصفّى فرق تقريب المتوسط بدل أن يبقى قرشًا معلّقًا.
+    if stock.quantity == quantity and stock.book_value != total:
+        # L-040 (موسّعًا لكل الطرق): نفاد الرصيد — يُصرف ما تبقّى في القيمة
+        # الدفترية بالضبط فيُصفّى فرق التقريب بدل أن يبقى قرشًا معلّقًا.
+        #
+        # كان القيد على AVG وحده. وفي FIFO/STD تُبنى القيمة الدفترية بجمع
+        # تقريبي لكل استلام (`book_value = (book_value + qty*unit).quantize`)
+        # بينما الطبقات تحتفظ بأربع خانات، فيبقى الفرق المتراكم في 1200
+        # بعد تصفير الكمية (دفتر الأستاذ يصرف مجموع الطبقات والرصيد يصير
+        # صفرًا) — انحراف دائم بين مساعد المخزون وحساب المخزون.
+        #
+        # الفرق يُحمَّل على الشريحة الأخيرة في تكلفتها وحدها حتى يبقى مجموع
+        # الشرائح مساويًا للمبلغ المصروف فعلًا، فيعيد العكس عند إعادة
+        # الإدخال القيمة الدفترية نفسها.
+        diff = stock.book_value - total
         total = stock.book_value
         if chunks:
-            chunks[-1]["unit_cost"] = (
-                (total / quantity).quantize(COST4, rounding=ROUND_HALF_UP) if quantity else Decimal("0")
-            )
+            last = chunks[-1]
+            last_quantity = Decimal(str(last["quantity"]))
+            if last_quantity:
+                last_amount = last_quantity * Decimal(str(last["unit_cost"])) + diff
+                last["unit_cost"] = (last_amount / last_quantity).quantize(COST4, rounding=ROUND_HALF_UP)
     stock.quantity -= quantity
     new_book_value = (
         Decimal("0") if stock.quantity == 0 else (stock.book_value - total).quantize(CENT, rounding=ROUND_HALF_UP)

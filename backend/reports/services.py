@@ -1259,21 +1259,40 @@ def equity_statement(company, date_from, date_to, branch=None) -> dict:
     }
 
 
+def _fiscal_year_starts(company):
+    """بدايات السنوات المالية للشركة.
+
+    قيد الافتتاح الافتراضي (`partners.services._opening_entry_date`) يُؤرَّخ
+    ببداية السنة المالية الجارية، لا بتاريخ يمرّره المستخدم — فتاريخ كهذا
+    لا يصلح أساسًا لعمر الرصيد: رصيد أُدخل اليوم كان يظهر «متأخر ٩٠+»
+    لأن تاريخه الافتراضي أول يناير (L-034).
+    """
+    from core.models import FiscalYear
+
+    return set(FiscalYear.objects.filter(company=company).values_list("start_date", flat=True))
+
+
 def _opening_effective_date(company, source_type, partner):
     """تاريخ سريان الرصيد الافتتاحي للشريك: تاريخ قيد الافتتاح
-    (customer_opening/supplier_opening) إن وُجد، وإلا تاريخ إنشاء
-    الشريك. تقرير أعمار بتاريخ سابق للسريان لا يُظهر الرصيد —
-    عميل أُنشئ في ديسمبر برصيد 50,000 لا يظهر في تقرير يونيو."""
+    (customer_opening/supplier_opening) إن كان تاريخًا صريحًا، وإلا تاريخ
+    إنشاء الشريك. تقرير أعمار بتاريخ سابق للسريان لا يُظهر الرصيد —
+    عميل أُنشئ في ديسمبر برصيد 50,000 لا يظهر في تقرير يونيو.
+
+    تاريخ القيد المساوي لبداية سنته المالية افتراضي لا صريح، فالعمر يبدأ
+    من إنشاء الملف (ولا يتقدّم على تاريخ القيد)."""
     entry_date = (
         JournalEntry.objects.filter(company=company, source_type=source_type, source_id=str(partner.pk))
         .order_by("entry_date", "id")
         .values_list("entry_date", flat=True)
         .first()
     )
-    if entry_date is not None:
-        return entry_date
     created = getattr(partner, "created_at", None)
-    return created.date() if created else None
+    created_date = created.date() if created else None
+    if entry_date is not None and entry_date not in _fiscal_year_starts(company):
+        return entry_date
+    if entry_date is None or created_date is None:
+        return entry_date if entry_date is not None else created_date
+    return max(entry_date, created_date)
 
 
 def _opening_data_prefetch(company, partner_type, partner_ids, as_of_date):
@@ -1296,6 +1315,11 @@ def _opening_data_prefetch(company, partner_type, partner_ids, as_of_date):
     ):
         if str(row["source_id"]).isdigit():
             effective[int(row["source_id"])] = row["first_date"]
+    # تاريخ القيد المساوي لبداية سنته المالية افتراضي (لا صريح)، فيُسقط
+    # هنا ليعود المتصل إلى تاريخ إنشاء الملف — نفس قاعدة
+    # `_opening_effective_date`.
+    fiscal_starts = _fiscal_year_starts(company)
+    effective = {pk: day for pk, day in effective.items() if day not in fiscal_starts}
     future_delta = defaultdict(Decimal)
     for row in (
         JournalEntry.objects.filter(

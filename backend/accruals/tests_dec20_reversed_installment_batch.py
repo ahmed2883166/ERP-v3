@@ -69,7 +69,10 @@ class ReversedInstallmentRerunTests(TestCase):
         self.assertEqual(row.journal_entry.entry_date, datetime.date(2026, 11, 30))
 
         self._close_month(2026, 11)
-        reverse_amortization(row.pk)  # العكس في ديسمبر — فترة مفتوحة
+        # العكس في ديسمبر — فترة مفتوحة. التاريخ صريح (أول ديسمبر) لأن
+        # إعادة الترحيل تُؤرَّخ بتاريخ قيد العكس نفسه، والافتراضي «اليوم»
+        # يجعل التست يعتمد على تاريخ تشغيله.
+        reverse_amortization(row.pk, reversal_date=datetime.date(2026, 12, 1))
 
         result = run_amortization(self.company, 2026, 11)
 

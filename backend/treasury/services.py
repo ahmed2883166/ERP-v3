@@ -23,7 +23,7 @@ from audit.services import log_action
 from core.confirmations import negative_treasury_confirmed
 
 from .models import TreasuryAccount, TreasuryTransaction, TreasuryTransfer
-from core.clock import today as clock_today
+from core.clock import today as clock_today, local_date
 from core.posting_dates import assert_not_future
 from django.utils import timezone
 
@@ -1517,7 +1517,7 @@ def weekly_negative_treasury_report(company, *, days=7, end=None, branch=None) -
             if entry_date:
                 if not (window_from <= str(entry_date) <= window_to):
                     continue
-            elif not (window_from <= log.created_at.date().isoformat() <= window_to):
+            elif not (window_from <= local_date(log.created_at).isoformat() <= window_to):
                 # سجل قديم بلا تاريخ حركة محفوظ: يُحكم بوقت التأكيد كما كان.
                 continue
             rows.append(

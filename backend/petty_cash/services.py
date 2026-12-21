@@ -25,7 +25,7 @@ from django.db import transaction
 from accounting.models import JournalEntry
 from cost_centers.services import assert_expense_cost_center
 from accounting.services import get_or_create_account, post_journal, reverse_journal
-from core.clock import today as clock_today
+from core.clock import today as clock_today, local_date
 from audit.services import log_action
 from treasury.models import TreasuryTransaction
 from treasury.services import post_treasury_transaction, reverse_treasury_transaction
@@ -154,7 +154,7 @@ def _assert_count_date_valid(fund, count_date):
     if fund.funding_transaction_id is not None:
         funding_date = fund.funding_transaction.transaction_date
     if funding_date is None:
-        funding_date = fund.created_at.date()
+        funding_date = local_date(fund.created_at)
     if count_date < funding_date:
         raise ValidationError(
             f"تاريخ الجرد ({count_date}) أقدم من تاريخ تمويل الصندوق ({funding_date}) — "
@@ -563,7 +563,7 @@ def settle_fund(
     if locked.funding_transaction_id is not None:
         funding_date = locked.funding_transaction.transaction_date
     if funding_date is None:
-        funding_date = locked.created_at.date()
+        funding_date = local_date(locked.created_at)
     if settlement_date < funding_date:
         raise ValidationError(f"تاريخ التسوية ({settlement_date}) أقدم من تاريخ تمويل الصندوق ({funding_date}).")
     # المبلغ المعتمد سقفٌ في كل تاريخ: ما يلزم لإعادة التعبئة يُحسب على رصيد

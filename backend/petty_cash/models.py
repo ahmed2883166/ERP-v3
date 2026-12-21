@@ -13,6 +13,7 @@
 - الصرف الزائد عن رصيد الصندوق مرفوض، والتصحيح بقيد عكسي لا بحذف.
 """
 
+from core.clock import local_date
 import datetime
 from decimal import Decimal
 
@@ -196,7 +197,7 @@ class PettyCashFund(models.Model):
         if self.funding_transaction_id is not None:
             funding_date = self.funding_transaction.transaction_date
         if funding_date is None:
-            funding_date = self.created_at.date()
+            funding_date = local_date(self.created_at)
         total = self.initial_funding_amount if funding_date <= as_of_date else Decimal("0")
         total += self.settlements.filter(
             status=PettyCashSettlement.Status.POSTED, settlement_date__lte=as_of_date

@@ -20,7 +20,7 @@ from django.db.models import Max
 from django.utils import timezone
 
 from core.country_features import assert_feature_available, einvoice_authority_for_country
-from core.clock import today as clock_today
+from core.clock import today as clock_today, local_date
 from core.services import assert_not_self_approval
 
 from . import crypto
@@ -1518,7 +1518,7 @@ def match_raw_punch(punch, employee, user=None):
     punch.branch = employee.branch
     punch.save(update_fields=["employee", "branch"])
     pair_punches(punch.company, user=user, branch=employee.branch)
-    return AttendanceRecord.objects.filter(employee=employee, work_date=punch.punched_at.date()).first()
+    return AttendanceRecord.objects.filter(employee=employee, work_date=local_date(punch.punched_at)).first()
 
 
 def parse_iclock_attlog(text: str):

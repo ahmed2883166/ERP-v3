@@ -4,6 +4,7 @@
 retail.costing / purchasing) — لا مسار ترحيل موازٍ هنا.
 """
 
+from core.clock import local_date
 from decimal import Decimal, ROUND_HALF_UP
 
 from django.db import transaction
@@ -313,7 +314,7 @@ def _received_after_receipt(doc, line, source_type, source_id, warehouse_id) -> 
     )
     if own is None:
         return Decimal("0")
-    own_date = own.movement_date or own.created_at.date()
+    own_date = own.movement_date or local_date(own.created_at)
     later = (
         StockMovement.objects.filter(
             company=doc.company,

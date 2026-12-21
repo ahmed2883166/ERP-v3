@@ -29,7 +29,7 @@ from .models import (
     VatReturnPayment,
     WithholdingTaxRate,
 )
-from core.clock import today as clock_today
+from core.clock import today as clock_today, local_date
 
 CENT = Decimal("0.01")
 VAT_FILED_STATUSES = (
@@ -742,7 +742,7 @@ def _vat_prior_declared_outstanding(company, period_start, period_end, as_of_end
         if (
             prior_return.status == VatReturn.Status.OFFSET
             and prior_return.offset_settled_at is not None
-            and prior_return.offset_settled_at.date() <= period_end
+            and local_date(prior_return.offset_settled_at) <= period_end
         ):
             continue
         paid_before = VatReturnPayment.objects.filter(

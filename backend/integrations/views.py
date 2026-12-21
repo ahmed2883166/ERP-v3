@@ -1,5 +1,6 @@
 """واجهات جاهزية الربط — كلها اختيارية ولا تمس مسار الفوترة/الحضور."""
 
+from core.clock import local_date
 from django.db.models import Q
 from django.http import HttpResponse
 from rest_framework import status, viewsets
@@ -992,6 +993,6 @@ class RawPunchViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ReadOnlyMo
                 "employee": employee.pk,
                 "employee_name": employee.full_name_ar,
                 "attendance_record": record.pk if record else None,
-                "work_date": punch.punched_at.date(),
+                "work_date": local_date(punch.punched_at),
             }
         )

@@ -17,7 +17,7 @@ from django.db.models import F, Q, Sum
 from django.db.models.functions import Coalesce
 
 from audit.services import log_action
-from core.clock import today as clock_today
+from core.clock import today as clock_today, local_date
 
 from .models import ChartOfAccount, JournalEntry
 from .services import (
@@ -755,7 +755,7 @@ def pre_close_check(
             open_waybills,
             lambda w: {
                 "label": w.number or str(w.pk),
-                "date": str(w.pickup_date or w.created_at.date()),
+                "date": str(w.pickup_date or local_date(w.created_at)),
                 "detail": f"{w.get_status_display()} — {w.client_price}",
             },
             hint="التسليم بعد الإقفال مرفوض في فترة مقفلة، فتُفقد إيرادات السنة. "
@@ -1048,7 +1048,7 @@ def pre_close_check(
         unpaid_orders,
         lambda o: {
             "label": f"طاولة {o.table_number}",
-            "date": str(o.created_at.date()),
+            "date": str(local_date(o.created_at)),
             "detail": f"{o.get_status_display()} — {o.total_amount}",
         },
         hint="حصّل الطلب أو ألغه قبل الإقفال — إيراده لا يُرحَّل إلا عند الدفع.",
@@ -1183,7 +1183,7 @@ def pre_close_check(
         done_orders,
         lambda o: {
             "label": o.title,
-            "date": str(o.completed_date or (o.completed_at.date() if o.completed_at else o.order_date or end)),
+            "date": str(o.completed_date or (local_date(o.completed_at) if o.completed_at else o.order_date or end)),
             "detail": f"{o.customer.name if o.customer_id else ''} — {o.amount}",
         },
         hint="أمر منفذ بلا فاتورة إيراده خارج السنة؛ فوتره أو ألغِه قبل الإقفال.",
@@ -1217,7 +1217,7 @@ def pre_close_check(
         customs_drafts,
         lambda c: {
             "label": c.declaration_no or f"شحنة {c.shipment.number or c.shipment.pk}",
-            "date": str(c.declaration_date or c.shipment.created_at.date()),
+            "date": str(c.declaration_date or local_date(c.shipment.created_at)),
             "detail": f"رسم {c.duty_amount} — ضريبة {c.vat_amount}",
         },
         hint="البيان الجمركي المسودة ترحيله بعد الإقفال يرفضه حارس الفترة المقفلة.",
@@ -1480,7 +1480,7 @@ def pre_close_notices(company, fiscal_year):
                 "items": [
                     {
                         "label": sh.number or str(sh.pk),
-                        "date": str(sh.shipping_date or sh.created_at.date()),
+                        "date": str(sh.shipping_date or local_date(sh.created_at)),
                         "detail": sh.reference or sh.get_status_display(),
                     }
                     for sh in in_transit[:10]

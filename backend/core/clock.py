@@ -26,3 +26,15 @@ def today():
     if isinstance(override, datetime.date):
         return override
     return datetime.date.fromisoformat(str(override))
+
+
+def local_date(value):
+    """تاريخ محلي لقيمة زمنية محفوظة بتوقيت UTC.
+
+    `datetime.date()` على قيمة aware يعطي تاريخ UTC: بين منتصف الليل المحلي
+    وUTC يكون «يوم الأمس»، فتُقارن الحركة بتاريخ خاطئ أو تسقط من نافذة
+    التقرير. هذا الموضع الوحيد الذي يحوّل زمنًا محفوظًا إلى تاريخ.
+    """
+    if value is None:
+        return None
+    return timezone.localtime(value).date() if timezone.is_aware(value) else value.date()

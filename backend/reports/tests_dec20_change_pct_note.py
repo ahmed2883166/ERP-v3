@@ -25,6 +25,18 @@ from reports.services import (
 from retail.tests import make_company
 
 
+def _note_keys(note):
+    """مفاتيح البنود المذكورة في ملاحظة نسبة التغير.
+
+    «other_revenue (» يحتوي «revenue (» كنص فرعي، فمقارنة النص الخام تعطي
+    نتيجة خاطئة (بند revenue يبدو مسكوتًا وهو محسوب). نفكّ البنود ونقارن
+    المفتاح نفسه.
+    """
+    if not note or ": " not in note:
+        return set()
+    return {item.split(" (", 1)[0] for item in note.split(": ", 1)[1].split("، ")}
+
+
 class ChangePctNoteTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user = make_company()
@@ -98,7 +110,7 @@ class ChangePctNoteTests(TestCase):
         # بنود أخرى بلا حركة أساسها صفر ⇒ الملاحظة موجودة وتسمّيها، ولا
         # تدّعي أن كل النسب محسوبة.
         self.assertIsNotNone(report["change_pct_note_ar"])
-        self.assertNotIn("revenue (", report["change_pct_note_ar"])
+        self.assertNotIn("revenue", _note_keys(report["change_pct_note_ar"]))
 
     def test_balance_sheet_comparison_carries_the_note_key(self):
         report = balance_sheet_comparison(self.company, self.date_to, self.prior_year)

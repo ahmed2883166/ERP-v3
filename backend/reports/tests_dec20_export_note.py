@@ -21,6 +21,18 @@ from reports.services import cash_flow_comparison, income_statement_comparison
 from retail.tests import make_company
 
 
+def _note_keys(note):
+    """مفاتيح البنود المذكورة في ملاحظة نسبة التغير.
+
+    «other_revenue (» يحتوي «revenue (» كنص فرعي، فمقارنة النص الخام تعطي
+    نتيجة خاطئة (بند revenue يبدو مسكوتًا وهو محسوب). نفكّ البنود ونقارن
+    المفتاح نفسه.
+    """
+    if not note or ": " not in note:
+        return set()
+    return {item.split(" (", 1)[0] for item in note.split(": ", 1)[1].split("، ")}
+
+
 class ComparisonExportNoteTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user = make_company()
@@ -76,7 +88,7 @@ class ComparisonExportNoteTests(TestCase):
         self._negative_prior_revenue()
         payload = income_statement_comparison(self.company, self.date_from, self.date_to, self.prior_year)
         self.assertIsNotNone(payload["change_pct_note_ar"])
-        self.assertIn("revenue (", payload["change_pct_note_ar"])
+        self.assertIn("revenue", _note_keys(payload["change_pct_note_ar"]))
         document = build_document("income-statement", payload)
         notes = [section.note for section in document.sections if section.note]
         self.assertEqual(len(notes), 1)
@@ -118,4 +130,4 @@ class ComparisonExportNoteTests(TestCase):
         # بنود أخرى أساسها صفر ⇒ الملاحظة موجودة وتخصّها، لكنها لا تدّعي
         # تسكيت revenue.
         if notes:
-            self.assertNotIn("revenue (", notes[0])
+            self.assertNotIn("revenue", _note_keys(notes[0]))

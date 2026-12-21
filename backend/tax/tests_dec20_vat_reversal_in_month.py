@@ -221,8 +221,15 @@ class VatReversalReconciliationTests(TestCase):
         preview = self._assert_reconciles(JAN_START, JAN_END, Decimal("-700.00"))
         self.assertEqual(Decimal(preview["paid_this_period"]), Decimal("-700.00"))
         self.assertEqual(Decimal(preview["total_payable"]), Decimal("0.00"))
-        # دين مسجَّل: مسار الاسترداد ما بيسجّلش صف دفعة (قيد
-        # ck_vat_payment_amount_positive بيمنع مبلغ سالب) — السطر بيقفل من
-        # حركة الخزينة لحد ما الصف السالب يتضاف بهجرة.
+        # صف الدفعة السالب بقى موجود (فك قيد ck_vat_payment_amount_positive):
+        # كان مؤجَّلًا هنا بتعليق، والاسترداد دلوقتي موثَّق في السجل كما
+        # يُوثَّق السداد — مربوطًا بحركة الخزينة وقيد التسوية.
+        # ولا حساب مزدوج: «المسدَّد» (vat_return_paid_amount) يستثني
+        # الصفوف السالبة، و`paid_this_period` يُقرأ من حركات الخزينة لا من
+        # الصفوف — فالسطر يقفل على صفر كما كان (المبالغ فوق لم تتغير).
         jan.refresh_from_db()
-        self.assertEqual(jan.payments.count(), 0)
+        refund_rows = jan.payments.filter(amount__lt=0)
+        self.assertEqual(refund_rows.count(), 1)
+        self.assertEqual(refund_rows.first().amount, Decimal("-700.00"))
+        self.assertIsNotNone(refund_rows.first().treasury_transaction_id)
+        self.assertEqual(Decimal(str(jan.paid_amount)), Decimal("0.00"))

@@ -1793,7 +1793,14 @@ def reopen_fiscal_year(company, fiscal_year, *, user=None, period=None, reason="
         open_ids.append(end_period.pk)
     fiscal_year.periods.filter(pk__in=open_ids).update(is_closed=False, closed_by_year_close=False)
     if entry is not None:
-        reverse_journal(entry, created_by=user, entry_date=fiscal_year.end_date)
+        # تاريخ نهاية السنة قد يكون مستقبلًا (إقفال مبكر): عكس قيد الإقفال
+        # لازم يقع في التاريخ نفسه داخل السنة، فيُسمح به صراحةً هنا فقط.
+        reverse_journal(
+            entry,
+            created_by=user,
+            entry_date=fiscal_year.end_date,
+            _allow_future_date=True,
+        )
     if reopen_end_after:
         # تعود مغلقة بعلامتها الأصلية — مسحها كان يجعلها تبدو مغلقة
         # يدويًا فلا تستعيدها إعادة فتح كاملة ولا إعادة إقفال لاحقة.

@@ -109,16 +109,18 @@
 .doc-hero-actions { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
 
 /* ---------- تخطيط فاتورة البيع: بنود + ملخص جانبي ---------- */
+/* كارت الإجماليات خرج من جانب البيانات: صار تحت جدول البنود على الشمال،
+   والإجمالي آخر ما يُقرأ في المسار. */
 .invoice-doc-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 340px;
+  grid-template-columns: minmax(0, 1fr);
   gap: 1rem;
   align-items: start;
 }
 .invoice-doc-main { min-width: 0; display: flex; flex-direction: column; gap: 1rem; }
-.invoice-doc-side {
-  position: sticky;
-  top: 1rem;
+.invoice-totals {
+  width: min(380px, 100%);
+  margin-inline-start: auto;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--doc-card-bg);
@@ -126,17 +128,26 @@
   backdrop-filter: var(--doc-glass-blur);
   padding: 0.9rem 1rem 1rem;
 }
-.invoice-doc-side h3 { margin: 0 0 0.4rem; font-size: 1rem; }
-.invoice-doc-side .invoice-summary { padding: 0; }
-.invoice-doc-side .invoice-summary-final {
+.invoice-totals h3 { margin: 0 0 0.4rem; font-size: 1rem; }
+.invoice-totals .invoice-summary { padding: 0; }
+.invoice-totals .invoice-summary-final {
   background: var(--doc-total-bg);
   color: var(--doc-total-text);
 }
-.invoice-doc-side .form-actions { display: flex; gap: 0.5rem; margin-top: 0.85rem; }
-.invoice-doc-side .form-actions .btn { flex: 1 1 auto; white-space: nowrap; }
+/* شريط إجراءات منفصل عن الأرقام: الحفظ قرار، لا جزء من كارت الحساب. */
+.invoice-action-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  margin: 0.25rem 0 0.5rem;
+}
+.invoice-action-bar .form-actions { display: flex; gap: 0.5rem; margin: 0; }
+.invoice-action-bar .form-actions .btn { white-space: nowrap; }
+.invoice-action-bar .muted.small { margin: 0; }
 @media (max-width: 1100px) {
   .invoice-doc-layout { grid-template-columns: minmax(0, 1fr); }
-  .invoice-doc-side { position: static; }
 }
 
 /* شريط العميل: اسم + شرائح (خصم/شرط سداد/حد ائتمان/مستحق) */
@@ -185,7 +196,12 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  line-height: 1.15;
+  margin-top: 0.05rem;
 }
+/* ارتفاع سطر البند: كان الحشو الرأسي يضاعف ارتفاع الصف بلا فائدة. */
+.invoice-lines-table tbody td { padding-top: 0.2rem; padding-bottom: 0.2rem; }
+.invoice-lines-table .invoice-product-control { gap: 0.3rem; }
 .invoice-stock-pill {
   display: inline-flex;
   align-items: center;

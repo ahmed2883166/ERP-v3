@@ -1287,7 +1287,12 @@ def _opening_effective_date(company, source_type, partner):
         .first()
     )
     created = getattr(partner, "created_at", None)
-    created_date = created.date() if created else None
+    # التاريخ المحلي لا UTC: created_at محفوظ بتوقيت UTC، و.date() عليه
+    # يعطي يوم الأمس بين منتصف الليل المحلي وتوقيت UTC — فيُحسب عمر
+    # الرصيد الافتتاحي يومًا كاملًا فيسقط من «جارٍ» إلى «1–30» ليلًا.
+    created_date = None
+    if created is not None:
+        created_date = timezone.localtime(created).date() if timezone.is_aware(created) else created.date()
     if entry_date is not None and entry_date not in _fiscal_year_starts(company):
         return entry_date
     if entry_date is None or created_date is None:
@@ -1796,7 +1801,13 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
             effective_date = opening_effective.get(cust.pk)
             if effective_date is None:
                 created = getattr(cust, "created_at", None)
-                effective_date = created.date() if created else None
+                # التاريخ المحلي لا UTC: بين منتصف الليل المحلي وتوقيت UTC
+                # يعطي .date() يوم الأمس فيُسقط الافتتاحي من «جارٍ» إلى «1–30».
+                effective_date = (
+                    timezone.localtime(created).date()
+                    if created is not None and timezone.is_aware(created)
+                    else (created.date() if created is not None else None)
+                )
             opening_dates[cust.pk] = effective_date
             opening_remaining[cust.pk] = (
                 Decimal("0")
@@ -2630,7 +2641,13 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
             effective_date = opening_effective.get(sup.pk)
             if effective_date is None:
                 created = getattr(sup, "created_at", None)
-                effective_date = created.date() if created else None
+                # التاريخ المحلي لا UTC: بين منتصف الليل المحلي وتوقيت UTC
+                # يعطي .date() يوم الأمس فيُسقط الافتتاحي من «جارٍ» إلى «1–30».
+                effective_date = (
+                    timezone.localtime(created).date()
+                    if created is not None and timezone.is_aware(created)
+                    else (created.date() if created is not None else None)
+                )
             opening_dates[sup.pk] = effective_date
             opening_remaining[sup.pk] = (
                 Decimal("0")

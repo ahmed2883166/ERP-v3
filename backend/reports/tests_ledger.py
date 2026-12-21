@@ -23,6 +23,7 @@ from accounting.services import (
     post_journal,
     reverse_journal,
 )
+from core.services import create_fiscal_year
 from cost_centers.models import CostCenter
 from partners.services import (
     create_customer_with_opening,
@@ -71,6 +72,10 @@ class LedgerBase(TestCase):
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
         self.today = datetime.date.today()
+        # حدود السنة: القيود في هذا الملف تُؤرَّخ بعد اليوم بعشرة أيام، وقد
+        # تقع في السنة المالية التالية. تُنشأ سنتها أيضًا وإلا رفض الحارس
+        # الترحيل بـ«لا توجد فترة محاسبية مفتوحة تغطي هذا التاريخ».
+        create_fiscal_year(self.company, self.today.year + 1)
         self.first = self.today.replace(day=1)
         self.prev = self.first - datetime.timedelta(days=10)
         self.prev2 = self.prev + datetime.timedelta(days=4)

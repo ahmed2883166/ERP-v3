@@ -1481,8 +1481,10 @@ def weekly_negative_treasury_report(company, *, days=7, end=None, branch=None) -
     # سُجّلت فيه. نافذة السجل تُوسَّع (تأكيد متأخر لحركة داخل الأسبوع) ثم
     # يُرشَّح كل سطر بتاريخ الحركة نفسه.
     scan_start = start - datetime.timedelta(days=30)
-    window_from = start.date().isoformat()
-    window_to = end.date().isoformat()
+    # حدود النافذة بالتاريخ المحلي لا UTC: بين منتصف الليل المحلي وتوقيت
+    # UTC يعطي end.date() يوم الأمس، فتُستبعد حركات «اليوم» من التقرير.
+    window_from = timezone.localtime(start).date().isoformat()
+    window_to = timezone.localtime(end).date().isoformat()
     logs = (
         AuditLog.objects.filter(
             company=company,

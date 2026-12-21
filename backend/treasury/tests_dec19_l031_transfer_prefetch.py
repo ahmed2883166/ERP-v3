@@ -18,6 +18,8 @@ from unittest.mock import patch
 
 from django.test import TestCase
 
+from core.services import create_fiscal_year
+
 from accounting.services import get_account
 from retail.tests import make_company
 from treasury import services as treasury_services
@@ -35,6 +37,9 @@ class TransferPrefetchTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user = make_company()
         self.today = datetime.date.today()
+        # حدود السنة: التحويل المستقبلي بعد اليوم بعشرة أيام قد يقع في السنة
+        # المالية التالية — تُنشأ سنتها وإلا رُفض الترحيل بلا فترة مفتوحة.
+        create_fiscal_year(self.company, self.today.year + 1)
         self.cash = self._account("الصندوق", "1000", TreasuryAccount.Kind.CASH)
         self.bank = self._account("البنك", "1010", TreasuryAccount.Kind.BANK)
         self.third = self._account("صندوق ثانٍ", "1000", TreasuryAccount.Kind.CASH, suffix="2")

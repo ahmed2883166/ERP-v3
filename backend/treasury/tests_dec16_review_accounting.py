@@ -11,6 +11,8 @@ from decimal import Decimal
 from django.db.models import Sum
 from django.test import TestCase, override_settings
 
+from core.services import create_fiscal_year
+
 from accounting.models import JournalLine
 from accounting.services import NegativeTreasuryConfirmationRequired, get_account
 from core.confirmations import reset_negative_treasury_confirmed, set_negative_treasury_confirmed
@@ -57,6 +59,9 @@ class Base(TestCase):
     def setUp(self):
         self.company, self.branch, self.user = make_company()
         self.today = datetime.date.today()
+        # حدود السنة: حركات مؤرخة بعد اليوم بعشرة أيام قد تقع في السنة
+        # المالية التالية — تُنشأ سنتها وإلا رُفض الترحيل بلا فترة مفتوحة.
+        create_fiscal_year(self.company, self.today.year + 1)
         self.usd = get_or_create_currency("USD")
         self.cash = TreasuryAccount.objects.create(
             company=self.company,

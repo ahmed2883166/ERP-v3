@@ -187,7 +187,13 @@ class InvoiceImportCopyTests(TestCase):
             notes="ملاحظة أصلية",
         )
         source.lines.create(product=self.p1, quantity=Decimal(2), unit_price=Decimal(100), tax_rate=Decimal(14))
-        source.lines.create(product=self.p2, quantity=Decimal(1), unit_price=Decimal(50), tax_rate=Decimal(14), discount_amount=Decimal(5))
+        source.lines.create(
+            product=self.p2,
+            quantity=Decimal(1),
+            unit_price=Decimal(50),
+            tax_rate=Decimal(14),
+            discount_amount=Decimal(5),
+        )
         response = self.client.post(
             f"/api/retail/invoices/{source.pk}/copy/",
             {"invoice_date": "2026-12-21"},

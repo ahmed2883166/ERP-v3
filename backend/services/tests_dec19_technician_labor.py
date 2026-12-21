@@ -160,8 +160,10 @@ class TechnicianLaborAllocationTests(TestCase):
         self._post_cycle()
         before = technician_labor_allocation(self.cycle)["fingerprint"]
 
-        result.company_cost = Decimal("2000")
-        result.save(update_fields=["company_cost"])
+        # تعديل مباشر بلا save: النموذج يرفض تعديل نتيجة بعد ترحيل الدورة.
+        # التست يحاكي لقطة قديمة (دورة تغيّرت بعد حفظ التوزيع) لا تعديلًا
+        # مشروعًا في دورة مرحّلة.
+        PayrollResult.objects.filter(pk=result.pk).update(company_cost=Decimal("2000"))
         after = technician_labor_allocation(self.cycle)["fingerprint"]
 
         self.assertNotEqual(before, after)
@@ -172,6 +174,7 @@ class TechnicianLaborAllocationTests(TestCase):
         self._payroll_result(self.technician)
         self._attendance(self.technician, "100")
         order = self._order("30")
+        self._post_cycle()
         before = technician_labor_allocation(self.cycle)["fingerprint"]
 
         order.actual_hours = Decimal("50")
@@ -200,6 +203,7 @@ class TechnicianLaborAllocationTests(TestCase):
             actual_hours=Decimal("10"),
         )
 
+        self._post_cycle()
         result = technician_labor_allocation(self.cycle, branch=self.branch)
 
         self.assertEqual([row["order_id"] for row in result["orders"]], [mine.pk])

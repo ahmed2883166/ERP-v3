@@ -487,6 +487,9 @@ class AdvanceAllocationAfterRevaluationTests(Base):
         )
         self._receipt("100000", self.today)
 
+    # حارس التاريخ المستقبلي: التخصيص على day2 (بعد يومين من التشغيل).
+    # تثبيت «النهاردة» بعد ذلك التاريخ كما في تست العكس المجاور.
+    @override_settings(TEST_TODAY=datetime.date.today() + datetime.timedelta(days=10))
     def test_allocation_after_revaluation_realizes_its_fx_share(self):
         from currency.services import revalue_open_invoices
         from retail.models import CustomerAdvanceAllocation

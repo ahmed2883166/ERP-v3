@@ -1038,6 +1038,64 @@ def _invoice_payments_policy(invoice: PurchaseInvoice):
 
 
 @transaction.atomic
+def copy_purchase_invoice(invoice: PurchaseInvoice, *, user=None, invoice_date=None) -> PurchaseInvoice:
+    """نسخ فاتورة شراء إلى مسودة جديدة برقم جديد وتاريخ اليوم (الجهاز).
+
+    تُنسخ كل البيانات والبنود، ولا تُنسخ آثار التنفيذ: القيد وأمر
+    الشراء وإذن الاستلام والأصل والسيريالات المستلمة وفرق السعر —
+    النسخة فاتورة مباشرة مسودة لم تستلم شيئًا بعد. الرقم الجديد يُمنح
+    فورًا من العدّاد ويُثبَّت عند الترحيل كما هو.
+    """
+    from partners.services import due_date_for
+
+    source = PurchaseInvoice.objects.select_related("supplier").get(pk=invoice.pk)
+    new_date = invoice_date or clock_today()
+    clone = PurchaseInvoice(
+        company=source.company,
+        branch=source.branch,
+        supplier=source.supplier,
+        warehouse=source.warehouse,
+        invoice_date=new_date,
+        price_list=source.price_list,
+        due_date=due_date_for(source.supplier, new_date),
+        status=PurchaseInvoice.Status.DRAFT,
+        currency=source.currency,
+        exchange_rate=source.exchange_rate,
+        wht_rate=source.wht_rate,
+        notes=source.notes,
+        created_by=user,
+    )
+    clone.save()
+    assign_number(clone, "purchase_invoice_counter", "PI")
+    for line in source.lines.all().order_by("id"):
+        PurchaseInvoiceLine.objects.create(
+            invoice=clone,
+            product=line.product,
+            quantity=line.quantity,
+            unit=line.unit,
+            unit_factor=line.unit_factor,
+            unit_cost=line.unit_cost,
+            tax_rate=line.tax_rate,
+            tax_code=line.tax_code,
+            batch_number=line.batch_number,
+            expiry_date=line.expiry_date,
+        )
+    apply_invoice_currency_totals(clone)
+    clone.save()
+    log_action(
+        user=user,
+        company=clone.company,
+        action="create",
+        resource_type="purchase_invoice",
+        object_id=clone.pk,
+        branch=clone.branch,
+        label=display_number(clone),
+        details={"copied_from": source.pk, "copied_from_number": source.number, "total": str(clone.total)},
+    )
+    return clone
+
+
+@transaction.atomic
 def reverse_purchase_invoice(
     invoice: PurchaseInvoice, user=None, *, _asset_replacement_reversal=False
 ) -> PurchaseInvoice:

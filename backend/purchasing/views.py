@@ -57,6 +57,7 @@ from .services import (
     approve_purchase_order,
     award_rfq,
     cancel_purchase_order,
+    copy_purchase_invoice,
     create_supplier_payment,
     post_supplier_payment,
     reverse_supplier_advance,
@@ -169,6 +170,7 @@ class PurchaseInvoiceViewSet(
         "retrieve": ("purchasing", "view"),
         "history": ("purchasing", "view"),
         "create": ("purchasing", "create"),
+        "copy": ("purchasing", "create"),
         "update": ("purchasing", "edit"),
         "partial_update": ("purchasing", "edit"),
         "destroy": ("purchasing", "delete"),
@@ -225,6 +227,22 @@ class PurchaseInvoiceViewSet(
         if instance.status != PurchaseInvoice.Status.DRAFT:
             raise ValidationError({"detail": "لا يمكن حذف فاتورة شراء مرحّلة."})
         return super().perform_destroy(instance)
+
+    @action(detail=True, methods=["post"])
+    def copy(self, request, pk=None):
+        """نسخ الفاتورة مسودة جديدة برقم جديد وتاريخ جهاز المستخدم."""
+        from datetime import date as _date
+
+        raw_date = (request.data or {}).get("invoice_date")
+        try:
+            invoice_date = _date.fromisoformat(raw_date) if raw_date else None
+        except (TypeError, ValueError):
+            return Response({"detail": "تاريخ النسخ غير صالح."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            clone = copy_purchase_invoice(self.get_object(), user=request.user, invoice_date=invoice_date)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(clone).data, status=status.HTTP_201_CREATED)
 
     @action(detail=True, methods=["post"])
     def post(self, request, pk=None):

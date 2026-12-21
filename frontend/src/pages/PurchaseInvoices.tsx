@@ -82,7 +82,7 @@ export default function PurchaseInvoicesPage() {
   const canReverse = hasPerm("purchasing:reverse");
   const canDelete = hasPerm("purchasing:delete");
   const canView = hasPerm("purchasing:view");
-  const showActions = canView || canPost || canReverse || canDelete;
+  const showActions = canView || canCreate || canPost || canReverse || canDelete;
   const companyId = companyIdOf(user);
   // شاشتان: /purchasing/invoices القائمة، /purchasing/invoices/new الفورم.
   const isNew = Boolean(useMatch("/purchasing/invoices/new"));
@@ -217,6 +217,25 @@ export default function PurchaseInvoicesPage() {
     invoices.setData(await apiGet<PurchaseInvoice[]>(listUrl()));
   };
   const actions = useDocAction("/purchasing/invoices", reload);
+  const [copyingId, setCopyingId] = useState<number | null>(null);
+
+  // Copy: مسودة جديدة بكل البنود والبيانات، برقم جديد وتاريخ الجهاز.
+  const copyInvoice = async (inv: PurchaseInvoice) => {
+    if (!canCreate) return;
+    setCopyingId(inv.id);
+    setFormError(null);
+    try {
+      const clone = await apiPost<PurchaseInvoice>(`/purchasing/invoices/${inv.id}/copy/`, {
+        invoice_date: today(),
+      });
+      await reload();
+      window.alert(`اتنسخت الفاتورة مسودة جديدة برقم ${clone.number ?? clone.id} وتاريخ اليوم.`);
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر نسخ الفاتورة");
+    } finally {
+      setCopyingId(null);
+    }
+  };
 
   // حذف المسودة من الشاشة: المسودة بلا رقم ولا أثر محاسبي، وحذفها
   // يحرّر ما حُجز عليها. ما بعد الترحيل يُعكس لا يُحذف.
@@ -684,10 +703,13 @@ export default function PurchaseInvoicesPage() {
         <Card title="قائمة فواتير الشراء">
           <ErrorBox message={actions.error} />
           {canCreate && (
-            <div style={{ marginBottom: "0.75rem" }}>
+            <div style={{ marginBottom: "0.75rem", display: "flex", gap: "0.5rem" }}>
               <CreateLink className="btn btn-primary" to="/purchasing/invoices/new">
                 + فاتورة شراء جديدة
               </CreateLink>
+              <Link className="btn btn-outline-secondary" to="/import-export?entity=purchase_invoices">
+                استيراد Excel
+              </Link>
             </div>
           )}
           <ListFilters
@@ -814,6 +836,13 @@ export default function PurchaseInvoicesPage() {
                             <Button variant="outline-danger" size="sm" type="button" disabled={deletingId === inv.id} onClick={() => void deleteDraft(inv)}
                             >
                               {deletingId === inv.id ? "جارٍ…" : "حذف المسودة"}
+                            </Button>
+                          )}
+                          {canCreate && (
+                            <Button variant="outline-secondary" size="sm" type="button" disabled={copyingId === inv.id} onClick={() => void copyInvoice(inv)}
+                              title="نسخ كل البنود والبيانات إلى مسودة جديدة برقم جديد وتاريخ اليوم"
+                            >
+                              {copyingId === inv.id ? "جارٍ النسخ…" : "نسخ Copy"}
                             </Button>
                           )}
                           {canView && <>

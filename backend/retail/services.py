@@ -2068,6 +2068,84 @@ def _require_approver(user, company):
 
 
 @transaction.atomic
+def copy_sales_invoice(invoice: SalesInvoice, *, user=None, invoice_date=None) -> SalesInvoice:
+    """نسخ فاتورة بيع إلى مسودة جديدة برقم جديد وتاريخ اليوم (الجهاز).
+
+    تُنسخ كل البيانات والبنود وبنود الإضافة/الخصم كما هي، ولا تُنسخ
+    آثار التنفيذ: القيد والدفعات والسيريالات والتكلفة والكمية المسلَّمة
+    وأمر البيع والاعتماد — النسخة مسودة لم تُرحَّل ولم تُقبض. الرقم
+    الجديد يُمنح فورًا من العدّاد فيظهر على المسودة، وعند الترحيل
+    يُثبَّت كما هو (claim_manual_number).
+    """
+    from partners.services import due_date_for
+
+    source = SalesInvoice.objects.select_related("customer").get(pk=invoice.pk)
+    new_date = invoice_date or clock_today()
+    clone = SalesInvoice(
+        company=source.company,
+        branch=source.branch,
+        customer=source.customer,
+        warehouse=source.warehouse,
+        invoice_date=new_date,
+        due_date=due_date_for(source.customer, new_date),
+        payment_method=source.payment_method,
+        treasury_account=source.treasury_account,
+        status=SalesInvoice.Status.DRAFT,
+        discount_total_fc=source.discount_total_fc,
+        manual_price_discount=source.manual_price_discount,
+        currency=source.currency,
+        exchange_rate=source.exchange_rate,
+        cost_center=source.cost_center,
+        wht_rate=source.wht_rate,
+        price_list=source.price_list,
+        notes=source.notes,
+        created_by=user,
+    )
+    clone.save()
+    assign_number(clone, "invoice_counter", "INV")
+    for line in source.lines.all().order_by("id"):
+        SalesInvoiceLine.objects.create(
+            invoice=clone,
+            product=line.product,
+            quantity=line.quantity,
+            unit=line.unit,
+            unit_factor=line.unit_factor,
+            unit_price=line.unit_price,
+            description=line.description,
+            tax_rate=line.tax_rate,
+            tax_code=line.tax_code,
+            discount_amount=line.discount_amount,
+            batch=line.batch,
+        )
+    for adj in source.adjustments.all().order_by("id"):
+        SalesInvoiceAdjustment.objects.create(
+            invoice=clone,
+            item=adj.item,
+            name=adj.name,
+            kind=adj.kind,
+            amount=adj.amount,
+            account=adj.account,
+            tax_rate=adj.tax_rate,
+            return_policy=adj.return_policy,
+        )
+    # إضافات النقل المرتبطة ببوليصة لا تُنسخ: هي لقطة مستند نقل بعينه،
+    # ونسخها على فاتورة جديدة يربط مبلغ نقل قديم ببيع جديد.
+    compute_invoice_totals(clone)
+    clone.save()
+    log_action(
+        user=user,
+        company=clone.company,
+        action="create",
+        resource_type="sales_invoice",
+        object_id=clone.pk,
+        branch=clone.branch,
+        label=display_number(clone),
+        details={"copied_from": source.pk, "copied_from_number": source.number, "total": str(clone.total)},
+    )
+    return clone
+
+
+@transaction.atomic
 def submit_sales_invoice(invoice: SalesInvoice, *, user=None) -> SalesInvoice:
     """إرسال فاتورة مسودة (أو مرفوضة بعد تعديلها) للاعتماد."""
     if invoice.status not in (SalesInvoice.Status.DRAFT, SalesInvoice.Status.REJECTED):

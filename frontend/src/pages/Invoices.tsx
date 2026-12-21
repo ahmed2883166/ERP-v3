@@ -101,7 +101,7 @@ export default function InvoicesPage() {
   const canReverse = hasPerm("retail:reverse");
   const canDelete = hasPerm("retail:delete");
   const canView = hasPerm("retail:view");
-  const showActions = canView || canPost || canReverse || canEdit || canApprove || canDelete;
+  const showActions = canView || canCreate || canPost || canReverse || canEdit || canApprove || canDelete;
   const companyId = companyIdOf(user);
   // شاشتان مستقلتان: /retail/invoices القائمة، /retail/invoices/new الفورم.
   const isNew = Boolean(useMatch("/retail/invoices/new"));
@@ -572,6 +572,24 @@ export default function InvoicesPage() {
   const refresh = async () => {
     const fresh = await apiGet<Invoice[]>(listUrl());
     invoices.setData(fresh);
+  };
+
+  // Copy: مسودة جديدة بكل البنود والبيانات، برقم جديد وتاريخ الجهاز.
+  const copyInvoice = async (inv: Invoice) => {
+    if (!canCreate) return;
+    setBusyId(inv.id);
+    setRowError(null);
+    try {
+      const clone = await apiPost<Invoice>(`/retail/invoices/${inv.id}/copy/`, {
+        invoice_date: today(),
+      });
+      await refresh();
+      window.alert(`اتنسخت الفاتورة مسودة جديدة برقم ${clone.number ?? clone.id} وتاريخ اليوم.`);
+    } catch (err) {
+      setRowError(err instanceof Error ? err.message : "تعذّر نسخ الفاتورة");
+    } finally {
+      setBusyId(null);
+    }
   };
 
   // العكس كان يمرّ بضغطة واحدة بلا سبب: قرار خطير يمسّ القيود والمخزون.
@@ -1342,10 +1360,13 @@ export default function InvoicesPage() {
           <Card title="قائمة الفواتير">
             <ErrorBox message={rowError} />
             {canCreate && (
-              <div style={{ marginBottom: "0.75rem" }}>
+              <div style={{ marginBottom: "0.75rem", display: "flex", gap: "0.5rem" }}>
                 <CreateLink className="btn btn-primary" to="/retail/invoices/new">
                   + فاتورة جديدة
                 </CreateLink>
+                <Link className="btn btn-outline-secondary" to="/import-export?entity=sales_invoices">
+                  استيراد Excel
+                </Link>
               </div>
             )}
             <ListFilters
@@ -1510,6 +1531,13 @@ export default function InvoicesPage() {
                                 <Button variant="outline-danger" size="sm" type="button" disabled={deletingId === inv.id} onClick={() => void deleteDraft(inv)}
                                 >
                                   {deletingId === inv.id ? "جارٍ…" : "حذف المسودة"}
+                                </Button>
+                              )}
+                              {canCreate && (
+                                <Button variant="outline-secondary" size="sm" type="button" disabled={busyId === inv.id} onClick={() => void copyInvoice(inv)}
+                                  title="نسخ كل البنود والبيانات إلى مسودة جديدة برقم جديد وتاريخ اليوم"
+                                >
+                                  {busyId === inv.id ? "جارٍ النسخ…" : "نسخ Copy"}
                                 </Button>
                               )}
                               {canView && (

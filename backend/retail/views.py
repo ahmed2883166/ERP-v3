@@ -115,6 +115,7 @@ from .services import (
     close_pos_session,
     customer_receipt_idempotency_payload_hash,
     compute_invoice_totals,
+    copy_sales_invoice,
     create_opening_stock,
     reverse_opening_stock,
     convert_order_to_invoice,
@@ -785,6 +786,7 @@ class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScoped
         "list": RETAIL_READ,
         "retrieve": RETAIL_READ,
         "create": ("retail", "create"),
+        "copy": ("retail", "create"),
         "update": ("retail", "edit"),
         "partial_update": ("retail", "edit"),
         "destroy": ("retail", "delete"),
@@ -870,6 +872,22 @@ class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScoped
                 label=display_number(invoice),
                 details={"changes": changes},
             )
+
+    @action(detail=True, methods=["post"])
+    def copy(self, request, pk=None):
+        """نسخ الفاتورة مسودة جديدة برقم جديد وتاريخ جهاز المستخدم."""
+        from datetime import date as _date
+
+        raw_date = (request.data or {}).get("invoice_date")
+        try:
+            invoice_date = _date.fromisoformat(raw_date) if raw_date else None
+        except (TypeError, ValueError):
+            return Response({"detail": "تاريخ النسخ غير صالح."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            clone = copy_sales_invoice(self.get_object(), user=request.user, invoice_date=invoice_date)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(clone).data, status=status.HTTP_201_CREATED)
 
     @action(detail=True, methods=["post"])
     def submit(self, request, pk=None):

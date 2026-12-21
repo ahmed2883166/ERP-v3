@@ -4736,6 +4736,7 @@ export interface ImportRowError {
 export interface ImportPreview {
   total_rows: number;
   valid_rows: number;
+  valid_invoices?: number | null;
   invalid_rows: number;
   preview: { row_no: number; values: Record<string, string> }[];
   errors: ImportRowError[];
@@ -4743,6 +4744,7 @@ export interface ImportPreview {
 
 export interface ImportResult {
   created: number;
+  created_rows?: number;
   skipped: number;
   errors: ImportRowError[];
 }

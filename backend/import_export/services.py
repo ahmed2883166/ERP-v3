@@ -5,8 +5,9 @@
 يتجاهله، والأعمدة غير المطابَقة تُتجاهل تمامًا ولا تؤثر في شيء.
 
 القواعد:
-- الاستيراد بيانات رئيسية فقط (منتجات، عملاء، موردون، موظفون) — لا استيراد
-  لأرصدة افتتاحية مخزنية ولا لحركات في v1.
+- الاستيراد بيانات رئيسية (منتجات، عملاء، موردون، موظفون) وفواتير بيع
+  وشراء مسودة: كل صف بند، وصفوف «مرجع الفاتورة» الواحد فاتورة واحدة.
+  المستورد مسودة دائمًا — لا ترحيل ولا قيد ولا حركة مخزون من الاستيراد.
 - كل صف يُتحقق منه وحده: الصف الصالح يُستورَد، والصف الفاسد يُتخطَّى
   ويُدرَج في تقرير الأخطاء برقمه وسببه — ولا يفشل الملف كله بسبب صف واحد.
 - لا يُستورَد صف ناقص أو مخالف أبدًا؛ الإنشاء فقط للصفوف النظيفة.
@@ -109,7 +110,46 @@ ENTITY_DEFS = {
             {"key": "basic_salary", "label_ar": "الراتب الأساسي", "required": False, "kind": "decimal"},
         ],
     },
+    # فواتير: كل صف بند واحد، وصفوف المرجع الواحد تُجمَع فاتورة مسودة
+    # واحدة (رقمها عند الترحيل كأي مسودة). العميل/المورّد والصنف يجب أن
+    # يكونوا موجودين مسبقًا — الاستيراد لا ينشئ بيانات رئيسية ضمنًا.
+    "sales_invoices": {
+        "label_ar": "فواتير المبيعات",
+        "permission": ("retail", "view"),
+        "import_permissions": (("retail", "create"),),
+        "fields": [
+            {"key": "invoice_ref", "label_ar": "مرجع الفاتورة", "required": True, "kind": "str"},
+            {"key": "customer_name", "label_ar": "اسم العميل", "required": True, "kind": "str"},
+            {"key": "invoice_date", "label_ar": "تاريخ الفاتورة", "required": True, "kind": "date"},
+            {"key": "warehouse", "label_ar": "المخزن (كود أو اسم)", "required": False, "kind": "str"},
+            {"key": "payment_method", "label_ar": "طريقة الدفع", "required": False, "kind": "str"},
+            {"key": "product_sku", "label_ar": "كود الصنف", "required": True, "kind": "str"},
+            {"key": "quantity", "label_ar": "الكمية", "required": True, "kind": "decimal"},
+            {"key": "unit_price", "label_ar": "سعر الوحدة", "required": True, "kind": "decimal"},
+            {"key": "discount_amount", "label_ar": "خصم البند", "required": False, "kind": "decimal"},
+            {"key": "tax_rate", "label_ar": "نسبة الضريبة %", "required": False, "kind": "decimal"},
+            {"key": "notes", "label_ar": "ملاحظات", "required": False, "kind": "str"},
+        ],
+    },
+    "purchase_invoices": {
+        "label_ar": "فواتير المشتريات",
+        "permission": ("purchasing", "view"),
+        "import_permissions": (("purchasing", "create"),),
+        "fields": [
+            {"key": "invoice_ref", "label_ar": "مرجع الفاتورة", "required": True, "kind": "str"},
+            {"key": "supplier_name", "label_ar": "اسم المورد", "required": True, "kind": "str"},
+            {"key": "invoice_date", "label_ar": "تاريخ الفاتورة", "required": True, "kind": "date"},
+            {"key": "warehouse", "label_ar": "المخزن (كود أو اسم)", "required": False, "kind": "str"},
+            {"key": "product_sku", "label_ar": "كود الصنف", "required": True, "kind": "str"},
+            {"key": "quantity", "label_ar": "الكمية", "required": True, "kind": "decimal"},
+            {"key": "unit_cost", "label_ar": "تكلفة الوحدة", "required": True, "kind": "decimal"},
+            {"key": "tax_rate", "label_ar": "نسبة الضريبة %", "required": False, "kind": "decimal"},
+            {"key": "notes", "label_ar": "ملاحظات", "required": False, "kind": "str"},
+        ],
+    },
 }
+
+INVOICE_ENTITIES = ("sales_invoices", "purchase_invoices")
 
 
 def entity_def(entity_key):
@@ -292,12 +332,13 @@ def _parse_date(value, label):
 
 
 def _import_destination(entity_key, company, branch):
-    if entity_key != "employees":
+    if entity_key not in ("employees",) + INVOICE_ENTITIES:
         return branch
     if branch is None:
         branch = company.branches.filter(is_main=True).first()
     if branch is None or branch.company_id != company.pk:
-        raise ValidationError("اختر فرعًا صالحًا لاستيراد الموظفين.")
+        label = "الموظفين" if entity_key == "employees" else "الفواتير"
+        raise ValidationError(f"اختر فرعًا صالحًا لاستيراد {label}.")
     return branch
 
 
@@ -330,6 +371,130 @@ def _resolve_position(company, name, errors, row_no, branch):
     return pos
 
 
+_PAYMENT_METHODS = {
+    "cash": "CASH",
+    "نقدي": "CASH",
+    "bank": "BANK",
+    "بنك": "BANK",
+    "credit": "CREDIT",
+    "آجل": "CREDIT",
+    "اجل": "CREDIT",
+}
+
+
+def _validate_invoice_row(entity_key, company, branch, parsed, row_no, groups):
+    """تحقق بند فاتورة وحلّ روابطه؛ يعيد قائمة أخطاء الصف (فارغة = نظيف).
+
+    `groups` ذاكرة المراجع داخل الملف: رأس الفاتورة (شريك/تاريخ/مخزن/
+    طريقة دفع) يجب أن يتطابق في كل بنود المرجع، والصنف لا يتكرر في
+    الفاتورة الواحدة (قيد فرادة بند البيع، وبند الشراء المكرر يُجمَع
+    يدويًا في صف واحد بدل بندين بنفس الصنف).
+    """
+    errors = []
+    is_sales = entity_key == "sales_invoices"
+    partner_model = Customer if is_sales else Supplier
+    partner_label = "العميل" if is_sales else "المورد"
+    partner_name = (parsed.get("customer_name") if is_sales else parsed.get("supplier_name") or "").strip()
+    partners = list(partner_model.objects.filter(company=company, name__iexact=partner_name)[:2])
+    if not partners:
+        errors.append(
+            {"row": row_no, "field": "partner", "message": f"{partner_label} «{partner_name}» غير موجود — أضفه أولًا."}
+        )
+    elif len(partners) > 1:
+        errors.append(
+            {
+                "row": row_no,
+                "field": "partner",
+                "message": f"يوجد أكثر من {partner_label} باسم «{partner_name}» — وحّد الاسم أولًا.",
+            }
+        )
+    else:
+        parsed["partner_obj"] = partners[0]
+
+    sku = (parsed.get("product_sku") or "").strip()
+    product = Product.objects.filter(company=company, sku=sku).first()
+    if product is None:
+        errors.append(
+            {"row": row_no, "field": "product_sku", "message": f"كود الصنف «{sku}» غير موجود — أضف الصنف أولًا."}
+        )
+    elif not product.is_active:
+        errors.append({"row": row_no, "field": "product_sku", "message": f"الصنف «{sku}» موقوف — فعّله أو استبدله."})
+    else:
+        parsed["product_obj"] = product
+
+    warehouse_name = (parsed.get("warehouse") or "").strip()
+    if warehouse_name:
+        from warehouses.models import Warehouse
+
+        warehouse = (
+            Warehouse.objects.filter(company=company, branch=branch, is_active=True)
+            .filter(Q(code__iexact=warehouse_name) | Q(name__iexact=warehouse_name))
+            .first()
+        )
+        if warehouse is None:
+            errors.append(
+                {
+                    "row": row_no,
+                    "field": "warehouse",
+                    "message": f"المخزن «{warehouse_name}» غير موجود في فرع الاستيراد.",
+                }
+            )
+        else:
+            parsed["warehouse_obj"] = warehouse
+
+    quantity = parsed.get("quantity")
+    if quantity is None or quantity <= 0:
+        errors.append({"row": row_no, "field": "quantity", "message": "الكمية يجب أن تكون أكبر من صفر."})
+    price_key = "unit_price" if is_sales else "unit_cost"
+    price = parsed.get(price_key)
+    if price is None or price < 0:
+        errors.append({"row": row_no, "field": price_key, "message": "السعر لا يكون سالبًا."})
+    tax_error = line_tax_rate_error(parsed.get("tax_rate"))
+    if tax_error:
+        errors.append({"row": row_no, "field": "tax_rate", "message": tax_error})
+    if is_sales:
+        discount = parsed.get("discount_amount") or Decimal("0")
+        if discount < 0:
+            errors.append({"row": row_no, "field": "discount_amount", "message": "خصم البند لا يكون سالبًا."})
+        elif quantity is not None and price is not None and discount > quantity * price:
+            errors.append({"row": row_no, "field": "discount_amount", "message": "خصم البند أكبر من قيمة البند."})
+        raw_method = (parsed.get("payment_method") or "").strip()
+        method = _PAYMENT_METHODS.get(raw_method.casefold(), "CREDIT" if not raw_method else None)
+        if method is None:
+            errors.append({"row": row_no, "field": "payment_method", "message": "طريقة الدفع: نقدي أو بنك أو آجل."})
+        else:
+            parsed["payment_method_code"] = method
+    if errors:
+        return errors
+
+    ref = (parsed.get("invoice_ref") or "").strip()
+    header = (
+        parsed["partner_obj"].pk,
+        parsed.get("invoice_date"),
+        getattr(parsed.get("warehouse_obj"), "pk", None),
+        parsed.get("payment_method_code"),
+    )
+    group = groups.setdefault(ref, {"header": header, "skus": set()})
+    if group["header"] != header:
+        errors.append(
+            {
+                "row": row_no,
+                "field": "invoice_ref",
+                "message": f"مرجع الفاتورة «{ref}» له رأس مختلف في صف سابق (شريك/تاريخ/مخزن/دفع) — وحّد الرأس أو غيّر المرجع.",
+            }
+        )
+    if sku in group["skus"]:
+        errors.append(
+            {
+                "row": row_no,
+                "field": "product_sku",
+                "message": f"الصنف «{sku}» مكرر في فاتورة المرجع «{ref}» — اجمع كميته في صف واحد.",
+            }
+        )
+    group["skus"].add(sku)
+    return errors
+
+
 def _validate_rows(entity_key, company, mapping, rows, *, branch):
     """يتحقق من كل صف حسب المطابقة.
 
@@ -344,6 +509,7 @@ def _validate_rows(entity_key, company, mapping, rows, *, branch):
     clean_rows, errors = [], []
     seen_unique = set()
     seen_partners = set()
+    invoice_groups = {}
     unique_key = {"products": "sku", "employees": "code"}.get(entity_key)
 
     for row in rows:
@@ -451,6 +617,11 @@ def _validate_rows(entity_key, company, mapping, rows, *, branch):
                 continue
             parsed["department_obj"] = dept
             parsed["position_obj"] = pos
+        if entity_key in INVOICE_ENTITIES:
+            row_errors = _validate_invoice_row(entity_key, company, branch, parsed, row_no, invoice_groups)
+            if row_errors:
+                errors.extend(row_errors)
+                continue
         clean_rows.append({"row_no": row_no, "values": parsed})
     return clean_rows, errors
 
@@ -541,6 +712,72 @@ def _create_row(entity_key, company, values, branch=None):
     raise ValidationError(f"الكيان «{entity_key}» غير معروف.")
 
 
+def _create_invoice_group(entity_key, company, branch, group_rows, actor=None):
+    """ينشئ فاتورة مسودة واحدة من بنود مرجع واحد — بلا ترحيل ولا قيد."""
+    first = group_rows[0]["values"]
+    notes = "\n".join(dict.fromkeys(v["values"].get("notes") or "" for v in group_rows if v["values"].get("notes")))
+    if entity_key == "sales_invoices":
+        from retail.models import SalesInvoice, SalesInvoiceLine
+        from retail.services import apply_sales_invoice_adjustments, compute_invoice_totals
+
+        invoice = SalesInvoice(
+            company=company,
+            branch=branch,
+            customer=first["partner_obj"],
+            warehouse=first.get("warehouse_obj"),
+            invoice_date=first["invoice_date"],
+            payment_method=first.get("payment_method_code") or SalesInvoice.PaymentMethod.CREDIT,
+            status=SalesInvoice.Status.DRAFT,
+            notes=notes,
+            created_by=actor,
+        )
+        invoice.full_clean(exclude=["number"])
+        invoice.save()
+        for row in group_rows:
+            values = row["values"]
+            product = values["product_obj"]
+            SalesInvoiceLine.objects.create(
+                invoice=invoice,
+                product=product,
+                quantity=values["quantity"],
+                unit_price=values["unit_price"],
+                discount_amount=values.get("discount_amount") or Decimal("0"),
+                tax_rate=values["tax_rate"] if values.get("tax_rate") is not None else product.tax_rate,
+            )
+        apply_sales_invoice_adjustments(invoice)
+        compute_invoice_totals(invoice)
+        invoice.save()
+        return invoice
+    from purchasing.models import PurchaseInvoice, PurchaseInvoiceLine
+    from purchasing.services import apply_invoice_currency_totals
+
+    invoice = PurchaseInvoice(
+        company=company,
+        branch=branch,
+        supplier=first["partner_obj"],
+        warehouse=first.get("warehouse_obj"),
+        invoice_date=first["invoice_date"],
+        status=PurchaseInvoice.Status.DRAFT,
+        notes=notes,
+        created_by=actor,
+    )
+    invoice.full_clean(exclude=["number"])
+    invoice.save()
+    for row in group_rows:
+        values = row["values"]
+        product = values["product_obj"]
+        PurchaseInvoiceLine.objects.create(
+            invoice=invoice,
+            product=product,
+            quantity=values["quantity"],
+            unit_cost=values["unit_cost"],
+            tax_rate=values["tax_rate"] if values.get("tax_rate") is not None else product.tax_rate,
+        )
+    apply_invoice_currency_totals(invoice)
+    invoice.save()
+    return invoice
+
+
 def _row_creation_error(row_no, exc):
     """خطأ صف واحد من `ValidationError` رفعه `full_clean()` أو خدمة الإنشاء."""
     message_dict = getattr(exc, "message_dict", None)
@@ -577,20 +814,34 @@ def run_import(entity_key, company, mapping, rows, branch=None, actor=None, file
     branch = _import_destination(entity_key, company, branch)
     clean_rows, errors = _validate_rows(entity_key, company, mapping, rows, branch=branch)
     created = 0
+    created_rows = 0
     created_ids = []
-    with transaction.atomic():
+    # الفواتير تُنشأ مجمعة بالمرجع: فشل مجموعة يتراجع بها وحدها وتُسجَّل
+    # أخطاؤها على صفوفها، وبقية الفواتير تكمل.
+    if entity_key in INVOICE_ENTITIES:
+        groups = {}
         for row in clean_rows:
+            groups.setdefault((row["values"].get("invoice_ref") or "").strip(), []).append(row)
+        units = list(groups.values())
+    else:
+        units = [[row] for row in clean_rows]
+    with transaction.atomic():
+        for unit in units:
             try:
-                # savepoint لكل صف: الصف الذي يرفضه full_clean (أو خدمة
-                # الإنشاء) يتراجع وحده — بما أنشأه من قيود فرعية — ويُسجَّل
-                # خطأ صف، بدل أن يُسقط الملف كله.
+                # savepoint لكل وحدة إنشاء: التي يرفضها full_clean (أو خدمة
+                # الإنشاء) تتراجع وحدها وتُسجَّل خطأ، بدل أن تُسقط الملف كله.
                 with transaction.atomic():
-                    obj = _create_row(entity_key, company, row["values"], branch=branch)
+                    if entity_key in INVOICE_ENTITIES:
+                        obj = _create_invoice_group(entity_key, company, branch, unit, actor=actor)
+                    else:
+                        obj = _create_row(entity_key, company, unit[0]["values"], branch=branch)
             except ValidationError as exc:
-                errors.append(_row_creation_error(row["row_no"], exc))
+                for row in unit:
+                    errors.append(_row_creation_error(row["row_no"], exc))
                 continue
             created_ids.append(obj.pk)
             created += 1
+            created_rows += len(unit)
         if created_ids:
             # سطر تدقيق واحد للدفعة (لا سطر لكل صف): الملف والكيان والعدد
             # وأول عشرة معرّفات — ٥٠٠ سطر لملف واحد يخرّب سجل التدقيق.
@@ -610,7 +861,12 @@ def run_import(entity_key, company, mapping, rows, branch=None, actor=None, file
                     "created_ids_truncated": len(created_ids) > 10,
                 },
             )
-    return {"created": created, "skipped": len(rows) - created, "errors": errors}
+    return {
+        "created": created,
+        "created_rows": created_rows,
+        "skipped": len(rows) - created_rows,
+        "errors": errors,
+    }
 
 
 def preview_import(entity_key, company, mapping, rows, branch=None):
@@ -628,7 +884,7 @@ def preview_import(entity_key, company, mapping, rows, branch=None):
         preview.append(
             {
                 "row_no": row["row_no"],
-                "values": {labels[k]: _display_value(v) for k, v in row["values"].items() if not k.endswith("_obj")},
+                "values": {labels[k]: _display_value(v) for k, v in row["values"].items() if k in labels},
             }
         )
     return {
@@ -637,6 +893,12 @@ def preview_import(entity_key, company, mapping, rows, branch=None):
         "branch": branch.name if branch is not None else "",
         "total_rows": len(rows),
         "valid_rows": len(clean_rows),
+        # للفواتير: كم فاتورة ستُنشأ من الصفوف الصالحة (تجميع بالمرجع).
+        "valid_invoices": (
+            len({(r["values"].get("invoice_ref") or "").strip() for r in clean_rows})
+            if entity_key in INVOICE_ENTITIES
+            else None
+        ),
         "invalid_rows": len(rows) - len(clean_rows),
         "preview": preview,
         "errors": errors[:50],
@@ -723,6 +985,55 @@ def _export_rows(entity_key, company, branch=None, hide_partner_money=False, hid
             if not hide_salary:
                 row.append(e.basic_salary)
             rows.append(row)
+    elif entity_key in INVOICE_ENTITIES:
+        # تصدير بنود الفواتير بنفس أعمدة الاستيراد — المرجع هو رقم
+        # الفاتورة أو معرّفها للمسودة، فيُعاد استيراد الملف كما هو.
+        if entity_key == "sales_invoices":
+            from retail.models import SalesInvoice
+
+            qs = SalesInvoice.objects.filter(company=company)
+            if branch is not None:
+                qs = qs.filter(branch=branch)
+            qs = qs.select_related("customer", "warehouse").prefetch_related("lines__product")
+            for inv in qs:
+                for line in inv.lines.all():
+                    rows.append(
+                        [
+                            inv.number or f"#{inv.pk}",
+                            inv.customer.name if inv.customer else "",
+                            inv.invoice_date,
+                            inv.warehouse.code if inv.warehouse else "",
+                            inv.payment_method,
+                            line.product.sku,
+                            line.quantity,
+                            line.unit_price,
+                            line.discount_amount,
+                            line.tax_rate,
+                            inv.notes,
+                        ]
+                    )
+        else:
+            from purchasing.models import PurchaseInvoice
+
+            qs = PurchaseInvoice.objects.filter(company=company)
+            if branch is not None:
+                qs = qs.filter(branch=branch)
+            qs = qs.select_related("supplier", "warehouse").prefetch_related("lines__product")
+            for inv in qs:
+                for line in inv.lines.all():
+                    rows.append(
+                        [
+                            inv.number or f"#{inv.pk}",
+                            inv.supplier.name,
+                            inv.invoice_date,
+                            inv.warehouse.code if inv.warehouse else "",
+                            line.product.sku,
+                            line.quantity,
+                            line.unit_cost,
+                            line.tax_rate,
+                            inv.notes,
+                        ]
+                    )
     return headers, rows
 
 
@@ -763,7 +1074,17 @@ def export_workbook(entity_key, company, branch=None, hide_partner_money=False, 
 
 
 def template_workbook(entity_key):
-    """قالب فارغ: صف العناوين فقط — يُملأ ويُستورَد كما هو."""
+    """قالب: صف العناوين — وللفواتير صفا مثال بمرجع واحد يوضحان التجميع."""
     defn = entity_def(entity_key)
     headers = [f["label_ar"] for f in defn["fields"]]
-    return build_workbook(headers, [])
+    examples = {
+        "sales_invoices": [
+            ["فاتورة-1", "اسم العميل كما في البرنامج", "2026-01-01", "", "آجل", "SKU-1", 2, 100, 0, 14, ""],
+            ["فاتورة-1", "اسم العميل كما في البرنامج", "2026-01-01", "", "آجل", "SKU-2", 1, 50, 0, 14, ""],
+        ],
+        "purchase_invoices": [
+            ["فاتورة-1", "اسم المورد كما في البرنامج", "2026-01-01", "", "SKU-1", 2, 80, 14, ""],
+            ["فاتورة-1", "اسم المورد كما في البرنامج", "2026-01-01", "", "SKU-2", 1, 40, 14, ""],
+        ],
+    }
+    return build_workbook(headers, examples.get(entity_key, []))

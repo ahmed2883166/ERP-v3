@@ -80,7 +80,10 @@ export default function ImportExportPage() {
   const canCreate = hasPerm("import_export:create");
   void user;
 
-  const [entityKey, setEntityKey] = useState("products");
+  // زر «استيراد Excel» في شاشتي الفواتير يفتح الشاشة على كيانه مباشرة.
+  const [entityKey, setEntityKey] = useState(
+    () => new URLSearchParams(window.location.search).get("entity") || "products",
+  );
   const [file, setFile] = useState<File | null>(null);
   const [columns, setColumns] = useState<ImportColumn[]>([]);
   const [totalRows, setTotalRows] = useState(0);
@@ -318,6 +321,8 @@ export default function ImportExportPage() {
               <p>
                 إجمالي الصفوف: {preview.total_rows} — صالحة:{" "}
                 {preview.valid_rows} — فاسدة: {preview.invalid_rows}
+                {preview.valid_invoices != null &&
+                  ` — ستُنشأ ${preview.valid_invoices} فاتورة مسودة (تجميع بمرجع الفاتورة)`}
               </p>
               {preview.preview.length > 0 && (
                 <div className="table-wrap">
@@ -355,7 +360,11 @@ export default function ImportExportPage() {
           {result && (
             <Card title="نتيجة الاستيراد">
               <p>
-                تم إنشاء: {result.created} — تم تخطّيه: {result.skipped}
+                تم إنشاء: {result.created}
+                {result.created_rows != null && result.created_rows !== result.created
+                  ? ` فاتورة مسودة من ${result.created_rows} صف بند`
+                  : ""}{" "}
+                — تم تخطّيه: {result.skipped} صف
               </p>
               {result.errors.length > 0 && (
                 <>

@@ -157,7 +157,9 @@ class ReportExportTests(TestCase):
         )
         self.assertEqual(export.status_code, 200, export.content)
         worksheet = self._workbook(export)
-        revenue = _find_value(worksheet, "الإيرادات")
+        # اسم البند في قائمة الدخل صار «إيرادات النشاط» (تمييزًا عن الإيرادات
+        # الأخرى التي تُعرض أسفل المجمل)؛ التست كان يبحث عن الاسم القديم.
+        revenue = _find_value(worksheet, "إيرادات النشاط")
         self.assertIsNotNone(revenue, _rows_of(worksheet))
         self.assertEqual(Decimal(str(revenue)), Decimal(screen.data["revenue"]))
         self.assertEqual(Decimal(str(revenue)), Decimal("500.00"))
@@ -196,7 +198,7 @@ class ReportExportTests(TestCase):
         worksheet = self._workbook(response)
         revenue_cell = None
         for row in worksheet.iter_rows():
-            if row and row[0].value == "الإيرادات":
+            if row and row[0].value == "إيرادات النشاط":
                 revenue_cell = row[1]
                 break
         self.assertIsNotNone(revenue_cell)
@@ -274,7 +276,7 @@ class ReportExportTests(TestCase):
         self.assertTrue(response.content.startswith("\ufeff".encode("utf-8")))
         text = response.content.decode("utf-8-sig")
         self.assertIn("قائمة الدخل", text)
-        self.assertIn("الإيرادات", text)
+        self.assertIn("إيرادات النشاط", text)
         # 1600.00 لا "1,600.00": الأرقام بلا فواصل آلاف ليقرأها Excel رقمًا.
         self.assertIn("1600.00", text)
         self.assertNotIn("1,600.00", text)

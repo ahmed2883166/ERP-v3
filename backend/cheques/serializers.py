@@ -45,6 +45,8 @@ class ChequeBounceFeeSerializer(serializers.Serializer):
     # ارتداد حقيقي ثانٍ في نفس اليوم: تأكيد صريح + سبب (TRE-6).
     confirm_duplicate_bounce = serializers.BooleanField(required=False, default=False)
     duplicate_bounce_reason = serializers.CharField(required=False, allow_blank=True, default="")
+    # fix3-6: تحميل الرسوم على العميل (1100) بدل المصروف البنكي.
+    charge_to_customer = serializers.BooleanField(required=False, default=False)
 
 
 class ChequeReplaceSerializer(serializers.Serializer):
@@ -89,6 +91,14 @@ class ChequeSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeriali
     # رسوم الارتداد: مجموع حركات الخزينة الموسومة بمصدر cheque_bounce_fee
     # لهذا الشيك. لا عمود في الموديل — المصدر هو الربط الموثوق.
     bounce_fees_total = serializers.SerializerMethodField()
+    # fix3-4: الشاشة تحتاج معرفة أن قيدًا رُحّل عند التسجيل (مؤجل مفعّل)
+    # حتى لا تقول «بلا أي قيد» كذبًا.
+    post_dated_posted = serializers.SerializerMethodField()
+
+    def get_post_dated_posted(self, obj):
+        return bool(
+            obj.post_dated_issue_payment_id or obj.post_dated_interim_entry_id or obj.post_dated_receipt_entry_id
+        )
 
     def get_bounce_fees_total(self, obj):
         from .services import bounce_fees_total
@@ -172,6 +182,7 @@ class ChequeSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeriali
             "cancel_reason",
             "action_date",
             "bounce_fees_total",
+            "post_dated_posted",
             "created_at",
         ]
         read_only_fields = [
@@ -200,6 +211,7 @@ class ChequeSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeriali
             "cancel_reason",
             "action_date",
             "bounce_fees_total",
+            "post_dated_posted",
             "created_at",
             "is_overdue",
         ]

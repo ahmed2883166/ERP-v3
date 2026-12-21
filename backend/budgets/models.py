@@ -7,9 +7,31 @@ from django.db import models
 # أقصى مبلغ في سطر موازنة: max_digits=15 وdecimal_places=2 → 13 خانة صحيحة.
 MAX_BUDGET_AMOUNT = Decimal("9999999999999.99")
 
+# كلمات حساب عكسي (م-13): خصومات/مجمعات/مخصصات/مردودات طبيعتها عكس
+# نوعها، فموازنتها المخططة سالبة في الاتجاه الطبيعي (−20,000 خصومات).
+CONTRA_ACCOUNT_WORDS = ("خصم", "خصومات", "حسم", "مجمع", "مخصص", "مردود", "مرتجع", "عكسي", "مسموحات")
+
+
+def negative_budget_allowed(account, allow_negative=False) -> bool:
+    """موازنة سالبة لحساب عكسي فقط (م-13) — بالاسم أو بإعلان صريح."""
+    if allow_negative:
+        return True
+    name = getattr(account, "name_ar", "") or ""
+    return any(word in name for word in CONTRA_ACCOUNT_WORDS)
+
 
 class BudgetLine(models.Model):
     """سطر موازنة: مبلغ مخطط لحساب في شهر من السنة المالية."""
+
+    class ControlBasis(models.TextChoices):
+        MONTHLY = "monthly", "شهري"
+        CUMULATIVE = "cumulative", "تراكمي من أول السنة"
+        ANNUAL = "annual", "سنوي"
+
+    class GuardMode(models.TextChoices):
+        AUTO = "auto", "تلقائي (مصروف وأصول)"
+        ON = "on", "مفعَّل"
+        OFF = "off", "موقوف"
 
     company = models.ForeignKey(
         "core.Company",
@@ -53,6 +75,39 @@ class BudgetLine(models.Model):
         verbose_name="مركز التكلفة",
         related_name="budget_lines",
     )
+    # أساس الرقابة (م-7): شهري (الافتراضي، سلوك قائم) أو تراكمي من أول
+    # السنة حتى الشهر أو سنوي بسقف السنة كلها. يناير صفر وفبراير 15,000
+    # على 10,000 شهريًا تحذير شهريًا ولا تحذير تراكميًا (15,000 < 20,000).
+    control_basis = models.CharField(
+        "أساس الرقابة", max_length=16, choices=ControlBasis.choices, default=ControlBasis.MONTHLY
+    )
+    # حارس الترحيل (م-9): تلقائي = مصروف وأصول كما كان، ومفعَّل يمدّ
+    # الحارس للإيراد والالتزام وحقوق الملكية اختيارًا، وموقوف يوقف سطرًا.
+    guard_mode = models.CharField("حارس الموازنة", max_length=8, choices=GuardMode.choices, default=GuardMode.AUTO)
+    # موازنة سالبة معلنة لحساب عكسي (م-13) حين لا يدل الاسم وحده.
+    allow_negative = models.BooleanField("موازنة سالبة (حساب عكسي)", default=False)
+    # عملة الموازنة (م-15): فراغ = عملة الشركة. بعملة أجنبية يُحفظ
+    # المبلغ الأصلي والسعر المخطط، و`amount` مقابله بالأساسية
+    # (amount_fc × planned_rate) — فيُفكَّك الانحراف سعرًا وكمية.
+    currency = models.ForeignKey(
+        "core.Currency",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="عملة الموازنة",
+        related_name="budget_lines",
+    )
+    amount_fc = models.DecimalField("المبلغ بعملة الموازنة", max_digits=15, decimal_places=2, null=True, blank=True)
+    planned_rate = models.DecimalField("سعر الصرف المخطط", max_digits=14, decimal_places=6, null=True, blank=True)
+
+    @property
+    def guard_enabled(self) -> bool:
+        """هل يحرس هذا السطر الترحيل؟ (م-9)"""
+        if self.guard_mode == self.GuardMode.ON:
+            return True
+        if self.guard_mode == self.GuardMode.OFF:
+            return False
+        return self.account.kind in ("expense", "asset")
 
     class Meta:
         verbose_name = "سطر موازنة"
@@ -194,6 +249,38 @@ class BudgetApprovedLine(models.Model):
         verbose_name="مركز التكلفة",
         related_name="budget_approved_lines",
     )
+    # حقول الرقابة كما اعتُمدت (م-7/م-9/م-13/م-15): اللقطة بلا أساس
+    # رقابة وحارس وعملة كانت تكسر الحارس والتقرير بعد الاعتماد أو
+    # تعيدهما لافتراضي المسودة — الاعتماد يقفل هذه القيم أيضًا.
+    control_basis = models.CharField(
+        "أساس الرقابة",
+        max_length=16,
+        choices=BudgetLine.ControlBasis.choices,
+        default=BudgetLine.ControlBasis.MONTHLY,
+    )
+    guard_mode = models.CharField(
+        "حارس الموازنة", max_length=8, choices=BudgetLine.GuardMode.choices, default=BudgetLine.GuardMode.AUTO
+    )
+    allow_negative = models.BooleanField("موازنة سالبة (حساب عكسي)", default=False)
+    currency = models.ForeignKey(
+        "core.Currency",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="عملة الموازنة",
+        related_name="budget_approved_lines",
+    )
+    amount_fc = models.DecimalField("المبلغ بعملة الموازنة", max_digits=15, decimal_places=2, null=True, blank=True)
+    planned_rate = models.DecimalField("سعر الصرف المخطط", max_digits=14, decimal_places=6, null=True, blank=True)
+
+    @property
+    def guard_enabled(self) -> bool:
+        """هل يحرس هذا السطر المعتمد الترحيل؟ (م-9)"""
+        if self.guard_mode == BudgetLine.GuardMode.ON:
+            return True
+        if self.guard_mode == BudgetLine.GuardMode.OFF:
+            return False
+        return self.account.kind in ("expense", "asset")
 
     class Meta:
         verbose_name = "سطر موازنة معتمد"

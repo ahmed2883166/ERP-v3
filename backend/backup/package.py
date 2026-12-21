@@ -170,11 +170,16 @@ def media_totals(files):
 
 def _add_path(tar, source, arcname):
     source = Path(source)
+    before = source.stat()
     info = tar.gettarinfo(str(source), arcname=arcname)
     info.uid = info.gid = 0
     info.uname = info.gname = ""
     with open(source, "rb") as handle:
-        tar.addfile(info, handle)
+        reader = _HashingReader(handle)
+        tar.addfile(info, reader)
+    after = source.stat()
+    if reader.total != info.size or after.st_size != before.st_size or after.st_mtime_ns != before.st_mtime_ns:
+        raise PackageError(f"تغيّر الملف «{source.name}» أثناء ضمّه إلى الحزمة — أُوقفت النسخة بدل حزمة ناقصة.")
     return info.size
 
 
@@ -189,22 +194,27 @@ class _HashingReader:
         self._handle = handle
         self.digest = hashlib.sha256()
         self.bytes_read = 0
+        self.total = 0
 
     def read(self, size=-1):
         chunk = self._handle.read(size)
         if chunk:
             self.digest.update(chunk)
             self.bytes_read += len(chunk)
+            self.total += len(chunk)
         return chunk
 
 
 def _add_path_hashed(tar, source, arcname):
     """مثل _add_path، ويعيد (الحجم, بصمة SHA-256, تغيّر أثناء القراءة).
 
-    رأس tar يحمل الحجم قبل القراءة: ملف ينكمش أثناء النسخ كان يُكتب
-    مبطّنًا بأصفار وبصمة لجزء منه، وملف يتغيّر محتواه بنفس الحجم لا
-    يُكشف. مقارنة (الحجم, mtime_ns) قبل/بعد وعدد البايتات المقروءة
-    فعليًا تجعل التغيّر مذكورًا في البيان بدل حزمة تدّعي الكمال.
+    رأس tar يحمل الحجم قبل القراءة: ملف يتغيّر أثناء الضم كان يدخل
+    مقطوعًا أو مبطّنًا وبصمته بصمة ما قُرئ لا بصمة الملف الحقيقي،
+    والبيان يدّعي اكتمالًا كاذبًا. يُقارن حجم الملف ووقت تعديله قبل
+    الضم وبعده وعدد ما قُرئ فعلًا؛ أي اختلاف يوقف بناء الحزمة كلها
+    برسالة صريحة (PackageError) بدل نسخة ناقصة صامتة — وعنصر
+    «تغيّر» الثالث يبقى في التوقيع لتوافق المستدعي الذي يعلّم
+    المرفقات المتغيرة في البيان إن وصلته قيمة بلا استثناء.
     """
     source = Path(source)
     before = source.stat()
@@ -219,8 +229,13 @@ def _add_path_hashed(tar, source, arcname):
         changed = (after.st_size, after.st_mtime_ns) != (before.st_size, before.st_mtime_ns)
     except OSError:
         changed = True
-    if reader.bytes_read != info.size:
+    if reader.total != info.size or reader.bytes_read != info.size:
         changed = True
+    if changed:
+        raise PackageError(
+            f"تغيّر المرفق «{source.name}» أثناء ضمّه إلى الحزمة — أُوقفت النسخة "
+            "بدل حزمة ناقصة. أعد المحاولة بعد توقف الكتابة على المرفقات."
+        )
     return info.size, reader.digest.hexdigest(), changed
 
 
@@ -384,6 +399,13 @@ def build_package(
                 ],
             }
             _add_bytes(tar, json.dumps(manifest, ensure_ascii=False, indent=1), MANIFEST_NAME)
+    except PackageError:
+        # حزمة جزئية على القرص تبدو نسخة: تُحذف قبل رفع الخطأ.
+        try:
+            tar_path.unlink()
+        except OSError:
+            pass
+        raise
     except (tarfile.TarError, OSError) as exc:
         try:
             tar_path.unlink()
@@ -638,6 +660,8 @@ def summary(manifest):
         "created_at": manifest.get("created_at"),
         # هوية النسخة قبل التأكيد: اسم وحجم وحدهما لا يمنعان استعادة
         # نسخة قاعدة/شركة أخرى أو إصدار قديم بالخطأ.
+        # هوية النسخة قبل التأكيد (بند ٣٩): أي قاعدة/شركة/إصدار برنامج —
+        # استعادة نسخة شركة أخرى أو قديمة بالخطأ تُكشف هنا لا بعد التبديل.
         "database": manifest.get("database") or "",
         "company_id": manifest.get("company_id"),
         "app_version": manifest.get("app_version") or "",

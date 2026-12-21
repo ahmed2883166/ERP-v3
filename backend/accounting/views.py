@@ -85,6 +85,9 @@ class ChartOfAccountViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         valid_by_kind = {
             "asset": {"CURRENT_ASSET", "NON_CURRENT_ASSET"},
             "liability": {"CURRENT_LIABILITY", "NON_CURRENT_LIABILITY"},
+            "equity": {"EQUITY"},
+            "revenue": {"REVENUE"},
+            "expense": {"EXPENSE"},
         }
         decisions = {}
         if request.data.get("confirm_suggested"):

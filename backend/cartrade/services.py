@@ -1155,6 +1155,10 @@ def backfill_vehicle_cost_layers(*, company=None, dry_run=False):
 
 
 def vehicle_profitability(company, branch=None, date_from=None, date_to=None):
+    if date_from and date_to and str(date_from) > str(date_to):
+        from django.core.exceptions import ValidationError
+
+        raise ValidationError(f"الفترة معكوسة: تاريخ البداية {date_from} بعد تاريخ النهاية {date_to}.")
     qs = (
         Vehicle.objects.filter(company=company)
         .select_related("purchase_invoice_line__invoice", "sale_invoice_line__invoice")
@@ -1162,6 +1166,20 @@ def vehicle_profitability(company, branch=None, date_from=None, date_to=None):
     )
     if branch:
         qs = qs.filter(branch=branch)
+    # شطب التالف: خسارة 5200 من قيد الشطب نفسه، بتاريخه — سيارة مشطوبة
+    # كانت تظهر بتكلفة كاملة وربح صفر فلا تدخل خسارتها مجموع الربح.
+    from accounting.models import JournalEntry
+
+    writeoffs = {}
+    for entry in JournalEntry.objects.filter(
+        company=company, source_type="cartrade_vehicle_writeoff", status__in=("POSTED", "REVERSED")
+    ).prefetch_related("lines__account"):
+        amount = sum(
+            (line.debit - line.credit for line in entry.lines.all() if line.account.code == "5200"),
+            Decimal("0"),
+        )
+        if entry.source_id and str(entry.source_id).isdigit():
+            writeoffs[int(entry.source_id)] = (entry.entry_date, money(amount))
     rows = []
     for v in qs:
         sale = v.sale_invoice_line
@@ -1170,9 +1188,12 @@ def vehicle_profitability(company, branch=None, date_from=None, date_to=None):
         if sale is not None and sale.invoice.status != "POSTED":
             sale = None
         sale_date = sale.invoice.invoice_date if sale else None
-        if date_from and (not sale_date or str(sale_date) < str(date_from)):
+        damaged = v.status == Vehicle.Status.DAMAGED
+        writeoff_date, writeoff_amount = writeoffs.get(v.pk, (None, None))
+        event_date = writeoff_date if damaged else sale_date
+        if date_from and (not event_date or str(event_date) < str(date_from)):
             continue
-        if date_to and (not sale_date or str(sale_date) > str(date_to)):
+        if date_to and (not event_date or str(event_date) > str(date_to)):
             continue
         purchase = _to_company_currency(
             v.purchase_invoice_line.invoice if v.purchase_invoice_line_id else None, v.purchase_cost
@@ -1186,7 +1207,9 @@ def vehicle_profitability(company, branch=None, date_from=None, date_to=None):
         gross_price = _to_company_currency(sale_invoice, sale.line_total) if sale else Decimal("0.00")
         # خصم المستند يُوزَّع على بنوده بنسبة إجمالي البند: بند 100,000
         # وخصم 10,000 وتكلفة 70,000 كان يعرض ربح 30,000 والدفتر 20,000.
-        # discount_total مخزَّن بالأساسي فلا يُضرب في سعر الصرف.
+        # discount_total مخزَّن بالأساسي فلا يُضرب في سعر الصرف، ونسبة
+        # البند من مجموع البنود بلا عملة فتصح بعملة أجنبية أيضًا (قسمة
+        # السعر المحوَّل على subtotal بعملة الفاتورة كانت تخلط عملتين).
         discount_share = Decimal("0.00")
         if sale is not None and (sale_invoice.discount_total or Decimal("0")) > 0:
             lines_total = sum((line.line_total or Decimal("0") for line in sale_invoice.lines.all()), Decimal("0"))
@@ -1196,12 +1219,13 @@ def vehicle_profitability(company, branch=None, date_from=None, date_to=None):
                 )
         price = money(gross_price - discount_share)
         tax = money(price * money(sale.tax_rate) / Decimal("100")) if sale else Decimal("0.00")
-        if sale:
+        if damaged:
+            # سيارة تالفة مشطوبة: ربحها −خسارة الشطب من قيدها (5200)
+            # لا صفر، وإلا غابت الخسارة عن مجموع ربح السيارات؛ وبلا
+            # قيد شطب فالخسارة تكلفتها كاملة.
+            profit = money(-(writeoff_amount if writeoff_amount is not None else total))
+        elif sale:
             profit = money(price - total)
-        elif v.status == Vehicle.Status.DAMAGED:
-            # سيارة تالفة مشطوبة بخسارة 5200: ربحها −تكلفتها لا صفر،
-            # وإلا غابت خسارة الشطب عن مجموع ربح السيارات.
-            profit = money(-total)
         else:
             profit = Decimal("0.00")
         rows.append(
@@ -1220,9 +1244,78 @@ def vehicle_profitability(company, branch=None, date_from=None, date_to=None):
                 "total_cost": str(total),
                 "sale_price": str(price),
                 "discount_share": str(discount_share),
+                "document_discount_share": str(discount_share),
+                "sale_invoice_status": sale_invoice.status if sale_invoice else None,
                 "tax_amount": str(tax),
                 "profit": str(profit),
                 "margin_percent": str(money(profit * 100 / price)) if price else "0.00",
+                "write_off_date": str(writeoff_date) if damaged and writeoff_date else None,
+                "write_off_loss": str(money(writeoff_amount if writeoff_amount is not None else total))
+                if damaged
+                else None,
             }
         )
     return rows
+
+
+def _vehicles_for_sales_return(sales_return):
+    """سيارات مرتجع بيع: بربط بند فاتورة البيع أو برقم الشاسيه."""
+    line_ids = [line.invoice_line_id for line in sales_return.lines.all() if line.invoice_line_id]
+    chassis = []
+    for line in sales_return.lines.all():
+        chassis.extend(str(n) for n in (line.serial_numbers or []))
+    from django.db.models import Q
+
+    query = Q()
+    if line_ids:
+        query |= Q(sale_invoice_line_id__in=line_ids)
+    if chassis:
+        query |= Q(chassis_number__in=chassis, product_id__in=[line.product_id for line in sales_return.lines.all()])
+    if not query:
+        return Vehicle.objects.none()
+    rows = Vehicle.objects.select_for_update().filter(company=sales_return.company).filter(query).order_by("pk")
+    seen, vehicles = set(), []
+    for vehicle in rows:
+        if vehicle.pk not in seen:
+            seen.add(vehicle.pk)
+            vehicles.append(vehicle)
+    return vehicles
+
+
+def release_vehicles_on_sales_return(sales_return):
+    """NCAR-1 (سيارات ٩، دفعة ٣): مرتجع البيع يعيد السيارة متاحة.
+
+    كان السيريال يعود AVAILABLE وسجل السيارة يبقى SOLD مربوطًا ببند
+    الفاتورة، فلا تُحجز ولا تُباع من الموديول وتقرير الربحية يعدّها
+    مباعة. الآن الحالة والربط والفرع يتبعون المرتجع.
+    """
+    released = []
+    for vehicle in _vehicles_for_sales_return(sales_return):
+        if vehicle.status != Vehicle.Status.SOLD:
+            continue
+        vehicle.status = Vehicle.Status.AVAILABLE
+        vehicle.sale_invoice_line = None
+        if sales_return.branch_id:
+            vehicle.branch_id = sales_return.branch_id
+        vehicle.save(update_fields=("status", "sale_invoice_line", "branch", "updated_at"))
+        released.append(vehicle.pk)
+    return released
+
+
+def restore_vehicles_on_return_reversal(sales_return):
+    """عكس مرتجع سيارة يعيدها مباعة مربوطة ببند فاتورتها الأصلي."""
+    restored = []
+    for line in sales_return.lines.all():
+        if not line.invoice_line_id:
+            continue
+        for vehicle in Vehicle.objects.select_for_update().filter(
+            company=sales_return.company,
+            product_id=line.product_id,
+            chassis_number__in=[str(n) for n in (line.serial_numbers or [])],
+            status=Vehicle.Status.AVAILABLE,
+        ):
+            vehicle.status = Vehicle.Status.SOLD
+            vehicle.sale_invoice_line_id = line.invoice_line_id
+            vehicle.save(update_fields=("status", "sale_invoice_line", "updated_at"))
+            restored.append(vehicle.pk)
+    return restored

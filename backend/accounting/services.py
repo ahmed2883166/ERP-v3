@@ -1012,17 +1012,20 @@ def _budget_overrun_warnings(company, entry_date, prepared, fiscal_years=None, e
     القيود تُرحَّل على الحسابات الفرعية. حساب فرعي له سطره الخاص يبقى
     محكومًا بسطره أيضًا (الأخص أولًا) — الفحصان مستقلان.
 
-    الأنواع المشمولة (بند ١٦٦): **المصروف والأصول**. المصروف سقفه حركة
-    الشهر، والأصل سقفه **الرصيد الختامي** (موازنة رأس المال هدف رصيد لا
-    حركة: شراء ٨٠٬٠٠٠ مقابل سقف ٥٠٬٠٠٠ ليس تجاوزًا لو الرصيد تحت السقف).
-    الإيراد مستهدف لا سقف صرف، والالتزام/حقوق الملكية ليسا صرفًا — لا حارس
-    عليهما.
+    الأنواع المشمولة (بند ١٦٦): **المصروف والأصول** تلقائيًا. المصروف
+    سقفه حركة الشهر، والأصل سقفه **الرصيد الختامي** (موازنة رأس المال
+    هدف رصيد لا حركة: شراء ٨٠٬٠٠٠ مقابل سقف ٥٠٬٠٠٠ ليس تجاوزًا لو
+    الرصيد تحت السقف). الإيراد والالتزام وحقوق الملكية خارج الحارس
+    افتراضيًا، وتُفعَّل اختيارًا بسطر `guard_mode=on` (م-9): الإيراد
+    حركة كالمصروف، والالتزام/الحقوق رصيد ختامي كالأصل، وكلها باتجاهها
+    الطبيعي. وأساس الرقابة شهري أو تراكمي أو سنوي بسطر الموازنة (م-7).
 
     حساب بلا سطر موازنة لشهره لا تحذير عليه، وقيد يُنقص الرصيد
     (عكس/تسوية/استبعاد) لا تحذير عليه.
     """
     from django.db.models import Exists, OuterRef, Sum
 
+    from budgets.models import BudgetLine
     from budgets.services import governing_budget_lines
 
     if isinstance(entry_date, str):
@@ -1038,13 +1041,9 @@ def _budget_overrun_warnings(company, entry_date, prepared, fiscal_years=None, e
     deltas_by_scope = {}
     for prepared_line in prepared:
         account, debit, credit = prepared_line[0], prepared_line[1], prepared_line[2]
-        # المصروف والأصول فقط: سقف المصروف يقابل حركة الشهر، وسقف الأصل
-        # يقابل **الرصيد الختامي** (شراء أصل ٨٠٬٠٠٠ مقابل موازنة ٥٠٬٠٠٠ ليس
-        # تجاوزًا لو الرصيد ١٠٠٬٠٠٠ تحت السقف). الإيراد مستهدف لا سقف صرف،
-        # والالتزام/حقوق الملكية ليسا صرفًا — فلا تحذير عليهما (بند ١٦٦).
-        if account.kind not in ("expense", "asset"):
-            continue
-        amount = debit - credit
+        # كل الطبيعات تُجمع باتجاهها الطبيعي؛ أيّها يُحرس يقرره سطر
+        # الموازنة (`guard_mode`، م-9) لا نوع الحساب وحده.
+        amount = debit - credit if account.kind in ("expense", "asset") else credit - debit
         line_branch = prepared_line[7] if len(prepared_line) > 7 else None
         line_center = prepared_line[4] if len(prepared_line) > 4 else None
         scope_branch_id = getattr(line_branch, "pk", line_branch) or entry_branch_id
@@ -1089,14 +1088,62 @@ def _budget_overrun_warnings(company, entry_date, prepared, fiscal_years=None, e
     # السطور الحاكمة (م-1): آخر نسخة معتمدة إن اعتُمدت الموازنة، وإلا
     # المسودة — رفع سطر مسودة أثناء مراجعة لا يرفع السقف الحاكم.
     budget_lines = list(
-        governing_budget_lines(company, fiscal_year, months=[month])
+        # السطور الحاكمة (م-1) مع سطور الأساس السنوي من أي شهر (م-7):
+        # سقف السنة يحرس شهرًا بلا سطر شهري.
+        governing_budget_lines(company, fiscal_year, months=[month], include_annual=True)
         .select_related("account")
         .annotate(has_children=Exists(ChartOfAccount.objects.filter(parent=OuterRef("account"))))
     )
-    # الإيراد/الالتزام/حقوق الملكية خارج الحارس: لا سقف صرف عليها.
-    budget_lines = [line for line in budget_lines if line.account.kind in ("expense", "asset")]
+    # الحارس بسطر الموازنة (م-9): تلقائي مصروف/أصول، ومفعَّل يمدّه
+    # للإيراد/الالتزام/الحقوق، وموقوف يوقف السطر.
+    budget_lines = [line for line in budget_lines if line.guard_enabled]
     if not budget_lines:
         return []
+    # أساس الرقابة (م-7): سطر الشهر الحالي يقرر الأساس، وبلا سطر شهر
+    # يحرس السطر السنوي وحده. التراكمي/السنوي يحتاج سطور الشهور الأخرى
+    # لنفس الحساب والنطاق — تُقرأ مرة واحدة لتلك المجموعات فقط.
+    groups = {}
+    for line in budget_lines:
+        groups.setdefault((line.account_id, line.branch_id, line.cost_center_id), []).append(line)
+    needs_history = any(
+        (line.month == month and line.control_basis != BudgetLine.ControlBasis.MONTHLY)
+        or line.control_basis == BudgetLine.ControlBasis.ANNUAL
+        for line in budget_lines
+    )
+    history = {}
+    if needs_history:
+        # التاريخ من السطور الحاكمة (م-1): سقف التراكمي/السنوي من النسخة
+        # المعتمدة إن وُجدت، لا من مسودة مراجعة مفتوحة.
+        for line in governing_budget_lines(company, fiscal_year).select_related("account"):
+            key = (line.account_id, line.branch_id, line.cost_center_id)
+            if key in groups:
+                history.setdefault(key, []).append(line)
+    guard_lines = []  # (سطر ممثل، سقف، أساس)
+    for key, lines in groups.items():
+        current = next((line for line in lines if line.month == month), None)
+        annual = [line for line in lines if line.control_basis == BudgetLine.ControlBasis.ANNUAL]
+        if current is not None:
+            representative, basis = current, current.control_basis
+        elif annual:
+            representative, basis = max(annual, key=lambda line: line.month), BudgetLine.ControlBasis.ANNUAL
+        else:
+            continue
+        all_lines = sorted(history.get(key, lines), key=lambda line: line.month)
+        movement = representative.account.kind in ("expense", "revenue")
+        if basis == BudgetLine.ControlBasis.MONTHLY:
+            cap = representative.amount
+        elif basis == BudgetLine.ControlBasis.CUMULATIVE:
+            cap = (
+                sum((line.amount for line in all_lines if line.month <= month), ZERO)
+                if movement
+                else representative.amount
+            )
+        else:  # سنوي: حركة = مجموع السنة، رصيد = هدف آخر شهر
+            cap = sum((line.amount for line in all_lines), ZERO) if movement else all_lines[-1].amount
+        guard_lines.append((representative, cap, basis))
+    if not guard_lines:
+        return []
+    budget_lines = [line for line, _cap, _basis in guard_lines]
     subtrees = {}
     if any(line.has_children for line in budget_lines):
         children = {}
@@ -1131,46 +1178,62 @@ def _budget_overrun_warnings(company, entry_date, prepared, fiscal_years=None, e
     month_end = date(month_start.year, month_start.month, last_day)
     if month_end > fiscal_year.end_date:
         month_end = fiscal_year.end_date
-    # أساسان مختلفان: حركة الشهر للمصروف، والرصيد الختامي للأصل. كل أساس
-    # يُقرأ باستعلام واحد لحسابات نوعه فقط — فترحيل بلا سطر موازنة على
-    # الأصول لا يدفع استعلام الرصيد أصلًا.
-    expense_ids = set()
-    asset_ids = set()
+    # أساسان مختلفان: حركة لفترة الرقابة (مصروف/إيراد)، ورصيد ختامي
+    # لحسابات الميزانية. كل أساس يُقرأ باستعلام واحد لحسابات نوعه فقط.
+    movement_ids = set()
+    balance_ids = set()
     for line in budget_lines:
-        if line.account.kind == "expense":
-            expense_ids |= subtrees[line.account_id]
+        if line.account.kind in ("expense", "revenue"):
+            movement_ids |= subtrees[line.account_id]
         else:
-            asset_ids |= subtrees[line.account_id]
-    # فعلي المصروف حركة الشهر بلا الافتتاحي (ن-2): الافتتاحي رصيد بداية
-    # لا صرف، وإدخاله كان يولّد تحذير تجاوز وهميًا يخالف التقرير.
-    actuals = {}
-    if expense_ids:
-        actuals = {
-            row["account_id"]: (row["debit"] or ZERO) - (row["credit"] or ZERO)
-            for row in effective_journal_lines(company)
-            .filter(
-                account_id__in=list(expense_ids),
-                entry__entry_date__gte=month_start,
-                entry__entry_date__lte=month_end,
+            balance_ids |= subtrees[line.account_id]
+    windows = {
+        BudgetLine.ControlBasis.MONTHLY: (month_start, month_end),
+        BudgetLine.ControlBasis.CUMULATIVE: (fiscal_year.start_date, month_end),
+        BudgetLine.ControlBasis.ANNUAL: (fiscal_year.start_date, fiscal_year.end_date),
+    }
+    needed_bases = {basis for line, _cap, basis in guard_lines if line.account.kind in ("expense", "revenue")}
+
+    def _natural(row):
+        net = (row["debit"] or ZERO) - (row["credit"] or ZERO)
+        return net if row["account__kind"] in ("expense", "asset") else -net
+
+    def _movement_map(base, basis):
+        if not movement_ids:
+            return {}
+        window_start, window_end = windows[basis]
+        # ن-2: الافتتاحي رصيد بداية لا حركة أداء — إدخاله كان يحذّر
+        # بتجاوز وهمي (افتتاحي 12,000 + صرف 1,000 على موازنة 10,000)
+        # بينما التقرير يعرض فعلي 1,000 ضمن المخطط.
+        return {
+            row["account_id"]: _natural(row)
+            for row in base.filter(
+                account_id__in=list(movement_ids),
+                entry__entry_date__gte=window_start,
+                entry__entry_date__lte=window_end,
             )
             # ن-2: الافتتاحي ليس حركة مصروف — إدخاله تجاوز وهمي يناقض التقرير.
             .exclude(entry__source_type__in=("closing", "opening"))
-            .values("account_id")
+            .values("account_id", "account__kind")
             .annotate(debit=Sum("debit"), credit=Sum("credit"))
         }
-    balances = {}
-    if asset_ids:
-        # الرصيد الختامي = كل الحركة حتى آخر الشهر (الافتتاحي جزء من الرصيد،
-        # بخلاف حساب الأداء) — نفس أساس التقرير: `trial_balance` حتى الشهر.
-        balances = {
-            row["account_id"]: (row["debit"] or ZERO) - (row["credit"] or ZERO)
-            for row in effective_journal_lines(company)
-            .filter(account_id__in=list(asset_ids), entry__entry_date__lte=month_end)
-            .values("account_id")
+
+    def _balance_map(base):
+        if not balance_ids:
+            return {}
+        # الرصيد الختامي = كل الحركة حتى آخر الشهر (الافتتاحي جزء من
+        # الرصيد، بخلاف حساب الأداء) — نفس أساس التقرير.
+        return {
+            row["account_id"]: _natural(row)
+            for row in base.filter(account_id__in=list(balance_ids), entry__entry_date__lte=month_end)
+            .values("account_id", "account__kind")
             .annotate(debit=Sum("debit"), credit=Sum("credit"))
         }
+
+    actuals_by_basis = {basis: _movement_map(effective_journal_lines(company), basis) for basis in needed_bases}
+    balances = _balance_map(effective_journal_lines(company))
     # قراءات نطاقية عند الطلب فقط: كل نطاق (فرع/مركز) يُقرأ مرة واحدة
-    # ويُخزَّن — تقرير بلا سطور نطاقية لا يدفع أي استعلام إضافي.
+    # ويُخزَّن — ترحيل بلا سطور نطاقية لا يدفع أي استعلام إضافي.
     scoped_cache = {}
 
     def _scoped_maps(branch_id, center_id):
@@ -1182,32 +1245,14 @@ def _budget_overrun_warnings(company, entry_date, prepared, fiscal_years=None, e
             base = base.filter(branch_line_q(Branch.objects.get(pk=branch_id)))
         if center_id is not None:
             base = base.filter(cost_center_id=center_id)
-        scoped_actuals = {}
-        if expense_ids:
-            scoped_actuals = {
-                row["account_id"]: (row["debit"] or ZERO) - (row["credit"] or ZERO)
-                for row in base.filter(
-                    account_id__in=list(expense_ids),
-                    entry__entry_date__gte=month_start,
-                    entry__entry_date__lte=month_end,
-                )
-                .exclude(entry__source_type__in=("closing", "opening"))
-                .values("account_id")
-                .annotate(debit=Sum("debit"), credit=Sum("credit"))
-            }
-        scoped_balances = {}
-        if asset_ids:
-            scoped_balances = {
-                row["account_id"]: (row["debit"] or ZERO) - (row["credit"] or ZERO)
-                for row in base.filter(account_id__in=list(asset_ids), entry__entry_date__lte=month_end)
-                .values("account_id")
-                .annotate(debit=Sum("debit"), credit=Sum("credit"))
-            }
-        scoped_cache[key] = (scoped_actuals, scoped_balances)
+        scoped_cache[key] = (
+            {basis: _movement_map(base, basis) for basis in needed_bases},
+            _balance_map(base),
+        )
         return scoped_cache[key]
 
     warnings = []
-    for line in sorted(budget_lines, key=lambda row: row.account.code):
+    for line, cap, basis in sorted(guard_lines, key=lambda item: item[0].account.code):
         ids = subtrees[line.account_id]
         line_branch_id = line.branch_id
         line_center_id = line.cost_center_id
@@ -1219,21 +1264,33 @@ def _budget_overrun_warnings(company, entry_date, prepared, fiscal_years=None, e
             delta = sum((deltas_by_center.get((pk, line_center_id), ZERO) for pk in ids), ZERO)
         else:
             delta = sum((deltas_by_scope.get((pk, line_branch_id, line_center_id), ZERO) for pk in ids), ZERO)
-        if delta <= 0:
+        budget_amount = _to_cents(cap or ZERO)
+        # موازنة سالبة عكسية (م-13): التجاوز أكثر سلبية من المخطط،
+        # وحركة القيد في ذلك الاتجاه وحدها تحذّر.
+        if budget_amount < 0:
+            if delta >= 0:
+                continue
+        elif delta <= 0:
             continue
         if line_branch_id is None and line_center_id is None:
-            scope_actuals, scope_balances = actuals, balances
+            scope_actuals, scope_balances = actuals_by_basis, balances
         else:
             scope_actuals, scope_balances = _scoped_maps(line_branch_id, line_center_id)
-        if line.account.kind == "expense":
-            before = sum((scope_actuals.get(pk, ZERO) for pk in ids), ZERO)
-            basis_ar = "حركة الشهر"
+        if line.account.kind in ("expense", "revenue"):
+            before = sum((scope_actuals.get(basis, {}).get(pk, ZERO) for pk in ids), ZERO)
+            basis_ar = {
+                BudgetLine.ControlBasis.MONTHLY: "حركة الشهر",
+                BudgetLine.ControlBasis.CUMULATIVE: "الحركة التراكمية من أول السنة",
+                BudgetLine.ControlBasis.ANNUAL: "حركة السنة",
+            }[basis]
         else:
             before = sum((scope_balances.get(pk, ZERO) for pk in ids), ZERO)
             basis_ar = "الرصيد الختامي"
         after = before + delta
-        budget_amount = _to_cents(line.amount or ZERO)
-        if after <= budget_amount:
+        if budget_amount < 0:
+            if after >= budget_amount:
+                continue
+        elif after <= budget_amount:
             continue
         warning = {
             "account_code": line.account.code,
@@ -1242,7 +1299,8 @@ def _budget_overrun_warnings(company, entry_date, prepared, fiscal_years=None, e
             "budget_amount": budget_amount,
             "actual_before": _to_cents(before),
             "actual_after": _to_cents(after),
-            "overrun_amount": _to_cents(after - budget_amount),
+            "overrun_amount": _to_cents(abs(after - budget_amount)),
+            "control_basis": basis,
             "basis_ar": basis_ar,
             "scope": (
                 "company"

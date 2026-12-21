@@ -52,23 +52,41 @@ def derive_statement_class(kind: str, names, codes):
     return "EXPENSE", False
 
 
-def suggested_statement_class(kind: str, names):
+def suggested_statement_class(kind: str, names, codes=None):
     """تصنيف مقترح للتأكيد الجماعي الموجّه (ق-5)، أو None بلا اقتراح.
 
-    الاقتراح من كلمات المدة الصريحة فقط («طويلة الأجل»/«غير متداول» أو
-    «قصيرة الأجل»/«متداول»). كلمة تمويل وحدها («تمويل بنكي») لا تقترح
-    شيئًا — قد تكون قصيرة الأجل — فيختارها المستخدم بنفسه في التأكيد
-    الجماعي. الاقتراح لا يحرّك رقمًا حتى يؤكده المستخدم.
+    وضعان بحسب المستدعي (دمج دفعتين):
+    - بلا `codes` (تأكيد «المقترح» الجماعي وتقرير الميزانية، دفعة ٢):
+      الاقتراح من كلمات المدة الصريحة فقط («طويلة الأجل»/«غير متداول»
+      أو «قصيرة الأجل»/«متداول»). كلمة تمويل وحدها («تمويل بنكي») لا
+      تقترح شيئًا — قد تكون قصيرة الأجل — فيختارها المستخدم بنفسه،
+      فلا يتحرك رقم بتأكيد جماعي بلا دليل مدة صريح.
+    - مع `codes` (عرض المقترح بجانب الحساب في دليل الحسابات، دفعة ٣):
+      مقترح كامل للمراجعة والتعديل قبل التأكيد: شجرة 1400/1410 أو
+      «طويلة الأجل»/تمويل → غير متداول، و«قصيرة الأجل» → متداول،
+      والافتراضي متداول. لا يُطبَّق إلا بتأكيد صريح من المستخدم.
     """
     joined = " ".join(name or "" for name in names)
-    non_current = _has(joined, NON_CURRENT_WORDS)
-    # «غير متداول» يحمل «متداول» داخله: غير المتداول يُفحص أولًا، وكلمة
-    # «متداول» وحدها لا تُعدّ قصيرة الأجل إن جاءت ضمن «غير متداول».
-    current = _has(joined, ("قصيرة الأجل", "قصير الأجل")) or ("متداول" in joined and "غير متداول" not in joined)
-    if non_current == current:
+    if codes is None:
+        non_current = _has(joined, NON_CURRENT_WORDS)
+        # «غير متداول» يحمل «متداول» داخله: غير المتداول يُفحص أولًا،
+        # وكلمة «متداول» وحدها لا تُعدّ قصيرة الأجل إن جاءت ضمنه.
+        current = _has(joined, ("قصيرة الأجل", "قصير الأجل")) or ("متداول" in joined and "غير متداول" not in joined)
+        if non_current == current:
+            return None
+        if kind == "asset":
+            return "NON_CURRENT_ASSET" if non_current else "CURRENT_ASSET"
+        if kind == "liability":
+            return "NON_CURRENT_LIABILITY" if non_current else "CURRENT_LIABILITY"
         return None
     if kind == "asset":
-        return "NON_CURRENT_ASSET" if non_current else "CURRENT_ASSET"
+        if any(code in NON_CURRENT_ASSET_CODES for code in codes) or _has(joined, NON_CURRENT_WORDS):
+            return "NON_CURRENT_ASSET"
+        return "CURRENT_ASSET"
     if kind == "liability":
-        return "NON_CURRENT_LIABILITY" if non_current else "CURRENT_LIABILITY"
-    return None
+        if _has(joined, CURRENT_WORDS) and not _has(joined, NON_CURRENT_WORDS):
+            return "CURRENT_LIABILITY"
+        if _has(joined, NON_CURRENT_WORDS) or _has(joined, FINANCING_WORDS):
+            return "NON_CURRENT_LIABILITY"
+        return "CURRENT_LIABILITY"
+    return derive_statement_class(kind, names, codes)[0]

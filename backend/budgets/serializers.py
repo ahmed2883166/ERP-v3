@@ -4,7 +4,7 @@ from rest_framework import serializers
 
 from core.serializers import CompanyScopedRelatedFieldsMixin
 
-from .models import MAX_BUDGET_AMOUNT, BudgetLine
+from .models import MAX_BUDGET_AMOUNT, BudgetLine, negative_budget_allowed
 from .services import assert_budget_editable, budget_revision_reason_required, is_contra_budget_account
 
 
@@ -14,9 +14,11 @@ class BudgetLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
     fiscal_year_name = serializers.CharField(source="fiscal_year.name", read_only=True)
     # رسائل عربية بدل رسائل DRF الافتراضية: الخطأ هنا يصل للمستخدم في
     # واجهة الموازنة، ورسالة إنجليزية عامة لا تقول أي رقم خطأ ولماذا.
+    # بعملة أجنبية يُشتق من amount_fc × planned_rate إن لم يُرسل (م-15).
     amount = serializers.DecimalField(
         max_digits=15,
         decimal_places=2,
+        required=False,
         error_messages={
             "invalid": "المبلغ غير صحيح: أدخل رقمًا بخانتين عشريتين على الأكثر.",
             "max_digits": "المبلغ أكبر من المسموح (13 خانة صحيحة وخانتان عشريتان).",
@@ -55,6 +57,12 @@ class BudgetLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
             "reason",
             "branch",
             "cost_center",
+            "control_basis",
+            "guard_mode",
+            "allow_negative",
+            "currency",
+            "amount_fc",
+            "planned_rate",
         ]
         read_only_fields = ["company"]
 
@@ -118,12 +126,38 @@ class BudgetLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
             except ValueError as exc:
                 raise serializers.ValidationError(str(exc))
         amount = pick("amount")
-        if amount is not None and Decimal(amount) < 0 and not is_contra_budget_account(account):
+        if (
+            amount is not None
+            and Decimal(amount) < 0
+            and not pick("allow_negative")
+            and not is_contra_budget_account(account)
+        ):
             raise serializers.ValidationError(
                 {"amount": "المبلغ السالب لحساب عكسي فقط (خصومات/مخصصات/مجمعات) — غيره صفرًا أو أكبر."}
             )
         if company is None or fiscal_year is None or account is None or month is None:
             return attrs
+        # عملة الموازنة (م-15): أجنبية = مبلغ أصلي + سعر مخطط، والمقابل
+        # الأساسي مشتق منهما دائمًا حتى لا يختلف رقمان لموازنة واحدة.
+        currency = pick("currency")
+        amount_fc = pick("amount_fc")
+        planned_rate = pick("planned_rate")
+        if currency is not None and currency.pk != company.currency_id:
+            if amount_fc is None:
+                raise serializers.ValidationError({"amount_fc": "موازنة بعملة أجنبية تحتاج مبلغًا بتلك العملة."})
+            if not planned_rate or Decimal(planned_rate) <= 0:
+                raise serializers.ValidationError({"planned_rate": "سعر الصرف المخطط يجب أن يكون أكبر من صفر."})
+            attrs["amount"] = (Decimal(amount_fc) * Decimal(planned_rate)).quantize(Decimal("0.01"))
+        elif "amount" not in attrs and instance is None:
+            raise serializers.ValidationError({"amount": "المبلغ مطلوب."})
+        # موازنة سالبة لحساب عكسي فقط (م-13).
+        amount = attrs.get("amount", getattr(instance, "amount", None))
+        if amount is not None and Decimal(amount) < 0:
+            allow_negative = pick("allow_negative") or False
+            if not negative_budget_allowed(account, allow_negative):
+                raise serializers.ValidationError(
+                    {"amount": "موازنة سالبة لحساب عكسي فقط — فعّل «موازنة سالبة» أو اختر حسابًا عكسيًا."}
+                )
         # التفرّد بنطاق السطر: نفس الحساب والشهر يمكن أن يكون له سطر شركة
         # وسطر فرع (وسطر مركز) — كل نطاق سقفه.
         duplicates = BudgetLine.objects.filter(

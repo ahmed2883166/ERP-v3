@@ -432,11 +432,15 @@ def pre_close_check(
         ),
     )
 
-    # مسودة فاتورة زيارة داخل السنة تمنع ولو أُرّخت الفاتورة في يناير
-    # التالي (طبي M3): المانع بتاريخ الزيارة أو تاريخ الفاتورة، وإلا
-    # هربت زيارة ديسمبر بمسودة يناير من مانعَي المسودات وغير المفوترة.
+    # M3 (دفعة ٣): مسودة فاتورة زيارة ديسمبر مؤرخة يناير التالي كانت
+    # تهرب من المانعين معًا (المسودات بتاريخ الفاتورة، والزيارات تستبعد
+    # من لها مسودة) فتُقفل السنة بإيراد ناقص صامتًا. المانع الآن بتاريخ
+    # الزيارة أو تاريخ الفاتورة أيهما داخل السنة.
     visits = list(
-        VisitInvoice.objects.filter(company=company, status=VisitInvoice.Status.DRAFT)
+        VisitInvoice.objects.filter(
+            company=company,
+            status=VisitInvoice.Status.DRAFT,
+        )
         .filter(
             Q(invoice_date__gte=start, invoice_date__lte=end)
             | Q(visit__visit_date__gte=start, visit__visit_date__lte=end)
@@ -1093,8 +1097,10 @@ def pre_close_check(
     # السنة المقفلة وفرقه بلا مسار تسوية بعد الإقفال كالنشط تمامًا.
     unreconciled_banks = [
         account
-        for account in TreasuryAccount.objects.filter(company=company, kind=TreasuryAccount.Kind.BANK).order_by("name")
-        if account.pk not in reconciled and (account.is_active or account.current_balance != 0)
+        for account in TreasuryAccount.objects.filter(company=company, kind=TreasuryAccount.Kind.BANK)
+        .filter(Q(is_active=True) | ~Q(current_balance=0))
+        .order_by("name")
+        if account.pk not in reconciled
     ]
     _block(
         "bank_reconciliation",
@@ -1112,24 +1118,24 @@ def pre_close_check(
     # فروق العملة غير المحققة: إقفال سنة بلا إعادة تقييم لأرصدة العملات
     # الأجنبية يثبّت سعر صرف قديم على أصل/التزام قائم، فيظهر الربح أو
     # الخسارة في سنة تالية لا تخصها.
-    foreign_accounts = [
-        account
-        for account in TreasuryAccount.objects.filter(company=company, currency__isnull=False)
+    foreign_accounts = list(
+        TreasuryAccount.objects.filter(company=company, currency__isnull=False)
+        .filter(Q(is_active=True) | ~Q(current_balance=0))
         .exclude(currency=company.currency)
         .order_by("name")
-        if account.is_active or account.current_balance != 0
-    ]
+    )
     if foreign_accounts:
         # ب-١١: إعادة تقييم يناير لا تكفي لإقفال ديسمبر — المطلوب تقييم
-        # بتاريخ نهاية السنة (شهرها الأخير على الأقل)، وإلا ثُبّت سعر
+        # بتاريخ نهاية السنة نفسه، وإلا ثُبّت سعر
         # قديم على رصيد قائم وظهر الفرق في سنة تالية.
         revalued = set(
             TreasuryFxRevaluationAdjustment.objects.filter(
                 entry__company=company,
                 entry__status=JournalEntry.Status.POSTED,
                 entry__source_type="fx_revaluation",
-                entry__entry_date__gte=end.replace(day=1),
-                entry__entry_date__lte=end,
+                # fix3-ب11: إعادة تقييم يناير لا تكفي لإقفال ديسمبر —
+                # التقييم المطلوب بتاريخ نهاية السنة نفسه.
+                entry__entry_date=end,
             ).values_list("treasury_account_id", flat=True)
         )
         stale = [account for account in foreign_accounts if account.pk not in revalued]
@@ -1145,6 +1151,77 @@ def pre_close_check(
             },
             hint="شغّل إعادة تقييم فروق العملة لتاريخ نهاية السنة قبل الإقفال.",
         )
+
+    # خدمي ٦ (دفعة ٣): أمر شغل منفذ (DONE) غير مفوتر داخل السنة —
+    # إيراده لم يُسجَّل، وإقفال السنة قبله يدخله في السنة التالية.
+    from services.models import ServiceOrder
+
+    done_orders = list(
+        ServiceOrder.objects.filter(
+            company=company,
+            status=ServiceOrder.Status.DONE,
+            sales_invoice__isnull=True,
+            billing_cycle__isnull=True,
+        )
+        .filter(
+            Q(completed_date__gte=start, completed_date__lte=end)
+            | Q(completed_date__isnull=True, completed_at__date__gte=start, completed_at__date__lte=end)
+            | Q(
+                completed_date__isnull=True,
+                completed_at__isnull=True,
+                order_date__gte=start,
+                order_date__lte=end,
+            )
+        )
+        .select_related("customer", "contract")
+        .order_by("completed_date", "id")
+    )
+    _block(
+        "service_orders_done_uninvoiced",
+        "أوامر شغل خدمية منفذة غير مفوترة داخل السنة — فوترها قبل الإقفال",
+        "/services/orders",
+        done_orders,
+        lambda o: {
+            "label": o.title,
+            "date": str(o.completed_date or (o.completed_at.date() if o.completed_at else o.order_date or end)),
+            "detail": f"{o.customer.name if o.customer_id else ''} — {o.amount}",
+        },
+        hint="أمر منفذ بلا فاتورة إيراده خارج السنة؛ فوتره أو ألغِه قبل الإقفال.",
+    )
+
+    # FT-8 (دفعة ٣): بيان جمركي مسودة داخل السنة — ترحيله بعد الإقفال
+    # يقع في فترة مقفلة أو سنة تالية فيشوّه تكلفة الشحنة والسنتين.
+    from foreigntrade.models import CustomsDeclaration
+
+    customs_drafts = list(
+        CustomsDeclaration.objects.filter(
+            shipment__company=company,
+            status=CustomsDeclaration.Status.DRAFT,
+        )
+        .filter(
+            Q(declaration_date__gte=start, declaration_date__lte=end)
+            | Q(
+                declaration_date__isnull=True,
+                shipment__created_at__date__gte=start,
+                shipment__created_at__date__lte=end,
+            )
+        )
+        .select_related("shipment")
+        .distinct()
+        .order_by("declaration_date", "id")
+    )
+    _block(
+        "customs_declaration_drafts",
+        "بيانات جمركية مسودة داخل السنة — رحّلها أو احذفها قبل الإقفال",
+        "/foreigntrade/shipments",
+        customs_drafts,
+        lambda c: {
+            "label": c.declaration_no or f"شحنة {c.shipment.number or c.shipment.pk}",
+            "date": str(c.declaration_date or c.shipment.created_at.date()),
+            "detail": f"رسم {c.duty_amount} — ضريبة {c.vat_amount}",
+        },
+        hint="البيان الجمركي المسودة ترحيله بعد الإقفال يرفضه حارس الفترة المقفلة.",
+    )
 
     return blockers
 
@@ -1287,25 +1364,120 @@ def pre_close_notices(company, fiscal_year):
             status__in=open_statuses,
         ).order_by("due_date", "id")
     )
-    if not rows:
-        return []
-    return [
-        {
-            "kind": "cheques_open",
-            "title": "شيكات مستحقة أو تحت التحصيل داخل السنة — لن تظهر في تقارير السنة بعد إقفالها",
-            "path": "/cheques",
-            "count": len(rows),
-            "items": [
-                {
-                    "label": f"{c.cheque_number} — {c.partner_name}",
-                    "date": str(c.due_date),
-                    "detail": f"{c.get_status_display()} — {c.amount}",
-                }
-                for c in rows[:10]
-            ],
-            "hint": "حصّل الشيك أو أجّل ترحيل أثره، أو أكمل الإقفال عالمًا أنه سيتحرك في سنة لاحقة.",
-        }
-    ]
+    notices = []
+    if rows:
+        notices.append(
+            {
+                "kind": "cheques_open",
+                "title": "شيكات مستحقة أو تحت التحصيل داخل السنة — لن تظهر في تقارير السنة بعد إقفالها",
+                "path": "/cheques",
+                "count": len(rows),
+                "items": [
+                    {
+                        "label": f"{c.cheque_number} — {c.partner_name}",
+                        "date": str(c.due_date),
+                        "detail": f"{c.get_status_display()} — {c.amount}",
+                    }
+                    for c in rows[:10]
+                ],
+                "hint": "حصّل الشيك أو أجّل ترحيل أثره، أو أكمل الإقفال عالمًا أنه سيتحرك في سنة لاحقة.",
+            }
+        )
+
+    # T-03 (دفعة ٣): قائمة تحذير غير مانعة — بوالص مسلَّمة داخل السنة
+    # لم تُفوتر/تُسوَّ بعد، وعهد سائقين مفتوحة. الإقفال لا يمنعها
+    # (أرصدتها ترحّل)، لكن إيرادها/خصمها يقع في السنة التالية صامتًا
+    # إن لم يرها المحاسب قبل الإقفال.
+    from logistics.models import DriverCustody, Waybill
+
+    delivered = list(
+        Waybill.objects.filter(
+            company=company,
+            status=Waybill.Status.DELIVERED,
+            delivery_date__gte=start,
+            delivery_date__lte=end,
+        )
+        .select_related("shipper", "owner")
+        .order_by("delivery_date", "id")
+    )
+    if delivered:
+        notices.append(
+            {
+                "kind": "logistics_delivered_uninvoiced",
+                "title": "بوالص نقل مسلَّمة داخل السنة غير مفوترة/غير مسوّاة — إيرادها يدخل السنة التالية",
+                "path": "/logistics/waybills",
+                "count": len(delivered),
+                "items": [
+                    {
+                        "label": w.number or str(w.pk),
+                        "date": str(w.delivery_date),
+                        "detail": f"{w.shipper.name} — {w.client_price}",
+                    }
+                    for w in delivered[:10]
+                ],
+                "hint": "فوتر البوليصة وسوِّ صاحب العربية قبل الإقفال، أو أكمل عالمًا أن إيرادها في السنة التالية.",
+            }
+        )
+    custodies = list(
+        DriverCustody.objects.filter(
+            company=company,
+            status__in=(DriverCustody.Status.OPEN, DriverCustody.Status.PARTIAL),
+            custody_date__lte=end,
+        )
+        .select_related("driver", "owner")
+        .order_by("custody_date", "id")
+    )
+    custodies = [c for c in custodies if c.remaining > 0]
+    if custodies:
+        notices.append(
+            {
+                "kind": "logistics_driver_custodies_open",
+                "title": "عهد سائقين مفتوحة حتى نهاية السنة — خصمها يقع في سنة لاحقة",
+                "path": "/logistics/driver-custodies",
+                "count": len(custodies),
+                "items": [
+                    {
+                        "label": f"عهدة #{c.pk} — {c.driver.name}",
+                        "date": str(c.custody_date),
+                        "detail": f"المتبقي {c.remaining} من {c.amount}",
+                    }
+                    for c in custodies[:10]
+                ],
+                "hint": "اخصم العهدة أو ردّها قبل الإقفال، أو أكمل عالمًا أنها مفتوحة في السنة التالية.",
+            }
+        )
+
+    # FT-8 (دفعة ٣): شحنات في الطريق نهاية السنة — تحذير غير مانع:
+    # لا قيد بضاعة طريق بعد، فاستلامها وتكلفتها يقعان في السنة التالية.
+    from foreigntrade.models import Shipment
+
+    in_transit = list(
+        Shipment.objects.filter(
+            company=company,
+            status=Shipment.Status.IN_TRANSIT,
+        )
+        .filter(Q(shipping_date__lte=end) | Q(shipping_date__isnull=True, created_at__date__lte=end))
+        .order_by("shipping_date", "id")
+    )
+    if in_transit:
+        notices.append(
+            {
+                "kind": "foreigntrade_shipments_in_transit",
+                "title": "شحنات تجارة خارجية في الطريق نهاية السنة — استلامها وتكلفتها في السنة التالية",
+                "path": "/foreigntrade/shipments",
+                "count": len(in_transit),
+                "items": [
+                    {
+                        "label": sh.number or str(sh.pk),
+                        "date": str(sh.shipping_date or sh.created_at.date()),
+                        "detail": sh.reference or sh.get_status_display(),
+                    }
+                    for sh in in_transit[:10]
+                ],
+                "hint": "لا أصل بضاعة في الطريق مسجل لها؛ أكمل الإقفال عالمًا أن أثرها في السنة التالية.",
+            }
+        )
+    return notices
 
 
 @transaction.atomic

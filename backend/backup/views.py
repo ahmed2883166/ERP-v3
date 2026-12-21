@@ -38,7 +38,7 @@ from permissions.services import permission_is_company_wide
 from . import services
 from .models import BackupRun, BackupSchedule, CompanyBackup
 from .serializers import BackupRunSerializer, BackupScheduleSerializer, CompanyBackupSerializer
-from .services import ACTION_DOWNLOAD, BackupError, backup_dir, is_test_database, safe_backup_path
+from .services import ACTION_DOWNLOAD, ACTION_RESTORE, BackupError, backup_dir, is_test_database, safe_backup_path
 
 # اسم ملف نسخة محفوظة: معرّف الشركة (c<id>) اختياري لأن الملفات القديمة
 # سابقة له، والملكية تُتحقق من السجل على أي حال.
@@ -612,6 +612,8 @@ class BackupRestoreConfirmView(_SystemBackupBase):
                 "media": result.get("media"),
                 "extras": result.get("extras"),
                 "warnings": result.get("warnings") or [],
+                "open_items": result.get("open_items") or {},
+                "admin_passwords_flagged": result.get("admin_passwords_flagged") or 0,
                 "warning": (
                     "الملف نسخة قديمة غير مشفرة — أُخذت قبل تفعيل التشفير. خذ نسخة جديدة مشفرة واحذف القديمة من كل مكان."
                     if result["legacy_unencrypted"]
@@ -619,6 +621,45 @@ class BackupRestoreConfirmView(_SystemBackupBase):
                 ),
             }
         )
+
+
+class PreviousDatabasesView(_SystemBackupBase):
+    """قواعد الرجوع بعد الاستعادة: عرض أحجامها وحذفها من البرنامج (٣٣).
+
+    كانت الشاشة تقول «احذفها يدويًا» لقاعدة قد تكون ٤ غيغابايت بلا أي
+    مسار حذف. الحذف للمشرف العام وحده وبكتابة اسم القاعدة حرفيًا،
+    ويُدوَّن في سجل التدقيق قبل التنفيذ.
+    """
+
+    required_permission = ("backup", "restore")
+    system_admin_denied_message = services.system_admin_message(ACTION_RESTORE)
+
+    def get(self, request):
+        if not getattr(request.user, "is_superuser", False):
+            return Response({"detail": "قواعد الرجوع للمشرف العام وحده."}, status=status.HTTP_403_FORBIDDEN)
+        return Response({"previous_databases": services.list_previous_databases()})
+
+    def delete(self, request, name):
+        if not getattr(request.user, "is_superuser", False):
+            return Response({"detail": "حذف قاعدة رجوع للمشرف العام وحده."}, status=status.HTTP_403_FORBIDDEN)
+        if (request.data.get("confirmation") or "") != name:
+            return Response(
+                {"detail": "اكتب اسم قاعدة الرجوع حرفيًا لتأكيد حذفها."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        log_action(
+            user=request.user,
+            company=_admin_company(request),
+            action="delete",
+            resource_type="previous_database",
+            label=name,
+            details={"database": name},
+        )
+        try:
+            services.delete_previous_database(name)
+        except BackupError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({"detail": "حُذفت قاعدة الرجوع.", "previous_databases": services.list_previous_databases()})
 
 
 class ResetRequestView(_SystemBackupBase):
@@ -755,6 +796,24 @@ class BackupRunViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
     }
     http_method_names = ["get", "delete", "head", "options"]
 
+    def get_queryset(self):
+        # فلتر خادمي (بند ٤٠): فشل قبل ٢٥ تشغيلًا كان يختفي خلف slice في
+        # الشاشة. الحالة والجدول والفترة تُفلتر هنا، والترقيم الافتراضي
+        # (page/page_size) يقسم النتيجة.
+        queryset = super().get_queryset()
+        params = self.request.query_params
+        status_value = (params.get("status") or "").strip()
+        if status_value:
+            queryset = queryset.filter(status=status_value)
+        schedule_id = (params.get("schedule") or "").strip()
+        if schedule_id.isdigit():
+            queryset = queryset.filter(schedule_id=int(schedule_id))
+        for param, lookup in (("date_from", "started_at__date__gte"), ("date_to", "started_at__date__lte")):
+            value = (params.get(param) or "").strip()
+            if value:
+                queryset = queryset.filter(**{lookup: value})
+        return queryset
+
     def perform_destroy(self, instance):
         try:
             services.delete_backup_run(instance, actor=self.request.user)
@@ -810,6 +869,15 @@ class CompanyBackupViewSet(viewsets.GenericViewSet):
             )
         return Response(data, status=status.HTTP_201_CREATED)
 
+    def destroy(self, request, pk=None):
+        """حذف نسخة شركة (بند ٢٦) — محمية إن اعتمد عليها تصفير معلّق."""
+        record = self.get_object()
+        try:
+            services.delete_company_backup(record, actor=request.user)
+        except BackupError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
     @action(detail=True, methods=["get"])
     def download(self, request, pk=None):
         record = self.get_object()
@@ -828,14 +896,6 @@ class CompanyBackupViewSet(viewsets.GenericViewSet):
             details={"size": record.size_bytes},
         )
         return response
-
-    def destroy(self, request, pk=None):
-        record = self.get_object()
-        try:
-            services.delete_company_backup(record, actor=request.user)
-        except services.BackupError as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(status=status.HTTP_204_NO_CONTENT)
 
     @action(detail=True, methods=["post"])
     def restore(self, request, pk=None):

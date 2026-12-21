@@ -79,7 +79,9 @@ class PreRestoreSnapshotTests(SimpleTestCase):
 
 
 class PruneAndStageTests(SimpleTestCase):
-    def test_age_prune_never_deletes_newest(self):
+    def test_age_prune_never_deletes_within_keep_window(self):
+        # بند ٣٤ (دفعة ٣): العمر لا يمحو نافذة العدد — ٣ نسخ ضمن
+        # keep=7 تبقى كلها مهما قدمت، لا الأحدث وحدها.
         with TemporaryDirectory() as work:
             directory = Path(work)
             for index in range(3):
@@ -90,8 +92,7 @@ class PruneAndStageTests(SimpleTestCase):
             with mock.patch.object(services, "pending_reset_backups", return_value=set()):
                 services._prune_dir(directory, services.SCHEDULED_BACKUP_PREFIX, keep=7, keep_days=30)
             remaining = sorted(p.name for p in directory.glob("*.dump"))
-            self.assertEqual(len(remaining), 1)
-            self.assertIn("20260102", remaining[0])
+            self.assertEqual(len(remaining), 3)
 
     def test_stage_upload_rejects_oversize_before_writing(self):
         upload = SimpleNamespace(size=services.MAX_UPLOAD_BYTES + 1, chunks=lambda: iter([b"x"]))

@@ -102,6 +102,7 @@ RESET_TOKEN_TTL_MINUTES = 10
 RESET_COMPANY_BACKUP_TTL_DAYS = 7
 AUTO_BACKUP_KEEP = 5
 # نسخ الشركة المفردة: احتفاظ بأحدث 10 لكل شركة (يُضبط من الإعدادات).
+# احتفاظ نسخ الشركة (بند ٢٦): بلا سقف كانت تتراكم بلا حد على القرص.
 COMPANY_BACKUP_KEEP = 10
 AUTO_BACKUP_PREFIX = "erp-v3-auto-backup-"
 COMPANY_TAG = "c"  # يلي البادئة في اسم الملف: erp-v3-auto-backup-c3-...
@@ -109,7 +110,19 @@ MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024  # 2 غيغابايت كحد أقصى 
 
 
 class BackupError(ValueError):
-    """خطأ تشغيلي في النسخ/الاستعادة/التصفير — يُعرض للمستخدم كما هو."""
+    """خطأ تشغيلي في النسخ/الاستعادة/التصفير — يُعرض للمستخدم كما هو.
+
+    `swapped`: الاستعادة بدّلت القاعدة فعلًا قبل الفشل (كسر جديد ٣).
+    فشل بعد التبديل ليس كفشل قبله: الرمز لا يُفرج عنه وإعادة المحاولة
+    ممنوعة، وإلا بدّلت المحاولة الثانية من جديد ومحا تقليم prev
+    قاعدة الرجوع الأصلية.
+    """
+
+    def __init__(self, *args, swapped=False, previous_database="", database=""):
+        super().__init__(*args)
+        self.swapped = swapped
+        self.previous_database = previous_database
+        self.database = database
 
 
 class BackupNotAllowed(PermissionError):
@@ -227,28 +240,28 @@ def delete_backup_run(run, *, actor=None):
     if run.status in usable and not newer_ok:
         raise ValueError("لا تُحذف آخر نسخة سليمة — احتفظ بنسخة واحدة على الأقل قبل حذفها.")
     filename = (run.filename or "").strip()
+    companions = []
     if filename:
         path = safe_backup_path(filename)
-        # المرافقات تُحذف مع الأصل: ملف البصمة ونسخة الوجهة الثانية كانا
-        # يبقيان يتيمين بلا فهرس — والثانوية نسخة كاملة بلا سجل يدل عليها.
-        companions = [path, backup_checksum_path(path)]
+        # المرافقات تُحذف مع الأصل: ملف البصمة ونسخة الوجهة الثانية
+        # وبصمتها كانوا يبقون يتامى بلا فهرس — والثانوية نسخة كاملة
+        # بلا سجل يدل عليها.
+        companions.append(backup_checksum_path(path))
         settings_obj = read_backup_settings(run.company)
         if settings_obj is not None and settings_obj.secondary_dir.strip():
-            try:
-                dest_dir, _warning = validate_secondary_dir(settings_obj.secondary_dir)
-                companions.append(dest_dir / Path(filename).name)
-            except BackupError:
-                logger.warning("تعذّر الوصول لوجهة ثانية لحذف مرافق النسخة %s", filename, exc_info=True)
-        for companion in companions:
-            try:
-                if companion.is_file():
-                    companion.unlink()
-            except OSError as exc:
-                raise ValueError(f"تعذّر حذف ملف النسخة «{filename}»: {exc}") from exc
+            # الحذف من وجهة مضبوطة أصلًا لا يحتاج جذر الكتابة: اسم
+            # الملف وحده داخل المجلد المضبوط، فلا خروج عنه.
+            dest_dir = Path(settings_obj.secondary_dir.strip()).resolve()
+            secondary = (dest_dir / Path(filename).name).resolve()
+            if secondary.parent == dest_dir:
+                companions.append(secondary)
+                companions.append(backup_checksum_path(secondary))
     details = {"deleted_backup_run_id": run.pk, "filename": filename, "status": run.status}
     company = run.company
-    # التدقيق والحذف في معاملة واحدة: فشل التدقيق بعد حذف السجل كان
-    # يترك حذفًا بلا سجل، وفشله الآن يُبقي السجل لإعادة المحاولة.
+    # التدقيق قبل الحذف وداخل المعاملة نفسها: كان السجل يُحذف ثم يُدوَّن،
+    # ففشل التدوين يعني حذفًا بلا أثر. فشل حذف ملف بعد التدوين يرجع
+    # بالمعاملة كلها (السجل والتدقيق) ويبقى للمستخدم إعادة المحاولة —
+    # قد تكون ملفات مرافقة حُذفت فعلًا، لكن الأساسية تُحذف أخيرًا.
     with transaction.atomic():
         log_action(
             user=actor,
@@ -258,6 +271,18 @@ def delete_backup_run(run, *, actor=None):
             label=filename,
             details=details,
         )
+        for companion in companions:
+            try:
+                if companion.is_file():
+                    companion.unlink()
+            except OSError as exc:
+                raise ValueError(f"تعذّر حذف ملف مرافق للنسخة «{companion.name}»: {exc.strerror or exc}") from exc
+        if filename:
+            try:
+                if path.is_file():
+                    path.unlink()
+            except OSError as exc:
+                raise ValueError(f"تعذّر حذف ملف النسخة «{filename}»: {exc.strerror or exc}") from exc
         run.delete()
     return True
 
@@ -300,7 +325,10 @@ def _run_pg(cmd, *, timeout, what):
     except subprocess.TimeoutExpired:
         raise BackupError(f"انتهت مهلة {what}.")
     except (OSError, subprocess.SubprocessError) as exc:
-        raise BackupError(f"تعذّر تشغيل {what}: {exc}")
+        # التفصيل الخام (مسارات خادم داخلية) في السجل وحده؛ رسالة المدير
+        # ثابتة لا تكشف بنية السيرفر (بند ٣٥).
+        logger.warning("تعذّر تشغيل أداة PostgreSQL (%s): %s", what, exc)
+        raise BackupError(f"تعذّر تشغيل {what} — راجع سجل السيرفر للتفاصيل التقنية.") from exc
 
 
 def _pg_failure(stderr, *, what):
@@ -308,8 +336,9 @@ def _pg_failure(stderr, *, what):
 
     الأداة لا تعطينا رمز خطأ مميزًا في مخرجها، ومطابقة نصّها الإنجليزي
     («no password supplied») تتوقف عن العمل مع أي إصدار أو لغة أخرى.
-    لذلك: آخر سطر من الأداة كما هو (هو التفصيل التقني)، ومعه تلميح
-    عربي ثابت يذكر الاحتمالين: بيانات اتصال أو خادم غير متاح.
+    آخر سطر خام منها قد يحمل مسار خادم داخليًا، فلا يصل إلى رسالة
+    المدير (بند ٣٥): يُسجَّل في سجل السيرفر، والرسالة عربية ثابتة تذكر
+    الاحتمالين: بيانات اتصال أو خادم غير متاح.
     """
     detail = [line.strip() for line in (stderr or "").strip().splitlines() if line.strip()]
     # التفصيل الخام في السجل وحده: آخر سطر من الأداة قد يحمل مسارات
@@ -796,10 +825,9 @@ def _prune_dir(directory, prefix, keep, company=None, keep_days=None):
     # التقليم قد يعمل بين الطلب والتأكيد.
     protected = pending_reset_backups()
     keep = max(1, int(keep or 0))
-    days = keep_days
-    if days is None:
-        days = getattr(settings, "BACKUP_RETENTION_DAYS", BACKUP_RETENTION_DAYS)
-    cutoff = time.time() - (int(days) * 86400) if days and int(days) > 0 else None
+    # keep_days محفوظ في التوقيع لتوافق المستدعين، لكنه لم يعد يحذف
+    # داخل نافذة العدد (بند ٣٤ أدناه).
+    _ = keep_days
     removed = 0
     for old in files[keep:]:
         if old.name in protected:
@@ -813,23 +841,12 @@ def _prune_dir(directory, prefix, keep, company=None, keep_days=None):
                 pass
         except OSError:
             logger.warning("تعذّر حذف نسخة قديمة: %s", old)
-    # تدوير بالعمر لا بالعدد وحده: جدول نسخ كل ساعة يملأ القرص قبل بلوغ
-    # عدد النسخ إن كان الاحتفاظ كبيرًا، والنسخة الأقدم من النافذة لا قيمة
-    # استعادة لها. الاحتفاظ بالعدد يبقى سقفًا أدنى — الأحدث لا يُمسّ أبدًا.
-    if cutoff is not None:
-        for old in files[1:keep]:  # الأحدث لا يُمسّ بالعمر أبدًا ولو تجاوز النافذة
-            if old.name in protected:
-                continue
-            try:
-                if old.stat().st_mtime < cutoff:
-                    old.unlink()
-                    removed += 1
-                    try:
-                        backup_checksum_path(old).unlink()
-                    except OSError:
-                        pass
-            except OSError:
-                logger.warning("تعذّر حذف نسخة منتهية العمر: %s", old)
+    # بند ٣٤: العمر لا يمحو نافذة العدد. أحدث `keep` نسخة محفوظة مهما
+    # قدمت — جدول أسبوعي keep=7 ونسخة عمرها ٣٥ يومًا ضمن خمس فقط كانت
+    # تُحذف بالعمر، وتوقف ٣١ يومًا ثم نجاح كان يمحو التاريخ إلا
+    # الجديدة رغم أن العدد لم يبلغ السقف. العمر يخص ما زاد عن العدد
+    # فقط، وما زاد عن العدد حُذف بالعدد أصلًا في الحلقة أعلاه (عدا
+    # المحمي بطلب تصفير معلّق، ولا يمسّه العمر أيضًا).
     return removed
 
 
@@ -1540,14 +1557,23 @@ def sweep_backup_orphans(now=None):
             logger.warning("تعذّر حذف مجلد نص صريح يتيم: %s", work)
     prune_stale_restore_staging(now=now.timestamp())
     # قواعد استعادة مؤقتة يتيمة: قتل أثناء الاستعادة كان يترك قاعدة
-    # بحجم القاعدة كاملة للأبد. الاسم يحمل توقيت إنشائه، فما تجاوز
-    # نافذة الأمان يُحذف — وقاعدة الرجوع (_prev_) لا تُمس هنا أبدًا.
-    temp_dbs = 0
+    # بحجم القاعدة كاملة للأبد. المساعد يكنس قواعد هذه القاعدة بعينها
+    # بلا اتصال حي، والمسح الثاني يلتقط أسماء _restore_sys_/_restore_cN_
+    # بأي أساس (قواعد من تنصيب/اسم سابق) — بشرط غياب اتصال حي أيضًا،
+    # وقاعدة الرجوع (_prev_) لا تُمس هنا أبدًا.
+    temp_databases = sweep_orphan_restore_databases(now=now)
+    temp_dbs = temp_databases
     try:
         current = db_settings()["NAME"]
         with _maintenance_conn() as conn:
-            names = [row[0] for row in conn.execute("SELECT datname FROM pg_database").fetchall()]
-        for name in names:
+            rows = conn.execute(
+                "SELECT d.datname, count(a.pid) FROM pg_database d "
+                "LEFT JOIN pg_stat_activity a ON a.datname = d.datname "
+                "GROUP BY d.datname"
+            ).fetchall()
+        for name, connections in rows:
+            if connections:
+                continue
             match = re.search(r"_restore_(?:sys|c\d+)_(\d{8}_\d{6})_[0-9a-f]+$", str(name))
             if not match or name == current:
                 continue
@@ -1569,7 +1595,7 @@ def sweep_backup_orphans(now=None):
             plain_dirs,
             temp_dbs,
         )
-    return {"runs": marked, "plain_dirs": plain_dirs, "temp_dbs": temp_dbs}
+    return {"runs": marked, "plain_dirs": plain_dirs, "temp_dbs": temp_dbs, "temp_databases": temp_dbs}
 
 
 def retry_secondary_copy(schedule, run=None):
@@ -2065,12 +2091,130 @@ def _restore_db_name(target, kind, *, company_id=None):
     return f"{base}_{suffix}"
 
 
+_RESTORE_DB_NAME_RE = re.compile(
+    r"^(?P<base>.+)_(?P<kind>restore|prev)_(?P<tag>c\d+|sys)_(?P<stamp>\d{8}_\d{6})_[0-9a-f]{8}$"
+)
+
+
+def _restore_db_stamp(name):
+    """طابع إنشاء قاعدة مؤقتة/رجوع من اسمها، أو "" لاسم قديم بلا طابع."""
+    match = _RESTORE_DB_NAME_RE.match(str(name or ""))
+    return match.group("stamp") if match else ""
+
+
+def _is_own_restore_db(name, target, kind):
+    """هل الاسم قاعدة مؤقتة/رجوع لهذه القاعدة بعينها؟
+
+    الأساس قد يُقتطع عند حد ٦٣ بايت فيصير بادئة من اسم القاعدة لا
+    الاسم كله، فالمطابقة بالبادئة الكاملة `target_prev_` كانت تفقد
+    قواعد رجوع القواعد طويلة الاسم أصلًا (بند ٣٣).
+    """
+    match = _RESTORE_DB_NAME_RE.match(str(name or ""))
+    if match:
+        base = match.group("base")
+        # أساس مقتطع يعني الاسم الكلي عند حد ٦٣ بايت بالضبط (التسمية
+        # تقصّ الأساس ليملأ الحد): اسم أقصر بأساس هو بادئة من اسمنا
+        # قاعدةُ تنصيب آخر اسمه تلك البادئة، لا قاعدتنا — حذفها خطأ.
+        truncated = len(str(name).encode()) >= DB_NAME_MAX_BYTES and len(base) >= 29
+        return match.group("kind") == kind and target.startswith(base) and (base == target or truncated)
+    return str(name or "").startswith(f"{target}_{kind}_")
+
+
 def _previous_databases(target):
-    """أسماء قواعد الرجوع المتبقية للقاعدة `target` (مرتبة من الأقدم للأحدث)."""
-    prefix = f"{target}_prev_"
+    """أسماء قواعد الرجوع المتبقية للقاعدة `target` (مرتبة من الأقدم للأحدث).
+
+    الترتيب بالطابع الزمني المدمج في الاسم لا معجميًا: الاسم المقتطع
+    عند ٦٣ بايت أو اختلاف وسم الشركة كان يخرج بالأحدث عن آخر القائمة
+    فيحذف التقليم شبكة الأمان الأخيرة ويُبقي الأقدم (بند ٣٣).
+    """
     with _maintenance_conn() as conn:
         rows = conn.execute("SELECT datname FROM pg_database").fetchall()
-    return sorted(row[0] for row in rows if str(row[0]).startswith(prefix))
+    names = [str(row[0]) for row in rows if _is_own_restore_db(str(row[0]), target, "prev")]
+    return sorted(names, key=lambda name: (_restore_db_stamp(name), name))
+
+
+def list_previous_databases():
+    """قواعد الرجوع الحالية بأحجامها — لإدارتها من الشاشة لا يدويًا."""
+    target = db_settings()["NAME"]
+    names = _previous_databases(target)
+    if not names:
+        return []
+    with _maintenance_conn() as conn:
+        rows = conn.execute(
+            "SELECT datname, pg_database_size(datname) FROM pg_database WHERE datname = ANY(%s)",
+            (names,),
+        ).fetchall()
+    sizes = {str(row[0]): int(row[1] or 0) for row in rows}
+    out = []
+    for name in names:
+        stamp = _restore_db_stamp(name)
+        created_at = None
+        if stamp:
+            try:
+                created_at = (
+                    timezone.datetime.strptime(stamp, "%Y%m%d_%H%M%S")
+                    .replace(tzinfo=timezone.get_current_timezone())
+                    .isoformat()
+                )
+            except ValueError:
+                created_at = None
+        out.append({"name": name, "size_bytes": sizes.get(name, 0), "created_at": created_at})
+    return out
+
+
+def delete_previous_database(name):
+    """حذف قاعدة رجوع بعينها — الاسم يجب أن يكون من قائمة هذه القاعدة."""
+    target = db_settings()["NAME"]
+    if name not in _previous_databases(target):
+        raise BackupError("قاعدة الرجوع المطلوبة غير موجودة أو لا تخص قاعدة البيانات الحالية.")
+    _drop_database_quiet(name)
+    if name in _previous_databases(target):
+        raise BackupError("تعذّر حذف قاعدة الرجوع — راجع سجل السيرفر.")
+    return name
+
+
+def sweep_orphan_restore_databases(now=None):
+    """كنس قواعد الاستعادة المؤقتة اليتيمة (بند ٣٢).
+
+    قتل العملية أثناء الاستعادة كان يترك قاعدة مؤقتة بحجم القاعدة
+    كلها إلى الأبد: الكنس كان للملفات والتشغيلات فقط. تُحذف المؤقتة
+    الأقدم من نافذة الأمان (طابعها في اسمها) وبشرط ألا اتصال حيًّا
+    عليها — استعادة جارية فعلًا لا تُمسّ مهما طالت.
+    """
+    from datetime import datetime
+
+    now = now or timezone.now()
+    cutoff = now - timedelta(hours=BACKUP_ORPHAN_HOURS)
+    target = db_settings()["NAME"]
+    try:
+        with _maintenance_conn() as conn:
+            rows = conn.execute(
+                "SELECT d.datname, count(a.pid) FROM pg_database d "
+                "LEFT JOIN pg_stat_activity a ON a.datname = d.datname "
+                "GROUP BY d.datname"
+            ).fetchall()
+    except Exception:
+        logger.warning("تعذّر فحص قواعد الاستعادة المؤقتة اليتيمة", exc_info=True)
+        return 0
+    dropped = 0
+    for name, connections in rows:
+        name = str(name)
+        if connections or not _is_own_restore_db(name, target, "restore"):
+            continue
+        stamp = _restore_db_stamp(name)
+        if not stamp:
+            continue
+        try:
+            created = datetime.strptime(stamp, "%Y%m%d_%H%M%S").replace(tzinfo=timezone.get_current_timezone())
+        except ValueError:
+            continue
+        if created >= cutoff:
+            continue
+        _drop_database_quiet(name)
+        dropped += 1
+    if dropped:
+        logger.warning("كُنس %s قاعدة استعادة مؤقتة يتيمة", dropped)
+    return dropped
 
 
 def _prune_previous_databases(target, keep=PREV_DATABASE_KEEP, *, protect=None):
@@ -2284,28 +2428,54 @@ def perform_restore(path, *, actor):
     # استعادة. ملف تغيّر بعد كتابته (تلف جزئي أو تعديل) يُرفض هنا بدل
     # أن يمر فحص الفهرس ويُكتشف وقت الكارثة. النسخ المرفوعة من خارج
     # السيرفر بلا بصمة مرافقة، فتبقى على فحص المحتوى.
-    with restore_system_lock():
-        # داخل القفل: استعادتان متزامنتان لا تفحصان ملفًا واحدًا ثم
-        # تبدّلان على أساسه.
-        assert_backup_checksum(path)
-        with plain_backup(path) as payload:
-            plain, was_encrypted = payload
-            # allow_plaintext: الملف المفكوك هنا نص صريح داخلي، والسياسة
-            # تخص الملف المسلَّم للمستخدم لا ناتج فك التشفير. بلا هذا
-            # العلم كانت الاستعادة من داخل البرنامج ترفض نسختها المشفرة
-            # نفسها على أنها «نسخة قديمة غير مشفرة» — فلا تعمل أبدًا
-            # بالإعداد الافتراضي.
-            result = _perform_restore_plain(
-                plain,
-                Path(path).name,
-                company_id=company_id,
-                allow_plaintext=was_encrypted,
-                bundle=getattr(payload, "bundle", None),
-            )
+    result = None
+    payload = None
+    was_encrypted = False
+    try:
+        with restore_system_lock():
+            # داخل القفل: استعادتان متزامنتان لا تفحصان ملفًا واحدًا ثم
+            # تبدّلان على أساسه.
+            assert_backup_checksum(path)
+            with plain_backup(path) as payload:
+                plain, was_encrypted = payload
+                # allow_plaintext: الملف المفكوك هنا نص صريح داخلي، والسياسة
+                # تخص الملف المسلَّم للمستخدم لا ناتج فك التشفير. بلا هذا
+                # العلم كانت الاستعادة من داخل البرنامج ترفض نسختها المشفرة
+                # نفسها على أنها «نسخة قديمة غير مشفرة» — فلا تعمل أبدًا
+                # بالإعداد الافتراضي.
+                result = _perform_restore_plain(
+                    plain,
+                    Path(path).name,
+                    company_id=company_id,
+                    allow_plaintext=was_encrypted,
+                    bundle=getattr(payload, "bundle", None),
+                )
+    except Exception as exc:
+        if result is not None and not getattr(exc, "swapped", False):
+            # كسر جديد ٣: التبديل تم، والفشل في خروج سياق فك التشفير/
+            # القفل بعده. بلا الوسم كان confirm_restore يُفرج عن الرمز
+            # كأن شيئًا لم يحدث، فتُعاد الاستعادة وتمحو قاعدة الرجوع.
+            raise BackupError(
+                f"قاعدة البيانات استُعيدت وبُدّلت فعلًا، ثم فشلت خطوة لاحقة: {exc}. "
+                "لا تعيد الاستعادة بالرمز نفسه؛ راجع التحذير وقاعدة الرجوع.",
+                swapped=True,
+                previous_database=result.get("previous_database", ""),
+                database=result.get("database", ""),
+            ) from exc
+        raise
     result["encrypted"] = was_encrypted
     result["legacy_unencrypted"] = not was_encrypted
     bundle = getattr(payload, "bundle", None)
-    result["field_key"] = check_package_field_key(bundle) if bundle is not None else None
+    # فحص مفتاح الحقول يحدث بعد التبديل: فشله لا يُفشل استعادة تمت
+    # (كسر جديد ٣) — يُبلَّغ تحذيرًا في النتيجة.
+    try:
+        result["field_key"] = check_package_field_key(bundle) if bundle is not None else None
+    except Exception as exc:  # noqa: BLE001 — الاستعادة تمت بالفعل
+        logger.warning("تعذّر فحص مفتاح حقول الحزمة بعد الاستعادة", exc_info=True)
+        result["field_key"] = None
+        result.setdefault("warnings", []).append(
+            f"تعذّر فحص مفتاح حقول الحزمة بعد الاستعادة: {exc} — تحقق منه يدويًا قبل الاعتماد على الحقول المشفرة."
+        )
     return result
 
 
@@ -2719,6 +2889,27 @@ def _perform_restore_plain(path, restored_from, *, company_id=None, allow_plaint
         text = numbering_rollback_warning(numbering)
         if text:
             warnings.append(text)
+        # بنود مفتوحة فعلية من النسخة (ورديات/مطالبات/شيكات) لا تحذير عام.
+        open_items = {}
+        try:
+            open_items = post_restore_open_items()
+        except Exception:
+            logger.warning("تعذّر فحص البنود المفتوحة بعد الاستعادة", exc_info=True)
+        open_text = post_restore_open_items_warning(open_items)
+        if open_text:
+            warnings.append(open_text)
+        # كلمات سر المشرفين رجعت لزمن النسخة: تغيير لاحق ضاع وكلمة قديمة
+        # عادت صالحة — يُجبرون على التغيير ويُقال صراحة (بند ٥٠).
+        admin_passwords_flagged = 0
+        try:
+            admin_passwords_flagged = flag_restored_admin_passwords()
+        except Exception:
+            logger.warning("تعذّر تعليم كلمات سر المشرفين بعد الاستعادة", exc_info=True)
+        if admin_passwords_flagged:
+            warnings.append(
+                f"كلمات سر {admin_passwords_flagged} مشرف رجعت لما كانت عليه وقت النسخة "
+                "(أي تغيير بعدها ضاع) — سيُطلب منهم تغييرها عند أول دخول."
+            )
         return {
             "database": target,
             "previous_database": prev_db,
@@ -2728,11 +2919,26 @@ def _perform_restore_plain(path, restored_from, *, company_id=None, allow_plaint
             "extras": extras,
             "warnings": warnings,
             "numbering": numbering,
+            "open_items": open_items,
+            "admin_passwords_flagged": admin_passwords_flagged,
             # إبلاغ لا تحذير: الاستعادة تمت، والمستخدم لازم يعرف أنه هيسجّل
             # دخول من جديد (بند ١٣٨). مفتاح مستقل حتى لا يُقرأ كعيب في النسخة.
             "sessions_invalidated": cleared,
             "sessions_invalidation_error": session_error,
         }
+    except Exception as exc:
+        if swapped and not getattr(exc, "swapped", False):
+            # كسر جديد ٣: التبديل تم ثم فشل ما بعده (مرفقات/حزمة/…).
+            # يُوسم الخطأ بأنه بعد التبديل فلا يُفرج عن رمز الاستعادة
+            # ولا تُعاد المحاولة بالرمز نفسه.
+            raise BackupError(
+                f"قاعدة البيانات استُعيدت وبُدّلت فعلًا، ثم فشلت خطوة لاحقة: {exc}. "
+                "لا تعيد الاستعادة بالرمز نفسه؛ راجع التحذير وقاعدة الرجوع.",
+                swapped=True,
+                previous_database=prev_db,
+                database=target,
+            ) from exc
+        raise
     finally:
         if not swapped:
             _drop_database_quiet(tmp_db)
@@ -2787,6 +2993,90 @@ def numbering_rollback_warning(state):
     if not (state.get("sequences") or state.get("legacy_counters")):
         return None
     return NUMBERING_ROLLBACK_WARNING
+
+
+# بنود مفتوحة ترجع من النسخة كما كانت لحظة أخذها (بند ٤٦): وردية بيع
+# مفتوحة يُباع عليها قبل جرد الدرج، ومطالبة تأمين لم تُسوَّ، وشيك لم
+# يُحصَّل. التحذير العام وحده لا يقول ما الموجود فعلًا.
+POST_RESTORE_OPEN_ITEMS = (
+    ("pos_sessions", "وردية نقطة بيع مفتوحة", "retail_possession", "status = 'OPEN'"),
+    (
+        "insurance_claims",
+        "مطالبة تأمين غير مسوّاة",
+        "medical_insuranceclaim",
+        "status NOT IN ('SETTLED', 'REJECTED')",
+    ),
+    (
+        "cheques",
+        "شيك غير مصفّى",
+        "cheques_cheque",
+        "status IN ('PENDING', 'UNDER_COLLECTION', 'DUE')",
+    ),
+)
+
+
+def post_restore_open_items():
+    """عدّ البنود المفتوحة في القاعدة المستعادة مع عيّنة معرّفات.
+
+    جدول غائب (نشاط غير مفعّل/نسخة أقدم) يُتخطى بلا فشل، مثل إبطال
+    الجلسات. يُنادى بعد التبديل فقط.
+    """
+    from django.db import ProgrammingError
+
+    out = {}
+    connection.close()
+    for key, _label, table, condition in POST_RESTORE_OPEN_ITEMS:
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute(f'SELECT id FROM "{table}" WHERE {condition} ORDER BY id LIMIT 11')
+                ids = [row[0] for row in cursor.fetchall()]
+                cursor.execute(f'SELECT count(*) FROM "{table}" WHERE {condition}')
+                count = int(cursor.fetchone()[0])
+        except ProgrammingError:
+            connection.rollback()
+            continue
+        if count:
+            out[key] = {"count": count, "sample_ids": ids[:10]}
+    connection.close()
+    return out
+
+
+def post_restore_open_items_warning(items):
+    """نص تحذير بقائمة البنود المفتوحة الفعلية، أو None إن لا شيء."""
+    if not items:
+        return None
+    labels = {key: label for key, label, _table, _cond in POST_RESTORE_OPEN_ITEMS}
+    parts = []
+    for key, info in items.items():
+        sample = "، ".join(str(item_id) for item_id in info.get("sample_ids") or [])
+        parts.append(f"{labels.get(key, key)}: {info['count']}" + (f" (معرّفات: {sample})" if sample else ""))
+    return (
+        "بنود مفتوحة رجعت من النسخة كما كانت وقت أخذها — راجعها وأغلق/سوِّ ما انتهى "
+        "قبل البيع أو التحصيل عليها: " + "؛ ".join(parts) + "."
+    )
+
+
+def flag_restored_admin_passwords():
+    """إجبار المشرفين على تغيير كلمة السر بعد الاستعادة (بند ٥٠).
+
+    كلمات السر ترجع لزمن النسخة: تغيير لاحق يضيع بصمت وكلمة قديمة قد
+    تكون مسرّبة تعود صالحة. الجلسات والرموز تُبطَل أصلًا؛ هنا يُعلَّم
+    المشرف العام وطاقم الإدارة ليغيّروا كلمة السر عند أول دخول، ويعيد
+    عدد المعلَّمين. يُنادى بعد التبديل فقط.
+    """
+    from django.contrib.auth import get_user_model
+
+    user_model = get_user_model()
+    if not any(field.name == "must_change_password" for field in user_model._meta.concrete_fields):
+        return 0
+    connection.close()
+    flagged = (
+        user_model.objects.filter(is_active=True)
+        .filter(models.Q(is_superuser=True) | models.Q(is_staff=True))
+        .update(must_change_password=True)
+    )
+    connection.close()
+    return int(flagged or 0)
 
 
 # جداول جلسات/رموز تُبطَل بعد أي استعادة (بند ١٣٨). القاعدة المستعادة نسخة
@@ -3046,37 +3336,43 @@ def request_restore(user, upload):
 
 
 def cancel_restore(user, token):
-    """إلغاء خادمي لطلب استعادة معلّق: إبطال الرمز وحذف الملف المحجوز.
-
-    زر الإلغاء في الشاشة كان يمسح الحالة محليًا فقط، فيبقى الرمز حيًا
-    والملف المحجوز على القرص حتى انتهاء المهلة.
-    """
+    """إلغاء خادمي لطلب استعادة معلّق من صاحبه (بند ٢٩): زر الإلغاء
+    في الشاشة كان يمسح الحالة محليًا فقط، فيبقى الرمز حيًا والملف
+    المحجوز على القرص حتى انتهاء المهلة والكنس. الإلغاء يبطل الرمز
+    فورًا (used_at وانتهاء المهلة معًا) ويحذف الملف ويدوّن في التدقيق."""
     from .models import RestoreRequest
 
     assert_restore_superuser(user)
-    row = (
-        RestoreRequest.objects.filter(
-            user=user, token_hash=_hash_token(token or ""), used_at__isnull=True, expires_at__gt=timezone.now()
-        )
-        .order_by("-pk")
+    if not token:
+        raise BackupError("رمز الاستعادة مفقود.")
+    request = (
+        RestoreRequest.objects.filter(token_hash=_hash_token(token), user=user, used_at__isnull=True)
+        .order_by("-created_at")
         .first()
     )
-    if row is None:
+    if request is None:
         raise BackupError("لا يوجد طلب استعادة معلّق بهذا الرمز — ربما انتهت مهلته أو أُلغي.")
-    row.expires_at = timezone.now()
-    row.save(update_fields=["expires_at"])
-    staged = Path(row.staged_path)
+    # إبطال الرمز قبل حذف الملف: لو فشل الحذف يبقى الرمز ميتًا والكنس
+    # الدوري يزيل المجلد، ولا يبقى باب استعادة مفتوح بلا صاحب.
+    RestoreRequest.objects.filter(pk=request.pk, used_at__isnull=True).update(
+        used_at=timezone.now(), expires_at=timezone.now()
+    )
+    staged = Path(request.staged_path)
+    # لا حذف شجري إلا لمجلد الحجز الذي أنشأناه ببادئته المعروفة: مسار
+    # محفوظ تالف/معدَّل كان يجعل الإلغاء يمسح مجلد الأب كله أيًّا كان.
     if staged.parent.name.startswith(RESTORE_STAGING_PREFIX):
         shutil.rmtree(staged.parent, ignore_errors=True)
+    else:
+        staged.unlink(missing_ok=True)
     log_action(
         user=user,
         company=getattr(user, "company", None),
         action="restore",
         resource_type="restore",
-        label=row.filename,
-        details={"stage": "cancelled", "sha256": row.sha256},
+        label=request.filename,
+        details={"stage": "cancelled", "sha256": request.sha256},
     )
-    return {"cancelled": True, "filename": row.filename}
+    return {"cancelled": True, "filename": request.filename}
 
 
 def _release_restore_reservation(request_pk, filename, digest, user, error):
@@ -3207,6 +3503,38 @@ def confirm_restore(user, token, password, confirmation):
         with _restore_heartbeat(staged):
             result = perform_restore(staged, actor=user)
     except Exception as exc:
+        if getattr(exc, "swapped", False):
+            # كسر جديد ٣: التبديل تم. الرمز مستهلَك نهائيًا (لا إفراج —
+            # الإفراج كان يسمح بمحاولة ثانية تبدّل من جديد وتمحو
+            # قاعدة الرجوع الأصلية بتقليم prev)، والملف المحجوز
+            # يُحذف، والنتيجة نجاح جزئي بتحذير صريح لا فشل كامل.
+            shutil.rmtree(staged.parent, ignore_errors=True)
+            result = {
+                "database": getattr(exc, "database", "") or database,
+                "previous_database": getattr(exc, "previous_database", ""),
+                "partial": True,
+                "warnings": [str(exc)],
+                "filename": filename,
+            }
+            try:
+                log_action(
+                    user=None,
+                    company=None,
+                    action="restore",
+                    resource_type="restore",
+                    label=filename,
+                    details={
+                        "stage": "completed-partial",
+                        "database": result["database"],
+                        "previous_database": result["previous_database"],
+                        "error": str(exc)[:300],
+                        "actor_id": getattr(user, "pk", None),
+                        "actor_username": getattr(user, "username", ""),
+                    },
+                )
+            except Exception:
+                logger.warning("تعذّر تسجيل الاستعادة الجزئية في القاعدة الجديدة", exc_info=True)
+            return result
         # فشل قبل التبديل: كان الرمز يُحرق والملف المحجوز (قد يكون غيغابايت)
         # يُحذف، فيضطر المدير لرفعه من جديد بلا سبب. الحجز يُفرج عنه
         # ويبقى الملف حتى انتهاء مهلة الرمز، فيعيد المحاولة بالرمز نفسه
@@ -3338,6 +3666,45 @@ def active_sessions_count(company):
     return Token.objects.filter(user_id__in=list(user_ids)).count()
 
 
+def _purge_superseded_reset_backups(company, filenames, *, keep_filename=""):
+    """حذف ملفات نسخ شركة طلبات تصفير أُبطلت بطلب أحدث (كسر سابق ٢).
+
+    الملف وفهرسه (CompanyBackup) يُحذفان معًا: بقاء الملف وحده نسخة
+    مشفرة يتيمة كلمة سرها صالحة للأبد، وبقاء الفهرس وحده سجل لملف
+    غير موجود. اسم يطابق نسخة الطلب الجديد لا يُمسّ (تصادم اسم
+    بالثانية — بند ٢٦). فشل حذف ملف يُسجَّل ولا يُفشل الطلب الجديد.
+    """
+    from django.db.models import Q
+
+    from .models import CompanyBackup, ResetRequest
+
+    removed = 0
+    folder = Path(backup_dir()) / "companies" / f"c{company.pk}"
+    now = timezone.now()
+    for filename in dict.fromkeys(filenames or []):
+        if not filename or filename == keep_filename or filename != Path(filename).name:
+            continue
+        # تصادم اسم بالثانية (بند ٢٦) قد يجعل طلبًا آخر معلّقًا — أو رابط
+        # نسخته ساريًا بعد تنفيذ تصفيره — يشير للاسم نفسه؛ حذف الملف
+        # عندها يقطع نسخة الاسترداد الوحيدة لصاحبه. الطلبات المُبطلة
+        # أُغلق رمزها ورابطها قبل النداء فلا تحمي شيئًا هنا.
+        still_referenced = (
+            ResetRequest.objects.filter(company_backup_filename=filename, company_backup_received_at__isnull=True)
+            .filter(Q(company_backup_expires_at__gt=now) | Q(used_at__isnull=True, expires_at__gt=now))
+            .exists()
+        )
+        if still_referenced:
+            continue
+        try:
+            (folder / filename).unlink(missing_ok=True)
+        except OSError:
+            logger.warning("تعذّر حذف نسخة طلب تصفير مُبطَل: %s", filename)
+            continue
+        CompanyBackup.objects.filter(company=company, filename=filename).delete()
+        removed += 1
+    return removed
+
+
 def request_reset(user):
     """الخطوة 1 من التصفير: نسخة احتياطية تلقائية أولًا، ثم رمز تأكيد.
 
@@ -3361,6 +3728,14 @@ def request_reset(user):
         try:
             record, _path = create_company_backup(company, actor=user)
         except Exception as exc:
+            # النسخة الكاملة التي أُخذت للتو تصير يتيمة بلا طلب يحملها
+            # (سابق ٤): تُحذف مع بصمتها بدل تراكمها مع كل محاولة فاشلة.
+            try:
+                orphan = safe_backup_path(backup["filename"])
+                orphan.unlink(missing_ok=True)
+                backup_checksum_path(orphan).unlink(missing_ok=True)
+            except (BackupError, OSError, KeyError):
+                logger.warning("تعذّر حذف نسخة كاملة يتيمة بعد فشل نسخة الشركة", exc_info=True)
             # تصفير بلا نسخة يستعيد منها المدير هو الخطر نفسه: يُمنع الطلب
             # برسالة واضحة بدل أن يمسح ويتركه بلا شيء.
             raise BackupError(f"تعذّر إنشاء نسخة شركتك قبل التصفير: {exc}") from exc
@@ -3387,10 +3762,13 @@ def request_reset(user):
     # إبطال الطلبات السابقة وإنشاء الطلب الجديد في معاملة واحدة: العرض
     # صار بلا معاملة طلب (لأجل لقطة تصدير الشركة)، فلا يبقى طلب بلا رمز
     # ولا رمز بلا طلب لو انقطع الطلب في المنتصف.
+    # ملفات نسخ الطلبات السابقة غير المستخدمة كلها (لا غير المنتهية
+    # فقط): تُجمع قبل الإبطال لحذفها بعده مع فهرسها، وبمعرّف شركة كل
+    # طلب لأن طلبًا سابقًا قد يخص شركة أخرى غير الحالية.
     superseded = list(
-        ResetRequest.objects.filter(user=user, used_at__isnull=True, expires_at__gt=timezone.now())
+        ResetRequest.objects.filter(user=user, used_at__isnull=True)
         .exclude(company_backup_filename="")
-        .values_list("company_backup_filename", flat=True)
+        .values_list("company_id", "company_backup_filename")
     )
     with transaction.atomic():
         ResetRequest.objects.filter(user=user, used_at__isnull=True, expires_at__gt=timezone.now()).update(
@@ -3408,17 +3786,24 @@ def request_reset(user):
             company_backup_expires_at=company_backup_expires_at,
             expires_at=expires_at,
         )
-    # ملف نسخة الطلب الملغي يُحذف لا رابطه فقط: طلبات مترددة كانت تترك
-    # حزمًا مشفرة بكلمات سر صالحة على القرص للأبد. النسخة الجديدة
-    # أُنشئت قبل الإبطال فلا يخرج المدير بلا نسخة.
-    for old_name in superseded:
-        if old_name and old_name != company_backup.get("filename", ""):
-            try:
-                target = (company_backup_root(company) / Path(old_name).name).resolve()
-                if company_backup_root(company).resolve() in target.parents and target.is_file():
-                    target.unlink()
-            except OSError:
-                logger.warning("تعذّر حذف نسخة شركة طلب تصفير ملغي: %s", old_name, exc_info=True)
+    # حذف ملف وفهرس كل نسخة مُبطلة عبر المساعد (يحمي اسمًا ما زال
+    # مرجعيًا لطلب حي)، مجمّعًا بشركة كل طلب سابق.
+    from collections import defaultdict
+
+    from core.models import Company
+
+    by_company = defaultdict(list)
+    for old_company_id, old_filename in superseded:
+        if old_company_id and old_filename:
+            by_company[old_company_id].append(old_filename)
+    superseded_removed = 0
+    for old_company_id, filenames in by_company.items():
+        owner = company if old_company_id == company.pk else Company.objects.filter(pk=old_company_id).first()
+        if owner is None:
+            continue
+        superseded_removed += _purge_superseded_reset_backups(
+            owner, filenames, keep_filename=company_backup.get("filename", "")
+        )
     # رابط نسخة الشركة يحمل معرّف الطلب: الحارس في الواجهة يتحقق أن الطالب
     # صاحب الطلب، ويخدم الملف من مجلد شركته وحده.
     if company_backup:
@@ -3434,6 +3819,7 @@ def request_reset(user):
         "backup": backup,
         "company_backup": company_backup or None,
         "counts": summary,
+        "superseded_company_backups_removed": superseded_removed,
         "active_sessions": sessions,
         "expires_at": expires_at.isoformat(),
         "expires_in_minutes": RESET_TOKEN_TTL_MINUTES,
@@ -3524,22 +3910,24 @@ def company_media_names(company):
     logo = getattr(company, "logo", None)
     if logo and getattr(logo, "name", ""):
         names.add(logo.name)
-    for model in apps.get_models():
-        if not any(getattr(field, "name", "") == "company" for field in model._meta.fields):
-            continue
+    # بند ٤٣: الجمع عبر خريطة نطاق الشركة كاملة (نفس ما يمسحه
+    # التصفير)، لا الموديلات ذات حقل company المباشر فقط — ملف موديل
+    # مربوط بمسار غير مباشر (بند تابع لرأس) كان يبقى على القرص بعد
+    # «التصفير» إن لم يقع تحت بادئة المرفقات.
+    for model, queryset in _company_scoped_querysets(company).items():
         file_fields = [
             field for field in model._meta.concrete_fields if field.get_internal_type() in {"FileField", "ImageField"}
         ]
         if not file_fields:
             continue
         try:
-            rows = model.objects.filter(company=company).values_list(*[field.attname for field in file_fields])
-        except Exception:  # noqa: BLE001 — موديل بلا عمود company فعلي
+            rows = queryset.values_list(*[field.attname for field in file_fields])
+            for row in rows:
+                for value in row:
+                    if value:
+                        names.add(value)
+        except Exception:  # noqa: BLE001 — موديل بلا عمود ملف فعلي
             continue
-        for row in rows:
-            for value in row:
-                if value:
-                    names.add(value)
     return names
 
 
@@ -3840,6 +4228,9 @@ def create_company_backup(company, *, actor=None, prefix="erp-v3-company", passw
     folder = company_backup_root(company)
     # بند 26 (جزئي): رمز عشوائي — نسختان في الثانية نفسها كانتا تكتبان
     # على المسار نفسه فتمحو الثانية الأولى وبصمتان لسجلين.
+    # لاحقة عشوائية (بند ٢٦): الاسم بالثانية وحدها كان يجعل نسختين في
+    # ثانية واحدة تكتب الثانية فوق الأولى وبصمتين لسجلين.
+
     path = folder / f"{prefix}-c{company.pk}-{stamp}-{secrets.token_hex(4)}.zip.enc"
     # كلمة السر: من المشغّل إن أعطاها، وإلا تُولَّد هنا وتُعرض مرة واحدة في
     # الرد ولا تُحفظ في أي مكان (لا في الفهرس ولا في السجل ولا في الاسم).
@@ -3879,10 +4270,106 @@ def create_company_backup(company, *, actor=None, prefix="erp-v3-company", passw
         details={"rows": record.rows_count, "files": record.files_count, "size": record.size_bytes},
     )
     write_backup_progress("done", kind="company", filename=path.name)
-    prune_company_backups(company, protect=record)
+    try:
+        prune_company_backups(company, protect=record)
+    except Exception:
+        logger.warning("تعذّر تقليم نسخ الشركة القديمة", exc_info=True)
     # كلمة السر المولّدة تُعرض مرة واحدة في الرد، ولا تُحفظ في أي مكان.
     record.one_time_password = one_time_password
     return record, path
+
+
+def _pending_reset_company_backups(company=None):
+    """أسماء نسخ شركة يعتمد عليها طلب تصفير معلّق أو رابط تنزيل حي."""
+    from django.db.models import Q
+
+    from .models import ResetRequest
+
+    now = timezone.now()
+    qs = ResetRequest.objects.filter(
+        Q(used_at__isnull=True, expires_at__gt=now) | Q(company_backup_expires_at__gt=now)
+    ).exclude(company_backup_filename="")
+    if company is not None:
+        qs = qs.filter(company_id=company.pk)
+    return set(qs.values_list("company_backup_filename", flat=True))
+
+
+def delete_company_backup(record, *, actor=None):
+    """حذف نسخة شركة واحدة (ملف + بصمة + سجل) مع تدقيق قبل الحذف.
+
+    نسخة يعتمد عليها طلب تصفير معلّق/رابط حي محمية، وآخر نسخة سليمة
+    لا تُحذف — أنشئ أحدث أولًا.
+    """
+    from .models import CompanyBackup
+
+    if record.filename in _pending_reset_company_backups(record.company):
+        raise BackupError("هذه النسخة يعتمد عليها طلب تصفير معلّق — لا تُحذف قبل حسمه.")
+    if record.status == CompanyBackup.STATUS_OK:
+        newer = (
+            CompanyBackup.objects.filter(company_id=record.company_id, status=CompanyBackup.STATUS_OK)
+            .exclude(pk=record.pk)
+            .exists()
+        )
+        if not newer:
+            raise BackupError("لا تُحذف آخر نسخة شركة سليمة — أنشئ نسخة أحدث أولًا.")
+    folder = company_backup_root(record.company)
+    path = (folder / record.filename).resolve()
+    if path.parent != folder.resolve():
+        raise BackupError("مسار ملف النسخة خارج مجلد الشركة — رُفض الحذف.")
+    log_action(
+        user=actor if getattr(actor, "pk", None) else None,
+        company=record.company,
+        action="delete",
+        resource_type="company_backup",
+        object_id=record.pk,
+        label=record.filename,
+        details={"filename": record.filename, "status": record.status, "size": record.size_bytes},
+    )
+    try:
+        path.unlink(missing_ok=True)
+        backup_checksum_path(path).unlink(missing_ok=True)
+    except OSError as exc:
+        raise BackupError(f"تعذّر حذف ملف نسخة الشركة: {exc}") from exc
+    record.delete()
+    return True
+
+
+def prune_company_backups(company, keep=None, protect=None):
+    """احتفاظ بأحدث `keep` نسخة شركة ناجحة؛ الأقدم يُحذف ملفًا وسجلًا.
+
+    المحمية بطلب تصفير معلّق ونسخة `protect` الحالية والأحدث دائمًا
+    خارج الحذف، والفاشلة تُقلَّم بنفس العدد حتى لا يتراكم فهرسها.
+    """
+    from .models import CompanyBackup
+
+    if keep is None:
+        keep = getattr(settings, "BACKUP_COMPANY_KEEP", None) or getattr(
+            settings, "COMPANY_BACKUP_KEEP", COMPANY_BACKUP_KEEP
+        )
+    keep = max(1, int(keep or 0))
+    protected = _pending_reset_company_backups(company)
+    removed = 0
+    folder = company_backup_root(company)
+    for status in (CompanyBackup.STATUS_OK, CompanyBackup.STATUS_FAILED):
+        records = list(CompanyBackup.objects.filter(company=company, status=status).order_by("-created_at", "-id"))
+        survivors = {record.pk for record in records[:keep]}
+        if protect is not None:
+            survivors.add(protect.pk)
+        for record in records:
+            if record.pk in survivors or record.filename in protected:
+                continue
+            path = (folder / record.filename).resolve()
+            if path.parent != folder.resolve():
+                continue
+            try:
+                path.unlink(missing_ok=True)
+                backup_checksum_path(path).unlink(missing_ok=True)
+            except OSError:
+                logger.warning("تعذّر حذف نسخة شركة قديمة: %s", record.filename, exc_info=True)
+                continue
+            record.delete()
+            removed += 1
+    return removed
 
 
 def company_backup_file(record):
@@ -3894,88 +4381,3 @@ def company_backup_file(record):
     if not path.exists():
         raise BackupError("ملف النسخة غير موجود على الخادم (رُبما حُذف من القرص).")
     return path
-
-
-def _pending_reset_company_backups():
-    """أسماء نسخ شركة يعتمد عليها طلب تصفير معلّق أو رابط تنزيل حي."""
-    from .models import ResetRequest
-
-    now = timezone.now()
-    return set(
-        ResetRequest.objects.filter(company_backup_expires_at__gt=now)
-        .exclude(company_backup_filename="")
-        .values_list("company_backup_filename", flat=True)
-    )
-
-
-def prune_company_backups(company, *, keep=None, protect=None):
-    """احتفاظ بأحدث نسخ شركة ناجحة؛ الأقدم يُحذف ملفًا وسجلًا.
-
-    بلا احتفاظ كانت كل نسخة (وكل طلب تصفير متردد) تترك حزمة مشفرة
-    للأبد. نسخة طلب تصفير رابطها حي ونسخة `protect` الحالية لا تُمسّان،
-    والسجلات الفاشلة تُقلَّم بنفس العدد بلا ملف.
-    """
-    from .models import CompanyBackup
-
-    if keep is None:
-        keep = int(getattr(settings, "COMPANY_BACKUP_KEEP", COMPANY_BACKUP_KEEP) or COMPANY_BACKUP_KEEP)
-    keep = max(1, keep)
-    protected_names = _pending_reset_company_backups()
-    records = list(
-        CompanyBackup.objects.filter(company=company, status=CompanyBackup.STATUS_OK).order_by("-created_at", "-pk")
-    )
-    survivors = {record.pk for record in records[:keep]}
-    if protect is not None:
-        survivors.add(protect.pk)
-    deleted = 0
-    folder = company_backup_root(company)
-    for record in records:
-        if record.pk in survivors or record.filename in protected_names:
-            continue
-        try:
-            target = (folder / record.filename).resolve()
-            if folder.resolve() in target.parents and target.is_file():
-                target.unlink()
-        except OSError:
-            logger.warning("تعذّر حذف نسخة شركة قديمة: %s", record.filename, exc_info=True)
-            continue
-        record.delete()
-        deleted += 1
-    return deleted
-
-
-def delete_company_backup(record, *, actor=None):
-    """حذف نسخة شركة واحدة (ملف + سجل) مع تدقيق ذري وحماية الأحدث."""
-    from .models import CompanyBackup
-
-    if record.filename in _pending_reset_company_backups():
-        raise BackupError("هذه النسخة مرتبطة بطلب تصفير رابطه حي — لا تُحذف حتى ينتهي أو يُستلم.")
-    if record.status == CompanyBackup.STATUS_OK:
-        newer = (
-            CompanyBackup.objects.filter(company_id=record.company_id, status=CompanyBackup.STATUS_OK)
-            .exclude(pk=record.pk)
-            .exists()
-        )
-        if not newer:
-            raise BackupError("لا تُحذف آخر نسخة شركة سليمة — أنشئ نسخة أحدث أولًا.")
-    folder = company_backup_root(record.company)
-    target = (folder / record.filename).resolve()
-    if folder.resolve() not in target.parents:
-        raise BackupError("مسار ملف النسخة خارج مجلد الشركة.")
-    try:
-        if target.is_file():
-            target.unlink()
-    except OSError as exc:
-        raise BackupError(f"تعذّر حذف ملف نسخة الشركة: {exc}") from exc
-    with transaction.atomic():
-        log_action(
-            user=actor if getattr(actor, "pk", None) else None,
-            company=record.company,
-            action="delete",
-            resource_type="company_backup",
-            object_id=record.pk,
-            label=record.filename,
-            details={"filename": record.filename, "status": record.status},
-        )
-        record.delete()
-    return True

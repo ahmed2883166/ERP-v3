@@ -287,6 +287,9 @@ def record_accrual(
         JournalEntry.objects.filter(
             company=company,
             reversal_of__isnull=False,
+            # أصول-11: الحارس على عكس مستحق وحده — عكس فاتورة في الشهر
+            # نفسه كان يرفض تسجيل مستحق مشروع رفضًا كاذبًا.
+            reversal_of__source_type="accrual",
             reversal_of__entry_date__gte=month_start,
             reversal_of__entry_date__lte=record_date,
             entry_date__gt=record_date,
@@ -710,11 +713,40 @@ def amortize_prepayment(prepayment, year, month, *, created_by=None, branch=None
     if amount > remaining:
         raise ValidationError(f"قسط الشهر ({amount}) يتجاوز المتبقي من المصروف المقدم ({remaining}).")
     period_end = _month_end(year, month)
+    # أصول-11: قسط الشهر عُكس بقيد مؤرخ بعد نهاية شهره ثم إعادة إطفائه
+    # بتاريخ شهره الأصلي (وهو مفتوح) تضاعف مصروف الشهر الأصلي — الأصل
+    # يبقى فيه والعكس في فترة لاحقة. إعادة الترحيل تُؤرَّخ بتاريخ قيد
+    # العكس (أو أول فترة مفتوحة بعده) فتقع في فترة التصحيح لا الأصل.
+    later_reversal_date = (
+        JournalEntry.objects.filter(
+            reversal_of__amortizations__prepayment=locked,
+            reversal_of__amortizations__year=year,
+            reversal_of__amortizations__month=month,
+            reversal_of__amortizations__status=Amortization.Status.REVERSED,
+            entry_date__gt=period_end,
+            status=JournalEntry.Status.POSTED,
+        )
+        .order_by("entry_date")
+        .values_list("entry_date", flat=True)
+        .first()
+    )
+    if later_reversal_date is not None:
+        recovery_date = (
+            later_reversal_date
+            if _date_is_in_open_period(locked.company, later_reversal_date)
+            else _first_open_date_after(locked.company, later_reversal_date)
+        )
+        if recovery_date is None:
+            raise ValidationError(
+                f"قسط شهر {year}-{month:02d} عُكس بتاريخ {later_reversal_date} ولا فترة مفتوحة "
+                "لإعادة ترحيله — افتح فترة لاحقة ثم أعد الاستهلاك."
+            )
+        period_end = recovery_date
     # قيد الاستهلاك مؤرخ بآخر يوم في الشهر: لو الفترة مقفلة (أو سنتها
     # مقفلة) فترحيله يغيّر رصيد فترة أُقفلت وأُبلغ عنها. كان الشهر يُستهلك
     # بصمت داخل فترة مقفلة (M-004)؛ الآن يُرفض برسالة واضحة، ويُتخطّى في
     # التشغيل الجماعي بدل إسقاط الدفعة.
-    if not _date_is_in_open_period(locked.company, period_end):
+    elif not _date_is_in_open_period(locked.company, period_end):
         # استثناء واحد: قسط الشهر نفسه عُكس بعد نهاية شهره (تصحيح وقع في
         # فترة لاحقة مفتوحة). إعادة ترحيله في شهره المقفل مستحيلة، وتركه
         # بلا مسار كان يُبقي مبلغه معلقًا على حساب المصروف المقدم (1300)

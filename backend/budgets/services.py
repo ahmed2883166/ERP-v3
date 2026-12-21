@@ -60,7 +60,11 @@ def _build_row(code, name, kind, budget, actual, has_budget, closing_balance=Non
     # أساس المقارنة: الرصيد الختامي لحسابات الميزانية، والحركة لحسابات الأداء.
     basis = closing_balance if is_balance_sheet and closing_balance is not None else actual
     variance = _to_cents(basis - budget)
-    if kind in BAD_WHEN_ABOVE:
+    if budget < 0:
+        # موازنة سالبة لحساب عكسي (م-13): المخطط −20,000 خصومات،
+        # فالتجاوز أن يصير الفعلي أكثر سلبية من المخطط (−25,000).
+        unfavorable = has_budget and basis < budget
+    elif kind in BAD_WHEN_ABOVE:
         unfavorable = has_budget and basis > budget
     else:
         unfavorable = has_budget and budget > 0 and basis < budget
@@ -81,9 +85,10 @@ def _build_row(code, name, kind, budget, actual, has_budget, closing_balance=Non
         "variance_basis_ar": "الرصيد الختامي" if is_balance_sheet else "حركة الفترة",
         "variance": str(variance),
         # موازنة سالبة (حساب عكسي، م-13): المقام بالقيمة المطلقة وإلا انقلبت
-        # إشارة النسبة فبدا التحسن تدهورًا.
+        # إشارة النسبة فبدا التحسن تدهورًا، والتجاوز أن يصير الفعلي أكثر
+        # سلبية من المخطط لا أكبر منه.
         "variance_pct": (str(_to_cents(variance / abs(budget) * Decimal("100"))) if budget != 0 else None),
-        "overrun": has_budget and basis > budget,
+        "overrun": has_budget and (basis < budget if budget < 0 else basis > budget),
         "unfavorable": unfavorable,
     }
 
@@ -190,7 +195,7 @@ def _merge_comparison(current, prior):
     # المعلَّم `cap_only` الذي يقارن بسطر فرع. الترتيب لا يحسم شيئًا هنا:
     # المفتاح وحده هو الذي يقرر أي سطر سابق يقابل أي سطر حالي.
     def _row_key(row):
-        return (row["account_code"], row.get("branch"), row.get("cost_center"))
+        return (row["account_code"], row.get("branch"), row.get("cost_center"), row.get("currency"))
 
     prior_rows = {_row_key(row): row for row in prior["rows"]}
     for row in current["rows"]:
@@ -273,7 +278,7 @@ def assert_budget_editable(company, fiscal_year):
         raise ValueError(APPROVED_LOCK_DETAIL)
 
 
-def governing_budget_lines(company, fiscal_year, months=None):
+def governing_budget_lines(company, fiscal_year, months=None, include_annual=False):
     """استعلام السطور الحاكمة: آخر نسخة معتمدة إن وُجدت، وإلا المسودة.
 
     هذا هو قلب م-1: بعد الاعتماد لا يقرأ الحارس ولا التقرير سطور المسودة،
@@ -292,7 +297,12 @@ def governing_budget_lines(company, fiscal_year, months=None):
     else:
         qs = BudgetLine.objects.filter(company=company, fiscal_year=fiscal_year)
     if months is not None:
-        qs = qs.filter(month__in=months)
+        if include_annual:
+            # حارس الترحيل (م-7): سطر الأساس السنوي من أي شهر يحرس
+            # الشهر الحالي ولو بلا سطر شهري له.
+            qs = qs.filter(Q(month__in=months) | Q(control_basis="annual"))
+        else:
+            qs = qs.filter(month__in=months)
     return qs
 
 
@@ -336,6 +346,12 @@ def approve_budget(company, fiscal_year, user=None):
                 amount=line.amount,
                 branch_id=line.branch_id,
                 cost_center_id=line.cost_center_id,
+                control_basis=line.control_basis,
+                guard_mode=line.guard_mode,
+                allow_negative=line.allow_negative,
+                currency_id=line.currency_id,
+                amount_fc=line.amount_fc,
+                planned_rate=line.planned_rate,
             )
             for line in lines
         ]
@@ -465,8 +481,11 @@ def budget_vs_actual(
             "branch__name",
             "cost_center_id",
             "cost_center__name",
+            "currency_id",
+            "currency__code",
+            "planned_rate",
         )
-        .annotate(amount=Sum("amount"))
+        .annotate(amount=Sum("amount"), amount_fc=Sum("amount_fc"))
         .order_by("account__code", "branch_id", "cost_center_id")
     )
     # شجرة الحسابات من قراءة واحدة: سطر موازنة على حساب أب يقابل سقفه مجموع
@@ -686,6 +705,50 @@ def budget_vs_actual(
             # سطر فرعي يغطيه سطر أب له موازنة: يبقى معروضًا بسطره وسقفه،
             # ولا يدخل الإجماليات (الأب يحمله).
             built["nested"] = True
+        if row.get("currency_id") and row.get("planned_rate") and row.get("amount_fc") is not None:
+            # م-15: تفكيك الانحراف سعرًا وكمية. المخطط بالأساسية =
+            # مبلغ العملة × السعر المخطط؛ الفعلي بقيود تلك العملة وحدها
+            # (أصليًا وأساسيًا) حتى لا يختلط انحراف السعر بانحراف الكمية.
+            planned_fc = _to_cents(row["amount_fc"])
+            planned_rate = Decimal(row["planned_rate"])
+            built["currency"] = row["currency_id"]
+            built["currency_code"] = row["currency__code"]
+            built["budgeted_fc"] = str(planned_fc)
+            built["planned_rate"] = str(planned_rate)
+            if kind in ("expense", "revenue"):
+                fc_qs = (
+                    effective_journal_lines(company)
+                    .filter(
+                        account_id__in=list(subtree),
+                        entry__currency_id=row["currency_id"],
+                        entry__entry_date__gte=start,
+                        entry__entry_date__lte=end,
+                    )
+                    .exclude(entry__source_type__in=("closing", "opening"))
+                )
+                if branch is not None:
+                    fc_qs = fc_qs.filter(branch_line_q(branch))
+                if line_branch_id is not None:
+                    from core.models import Branch as _Branch
+
+                    fc_qs = fc_qs.filter(branch_line_q(_Branch.objects.get(pk=line_branch_id)))
+                if line_center_id is not None:
+                    fc_qs = fc_qs.filter(cost_center_id=line_center_id)
+                agg = fc_qs.aggregate(
+                    debit=Sum("debit"), credit=Sum("credit"), debit_fc=Sum("debit_fc"), credit_fc=Sum("credit_fc")
+                )
+                actual_fc = _natural_net(kind, agg["debit_fc"], agg["credit_fc"])
+                actual_base_fc = _natural_net(kind, agg["debit"], agg["credit"])
+                quantity_variance = _to_cents((actual_fc - planned_fc) * planned_rate)
+                rate_variance = _to_cents(actual_base_fc - actual_fc * planned_rate)
+                built["actual_fc"] = str(actual_fc)
+                built["actual_base_fc_entries"] = str(actual_base_fc)
+                built["quantity_variance"] = str(quantity_variance)
+                built["rate_variance"] = str(rate_variance)
+                built["currency_note_ar"] = (
+                    "انحراف الكمية = (فعلي العملة − مخططها) × السعر المخطط، "
+                    "وانحراف السعر = فعلي قيود العملة بالأساسية − فعلي العملة × السعر المخطط."
+                )
         rows.append(built)
 
     # حسابات مصروف/إيراد لها حركة فعلية بلا سطر موازنة: تظهر بمخطط صفر
@@ -913,8 +976,9 @@ def budget_month_actual(company, fiscal_year, month, account, branch=None, cost_
         qs = qs.filter(branch_line_q(branch))
     if cost_center is not None:
         qs = qs.filter(cost_center_id=getattr(cost_center, "pk", cost_center))
-    # الافتتاحي رصيد بداية لا صرف شهر (ن-2): إدخاله هنا كان يطلب سبب
-    # تعديل لتجاوز وهمي والتقرير يعرض الفعلي ضمن المخطط.
+    # الافتتاحي رصيد بداية لا حركة أداء (ن-2): إدخاله هنا كان يطلب سبب
+    # تعديل لتجاوز وهمي (افتتاحي 12,000 + صرف 1,000) والتقرير يعرض
+    # الفعلي ضمن المخطط.
     rows = (
         qs.exclude(entry__source_type__in=("closing", "opening"))
         .values("account_id", "account__kind")
@@ -934,9 +998,10 @@ def budget_revision_reason_required(
     """
     if old_amount is None:
         return False
-    return budget_month_actual(company, fiscal_year, month, account, branch=branch, cost_center=cost_center) > Decimal(
-        old_amount
-    )
+    actual = budget_month_actual(company, fiscal_year, month, account, branch=branch, cost_center=cost_center)
+    old_amount = Decimal(old_amount)
+    # موازنة سالبة عكسية: التجاوز أكثر سلبية من المخطط (م-13).
+    return actual < old_amount if old_amount < 0 else actual > old_amount
 
 
 def record_budget_revision(
@@ -969,3 +1034,202 @@ def record_budget_revision(
         changed_by=user if getattr(user, "pk", None) else None,
         source=source,
     )
+
+
+def _write_budget_line(*, company, fiscal_year, account, month, amount, branch, cost_center, defaults, reason, user):
+    """كتابة سطر موازنة واحد مع نسخة تعديله — مسار النسخ والتوزيع (م-10)."""
+    from .models import BudgetLine
+
+    line = (
+        BudgetLine.objects.select_for_update()
+        .filter(
+            company=company,
+            fiscal_year=fiscal_year,
+            account=account,
+            month=month,
+            branch=branch,
+            cost_center=cost_center,
+        )
+        .first()
+    )
+    old_amount = None if line is None else line.amount
+    if line is None:
+        line = BudgetLine.objects.create(
+            company=company,
+            fiscal_year=fiscal_year,
+            account=account,
+            month=month,
+            amount=amount,
+            branch=branch,
+            cost_center=cost_center,
+            **defaults,
+        )
+        created = True
+    else:
+        created = False
+        if line.amount != amount or any(getattr(line, key) != value for key, value in defaults.items()):
+            line.amount = amount
+            for key, value in defaults.items():
+                setattr(line, key, value)
+            line.save()
+    if created or old_amount != amount:
+        record_budget_revision(
+            company=company,
+            fiscal_year=fiscal_year,
+            account=account,
+            month=month,
+            old_amount=old_amount,
+            new_amount=amount,
+            reason=reason,
+            user=user,
+            source="api",
+            branch=branch,
+            cost_center=cost_center,
+        )
+    return line, created
+
+
+def copy_budget_year(company, source_year, target_year, growth_pct=Decimal("0"), overwrite=False, user=None):
+    """نسخ موازنة سنة إلى سنة بنسبة نمو (م-10).
+
+    كل سطر مصدر يُنسخ بنطاقه وأساس رقابته وحارسه وعملته؛ المبلغ الجديد =
+    القديم × (1 + النمو٪) مقرَّبًا لخانتين، ومبلغ العملة ينمو بنفس النسبة
+    فيبقى `amount = amount_fc × planned_rate` تقريبًا. سطر هدف قائم لا
+    يُكتب فوقه إلا بـ`overwrite` صريح — النسخ لا يمحو موازنة معلنة صامتًا.
+    """
+    from django.db import transaction
+
+    from .models import BudgetLine
+
+    if target_year.is_closed:
+        raise ValueError("السنة المالية الهدف مقفلة — أعد فتحها أولًا لتعديل موازنتها.")
+    # قفل الاعتماد (م-1): النسخ كتابة سطور، فلا يدخل سنة معتمدة مقفلة.
+    assert_budget_editable(company, target_year)
+    if source_year.pk == target_year.pk:
+        raise ValueError("سنة المصدر والهدف واحدة — اختر سنتين مختلفتين.")
+    growth_pct = Decimal(growth_pct)
+    if not growth_pct.is_finite() or growth_pct <= Decimal("-100"):
+        raise ValueError("نسبة النمو يجب أن تكون أكبر من ‎-100٪.")
+    factor = Decimal("1") + growth_pct / Decimal("100")
+    source_lines = list(
+        BudgetLine.objects.filter(company=company, fiscal_year=source_year)
+        .select_related("account", "branch", "cost_center", "currency")
+        .order_by("account_id", "month", "branch_id", "cost_center_id")
+    )
+    copied = updated = skipped = 0
+    with transaction.atomic():
+        for source in source_lines:
+            existing = BudgetLine.objects.filter(
+                company=company,
+                fiscal_year=target_year,
+                account=source.account,
+                month=source.month,
+                branch=source.branch,
+                cost_center=source.cost_center,
+            ).exists()
+            if existing and not overwrite:
+                skipped += 1
+                continue
+            amount_fc = None if source.amount_fc is None else _to_cents(source.amount_fc * factor)
+            if amount_fc is not None and source.planned_rate:
+                amount = _to_cents(amount_fc * source.planned_rate)
+            else:
+                amount = _to_cents(source.amount * factor)
+            _line, created = _write_budget_line(
+                company=company,
+                fiscal_year=target_year,
+                account=source.account,
+                month=source.month,
+                amount=amount,
+                branch=source.branch,
+                cost_center=source.cost_center,
+                defaults={
+                    "control_basis": source.control_basis,
+                    "guard_mode": source.guard_mode,
+                    "allow_negative": source.allow_negative,
+                    "currency": source.currency,
+                    "amount_fc": amount_fc,
+                    "planned_rate": source.planned_rate,
+                },
+                reason=f"نسخ موازنة {source_year.name} بنسبة نمو {growth_pct}٪",
+                user=user,
+            )
+            if created:
+                copied += 1
+            else:
+                updated += 1
+    return {"copied": copied, "updated": updated, "skipped": skipped, "source_lines": len(source_lines)}
+
+
+def distribute_annual_budget(
+    company,
+    fiscal_year,
+    account,
+    annual_amount,
+    branch=None,
+    cost_center=None,
+    control_basis="monthly",
+    guard_mode="auto",
+    allow_negative=False,
+    currency=None,
+    planned_rate=None,
+    user=None,
+):
+    """توزيع مبلغ سنوي على 12 شهرًا بالتساوي (م-10).
+
+    الباقي من القسمة على الشهر الأخير، فمجموع الشهور = السنوي تمامًا
+    بلا كسور ضائعة. بعملة أجنبية: `annual_amount` بعملة الموازنة،
+    والمقابل الأساسي لكل شهر = مبلغه × السعر المخطط.
+    """
+    from django.db import transaction
+
+    from .models import negative_budget_allowed
+
+    if fiscal_year.is_closed:
+        raise ValueError("السنة المالية مقفلة — أعد فتحها أولًا لتعديل موازنتها.")
+    # قفل الاعتماد (م-1): التوزيع كتابة سطور، فلا يدخل سنة معتمدة مقفلة.
+    assert_budget_editable(company, fiscal_year)
+    annual_amount = Decimal(annual_amount)
+    if not annual_amount.is_finite():
+        raise ValueError("المبلغ السنوي غير صحيح.")
+    if annual_amount < 0 and not negative_budget_allowed(account, allow_negative):
+        raise ValueError("موازنة سالبة لحساب عكسي فقط — فعّل «موازنة سالبة» أو اختر حسابًا عكسيًا.")
+    if currency is not None and currency.pk != company.currency_id:
+        if not planned_rate or Decimal(planned_rate) <= 0:
+            raise ValueError("موازنة بعملة أجنبية تحتاج سعر صرف مخططًا أكبر من صفر.")
+        planned_rate = Decimal(planned_rate)
+    else:
+        currency = None
+        planned_rate = None
+    monthly = _to_cents(annual_amount / Decimal("12"))
+    amounts = [monthly] * 11 + [_to_cents(annual_amount - monthly * 11)]
+    written = 0
+    with transaction.atomic():
+        for month, month_amount in enumerate(amounts, start=1):
+            if currency is not None:
+                amount_fc = month_amount
+                amount = _to_cents(amount_fc * planned_rate)
+            else:
+                amount_fc = None
+                amount = month_amount
+            _write_budget_line(
+                company=company,
+                fiscal_year=fiscal_year,
+                account=account,
+                month=month,
+                amount=amount,
+                branch=branch,
+                cost_center=cost_center,
+                defaults={
+                    "control_basis": control_basis,
+                    "guard_mode": guard_mode,
+                    "allow_negative": allow_negative,
+                    "currency": currency,
+                    "amount_fc": amount_fc,
+                    "planned_rate": planned_rate,
+                },
+                reason=f"توزيع سنوي {annual_amount} على 12 شهرًا",
+                user=user,
+            )
+            written += 1
+    return {"written": written, "monthly": str(monthly), "annual_amount": str(_to_cents(annual_amount))}

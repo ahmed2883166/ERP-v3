@@ -7,6 +7,15 @@ from .models import AccountingSettings, ChartOfAccount, JournalEntry, JournalLin
 
 
 class ChartOfAccountSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    # مقترح التأكيد الجماعي (ق-5): ما سيصير إليه التصنيف إن أكّد
+    # المستخدم قاعدة الاسم — معروض بجانب العلامة التقديرية، لا مطبَّق.
+    suggested_statement_class = serializers.SerializerMethodField()
+
+    def get_suggested_statement_class(self, obj):
+        if not obj.statement_class_estimated:
+            return obj.statement_class
+        return obj.suggested_statement_class()
+
     def _company(self):
         # عند many=True يمرر DRF QuerySet لا عنصرًا واحدًا، وقراءة
         # .company منه كانت تُسقط الطلب بـ 500. نقرأ الشركة من العنصر
@@ -93,8 +102,9 @@ class ChartOfAccountSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
             "is_active",
             "statement_class",
             "statement_class_estimated",
+            "suggested_statement_class",
         ]
-        read_only_fields = ["company", "statement_class_estimated"]
+        read_only_fields = ["company", "statement_class_estimated", "suggested_statement_class"]
 
 
 class AccountingSettingsSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):

@@ -46,17 +46,22 @@ def enabled(company) -> bool:
 
 
 def is_post_dated_issued(cheque) -> bool:
-    """شيك صادر تاريخ استحقاقه بعد اليوم — هو وحده ما يُرحَّل عند الإصدار."""
+    """شيك صادر يستحق اليوم أو بعده — يُرحَّل عند الإصدار (fix3-5).
+
+    مستحق اليوم كان بلا قيد إصدار: ذمة المورد تبقى قائمة والوسيط فارغًا
+    حتى الصرف، فتقرير اليوم يخالف الورقة المسلمة فعلًا. شموله يجعل
+    الإصدار والتحصيل في اليوم نفسه قيدين متعاقبين يقفلان الوسيط.
+    """
     if cheque.kind != Cheque.Kind.ISSUED:
         return False
-    return bool(cheque.due_date and cheque.due_date > clock_today())
+    return bool(cheque.due_date and cheque.due_date >= clock_today())
 
 
 def is_post_dated_received(cheque) -> bool:
-    """شيك وارد تاريخ استحقاقه بعد اليوم (بند ٣٢)."""
+    """شيك وارد يستحق اليوم أو بعده (بند ٣٢ + fix3-5: مستحق اليوم له قيد استلام)."""
     if cheque.kind != Cheque.Kind.RECEIVED:
         return False
-    return bool(cheque.due_date and cheque.due_date > clock_today())
+    return bool(cheque.due_date and cheque.due_date >= clock_today())
 
 
 def interim_account(company):
@@ -194,9 +199,10 @@ def post_receipt(cheque, *, user=None, branch=None, force=False, entry_date=None
     notes = linked_account(cheque.company, "notes_receivable_account")
     entry = post_journal(
         company=cheque.company,
-        # خامسًا-٢: إعادة استلام بعد ارتداد تُؤرخ بتاريخ إعادة التحصيل
-        # لا بتاريخ الإصدار الأصلي — الأصلي قد يقع في سنة مقفلة فيُرفض
-        # أو يُرحَّل رجعيًا فيها. الاستلام الأول بتاريخ الإصدار كما كان.
+        # خامسًا-٢ / fix3-new2: إعادة استلام بعد ارتداد تُؤرخ بتاريخ
+        # إعادة التحصيل لا بتاريخ الإصدار الأصلي — الأصلي قد يقع في
+        # سنة مقفلة فيُرفض أو يُرحَّل رجعيًا فيها. الاستلام الأول
+        # بتاريخ الإصدار كما كان.
         entry_date=entry_date or cheque.issue_date,
         description=f"استلام شيك وارد مؤجل رقم {cheque.cheque_number} — {cheque.bank_name}",
         lines=[

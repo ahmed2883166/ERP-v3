@@ -2780,7 +2780,7 @@ def depreciation_schedule(asset: Asset, as_of=None):
     units_out = []
     totals = {"cost": ZERO, "accumulated": ZERO, "net_book_value": ZERO, "monthly": ZERO}
     for component, cost, salvage, life, start in asset.units():
-        accumulated = asset.accumulated_for_unit(component)
+        accumulated = asset.accumulated_for_unit(component, as_of=as_of)
         remaining = max(ZERO, cost - salvage - accumulated)
         method = asset.depreciation_method
         if method == Asset.Method.DECLINING_BALANCE:
@@ -2951,7 +2951,7 @@ def _accumulated_from_maps(asset, maps, suffix):
     return total
 
 
-def register_report(company, branch=None):
+def register_report(company, branch=None, as_of=None):
     """تقرير السجل: كل أصل بتكلفته ومجمعه وقيمته الدفترية + الإجماليات.
 
     الأصل المستبعد يبقى في الصفوف بتاريخه وحالته، لكنه خارج
@@ -2970,18 +2970,16 @@ def register_report(company, branch=None):
         assets = assets.filter(branch=branch)
     # مجاميع الإهلاك والاضمحلال وعكوسه لكل وحدة مرة واحدة — بدل أربعة
     # استعلامات لكل أصل (انظر _register_value_maps). نفس الأرقام بالحرف.
-    day = clock_today()
+    day = as_of or clock_today()
     month_end = day.replace(day=calendar.monthrange(day.year, day.month)[1])
     value_maps = _register_value_maps(company, day, month_end)
     for asset in assets:
-        accumulated = _accumulated_from_maps(asset, value_maps, "")
-        # المستبعد قيمته الدفترية صفر (أُقفل في الدفتر) — لا تكلفته
-        # الأصلية، خاصة أصلًا مكوّنًا بالكامل استُبعدت كل مكوناته.
-        nbv = (
-            ZERO
-            if asset.pk in value_maps["disposed"]
-            else asset.original_cost - _accumulated_from_maps(asset, value_maps, "_asof")
-        )
+        if as_of is not None and asset.acquisition_date and asset.acquisition_date > as_of:
+            continue
+        # مصدر واحد للتكلفة والمجمع والقيمة: المجمع المعروض كان من خريطة
+        # كل التواريخ والقيمة من خريطة نهاية الشهر، فتكلفة−مجمع≠قيمة.
+        accumulated = _accumulated_from_maps(asset, value_maps, "_asof")
+        nbv = ZERO if asset.pk in value_maps["disposed"] else asset.original_cost - accumulated
         rows.append(
             {
                 "id": asset.id,
@@ -3005,10 +3003,10 @@ def register_report(company, branch=None):
             totals["cost"] += asset.original_cost
             totals["accumulated"] += accumulated
             totals["net_book_value"] += nbv
-    return {"rows": rows, "totals": {k: str(v) for k, v in totals.items()}}
+    return {"rows": rows, "totals": {k: str(v) for k, v in totals.items()}, "as_of": str(day)}
 
 
-def register_reconciliation(company, branch=None):
+def register_reconciliation(company, branch=None, as_of=None):
     """مطابقة سجل الأصول بأرصدة حسابات الفئات في الأستاذ (بند ٢٢٤).
 
     تقرير السجل يعطي تكلفة ومجمعًا وقيمة دفترية من **مستندات** الأصول،
@@ -3028,7 +3026,7 @@ def register_reconciliation(company, branch=None):
 
     from accounting.services import effective_journal_lines
 
-    day = clock_today()
+    day = as_of or clock_today()
     month_end = day.replace(day=calendar.monthrange(day.year, day.month)[1])
     value_maps = _register_value_maps(company, day, month_end)
     system = standard_asset_accounts(company)
@@ -3075,13 +3073,13 @@ def register_reconciliation(company, branch=None):
             continue
         group = groups[key]
         group["cost"] += asset.original_cost
-        group["accumulated"] += _accumulated_from_maps(asset, value_maps, "")
+        group["accumulated"] += _accumulated_from_maps(asset, value_maps, "_asof")
         group["assets"] += 1
 
     account_ids = {account_id for key in groups for account_id in key}
     ledger = {account_id: ZERO for account_id in account_ids}
     if account_ids:
-        lines = effective_journal_lines(company).filter(account_id__in=account_ids)
+        lines = effective_journal_lines(company).filter(account_id__in=account_ids, entry__entry_date__lte=month_end)
         if branch is not None:
             lines = lines.filter(branch=branch)
         for row in lines.values("account_id").annotate(debit=Sum("debit"), credit=Sum("credit")):
@@ -3122,6 +3120,7 @@ def register_reconciliation(company, branch=None):
         )
     return {
         "branch": branch.pk if branch is not None else None,
+        "as_of": str(day),
         "rows": rows,
         "unmapped": unmapped,
         "basis_note": (
@@ -4283,6 +4282,27 @@ def complete_asset_movement(movement, user=None, branch=None):
         raise ValueError("نقل الأصل يخص فرعًا آخر خارج نطاقك.")
     if asset.status == Asset.Status.DISPOSED:
         raise ValueError("لا يمكن إكمال نقل أصل استُبعد.")
+    # أصول-4: نقل مؤرخ فبراير يُكمل أبريل بعد قسطي إهلاك على الفرع
+    # القديم — قيد النقل مؤرخ بتاريخ النقل والمجمع المنقول حتى فبراير،
+    # فيختلف مجمع الفرعين عن السجل بقسطين. الإكمال المؤرخ قبل أقساط
+    # مرحّلة لاحقة مرفوض: ألغِ النقل وأنشئ نقلًا بتاريخ بعد آخر قسط،
+    # فينتقل المجمع كاملًا بتاريخه الصحيح.
+    if movement.to_branch_id and movement.to_branch_id != asset.branch_id:
+        later_depreciation = (
+            asset.depreciations.filter(
+                period_date__gt=movement.movement_date,
+                journal_entry__status="POSTED",
+            )
+            .order_by("period_date")
+            .first()
+        )
+        if later_depreciation is not None:
+            raise ValueError(
+                f"يوجد قسط إهلاك مرحّل بتاريخ {later_depreciation.period_date} بعد تاريخ النقل "
+                f"({movement.movement_date}) على الفرع الحالي — إكمال النقل بتاريخه القديم ينقل "
+                "المجمع حتى تاريخ النقل فقط فيختلف مجمع الفرعين عن السجل. "
+                "ألغِ هذا النقل وأنشئ نقلًا جديدًا بتاريخ بعد آخر قسط إهلاك مرحّل."
+            )
     previous_branch = asset.branch
     if movement.to_branch is not None:
         asset.branch = movement.to_branch

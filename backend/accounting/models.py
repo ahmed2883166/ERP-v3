@@ -126,6 +126,18 @@ class ChartOfAccount(models.Model):
             node = node.parent
         return derive_statement_class(self.kind, names, codes)
 
+    def suggested_statement_class(self):
+        """مقترح التأكيد الجماعي الموجّه (ق-5) — لا يُطبَّق بلا تأكيد."""
+        from .statement_class import suggested_statement_class
+
+        names, codes, node, seen = [], [], self, set()
+        while node is not None and (node.pk is None or node.pk not in seen):
+            seen.add(node.pk)
+            names.append(node.name_ar or "")
+            codes.append(node.code or "")
+            node = node.parent
+        return suggested_statement_class(self.kind, names, codes)
+
     def ancestors(self):
         """سلسلة الآباء من الجذر حتى الأب المباشر (بلا الحساب نفسه)."""
         chain = []

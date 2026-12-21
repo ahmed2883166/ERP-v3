@@ -195,12 +195,17 @@ LEGACY_KEY_RELATIVE = ("backups", "backup_encryption.key")
 
 
 def backup_dirs():
-    """مجلدات النسخ الفعلية: الافتراضي وBACKUP_DIR إن كان مضبوطًا."""
+    """مجلدات النسخ الفعلية: الافتراضي وBACKUP_DIR وجذر الوجهة الثانية.
+
+    الوجهة الثانية تحمل نسخًا مشفّرة أيضًا (بند ٤١): مفتاح داخل جذرها
+    يسافر مع أي نسخ للمجلد كما يسافر من مجلد النسخ الأساسي تمامًا.
+    """
     base = Path(getattr(settings, "BASE_DIR", ".") or ".")
     dirs = {(base / "backups")}
-    configured = str(getattr(settings, "BACKUP_DIR", "") or "").strip()
-    if configured:
-        dirs.add(Path(configured))
+    for setting in ("BACKUP_DIR", "BACKUP_SECONDARY_ROOT"):
+        configured = str(getattr(settings, setting, "") or "").strip()
+        if configured:
+            dirs.add(Path(configured))
     resolved = set()
     for directory in dirs:
         try:
@@ -270,18 +275,53 @@ def migrate_legacy_key_file(*, force=False):
         return None
     if target.exists():
         try:
-            same = target.read_text(encoding="utf-8").strip() == legacy.read_text(encoding="utf-8").strip()
+            legacy_text = legacy.read_text(encoding="utf-8").strip()
+            same = target.read_text(encoding="utf-8").strip() == legacy_text
         except OSError:
-            same = True
-        if not same:
-            # مفتاحان مختلفان: العمل بالمكان الجديد يعني أن النسخ القديمة
-            # المشفّرة بالمفتاح القديم مش هتتفك — لازم تبان، مش تُفترض.
+            # تعذّرت القراءة: لا حذف ولا نقل على عمى — يبقى ويُحذَّر.
+            logger.warning("تعذّرت قراءة مفتاح النسخ القديم داخل مجلد النسخ: %s", legacy)
+            return None
+        if same:
+            # نسخة مكررة من المفتاح نفسه داخل مجلد النسخ: حذفها لا يفقد
+            # شيئًا، وبقاؤها يعني أن نسخ المجلد يحمل المفتاح مع النسخ.
+            try:
+                legacy.unlink()
+            except OSError:
+                logger.warning("تعذّر حذف نسخة المفتاح المكررة داخل مجلد النسخ: %s", legacy)
+            return None
+        # مفتاحان مختلفان (بند ٤١): القديم لا يبقى داخل مجلد النسخ
+        # بتحذير سجل فقط — يُنقل لمجلد المفاتيح باسم مميّز ببصمته،
+        # فيبقى متاحًا لضبط BACKUP_ENCRYPTION_KEY_PREVIOUS بلا أن
+        # يسافر مع أي نسخ لمجلد النسخ.
+        import hashlib
+
+        digest = hashlib.sha256(legacy_text.encode("utf-8")).hexdigest()[:8]
+        preserved = target.parent / f"backup_encryption.legacy-{digest}.key"
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            suffix = 0
+            while preserved.exists() and preserved.read_text(encoding="utf-8").strip() != legacy_text:
+                # اسم محجوز بمفتاح مختلف آخر: لا كتابة فوقه أبدًا.
+                suffix += 1
+                preserved = target.parent / f"backup_encryption.legacy-{digest}-{os.getpid()}-{suffix}.key"
+            os.replace(legacy, preserved)
+            try:
+                os.chmod(preserved, 0o600)
+            except OSError:
+                pass
+        except OSError:
             logger.warning(
-                "مفتاحا نسخ مختلفان: %s (الجديد) و%s (القديم). الترقية تستخدم الجديد، "
-                "والنسخ المشفّرة بالقديم لن تُفك إلا بضبط BACKUP_ENCRYPTION_KEY_PREVIOUS بالمفتاح القديم.",
-                target,
+                "مفتاحا نسخ مختلفان وتعذّر نقل القديم من مجلد النسخ: %s. انقله يدويًا خارج مجلد النسخ فورًا.",
                 legacy,
             )
+            return None
+        logger.warning(
+            "مفتاحا نسخ مختلفان: %s (الجديد) والقديم نُقل إلى %s خارج مجلد النسخ. "
+            "الترقية تستخدم الجديد، والنسخ المشفّرة بالقديم لن تُفك إلا بضبط "
+            "BACKUP_ENCRYPTION_KEY_PREVIOUS بمحتوى الملف المنقول.",
+            target,
+            preserved,
+        )
         return None
     target.parent.mkdir(parents=True, exist_ok=True)
     try:

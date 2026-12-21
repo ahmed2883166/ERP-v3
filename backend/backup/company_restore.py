@@ -27,10 +27,11 @@ from hashlib import sha256
 from pathlib import Path
 
 from django.apps import apps
+from django.conf import settings
 from django.core.exceptions import FieldDoesNotExist
 from django.contrib.auth.hashers import make_password
 from django.core.files.base import ContentFile
-from django.db import transaction
+from django.db import connection, transaction
 from django.utils import timezone
 
 from audit.services import log_action
@@ -51,6 +52,20 @@ USER_LABEL = "core.User"
 COMPANY_LABEL = "core.Company"
 CONFIRM_TTL_DAYS = 1
 
+# بند ٤٢: حدود الحجم المفكوك لحزمة نسخة الشركة. بلا حد، حزمة مضغوطة
+# صغيرة (zip bomb) تنفجر لجيغابايت في الذاكرة عند أول zip.read.
+# الحدود سخية لنسخ حقيقية وقابلة للضبط من الإعدادات.
+MAX_MEMBER_BYTES = 1024 * 1024 * 1024  # 1 GiB لكل عضو
+MAX_TOTAL_BYTES = 4 * 1024 * 1024 * 1024  # 4 GiB إجمالًا
+
+
+def _member_limit():
+    return int(getattr(settings, "BACKUP_COMPANY_MAX_MEMBER_BYTES", MAX_MEMBER_BYTES) or MAX_MEMBER_BYTES)
+
+
+def _total_limit():
+    return int(getattr(settings, "BACKUP_COMPANY_MAX_TOTAL_BYTES", MAX_TOTAL_BYTES) or MAX_TOTAL_BYTES)
+
 
 # ------------------------------------------------------------- التحقق من الملف
 
@@ -65,7 +80,12 @@ class BackupPackage:
         except (OSError, zipfile.BadZipFile) as exc:
             raise CompanyBackupError(f"ملف النسخة غير صالح أو تالف: {exc}") from exc
         try:
-            raw = self.zip.read(MANIFEST_NAME)
+            self._assert_size_limits()
+        except BaseException:
+            self.zip.close()
+            raise
+        try:
+            raw = self._read_member(MANIFEST_NAME)
         except KeyError as exc:
             raise CompanyBackupError("الملف ليس نسخة شركة من هذا البرنامج (لا يوجد manifest.json).") from exc
         try:
@@ -84,6 +104,36 @@ class BackupPackage:
         self.m2m = {}
         self._load_tables()
 
+    def _assert_size_limits(self):
+        """يرفض الحزمة قبل أي قراءة إن تجاوز عضو/الإجمالي حد الفك (٤٢)."""
+        member_limit = _member_limit()
+        total_limit = _total_limit()
+        total = 0
+        for info in self.zip.infolist():
+            if info.is_dir():
+                continue
+            if info.file_size > member_limit:
+                raise CompanyBackupError(
+                    f"عضو في حزمة النسخة أكبر من حد الفك المسموح ({info.filename}: "
+                    f"{info.file_size} بايت، الحد {member_limit}) — رُفضت الحزمة قبل قراءتها."
+                )
+            total += info.file_size
+            if total > total_limit:
+                raise CompanyBackupError(
+                    f"الحجم المفكوك لحزمة النسخة أكبر من الحد المسموح ({total} بايت، "
+                    f"الحد {total_limit}) — رُفضت الحزمة قبل قراءتها."
+                )
+
+    def _read_member(self, name):
+        """قراءة عضو واحد مع إعادة فحص حجمه المفكوك قبل الفك."""
+        try:
+            info = self.zip.getinfo(name)
+        except KeyError:
+            raise
+        if info.file_size > _member_limit():
+            raise CompanyBackupError(f"عضو في حزمة النسخة أكبر من حد الفك المسموح: {name}.")
+        return self.zip.read(name)
+
     def _load_tables(self):
         tables = self.manifest.get("tables") or {}
         if not tables:
@@ -91,7 +141,7 @@ class BackupPackage:
         for label, meta in tables.items():
             name = meta.get("file") or f"{DATA_DIR}/{label}.jsonl"
             try:
-                payload = self.zip.read(name)
+                payload = self._read_member(name)
             except KeyError as exc:
                 raise CompanyBackupError(f"جدول ناقص من النسخة: {label}.") from exc
             if sha256(payload).hexdigest() != meta.get("sha256"):
@@ -114,7 +164,7 @@ class BackupPackage:
         for key, meta in (self.manifest.get("m2m") or {}).items():
             name = meta.get("file") or f"{M2M_DIR}/{key}.jsonl"
             try:
-                payload = self.zip.read(name)
+                payload = self._read_member(name)
             except KeyError as exc:
                 raise CompanyBackupError(f"جدول وصل ناقص من النسخة: {key}.") from exc
             if sha256(payload).hexdigest() != meta.get("sha256"):
@@ -132,9 +182,17 @@ class BackupPackage:
     def file_entries(self):
         return [entry for entry in (self.manifest.get("files") or []) if not entry.get("missing")]
 
+    def missing_file_entries(self):
+        """ملفات كانت مفقودة أصلًا وقت التصدير (بند ٤٤).
+
+        استبعادها من `file_entries` صحيح للكتابة، لكن إخفاءها من
+        التقرير كان يجعل الاسترجاع «ناجحًا» وملف ضائع بلا ذكر.
+        """
+        return [entry for entry in (self.manifest.get("files") or []) if entry.get("missing")]
+
     def read_file(self, entry):
         try:
-            data = self.zip.read(entry["zip_path"])
+            data = self._read_member(entry["zip_path"])
         except KeyError as exc:
             raise CompanyBackupError(f"ملف مرفق ناقص من النسخة: {entry.get('storage_name')}") from exc
         if entry.get("sha256") and sha256(data).hexdigest() != entry["sha256"]:
@@ -447,8 +505,34 @@ def model_dependency_order(labels):
     return order
 
 
+def _detach_superseded_audit(company):
+    """فصل/وسم تدقيق الشركة قبل استبدال بياناتها (بند ٤٧).
+
+    الاستبدال يبقي صف الشركة نفسه بمعرّفه، فتدقيقها القديم («رحّل قيد
+    120») كان يبقى منسوبًا لها وقد صار 120 مستندًا آخر بعد الاستبدال.
+    السجل لا يُحذف (قاعدة المشروع)، لكنه يُفصل عن الشركة وفروعها
+    ويُوسم في تفاصيله أنه يخص بيانات سابقة للاستبدال، فلا يُقرأ على
+    المستندات الجديدة. يعيد عدد الصفوف المفصولة.
+    """
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "UPDATE audit_auditlog SET branch_id = NULL "
+            "WHERE branch_id IN (SELECT id FROM core_branch WHERE company_id = %s)",
+            [company.pk],
+        )
+        cursor.execute(
+            "UPDATE audit_auditlog SET company_id = NULL, "
+            "details = COALESCE(details, '{}'::jsonb) || "
+            "'{\"superseded_by_company_restore\": true}'::jsonb "
+            "WHERE company_id = %s",
+            [company.pk],
+        )
+        return cursor.rowcount
+
+
 def _delete_company_data(company):
     """حذف بيانات شركة قائمة (للاستبدال) بترتيب عكسي — بلا لمس غيرها."""
+    _detach_superseded_audit(company)
     scoped = company_graph.scoped_models()
     order = model_dependency_order([label for label in scoped if label != COMPANY_LABEL])
     # سجل التدقيق لا يُحذف ولا يُستبدل (قاعدة المشروع: أثر لا يُمحى).
@@ -661,6 +745,9 @@ def _restore(
             "tables": len(package.rows),
             "rows": sum(len(rows) for rows in package.rows.values()),
             "files": len(package.file_entries()),
+            "files_missing": [
+                entry.get("storage_name") or entry.get("zip_path") or "" for entry in package.missing_file_entries()
+            ],
             "totals": package.manifest.get("totals"),
         }
 
@@ -700,7 +787,7 @@ def _restore(
             # الجديدة، وما لا يُحلّ يُصفَّر ويُعدّ في التقرير.
             plain_report = _restore_plain_refs(package, pk_map)
             m2m_report = _restore_m2m(package, pk_map, global_map)
-            _restore_files(package, pk_map, written_files)
+            files_report = _restore_files(package, pk_map, written_files)
             if m2m_report.get("unresolved"):
                 # بند 18: رابط M2M ضائع لا يمر «ناجحًا» — الاسترجاع كله
                 # يتراجع بدل شركة بلا مجموعات/أدوار بصمت.
@@ -709,7 +796,15 @@ def _restore(
                     "(هدف خارجي غير موجود بهويته في هذه القاعدة أو صف مفقود) — "
                     "أُلغيت كل الكتابة. أنشئ المجموعات/الصلاحيات الناقصة ثم أعد الاسترجاع."
                 )
-            report = _verify(package, company, pk_map)
+            report = _verify(
+                package,
+                company,
+                pk_map,
+                m2m_report=m2m_report,
+                files_report=files_report,
+                written_files=written_files,
+                plain_report=plain_report,
+            )
             report["m2m"] = m2m_report
             report["plain_refs"] = plain_report
             report["global_refs"] = {label: len(mapping) for label, mapping in sorted(global_map.items()) if mapping}
@@ -988,10 +1083,17 @@ def _insert_rows(label, model, rows, excluded, pk_map, company, pending, global_
 
 
 def _sanitize_user(values, company):
-    """مستخدم مسترجع: كلمة مرور معطّلة، بلا صلاحيات نظام، اسم فريد."""
+    """مستخدم مسترجع: كلمة مرور معطّلة، بلا صلاحيات نظام، اسم فريد.
+
+    الدور يُخفَّض إلى viewer (بند ٤٩): بقاء دور admin كان يعني أن أول
+    إعادة ضبط لكلمة المرور تعيد المستخدم مديرًا كاملًا بلا قرار صريح
+    من مالك الوجهة — الترقية قراره بعد الاسترجاع، لا أثر النسخة.
+    """
     values["password"] = make_password(None)
     values["is_superuser"] = False
     values["is_staff"] = False
+    if "role" in values:
+        values["role"] = "viewer"
     values["company_id"] = company.pk
     values["username"] = _unique_username(values.get("username") or "user", company.pk)
     for key in ("last_login",):
@@ -1179,6 +1281,7 @@ def _restore_files(package, pk_map, written_files):
     بالموديل)، فلا يحمل مسار شركة قديمة. عند أي فشل لاحق تُحذف الملفات
     المكتوبة (written_files) مع تراجع المعاملة.
     """
+    skipped = []
     for entry in package.file_entries():
         label = entry.get("model")
         field_name = entry.get("field")
@@ -1190,6 +1293,7 @@ def _restore_files(package, pk_map, written_files):
             new_pk = (pk_map.get(label) or {}).get(old_row_id)
         instance = model.objects.filter(pk=new_pk).first() if new_pk else None
         if instance is None:
+            skipped.append(entry.get("storage_name") or entry.get("zip_path") or "")
             continue
         field = model._meta.get_field(field_name)
         data = package.read_file(entry)
@@ -1199,9 +1303,10 @@ def _restore_files(package, pk_map, written_files):
         written_files.append((field.storage, saved))
         setattr(instance, field.attname, saved)
         instance.save(update_fields=[field.attname])
+    return {"written": len(written_files), "skipped": skipped}
 
 
-def _verify(package, company, pk_map):
+def _verify(package, company, pk_map, *, m2m_report=None, files_report=None, written_files=(), plain_report=None):
     """التحقق بعد الاسترجاع: الأعداد لكل جدول وميزان المراجعة."""
     scoped = company_graph.scoped_models()
     expected = {label: int(meta.get("rows", 0)) for label, meta in (package.manifest.get("tables") or {}).items()}
@@ -1229,6 +1334,26 @@ def _verify(package, company, pk_map):
                 }
             )
             break
+    # بند ٤٨: مبالغ غير المرحّل أيضًا لا عددها فقط — عكس ١٠٬٠٠٠ يغيّر
+    # المدين/الدائن بلا كشف إن ثبت العدد.
+    for key in ("unposted_debit", "unposted_credit"):
+        if key in totals_expected and str(totals_expected.get(key)) != str(totals_actual.get(key)):
+            mismatches.append(
+                {
+                    "table": "مبالغ قيود غير مرحّلة",
+                    "expected": totals_expected.get(key),
+                    "actual": totals_actual.get(key),
+                }
+            )
+            break
+    # بند ٤٨: الملفات المكتوبة موجودة فعلًا في التخزين، لا في التقرير فقط.
+    for storage, name in written_files:
+        try:
+            exists = storage.exists(name)
+        except OSError:
+            exists = False
+        if not exists:
+            mismatches.append({"table": "ملفات مسترجعة", "expected": name, "actual": "غير موجود في التخزين"})
     if str(totals_expected.get("sha256")) != totals_actual["sha256"]:
         mismatches.append(
             {
@@ -1237,12 +1362,50 @@ def _verify(package, company, pk_map):
                 "actual": totals_actual,
             }
         )
+    # بندا ٤٤/٤٨: الفقد المعروف لا يمرّ «ناجحًا» صامتًا. ملف مفقود وقت
+    # التصدير أو رابط M2M غير محلول أو ملف تخطّاه الاسترجاع يظهر
+    # تحذيرًا صريحًا في التقرير (لا يُسقط الاسترجاع كله: بقية البيانات
+    # سليمة والفقد سابق للاسترجاع)، وقسم التحقق يذكر ما تُحقق منه
+    # وما لم يُتحقق منه بدل ادعاء شمول.
+    missing_entries = package.missing_file_entries() if hasattr(package, "missing_file_entries") else []
+    missing_files = [entry.get("storage_name") or entry.get("zip_path") or "" for entry in missing_entries]
+    skipped_files = list((files_report or {}).get("skipped") or [])
+    m2m_unresolved = int((m2m_report or {}).get("unresolved") or 0)
+    warnings = []
+    if missing_files:
+        warnings.append(
+            f"{len(missing_files)} ملفًا كان مفقودًا أصلًا وقت إنشاء النسخة ولم يُسترجع: " + ", ".join(missing_files[:5])
+        )
+    if skipped_files:
+        warnings.append(f"{len(skipped_files)} ملفًا لم يُربط بصف مسترجع: " + ", ".join(skipped_files[:5]))
+    if m2m_unresolved:
+        warnings.append(f"{m2m_unresolved} رابط many-to-many لم يُحلّ ولم يُسترجع.")
+    plain_cleared = int((plain_report or {}).get("cleared") or 0)
+    if plain_cleared:
+        warnings.append(f"{plain_cleared} معرّف عادي بلا FK لم يُحلّ وصُفِّر بدل أن يشير لمستند غريب.")
     report = {
         "company_id": company.pk,
         "company": company.name,
         "tables": checked,
         "rows": sum(expected.values()),
         "files": len(package.file_entries()),
+        "files_missing": missing_files,
+        "files_skipped": skipped_files,
+        "warnings": warnings,
+        "verification": {
+            "checked": [
+                "أعداد صفوف كل جدول في النسخة",
+                "ميزان المراجعة (مرحّل) ببصمته",
+                "عدد ومبالغ القيود غير المرحّلة",
+                "وجود الملفات المكتوبة في التخزين",
+                "روابط many-to-many غير المحلولة (تُبلَّغ تحذيرًا)",
+                "الملفات المفقودة وقت التصدير (تُبلَّغ تحذيرًا)",
+            ],
+            "not_checked": [
+                "أرصدة الخزينة التشغيلية والشيكات خارج ما يغطيه الميزان وأعداد الجداول",
+                "عدّادات الترقيم مقابل ما صدر بعد تاريخ النسخة",
+            ],
+        },
         "totals": totals_actual,
         "mismatches": mismatches,
     }

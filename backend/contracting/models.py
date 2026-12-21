@@ -67,6 +67,16 @@ class Project(models.Model):
     start_date = models.DateField("تاريخ البداية", null=True, blank=True)
     end_date = models.DateField("تاريخ النهاية", null=True, blank=True)
     budget = models.DecimalField("الميزانية", max_digits=15, decimal_places=2, default=Decimal("0"))
+
+    class BudgetEnforcement(models.TextChoices):
+        INHERIT = "INHERIT", "حسب ضبط الشركة"
+        WARN = "WARN", "تحذير فقط"
+        BLOCK = "BLOCK", "منع التجاوز"
+
+    # مقاولات ١٠ (دفعة ٣): منع/تحذير الميزانية لكل مشروع لا للشركة كلها.
+    budget_enforcement = models.CharField(
+        "ضبط تجاوز الميزانية", max_length=8, choices=BudgetEnforcement.choices, default=BudgetEnforcement.INHERIT
+    )
     # مركز تكلفة المشروع (بند ٨٧): مصدر الوراثة لمستندات المصروف على
     # المشروع عندما لا يختار المستخدم مركزًا. اختياري.
     cost_center = models.ForeignKey(
@@ -132,6 +142,8 @@ class Contract(NumberedDocumentMixin, models.Model):
     )
     # تاريخ التسليم الفعلي: به تُحسب أيام التأخير. فارغ = لم يُسلَّم بعد.
     actual_delivery_date = models.DateField("تاريخ التسليم الفعلي", null=True, blank=True)
+    # مقاولات ١٣ (دفعة ٣): استحقاق إفراج محجوز الضمان — قبله لا إفراج.
+    retention_due_date = models.DateField("تاريخ استحقاق إفراج المحجوز", null=True, blank=True)
     status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.DRAFT)
 
     # فرع المستند للتدقيق: بلا حقل فرع مباشر، وفرعه فرع مشروعه

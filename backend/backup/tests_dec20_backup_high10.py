@@ -137,4 +137,8 @@ class KeyLocationTests(SimpleTestCase):
                 moved = crypto.migrate_legacy_key_file()
         self.assertIsNone(moved)
         self.assertTrue(any("مفتاحا نسخ مختلفان" in line for line in logs.output), logs.output)
-        self.assertTrue(legacy.exists(), "المفتاح القديم اتمسح")
+        # بند ٤١: القديم لا يبقى داخل مجلد النسخ ولا يُمسح — يُنقل
+        # لمجلد المفاتيح باسم legacy مميّز ببصمته.
+        self.assertFalse(legacy.exists(), "المفتاح القديم لسه جوّه مجلد النسخ")
+        preserved = list((self.base / "keys").glob("backup_encryption.legacy-*.key"))
+        self.assertEqual(len(preserved), 1)

@@ -643,7 +643,13 @@ class AssetViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet)
     def schedule(self, request, pk=None):
         """جدول إهلاك الأصل (وحداته + إسقاط شهري)."""
         asset = self.get_object()
-        return Response(depreciation_schedule(asset))
+        from django.utils.dateparse import parse_date
+
+        raw_as_of = (request.query_params.get("as_of") or "").strip()
+        as_of = parse_date(raw_as_of) if raw_as_of else None
+        if raw_as_of and as_of is None:
+            return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(depreciation_schedule(asset, as_of=as_of))
 
     @action(detail=True, methods=["get"])
     def movements(self, request, pk=None):
@@ -1096,7 +1102,13 @@ class RegisterReportView(APIView):
         if company is None:
             return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
         branch = branch_read_scope(request)
-        payload = register_report(company, branch=branch)
+        from django.utils.dateparse import parse_date
+
+        raw_as_of = (request.query_params.get("as_of") or "").strip()
+        as_of = parse_date(raw_as_of) if raw_as_of else None
+        if raw_as_of and as_of is None:
+            return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
+        payload = register_report(company, branch=branch, as_of=as_of)
         exported = export_response(request, payload, "asset-register", company=company, branch=branch)
         return exported if exported is not None else Response(payload)
 
@@ -1112,7 +1124,13 @@ class RegisterReconciliationView(APIView):
         if company is None:
             return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
         branch = branch_read_scope(request)
-        payload = register_reconciliation(company, branch=branch)
+        from django.utils.dateparse import parse_date
+
+        raw_as_of = (request.query_params.get("as_of") or "").strip()
+        as_of = parse_date(raw_as_of) if raw_as_of else None
+        if raw_as_of and as_of is None:
+            return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
+        payload = register_reconciliation(company, branch=branch, as_of=as_of)
         exported = export_response(request, payload, "asset-register-reconciliation", company=company, branch=branch)
         return exported if exported is not None else Response(payload)
 

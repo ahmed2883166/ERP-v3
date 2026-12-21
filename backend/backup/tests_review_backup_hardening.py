@@ -196,9 +196,9 @@ class SecondaryFailureIsFailureTests(TestCase):
 
 
 class AgeRetentionTests(TestCase):
-    """[٣٤] التدوير بالعمر: نسخة أقدم من النافذة تُحذف ولو لم يبلغ العدد السقف."""
+    """[٣٤] العمر لا يمحو نافذة العدد: أحدث keep نسخة تبقى مهما قدمت."""
 
-    def test_old_files_are_removed_even_below_keep_count(self):
+    def test_old_files_are_kept_within_keep_count(self):
         with TemporaryDirectory() as work:
             directory = Path(work)
             old = directory / "erp-v3-scheduled-backup-20200101_000000_000000-aaaaaaaa.dump"
@@ -211,9 +211,10 @@ class AgeRetentionTests(TestCase):
 
             removed = services._prune_dir(directory, services.SCHEDULED_BACKUP_PREFIX, keep=10, keep_days=30)
 
-            self.assertEqual(removed, 1)
-            self.assertFalse(old.exists())
-            self.assertFalse(services.backup_checksum_path(old).exists())
+            # ضمن نافذة العدد (2 من 10): العمر وحده لا يحذف.
+            self.assertEqual(removed, 0)
+            self.assertTrue(old.exists())
+            self.assertTrue(services.backup_checksum_path(old).exists())
             self.assertTrue(recent.exists())
             self.assertTrue(services.backup_checksum_path(recent).exists())
 

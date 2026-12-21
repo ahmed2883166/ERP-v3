@@ -13,6 +13,7 @@ from .views import (
     BackupSettingsView,
     BackupScheduleViewSet,
     BackupStatusView,
+    PreviousDatabasesView,
     ResetCompanyBackupDownloadView,
     ResetCompanyBackupReceivedView,
     ResetConfirmView,
@@ -32,6 +33,12 @@ urlpatterns = [
     path("restore/", BackupRestoreView.as_view(), name="backup-restore"),
     path("restore/confirm/", BackupRestoreConfirmView.as_view(), name="backup-restore-confirm"),
     path("restore/cancel/", BackupRestoreCancelView.as_view(), name="backup-restore-cancel"),
+    path("previous-databases/", PreviousDatabasesView.as_view(), name="backup-previous-databases"),
+    path(
+        "previous-databases/<str:name>/",
+        PreviousDatabasesView.as_view(),
+        name="backup-previous-database-delete",
+    ),
     path(
         "reset/<int:pk>/company-backup/",
         ResetCompanyBackupDownloadView.as_view(),

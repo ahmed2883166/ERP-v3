@@ -90,6 +90,15 @@ class BackupScheduleSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
 
 class BackupRunSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     status_display = serializers.CharField(source="get_status_display", read_only=True)
+    # مدة التشغيل بالثواني (بند ٤٠): نسخة تستغرق أطول كل ليلة تُرى قبل
+    # أن تصير مشكلة، لا تُستنتج من طرح وقتين في الشاشة.
+    duration_seconds = serializers.SerializerMethodField()
+
+    def get_duration_seconds(self, obj):
+        if not obj.started_at or not obj.finished_at:
+            return None
+        return max(0, int((obj.finished_at - obj.started_at).total_seconds()))
+
     # محتوى الحزمة (قاعدة/مرفقات/مفاتيح/ترخيص) وما غاب منها: من السطر
     # الثاني في ملف بصمة النسخة بجوارها — بلا فك تشفير.
     package = serializers.SerializerMethodField()
@@ -136,6 +145,7 @@ class BackupRunSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeri
             "package",
             "started_at",
             "finished_at",
+            "duration_seconds",
         ]
         read_only_fields = fields
 

@@ -80,15 +80,17 @@
   gap: 0.15rem;
 }
 .doc-hero input.invoice-create-number {
-  width: 12ch;
+  /* عرض يكفي لنص العنصر النائب («اتركه فارغًا…») فلا يُقطع في الترويسة. */
+  width: 40ch;
+  max-width: 100%;
   padding: 0.1rem 0.4rem;
   border: 1px solid var(--doc-hero-border);
   border-radius: 8px;
   background: transparent;
   color: var(--doc-hero-text);
   font: inherit;
-  font-size: 1.35rem;
-  font-weight: 800;
+  font-size: 1rem;
+  font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
 .doc-hero input.invoice-create-number:disabled {

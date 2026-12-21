@@ -81,7 +81,7 @@ PER_MODULE_ACTIONS = {
     "cartrade": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
     "procurement": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
     "warehouses": ["view", "create", "edit", "delete", "post"],
-    "approvals": ["view", "create", "edit", "delete", "approve"],
+    "approvals": ["view", "create", "edit", "delete", "approve", "approve_high"],
 }
 DEFAULT_ACTIONS = ["view", "create", "edit", "delete"]
 

@@ -17,6 +17,11 @@ interface DiscountPolicy {
   order_max_discount_amount: string | null;
   payment_max_discount_pct: string | null;
   payment_max_discount_amount: string | null;
+  sales_manager_discount_pct: string | null;
+  sales_manager_discount_amount: string | null;
+  line_max_discount_pct: string | null;
+  approval_validity_mode: "NONE" | "HOURS" | "SAME_DAY";
+  approval_validity_hours: number | null;
   is_active: boolean;
 }
 
@@ -33,17 +38,22 @@ const FIELDS: {
   { key: "order_max_discount_amount", label: "حد مبلغ خصم أمر الشراء", kind: "amount" },
   { key: "payment_max_discount_pct", label: "حد نسبة خصم الدفعة %", kind: "pct" },
   { key: "payment_max_discount_amount", label: "حد مبلغ خصم الدفعة", kind: "amount" },
+  // الطبقة الثانية: فوق الحد ده ما يعتمدهوش إلا حامل «اعتماد فوق حد المدير».
+  { key: "sales_manager_discount_pct", label: "حد نسبة خصم البيع لاعتماد المدير %", kind: "pct" },
+  { key: "sales_manager_discount_amount", label: "حد مبلغ خصم البيع لاعتماد المدير", kind: "amount" },
+  // حد خصم السطر: بيتقاس على السطر نفسه مش على إجمالي الفاتورة.
+  { key: "line_max_discount_pct", label: "حد نسبة خصم السطر %", kind: "pct" },
 ];
 
 // (١٧ ديسمبر ٢٠٢٦) الخادم يطبّق حدود فاتورة البيع وحدها: فاتورة الشراء وأمر
 // الشراء ودفعة المورد ليس لها حقل خصم في الموديل أصلًا، فأي حد فيها كان
 // يعطي إحساسًا بحماية غير موجودة. تُعرض حدود البيع فقط، وتُعاد القيم الأخرى
 // كما هي بلا تغيير حتى لا نمسّ عقد الخادم.
-const VISIBLE_FIELDS = FIELDS.filter((f) =>
-  String(f.key).startsWith("sales_"),
+const VISIBLE_FIELDS = FIELDS.filter(
+  (f) => String(f.key).startsWith("sales_") || f.key === "line_max_discount_pct",
 );
 const HIDDEN_FIELDS = FIELDS.filter(
-  (f) => !String(f.key).startsWith("sales_"),
+  (f) => !String(f.key).startsWith("sales_") && f.key !== "line_max_discount_pct",
 );
 
 export function DiscountPolicyPage() {
@@ -54,6 +64,9 @@ export function DiscountPolicyPage() {
 
   const [form, setForm] = useState<Record<string, string>>({});
   const [isActive, setIsActive] = useState(true);
+  // صلاحية الاعتماد: بعد المدة دي الاعتماد ما يغطيش ترحيل.
+  const [validityMode, setValidityMode] = useState<"NONE" | "HOURS" | "SAME_DAY">("NONE");
+  const [validityHours, setValidityHours] = useState("");
   const [loaded, setLoaded] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
@@ -73,6 +86,10 @@ export function DiscountPolicyPage() {
       }
       setForm(next);
       setIsActive(policy.data.is_active);
+      setValidityMode(policy.data.approval_validity_mode ?? "NONE");
+      setValidityHours(
+        policy.data.approval_validity_hours == null ? "" : String(policy.data.approval_validity_hours),
+      );
       setLoaded(true);
     }
   }, [policy.data, loaded]);
@@ -96,6 +113,9 @@ export function DiscountPolicyPage() {
       const body: Record<string, unknown> = {
         company: companyId,
         is_active: isActive,
+        approval_validity_mode: validityMode,
+        approval_validity_hours:
+          validityMode === "HOURS" && validityHours !== "" ? Number(validityHours) : null,
       };
       for (const f of VISIBLE_FIELDS) {
         const raw = form[f.key];
@@ -128,6 +148,31 @@ export function DiscountPolicyPage() {
         ) : (
           <form onSubmit={submit}>
             <div className="form-grid">
+              <label className="field">
+                <span>صلاحية الاعتماد</span>
+                <select
+                  value={validityMode}
+                  onChange={(e) =>
+                    setValidityMode(e.target.value as "NONE" | "HOURS" | "SAME_DAY")
+                  }
+                >
+                  <option value="NONE">بلا انتهاء</option>
+                  <option value="SAME_DAY">حتى نهاية اليوم</option>
+                  <option value="HOURS">عدد ساعات</option>
+                </select>
+              </label>
+              {validityMode === "HOURS" && (
+                <label className="field">
+                  <span>عدد ساعات الصلاحية (1 – 168)</span>
+                  <input
+                    type="number"
+                    min="1"
+                    max="168"
+                    value={validityHours}
+                    onChange={(e) => setValidityHours(e.target.value)}
+                  />
+                </label>
+              )}
               {VISIBLE_FIELDS.map((f) => (
                 <label key={f.key} className="field">
                   <span>{f.label}</span>

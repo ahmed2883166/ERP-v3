@@ -37,6 +37,8 @@ interface ApprovalRequest {
   rejection_reason: string;
   requested_by_name: string | null;
   approved_by_name: string | null;
+  valid_until: string | null;
+  is_expired: boolean;
   created_at: string;
 }
 
@@ -276,6 +278,7 @@ export function RequestsPage() {
                   <th>النوع</th>
                   <th>المبلغ</th>
                   <th>الخصم وقت الطلب</th>
+                  <th>صلاحية الاعتماد</th>
                   <th>الحالة</th>
                   <th>طلبه</th>
                   <th />
@@ -306,6 +309,15 @@ export function RequestsPage() {
                         {r.discount_pct != null
                           ? `${r.discount_pct}% (${fmtMoney(r.discount_amount)})`
                           : "—"}
+                      </td>
+                      <td>
+                        {r.status !== "APPROVED"
+                          ? "—"
+                          : r.is_expired
+                            ? "انتهت الصلاحية"
+                            : r.valid_until
+                              ? `صالح حتى ${r.valid_until.slice(0, 16).replace("T", " ")}`
+                              : "بلا انتهاء"}
                       </td>
                       <td>
                         <StatusBadge tone={badge.tone}>{badge.label}</StatusBadge>

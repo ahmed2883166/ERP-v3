@@ -15,6 +15,7 @@
 """
 
 import zlib
+from datetime import timedelta
 from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_HALF_UP
 
 from django.db import connection, transaction
@@ -56,6 +57,11 @@ DISCOUNT_POLICY_AUDIT_FIELDS = (
     "order_max_discount_amount",
     "payment_max_discount_pct",
     "payment_max_discount_amount",
+    "sales_manager_discount_pct",
+    "sales_manager_discount_amount",
+    "line_max_discount_pct",
+    "approval_validity_mode",
+    "approval_validity_hours",
     "is_active",
 )
 
@@ -110,6 +116,56 @@ def discount_percentage(discount, gross) -> Decimal:
     if gross <= 0:
         return Decimal("0")
     return (Decimal(discount or 0) / gross * Decimal("100")).quantize(CENT, rounding=ROUND_CEILING)
+
+
+def invoice_max_line_discount_pct(document) -> Decimal:
+    """أعلى نسبة خصم على سطر واحد في المستند.
+
+    سياسة الخصم تُقاس على إجمالي المستند، فخصم كبير على سطر صغير كان يمرّ
+    تحت الحد لأن باقي السطور تكبر المقام. هذا المقياس يُقارن بحد خصم
+    السطر في السياسة مستقلاً عن إجمالي المستند.
+    """
+    best = Decimal("0")
+    for line in document.lines.all():
+        price = getattr(line, "unit_price", None)
+        if price is None:
+            continue
+        gross = (line.quantity or Decimal("0")) * (price or Decimal("0"))
+        if gross <= 0:
+            continue
+        pct = discount_percentage(line.discount_amount or Decimal("0"), gross)
+        if pct > best:
+            best = pct
+    return best
+
+
+# ------------------------------------------------- صلاحية الاعتماد (انتهاء)
+def active_discount_policy(company):
+    """سياسة الخصم المفعّلة للشركة — أو None (بلا حد)."""
+    return DiscountApprovalPolicy.objects.filter(company=company, is_active=True).first()
+
+
+def approval_validity_window(policy, at=None):
+    """نهاية صلاحية اعتماد يُمنح الآن — None = بلا انتهاء.
+
+    SAME_DAY: آخر لحظة في يوم الاعتماد. HOURS: لحظة الاعتماد + ساعات
+    السياسة.
+    """
+    at = at or timezone.now()
+    if policy is None:
+        return None
+    mode = policy.approval_validity_mode
+    if mode == DiscountApprovalPolicy.ValidityMode.SAME_DAY:
+        local = timezone.localtime(at)
+        return local.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+    if mode == DiscountApprovalPolicy.ValidityMode.HOURS and policy.approval_validity_hours:
+        return at + timedelta(hours=policy.approval_validity_hours)
+    return None
+
+
+def approval_is_live(request, at=None) -> bool:
+    """اعتماد معتمد وصلاحيته لم تنتهِ بعد."""
+    return request.status == FinancialApprovalRequest.Status.APPROVED and not request.is_expired(at)
 
 
 def invoice_discount_components(invoice):
@@ -289,6 +345,9 @@ def resolve_document(company, doc_type: str, document_id: int):
         if doc is None:
             raise ValueError("فاتورة البيع غير موجودة.")
         pct, amount = sales_invoice_discount(doc)
+        # النسبة المحفوظة على الطلب = الأشد بين نسبة المستند وأعلى نسبة
+        # سطر، وإلا اعتماد يغطي ٥٪ مستند بينما سطر واحد ٤٠٪.
+        pct = max(pct, invoice_max_line_discount_pct(doc))
         snapshot = {
             "number": doc.number,
             "customer": doc.customer.name if doc.customer else None,
@@ -312,6 +371,7 @@ def resolve_document(company, doc_type: str, document_id: int):
         if doc is None:
             raise ValueError("مرتجع البيع غير موجود.")
         pct, amount = sales_return_discount(doc)
+        pct = max(pct, invoice_max_line_discount_pct(doc))
         snapshot = {
             "number": doc.display_number,
             "customer": doc.customer.name if doc.customer else None,
@@ -487,23 +547,62 @@ def approval_branch_q(branch):
 
 
 # ------------------------------------------------------------ سياسة الخصم
-def check_discount_policy(company, doc_type: str, discount_pct: Decimal, discount_amount: Decimal):
-    """هل الخصم يتجاوز حد السياسة؟ يعيد (محظور؟، رسالة السبب أو None).
+def _over(value: Decimal, cap) -> bool:
+    return cap is not None and value > cap
 
-    بلا سياسة (أو غير مفعّلة) = بلا حد. تجاوز أيٍّ من الحدين (نسبة أو
-    مبلغ) يحظر — الرسالة تذكر الحد المتجاوَز بالأرقام.
+
+def discount_approval_level(company, doc_type: str, discount_pct: Decimal, discount_amount: Decimal, line_pct=None):
+    """درجة الاعتماد اللازمة: NONE / WITHIN / APPROVER / MANAGER.
+
+    NONE: لا سياسة مفعّلة. WITHIN: داخل الحدود فلا اعتماد. APPROVER: تجاوز
+    حد الاعتماد العادي فيكفي حامل approvals:approve. MANAGER: تجاوز حد
+    المدير الأعلى فلا يعتمده إلا حامل approvals:approve_high.
     """
-    policy = DiscountApprovalPolicy.objects.filter(company=company, is_active=True).first()
+    policy = active_discount_policy(company)
     if policy is None:
-        return False, None
-    max_pct, max_amount = policy.caps_for(doc_type)
+        return "NONE"
     pct = Decimal(discount_pct or 0)
     amount = Decimal(discount_amount or 0)
-    if max_pct is not None and pct > max_pct:
-        return True, (f"نسبة الخصم {pct}% تتجاوز الحد المسموح {max_pct}% — يلزم اعتماد مالي معتمد قبل الترحيل.")
-    if max_amount is not None and amount > max_amount:
-        return True, (f"مبلغ الخصم {amount} يتجاوز الحد المسموح {max_amount} — يلزم اعتماد مالي معتمد قبل الترحيل.")
-    return False, None
+    line = Decimal(line_pct or 0)
+    max_pct, max_amount = policy.caps_for(doc_type)
+    line_cap = policy.line_cap_pct(doc_type)
+    if not (_over(pct, max_pct) or _over(amount, max_amount) or _over(line, line_cap)):
+        return "WITHIN"
+    manager_pct, manager_amount = policy.manager_caps_for(doc_type)
+    if manager_pct is None and manager_amount is None:
+        return "APPROVER"
+    if _over(pct, manager_pct) or _over(amount, manager_amount) or _over(line, manager_pct):
+        return "MANAGER"
+    return "APPROVER"
+
+
+def check_discount_policy(company, doc_type: str, discount_pct: Decimal, discount_amount: Decimal, line_pct=None):
+    """هل الخصم يتجاوز حد السياسة؟ يعيد (محظور؟، رسالة السبب أو None).
+
+    بلا سياسة (أو غير مفعّلة) = بلا حد. تجاوز حد النسبة أو المبلغ أو حد
+    خصم السطر يحظر — الرسالة تذكر الحد المتجاوَز بالأرقام، وتقول هل يكفي
+    اعتماد عادي أم يلزم اعتماد مدير.
+    """
+    policy = active_discount_policy(company)
+    if policy is None:
+        return False, None
+    pct = Decimal(discount_pct or 0)
+    amount = Decimal(discount_amount or 0)
+    line = Decimal(line_pct or 0)
+    max_pct, max_amount = policy.caps_for(doc_type)
+    line_cap = policy.line_cap_pct(doc_type)
+    level = discount_approval_level(company, doc_type, pct, amount, line_pct)
+    if level in ("NONE", "WITHIN"):
+        return False, None
+    if _over(pct, max_pct):
+        reason = f"نسبة الخصم {pct}% تتجاوز الحد المسموح {max_pct}% — يلزم اعتماد مالي معتمد قبل الترحيل."
+    elif _over(amount, max_amount):
+        reason = f"مبلغ الخصم {amount} يتجاوز الحد المسموح {max_amount} — يلزم اعتماد مالي معتمد قبل الترحيل."
+    else:
+        reason = f"خصم السطر {line}% يتجاوز حد خصم السطر {line_cap}% — يلزم اعتماد مالي معتمد قبل الترحيل."
+    if level == "MANAGER":
+        reason += " الخصم فوق حد المدير: لا يعتمده إلا حامل صلاحية «اعتماد فوق حد المدير» (approvals:approve_high)."
+    return True, reason
 
 
 def discount_approval_exists(
@@ -514,6 +613,7 @@ def discount_approval_exists(
     discount_amount: Decimal,
     *,
     document_created_by_id=None,
+    at=None,
 ) -> bool:
     """هل يوجد طلب اعتماد معتمد يغطي هذا الخصم؟
 
@@ -526,6 +626,9 @@ def discount_approval_exists(
     for req in FinancialApprovalRequest.objects.filter(
         company=company, doc_type=doc_type, document_id=document_id, status=FinancialApprovalRequest.Status.APPROVED
     ):
+        if req.is_expired(at):
+            # اعتماد انتهت صلاحيته لا يغطي شيئًا — كأنه لم يكن.
+            continue
         if document_created_by_id is not None and req.approved_by_id == document_created_by_id:
             continue
         approved_pct = req.discount_pct or Decimal("0")
@@ -599,11 +702,19 @@ def enforce_approval_gate(
     doc_amount = max(Decimal(amount or 0), Decimal(current_total or 0))
     if any(
         req.status == FinancialApprovalRequest.Status.APPROVED
+        and not req.is_expired()
         and (req.requested_amount or Decimal("0")) >= doc_amount
         and (document_created_by_id is None or req.approved_by_id != document_created_by_id)
         for req in requests
     ):
         return
+    expired = [req for req in requests if req.status == FinancialApprovalRequest.Status.APPROVED and req.is_expired()]
+    if expired:
+        last = max(expired, key=lambda req: req.valid_until or timezone.now())
+        raise ValueError(
+            f"تنفيذ {name} مرفوض: الاعتماد المالي الموجود انتهت صلاحيته في "
+            f"{timezone.localtime(last.valid_until):%Y-%m-%d %H:%M} — أنشئ طلب اعتماد جديدًا واعتمده أولًا."
+        )
     raise ValueError(
         f"تنفيذ {name} مرفوض: لا يوجد اعتماد مالي معتمد يغطي مبلغ المستند {doc_amount} — "
         "أنشئ طلب اعتماد مالي على هذا المستند واعتمده المدير أولًا."
@@ -619,6 +730,8 @@ def approved_request_covers(company, doc_type, document_id, amount, *, document_
         document_id=document_id,
         status=FinancialApprovalRequest.Status.APPROVED,
     ):
+        if req.is_expired():
+            continue
         if (req.requested_amount or Decimal("0")) < wanted:
             continue
         if document_created_by_id is not None and req.approved_by_id == document_created_by_id:
@@ -681,6 +794,7 @@ def approved_request_covering(company, doc_type: str, document_id: int, amount):
             status=FinancialApprovalRequest.Status.APPROVED,
             requested_amount__gte=_to_cents(amount or Decimal("0")),
         )
+        .exclude(valid_until__lte=timezone.now())
         .order_by("-requested_amount", "-id")
         .first()
     )
@@ -760,7 +874,9 @@ def enforce_discount_cap(invoice, doc_type: str) -> None:
     if calc is None:
         return
     pct, amount = calc(invoice)
-    blocked, reason = check_discount_policy(invoice.company, doc_type, pct, amount)
+    # حد السطر للبيع والمرتجع فقط: بقية المستندات بلا حقل خصم سطر أصلًا.
+    line_pct = invoice_max_line_discount_pct(invoice) if doc_type in (DOC.SALES_INVOICE, DOC.SALES_RETURN) else None
+    blocked, reason = check_discount_policy(invoice.company, doc_type, pct, amount, line_pct)
     if not blocked:
         return
     if discount_approval_exists(
@@ -773,6 +889,22 @@ def enforce_discount_cap(invoice, doc_type: str) -> None:
     ):
         return
     label = getattr(invoice, "display_number", None) or getattr(invoice, "number", None) or str(invoice.pk)
+    expired = [
+        req
+        for req in FinancialApprovalRequest.objects.filter(
+            company=invoice.company,
+            doc_type=doc_type,
+            document_id=invoice.pk,
+            status=FinancialApprovalRequest.Status.APPROVED,
+        )
+        if req.is_expired()
+    ]
+    if expired:
+        last = max(expired, key=lambda req: req.valid_until or timezone.now())
+        raise ValueError(
+            f"ترحيل {label} مرفوض: اعتماد الخصم الموجود انتهت صلاحيته في "
+            f"{timezone.localtime(last.valid_until):%Y-%m-%d %H:%M} — أنشئ طلب اعتماد جديدًا واعتمده أولًا."
+        )
     raise ValueError(f"ترحيل {label} مرفوض: {reason} أنشئ طلب اعتماد مالي على هذا المستند واعتمده المدير أولًا.")
 
 
@@ -1055,6 +1187,19 @@ def approve_approval_request(req: FinancialApprovalRequest, *, user=None):
             f"خصم المستند الآن {pct}% / {amount} أكبر من الخصم المطلوب "
             f"{approved_pct}% / {approved_amount} — زاد بعد الطلب؛ أنشئ طلب اعتماد جديدًا."
         )
+    # طبقة المدير: خصم فوق الحد الأعلى لا يعتمده إلا حامل
+    # approvals:approve_high — وإلا صار كل حامل approvals:approve قادرًا
+    # على تمرير أي خصم بمجرد إنشاء طلب.
+    level = discount_approval_level(req.company, req.doc_type, pct, amount)
+    if level == "MANAGER":
+        from permissions.services import user_has_permission
+
+        if not user_has_permission(user, req.company, "approvals", "approve_high"):
+            raise PermissionDenied(
+                f"خصم {pct}% / {amount} فوق حد المدير — لا يعتمده إلا حامل صلاحية "
+                "«اعتماد فوق حد المدير» (approvals:approve_high)."
+            )
+    policy = active_discount_policy(req.company)
     req.requested_amount = current_total
     req.discount_pct = pct
     req.discount_amount = amount
@@ -1062,6 +1207,7 @@ def approve_approval_request(req: FinancialApprovalRequest, *, user=None):
     req.status = FinancialApprovalRequest.Status.APPROVED
     req.approved_by = user
     req.approved_at = timezone.now()
+    req.valid_until = approval_validity_window(policy)
     req.save(
         update_fields=[
             "status",
@@ -1071,6 +1217,7 @@ def approve_approval_request(req: FinancialApprovalRequest, *, user=None):
             "discount_pct",
             "discount_amount",
             "snapshot",
+            "valid_until",
         ]
     )
     log_action(
@@ -1080,7 +1227,11 @@ def approve_approval_request(req: FinancialApprovalRequest, *, user=None):
         resource_type="financial_approval_request",
         object_id=req.pk,
         label=req.document_number,
-        details={"doc_type": req.doc_type, "amount": str(req.requested_amount)},
+        details={
+            "doc_type": req.doc_type,
+            "amount": str(req.requested_amount),
+            "valid_until": req.valid_until.isoformat() if req.valid_until else None,
+        },
     )
     _sync_request(original, req)
     return req

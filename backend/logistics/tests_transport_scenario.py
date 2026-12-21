@@ -149,7 +149,8 @@ class TransportFullScenarioTests(LogisticsBase):
         self.assertEqual(self.gl("1100"), Decimal("2559.00"))
 
         # تسوية مالك 1: 1700 − تأمين 85 − مطالبة 100 − عهدة 200
-        # − دفعة مقدمة 200 = 1115 صافي مدفوع.
+        # − دفعة مقدمة 200 = 1115، وناقص خصم المنبع ١٪ على (1700 − 85 = 1615)
+        # = 16.15 ⇒ 1098.85 صافي مدفوع.
         resp = self.client.post(
             "/api/logistics/owner-settlements/",
             {
@@ -167,8 +168,11 @@ class TransportFullScenarioTests(LogisticsBase):
         )
         self.assertEqual(resp.status_code, 201, resp.content)
         settlement = resp.data
-        self.assertEqual(settlement["net_paid"], "1115.00")
+        self.assertEqual(settlement["net_paid"], "1098.85")
         self.assertEqual(settlement["withholding_total"], "85.00")
+        self.assertEqual(settlement["wht_base"], "1615.00")
+        self.assertEqual(settlement["wht_amount"], "16.15")
+        self.assertEqual(self.gl("2130"), Decimal("-16.15"))
         # باقي مستحق أصحاب العربيات = مالك 2 فقط: 1800.
         self.assertEqual(self.gl("2000"), Decimal("-1800.00"))
         self.assertEqual(self.gl("2320"), Decimal("-85.00"))

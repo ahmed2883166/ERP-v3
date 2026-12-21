@@ -92,7 +92,7 @@ class PrintDocumentTests(TestCase):
     def _build_documents(cls):
         from cheques.models import Cheque
         from contracting.models import Project, Subcontractor, SubcontractorCertificate, SubcontractorContract
-        from logistics.models import Waybill
+        from logistics.models import OwnerSettlement, Waybill
         from partners.models import Customer, Supplier
         from purchasing.models import (
             GoodsReceiptLine,
@@ -393,6 +393,23 @@ class PrintDocumentTests(TestCase):
             status="DRAFT",
         )
 
+        cls.owner_settlement = OwnerSettlement.objects.create(
+            company=company,
+            branch=branch,
+            number="SET-1",
+            owner=cls.supplier,
+            settlement_date=TODAY,
+            gross_entitlement=Decimal("3000"),
+            commission_total=Decimal("300"),
+            withholding_total=Decimal("135"),
+            insurance_total=Decimal("135"),
+            savings_total=Decimal("0"),
+            wht_rate=Decimal("1"),
+            wht_base=Decimal("2565"),
+            wht_amount=Decimal("25.65"),
+            net_paid=Decimal("2839.35"),
+        )
+
         cls.objects = {
             "sales_invoice": cls.invoice,
             "sales_quotation": cls.quotation,
@@ -407,6 +424,7 @@ class PrintDocumentTests(TestCase):
             "cheque": cls.cheque,
             "subcontractor_certificate": cls.certificate,
             "waybill": cls.waybill,
+            "owner_settlement": cls.owner_settlement,
         }
         cls.expected_total = {
             "sales_invoice": Decimal("1083"),
@@ -422,6 +440,7 @@ class PrintDocumentTests(TestCase):
             "cheque": Decimal("5000"),
             "subcontractor_certificate": Decimal("23750"),
             "waybill": Decimal("3420"),
+            "owner_settlement": Decimal("2839.35"),
         }
 
     def setUp(self):

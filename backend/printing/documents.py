@@ -759,6 +759,61 @@ def build_waybill(waybill, company, template: str) -> dict:
     return doc
 
 
+def build_owner_settlement(settlement, company, template: str) -> dict:
+    """تصفية صاحب العربية: أجر النقل ثم كل خصم بسطره ثم الصافي.
+
+    ترتيب السطور هو ما يقرأه صاحب العربية ويراجع عليه حسابه: أجر النقل،
+    عمولة المالك، التأمين، الادخار، خصم المنبع ١٪، ثم بقية الخصومات
+    (عهد/مطالبات/دفعات)، ثم الصافي المدفوع.
+    """
+    doc = _base(
+        company,
+        "owner_settlement",
+        f"تصفية صاحب عربية رقم {settlement.number or settlement.pk}",
+        settlement.branch,
+        company.currency,
+        template,
+    )
+    doc["meta"] = [
+        {"label": "التاريخ", "value": _date(settlement.settlement_date)},
+        {"label": "صاحب العربية", "value": _text(settlement.owner.name)},
+        {
+            "label": "الخزينة/البنك",
+            "value": _text(settlement.treasury_account.name if settlement.treasury_account_id else ""),
+        },
+        {"label": "الحالة", "value": _text(settlement.get_status_display())},
+    ]
+    doc["columns"] = ["البيان", "المبلغ"]
+    rows = [
+        _row("أجر النقل", fmt_money(settlement.gross_entitlement), strong=True),
+        _row("عمولة المالك", fmt_money(settlement.commission_total)),
+        _row("التأمين المحتجَز", fmt_money(settlement.insurance_total)),
+        _row("الادخار المحتجَز", fmt_money(settlement.savings_total)),
+        _row(
+            f"خصم المنبع {fmt_qty(settlement.wht_rate)}%",
+            fmt_money(settlement.wht_amount),
+        ),
+    ]
+    if _money(settlement.claims_total):
+        rows.append(_row("مطالبات مخصومة", fmt_money(settlement.claims_total)))
+    if _money(settlement.custody_total):
+        rows.append(_row("عهد سائق مخصومة", fmt_money(settlement.custody_total)))
+    if _money(settlement.advances_total):
+        rows.append(_row("دفعات مقدمة مخصومة", fmt_money(settlement.advances_total)))
+    if _money(settlement.owner_extras_total):
+        rows.append(_row("مصروفات على صاحب العربية", fmt_money(settlement.owner_extras_total)))
+    doc["rows"] = rows
+    doc["totals"] = _totals(
+        [
+            ("أجر النقل", settlement.gross_entitlement, False),
+            ("إجمالي الخصومات", _money(settlement.gross_entitlement) - _money(settlement.net_paid), False),
+            ("الصافي المدفوع", settlement.net_paid, True),
+        ]
+    )
+    doc["amount_in_words"] = amount_in_words(settlement.net_paid, company.currency)
+    return doc
+
+
 # ---------------------------------------------------------------------------
 # سجل الأنواع: النموذج + الصلاحية + مسار الفرع + الباني
 # ---------------------------------------------------------------------------
@@ -868,6 +923,12 @@ DOCUMENTS = {
         ("logistics", "view"),
         build_waybill,
     ),
+    "owner_settlement": DocumentSpec(
+        "تصفية صاحب عربية",
+        "logistics.OwnerSettlement",
+        ("logistics", "view"),
+        build_owner_settlement,
+    ),
 }
 
 
@@ -900,4 +961,5 @@ _SELECT_RELATED = {
     "cheque": ("branch", "customer", "supplier"),
     "subcontractor_certificate": ("contract__project__branch", "contract__subcontractor"),
     "waybill": ("branch", "shipper", "vehicle", "driver"),
+    "owner_settlement": ("branch", "owner", "treasury_account"),
 }

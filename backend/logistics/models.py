@@ -1306,11 +1306,20 @@ class OwnerSettlement(NumberedDocumentMixin, models.Model):
     gross_entitlement = models.DecimalField("إجمالي مستحق صاحب العربية", **MONEY, default=Decimal("0"))
     commission_total = models.DecimalField("إجمالي العمولة", **MONEY, default=Decimal("0"))
     withholding_total = models.DecimalField("تأمين/ادخار محتجَز", **MONEY, default=Decimal("0"))
+    # التفصيل الذي يقرأه صاحب العربية في تصفيته: الاحتجاز المدمج فوق يبقى
+    # مجموعه للتقارير القديمة، والعمودان المنفصلان هما ما يُطبع ويُعرض.
+    insurance_total = models.DecimalField("تأمين محتجَز", **MONEY, default=Decimal("0"))
+    savings_total = models.DecimalField("ادخار محتجَز", **MONEY, default=Decimal("0"))
     custody_total = models.DecimalField("عهد سائق مخصومة", **MONEY, default=Decimal("0"))
     claims_total = models.DecimalField("مطالبات مخصومة", **MONEY, default=Decimal("0"))
     advances_total = models.DecimalField("دفعات مقدمة مخصومة", **MONEY, default=Decimal("0"))
     owner_extras_total = models.DecimalField("مصروفات على صاحب العربية", **MONEY, default=Decimal("0"))
     net_paid = models.DecimalField("الصافي المدفوع الآن", **MONEY, default=Decimal("0"))
+    # خصم المنبع (خصم وإضافة) على خدمات النقل: يُخصم من مستحق صاحب
+    # العربية ويُقيَّد التزامًا على 2130 حتى يُورَّد للمصلحة.
+    wht_rate = models.DecimalField("نسبة خصم المنبع %", max_digits=5, decimal_places=2, default=Decimal("1"))
+    wht_base = models.DecimalField("وعاء خصم المنبع", **MONEY, default=Decimal("0"))
+    wht_amount = models.DecimalField("خصم المنبع", **MONEY, default=Decimal("0"))
     status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.POSTED)
     journal_entry = models.ForeignKey(
         "accounting.JournalEntry",

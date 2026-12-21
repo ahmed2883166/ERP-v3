@@ -2219,6 +2219,23 @@ class PartialDeductionConfirmationRequired(Exception):
         )
 
 
+def owner_wht_amount(*, gross, insurance, rate=None):
+    """خصم المنبع على تسوية صاحب العربية: (الوعاء، مبلغ الضريبة).
+
+    الوعاء = أجر النقل − العمولة − التأمين. أجر النقل هنا مستحق صاحب
+    العربية قبل الاحتجاز، وهو صافٍ أصلًا من العمولة التي يخصمها البرنامج
+    (عمولة واحدة لكل بوليصة، وهي نفسها ربح الشركة في وضع العمولة)، فخصم
+    العمولة مرة ثانية يخصم المبلغ مرتين. الادخار لا يُخصم من الوعاء.
+    الوعاء غير سالب: صفر أو سالب ⇒ الضريبة صفر، ولا مبلغ سالب.
+    """
+    rate = Decimal(str(rate if rate is not None else "1"))
+    if rate < 0 or rate > 100:
+        raise ValueError("نسبة خصم المنبع يجب أن تكون بين صفر و100%.")
+    base = money(max(ZERO, money(gross) - money(insurance)))
+    amount = money(base * rate / Decimal("100")) if base > 0 else ZERO
+    return base, amount
+
+
 @transaction.atomic
 def create_owner_settlement(
     *,
@@ -2235,6 +2252,7 @@ def create_owner_settlement(
     actor=None,
     allow_partial_deductions=False,
     deduction_priority=None,
+    wht_rate=None,
 ):
     """تسوية مرحّلة ذرية؛ الخصومات الزائدة تبقى أرصدة موثقة لا تختفي.
 
@@ -2331,7 +2349,13 @@ def create_owner_settlement(
             if obj.branch_id not in (None, branch.pk):
                 raise ValueError("عنصر خصم من فرع آخر — لا يُخصم في تسوية هذا الفرع.")
 
-    available = money(gross - withholding - owner_extras)
+    # خصم المنبع (خصم وإضافة) على خدمات النقل: الوعاء أجر النقل بعد
+    # العمولة والتأمين، والادخار لا يُخصم من الوعاء.
+    wht_base, wht_amount = owner_wht_amount(gross=gross, insurance=withholding_insurance, rate=wht_rate)
+    wht_rate = Decimal(str(wht_rate if wht_rate is not None else "1"))
+    # الضريبة تُحجز من المستحق قبل أي خصم آخر: هي مال مصلحة لا يجوز أن
+    # تستهلكه المطالبات أو العهد أو الدفعات.
+    available = money(gross - withholding - owner_extras - wht_amount)
     if available < 0:
         raise ValueError("الاحتجاز ومصروفات صاحب العربية أكبر من مستحقه — راجع البوالص قبل التسوية.")
     # أولوية الخصم: افتراضيًا مطالبات ← عهد ← دفعات، وقابلة للاختيار الصريح
@@ -2412,6 +2436,11 @@ def create_owner_settlement(
         advances_total=money(advances_total),
         owner_extras_total=money(owner_extras),
         net_paid=net_paid,
+        insurance_total=money(withholding_insurance),
+        savings_total=money(withholding_savings),
+        wht_rate=wht_rate,
+        wht_base=wht_base,
+        wht_amount=wht_amount,
         notes=notes or "",
         created_by=actor,
     )
@@ -2442,6 +2471,8 @@ def create_owner_settlement(
             journal_lines.append({"account": get_or_create_account(company, "2320"), "credit": withholding_insurance})
         if withholding_savings > 0:
             journal_lines.append({"account": get_or_create_account(company, "2321"), "credit": withholding_savings})
+        if wht_amount > 0:
+            journal_lines.append({"account": get_or_create_account(company, "2130"), "credit": wht_amount})
         if cost_credit > 0:
             # مصروف على صاحب العربية دفعناه نحن: خرج من الخزينة على التكلفة
             # فعلًا، فيُسترد من مستحقه ويُخفَّض به المصروف المسجل — لا إيراد

@@ -1164,6 +1164,81 @@ def _legacy_withholding_split(company, owner, as_of):
     return money(legacy), money(insurance), money(savings)
 
 
+def _legacy_savings_row(company, supplier, as_of):
+    """صف معاينة إعادة تصنيف الادخار لصاحب واحد: المبلغ والاتجاه والتفسير.
+
+    مصدر حساب واحد للمعاينة والترحيل: الترحيل يعيد استدعاءه تحت القفل قبل
+    قبول أي صف، فلا يمرّ صف قديم بمبلغ أكبر من المتبقي ولا حركة مكررة.
+    None = لا احتجاز قديم على هذا الصاحب، فلا صف ولا اقتراح.
+    """
+    legacy, insurance, savings = _legacy_withholding_split(company, supplier, as_of)
+    if legacy <= 0:
+        return None
+    basis = money(insurance + savings)
+    if basis <= 0:
+        # لا دليل على التركيب: لا نسبة تُخترع. يُعرض الصف للمستخدم
+        # بلا مبلغ مقترح ولا يُرحَّل.
+        return {
+            "owner_id": supplier.pk,
+            "owner_name": supplier.name,
+            "legacy_withheld": str(legacy),
+            "legacy_released": "0",
+            "savings_ratio": None,
+            "savings_in_legacy": "0",
+            "savings_released_from_2320": "0",
+            "proposed_amount": "0",
+            "direction": "none",
+            "note": "لا تسويات بسطور لنوع الاحتجاز — التركيب غير معروف، لا اقتراح.",
+        }
+    ratio = savings / basis
+    released = money(
+        InsuranceRelease.objects.filter(
+            company=company,
+            owner=supplier,
+            status=InsuranceRelease.Status.POSTED,
+            release_date__lte=as_of,
+            kind=InsuranceRelease.Kind.INSURANCE,
+        ).aggregate(total=Sum("amount"))["total"]
+        or ZERO
+    )
+    savings_in_legacy = money(legacy * ratio)
+    savings_released = money(released * ratio)
+    # ما رُحّل فعلًا بإعادة تصنيف سابقة لنفس الصاحب: يُخصم حتى لا
+    # تتكرر نفس الحركة كل مرة تُفتح فيها المعاينة.
+    already = money(
+        -sum(
+            (
+                _entry_amount(entry, ("2321",))
+                for entry in JournalEntry.objects.filter(
+                    company=company,
+                    source_type="legacy_savings_reclass",
+                    source_id=str(supplier.pk),
+                    status=JournalEntry.Status.POSTED,
+                )
+            ),
+            ZERO,
+        )
+    )
+    net = money(savings_in_legacy - savings_released - already)
+    return {
+        "owner_id": supplier.pk,
+        "owner_name": supplier.name,
+        "legacy_withheld": str(legacy),
+        "legacy_released": str(released),
+        "savings_ratio": str(ratio.quantize(Decimal("0.0001"))),
+        "savings_in_legacy": str(savings_in_legacy),
+        "savings_released_from_2320": str(savings_released),
+        "already_reclassified": str(already),
+        "proposed_amount": str(abs(net)),
+        # موجب: الادخار ناقص في 2321 فيُنقل إليه (مدين 2320 / دائن 2321).
+        # سالب: الادخار خرج من 2320 أكثر مما فيه فيُرَدّ إليه (عكسه).
+        "direction": "to_savings" if net > 0 else ("to_insurance" if net < 0 else "none"),
+        "balance_2320": str(insurance_balance(supplier, company, as_of=as_of)),
+        "balance_2321": str(insurance_balance(supplier, company, as_of=as_of, kind=InsuranceRelease.Kind.SAVINGS)),
+        "note": "تقدير نسبي من تركيب التسويات — يُرحَّل فقط بعد تأكيد صريح.",
+    }
+
+
 def preview_legacy_savings_reclassification(company, *, owner=None, as_of=None):
     """بند ٦٥: معاينة إعادة تصنيف ادخار ما قبل فصل 2320/2321 — بلا ترحيل.
 
@@ -1173,7 +1248,7 @@ def preview_legacy_savings_reclassification(company, *, owner=None, as_of=None):
 
     التقدير نسبي من تركيب التسويات الحديثة (اللي لها سطور): نسبة الادخار
     من إجمالي الاحتجاز. يُطبَّق على:
-    - احتجازات الوعاء القديم → نصيب ادخار مكانه 2321 مش 2320،
+    - احتجازات الوعاء القديم → نصيب ادخار مكانه 2321 مش 2320,
     - صرفات قديمة (kind=INSURANCE قبل الفصل) → نصيب ادخار خرج من 2320.
     الصافي هو المبلغ المقترح وقيده، واتجاهه بيحدده.
 
@@ -1187,79 +1262,9 @@ def preview_legacy_savings_reclassification(company, *, owner=None, as_of=None):
         owners = owners.filter(pk=owner.pk)
     rows = []
     for supplier in owners:
-        legacy, insurance, savings = _legacy_withholding_split(company, supplier, as_of)
-        if legacy <= 0:
-            continue
-        basis = money(insurance + savings)
-        if basis <= 0:
-            # لا دليل على التركيب: لا نسبة تُخترع. يُعرض الصف للمستخدم
-            # بلا مبلغ مقترح ولا يُرحَّل.
-            rows.append(
-                {
-                    "owner_id": supplier.pk,
-                    "owner_name": supplier.name,
-                    "legacy_withheld": str(legacy),
-                    "legacy_released": "0",
-                    "savings_ratio": None,
-                    "savings_in_legacy": "0",
-                    "savings_released_from_2320": "0",
-                    "proposed_amount": "0",
-                    "direction": "none",
-                    "note": "لا تسويات بسطور لنوع الاحتجاز — التركيب غير معروف، لا اقتراح.",
-                }
-            )
-            continue
-        ratio = savings / basis
-        released = money(
-            InsuranceRelease.objects.filter(
-                company=company,
-                owner=supplier,
-                status=InsuranceRelease.Status.POSTED,
-                release_date__lte=as_of,
-                kind=InsuranceRelease.Kind.INSURANCE,
-            ).aggregate(total=Sum("amount"))["total"]
-            or ZERO
-        )
-        savings_in_legacy = money(legacy * ratio)
-        savings_released = money(released * ratio)
-        # ما رُحّل فعلًا بإعادة تصنيف سابقة لنفس الصاحب: يُخصم حتى لا
-        # تتكرر نفس الحركة كل مرة تُفتح فيها المعاينة.
-        already = money(
-            -sum(
-                (
-                    _entry_amount(entry, ("2321",))
-                    for entry in JournalEntry.objects.filter(
-                        company=company,
-                        source_type="legacy_savings_reclass",
-                        source_id=str(supplier.pk),
-                        status=JournalEntry.Status.POSTED,
-                    )
-                ),
-                ZERO,
-            )
-        )
-        net = money(savings_in_legacy - savings_released - already)
-        rows.append(
-            {
-                "owner_id": supplier.pk,
-                "owner_name": supplier.name,
-                "legacy_withheld": str(legacy),
-                "legacy_released": str(released),
-                "savings_ratio": str(ratio.quantize(Decimal("0.0001"))),
-                "savings_in_legacy": str(savings_in_legacy),
-                "savings_released_from_2320": str(savings_released),
-                "already_reclassified": str(already),
-                "proposed_amount": str(abs(net)),
-                # موجب: الادخار ناقص في 2321 فيُنقل إليه (مدين 2320 / دائن 2321).
-                # سالب: الادخار خرج من 2320 أكثر مما فيه فيُرَدّ إليه (عكسه).
-                "direction": "to_savings" if net > 0 else ("to_insurance" if net < 0 else "none"),
-                "balance_2320": str(insurance_balance(supplier, company, as_of=as_of)),
-                "balance_2321": str(
-                    insurance_balance(supplier, company, as_of=as_of, kind=InsuranceRelease.Kind.SAVINGS)
-                ),
-                "note": "تقدير نسبي من تركيب التسويات — يُرحَّل فقط بعد تأكيد صريح.",
-            }
-        )
+        row = _legacy_savings_row(company, supplier, as_of)
+        if row is not None:
+            rows.append(row)
     return {
         "as_of": str(as_of),
         "basis": "proportional_from_settlements",
@@ -1284,8 +1289,13 @@ def preview_legacy_savings_reclassification(company, *, owner=None, as_of=None):
 def post_legacy_savings_reclassification(company, *, row, actor=None, entry_date=None, confirmed=False):
     """بند ٦٥: ترحيل قيد إعادة تصنيف الادخار القديم بعد تأكيد المستخدم.
 
-    row: صف من مخرج المعاينة كما هو (بمبلغه واتجاهه) — لا يُحسب المبلغ
-    مرة ثانية هنا، فما رآه المستخدم هو ما يُرحَّل.
+    row: صف من مخرج المعاينة كما هو (بمبلغه واتجاهه) — لا يُعاد اختراع
+    المبلغ، فما رآه المستخدم هو ما يُرحَّل.
+
+    لكن الصف لا يُصدَّق على عماه: بعد قفل الصاحب تُعاد المعاينة داخل نفس
+    المعاملة، ويُرفض الصف لو مبلغه أكبر من المتبقي أو اتجاهه اتغيّر. بذلك
+    لا يتضاعف الرصيد المنقول حين يصل نفس الصف القديم مرة ثانية — ضغطتان
+    على «ترحيل»، أو معاينة محفوظة عند المستخدم رحّلها غيره من قبله.
     """
     if not confirmed:
         raise ValueError("إعادة تصنيف الادخار القديم تحتاج معاينة وتأكيدًا صريحًا — اعرض المعاينة أولًا ثم أكّد.")
@@ -1294,6 +1304,21 @@ def post_legacy_savings_reclassification(company, *, row, actor=None, entry_date
     if amount <= 0 or direction not in ("to_savings", "to_insurance"):
         raise ValueError("صف المعاينة بلا مبلغ أو اتجاه — لا قيد.")
     owner = _lock_owner(int(row["owner_id"]), company)
+    # الحارس: المتبقي محسوب الآن وتحت القفل بنفس حساب المعاينة، لا بقيمة
+    # الصف. صف سبق ترحيله كاملًا متبقّيه صفر، فيُرفض بدل أن يُكرَّر.
+    fresh = _legacy_savings_row(company, owner, clock_today())
+    remaining = money(Decimal(str(fresh["proposed_amount"]))) if fresh else ZERO
+    fresh_direction = fresh["direction"] if fresh else "none"
+    if remaining <= 0 or fresh_direction != direction:
+        raise ValueError(
+            "لا يوجد متبقٍ لإعادة تصنيفه لهذا الصاحب بالاتجاه المطلوب — القيد سبق ترحيله. "
+            "افتح المعاينة من جديد قبل أي ترحيل تالٍ."
+        )
+    if amount > remaining:
+        raise ValueError(
+            f"المبلغ في صف المعاينة ({amount}) أكبر من المتبقي الآن ({remaining}) — "
+            "أعد فتح المعاينة وارحّل المبلغ المعروض."
+        )
     debit_code, credit_code = ("2320", "2321") if direction == "to_savings" else ("2321", "2320")
     entry = post_journal(
         company=company,

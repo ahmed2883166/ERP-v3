@@ -1163,82 +1163,6 @@ export default function InvoicesPage() {
             </div>
               </Card>
             </div>
-            <aside className="invoice-doc-side" aria-label="تفصيلة الحساب">
-              <h3>تفصيلة الحساب</h3>
-            <div className="invoice-summary" aria-label="ملخص إجماليات الفاتورة">
-              <div className="invoice-summary-row">
-                <span>إجمالي الكمية</span>
-                <strong>
-                  {lines
-                    .filter((l) => l.product)
-                    .reduce((sum, l) => sum + (Number.isFinite(l.quantity) ? l.quantity : 0), 0)
-                    .toLocaleString("en-US", { maximumFractionDigits: 3 })}
-                </strong>
-              </div>
-              <div className="invoice-summary-row">
-                <span>إجمالي البنود قبل الضريبة والخصم</span>
-                <strong>{fmtMoney(totalsPreview.subtotal)}</strong>
-              </div>
-              <div className="invoice-summary-row">
-                <span>الخصم</span>
-                <strong>− {fmtMoney(totalsPreview.discount)}</strong>
-              </div>
-              {totalsPreview.additions > 0 && (
-                <div className="invoice-summary-row">
-                  <span>إضافات العميل</span>
-                  <strong>+ {fmtMoney(totalsPreview.additions)}</strong>
-                </div>
-              )}
-              {totalsPreview.deductions > 0 && (
-                <div className="invoice-summary-row">
-                  <span>خصومات أخرى</span>
-                  <strong>− {fmtMoney(totalsPreview.deductions)}</strong>
-                </div>
-              )}
-              <div className="invoice-tax-breakdown">
-                <span className="invoice-summary-label">الضريبة</span>
-                {totalsPreview.taxes.length > 0 ? (
-                  totalsPreview.taxes.map((tax) => (
-                    <div key={tax.rate} className="invoice-summary-row invoice-tax-row">
-                      <span>الضريبة {tax.rate.toString()}%</span>
-                      <strong>{fmtMoney(tax.amount)}</strong>
-                    </div>
-                  ))
-                ) : (
-                  <div className="invoice-summary-row invoice-tax-row">
-                    <span>الضريبة 0%</span><strong>0.00</strong>
-                  </div>
-                )}
-                {totalsPreview.taxes.length > 1 && (
-                  <div className="invoice-summary-row invoice-tax-total">
-                    <span>إجمالي الضريبة</span>
-                    <strong>{fmtMoney(totalsPreview.taxTotal)}</strong>
-                  </div>
-                )}
-              </div>
-              {totalsPreview.exchangeRateMissing && (
-                <p className="invoice-summary-warning">
-                  لا يوجد سعر صرف مسجل في تاريخ الفاتورة؛ لا يمكن تأكيد الضريبة والإجمالي النهائي.
-                </p>
-              )}
-              <div className="invoice-summary-final">
-                <span>الإجمالي النهائي</span>
-                <strong>{totalsPreview.total == null ? "—" : fmtMoney(totalsPreview.total)}</strong>
-              </div>
-            </div>
-            <ErrorBox message={formError} />
-            <div className="form-actions">
-              <Button variant="primary" type="submit" disabled={saving}>
-                {saving ? "جارٍ الحفظ…" : "حفظ الفاتورة"}
-              </Button>
-              <Button variant="outline-secondary" type="submit" disabled={saving}>
-                حفظ مسودة
-              </Button>
-            </div>
-            <p className="muted small">
-              الحفظ يُنشئ مسودة — الترحيل من قائمة الفواتير بعد المراجعة.
-            </p>
-            </aside>
           </div>
               <Card title="بنود الفاتورة">
             <DocumentTable
@@ -1507,6 +1431,86 @@ export default function InvoicesPage() {
               </label>
             </div>
               </Card>
+            <div className="invoice-footer">
+            <div className="invoice-action-bar">
+            <ErrorBox message={formError} />
+            <div className="form-actions">
+              <Button variant="primary" type="submit" disabled={saving}>
+                {saving ? "جارٍ الحفظ…" : "حفظ الفاتورة"}
+              </Button>
+              <Button variant="outline-secondary" type="submit" disabled={saving}>
+                حفظ مسودة
+              </Button>
+            </div>
+            <p className="muted small">
+              الحفظ يُنشئ مسودة — الترحيل من قائمة الفواتير بعد المراجعة.
+            </p>
+            </div>
+            <aside className="invoice-totals" aria-label="تفصيلة الحساب">
+              <h3>تفصيلة الحساب</h3>
+            <div className="invoice-summary" aria-label="ملخص إجماليات الفاتورة">
+              <div className="invoice-summary-row">
+                <span>إجمالي الكمية</span>
+                <strong>
+                  {lines
+                    .filter((l) => l.product)
+                    .reduce((sum, l) => sum + (Number.isFinite(l.quantity) ? l.quantity : 0), 0)
+                    .toLocaleString("en-US", { maximumFractionDigits: 3 })}
+                </strong>
+              </div>
+              <div className="invoice-summary-row">
+                <span>إجمالي البنود قبل الضريبة والخصم</span>
+                <strong>{fmtMoney(totalsPreview.subtotal)}</strong>
+              </div>
+              <div className="invoice-summary-row">
+                <span>الخصم</span>
+                <strong>− {fmtMoney(totalsPreview.discount)}</strong>
+              </div>
+              {totalsPreview.additions > 0 && (
+                <div className="invoice-summary-row">
+                  <span>إضافات العميل</span>
+                  <strong>+ {fmtMoney(totalsPreview.additions)}</strong>
+                </div>
+              )}
+              {totalsPreview.deductions > 0 && (
+                <div className="invoice-summary-row">
+                  <span>خصومات أخرى</span>
+                  <strong>− {fmtMoney(totalsPreview.deductions)}</strong>
+                </div>
+              )}
+              <div className="invoice-tax-breakdown">
+                <span className="invoice-summary-label">الضريبة</span>
+                {totalsPreview.taxes.length > 0 ? (
+                  totalsPreview.taxes.map((tax) => (
+                    <div key={tax.rate} className="invoice-summary-row invoice-tax-row">
+                      <span>الضريبة {tax.rate.toString()}%</span>
+                      <strong>{fmtMoney(tax.amount)}</strong>
+                    </div>
+                  ))
+                ) : (
+                  <div className="invoice-summary-row invoice-tax-row">
+                    <span>الضريبة 0%</span><strong>0.00</strong>
+                  </div>
+                )}
+                {totalsPreview.taxes.length > 1 && (
+                  <div className="invoice-summary-row invoice-tax-total">
+                    <span>إجمالي الضريبة</span>
+                    <strong>{fmtMoney(totalsPreview.taxTotal)}</strong>
+                  </div>
+                )}
+              </div>
+              {totalsPreview.exchangeRateMissing && (
+                <p className="invoice-summary-warning">
+                  لا يوجد سعر صرف مسجل في تاريخ الفاتورة؛ لا يمكن تأكيد الضريبة والإجمالي النهائي.
+                </p>
+              )}
+              <div className="invoice-summary-final">
+                <span>الإجمالي النهائي</span>
+                <strong>{totalsPreview.total == null ? "—" : fmtMoney(totalsPreview.total)}</strong>
+              </div>
+            </div>
+            </aside>
+            </div>
         </form>
       )}
 
@@ -1973,7 +1977,7 @@ export default function InvoicesPage() {
                   إلغاء
                 </Button>
               </div>
-            </form>
+        </form>
           </div>
         </div>
       )}

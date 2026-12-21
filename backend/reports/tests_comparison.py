@@ -224,7 +224,9 @@ class ComparisonTests(TestCase):
         result = financial_ratios(self.company, self.jan_from, self.jan_to, self.prior_year)
         ratios = {r["key"]: r for r in result["ratios"]}
         averaging = result["averaging"]
-        self.assertEqual(len(result["ratios"]), 13)
+        # النسب صارت ١٦: أُضيفت معدلات الدوران الثلاثة (المخزون، الذمم
+        # المدينة، الذمم الدائنة) بعد كتابة التست على ١٣.
+        self.assertEqual(len(result["ratios"]), 16)
         # آخر الفترة كما كانت: أصول متداولة 25000، حقوق ملكية 16000.
         self.assertEqual(result["components"]["current_assets"], "25000.00")
         self.assertEqual(result["components"]["total_equity"], "16000.00")
@@ -368,7 +370,8 @@ class ComparisonTests(TestCase):
         }
         resp = self.client.get("/api/reports/ratios/", base)
         self.assertEqual(resp.status_code, 200, resp.content)
-        self.assertEqual(len(resp.data["ratios"]), 13)
+        # ١٦ نسبة بعد إضافة معدلات الدوران الثلاثة (انظر التست أعلاه).
+        self.assertEqual(len(resp.data["ratios"]), 16)
         # القيود بلا فرع (على مستوى الشركة) — تُطلب المقارنة صراحة
         # بكل الفروع، فبلا ترويسة يكون النطاق فرع المستخدم.
         resp = self.client.get(

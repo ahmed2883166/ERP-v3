@@ -1934,11 +1934,13 @@ def technician_labor_allocation(cycle, *, branch=None) -> dict:
       من مدخلاته: لو تغيّرت الدورة بعد توزيع محفوظ تغيّرت البصمة فيُعرف أن
       الرقم قديم، ولا يُخلط رقمان.
     """
-    from hr.models import AttendanceRecord, PayrollResult
+    from hr.models import AttendanceRecord, PayrollCycle, PayrollResult
 
     if cycle is None:
         raise ValueError("دورة الرواتب مطلوبة لتوزيع تكلفة العمالة.")
-    if cycle.status not in ("POSTED", "PAID"):
+    # القيم في النموذج صغيرة ("posted"/"paid")، والمقارنة كانت بنصوص كبيرة
+    # فلا تمرّ أي دورة أبدًا — الحارس كان يمنع التقرير كله لا المسودة وحدها.
+    if cycle.status not in (PayrollCycle.Status.POSTED, PayrollCycle.Status.PAID):
         raise ValueError("توزيع عمالة الفنيين من دورة مرتبات مرحّلة فقط — الدورة غير المرحّلة أرقامها قد تتغير.")
     period_start, period_end = cycle.period_start, cycle.period_end
     if period_start is None or period_end is None:

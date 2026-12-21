@@ -48,6 +48,13 @@ class TechnicianLaborAllocationTests(TestCase):
             start_date=JAN[0],
         )
 
+    def _post_cycle(self):
+        """حارس التوزيع: من دورة **مرحّلة** فقط، ونتائج المرتبات لا تُنشأ
+        بعد الترحيل. التست كان يبني مسودة ويوزّع منها؛ صار يبني النتائج في
+        المسودة ثم يُرحّل الدورة قبل التوزيع."""
+        PayrollCycle.objects.filter(pk=self.cycle.pk).update(status=PayrollCycle.Status.POSTED)
+        self.cycle.refresh_from_db()
+
     def _payroll_result(self, employee, cost="1000"):
         return PayrollResult.objects.create(
             cycle=self.cycle,
@@ -88,6 +95,7 @@ class TechnicianLaborAllocationTests(TestCase):
         first = self._order("30", title="أمر أ")
         second = self._order("20", title="أمر ب")
 
+        self._post_cycle()
         result = technician_labor_allocation(self.cycle)
 
         self.assertEqual(result["basis"]["total_cost"], "1000.00")
@@ -109,6 +117,7 @@ class TechnicianLaborAllocationTests(TestCase):
         with_hours = self._order("40", title="بساعات")
         without = self._order("0", title="بلا ساعات")
 
+        self._post_cycle()
         result = technician_labor_allocation(self.cycle)
 
         by_order = {row["order_id"]: row for row in result["orders"]}
@@ -122,6 +131,7 @@ class TechnicianLaborAllocationTests(TestCase):
         self._payroll_result(self.technician)
         self._order("10")
 
+        self._post_cycle()
         result = technician_labor_allocation(self.cycle)
 
         technician = result["technicians"][0]
@@ -136,6 +146,7 @@ class TechnicianLaborAllocationTests(TestCase):
         self._attendance(self.technician, "10")
         self._order("20")
 
+        self._post_cycle()
         result = technician_labor_allocation(self.cycle)
 
         self.assertEqual(result["totals"]["allocated"], "2000.00")
@@ -146,6 +157,7 @@ class TechnicianLaborAllocationTests(TestCase):
         result = self._payroll_result(self.technician)
         self._attendance(self.technician, "100")
         self._order("30")
+        self._post_cycle()
         before = technician_labor_allocation(self.cycle)["fingerprint"]
 
         result.company_cost = Decimal("2000")
@@ -198,6 +210,7 @@ class TechnicianLaborAllocationTests(TestCase):
         self._payroll_result(self.technician)
         self._attendance(self.technician, "100")
 
+        self._post_cycle()
         result = technician_labor_allocation(self.cycle)
 
         technician = result["technicians"][0]
@@ -210,6 +223,7 @@ class TechnicianLaborAllocationTests(TestCase):
         self._attendance(self.technician, "100")
         self._order("10")
 
+        self._post_cycle()
         result = technician_labor_allocation(self.cycle)
 
         self.assertNotIn("على مستوى الشركة", result["note_ar"])
@@ -225,6 +239,8 @@ class TechnicianLaborEndpointTests(ServicesBase):
             period_start=JAN[0],
             period_end=JAN[1],
             payment_date=datetime.date(2027, 2, 5),
+            # نفس الحارس: التقرير من دورة مرحّلة.
+            status=PayrollCycle.Status.POSTED,
         )
 
     def test_endpoint_returns_allocation_payload(self):

@@ -11,6 +11,7 @@ from decimal import Decimal
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.contrib.postgres.constraints import ExclusionConstraint
 from django.contrib.postgres.fields import DateRangeField
@@ -1705,12 +1706,22 @@ class LeavePolicy(models.Model):
     # المصري: ٧٥٪ لأول ٩٠ يومًا، و٨٥٪ للـ٩٠ التالية، وبعدها بلا أجر.
     # إعداد على مستوى الشركة (قابل للتغيير)؛ صفر في الأيام = بلا سقف للشريحة.
     sick_paid_days_first = models.PositiveSmallIntegerField("أيام المرضية بأجر الشريحة الأولى", default=90)
+    # إجازات-7: النسبة بلا سقف كانت تقبل 150٪ فيصير استقطاع المرضية
+    # سالبًا ويزيد الصافي فوق الأجر. النسبة أجرٌ من الأجر: 0–100 حصرًا.
     sick_first_rate = models.DecimalField(
-        "نسبة أجر الشريحة الأولى (٪)", max_digits=5, decimal_places=2, default=Decimal("75")
+        "نسبة أجر الشريحة الأولى (٪)",
+        max_digits=5,
+        decimal_places=2,
+        default=Decimal("75"),
+        validators=[MinValueValidator(Decimal("0")), MaxValueValidator(Decimal("100"))],
     )
     sick_paid_days_second = models.PositiveSmallIntegerField("أيام المرضية بأجر الشريحة الثانية", default=90)
     sick_second_rate = models.DecimalField(
-        "نسبة أجر الشريحة الثانية (٪)", max_digits=5, decimal_places=2, default=Decimal("85")
+        "نسبة أجر الشريحة الثانية (٪)",
+        max_digits=5,
+        decimal_places=2,
+        default=Decimal("85"),
+        validators=[MinValueValidator(Decimal("0")), MaxValueValidator(Decimal("100"))],
     )
 
     class Meta:
@@ -1719,7 +1730,25 @@ class LeavePolicy(models.Model):
         ordering = ("-effective_from",)
         constraints = [
             models.UniqueConstraint(fields=("company", "effective_from"), name="uq_leave_policy_version"),
+            models.CheckConstraint(
+                condition=Q(sick_first_rate__gte=0, sick_first_rate__lte=100),
+                name="ck_leave_policy_sick_first_rate_range",
+            ),
+            models.CheckConstraint(
+                condition=Q(sick_second_rate__gte=0, sick_second_rate__lte=100),
+                name="ck_leave_policy_sick_second_rate_range",
+            ),
         ]
+
+    def clean(self):
+        super().clean()
+        errors = {}
+        for field in ("sick_first_rate", "sick_second_rate"):
+            value = getattr(self, field)
+            if value is not None and not (Decimal("0") <= Decimal(str(value)) <= Decimal("100")):
+                errors[field] = "نسبة أجر الإجازة المرضية يجب أن تكون بين 0 و100٪."
+        if errors:
+            raise ValidationError(errors)
 
     def __str__(self):
         return f"سياسة إجازات {self.company.name}"

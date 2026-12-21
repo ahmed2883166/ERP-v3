@@ -1401,6 +1401,11 @@ class LeavePolicySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
             value = attrs.get(field, getattr(self.instance, field, None))
             if value is not None and value < 0:
                 raise serializers.ValidationError({field: "أيام الإجازة في السياسة لا يمكن أن تكون سالبة."})
+        # إجازات-7: نسبة مرضية فوق 100٪ استقطاعها سالب يزيد الصافي.
+        for field in ("sick_first_rate", "sick_second_rate"):
+            value = attrs.get(field, getattr(self.instance, field, None))
+            if value is not None and value > 100:
+                raise serializers.ValidationError({field: "نسبة أجر الإجازة المرضية لا تتجاوز 100٪ من الأجر."})
         # M-053: استحقاق التصاعد لا يقل عن الاستحقاق الأساسي — سياسة تُخفّض
         # الاستحقاق بعد عشر سنوات خدمة ليست تصاعدًا بل خطأ إدخال.
         # HR-13: سقف الترحيل لا يكون سالبًا، وسنة البداية داخل نطاق معقول.

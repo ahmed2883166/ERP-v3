@@ -134,7 +134,14 @@ def assert_project_budget_allows(company, project, amount, *, actor=None, label=
     projected = _money(committed + amount)
     if projected <= budget:
         return None
-    blocked = bool(getattr(company, "block_over_budget_expense", False))
+    # مقاولات ١٠: ضبط المشروع يتقدم على ضبط الشركة (منع/تحذير/وراثة).
+    enforcement = getattr(project, "budget_enforcement", "INHERIT")
+    if enforcement == "BLOCK":
+        blocked = True
+    elif enforcement == "WARN":
+        blocked = False
+    else:
+        blocked = bool(getattr(company, "block_over_budget_expense", False))
     can_override = False
     if actor is not None and getattr(actor, "pk", None) is not None:
         from permissions.services import user_has_permission
@@ -1418,7 +1425,7 @@ def apply_billing_adjustments(billing, adjustments=None):
     # (abc) أو سالب يُرفض برسالة واضحة ولا يترك المستخلص بلا بنود.
     prepared = []
     for item, override in chosen:
-        assert_billing_adjustment_account(item.account)
+        assert_billing_adjustment_account(item.account, kind=item.kind)
         if override is not None:
             if isinstance(override, bool):
                 raise ValueError("مبلغ البند غير صالح — أدخل رقمًا.")
@@ -1542,9 +1549,16 @@ def _recover_contract_advances(billing: ProgressBilling, *, executed, gross, net
     if billing.contract_id is None:
         return [], Decimal("0.00")
     contract = billing.contract
+    # NC-1 (دفعة ٣): الاسترداد مقصور على دفعات قُبضت في تاريخ
+    # المستخلص أو قبله — مقدمة ديسمبر لا تُسترد في مستخلص يناير
+    # فيصير 2140 مدينًا قبل وجود الالتزام.
     advances = list(
         ContractAdvance.objects.select_for_update()
-        .filter(contract=contract, status=ContractAdvance.Status.POSTED)
+        .filter(
+            contract=contract,
+            status=ContractAdvance.Status.POSTED,
+            advance_date__lte=billing.billing_date,
+        )
         .order_by("advance_date", "pk")
     )
     if not advances:
@@ -1766,7 +1780,7 @@ def approve_billing(billing_id, *, company, actor=None, branch_scope=None) -> Pr
             raise ValueError("حساب بند غير نشط — فعّله أو غيّر حساب البند.")
         if adj.item.customer_id != billing.project.client_id:
             raise ValueError("بنود المستخلص تخص عميلًا سابقًا للمشروع — أعد تطبيق بنود العميل الحالي.")
-        assert_billing_adjustment_account(adj.account)
+        assert_billing_adjustment_account(adj.account, kind=adj.kind)
     adj_total = _money(sum((a.signed_amount for a in adjustments), Decimal("0")))
     # ضريبة الإيراد على إجمالي المنفَّذ + ضريبة بنود الإضافة/الخصم
     # بإشارتها — الكل على 2100 ويدخل إقرار المخرجات.
@@ -2088,6 +2102,10 @@ def release_retention(
     if amount <= 0:
         raise ValueError("المبلغ يجب أن يكون أكبر من صفر.")
     release_date = assert_not_future(release_date, label="تاريخ الإفراج عن المحجوز")
+    # مقاولات ١٣: لا إفراج قبل استحقاق المحجوز في العقد إن حُدد.
+    due = getattr(billing.contract, "retention_due_date", None) if billing.contract_id else None
+    if due is not None and (release_date or clock_today()) < due:
+        raise ValueError(f"محجوز الضمان لا يستحق الإفراج قبل {due} — الإفراج المبكر يلغي ضمان التسليم.")
     remaining = retention_remaining(billing)
     if amount > remaining:
         raise ValueError(f"المبلغ ({amount}) يتجاوز المحجوز المتبقي ({remaining}).")
@@ -3247,10 +3265,37 @@ def reverse_project_resource_cost(cost_id, *, company, actor=None, branch_scope=
 # ---------------------------------------------------------------------------
 
 
-def assert_billing_adjustment_account(account):
-    """Keep the customer advance subledger in sync with its control account."""
+def assert_billing_adjustment_account(account, *, kind=None):
+    """حساب بند إضافة/خصم مستخلص داخل طبيعته (مقاولات ١٤، دفعة ٣).
+
+    كان الحارس يمنع شجرة 2140 فقط، فإضافة على نقدية/حقوق ملكية
+    تخلق أصلًا وهميًا وتُرحَّل. الآن كقائمة الطبي البيضاء: الإضافة
+    إيراد (4xxx) فقط، والخصم إيراد/مصروف أو ذمة خصم منبع (1140)
+    لأن خصم المنبع أصل مشروع لا تخفيض إيراد. 2140 ممنوع دائمًا
+    حتى لا ينفصل دفتر المقدمات الفرعي عن حسابه الرقابي.
+    """
     if account_in_tree(account, "2140"):
         raise ValueError("لا يُستخدم حساب دفعات العملاء المقدمة (2140) أو فروعه في بنود تعديل المستخلص.")
+    if kind is None:
+        return
+    from accounting.models import ChartOfAccount
+
+    if kind == ContractingInvoiceAdjustmentItem.Kind.ADDITION:
+        if account.kind != ChartOfAccount.Kind.REVENUE:
+            raise ValueError(
+                f"حساب بند الإضافة ({account.code} — {account.name_ar}) من نوع "
+                f"«{account.get_kind_display()}» — بند الإضافة يُقيَّد على حساب إيرادات (4xxx) فقط؛ "
+                "النقدية وحقوق الملكية تخلق أصلًا وهميًا خارج قائمة الدخل."
+            )
+    elif kind == ContractingInvoiceAdjustmentItem.Kind.DEDUCTION:
+        if account.kind not in (ChartOfAccount.Kind.REVENUE, ChartOfAccount.Kind.EXPENSE) and not account_in_tree(
+            account, "1140"
+        ):
+            raise ValueError(
+                f"حساب بند الخصم ({account.code} — {account.name_ar}) من نوع "
+                f"«{account.get_kind_display()}» — بند الخصم يُقيَّد على إيراد (4xxx) أو مصروف (6xxx) "
+                "أو ذمة خصم المنبع (1140) فقط."
+            )
 
 
 def billing_adjustments_totals(billings):

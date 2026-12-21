@@ -579,6 +579,8 @@ class InsuranceOpeningReceivableSerializer(CompanyScopedRelatedFieldsMixin, seri
             "insurance_company",
             "policy_number",
             "amount",
+            "collected_amount",
+            "remaining_amount",
             "as_of_date",
             "status",
             "status_display",
@@ -586,7 +588,14 @@ class InsuranceOpeningReceivableSerializer(CompanyScopedRelatedFieldsMixin, seri
             "notes",
             "created_at",
         ]
-        read_only_fields = ["company", "status", "journal_entry", "created_at"]
+        read_only_fields = [
+            "company",
+            "status",
+            "collected_amount",
+            "remaining_amount",
+            "journal_entry",
+            "created_at",
+        ]
 
     def validate(self, attrs):
         patient = attrs.get("patient", getattr(self.instance, "patient", None))

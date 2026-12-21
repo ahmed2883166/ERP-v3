@@ -162,6 +162,7 @@ class ProjectSerializer(CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMix
             "start_date",
             "end_date",
             "budget",
+            "budget_enforcement",
             "status",
         ]
         read_only_fields = ["company"]
@@ -246,6 +247,7 @@ class ContractSerializer(
             "late_penalty_rate",
             "late_penalty_cap_pct",
             "actual_delivery_date",
+            "retention_due_date",
             "start_date",
             "end_date",
             "status",
@@ -354,6 +356,33 @@ class BOQItemSerializer(NonNegativeLineMixin, CompanyScopedRelatedFieldsMixin, s
                 raise serializers.ValidationError(
                     "بند المقايسة مستخدم في مستخلص مرحّل أو عقد مقاول باطن ساري — لا يمكن تعديل سعره أو مشروعه."
                 )
+        # مقاولات ١٠ (دفعة ٣): مجموع المقايسة لا يتجاوز قيمة عقود
+        # المشروع غير الملغاة إن وُجدت — مقايسة 2,000,000 على عقد
+        # 1,000,000 كانت تُحفظ صامتة. بلا عقد بعد لا سقف (مقايسة أولى).
+        project = attrs.get("project", getattr(item, "project", None))
+        if project is not None:
+            from decimal import Decimal as _D
+
+            from django.db.models import Sum as _Sum
+
+            from .models import BOQItem as _BOQ
+            from .models import Contract as _Contract
+
+            contract_total = _Contract.objects.filter(project=project).exclude(
+                status=_Contract.Status.CANCELLED
+            ).aggregate(total=_Sum("amount"))["total"] or _D("0")
+            if contract_total > 0:
+                quantity = attrs.get("quantity", getattr(item, "quantity", _D("0")))
+                unit_price = attrs.get("unit_price", getattr(item, "unit_price", _D("0")))
+                others = _BOQ.objects.filter(project=project)
+                if item is not None:
+                    others = others.exclude(pk=item.pk)
+                others_total = sum((row.quantity * row.unit_price for row in others), _D("0"))
+                if others_total + quantity * unit_price > contract_total:
+                    raise serializers.ValidationError(
+                        f"مجموع المقايسة ({others_total + quantity * unit_price}) يتجاوز قيمة عقود المشروع "
+                        f"({contract_total}) — راجع كمية/سعر البند أو قيمة العقد."
+                    )
         return attrs
 
     class Meta:
@@ -703,6 +732,7 @@ class ProgressBillingSerializer(
     collected = serializers.SerializerMethodField()
     outstanding = serializers.SerializerMethodField()
     retention_remaining = serializers.SerializerMethodField()
+    collection_state = serializers.SerializerMethodField()
 
     class Meta:
         model = ProgressBilling
@@ -734,6 +764,7 @@ class ProgressBillingSerializer(
             "collected",
             "outstanding",
             "retention_remaining",
+            "collection_state",
         ]
         read_only_fields = [
             "company",
@@ -773,6 +804,16 @@ class ProgressBillingSerializer(
         from .services import retention_remaining
 
         return str(retention_remaining(obj))
+
+    def get_collection_state(self, obj):
+        # مقاولات ١٣: «مدفوع» ومحجوزه قائم حالة مضللة — تُعرض صراحة.
+        from .services import billing_outstanding, retention_remaining
+
+        if obj.status == obj.Status.PAID and retention_remaining(obj) > 0:
+            return "محصّل عدا المحجوز"
+        if obj.status in (obj.Status.APPROVED, obj.Status.PAID) and billing_outstanding(obj) <= 0:
+            return "محصّل بالكامل"
+        return obj.get_status_display()
 
     def validate_adjustments(self, value):
         for entry in value or []:
@@ -1240,7 +1281,7 @@ class ContractingInvoiceAdjustmentItemSerializer(CompanyScopedRelatedFieldsMixin
             from .services import assert_billing_adjustment_account
 
             try:
-                assert_billing_adjustment_account(account)
+                assert_billing_adjustment_account(account, kind=attrs.get("kind", getattr(self.instance, "kind", None)))
             except ValueError as exc:
                 raise serializers.ValidationError({"account": str(exc)}) from exc
         value = attrs.get("value", getattr(self.instance, "value", 0))

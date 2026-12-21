@@ -584,7 +584,18 @@ def reverse_waybill_delivery(waybill_id, *, company, actor=None, reason, entry_d
         raise ValueError(
             f"على البوليصة مطالبة #{claim.pk} بمبلغ {money(claim.amount)} — اعكس المطالبة أولًا ثم اعكس التسليم."
         )
-    custody = waybill.driver_custodies.filter(amount_recovered__gt=0).order_by("pk").first()
+    # T-04 (دفعة ٣): الحارس على خصم قائم فعلًا (سطر خصم تسوية غير
+    # معكوس) لا على أي amount_recovered>0 — خصم رُدّ بعكس تسويته أو
+    # بمسار آخر لا يحبس عكس التسليم للأبد بلا خصم قائم.
+    custody = (
+        waybill.driver_custodies.filter(
+            deductions__reversed_at__isnull=True,
+            deductions__amount__gt=0,
+        )
+        .distinct()
+        .order_by("pk")
+        .first()
+    )
     if custody is not None:
         raise ValueError(f"عهدة سائق #{custody.pk} خُصم منها {money(custody.amount_recovered)} — اعكس الخصم أولًا.")
 
@@ -2942,6 +2953,7 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
     المسلمة غير المفوترة (ومنها فاتورة معكوسة لم تُحرَّر بعد) تظهر في
     أعمدة منفصلة، لا إيرادًا وربحًا وهميين.
     """
+    _assert_report_period(date_from, date_to)
     waybills_qs = Waybill.objects.filter(company=company).select_related(
         "shipper",
         "owner",
@@ -3391,6 +3403,11 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
                 # تقرير لفترة ماضية يعرض رصيد التأمين بتاريخ نهايتها لا رصيد
                 # اليوم (T-06).
                 "insurance_balance": str(insurance_balance(owner, company, as_of=date_to)),
+                # NT-2 (دفعة ٣): رصيد الادخار (2321) بجانب التأمين
+                # (2320) — كان مخفيًا فيُصرف من حساب لا يراه المحاسب.
+                "savings_balance": str(
+                    insurance_balance(owner, company, as_of=date_to, kind=InsuranceRelease.Kind.SAVINGS)
+                ),
                 "open_claims": str(money(claims_open)),
                 "claims_remaining": str(money(claims_open)),
                 "custody_remaining": str(money(custody_remaining)),
@@ -3544,6 +3561,7 @@ def shipper_collections_report(company, *, branch=None, date_from=None, date_to=
       لأن الحساب بلا بُعد شريك؛ وكل سطر بلا مستند يظهر في «غير مُخصَّص»
       بالرقم ولا يُوزَّع. لا يُعاد حساب أي مبلغ من المستندات.
     """
+    _assert_report_period(date_from, date_to)
     from accounting.models import ChartOfAccount, JournalEntry, JournalLine
     from reports.services import ar_aging, general_ledger, trial_balance
     from retail.models import CustomerReceipt, SalesInvoice
@@ -4374,6 +4392,13 @@ def _waybill_has_delivery_effect(waybill) -> bool:
     return False
 
 
+def _assert_report_period(date_from, date_to):
+    if date_from and date_to and date_from > date_to:
+        from django.core.exceptions import ValidationError
+
+        raise ValidationError(f"الفترة معكوسة: تاريخ البداية {date_from} بعد تاريخ النهاية {date_to}.")
+
+
 def waybill_profit_report(company, *, branch=None, date_from=None, date_to=None):
     """تقرير ربح البوليصة: رقم الدفتر هو المعتمد، وربح المستند للمقارنة.
 
@@ -4387,6 +4412,7 @@ def waybill_profit_report(company, *, branch=None, date_from=None, date_to=None)
     كل بوليصة؛ وربح البوليصة من المستند يظهر في عمود مستقل معنون
     «للمقارنة» مع الفرق بينهما، ولا يُجمع في إجمالي الربح المعتمد.
     """
+    _assert_report_period(date_from, date_to)
     waybills_qs = Waybill.objects.filter(company=company).select_related(
         "shipper",
         "owner",
@@ -4441,7 +4467,10 @@ def waybill_profit_report(company, *, branch=None, date_from=None, date_to=None)
                     for ret in invoice.returns.all()
                     if ret.status == SalesReturn.Status.POSTED
                     and journal_entry_is_effective(ret.journal_entry)
-                    and (as_of is None or ret.return_date <= as_of)
+                    # مرتجع بعد نهاية الفترة لا يخصم من تقريرها (مرتجع
+                    # 2026 كان يخفض تقرير بوليصة 2024 بأثر رجعي)؛
+                    # ومرتجع بلا تاريخ لا يكسر المقارنة.
+                    and (as_of is None or ret.return_date is None or ret.return_date <= as_of)
                 ),
                 ZERO,
             )
@@ -4549,6 +4578,7 @@ def trip_profitability_report(company, *, branch=None, date_from=None, date_to=N
       داخلها تظهر بصف: إيرادها صفر (إيراده في فترته) وتكلفة مصروفها في
       هذه الفترة، فلا يختفي مصروف من التقرير ولا يختلف مجموع عن مجموع.
     """
+    _assert_report_period(date_from, date_to)
     trips_qs = Trip.objects.filter(company=company).select_related("vehicle", "driver", "customer", "branch")
     if branch is not None:
         trips_qs = trips_qs.filter(branch=branch)
@@ -4821,6 +4851,7 @@ def owners_aging_report(company, *, branch=None, date_from=None, date_to=None) -
     قائمة الأصحاب = ملفات أصحاب العربيات ∪ مالكو العربيات ∪ من له مستند في
     2120 أو رصيد في التقارير: صاحب بلا حركة يظهر بصف أصفار لا يختفي.
     """
+    _assert_report_period(date_from, date_to)
     from partners.models import Supplier
 
     as_of = date_to or clock_today()
@@ -4847,7 +4878,10 @@ def owners_aging_report(company, *, branch=None, date_from=None, date_to=None) -
             }
 
     owner_ids = set(aging_by_owner) | set(balances) | set(last_movement)
-    owner_ids.update(OwnerProfile.objects.filter(company=company).values_list("owner_id", flat=True))
+    if branch is None:
+        owner_ids.update(OwnerProfile.objects.filter(company=company).values_list("owner_id", flat=True))
+    # بفرع محدد: أصحاب فرع آخر كانوا يظهرون صفوف أصفار لأن قائمة
+    # الأصحاب كل الشركة. من له رصيد/عربية في الفرع دخل أعلاه أصلًا.
     vehicles = Vehicle.objects.filter(company=company).exclude(owner__isnull=True)
     if branch is not None:
         vehicles = vehicles.filter(branch=branch)

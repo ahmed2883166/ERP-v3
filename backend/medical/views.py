@@ -67,6 +67,7 @@ from .services import (
     reverse_visit_invoice,
     reverse_visit_payment,
     settle_insurance_claim,
+    collect_insurance_opening_receivable,
     create_insurance_opening_receivable,
     reverse_insurance_opening_receivable,
     submit_insurance_claim,
@@ -699,11 +700,32 @@ class InsuranceOpeningReceivableViewSet(BranchScopedMixin, CompanyScopedMixin, v
         "partial_update": ("medical", "edit"),
         "destroy": ("medical", "delete"),
         "reverse": ("medical", "reverse"),
+        "collect": ("medical", "post"),
     }
     http_method_names = ["get", "post", "head", "options"]
 
     def get_queryset(self):
         return self.apply_branch_filter(super().get_queryset())
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def collect(self, request, pk=None):
+        from treasury.models import TreasuryAccount
+
+        treasury = TreasuryAccount.objects.filter(
+            pk=request.data.get("treasury_account"), company=self.get_company()
+        ).first()
+        if treasury is None:
+            return Response({"detail": "حساب الخزينة مطلوب ومن نفس الشركة."}, status=status.HTTP_400_BAD_REQUEST)
+        row = collect_insurance_opening_receivable(
+            self.get_object().pk,
+            company=self.get_company(),
+            treasury_account=treasury,
+            amount=request.data.get("amount"),
+            payment_date=request.data.get("payment_date"),
+            actor=request.user,
+        )
+        return Response(self.get_serializer(row).data)
 
     @_service_error
     def create(self, request, *args, **kwargs):

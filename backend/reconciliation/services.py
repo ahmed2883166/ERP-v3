@@ -519,8 +519,9 @@ def documents_without_entries(company, treasury_account, start, end):
     """
     from cheques.models import Cheque
 
-    # ب-٨: المودع قبل فترة المطابقة وما زال تحت التحصيل يبقى استثناءً
-    # ظاهرًا في الشهر التالي (كان يختفي بفلتر بداية الفترة).
+    # ب-٨ / fix3-ب8: المودع قبل فترة المطابقة وما زال تحت التحصيل
+    # عند نهايتها يبقى استثناءً ظاهرًا في الشهر التالي (كان يختفي
+    # بفلتر بداية الفترة).
     cheques = Cheque.objects.filter(
         company=company,
         treasury_account=treasury_account,
@@ -532,6 +533,9 @@ def documents_without_entries(company, treasury_account, start, end):
     for cheque in cheques:
         if cheque.clearance_receipt_id is not None or cheque.journal_entry_id is not None:
             continue
+        # وارد مؤجل له قيد استلام (أوراق قبض) — ليس بلا قيد.
+        if cheque.post_dated_receipt_entry_id is not None:
+            continue
         rows.append(
             {
                 "kind": "cheque_without_entry",
@@ -542,26 +546,35 @@ def documents_without_entries(company, treasury_account, start, end):
                 "cheque": cheque.pk,
             }
         )
-    # ب-٨: الصادر المستحق بلا قيد (غير مؤجل مرحّل) استثناء مماثل — ورقة
-    # على البنك لا يعرفها الدفتر ولا الكشف بعد.
-    issued = Cheque.objects.filter(
-        company=company,
-        treasury_account=treasury_account,
-        kind=Cheque.Kind.ISSUED,
-        status__in=(Cheque.Status.PENDING, Cheque.Status.DUE),
-        due_date__lte=end,
-        journal_entry__isnull=True,
-        post_dated_issue_payment_id__isnull=True,
-        post_dated_interim_entry_id__isnull=True,
-    ).order_by("due_date", "pk")
+    # ب-٨ / fix3-ب8: الصادر القائم/المستحق بلا قيد إصدار/صرف
+    # استثناء صريح أيضًا — التزام ورقي على البنك لا يراه الكشف ولا
+    # الدفتر حتى الصرف. يُقرأ بتاريخ الإصدار أو الاستحقاق أيهما
+    # وقع قبل نهاية الفترة، فلا يختفي بورقة ينقصها أحد التاريخين.
+    issued = (
+        Cheque.objects.filter(
+            company=company,
+            treasury_account=treasury_account,
+            kind=Cheque.Kind.ISSUED,
+            status__in=(Cheque.Status.PENDING, Cheque.Status.DUE),
+        )
+        .filter(Q(issue_date__lte=end) | Q(due_date__lte=end))
+        .order_by("issue_date", "due_date", "pk")
+    )
     for cheque in issued:
+        if (
+            cheque.clearance_payment_id is not None
+            or cheque.journal_entry_id is not None
+            or cheque.post_dated_issue_payment_id is not None
+            or cheque.post_dated_interim_entry_id is not None
+        ):
+            continue
         rows.append(
             {
                 "kind": "cheque_without_entry",
                 "document": f"شيك صادر {cheque.cheque_number}",
-                "date": str(cheque.due_date),
+                "date": str(cheque.issue_date or cheque.due_date),
                 "amount": str(-cheque.amount),
-                "detail": "صادر مستحق بلا قيد محاسبي — لا يُحسب كشيك معلّق",
+                "detail": "صادر قائم/مستحق بلا قيد محاسبي — لا يُحسب كشيك معلّق/بالطريق حتى يُرحَّل إصداره أو يُصرف",
                 "cheque": cheque.pk,
             }
         )
@@ -816,7 +829,7 @@ def book_items(company, treasury_account, start, end):
     if sibling_ids:
         lines = lines.exclude(entry_id__in=sibling_ids)
     grouped = (
-        lines.values("entry__id", "entry__number", "entry__entry_date", "entry__description")
+        lines.values("entry__id", "entry__number", "entry__entry_date", "entry__description", "entry__reversal_of_id")
         .annotate(debit=Sum("debit"), credit=Sum("credit"))
         .order_by("entry__entry_date", "entry__id")
     )
@@ -836,6 +849,7 @@ def book_items(company, treasury_account, start, end):
                 "amount": amount,
                 "carried": False,
                 "carried_from": None,
+                "reversal_of_id": row["entry__reversal_of_id"],
             }
         )
     for when, entry, amount, desc in _shared_gl_transfer_events(treasury_account):
@@ -987,6 +1001,27 @@ def compute_summary(recon):
         item["allocated_amount"] = allocated.quantize(CENT, rounding=ROUND_HALF_UP)
         item["unmatched_amount"] = (item["amount"] - allocated).quantize(CENT, rounding=ROUND_HALF_UP)
         item["matched"] = item["unmatched_amount"] == 0
+    # fix3-ب9: أصل وعكسه داخل فترة المطابقة نفسها وكلاهما غير مطابَق
+    # بكشف: صافيهما صفر على البنك، لكن بقاءهما بندين معلّقين ±المبلغ
+    # كان يجعل الإكمال مستحيلًا بلا بند كشف يقابلهما. يُقاصّان معًا
+    # بشرط ألا يكون لأيٍّ منهما تخصيص كشف، فلا يُبتلع بند ظهر فعلًا
+    # في الكشف.
+    by_entry = {i["entry_id"]: i for i in items}
+    for item in items:
+        original = by_entry.get(item.get("reversal_of_id") or -1)
+        if original is None or original is item:
+            continue
+        if item["matched"] or original["matched"]:
+            continue
+        if item["allocated_amount"] != 0 or original["allocated_amount"] != 0:
+            continue
+        if item["unmatched_amount"] + original["unmatched_amount"] != 0:
+            continue
+        for netted in (item, original):
+            netted["allocated_amount"] = netted["amount"]
+            netted["unmatched_amount"] = ZERO
+            netted["matched"] = True
+            netted["netted_reversal"] = True
     # المعلّق هو الجزء غير المطابَق فقط (مطابقة جزئية تُحتسب بقدرها).
     deposits_in_transit = sum(
         (i["unmatched_amount"] for i in items if i["unmatched_amount"] > 0),

@@ -560,6 +560,8 @@ class InsuranceOpeningReceivable(models.Model):
 
     class Status(models.TextChoices):
         POSTED = "POSTED", "مرحّل"
+        PARTIALLY_COLLECTED = "PARTIALLY_COLLECTED", "محصّل جزئيًا"
+        SETTLED = "SETTLED", "مسوّاة بالكامل"
         REVERSED = "REVERSED", "معكوس"
 
     company = models.ForeignKey(
@@ -583,8 +585,11 @@ class InsuranceOpeningReceivable(models.Model):
     insurance_company = models.CharField("شركة التأمين", max_length=180)
     policy_number = models.CharField("رقم الوثيقة", max_length=64, blank=True)
     amount = models.DecimalField("المبلغ", **MONEY)
+    # M5 (دفعة ٣): المحصَّل من الذمة الافتتاحية — بلا مسار تحصيل كانت
+    # الذمة تبقى مدينة للأبد أو تُسوّى بقيد يدوي بلا ربط بالوثيقة.
+    collected_amount = models.DecimalField("المحصَّل", **MONEY, default=Decimal("0"))
     as_of_date = models.DateField("تاريخ الرصيد")
-    status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.POSTED)
+    status = models.CharField("الحالة", max_length=20, choices=Status.choices, default=Status.POSTED)
     journal_entry = models.ForeignKey(
         "accounting.JournalEntry",
         on_delete=models.PROTECT,
@@ -602,6 +607,10 @@ class InsuranceOpeningReceivable(models.Model):
         related_name="insurance_opening_receivables",
     )
     created_at = models.DateTimeField(auto_now_add=True)
+
+    @property
+    def remaining_amount(self):
+        return self.amount - self.collected_amount
 
     class Meta:
         verbose_name = "ذمة تأمين افتتاحية"

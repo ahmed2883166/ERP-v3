@@ -1188,7 +1188,9 @@ def _assert_leave_balance(leave):
     if total_working <= 0:
         return
     daily = requested / total_working
-    years = {leave.start_date.year, leave.end_date.year}
+    # كل سنوات المدى لا الطرفين فقط: إجازة 2025–2027 كانت لا تُفحص
+    # سنة 2026 الوسطى فيمرّ نصيبها فوق رصيدها/سقفها صامتًا (إجازات-7).
+    years = range(leave.start_date.year, leave.end_date.year + 1)
     for year in sorted(years):
         balances = leave_balance(leave.employee, year=year)["balances"]
         entry = balances.get(leave.kind)
@@ -2717,6 +2719,9 @@ class PayrollLiabilitySettlementViewSet(HrAuditMixin, BranchScopedMixin, Company
                 description=request.data.get("description") or "",
                 created_by=request.user,
                 branch=branch_from_request(request),
+                # جديد-م3: الدورة المرسلة تُخصَّص على سداد الجهة أيضًا —
+                # كانت تُقرأ من الطلب ثم تُسقَط فيبقى السداد بلا شهر.
+                cycle=cycle,
             )
             return Response(self.get_serializer(settlement).data, status=status.HTTP_201_CREATED)
         if liability != "net":
@@ -2887,6 +2892,14 @@ class LeavePolicyView(APIView):
                     f"{verb} {label} من {old_value} إلى {new_value}. يسري الإصدار الجديد من "
                     f"{policy.effective_from}، والسنوات الماضية تبقى بالقواعد التي كانت سارية وقتها؛ "
                     "بدل الإجازة في تسوية نهاية الخدمة يُحسب على المتراكم من الإصدارات."
+                )
+            elif Decimal(str(new_value)) < Decimal(str(old_value)):
+                # التخفيض كان يمر صامتًا (إجازات-3): يقلّل أرصدة قائمة
+                # وبدل نهاية الخدمة من تاريخ الإصدار، فيلزم تنبيه صريح.
+                warnings.append(
+                    f"خفّضت {label} من {old_value} إلى {new_value}. يسري الإصدار الجديد من "
+                    f"{policy.effective_from}، والسنوات الماضية تبقى بالقواعد التي كانت سارية وقتها؛ "
+                    "الأرصدة وبدل الإجازة في تسوية نهاية الخدمة من هذا التاريخ يُحسبان على الرقم الأقل."
                 )
         return Response({**serializer.data, "warnings": warnings})
 

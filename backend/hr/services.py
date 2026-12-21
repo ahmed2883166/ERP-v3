@@ -1617,13 +1617,13 @@ def calculate_payroll_cycle(cycle_id, actor=None, confirm_carried_forward_insura
         # الموظف في أيام الإجازة بدون أجر فقط — وشهر بلا أجر: الحصتان عليه.
         insurance_receivable = Decimal("0")
         if employee.is_insured and insurance_base > 0 and (unpaid_leave_employee or payable_days < daily_divisor):
-            employee_rate, employer_rate, _min_base, _max_base = _insurance_rates(cycle, employee)
-            # مصر-٣/سعودية-٣: الأساس أساس الفترة النهائي (كل شريحة
-            # مقصوصة قبل الترجيح بالأيام) — قصّه هنا ثانيةً كان يرفع
-            # شهرًا جزئيًا للحد الأدنى: تعيين ١٦ أبريل بأجر ٢٧٠٠ أساسه
-            # ١٣٥٠، فكانت حصة صاحب العمل والمديونية على ٢٧٠٠ (٥٠٦٫٢٥
-            # بدل ٢٥٣٫١٣) بينما سطر الموظف على ١٣٥٠.
-            contribution_base = insurance_base
+            employee_rate, _employer_rate, _min_base, _max_base = _insurance_rates(cycle, employee)
+            # قص ثانٍ ممنوع (مصر-3/سعودية-3): الأساس المتناسب مقصوص
+            # لكل شريحة أصلًا، وإعادة قصه على الحد الأدنى كانت ترفع شهر
+            # تعيين منتصف الشهر (أساس 1,350 بأجر 2,700) إلى شهر كامل
+            # في حصة صاحب العمل والمديونية (506.25 بدل 253.13) بينما
+            # سطر الموظف على المتناسب — نسبتان في قسيمة واحدة.
+            contribution_base = insurance_base_prorated
             total_employee_share = money(contribution_base * employee_rate / Decimal("100"))
             total_employer_share = money(
                 employer_insurance_amount(
@@ -2953,12 +2953,28 @@ def payroll_entity_dues(company, branch=None, as_of=None):
 
 @transaction.atomic
 def settle_entity_liability(
-    *, company, treasury_account, liability, amount, settlement_date, description="", created_by=None, branch=None
+    *,
+    company,
+    treasury_account,
+    liability,
+    amount,
+    settlement_date,
+    description="",
+    created_by=None,
+    branch=None,
+    cycle=None,
 ):
     """سداد مستحق الجهة (ضريبة 2110 أو تأمينات 2210) من الخزينة.
 
     السقف = رصيد الالتزام القائم في تاريخ التسوية، فلا تُدفع للجهة أكثر
     من المستحق، ولا تُستخدم حركة خزينة عامة بلا سقف ولا ربط بالحساب.
+
+    cycle اختياري: تخصيص السداد على شهر/دورة بعينها (جديد-م3). بلا
+    تخصيص كان سداد 2,000 على مستحق ديسمبر ويناير (2,000+2,000) لا
+    يُعرف لأي شهر، فلا يُطابَق مع إقرار الجهة الشهري. مع التخصيص:
+    يُحفظ على التسوية، وسقفه مستحق الدورة نفسها على الحساب (من قيد
+    ترحيلها) ناقص ما سُدّد مخصصًا عليها قبلًا — فلا يُسدَّد شهر مرتين
+    بينما شهر آخر قائم. بلا دورة يبقى السداد على الرصيد الإجمالي كما كان.
     """
     if liability not in ENTITY_LIABILITY_ACCOUNTS:
         raise ValidationError("نوع الالتزام غير معروف — استخدم tax أو insurance.")
@@ -2977,6 +2993,31 @@ def settle_entity_liability(
     available = money(Decimal(dues[liability]["due"]))
     if amount > available:
         raise ValidationError(f"مبلغ السداد ({amount}) يتجاوز مستحق {label} ({available}).")
+    if cycle is not None:
+        if cycle.company_id != company.pk:
+            raise ValidationError("دورة التخصيص لا تتبع الشركة.")
+        if cycle.journal_entry_id is None:
+            raise ValidationError("دورة التخصيص غير مرحّلة — لا مستحق جهة عليها بعد. رحّل الدورة أولًا أو سدّد بلا تخصيص.")
+        if settlement_date < cycle.period_start:
+            raise ValidationError("تاريخ السداد يسبق فترة دورة التخصيص — مستحقها لم ينشأ بعد في تاريخه.")
+        from accounting.models import JournalLine
+
+        cycle_lines = JournalLine.objects.filter(entry_id=cycle.journal_entry_id, account=account).aggregate(
+            credit=Sum("credit"), debit=Sum("debit")
+        )
+        cycle_due = money((cycle_lines["credit"] or Decimal("0")) - (cycle_lines["debit"] or Decimal("0")))
+        already = PayrollLiabilitySettlement.objects.filter(
+            cycle=cycle,
+            liability_account=account,
+            status=PayrollLiabilitySettlement.Status.POSTED,
+        ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
+        cycle_remaining = money(cycle_due - already)
+        if amount > cycle_remaining:
+            raise ValidationError(
+                f"مبلغ السداد ({amount}) يتجاوز المتبقي من مستحق {label} على دورة "
+                f"{cycle.period_start} — {cycle.period_end} ({cycle_remaining}). "
+                "اختر دورة الشهر المقصود أو سدّد بلا تخصيص على الرصيد الإجمالي."
+            )
     if treasury_account.company_id != company.pk or not treasury_account.is_active:
         raise ValidationError("حساب الخزينة غير نشط أو لا يتبع الشركة.")
     txn = post_treasury_transaction(
@@ -2992,7 +3033,7 @@ def settle_entity_liability(
     )
     settlement = PayrollLiabilitySettlement.objects.create(
         company=company,
-        cycle=None,
+        cycle=cycle,
         liability_account=account,
         treasury_account=treasury_account,
         amount=amount,
@@ -3007,7 +3048,7 @@ def settle_entity_liability(
         resource_type="payroll_settlement",
         object_id=settlement.pk,
         label=f"سداد {label}",
-        details={"amount": str(amount), "account": code},
+        details={"amount": str(amount), "account": code, "cycle_id": cycle.pk if cycle else None},
     )
     return settlement
 
@@ -3918,7 +3959,13 @@ def sync_insurance_wage_with_basic(employee, *, new_basic=None, effective_date=N
         return False
     if getattr(company, "insurance_wage_policy", "warn") != "auto":
         return False
-    target = Decimal(new_basic if new_basic is not None else employee.basic_salary or 0)
+    # سعودية-5: هدف المزامنة الأساسي + البدلات المستمرة (سكن/انتقال) لا
+    # الأساسي وحده — أجر الاشتراك يشملها، والمزامنة للأساسي وحده كانت
+    # تترك بدل السكن خارج التأمين بعد كل مراجعة سنوية رغم تحذير الفجوة.
+    sync_date = effective_date or clock_today()
+    target = Decimal(new_basic if new_basic is not None else employee.basic_salary or 0) + (
+        continuous_allowances_for_date(employee, sync_date)
+    )
     current = Decimal(employee.insurance_wage or 0)
     if target <= current:
         return False

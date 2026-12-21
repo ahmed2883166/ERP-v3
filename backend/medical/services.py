@@ -1660,16 +1660,23 @@ def create_insurance_opening_receivable(
     if branch is None or branch.company_id != company.pk:
         raise ValueError("فرع الذمة لا ينتمي إلى الشركة.")
     as_of_date = _claim_event_date(as_of_date, "تاريخ رصيد الذمة")
+    # N2 (دفعة ٣): منع التكرار بلا اشتراط نفس التاريخ — نفس الذمة
+    # بتاريخ ١/١ ثم ٢/١ كانت تُقبل فتُضاعف 1120 و3100. ذمة ثانية
+    # مختلفة المبلغ لنفس المريض/الشركة تبقى ممكنة (وثيقة أخرى).
     if InsuranceOpeningReceivable.objects.filter(
         company=company,
         patient=patient,
         insurance_company=insurance_company,
-        as_of_date=as_of_date,
-        status=InsuranceOpeningReceivable.Status.POSTED,
+        amount=amount,
+        status__in=(
+            InsuranceOpeningReceivable.Status.POSTED,
+            InsuranceOpeningReceivable.Status.PARTIALLY_COLLECTED,
+            InsuranceOpeningReceivable.Status.SETTLED,
+        ),
     ).exists():
         raise ValueError(
             f"يوجد رصيد افتتاحي مسجَّل بالفعل للمريض {patient.name} مع «{insurance_company}» "
-            f"بتاريخ {as_of_date} — اعكس القديم أولًا إن كان خطأً."
+            f"بمبلغ {amount} — اعكس القديم أولًا إن كان خطأً أو مكررًا بتاريخ مختلف."
         )
     row = InsuranceOpeningReceivable.objects.create(
         company=company,
@@ -1715,13 +1722,63 @@ def reverse_insurance_opening_receivable(row_id, *, company, actor=None, reason)
     if len(reason) < 5:
         raise ValueError("سبب عكس الذمة الافتتاحية مطلوب (5 أحرف على الأقل).")
     row = InsuranceOpeningReceivable.objects.select_for_update().get(pk=row_id, company=company)
-    if row.status != InsuranceOpeningReceivable.Status.POSTED:
+    if row.status == InsuranceOpeningReceivable.Status.REVERSED:
         raise ValueError("الذمة معكوسة بالفعل.")
+    if row.collected_amount > 0:
+        raise ValueError("الذمة حُصِّل منها مبلغ — لا تُعكس بعد التحصيل؛ سوِّ المتبقي أو اعكس التحصيل أولًا.")
     if row.journal_entry_id:
         reverse_journal(row.journal_entry, created_by=actor)
     row.status = InsuranceOpeningReceivable.Status.REVERSED
     row.notes = (row.notes + f"\nعكس: {reason}").strip()
     row.save(update_fields=("status", "notes"))
+    return row
+
+
+@transaction.atomic
+def collect_insurance_opening_receivable(row_id, *, company, treasury_account, amount, payment_date=None, actor=None):
+    """تحصيل ذمة تأمين افتتاحية (M5، دفعة ٣): قبض خزينة مقابل 1120.
+
+    بسقف المتبقي من الوثيقة، وتاريخ لا يسبق تاريخ الرصيد ولا يقع في
+    المستقبل، وحالة جزئية/مسوّاة بحسب المحصَّل التراكمي.
+    """
+    amount = _money(amount)
+    if amount <= 0:
+        raise ValueError("مبلغ التحصيل يجب أن يكون أكبر من صفر.")
+    row = (
+        InsuranceOpeningReceivable.objects.select_for_update()
+        .select_related("branch", "patient")
+        .get(pk=row_id, company=company)
+    )
+    if row.status == InsuranceOpeningReceivable.Status.REVERSED:
+        raise ValueError("الذمة معكوسة — لا تحصيل عليها.")
+    if treasury_account is None or treasury_account.company_id != company.pk:
+        raise ValueError("حساب الخزينة لا ينتمي إلى شركة الذمة.")
+    if treasury_account.branch_id is not None and treasury_account.branch_id != row.branch_id:
+        raise ValueError("فرع حساب الخزينة لا يطابق فرع الذمة — اختر خزينة من نفس الفرع.")
+    payment_date = _claim_event_date(payment_date, "تاريخ التحصيل")
+    if payment_date < row.as_of_date:
+        raise ValueError(f"تاريخ التحصيل ({payment_date}) قبل تاريخ رصيد الذمة ({row.as_of_date}).")
+    remaining = _money(row.amount - row.collected_amount)
+    if amount > remaining:
+        raise ValueError(f"المبلغ ({amount}) يتجاوز متبقي الذمة الافتتاحية ({remaining}).")
+    post_treasury_transaction(
+        company=company,
+        treasury_account=treasury_account,
+        kind="RECEIPT",
+        amount=amount,
+        transaction_date=payment_date,
+        description=f"تحصيل ذمة تأمين افتتاحية — {row.insurance_company} / {row.patient.name}",
+        counterpart_account=get_or_create_account(company, "1120"),
+        created_by=actor,
+        branch=row.branch,
+    )
+    row.collected_amount = _money(row.collected_amount + amount)
+    row.status = (
+        InsuranceOpeningReceivable.Status.SETTLED
+        if row.collected_amount >= row.amount
+        else InsuranceOpeningReceivable.Status.PARTIALLY_COLLECTED
+    )
+    row.save(update_fields=("collected_amount", "status"))
     return row
 
 

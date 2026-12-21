@@ -78,10 +78,11 @@ def _dict_rows(mapping, labels, kind=MONEY):
 # ---------------------------------------------------------------------------
 
 _INCOME_LABELS = (
-    ("revenue", "الإيرادات"),
+    ("activity_revenue", "إيرادات النشاط"),
     ("cogs", "تكلفة البضاعة المباعة"),
-    ("gross_profit", "إجمالي الربح"),
     ("project_costs", "تكاليف المشروعات"),
+    ("gross_profit", "مجمل الربح"),
+    ("other_revenue", "إيرادات أخرى"),
     ("standard_cost_variance", "انحراف التكلفة المعيارية"),
     ("stock_difference", "فروق الجرد"),
     ("other_expenses", "مصروفات أخرى"),
@@ -140,7 +141,8 @@ def _income_statement(payload):
 
 def _balance_sheet(payload):
     if "comparison" in payload:
-        sections = [_comparison_section(payload, _BALANCE_LABELS, "الميزانية العمومية — مقارنة")]
+        labels = _BALANCE_LABELS + (("year_result", "نتيجة السنة (مقفلة/فترة)"),)
+        sections = [_comparison_section(payload, labels, "الميزانية العمومية — مقارنة")]
     else:
         rows = [{"label": label, "value": payload.get(key)} for key, label in _BALANCE_LABELS]
         rows.append({"label": "متوازنة", "value": payload.get("balanced"), "kind": BOOL})

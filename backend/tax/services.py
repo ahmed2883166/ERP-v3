@@ -106,6 +106,43 @@ def _allocate(total: Decimal, weights: list[Decimal]) -> list[Decimal]:
     return out
 
 
+def _allocate_signed(total: Decimal, weights: list[Decimal]) -> list[Decimal]:
+    """توزيع مبلغ على أوزان قد تكون إشاراتها مختلطة.
+
+    `_allocate` مبنية على أوزان موجبة ومجموع موجب. في تفصيل الأكواد
+    الضريبية قد يختلط الموجب بالسالب داخل الفترة نفسها (فاتورة بيع
+    وعكس فاتورة سابقة على كود آخر)، وكان قلب إشارة الأوزان كلها عند
+    مجموع سالب يقلب إشارة كل كود فيُحفظ التفصيل خطأً.
+
+    القاعدة هنا: ما دام مجموع الأوزان يحمل إشارة المبلغ، فالتوزيع
+    النسبي صحيح كما هو (المعامل `total / sum(weights)` موجب)، سواء
+    كانت الأوزان كلها موجبة أو كلها سالبة أو مختلطة. وإلا (مجموع
+    صفري أو إشارة معاكسة)، يُحتفظ بصافي كل كود كما هو ويُحمَّل فرق
+    التقريب وحده على أكبر وزن مطلقًا — فلا تتغيّر إشارة أي كود.
+    """
+    total = _to_cents(total)
+    if not weights:
+        return []
+    weights = [_to_cents(w) for w in weights]
+    if total == 0:
+        return [Decimal("0.00")] * len(weights)
+    total_weight = sum(weights)
+    if total_weight != 0 and (total_weight > 0) == (total > 0):
+        raw = [total * w / total_weight for w in weights]
+        out = [r.quantize(CENT, rounding=ROUND_HALF_UP) for r in raw]
+        diff = total - sum(out)
+        if diff != 0:
+            idx = max(range(len(weights)), key=lambda i: abs(weights[i]))
+            out[idx] = _to_cents(out[idx] + diff)
+        return out
+    out = list(weights)
+    diff = total - sum(out)
+    if diff != 0:
+        idx = max(range(len(weights)), key=lambda i: abs(weights[i]))
+        out[idx] = _to_cents(out[idx] + diff)
+    return out
+
+
 def _invoice_code_buckets(invoice, lines, header_discount_fc: Decimal):
     """أساس وضريبة كل كود في فاتورة — بعملة الفاتورة، من النسبة
     المخزنة على كل سطر (مصدر الحقيقة)، مع توزيع خصم المستند على
@@ -206,15 +243,13 @@ def _code_breakdown(
     )
     base_weights = [merged[k]["base"] for k in keys]
     tax_weights = [merged[k]["tax"] for k in keys]
-    # التوزيع بأوزان موجبة دائمًا: الفترة قد تكون صافية عكسًا (مستند
-    # عُكس ولم يُستبدل) فتكون الأوزان والمجموع سالبين، والتوزيع بنسب
-    # الأوزان نفسها يبقى صحيحًا بقيمته المطلقة.
-    if sum(base_weights) < 0:
-        base_weights = [abs(w) for w in base_weights]
-    if sum(tax_weights) < 0:
-        tax_weights = [abs(w) for w in tax_weights]
-    base_alloc = _allocate(taxable_base, base_weights)
-    tax_alloc = _allocate(stored_tax, tax_weights)
+    # أوزان بإشارات مختلطة ممكنة: فترة بها فاتورة موجبة على كود وعكس
+    # فاتورة سابقة على كود آخر. قلب الإشارة عند مجموع سالب كان يوزّع
+    # المبلغ على أوزان بإشارات مقلوبة (فاتورة +100 على 14% وعكس -200
+    # على 5% كانت تخرج -33.33 و-66.67 بدل +100.00 و-200.00)، فيُحفظ
+    # التفصيل المحفوظ مع الإقرار بأرقام كود خاطئة الإشارة.
+    base_alloc = _allocate_signed(taxable_base, base_weights)
+    tax_alloc = _allocate_signed(stored_tax, tax_weights)
     rows = []
     for i, key in enumerate(keys):
         code = codes.get(key)

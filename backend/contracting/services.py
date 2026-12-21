@@ -200,7 +200,24 @@ def _accounts(company):
         "tax": get_or_create_account(company, "2100"),
         # دفعات العملاء المقدمة: تُقبض على 2140 وتُسترد داخل قيد المستخلص.
         "advance": get_or_create_account(company, "2140"),
+        "wht_receivable": get_or_create_account(company, "1140"),
     }
+
+
+def assert_project_open_for_posting(project, *, label="المستند") -> None:
+    """بوابة حالة المشروع (مقاولات ٣): مشروع مكتمل/ملغى لا يقبل ترحيلًا جديدًا.
+
+    بعد إغلاق المشروع يبقى التحصيل وصرف المحجوز فقط (مساراتهما لا تمرّ
+    هنا) — مستخلص/شهادة/مصروف جديد على مشروع مقفل تشغيليًا كان يُعتمد
+    ويُرحَّل ما دام العقد غير ملغى.
+    """
+    from .models import Project
+
+    if project is not None and project.status in (Project.Status.COMPLETED, Project.Status.CANCELLED):
+        raise ValueError(
+            f"المشروع «{project.name}» {project.get_status_display()} — لا يُرحَّل {label} جديد عليه. "
+            "المسموح بعد الإغلاق: تحصيل المستخلصات وصرف/إفراج المحجوز فقط."
+        )
 
 
 def _money(value) -> Decimal:
@@ -600,6 +617,7 @@ def approve_subcontractor_certificate(
         .get(pk=certificate_id, company=company)
     )
     _assert_certificate_documents(certificate, company)
+    assert_project_open_for_posting(certificate.contract.project, label="شهادة مقاول باطن")
     _require_branch_scope(certificate.contract.project.branch, branch_scope, "شهادة الأعمال")
     assert_project_budget_allows(
         company, certificate.contract.project, certificate.amount, actor=actor, label="شهادة مقاول باطن"
@@ -1454,6 +1472,7 @@ def submit_billing(billing_id, *, company, actor=None, branch_scope=None) -> Pro
         .get(pk=billing_id, company=company)
     )
     _assert_billing_documents(billing, company)
+    assert_project_open_for_posting(billing.project, label="مستخلص")
     _require_branch_scope(billing.project.branch, branch_scope, "المستخلص")
     if billing.status != ProgressBilling.Status.DRAFT:
         raise ValueError("لا يمكن تقديم مستخلص ليس مسودة.")
@@ -1611,6 +1630,7 @@ def approve_billing(billing_id, *, company, actor=None, branch_scope=None) -> Pr
         .get(pk=billing_id, company=company)
     )
     _assert_billing_documents(billing, company)
+    assert_project_open_for_posting(billing.project, label="مستخلص")
     _require_branch_scope(billing.project.branch, branch_scope, "المستخلص")
     if billing.status not in (
         ProgressBilling.Status.DRAFT,
@@ -1636,6 +1656,8 @@ def approve_billing(billing_id, *, company, actor=None, branch_scope=None) -> Pr
         raise ValueError("نسبة محجوز الضمان يجب أن تكون بين 0 و 100.")
     if billing.tax_rate < 0 or billing.tax_rate > 100:
         raise ValueError("نسبة الضريبة يجب أن تكون بين 0 و 100.")
+    if (billing.wht_rate or Decimal("0")) < 0 or (billing.wht_rate or Decimal("0")) > 100:
+        raise ValueError("نسبة الخصم من المنبع يجب أن تكون بين 0 و 100.")
     # تجميع سطور البند نفسه داخل المستخلص: سطران 60+60 على بند 100
     # يجب أن يُرفضا معًا ولو مرّ كل سطر وحده.
     qty_by_item = {}
@@ -1672,14 +1694,14 @@ def approve_billing(billing_id, *, company, actor=None, branch_scope=None) -> Pr
     if billing.contract_id is not None:
         contract = Contract.objects.select_for_update().get(pk=billing.contract_id, company=company)
         billing.contract = contract
-        # المحجوز يُحتجز بنسبة العقد: مستخلص بنسبة أقل (أو صفر) يترك جزءًا
-        # من محجوز الضمان غير محتجز فلا يُطالب به العميل عند التسليم،
-        # ويخالف شرط العقد. النسبة الأعلى مسموحة (احتجاز أشد ليس عيبًا).
+        # المحجوز يُحتجز بنسبة العقد بالضبط (مقاولات ٤): أقل يترك محجوزًا
+        # غير محتجز، وأعلى (٥٠٪ على عقد ١٠٪) يحجز بلا سند عقدي. أي
+        # انحراف يحتاج تعديل العقد نفسه أولًا فيبقى موثقًا.
         contract_rate = contract.retention_rate or Decimal("0")
-        if billing.retention_rate < contract_rate:
+        if billing.retention_rate != contract_rate:
             raise ValueError(
-                f"نسبة محجوز الضمان في المستخلص ({billing.retention_rate}%) أقل من نسبة العقد "
-                f"({contract_rate}%) — المحجوز يُحتجز بنسبة العقد؛ عدّل النسبة أو عدّل العقد."
+                f"نسبة محجوز الضمان في المستخلص ({billing.retention_rate}%) تخالف نسبة العقد "
+                f"({contract_rate}%) — المحجوز يُحتجز بنسبة العقد بالضبط؛ عدّل النسبة أو عدّل العقد أولًا."
             )
     # M-019: غرامة التأخير بند خصم من إيراد العقد (4300)، تُحسب من شروط
     # العقد عند الاعتماد، وتُخصم قبل المحجوز والضريبة فلا تُحتسب ضريبة على
@@ -1750,7 +1772,10 @@ def approve_billing(billing_id, *, company, actor=None, branch_scope=None) -> Pr
     # بإشارتها — الكل على 2100 ويدخل إقرار المخرجات.
     revenue_tax = _money(gross * billing.tax_rate / Decimal("100"))
     tax_total = _money(revenue_tax + sum((a.signed_tax for a in adjustments), Decimal("0")))
-    net = _money(gross + adj_total + tax_total - retention)
+    # خصم منبع العميل على قيمة المنفَّذ بعد الغرامة (نفس أساس VAT)،
+    # خارج الإيراد والضريبة: مدين 1140 ويُخصم من الصافي القابل للتحصيل.
+    wht_amount = _money(gross * (billing.wht_rate or Decimal("0")) / Decimal("100"))
+    net = _money(gross + adj_total + tax_total - retention - wht_amount)
     if net < 0:
         raise ValueError("صافي المستخلص بعد الخصومات سالب.")
     # الدفعات المقدمة على العقد: تُسترد بنسبة من قيمة المنفَّذ داخل قيد
@@ -1776,6 +1801,8 @@ def approve_billing(billing_id, *, company, actor=None, branch_scope=None) -> Pr
         journal_lines.append({"account": accounts["revenue"], "debit": penalty, "credit": Decimal("0")})
     if advance_deducted > 0:
         journal_lines.append({"account": accounts["advance"], "debit": advance_deducted, "credit": Decimal("0")})
+    if wht_amount > 0:
+        journal_lines.append({"account": accounts["wht_receivable"], "debit": wht_amount, "credit": Decimal("0")})
     for adj in adjustments:
         if adj.kind == ContractingInvoiceAdjustmentItem.Kind.ADDITION:
             journal_lines.append({"account": adj.account, "debit": Decimal("0"), "credit": adj.amount})
@@ -1802,6 +1829,7 @@ def approve_billing(billing_id, *, company, actor=None, branch_scope=None) -> Pr
     billing.net_amount = net
     billing.adjustments_total = adj_total
     billing.tax_total = tax_total
+    billing.wht_amount = wht_amount
     billing.journal_entry = entry
     billing.status = ProgressBilling.Status.APPROVED
     billing.save(
@@ -1814,6 +1842,7 @@ def approve_billing(billing_id, *, company, actor=None, branch_scope=None) -> Pr
             "net_amount",
             "adjustments_total",
             "tax_total",
+            "wht_amount",
             "journal_entry",
             "status",
         )
@@ -2825,6 +2854,7 @@ def create_direct_expense(
     if amount <= 0:
         raise ValueError("المبلغ يجب أن يكون أكبر من صفر.")
     _require_company(company, project, "مشروع المصروف")
+    assert_project_open_for_posting(project, label="مصروف مباشر")
     _require_company(company, branch, "فرع المصروف")
     _require_company(company, treasury_account, "حساب خزينة المصروف")
     # خزينة المصروف من فرع المصروف، والمصروف من فرع مشروعه: خزينة فرع
@@ -3241,6 +3271,29 @@ def billing_adjustments_totals(billings):
     return additions, deductions, _money(additions - deductions)
 
 
+def billing_adjustments_pnl_net(billings):
+    """صافي بنود التعديل التي تمس قائمة الدخل وحدها (حسابات 4/5/6).
+
+    بند على حساب ميزانية — خصم منبع على 1140 مثلًا — أصل/التزام لا
+    تخفيض ربح: ربح 30,000 وخصم منبع 10,000 كان يعرض 20,000. الحكم
+    بنوع الحساب لا كوده: إيراد/مصروف فقط يدخل الربح.
+    """
+    from accounting.models import ChartOfAccount
+
+    net = Decimal("0")
+    rows = ContractingInvoiceAdjustment.objects.filter(billing__in=billings).values_list(
+        "kind", "amount", "account__kind"
+    )
+    for kind, amount, account_kind in rows:
+        if account_kind not in (ChartOfAccount.Kind.REVENUE, ChartOfAccount.Kind.EXPENSE):
+            continue
+        # إضافة: دائن الحساب المقابل (إيراد يزيد/مصروف ينقص) فالربح
+        # يزيد بالمبلغ؛ خصم: مدينه فالربح ينقص — الإشارة بنوع البند.
+        sign = Decimal("1") if kind == ContractingInvoiceAdjustmentItem.Kind.ADDITION else Decimal("-1")
+        net += sign * amount
+    return _money(net)
+
+
 def _live_at_date(queryset, live_statuses, date_field, date_to, reversed_status):
     """مستندات سارية بتاريخ `date_to`: حالتها الحالية + ما عُكس **بعد** التاريخ.
 
@@ -3294,6 +3347,7 @@ def project_cost_report(project, *, date_to=None) -> dict:
     )
     revenue = sum((b.amount for b in billings), Decimal("0"))
     additions, deductions, adjustments_net = billing_adjustments_totals(billings)
+    adjustments_pnl_net = billing_adjustments_pnl_net(billings)
     adjusted_revenue = _money(revenue + adjustments_net)
     retention_held = sum((b.retention_amount for b in billings), Decimal("0"))
     retention_rel = sum((retention_released(b) for b in billings), Decimal("0"))
@@ -3366,7 +3420,9 @@ def project_cost_report(project, *, date_to=None) -> dict:
     ).aggregate(total=Sum("total_cost"))["total"] or Decimal("0")
     total_cost = _money(materials + direct + subcontractor + labor_cost + equipment_cost + material_losses)
     gross_profit = _money(revenue - total_cost)
-    profit_after_adjustments = _money(gross_profit + adjustments_net)
+    # الربح بعد التعديلات ببنود قائمة الدخل وحدها؛ بنود الميزانية
+    # (خصم منبع/مقدمات) تظهر في adjustments_net ولا تخفض الربح.
+    profit_after_adjustments = _money(gross_profit + adjustments_pnl_net)
     margin = _money(gross_profit * Decimal("100") / revenue if revenue > 0 else Decimal("0"))
     adjusted_margin = _money(
         profit_after_adjustments * Decimal("100") / adjusted_revenue if adjusted_revenue > 0 else Decimal("0")
@@ -3430,6 +3486,8 @@ def project_cost_report(project, *, date_to=None) -> dict:
         "adjustments_additions": additions,
         "adjustments_deductions": deductions,
         "adjustments_net": adjustments_net,
+        "adjustments_pnl_net": adjustments_pnl_net,
+        "adjustments_balance_sheet_net": _money(adjustments_net - adjustments_pnl_net),
         "adjusted_revenue": adjusted_revenue,
         "billed_pct": billed_pct,
         "retention_held": _money(retention_held),

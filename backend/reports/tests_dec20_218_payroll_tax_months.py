@@ -11,6 +11,8 @@
 import datetime
 from decimal import Decimal
 
+from django.test import override_settings
+
 from accounting.services import reverse_journal
 from hr.models import PayrollCycle
 from hr.services import post_payroll_cycle
@@ -48,15 +50,23 @@ class OverlappingCycleTaxTests(TaxReportBase):
         self.assertEqual(january["rows"][0]["month"], "2027-01")
 
     def test_a_reversed_cycle_is_not_reported(self):
+        # دفعة ٢: الأصل يبقى في شهره كما أُعلن، والعكس سالبًا في شهر
+        # قيد العكس — لا اختفاء من الشهرين.
         cycle = self._overlapping_cycle()
         post_payroll_cycle(cycle.pk, actor=self.user)
         cycle.refresh_from_db()
         self.assertIsNotNone(cycle.journal_entry_id)
-        reverse_journal(cycle.journal_entry, created_by=self.user)
+        with override_settings(TEST_TODAY=datetime.date(2027, 2, 5)):
+            reversal = reverse_journal(cycle.journal_entry, created_by=self.user, entry_date=datetime.date(2027, 2, 5))
+        self.assertIsNotNone(reversal)
 
-        result = payroll_tax(self.company, *JAN_2027)
-        self.assertEqual(result["rows"], [], "دورة عُكس قيدها ليست ضريبة قائمة")
-        self.assertEqual(Decimal(result["totals"]["tax"]), Decimal("0.00"))
+        january = payroll_tax(self.company, *JAN_2027)
+        self.assertGreater(Decimal(january["totals"]["tax"]), Decimal("0"))
+        february = payroll_tax(self.company, datetime.date(2027, 2, 1), datetime.date(2027, 2, 28))
+        self.assertLess(Decimal(february["totals"]["tax"]), Decimal("0"))
+        total = Decimal(january["totals"]["tax"]) + Decimal(february["totals"]["tax"])
+        december = payroll_tax(self.company, *DEC_2026)
+        self.assertAlmostEqual(total + Decimal(december["totals"]["tax"]), Decimal("0"), delta=Decimal("0.02"))
 
     def _cycle_tax(self):
         """ضريبة الدورة من سطورها المخزنة — المرجع الذي يجب أن يتوزع."""

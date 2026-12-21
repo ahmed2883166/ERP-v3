@@ -78,6 +78,27 @@ class RestaurantOrder(models.Model):
     subtotal = models.DecimalField("الإجمالي قبل الضريبة", **MONEY, default=Decimal("0"))
     tax_total = models.DecimalField("الضريبة", **MONEY, default=Decimal("0"))
     notes = models.TextField("ملاحظات", blank=True)
+
+    # وسيلة الدفع (مطاعم ٥): نقدي لصندوق الفرع، وبطاقة/منصة لبنك الفرع
+    # (أو خزينة مختارة صراحة) بعمولة تُقيَّد مصروفًا 6010 ويُقبض الصافي —
+    # طلب منصة بعمولة ١٥٪ كان يُسجَّل نقدًا كاملًا فيخالف النقد الفعلي.
+    class PaymentMethod(models.TextChoices):
+        CASH = "CASH", "نقدي"
+        CARD = "CARD", "بطاقة"
+        PLATFORM = "PLATFORM", "منصة توصيل"
+
+    payment_method = models.CharField(
+        "وسيلة الدفع", max_length=16, choices=PaymentMethod.choices, default=PaymentMethod.CASH
+    )
+    commission_amount = models.DecimalField("عمولة البطاقة/المنصة", **MONEY, default=Decimal("0"))
+    payment_treasury = models.ForeignKey(
+        "treasury.TreasuryAccount",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="restaurant_orders",
+        verbose_name="خزينة القبض المختارة",
+    )
     # عند الانتقال إلى «مدفوع» تُنشأ حركة خزينة (قبض) بقيدها:
     # مدين الخزينة / دائن إيرادات المبيعات. الحقل يحفظ الحركة نفسها
     # فلا تُرحَّل مرتين.
@@ -182,6 +203,9 @@ class RestaurantOrderReturn(models.Model):
     subtotal = models.DecimalField("قبل الضريبة", **MONEY, default=Decimal("0"))
     tax_total = models.DecimalField("الضريبة", **MONEY, default=Decimal("0"))
     total = models.DecimalField("الإجمالي", **MONEY, default=Decimal("0"))
+    # نصيب المرتجع من عمولة الدفع المعكوس (دائن 6010) حتى يجمع مجموع
+    # المرتجعات عمولة الطلب بالقرش عند اكتماله.
+    commission_amount = models.DecimalField("العمولة المعكوسة", **MONEY, default=Decimal("0"))
     reason = models.CharField("السبب", max_length=255, blank=True)
     treasury_transaction = models.OneToOneField(
         "treasury.TreasuryTransaction",

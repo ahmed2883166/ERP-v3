@@ -206,6 +206,9 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    # بوابة كتابة أثناء الاستعادة/التصفير: كتابة لحظة تبديل القاعدة
+    # تُرفض 503 بدل أن ينهي التبديل اتصالها وتضيع (backup/middleware.py).
+    "backup.middleware.MaintenanceWriteGateMiddleware",
     # تأكيد صريح لترحيل يُنزل رصيد الخزينة تحت الصفر (ترويسة الطلب).
     "core.confirmations.NegativeTreasuryConfirmationMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",

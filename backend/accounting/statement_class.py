@@ -50,3 +50,25 @@ def derive_statement_class(kind: str, names, codes):
     if kind == "revenue":
         return "REVENUE", False
     return "EXPENSE", False
+
+
+def suggested_statement_class(kind: str, names):
+    """تصنيف مقترح للتأكيد الجماعي الموجّه (ق-5)، أو None بلا اقتراح.
+
+    الاقتراح من كلمات المدة الصريحة فقط («طويلة الأجل»/«غير متداول» أو
+    «قصيرة الأجل»/«متداول»). كلمة تمويل وحدها («تمويل بنكي») لا تقترح
+    شيئًا — قد تكون قصيرة الأجل — فيختارها المستخدم بنفسه في التأكيد
+    الجماعي. الاقتراح لا يحرّك رقمًا حتى يؤكده المستخدم.
+    """
+    joined = " ".join(name or "" for name in names)
+    non_current = _has(joined, NON_CURRENT_WORDS)
+    # «غير متداول» يحمل «متداول» داخله: غير المتداول يُفحص أولًا، وكلمة
+    # «متداول» وحدها لا تُعدّ قصيرة الأجل إن جاءت ضمن «غير متداول».
+    current = _has(joined, ("قصيرة الأجل", "قصير الأجل")) or ("متداول" in joined and "غير متداول" not in joined)
+    if non_current == current:
+        return None
+    if kind == "asset":
+        return "NON_CURRENT_ASSET" if non_current else "CURRENT_ASSET"
+    if kind == "liability":
+        return "NON_CURRENT_LIABILITY" if non_current else "CURRENT_LIABILITY"
+    return None

@@ -183,7 +183,7 @@ function Protect-ErpSnapshotSecrets {
     #>
     param([Parameter(Mandatory = $true)][string]$Snapshot, [scriptblock]$OnLine)
     function Say([string]$Text) { if ($OnLine) { & $OnLine $Text }; Write-ToolkitLog $Text }
-    $result = [pscustomobject]@{ Encrypted = $false; Restricted = $false; Files = @() }
+    $result = [pscustomobject]@{ Encrypted = $false; Restricted = $false; Files = @(); Failed = @() }
     # شكل المصدر: install\.env — شكل الحزمة المترجمة: install\system\.env.
     # الاثنان يُشفّران؛ الأول وحده كان يترك .env الحزمة صريحًا في اللقطة.
     foreach ($relative in @("install\.env", "install\.env.local", "install\system\.env", "install\system\.env.local")) {
@@ -197,8 +197,11 @@ function Protect-ErpSnapshotSecrets {
                 $result.Encrypted = $true
                 $result.Files += $relative
                 Say ("أسرار اللقطة اتشفّرت بمفتاح النسخ: " + $relative)
+            } else {
+                $result.Failed += $relative
             }
         } catch {
+            $result.Failed += $relative
             Write-ToolkitLog ("تعذّر تشفير " + $relative + " في اللقطة: " + $_.Exception.Message) "WARN"
         }
     }
@@ -290,7 +293,10 @@ function Update-ErpInstall {
         "snapshot", "--install", $layout.Root, "--versions", $versionsRoot, "--keep", [string]$Keep, "--label", $Label
     )
     Say ("لقطة الإصدار: " + $snapshot.snapshot)
-    $null = Protect-ErpSnapshotSecrets -Snapshot $snapshot.snapshot -OnLine $OnLine
+    $protected = Protect-ErpSnapshotSecrets -Snapshot $snapshot.snapshot -OnLine $OnLine
+    if (@($protected.Failed).Count -gt 0) {
+        throw ("تشفير أسرار لقطة الإصدار فشل (" + ($protected.Failed -join "، ") + ") — أُلغي التحديث قبل أي تغيير حتى لا تبقى أسرار صريحة في اللقطة. اضبط مفتاح النسخ ثم أعد المحاولة.")
+    }
 
     # 4) ربط اللقطة بنسخة القاعدة **قبل** أي تغيير: أي رجوع لاحق يحتاجها
     $metaPath = Join-Path $snapshot.snapshot "upgrade.json"
@@ -444,6 +450,10 @@ function Undo-ErpInstall {
         "--keep", [string](Get-ErpVersionKeep), "--label", "قبل الرجوع", "--protect", $versionLeaf
     )
     Say ("لقطة الحالة الحالية: " + $current.snapshot)
+    $protectedCurrent = Protect-ErpSnapshotSecrets -Snapshot $current.snapshot -OnLine $OnLine
+    if (@($protectedCurrent.Failed).Count -gt 0) {
+        throw ("تشفير أسرار لقطة الحالة الحالية فشل (" + ($protectedCurrent.Failed -join "، ") + ") — أُلغي الرجوع قبل أي تغيير.")
+    }
 
     # 2) استعادة قاعدة الترقية إلى قاعدة مؤقتة (الحالية ما اتلمستش)
     $dbRestored = ""
@@ -455,7 +465,7 @@ function Undo-ErpInstall {
         if (-not [string]::IsNullOrWhiteSpace($PgAdminPassword)) { Set-PgAdminCredential -Password $PgAdminPassword -User "postgres" }
         if ([string]::IsNullOrEmpty($script:PgAdminPassword)) { throw "كلمة سر مدير PostgreSQL مطلوبة لاستعادة القاعدة — لم يُغيَّر شيء." }
         if (-not (Test-PgAdminCredential)) { throw "كلمة سر مدير PostgreSQL غير صحيحة — لم يُغيَّر شيء." }
-        $stamp = Get-Date -Format "yyyyMMddHHmmss"
+        $stamp = (Get-Date -Format "yyyyMMddHHmmss") + "_" + [Guid]::NewGuid().ToString("N").Substring(0, 8)
         $tempDb = ($parts.Database + "_rollback_" + $stamp)
         $dbSetAside = ($parts.Database + "_before_" + $stamp)
         Say ("استعادة قاعدة الترقية إلى " + $tempDb + " ...")
@@ -471,6 +481,16 @@ function Undo-ErpInstall {
     #    يترك التثبيت غير قابل للتشغيل.
     if ($tempDb) {
         $parts = Get-DatabaseUrlParts -Url (Get-EnvValue -Key "DATABASE_URL" -Path $layout.EnvPath)
+        # journal رجوع قبل أول إعادة تسمية: انقطاع كهرباء بين الشوطين
+        # كان يترك قاعدة باسم غير متوقع بلا أثر يدل على الأسماء.
+        $rollbackJournal = Join-Path $Version "rollback-journal.json"
+        try {
+            [pscustomobject]@{
+                state = "swapping"; database = $parts.Database; temp_db = $tempDb
+                set_aside_db = $dbSetAside; version = $Version
+                started_at = (Get-Date -Format "yyyy-MM-ddTHH:mm:ss")
+            } | ConvertTo-Json | Set-Content -LiteralPath $rollbackJournal -Encoding UTF8
+        } catch { Write-ToolkitLog ("تعذّر كتابة journal الرجوع: " + $_.Exception.Message) "WARN" }
         Say "تبديل القاعدتين ..."
         try {
             $null = Rename-PgDatabase -OldName $parts.Database -NewName $dbSetAside
@@ -502,7 +522,7 @@ function Undo-ErpInstall {
         $restoreError = $_.Exception.Message
         if ($dbRestored) {
             try {
-                $null = Rename-PgDatabase -OldName $parts.Database -NewName ($parts.Database + "_rollback_failed")
+                $null = Rename-PgDatabase -OldName $parts.Database -NewName ($parts.Database + "_rollback_failed_" + [Guid]::NewGuid().ToString("N").Substring(0, 8))
                 $null = Rename-PgDatabase -OldName $dbSetAside -NewName $parts.Database
                 $dbRestored = ""
                 Say "فشل إرجاع الكود — أُعيدت القاعدة إلى حالتها السابقة."

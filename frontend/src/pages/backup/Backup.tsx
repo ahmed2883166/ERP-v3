@@ -282,6 +282,20 @@ export default function BackupPage() {
     }
   };
 
+  const cancelRestore = async () => {
+    // إلغاء خادمي: الرمز يُبطل والملف المحجوز يُحذف، لا مسح حالة محلية فقط.
+    if (restoreTicket) {
+      try {
+        await apiPost("/backup/restore/cancel/", { token: restoreTicket.token });
+      } catch {
+        // انتهت المهلة غالبًا — الإلغاء المحلي يكفي حينها.
+      }
+    }
+    setRestoreTicket(null);
+    setRestorePassword("");
+    setRestoreTyped("");
+  };
+
   // -- التصفير --
   const [resetReq, setResetReq] = useState<ResetRequestData | null>(null);
   const [reqBusy, setReqBusy] = useState(false);
@@ -754,6 +768,19 @@ export default function BackupPage() {
                     {restoreTicket.filename} ({fmtSize(restoreTicket.size)}) — أكمل
                     التأكيد خلال {restoreTicket.expires_in_minutes} دقائق.
                   </p>
+                  {restoreTicket.package &&
+                  (restoreTicket.package.database || restoreTicket.package.app_version) ? (
+                    <p className="muted small">
+                      هوية النسخة: قاعدة «{restoreTicket.package.database || "؟"}»
+                      {restoreTicket.package.company_id
+                        ? ` — شركة رقم ${restoreTicket.package.company_id}`
+                        : ""}
+                      {restoreTicket.package.app_version
+                        ? ` — إصدار البرنامج ${restoreTicket.package.app_version}`
+                        : ""}
+                      . تأكد أنها النسخة المقصودة قبل التأكيد.
+                    </p>
+                  ) : null}
                   {restoreTicket.package ? (
                     restoreTicket.package.complete ? (
                       <p className="muted small">
@@ -795,12 +822,7 @@ export default function BackupPage() {
                   <Button variant="danger" type="button" disabled={ restoreConfirmBusy || !restorePassword || restoreTyped.trim() !== restoreTicket.confirmation } onClick={confirmRestore}>
                     {restoreConfirmBusy ? "جارٍ الاستعادة…" : "تنفيذ الاستعادة"}
                   </Button>
-                  <Button variant="outline-secondary" type="button" disabled={restoreConfirmBusy} onClick={() => {
-                      setRestoreTicket(null);
-                      setRestorePassword("");
-                      setRestoreTyped("");
-                    }}
-                  >
+                  <Button variant="outline-secondary" type="button" disabled={restoreConfirmBusy} onClick={cancelRestore}>
                     إلغاء
                   </Button>
                 </div>

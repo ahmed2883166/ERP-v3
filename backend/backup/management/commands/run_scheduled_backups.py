@@ -16,7 +16,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 
 from backup.models import BackupRun, BackupSchedule
-from backup.services import run_scheduled_backup, scheduler_status, sweep_backup_orphans
+from backup.services import run_scheduled_backups_batch, scheduler_status, sweep_backup_orphans
 
 
 class Command(BaseCommand):
@@ -66,8 +66,7 @@ class Command(BaseCommand):
             self.stdout.write("لا توجد جداول مستحقة.")
             return
         ok = failed = skipped = partial = 0
-        for schedule in due:
-            run = run_scheduled_backup(schedule)
+        for schedule, run in zip(due, run_scheduled_backups_batch(due)):
             if run.status == BackupRun.STATUS_SKIPPED:
                 skipped += 1
                 self.stdout.write(f"SKIPPED: {schedule.company} — تشغيل آخر للجدول نفسه جارٍ الآن.")

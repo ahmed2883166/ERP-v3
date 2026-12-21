@@ -25,6 +25,7 @@ import logging
 import os
 import subprocess
 import tempfile
+import uuid
 import zipfile
 from contextlib import contextmanager
 from datetime import date, datetime, time
@@ -127,6 +128,30 @@ def m2m_fields(model):
             yield field
 
 
+# هوية الهدف الخارجي (خارج نطاق الشركة) لإعادة ربط M2M بهويته لا برقمه:
+# مجموعة الصلاحيات باسمها، وصلاحية Django بكودها ونوع محتواها. أي هدف
+# خارجي آخر له حقل فريد code/name يُربط به، وما لا هوية له يُذكر في
+# التصدير كتحذير بدل أن يضيع بصمت (بند 18).
+EXTERNAL_M2M_IDENTITY = {
+    "auth.Group": ("name",),
+    "auth.Permission": ("codename", "content_type__app_label", "content_type__model"),
+}
+
+
+def _external_identity_fields(target):
+    label = target._meta.label
+    if label in EXTERNAL_M2M_IDENTITY:
+        return EXTERNAL_M2M_IDENTITY[label]
+    for name in ("code", "name"):
+        try:
+            field = target._meta.get_field(name)
+        except Exception:
+            continue
+        if getattr(field, "unique", False):
+            return (name,)
+    return ()
+
+
 def collect_m2m_entries(model, rows, scoped_labels, using=None):
     """روابط many-to-many لصفوف موديل: {اسم: {model, field, target, rows}}.
 
@@ -142,11 +167,26 @@ def collect_m2m_entries(model, rows, scoped_labels, using=None):
     for field in m2m_fields(model):
         target = field.related_model
         target_label = target._meta.label
-        if target_label not in scoped_labels and target_label not in ref_identity.GLOBAL_IDENTITY_FIELDS:
-            # هدف خارج نطاق الشركة وبلا هوية ثابتة مسجلة: لا يُنقل.
-            # أما المرجع العام ذو الهوية (مجموعات/صلاحيات مستخدم) فيُصدَّر
-            # وتُكتب هويته في الـmanifest فيعيد الاسترجاع ربطه بها لا برقمه
-            # (بندا ١٨/٢٠: كان المستخدم يرجع بلا مجموعات بصمت).
+        external = target_label not in scoped_labels
+        identity_fields = _external_identity_fields(target) if external else ()
+        if external and not identity_fields and target_label not in ref_identity.GLOBAL_IDENTITY_FIELDS:
+            # هدف خارج نطاق الشركة وبلا هوية ثابتة (لا في سجل المراجع
+            # العامة ولا حقل فريد code/name): لا يُنقل، لكن عدده يُسجَّل
+            # ليظهر تحذيرًا في البيان ويفشل الاسترجاع بدل أن يختفي
+            # بصمت (بند 18). أما ذو الهوية (مجموعات/صلاحيات مستخدم)
+            # فيُصدَّر وتُكتب هويته في الـmanifest فيعيد الاسترجاع ربطه
+            # بها لا برقمه (بندا ١٨/٢٠).
+            through = field.remote_field.through
+            count = through._default_manager.using(using).filter(**{f"{field.m2m_field_name()}__in": ids}).count()
+            if count:
+                out[f"{model._meta.label}.{field.name}"] = {
+                    "model": model._meta.label,
+                    "field": field.name,
+                    "target": target_label,
+                    "external": True,
+                    "unidentifiable": count,
+                    "rows": [],
+                }
             continue
         through = field.remote_field.through
         source_name = field.m2m_field_name()
@@ -158,13 +198,26 @@ def collect_m2m_entries(model, rows, scoped_labels, using=None):
         )
         if not pairs:
             continue
-        out[f"{model._meta.label}.{field.name}"] = {
+        rows_out = [{"left": left, "right": right} for left, right in pairs]
+        entry = {
             "model": model._meta.label,
             "field": field.name,
             "target": target_label,
-            "global_target": target_label not in scoped_labels,
-            "rows": [{"left": left, "right": right} for left, right in pairs],
+            "global_target": external,
+            "rows": rows_out,
         }
+        if external and identity_fields:
+            # الهدف العام يُربط بهويته (اسم المجموعة/كود الصلاحية) لا
+            # برقمه: الرقم نفسه على تنصيب آخر قد يعني مجموعة أخرى.
+            right_ids = {right for _left, right in pairs}
+            identities = {}
+            for values in target._default_manager.using(using).filter(pk__in=right_ids).values("pk", *identity_fields):
+                identities[values["pk"]] = {name: values[name] for name in identity_fields}
+            for row in rows_out:
+                row["right_identity"] = identities.get(row["right"])
+            entry["external"] = True
+            entry["identity_fields"] = list(identity_fields)
+        out[f"{model._meta.label}.{field.name}"] = entry
     return out
 
 
@@ -286,7 +339,9 @@ def _snapshot():
 
     يعيد اسم الاتصال الذي تُنفَّذ عليه الاستعلامات (`using`).
     """
-    alias = EXPORT_SNAPSHOT_ALIAS
+    # alias فريد لكل تصدير: الاسم الثابت كان يتصادم عند تصديرين متزامنين
+    # (الثاني يستبدل اتصال الأول وأول من ينتهي يغلق اتصال الآخر).
+    alias = f"{EXPORT_SNAPSHOT_ALIAS}_{uuid.uuid4().hex[:16]}"
     # اتصال ثانٍ لنفس القاعدة بلا تسجيله في `connections.databases`:
     # التسجيل يعني alias دائمًا يمرّ على كل استعلام، والتسجيل المؤقت
     # يُرفض داخل TestCase (Django يمنع اتصالات غير معلنة). الاتصال
@@ -343,6 +398,7 @@ def export_company(company, out_path, *, actor=None, password=None):
     # محتوى/جدول ضريبي/مجموعة): هويتها تُكتب في الـmanifest فيعيد
     # الاسترجاع الربط بالهوية لا بالرقم (بندا ٢٠/٢١).
     global_ids = {}
+    export_warnings = []
 
     out_path = Path(out_path)
     # الحزمة المشفرة تحمل امتدادًا صريحًا، فلا تُخلط مع ZIP مفتوح.
@@ -447,12 +503,28 @@ def export_company(company, out_path, *, actor=None, password=None):
                             "field": entry["field"],
                             "target": entry["target"],
                             "global_target": bool(entry.get("global_target")),
+                            "external": bool(entry.get("external")),
+                            "identity_fields": entry.get("identity_fields") or [],
+                            "unidentifiable": int(entry.get("unidentifiable") or 0),
                         }
                         if entry.get("global_target"):
                             global_ids.setdefault(entry["target"], set()).update(
                                 pair["right"] for pair in entry["rows"]
                             )
-                warnings = []
+                        if entry.get("unidentifiable"):
+                            export_warnings.append(
+                                f"روابط {key} إلى «{entry['target']}» "
+                                f"({entry['unidentifiable']}) لا هوية ثابتة لها فلن تُنقل — "
+                                "أعد ضبطها يدويًا بعد الاسترجاع."
+                            )
+                warnings = list(export_warnings)
+                # بند 30: سجل التدقيق خارج نسخة الشركة — تحذير بارز في
+                # البيان لا مجرد سطر في excluded_models.
+                warnings.append(
+                    "سجل التدقيق (audit.AuditLog) لا يدخل نسخة الشركة: الشركة "
+                    "المسترجعة تبدأ بتاريخ تدقيق فارغ، والسجل الأصلي يبقى في "
+                    "قاعدة التنصيب الذي أُخذت منه النسخة."
+                )
                 totals = trial_balance(company, using=snapshot_alias)
                 if totals["unposted_entries"]:
                     # البيانات موجودة في الحزمة، لكن الميزان لا يعكسها؛ المالك
@@ -479,6 +551,13 @@ def export_company(company, out_path, *, actor=None, password=None):
                             "الاسترجاع على تنصيب آخر سيرفضها صراحة بدل ربطها بالرقم."
                         )
                 manifest["global_refs"] = global_refs
+            # بصمة مخطط باتجاهين (بند 24): ما يعرفه هذا الإصدار من جداول
+            # وحقول، ليكشف الاسترجاع غياب جدول/حقل جديد في نسخة أقدم
+            # بدل تمريره بقيم افتراضية صامتة.
+            manifest["schema"] = {
+                label: sorted(field.attname for field in model._meta.concrete_fields)
+                for label, (model, _path) in scoped.items()
+            }
             manifest["tables"] = table_meta
             manifest["m2m"] = m2m_meta
             manifest["totals"] = totals
@@ -504,10 +583,17 @@ def export_company(company, out_path, *, actor=None, password=None):
                     # له سطر في البيان (بند ١٣٢).
                     manifest["files"].append({**base, **written_members[storage_name]})
                     continue
-                data = disk_path.read_bytes()
                 zip_path = f"{FILES_DIR}/{index:06d}{Path(storage_name).suffix}"
-                archive.writestr(zip_path, data)
-                member = {"zip_path": zip_path, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+                # نسخ متدفق قطعة قطعة (بند 19): مرفق 2GB لا يُقرأ كاملًا
+                # في الذاكرة، والبصمة والحجم يُحسبان أثناء النسخ.
+                digest = hashlib.sha256()
+                size = 0
+                with disk_path.open("rb") as source, archive.open(zip_path, "w") as sink:
+                    for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                        sink.write(chunk)
+                        digest.update(chunk)
+                        size += len(chunk)
+                member = {"zip_path": zip_path, "size": size, "sha256": digest.hexdigest()}
                 written_members[storage_name] = member
                 manifest["files"].append({**base, **member})
             manifest["counts"] = {
@@ -519,15 +605,12 @@ def export_company(company, out_path, *, actor=None, password=None):
             manifest["checksum"] = _manifest_checksum(manifest)
             archive.writestr(MANIFEST_NAME, json.dumps(manifest, ensure_ascii=False, indent=1, sort_keys=True))
 
-        # التشفير من ملف ZIP مؤقت إلى الحاوية النهائية، ثم حذف المؤقت.
-        blob = Path(tmp_name).read_bytes()
-        container = export_crypto.encrypt_bytes(blob, password)
+        # تشفير متدفق من ملف ZIP المؤقت إلى الحاوية النهائية (بند 19):
+        # الحزمة كلها لا تدخل الذاكرة في أي خطوة.
         enc_fd, enc_name = tempfile.mkstemp(prefix=".company-backup-", suffix=".enc", dir=str(out_path.parent))
+        os.close(enc_fd)
         try:
-            with os.fdopen(enc_fd, "wb") as handle:
-                handle.write(container)
-                handle.flush()
-                os.fsync(handle.fileno())
+            export_crypto.encrypt_file(tmp_name, enc_name, password)
             os.replace(enc_name, out_path)
         except BaseException:
             Path(enc_name).unlink(missing_ok=True)
@@ -543,7 +626,7 @@ def export_company(company, out_path, *, actor=None, password=None):
         "kdf": export_crypto.KDF_NAME,
         "iterations": export_crypto.KDF_ITERATIONS,
         "file": out_path.name,
-        "sha256": hashlib.sha256(out_path.read_bytes()).hexdigest(),
+        "sha256": sha256_file(out_path),
     }
     return manifest
 

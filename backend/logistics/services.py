@@ -4267,28 +4267,43 @@ def claim_discounts_by_invoice(company, invoice_ids, *, as_of_date=None, branch=
     (خطاف قراءة في retail) بلا موديل جديد ولا إيصال نقدي وهمي.
 
     - ``amount`` فقط: الشطب يخصم ٢١٢٠ ويدائن ٤٢٠٠ ولا يمس ١١٠٠.
-    - ``status=POSTED``: العكس يوسم REVERSED ويُخرج التسوية، وقيد العكس
-      مؤرخ بتاريخ التسوية نفسه، فالحالة كما في الدفتر في أي تاريخ.
+    - فعّالية تاريخية: عكس التسوية من مستندها مؤرخ بتاريخ التسوية
+      نفسه فيلغيها من يومها كالدفتر، أما عكس قيدها مباشرة بتاريخ
+      لاحق فكانت التسوية تختفي من كل التواريخ (POSTED فقط) فينتفخ
+      مستحق فاتورة في أعمار تسبق العكس عن رصيد ١١٠٠ وقتها.
     """
+    from accounting.services import EFFECTIVE_STATUSES, entry_active_as_of, journal_reversal_flips
+    from core.clock import today as _clock_today
+
     ids = [int(pk) for pk in (invoice_ids or [])]
     if not ids:
         return {}
     qs = OwnerClaimSettlement.objects.filter(
         company=company,
         method=OwnerClaimSettlement.Method.DISCOUNT,
-        status=OwnerClaimSettlement.Status.POSTED,
+        status__in=(OwnerClaimSettlement.Status.POSTED, OwnerClaimSettlement.Status.REVERSED),
         sales_invoice_id__in=ids,
         journal_entry__isnull=False,
-        journal_entry__status="POSTED",
-    )
+        journal_entry__status__in=EFFECTIVE_STATUSES,
+    ).select_related("journal_entry")
     if as_of_date is not None:
         qs = qs.filter(settlement_date__lte=as_of_date)
     if branch is not None:
         qs = qs.filter(sales_invoice__branch=branch)
-    return {
-        row["sales_invoice_id"]: money(row["total"])
-        for row in qs.values("sales_invoice_id").annotate(total=Sum("amount"))
-    }
+    rows = list(qs)
+    flips = journal_reversal_flips([row.journal_entry_id for row in rows])
+    when = as_of_date or _clock_today()
+    out = {}
+    for row in rows:
+        if not entry_active_as_of(
+            row.journal_entry_id,
+            flips,
+            when,
+            entry_status=row.journal_entry.status if row.journal_entry_id else None,
+        ):
+            continue
+        out[row.sales_invoice_id] = money(out.get(row.sales_invoice_id, ZERO) + row.amount)
+    return out
 
 
 def _waybill_ledger_cost(waybill, amounts) -> Decimal:
@@ -4417,12 +4432,16 @@ def waybill_profit_report(company, *, branch=None, date_from=None, date_to=None)
         total = money(-_entry_amount(entry, ("4",)))
         # المرتجعات المرحّلة تُخصم من الإيراد (قيد المرتجع مدين 4xxx)؛
         # إهمالها كان يجعل ربح البوليصة أعلى من الدفتر بعد أي مرتجع.
+        # مرتجع بتاريخه: مرتجع 2026 كان يخصم من تقرير بوليصة 2024
+        # بأثر رجعي. بلا date_to (as_of=None) كل المرتجعات كما كانت.
         returns_total = money(
             sum(
                 (
                     money(ret.subtotal) - money(ret.discount_total)
                     for ret in invoice.returns.all()
-                    if ret.status == SalesReturn.Status.POSTED and journal_entry_is_effective(ret.journal_entry)
+                    if ret.status == SalesReturn.Status.POSTED
+                    and journal_entry_is_effective(ret.journal_entry)
+                    and (as_of is None or ret.return_date <= as_of)
                 ),
                 ZERO,
             )

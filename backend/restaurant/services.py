@@ -82,18 +82,37 @@ def order_totals(order) -> tuple[Decimal, Decimal]:
 
 
 def _branch_treasury(order) -> TreasuryAccount:
-    """خزينة نقدية نشطة بعملة الشركة **لفرع الطلب** — لا بديل."""
+    """خزينة قبض الطلب: المختارة صراحة، وإلا صندوق الفرع للنقدي وبنك
+    الفرع للبطاقة/المنصة (مطاعم ٥) — لا بديل من فرع آخر."""
     if order.branch_id is None:
         raise RestaurantPostingError("الطلب بلا فرع — لا يُقبض له. انسب الطلب لفرعه أولًا حتى يُقبض في خزينة فرعه.")
+    if order.payment_treasury_id:
+        treasury = order.payment_treasury
+        if (
+            treasury.company_id != order.company_id
+            or treasury.branch_id != order.branch_id
+            or not treasury.is_active
+            or (treasury.currency_id and treasury.currency_id != order.company.currency_id)
+        ):
+            raise RestaurantPostingError("خزينة القبض المختارة لا تصلح لهذا الطلب (شركة/فرع/عملة/نشاط).")
+        return treasury
+    kind = (
+        TreasuryAccount.Kind.CASH
+        if order.payment_method == RestaurantOrder.PaymentMethod.CASH
+        else TreasuryAccount.Kind.BANK
+    )
     treasuries = TreasuryAccount.objects.filter(
         company=order.company,
-        kind=TreasuryAccount.Kind.CASH,
+        kind=kind,
         is_active=True,
         branch_id=order.branch_id,
     ).filter(models.Q(currency__isnull=True) | models.Q(currency=order.company.currency))
     treasury = treasuries.order_by("pk").first()
     if treasury is None:
-        raise RestaurantPostingError("لا خزينة نقدية نشطة بعملة الشركة لفرع الطلب — اضبط خزينة الفرع أولًا ليُرحَّل القبض.")
+        label = "نقدية" if kind == TreasuryAccount.Kind.CASH else "بنك"
+        raise RestaurantPostingError(
+            f"لا خزينة {label} نشطة بعملة الشركة لفرع الطلب — اضبط خزينة الفرع أولًا ليُرحَّل القبض."
+        )
     return treasury
 
 
@@ -111,6 +130,11 @@ def post_restaurant_order(order: RestaurantOrder, user=None) -> RestaurantOrder:
     total = _money(subtotal + tax)
     if total <= 0:
         raise RestaurantPostingError("إجمالي الطلب صفر — لا قيد لطلب بلا مبلغ.")
+    commission = _money(order.commission_amount)
+    if commission < 0 or commission >= total:
+        raise RestaurantPostingError("عمولة الدفع يجب أن تكون صفرًا أو أكثر وأقل من إجمالي الطلب.")
+    if commission > 0 and order.payment_method == RestaurantOrder.PaymentMethod.CASH:
+        raise RestaurantPostingError("عمولة على دفع نقدي — العمولة للبطاقة/المنصة فقط.")
     treasury = _branch_treasury(order)
     revenue = get_account(order.company, "4000")
     vat = get_account(order.company, "2100")
@@ -131,12 +155,21 @@ def post_restaurant_order(order: RestaurantOrder, user=None) -> RestaurantOrder:
                 "description": f"ضريبة طلب مطعم — طاولة {order.table_number}",
             }
         )
+    if commission > 0:
+        counterpart_lines.append(
+            {
+                "account": get_account(order.company, "6010"),
+                "debit": commission,
+                "credit": ZERO,
+                "description": f"عمولة دفع طلب مطعم — طاولة {order.table_number}",
+            }
+        )
     try:
         txn = post_treasury_transaction(
             company=order.company,
             treasury_account=treasury,
             kind=TreasuryTransaction.Kind.RECEIPT,
-            amount=total,
+            amount=_money(total - commission),
             transaction_date=clock_today(),
             description=f"طلب مطعم — طاولة {order.table_number}",
             counterpart_lines=counterpart_lines,
@@ -260,6 +293,18 @@ def return_restaurant_order(order: RestaurantOrder, items=None, *, reason="", us
     treasury = order.treasury_transaction.treasury_account
     revenue = get_account(order.company, "4000")
     vat = get_account(order.company, "2100")
+    # نصيب المرتجع من العمولة بنسبة قيمته من إجمالي الطلب، والمرتجع
+    # المكمل يأخذ باقي العمولة الفعلي فلا يضيع قرش.
+    commission_total = _money(order.commission_amount)
+    commission_done = _money(order.returns.aggregate(v=models.Sum("commission_amount"))["v"] or ZERO)
+    order_total = _money(order.total_amount)
+    refunded_before_total = _money(order.returns.aggregate(v=models.Sum("total"))["v"] or ZERO)
+    if commission_total <= 0:
+        commission_refund = ZERO
+    elif _money(refunded_before_total + total) >= order_total:
+        commission_refund = _money(commission_total - commission_done)
+    else:
+        commission_refund = _money(commission_total * total / order_total) if order_total else ZERO
     counterpart_lines = []
     if refund_subtotal > 0:
         counterpart_lines.append(
@@ -279,12 +324,21 @@ def return_restaurant_order(order: RestaurantOrder, items=None, *, reason="", us
                 "description": f"ضريبة مرتجع طلب مطعم — طاولة {order.table_number}",
             }
         )
+    if commission_refund > 0:
+        counterpart_lines.append(
+            {
+                "account": get_account(order.company, "6010"),
+                "debit": ZERO,
+                "credit": commission_refund,
+                "description": f"عكس عمولة مرتجع طلب مطعم — طاولة {order.table_number}",
+            }
+        )
     try:
         txn = post_treasury_transaction(
             company=order.company,
             treasury_account=treasury,
             kind=TreasuryTransaction.Kind.PAYMENT,
-            amount=total,
+            amount=_money(total - commission_refund),
             transaction_date=clock_today(),
             description=f"مرتجع طلب مطعم — طاولة {order.table_number}",
             counterpart_lines=counterpart_lines,
@@ -300,6 +354,7 @@ def return_restaurant_order(order: RestaurantOrder, items=None, *, reason="", us
         subtotal=refund_subtotal,
         tax_total=refund_tax,
         total=total,
+        commission_amount=commission_refund,
         reason=reason or "",
         treasury_transaction=txn,
     )
@@ -389,12 +444,22 @@ def cancel_paid_order(order: RestaurantOrder, *, reason, user=None, confirm_nega
                 "description": f"ضريبة إلغاء طلب مطعم — طاولة {order.table_number}",
             }
         )
+    commission = _money(order.commission_amount)
+    if commission > 0:
+        counterpart_lines.append(
+            {
+                "account": get_account(order.company, "6010"),
+                "debit": ZERO,
+                "credit": commission,
+                "description": f"عكس عمولة إلغاء طلب مطعم — طاولة {order.table_number}",
+            }
+        )
     try:
         txn = post_treasury_transaction(
             company=order.company,
             treasury_account=receipt.treasury_account,
             kind=TreasuryTransaction.Kind.PAYMENT,
-            amount=total,
+            amount=_money(total - commission),
             transaction_date=clock_today(),
             description=f"إلغاء طلب مطعم — طاولة {order.table_number}",
             counterpart_lines=counterpart_lines,

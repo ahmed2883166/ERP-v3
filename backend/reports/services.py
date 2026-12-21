@@ -70,6 +70,11 @@ REVENUE_CODES = {
     "4710",
     "4720",  # أرباح فروق عملة غير محققة
 }  # 4220 تعويضات تأمين الأصول
+# إيراد النشاط وحده يدخل مجمل الربح (ق-8): مبيعات/نقل/خدمات/مقاولات/طبي.
+# الإيرادات الأخرى (4200) وأرباح الاستبعاد (4210) والتعويضات (4220) وفروق
+# العملة (4710/4720) وأي حساب إيراد مخصص خارج هذه الجذور تُفصل أسفل المجمل،
+# فلا يتضخم الهامش بإيراد لا تكلفة مباشرة له. البادئة تشمل الحسابات الفرعية.
+ACTIVITY_REVENUE_PREFIXES = ("400", "401", "410", "430", "431")
 COGS_CODES = {"5000"}
 PROJECT_COST_CODES = {"6300"}
 STD_VARIANCE_CODES = {"5100"}
@@ -369,13 +374,27 @@ def income_statement(company, date_from, date_to, branch=None) -> dict:
     std_variance = _account_net(rows, STD_VARIANCE_CODES)
     stock_diff = _account_net(rows, STOCK_DIFF_CODES)
     other_expenses = _kind_net(rows, "expense") - cogs - project_costs - std_variance - stock_diff
-    gross_profit = revenue - cogs
-    net_income = gross_profit - project_costs - std_variance - stock_diff - other_expenses + stock_surplus
+    # مجمل ربح النشاط (ق-8): إيراد النشاط − تكلفته المباشرة (بضاعة + مشاريع).
+    # كان كل الإيراد (مقاولات وفروق عملة وإيرادات أخرى) يدخل المجمل وتكلفة
+    # المشروع أسفله، فالهامش مضخم. الإيرادات الأخرى تُفصل أسفل المجمل،
+    # وصافي الربح كما هو بالضبط.
+    activity_revenue = sum(
+        (
+            Decimal(row["credit"] or "0") - Decimal(row["debit"] or "0")
+            for row in rows
+            if row["kind"] == "revenue" and row["code"].startswith(ACTIVITY_REVENUE_PREFIXES)
+        ),
+        Decimal("0"),
+    ).quantize(CENT, rounding=ROUND_HALF_UP)
+    other_revenue = revenue - activity_revenue
+    gross_profit = activity_revenue - cogs - project_costs
+    net_income = gross_profit + other_revenue - std_variance - stock_diff - other_expenses + stock_surplus
     # بنود القائمة بالحساب: ورقة الطباعة تعرض كل بند بسطر (مدين/دائن/رصيد)
     # تحت بنده، فالإجماليات وحدها لا تكفي. البنود تُصنَّف بنفس مجموعات
     # الأكواد المستخدمة في الإجماليات أعلاه، فلا يظهر سطر في غير بنده.
     _buckets = {
         "revenue": [],
+        "other_revenue": [],
         "cogs": [],
         "project_costs": [],
         "standard_cost_variance": [],
@@ -393,7 +412,7 @@ def income_statement(company, date_from, date_to, branch=None) -> dict:
             amount = Decimal(row["debit"] or "0") - Decimal(row["credit"] or "0")
         code = row["code"]
         if row["kind"] == "revenue":
-            key = "revenue"
+            key = "revenue" if code.startswith(ACTIVITY_REVENUE_PREFIXES) else "other_revenue"
         elif code in cogs_codes:
             key = "cogs"
         elif code in PROJECT_COST_CODES:
@@ -416,7 +435,8 @@ def income_statement(company, date_from, date_to, branch=None) -> dict:
             }
         )
     _income_totals = {
-        "revenue": revenue,
+        "revenue": activity_revenue,
+        "other_revenue": other_revenue,
         "cogs": cogs,
         "project_costs": project_costs,
         "standard_cost_variance": std_variance,
@@ -424,9 +444,10 @@ def income_statement(company, date_from, date_to, branch=None) -> dict:
         "other_expenses": other_expenses,
     }
     _income_labels = {
-        "revenue": "الإيرادات",
+        "revenue": "إيرادات النشاط",
         "cogs": "تكلفة البضاعة المباعة",
         "project_costs": "تكاليف المشاريع",
+        "other_revenue": "إيرادات أخرى",
         "standard_cost_variance": "فروق التكلفة المعيارية",
         "stock_difference": "فروق المخزون",
         "other_expenses": "مصروفات أخرى",
@@ -456,6 +477,9 @@ def income_statement(company, date_from, date_to, branch=None) -> dict:
         "date_from": str(date_from),
         "date_to": str(date_to),
         "revenue": _money(revenue),
+        "activity_revenue": _money(activity_revenue),
+        "other_revenue": _money(other_revenue),
+        "gross_profit_basis_ar": "إيرادات النشاط − تكلفة البضاعة − تكاليف المشاريع؛ الإيرادات الأخرى أسفل المجمل",
         "cogs": _money(cogs),
         "gross_profit": _money(gross_profit),
         "project_costs": _money(project_costs),
@@ -593,12 +617,13 @@ def balance_sheet(company, as_of_date, branch=None) -> dict:
     assets = _kind_net(rows, "asset")
     liabilities = _kind_net(rows, "liability")
     equity = _kind_net(rows, "equity")
+    clearing_codes = set()
+    clearing = Decimal("0")
     if branch is not None:
         # جاري بين الفروع في ميزانية الفرع: دائن (الفرع المستلم) التزامٌ
         # عليه للفرع المرسل لا أصل سالب، ومدين (المرسل) يبقى أصلًا.
         # الإعادة تصنيف لا تُغيّر المعادلة: النقل بين البندين متساوٍ.
         clearing_codes = _clearing_codes(company)
-        clearing = Decimal("0")
         for row in rows:
             if row["code"] in clearing_codes:
                 clearing += Decimal(row["debit"] or "0") - Decimal(row["credit"] or "0")
@@ -650,13 +675,30 @@ def balance_sheet(company, as_of_date, branch=None) -> dict:
     # ولم يؤكده المستخدم بعد. التصنيف يبقى كما هو فلا يتحرك رقم، لكن
     # التقرير نفسه يعرض التنبيه: المستخدم يفتح الميزانية فيعرف أن فيه
     # N حسابًا يحتاج تأكيدًا — لا أن يكشفه في دليل الحسابات وحده.
+    from accounting.statement_class import suggested_statement_class
+
+    def _suggestion(account):
+        names, node, seen = [], account["code"], set()
+        while node and node not in seen:
+            seen.add(node)
+            names.append(_names.get(node) or "")
+            node = _parents.get(node)
+        return suggested_statement_class(account["kind"], names)
+
     _estimated_accounts = [
-        {"code": account["code"], "name_ar": account["name_ar"]}
+        {
+            "code": account["code"],
+            "name_ar": account["name_ar"],
+            "statement_class": account["statement_class"],
+            # اقتراح موجّه للتأكيد الجماعي (ق-5): من كلمات المدة الصريحة
+            # فقط، وNone حين لا دليل (كلمة تمويل وحدها) فيختار المستخدم.
+            "suggested_statement_class": _suggestion(account),
+        }
         for account in _accounts
         if account["statement_class_estimated"]
     ]
     statement_split = None
-    if any(_classes.values()):
+    if any(_classes.values()) or clearing < 0:
         _split = {
             "current_assets": Decimal("0"),
             "non_current_assets": Decimal("0"),
@@ -665,6 +707,10 @@ def balance_sheet(company, as_of_date, branch=None) -> dict:
         }
         for row in rows:
             if row["kind"] not in ("asset", "liability"):
+                continue
+            if clearing < 0 and row["code"] in clearing_codes:
+                # ج-1: نفس إعادة تصنيف 1900 الدائن في الإجماليات — التقسيم
+                # كان يجمعه أصلًا متداولًا سالبًا فيناقض الإجماليات والنسب.
                 continue
             net = Decimal(row["debit"] or "0") - Decimal(row["credit"] or "0")
             cls = _class_of(row["code"], row["kind"])
@@ -676,6 +722,8 @@ def balance_sheet(company, as_of_date, branch=None) -> dict:
                 _split["current_liabilities"] += -net
             elif cls == "NON_CURRENT_LIABILITY":
                 _split["non_current_liabilities"] += -net
+        if clearing < 0:
+            _split["current_liabilities"] += -clearing
         statement_split = {key: _money(value) for key, value in _split.items()}
 
     # بنود الميزانية من **شجرة الحسابات** لا من قائمة مجموعات ثابتة:
@@ -1924,7 +1972,10 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
             "net_total": _money(c["total"] - per_customer_advances.get(c["customer_id"], Decimal("0"))),
             "overdue": _money(per_customer_overdue.get(c["customer_id"], Decimal("0"))),
         }
-        for c in sorted(per_customer.values(), key=lambda x: -x["total"])
+        for c in sorted(
+            per_customer.values(),
+            key=lambda x: -(x["total"] - per_customer_advances.get(x["customer_id"], Decimal("0"))),
+        )
     ]
     return {
         "company": company.id,
@@ -1970,14 +2021,65 @@ def control_account_gaps(company, as_of_date, branch=None) -> dict:
             cache["ar"] = ar_aging(company, as_of_date, branch=branch)
         return cache["ar"]
 
+    def _ap_aging():
+        if "ap" not in cache:
+            cache["ap"] = ap_aging(company, as_of_date, branch=branch)
+        return cache["ap"]
+
+    def _subcontractor_2000():
+        """رصيد 2000 المنسوب لشهادات/دفعات الباطن حتى التاريخ (دائن موجب).
+
+        أعمار الموردين لا تقرأ مقاولي الباطن، فمقارنة 2000 بها وحدها
+        تُظهر مستحق الباطن فرقًا وهميًا — أو تُترك «بلا دفتر فرعي» كما
+        كانت. الأساس: أعمار موردين (صافٍ) + دفتري باطن من قيوده.
+        """
+        if "sub2000" in cache:
+            return cache["sub2000"]
+        from contracting.models import SubcontractorCertificate, SubcontractorPayment
+
+        cert_ids = [
+            str(pk)
+            for pk in SubcontractorCertificate.objects.filter(contract__company=company).values_list("pk", flat=True)
+        ]
+        pay_ids = [
+            str(pk)
+            for pk in SubcontractorPayment.objects.filter(contract__company=company).values_list("pk", flat=True)
+        ]
+        total = Decimal("0")
+        if cert_ids or pay_ids:
+            lines = JournalLine.objects.filter(
+                entry__company=company,
+                entry__status__in=EFFECTIVE_STATUSES,
+                entry__entry_date__lte=as_of_date,
+                account__code="2000",
+            ).filter(
+                Q(entry__source_type="subcontractor_certificate", entry__source_id__in=cert_ids)
+                | Q(entry__source_type__startswith="subcontractor_payment", entry__source_id__in=pay_ids)
+            )
+            if branch is not None:
+                lines = lines.filter(entry__branch=branch)
+            agg = lines.aggregate(debit=Sum("debit"), credit=Sum("credit"))
+            total = (agg["credit"] or Decimal("0")) - (agg["debit"] or Decimal("0"))
+        cache["sub2000"] = total
+        return total
+
     known = {
         "1100": (
-            "أعمار الذمم المدينة + ذمم المرضى",
-            lambda: _dec(_ar_aging()["net_total"]) + _dec(_medical_aging()["patient_total"]),
+            "أعمار الذمم المدينة + ذمم المرضى (صافٍ بعد فائض السداد)",
+            lambda: (
+                _dec(_ar_aging()["net_total"])
+                + _dec(_medical_aging()["patient_total"])
+                - _dec(_medical_aging().get("patient_advances", "0"))
+            ),
         ),
         "1120": (
-            "أعمار ذمم شركات التأمين",
-            lambda: _dec(_medical_aging()["insurance_total"]),
+            "أعمار ذمم شركات التأمين (صافٍ بعد فائض السداد)",
+            lambda: _dec(_medical_aging()["insurance_total"]) - _dec(_medical_aging().get("insurance_advances", "0")),
+        ),
+        # 2000 التزام: رصيد الميزان (مدين−دائن) سالب، فالفرعي بإشارته.
+        "2000": (
+            "أعمار الموردين (صافٍ) + مستحق مقاولي الباطن الدفتري",
+            lambda: -(_dec(_ap_aging()["net_total"]) + _dec(_subcontractor_2000())),
         ),
     }
     rows = []
@@ -2047,17 +2149,32 @@ def medical_receivables_aging(company, as_of_date, branch=None) -> dict:
     """
     from medical.models import VisitInvoice, VisitPayment
 
-    invoices = list(
+    # فاتورة عُكست لاحقًا كانت فعّالة قبل عكسها: فلترة POSTED وحدها
+    # تمحوها من أعمار شهرها فيفصل التقرير عن 1100/1120 وقتها.
+    from accounting.services import entry_active_as_of as _active_as_of
+
+    _candidates = list(
         VisitInvoice.objects.filter(
             company=company,
-            status=VisitInvoice.Status.POSTED,
+            status__in=(VisitInvoice.Status.POSTED, VisitInvoice.Status.REVERSED),
             invoice_date__lte=as_of_date,
-            journal_entry__status=JournalEntry.Status.POSTED,
             **({"branch": branch} if branch is not None else {}),
         )
-        .select_related("visit__patient", "insurance_claim")
+        .filter(Q(journal_entry__isnull=True) | Q(journal_entry__status__in=EFFECTIVE_STATUSES))
+        .select_related("visit__patient", "insurance_claim", "journal_entry")
         .order_by("invoice_date", "id")
     )
+    _flips = journal_reversal_flips([inv.journal_entry_id for inv in _candidates])
+    invoices = [
+        inv
+        for inv in _candidates
+        if _active_as_of(
+            inv.journal_entry_id,
+            _flips,
+            as_of_date,
+            entry_status=inv.journal_entry.status if inv.journal_entry_id else None,
+        )
+    ]
     if not invoices:
         empty = {key: Decimal("0") for key in ("current", "1_30", "31_60", "61_90", "over_90")}
         return {
@@ -2069,6 +2186,10 @@ def medical_receivables_aging(company, as_of_date, branch=None) -> dict:
             "insurance_total": "0.00",
             "overdue": "0.00",
             "pending_claims": "0.00",
+            "advances": "0.00",
+            "patient_advances": "0.00",
+            "insurance_advances": "0.00",
+            "net_total": "0.00",
             "patients": [],
             "insurers": [],
         }
@@ -2077,16 +2198,27 @@ def medical_receivables_aging(company, as_of_date, branch=None) -> dict:
     # بند ١٨٠: تحصيل فبراير لا يُخصم من أعمار يناير — بلا فلتر التاريخ كان
     # تقرير أي تاريخ سابق للتحصيل يقرأه مسدَّدًا (حصة يناير 10,000 حُصّلت
     # في فبراير ⇒ أعمار يناير صفر بدل 10,000).
-    for row in (
+    _pay_candidates = list(
         VisitPayment.objects.filter(
             invoice__in=invoices,
-            status=VisitPayment.Status.POSTED,
+            status__in=(VisitPayment.Status.POSTED, VisitPayment.Status.REVERSED),
             payment_date__lte=as_of_date,
-        )
-        .values("invoice_id", "kind")
-        .annotate(total=Sum("amount"))
-    ):
-        paid.setdefault(row["kind"], {})[row["invoice_id"]] = row["total"] or Decimal("0")
+        ).select_related("treasury_transaction__journal_entry")
+    )
+    _pay_flips = journal_reversal_flips(
+        [pay.treasury_transaction.journal_entry_id if pay.treasury_transaction_id else None for pay in _pay_candidates]
+    )
+    for pay in _pay_candidates:
+        entry = pay.treasury_transaction.journal_entry if pay.treasury_transaction_id else None
+        if not _active_as_of(
+            entry.pk if entry else None,
+            _pay_flips,
+            as_of_date,
+            entry_status=entry.status if entry else None,
+        ):
+            continue
+        bucket = paid.setdefault(pay.kind, {})
+        bucket[pay.invoice_id] = bucket.get(pay.invoice_id, Decimal("0")) + (pay.amount or Decimal("0"))
 
     buckets = {key: Decimal("0") for key in ("current", "1_30", "31_60", "61_90", "over_90")}
     patient_buckets = {key: Decimal("0") for key in buckets}
@@ -2112,6 +2244,25 @@ def medical_receivables_aging(company, as_of_date, branch=None) -> dict:
         bucket = _bucket(age)
         patient_due = (invoice.patient_share or Decimal("0")) - paid["PATIENT"].get(invoice.pk, Decimal("0"))
         insurance_due = (invoice.insurance_share or Decimal("0")) - paid["INSURANCE"].get(invoice.pk, Decimal("0"))
+        # فائض سداد (12,000 على حصة 10,000) رصيد لصالح المريض/التأمين:
+        # كان يختفي بشرط due>0 فيزيد صافي التقرير عن الدفتر بالفائض.
+        if patient_due < 0:
+            row = patients.setdefault(
+                invoice.visit.patient_id,
+                {
+                    "partner_id": invoice.visit.patient_id,
+                    "partner_name": invoice.visit.patient.name if invoice.visit.patient else "",
+                    "current": Decimal("0"),
+                    "1_30": Decimal("0"),
+                    "31_60": Decimal("0"),
+                    "61_90": Decimal("0"),
+                    "over_90": Decimal("0"),
+                    "total": Decimal("0"),
+                    "overdue": Decimal("0"),
+                    "advances": Decimal("0"),
+                },
+            )
+            row["advances"] += -patient_due
         if patient_due > 0:
             patients.setdefault(
                 invoice.visit.patient_id,
@@ -2125,6 +2276,7 @@ def medical_receivables_aging(company, as_of_date, branch=None) -> dict:
                     "over_90": Decimal("0"),
                     "total": Decimal("0"),
                     "overdue": Decimal("0"),
+                    "advances": Decimal("0"),
                 },
             )
             patients[invoice.visit.patient_id][bucket] += patient_due
@@ -2134,6 +2286,29 @@ def medical_receivables_aging(company, as_of_date, branch=None) -> dict:
             if age > 0:
                 patients[invoice.visit.patient_id]["overdue"] += patient_due
                 overdue += patient_due
+        if insurance_due < 0:
+            claim0 = getattr(invoice, "insurance_claim", None)
+            name0 = (claim0.insurance_company if claim0 and claim0.insurance_company else "") or (
+                invoice.visit.patient.insurance_company
+                if invoice.visit.patient and invoice.visit.patient.insurance_company
+                else "تأمين"
+            )
+            row = insurers.setdefault(
+                name0,
+                {
+                    "partner_id": name0,
+                    "partner_name": name0,
+                    "current": Decimal("0"),
+                    "1_30": Decimal("0"),
+                    "31_60": Decimal("0"),
+                    "61_90": Decimal("0"),
+                    "over_90": Decimal("0"),
+                    "total": Decimal("0"),
+                    "overdue": Decimal("0"),
+                    "advances": Decimal("0"),
+                },
+            )
+            row["advances"] += -insurance_due
         if insurance_due > 0:
             claim = getattr(invoice, "insurance_claim", None)
             # ذمة شركة التأمين تنشأ بتقديم المطالبة لا بترحيل فاتورة الزيارة
@@ -2168,6 +2343,7 @@ def medical_receivables_aging(company, as_of_date, branch=None) -> dict:
                     "over_90": Decimal("0"),
                     "total": Decimal("0"),
                     "overdue": Decimal("0"),
+                    "advances": Decimal("0"),
                 },
             )
             insurers[name][bucket] += insurance_due
@@ -2182,6 +2358,7 @@ def medical_receivables_aging(company, as_of_date, branch=None) -> dict:
         return [
             {
                 **{key: _money(value) for key, value in row.items() if isinstance(value, Decimal)},
+                "net_total": _money(row["total"] - row.get("advances", Decimal("0"))),
                 "partner_id": row["partner_id"],
                 "partner_name": row["partner_name"],
             }
@@ -2189,6 +2366,8 @@ def medical_receivables_aging(company, as_of_date, branch=None) -> dict:
         ]
 
     total = sum(buckets.values(), Decimal("0"))
+    patient_advances = sum((r.get("advances", Decimal("0")) for r in patients.values()), Decimal("0"))
+    insurance_advances = sum((r.get("advances", Decimal("0")) for r in insurers.values()), Decimal("0"))
     return {
         "company": company.id,
         "as_of": str(as_of_date),
@@ -2196,6 +2375,10 @@ def medical_receivables_aging(company, as_of_date, branch=None) -> dict:
         "total": _money(total),
         "patient_total": _money(sum(patient_buckets.values(), Decimal("0"))),
         "insurance_total": _money(sum(insurance_buckets.values(), Decimal("0"))),
+        "advances": _money(patient_advances + insurance_advances),
+        "patient_advances": _money(patient_advances),
+        "insurance_advances": _money(insurance_advances),
+        "net_total": _money(total - patient_advances - insurance_advances),
         "overdue": _money(overdue),
         # حصة التأمين على فواتير لم تُقدَّم مطالبتها بعد — ليست ذمة على الشركة.
         "pending_claims": _money(pending_claims),
@@ -2242,6 +2425,17 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
             Supplier.objects.filter(company=company).exclude(opening_balance=0).values_list("pk", flat=True)
         )
         partner_ids |= _partners_with_future_opening_adjustment(company, "supplier", as_of_date)
+    # مورّد مرتجع غير مربوط بلا فاتورة/افتتاحي: مرتجعه يخصم من ذمته
+    # ولو لم يكن مورّد أي فاتورة في القائمة.
+    partner_ids |= set(
+        PurchaseReturn.objects.filter(
+            company=company,
+            status__in=(PurchaseReturn.Status.POSTED, PurchaseReturn.Status.REVERSED),
+            return_date__lte=as_of_date,
+            purchase_invoice__isnull=True,
+            **({"branch": branch} if branch is not None else {}),
+        ).values_list("supplier_id", flat=True)
+    )
     balances = {}
     landed_rows = []
     opening_remaining = {}
@@ -2315,21 +2509,68 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
                     break
         return remaining
 
-    # مرتجعات بلا فاتورة مربوطة تُوزَّع FIFO على فواتير المورّد؛
-    # المربوطة بفاتورة خصمها المساعد أصلًا من مستحقها.
-    returns = (
+    # مرتجعات بلا فاتورة مربوطة تُوزَّع على الافتتاحي (أقدم دين) ثم
+    # FIFO على فواتير المورّد؛ المربوطة بفاتورة خصمها المساعد أصلًا.
+    # مرآة جانب العملاء: مرتجع عُكس لاحقًا فعّال قبل عكسه، وبمبلغ
+    # مدين 2000 في قيده (صافي خصم المنبع/القيمة الدفترية) لا بإجماليه
+    # — إجمالي 20,000 عليه خصم منبع 200 كان ينقص الأعمار 20,000
+    # والدفتر 19,800، ومرتجع على افتتاحي 50,000 بلا فواتير كان يضيع
+    # فتبقى الشريحة كاملة.
+    from accounting.services import entry_active_as_of as _ap_active_as_of
+
+    _ret_candidates = list(
         PurchaseReturn.objects.filter(
             company=company,
-            status=PurchaseReturn.Status.POSTED,
+            status__in=(PurchaseReturn.Status.POSTED, PurchaseReturn.Status.REVERSED),
             return_date__lte=as_of_date,
             purchase_invoice__isnull=True,
             **({"branch": branch} if branch is not None else {}),
         )
-        .filter(journal_entry__status="POSTED")
+        .filter(Q(journal_entry__isnull=True) | Q(journal_entry__status__in=EFFECTIVE_STATUSES))
+        .select_related("journal_entry")
         .order_by("return_date", "id")
     )
-    for ret in returns:
-        _allocate(ret.supplier_id, ret.total)
+    _ret_flips = journal_reversal_flips([ret.journal_entry_id for ret in _ret_candidates])
+    return_leftover = {}
+    for ret in _ret_candidates:
+        if not _ap_active_as_of(
+            ret.journal_entry_id,
+            _ret_flips,
+            as_of_date,
+            entry_status=ret.journal_entry.status if ret.journal_entry_id else None,
+        ):
+            continue
+        amount = ret.total or Decimal("0")
+        if ret.journal_entry_id:
+            ap_debit = JournalLine.objects.filter(entry_id=ret.journal_entry_id, account__code="2000").aggregate(
+                total=Sum("debit")
+            )["total"]
+            if ap_debit is not None:
+                amount = ap_debit
+        remaining = Decimal(amount)
+        if branch is None and opening_remaining.get(ret.supplier_id, Decimal("0")) > 0:
+            take = min(opening_remaining[ret.supplier_id], remaining)
+            opening_remaining[ret.supplier_id] -= take
+            remaining -= take
+        if remaining > 0:
+            remaining = _allocate(ret.supplier_id, remaining)
+        if remaining > 0:
+            # فائض مرتجع بلا دين يقابله: رصيد لصالح الشركة عند المورّد.
+            return_leftover[ret.supplier_id] = return_leftover.get(ret.supplier_id, Decimal("0")) + remaining
+    # تخصيص كامل زائد عن مستحق فاتورة (رصيد سالب) يستهلك الافتتاحي
+    # أولًا ثم يظهر مقدمًا — بلا هذا تبقى شريحة افتتاحي وهمية رغم
+    # سدادها ضمن تخصيص أكبر من فاتورته.
+    allocation_excess = {}
+    for inv in invoices:
+        if balances.get(inv.id, Decimal("0")) < 0:
+            excess = -balances[inv.id]
+            balances[inv.id] = Decimal("0")
+            if branch is None and opening_remaining.get(inv.supplier_id, Decimal("0")) > 0:
+                take = min(opening_remaining[inv.supplier_id], excess)
+                opening_remaining[inv.supplier_id] -= take
+                excess -= take
+            if excess > 0:
+                allocation_excess[inv.supplier_id] = allocation_excess.get(inv.supplier_id, Decimal("0")) + excess
 
     # المدفوعات استهلكها مساعد القيمة الدفترية أصلًا (مخصصة على
     # فواتيرها + تجمع FIFO بعد الرصيد الافتتاحي) — لا تُخصم هنا
@@ -2469,6 +2710,14 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
         excess = excess_map.get(inv.id, {}).get("excess_amount", Decimal("0"))
         if excess > 0:
             per_supplier_advances[inv.supplier_id] = per_supplier_advances.get(inv.supplier_id, Decimal("0")) + excess
+    for sup_id, amount in return_leftover.items():
+        per_supplier_advances[sup_id] = per_supplier_advances.get(sup_id, Decimal("0")) + amount
+    for sup_id, amount in allocation_excess.items():
+        # excess_map قد يحمل نفس الفائض من خريطة السداد؛ لا يُجمع مرتين
+        # إن كان مسجلًا أصلًا لهذا المورّد بمبلغ يغطيه.
+        already = per_supplier_advances.get(sup_id, Decimal("0")) - return_leftover.get(sup_id, Decimal("0"))
+        if amount > already:
+            per_supplier_advances[sup_id] = per_supplier_advances.get(sup_id, Decimal("0")) + (amount - already)
     # مرآة العملاء: افتتاحي مدين (سالب) مقدم للمورّد، متبقيه
     # بعد استهلاكه على فواتيره يظهر في advances.
     for sup_id, opening in opening_remaining.items():
@@ -2519,7 +2768,10 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
             "net_total": _money(s["total"] - per_supplier_advances.get(s["supplier_id"], Decimal("0"))),
             "overdue": _money(per_supplier_overdue.get(s["supplier_id"], Decimal("0"))),
         }
-        for s in sorted(per_supplier.values(), key=lambda x: -x["total"])
+        for s in sorted(
+            per_supplier.values(),
+            key=lambda x: -(x["total"] - per_supplier_advances.get(x["supplier_id"], Decimal("0"))),
+        )
     ]
     return {
         "company": company.id,
@@ -2533,6 +2785,25 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
     }
 
 
+def _reversed_doc_ids(model, company, date_from, date_to, branch=None):
+    """معرّفات مستندات وقع عكس قيدها داخل الفترة (قاعدة شهر العكس).
+
+    المستند المعكوس يبقى في شهره الأصلي كما أُعلن، وأثر العكس يقع
+    سالبًا في شهر قيد العكس — نفس قاعدة تقارير الضريبة
+    (_reversed_within_period). فلترة POSTED وحدها كانت تمحو فاتورة
+    يناير المعكوسة في فبراير من الشهرين معًا.
+    """
+    qs = model.objects.filter(
+        company=company,
+        status="REVERSED",
+        journal_entry__reversals__entry_date__gte=date_from,
+        journal_entry__reversals__entry_date__lte=date_to,
+    )
+    if branch is not None:
+        qs = qs.filter(branch=branch)
+    return set(qs.values_list("pk", flat=True))
+
+
 def _document_discount_by_product(
     line_model,
     parent_field,
@@ -2544,6 +2815,7 @@ def _document_discount_by_product(
     posted_status,
     date_field,
     rate_field=None,
+    doc_ids=None,
 ):
     """حصص خصم المستند لكل منتج من بنود مستندات الفترة.
 
@@ -2559,13 +2831,19 @@ def _document_discount_by_product(
 
     from retail.services import _allocate_discount
 
+    statuses = posted_status if isinstance(posted_status, (tuple, list)) else (posted_status,)
     filters = {
         f"{parent_field}__company": company,
-        f"{parent_field}__status": posted_status,
-        f"{parent_field}__{date_field}__gte": date_from,
-        f"{parent_field}__{date_field}__lte": date_to,
+        f"{parent_field}__status__in": statuses,
         f"{discount_field}__gt": 0,
     }
+    if doc_ids is not None:
+        # مستندات عُكست داخل الفترة ولو كان تاريخها الأصلي قبلها:
+        # خصمها يُطرح في شهر العكس لا شهر المستند.
+        filters[f"{parent_field}_id__in"] = doc_ids
+    else:
+        filters[f"{parent_field}__{date_field}__gte"] = date_from
+        filters[f"{parent_field}__{date_field}__lte"] = date_to
     if branch is not None:
         filters[f"{parent_field}__branch"] = branch
     fields = [parent_field, discount_field, "product_id", "line_total"]
@@ -2588,11 +2866,19 @@ def _document_discount_by_product(
 
 
 def sales_by_product(company, date_from, date_to, branch=None) -> dict:
-    """المبيعات حسب المنتج من بنود الفواتير المرحّلة (مطروحًا منها المرتجعات)."""
+    """المبيعات حسب المنتج من بنود الفواتير المرحّلة (مطروحًا منها المرتجعات).
+
+    الفاتورة/المرتجع المعكوس لاحقًا يبقى في شهره الأصلي، ويُخصم أثر
+    عكسه في شهر قيد العكس (قاعدة الضريبة) — لا يختفي من الشهرين.
+    """
+    from retail.models import SalesReturn as _SR
+
+    reversed_invoice_ids = _reversed_doc_ids(SalesInvoice, company, date_from, date_to, branch)
+    reversed_return_ids = _reversed_doc_ids(_SR, company, date_from, date_to, branch)
     lines = (
         SalesInvoiceLine.objects.filter(
             invoice__company=company,
-            invoice__status=SalesInvoice.Status.POSTED,
+            invoice__status__in=(SalesInvoice.Status.POSTED, SalesInvoice.Status.REVERSED),
             invoice__invoice_date__gte=date_from,
             invoice__invoice_date__lte=date_to,
             **({"invoice__branch": branch} if branch is not None else {}),
@@ -2610,13 +2896,35 @@ def sales_by_product(company, date_from, date_to, branch=None) -> dict:
         )
         .order_by("-revenue")
     )
+    lines = list(lines)
+    if reversed_invoice_ids:
+        for row in (
+            SalesInvoiceLine.objects.filter(invoice_id__in=reversed_invoice_ids)
+            .values("product__id", "product__name", "product__sku")
+            .annotate(
+                quantity=Sum("quantity"),
+                revenue=Sum(
+                    F("line_total") * F("invoice__exchange_rate"),
+                    output_field=DecimalField(max_digits=24, decimal_places=6),
+                ),
+                cogs=Sum("cogs_amount"),
+            )
+        ):
+            lines.append(
+                {
+                    **row,
+                    "quantity": -(row["quantity"] or Decimal("0")),
+                    "revenue": -(row["revenue"] or Decimal("0")),
+                    "cogs": -(row["cogs"] or Decimal("0")),
+                }
+            )
     # المرتجعات المرحّلة في نفس الفترة تُطرح من مبيعات المنتج.
     from retail.models import SalesReturn, SalesReturnLine
 
     returns = (
         SalesReturnLine.objects.filter(
             sales_return__company=company,
-            sales_return__status=SalesReturn.Status.POSTED,
+            sales_return__status__in=(SalesReturn.Status.POSTED, SalesReturn.Status.REVERSED),
             sales_return__return_date__gte=date_from,
             sales_return__return_date__lte=date_to,
             **({"sales_return__branch": branch} if branch is not None else {}),
@@ -2648,20 +2956,43 @@ def sales_by_product(company, date_from, date_to, branch=None) -> dict:
         date_from,
         date_to,
         branch,
-        SalesInvoice.Status.POSTED,
+        (SalesInvoice.Status.POSTED, SalesInvoice.Status.REVERSED),
         "invoice_date",
         rate_field="invoice__exchange_rate",
     )
+    if reversed_invoice_ids:
+        for pid, share in _document_discount_by_product(
+            SalesInvoiceLine,
+            "invoice",
+            "invoice__discount_total",
+            company,
+            date_from,
+            date_to,
+            branch,
+            (SalesInvoice.Status.REVERSED,),
+            "invoice_date",
+            rate_field="invoice__exchange_rate",
+            doc_ids=reversed_invoice_ids,
+        ).items():
+            discount_by_product[pid] -= share
     by_product = {}
     for row in lines:
-        by_product[row["product__id"]] = {
-            "product_id": row["product__id"],
-            "product_name": row["product__name"],
-            "sku": row["product__sku"],
-            "quantity": Decimal(row["quantity"] or "0"),
-            "revenue": Decimal(row["revenue"] or "0") - discount_by_product.get(row["product__id"], Decimal("0")),
-            "cogs": Decimal(row["cogs"] or "0"),
-        }
+        entry = by_product.setdefault(
+            row["product__id"],
+            {
+                "product_id": row["product__id"],
+                "product_name": row["product__name"],
+                "sku": row["product__sku"],
+                "quantity": Decimal("0"),
+                "revenue": Decimal("0"),
+                "cogs": Decimal("0"),
+            },
+        )
+        entry["quantity"] += Decimal(row["quantity"] or "0")
+        entry["revenue"] += Decimal(row["revenue"] or "0")
+        entry["cogs"] += Decimal(row["cogs"] or "0")
+    for entry in by_product.values():
+        entry["revenue"] -= discount_by_product.get(entry["product_id"], Decimal("0"))
     # مرتجع عليه خصم مستند: إيراد المرتجع صافي بنوده ناقص خصمه، فالخصم
     # يُضاف مرة أخرى عند الطرح.
     return_discount_by_product = _document_discount_by_product(
@@ -2672,10 +3003,47 @@ def sales_by_product(company, date_from, date_to, branch=None) -> dict:
         date_from,
         date_to,
         branch,
-        SalesReturn.Status.POSTED,
+        (SalesReturn.Status.POSTED, SalesReturn.Status.REVERSED),
         "return_date",
         rate_field="sales_return__exchange_rate",
     )
+    if reversed_return_ids:
+        for pid, share in _document_discount_by_product(
+            SalesReturnLine,
+            "sales_return",
+            "sales_return__discount_total",
+            company,
+            date_from,
+            date_to,
+            branch,
+            (SalesReturn.Status.REVERSED,),
+            "return_date",
+            rate_field="sales_return__exchange_rate",
+            doc_ids=reversed_return_ids,
+        ).items():
+            return_discount_by_product[pid] -= share
+    returns = list(returns)
+    if reversed_return_ids:
+        for row in (
+            SalesReturnLine.objects.filter(sales_return_id__in=reversed_return_ids)
+            .values("product__id", "product__name", "product__sku")
+            .annotate(
+                quantity=Sum("quantity"),
+                revenue=Sum(
+                    F("line_total") * Coalesce(F("sales_return__exchange_rate"), Decimal("1")),
+                    output_field=DecimalField(max_digits=24, decimal_places=6),
+                ),
+                cogs=Sum("cogs_amount"),
+            )
+        ):
+            returns.append(
+                {
+                    **row,
+                    "quantity": -(row["quantity"] or Decimal("0")),
+                    "revenue": -(row["revenue"] or Decimal("0")),
+                    "cogs": -(row["cogs"] or Decimal("0")),
+                }
+            )
     for row in returns:
         entry = by_product.setdefault(
             row["product__id"],
@@ -2737,10 +3105,15 @@ def sales_by_customer(company, date_from, date_to, branch=None) -> dict:
     from retail.models import SalesReturnLine
 
     scope = {"branch": branch} if branch is not None else {}
+    # معكوس لاحقًا يبقى في شهره ويُخصم في شهر العكس (قاعدة الضريبة).
+    from retail.models import SalesReturn as _SR2
+
+    reversed_invoice_ids = _reversed_doc_ids(SalesInvoice, company, date_from, date_to, branch)
+    reversed_return_ids = _reversed_doc_ids(_SR2, company, date_from, date_to, branch)
     invoices = (
         SalesInvoice.objects.filter(
             company=company,
-            status=SalesInvoice.Status.POSTED,
+            status__in=(SalesInvoice.Status.POSTED, SalesInvoice.Status.REVERSED),
             invoice_date__gte=date_from,
             invoice_date__lte=date_to,
             **scope,
@@ -2760,7 +3133,7 @@ def sales_by_customer(company, date_from, date_to, branch=None) -> dict:
         row["invoice__customer_id"]: row["cogs"] or Decimal("0")
         for row in SalesInvoiceLine.objects.filter(
             invoice__company=company,
-            invoice__status=SalesInvoice.Status.POSTED,
+            invoice__status__in=(SalesInvoice.Status.POSTED, SalesInvoice.Status.REVERSED),
             invoice__invoice_date__gte=date_from,
             invoice__invoice_date__lte=date_to,
             **{f"invoice__{key}": value for key, value in scope.items()},
@@ -2771,7 +3144,7 @@ def sales_by_customer(company, date_from, date_to, branch=None) -> dict:
     returns = (
         SalesReturn.objects.filter(
             company=company,
-            status=SalesReturn.Status.POSTED,
+            status__in=(SalesReturn.Status.POSTED, SalesReturn.Status.REVERSED),
             return_date__gte=date_from,
             return_date__lte=date_to,
             **scope,
@@ -2787,7 +3160,7 @@ def sales_by_customer(company, date_from, date_to, branch=None) -> dict:
         row["sales_return__customer_id"]: row["cogs"] or Decimal("0")
         for row in SalesReturnLine.objects.filter(
             sales_return__company=company,
-            sales_return__status=SalesReturn.Status.POSTED,
+            sales_return__status__in=(SalesReturn.Status.POSTED, SalesReturn.Status.REVERSED),
             sales_return__return_date__gte=date_from,
             sales_return__return_date__lte=date_to,
             **{f"sales_return__{key}": value for key, value in scope.items()},
@@ -2795,6 +3168,37 @@ def sales_by_customer(company, date_from, date_to, branch=None) -> dict:
         .values("sales_return__customer_id")
         .annotate(cogs=Sum("cogs_amount"))
     }
+
+    invoices = list(invoices)
+    returns = list(returns)
+    if reversed_invoice_ids:
+        for row in (
+            SalesInvoice.objects.filter(pk__in=reversed_invoice_ids)
+            .values("customer__id", "customer__name")
+            .annotate(net=Sum(F("total") - F("tax_total")), tax=Sum("tax_total"), gross=Sum("total"), count=Count("id"))
+        ):
+            invoices.append({k: (-v if isinstance(v, (int, Decimal)) else v) for k, v in row.items()})
+        for row in (
+            SalesInvoiceLine.objects.filter(invoice_id__in=reversed_invoice_ids)
+            .values("invoice__customer_id")
+            .annotate(cogs=Sum("cogs_amount"))
+        ):
+            cid = row["invoice__customer_id"]
+            invoice_cogs[cid] = invoice_cogs.get(cid, Decimal("0")) - (row["cogs"] or Decimal("0"))
+    if reversed_return_ids:
+        for row in (
+            SalesReturn.objects.filter(pk__in=reversed_return_ids)
+            .values("customer__id", "customer__name")
+            .annotate(net=Sum(F("total") - F("tax_total")), tax=Sum("tax_total"), gross=Sum("total"))
+        ):
+            returns.append({k: (-v if isinstance(v, (int, Decimal)) else v) for k, v in row.items()})
+        for row in (
+            SalesReturnLine.objects.filter(sales_return_id__in=reversed_return_ids)
+            .values("sales_return__customer_id")
+            .annotate(cogs=Sum("cogs_amount"))
+        ):
+            cid = row["sales_return__customer_id"]
+            return_cogs[cid] = return_cogs.get(cid, Decimal("0")) - (row["cogs"] or Decimal("0"))
 
     def _entry(customer_id, name):
         return by_customer.setdefault(
@@ -2848,8 +3252,11 @@ def sales_by_customer(company, date_from, date_to, branch=None) -> dict:
                 "sales_total_with_tax": _money(entry["gross_total"] - entry["returns_gross_total"]),
                 "cogs": _money(cogs),
                 "gross_profit": _money(gross_profit),
+                # هامش على صافي سالب/صفر رقم مضلل (+40% لخسارة) — فارغ.
                 "gross_margin_pct": (
-                    str((gross_profit / net_sales * Decimal("100")).quantize(Decimal("0.01"))) if net_sales else None
+                    str((gross_profit / net_sales * Decimal("100")).quantize(Decimal("0.01")))
+                    if net_sales > 0
+                    else None
                 ),
             }
         )
@@ -2889,9 +3296,11 @@ def sales_by_period(company, date_from, date_to, group="month", branch=None) -> 
     def bucket_key(value):
         return value.isoformat() if group == "day" else value.strftime("%Y-%m")
 
+    reversed_invoice_ids = _reversed_doc_ids(SalesInvoice, company, date_from, date_to, branch)
+    reversed_return_ids = _reversed_doc_ids(SalesReturn, company, date_from, date_to, branch)
     invoices = SalesInvoice.objects.filter(
         company=company,
-        status=SalesInvoice.Status.POSTED,
+        status__in=(SalesInvoice.Status.POSTED, SalesInvoice.Status.REVERSED),
         invoice_date__gte=date_from,
         invoice_date__lte=date_to,
         **({"branch": branch} if branch is not None else {}),
@@ -2911,9 +3320,26 @@ def sales_by_period(company, date_from, date_to, group="month", branch=None) -> 
         )
         entry["count"] += 1
         entry["invoices_total"] += Decimal(inv.total)
+    # عكس فاتورة داخل الفترة: سالب في فترة قيد العكس لا فترة الفاتورة.
+    for inv in SalesInvoice.objects.filter(pk__in=reversed_invoice_ids).select_related("journal_entry"):
+        reversal = inv.journal_entry.reversals.order_by("entry_date").first() if inv.journal_entry_id else None
+        when = reversal.entry_date if reversal is not None else inv.invoice_date
+        key = bucket_key(when)
+        entry = buckets.setdefault(
+            key,
+            {
+                "period": key,
+                "count": 0,
+                "invoices_total": Decimal("0"),
+                "returns_count": 0,
+                "returns_total": Decimal("0"),
+            },
+        )
+        entry["count"] -= 1
+        entry["invoices_total"] -= Decimal(inv.total)
     returns = SalesReturn.objects.filter(
         company=company,
-        status=SalesReturn.Status.POSTED,
+        status__in=(SalesReturn.Status.POSTED, SalesReturn.Status.REVERSED),
         return_date__gte=date_from,
         return_date__lte=date_to,
         **({"branch": branch} if branch is not None else {}),
@@ -2932,6 +3358,22 @@ def sales_by_period(company, date_from, date_to, group="month", branch=None) -> 
         )
         entry["returns_count"] += 1
         entry["returns_total"] += Decimal(ret.total)
+    for ret in SalesReturn.objects.filter(pk__in=reversed_return_ids).select_related("journal_entry"):
+        reversal = ret.journal_entry.reversals.order_by("entry_date").first() if ret.journal_entry_id else None
+        when = reversal.entry_date if reversal is not None else ret.return_date
+        key = bucket_key(when)
+        entry = buckets.setdefault(
+            key,
+            {
+                "period": key,
+                "count": 0,
+                "invoices_total": Decimal("0"),
+                "returns_count": 0,
+                "returns_total": Decimal("0"),
+            },
+        )
+        entry["returns_count"] -= 1
+        entry["returns_total"] -= Decimal(ret.total)
     rows = [
         {
             "period": key,
@@ -3832,13 +4274,18 @@ def dashboard_summary(company, branch=None) -> dict:
             (Decimal(b.amount) for b in billings if b.status in ("SUBMITTED", "APPROVED", "PAID")),
             Decimal("0"),
         )
-        open_billings = [b for b in billings if b.status in ("SUBMITTED", "APPROVED")]
+        # المفتوح المعتمد وحده ذمة على العميل؛ المقدَّم غير المعتمد
+        # (SUBMITTED) لم يرحّل شيئًا بعد، وجمعه مع المعتمد كان يعرض
+        # 100,000 لمقدم 80,000 + معتمد 20,000. يُفصل في حقل وحده.
+        open_billings = [b for b in billings if b.status == "APPROVED"]
         open_total = sum((billing_outstanding(b) for b in open_billings), Decimal("0"))
         open_count = sum(1 for b in open_billings if billing_outstanding(b) > 0)
+        submitted_total = sum((Decimal(b.amount) for b in billings if b.status == "SUBMITTED"), Decimal("0"))
         contracting_month = {
             "billings": _money(month_total),
             "open_amount": _money(open_total),
             "open_count": open_count,
+            "submitted_amount": _money(submitted_total),
         }
 
     today_sales_total = Decimal(today_sales["total"])
@@ -3864,7 +4311,10 @@ def dashboard_summary(company, branch=None) -> dict:
         "month_revenue": _money(_current_month(monthly, today)["revenue"]),
         "month_expenses": _money(_current_month(monthly, today)["expenses"]),
         "month_net": _money(_current_month(monthly, today)["revenue"] - _current_month(monthly, today)["expenses"]),
-        "ar_total": _money(aging["total"]),
+        # ذمم اللوحة صافية بعد مقدمات/فائض العملاء كصافي الأعمار
+        # والدفتر؛ الإجمالي قبل المقدمات كان يضخّم المؤشر بمقدارها.
+        "ar_total": _money(aging["net_total"]),
+        "ar_advances": _money(aging["advances"]),
         "ar_buckets": aging["buckets"],
         "chart": chart,
         "active": {
@@ -4013,6 +4463,8 @@ def income_statement_comparison(company, date_from, date_to, compare_year, branc
     prior = income_statement(company, prior_from, prior_to, branch=branch)
     keys = (
         "revenue",
+        "activity_revenue",
+        "other_revenue",
         "cogs",
         "gross_profit",
         "project_costs",
@@ -4043,6 +4495,15 @@ def balance_sheet_comparison(company, as_of_date, compare_year, branch=None):
     prior = balance_sheet(company, prior_as_of, branch=branch)
     keys = ("assets", "liabilities", "equity", "net_income", "total_equity", "difference")
     comparison = {k: _cmp(current[k], prior[k]) for k in keys}
+    # ق-10: سنتان مقفلتان تعرضان صافي ربح فترة صفرًا مقابل صفر، ونتيجة كل
+    # سنة في net_income_closed الجانبي. المقارنة تحملها الآن سطرًا صريحًا
+    # (و«الفعالة» = المقفلة إن وُجدت وإلا صافي الفترة) فلا تضيع 66,000
+    # مقابل 68,000 من جدول المقارنة.
+    comparison["net_income_closed"] = _cmp(current["net_income_closed"] or "0", prior["net_income_closed"] or "0")
+    comparison["net_income_effective"] = _cmp(
+        current["net_income_closed"] if current["net_income_closed"] is not None else current["net_income"],
+        prior["net_income_closed"] if prior["net_income_closed"] is not None else prior["net_income"],
+    )
     return {
         "company": company.id,
         "as_of": str(as_of_date),
@@ -4908,6 +5369,8 @@ def _ratio_components(company, date_from, date_to, branch=None):
         "average": {key: _average(key) for key in AVERAGED_COMPONENT_KEYS},
         "averaging_used": averaging_used,
         "revenue": Decimal(isd["revenue"]),
+        "activity_revenue": Decimal(isd.get("activity_revenue", isd["revenue"])),
+        "other_revenue": Decimal(isd.get("other_revenue", "0")),
         "gross_profit": Decimal(isd["gross_profit"]),
         "net_income": Decimal(isd["net_income"]),
         "cogs": Decimal(isd["cogs"]),
@@ -4915,7 +5378,7 @@ def _ratio_components(company, date_from, date_to, branch=None):
 
 
 # مكوّنات قائمة الدخل التي تُعرض كما هي (تدفقات الفترة لا أرصدة).
-_RATIO_FLOW_KEYS = ("revenue", "gross_profit", "net_income", "cogs")
+_RATIO_FLOW_KEYS = ("revenue", "activity_revenue", "other_revenue", "gross_profit", "net_income", "cogs")
 
 
 # وحدة كل نسبة — مفتاح بمفتاح، لا شرط على اللاحقة: نسبة التداول
@@ -5001,8 +5464,8 @@ def financial_ratios(company, date_from, date_to, compare_year, branch=None):
             "gross_margin",
             "هامش مجمل الربح",
             "ربحية",
-            "مجمل الربح ÷ الإيرادات",
-            lambda c: _div(c["gross_profit"], c["revenue"]),
+            "مجمل ربح النشاط ÷ إيرادات النشاط (الإيرادات الأخرى خارج المجمل)",
+            lambda c: _div(c["gross_profit"], c["activity_revenue"]),
             False,
         ),
         (
@@ -5242,21 +5705,32 @@ def _payroll_results_in_branch(results, branch):
     return results.filter(Q(branch=branch) | Q(branch__isnull=True, employee__branch=branch))
 
 
-def _tax_cycles(company, date_from, date_to):
-    """دورات المرتبات المعتمدة المتداخلة مع الفترة — مرتبة زمنيًا."""
-    return (
-        PayrollCycle.objects.filter(
-            company=company,
-            status__in=TAX_FINAL_CYCLE_STATUSES,
-            period_start__lte=date_to,
-            period_end__gte=date_from,
-        )
-        # دورة عُكس قيدها ليست ضريبة قائمة: حالتها تبقى POSTED لكن التزامها
-        # على المصلحة سقط بقيد العكس، فتقرير الضريبة لا يعدّها (بند ٢١٨).
-        .filter(Q(journal_entry__isnull=True) | Q(journal_entry__reversals__isnull=True))
-        .order_by("period_start", "id")
-        .select_related("rule_set")
+def _tax_cycle_events(company, date_from, date_to):
+    """أحداث دورات المرتبات في الفترة: (دورة، إشارة، تاريخ عكس أو None).
+
+    دورة عُكس قيدها كانت تختفي من كل الفترات بلا سالب بشهر العكس:
+    ضريبة يناير المُعلنة تختفي من يناير ولا تظهر سالبة في فبراير،
+    فيخالف التقرير حركة 2110/2210 في الشهرين. القاعدة كالضريبة:
+    الأصل في فترة الدورة (+1) والعكس سالبًا في شهر قيد العكس (−1).
+    """
+    base = PayrollCycle.objects.filter(company=company, status__in=TAX_FINAL_CYCLE_STATUSES).select_related(
+        "rule_set", "journal_entry"
     )
+    events = []
+    for cycle in base.filter(period_start__lte=date_to, period_end__gte=date_from).order_by("period_start", "id"):
+        events.append((cycle, 1, None))
+    reversed_cycles = (
+        base.filter(
+            journal_entry__reversals__entry_date__gte=date_from,
+            journal_entry__reversals__entry_date__lte=date_to,
+        )
+        .distinct()
+        .order_by("period_start", "id")
+    )
+    for cycle in reversed_cycles:
+        reversal = cycle.journal_entry.reversals.order_by("entry_date").first() if cycle.journal_entry_id else None
+        events.append((cycle, -1, reversal.entry_date if reversal is not None else None))
+    return events
 
 
 def _statutory_lines(result):
@@ -5393,7 +5867,8 @@ def payroll_tax(company, date_from, date_to, branch=None) -> dict:
     كل الفروع كما قبل.
     """
     pack = get_tax_pack(company.country)
-    cycles = list(_tax_cycles(company, date_from, date_to))
+    cycle_events = _tax_cycle_events(company, date_from, date_to)
+    cycles = [cycle for cycle, _sign, _when in cycle_events]
     rows = []
     totals = {
         "gross": Decimal("0"),
@@ -5405,9 +5880,14 @@ def payroll_tax(company, date_from, date_to, branch=None) -> dict:
     }
     employees_seen = set()
     if pack["has_income_tax"]:
-        for cycle in cycles:
+        for cycle, sign, reversal_date in cycle_events:
             version = _tax_version_label(company.country, cycle.period_end)
-            slices = _period_month_slices(cycle.period_start, cycle.period_end, date_from, date_to)
+            if sign < 0:
+                # سالب العكس كاملًا في شهر قيد العكس، لا موزعًا على
+                # أشهر الدورة الأصلية.
+                slices = [(reversal_date.strftime("%Y-%m"), Decimal("1"))] if reversal_date else []
+            else:
+                slices = _period_month_slices(cycle.period_start, cycle.period_end, date_from, date_to)
             results = cycle.results.select_related("employee").prefetch_related("lines")
             results = _payroll_results_in_branch(results, branch)
             for result in results:
@@ -5437,6 +5917,7 @@ def payroll_tax(company, date_from, date_to, branch=None) -> dict:
                 # بأيام الشهر: الدورة العابرة لم تعد تُحسب مرتين (بند ٢١٨).
                 # مفتاح `month` جديد فقط؛ أسماء المفاتيح القائمة كما هي.
                 for month_key, share in slices:
+                    share = share * sign
                     row_gross = (gross * share).quantize(CENT, rounding=ROUND_HALF_UP)
                     row_tax = (tax_amount * share).quantize(CENT, rounding=ROUND_HALF_UP)
                     row_bonus = (bonus_tax * share).quantize(CENT, rounding=ROUND_HALF_UP)
@@ -5466,6 +5947,7 @@ def payroll_tax(company, date_from, date_to, branch=None) -> dict:
                             "tax_version": version,
                             "gross": _money(row_gross),
                             "tax_settlement": _money((settlement_total * share).quantize(CENT, rounding=ROUND_HALF_UP)),
+                            "reversal": sign < 0,
                             "taxable_base": _money(row_taxable) if row_taxable is not None else None,
                             "tax": _money(row_tax),
                             "bonus_tax": _money(row_bonus),
@@ -5518,7 +6000,8 @@ def social_insurance(company, date_from, date_to, branch=None) -> dict:
     حسابها)؛ بلا فرع = كل الفروع كما قبل.
     """
     pack = get_tax_pack(company.country)
-    cycles = list(_tax_cycles(company, date_from, date_to))
+    cycle_events = _tax_cycle_events(company, date_from, date_to)
+    cycles = [cycle for cycle, _sign, _when in cycle_events]
     rows = []
     totals = {
         "employee_share": Decimal("0"),
@@ -5529,7 +6012,7 @@ def social_insurance(company, date_from, date_to, branch=None) -> dict:
         "receivable_posted": Decimal("0"),
     }
     employees_seen = set()
-    for cycle in cycles:
+    for cycle, sign, reversal_date in cycle_events:
         results = cycle.results.select_related("employee").prefetch_related("lines")
         results = _payroll_results_in_branch(results, branch)
         for result in results:
@@ -5552,12 +6035,12 @@ def social_insurance(company, date_from, date_to, branch=None) -> dict:
                     break
             capped = _capped_insurance_base(raw_base, cfg) if raw_base is not None else None
             hazard_capped = _capped_hazard_base(raw_base, cfg) if raw_base is not None else None
-            employee_share = sum((l.amount for l in lines["employee_insurance"]), Decimal("0"))
-            employer_share = sum((l.amount for l in lines["employer_insurance"]), Decimal("0"))
+            employee_share = sign * sum((l.amount for l in lines["employee_insurance"]), Decimal("0"))
+            employer_share = sign * sum((l.amount for l in lines["employer_insurance"]), Decimal("0"))
             # تأمينات الإجازة بدون راتب المحمَّلة على الموظف: التزام كامل
             # على 2210 يقابله مديونية عليه في 1156 — تُعرض سطرًا مستقلًا
             # ولا تُضاف لحصة صاحب العمل (الشركة لا تتحملها).
-            receivable = sum((l.amount for l in lines["insurance_receivable"]), Decimal("0"))
+            receivable = sign * sum((l.amount for l in lines["insurance_receivable"]), Decimal("0"))
             employees_seen.add(result.employee_id)
             totals["employee_share"] += employee_share
             totals["employer_share"] += employer_share
@@ -5584,6 +6067,7 @@ def social_insurance(company, date_from, date_to, branch=None) -> dict:
                 "employee_share": _money(employee_share),
                 "employer_share": _money(employer_share),
                 "insurance_receivable": _money(receivable),
+                "reversal": sign < 0,
             }
             if cfg.get("hazard_rate") not in (None, ""):
                 # فرع أخطار مهنية منفصل (السعودية): أجر الأخطار بحدوده المستقلة.

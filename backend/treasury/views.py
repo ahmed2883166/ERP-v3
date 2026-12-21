@@ -32,6 +32,7 @@ from .serializers import (
 )
 from .services import (
     TreasuryLinkError,
+    assert_manual_counterpart_allowed,
     _require_date,
     create_treasury_transfer_draft,
     post_existing_treasury_transfer,
@@ -494,6 +495,11 @@ class TreasuryTransactionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets
                 status=status.HTTP_400_BAD_REQUEST,
             )
         counterpart = data.get("counterpart_account")
+        # خ-١١: مقابل رقابي في حركة يدوية يفصل دفترًا فرعيًا بلا مستند.
+        try:
+            assert_manual_counterpart_allowed(counterpart)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         # قبض على حساب إيراد: قرار صريح لا افتراضي. الافتراضي صار الحساب
         # الوسيط 1990، فمن يختار إيرادًا بعينه يقصد اعتبار القبض إيرادًا —
         # ويُطلب تأكيد صريح في الطلب كي لا يمرّ الإيراد الوهمي بصمت.

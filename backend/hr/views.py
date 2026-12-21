@@ -2453,7 +2453,14 @@ class PayrollCycleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
     def calculate(self, request, pk=None):
         self._assert_company_wide_cycle("احتساب")
         cycle = self.get_object()
-        result = calculate_payroll_cycle(cycle.pk, actor=request.user)
+        # مصر-٥: تأكيد صريح على الاحتساب بأرقام تأمينات سنة سابقة
+        # (carried_forward) يصل من الشاشة ويُسجَّل في التدقيق.
+        confirm = request.data.get("confirm_carried_forward_insurance") if hasattr(request, "data") else None
+        result = calculate_payroll_cycle(
+            cycle.pk,
+            actor=request.user,
+            confirm_carried_forward_insurance=confirm is True or str(confirm).lower() in ("1", "true", "yes"),
+        )
         return Response(result)
 
     @_service_error
@@ -2784,6 +2791,7 @@ class LeavePolicyView(APIView):
             "carryover_max_days": policy.carryover_max_days,
             "carryover_start_year": policy.carryover_start_year,
             "cap_applies_to_settlement": policy.cap_applies_to_settlement,
+            "long_service_annual_days": policy.long_service_annual_days,
         }
         serializer = LeavePolicySerializer(policy, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
@@ -2841,21 +2849,42 @@ class LeavePolicyView(APIView):
                 },
             },
         )
-        # HR-15: رفع الاستحقاق ليس تعديلًا صامتًا. منذ صارت السياسة مؤرخة،
-        # الزيادة تسري من تاريخ اليوم ولا تعيد كتابة السنوات الماضية؛ التحذير
-        # يوضّح من أين تسري، ويبقى بلا منع.
+        # HR-15: تغيير الاستحقاق ليس تعديلًا صامتًا — رفعًا أو خفضًا
+        # (إجازات-٣: الخفض كان يمر بلا تحذير أصلًا). منذ صارت السياسة
+        # مؤرخة، التغيير يسري من تاريخ اليوم ولا يعيد كتابة السنوات
+        # الماضية؛ التحذير يوضّح من أين يسري، ويبقى بلا منع.
         warnings = []
         for key, label, old_value, new_value in (
             ("annual_days", "الاستحقاق السنوي للسنوية", before["annual_days"], policy.annual_days),
             ("sick_days", "الاستحقاق السنوي للمرضية", before["sick_days"], policy.sick_days),
             ("emergency_days", "الاستحقاق السنوي للعارضة", before["emergency_days"], policy.emergency_days),
+            (
+                "long_service_annual_days",
+                "الاستحقاق السنوي بعد سنوات الخدمة",
+                before["long_service_annual_days"],
+                policy.long_service_annual_days,
+            ),
             ("carryover_max_days", "سقف ترحيل الإجازة", before["carryover_max_days"], policy.carryover_max_days),
         ):
-            if old_value is None or new_value is None:
+            if old_value is None and new_value is None:
                 continue
-            if Decimal(str(new_value)) > Decimal(str(old_value)):
+            if old_value is None:
+                # بلا سقف ← سقف: خفض فعلي للمرحَّل ولو لم يوجد رقم قديم.
                 warnings.append(
-                    f"رفعت {label} من {old_value} إلى {new_value}. يسري الإصدار الجديد من "
+                    f"فرضت {label} ({new_value}) بعد أن كان بلا سقف. يسري الإصدار الجديد من "
+                    f"{policy.effective_from}، والسنوات الماضية تبقى بالقواعد التي كانت سارية وقتها."
+                )
+                continue
+            if new_value is None:
+                warnings.append(
+                    f"ألغيت {label} (كان {old_value}) وصار الترحيل بلا سقف. يسري الإصدار الجديد من "
+                    f"{policy.effective_from}، والسنوات الماضية تبقى بالقواعد التي كانت سارية وقتها."
+                )
+                continue
+            if Decimal(str(new_value)) != Decimal(str(old_value)):
+                verb = "رفعت" if Decimal(str(new_value)) > Decimal(str(old_value)) else "خفّضت"
+                warnings.append(
+                    f"{verb} {label} من {old_value} إلى {new_value}. يسري الإصدار الجديد من "
                     f"{policy.effective_from}، والسنوات الماضية تبقى بالقواعد التي كانت سارية وقتها؛ "
                     "بدل الإجازة في تسوية نهاية الخدمة يُحسب على المتراكم من الإصدارات."
                 )

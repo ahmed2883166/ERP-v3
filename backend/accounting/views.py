@@ -56,7 +56,97 @@ class ChartOfAccountViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "update": ("accounting", "edit"),
         "partial_update": ("accounting", "edit"),
         "destroy": ("accounting", "delete"),
+        "confirm_estimated": ("accounting", "edit"),
     }
+
+    @action(detail=False, methods=["post"], url_path="confirm-estimated")
+    def confirm_estimated(self, request):
+        """تأكيد جماعي موجّه لتصنيف تقديري (ق-5).
+
+        {items: [{id, statement_class}]} لاختيار صريح لكل حساب، أو
+        {confirm_suggested: true} لتأكيد المقترح من كلمات المدة الصريحة
+        فقط — حساب بلا اقتراح (كلمة تمويل وحدها) يبقى تقديريًا ويُعدّ في
+        `skipped_no_suggestion`، فلا يتحرك رقم بلا اختيار مستخدم.
+        كل تأكيد حدث تدقيق قبل/بعد.
+        """
+        from django.db import transaction
+        from rest_framework.exceptions import ValidationError as DRFValidationError
+
+        from .statement_class import suggested_statement_class
+
+        company = company_from_request(request)
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        assert_company_wide_admin(request.user, company, action="تأكيد تصنيف الحسابات")
+        estimated = list(
+            ChartOfAccount.objects.filter(company=company, statement_class_estimated=True).select_related("parent")
+        )
+        by_id = {account.pk: account for account in estimated}
+        valid_by_kind = {
+            "asset": {"CURRENT_ASSET", "NON_CURRENT_ASSET"},
+            "liability": {"CURRENT_LIABILITY", "NON_CURRENT_LIABILITY"},
+        }
+        decisions = {}
+        if request.data.get("confirm_suggested"):
+            for account in estimated:
+                names, node, seen = [], account, set()
+                while node is not None and node.pk not in seen:
+                    seen.add(node.pk)
+                    names.append(node.name_ar or "")
+                    node = node.parent
+                suggestion = suggested_statement_class(account.kind, names)
+                if suggestion:
+                    decisions[account.pk] = suggestion
+        items = request.data.get("items") or []
+        if not isinstance(items, list):
+            raise DRFValidationError({"detail": "items يجب أن تكون قائمة."})
+        for item in items:
+            if not isinstance(item, dict) or item.get("id") not in by_id:
+                raise DRFValidationError({"detail": "حساب غير موجود في قائمة التصنيف التقديري لهذه الشركة."})
+            account = by_id[item["id"]]
+            if item.get("statement_class") not in valid_by_kind.get(account.kind, set()):
+                raise DRFValidationError({"detail": f"تصنيف غير صالح لحساب {account.code} ({account.kind})."})
+            decisions[account.pk] = item["statement_class"]
+        if not decisions:
+            return Response(
+                {
+                    "confirmed": 0,
+                    "skipped_no_suggestion": len(estimated),
+                    "detail": "لا حساب له اقتراح من كلمات مدة صريحة — اختر تصنيف كل حساب بنفسك.",
+                }
+            )
+        with transaction.atomic():
+            for pk, new_class in sorted(decisions.items()):
+                account = ChartOfAccount.objects.select_for_update().get(pk=pk, company=company)
+                if not account.statement_class_estimated:
+                    continue
+                old_class = account.statement_class
+                account.statement_class = new_class
+                account.statement_class_estimated = False
+                account.save(update_fields=["statement_class", "statement_class_estimated"])
+                log_action(
+                    user=request.user,
+                    company=company,
+                    action="update",
+                    resource_type="chart_of_account",
+                    object_id=account.pk,
+                    label=f"{account.code} — {account.name_ar}",
+                    details={
+                        "event": "statement_class_confirmed",
+                        "changes": [
+                            {"field": "statement_class", "key": "statement_class", "old": old_class, "new": new_class}
+                        ],
+                    },
+                )
+        return Response(
+            {
+                "confirmed": len(decisions),
+                "skipped_no_suggestion": len(estimated) - len(decisions),
+                "remaining_estimated": ChartOfAccount.objects.filter(
+                    company=company, statement_class_estimated=True
+                ).count(),
+            }
+        )
 
     def get_queryset(self):
         qs = super().get_queryset()

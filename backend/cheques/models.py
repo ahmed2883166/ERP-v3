@@ -167,6 +167,13 @@ class Cheque(models.Model):
         blank=True,
         default="",
     )
+    # جديد٤: كل قيود زوج إصدار المؤجل عبر دوراته (وسيط + دفعة مورد) —
+    # لا تُمسح عند محو الإصدار، حتى تستبعدها التسوية البنكية دائمًا.
+    post_dated_issue_entry_ids = models.JSONField(
+        "قيود إصدار الشيك المؤجل (سجل دائم)",
+        default=list,
+        blank=True,
+    )
     post_dated_interim_entry = models.ForeignKey(
         "accounting.JournalEntry",
         on_delete=models.PROTECT,

@@ -68,7 +68,7 @@ class BillingRetentionInheritTests(TestCase):
         response = self._create_billing(retention_rate="0")
         self.assertEqual(response.status_code, 201, getattr(response, "data", None))
         billing = ProgressBilling.objects.get(pk=response.data["id"])
-        with self.assertRaisesMessage(ValueError, "أقل من نسبة العقد"):
+        with self.assertRaisesMessage(ValueError, "تخالف نسبة العقد"):
             self._approve(billing)
 
     def test_approve_accepts_contract_rate(self):

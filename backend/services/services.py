@@ -1516,6 +1516,13 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
 
     posted_orders = orders.filter(sales_invoice__status=SalesInvoice.Status.POSTED)
     posted_cycles = cycles.filter(sales_invoice__status=SalesInvoice.Status.POSTED)
+    if branch is not None:
+        # إيراد الفرع بفرع فاتورته صراحة: أمر/دورة بلا فرع كان يُعدّ
+        # في كل فرع فيتضاعف الإيراد بين فرعين. ظهور الصفوف القديمة
+        # بلا فرع في قوائم المتابعة قاعدة قائمة، أما جمع الإيراد
+        # فلا يحتمل العدّ مرتين.
+        posted_orders = posted_orders.filter(sales_invoice__branch=branch)
+        posted_cycles = posted_cycles.filter(sales_invoice__branch=branch)
     if date_from:
         posted_orders = posted_orders.filter(sales_invoice__invoice_date__gte=date_from)
         posted_cycles = posted_cycles.filter(sales_invoice__invoice_date__gte=date_from)
@@ -1607,7 +1614,7 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
         Q(service_orders__isnull=False) | Q(service_billing_cycle__isnull=False)
     )
     if branch is not None:
-        adjustment_invoices = adjustment_invoices.filter(Q(branch=branch) | Q(branch__isnull=True))
+        adjustment_invoices = adjustment_invoices.filter(branch=branch)
     if date_from:
         adjustment_invoices = adjustment_invoices.filter(invoice_date__gte=date_from)
     if date_to:

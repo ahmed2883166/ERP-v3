@@ -295,6 +295,26 @@ def _assert_not_foreign_control_account(account):
     )
 
 
+def assert_manual_counterpart_allowed(account):
+    """خ-١١: الحساب المقابل في حركة يدوية لا يكون حسابًا رقابيًا.
+
+    قبض يدوي مقابل 1100 بلا مستند عميل يفصل دفتر الذمم الفرعي عن
+    الأستاذ. مسارات المستندات (إيصال/دفعة/عهدة/نثريات) تمرّ من
+    خدماتها الخاصة لا من الإدخال اليدوي، فلا يمسّها هذا الحارس.
+    """
+    if account is None:
+        return
+    role = (getattr(account, "control_role", "") or "").strip()
+    if not role:
+        return
+    reason = control_account_reason(account) or role
+    raise ValueError(
+        f"حساب {account.code} ({account.name_ar}) حساب رقابي لدفتر {reason} — "
+        "لا يُستخدم مقابلًا لحركة خزينة يدوية بلا مستند؛ سجّل العملية من "
+        "مستندها (إيصال/دفعة/عهدة) أو اختر حسابًا غير رقابي."
+    )
+
+
 def validate_treasury_account_links(*, company, kind, account, branch, instance=None):
     """التحقق من ترابط حساب الخزينة قبل الإنشاء أو التعديل.
 
@@ -1936,12 +1956,21 @@ def unrealized_fx_summary(company, as_of, rate_by_currency=None, branch=None):
         # TRE-2 (٢): مركز سُوّي بقيد صريح لا يُعلَّم مرة أخرى — صفّ التسوية
         # يغيّر book_value فيبقى unrevalued_base ظاهرًا بعدها، والعلم كان
         # سيطلب تسوية ثانية أبدًا.
-        settled = TreasuryFxRevaluationAdjustment.objects.filter(
-            treasury_account=account,
-            entry__source_type="fx_settlement",
-            entry__status=JournalEntry.Status.POSTED,
-            entry__reversal_of__isnull=True,
-        ).exists()
+        # خامسًا-٣: العلم يصمت بمقدار ما سُوّي فقط — بقية جديدة بعد
+        # إعادة فتح المركز وإغلاقه تُعلَّم من جديد.
+        settled_residual = -sum(
+            (
+                row.amount
+                for row in TreasuryFxRevaluationAdjustment.objects.filter(
+                    treasury_account=account,
+                    entry__source_type="fx_settlement",
+                    entry__status=JournalEntry.Status.POSTED,
+                    entry__reversal_of__isnull=True,
+                    entry__entry_date__lte=as_of,
+                )
+            ),
+            Decimal("0"),
+        )
         fc_balance = Decimal("0")
         book_value = Decimal("0")
         for doc in docs:
@@ -2008,7 +2037,7 @@ def unrealized_fx_summary(company, as_of, rate_by_currency=None, branch=None):
                 # TRE-2 (٢): مركز أُغلق (صفر أجنبي) وبقيت قيمة في الأستاذ
                 # لا تدخل طرفي المقارنة. إعادة التقييم تقفل book_value
                 # وحدها؛ هذا العلم يقول للمستخدم إن هناك ما يُسوّى صريحًا.
-                "needs_settlement": fc_balance == 0 and unrevalued_base != 0 and not settled,
+                "needs_settlement": fc_balance == 0 and (unrevalued_base - settled_residual) != 0,
             }
         )
         total += difference
@@ -2141,6 +2170,8 @@ def settle_closed_fx_position(company, treasury_account, *, reason, as_of=None, 
     if not reason:
         raise ValueError("سبب التسوية مطلوب — قيد بلا سبب لا يُراجع لاحقًا.")
     as_of = _require_date(as_of, "تاريخ التسوية") if as_of else clock_today()
+    if as_of > clock_today():
+        raise ValueError("تاريخ تسوية المركز الأجنبي لا يكون في المستقبل — سجّلها بتاريخ إغلاق المركز الفعلي.")
     account = (
         TreasuryAccount.objects.select_for_update(of=("self",))
         .select_related("account", "currency")
@@ -2158,31 +2189,37 @@ def settle_closed_fx_position(company, treasury_account, *, reason, as_of=None, 
             f"{fc_balance} بتاريخ {as_of} — التسوية للمركز المقفول (صفر) وحده."
         )
     residual = _money(available_balance_as_of(account, as_of) - book_value)
-    if residual == 0:
-        raise ValueError(f"لا بقية تُسوّى في خزينة «{account.name}» ({account.currency.code}) بتاريخ {as_of}.")
-    amount = abs(residual)
     # صفّ التعديل يغيّر book_value بالمقدار نفسه، فيبقى `unrevalued_base`
-    # ظاهرًا بعد التسوية — ولهذا التسوية تُحرس بقيد سابق لا بالبقية وحدها:
-    # بلا الحارس كان تشغيل ثانٍ يرحّل قيدًا ثانيًا للبقية نفسها.
+    # ظاهرًا بعد التسوية — ولهذا تُخصم التسويات السابقة من البقية
+    # الكلية أدناه بدل الحكم عليها وحدها.
     from .models import TreasuryFxRevaluationAdjustment
 
-    previous = (
+    # خامسًا-٣: الحارس لكل إغلاق لا مرة واحدة للأبد. صف التسوية يبقي
+    # البقية ظاهرة في unrevalued_base (يغيّر book_value بمقدارها)،
+    # فالبقية الجديدة وحدها = البقية الكلية ناقص ما سُوّي قبلًا
+    # (مجموع بواقي التسويات السابقة = سالب مجموع صفوف تعديلها).
+    # مركز أُعيد فتحه وأُغلق ببقية 700 بعد تسوية سابقة يُسوّى بـ700
+    # فقط، وتشغيل ثانٍ بلا بقية جديدة يُرفض.
+    prior_settlements = list(
         TreasuryFxRevaluationAdjustment.objects.filter(
             treasury_account=account,
             entry__company=company,
             entry__source_type="fx_settlement",
             entry__status=JournalEntry.Status.POSTED,
             entry__reversal_of__isnull=True,
-        )
-        .select_related("entry")
-        .order_by("-pk")
-        .first()
+            entry__entry_date__lte=as_of,
+        ).select_related("entry")
     )
-    if previous is not None and not dry_run:
+    settled_residual = -sum((row.amount for row in prior_settlements), Decimal("0"))
+    residual = _money(residual - settled_residual)
+    if residual == 0 and not dry_run:
+        previous = prior_settlements[-1] if prior_settlements else None
         raise ValueError(
-            f"مركز خزينة «{account.name}» ({account.currency.code}) سُوّي بالفعل في القيد "
-            f"{previous.entry.number} — اعكس القيد ثم أعد التسوية، وإلا تكررت البقية مرتين."
+            f"مركز خزينة «{account.name}» ({account.currency.code}) سُوّي بالفعل"
+            + (f" في القيد {previous.entry.number}" if previous else "")
+            + " ولا بقية جديدة بعد آخر إغلاق — اعكس قيد التسوية أولًا إن أردت إعادة التسوية."
         )
+    amount = abs(residual)
     # المركز أُغلق فالفرق محقق: يُقيَّد على أرباح/خسائر فروق العملة المحققة.
     # رصيد أستاذ أقل من الدفتري (بقية سالبة) يعني قيمة ناقصة تُضاف: مدين
     # الخزينة / دائن الأرباح. وأكثر منه يعني قيمة زائدة تُشطب: مدين الخسائر.

@@ -318,7 +318,15 @@ export default function PayrollPage() {
             <>
               <div className="form-actions">
                 {canPost && (cycle.status === "draft" || cycle.status === "calculated" || cycle.status === "review") && (
-                  <Button variant="primary" type="button" disabled={acting === `${cycle.id}:calculate`} onClick={() => void runAction(cycle.id, "calculate", () => hrApi.cycles.calculate(cycle.id))}
+                  <Button variant="primary" type="button" disabled={acting === `${cycle.id}:calculate`} onClick={() => {
+                    // مصر-٥: حزمة تأمينات منتهية = الاحتساب بأرقام سنة
+                    // سابقة. لا يمر صامتًا: تأكيد صريح يُرسَل للخادم
+                    // ويُسجَّل في التدقيق، أو إلغاء الاحتساب.
+                    const packWarning = (ruleSets.data ?? []).find((r) => r.id === cycle.rule_set)?.insurance_pack_warning;
+                    const carriedForward = Boolean(packWarning && packWarning.includes("منتهية"));
+                    if (carriedForward && !window.confirm(`${packWarning}\n\nأكّد الاحتساب بأرقام السنة السابقة؟ سيُسجَّل تأكيدك في سجل التدقيق.`)) return;
+                    void runAction(cycle.id, "calculate", () => hrApi.cycles.calculate(cycle.id, carriedForward));
+                  }}
                   >
                     {acting === `${cycle.id}:calculate` ? "جارٍ الاحتساب…" : "احتساب"}
                   </Button>

@@ -9,7 +9,7 @@ import { usePermissions } from "../../permissions";
 // سياسة الإجازات شاشة مستقلة: عرض للسياسة الحالية، وشاشة تعديل لوحدها،
 // وبعد الحفظ رجوع للقائمة مع رسالة نجاح — نفس نمط باقي الشاشات.
 
-type Flash = { flash?: string };
+type Flash = { flash?: string; warnings?: string[] };
 
 export function LeavePolicyPage() {
   // الشاشة كانت بلا فحص صلاحية: رابط التعديل وشاشة الحفظ تظهران لمن يملك
@@ -21,6 +21,9 @@ export function LeavePolicyPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const flash = (location.state as Flash | null)?.flash ?? null;
+  // إجازات-٣: تحذيرات الحفظ (رفع/خفض الاستحقاق) كانت ترجع من API
+  // وتُبتلع — تُمرَّر مع رسالة النجاح وتُعرض على القائمة.
+  const flashWarnings = (location.state as Flash | null)?.warnings ?? [];
   const isEdit = Boolean(useMatch("/hr/leave-policy/edit"));
 
   const [policy, setPolicy] = useState<LeavePolicy | null>(null);
@@ -79,7 +82,7 @@ export function LeavePolicyPage() {
     setSaving(true);
     setError(null);
     try {
-      await apiPut<LeavePolicy>(`/hr/leave-policy/?company=${companyId}`, {
+      const saved = await apiPut<LeavePolicy>(`/hr/leave-policy/?company=${companyId}`, {
         annual_days: Number(annual || policy?.annual_days || 21),
         sick_days: Number(sick || policy?.sick_days || 7),
         emergency_days: Number(emergency || policy?.emergency_days || 6),
@@ -94,7 +97,9 @@ export function LeavePolicyPage() {
         cap_applies_to_settlement: capAffectsEos === true,
       });
       await load();
-      navigate("/hr/leave-policy", { state: { flash: "تم حفظ سياسة الإجازات." } });
+      navigate("/hr/leave-policy", {
+        state: { flash: "تم حفظ سياسة الإجازات.", warnings: saved.warnings ?? [] },
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : "تعذّر حفظ سياسة الإجازات");
     } finally {
@@ -223,6 +228,11 @@ export function LeavePolicyPage() {
             </div>
           )}
           {flash && <div className="alert alert-success">{flash}</div>}
+          {flashWarnings.map((warning) => (
+            <div key={warning} className="alert alert-warning" role="alert">
+              {warning}
+            </div>
+          ))}
           <div className="table-wrap">
             <table className="table">
               <thead>

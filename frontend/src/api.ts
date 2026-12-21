@@ -826,6 +826,9 @@ export interface ClosingBlockerItem {
 export interface ClosingBlocker {
   kind: string;
   title: string;
+  // مسار شاشة المانع وحلّه المكتوب — كانا يصلان من API ولا تعرضهما الشاشة.
+  path?: string;
+  hint?: string;
   count: number;
   items: ClosingBlockerItem[];
 }
@@ -1267,12 +1270,16 @@ export interface ApAgingSupplierRow extends ArAgingBuckets {
   supplier_name: string;
   total: number;
   overdue?: number;
+  advances?: number;
+  net_total?: number;
 }
 
 export interface ApAging {
   buckets: ArAgingBuckets;
   total: number;
   overdue: number;
+  advances?: number;
+  net_total?: number;
   suppliers: ApAgingSupplierRow[];
 }
 
@@ -1479,6 +1486,9 @@ export interface BackupPackageSummary {
   format: string;
   version?: number;
   created_at?: string | null;
+  database?: string;
+  company_id?: number | null;
+  app_version?: string;
   complete: boolean;
   parts: Record<string, { included: boolean; files: number; bytes: number }>;
   missing: string[];
@@ -2148,6 +2158,8 @@ export interface ZReport {
 
 export interface IncomeStatement {
   revenue: number;
+  activity_revenue?: number;
+  other_revenue?: number;
   cogs: number;
   gross_profit: number;
   project_costs: number;
@@ -2214,12 +2226,16 @@ export interface ArAgingCustomerRow extends ArAgingBuckets {
   customer_name: string;
   total: number;
   overdue?: number;
+  advances?: number;
+  net_total?: number;
 }
 
 export interface ArAging {
   buckets: ArAgingBuckets;
   total: number;
   overdue?: number;
+  advances?: number;
+  net_total?: number;
   customers: ArAgingCustomerRow[];
 }
 
@@ -2393,6 +2409,8 @@ export interface LeavePolicy {
   // HR-14: هل سقف الترحيل يمسّ بدل نهاية الخدمة؟ مقفول افتراضيًا —
   // تفعيله يقلّل مستحقات الموظف عند نهاية الخدمة.
   cap_applies_to_settlement?: boolean | null;
+  // تحذيرات تغيير السياسة (رفع/خفض) من رد الحفظ — تُعرض ولا تُبتلع.
+  warnings?: string[];
 }
 
 export interface EmployeeContract {
@@ -3057,8 +3075,12 @@ export const hrApi = {
     get: (id: number) => apiGet<PayrollCycle>(`/hr/payroll-cycles/${id}/`),
     create: (body: unknown) => apiPost<PayrollCycle>("/hr/payroll-cycles/", body),
     remove: (id: number) => apiDelete(`/hr/payroll-cycles/${id}/`),
-    calculate: (id: number) =>
-      apiPostNoBody<PayrollCycle>(`/hr/payroll-cycles/${id}/calculate/`),
+    calculate: (id: number, confirmCarriedForwardInsurance = false) =>
+      confirmCarriedForwardInsurance
+        ? apiPost<PayrollCycle>(`/hr/payroll-cycles/${id}/calculate/`, {
+            confirm_carried_forward_insurance: true,
+          })
+        : apiPostNoBody<PayrollCycle>(`/hr/payroll-cycles/${id}/calculate/`),
     preview: (id: number) =>
       apiPostNoBody<PayrollPreview>(`/hr/payroll-cycles/${id}/preview/`),
     sendToReview: (id: number) =>

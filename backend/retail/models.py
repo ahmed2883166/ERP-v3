@@ -2585,6 +2585,16 @@ class InventoryValuationAssessment(NumberedDocumentMixin, models.Model):
         verbose_name="المنتج",
         related_name="nrv_assessments",
     )
+    # تقييم وحدة بعينها (سيارات ٤): سيريال محدد يُخفَّض وحده، فسيارة
+    # متضررة لا تظلم سليمة من الموديل نفسه ولا تبقى مضخمة بترك الكل.
+    serial = models.ForeignKey(
+        "retail.ProductSerial",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="السيريال المقيَّم بعينه",
+        related_name="nrv_assessments",
+    )
     number = models.CharField("رقم التقييم", max_length=32, blank=True, default="")
     assessment_date = models.DateField("تاريخ التقييم")
     nrv_per_unit = models.DecimalField("صافي القيمة البيعية للوحدة", max_digits=14, decimal_places=4)

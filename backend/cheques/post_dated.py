@@ -134,7 +134,18 @@ def post_issue(cheque, *, user=None, branch=None):
     )
     cheque.post_dated_issue_payment_id = payment.pk
     cheque.post_dated_interim_entry = interim.journal_entry
-    cheque.save(update_fields=["post_dated_issue_payment_id", "post_dated_interim_entry"])
+    # جديد٤: سجل دائم بقيود زوج الإصدار — undo_issue يمسح الرابطين
+    # الحيّين، فكانت التسوية البنكية تستبعدهما بالرابط وحده ويعودان
+    # بندين معلّقين ±المبلغ بعد الارتداد/الإلغاء. السجل لا يُمسح أبدًا.
+    history = list(cheque.post_dated_issue_entry_ids or [])
+    for entry_id in (
+        interim.journal_entry_id,
+        payment.treasury_transaction.journal_entry_id if payment.treasury_transaction_id else None,
+    ):
+        if entry_id and entry_id not in history:
+            history.append(entry_id)
+    cheque.post_dated_issue_entry_ids = history
+    cheque.save(update_fields=["post_dated_issue_payment_id", "post_dated_interim_entry", "post_dated_issue_entry_ids"])
     return payment
 
 
@@ -164,7 +175,7 @@ def post_clearance(cheque, *, user=None, treasury_account, clear_date, confirm_n
 
 
 @transaction.atomic
-def post_receipt(cheque, *, user=None, branch=None, force=False):
+def post_receipt(cheque, *, user=None, branch=None, force=False, entry_date=None):
     """بند ٣٢: الشيك الوارد المؤجل — قيد واحد مباشر عند الاستلام.
 
     مدين أوراق قبض / دائن العميل (1100) — **بلا أي سطر على البنك**:
@@ -183,7 +194,10 @@ def post_receipt(cheque, *, user=None, branch=None, force=False):
     notes = linked_account(cheque.company, "notes_receivable_account")
     entry = post_journal(
         company=cheque.company,
-        entry_date=cheque.issue_date,
+        # خامسًا-٢: إعادة استلام بعد ارتداد تُؤرخ بتاريخ إعادة التحصيل
+        # لا بتاريخ الإصدار الأصلي — الأصلي قد يقع في سنة مقفلة فيُرفض
+        # أو يُرحَّل رجعيًا فيها. الاستلام الأول بتاريخ الإصدار كما كان.
+        entry_date=entry_date or cheque.issue_date,
         description=f"استلام شيك وارد مؤجل رقم {cheque.cheque_number} — {cheque.bank_name}",
         lines=[
             {"account": notes, "debit": cheque.amount, "credit": Decimal("0")},
@@ -200,7 +214,7 @@ def post_receipt(cheque, *, user=None, branch=None, force=False):
 
 
 @transaction.atomic
-def ensure_receipt_entry(cheque, *, user=None, branch=None):
+def ensure_receipt_entry(cheque, *, user=None, branch=None, entry_date=None):
     """يضمن أن الشيك المؤجل له قيد استلام قائم — يعيده لو انعكس.
 
     ارتداد شيك مؤجل بعد تحصيله يمحو أثر استلامه (undo_issue)، فإعادة
@@ -222,7 +236,7 @@ def ensure_receipt_entry(cheque, *, user=None, branch=None):
     # القيد معكوس: يُفكّ الربط ليُرحَّل استلام جديد صحيح.
     cheque.post_dated_receipt_entry = None
     cheque.save(update_fields=["post_dated_receipt_entry"])
-    return post_receipt(cheque, user=user, branch=branch, force=True)
+    return post_receipt(cheque, user=user, branch=branch, force=True, entry_date=entry_date)
 
 
 def post_receipt_clearance(
@@ -249,7 +263,7 @@ def post_receipt_clearance(
 
 
 @transaction.atomic
-def undo_issue(cheque, *, user=None):
+def undo_issue(cheque, *, user=None, entry_date=None):
     """يلغي أثر الإصدار (إلغاء الشيك أو ارتداده): يردّ الذمم ويُقفل الوسيط.
 
     عكس الدفعة يعيد رصيد المورد وتخصيصات فواتيره، وعكس القيد الوسيط يردّ
@@ -273,11 +287,11 @@ def undo_issue(cheque, *, user=None):
         if payment is None:
             raise ValueError("دفعة إصدار الشيك المؤجل غير موجودة — راجع سجل التدقيق.")
         if payment.status != "REVERSED":
-            reversal = reverse_supplier_payment(payment, user=user).reversal_entry
+            reversal = reverse_supplier_payment(payment, user=user, entry_date=entry_date).reversal_entry
     if cheque.post_dated_interim_entry_id:
         entry = JournalEntry.objects.filter(pk=cheque.post_dated_interim_entry_id, company=cheque.company).first()
         if entry is not None and entry.status != JournalEntry.Status.REVERSED:
-            reverse_journal(entry, created_by=user)
+            reverse_journal(entry, created_by=user, entry_date=entry_date)
     if cheque.post_dated_receipt_entry_id:
         receipt_entry = JournalEntry.objects.filter(
             pk=cheque.post_dated_receipt_entry_id, company=cheque.company
@@ -285,7 +299,7 @@ def undo_issue(cheque, *, user=None):
         if receipt_entry is None:
             raise ValueError("قيد استلام الشيك المؤجل غير موجود — راجع سجل التدقيق.")
         if receipt_entry.status != JournalEntry.Status.REVERSED:
-            reverse_journal(receipt_entry, created_by=user)
+            reverse_journal(receipt_entry, created_by=user, entry_date=entry_date)
     cheque.post_dated_issue_payment_id = None
     # قيد الاستلام يبقى مربوطًا (معكوسًا) حتى تعرف إعادة التحصيل أنه شيك
     # مؤجل سبق استلامه — محوه كان يُحوّل الشيك إلى إيصال عميل عادي.

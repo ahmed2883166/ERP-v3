@@ -38,12 +38,13 @@ class LeaveEntitlementWarningTests(HrTestBase):
         self.assertTrue(data["warnings"], "رفع سقف الترحيل يوسّع الأرصدة كذلك")
         self.assertIn("سقف ترحيل", data["warnings"][0])
 
-    def test_lowering_or_same_value_has_no_warning(self):
+    def test_lowering_warns_and_same_value_has_no_warning(self):
         policy = leave_policy_for(self.company)
         data = self._put(annual_days=str(policy.annual_days))
-        self.assertEqual(data["warnings"], [], "نفس القيمة مش زيادة")
+        self.assertEqual(data["warnings"], [], "نفس القيمة مش تغيير")
         lowered = Decimal(policy.annual_days) - Decimal("2")
         data = self._put(annual_days=str(lowered))
         # السياسة صارت إصدارات: القراءة بالإصدار الساري، لا صف وحيد للشركة.
         self.assertEqual(leave_policy_for(self.company).annual_days, lowered)
-        self.assertEqual(data["warnings"], [], "التخفيض مش زيادة")
+        # إجازات-٣ (دفعة ٢): الخفض كان يمر صامتًا — صار يحذّر كالرفع.
+        self.assertTrue(any("خفّضت" in warning for warning in data["warnings"]), data["warnings"])

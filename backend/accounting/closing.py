@@ -354,6 +354,41 @@ def pre_close_check(
         )
     )
     confirmed_months = set(_as_list(confirmed_no_payroll_months))
+    # إجازات-٦: التغطية بأيام الخدمة المغطاة فعلًا لا بأي تداخل —
+    # دورة يوم واحد كانت «تغطي» شهرين. الشهر مغطى إن غطّى اتحاد
+    # فترات الدورات كل يوم فيه موظف واحد على الأقل في الخدمة.
+    service_spans = [
+        (hire, min(day for day in (termination, pension) if day) if (termination or pension) else None)
+        for hire, termination, pension in Employee.objects.filter(company=company, hire_date__lte=end)
+        .filter(Q(termination_date__isnull=True) | Q(termination_date__gte=start))
+        .values_list("hire_date", "termination_date", "pension_date")
+    ]
+
+    def _uncovered_service_days(window_start, window_end):
+        """(أيام خدمة بلا دورة، عدد الموظفين في الخدمة) داخل النافذة."""
+        service_days = set()
+        employees = 0
+        for hire, exit_day in service_spans:
+            span_start = max(hire, window_start)
+            span_end = min(exit_day or window_end, window_end)
+            if span_start > span_end:
+                continue
+            employees += 1
+            day = span_start
+            while day <= span_end:
+                service_days.add(day)
+                day += timedelta(days=1)
+        if not service_days:
+            return 0, 0
+        covered = set()
+        for period_start, period_end in covered_cycles:
+            day = max(period_start, window_start)
+            last = min(period_end, window_end)
+            while day <= last:
+                covered.add(day)
+                day += timedelta(days=1)
+        return len(service_days - covered), employees
+
     missing_months = []
     month_cursor = date(start.year, start.month, 1)
     while month_cursor <= end:
@@ -363,25 +398,20 @@ def pre_close_check(
             month_end = date(month_cursor.year, month_cursor.month + 1, 1) - timedelta(days=1)
         window_start = max(month_cursor, start)
         window_end = min(month_end, end)
-        # شهر بلا موظف واحد في الخدمة ليس مانعًا: لا مرتب فيه أصلًا.
-        on_payroll = (
-            Employee.objects.filter(company=company, hire_date__lte=window_end)
-            .filter(Q(termination_date__isnull=True) | Q(termination_date__gte=window_start))
-            .exists()
-        )
-        if on_payroll and not any(
-            period_start <= window_end and period_end >= window_start for period_start, period_end in covered_cycles
-        ):
+        uncovered_days, employees = _uncovered_service_days(window_start, window_end)
+        if uncovered_days:
             label = f"{window_start.year}-{window_start.month:02d}"
             # تجاوز صريح مسجَّل: الشهر مؤكَّد ألّا مرتبات له على النظام.
             # (لا `continue`: تقدُّم المؤشر في آخر الحلقة كان بيتخطّاه.)
             if label not in confirmed_months:
-                employees = (
-                    Employee.objects.filter(company=company, hire_date__lte=window_end)
-                    .filter(Q(termination_date__isnull=True) | Q(termination_date__gte=window_start))
-                    .count()
+                missing_months.append(
+                    {
+                        "month": label,
+                        "date": window_start,
+                        "employees": employees,
+                        "uncovered_days": uncovered_days,
+                    }
                 )
-                missing_months.append({"month": label, "date": window_start, "employees": employees})
         month_cursor = date(month_cursor.year + (month_cursor.month == 12), month_cursor.month % 12 + 1, 1)
     _block(
         "payroll_months_missing",
@@ -391,7 +421,10 @@ def pre_close_check(
         lambda row: {
             "label": row["month"],
             "date": str(row["date"]),
-            "detail": f"عليه {row['employees']} موظف ومفيهوش دورة مرتبات — لو مرتباته مش على النظام، أكّد التجاوز",
+            "detail": (
+                f"عليه {row['employees']} موظف و{row['uncovered_days']} يوم خدمة بلا دورة مرتبات تغطيه "
+                "— لو مرتباته مش على النظام، أكّد التجاوز"
+            ),
         },
         hint=(
             "أنشئ دورة الشهر واحتسبها واعتمدها ورحّلها قبل إقفال السنة، أو صحّح تواريخ "
@@ -399,13 +432,18 @@ def pre_close_check(
         ),
     )
 
+    # مسودة فاتورة زيارة داخل السنة تمنع ولو أُرّخت الفاتورة في يناير
+    # التالي (طبي M3): المانع بتاريخ الزيارة أو تاريخ الفاتورة، وإلا
+    # هربت زيارة ديسمبر بمسودة يناير من مانعَي المسودات وغير المفوترة.
     visits = list(
-        VisitInvoice.objects.filter(
-            company=company,
-            status=VisitInvoice.Status.DRAFT,
-            invoice_date__gte=start,
-            invoice_date__lte=end,
-        ).order_by("invoice_date", "id")
+        VisitInvoice.objects.filter(company=company, status=VisitInvoice.Status.DRAFT)
+        .filter(
+            Q(invoice_date__gte=start, invoice_date__lte=end)
+            | Q(visit__visit_date__gte=start, visit__visit_date__lte=end)
+        )
+        .select_related("visit")
+        .distinct()
+        .order_by("invoice_date", "id")
     )
     _block(
         "visit_invoices",
@@ -930,6 +968,88 @@ def pre_close_check(
         },
     )
 
+    # سيارات ٧: مسودة تكلفة إضافية/مصروف تجهيز سيارة داخل السنة مانع —
+    # ترحيلها بعد الإقفال مرفوض بفترة مقفلة أو يقع في سنة تالية فيشوّه
+    # تكلفة السيارة والسنتين.
+    from cartrade.models import VehicleExpense
+    from procurement.models import LandedCostDocument
+
+    landed_drafts = list(
+        LandedCostDocument.objects.filter(
+            company=company,
+            status=LandedCostDocument.Status.DRAFT,
+            document_date__gte=start,
+            document_date__lte=end,
+        )
+        .select_related("branch", "supplier")
+        .order_by("document_date", "id")
+    )
+    _block(
+        "landed_cost_drafts",
+        "مستندات تكلفة إضافية مسودة غير مرحّلة",
+        "/procurement/landed-costs",
+        landed_drafts,
+        lambda d: {
+            "label": d.display_number,
+            "date": str(d.document_date),
+            "detail": f"{d.supplier.name if d.supplier else ''} — {d.total_amount}",
+        },
+        hint="رحّل مستند التكلفة الإضافية أو احذفه قبل الإقفال.",
+    )
+    vehicle_expense_drafts = list(
+        VehicleExpense.objects.filter(
+            company=company,
+            status=VehicleExpense.Status.DRAFT,
+            expense_date__gte=start,
+            expense_date__lte=end,
+        )
+        .select_related("branch", "vehicle")
+        .order_by("expense_date", "id")
+    )
+    _block(
+        "vehicle_expense_drafts",
+        "مصاريف تجهيز سيارات مسودة غير مرحّلة",
+        "/cartrade/expenses",
+        vehicle_expense_drafts,
+        lambda e: {
+            "label": e.display_number,
+            "date": str(e.expense_date),
+            "detail": f"{e.vehicle.chassis_number if e.vehicle else ''} — {e.amount}",
+        },
+        hint="رحّل مصروف تجهيز السيارة أو احذفه قبل الإقفال.",
+    )
+
+    # مطاعم ٢: طلبات مقدَّمة غير مدفوعة داخل السنة مانع — الإيراد يُرحَّل
+    # عند الدفع فقط، فإقفال السنة فوقها يدخل إيرادها في سنة الدفع صامتًا.
+    from restaurant.models import RestaurantOrder
+
+    unpaid_orders = list(
+        RestaurantOrder.objects.filter(
+            company=company,
+            status__in=[
+                RestaurantOrder.Status.PENDING,
+                RestaurantOrder.Status.PREPARING,
+                RestaurantOrder.Status.SERVED,
+            ],
+            created_at__date__gte=start,
+            created_at__date__lte=end,
+        )
+        .select_related("branch")
+        .order_by("created_at", "id")
+    )
+    _block(
+        "restaurant_unpaid_orders",
+        "طلبات مطعم غير مدفوعة",
+        "/restaurant/orders",
+        unpaid_orders,
+        lambda o: {
+            "label": f"طاولة {o.table_number}",
+            "date": str(o.created_at.date()),
+            "detail": f"{o.get_status_display()} — {o.total_amount}",
+        },
+        hint="حصّل الطلب أو ألغه قبل الإقفال — إيراده لا يُرحَّل إلا عند الدفع.",
+    )
+
     reversals = list(
         AssetImpairmentReversal.objects.filter(
             asset__company=company,
@@ -969,12 +1089,12 @@ def pre_close_check(
             status=BankReconciliation.Status.COMPLETED,
         ).values_list("treasury_account_id", flat=True)
     )
+    # ب-١١: بنك غير نشط برصيد قائم لا يخرج من المانع — رصيده داخل
+    # السنة المقفلة وفرقه بلا مسار تسوية بعد الإقفال كالنشط تمامًا.
     unreconciled_banks = [
         account
-        for account in TreasuryAccount.objects.filter(
-            company=company, kind=TreasuryAccount.Kind.BANK, is_active=True
-        ).order_by("name")
-        if account.pk not in reconciled
+        for account in TreasuryAccount.objects.filter(company=company, kind=TreasuryAccount.Kind.BANK).order_by("name")
+        if account.pk not in reconciled and (account.is_active or account.current_balance != 0)
     ]
     _block(
         "bank_reconciliation",
@@ -992,25 +1112,30 @@ def pre_close_check(
     # فروق العملة غير المحققة: إقفال سنة بلا إعادة تقييم لأرصدة العملات
     # الأجنبية يثبّت سعر صرف قديم على أصل/التزام قائم، فيظهر الربح أو
     # الخسارة في سنة تالية لا تخصها.
-    foreign_accounts = list(
-        TreasuryAccount.objects.filter(company=company, is_active=True, currency__isnull=False)
+    foreign_accounts = [
+        account
+        for account in TreasuryAccount.objects.filter(company=company, currency__isnull=False)
         .exclude(currency=company.currency)
         .order_by("name")
-    )
+        if account.is_active or account.current_balance != 0
+    ]
     if foreign_accounts:
+        # ب-١١: إعادة تقييم يناير لا تكفي لإقفال ديسمبر — المطلوب تقييم
+        # بتاريخ نهاية السنة (شهرها الأخير على الأقل)، وإلا ثُبّت سعر
+        # قديم على رصيد قائم وظهر الفرق في سنة تالية.
         revalued = set(
             TreasuryFxRevaluationAdjustment.objects.filter(
                 entry__company=company,
                 entry__status=JournalEntry.Status.POSTED,
                 entry__source_type="fx_revaluation",
-                entry__entry_date__gte=start,
+                entry__entry_date__gte=end.replace(day=1),
                 entry__entry_date__lte=end,
             ).values_list("treasury_account_id", flat=True)
         )
         stale = [account for account in foreign_accounts if account.pk not in revalued]
         _block(
             "fx_revaluation",
-            "حسابات بعملة أجنبية بلا إعادة تقييم داخل السنة",
+            "حسابات بعملة أجنبية بلا إعادة تقييم بتاريخ نهاية السنة",
             "/treasury",
             stale,
             lambda a: {

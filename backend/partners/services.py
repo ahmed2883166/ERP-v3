@@ -124,7 +124,19 @@ def _opening_entry_date(company, opening_date):
     وداخل فترة محاسبية مفتوحة) ويُستخدم تاريخًا لقيد الافتتاحي.
     """
     if opening_date in (None, ""):
-        return clock_today()
+        # سيارات ٦: رصيد افتتاحي غير صفري بلا تاريخ كان يقع بتاريخ اليوم
+        # فيظهر رصيد منذ بداية السنة بتاريخ فتح الملف. الافتراضي أول
+        # السنة المالية الحالية، وبلا سنة مالية يُطلب التاريخ صراحة.
+        from core.models import FiscalYear
+
+        fy = (
+            FiscalYear.objects.filter(company=company, start_date__lte=clock_today(), end_date__gte=clock_today())
+            .order_by("-start_date")
+            .first()
+        )
+        if fy is None:
+            raise ValueError("تاريخ الرصيد الافتتاحي إلزامي عند رصيد غير صفري — أدخل تاريخ نشأة الرصيد.")
+        opening_date = fy.start_date
     if isinstance(opening_date, datetime.datetime):
         day = opening_date.date()
     elif isinstance(opening_date, datetime.date):

@@ -1124,6 +1124,9 @@ def _budget_overrun_warnings(company, entry_date, prepared, fiscal_years=None, e
         subtree_ids |= ids
     month_index = (fiscal_year.start_date.month - 1) + (month - 1)
     month_start = date(fiscal_year.start_date.year + month_index // 12, month_index % 12 + 1, 1)
+    # م-12: الشهر الأول مقصوص عند بداية السنة المالية (15 يوليو لا 1 يوليو).
+    if month_start < fiscal_year.start_date:
+        month_start = fiscal_year.start_date
     last_day = calendar.monthrange(month_start.year, month_start.month)[1]
     month_end = date(month_start.year, month_start.month, last_day)
     if month_end > fiscal_year.end_date:
@@ -1150,6 +1153,7 @@ def _budget_overrun_warnings(company, entry_date, prepared, fiscal_years=None, e
                 entry__entry_date__gte=month_start,
                 entry__entry_date__lte=month_end,
             )
+            # ن-2: الافتتاحي ليس حركة مصروف — إدخاله تجاوز وهمي يناقض التقرير.
             .exclude(entry__source_type__in=("closing", "opening"))
             .values("account_id")
             .annotate(debit=Sum("debit"), credit=Sum("credit"))

@@ -6525,6 +6525,24 @@ def create_opening_stock(
             source_id=str(entry.pk),
             warehouse=warehouse,
         )
+        # سيارات ٥: صنف له سجلات سيارات أصلًا = صنف سيارات، فالسيارة
+        # الافتتاحية تُنشأ لها سجل Vehicle متاح (حجز/بيع/ربحية من
+        # الموديول) بدل سيريال يتيم لا يُباع إلا من شاشة البيع العادية.
+        from cartrade.models import Vehicle
+
+        if Vehicle.objects.filter(company=company, product=product).exists():
+            for chassis in serial_numbers:
+                Vehicle.objects.get_or_create(
+                    company=company,
+                    chassis_number=chassis,
+                    defaults={
+                        "branch": branch,
+                        "product": product,
+                        "make": product.name[:100],
+                        "status": Vehicle.Status.AVAILABLE,
+                        "created_by": created_by,
+                    },
+                )
     # المخزن المحلول فعليًا (الافتراضي عند عدم التحديد) من الحركة.
     movement = StockMovement.objects.get(
         company=company, source_type="opening_stock", source_id=str(entry.pk), kind=StockMovement.Kind.OPENING
@@ -8700,12 +8718,15 @@ def post_nrv_assessment(
         raise ValueError("المنتج لا ينتمي إلى شركة التقييم.")
     if assessment.warehouse_id and assessment.warehouse.branch_id != assessment.branch_id:
         raise ValueError("مخزن التقييم لا ينتمي إلى فرع التقييم.")
+    if assessment.serial_id and assessment.serial.branch_id != assessment.branch_id:
+        raise ValueError("سيريال التقييم في فرع آخر.")
     result = apply_nrv_write_down(
         company=assessment.company,
         branch=assessment.branch,
         product=assessment.product,
         nrv_per_unit=assessment.nrv_per_unit,
         warehouse=assessment.warehouse,
+        serial=assessment.serial,
         source_type="nrv_assessment",
         source_id=str(assessment.pk),
         created_by=created_by,

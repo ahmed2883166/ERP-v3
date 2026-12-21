@@ -41,11 +41,10 @@ class Command(BaseCommand):
             raise CommandError("كلمة السر مطلوبة: استخدم --password-stdin أو --password-file.")
 
         out = Path(options.get("out") or source.with_suffix(""))
+        out.parent.mkdir(parents=True, exist_ok=True)
         try:
-            plaintext = export_crypto.decrypt_bytes(source.read_bytes(), password)
+            export_crypto.decrypt_file(source, out, password)
         except export_crypto.ExportCryptoError as exc:
             raise CommandError(str(exc)) from exc
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_bytes(plaintext)
         self.stdout.write(self.style.SUCCESS(f"فُكّت الحزمة: {out}"))
         self.stdout.write("احذف الملف المفكوك بعد الاسترجاع — فيه بيانات الشركة بلا تشفير.")

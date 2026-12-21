@@ -55,6 +55,15 @@ class Vehicle(models.Model):
     @property
     def purchase_cost(self):
         if not self.purchase_invoice_line_id:
+            # سيارة افتتاحية (سيارات ٥): تكلفتها تكلفة وحدة رصيدها الافتتاحي
+            # الموثق بشاسيهها، لا صفر يضخّم ربحيتها.
+            from retail.models import OpeningStock
+
+            for row in OpeningStock.objects.filter(
+                company=self.company, branch=self.branch, product=self.product, status=OpeningStock.Status.POSTED
+            ):
+                if self.chassis_number in (row.serial_numbers or []):
+                    return Decimal(row.unit_cost or 0)
             return Decimal("0")
         line = self.purchase_invoice_line
         return (line.line_total or Decimal("0")) + (line.nonrec_tax_applied_to_stock or Decimal("0"))

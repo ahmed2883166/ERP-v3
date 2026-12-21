@@ -5,7 +5,7 @@ from rest_framework import serializers
 from core.serializers import CompanyScopedRelatedFieldsMixin
 
 from .models import MAX_BUDGET_AMOUNT, BudgetLine
-from .services import assert_budget_editable, budget_revision_reason_required
+from .services import assert_budget_editable, budget_revision_reason_required, is_contra_budget_account
 
 
 class BudgetLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -77,13 +77,14 @@ class BudgetLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
         return value
 
     def validate_amount(self, value):
-        # نفس قاعدة حفظ الشبكة (save_grid): صفر أو أكبر، ولا تجاوز للحد.
+        # نفس قاعدة حفظ الشبكة (save_grid): السالب للحساب العكسي فقط
+        # (م-13، يُفحص في validate حيث الحساب معروف)، ولا تجاوز للحد.
         amount = Decimal(value)
-        if not amount.is_finite() or amount < 0:
-            raise serializers.ValidationError("المبلغ يجب أن يكون صفرًا أو أكبر.")
+        if not amount.is_finite():
+            raise serializers.ValidationError("المبلغ يجب أن يكون رقمًا صحيحًا.")
         # الحد الأقصى قبل quantize (نفس ترتيب save_grid): مبلغ بأس كبير
         # («1e50») يُخرج quantize عن دقة السياق فيرمي InvalidOperation.
-        if amount > MAX_BUDGET_AMOUNT:
+        if abs(amount) > MAX_BUDGET_AMOUNT:
             raise serializers.ValidationError("المبلغ أكبر من المسموح (13 خانة صحيحة وخانتان عشريتان).")
         if amount != amount.quantize(Decimal("0.01")):
             raise serializers.ValidationError("المبلغ غير صحيح: خانتان عشريتان على الأكثر.")
@@ -116,6 +117,11 @@ class BudgetLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
                 assert_budget_editable(company, fiscal_year)
             except ValueError as exc:
                 raise serializers.ValidationError(str(exc))
+        amount = pick("amount")
+        if amount is not None and Decimal(amount) < 0 and not is_contra_budget_account(account):
+            raise serializers.ValidationError(
+                {"amount": "المبلغ السالب لحساب عكسي فقط (خصومات/مخصصات/مجمعات) — غيره صفرًا أو أكبر."}
+            )
         if company is None or fiscal_year is None or account is None or month is None:
             return attrs
         # التفرّد بنطاق السطر: نفس الحساب والشهر يمكن أن يكون له سطر شركة

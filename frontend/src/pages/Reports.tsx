@@ -187,10 +187,11 @@ export function IncomeStatementPage() {
   const cmp = rep.data && "comparison" in rep.data ? rep.data : null;
   const cmpRows = cmp
     ? [
-        { label: "الإيرادات", line: cmp.comparison.revenue },
+        { label: "إيرادات النشاط", line: cmp.comparison.activity_revenue ?? cmp.comparison.revenue },
         { label: "تكلفة البضاعة المباعة", line: cmp.comparison.cogs },
-        { label: "مجمل الربح", line: cmp.comparison.gross_profit, bold: true },
         { label: "تكاليف المشاريع", line: cmp.comparison.project_costs },
+        { label: "مجمل ربح النشاط", line: cmp.comparison.gross_profit, bold: true },
+        ...(cmp.comparison.other_revenue ? [{ label: "إيرادات أخرى", line: cmp.comparison.other_revenue }] : []),
         { label: "فروق التكلفة المعيارية", line: cmp.comparison.standard_cost_variance },
         { label: "فروق المخزون", line: cmp.comparison.stock_difference },
         { label: "مصروفات أخرى", line: cmp.comparison.other_expenses },
@@ -230,14 +231,13 @@ export function IncomeStatementPage() {
         <div className="table-wrap">
           <table className="table">
             <tbody>
-              <MoneyRow label="الإيرادات" value={single.revenue} />
+              <MoneyRow label="إيرادات النشاط" value={single.activity_revenue ?? single.revenue} />
               <MoneyRow label="تكلفة البضاعة المباعة" value={single.cogs} />
-              <MoneyRow label="مجمل الربح" value={single.gross_profit} bold />
+              <MoneyRow label="تكاليف المشاريع" value={single.project_costs} />
+              <MoneyRow label="مجمل ربح النشاط" value={single.gross_profit} bold />
+              <MoneyRow label="إيرادات أخرى" value={single.other_revenue ?? 0} />
               <MoneyRow label="فروق التكلفة المعيارية" value={single.standard_cost_variance} />
               <MoneyRow label="فروق المخزون" value={single.stock_difference} />
-              {/* الخادم يخصم تكاليف المشاريع من صافي الربح؛ بلا هذا الصف
-                  كانت صفوف الشاشة لا تجمع إلى الصافي المعروض. */}
-              <MoneyRow label="تكاليف المشاريع" value={single.project_costs} />
               <MoneyRow label="مصروفات أخرى" value={single.other_expenses} />
               <MoneyRow label="صافي الربح" value={single.net_income} bold />
             </tbody>
@@ -304,12 +304,13 @@ export function IncomeStatementPage() {
               columns: ["البند", "القيمة"],
               numericFrom: 1,
               rows: [
-                ["الإيرادات", fmtMoney(single.revenue)],
+                ["إيرادات النشاط", fmtMoney(single.activity_revenue ?? single.revenue)],
                 ["تكلفة البضاعة المباعة", fmtMoney(single.cogs)],
-                ["مجمل الربح", fmtMoney(single.gross_profit)],
+                ["تكاليف المشاريع", fmtMoney(single.project_costs)],
+                ["مجمل ربح النشاط", fmtMoney(single.gross_profit)],
+                ["إيرادات أخرى", fmtMoney(single.other_revenue ?? 0)],
                 ["فروق التكلفة المعيارية", fmtMoney(single.standard_cost_variance)],
                 ["فروق المخزون", fmtMoney(single.stock_difference)],
-                ["تكاليف المشاريع", fmtMoney(single.project_costs)],
                 ["مصروفات أخرى", fmtMoney(single.other_expenses)],
               ],
               totalRow: ["صافي الربح", fmtMoney(single.net_income)],
@@ -951,6 +952,8 @@ export function ArAgingPage() {
                 <MoneyRow label="من 61 إلى 90 يومًا" value={rep.data.buckets["61_90"]} />
                 <MoneyRow label="أكثر من 90 يومًا" value={rep.data.buckets.over_90} />
                 <MoneyRow label="الإجمالي" value={rep.data.total} bold />
+                <MoneyRow label="مقدمات/فائض سداد" value={rep.data.advances ?? 0} />
+                <MoneyRow label="الصافي" value={rep.data.net_total ?? rep.data.total} bold />
               </tbody>
             </table>
           </div>
@@ -962,7 +965,7 @@ export function ArAgingPage() {
               <table className="table sticky-first">
                 <thead>
                   <tr>
-                    <th>العميل</th><th>غير مستحقة</th><th>من 1 إلى 30</th><th>من 31 إلى 60</th><th>من 61 إلى 90</th><th>أكثر من 90</th><th>متأخر</th><th className="col-pin-end">الإجمالي</th>
+                    <th>العميل</th><th>غير مستحقة</th><th>من 1 إلى 30</th><th>من 31 إلى 60</th><th>من 61 إلى 90</th><th>أكثر من 90</th><th>متأخر</th><th>مقدم/فائض</th><th>الإجمالي</th><th className="col-pin-end">الصافي</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -975,7 +978,9 @@ export function ArAgingPage() {
                       <td className="num">{fmtMoney(c["61_90"])}</td>
                       <td className="num">{fmtMoney(c.over_90)}</td>
                       <td className="num">{fmtMoney(c.overdue ?? 0)}</td>
-                      <td className="num col-pin-end"><strong>{fmtMoney(c.total)}</strong></td>
+                      <td className="num">{fmtMoney(c.advances ?? 0)}</td>
+                      <td className="num">{fmtMoney(c.total)}</td>
+                      <td className="num col-pin-end"><strong>{fmtMoney(c.net_total ?? c.total)}</strong></td>
                     </tr>
                   ))}
                 </tbody>
@@ -1043,6 +1048,8 @@ type MedicalAgingRow = {
   over_90: string;
   total: string;
   overdue: string;
+  advances?: string;
+  net_total?: string;
 };
 
 type MedicalReceivablesAging = {
@@ -1052,6 +1059,10 @@ type MedicalReceivablesAging = {
   patient_total: string;
   insurance_total: string;
   overdue: string;
+  advances?: string;
+  patient_advances?: string;
+  insurance_advances?: string;
+  net_total?: string;
   patients: MedicalAgingRow[];
   insurers: MedicalAgingRow[];
 };
@@ -1063,7 +1074,7 @@ function MedicalAgingTable({ rows, label }: { rows: MedicalAgingRow[]; label: st
       <table className="table sticky-first">
         <thead>
           <tr>
-            <th>{label}</th><th>غير مستحقة</th><th>من 1 إلى 30 يومًا</th><th>من 31 إلى 60 يومًا</th><th>من 61 إلى 90 يومًا</th><th>أكثر من 90 يومًا</th><th>متأخر</th><th className="col-pin-end">الإجمالي</th>
+            <th>{label}</th><th>غير مستحقة</th><th>من 1 إلى 30 يومًا</th><th>من 31 إلى 60 يومًا</th><th>من 61 إلى 90 يومًا</th><th>أكثر من 90 يومًا</th><th>متأخر</th><th>فائض سداد</th><th>الإجمالي</th><th className="col-pin-end">الصافي</th>
           </tr>
         </thead>
         <tbody>
@@ -1076,7 +1087,9 @@ function MedicalAgingTable({ rows, label }: { rows: MedicalAgingRow[]; label: st
               <td className="num">{fmtMoney(r["61_90"])}</td>
               <td className="num">{fmtMoney(r.over_90)}</td>
               <td className="num">{fmtMoney(r.overdue)}</td>
-              <td className="num col-pin-end"><strong>{fmtMoney(r.total)}</strong></td>
+              <td className="num">{fmtMoney(r.advances ?? 0)}</td>
+              <td className="num">{fmtMoney(r.total)}</td>
+              <td className="num col-pin-end"><strong>{fmtMoney(r.net_total ?? r.total)}</strong></td>
             </tr>
           ))}
         </tbody>
@@ -1137,6 +1150,8 @@ export function MedicalReceivablesAgingPage() {
                 <MoneyRow label="الإجمالي" value={Number(rep.data.total)} bold />
                 <MoneyRow label="منها: المرضى" value={Number(rep.data.patient_total)} />
                 <MoneyRow label="منها: شركات التأمين" value={Number(rep.data.insurance_total)} />
+                <MoneyRow label="فائض سداد" value={Number(rep.data.advances ?? 0)} />
+                <MoneyRow label="الصافي" value={Number(rep.data.net_total ?? rep.data.total)} bold />
               </tbody>
             </table>
           </div>
@@ -1209,6 +1224,8 @@ export function ApAgingPage() {
                 <MoneyRow label="أكثر من 90 يومًا" value={rep.data.buckets.over_90} />
                 <MoneyRow label="المتأخر عن الاستحقاق" value={rep.data.overdue} />
                 <MoneyRow label="الإجمالي" value={rep.data.total} bold />
+                <MoneyRow label="مقدمات/فائض سداد" value={rep.data.advances ?? 0} />
+                <MoneyRow label="الصافي" value={rep.data.net_total ?? rep.data.total} bold />
               </tbody>
             </table>
           </div>
@@ -1220,7 +1237,7 @@ export function ApAgingPage() {
               <table className="table sticky-first">
                 <thead>
                   <tr>
-                    <th>المورد</th><th>غير مستحقة</th><th>من 1 إلى 30</th><th>من 31 إلى 60</th><th>من 61 إلى 90</th><th>أكثر من 90</th><th>متأخر</th><th className="col-pin-end">الإجمالي</th>
+                    <th>المورد</th><th>غير مستحقة</th><th>من 1 إلى 30</th><th>من 31 إلى 60</th><th>من 61 إلى 90</th><th>أكثر من 90</th><th>متأخر</th><th>مقدم/فائض</th><th>الإجمالي</th><th className="col-pin-end">الصافي</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1233,7 +1250,9 @@ export function ApAgingPage() {
                       <td className="num">{fmtMoney(s["61_90"])}</td>
                       <td className="num">{fmtMoney(s.over_90)}</td>
                       <td className="num">{fmtMoney(s.overdue ?? 0)}</td>
-                      <td className="num col-pin-end"><strong>{fmtMoney(s.total)}</strong></td>
+                      <td className="num">{fmtMoney(s.advances ?? 0)}</td>
+                      <td className="num">{fmtMoney(s.total)}</td>
+                      <td className="num col-pin-end"><strong>{fmtMoney(s.net_total ?? s.total)}</strong></td>
                     </tr>
                   ))}
                 </tbody>

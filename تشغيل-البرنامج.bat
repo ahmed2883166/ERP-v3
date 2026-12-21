@@ -246,7 +246,14 @@ if exist "%ROOT%.env" (
     echo       تشغيل البرنامج عند عميل.
     set "PENDING="
     pushd "%ROOT%backend"
-    for /f "delims=" %%m in ('"%PYEXE%" manage.py showmigrations --plan 2^>nul ^| findstr /c:"[ ]"') do set "PENDING=1"
+    "%PYEXE%" manage.py showmigrations --plan > "%TEMP%\erp-v3-migrations.txt" 2> "%TEMP%\erp-v3-migrations-err.txt"
+    if errorlevel 1 (
+        type "%TEMP%\erp-v3-migrations-err.txt"
+        popd
+        echo [خطأ] تعذّر فحص تحديثات قاعدة البيانات — لن نشغّل البرنامج على مخطط غير معروف.
+        goto :fail
+    )
+    findstr /c:"[ ]" "%TEMP%\erp-v3-migrations.txt" >nul && set "PENDING=1"
     popd
     if not defined PENDING (
         echo       لا توجد تحديثات معلّقة على قاعدة البيانات — تشغيل مباشر.
@@ -324,6 +331,8 @@ set "SECRET="
 for /f "delims=" %%s in ('"%PYEXE%" -c "import secrets;print(secrets.token_urlsafe(50))"') do set "SECRET=%%s"
 set "BACKUPKEY="
 for /f "delims=" %%k in ('"%PYEXE%" -c "from cryptography.fernet import Fernet;print(Fernet.generate_key().decode())"') do set "BACKUPKEY=%%k"
+set "FIELDKEY="
+for /f "delims=" %%k in ('"%PYEXE%" -c "from cryptography.fernet import Fernet;print(Fernet.generate_key().decode())"') do set "FIELDKEY=%%k"
 if "!SECRET!"=="" (
     echo.
     echo [خطأ] تعذّر توليد مفتاح الأمان.
@@ -335,10 +344,11 @@ if "!SECRET!"=="" (
 >> "%ROOT%.env" echo.
 >> "%ROOT%.env" echo DATABASE_URL=postgres://erp:!ERPPASS!@localhost:!PGPORT!/erp_v3
 >> "%ROOT%.env" echo SECRET_KEY=!SECRET!
->> "%ROOT%.env" echo DEBUG=true
+>> "%ROOT%.env" echo DEBUG=false
 >> "%ROOT%.env" echo ALLOWED_HOSTS=localhost,127.0.0.1
 >> "%ROOT%.env" echo CORS_ALLOWED_ORIGINS=http://localhost:5173
 >> "%ROOT%.env" echo BACKUP_ENCRYPTION_KEY=!BACKUPKEY!
+>> "%ROOT%.env" echo FIELD_ENCRYPTION_KEY=!FIELDKEY!
 >> "%ROOT%.env" echo VITE_API_URL=http://localhost:8000/api
 echo       تم إنشاء ملف .env.
 
@@ -511,46 +521,18 @@ for /d %%d in ("C:\Program Files\PostgreSQL\*") do (
 )
 exit /b 0
 
+rem نسخة كاملة مشفرة (قاعدة + مرفقات + مفاتيح) عبر البرنامج نفسه،
+rem لا pg_dump صريح بلا مرفقات/تشفير/تقليم كما كان.
 :backup_db
-set "BACKUPDIR=%ROOT%backups"
-if not exist "%BACKUPDIR%" mkdir "%BACKUPDIR%" >nul 2>&1
-call :find_pg_dump
-if not defined PGDUMP (
-    echo [خطأ] أداة pg_dump غير موجودة — لا يمكن أخذ نسخة احتياطية.
-    echo ثبّت أدوات PostgreSQL أو أضف مجلد bin إلى PATH، ثم أعد التشغيل.
-    exit /b 1
-)
-set "DBPARTS="
-for /f "delims=" %%u in ('"%PYEXE%" -c "import re,pathlib;t=pathlib.Path(r'%ROOT%.env').read_text(encoding='utf-8',errors='replace');m=re.search(r'^DATABASE_URL=postgres(?:ql)?://([^:]+):([^@]*)@([^:/]+):(\d+)/([A-Za-z0-9_]+)',t,re.M);print('|'.join(m.groups()) if m else '')"') do set "DBPARTS=%%u"
-if not defined DBPARTS (
-    echo [خطأ] تعذّر قراءة بيانات قاعدة البيانات من ملف .env.
-    echo تأكد أن سطر DATABASE_URL موجود بالصيغة: postgres://user:pass@host:port/db
-    exit /b 1
-)
-for /f "tokens=1-5 delims=|" %%a in ("!DBPARTS!") do (
-    set "DBUSER=%%a"
-    set "DBPASS=%%b"
-    set "DBHOST=%%c"
-    set "DBPORT=%%d"
-    set "DBNAME=%%e"
-)
-set "STAMP="
-for /f "delims=" %%t in ('"%PYEXE%" -c "import datetime;print(datetime.datetime.now().strftime('%%Y%%m%%d-%%H%%M%%S'))"') do set "STAMP=%%t"
-if "!STAMP!"=="" set "STAMP=backup"
-set "BACKUPFILE=!BACKUPDIR!\!DBNAME!_!STAMP!.dump"
-set "PGPASSWORD=!DBPASS!"
-echo       قاعدة البيانات: !DBNAME! على !DBHOST!:!DBPORT!
-echo       إنشاء نسخة احتياطية ...
-"%PGDUMP%" -h !DBHOST! -p !DBPORT! -U !DBUSER! -Fc -f "!BACKUPFILE!" "!DBNAME!"
-if errorlevel 1 (
-    set "PGPASSWORD="
+pushd "%ROOT%backend"
+"%PYEXE%" manage.py backup_now
+set "BACKUPRC=!ERRORLEVEL!"
+popd
+if not "!BACKUPRC!"=="0" (
     echo.
     echo [خطأ] فشل إنشاء النسخة الاحتياطية — لن يكمل التحديث.
-    echo تأكد أن PostgreSQL يعمل، وأن pg_dump من نفس إصدار الخادم.
+    echo تأكد أن PostgreSQL يعمل وأن BACKUP_ENCRYPTION_KEY مضبوط في .env.
     echo لم يتغيّر أي شيء في قاعدة البيانات.
     exit /b 1
 )
-set "PGPASSWORD="
-for %%f in ("!BACKUPFILE!") do set "BACKUPSIZE=%%~zf"
-echo       تم: !BACKUPFILE! — الحجم: !BACKUPSIZE! بايت.
 exit /b 0

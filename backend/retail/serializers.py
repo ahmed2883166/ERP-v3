@@ -3110,6 +3110,7 @@ class InventoryValuationAssessmentSerializer(
             "warehouse_name",
             "product",
             "product_name",
+            "serial",
             "number",
             "assessment_date",
             "nrv_per_unit",

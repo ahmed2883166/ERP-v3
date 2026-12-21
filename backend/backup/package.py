@@ -188,24 +188,40 @@ class _HashingReader:
     def __init__(self, handle):
         self._handle = handle
         self.digest = hashlib.sha256()
+        self.bytes_read = 0
 
     def read(self, size=-1):
         chunk = self._handle.read(size)
         if chunk:
             self.digest.update(chunk)
+            self.bytes_read += len(chunk)
         return chunk
 
 
 def _add_path_hashed(tar, source, arcname):
-    """مثل _add_path، ويعيد (الحجم, بصمة SHA-256) للمحتوى المضاف."""
+    """مثل _add_path، ويعيد (الحجم, بصمة SHA-256, تغيّر أثناء القراءة).
+
+    رأس tar يحمل الحجم قبل القراءة: ملف ينكمش أثناء النسخ كان يُكتب
+    مبطّنًا بأصفار وبصمة لجزء منه، وملف يتغيّر محتواه بنفس الحجم لا
+    يُكشف. مقارنة (الحجم, mtime_ns) قبل/بعد وعدد البايتات المقروءة
+    فعليًا تجعل التغيّر مذكورًا في البيان بدل حزمة تدّعي الكمال.
+    """
     source = Path(source)
+    before = source.stat()
     info = tar.gettarinfo(str(source), arcname=arcname)
     info.uid = info.gid = 0
     info.uname = info.gname = ""
     with open(source, "rb") as handle:
         reader = _HashingReader(handle)
         tar.addfile(info, reader)
-    return info.size, reader.digest.hexdigest()
+    try:
+        after = source.stat()
+        changed = (after.st_size, after.st_mtime_ns) != (before.st_size, before.st_mtime_ns)
+    except OSError:
+        changed = True
+    if reader.bytes_read != info.size:
+        changed = True
+    return info.size, reader.digest.hexdigest(), changed
 
 
 def _add_bytes(tar, data, arcname):
@@ -264,17 +280,46 @@ def build_package(
 
             included_media = []
             media_bytes = 0
+            changed_media = []
             for rel, size in media_files:
                 source = Path(media_root) / rel
                 try:
-                    written, digest = _add_path_hashed(tar, source, _media_rel(rel))
+                    written, digest, changed = _add_path_hashed(tar, source, _media_rel(rel))
                 except OSError as exc:
                     missing.append(f"المرفقات: تعذّر ضمّ «{rel}» ({exc.strerror or exc}) — لم يُضمَّن.")
                     continue
+                if changed or written != size:
+                    changed_media.append(rel)
                 # [الاسم, الحجم, البصمة]: الحجم وحده لا يكشف مرفقًا تلف
                 # محتواه بنفس الطول — البصمة هي ما يُتحقق منه عند الاستعادة.
                 included_media.append([rel, written, digest])
                 media_bytes += written
+            if changed_media:
+                shown = "، ".join(changed_media[:3])
+                missing.append(
+                    f"المرفقات: {len(changed_media)} ملفًا تغيّر أثناء بناء الحزمة ({shown}) — "
+                    "محتواه في الحزمة قد لا يطابق ما تشير إليه القاعدة؛ أعد النسخة في وقت هادئ."
+                )
+            # مسح أخير بعد كتابة المرفقات وقبل كتابة البيان: ملف أُضيف أو
+            # اختفى أثناء بناء tar كان يمر بصمت. البيان يُكتب بعد هذا
+            # الفحص فيحمل النتيجة، وتضيق نافذة السباق إلى كتابة المفاتيح
+            # والبيان وحدهما.
+            if media_root:
+                final_files, _final_notes = scan_media(media_root)
+                planned = {rel for rel, _size in media_files}
+                final = {rel for rel, _size in final_files}
+                added = sorted(final - planned)
+                removed = sorted(planned - final)
+                if added:
+                    missing.append(
+                        f"المرفقات: {len(added)} ملفًا أُضيف أثناء بناء الحزمة ولم يُضمَّن "
+                        f"({'، '.join(added[:3])}) — القاعدة قد تشير إلى ملف غائب من الحزمة."
+                    )
+                if removed:
+                    missing.append(
+                        f"المرفقات: {len(removed)} ملفًا اختفى أثناء بناء الحزمة "
+                        f"({'، '.join(removed[:3])}) — القاعدة قد تشير إلى ملف غائب."
+                    )
             parts["media"] = {
                 "included": True,
                 "dir": f"{MEDIA_DIR}/",
@@ -591,6 +636,11 @@ def summary(manifest):
         "format": manifest.get("format") or FORMAT,
         "version": manifest.get("version") or VERSION,
         "created_at": manifest.get("created_at"),
+        # هوية النسخة قبل التأكيد: اسم وحجم وحدهما لا يمنعان استعادة
+        # نسخة قاعدة/شركة أخرى أو إصدار قديم بالخطأ.
+        "database": manifest.get("database") or "",
+        "company_id": manifest.get("company_id"),
+        "app_version": manifest.get("app_version") or "",
         "complete": bool(manifest.get("complete")) and not missing,
         "parts": out_parts,
         "missing": missing,

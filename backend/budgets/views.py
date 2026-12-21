@@ -30,6 +30,7 @@ from .services import (
     budget_plan_payload,
     budget_revision_reason_required,
     budget_vs_actual,
+    is_contra_budget_account,
     record_budget_revision,
     start_budget_revision,
 )
@@ -65,6 +66,8 @@ class BudgetLineViewSet(AuditLogMixin, CompanyWideWriteMixin, CompanyScopedMixin
         "partial_update": MANAGE,
         "destroy": MANAGE,
         "save_grid": MANAGE,
+        "copy_year": MANAGE,
+        "distribute_annual": MANAGE,
     }
 
     def _lock_budget_year(self, company, fiscal_year):
@@ -78,6 +81,241 @@ class BudgetLineViewSet(AuditLogMixin, CompanyWideWriteMixin, CompanyScopedMixin
             assert_budget_editable(company, fiscal_year)
         except ValueError as exc:
             raise ValidationError({"detail": str(exc)})
+
+    def _write_budget_line(self, request, company, fiscal_year, account, month, amount, branch_obj, center_obj, reason):
+        """كتابة سطر واحد بتدقيق ونسخة تعديل — مسار النسخ/التوزيع (م-10)."""
+        line = (
+            BudgetLine.objects.select_for_update()
+            .filter(
+                company=company,
+                fiscal_year=fiscal_year,
+                account=account,
+                month=month,
+                branch=branch_obj,
+                cost_center=center_obj,
+            )
+            .first()
+        )
+        old_amount = None if line is None else line.amount
+        if old_amount == amount:
+            return "unchanged"
+        if line is None:
+            line = BudgetLine.objects.create(
+                company=company,
+                fiscal_year=fiscal_year,
+                account=account,
+                month=month,
+                amount=amount,
+                branch=branch_obj,
+                cost_center=center_obj,
+            )
+            action_name = "create"
+        else:
+            line.amount = amount
+            line.save(update_fields=["amount"])
+            action_name = "update"
+        log_action(
+            user=getattr(request, "user", None),
+            company=company,
+            action=action_name,
+            resource_type="budget_line",
+            object_id=line.pk,
+            label=f"{fiscal_year.name} — {account.code} — شهر {month}",
+            details={
+                "snapshot": {
+                    "fiscal_year": fiscal_year.pk,
+                    "account": account.pk,
+                    "month": month,
+                    "amount": str(_audit_amount(amount)),
+                }
+            },
+        )
+        record_budget_revision(
+            company=company,
+            fiscal_year=fiscal_year,
+            account=account,
+            month=month,
+            old_amount=old_amount,
+            new_amount=amount,
+            reason=reason,
+            user=getattr(request, "user", None),
+            source="api",
+            branch=branch_obj,
+            cost_center=center_obj,
+        )
+        return action_name
+
+    @action(detail=False, methods=["post"], url_path="copy-year")
+    def copy_year(self, request):
+        """نسخ موازنة سنة إلى سنة بنسبة نمو (م-10).
+
+        {from_fiscal_year, to_fiscal_year, growth_pct=0, overwrite=false, reason}
+        بلا overwrite تُتخطى السطور الموجودة في الهدف وتُعدّ skipped.
+        """
+        self.assert_company_wide_write("تعديل الموازنات")
+        company = self.get_company()
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            source = FiscalYear.objects.get(pk=request.data.get("from_fiscal_year"), company=company)
+            target = FiscalYear.objects.get(pk=request.data.get("to_fiscal_year"), company=company)
+            growth = Decimal(str(request.data.get("growth_pct", "0")))
+        except (FiscalYear.DoesNotExist, TypeError, ValueError, InvalidOperation):
+            return Response(
+                {"detail": "السنة المصدر أو الهدف أو نسبة النمو غير صحيحة."}, status=status.HTTP_400_BAD_REQUEST
+            )
+        if source.pk == target.pk:
+            return Response({"detail": "سنة المصدر هي سنة الهدف نفسها."}, status=status.HTTP_400_BAD_REQUEST)
+        if target.is_closed:
+            return Response({"detail": CLOSED_YEAR_DETAIL}, status=status.HTTP_400_BAD_REQUEST)
+        if not growth.is_finite() or growth < Decimal("-100") or growth > Decimal("1000"):
+            return Response({"detail": "نسبة النمو يجب أن تكون من -100 إلى 1000."}, status=status.HTTP_400_BAD_REQUEST)
+        overwrite = bool(request.data.get("overwrite"))
+        reason = str(request.data.get("reason") or "").strip()
+        factor = Decimal("1") + growth / Decimal("100")
+        source_lines = list(
+            BudgetLine.objects.filter(company=company, fiscal_year=source)
+            .select_related("account", "branch", "cost_center")
+            .order_by("account_id", "month", "branch_id", "cost_center_id")
+        )
+        counts = {"created": 0, "updated": 0, "skipped": 0, "unchanged": 0}
+        with transaction.atomic():
+            target = FiscalYear.objects.select_for_update().get(pk=target.pk)
+            if target.is_closed:
+                return Response({"detail": CLOSED_YEAR_DETAIL}, status=status.HTTP_400_BAD_REQUEST)
+            # قفل الاعتماد (م-1): النسخ كتابة سطور، لا يتجاوز موازنة معتمدة.
+            self._lock_budget_year(company, target)
+            for src in source_lines:
+                amount = (src.amount * factor).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                if abs(amount) > MAX_BUDGET_AMOUNT:
+                    return Response(
+                        {"detail": f"المبلغ بعد النمو أكبر من المسموح لحساب {src.account.code}."},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                exists = BudgetLine.objects.filter(
+                    company=company,
+                    fiscal_year=target,
+                    account=src.account,
+                    month=src.month,
+                    branch=src.branch,
+                    cost_center=src.cost_center,
+                ).first()
+                if exists is not None and not overwrite:
+                    counts["skipped"] += 1
+                    continue
+                if (
+                    exists is not None
+                    and exists.amount != amount
+                    and budget_revision_reason_required(
+                        company,
+                        target,
+                        src.month,
+                        src.account,
+                        exists.amount,
+                        branch=src.branch,
+                        cost_center=src.cost_center,
+                    )
+                    and not reason
+                ):
+                    return Response(
+                        {
+                            "detail": f"حساب {src.account.code} شهر {src.month} عليه تجاوز قائم — النسخ فوقه يحتاج سببًا مكتوبًا."
+                        },
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                result = self._write_budget_line(
+                    request, company, target, src.account, src.month, amount, src.branch, src.cost_center, reason
+                )
+                counts["created" if result == "create" else "updated" if result == "update" else "unchanged"] += 1
+        return Response({**counts, "source_lines": len(source_lines)})
+
+    @action(detail=False, methods=["post"], url_path="distribute-annual")
+    def distribute_annual(self, request):
+        """إدخال سنوي يوزَّع على 12 شهرًا (م-10): الباقي على الشهر الأخير.
+
+        {fiscal_year, account (كود أو معرّف), annual_amount, branch?, cost_center?, reason?}
+        """
+        self.assert_company_wide_write("تعديل الموازنات")
+        company = self.get_company()
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        from accounting.models import ChartOfAccount
+
+        try:
+            fiscal_year = FiscalYear.objects.get(pk=request.data.get("fiscal_year"), company=company)
+            annual = Decimal(str(request.data.get("annual_amount")))
+        except (FiscalYear.DoesNotExist, TypeError, ValueError, InvalidOperation):
+            return Response({"detail": "السنة المالية أو المبلغ السنوي غير صحيح."}, status=status.HTTP_400_BAD_REQUEST)
+        if fiscal_year.is_closed:
+            return Response({"detail": CLOSED_YEAR_DETAIL}, status=status.HTTP_400_BAD_REQUEST)
+        if not annual.is_finite() or abs(annual) > MAX_BUDGET_AMOUNT:
+            return Response({"detail": "المبلغ السنوي أكبر من المسموح."}, status=status.HTTP_400_BAD_REQUEST)
+        if annual != annual.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP):
+            return Response({"detail": "المبلغ السنوي بخانتين عشريتين على الأكثر."}, status=status.HTTP_400_BAD_REQUEST)
+        account_ref = request.data.get("account")
+        try:
+            account = (
+                get_account(company, account_ref)
+                if isinstance(account_ref, str)
+                else ChartOfAccount.objects.get(pk=account_ref, company=company)
+            )
+        except (ValueError, ChartOfAccount.DoesNotExist, TypeError):
+            return Response({"detail": "الحساب غير موجود في هذه الشركة."}, status=status.HTTP_400_BAD_REQUEST)
+        if annual < 0 and not is_contra_budget_account(account):
+            return Response(
+                {"detail": "المبلغ السالب لحساب عكسي فقط (خصومات/مخصصات/مجمعات)."}, status=status.HTTP_400_BAD_REQUEST
+            )
+        branch_obj = center_obj = None
+        if request.data.get("branch") not in (None, ""):
+            from core.models import Branch
+
+            branch_obj = Branch.objects.filter(pk=request.data.get("branch"), company=company).first()
+            if branch_obj is None:
+                return Response({"detail": "الفرع غير موجود في هذه الشركة."}, status=status.HTTP_400_BAD_REQUEST)
+        if request.data.get("cost_center") not in (None, ""):
+            from cost_centers.models import CostCenter
+
+            center_obj = CostCenter.objects.filter(pk=request.data.get("cost_center"), company=company).first()
+            if center_obj is None:
+                return Response({"detail": "مركز التكلفة غير موجود في هذه الشركة."}, status=status.HTTP_400_BAD_REQUEST)
+        reason = str(request.data.get("reason") or "").strip()
+        monthly = (annual / Decimal("12")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        amounts = [monthly] * 11 + [annual - monthly * 11]
+        counts = {"created": 0, "updated": 0, "unchanged": 0}
+        with transaction.atomic():
+            fiscal_year = FiscalYear.objects.select_for_update().get(pk=fiscal_year.pk)
+            if fiscal_year.is_closed:
+                return Response({"detail": CLOSED_YEAR_DETAIL}, status=status.HTTP_400_BAD_REQUEST)
+            # قفل الاعتماد (م-1): التوزيع كتابة سطور، لا يتجاوز موازنة معتمدة.
+            self._lock_budget_year(company, fiscal_year)
+            for month, amount in enumerate(amounts, start=1):
+                exists = BudgetLine.objects.filter(
+                    company=company,
+                    fiscal_year=fiscal_year,
+                    account=account,
+                    month=month,
+                    branch=branch_obj,
+                    cost_center=center_obj,
+                ).first()
+                if (
+                    exists is not None
+                    and exists.amount != amount
+                    and budget_revision_reason_required(
+                        company, fiscal_year, month, account, exists.amount, branch=branch_obj, cost_center=center_obj
+                    )
+                    and not reason
+                ):
+                    return Response(
+                        {"detail": f"شهر {month} عليه تجاوز قائم — التوزيع فوقه يحتاج سببًا مكتوبًا."},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                result = self._write_budget_line(
+                    request, company, fiscal_year, account, month, amount, branch_obj, center_obj, reason
+                )
+                counts["created" if result == "create" else "updated" if result == "update" else "unchanged"] += 1
+        return Response(
+            {**counts, "monthly": str(monthly), "last_month": str(amounts[-1]), "annual_amount": str(annual)}
+        )
 
     def perform_create(self, serializer):
         self.assert_company_wide_write("تعديل الموازنات")
@@ -243,14 +481,14 @@ class BudgetLineViewSet(AuditLogMixin, CompanyWideWriteMixin, CompanyScopedMixin
             if month < 1 or month > 12:
                 errors.append(f"الصف {index}: الشهر يجب أن يكون 1..12.")
                 continue
-            if not amount.is_finite() or amount < 0:
-                errors.append(f"الصف {index}: المبلغ يجب أن يكون صفرًا أو أكبر.")
+            if not amount.is_finite():
+                errors.append(f"الصف {index}: المبلغ يجب أن يكون رقمًا صحيحًا.")
                 continue
             # الحد الأقصى قبل quantize: مبلغ بأس كبير («1e50») يُخرج quantize
             # عن دقة سياق Decimal فيرمي InvalidOperation = خطأ 500، والمقارنة
             # بالحد الأقصى رقم عادي لا ترمي. فحص الخانتين العشرية بعد ذلك
             # يعمل على مبلغ داخل الحد فأمان.
-            if amount > MAX_BUDGET_AMOUNT:
+            if abs(amount) > MAX_BUDGET_AMOUNT:
                 errors.append(f"الصف {index}: المبلغ أكبر من المسموح.")
                 continue
             if amount != amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP):
@@ -286,6 +524,10 @@ class BudgetLineViewSet(AuditLogMixin, CompanyWideWriteMixin, CompanyScopedMixin
                 except (ChartOfAccount.DoesNotExist, TypeError, ValueError):
                     errors.append(f"الصف {index}: الحساب غير موجود في هذه الشركة.")
                     continue
+            # م-13: سالب للحساب العكسي فقط (خصم مخطط -20,000)، وغيره خطأ.
+            if amount < 0 and not is_contra_budget_account(account):
+                errors.append(f"الصف {index}: المبلغ السالب لحساب عكسي فقط (خصومات/مخصصات/مجمعات).")
+                continue
             key = (account.pk, month, getattr(branch_obj, "pk", None), getattr(center_obj, "pk", None))
             if key in seen:
                 errors.append(f"الصف {index}: صف مكرر لنفس الحساب والشهر.")
@@ -475,6 +717,14 @@ class BudgetReportView(APIView):
         month_from = self._int_param(request, "month_from", 1, 12)
         month_to = self._int_param(request, "month_to", 1, 12)
         compare_quarter = self._int_param(request, "compare_quarter", 1, 4)
+        compare_fiscal_year = None
+        if request.query_params.get("compare_fiscal_year"):
+            try:
+                compare_fiscal_year = FiscalYear.objects.get(
+                    pk=request.query_params.get("compare_fiscal_year"), company=company
+                )
+            except (FiscalYear.DoesNotExist, TypeError, ValueError):
+                return Response({"detail": "سنة المقارنة غير موجودة."}, status=status.HTTP_400_BAD_REQUEST)
         compare_from = self._int_param(request, "compare_from_month", 1, 12)
         compare_to = self._int_param(request, "compare_to_month", 1, 12)
         if quarter is not None and (month_from is not None or month_to is not None or up_to_month is not None):
@@ -500,6 +750,7 @@ class BudgetReportView(APIView):
                 month_to=month_to,
                 quarter=quarter,
                 compare=compare,
+                compare_fiscal_year=compare_fiscal_year,
             )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)

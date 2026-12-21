@@ -913,7 +913,7 @@ def clear_cheque(
         # عميل ثانٍ يُدين 1100 مرتين.
         # إعادة تحصيل شيك مؤجل ارتد: قيد استلامه معكوس — يُرحَّل من جديد
         # قبل التحصيل فيبقى الشيك مؤجلًا بدل أن يصير إيصال عميل عادي.
-        post_dated.ensure_receipt_entry(cheque, user=user, branch=branch)
+        post_dated.ensure_receipt_entry(cheque, user=user, branch=branch, entry_date=clear_date)
         receipt_interim = post_dated.post_receipt_clearance(
             cheque,
             user=user,
@@ -1162,6 +1162,15 @@ def bounce_cheque(cheque, *, user=None, active_branch=None, reason="", bounce_da
         raise ValueError(f"تاريخ الارتداد {bounce_date} في المستقبل — سجّل الارتداد بتاريخ حدوثه.")
     if cheque.issue_date is not None and bounce_date < cheque.issue_date:
         raise ValueError(f"تاريخ الارتداد {bounce_date} يسبق تاريخ إصدار الشيك {cheque.issue_date}.")
+    # شيكات-٣: الارتداد لا يسبق التحصيل/الإيداع — تحصيل ٢٠/٦ وارتداد
+    # ١٥/٦ كان مقبولًا فيقع قيد العكس قبل قيد الأصل ويقلب أعمار الفترة.
+    if cheque.cleared_date is not None and bounce_date < cheque.cleared_date:
+        raise ValueError(
+            f"تاريخ الارتداد {bounce_date} يسبق تاريخ تحصيل/صرف الشيك {cheque.cleared_date} — "
+            "الارتداد يقع بعد التحصيل لا قبله."
+        )
+    if cheque.deposit_date is not None and bounce_date < cheque.deposit_date:
+        raise ValueError(f"تاريخ الارتداد {bounce_date} يسبق تاريخ إيداع الشيك {cheque.deposit_date}.")
     if cheque.status in (
         Cheque.Status.PENDING,
         Cheque.Status.UNDER_COLLECTION,
@@ -1176,7 +1185,7 @@ def bounce_cheque(cheque, *, user=None, active_branch=None, reason="", bounce_da
             or cheque.post_dated_receipt_entry_id
             or cheque.post_dated_interim_entry_id
         ):
-            post_dated.undo_issue(cheque, user=user)
+            post_dated.undo_issue(cheque, user=user, entry_date=bounce_date)
         cheque.status = Cheque.Status.BOUNCED
         cheque.bounced_at = timezone.now()
         cheque.bounced_date = bounce_date
@@ -1242,7 +1251,7 @@ def bounce_cheque(cheque, *, user=None, active_branch=None, reason="", bounce_da
     # الشيك المؤجل: عكس التصفية وحده يترك 2105 دائنًا بقيد الإصدار،
     # فمحو أثر الإصدار واجب — وإلا بقيت ذمة المورد مسدَّدة على شيك ارتد.
     if cheque.post_dated_issue_payment_id or cheque.post_dated_receipt_entry_id or cheque.post_dated_interim_entry_id:
-        post_dated.undo_issue(cheque, user=user)
+        post_dated.undo_issue(cheque, user=user, entry_date=bounce_date)
     cheque.reversal_entry = reversal
     cheque.save(update_fields=["reversal_entry"])
     log_action(
@@ -1531,10 +1540,16 @@ def revert_cheque_action(cheque, *, user=None, active_branch=None, reason="", ac
     # بند ٤٣: عكس إلغاء شيك صادر مؤجل كان يرجّعه «بانتظار» بلا قيد إصدار،
     # لأن الإلغاء محا أثر الإصدار (undo_issue) ولا شيء يعيده — فيبقى الشيك
     # بلا أثر محاسبي وهو قائم من جديد. يُرحَّل الإصدار من جديد هنا.
-    if previous == Cheque.Status.CANCELLED:
+    if previous in (Cheque.Status.CANCELLED, Cheque.Status.BOUNCED):
         from . import post_dated as post_dated_module
 
-        post_dated_module.post_issue(cheque, user=user)
+        # جديد٥: عكس إلغاء/ارتداد وارد مؤجل يعيد قيد استلامه (force:
+        # الاستحقاق قد يكون مضى) — كان يعود قائمًا بلا أثر وذمته في 1100
+        # كأن لا ورقة. والصادر يعيد قيد إصداره إن ما زال مؤجلًا.
+        if cheque.kind == Cheque.Kind.RECEIVED:
+            post_dated_module.ensure_receipt_entry(cheque, user=user, branch=cheque.branch, entry_date=action_date)
+        else:
+            post_dated_module.post_issue(cheque, user=user)
     log_action(
         user=user,
         company=cheque.company,
@@ -1649,9 +1664,11 @@ def cheque_aging(company, *, as_of_date=None, branch=None, kind=None, base_query
     )
     # بند ٢٢٦: الأصل المستبدَل ورقة أُغلقت بالبديل — بقاؤه مع بديله يضاعف
     # الإجمالي (60,000 لدين 30,000). يُستبعد الأصل ويبقى البديل وحده.
-    replaced_ids = Cheque.objects.filter(company=company, replaces_id__isnull=False).values_list(
-        "replaces_id", flat=True
-    )
+    # شيكات-١: الاستبعاد مؤرخ بتاريخ إصدار البديل — تقرير قبل الاستبدال
+    # يُظهر الأصل قائمًا كما كان، لا صفرًا بأثر رجعي.
+    replaced_ids = Cheque.objects.filter(
+        company=company, replaces_id__isnull=False, issue_date__lte=as_of_date
+    ).values_list("replaces_id", flat=True)
     rows = rows.exclude(pk__in=replaced_ids)
     if branch is not None:
         rows = rows.filter(branch=branch)
@@ -1761,6 +1778,13 @@ def charge_bounce_fee(
         expense_account = get_or_create_account(cheque.company, "6010")
     if expense_account.company_id != cheque.company_id:
         raise ValueError("حساب المصروف لا ينتمي إلى شركة الشيك.")
+    # شيكات-٦: الرسوم مصروف بنكي — حساب إيراد (4000) كان مقبولًا فيخفض
+    # الإيراد بدل إظهار مصروف، وحساب أصل/خصم يعلّقها في الميزان.
+    if expense_account.kind != "expense":
+        raise ValueError(
+            f"حساب رسوم الارتداد يجب أن يكون حساب مصروفات — {expense_account.code} "
+            f"({expense_account.name_ar}) حساب {expense_account.get_kind_display()}."
+        )
     account = treasury_account or cheque.treasury_account
     if account is None:
         raise ValueError("حدّد حساب الخزينة الذي خصم الرسوم.")

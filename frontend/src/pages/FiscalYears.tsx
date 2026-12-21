@@ -57,6 +57,13 @@ export default function FiscalYearsPage() {
   const [createYearError, setCreateYearError] = useState<string | null>(null);
   const [createYearForm, setCreateYearForm] = useState({ name: "", start_date: "", end_date: "" });
   const [reloadKey, setReloadKey] = useState(0);
+  // إجازات-٦: تجاوزات صريحة مسجَّلة في API (أشهر بلا مرتبات على
+  // النظام، مخصص إجازات غير مرحَّل، بوالص/تأمين نقل مفتوح) — كانت
+  // موجودة خادميًا وغائبة عن الشاشة، فالمانع طريق مسدود من الواجهة.
+  const [confirmedMonths, setConfirmedMonths] = useState<string[]>([]);
+  const [confirmLeaveProvision, setConfirmLeaveProvision] = useState(false);
+  const [confirmWaybills, setConfirmWaybills] = useState(false);
+  const [confirmInsuranceDraft, setConfirmInsuranceDraft] = useState(false);
 
   // فترات الشهر: قفل الفترة يمنع أي ترحيل بتاريخ داخلها، فالتحكم فيه
   // من نفس شاشة السنوات المالية مع بيان الحالة لكل شهر.
@@ -144,19 +151,34 @@ export default function FiscalYearsPage() {
     }
   };
 
-  const loadPreview = async (id: number) => {
+  const loadPreview = async (
+    id: number,
+    overrides?: {
+      months?: string[];
+      leaveProvision?: boolean;
+      waybills?: boolean;
+      insuranceDraft?: boolean;
+    },
+  ) => {
     if (!canPreviewClose) return;
     const seq = ++previewSeq.current;
     setSelectedId(id);
-    setPreview(null);
-    setPreviewForId(null);
     setPreviewError(null);
     setActionError(null);
     setActionMsg(null);
     setPreviewLoading(true);
+    const months = overrides?.months ?? confirmedMonths;
+    const leaveProvision = overrides?.leaveProvision ?? confirmLeaveProvision;
+    const waybills = overrides?.waybills ?? confirmWaybills;
+    const insuranceDraft = overrides?.insuranceDraft ?? confirmInsuranceDraft;
+    const params = new URLSearchParams({ company: String(companyId) });
+    months.forEach((month) => params.append("confirm_no_payroll_months", month));
+    if (leaveProvision) params.set("confirm_leave_provision_unposted", "1");
+    if (waybills) params.set("confirm_logistics_waybills_open", "1");
+    if (insuranceDraft) params.set("confirm_logistics_insurance_draft", "1");
     try {
       const data = await apiGet<ClosingPreview>(
-        `/core/fiscal-years/${id}/preview_close/?company=${companyId}`,
+        `/core/fiscal-years/${id}/preview_close/?${params.toString()}`,
       );
       // رد لسنة لم تعد مختارة: يُهمل ولا يطمس المعاينة الحالية.
       if (previewSeq.current !== seq) return;
@@ -180,7 +202,12 @@ export default function FiscalYearsPage() {
     try {
       const data = await apiPost<FiscalYear & { closing_entry_number?: string }>(
         `/core/fiscal-years/${selected.id}/close/?company=${companyId}`,
-        {},
+        {
+          confirm_no_payroll_months: confirmedMonths,
+          confirm_leave_provision_unposted: confirmLeaveProvision,
+          confirm_logistics_waybills_open: confirmWaybills,
+          confirm_logistics_insurance_draft: confirmInsuranceDraft,
+        },
       );
       setActionMsg(
         `تم إقفال السنة ${selected.name} بنجاح — قيد الإقفال رقم ${data.closing_entry_number ?? "—"}.`,
@@ -320,7 +347,15 @@ export default function FiscalYearsPage() {
                     <td>{y.closing_entry_number ?? "—"}</td>
                     <td className="row-actions">
                       {canPreviewClose && (
-                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => void loadPreview(y.id)}
+                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => {
+                          setConfirmedMonths([]);
+                          setConfirmLeaveProvision(false);
+                          setConfirmWaybills(false);
+                          setConfirmInsuranceDraft(false);
+                          setPreview(null);
+                          setPreviewForId(null);
+                          void loadPreview(y.id, { months: [], leaveProvision: false, waybills: false, insuranceDraft: false });
+                        }}
                         >
                           معاينة الإقفال
                         </Button>
@@ -424,14 +459,76 @@ export default function FiscalYearsPage() {
                       <strong>
                         {b.title} ({b.count}):
                       </strong>
+                      {b.path ? (
+                        <>
+                          {" "}
+                          <a href={b.path}>فتح الشاشة</a>
+                        </>
+                      ) : null}
+                      {b.hint ? <div className="muted">{b.hint}</div> : null}
                       <ul style={{ margin: "0.25rem 0 0", paddingInlineStart: "1.2rem" }}>
                         {b.items.map((it, i) => (
                           <li key={`${b.kind}-${i}`}>
                             {it.label} — {fmtDateDMY(it.date)}
                             {it.detail ? ` — ${it.detail}` : ""}
+                            {b.kind === "payroll_months_missing" ? (
+                              <label style={{ marginInlineStart: "0.5rem" }}>
+                                <input
+                                  type="checkbox"
+                                  checked={confirmedMonths.includes(it.label)}
+                                  onChange={(event) => {
+                                    const months = event.target.checked
+                                      ? [...confirmedMonths, it.label]
+                                      : confirmedMonths.filter((month) => month !== it.label);
+                                    setConfirmedMonths(months);
+                                    if (selected) void loadPreview(selected.id, { months });
+                                  }}
+                                />{" "}
+                                مرتبات الشهر ده مش على النظام — أكّد التجاوز
+                              </label>
+                            ) : null}
                           </li>
                         ))}
                       </ul>
+                      {b.kind === "leave_provision_due" ? (
+                        <label>
+                          <input
+                            type="checkbox"
+                            checked={confirmLeaveProvision}
+                            onChange={(event) => {
+                              setConfirmLeaveProvision(event.target.checked);
+                              if (selected) void loadPreview(selected.id, { leaveProvision: event.target.checked });
+                            }}
+                          />{" "}
+                          أكّد الإقفال رغم مخصص الإجازات غير المرحَّل (يُسجَّل في التدقيق)
+                        </label>
+                      ) : null}
+                      {b.kind === "logistics_waybills_open" ? (
+                        <label>
+                          <input
+                            type="checkbox"
+                            checked={confirmWaybills}
+                            onChange={(event) => {
+                              setConfirmWaybills(event.target.checked);
+                              if (selected) void loadPreview(selected.id, { waybills: event.target.checked });
+                            }}
+                          />{" "}
+                          أكّد الإقفال رغم البوالص المفتوحة (يُسجَّل في التدقيق)
+                        </label>
+                      ) : null}
+                      {b.kind === "logistics_insurance_draft" ? (
+                        <label>
+                          <input
+                            type="checkbox"
+                            checked={confirmInsuranceDraft}
+                            onChange={(event) => {
+                              setConfirmInsuranceDraft(event.target.checked);
+                              if (selected) void loadPreview(selected.id, { insuranceDraft: event.target.checked });
+                            }}
+                          />{" "}
+                          أكّد الإقفال رغم مسودات صرف التأمين (يُسجَّل في التدقيق)
+                        </label>
+                      ) : null}
                     </div>
                   ))}
                 </div>

@@ -785,6 +785,16 @@ def handover_fund(
         raise ValidationError("تاريخ التسليم لا يكون في المستقبل.")
     # بتاريخ صريح: المتوقع كما في تاريخ التسليم. بلا تاريخ: الرصيد الحالي.
     expected = locked.balance_as_of(handover_date) if explicit_date else locked.current_balance
+    # خ-٤: نفس حارس الجرد الرجعي على التسليم — عجز تسليم مؤرخ قبل
+    # مصروفات لاحقة يُرحَّل بتاريخه فيخصم من الرصيد الحالي أيضًا؛ عجز
+    # أكبر من الحالي يجعل الصندوق سالبًا وينقل الأمانة بأثر رجعي.
+    difference = counted - expected
+    if difference < 0 and locked.current_balance + difference < 0:
+        raise ValidationError(
+            f"عجز التسليم ({-difference}) بتاريخ {handover_date} أكبر من رصيد الصندوق الحالي "
+            f"({locked.current_balance}) — حركات لاحقة صرفت من نقد عدّه هذا التسليم ناقصًا؛ "
+            "صحّح حركات ما بعد تاريخ التسليم أو اردد النقد ثم أعد التسليم."
+        )
     handover = PettyCashCustodianHandover.objects.create(
         fund=locked,
         company=locked.company,

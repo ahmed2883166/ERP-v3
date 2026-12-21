@@ -75,6 +75,7 @@ from .tax_data import (
 from .tax_packs import (
     contract_types_for_country,
     get_tax_pack,
+    insurance_entry_for_date,
     insurance_pack_version,
     insurance_uses_live_pack,
     insurance_valid_until,
@@ -395,6 +396,19 @@ def insurance_config_for(company, employee, on_date=None, stored=None):
     insurance = configuration.get("insurance") or {}
     if getattr(employee, "is_saudi_national", True) is False and configuration.get("insurance_expat"):
         return configuration.get("insurance_expat") or insurance
+    # مصر-٥: الأرقام المخزنة نسخة من حزمة سنة بذرها. إن نزل في السجل
+    # المؤرخ إصدار مؤكد أحدث من نسخة الشركة ويسري في تاريخ الدورة،
+    # يقرأ المحرك الإصدار الساري لا النسخة القديمة — وإلا بقيت حدود
+    # ٢٠٢٦ تُطبَّق على ٢٠٢٧ حتى بعد نزول أرقام ٢٠٢٧. نسخة بلا إصدار
+    # مخزّن (إعداد يدوي) لا تُستبدل: لا دليل أنها نسخة حزمة أصلًا.
+    stored_version = configuration.get("insurance_version")
+    if stored_version and on_date is not None:
+        try:
+            entry, status = insurance_entry_for_date(company.country, on_date)
+        except ValidationError:
+            entry, status = None, None
+        if status == "confirmed" and str(entry.get("valid_from") or "") > str(stored_version):
+            return pack_insurance_config(company.country, on_date=on_date)
     return insurance
 
 
@@ -819,12 +833,18 @@ def annual_tax_adjustment(
 
 
 @transaction.atomic
-def calculate_payroll_cycle(cycle_id, actor=None):
+def calculate_payroll_cycle(cycle_id, actor=None, confirm_carried_forward_insurance=False):
     """احتساب دورة المرتبات ومكوناتها واستقطاعاتها للموظفين المشمولين.
 
     معاملة واحدة: خطأ في موظف واحد (إعداد تأمينات ناقص) يُلغي الدورة كلها،
     فلا تبقى سطور نتيجة لبقية الموظفين ولا أثر جزئي — سواء نُودي من الـAPI
     أو من أمر إدارة أو مباشرة.
+
+    `confirm_carried_forward_insurance`: تأكيد صريح من المستخدم أن دورة
+    بعد آخر إصدار مؤكد لأرقام التأمينات تُحتسب بأرقام السنة السابقة
+    (carried_forward). الحساب لا يتوقف بلا التأكيد (قرار ٢٠/١٢/٢٠٢٦:
+    إيقاف الرواتب أول يناير ضرر أكبر)، لكن التأكيد يُسجَّل في التدقيق
+    وحالة الحزمة ترجع في النتيجة — لا تمرّ صامتة ولا تُقرّ ضمنيًا.
     """
     cycle = PayrollCycle.objects.select_for_update(of=("self",)).select_related("company", "rule_set").get(pk=cycle_id)
     # إعادة احتساب المعتمدة مسموحة ما دام لا ترحيل حالي: عكس الترحيل يرجّع
@@ -935,7 +955,14 @@ def calculate_payroll_cycle(cycle_id, actor=None):
     # احتسابها ولو كان تاريخه بعد اليوم (بند ٥/٢): قطع المزامنة عند
     # اليوم كان يترك الموظف مؤمَّنًا بأجر قديم في دورة الشهر التالي.
     for employee in employees:
-        sync_insurance_state(employee, as_of=cycle.period_end, actor=actor)
+        # إجازات-٤/سعودية-٤: الحالة المؤرخة تُقرأ في الذاكرة فقط حتى
+        # نهاية الفترة (بند ٥/٢: إيقاف/تعديل أجر داخل الدورة يسري ولو
+        # بعد اليوم، وإنهاء مستقبلي وحده مستثنى HR-16 داخل القراءة).
+        # sync_insurance_state كانت تكتب على ملف الموظف، فإعادة احتساب
+        # ديسمبر ٢٠٢١ في ٢٠٢٦ تعيد الملف لحالة ٢٠٢١ حتى عملية لاحقة.
+        # تطبيق الأحداث المستحقة على الملف شغل أمر الإدارة
+        # apply_due_insurance_events، لا الاحتساب.
+        apply_insurance_state_as_of(employee, cycle.period_end, actor=actor)
     # إعادة الاحتساب تمسح النتائج السابقة: تُقرأ إجمالياتها أولًا ليظهر
     # في سجل التدقيق ما تغيّر بالضبط.
     previous = _payroll_results_snapshot(cycle)
@@ -1590,11 +1617,18 @@ def calculate_payroll_cycle(cycle_id, actor=None):
         # الموظف في أيام الإجازة بدون أجر فقط — وشهر بلا أجر: الحصتان عليه.
         insurance_receivable = Decimal("0")
         if employee.is_insured and insurance_base > 0 and (unpaid_leave_employee or payable_days < daily_divisor):
-            employee_rate, employer_rate, min_base, max_base = _insurance_rates(cycle, employee)
-            contribution_base = _clamp_insurance_base(insurance_base_prorated, min_base, max_base)
+            employee_rate, employer_rate, _min_base, _max_base = _insurance_rates(cycle, employee)
+            # مصر-٣/سعودية-٣: الأساس أساس الفترة النهائي (كل شريحة
+            # مقصوصة قبل الترجيح بالأيام) — قصّه هنا ثانيةً كان يرفع
+            # شهرًا جزئيًا للحد الأدنى: تعيين ١٦ أبريل بأجر ٢٧٠٠ أساسه
+            # ١٣٥٠، فكانت حصة صاحب العمل والمديونية على ٢٧٠٠ (٥٠٦٫٢٥
+            # بدل ٢٥٣٫١٣) بينما سطر الموظف على ١٣٥٠.
+            contribution_base = insurance_base
             total_employee_share = money(contribution_base * employee_rate / Decimal("100"))
             total_employer_share = money(
-                employer_insurance_amount(_insurance_configuration_for(cycle, employee) or {}, insurance_base)
+                employer_insurance_amount(
+                    _insurance_configuration_for(cycle, employee) or {}, insurance_base, base_is_final=True
+                )
             )
             if unpaid_leave_employee:
                 # لا أجر: لا استقطاع من الموظف ولا مصروف على الشركة؛
@@ -1979,9 +2013,34 @@ def calculate_payroll_cycle(cycle_id, actor=None):
         totals=totals,
         net_by_employee=net_by_employee,
     )
+    # مصر-٥: حالة أرقام التأمينات في تاريخ الدورة ترجع صريحة مع
+    # النتيجة، والتأكيد الصريح على carried_forward يُسجَّل تدقيقًا.
+    try:
+        _pack_entry, insurance_pack_status = insurance_entry_for_date(cycle.company.country, cycle.period_end)
+    except ValidationError:
+        _pack_entry, insurance_pack_status = {}, "unknown"
+    if insurance_pack_status == "carried_forward" and confirm_carried_forward_insurance:
+        log_action(
+            user=actor,
+            company=cycle.company,
+            action="confirm",
+            resource_type="payroll_cycle",
+            object_id=cycle.pk,
+            label=f"دورة مرتبات {cycle.period_start} — {cycle.period_end}",
+            details={
+                "event": "carried_forward_insurance_confirmed",
+                "pack_valid_from": str(_pack_entry.get("valid_from") or ""),
+                "pack_valid_to": str(_pack_entry.get("valid_to") or ""),
+                "period_end": str(cycle.period_end),
+            },
+        )
     return {
         "cycle_id": cycle.pk,
         "employee_count": len(employees),
+        "insurance_pack_status": insurance_pack_status,
+        "insurance_carried_forward_confirmed": bool(
+            insurance_pack_status == "carried_forward" and confirm_carried_forward_insurance
+        ),
         **{key: str(money(value)) for key, value in totals.items()},
     }
 
@@ -3589,8 +3648,16 @@ def insurance_base_segments(employee, period_start, period_end, *, fallback_wage
     وأحداث التأمين (اشتراك/تعديل أجر/إيقاف/استئناف/إنهاء). الأجر الساري
     قبل أول حدث هو لقطة الأجر السابق المسجلة على الحدث نفسه.
     """
-    if not employee.is_insured:
-        return [(period_start, period_end, Decimal("0"))]
+    # سعودية-٤: البوابة حالة الفترة لا حالة اليوم. موظف أُوقف تأمينه
+    # ٢٠٢٩ وإعادة احتساب ٢٠٢٥ كانت ترجع صفرًا لأن is_insured الحالية
+    # مقفولة — والعكس لفترة قبل الاشتراك. بلا أحداث أصلًا لا مصدر
+    # مؤرخ، فحالة البطاقة هي المرجع كما كانت.
+    from hr.models import EmployeeInsuranceEvent
+
+    _enroll_actions = (EmployeeInsuranceEvent.Action.ENROLL, EmployeeInsuranceEvent.Action.RESUME)
+    if fallback_wage is None and not employee.insurance_events.exists():
+        if not employee.is_insured:
+            return [(period_start, period_end, Decimal("0"))]
     wage = Decimal(str(fallback_wage if fallback_wage is not None else employee.insurance_wage or 0))
     # أجر الفترة يبدأ من الحالة **السارية عند بدايتها** لا من أجر اليوم:
     # إعادة احتساب شهر قديم كانت تأخذ أجر التأمين الحالي فتُخرج قسطًا
@@ -3601,25 +3668,29 @@ def insurance_base_segments(employee, period_start, period_end, *, fallback_wage
             employee.insurance_events.filter(event_date__lt=period_start).order_by("-event_date", "-id").first()
         )
         if prior_event is not None and prior_event.insurance_wage_snapshot is not None:
-            wage = Decimal(str(prior_event.insurance_wage_snapshot))
+            # لقطة حدث الإيقاف/الإنهاء هي الأجر قبل الإيقاف، والساري
+            # بعده صفر — قراءتها أجرًا كانت تسعّر فترة موقوفة كاملة.
+            wage = insurance_wage_after_event(prior_event, wage)
         else:
             # فترة سابقة لأول حدث: الأجر الساري وقتها هو «اللقطة السابقة»
             # لأقرب حدث بعدها، لا أجر اليوم. بلا هذا كانت إعادة احتساب شهر
-            # قديم تسبق أول زيادة تأمينية تأخذ الأجر الجديد.
+            # قديم تسبق أول زيادة تأمينية تأخذ الأجر الجديد. وقبل أول
+            # اشتراك/استئناف لا تأمين أصلًا، مهما كان على البطاقة اليوم.
             next_event = (
                 employee.insurance_events.filter(event_date__gte=period_start).order_by("event_date", "id").first()
             )
             if next_event is not None:
-                previous = next_event.previous_wage_snapshot
-                if previous is not None and Decimal(str(previous)) > 0:
-                    wage = Decimal(str(previous))
+                if next_event.action in _enroll_actions:
+                    wage = Decimal("0")
+                else:
+                    previous = next_event.previous_wage_snapshot
+                    if previous is not None and Decimal(str(previous)) > 0:
+                        wage = Decimal(str(previous))
     # التقسيم حساب فترة صرف: حدث داخل الفترة يقسمها بيومه ولو كان
     # تاريخه بعد اليوم — شهر الإنهاء نفسه مقسوم باليوم لا صفر ولا كامل
     # (HR-16)، وقطع الأحداث عند اليوم كان يعطي الشهر كاملًا. الاستثناء
     # عند احتساب دورة مبكرًا فقط: المُحتسِب يمرّر termination_as_of
     # باليوم فلا يقسم إنهاءٌ لم يحل شهرَ الدورة ولا يصفّره قبل وقوعه.
-    from hr.models import EmployeeInsuranceEvent
-
     termination_cutoff = termination_as_of or period_end
     events = []
     for event in employee.insurance_events.filter(event_date__gte=period_start, event_date__lte=period_end).order_by(
@@ -3628,6 +3699,10 @@ def insurance_base_segments(employee, period_start, period_end, *, fallback_wage
         if event.action == EmployeeInsuranceEvent.Action.TERMINATE and event.event_date > termination_cutoff:
             continue
         previous = None if event.previous_wage_snapshot is None else Decimal(str(event.previous_wage_snapshot))
+        if event.action in _enroll_actions:
+            # قبل الاشتراك/الاستئناف لا أجر تأميني، ولو حملت البطاقة
+            # أجرًا وقت تسجيل الحدث فظهر في اللقطة السابقة.
+            previous = Decimal("0")
         events.append((event.event_date, insurance_wage_after_event(event, wage), previous))
     # الأجر الساري بعد التعيين = لقطة الأجر السابق لأول حدث في الفترة،
     # وإلا الأجر الحالي. (لقطة الصفر مش لقطة أجر: هي حد «قبل التعيين».)
@@ -5884,15 +5959,38 @@ def post_leave_provision(company, as_of=None, actor=None):
         if delta == 0:
             continue
         tag = f"[LEAVE-EMP-{employee.pk}]"
+        # إجازات-٦: فرع الموظف على سطريه — قيد بلا فرع كان يختفي من
+        # ميزان الفرع وتقاريره رغم أن المصروف مصروف فرع بعينه.
+        branch_id = employee.branch_id
         if delta > 0:
             label = f"مخصص إجازات {employee.full_name_ar} {tag} حتى {as_of}"
-            lines.append({"account": expense, "debit": delta, "credit": Decimal("0"), "description": label})
-            lines.append({"account": liability, "debit": Decimal("0"), "credit": delta, "description": label})
+            lines.append(
+                {"account": expense, "debit": delta, "credit": Decimal("0"), "description": label, "branch": branch_id}
+            )
+            lines.append(
+                {
+                    "account": liability,
+                    "debit": Decimal("0"),
+                    "credit": delta,
+                    "description": label,
+                    "branch": branch_id,
+                }
+            )
         else:
             amount = money(-delta)
             label = f"تخفيض مخصص إجازات {employee.full_name_ar} {tag} حتى {as_of}"
-            lines.append({"account": liability, "debit": amount, "credit": Decimal("0"), "description": label})
-            lines.append({"account": expense, "debit": Decimal("0"), "credit": amount, "description": label})
+            lines.append(
+                {
+                    "account": liability,
+                    "debit": amount,
+                    "credit": Decimal("0"),
+                    "description": label,
+                    "branch": branch_id,
+                }
+            )
+            lines.append(
+                {"account": expense, "debit": Decimal("0"), "credit": amount, "description": label, "branch": branch_id}
+            )
         rows.append(
             {
                 "employee_id": employee.pk,
@@ -7151,6 +7249,65 @@ def record_insurance_event(employee, *, action, event_date, insurance_wage=None,
     employee.save(update_fields=("is_insured", "insurance_wage", "updated_at"))
     _log_insurance_event(employee, event, actor, applied=True)
     return event
+
+
+def insurance_state_as_of(employee, as_of):
+    """(مؤمَّن؟، الأجر التأميني، الحدث الحاكم) في تاريخ — قراءة فقط.
+
+    الحكم لأحدث حدث حتى التاريخ. بلا حدث مستحق: أول حدث لاحق يقول
+    ما قبلها — قبل اشتراك/استئناف لا تأمين، وقبل تعديل/إيقاف الأجر
+    هو اللقطة السابقة. بلا أحداث أصلًا يرجع None: حالة البطاقة هي
+    المرجع، فلا مصدر مؤرخ يُقرأ منه.
+    """
+    from .models import EmployeeInsuranceEvent
+
+    # HR-16 كما في sync_insurance_state: إنهاء اشتراك لم يحل لا يقلب
+    # الحالة ولو داخل فترة دورة تُحتسب مبكرًا؛ ما قبله يظل ساريًا.
+    due = (
+        employee.insurance_events.filter(event_date__lte=as_of)
+        .exclude(action=EmployeeInsuranceEvent.Action.TERMINATE, event_date__gt=clock_today())
+        .order_by("event_date", "id")
+        .last()
+    )
+    if due is not None:
+        if due.action in (
+            EmployeeInsuranceEvent.Action.ENROLL,
+            EmployeeInsuranceEvent.Action.RESUME,
+            EmployeeInsuranceEvent.Action.WAGE_CHANGE,
+        ):
+            return True, money(due.insurance_wage_snapshot or 0), due
+        if due.action in (EmployeeInsuranceEvent.Action.SUSPEND, EmployeeInsuranceEvent.Action.TERMINATE):
+            return False, money(employee.insurance_wage or 0), due
+        return None
+    upcoming = employee.insurance_events.filter(event_date__gt=as_of).order_by("event_date", "id").first()
+    if upcoming is None:
+        return None
+    if upcoming.action in (EmployeeInsuranceEvent.Action.ENROLL, EmployeeInsuranceEvent.Action.RESUME):
+        return False, money(employee.insurance_wage or 0), upcoming
+    previous = upcoming.previous_wage_snapshot
+    wage = (
+        money(previous) if previous is not None and Decimal(str(previous)) > 0 else money(employee.insurance_wage or 0)
+    )
+    return True, wage, upcoming
+
+
+def apply_insurance_state_as_of(employee, as_of, *, actor=None):
+    """تطبيق الحالة المؤرخة على كائن الموظف في الذاكرة فقط — بلا حفظ.
+
+    الاحتساب يقرأ is_insured/insurance_wage من الكائن، فتكفي الحالة
+    المؤرخة عليه؛ الكتابة على الملف كانت تفسده عند إعادة احتساب قديم
+    (إجازات-٤). إسناد البنود النظامية يبقى: موظف مؤمَّن في الفترة بلا
+    إسناد يحتاجها ليُحتسب، وهي مؤرخة بتاريخ الحدث لا باليوم.
+    """
+    state = insurance_state_as_of(employee, as_of)
+    if state is None:
+        return False
+    insured, wage, event = state
+    if insured:
+        _ensure_statutory_insurance_assignments(employee, as_of=min(event.event_date, as_of), actor=actor)
+    employee.is_insured = insured
+    employee.insurance_wage = wage
+    return True
 
 
 def sync_insurance_state(employee, *, as_of=None, actor=None):

@@ -115,6 +115,9 @@ class RestaurantOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "cancelled_at",
             "cancellation_reason",
             "treasury_account_name",
+            "payment_method",
+            "commission_amount",
+            "payment_treasury",
             "notes",
             "created_at",
             "is_demo",
@@ -162,6 +165,18 @@ class RestaurantOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "دائن 4000 بالإجمالي قبل الضريبة / دائن 2100 بضريبة البنود. الطلب بلا فرع لا يُقبض له. "
             "المرتجع الجزئي يعكس نصيب البنود المرتجعة من نفس الخزينة."
         )
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        commission = attrs.get("commission_amount", getattr(self.instance, "commission_amount", Decimal("0")))
+        if commission is not None and commission < 0:
+            raise serializers.ValidationError({"commission_amount": "العمولة لا تكون سالبة."})
+        # طلب مدفوع قبضه مرحّل بوسيلته وعمولته وخزينته — لا تعديل بعد الدفع.
+        if self.instance is not None and self.instance.status == RestaurantOrder.Status.PAID:
+            for field in ("payment_method", "commission_amount", "payment_treasury"):
+                if field in attrs and attrs[field] != getattr(self.instance, field):
+                    raise serializers.ValidationError({field: "طلب مدفوع — لا تُعدَّل وسيلة دفعه أو عمولته."})
+        return attrs
 
     def _replace_lines(self, order, lines):
         if lines is None:

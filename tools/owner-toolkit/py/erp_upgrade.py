@@ -131,8 +131,22 @@ def iter_files(root: Path, *, include_preserved: bool):
 
 
 def _copy_file(source: Path, target: Path) -> None:
+    """نسخ ذري لكل ملف: مؤقت في مجلد الوجهة ثم استبدال.
+
+    النسخ المباشر فوق الهدف كان يترك ملفًا مقطوعًا لو انقطعت الكهرباء
+    في منتصفه — كود مختلط بملفات نصف مكتوبة لا تُكتشف إلا عند الإقلاع.
+    هنا كل ملف إما قديم كامل أو جديد كامل.
+    """
     target.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(source, target)
+    temp = target.with_name(f".{target.name}.upgrade-tmp-{os.getpid()}")
+    try:
+        shutil.copy2(source, temp)
+        os.replace(temp, target)
+    finally:
+        try:
+            temp.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def env_path(root: Path) -> Path:
@@ -280,9 +294,7 @@ def recover(install: Path, version: Path | None = None, *, dry_run: bool = False
         return {"install": str(install), "state": journal["state"], "nothing_to_do": True}
     target = version or (Path(journal["snapshot"]) if journal.get("snapshot") else None)
     if target is None:
-        raise UpgradeError(
-            "التحديث انقطع قبل تسجيل لقطة الإصدار — حدّد اللقطة صراحةً: recover --version <مجلد اللقطة>."
-        )
+        raise UpgradeError("التحديث انقطع قبل تسجيل لقطة الإصدار — حدّد اللقطة صراحةً: recover --version <مجلد اللقطة>.")
     if not target.is_dir():
         raise UpgradeError(f"لقطة الإرجاع غير موجودة: {target}")
     report = restore(install, target, dry_run=dry_run, delete_extras=True)
@@ -321,13 +333,20 @@ def snapshot(install: Path, versions: Path, *, keep: int = 3, label: str = "", p
     # بيانات الهوية والإعداد الصغيرة: تُنسخ صريحًا (لا المرفقات ولا النسخ).
     # المكان من الشكل نفسه: `.env` في الجذر للمصدر، و`system/.env` للحزمة.
     env_file = env_path(install)
-    if env_file.is_file():
-        _copy_file(env_file, target / "install" / env_file.relative_to(install))
-        copied += 1
-    local_env = env_file.parent / ".env.local"
-    if local_env.is_file():
-        _copy_file(local_env, target / "install" / local_env.relative_to(install))
-        copied += 1
+    secret_files: list[str] = []
+    for secret in (env_file, env_file.parent / ".env.local"):
+        if secret.is_file():
+            dest = target / "install" / secret.relative_to(install)
+            _copy_file(secret, dest)
+            copied += 1
+            secret_files.append(str(secret.relative_to(install)))
+            # أسرار صريحة في اللقطة حتى يشفّرها المستدعي: صلاحيات ضيقة
+            # فورًا، وذكرها في البيان حتى لا تُنسى (.env.local كان يُنسخ
+            # صريحًا بلا أي أثر يدل عليه).
+            try:
+                os.chmod(dest, 0o600)
+            except OSError:
+                pass
     license_dir = install / ("system/license" if shape == "client" else "license")
     if license_dir.is_dir():
         for path in sorted(license_dir.iterdir()):
@@ -341,6 +360,7 @@ def snapshot(install: Path, versions: Path, *, keep: int = 3, label: str = "", p
         "version": _read_version(install),
         "install": str(install),
         "files": copied,
+        "secret_files": secret_files,
         "env_sha256": env_sha256(install),
         "license": _license_files(install),
     }
@@ -378,8 +398,8 @@ def apply_update(
     if pending is not None and not dry_run:
         raise UpgradeError(
             "تحديث سابق انقطع في منتصف نسخ الملفات، والتثبيت الآن بكود مختلط. "
-            f"ارجع أولًا من اللقطة: erp_upgrade.py recover --install \"{install}\""
-            + (f" --version \"{pending.get('snapshot')}\"" if pending.get("snapshot") else "")
+            f'ارجع أولًا من اللقطة: erp_upgrade.py recover --install "{install}"'
+            + (f' --version "{pending.get("snapshot")}"' if pending.get("snapshot") else "")
             + f" (بداية المحاولة المنقطعة: {pending.get('started_at') or 'غير مسجّلة'})."
         )
     before = env_sha256(install)

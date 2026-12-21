@@ -406,15 +406,27 @@ def withholding_tax_report(company: Company, date_from, date_to, branch=None) ->
     أكبر من رصيد الحساب في الدفتر بالفرق نفسه. التقرير هنا مرآة الدفتر:
     فواتير − مرتجعات، بالمبلغ المخزّن في كل منهما.
 
-    `branch` نطاق الفرع: مستخدم محدود بفرع لا يقرأ فواتير فروع أخرى
-    (الصفوف القديمة بلا فرع تظهر في كل الفروع، قاعدة المشروع).
+    `branch` نطاق الفرع صريح: بلا فرع كان يُعدّ في كل فرع فيتضاعف
+    (1,000 تصير 2,000 بين فرعين). والمعكوس لاحقًا يبقى في شهره
+    ويُخصم في شهر قيد العكس — فلترة POSTED وحدها كانت تُسقطه من
+    الشهرين فلا يطابق التقرير 2130/1140 في أيٍّ منهما.
     """
     from django.db.models import Q
 
     from purchasing.models import PurchaseInvoice, PurchaseReturn
     from retail.models import SalesInvoice, SalesReturn
 
-    branch_q = Q(branch=branch) | Q(branch__isnull=True) if branch is not None else Q()
+    branch_q = Q(branch=branch) if branch is not None else Q()
+
+    def _reversed_ids(model):
+        qs = model.objects.filter(
+            branch_q,
+            company=company,
+            status="REVERSED",
+            journal_entry__reversals__entry_date__gte=date_from,
+            journal_entry__reversals__entry_date__lte=date_to,
+        )
+        return set(qs.values_list("pk", flat=True))
 
     def _rows(bucket):
         rows = []
@@ -433,22 +445,24 @@ def withholding_tax_report(company: Company, date_from, date_to, branch=None) ->
 
     def _per_supplier():
         bucket = {}
-        for row in (
-            PurchaseInvoice.objects.filter(
-                branch_q,
-                company=company,
-                status=PurchaseInvoice.Status.POSTED,
-                invoice_date__gte=date_from,
-                invoice_date__lte=date_to,
-                wht_amount__gt=0,
-            )
+        _inv_qs = PurchaseInvoice.objects.filter(
+            branch_q,
+            company=company,
+            status__in=(PurchaseInvoice.Status.POSTED, PurchaseInvoice.Status.REVERSED),
+            wht_amount__gt=0,
+        )
+        _inv_rows = list(
+            _inv_qs.filter(invoice_date__gte=date_from, invoice_date__lte=date_to)
             .values("supplier__id", "supplier__name")
-            .annotate(
-                count=dj_models.Count("id"),
-                base=dj_models.Sum("subtotal"),
-                wht=dj_models.Sum("wht_amount"),
-            )
+            .annotate(count=dj_models.Count("id"), base=dj_models.Sum("subtotal"), wht=dj_models.Sum("wht_amount"))
+        )
+        for row in (
+            _inv_qs.filter(pk__in=_reversed_ids(PurchaseInvoice))
+            .values("supplier__id", "supplier__name")
+            .annotate(count=dj_models.Count("id"), base=dj_models.Sum("subtotal"), wht=dj_models.Sum("wht_amount"))
         ):
+            _inv_rows.append({k: (-v if isinstance(v, (int, Decimal)) else v) for k, v in row.items()})
+        for row in _inv_rows:
             b = bucket.setdefault(
                 row["supplier__id"],
                 {
@@ -463,20 +477,25 @@ def withholding_tax_report(company: Company, date_from, date_to, branch=None) ->
             b["wht"] += row["wht"] or Decimal("0")
         # مرتجعات الشراء: حصة خصم المنبع بنسبة الفاتورة الأصلية على
         # صافي المرتجع — نفس معادلة قيد المرتجع (مدين 2130).
-        returns = PurchaseReturn.objects.filter(
+        _ret_qs = PurchaseReturn.objects.filter(
             branch_q,
             company=company,
-            status=PurchaseReturn.Status.POSTED,
-            return_date__gte=date_from,
-            return_date__lte=date_to,
+            status__in=(PurchaseReturn.Status.POSTED, PurchaseReturn.Status.REVERSED),
             purchase_invoice__wht_rate__gt=0,
-            # مرتجع فاتورة معكوسة: عكس الفاتورة يُنشئ مرتجعات مرحّلة
-            # لكمياتها المستلمة، والفاتورة نفسها خرجت من الحساب بحالة
-            # REVERSED — فعدّ مرتجعها يخصم الخصم مرتين ويظهر رصيد سالب
-            # لا وجود له في الدفتر.
-            purchase_invoice__status=PurchaseInvoice.Status.POSTED,
-        ).values("supplier__id", "supplier__name", "subtotal", "purchase_invoice__wht_rate")
-        for row in returns:
+            purchase_invoice__status__in=(PurchaseInvoice.Status.POSTED, PurchaseInvoice.Status.REVERSED),
+        )
+        returns = [
+            (row, -1)
+            for row in _ret_qs.filter(return_date__gte=date_from, return_date__lte=date_to).values(
+                "supplier__id", "supplier__name", "subtotal", "purchase_invoice__wht_rate"
+            )
+        ] + [
+            (row, 1)
+            for row in _ret_qs.filter(pk__in=_reversed_ids(PurchaseReturn)).values(
+                "supplier__id", "supplier__name", "subtotal", "purchase_invoice__wht_rate"
+            )
+        ]
+        for row, _sign in returns:
             rate = row["purchase_invoice__wht_rate"] or Decimal("0")
             wht = _to_cents((row["subtotal"] or Decimal("0")) * rate / Decimal("100"))
             if wht == 0:
@@ -490,32 +509,77 @@ def withholding_tax_report(company: Company, date_from, date_to, branch=None) ->
                     "wht": Decimal("0"),
                 },
             )
-            b["count"] -= 1
-            b["base"] -= row["subtotal"] or Decimal("0")
-            b["wht"] -= wht
+            b["count"] += _sign
+            b["base"] += _sign * (row["subtotal"] or Decimal("0"))
+            b["wht"] += _sign * wht
+        # شهادات مقاول الباطن المعتمدة (مقاولات ٥): خصمها دائن حساب خصم
+        # المنبع في الدفتر، فغيابها من التقرير يجعله أقل من رصيد 2130.
+        from contracting.models import SubcontractorCertificate
+
+        cert_branch_q = (
+            Q(contract__project__branch=branch) | Q(contract__project__branch__isnull=True)
+            if branch is not None
+            else Q()
+        )
+        for row in (
+            SubcontractorCertificate.objects.filter(
+                cert_branch_q,
+                company=company,
+                status=SubcontractorCertificate.Status.APPROVED,
+                certificate_date__gte=date_from,
+                certificate_date__lte=date_to,
+                withholding_amount__gt=0,
+            )
+            .values("contract__subcontractor__id", "contract__subcontractor__name")
+            .annotate(
+                count=dj_models.Count("id"), base=dj_models.Sum("amount"), wht=dj_models.Sum("withholding_amount")
+            )
+        ):
+            key = ("subcontractor", row["contract__subcontractor__id"])
+            b = bucket.setdefault(
+                key,
+                {
+                    "identity": {
+                        "supplier_id": None,
+                        "supplier_name": row["contract__subcontractor__name"],
+                        "subcontractor_id": row["contract__subcontractor__id"],
+                    },
+                    "count": 0,
+                    "base": Decimal("0"),
+                    "wht": Decimal("0"),
+                },
+            )
+            b["count"] += row["count"]
+            b["base"] += row["base"] or Decimal("0")
+            b["wht"] += row["wht"] or Decimal("0")
         return _rows(bucket)
 
     def _per_customer():
         bucket = {}
-        for row in (
-            SalesInvoice.objects.filter(
-                branch_q,
-                company=company,
-                status=SalesInvoice.Status.POSTED,
-                invoice_date__gte=date_from,
-                invoice_date__lte=date_to,
-                wht_amount__gt=0,
-            )
+        _inv_qs = SalesInvoice.objects.filter(
+            branch_q,
+            company=company,
+            status__in=(SalesInvoice.Status.POSTED, SalesInvoice.Status.REVERSED),
+            wht_amount__gt=0,
+        )
+        _agg = {
+            "count": dj_models.Count("id"),
+            # الأساس هو الصافي بعد خصم الفاتورة — وهو ما حُسبت
+            # عليه نسبة خصم المنبع أصلًا؛ subtotal وحده يعرض
+            # 100,000 مع خصم 900 فتبدو النسبة 0.9% لا 1%.
+            "base": dj_models.Sum(dj_models.F("subtotal") - dj_models.F("discount_total")),
+            "wht": dj_models.Sum("wht_amount"),
+        }
+        _inv_rows = list(
+            _inv_qs.filter(invoice_date__gte=date_from, invoice_date__lte=date_to)
             .values("customer__id", "customer__name")
-            .annotate(
-                count=dj_models.Count("id"),
-                # الأساس هو الصافي بعد خصم الفاتورة — وهو ما حُسبت
-                # عليه نسبة خصم المنبع أصلًا؛ subtotal وحده يعرض
-                # 100,000 مع خصم 900 فتبدو النسبة 0.9% لا 1%.
-                base=dj_models.Sum(dj_models.F("subtotal") - dj_models.F("discount_total")),
-                wht=dj_models.Sum("wht_amount"),
-            )
+            .annotate(**_agg)
+        )
+        for row in (
+            _inv_qs.filter(pk__in=_reversed_ids(SalesInvoice)).values("customer__id", "customer__name").annotate(**_agg)
         ):
+            _inv_rows.append({k: (-v if isinstance(v, (int, Decimal)) else v) for k, v in row.items()})
+        for row in _inv_rows:
             b = bucket.setdefault(
                 row["customer__id"],
                 {
@@ -529,24 +593,18 @@ def withholding_tax_report(company: Company, date_from, date_to, branch=None) ->
             b["base"] += row["base"] or Decimal("0")
             b["wht"] += row["wht"] or Decimal("0")
         # مرتجعات البيع: تعكس حصة الخصم دائنًا على 1140 بنفس المعادلة.
-        returns = SalesReturn.objects.filter(
+        _ret_qs = SalesReturn.objects.filter(
             branch_q,
             company=company,
-            status=SalesReturn.Status.POSTED,
-            return_date__gte=date_from,
-            return_date__lte=date_to,
+            status__in=(SalesReturn.Status.POSTED, SalesReturn.Status.REVERSED),
             sales_invoice__wht_rate__gt=0,
-            # نفس قاعدة مرتجع الشراء: مرتجع فاتورة معكوسة لا يخصم حصته
-            # مرة ثانية بعد أن خرجت الفاتورة نفسها من الحساب.
-            sales_invoice__status=SalesInvoice.Status.POSTED,
-        ).values(
-            "customer__id",
-            "customer__name",
-            "subtotal",
-            "discount_total",
-            "sales_invoice__wht_rate",
+            sales_invoice__status__in=(SalesInvoice.Status.POSTED, SalesInvoice.Status.REVERSED),
         )
-        for row in returns:
+        _fields = ("customer__id", "customer__name", "subtotal", "discount_total", "sales_invoice__wht_rate")
+        returns = [
+            (row, -1) for row in _ret_qs.filter(return_date__gte=date_from, return_date__lte=date_to).values(*_fields)
+        ] + [(row, 1) for row in _ret_qs.filter(pk__in=_reversed_ids(SalesReturn)).values(*_fields)]
+        for row, _sign in returns:
             rate = row["sales_invoice__wht_rate"] or Decimal("0")
             net = (row["subtotal"] or Decimal("0")) - (row["discount_total"] or Decimal("0"))
             wht = _to_cents(net * rate / Decimal("100"))
@@ -561,9 +619,43 @@ def withholding_tax_report(company: Company, date_from, date_to, branch=None) ->
                     "wht": Decimal("0"),
                 },
             )
-            b["count"] -= 1
-            b["base"] -= net
-            b["wht"] -= wht
+            b["count"] += _sign
+            b["base"] += _sign * net
+            b["wht"] += _sign * wht
+        # مستخلصات مقاولات معتمدة/مدفوعة (مقاولات ٥): خصم العميل مدين
+        # 1140 في قيد المستخلص، فغيابه يجعل التقرير أقل من رصيد 1140.
+        # الأساس = قيمة المنفَّذ بعد الغرامة (amount المخزَّن) وهو أساس الخصم.
+        from contracting.models import ProgressBilling
+
+        billing_branch_q = Q(project__branch=branch) | Q(project__branch__isnull=True) if branch is not None else Q()
+        for row in (
+            ProgressBilling.objects.filter(
+                billing_branch_q,
+                company=company,
+                status__in=(ProgressBilling.Status.APPROVED, ProgressBilling.Status.PAID),
+                billing_date__gte=date_from,
+                billing_date__lte=date_to,
+                wht_amount__gt=0,
+                project__client__isnull=False,
+            )
+            .values("project__client__id", "project__client__name")
+            .annotate(count=dj_models.Count("id"), base=dj_models.Sum("amount"), wht=dj_models.Sum("wht_amount"))
+        ):
+            b = bucket.setdefault(
+                row["project__client__id"],
+                {
+                    "identity": {
+                        "customer_id": row["project__client__id"],
+                        "customer_name": row["project__client__name"],
+                    },
+                    "count": 0,
+                    "base": Decimal("0"),
+                    "wht": Decimal("0"),
+                },
+            )
+            b["count"] += row["count"]
+            b["base"] += row["base"] or Decimal("0")
+            b["wht"] += row["wht"] or Decimal("0")
         return _rows(bucket)
 
     sup_rows, sup_base, sup_wht = _per_supplier()
@@ -579,7 +671,7 @@ def withholding_tax_report(company: Company, date_from, date_to, branch=None) ->
         القيد المعكوس يبقى داخلًا وقيد عكسه يعادله، فما رُحّل بعد تاريخ
         التقرير لا يغيّر رصيده (إقفال لاحق لا يعيد كتابة ماضٍ).
         """
-        branch_scope = Q(entry__branch=branch) | Q(entry__branch__isnull=True) if branch is not None else Q()
+        branch_scope = Q(entry__branch=branch) if branch is not None else Q()
         agg = JournalLine.objects.filter(
             branch_scope,
             entry__company=company,

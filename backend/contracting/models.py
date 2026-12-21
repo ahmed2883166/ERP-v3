@@ -687,6 +687,10 @@ class ProgressBilling(NumberedDocumentMixin, models.Model):
         "صافي الإضافات والخصومات", max_digits=15, decimal_places=2, default=Decimal("0")
     )
     tax_total = models.DecimalField("إجمالي الضريبة", max_digits=15, decimal_places=2, default=Decimal("0"))
+    # خصم منبع العميل على المستخلص (مقاولات ٥): خارج أساس VAT والربحية —
+    # العميل يخصمه من الصافي ويورّده، فيُقيَّد مدين 1140 لا بند خصم على الإيراد.
+    wht_rate = models.DecimalField("نسبة الخصم من المنبع %", max_digits=7, decimal_places=4, default=Decimal("0"))
+    wht_amount = models.DecimalField("المخصوم من المنبع", max_digits=15, decimal_places=2, default=Decimal("0"))
     # M-019: غرامة التأخير المحسوبة عند الاعتماد من شروط العقد — بند ظاهر
     # في كشف المستخلص، تُخصم من إيراد العقد قبل المحجوز والضريبة.
     late_penalty_amount = models.DecimalField(

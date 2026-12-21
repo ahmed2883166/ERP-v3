@@ -299,15 +299,28 @@ def confirmation_code(path, target_id, today=None, *, password=None):
     from . import export_crypto
 
     path = Path(path)
-    data = path.read_bytes()
-    if export_crypto.is_encrypted(data[: len(export_crypto.MAGIC)]):
+    with path.open("rb") as handle:
+        head = handle.read(len(export_crypto.MAGIC))
+    if export_crypto.is_encrypted(head):
         if not password:
             raise CompanyBackupError("الحزمة مشفّرة — كلمة السر مطلوبة لحساب رمز التأكيد.")
+        # فك متدفق إلى مؤقت ثم بصمة متدفقة (بند 19): الحزمة لا تدخل الذاكرة.
+        fd, temp_name = tempfile.mkstemp(prefix=".restore-", suffix=".zip")
+        os.close(fd)
         try:
-            data = export_crypto.decrypt_bytes(data, password)
-        except export_crypto.ExportCryptoError as exc:
-            raise CompanyBackupError(str(exc)) from exc
-    file_digest = sha256(data).hexdigest()
+            try:
+                export_crypto.decrypt_file(path, temp_name, password)
+            except export_crypto.ExportCryptoError as exc:
+                raise CompanyBackupError(str(exc)) from exc
+            from .company_export import sha256_file
+
+            file_digest = sha256_file(temp_name)
+        finally:
+            Path(temp_name).unlink(missing_ok=True)
+    else:
+        from .company_export import sha256_file
+
+        file_digest = sha256_file(path)
     day = (today or timezone.localdate()).isoformat()
     return sha256(f"{file_digest}:{target_id}:{day}".encode("utf-8")).hexdigest()[:8].upper()
 
@@ -578,13 +591,17 @@ def open_encrypted(path, password):
         raise CompanyBackupError(
             "هذه الحزمة مشفّرة — كلمة السر مطلوبة لفتحها. مرّرها من المدخل القياسي أو ملف، لا في سطر الأوامر."
         )
-    try:
-        plaintext = export_crypto.decrypt_bytes(path.read_bytes(), password)
-    except export_crypto.ExportCryptoError as exc:
-        raise CompanyBackupError(str(exc)) from exc
     fd, temp_name = tempfile.mkstemp(prefix=".restore-", suffix=".zip")
-    with os.fdopen(fd, "wb") as handle:
-        handle.write(plaintext)
+    os.close(fd)
+    try:
+        # فك متدفق (بند 19): حزمة بمرفقات كبيرة لا تُقرأ كاملة في الذاكرة.
+        export_crypto.decrypt_file(path, temp_name, password)
+    except export_crypto.ExportCryptoError as exc:
+        Path(temp_name).unlink(missing_ok=True)
+        raise CompanyBackupError(str(exc)) from exc
+    except BaseException:
+        Path(temp_name).unlink(missing_ok=True)
+        raise
     return Path(temp_name), temp_name
 
 
@@ -629,7 +646,7 @@ def _restore(
             )
 
     # مخطط النسخة أولًا: جداول/حقول لا يعرفها هذا الإصدار كانت تُهمل بصمت.
-    _assert_schema_matches(package)
+    schema_warnings = _assert_schema_matches(package)
     # هوية المراجع العامة أولًا: غيابها في الوجهة رفض قبل أي كتابة،
     # لا ربط بالرقم الموجود صدفةً (بندا ٢٠/٢١).
     global_map = _global_pk_map(package)
@@ -638,6 +655,7 @@ def _restore(
 
     if dry_run:
         return {
+            "warnings": schema_warnings,
             "dry_run": True,
             "company": payload_company.get("name"),
             "tables": len(package.rows),
@@ -683,10 +701,21 @@ def _restore(
             plain_report = _restore_plain_refs(package, pk_map)
             m2m_report = _restore_m2m(package, pk_map, global_map)
             _restore_files(package, pk_map, written_files)
+            if m2m_report.get("unresolved"):
+                # بند 18: رابط M2M ضائع لا يمر «ناجحًا» — الاسترجاع كله
+                # يتراجع بدل شركة بلا مجموعات/أدوار بصمت.
+                raise CompanyBackupError(
+                    f"تعذّر إعادة ربط {m2m_report['unresolved']} رابط many-to-many "
+                    "(هدف خارجي غير موجود بهويته في هذه القاعدة أو صف مفقود) — "
+                    "أُلغيت كل الكتابة. أنشئ المجموعات/الصلاحيات الناقصة ثم أعد الاسترجاع."
+                )
             report = _verify(package, company, pk_map)
             report["m2m"] = m2m_report
             report["plain_refs"] = plain_report
             report["global_refs"] = {label: len(mapping) for label, mapping in sorted(global_map.items()) if mapping}
+            report["warnings"] = schema_warnings + [
+                "سجل التدقيق لا يدخل نسخة الشركة: الشركة المسترجعة تبدأ بتاريخ تدقيق فارغ (بند 30)."
+            ]
             if safety is not None:
                 report["safety_backup"] = safety
             # المستخدمون المسترجعون بكلمة مرور معطّلة عمدًا؛ المالك يحتاج
@@ -776,35 +805,74 @@ def _apply_company_values(company, payload_row, currency_code=""):
 
 
 def _assert_schema_matches(package):
-    """النسخة لا تُستعاد على مخطط يجهل جداولها أو حقولها (بند ١١٢).
+    """مخطط النسخة يُقارن بمخطط هذا الإصدار في الاتجاهين (بند 24).
 
-    نسخة من إصدار أحدث كانت تُستعاد «بنجاح»: الجداول التي لا يعرفها هذا
-    الإصدار تُصفّى في `_restore`، والحقول الغريبة تُهمل في `_decode_row`،
-    فيعود تقرير ناجح ببيانات ناقصة بلا أي تحذير.
+    اتجاه النسخة الأحدث: جدول/حقل لا يعرفه هذا الإصدار = رفض صريح
+    (كان يُهمل بصمت). اتجاه النسخة الأقدم: جدول/حقل يعرفه هذا الإصدار
+    وغائب من النسخة — إن كان الحقل مؤثرًا (مطلوب بلا قيمة افتراضية)
+    يُرفض، وإلا تحذير بارز في التقرير بدل قيم افتراضية صامتة. روابط
+    M2M لجدول/حقل مجهول رفض لا عدّ unresolved. يعيد قائمة التحذيرات.
     """
     scoped = company_graph.scoped_models()
     problems = []
+    warnings = []
     unknown_tables = sorted(label for label in package.rows if label not in scoped)
     if unknown_tables:
         problems.append("جداول لا يعرفها هذا الإصدار: " + ", ".join(unknown_tables[:5]))
-    for label, rows in package.rows.items():
-        entry = scoped.get(label)
-        if entry is None:
+    exported_schema = package.manifest.get("schema") or {}
+    if not exported_schema:
+        warnings.append(
+            "النسخة بلا بصمة مخطط (أُخذت بإصدار أقدم): غياب جداول/حقول "
+            "جديدة منها لا يمكن كشفه كاملًا — راجع البيانات بعد الاسترجاع."
+        )
+    for label, (model, _path) in scoped.items():
+        if label not in package.rows and label not in exported_schema:
+            if exported_schema:
+                warnings.append(f"جدول «{label}» يعرفه هذا الإصدار وغائب من النسخة — سيبدأ فارغًا.")
             continue
-        known = {field.attname for field in entry[0]._meta.concrete_fields}
-        extra = set()
-        for row in rows:
-            extra |= {key for key in row if key not in known}
-            if len(extra) > 20:
-                break
+        known = {field.attname: field for field in model._meta.concrete_fields}
+        if label in exported_schema:
+            present = set(exported_schema[label])
+        else:
+            present = set()
+            for row in package.rows.get(label) or []:
+                present |= set(row)
+            if not present:
+                continue  # جدول فارغ في نسخة قديمة: لا دليل على حقوله
+        extra = present - set(known)
         if extra:
             problems.append(f"حقول لا يعرفها هذا الإصدار في «{label}»: " + ", ".join(sorted(extra)[:5]))
+        excluded = company_graph.excluded_field_names(model)
+        for attname, field in known.items():
+            if attname in present or attname == "id" or field.name in excluded:
+                continue
+            material = (
+                not field.null
+                and not field.has_default()
+                and not getattr(field, "auto_now", False)
+                and not getattr(field, "auto_now_add", False)
+                and not field.blank
+            )
+            if material:
+                problems.append(f"حقل مطلوب «{label}.{attname}» غائب من النسخة ولا قيمة افتراضية له في هذا الإصدار")
+            else:
+                warnings.append(f"حقل «{label}.{attname}» غائب من النسخة — سيأخذ قيمته الافتراضية/الفارغة.")
+    for key, entry in (getattr(package, "m2m", None) or {}).items():
+        try:
+            model = apps.get_model(entry["model"])
+            field = model._meta.get_field(entry["field"])
+        except (LookupError, FieldDoesNotExist, KeyError):
+            problems.append(f"رابط M2M لا يعرفه هذا الإصدار: {key}")
+            continue
+        if field.related_model._meta.label != entry.get("target"):
+            problems.append(f"هدف رابط M2M «{key}» تغيّر في هذا الإصدار")
     if problems:
         raise CompanyBackupError(
             "النسخة أُخذت من إصدار مختلف من البرنامج — "
             + "؛ ".join(problems)
             + ". رقِّ البرنامج إلى إصدار النسخة نفسه ثم أعد الاسترجاع؛ لم تُكتب أي بيانات."
         )
+    return warnings
 
 
 def _global_pk_map(package):
@@ -1063,6 +1131,7 @@ def _restore_m2m(package, pk_map, global_map=None):
     created = 0
     unresolved = 0
     for _key, entry in (getattr(package, "m2m", None) or {}).items():
+        unresolved += int(entry.get("unidentifiable") or 0)
         try:
             model = apps.get_model(entry["model"])
             field = model._meta.get_field(entry["field"])
@@ -1073,12 +1142,25 @@ def _restore_m2m(package, pk_map, global_map=None):
         source_name = field.m2m_field_name()
         target_name = field.m2m_reverse_field_name()
         left_map = pk_map.get(entry["model"]) or {}
-        # هدف عام (مجموعات/صلاحيات مستخدم): يُحلّ بهويته لا برقمه.
+        # هدف عام (مجموعات/صلاحيات مستخدم): يُحلّ بهويته لا برقمه —
+        # أولًا خريطة المراجع العامة (دفعة 1)، ثم هوية الصف في الحزمة
+        # نفسها (بند 18). بلا هوية = غير محلول ويُفشل الاسترجاع.
         right_map = pk_map.get(entry["target"]) or (global_map or {}).get(entry["target"]) or {}
+        identity_cache = {}
         rows = []
         for pair in entry["pairs"]:
             left = left_map.get(pair.get("left"))
             right = right_map.get(pair.get("right"))
+            if right is None and pair.get("right_identity"):
+                cache_key = json.dumps(pair["right_identity"], sort_keys=True, ensure_ascii=False)
+                if cache_key not in identity_cache:
+                    target_model = field.related_model
+                    identity_cache[cache_key] = (
+                        target_model._default_manager.filter(**pair["right_identity"])
+                        .values_list("pk", flat=True)
+                        .first()
+                    )
+                right = identity_cache[cache_key]
             if left is None or right is None:
                 unresolved += 1
                 continue

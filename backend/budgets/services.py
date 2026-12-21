@@ -80,7 +80,9 @@ def _build_row(code, name, kind, budget, actual, has_budget, closing_balance=Non
         # أساس الانحراف معلن: الرصيد الختامي لحسابات الميزانية، والحركة للأداء.
         "variance_basis_ar": "الرصيد الختامي" if is_balance_sheet else "حركة الفترة",
         "variance": str(variance),
-        "variance_pct": (str(_to_cents(variance / budget * Decimal("100"))) if budget != 0 else None),
+        # موازنة سالبة (حساب عكسي، م-13): المقام بالقيمة المطلقة وإلا انقلبت
+        # إشارة النسبة فبدا التحسن تدهورًا.
+        "variance_pct": (str(_to_cents(variance / abs(budget) * Decimal("100"))) if budget != 0 else None),
         "overrun": has_budget and basis > budget,
         "unfavorable": unfavorable,
     }
@@ -108,11 +110,33 @@ def _month_bounds(fiscal_year, month):
     start = fiscal_year.start_date
     month_index = (start.month - 1) + (month - 1)
     first = datetime.date(start.year + month_index // 12, month_index % 12 + 1, 1)
+    # م-12: سنة تبدأ 15 يوليو شهرها الأول 15–31 يوليو لا 1–31 — فعلي
+    # 1–14 يوليو قبل بداية السنة لا يدخل تقريرها ولا حارسها.
+    if first < fiscal_year.start_date:
+        first = fiscal_year.start_date
     last_day = calendar.monthrange(first.year, first.month)[1]
     last = datetime.date(first.year, first.month, last_day)
     if last > fiscal_year.end_date:
         last = fiscal_year.end_date
     return first, last
+
+
+CONTRA_BUDGET_WORDS = ("خصم", "خصومات", "حسم", "مسموحات", "مخصص", "مجمع", "عكسي", "مردودات")
+
+
+def is_contra_budget_account(account) -> bool:
+    """حساب عكسي يجوز سطر موازنته سالبًا (م-13): خصومات/مخصصات/مجمعات.
+
+    السالب على حساب عادي خطأ إدخال يقلب معنى التجاوز، أما الخصم المخطط
+    ‎-20,000 فهو الرقم الصحيح في اتجاهه الطبيعي. القاعدة بالاسم أو شجرة
+    مجمع الإهلاك 1410.
+    """
+    if account is None:
+        return False
+    if (getattr(account, "code", "") or "").startswith("141"):
+        return True
+    name = getattr(account, "name_ar", "") or ""
+    return any(word in name for word in CONTRA_BUDGET_WORDS)
 
 
 def _month_window(fiscal_year, up_to_month=None, month_from=None, month_to=None, quarter=None):
@@ -387,6 +411,7 @@ def budget_vs_actual(
     month_to=None,
     quarter=None,
     compare=None,
+    compare_fiscal_year=None,
 ) -> dict:
     """تقرير موازنة مقابل فعلي لسنة مالية.
 
@@ -834,9 +859,20 @@ def budget_vs_actual(
         "rows": rows,
         "totals": totals,
     }
-    if compare:
-        prior = budget_vs_actual(company, fiscal_year, branch=branch, **compare)
+    if compare or compare_fiscal_year is not None:
+        # م-16: مقارنة بسنة مالية أخرى (نفس الفترة افتراضيًا) لا داخل
+        # السنة نفسها فقط.
+        compare_kwargs = dict(compare or {})
+        if not compare_kwargs:
+            compare_kwargs = {"month_from": month_from, "month_to": month_to}
+        prior = budget_vs_actual(
+            company,
+            compare_fiscal_year or fiscal_year,
+            branch=branch,
+            **compare_kwargs,
+        )
         _merge_comparison(payload, prior)
+        payload["compare_fiscal_year"] = (compare_fiscal_year or fiscal_year).name
     return payload
 
 
@@ -863,12 +899,8 @@ def budget_month_actual(company, fiscal_year, month, account, branch=None, cost_
             continue
         ids.add(node)
         stack.extend(children.get(node, ()))
-    month_index = (fiscal_year.start_date.month - 1) + (month - 1)
-    month_start = datetime.date(fiscal_year.start_date.year + month_index // 12, month_index % 12 + 1, 1)
-    last_day = calendar.monthrange(month_start.year, month_start.month)[1]
-    month_end = datetime.date(month_start.year, month_start.month, last_day)
-    if month_end > fiscal_year.end_date:
-        month_end = fiscal_year.end_date
+    # نفس حدود التقرير والحارس (م-12): الشهر الأول مقصوص عند بداية السنة.
+    month_start, month_end = _month_bounds(fiscal_year, month)
     total = Decimal("0.00")
     qs = effective_journal_lines(company).filter(
         account_id__in=list(ids),

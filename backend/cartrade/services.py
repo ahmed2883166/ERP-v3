@@ -24,6 +24,25 @@ def deposit_account_for(company, chosen=None):
     return resolve_tree_account(company, CUSTOMER_ADVANCE_CODE, chosen, label="عربون الحجز: ")
 
 
+def vehicle_opening_stock(vehicle):
+    """رصيد افتتاحي مرحّل يحمل شاسيه السيارة (سيارات ٥) أو None."""
+    from retail.models import OpeningStock
+
+    for row in OpeningStock.objects.filter(
+        company=vehicle.company, branch=vehicle.branch, product=vehicle.product, status=OpeningStock.Status.POSTED
+    ):
+        if vehicle.chassis_number in (row.serial_numbers or []):
+            return row
+    return None
+
+
+def vehicle_has_stock_source(vehicle) -> bool:
+    """مصدر مخزون موثق: شراء مرحّل أو رصيد افتتاحي بالشاسيه."""
+    if vehicle.purchase_invoice_line_id and vehicle.purchase_invoice_line.invoice.status == "POSTED":
+        return True
+    return vehicle_opening_stock(vehicle) is not None
+
+
 def money(v):
     return Decimal(str(v or "0")).quantize(CENT, rounding=ROUND_HALF_UP)
 
@@ -644,8 +663,8 @@ def sell_vehicle(
         deposit = money(reservation.deposit_amount)
     elif v.status != Vehicle.Status.AVAILABLE:
         raise ValueError("العربية غير متاحة للبيع.")
-    if not v.purchase_invoice_line_id or v.purchase_invoice_line.invoice.status != "POSTED":
-        raise ValueError("العربية بلا شراء مرحّل.")
+    if not vehicle_has_stock_source(v):
+        raise ValueError("العربية بلا شراء مرحّل ولا رصيد افتتاحي موثق بشاسيهها.")
     method = str(payment_method).upper()
     invoice_method = (
         SalesInvoice.PaymentMethod.CREDIT
@@ -772,8 +791,8 @@ def write_off_damaged_vehicle(vehicle, *, reason, write_off_date=None, user=None
         # حالة «محجوزة» بلا حجز فعّال (حجز اتلغى أو انتهى بلا تحديث الحالة)
         # كانت تعدّي الشطب: عربية محجوزة عملاء بيشوفوها تتشطب.
         raise ValueError("العربية محجوزة — حرّر الحجز أولًا ثم اشطبها.")
-    if not v.purchase_invoice_line_id or v.purchase_invoice_line.invoice.status != "POSTED":
-        raise ValueError("العربية بلا شراء مرحّل — لا شيء يُشطب.")
+    if not vehicle_has_stock_source(v):
+        raise ValueError("العربية بلا شراء مرحّل ولا رصيد افتتاحي موثق — لا شيء يُشطب.")
     serial = (
         ProductSerial.objects.select_for_update()
         .filter(company=v.company, branch=v.branch, product=v.product, serial_number=v.chassis_number)
@@ -1136,14 +1155,20 @@ def backfill_vehicle_cost_layers(*, company=None, dry_run=False):
 
 
 def vehicle_profitability(company, branch=None, date_from=None, date_to=None):
-    qs = Vehicle.objects.filter(company=company).select_related(
-        "purchase_invoice_line__invoice", "sale_invoice_line__invoice"
+    qs = (
+        Vehicle.objects.filter(company=company)
+        .select_related("purchase_invoice_line__invoice", "sale_invoice_line__invoice")
+        .prefetch_related("sale_invoice_line__invoice__lines")
     )
     if branch:
         qs = qs.filter(branch=branch)
     rows = []
     for v in qs:
         sale = v.sale_invoice_line
+        # فاتورة مسودة/معكوسة ليست بيعًا: بلا فلتر حالة كانت السيارة
+        # تظهر مباعة بربح قبل ترحيل فاتورتها أو بعد عكسها.
+        if sale is not None and sale.invoice.status != "POSTED":
+            sale = None
         sale_date = sale.invoice.invoice_date if sale else None
         if date_from and (not sale_date or str(sale_date) < str(date_from)):
             continue
@@ -1158,9 +1183,27 @@ def vehicle_profitability(company, branch=None, date_from=None, date_to=None):
         # طرحهما كما هما كان يعطي ربحًا −68,000 لمبيعات بعملة أجنبية بدل
         # 20,000؛ التحويل بسعر ترحيل الفاتورة (لا بسعر اليوم).
         sale_invoice = sale.invoice if sale else None
-        price = _to_company_currency(sale_invoice, sale.line_total) if sale else Decimal("0.00")
+        gross_price = _to_company_currency(sale_invoice, sale.line_total) if sale else Decimal("0.00")
+        # خصم المستند يُوزَّع على بنوده بنسبة إجمالي البند: بند 100,000
+        # وخصم 10,000 وتكلفة 70,000 كان يعرض ربح 30,000 والدفتر 20,000.
+        # discount_total مخزَّن بالأساسي فلا يُضرب في سعر الصرف.
+        discount_share = Decimal("0.00")
+        if sale is not None and (sale_invoice.discount_total or Decimal("0")) > 0:
+            lines_total = sum((line.line_total or Decimal("0") for line in sale_invoice.lines.all()), Decimal("0"))
+            if lines_total > 0:
+                discount_share = money(
+                    Decimal(sale_invoice.discount_total) * Decimal(sale.line_total or 0) / lines_total
+                )
+        price = money(gross_price - discount_share)
         tax = money(price * money(sale.tax_rate) / Decimal("100")) if sale else Decimal("0.00")
-        profit = money(price - total) if sale else Decimal("0.00")
+        if sale:
+            profit = money(price - total)
+        elif v.status == Vehicle.Status.DAMAGED:
+            # سيارة تالفة مشطوبة بخسارة 5200: ربحها −تكلفتها لا صفر،
+            # وإلا غابت خسارة الشطب عن مجموع ربح السيارات.
+            profit = money(-total)
+        else:
+            profit = Decimal("0.00")
         rows.append(
             {
                 "vehicle_id": v.pk,
@@ -1168,6 +1211,7 @@ def vehicle_profitability(company, branch=None, date_from=None, date_to=None):
                 "make": v.make,
                 "model_name": v.model_name,
                 "year": v.year,
+                "status": v.status,
                 "purchase_date": str(v.purchase_invoice_line.invoice.invoice_date)
                 if v.purchase_invoice_line_id
                 else None,
@@ -1175,6 +1219,7 @@ def vehicle_profitability(company, branch=None, date_from=None, date_to=None):
                 "landed_cost_total": str(landed),
                 "total_cost": str(total),
                 "sale_price": str(price),
+                "discount_share": str(discount_share),
                 "tax_amount": str(tax),
                 "profit": str(profit),
                 "margin_percent": str(money(profit * 100 / price)) if price else "0.00",

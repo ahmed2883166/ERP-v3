@@ -13,6 +13,8 @@ export interface ComparisonLine {
 
 interface IncomeStatementData {
   revenue: string;
+  activity_revenue?: string;
+  other_revenue?: string;
   cogs: string;
   gross_profit: string;
   project_costs: string;

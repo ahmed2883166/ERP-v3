@@ -18,7 +18,8 @@ services:
     # بلا contrib، الهجرة تفشل برسالة عربية وتوقف التشغيل بدل ما تكمّل
     # بقاعدة نص-مرحّلة. للتأكد: SELECT * FROM pg_available_extensions
     # WHERE name = 'btree_gist';
-    image: postgres:19-alpine
+    # ثبّت POSTGRES_IMAGE على digest مجرّب في الإنتاج بدل وسم عائم.
+    image: ${POSTGRES_IMAGE:-postgres:19-alpine}
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-erp}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD مطلوب في .env}
@@ -59,7 +60,7 @@ services:
     build:
       context: .
       dockerfile: backend/Dockerfile
-    command: sh -c "python manage.py migrate && gunicorn -c gunicorn.conf.py erp_v3.wsgi:application"
+    command: sh -c "python manage.py backup_before_migrate && python manage.py migrate && gunicorn -c gunicorn.conf.py erp_v3.wsgi:application"
     environment:
       ERP_DOCKER_LAN: "true"
       DEBUG: "false"

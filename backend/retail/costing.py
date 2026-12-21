@@ -2458,6 +2458,7 @@ def apply_nrv_write_down(
     product,
     nrv_per_unit,
     warehouse=None,
+    serial=None,
     source_type="nrv_assessment",
     source_id="",
     created_by=None,
@@ -2486,6 +2487,8 @@ def apply_nrv_write_down(
             "لأن تكلفته المعيارية ثابتة على مستوى المنتج في كل الفروع؛ "
             "عدّل التكلفة المعيارية للمنتج بدلًا من ذلك."
         )
+    if serial is not None and (serial.company_id != company.pk or serial.product_id != product.pk):
+        raise ValueError("سيريال التقييم لا ينتمي إلى هذا المنتج/الشركة.")
     resolved = _resolve_warehouse(company, branch, warehouse) if warehouse is not None else None
     stocks_qs = Stock.objects.select_for_update().filter(company=company, branch=branch, product=product)
     if warehouse is not None:
@@ -2503,11 +2506,19 @@ def apply_nrv_write_down(
         layers_qs = StockCostLayer.objects.select_for_update().filter(
             company=company, branch=branch, product=product, quantity__gt=0
         )
+        if serial is not None:
+            # نطاق الوحدة بعينها: طبقة سيريالها فقط، ولا طبقة مخترعة
+            # لكمية غير موسومة تخص وحدات أخرى.
+            layers_qs = layers_qs.filter(serial=serial)
         if warehouse is not None:
             layers_qs = layers_qs.filter(warehouse=resolved)
         layers = list(layers_qs.order_by(_layer_date_expr(), "id"))
         layer_qty = sum((layer.quantity for layer in layers), Decimal("0"))
-        if layer_qty < total_qty:
+        if serial is not None:
+            if layer_qty <= 0:
+                raise ValueError("السيريال بلا طبقة تكلفة موسومة — لا تقييم لوحدة بعينها بلا طبقتها.")
+            total_qty = layer_qty
+        if serial is None and layer_qty < total_qty:
             # رصيد قديم بلا طبقات كافية: طبقة بسعر الشراء للجزء غير
             # المغطى (في مخزن الرصيد نفسه) حتى يشمله التخفيض وتُحسب
             # تكلفته لاحقًا من طبقة حقيقية. تُسجَّل في اللقطة لحذفها
@@ -2578,6 +2589,11 @@ def apply_nrv_write_down(
                 layer.save(update_fields=["unit_cost"])
             book_after += layer.quantity * layer.unit_cost
     else:  # AVG
+        if serial is not None:
+            raise ValueError(
+                "تقييم وحدة بسيريال بعينها يحتاج تكلفة FIFO بطبقة موسومة — "
+                "المتوسط على مستوى المخزن لا يفصل وحدة عن أخواتها."
+            )
         for stock in stocks:
             effective_avg = _avg_unit_cost(stock, product)
             book_before += stock.quantity * effective_avg
@@ -2613,9 +2629,14 @@ def apply_nrv_write_down(
     from .models import ProductBatch
 
     snapshot["batches"] = []
-    for batch in ProductBatch.objects.select_for_update().filter(
-        company=company, branch=branch, product=product, quantity__gt=0
-    ):
+    batch_qs = (
+        ProductBatch.objects.none()
+        if serial is not None
+        else ProductBatch.objects.select_for_update().filter(
+            company=company, branch=branch, product=product, quantity__gt=0
+        )
+    )
+    for batch in batch_qs:
         if batch.unit_cost <= nrv:
             continue
         snapshot["batches"].append({"batch_id": batch.pk, "old_unit_cost": str(batch.unit_cost)})

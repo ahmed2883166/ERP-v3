@@ -717,6 +717,7 @@ class ProgressBillingSerializer(
             "billing_date",
             "retention_rate",
             "tax_rate",
+            "wht_rate",
             "amount",
             "late_penalty_amount",
             "advance_deducted",
@@ -724,6 +725,7 @@ class ProgressBillingSerializer(
             "net_amount",
             "adjustments_total",
             "tax_total",
+            "wht_amount",
             "adjustments",
             "applied_adjustments",
             "journal_entry",
@@ -743,6 +745,7 @@ class ProgressBillingSerializer(
             "net_amount",
             "adjustments_total",
             "tax_total",
+            "wht_amount",
             "adjustments",
             "applied_adjustments",
             "journal_entry",
@@ -802,6 +805,7 @@ class ProgressBillingSerializer(
                 "billing_date": "تاريخ المستخلص",
                 "retention_rate": "نسبة محجوز الضمان",
                 "tax_rate": "نسبة الضريبة",
+                "wht_rate": "نسبة الخصم من المنبع",
             }
             for field, label in locked.items():
                 if field in attrs:
@@ -815,6 +819,10 @@ class ProgressBillingSerializer(
                         )
         project = attrs.get("project", getattr(self.instance, "project", None))
         contract = attrs.get("contract", getattr(self.instance, "contract", None))
+        # توريث نسبة المحجوز من العقد عند الإنشاء (مقاولات ٤): الافتراضي
+        # ٥٪ كان يخالف عقد ١٠٪ ولا يُكتشف إلا عند الاعتماد.
+        if self.instance is None and "retention_rate" not in attrs and contract is not None:
+            attrs["retention_rate"] = contract.retention_rate
         if project is not None and contract is not None and contract.project_id != project.pk:
             raise serializers.ValidationError({"contract": "العقد يخص مشروعًا آخر."})
         if project is not None:

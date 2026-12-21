@@ -546,6 +546,23 @@ class BackupRestoreView(_SystemBackupBase):
         )
 
 
+class BackupRestoreCancelView(_SystemBackupBase):
+    """إلغاء طلب استعادة معلّق خادميًا: إبطال الرمز وحذف المحجوز."""
+
+    required_permission = ("backup", "restore")
+    system_admin_denied_message = services.system_admin_message(services.ACTION_RESTORE)
+
+    def post(self, request):
+        try:
+            services.assert_restore_superuser(request.user)
+            result = services.cancel_restore(request.user, request.data.get("token") or "")
+        except services.RestoreNotAllowed as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_403_FORBIDDEN)
+        except BackupError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({"detail": "أُلغي طلب الاستعادة وحُذف الملف المحجوز.", **result})
+
+
 @method_decorator(transaction.non_atomic_requests, name="dispatch")
 class BackupRestoreConfirmView(_SystemBackupBase):
     """الخطوة 2 من الاستعادة: رمز + كلمة سر المشرف العام + كتابة اسم القاعدة.
@@ -811,6 +828,14 @@ class CompanyBackupViewSet(viewsets.GenericViewSet):
             details={"size": record.size_bytes},
         )
         return response
+
+    def destroy(self, request, pk=None):
+        record = self.get_object()
+        try:
+            services.delete_company_backup(record, actor=request.user)
+        except services.BackupError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
     @action(detail=True, methods=["post"])
     def restore(self, request, pk=None):

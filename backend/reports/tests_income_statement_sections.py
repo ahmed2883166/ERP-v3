@@ -45,9 +45,12 @@ class IncomeStatementSectionsTests(TestCase):
         self.assertEqual(sections["revenue"]["lines"][0]["code"], "4000")
         self.assertEqual(Decimal(sections["other_expenses"]["total"]), Decimal("400"))
         # الإيرادات − بنود التكلفة والمصروفات (+ فائض الجرد) = صافي الربح.
-        revenue_total = Decimal(sections["revenue"]["total"])
+        # ق-8: إيرادات النشاط + الإيرادات الأخرى (أسفل المجمل) هما الإيراد.
+        revenue_total = Decimal(sections["revenue"]["total"]) + Decimal(sections["other_revenue"]["total"])
         cost_total = sum(
-            Decimal(section["total"]) for key, section in sections.items() if key not in ("revenue", "stock_surplus")
+            Decimal(section["total"])
+            for key, section in sections.items()
+            if key not in ("revenue", "other_revenue", "stock_surplus")
         )
         surplus = Decimal(sections["stock_surplus"]["total"]) if "stock_surplus" in sections else Decimal("0")
         self.assertEqual(revenue_total - cost_total + surplus, Decimal(data["net_income"]))

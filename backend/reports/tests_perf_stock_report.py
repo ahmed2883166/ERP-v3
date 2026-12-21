@@ -82,7 +82,10 @@ class StockReportBatchTests(TestCase):
         # قبل الإصلاح: استعلامان لكل صف (٢٤٠١ استعلامًا على ١٢٠٠ صنف).
         # الاستعلام الثالث: فترات التكلفة المعيارية المؤرخة لكل الأصناف
         # باستعلام واحد مجمّع (بند ٢٠٦) — لا استعلام لكل صنف معياري.
-        with self.assertNumQueries(3):
+        # الرابع: آخر حركة مخزنية لكل صنف/مخزن (MAX(movement_date) مجمّعة
+        # في استعلام واحد) — عمود «آخر حركة» أُضيف بعد كتابة التست، وما
+        # يحميه الحارس قائم: العدد ثابت لا يتبع عدد الأصناف.
+        with self.assertNumQueries(4):
             report = stock_report(self.company)
         self.assertEqual(len(report["rows"]), Stock.objects.filter(company=self.company).count())
 

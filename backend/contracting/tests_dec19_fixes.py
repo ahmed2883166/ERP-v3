@@ -212,6 +212,10 @@ class RetentionReleaseReversalTests(_Fixtures, TestCase):
 
     def _approved_billing(self):
         # إجمالي 40,000 — محجوز 10% (4,000) — صافي 36,000.
+        # حارس نسبة المحجوز يشترط تطابق نسبة المستخلص مع نسبة العقد، فتُضبط
+        # نسبة العقد على ١٠٪ قبل إصدار المستخلص.
+        self.contract.retention_rate = D("10")
+        self.contract.save(update_fields=["retention_rate"])
         billing = self._new_billing(datetime.date(2026, 6, 10), retention=D("10"), quantity=D("40"))
         return approve_billing(billing.pk, company=self.company, actor=self.approver)
 

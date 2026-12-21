@@ -132,7 +132,11 @@ class EntitiesTests(ImportExportTestBase):
         res = self.client.get("/api/import_export/entities/")
         self.assertEqual(res.status_code, 200)
         keys = [e["key"] for e in res.data["entities"]]
-        self.assertEqual(keys, ["products", "customers", "suppliers", "employees"])
+        # كيانا تصدير الفواتير أُضيفا بعد كتابة التست (استيراد/تصدير
+        # الفواتير) — القائمة تُثبت التوسّع المقصود لا القديم.
+        self.assertEqual(
+            keys, ["products", "customers", "suppliers", "employees", "sales_invoices", "purchase_invoices"]
+        )
         products = res.data["entities"][0]
         required = [f["key"] for f in products["fields"] if f["required"]]
         self.assertEqual(required, ["name", "sku"])
@@ -741,6 +745,9 @@ class ExportEntityPermissionTests(ImportExportTestBase):
             "customers": ("partners", "view"),
             "suppliers": ("partners", "view"),
             "employees": ("hr", "view"),
+            # كيانا الفواتير يصرّحان بصلاحية وحدة نشاطهما (لا صلاحية عامة).
+            "sales_invoices": ("retail", "view"),
+            "purchase_invoices": ("purchasing", "view"),
         }
         self.assertEqual({key: ENTITY_DEFS[key]["permission"] for key in ENTITY_DEFS}, expected)
 

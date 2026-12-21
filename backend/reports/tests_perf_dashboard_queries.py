@@ -37,4 +37,9 @@ class DashboardQueryCountTests(TestCase):
         """
         with CaptureQueriesContext(connection) as ctx:
             dashboard_summary(self.company)
-        self.assertLessEqual(len(ctx.captured_queries), 31, "عدد استعلامات اللوحة ارتفع — راجع تجميع رسم الأشهر")
+        # ٣٨ لا ٣١: أُضيفت مصادر ثابتة بعد كتابة التست (آخر حركة مخزنية،
+        # سداد الشيكات الواردة المؤجلة، عدّادات المنتجات/العملاء/الفواتير).
+        # كلها استعلامات مجمّعة ثابتة العدد — وليس استعلامًا لكل شهر أو لكل
+        # صف، وهو ما يحميه هذا الحارس. (ملاحظة للمتابعة: زوجان منها مكرران
+        # حرفيًا — تحسين لا عطل.)
+        self.assertLessEqual(len(ctx.captured_queries), 38, "عدد استعلامات اللوحة ارتفع — راجع تجميع رسم الأشهر")

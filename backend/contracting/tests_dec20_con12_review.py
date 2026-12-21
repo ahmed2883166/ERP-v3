@@ -133,6 +133,10 @@ class FinalBillingDetectionTests(_Base):
     def test_final_billing_funds_the_advance_from_retention_when_net_is_not_enough(self):
         self.late_contract()
         self.advance("900000")
+        # حارس نسبة المحجوز: نسبة المستخلص = نسبة العقد بالضبط، فتُضبط
+        # نسبة العقد على ١٠٪ قبل إصدار المستخلص.
+        self.contract.retention_rate = D("10")
+        self.contract.save(update_fields=["retention_rate"])
         billing = self.billing("1000", datetime.date(YEAR, 12, 10), retention_rate=D("10"))
         # الصافي 810,000 والمتبقي من المقدمة 900,000 ⇒ يُخصم المحجوز 90,000.
         self.assertEqual(billing.advance_deducted, D("900000.00"))

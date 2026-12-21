@@ -41,7 +41,8 @@ class AdjustmentTaxRateCapTests(TestCase):
     def _account(self):
         from accounting.services import get_account
 
-        return get_account(self.company, "1100").pk
+        # بند الإضافة يُقيَّد على حساب إيرادات (4xxx) لا أصول/مصروفات.
+        return get_account(self.company, "4000").pk
 
     def test_a_rate_above_one_hundred_is_refused_by_the_api(self):
         resp = self._post("150")

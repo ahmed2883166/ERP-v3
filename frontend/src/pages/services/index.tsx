@@ -54,6 +54,8 @@ interface ServiceContract {
   price: string;
   hourly_rate: string;
   tax_rate: string;
+  // نسبة الخصم من المنبع على العقد (WHT) — تُخصم من كل فاتورة عقد.
+  wht_rate: string;
   // عملة العقد (MH-096): الفاتورة والأمر يرثانها، فخدمة بالدولار لا تُفوتر بالجنيه.
   currency: number | null;
   currency_code?: string;
@@ -295,6 +297,7 @@ export function ServiceContractsPage() {
     price: "0",
     hourly_rate: "0",
     tax_rate: "0",
+    wht_rate: "0",
     // عملة العقد: فارغة = عملة الشركة الأساسية (MH-096).
     currency: "",
     billing_day: "1",
@@ -357,6 +360,7 @@ export function ServiceContractsPage() {
       price: "0",
       hourly_rate: "0",
       tax_rate: "0",
+      wht_rate: "0",
       currency: "",
       billing_day: "1",
       notes: "",
@@ -381,6 +385,7 @@ export function ServiceContractsPage() {
       price: contract.price,
       hourly_rate: contract.hourly_rate,
       tax_rate: contract.tax_rate,
+      wht_rate: contract.wht_rate ?? "0",
       currency: contract.currency ? String(contract.currency) : "",
       billing_day: String(contract.billing_day || 1),
       notes: contract.notes || "",
@@ -407,6 +412,7 @@ export function ServiceContractsPage() {
         price: form.price || "0",
         hourly_rate: form.hourly_rate || "0",
         tax_rate: form.tax_rate || "0",
+        wht_rate: form.wht_rate || "0",
         // عملة العقد تُرسل عند الإنشاء فقط: تغيير عملة عقد صدرت له دورات
         // فوترة يخلط عملتين على نفس العقد (التجديد = عقد جديد).
         currency: form.currency ? Number(form.currency) : null,
@@ -581,6 +587,17 @@ export function ServiceContractsPage() {
             <label className="field">
               <span>نسبة الضريبة %</span>
               <input type="number" min="0" max="100" step="0.01" value={form.tax_rate} onChange={(e) => setF("tax_rate", e.target.value)} />
+            </label>
+            <label className="field">
+              <span>نسبة الخصم من المنبع %</span>
+              <input
+                type="number"
+                min="0"
+                max="100"
+                step="0.01"
+                value={form.wht_rate}
+                onChange={(e) => setF("wht_rate", e.target.value)}
+              />
             </label>
             <label className="field">
               <span>عملة العقد</span>

@@ -1,7 +1,7 @@
 import { Fragment, useState, type FormEvent } from "react";
 import { useDefaultBranch } from "../hooks/useDefaultBranch";
 import { Link, useMatch, useNavigate } from "react-router-dom";
-import { apiGet, apiPost, companyIdOf, fmtMoney } from "../api";
+import { apiGet, apiPost, companyIdOf, fmtMoney, type ProductSerial } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
@@ -60,6 +60,8 @@ export function InventoryNrvPanel() {
   const [notes, setNotes] = useState("");
   // تقييم مخزن بعينه؛ فارغ = كل مخازن الفرع.
   const [warehouse, setWarehouse] = useState("");
+  // تقييم سيريال بعينه (وحدات متتبَّعة/سيارات)؛ فارغ = تقييم على مستوى المنتج.
+  const [serial, setSerial] = useState("");
 
   const assessments = useLoad<NrvAssessment[]>(
     () => apiGet<NrvAssessment[]>(`/retail/nrv-assessments/?company=${companyId}`),
@@ -76,6 +78,21 @@ export function InventoryNrvPanel() {
         ? apiGet<{ id: number; name: string }[]>(`/warehouses/warehouses/?company=${companyId}&branch=${branch}`)
         : Promise.resolve([] as { id: number; name: string }[]),
     [companyId, branch],
+  );
+  // السيريالات تُحمَّل للمنتج والفرع المختارين فقط — التقييم على سيريال
+  // يحتاج وحدة موجودة بعينها.
+  const serialsUrl = () => {
+    const q = new URLSearchParams({ company: String(companyId ?? "") });
+    if (product) q.set("product", product);
+    if (branch) q.set("branch", branch);
+    return `/retail/serials/?${q.toString()}`;
+  };
+  const serials = useLoad<ProductSerial[]>(
+    () =>
+      product && branch
+        ? apiGet<ProductSerial[]>(serialsUrl())
+        : Promise.resolve([] as ProductSerial[]),
+    [companyId, product, branch],
   );
   const actions = useDocAction("/retail/nrv-assessments", reload);
 
@@ -95,10 +112,12 @@ export function InventoryNrvPanel() {
         assessment_date: assessmentDate,
         nrv_per_unit: nrv,
         warehouse: warehouse ? Number(warehouse) : null,
+        serial: serial ? Number(serial) : null,
         notes,
       });
       setNrv("");
       setNotes("");
+      setSerial("");
       await reload();
       // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
       navigate("/retail/nrv-assessments");
@@ -155,6 +174,15 @@ export function InventoryNrvPanel() {
                   <option value="">— كل مخازن الفرع —</option>
                   {(warehouses.data ?? []).map((w) => (
                     <option key={w.id} value={String(w.id)}>{w.name}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>السيريال</span>
+                <select value={serial} onChange={(e) => setSerial(e.target.value)}>
+                  <option value="">— بلا سيريال (تقييم المنتج كله) —</option>
+                  {(serials.data ?? []).map((s) => (
+                    <option key={s.id} value={String(s.id)}>{s.serial_number}</option>
                   ))}
                 </select>
               </label>

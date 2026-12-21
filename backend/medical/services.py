@@ -1735,6 +1735,14 @@ def reverse_insurance_opening_receivable(row_id, *, company, actor=None, reason)
 
 
 @transaction.atomic
+@audited(
+    action="collect",
+    resource_type="insurance_opening_receivable",
+    document=InsuranceOpeningReceivable,
+    source="row_id",
+    fields=INSURANCE_OPENING_AUDIT_FIELDS,
+    label_field="insurance_company",
+)
 def collect_insurance_opening_receivable(row_id, *, company, treasury_account, amount, payment_date=None, actor=None):
     """تحصيل ذمة تأمين افتتاحية (M5، دفعة ٣): قبض خزينة مقابل 1120.
 

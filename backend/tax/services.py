@@ -739,12 +739,14 @@ def _vat_prior_declared_outstanding(company, period_start, period_end, as_of_end
         # مقاصة قررها المحاسب قبل نهاية الفترة: استهلكت الرصيد الدائن في
         # الشهر نفسه، فلا يُستبعد الالتزام (قاعدة قائمة قبل هذا الإصلاح،
         # ومراجعتها في ورقة المقاصة المنفصلة).
-        if (
-            prior_return.status == VatReturn.Status.OFFSET
-            and prior_return.offset_settled_at is not None
-            and local_date(prior_return.offset_settled_at) <= period_end
-        ):
-            continue
+        # المقاصة تُقاس بحدود الفترة المطلوبة: عند قياس **الافتتاحي**
+        # (as_of_end=False) لا تدخل مقاصة وقعت داخل الشهر الحالي — وإلا
+        # غيّرت الرصيد الافتتاحي ليوم 1 بأثر رجعي. وعند قياس المستحق آخر
+        # الفترة (as_of_end=True) تدخل مقاصة كل ما وقع حتى نهايتها.
+        if prior_return.status == VatReturn.Status.OFFSET and prior_return.offset_settled_at is not None:
+            settled_on = local_date(prior_return.offset_settled_at)
+            if settled_on <= (period_end if as_of_end else period_start - datetime.timedelta(days=1)):
+                continue
         paid_before = VatReturnPayment.objects.filter(
             vat_return=prior_return,
             cancelled_at__isnull=True,
@@ -2117,10 +2119,18 @@ def reopen_vat_return_by_offset(vat_return: VatReturn, *, reason, user=None) -> 
         raise ValueError("هذا الإقرار ليس مقفلًا مقابل رصيد دائن — لا شيء يُفتح.")
     if not reason:
         raise ValueError("فتح إقرار مقفل يحتاج سببًا مكتوبًا يُسجَّل في سجل التدقيق.")
+    # كل حالة «اعتُمد فيها الإقرار» تمنع فتح الأقدم: التقديم والسداد
+    # والمقاصة والاسترداد. إسقاط OFFSET وREFUND كان يسمح بفتح إقرار شهر
+    # سابق رغم أن إقرار الشهر التالي أُقفل بالمقاصة أو استُرد.
     later = VatReturn.objects.filter(
         company=locked.company,
         period_start__gt=locked.period_end,
-        status__in=(VatReturn.Status.SUBMITTED, VatReturn.Status.SETTLED),
+        status__in=(
+            VatReturn.Status.SUBMITTED,
+            VatReturn.Status.SETTLED,
+            VatReturn.Status.OFFSET,
+            VatReturn.Status.REFUND,
+        ),
     ).exists()
     if later:
         raise ValueError("لا يُفتح إقرار سُوّي بعده إقرار مقدَّم — افتح اللاحق أولًا أو ابدأ من آخر فترة مقدَّمة.")

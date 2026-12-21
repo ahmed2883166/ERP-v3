@@ -26,6 +26,7 @@ COPY backend/ /app/
 # تُحفظ كإعداد للحاوية؛ مفاتيح التشغيل الحقيقية تأتي من البيئة فقط.
 RUN DEBUG=false ALLOWED_HOSTS=localhost \
     DATABASE_URL=postgres://erp:erp@localhost:5432/erp_v3 \
+    CORS_ALLOWED_ORIGINS=http://localhost \
     SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(50))')" \
     FIELD_ENCRYPTION_KEY="$(python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())')" \
     python manage.py collectstatic --noinput

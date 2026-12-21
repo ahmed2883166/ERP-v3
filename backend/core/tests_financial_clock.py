@@ -23,13 +23,27 @@ BACKEND = Path(__file__).resolve().parent.parent
 # ملفات ليست تواريخها مالية: صلاحية الترخيص تُقاس بالوقت الحقيقي، واسم ملف
 # النسخة/التصدير والبيانات التجريبية ليست مستندات.
 EXEMPT_FILES = {
-    "core/entitlements.py",
     "core/licensing.py",
     "backup/company_restore.py",
     "backup/company_backup.py",
     "core/management/commands/seed_demo.py",
     "core/management/commands/seed_screens.py",
     "reports/exporting.py",
+}
+
+# استثناءات **مسمّاة** بالملف والسطر والسبب — بدل إعفاء موديول كامل.
+# إعفاء الملف كله كان يُخفي أي قراءة جديدة تُضاف فيه؛ هنا كل استثناء
+# محدد بموضعه، وأي قراءة جديدة (أو إزاحة سطر) تُفشِل الحارس حتى تُراجَع.
+# صيغة المدخل: (المسار، رقم السطر، الاسم) -> السبب.
+EXEMPT_READS = {
+    ("core/clock.py", 23, "timezone.localdate"): "مصدر «النهاردة» نفسه — كل قراءة أخرى تمرّ من هنا.",
+    ("core/services.py", 211, "timezone.localdate"): (
+        "سنة الشركة المالية عند إنشائها: «السنة التي أُنشئت فيها الشركة» بتاريخ حقيقي، "
+        "لا تاريخ مستند مالي — تعليق الكود يشرحها."
+    ),
+    ("core/entitlements.py", 83, "timezone.localdate"): (
+        "انتهاء صلاحية الترخيص يُقاس بالساعة الحقيقية لا بساعة التشغيل المثبتة في الاختبار."
+    ),
 }
 
 # أسماء الدوال التي تقرأ ساعة النظام — تُطابق على **الكود** لا على النص:
@@ -53,8 +67,18 @@ def _dotted(node):
 def _offenders(relative, source):
     """مواضع قراءة ساعة النظام في كود المصدر — بلا تعليقات ولا نصوص.
 
-    تُعيد أزواج (رقم السطر، الاسم) بترتيب السطور.
+    تُعيد أزواج (رقم السطر، الاسم) بترتيب السطور، **بعد** استبعاد
+    الاستثناءات المسمّاة (ملف + سطر + اسم النداء).
     """
+    return [
+        (number, name)
+        for number, name in _raw_offenders(relative, source)
+        if (relative, number, name) not in EXEMPT_READS
+    ]
+
+
+def _raw_offenders(relative, source):
+    """كل قراءات الساعة في الملف بلا استثناءات — لفحص أن الاستثناءات ليست قديمة."""
     tree = ast.parse(source, filename=relative)
     found = []
     for node in ast.walk(tree):
@@ -75,11 +99,14 @@ FINANCIAL_MODULES = (
     "accounting",
     "accruals",
     "alerts",
+    "approvals",
     "assets",
     "cartrade",
     "cash_commitments",
     "cheques",
+    "audit",
     "contracting",
+    "core",
     "currency",
     "custody",
     "foreigntrade",
@@ -160,3 +187,37 @@ class ClockSweepDetectionTests(SimpleTestCase):
         self.assertEqual(
             _offenders("demo.py", source), [(3, "timezone.localdate"), (4, "date.today"), (5, "timezone.localdate")]
         )
+
+
+class NamedExceptionTests(SimpleTestCase):
+    """الاستثناءات مسمّاة بالملف والسطر والسبب — وليست إعفاءً لموديول كامل."""
+
+    def test_every_exception_still_matches_a_real_clock_read(self):
+        stale = []
+        for relative, line, name in EXEMPT_READS:
+            path = BACKEND / relative
+            if not path.exists():
+                stale.append(f"{relative}:{line} — الملف غير موجود")
+                continue
+            source = io.open(path, encoding="utf-8").read()
+            raw = _raw_offenders(relative, source)
+            if (line, name) not in raw:
+                stale.append(f"{relative}:{line} — لا قراءة {name} في هذا السطر (استثناء قديم: احذفه أو حدّثه)")
+        self.assertEqual(stale, [], "استثناءات قديمة في حارس الساعة المالية:\n" + "\n".join(stale))
+
+    def test_every_exception_has_a_written_reason(self):
+        empty = [f"{path}:{line}" for (path, line, _name), reason in EXEMPT_READS.items() if not reason.strip()]
+        self.assertEqual(empty, [])
+
+    def test_core_audit_and_approvals_are_inside_the_sweep(self):
+        for module in ("core", "audit", "approvals"):
+            self.assertIn(module, FINANCIAL_MODULES)
+        scanned = {relative for relative, _path in _source_files()}
+        self.assertIn("core/services.py", scanned)
+        self.assertIn("core/entitlements.py", scanned)
+
+    def test_a_new_clock_read_in_a_named_module_is_reported(self):
+        source = "from django.utils import timezone\nvalue = timezone.localdate()\n"
+        self.assertEqual(_offenders("core/services.py", source), [(2, "timezone.localdate")])
+        self.assertEqual(_offenders("audit/services.py", source), [(2, "timezone.localdate")])
+        self.assertEqual(_offenders("approvals/services.py", source), [(2, "timezone.localdate")])

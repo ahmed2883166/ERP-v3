@@ -989,6 +989,7 @@ def _post_dated_received_settlements(company, as_of_date=None, branch=None, incl
     include_inactive: لكشف الحساب وحده — شيك عُكس قيد استلامه لاحقًا
     (ارتداد) يبقى في الصفوف مع `entry_id` حتى يعرض الكشف الاستلام في
     شهره والعكس في شهر قيد العكس؛ الأعمار تبقى على الفعّال فقط.
+
     """
     from accounting.services import entry_active_as_of, journal_reversal_flips
     from cheques.models import Cheque
@@ -5453,6 +5454,52 @@ def convert_order_to_invoice(
 # ---------------------------------------------------------------------------
 
 
+def post_dated_settled_on_invoice(company, invoice) -> Decimal:
+    """بند ٣٢: ما سدّدته الشيكات الواردة المؤجلة الفعّالة على فاتورة بعينها.
+
+    الاستلام يرحّل 1120/1100 بلا إيصال عميل، فالسداد لا يظهر في تخصيصات
+    الإيصالات. التوزيع هنا هو نفسه المستخدم في الأعمار
+    (`_apply_post_dated_settlements`): خطة الشيك فاتورةً فاتورة، والزيادة
+    عن مستحق الفاتورة تُحسب نقدًا محصَّلًا (FIFO) — فلا منطق توزيع ثانٍ.
+    """
+    from collections import defaultdict
+
+    posted = list(
+        SalesInvoice.objects.filter(
+            company=company,
+            customer_id=invoice.customer_id,
+            payment_method=SalesInvoice.PaymentMethod.CREDIT,
+        ).filter(effective_linked_journal_q("journal_entry"))
+    )
+    stored: dict = {}
+    pool = defaultdict(Decimal)
+    _apply_post_dated_settlements(
+        company,
+        as_of_date=None,
+        branch=invoice.branch_id,
+        posted_for=lambda _customer_id: posted,
+        stored=stored,
+        pool=pool,
+    )
+    leftover = pool.get(invoice.customer_id, Decimal("0"))
+    if leftover > 0:
+        # الباقي غير الموزَّع (زيادة عن مستحق الفاتورة المربوطة) نقدٌ محصَّل
+        # يُوزَّع FIFO على أقدم الفواتير المفتوحة — نفس ترتيب
+        # `_carrying_from_parts` في الأعمار، وإلا اختلف متبقي الفاتورة عن
+        # التقرير في الحالة نفسها.
+        for candidate in sorted(posted, key=lambda inv: (inv.invoice_date, inv.pk)):
+            owed = candidate.total - (candidate.wht_amount or Decimal("0"))
+            room = owed - stored.get(candidate.pk, Decimal("0"))
+            if room <= 0:
+                continue
+            take = min(room, leftover)
+            stored[candidate.pk] = stored.get(candidate.pk, Decimal("0")) + take
+            leftover -= take
+            if leftover <= 0:
+                break
+    return stored.get(invoice.pk, Decimal("0"))
+
+
 def invoice_remaining_for_allocation(company, invoice) -> Decimal:
     """المتبقي على فاتورة مبيعات مرحّلة قبل تخصيص إيصال جديد عليها.
 
@@ -5490,7 +5537,11 @@ def invoice_remaining_for_allocation(company, invoice) -> Decimal:
     advance_allocations = CustomerAdvanceAllocation.objects.filter(invoice=invoice).filter(
         effective_linked_journal_q("journal_entry")
     ).aggregate(total=Sum(Coalesce(F("settled_base"), F("amount"))))["total"] or Decimal("0")
-    return (owed - returns - direct - stored - advance_allocations).quantize(CENT, rounding=ROUND_HALF_UP)
+    # بند ٣٢: الشيك الوارد المؤجل سدادٌ عند الاستلام بقيد مباشر بلا إيصال
+    # عميل، فسدادُه لا يظهر في `stored`. بلا حسمه تبقى الفاتورة مفتوحة في
+    # متبقيها (ومعها الأعمار) بينما رصيد العميل مسدَّد.
+    post_dated = post_dated_settled_on_invoice(company, invoice)
+    return (owed - returns - direct - stored - advance_allocations - post_dated).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
 def _validate_allocations(company, branch, customer, allocations, amount, receipt_date=None, manual=False):

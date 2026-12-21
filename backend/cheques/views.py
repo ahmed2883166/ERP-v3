@@ -45,6 +45,7 @@ from .services import (
     create_cheque,
     deposit_cheque,
     due_cheques,
+    reverse_bounce,
     reverse_cheque_clearance,
     revert_cheque_action,
     refresh_due_cheques,
@@ -430,6 +431,21 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
             reason=data["reason"],
             restore_status=data.get("restore_status") or None,
             action_date=data.get("action_date"),
+        )
+        return Response(ChequeSerializer(cheque).data)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def reverse_bounce(self, request, pk=None):
+        """عكس ارتداد شيك محصَّل — بسبب مكتوب: يعيد الشيك محصَّلًا ودفعته."""
+        cheque = self.get_object()
+        data = _validated(ChequeActionSerializer, request)
+        cheque = reverse_bounce(
+            cheque,
+            user=request.user,
+            active_branch=self.get_active_branch(),
+            reason=data["reason"],
+            action_date=data.get("bounce_date"),
         )
         return Response(ChequeSerializer(cheque).data)
 

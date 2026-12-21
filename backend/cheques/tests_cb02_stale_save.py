@@ -16,7 +16,6 @@ from accounting.models import ChartOfAccount
 from accounting.services import get_account
 from modules.tests import make_company
 from partners.models import Customer
-from retail.models import CustomerReceipt
 from treasury.models import TreasuryAccount
 
 from .models import Cheque
@@ -93,9 +92,11 @@ class StaleSaveTests(TestCase):
         self.assertEqual(res.status_code, 400)
         cheque.refresh_from_db()
         self.assertEqual(cheque.status, Cheque.Status.CLEARED)
-        self.assertIsNotNone(cheque.clearance_receipt_id)
+        # بند ٣٢: تحصيل الشيك الوارد المؤجل قيد خزينة مباشر (مدين البنك /
+        # دائن أوراق قبض) بلا إيصال عميل — الذمة سُدّدت عند الاستلام.
+        self.assertIsNone(cheque.clearance_receipt_id)
+        self.assertIsNotNone(cheque.journal_entry_id)
         self.assertEqual(TreasuryAccount.objects.get(pk=self.bank.pk).current_balance, before)
-        self.assertEqual(CustomerReceipt.objects.filter(company=self.company, customer=self.customer).count(), 1)
 
     def test_second_collection_after_stale_save_is_rejected(self):
         cheque = self._cheque()
@@ -108,7 +109,7 @@ class StaleSaveTests(TestCase):
         self.assertEqual(res.status_code, 400)
         cheque.refresh_from_db()
         self.assertEqual(cheque.status, Cheque.Status.CLEARED)
-        self.assertEqual(CustomerReceipt.objects.filter(company=self.company, customer=self.customer).count(), 1)
+        self.assertIsNone(cheque.clearance_receipt_id)
 
     def test_pending_cheque_edits_still_pass(self):
         cheque = self._cheque(number="CH-CB2-PENDING", due_in_days=30)

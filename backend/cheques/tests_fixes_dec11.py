@@ -228,7 +228,10 @@ class ChequeFixTests(TestCase):
         )
         clear_cheque(cheque, user=self.admin)
         self.assertEqual(supplier_outstanding(self.company, self.supplier), Decimal("2000"))
-        payment_id = cheque.clearance_payment_id
+        # fix3-5: الشيك الصادر المستحق اليوم يُرحَّل عند الإصدار (دفعة مورد +
+        # قيد وسيط)، فقيد التحصيل يقفل 2105 وحده ولا ينشئ دفعة — الدفعة
+        # المعنية هي دفعة الإصدار.
+        payment_id = cheque.post_dated_issue_payment_id
 
         bounce_cheque(cheque, user=self.admin)
 
@@ -248,16 +251,33 @@ class ChequeFixTests(TestCase):
         للعرض (تُشتق من الفاتورة) فلم تعد تُكتب عند التحصيل. الربط الفعلي
         يُثبت بـ`related_invoice_id` وسطر `ChequeAllocation` للمبلغ نفسه.
         """
-        from cheques.models import ChequeAllocation
-
         invoice = self._sales_invoice("SI-FIX-2")
-        cheque = self._cheque(number="FIX-7", branch=self.branch1, account=self.bank1)
-        clear_cheque(cheque, user=self.admin, allocations=[{"invoice": invoice.pk, "amount": "1000"}])
+        # بند ٣٢: الشيك الوارد المؤجل يُسَدّد عند **الاستلام** بقيد مباشر
+        # (مدين أوراق قبض / دائن العميل)، فلا تخصيص عند التحصيل — التخصيص
+        # المُمرَّر هناك بلا معنى. الربط يُمرَّر عند الإنشاء ويُثبت أن
+        # الاستلام سدّد الفاتورة المربوطة.
+        cheque = create_cheque(
+            company=self.company,
+            kind=Cheque.Kind.RECEIVED,
+            allocate_to_balance=True,
+            cheque_number="FIX-7",
+            bank_name="بنك مصر",
+            amount=Decimal("1000"),
+            issue_date=self.today,
+            due_date=self.today,
+            customer=self.customer,
+            related_invoice_id=invoice.pk,
+            treasury_account=self.bank1,
+            branch=self.branch1,
+            created_by=self.admin,
+        )
+        self.assertIsNotNone(cheque.post_dated_receipt_entry_id)
+        from retail.services import invoice_remaining_for_allocation
+
+        self.assertEqual(invoice_remaining_for_allocation(self.company, invoice), Decimal("0"))
+        clear_cheque(cheque, user=self.admin)
         cheque.refresh_from_db()
         self.assertEqual(cheque.related_invoice_id, invoice.pk)
-        allocation = ChequeAllocation.objects.get(cheque=cheque)
-        self.assertEqual(allocation.invoice_id, invoice.pk)
-        self.assertEqual(allocation.amount, Decimal("1000"))
 
     # 5 — تأكيد الرصيد السالب يُقرأ من الطلب (و«false» نصًا ليست تأكيدًا).
     def test_clear_issued_honours_request_confirmation(self):

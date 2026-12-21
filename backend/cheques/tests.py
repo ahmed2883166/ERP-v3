@@ -278,8 +278,14 @@ class ChequeTests(TestCase):
 
     def test_clear_received_refused_above_customer_outstanding(self):
         # دين العميل 5000 (افتتاحي) — شيك 6000 يتجاوز المستحق.
-        # استحقاق اليوم: الشيك غير مؤجل، فذمته لم تُسَدّد عند الاستلام ويبقى
-        # حارس «أكبر من المستحق» هو المسار. (المؤجل يُسَدَّد عند الاستلام — بند ٣٢.)
+        # استحق قبل اليوم (غير مؤجل): لم يُرحَّل له قيد استلام، فذمة العميل
+        # قائمة ويبقى حارس «أكبر من المستحق» هو المسار. (المستحق اليوم أو
+        # بعده مؤجل عند fix3-5: ذمته تُسَدّد عند الاستلام — بند ٣٢ — فلا
+        # يمرّ بحارس المستحق عند التحصيل.)
+        # مفتاح الشيك المؤجل مطفأ: لا قيد استلام يُسَدّد ذمة العميل، فذمته
+        # قائمة ويبقى حارس «أكبر من المستحق» هو المسار عند التحصيل.
+        type(self.company).objects.filter(pk=self.company.pk).update(post_dated_cheques_enabled=False)
+        self.company.refresh_from_db()
         cheque = self._received("6000", due_in_days=0)
         with self.assertRaisesMessage(ValueError, "أكبر من المستحق"):
             clear_cheque(cheque, user=self.user)

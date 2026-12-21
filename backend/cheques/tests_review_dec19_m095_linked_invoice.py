@@ -15,7 +15,7 @@ from partners.services import create_customer_with_opening, create_supplier_with
 from purchasing.models import PurchaseInvoice, PurchaseInvoiceLine, PaymentAllocation
 from purchasing.services import post_purchase_invoice
 from retail.costing import receive_stock
-from retail.models import Product, ReceiptAllocation, SalesInvoice, SalesInvoiceLine
+from retail.models import Product, SalesInvoice, SalesInvoiceLine
 from retail.services import (
     invoice_remaining_for_allocation,
     post_sales_invoice,
@@ -123,8 +123,9 @@ class ChequeLinkedInvoiceTests(TestCase):
         cheque.refresh_from_db()
         self.assertEqual(cheque.status, Cheque.Status.CLEARED)
 
-        allocations = ReceiptAllocation.objects.filter(receipt__pk=cheque.clearance_receipt_id)
-        self.assertEqual([row.invoice_id for row in allocations], [newer.pk])
+        # بند ٣٢: الاستلام سدّد الفاتورة المربوطة بقيد مباشر بلا إيصال عميل،
+        # فمتبقيها صفر والمتبقي الأقدم كما هو — وهذا دليل التخصيص.
+        self.assertIsNone(cheque.clearance_receipt_id)
         # الفاتورة المربوطة سُدّدت، والأقدم بقيت مستحقة.
         self.assertEqual(invoice_remaining_for_allocation(self.company, newer), Decimal("0"))
         self.assertEqual(invoice_remaining_for_allocation(self.company, older), Decimal("1000"))
@@ -178,9 +179,9 @@ class ChequeLinkedInvoiceTests(TestCase):
         )
         clear_cheque(cheque, user=self.user, treasury_account=self.bank)
         cheque.refresh_from_db()
-        allocations = {
-            row.invoice_id: row.amount
-            for row in ReceiptAllocation.objects.filter(receipt__pk=cheque.clearance_receipt_id)
-        }
-        self.assertEqual(allocations[newer.pk], Decimal("600.00"))
-        self.assertEqual(allocations[older.pk], Decimal("400.00"))
+        # fix3-5: الشيك الصادر المستحق اليوم يُرحَّل عند الإصدار (دفعة مورد
+        # + قيد وسيط)، فقيد التحصيل يقفل 2105/البنك بلا تخصيص جديد. دليل
+        # التوزيع هو متبقي الفواتير: المربوطة ٦٠٠ سُدّدت والباقي ٤٠٠ على
+        # الأقدم — لا فاتورة تبقى مفتوحة.
+        self.assertEqual(invoice_remaining_for_allocation(self.company, newer), Decimal("0"))
+        self.assertEqual(invoice_remaining_for_allocation(self.company, older), Decimal("0"))

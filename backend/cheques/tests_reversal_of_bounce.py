@@ -22,6 +22,7 @@ from django.db import connection
 from django.test import TestCase
 
 from . import tests_fixes_dec11
+from .services import reverse_bounce
 from .models import Cheque, ChequeClearance
 from .services import bounce_cheque, clear_cheque, deposit_cheque
 
@@ -134,18 +135,79 @@ class ChequeBounceReversalTests(TestCase):
             number="REV-2", kind=Cheque.Kind.ISSUED, branch=self.branch1, account=self.bank1, due_in_days=0
         )
         clear_cheque(cheque, user=self.admin)
-        payment_id = cheque.clearance_payment_id
         self.assertEqual(supplier_outstanding(self.company, self.supplier), Decimal("2000"))
 
         bounce_cheque(cheque, user=self.admin)
         cheque.refresh_from_db()
         self.assertEqual(supplier_outstanding(self.company, self.supplier), Decimal("3000"))
 
-        reverse_journal(cheque.reversal_entry, created_by=self.admin)
+        # عكس الارتداد خدمة مستقلة: تعيد الشيك محصَّلًا وترحّل دفعة الإصدار
+        # من جديد — عكس قيد العكس وحده يترك المورّد غير مسدَّد.
+        reverse_bounce(cheque, user=self.admin, reason="عكس الارتداد")
 
         cheque.refresh_from_db()
         self.assertEqual(cheque.status, Cheque.Status.CLEARED)
-        payment = SupplierPayment.objects.get(pk=payment_id)
+        payment = SupplierPayment.objects.get(pk=cheque.post_dated_issue_payment_id)
         self.assertEqual(payment.status, SupplierPayment.Status.POSTED)
         self.assertIsNone(payment.reversal_entry_id)
         self.assertEqual(supplier_outstanding(self.company, self.supplier), Decimal("2000"))
+
+
+class ReverseBounceServiceTests(TestCase):
+    """عكس الارتداد خدمة مستقلة: الشيك محصَّل والدفاتر متسقة وبلا تكرار."""
+
+    setUp = tests_fixes_dec11.ChequeFixTests.setUp
+    _bank = tests_fixes_dec11.ChequeFixTests._bank
+    _cheque = tests_fixes_dec11.ChequeFixTests._cheque
+
+    def _issued(self, number):
+        return self._cheque(
+            number=number, kind=Cheque.Kind.ISSUED, branch=self.branch1, account=self.bank1, due_in_days=0
+        )
+
+    def _bank_gl(self):
+        from accounting.services import effective_journal_lines, get_account
+
+        lines = effective_journal_lines(self.company).filter(account=get_account(self.company, "1010"))
+        return sum((line.debit - line.credit for line in lines), Decimal("0")).quantize(Decimal("0.01"))
+
+    def test_reverse_bounce_restores_payment_without_duplicating_entries(self):
+        from .services import reverse_bounce
+
+        cheque = self._issued("RB-1")
+        clear_cheque(cheque, user=self.admin)
+        bounce_cheque(cheque, user=self.admin, reason="ارتداد")
+        reverse_bounce(cheque, user=self.admin, reason="عكس الارتداد")
+
+        cheque.refresh_from_db()
+        self.assertEqual(cheque.status, Cheque.Status.CLEARED)
+        self.assertIsNone(cheque.reversal_entry_id)
+        self.assertEqual(supplier_outstanding(self.company, self.supplier), Decimal("2000"))
+        # صافي البنك: دفعة واحدة فقط (لا ازدواج) — الوسيط يقفل نفسه.
+        self.assertEqual(self._bank_gl(), Decimal("-1000.00"))
+        posted = SupplierPayment.objects.filter(company=self.company, status=SupplierPayment.Status.POSTED)
+        self.assertEqual(posted.count(), 1)
+
+    def test_reverse_bounce_is_idempotent(self):
+        from .services import reverse_bounce
+
+        cheque = self._issued("RB-2")
+        clear_cheque(cheque, user=self.admin)
+        bounce_cheque(cheque, user=self.admin, reason="ارتداد")
+        reverse_bounce(cheque, user=self.admin, reason="عكس الارتداد")
+        with self.assertRaisesMessage(ValueError, "لا يمكن عكس ارتداد"):
+            reverse_bounce(cheque, user=self.admin, reason="مرة ثانية")
+
+    def test_cancel_after_bounce_leaves_supplier_unpaid_and_no_cheque_effect(self):
+        from .services import cancel_cheque
+
+        cheque = self._issued("RB-3")
+        clear_cheque(cheque, user=self.admin)
+        bounce_cheque(cheque, user=self.admin, reason="ارتداد")
+        cancel_cheque(cheque, user=self.admin, reason="إلغاء بعد الارتداد")
+
+        cheque.refresh_from_db()
+        self.assertEqual(cheque.status, Cheque.Status.CANCELLED)
+        # لا أثر للشيك: المورّد مستحق بكامل المبلغ والبنك لم يتحرك.
+        self.assertEqual(supplier_outstanding(self.company, self.supplier), Decimal("3000"))
+        self.assertEqual(self._bank_gl(), Decimal("0.00"))

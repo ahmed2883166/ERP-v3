@@ -242,9 +242,10 @@ class ChequeCycleTests(TestCase):
             branch=self.branch,
             created_by=self.user,
         )
-        # الإصدار وحده لا يصرف شيئًا.
+        # fix3-5: الشيك المستحق اليوم يُرحَّل عند الإصدار (دفعة مورد +
+        # قيد وسيط)، فيصير صافي البنك صفرًا والمورد مسدَّدًا قبل التحصيل.
         self.assertEqual(self._gl("1010"), Decimal("0.00"))
-        self.assertEqual(supplier_outstanding(self.company, self.supplier), Decimal("200.00"))
+        self.assertEqual(supplier_outstanding(self.company, self.supplier), Decimal("0.00"))
 
         clear_cheque(
             cheque,

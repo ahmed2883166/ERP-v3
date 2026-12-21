@@ -907,6 +907,12 @@ def clear_cheque(
             ],
             amount=cheque.amount,
         )
+    if cheque.kind == Cheque.Kind.RECEIVED and cheque.post_dated_receipt_entry_id:
+        # بند ٣٢: السداد وقع عند الاستلام (خطة الشيك على الفواتير + قيد
+        # 1120/1100)، فلا تخصيص جديد عند التحصيل — محاولته تُرفض لأن
+        # الفاتورة المربوطة سُدّدت أصلًا فيبقى متبقيها صفرًا.
+        allocations = []
+        manual_allocations = False
     if cheque.kind == Cheque.Kind.RECEIVED:
         # بند ٣٢: الشيك الوارد المؤجل سُدّدت ذمته عند الاستلام، فتحصيله
         # يقفل «أوراق قبض» وحده: مدين البنك / دائن أوراق قبض — لا إيصال
@@ -1271,6 +1277,74 @@ def bounce_cheque(cheque, *, user=None, active_branch=None, reason="", bounce_da
             "action_date": str(bounce_date),
             "reversed_entry": entry.number,
             "reversal_entry": reversal.number,
+        },
+    )
+    return cheque
+
+
+@transaction.atomic
+def reverse_bounce(cheque, *, user=None, active_branch=None, reason="", action_date=None):
+    """عكس ارتداد شيك محصَّل: يعيد الشيك «محصَّلًا» وأثره المحاسبي كما كان.
+
+    الارتداد يعكس مستند التحصيل/الصرف **ويمحو أثر الإصدار المؤجل**
+    (`post_dated.undo_issue`)، فالشيك يبقى مرتدًّا ما لم يُعَد ترحيل ذلك
+    الأثر. عكس قيد العكس وحده كان يرجّع الشيك «محصَّلًا» والمورّد غير
+    مسدَّد: ورقة تقول سُدّدت ودفاتر تقول لم تُسدد.
+
+    الخطوات: (١) عكس قيد العكس فيعود قيد التحصيل/الصرف فعّالًا، (٢) إعادة
+    ترحيل الإصدار/الاستلام المؤجل — وكلاهما idempotent: `post_issue`
+    و`ensure_receipt_entry` يعيدان الموجود بلا تكرار.
+    """
+    Cheque.objects.select_for_update().get(pk=cheque.pk)
+    cheque.refresh_from_db()
+    _assert_cheque_in_scope(cheque, active_branch)
+    reason = (reason or "").strip()
+    if cheque.status != Cheque.Status.BOUNCED:
+        raise ValueError(f"لا يمكن عكس ارتداد شيك حالته {cheque.get_status_display()}.")
+    if cheque.reversal_entry_id is None:
+        raise ValueError("الشيك المرتد بلا قيد عكس (ارتد قبل التحصيل) — لا أثر محاسبي يُعاد.")
+    if action_date is None:
+        action_date = clock_today()
+    elif isinstance(action_date, str):
+        from django.utils.dateparse import parse_date
+
+        action_date = parse_date(action_date)
+        if action_date is None:
+            raise ValueError("تاريخ عكس الارتداد غير صحيح.")
+    if action_date > clock_today():
+        raise ValueError(f"تاريخ عكس الارتداد {action_date} في المستقبل.")
+    entry = JournalEntry.objects.filter(pk=cheque.reversal_entry_id, company=cheque.company).first()
+    if entry is None:
+        raise ValueError("قيد عكس الارتداد غير موجود — راجع سجل التدقيق.")
+    # (١) قيد التحصيل/الصرف الأصلي يعود فعّالًا.
+    reverse_journal(entry, created_by=user, entry_date=action_date)
+    # (٢) أثر الإصدار/الاستلام المؤجل يُرحَّل من جديد (بلا تكرار).
+    if cheque.kind == Cheque.Kind.RECEIVED:
+        post_dated.ensure_receipt_entry(cheque, user=user, branch=cheque.branch, entry_date=action_date)
+    else:
+        post_dated.post_issue(cheque, user=user, branch=cheque.branch)
+    cheque.status = Cheque.Status.CLEARED
+    cheque.bounced_at = None
+    cheque.bounced_date = None
+    cheque.bounce_reason = ""
+    cheque.action_date = action_date
+    cheque.reversal_entry = None
+    cheque.save(
+        update_fields=["status", "bounced_at", "bounced_date", "bounce_reason", "action_date", "reversal_entry"]
+    )
+    log_action(
+        user=user,
+        company=cheque.company,
+        action="reverse",
+        resource_type="cheque",
+        object_id=cheque.pk,
+        label=f"شيك {cheque.cheque_number} — {cheque.amount}",
+        details={
+            "kind": cheque.kind,
+            "event": "reverse_bounce",
+            "reason": reason,
+            "action_date": str(action_date),
+            "reversed_bounce_entry": entry.number,
         },
     )
     return cheque

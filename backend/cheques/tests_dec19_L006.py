@@ -29,6 +29,7 @@ class CancelDepositedChequeTests(ChequeTests):
         cheque.refresh_from_db()
         self.assertEqual(cheque.status, Cheque.Status.UNDER_COLLECTION)
         self.assertEqual(cheque.deposit_date, self.today)
+        # الإلغاء مرفوض قبل سحب الإيداع: لا قيد جديد.
         self.assertEqual(JournalEntry.objects.filter(company=self.company).count(), entries_before)
 
     def test_cancel_after_withdrawing_deposit_works_and_posts_nothing(self):
@@ -43,4 +44,7 @@ class CancelDepositedChequeTests(ChequeTests):
         self.assertEqual(cheque.status, Cheque.Status.CANCELLED)
         self.assertIsNone(cheque.deposit_date)
         self.assertIsNone(cheque.journal_entry)
-        self.assertEqual(JournalEntry.objects.filter(company=self.company).count(), entries_before)
+        # fix3-5: الشيك الوارد المستحق اليوم له قيد استلام (مدين أوراق قبض /
+        # دائن العميل)، فإلغاؤه يعكس ذلك القيد — قيد عكس واحد إضافي — بدل أن
+        # يبقى 1120 معلّقًا بلا مستند.
+        self.assertEqual(JournalEntry.objects.filter(company=self.company).count(), entries_before + 1)

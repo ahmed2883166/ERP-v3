@@ -3748,7 +3748,11 @@ def insurance_base_segments(employee, period_start, period_end, *, fallback_wage
     # الأجر الساري بعد التعيين = لقطة الأجر السابق لأول حدث في الفترة،
     # وإلا الأجر الحالي. (لقطة الصفر مش لقطة أجر: هي حد «قبل التعيين».)
     first_previous = next((item[2] for item in events if item[2] is not None and item[2] > 0), None)
-    boundaries = list(events)
+    # (التاريخ، الأجر بعده، الأجر قبله، ترتيب التطبيق في اليوم نفسه).
+    # حد التعيين يُطبَّق قبل حدث اليوم نفسه: تعيين واشتراك في ١٦ كان حد
+    # التعيين (بقيمته الصفرية «قبل التعيين») يمسح أجر حدث الاشتراك فيصير
+    # المقطع كله صفرًا (M-051 من باب آخر).
+    boundaries = [(day, after, previous, 1) for day, after, previous in events]
     hire = employee.hire_date
     if isinstance(hire, str):
         hire = date.fromisoformat(hire)
@@ -3756,19 +3760,19 @@ def insurance_base_segments(employee, period_start, period_end, *, fallback_wage
         # الحد (التاريخ، الأجر بعده، الأجر قبله): قبل التعيين صفر، وبعده
         # الأجر الساري. عكس الترتيب كان بيسعّر أيام ما قبل التعيين بالأجر
         # الحالي — نفس عيب M-051 من باب تاني.
-        boundaries.append((hire, first_previous if first_previous is not None else wage, Decimal("0")))
+        boundaries.append((hire, first_previous if first_previous is not None else wage, Decimal("0"), 0))
     exits = [day for day in (employee.termination_date, employee.pension_date) if day]
     if exits:
         last_day = min(exits)
         if period_start <= last_day < period_end and last_day <= termination_cutoff:
-            boundaries.append((last_day + timedelta(days=1), Decimal("0"), None))
-    boundaries.sort(key=lambda item: item[0])
+            boundaries.append((last_day + timedelta(days=1), Decimal("0"), None, 2))
+    boundaries.sort(key=lambda item: (item[0], item[3]))
     segments = []
     cursor = period_start
     current = wage
     if boundaries and boundaries[0][2] is not None:
         current = boundaries[0][2]
-    for boundary_date, boundary_wage, _previous in boundaries:
+    for boundary_date, boundary_wage, _previous, _order in boundaries:
         if boundary_date > cursor:
             segments.append((cursor, boundary_date - timedelta(days=1), current))
         current = boundary_wage

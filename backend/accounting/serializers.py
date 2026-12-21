@@ -172,6 +172,10 @@ class AccountingSettingsSerializer(CompanyScopedRelatedFieldsMixin, serializers.
             "trip_expense_account",
             "trip_expense_account_code",
             "trip_expense_account_name",
+            "withholding_tax_account",
+            "owner_insurance_account",
+            "owner_savings_account",
+            "transport_commission_account",
             # حسابات مصروف الفائدة لتغطية الفائدة (مفتاح interest_expense_accounts):
             # فارغة = مطابقة بالاسم في التقارير.
             "interest_expense_accounts",

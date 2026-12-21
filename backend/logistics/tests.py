@@ -33,6 +33,11 @@ class LogisticsBase(TestCase):
         settings_row.transport_cost_account = get_account(cls.company, "6100")
         settings_row.owner_payable_account = get_account(cls.company, "2000")
         settings_row.accrued_expense_account = get_account(cls.company, "2120")
+        # بنود تصفية صاحب العربية: كل بند بحسابه المربوط (لا كود محفور).
+        settings_row.owner_insurance_account = get_account(cls.company, "2320")
+        settings_row.owner_savings_account = get_account(cls.company, "2321")
+        settings_row.withholding_tax_account = get_account(cls.company, "2130")
+        settings_row.transport_commission_account = get_account(cls.company, "4000")
         settings_row.save()
         activate_core_modules(cls.company)
         activate_activity(cls.company, "logistics")

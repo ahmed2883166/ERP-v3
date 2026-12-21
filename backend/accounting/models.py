@@ -520,6 +520,32 @@ class AccountingSettings(models.Model):
         verbose_name="حساب الخصم من المنبع",
         related_name="settings_withholding_tax",
     )
+    # بنود تصفية صاحب العربية: كل بند له حسابه المربوط — لا كود محفور في
+    # الخدمة ولا حساب افتراضي. غياب الربط يوقف التسوية برسالة تسمّي البند.
+    owner_insurance_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب تأمين صاحب العربية المحتجَز",
+        related_name="settings_owner_insurance",
+    )
+    owner_savings_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب ادخار صاحب العربية المحتجَز",
+        related_name="settings_owner_savings",
+    )
+    transport_commission_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب إيراد عمولة النقل",
+        related_name="settings_transport_commission",
+    )
     trip_expense_account = models.ForeignKey(
         ChartOfAccount,
         on_delete=models.PROTECT,
@@ -633,6 +659,10 @@ class AccountingSettings(models.Model):
         "owner_payable_account": ChartOfAccount.Kind.LIABILITY,
         "accrued_expense_account": ChartOfAccount.Kind.LIABILITY,
         "trip_expense_account": ChartOfAccount.Kind.EXPENSE,
+        "owner_insurance_account": ChartOfAccount.Kind.LIABILITY,
+        "owner_savings_account": ChartOfAccount.Kind.LIABILITY,
+        "transport_commission_account": ChartOfAccount.Kind.REVENUE,
+        "withholding_tax_account": ChartOfAccount.Kind.LIABILITY,
     }
 
     class Meta:

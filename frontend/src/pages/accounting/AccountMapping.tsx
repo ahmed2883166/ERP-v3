@@ -14,6 +14,10 @@ export type AccountSettings = {
   owner_payable_account: number | null;
   accrued_expense_account: number | null;
   trip_expense_account: number | null;
+  withholding_tax_account?: number | null;
+  owner_insurance_account?: number | null;
+  owner_savings_account?: number | null;
+  transport_commission_account?: number | null;
   /** مهلة السداد الافتراضية بالأيام (تاريخ الاستحقاق = تاريخ الفاتورة + المهلة). */
   default_payment_terms_days?: number;
   /** أقصى خصم بند بيع بلا اعتماد (%) — ما فوقه يحتاج صلاحية الاعتماد. */
@@ -30,6 +34,10 @@ const LINK_FIELDS: { key: keyof AccountSettings & string; label: string; kind: s
   { key: "owner_payable_account", label: "مستحق صاحب العربية", kind: "liability" },
   { key: "accrued_expense_account", label: "المصروفات المستحقة", kind: "liability" },
   { key: "trip_expense_account", label: "مصروفات الرحلات", kind: "expense" },
+  { key: "owner_insurance_account", label: "تأمين صاحب العربية المحتجَز", kind: "liability" },
+  { key: "owner_savings_account", label: "ادخار صاحب العربية المحتجَز", kind: "liability" },
+  { key: "transport_commission_account", label: "إيراد عمولة النقل", kind: "revenue" },
+  { key: "withholding_tax_account", label: "الخصم من المنبع", kind: "liability" },
 ];
 
 /** ربط الحسابات المحاسبية — إعداد مستقل بدل أن يزاحم دليل الحسابات. */

@@ -145,7 +145,7 @@ class OwnerSettlementSheetTests(OwnerWithholdingTaxTests):
         self.assertEqual(resp.status_code, 200, resp.content)
         labels = [row["cells"][0] for row in resp.data["rows"]]
         self.assertEqual(labels[0], "أجر النقل")
-        self.assertEqual(labels[1], "عمولة المالك")
+        self.assertEqual(labels[1], "عمولة الشركة")
         self.assertEqual(labels[2], "التأمين المحتجَز")
         self.assertEqual(labels[3], "الادخار المحتجَز")
         self.assertTrue(labels[4].startswith("خصم المنبع"))

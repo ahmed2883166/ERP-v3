@@ -652,6 +652,9 @@ ACCOUNT_SETTING_LABELS = {
     "eos_provision_account": "مخصص نهاية الخدمة",
     "eos_provision_expense_account": "مصروف مخصص نهاية الخدمة",
     "notes_receivable_account": "أوراق قبض",
+    "owner_insurance_account": "تأمين صاحب العربية المحتجَز",
+    "owner_savings_account": "ادخار صاحب العربية المحتجَز",
+    "transport_commission_account": "إيراد عمولة النقل",
 }
 
 

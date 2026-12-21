@@ -786,7 +786,7 @@ def build_owner_settlement(settlement, company, template: str) -> dict:
     doc["columns"] = ["البيان", "المبلغ"]
     rows = [
         _row("أجر النقل", fmt_money(settlement.gross_entitlement), strong=True),
-        _row("عمولة المالك", fmt_money(settlement.commission_total)),
+        _row("عمولة الشركة", fmt_money(settlement.commission_total)),
         _row("التأمين المحتجَز", fmt_money(settlement.insurance_total)),
         _row("الادخار المحتجَز", fmt_money(settlement.savings_total)),
         _row(

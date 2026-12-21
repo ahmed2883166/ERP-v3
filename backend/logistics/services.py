@@ -2467,12 +2467,19 @@ def create_owner_settlement(
     debit_2000 = money(posted_payable_total - net_paid)
     if debit_2000 > 0:
         journal_lines.append({"account": owner_payable_account, "debit": debit_2000})
+        # كل بند في التصفية له حسابه المربوط: تأمين ← مفتاح، ادخار ← مفتاح،
+        # خصم المنبع ← مفتاح. مفتاح ناقص يوقف التسوية برسالة تسمّي البند،
+        # فلا كود محفور ولا حساب افتراضي يخفي ربطًا ناقصًا.
         if withholding_insurance > 0:
-            journal_lines.append({"account": get_or_create_account(company, "2320"), "credit": withholding_insurance})
+            journal_lines.append(
+                {"account": linked_account(company, "owner_insurance_account"), "credit": withholding_insurance}
+            )
         if withholding_savings > 0:
-            journal_lines.append({"account": get_or_create_account(company, "2321"), "credit": withholding_savings})
+            journal_lines.append(
+                {"account": linked_account(company, "owner_savings_account"), "credit": withholding_savings}
+            )
         if wht_amount > 0:
-            journal_lines.append({"account": get_or_create_account(company, "2130"), "credit": wht_amount})
+            journal_lines.append({"account": linked_account(company, "withholding_tax_account"), "credit": wht_amount})
         if cost_credit > 0:
             # مصروف على صاحب العربية دفعناه نحن: خرج من الخزينة على التكلفة
             # فعلًا، فيُسترد من مستحقه ويُخفَّض به المصروف المسجل — لا إيراد
@@ -2893,8 +2900,9 @@ def _post_insurance_release_atomic(release_id, *, company, actor=None, checked_a
         amount=release.amount,
         transaction_date=release.release_date,
         description=f"صرف تأمين/ادخار صاحب العربية {release.owner.name}",
-        counterpart_account=get_or_create_account(
-            company, "2320" if release.kind == InsuranceRelease.Kind.INSURANCE else "2321"
+        counterpart_account=linked_account(
+            company,
+            "owner_insurance_account" if release.kind == InsuranceRelease.Kind.INSURANCE else "owner_savings_account",
         ),
         created_by=actor,
     )

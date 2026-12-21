@@ -275,7 +275,9 @@ export default function ReconciliationPage() {
   };
 
   const doReopen = async () => {
-    if (!selected || !window.confirm("إعادة فتح المطابقة المكتملة؟")) return;
+    // fix3-ب10: إعادة الفتح بالتسلسل من الأحدث للأقدم قصدًا — فتح
+    // قديمة مع أحدث مكتملة يترك فترتين مفتوحتين على رصيد واحد.
+    if (!selected || !window.confirm("إعادة فتح المطابقة المكتملة؟ تُفتح المطابقات الأحدث أولًا بالتسلسل.")) return;
     setBusy(true);
     setError(null);
     try {
@@ -544,6 +546,16 @@ export default function ReconciliationPage() {
                             حساب بعملة الشركة، ثم أعد المطابقة.
                           </div>
                         )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {(summary.exceptions ?? []).length > 0 && (
+                  <div className="error-box">
+                    <strong>مستندات بلا قيد محاسبي (استثناءات لا فروق مطابقة):</strong>
+                    {(summary.exceptions ?? []).map((x) => (
+                      <div key={`${x.document}-${x.date}`}>
+                        {x.document} — {x.date} — {fmtMoney(x.amount)}: {x.detail}
                       </div>
                     ))}
                   </div>

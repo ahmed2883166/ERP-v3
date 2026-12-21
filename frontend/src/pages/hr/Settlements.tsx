@@ -71,7 +71,9 @@ export default function SettlementsPage() {
     try {
       await hrApi.settlements.create({
         liability,
-        cycle: liability === "net" && cycle ? Number(cycle) : null,
+        // جديد-م3: تخصيص السداد على دورة/شهر متاح للجهة أيضًا (2110/2210)
+        // لا لصافي الموظفين وحده — بلا تخصيص لا يُعرف سداد أي شهر.
+        cycle: cycle ? Number(cycle) : null,
         treasury_account: Number(treasuryAccount),
         amount: Number(amount),
         settlement_date: settlementDate,
@@ -172,11 +174,7 @@ export default function SettlementsPage() {
             </label>
             <label className="field">
               <span>الدورة (اختياري)</span>
-              <select
-                value={liability === "net" ? cycle : ""}
-                onChange={(e) => setCycle(e.target.value)}
-                disabled={liability !== "net"}
-              >
+              <select value={cycle} onChange={(e) => setCycle(e.target.value)}>
                 <option value="">— بدون دورة محددة —</option>
                 {(cycles.data ?? []).map((c) => (
                   <option key={c.id} value={String(c.id)}>

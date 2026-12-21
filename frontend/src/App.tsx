@@ -23,6 +23,7 @@ import { useAuth } from "./auth";
 import { usePermissions } from "./permissions";
 import { Logo } from "./components/Logo";
 import { humanizeError } from "./errors";
+import { canCreateAt, createPermsFor, isCreatePath } from "./createPerm";
 import {
   filterNavGroups,
   groupMenus,
@@ -410,6 +411,17 @@ function RoutePermissionGate({
       </div>
     );
   }
+  // شاشة إنشاء (/new) لمن يملك العرض دون الإنشاء كانت تفتح فارغة أو
+  // نموذجًا يُرفض عند الحفظ. البوابة مركزية من خريطة صلاحيات الإنشاء.
+  if (isCreatePath(location.pathname) && createPermsFor(location.pathname) && !canCreateAt(location.pathname, hasPerm)) {
+    return (
+      <div className="page">
+        <Notice tone="warning">
+          لا تملك صلاحية إنشاء مستند جديد في هذه الشاشة — اطلبها من مدير الصلاحيات.
+        </Notice>
+      </div>
+    );
+  }
   return <>{children}</>;
 }
 
@@ -663,6 +675,20 @@ function Shell({ children }: { children: ReactNode }) {
   }, [activeBranch, visibleBranches]);
 
   const onBranchChange = (value: string) => {
+    if (value === activeBranch) return;
+    const targetLabel =
+      value === "all"
+        ? "كل الفروع"
+        : visibleBranches.find((b) => String(b.id) === value)?.name ?? value;
+    // تبديل الفرع يعيد تحميل الصفحة ويغيّر نطاق كل التقارير: تحذير صريح
+    // قبل فقدان أي بيانات غير محفوظة، لا تبديل صامت.
+    if (
+      !window.confirm(
+        `تبديل الفرع إلى «${targetLabel}» سيعيد تحميل الصفحة ويغيّر نطاق التقارير، وأي بيانات غير محفوظة ستضيع. متابعة؟`,
+      )
+    ) {
+      return;
+    }
     const previous = activeBranch;
     setActiveBranchState(value);
     setBranchError(null);

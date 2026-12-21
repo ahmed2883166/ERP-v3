@@ -246,14 +246,18 @@ if exist "%ROOT%.env" (
     echo       تشغيل البرنامج عند عميل.
     set "PENDING="
     pushd "%ROOT%backend"
-    "%PYEXE%" manage.py showmigrations --plan > "%TEMP%\erp-v3-migrations.txt" 2> "%TEMP%\erp-v3-migrations-err.txt"
+    rem فشل showmigrations نفسه لا يُبتلع: كان يُقرأ «لا تحديثات معلقة»
+    rem فيعمل البرنامج على مخطط قديم بلا أي رسالة.
+    "%PYEXE%" manage.py showmigrations --plan > "%TMPD%\migrations.txt" 2> "%TMPD%\migrations.err"
     if errorlevel 1 (
-        type "%TEMP%\erp-v3-migrations-err.txt"
         popd
-        echo [خطأ] تعذّر فحص تحديثات قاعدة البيانات — لن نشغّل البرنامج على مخطط غير معروف.
+        echo.
+        echo [خطأ] تعذّر فحص تحديثات قاعدة البيانات — لن يعمل البرنامج على مخطط غير معروف.
+        type "%TMPD%\migrations.err"
         goto :fail
     )
-    findstr /c:"[ ]" "%TEMP%\erp-v3-migrations.txt" >nul && set "PENDING=1"
+    findstr /c:"[ ]" "%TMPD%\migrations.txt" >nul 2>&1
+    if not errorlevel 1 set "PENDING=1"
     popd
     if not defined PENDING (
         echo       لا توجد تحديثات معلّقة على قاعدة البيانات — تشغيل مباشر.
@@ -338,13 +342,27 @@ if "!SECRET!"=="" (
     echo [خطأ] تعذّر توليد مفتاح الأمان.
     goto :fail
 )
+if "!BACKUPKEY!"=="" (
+    echo.
+    echo [خطأ] تعذّر توليد مفتاح تشفير النسخ الاحتياطية.
+    goto :fail
+)
+if "!FIELDKEY!"=="" (
+    echo.
+    echo [خطأ] تعذّر توليد مفتاح تشفير الحقول الحساسة.
+    goto :fail
+)
 
 > "%ROOT%.env" echo # ملف البيئة — أُنشئ تلقائيًا بواسطة تشغيل-البرنامج.bat
 >> "%ROOT%.env" echo # احتفظ بنسخة من BACKUP_ENCRYPTION_KEY خارج الجهاز: بدونه لا تُستعاد النسخ الاحتياطية.
 >> "%ROOT%.env" echo.
 >> "%ROOT%.env" echo DATABASE_URL=postgres://erp:!ERPPASS!@localhost:!PGPORT!/erp_v3
 >> "%ROOT%.env" echo SECRET_KEY=!SECRET!
+rem DEBUG=false عند العميل: true يكشف صفحات أخطاء Django بتفاصيلها.
+rem SECURE_COOKIES=false لأن التشغيل المحلي HTTP على localhost؛ عند
+rem النشر خلف HTTPS تُحذف هذه السطر فتعود الكوكيز آمنة افتراضيًا.
 >> "%ROOT%.env" echo DEBUG=false
+>> "%ROOT%.env" echo SECURE_COOKIES=false
 >> "%ROOT%.env" echo ALLOWED_HOSTS=localhost,127.0.0.1
 >> "%ROOT%.env" echo CORS_ALLOWED_ORIGINS=http://localhost:5173
 >> "%ROOT%.env" echo BACKUP_ENCRYPTION_KEY=!BACKUPKEY!
@@ -521,9 +539,9 @@ for /d %%d in ("C:\Program Files\PostgreSQL\*") do (
 )
 exit /b 0
 
-rem نسخة كاملة مشفرة (قاعدة + مرفقات + مفاتيح) عبر البرنامج نفسه،
-rem لا pg_dump صريح بلا مرفقات/تشفير/تقليم كما كان.
 :backup_db
+rem نسخة كاملة مشفرة (قاعدة + مرفقات + مفاتيح) عبر أمر البرنامج نفسه،
+rem مع تقليم تلقائي — لا pg_dump صريح بلا مرفقات ولا تشفير ولا تقليم.
 pushd "%ROOT%backend"
 "%PYEXE%" manage.py backup_now
 set "BACKUPRC=!ERRORLEVEL!"

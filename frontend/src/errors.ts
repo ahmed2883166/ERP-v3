@@ -21,5 +21,8 @@ export function humanizeError(message: string | null | undefined): string {
   if (/^خطأ 5\d\d$|internal server error|server error/i.test(text))
     return "خطأ في الخادم — أعد المحاولة، وإن تكرر أبلغ مدير النظام.";
   if (text.includes("[object Object]")) return "تعذّر تنفيذ العملية — أعد المحاولة.";
+  if (/this field is required/i.test(text)) return "هذا الحقل مطلوب.";
+  if (/enter a valid|a valid (integer|number|date)/i.test(text)) return "أدخل قيمة صحيحة في هذا الحقل.";
+  if (/already exists/i.test(text)) return "هذه القيمة موجودة بالفعل.";
   return text;
 }

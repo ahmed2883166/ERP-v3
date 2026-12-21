@@ -33,6 +33,8 @@ interface DashboardSummary {
   month_expenses: number | string;
   month_net: number | string;
   ar_total: number | string;
+  ar_advances?: number | string;
+  ar_net_total?: number | string;
   ar_buckets: ArAging["buckets"];
   chart: { key: string; label: string; revenue: number | string; expenses: number | string }[];
   active: { retail: boolean; medical: boolean; contracting: boolean };
@@ -42,6 +44,7 @@ interface DashboardSummary {
   medical_today: { appointments: number; visit_revenue: number | string } | null;
   contracting_month: {
     billings: number | string;
+    advances_received?: number | string;
     open_amount: number | string;
     open_count: number;
   } | null;
@@ -63,6 +66,7 @@ interface DashData {
   monthExpenses: number | null;
   monthNet: number | null;
   arTotal: number | null;
+  arNetTotal: number | null;
   arBuckets: ArAging["buckets"] | null;
   chart: MonthPoint[];
   active: { retail: boolean; medical: boolean; contracting: boolean };
@@ -72,6 +76,7 @@ interface DashData {
   medicalToday: { appointments: number; visitRevenue: number } | null;
   contractingMonth: {
     billings: number;
+    advancesReceived: number;
     openAmount: number;
     openCount: number;
   } | null;
@@ -423,6 +428,7 @@ export default function DashboardPage() {
           monthExpenses: num(summary.month_expenses),
           monthNet: num(summary.month_net),
           arTotal: num(summary.ar_total),
+          arNetTotal: num(summary.ar_net_total ?? summary.ar_total),
           arBuckets: summary.ar_buckets,
           chart: (summary.chart ?? []).map((m) => ({
             key: m.key,
@@ -446,6 +452,7 @@ export default function DashboardPage() {
           contractingMonth: summary.contracting_month
             ? {
                 billings: num(summary.contracting_month.billings),
+                advancesReceived: num(summary.contracting_month.advances_received ?? 0),
                 openAmount: num(summary.contracting_month.open_amount),
                 openCount: summary.contracting_month.open_count,
               }
@@ -628,6 +635,16 @@ export default function DashboardPage() {
                     <span>الإجمالي</span>
                     <strong>{fmtMoney(data.arTotal)}</strong>
                   </div>
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      paddingTop: "0.35rem",
+                    }}
+                  >
+                    <span>الصافي بعد مقدمات العملاء</span>
+                    <strong>{fmtMoney(data.arNetTotal ?? data.arTotal)}</strong>
+                  </div>
                 </div>
               )}
             </Card>
@@ -744,6 +761,12 @@ export default function DashboardPage() {
                           {fmtMoney(data.contractingMonth.billings)}
                         </div>
                         <div className="muted">مستخلصات الشهر</div>
+                      </div>
+                      <div>
+                        <div className="stat-num">
+                          {fmtMoney(data.contractingMonth.advancesReceived)}
+                        </div>
+                        <div className="muted">مقدمات مستلمة (ليست إيرادًا)</div>
                       </div>
                       <div>
                         <div className="stat-num">

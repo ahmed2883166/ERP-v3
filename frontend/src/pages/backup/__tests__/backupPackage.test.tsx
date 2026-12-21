@@ -7,6 +7,7 @@ vi.mock("../../../api", async (importOriginal) => {
   return {
     ...original,
     apiGet: vi.fn(),
+    apiGetPage: vi.fn(async () => ({ count: 0, next: null, previous: null, results: [] })),
     apiPost: vi.fn(),
   };
 });
@@ -30,7 +31,7 @@ vi.mock("../../../permissions", () => ({
   }),
 }));
 
-import { apiGet } from "../../../api";
+import { apiGet, apiGetPage } from "../../../api";
 import BackupPage from "../Backup";
 
 const MISSING_MEDIA =
@@ -85,7 +86,12 @@ function mockApi(packageReadiness: ReturnType<typeof readiness> | null, runs: un
       });
     }
     if (path.includes("/backup/schedules/")) return Promise.resolve([]);
-    if (path.includes("/backup/runs/")) return Promise.resolve(runs);
+    if (path.includes("/backup/previous-databases/")) return Promise.resolve({ previous_databases: [] });
+    return Promise.reject(new Error(`unexpected ${path}`));
+  });
+  vi.mocked(apiGetPage).mockImplementation((path: string) => {
+    if (path.includes("/backup/runs/"))
+      return Promise.resolve({ count: runs.length, next: null, previous: null, results: runs } as never);
     return Promise.reject(new Error(`unexpected ${path}`));
   });
 }

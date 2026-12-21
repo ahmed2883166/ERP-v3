@@ -36,6 +36,7 @@ interface SubcontractorPayablesData {
   label: string;
   count: number;
   total_outstanding: string;
+  total_ledger_payable?: string;
   total_retention_held: string;
   rows: SubcontractorPayableRow[];
   read_only: boolean;
@@ -116,8 +117,12 @@ export function SubcontractorPayablesPage() {
                 <strong>{report.count}</strong>
               </div>
               <div className="kpi">
-                <span>إجمالي المستحق</span>
+                <span>باقي قيمة العقود (غير معتمد بعد)</span>
                 <strong>{fmtMoney(report.total_outstanding)}</strong>
+              </div>
+              <div className="kpi">
+                <span>المستحق الدفتري (2000)</span>
+                <strong>{fmtMoney(report.total_ledger_payable ?? 0)}</strong>
               </div>
               <div className="kpi">
                 <span>إجمالي المحجوز</span>

@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
+  apiPatch,
   apiPost,
   clearChequeWithEarlyConfirm,
   companyIdOf,
@@ -123,6 +124,9 @@ export default function ChequesPage() {
   // تحصيل/صرف مع تخصيص على فواتير (الحزمة ب): الشيك قيد التحصيل + مبالغ التخصيص.
   const [clearing, setClearing] = useState<Cheque | null>(null);
   const [clearAllocs, setClearAllocs] = useState<Record<number, number>>({});
+  // fix3-7: تاريخ التحصيل/الصرف الفعلي من الشاشة — كان يُرسل فارغًا
+  // فيقع القيد بتاريخ الإدخال لا بتاريخ البنك.
+  const [clearDate, setClearDate] = useState(today);
 
   // فواتير مفتوحة (مرحّلة غير مسددة) لشريك الشيك قيد التحصيل.
   const clearInvoices = useLoad<(SalesInvoice | PurchaseInvoice)[]>(
@@ -171,6 +175,7 @@ export default function ChequesPage() {
 
   const openClear = (cheque: Cheque) => {
     setClearing(cheque);
+    setClearDate(today);
     // نافذة التحصيل تبدأ من خطة الشيك: المستخدم يرى ما اختاره عند الإصدار
     // ويعدّله إن تغيّرت الفواتير قبل التحصيل.
     setClearAllocs(
@@ -212,6 +217,7 @@ export default function ChequesPage() {
     try {
       const updated = await clearChequeWithEarlyConfirm<Cheque>(clearing.id, {
         allocations: allocations.length > 0 ? allocations : undefined,
+        clear_date: clearDate || undefined,
       });
       // رفض المستخدم التحصيل المبكر: لا تغيير ولا رسالة خطأ.
       if (updated === null) return;
@@ -277,7 +283,7 @@ export default function ChequesPage() {
     setBusy(true);
     setError(null);
     try {
-      await apiPost<Cheque>("/cheques/cheques/", {
+      const created = await apiPost<Cheque>("/cheques/cheques/", {
         kind,
         cheque_number: number,
         bank_name: bankName,
@@ -302,7 +308,11 @@ export default function ChequesPage() {
       setAllocateToBalance(true);
       setInvoiceQuery("");
       setNotes("");
-      setMsg("سُجّل الشيك — بلا أي قيد محاسبي حتى تحصيله.");
+      setMsg(
+        created.post_dated_posted
+          ? "سُجّل الشيك ورُحّل قيده المؤجل عند التسجيل (مفتاح الشيكات المؤجلة مفعّل)."
+          : "سُجّل الشيك — بلا أي قيد محاسبي حتى تحصيله.",
+      );
       reload();
       // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
       navigate("/cheques");
@@ -344,6 +354,18 @@ export default function ChequesPage() {
         return;
       }
     }
+    // fix3-3/4: تاريخ الإجراء يحكم قيد العكس — الشاشة كانت لا ترسله
+    // أصلًا فيقع العكس بتاريخ الإدخال لا بتاريخ الحدث.
+    let actionDate = "";
+    if (actionName === "bounce" || actionName === "cancel" || actionName === "reverse_clearance" || actionName === "revert_action") {
+      const enteredDate = window.prompt("تاريخ الإجراء (YYYY-MM-DD) — اتركه فارغًا لليوم:", today);
+      if (enteredDate === null) return;
+      actionDate = enteredDate.trim();
+      if (actionDate && !/^\d{4}-\d{2}-\d{2}$/.test(actionDate)) {
+        setError("تاريخ الإجراء غير صحيح — استخدم YYYY-MM-DD.");
+        return;
+      }
+    }
     setBusy(true);
     setError(null);
     try {
@@ -352,7 +374,14 @@ export default function ChequesPage() {
           ? await clearChequeWithEarlyConfirm<Cheque>(cheque.id, {})
           : await apiPost<Cheque>(
               `/cheques/cheques/${cheque.id}/${actionName}/`,
-              reason ? { reason } : {},
+              {
+                ...(reason ? { reason } : {}),
+                ...(actionDate && actionName === "bounce" ? { bounce_date: actionDate } : {}),
+                ...(actionDate && actionName === "cancel" ? { cancel_date: actionDate } : {}),
+                ...(actionDate && (actionName === "reverse_clearance" || actionName === "revert_action")
+                  ? { action_date: actionDate }
+                  : {}),
+              },
             );
       // رفض المستخدم التحصيل المبكر: لا تغيير ولا رسالة خطأ.
       if (updated === null) return;
@@ -375,6 +404,56 @@ export default function ChequesPage() {
     } finally {
       setBusy(false);
     }
+  };
+
+  // fix3-4/6: رسوم ارتداد واستبدال وتعديل — كانت API فقط بلا أزرار.
+  const chargeFee = async (cheque: Cheque) => {
+    const entered = window.prompt(`رسوم ارتداد الشيك ${cheque.cheque_number} التي خصمها البنك:`);
+    if (entered === null) return;
+    const feeAmount = Number(entered);
+    if (!feeAmount || feeAmount <= 0) { setError("مبلغ الرسوم غير صحيح."); return; }
+    const toCustomer =
+      cheque.kind === "RECEIVED" &&
+      window.confirm("تحميل الرسوم على العميل (تعود مستحقة عليه)؟ إلغاء = مصروف بنكي على الشركة.");
+    setBusy(true); setError(null);
+    try {
+      await apiPost(`/cheques/cheques/${cheque.id}/fee/`, { amount: feeAmount, charge_to_customer: toCustomer });
+      setMsg(`سُجّلت رسوم ارتداد الشيك ${cheque.cheque_number}${toCustomer ? " على العميل" : " مصروفًا بنكيًا"}.`);
+      reload();
+    } catch (e) { setError(e instanceof Error ? e.message : "تعذّر تسجيل الرسوم."); }
+    finally { setBusy(false); }
+  };
+  const replaceCheque = async (cheque: Cheque) => {
+    const newNumber = window.prompt(`رقم الشيك البديل عن المرتد ${cheque.cheque_number}:`);
+    if (!newNumber?.trim()) return;
+    const newDue = window.prompt("تاريخ استحقاق البديل (YYYY-MM-DD) — فارغ = نفس استحقاق الأصل:", cheque.due_date);
+    if (newDue === null) return;
+    setBusy(true); setError(null);
+    try {
+      await apiPost(`/cheques/cheques/${cheque.id}/replace/`, {
+        cheque_number: newNumber.trim(),
+        ...(newDue.trim() ? { due_date: newDue.trim() } : {}),
+      });
+      setMsg(`سُجّل بديل للشيك ${cheque.cheque_number}.`);
+      reload();
+    } catch (e) { setError(e instanceof Error ? e.message : "تعذّر الاستبدال."); }
+    finally { setBusy(false); }
+  };
+  const editCheque = async (cheque: Cheque) => {
+    const enteredAmount = window.prompt(`مبلغ الشيك ${cheque.cheque_number}:`, String(cheque.amount));
+    if (enteredAmount === null) return;
+    const enteredDue = window.prompt("تاريخ الاستحقاق (YYYY-MM-DD):", cheque.due_date);
+    if (enteredDue === null) return;
+    setBusy(true); setError(null);
+    try {
+      await apiPatch(`/cheques/cheques/${cheque.id}/`, {
+        amount: Number(enteredAmount),
+        due_date: enteredDue.trim(),
+      });
+      setMsg(`عُدّل الشيك ${cheque.cheque_number}.`);
+      reload();
+    } catch (e) { setError(e instanceof Error ? e.message : "تعذّر التعديل."); }
+    finally { setBusy(false); }
   };
 
   if (cheques.loading || due.loading) return <Loading />;
@@ -653,6 +732,16 @@ export default function ChequesPage() {
             {clearing.partner_name ?? "—"} — خصّص المبلغ على فواتير مفتوحة، أو اتركها
             كلها بلا تخصيص ليُسجَّل المبلغ دفعة شريك عامة.
           </p>
+          <div className="form-grid">
+            <label>
+              تاريخ التحصيل/الصرف الفعلي
+              <DateInput value={clearDate} onChange={setClearDate} />
+            </label>
+          </div>
+          <p className="muted">
+            الشيك يُحصَّل بمبلغه كاملًا — لا تحصيل جزئي؛ الورقة تُدفع أو ترتد.
+            التوزيع على الفواتير اختياري وباقيه يبقى على حساب الشريك.
+          </p>
           {clearing.related_invoice_id &&
             !(clearInvoices.data ?? []).some((inv) => inv.id === clearing.related_invoice_id) && (
               <p className="muted">
@@ -866,6 +955,9 @@ export default function ChequesPage() {
                       {c.deposit_date && (
                         <div className="text-muted" style={{ fontSize: "0.75rem" }}>
                           إيداع {fmtDateDMY(c.deposit_date)}
+                          {c.first_deposit_date && c.first_deposit_date !== c.deposit_date
+                            ? ` (أول إيداع ${fmtDateDMY(c.first_deposit_date)})`
+                            : ""}
                         </div>
                       )}
                       {c.cleared_date && (
@@ -972,6 +1064,19 @@ export default function ChequesPage() {
                             }
                           >
                             إلغاء
+                          </Button>
+                          <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canCreate} onClick={() => void editCheque(c)}>
+                            تعديل
+                          </Button>
+                        </>
+                      )}
+                      {c.status === "BOUNCED" && (
+                        <>
+                          <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canBounce} onClick={() => void chargeFee(c)}>
+                            رسوم ارتداد
+                          </Button>
+                          <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canCreate} onClick={() => void replaceCheque(c)}>
+                            استبدال
                           </Button>
                         </>
                       )}

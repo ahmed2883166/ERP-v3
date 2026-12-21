@@ -43,6 +43,11 @@ export function LeavePolicyPage() {
   // مقفول افتراضيًا: أي شركة موجودة تفضل على «الإجازة المتراكمة تُدفع
   // كاملة عند نهاية الخدمة» حتى يُفعّله المستخدم صريحًا.
   const [capAffectsEos, setCapAffectsEos] = useState(false);
+  // إجازات-7: شرائح أجر المرضية كانت في الـAPI بلا حقول شاشة.
+  const [sickDaysFirst, setSickDaysFirst] = useState("");
+  const [sickRateFirst, setSickRateFirst] = useState("");
+  const [sickDaysSecond, setSickDaysSecond] = useState("");
+  const [sickRateSecond, setSickRateSecond] = useState("");
 
   const load = async () => {
     setLoading(true);
@@ -74,6 +79,10 @@ export function LeavePolicyPage() {
     setCarryoverMax(policy.carryover_max_days == null ? "" : String(policy.carryover_max_days));
     setCarryoverYear(policy.carryover_start_year == null ? "" : String(policy.carryover_start_year));
     setCapAffectsEos(policy.cap_applies_to_settlement === true);
+    setSickDaysFirst(String(policy.sick_paid_days_first ?? 90));
+    setSickRateFirst(String(policy.sick_first_rate ?? 75));
+    setSickDaysSecond(String(policy.sick_paid_days_second ?? 90));
+    setSickRateSecond(String(policy.sick_second_rate ?? 85));
   }, [isEdit, policy]);
 
   const save = async (e: FormEvent) => {
@@ -95,6 +104,10 @@ export function LeavePolicyPage() {
         carryover_start_year: carryoverYear.trim() === "" ? null : Number(carryoverYear),
         // boolean صريح: الفاضي أو undefined لا يصبح true أبدًا.
         cap_applies_to_settlement: capAffectsEos === true,
+        sick_paid_days_first: Number(sickDaysFirst || policy?.sick_paid_days_first || 90),
+        sick_first_rate: Number(sickRateFirst || policy?.sick_first_rate || 75),
+        sick_paid_days_second: Number(sickDaysSecond || policy?.sick_paid_days_second || 90),
+        sick_second_rate: Number(sickRateSecond || policy?.sick_second_rate || 85),
       });
       await load();
       navigate("/hr/leave-policy", {
@@ -140,6 +153,24 @@ export function LeavePolicyPage() {
             <label className="field">
               <span>إجازة طارئة (يوم)</span>
               <input type="number" min="0" value={emergency} onChange={(e) => setEmergency(e.target.value)} />
+            </label>
+            <label className="field">
+              <span>أيام المرضية بأجر الشريحة الأولى</span>
+              <input type="number" min="0" step="1" value={sickDaysFirst} onChange={(e) => setSickDaysFirst(e.target.value)} />
+              <small className="muted">صفر = بلا سقف للشريحة.</small>
+            </label>
+            <label className="field">
+              <span>نسبة أجر الشريحة الأولى (٪)</span>
+              <input type="number" min="0" max="100" step="0.01" value={sickRateFirst} onChange={(e) => setSickRateFirst(e.target.value)} />
+            </label>
+            <label className="field">
+              <span>أيام المرضية بأجر الشريحة الثانية</span>
+              <input type="number" min="0" step="1" value={sickDaysSecond} onChange={(e) => setSickDaysSecond(e.target.value)} />
+              <small className="muted">بعدها المرضية بلا أجر. صفر = بلا سقف للشريحة.</small>
+            </label>
+            <label className="field">
+              <span>نسبة أجر الشريحة الثانية (٪)</span>
+              <input type="number" min="0" max="100" step="0.01" value={sickRateSecond} onChange={(e) => setSickRateSecond(e.target.value)} />
             </label>
             <label className="field">
               <span>سنوات الخدمة للاستحقاق الأعلى</span>
@@ -253,6 +284,13 @@ export function LeavePolicyPage() {
                 <tr>
                   <td>طارئة</td>
                   <td>{policy?.emergency_days ?? "—"}</td>
+                </tr>
+                <tr>
+                  <td>
+                    أجر المرضية: أول {policy?.sick_paid_days_first ?? 90} يوم بـ{policy?.sick_first_rate ?? 75}٪،
+                    ثم {policy?.sick_paid_days_second ?? 90} يوم بـ{policy?.sick_second_rate ?? 85}٪، ثم بلا أجر
+                  </td>
+                  <td>—</td>
                 </tr>
                 <tr>
                   <td>

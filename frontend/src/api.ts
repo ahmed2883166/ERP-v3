@@ -214,6 +214,17 @@ export function localizeDetail(detail: string): string {
   if (/^Unsupported media type/i.test(text)) return "نوع البيانات المرسل غير مدعوم.";
   if (/^Invalid page/i.test(text)) return "رقم الصفحة المطلوب غير صالح.";
   if (/^JSON parse error/i.test(text)) return "تعذّر قراءة بيانات الطلب.";
+  if (/^Not found\.?$/i.test(text)) return "العنصر غير موجود أو حُذف.";
+  if (/authentication credentials/i.test(text)) return "انتهت الجلسة — سجّل الدخول من جديد.";
+  if (/^This field may not be blank\.?$/i.test(text)) return "هذا الحقل لا يجوز أن يكون فارغًا.";
+  if (/^This field may not be null\.?$/i.test(text)) return "هذا الحقل مطلوب.";
+  if (/^Enter a valid/i.test(text)) return "أدخل قيمة صحيحة في هذا الحقل.";
+  if (/^A valid (integer|number|date)/i.test(text)) return "أدخل قيمة صحيحة في هذا الحقل.";
+  if (/^Date has wrong format/i.test(text)) return "صيغة التاريخ غير صحيحة (YYYY-MM-DD).";
+  if (/^Ensure this value is (greater|less) than or equal to/i.test(text))
+    return "القيمة خارج الحد المسموح لهذا الحقل.";
+  if (/^Ensure this field has no more than/i.test(text)) return "القيمة أطول من الحد المسموح.";
+  if (/already exists/i.test(text)) return "هذه القيمة موجودة بالفعل.";
   return text;
 }
 
@@ -251,7 +262,7 @@ async function handle<T>(res: Response): Promise<T> {
         parts.push(
           k === "non_field_errors" || k === "detail"
             ? localizeDetail(text)
-            : `${fieldLabel(k)}: ${text}`,
+            : `${fieldLabel(k)}: ${localizeDetail(text)}`,
         );
       }
       if (parts.length) msg = parts.join(" | ");
@@ -543,13 +554,14 @@ export async function apiPatch<T>(path: string, body: unknown): Promise<T> {
   );
 }
 
-export async function apiDelete<T>(path: string): Promise<T> {
+export async function apiDelete<T>(path: string, body?: unknown): Promise<T> {
   clearApiCache();
   return withNegativeTreasuryConfirm<T>((extra) =>
     fetch(`${base()}${path}`, {
       method: "DELETE",
       headers: headers(extra),
       credentials: "include",
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     }),
   );
 }
@@ -564,6 +576,68 @@ export async function apiUploadForm<T>(path: string, form: FormData): Promise<T>
       credentials: "include",
       body: form,
     });
+  });
+}
+
+export interface ApiPage<T> {
+  count: number;
+  next: string | null;
+  previous: string | null;
+  results: T[];
+}
+
+/**
+ * صفحة واحدة من قائمة مرقّمة خادميًا كما هي — بلا فكّ الغلاف ولا تتبّع
+ * next. apiGet يفك الترقيم ويجلب كل الصفحات، وهو ما لا تريده شاشة
+ * سجل طويل (سجل تشغيل النسخ): صفحة واحدة بعددها الكلي تكفي (بند ٤٠).
+ */
+export async function apiGetPage<T>(path: string): Promise<ApiPage<T>> {
+  const res = await fetch(`${base()}${path}`, {
+    headers: headers(),
+    credentials: "include",
+  });
+  return handle<ApiPage<T>>(res);
+}
+
+export type TransferProgress = { loaded: number; total: number | null };
+
+/**
+ * رفع FormData مع تقدم فعلي (بند ٣٨): fetch لا يبلّغ تقدم الرفع، ورفع
+ * نسخة ٢ غيغابايت كان يقف صامتًا حتى ينتهي أو يفشل. XMLHttpRequest
+ * يبلّغ loaded/total أثناء الإرسال.
+ */
+export async function apiUploadFormProgress<T>(
+  path: string,
+  form: FormData,
+  onProgress?: (progress: TransferProgress) => void,
+): Promise<T> {
+  clearApiCache();
+  return new Promise<T>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `${base()}${path}`);
+    xhr.withCredentials = true;
+    for (const [name, value] of Object.entries(authHeaders())) {
+      xhr.setRequestHeader(name, value);
+    }
+    xhr.upload.onprogress = (event) => {
+      onProgress?.({ loaded: event.loaded, total: event.lengthComputable ? event.total : null });
+    };
+    xhr.onerror = () => reject(new Error("تعذّر الاتصال بالخادم أثناء الرفع."));
+    xhr.onload = () => {
+      let data: unknown = null;
+      try {
+        data = JSON.parse(xhr.responseText) as unknown;
+      } catch {
+        data = null;
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve(data as T);
+        return;
+      }
+      const detail = (data as { detail?: string } | null)?.detail;
+      reject(new Error(detail ? localizeDetail(detail) : `خطأ ${xhr.status}`));
+    };
+    xhr.send(form);
   });
 }
 
@@ -603,54 +677,85 @@ export async function apiOpenHtml(path: string): Promise<void> {
 }
 
 /** تنزيل ملف — يحفظه المتصفح بالاسم المعطى. */
-/** تنزيل رابط مطلق يرجعه الخادم (مثل receipt_download_url) بترويسات الجلسة.
- *  الرابط المطلق لا يصلح مع apiDownload لأنها تسبقه بـ base(). */
-export async function apiDownloadFrom(url: string, filename: string): Promise<void> {
-  const res = await fetch(url, {
-    headers: authHeaders(),
-    credentials: "include",
-  });
-  if (!res.ok) {
-    let msg = `خطأ ${res.status}`;
-    try {
-      const d = (await res.json()) as { detail?: string };
-      if (d && typeof d.detail === "string") msg = localizeDetail(d.detail);
-    } catch {
-      /* تجاهل — الرسالة الافتراضية كافية */
-    }
-    throw new Error(msg);
+/**
+ * حفظ رد تنزيل بتدفق مع تقدم (بند ٣٨): res.blob() كان يحمل الملف كله
+ * (نسخة قد تتجاوز غيغابايت) في ذاكرة التبويب بلا أي مؤشر. هنا تُقرأ
+ * القطع تباعًا: إن دعم المتصفح showSaveFilePicker تُكتب على القرص
+ * مباشرة، وإلا تُجمّع قطعًا مع إبلاغ التقدم في الحالتين.
+ */
+async function saveDownloadResponse(
+  res: Response,
+  filename: string,
+  onProgress?: (progress: TransferProgress) => void,
+): Promise<number> {
+  const totalHeader = Number(res.headers.get("Content-Length") ?? "0") || null;
+  if (!res.body) {
+    const blob = await res.blob();
+    triggerBlobDownload(blob, filename);
+    onProgress?.({ loaded: blob.size, total: blob.size });
+    return blob.size;
   }
-  const blob = await res.blob();
-  const objectUrl = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = objectUrl;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(objectUrl);
+  type SavePicker = (options: {
+    suggestedName: string;
+  }) => Promise<{
+    createWritable: () => Promise<{
+      write: (chunk: Uint8Array) => Promise<void>;
+      close: () => Promise<void>;
+      abort: () => Promise<void>;
+    }>;
+  }>;
+  const picker = (window as unknown as { showSaveFilePicker?: SavePicker }).showSaveFilePicker;
+  const reader = res.body.getReader();
+  let loaded = 0;
+  if (picker) {
+    let writable: Awaited<ReturnType<Awaited<ReturnType<SavePicker>>["createWritable"]>> | null = null;
+    try {
+      const handle = await picker({ suggestedName: filename });
+      writable = await handle.createWritable();
+    } catch (err) {
+      // إلغاء المستخدم لاختيار الملف ليس خطأ تنزيل: يُمرَّر كما هو.
+      if (err instanceof DOMException && err.name === "AbortError") throw err;
+      // المنتقي يحتاج تفعيل مستخدم حديثًا: تنزيل بعد await (إنشاء نسخة
+      // ثم تنزيلها) قد يُرفض — نرجع لتجميع القطع بدل موت التنزيل.
+      writable = null;
+    }
+    if (writable) {
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value) {
+            await writable.write(value);
+            loaded += value.byteLength;
+            onProgress?.({ loaded, total: totalHeader });
+          }
+        }
+        await writable.close();
+        return loaded;
+      } catch (err) {
+        await writable.abort().catch(() => undefined);
+        throw err;
+      }
+    }
+  }
+  const chunks: Uint8Array[] = [];
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) {
+      chunks.push(value);
+      loaded += value.byteLength;
+      onProgress?.({ loaded, total: totalHeader });
+    }
+  }
+  triggerBlobDownload(
+    new Blob(chunks as BlobPart[], { type: res.headers.get("Content-Type") ?? "application/octet-stream" }),
+    filename,
+  );
+  return loaded;
 }
 
-export async function apiDownload(
-  path: string,
-  filename: string,
-  opts?: { branch?: string | null },
-): Promise<void> {
-  const res = await fetch(`${base()}${path}`, {
-    headers: authHeaders(undefined, true, opts?.branch),
-    credentials: "include",
-  });
-  if (!res.ok) {
-    let msg = `خطأ ${res.status}`;
-    try {
-      const d = (await res.json()) as { detail?: string };
-      if (d && typeof d.detail === "string") msg = localizeDetail(d.detail);
-    } catch {
-      /* تجاهل — الرسالة الافتراضية كافية */
-    }
-    throw new Error(msg);
-  }
-  const blob = await res.blob();
+function triggerBlobDownload(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
@@ -659,40 +764,64 @@ export async function apiDownload(
   a.click();
   a.remove();
   URL.revokeObjectURL(url);
+}
+
+async function assertDownloadOk(res: Response): Promise<void> {
+  if (res.ok) return;
+  let msg = `خطأ ${res.status}`;
+  try {
+    const d = (await res.json()) as { detail?: string };
+    if (d && typeof d.detail === "string") msg = localizeDetail(d.detail);
+  } catch {
+    /* تجاهل — الرسالة الافتراضية كافية */
+  }
+  throw new Error(msg);
+}
+
+/** تنزيل رابط مطلق يرجعه الخادم (مثل receipt_download_url) بترويسات الجلسة.
+ *  الرابط المطلق لا يصلح مع apiDownload لأنها تسبقه بـ base(). */
+export async function apiDownloadFrom(
+  url: string,
+  filename: string,
+  opts?: { onProgress?: (progress: TransferProgress) => void },
+): Promise<void> {
+  const res = await fetch(url, {
+    headers: authHeaders(),
+    credentials: "include",
+  });
+  await assertDownloadOk(res);
+  await saveDownloadResponse(res, filename, opts?.onProgress);
+}
+
+export async function apiDownload(
+  path: string,
+  filename: string,
+  opts?: { branch?: string | null; onProgress?: (progress: TransferProgress) => void },
+): Promise<void> {
+  const res = await fetch(`${base()}${path}`, {
+    headers: authHeaders(undefined, true, opts?.branch),
+    credentials: "include",
+  });
+  await assertDownloadOk(res);
+  await saveDownloadResponse(res, filename, opts?.onProgress);
 }
 
 /** تنزيل ملف باسم يحدده الخادم (من ترويسة X-Backup-Filename) —
  *  يُستخدم للنسخة الاحتياطية التي يُنشئ الخادم اسمها. */
 export async function apiDownloadServerNamed(
   path: string,
+  opts?: { onProgress?: (progress: TransferProgress) => void },
 ): Promise<{ filename: string; size: number }> {
   const res = await fetch(`${base()}${path}`, {
     headers: authHeaders(),
     credentials: "include",
   });
-  if (!res.ok) {
-    let msg = `خطأ ${res.status}`;
-    try {
-      const d = (await res.json()) as { detail?: string };
-      if (d && typeof d.detail === "string") msg = localizeDetail(d.detail);
-    } catch {
-      /* تجاهل — الرسالة الافتراضية كافية */
-    }
-    throw new Error(msg);
-  }
+  await assertDownloadOk(res);
   const filename =
     res.headers.get("X-Backup-Filename") ?? "erp-v3-backup.dump";
-  const size = Number(res.headers.get("X-Backup-Size") ?? "0") || 0;
-  const blob = await res.blob();
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
-  return { filename, size };
+  const declared = Number(res.headers.get("X-Backup-Size") ?? "0") || 0;
+  const size = await saveDownloadResponse(res, filename, opts?.onProgress);
+  return { filename, size: declared || size };
 }
 
 /** رد مسارات الاعتماد: الوضع يحدد هل الواجهة تخزّن رمزًا أم تعتمد على الكوكي. */
@@ -1055,6 +1184,7 @@ export interface ReconciliationSummary {
   statement_lines: ReconciliationStatementLine[];
   unmatched_statement_lines: ReconciliationStatementLine[];
   blockers: ReconciliationBlocker[];
+  exceptions?: { kind: string; document: string; date: string; amount: string; detail: string }[];
   can_complete: boolean;
 }
 
@@ -1138,6 +1268,8 @@ export interface Cheque {
   cancel_reason?: string;
   /** مجموع رسوم الارتداد المسجَّلة على الشيك (من حركات الخزينة). */
   bounce_fees_total?: string;
+  /** قيد مؤجل رُحّل عند التسجيل (مفتاح الشركة مفعّل). */
+  post_dated_posted?: boolean;
   /** سلسلة الاستبدال: الشيك الذي حلّ محل هذا، أو البديل الذي حلّ محله. */
   replaces_number?: string | null;
   replaced_by?: { id: number; cheque_number: string; status: string; amount: string }[];
@@ -1269,17 +1401,18 @@ export interface TaxDuePeriod {
 export interface ApAgingSupplierRow extends ArAgingBuckets {
   supplier_name: string;
   total: number;
-  overdue?: number;
   advances?: number;
   net_total?: number;
+  overdue?: number;
 }
 
 export interface ApAging {
   buckets: ArAgingBuckets;
   total: number;
-  overdue: number;
   advances?: number;
+  ledger_advance_balance_1190?: number;
   net_total?: number;
+  overdue: number;
   suppliers: ApAgingSupplierRow[];
 }
 
@@ -1486,6 +1619,7 @@ export interface BackupPackageSummary {
   format: string;
   version?: number;
   created_at?: string | null;
+  /** هوية النسخة قبل تأكيد الاستعادة: قاعدتها وشركتها وإصدار برنامجها. */
   database?: string;
   company_id?: number | null;
   app_version?: string;
@@ -1570,6 +1704,16 @@ export interface BackupStatus {
   scheduler?: BackupSchedulerStatus | null;
   /** ما ستحتويه النسخة القادمة وما سيبقى خارجها (لمدير النسخ على مستوى الشركة). */
   package?: BackupPackageReadiness | null;
+  /** مؤشر تقدم عملية نسخ/استعادة جارية على الخادم (طور + زمن منقضٍ). */
+  progress?: {
+    running: boolean;
+    phase: string;
+    label: string;
+    elapsed_seconds: number;
+    filename?: string;
+    kind?: string;
+    detail?: string;
+  } | null;
 }
 
 export interface BackupSchedule {
@@ -1606,6 +1750,7 @@ export interface BackupRun {
   package?: BackupPackageSummary | null;
   started_at: string;
   finished_at: string | null;
+  duration_seconds?: number | null;
 }
 
 export interface ResetCompanyBackupInfo {
@@ -2225,17 +2370,18 @@ export interface ArAgingBuckets {
 export interface ArAgingCustomerRow extends ArAgingBuckets {
   customer_name: string;
   total: number;
-  overdue?: number;
   advances?: number;
   net_total?: number;
+  overdue?: number;
 }
 
 export interface ArAging {
   buckets: ArAgingBuckets;
   total: number;
-  overdue?: number;
   advances?: number;
+  ledger_advance_balance_2140?: number;
   net_total?: number;
+  overdue?: number;
   customers: ArAgingCustomerRow[];
 }
 
@@ -2277,6 +2423,9 @@ export interface StockReportRow {
   value: number;
   reorder_level?: number;
   low_stock?: boolean;
+  last_movement_date?: string | null;
+  days_since_last_movement?: number | null;
+  slow_moving?: boolean;
 }
 
 // ---------- Human Resources (core module) ----------
@@ -2409,6 +2558,13 @@ export interface LeavePolicy {
   // HR-14: هل سقف الترحيل يمسّ بدل نهاية الخدمة؟ مقفول افتراضيًا —
   // تفعيله يقلّل مستحقات الموظف عند نهاية الخدمة.
   cap_applies_to_settlement?: boolean | null;
+  // إجازات-7: شرائح أجر الإجازة المرضية (أيام/نسبة لكل شريحة) —
+  // كانت في الـAPI بلا حقول في الشاشة فلا تُعدَّل منها.
+  sick_paid_days_first?: number | string;
+  sick_first_rate?: number | string;
+  sick_paid_days_second?: number | string;
+  sick_second_rate?: number | string;
+  enforce_sick_cap?: boolean | null;
   // تحذيرات تغيير السياسة (رفع/خفض) من رد الحفظ — تُعرض ولا تُبتلع.
   warnings?: string[];
 }

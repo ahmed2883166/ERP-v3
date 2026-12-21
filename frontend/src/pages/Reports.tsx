@@ -106,6 +106,10 @@ function PeriodFilters({
   compareYear?: string;
   setCompareYear?: (v: string) => void;
 }) {
+  const reversed = Boolean(dateFrom && dateTo && dateFrom > dateTo);
+  const badYear = Boolean(
+    compareYear && (!/^\d{4}$/.test(compareYear.trim()) || Number(compareYear) < 1900 || Number(compareYear) > 2100),
+  );
   return (
     <div className="form-grid-inline">
       <label className="field">
@@ -130,10 +134,20 @@ function PeriodFilters({
         </label>
       )}
       <div className="form-actions">
-        <Button variant="primary" type="button" onClick={onApply}>
+        <Button variant="primary" type="button" onClick={onApply} disabled={reversed || badYear}>
           عرض
         </Button>
       </div>
+      {reversed && (
+        <span className="error-box" role="alert">
+          الفترة معكوسة: تاريخ البداية بعد تاريخ النهاية.
+        </span>
+      )}
+      {badYear && (
+        <span className="error-box" role="alert">
+          سنة المقارنة يجب أن تكون بين 1900 و2100.
+        </span>
+      )}
     </div>
   );
 }
@@ -191,7 +205,9 @@ export function IncomeStatementPage() {
         { label: "تكلفة البضاعة المباعة", line: cmp.comparison.cogs },
         { label: "تكاليف المشاريع", line: cmp.comparison.project_costs },
         { label: "مجمل ربح النشاط", line: cmp.comparison.gross_profit, bold: true },
-        ...(cmp.comparison.other_revenue ? [{ label: "إيرادات أخرى", line: cmp.comparison.other_revenue }] : []),
+        ...(cmp.comparison.other_revenue
+          ? [{ label: "إيرادات أخرى", line: cmp.comparison.other_revenue }]
+          : []),
         { label: "فروق التكلفة المعيارية", line: cmp.comparison.standard_cost_variance },
         { label: "فروق المخزون", line: cmp.comparison.stock_difference },
         { label: "مصروفات أخرى", line: cmp.comparison.other_expenses },
@@ -233,6 +249,8 @@ export function IncomeStatementPage() {
             <tbody>
               <MoneyRow label="إيرادات النشاط" value={single.activity_revenue ?? single.revenue} />
               <MoneyRow label="تكلفة البضاعة المباعة" value={single.cogs} />
+              {/* تكاليف المشاريع داخل مجمل الربح (تقابل إيراد المقاولات):
+                  صفها قبل المجمل حتى تجمع الصفوف إلى الصافي المعروض. */}
               <MoneyRow label="تكاليف المشاريع" value={single.project_costs} />
               <MoneyRow label="مجمل ربح النشاط" value={single.gross_profit} bold />
               <MoneyRow label="إيرادات أخرى" value={single.other_revenue ?? 0} />
@@ -579,6 +597,9 @@ export function BalanceSheetPage() {
         { label: "الخصوم", line: cmp.comparison.liabilities },
         { label: "حقوق الملكية", line: cmp.comparison.equity },
         { label: "صافي ربح الفترات", line: cmp.comparison.net_income },
+        ...(cmp.comparison.year_result
+          ? [{ label: "نتيجة السنة (مقفلة/فترة)", line: cmp.comparison.year_result }]
+          : []),
         { label: "إجمالي حقوق الملكية", line: cmp.comparison.total_equity, bold: true },
         { label: "الفرق", line: cmp.comparison.difference },
       ]
@@ -952,7 +973,8 @@ export function ArAgingPage() {
                 <MoneyRow label="من 61 إلى 90 يومًا" value={rep.data.buckets["61_90"]} />
                 <MoneyRow label="أكثر من 90 يومًا" value={rep.data.buckets.over_90} />
                 <MoneyRow label="الإجمالي" value={rep.data.total} bold />
-                <MoneyRow label="مقدمات/فائض سداد" value={rep.data.advances ?? 0} />
+                <MoneyRow label="مقدمات/فائض سداد العملاء (مستندية)" value={rep.data.advances ?? 0} />
+                <MoneyRow label="رصيد مقدمات العملاء في الدفتر (2140)" value={rep.data.ledger_advance_balance_2140 ?? 0} />
                 <MoneyRow label="الصافي" value={rep.data.net_total ?? rep.data.total} bold />
               </tbody>
             </table>
@@ -1224,7 +1246,8 @@ export function ApAgingPage() {
                 <MoneyRow label="أكثر من 90 يومًا" value={rep.data.buckets.over_90} />
                 <MoneyRow label="المتأخر عن الاستحقاق" value={rep.data.overdue} />
                 <MoneyRow label="الإجمالي" value={rep.data.total} bold />
-                <MoneyRow label="مقدمات/فائض سداد" value={rep.data.advances ?? 0} />
+                <MoneyRow label="مقدمات/فائض سداد للموردين (مستندية)" value={rep.data.advances ?? 0} />
+                <MoneyRow label="رصيد مقدمات الموردين في الدفتر (1190)" value={rep.data.ledger_advance_balance_1190 ?? 0} />
                 <MoneyRow label="الصافي" value={rep.data.net_total ?? rep.data.total} bold />
               </tbody>
             </table>
@@ -1490,13 +1513,15 @@ export function StockReportPage() {
   const companyId = companyIdOf(user);
   const [branch, setBranch] = useState("");
   const [appliedBranch, setAppliedBranch] = useState("");
+  const [asOf, setAsOf] = useState(today());
+  const [appliedAsOf, setAppliedAsOf] = useState(today());
   const branches = useLoad<{ id: number; name: string }[]>(
     () => apiGet<{ id: number; name: string }[]>(`/core/branches/?company=${companyId}`),
     [companyId],
   );
-  const rep = useReport<{ rows: StockReportRow[]; total_value: number }>(
-    `/reports/stock/?company=${companyId}${appliedBranch ? `&branch=${appliedBranch}` : ""}`,
-    [companyId, appliedBranch],
+  const rep = useReport<{ rows: StockReportRow[]; total_value: number; slow_moving_count?: number }>(
+    `/reports/stock/?company=${companyId}&as_of=${appliedAsOf}${appliedBranch ? `&branch=${appliedBranch}` : ""}`,
+    [companyId, appliedBranch, appliedAsOf],
     // منتقي الفرع في التقرير كان بلا أثر: ترويسة X-Branch (الفرع النشط)
     // تغلب ?branch= في الخادم. نرسل اختيار الشاشة في الترويسة نفسها،
     // و«كل الفروع» تعني all.
@@ -1515,7 +1540,7 @@ export function StockReportPage() {
   return (
     <ReportShell
       title="تقرير المخزون"
-      exportUrl={`/reports/stock/?company=${companyId}${appliedBranch ? `&branch=${appliedBranch}` : ""}`}
+      exportUrl={`/reports/stock/?company=${companyId}&as_of=${appliedAsOf}${appliedBranch ? `&branch=${appliedBranch}` : ""}`}
       exportBranch={appliedBranch || "all"}
       subtitle="قيمة المخزون حسب المنتج والفرع والمخزن"
       filters={
@@ -1529,8 +1554,19 @@ export function StockReportPage() {
               ))}
             </select>
           </label>
+          <label className="field">
+            <span>في تاريخ</span>
+            <DateInput value={asOf} onChange={setAsOf} />
+          </label>
           <div className="form-actions">
-            <Button variant="primary" type="button" onClick={() => setAppliedBranch(branch)}>
+            <Button
+              variant="primary"
+              type="button"
+              onClick={() => {
+                setAppliedBranch(branch);
+                setAppliedAsOf(asOf);
+              }}
+            >
               عرض
             </Button>
           </div>
@@ -1559,6 +1595,7 @@ export function StockReportPage() {
                   <th>كمية المخزن</th><th>إجمالي الفرع</th><th>التكلفة</th><th>القيمة</th>
                   {stockCols.reorder && <th>حد إعادة الطلب</th>}
                   {stockCols.low && <th>الحالة</th>}
+                  <th>آخر حركة</th><th>الركود</th>
                 </tr>
               </thead>
               <tbody>
@@ -1576,6 +1613,8 @@ export function StockReportPage() {
                     <td className="num">{r.value == null ? "—" : fmtMoney(r.value)}</td>
                     {stockCols.reorder && <td>{r.reorder_level ?? "—"}</td>}
                     {stockCols.low && <td>{r.low_stock ? <span className="badge badge-off">منخفض</span> : "—"}</td>}
+                    <td>{r.last_movement_date ?? "—"}</td>
+                    <td>{r.slow_moving ? <span className="badge badge-off">راكد {r.days_since_last_movement} يومًا</span> : "—"}</td>
                   </tr>
                 ))}
               </tbody>

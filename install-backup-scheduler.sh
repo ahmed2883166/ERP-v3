@@ -25,13 +25,18 @@ PYTHON="$ROOT/.venv/bin/python"
 [ -x "$PYTHON" ] || PYTHON="python3"
 BACKEND="$ROOT/backend"
 
-# مسارات مقتبسة (مسافة في المسار كانت تكسر السطر صامتًا) وسجل داخل
-# مجلد البرنامج (قابل للكتابة دائمًا، بخلاف /var/log لغير root).
+# المسارات مقتبسة بـ%q: مسار فيه مسافة كان يكسر سطر cron صامتًا فلا
+# تعمل النسخ أبدًا (بند ٣٦). السجل داخل مجلد البرنامج لا /var/log:
+# مستخدم عادي لا يكتب هناك، فكان السطر يفشل قبل تشغيل الأمر أصلًا؛
+# ولو تعذّر إنشاء مجلد السجل يُستخدم /tmp بدل سطر لا يعمل أبدًا.
 LOG_DIR="$ROOT/logs"
 mkdir -p "$LOG_DIR" 2>/dev/null || LOG_DIR="/tmp"
-LINE_BACKUP="0 * * * * cd \"$BACKEND\" && \"$PYTHON\" manage.py run_scheduled_backups >> \"$LOG_DIR/erp-v3-backup.log\" 2>&1 # erp-v3-backups"
-LINE_INVOICES="0 3 * * * cd \"$BACKEND\" && \"$PYTHON\" manage.py generate_due_service_invoices >> \"$LOG_DIR/erp-v3-invoices.log\" 2>&1 # erp-v3-service-invoices"
-LINE_INSURANCE="30 3 * * * cd \"$BACKEND\" && \"$PYTHON\" manage.py apply_due_insurance_events >> \"$LOG_DIR/erp-v3-insurance.log\" 2>&1 # erp-v3-insurance-events"
+Q_BACKEND="$(printf '%q' "$BACKEND")"
+Q_PYTHON="$(printf '%q' "$PYTHON")"
+Q_LOG_DIR="$(printf '%q' "$LOG_DIR")"
+LINE_BACKUP="0 * * * * cd $Q_BACKEND && $Q_PYTHON manage.py run_scheduled_backups >> $Q_LOG_DIR/erp-v3-backup.log 2>&1 # erp-v3-backups"
+LINE_INVOICES="0 3 * * * cd $Q_BACKEND && $Q_PYTHON manage.py generate_due_service_invoices >> $Q_LOG_DIR/erp-v3-invoices.log 2>&1 # erp-v3-service-invoices"
+LINE_INSURANCE="30 3 * * * cd $Q_BACKEND && $Q_PYTHON manage.py apply_due_insurance_events >> $Q_LOG_DIR/erp-v3-insurance.log 2>&1 # erp-v3-insurance-events"
 
 NAMES=("فحص النسخ" "فواتير الخدمات المستحقة" "أحداث التأمين المستحقة")
 TAGS=(erp-v3-backups erp-v3-service-invoices erp-v3-insurance-events)

@@ -7,6 +7,7 @@ vi.mock("../../../api", async (importOriginal) => {
   return {
     ...original,
     apiGet: vi.fn(),
+    apiGetPage: vi.fn(async () => ({ count: 0, next: null, previous: null, results: [] })),
     apiPost: vi.fn(),
   };
 });
@@ -60,6 +61,7 @@ function mockApi(systemAdmin: boolean) {
   vi.mocked(apiGet).mockImplementation((path: string) => {
     if (path.includes("/backup/status/")) return Promise.resolve(statusPayload(systemAdmin));
     if (path.includes("/backup/schedules/")) return Promise.resolve([]);
+    if (path.includes("/backup/previous-databases/")) return Promise.resolve({ previous_databases: [] });
     if (path.includes("/backup/runs/")) return Promise.resolve([]);
     return Promise.reject(new Error(`unexpected ${path}`));
   });

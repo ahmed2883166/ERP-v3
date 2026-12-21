@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { apiDownload, apiGet, apiPost, apiUploadForm } from "../../api";
+import { apiDelete, apiDownload, apiGet, apiPost, apiUploadForm } from "../../api";
 import { Card, ErrorBox, Loading, Notice, PageHeader, StatusBadge, useLoad } from "../../components/ui";
 import { EmptyState } from "../../components/EmptyState";
 import { useAuth } from "../../auth";
@@ -21,6 +21,9 @@ type CompanyBackupRow = {
   created_at: string;
   restored_at: string | null;
   download_url: string;
+  /** كلمة سر فك الحزمة — تُعرض مرة واحدة عند الإنشاء ولا تُحفظ (بند ٢٦). */
+  one_time_password?: string;
+  password_notice?: string;
 };
 
 type RestoreReport = {
@@ -62,7 +65,13 @@ export default function CompanyBackups() {
     try {
       const record = await apiPost<CompanyBackupRow>("/backup/company-backups/", {});
       await apiDownload(`/backup/company-backups/${record.id}/download/`, record.filename);
-      setNotice(`تم إنشاء النسخة وتنزيلها: ${record.filename} (${record.size_display})`);
+      // كلمة السر تُعرض مرة واحدة: إهمالها هنا كان يميت النسخة (بند ٢٦).
+      setNotice(
+        record.one_time_password
+          ? `تم إنشاء النسخة وتنزيلها: ${record.filename} (${record.size_display}). ` +
+              `كلمة سر فك الحزمة (تُعرض الآن مرة واحدة، احفظها بقناة منفصلة عن الملف): ${record.one_time_password}`
+          : `تم إنشاء النسخة وتنزيلها: ${record.filename} (${record.size_display})`,
+      );
       list.retry();
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : "فشل إنشاء النسخة");
@@ -77,6 +86,21 @@ export default function CompanyBackups() {
       await apiDownload(`/backup/company-backups/${row.id}/download/`, row.filename);
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : "فشل تنزيل الملف");
+    }
+  }
+
+  async function deleteRow(row: CompanyBackupRow) {
+    if (!window.confirm(`حذف النسخة «${row.filename}» نهائيًا من الخادم؟`)) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await apiDelete(`/backup/company-backups/${row.id}/`);
+      setNotice(`حُذفت النسخة: ${row.filename}`);
+      list.retry();
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : "فشل حذف النسخة");
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -210,6 +234,9 @@ export default function CompanyBackups() {
                       disabled={busy || row.status !== "OK"}
                     >
                       استرجاع
+                    </Button>{" "}
+                    <Button variant="secondary" onClick={() => deleteRow(row)} disabled={busy}>
+                      حذف
                     </Button>
                   </td>
                 </tr>

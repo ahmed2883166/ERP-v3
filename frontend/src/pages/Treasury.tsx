@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
+  apiDelete,
   apiGet,
   apiPost,
   companyIdOf,
@@ -80,6 +81,7 @@ export default function TreasuryPage() {
   const canPostTx = hasPerm("treasury:post");
   const canViewTx = hasPerm("treasury:view");
   const canReverse = hasPerm("treasury:reverse");
+  const canDelete = hasPerm("treasury:delete");
   const companyId = companyIdOf(user);
   // الخزينة ثلاث شاشات مستقلة بدل ثلاث كروت في صفحة واحدة.
   // نداءان منفصلان بلا اختصار: النداء الثاني داخل `||` كان يُتخطّى على
@@ -336,6 +338,19 @@ export default function TreasuryPage() {
       setTrError(err instanceof Error ? err.message : "تعذّر تنفيذ التحويل");
     } finally {
       setSavingTr(false);
+    }
+  };
+
+  // fix3-خ10: حذف مسودة تحويل/عملة كان API فقط بلا زر — مسودة في سنة
+  // تُقفل تُحبس للأبد.
+  const deleteDraft = async (path: string, refresh: () => Promise<void>) => {
+    if (!window.confirm("حذف هذه المسودة؟ لا قيد لها ولا حركة، والحذف نهائي.")) return;
+    setTrError(null);
+    try {
+      await apiDelete(path);
+      await refresh();
+    } catch (err) {
+      setTrError(err instanceof Error ? err.message : "تعذّر حذف المسودة");
     }
   };
 
@@ -1020,6 +1035,11 @@ export default function TreasuryPage() {
                       <td className="num">{fmtMoney(t.amount)}</td>
                       <td>{t.status_display ?? t.status}</td>
                       <td>
+                        {canDelete && t.status === "DRAFT" && (
+                          <Button variant="danger" type="button" onClick={() => deleteDraft(`/treasury/transfers/${t.id}/`, refreshTransfers)}>
+                            حذف المسودة
+                          </Button>
+                        )}
                         {canReverse && t.status === "POSTED" && (
                           <Button variant="danger" type="button" onClick={() => reverseTransfer(t.id)}
                           >
@@ -1179,6 +1199,11 @@ export default function TreasuryPage() {
                         <td className="nowrap num">{fmtMoney(d.base_amount)}</td>
                         <td>{d.status_display}</td>
                         <td className="nowrap">
+                          {canDelete && d.status === "DRAFT" && (
+                            <Button variant="danger" type="button" disabled={fxBusyId === d.id} onClick={() => deleteDraft(`/treasury/fx-transactions/${d.id}/`, refreshFx)}>
+                              حذف المسودة
+                            </Button>
+                          )}
                           {canPostTx && d.status === "DRAFT" && (
                             <Button
                               variant="primary"

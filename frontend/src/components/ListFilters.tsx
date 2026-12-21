@@ -44,6 +44,7 @@ export function ListFilters(props: ListFiltersProps) {
   } = props;
   const hasActiveFilter =
     search !== "" || status !== "" || dateFrom !== "" || dateTo !== "";
+  const reversedPeriod = Boolean(dateFrom && dateTo && dateFrom > dateTo);
   // خمس شيبس كحد أقصى في الصف؛ الباقي في قائمة «المزيد…» فلا يلتف الصف
   // إلى سطر ثانٍ بشيب وحيد.
   const MAX_CHIPS = 5;
@@ -94,6 +95,11 @@ export function ListFilters(props: ListFiltersProps) {
           <button type="button" className="btn btn-sm btn-outline-secondary" onClick={onClear}>
             مسح الفلاتر
           </button>
+        )}
+        {reversedPeriod && (
+          <span className="error-box" role="alert">
+            الفترة معكوسة: تاريخ البداية بعد تاريخ النهاية.
+          </span>
         )}
         {extra}
         {count !== undefined && count !== null && (

@@ -361,6 +361,35 @@ def return_serials_to_supplier(*, company, branch, product, serial_numbers):
     return rows
 
 
+def sync_vehicle_branch(*, company, product, serial_numbers, to_branch):
+    """سيارات 11 / NCAR-2: فرع سجل السيارة يتبع سيريالها عند التحويل.
+
+    السيريال كان ينتقل لفرع الوجهة و``Vehicle.branch`` يبقى في فرع
+    المصدر، فيرفض حارس البيع بيعها من فاتورة الوجهة «مسجلة في فرع
+    آخر». المطابقة بالشركة والصنف ورقم الشاسيه (= السيريال)،
+    والمباعة/الملغاة/التالفة لا تُنقل: سجلها تاريخي لا مخزون قائم.
+    استيراد كسول عبر apps حتى لا تدور retail على cartrade.
+    """
+    serials = _clean_serials(serial_numbers)
+    if not serials:
+        return 0
+    from django.apps import apps
+
+    vehicle_model = apps.get_model("cartrade", "Vehicle")
+    if vehicle_model is None:
+        return 0
+    return (
+        vehicle_model.objects.filter(
+            company=company,
+            product=product,
+            chassis_number__in=serials,
+            status__in=("AVAILABLE", "RESERVED"),
+        )
+        .exclude(branch=to_branch)
+        .update(branch=to_branch)
+    )
+
+
 def move_serials(*, to_branch, serial_numbers, company, product, from_branch=None):
     """نقل سيريالات متاحة إلى فرع آخر (تحويل مخزون).
 
@@ -386,6 +415,7 @@ def move_serials(*, to_branch, serial_numbers, company, product, from_branch=Non
     for row in rows:
         row.branch = to_branch
         row.save(update_fields=["branch"])
+    sync_vehicle_branch(company=company, product=product, serial_numbers=serials, to_branch=to_branch)
     return rows
 
 

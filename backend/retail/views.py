@@ -320,7 +320,7 @@ class ProductUnitViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
 
 class ProductViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
-    queryset = Product.objects.all()
+    queryset = Product.objects.select_related("category", "base_unit").all()
     serializer_class = ProductSerializer
     filter_backends = [SearchFilter]
     search_fields = ["name", "sku", "barcode"]
@@ -331,6 +331,10 @@ class ProductViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "update": ("retail", "edit"),
         "partial_update": ("retail", "edit"),
         "destroy": ("retail", "delete"),
+        # الصورة: القراءة بصلاحية العرض، والرفع/الحذف يُفحصان داخل
+        # الإجراء بصلاحية التعديل (خريطة الصلاحيات قيمة واحدة لكل إجراء).
+        "image": RETAIL_READ,
+        "item_card": RETAIL_READ,
     }
 
     def get_queryset(self):
@@ -339,6 +343,107 @@ class ProductViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         if barcode:
             qs = qs.filter(barcode=barcode)
         return qs
+
+    # صيغ الصورة المقبولة تُحدَّد من بايتات الملف لا ترويسته (نفس قاعدة
+    # شعار الشركة): SVG مستبعد لأنه قابل للتنفيذ لا صورة.
+    IMAGE_MAX_BYTES = 2 * 1024 * 1024
+    IMAGE_SIGNATURES = (
+        (b"\x89PNG\r\n\x1a\n", "image/png", ".png"),
+        (b"\xff\xd8\xff", "image/jpeg", ".jpg"),
+    )
+
+    @classmethod
+    def _sniff_image(cls, upload):
+        head = upload.read(32)
+        upload.seek(0)
+        if b"<svg" in head.lower() or head.lstrip().startswith((b"<?xml", b"<")):
+            return None
+        for signature, content_type, extension in cls.IMAGE_SIGNATURES:
+            if head.startswith(signature):
+                return content_type, extension
+        if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+            return "image/webp", ".webp"
+        return None
+
+    @action(detail=True, methods=["get", "post", "delete"], url_path="image")
+    def image(self, request, pk=None):
+        """صورة الصنف: GET يعرضها، POST يرفعها (multipart: file)، DELETE يحذفها."""
+        from django.http import FileResponse, Http404
+        from rest_framework.exceptions import PermissionDenied
+
+        product = self.get_object()
+        if request.method == "GET":
+            if not product.image:
+                raise Http404("لا صورة لهذا الصنف.")
+            extension = product.image.name.rsplit(".", 1)[-1].lower()
+            content_type = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp"}.get(
+                extension, "application/octet-stream"
+            )
+            return FileResponse(product.image.open("rb"), content_type=content_type)
+        if not user_has_permission_in_request(request, self.get_company(), "retail", "edit"):
+            raise PermissionDenied("رفع صورة الصنف يحتاج صلاحية تعديل الأصناف (retail:edit).")
+        if request.method == "DELETE":
+            if product.image:
+                product.image.delete(save=True)
+            return Response({"has_image": False})
+        upload = request.FILES.get("file")
+        if upload is None:
+            return Response({"detail": "أرسل الصورة في الحقل file."}, status=status.HTTP_400_BAD_REQUEST)
+        sniffed = self._sniff_image(upload)
+        if sniffed is None:
+            return Response(
+                {"detail": "صيغة غير مدعومة — الصور المقبولة PNG أو JPG أو WEBP (SVG غير مقبول)."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        content_type, extension = sniffed
+        declared = (getattr(upload, "content_type", "") or "").split(";")[0].strip().lower()
+        if declared and declared != content_type:
+            return Response(
+                {"detail": "محتوى الملف لا يطابق نوعه — أرسل صورة PNG أو JPG أو WEBP."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if upload.size > self.IMAGE_MAX_BYTES:
+            return Response({"detail": "حجم الصورة أكبر من 2 ميجابايت."}, status=status.HTTP_400_BAD_REQUEST)
+        if product.image:
+            product.image.delete(save=False)
+        product.image.save(f"product-{product.pk}{extension}", upload, save=True)
+        log_action(
+            user=request.user,
+            company=self.get_company(),
+            action="update",
+            resource_type="product_image",
+            object_id=product.pk,
+            label=f"صورة الصنف {product.name}",
+            details={"content_type": content_type, "bytes": upload.size},
+        )
+        return Response({"has_image": True})
+
+    @action(detail=True, methods=["get"], url_path="item-card")
+    def item_card(self, request, pk=None):
+        """كارت الصنف: مخزون كل مخزن + حركات + مشترون/موردون + ربحية.
+
+        فلاتر: date_from/date_to/warehouse/direction=in|out/partner (بحث).
+        النطاق فرعي: صاحب كل الفروع يرى الشركة كلها، وغيره فرعه وحده.
+        التكلفة والقيمة والربحية لمن يملك retail:view_cost وحده.
+        """
+        from .item_card import item_card as build_item_card
+
+        product = self.get_object()
+        company = self.get_company()
+        params = request.query_params
+        return Response(
+            build_item_card(
+                company,
+                product,
+                branch=branch_read_scope(request),
+                date_from=params.get("date_from") or None,
+                date_to=params.get("date_to") or None,
+                warehouse_id=params.get("warehouse") or None,
+                direction=params.get("direction") or None,
+                partner_query=params.get("partner") or "",
+                can_view_cost=user_has_permission_in_request(request, company, "retail", "view_cost"),
+            )
+        )
 
 
 class StockViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ReadOnlyModelViewSet):
@@ -801,7 +906,52 @@ class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScoped
         "pending_approval": ("retail", "approve"),
         "history": RETAIL_READ,
         "receipt": RETAIL_READ,
+        "salesmen": RETAIL_READ,
+        "next_number": RETAIL_READ,
     }
+
+    @action(detail=False, methods=["get"], url_path="salesmen")
+    def salesmen(self, request):
+        """بائعو الشركة لخانة «البائع» في الفاتورة — اسم ومعرّف فقط.
+
+        قائمة المستخدمين الكاملة تحتاج core:view؛ كاشير المبيعات لا
+        يملكها، فهذه القائمة الخفيفة بصلاحية عرض المبيعات وحدها.
+        """
+        from django.contrib.auth import get_user_model
+
+        users = (
+            get_user_model()
+            .objects.filter(company=self.get_company(), is_active=True)
+            .order_by("first_name", "last_name", "username")
+        )
+        return Response(
+            [{"id": user.pk, "name": (user.get_full_name() or "").strip() or user.username} for user in users]
+        )
+
+    @action(detail=False, methods=["get"], url_path="next-number")
+    def next_number(self, request):
+        """الرقم التالي المتوقع لفاتورة البيع — للعرض في الترويسة فقط.
+
+        لا يُحجز ولا يُستهلك: الرقم الفعلي يُمنح عند الترحيل (قرار
+        المالك: المسودة بلا رقم)، ففاتورة أخرى تُرحَّل قبل هذه تأخذ
+        الرقم نفسه. يُحسب من العدّاد وأعلى رقم موجود (يدوي عالٍ).
+        """
+        import re
+
+        from core.models import Sequence
+
+        company = self.get_company()
+        counter = (
+            Sequence.objects.filter(company=company, doc_type="invoice_counter").values_list("value", flat=True).first()
+            or 0
+        )
+        highest = counter
+        pattern = re.compile(r"^INV-(\d+)$")
+        for value in SalesInvoice.objects.filter(company=company).exclude(number="").values_list("number", flat=True):
+            match = pattern.match((value or "").strip())
+            if match:
+                highest = max(highest, int(match.group(1)))
+        return Response({"next_number": f"INV-{highest + 1:05d}"})
 
     def get_serializer_class(self):
         # صفحة التفاصيل وحدها تحتاج «بماذا سُدِّدت» — القائمة تبقى خفيفة.

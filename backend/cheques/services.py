@@ -1634,11 +1634,17 @@ def revert_cheque_action(cheque, *, user=None, active_branch=None, reason="", ac
 
         # جديد٥: عكس إلغاء/ارتداد وارد مؤجل يعيد قيد استلامه (force:
         # الاستحقاق قد يكون مضى) — كان يعود قائمًا بلا أثر وذمته في 1100
-        # كأن لا ورقة. والصادر يعيد قيد إصداره إن ما زال مؤجلًا.
+        # كأن لا ورقة. والصادر يعيد قيد إصداره حتى بعد مرور الاستحقاق —
+        # بشرط أن يكون له قيد مؤجل سابق فعلًا، فالشيك العادي لا يُرحَّل له شيء.
         if cheque.kind == Cheque.Kind.RECEIVED:
             post_dated_module.ensure_receipt_entry(cheque, user=user, branch=cheque.branch, entry_date=action_date)
         else:
-            post_dated_module.post_issue(cheque, user=user)
+            had_post_dated = JournalEntry.objects.filter(
+                company=cheque.company,
+                source_type="cheque_post_dated",
+                source_id=str(cheque.pk),
+            ).exists()
+            post_dated_module.post_issue(cheque, user=user, force=had_post_dated)
     log_action(
         user=user,
         company=cheque.company,

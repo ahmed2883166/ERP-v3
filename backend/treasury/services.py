@@ -585,6 +585,7 @@ def post_treasury_transaction(
     journal_source_type=None,
     journal_source_id=None,
     cost_center=None,
+    manual_counterpart=False,
 ) -> TreasuryTransaction:
     """إنشاء حركة خزينة + ترحيل قيدها + تحديث الرصيد.
 
@@ -655,6 +656,11 @@ def post_treasury_transaction(
     _assert_counterpart_differs_from_treasury_account(
         treasury_gl_account=locked.account, counterpart=counterpart, counterpart_lines=counterpart_lines
     )
+    if manual_counterpart:
+        # خ-11: حركة يدوية بمقابل رقابي (1100 ذمم مثلًا) تفصل الدفتر
+        # الفرعي عن مستنداته — قبض بلا إيصال عميل. مسارات المستندات
+        # (إيصال/دفعة/شيك/مرتبات) لا تمرّر هذا العلم فتبقى مستثناة.
+        _assert_manual_counterpart_not_control(counterpart, counterpart_lines)
     # تُنشأ الحركة أولًا بلا قيد ثم تُرحَّل بدالة الترحيل نفسها،
     # فبوابة الاعتماد داخل الدالة لا على إشارة pre_save. أي فشل
     # (بوابة/رصيد سالب/قيد) يتراجع بالصف كله داخل المعاملة.
@@ -745,6 +751,23 @@ def _assert_counterpart_differs_from_treasury_account(*, treasury_gl_account, co
             f"الحساب المقابل لا يكون حساب الخزينة نفسه ({target_code}) — "
             "القيد يطلع مدينًا ودائنًا على الحساب نفسه (صافي صفر في الأستاذ) "
             "بينما رصيد الخزينة التشغيلي يتحرك، فيبقى فرق دائم في المطابقة."
+        )
+
+
+def _assert_manual_counterpart_not_control(counterpart=None, counterpart_lines=None):
+    """المقابل اليدوي لا يكون حسابًا رقابيًا لدفتر مستندات (خ-11)."""
+    candidates = [counterpart] if counterpart is not None else []
+    candidates += [line.get("account") for line in counterpart_lines or []]
+    for account in candidates:
+        if account is None or isinstance(account, str):
+            continue
+        reason = control_account_reason(account)
+        if reason is None:
+            continue
+        raise ValueError(
+            f"الحساب المقابل {account.code} ({account.name_ar}) حساب رقابي لدفتر {reason} — "
+            "الحركة اليدوية عليه تفصل الدفتر الفرعي عن مستنداته. "
+            "سجّلها من مستندها (إيصال عميل/دفعة مورّد/شيك) أو اختر حسابًا غير رقابي."
         )
 
 

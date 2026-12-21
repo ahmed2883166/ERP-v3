@@ -103,8 +103,9 @@ class ChartOfAccountSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
             "statement_class",
             "statement_class_estimated",
             "suggested_statement_class",
+            "control_role",
         ]
-        read_only_fields = ["company", "statement_class_estimated", "suggested_statement_class"]
+        read_only_fields = ["company", "statement_class_estimated", "suggested_statement_class", "control_role"]
 
 
 class AccountingSettingsSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):

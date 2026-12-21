@@ -157,30 +157,38 @@ export function BudgetsPage() {
 
   const [upToMonth, setUpToMonth] = useState("");
   const [accountId, setAccountId] = useState("");
-  const [amounts, setAmounts] = useState<Record<string, string>>({});
+  // حالة الشبكة لكل سنة مالية على حدة (دفعة ٤): تغيير ?fy= من رابط أو
+  // زر رجوع كان يُبقي مبالغ السنة السابقة في الحالة فتُحفظ في السنة
+  // الجديدة. الآن كل سنة تحمل تعديلاتها وحدها، والرجوع لها يجدها كما هي.
+  const [amountsByYear, setAmountsByYear] = useState<Record<string, Record<string, string>>>({});
+  const amounts = amountsByYear[fyId] ?? {};
+  const setAmounts = (
+    updater: Record<string, string> | ((prev: Record<string, string>) => Record<string, string>),
+  ) =>
+    setAmountsByYear((prev) => ({
+      ...prev,
+      [fyId]: typeof updater === "function" ? updater(prev[fyId] ?? {}) : updater,
+    }));
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
-  // صفوف محلية لحسابات أُضيفت ولم تُحفظ بعد.
-  const [localRows, setLocalRows] = useState<{ account: number; months: Record<number, string> }[]>([]);
+  // صفوف محلية لحسابات أُضيفت ولم تُحفظ بعد — لكل سنة أيضًا.
+  type LocalRow = { account: number; months: Record<number, string> };
+  const [localRowsByYear, setLocalRowsByYear] = useState<Record<string, LocalRow[]>>({});
+  const localRows = localRowsByYear[fyId] ?? [];
+  const setLocalRows = (updater: LocalRow[] | ((prev: LocalRow[]) => LocalRow[])) =>
+    setLocalRowsByYear((prev) => ({
+      ...prev,
+      [fyId]: typeof updater === "function" ? updater(prev[fyId] ?? []) : updater,
+    }));
 
   // تعديلات غير محفوظة على الشبكة: مبالغ مكتوبة أو حسابات مضافة.
   const hasUnsavedEdits = Object.keys(amounts).length > 0 || localRows.length > 0;
 
-  // تبديل السنة المالية: الشبكة المعروضة للسنة الجديدة، فما لم يُحفظ من
-  // تعديلات السنة الحالية يخص سنة أخرى ولا يجوز أن يبقى في الحالة — كان
-  // يبقى فيُحفظ في السنة الجديدة (مبلغ سنة يُكتب في سنة). التبديل
-  // بتعديلات غير محفوظة يسأل أولًا، والرفض يُبقي السنة الحالية.
+  // تبديل السنة المالية: تعديلات كل سنة محفوظة في حالتها وحدها، فالتبديل
+  // لا يلغيها ولا ينقلها لسنة أخرى — الحفظ يكتب في سنة الشاشة المعروضة فقط.
   const changeYear = (value: string) => {
     if (value === fyId) return;
-    if (
-      hasUnsavedEdits &&
-      !window.confirm("فيه تعديلات على الشبكة لم تُحفظ — التبديل يلغيها. أكمل؟")
-    ) {
-      return;
-    }
-    setAmounts({});
-    setLocalRows([]);
     setFormError(null);
     const next = new URLSearchParams(params);
     if (value) next.set("fy", value);
@@ -354,7 +362,7 @@ export function BudgetsPage() {
       }
       if (
         !window.confirm(
-          `حفظ ${payload.length} خلية موازنة؟ الحفظ يستبدل الأرقام المحفوظة لهذه الخلايا، والمبلغ صفر يحذف سطر الشهر.`,
+          `حفظ ${payload.length} خلية في موازنة ${fy ? fy.name : "السنة المختارة"}؟ الحفظ يستبدل الأرقام المحفوظة لهذه الخلايا في هذه السنة وحدها، والمبلغ صفر يحذف سطر الشهر.`,
         )
       ) {
         setSaving(false);
@@ -422,6 +430,9 @@ export function BudgetsPage() {
           <div className="form-grid">{yearField}</div>
           {fy && <p className="muted">فترة السنة: {fyRangeLabel(fy)}</p>}
           {planNote}
+          {hasUnsavedEdits && (
+            <p className="muted">فيه تعديلات غير محفوظة على موازنة هذه السنة — تبقى محفوظة لها وحدها حتى تحفظها.</p>
+          )}
           {formError && <ErrorBox message={formError} />}
         </Card>
         {fy && (

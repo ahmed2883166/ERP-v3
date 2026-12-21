@@ -108,7 +108,8 @@ function readScheduler(source: Loose | null): BackupSchedulerStatus | null {
     raw.active_schedules ??
       (flat ? source.scheduler_active_schedules : undefined),
   );
-  const command = str(raw.command, "python manage.py run_scheduled_backups");
+  // حزمة العميل بلا Python/manage.py (حزمة ٥٣): الافتراضي أمر exe.
+  const command = str(raw.command, "erp-backend.exe run_scheduled_backups");
   const hint = str(
     raw.setup_hint ??
       (flat ? source.scheduler_setup_hint : undefined),
@@ -125,6 +126,14 @@ function readScheduler(source: Loose | null): BackupSchedulerStatus | null {
     configured,
     active_schedules: active,
     setup_ok: setupOk,
+    secondary_failed: bool(raw.secondary_failed),
+    last_restore_trial_at:
+      (raw.last_restore_trial_at as string | null | undefined) ?? null,
+    last_restore_trial_ok:
+      typeof raw.last_restore_trial_ok === "boolean"
+        ? raw.last_restore_trial_ok
+        : null,
+    last_restore_trial_file: str(raw.last_restore_trial_file),
     overdue,
     failed_schedules: failed,
     last_run_at: lastRun,

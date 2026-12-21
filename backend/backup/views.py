@@ -174,8 +174,19 @@ class BackupStatusView(_BackupBase):
                     else []
                 ),
                 # مؤشر التقدم: شاشة النسخ تقرأه فتعرف أن العملية ما زالت
-                # شغالة بدل ما تقف ساكتة ثم تبدأ نسخة ثانية.
-                "progress": services.read_backup_progress(),
+                # شغالة بدل ما تقف ساكتة ثم تبدأ نسخة ثانية. اسم ملف
+                # النسخة وتفاصيلها بيانات إدارة (حزمة ٥٢): لمدير النسخ
+                # على مستوى الشركة وحده، وحامل backup:view الفرعي يرى
+                # أن عملية جارية فقط.
+                "progress": (
+                    services.read_backup_progress()
+                    if company_wide
+                    else {
+                        key: value
+                        for key, value in services.read_backup_progress().items()
+                        if key not in {"filename", "detail"}
+                    }
+                ),
                 "secondary": _secondary_payload(request) if company_wide else None,
                 "scheduler": services.scheduler_status(_admin_company(request)) if company_wide else None,
                 # ماذا ستحتوي النسخة القادمة وما سيبقى خارجها (مرفقات،

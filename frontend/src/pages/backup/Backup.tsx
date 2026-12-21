@@ -660,11 +660,16 @@ export default function BackupPage() {
             <details className="advanced-details">
               <summary>تفاصيل متقدمة</summary>
               <p className="muted small">
-                التفعيل على الخادم: الأمر{" "}
-                <code dir="ltr">python manage.py run_scheduled_backups</code> كل
-                ساعة من <span dir="ltr">cron</span> في لينكس أو{" "}
-                <span dir="ltr">Task Scheduler</span> في ويندوز. لا يوجد خادم
-                خلفية دائم داخل البرنامج.
+                التفعيل على جهاز الخادم بسكربت{" "}
+                <code dir="ltr">install-backup-scheduler.ps1</code> المرفق مع
+                الحزمة (يسجّل مهمة كل ساعة في{" "}
+                <span dir="ltr">Task Scheduler</span> على{" "}
+                <code dir="ltr">erp-backend.exe run_scheduled_backups</code>
+                ) — حزمة العميل بلا Python ولا manage.py. في شجرة تطوير:
+                الأمر نفسه بصيغة{" "}
+                <code dir="ltr">python manage.py run_scheduled_backups</code>{" "}
+                كل ساعة من <span dir="ltr">cron</span>. لا يوجد خادم خلفية
+                دائم داخل البرنامج.
               </p>
             </details>
             {schedulerHealth ? (
@@ -681,13 +686,24 @@ export default function BackupPage() {
                     ? "لا يوجد جدول مفعّل بعد — أنشئ جدولًا، ثم فعّل مجدول النسخ على الخادم (تفاصيل متقدمة)."
                     : schedulerHealth.failed_schedules > 0
                       ? `تنبيه للمدير: فشلت النسخة المجدولة — ${schedulerHealth.last_error || "خطأ غير معروف"} (تُعاد المحاولة تلقائيًا).`
-                      : "تنبيه للمدير: الجدول متأخر ولم يُنفَّذ — مجدول النسخ على الخادم لا يعمل غالبًا."}{" "}
+                      : schedulerHealth.secondary_failed
+                        ? "تنبيه للمدير: النسخة الأساسية نجحت لكن النسخ إلى الوجهة الثانية فشل — راجع مجلد الوجهة الثانية (تُعاد محاولتها تلقائيًا)."
+                        : "تنبيه للمدير: الجدول متأخر ولم يُنفَّذ — مجدول النسخ على الخادم لا يعمل غالبًا."}{" "}
                   آخر تشغيل: {schedulerHealth.last_run_at ? fmtDateTimeDMY(schedulerHealth.last_run_at) : "لم يُنفَّذ أبدًا"}،
                   آخر نجاح: {schedulerHealth.last_success_at ? fmtDateTimeDMY(schedulerHealth.last_success_at) : "—"}،
                   التالي: {schedulerHealth.next_due_at ? fmtDateTimeDMY(schedulerHealth.next_due_at) : "—"}.{" "}
                   {schedulerHealth.setup_hint}
                 </div>
               )
+            ) : null}
+            {schedulerHealth ? (
+              <p className="muted small">
+                {schedulerHealth.last_restore_trial_at
+                  ? `آخر تجربة استعادة دورية: ${fmtDateTimeDMY(schedulerHealth.last_restore_trial_at)} — ${
+                      schedulerHealth.last_restore_trial_ok ? "ناجحة" : "فاشلة"
+                    }${schedulerHealth.last_restore_trial_file ? ` (${schedulerHealth.last_restore_trial_file})` : ""}.`
+                  : "لم تُجرَ تجربة استعادة دورية بعد — تُسجَّل تلقائيًا كل أسبوع بعد تفعيل مجدول النسخ على الخادم."}
+              </p>
             ) : null}
             <ErrorBox message={schedError} />
             {isSystemAdmin ? (

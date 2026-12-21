@@ -5,6 +5,7 @@ import {
   apiGet,
   apiPost,
   apiPut,
+  apiUploadForm,
   companyIdOf,
   fmtMoney,
   type Category,
@@ -19,6 +20,7 @@ import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
 import { ProductCategoryAccounts } from "../components/CategoryAccountLinks";
+import { ProductCardLink, ProductThumb } from "../components/ProductCard";
 
 export default function ProductsPage() {
   const { user } = useAuth();
@@ -48,6 +50,9 @@ export default function ProductsPage() {
   // منتج خدمة: بلا مخزون ولا تكلفة بضاعة — يُفوتر كإيراد فقط.
   const [isService, setIsService] = useState(false);
   const [barcode, setBarcode] = useState("");
+  // صورة الصنف: ملف يُرفع بعد حفظ الصنف نفسه (يحتاج معرّفه).
+  const [imageFile, setImageFile] = useState<File | null>(null);
+  const [editingHasImage, setEditingHasImage] = useState(false);
   const [category, setCategory] = useState("");
   // فئة صنف جديدة من نفس الشاشة: POST /retail/categories/ كان بلا مدخل.
   const [newCategory, setNewCategory] = useState("");
@@ -111,6 +116,8 @@ export default function ProductsPage() {
     setPurchasePrice("");
     setTaxRate("0");
     setTrackingMode("NONE");
+    setImageFile(null);
+    setEditingHasImage(false);
     setEditingId(null);
   };
 
@@ -142,6 +149,8 @@ export default function ProductsPage() {
     setTaxRate(p.tax_rate != null ? String(p.tax_rate) : "0");
     setTaxCode(p.tax_code != null ? String(p.tax_code) : "");
     setTrackingMode(p.tracking_mode ?? "NONE");
+    setImageFile(null);
+    setEditingHasImage(Boolean(p.has_image));
     setFormError(null);
     // النموذج لا يظهر إلا في مسار /new: بلا هذا الانتقال كان الزر لا يفعل
     // شيئًا ظاهرًا، ثم يفتح «+ منتج جديد» النموذج ببيانات القديم فيعدّله.
@@ -212,6 +221,11 @@ export default function ProductsPage() {
         saved = await apiPut<Product>(`/retail/products/${editingId}/?company=${companyId}`, payload);
       } else {
         saved = await apiPost<Product>("/retail/products/", payload);
+      }
+      if (imageFile) {
+        const form = new FormData();
+        form.append("file", imageFile);
+        await apiUploadForm(`/retail/products/${saved.id}/image/?company=${companyId}`, form);
       }
       // الوحدات البديلة تُحفظ على الصنف نفسه بعد إنشائه/تحديثه.
       for (const row of altUnits) {
@@ -558,6 +572,33 @@ export default function ProductsPage() {
               + وحدة بديلة
             </Button>
           </div>
+          <label className="field">
+            <span>صورة الصنف (PNG أو JPG أو WEBP — حتى 2 ميجابايت)</span>
+            <span style={{ display: "flex", gap: "0.6rem", alignItems: "center" }}>
+              {editingId && (
+                <ProductThumb productId={editingId} name={name} hasImage={editingHasImage} />
+              )}
+              <input
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                onChange={(e) => setImageFile(e.target.files?.[0] ?? null)}
+              />
+              {editingId && editingHasImage && (
+                <Button
+                  variant="outline-danger"
+                  type="button"
+                  onClick={() => {
+                    void apiDelete(`/retail/products/${editingId}/image/?company=${companyId}`)
+                      .then(() => setEditingHasImage(false))
+                      .catch(() => setFormError("تعذّر حذف صورة الصنف"));
+                  }}
+                >
+                  حذف الصورة
+                </Button>
+              )}
+            </span>
+            <small className="muted">تظهر في سطر فاتورة البيع وكارت الصنف.</small>
+          </label>
           <div className="form-actions">
             <Button variant="primary" type="submit" disabled={saving}>
               {saving ? "جارٍ الحفظ…" : editingId ? "حفظ التعديل" : "حفظ المنتج"}
@@ -615,7 +656,10 @@ export default function ProductsPage() {
                 {(products.data ?? []).map((p) => (
                   <tr key={p.id}>
                     <td>
-                      {p.name}
+                      <span style={{ display: "inline-flex", gap: "0.5rem", alignItems: "center" }}>
+                        <ProductThumb productId={p.id} name={p.name} hasImage={p.has_image} />
+                        <ProductCardLink productId={p.id} name={p.name} />
+                      </span>
                       {p.is_service ? <span className="badge">خدمة</span> : null}
                     </td>
                     <td>{p.sku || "—"}</td>

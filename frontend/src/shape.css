@@ -1,0 +1,301 @@
+/* ============================================================
+   shape.css — شكل الدفعة الرابعة (فاتورة البيع pilot + الموديولات
+   + كارت الصنف). التخطيط واحد في كل الثيمات؛ الألوان وحدها تتغير
+   عبر المتغيرات:
+   - light: variant1 minimal white (الأساس)
+   - dark / emerald-dark: variant2 dark glassy emerald
+   - emerald: variant3 emerald gradient/cards لشاشات المستندات
+   - ocean: نفس الشكل بألوان المحيطي
+   يُحمَّل أخيرًا بعد tables.css.
+   ============================================================ */
+
+:root {
+  --doc-hero-bg: var(--surface);
+  --doc-hero-text: var(--text);
+  --doc-hero-muted: var(--muted);
+  --doc-hero-border: var(--border);
+  --doc-card-bg: var(--surface);
+  --doc-card-shadow: var(--shadow);
+  --doc-chip-bg: var(--accent-soft);
+  --doc-chip-text: var(--accent-strong);
+  --doc-total-bg: var(--accent-soft);
+  --doc-total-text: var(--accent-strong);
+  --doc-glass-blur: none;
+}
+:root[data-theme="emerald"] {
+  --doc-hero-bg: linear-gradient(120deg, #064e3b 0%, #059669 58%, #10b981 100%);
+  --doc-hero-text: #ffffff;
+  --doc-hero-muted: rgba(255, 255, 255, 0.82);
+  --doc-hero-border: transparent;
+  --doc-total-bg: linear-gradient(120deg, #065f46, #059669);
+  --doc-total-text: #ffffff;
+}
+:root[data-theme="ocean"] {
+  --doc-hero-bg: linear-gradient(120deg, #0c2d48 0%, #0284c7 60%, #38bdf8 100%);
+  --doc-hero-text: #ffffff;
+  --doc-hero-muted: rgba(255, 255, 255, 0.82);
+  --doc-hero-border: transparent;
+  --doc-total-bg: linear-gradient(120deg, #075985, #0284c7);
+  --doc-total-text: #ffffff;
+}
+:root[data-theme="dark"],
+:root[data-theme="emerald-dark"] {
+  --doc-hero-bg: linear-gradient(135deg, rgba(var(--accent-rgb), 0.22), rgba(var(--accent-rgb), 0.05) 55%, transparent),
+    var(--surface);
+  --doc-card-bg: linear-gradient(160deg, rgba(255, 255, 255, 0.045), rgba(255, 255, 255, 0.012)), var(--surface);
+  --doc-card-shadow: 0 18px 44px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --doc-total-bg: linear-gradient(120deg, rgba(var(--accent-rgb), 0.85), rgba(var(--accent-rgb), 0.55));
+  --doc-total-text: #ffffff;
+  --doc-glass-blur: blur(10px);
+}
+
+/* ---------- هيدر المستند: رقم واضح من البداية ---------- */
+.doc-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+  padding: 1rem 1.25rem;
+  margin: 0 0 1rem;
+  border: 1px solid var(--doc-hero-border);
+  border-radius: var(--radius);
+  background: var(--doc-hero-bg);
+  color: var(--doc-hero-text);
+  box-shadow: var(--doc-card-shadow);
+  backdrop-filter: var(--doc-glass-blur);
+}
+.doc-hero .invoice-create-caption { color: var(--doc-hero-muted); }
+.doc-hero .invoice-create-number {
+  color: var(--doc-hero-text);
+  font-size: 1.55rem;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.doc-hero .invoice-create-status {
+  background: var(--doc-chip-bg);
+  color: var(--doc-chip-text);
+}
+:root[data-theme="emerald"] .doc-hero .invoice-create-status,
+:root[data-theme="ocean"] .doc-hero .invoice-create-status {
+  background: rgba(255, 255, 255, 0.2);
+  color: #ffffff;
+}
+.doc-hero-note { color: var(--doc-hero-muted); font-size: 0.8rem; }
+.doc-hero-actions { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
+
+/* ---------- تخطيط فاتورة البيع: بنود + ملخص جانبي ---------- */
+.invoice-doc-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  gap: 1rem;
+  align-items: start;
+}
+.invoice-doc-main { min-width: 0; display: flex; flex-direction: column; gap: 1rem; }
+.invoice-doc-side {
+  position: sticky;
+  top: 1rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--doc-card-bg);
+  box-shadow: var(--doc-card-shadow);
+  backdrop-filter: var(--doc-glass-blur);
+  padding: 0.9rem 1rem 1rem;
+}
+.invoice-doc-side h3 { margin: 0 0 0.4rem; font-size: 1rem; }
+.invoice-doc-side .invoice-summary { padding: 0; }
+.invoice-doc-side .invoice-summary-final {
+  background: var(--doc-total-bg);
+  color: var(--doc-total-text);
+}
+.invoice-doc-side .form-actions { display: flex; gap: 0.5rem; margin-top: 0.85rem; }
+.invoice-doc-side .form-actions .btn { flex: 1 1 auto; white-space: nowrap; }
+@media (max-width: 1100px) {
+  .invoice-doc-layout { grid-template-columns: minmax(0, 1fr); }
+  .invoice-doc-side { position: static; }
+}
+
+/* شريط العميل: اسم + شرائح (خصم/شرط سداد/حد ائتمان/مستحق) */
+.invoice-customer-strip {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--doc-card-bg);
+  box-shadow: var(--doc-card-shadow);
+}
+.invoice-customer-strip strong { font-size: 1.05rem; }
+.doc-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.28rem 0.7rem;
+  border-radius: 999px;
+  background: var(--doc-chip-bg);
+  color: var(--doc-chip-text);
+  font-size: 0.82rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* ---------- سطور الفاتورة ---------- */
+.invoice-lines-table .erp-table-total-value {
+  font-size: 1.22rem;
+  font-weight: 800;
+  color: var(--accent-strong);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.invoice-lines-table td, .invoice-lines-table th { white-space: nowrap; }
+.invoice-lines-table .invoice-product-cell { white-space: normal; min-width: 230px; }
+.invoice-stock-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.22rem 0.65rem;
+  border-radius: 999px;
+  background: var(--success-soft);
+  color: var(--success);
+  font-size: 0.82rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.invoice-stock-pill.is-low { background: var(--warning-soft); color: var(--warning); }
+.invoice-stock-pill.is-out { background: var(--danger-soft); color: var(--danger); }
+.invoice-tax-cell { font-variant-numeric: tabular-nums; color: var(--muted); font-weight: 700; }
+.invoice-total-qty-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.7rem 1rem;
+  margin-top: 0.6rem;
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-weight: 800;
+  font-size: 1.05rem;
+}
+.invoice-total-qty-bar strong {
+  font-size: 1.35rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.invoice-notes-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.85rem 1rem;
+  margin-top: 0.85rem;
+}
+@media (max-width: 700px) { .invoice-notes-grid { grid-template-columns: minmax(0, 1fr); } }
+
+/* صورة الصنف المصغرة + رابط كارت الصنف */
+.product-thumb {
+  flex: 0 0 auto;
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  object-fit: cover;
+  border: 1px solid var(--border);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 800;
+  font-size: 0.95rem;
+  overflow: hidden;
+}
+.product-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.product-thumb--lg { width: 84px; height: 84px; border-radius: 16px; font-size: 1.8rem; }
+.product-card-link {
+  color: var(--accent-strong);
+  font-weight: 700;
+  text-decoration: none;
+  cursor: pointer;
+}
+.product-card-link:hover { text-decoration: underline; }
+.invoice-product-meta { color: var(--muted); font-size: 0.78rem; font-variant-numeric: tabular-nums; }
+
+/* ---------- كارت الصنف ---------- */
+.item-card-head {
+  display: flex;
+  gap: 1rem;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 1rem 1.25rem;
+  margin-bottom: 1rem;
+  border: 1px solid var(--doc-hero-border);
+  border-radius: var(--radius);
+  background: var(--doc-hero-bg);
+  color: var(--doc-hero-text);
+  box-shadow: var(--doc-card-shadow);
+}
+.item-card-head h2 { margin: 0; font-size: 1.45rem; }
+.item-card-head .muted { color: var(--doc-hero-muted); }
+.item-card-facts {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  margin-inline-start: auto;
+}
+.item-card-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 0.9rem;
+  margin-bottom: 1rem;
+}
+.item-card-kpi {
+  padding: 0.85rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--doc-card-bg);
+  box-shadow: var(--doc-card-shadow);
+}
+.item-card-kpi span { display: block; color: var(--muted); font-size: 0.8rem; font-weight: 700; }
+.item-card-kpi strong {
+  display: block;
+  margin-top: 0.2rem;
+  font-size: 1.45rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.item-card-kpi.is-total { background: var(--doc-total-bg); color: var(--doc-total-text); border-color: transparent; }
+.item-card-kpi.is-total span { color: inherit; opacity: 0.85; }
+.item-card-filters {
+  display: flex;
+  gap: 0.7rem;
+  flex-wrap: wrap;
+  align-items: end;
+  margin-bottom: 0.85rem;
+}
+.item-card-filters .field { min-width: 150px; }
+.qty-in { color: var(--success); font-weight: 800; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.qty-out { color: var(--danger); font-weight: 800; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.num-cell { font-variant-numeric: tabular-nums; white-space: nowrap; text-align: end; }
+
+/* شبكة حقول فاتورة البيع بعد إضافة PO/البائع/المخزن */
+.invoice-fields-grid:not(.purchase-invoice-fields) {
+  grid-template-areas:
+    "branch customer date"
+    "payment currency due"
+    "po salesman price-list"
+    "warehouse cost-center withholding"
+    "customer-discount-percent customer-discount-fixed customer-discount-note"
+    "customer-meta customer-meta customer-meta"
+    "treasury treasury treasury";
+}
+.invoice-field-po { grid-area: po; }
+.invoice-field-salesman { grid-area: salesman; }
+.invoice-field-warehouse { grid-area: warehouse; }
+.erp-table-col--stock { width: 128px; }
+@media (max-width: 700px) {
+  .invoice-fields-grid:not(.purchase-invoice-fields) { grid-template-areas: none; }
+}

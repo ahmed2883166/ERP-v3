@@ -8553,6 +8553,16 @@ def ship_stock_transfer(transfer: StockTransfer, *, created_by=None, shipped_dat
                 # في تحويل عابر لرأس السنة. الاستلام يكتفي بتحويل الحالة.
                 row.branch = transfer.to_branch
                 row.save(update_fields=["status", "branch"])
+            # NCAR-2: سجل السيارة يتبع سيريالها لفرع الوجهة عند الشحن
+            # (نفس لحظة انتقال السيريال)، فلا يبقى في فرع المصدر.
+            from .tracking import sync_vehicle_branch
+
+            sync_vehicle_branch(
+                company=transfer.company,
+                product=line.product,
+                serial_numbers=serials,
+                to_branch=transfer.to_branch,
+            )
         line.unit_cost = (total / line.quantity).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
         line.shipped_quantity = line.quantity
         line.received_quantity = Decimal("0")
@@ -8782,6 +8792,16 @@ def receive_stock_transfer(
                 row.branch = transfer.to_branch
                 row.status = ProductSerial.Status.AVAILABLE
                 row.save(update_fields=["branch", "status"])
+            # NCAR-2: تأكيد الاستلام يعيد تأكيد فرع السيارة (شحنات
+            # قديمة شُحنت قبل المزامنة تتصحح عند استلامها).
+            from .tracking import sync_vehicle_branch
+
+            sync_vehicle_branch(
+                company=transfer.company,
+                product=line.product,
+                serial_numbers=chosen,
+                to_branch=transfer.to_branch,
+            )
             received_serials = chosen
             line.received_serial_numbers = already + chosen
         line.received_quantity += qty

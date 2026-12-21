@@ -10,6 +10,8 @@ import './look.css'
 import './invoice-layout.css'
 // معيار الجداول الموحّد (docs/ui-table-standard-ar.md) — يُحمَّل أخيرًا فيغلب
 import './tables.css'
+// شكل الدفعة الرابعة (فاتورة/موديولات/كارت صنف) — متغيرات ثيم فقط
+import './shape.css'
 import App from './App.tsx'
 import { AuthProvider } from './auth.tsx'
 import { PermissionsProvider } from './permissions.tsx'

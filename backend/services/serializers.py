@@ -563,6 +563,50 @@ class ServiceBillingCycleSerializer(CompanyScopedRelatedFieldsMixin, serializers
         source="sales_invoice.total", max_digits=14, decimal_places=2, read_only=True
     )
     status_display = serializers.CharField(source="get_status_display", read_only=True)
+    # خدمي 12: إعلان الجزئية والمتبقي — دورة جزئية لا تُقرأ شهرًا
+    # كاملًا، والمتبقي هو سقف ما يجوز فوترته بعدها من نفس الشهر.
+    is_partial = serializers.SerializerMethodField()
+    month_amount = serializers.SerializerMethodField()
+    remaining_amount = serializers.SerializerMethodField()
+
+    def _month_bounds_amount(self, obj):
+        import calendar
+        import datetime
+
+        contract = obj.contract
+        month_start = obj.period_start.replace(day=1)
+        month_end = datetime.date(
+            month_start.year, month_start.month, calendar.monthrange(month_start.year, month_start.month)[1]
+        )
+        full_start = max(month_start, contract.start_date or month_start)
+        full_end = min(month_end, contract.end_date or month_end)
+        if full_end < full_start:
+            return full_start, full_end, Decimal("0")
+        days_in_month = (month_end - month_start).days + 1
+        covered = (full_end - full_start).days + 1
+        amount = (contract.price * Decimal(covered) / Decimal(days_in_month)).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
+        return full_start, full_end, amount
+
+    def get_is_partial(self, obj):
+        full_start, full_end, _ = self._month_bounds_amount(obj)
+        return obj.period_start > full_start or obj.period_end < full_end
+
+    def get_month_amount(self, obj):
+        return str(self._month_bounds_amount(obj)[2])
+
+    def get_remaining_amount(self, obj):
+        from django.db.models import Sum
+
+        _, _, month_amount = self._month_bounds_amount(obj)
+        billed = ServiceBillingCycle.objects.filter(
+            contract_id=obj.contract_id,
+            period_start__year=obj.period_start.year,
+            period_start__month=obj.period_start.month,
+        ).exclude(status=ServiceBillingCycle.Status.CANCELLED).aggregate(total=Sum("amount"))["total"] or Decimal("0")
+        remaining = month_amount - billed
+        return str(remaining if remaining > 0 else Decimal("0.00"))
 
     class Meta:
         model = ServiceBillingCycle
@@ -578,6 +622,9 @@ class ServiceBillingCycleSerializer(CompanyScopedRelatedFieldsMixin, serializers
             "period_end",
             "invoice_date",
             "amount",
+            "is_partial",
+            "month_amount",
+            "remaining_amount",
             "status",
             "status_display",
             "sales_invoice",

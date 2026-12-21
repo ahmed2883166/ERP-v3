@@ -118,7 +118,7 @@ describe("شركة: إعداد منع الاعتماد الذاتي", () => {
     // الاتجاهين (fix3-5: الصادر والوارد)، فالتست القديم كان يبحث عن
     // «الصادرة» وحدها فيفشل على الاسم الصحيح.
     const toggle = (await screen.findByLabelText(
-      /ترحيل الشيكات المؤجلة/,
+      /ترحيل الشيكات المؤجلة عند الإصدار\/الاستلام/,
     )) as HTMLInputElement;
     expect(toggle.checked).toBe(false);
     fireEvent.click(toggle);

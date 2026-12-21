@@ -930,7 +930,9 @@ def due_prepayment_amortization(company, up_to):
             elif a.status == Amortization.Status.REVERSED and a.journal_entry_id is not None:
                 reversed_on = reversed_entry_dates.get(a.journal_entry_id)
                 month_end = _month_end(a.year, a.month)
-                if reversed_on is not None and reversed_on >= month_end:
+                # عكس آخر يوم في الشهر نفسه وقع داخل الشهر (المفتوح وقتها)
+                # لا بعده — عدّه «بعد الشهر» كان يُظهر استردادًا وهميًا.
+                if reversed_on is not None and reversed_on > month_end:
                     # عُكس بعد نهاية شهره: التصحيح وقع في فترة لاحقة، فلا
                     # يُطالب إقفال سنةٍ لاحقة بترحيل قسط شهر مقفل بلا مخرج.
                     # لكنه يبقى **مبلغًا مستحق الاستهلاك** يُرحَّل في أول فترة

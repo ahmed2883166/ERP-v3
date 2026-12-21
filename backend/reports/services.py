@@ -1388,6 +1388,46 @@ def _partners_with_future_opening_adjustment(company, partner_type, as_of_date):
     return {int(i) for i in ids if str(i).isdigit()}
 
 
+def _branchless_opening_disclosure(company, partner_type, as_of_date):
+    """إفصاح الافتتاحي بلا فرع المستبعد من تقرير فرع (دفعة ٤).
+
+    الرصيد الافتتاحي على مستوى الشركة لا فرع له، فيخرج من أعمار فرع
+    واحد — كان يختفي صامتًا فيظن القارئ أن إجمالي الفرع هو كل الذمة.
+    لا يدخل الإجماليات (ذلك تضخيم لفرع بذمة شركة)، لكن يُعلَن بعدده
+    وصافيه التاريخي في تاريخ التقرير حتى يُقرأ الفرق مع «كل الفروع».
+    """
+    model = Customer if partner_type == "customer" else Supplier
+    ids = set(model.objects.filter(company=company).exclude(opening_balance=0).values_list("pk", flat=True))
+    ids |= _partners_with_future_opening_adjustment(company, partner_type, as_of_date)
+    if not ids:
+        return None
+    effective, future_delta = _opening_data_prefetch(company, partner_type, ids, as_of_date)
+    total = Decimal("0")
+    count = 0
+    for partner in model.objects.filter(company=company, pk__in=ids):
+        # افتتاحي لم يسرِ بعد في تاريخ التقرير ليس مستبعدًا من الفرع،
+        # هو غير موجود أصلًا في ذلك التاريخ (نفس قاعدة الأعمار).
+        if effective.get(partner.pk) is not None and effective[partner.pk] > as_of_date:
+            continue
+        # نفس إشارة historical_opening في ar_aging/ap_aging بالحرف.
+        delta = future_delta.get(partner.pk, Decimal("0"))
+        historical = (partner.opening_balance or Decimal("0")) + (-delta if partner_type == "customer" else delta)
+        if historical:
+            total += historical
+            count += 1
+    if not count:
+        return None
+    label = "عملاء" if partner_type == "customer" else "مورّدين"
+    return {
+        "count": count,
+        "total": _money(total),
+        "note_ar": (
+            f"أرصدة افتتاحية بلا فرع لعدد {count} من ال{label} بصافي {_money(total)} "
+            "غير داخلة في أعمار هذا الفرع لأنها على مستوى الشركة — تظهر في تقرير «كل الفروع»."
+        ),
+    }
+
+
 def _entry_credit_on(entry, code):
     """دائن حساب معيّن داخل قيد محمّل السطور، أو None إن لم يظهر فيه."""
     total = Decimal("0")
@@ -2101,6 +2141,10 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
         "net_total": _money(total - advances_total),
         "overdue": _money(overdue_total),
         "customers": customers,
+        # افتتاحي بلا فرع خارج تقرير الفرع: يُفصَح عنه لا يختفي (دفعة ٤).
+        "branchless_opening_excluded": (
+            _branchless_opening_disclosure(company, "customer", as_of_date) if branch is not None else None
+        ),
     }
 
 
@@ -2899,6 +2943,9 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
         "net_total": _money(total - advances_total),
         "overdue": _money(overdue_total),
         "suppliers": suppliers,
+        "branchless_opening_excluded": (
+            _branchless_opening_disclosure(company, "supplier", as_of_date) if branch is not None else None
+        ),
     }
 
 
@@ -4457,11 +4504,61 @@ def stock_report(company, branch_id=None, *, with_cost=True, as_of=None) -> dict
                 "وإلا تضاعف الرصيد. حدّد المخزن لهذه الأرصدة لتظهر في الإجمالي."
             ),
         }
+    # حد الطلب (دفعة ٤): الحكم على إجمالي الفرع، لكن الصف كان يتكرر
+    # بعدد المخازن وبلا كمية مقترحة أو وارد — فيُطلب الصنف مرتين أو
+    # يُطلب وهو في الطريق. قائمة مستقلة: صف واحد لكل صنف/فرع منخفض،
+    # والمقترح ما يرفع الرصيد لحد الطلب، والصافي بعد الوارد من أوامر
+    # شراء معتمدة/جزئية الاستلام (المسودة والملغاة لا وارد لهما).
+    incoming = defaultdict(Decimal)
+    if historical is None:
+        from purchasing.models import PurchaseOrderLine
+
+        po_lines = PurchaseOrderLine.objects.filter(
+            order__company=company,
+            order__status__in=("APPROVED", "PARTIAL"),
+        ).values("order__branch_id", "product_id", "quantity", "received_quantity")
+        if branch_id:
+            po_lines = po_lines.filter(order__branch_id=branch_id)
+        for line in po_lines:
+            remaining = (line["quantity"] or Decimal("0")) - (line["received_quantity"] or Decimal("0"))
+            if remaining > 0:
+                incoming[(line["order__branch_id"], line["product_id"])] += remaining
+    reorder_rows = []
+    seen_reorder = set()
+    for stock in stocks:
+        key = (stock.branch_id, stock.product_id)
+        if stock.pk in unassigned or key in seen_reorder:
+            continue
+        seen_reorder.add(key)
+        level = stock.product.reorder_level or Decimal("0")
+        branch_quantity = branch_quantities[key]
+        if level <= 0 or branch_quantity > level:
+            continue
+        on_order = incoming.get(key, Decimal("0")) if historical is None else None
+        suggested = max(level - branch_quantity, Decimal("0"))
+        reorder_rows.append(
+            {
+                "product_id": stock.product_id,
+                "product_name": stock.product.name,
+                "sku": stock.product.sku,
+                "branch_id": stock.branch_id,
+                "branch_name": stock.branch.name,
+                "branch_quantity": str(branch_quantity),
+                "reorder_level": str(level),
+                "suggested_quantity": str(suggested),
+                "incoming_quantity": str(on_order) if on_order is not None else None,
+                "net_suggested_quantity": (
+                    str(max(suggested - on_order, Decimal("0"))) if on_order is not None else None
+                ),
+            }
+        )
+    reorder_rows.sort(key=lambda r: (r["branch_name"], r["product_name"]))
     return {
         "company": company.id,
         "branch_id": branch_id,
         "as_of": str(as_of) if as_of is not None else None,
         "rows": rows,
+        "reorder_rows": reorder_rows,
         "total_value": _money(total_value) if with_cost else None,
         "excluded_unassigned": notice,
         "slow_moving_count": sum(1 for row in rows if row.get("slow_moving")),
@@ -6946,7 +7043,7 @@ def _restaurant_tax_totals(company, date_from, date_to, branch=None) -> dict:
     4000 والضريبة على 2100 في قيد واحد)، و``returns_tax`` الجزء الضريبي
     من قيود المرتجعات والإلغاءات.
     """
-    from accounting.services import EFFECTIVE_STATUSES, get_or_create_account
+    from accounting.services import EFFECTIVE_STATUSES
     from treasury.models import TreasuryTransaction
 
     empty = {
@@ -6957,8 +7054,16 @@ def _restaurant_tax_totals(company, date_from, date_to, branch=None) -> dict:
         "tax": ZERO,
         "returns_tax": ZERO,
     }
-    account = get_or_create_account(company, "2100")
-    revenue = get_or_create_account(company, "4000")
+    # قراءة تقرير لا تكتب: الحساب الغائب يعني لا قيود عليه أصلًا،
+    # فلا يُنشأ 2100/4000 في شجرة الشركة لمجرد فتح تقرير الضريبة
+    # (مطاعم 11). الإنشاء مكانه الترحيل لا القراءة.
+    account_ids = dict(
+        ChartOfAccount.objects.filter(company=company, code__in=("2100", "4000")).values_list("code", "pk")
+    )
+    account_pk = account_ids.get("2100")
+    revenue_pk = account_ids.get("4000")
+    if account_pk is None and revenue_pk is None:
+        return empty
     transactions = TreasuryTransaction.objects.filter(company=company).filter(
         Q(restaurant_order__isnull=False)
         | Q(restaurant_order_return__isnull=False)
@@ -6987,7 +7092,7 @@ def _restaurant_tax_totals(company, date_from, date_to, branch=None) -> dict:
             # تاريخ القيد هو تاريخ الحركة: ضريبة الشهر تدخل شهرها وحده.
             entry__entry_date__gte=date_from,
             entry__entry_date__lte=date_to,
-            account_id__in=[account.pk, revenue.pk],
+            account_id__in=[pk for pk in (account_pk, revenue_pk) if pk is not None],
         )
         .values("entry_id", "account_id")
         .annotate(credit=Sum("credit"), debit=Sum("debit"))
@@ -6999,7 +7104,7 @@ def _restaurant_tax_totals(company, date_from, date_to, branch=None) -> dict:
     for row in totals:
         in_period.add(row["entry_id"])
         net = (row["credit"] or ZERO) - (row["debit"] or ZERO)
-        if row["account_id"] == account.pk:
+        if row["account_id"] == account_pk:
             tax += net
             if row["entry_id"] in reversing_entries:
                 returns_tax += net

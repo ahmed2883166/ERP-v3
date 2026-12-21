@@ -23,6 +23,7 @@ import tempfile
 import time
 import zipfile
 from contextlib import contextmanager
+from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from pathlib import Path
 
@@ -530,6 +531,82 @@ def _detach_superseded_audit(company):
         return cursor.rowcount
 
 
+def _counter_field_names(model):
+    return [
+        field.name
+        for field in model._meta.concrete_fields
+        if field.name.endswith("_counter") and field.get_internal_type() in {"PositiveIntegerField", "IntegerField"}
+    ]
+
+
+def _capture_counters(company):
+    """عدّادات ترقيم الشركة القائمة قبل الاستبدال (بند ٥٧).
+
+    ثلاثة مصادر: حقول ``*_counter`` على الشركة (الترقيم القديم)، وصفوف
+    ``core.Sequence`` (الترقيم الحديث)، و``procurement.DocumentCounter``.
+    الاستبدال بنسخة أقدم كان يرجّعها كلها لقيم النسخة: فاتورة صدرت برقم
+    ١٣٠ بعد النسخة (عند ١٠٠) تأخذ التالية ١٠١ من جديد فيتكرر الرقم على
+    مستندين مختلفين خارج البرنامج (مطبوع/مرسل للعميل).
+    """
+    captured = {"company_fields": {}, "sequences": {}, "document_counters": {}}
+    for name in _counter_field_names(type(company)):
+        captured["company_fields"][name] = int(getattr(company, name) or 0)
+    try:
+        Sequence = apps.get_model("core.Sequence")
+    except LookupError:
+        Sequence = None
+    if Sequence is not None:
+        captured["sequences"] = {row.doc_type: int(row.value or 0) for row in Sequence.objects.filter(company=company)}
+    try:
+        DocumentCounter = apps.get_model("procurement.DocumentCounter")
+    except LookupError:
+        DocumentCounter = None
+    if DocumentCounter is not None:
+        captured["document_counters"] = {
+            row.kind: int(row.value or 0) for row in DocumentCounter.objects.filter(company=company)
+        }
+    return captured
+
+
+def _raise_counters_to_captured(company, captured):
+    """الأعلى بين عدّاد النسخة والعدّاد القائم قبل الاستبدال (بند ٥٧).
+
+    يُنادى بعد `_verify` (إنشاء صف عدّاد غائب من النسخة يغيّر عدد صفوف
+    جدوله عن الـmanifest، وهو تغيير مقصود لا فقدان). يعيد قائمة ما رُفع
+    فعلًا ليظهر تحذيرًا في التقرير: فجوة أرقام ظاهرة أرحم من رقم مكرر.
+    """
+    raised = []
+    changed_fields = []
+    for name, kept in (captured.get("company_fields") or {}).items():
+        restored = int(getattr(company, name) or 0)
+        if kept > restored:
+            setattr(company, name, kept)
+            changed_fields.append(name)
+            raised.append({"counter": name, "restored": restored, "kept": kept})
+    if changed_fields:
+        company.save(update_fields=changed_fields)
+    for label, key_field, captured_rows in (
+        ("core.Sequence", "doc_type", captured.get("sequences") or {}),
+        ("procurement.DocumentCounter", "kind", captured.get("document_counters") or {}),
+    ):
+        if not captured_rows:
+            continue
+        try:
+            model = apps.get_model(label)
+        except LookupError:
+            continue
+        for key, kept in sorted(captured_rows.items()):
+            row, _created = model.objects.get_or_create(company=company, **{key_field: key}, defaults={"value": kept})
+            restored = int(row.value or 0)
+            if kept > restored:
+                row.value = kept
+                row.save(update_fields=["value"])
+                raised.append({"counter": f"{label}:{key}", "restored": restored, "kept": kept})
+            elif _created and kept:
+                raised.append({"counter": f"{label}:{key}", "restored": 0, "kept": kept})
+    return raised
+
+
 def _delete_company_data(company):
     """حذف بيانات شركة قائمة (للاستبدال) بترتيب عكسي — بلا لمس غيرها."""
     _detach_superseded_audit(company)
@@ -758,6 +835,7 @@ def _restore(
 
     written_files = []
     safety = None
+    captured_counters = None
     try:
         with transaction.atomic():
             if target_company is None:
@@ -767,6 +845,9 @@ def _restore(
                 if replace:
                     # نسخة أمان قبل المحو: الاستبدال لا رجعة فيه (بند ١١١).
                     safety = _safety_export(company, password=safety_password or "")
+                    # عدّادات الترقيم القائمة قبل المحو (بند ٥٧): تُرفع بعد
+                    # الاسترجاع للأعلى بينها وبين عدّادات النسخة.
+                    captured_counters = _capture_counters(company)
                     _delete_company_data(company)
                     _apply_company_values(company, payload_company, package_currency)
             pk_map = {"__company__": company.pk}
@@ -805,12 +886,29 @@ def _restore(
                 written_files=written_files,
                 plain_report=plain_report,
             )
+            counter_warnings = []
+            if captured_counters is not None:
+                # بعد التحقق عمدًا: رفع العدّاد (وإنشاء صف عدّاد غائب من
+                # النسخة) تغيير مقصود لا فقدان صفوف (بند ٥٧).
+                counters_kept = _raise_counters_to_captured(company, captured_counters)
+                report["counters_kept"] = counters_kept
+                if counters_kept:
+                    counter_warnings = [
+                        "عدّادات ترقيم لم ترجع لقيم النسخة الأقدم — بقيت عند الأعلى "
+                        "بين النسخة وما صدر بعدها حتى لا يتكرر رقم مستند: "
+                        + "، ".join(
+                            f"{item['counter']} (النسخة {item['restored']} ← بقي {item['kept']})"
+                            for item in counters_kept
+                        )
+                    ]
             report["m2m"] = m2m_report
             report["plain_refs"] = plain_report
             report["global_refs"] = {label: len(mapping) for label, mapping in sorted(global_map.items()) if mapping}
-            report["warnings"] = schema_warnings + [
-                "سجل التدقيق لا يدخل نسخة الشركة: الشركة المسترجعة تبدأ بتاريخ تدقيق فارغ (بند 30)."
-            ]
+            report["warnings"] = (
+                schema_warnings
+                + counter_warnings
+                + ["سجل التدقيق لا يدخل نسخة الشركة: الشركة المسترجعة تبدأ بتاريخ تدقيق فارغ (بند 30)."]
+            )
             if safety is not None:
                 report["safety_backup"] = safety
             # المستخدمون المسترجعون بكلمة مرور معطّلة عمدًا؛ المالك يحتاج
@@ -819,6 +917,18 @@ def _restore(
                 {str(row.get("username") or "") for row in (package.rows.get(USER_LABEL) or []) if row.get("username")}
             )
             report["users_disabled"] = disabled
+            # الفاعل قد يكون من مستخدمي الشركة المستبدَلة نفسها: حُذف
+            # مع بياناتها وأُعيد إنشاؤه من النسخة برقم جديد. كتابة سجل
+            # الاستعادة/التدقيق بالفاعل القديم تترك مرجعًا لمستخدم محذوف
+            # ينفجر عند COMMIT (قيد مؤجل) — يُربط بالمستخدم المستعاد.
+            audit_actor = actor
+            if actor is not None and getattr(actor, "pk", None):
+                User = apps.get_model(USER_LABEL)
+                mapped_pk = (pk_map.get(USER_LABEL) or {}).get(actor.pk)
+                if mapped_pk:
+                    audit_actor = User.objects.filter(pk=mapped_pk).first()
+                elif not User.objects.filter(pk=actor.pk).exists():
+                    audit_actor = None
             if fingerprint:
                 from .models import CompanyRestoreRecord
 
@@ -829,10 +939,10 @@ def _restore(
                     source_company_name=str(payload_company.get("name") or "")[:255],
                     company=company,
                     replaced=target_company is not None,
-                    created_by=actor if getattr(actor, "pk", None) else None,
+                    created_by=audit_actor if getattr(audit_actor, "pk", None) else None,
                 )
             log_action(
-                user=actor,
+                user=audit_actor,
                 company=company,
                 action="استرجاع نسخة شركة",
                 resource_type="restore",
@@ -847,9 +957,9 @@ def _restore(
                     "files": report["files"],
                 },
             )
-            if actor is not None and actor.pk:
+            if audit_actor is not None and audit_actor.pk:
                 log_action(
-                    user=actor,
+                    user=audit_actor,
                     company=None if target_company is not None else company,
                     action="استرجاع نسخة شركة",
                     resource_type="restore",
@@ -1331,29 +1441,44 @@ def _verify(package, company, pk_map, *, m2m_report=None, files_report=None, wri
     totals_expected = package.manifest.get("totals") or {}
     totals_actual = trial_balance(company)
     # قيود المسودة تُصدَّر ولا تدخل الميزان؛ مقارنتها تمنع أن يمرّ الاسترجاع
-    # «ناجحًا» وقد ضاعت (بند ١٤٣).
+    # «ناجحًا» وقد ضاعت (بند ١٤٣). العدد وحده لا يكفي (بند ٥٥): عكس مبلغ
+    # داخل قيد مسودة يغيّر المدين/الدائن بلا تغيير العدد، فيُقارن المبلغ
+    # أيضًا متى حمله الـmanifest (النسخ الأقدم بلا المبلغين تُقارن بالعدد).
     for key in ("unposted_entries", "unposted_lines"):
         if key in totals_expected and int(totals_expected.get(key) or 0) != int(totals_actual.get(key) or 0):
             mismatches.append(
                 {
                     "table": "قيود غير مرحّلة",
+                    "field": key,
                     "expected": totals_expected.get(key),
                     "actual": totals_actual.get(key),
                 }
             )
-            break
-    # بند ٤٨: مبالغ غير المرحّل أيضًا لا عددها فقط — عكس ١٠٬٠٠٠ يغيّر
-    # المدين/الدائن بلا كشف إن ثبت العدد.
     for key in ("unposted_debit", "unposted_credit"):
-        if key in totals_expected and str(totals_expected.get(key)) != str(totals_actual.get(key)):
+        if key not in totals_expected:
+            continue
+        try:
+            expected_amount = Decimal(str(totals_expected.get(key) or "0"))
+            actual_amount = Decimal(str(totals_actual.get(key) or "0"))
+        except InvalidOperation:
             mismatches.append(
                 {
-                    "table": "مبالغ قيود غير مرحّلة",
+                    "table": "قيود غير مرحّلة",
+                    "field": key,
                     "expected": totals_expected.get(key),
                     "actual": totals_actual.get(key),
                 }
             )
-            break
+            continue
+        if expected_amount != actual_amount:
+            mismatches.append(
+                {
+                    "table": "قيود غير مرحّلة",
+                    "field": key,
+                    "expected": str(expected_amount),
+                    "actual": str(actual_amount),
+                }
+            )
     # بند ٤٨: الملفات المكتوبة موجودة فعلًا في التخزين، لا في التقرير فقط.
     for storage, name in written_files:
         try:

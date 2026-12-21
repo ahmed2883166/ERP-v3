@@ -249,6 +249,13 @@ class ProductUnitSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
 class ProductSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     category_name = serializers.CharField(source="category.name", read_only=True)
     base_unit_name = serializers.CharField(source="base_unit.name", read_only=True)
+    # الصورة نفسها تُرفع/تُقرأ من نقطة مخصصة تتحقق من بايتاتها
+    # (GET/POST /retail/products/{id}/image/) — هنا علامة وجودها فقط
+    # حتى لا تطلب الواجهة صورة غير موجودة لكل سطر.
+    has_image = serializers.SerializerMethodField()
+
+    def get_has_image(self, obj):
+        return bool(obj.image)
 
     class Meta:
         model = Product
@@ -270,6 +277,7 @@ class ProductSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
             "cost_method",
             "standard_cost",
             "reorder_level",
+            "has_image",
             "is_service",
             "is_active",
             "tracking_mode",
@@ -971,6 +979,7 @@ class SalesInvoiceSerializer(
     adjustments_detail = serializers.SerializerMethodField()
     customer_name = serializers.CharField(source="customer.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
+    salesman_name = serializers.SerializerMethodField()
     approved_by_name = serializers.SerializerMethodField()
     created_by_name = serializers.SerializerMethodField()
     # حالة السداد — محسوبة للعرض فقط (دفعات مباشرة + تخصيص إيصالات
@@ -1025,6 +1034,10 @@ class SalesInvoiceSerializer(
             "wht_amount_fc",
             "journal_entry",
             "notes",
+            "terms",
+            "po_reference",
+            "salesman",
+            "salesman_name",
             "lines",
             "payments",
             "adjustments",
@@ -1102,6 +1115,12 @@ class SalesInvoiceSerializer(
         record = getattr(obj, "einvoice_record", None)
         return record.status if record is not None else None
 
+    def get_salesman_name(self, obj):
+        if obj.salesman_id is None:
+            return None
+        name = (obj.salesman.get_full_name() or "").strip()
+        return name or obj.salesman.username
+
     def get_approved_by_name(self, obj):
         if obj.approved_by_id is None:
             return None
@@ -1172,6 +1191,9 @@ class SalesInvoiceSerializer(
         customer_obj = attrs.get("customer", getattr(self.instance, "customer", None))
         if customer_obj is not None and not customer_obj.is_active:
             raise serializers.ValidationError({"customer": f"العميل {customer_obj.name} موقوف — لا تُصدر له فاتورة."})
+        salesman = attrs.get("salesman", getattr(self.instance, "salesman", None))
+        if salesman is not None and salesman.company_id != company.pk:
+            raise serializers.ValidationError({"salesman": "البائع لا ينتمي إلى هذه الشركة."})
         order = attrs.get("sales_order", getattr(self.instance, "sales_order", None))
         if order is not None:
             if order.company_id != company.pk:

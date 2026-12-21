@@ -291,6 +291,10 @@ class Product(models.Model):
     reorder_level = models.DecimalField("حد إعادة الطلب", max_digits=14, decimal_places=3, default=Decimal("0"))
     # منتج خدمة: يُفوتر كإيراد بلا مخزون ولا تكلفة بضاعة عند ترحيل
     # فاتورة المبيعات (الخامات الفعلية تُصرف من أمر الشغل نفسه).
+    # صورة الصنف (اختيارية): تظهر في سطر فاتورة البيع وكارت الصنف.
+    # FileField لا ImageField — التحقق من بايتات الصورة في مسار الرفع
+    # نفسه (retail/views.py) بلا Pillow، مثل شعار الشركة.
+    image = models.FileField("صورة الصنف", upload_to="product-images/", blank=True)
     is_service = models.BooleanField("منتج خدمة (بلا مخزون)", default=False)
     is_active = models.BooleanField("نشط", default=True)
     # تجاوز حسابات الفئة لهذا الصنف وحده. فارغ = يرث حساب الفئة،
@@ -935,6 +939,21 @@ class SalesInvoice(NumberedDocumentMixin, models.Model):
         related_name="reversals",
     )
     notes = models.TextField("ملاحظات", blank=True)
+    # شروط الفاتورة المكتوبة للعميل (سداد/تسليم) — منفصلة عن الملاحظات
+    # الداخلية: تظهر في شاشة المستند وتُطبع معه.
+    terms = models.TextField("الشروط", blank=True)
+    # مرجع أمر شراء العميل (PO) كما كتبه العميل — نص حر للبحث والمطابقة.
+    po_reference = models.CharField("مرجع أمر شراء العميل", max_length=64, blank=True)
+    # البائع المسؤول عن الفاتورة (مستخدم من نفس الشركة) — للمتابعة
+    # وتقارير البائعين، لا أثر محاسبيًا له.
+    salesman = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="البائع",
+        related_name="sales_invoices_as_salesman",
+    )
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,

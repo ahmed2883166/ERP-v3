@@ -824,7 +824,7 @@ def create_invoice_from_shipment(
     return invoice
 
 
-def shipment_profitability(shipment: Shipment) -> dict:
+def shipment_profitability(shipment: Shipment, *, as_of=None) -> dict:
     """ربحية شحنة: إيراد الفواتير المرحّلة صافي الخصم والمرتجعات − تكلفة المباع.
 
     الإيراد كان ``invoice.subtotal`` وحده، فيتجاهل خصم الفاتورة والمرتجعات
@@ -837,20 +837,42 @@ def shipment_profitability(shipment: Shipment) -> dict:
     الفاتورة بنفس هامشها، فمرتجع البند الرخيص كان يُنقص التكلفة بنسبة البند
     الغالي — فاتورة بندين (A سعر ٥٠٠ تكلفة ١٠٠، B سعر ٥٠٠ تكلفة ٤٠٠) ومرتجع
     A وحده كان يعطي تكلفة ٢٥٠ بدل ٤٠٠، فيُبالغ في الربح ١٥٠.
+
+    FT-10 — تاريخ قطع ``as_of`` اختياري: الفواتير المرحّلة تُحسب
+    بتاريخ فاتورتها والمرتجعات بتاريخ مرتجعها حتى ذلك اليوم، فربحية
+    نهاية شهر لا تتغير ببيع الشهر التالي. بنود تكلفة الشحنة بلا
+    تاريخ على المستند، فقيمة البضاعة/التكاليف/الواقعة أرقام حالية
+    دائمًا ويُعلن ذلك في المخرج بدل ادعاء لقطة تاريخية كاملة.
+    وتكلفة المباع لقطة وقت البيع؛ فرقها عن التكلفة الواقعة الحالية
+    لنفس الكمية يُعرض صريحًا (``cogs_snapshot_difference``).
     """
-    sales = list(shipment.sales.select_related("invoice").prefetch_related("invoice__returns__lines", "lines"))
+    if isinstance(as_of, str):
+        import datetime
+
+        as_of = datetime.date.fromisoformat(as_of)
+    sales = list(
+        shipment.sales.select_related("invoice").prefetch_related("invoice__returns__lines", "lines__shipment_line")
+    )
+    if as_of is not None:
+        sales = [sale for sale in sales if sale.invoice.invoice_date <= as_of]
     posted = [sale for sale in sales if sale.invoice.status == SalesInvoice.Status.POSTED]
+
+    def _posted_returns(invoice):
+        return [
+            ret
+            for ret in invoice.returns.all()
+            if ret.status == SalesReturn.Status.POSTED
+            and journal_entry_is_effective(ret.journal_entry)
+            and (as_of is None or ret.return_date <= as_of)
+        ]
+
     revenue = Decimal("0")
     returns_total = Decimal("0")
     cogs = Decimal("0")
     for sale in posted:
         invoice = sale.invoice
         gross = money(invoice.subtotal - invoice.discount_total)
-        posted_returns = [
-            ret
-            for ret in invoice.returns.all()
-            if ret.status == SalesReturn.Status.POSTED and journal_entry_is_effective(ret.journal_entry)
-        ]
+        posted_returns = _posted_returns(invoice)
         sale_returns = money(sum((money(ret.subtotal - ret.discount_total) for ret in posted_returns), Decimal("0")))
         sale_cogs = money(sum((line.cost_total for line in sale.lines.all()), Decimal("0")))
         # التكلفة المستردة الفعلية — كما سُجّلت على بنود المرتجع وقت الترحيل.
@@ -865,14 +887,22 @@ def shipment_profitability(shipment: Shipment) -> dict:
     # يُقرأ ١٠٠ مباع، فتظهر الشحنة وكأن بضاعتها كلها خرجت للعميل بينما
     # جزء منها رجع للمخزن. المرتجع غير الفعّال (معكوس القيد) لا يُخصم.
     returned_quantity = sum(
-        (
-            line.quantity
-            for sale in posted
-            for ret in sale.invoice.returns.all()
-            if ret.status == SalesReturn.Status.POSTED and journal_entry_is_effective(ret.journal_entry)
-            for line in ret.lines.all()
-        ),
+        (line.quantity for sale in posted for ret in _posted_returns(sale.invoice) for line in ret.lines.all()),
         Decimal("0"),
+    )
+    # FT-10: لقطة تكلفة البيع مقابل الواقعة الحالية لنفس الكمية
+    # المباعة إجمالًا — فرق غير صفر يعني قيمة الشحنة عُدّلت بعد
+    # البيع وفرقها لم ينعكس على تكلفة مباع هذه الفواتير بعد.
+    snapshot_cogs_gross = money(sum((line.cost_total for sale in posted for line in sale.lines.all()), Decimal("0")))
+    current_cogs_gross = money(
+        sum(
+            (
+                money(line.quantity * line.shipment_line.landed_unit_cost)
+                for sale in posted
+                for line in sale.lines.all()
+            ),
+            Decimal("0"),
+        )
     )
     sold_quantity = (
         sum((line.quantity for sale in posted for line in sale.lines.all()), Decimal("0")) - returned_quantity
@@ -916,6 +946,14 @@ def shipment_profitability(shipment: Shipment) -> dict:
         "reserved_quantity": str(reserved_quantity),
         "remaining_quantity": str(shipment.total_quantity - sold_quantity - reserved_quantity),
         "customs_difference": str(declaration.duty_difference) if declaration is not None else "0.00",
+        "as_of": str(as_of) if as_of is not None else None,
+        "cogs_snapshot_difference": str(money(current_cogs_gross - snapshot_cogs_gross)),
+        "cost_basis_ar": (
+            "تكلفة المباع لقطة التكلفة الواقعة وقت البيع؛ "
+            "cogs_snapshot_difference هو فرقها عن الواقعة الحالية لنفس الكمية. "
+            "قيمة البضاعة وبنود التكلفة والواقعة أرقام حالية (بنود التكلفة بلا تاريخ)، "
+            "وتاريخ القطع as_of يقطع الفواتير والمرتجعات فقط."
+        ),
     }
 
 
@@ -1380,7 +1418,7 @@ def reverse_shipment_receipt(
         return shipment
 
 
-def profitability_report(company, *, shipment_ids=None, date_from=None, date_to=None) -> list:
+def profitability_report(company, *, shipment_ids=None, date_from=None, date_to=None, as_of=None) -> list:
     """ربحية كل شحنة (أو شحنات محددة) — صفوف جاهزة للتقرير.
 
     الفترة (بند ٢٣٦): التقرير كان بلا مدة، فكان يعطي ربحية كل شحنات الشركة
@@ -1405,7 +1443,7 @@ def profitability_report(company, *, shipment_ids=None, date_from=None, date_to=
         queryset = queryset.filter(shipping_date__gte=date_from)
     if date_to is not None:
         queryset = queryset.filter(shipping_date__lte=date_to)
-    return [shipment_profitability(shipment) for shipment in queryset.order_by("-id")]
+    return [shipment_profitability(shipment, as_of=as_of) for shipment in queryset.order_by("-id")]
 
 
 __all__ = [

@@ -87,14 +87,20 @@ def _plan_allocations(cheque):
 
 
 @transaction.atomic
-def post_issue(cheque, *, user=None, branch=None):
+def post_issue(cheque, *, user=None, branch=None, force=False):
     """يُرحّل أثر الشيك المؤجل عند الإصدار. يعيد الدفعة أو None.
 
     لا يفعل شيئًا لو المفتاح مقفول أو الشيك غير مؤجل أو سبق ترحيله.
+    force: إعادة ترحيل إصدار شيك مؤجل أُلغي ثم عُكس إلغاؤه بعد مرور
+    استحقاقه (جديد5) — الورقة مؤجلة الأصل ولو صارت مستحقة اليوم.
     """
     if cheque.post_dated_issue_payment_id or cheque.post_dated_interim_entry_id:
         return None
-    if not enabled(cheque.company) or not is_post_dated_issued(cheque):
+    if not enabled(cheque.company):
+        return None
+    if not force and not is_post_dated_issued(cheque):
+        return None
+    if force and cheque.kind != Cheque.Kind.ISSUED:
         return None
     if cheque.treasury_account_id is None:
         raise ValueError("الشيك الصادر المؤجل يحتاج حساب بنك حتى يُسجَّل قيده عند الإصدار — اختر البنك المسحوب عليه.")

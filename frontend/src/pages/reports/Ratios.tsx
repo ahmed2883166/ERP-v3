@@ -117,6 +117,16 @@ export default function RatiosPage() {
     [companyId, applied.from, applied.to, applied.year],
   );
   const categories = ["سيولة", "ربحية", "مديونية", "كفاءة"];
+  // انقلاب الفترة أو سنة مقارنة بعد نهاية الفترة: رفض واضح في الشاشة
+  // قبل الإرسال بدل 400 من الخادم بلا تفسير (دفعة ٤).
+  const periodError =
+    dateFrom && dateTo && dateFrom > dateTo
+      ? "تاريخ «من» أكبر من تاريخ «إلى» — صحّح الفترة أولًا."
+      : !Number.isInteger(compareYear) || compareYear < 1900 || compareYear > 2100
+        ? "سنة المقارنة غير صحيحة."
+        : dateTo && compareYear > Number(dateTo.slice(0, 4))
+          ? "سنة المقارنة بعد سنة نهاية الفترة — المقارنة تكون بسنة سابقة أو نفس السنة."
+          : null;
   return (
     <div>
       <PageHeader
@@ -144,12 +154,17 @@ export default function RatiosPage() {
             />
           </label>
           <div className="form-actions">
-            <Button variant="primary" type="button" onClick={() => setApplied({ from: dateFrom, to: dateTo, year: compareYear })}
+            <Button
+              variant="primary"
+              type="button"
+              disabled={Boolean(periodError)}
+              onClick={() => setApplied({ from: dateFrom, to: dateTo, year: compareYear })}
             >
               عرض
             </Button>
           </div>
         </div>
+        {periodError && <ErrorBox message={periodError} />}
       </Card>
       <Card title="النسب">
         <ReportToolbar

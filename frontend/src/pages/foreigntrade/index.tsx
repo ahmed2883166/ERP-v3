@@ -78,6 +78,9 @@ interface TradeShipment {
   landed_total: string;
   total_quantity: string;
   lines_count: number;
+  goods_in_transit_recognized?: boolean;
+  supplier_advance_supported?: boolean;
+  accounting_recognition_ar?: string;
   received_at: string | null;
 }
 
@@ -164,6 +167,9 @@ interface Profitability {
   sold_quantity: string;
   remaining_quantity: string;
   customs_difference: string;
+  as_of?: string | null;
+  cogs_snapshot_difference?: string;
+  cost_basis_ar?: string;
 }
 
 interface WarehouseOption {
@@ -837,6 +843,11 @@ export function TradeShipmentDetailPage() {
             <div className="num">{fmtMoney(row.landed_total)}</div>
           </div>
         </div>
+        {row.accounting_recognition_ar ? (
+          <p className="muted" style={{ marginTop: "0.5rem" }}>
+            {row.accounting_recognition_ar}
+          </p>
+        ) : null}
         <div className="form-actions">
           {canEditData && (
             <Link
@@ -1516,6 +1527,7 @@ export function TradeProfitabilityPage() {
   const [searchParams] = useSearchParams();
   // الشحنة تصل من رابط شاشة التفاصيل (?shipment=12)، والاختيار اليدوي يغلبها بعدها.
   const [shipmentId, setShipmentId] = useState(searchParams.get("shipment") ?? "");
+  const [asOf, setAsOf] = useState("");
 
   const shipments = useLoad<TradeShipment[]>(
     () => apiGet<TradeShipment[]>(`/foreigntrade/shipments/?company=${companyId ?? 0}`),
@@ -1524,9 +1536,11 @@ export function TradeProfitabilityPage() {
   const report = useLoad<Profitability | null>(
     () =>
       shipmentId
-        ? apiGet<Profitability>(`/foreigntrade/shipments/${shipmentId}/profitability/`)
+        ? apiGet<Profitability>(
+            `/foreigntrade/shipments/${shipmentId}/profitability/${asOf ? `?as_of=${asOf}` : ""}`,
+          )
         : Promise.resolve(null),
-    [shipmentId],
+    [shipmentId, asOf],
   );
 
   const data = report.data;
@@ -1552,6 +1566,10 @@ export function TradeProfitabilityPage() {
               </option>
             ))}
           </select>
+        </label>
+        <label className="field">
+          <span>تاريخ قطع الربحية (اختياري)</span>
+          <DateInput value={asOf} onChange={(v) => setAsOf(v)} />
         </label>
         {/* قائمة فاضية بلا تفسير كانت تُقرأ كعيب: تحميل فاشل أو لا شحنات —
             كل حالة لها نصها بدل خانة اختيار صامتة. */}
@@ -1615,7 +1633,12 @@ export function TradeProfitabilityPage() {
               <span className="muted">فواتير البيع المسودة</span>
               <div className="num">{Number(data.draft_invoices).toLocaleString("en-US")}</div>
             </div>
+            <div>
+              <span className="muted">فرق لقطة التكلفة عن الواقعة الحالية</span>
+              <div className="num">{fmtMoney(data.cogs_snapshot_difference ?? "0")}</div>
+            </div>
           </div>
+          {data.cost_basis_ar ? <p className="muted">{data.cost_basis_ar}</p> : null}
           <div className="form-actions">
             <Link
               className="btn btn-outline-secondary"

@@ -226,9 +226,15 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
         # المعدّلة فقط فلا تُمس الحالة ولا أي حقل آخر.
         with transaction.atomic():
             cheque = Cheque.objects.select_for_update().get(pk=self.get_object().pk)
-            if cheque.status not in (Cheque.Status.PENDING, Cheque.Status.DUE):
+            # شيكات 11: المودع للتحصيل لم يُحصَّل بعد فيُعدَّل كالمنتظر؛
+            # المرتد/المصفّى/الملغى له قيود أو أثر فلا تعديل (يُستبدل/يُعكس).
+            if cheque.status not in (
+                Cheque.Status.PENDING,
+                Cheque.Status.DUE,
+                Cheque.Status.UNDER_COLLECTION,
+            ):
                 return Response(
-                    {"detail": "لا يمكن تعديل شيك بعد تحصيله أو ارتداده أو إلغائه."},
+                    {"detail": "لا يمكن تعديل شيك بعد تحصيله أو ارتداده أو إلغائه — المرتد يُستبدل بشيك جديد."},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
             # نفس تحقق الإنشاء على الحقول القابلة للتعديل، في مسلسل:
@@ -241,6 +247,25 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
             if "bank_name" in data:
                 cheque.bank_name = data["bank_name"].strip()
                 changed.append("bank_name")
+            if "cheque_number" in data and data["cheque_number"] != cheque.cheque_number:
+                duplicate = (
+                    Cheque.objects.filter(
+                        company=cheque.company,
+                        kind=cheque.kind,
+                        bank_name=data.get("bank_name", cheque.bank_name).strip(),
+                        cheque_number=data["cheque_number"],
+                    )
+                    .exclude(pk=cheque.pk)
+                    .exclude(status=Cheque.Status.CANCELLED)
+                    .exists()
+                )
+                if duplicate:
+                    return Response(
+                        {"detail": "رقم الشيك مستخدم لشيك آخر على البنك نفسه."},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                cheque.cheque_number = data["cheque_number"]
+                changed.append("cheque_number")
             if "related_invoice_number" in data:
                 number = "" if data["related_invoice_number"] is None else str(data["related_invoice_number"])
                 cheque.related_invoice_number = number.strip()

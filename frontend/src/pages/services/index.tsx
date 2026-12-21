@@ -132,6 +132,9 @@ interface BillingCycle {
   period_end: string;
   invoice_date: string;
   amount: string;
+  is_partial?: boolean;
+  month_amount?: string;
+  remaining_amount?: string;
   status: string;
   status_display: string;
   sales_invoice: number | null;
@@ -280,6 +283,7 @@ export function ServiceContractsPage() {
   const [editing, setEditing] = useState<ServiceContract | null>(null);
   const [selected, setSelected] = useState<ServiceContract | null>(null);
   const [cyclePeriod, setCyclePeriod] = useState(today());
+  const [cycleThrough, setCycleThrough] = useState("");
   const [dueDate, setDueDate] = useState(today());
   // شاشتان: قائمة العقود ومسار إنشاء عقد.
   const isNew = Boolean(useMatch("/services/contracts/new"));
@@ -490,11 +494,14 @@ export function ServiceContractsPage() {
     try {
       const cycle = await apiPost<BillingCycle>(
         `/services/contracts/${selected.id}/generate-cycle/`,
-        { period: cyclePeriod },
+        cycleThrough ? { period: cyclePeriod, through_date: cycleThrough } : { period: cyclePeriod },
       );
       await refresh();
       setMessage(
-        `دورة ${fmtDateDMY(cycle.period_start)} إلى ${fmtDateDMY(cycle.period_end)}: فاتورة مسودة ${cycle.invoice_number || ""} بإجمالي ${money(cycle.invoice_total)}.`,
+        `دورة ${fmtDateDMY(cycle.period_start)} إلى ${fmtDateDMY(cycle.period_end)}: فاتورة مسودة ${cycle.invoice_number || ""} بإجمالي ${money(cycle.invoice_total)}.` +
+          (cycle.is_partial
+            ? ` فوترة جزئية — متبقي الشهر ${money(cycle.remaining_amount)} يُفوتر لاحقًا بنفس الزر حتى تاريخ لاحق.`
+            : ""),
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : "تعذّر توليد دورة الفوترة");
@@ -778,9 +785,16 @@ export function ServiceContractsPage() {
                   <span>أي يوم داخل شهر الدورة</span>
                   <DateInput value={cyclePeriod} onChange={(v) => setCyclePeriod(v)} />
                 </label>
+                <label className="field">
+                  <span>فوترة جزئية حتى (اختياري — تاريخ منقضٍ)</span>
+                  <DateInput value={cycleThrough} onChange={(v) => setCycleThrough(v)} />
+                </label>
                 <Button variant="primary" type="button" onClick={() => void generateCycle()}>
-                  توليد دورة الشهر
+                  {cycleThrough ? "توليد فوترة جزئية" : "توليد دورة الشهر"}
                 </Button>
+                <span className="muted" style={{ fontSize: "0.8rem" }}>
+                  بلا تاريخ جزئي تُفوتر قيمة الشهر كاملة. بالجزئي يُفوتر المنقضي فقط بسقف متبقي الشهر.
+                </span>
               </div>
             )}
             {cycles.loading ? (
@@ -797,7 +811,14 @@ export function ServiceContractsPage() {
                     {(cycles.data ?? []).map((cycle) => (
                       <tr key={cycle.id}>
                         <td className="nowrap">{fmtDateDMY(cycle.period_start)} ← {fmtDateDMY(cycle.period_end)}</td>
-                        <td className="num">{money(cycle.amount)}</td>
+                        <td className="num">
+                          {money(cycle.amount)}
+                          {cycle.is_partial ? (
+                            <div className="text-muted" style={{ fontSize: "0.75rem" }}>
+                              جزئية — متبقي {money(cycle.remaining_amount)}
+                            </div>
+                          ) : null}
+                        </td>
                         <td>{cycle.invoice_number || "—"}</td>
                         <td className="num">{money(cycle.invoice_total)}</td>
                         <td><DocumentStatusBadge status={cycle.invoice_status} /></td>

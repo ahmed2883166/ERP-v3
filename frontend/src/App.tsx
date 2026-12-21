@@ -23,7 +23,6 @@ import { useAuth } from "./auth";
 import { usePermissions } from "./permissions";
 import { Logo } from "./components/Logo";
 import { humanizeError } from "./errors";
-import { canCreateAt, createPermsFor, isCreatePath } from "./createPerm";
 import {
   filterNavGroups,
   groupMenus,
@@ -46,6 +45,7 @@ import LoginPage from "./pages/Login";
 import ConfirmEmailChangePage from "./pages/ConfirmEmailChange";
 import ResetPasswordPage from "./pages/ResetPassword";
 const ModulesPage = lazy(() => import("./pages/Modules"));
+const ItemCardPage = lazy(() => import("./pages/ItemCard"));
 const PartnersPage = lazy(() => import("./pages/Partners"));
 const PosPage = lazy(() => import("./pages/Pos"));
 const ProductsPage = lazy(() => import("./pages/Products"));
@@ -287,7 +287,8 @@ const WithholdingPage = lazy(() => import("./pages/tax").then((m) => ({ default:
 const TaxCodesPage = lazy(() => import("./pages/tax").then((m) => ({ default: m.TaxCodesPage })));
 const OpeningEntryPage = lazy(() => import("./pages/accounting/OpeningEntry").then((m) => ({ default: m.OpeningEntryPage })));
 const UserPanelPage = lazy(() => import("./pages/UserPanel"));
-import { Loading, Notice, onLoadError } from "./components/ui";
+import { CreatePermissionNotice, Loading, Notice, onLoadError } from "./components/ui";
+import { createPermsFor, isCreatePath } from "./createPerm";
 import ForcePasswordChange from "./pages/ForcePasswordChange";
 import ForceMfaEnrollment from "./pages/ForceMfaEnrollment";
 
@@ -323,6 +324,15 @@ export function fallbackBranch(
   if (canSeeAll) return "all";
   if (allowed.length > 0) return String(allowed[0].id);
   return null;
+}
+
+/** نص تأكيد تبديل الفرع (دفعة ٤): التبديل كان صامتًا فيغيّر نطاق كل
+ *  التقارير والقوائم، ويعيد تحميل الصفحة فيفقد أي نموذج غير محفوظ. */
+export function branchSwitchMessage(label: string, dirty: boolean): string {
+  const base = `التبديل إلى «${label}» يغيّر نطاق القوائم والتقارير المعروضة كلها لهذا الفرع.`;
+  return dirty
+    ? `${base}\nفيه بيانات في نموذج لم تُحفظ بعد — التبديل يعيد تحميل الصفحة ويفقدها. أكمل؟`
+    : `${base} أكمل؟`;
 }
 
 function RequireAuth({ children }: { children: ReactNode }) {
@@ -411,16 +421,23 @@ function RoutePermissionGate({
       </div>
     );
   }
-  // شاشة إنشاء (/new) لمن يملك العرض دون الإنشاء كانت تفتح فارغة أو
-  // نموذجًا يُرفض عند الحفظ. البوابة مركزية من خريطة صلاحيات الإنشاء.
-  if (isCreatePath(location.pathname) && createPermsFor(location.pathname) && !canCreateAt(location.pathname, hasPerm)) {
-    return (
-      <div className="page">
-        <Notice tone="warning">
-          لا تملك صلاحية إنشاء مستند جديد في هذه الشاشة — اطلبها من مدير الصلاحيات.
-        </Notice>
-      </div>
-    );
+  // بوابة إنشاء موحدة (دفعة ٤): شاشات /new لغير المخول كانت فارغة في
+  // أغلب الملفات (isNew && canCreate بلا رسالة) أو نموذجًا يُملأ ثم يُرفض.
+  // الصلاحية من خريطة createPerm نفسها التي تحرس زر «+ جديد»، والمنع
+  // قبل عرض النموذج أصلًا — رسالة عربية وعودة للقائمة.
+  if (isCreatePath(location.pathname)) {
+    const createPerms = createPermsFor(location.pathname);
+    if (createPerms && !createPerms.every(hasPerm)) {
+      return (
+        <div className="page">
+          <CreatePermissionNotice
+            subject="مستند جديد"
+            permission={createPerms.join(" + ")}
+            returnTo={location.pathname.replace(/\/new\/?$/, "") || "/"}
+          />
+        </div>
+      );
+    }
   }
   return <>{children}</>;
 }
@@ -674,21 +691,33 @@ function Shell({ children }: { children: ReactNode }) {
     return hit ? `${hit.name}${hit.is_main ? " (رئيسي)" : ""}` : undefined;
   }, [activeBranch, visibleBranches]);
 
+  // نموذج غير محفوظ في الشاشة الحالية: أي إدخال داخل <form> في المحتوى
+  // يعلّمه، والتنقل لشاشة أخرى يصفّره. بحث القوائم خارج النماذج فلا
+  // يزعج بتأكيد كاذب.
+  const dirtyFormRef = useRef(false);
+  useEffect(() => {
+    dirtyFormRef.current = false;
+  }, [location.pathname]);
+  useEffect(() => {
+    const mark = (event: Event) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest("main.content form")) dirtyFormRef.current = true;
+    };
+    document.addEventListener("input", mark);
+    document.addEventListener("change", mark);
+    return () => {
+      document.removeEventListener("input", mark);
+      document.removeEventListener("change", mark);
+    };
+  }, []);
+
   const onBranchChange = (value: string) => {
     if (value === activeBranch) return;
-    const targetLabel =
+    const label =
       value === "all"
         ? "كل الفروع"
-        : visibleBranches.find((b) => String(b.id) === value)?.name ?? value;
-    // تبديل الفرع يعيد تحميل الصفحة ويغيّر نطاق كل التقارير: تحذير صريح
-    // قبل فقدان أي بيانات غير محفوظة، لا تبديل صامت.
-    if (
-      !window.confirm(
-        `تبديل الفرع إلى «${targetLabel}» سيعيد تحميل الصفحة ويغيّر نطاق التقارير، وأي بيانات غير محفوظة ستضيع. متابعة؟`,
-      )
-    ) {
-      return;
-    }
+        : (visibleBranches.find((b) => String(b.id) === value)?.name ?? value);
+    if (!window.confirm(branchSwitchMessage(label, dirtyFormRef.current))) return;
     const previous = activeBranch;
     setActiveBranchState(value);
     setBranchError(null);
@@ -1022,6 +1051,7 @@ export default function App() {
                   <Route path="/modules" element={<RequireAnyPerm perms={["core:manage", "modules:view"]}><ModulesPage /></RequireAnyPerm>} />
                   <Route path="/retail/products" element={<ProductsPage />} />
                   <Route path="/retail/products/new" element={<ProductsPage />} />
+                  <Route path="/retail/products/:id/card" element={<ItemCardPage />} />
                   <Route path="/retail/units" element={<UnitsPage />} />
                   <Route path="/retail/invoices" element={<InvoicesPage />} />
                   <Route path="/retail/invoices/new" element={<InvoicesPage />} />

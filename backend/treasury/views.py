@@ -529,6 +529,9 @@ class TreasuryTransactionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets
                 description=data.get("description") or "",
                 counterpart_account=counterpart,
                 created_by=request.user,
+                # خ-11: مقابل اختاره المستخدم يدويًا — لا حساب رقابي.
+                # بلا مقابل يبقى الافتراضي النظامي (2190/6000) كما هو.
+                manual_counterpart=counterpart is not None,
             )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)

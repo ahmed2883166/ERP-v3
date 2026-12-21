@@ -4,6 +4,14 @@
 # pg_dump -Fc ثم تشفير بمفتاح البرنامج نفسه (BACKUP_ENCRYPTION_KEY) عبر
 # py/erp_backup.py — أي نسخة تأخذها الأداة تُستعاد من داخل البرنامج أيضًا.
 # لا تُكتب أي نسخة غير مشفرة على القرص.
+#
+# حدود معلنة (حزمة ٥٤): نسخة الأداة قاعدة بيانات فقط — بلا مرفقات وبلا
+# ترخيص داخل الملف (مفتاح تشفير الحقول يُحفظ snapshot منفصلًا بجانب
+# المفاتيح). الحزمة الكاملة (قاعدة + مرفقات + مفاتيح + ترخيص) هي نسخة
+# البرنامج نفسه من شاشة «النسخ الاحتياطي» أو backup_now. الأداة تعلن
+# ذلك صراحة عند كل نسخة حتى لا يُكتشف غياب المرفقات وقت الرجوع.
+# بناء حزمة كاملة من الأداة مؤجل: يحتاج اكتشاف MEDIA_ROOT/الترخيص من
+# إعدادات العميل وبناء بيان الحزمة نفسه، ويُختبر على ويندوز حقيقي.
 # ============================================================================
 
 function Get-OtherDriveRoots {
@@ -1011,8 +1019,9 @@ function New-PrivateTempDir {
 
 function New-ErpBackup {
     <#
-      نسخة مشفرة لقاعدة بيانات. تُعيد مسار الملف المشفر.
-      لا تُحذف أي بيانات: النسخة تُؤخذ قبل العمليات الخطرة فقط كشبكة أمان.
+      نسخة مشفرة لقاعدة بيانات فقط (بلا مرفقات — حزمة ٥٤). تُعيد مسار
+      الملف المشفر. لا تُحذف أي بيانات: النسخة تُؤخذ قبل العمليات
+      الخطرة فقط كشبكة أمان، والحزمة الكاملة من داخل البرنامج.
     #>
     param(
         [Parameter(Mandatory = $true)][string]$Database,
@@ -1057,6 +1066,9 @@ function New-ErpBackup {
         $plainDir = New-PrivateTempDir -Prefix "erp-bak-"
         $plain = Join-Path $plainDir ("dump-" + [guid]::NewGuid().ToString("N") + ".dump")
         $encrypted = Join-Path $Destination ("erp-v3-$Database-$stamp.dump")
+        $dbOnlyNote = "تنبيه: نسخة الأداة قاعدة بيانات فقط — المرفقات والترخيص ليست داخلها. الحزمة الكاملة من شاشة النسخ الاحتياطي في البرنامج."
+        Write-ToolkitLog $dbOnlyNote "WARN"
+        if ($OnLine) { & $OnLine $dbOnlyNote }
         if ($OnLine) { & $OnLine "أخذ نسخة من القاعدة $Database ..." }
         $dump = Invoke-Process -FilePath $tools.pg_dump -Arguments @(
             "-Fc", "--no-owner", "--no-privileges",
@@ -1077,8 +1089,8 @@ function New-ErpBackup {
         $null = Invoke-ErpBackupHelper -Arguments @("verify", $encrypted) -TimeoutSec 1800
         $size = (Get-Item -LiteralPath $encrypted).Length
         if ($size -lt 1024) { throw "النسخة المشفرة أصغر من المتوقع — لم تُعتمد." }
-        Write-ToolkitLog ("نسخة احتياطية مشفرة: {0} ({1} بايت)" -f $encrypted, $size)
-        if ($OnLine) { & $OnLine ("تم: " + $encrypted + "  (" + (Format-FileSize $size) + ")") }
+        Write-ToolkitLog ("نسخة احتياطية مشفرة (قاعدة فقط، بلا مرفقات): {0} ({1} بايت)" -f $encrypted, $size)
+        if ($OnLine) { & $OnLine ("تم (قاعدة فقط، بلا مرفقات): " + $encrypted + "  (" + (Format-FileSize $size) + ")") }
 
         # ملف مفتاح الشركة جنب النسخة: المفتاح اللي بيفتحها، بدون ما يدوّر في .env قديم
         $backupKey = ""

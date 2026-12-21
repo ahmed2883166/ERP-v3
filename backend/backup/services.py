@@ -440,6 +440,21 @@ def _verify_after_create():
     return not getattr(settings, "TESTING", False)
 
 
+def _harden_private_path(path, mode):
+    """صلاحية مالك فقط على POSIX (بند حزمة ٥٢) — بلا كسر ويندوز.
+
+    على ويندوز chmod لا يضبط ACL (يقلب بت القراءة فقط)، فلا يُستدعى هناك:
+    حماية المجلدات هناك من ACL التثبيت. فشل الضبط لا يُفشل النسخة نفسها
+    (نسخة بصلاحية أوسع أرحم من لا نسخة) لكنه يُسجَّل تحذيرًا ظاهرًا.
+    """
+    if os.name != "posix":
+        return
+    try:
+        os.chmod(path, mode)
+    except OSError:
+        logger.warning("تعذّر تضييق صلاحيات مسار النسخ: %s", path, exc_info=True)
+
+
 def backup_checksum_path(path):
     return Path(str(path) + BACKUP_CHECKSUM_SUFFIX)
 
@@ -455,7 +470,11 @@ def write_backup_checksum(path, package_info=None):
     lines = [digest]
     if package_info:
         lines.append(json.dumps(package_info, ensure_ascii=False, sort_keys=True))
-    backup_checksum_path(path).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    sidecar = backup_checksum_path(path)
+    sidecar.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    # البصمة وملخص الحزمة بجوار النسخة: لا حاجة لقراءتهما من أي مستخدم
+    # آخر على الجهاز (بند حزمة ٥٢).
+    _harden_private_path(sidecar, 0o600)
     return digest
 
 
@@ -525,10 +544,17 @@ def database_size_bytes():
 
 
 def backup_dir():
-    """مجلد النسخ التلقائية — من BACKUP_DIR أو backend/backups/."""
+    """مجلد النسخ التلقائية — من BACKUP_DIR أو backend/backups/.
+
+    المجلد يحمل نسخًا كاملة مشفرة ونسخ شركات: على POSIX يُضيَّق لمالكه
+    فقط (0700) عند كل وصول، فلا يقرأ مستخدم آخر على نفس الجهاز أسماء
+    النسخ وأحجامها ولا يزرع رابطًا رمزيًا بينها (بند حزمة ٥٢). الوجهة
+    الثانية مجلد يختاره المدير على درايف آخر ولا تُمسّ صلاحياته هنا.
+    """
     configured = getattr(settings, "BACKUP_DIR", "") or ""
     base = Path(configured) if configured else (settings.BASE_DIR / "backups")
     base.mkdir(parents=True, exist_ok=True)
+    _harden_private_path(base, 0o700)
     return base
 
 
@@ -587,6 +613,9 @@ def write_backup_progress(phase, **extra):
         path = progress_path()
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        # المؤشر في مجلد النظام المؤقت ويحمل اسم ملف النسخة ونوعها:
+        # مالكه فقط يقرأه (بند حزمة ٥٢).
+        _harden_private_path(tmp, 0o600)
         os.replace(tmp, path)
     except OSError:
         logger.warning("تعذّر كتابة مؤشر تقدم النسخة", exc_info=True)
@@ -1263,6 +1292,118 @@ BACKUP_SECONDARY_MAX_ATTEMPTS = 3
 BACKUP_SECONDARY_RETRY_AFTER_MINUTES = 60
 
 
+def _last_restore_trial():
+    """آخر تجربة استعادة مسجّلة في التدقيق، أو None إن لم تُجرَ قط."""
+    try:
+        from audit.models import AuditLog
+
+        row = (
+            AuditLog.objects.filter(action="restore", resource_type="restore", details__stage__startswith="trial-")
+            .order_by("-created_at", "-id")
+            .first()
+        )
+    except Exception:
+        logger.warning("تعذّرت قراءة آخر تجربة استعادة من سجل التدقيق", exc_info=True)
+        return None
+    if row is None:
+        return None
+    details = row.details or {}
+    return {
+        "at": row.created_at.isoformat(),
+        "ok": details.get("stage") == "trial-completed",
+        "file": str(details.get("file") or ""),
+    }
+
+
+def latest_backup_file():
+    """أحدث ملف نسخة كاملة في مجلد النسخ (بلا روابط رمزية)، أو None."""
+    candidates = [path for path in backup_dir().glob("erp-v3-*.dump") if path.is_file() and not path.is_symlink()]
+    if not candidates:
+        return None
+    return max(candidates, key=lambda path: path.stat().st_mtime)
+
+
+def run_restore_trial(path=None, *, actor=None):
+    """تجربة استعادة دورية في قاعدة مؤقتة (بند ٥٦) — بلا لمس قاعدة العمل.
+
+    أحدث نسخة (أو ملف محدد) تُفك وتُستعاد كاملة في قاعدة تجربة مؤقتة،
+    يُتحقق من مخططها وعدد شركاتها وترحيلاتها، ثم تُحذف قاعدة التجربة
+    في كل مسار. النتيجة تُسجَّل في سجل التدقيق (نجاحًا وفشلًا) وتظهر في
+    حالة المجدول، فلا تبقى «النسخ تنجح» هي الدليل الوحيد حتى يوم
+    الكارثة. المرفقات لا تُستعاد في التجربة (قاعدة فقط) — اكتمال
+    الحزمة يفحصه بيانها وبصمتها قبل البدء.
+    """
+    source = Path(path) if path else latest_backup_file()
+    if source is None or not source.is_file():
+        raise BackupError("لا توجد نسخة احتياطية لتجربة استعادتها — خذ نسخة أولًا ثم أعد التجربة.")
+    trial_db = _restore_db_name(db_settings()["NAME"], "trial")
+    started = time.monotonic()
+    try:
+        with maintenance_lock(shared=True):
+            assert_backup_checksum(source)
+            restore_to_database(source, trial_db)
+            counts = _trial_database_counts(trial_db)
+    except Exception as exc:
+        _drop_database_quiet(trial_db)
+        logger.error("فشلت تجربة استعادة النسخة %s: %s", source.name, exc)
+        try:
+            log_action(
+                user=actor if getattr(actor, "pk", None) else None,
+                company=None,
+                action="restore",
+                resource_type="restore",
+                label=source.name,
+                details={"stage": "trial-failed", "file": source.name, "error": str(exc)[:300]},
+            )
+        except Exception:
+            logger.warning("تعذّر تسجيل فشل تجربة الاستعادة في التدقيق", exc_info=True)
+        if isinstance(exc, BackupError):
+            raise
+        raise BackupError(f"فشلت تجربة استعادة النسخة «{source.name}»: {exc}") from exc
+    _drop_database_quiet(trial_db)
+    result = {
+        "ok": True,
+        "file": source.name,
+        "trial_database": trial_db,
+        "companies": counts["companies"],
+        "migrations": counts["migrations"],
+        "duration_seconds": round(time.monotonic() - started, 1),
+        "at": timezone.now().isoformat(),
+    }
+    logger.info(
+        "نجحت تجربة استعادة النسخة %s في %s ثانية (شركات %s، ترحيلات %s)",
+        source.name,
+        result["duration_seconds"],
+        counts["companies"],
+        counts["migrations"],
+    )
+    log_action(
+        user=actor if getattr(actor, "pk", None) else None,
+        company=None,
+        action="restore",
+        resource_type="restore",
+        label=source.name,
+        details={"stage": "trial-completed", **result},
+    )
+    return result
+
+
+def _trial_database_counts(dbname):
+    """عدد الشركات والترحيلات داخل قاعدة التجربة المستعادة."""
+    s = db_settings()
+    with psycopg.connect(
+        dbname=dbname,
+        user=s["USER"],
+        password=s["PASSWORD"],
+        host=s["HOST"],
+        port=int(s["PORT"]),
+        autocommit=True,
+    ) as conn:
+        companies = conn.execute("SELECT count(*) FROM core_company").fetchone()[0]
+        migrations = conn.execute("SELECT count(*) FROM django_migrations").fetchone()[0]
+    return {"companies": int(companies), "migrations": int(migrations)}
+
+
 def scheduler_status(company, now=None):
     """حالة إعداد المجدول الخارجي كما يراها المدير (آخر/التالي/فشل/تأخر)."""
     from .models import BackupRun, BackupSchedule
@@ -1291,11 +1432,18 @@ def scheduler_status(company, now=None):
     # PARTIAL ليست إعدادًا سليمًا: الأساسية موجودة لكن الوجهة الثانية
     # ميتة، وإخفاؤها وراء setup_ok كان يطمئن المدير كذبًا.
     secondary_failed = bool(last_run and last_run.status == BackupRun.STATUS_PARTIAL)
+    # آخر تجربة استعادة دورية (بند ٥٦): نسخ تنجح شهورًا لا تثبت أن
+    # الاستعادة تعمل؛ التجربة تُسجَّل في التدقيق وتظهر هنا بتاريخها
+    # ونتيجتها، وغيابها أصلًا معلومة يراها المدير لا فراغ صامت.
+    last_trial = _last_restore_trial()
     return {
         "configured": bool(active),
         "active_schedules": len(active),
         "setup_ok": bool(active) and not overdue and not failed and not secondary_failed,
         "secondary_failed": secondary_failed,
+        "last_restore_trial_at": last_trial["at"] if last_trial else None,
+        "last_restore_trial_ok": last_trial["ok"] if last_trial else None,
+        "last_restore_trial_file": last_trial["file"] if last_trial else "",
         "overdue": bool(overdue),
         "failed_schedules": len(failed),
         "last_run_at": last_run.started_at.isoformat() if last_run else None,
@@ -1311,7 +1459,9 @@ def scheduler_status(company, now=None):
             else "python manage.py run_scheduled_backups"
         ),
         "setup_hint": (
-            "شغّل الأمر كل ساعة من Task Scheduler في ويندوز أو cron في لينكس — وجود الجدول وحده لا يشغّل النسخ."
+            "فعّل مجدول النسخ على جهاز الخادم بسكربت install-backup-scheduler.ps1 "
+            "(يسجّل مهمة كل ساعة) — وجود الجدول وحده لا يشغّل النسخ. "
+            "في شجرة تطوير بلا حزمة: python manage.py run_scheduled_backups كل ساعة من cron."
         ),
     }
 
@@ -1695,7 +1845,10 @@ def list_auto_backups(company=None, include_untagged=False):
     company_id = company if isinstance(company, int) else getattr(company, "pk", None)
     out = []
     for path in sorted(
-        backup_dir().glob(f"{AUTO_BACKUP_PREFIX}*.dump"),
+        # رابط رمزي مزروع في مجلد النسخ لا يُعرض: حجمه وتاريخه وملخص
+        # حزمته تُقرأ من هدفه خارج المجلد (بند حزمة ٥٢). التنزيل نفسه
+        # كان يرفضه أصلًا عبر safe_backup_path.
+        (p for p in backup_dir().glob(f"{AUTO_BACKUP_PREFIX}*.dump") if not p.is_symlink()),
         key=lambda p: p.stat().st_mtime,
         reverse=True,
     ):
@@ -1996,8 +2149,11 @@ MAINTENANCE_BUSY_MESSAGE = (
 )
 # حد PostgreSQL لطول اسم القاعدة (63 بايت).
 DB_NAME_MAX_BYTES = 63
-# عدد قواعد الرجوع المحفوظة بعد نجاح الاستعادة: الأحدث وحدها.
-PREV_DATABASE_KEEP = 1
+# عدد قواعد الرجوع المحفوظة بعد نجاح الاستعادة (بند ٥٦): قاعدتان لا
+# واحدة — استعادتان متتاليتان كانتا تمحوان قاعدة رجوع الأولى، فلو ظهر
+# عطب النسخة الأولى بعد الثانية ضاع الرجوع لما قبلها. الثمن قرص قاعدة
+# إضافية واحدة على السيرفر، وهو مقصود ومعلن في دليل النسخ.
+PREV_DATABASE_KEEP = 2
 
 
 @contextmanager
@@ -3140,6 +3296,10 @@ def _swap_databases(target, tmp_db, prev_db):
 # ---------------------------------------------------------------------------
 
 RESTORE_TOKEN_TTL_MINUTES = 10
+# محاولات كلمة سر خاطئة في تأكيد الاستعادة قبل إبطال الرمز (حزمة ٥١):
+# الرمز نفسه عشوائي ٣٢ بايت، لكن كلمة سر المشرف كانت تُخمَّن بلا حد
+# داخل مهلة الرمز لمن سرق جلسة/رمزًا.
+RESTORE_PASSWORD_MAX_ATTEMPTS = 5
 RESTORE_STAGING_PREFIX = "erp-v3-restore-stage-"
 # نافذة حماية الاستعادة الجارية: ما دام الطلب محجوزًا خلالها لا يُحذف ملفه.
 RESTORE_IN_FLIGHT_HOURS = 1
@@ -3270,6 +3430,27 @@ def describe_backup_package(path):
         return None
 
 
+def _invalidate_pending_restore_requests(user):
+    """إبطال طلبات الاستعادة المعلّقة السابقة لنفس المستخدم (حزمة ٥١).
+
+    طلب جديد كان يترك السابق حيًّا: عشرة طلبات = عشرة ملفات محجوزة
+    وعشرة رموز صالحة في وقت واحد، وأيها يُؤكَّد يستبدل القاعدة. الآن
+    الأحدث وحده حيّ — السابق ينتهي فورًا ويُحذف ملفه المحجوز. سجل
+    الطلب نفسه يبقى (أثر تدقيق) منتهي الصلاحية.
+    """
+    from .models import RestoreRequest
+
+    pending = list(RestoreRequest.objects.filter(user=user, used_at__isnull=True, expires_at__gt=timezone.now()))
+    for old in pending:
+        RestoreRequest.objects.filter(pk=old.pk).update(expires_at=timezone.now())
+        staged = Path(old.staged_path or "")
+        if staged.parent.name.startswith(RESTORE_STAGING_PREFIX):
+            shutil.rmtree(staged.parent, ignore_errors=True)
+    if pending:
+        logger.info("أُبطل %s طلب استعادة معلّق سابق للمستخدم %s", len(pending), getattr(user, "pk", None))
+    return len(pending)
+
+
 def request_restore(user, upload):
     """الخطوة 1 من الاستعادة: تحقق من الملف وحجزه، وإصدار رمز تأكيد.
 
@@ -3285,6 +3466,9 @@ def request_restore(user, upload):
     if not ok:
         shutil.rmtree(staged.parent, ignore_errors=True)
         raise BackupError(reason)
+    # الملف الجديد تحقّق منه أولًا: لو فشل التحقق بقي الطلب السابق حيًّا
+    # بدل أن يخسر المستخدم رمزه وملفه بسبب رفع تالف (حزمة ٥١).
+    invalidated_previous = _invalidate_pending_restore_requests(user)
     filename = os.path.basename(getattr(upload, "name", "") or "backup.dump")[:255]
     token = secrets.token_urlsafe(32)
     database = db_settings()["NAME"]
@@ -3319,6 +3503,7 @@ def request_restore(user, upload):
             "sha256": digest,
             "database": database,
             "company_id": getattr(user, "company_id", None),
+            "invalidated_previous": invalidated_previous,
         },
     )
     return {
@@ -3450,6 +3635,33 @@ def confirm_restore(user, token, password, confirmation):
     from .models import RestoreRequest
 
     assert_restore_superuser(user)
+    # عدّ محاولات كلمة السر الخاطئة خارج معاملة الحجز (حزمة ٥١): الرفع
+    # داخل المعاملة كان يرجّع العدّاد معه فلا يُحسب شيء أبدًا. الفحص هنا
+    # على طلب صاحب الرمز نفسه، والحجز الذري بعده يعيد التحقق كاملًا.
+    pending = RestoreRequest.objects.filter(token_hash=_hash_token(token or ""), user=user).first()
+    if (
+        pending is not None
+        and pending.used_at is None
+        and timezone.now() <= pending.expires_at
+        and not user.check_password(password or "")
+    ):
+        from core.login_security import hit_rate_limit
+
+        exceeded = hit_rate_limit(
+            f"restore-confirm-password:{pending.pk}",
+            RESTORE_PASSWORD_MAX_ATTEMPTS - 1,
+            RESTORE_TOKEN_TTL_MINUTES * 60,
+        )
+        if exceeded:
+            RestoreRequest.objects.filter(pk=pending.pk).update(expires_at=timezone.now())
+            staged_old = Path(pending.staged_path or "")
+            if staged_old.parent.name.startswith(RESTORE_STAGING_PREFIX):
+                shutil.rmtree(staged_old.parent, ignore_errors=True)
+            logger.warning("أُبطل رمز استعادة بعد %s محاولات كلمة سر خاطئة", RESTORE_PASSWORD_MAX_ATTEMPTS)
+            raise BackupError(
+                "كلمة سر المشرف العام غير صحيحة — تجاوزت حد المحاولات فأُبطل رمز الاستعادة. ارفع الملف من جديد."
+            )
+        raise BackupError("كلمة سر المشرف العام غير صحيحة.")
     with transaction.atomic():
         # قفل الصف: طلبان متزامنان بالرمز نفسه يتسلسلان، والثاني يجد
         # الرمز مستخدمًا فيُرفض — لا استعادتان لملف واحد.

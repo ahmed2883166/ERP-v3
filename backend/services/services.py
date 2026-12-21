@@ -1103,8 +1103,17 @@ def _period_for(contract, day: datetime.date):
 
 
 @transaction.atomic
-def generate_billing_cycle(contract_id, *, period_day=None, invoice_date=None, actor=None):
-    """إنشاء دورة شهر واحد + فاتورتها المسودة. يعيد (cycle, created)."""
+def generate_billing_cycle(contract_id, *, period_day=None, invoice_date=None, actor=None, through_date=None):
+    """إنشاء دورة شهر واحد + فاتورتها المسودة. يعيد (cycle, created).
+
+    خدمي 12 — فوترة جزئية اختيارية بـ``through_date``: تُفوتر الفترة
+    من أول يوم غير مفوتر في الشهر حتى ذلك التاريخ فقط (لا إيراد شهر
+    كامل من أوله)، والمتبقي يُفوتر لاحقًا بنفس الآلية. السقف صارم:
+    مجموع أجزاء الشهر لا يتجاوز قيمة الشهر الكاملة أبدًا — الحساب
+    تراكمي بالتقريب، والجزء الأخير يأخذ الباقي بالقرش. بلا
+    ``through_date`` السلوك القديم حرفيًا (شهر كامل، ودورة قائمة
+    تُعاد كما هي ولو كانت جزئية — المتبقي لا يُولَّد تلقائيًا).
+    """
     contract = (
         ServiceContract.objects.select_for_update(of=("self",))
         .select_related("company", "branch", "customer")
@@ -1121,7 +1130,8 @@ def generate_billing_cycle(contract_id, *, period_day=None, invoice_date=None, a
     period_day = period_day or clock_today()
     if isinstance(period_day, str):
         period_day = datetime.date.fromisoformat(period_day)
-    start, end, amount = _cycle_period(contract, period_day)
+    full_start, full_end, full_amount = _cycle_period(contract, period_day)
+    start, end, amount = full_start, full_end, full_amount
     # دورة لفترة لم تبدأ بعد: إيراد وذمة قبل الاستحقاق إن رُحّلت المسودة،
     # ودورة تحجز فترة شهرها فلا تُعاد بياناتها عند استحقاقها.
     today = clock_today()
@@ -1138,14 +1148,43 @@ def generate_billing_cycle(contract_id, *, period_day=None, invoice_date=None, a
     # دورة واحدة لكل شهر: المطابقة بالفترة المتداخلة لا بتطابق (بداية، نهاية)
     # حرفيًا — تعديل تاريخ بدء/انتهاء الاشتراك يغيّر حدود الفترة المحسوبة
     # لنفس الشهر، فكان يولّد دورة ثانية لنفس الشهر (3,100 + 2,000 لشهر واحد).
-    existing = (
+    # الاستثناء الوحيد المعلن: فوترة جزئية صريحة بـthrough_date تضيف
+    # جزءًا غير متداخل بعد آخر يوم مفوتر، بسقف قيمة الشهر الكاملة.
+    existing_cycles = list(
         ServiceBillingCycle.objects.select_for_update()
-        .filter(contract=contract, period_start__lte=end, period_end__gte=start)
+        .filter(contract=contract, period_start__lte=full_end, period_end__gte=full_start)
         .exclude(status=ServiceBillingCycle.Status.CANCELLED)
-        .first()
+        .order_by("period_start", "id")
     )
-    if existing is not None:
-        return existing, False
+    if through_date is None:
+        if existing_cycles:
+            return existing_cycles[0], False
+    else:
+        if isinstance(through_date, str):
+            through_date = datetime.date.fromisoformat(through_date)
+        if through_date > today:
+            raise ValueError(f"الفوترة الجزئية حتى {through_date} في المستقبل — لا يُفوتر جزء لم تنقضِ أيامه بعد.")
+        if through_date < full_start or through_date > full_end:
+            raise ValueError(f"تاريخ الفوترة الجزئية ({through_date}) خارج فترة الشهر ({full_start} — {full_end}).")
+        billed_until = max((cycle.period_end for cycle in existing_cycles), default=None)
+        start = full_start if billed_until is None else billed_until + datetime.timedelta(days=1)
+        if start > through_date:
+            raise ValueError(f"الفترة حتى {through_date} مفوترة أصلًا — المتبقي من الشهر يبدأ {start}.")
+        end = through_date
+        if invoice_date is not None and invoice_date < end:
+            raise ValueError(
+                f"تاريخ الفاتورة ({invoice_date}) يسبق نهاية الجزء المفوتر ({end}) — لا إيراد قبل انقضاء أيامه."
+            )
+        # سقف المتبقي بالتقريب التراكمي: مجموع الأجزاء = قيمة الشهر
+        # الكاملة بالقرش، لا قرش فوقها مهما تعددت الأجزاء.
+        total_days = (full_end - full_start).days + 1
+        covered_days = (end - full_start).days + 1
+        already_billed = sum((cycle.amount for cycle in existing_cycles), Decimal("0"))
+        amount = _money(full_amount * Decimal(covered_days) / Decimal(total_days)) - already_billed
+        if amount < 0:
+            raise ValueError("المفوتر أصلًا من هذا الشهر يتجاوز قيمة الشهر الكاملة — راجع دورات الشهر.")
+        if already_billed + amount > full_amount:
+            raise ValueError("الفوترة الجزئية تتجاوز متبقي قيمة الشهر — السقف هو قيمة الشهر الكاملة.")
 
     orders = list(
         ServiceOrder.objects.select_for_update(of=("self",))
@@ -1179,6 +1218,26 @@ def generate_billing_cycle(contract_id, *, period_day=None, invoice_date=None, a
         )
         .order_by("id")
     )
+    if through_date is not None and existing_cycles:
+        # جزء متبقٍ: أمر ساعات اكتمل أثناء الجزء الأول بعد توليده
+        # كان سيضيع (لا دورة شهر ثانية في المسار القديم). يُستدرك
+        # هنا مرة واحدة لأنه ما زال DONE بلا فاتورة.
+        seen_ids = {order.pk for order in orders}
+        orders.extend(
+            order
+            for order in ServiceOrder.objects.select_for_update(of=("self",))
+            .prefetch_related("materials__product")
+            .filter(
+                contract=contract,
+                status=ServiceOrder.Status.DONE,
+                sales_invoice__isnull=True,
+                amount__lte=0,
+                completed_date__gte=full_start,
+                completed_date__lt=start,
+            )
+            .order_by("id")
+            if order.pk not in seen_ids
+        )
     product = _service_product(contract.company)
     lines = []
     if amount > 0:

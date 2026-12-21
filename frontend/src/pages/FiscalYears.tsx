@@ -534,6 +534,28 @@ export default function FiscalYearsPage() {
                 </div>
               )}
 
+              {(preview.notices ?? []).length > 0 && (
+                <div className="alert alert-warning" style={{ marginBottom: "1rem" }}>
+                  <strong>تنبيهات لا تمنع الإقفال:</strong>
+                  {(preview.notices ?? []).map((n) => (
+                    <div key={n.kind} style={{ marginTop: "0.5rem" }}>
+                      <strong>
+                        {n.title} ({n.count}):
+                      </strong>
+                      <ul style={{ margin: "0.25rem 0 0", paddingInlineStart: "1.2rem" }}>
+                        {n.items.map((it, i) => (
+                          <li key={`${n.kind}-${i}`}>
+                            {it.label} — {fmtDateDMY(it.date)}
+                            {it.detail ? ` — ${it.detail}` : ""}
+                          </li>
+                        ))}
+                      </ul>
+                      {n.hint && <div className="muted">{n.hint}</div>}
+                    </div>
+                  ))}
+                </div>
+              )}
+
               {preview.rows.length === 0 ? (
                 <EmptyState title="لا توجد أرصدة إيرادات أو مصروفات في هذه السنة — الإقفال سيغلق السنة دون قيد." />
               ) : (

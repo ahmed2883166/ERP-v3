@@ -1356,13 +1356,24 @@ def pre_close_notices(company, fiscal_year):
         Cheque.Status.DUE,
         Cheque.Status.UNDER_COLLECTION,
     )
+    # التوسيع (شيكات 9): المرتد داخل السنة دينٌ قائم لم يُحصَّل، والمودع
+    # قبل نهاية السنة والمستحق في السنة التالية خرج من الدرج فعلًا —
+    # استبعادهما كان يُخفي ورقتين حقيقيتين عن معاينة الإقفال.
     rows = list(
-        Cheque.objects.filter(
-            company=company,
-            due_date__gte=start,
-            due_date__lte=end,
-            status__in=open_statuses,
-        ).order_by("due_date", "id")
+        Cheque.objects.filter(company=company)
+        .filter(
+            Q(status__in=open_statuses, due_date__gte=start, due_date__lte=end)
+            | Q(
+                status=Cheque.Status.UNDER_COLLECTION,
+                deposit_date__isnull=False,
+                deposit_date__lte=end,
+                due_date__gt=end,
+            )
+            | Q(status=Cheque.Status.BOUNCED, bounced_date__gte=start, bounced_date__lte=end)
+            | Q(status=Cheque.Status.BOUNCED, bounced_date__isnull=True, due_date__gte=start, due_date__lte=end)
+        )
+        .order_by("due_date", "id")
+        .distinct()
     )
     notices = []
     if rows:

@@ -123,6 +123,9 @@ export default function ChequesPage() {
   const [notes, setNotes] = useState("");
   // تحصيل/صرف مع تخصيص على فواتير (الحزمة ب): الشيك قيد التحصيل + مبالغ التخصيص.
   const [clearing, setClearing] = useState<Cheque | null>(null);
+  // تعديل شيك قبل التحصيل (شيكات 11): رقم/بنك/مبلغ/استحقاق/ملاحظات.
+  const [editing, setEditing] = useState<Cheque | null>(null);
+  const [editForm, setEditForm] = useState({ cheque_number: "", bank_name: "", amount: "", due_date: "", notes: "" });
   const [clearAllocs, setClearAllocs] = useState<Record<number, number>>({});
   // fix3-7: تاريخ التحصيل/الصرف الفعلي من الشاشة — كان يُرسل فارغًا
   // فيقع القيد بتاريخ الإدخال لا بتاريخ البنك.
@@ -172,6 +175,41 @@ export default function ChequesPage() {
     .filter(([, amount]) => Number(amount) > 0)
     .map(([invoice, amount]) => ({ invoice: Number(invoice), amount: Number(amount) }));
   const planOverAmount = planTotal > Number(amount || 0) + 0.009;
+
+  const openEdit = (cheque: Cheque) => {
+    setEditing(cheque);
+    setEditForm({
+      cheque_number: cheque.cheque_number,
+      bank_name: cheque.bank_name,
+      amount: String(cheque.amount),
+      due_date: String(cheque.due_date).slice(0, 10),
+      notes: cheque.notes ?? "",
+    });
+    setError(null);
+    setMsg(null);
+  };
+
+  const saveEdit = async () => {
+    if (!editing) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await apiPatch(`/cheques/cheques/${editing.id}/?company=${companyId}`, {
+        cheque_number: editForm.cheque_number,
+        bank_name: editForm.bank_name,
+        amount: editForm.amount,
+        due_date: editForm.due_date,
+        notes: editForm.notes,
+      });
+      setMsg(`تم تعديل الشيك ${editForm.cheque_number}.`);
+      setEditing(null);
+      setReloadKey((k) => k + 1);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "تعذّر تعديل الشيك.");
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const openClear = (cheque: Cheque) => {
     setClearing(cheque);
@@ -725,6 +763,43 @@ export default function ChequesPage() {
 
       {!isNew && (
         <>
+      {editing && (
+        <Card title={`تعديل الشيك ${editing.cheque_number}`}>
+          <p className="muted">
+            التعديل قبل التحصيل فقط (منتظر/مستحق/مودع). المرتد لا يُعدَّل — يُستبدل بشيك جديد.
+          </p>
+          <div className="form-grid">
+            <label>
+              رقم الشيك
+              <input value={editForm.cheque_number} onChange={(e) => setEditForm({ ...editForm, cheque_number: e.target.value })} />
+            </label>
+            <label>
+              البنك
+              <input value={editForm.bank_name} onChange={(e) => setEditForm({ ...editForm, bank_name: e.target.value })} />
+            </label>
+            <label>
+              المبلغ
+              <input type="number" min="0.01" step="0.01" value={editForm.amount} onChange={(e) => setEditForm({ ...editForm, amount: e.target.value })} />
+            </label>
+            <label>
+              تاريخ الاستحقاق
+              <DateInput value={editForm.due_date} onChange={(v) => setEditForm({ ...editForm, due_date: v })} />
+            </label>
+            <label>
+              ملاحظات
+              <input value={editForm.notes} onChange={(e) => setEditForm({ ...editForm, notes: e.target.value })} />
+            </label>
+          </div>
+          <div className="form-actions">
+            <Button variant="primary" type="button" disabled={busy} onClick={() => void saveEdit()}>
+              {busy ? "جارٍ الحفظ…" : "حفظ التعديل"}
+            </Button>
+            <Button variant="outline-secondary" type="button" onClick={() => setEditing(null)}>
+              إلغاء
+            </Button>
+          </div>
+        </Card>
+      )}
       {clearing && (
         <Card title={`تحصيل/صرف الشيك ${clearing.cheque_number} — ${fmtMoney(clearing.amount)}`}>
           <p className="muted">
@@ -945,6 +1020,11 @@ export default function ChequesPage() {
                           التحصيل لم يقع على الفاتورة المربوطة
                         </div>
                       )}
+                      {c.accounting_warning_ar ? (
+                        <div style={{ fontSize: "0.75rem", color: "var(--warning, #b58100)" }}>
+                          {c.accounting_warning_ar}
+                        </div>
+                      ) : null}
                     </td>
                     <td className="nowrap">
                       <div>{fmtDateDMY(c.issue_date)}</div>
@@ -958,6 +1038,11 @@ export default function ChequesPage() {
                           {c.first_deposit_date && c.first_deposit_date !== c.deposit_date
                             ? ` (أول إيداع ${fmtDateDMY(c.first_deposit_date)})`
                             : ""}
+                        </div>
+                      )}
+                      {c.first_deposit_date && c.first_deposit_date !== c.deposit_date && (
+                        <div className="text-muted" style={{ fontSize: "0.75rem" }}>
+                          أول إيداع {fmtDateDMY(c.first_deposit_date)}
                         </div>
                       )}
                       {c.cleared_date && (
@@ -1032,6 +1117,11 @@ export default function ChequesPage() {
                                 }
                               >
                                 إيداع
+                              </Button>
+                            )}
+                            {(c.status === "PENDING" || c.status === "DUE" || c.status === "UNDER_COLLECTION") && (
+                              <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canCreate} onClick={() => openEdit(c)}>
+                                تعديل
                               </Button>
                             )}
                             {(c.status === "PENDING" || c.status === "DUE" || c.status === "UNDER_COLLECTION") && (

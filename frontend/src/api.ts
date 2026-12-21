@@ -7,6 +7,8 @@
 // تطوير (Vite proxy) + شبكة محلية (Caddy) + سحابة (Caddy + HTTPS).
 // إن كان الـ API على أصل آخر، اضبط VITE_API_URL (مثال: http://192.168.1.10:8000/api)
 // — والكوكي يُرسل عبر CORS لأن الخادم يضبط CORS_ALLOW_CREDENTIALS مع أصل صريح.
+import { humanizeError } from "./errors";
+
 const BASE: string =
   (import.meta.env.VITE_API_URL as string | undefined) ?? "/api";
 
@@ -214,18 +216,10 @@ export function localizeDetail(detail: string): string {
   if (/^Unsupported media type/i.test(text)) return "نوع البيانات المرسل غير مدعوم.";
   if (/^Invalid page/i.test(text)) return "رقم الصفحة المطلوب غير صالح.";
   if (/^JSON parse error/i.test(text)) return "تعذّر قراءة بيانات الطلب.";
-  if (/^Not found\.?$/i.test(text)) return "العنصر غير موجود أو حُذف.";
-  if (/authentication credentials/i.test(text)) return "انتهت الجلسة — سجّل الدخول من جديد.";
-  if (/^This field may not be blank\.?$/i.test(text)) return "هذا الحقل لا يجوز أن يكون فارغًا.";
-  if (/^This field may not be null\.?$/i.test(text)) return "هذا الحقل مطلوب.";
-  if (/^Enter a valid/i.test(text)) return "أدخل قيمة صحيحة في هذا الحقل.";
-  if (/^A valid (integer|number|date)/i.test(text)) return "أدخل قيمة صحيحة في هذا الحقل.";
-  if (/^Date has wrong format/i.test(text)) return "صيغة التاريخ غير صحيحة (YYYY-MM-DD).";
-  if (/^Ensure this value is (greater|less) than or equal to/i.test(text))
-    return "القيمة خارج الحد المسموح لهذا الحقل.";
-  if (/^Ensure this field has no more than/i.test(text)) return "القيمة أطول من الحد المسموح.";
-  if (/already exists/i.test(text)) return "هذه القيمة موجودة بالفعل.";
-  return text;
+  // بقية الأشكال التقنية المعروفة من التعريب المركزي (دفعة ٤)؛ أي نص
+  // آخر — عربي من الخادم أو غير معروف — يمر كما هو.
+  const human = humanizeError(text);
+  return human !== text ? human : text;
 }
 
 async function handle<T>(res: Response): Promise<T> {
@@ -256,7 +250,11 @@ async function handle<T>(res: Response): Promise<T> {
     else if (d && typeof d === "object") {
       const parts: string[] = [];
       for (const [k, v] of Object.entries(d)) {
-        const text = Array.isArray(v) ? v.map(flattenErrorValue).join(", ") : flattenErrorValue(v);
+        // الكود المنظم للبرنامج لا للمستخدم: كان يظهر «code: xxx» خامًا.
+        if (k === "code") continue;
+        const text = Array.isArray(v)
+          ? v.map((item) => localizeDetail(flattenErrorValue(item))).join("، ")
+          : localizeDetail(flattenErrorValue(v));
         // أخطاء النموذج العامة (non_field_errors) تُعرض كنص مباشر —
         // اسم الحقل لا يعني شيئًا للمستخدم.
         parts.push(
@@ -670,6 +668,17 @@ export async function apiBlobUrl(path: string): Promise<string> {
   return URL.createObjectURL(new Blob([html], { type: "text/html; charset=utf-8" }));
 }
 
+/** رابط كائن لصورة من الـAPI بترويسات المصادقة (صورة الصنف).
+ *  <img src> مباشرة لا يحمل التوكن فيرد الخادم 401 في وضع التوكن. */
+export async function apiImageObjectUrl(path: string): Promise<string> {
+  const res = await fetch(`${base()}${path}`, {
+    headers: authHeaders(),
+    credentials: "include",
+  });
+  if (!res.ok) throw new Error(`خطأ ${res.status}`);
+  return URL.createObjectURL(await res.blob());
+}
+
 /** يفتح صفحة HTML بترويسات المصادقة في تبويب جديد (طباعة/معاينة). */
 export async function apiOpenHtml(path: string): Promise<void> {
   const url = await apiBlobUrl(path);
@@ -974,6 +983,8 @@ export interface ClosingPreview {
   fiscal_year_name?: string;
   can_close: boolean;
   blockers: ClosingBlocker[];
+  /** تنبيهات غير مانعة (شيكات مفتوحة/مرتدة/مودعة) — تُعرض ولا تمنع الإقفال. */
+  notices?: (ClosingBlocker & { hint?: string; path?: string })[];
   rows: ClosingRow[];
   net_profit: string;
   total_debit?: string;
@@ -1002,6 +1013,7 @@ export interface Account {
   is_active?: boolean;
   statement_class?: string | null;
   statement_class_estimated?: boolean;
+  control_role?: string;
 }
 
 export interface JournalLine {
@@ -1248,6 +1260,10 @@ export interface Cheque {
   allocations?: ChequeAllocation[];
   /** التحصيل لم يقع على الفاتورة المربوطة — تحذير للعرض فقط. */
   invoice_link_mismatch?: boolean | null;
+  /** علم ترحيل الشيكات المؤجلة في الشركة (مطفأ افتراضيًا). */
+  post_dated_posting_enabled?: boolean;
+  /** تحذير محاسبي صريح: شيك مؤجل بلا قيد أوراق قبض/مستحقة لأن العلم موقوف. */
+  accounting_warning_ar?: string;
   status: string;
   status_display?: string;
   is_overdue?: boolean;
@@ -1270,6 +1286,8 @@ export interface Cheque {
   bounce_fees_total?: string;
   /** قيد مؤجل رُحّل عند التسجيل (مفتاح الشركة مفعّل). */
   post_dated_posted?: boolean;
+  /** لا تحصيل جزئي: الشيك يُحصَّل بمبلغه كاملًا أو يرتد. */
+  partial_collection_supported?: boolean;
   /** سلسلة الاستبدال: الشيك الذي حلّ محل هذا، أو البديل الذي حلّ محله. */
   replaces_number?: string | null;
   replaced_by?: { id: number; cheque_number: string; status: string; amount: string }[];
@@ -1406,6 +1424,13 @@ export interface ApAgingSupplierRow extends ArAgingBuckets {
   overdue?: number;
 }
 
+/** افتتاحي بلا فرع خارج تقرير الفرع — إفصاح لا يدخل الإجماليات. */
+export interface BranchlessOpeningExcluded {
+  count: number;
+  total: string;
+  note_ar: string;
+}
+
 export interface ApAging {
   buckets: ArAgingBuckets;
   total: number;
@@ -1414,6 +1439,7 @@ export interface ApAging {
   net_total?: number;
   overdue: number;
   suppliers: ApAgingSupplierRow[];
+  branchless_opening_excluded?: BranchlessOpeningExcluded | null;
 }
 
 export interface Role {
@@ -1489,6 +1515,8 @@ export interface Product {
   standard_cost?: number;
   /** تتبع المخزون: NONE | BATCH | SERIAL */
   tracking_mode?: string;
+  /** للصنف صورة مرفوعة — تُقرأ من /retail/products/{id}/image/ */
+  has_image?: boolean;
   tax_code?: number | null;
 }
 
@@ -1556,6 +1584,12 @@ export interface Invoice {
   returned_amount?: string | number;
   /** ما دُفع فوق المستحق بعد المرتجع = رصيد دائن للعميل. */
   excess_amount?: string | number;
+  notes?: string;
+  /** شروط مكتوبة للعميل + مرجع أمر شرائه + البائع المسؤول. */
+  terms?: string;
+  po_reference?: string;
+  salesman?: number | null;
+  salesman_name?: string | null;
 }
 
 export interface AuditLogChange {
@@ -1669,6 +1703,12 @@ export interface BackupSchedulerStatus {
   configured: boolean;
   active_schedules: number;
   setup_ok: boolean;
+  /** الأساسية نجحت والوجهة الثانية فشلت (PARTIAL) — ليست إعدادًا سليمًا. */
+  secondary_failed?: boolean;
+  /** آخر تجربة استعادة دورية في قاعدة مؤقتة (بند ٥٦)، أو null إن لم تُجرَ. */
+  last_restore_trial_at?: string | null;
+  last_restore_trial_ok?: boolean | null;
+  last_restore_trial_file?: string;
   overdue: boolean;
   failed_schedules: number;
   last_run_at: string | null;
@@ -1862,6 +1902,11 @@ export interface SalesInvoice {
   journal_number?: string | null;
   /** بماذا سُدِّدت الفاتورة (صفحة التفاصيل فقط). */
   allocations?: InvoiceSettlement[];
+  notes?: string;
+  terms?: string;
+  po_reference?: string;
+  salesman?: number | null;
+  salesman_name?: string | null;
 }
 
 export interface PurchaseOrderLine {
@@ -2383,6 +2428,7 @@ export interface ArAging {
   net_total?: number;
   overdue?: number;
   customers: ArAgingCustomerRow[];
+  branchless_opening_excluded?: BranchlessOpeningExcluded | null;
 }
 
 export interface SalesByProductRow {

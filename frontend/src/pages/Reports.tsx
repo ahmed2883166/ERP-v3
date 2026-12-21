@@ -1014,6 +1014,9 @@ export function ArAgingPage() {
               المتأخر عن تاريخ الاستحقاق: <strong>{fmtMoney(rep.data.overdue)}</strong>
             </p>
           )}
+          {rep.data.branchless_opening_excluded && (
+            <p className="muted" role="note">{rep.data.branchless_opening_excluded.note_ar}</p>
+          )}
         </>
       )}
     </ReportShell>
@@ -1282,6 +1285,9 @@ export function ApAgingPage() {
               </table>
             </div>
           )}
+          {rep.data.branchless_opening_excluded && (
+            <p className="muted" role="note">{rep.data.branchless_opening_excluded.note_ar}</p>
+          )}
         </>
       )}
     </ReportShell>
@@ -1519,7 +1525,23 @@ export function StockReportPage() {
     () => apiGet<{ id: number; name: string }[]>(`/core/branches/?company=${companyId}`),
     [companyId],
   );
-  const rep = useReport<{ rows: StockReportRow[]; total_value: number; slow_moving_count?: number }>(
+  const rep = useReport<{
+    rows: StockReportRow[];
+    total_value: number;
+    slow_moving_count?: number;
+    reorder_rows?: {
+      product_id: number;
+      product_name: string;
+      sku?: string;
+      branch_id: number;
+      branch_name: string;
+      branch_quantity: string;
+      reorder_level: string;
+      suggested_quantity: string;
+      incoming_quantity: string | null;
+      net_suggested_quantity: string | null;
+    }[];
+  }>(
     `/reports/stock/?company=${companyId}&as_of=${appliedAsOf}${appliedBranch ? `&branch=${appliedBranch}` : ""}`,
     [companyId, appliedBranch, appliedAsOf],
     // منتقي الفرع في التقرير كان بلا أثر: ترويسة X-Branch (الفرع النشط)
@@ -1620,6 +1642,35 @@ export function StockReportPage() {
               </tbody>
             </table>
           </div>
+          {(rep.data?.reorder_rows ?? []).length > 0 && (
+            <>
+              <h3 className="sub-title">أصناف عند حد الطلب أو دونه (صف لكل صنف وفرع)</h3>
+              <div className="table-wrap">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>المنتج</th><th>الفرع</th><th>رصيد الفرع</th><th>حد الطلب</th>
+                      <th>الكمية المقترحة</th><th>الوارد بأوامر شراء</th><th>الصافي المقترح</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(rep.data?.reorder_rows ?? []).map((r) => (
+                      <tr key={`${r.branch_id}-${r.product_id}`}>
+                        <td>{r.product_name}{r.sku ? ` (${r.sku})` : ""}</td>
+                        <td>{r.branch_name}</td>
+                        <td className="num">{r.branch_quantity}</td>
+                        <td className="num">{r.reorder_level}</td>
+                        <td className="num">{r.suggested_quantity}</td>
+                        <td className="num">{r.incoming_quantity ?? "—"}</td>
+                        <td className="num"><strong>{r.net_suggested_quantity ?? "—"}</strong></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <p className="muted">المقترح ما يرفع رصيد الفرع إلى حد الطلب، والصافي بعد خصم الوارد من أوامر شراء معتمدة أو جزئية الاستلام.</p>
+            </>
+          )}
         </>
       )}
     </ReportShell>

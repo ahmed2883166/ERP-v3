@@ -290,7 +290,9 @@ class ShipmentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewS
 
     @action(detail=True, methods=["get"])
     def profitability(self, request, pk=None):
-        return Response(shipment_profitability(self.get_object()))
+        # FT-10: تاريخ قطع اختياري ?as_of=YYYY-MM-DD
+        as_of = _parse_date(request.query_params.get("as_of"), "as_of")
+        return Response(shipment_profitability(self.get_object(), as_of=as_of))
 
     @action(detail=True, methods=["get"])
     def sales(self, request, pk=None):
@@ -471,6 +473,7 @@ class ProfitabilityViewSet(BranchScopedMixin, viewsets.ViewSet):
             return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
         date_from = _parse_date(request.query_params.get("date_from"), "date_from")
         date_to = _parse_date(request.query_params.get("date_to"), "date_to")
+        as_of = _parse_date(request.query_params.get("as_of"), "as_of")
         if date_from is not None and date_to is not None and date_from > date_to:
             return Response(
                 {"detail": "فترة التقرير معكوسة: تاريخ البداية بعد تاريخ النهاية."},
@@ -485,6 +488,7 @@ class ProfitabilityViewSet(BranchScopedMixin, viewsets.ViewSet):
             shipment_ids=list(scoped.values_list("pk", flat=True)),
             date_from=date_from,
             date_to=date_to,
+            as_of=as_of,
         )
         # الشحنة بلا تاريخ شحن لا تدخل تقريرًا بفترة. إسقاطها معلن في مخرج
         # التقرير نفسه لا في وصف الدالة وحدها: مستخدم يقرأ مجموعًا ناقصًا
@@ -498,5 +502,6 @@ class ProfitabilityViewSet(BranchScopedMixin, viewsets.ViewSet):
                 "rows": rows,
                 "included_count": len(rows),
                 "excluded_without_shipping_date": excluded,
+                "as_of": str(as_of) if as_of is not None else None,
             }
         )

@@ -882,7 +882,8 @@ export default function TreasuryPage() {
                   onChange={(e) => setTxCounterpart(e.target.value)}
                 >
                   <option value="">— بدون حساب مقابل —</option>
-                  {(counterpartAccounts.data ?? []).map((a) => (
+                  {/* خ-11: الحسابات الرقابية لدفاتر المستندات لا تُختار مقابلًا يدويًا */}
+                  {(counterpartAccounts.data ?? []).filter((a) => !a.control_role).map((a) => (
                     <option key={a.id} value={String(a.id)}>
                       {a.code} — {a.name_ar}
                     </option>

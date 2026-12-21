@@ -100,6 +100,39 @@ class ChequeSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeriali
             obj.post_dated_issue_payment_id or obj.post_dated_interim_entry_id or obj.post_dated_receipt_entry_id
         )
 
+    # خدمي 11: ترحيل الشيك المؤجل (واردًا لأوراق القبض أو صادرًا
+    # لشيكات مستحقة) محكوم بعلم الشركة المطفأ افتراضيًا. بلا إظهار
+    # صريح يقرأ المستخدم ذمة العميل في 1100 كأن لا شيك استُلم.
+    # الحقلان إعلان فقط — لا تغيير في الافتراضي ولا أثر رجعي.
+    post_dated_posting_enabled = serializers.SerializerMethodField()
+    accounting_warning_ar = serializers.SerializerMethodField()
+
+    def get_post_dated_posting_enabled(self, obj):
+        return bool(getattr(obj.company, "post_dated_cheques_enabled", False))
+
+    def get_accounting_warning_ar(self, obj):
+        from core.clock import today as clock_today
+
+        if self.get_post_dated_posting_enabled(obj):
+            return ""
+        if obj.journal_entry_id:
+            return ""
+        if obj.status not in (Cheque.Status.PENDING, Cheque.Status.UNDER_COLLECTION, Cheque.Status.DUE):
+            return ""
+        if not obj.due_date or obj.due_date <= clock_today():
+            return ""
+        if obj.kind == Cheque.Kind.RECEIVED:
+            return (
+                "شيك وارد مؤجل بلا قيد أوراق قبض: ترحيل الشيكات المؤجلة موقوف في إعدادات الشركة، "
+                "فالذمة باقية على العميل (1100) حتى التحصيل — فعّل المفتاح من صفحة الشركة "
+                "لترحيل الشيكات الجديدة عند الاستلام (بلا أثر رجعي على هذا الشيك)."
+            )
+        return (
+            "شيك صادر مؤجل بلا قيد عند الإصدار: ترحيل الشيكات المؤجلة موقوف في إعدادات الشركة، "
+            "فذمة المورد باقية حتى الصرف — فعّل المفتاح من صفحة الشركة لترحيل الشيكات الجديدة "
+            "عند الإصدار (بلا أثر رجعي على هذا الشيك)."
+        )
+
     def get_bounce_fees_total(self, obj):
         from .services import bounce_fees_total
 
@@ -134,6 +167,11 @@ class ChequeSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeriali
     # فرع الشيك هو أساس عزله (views.py)، لكنه لم يكن في الحقول فالواجهة
     # والتقارير لا تراه ولا تفلتر عليه. للقراءة فقط: الفرع يُملأ من الطلب.
     branch_name = serializers.CharField(source="branch.name", read_only=True, default=None)
+    # شيكات 8: لا تحصيل جزئي — معلن في الـAPI لا في docstring داخلي فقط.
+    partial_collection_supported = serializers.SerializerMethodField()
+
+    def get_partial_collection_supported(self, obj):
+        return False
 
     class Meta:
         model = Cheque
@@ -183,6 +221,9 @@ class ChequeSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeriali
             "action_date",
             "bounce_fees_total",
             "post_dated_posted",
+            "partial_collection_supported",
+            "post_dated_posting_enabled",
+            "accounting_warning_ar",
             "created_at",
         ]
         read_only_fields = [
@@ -212,6 +253,8 @@ class ChequeSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeriali
             "action_date",
             "bounce_fees_total",
             "post_dated_posted",
+            "post_dated_posting_enabled",
+            "accounting_warning_ar",
             "created_at",
             "is_overdue",
         ]
@@ -314,6 +357,8 @@ class ChequeUpdateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serial
     """
 
     bank_name = serializers.CharField(max_length=BANK_NAME_MAX, required=False)
+    # شيكات 11: رقم الشيك نفسه كان غير قابل للتصحيح قبل التحصيل.
+    cheque_number = serializers.CharField(max_length=CHEQUE_NUMBER_MAX, required=False)
     related_invoice_number = serializers.CharField(
         max_length=INVOICE_NUMBER_MAX, required=False, allow_blank=True, allow_null=True
     )
@@ -335,6 +380,11 @@ class ChequeUpdateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serial
         if not value.strip():
             raise serializers.ValidationError("اسم البنك مطلوب.")
         return value
+
+    def validate_cheque_number(self, value):
+        if not value.strip():
+            raise serializers.ValidationError("رقم الشيك مطلوب.")
+        return value.strip()
 
     def validate_treasury_account(self, value):
         if value is not None and value.kind != TreasuryAccount.Kind.BANK:

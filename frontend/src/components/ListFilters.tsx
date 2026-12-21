@@ -44,7 +44,12 @@ export function ListFilters(props: ListFiltersProps) {
   } = props;
   const hasActiveFilter =
     search !== "" || status !== "" || dateFrom !== "" || dateTo !== "";
-  const reversedPeriod = Boolean(dateFrom && dateTo && dateFrom > dateTo);
+  // انقلاب الفترة يُرفض في الشاشة نفسها (دفعة ٤) بدل إرساله للخادم
+  // فيرد ٤٠٠ بلا تفسير ظاهر في القائمة.
+  const dateError =
+    showDates && dateFrom && dateTo && dateFrom > dateTo
+      ? "تاريخ «من» أكبر من تاريخ «إلى» — صحّح الفترة أولًا."
+      : null;
   // خمس شيبس كحد أقصى في الصف؛ الباقي في قائمة «المزيد…» فلا يلتف الصف
   // إلى سطر ثانٍ بشيب وحيد.
   const MAX_CHIPS = 5;
@@ -96,9 +101,9 @@ export function ListFilters(props: ListFiltersProps) {
             مسح الفلاتر
           </button>
         )}
-        {reversedPeriod && (
-          <span className="error-box" role="alert">
-            الفترة معكوسة: تاريخ البداية بعد تاريخ النهاية.
+        {dateError && (
+          <span className="error-box small" role="alert">
+            {dateError}
           </span>
         )}
         {extra}

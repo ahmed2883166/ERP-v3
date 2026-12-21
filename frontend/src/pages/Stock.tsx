@@ -4,6 +4,7 @@ import { apiGet, companyIdOf, type Branch, type Product, type StockRow } from ".
 import { useAuth } from "../auth";
 import { Card, ErrorBox, Loading, PageHeader, StockStatusBadge, useLoad } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
+import { ProductCardLink } from "../components/ProductCard";
 
 // صف المخزون مع المخزن (الحقول تأتي من retail/serializers — بلا تعديل على api.ts المركزي).
 type StockRowWithWarehouse = StockRow & {
@@ -145,7 +146,7 @@ export default function StockPage() {
                   const rl = reorderOf(r.product);
                   return (
                     <tr key={`${r.product ?? r.product_name}-${r.warehouse ?? "na"}-${i}`}>
-                      <td>{r.product_name}</td>
+                      <td><ProductCardLink productId={r.product} name={r.product_name} /></td>
                       <td>{r.branch_name ?? "—"}</td>
                       {showWarehouse && (
                         <td>

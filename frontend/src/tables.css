@@ -512,6 +512,19 @@ table.table,
   .table th.nowrap {
     white-space: nowrap;
   }
+  /* الرقم لا يُقصّ بالنقاط على الموبايل (دفعة ٤): قاعدة الخلية العامة
+     (overflow hidden + ellipsis + max-width) كانت تقصّ المبالغ الطويلة
+     فيقرأ المستخدم رقمًا ناقصًا. الرقم كامل والجدول يتمرر أفقيًا. */
+  .table tbody td.num,
+  .table tfoot td.num,
+  .table tbody td.money,
+  .table tfoot td.money,
+  .table tbody td.qty,
+  .table tfoot td.qty {
+    overflow: visible;
+    text-overflow: clip;
+    max-width: none;
+  }
   /* أزرار شريط الإجراءات لا تتكسر كلماتها على سطرين («تصدير» / «CSV»). */
   .row-actions,
   .form-actions {
@@ -1109,6 +1122,15 @@ table.table,
 .table td.cell-code, .table th.cell-code,
 .table td.nowrap, .table th.nowrap,
 .table td .badge { white-space: nowrap; }
+
+/* الأرقام لا تُقصّ أبدًا (دفعة ٤): ellipsis الخلية العامة للنصوص فقط. */
+.table tbody td.num, .table tfoot td.num,
+.table tbody td.money, .table tfoot td.money,
+.table tbody td.qty, .table tfoot td.qty {
+  overflow: visible;
+  text-overflow: clip;
+  max-width: none;
+}
 
 /* سطران بحد أقصى للنص الطويل: الحاوية اللي بيضيفها table-tooltips.ts
    (مش الخلية نفسها — display:-webkit-box على td بيكسر تخطيط الجدول). */

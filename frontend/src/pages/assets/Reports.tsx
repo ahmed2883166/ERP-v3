@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from "react";
 import {
+  apiGet,
   assetsApi,
   companyIdOf,
   fmtMoney,
@@ -50,6 +51,30 @@ export default function ReportsPage() {
 
   const register = useLoad(
     () => assetsApi.registerReport(companyId ?? 0),
+    [companyId],
+  );
+  // مطابقة السجل بالأستاذ كانت API بلا شاشة (دفعة ٤): فرق بين مستندات
+  // الأصول وقيود حسابات الفئات لا يظهر في أي مخرج يراه المحاسب.
+  const reconciliation = useLoad(
+    () =>
+      apiGet<{
+        rows: {
+          asset_account: string;
+          accumulated_account: string;
+          categories: string[];
+          assets: number;
+          register_cost: string;
+          register_accumulated: string;
+          ledger_cost: string;
+          ledger_accumulated: string;
+          cost_difference: string;
+          accumulated_difference: string;
+          matches: boolean;
+        }[];
+        unmapped: { category: string }[];
+        basis_note?: string;
+        matches: boolean;
+      }>(`/assets/reports/register/reconciliation/?company=${companyId ?? 0}`),
     [companyId],
   );
   const disposals = useLoad(
@@ -233,6 +258,65 @@ export default function ReportsPage() {
                 </tbody>
               </table>
             </div>
+          </>
+        )}
+      </Card>
+
+      <Card title="مطابقة سجل الأصول بالأستاذ">
+        <ReportToolbar
+          path="/assets/reports/register/reconciliation/"
+          query={`company=${companyId ?? 0}`}
+          disabled={!reconciliation.data}
+        />
+        {reconciliation.loading ? (
+          <Loading />
+        ) : reconciliation.error ? (
+          <ErrorBox message={reconciliation.error} />
+        ) : !reconciliation.data || reconciliation.data.rows.length === 0 ? (
+          <EmptyState title="لا فئات أصول مربوطة بحسابات للمطابقة بعد." />
+        ) : (
+          <>
+            <p className="muted">
+              {reconciliation.data.matches
+                ? "السجل مطابق للأستاذ في التكلفة والمجمع."
+                : "يوجد فرق بين السجل والأستاذ — راجع الصفوف المعلَّمة قبل الإقفال."}
+            </p>
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>حساب الأصل / المجمع</th><th>الفئات</th><th>الأصول</th>
+                    <th>تكلفة السجل</th><th>تكلفة الأستاذ</th><th>فرق التكلفة</th>
+                    <th>مجمع السجل</th><th>مجمع الأستاذ</th><th>فرق المجمع</th><th>الحالة</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {reconciliation.data.rows.map((r) => (
+                    <tr key={`${r.asset_account}-${r.accumulated_account}`}>
+                      <td>{r.asset_account} / {r.accumulated_account}</td>
+                      <td>{r.categories.join("، ")}</td>
+                      <td className="num">{r.assets}</td>
+                      <td className="num">{fmtMoney(r.register_cost)}</td>
+                      <td className="num">{fmtMoney(r.ledger_cost)}</td>
+                      <td className="num">{fmtMoney(r.cost_difference)}</td>
+                      <td className="num">{fmtMoney(r.register_accumulated)}</td>
+                      <td className="num">{fmtMoney(r.ledger_accumulated)}</td>
+                      <td className="num">{fmtMoney(r.accumulated_difference)}</td>
+                      <td>{r.matches ? "مطابق" : <span className="badge badge-off">فرق</span>}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {reconciliation.data.unmapped.length > 0 && (
+              <p className="muted">
+                فئات بلا حساب مربوط لم تدخل المطابقة:{" "}
+                {reconciliation.data.unmapped.map((u) => u.category).join("، ")}
+              </p>
+            )}
+            {reconciliation.data.basis_note && (
+              <p className="muted">{reconciliation.data.basis_note}</p>
+            )}
           </>
         )}
       </Card>

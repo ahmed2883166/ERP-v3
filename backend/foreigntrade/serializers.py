@@ -199,6 +199,28 @@ class ShipmentSerializer(DisplayNumberMixin, CompanyScopedRelatedFieldsMixin, se
     landed_total = serializers.DecimalField(max_digits=16, decimal_places=2, read_only=True)
     total_quantity = serializers.DecimalField(max_digits=14, decimal_places=3, read_only=True)
     lines_count = serializers.SerializerMethodField()
+    # FT-9 إعلان صريح (لا تنفيذ ناقص صامت): لا حساب «بضاعة في
+    # الطريق» ولا مقدمات مورد في هذا الموديول — الاعتراف المحاسبي
+    # كله عند الاستلام، والسداد قبل الاستلام أو فوق الذمة مرفوض
+    # في الخدمة. تنفيذ GIT/المقدمات مؤجل لأنه يحتاج حسابات ربط
+    # ومسار إقفال عند الاستلام وعكسًا، لا حقلًا شكليًا.
+    goods_in_transit_recognized = serializers.SerializerMethodField()
+    supplier_advance_supported = serializers.SerializerMethodField()
+    accounting_recognition_ar = serializers.SerializerMethodField()
+
+    def get_goods_in_transit_recognized(self, obj):
+        return False
+
+    def get_supplier_advance_supported(self, obj):
+        return False
+
+    def get_accounting_recognition_ar(self, obj):
+        if obj.received_at is not None:
+            return "مستلمة: البضاعة وذمة المورد مثبتتان بقيد الاستلام."
+        return (
+            "غير مستلمة: لا بضاعة في الطريق ولا ذمة مورد في الدفاتر بعد — "
+            "الاعتراف عند الاستلام فقط، ولا سداد/مقدمة للمورد قبل الاستلام (مرفوض صراحة)."
+        )
 
     class Meta:
         model = Shipment
@@ -234,6 +256,9 @@ class ShipmentSerializer(DisplayNumberMixin, CompanyScopedRelatedFieldsMixin, se
             "landed_total",
             "total_quantity",
             "lines_count",
+            "goods_in_transit_recognized",
+            "supplier_advance_supported",
+            "accounting_recognition_ar",
             "received_at",
             "journal_entry",
             "created_at",

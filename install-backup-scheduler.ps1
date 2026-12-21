@@ -1,10 +1,15 @@
 ﻿# تثبيت/فحص مهام المجدول على ويندوز (Task Scheduler).
 #
-# ثلاث مهام مستقلة، كل واحدة على أمر Django لوحده — عشان فشل أو إيقاف واحدة
+# أربع مهام مستقلة، كل واحدة على أمر Django لوحده — عشان فشل أو إيقاف واحدة
 # ما يوقفش التانية:
 #   * ERP-v3 Scheduled Backups      ← run_scheduled_backups        فحص كل ساعة
 #   * ERP-v3 Due Service Invoices   ← generate_due_service_invoices  يومي ٣:٠٠ ص
 #   * ERP-v3 Due Insurance Events   ← apply_due_insurance_events     يومي ٣:٣٠ ص
+#   * ERP-v3 Restore Trial          ← restore_trial                 أسبوعي الأحد ٤:٠٠ ص
+#
+# تجربة الاستعادة الأسبوعية (بند ٥٦): أحدث نسخة تُستعاد في قاعدة مؤقتة
+# وتُحذف، والنتيجة في سجل التدقيق وشاشة النسخ — نسخ «تنجح» شهورًا بلا
+# تجربة لا تثبت أن الاستعادة تعمل يوم الكارثة.
 #
 # مهمة النسخ فحص كل ساعة مش نسخة كل ساعة: بتنفّذ المستحق من BackupSchedule
 # (اليومية ٢:٠٠ ص افتراضيًا)، وبتعيد المحاولة بعد ساعة عند الفشل — عشان كده
@@ -196,7 +201,10 @@ $specs = @(
     # StuckHours:  مهمة «شغالة» أطول من كده = معلّقة.
     @{ Name = "ERP-v3 Scheduled Backups";    Command = "run_scheduled_backups";      Mode = "hourly"; Required = $true;  GraceHours = 2;  StuckHours = 6; Label = "فحص النسخ (كل ساعة)" },
     @{ Name = "ERP-v3 Due Service Invoices"; Command = "generate_due_service_invoices"; Mode = "daily"; Hour = 3; Minute = 0;  Required = $true;  GraceHours = 26; StuckHours = 2; Label = "فواتير الخدمات المستحقة (٣:٠٠)" },
-    @{ Name = "ERP-v3 Due Insurance Events"; Command = "apply_due_insurance_events"; Mode = "daily"; Hour = 3; Minute = 30; Required = $false; GraceHours = 26; StuckHours = 2; Label = "أحداث التأمين المستحقة (٣:٣٠)" }
+    @{ Name = "ERP-v3 Due Insurance Events"; Command = "apply_due_insurance_events"; Mode = "daily"; Hour = 3; Minute = 30; Required = $false; GraceHours = 26; StuckHours = 2; Label = "أحداث التأمين المستحقة (٣:٣٠)" },
+    # اختيارية بنفس منطق التأمين: حزمة قديمة بلا أمر restore_trial تتخطاها
+    # وتتسجّل في أول تثبيت بعد التحديث. GraceHours أسبوع + يوم.
+    @{ Name = "ERP-v3 Restore Trial";       Command = "restore_trial";              Mode = "weekly"; Hour = 4; Minute = 0;  Required = $false; GraceHours = 192; StuckHours = 6; Label = "تجربة الاستعادة الأسبوعية (الأحد ٤:٠٠)" }
 )
 
 if ($Check) {
@@ -287,7 +295,7 @@ if ($Check) {
         foreach ($problem in $problems) { Write-Host ("  - " + $problem) }
         exit 1
     }
-    Write-Host "كله تمام: التلات مهام مسجّلة وجدول النسخ سليم."
+    Write-Host "كله تمام: المهام مسجّلة وجدول النسخ سليم."
     exit 0
 }
 
@@ -323,6 +331,9 @@ foreach ($spec in $specs) {
         if ($spec.Mode -eq "hourly") {
             # فحص كل ساعة: بينفّذ المستحق ويعيد المحاولة بعد ساعة
             $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(5) -RepetitionInterval (New-TimeSpan -Hours 1)
+        } elseif ($spec.Mode -eq "weekly") {
+            $at = [datetime]::Today.AddHours([int]$spec.Hour).AddMinutes([int]$spec.Minute)
+            $trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Sunday -At $at
         } else {
             $at = [datetime]::Today.AddHours([int]$spec.Hour).AddMinutes([int]$spec.Minute)
             $trigger = New-ScheduledTaskTrigger -Daily -At $at
@@ -340,6 +351,8 @@ foreach ($spec in $specs) {
         $registered += $spec.Label
         if ($spec.Mode -eq "hourly") {
             Write-Host ("تم تثبيت '" + $spec.Name + "' (فحص كل ساعة: بتنفّذ النسخ المستحقة وتعيد المحاولة بعد ساعة عند الفشل).")
+        } elseif ($spec.Mode -eq "weekly") {
+            Write-Host ("تم تثبيت '" + $spec.Name + "' (أسبوعي الأحد " + ("{0:00}:{1:00}" -f [int]$spec.Hour, [int]$spec.Minute) + ").")
         } else {
             Write-Host ("تم تثبيت '" + $spec.Name + "' (يومي " + ("{0:00}:{1:00}" -f [int]$spec.Hour, [int]$spec.Minute) + ").")
         }

@@ -204,8 +204,14 @@ class ServiceContractViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
         contract = self.get_object()
         period_day = _parse_date(request.data.get("period") or request.data.get("period_start"), "period")
         invoice_date = _parse_date(request.data.get("invoice_date"), "invoice_date")
+        # خدمي 12: فوترة جزئية اختيارية حتى تاريخ منقضٍ، بسقف متبقي الشهر.
+        through_date = _parse_date(request.data.get("through_date"), "through_date")
         cycle, created = generate_billing_cycle(
-            contract.pk, period_day=period_day, invoice_date=invoice_date, actor=request.user
+            contract.pk,
+            period_day=period_day,
+            invoice_date=invoice_date,
+            actor=request.user,
+            through_date=through_date,
         )
         return Response(
             ServiceBillingCycleSerializer(cycle).data,

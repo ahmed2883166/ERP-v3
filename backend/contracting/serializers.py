@@ -330,7 +330,9 @@ class ContractSerializer(
         return contract
 
 
-class BOQItemSerializer(NonNegativeLineMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+class BOQItemSerializer(
+    NonNegativeLineMixin, CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
+):
     total = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
 
     def validate(self, attrs):
@@ -421,7 +423,7 @@ class SubcontractorSerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
 
 
 class SubcontractorContractLineSerializer(
-    NonNegativeLineMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
+    NonNegativeLineMixin, CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
 ):
     total = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
     boq_code = serializers.CharField(source="boq_item.code", read_only=True)
@@ -686,7 +688,7 @@ class SubcontractorCertificateSerializer(
         ]
 
 
-class BillingLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+class BillingLineSerializer(CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     amount = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
     boq_code = serializers.CharField(source="boq_item.code", read_only=True)
     boq_description = serializers.CharField(source="boq_item.description", read_only=True)
@@ -1063,7 +1065,9 @@ class MaterialIssueSerializer(
         return attrs
 
 
-class ProjectResourceCostSerializer(DisplayNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+class ProjectResourceCostSerializer(
+    DisplayNumberMixin, CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
+):
     """تكلفة عمالة/معدات على مشروع — الإنشاء مسودة، والترحيل عبر الخدمة (M-024/ب)."""
 
     project_name = serializers.CharField(source="project.name", read_only=True)
@@ -1113,7 +1117,9 @@ class ProjectResourceCostSerializer(DisplayNumberMixin, CompanyScopedRelatedFiel
         return attrs
 
 
-class MaterialLossSerializer(DisplayNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+class MaterialLossSerializer(
+    DisplayNumberMixin, CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
+):
     """إتلاف/فاقد مواد — الإنشاء مسودة، والترحيل/العكس عبر الخدمة (M-024)."""
 
     product_name = serializers.CharField(source="product.name", read_only=True)
@@ -1150,7 +1156,9 @@ class MaterialLossSerializer(DisplayNumberMixin, CompanyScopedRelatedFieldsMixin
         return value
 
 
-class MaterialIssueReturnSerializer(DisplayNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+class MaterialIssueReturnSerializer(
+    DisplayNumberMixin, CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
+):
     """مستند المرتجع كما يعرضه الخادم — بأرقام المستندات لا بمعرّفاتها."""
 
     material_issue_number = serializers.CharField(source="material_issue.display_number", read_only=True)
@@ -1192,7 +1200,7 @@ class MaterialIssueReturnSerializer(DisplayNumberMixin, CompanyScopedRelatedFiel
         ]
 
 
-class MaterialIssueReturnCreateSerializer(serializers.Serializer):
+class MaterialIssueReturnCreateSerializer(CompanyCurrencyGuardMixin, serializers.Serializer):
     """جسم طلب المرتجع الجزئي: كمية ومخزن مستلم إلزاميين."""
 
     quantity = serializers.DecimalField(max_digits=15, decimal_places=3, min_value=Decimal("0.001"))
@@ -1234,7 +1242,9 @@ class DirectExpenseSerializer(
         ]
 
 
-class ContractingInvoiceAdjustmentItemSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+class ContractingInvoiceAdjustmentItemSerializer(
+    CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
+):
     customer_name = serializers.CharField(source="customer.name", read_only=True)
     account_name = serializers.CharField(source="account.name_ar", read_only=True)
     kind_display = serializers.CharField(source="get_kind_display", read_only=True)
@@ -1293,7 +1303,9 @@ class ContractingInvoiceAdjustmentItemSerializer(CompanyScopedRelatedFieldsMixin
         return attrs
 
 
-class ContractingInvoiceAdjustmentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+class ContractingInvoiceAdjustmentSerializer(
+    CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
+):
     account_name = serializers.CharField(source="account.name_ar", read_only=True)
     kind_display = serializers.CharField(source="get_kind_display", read_only=True)
 
@@ -1327,7 +1339,7 @@ class ContractingInvoiceAdjustmentSerializer(CompanyScopedRelatedFieldsMixin, se
         return attrs
 
 
-class ContractAdvanceRecoverySerializer(serializers.ModelSerializer):
+class ContractAdvanceRecoverySerializer(CompanyCurrencyGuardMixin, serializers.ModelSerializer):
     billing_number = serializers.CharField(source="billing.display_number", read_only=True)
 
     class Meta:

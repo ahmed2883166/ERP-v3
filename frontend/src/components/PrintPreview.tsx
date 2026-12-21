@@ -131,10 +131,23 @@ export interface PrintDocument {
   meta: { label: string; value: string }[];
   columns: string[];
   rows: { cells: string[]; strong?: boolean }[];
+  /** بنود الإضافة/الخصم المرنة المطبقة (فارغة/غائبة لغير فاتورة البيع). */
+  charges?: PrintCharge[];
   totals: { label: string; value: string; strong?: boolean }[];
   amount_in_words: string;
   qr_svg?: string;
   qr_note?: string;
+}
+
+/** سطر بند إضافة/خصم على الورقة: الاسم والنوع والمبلغ والضريبة. */
+export interface PrintCharge {
+  name: string;
+  kind: string;
+  kind_label: string;
+  /** المبلغ موقّعًا: موجب للإضافة، سالب للخصم — مجموع السطور = الإجمالي. */
+  amount: string;
+  tax_rate: string;
+  tax_amount: string;
 }
 
 /** مقاس الورق المطبوع: A4 للتقرير والمستندات، A5 للمستندات الصغيرة، 80mm للكاشير. */
@@ -267,6 +280,9 @@ export function PrintPreview({
   const sheetCurrency = document?.currency;
   const sheetMeta = document?.meta ?? meta;
   const sheetTotals = document?.totals ?? totals;
+  // بنود الإضافة/الخصم: تظهر قسمًا مستقلًا بعد جدول الأصناف وقبل الإجماليات.
+  const sheetCharges = document?.charges ?? [];
+  const showChargeTax = sheetCharges.some((c) => c.tax_amount !== "0.00" || (c.tax_rate !== "" && c.tax_rate !== "0"));
 
   useEffect(() => {
     if (!companyId) return;
@@ -448,6 +464,36 @@ export function PrintPreview({
               children
             )}
           </div>
+          {sheetCharges.length > 0 && (
+            <div className="print-charges">
+              <div className="print-charges-title">بنود الإضافات والخصومات</div>
+              <table>
+                <thead>
+                  <tr>
+                    <th>البند</th>
+                    <th>النوع</th>
+                    <th>المبلغ</th>
+                    {showChargeTax && <th>الضريبة</th>}
+                  </tr>
+                </thead>
+                <tbody>
+                  {sheetCharges.map((charge, index) => (
+                    <tr key={index}>
+                      <td>{charge.name}</td>
+                      <td>{charge.kind_label}</td>
+                      <td>{charge.amount}</td>
+                      {showChargeTax && (
+                        <td>
+                          {charge.tax_amount}
+                          {charge.tax_rate !== "0" && charge.tax_rate !== "" ? ` (${charge.tax_rate}%)` : ""}
+                        </td>
+                      )}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
           {sheetTotals && sheetTotals.length > 0 && (
             <div className="print-totals">
               {sheetTotals.map((t) => (

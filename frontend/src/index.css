@@ -1687,6 +1687,27 @@ textarea:focus {
   padding: 0.3rem 0;
   border-bottom: 1px solid #ddd;
 }
+/* قسم بنود الإضافة والخصم في الفاتورة المطبوعة: جدول صغير أسفل جدول
+   الأصناف وقبل الإجماليات، بنفس نمط جدول الورقة (بلا ألوان ثيم). */
+.print-charges {
+  margin-top: 0.75rem;
+}
+.print-charges-title {
+  font-weight: 700;
+  font-size: 0.9rem;
+  margin-bottom: 0.35rem;
+}
+.print-charges table {
+  font-size: 0.88rem;
+}
+/* على ورق الكاشير الضيق يبقى القسم داخل عرض الورقة. */
+.print-area.paper-roll80 .print-charges table {
+  font-size: 0.8rem;
+}
+.print-area.paper-roll80 .print-charges th,
+.print-area.paper-roll80 .print-charges td {
+  padding: 0.25rem 0.3rem;
+}
 .print-foot {
   display: flex;
   justify-content: space-between;

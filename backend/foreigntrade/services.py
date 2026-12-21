@@ -176,6 +176,51 @@ def allocate_costs(shipment: Shipment, *, save: bool = True, allow_received: boo
 # --------------------------------------------------------------- الاستلام
 
 
+def _require_batch_data(shipment: Shipment) -> None:
+    """بيانات التشغيلة لكل بند صنف متتبّع — قبل أي حركة مخزون.
+
+    البند الناقص يُسمّى بصنفه وناقصه في رسالة واحدة تجمع كل البنود، فيُكملها
+    المستخدم ويستلم الشحنة. رفض الشحنة كلها لمجرد وجود صنف متتبّع كان يمنع
+    استيراد أي صنف بتشغيلة أصلًا.
+    """
+    problems: list = []
+    serial_products: list = []
+    for line in shipment.lines.select_related("product").order_by("id"):
+        tracking = line.product.tracking_mode
+        if tracking == Product.TrackingMode.SERIAL:
+            serial_products.append(line.product.name)
+            continue
+        if tracking != Product.TrackingMode.BATCH:
+            continue
+        if line.production_date and line.expiry_date and line.production_date > line.expiry_date:
+            raise ValueError(
+                f"بند «{line.product.name}»: تاريخ الصلاحية {line.expiry_date} قبل تاريخ الإنتاج "
+                f"{line.production_date} — صحّح التواريخ قبل الاستلام."
+            )
+        missing = []
+        if not (line.batch_number or "").strip():
+            missing.append("رقم التشغيلة")
+        if line.expiry_date is None:
+            missing.append("تاريخ الصلاحية")
+        if missing:
+            problems.append(f"بند «{line.product.name}» ناقص: {' و'.join(missing)}")
+    if problems:
+        raise ValueError(
+            "بيانات تشغيلة ناقصة في الشحنة — "
+            + "؛ ".join(problems)
+            + ". أكمل بيانات التشغيلة في البند ثم استلم الشحنة."
+        )
+    if serial_products:
+        # الصنف المتتبّع بالسيريال كان يُستلم بلا أرقام سيريال: مخزون قائم
+        # بلا سجل تتبع ولا طريقة لبيعه بعدها. الرفض الصريح أصدق من رصيد بلا تتبع.
+        raise ValueError(
+            "أصناف متتبعة بالسيريال في الشحنة ("
+            + "، ".join(serial_products[:5])
+            + "): بند الشحنة لا يحمل أرقام سيريال بعد، فالاستلام يزيد مخزونًا بلا سجل تتبع. "
+            "استلمها بإذن استلام يحمل السيريالات."
+        )
+
+
 def receive_shipment(
     shipment_id,
     *,
@@ -232,27 +277,26 @@ def receive_shipment(
         # والدفتر في أي تقرير فترة، بلا مستند يفسّره. تاريخ الحركة يمرّ
         # على حارس الفترة المقفلة في ``post_journal`` بدل تخطيه.
         entry_date = movement_date or shipment.arrival_date or clock_today()
-        # صنف متتبع بالتشغيلة: بند الشحنة لا يحمل رقم تشغيلة ولا تاريخ
-        # صلاحية، فالاستلام كان يزيد المخزون العام والطبقات ويترك رصيد
-        # التشغيلات صفرًا — مخزون فعلي بلا تتبع. يُرفض الاستلام كله قبل
-        # أي حركة بدل تسجيل رصيدين مختلفين.
-        tracked_lines = [
-            line.product.name
-            for line in shipment.lines.select_related("product").order_by("id")
-            if line.product.tracking_mode == Product.TrackingMode.BATCH
-        ]
-        if tracked_lines:
-            raise ValueError(
-                "أصناف متتبعة بالتشغيلة في الشحنة ("
-                + "، ".join(tracked_lines[:5])
-                + "): بند الشحنة لا يحمل رقم تشغيلة وتاريخ صلاحية، فالاستلام يزيد المخزون العام "
-                "ويترك رصيد التشغيلات صفرًا. استلمها بإذن استلام يحمل التشغيلة، أو أضف رقم التشغيلة "
-                "وتاريخ الصلاحية لبند الشحنة قبل الاستلام."
-            )
+        # بيانات التشغيلة: الصنف المتتبّع بالتشغيلة يحتاج رقم تشغيلة وتاريخ
+        # صلاحية في بنده، فتتولّد تشغيلته من الشحنة نفسها عند الاستلام.
+        _require_batch_data(shipment)
         inventory_by_account: dict = {}
         inventory_total = Decimal("0")
         variance_total = Decimal("0")
         for line in shipment.lines.select_related("product").order_by("id"):
+            # التشغيلة تُحلّ قبل حركة المخزون حتى تُوسم طبقة التكلفة بها
+            # (نفس مسار فاتورة الشراء وإذن الاستلام — لا مسار مخزون ثانٍ).
+            receipt_batch = None
+            if line.product.tracking_mode == Product.TrackingMode.BATCH:
+                from retail.tracking import get_or_create_batch
+
+                receipt_batch = get_or_create_batch(
+                    company=shipment.company,
+                    branch=shipment.branch,
+                    product=line.product,
+                    batch_number=line.batch_number.strip(),
+                    expiry_date=line.expiry_date,
+                )
             result = receive_stock(
                 company=shipment.company,
                 branch=shipment.branch,
@@ -263,8 +307,23 @@ def receive_shipment(
                 source_id=str(shipment.pk),
                 created_by=actor,
                 warehouse=target_warehouse,
+                batch=receipt_batch,
                 movement_date=movement_date or shipment.arrival_date,
             )
+            if receipt_batch is not None:
+                from retail.tracking import receive_batch
+
+                # رصيد التشغيلة يزيد في نفس المعاملة وبتكلفة الوحدة الواقعة،
+                # فقيمة فرق جردها تعكس تكلفة الاستيراد لا تكلفة الشراء وحدها.
+                receive_batch(
+                    company=shipment.company,
+                    branch=shipment.branch,
+                    product=line.product,
+                    batch_number=line.batch_number.strip(),
+                    expiry_date=line.expiry_date,
+                    quantity=line.quantity,
+                    unit_cost=line.landed_unit_cost,
+                )
             account = resolve_product_accounts(shipment.company, product=line.product)["inventory_account"]
             inventory_by_account[account] = inventory_by_account.get(account, Decimal("0")) + money(
                 result["inventory_value"]
@@ -1356,6 +1415,29 @@ def reverse_shipment_receipt(
         movement_date = entry_date or clock_today()
         reversed_quantities = []
         for line in shipment.lines.select_related("product").order_by("id"):
+            # تشغيلة البند تُخفَّض مع المخزون: عكس الاستلام كان يرجع الكمية
+            # والطبقات ويترك رصيد التشغيلة قائمًا، فيظهر مخزون تشغيلة لم يعد
+            # موجودًا ويُباع منه لاحقًا. الطبقات تُصرف من طبقات هذه التشغيلة
+            # بعينها (لا FEFO على الصنف كله).
+            batch = None
+            if line.product.tracking_mode == Product.TrackingMode.BATCH and (line.batch_number or "").strip():
+                from retail.models import ProductBatch
+
+                batch = (
+                    ProductBatch.objects.select_for_update()
+                    .filter(
+                        company=company,
+                        branch=shipment.branch,
+                        product=line.product,
+                        batch_number=line.batch_number.strip(),
+                    )
+                    .first()
+                )
+                if batch is not None and batch.quantity < line.quantity:
+                    raise ValueError(
+                        f"صُرف من تشغيلة {batch.batch_number} للصنف «{line.product.name}» — "
+                        f"لا يُعكس استلام الشحنة وهي ناقصة (المتاح {batch.quantity}، المطلوب {line.quantity})."
+                    )
             # الصرف يرفض من نفسه إن لم يكفِ الرصيد — لا نسمح بعكس يترك مخزونًا سالبًا.
             consume_stock(
                 company=company,
@@ -1367,8 +1449,12 @@ def reverse_shipment_receipt(
                 source_id=str(shipment.pk),
                 created_by=actor,
                 warehouse=shipment.warehouse,
+                batch=batch,
                 movement_date=movement_date,
             )
+            if batch is not None:
+                batch.quantity -= line.quantity
+                batch.save(update_fields=["quantity"])
             reversed_quantities.append({"product": line.product_id, "quantity": str(line.quantity)})
         original_entry_id = shipment.journal_entry_id
         reversal_entry = reverse_journal(

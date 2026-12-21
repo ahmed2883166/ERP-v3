@@ -235,6 +235,12 @@ class ShipmentLine(models.Model):
     # الفرق عنها هو ما يُرحَّل، ويُقسَّم بين المخزون وتكلفة المبيعات بنسبة
     # الكمية المباعة من البند.
     posted_landed_total = models.DecimalField("التكلفة الواقعة المرحّلة", **MONEY, default=Decimal("0"))
+    # بيانات التشغيلة: تُدخل على البند للأصناف المتتبعة بالتشغيلة فيتولّد
+    # رصيد التشغيلة عند الاستلام. قبلها كان الاستلام يُرفض كله لوجود صنف
+    # متتبّع، لأن البند لا يحمل رقم تشغيلة ولا تاريخ صلاحية.
+    batch_number = models.CharField("رقم التشغيلة", max_length=64, blank=True)
+    production_date = models.DateField("تاريخ الإنتاج", null=True, blank=True)
+    expiry_date = models.DateField("تاريخ الصلاحية", null=True, blank=True)
 
     class Meta:
         verbose_name = "بند شحنة"
@@ -253,6 +259,15 @@ class ShipmentLine(models.Model):
             raise ValidationError({"quantity": "كمية البند يجب أن تكون أكبر من صفر."})
         if self.unit_price is not None and self.unit_price < 0:
             raise ValidationError({"unit_price": "سعر الوحدة لا يكون سالبًا."})
+        # صلاحية قبل الإنتاج تاريخ مستحيل: تشغيلة تنتهي قبل أن تُنتج كانت
+        # تمرّ إلى الأرصدة وتقارير الصلاحية بلا اعتراض.
+        if self.production_date and self.expiry_date and self.production_date > self.expiry_date:
+            raise ValidationError({"expiry_date": "تاريخ الصلاحية لا يكون قبل تاريخ الإنتاج."})
+
+    @property
+    def is_batch_tracked(self) -> bool:
+        """البند لصنف متتبّع بالتشغيلة (يحتاج رقم تشغيلة وتاريخ صلاحية)."""
+        return bool(self.product_id) and self.product.tracking_mode == "BATCH"
 
     def recalculate(self, *, save=True):
         """قيمة البند بالعملة الأجنبية وبالجنيه بسعر صرف الشحنة."""

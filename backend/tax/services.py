@@ -1661,6 +1661,19 @@ def settle_vat_return(
     if net < 0:
         from .models import VatReturnRefund
 
+        # صف الدفعة السالب: الاسترداد حركة نقدية على الإقرار، فتُوثَّق في سجل
+        # الدفعات كما يُوثَّق السداد — بدل أن يبقى الدين مسجَّلًا في تعليق
+        # كود. «المسدَّد» يستثني السالب، والاسترداد يُقرأ من صفوف
+        # VatReturnRefund كما كان.
+        VatReturnPayment.objects.create(
+            vat_return=vat_return,
+            amount=-_to_cents(pay_amount),
+            payment_date=settlement_date,
+            treasury_account=treasury_account,
+            treasury_transaction=txn,
+            created_by=user,
+            note=(f"استرداد رصيد دائن — {str(note or '')[:280]}"),
+        )
         VatReturnRefund.objects.create(
             vat_return=vat_return,
             amount=pay_amount,
@@ -1723,7 +1736,7 @@ def vat_return_paid_amount(vat_return: VatReturn) -> Decimal:
     # الدفعة تُحتسب «مسددة» ما دام قيدها ساريًا: عكس التسوية من شاشة
     # الإقرار يقلب القيد POSTED، فتنزل من المسدَّد تلقائيًا بلا صف يتيم.
     total = (
-        VatReturnPayment.objects.filter(vat_return=vat_return, cancelled_at__isnull=True)
+        VatReturnPayment.objects.filter(vat_return=vat_return, cancelled_at__isnull=True, amount__gt=0)
         .filter(
             Q(treasury_transaction__isnull=True)
             | Q(treasury_transaction__journal_entry__status=JournalEntry.Status.POSTED)

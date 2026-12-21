@@ -24,6 +24,7 @@ from .views import (
     PurchasePriceVarianceView,
     RatiosView,
     SalesByCustomerView,
+    SalesByInvoiceView,
     SalesByPeriodView,
     SalesByProductView,
     SalesTaxView,
@@ -50,6 +51,7 @@ urlpatterns = [
     ),
     path("sales-by-product/", SalesByProductView.as_view(), name="sales-by-product"),
     path("sales-by-customer/", SalesByCustomerView.as_view(), name="sales-by-customer"),
+    path("sales-by-invoice/", SalesByInvoiceView.as_view(), name="sales-by-invoice"),
     path("sales-by-period/", SalesByPeriodView.as_view(), name="sales-by-period"),
     path("stock/", StockReportView.as_view(), name="stock-report"),
     path(

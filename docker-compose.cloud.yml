@@ -19,6 +19,7 @@ services:
     # بقاعدة نص-مرحّلة. للتأكد: SELECT * FROM pg_available_extensions
     # WHERE name = 'btree_gist';
     # ثبّت POSTGRES_IMAGE على digest مجرّب في الإنتاج بدل وسم عائم.
+    # ثبّت الصورة بـdigest عند العميل عبر POSTGRES_IMAGE=postgres:19-alpine@sha256:... (بند ٢٧)
     image: ${POSTGRES_IMAGE:-postgres:19-alpine}
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-erp}
@@ -58,6 +59,9 @@ services:
     build:
       context: .
       dockerfile: backend/Dockerfile
+    # نسخة قبل migrate إن وُجدت هجرات معلّقة على قاعدة قائمة (بند ٢٧):
+    # ترقية تكسر هجرة بلا نسخة قبلية لا رجوع منها. فشل النسخة يوقف الإقلاع.
+    # backup_before_migrate يكنس يتامى النسخ عند الإقلاع أيضًا قبل النسخة.
     command: sh -c "python manage.py backup_before_migrate && python manage.py migrate && gunicorn -c gunicorn.conf.py erp_v3.wsgi:application"
     environment:
       DEBUG: "false"

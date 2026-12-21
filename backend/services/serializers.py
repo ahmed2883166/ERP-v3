@@ -74,6 +74,13 @@ class ServiceContractSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "max_value": "نسبة الضريبة لا تتجاوز مئة بالمئة.",
         },
     )
+    wht_rate = serializers.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        required=False,
+        min_value=Decimal("0"),
+        max_value=Decimal("100"),
+    )
     billing_day = serializers.IntegerField(
         required=False,
         min_value=1,
@@ -111,6 +118,7 @@ class ServiceContractSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "total_amount",
             "hourly_rate",
             "tax_rate",
+            "wht_rate",
             "currency",
             "billing_day",
             "status",

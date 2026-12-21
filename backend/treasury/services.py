@@ -296,22 +296,26 @@ def _assert_not_foreign_control_account(account):
 
 
 def assert_manual_counterpart_allowed(account):
-    """خ-١١: الحساب المقابل في حركة يدوية لا يكون حسابًا رقابيًا.
+    """خ-١١ / fix3-خ11: الحساب المقابل في حركة يدوية لا يكون
+    حسابًا رقابيًا لدفتر فرعي.
 
     قبض يدوي مقابل 1100 بلا مستند عميل يفصل دفتر الذمم الفرعي عن
-    الأستاذ. مسارات المستندات (إيصال/دفعة/عهدة/نثريات) تمرّ من
+    الأستاذ. مسارات المستندات (إيصال/دفعة/عهدة/نثريات/شيك) تمرّ من
     خدماتها الخاصة لا من الإدخال اليدوي، فلا يمسّها هذا الحارس.
+    الصندوق/البنك (1000/1010) وجه الخزينة نفسه لا دفتر مستندات آخر،
+    فيُستثنيان كما في ربط الخزينة.
     """
     if account is None:
         return
     role = (getattr(account, "control_role", "") or "").strip()
-    if not role:
+    if not role or role in _TREASURY_CONTROL_ROLES:
         return
     reason = control_account_reason(account) or role
     raise ValueError(
-        f"حساب {account.code} ({account.name_ar}) حساب رقابي لدفتر {reason} — "
-        "لا يُستخدم مقابلًا لحركة خزينة يدوية بلا مستند؛ سجّل العملية من "
-        "مستندها (إيصال/دفعة/عهدة) أو اختر حسابًا غير رقابي."
+        f"الحساب المقابل {account.code} ({account.name_ar}) حساب رقابي لدفتر {reason} — "
+        "لا يُستخدم مقابلًا لحركة خزينة يدوية بلا مستند، فحركة يدوية "
+        "مقابله تفصل الدفتر الفرعي عن مستنداته؛ سجّل العملية من "
+        "مستندها (إيصال عميل/دفعة مورد/عهدة/شيك) أو اختر حسابًا غير رقابي."
     )
 
 
@@ -1956,8 +1960,10 @@ def unrealized_fx_summary(company, as_of, rate_by_currency=None, branch=None):
         # TRE-2 (٢): مركز سُوّي بقيد صريح لا يُعلَّم مرة أخرى — صفّ التسوية
         # يغيّر book_value فيبقى unrevalued_base ظاهرًا بعدها، والعلم كان
         # سيطلب تسوية ثانية أبدًا.
-        # خامسًا-٣: العلم يصمت بمقدار ما سُوّي فقط — بقية جديدة بعد
-        # إعادة فتح المركز وإغلاقه تُعلَّم من جديد.
+        # خامسًا-٣ / fix3-new3: تسوية سابقة لا تصمّت العلم للأبد —
+        # العلم يصمت بمقدار ما سُوّي فقط، فبقية جديدة بعد إعادة فتح
+        # المركز وإغلاقه (بحركات أجنبية أو بالأساسي) تُعلَّم من جديد،
+        # وبتاريخ التقرير وحده لا بتسويات لاحقة له.
         settled_residual = -sum(
             (
                 row.amount
@@ -2171,7 +2177,9 @@ def settle_closed_fx_position(company, treasury_account, *, reason, as_of=None, 
         raise ValueError("سبب التسوية مطلوب — قيد بلا سبب لا يُراجع لاحقًا.")
     as_of = _require_date(as_of, "تاريخ التسوية") if as_of else clock_today()
     if as_of > clock_today():
-        raise ValueError("تاريخ تسوية المركز الأجنبي لا يكون في المستقبل — سجّلها بتاريخ إغلاق المركز الفعلي.")
+        raise ValueError(
+            f"تاريخ التسوية {as_of} في المستقبل — سجّلها بتاريخ إغلاق المركز الفعلي، فالتسوية تقع بتاريخ حدوثها."
+        )
     account = (
         TreasuryAccount.objects.select_for_update(of=("self",))
         .select_related("account", "currency")
@@ -2190,8 +2198,9 @@ def settle_closed_fx_position(company, treasury_account, *, reason, as_of=None, 
         )
     residual = _money(available_balance_as_of(account, as_of) - book_value)
     # صفّ التعديل يغيّر book_value بالمقدار نفسه، فيبقى `unrevalued_base`
-    # ظاهرًا بعد التسوية — ولهذا تُخصم التسويات السابقة من البقية
-    # الكلية أدناه بدل الحكم عليها وحدها.
+    # ظاهرًا بعد التسوية — ولهذا تُحرس التسوية بالقيود السابقة لا
+    # بالبقية وحدها: تُخصم التسويات السابقة من البقية الكلية أدناه،
+    # وإلا رحّل تشغيل ثانٍ قيدًا ثانيًا للبقية نفسها.
     from .models import TreasuryFxRevaluationAdjustment
 
     # خامسًا-٣: الحارس لكل إغلاق لا مرة واحدة للأبد. صف التسوية يبقي
@@ -2210,6 +2219,10 @@ def settle_closed_fx_position(company, treasury_account, *, reason, as_of=None, 
             entry__entry_date__lte=as_of,
         ).select_related("entry")
     )
+    # fix3-new3 بالمقدار لا بوجود حركة أجنبية لاحقة: مركز أُعيد فتحه
+    # وأُغلق ببقية جديدة يُسوّى بالبقية الجديدة وحدها (ولو نشأت من
+    # حركة بالأساسي أو في يوم التسوية نفسه)، وتشغيل ثانٍ بلا بقية
+    # جديدة يُرفض فلا تتكرر البقية مرتين.
     settled_residual = -sum((row.amount for row in prior_settlements), Decimal("0"))
     residual = _money(residual - settled_residual)
     if residual == 0 and not dry_run:
@@ -2217,7 +2230,7 @@ def settle_closed_fx_position(company, treasury_account, *, reason, as_of=None, 
         raise ValueError(
             f"مركز خزينة «{account.name}» ({account.currency.code}) سُوّي بالفعل"
             + (f" في القيد {previous.entry.number}" if previous else "")
-            + " ولا بقية جديدة بعد آخر إغلاق — اعكس قيد التسوية أولًا إن أردت إعادة التسوية."
+            + " ولا بقية جديدة بعد آخر إغلاق — اعكس قيد التسوية أولًا إن أردت إعادة التسوية، وإلا تكررت البقية مرتين."
         )
     amount = abs(residual)
     # المركز أُغلق فالفرق محقق: يُقيَّد على أرباح/خسائر فروق العملة المحققة.

@@ -412,6 +412,22 @@ class SalesByCustomerView(_ReportView):
         return self._respond(request, "sales-by-customer", payload)
 
 
+class SalesByInvoiceView(_ReportView):
+    """ربحية كل فاتورة بيع مرحّلة (صافي قبل الضريبة − تكلفة بنودها)."""
+
+    required_activity = "retail"
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        date_from, date_to, err = self._period(request)
+        if err:
+            return err
+        payload = services.sales_by_invoice(company, date_from, date_to, branch=self._branch(request))
+        return Response(payload)
+
+
 class SalesByPeriodView(_ReportView):
     required_activity = "retail"
 
@@ -496,7 +512,11 @@ class DashboardSummaryView(_ReportView):
         company, err = _get_company(request)
         if err:
             return err
-        payload = services.dashboard_summary(company, branch=self._branch(request))
+        raw_as_of = (request.query_params.get("as_of") or "").strip()
+        as_of = _parse_date(raw_as_of, None)
+        if raw_as_of and as_of is None:
+            return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
+        payload = services.dashboard_summary(company, branch=self._branch(request), as_of=as_of)
         return self._respond(request, "dashboard-summary", payload)
 
 

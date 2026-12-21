@@ -70,11 +70,16 @@ REVENUE_CODES = {
     "4710",
     "4720",  # أرباح فروق عملة غير محققة
 }  # 4220 تعويضات تأمين الأصول
-# إيراد النشاط وحده يدخل مجمل الربح (ق-8): مبيعات/نقل/خدمات/مقاولات/طبي.
-# الإيرادات الأخرى (4200) وأرباح الاستبعاد (4210) والتعويضات (4220) وفروق
-# العملة (4710/4720) وأي حساب إيراد مخصص خارج هذه الجذور تُفصل أسفل المجمل،
-# فلا يتضخم الهامش بإيراد لا تكلفة مباشرة له. البادئة تشمل الحسابات الفرعية.
+# إيراد النشاط (ق-8): مبيعات/نقل/خدمات/مقاولات/طبي — هو وحده ما يقابل
+# تكلفة البضاعة وتكاليف المشاريع في مجمل الربح. الإيرادات الأخرى (4200)
+# وأرباح الاستبعاد والتعويضات وفروق العملة (4210/4220/4710/4720) ليست
+# نشاطًا، ودخولها المجمل كان يرفع الهامش بلا بيع مقابل (0.4814 بدل 0.4000).
+# حساب إيراد مخصص تحت أحد هذه الجذور يرث صفة النشاط، وحساب مربوط بفئة/
+# صنف منتج كحساب إيراد كذلك؛ ما عداه إيراد آخر حتى يربطه المستخدم بنشاط.
+# البادئات (دفعة ٢) تشمل الحسابات الفرعية بأكوادها حتى لو لم تُربط بأب.
+ACTIVITY_REVENUE_CODES = {"4000", "4010", "4100", "4300", "4310"}
 ACTIVITY_REVENUE_PREFIXES = ("400", "401", "410", "430", "431")
+OTHER_REVENUE_CODES = REVENUE_CODES - ACTIVITY_REVENUE_CODES
 COGS_CODES = {"5000"}
 PROJECT_COST_CODES = {"6300"}
 STD_VARIANCE_CODES = {"5100"}
@@ -368,35 +373,57 @@ def income_statement(company, date_from, date_to, branch=None) -> dict:
     # أكواد تكلفة البضاعة مرة واحدة: نفس المجموعة تُستخدم في الإجمالي
     # وفي تصنيف البنود، فنداء _product_account_codes مرة ثانية كان يضيف
     # استعلامًا على مسار لوحة المعلومات التي تنادي القائمة أيضًا.
-    cogs_codes = COGS_CODES | _product_account_codes(company)["cogs"]
+    product_codes = _product_account_codes(company)
+    cogs_codes = COGS_CODES | product_codes["cogs"]
     cogs = _account_net(rows, cogs_codes)
     project_costs = _account_net(rows, PROJECT_COST_CODES)
+    # خدمات مشتراة مباشرة (5300) تكلفة نشاط خدمي مباشرة كتكاليف المشاريع:
+    # بقاؤها أسفل المجمل كان يضخّم مجمل ربح شركة مقاولات/خدمات (إيراد بلا
+    # تكلفته المباشرة) ويضخّم هامش المجمل في النسب.
+    direct_service_costs = _account_net(rows, {"5300"})
+    direct_activity_costs = project_costs + direct_service_costs
     std_variance = _account_net(rows, STD_VARIANCE_CODES)
     stock_diff = _account_net(rows, STOCK_DIFF_CODES)
-    other_expenses = _kind_net(rows, "expense") - cogs - project_costs - std_variance - stock_diff
-    # مجمل ربح النشاط (ق-8): إيراد النشاط − تكلفته المباشرة (بضاعة + مشاريع).
-    # كان كل الإيراد (مقاولات وفروق عملة وإيرادات أخرى) يدخل المجمل وتكلفة
-    # المشروع أسفله، فالهامش مضخم. الإيرادات الأخرى تُفصل أسفل المجمل،
-    # وصافي الربح كما هو بالضبط.
-    activity_revenue = sum(
-        (
-            Decimal(row["credit"] or "0") - Decimal(row["debit"] or "0")
-            for row in rows
-            if row["kind"] == "revenue" and row["code"].startswith(ACTIVITY_REVENUE_PREFIXES)
-        ),
-        Decimal("0"),
-    ).quantize(CENT, rounding=ROUND_HALF_UP)
+    other_expenses = (
+        _kind_net(rows, "expense") - cogs - project_costs - direct_service_costs - std_variance - stock_diff
+    )
+    # مجمل ربح النشاط (ق-8): إيراد النشاط وحده ناقص تكلفته المباشرة
+    # (بضاعة + مشاريع + خدمات مشتراة مباشرة). الإيرادات الأخرى أسفل
+    # المجمل، فلا يرفع ربح عملة أو تعويض هامش البيع، ولا تبقى تكلفة
+    # المشروع/الخدمة أسفل مجملٍ يحمل إيرادها. صافي الربح كما هو.
+    activity_codes = ACTIVITY_REVENUE_CODES | product_codes.get("revenue", set())
+    revenue_codes_present = {row["code"] for row in rows if row["kind"] == "revenue"}
+    # بادئات دفعة ٢: حساب فرعي بكوده تحت جذر نشاط نشاطٌ ولو بلا أب مربوط.
+    activity_codes |= {code for code in revenue_codes_present if code.startswith(ACTIVITY_REVENUE_PREFIXES)}
+    if revenue_codes_present - activity_codes - OTHER_REVENUE_CODES:
+        # حساب إيراد مخصص: صفته من شجرته — تحت جذر نشاط = نشاط.
+        parent_of = dict(ChartOfAccount.objects.filter(company=company).values_list("code", "parent__code"))
+
+        def _is_activity(code):
+            node, seen = code, set()
+            while node and node not in seen:
+                if node in activity_codes:
+                    return True
+                seen.add(node)
+                node = parent_of.get(node)
+            return False
+
+        activity_codes = activity_codes | {code for code in revenue_codes_present if _is_activity(code)}
+    # فائض الجرد داخل 4200 (إيراد آخر) وقد فُصل أصلًا من `revenue`،
+    # فإيراد النشاط لا يمسّه، والإيراد الآخر = الباقي بلا الفائض.
+    activity_revenue = _account_net(rows, activity_codes)
     other_revenue = revenue - activity_revenue
-    gross_profit = activity_revenue - cogs - project_costs
+    gross_profit_before_direct = activity_revenue - cogs
+    gross_profit = gross_profit_before_direct - direct_activity_costs
     net_income = gross_profit + other_revenue - std_variance - stock_diff - other_expenses + stock_surplus
     # بنود القائمة بالحساب: ورقة الطباعة تعرض كل بند بسطر (مدين/دائن/رصيد)
     # تحت بنده، فالإجماليات وحدها لا تكفي. البنود تُصنَّف بنفس مجموعات
     # الأكواد المستخدمة في الإجماليات أعلاه، فلا يظهر سطر في غير بنده.
     _buckets = {
-        "revenue": [],
-        "other_revenue": [],
+        "activity_revenue": [],
         "cogs": [],
         "project_costs": [],
+        "other_revenue": [],
         "standard_cost_variance": [],
         "stock_difference": [],
         "other_expenses": [],
@@ -412,10 +439,10 @@ def income_statement(company, date_from, date_to, branch=None) -> dict:
             amount = Decimal(row["debit"] or "0") - Decimal(row["credit"] or "0")
         code = row["code"]
         if row["kind"] == "revenue":
-            key = "revenue" if code.startswith(ACTIVITY_REVENUE_PREFIXES) else "other_revenue"
+            key = "activity_revenue" if code in activity_codes else "other_revenue"
         elif code in cogs_codes:
             key = "cogs"
-        elif code in PROJECT_COST_CODES:
+        elif code in PROJECT_COST_CODES or code == "5300":
             key = "project_costs"
         elif code in STD_VARIANCE_CODES:
             key = "standard_cost_variance"
@@ -423,6 +450,10 @@ def income_statement(company, date_from, date_to, branch=None) -> dict:
             key = "stock_difference"
         else:
             key = "other_expenses"
+        if code == "4200" and stock_surplus:
+            # فائض الجرد بند مستقل أسفل القائمة: يُخصم من سطر 4200 هنا
+            # حتى يساوي مجموع سطور الإيرادات الأخرى إجماليها بلا تكرار.
+            amount -= stock_surplus
         if amount == 0:
             continue
         _buckets[key].append(
@@ -435,18 +466,18 @@ def income_statement(company, date_from, date_to, branch=None) -> dict:
             }
         )
     _income_totals = {
-        "revenue": activity_revenue,
-        "other_revenue": other_revenue,
+        "activity_revenue": activity_revenue,
         "cogs": cogs,
-        "project_costs": project_costs,
+        "project_costs": direct_activity_costs,
+        "other_revenue": other_revenue,
         "standard_cost_variance": std_variance,
         "stock_difference": stock_diff,
         "other_expenses": other_expenses,
     }
     _income_labels = {
-        "revenue": "إيرادات النشاط",
+        "activity_revenue": "إيرادات النشاط",
         "cogs": "تكلفة البضاعة المباعة",
-        "project_costs": "تكاليف المشاريع",
+        "project_costs": "تكاليف مباشرة (مشاريع وخدمات مشتراة)",
         "other_revenue": "إيرادات أخرى",
         "standard_cost_variance": "فروق التكلفة المعيارية",
         "stock_difference": "فروق المخزون",
@@ -479,9 +510,16 @@ def income_statement(company, date_from, date_to, branch=None) -> dict:
         "revenue": _money(revenue),
         "activity_revenue": _money(activity_revenue),
         "other_revenue": _money(other_revenue),
-        "gross_profit_basis_ar": "إيرادات النشاط − تكلفة البضاعة − تكاليف المشاريع؛ الإيرادات الأخرى أسفل المجمل",
+        "gross_profit_basis_ar": "إيرادات النشاط − تكلفة البضاعة − التكاليف المباشرة (مشاريع وخدمات مشتراة)؛ الإيرادات الأخرى أسفل المجمل",
         "cogs": _money(cogs),
         "gross_profit": _money(gross_profit),
+        "gross_profit_note_ar": (
+            "مجمل الربح = إيرادات النشاط (مبيعات/نقل/خدمات/مقاولات/طبي) − تكلفة البضاعة "
+            "− التكاليف المباشرة (مشاريع وخدمات مشتراة)؛ الإيرادات الأخرى وفروق العملة أسفل المجمل لا داخله."
+        ),
+        "gross_profit_before_direct_activity_costs": _money(gross_profit_before_direct),
+        "direct_activity_costs": _money(direct_activity_costs),
+        "direct_service_costs": _money(direct_service_costs),
         "project_costs": _money(project_costs),
         "standard_cost_variance": _money(std_variance),
         "stock_difference": _money(stock_diff),
@@ -630,6 +668,10 @@ def balance_sheet(company, as_of_date, branch=None) -> dict:
         if clearing < 0:
             assets -= clearing
             liabilities += -clearing
+    # نفس إعادة التصنيف تسري على التقسيم متداول/غير متداول وعلى أقسام
+    # الشاشة: كانت الإجماليات تصنّف 1900 الدائن التزامًا والتقسيم/الأقسام
+    # تعرضه أصلًا سالبًا، فيختلف مجموع الأقسام عن إجمالي الميزانية.
+    _clearing_reclass = clearing_codes if branch is not None and clearing < 0 else set()
     # تقسيم متداول/غير متداول: يُعرض حين يكون للحسابات تصنيف صريح
     # (statement_class)، وإلا يبقى البند غائبًا فلا يتغير شكل التقرير
     # لشركة لم تُصنَّف حساباتها بعد.
@@ -705,6 +747,7 @@ def balance_sheet(company, as_of_date, branch=None) -> dict:
             "current_liabilities": Decimal("0"),
             "non_current_liabilities": Decimal("0"),
         }
+        _clearing_by_bucket = {}
         for row in rows:
             if row["kind"] not in ("asset", "liability"):
                 continue
@@ -713,16 +756,32 @@ def balance_sheet(company, as_of_date, branch=None) -> dict:
                 # كان يجمعه أصلًا متداولًا سالبًا فيناقض الإجماليات والنسب.
                 continue
             net = Decimal(row["debit"] or "0") - Decimal(row["credit"] or "0")
+            if row["code"] in _clearing_reclass and net < 0:
+                _split["current_liabilities"] += -net
+                continue
             cls = _class_of(row["code"], row["kind"])
             if cls == "CURRENT_ASSET":
                 _split["current_assets"] += net
+                if row["code"] in clearing_codes:
+                    _clearing_by_bucket["current_assets"] = (
+                        _clearing_by_bucket.get("current_assets", Decimal("0")) + net
+                    )
             elif cls == "NON_CURRENT_ASSET":
                 _split["non_current_assets"] += net
+                if row["code"] in clearing_codes:
+                    _clearing_by_bucket["non_current_assets"] = (
+                        _clearing_by_bucket.get("non_current_assets", Decimal("0")) + net
+                    )
             elif cls == "CURRENT_LIABILITY":
                 _split["current_liabilities"] += -net
             elif cls == "NON_CURRENT_LIABILITY":
                 _split["non_current_liabilities"] += -net
-        if clearing < 0:
+        if branch is not None and clearing < 0:
+            # ج-1: نفس إعادة تصنيف 1900 الدائن في الإجماليات — التقسيم
+            # كان يجمعه أصلًا سالبًا فيخالف الإجماليات والنسب (مخزون
+            # 50,000 وجارٍ دائن 50,000: متداول صفر/صفر بدل 50,000/50,000).
+            for bucket, amount in _clearing_by_bucket.items():
+                _split[bucket] -= amount
             _split["current_liabilities"] += -clearing
         statement_split = {key: _money(value) for key, value in _split.items()}
 
@@ -784,11 +843,17 @@ def balance_sheet(company, as_of_date, branch=None) -> dict:
         """
         kind = account["kind"]
         code = account["code"]
+        if branch is not None and clearing < 0 and code in clearing_codes:
+            # ج-1 في الأقسام المطبوعة أيضًا: 1900 الدائن في الفرع
+            # المستلم خصم متداول، لا أصل سالب في قسم الأصول.
+            return "current_liabilities"
         # المجمع يتبع قسم أصله: مجمع إهلاك أصول ثابتة لا يذهب إلى «غير مصنف»
         # لأن تصنيفه فارغ، وإلا انفصل عن الأصل الذي يخصمه.
         owner = _contra_owner.get(code)
         if owner and owner in _account_by_code:
             return _section_key(_account_by_code[owner])
+        if code in _clearing_reclass:
+            return "current_liabilities" if any(_classes.values()) else "liabilities"
         if kind == "equity":
             return "equity"
         explicit = _classes.get(code)
@@ -840,7 +905,12 @@ def balance_sheet(company, as_of_date, branch=None) -> dict:
         # جذر المجموعة: حساب بلا أب أو أبوه في مجموعة أخرى.
         if not parent or parent not in _account_by_code or _section_key(_account_by_code[parent]) != key:
             _section_roots[key].append(code)
-        sign = Decimal("-1") if account["kind"] in ("liability", "equity") else Decimal("1")
+        sign = (
+            Decimal("-1")
+            if account["kind"] in ("liability", "equity")
+            or (branch is not None and clearing < 0 and code in clearing_codes)
+            else Decimal("1")
+        )
         own_amount = _own.get(code, Decimal("0")) * sign
         if own_amount > 0:
             _section_cost[key] += own_amount
@@ -874,7 +944,10 @@ def balance_sheet(company, as_of_date, branch=None) -> dict:
         for root in roots:
             _walk(root, 0, key)
             _section_totals[key] += _roll(root) * (
-                Decimal("-1") if _account_by_code[root]["kind"] in ("liability", "equity") else Decimal("1")
+                Decimal("-1")
+                if _account_by_code[root]["kind"] in ("liability", "equity")
+                or (branch is not None and clearing < 0 and root in clearing_codes)
+                else Decimal("1")
             )
     # التسمية من تصنيفات الشجرة نفسها (StatementClass) لا من نص مكتوب هنا،
     # فأي تسمية يغيّرها المستخدم في الشجرة تظهر في الورقة كما هي.
@@ -1567,6 +1640,19 @@ def _contracting_open_items(company, as_of_date, branch=None):
     return _contracting_open_items_with_credits(company, as_of_date, branch)[0]
 
 
+def _ledger_balance_as_of(company, code, as_of_date, branch=None) -> Decimal:
+    """رصيد حساب في الدفتر (مدين − دائن) حتى تاريخ، بنطاق الفرع نفسه.
+
+    تجميع واحد على سطور الحساب نفسه بدل ميزان مراجعة كامل — الأعمار
+    والضريبة تُستدعى في اللوحة، فلا يجوز أن تضيف كلٌّ منها ميزانًا كاملًا.
+    """
+    lines = effective_journal_lines(company).filter(account__code=code, entry__entry_date__lte=as_of_date)
+    if branch is not None:
+        lines = lines.filter(branch_line_q(branch))
+    totals = lines.aggregate(debit=Sum("debit"), credit=Sum("credit"))
+    return (totals["debit"] or Decimal("0")) - (totals["credit"] or Decimal("0"))
+
+
 def ar_aging(company, as_of_date, branch=None) -> dict:
     """أعمار الذمم المدينة: تحصيلات ومرتجعات تُوزَّع على أقدم الفواتير أولًا (FIFO).
 
@@ -1977,12 +2063,17 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
             key=lambda x: -(x["total"] - per_customer_advances.get(x["customer_id"], Decimal("0"))),
         )
     ]
+    # مقدمات العملاء الحقيقية على 2140 (إيراد مؤجل) لا تظهر في advances
+    # المستندية وحدها: عميل دفع مقدمًا ولم يُخصَّص بعد رصيده على 2140،
+    # فالشاشة كانت لا تراه. يُعرض رصيد الدفتر صراحة بجانب المستندي.
+    ledger_advances = -_ledger_balance_as_of(company, "2140", as_of_date, branch=branch)
     return {
         "company": company.id,
         "as_of": str(as_of_date),
         "buckets": {k: _money(v) for k, v in buckets.items()},
         "total": _money(total),
         "advances": _money(advances_total),
+        "ledger_advance_balance_2140": _money(ledger_advances),
         "net_total": _money(total - advances_total),
         "overdue": _money(overdue_total),
         "customers": customers,
@@ -2773,12 +2864,14 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
             key=lambda x: -(x["total"] - per_supplier_advances.get(x["supplier_id"], Decimal("0"))),
         )
     ]
+    ledger_advances = _ledger_balance_as_of(company, "1190", as_of_date, branch=branch)
     return {
         "company": company.id,
         "as_of": str(as_of_date),
         "buckets": {k: _money(v) for k, v in buckets.items()},
         "total": _money(total),
         "advances": _money(advances_total),
+        "ledger_advance_balance_1190": _money(ledger_advances),
         "net_total": _money(total - advances_total),
         "overdue": _money(overdue_total),
         "suppliers": suppliers,
@@ -3081,6 +3174,8 @@ def sales_by_product(company, date_from, date_to, branch=None) -> dict:
         "date_to": str(date_to),
         "rows": rows,
         "total_revenue": _money(total_revenue),
+        "activity": "retail",
+        "activity_note_ar": "مبيعات تجارية (retail) فقط — لا تُجمع مع ربحية الأنشطة الأخرى وإلا تضاعف الإيراد.",
     }
 
 
@@ -3252,7 +3347,8 @@ def sales_by_customer(company, date_from, date_to, branch=None) -> dict:
                 "sales_total_with_tax": _money(entry["gross_total"] - entry["returns_gross_total"]),
                 "cogs": _money(cogs),
                 "gross_profit": _money(gross_profit),
-                # هامش على صافي سالب/صفر رقم مضلل (+40% لخسارة) — فارغ.
+                # هامش على صافي سالب/صفر رقم بلا معنى (ربح −8,000 على صافي
+                # −20,000 كان يعرض +40%): يُترك فارغًا صراحة.
                 "gross_margin_pct": (
                     str((gross_profit / net_sales * Decimal("100")).quantize(Decimal("0.01")))
                     if net_sales > 0
@@ -3274,11 +3370,81 @@ def sales_by_customer(company, date_from, date_to, branch=None) -> dict:
         "total_with_tax": _money(sum((Decimal(r["sales_total_with_tax"]) for r in rows), Decimal("0"))),
         "total_cogs": _money(total_cogs),
         "total_gross_profit": _money(total_net - total_cogs),
+        "activity": "retail",
+        "activity_note_ar": "مبيعات تجارية (retail) فقط — لا تُجمع مع ربحية الأنشطة الأخرى وإلا تضاعف الإيراد.",
         "basis": "pre_tax",
         "note_ar": (
             "المبيعات قبل الضريبة (تطابق إيراد 4000)، والعمود شامل الضريبة منفصل، "
             "وربحية العميل = صافي المبيعات قبل الضريبة − تكلفة البضاعة المباعة."
         ),
+    }
+
+
+def sales_by_invoice(company, date_from, date_to, branch=None) -> dict:
+    """ربحية كل فاتورة بيع مرحّلة: صافي قبل الضريبة − تكلفة بنودها.
+
+    كانت الربحية على مستوى العميل/الصنف فقط، ففاتورة خاسرة تختبئ داخل
+    عميل رابح. الهامش فارغ عند صافي غير موجب (لا نسبة على أساس سالب).
+    """
+    scope = {"branch": branch} if branch is not None else {}
+    invoices = (
+        SalesInvoice.objects.filter(
+            company=company,
+            status=SalesInvoice.Status.POSTED,
+            invoice_date__gte=date_from,
+            invoice_date__lte=date_to,
+            **scope,
+        )
+        .select_related("customer")
+        .order_by("invoice_date", "id")
+    )
+    cogs_by_invoice = {
+        row["invoice_id"]: row["cogs"] or Decimal("0")
+        for row in SalesInvoiceLine.objects.filter(
+            invoice__company=company,
+            invoice__status=SalesInvoice.Status.POSTED,
+            invoice__invoice_date__gte=date_from,
+            invoice__invoice_date__lte=date_to,
+            **{f"invoice__{key}": value for key, value in scope.items()},
+        )
+        .values("invoice_id")
+        .annotate(cogs=Sum("cogs_amount"))
+    }
+    rows = []
+    for inv in invoices:
+        net_sales = Decimal(inv.total or "0") - Decimal(inv.tax_total or "0")
+        cogs = cogs_by_invoice.get(inv.pk, Decimal("0"))
+        gross_profit = net_sales - cogs
+        rows.append(
+            {
+                "invoice_id": inv.pk,
+                "number": inv.number,
+                "invoice_date": str(inv.invoice_date),
+                "customer_id": inv.customer_id,
+                "customer_name": inv.customer.name if inv.customer_id else "",
+                "net_sales": _money(net_sales),
+                "tax": _money(inv.tax_total),
+                "cogs": _money(cogs),
+                "gross_profit": _money(gross_profit),
+                "gross_margin_pct": (
+                    str((gross_profit / net_sales * Decimal("100")).quantize(Decimal("0.01")))
+                    if net_sales > 0
+                    else None
+                ),
+            }
+        )
+    total_net = sum((Decimal(r["net_sales"]) for r in rows), Decimal("0"))
+    total_cogs = sum((Decimal(r["cogs"]) for r in rows), Decimal("0"))
+    return {
+        "company": company.id,
+        "branch_id": branch.id if branch is not None else None,
+        "date_from": str(date_from),
+        "date_to": str(date_to),
+        "activity": "retail",
+        "rows": rows,
+        "total_net_sales": _money(total_net),
+        "total_cogs": _money(total_cogs),
+        "total_gross_profit": _money(total_net - total_cogs),
     }
 
 
@@ -3393,6 +3559,8 @@ def sales_by_period(company, date_from, date_to, group="month", branch=None) -> 
         "group": group,
         "rows": rows,
         "total": _money(total),
+        "activity": "retail",
+        "activity_note_ar": "مبيعات تجارية (retail) فقط — لا تُجمع مع ربحية الأنشطة الأخرى وإلا تضاعف الإيراد.",
     }
 
 
@@ -3782,6 +3950,7 @@ def stock_ledger(
     )
 
     balance_totals = {}
+    uncovered_by_key = {}
     # كمية الطبقات لكل مفتاح — مرجع المطابقة، منفصلة عن كمية التقييم بعد
     # إضافة الرصيد القديم غير المغطى بالطبقات.
     layer_quantities = {}
@@ -3802,6 +3971,7 @@ def stock_ledger(
             layers_at_date = layer_quantity - net_quantity
             layer_quantities[key] = layers_at_date
             uncovered = quantity - layers_at_date
+            uncovered_by_key[key] = uncovered if uncovered > 0 else Decimal("0")
             if uncovered > 0:
                 # رصيد قديم بلا طبقات: الجزء غير المغطى يُقيَّم بسعر الشراء —
                 # نفس قاعدة stock_value الموثقة — وإلا قرأ الدفتر قيمة صفر
@@ -3941,6 +4111,15 @@ def stock_ledger(
                 "nrv_value": str(nrv_value) if nrv_value is not None else None,
                 "assessment_date": str(assessment["assessment_date"]) if assessment else None,
                 "at_risk": bool(nrv_value is not None and cost_value > nrv_value),
+                # جزء بلا طبقات قُيّم تقديريًا بسعر الشراء الحالي لا بتكلفة
+                # طبقة تاريخية — يُعلَن برقمه بدل أن يمر كقيمة دفترية مؤكدة.
+                "uncovered_quantity": str(uncovered_by_key.get((product_id, warehouse_id), Decimal("0"))),
+                "valuation_estimated": bool(uncovered_by_key.get((product_id, warehouse_id), Decimal("0")) > 0),
+                "valuation_basis_ar": (
+                    "جزء غير مغطى بطبقات قُيّم بسعر الشراء الحالي (تقديري)"
+                    if uncovered_by_key.get((product_id, warehouse_id), Decimal("0")) > 0
+                    else "طبقات/متوسط/معياري مؤرخ"
+                ),
             }
         )
 
@@ -4056,6 +4235,7 @@ def stock_report(company, branch_id=None, *, with_cost=True, as_of=None) -> dict
         stocks = stocks.filter(branch_id=branch_id)
     stocks = list(stocks)
     historical = None
+    historical_meta = {}
     if as_of is not None and as_of < clock_today():
         report_branch = Branch.objects.filter(company=company, pk=branch_id).first() if branch_id else None
         ledger = stock_ledger(company, date_to=as_of, branch=report_branch, page_size=None, with_movements=False)
@@ -4063,6 +4243,7 @@ def stock_report(company, branch_id=None, *, with_cost=True, as_of=None) -> dict
             (row["product_id"], row["warehouse_id"]): (Decimal(row["quantity"]), Decimal(row["cost_value"]))
             for row in ledger["valuation"]
         }
+        historical_meta = {(row["product_id"], row["warehouse_id"]): row for row in ledger["valuation"]}
     # صف بلا مخزن (رصيد قديم قبل تعدد المخازن) بجانب صفوف مخازن لنفس
     # الصنف/الفرع يُضاعف الرصيد والقيمة: الرصيد انتقل إلى المخازن وبقي
     # الصف القديم مكانه. يُستبعد من الإجماليات ويُعلَن في تنبيه برقم
@@ -4093,10 +4274,61 @@ def stock_report(company, branch_id=None, *, with_cost=True, as_of=None) -> dict
             return stock.quantity, values.get(stock.pk, Decimal("0"))
         return historical.get((stock.product_id, stock.warehouse_id), (Decimal("0"), Decimal("0")))
 
+    # آخر حركة لكل (صنف، مخزن) حتى تاريخ التقرير: صنف ساكن منذ سنوات كان
+    # يظهر كمتحرك بلا أي إشارة ركود.
+    from django.db.models import Max
+    from django.db.models.functions import TruncDate
+
+    from retail.models import StockMovement
+
+    report_date = as_of if as_of is not None else clock_today()
+    last_movement = {}
+    movement_qs = StockMovement.objects.filter(company=company).annotate(
+        ledger_date=Coalesce("movement_date", TruncDate("created_at"))
+    )
+    if branch_id:
+        movement_qs = movement_qs.filter(branch_id=branch_id)
+    for row in (
+        movement_qs.filter(ledger_date__lte=report_date)
+        .values("product_id", "warehouse_id")
+        .annotate(last_date=Max("ledger_date"))
+    ):
+        last_movement[(row["product_id"], row["warehouse_id"])] = row["last_date"]
+
+    def _slow_fields(product_id, warehouse_id, quantity):
+        last = last_movement.get((product_id, warehouse_id))
+        days = (report_date - last).days if last is not None else None
+        return {
+            "last_movement_date": str(last) if last is not None else None,
+            "days_since_last_movement": days,
+            "slow_moving": bool(quantity > 0 and days is not None and days > 90),
+            "stock_age_bucket": (
+                "unknown"
+                if days is None
+                else "0_30"
+                if days <= 30
+                else "31_90"
+                if days <= 90
+                else "91_180"
+                if days <= 180
+                else "over_180"
+            ),
+        }
+
     for stock in stocks:
         if stock.pk in unassigned:
             continue
         branch_quantities[(stock.branch_id, stock.product_id)] += _quantity_and_value(stock)[0]
+    if historical is not None:
+        # صنف كان له رصيد في تاريخ التقرير وبِيع كله بعده: صف مخزون اليوم
+        # قد لا يوجد أصلًا، فكان يسقط من تقرير التاريخ. تُضاف مفاتيح
+        # التقييم التاريخي غير الموجودة في صفوف اليوم إلى كمية الفرع.
+        today_keys = {(stock.product_id, stock.warehouse_id) for stock in stocks}
+        for key, (quantity, _value) in historical.items():
+            if key in today_keys or quantity == 0:
+                continue
+            meta = historical_meta.get(key) or {}
+            branch_quantities[(meta.get("branch_id"), key[0])] += quantity
     rows = []
     total_value = Decimal("0")
     excluded_quantity = Decimal("0")
@@ -4132,8 +4364,63 @@ def stock_report(company, branch_id=None, *, with_cost=True, as_of=None) -> dict
                 # رصيد قديم بلا مخزن استُبعد من الإجمالي لأن الصنف له
                 # صفوف مخازن: السطر معلَّم ليُعرف من أين جاء الفرق.
                 "unassigned": is_unassigned,
+                **_slow_fields(stock.product_id, stock.warehouse_id, quantity),
             }
         )
+    if historical is not None:
+        today_keys = {(stock.product_id, stock.warehouse_id) for stock in stocks}
+        product_ids = {key[0] for key in historical if key not in today_keys}
+        products = {prod.pk: prod for prod in Product.objects.filter(company=company, pk__in=product_ids)}
+        for key, (quantity, value) in sorted(historical.items()):
+            if key in today_keys or quantity == 0:
+                continue
+            meta = historical_meta.get(key) or {}
+            product = products.get(key[0])
+            total_value += value
+            unit_cost = (
+                (value / quantity).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP) if quantity else Decimal("0")
+            )
+            rows.append(
+                {
+                    "product_id": key[0],
+                    "product_name": meta.get("product_name") or (product.name if product else ""),
+                    "sku": product.sku if product else "",
+                    "branch_id": meta.get("branch_id"),
+                    "branch_name": meta.get("branch_name") or "",
+                    "warehouse_id": key[1],
+                    "warehouse_name": meta.get("warehouse_name") or None,
+                    "warehouse_code": None,
+                    "quantity": str(quantity),
+                    "branch_quantity": str(branch_quantities[(meta.get("branch_id"), key[0])]),
+                    "unit_cost": str(unit_cost) if with_cost else None,
+                    "value": _money(value) if with_cost else None,
+                    "reorder_level": str(product.reorder_level) if product else "0",
+                    "low_stock": False,
+                    "unassigned": False,
+                    "historical_only": True,
+                    **_slow_fields(key[0], key[1], quantity),
+                }
+            )
+    # مقترح إعادة طلب: صف واحد لكل (صنف، فرع) لا لكل مخزن، بكمية مقترحة
+    # تصل بالرصيد إلى حد الطلب. الأوامر الواردة غير مطروحة (لا تُعلَن هنا).
+    _reorder_seen = {}
+    for row in rows:
+        if not row.get("low_stock"):
+            continue
+        key = (row["product_id"], row.get("branch_id"))
+        if key in _reorder_seen:
+            continue
+        branch_qty = Decimal(row.get("branch_quantity") or "0")
+        level = Decimal(row.get("reorder_level") or "0")
+        _reorder_seen[key] = {
+            "product_id": row["product_id"],
+            "product_name": row["product_name"],
+            "branch_id": row.get("branch_id"),
+            "branch_quantity": str(branch_qty),
+            "reorder_level": str(level),
+            "suggested_order_quantity": str(max(Decimal("0"), level - branch_qty)),
+        }
+    reorder_suggestions = list(_reorder_seen.values())
     notice = None
     if excluded_value or excluded_quantity:
         notice = {
@@ -4153,11 +4440,14 @@ def stock_report(company, branch_id=None, *, with_cost=True, as_of=None) -> dict
         "rows": rows,
         "total_value": _money(total_value) if with_cost else None,
         "excluded_unassigned": notice,
+        "slow_moving_count": sum(1 for row in rows if row.get("slow_moving")),
+        "slow_moving_threshold_days": 90,
+        "reorder_suggestions": reorder_suggestions,
         "generated_at": timezone.localtime().isoformat(),
     }
 
 
-def dashboard_summary(company, branch=None) -> dict:
+def dashboard_summary(company, branch=None, as_of=None) -> dict:
     """ملخص لوحة التحكم — أعداد وإجماليات فقط، بلا تحميل قوائم كاملة.
 
     كانت اللوحة تحمّل قوائم المنتجات والعملاء وفواتير البيع كاملةً
@@ -4179,19 +4469,21 @@ def dashboard_summary(company, branch=None) -> dict:
     from medical.models import Appointment, VisitInvoice
     from modules.services import get_active_modules
 
-    today = clock_today()
+    # قطع تاريخي: قيد يدوي مستقبلي كان يدخل اللوحة والخزينة ولا يدخل
+    # ميزانية as_of. as_of يثبّت كل مؤشرات اللوحة على تاريخه.
+    today = as_of or clock_today()
     month_start = today.replace(day=1)
     bfilter = {"branch": branch} if branch is not None else {}
     active = {m.code for m in get_active_modules(company)}
 
-    tb = trial_balance(company, branch=branch)
+    tb = trial_balance(company, date_to=today, branch=branch)
     today_stmt = income_statement(company, today, today, branch=branch)
     # نطاق الرسم (آخر ٦ أشهر) يُجمَّع مرة واحدة، ومنه يأتي إيراد ومصروف
     # الشهر الحالي أيضًا بدل استدعاء قائمة دخل ثانية.
     window_start = _six_month_window_start(today)
     monthly = monthly_income_totals(company, window_start, today, branch=branch)
     aging = ar_aging(company, today, branch=branch)
-    stock = stock_report(company, branch_id=branch.pk if branch else None)
+    stock = stock_report(company, branch_id=branch.pk if branch else None, as_of=today)
     top = sales_by_product(company, month_start, today, branch=branch)
     today_sales = sales_by_period(company, today, today, group="day", branch=branch)
 
@@ -4230,9 +4522,11 @@ def dashboard_summary(company, branch=None) -> dict:
 
     # إجمالي الخزينة = الحسابات النشطة فقط؛ حساب معطَّل برصيد قديم
     # لا يضخّم مؤشر اللوحة.
+    from treasury.services import treasury_balance_as_of
+
     treasury_total = sum(
         (
-            Decimal(a.current_balance)
+            Decimal(treasury_balance_as_of(a, today))
             for a in TreasuryAccount.objects.filter(company=company, is_active=True, **bfilter)
         ),
         Decimal("0"),
@@ -4281,8 +4575,22 @@ def dashboard_summary(company, branch=None) -> dict:
         open_total = sum((billing_outstanding(b) for b in open_billings), Decimal("0"))
         open_count = sum(1 for b in open_billings if billing_outstanding(b) > 0)
         submitted_total = sum((Decimal(b.amount) for b in billings if b.status == "SUBMITTED"), Decimal("0"))
+        # المقدمات المستلمة ليست مستخلصات معتمدة: تُفصل برقمها بدل أن
+        # تُجمع في رقم واحد يبدو إيرادًا منفذًا.
+        from contracting.models import ContractAdvance
+
+        advances_qs = ContractAdvance.objects.filter(
+            company=company,
+            status="POSTED",
+            advance_date__gte=month_start,
+            advance_date__lte=today,
+        )
+        if branch is not None:
+            advances_qs = advances_qs.filter(branch=branch)
+        advances_total = advances_qs.aggregate(total=Sum("amount"))["total"] or Decimal("0")
         contracting_month = {
             "billings": _money(month_total),
+            "advances_received": _money(advances_total),
             "open_amount": _money(open_total),
             "open_count": open_count,
             "submitted_amount": _money(submitted_total),
@@ -4299,7 +4607,7 @@ def dashboard_summary(company, branch=None) -> dict:
             # عدّاد الفواتير = المرحّلة فقط؛ المسودة والمعكوسة ليست
             # فواتير فعلية فلا تدخل المؤشر.
             "invoices": SalesInvoice.objects.filter(
-                company=company, status=SalesInvoice.Status.POSTED, **bfilter
+                company=company, status=SalesInvoice.Status.POSTED, invoice_date__lte=today, **bfilter
             ).count(),
         },
         "treasury_total": _money(treasury_total),
@@ -4313,8 +4621,12 @@ def dashboard_summary(company, branch=None) -> dict:
         "month_net": _money(_current_month(monthly, today)["revenue"] - _current_month(monthly, today)["expenses"]),
         # ذمم اللوحة صافية بعد مقدمات/فائض العملاء كصافي الأعمار
         # والدفتر؛ الإجمالي قبل المقدمات كان يضخّم المؤشر بمقدارها.
+        # الإجمالي قبل المقدمات محفوظ في ar_gross_total وحده.
         "ar_total": _money(aging["net_total"]),
-        "ar_advances": _money(aging["advances"]),
+        "ar_gross_total": _money(aging["total"]),
+        "ar_net_total": _money(aging.get("net_total") or aging["total"]),
+        "ar_advances": _money(aging.get("advances") or "0"),
+        "as_of": str(today),
         "ar_buckets": aging["buckets"],
         "chart": chart,
         "active": {
@@ -4495,15 +4807,17 @@ def balance_sheet_comparison(company, as_of_date, compare_year, branch=None):
     prior = balance_sheet(company, prior_as_of, branch=branch)
     keys = ("assets", "liabilities", "equity", "net_income", "total_equity", "difference")
     comparison = {k: _cmp(current[k], prior[k]) for k in keys}
-    # ق-10: سنتان مقفلتان تعرضان صافي ربح فترة صفرًا مقابل صفر، ونتيجة كل
-    # سنة في net_income_closed الجانبي. المقارنة تحملها الآن سطرًا صريحًا
-    # (و«الفعالة» = المقفلة إن وُجدت وإلا صافي الفترة) فلا تضيع 66,000
-    # مقابل 68,000 من جدول المقارنة.
-    comparison["net_income_closed"] = _cmp(current["net_income_closed"] or "0", prior["net_income_closed"] or "0")
-    comparison["net_income_effective"] = _cmp(
-        current["net_income_closed"] if current["net_income_closed"] is not None else current["net_income"],
-        prior["net_income_closed"] if prior["net_income_closed"] is not None else prior["net_income"],
-    )
+
+    # ق-10: سنتان مقفلتان كانتا تظهران في المقارنة صافي ربح 0 مقابل 0
+    # لأن النتيجة داخل حقوق الملكية، والرقم الحقيقي في حقل جانبي لا في
+    # جدول المقارنة. «نتيجة السنة» = نتيجة الإقفال إن وُجدت وإلا صافي
+    # ربح الفترة، فتُقارن 68,000 بـ66,000 لا صفرًا بصفر.
+    def _year_result(sheet):
+        return sheet["net_income_closed"] if sheet.get("net_income_closed") is not None else sheet["net_income"]
+
+    comparison["net_income_closed"] = _cmp(current["net_income_closed"] or "0.00", prior["net_income_closed"] or "0.00")
+    comparison["year_result"] = _cmp(_year_result(current), _year_result(prior))
+    comparison["net_income_effective"] = _cmp(_year_result(current), _year_result(prior))
     return {
         "company": company.id,
         "as_of": str(as_of_date),
@@ -5350,9 +5664,27 @@ def _ratio_components(company, date_from, date_to, branch=None):
                 row["aggregated_accounts"] = len(scope) - 1
             interest_rows.append(row)
 
+    # مشتريات آجلة من المستندات: فاتورة الشراء مستند استحقاق على 2000
+    # دائمًا (السداد مستند مستقل)، فمقام أيام السداد هو مشترياتها الآجلة
+    # لا كل المشتريات المشتقة (فيها نقدي لا يمر بالموردين أصلًا).
+    from purchasing.models import PurchaseInvoice as _PI
+    from purchasing.models import PurchaseReturn as _PR
+
+    def _doc_total(model, date_field):
+        qs = model.objects.filter(
+            company=company,
+            status="POSTED",
+            **{f"{date_field}__gte": date_from, f"{date_field}__lte": date_to},
+        )
+        if branch is not None:
+            qs = qs.filter(branch=branch)
+        return qs.aggregate(total=Sum("total"))["total"] or ZERO
+
+    credit_purchases = _doc_total(_PI, "invoice_date") - _doc_total(_PR, "return_date")
     return {
         "closing": closing,
         "opening": opening,
+        "credit_purchases": credit_purchases,
         "interest_expense": interest_expense,
         "interest_accounts": interest_rows,
         "interest_expense_source": interest_source,
@@ -5378,7 +5710,15 @@ def _ratio_components(company, date_from, date_to, branch=None):
 
 
 # مكوّنات قائمة الدخل التي تُعرض كما هي (تدفقات الفترة لا أرصدة).
-_RATIO_FLOW_KEYS = ("revenue", "activity_revenue", "other_revenue", "gross_profit", "net_income", "cogs")
+_RATIO_FLOW_KEYS = (
+    "revenue",
+    "activity_revenue",
+    "other_revenue",
+    "gross_profit",
+    "net_income",
+    "cogs",
+    "credit_purchases",
+)
 
 
 # وحدة كل نسبة — مفتاح بمفتاح، لا شرط على اللاحقة: نسبة التداول
@@ -5398,6 +5738,9 @@ RATIO_UNITS = {
     "receivables_days": ("days", "أيام"),
     "inventory_days": ("days", "أيام"),
     "payables_days": ("days", "أيام"),
+    "inventory_turnover": ("times", "مضاعف (×)"),
+    "receivables_turnover": ("times", "مضاعف (×)"),
+    "payables_turnover": ("times", "مضاعف (×)"),
 }
 
 
@@ -5434,6 +5777,8 @@ def financial_ratios(company, date_from, date_to, compare_year, branch=None):
         الفرق بينهما حركة المخزون داخل الفترة — بضاعة لم تُشترَ بعد أو
         شُترت ولم تُسدد. وبلا مخزون (أو بمخزون سالب) يُرجع لتكلفة المبيعات.
         """
+        if components.get("credit_purchases", ZERO) > ZERO:
+            return components["credit_purchases"]
         try:
             value = components["cogs"] + components["closing"]["inventory"] - components["opening"]["inventory"]
         except (KeyError, TypeError):
@@ -5544,8 +5889,32 @@ def financial_ratios(company, date_from, date_to, compare_year, branch=None):
             "payables_days",
             "أيام السداد للموردين",
             "كفاءة",
-            "(متوسط الموردين التجاريين ÷ المشتريات) × أيام الفترة — الموردون = 2000 و2020 و2300 بلا التزام شراء أصل، والمشتريات = تكلفة البضاعة المباعة + مخزون آخر الفترة − مخزون أولها",
+            "(متوسط الموردين التجاريين ÷ المشتريات) × أيام الفترة — الموردون = 2000 و2020 و2300 بلا التزام شراء أصل، والمشتريات الآجلة من فواتير الشراء المرحّلة ناقص مرتجعاتها (وبلا مستندات: تكلفة البضاعة + مخزون آخر الفترة − مخزون أولها)",
             lambda c: _days_ratio(c["average"]["payables"], _purchases(c), c["days"]),
+            True,
+        ),
+        (
+            "inventory_turnover",
+            "معدل دوران المخزون",
+            "كفاءة",
+            "تكلفة البضاعة المباعة ÷ متوسط المخزون",
+            lambda c: _div(c["cogs"], c["average"]["inventory"]),
+            True,
+        ),
+        (
+            "receivables_turnover",
+            "معدل دوران الذمم المدينة",
+            "كفاءة",
+            "الإيرادات ÷ متوسط الذمم التجارية",
+            lambda c: _div(c["revenue"], c["average"]["receivables"]),
+            True,
+        ),
+        (
+            "payables_turnover",
+            "معدل دوران الذمم الدائنة",
+            "كفاءة",
+            "المشتريات الآجلة ÷ متوسط الموردين التجاريين",
+            lambda c: _div(_purchases(c), c["average"]["payables"]),
             True,
         ),
     ]
@@ -5776,9 +6145,15 @@ def _insurance_config(cycle, employee):
     التي يقرأ منها الاحتساب. خلط مفاتيح مخزنة بمفاتيح حية كان يطبع في صف
     واحد نسبة صاحب عمل ١١٫٧٥ ومبلغًا محسوبًا بشريحة أعلى — رقمين متناقضين.
     """
-    stored = (
-        cycle.rule_set.configuration if cycle.rule_set_id and isinstance(cycle.rule_set.configuration, dict) else {}
-    )
+    # لقطة الدورة أولًا: تعديل سقف مجموعة القواعد بعد احتساب دورة قديمة
+    # كان يغيّر صف التقرير ولا يغيّر مبلغها المرحّل، فيظهر صف لا ينتج رقمه.
+    snapshot = getattr(cycle, "rule_configuration_snapshot", None)
+    if isinstance(snapshot, dict) and snapshot:
+        stored = {key: value for key, value in snapshot.items() if key != "_snapshot"}
+    else:
+        stored = (
+            cycle.rule_set.configuration if cycle.rule_set_id and isinstance(cycle.rule_set.configuration, dict) else {}
+        )
     section = insurance_config_for(
         cycle.company,
         employee,
@@ -5879,6 +6254,7 @@ def payroll_tax(company, date_from, date_to, branch=None) -> dict:
         "net_pay": Decimal("0"),
     }
     employees_seen = set()
+    rows_without_branch_snapshot = 0
     if pack["has_income_tax"]:
         for cycle, sign, reversal_date in cycle_events:
             version = _tax_version_label(company.country, cycle.period_end)
@@ -5891,6 +6267,8 @@ def payroll_tax(company, date_from, date_to, branch=None) -> dict:
             results = cycle.results.select_related("employee").prefetch_related("lines")
             results = _payroll_results_in_branch(results, branch)
             for result in results:
+                if branch is not None and getattr(result, "branch_id", None) is None:
+                    rows_without_branch_snapshot += 1
                 lines = _statutory_lines(result)
                 # ضريبة الدخل على المرتب = ضريبة الشرائح + ضريبة المكافأة.
                 bonus_tax = sum((l.amount for l in lines["bonus_tax"]), Decimal("0"))
@@ -5984,6 +6362,13 @@ def payroll_tax(company, date_from, date_to, branch=None) -> dict:
             "net_pay": _money(totals["net_pay"]),
             "employee_count": len(employees_seen),
             "cycle_count": len(cycles),
+            "rows_without_branch_snapshot": rows_without_branch_snapshot,
+            "branch_snapshot_note_ar": (
+                f"{rows_without_branch_snapshot} صف قديم بلا لقطة فرع نُسب لفرع الموظف الحالي — "
+                "قد يختلف عن فرعه وقت الاحتساب."
+                if rows_without_branch_snapshot
+                else None
+            ),
         },
     }
 
@@ -6012,10 +6397,13 @@ def social_insurance(company, date_from, date_to, branch=None) -> dict:
         "receivable_posted": Decimal("0"),
     }
     employees_seen = set()
+    rows_without_branch_snapshot = 0
     for cycle, sign, reversal_date in cycle_events:
         results = cycle.results.select_related("employee").prefetch_related("lines")
         results = _payroll_results_in_branch(results, branch)
         for result in results:
+            if branch is not None and getattr(result, "branch_id", None) is None:
+                rows_without_branch_snapshot += 1
             lines = _statutory_lines(result)
             if (
                 not lines["employee_insurance"]
@@ -6109,6 +6497,13 @@ def social_insurance(company, date_from, date_to, branch=None) -> dict:
             "ledger_insurance_difference": _money(posted_total - Decimal(ledger_insurance)),
             "employee_count": len(employees_seen),
             "cycle_count": len(cycles),
+            "rows_without_branch_snapshot": rows_without_branch_snapshot,
+            "branch_snapshot_note_ar": (
+                f"{rows_without_branch_snapshot} صف قديم بلا لقطة فرع نُسب لفرع الموظف الحالي — "
+                "قد يختلف عن فرعه وقت الاحتساب."
+                if rows_without_branch_snapshot
+                else None
+            ),
         },
     }
 
@@ -6362,37 +6757,41 @@ def _sales_tax_monthly(company, date_from, date_to, branch=None):
     # طلبات المطعم: ضريبتها على 2100 كفواتير المبيعات، وكانت خارج الإقرار
     # كله فتدخل إقرار الشهر التالي افتتاحيًا. تُجمَّع في شهر تاريخ القبض
     # (تاريخ قيد 2100 نفسه) والمرتجع في شهر تاريخه.
-    from restaurant.models import RestaurantOrder as _RO
-    from restaurant.models import RestaurantOrderReturn as _ROR
+    # شهري المطعم من الدفتر نفسه (قيود 2100 بتاريخ قيدها) لا من حالة
+    # الطلب الحالية: طلب قُبض في يناير وأُلغي في فبراير كان يختفي من يناير
+    # بأثر رجعي ولا يظهر سالبًا في فبراير، فيخالف مجموع الشهور إجمالي
+    # الفترة الدفتري وإقرار يناير المقدَّم. (يغطي قصد «مطاعم ٨» نفسه:
+    # ضريبة القبض في شهره وخصم الإلغاء/المرتجع في شهر قيده.)
+    from accounting.services import EFFECTIVE_STATUSES as _EFF
+    from treasury.models import TreasuryTransaction as _TT
 
-    restaurant_orders = _RO.objects.filter(
-        company=company,
-        status__in=(_RO.Status.PAID, _RO.Status.PARTIALLY_RETURNED, _RO.Status.RETURNED),
-        treasury_transaction__isnull=False,
-        treasury_transaction__transaction_date__gte=date_from,
-        treasury_transaction__transaction_date__lte=date_to,
+    # قراءة تقرير لا تنشئ حسابات في الشجرة: بحث فقط، وغيابه يعني لا ضريبة.
+    _tax_account = ChartOfAccount.objects.filter(company=company, code="2100").first()
+    _txns = _TT.objects.filter(company=company).filter(
+        Q(restaurant_order__isnull=False)
+        | Q(restaurant_order_return__isnull=False)
+        | Q(restaurant_order_cancellation__isnull=False)
     )
     if branch is not None:
-        restaurant_orders = restaurant_orders.filter(branch=branch)
-    for row in (
-        restaurant_orders.values("treasury_transaction__transaction_date")
-        .annotate(tax=Sum("tax_total"))
-        .order_by("treasury_transaction__transaction_date")
-    ):
-        month = row["treasury_transaction__transaction_date"].strftime("%Y-%m")
-        bucket = months.setdefault(month, {"output_tax": Decimal("0"), "input_tax": Decimal("0")})
-        bucket["output_tax"] += row["tax"] or Decimal("0")
-    restaurant_returns = _ROR.objects.filter(
-        order__company=company,
-        return_date__gte=date_from,
-        return_date__lte=date_to,
-    )
-    if branch is not None:
-        restaurant_returns = restaurant_returns.filter(order__branch=branch)
-    for row in restaurant_returns.values("return_date").annotate(tax=Sum("tax_total")).order_by("return_date"):
-        month = row["return_date"].strftime("%Y-%m")
-        bucket = months.setdefault(month, {"output_tax": Decimal("0"), "input_tax": Decimal("0")})
-        bucket["output_tax"] -= row["tax"] or Decimal("0")
+        _txns = _txns.filter(journal_entry__branch=branch)
+    _entry_ids = sorted({eid for eid in _txns.values_list("journal_entry_id", flat=True) if eid})
+    if _entry_ids and _tax_account is not None:
+        for row in (
+            JournalLine.objects.filter(
+                entry__company=company,
+                entry__status__in=_EFF,
+                entry_id__in=_entry_ids,
+                entry__entry_date__gte=date_from,
+                entry__entry_date__lte=date_to,
+                account_id=_tax_account.pk,
+            )
+            .values("entry__entry_date")
+            .annotate(credit=Sum("credit"), debit=Sum("debit"))
+            .order_by("entry__entry_date")
+        ):
+            month = row["entry__entry_date"].strftime("%Y-%m")
+            bucket = months.setdefault(month, {"output_tax": Decimal("0"), "input_tax": Decimal("0")})
+            bucket["output_tax"] += (row["credit"] or Decimal("0")) - (row["debit"] or Decimal("0"))
     # فواتير الزيارات الطبية ومستخلصات المقاولات: ضريبتها على 2100
     # كفواتير المبيعات تمامًا، فتظهر في شهر مستندها، وعكسها اللاحق
     # سالبًا في شهر قيد العكس لا محوًا من الشهرين (انظر _tax_flip_rows).
@@ -6584,8 +6983,21 @@ def _restaurant_tax_totals(company, date_from, date_to, branch=None) -> dict:
             subtotal += net
     return {
         "count": len(in_period),
-        "orders": len({row["restaurant_order"] for row in rows if row["restaurant_order"]}),
-        "returns": len({row["restaurant_order_return"] for row in rows if row["restaurant_order_return"]}),
+        # عدّات الفترة وحدها: كانت كل التاريخ، فتقرير شهر يعدّ طلبات سنوات.
+        "orders": len(
+            {
+                row["restaurant_order"]
+                for row in rows
+                if row["restaurant_order"] and row["journal_entry_id"] in in_period
+            }
+        ),
+        "returns": len(
+            {
+                row["restaurant_order_return"]
+                for row in rows
+                if row["restaurant_order_return"] and row["journal_entry_id"] in in_period
+            }
+        ),
         "subtotal": subtotal.quantize(CENT, rounding=ROUND_HALF_UP),
         "tax": tax.quantize(CENT, rounding=ROUND_HALF_UP),
         "returns_tax": returns_tax.quantize(CENT, rounding=ROUND_HALF_UP),
@@ -6614,6 +7026,10 @@ def sales_tax(company, date_from, date_to, branch=None) -> dict:
     output_tax = sales["tax"] - sales_ret["tax"] + contracting["tax"] + medical["tax"] + restaurant["tax"]
     input_tax = purch["recoverable"] - purch_ret["recoverable"]
     net = output_tax - input_tax
+    # رصيد 2100 المرحّل من قبل الفترة: صافي الفترة وحده كان يعرض مستحقًا
+    # 1,400 بينما الإقرار بعد مرحّل مدين 5,000 (مدخلات زائدة) هو −3,600.
+    opening_payable = -_ledger_balance_as_of(company, "2100", date_from - datetime.timedelta(days=1), branch=branch)
+    net_after_carryforward = opening_payable + net
     return {
         "company": company.id,
         "country": company.country,
@@ -6656,8 +7072,10 @@ def sales_tax(company, date_from, date_to, branch=None) -> dict:
             "purchase_returns_tax_non_recoverable": _money(purch_ret["non_recoverable"]),
             "net_input_tax": _money(input_tax),
         },
-        "net_payable": _money(net),
-        "net_is_credit": net < 0,
+        "net_payable": _money(net_after_carryforward),
+        "period_net": _money(net),
+        "opening_carryforward": _money(opening_payable),
+        "net_is_credit": net_after_carryforward < 0,
         "monthly": _sales_tax_monthly(company, date_from, date_to, branch=branch),
         # نطاق العرض: شريحة فرع أو الشركة كلها — الشاشة تعرض التنبيه كما هو.
         "branch_id": getattr(branch, "pk", branch) if branch is not None else None,
@@ -7870,18 +8288,16 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
         opening -= sum((c.amount for c in consumptions if c.consumption_date < date_from), Decimal("0"))
         # الدفعات المقدمة أصل 1190 منفصل: لا تخفض الذمة ولا تظهر
         # رصيدًا سالبًا، بل رصيد مقدم مستقل في الكشف.
-        advances = SupplierAdvance.objects.filter(
-            company=company,
-            supplier=partner,
-            **({"branch": branch} if branch is not None else {}),
-        ).exclude(status=SupplierAdvance.Status.REVERSED)
-        advance_opening = sum((a.amount for a in advances.filter(advance_date__lt=date_from)), Decimal("0")) - sum(
-            (c.amount for c in consumptions if c.consumption_date < date_from), Decimal("0")
+        # المعكوسة داخلة بحركاتها: مقدمة يناير عُكست فبراير كانت تختفي
+        # من كشف يناير نفسه (exclude REVERSED) فيقرأ قسم المقدمات صفرًا
+        # بدل 50,000. الأصل بتاريخه والعكس بتاريخ قيده كقسم مقدمات العميل.
+        advances = list(
+            SupplierAdvance.objects.filter(
+                company=company,
+                supplier=partner,
+                **({"branch": branch} if branch is not None else {}),
+            ).select_related("treasury_transaction")
         )
-        for adv in advances.filter(advance_date__gte=date_from, advance_date__lte=date_to):
-            advance_events.append((adv.advance_date, 1, "دفعة مقدمة للمورّد", adv.number, adv.amount))
-        # سلفة وُلدت من دفعة مورّد: قيد إعادة التصنيف (مدين 1190 / دائن
-        # 2000) حركة على حساب الذمم، فبلا سطرها لا يطابق الكشف رصيد 2000.
         from accounting.models import JournalEntry as _JournalEntry
 
         reclass_entries = dict(
@@ -7892,19 +8308,46 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                 status__in=EFFECTIVE_STATUSES,
             ).values_list("source_id", "id")
         )
+        advance_flips = journal_reversal_flips(
+            [adv.treasury_transaction.journal_entry_id if adv.treasury_transaction_id else None for adv in advances]
+            + list(reclass_entries.values())
+        )
+        advance_opening = -sum((c.amount for c in consumptions if c.consumption_date < date_from), Decimal("0"))
+        for adv in advances:
+            journal_id = adv.treasury_transaction.journal_entry_id if adv.treasury_transaction_id else None
+            if journal_id is None:
+                journal_id = reclass_entries.get(str(adv.pk))
+            if journal_id is None and adv.status == SupplierAdvance.Status.REVERSED:
+                continue
+            for move_date, delta, label in _moves(
+                advance_flips,
+                journal_id,
+                adv.advance_date,
+                adv.amount,
+                "دفعة مقدمة للمورّد",
+                "عكس دفعة مقدمة للمورّد",
+            ):
+                if move_date < date_from:
+                    advance_opening += delta
+                elif move_date <= date_to:
+                    advance_events.append((move_date, 1, label, adv.number, delta))
+        # سلفة وُلدت من دفعة مورّد: قيد إعادة التصنيف (مدين 1190 / دائن
+        # 2000) حركة على حساب الذمم، فبلا سطرها لا يطابق الكشف رصيد 2000.
         for adv in advances:
             entry_id = reclass_entries.get(str(adv.pk))
             if entry_id is None:
                 continue
             for move_date, delta, label in _moves(
-                doc_flips,
+                advance_flips,
                 entry_id,
                 adv.advance_date,
                 adv.amount,
                 "سلفة من دفعة مورّد",
                 "عكس سلفة من دفعة مورّد",
             ):
-                if date_from <= move_date <= date_to:
+                if move_date < date_from:
+                    opening += delta
+                elif move_date <= date_to:
                     events.append(
                         (
                             move_date,
@@ -8756,15 +9199,19 @@ def _product_account_codes(company):
     """
     from retail.models import Category, Product
 
-    codes = {"inventory": set(), "cogs": set()}
-    fields = ("inventory_account__code", "cogs_account__code")
+    codes = {"inventory": set(), "cogs": set(), "revenue": set()}
+    fields = ("inventory_account__code", "cogs_account__code", "revenue_account__code")
     rows = list(Category.objects.filter(company=company).values_list(*fields))
     rows += list(Product.objects.filter(company=company).values_list(*fields))
-    for inventory, cogs in rows:
+    for inventory, cogs, revenue in rows:
         if inventory:
             codes["inventory"].add(inventory)
         if cogs:
             codes["cogs"].add(cogs)
+        if revenue:
+            # حساب إيراد مربوط بمنتج/فئة إيراد نشاط بتعريفه (ق-8)،
+            # ولو كان كوده مخصصًا خارج جذور النشاط الافتراضية.
+            codes["revenue"].add(revenue)
     return codes
 
 

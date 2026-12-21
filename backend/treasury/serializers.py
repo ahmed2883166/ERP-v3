@@ -229,6 +229,13 @@ class TreasuryTransactionCreateSerializer(CompanyScopedRelatedFieldsMixin, seria
         # إعادة التقييم ويصير الفرق بين الدفاتر والرصيد الأجنبي صامتًا.
         # الحركة اليدوية تحمل مبلغًا أساسيًا فقط، فتُرفض ويُوجَّه المستخدم
         # لمستند العملة الأجنبية الذي يحفظ المبلغ الأجنبي وسعر الصرف.
+        # fix3-خ11: مقابل يدوي رقابي مرفوض (مسارات المستندات مستثناة).
+        from .services import assert_manual_counterpart_allowed
+
+        try:
+            assert_manual_counterpart_allowed(attrs.get("counterpart_account"))
+        except ValueError as exc:
+            raise serializers.ValidationError({"counterpart_account": str(exc)}) from exc
         account = attrs.get("treasury_account")
         company_currency_id = getattr(account.company, "currency_id", None) if account is not None else None
         if account is not None and account.currency_id and company_currency_id:
@@ -281,6 +288,16 @@ class TreasuryFxCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Se
     counterpart_book_amount = serializers.DecimalField(
         max_digits=18, decimal_places=2, required=False, allow_null=True, min_value=Decimal("0.01")
     )
+
+    def validate(self, attrs):
+        # fix3-خ11: حركة أجنبية يدوية مقابل حساب رقابي تفصل دفتره الفرعي.
+        from .services import assert_manual_counterpart_allowed
+
+        try:
+            assert_manual_counterpart_allowed(attrs.get("counterpart_account"))
+        except ValueError as exc:
+            raise serializers.ValidationError({"counterpart_account": str(exc)}) from exc
+        return attrs
 
 
 class TreasuryAccountOpeningDateSerializer(serializers.Serializer):

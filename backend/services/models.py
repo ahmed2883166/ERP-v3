@@ -65,6 +65,9 @@ class ServiceContract(models.Model):
     total_amount = models.DecimalField("إجمالي العقد", **MONEY, default=Decimal("0"))
     hourly_rate = models.DecimalField("سعر الساعة", **MONEY, default=Decimal("0"))
     tax_rate = models.DecimalField("نسبة الضريبة %", **RATE, default=Decimal("0"))
+    # خدمي ٩ (دفعة ٣): خصم منبع العميل على العقد — ترثه فاتورة الدورة
+    # وفاتورة الأوامر فلا يُدخل يدويًا كل شهر ويُنسى شهر فيتضخم 1100.
+    wht_rate = models.DecimalField("نسبة خصم المنبع %", **RATE, default=Decimal("0"))
     # عملة العقد: خدمة تُتعاقد بالدولار لا تُفوتر بالجنيه بسعر يوم الفوترة
     # (يخالف العقد ويخلق فرق عملة وهمي). الفاتورة ترث عملة العقد وسعر
     # الصرف الفعّال في تاريخها، والأمر يرث عملة عقده (MH-096).

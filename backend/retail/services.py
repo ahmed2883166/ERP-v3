@@ -4972,6 +4972,10 @@ def post_sales_return(
             "total_fc",
         ]
     )
+    # NCAR-1: سجل السيارة يتبع المرتجع (متاحة + فك ربط البيع).
+    from cartrade.services import release_vehicles_on_sales_return
+
+    release_vehicles_on_sales_return(sales_return)
     log_action(
         user=created_by,
         company=sales_return.company,
@@ -5103,6 +5107,9 @@ def reverse_sales_return(
     reverse_journal(sales_return.journal_entry, created_by=created_by, entry_date=entry_date)
     sales_return.status = SalesReturn.Status.REVERSED
     sales_return.save(update_fields=["status"])
+    from cartrade.services import restore_vehicles_on_return_reversal
+
+    restore_vehicles_on_return_reversal(sales_return)
     log_action(
         user=created_by,
         company=sales_return.company,
@@ -8988,6 +8995,7 @@ def recognize_customer_advance(
     sales_invoice=None,
     allow_unlinked=True,
     schedule_line=None,
+    tax_rate=None,
 ) -> CustomerAdvanceRecognition:
     """نقل جزء/كل الالتزام إلى الإيراد عند استحقاقه: مدين 2140 / دائن إيراد.
 
@@ -9023,6 +9031,32 @@ def recognize_customer_advance(
             f"تاريخ الاعتراف ({recognition_date}) في المستقبل — الإيراد لا يُعترف به قبل استحقاقه. "
             "سجّله بتاريخ الاستحقاق أو قبله."
         )
+    # أصول-11: اعتراف عُكس بقيد مؤرخ في فترة لاحقة ثم إعادة الاعتراف
+    # في الشهر الأصلي يضاعف إيراد الشهر الأصلي (الأصل يبقى فيه والعكس
+    # في فترة أخرى) — نفس قاعدة حارس المستحق. اليدوي يُرفض ليُؤرَّخ
+    # بتاريخ العكس أو بعده؛ وسطر جدول الإطفاء يُزاح تاريخه لتاريخ
+    # العكس (مسار استرداد) حتى لا يبقى السطر محبوسًا بلا مخرج.
+    later_reversal_date = (
+        CustomerAdvanceRecognition.objects.filter(
+            advance=advance,
+            reversed=True,
+            recognition_date__year=recognition_date.year,
+            recognition_date__month=recognition_date.month,
+            journal_entry__reversals__entry_date__gt=recognition_date,
+            journal_entry__reversals__status="POSTED",
+        )
+        .order_by("journal_entry__reversals__entry_date")
+        .values_list("journal_entry__reversals__entry_date", flat=True)
+        .first()
+    )
+    if later_reversal_date is not None:
+        if schedule_line is None:
+            raise ValueError(
+                "سبق عكس اعتراف إيراد في هذا الشهر بقيد مؤرخ في فترة لاحقة "
+                f"({later_reversal_date}) — إعادة الاعتراف بتاريخ الشهر الأصلي تضاعف إيراده. "
+                "سجّل الاعتراف البديل بتاريخ قيد العكس أو بعده."
+            )
+        recognition_date = later_reversal_date
     # الاعتراف على فاتورة كان يُثبت إيرادًا بلا ربط محاسبي بالذمة،
     # فيتضاعف الإيراد عند ترحيل الفاتورة وتبقى ذمة العميل رغم سداده
     # (مراجعة 15 ديسمبر). البديل: تخصيص الدفعة على الفاتورة.
@@ -9049,18 +9083,42 @@ def recognize_customer_advance(
     revenue_account = get_or_create_account(advance.company, revenue_account_code)
     if revenue_account.kind != revenue_account.Kind.REVENUE:
         raise ValueError(f"الحساب {revenue_account_code} ليس حساب إيراد.")
+    # خدمي ١٠ (دفعة ٣): مبلغ الاعتراف شامل الضريبة إن مُرّرت نسبتها —
+    # 11,400 بنسبة 14% إيرادها 10,000 وضريبتها 1,400 على 2100، لا
+    # إيراد 11,400 وضريبة صفر. بلا نسبة يبقى السلوك القديم (مبلغ
+    # بلا ضريبة) صراحةً باختيار المستخدم.
+    tax_amount = Decimal("0")
+    revenue_amount = amount
+    if tax_rate is not None:
+        rate = Decimal(str(tax_rate))
+        if rate < 0 or rate > 100:
+            raise ValueError("نسبة الضريبة يجب أن تكون بين 0 و 100.")
+        if rate > 0:
+            revenue_amount = (amount * Decimal("100") / (Decimal("100") + rate)).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
+            tax_amount = amount - revenue_amount
+    lines = [
+        {
+            "account": resolve_tree_account(advance.company, DEFERRED_REVENUE_CODE, advance.ledger_account),
+            "debit": amount,
+            "credit": Decimal("0"),
+        },
+        {"account": revenue_account, "debit": Decimal("0"), "credit": revenue_amount},
+    ]
+    if tax_amount > 0:
+        lines.append(
+            {
+                "account": get_or_create_account(advance.company, "2100"),
+                "debit": Decimal("0"),
+                "credit": tax_amount,
+            }
+        )
     entry = post_journal(
         company=advance.company,
         entry_date=recognition_date,
         description=f"اعتراف بإيراد دفعة مقدمة {advance.number} — {advance.customer.name}",
-        lines=[
-            {
-                "account": resolve_tree_account(advance.company, DEFERRED_REVENUE_CODE, advance.ledger_account),
-                "debit": amount,
-                "credit": Decimal("0"),
-            },
-            {"account": revenue_account, "debit": Decimal("0"), "credit": amount},
-        ],
+        lines=lines,
         source_type="customer_advance_recognition",
         source_id=advance.number,
         created_by=created_by,
@@ -9545,6 +9603,13 @@ def allocate_customer_advance(advance, *, invoice, amount, allocation_date=None,
     allocation_date = allocation_date or clock_today()
     if allocation_date < advance.advance_date:
         raise ValueError("تاريخ التخصيص لا يسبق تاريخ الدفعة المقدمة.")
+    # أصول-10: تخصيص بتاريخ مستقبلي كان يُقيد اليوم فيسدّد ذمة ويطفئ
+    # 2140 قبل أوانه (نفس قاعدة الاعتراف المستقبلي المرفوض).
+    if allocation_date > clock_today():
+        raise ValueError(
+            f"تاريخ التخصيص ({allocation_date}) في المستقبل — لا تُسدَّد ذمة ولا يُطفأ "
+            "التزام الإيراد المقدم قبل تاريخ التخصيص الفعلي. خصّص بتاريخ اليوم أو قبله."
+        )
     # بند ٢٤: تخصيص بتاريخ قبل تاريخ الفاتورة يقع في فترة قبل وجود الفاتورة:
     # ذمة تظهر مسددة والتزام مدين في شهر لم يكن فيه التزام.
     if allocation_date < invoice.invoice_date:

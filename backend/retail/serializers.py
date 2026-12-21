@@ -3478,6 +3478,15 @@ class CustomerAdvanceRecognizeSerializer(CompanyScopedRelatedFieldsMixin, serial
     amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
     recognition_date = BlankableDateField()
     revenue_account_code = serializers.CharField(max_length=20, required=False, allow_blank=True, default="4000")
+    # خدمي ١٠: نسبة ضريبة اختيارية — المبلغ شاملها فيُفصل 2100 عن الإيراد.
+    tax_rate = serializers.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        required=False,
+        allow_null=True,
+        min_value=Decimal("0"),
+        max_value=Decimal("100"),
+    )
     notes = serializers.CharField(max_length=500, required=False, allow_blank=True, allow_null=True, default="")
     # الفاتورة المستند إليها: بلا ربط يُعترف بإيراد بلا بيع يقابله.
     sales_invoice = serializers.PrimaryKeyRelatedField(

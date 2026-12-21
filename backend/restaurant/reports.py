@@ -36,6 +36,10 @@ def _day(value):
 
 def restaurant_activity_report(company, *, branch=None, date_from=None, date_to=None) -> dict:
     """تقرير نشاط المطعم: يومًا بيوم، من تاريخ الحركة في الدفتر."""
+    if date_from and date_to and date_from > date_to:
+        from django.core.exceptions import ValidationError
+
+        raise ValidationError(f"الفترة معكوسة: تاريخ البداية {date_from} بعد تاريخ النهاية {date_to}.")
     orders = RestaurantOrder.objects.filter(company=company, treasury_transaction__isnull=False).select_related(
         "treasury_transaction", "cancellation_transaction", "branch"
     )

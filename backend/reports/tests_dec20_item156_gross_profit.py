@@ -49,6 +49,6 @@ class GrossProfitNoDoubleCountTests(TestCase):
 
         sections = {section["key"]: section for section in report["sections"]}
         # مجموع سطور كل بند يساوي إجماليه — لا سطر محسوب مرتين.
-        for key in ("revenue", "cogs", "other_expenses"):
+        for key in ("activity_revenue", "cogs", "other_expenses"):
             lines_total = sum((D(line["balance"]) for line in sections[key]["lines"]), D("0"))
             self.assertEqual(str(lines_total), sections[key]["total"], key)

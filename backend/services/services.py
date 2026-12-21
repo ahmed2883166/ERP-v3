@@ -906,7 +906,9 @@ def _aggregate_service_invoice_lines(company, lines):
     return aggregated
 
 
-def _create_sales_invoice(*, company, branch, customer, invoice_date, notes, lines, actor, currency=None):
+def _create_sales_invoice(
+    *, company, branch, customer, invoice_date, notes, lines, actor, currency=None, wht_rate=None
+):
     """إنشاء فاتورة مبيعات مسودة بمسلسل retail نفسه (ترقيم/استحقاق/إجماليات)."""
     serializer = SalesInvoiceSerializer()
     invoice_lines = _aggregate_service_invoice_lines(company, lines)
@@ -931,6 +933,7 @@ def _create_sales_invoice(*, company, branch, customer, invoice_date, notes, lin
             # عملة العقد: الفاتورة ترثها، وسعر الصرف الفعّال في تاريخها
             # يُحلّ في مسلسل البيع نفسه (يرفض عملة بلا سعر بدل سعر خاطئ).
             **({"currency": currency} if currency is not None else {}),
+            **({"wht_rate": wht_rate} if wht_rate else {}),
         }
     )
 
@@ -1048,6 +1051,7 @@ def create_invoice_from_orders(*, company, order_ids, invoice_date=None, actor=N
         lines=lines,
         actor=actor,
         currency=first.contract.currency if first.contract_id else None,
+        wht_rate=first.contract.wht_rate if first.contract_id else None,
     )
     now = timezone.now()
     for order in orders:
@@ -1166,10 +1170,12 @@ def generate_billing_cycle(contract_id, *, period_day=None, invoice_date=None, a
                 scheduled_date__gte=start,
                 scheduled_date__lte=end,
             )
-            # أمر بمبلغ ثابت فاتته دورته (اكتمل بعد توليد دورة شهره): يستدركه
-            # أول دورة تالية فيُفوتر مرة واحدة ولا يضيع أبدًا.
-            | Q(amount__gt=0, completed_date__lt=start)
-            | Q(amount__gt=0, completed_date__isnull=True, completed_at__date__lt=start)
+            # أمر فاتته دورته (اكتمل بعد توليد دورة شهره): يستدركه أول
+            # دورة تالية فيُفوتر مرة واحدة ولا يضيع أبدًا. N1 (دفعة ٣):
+            # الاستدراك كان للمبلغ الثابت فقط، فأمر ساعات منفذ متأخر
+            # لا تلتقطه دورة ولا يُفوتر منفردًا تحت اشتراك فيحبس الإنهاء.
+            | Q(completed_date__lt=start)
+            | Q(completed_date__isnull=True, completed_at__date__lt=start)
         )
         .order_by("id")
     )
@@ -1227,13 +1233,22 @@ def generate_billing_cycle(contract_id, *, period_day=None, invoice_date=None, a
     if not lines:
         raise ValueError("دورة بلا قيمة اشتراك ولا أجرة ساعات ولا خامات قابلة للفوترة.")
 
+    # خدمي ٧ (دفعة ٣): استدراك دورة ديسمبر في يناير بعد الإقفال كان
+    # يؤرخ المسودة 31/12 داخل سنة مقفلة فلا تُرحَّل. الافتراضي الآن
+    # أول يوم مفتوح (اليوم) مع بقاء الفترة مرجعًا في البيان/الدورة.
+    effective_invoice_date = invoice_date or max(start, min(clock_today(), end))
+    if invoice_date is None:
+        from accounting.services import period_open_for
+
+        if not period_open_for(contract.company, effective_invoice_date):
+            effective_invoice_date = clock_today()
     cycle = ServiceBillingCycle.objects.create(
         company=contract.company,
         branch=contract.branch,
         contract=contract,
         period_start=start,
         period_end=end,
-        invoice_date=invoice_date or max(start, min(clock_today(), end)),
+        invoice_date=effective_invoice_date,
         amount=amount,
         created_by=actor,
     )
@@ -1241,11 +1256,12 @@ def generate_billing_cycle(contract_id, *, period_day=None, invoice_date=None, a
         company=contract.company,
         branch=contract.branch,
         customer=contract.customer,
-        invoice_date=invoice_date or max(start, min(clock_today(), end)),
+        invoice_date=effective_invoice_date,
         notes=f"اشتراك خدمة شهري — {contract.title} ({start} إلى {end})",
         lines=lines,
         actor=actor,
         currency=contract.currency,
+        wht_rate=contract.wht_rate,
     )
     cycle.sales_invoice = invoice
     cycle.save(update_fields=["sales_invoice", "updated_at"])
@@ -1508,6 +1524,10 @@ def _service_report_company_amount(invoice, amount):
 
 def service_reports(*, company, branch=None, date_from=None, date_to=None) -> dict:
     """إيراد مرحّل فقط + أوامر مفتوحة + منفذة غير مفوترة."""
+    if date_from and date_to and date_from > date_to:
+        from django.core.exceptions import ValidationError
+
+        raise ValidationError(f"الفترة معكوسة: تاريخ البداية {date_from} بعد تاريخ النهاية {date_to}.")
     orders = ServiceOrder.objects.filter(company=company)
     cycles = ServiceBillingCycle.objects.filter(company=company)
     if branch is not None:
@@ -1918,6 +1938,8 @@ def technician_labor_allocation(cycle, *, branch=None) -> dict:
 
     if cycle is None:
         raise ValueError("دورة الرواتب مطلوبة لتوزيع تكلفة العمالة.")
+    if cycle.status not in ("POSTED", "PAID"):
+        raise ValueError("توزيع عمالة الفنيين من دورة مرتبات مرحّلة فقط — الدورة غير المرحّلة أرقامها قد تتغير.")
     period_start, period_end = cycle.period_start, cycle.period_end
     if period_start is None or period_end is None:
         raise ValueError("فترة الدورة غير محددة — لا توزيع بلا فترة.")
@@ -1953,13 +1975,21 @@ def technician_labor_allocation(cycle, *, branch=None) -> dict:
             "note_ar": "لا نتائج رواتب في هذه الدورة — لا توزيع.",
         }
 
-    orders_qs = ServiceOrder.objects.filter(
-        company_id=cycle.company_id,
-        technician_id__in=list(cost_by_employee),
-        status__in=(ServiceOrder.Status.DONE, ServiceOrder.Status.INVOICED),
-        order_date__gte=period_start,
-        order_date__lte=period_end,
-    ).select_related("contract")
+    # أساس تاريخ الإنجاز المحاسبي لا تاريخ الأمر: أمر فُتح في دورة وأُنجز
+    # في التالية كان يأخذ عمالة دورة لم يعمل فيها. القديم بلا completed_date
+    # يرجع لتاريخ completed_at ثم تاريخ الأمر حتى لا يختفي.
+    from django.db.models.functions import Coalesce, TruncDate
+
+    orders_qs = (
+        ServiceOrder.objects.filter(
+            company_id=cycle.company_id,
+            technician_id__in=list(cost_by_employee),
+            status__in=(ServiceOrder.Status.DONE, ServiceOrder.Status.INVOICED),
+        )
+        .annotate(completion_day=Coalesce("completed_date", TruncDate("completed_at"), "order_date"))
+        .filter(completion_day__gte=period_start, completion_day__lte=period_end)
+        .select_related("contract")
+    )
     if branch is not None:
         orders_qs = orders_qs.filter(branch_scope_q(branch))
     orders = list(orders_qs)

@@ -2716,6 +2716,7 @@ class CustomerAdvanceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
                 created_by=request.user,
                 sales_invoice=invoice,
                 allow_unlinked=allow_unlinked,
+                tax_rate=payload.get("tax_rate"),
             )
         except (ValueError, TypeError) as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)

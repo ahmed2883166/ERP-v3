@@ -74,6 +74,8 @@ export default function EndOfServicePage() {
   const [employee, setEmployee] = useState("");
   const [terminationDate, setTerminationDate] = useState(todayISO());
   const [reason, setReason] = useState("resignation");
+  // أساس المادة 85 (استقالة بسبب موثق): يبقي المكافأة كاملة بلا تنقيص.
+  const [article85Basis, setArticle85Basis] = useState("");
   const [unusedDays, setUnusedDays] = useState("");
   const [treasuryAccount, setTreasuryAccount] = useState("");
   // المعاينة تتبع الموظف/التاريخ/السبب، ورقم الأيام إن كتبه المستخدم.
@@ -98,6 +100,7 @@ export default function EndOfServicePage() {
         reason,
       });
       if (unusedDays.trim() !== "") q.set("unused_leave_days", unusedDays.trim());
+      if (article85Basis) q.set("article_85_basis", article85Basis);
       apiGet<EosPreview>(`/hr/eos-settlements/preview/?${q.toString()}`)
         .then((data) => {
           if (!alive) return;
@@ -115,7 +118,7 @@ export default function EndOfServicePage() {
       alive = false;
       clearTimeout(timer);
     };
-  }, [employee, terminationDate, reason, unusedDays]);
+  }, [employee, terminationDate, reason, unusedDays, article85Basis]);
 
   const run = async (fn: () => Promise<unknown>) => {
     setError(null); setBusy(true);
@@ -129,6 +132,7 @@ export default function EndOfServicePage() {
     void run(async () => {
       await apiPost("/hr/eos-settlements/", {
         employee: Number(employee), termination_date: terminationDate, reason,
+        article_85_basis: reason === "resignation" ? article85Basis : "",
         unused_leave_days: unusedDays === "" ? null : Number(unusedDays),
       });
       setEmployee(""); setUnusedDays("");
@@ -164,6 +168,17 @@ export default function EndOfServicePage() {
               <select value={reason} onChange={(e) => setReason(e.target.value)}>
                 {Object.entries(REASONS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
               </select></label>
+            {reason === "resignation" && (
+              <label className="field"><span>أساس المادة 85 (استقالة موثقة = مكافأة كاملة)</span>
+                <select value={article85Basis} onChange={(e) => setArticle85Basis(e.target.value)}>
+                  <option value="">— استقالة عادية (تنقيص حسب الخدمة) —</option>
+                  <option value="employer_breach">إخلال صاحب العمل بالتزاماته</option>
+                  <option value="marriage">زواج العاملة خلال ٦ أشهر من العقد</option>
+                  <option value="childbirth">وضع العاملة خلال ٣ أشهر من العقد</option>
+                  <option value="military">استدعاء للخدمة العسكرية</option>
+                  <option value="court">حكم قضائي لصالح العامل</option>
+                </select></label>
+            )}
             <label className="field"><span>أيام إجازة غير مستخدمة (فارغ = الرصيد)</span><input type="number" step="0.5" min="0" value={unusedDays} onChange={(e) => setUnusedDays(e.target.value)} /></label>
             {employee && terminationDate && (
               <div style={{ gridColumn: "1 / -1" }}>

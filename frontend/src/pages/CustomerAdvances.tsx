@@ -83,6 +83,11 @@ export default function CustomerAdvancesPage() {
   const [advanceDate, setAdvanceDate] = useState(today());
   const [amount, setAmount] = useState("");
   const [notes, setNotes] = useState("");
+  // مدة الخدمة (اختيارية، معًا أو فارغتين): تولّد جدول إطفاء شهري في الخادم.
+  const [serviceStartDate, setServiceStartDate] = useState("");
+  const [serviceMonths, setServiceMonths] = useState("");
+  // مفتاح عدم تكرار لكل نية إرسال: يثبت عند إعادة المحاولة ويتجدد بعد النجاح.
+  const idempotencyKey = useRef(crypto.randomUUID());
 
   // اعتراف بالإيراد لدفعة محددة (نموذج مضمّن أسفل الصف).
   const [recognizingId, setRecognizingId] = useState<number | null>(null);
@@ -141,6 +146,10 @@ export default function CustomerAdvancesPage() {
     if (!branch) return setFormError("اختر الفرع.");
     if (!treasuryAccount) return setFormError("اختر حساب الخزينة / البنك.");
     if (!(Number(amount) > 0)) return setFormError("أدخل مبلغًا صحيحًا أكبر من صفر.");
+    if (Boolean(serviceStartDate) !== Boolean(serviceMonths))
+      return setFormError("مدة الخدمة: أدخل تاريخ البداية وعدد الشهور معًا أو اتركهما فارغين.");
+    if (serviceMonths && !(Number(serviceMonths) > 0))
+      return setFormError("عدد شهور الخدمة يجب أن يكون أكبر من صفر.");
     setFormError(null);
     setSaving(true);
     try {
@@ -154,9 +163,15 @@ export default function CustomerAdvancesPage() {
         advance_date: advanceDate,
         amount: Number(amount),
         notes: notes || undefined,
+        service_start_date: serviceStartDate || null,
+        service_months: serviceMonths ? Number(serviceMonths) : null,
+        idempotency_key: idempotencyKey.current,
       });
+      idempotencyKey.current = crypto.randomUUID();
       setAmount("");
       setNotes("");
+      setServiceStartDate("");
+      setServiceMonths("");
       await refresh();
       // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
       navigate("/retail/customer-advances");
@@ -458,6 +473,15 @@ export default function CustomerAdvancesPage() {
                 accounts={ledgerTree.data ?? []}
                 hint="فارغ = الجذر 2140."
               />
+              <label className="field">
+                <span>بداية مدة الخدمة (اختياري)</span>
+                <DateInput value={serviceStartDate} onChange={(v) => setServiceStartDate(v)} />
+                <small className="muted">مع عدد الشهور يولّد جدول إطفاء شهريًا.</small>
+              </label>
+              <label className="field">
+                <span>عدد شهور الخدمة</span>
+                <input type="number" step="1" min="1" value={serviceMonths} onChange={(e) => setServiceMonths(e.target.value)} />
+              </label>
               <label className="field">
                 <span>ملاحظات</span>
                 <input value={notes} onChange={(e) => setNotes(e.target.value)} />

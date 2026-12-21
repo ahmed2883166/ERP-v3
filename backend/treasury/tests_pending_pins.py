@@ -10,8 +10,9 @@
   يدخل الرصيد التشغيلي، فيظهر فرق وهمي بقدره.
 - **٢١٣** التقرير الأسبوعي للسالب يُرشَّح بتاريخ التأكيد لا بتاريخ الحركة،
   فحركة عمرها ٤٠ يومًا تظهر في تقرير الأسبوع لمجرد أن تأكيدها وقع اليوم.
-- **٥٥** الشيك المؤجل الصادر (المفتاح مفعّل) يجب أن يظهر بقيده في مطابقة
-  البنك؛ هذا التست يثبّت السلوك القائم ليُبنى عليه الإصلاح.
+- **٥٥** الشيك المؤجل الصادر (المفتاح مفعّل): قيدا إصداره زوج داخلي
+  صافي صفر على البنك، فلا يظهران بندين معلّقين في مطابقة البنك
+  (بند ٤٢) — حركة البنك الحقيقية هي قيد التحصيل وحده.
 """
 
 import datetime
@@ -193,7 +194,7 @@ class Item213WeeklyNegativeDatePins(PendingPinBase):
 
 
 class Item55ChequeInReconciliationPins(PendingPinBase):
-    """٥٥ — شيك مؤجل صادر بقيد إصدار يظهر في مطابقة البنك."""
+    """٥٥ — زوج إصدار الشيك المؤجل لا يظهر بندًا معلّقًا في مطابقة البنك."""
 
     def setUp(self):
         super().setUp()
@@ -201,7 +202,12 @@ class Item55ChequeInReconciliationPins(PendingPinBase):
         self.company.save(update_fields=["post_dated_cheques_enabled"])
         self.bank = self._account("بنك الشيكات", "1010")
 
-    def test_post_dated_issue_entry_appears_in_reconciliation_items(self):
+    def test_post_dated_issue_pair_is_not_a_reconciliation_item(self):
+        # بند ٤٢ حسمها بعد كتابة هذا التثبيت: الإصدار يرحّل حركتين
+        # متعاكستين على البنك نفسه (وسيط مدين البنك/دائن 2105، ودفعة
+        # مدين 2000/دائن البنك) صافيهما صفر؛ إظهارهما بندين معلّقين
+        # ±المبلغ يجعل المطابقة مستحيلة، فحركة البنك هي التحصيل وحده
+        # (انظر reconciliation/tests_dec20_b42_post_dated_interim).
         from cheques.models import Cheque
         from cheques.post_dated import post_issue
 
@@ -233,11 +239,15 @@ class Item55ChequeInReconciliationPins(PendingPinBase):
         )
         today = datetime.date.today()
         items = book_items(self.company, self.bank, today.replace(day=1), today)
-        self.assertIn(
-            cheque.post_dated_interim_entry_id,
-            [item["entry_id"] for item in items],
-            f"قيد إصدار الشيك المؤجل مش ظاهر في بنود المطابقة (مطابقة {recon.pk})",
-        )
+        item_ids = [item["entry_id"] for item in items]
+        self.assertNotIn(cheque.post_dated_interim_entry_id, item_ids)
+        from purchasing.models import SupplierPayment
+
+        payment = SupplierPayment.objects.get(pk=cheque.post_dated_issue_payment_id)
+        payment_entry_id = payment.treasury_transaction.journal_entry_id
+        self.assertNotIn(payment_entry_id, item_ids)
+        # والزوج الصافي صفر لا يصنع فرق مطابقة وهميًا.
+        self.assertEqual(compute_summary(recon)["difference"], Decimal("0.00"))
 
     def test_deposited_cheque_without_entry_is_an_exception_not_a_difference(self):
         """الشيك الوارد المودع بلا قيد: استثناء ظاهر، ولا يغيّر فرق المطابقة."""

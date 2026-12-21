@@ -929,13 +929,13 @@ def calculate_payroll_cycle(cycle_id, actor=None):
     # بتأمينات على موظف موقوف أو بأجر تأميني قديم. القراءة بتاريخ نهاية
     # الفترة لا بتاريخ اليوم: إعادة احتساب شهر قديم تُعيد حالته وقتها.
     #
-    # لكن **لا تتجاوز اليوم**: دورة شهر لم يحل بعد تحمل حدثًا مستقبليًا
-    # (إنهاء ١٥ من الشهر)، وكان تطبيقه بحدود نهاية الفترة يقلب ملف الموظف
-    # اليوم ويصفّر أساس الشهر كله. الحدث يُطبَّق يوم يحل تاريخه ويُعاد
-    # الاحتساب عنده.
-    _state_as_of = min(cycle.period_end, clock_today())
+    # الاستثناء الوحيد «إنهاء الاشتراك» المستقبلي: لا يقلب ملف الموظف
+    # اليوم ولا يصفّر شهرًا لم يحل (حارس HR-16 داخل sync_insurance_state
+    # نفسه). أما الإيقاف/تعديل الأجر المستحق داخل الدورة فيُطبَّق عند
+    # احتسابها ولو كان تاريخه بعد اليوم (بند ٥/٢): قطع المزامنة عند
+    # اليوم كان يترك الموظف مؤمَّنًا بأجر قديم في دورة الشهر التالي.
     for employee in employees:
-        sync_insurance_state(employee, as_of=_state_as_of, actor=actor)
+        sync_insurance_state(employee, as_of=cycle.period_end, actor=actor)
     # إعادة الاحتساب تمسح النتائج السابقة: تُقرأ إجمالياتها أولًا ليظهر
     # في سجل التدقيق ما تغيّر بالضبط.
     previous = _payroll_results_snapshot(cycle)
@@ -1249,6 +1249,9 @@ def calculate_payroll_cycle(cycle_id, actor=None):
             cycle.period_end,
             min_base=_min_base,
             max_base=_max_base,
+            # إنهاء اشتراك لم يحل بعد لا يقسم شهر الدورة عند احتسابها
+            # مبكرًا (HR-16)؛ يُعاد الاحتساب يوم يحل فيُقسَّم باليوم.
+            termination_as_of=clock_today(),
         )
         # كل من يحسب تأمينات الشهر (سطور INS-EMP/INS-EMPR وكتلة الشهر
         # الجزئي) يقرأ الأساس المكافئ للفترة، لا الأجر المعلن مرة واحدة.
@@ -3575,7 +3578,7 @@ def insurance_wage_after_event(event, previous_wage):
     return Decimal(str(event.insurance_wage_snapshot or 0))
 
 
-def insurance_base_segments(employee, period_start, period_end, *, fallback_wage=None):
+def insurance_base_segments(employee, period_start, period_end, *, fallback_wage=None, termination_as_of=None):
     """(بداية، نهاية، أجر تأميني) مقسمة على أيام الفترة عند كل تغيير.
 
     التقسيم **باليوم لا بالشهر**: حدث تأمين في 16 من الشهر يعني 15 يومًا
@@ -3610,14 +3613,20 @@ def insurance_base_segments(employee, period_start, period_end, *, fallback_wage
                 previous = next_event.previous_wage_snapshot
                 if previous is not None and Decimal(str(previous)) > 0:
                     wage = Decimal(str(previous))
-    # حدث بتاريخ **لم يحل بعد** لا يغيّر حساب فترة حاضرة/مستقبلية: إنهاء
-    # ١٥ من الشهر مسجَّل اليوم كان يقسم الشهر ويصفّر نصفه قبل أن يقع، وملف
-    # الموظف يُقلب معه. القطع عند اليوم: ما وقع فقط يسري.
-    events_cutoff = min(period_end, clock_today())
+    # التقسيم حساب فترة صرف: حدث داخل الفترة يقسمها بيومه ولو كان
+    # تاريخه بعد اليوم — شهر الإنهاء نفسه مقسوم باليوم لا صفر ولا كامل
+    # (HR-16)، وقطع الأحداث عند اليوم كان يعطي الشهر كاملًا. الاستثناء
+    # عند احتساب دورة مبكرًا فقط: المُحتسِب يمرّر termination_as_of
+    # باليوم فلا يقسم إنهاءٌ لم يحل شهرَ الدورة ولا يصفّره قبل وقوعه.
+    from hr.models import EmployeeInsuranceEvent
+
+    termination_cutoff = termination_as_of or period_end
     events = []
-    for event in employee.insurance_events.filter(event_date__gte=period_start, event_date__lte=events_cutoff).order_by(
+    for event in employee.insurance_events.filter(event_date__gte=period_start, event_date__lte=period_end).order_by(
         "event_date", "id"
     ):
+        if event.action == EmployeeInsuranceEvent.Action.TERMINATE and event.event_date > termination_cutoff:
+            continue
         previous = None if event.previous_wage_snapshot is None else Decimal(str(event.previous_wage_snapshot))
         events.append((event.event_date, insurance_wage_after_event(event, wage), previous))
     # الأجر الساري بعد التعيين = لقطة الأجر السابق لأول حدث في الفترة،
@@ -3635,7 +3644,7 @@ def insurance_base_segments(employee, period_start, period_end, *, fallback_wage
     exits = [day for day in (employee.termination_date, employee.pension_date) if day]
     if exits:
         last_day = min(exits)
-        if period_start <= last_day < period_end and last_day <= events_cutoff:
+        if period_start <= last_day < period_end and last_day <= termination_cutoff:
             boundaries.append((last_day + timedelta(days=1), Decimal("0"), None))
     boundaries.sort(key=lambda item: item[0])
     segments = []
@@ -3652,14 +3661,28 @@ def insurance_base_segments(employee, period_start, period_end, *, fallback_wage
     return segments
 
 
-def insurance_base_for_period(employee, period_start, period_end, *, fallback_wage=None, min_base=None, max_base=None):
+def insurance_base_for_period(
+    employee, period_start, period_end, *, fallback_wage=None, min_base=None, max_base=None, termination_as_of=None
+):
     """أجر الاشتراك المكافئ للفترة بعد تقسيم الأحداث وتناسب الأيام التقويمية.
 
     المقام أيام تقويمية لا أيام عمل: الاشتراك شهري لا بأيام الحضور.
     """
-    segments = insurance_base_segments(employee, period_start, period_end, fallback_wage=fallback_wage)
+    segments = insurance_base_segments(
+        employee, period_start, period_end, fallback_wage=fallback_wage, termination_as_of=termination_as_of
+    )
     if len(segments) == 1:
         wage = segments[0][2]
+        # مؤمَّن عليه الفترة كلها بأجر تأميني صفر: الصفر هنا أجر تحت
+        # الحد الأدنى لا «لا تأمين» (بند ١٩ — القسط على الحد الأدنى
+        # ٢٩٧/٥٠٦٫٢٥). مقطع الصفر داخل فترة مقسمة (قبل التعيين/بعد
+        # الإيقاف) يبقى صفرًا في الترجيح أسفل، فلا يتحول شهر جزئي
+        # إلى كامل.
+        hire = employee.hire_date
+        if isinstance(hire, str):
+            hire = date.fromisoformat(hire)
+        if wage <= 0 and employee.is_insured and min_base and (hire is None or hire <= period_start):
+            wage = Decimal(str(min_base))
         return _clamp_insurance_base(wage, min_base, max_base)
     total_days = Decimal(max(1, (period_end - period_start).days + 1))
     weighted = Decimal("0")
@@ -7141,7 +7164,17 @@ def sync_insurance_state(employee, *, as_of=None, actor=None):
     from .models import EmployeeInsuranceEvent
 
     as_of = as_of or clock_today()
-    due = employee.insurance_events.filter(event_date__lte=as_of).order_by("event_date", "id").last()
+    # «إنهاء الاشتراك» بتاريخ لم يحل لا يُطبَّق ولو كان داخل فترة دورة
+    # تُحتسب مبكرًا (HR-16): قلب الملف اليوم يصفّر تأمين شهر لم ينتهِ.
+    # بقية الأحداث المستحقة داخل الفترة (إيقاف/تعديل أجر) تُطبَّق عند
+    # احتساب دورتها (بند ٥/٢) — فالاستبعاد للإنهاء المستقبلي وحده،
+    # وما قبله من أحداث يظل هو الحالة السارية.
+    due = (
+        employee.insurance_events.filter(event_date__lte=as_of)
+        .exclude(action=EmployeeInsuranceEvent.Action.TERMINATE, event_date__gt=clock_today())
+        .order_by("event_date", "id")
+        .last()
+    )
     if due is None:
         return False
     if due.action in (

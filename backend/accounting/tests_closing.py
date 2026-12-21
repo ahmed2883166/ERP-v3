@@ -11,7 +11,7 @@
 import datetime
 from decimal import Decimal
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from accounting.closing import (
@@ -290,6 +290,10 @@ class YearCycleTests(TestCase):
         data = trial_balance(self.company, date_to=as_of)
         return {r["code"]: Decimal(r["balance"]) for r in data["rows"]}
 
+    # السيناريو سنة 2026 كاملة وإعادة فتحها تعكس قيد الإقفال بتاريخ
+    # 31/12/2026 — تثبيت «النهاردة» بعد نهاية السنة حتى لا يرفض حارس
+    # المستقبل العكس لمجرد أن التشغيل قبل 31 ديسمبر.
+    @override_settings(TEST_TODAY=datetime.date(2027, 1, 15))
     def test_full_year_cycle(self):
         from accounting.closing import close_fiscal_year, reopen_fiscal_year
         from reports.services import balance_sheet, income_statement

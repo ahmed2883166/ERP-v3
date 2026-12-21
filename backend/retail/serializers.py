@@ -2220,7 +2220,9 @@ class SalesReturnSerializer(
                 # سعر حر في المرتجع: بند بِيع بـ100 يُردّ بـ1000 يخرج نقدًا
                 # بلا مقابل. السعر في المرتجع لا يتجاوز سعر بند الفاتورة
                 # الأصلية (الأقل مسموح: ردّ جزئي)، ولا يُقبل النقص بالخطأ.
-                if Decimal(str(line["unit_price"])) > invoice_line.unit_price:
+                # بند الخدمة مستثنى كما في الخدمة: مرتجعه بالمال وسقفه
+                # قيمة البند كلها (M-094)، لا سعر الوحدة الاسمي.
+                if not invoice_line.product.is_service and Decimal(str(line["unit_price"])) > invoice_line.unit_price:
                     raise serializers.ValidationError(
                         {"lines": "سعر الوحدة في المرتجع يتجاوز سعر بند الفاتورة الأصلية — لا يُردّ أكثر مما بيع."}
                     )
@@ -3366,6 +3368,10 @@ class CustomerAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             # بلا عقدها فيتجاوز تخصيصها التلقائي حدود العقد (MH-008).
             contract=validated_data.get("contract"),
             idempotency_key=validated_data.get("idempotency_key") or "",
+            # مدة الخدمة كانت تُقبل هنا وتُسقَط: الدفعة تُحفظ بلا بداية
+            # ولا شهور، فلا جدول إطفاء يولد ولو أرسلتهما الشاشة.
+            service_start_date=validated_data.get("service_start_date"),
+            service_months=validated_data.get("service_months"),
         )
 
 

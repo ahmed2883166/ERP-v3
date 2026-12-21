@@ -14,7 +14,7 @@ first_open_entry_date، فلا يحتاج العكس إعادة فتح شهر.
 import datetime
 from decimal import Decimal
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 
 from accounting.models import JournalEntry
 from accounting.services import (
@@ -76,6 +76,9 @@ class ReverseIntoFirstOpenDayTests(TestCase):
         self.entry.refresh_from_db()
         self.assertEqual(self.entry.status, "POSTED")
 
+    # «النهاردة» مثبتة على 20/12/2026 (فترة ديسمبر المفتوحة وحدها):
+    # بلا تثبيت كان التست يفترض أن يوم التشغيل هو 20 ديسمبر نفسه.
+    @override_settings(TEST_TODAY=datetime.date(2026, 12, 20))
     def test_reversal_stays_today_when_today_is_open(self):
         Period.objects.filter(fiscal_year__company=self.company, fiscal_year__start_date__year=2026).update(
             is_closed=True

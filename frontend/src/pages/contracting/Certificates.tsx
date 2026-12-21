@@ -40,6 +40,8 @@ export default function CertificatesPage() {
   const [contract, setContract] = useState("");
   const [certificateDate, setCertificateDate] = useState(today());
   const [amount, setAmount] = useState("");
+  const [taxRate, setTaxRate] = useState("");
+  const [withholdingRate, setWithholdingRate] = useState("");
   const [notes, setNotes] = useState("");
 
   const list = useLoad<SubcontractorCertificate[]>(
@@ -70,12 +72,16 @@ export default function CertificatesPage() {
         contract: Number(contract),
         certificate_date: certificateDate,
         amount: value,
+        tax_rate: taxRate ? Number(taxRate) : 0,
+        withholding_rate: withholdingRate ? Number(withholdingRate) : 0,
         notes: notes.trim(),
       };
       await contractingApi.certificates.create(payload);
       setContract("");
       setCertificateDate(today());
       setAmount("");
+      setTaxRate("");
+      setWithholdingRate("");
       setNotes("");
       await refresh();
       navigate("/contracting/sub-certificates");
@@ -162,6 +168,14 @@ export default function CertificatesPage() {
                     {selectedContract.retention_rate}%
                   </small>
                 )}
+              </label>
+              <label className="field">
+                <span>نسبة ضريبة القيمة المضافة %</span>
+                <input type="number" min="0" max="100" step="0.01" value={taxRate} onChange={(e) => setTaxRate(e.target.value)} />
+              </label>
+              <label className="field">
+                <span>نسبة الخصم من المنبع %</span>
+                <input type="number" min="0" max="100" step="0.01" value={withholdingRate} onChange={(e) => setWithholdingRate(e.target.value)} />
               </label>
             </div>
             <label className="field">

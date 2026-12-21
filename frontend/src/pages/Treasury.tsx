@@ -135,6 +135,8 @@ export default function TreasuryPage() {
   const [fxDate, setFxDate] = useState(today());
   const [fxDesc, setFxDesc] = useState("");
   const [fxCounterpart, setFxCounterpart] = useState("");
+  // القيمة الدفترية للذمة المقابلة (اختياري): فرقها عن المقبوض ربح/خسارة محقق.
+  const [fxCounterpartBook, setFxCounterpartBook] = useState("");
   const [fxError, setFxError] = useState<string | null>(null);
   // مستند قيد الترحيل/العكس: يمنع الضغط المزدوج الذي يُنشئ مستندين.
   const [fxBusyId, setFxBusyId] = useState<number | null>(null);
@@ -483,8 +485,10 @@ export default function TreasuryPage() {
         transaction_date: fxDate,
         description: fxDesc,
         counterpart_account: fxCounterpart ? Number(fxCounterpart) : null,
+        counterpart_book_amount: fxCounterpartBook ? Number(fxCounterpartBook) : null,
       });
       setFxAmountFc("");
+      setFxCounterpartBook("");
       setFxDesc("");
       setFxPreview(null);
       await refreshFx();
@@ -1343,6 +1347,11 @@ export default function TreasuryPage() {
                     <option key={a.id} value={a.id}>{a.code} — {a.name_ar}</option>
                   ))}
                 </select>
+              </label>
+              <label className="field">
+                <span>القيمة الدفترية للمقابل (اختياري)</span>
+                <input type="number" step="0.01" min="0.01" value={fxCounterpartBook} onChange={(e) => setFxCounterpartBook(e.target.value)} />
+                <small className="muted">قيمة الذمة بالدفاتر؛ فرقها عن المقبوض ربح/خسارة عملة محقق.</small>
               </label>
               <label className="field">
                 <span>البيان</span>

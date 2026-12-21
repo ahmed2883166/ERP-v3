@@ -43,7 +43,7 @@ import datetime
 from unittest.mock import patch
 from decimal import Decimal
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from accounting.services import get_account
@@ -535,6 +535,10 @@ class FullYearCycleTests(TestCase):
             self._balance("3200", datetime.date(2026, 1, 1), datetime.date(2026, 12, 31)), Decimal("-7100.00")
         )
 
+    # إعادة فتح 2026 تعكس قيد إقفالها بتاريخ 31/12/2026 — تثبيت
+    # «النهاردة» بعد نهاية السنة حتى لا يرفض حارس المستقبل العكس
+    # لمجرد أن التشغيل قبل 31 ديسمبر.
+    @override_settings(TEST_TODAY=datetime.date(2027, 1, 15))
     def test_reopen_edit_and_close_again(self):
         self.run_year()
         # المخصص مش موضوع التست: تجاوز مسجَّل في التدقيق حتى تبقى التستات

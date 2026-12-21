@@ -842,7 +842,7 @@ def _customer_invoice_carrying_remaining(
     # أصلًا، وقيد المرتجع دائن 1100 بالصافي فقط.
     returns = {}
     returns_doc = {}
-    for ret in returns_qs.select_related("sales_invoice"):
+    for ret in returns_qs.select_related("sales_invoice", "company"):
         returns[ret.sales_invoice_id] = returns.get(ret.sales_invoice_id, Decimal("0")) + sales_return_ar_amount(ret)
         returns_doc[ret.sales_invoice_id] = returns_doc.get(
             ret.sales_invoice_id, Decimal("0")
@@ -1113,7 +1113,7 @@ def _carrying_prefetch(company, as_of_date=None, branch=None):
     returns_qs = SalesReturn.objects.filter(
         company=company,
         sales_invoice__isnull=False,
-    ).select_related("sales_invoice")
+    ).select_related("sales_invoice", "company")
     if branch is not None:
         returns_qs = returns_qs.filter(branch=branch)
     if as_of_date is None:
@@ -1243,7 +1243,12 @@ def _carrying_prefetch(company, as_of_date=None, branch=None):
     from logistics.services import claim_discounts_by_invoice
 
     discounts = {}
-    for invoice_id, amount in claim_discounts_by_invoice(company, posted, as_of_date=as_of_date, branch=branch).items():
+    # posted خريطة عميل ← فواتيره: المعرّفات المطلوبة فواتير لا عملاء —
+    # تمرير الخريطة نفسها كان يبحث بمعرّفات العملاء كأنها فواتير.
+    posted_ids = [invoice.pk for group in posted.values() for invoice in group]
+    for invoice_id, amount in claim_discounts_by_invoice(
+        company, posted_ids, as_of_date=as_of_date, branch=branch
+    ).items():
         discounts[invoice_id] = discounts.get(invoice_id, Decimal("0")) + amount
 
     allocated = defaultdict(set)
@@ -1425,7 +1430,7 @@ def customer_outstanding(company, customer) -> Decimal:
         )
         .filter(effective_linked_journal_q("journal_entry"))
         .exclude(sales_invoice_id__in=posted_credit_ids)
-        .select_related("sales_invoice")
+        .select_related("sales_invoice", "company")
     )
     # بصافي خصم المنبع كما في قيد المرتجع على 1100.
     unlinked_returns = sum((sales_return_ar_amount(ret) for ret in unlinked_returns), Decimal("0"))
@@ -1480,7 +1485,7 @@ PAYMENT_STATUS_REVERSED = "reversed"
 PAYMENT_STATUS_RETURNED = "returned"
 
 
-def _payment_map_prefetch(company, customer_ids, as_of_date=None, branch=None):
+def _payment_map_prefetch(company, customer_ids, as_of_date=None, branch=None, customers=None):
     """بيانات خريطة السداد لكل العملاء — استعلامات مجمّعة بدل ٥ لكل عميل.
 
     تقرير الأعمار واللوحة ينادون `sales_invoice_payment_map` بكل فواتير
@@ -1517,7 +1522,7 @@ def _payment_map_prefetch(company, customer_ids, as_of_date=None, branch=None):
             sales_invoice__isnull=False,
         )
         .filter(effective_linked_journal_q("journal_entry"))
-        .select_related("sales_invoice")
+        .select_related("sales_invoice", "company")
     )
     if as_of_date is not None:
         returns_qs = returns_qs.filter(return_date__lte=as_of_date)
@@ -1629,7 +1634,7 @@ def _payment_map_prefetch(company, customer_ids, as_of_date=None, branch=None):
             sales_invoice__isnull=True,
         )
         .filter(effective_linked_journal_q("journal_entry"))
-        .select_related("sales_invoice")
+        .select_related("sales_invoice", "company")
     )
     if as_of_date is not None:
         unlinked_qs = unlinked_qs.filter(return_date__lte=as_of_date)
@@ -1638,7 +1643,10 @@ def _payment_map_prefetch(company, customer_ids, as_of_date=None, branch=None):
     for ret in unlinked_qs:
         pool_returns[ret.customer_id] += sales_return_ar_amount(ret)
 
-    customers = {cust.pk: cust for cust in Customer.objects.filter(company=company, pk__in=customer_ids)}
+    # المستدعي الذي حمّل العملاء أصلًا (تقرير الأعمار) يمرّرهم فلا يُعاد
+    # استعلامهم؛ بلا تمرير يُحمَّلون هنا كما كان.
+    if customers is None:
+        customers = {cust.pk: cust for cust in Customer.objects.filter(company=company, pk__in=customer_ids)}
     return {
         "posted": posted,
         "returns": returns,
@@ -1722,7 +1730,7 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None, branch=None, p
             # على فاتورة نقدي/بنك/مختلط يخفّضه (حالة "مرتجعة").
             returns = {}
             returns_doc = {}
-            for ret in returns_qs.select_related("sales_invoice"):
+            for ret in returns_qs.select_related("sales_invoice", "company"):
                 returns[ret.sales_invoice_id] = returns.get(
                     ret.sales_invoice_id, Decimal("0")
                 ) + sales_return_ar_amount(ret)
@@ -1849,7 +1857,7 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None, branch=None, p
             if branch is not None:
                 unlinked_qs = unlinked_qs.filter(branch=branch)
             pool_returns = sum(
-                (sales_return_ar_amount(ret) for ret in unlinked_qs.select_related("sales_invoice")),
+                (sales_return_ar_amount(ret) for ret in unlinked_qs.select_related("sales_invoice", "company")),
                 Decimal("0"),
             )
         # التخصيص: الأقدم أولًا، بما لا يتجاوز المتبقي على كل فاتورة.
@@ -4300,6 +4308,23 @@ def post_sales_return(
     # لمن أُنشئ مرتجعه خارج المسلسل.
     if sales_return.sales_invoice_id is not None and sales_return.sales_invoice.customer_id != sales_return.customer_id:
         raise ValueError("عميل المرتجع لا يطابق عميل الفاتورة الأصلية — يُردّ المرتجع على عميل البيع نفسه.")
+    # مرتجع مربوط بفاتورة وبنوده بلا ربط بند (مسار الـAPI بمنتج فقط):
+    # إن كان للمنتج بند واحد في الفاتورة فهو بند البيع الأصلي بعينه —
+    # يُربط هنا حتى ترث التكلفة والطبقات والضريبة وسقف السعر منه، بدل
+    # أن يصل الترحيل لتكلفة صفر فيُرفض مرتجع سليم. تعدد بنود المنتج
+    # يبقى بلا ربط (لا تخمين أيّها بِيع) وتُحسم تكلفته أدناه بمتوسط
+    # تكلفة بنوده الأصلية المرجّح.
+    if sales_return.sales_invoice_id is not None:
+        invoice_lines_by_product = {}
+        for invoice_line in sales_return.sales_invoice.lines.all():
+            invoice_lines_by_product.setdefault(invoice_line.product_id, []).append(invoice_line)
+        for line in lines:
+            if line.invoice_line_id:
+                continue
+            candidates = invoice_lines_by_product.get(line.product_id, [])
+            if len(candidates) == 1:
+                line.invoice_line = candidates[0]
+                line.save(update_fields=["invoice_line"])
     # كمية المباع لكل (فاتورة، منتج) في نطاق هذا المرتجع: فاتورة الرأس
     # (إن وُجدت) وكل فاتورة يربط بندًا من بنود المرتجع أحد بنودها.
     return_invoice_ids = sorted(
@@ -4425,7 +4450,13 @@ def post_sales_return(
             # السقف كان في السيريالايزر وحده، فكان يُمسك طلب الـAPI فقط:
             # استدعاء الخدمة مباشرة (استيراد/مسار داخلي/أكشن آخر) كان يمرّر
             # سعرًا أعلى من البند ويردّ أكثر مما بيع. المرجع هنا.
-            if Decimal(str(line.unit_price or 0)) > Decimal(str(invoice_line.unit_price)):
+            # بند الخدمة مستثنى: مرتجعه بالمال لا بالوحدات (M-094 أدناه)،
+            # فسعره الاسمي قد يتجاوز سعر وحدة الفاتورة ما دامت القيمة
+            # المردودة كلها ≤ قيمة البند — وسقف القيمة أدناه هو الحارس
+            # الذي يمنع ردّ أكثر مما بيع، فلا يخرج نقد بلا مقابل.
+            if not (line.product.is_service and invoice_line.product.is_service) and Decimal(
+                str(line.unit_price or 0)
+            ) > Decimal(str(invoice_line.unit_price)):
                 raise ValueError(
                     f"سعر الوحدة في مرتجع «{line.product.name}» ({line.unit_price}) يتجاوز سعر بند "
                     f"الفاتورة الأصلية ({invoice_line.unit_price}) — لا يُردّ أكثر مما بيع."
@@ -4543,6 +4574,27 @@ def post_sales_return(
                 source_id=line.invoice_line.invoice.number,
                 warehouse=warehouse,
             )
+        if not line.unit_cost and sales_return.sales_invoice_id:
+            # مربوط بفاتورة لكن منتجه على أكثر من بند فيها (فلا ربط بند
+            # بعينه أعلاه): التكلفة الأصلية المرجّحة بكمية بنود المنتج في
+            # الفاتورة نفسها — من cogs البنود لا من التكلفة الحالية.
+            matching = [
+                invoice_line
+                for invoice_line in sales_return.sales_invoice.lines.all()
+                if invoice_line.product_id == line.product_id
+            ]
+            total_base_qty = sum((invoice_line.base_quantity() for invoice_line in matching), Decimal("0"))
+            total_cogs = sum(
+                (
+                    (invoice_line.cogs_amount or Decimal("0"))
+                    if invoice_line.cogs_amount
+                    else (invoice_line.unit_cost or Decimal("0")) * invoice_line.base_quantity()
+                    for invoice_line in matching
+                ),
+                Decimal("0"),
+            )
+            if total_base_qty > 0 and total_cogs > 0:
+                line.unit_cost = total_cogs / total_base_qty
         if not line.unit_cost:
             # مرتجع مستقل (بلا سطر فاتورة) بلا تكلفة على السطر: لا تُخمَّن
             # بالتكلفة الحالية — تُطلب تكلفة الوحدة صراحةً، وإلا عكس
@@ -5337,7 +5389,9 @@ def invoice_remaining_for_allocation(company, invoice) -> Decimal:
         status=SalesReturn.Status.POSTED,
         sales_invoice=invoice,
     ).filter(effective_linked_journal_q("journal_entry"))
-    returns = sum((sales_return_ar_amount(ret) for ret in returns_qs.select_related("sales_invoice")), Decimal("0"))
+    returns = sum(
+        (sales_return_ar_amount(ret) for ret in returns_qs.select_related("sales_invoice", "company")), Decimal("0")
+    )
     direct = SalesPayment.objects.filter(invoice=invoice).aggregate(total=Sum("amount"))["total"] or Decimal("0")
     from django.db.models import F
     from django.db.models.functions import Coalesce
@@ -8807,6 +8861,8 @@ def create_customer_advance(
     ledger_account=None,
     contract=None,
     idempotency_key="",
+    service_start_date=None,
+    service_months=None,
 ) -> CustomerAdvance:
     """دفعة مقدمة قبل الفاتورة: قبض خزينة مقابل التزام إيراد مقدم 2140.
 
@@ -8818,6 +8874,13 @@ def create_customer_advance(
     amount = Decimal(str(amount))
     if amount <= 0:
         raise ValueError("المبلغ يجب أن يكون أكبر من صفر.")
+    # مدة الخدمة إما كاملة (بداية + عدد شهور) فيُولَّد جدول الإطفاء،
+    # أو غائبة كلها. نصف مدة كان يُحفظ بلا جدول فيبقى الإيراد المقدم
+    # بلا إطفاء شهري ولا خطأ ظاهر.
+    if (service_start_date is None) != (not service_months):
+        raise ValueError("حدد بداية مدة الخدمة وعدد شهورها معًا — أو اتركهما فارغين بلا جدول إطفاء.")
+    if service_months is not None and int(service_months) <= 0:
+        raise ValueError("عدد شهور الخدمة يجب أن يكون أكبر من صفر.")
     if branch is None or branch.company_id != company.pk:
         raise ValueError("الفرع لا ينتمي إلى هذه الشركة.")
     if treasury_account.company_id != company.pk:
@@ -8862,7 +8925,14 @@ def create_customer_advance(
         notes=notes,
         created_by=created_by,
         idempotency_key=(idempotency_key or "").strip(),
+        service_start_date=service_start_date,
+        service_months=int(service_months) if service_months else None,
     )
+    if service_start_date is not None and service_months:
+        # الجدول يُولَّد مع الإنشاء في نفس المعاملة: الحقول كانت تُقبل
+        # في المسلسل وتُسقَط هنا، وgenerate_advance_schedule بلا أي
+        # مستدعٍ في الإنتاج، فلا جدول إطفاء يولد أبدًا من الـAPI.
+        generate_advance_schedule(advance, created_by=created_by)
     log_action(
         user=created_by,
         company=company,

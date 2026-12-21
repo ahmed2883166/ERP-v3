@@ -1548,15 +1548,27 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
     from retail.services import _carrying_prefetch, _customer_invoice_carrying_remaining
 
     partner_ids = {inv.customer_id for inv in invoices}
+    # عملاء الفواتير + أصحاب رصيد افتتاحي (أو تعديل افتتاحي لاحق صفّره
+    # وكان له رصيد في تاريخ التقرير) في استعلام واحد بكائناتهم — كانت
+    # ثلاثة استعلامات (معرّفات افتتاحي، معرّفات تعديل لاحق، ثم الكائنات).
+    from django.db.models import CharField, Exists, OuterRef
+    from django.db.models.functions import Cast
+
+    customers_q = Q(pk__in=partner_ids)
     if branch is None:
-        partner_ids |= set(
-            Customer.objects.filter(company=company).exclude(opening_balance=0).values_list("pk", flat=True)
+        future_adjustment = JournalEntry.objects.filter(
+            company=company,
+            source_type="customer_opening_adjustment",
+            status__in=EFFECTIVE_STATUSES,
+            entry_date__gt=as_of_date,
+            source_id=Cast(OuterRef("pk"), CharField()),
         )
-        partner_ids |= _partners_with_future_opening_adjustment(company, "customer", as_of_date)
+        customers_q |= ~Q(opening_balance=0) | Exists(future_adjustment)
+    customers = list(Customer.objects.filter(company=company).filter(customers_q).order_by("pk"))
+    partner_ids |= {cust.pk for cust in customers}
     balances = {}
     opening_remaining = {}
     opening_dates = {}
-    customers = list(Customer.objects.filter(company=company, pk__in=partner_ids))
     # بيانات محمّلة مرة واحدة لكل العملاء بدل استعلامات لكل عميل (N+1).
     carrying_prefetch = _carrying_prefetch(company, as_of_date=as_of_date, branch=branch)
     opening_effective, opening_future_delta = (
@@ -1810,7 +1822,11 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
             as_of_date=as_of_date,
             branch=branch,
             prefetched=_payment_map_prefetch(
-                company, {inv.customer_id for inv in invoices}, as_of_date=as_of_date, branch=branch
+                company,
+                {inv.customer_id for inv in invoices},
+                as_of_date=as_of_date,
+                branch=branch,
+                customers=customers_by_id,
             ),
         )
         if invoices
@@ -1838,7 +1854,13 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
 
     leftover_candidates = set(per_customer) | set(per_customer_advances) | set(carrying_prefetch["pool"])
     for cust_id in leftover_candidates:
-        customer_row = Customer.objects.filter(company=company, pk=cust_id).first()
+        # العملاء محمّلون أصلًا في customers_by_id — استعلام لكل عميل هنا
+        # كان N+1 يكبر مع عدد العملاء (40 عميلًا = 40 استعلامًا زائدًا).
+        customer_row = customers_by_id.get(cust_id)
+        if customer_row is None:
+            customer_row = Customer.objects.filter(company=company, pk=cust_id).first()
+            if customer_row is not None:
+                customers_by_id[cust_id] = customer_row
         if customer_row is None:
             continue
         leftover = _customer_invoice_carrying_remaining(
@@ -1853,7 +1875,7 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
     advances_total = sum(per_customer_advances.values(), Decimal("0"))
     for cust_id in per_customer_advances:
         if cust_id not in per_customer:
-            cust = Customer.objects.filter(company=company, pk=cust_id).first()
+            cust = customers_by_id.get(cust_id) or Customer.objects.filter(company=company, pk=cust_id).first()
             per_customer[cust_id] = {
                 "customer_id": cust_id,
                 "customer_name": cust.name if cust else "",

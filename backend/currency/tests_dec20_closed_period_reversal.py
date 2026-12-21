@@ -8,7 +8,7 @@
 import datetime
 from decimal import Decimal
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 
 from accounting.services import get_account, post_journal, seed_default_chart
 from core.models import Period, User
@@ -20,6 +20,10 @@ from permissions.services import assign_role, seed_default_roles
 from .services import reverse_settled_unrealized_fx
 
 
+# السيناريو في يناير/فبراير 2027: «اليوم» مثبّت بعد آخر تاريخ فيه حتى لا
+# يسبق حارس المستقبل فحصَ الفترة المقفلة فيرفض برسالة المستقبل بدل رسالة
+# الإقفال المقصودة.
+@override_settings(TEST_TODAY=datetime.date(2027, 2, 5))
 class ClosedPeriodFxReclassReversalTests(TestCase):
     def setUp(self):
         self.company = create_company_with_setup(name=unique_company_name(), currency_code="EGP", country="EG")

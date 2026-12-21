@@ -49,6 +49,8 @@ class VatSettlementReversalTests(TestCase):
         reverse_vat_settlement(vat, user=self.user)
         vat.refresh_from_db()
         self.assertIsNone(vat.settlement_entry_id)
+        # العكس يفتح الإقرار من جديد: الحالة ترجع SUBMITTED بعد REFUND.
+        self.assertEqual(vat.status, VatReturn.Status.SUBMITTED)
         self.assertEqual(TreasuryAccount.objects.get(pk=self.cash.pk).current_balance, balance_before)
 
         settle_vat_return(
@@ -58,4 +60,7 @@ class VatSettlementReversalTests(TestCase):
         self.assertIsNotNone(vat.settlement_entry_id)
         self.assertNotEqual(vat.settlement_entry_id, first_settlement.pk)
         self.assertEqual(TreasuryAccount.objects.get(pk=self.cash.pk).current_balance, balance_settled)
-        self.assertEqual(VatReturn.objects.get(pk=vat.pk).status, VatReturn.Status.SUBMITTED)
+        # التسوية الثانية استرداد كامل للرصيد الدائن (١٤٠)، فالحالة
+        # المشتقة REFUND لا SUBMITTED (قاعدة tests_dec20_vat_credit_refund:
+        # REFUND عند استرداد الرصيد كاملًا، وSUBMITTED ما دام باقٍ).
+        self.assertEqual(VatReturn.objects.get(pk=vat.pk).status, VatReturn.Status.REFUND)

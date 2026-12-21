@@ -9,7 +9,7 @@ import datetime
 from decimal import Decimal
 
 from django.db.models import Sum
-from django.test import TestCase
+from django.test import TestCase, override_settings
 
 from accounting.models import JournalLine
 from accounting.services import NegativeTreasuryConfirmationRequired, get_account
@@ -579,6 +579,9 @@ class AdvanceAllocationReversalTests(Base):
         post_sales_invoice(invoice, created_by=self.user)
         return invoice
 
+    # التخصيص بتاريخ +يومين من يوم التشغيل وعكسه يؤرَّخ بتاريخ التخصيص:
+    # تثبيت «النهاردة» بعد ذلك التاريخ حتى لا يرفض حارس المستقبل العكس.
+    @override_settings(TEST_TODAY=datetime.date.today() + datetime.timedelta(days=10))
     def test_reversing_allocation_reverts_realized_fx_and_reclass(self):
         from currency.services import revalue_open_invoices
         from retail.services import (

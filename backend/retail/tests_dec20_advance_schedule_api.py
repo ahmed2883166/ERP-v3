@@ -126,3 +126,44 @@ class AdvanceScheduleApiTests(TestCase):
         second = self.client.post(f"/api/retail/customer-advances/{self.advance.pk}/post-line/", payload, format="json")
         self.assertEqual(second.status_code, 400)
         self.assertIn("مرحّل بالفعل", second.json()["detail"])
+
+    def _create_payload(self, **overrides):
+        payload = {
+            "customer": self.customer.pk,
+            "branch": self.branch.pk,
+            "treasury_account": self.treasury.pk,
+            "amount": "1200",
+            "advance_date": str(self.today),
+        }
+        payload.update(overrides)
+        return payload
+
+    def test_create_with_service_period_generates_the_schedule(self):
+        """مدة الخدمة من شاشة الإنشاء تصل وتُولّد الجدول — كانت تُسقَط في المسلسل."""
+        response = self.client.post(
+            "/api/retail/customer-advances/",
+            self._create_payload(
+                service_start_date=f"{self.today.year}-01-01",
+                service_months=12,
+                idempotency_key="adv-schedule-1",
+            ),
+            format="json",
+        )
+        self.assertEqual(response.status_code, 201, response.content)
+        self.assertEqual(response.json()["service_months"], 12)
+        self.assertEqual(response.json()["service_start_date"], f"{self.today.year}-01-01")
+        body = self.client.get(f"/api/retail/customer-advances/{response.json()['id']}/schedule/").json()
+        self.assertEqual(len(body["lines"]), 12)
+        self.assertEqual(Decimal(body["totals"]["pending_amount"]), Decimal("1200.00"))
+
+    def test_create_with_half_a_service_period_is_refused(self):
+        from retail.models import CustomerAdvance
+
+        before = CustomerAdvance.objects.filter(company=self.company).count()
+        response = self.client.post(
+            "/api/retail/customer-advances/",
+            self._create_payload(service_months=12),
+            format="json",
+        )
+        self.assertEqual(response.status_code, 400, response.content)
+        self.assertEqual(CustomerAdvance.objects.filter(company=self.company).count(), before)

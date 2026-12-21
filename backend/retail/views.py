@@ -2586,6 +2586,8 @@ def _assert_same_advance_payload(existing, data):
         ("contract", "عقد الخدمة", True),
         ("amount", "المبلغ", False),
         ("notes", "الملاحظات", False),
+        ("service_start_date", "بداية مدة الخدمة", False),
+        ("service_months", "عدد شهور الخدمة", False),
     )
     changed = []
     for field, label, is_fk in checks:

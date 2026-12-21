@@ -75,6 +75,12 @@ class ActivityScenarioBase(TestCase):
         settings_row.transport_cost_account = get_account(company, "6100")
         settings_row.owner_payable_account = get_account(company, "2000")
         settings_row.accrued_expense_account = get_account(company, "2120")
+        # بنود تصفية صاحب العربية: كل بند بمفتاح ربط صريح — التسوية ترفض
+        # بلا ربط (لا كود حساب محفور في الخدمة).
+        settings_row.owner_insurance_account = get_account(company, "2320")
+        settings_row.owner_savings_account = get_account(company, "2321")
+        settings_row.withholding_tax_account = get_account(company, "2130")
+        settings_row.transport_commission_account = get_account(company, "4000")
         settings_row.save()
         activate_core_modules(company)
         for activity in activities:
@@ -991,7 +997,11 @@ class TransportScenarioTests(ActivityScenarioBase):
             status=201,
         )
         self.assert_money(settlement["withholding_total"], "475")
-        self.assert_money(settlement["net_paid"], "9025")
+        # 9500 − تأمين 475 = 9025، ناقص خصم المنبع ١٪ على (9500 − 475) = 90.25
+        # ⇒ 8934.75، والتزام 2130 بـ90.25.
+        self.assert_money(settlement["net_paid"], "8934.75")
+        self.assert_money(settlement["wht_base"], "9025")
+        self.assert_money(self.gl(ctx.company, "2130"), "-90.25")
         self.assert_money(self.gl(ctx.company, "2320"), "-475")
 
         release = self.post_ok(
@@ -1013,19 +1023,23 @@ class TransportScenarioTests(ActivityScenarioBase):
         self.assert_money(self.gl(ctx.company, "2320"), "0")
         self.assert_money(self.gl(ctx.company, "4000"), "-10200")
         self.assert_money(self.gl(ctx.company, "6100"), "9500")
-        self.assert_cash_matches_gl(ctx, "100700")
+        # الضريبة محتجزة لم تُصرف، فالنقد أعلى بـ90.25.
+        self.assert_cash_matches_gl(ctx, "100790.25")
         self.assert_statements_before_close(
             ctx,
             revenue="10200",
             other_expenses="9500",
             net="700",
-            assets="100700",
+            assets="100790.25",
+            # خصم المنبع المحتجَز التزام قائم حتى يُورَّد للمصلحة.
+            liabilities="90.25",
         )
         # السيناريو مش عن المرتبات — الموظف متعيّن بلا دورة مرتبات، فالتجاوز مقصود هنا.
         self.close_and_assert_carry(
             ctx,
             net="700",
-            assets="100700",
+            assets="100790.25",
+            liabilities="90.25",
             revenue="10200",
             other_expenses="9500",
             confirm_no_payroll_months=[f"{YEAR}-{m:02d}" for m in range(1, 13)],

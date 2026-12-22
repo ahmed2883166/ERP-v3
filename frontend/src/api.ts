@@ -1417,6 +1417,24 @@ export interface AlertsResponse {
   alerts: AlertItem[];
 }
 
+/** بطاقة تنبيه في لوحة التحكم: عدد + لينك الشاشة المفلترة. */
+export interface DashboardAlertCard {
+  key: string;
+  title: string;
+  count: number;
+  severity: "danger" | "warning" | "info";
+  link: string;
+  permission: string[];
+  detail: string;
+}
+
+export interface DashboardAlertCards {
+  as_of: string;
+  total: number;
+  counts: { danger: number; warning: number };
+  cards: DashboardAlertCard[];
+}
+
 export interface TaxFilingSetting {
   id: number;
   company?: number;

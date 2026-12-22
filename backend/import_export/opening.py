@@ -532,9 +532,7 @@ def preview_opening_import(entity_key, company, mapping, rows, columns, branch=N
         "summary": summary,
         # القيم المحلَّلة (كائنات موديل) لا تخرج في الرد: الواجهة تحتاج
         # الحالة والرسالة فقط، وتسريب كائنات Django يكسر تسلسل JSON.
-        "rows": [
-            {"row_no": r["row_no"], "status": r["status"], "messages": r["messages"]} for r in result["rows"]
-        ],
+        "rows": [{"row_no": r["row_no"], "status": r["status"], "messages": r["messages"]} for r in result["rows"]],
         "totals": result["totals"],
         "balancing": result["balancing"],
         "blocking": result["blocking"],

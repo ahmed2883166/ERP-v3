@@ -198,6 +198,10 @@ export default function PurchaseInvoicesPage() {
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebouncedValue(search);
   const [status, setStatus] = useState("");
+  // بطاقة «فواتير متأخرة» في لوحة التحكم تفتح القائمة على المتأخر وحده.
+  const [dueFilter, setDueFilter] = useState(
+    () => new URLSearchParams(window.location.search).get("due") || "",
+  );
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
 
@@ -205,13 +209,14 @@ export default function PurchaseInvoicesPage() {
     const q = new URLSearchParams({ company: String(companyId ?? "") });
     if (debouncedSearch) q.set("search", debouncedSearch);
     if (status) q.set("status", status);
+    if (dueFilter) q.set("due", dueFilter);
     if (dateFrom) q.set("date_from", dateFrom);
     if (dateTo) q.set("date_to", dateTo);
     return `/purchasing/invoices/?${q.toString()}`;
   };
   const invoices = useLoad<PurchaseInvoice[]>(
     () => apiGet<PurchaseInvoice[]>(listUrl()),
-    [companyId, debouncedSearch, status, dateFrom, dateTo],
+    [companyId, debouncedSearch, status, dueFilter, dateFrom, dateTo],
   );
   const orders = useLoad<PurchaseOrder[]>(
     () => apiGet<PurchaseOrder[]>(`/purchasing/orders/?company=${companyId}`),
@@ -536,6 +541,15 @@ export default function PurchaseInvoicesPage() {
             : "قائمة فواتير الموردين: اعتمد، رحّل، أو اعكس"
         }
       />
+      {dueFilter && (
+        <p className="muted">
+          مفلتر: الفواتير المتأخرة (تجاوزت الاستحقاق وما زال عليها متبقٍّ) —{" "}
+          <Button variant="secondary" type="button" onClick={() => setDueFilter("")}>
+            إظهار الكل
+          </Button>
+        </p>
+      )}
+
       {isNew && canCreate && (
         <div className="invoice-create-header" aria-label="حالة الفاتورة">
           <div>

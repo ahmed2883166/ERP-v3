@@ -261,7 +261,7 @@ def _parse_new_opening_balance(value) -> Decimal:
 
 
 @transaction.atomic
-def _adjust_opening_balance(*, partner, kind: str, new_opening_balance, reason, actor=None):
+def _adjust_opening_balance(*, partner, kind: str, new_opening_balance, reason, actor=None, entry_date=None):
     """قلب تعديل الرصيد الافتتاحي — مشترك بين العميل والمورّد.
 
     kind: "customer" (حساب 1100) أو "supplier" (حساب 2000).
@@ -314,7 +314,7 @@ def _adjust_opening_balance(*, partner, kind: str, new_opening_balance, reason, 
         )
     journal = post_journal(
         company=locked.company,
-        entry_date=clock_today(),
+        entry_date=entry_date or clock_today(),
         description=f"تعديل رصيد افتتاحي — {partner_label} {locked.name}: {old_balance} ← {new_balance} — {reason}",
         lines=lines,
         source_type=f"{resource_type}_opening_adjustment",
@@ -362,4 +362,22 @@ def adjust_supplier_opening_balance(*, supplier, new_opening_balance, reason, ac
         new_opening_balance=new_opening_balance,
         reason=reason,
         actor=actor,
+    )
+
+
+@transaction.atomic
+def set_opening_balance(*, partner, kind: str, new_opening_balance, reason, entry_date=None, actor=None):
+    """رصيد افتتاحي لشريك من مسار غير شاشة الشركاء (استيراد Excel) بتاريخ محدد.
+
+    نفس مسار التعديل اليدوي بالحرف (`_adjust_opening_balance`): قيد فرق على
+    1100/2000 مقابل 3100 مع سبب محفوظ في سجل التدقيق — فلا ينفصل دفتر
+    الشريك عن الأستاذ العام لأن المبلغ جاء من ملف.
+    """
+    return _adjust_opening_balance(
+        partner=partner,
+        kind=kind,
+        new_opening_balance=new_opening_balance,
+        reason=reason,
+        actor=actor,
+        entry_date=entry_date,
     )

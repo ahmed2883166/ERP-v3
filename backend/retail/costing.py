@@ -1246,6 +1246,28 @@ def _consume_detail(
             chunks[-1]["unit_cost"] = (
                 (total / quantity).quantize(COST4, rounding=ROUND_HALF_UP) if quantity else Decimal("0")
             )
+    elif (
+        method in ("FIFO", "STD")
+        and stock.quantity == quantity
+        and stock.book_value
+        and stock.book_value != total
+        # امتصاص فرق تقريب فقط: قرش واحد لكل طبقة مستهلكة كحد أقصى.
+        # أي فرق أكبر مبلغ حقيقي (قيمة دفترية متأخرة أو طبقة ناقصة)
+        # فلا يُحمَّل على القيمة الدفترية ولا يغيّر تكلفة الصرف.
+        and abs(stock.book_value - total) <= CENT * max(1, len(chunks))
+    ):
+        # FIFO/STD: نفاد الرصيد — يُصفّى فرق التقريب المتراكم بين القيمة
+        # الدفترية (تقريب لكل استلام) ومجموع الطبقات (أربع خانات).
+        # الفرق يُحمَّل على الشريحة الأخيرة في تكلفتها وحدها حتى يبقى مجموع
+        # الشرائح مساويًا للمبلغ المصروف فعلًا.
+        diff = stock.book_value - total
+        total = stock.book_value
+        if chunks:
+            last = chunks[-1]
+            last_quantity = Decimal(str(last["quantity"]))
+            if last_quantity:
+                last_amount = last_quantity * Decimal(str(last["unit_cost"])) + diff
+                last["unit_cost"] = (last_amount / last_quantity).quantize(COST4, rounding=ROUND_HALF_UP)
     stock.quantity -= quantity
     new_book_value = (
         Decimal("0") if stock.quantity == 0 else (stock.book_value - total).quantize(CENT, rounding=ROUND_HALF_UP)

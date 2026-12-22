@@ -410,6 +410,9 @@ DEFAULT_CHART = [
     ("6401", "خسائر استبعاد الأصول الثابتة", ChartOfAccount.Kind.EXPENSE),
     # حسابات القطاع الطبي (المرحلة 6).
     ("1120", "ذمم شركات التأمين", ChartOfAccount.Kind.ASSET),
+    # أوراق قبض: شيكات في الدرج لم تدخل البنك بعد (بند ٣٦). حساب مستقل عن
+    # ذمم شركات التأمين حتى لا يختلط رصيد الشيكات برصيد المطالبات.
+    ("1125", "أوراق قبض — شيكات تحت التحصيل", ChartOfAccount.Kind.ASSET),
     ("4310", "إيرادات الخدمات الطبية", ChartOfAccount.Kind.REVENUE),
     # حسابات العملات الأجنبية وخصم المنبع (الحزمة أ — النواة المحاسبية).
     ("1140", "ضريبة خصم منبع مدينة", ChartOfAccount.Kind.ASSET),
@@ -449,6 +452,10 @@ DEFAULT_CHART = [
 # يُربك المطابقة. السياسة المعتمدة: لا يُمنع القيد (تصحيح مكتوب قد يكون
 # مشروعًا) لكنه لا يمرّ صامتًا — يُسجَّل تحذير في سجل التدقيق باسم الحساب
 # والمبلغ والبيان، فيبقى الفرق قابلًا للتفسير عند المطابقة.
+# بند ٣٦: حساب أوراق القبض الافتراضي — مستقل عن ذمم شركات التأمين (1120)
+# حتى لا يختلط رصيد الشيكات في الدرج برصيد المطالبات التأمينية.
+NOTES_RECEIVABLE_CODE = "1125"
+
 CONTROL_ACCOUNT_CODES = {
     "1000": "الصندوق — مطابقة النقدية",
     "1010": "البنك — مطابقة كشف البنك",
@@ -519,6 +526,19 @@ def seed_default_chart(company: Company):
         if code not in existing
     ]
     ChartOfAccount.objects.bulk_create(to_create)
+    # بند ٣٦: ربط أوراق القبض جاهزًا من إنشاء الشركة. قبل هذا كان الشيك
+    # الوارد المؤجل يُرفض على شركة جديدة حتى يُربط الحساب يدويًا من
+    # «ربط الحسابات المحاسبية»، وشيك التأمين كان يُقيَّد على «ذمم شركات
+    # التأمين» (1120) نفسه. الربط الافتراضي 1125 (أوراق قبض) لا يمسّ
+    # ربطًا اختاره المستخدم: يُكتب فقط إن كان الحقل فارغًا.
+    from .models import AccountingSettings
+
+    settings_row, _ = AccountingSettings.objects.get_or_create(company=company)
+    if settings_row.notes_receivable_account_id is None:
+        notes_account = ChartOfAccount.objects.filter(company=company, code=NOTES_RECEIVABLE_CODE).first()
+        if notes_account is not None:
+            settings_row.notes_receivable_account = notes_account
+            settings_row.save(update_fields=["notes_receivable_account"])
     # خريطة الزكاة تُبذر بعد الدليل: لا تُبذر إلا إذا كان الدليل مطابقًا
     # تمامًا للدليل الافتراضي (راجع integrations.services.seed_zakat_roles)،
     # فلا تُخمّن دورًا لحساب في دليل مخصص.
@@ -595,6 +615,7 @@ _KNOWN_ACCOUNTS = {
     "1420": ("ذمم تعويضات تأمين الأصول", ChartOfAccount.Kind.ASSET),
     "4220": ("تعويضات تأمين الأصول", ChartOfAccount.Kind.REVENUE),
     "1120": ("ذمم شركات التأمين", ChartOfAccount.Kind.ASSET),
+    "1125": ("أوراق قبض — شيكات تحت التحصيل", ChartOfAccount.Kind.ASSET),
     "4310": ("إيرادات الخدمات الطبية", ChartOfAccount.Kind.REVENUE),
     "3200": ("أرباح مرحلة", ChartOfAccount.Kind.EQUITY),
     "3210": ("احتياطي إعادة تقييم", ChartOfAccount.Kind.EQUITY),

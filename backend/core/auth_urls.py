@@ -44,6 +44,14 @@ def _throttle_unavailable(stage):
     return response
 
 
+def _release_reservation(username, ip):
+    """إرجاع حجز المحاولة بعد صحة كلمة المرور — فشل العدّاد لا يمنع الدخول."""
+    try:
+        login_security.release_reserved(username, ip)
+    except Exception:
+        logger.exception("تعذّر إرجاع حجز محاولة الدخول بعد صحة كلمة المرور")
+
+
 class LoginWithUserView(ObtainAuthToken):
     """تسجيل الدخول: التوكن وبيانات المستخدم معًا كما تتوقع الواجهة."""
 
@@ -113,6 +121,8 @@ class LoginWithUserView(ObtainAuthToken):
         # رمز جلسة أصلًا — رمز تسجيل مؤقت يفتح مساري setup/enable فقط.
         if mfa.is_enrolled(user):
             _challenge, challenge_token = mfa.create_challenge(user, ip)
+            # كلمة المرور صحيحة والخطوة الثانية هي الحارس: يُرجَع الحجز.
+            _release_reservation(username, ip)
             return Response(
                 {
                     "mfa_required": True,
@@ -122,6 +132,7 @@ class LoginWithUserView(ObtainAuthToken):
                 }
             )
         if mfa.enrollment_required(user):
+            _release_reservation(username, ip)
             return Response(
                 {
                     "mfa_enrollment_required": True,
@@ -131,7 +142,7 @@ class LoginWithUserView(ObtainAuthToken):
                 }
             )
         try:
-            login_security.record_success(user, username, ip)
+            login_security.record_success(user, username, ip, reserved=True)
         except Exception:
             # الفحص نجح قبل قليل وكلمة المرور صحيحة؛ فشل تصفير العدّاد لا يفتح ثغرة.
             logger.exception("تعذّر تحديث عدّاد الدخول بعد نجاح الدخول")

@@ -220,6 +220,9 @@ class ShipmentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewS
             branch_scope=branch_from_request(request),
             warehouse=warehouse,
             movement_date=_parse_date(request.data.get("movement_date"), "movement_date"),
+            # استلام جزئي (بند ٣٨): {"<line id>": "40"} — كانت الكمية
+            # المطلوبة تُتجاهل صامتًا وتُستلم الشحنة كاملة.
+            quantities=request.data.get("quantities") or None,
         )
         return _fresh(ShipmentSerializer, shipment)
 

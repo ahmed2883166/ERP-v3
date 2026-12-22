@@ -242,6 +242,10 @@ class ShipmentLine(models.Model):
     # كان استلام شحنة فيها صنف متتبّع بالسيريال مرفوضًا دائمًا («استلمها
     # بإذن استلام يحمل السيريالات») — أي أن الشحنة لا تُستلم أبدًا.
     serial_numbers = models.JSONField("أرقام السيريال", default=list, blank=True)
+    # المستلَم فعلًا من البند (بند ٣٨): الشحنة تُستلم على دفعات — 40 من 100
+    # ثم الباقي — وكل استلام يقيّد نصيبه من البضاعة والتكاليف. قبل هذا
+    # الحقل كان طلب الاستلام الجزئي يُتجاهل صامتًا وتُستلم الكمية كاملة.
+    received_quantity = models.DecimalField("المستلَم", **QTY, default=Decimal("0"))
     batch_number = models.CharField("رقم التشغيلة", max_length=64, blank=True)
     production_date = models.DateField("تاريخ الإنتاج", null=True, blank=True)
     expiry_date = models.DateField("تاريخ الصلاحية", null=True, blank=True)

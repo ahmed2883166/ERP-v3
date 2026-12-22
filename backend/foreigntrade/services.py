@@ -236,6 +236,36 @@ def _require_batch_data(shipment: Shipment) -> None:
             )
 
 
+def _receipt_quantities(shipment, quantities=None) -> dict:
+    """كمية كل بند في هذا الاستلام — ورفض صريح للكمية الأكبر من المتبقي.
+
+    بلا ``quantities`` تُستلم الكمية المتبقية كاملة. المفتاح معرّف البند،
+    والقيمة الكمية المستلمة الآن (بند ٣٨).
+    """
+    requested = {}
+    for line in shipment.lines.select_related("product").order_by("id"):
+        remaining = money(line.quantity - (line.received_quantity or Decimal("0")))
+        if quantities is None or str(line.pk) not in quantities:
+            take = remaining
+        else:
+            try:
+                take = money(Decimal(str(quantities[str(line.pk)])))
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"كمية غير صحيحة لبند «{line.product.name}».") from exc
+            if take <= 0:
+                raise ValueError(f"كمية الاستلام لبند «{line.product.name}» يجب أن تكون أكبر من صفر.")
+            if take > remaining:
+                raise ValueError(
+                    f"كمية الاستلام لبند «{line.product.name}» ({take}) أكبر من المتبقي ({remaining}) — "
+                    "لا تُستلم كمية أكبر من المتبقي في الشحنة."
+                )
+        if take > 0:
+            requested[line.pk] = take
+    if not requested:
+        raise ValueError("لا كمية متبقية للاستلام في هذه الشحنة.")
+    return requested
+
+
 def receive_shipment(
     shipment_id,
     *,
@@ -244,12 +274,18 @@ def receive_shipment(
     branch_scope=None,
     warehouse=None,
     movement_date=None,
+    quantities=None,
 ) -> Shipment:
     """استلام الشحنة في المخزون بتكلفتها الواقعة، وقيد استلام واحد متوازن.
 
     المخزون يُستلم بتكلفة الوحدة الواقعة (فيحمل الشحن والجمارك داخل قيمة
     المخزون)، والمقابل: ذمم المورّد بقيمة البضاعة، ومصروفات مستحقة ببنود
     التكلفة والرسم الجمركي.
+
+    quantities: {معرّف البند: الكمية المستلمة الآن} للاستلام الجزئي (بند ٣٨).
+    بلا تمريره تُستلم الكمية المتبقية كاملة. الكمية الأكبر من المتبقي تُرفض
+    صراحةً بدل تجاهلها، والشحنة تبقى «وصلت» حتى تُستلم كل بنودها، وكل
+    استلام يقيّد نصيبه من البضاعة والتكاليف بنسبة ما استُلم.
     """
     with transaction.atomic():
         shipment = _locked_shipment(shipment_id, company)
@@ -266,6 +302,7 @@ def receive_shipment(
             )
         if shipment.received_at is not None:
             raise ValueError("هذه الشحنة استُلمت بالفعل — لا استلام ثانٍ لنفس الشحنة.")
+        requested = _receipt_quantities(shipment, quantities)
         if shipment.status not in {Shipment.Status.ARRIVED, Shipment.Status.CLEARED}:
             raise ValueError("لا يمكن الاستلام قبل وصول الشحنة — سجّل الوصول أولًا.")
         if shipment.branch_id is None:
@@ -298,7 +335,12 @@ def receive_shipment(
         inventory_by_account: dict = {}
         inventory_total = Decimal("0")
         variance_total = Decimal("0")
+        received_value_egp = Decimal("0")
+        ordered_value_egp = Decimal("0")
         for line in shipment.lines.select_related("product").order_by("id"):
+            take = requested[line.pk]
+            ordered_value_egp += money(line.line_total_egp)
+            received_value_egp += money(line.line_total_egp * (take / line.quantity))
             # التشغيلة تُحلّ قبل حركة المخزون حتى تُوسم طبقة التكلفة بها
             # (نفس مسار فاتورة الشراء وإذن الاستلام — لا مسار مخزون ثانٍ).
             receipt_batch = None
@@ -316,7 +358,7 @@ def receive_shipment(
                 company=shipment.company,
                 branch=shipment.branch,
                 product=line.product,
-                quantity=line.quantity,
+                quantity=take,
                 unit_cost=line.landed_unit_cost,
                 source_type="foreigntrade_shipment",
                 source_id=str(shipment.pk),
@@ -332,6 +374,8 @@ def receive_shipment(
                 from retail.tracking import create_serials
 
                 numbers = [str(number).strip() for number in (line.serial_numbers or []) if str(number).strip()]
+                # استلام جزئي لبند سيريالي: أول `take` سيريال بالترتيب.
+                numbers = numbers[: int(take)]
                 create_serials(
                     company=shipment.company,
                     branch=shipment.branch,
@@ -358,7 +402,7 @@ def receive_shipment(
                     product=line.product,
                     batch_number=line.batch_number.strip(),
                     expiry_date=line.expiry_date,
-                    quantity=line.quantity,
+                    quantity=take,
                     unit_cost=line.landed_unit_cost,
                 )
             account = resolve_product_accounts(shipment.company, product=line.product)["inventory_account"]
@@ -368,8 +412,11 @@ def receive_shipment(
             inventory_total += money(result["inventory_value"])
             variance_total += money(result.get("variance") or 0)
 
-        goods_value = totals["goods_value"]
-        costs_total = money(totals["costs_total"] + totals["customs_duty"])
+        # نصيب ما استُلم من البضاعة والتكاليف — الاستلام الجزئي لا يقيّد
+        # كامل قيمة الشحنة على المخزون وذمة المورد.
+        share = (received_value_egp / ordered_value_egp) if ordered_value_egp else Decimal("1")
+        goods_value = money(totals["goods_value"] * share)
+        costs_total = money((totals["costs_total"] + totals["customs_duty"]) * share)
         actual_total = money(goods_value + costs_total)
         difference = money(actual_total - inventory_total)
 
@@ -403,7 +450,7 @@ def receive_shipment(
             )
         # الرسم الجمركي يُقاصّ حسابه العابر (مدين وقت البيان) — لا يُدائن 2120
         # مرة ثانية، وإلا صار المستحق على المخلص ضعف الرسم.
-        duty_at_receipt = money(shipment.customs_duty)
+        duty_at_receipt = money(shipment.customs_duty * share)
         other_costs = money(costs_total - duty_at_receipt)
         if other_costs:
             lines.append(
@@ -437,6 +484,31 @@ def receive_shipment(
             created_by=actor,
             branch=shipment.branch,
         )
+        for line in shipment.lines.select_related("product"):
+            line.received_quantity = money((line.received_quantity or Decimal("0")) + requested[line.pk])
+            line.save(update_fields=["received_quantity"])
+        complete = all(
+            money(line.received_quantity) >= money(line.quantity) for line in shipment.lines.all()
+        )
+        if not complete:
+            # استلام جزئي: الشحنة تبقى «وصلت» حتى يكتمل استلام كل بنودها،
+            # والقيد المرحّل يخص ما استُلم فقط (بند ٣٨).
+            shipment.journal_entry = entry
+            shipment.save(update_fields=["journal_entry", "number", "warehouse", "updated_at"])
+            _log(
+                actor,
+                shipment.company,
+                "post",
+                "trade_shipment",
+                shipment,
+                f"استلام جزئي لشحنة {shipment.display_number}",
+                {
+                    "event": "trade_shipment_partially_received",
+                    "journal_entry": entry.pk,
+                    "received": {str(key): str(value) for key, value in requested.items()},
+                },
+            )
+            return shipment
         shipment.status = Shipment.Status.CLEARED
         shipment.received_at = timezone.now()
         shipment.received_by = actor if getattr(actor, "pk", None) else None

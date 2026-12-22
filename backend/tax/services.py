@@ -106,19 +106,57 @@ def _allocate(total: Decimal, weights: list[Decimal]) -> list[Decimal]:
     return out
 
 
+def _allocate_signed(total: Decimal, weights: list[Decimal]) -> list[Decimal]:
+    """توزيع مبلغ على أوزان قد تكون إشاراتها مختلطة.
+
+    `_allocate` مبنية على أوزان موجبة ومجموع موجب. في تفصيل الأكواد
+    الضريبية قد يختلط الموجب بالسالب داخل الفترة نفسها (فاتورة بيع
+    وعكس فاتورة سابقة على كود آخر)، وكان قلب إشارة الأوزان كلها عند
+    مجموع سالب يقلب إشارة كل كود فيُحفظ التفصيل خطأً.
+
+    القاعدة هنا: ما دام مجموع الأوزان يحمل إشارة المبلغ، فالتوزيع
+    النسبي صحيح كما هو (المعامل `total / sum(weights)` موجب)، سواء
+    كانت الأوزان كلها موجبة أو كلها سالبة أو مختلطة. وإلا (مجموع
+    صفري أو إشارة معاكسة)، يُحتفظ بصافي كل كود كما هو ويُحمَّل فرق
+    التقريب وحده على أكبر وزن مطلقًا — فلا تتغيّر إشارة أي كود.
+    """
+    total = _to_cents(total)
+    if not weights:
+        return []
+    weights = [_to_cents(w) for w in weights]
+    if total == 0:
+        return [Decimal("0.00")] * len(weights)
+    total_weight = sum(weights)
+    if total_weight != 0 and (total_weight > 0) == (total > 0):
+        raw = [total * w / total_weight for w in weights]
+        out = [r.quantize(CENT, rounding=ROUND_HALF_UP) for r in raw]
+        diff = total - sum(out)
+        if diff != 0:
+            idx = max(range(len(weights)), key=lambda i: abs(weights[i]))
+            out[idx] = _to_cents(out[idx] + diff)
+        return out
+    out = list(weights)
+    diff = total - sum(out)
+    if diff != 0:
+        idx = max(range(len(weights)), key=lambda i: abs(weights[i]))
+        out[idx] = _to_cents(out[idx] + diff)
+    return out
+
+
 def _invoice_code_buckets(invoice, lines, header_discount_fc: Decimal):
     """أساس وضريبة كل كود في فاتورة — بعملة الفاتورة، من النسبة
     المخزنة على كل سطر (مصدر الحقيقة)، مع توزيع خصم المستند على
     البنود بنسبة كل بند (نفس قاعدة compute_doc_totals)."""
     subtotal_fc = sum((line.line_total or Decimal("0")) for line in lines)
     subtotal_fc = subtotal_fc.quantize(CENT, rounding=ROUND_HALF_UP)
+    # حصص خصم المستند توزَّع بأكبر البواقي عبر `_allocate` — نفس قاعدة
+    # compute_doc_totals. تقريب حصة كل سطر على حدة كان يجعل مجموع الحصص
+    # مختلفًا عن الخصم بقرش (٣ بنود 33.33 بخصم 1.00: 0.33 لكل سطر = 0.99)،
+    # فينحرف أساس كل كود ضريبي عن أرقام الفاتورة وإقرارها.
+    line_totals = [(line.line_total or Decimal("0")) for line in lines]
+    shares = _allocate(header_discount_fc, line_totals) if header_discount_fc else [Decimal("0.00")] * len(lines)
     buckets = {}
-    for line in lines:
-        share = (
-            (line.line_total / subtotal_fc * header_discount_fc).quantize(CENT, rounding=ROUND_HALF_UP)
-            if subtotal_fc > 0 and header_discount_fc
-            else Decimal("0")
-        )
+    for line, share in zip(lines, shares):
         base = (line.line_total or Decimal("0")) - share
         tax = (base * (line.tax_rate or Decimal("0")) / Decimal("100")).quantize(CENT, rounding=ROUND_HALF_UP)
         key = line.tax_code_id
@@ -206,15 +244,13 @@ def _code_breakdown(
     )
     base_weights = [merged[k]["base"] for k in keys]
     tax_weights = [merged[k]["tax"] for k in keys]
-    # التوزيع بأوزان موجبة دائمًا: الفترة قد تكون صافية عكسًا (مستند
-    # عُكس ولم يُستبدل) فتكون الأوزان والمجموع سالبين، والتوزيع بنسب
-    # الأوزان نفسها يبقى صحيحًا بقيمته المطلقة.
-    if sum(base_weights) < 0:
-        base_weights = [abs(w) for w in base_weights]
-    if sum(tax_weights) < 0:
-        tax_weights = [abs(w) for w in tax_weights]
-    base_alloc = _allocate(taxable_base, base_weights)
-    tax_alloc = _allocate(stored_tax, tax_weights)
+    # أوزان بإشارات مختلطة ممكنة: فترة بها فاتورة موجبة على كود وعكس
+    # فاتورة سابقة على كود آخر. قلب الإشارة عند مجموع سالب كان يوزّع
+    # المبلغ على أوزان بإشارات مقلوبة (فاتورة +100 على 14% وعكس -200
+    # على 5% كانت تخرج -33.33 و-66.67 بدل +100.00 و-200.00)، فيُحفظ
+    # التفصيل المحفوظ مع الإقرار بأرقام كود خاطئة الإشارة.
+    base_alloc = _allocate_signed(taxable_base, base_weights)
+    tax_alloc = _allocate_signed(stored_tax, tax_weights)
     rows = []
     for i, key in enumerate(keys):
         code = codes.get(key)
@@ -739,12 +775,14 @@ def _vat_prior_declared_outstanding(company, period_start, period_end, as_of_end
         # مقاصة قررها المحاسب قبل نهاية الفترة: استهلكت الرصيد الدائن في
         # الشهر نفسه، فلا يُستبعد الالتزام (قاعدة قائمة قبل هذا الإصلاح،
         # ومراجعتها في ورقة المقاصة المنفصلة).
-        if (
-            prior_return.status == VatReturn.Status.OFFSET
-            and prior_return.offset_settled_at is not None
-            and local_date(prior_return.offset_settled_at) <= period_end
-        ):
-            continue
+        # المقاصة تُقاس بحدود الفترة المطلوبة: عند قياس **الافتتاحي**
+        # (as_of_end=False) لا تدخل مقاصة وقعت داخل الشهر الحالي — وإلا
+        # غيّرت الرصيد الافتتاحي ليوم 1 بأثر رجعي. وعند قياس المستحق آخر
+        # الفترة (as_of_end=True) تدخل مقاصة كل ما وقع حتى نهايتها.
+        if prior_return.status == VatReturn.Status.OFFSET and prior_return.offset_settled_at is not None:
+            settled_on = local_date(prior_return.offset_settled_at)
+            if settled_on <= (period_end if as_of_end else period_start - datetime.timedelta(days=1)):
+                continue
         paid_before = VatReturnPayment.objects.filter(
             vat_return=prior_return,
             cancelled_at__isnull=True,
@@ -1174,8 +1212,9 @@ def _open_posting_date(company, preferred):
 def _post_manual_adjustment(vat_return: VatReturn, user=None):
     """ترحيل التسوية اليدوية للإقرار على 2100 مقابل 5990 — مرة واحدة.
 
-    إشارة التسوية كما في net_payable: موجب = مستحق علينا أكثر، فمدين
-    2100 / دائن 5990؛ وسالب = تخفيض المستحق، فمدين 5990 / دائن 2100.
+    إشارة التسوية كما في net_payable: موجب = مستحق علينا أكثر، فيُضاف إلى
+    الجانب الدائن: دائن 2100 / مدين 5990؛ وسالب = تخفيض المستحق، فمدين
+    2100 / دائن 5990. (الوصف القديم كان مقلوبًا عن الترحيل الفعلي.)
     قيد بلا مصدر مستند آخر يُوسم vat_adjustment (مصدر نظامي معفى
     من حظر الترحيل داخل فترة إقرار مقدَّم، كقيد التسوية).
     """
@@ -2000,8 +2039,9 @@ def reverse_vat_settlement(vat_return: VatReturn, *, user=None) -> VatReturn:
         refund.cancel_reason = "عكس تسوية الإقرار"
         refund.reversal_entry = reversal_entry
         refund.save(update_fields=["cancelled_at", "cancelled_by", "cancel_reason", "reversal_entry"])
-    # الحالة والمسدَّد يعودان مشتقين من الدفعات الحيّة (والباقي من صافي
-    # الإقرار بعد تصفير التسوية اليدوية الذي يقع في عكس القيد).
+    # الحالة والمسدَّد يعودان مشتقين من الدفعات الحيّة. التسوية اليدوية
+    # **لا** تُصفَّر بعكس السداد: تصفيرها كان يغيّر صافي إقرار مقدَّم بأثر
+    # رجعي، وقد أُلغي ذلك عمدًا (accounting/services.py، ٢٠ ديسمبر ٢٠٢٦).
     _refresh_vat_payment_state(locked, user)
     _refresh_vat_refund_state(locked, user)
     locked.refresh_from_db()
@@ -2031,6 +2071,10 @@ def settle_vat_return_by_offset(vat_return: VatReturn, *, reason, user=None) -> 
     المقدَّم ما زال يقول «مستحق» فلا يقبله حارس الرصيد في التسوية
     النقدية، ويبقى معلقًا بلا مسار.
 
+    المتبقي بعد سداد جزئي يُقفل كذلك: إقرار سُدّد منه جزء نقدًا ثم عُكست
+    فاتورة فصار 2100 صفرًا لا مسار له غيرهما (السداد يرفض لغياب الرصيد
+    والمقاصة كانت ترفض لوجود سداد) — فتُقفل المقاصة المتبقي وحده.
+
     الإقفال إجراء صريح يقرره المحاسب بسبب مكتوب: لا يُرحّل قيدًا لأن
     الدفتر صافٍ أصلًا (قيد الفاتورة وقيد عكسها يلغي أحدهما الآخر في
     2100)، وأي قيد هنا يخلق التزامًا أو رصيدًا وهميًا. الأثر المسجَّل:
@@ -2050,11 +2094,15 @@ def settle_vat_return_by_offset(vat_return: VatReturn, *, reason, user=None) -> 
     if vat_return.net_payable <= 0:
         raise ValueError("لا مستحق على هذا الإقرار — لا شيء يُقفل.")
     paid_so_far = vat_return_paid_amount(vat_return)
-    if paid_so_far > 0:
-        raise ValueError(
-            f"سُدّد {paid_so_far} من هذا الإقرار نقدًا — لا يُقفل مقابل رصيد دائن بعد سداد نقدي؛ "
-            "ألغِ الدفعة أولًا إن كان السداد خطأً، ثم أقفله."
-        )
+    # المتبقي بعد أي سداد جزئي هو ما يُقفل. كان الإقفال ممنوعًا كليًا بعد
+    # سداد نقدي، فإقرار سُدّد منه 400 ثم عُكست فاتورة صار 2100 صفرًا يقع في
+    # مأزق: السداد النقدي يرفض (لا رصيد يغطي المتبقي) والمقاصة ترفض (سبق
+    # سداد نقدي) — فلا مسار إقفال نظامي إلا بإلغاء سداد وقع فعلًا.
+    # القرار المحاسبي: تُقفل المقاصة **المتبقي وحده** (صافي الإقرار − ما
+    # سُدّد نقدًا)، وتبقى الدفعات النقدية على حالها في السجل والتدقيق.
+    remaining = _to_cents(vat_return.net_payable) - _to_cents(paid_so_far)
+    if remaining <= 0:
+        raise ValueError("لا مستحق متبقٍ على هذا الإقرار — لا شيء يُقفل مقابل الرصيد الدائن.")
     available = vat_account_balance(vat_return.company)
     if available > 0:
         raise ValueError(
@@ -2066,12 +2114,16 @@ def settle_vat_return_by_offset(vat_return: VatReturn, *, reason, user=None) -> 
     # يقول ذلك بدل أن يقرأ المسدَّد صفرًا على إقرار مقفل.
     VatReturnPayment.objects.create(
         vat_return=vat_return,
-        amount=vat_return.net_payable,
+        amount=remaining,
         payment_date=vat_return.period_end,
         treasury_account=None,
         treasury_transaction=None,
         created_by=user,
-        note=OFFSET_PAYMENT_NOTE,
+        note=(
+            OFFSET_PAYMENT_NOTE
+            if paid_so_far == 0
+            else f"{OFFSET_PAYMENT_NOTE} — المتبقي بعد سداد نقدي {_to_cents(paid_so_far)}"
+        ),
     )
     vat_return.status = VatReturn.Status.OFFSET
     vat_return.offset_reason = reason
@@ -2117,10 +2169,18 @@ def reopen_vat_return_by_offset(vat_return: VatReturn, *, reason, user=None) -> 
         raise ValueError("هذا الإقرار ليس مقفلًا مقابل رصيد دائن — لا شيء يُفتح.")
     if not reason:
         raise ValueError("فتح إقرار مقفل يحتاج سببًا مكتوبًا يُسجَّل في سجل التدقيق.")
+    # كل حالة «اعتُمد فيها الإقرار» تمنع فتح الأقدم: التقديم والسداد
+    # والمقاصة والاسترداد. إسقاط OFFSET وREFUND كان يسمح بفتح إقرار شهر
+    # سابق رغم أن إقرار الشهر التالي أُقفل بالمقاصة أو استُرد.
     later = VatReturn.objects.filter(
         company=locked.company,
         period_start__gt=locked.period_end,
-        status__in=(VatReturn.Status.SUBMITTED, VatReturn.Status.SETTLED),
+        status__in=(
+            VatReturn.Status.SUBMITTED,
+            VatReturn.Status.SETTLED,
+            VatReturn.Status.OFFSET,
+            VatReturn.Status.REFUND,
+        ),
     ).exists()
     if later:
         raise ValueError("لا يُفتح إقرار سُوّي بعده إقرار مقدَّم — افتح اللاحق أولًا أو ابدأ من آخر فترة مقدَّمة.")

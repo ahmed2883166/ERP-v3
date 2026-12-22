@@ -87,12 +87,15 @@ def _plan_allocations(cheque):
 
 
 @transaction.atomic
-def post_issue(cheque, *, user=None, branch=None, force=False):
+def post_issue(cheque, *, user=None, branch=None, force=False, entry_date=None):
     """يُرحّل أثر الشيك المؤجل عند الإصدار. يعيد الدفعة أو None.
 
     لا يفعل شيئًا لو المفتاح مقفول أو الشيك غير مؤجل أو سبق ترحيله.
     force: إعادة ترحيل إصدار شيك مؤجل أُلغي ثم عُكس إلغاؤه بعد مرور
     استحقاقه (جديد5) — الورقة مؤجلة الأصل ولو صارت مستحقة اليوم.
+    entry_date: تاريخ ترحيل زوج الإصدار بدل تاريخ إصدار الشيك — يستخدمه
+    عكس الارتداد ليرحّل الإعادة بتاريخ الإجراء، فلا يقع قيد في فترة
+    مقفلة ولا يعود بتاريخ إصدار قديم.
     """
     if cheque.post_dated_issue_payment_id or cheque.post_dated_interim_entry_id:
         return None
@@ -120,7 +123,7 @@ def post_issue(cheque, *, user=None, branch=None, force=False):
         treasury_account=cheque.treasury_account,
         kind=TreasuryTransaction.Kind.RECEIPT,
         amount=cheque.amount,
-        transaction_date=cheque.issue_date,
+        transaction_date=entry_date or cheque.issue_date,
         description=f"قيد وسيط: شيك صادر مؤجل رقم {cheque.cheque_number} — {cheque.bank_name}",
         counterpart_account=account,
         created_by=user,
@@ -133,7 +136,7 @@ def post_issue(cheque, *, user=None, branch=None, force=False):
         branch=branch,
         supplier=cheque.supplier,
         treasury_account=cheque.treasury_account,
-        payment_date=cheque.issue_date,
+        payment_date=entry_date or cheque.issue_date,
         amount=cheque.amount,
         notes=f"شيك صادر مؤجل رقم {cheque.cheque_number} — {cheque.bank_name}",
         user=user,

@@ -76,6 +76,12 @@ FILED_PERIOD_EXEMPT_SOURCES = frozenset(
         # فكانت تُحجب داخل فترة مقدَّمة رغم أنها تصحيح تقييم لا حركة تغيّر
         # أرقام الإقرار — نفس نية إعفاء revaluation.
         "fx_revaluation",
+        # إعادة تقييم الفواتير المفتوحة (عملاء/موردون) بمصدر
+        # fx_invoice_revaluation تُحرّك 1100/2000 مقابل 4720/5720 ولا تمسّ
+        # 2100 ولا أي رقم في الإقرار، فكان حجبها داخل فترة مقدَّمة يمنع
+        # إقفال فروق العملة غير المحققة عن شهر سبق تقديم إقراره — نفس
+        # نية إعفاء fx_revaluation تمامًا.
+        "fx_invoice_revaluation",
     }
 )
 
@@ -1616,6 +1622,11 @@ def post_journal(
         credit = Decimal(str(raw.get("credit") or "0"))
         debit_fc = Decimal(str(raw.get("debit_fc") or "0"))
         credit_fc = Decimal(str(raw.get("credit_fc") or "0"))
+        # Decimal("NaN") لا يقارن بأصغر ولا بأكبر (كل المقارنات False)، فيمرّ
+        # من فحصي السالب/المدين-الدائن ثم يُفسد مجموع القيد بلا رسالة.
+        # الحارس نفسه مطبَّق في assets/services.py؛ يُوحَّد هنا للنواة.
+        if not all(value.is_finite() for value in (debit, credit, debit_fc, credit_fc)):
+            raise ValueError("مبالغ السطر يجب أن تكون أرقامًا منتهية — لا NaN ولا ما لا نهاية.")
         if debit < 0 or credit < 0 or debit_fc < 0 or credit_fc < 0:
             raise ValueError("المبالغ لا يمكن أن تكون سالبة.")
         if (debit > 0 and credit > 0) or (debit_fc > 0 and credit_fc > 0):
@@ -1646,6 +1657,7 @@ def post_journal(
         else:
             debit_fc = _to_cents(debit / rate) if debit else Decimal("0")
             credit_fc = _to_cents(credit / rate) if credit else Decimal("0")
+            derived_fc = True
         # كل مبلغ يُقرَّب للقرش قبل جمع التوازن: جمع قيم بأكثر من منزلتين
         # ثم تقريبها عند الحفظ كان يُرحّل قيدًا غير متوازن بقرش
         # (مدين 200.02 مقابل دائن 200.01) بعد أن مرّ فحص التوازن.
@@ -1719,6 +1731,27 @@ def post_journal(
         prepared.append(
             [account, debit, credit, raw.get("description") or "", cost_center, debit_fc, credit_fc, line_branch]
         )
+    if not is_base and derived_fc and total_debit_fc != total_credit_fc:
+        # الأجنبي مشتق من الأساسي سطرًا سطرًا: كل سطر يُقرَّب لأقرب قرش،
+        # فمجموع الأجنبي قد ينحرف قرشًا لكل سطر عن الطرف المقابل (سبعة
+        # سطور 10.01 بسعر 3: 23.38 مدينًا مقابل 23.36 دائنًا). كان ذلك
+        # يرفض قيدًا متوازنًا بالأساسي برسالة «غير متوازن بالعملة الأجنبية».
+        # الفرق يُضاف إلى أكبر سطر على الجانب **الناقص** ما دام في حدود
+        # قرش لكل سطر — نظير امتصاص الأساسي المشتق أدناه.
+        diff_fc = total_debit_fc - total_credit_fc
+        if abs(diff_fc) <= Decimal("0.01") * max(1, len(prepared)):
+            if diff_fc > 0:
+                candidates = [p for p in prepared if p[6] > 0]
+                if candidates:
+                    target = max(candidates, key=lambda p: p[6])
+                    target[6] = _to_cents(target[6] + diff_fc)
+                    total_credit_fc = total_debit_fc
+            else:
+                candidates = [p for p in prepared if p[5] > 0]
+                if candidates:
+                    target = max(candidates, key=lambda p: p[5])
+                    target[5] = _to_cents(target[5] - diff_fc)
+                    total_debit_fc = total_credit_fc
     if not is_base and abs(total_debit_fc - total_credit_fc) > Decimal("0.02"):
         raise ValueError(f"القيد غير متوازن بالعملة الأجنبية: مدين {total_debit_fc} ≠ دائن {total_credit_fc}.")
     # التوازن محمي هنا وحده: لا قيد قاعدة بيانات على مجموع السطور
@@ -2105,6 +2138,7 @@ def reverse_journal(
     _asset_replacement_reversal=False,
     _document_reversal=False,
     _cheque_bounce_reversal=False,
+    _allow_future_date=False,
     on_closed_period: str = CLOSED_PERIOD_REJECT,
     closed_period_shift_reason: str = "",
     allow_earlier_than_original: bool = False,
@@ -2228,6 +2262,11 @@ def reverse_journal(
             confirm_negative_treasury=confirm_negative_treasury,
             _asset_replacement_reversal=_asset_replacement_reversal,
             _document_reversal=_document_reversal,
+            # الشيك: ارتداد ثانٍ يمرّ من هنا (عكس قيد الإعادة). إسقاط العَلم
+            # كان يُبقي الشيك «محصَّلًا» بعد ارتداده الثاني في الشيكات القديمة
+            # غير المربوطة بإيصال/دفعة، لأن _sync_documents_with_reversal
+            # يعتمد على العَلم وحده حين لا مستند خزينة يربط القيد.
+            _cheque_bounce_reversal=_cheque_bounce_reversal,
             on_closed_period=on_closed_period,
             closed_period_shift_reason=closed_period_shift_reason,
             allow_earlier_than_original=allow_earlier_than_original,
@@ -2334,7 +2373,15 @@ def reverse_journal(
     # وبعد فتح entry_date في الـendpoints صار بإمكان أي حامل صلاحية عكس أن
     # يؤرّخ قيدًا في سنة لم تأت — وهو ما تمنعه كل مسارات الترحيل الأخرى عبر
     # assert_not_future (core/posting_dates).
-    assert_not_future(entry_date, label="تاريخ العكس")
+    #
+    # الاستثناء الداخلي الوحيد: إعادة فتح سنة مالية أُقفلت إقفالًا مبكرًا
+    # (نقل نشاط/تصفية). قيد الإقفال مرحّل بتاريخ fiscal_year.end_date، وهو
+    # تاريخ مستقبلي في الإقفال المبكر، فلازم أن يقع عكسه في التاريخ نفسه
+    # داخل السنة حتى تعود أرصدة 4xxx/5xxx ظاهرة فيها. بلا هذا الاستثناء
+    # كانت السنة المقفلة مبكرًا غير قابلة لإعادة الفتح حتى نهاية سنتها.
+    # المعامل خاص (_) ولا يمرّره أي مسار خارجي أو endpoint.
+    if not _allow_future_date:
+        assert_not_future(entry_date, label="تاريخ العكس")
     # تاريخ عكس صريح يسبق تاريخ القيد الأصلي: رفض افتراضي. عكس قيد بتاريخ
     # قبل وقوعه يقلب ترتيب الأثر في الأستاذ (يظهر العكس قبل الأصل) ويُفسد
     # رصيد الخزينة كما في ذلك التاريخ. المسار الذي يحتاجه فعلًا يمرّر

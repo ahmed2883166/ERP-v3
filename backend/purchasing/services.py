@@ -2064,6 +2064,13 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
             return_serials_to_supplier(
                 company=pr.company, branch=pr.branch, product=line.product, serial_numbers=serials
             )
+            # سجل العربية يتبع سيريالها: مرتجع شراء سيارة كان يخرجها من
+            # المخزون وسجلها يبقى «متاحة» قابلًا للحجز والبيع.
+            from cartrade.services import mark_vehicles_returned_to_supplier
+
+            mark_vehicles_returned_to_supplier(
+                company=pr.company, branch=pr.branch, product=line.product, serial_numbers=serials
+            )
 
     # الذمة المدينة: بالأساسي العادي، أو بالقيمة الدفترية للأجنبي.
     ap_debit = totals["total"]
@@ -2337,6 +2344,12 @@ def reverse_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
                     serial_number__in=serials,
                     status=ProductSerial.Status.RETURNED,
                 ).update(status=ProductSerial.Status.AVAILABLE)
+                # عكس المرتجع يعيد سجل العربية «متاحة» بعد أن كان مرتجعًا.
+                from cartrade.services import restore_vehicles_on_purchase_return_reversal
+
+                restore_vehicles_on_purchase_return_reversal(
+                    company=pr.company, product=line.product, serial_numbers=serials
+                )
     reverse_journal(pr.journal_entry, created_by=user)
     pr.status = PurchaseReturn.Status.REVERSED
     pr.save(update_fields=["status"])

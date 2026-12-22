@@ -33,6 +33,8 @@ const VEHICLE_STATUS: Record<string, string> = {
   RESERVED: "محجوزة",
   SOLD: "مباعة",
   CANCELLED: "ملغاة",
+  DAMAGED: "تالفة (مشطوبة)",
+  RETURNED: "مرتجعة للمورّد",
 };
 
 const EXPENSE_KINDS: Record<string, string> = {

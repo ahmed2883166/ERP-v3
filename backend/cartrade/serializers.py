@@ -198,3 +198,9 @@ class WriteOffSerializer(serializers.Serializer):
 
     reason = serializers.CharField()
     write_off_date = serializers.DateField(required=False)
+
+
+class ReverseWriteOffSerializer(serializers.Serializer):
+    """عكس شطب عربية تالفة: سبب مكتوب إلزامي (تدقيق العكس)."""
+
+    reason = serializers.CharField()

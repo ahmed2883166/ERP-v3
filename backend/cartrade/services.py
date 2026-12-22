@@ -859,6 +859,81 @@ def write_off_damaged_vehicle(vehicle, *, reason, write_off_date=None, user=None
 
 
 @transaction.atomic
+def reverse_write_off_damaged_vehicle(vehicle, *, reason="", user=None, branch_scope=None):
+    """عكس شطب عربية تالفة: السيارة تعود متاحة والمخزون والقيد يرجعان.
+
+    الشطب كان بلا أي طريق للتصحيح: شطبة بالخطأ كانت تُخرج العربية من
+    المخزون بقيد خسارة 5200 لا رجعة فيه من البرنامج. العكس:
+
+    - يقرأ قيمة الشطب من قيده المرحّل (مدين 5200) لا من قيمة اليوم؛
+    - يعيد طبقة تكلفة بسيريال العربية بالقيمة نفسها (quantity +1 وbook_value + القيمة)؛
+    - يعكس قيد الشطب، ويعيد السيريال والعربية إلى «متاحة»؛
+    - بسبب مكتوب إلزامي وتدقيق، وبصلاحية عكس لا صلاحية ترحيل.
+    """
+    from accounting.models import JournalEntry
+    from accounting.services import reverse_journal
+    from retail.costing import receive_stock
+    from retail.models import ProductSerial, StockMovement
+
+    reason = str(reason or "").strip()
+    if not reason:
+        raise ValueError("سبب عكس الشطب مطلوب — عكس بلا سبب مكتوب لا يُقبل.")
+    v = (
+        Vehicle.objects.select_for_update(of=("self",))
+        .select_related("company", "branch", "product")
+        .get(pk=vehicle.pk)
+    )
+    scope(v, branch_scope)
+    if v.status != Vehicle.Status.DAMAGED:
+        raise ValueError("العربية ليست مشطوبة — لا شطب يُعكس.")
+    serial = (
+        ProductSerial.objects.select_for_update()
+        .filter(company=v.company, branch=v.branch, product=v.product, serial_number=v.chassis_number)
+        .first()
+    )
+    if serial is None or serial.status != ProductSerial.Status.DAMAGED:
+        raise ValueError("سيريال العربية ليس مشطوبًا — راجع حالته قبل عكس الشطب.")
+    entry = (
+        JournalEntry.objects.select_for_update()
+        .filter(
+            company=v.company,
+            source_type="cartrade_vehicle_writeoff",
+            source_id=str(v.pk),
+            status=JournalEntry.Status.POSTED,
+        )
+        .order_by("-id")
+        .first()
+    )
+    if entry is None:
+        raise ValueError("لا يوجد قيد شطب مرحّل لهذه العربية — لا شيء يُعكس.")
+    value = sum((line.debit for line in entry.lines.all()), Decimal("0"))
+    value = money(value)
+    if value <= 0:
+        raise ValueError("قيمة قيد الشطب صفر — لا يمكن إعادة العربية للمخزون بلا قيمة.")
+    reversal_date = clock_today()
+    receive_stock(
+        company=v.company,
+        branch=v.branch,
+        product=v.product,
+        quantity=Decimal("1"),
+        unit_cost=value,
+        kind=StockMovement.Kind.ADJUSTMENT_GAIN,
+        source_type="cartrade_vehicle_writeoff_reversal",
+        source_id=str(v.pk),
+        created_by=user,
+        serial=serial,
+        movement_date=reversal_date,
+    )
+    reverse_journal(entry, created_by=user)
+    serial.status = ProductSerial.Status.AVAILABLE
+    serial.save(update_fields=["status"])
+    v.status = Vehicle.Status.AVAILABLE
+    v.save(update_fields=["status", "updated_at"])
+    audit(v, user, "reverse_write_off", {"reason": reason[:500], "value": str(value)})
+    return v, value
+
+
+@transaction.atomic
 def reverse_vehicle_sale(vehicle, user=None, branch_scope=None):
     from retail.services import reverse_sales_invoice
 
@@ -1300,6 +1375,57 @@ def release_vehicles_on_sales_return(sales_return):
         vehicle.save(update_fields=("status", "sale_invoice_line", "branch", "updated_at"))
         released.append(vehicle.pk)
     return released
+
+
+def mark_vehicles_returned_to_supplier(*, company, branch, product, serial_numbers):
+    """مرتجع شراء سيارة: سجل العربية يصير «مرتجعة للمورّد».
+
+    السيريال كان يعود RETURNED والمخزون ينقص، وسجل العربية يبقى AVAILABLE
+    قابلًا للحجز والبيع — أي حجز/بيع عربية غير موجودة. المرتجع المرحّل
+    يحوّل حالتها فلا تُحجز؛ ومرتجعها على عربية محجوزة يُرفض بسبب مكتوب
+    (حرّر الحجز أولًا) كي لا يبقى حجز فعّال على سيارة رجعت للمورّد.
+    """
+    serials = [str(n) for n in (serial_numbers or []) if str(n).strip()]
+    if not serials:
+        return []
+    rows = list(
+        Vehicle.objects.select_for_update()
+        .filter(company=company, product=product, chassis_number__in=serials)
+        .order_by("pk")
+    )
+    blocked = [
+        v.chassis_number
+        for v in rows
+        if v.status == Vehicle.Status.RESERVED
+        or v.reservations.filter(status=VehicleReservation.Status.ACTIVE).exists()
+    ]
+    if blocked:
+        raise ValueError("العربية محجوزة — حرّر الحجز أولًا ثم رحّل مرتجع الشراء: " + "، ".join(blocked[:5]))
+    returned = []
+    for v in rows:
+        if v.status in (Vehicle.Status.SOLD, Vehicle.Status.DAMAGED, Vehicle.Status.RETURNED):
+            continue
+        v.status = Vehicle.Status.RETURNED
+        if branch is not None:
+            v.branch_id = branch.pk if hasattr(branch, "pk") else branch
+        v.save(update_fields=("status", "branch", "updated_at"))
+        returned.append(v.pk)
+    return returned
+
+
+def restore_vehicles_on_purchase_return_reversal(*, company, product, serial_numbers):
+    """عكس مرتجع شراء يعيد العربية «متاحة» — كانت مرتجعة بلا رجعة."""
+    serials = [str(n) for n in (serial_numbers or []) if str(n).strip()]
+    if not serials:
+        return []
+    restored = []
+    for v in Vehicle.objects.select_for_update().filter(
+        company=company, product=product, chassis_number__in=serials, status=Vehicle.Status.RETURNED
+    ):
+        v.status = Vehicle.Status.AVAILABLE
+        v.save(update_fields=("status", "updated_at"))
+        restored.append(v.pk)
+    return restored
 
 
 def restore_vehicles_on_return_reversal(sales_return):

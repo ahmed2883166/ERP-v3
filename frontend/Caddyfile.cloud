@@ -18,9 +18,12 @@
 		# البيانات لمراجعتها) أسبوعًا قبل التفعيل المُلزم (قرار 2026-12-10). الأنماط تحتاج unsafe-inline لأن React
 		# يكتب style على العناصر، وVite يحقن أنماطًا في وضع التطوير.
 		header {
-			Content-Security-Policy-Report-Only "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; report-uri /api/core/csp-report/; report-to csp"
+			# frame-ancestors 'self' يطابق X-Frame-Options "SAMEORIGIN" في الكتلة التالية:
+			# 'none' كان يخالف الرأس المُلزِم فيولّد تقارير مخالفة دائمة بلا سبب.
+			Content-Security-Policy-Report-Only "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'; report-uri /api/core/csp-report/; report-to csp"
 			Reporting-Endpoints `csp="/api/core/csp-report/"`
 			X-Content-Type-Options "nosniff"
+			# (لا يُكرَّر في الكتلة التالية — كان يُرسل مرتين)
 			Referrer-Policy "strict-origin-when-cross-origin"
 		}
 	}

@@ -1759,6 +1759,10 @@ def restore_stock_layers(
                 created_by=created_by,
                 warehouse=warehouse,
                 batch=(ProductBatch.objects.filter(pk=original_batch_id).first() if original_batch_id else None),
+                # سيريال الشريحة يُمرَّر هنا أيضًا كما في فرعي الإرجاع الآخرين:
+                # إسقاطه كان يُنشئ طبقة بلا سيريال في المخزن المستلم، فتُصرف
+                # بترتيب FIFO لا بالتكلفة بعينها عند إعادة بيع نفس السيريال.
+                serial=serial_arg,
                 movement_date=movement_date,
             )
             # الطبقة أُنشئت في المخزن المستلم — تُحفظ الشريحة بلا معرّف طبقة

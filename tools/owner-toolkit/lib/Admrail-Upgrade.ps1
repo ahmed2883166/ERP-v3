@@ -471,6 +471,12 @@ function Update-ErpInstall {
 
         # المقارنة بعد الترحيل وقبل اعتماد التحديث: فرق في الميزان = rollback
         $balanceAfter = Get-ErpTrialBalance -Layout $layout -OnLine $OnLine
+        # الكود الجديد لازم يقلع فعلًا: البصمة تحتاج Django كاملًا، فغيابها بعد
+        # التحديث (وكانت متاحة قبله) يعني كودًا لا يعمل — يُرجَع الإصدار السابق
+        # بدل تسليم عميل برنامجًا ميتًا و«تحديث ناجح» في السجل.
+        if ($balanceBefore -and -not $balanceAfter) {
+            throw "الكود الجديد لا يقلع: تعذّر قراءة ميزان المراجعة بعده. أُلغي التحديث ورجع الإصدار السابق."
+        }
         $balanceReport = Compare-ErpTrialBalance -Before $balanceBefore -After $balanceAfter
         if ($balanceReport.Available) {
             Say ("ميزان المراجعة بعد التحديث: " + $balanceReport.Detail)

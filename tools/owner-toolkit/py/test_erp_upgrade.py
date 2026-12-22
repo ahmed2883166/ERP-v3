@@ -531,16 +531,18 @@ class SnapshotSecretsTests(unittest.TestCase):
         self.protect = self.protect[: self.protect.index("function Restore-ErpSnapshotSecrets")]
 
     def test_both_env_shapes_are_sealed(self):
-        self.assertIn('"install\\.env"', self.protect)
-        self.assertIn('"install\\system\\.env"', self.protect, "‏.env الحزمة المترجمة يبقى صريحًا في اللقطة")
+        # المسار يُبنى بـJoin-Path لا بنص فيه شرطة خلفية: نفس الكود على ويندوز ولينكس.
+        self.assertIn('(Join-Path "install" ".env")', self.protect)
+        self.assertIn('(Join-Path (Join-Path "install" "system") ".env")', self.protect, "‏.env الحزمة المترجمة يبقى صريحًا في اللقطة")
+        self.assertIn("-BackupKey $snapshotKey", self.protect, "التشفير بمفتاح التثبيت المستهدف لا مفتاح أداة المالك")
 
     def test_plain_env_is_deleted_after_sealing(self):
         self.assertIn("Remove-Item -LiteralPath $envFile -Force", self.protect)
 
     def test_restore_accepts_both_sealed_shapes(self):
         restore = self.ps1[self.ps1.index("function Restore-ErpSnapshotSecrets") :]
-        self.assertIn('install\\.env.enc', restore)
-        self.assertIn('install\\system\\.env.enc', restore)
+        self.assertIn('(Join-Path (Join-Path $Version "install") ".env.enc")', restore)
+        self.assertIn('(Join-Path (Join-Path (Join-Path $Version "install") "system") ".env.enc")', restore)
 
     def test_snapshot_is_protected_before_any_code_change(self):
         protect_at = self.ps1.index("Protect-ErpSnapshotSecrets -Snapshot")

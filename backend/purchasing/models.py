@@ -428,13 +428,7 @@ class PurchaseInvoiceLine(UnitFactorMixin, NumberedDocumentMixin, models.Model):
         verbose_name_plural = "بنود فواتير الشراء"
 
     def base_unit_cost(self) -> Decimal:
-        """تكلفة الوحدة الأساسية = سعر وحدة الإدخال ÷ المعامل (بلا تقريب مبكر).
-
-        اللقطة المحفوظة بدقة ٦ منازل تُقدَّم على القسمة، فقيمة الاستلام تبقى
-        مطابقة لقيمة بند الأمر بالقرش (١٢٠ × ٨٫٣٣٣٣٣٣ = ١٠٠٠٫٠٠).
-        """
-        if self.base_cost is not None:
-            return self.base_cost
+        """تكلفة الوحدة الأساسية = سعر وحدة الإدخال ÷ المعامل (بلا تقريب مبكر)."""
         factor = self.resolve_unit_factor()
         return (self.unit_cost / factor) if factor else self.unit_cost
 
@@ -1054,7 +1048,13 @@ class GoodsReceiptLine(UnitFactorMixin, NumberedDocumentMixin, models.Model):
         return (self.received_quantity * self.resolve_unit_factor()).quantize(BASE_QTY_Q, rounding=ROUND_HALF_UP)
 
     def base_unit_cost(self) -> Decimal:
-        """تكلفة الوحدة الأساسية = سعر وحدة الإدخال ÷ المعامل (بلا تقريب مبكر)."""
+        """تكلفة الوحدة الأساسية = سعر وحدة الإدخال ÷ المعامل (بلا تقريب مبكر).
+
+        اللقطة المحفوظة بدقة ٦ منازل تُقدَّم على القسمة، فقيمة الاستلام تبقى
+        مطابقة لقيمة بند الأمر بالقرش: ١٢٠ × ٨٫٣٣٣٣٣٣ = ١٠٠٠٫٠٠ لا ٩٩٩٫٦٠.
+        """
+        if self.base_cost is not None:
+            return self.base_cost
         factor = self.resolve_unit_factor()
         return (self.unit_cost / factor) if factor else self.unit_cost
 

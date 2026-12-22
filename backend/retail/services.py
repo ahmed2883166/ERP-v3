@@ -5969,7 +5969,13 @@ def create_customer_receipt(
     if not manual_allocations and outstanding > 0:
         guard_amount = settled_total if checked_allocations else amount
         if guard_amount > outstanding:
-            raise ValueError(f"المبلغ ({amount}) أكبر من المستحق على العميل ({outstanding}).")
+            # بند ٣٤ (قرار: يفضل الرفض بلا تحويل تلقائي لدفعة مقدمة): الحركة
+            # المالية تكون بإرادة المستخدم، والرسالة تدلّه على المسار الصحيح
+            # بدل أن تتركه أمام رفض بلا حل.
+            raise ValueError(
+                f"المبلغ ({amount}) أكبر من المتبقي على العميل ({outstanding}). "
+                f"المتبقي {outstanding} — لو دفعة مقدمة سجّلها من شاشة الدفعات المقدمة."
+            )
     counterpart_lines = None
     settled_carrying = None
     if checked_allocations:

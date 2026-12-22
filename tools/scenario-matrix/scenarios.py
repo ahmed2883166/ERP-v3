@@ -8,7 +8,6 @@
 from __future__ import annotations
 
 import datetime
-from decimal import Decimal
 
 from harness import (
     D,
@@ -150,7 +149,7 @@ def s07_reverse_after_partial_issue_is_refused(ctx, ck):
 
 def s08_adjustment_gain_with_explicit_cost(ctx, ck):
     """زيادة جرد بتكلفة صريحة: طبقة ورصيد وقيد."""
-    from retail.models import StockAdjustment, StockAdjustmentLine
+    from retail.models import StockAdjustmentLine
     from retail.services import post_stock_adjustment
 
     product = ctx.product()
@@ -172,7 +171,7 @@ def s08_adjustment_gain_with_explicit_cost(ctx, ck):
 
 def s09_adjustment_gain_without_cost_is_refused(ctx, ck):
     """زيادة جرد لصنف بلا طبقات وبلا تكلفة صريحة تُرفض (لا تُقيَّم بصفر)."""
-    from retail.models import StockAdjustment, StockAdjustmentLine
+    from retail.models import StockAdjustmentLine
     from retail.services import post_stock_adjustment
 
     product = ctx.product()

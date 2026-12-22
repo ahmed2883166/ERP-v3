@@ -2105,6 +2105,7 @@ def reverse_journal(
     _asset_replacement_reversal=False,
     _document_reversal=False,
     _cheque_bounce_reversal=False,
+    _allow_future_date=False,
     on_closed_period: str = CLOSED_PERIOD_REJECT,
     closed_period_shift_reason: str = "",
     allow_earlier_than_original: bool = False,
@@ -2334,7 +2335,15 @@ def reverse_journal(
     # وبعد فتح entry_date في الـendpoints صار بإمكان أي حامل صلاحية عكس أن
     # يؤرّخ قيدًا في سنة لم تأت — وهو ما تمنعه كل مسارات الترحيل الأخرى عبر
     # assert_not_future (core/posting_dates).
-    assert_not_future(entry_date, label="تاريخ العكس")
+    #
+    # الاستثناء الداخلي الوحيد: إعادة فتح سنة مالية أُقفلت إقفالًا مبكرًا
+    # (نقل نشاط/تصفية). قيد الإقفال مرحّل بتاريخ fiscal_year.end_date، وهو
+    # تاريخ مستقبلي في الإقفال المبكر، فلازم أن يقع عكسه في التاريخ نفسه
+    # داخل السنة حتى تعود أرصدة 4xxx/5xxx ظاهرة فيها. بلا هذا الاستثناء
+    # كانت السنة المقفلة مبكرًا غير قابلة لإعادة الفتح حتى نهاية سنتها.
+    # المعامل خاص (_) ولا يمرّره أي مسار خارجي أو endpoint.
+    if not _allow_future_date:
+        assert_not_future(entry_date, label="تاريخ العكس")
     # تاريخ عكس صريح يسبق تاريخ القيد الأصلي: رفض افتراضي. عكس قيد بتاريخ
     # قبل وقوعه يقلب ترتيب الأثر في الأستاذ (يظهر العكس قبل الأصل) ويُفسد
     # رصيد الخزينة كما في ذلك التاريخ. المسار الذي يحتاجه فعلًا يمرّر

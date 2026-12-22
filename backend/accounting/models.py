@@ -504,6 +504,27 @@ class AccountingSettings(models.Model):
         verbose_name="حساب المصروفات المستحقة",
         related_name="settings_accrued_expense",
     )
+    # هامش الاعتماد المستندي (بند ٣٦): أصل مستقل يحمل النقد المحجوز لدى
+    # البنك عند فتح الاعتماد، ويُقفل عند التصفية. حسابه من الربط لا من كود
+    # محفور — دليل كل شركة يختلف.
+    lc_margin_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب هامش الاعتماد المستندي",
+        related_name="settings_lc_margin",
+    )
+    # مصروفات التصدير (بند ٣٥): شحن/ميناء/تأمين شحنة تصدير تُحمَّل مصروفًا
+    # وقت التسليم لا داخل تكلفة المخزون (البضاعة خرجت للبيع لا للحيازة).
+    export_cost_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب مصروفات التصدير",
+        related_name="settings_export_cost",
+    )
     input_vat_account = models.ForeignKey(
         ChartOfAccount,
         on_delete=models.PROTECT,
@@ -633,6 +654,8 @@ class AccountingSettings(models.Model):
         "owner_payable_account": ChartOfAccount.Kind.LIABILITY,
         "accrued_expense_account": ChartOfAccount.Kind.LIABILITY,
         "trip_expense_account": ChartOfAccount.Kind.EXPENSE,
+        "lc_margin_account": ChartOfAccount.Kind.ASSET,
+        "export_cost_account": ChartOfAccount.Kind.EXPENSE,
     }
 
     class Meta:

@@ -20,8 +20,16 @@ from core.permissions import (
 )
 from retail.serializers import SalesInvoiceSerializer
 
-from .models import CustomsDeclaration, LetterOfCredit, Shipment, ShipmentCost, ShipmentLine
+from .models import (
+    AccruedCostSettlement,
+    CustomsDeclaration,
+    LetterOfCredit,
+    Shipment,
+    ShipmentCost,
+    ShipmentLine,
+)
 from .serializers import (
+    AccruedCostSettlementSerializer,
     CustomsDeclarationSerializer,
     LetterOfCreditSerializer,
     ShipmentCostSerializer,
@@ -33,8 +41,14 @@ from .services import (
     allocate_costs,
     arrive_shipment,
     cancel_shipment,
+    close_letter_of_credit,
+    create_export_invoice,
     create_invoice_from_shipment,
+    deliver_export_shipment,
     dispatch_shipment,
+    open_letter_of_credit,
+    receive_export_shipment,
+    settle_letter_of_credit,
     post_customs_declaration,
     post_value_delta,
     profitability_report,
@@ -123,6 +137,9 @@ class ShipmentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewS
         "profitability": READ,
         "sales": READ,
         "create_invoice": POST,
+        "receive_export": POST,
+        "deliver": POST,
+        "create_export_invoice": POST,
     }
 
     def get_queryset(self):
@@ -324,6 +341,58 @@ class ShipmentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewS
         return Response(SalesInvoiceSerializer(invoice).data, status=status.HTTP_201_CREATED)
 
 
+    @action(detail=True, methods=["post"], url_path="receive-export")
+    @_trade_error
+    def receive_export(self, request, pk=None):
+        """استلام شحنة تصدير: تحميل بضاعة موجودة في المخزن (بلا شراء ولا ذمة مورّد)."""
+        from warehouses.models import Warehouse
+
+        warehouse = None
+        warehouse_id = request.data.get("warehouse")
+        if warehouse_id:
+            warehouse = Warehouse.objects.filter(pk=warehouse_id, company=self.get_company()).first()
+            if warehouse is None:
+                raise DRFValidationError({"warehouse": "المخزن غير موجود في هذه الشركة."})
+        shipment = receive_export_shipment(
+            self.get_object().pk,
+            company=self.get_company(),
+            actor=request.user,
+            branch_scope=branch_from_request(request),
+            warehouse=warehouse,
+        )
+        return _fresh(ShipmentSerializer, shipment)
+
+    @action(detail=True, methods=["post"])
+    @_trade_error
+    def deliver(self, request, pk=None):
+        """تسليم/صرف شحنة تصدير: خروج البضاعة بتكلفتها الفعلية واستحقاق تكاليف التصدير."""
+        shipment = deliver_export_shipment(
+            self.get_object().pk,
+            company=self.get_company(),
+            actor=request.user,
+            branch_scope=branch_from_request(request),
+            delivery_date=_parse_date(request.data.get("delivery_date"), "delivery_date"),
+            notes=(request.data.get("notes") or "").strip(),
+        )
+        return _fresh(ShipmentSerializer, shipment)
+
+    @action(detail=True, methods=["post"], url_path="create-export-invoice")
+    @_trade_error
+    def create_export_invoice(self, request, pk=None):
+        """فاتورة تصدير بعملة الشحنة وسعر صرفها، وذمة على عميل الشحنة."""
+        invoice = create_export_invoice(
+            self.get_object().pk,
+            company=self.get_company(),
+            lines=request.data.get("lines") or None,
+            actor=request.user,
+            invoice_date=_parse_date(request.data.get("invoice_date"), "invoice_date"),
+            branch_scope=write_branch_from_request(request),
+            notes=request.data.get("notes") or "",
+            discount_total=request.data.get("discount_total"),
+        )
+        return Response(SalesInvoiceSerializer(invoice).data, status=status.HTTP_201_CREATED)
+
+
 class ShipmentLineViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = ShipmentLine.objects.select_related("product", "shipment").all()
     serializer_class = ShipmentLineSerializer
@@ -392,6 +461,7 @@ class ShipmentCostViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelV
 class LetterOfCreditViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
     queryset = LetterOfCredit.objects.select_related("supplier", "shipment", "currency").all()
     serializer_class = LetterOfCreditSerializer
+    permission_map = {**BASE_PERMISSIONS, "open": POST, "settle": POST, "close": EDIT}
     filter_backends = [SearchFilter]
     search_fields = ["number", "bank_name", "supplier__name"]
     permission_map = {
@@ -409,6 +479,146 @@ class LetterOfCreditViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mode
 
     def perform_create(self, serializer):
         serializer.save(company=self.get_company(), created_by=self.request.user)
+
+
+    @action(detail=True, methods=["post"])
+    @_trade_error
+    def open(self, request, pk=None):
+        """فتح الاعتماد: نقل الهامش من البنك إلى حساب الهامش بقيد حقيقي."""
+        from treasury.models import TreasuryAccount
+
+        treasury = TreasuryAccount.objects.filter(
+            pk=request.data.get("treasury_account"), company=self.get_company()
+        ).first()
+        if treasury is None:
+            raise DRFValidationError({"treasury_account": "حساب البنك غير موجود في هذه الشركة."})
+        lc = open_letter_of_credit(
+            self.get_object().pk,
+            company=self.get_company(),
+            treasury_account=treasury,
+            margin_amount=request.data.get("margin_amount"),
+            open_date=_parse_date(request.data.get("open_date"), "open_date"),
+            actor=request.user,
+            branch_scope=branch_from_request(request),
+        )
+        return _fresh(LetterOfCreditSerializer, lc)
+
+    @action(detail=True, methods=["post"])
+    @_trade_error
+    def settle(self, request, pk=None):
+        """تصفية الاعتماد: سداد المورّد من الهامش ثم البنك، وفرق العملة المحقق."""
+        from treasury.models import TreasuryAccount
+
+        treasury = None
+        treasury_id = request.data.get("treasury_account")
+        if treasury_id:
+            treasury = TreasuryAccount.objects.filter(pk=treasury_id, company=self.get_company()).first()
+            if treasury is None:
+                raise DRFValidationError({"treasury_account": "حساب البنك غير موجود في هذه الشركة."})
+        payment = settle_letter_of_credit(
+            self.get_object().pk,
+            company=self.get_company(),
+            amount_fc=request.data.get("amount_fc"),
+            rate=request.data.get("rate"),
+            settlement_date=_parse_date(request.data.get("settlement_date"), "settlement_date"),
+            treasury_account=treasury,
+            actor=request.user,
+            branch_scope=branch_from_request(request),
+            notes=(request.data.get("notes") or "").strip(),
+            entry_date=_parse_date(request.data.get("entry_date"), "entry_date"),
+        )
+        return Response(
+            {
+                "id": payment.pk,
+                "amount_fc": str(payment.amount_fc),
+                "rate": str(payment.rate),
+                "amount_base": str(payment.amount_base),
+                "journal_entry": payment.journal_entry_id,
+                "letter_of_credit_status": payment.letter_of_credit.status,
+                "margin_balance": str(payment.letter_of_credit.margin_balance),
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
+    @action(detail=True, methods=["post"])
+    @_trade_error
+    def close(self, request, pk=None):
+        """إلغاء الاعتماد ورد الهامش المتبقي إلى البنك."""
+        lc = close_letter_of_credit(
+            self.get_object().pk,
+            company=self.get_company(),
+            actor=request.user,
+            branch_scope=branch_from_request(request),
+            close_date=_parse_date(request.data.get("close_date"), "close_date"),
+            reason=(request.data.get("reason") or "").strip(),
+        )
+        return _fresh(LetterOfCreditSerializer, lc)
+
+
+class AccruedCostSettlementViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    """سداد مستحقات التكاليف (2120) من خزينة حقيقية — بند ٤٠."""
+
+    queryset = AccruedCostSettlement.objects.select_related(
+        "shipment", "customs_declaration", "supplier", "treasury_account", "journal_entry"
+    ).all()
+    serializer_class = AccruedCostSettlementSerializer
+    http_method_names = ["get", "post", "head", "options"]
+    permission_map = {**BASE_PERMISSIONS, "create": POST}
+
+    def get_queryset(self):
+        qs = self.apply_branch_filter(super().get_queryset())
+        shipment = self.request.query_params.get("shipment")
+        if shipment:
+            qs = qs.filter(shipment_id=_int_param(shipment, "shipment"))
+        return qs
+
+    def create(self, request, *args, **kwargs):
+        from partners.models import Supplier
+        from treasury.models import TreasuryAccount
+
+        from .services import settle_accrued_costs
+
+        company = self.get_company()
+        treasury = TreasuryAccount.objects.filter(pk=request.data.get("treasury_account"), company=company).first()
+        if treasury is None:
+            raise DRFValidationError({"treasury_account": "حساب السداد غير موجود في هذه الشركة."})
+        shipment = None
+        if request.data.get("shipment"):
+            shipment = Shipment.objects.filter(pk=request.data.get("shipment"), company=company).first()
+            if shipment is None:
+                raise DRFValidationError({"shipment": "الشحنة غير موجودة في هذه الشركة."})
+        declaration = None
+        if request.data.get("customs_declaration"):
+            declaration = CustomsDeclaration.objects.filter(
+                pk=request.data.get("customs_declaration"), shipment__company=company
+            ).first()
+            if declaration is None:
+                raise DRFValidationError({"customs_declaration": "البيان الجمركي غير موجود في هذه الشركة."})
+        supplier = None
+        if request.data.get("supplier"):
+            supplier = Supplier.objects.filter(pk=request.data.get("supplier"), company=company).first()
+            if supplier is None:
+                raise DRFValidationError({"supplier": "شركة الشحن غير موجودة في هذه الشركة."})
+        try:
+            settlement = settle_accrued_costs(
+                company=company,
+                treasury_account=treasury,
+                amount=request.data.get("amount"),
+                settlement_date=_parse_date(request.data.get("settlement_date"), "settlement_date"),
+                shipment=shipment,
+                customs_declaration=declaration,
+                supplier=supplier,
+                cost_kind=(request.data.get("cost_kind") or "").strip(),
+                notes=(request.data.get("notes") or "").strip(),
+                actor=request.user,
+                branch_scope=write_branch_from_request(request),
+                entry_date=_parse_date(request.data.get("entry_date"), "entry_date"),
+            )
+        except ValueError as exc:
+            raise DRFValidationError(str(exc)) from None
+        return Response(
+            AccruedCostSettlementSerializer(settlement).data, status=status.HTTP_201_CREATED
+        )
 
 
 class CustomsDeclarationViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):

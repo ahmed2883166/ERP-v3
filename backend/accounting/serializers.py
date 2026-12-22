@@ -141,6 +141,10 @@ class AccountingSettingsSerializer(CompanyScopedRelatedFieldsMixin, serializers.
     accrued_expense_account_name = serializers.CharField(
         source="accrued_expense_account.name_ar", read_only=True, default=None
     )
+    lc_margin_account_code = serializers.CharField(source="lc_margin_account.code", read_only=True, default=None)
+    lc_margin_account_name = serializers.CharField(source="lc_margin_account.name_ar", read_only=True, default=None)
+    export_cost_account_code = serializers.CharField(source="export_cost_account.code", read_only=True, default=None)
+    export_cost_account_name = serializers.CharField(source="export_cost_account.name_ar", read_only=True, default=None)
     trip_expense_account_code = serializers.CharField(source="trip_expense_account.code", read_only=True, default=None)
     trip_expense_account_name = serializers.CharField(
         source="trip_expense_account.name_ar", read_only=True, default=None
@@ -169,6 +173,12 @@ class AccountingSettingsSerializer(CompanyScopedRelatedFieldsMixin, serializers.
             "accrued_expense_account",
             "accrued_expense_account_code",
             "accrued_expense_account_name",
+            "lc_margin_account",
+            "lc_margin_account_code",
+            "lc_margin_account_name",
+            "export_cost_account",
+            "export_cost_account_code",
+            "export_cost_account_name",
             "trip_expense_account",
             "trip_expense_account_code",
             "trip_expense_account_name",

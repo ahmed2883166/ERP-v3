@@ -1143,13 +1143,23 @@ class SalesInvoiceSerializer(
 
         method = attrs.get("payment_method", getattr(self.instance, "payment_method", None))
         account = attrs.get("treasury_account", getattr(self.instance, "treasury_account", None))
-        if method is None or account is None:
+        if method is None:
             return
         if method not in SalesInvoice.PaymentMethod.values:
             raise serializers.ValidationError({"payment_method": f"طريقة الدفع «{method}» غير معروفة."})
         if method in (SalesInvoice.PaymentMethod.CREDIT, SalesInvoice.PaymentMethod.MIXED):
             # الآجل بلا حساب، والمختلط يتحقق منه حارس الدفعات المفصّل.
             return
+        # نقدي/بنكي بلا حساب خزينة: رفض عند الحفظ برسالة تسمّي المطلوب، بدل
+        # اختيار صامت لحساب أول في الشاشة ثم فشل عند الترحيل.
+        if account is None:
+            raise serializers.ValidationError(
+                {
+                    "treasury_account": (
+                        "الفاتورة النقدية/البنكية تحتاج حساب خزينة صريحًا — اختر الصندوق أو البنك الذي دخلت عليه النقود."
+                    )
+                }
+            )
         kind = getattr(account, "kind", None)
         if kind is None and getattr(account, "pk", None):
             kind = TreasuryAccount.objects.filter(pk=account.pk).values_list("kind", flat=True).first()
@@ -1229,7 +1239,7 @@ class SalesInvoiceSerializer(
         # يُحصَّل الإجمالي كاملًا فلا أثر محاسبيًا للخصم المحسوب
         # والمخزَّن — يُرفض صراحة بدل تخزينه بلا قيد.
         payment_method = attrs.get(
-            "payment_method", getattr(self.instance, "payment_method", SalesInvoice.PaymentMethod.CASH)
+            "payment_method", getattr(self.instance, "payment_method", SalesInvoice.PaymentMethod.CREDIT)
         )
         wht_rate = attrs.get("wht_rate", getattr(self.instance, "wht_rate", Decimal("0")))
         # سقف النسبة: خصم منبع 250% يقلب الصافي سالبًا (بند ٣٦ — البوليصة

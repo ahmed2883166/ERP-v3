@@ -211,14 +211,29 @@ def _require_batch_data(shipment: Shipment) -> None:
             + ". أكمل بيانات التشغيلة في البند ثم استلم الشحنة."
         )
     if serial_products:
-        # الصنف المتتبّع بالسيريال كان يُستلم بلا أرقام سيريال: مخزون قائم
-        # بلا سجل تتبع ولا طريقة لبيعه بعدها. الرفض الصريح أصدق من رصيد بلا تتبع.
-        raise ValueError(
-            "أصناف متتبعة بالسيريال في الشحنة ("
-            + "، ".join(serial_products[:5])
-            + "): بند الشحنة لا يحمل أرقام سيريال بعد، فالاستلام يزيد مخزونًا بلا سجل تتبع. "
-            "استلمها بإذن استلام يحمل السيريالات."
-        )
+        # بند ٣٧: الرفض المطلق صار رفضًا لبيانات ناقصة — البند يحمل أرقام
+        # سيريالاته، وعددها يجب أن يساوي الكمية، وإلا فمخزون بلا سجل تتبع.
+        problems = []
+        for line in shipment.lines.select_related("product"):
+            if line.product.tracking_mode != Product.TrackingMode.SERIAL:
+                continue
+            numbers = [str(number).strip() for number in (line.serial_numbers or []) if str(number).strip()]
+            if not numbers:
+                problems.append(f"بند «{line.product.name}» بلا أرقام سيريال")
+                continue
+            duplicates = sorted({number for number in numbers if numbers.count(number) > 1})
+            if duplicates:
+                problems.append(f"بند «{line.product.name}» فيه سيريال مكرر: {', '.join(duplicates[:3])}")
+            elif len(numbers) != line.quantity:
+                problems.append(
+                    f"بند «{line.product.name}»: عدد السيريالات ({len(numbers)}) لا يساوي الكمية ({line.quantity})"
+                )
+        if problems:
+            raise ValueError(
+                "بيانات سيريال ناقصة أو غير مطابقة في الشحنة — "
+                + "؛ ".join(problems)
+                + ". أدخل أرقام سيريال كل بند في الشحنة ثم استلمها."
+            )
 
 
 def receive_shipment(
@@ -310,6 +325,28 @@ def receive_shipment(
                 batch=receipt_batch,
                 movement_date=movement_date or shipment.arrival_date,
             )
+            if line.product.tracking_mode == Product.TrackingMode.SERIAL:
+                # سيريالات البند تُنشأ وتُوسم بها طبقات استلام الشحنة، فتُصرف
+                # طبقة كل سيريال بعينه عند بيعه (بند ٣٧).
+                from retail.costing import bind_received_layers_to_serials
+                from retail.tracking import create_serials
+
+                numbers = [str(number).strip() for number in (line.serial_numbers or []) if str(number).strip()]
+                create_serials(
+                    company=shipment.company,
+                    branch=shipment.branch,
+                    product=line.product,
+                    serial_numbers=numbers,
+                )
+                bind_received_layers_to_serials(
+                    company=shipment.company,
+                    branch=shipment.branch,
+                    product=line.product,
+                    serial_numbers=numbers,
+                    source_type="foreigntrade_shipment",
+                    source_id=str(shipment.pk),
+                    warehouse=target_warehouse,
+                )
             if receipt_batch is not None:
                 from retail.tracking import receive_batch
 

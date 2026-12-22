@@ -238,6 +238,10 @@ class ShipmentLine(models.Model):
     # بيانات التشغيلة: تُدخل على البند للأصناف المتتبعة بالتشغيلة فيتولّد
     # رصيد التشغيلة عند الاستلام. قبلها كان الاستلام يُرفض كله لوجود صنف
     # متتبّع، لأن البند لا يحمل رقم تشغيلة ولا تاريخ صلاحية.
+    # أرقام السيريال لبند الصنف المتتبع بالسيريال (بند ٣٧): بلا هذا الحقل
+    # كان استلام شحنة فيها صنف متتبّع بالسيريال مرفوضًا دائمًا («استلمها
+    # بإذن استلام يحمل السيريالات») — أي أن الشحنة لا تُستلم أبدًا.
+    serial_numbers = models.JSONField("أرقام السيريال", default=list, blank=True)
     batch_number = models.CharField("رقم التشغيلة", max_length=64, blank=True)
     production_date = models.DateField("تاريخ الإنتاج", null=True, blank=True)
     expiry_date = models.DateField("تاريخ الصلاحية", null=True, blank=True)

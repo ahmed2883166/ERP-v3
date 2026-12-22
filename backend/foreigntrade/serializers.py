@@ -101,6 +101,7 @@ class ShipmentLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
             "description",
             "quantity",
             "unit_price",
+            "serial_numbers",
             "batch_number",
             "production_date",
             "expiry_date",

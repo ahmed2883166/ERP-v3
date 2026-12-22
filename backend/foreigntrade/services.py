@@ -37,6 +37,7 @@ from .models import (
     money,
 )
 from core.clock import today as clock_today
+from core.posting_dates import assert_not_future
 
 # الحسابات المستخدمة — أكواد الدليل الافتراضي، وتُقرأ من دليل الشركة.
 SUPPLIER_PAYABLE_CODE = "2000"  # الموردون — ذمم دائنة
@@ -1934,7 +1935,7 @@ def open_letter_of_credit(
             raise ValueError("الاعتماد يحتاج فرعًا قبل الفتح.")
         _assert_bank_account(company, treasury_account, lc.branch_id)
         margin_account = linked_account(company, "lc_margin_account")
-        entry_date = open_date or clock_today()
+        entry_date = assert_not_future(open_date or clock_today(), label="تاريخ فتح الاعتماد")
         entry = _treasury_payment_or_journal(
             company=company,
             treasury_account=treasury_account,
@@ -2004,6 +2005,7 @@ def settle_letter_of_credit(
     """
     amount_fc = Decimal(str(amount_fc))
     rate = Decimal(str(rate))
+    settlement_date = assert_not_future(settlement_date, label="تاريخ تصفية الاعتماد")
     if amount_fc <= 0:
         raise ValueError("مبلغ التصفية يجب أن يكون أكبر من صفر.")
     if rate <= 0:
@@ -2142,6 +2144,7 @@ def close_letter_of_credit(
     from treasury.models import TreasuryTransaction
     from treasury.services import post_treasury_transaction
 
+    close_date = assert_not_future(close_date or clock_today(), label="تاريخ إقفال الاعتماد")
     with transaction.atomic():
         lc = _locked_letter_of_credit(lc_id, company)
         _require_branch_scope(branch_scope, lc, "الاعتماد المستندي")
@@ -2232,6 +2235,7 @@ def settle_accrued_costs(
     و/أو البيان الجمركي و/أو شركة الشحن المسدَّد لها.
     """
     amount = money(amount)
+    settlement_date = assert_not_future(settlement_date, label="تاريخ سداد المستحقات")
     if amount <= 0:
         raise ValueError("مبلغ السداد يجب أن يكون أكبر من صفر.")
     if shipment is None and customs_declaration is None and supplier is None:

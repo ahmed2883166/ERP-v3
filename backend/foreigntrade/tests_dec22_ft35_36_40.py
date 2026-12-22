@@ -296,6 +296,38 @@ class LetterOfCreditTests(TradeStructuralBase):
         self.assertEqual(self._balance(get_account(self.company, "2000")), Decimal("0.00"))
         self.assertEqual(shipment_supplier_balance(self.import_shipment)["remaining_fc"], Decimal("0.000"))
 
+    def test_future_open_date_is_rejected(self):
+        future = TODAY + datetime.timedelta(days=10)
+        with self.assertRaisesMessage(ValueError, "مستقب"):
+            open_letter_of_credit(
+                self.lc.pk,
+                company=self.company,
+                treasury_account=self.bank,
+                margin_amount=Decimal("10000"),
+                open_date=future,
+                actor=self.admin,
+            )
+
+    def test_bank_in_another_branch_is_rejected(self):
+        from core.models import Branch
+
+        other_branch = Branch.objects.create(company=self.company, name="فرع آخر")
+        foreign_bank = TreasuryAccount.objects.create(
+            company=self.company,
+            branch=other_branch,
+            name="بنك فرع آخر",
+            kind=TreasuryAccount.Kind.BANK,
+            account=get_account(self.company, "1010"),
+        )
+        with self.assertRaisesMessage(ValueError, "فرع آخر"):
+            open_letter_of_credit(
+                self.lc.pk,
+                company=self.company,
+                treasury_account=foreign_bank,
+                margin_amount=Decimal("10000"),
+                actor=self.admin,
+            )
+
     def test_close_returns_remaining_margin_to_bank(self):
         open_letter_of_credit(
             self.lc.pk,
@@ -368,6 +400,18 @@ class AccruedCostSettlementTests(TradeStructuralBase):
                 treasury_account=self.cash,
                 amount=Decimal("9000"),
                 settlement_date=TODAY,
+                shipment=self.shipment,
+                actor=self.admin,
+            )
+
+    def test_future_settlement_date_is_rejected(self):
+        future = TODAY + datetime.timedelta(days=10)
+        with self.assertRaisesMessage(ValueError, "مستقب"):
+            settle_accrued_costs(
+                company=self.company,
+                treasury_account=self.cash,
+                amount=Decimal("1000"),
+                settlement_date=future,
                 shipment=self.shipment,
                 actor=self.admin,
             )

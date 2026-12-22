@@ -470,6 +470,64 @@ class StockReportView(_ReportView):
         return self._respond(request, "stock", payload)
 
 
+class DeadStockView(_ReportView):
+    """المخزون الراكد — أصناف لم تتحرك منذ عدد أيام يختاره المستخدم."""
+
+    required_activity = "retail"
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        branch = self._branch(request)
+        raw_days = (request.query_params.get("days") or "").strip()
+        days = 90
+        if raw_days:
+            try:
+                days = int(raw_days)
+            except (TypeError, ValueError):
+                return Response(
+                    {"detail": "عدد الأيام (days) يجب أن يكون رقمًا صحيحًا."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if days < 1 or days > services.DEAD_STOCK_MAX_DAYS:
+                return Response(
+                    {"detail": f"عدد الأيام يجب أن يكون بين 1 و{services.DEAD_STOCK_MAX_DAYS}."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+        raw_as_of = (request.query_params.get("as_of") or "").strip()
+        as_of = _parse_date(raw_as_of, None)
+        if raw_as_of and as_of is None:
+            return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
+        from permissions.services import user_has_permission_in_request
+
+        with_cost = user_has_permission_in_request(request, company, "retail", "view_cost")
+        payload = services.dead_stock_report(
+            company,
+            days=days,
+            as_of=as_of,
+            branch_id=branch.pk if branch else None,
+            with_cost=with_cost,
+        )
+        return self._respond(request, "dead-stock", payload)
+
+
+class InventoryTurnoverView(_ReportView):
+    """دوران المخزون لكل صنف — تكلفة المبيعات ÷ متوسط قيمة المخزون."""
+
+    required_activity = "retail"
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        date_from, date_to, err = self._period(request)
+        if err:
+            return err
+        payload = services.inventory_turnover_report(company, date_from, date_to, branch=self._branch(request))
+        return self._respond(request, "inventory-turnover", payload)
+
+
 class BatchReconciliationView(_ReportView):
     """مطابقة رصيد المخزون مع مجموع أرصدة التشغيلات (أصناف متتبعة بالتشغيلة)."""
 

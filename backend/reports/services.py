@@ -8134,6 +8134,14 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
     """
     from currency.models import FxInvoiceRevaluation
 
+    # «كل الحركات» افتراضيًا: date_from=None يعني من أول حركة للطرف لا من
+    # أول الشهر — الفترة الافتراضية للشهر الحالي كانت تُخفي كل حركة أقدم
+    # منه فيظهر الكشف فاضي ورصيده غير صفر، ويظن المستخدم أن الكشف لا يعمل.
+    # الحد الأدنى الثابت للتصفية فقط؛ التاريخ المعروض يُحسب من الحركات نفسها.
+    full_history = date_from is None
+    if full_history:
+        date_from = datetime.date(1900, 1, 1)
+
     events = []
     advance_events = []
     advance_opening = Decimal("0")
@@ -9484,6 +9492,37 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                 "balance": _money(running),
             }
         )
+    # الرصيد الافتتاحي سطر أول في الكشف لا رقمًا في صندوق منفصل: المستخدم
+    # يقرأ الرصيد الجاري سطرًا سطرًا من أول حركة، ولو ضيّق الفترة يبقى
+    # مجموع ما قبلها سطرًا ظاهرًا («رصيد ما قبل الفترة») لا حركات تختفي.
+    # السطر لا يدخل في إجماليي المدين/الدائن (إجمالي حركات الفترة) ولا
+    # يغيّر الرصيد الختامي — هو نقطة البداية التي بُني عليها.
+    if full_history:
+        first_dates = [line_date for line_date, *_rest in events]
+        opening_date = min(first_dates) if first_dates else date_to
+        opening_label = "رصيد افتتاحي"
+    else:
+        opening_date = date_from
+        opening_label = "رصيد ما قبل الفترة"
+    if opening != 0:
+        if partner_type == "customer":
+            opening_debit, opening_credit = (opening, Decimal("0")) if opening > 0 else (Decimal("0"), -opening)
+        else:
+            opening_debit, opening_credit = (Decimal("0"), opening) if opening > 0 else (-opening, Decimal("0"))
+        lines.insert(
+            0,
+            {
+                "date": str(opening_date),
+                "doc_type": opening_label,
+                "number": "",
+                "debit": _money(opening_debit),
+                "credit": _money(opening_credit),
+                "balance": _money(opening),
+            },
+        )
+    # الفترة المعروضة: من أول حركة فعلية في «كل الحركات»، وإلا الحد المطلوب.
+    period_from = lines[0]["date"] if full_history and lines else str(date_from)
+
     advance_running = advance_opening.quantize(CENT)
     advance_lines = []
     for adv_date, _order, doc_type, number, delta in sorted(advance_events, key=lambda e: (e[0], e[1], e[3])):
@@ -9502,7 +9541,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
         "partner_type": partner_type,
         "partner_id": partner.id,
         "partner_name": partner.name,
-        "date_from": str(date_from),
+        "date_from": period_from,
         "date_to": str(date_to),
         "opening_balance": _money(opening),
         "lines": lines,

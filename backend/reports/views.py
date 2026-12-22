@@ -792,9 +792,20 @@ class PartnerStatementView(_ReportView):
         company, err = _get_company(request)
         if err:
             return err
-        date_from, date_to, err = self._period(request)
-        if err:
-            return err
+        # الفترة هنا ليست إلزامية: غياب date_from يعني «كل حركات الطرف» من
+        # أول حركة، لا الشهر الحالي. الافتراضي القديم (أول الشهر) كان يجعل
+        # الكشف يفتح فاضيًا لمن حركاته أقدم، فيظن أن الشاشة لا تعمل.
+        raw_from = (request.query_params.get("date_from") or "").strip()
+        raw_to = (request.query_params.get("date_to") or "").strip()
+        date_to = _parse_date(raw_to, clock_today())
+        date_from = _parse_date(raw_from, None) if raw_from else None
+        if date_to is None or (raw_from and date_from is None):
+            return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
+        if date_from is not None and date_from > date_to:
+            return Response(
+                {"detail": f"الفترة معكوسة: تاريخ البداية {date_from} بعد تاريخ النهاية {date_to}."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         partner_type = request.query_params.get("partner_type")
         if partner_type not in ("customer", "supplier"):
             return Response(

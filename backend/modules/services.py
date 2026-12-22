@@ -80,8 +80,14 @@ def _activity_label(activity_code: str) -> str:
     return row.name_ar if row is not None else activity_code
 
 
-def _activate_with_deps(company, module, _seen=None):
-    """تفعيل موديول مع كل اعتماداته (تكرار آمن)."""
+def _activate_with_deps(company, module, _seen=None, *, covered_by=None):
+    """تفعيل موديول مع كل اعتماداته (تكرار آمن).
+
+    covered_by: النشاط الذي يغطي ترخيص هذه الشجرة — يُمرَّر لموديولات
+    ``bundled_modules`` وما تحتها فقط. الموديول المُحزَّم (مثل المشتريات
+    مع المطعم) يأتي ضمن نشاط النشاط المُرَخَّص نفسه، فلا يُطالب العميل
+    بترخيص نشاط آخر ليعمل نشاطه.
+    """
     _seen = _seen or set()
     if module.code in _seen:
         return
@@ -90,12 +96,20 @@ def _activate_with_deps(company, module, _seen=None):
     # موديول نشاط غير مرخّص لا يُفعّل — التفعيل المباشر للموديول طريق
     # آخر لفتح نشاط خارج الترخيص غير مسار «تفعيل النشاط».
     if module.activity_id:
-        entitlements.assert_activity_allowed(module.activity.code, label=module.activity.name_ar)
+        code = covered_by or module.activity.code
+        entitlements.assert_activity_allowed(code, label=_activity_label(code))
     _seen.add(module.code)
     for dep_code in module.dependencies:
         dep = Module.objects.filter(code=dep_code).first()
         if dep is not None:
-            _activate_with_deps(company, dep, _seen)
+            _activate_with_deps(company, dep, _seen, covered_by=covered_by)
+    # موديولات الحزمة: ما يلزم النشاط ليعمل من أول يوم (بند ٢٩ — المطعم
+    # لا يشتري مكوناته بلا مشتريات). تُفعَّل بترخيص النشاط نفسه.
+    bundle_cover = covered_by or (module.activity.code if module.activity_id else None)
+    for bundled_code in (REGISTRY_BY_CODE.get(module.code) or {}).get("bundled_modules") or []:
+        bundled = Module.objects.filter(code=bundled_code).first()
+        if bundled is not None:
+            _activate_with_deps(company, bundled, _seen, covered_by=bundle_cover)
     CompanyModule.objects.update_or_create(
         company=company,
         module=module,

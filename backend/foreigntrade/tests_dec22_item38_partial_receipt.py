@@ -4,7 +4,6 @@
 معامل الكمية يُتجاهل صامتًا.
 """
 
-import datetime
 from decimal import Decimal
 
 from foreigntrade.services import receive_shipment
@@ -35,9 +34,7 @@ class PartialShipmentReceiptTests(TradeBase):
         self.assertEqual(_balances(self.company, "2000"), Decimal("-20000.00"))
 
     def test_second_receipt_completes_the_shipment(self):
-        receive_shipment(
-            self.shipment.pk, company=self.company, actor=self.admin, quantities={str(self.line.pk): "40"}
-        )
+        receive_shipment(self.shipment.pk, company=self.company, actor=self.admin, quantities={str(self.line.pk): "40"})
         shipment = receive_shipment(self.shipment.pk, company=self.company, actor=self.admin)
         shipment.refresh_from_db()
         self.line.refresh_from_db()
@@ -76,9 +73,7 @@ class PartialShipmentReceiptTests(TradeBase):
     def test_partial_receipt_can_be_reversed(self):
         from foreigntrade.services import reverse_shipment_receipt
 
-        receive_shipment(
-            self.shipment.pk, company=self.company, actor=self.admin, quantities={str(self.line.pk): "40"}
-        )
+        receive_shipment(self.shipment.pk, company=self.company, actor=self.admin, quantities={str(self.line.pk): "40"})
         shipment = reverse_shipment_receipt(
             self.shipment.pk, company=self.company, actor=self.admin, reason="كمية خاطئة"
         )
@@ -93,9 +88,7 @@ class PartialShipmentReceiptTests(TradeBase):
     def test_multi_receipt_shipment_reversal_reverses_every_receipt(self):
         from foreigntrade.services import reverse_shipment_receipt
 
-        receive_shipment(
-            self.shipment.pk, company=self.company, actor=self.admin, quantities={str(self.line.pk): "40"}
-        )
+        receive_shipment(self.shipment.pk, company=self.company, actor=self.admin, quantities={str(self.line.pk): "40"})
         receive_shipment(self.shipment.pk, company=self.company, actor=self.admin)
         self.assertEqual(stock_value(self.company, self.branch, self.product), Decimal("50000.00"))
 

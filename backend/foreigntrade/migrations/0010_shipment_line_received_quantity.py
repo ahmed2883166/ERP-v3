@@ -5,15 +5,14 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('foreigntrade', '0009_shipment_line_serial_numbers'),
+        ("foreigntrade", "0009_shipment_line_serial_numbers"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='shipmentline',
-            name='received_quantity',
-            field=models.DecimalField(decimal_places=3, default=Decimal('0'), max_digits=14, verbose_name='المستلَم'),
+            model_name="shipmentline",
+            name="received_quantity",
+            field=models.DecimalField(decimal_places=3, default=Decimal("0"), max_digits=14, verbose_name="المستلَم"),
         ),
     ]

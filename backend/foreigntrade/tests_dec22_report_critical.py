@@ -83,9 +83,7 @@ class ShipmentInvoiceFromApiTests(TradeBase):
             "customer": self.customer.pk,
         }
         payload.update(overrides)
-        return self.client.post(
-            f"{SHIPMENTS_URL}{self.shipment.pk}/create-invoice/", payload, format="json"
-        )
+        return self.client.post(f"{SHIPMENTS_URL}{self.shipment.pk}/create-invoice/", payload, format="json")
 
     def test_discount_total_is_kept(self):
         response = self._invoice(discount_total="100")

@@ -30,15 +30,15 @@ class ReverseReceiptUsesShipmentLayersTests(TradeBase):
     def test_reversal_consumes_the_shipment_own_layers(self):
         self.assertEqual(stock_value(self.company, self.branch, self.product), Decimal("7500.00"))
 
-        reverse_shipment_receipt(
-            self.expensive.pk, company=self.company, actor=self.admin, reason="كمية خاطئة"
-        )
+        reverse_shipment_receipt(self.expensive.pk, company=self.company, actor=self.admin, reason="كمية خاطئة")
 
         # المخزون المتبقي هو طبقات الشحنة الرخيصة وحدها.
         self.assertEqual(stock_value(self.company, self.branch, self.product), Decimal("2500.00"))
         # ولا طبقة متبقية من الشحنة المعكوسة.
         left = StockCostLayer.objects.filter(
-            company=self.company, product=self.product, source_type="foreigntrade_shipment",
+            company=self.company,
+            product=self.product,
+            source_type="foreigntrade_shipment",
             source_id=str(self.expensive.pk),
         ).exclude(quantity=0)
         self.assertFalse(left.exists())
@@ -59,6 +59,4 @@ class ReverseReceiptUsesShipmentLayersTests(TradeBase):
         )
         post_sales_invoice(invoice, created_by=self.admin)
         with self.assertRaisesMessage(ValueError, "اعكس البيع أولًا"):
-            reverse_shipment_receipt(
-                self.expensive.pk, company=self.company, actor=self.admin, reason="بعد بيع"
-            )
+            reverse_shipment_receipt(self.expensive.pk, company=self.company, actor=self.admin, reason="بعد بيع")

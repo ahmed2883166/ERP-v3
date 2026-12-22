@@ -143,9 +143,7 @@ class ChequeScenarioTests(TestCase):
         ap_aging(self.company, as_of)
         if customer is not None:
             customer_outstanding(self.company, customer)
-            partner_statement(
-                self.company, "customer", customer, as_of - datetime.timedelta(days=60), as_of
-            )
+            partner_statement(self.company, "customer", customer, as_of - datetime.timedelta(days=60), as_of)
         client = APIClient()
         client.force_authenticate(user=self.user)
         self.assertEqual(client.get("/api/partners/customers/").status_code, 200)

@@ -487,17 +487,13 @@ def receive_shipment(
         for line in shipment.lines.select_related("product"):
             line.received_quantity = money((line.received_quantity or Decimal("0")) + requested[line.pk])
             line.save(update_fields=["received_quantity"])
-        complete = all(
-            money(line.received_quantity) >= money(line.quantity) for line in shipment.lines.all()
-        )
+        complete = all(money(line.received_quantity) >= money(line.quantity) for line in shipment.lines.all())
         if not complete:
             # استلام جزئي: الشحنة تبقى «وصلت» حتى يكتمل استلام كل بنودها،
             # والقيد المرحّل يخص ما استُلم فقط (بند ٣٨).
             shipment.journal_entry = entry
             shipment.receipt_entry_ids = [*(shipment.receipt_entry_ids or []), entry.pk]
-            shipment.save(
-                update_fields=["journal_entry", "receipt_entry_ids", "number", "warehouse", "updated_at"]
-            )
+            shipment.save(update_fields=["journal_entry", "receipt_entry_ids", "number", "warehouse", "updated_at"])
             _log(
                 actor,
                 shipment.company,
@@ -650,8 +646,8 @@ def post_value_delta(
                         inventory_by_account.get(account, Decimal("0")) + applied - share_stock
                     )
                     cogs_account = accounts["cogs_account"]
-                    cogs_by_account[cogs_account] = (
-                        cogs_by_account.get(cogs_account, Decimal("0")) + (share_stock - applied)
+                    cogs_by_account[cogs_account] = cogs_by_account.get(cogs_account, Decimal("0")) + (
+                        share_stock - applied
                     )
             if share_sold:
                 account = accounts["cogs_account"]
@@ -1412,9 +1408,7 @@ def shipment_supplier_liabilities(company, *, branch=None, as_of_date=None) -> l
     return rows
 
 
-def apply_supplier_payment_to_shipment(
-    shipment_id, *, company, payment_id, actor=None, branch_scope=None, notes=""
-):
+def apply_supplier_payment_to_shipment(shipment_id, *, company, payment_id, actor=None, branch_scope=None, notes=""):
     """مقدمة/شيك مورّد صُرف على الحساب يُحتسب سدادًا لشحنة استيراد — بلا قيد جديد.
 
     السيناريو (بند ١ حرج في تقرير الخارجي 2026-12-22): شيك مقدمة 40,000
@@ -1456,9 +1450,7 @@ def apply_supplier_payment_to_shipment(
         if shipment.branch_id and payment.branch_id and payment.branch_id != shipment.branch_id:
             raise ValueError("دفعة المورّد في فرع آخر — سداد الشحنة يُقيَّد على فرعها.")
         if PaymentAllocation.objects.filter(payment=payment).exists():
-            raise ValueError(
-                "دفعة المورّد مخصَّصة على فواتير شراء — تخصيصها لشحنة استيراد يسدد الدين مرتين."
-            )
+            raise ValueError("دفعة المورّد مخصَّصة على فواتير شراء — تخصيصها لشحنة استيراد يسدد الدين مرتين.")
         if ShipmentSupplierPayment.objects.filter(supplier_payment=payment).exists():
             raise ValueError("دفعة المورّد مطبَّقة على شحنة بالفعل.")
         rate = _Decimal(str(shipment.exchange_rate or "1"))

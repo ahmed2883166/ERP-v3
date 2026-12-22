@@ -5,16 +5,22 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('foreigntrade', '0007_shipmentline_batch_number_shipmentline_expiry_date_and_more'),
-        ('purchasing', '0029_purchase_and_receipt_line_units'),
+        ("foreigntrade", "0007_shipmentline_batch_number_shipmentline_expiry_date_and_more"),
+        ("purchasing", "0029_purchase_and_receipt_line_units"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='shipmentsupplierpayment',
-            name='supplier_payment',
-            field=models.OneToOneField(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='applied_shipment_settlement', to='purchasing.supplierpayment', verbose_name='دفعة المورّد المطبَّقة'),
+            model_name="shipmentsupplierpayment",
+            name="supplier_payment",
+            field=models.OneToOneField(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="applied_shipment_settlement",
+                to="purchasing.supplierpayment",
+                verbose_name="دفعة المورّد المطبَّقة",
+            ),
         ),
     ]

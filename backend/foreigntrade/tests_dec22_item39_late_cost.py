@@ -4,7 +4,6 @@
 ويبقى `post-value-delta` غير قابل للوصول عمليًا.
 """
 
-import datetime
 from decimal import Decimal
 
 from foreigntrade.models import ShipmentCost

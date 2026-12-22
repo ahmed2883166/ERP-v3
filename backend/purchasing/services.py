@@ -2992,12 +2992,7 @@ def supplier_outstanding(company, supplier) -> Decimal:
         Decimal("0"),
     )
     return (
-        supplier.opening_balance
-        - opening_consumed
-        + remaining
-        - unlinked_returns
-        + refunds
-        + shipments_remaining
+        supplier.opening_balance - opening_consumed + remaining - unlinked_returns + refunds + shipments_remaining
     ).quantize(CENT, rounding=ROUND_HALF_UP)
 
 

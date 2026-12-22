@@ -4,15 +4,14 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('foreigntrade', '0010_shipment_line_received_quantity'),
+        ("foreigntrade", "0010_shipment_line_received_quantity"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='shipment',
-            name='receipt_entry_ids',
-            field=models.JSONField(blank=True, default=list, verbose_name='قيود الاستلام'),
+            model_name="shipment",
+            name="receipt_entry_ids",
+            field=models.JSONField(blank=True, default=list, verbose_name="قيود الاستلام"),
         ),
     ]

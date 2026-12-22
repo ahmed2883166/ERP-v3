@@ -29,7 +29,7 @@ from partners.services import create_customer_with_opening
 from retail.costing import receive_stock
 from retail.models import Product, SalesInvoice, SalesInvoiceLine
 from cheques.services import clear_cheque
-from retail.services import create_customer_receipt, customer_outstanding, post_sales_invoice
+from retail.services import customer_outstanding, post_sales_invoice
 from treasury.models import TreasuryAccount
 
 

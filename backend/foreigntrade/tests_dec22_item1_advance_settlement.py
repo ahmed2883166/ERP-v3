@@ -111,6 +111,4 @@ class SupplierAdvanceOnShipmentTests(TradeBase):
         draft = self.make_shipment(quantity="5", unit_price="10", rate="50", status="ARRIVED")
         payment = self._advance("5000")
         with self.assertRaisesMessage(ValueError, "قبل استلام الشحنة"):
-            apply_supplier_payment_to_shipment(
-                draft.pk, company=self.company, payment_id=payment.pk, actor=self.admin
-            )
+            apply_supplier_payment_to_shipment(draft.pk, company=self.company, payment_id=payment.pk, actor=self.admin)

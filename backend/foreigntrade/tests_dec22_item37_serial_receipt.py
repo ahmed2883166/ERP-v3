@@ -4,7 +4,6 @@
 رفضًا مطلقًا («استلمها بإذن استلام يحمل السيريالات») — أي لا تُستلم أبدًا.
 """
 
-import datetime
 from decimal import Decimal
 
 from foreigntrade.models import ShipmentLine
@@ -44,9 +43,7 @@ class SerialTrackedShipmentReceiptTests(TradeBase):
         self.assertEqual(sorted(serials.values_list("serial_number", flat=True)), ["VIN-001", "VIN-002"])
         self.assertTrue(all(row.status == ProductSerial.Status.AVAILABLE for row in serials))
         # طبقة لكل سيريال موسومة بسيريالها — تكلفة بعينها عند البيع.
-        bound = StockCostLayer.objects.filter(
-            company=self.company, product=self.serial_product, serial__isnull=False
-        )
+        bound = StockCostLayer.objects.filter(company=self.company, product=self.serial_product, serial__isnull=False)
         self.assertEqual(bound.count(), 2)
 
     def test_missing_serials_are_refused_with_a_clear_message(self):

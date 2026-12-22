@@ -1,6 +1,7 @@
 """واجهات الشيكات — التسجيل بلا قيد، والتحصيل/الارتداد/الإلغاء
 إجراءات صريحة من المحاسب؛ المشاهد يعرض فقط."""
 
+import datetime
 import functools
 from decimal import Decimal
 
@@ -148,6 +149,14 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
             qs = qs.filter(due_date=clock_today(), status__in=(Cheque.Status.PENDING, Cheque.Status.DUE))
         elif due == "overdue":
             qs = qs.filter(due_date__lt=clock_today(), status__in=(Cheque.Status.PENDING, Cheque.Status.DUE))
+        elif due == "soon":
+            # «تستحق خلال ٧ أيام» — نفس نافذة تنبيه لوحة التحكم، فلا تفتح
+            # البطاقة شاشة بعدد مختلف عن عددها.
+            qs = qs.filter(
+                due_date__gte=clock_today(),
+                due_date__lte=clock_today() + datetime.timedelta(days=7),
+                status__in=(Cheque.Status.PENDING, Cheque.Status.DUE),
+            )
         # رسوم الارتداد لكل صف في استعلام واحد بدل استعلام لكل شيك.
         return with_bounce_fees(qs)
 

@@ -754,7 +754,7 @@ def dashboard_alert_cards(company, branch=None, today=None, allowed=None):
                 "أصناف تحت حد الطلب",
                 low_stock,
                 "warning",
-                "/retail/stock?low=1",
+                "/retail/stock?low_stock=1",
                 ("retail", "view"),
                 "الكمية الحالية أقل من حد إعادة الطلب.",
             )

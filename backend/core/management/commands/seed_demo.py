@@ -273,6 +273,17 @@ class Command(BaseCommand):
             except Exception as exc:  # noqa: BLE001 - نشاط غير معروف لا يوقف الزرع
                 self._say("تخطّي النشاط " + activity + ": " + str(exc))
         self._warn_blocked_activities(blocked)
+        # الترخيص مش عيب بيانات: شركة بلا موديول retail تُنشئ فواتير لا يمكن
+        # اعتمادها (user_has_permission تُرجع False لموديول غير مفعّل قبل أن
+        # تقرأ الصلاحية)، فينتهي الزرع برسالة صلاحيات مضللة وقاعدة نصف مزروعة.
+        # نرفض الآن: الزرع كله في معاملة واحدة فيتراجع، والرسالة تقول السبب
+        # الحقيقي والخطوة المطلوبة.
+        if blocked:
+            raise CommandError(
+                "الزرع لم يبدأ: أنشطة لازمة للعرض لم تُفعّل — "
+                + " | ".join(blocked)
+                + "\nركّب ترخيصًا يشملها (أو شغّل بـLICENSE_ENFORCEMENT=off على قاعدة اختبار) ثم أعد الزرع."
+            )
         seed_company_hr_defaults(company)
         create_fiscal_year(company, today.year)
         self._say("الشركة: " + company.name + " — السنة المالية " + str(today.year))

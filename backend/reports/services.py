@@ -2320,6 +2320,62 @@ def control_account_gaps(company, as_of_date, branch=None) -> dict:
     }
 
 
+def _medical_cheques_as_of(company, invoices, as_of_date, branch=None):
+    """سداد شيكات المرضى/التأمين المرتبطة بفواتير الزيارة — {(نوع، فاتورة): مبلغ}.
+
+    الشيك الوارد الطبي يُسجَّل على فاتورة الزيارة: المؤجل منه يرحّل قيد
+    استلام (مدين أوراق قبض / دائن 1100 أو 1120) فيُخفض الذمة فورًا،
+    والفوري يخفضها عند التحصيل (مدين البنك / دائن الذمة). التقرير كان
+    يقرأ التحصيلات النقدية وحدها، فتبقى الذمة في الأعمار بعد سدادها
+    بالشيك — وهو جذر بند ١٤.
+    """
+    from accounting.services import entry_active_as_of
+    from cheques.models import Cheque
+
+    invoice_ids = [inv.pk for inv in invoices]
+    if not invoice_ids:
+        return {}
+    rows = list(
+        Cheque.objects.filter(
+            company=company,
+            kind=Cheque.Kind.RECEIVED,
+            medical_invoice_id__in=invoice_ids,
+            party_type__in=(Cheque.PartyType.PATIENT, Cheque.PartyType.INSURANCE),
+            **({"branch": branch} if branch is not None else {}),
+        )
+        .exclude(status=Cheque.Status.CANCELLED)
+        .select_related("post_dated_receipt_entry", "journal_entry")
+    )
+    if not rows:
+        return {}
+    entry_ids = [
+        entry_id for row in rows for entry_id in (row.post_dated_receipt_entry_id, row.journal_entry_id) if entry_id
+    ]
+    flips = journal_reversal_flips(entry_ids)
+    out = {}
+    for cheque in rows:
+        settled_on = None
+        entry = None
+        if cheque.post_dated_receipt_entry_id:
+            entry = cheque.post_dated_receipt_entry
+            settled_on = cheque.issue_date
+        elif cheque.journal_entry_id and cheque.cleared_date:
+            entry = cheque.journal_entry
+            settled_on = cheque.cleared_date
+        if settled_on is None or settled_on > as_of_date:
+            continue
+        if not entry_active_as_of(
+            entry.pk if entry is not None else None,
+            flips,
+            as_of_date,
+            entry_status=entry.status if entry is not None else None,
+        ):
+            continue
+        key = ("INSURANCE" if cheque.party_type == Cheque.PartyType.INSURANCE else "PATIENT", cheque.medical_invoice_id)
+        out[key] = out.get(key, Decimal("0")) + (cheque.amount or Decimal("0"))
+    return out
+
+
 def medical_receivables_aging(company, as_of_date, branch=None) -> dict:
     """أعمار ذمم المرضى وشركات التأمين — فاتورة الزيارة المرحّلة.
 
@@ -2381,6 +2437,11 @@ def medical_receivables_aging(company, as_of_date, branch=None) -> dict:
             "insurers": [],
         }
 
+    # بند ١٤: شيكات المرضى والتأمين المرتبطة بالفاتورة سدادٌ لا يظهر في
+    # VisitPayment (قيدها 1120/1100 لا حركة خزينة)، فكانت الأعمار تتجاهلها
+    # وتنفصل عن الدفتر بمئات الآلاف. تُحمَّل مرة واحدة وتُخصم من مستحق
+    # الفاتورة بنفس منطق `medical._cheque_settled` لكن «حتى تاريخ».
+    cheque_settled = _medical_cheques_as_of(company, invoices, as_of_date, branch)
     paid = {"PATIENT": {}, "INSURANCE": {}}
     # بند ١٨٠: تحصيل فبراير لا يُخصم من أعمار يناير — بلا فلتر التاريخ كان
     # تقرير أي تاريخ سابق للتحصيل يقرأه مسدَّدًا (حصة يناير 10,000 حُصّلت
@@ -2429,8 +2490,16 @@ def medical_receivables_aging(company, as_of_date, branch=None) -> dict:
     for invoice in invoices:
         age = (as_of_date - invoice.invoice_date).days
         bucket = _bucket(age)
-        patient_due = (invoice.patient_share or Decimal("0")) - paid["PATIENT"].get(invoice.pk, Decimal("0"))
-        insurance_due = (invoice.insurance_share or Decimal("0")) - paid["INSURANCE"].get(invoice.pk, Decimal("0"))
+        patient_due = (
+            (invoice.patient_share or Decimal("0"))
+            - paid["PATIENT"].get(invoice.pk, Decimal("0"))
+            - cheque_settled.get(("PATIENT", invoice.pk), Decimal("0"))
+        )
+        insurance_due = (
+            (invoice.insurance_share or Decimal("0"))
+            - paid["INSURANCE"].get(invoice.pk, Decimal("0"))
+            - cheque_settled.get(("INSURANCE", invoice.pk), Decimal("0"))
+        )
         # فائض سداد (12,000 على حصة 10,000) رصيد لصالح المريض/التأمين:
         # كان يختفي بشرط due>0 فيزيد صافي التقرير عن الدفتر بالفائض.
         if patient_due < 0:

@@ -1574,6 +1574,11 @@ def reverse_shipment_receipt(
                         f"لا يُعكس استلام الشحنة وهي ناقصة (المتاح {batch.quantity}، المطلوب {line.quantity})."
                     )
             # الصرف يرفض من نفسه إن لم يكفِ الرصيد — لا نسمح بعكس يترك مخزونًا سالبًا.
+            # صرف طبقات الشحنة **بعينها**: الصرف العام (FIFO) كان يستهلك
+            # أقدم طبقات الصنف — طبقات شحنة أخرى أرخص أو أغلى — فقيد العكس
+            # يعيد قيمة الاستلام بينما المخزون يفقد قيمة أخرى: شحنات عكس
+            # صغيرة بـ2,310 خرجت بـ3,562.70 فصار رصيد المخزون أقل من 1200
+            # بـ1,252.70 (بند ٦). strict: لا سقوط على سعر الشراء.
             consume_stock(
                 company=company,
                 branch=shipment.branch,
@@ -1585,6 +1590,8 @@ def reverse_shipment_receipt(
                 created_by=actor,
                 warehouse=shipment.warehouse,
                 batch=batch,
+                layer_source=("foreigntrade_shipment", shipment.pk),
+                strict_layers=True,
                 movement_date=movement_date,
             )
             if batch is not None:

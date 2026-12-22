@@ -1318,8 +1318,15 @@ def consume_stock(
     batch=None,
     serials=None,
     movement_date=None,
+    layer_source=None,
+    strict_layers=False,
 ) -> Decimal:
-    """صرف كمية — يعيد إجمالي التكلفة (COGS) حسب طريقة المنتج."""
+    """صرف كمية — يعيد إجمالي التكلفة (COGS) حسب طريقة المنتج.
+
+    layer_source=(source_type, source_id): صرف من طبقات مستند بعينه لا من
+    أقدم طبقة في المخزن — مسار عكس الاستلام/المرتجع. strict_layers: بلا
+    سقوط على سعر الشراء إن لم تكفِ طبقات المستند.
+    """
     total, _ = _consume_detail(
         company=company,
         branch=branch,
@@ -1334,6 +1341,8 @@ def consume_stock(
         allow_inactive_warehouse=allow_inactive_warehouse,
         batch=batch,
         serials=serials,
+        layer_source=layer_source,
+        strict_layers=strict_layers,
         movement_date=movement_date,
     )
     return total

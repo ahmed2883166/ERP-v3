@@ -279,12 +279,17 @@ def _medical_invoice_for_cheque(company, invoice_id):
     return invoice
 
 
-def _validate_plan_rows(*, company, kind, customer, supplier, branch, plan, amount):
+def _validate_plan_rows(*, company, kind, customer, supplier, branch, plan, amount, check_remaining=False):
     """خطة التوزيع: فواتير الطرف نفسه، مرحّلة، وفي حدود مبلغ الشيك.
 
     الفحص هنا للشكل والانتماء فقط — المتبقي الفعلي يُفحص عند التحصيل/
     الصرف لأن الفواتير قد تتغير بين الإصدار والتحصيل، فيُرفض هناك
     برسالة من خدمة الإيصال/الدفعة نفسها.
+
+    check_remaining=True (عند إنشاء الشيك — بند ١٦): يُرفض تخصيص فاتورة
+    مسددة بالكامل أو تخصيص يتجاوز متبقيها. بلا هذا كان شيك وارد يُخصص
+    على فاتورة مسددة يُقبل ويرحّل قيد استلام بلا دين يقابله (1100 دائن
+    شبحي)، وهو باب تحصيل مزدوج.
     """
     if not plan:
         return
@@ -303,6 +308,26 @@ def _validate_plan_rows(*, company, kind, customer, supplier, branch, plan, amou
             raise ValueError(f"الفاتورة {invoice.number} لا تخص المورّد {supplier.name}.")
         if branch is not None and invoice.branch_id != branch.pk:
             raise ValueError(f"فاتورة التوزيع {invoice.number} من فرع آخر — التوزيع لا يعبر الفروع.")
+        if check_remaining:
+            remaining = _plan_invoice_remaining(company, kind, invoice)
+            if remaining <= 0:
+                raise ValueError(
+                    f"الفاتورة {invoice.number} مسددة بالكامل — لا يُخصص عليها شيك؛ "
+                    "الشيك الوارد على رصيد الطرف يُسجَّل بتخصيص «رصيد العميل»."
+                )
+            if row["amount"] > remaining:
+                raise ValueError(f"تخصيص {row['amount']} على الفاتورة {invoice.number} يتجاوز متبقيها ({remaining}).")
+
+
+def _plan_invoice_remaining(company, kind, invoice):
+    """المتبقي القابل للتخصيص على فاتورة التوزيع (بند ١٦)."""
+    if kind == Cheque.Kind.RECEIVED:
+        from retail.services import invoice_remaining_for_allocation
+
+        return invoice_remaining_for_allocation(company, invoice)
+    from purchasing.services import purchase_invoice_remaining_for_allocation
+
+    return purchase_invoice_remaining_for_allocation(company, invoice)
 
 
 def _plan_primary(plan, kind, company):
@@ -467,6 +492,7 @@ def create_cheque(
             branch=branch,
             plan=plan,
             amount=amount,
+            check_remaining=True,
         )
         # الفاتورة الأساسية = أول سطر في الخطة، لتغذية related_invoice_id
         # القديم الذي يعتمد عليه التحصيل الافتراضي. أما related_invoice_number
@@ -695,6 +721,14 @@ def deposit_cheque(cheque, *, user=None, deposit_date=None, active_branch=None):
         raise ValueError("تاريخ الإيداع لا يمكن أن يكون في المستقبل.")
     if deposit_date < cheque.issue_date:
         raise ValueError(f"تاريخ الإيداع ({deposit_date}) يسبق تاريخ إصدار الشيك ({cheque.issue_date}).")
+    # بند ١٧: إعادة تقديم شيك مرتد كانت تكتفي بتغيير الحالة، فقيد الاستلام
+    # (مدين أوراق قبض / دائن 1100) الذي عكسه الارتداد لا يعود — تبقى الورقة
+    # في البنك وأوراق القبض صفرًا حتى التحصيل. يُرحَّل القيد من جديد بتاريخ
+    # الإيداع كما في الاستلام الأول.
+    if cheque.status == Cheque.Status.BOUNCED and cheque.post_dated_receipt_entry_id:
+        from . import post_dated
+
+        post_dated.ensure_receipt_entry(cheque, user=user, branch=cheque.branch, entry_date=deposit_date)
     cheque.status = Cheque.Status.UNDER_COLLECTION
     if cheque.first_deposit_date is None:
         cheque.first_deposit_date = deposit_date
@@ -2032,6 +2066,34 @@ def charge_bounce_fee(
 
 
 @transaction.atomic
+def _replacement_plan(cheque, new_amount):
+    """خطة توزيع الشيك البديل — مقصوصة على مبلغه (بند ١٥).
+
+    نسخ خطة الأصل حرفيًا كان يرفض البديل الأقل: «مجموع التوزيع (40,000)
+    أكبر من مبلغ الشيك (35,000)»، فتُترك الحالة بلا مسار (البديل اليدوي
+    بنفس التخصيص كان ينجح). هنا يُوزَّع بالمبلغ الجديد بالأقدم أولًا،
+    والفرق يبقى على رصيد الطرف يُسوَّى بسند قبض/صرف — وهو ما كان يفعله
+    المستخدم يدويًا.
+    """
+    rows = list(cheque.allocations.all().order_by("id"))
+    if not rows:
+        return None
+    plan = []
+    left = new_amount
+    for row in rows:
+        if left <= 0:
+            break
+        take = min(row.amount, left)
+        if take <= 0:
+            continue
+        entry = {"invoice": row.invoice_id, "amount": take}
+        if row.amount_fc and take == row.amount:
+            entry["amount_fc"] = row.amount_fc
+        plan.append(entry)
+        left -= take
+    return plan or None
+
+
 def replace_cheque(
     cheque,
     *,
@@ -2084,11 +2146,7 @@ def replace_cheque(
         # بند ٢٨: البديل ورقة أخرى للالتزام نفسه، فقيمة التخصيص الأجنبية
         # (amount_fc) تُنسخ معه — بلاها يضيع مبلغ العملة الأجنبية ويُعاد
         # حساب السداد بالعملة المحلية وحدها.
-        allocations=[
-            {"invoice": row.invoice_id, "amount": row.amount, "amount_fc": row.amount_fc}
-            for row in cheque.allocations.all().order_by("id")
-        ]
-        or None,
+        allocations=_replacement_plan(cheque, Decimal(str(amount))),
         # بند ٢٢٧: البديل يرث تصنيف الأصل — شيك وارد بلا خطة يبقى «رصيد
         # عميل» صريحًا، وإلا رُفض الاستبدال برسالة «لازم يتخصص».
         allocate_to_balance=(

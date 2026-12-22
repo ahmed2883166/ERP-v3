@@ -1903,7 +1903,10 @@ def csp_report(request):
     try:
         from core.login_security import hit_rate_limit
 
-        client_ip = (request.META.get("REMOTE_ADDR") or "").strip() or "unknown"
+        # خلف Caddy يكون REMOTE_ADDR حاوية واحدة لكل المستخدمين، فحدّ واحد
+        # يستنفده أي مستخدم ويمنع تقارير الباقين. _client_ip يقرأ
+        # X-Forwarded-For من بروكسي موثوق فقط.
+        client_ip = (_client_ip(request) or "").strip() or "unknown"
         over_limit = hit_rate_limit(f"csp:{client_ip}", CSP_REPORT_RATE_LIMIT, CSP_REPORT_RATE_WINDOW_SECONDS)
     except Exception:  # pragma: no cover - مخزن العدّاد ساقط: نسجّل بلا حد
         logging.getLogger("erp.csp").exception("تعذّر فحص حد تقارير CSP")

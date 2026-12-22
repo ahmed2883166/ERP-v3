@@ -83,7 +83,7 @@ from modules.registry import MODULE_APPS  # noqa: E402
 # تسريب إلى الإنتاج: حتى لو ضُبط المتغيّر هناك، القاعدة ليست test_ فيبقى
 # فحص الترخيص مقفولًا. لا يُقرأ من قاعدة البيانات ولا من أي header.
 _db_name_hint = (os.environ.get("DATABASE_URL") or "").rsplit("/", 1)[-1].split("?")[0]
-_TESTING = "test" in sys.argv or (os.environ.get("DJANGO_TESTING") == "1" and _db_name_hint.startswith("test_"))
+_TESTING = sys.argv[1:2] == ["test"] or (os.environ.get("DJANGO_TESTING") == "1" and _db_name_hint.startswith("test_"))
 # مكشوف باسم عام لأن مواضع أخرى (بوابة الترخيص) تحتاجه: الاختبارات تعمل
 # بـDEBUG=false، فبلا هذا العلم كان الوسيط سيحجب كل طلب في الاختبارات.
 TESTING = _TESTING

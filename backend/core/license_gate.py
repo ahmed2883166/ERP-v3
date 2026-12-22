@@ -13,8 +13,10 @@
     السبب وتقول كيف يُجدَّد الترخيص.
   * **النسخ الاحتياطي والاسترجاع والتصدير مسموحة دائمًا** (`ALWAYS_ALLOWED`)،
     فبيانات العميل تخرج معه في أي حال — حتى لو لم يجدّد.
-  * تركيب ترخيص جديد مسموح دائمًا (`/api/setup/`)، فالتجديد لا يحتاج تدخّلًا
-    خارج البرنامج.
+  * تركيب ترخيص جديد: باستبدال ملف الترخيص وإعادة التشغيل. مسار
+    `/api/setup/` مسموح في وضع القراءة فقط لكنه لا يخدم التجديد بعد وجود
+    شركة (`SetupView` يرد 403 حين توجد شركة) — يُستخدم في الإعداد الأول
+    وبعد التصفير فقط.
 
 ما لا تتأثر به البوابة (مقصود):
   * أوامر الإدارة: `migrate` و`collectstatic` و`license_check` وغيرها تعمل
@@ -213,7 +215,7 @@ def client_package() -> bool:
 def skip_reason() -> str:
     """سبب تخطي البوابة، أو نص فارغ إن كان الفحص واجبًا في هذا التشغيل."""
     # الاختبارات أولًا: تحتاج تجاوزًا حتى داخل حزمة عميل (لا ترخيص في CI).
-    if bool(getattr(settings, "TESTING", False)) or "test" in sys.argv:
+    if bool(getattr(settings, "TESTING", False)) or sys.argv[1:2] == ["test"]:
         return "testing"
     if client_package():
         return ""
@@ -310,6 +312,10 @@ def _evaluate(path: Path) -> dict:
     status = licensing.evaluate_file(
         path,
         public_key_pem=license_key.PUBLIC_KEY_PEM,
+        # نفس اليوم الذي يقارنه حارس الساعة: توقيت النظام في Docker UTC
+        # وساعة البرنامج Africa/Cairo، فكان الترخيص ينتهي/يبدأ يومًا مختلفًا
+        # عن اليوم الذي يراقبه الحارس.
+        today=clock_today(),
         machine_id=machine_id(),
     )
     clock = _clock_guard(path, clock_today())

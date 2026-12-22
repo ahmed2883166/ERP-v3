@@ -1646,6 +1646,7 @@ def post_journal(
         else:
             debit_fc = _to_cents(debit / rate) if debit else Decimal("0")
             credit_fc = _to_cents(credit / rate) if credit else Decimal("0")
+            derived_fc = True
         # كل مبلغ يُقرَّب للقرش قبل جمع التوازن: جمع قيم بأكثر من منزلتين
         # ثم تقريبها عند الحفظ كان يُرحّل قيدًا غير متوازن بقرش
         # (مدين 200.02 مقابل دائن 200.01) بعد أن مرّ فحص التوازن.
@@ -1719,6 +1720,27 @@ def post_journal(
         prepared.append(
             [account, debit, credit, raw.get("description") or "", cost_center, debit_fc, credit_fc, line_branch]
         )
+    if not is_base and derived_fc and total_debit_fc != total_credit_fc:
+        # الأجنبي مشتق من الأساسي سطرًا سطرًا: كل سطر يُقرَّب لأقرب قرش،
+        # فمجموع الأجنبي قد ينحرف قرشًا لكل سطر عن الطرف المقابل (سبعة
+        # سطور 10.01 بسعر 3: 23.38 مدينًا مقابل 23.36 دائنًا). كان ذلك
+        # يرفض قيدًا متوازنًا بالأساسي برسالة «غير متوازن بالعملة الأجنبية».
+        # الفرق يُضاف إلى أكبر سطر على الجانب **الناقص** ما دام في حدود
+        # قرش لكل سطر — نظير امتصاص الأساسي المشتق أدناه.
+        diff_fc = total_debit_fc - total_credit_fc
+        if abs(diff_fc) <= Decimal("0.01") * max(1, len(prepared)):
+            if diff_fc > 0:
+                candidates = [p for p in prepared if p[6] > 0]
+                if candidates:
+                    target = max(candidates, key=lambda p: p[6])
+                    target[6] = _to_cents(target[6] + diff_fc)
+                    total_credit_fc = total_debit_fc
+            else:
+                candidates = [p for p in prepared if p[5] > 0]
+                if candidates:
+                    target = max(candidates, key=lambda p: p[5])
+                    target[5] = _to_cents(target[5] - diff_fc)
+                    total_debit_fc = total_credit_fc
     if not is_base and abs(total_debit_fc - total_credit_fc) > Decimal("0.02"):
         raise ValueError(f"القيد غير متوازن بالعملة الأجنبية: مدين {total_debit_fc} ≠ دائن {total_credit_fc}.")
     # التوازن محمي هنا وحده: لا قيد قاعدة بيانات على مجموع السطور

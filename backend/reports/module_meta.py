@@ -125,6 +125,13 @@ MODULE_META = {
             "icon": "user",
         },
         {
+            "key": "patient-statement",
+            "label_ar": "كشف حساب مريض",
+            "path": "/reports/patient-statement",
+            "activity": "medical",
+            "icon": "user",
+        },
+        {
             "key": "analytical-expenses",
             "label_ar": "المصروفات التحليلية",
             "path": "/reports/analytical-expenses",
@@ -144,6 +151,13 @@ MODULE_META = {
             "path": "/reports/subcontractor-payables",
             "activity": "contracting",
             "icon": "layers",
+        },
+        {
+            "key": "project-profitability",
+            "label_ar": "ربحية المشاريع",
+            "path": "/reports/project-profitability",
+            "activity": "contracting",
+            "icon": "chart",
         },
         {
             "key": "purchase-price-variance",

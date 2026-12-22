@@ -20,9 +20,11 @@ from .views import (
     InventoryBookValueReconciliationView,
     PartnerStatementView,
     PeriodComparisonView,
+    PatientStatementView,
     PayrollTaxView,
     PurchaseByProductView,
     PurchaseBySupplierView,
+    ProjectProfitabilityView,
     PurchaseOnTimeDeliveryView,
     PurchasePriceVarianceView,
     RatiosView,
@@ -99,6 +101,12 @@ urlpatterns = [
     # دفتر الأستاذ العام + المساعد + المصروف التحليلي — من النواة.
     path("general-ledger/", GeneralLedgerView.as_view(), name="general-ledger"),
     path("partner-statement/", PartnerStatementView.as_view(), name="partner-statement"),
+    path("patient-statement/", PatientStatementView.as_view(), name="patient-statement"),
+    path(
+        "project-profitability/",
+        ProjectProfitabilityView.as_view(),
+        name="project-profitability",
+    ),
     path("analytical-expenses/", AnalyticalExpensesView.as_view(), name="analytical-expenses"),
     # تحليلات المشتريات (الحزمة ب).
     path("purchase-by-supplier/", PurchaseBySupplierView.as_view(), name="purchase-by-supplier"),

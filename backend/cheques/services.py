@@ -345,19 +345,17 @@ def _validate_plan_rows(*, company, kind, customer, supplier, branch, plan, amou
         if branch is not None and invoice.branch_id != branch.pk:
             raise ValueError(f"فاتورة التوزيع {invoice.number} من فرع آخر — التوزيع لا يعبر الفروع.")
         if check_remaining:
-            remaining = _plan_invoice_remaining(company, kind, invoice)
-            if remaining <= 0:
+            # بند ١٦: الفاتورة المسددة بالكامل لا تُخصص. أما تخصيص أكثر من
+            # المتبقي على فاتورة مفتوحة فمقصود: الزيادة تصير رصيدًا لصالح
+            # الطرف (`_apply_post_dated_settlements` توزّعه FIFO ثم مقدمًا)،
+            # وهي حالة معتمدة بتستات «زيادة الشيك عن المديونية». ولذلك لا
+            # تُقارن قيمة السطر بالمتبقي — المقارنة كانت ترفض الزيادة
+            # المشروعة، وتكسر الشيك الأجنبي الأكبر محليًا من فاتورته.
+            if _plan_invoice_remaining(company, kind, invoice) <= 0:
                 raise ValueError(
                     f"الفاتورة {invoice.number} مسددة بالكامل — لا يُخصص عليها شيك؛ "
                     "الشيك الوارد على رصيد الطرف يُسجَّل بتخصيص «رصيد العميل»."
                 )
-            # فاتورة أجنبية: المبلغ المحلي يزيد/يقل بفرق العملة عن متبقيها
-            # المحلي (شيك 31,000 على فاتورة 30,000 ربح محقق مشروع)، فمقارنة
-            # المبلغ المحلي بالمتبقي ترفض الحالة السليمة. الحارس هنا
-            # «ليست مسددة» فقط، وفرق العملة يُحسب في قيد الاستلام (بند ٤).
-            local_invoice = invoice.currency_id in (None, company.currency_id)
-            if local_invoice and row["amount"] > remaining:
-                raise ValueError(f"تخصيص {row['amount']} على الفاتورة {invoice.number} يتجاوز متبقيها ({remaining}).")
 
 
 def _plan_invoice_remaining(company, kind, invoice):

@@ -31,7 +31,6 @@ from accounting.services import (
     get_or_create_account,
     journal_reversal_flips,
     linked_account,
-    post_journal,
 )
 from audit.services import log_action
 from treasury.models import TreasuryAccount
@@ -1302,19 +1301,31 @@ def create_bank_fee_from_line(*, recon, line, expense_account=None, amount=None,
     description = f"رسوم بنكية — {line.description or 'كشف البنك'}"
     if entry_date != line.line_date:
         description = f"{description} (تاريخ البند {line.line_date})"
-    entry = post_journal(
+    # بند ٦: القيد كان يُرحَّل مباشرة على حساب البنك بلا حركة خزينة، فينقص
+    # الرصيد الدفتري 1010 ولا يتحرك الرصيد التشغيلي، فينفصل التشغيلي عن
+    # الدليل نهائيًا (456,950 مقابل 457,175) وتكسر مطابقة الخزينة بكل رسوم.
+    # الترحيل الآن عبر خدمة الخزينة: حركة صرف + قيدها + خصم الرصيد التشغيلي
+    # في عملية واحدة، والقيد نفسه يُطابَق بالبند كما كان.
+    # confirm_negative_treasury: بند الكشف نفسه هو إثبات أن البنك خصم الرسوم
+    # فعلًا؛ رفضها لرصيد تشغيلي سالب يترك البند بلا مطابقة — وهو العطل نفسه.
+    from treasury.models import TreasuryTransaction
+    from treasury.services import post_treasury_transaction
+
+    txn = post_treasury_transaction(
         company=recon.company,
-        entry_date=entry_date,
+        treasury_account=account,
+        kind=TreasuryTransaction.Kind.PAYMENT,
+        amount=fee,
+        transaction_date=entry_date,
         description=description,
-        lines=[
-            {"account": expense_account, "debit": fee, "credit": ZERO},
-            {"account": bank_account, "debit": ZERO, "credit": fee},
-        ],
-        source_type="bank_fee",
-        source_id=str(line.pk),
+        counterpart_account=expense_account,
         created_by=user,
         branch=account.branch,
+        journal_source_type="bank_fee",
+        journal_source_id=str(line.pk),
+        confirm_negative_treasury=True,
     )
+    entry = txn.journal_entry
     _match_line_to_entry(recon=recon, line=line, entry=entry, entry_date=entry_date, user=user, amount=fee)
     # رسوم من بند الكشف = مصروف جديد + مطابقة بند: قرار مالي يُسجَّل بمن اتخذه
     # وبأي بند وبأي مبلغ. كان الدالة بلا حدث تدقيق (حارس التغطية يلقطها).
@@ -1333,6 +1344,11 @@ def create_bank_fee_from_line(*, recon, line, expense_account=None, amount=None,
             "journal_entry": entry.pk,
             "line_date": str(line.line_date),
             "entry_date": str(entry_date),
+            # تأكيد الرصيد السالب مأخوذ تلقائيًا من بند الكشف نفسه، لا من
+            # المستخدم — يُسجّل صريحًا ليراه من يراجع الحركة.
+            "negative_treasury_auto_confirmed": True,
+            "negative_treasury_confirmation_source": "statement_line",
+            "treasury_transaction": txn.pk,
         },
     )
     return entry
@@ -1377,19 +1393,26 @@ def create_bank_income_from_line(*, recon, line, income_account=None, amount=Non
     description = f"إيراد بنكي — {line.description or 'كشف البنك'}"
     if entry_date != line.line_date:
         description = f"{description} (تاريخ البند {line.line_date})"
-    entry = post_journal(
+    # بند ٦: نفس عطل مسار الرسوم — قيد على حساب البنك بلا حركة خزينة يترك
+    # الرصيد التشغيلي متأخرًا عن الدليل. حركة قبض مرتبطة بالقيد تُبقي
+    # الاثنين متساويين.
+    from treasury.models import TreasuryTransaction
+    from treasury.services import post_treasury_transaction
+
+    txn = post_treasury_transaction(
         company=recon.company,
-        entry_date=entry_date,
+        treasury_account=account,
+        kind=TreasuryTransaction.Kind.RECEIPT,
+        amount=value,
+        transaction_date=entry_date,
         description=description,
-        lines=[
-            {"account": bank_account, "debit": value, "credit": ZERO},
-            {"account": income_account, "debit": ZERO, "credit": value},
-        ],
-        source_type="bank_income",
-        source_id=str(line.pk),
+        counterpart_account=income_account,
         created_by=user,
         branch=account.branch,
+        journal_source_type="bank_income",
+        journal_source_id=str(line.pk),
     )
+    entry = txn.journal_entry
     _match_line_to_entry(recon=recon, line=line, entry=entry, entry_date=entry_date, user=user, amount=value)
     log_action(
         user=user,

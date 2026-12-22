@@ -160,4 +160,36 @@ test.describe("الشاشات: فتح بلا تمرير أفقي وبلا أرق
       expect(failures, failures.join("\n")).toEqual([]);
     });
   }
+
+  test("جداول الفواتير والشيكات تقرأ كبطاقات كاملة بلا تمرير عند 560px", async ({ page }) => {
+    await page.setViewportSize({ width: 560, height: 900 });
+
+    for (const route of ["/retail/invoices", "/purchasing/invoices", "/cheques"]) {
+      await page.goto(route, { waitUntil: "domcontentloaded" });
+      const table = page.locator(".table--mobile-cards").first();
+      await expect(table).toBeVisible();
+      const row = table.locator("tbody tr").first();
+      await expect(row).toBeVisible();
+      await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(560);
+      const labelsPresent = await row.locator("td").evaluateAll((cells) =>
+        cells.every((cell) => cell.hasAttribute("data-mobile-label") || (cell as HTMLTableCellElement).colSpan > 1),
+      );
+      expect(labelsPresent).toBe(true);
+      await expect(table.locator("tbody td.row-actions .row-actions-more")).toBeVisible();
+      await table.locator("tbody td.row-actions .row-actions-more").click();
+      const actionMenu = page.locator(".row-actions-pop--compact[role=menu]").last();
+      await expect(actionMenu).toBeVisible();
+      await expect(actionMenu.getByRole("button", { name: route === "/cheques" ? "مرفقات" : "تفاصيل" })).toBeVisible();
+    }
+
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto("/cheques", { waitUntil: "domcontentloaded" });
+    const desktopActions = page.locator(".table--mobile-cards tbody td.row-actions").first();
+    await expect(desktopActions).toBeVisible();
+    await expect(desktopActions.locator("button:visible")).toHaveCount(1);
+    await desktopActions.locator(".row-actions-more").click();
+    const desktopMenu = page.locator(".row-actions-pop--only[role=menu]").last();
+    await expect(desktopMenu).toBeVisible();
+    await expect(desktopMenu.getByRole("button", { name: "مرفقات" })).toBeVisible();
+  });
 });

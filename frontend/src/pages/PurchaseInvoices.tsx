@@ -757,7 +757,7 @@ export default function PurchaseInvoicesPage() {
             <EmptyState title="لا توجد فواتير شراء بعد." />
           ) : (
             <div className="table-wrap">
-              <table className="table">
+              <table className="table table--mobile-cards">
                 <thead>
                   <tr>
                     <th>الرقم</th>
@@ -815,6 +815,7 @@ export default function PurchaseInvoicesPage() {
                       {showActions && (
                         <td className="row-actions">
                           <RowActions
+                            compact
                             primary={
                               <>
                                 {canPost && inv.status === "DRAFT" && (

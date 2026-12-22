@@ -531,9 +531,8 @@ def seed_default_chart(company: Company):
     # «ربط الحسابات المحاسبية»، وشيك التأمين كان يُقيَّد على «ذمم شركات
     # التأمين» (1120) نفسه. الربط الافتراضي 1125 (أوراق قبض) لا يمسّ
     # ربطًا اختاره المستخدم: يُكتب فقط إن كان الحقل فارغًا.
-    from .models import AccountingSettings
-
-    settings_row, _ = AccountingSettings.objects.get_or_create(company=company)
+    # نفس مسار accounting_settings() بدل تكرار get_or_create محليًا.
+    settings_row = accounting_settings(company)
     if settings_row.notes_receivable_account_id is None:
         notes_account = ChartOfAccount.objects.filter(company=company, code=NOTES_RECEIVABLE_CODE).first()
         if notes_account is not None:

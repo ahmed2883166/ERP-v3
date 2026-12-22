@@ -141,7 +141,7 @@ class ModulePermission(BasePermission):
         allowed = allowed_activities_now()
         if allowed is None:
             return True
-        module_code = self._license_module_code(view)
+        module_code = self._license_module_code(request, view)
         if not module_code:
             return True
         from modules.models import Module
@@ -156,22 +156,16 @@ class ModulePermission(BasePermission):
         return False
 
     @classmethod
-    def _license_module_code(cls, view):
-        """كود الوحدة الذي يحكم هذا الطلب، أو None إن لم يتحدد."""
-        required = getattr(view, "required_permission", None)
-        if required is not None:
-            return required[0] if isinstance(required, (tuple, list)) else None
-        perm_map = getattr(view, "permission_map", None)
-        if not perm_map:
-            return None
-        action_key = getattr(view, "action", None)
-        if action_key is not None:
-            required = perm_map.get(action_key)
-        else:
-            required = perm_map.get("get")
-            if required is None:
-                required = perm_map.get("view") or perm_map.get("edit")
-        if required is None:
+    def _license_module_code(cls, request, view):
+        """كود الوحدة الذي يحكم هذا الطلب، أو None إن لم يتحدد.
+
+        المصدر واحد مع فحص الصلاحية: `_required_pair`. كان هنا بحث عن
+        مفاتيح get/view/edit فقط، فـAPIView كاتبة بلا `action` وخريطتها
+        {"post": ...} (مثل تسجيل CSID) تُرجع None، فتمرّ الكتابة بلا فحص
+        ترخيص النشاط — أي أن الترخيص لا يقفل نشاطًا غير مرخّص في تلك المسارات.
+        """
+        required = cls._required_pair(request, view)
+        if required is None or required is _NOT_IMPLEMENTED:
             return None
         return required[0] if isinstance(required, (tuple, list)) else None
 
@@ -218,9 +212,20 @@ class ModulePermission(BasePermission):
     def _company(request):
         user = request.user
         if user.is_superuser:
-            company_id = request.query_params.get("company") or request.data.get("company")
-            if company_id:
-                from core.models import Company
+            # جسم الطلب ليس دائمًا dict: JSON قائمة يجعل .get ترمي
+            # AttributeError (500)، ومعرّف غير رقمي يجعل فلترة pk ترمي
+            # ValueError. الحالتان تعودان لشركة المستخدم بدل خطأ خادم.
+            from collections.abc import Mapping
 
-                return Company.objects.filter(pk=company_id).first()
+            data = request.data if isinstance(request.data, Mapping) else {}
+            company_id = request.query_params.get("company") or data.get("company")
+            if company_id not in (None, ""):
+                try:
+                    company_id = int(company_id)
+                except (TypeError, ValueError):
+                    company_id = None
+                if company_id is not None:
+                    from core.models import Company
+
+                    return Company.objects.filter(pk=company_id).first()
         return getattr(user, "company", None)

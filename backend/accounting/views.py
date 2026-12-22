@@ -219,6 +219,8 @@ _ACCOUNTING_SETTINGS_AUDIT_FIELDS = (
     "owner_payable_account_id",
     "accrued_expense_account_id",
     "trip_expense_account_id",
+    "lc_margin_account_id",
+    "export_cost_account_id",
 )
 
 

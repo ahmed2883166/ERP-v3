@@ -9,16 +9,24 @@ from decimal import ROUND_HALF_UP, Decimal
 from django.db import transaction
 from django.utils import timezone
 
-from accounting.services import get_account, journal_entry_is_effective, post_journal, reverse_journal
+from accounting.services import (
+    get_account,
+    journal_entry_is_effective,
+    linked_account,
+    post_journal,
+    reverse_journal,
+)
 from audit.services import log_action
 from core.numbering import assign_number
 from retail.accounts import resolve_product_accounts
-from retail.costing import consume_stock, receive_stock
+from retail.costing import consume_stock, fifo_cost_for_quantity, receive_stock
 from retail.models import Product, SalesInvoice, SalesReturn, StockMovement
 from retail.serializers import SalesInvoiceSerializer
 
 from .models import (
     UNIT4,
+    AccruedCostSettlement,
+    LetterOfCredit,
     CustomsDeclaration,
     Shipment,
     ShipmentCost,
@@ -29,6 +37,7 @@ from .models import (
     money,
 )
 from core.clock import today as clock_today
+from core.posting_dates import assert_not_future
 
 # الحسابات المستخدمة — أكواد الدليل الافتراضي، وتُقرأ من دليل الشركة.
 SUPPLIER_PAYABLE_CODE = "2000"  # الموردون — ذمم دائنة
@@ -298,7 +307,7 @@ def receive_shipment(
         if shipment.direction != Shipment.Direction.IMPORT:
             raise ValueError(
                 "شحنة تصدير: الاستلام والتكلفة الواقعة مسار استيراد (ذمة مورّد أجنبي). "
-                "لا تُستلم شحنة تصدير كاستيراد — مسار التصدير مستقل ولم يُضف بعد."
+                "لا تُستلم شحنة تصدير كاستيراد — استخدم استلام التصدير (تحميل من المخزن بلا شراء ولا ذمة مورّد)."
             )
         if shipment.received_at is not None:
             raise ValueError("هذه الشحنة استُلمت بالفعل — لا استلام ثانٍ لنفس الشحنة.")
@@ -1874,3 +1883,771 @@ __all__ = [
     "shipment_profitability",
     "ShipmentLine",
 ]
+
+
+# ============================================================ مسار التصدير (بند ٣٥)
+#
+# شحنة التصدير تبيع لعميل خارجي، فمسارها مستقل عن مسار الاستيراد:
+#   استلام التصدير: تحميل بضاعة **موجودة أصلًا** في مخزننا على الشحنة —
+#     لا شراء ولا ذمة مورّد، فالقيد الوحيد هنا فحص المتاح ورقم المستند.
+#   التسليم/الصرف: اللحظة الاقتصادية — البضاعة تخرج من المخزن بتكلفتها
+#     الفعلية (طبقات المخزون) إلى تكلفة المبيعات، وتكاليف التصدير
+#     (شحن/ميناء/تأمين) تُحمَّل مصروفًا على 2120 لتُسدَّد بمستند السداد.
+#   الفاتورة: إيراد بعملة الشحنة وسعر صرفها، وذمة على العميل في 1100
+#     تظهر في مستحق وأعمار العملاء، ويُخصَّص عليها شيك العميل.
+
+
+def _assert_export_direction(shipment: Shipment, action: str) -> None:
+    if shipment.direction != Shipment.Direction.EXPORT:
+        raise ValueError(f"{action} يخص شحنة تصدير — شحنة الاستيراد مسارها الاستلام والتكلفة الواقعة.")
+
+
+def _export_available_quantity(shipment: Shipment, warehouse, product) -> Decimal:
+    """المتاح فعلًا في مخزن الشحنة من هذا الصنف."""
+    from retail.models import Stock
+
+    row = (
+        Stock.objects.filter(
+            company_id=shipment.company_id,
+            branch_id=shipment.branch_id,
+            warehouse=warehouse,
+            product=product,
+        )
+        .values_list("quantity", flat=True)
+        .first()
+    )
+    return Decimal(row or 0)
+
+
+def receive_export_shipment(
+    shipment_id,
+    *,
+    company,
+    actor=None,
+    branch_scope=None,
+    warehouse=None,
+) -> Shipment:
+    """استلام شحنة تصدير: تحميل بضاعة موجودة في المخزون على الشحنة.
+
+    لا قيد محاسبي هنا: البضاعة داخل مخزننا قبل التحميل وبعده — لا شراء
+    جديد ولا التزام. القيد يقع عند التسليم (خروج البضاعة) والفاتورة
+    (الإيراد والذمة). الفحص هنا أن الكمية المتاحة تكفي، فلا يُسلَّم ما
+    لا نملكه ويكتشف المستخدم النقص بعد الشحن.
+    """
+    with transaction.atomic():
+        shipment = _locked_shipment(shipment_id, company)
+        _require_branch_scope(branch_scope, shipment, "الشحنة")
+        _assert_export_direction(shipment, "استلام التصدير")
+        if shipment.status == Shipment.Status.CANCELLED:
+            raise ValueError("الشحنة ملغاة — لا يمكن استلامها.")
+        if shipment.received_at is not None:
+            raise ValueError("هذه الشحنة استُلمت بالفعل — لا استلام ثانٍ لنفس الشحنة.")
+        if shipment.status not in {Shipment.Status.DRAFT, Shipment.Status.IN_TRANSIT, Shipment.Status.ARRIVED}:
+            raise ValueError("الشحنة مغلقة أو مسلَّمة بالفعل — لا استلام جديد.")
+        if shipment.branch_id is None:
+            raise ValueError("الشحنة تحتاج فرعًا قبل الاستلام.")
+        if shipment.customer_id is None:
+            raise ValueError("شحنة التصدير تحتاج عميل تصدير قبل الاستلام.")
+        target_warehouse = warehouse if warehouse is not None else shipment.warehouse
+        if target_warehouse is None:
+            raise ValueError("حدد مخزن التحميل قبل استلام شحنة التصدير.")
+        if target_warehouse.company_id != company.pk:
+            raise ValueError("مخزن التحميل لا ينتمي إلى هذه الشركة.")
+        if target_warehouse.branch_id != shipment.branch_id:
+            raise ValueError("مخزن التحميل يجب أن يكون في فرع الشحنة.")
+        if not shipment.lines.exists():
+            raise ValueError("الشحنة بلا بنود — أضف الأصناف والكميات قبل الاستلام.")
+
+        for line in shipment.lines.select_related("product").order_by("id"):
+            available = _export_available_quantity(shipment, target_warehouse, line.product)
+            if line.quantity > available:
+                raise ValueError(
+                    f"الكمية المطلوبة من «{line.product.name}» ({line.quantity}) أكبر من المتاح في المخزن "
+                    f"({available}) — لا يُحمَّل ما لا نملكه."
+                )
+
+        assign_number(shipment, COUNTER_FIELD, NUMBER_PREFIX)
+        shipment.warehouse = target_warehouse
+        shipment.status = Shipment.Status.IN_TRANSIT
+        shipment.received_at = timezone.now()
+        shipment.received_by = actor if getattr(actor, "pk", None) else None
+        shipment.save(
+            update_fields=[
+                "status",
+                "received_at",
+                "received_by",
+                "number",
+                "warehouse",
+                "updated_at",
+            ]
+        )
+        _log(
+            actor,
+            company,
+            "post",
+            "trade_shipment",
+            shipment,
+            f"استلام شحنة تصدير {shipment.display_number}",
+            {
+                "event": "trade_export_shipment_loaded",
+                "warehouse": shipment.warehouse_id,
+                "customer": shipment.customer_id,
+            },
+        )
+        return shipment
+
+
+def deliver_export_shipment(
+    shipment_id,
+    *,
+    company,
+    actor=None,
+    branch_scope=None,
+    delivery_date=None,
+    notes="",
+) -> Shipment:
+    """تسليم/صرف شحنة تصدير: خروج البضاعة للعميل واستحقاق تكاليف التصدير.
+
+    المخزون يخرج **بترحيل فاتورة التصدير** لا هنا: في هذا البرنامج ترحيل
+    فاتورة البيع هو حركة الصرف الوحيدة للبيع (تكلفة مبيعات / مخزون)، فخصم
+    المخزون هنا ثم في الفاتورة كان يخصمه مرتين ويُخرج تكلفة مبيعات مضاعفة.
+    التسليم يثبّت التكلفة الفعلية لكل بند من طبقات المخزون (بلا خصم) لتُبنى
+    عليها ربحية الشحنة، ويحمّل تكاليف التصدير مصروفًا على 2120 لتُسدَّد
+    بمستند السداد.
+    """
+    with transaction.atomic():
+        shipment = _locked_shipment(shipment_id, company)
+        _require_branch_scope(branch_scope, shipment, "الشحنة")
+        _assert_export_direction(shipment, "تسليم التصدير")
+        if shipment.status == Shipment.Status.CANCELLED:
+            raise ValueError("الشحنة ملغاة — لا تسليم منها.")
+        if shipment.received_at is None:
+            raise ValueError("لا تسليم قبل استلام (تحميل) شحنة التصدير.")
+        if shipment.delivered_at is not None:
+            raise ValueError("هذه الشحنة سُلّمت بالفعل — لا تسليم ثانٍ لنفس الشحنة.")
+        if shipment.warehouse_id is None:
+            raise ValueError("الشحنة بلا مخزن تحميل — استلمها أولًا.")
+
+        entry_date = delivery_date or clock_today()
+        delivered_total = Decimal("0")
+        for line in shipment.lines.select_related("product").order_by("id"):
+            available = _export_available_quantity(shipment, shipment.warehouse, line.product)
+            if line.quantity > available:
+                raise ValueError(
+                    f"الكمية المطلوبة من «{line.product.name}» ({line.quantity}) أكبر من المتاح في المخزن "
+                    f"({available}) — لا يُسلَّم ما لا نملكه."
+                )
+            cost = money(
+                fifo_cost_for_quantity(
+                    company=shipment.company,
+                    branch=shipment.branch,
+                    product=line.product,
+                    quantity=line.quantity,
+                    warehouse=shipment.warehouse,
+                )
+            )
+            line.delivered_quantity = line.quantity
+            line.delivered_cost_total = cost
+            line.landed_unit_cost = (cost / line.quantity).quantize(UNIT4, rounding=ROUND_HALF_UP)
+            line.save(update_fields=["delivered_quantity", "delivered_cost_total", "landed_unit_cost"])
+            delivered_total += cost
+
+        # تكاليف التصدير مصروف بيع وقت التسليم لا تكلفة مخزون: البضاعة
+        # خرجت لعميل، والقيمة المضافة على المخزون تنتهي عند خروجه.
+        export_costs = money(shipment.costs_total)
+        entry = None
+        if export_costs:
+            export_account = linked_account(shipment.company, "export_cost_account")
+            entry = post_journal(
+                company=shipment.company,
+                entry_date=entry_date,
+                description=f"تكاليف تصدير شحنة {shipment.display_number}",
+                lines=[
+                    {"account": export_account, "debit": export_costs, "credit": Decimal("0")},
+                    {
+                        "account": get_account(shipment.company, ACCRUED_EXPENSE_CODE),
+                        "debit": Decimal("0"),
+                        "credit": export_costs,
+                    },
+                ],
+                source_type="foreigntrade_export_delivery",
+                source_id=str(shipment.pk),
+                created_by=actor,
+                branch=shipment.branch,
+            )
+        shipment.status = Shipment.Status.CLOSED
+        shipment.delivered_at = timezone.now()
+        shipment.delivered_by = actor if getattr(actor, "pk", None) else None
+        shipment.delivery_journal_entry = entry
+        if notes:
+            shipment.notes = (shipment.notes + "\n" + notes).strip() if shipment.notes else notes
+        shipment.save(
+            update_fields=["status", "delivered_at", "delivered_by", "delivery_journal_entry", "notes", "updated_at"]
+        )
+        _log(
+            actor,
+            company,
+            "post",
+            "trade_shipment",
+            shipment,
+            f"تسليم شحنة تصدير {shipment.display_number}",
+            {
+                "event": "trade_export_shipment_delivered",
+                "journal_entry": entry.pk if entry is not None else None,
+                "delivered_cost": str(delivered_total),
+                "export_costs": str(export_costs),
+            },
+        )
+        return shipment
+
+
+def create_export_invoice(
+    shipment_id,
+    *,
+    company,
+    lines=None,
+    actor=None,
+    invoice_date=None,
+    branch_scope=None,
+    notes="",
+    discount_total=None,
+) -> SalesInvoice:
+    """فاتورة تصدير من شحنة مسلَّمة: إيراد بعملة الشحنة وسعر صرفها وذمة على العميل.
+
+    السعر الافتراضي لكل بند هو سعر بند الشحنة (سعر البيع بالعملة الأجنبية)،
+    والعملة وسعر الصرف يُؤخذان من الشحنة — لا إدخال مزدوج يفتح باب
+    اختلاف سعر الفاتورة عن سعر الشحنة. ترحيل الفاتورة هو حركة الصرف:
+    تكلفة المبيعات بالتكلفة الفعلية المثبتة عند التسليم.
+    """
+    shipment = _locked_shipment(shipment_id, company)
+    _assert_export_direction(shipment, "فاتورة التصدير")
+    if shipment.delivered_at is None:
+        raise ValueError("لا فاتورة تصدير قبل تسليم الشحنة — سجّل التسليم أولًا.")
+    if shipment.customer_id is None:
+        raise ValueError("شحنة التصدير بلا عميل — الذمة لا تُفتح على لا أحد.")
+    if lines is None:
+        lines = [
+            {
+                "shipment_line": line.pk,
+                "quantity": line.delivered_quantity or line.quantity,
+                "unit_price": line.unit_price,
+            }
+            for line in shipment.lines.order_by("id")
+        ]
+    return create_invoice_from_shipment(
+        shipment_id,
+        company=company,
+        lines=lines,
+        actor=actor,
+        customer=shipment.customer,
+        invoice_date=invoice_date,
+        branch_scope=branch_scope,
+        notes=notes or f"فاتورة تصدير — شحنة {shipment.display_number}",
+        discount_total=discount_total,
+        currency=shipment.currency,
+        exchange_rate=shipment.exchange_rate,
+    )
+
+
+# ============================================================ الاعتماد المستندي (بند ٣٦)
+
+
+def _locked_letter_of_credit(lc_id, company) -> LetterOfCredit:
+    lc = (
+        LetterOfCredit.objects.select_for_update(of=("self",))
+        .select_related("branch", "supplier", "shipment", "treasury_account", "currency")
+        .filter(pk=lc_id)
+        .first()
+    )
+    if lc is None:
+        raise ValueError("الاعتماد المستندي غير موجود.")
+    _require_company(company, lc, "الاعتماد المستندي")
+    return lc
+
+
+def _assert_bank_account(company, treasury_account, shipment_branch_id, label="حساب البنك"):
+    from treasury.models import TreasuryAccount
+
+    if treasury_account is None:
+        raise ValueError(f"حدد {label} — الهامش والتصفية نقد حقيقي لا بند نصي.")
+    if treasury_account.company_id != company.pk:
+        raise ValueError(f"{label} لا ينتمي إلى هذه الشركة.")
+    if not treasury_account.is_active:
+        raise ValueError(f"{label} غير نشط.")
+    if treasury_account.kind != TreasuryAccount.Kind.BANK:
+        raise ValueError(f"{label} يجب أن يكون حساب بنك لا صندوق نقدية.")
+    if shipment_branch_id is not None and treasury_account.branch_id is not None:
+        if treasury_account.branch_id != shipment_branch_id:
+            raise ValueError(f"{label} في فرع آخر — الحركة تُقيَّد على بنك فرع الشحنة.")
+
+
+def _assert_bank_account_or_cash(company, treasury_account, branch_id):
+    if treasury_account is None:
+        raise ValueError("حدد حساب السداد — سداد بلا خزينة لا يحرّك نقدًا.")
+    if treasury_account.company_id != company.pk:
+        raise ValueError("حساب السداد لا ينتمي إلى هذه الشركة.")
+    if not treasury_account.is_active:
+        raise ValueError("حساب السداد غير نشط.")
+    if branch_id is not None and treasury_account.branch_id is not None:
+        if treasury_account.branch_id != branch_id:
+            raise ValueError("حساب السداد في فرع آخر — السداد يُقيَّد على خزينة فرع الشحنة.")
+
+
+def _treasury_payment_or_journal(
+    *,
+    company,
+    treasury_account,
+    amount,
+    entry_date,
+    description,
+    counterpart_lines,
+    actor,
+    branch,
+    source_type,
+    source_id,
+):
+    """صرف من خزينة حقيقية، أو قيد مباشر إن كان المبلغ صفرًا (هامش يغطي كله)."""
+    from treasury.models import TreasuryTransaction
+    from treasury.services import post_treasury_transaction
+
+    amount = money(amount)
+    if amount > 0:
+        txn = post_treasury_transaction(
+            company=company,
+            treasury_account=treasury_account,
+            kind=TreasuryTransaction.Kind.PAYMENT,
+            amount=amount,
+            transaction_date=entry_date,
+            description=description,
+            counterpart_lines=counterpart_lines,
+            created_by=actor,
+            branch=branch,
+            journal_source_type=source_type,
+            journal_source_id=source_id,
+        )
+        return txn.journal_entry
+    return post_journal(
+        company=company,
+        entry_date=entry_date,
+        description=description,
+        lines=counterpart_lines,
+        source_type=source_type,
+        source_id=source_id,
+        created_by=actor,
+        branch=branch,
+    )
+
+
+def open_letter_of_credit(
+    lc_id,
+    *,
+    company,
+    treasury_account,
+    margin_amount,
+    open_date=None,
+    actor=None,
+    branch_scope=None,
+) -> LetterOfCredit:
+    """فتح اعتماد: نقل الهامش من البنك إلى حساب الهامش بقيد حقيقي.
+
+    الهامش نقد محجوز لدى البنك لصالح الاعتماد، فهو أصل (حساب الهامش من
+    ربط الحسابات) لا مصروف؛ ويُقفل عند التصفية أو يُرد عند الإلغاء.
+    """
+    margin_amount = money(margin_amount)
+    if margin_amount <= 0:
+        raise ValueError("الهامش يجب أن يكون أكبر من صفر — فتح اعتماد بلا هامش بلا قيد.")
+    with transaction.atomic():
+        lc = _locked_letter_of_credit(lc_id, company)
+        _require_branch_scope(branch_scope, lc, "الاعتماد المستندي")
+        if lc.status != LetterOfCredit.Status.DRAFT:
+            raise ValueError(f"لا فتح لاعتماد حالته {lc.get_status_display()} — الفتح للمسودة فقط.")
+        if lc.branch_id is None:
+            raise ValueError("الاعتماد يحتاج فرعًا قبل الفتح.")
+        _assert_bank_account(company, treasury_account, lc.branch_id)
+        margin_account = linked_account(company, "lc_margin_account")
+        entry_date = assert_not_future(open_date or clock_today(), label="تاريخ فتح الاعتماد")
+        entry = _treasury_payment_or_journal(
+            company=company,
+            treasury_account=treasury_account,
+            amount=margin_amount,
+            entry_date=entry_date,
+            description=f"فتح اعتماد مستندي {lc.number} — هامش",
+            counterpart_lines=[{"account": margin_account, "debit": margin_amount, "credit": Decimal("0")}],
+            actor=actor,
+            branch=lc.branch,
+            source_type="trade_lc_margin",
+            source_id=str(lc.pk),
+        )
+        lc.treasury_account = treasury_account
+        lc.margin_amount = margin_amount
+        lc.margin_used = Decimal("0")
+        lc.status = LetterOfCredit.Status.OPEN
+        lc.opened_at = timezone.now()
+        lc.open_date = lc.open_date or entry_date
+        lc.open_entry = entry
+        lc.save(
+            update_fields=[
+                "treasury_account",
+                "margin_amount",
+                "margin_used",
+                "status",
+                "opened_at",
+                "open_date",
+                "open_entry",
+                "updated_at",
+            ]
+        )
+        _log(
+            actor,
+            company,
+            "post",
+            "trade_letter_of_credit",
+            lc,
+            f"فتح اعتماد مستندي {lc.number}",
+            {
+                "event": "trade_lc_opened",
+                "margin_amount": str(margin_amount),
+                "journal_entry": entry.pk,
+                "bank": treasury_account.pk,
+            },
+        )
+        return lc
+
+
+def settle_letter_of_credit(
+    lc_id,
+    *,
+    company,
+    amount_fc,
+    rate,
+    settlement_date,
+    actor=None,
+    branch_scope=None,
+    treasury_account=None,
+    notes="",
+    entry_date=None,
+) -> ShipmentSupplierPayment:
+    """تصفية اعتماد: سداد المورّد من الهامش ثم من البنك، مع فرق العملة المحقق.
+
+    القيد: مدين ذمة المورّد (بقيمتها الدفترية) + فرق عملة محقق عند وجوده /
+    دائن حساب الهامش بالجزء المحجوز + دائن البنك بالباقي. الاعتماد يُقفل
+    (SETTLED) عند سداد كامل ذمة الشحنة.
+    """
+    amount_fc = Decimal(str(amount_fc))
+    rate = Decimal(str(rate))
+    settlement_date = assert_not_future(settlement_date, label="تاريخ تصفية الاعتماد")
+    if amount_fc <= 0:
+        raise ValueError("مبلغ التصفية يجب أن يكون أكبر من صفر.")
+    if rate <= 0:
+        raise ValueError("سعر الصرف عند التصفية يجب أن يكون أكبر من صفر.")
+    with transaction.atomic():
+        lc = _locked_letter_of_credit(lc_id, company)
+        _require_branch_scope(branch_scope, lc, "الاعتماد المستندي")
+        if lc.status not in {LetterOfCredit.Status.OPEN, LetterOfCredit.Status.AMENDED}:
+            raise ValueError(f"لا تصفية لاعتماد حالته {lc.get_status_display()} — التصفية للاعتماد المفتوح.")
+        shipment = lc.shipment
+        if shipment is None:
+            raise ValueError("الاعتماد غير مربوط بشحنة — لا ذمة مورّد تُقفل. اربط الاعتماد بالشحنة أولًا.")
+        if shipment.direction != Shipment.Direction.IMPORT:
+            raise ValueError("تصفية الاعتماد تسدد مورّد شحنة استيراد — شحنة التصدير مسارها البيع.")
+        if shipment.received_at is None:
+            raise ValueError("لا سداد قبل استلام الشحنة — الذمة تُثبت عند الاستلام.")
+        bank = treasury_account if treasury_account is not None else lc.treasury_account
+        _assert_bank_account(company, bank, shipment.branch_id)
+        carrying = shipment_supplier_carrying(shipment)
+        if amount_fc > carrying["remaining_fc"]:
+            raise ValueError(f"مبلغ التصفية ({amount_fc}) أكبر من المتبقي على المورد ({carrying['remaining_fc']}).")
+        if amount_fc == carrying["remaining_fc"]:
+            booked = carrying["carrying_base"]
+            settled_original = carrying["remaining_original_base"]
+        else:
+            ratio = amount_fc / carrying["remaining_fc"]
+            booked = money(carrying["carrying_base"] * ratio)
+            settled_original = money(carrying["remaining_original_base"] * ratio)
+        paid = money(amount_fc * rate)
+        fx_difference = money(paid - booked)
+        unrealized_portion = money(booked - settled_original)
+        margin_portion = min(money(lc.margin_balance), paid)
+        bank_portion = money(paid - margin_portion)
+        margin_account = linked_account(company, "lc_margin_account")
+        lines = []
+        if booked > 0:
+            lines.append(
+                {"account": get_account(company, SUPPLIER_PAYABLE_CODE), "debit": booked, "credit": Decimal("0")}
+            )
+        elif booked < 0:
+            lines.append(
+                {"account": get_account(company, SUPPLIER_PAYABLE_CODE), "debit": Decimal("0"), "credit": -booked}
+            )
+        if fx_difference > 0:
+            lines.append(
+                {"account": get_account(company, FX_LOSS_CODE), "debit": fx_difference, "credit": Decimal("0")}
+            )
+        elif fx_difference < 0:
+            lines.append(
+                {"account": get_account(company, FX_GAIN_CODE), "debit": Decimal("0"), "credit": -fx_difference}
+            )
+        if margin_portion:
+            lines.append({"account": margin_account, "debit": Decimal("0"), "credit": margin_portion})
+        entry = _treasury_payment_or_journal(
+            company=company,
+            treasury_account=bank,
+            amount=bank_portion,
+            entry_date=entry_date or settlement_date,
+            description=f"تصفية اعتماد مستندي {lc.number} — شحنة {shipment.display_number}",
+            counterpart_lines=lines,
+            actor=actor,
+            branch=shipment.branch,
+            source_type="trade_lc_settlement",
+            source_id=str(lc.pk),
+        )
+        payment = ShipmentSupplierPayment.objects.create(
+            shipment=shipment,
+            letter_of_credit=lc,
+            amount_fc=money(amount_fc),
+            rate=rate,
+            amount_base=paid,
+            carrying_settled=booked,
+            settled_base_original=settled_original,
+            payment_date=settlement_date,
+            treasury_account=bank,
+            journal_entry=entry,
+            notes=notes or "",
+            created_by=actor if getattr(actor, "pk", None) else None,
+        )
+        if unrealized_portion:
+            from currency.services import reclassify_settled_unrealized_fx
+
+            reclassify_settled_unrealized_fx(
+                company=company,
+                unrealized=-unrealized_portion,
+                entry_date=entry_date or settlement_date,
+                settlement_entry=entry,
+                user=actor,
+                branch=shipment.branch,
+                label=f"تصفية اعتماد {lc.number}",
+            )
+        lc.margin_used = money(lc.margin_used + margin_portion)
+        remaining_after = money(carrying["remaining_fc"] - amount_fc)
+        update_fields = ["margin_used", "updated_at"]
+        if remaining_after <= 0:
+            lc.status = LetterOfCredit.Status.SETTLED
+            lc.settled_at = timezone.now()
+            update_fields += ["status", "settled_at"]
+        lc.save(update_fields=update_fields)
+        _log(
+            actor,
+            company,
+            "create",
+            "trade_lc_settlement",
+            payment,
+            f"تصفية اعتماد {lc.number}",
+            {
+                "event": "trade_lc_settled",
+                "amount_fc": str(money(amount_fc)),
+                "paid": str(paid),
+                "margin_used": str(margin_portion),
+                "bank_paid": str(bank_portion),
+                "journal_entry": entry.pk,
+                "remaining_fc": str(remaining_after),
+                "status": lc.status,
+            },
+        )
+        return payment
+
+
+def close_letter_of_credit(
+    lc_id,
+    *,
+    company,
+    actor=None,
+    branch_scope=None,
+    close_date=None,
+    reason="",
+) -> LetterOfCredit:
+    """إلغاء/إقفال اعتماد: رد الهامش المتبقي إلى البنك وإغلاق الاعتماد.
+
+    اعتماد مسودة يُلغى بلا قيد (لا نقد تحرّك)، واعتماد مفتوح يُرد هامشه
+    المتبقي إلى بنكه بقيد قبض — بلا هذا الرد يبقى الهامش أصلًا معلّقًا
+    للأبد في الميزانية.
+    """
+    from treasury.models import TreasuryTransaction
+    from treasury.services import post_treasury_transaction
+
+    close_date = assert_not_future(close_date or clock_today(), label="تاريخ إقفال الاعتماد")
+    with transaction.atomic():
+        lc = _locked_letter_of_credit(lc_id, company)
+        _require_branch_scope(branch_scope, lc, "الاعتماد المستندي")
+        if lc.status in {LetterOfCredit.Status.CANCELLED, LetterOfCredit.Status.SETTLED}:
+            raise ValueError(f"الاعتماد حالته {lc.get_status_display()} — لا إلغاء.")
+        entry = None
+        refund = money(lc.margin_balance)
+        if refund > 0:
+            _assert_bank_account(company, lc.treasury_account, lc.branch_id)
+            margin_account = linked_account(company, "lc_margin_account")
+            txn = post_treasury_transaction(
+                company=company,
+                treasury_account=lc.treasury_account,
+                kind=TreasuryTransaction.Kind.RECEIPT,
+                amount=refund,
+                transaction_date=close_date or clock_today(),
+                description=f"رد هامش اعتماد مستندي {lc.number}",
+                counterpart_lines=[{"account": margin_account, "debit": Decimal("0"), "credit": refund}],
+                created_by=actor,
+                branch=lc.branch,
+                journal_source_type="trade_lc_margin_refund",
+                journal_source_id=str(lc.pk),
+            )
+            entry = txn.journal_entry
+        lc.status = LetterOfCredit.Status.CANCELLED
+        lc.closed_at = timezone.now()
+        lc.close_entry = entry
+        if reason:
+            lc.notes = (lc.notes + "\n" + reason).strip() if lc.notes else reason
+        lc.save(update_fields=["status", "closed_at", "close_entry", "notes", "updated_at"])
+        _log(
+            actor,
+            company,
+            "update",
+            "trade_letter_of_credit",
+            lc,
+            f"إلغاء اعتماد {lc.number}",
+            {"event": "trade_lc_closed", "margin_refunded": str(refund), "journal_entry": entry.pk if entry else None},
+        )
+        return lc
+
+
+# ================================================== سداد مستحقات التكاليف 2120 (بند ٤٠)
+
+
+def shipment_accrued_total(shipment: Shipment) -> Decimal:
+    """ما استحق فعلًا على 2120 من هذه الشحنة.
+
+    = بنود التكلفة المرحّلة عند الاستلام + الرسم غير المدفوع من البيان +
+    الضريبة غير المدفوعة من البيان (المدفوع منها خُصم وقت اعتماد البيان).
+    """
+    total = money(shipment.costs_total)
+    declaration = getattr(shipment, "customs_declaration", None)
+    if declaration is not None and declaration.status == CustomsDeclaration.Status.POSTED:
+        total += money(declaration.duty_amount - declaration.paid_duty)
+        total += money(declaration.vat_amount - declaration.paid_vat)
+    return money(total)
+
+
+def shipment_accrued_settled(shipment: Shipment) -> Decimal:
+    return money(sum((row.amount for row in shipment.accrued_settlements.all()), Decimal("0")))
+
+
+def shipment_accrued_outstanding(shipment: Shipment) -> Decimal:
+    return money(shipment_accrued_total(shipment) - shipment_accrued_settled(shipment))
+
+
+def settle_accrued_costs(
+    *,
+    company,
+    treasury_account,
+    amount,
+    settlement_date,
+    shipment=None,
+    customs_declaration=None,
+    supplier=None,
+    cost_kind="",
+    notes="",
+    actor=None,
+    branch_scope=None,
+    entry_date=None,
+) -> AccruedCostSettlement:
+    """مستند سداد مستحقات التكاليف (2120) من خزينة حقيقية.
+
+    استلام الشحنة يقيّد تكاليف الشحن والجمارك على 2120، وكان الرصيد يبقى
+    بلا مستند يقفله: لا نقد خرج ولا سداد أُثبت. هذا المستند يصرف من خزينة
+    حقيقية (حركة خزينة + قيد) مدينًا 2120 ودائنًا الخزينة، مربوطًا بالشحنة
+    و/أو البيان الجمركي و/أو شركة الشحن المسدَّد لها.
+    """
+    amount = money(amount)
+    settlement_date = assert_not_future(settlement_date, label="تاريخ سداد المستحقات")
+    if amount <= 0:
+        raise ValueError("مبلغ السداد يجب أن يكون أكبر من صفر.")
+    if shipment is None and customs_declaration is None and supplier is None:
+        raise ValueError("اربط السداد بشحنة أو بيان جمركي أو شركة شحن — سداد بلا مستند لا يُقفل 2120.")
+    with transaction.atomic():
+        if shipment is not None:
+            shipment = _locked_shipment(shipment.pk, company)
+            _require_branch_scope(branch_scope, shipment, "الشحنة")
+        if customs_declaration is not None:
+            declaration = (
+                CustomsDeclaration.objects.select_related("shipment").filter(pk=customs_declaration.pk).first()
+            )
+            if declaration is None:
+                raise ValueError("البيان الجمركي غير موجود.")
+            _require_company(company, declaration.shipment, "الشحنة")
+            _require_branch_scope(branch_scope, declaration.shipment, "الشحنة")
+            if declaration.status != CustomsDeclaration.Status.POSTED:
+                raise ValueError("البيان الجمركي غير معتمد — لا سداد على بيان مسودة.")
+            if shipment is not None and declaration.shipment_id != shipment.pk:
+                raise ValueError("البيان الجمركي لا يخص هذه الشحنة.")
+            if shipment is None:
+                shipment = declaration.shipment
+            customs_declaration = declaration
+        if supplier is not None and supplier.company_id != company.pk:
+            raise ValueError("شركة الشحن لا تنتمي إلى هذه الشركة.")
+        branch = shipment.branch if shipment is not None else None
+        _assert_bank_account_or_cash(company, treasury_account, branch.pk if branch else None)
+        if shipment is not None:
+            if shipment.received_at is None:
+                raise ValueError("لا سداد لتكاليف شحنة لم تُستلم — التكلفة تُستحق عند الاستلام.")
+            outstanding = shipment_accrued_outstanding(shipment)
+            if amount > outstanding:
+                raise ValueError(f"مبلغ السداد ({amount}) أكبر من المستحق على 2120 لهذه الشحنة ({outstanding}).")
+        entry = _treasury_payment_or_journal(
+            company=company,
+            treasury_account=treasury_account,
+            amount=amount,
+            entry_date=entry_date or settlement_date,
+            description=(
+                f"سداد مستحقات تكاليف — شحنة {shipment.display_number}"
+                if shipment is not None
+                else "سداد مستحقات تكاليف"
+            ),
+            counterpart_lines=[
+                {"account": get_account(company, ACCRUED_EXPENSE_CODE), "debit": amount, "credit": Decimal("0")}
+            ],
+            actor=actor,
+            branch=branch,
+            source_type="trade_accrued_settlement",
+            source_id=str(shipment.pk) if shipment is not None else "",
+        )
+        settlement = AccruedCostSettlement.objects.create(
+            company=company,
+            branch=branch,
+            settlement_date=settlement_date,
+            amount=amount,
+            treasury_account=treasury_account,
+            shipment=shipment,
+            customs_declaration=customs_declaration,
+            supplier=supplier,
+            cost_kind=cost_kind or "",
+            notes=notes or "",
+            journal_entry=entry,
+            created_by=actor if getattr(actor, "pk", None) else None,
+        )
+        assign_number(settlement, "trade_accrued_settlement", "ACS")
+        settlement.save(update_fields=["number"])
+        _log(
+            actor,
+            company,
+            "post",
+            "trade_accrued_settlement",
+            settlement,
+            f"سداد مستحقات تكاليف {settlement.display_number}",
+            {
+                "event": "trade_accrued_settled",
+                "amount": str(amount),
+                "shipment": shipment.pk if shipment is not None else None,
+                "customs_declaration": customs_declaration.pk if customs_declaration is not None else None,
+                "supplier": supplier.pk if supplier is not None else None,
+                "treasury": treasury_account.pk,
+                "journal_entry": entry.pk,
+            },
+        )
+        return settlement

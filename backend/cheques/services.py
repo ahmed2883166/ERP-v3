@@ -1334,7 +1334,16 @@ def reverse_bounce(cheque, *, user=None, active_branch=None, reason="", action_d
     if cheque.kind == Cheque.Kind.RECEIVED:
         post_dated.ensure_receipt_entry(cheque, user=user, branch=cheque.branch, entry_date=action_date)
     else:
-        post_dated.post_issue(cheque, user=user, branch=cheque.branch)
+        # بتاريخ الإجراء لا بتاريخ الإصدار الأصلي: إعادة الترحيل بعد عكس
+        # الارتداد كانت تقع بتاريخ الإصدار، فقد تفشل إن كانت فترته مقفلة
+        # (بخلاف فرع الشيك الوارد الذي يمرّر entry_date أصلًا).
+        #
+        # force=True: العكس يعيد أثرًا أُزيل فعلًا بـundo_issue، وقد يكون
+        # الشيك استحق فعلًا (الارتداد يقع بعد التحصيل عند الاستحقاق)،
+        # فـis_post_dated_issued صارت False وكان post_issue يخرج بلا ترحيل:
+        # الشيك يعود «محصَّلًا» والمورّد غير مسدَّد — ورقة تقول سُدّدت
+        # والدفاتر تقول لم تُسدد.
+        post_dated.post_issue(cheque, user=user, branch=cheque.branch, entry_date=action_date, force=True)
     cheque.status = Cheque.Status.CLEARED
     cheque.bounced_at = None
     cheque.bounced_date = None

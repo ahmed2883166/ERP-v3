@@ -22,3 +22,7 @@ export { SubcontractorPayablesPage } from "./SubcontractorPayables";
 
 // دفتر حركة المخزون: رصيد بعد كل حركة + مطابقة الطبقات + تقييم NRV.
 export { StockLedgerPage } from "./StockLedger";
+
+// تقريرا تحليل المخزون: المخزون الراكد ودوران المخزون لكل صنف.
+export { DeadStockPage } from "./DeadStock";
+export { InventoryTurnoverPage } from "./InventoryTurnover";

@@ -48,7 +48,7 @@ class ReversalBudgetConfirmForwardingTests(TestCase):
         company, _branch, user = make_company()
         entry = post_journal(
             company=company,
-            entry_date=datetime.date(2025, 5, 1),
+            entry_date=datetime.date.today(),
             description="قيد اختبار تأكيد الموازنة",
             lines=[
                 {"account": get_account(company, "1000"), "debit": Decimal("100")},

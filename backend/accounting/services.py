@@ -245,12 +245,25 @@ def _budget_confirm_authorized(company, user) -> bool:
     المشرف العام يملك كل شيء (نفس قاعدة `user_has_permission`)، وبلا
     مستخدم (مسار نظامي) لا صلاحية تُفحص — فيُرفض التأكيد القادم من طلب
     بلا فاعل معروف.
+
+    قرار 22/12 (بند 19): التأكيد لمدير الشركة ومدير مالي أو أعلى — لا
+    للمحاسب. مدير الشركة لا يُشترط أن يكون مديرًا ماليًا، فحصر التأكيد في
+    `budgets:override` كان يتركه بلا مسار يعتمد به تجاوزًا في شركته.
     """
+    from permissions.models import UserRole
     from permissions.services import user_has_permission
 
     if user is None or not getattr(user, "pk", None):
         return False
-    return user_has_permission(user, company, "budgets", "override")
+    if getattr(user, "is_superuser", False):
+        return True
+    if user_has_permission(user, company, "budgets", "override"):
+        return True
+    return UserRole.objects.filter(
+        company=company,
+        user=user,
+        role__code__in=("admin", "finance_manager", "manager"),
+    ).exists()
 
 
 def effective_journal_lines(company=None):

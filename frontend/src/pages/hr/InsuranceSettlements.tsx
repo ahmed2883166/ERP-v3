@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
@@ -20,6 +20,39 @@ import { EmptyState } from "../../components/EmptyState";
 
 function currentMonth(): string {
   return todayISO().slice(0, 7);
+}
+
+/** أسماء الشهور بالعربية — القائمة تُعرض عربية بدل منتقي الشهر الإنجليزي. */
+const AR_MONTHS = [
+  "يناير",
+  "فبراير",
+  "مارس",
+  "أبريل",
+  "مايو",
+  "يونيو",
+  "يوليو",
+  "أغسطس",
+  "سبتمبر",
+  "أكتوبر",
+  "نوفمبر",
+  "ديسمبر",
+];
+
+/** آخر ٣٦ شهرًا (الحالي ثم الأقدم) — قيمة كل خيار YYYY-MM. */
+function monthOptions(count = 36): { value: string; label: string }[] {
+  const options: { value: string; label: string }[] = [];
+  const now = new Date();
+  let year = now.getFullYear();
+  let month = now.getMonth();
+  for (let index = 0; index < count; index += 1) {
+    options.push({ value: `${year}-${String(month + 1).padStart(2, "0")}`, label: `${AR_MONTHS[month]} ${year}` });
+    month -= 1;
+    if (month < 0) {
+      month = 11;
+      year -= 1;
+    }
+  }
+  return options;
 }
 
 const STATUS_LABEL: Record<string, string> = {
@@ -64,10 +97,24 @@ export default function InsuranceSettlementsPage() {
     [companyId],
   );
 
+  // معاينة الشهر تظهر فورًا عند فتح الشاشة وعند تغيير الشهر أو الجهة.
+  useEffect(() => {
+    if (!isNew || !periodKey) return;
+    void loadPreview(periodKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isNew, periodKey, authority]);
+
   const refresh = async () => {
     documents.setData(await hrApi.insuranceSettlements.list(companyId ?? 0));
     dues.setData(await hrApi.insuranceSettlements.dues());
   };
+
+  // الجهة الافتراضية تُختار تلقائيًا من جدول الجهات (لا كتابة حرة).
+  useEffect(() => {
+    if (authority || !authorities.data?.length) return;
+    const preferred = authorities.data.find((row) => row.is_default) ?? authorities.data[0];
+    setAuthority(String(preferred.id));
+  }, [authorities.data, authority]);
 
   const loadPreview = async (month: string) => {
     setFormError(null);
@@ -288,25 +335,26 @@ export default function InsuranceSettlementsPage() {
             <div className="row g-3">
               <div className="col-12 col-md-3">
                 <label className="form-label">الشهر</label>
-                <input
-                  type="month"
-                  className="form-control"
+                <select
+                  className="form-select"
                   value={periodKey}
                   onChange={(e) => setPeriodKey(e.target.value)}
-                  onBlur={() => void loadPreview(periodKey)}
-                />
+                >
+                  {monthOptions().map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
               </div>
               <div className="col-12 col-md-4">
                 <label className="form-label">الجهة</label>
                 <select
                   className="form-select"
                   value={authority}
-                  onChange={(e) => {
-                    setAuthority(e.target.value);
-                    void loadPreview(periodKey);
-                  }}
+                  onChange={(e) => setAuthority(e.target.value)}
                 >
-                  <option value="">الجهة الافتراضية</option>
+                  {!authorities.data?.length && <option value="">لا جهات مسجلة</option>}
                   {(authorities.data ?? []).map((row) => (
                     <option key={row.id} value={row.id}>
                       {row.name}

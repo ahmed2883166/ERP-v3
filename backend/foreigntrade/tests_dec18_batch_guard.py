@@ -75,7 +75,9 @@ class ShipmentBatchGuardTests(TradeBase):
         # تتبع ولا طريقة لبيعه. الرفض الصريح أصدق من رصيد بلا تتبّع.
         shipment = self._shipment_with(self.serial_product)
 
-        with self.assertRaisesMessage(ValueError, "أصناف متتبعة بالسيريال"):
+        # الرسالة اتوسّعت في بند ٣٧ (سيريالات إلزامية لكل بند متتبَّع): بقت تسمّي
+        # البند وتقول إن أرقام السيريال ناقصة أو غير مطابقة — نفس الرفض بلفظ أدق.
+        with self.assertRaisesMessage(ValueError, "بيانات سيريال ناقصة أو غير مطابقة في الشحنة"):
             receive_shipment(shipment.pk, company=self.company, actor=self.admin)
 
         self.assertFalse(Stock.objects.filter(company=self.company, product=self.serial_product).exists())

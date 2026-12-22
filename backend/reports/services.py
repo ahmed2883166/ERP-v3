@@ -120,6 +120,7 @@ ASSET_CODES = {
     "1210",  # بضاعة مسلّمة لم تُفوتر
     "1220",  # تكلفة نقل مؤجلة لبوالص مسلمة لم تُفوتر
     "1230",  # ذمم غير مفوترة — بوالص مسلمة
+    "1235",  # رسوم جمركية عابرة (أصل متداول — يُصفَّر عند استلام الشحنة)
     "1240",  # أعمال تحت التنفيذ (M-101)
     "1300",
     "1310",
@@ -167,6 +168,7 @@ CURRENT_ASSET_CODES = {
     "1210",
     "1220",
     "1230",  # ذمم غير مفوترة — بوالص مسلمة
+    "1235",  # رسوم جمركية عابرة (أصل متداول — يُصفَّر عند استلام الشحنة)
     "1240",  # أعمال تحت التنفيذ (M-101)
     "1300",
     "1310",
@@ -2676,6 +2678,13 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
     # بند ١٨٢: مستند تكاليف عُكس لاحقًا كان يسقط من كل التواريخ، فيغيب
     # مورّده من التقرير التاريخي. القاعدة التاريخية في landed_docs_as_of.
     partner_ids |= {doc.supplier_id for doc in landed_docs_as_of(company, branch=branch, as_of_date=as_of_date)}
+    # ذمة شحنة الاستيراد المستلمة: قيد الاستلام يفتح 2000 دائنًا، والشحنة
+    # ليست فاتورة شراء فلا مورّدها يدخل القائمة أصلًا — أكبر التزام في شركة
+    # استيراد كان غائبًا عن الأعمار تمامًا (سيناريو الست سنوات: 107,527.20).
+    from foreigntrade.services import shipment_supplier_liabilities
+
+    shipment_rows = shipment_supplier_liabilities(company, branch=branch, as_of_date=as_of_date)
+    partner_ids |= {row["supplier_id"] for row in shipment_rows}
     if branch is None:
         partner_ids |= set(
             Supplier.objects.filter(company=company).exclude(opening_balance=0).values_list("pk", flat=True)
@@ -2914,6 +2923,40 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
             {
                 "supplier_id": row["supplier_id"],
                 "supplier_name": supplier.name if supplier else "",
+                "current": Decimal("0"),
+                "1_30": Decimal("0"),
+                "31_60": Decimal("0"),
+                "61_90": Decimal("0"),
+                "over_90": Decimal("0"),
+                "total": Decimal("0"),
+            },
+        )
+        entry[bucket] += bal
+        entry["total"] += bal
+
+    # ذمة شحنات الاستيراد في شريحة عمر تاريخ الاستلام — نفس قاعدة
+    # التكاليف الإضافية (PP-01): مستند بدينه وتاريخه.
+    for row in shipment_rows:
+        bal = row["remaining"]
+        if bal <= 0:
+            continue
+        age = (as_of_date - row["document_date"]).days
+        if age <= 0:
+            bucket = "current"
+        elif age <= 30:
+            bucket = "1_30"
+        elif age <= 60:
+            bucket = "31_60"
+        elif age <= 90:
+            bucket = "61_90"
+        else:
+            bucket = "over_90"
+        buckets[bucket] += bal
+        entry = per_supplier.setdefault(
+            row["supplier_id"],
+            {
+                "supplier_id": row["supplier_id"],
+                "supplier_name": row["supplier_name"],
                 "current": Decimal("0"),
                 "1_30": Decimal("0"),
                 "31_60": Decimal("0"),

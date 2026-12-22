@@ -1234,7 +1234,7 @@ def _consume_detail(
         total = quantity * unit
 
     total = total.quantize(CENT, rounding=ROUND_HALF_UP)
-    if stock.quantity == quantity and stock.book_value != total:
+    if stock.quantity == quantity and stock.book_value and stock.book_value != total:
         # L-040 (موسّعًا لكل الطرق): نفاد الرصيد — يُصرف ما تبقّى في القيمة
         # الدفترية بالضبط فيُصفّى فرق التقريب بدل أن يبقى قرشًا معلّقًا.
         #

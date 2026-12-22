@@ -686,16 +686,39 @@ def post_customs_declaration(declaration_id, *, company, actor=None, branch_scop
         # مسودة إلى الأبد، واستلامها يرفض بيانًا مسودة.
         entry = None
         if lines:
-            entry = post_journal(
-                company=company,
-                entry_date=declaration.declaration_date or clock_today(),
-                description=f"بيان جمركي {declaration.declaration_no or declaration.shipment.display_number}",
-                lines=lines,
-                source_type="foreigntrade_customs",
-                source_id=str(declaration.pk),
-                created_by=actor,
-                branch=declaration.shipment.branch,
-            )
+            description = f"بيان جمركي {declaration.declaration_no or declaration.shipment.display_number}"
+            if paid_total:
+                # المدفوع للجمارك نقد حقيقي: حركة خزينة لا قيد مباشر — بلا
+                # حركة يبقى رصيد الخزينة على حاله بينما الدفتر نقص (بند ٥).
+                from treasury.models import TreasuryTransaction
+                from treasury.services import post_treasury_transaction
+
+                entry = post_treasury_transaction(
+                    company=company,
+                    treasury_account=declaration.treasury_account,
+                    kind=TreasuryTransaction.Kind.PAYMENT,
+                    amount=paid_total,
+                    transaction_date=declaration.declaration_date or clock_today(),
+                    description=description,
+                    counterpart_lines=[
+                        line for line in lines if line["account"] != declaration.treasury_account.account
+                    ],
+                    created_by=actor,
+                    branch=declaration.shipment.branch,
+                    journal_source_type="foreigntrade_customs",
+                    journal_source_id=str(declaration.pk),
+                ).journal_entry
+            else:
+                entry = post_journal(
+                    company=company,
+                    entry_date=declaration.declaration_date or clock_today(),
+                    description=description,
+                    lines=lines,
+                    source_type="foreigntrade_customs",
+                    source_id=str(declaration.pk),
+                    created_by=actor,
+                    branch=declaration.shipment.branch,
+                )
         declaration.status = CustomsDeclaration.Status.POSTED
         declaration.journal_entry = entry
         declaration.posted_at = timezone.now()
@@ -1411,16 +1434,26 @@ def settle_foreign_supplier(
             lines.append(
                 {"account": get_account(company, FX_GAIN_CODE), "debit": Decimal("0"), "credit": -fx_difference}
             )
-        entry = post_journal(
+        # السداد حركة نقد حقيقية: يُمرَّر على الخزينة لا على قيد مباشر —
+        # القيد المباشر كان يُنقص حساب الدليل ويترك رصيد الخزينة ومطابقة
+        # البنك كما هي (فرق 105,000 بين دفتر البنك والتشغيلي في سيناريو
+        # الست سنوات). counterpart_lines = كل أسطر القيد عدا النقد.
+        from treasury.models import TreasuryTransaction
+        from treasury.services import post_treasury_transaction
+
+        entry = post_treasury_transaction(
             company=company,
-            entry_date=entry_date or payment_date,
+            treasury_account=treasury_account,
+            kind=TreasuryTransaction.Kind.PAYMENT,
+            amount=paid,
+            transaction_date=entry_date or payment_date,
             description=f"سداد مورد أجنبي — شحنة {shipment.display_number}",
-            lines=lines,
-            source_type="trade_supplier_settlement",
-            source_id=str(shipment.pk),
+            counterpart_lines=[line for line in lines if line["account"] != treasury_account.account],
             created_by=actor,
             branch=shipment.branch,
-        )
+            journal_source_type="trade_supplier_settlement",
+            journal_source_id=str(shipment.pk),
+        ).journal_entry
         payment = ShipmentSupplierPayment.objects.create(
             shipment=shipment,
             amount_fc=money(amount_fc),

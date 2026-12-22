@@ -32,6 +32,7 @@ from core.posting_dates import assert_not_future
 
 from accounting.services import (
     effective_linked_journal_q,
+    first_open_entry_date,
     get_account,
     get_or_create_account,
     post_journal,
@@ -883,6 +884,20 @@ def _last_depreciation_date(asset: Asset, component, up_to):
     return start - timedelta(days=1)
 
 
+def _posted_reversal_date(adjustment):
+    """تاريخ أول مستند عكس مرحّل للتعديل، أو None إن لم يُعكس.
+
+    التعديل لا يُعكس مرتين، فالمستند المرحّل واحد؛ وعكس العكس يعيد الحالة
+    إلى REVERSED فلا يُحتسب هنا.
+    """
+    rev = (
+        adjustment.reversals.filter(status=AssetAdjustmentReversal.Status.POSTED)
+        .order_by("event_date", "id")
+        .first()
+    )
+    return rev.event_date if rev is not None else None
+
+
 def _adjustment_events(asset: Asset, component):
     """أحداث تعديل قيمة الوحدة مرتبة زمنيًا: اضمحلال/إعادة تقييم/عكس اضمحلال.
 
@@ -925,6 +940,30 @@ def _adjustment_events(asset: Asset, component):
                 "created_at": rev.created_at,
                 "delta": rev.reversal_amount,
                 "snapshot": snapshot,
+                "target": None,
+            }
+        )
+    # مستند عكس تعديل قيمة (بند ١٨ — الشق الثاني): التعديل كان يبقى حدثًا
+    # ساريًا في محرك الإهلاك بعد عكسه، فتُحسب الأقساط اللاحقة على أساس
+    # أُلغي من الدفاتر. العكس نفسه حدث بتاريخه: يعكس أثر التعديل على القيمة
+    # الدفترية، فتُشتق منه المعدلات اللاحقة، وتبقى أقساط الفترة بين التاريخين
+    # كما رُحّلت فعلًا.
+    for rev in (
+        asset.adjustment_reversals.filter(component=component, status=AssetAdjustmentReversal.Status.POSTED)
+        .select_related("adjustment")
+        .order_by("event_date", "created_at", "id")
+    ):
+        adj = rev.adjustment
+        if adj.kind == AssetAdjustment.Kind.IMPAIRMENT:
+            delta = _q(adj.amount)
+        else:
+            delta = -_q(adj.amount) if _is_revaluation_up(adj) else _q(adj.amount)
+        events.append(
+            {
+                "date": rev.event_date,
+                "created_at": rev.created_at,
+                "delta": delta,
+                "snapshot": _historical_unit_value(asset, component, rev.event_date)[3],
                 "target": None,
             }
         )
@@ -3299,13 +3338,21 @@ def _historical_unit_value(asset, component, event_date):
     """
     cost, salvage = _unit_cost_and_salvage(asset, component)
     cost = Decimal(str(cost))
-    for adj in asset.adjustments.filter(
-        component=component,
-        kind=AssetAdjustment.Kind.REVALUATION,
-        event_date__gt=event_date,
-    ):
+    adjustments = list(asset.adjustments.filter(component=component).prefetch_related("reversals"))
+    for adj in adjustments:
+        if adj.kind != AssetAdjustment.Kind.REVALUATION:
+            continue
         delta = _q(adj.amount) if _is_revaluation_up(adj) else -_q(adj.amount)
-        cost -= delta
+        # التكلفة الحالية تحمل أثر التعديل ما لم يُعكس بمستند عكس مرحّل.
+        # والقيمة التاريخية تحمله فقط في الفترة التي كان ساريًا فيها
+        # (من تاريخه حتى تاريخ عكسه) — الفرق بين الحالتين يُعدَّل هنا.
+        reversed_on = _posted_reversal_date(adj)
+        in_effect_at_date = adj.event_date <= event_date and (reversed_on is None or reversed_on > event_date)
+        in_current_cost = reversed_on is None
+        if in_effect_at_date and not in_current_cost:
+            cost += delta
+        elif not in_effect_at_date and in_current_cost:
+            cost -= delta
     if component is None:
         # الرسملة الإضافية تُضاف للجزء الأساسي دائمًا (انظر
         # _apply_register_cost_delta) فلا تمس تكلفة المكونات.
@@ -3319,14 +3366,14 @@ def _historical_unit_value(asset, component, event_date):
         ).aggregate(total=Sum("amount"))["total"]
         or ZERO
     )
-    accumulated += (
-        asset.adjustments.filter(
-            component=component,
-            kind=AssetAdjustment.Kind.IMPAIRMENT,
-            event_date__lte=event_date,
-        ).aggregate(total=Sum("amount"))["total"]
-        or ZERO
-    )
+    for adj in adjustments:
+        if adj.kind != AssetAdjustment.Kind.IMPAIRMENT or adj.event_date > event_date:
+            continue
+        reversed_on = _posted_reversal_date(adj)
+        # انخفاض قيمة عُكس قبل هذا التاريخ لم يبق منه أثر في المجمع.
+        if reversed_on is not None and reversed_on <= event_date:
+            continue
+        accumulated += _q(adj.amount)
     accumulated -= (
         asset.impairment_reversals.filter(
             component=component,
@@ -3437,11 +3484,20 @@ def _recalculate_later_depreciation(asset, component, event_date, user=None):
                     {"account": asset.accumulated_depreciation_account, "debit": -delta, "credit": ZERO},
                     {"account": asset.depreciation_expense_account, "debit": ZERO, "credit": -delta},
                 ]
+            # فترة القسط قد تكون أُقفلت بعد ترحيله: التصحيح يُرحَّل في أول
+            # يوم مفتوح (نفس قاعدة عكس الفاتورة المجمعة وعكس الاستحقاقات)
+            # بدل أن يفشل العكس كله ويبقى المستند بلا مسار تصحيح.
+            correction_date = first_open_entry_date(asset.company, row.period_date)
             post_journal(
                 company=asset.company,
-                entry_date=row.period_date,
+                entry_date=correction_date,
                 description=(
                     f"تصحيح إهلاك الأصل {asset.name_ar} عن فترة {row.period_date} بعد تعديل قيمة بتاريخ {event_date}"
+                    + (
+                        ""
+                        if correction_date == row.period_date
+                        else f" — رُحّل في {correction_date} لأن فترة القسط مقفلة"
+                    )
                 ),
                 lines=lines,
                 source_type="asset_depreciation_correction",

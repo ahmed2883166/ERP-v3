@@ -2263,6 +2263,11 @@ def reverse_journal(
             confirm_negative_treasury=confirm_negative_treasury,
             _asset_replacement_reversal=_asset_replacement_reversal,
             _document_reversal=_document_reversal,
+            # الشيك: ارتداد ثانٍ يمرّ من هنا (عكس قيد الإعادة). إسقاط العَلم
+            # كان يُبقي الشيك «محصَّلًا» بعد ارتداده الثاني في الشيكات القديمة
+            # غير المربوطة بإيصال/دفعة، لأن _sync_documents_with_reversal
+            # يعتمد على العَلم وحده حين لا مستند خزينة يربط القيد.
+            _cheque_bounce_reversal=_cheque_bounce_reversal,
             on_closed_period=on_closed_period,
             closed_period_shift_reason=closed_period_shift_reason,
             allow_earlier_than_original=allow_earlier_than_original,

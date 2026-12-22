@@ -591,6 +591,11 @@ def _clearing_codes(company):
 
 
 # مجموعات ورقة الميزانية المطبوعة: كل بند باسمه ورصيده تحت مجموعته.
+# كلمات تدل على أن القرض/الالتزام متداول: الجزء المستحق خلال سنة أو
+# الجزء المتداول من قرض طويل الأجل. تُفحص قبل قاعدة كلمة «قرض».
+CURRENT_LOAN_MARKERS = ("قصير الأجل", "قصيرة الأجل", "قصير الاجل", "قصيرة الاجل", "الجزء المتداول", "جزء متداول")
+
+
 _BALANCE_SECTION_LABELS = {
     "current_assets": "أصول متداولة",
     "non_current_assets": "أصول غير متداولة",
@@ -707,6 +712,12 @@ def balance_sheet(company, as_of_date, branch=None) -> dict:
             while node and node not in seen:
                 name = _names.get(node) or ""
                 if "قرض" in name or "قروض" in name:
+                    # الجزء المتداول من القرض طويل الأجل التزام **متداول**
+                    # (معيار المحاسبة): «قرض قصير الأجل» و«الجزء المتداول من
+                    # القروض» كانا يُصنَّفان غير متداول لمجرد كلمة «قرض»،
+                    # فيتشوّه رأس المال العامل ونسب السيولة.
+                    if any(marker in name for marker in CURRENT_LOAN_MARKERS):
+                        return "CURRENT_LIABILITY"
                     return "NON_CURRENT_LIABILITY"
                 seen.add(node)
                 node = _parents.get(node)
@@ -880,6 +891,10 @@ def balance_sheet(company, as_of_date, branch=None) -> dict:
             while node and node not in seen:
                 name = _names.get(node) or ""
                 if "قرض" in name or "قروض" in name:
+                    # نفس قاعدة _class_of: الجزء المتداول يبقى متداولًا —
+                    # وإلا اختلف قسم السطر في الورقة عن إجمالي الميزانية.
+                    if any(marker in name for marker in CURRENT_LOAN_MARKERS):
+                        return "current_liabilities"
                     return "non_current_liabilities"
                 seen.add(node)
                 node = _parents.get(node)

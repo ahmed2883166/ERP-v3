@@ -42,10 +42,18 @@ export interface Lookups {
   treasury: LoadResult<TreasuryAccount[]>;
 }
 
-export function useLookups(companyId: number | null): Lookups {
+export interface LookupOptions {
+  /** طلب أصناف التجزئة: يُطفأ لنشاط لا يملك وحدة التجزئة (بند ٢٧) —
+   *  الطلب كان يرد 403 «الوحدة غير مفعّلة» فيظهر شريط خطأ أحمر في كل
+   *  شاشات النشاط الطبي الخالص. */
+  products?: boolean;
+}
+
+export function useLookups(companyId: number | null, options: LookupOptions = {}): Lookups {
+  const wantProducts = options.products ?? true;
   const products = useLoad<Product[]>(
-    () => apiGet<Product[]>(`/retail/products/?company=${companyId}`),
-    [companyId],
+    () => (wantProducts ? apiGet<Product[]>(`/retail/products/?company=${companyId}`) : Promise.resolve([])),
+    [companyId, wantProducts],
   );
   const branches = useLoad<Branch[]>(
     () => apiGet<Branch[]>(`/core/branches/?company=${companyId}`),

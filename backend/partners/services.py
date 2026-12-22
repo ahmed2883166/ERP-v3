@@ -157,6 +157,17 @@ def _opening_entry_date(company, opening_date):
     return day
 
 
+def _explicit_opening_date(company, opening_date):
+    """(التاريخ، صريح؟) — بند ٢٣: التمييز يُحفظ على الشريك.
+
+    تاريخ القيد وحده لا يكفي: الافتراضي هو أول السنة المالية، فافتتاحي
+    صريح بتاريخ ١ يناير كان يُقرأ افتراضيًا في تقرير الأعمار ويُستبدل
+    بتاريخ إنشاء الملف فيسقط الرصيد من كل السنوات السابقة لإنشاء الملف.
+    """
+    explicit = opening_date not in (None, "")
+    return _opening_entry_date(company, opening_date), explicit
+
+
 @transaction.atomic
 @audited(
     action="create",
@@ -172,8 +183,17 @@ def create_customer_with_opening(*, company: Company, name, opening_balance=Deci
     from .models import Customer
 
     _validate_payment_term_company(company, fields)
-    customer = Customer.objects.create(company=company, name=name, opening_balance=opening_balance, **fields)
     opening = Decimal(str(opening_balance or "0"))
+    opening_day = explicit = None
+    if opening != 0:
+        opening_day, explicit = _explicit_opening_date(company, opening_date)
+    customer = Customer.objects.create(
+        company=company,
+        name=name,
+        opening_balance=opening_balance,
+        opening_date=opening_day if explicit else None,
+        **fields,
+    )
     if opening != 0:
         # رصيد دائن (سالب: دفعة مقدمة/مستحق رد للعميل) يقلب الجانبين
         # بدل مبلغ سالب يرفضه post_journal.
@@ -191,7 +211,7 @@ def create_customer_with_opening(*, company: Company, name, opening_balance=Deci
         )
         post_journal(
             company=company,
-            entry_date=_opening_entry_date(company, opening_date),
+            entry_date=opening_day,
             description=f"رصيد افتتاحي — عميل {name}",
             lines=lines,
             source_type="customer_opening",
@@ -215,8 +235,17 @@ def create_supplier_with_opening(*, company: Company, name, opening_balance=Deci
     from .models import Supplier
 
     _validate_payment_term_company(company, fields)
-    supplier = Supplier.objects.create(company=company, name=name, opening_balance=opening_balance, **fields)
     opening = Decimal(str(opening_balance or "0"))
+    opening_day = explicit = None
+    if opening != 0:
+        opening_day, explicit = _explicit_opening_date(company, opening_date)
+    supplier = Supplier.objects.create(
+        company=company,
+        name=name,
+        opening_balance=opening_balance,
+        opening_date=opening_day if explicit else None,
+        **fields,
+    )
     if opening != 0:
         # رصيد مدين (سالب: دفعة مقدمة للمورّد) يقلب الجانبين.
         magnitude = abs(opening)
@@ -233,7 +262,7 @@ def create_supplier_with_opening(*, company: Company, name, opening_balance=Deci
         )
         post_journal(
             company=company,
-            entry_date=_opening_entry_date(company, opening_date),
+            entry_date=opening_day,
             description=f"رصيد افتتاحي — مورّد {name}",
             lines=lines,
             source_type="supplier_opening",

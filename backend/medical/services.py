@@ -494,12 +494,12 @@ def dispense_prescription(prescription_id, *, company, actor=None) -> Prescripti
     يرفض الذرة كاملة إن نقص مخزون أي صنف (المعاملة الذرية تتراجع عن كل
     شيء)؛ السطور الخارجية تُتخطى بلا أثر على المخزون.
 
-    تاريخ القيد = تاريخ الصرف الفعلي (اليوم) لا تاريخ الزيارة: حركة
-    المخزون تُسجَّل بتاريخ خروجها الآن، فقيد بتاريخ زيارة قديمة كان
-    يضع التكلفة في فترة سابقة ويُخرج المخزون اليوم — فتختلف تقارير
-    الفترة عن تقارير المخزون عن الحركة نفسها. وتاريخ الصرف هذا
-    يُفحص قبل أي استهلاك: إن كانت فترته مقفلة أو لا تغطيها فترة
-    مفتوحة يُرفض الصرف كله برسالته ولا يُستهلك شيء."""
+    تاريخ القيد = تاريخ الزيارة (بند ٤٤)، لا تاريخ الإدخال: روشتة زيارة
+    قديمة تُدخل متأخرًا كانت تُستهلك وتُكلَّف بتاريخ اليوم، فيقع استهلاك
+    المخزون وتكلفته في فترة غير فترتهما (وتُشوَّه تقارير المخزون والتكلفة
+    لشهرين: شهر الزيارة ناقص وشهر الإدخال زائد). التاريخ يُفحص قبل أي
+    استهلاك: إن كانت فترته مقفلة أو لا تغطيها فترة مفتوحة يُرفض الصرف
+    كله برسالته ولا يُستهلك شيء."""
     # ترتيب الأقفال: الزيارة ثم الروشتة ثم الفاتورة — نفس ترتيب
     # إلغاء الزيارة وإنشاء فاتورتها، فلا جمود مع عملية متزامنة.
     visit_id = (
@@ -557,11 +557,15 @@ def dispense_prescription(prescription_id, *, company, actor=None) -> Prescripti
                 f"الكمية المتاحة من {line.medicine_name} غير كافية "
                 f"(المتاح {available}، المطلوب {required_by_product[line.product_id]}) — لم يُصرف شيء."
             )
-    # تاريخ الصرف = تاريخ خروج المخزون فعليًا (نفس تاريخ حركة المخزون)،
-    # ويُفحص قبل الاستهلاك: فترة مقفلة ترفض الصرف كله بلا أثر.
-    dispensed_on = clock_today()
+    # تاريخ الصرف = تاريخ الزيارة (بند ٤٤) — حركة المخزون وقيد التكلفة
+    # معًا على فترة الزيارة. الحارس قبل الاستهلاك: فترة مقفلة ترفض الصرف
+    # كله بلا أثر، فالإدخال المتأخر لا يكتب في سنة أُقفلت.
+    dispensed_on = visit.visit_date
     if not period_open_for(rx.company, dispensed_on):
-        raise ValueError(f"تاريخ الصرف {dispensed_on} داخل فترة مقفلة أو لا تغطيها فترة محاسبية مفتوحة — لم يُصرف شيء.")
+        raise ValueError(
+            f"تاريخ الزيارة {dispensed_on} داخل فترة مقفلة أو لا تغطيها فترة محاسبية مفتوحة — "
+            "لم يُصرف شيء. افتح فترة الزيارة أو صحّح تاريخ الزيارة."
+        )
     accounts = _accounts(rx.company)
     total_cost = Decimal("0")
     issued_serials = {}
@@ -626,6 +630,10 @@ def dispense_prescription(prescription_id, *, company, actor=None) -> Prescripti
                         source_id=line.pk,
                         created_by=actor,
                         warehouse=stock.warehouse,
+                        # بند ٤٤: حركة المخزون بتاريخ الزيارة كذلك — القيد
+                        # وحده لم يكن كافيًا، والحركة كانت تسقط على تاريخ
+                        # الإنشاء (اليوم) فتختلف تقارير المخزون عن الدفتر.
+                        movement_date=dispensed_on,
                         **({} if not batch_has_layers else {"batch": batch}),
                     )
                     stock.quantity -= take
@@ -651,6 +659,7 @@ def dispense_prescription(prescription_id, *, company, actor=None) -> Prescripti
                     source_id=line.pk,
                     created_by=actor,
                     warehouse=stock.warehouse,
+                    movement_date=dispensed_on,
                 )
                 remaining -= take
         if remaining > 0:
@@ -1779,6 +1788,11 @@ def collect_insurance_opening_receivable(row_id, *, company, treasury_account, a
         counterpart_account=get_or_create_account(company, "1120"),
         created_by=actor,
         branch=row.branch,
+        # بند ٢٤: ربط التحصيل بالوثيقة بتاريخه — تقرير أعمار التأمين
+        # يحتاج المحصَّل **حتى تاريخ التقرير** لا المحصَّل الحالي، وإلا
+        # خصم تحصيل ديسمبر من أعمار نوفمبر.
+        journal_source_type="medical_insurance_opening_collection",
+        journal_source_id=str(row.pk),
     )
     row.collected_amount = _money(row.collected_amount + amount)
     row.status = (

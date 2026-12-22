@@ -2064,8 +2064,12 @@ def _require_approver(user, company):
     """التحقق أن المستخدم مدير/محاسب يملك retail:approve."""
     if user is None or not getattr(user, "pk", None):
         raise ValueError("الاعتماد يحتاج مستخدمًا مسجلًا.")
-    from permissions.services import user_has_permission
+    from permissions.services import module_is_active_for_permissions, user_has_permission
 
+    # رسالة صحيحة للسبب: موديول معطّل يُلغي الصلاحية ولو كانت مسندة، وكان
+    # الخطأ يظهر كأن المستخدم بلا صلاحية (Owner Toolkit: زرع الديمو).
+    if not module_is_active_for_permissions(company, "retail"):
+        raise ValueError("موديول التجزئة غير مفعّل لهذه الشركة — فعّله من شاشة الأنشطة قبل اعتماد فواتير المبيعات.")
     if not user_has_permission(user, company, "retail", "approve"):
         raise ValueError("اعتماد فواتير المبيعات متاح للمدير والمحاسب فقط.")
 

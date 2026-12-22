@@ -59,7 +59,11 @@ export default function CertificatesPage() {
   const selectedContract = activeContracts.find((c) => String(c.id) === contract);
   // عقد مقاول الباطن ببنود: الشهادة تُعتمد ببنود مربوطة ببنود العقد لا
   // بمبلغ إجمالي — فالكميات تُدخل هنا والمبلغ يُحسب منها.
-  const contractLines = selectedContract?.lines ?? [];
+  // بنود العقد بمفتاح رقمي (id اختياري في نوع الـAPI): البنود بلا معرّف
+  // لا يمكن إدخال كمية لها، فتُستبعد.
+  const contractLines = (selectedContract?.lines ?? [])
+    .map((line) => ({ ...line, id: line.id ?? 0 }))
+    .filter((line) => line.id > 0);
   const hasLines = contractLines.length > 0;
   const lineTotal = contractLines.reduce(
     (sum, line) => sum + Number(lineQty[line.id] || 0) * Number(line.unit_price || 0),

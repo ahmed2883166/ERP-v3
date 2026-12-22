@@ -359,7 +359,7 @@ DEFAULT_CHART = [
     ("1240", "أعمال تحت التنفيذ", ChartOfAccount.Kind.ASSET),
     # هامش الاعتماد المستندي: نقد محجوز لدى البنك لصالح اعتماد مفتوح.
     # أصل متداول لا مصروف — يُقفل عند التصفية أو يُرد عند الإلغاء.
-    ("1250", "هامش اعتماد مستندي", ChartOfAccount.Kind.ASSET),
+    ("1260", "هامش اعتماد مستندي", ChartOfAccount.Kind.ASSET),
     ("1300", "مصروفات مدفوعة مقدمًا", ChartOfAccount.Kind.ASSET),
     ("2000", "الموردون — ذمم دائنة", ChartOfAccount.Kind.LIABILITY),
     ("2100", "ضريبة مستحقة", ChartOfAccount.Kind.LIABILITY),

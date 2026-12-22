@@ -70,7 +70,7 @@ class TradeStructuralBase(TestCase):
         assign_role(self.approver, self.roles["admin"], self.company, self.branch)
         settings_row = accounting_settings(self.company)
         settings_row.accrued_expense_account = get_account(self.company, "2120")
-        settings_row.lc_margin_account = get_account(self.company, "1250")
+        settings_row.lc_margin_account = get_account(self.company, "1260")
         settings_row.export_cost_account = get_account(self.company, "6110")
         settings_row.save()
         self.bank = TreasuryAccount.objects.create(
@@ -264,7 +264,7 @@ class LetterOfCreditTests(TradeStructuralBase):
         self.assertEqual(self.lc.status, LetterOfCredit.Status.OPEN)
         self.assertEqual(self.lc.margin_amount, Decimal("10000.00"))
         self.assertEqual(self.bank.current_balance, before - Decimal("10000"))
-        self.assertEqual(self._balance(get_account(self.company, "1250")), Decimal("10000.00"))
+        self.assertEqual(self._balance(get_account(self.company, "1260")), Decimal("10000.00"))
 
     def test_settlement_closes_margin_against_supplier_and_bank(self):
         open_letter_of_credit(
@@ -292,7 +292,7 @@ class LetterOfCreditTests(TradeStructuralBase):
         # البنك يتحمل 50,000 − 10,000 هامش.
         self.assertEqual(self.bank.current_balance, before - Decimal("40000"))
         # الهامش أُقفل بالكامل على المورد، والذمة صفر.
-        self.assertEqual(self._balance(get_account(self.company, "1250")), Decimal("0.00"))
+        self.assertEqual(self._balance(get_account(self.company, "1260")), Decimal("0.00"))
         self.assertEqual(self._balance(get_account(self.company, "2000")), Decimal("0.00"))
         self.assertEqual(shipment_supplier_balance(self.import_shipment)["remaining_fc"], Decimal("0.000"))
 
@@ -343,7 +343,7 @@ class LetterOfCreditTests(TradeStructuralBase):
         self.bank.refresh_from_db()
         self.assertEqual(self.lc.status, LetterOfCredit.Status.CANCELLED)
         self.assertEqual(self.bank.current_balance, before + Decimal("10000"))
-        self.assertEqual(self._balance(get_account(self.company, "1250")), Decimal("0.00"))
+        self.assertEqual(self._balance(get_account(self.company, "1260")), Decimal("0.00"))
 
 
 class AccruedCostSettlementTests(TradeStructuralBase):

@@ -176,7 +176,29 @@ class PayrollPathsClosedTests(HrTestBase):
         ]
         self.assertTrue(any("basic_salary" in details for details in admin_details), admin_details[:2])
 
-        self._as(self.viewer)
+        # قارئ سجل تدقيق بلا صلاحية مرتبات. دور «مشاهدة فقط» لم يبقَ يقرأ
+        # السجل (بند 26)، فنستخدم دورًا مخصصًا يملك audit:view وhr:view فقط
+        # — وهو ما يقيسه هذا الاختبار: إخفاء حقول الأجر عن غير مشاهدي المرتبات.
+        from core.models import User
+        from permissions.models import Permission, Role, RolePermission
+        from permissions.services import assign_role
+
+        auditor_role, _ = Role.objects.get_or_create(
+            company=self.company, code="audit_no_payroll", defaults={"name_ar": "تدقيق بلا رواتب"}
+        )
+        for module_code, action in (("core", "view"), ("audit", "view"), ("hr", "view")):
+            permission = Permission.objects.filter(module__code=module_code, action=action).first()
+            if permission is not None:
+                RolePermission.objects.get_or_create(role=auditor_role, permission=permission)
+        auditor = User.objects.create_user(
+            username="auditor-no-payroll",
+            password="x",
+            company=self.company,
+            branch=self.branch,
+        )
+        assign_role(auditor, auditor_role, self.company, self.branch)
+
+        self._as(auditor)
         viewer_rows = self.client.get("/api/audit/logs/", {"resource_type": "employee"}).json()
         viewer_details = [
             json.dumps(row["details"], ensure_ascii=False) for row in viewer_rows["results"] if row["details"]

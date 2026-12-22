@@ -84,7 +84,7 @@ class SetupFlowTests(TestCase):
         self.assertNotIn("medical", active)
 
         # الأدوار الافتراضية الستة (آخرها «مدير مالي») + إسناد المدير
-        self.assertEqual(Role.objects.filter(company=company).count(), 6)
+        self.assertEqual(Role.objects.filter(company=company).count(), 8)
         self.assertTrue(UserRole.objects.filter(company=company, user__username="admin", role__code="admin").exists())
 
     def test_setup_rejects_bad_input(self):

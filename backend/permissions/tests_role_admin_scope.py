@@ -53,7 +53,8 @@ class RoleDeleteAssignedTests(TestCase):
         )
 
     def test_deleting_role_assigned_to_another_user_is_blocked(self):
-        role = _make_role(self.company, "cashier", "أمين خزينة", [("retail", "view")])
+        # كود غير محجوز: "cashier" صار دورًا افتراضيًا مبذورًا (بند 40).
+        role = _make_role(self.company, "teller", "أمين خزينة", [("retail", "view")])
         assign_role(self.clerk, role, self.company, self.branch)
         resp = self.client.delete(f"/api/permissions/roles/{role.pk}/")
         self.assertEqual(resp.status_code, 403, resp.content)

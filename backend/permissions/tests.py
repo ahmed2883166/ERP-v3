@@ -48,8 +48,10 @@ class PermissionTests(TestCase):
         return client
 
     def test_default_roles_seeded(self):
-        # 6 أدوار افتراضية بعد إضافة «مدير مالي» (finance_manager).
-        self.assertEqual(Role.objects.filter(company=self.company).count(), 6)
+        # 8 أدوار افتراضية: الستة الأصلية + «كاشير» و«موظف طبي» (بند 40).
+        self.assertEqual(Role.objects.filter(company=self.company).count(), 8)
+        self.assertTrue(Role.objects.filter(company=self.company, code="cashier").exists())
+        self.assertTrue(Role.objects.filter(company=self.company, code="medical_staff").exists())
         self.assertTrue(Role.objects.filter(company=self.company, code="hr").exists())
         # بذرة الصلاحيات: كل (موديول × إجراء) موجود
         self.assertTrue(Permission.objects.filter(module__code="retail", action="post").exists())

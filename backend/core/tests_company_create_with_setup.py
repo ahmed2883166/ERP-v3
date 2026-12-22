@@ -134,7 +134,7 @@ class CompanyCreateWithSetupTests(TestCase):
         self.assertTrue(manager.is_staff)
         self.assertTrue(UserRole.objects.filter(company=company, user=manager, role__code="admin").exists())
         # الأدوار الافتراضية الستة
-        self.assertEqual(Role.objects.filter(company=company).count(), 6)
+        self.assertEqual(Role.objects.filter(company=company).count(), 8)
 
         # الرد يحمل ملخص ما أُنشئ
         self.assertEqual(resp.data["company"]["name"], "شركة الإضافة")

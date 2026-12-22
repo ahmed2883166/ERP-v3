@@ -88,10 +88,18 @@ class EgyptTaxTests(TestCase):
         """
         self.assertEqual(self._tax(Decimal("620010") / Decimal("12")), Decimal("10729.38"))
 
-    def test_no_version_before_law_date(self):
-        # لا إصدار سارٍ قبل 2024-03-01 → رفض صريح، لا احتساب صامت.
+    def test_historical_versions_cover_pre_2024(self):
+        # بند 22: الإصدارات التاريخية مبذورة، فما قبل 2024-03-01 صار له
+        # احتساب صريح لا رفض. الحد الأدنى هو سريان قانون 82/2017.
+        config = resolve_tax_config("EG", datetime.date(2024, 2, 29))
+        self.assertEqual(str(config["annual_personal_exemption"]), "9000")
+        config_2017 = resolve_tax_config("EG", datetime.date(2018, 1, 31))
+        self.assertEqual(str(config_2017["annual_personal_exemption"]), "7000")
+
+    def test_no_version_before_2017_law(self):
+        # قبل سريان قانون 82/2017 لا إصدار → رفض صريح، لا احتساب صامت.
         with self.assertRaises(ValidationError):
-            resolve_tax_config("EG", datetime.date(2024, 2, 29))
+            resolve_tax_config("EG", datetime.date(2017, 6, 30))
 
     def test_unknown_country_refused_loudly(self):
         with self.assertRaises(ValidationError):

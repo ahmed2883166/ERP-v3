@@ -12,6 +12,8 @@ import './invoice-layout.css'
 import './tables.css'
 // شكل الدفعة الرابعة (فاتورة/موديولات/كارت صنف) — متغيرات ثيم فقط
 import './shape.css'
+// ورقة القوائم المالية: تُحمَّل بعد معيار الجداول فتغلب قواعده.
+import './statements.css'
 import App from './App.tsx'
 import { AuthProvider } from './auth.tsx'
 import { PermissionsProvider } from './permissions.tsx'

@@ -1,0 +1,247 @@
+/* ورقة القوائم المالية — تُحمَّل آخر ملفات الأنماط لتغلب معيار الجداول
+   الموحّد (`.print-area table` في tables.css)؛ ولهذا كل محدد هنا محدد
+   بـ .print-area أو .stmt-* بدرجة كافية.
+أبيض وأسود بلا ألوان ثيم: تُطبع على A4 كما تُرى، والأرقام بخط ثابت
+   العرض فتتراص الخانات عموديًا. */
+.print-area.print-bare {
+  /* الورقة تبني هوامشها بنفسها: أي حشو هنا يدفع الجدول خارج حدودها
+     فيُقطع العمود الأول (المبالغ في RTL). !important لأن قواعد النافذة
+     العريضة تحمل نوعية أعلى. */
+  border: 0 !important;
+  padding: 0 !important;
+  background: #fff;
+}
+.stmt-sheet {
+  color: #111;
+}
+.stmt-measure {
+  position: absolute;
+  inset-inline-start: -10000px;
+  top: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+.stmt-page {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  /* حشو أفقي بسيط: النص لا يلمس حدّ الورقة فيبدو مقصوصًا عند الطباعة. */
+  padding: 0 3px 6px;
+  background: #fff;
+  break-after: page;
+}
+.stmt-page:last-child {
+  break-after: auto;
+}
+.stmt-head {
+  padding-bottom: 6px;
+  margin-bottom: 8px;
+  border-bottom: 1.5px solid #111;
+}
+.stmt-head-main {
+  /* صف واحد: بيانات الشركة تأخذ ما تبقّى، وكتلة العنوان والفترة والتاريخ
+     لا تتكسر (كان التاريخ يلتف سطرين في رأس الورقة). */
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+}
+.stmt-company {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 0;
+  overflow: hidden;
+}
+.stmt-company-text {
+  min-width: 0;
+}
+.stmt-logo {
+  display: block;
+  max-height: 40px;
+  max-width: 108px;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  flex: 0 0 auto;
+}
+.stmt-company-name {
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.35;
+}
+.stmt-company-lines {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 12px;
+  overflow-wrap: anywhere;
+  margin-top: 2px;
+  font-size: 10.5px;
+  color: #333;
+  line-height: 1.5;
+}
+.stmt-doc {
+  text-align: left;
+  white-space: nowrap;
+  /* width: max-content حتى لا يُضغط العمود فيخرج نص التاريخ عن الورقة. */
+  flex: 0 0 auto;
+  width: max-content;
+}
+.stmt-doc > div {
+  white-space: nowrap;
+}
+.stmt-title {
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.35;
+}
+.stmt-period,
+.stmt-printdate {
+  font-size: 10.5px;
+  color: #333;
+  line-height: 1.5;
+}
+.stmt-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+  margin-top: 6px;
+  font-size: 10.5px;
+  color: #222;
+}
+.stmt-meta-label {
+  color: #555;
+}
+.print-area .stmt-table {
+  width: 100%;
+  border-collapse: collapse;
+  /* عرض تلقائي: عمود البيان يتمدد والمبالغ تأخذ عرض محتواها (nowrap)،
+     فتصلح الورقة لعمود مبلغ واحد (الميزانية والدخل) ولثمانية أعمدة
+     (ميزان المراجعة) بلا قاعدة لكل قائمة. */
+  table-layout: auto;
+  font-size: 11.5px;
+}
+.print-area .stmt-table th,
+.print-area .stmt-table td {
+  border: 0;
+  padding: 3px 6px;
+  text-align: start;
+  vertical-align: top;
+}
+.print-area .stmt-table thead th {
+  border-bottom: 1px solid #111;
+  background: #fff;
+  font-size: 11px;
+  font-weight: 700;
+}
+.print-area .stmt-table th.stmt-num,
+.print-area .stmt-table td.stmt-num {
+  /* عرض المحتوى: المبلغ لا يتكسر، والأعمدة تتوزع بعددها لا بنسبة ثابتة. */
+  width: 1%;
+}
+.print-area .stmt-table td:first-child {
+  overflow-wrap: anywhere;
+}
+.print-area .stmt-table .stmt-num {
+  text-align: left;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  direction: ltr;
+}
+.stmt-row td {
+  border-bottom: 1px solid #e6e6e6;
+}
+.stmt-group td {
+  padding-top: 9px;
+  font-weight: 700;
+  border-bottom: 1px solid #111;
+}
+.stmt-subtotal td {
+  font-weight: 600;
+  border-top: 1px solid #999;
+  border-bottom: 1px solid #999;
+  background: #fafafa;
+}
+.stmt-total td {
+  font-weight: 700;
+  font-size: 12px;
+  border-top: 1.5px solid #111;
+  border-bottom: 1.5px solid #111;
+  background: #f2f2f2;
+}
+.stmt-note td {
+  padding-top: 6px;
+  font-size: 10.5px;
+  color: #444;
+  border-bottom: 0;
+}
+.stmt-spacer td {
+  border-bottom: 0;
+  height: 6px;
+  padding: 0;
+}
+.stmt-note {
+  margin: 8px 0 0;
+  font-size: 10px;
+  color: #444;
+}
+.stmt-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: auto;
+  padding-top: 6px;
+  border-top: 1px solid #ccc;
+  font-size: 9.5px;
+  color: #555;
+}
+@media print {
+  .stmt-page {
+    break-after: page;
+  }
+  .stmt-page:last-child {
+    break-after: auto;
+  }
+  .stmt-measure {
+    display: none !important;
+  }
+  .print-area .stmt-table thead {
+    display: table-header-group;
+  }
+  .stmt-row {
+    break-inside: avoid;
+  }
+}
+
+/* ---- طباعة: الورقة بعرض منطقة الطباعة تمامًا ----
+   معاينة الطباعة تعيش داخل نافذة عريضة على الشاشة؛ في الورق يجب أن تكون
+   الورقة بعرض A4 ناقص الهوامش بالضبط، وإلا خرج العمود الأول (المبالغ في
+   RTL) خارج حدود الورقة فقُطع. */
+@media print {
+  .erp-modal-backdrop,
+  .erp-modal {
+    width: auto !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    box-shadow: none !important;
+  }
+  .print-area.print-bare,
+  .stmt-sheet,
+  .stmt-page {
+    width: 180mm !important;
+    max-width: 180mm !important;
+    margin: 0 !important;
+  }
+  .print-area.paper-a4-landscape.print-bare,
+  .print-area.paper-a4-landscape .stmt-sheet,
+  .print-area.paper-a4-landscape .stmt-page {
+    width: 277mm !important;
+    max-width: 277mm !important;
+  }
+  .stmt-page {
+    min-height: 0 !important;
+  }
+}

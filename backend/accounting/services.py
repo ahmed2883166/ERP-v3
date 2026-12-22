@@ -505,6 +505,8 @@ def control_account_reason(account) -> str | None:
 def seed_default_chart(company: Company):
     """إنشاء دليل الحسابات الافتراضي للشركة (إن لم يكن موجودًا)."""
     existing = set(ChartOfAccount.objects.filter(company=company).values_list("code", flat=True))
+    from .statement_class import derive_statement_class as _derive
+
     to_create = [
         ChartOfAccount(
             company=company,
@@ -514,6 +516,11 @@ def seed_default_chart(company: Company):
             # الحسابات الرقابية تأخذ دورها من الدليل الافتراضي؛ الشركة تستطيع
             # تغييره أو ضبطه على حسابات أخرى بدليلها المخصص.
             control_role=code if code in CONTROL_ACCOUNT_CODES else "",
+            # تصنيف القوائم يُبذر مع الحساب: حساب جديد بلا تصنيف كان يظهر
+            # في قسم «بنود تحتاج تصنيف» في الميزانية، فشركة جديدة تُفتح على
+            # ميزانية بلا تقسيم. القاعدة نفسها التي تملأ بها الهجرة الحسابات
+            # القائمة (0026) ونفس الدالة، فلا يختلف حساب جديد عن قديم.
+            statement_class=_derive(kind, [name], [code])[0],
         )
         for code, name, kind in DEFAULT_CHART
         if code not in existing

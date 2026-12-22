@@ -2071,6 +2071,10 @@ def settle_vat_return_by_offset(vat_return: VatReturn, *, reason, user=None) -> 
     المقدَّم ما زال يقول «مستحق» فلا يقبله حارس الرصيد في التسوية
     النقدية، ويبقى معلقًا بلا مسار.
 
+    المتبقي بعد سداد جزئي يُقفل كذلك: إقرار سُدّد منه جزء نقدًا ثم عُكست
+    فاتورة فصار 2100 صفرًا لا مسار له غيرهما (السداد يرفض لغياب الرصيد
+    والمقاصة كانت ترفض لوجود سداد) — فتُقفل المقاصة المتبقي وحده.
+
     الإقفال إجراء صريح يقرره المحاسب بسبب مكتوب: لا يُرحّل قيدًا لأن
     الدفتر صافٍ أصلًا (قيد الفاتورة وقيد عكسها يلغي أحدهما الآخر في
     2100)، وأي قيد هنا يخلق التزامًا أو رصيدًا وهميًا. الأثر المسجَّل:
@@ -2090,11 +2094,15 @@ def settle_vat_return_by_offset(vat_return: VatReturn, *, reason, user=None) -> 
     if vat_return.net_payable <= 0:
         raise ValueError("لا مستحق على هذا الإقرار — لا شيء يُقفل.")
     paid_so_far = vat_return_paid_amount(vat_return)
-    if paid_so_far > 0:
-        raise ValueError(
-            f"سُدّد {paid_so_far} من هذا الإقرار نقدًا — لا يُقفل مقابل رصيد دائن بعد سداد نقدي؛ "
-            "ألغِ الدفعة أولًا إن كان السداد خطأً، ثم أقفله."
-        )
+    # المتبقي بعد أي سداد جزئي هو ما يُقفل. كان الإقفال ممنوعًا كليًا بعد
+    # سداد نقدي، فإقرار سُدّد منه 400 ثم عُكست فاتورة صار 2100 صفرًا يقع في
+    # مأزق: السداد النقدي يرفض (لا رصيد يغطي المتبقي) والمقاصة ترفض (سبق
+    # سداد نقدي) — فلا مسار إقفال نظامي إلا بإلغاء سداد وقع فعلًا.
+    # القرار المحاسبي: تُقفل المقاصة **المتبقي وحده** (صافي الإقرار − ما
+    # سُدّد نقدًا)، وتبقى الدفعات النقدية على حالها في السجل والتدقيق.
+    remaining = _to_cents(vat_return.net_payable) - _to_cents(paid_so_far)
+    if remaining <= 0:
+        raise ValueError("لا مستحق متبقٍ على هذا الإقرار — لا شيء يُقفل مقابل الرصيد الدائن.")
     available = vat_account_balance(vat_return.company)
     if available > 0:
         raise ValueError(
@@ -2106,12 +2114,16 @@ def settle_vat_return_by_offset(vat_return: VatReturn, *, reason, user=None) -> 
     # يقول ذلك بدل أن يقرأ المسدَّد صفرًا على إقرار مقفل.
     VatReturnPayment.objects.create(
         vat_return=vat_return,
-        amount=vat_return.net_payable,
+        amount=remaining,
         payment_date=vat_return.period_end,
         treasury_account=None,
         treasury_transaction=None,
         created_by=user,
-        note=OFFSET_PAYMENT_NOTE,
+        note=(
+            OFFSET_PAYMENT_NOTE
+            if paid_so_far == 0
+            else f"{OFFSET_PAYMENT_NOTE} — المتبقي بعد سداد نقدي {_to_cents(paid_so_far)}"
+        ),
     )
     vat_return.status = VatReturn.Status.OFFSET
     vat_return.offset_reason = reason

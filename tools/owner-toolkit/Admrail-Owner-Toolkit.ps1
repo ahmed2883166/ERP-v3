@@ -1039,17 +1039,37 @@ function Set-ActiveDatabase {
 }
 
 function Invoke-UpdateInstallUi {
-    <# تحديث البرنامج لإصدار جديد: نسخة قاعدة + لقطة إصدار + كود جديد + migrate #>
+    <# تحديث البرنامج لإصدار جديد: نسخة قاعدة + لقطة إصدار + كود جديد + بناء + migrate #>
     Invoke-Ui {
-        $package = Show-InputDialog -Title "تحديث البرنامج" -Prompt "مجلد الحزمة الجديدة (المجلد الذي فيه backend\manage.py):" -Note "الحزمة الجديدة لا تحتاج .env ولا ترخيصًا — بيانات التثبيت الحالي تبقى كما هي."
+        $package = Show-InputDialog -Title "تحديث البرنامج" -Prompt "مسار حزمة التحديث: أرشيف ZIP أو مجلد فيه backend\manage.py" -Note "الحزمة الجديدة لا تحتاج .env ولا ترخيصًا — بيانات التثبيت الحالي تبقى كما هي. قبل أي تغيير: نسخة مشفرة من القاعدة ولقطة إصدار، وبعد الترحيل تُقارن أرقام ميزان المراجعة قبل/بعد."
         if ([string]::IsNullOrWhiteSpace($package)) { return }
         $package = $package.Trim().Trim('"')
-        if (-not (Test-Path -LiteralPath $package -PathType Container)) { throw ("المجلد غير موجود: " + $package) }
+        if (-not (Test-Path -LiteralPath $package)) { throw ("المسار غير موجود: " + $package) }
+        $isFolder = Test-Path -LiteralPath $package -PathType Container
+        if (-not $isFolder -and ([System.IO.Path]::GetExtension($package).ToLowerInvariant() -ne ".zip")) {
+            throw "اختر أرشيف ZIP أو مجلد الحزمة (المجلد الذي فيه backend\manage.py)."
+        }
         if (-not (Confirm-Ui ("هيتعمل تحديث البرنامج من:`n" + $package + "`n`nقبلها: نسخة مشفرة من قاعدة البيانات ولقطة إصدار كاملة، فالرجوع متاح.`nالبرنامج هيقف أثناء التحديث، وبياناتك (.env والترخيص والمرفقات والنسخ) مش هتتلمس.`n`nنكمّل؟") "تحديث البرنامج")) { return }
         if (-not (Get-PgAdminFromUi)) { return }
         $result = Update-ErpInstall -Target (Get-AppRoot) -Source $package -PgAdminPassword $script:PgAdminPassword -OnLine { param($line) Write-Ui $line }
         Update-VersionsText
-        Show-UiInfo ("اكتمل التحديث.`n`nالإصدار: " + $result.Version + "`nملفات تغيّرت: " + $result.Copied + "`nنسخة قاعدة البيانات: " + $result.Backup + "`nلقطة الرجوع: " + $result.Snapshot + "`n`nشغّل البرنامج من تبويب «الحالة والتشغيل».") "تحديث البرنامج"
+        $lines = @(
+            "اكتمل التحديث.",
+            "",
+            ("الإصدار: " + $result.Version),
+            ("ملفات تغيّرت: " + $result.Copied),
+            ("الواجهة: " + $(if ($result.FrontendBuilt) { "اتبنيت الآن" } else { "مبنية داخل الحزمة — لا بناء" })),
+            ("ميزان المراجعة: " + $(if ($result.TrialBalance -and $result.TrialBalance.Available) { $result.TrialBalance.Detail } else { "لم تتوفر المقارنة" })),
+            ("نسخة قاعدة البيانات: " + $result.Backup),
+            ("لقطة الرجوع: " + $result.Snapshot),
+            "",
+            "شغّل البرنامج من تبويب «الحالة والتشغيل»."
+        )
+        if ($result.TrialBalance -and $result.TrialBalance.Available -and $result.TrialBalance.Changed) {
+            $lines += ""
+            $lines += "تحذير: أرقام الميزان تغيّرت — راجعها قبل تسليم العميل (الرجوع متاح من نفس التبويب)."
+        }
+        Show-UiInfo ($lines -join "`n") "تحديث البرنامج"
     }
 }
 

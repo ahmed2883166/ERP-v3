@@ -678,6 +678,18 @@ export default function ChartOfAccountsPage() {
         ) : (
           <div className="table-wrap page-height">
             <table className="table">
+              {/* عروض الأعمدة: بلا <colgroup> كان table-layout:fixed يقسمها بالتساوي
+                  فيضيق عمود الحساب وعمود الإجراءات، وينكسر «تعديل» و«+ فرعي»
+                  حرفًا تحت حرف. العمود المرن واحد (الحساب) والباقي بعرض ثابت. */}
+              <colgroup>
+                <col className="col-name" />
+                <col className="col-code" />
+                <col style={{ width: "11rem" }} />
+                <col style={{ width: "7rem" }} />
+                <col style={{ width: "8rem" }} />
+                <col style={{ width: "7rem" }} />
+                <col style={{ width: "10.5rem" }} />
+              </colgroup>
               <thead>
                 <tr>
                   <th>الحساب</th>

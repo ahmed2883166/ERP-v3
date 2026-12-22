@@ -962,6 +962,7 @@ def _customer_invoice_carrying_remaining(
         posted_for=lambda customer_id: posted,
         stored=stored,
         pool=pool_holder,
+        customer_id=customer.pk,
     )
     pool = pool_holder[customer.pk]
     return _carrying_from_parts(
@@ -979,7 +980,7 @@ def _customer_invoice_carrying_remaining(
     )
 
 
-def _post_dated_received_settlements(company, as_of_date=None, branch=None, include_inactive=False):
+def _post_dated_received_settlements(company, as_of_date=None, branch=None, include_inactive=False, customer_id=None):
     """بند ٣٢: الشيك الوارد المؤجل المستلَم سدادٌ للعميل.
 
     استلام الشيك يرحّل مدين أوراق قبض / دائن 1100 بقيد مباشر (بلا إيصال
@@ -1003,6 +1004,7 @@ def _post_dated_received_settlements(company, as_of_date=None, branch=None, incl
             post_dated_receipt_entry_id__isnull=False,
             issue_date__lte=as_of_date if as_of_date is not None else datetime.date.max,
             **({"branch": branch} if branch is not None else {}),
+            **({"customer_id": customer_id} if customer_id is not None else {}),
         )
         .select_related("post_dated_receipt_entry")
         .prefetch_related("allocations")
@@ -1056,19 +1058,31 @@ def _post_dated_received_settlements(company, as_of_date=None, branch=None, incl
     return rows
 
 
-def _apply_post_dated_settlements(company, *, as_of_date, branch, posted_for, stored, pool):
+def _apply_post_dated_settlements(company, *, as_of_date, branch, posted_for, stored, pool, customer_id=None):
     """يُسقط سداد الشيكات المؤجلة على فواتير العميل — منطق واحد لمسارين.
 
     خطة الشيك فاتورةً فاتورة أولًا، والباقي غير الموزَّع (أو فاتورة خارج
     المتبقي) يُحسب نقدًا محصَّلًا فيُوزَّع FIFO في `_carrying_from_parts`.
+
+    customer_id: مسار عميل واحد (مستحق/إيصال/تحصيل/شاشة الشريك) — يُقصر
+    الشيكات على عميله. بلا التقييد كانت تسوية شيك عميل آخر تُكتب في حوض
+    فيه مفتاح عميل المسار وحده، فينهار الطلب بـKeyError: شيك مؤجل واحد
+    لأي عميل كان يُسقط حساب مستحق وقائمة العملاء ولوحة التحكم لكل الشركة
+    (بند ١ — حرج). والكتابة نفسها بلا افتراض وجود المفتاح، فأي قاموس
+    عادي يمرّ بلا انهيار.
     """
-    for settlement in _post_dated_received_settlements(company, as_of_date=as_of_date, branch=branch):
-        customer_id = settlement["customer_id"]
+    settlements = _post_dated_received_settlements(
+        company, as_of_date=as_of_date, branch=branch, customer_id=customer_id
+    )
+    for settlement in settlements:
+        settlement_customer_id = settlement["customer_id"]
+        if customer_id is not None and settlement_customer_id != customer_id:
+            continue
         invoice_id = settlement["invoice_id"]
-        invoices = {inv.pk: inv for inv in posted_for(customer_id)}
+        invoices = {inv.pk: inv for inv in posted_for(settlement_customer_id)}
         invoice = invoices.get(invoice_id) if invoice_id else None
         if invoice is None:
-            pool[customer_id] += settlement["amount"]
+            pool[settlement_customer_id] = pool.get(settlement_customer_id, Decimal("0")) + settlement["amount"]
             continue
         # الخطة لا تُسدد فوق مستحق الفاتورة: الزيادة تعود نقدًا محصَّلًا
         # فيُوزَّع FIFO على بقية فواتير العميل بدل أن تضيع.
@@ -1078,7 +1092,7 @@ def _apply_post_dated_settlements(company, *, as_of_date, branch, posted_for, st
         if take > 0:
             stored[invoice_id] = already + take
         if settlement["amount"] - take > 0:
-            pool[customer_id] += settlement["amount"] - take
+            pool[settlement_customer_id] = pool.get(settlement_customer_id, Decimal("0")) + settlement["amount"] - take
 
 
 def _carrying_prefetch(company, as_of_date=None, branch=None):
@@ -5488,6 +5502,7 @@ def post_dated_settled_on_invoice(company, invoice) -> Decimal:
         posted_for=lambda _customer_id: posted,
         stored=stored,
         pool=pool,
+        customer_id=invoice.customer_id,
     )
     leftover = pool.get(invoice.customer_id, Decimal("0"))
     if leftover > 0:

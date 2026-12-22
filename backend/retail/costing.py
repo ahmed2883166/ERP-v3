@@ -140,11 +140,15 @@ def _assert_serial_whole(product, quantity, label="الكمية"):
     assert_whole_serial_quantity(product, quantity, label=label)
 
 
-def _layered_quantity(*, company, branch, product, warehouse) -> Decimal:
-    """مجموع كميات طبقات التكلفة لنفس (المخزن، الصنف) في الفرع."""
+def _layered_quantity(*, company, branch, product, warehouse, layer_model=None) -> Decimal:
+    """مجموع كميات طبقات التكلفة لنفس (المخزن، الصنف) في الفرع.
+
+    layer_model: نموذج الطبقات التاريخي عند التشغيل من هجرة بيانات (وإلا الحي).
+    """
     from django.db.models import Sum
 
-    qs = StockCostLayer.objects.filter(company=company, branch=branch, product=product, quantity__gt=0)
+    layer_model = layer_model or StockCostLayer
+    qs = layer_model.objects.filter(company=company, branch=branch, product=product, quantity__gt=0)
     if warehouse is None:
         qs = qs.filter(warehouse__isnull=True)
     else:

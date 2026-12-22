@@ -77,6 +77,11 @@ class DocumentNumberMixin:
 
 class PurchaseOrderLineSerializer(NonNegativeLineMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     product_name = serializers.CharField(source="product.name", read_only=True)
+    # وحدة الإدخال ومعاملها — يُحسب المعامل في الخادم ويُحفظ لقطةً على السطر.
+    unit_name = serializers.CharField(source="unit.name", read_only=True)
+    # الوحدة الأساسية للصنف: شاشة إذن الاستلام تعرض بها المتبقي وتستلم بها.
+    base_unit = serializers.IntegerField(source="product.base_unit_id", read_only=True)
+    base_unit_name = serializers.CharField(source="product.base_unit.name", read_only=True)
     # المتبقي للفوترة = كمية الأمر − المفوتر، لا − المستلم: بضاعة
     # استُلمت بإذن ولم تُفوتر بعد كان «كمية − مستلم» صفرًا فلا تُفوتر
     # أبدًا (بند ٣/٤). تُحسب من بنود فواتير الشراء المرحّلة المرتبطة بالبند.
@@ -90,6 +95,11 @@ class PurchaseOrderLineSerializer(NonNegativeLineMixin, CompanyScopedRelatedFiel
             "product",
             "product_name",
             "quantity",
+            "unit",
+            "unit_name",
+            "base_unit",
+            "base_unit_name",
+            "unit_factor",
             "received_quantity",
             "invoiced_quantity",
             "uninvoiced_quantity",
@@ -101,29 +111,54 @@ class PurchaseOrderLineSerializer(NonNegativeLineMixin, CompanyScopedRelatedFiel
             "received_quantity",
             "invoiced_quantity",
             "uninvoiced_quantity",
+            "unit_factor",
             "line_total",
         ]
         # التكلفة اختيارية: تُحلّ من قائمة أسعار الشراء عند الإنشاء.
         extra_kwargs = {"unit_cost": {"required": False}}
 
+    def validate(self, attrs):
+        """الوحدة تُتحقق مرة واحدة هنا: وحدة غير معرَّفة على الصنف تُرفض
+        برسالة عربية، والمعامل يُحسب في الخادم لا يُقبل من الواجهة."""
+        attrs = super().validate(attrs)
+        product = attrs.get("product", getattr(self.instance, "product", None))
+        unit = attrs.get("unit", getattr(self.instance, "unit", None))
+        if product is not None:
+            try:
+                unit_obj, factor = resolve_line_unit(product, unit)
+            except ValueError as exc:
+                raise serializers.ValidationError({"unit": str(exc)}) from None
+            if unit_obj is not None:
+                attrs["unit_factor"] = factor
+        return attrs
+
     @staticmethod
-    def _invoiced(obj):
-        """المفوتر تراكميًا من بنود فواتير الشراء المرحّلة المرتبطة بالبند."""
+    def _invoiced_base(obj):
+        """المفوتر تراكميًا **بالوحدة الأساسية** من فواتير الشراء المرحّلة.
+
+        بنود الفواتير قد تكون بوحدات مختلفة (كرتونة/قطعة)، فالجمع يكون على
+        `base_quantity()` ثم يُردّ لوحدة البند — جمع الكميات الخام كان يخلط
+        الوحدات فيظهر المفوتر ١٢٠ على أمر بـ١٠ كراتين.
+        """
         annotated = getattr(obj, "invoiced_total", None)
         if annotated is not None:
             return Decimal(annotated)
         # invoice_lines محمّلة مسبقًا في شاشة الأوامر (Prefetch)، وإلا
         # استعلام واحد لهذا البند.
         return sum(
-            (line.quantity for line in obj.invoice_lines.all() if line.invoice.status == PurchaseInvoice.Status.POSTED),
+            (
+                line.base_quantity()
+                for line in obj.invoice_lines.all()
+                if line.invoice.status == PurchaseInvoice.Status.POSTED
+            ),
             Decimal("0"),
         )
 
     def get_invoiced_quantity(self, obj):
-        return self._invoiced(obj)
+        return obj.to_order_unit(self._invoiced_base(obj))
 
     def get_uninvoiced_quantity(self, obj):
-        return Decimal(obj.quantity) - self._invoiced(obj)
+        return Decimal(obj.quantity) - self.get_invoiced_quantity(obj)
 
 
 class PurchaseOrderSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -1076,6 +1111,8 @@ class GoodsReceiptLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
 
     product_name = serializers.CharField(source="product.name", read_only=True)
     uninvoiced_quantity = serializers.DecimalField(max_digits=14, decimal_places=3, read_only=True)
+    # وحدة الاستلام: قد تخالف وحدة أمر الشراء (استلام بالقطعة على أمر بالكرتونة).
+    unit_name = serializers.CharField(source="unit.name", read_only=True)
 
     class Meta:
         model = GoodsReceiptLine
@@ -1085,6 +1122,9 @@ class GoodsReceiptLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
             "product",
             "product_name",
             "received_quantity",
+            "unit",
+            "unit_name",
+            "unit_factor",
             "unit_cost",
             "invoiced_quantity",
             "uninvoiced_quantity",
@@ -1092,9 +1132,28 @@ class GoodsReceiptLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
             "expiry_date",
             "serial_numbers",
         ]
-        read_only_fields = ["invoiced_quantity", "uninvoiced_quantity"]
+        read_only_fields = ["invoiced_quantity", "uninvoiced_quantity", "unit_factor"]
         # المنتج والتكلفة يُشتقان من بند أمر الشراء إن لم يُرسلا.
         extra_kwargs = {"product": {"required": False}, "unit_cost": {"required": False}}
+
+    def validate(self, attrs):
+        """الوحدة: تُورَّث من بند أمر الشراء إن لم تُرسل، والمعامل يُحسب هنا."""
+        attrs = super().validate(attrs)
+        pol = attrs.get("purchase_order_line", getattr(self.instance, "purchase_order_line", None))
+        product = attrs.get("product") or (pol.product if pol is not None else getattr(self.instance, "product", None))
+        unit = attrs.get("unit", getattr(self.instance, "unit", None))
+        if unit is None and pol is not None:
+            unit = pol.unit
+            if unit is not None:
+                attrs["unit"] = unit
+        if product is not None:
+            try:
+                unit_obj, factor = resolve_line_unit(product, unit)
+            except ValueError as exc:
+                raise serializers.ValidationError({"unit": str(exc)}) from None
+            if unit_obj is not None:
+                attrs["unit_factor"] = factor
+        return attrs
 
 
 class GoodsReceiptNoteSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):

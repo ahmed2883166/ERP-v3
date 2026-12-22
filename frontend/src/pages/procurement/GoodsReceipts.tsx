@@ -1,7 +1,15 @@
 import { Fragment, useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import { inputValue, readInput } from "../commercial";
-import { apiGet, apiPost, companyIdOf, fmtMoney, type PurchaseOrder } from "../../api";
+import {
+  apiGet,
+  apiPost,
+  companyIdOf,
+  fmtMoney,
+  type ProductUnit,
+  type PurchaseOrder,
+  type PurchaseOrderLine,
+} from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
@@ -31,6 +39,10 @@ export interface GoodsReceiptLine {
   product: number;
   product_name?: string;
   received_quantity: string;
+  /** وحدة الاستلام: قد تخالف وحدة أمر الشراء (قطعة على أمر بالكرتونة). */
+  unit?: number | null;
+  unit_name?: string;
+  unit_factor?: string | number | null;
   unit_cost: string;
   invoiced_quantity: string;
   uninvoiced_quantity: string;
@@ -54,12 +66,24 @@ export interface GoodsReceipt {
 
 type OrderWithBranch = PurchaseOrder & { branch: number };
 
+interface UnitOption {
+  id: number;
+  name: string;
+  factor: number;
+}
+
 interface ReceiptDraftLine {
   purchase_order_line: number;
   product_name: string;
+  /** المطلوب والمستلم سابقًا بوحدة بند الأمر، والتحويل للأساس بالمعامل. */
   ordered: number;
   already_received: number;
+  po_factor: number;
   quantity: number;
+  /** وحدة الاستلام المختارة ومعاملها (١ = الوحدة الأساسية). */
+  unit: string;
+  unit_factor: number;
+  unit_options: UnitOption[];
   batch_number: string;
   expiry_date: string;
   serial_numbers: string;
@@ -85,6 +109,12 @@ export default function GoodsReceiptsPage() {
   // من مخزن تحتاج تحديد المستودع الذي دخلته البضاعة.
   const [warehouse, setWarehouse] = useState("");
   const [draftLines, setDraftLines] = useState<ReceiptDraftLine[]>([]);
+  // وحدات الأصناف: بها يُستلم بوحدة تخالف وحدة أمر الشراء (١٢٠ قطعة على
+  // أمر بـ١٠ كراتين)، والمقارنة مع المتبقي تكون بالوحدة الأساسية.
+  const productUnits = useLoad<ProductUnit[]>(
+    () => apiGet<ProductUnit[]>(`/retail/product-units/?company=${companyId}`),
+    [companyId],
+  );
 
   const orders = useLoad<OrderWithBranch[]>(
     () => apiGet<OrderWithBranch[]>(`/purchasing/orders/?company=${companyId}`),
@@ -125,6 +155,28 @@ export default function GoodsReceiptsPage() {
   };
   const actions = useDocAction("/purchasing/goods-receipts", reload);
 
+  // وحدات بند الأمر: الأساسية أولًا ثم وحدة الأمر ثم البديلة للصنف.
+  const unitOptionsFor = (line: PurchaseOrderLine): UnitOption[] => {
+    const options: UnitOption[] = [];
+    if (line.base_unit) {
+      options.push({ id: line.base_unit, name: line.base_unit_name ?? "الوحدة الأساسية", factor: 1 });
+    }
+    if (line.unit && line.unit !== line.base_unit) {
+      options.push({
+        id: line.unit,
+        name: line.unit_name ?? String(line.unit),
+        factor: Number(line.unit_factor ?? 1) || 1,
+      });
+    }
+    for (const row of (productUnits.data ?? []).filter(
+      (r) => r.product === line.product && r.is_active !== false,
+    )) {
+      if (options.some((o) => o.id === row.unit)) continue;
+      options.push({ id: row.unit, name: row.unit_name ?? String(row.unit), factor: Number(row.factor) });
+    }
+    return options;
+  };
+
   const pickOrder = (value: string) => {
     setOrderId(value);
     const order = (orders.data ?? []).find((o) => String(o.id) === value);
@@ -133,16 +185,26 @@ export default function GoodsReceiptsPage() {
       return;
     }
     setDraftLines(
-      (order.lines ?? []).map((l) => ({
-        purchase_order_line: l.id ?? 0,
-        product_name: l.product_name ?? "",
-        ordered: Number(l.quantity),
-        already_received: Number(l.received_quantity ?? 0),
-        quantity: Math.max(0, Number(l.quantity) - Number(l.received_quantity ?? 0)),
-        batch_number: "",
-        expiry_date: "",
-        serial_numbers: "",
-      })),
+      (order.lines ?? []).map((l) => {
+        const unit_options = unitOptionsFor(l);
+        // الافتراضي وحدة أمر الشراء نفسها — الاستلام بوحدة أخرى اختيار صريح.
+        const poUnit = l.unit ?? l.base_unit ?? null;
+        const po_factor = Number(l.unit_factor ?? 1) || 1;
+        return {
+          purchase_order_line: l.id ?? 0,
+          product_name: l.product_name ?? "",
+          ordered: Number(l.quantity),
+          already_received: Number(l.received_quantity ?? 0),
+          po_factor,
+          quantity: Math.max(0, Number(l.quantity) - Number(l.received_quantity ?? 0)),
+          unit: poUnit ? String(poUnit) : "",
+          unit_factor: unit_options.find((o) => o.id === poUnit)?.factor ?? po_factor,
+          unit_options,
+          batch_number: "",
+          expiry_date: "",
+          serial_numbers: "",
+        };
+      }),
     );
   };
 
@@ -156,10 +218,12 @@ export default function GoodsReceiptsPage() {
       if (!Number.isFinite(l.quantity) || l.quantity < 0) {
         return setFormError(`السطر ${i + 1}: أدخل كمية استلام صحيحة.`);
       }
-      const remaining = l.ordered - l.already_received;
-      if (l.quantity > remaining) {
+      // المقارنة بالوحدة الأساسية: الاستلام بالقطعة على أمر بالكرتونة.
+      const remainingBase = Math.round((l.ordered - l.already_received) * l.po_factor * 1000) / 1000;
+      const enteredBase = Math.round(l.quantity * (l.unit_factor || 1) * 1000) / 1000;
+      if (enteredBase > remainingBase) {
         return setFormError(
-          `السطر ${i + 1}: الكمية المستلمة ${l.quantity} تتجاوز المتبقي من أمر الشراء (${remaining}).`,
+          `السطر ${i + 1}: الكمية المستلمة ${enteredBase} تتجاوز المتبقي من أمر الشراء (${remainingBase}) بالوحدة الأساسية.`,
         );
       }
     }
@@ -179,6 +243,7 @@ export default function GoodsReceiptsPage() {
         warehouse: warehouse ? Number(warehouse) : null,
         lines: valid.map((l) => ({
           purchase_order_line: l.purchase_order_line,
+          unit: l.unit ? Number(l.unit) : null,
           received_quantity: l.quantity,
           batch_number: l.batch_number || undefined,
           expiry_date: l.expiry_date || undefined,
@@ -205,7 +270,7 @@ export default function GoodsReceiptsPage() {
     (r.lines ?? [])
       .map(
         (l) =>
-          `${l.product_name ?? "?"} × ${l.received_quantity}` +
+          `${l.product_name ?? "?"} × ${l.received_quantity}${l.unit_name ? ` ${l.unit_name}` : ""}` +
           (Number(l.invoiced_quantity) > 0 ? ` (مفوتر ${l.invoiced_quantity})` : ""),
       )
       .join("، ") || "—";
@@ -264,7 +329,7 @@ export default function GoodsReceiptsPage() {
                     <thead>
                       <tr>
                         <th>المنتج</th><th>المطلوب</th><th>المستلم سابقًا</th>
-                        <th>المتبقي</th><th>المستلم الآن</th>
+                        <th>المتبقي</th><th>الوحدة</th><th>المستلم الآن</th>
                         <th>التشغيلة / الصلاحية</th><th>السيريالات</th>
                       </tr>
                     </thead>
@@ -275,6 +340,29 @@ export default function GoodsReceiptsPage() {
                           <td>{l.ordered}</td>
                           <td>{l.already_received}</td>
                           <td>{l.ordered - l.already_received}</td>
+                          <td>
+                            <select
+                              aria-label="وحدة الاستلام"
+                              value={l.unit}
+                              disabled={l.unit_options.length <= 1}
+                              onChange={(e) => {
+                                const unitId = e.target.value;
+                                const option = l.unit_options.find((o) => String(o.id) === unitId);
+                                const next = [...draftLines];
+                                next[i] = {
+                                  ...l,
+                                  unit: unitId,
+                                  unit_factor: option ? option.factor : 1,
+                                };
+                                setDraftLines(next);
+                              }}
+                            >
+                              {l.unit_options.length === 0 && <option value="">—</option>}
+                              {l.unit_options.map((u) => (
+                                <option key={u.id} value={String(u.id)}>{u.name}</option>
+                              ))}
+                            </select>
+                          </td>
                           <td>
                             <input
                               type="number"

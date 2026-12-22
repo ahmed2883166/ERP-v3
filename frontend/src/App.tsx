@@ -22,6 +22,7 @@ import {
 import { useAuth } from "./auth";
 import { usePermissions } from "./permissions";
 import { Logo } from "./components/Logo";
+import { GlobalSearch } from "./components/GlobalSearch";
 import { humanizeError } from "./errors";
 import {
   filterNavGroups,
@@ -597,6 +598,11 @@ function Shell({ children }: { children: ReactNode }) {
   );
 
   const groups = useMemo(() => groupMenus(visibleMenus), [visibleMenus]);
+  // شاشات البحث العام: نفس القوائم المرئية للمستخدم، فلا نتيجة لشاشة ممنوعة.
+  const globalSearchScreens = useMemo(
+    () => groups.flatMap((group) => group.items.map((item) => ({ label: item.label_ar, path: item.path }))),
+    [groups],
+  );
   const searchingNav = navSearch.trim().length > 0;
   const filteredGroups = useMemo(
     () => filterNavGroups(groups, navSearch),
@@ -891,6 +897,7 @@ function Shell({ children }: { children: ReactNode }) {
       </aside>
       <div className="main">
         <header className="topbar">
+          <GlobalSearch screens={globalSearchScreens} />
           <button
             type="button"
             className="sidebar-toggle"

@@ -81,6 +81,34 @@ class Cheque(models.Model):
         max_length=64,
         blank=True,
     )
+    # بند ٣٣: عملة الشيك وسعر صرفه وقيمته الأجنبية. الشيك الأجنبي كان
+    # يُسجَّل بمبلغ محلي فقط، والمبلغ الأجنبي يعيش على سطر التوزيع وحده —
+    # فلا يعرف مستند الشيك عملته ولا سعره، ولا يمكن تسجيل شيك بلا فاتورة
+    # أجنبية تحمل قيمته. `amount` يبقى القيمة بالعملة المحلية (أساس كل
+    # التقارير والقيود)، وهذه الحقول تصف الورقة نفسها.
+    currency = models.ForeignKey(
+        "core.Currency",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="عملة الشيك",
+        related_name="cheques",
+    )
+    exchange_rate = models.DecimalField(
+        "سعر الصرف",
+        max_digits=18,
+        decimal_places=6,
+        null=True,
+        blank=True,
+    )
+    amount_fc = models.DecimalField(
+        "المبلغ بعملة الشيك",
+        max_digits=15,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
+
     status = models.CharField(
         "الحالة",
         max_length=16,

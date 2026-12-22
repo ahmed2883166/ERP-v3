@@ -20,7 +20,7 @@
 """
 
 import datetime
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 from django.db import IntegrityError, transaction
 from django.db.models import CharField, DecimalField, OuterRef, Subquery, Sum
@@ -260,6 +260,42 @@ def _load_plan_invoice(kind, company, invoice_id):
     return PurchaseInvoice.objects.filter(pk=invoice_id, company=company).first()
 
 
+def _resolve_cheque_currency(company, *, currency, exchange_rate, amount_fc, amount, issue_date):
+    """يتحقق من عملة الشيك وسعره وقيمته الأجنبية ويعيدها متسقة (بند ٣٣).
+
+    الشيك بالعملة المحلية لا يحمل حقولًا أجنبية. الشيك الأجنبي يحمل عملته،
+    وقيمته بعملتها، وسعرًا يجعل `amount` (المبلغ المحلي) = القيمة × السعر.
+    ما ينقص يُشتق من الاثنين الآخرين، وما يتناقض يُرفض بدل أن يُخزَّن
+    مستند يقول رقمين مختلفين عن نفس الورقة.
+    """
+    if currency is None:
+        if amount_fc not in (None, "") or exchange_rate not in (None, ""):
+            raise ValueError("المبلغ الأجنبي وسعر الصرف يحتاجان عملة شيك أجنبية — حدّد العملة أولًا.")
+        return None, None, None
+    if currency.pk == company.currency_id:
+        # عملة الشركة نفسها: لا معنى لحقول أجنبية.
+        return None, None, None
+    amount = _money(amount, label="مبلغ الشيك")
+    fc = _money(amount_fc, label="المبلغ بعملة الشيك") if amount_fc not in (None, "") else None
+    rate = Decimal(str(exchange_rate)) if exchange_rate not in (None, "") else None
+    if rate is not None and rate <= 0:
+        raise ValueError("سعر الصرف يجب أن يكون أكبر من صفر.")
+    if fc is not None and fc <= 0:
+        raise ValueError("المبلغ بعملة الشيك يجب أن يكون أكبر من صفر.")
+    if fc is None and rate is None:
+        raise ValueError("الشيك الأجنبي يحتاج المبلغ بعملة الشيك أو سعر الصرف — أحدهما على الأقل.")
+    if fc is None:
+        fc = (amount / rate).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    if rate is None:
+        rate = (amount / fc).quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
+    expected = (fc * rate).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    if abs(expected - amount) > Decimal("0.01"):
+        raise ValueError(
+            f"المبلغ المحلي ({amount}) لا يساوي قيمة الشيك بعملته ({fc} × {rate} = {expected}) — صحّح السعر أو المبلغ."
+        )
+    return currency, rate, fc
+
+
 def _medical_invoice_for_cheque(company, invoice_id):
     """فاتورة الزيارة التي يسددها شيك طبي — مرحّلة وتخص الشركة.
 
@@ -393,6 +429,9 @@ def create_cheque(
     allocate_to_balance=False,
     party_type=None,
     medical_invoice_id=None,
+    currency=None,
+    exchange_rate=None,
+    amount_fc=None,
 ):
     """تسجيل شيك جديد — بلا أي قيد محاسبي (وعد فقط).
 
@@ -468,6 +507,16 @@ def create_cheque(
             raise ValueError("المورّد لا ينتمي إلى هذه الشركة.")
     else:
         raise ValueError("نوع الشيك غير صحيح.")
+    # بند ٣٣: عملة الشيك وسعره وقيمته الأجنبية — تصف الورقة نفسها، والمبلغ
+    # المحلي (`amount`) يبقى أساس كل القيود والتقارير.
+    currency, exchange_rate, amount_fc = _resolve_cheque_currency(
+        company,
+        currency=currency,
+        exchange_rate=exchange_rate,
+        amount_fc=amount_fc,
+        amount=amount,
+        issue_date=issue_date,
+    )
     plan = _plan_rows(allocations)
     # بند ٢٢٧: لا سكوت على شيك وارد بلا تصنيف.
     if medical_invoice is not None:
@@ -547,6 +596,9 @@ def create_cheque(
                 allocation_mode=allocation_mode,
                 party_type=party_type,
                 medical_invoice_id=medical_invoice_id,
+                currency=currency,
+                exchange_rate=exchange_rate,
+                amount_fc=amount_fc,
                 medical_invoice_number=(medical_invoice.number if medical_invoice is not None else ""),
             )
         _store_plan(cheque, plan, created_by=created_by)

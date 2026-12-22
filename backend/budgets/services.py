@@ -31,6 +31,11 @@ def _to_cents(value: Decimal) -> Decimal:
     return Decimal(value).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
+# أنواع القيود الافتتاحية: رصيد بداية لا حركة أداء (تُستخدم في استبعادها
+# من «فعلي» حسابات المصروف/الإيراد، وفي سطر الملاحظة الذي يُعلنها).
+OPENING_SOURCE_TYPES = ("opening_entry", "opening", "opening_balance")
+
+
 def _natural_net(kind: str, debit: Decimal, credit: Decimal) -> Decimal:
     """صافي في الاتجاه الطبيعي للحساب (إيراد/مصروف/أصل/خصم)."""
     net = Decimal(debit or "0") - Decimal(credit or "0")
@@ -539,14 +544,39 @@ def budget_vs_actual(
     # افتتاحي على حساب مصروف/إيراد ليس أداءً، وإدخاله يفسد المقارنة (موازنة
     # ٥٠٠٬٠٠٠ وافتتاحي ٢٬٠٠٠٬٠٠٠ يظهر تجاوزًا وهميًا). أما حساب الميزانية
     # (أصل/خصم/حقوق) فسقفه رصيد مستهدف، والافتتاحي جزء من ذلك الرصيد فيبقى.
+    # أنواع قيود الافتتاحي الفعلية في البرنامج: `opening_entry` من مسار
+    # الإدخال، و`opening`/`opening_balance` من الاستيراد. كلها رصيد بداية
+    # لا أداء، فلا تُحسب في «فعلي» حساب مصروف/إيراد.
+    opening_types = OPENING_SOURCE_TYPES
+    movement_qs = period_qs.exclude(
+        Q(entry__source_type__in=("closing", "opening"))
+        | (Q(entry__source_type__in=opening_types) & Q(account__kind__in=("expense", "revenue")))
+    )
     movement_rows = {
         row["account_id"]: row
         for row in (
-            period_qs.exclude(entry__source_type__in=("closing", "opening"))
-            .values("account_id", "account__code", "account__name_ar", "account__kind")
-            .annotate(debit=Sum("debit"), credit=Sum("credit"))
+            movement_qs.values("account_id", "account__code", "account__name_ar", "account__kind").annotate(
+                debit=Sum("debit"), credit=Sum("credit")
+            )
         )
     }
+    # BG-14: الافتتاحي على حساب أداء لا يُحسب أداءً — لكن المبلغ كان يختفي
+    # من التقرير بلا أثر: رصيد افتتاحي حقيقي (مصروف مؤجل/مستحق مرحّل) أو
+    # رصيد موازنة وُضع بالغلط على حساب أداء. يُجمَع هنا ليُعلَن في سطر
+    # ملاحظة صريح يراجعه المحاسب بدل أن يضيع.
+    opening_on_performance = [
+        {
+            "account": row["account__code"],
+            "account_name": row["account__name_ar"],
+            "amount": str(_natural_net(row["account__kind"], row["debit"], row["credit"])),
+        }
+        for row in (
+            period_qs.filter(entry__source_type__in=opening_types, account__kind__in=("expense", "revenue"))
+            .values("account__code", "account__name_ar", "account__kind")
+            .annotate(debit=Sum("debit"), credit=Sum("credit"))
+            .order_by("account__code")
+        )
+    ]
     unbranched_rows = {}
     if unbranched_qs is not None:
         unbranched_rows = {
@@ -570,7 +600,10 @@ def budget_vs_actual(
             return scope_movement_cache[key]
         from core.models import Branch
 
-        qs = period_qs.exclude(entry__source_type__in=("closing", "opening"))
+        qs = period_qs.exclude(
+            Q(entry__source_type__in=("closing", "opening"))
+            | (Q(entry__source_type__in=OPENING_SOURCE_TYPES) & Q(account__kind__in=("expense", "revenue")))
+        )
         if branch_id is not None:
             qs = qs.filter(branch_line_q(Branch.objects.get(pk=branch_id)))
         if center_id is not None:
@@ -913,6 +946,13 @@ def budget_vs_actual(
         ),
         "net_note_ar": (
             "الصافي = إيرادات − مصروفات فقط (لا يشمل أصولًا أو خصومًا أو حقوق ملكية) — ليس صافي ربح الشركة الكلي."
+        ),
+        "opening_on_performance": opening_on_performance,
+        "opening_on_performance_note_ar": (
+            "رصيد افتتاحي على حساب أداء (مصروف/إيراد) غير محسوب كأداء — راجعه: "
+            + "؛ ".join(f"{row['account']} {row['account_name']}: {row['amount']}" for row in opening_on_performance)
+            if opening_on_performance
+            else ""
         ),
         "unbranched_totals": _unbranched_totals(rows),
         "unbranched_note_ar": (

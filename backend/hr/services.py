@@ -5972,12 +5972,17 @@ def leave_provision_target(employee, as_of=None):
 
 
 def employee_leave_provision(employee):
-    """رصيد مخصص الإجازات المرحَّل على الموظف (دائن الحساب − مدينه)."""
+    """رصيد مخصص الإجازات المرحَّل على الموظف (دائن الحساب − مدينه).
+
+    قراءة لا كتابة: شركة بلا ربط للمخصص لا مخصص مرحّل لها (الترحيل نفسه
+    يرفض بلا ربط)، فرصيدها صفر. استخدام الدالة الصارمة هنا كان يُسقط
+    إقفال السنة وفحص موانع الإقفال لشركة لم تربط المخصص بعد.
+    """
     from accounting.models import JournalLine
 
-    from accounting.services import linked_account
-
-    account = linked_account(employee.company, LEAVE_PROVISION_ACCOUNT_KEY)
+    account, _expense = optional_leave_provision_accounts(employee.company)
+    if account is None:
+        return money(Decimal("0"))
     rows = JournalLine.objects.filter(
         entry__company=employee.company,
         entry__status=JournalEntry.Status.POSTED,

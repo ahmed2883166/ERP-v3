@@ -110,7 +110,7 @@ class AdvanceChequeReceiptGuardTests(TestCase):
                 amount=Decimal("2000"),
                 created_by=self.user,
             )
-        self.assertIn("أكبر من المتبقي على العميل", str(ctx.exception))
+        self.assertIn("أكبر من المستحق على العميل", str(ctx.exception))
         self.assertIn("شاشة الدفعات المقدمة", str(ctx.exception))
 
         # التحصيل في حدود المتبقي يمرّ.

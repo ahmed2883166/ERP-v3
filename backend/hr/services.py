@@ -204,16 +204,28 @@ def annual_income_tax(annual_taxable, tax):
     annual_tax = Decimal("0")
     has_open_ended_bracket = False
     covered = annual_taxable == 0
+    # خصم على الضريبة المستحقة يُمنح **مرة واحدة** حسب أعلى شريحة يقع فيها
+    # الممول (قانون 82/2017 ثم 16/2020: 80/40/5 ثم 85/45/7.5). الشريحة
+    # نفسها لا تُخفَّض نسبتها: الخصم يُطبَّق على مجموع الضريبة في النهاية.
+    bracket_discount = None
     for bracket in brackets:
         if not isinstance(bracket, dict) or "rate" not in bracket:
             raise ValidationError("تعريف شريحة الضريبة غير صحيح.")
         rate = Decimal(str(bracket["rate"]))
         if rate < 0 or rate > 100:
             raise ValidationError("نسبة شريحة الضريبة يجب أن تكون بين صفر و100.")
+        discount = bracket.get("discount_percent")
+        if discount not in (None, ""):
+            discount = Decimal(str(discount))
+            if discount < 0 or discount > 100:
+                raise ValidationError("نسبة الخصم على شريحة الضريبة يجب أن تكون بين صفر و100.")
+        else:
+            discount = None
         upper_value = bracket.get("up_to")
         if upper_value in (None, ""):
             has_open_ended_bracket = True
             annual_tax += max(Decimal("0"), annual_taxable - lower) * rate / Decimal("100")
+            bracket_discount = discount
             break
         upper = Decimal(str(upper_value))
         if upper <= lower:
@@ -221,10 +233,13 @@ def annual_income_tax(annual_taxable, tax):
         annual_tax += max(Decimal("0"), min(annual_taxable, upper) - lower) * rate / Decimal("100")
         if annual_taxable <= upper:
             covered = True
+            bracket_discount = discount
             break
         lower = upper
     if not has_open_ended_bracket and not covered and annual_taxable > lower:
         raise ValidationError("شرائح الضريبة لا تغطي كامل الوعاء السنوي.")
+    if bracket_discount:
+        annual_tax = annual_tax * (Decimal("100") - bracket_discount) / Decimal("100")
     return annual_tax
 
 

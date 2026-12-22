@@ -610,6 +610,13 @@ def _raise_counters_to_captured(company, captured):
 def _delete_company_data(company):
     """حذف بيانات شركة قائمة (للاستبدال) بترتيب عكسي — بلا لمس غيرها."""
     _detach_superseded_audit(company)
+    # قيد العكس يمسك أصله بـPROTECT (`JournalEntry.reversal_of`): حذف
+    # الأصل قبل قيد عكسه يرمي ProtectedError وتفشل الاستعادة كلها —
+    # أي شركة فيها قيد واحد معكوس لا تُستبدل من نسخة أقدم. داخل
+    # الاستبدال كل قيود الشركة ذاهبة على أي حال، فنفكّ الرابط أولًا في
+    # نفس المعاملة، ثم يمرّ الحذف بأي ترتيب (بند 13 من تقرير 22/12).
+    JournalEntry = apps.get_model("accounting", "JournalEntry")
+    JournalEntry.objects.filter(company=company, reversal_of__isnull=False).update(reversal_of=None)
     scoped = company_graph.scoped_models()
     order = model_dependency_order([label for label in scoped if label != COMPANY_LABEL])
     # سجل التدقيق لا يُحذف ولا يُستبدل (قاعدة المشروع: أثر لا يُمحى).

@@ -83,8 +83,12 @@ def _plan_allocations(cheque):
     خطة ناقصة لا تُمرَّر: create_supplier_payment يرفض تخصيصًا لا يساوي
     المبلغ، والسداد يبقى على مستوى المورّد (FIFO للعرض) كما كان.
     """
+    # بند ٥ (عالٍ): المبلغ الأجنبي الموزَّع يمرّ كما هو. إسقاطه كان يجعل
+    # دفعة الإصدار تعيد تحويل المبلغ المحلي بسعر يوم السداد (62,000 ÷ 30 =
+    # 2,066.67)، فيُرفض الشيك الصادر الأجنبي المؤجل كله برسالة «المبلغ
+    # الأجنبي المسدد يتجاوز المتبقي (2,000)».
     rows = [
-        {"invoice": row.invoice_id, "amount": row.amount}
+        {"invoice": row.invoice_id, "amount": row.amount, "amount_fc": row.amount_fc}
         for row in cheque.allocations.all()
         if row.invoice_id and row.amount
     ]

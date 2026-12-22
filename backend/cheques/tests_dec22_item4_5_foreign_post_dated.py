@@ -17,7 +17,6 @@ from django.test import TestCase
 
 from accounting.services import effective_journal_lines, get_account
 from cheques.models import Cheque
-from cheques.post_dated import post_issue
 from cheques.services import create_cheque
 from core.services import get_or_create_currency
 from currency.models import ExchangeRate
@@ -29,8 +28,9 @@ from retail.models import Product, SalesInvoice, SalesInvoiceLine
 from retail.services import post_sales_invoice
 from treasury.models import TreasuryAccount
 
-RATE_DAY = datetime.date(2026, 3, 1)
-PAY_DAY = datetime.date(2026, 4, 1)
+# تواريخ نسبية: الشيك المؤجل يشترط استحقاقًا اليوم أو بعده.
+PAY_DAY = datetime.date.today()
+RATE_DAY = PAY_DAY - datetime.timedelta(days=40)
 
 
 def gl_balance(company, code):
@@ -42,8 +42,8 @@ class ForeignPostDatedChequeTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user = make_company()
         self.usd = get_or_create_currency("USD")
+        # سعر التسجيل 30 — ويبقى هو الفعّال يوم السداد إلا لو أضاف الاختبار سعرًا.
         ExchangeRate.objects.create(company=self.company, currency=self.usd, rate_date=RATE_DAY, rate=Decimal("30"))
-        ExchangeRate.objects.create(company=self.company, currency=self.usd, rate_date=PAY_DAY, rate=Decimal("31"))
         self.bank = TreasuryAccount.objects.create(
             company=self.company,
             branch=self.branch,
@@ -88,6 +88,8 @@ class ForeignPostDatedChequeTests(TestCase):
     # ————— بند ٤ —————
 
     def test_foreign_post_dated_receipt_recognizes_realized_gain(self):
+        # سعر التحصيل 31 (الشيك 31,000 لفاتورة 1,000$ مسجلة بسعر 30).
+        ExchangeRate.objects.create(company=self.company, currency=self.usd, rate_date=PAY_DAY, rate=Decimal("31"))
         customer = create_customer_with_opening(company=self.company, name="عميل تصدير", opening_balance=0)
         invoice = self._sales_invoice(customer)
         self.assertEqual(invoice.total, Decimal("30000.00"))
@@ -111,8 +113,9 @@ class ForeignPostDatedChequeTests(TestCase):
 
         # 1100 يُقفل بقيمته الدفترية (30,000) والفرق المحقق 1,000 في 4710.
         self.assertEqual(gl_balance(self.company, "1100"), Decimal("0.00"))
-        self.assertEqual(gl_balance(self.company, "4710"), Decimal("1000.00"))
-        self.assertEqual(gl_balance(self.company, "1120"), Decimal("31000.00"))
+        # ربح محقق = دائن 4710 (رصيد مدين-دائن سالب).
+        self.assertEqual(gl_balance(self.company, "4710"), Decimal("-1000.00"))
+        self.assertEqual(gl_balance(self.company, "1125"), Decimal("31000.00"))
 
     # ————— بند ٥ —————
 
@@ -153,8 +156,9 @@ class ForeignPostDatedChequeTests(TestCase):
             allocations=[{"invoice": invoice.pk, "amount": "62000", "amount_fc": "2000"}],
         )
         # قبل الإصلاح: ValueError «المبلغ الأجنبي المسدد (2066.67) يتجاوز المتبقي (2000)».
-        payment = post_issue(cheque, user=self.user)
-        self.assertIsNotNone(payment)
+        # قبل الإصلاح كان `create_cheque` نفسه يرفع:
+        # «المبلغ الأجنبي المسدد (2066.67) يتجاوز المتبقي (2000)».
         cheque.refresh_from_db()
         self.assertIsNotNone(cheque.post_dated_issue_payment_id)
+        self.assertIsNotNone(cheque.post_dated_interim_entry_id)
         self.assertEqual(gl_balance(self.company, "2000"), Decimal("0.00"))

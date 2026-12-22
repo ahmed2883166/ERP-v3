@@ -25,7 +25,9 @@ from .views import (
     EmployeeViewSet,
     JobGradeViewSet,
     JobPositionViewSet,
+    InsuranceAuthorityViewSet,
     InsuranceSettingsView,
+    InsuranceSettlementViewSet,
     LeavePolicyView,
     TaxSettingsView,
     LeaveRequestViewSet,
@@ -56,6 +58,8 @@ router.register("tax-table-versions", TaxTableVersionViewSet)
 router.register("payroll-rule-sets", PayrollRuleSetViewSet)
 router.register("payroll-cycles", PayrollCycleViewSet)
 router.register("payroll-liability-settlements", PayrollLiabilitySettlementViewSet)
+router.register("insurance-settlements", InsuranceSettlementViewSet)
+router.register("insurance-authorities", InsuranceAuthorityViewSet)
 router.register("recruitment-requests", RecruitmentRequestViewSet)
 router.register("recruitment-candidates", RecruitmentCandidateViewSet)
 router.register("recruitment-interviews", RecruitmentInterviewViewSet)

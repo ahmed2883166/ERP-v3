@@ -1628,6 +1628,209 @@ class PayrollLiabilitySettlement(CompanyScopedModel):
             raise ValidationError({"cycle": "الدورة يجب أن تتبع نفس الشركة."})
 
 
+class InsuranceAuthority(CompanyScopedModel):
+    """جهة التأمينات الاجتماعية التي يُسدَّد لها المستحق (مصلحة التأمينات…).
+
+    الجهة كانت تُكتب نصًا حرًا في حركات الخزينة، والنص الحر يسقط أي حارس
+    سقف بصمت (صيغة مختلفة = جهة أخرى)، ولا يُقرأ منه متبقٍّ ولا شهر. جدول
+    جهات لكل شركة وربط FK يجعل السداد والمتبقي يُقرآن من مصدر واحد.
+    """
+
+    name = models.CharField("اسم الجهة", max_length=150)
+    code = models.CharField("الكود", max_length=30, blank=True)
+    is_default = models.BooleanField("الافتراضية", default=False)
+    is_active = models.BooleanField("نشطة", default=True)
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "جهة تأمينات"
+        verbose_name_plural = "جهات التأمينات"
+        unique_together = [("company", "name")]
+        ordering = ["name"]
+
+    def __str__(self):
+        return f"{self.name} — {self.company.name}"
+
+
+class InsuranceSettlement(CompanyScopedModel):
+    """مستند سداد تأمينات الموظفين للجهة عن شهر.
+
+    الالتزام يتكوّن على ٢٢١٠ من سطور ``INS-EMP``/``INS-EMPR`` عند ترحيل
+    دورة المرتبات، ولا مستند يقفله فيبقى الرصيد مفتوحًا حتى قيد يدوي.
+    المستند يجمع حصتي الموظف وصاحب العمل لشهر من دورات المرتبات المرحّلة،
+    ويسدّد من خزينة/بنك مختار: **مدين ٢٢١٠ / دائن الخزينة**، فينقص رصيد
+    الالتزام ورصيد الخزينة معًا.
+
+    السداد يمرّ على مسار سداد مستحق الجهة القائم (``settle_entity_liability``)
+    لا على مسار جديد: سقف الالتزام وفحص الفرع وقيد الخزينة والعكس تبقى في
+    مكان واحد، وهذا المستند يضيف الشهر والجهة ولقطة الحصتين ومنع تكرار
+    سداد الشهر نفسه. الإلغاء يعكس ولا يحذف، ويبقى الصف موسومًا بالسبب.
+
+    الفترة شهرية (مفتاح ``YYYY-MM``)، ومستند الفترة واحد لكل جهة: تكراره
+    كان يسمح بسداد التأمينات نفسها مرتين في شهر واحد.
+    """
+
+    class Status(models.TextChoices):
+        DRAFT = "DRAFT", "مسودة (لم يُسدد)"
+        PARTIAL = "PARTIAL", "مسدد جزئيًا"
+        PAID = "PAID", "مسدد بالكامل"
+        CANCELLED = "CANCELLED", "ملغي"
+
+    authority = models.ForeignKey(
+        InsuranceAuthority,
+        on_delete=models.PROTECT,
+        verbose_name="الجهة",
+        related_name="settlements",
+    )
+    period_key = models.CharField("مفتاح الشهر", max_length=7)
+    period_start = models.DateField("بداية الشهر")
+    period_end = models.DateField("نهاية الشهر")
+    status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.DRAFT)
+    # لقطة حصتي الشهر وقت الإنشاء — تُقرأ بعد شهور كما كانت لا كما صارت الدورة.
+    total_employee = models.DecimalField("حصة الموظف", max_digits=15, decimal_places=2, default=Decimal("0"))
+    total_employer = models.DecimalField("حصة صاحب العمل", max_digits=15, decimal_places=2, default=Decimal("0"))
+    total_amount = models.DecimalField("إجمالي المستحق", max_digits=15, decimal_places=2, default=Decimal("0"))
+    amount_paid = models.DecimalField("المسدَّد", max_digits=15, decimal_places=2, default=Decimal("0"))
+    # آخر خزينة/حركة/قيد سُدّد بها — للعرض السريع في السجل؛ كل الدفعات في payments.
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب الخزينة",
+        related_name="insurance_settlements",
+    )
+    treasury_transaction = models.ForeignKey(
+        "treasury.TreasuryTransaction",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="آخر حركة خزينة",
+        related_name="insurance_settlements",
+    )
+    journal_entry = models.ForeignKey(
+        "accounting.JournalEntry",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="آخر قيد",
+        related_name="insurance_settlements",
+    )
+    notes = models.CharField("ملاحظات", max_length=300, blank=True)
+    settled_at = models.DateTimeField("وقت تمام السداد", null=True, blank=True)
+    cancelled_at = models.DateTimeField("وقت الإلغاء", null=True, blank=True)
+    cancelled_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="ألغاه",
+        related_name="cancelled_insurance_settlements",
+    )
+    cancel_reason = models.CharField("سبب الإلغاء", max_length=300, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أنشأه",
+        related_name="insurance_settlements_created",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "مستند سداد تأمينات"
+        verbose_name_plural = "مستندات سداد التأمينات"
+        unique_together = [("company", "authority", "period_key")]
+        ordering = ["-period_end", "-pk"]
+
+    def __str__(self):
+        return f"تأمينات {self.period_key} — {self.authority.name} ({self.get_status_display()})"
+
+    @property
+    def remaining_amount(self) -> Decimal:
+        remaining = (self.total_amount or Decimal("0")) - (self.amount_paid or Decimal("0"))
+        return remaining if remaining > 0 else Decimal("0")
+
+    @property
+    def unpaid_difference(self) -> Decimal:
+        """الفرق «غير المورَّد» للجهة: مستحق الشهر ناقص ما سُدّد منه."""
+        return self.remaining_amount
+
+
+class InsuranceSettlementPayment(models.Model):
+    """دفعة على مستند سداد التأمينات: مدين ٢٢١٠ / دائن الخزينة.
+
+    الدفعة تُلغى ولا تُحذف: قيدها يُعكس بقيد عكسي، والصف يبقى موسومًا
+    بالسبب ومَن ألغاه، ويعود المتبقي على المستند بقدر ما أُلغي.
+    """
+
+    settlement = models.ForeignKey(
+        InsuranceSettlement,
+        on_delete=models.PROTECT,
+        verbose_name="المستند",
+        related_name="payments",
+    )
+    amount = models.DecimalField("المبلغ", max_digits=15, decimal_places=2)
+    payment_date = models.DateField("تاريخ السداد")
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount",
+        on_delete=models.PROTECT,
+        verbose_name="حساب الخزينة",
+        related_name="insurance_settlement_payments",
+    )
+    treasury_transaction = models.OneToOneField(
+        "treasury.TreasuryTransaction",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="حركة الخزينة",
+        related_name="insurance_settlement_payment",
+    )
+    # صف سداد مستحق الجهة الذي أنشأته الدفعة — هو القيد نفسه، لا نسخة ثانية منه.
+    liability_settlement = models.OneToOneField(
+        PayrollLiabilitySettlement,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="سداد مستحق الجهة",
+        related_name="insurance_settlement_payment",
+    )
+    reversal_transaction = models.OneToOneField(
+        "treasury.TreasuryTransaction",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="حركة العكس",
+        related_name="insurance_settlement_payment_reversal",
+    )
+    cancelled_at = models.DateTimeField("وقت الإلغاء", null=True, blank=True)
+    cancelled_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="ألغاها",
+        related_name="cancelled_insurance_settlement_payments",
+    )
+    cancel_reason = models.CharField("سبب الإلغاء", max_length=300, blank=True)
+    note = models.CharField("ملاحظة", max_length=300, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أنشأها",
+        related_name="insurance_settlement_payments_created",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "دفعة سداد تأمينات"
+        verbose_name_plural = "دفعات سداد التأمينات"
+        ordering = ["pk"]
+
+
 class LeavePolicy(models.Model):
     """إصدار مؤرخ من سياسة الإجازات السنوية للشركة — أساس رصيد الإجازات.
 

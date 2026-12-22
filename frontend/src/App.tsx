@@ -257,6 +257,9 @@ const TaxSettingsPage = lazy(() =>
 const PayslipsPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.PayslipsPage })));
 const RulesPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.RulesPage })));
 const SettlementsPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.SettlementsPage })));
+const InsuranceSettlementsPage = lazy(() =>
+  import("./pages/hr").then((m) => ({ default: m.InsuranceSettlementsPage })),
+);
 const RecruitmentPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.RecruitmentPage })));
 const SalaryIncreasesPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.SalaryIncreasesPage })));
 const EndOfServicePage = lazy(() => import("./pages/hr").then((m) => ({ default: m.EndOfServicePage })));
@@ -1272,6 +1275,8 @@ export default function App() {
                   <Route path="/hr/rules/new" element={<RulesPage />} />
                   <Route path="/hr/settlements" element={<SettlementsPage />} />
                   <Route path="/hr/settlements/new" element={<SettlementsPage />} />
+                  <Route path="/hr/insurance-settlements" element={<InsuranceSettlementsPage />} />
+                  <Route path="/hr/insurance-settlements/new" element={<InsuranceSettlementsPage />} />
                   <Route path="/hr/loans" element={<LoansPage />} />
                   <Route path="/hr/loans/new" element={<LoansPage />} />
                   <Route path="/hr/recruitment" element={<RecruitmentPage />} />

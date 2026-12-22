@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { useDefaultBranch } from "../hooks/useDefaultBranch";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
@@ -7,6 +7,7 @@ import {
   apiPost,
   companyIdOf,
   fmtMoney,
+  type Product,
   type ProductUnit,
   type PurchaseInvoice,
   type PurchaseOrder,
@@ -28,6 +29,8 @@ import { AttachmentsCard } from "../components/Attachments";
 import { PrintPreview, type PrintDocument } from "../components/PrintPreview";
 import { ReportExport } from "../components/ReportExport";
 import { fmtDateDMY } from "../dates";
+import { ShortcutsHelp } from "../components/ShortcutsHelp";
+import { focusField, useInvoiceKeyboard } from "../invoiceKeyboard";
 import {
   draftLineError,
   emptyPricedLine,
@@ -153,6 +156,10 @@ export default function PurchaseInvoicesPage() {
   // ملاحظات حرة على الفاتورة — المسلسل يقبلها والشاشة كانت بلا خانة لها.
   const [notes, setNotes] = useState("");
   const [lines, setLines] = useState<PricedLineDraft[]>([emptyPricedLine()]);
+  // اختصارات الكيبورد والباركود — نفس سلوك شاشة فاتورة البيع.
+  const formRef = useRef<HTMLFormElement | null>(null);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const postAfterSave = useRef(false);
   // Mirrors purchasing.services.compute_totals: round each line's net and tax
   // to cents before summing. Purchase invoices have no discount field, so the
   // requested discount row accurately stays at zero; withholding is separate.
@@ -361,6 +368,75 @@ export default function PurchaseInvoicesPage() {
     [companyId, branch],
   );
 
+  const pickScannedProduct = async (code: string) => {
+    if (!companyId) return;
+    try {
+      const byBarcode = await apiGet<Product[]>(
+        `/retail/products/?company=${companyId}&barcode=${encodeURIComponent(code)}`,
+      );
+      let product = (byBarcode ?? [])[0];
+      if (!product) {
+        const bySearch = await apiGet<Product[]>(
+          `/retail/products/?company=${companyId}&search=${encodeURIComponent(code)}`,
+        );
+        product = (bySearch ?? [])[0];
+      }
+      if (!product) {
+        setFormError(`لا يوجد صنف بالباركود أو الكود «${code}».`);
+        return;
+      }
+      setFormError(null);
+      let target = -1;
+      setLines((prev) => {
+        const emptyIndex = prev.findIndex((row) => !row.product);
+        target = emptyIndex >= 0 ? emptyIndex : prev.length;
+        const base = emptyIndex >= 0 ? prev : [...prev, emptyPricedLine()];
+        return base.map((row, idx) =>
+          idx === target
+            ? {
+                ...row,
+                product: String(product.id),
+                unit: product.base_unit ? String(product.base_unit) : "",
+                quantity: 1,
+                unit_price: Number(product.purchase_price ?? product.cost_price ?? 0),
+                tax_rate: Number(product.tax_rate ?? 0),
+                price_manual: false,
+              }
+            : row,
+        );
+      });
+      window.requestAnimationFrame(() => {
+        focusField("barcode", target + 1) || focusField("product", target + 1);
+      });
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر قراءة الباركود");
+    }
+  };
+
+  useInvoiceKeyboard({
+    lineCount: lines.length,
+    suspended: helpOpen,
+    onHelp: () => setHelpOpen(true),
+    onAddLine: () => setLines((prev) => [...prev, emptyPricedLine()]),
+    onSave: () => {
+      postAfterSave.current = true;
+      formRef.current?.requestSubmit();
+    },
+    onClearLine: (index) =>
+      setLines((prev) => prev.map((row, idx) => (idx === index ? emptyPricedLine() : row))),
+    onDeleteLine: (index) =>
+      setLines((prev) => (prev.length === 1 ? prev : prev.filter((_, idx) => idx !== index))),
+    onQuantityStep: (index, delta) =>
+      setLines((prev) =>
+        prev.map((row, idx) =>
+          idx === index
+            ? { ...row, quantity: Math.max(0, Number(row.quantity || 0) + delta) }
+            : row,
+        ),
+      ),
+    onBarcode: (code) => void pickScannedProduct(code),
+  });
+
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!companyId) return;
@@ -374,7 +450,7 @@ export default function PurchaseInvoicesPage() {
     setFormError(null);
     setSaving(true);
     try {
-      await apiPost<PurchaseInvoice>("/purchasing/invoices/", {
+      const created = await apiPost<PurchaseInvoice>("/purchasing/invoices/", {
         company: companyId,
         branch: branch ? Number(branch) : null,
         // فاتورة إذن استلام لا تستلم شيئًا: لا يُرسل مخزن معها.
@@ -411,6 +487,24 @@ export default function PurchaseInvoicesPage() {
             .filter(Boolean),
         })),
       });
+      // F9 = حفظ وترحيل: المسودة محفوظة أولًا، وفشل الترحيل لا يضيّعها.
+      if (postAfterSave.current) {
+        postAfterSave.current = false;
+        if (canPost && created?.id) {
+          try {
+            await apiPost(`/purchasing/invoices/${created.id}/post/`, {});
+          } catch (err) {
+            setFormError(
+              err instanceof Error
+                ? `حُفظت مسودة، وتعذّر الترحيل: ${err.message}`
+                : "حُفظت مسودة، وتعذّر الترحيل.",
+            );
+            await reload();
+            navigate("/purchasing/invoices");
+            return;
+          }
+        }
+      }
       setLines([emptyPricedLine()]);
       setPurchaseOrder("");
       setGoodsReceipt("");
@@ -458,6 +552,7 @@ export default function PurchaseInvoicesPage() {
           </Link>
         </div>
       )}
+      <ShortcutsHelp open={helpOpen} onClose={() => setHelpOpen(false)} />
       {isNew && !canCreate && (
         <CreatePermissionNotice
           subject="فاتورة شراء"
@@ -467,7 +562,7 @@ export default function PurchaseInvoicesPage() {
       )}
       {isNew && canCreate && (
         <Card title="بيانات الفاتورة">
-          <form className="form-col" onSubmit={submit}>
+          <form className="form-col" onSubmit={submit} ref={formRef}>
             <div className="form-grid invoice-fields-grid purchase-invoice-fields">
               <label className="field invoice-field-notes" style={{ gridColumn: "1 / -1" }}>
                 <span>ملاحظات</span>
@@ -509,6 +604,7 @@ export default function PurchaseInvoicesPage() {
               <label className="field invoice-field-supplier">
                 <span>المورد *</span>
                 <select
+                  data-kbd="partner"
                   value={supplier}
                   onChange={(e) => setSupplier(e.target.value)}
                   required
@@ -654,6 +750,7 @@ export default function PurchaseInvoicesPage() {
                 }
                 onDate={invoiceDate}
                 tableLayout
+                barcodeEntry={{ companyId, onError: setFormError }}
                 showTotal={false}
                 units={productUnits.data ?? []}
               />
@@ -695,6 +792,14 @@ export default function PurchaseInvoicesPage() {
             </div>
             <ErrorBox message={formError} />
             <div className="form-actions">
+              <button
+                type="button"
+                className="btn btn-outline-secondary btn-sm"
+                onClick={() => setHelpOpen(true)}
+                title="اختصارات لوحة المفاتيح (F1)"
+              >
+                ⌨ الاختصارات
+              </button>
               <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "حفظ فاتورة الشراء"}
               </Button>

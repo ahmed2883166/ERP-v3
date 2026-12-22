@@ -18,6 +18,7 @@ import { monthEndISO, monthStartISO, todayISO } from "../dates";
 import { DateInput } from "../components/DateInput";
 import { Button, IconButton } from "../components/Button";
 import { DocumentTable } from "../components/DocumentTable";
+import { BarcodeLineInput } from "../components/BarcodeLineInput";
 
 export function today(): string {
   return todayISO();
@@ -183,6 +184,7 @@ export function PricedLinesEditor({
   tableLayout = false,
   showTotal = true,
   units,
+  barcodeEntry,
 }: {
   lines: PricedLineDraft[];
   onChange: (lines: PricedLineDraft[]) => void;
@@ -206,6 +208,9 @@ export function PricedLinesEditor({
   /** وحدات الأصناف: عند تمريرها يظهر عمود «الوحدة» (فاتورة الشراء).
    *  الشاشات التي لا تمررها (أوامر/عروض) تبقى بلا عمود ولا تُرسل وحدة. */
   units?: ProductUnit[];
+  /** إدخال بالباركود/الكود + حقول مُعلَّمة لاختصارات الكيبورد (فاتورة الشراء).
+   *  لا يُمرَّر في أوامر/عروض/مرتجعات، فتبقى شاشاتها كما هي. */
+  barcodeEntry?: { companyId: number | null; onError: (message: string) => void };
 }) {
   // آخر نسخة من البنود: حلّ السعر غير متزامن، وكتابة سطر من نسخة قديمة
   // كانت تمحو سطرًا أُضيف في الأثناء (ضغطة «إضافة سطر» أثناء انتظار الخادم).
@@ -354,8 +359,18 @@ export function PricedLinesEditor({
             return (
               <tr key={i} className="invoice-line-row">
                 <td className="erp-table-product-cell">
+                  {barcodeEntry && (
+                    <BarcodeLineInput
+                      companyId={barcodeEntry.companyId}
+                      lineIndex={i}
+                      onPick={(picked) => pickProduct(i, String(picked.id))}
+                      onError={barcodeEntry.onError}
+                    />
+                  )}
                   <select
                     className="erp-table-product-name"
+                    data-kbd="product"
+                    data-line={i}
                     aria-label="المنتج"
                     title={l.linkLabel}
                     value={l.product}
@@ -404,6 +419,8 @@ export function PricedLinesEditor({
                   <td className="erp-table-unit-cell">
                     <select
                       className="erp-table-unit"
+                      data-kbd="unit"
+                      data-line={i}
                       aria-label="الوحدة"
                       value={l.unit ?? ""}
                       disabled={!l.product || unitOptionsFor(l.product).length <= 1}
@@ -430,6 +447,8 @@ export function PricedLinesEditor({
                 <td className="erp-table-number-cell">
                   <input
                     className="erp-table-numeric"
+                    data-kbd="qty"
+                    data-line={i}
                     type="number"
                     min="0"
                     step="0.001"
@@ -449,6 +468,8 @@ export function PricedLinesEditor({
                 <td className="erp-table-number-cell">
                   <input
                     className="erp-table-numeric"
+                    data-kbd="price"
+                    data-line={i}
                     type="number"
                     min="0"
                     step="0.01"

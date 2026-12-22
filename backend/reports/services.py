@@ -5040,6 +5040,247 @@ def period_comparison(company, period_a_from, period_a_to, period_b_from, period
     }
 
 
+# ---------------------------------------------------------------------------
+# كشف حساب مريض وربحية كل المشاريع (P1).
+# ---------------------------------------------------------------------------
+
+
+def _active_medical_invoices(company, *, patient=None, as_of=None, branch=None):
+    """فواتير الزيارة الفعّالة حتى تاريخ — نفس قاعدة أعمار ذمم المرضى.
+
+    الفاتورة المعكوسة لاحقًا كانت فعّالة قبل عكسها: تُقرأ بتاريخها لا
+    تُحذف من تاريخ سابق لعكسها.
+    """
+    from accounting.services import entry_active_as_of
+    from medical.models import VisitInvoice
+
+    queryset = (
+        VisitInvoice.objects.filter(
+            company=company,
+            status__in=(VisitInvoice.Status.POSTED, VisitInvoice.Status.REVERSED),
+            **({"branch": branch} if branch is not None else {}),
+            **({"visit__patient": patient} if patient is not None else {}),
+        )
+        .filter(Q(journal_entry__isnull=True) | Q(journal_entry__status__in=EFFECTIVE_STATUSES))
+        .select_related("visit__patient", "journal_entry")
+        .order_by("invoice_date", "id")
+    )
+    if as_of is not None:
+        queryset = queryset.filter(invoice_date__lte=as_of)
+    candidates = list(queryset)
+    flips = journal_reversal_flips([inv.journal_entry_id for inv in candidates])
+    active = []
+    for invoice in candidates:
+        if as_of is None or entry_active_as_of(
+            invoice.journal_entry_id,
+            flips,
+            as_of,
+            entry_status=invoice.journal_entry.status if invoice.journal_entry_id else None,
+        ):
+            active.append(invoice)
+    return active
+
+
+def _active_visit_payments(company, *, invoices, as_of=None):
+    """تحصيلات الزيارات الفعّالة (مريض أو تأمين) على الفواتير المعطاة."""
+    from accounting.services import entry_active_as_of
+    from medical.models import VisitPayment
+
+    queryset = VisitPayment.objects.filter(
+        invoice__in=invoices,
+        status__in=(VisitPayment.Status.POSTED, VisitPayment.Status.REVERSED),
+    ).select_related("treasury_transaction__journal_entry")
+    if as_of is not None:
+        queryset = queryset.filter(payment_date__lte=as_of)
+    candidates = list(queryset)
+    flips = journal_reversal_flips(
+        [pay.treasury_transaction.journal_entry_id if pay.treasury_transaction_id else None for pay in candidates]
+    )
+    active = []
+    for payment in candidates:
+        entry = payment.treasury_transaction.journal_entry if payment.treasury_transaction_id else None
+        if as_of is None or entry_active_as_of(
+            entry.pk if entry else None,
+            flips,
+            as_of,
+            entry_status=entry.status if entry else None,
+        ):
+            active.append(payment)
+    return active
+
+
+def patient_statement(company, patient, date_from, date_to, branch=None) -> dict:
+    """كشف حساب مريض — كل الزيارات المفوترة والتحصيلات والرصيد الجاري.
+
+    الحركة على حصة المريض وحدها: حصة التأمين ذمة على شركة التأمين لا
+    على المريض، وتُعرض في عمود منفصل للعلم ولا تدخل الرصيد. المصدر
+    فواتير الزيارة المرحّلة (حصة المريض) وتحصيلات المريض المرحّلة، بنفس
+    قاعدة الفعّالية المستخدمة في أعمار ذمم المرضى (عكس لاحق لا يمحو
+    حركة سابقة).
+
+    الرصيد الافتتاحي = كل ما قبل بداية الفترة. والرصيد الختامي يُطابق
+    أعمار ذمم المرضى في تاريخ النهاية: مستحق − دفعات مقدمة = صافي الكشف.
+    """
+    invoices = _active_medical_invoices(company, patient=patient, as_of=date_to, branch=branch)
+    payments = _active_visit_payments(company, invoices=invoices, as_of=date_to)
+    patient_payments = [pay for pay in payments if pay.kind == "PATIENT"]
+    opening = Decimal("0")
+    rows = []
+    total_charged = Decimal("0")
+    total_paid = Decimal("0")
+    insurance_total = Decimal("0")
+    visits = set()
+    for invoice in invoices:
+        charge = invoice.patient_share or Decimal("0")
+        if invoice.invoice_date < date_from:
+            opening += charge
+            continue
+        total_charged += charge
+        insurance_total += invoice.insurance_share or Decimal("0")
+        visits.add(invoice.visit_id)
+        rows.append(
+            {
+                "date": str(invoice.invoice_date),
+                "kind": "invoice",
+                "kind_ar": "فاتورة زيارة",
+                "reference": invoice.number or f"#{invoice.pk}",
+                "description": f"زيارة {invoice.visit.number or invoice.visit_id}",
+                "debit": _money(charge),
+                "credit": "0.00",
+                "insurance_share": _money(invoice.insurance_share or Decimal("0")),
+            }
+        )
+    for payment in patient_payments:
+        amount = payment.amount or Decimal("0")
+        if payment.payment_date < date_from:
+            opening -= amount
+            continue
+        total_paid += amount
+        rows.append(
+            {
+                "date": str(payment.payment_date),
+                "kind": "payment",
+                "kind_ar": "تحصيل من المريض",
+                "reference": f"#{payment.pk}",
+                "description": f"سداد على فاتورة {payment.invoice.number or payment.invoice_id}",
+                "debit": "0.00",
+                "credit": _money(amount),
+                "insurance_share": "0.00",
+            }
+        )
+    rows.sort(key=lambda row: (row["date"], 0 if row["kind"] == "invoice" else 1, row["reference"]))
+    running = opening
+    for row in rows:
+        running += Decimal(row["debit"]) - Decimal(row["credit"])
+        row["balance"] = _money(running)
+    closing = opening + total_charged - total_paid
+    # مطابقة أعمار الذمم: نفس الرقم من تقرير آخر (مستحق ودفعات مقدمة).
+    aging = medical_receivables_aging(company, date_to, branch=branch)
+    aging_row = next((row for row in aging["patients"] if row["partner_id"] == patient.pk), None)
+    aging_due = Decimal(aging_row["total"]) if aging_row else Decimal("0")
+    aging_advances = Decimal(aging_row["advances"]) if aging_row else Decimal("0")
+    return {
+        "company": company.id,
+        "patient_id": patient.pk,
+        "patient_name": patient.name,
+        "patient_phone": patient.phone,
+        "date_from": str(date_from),
+        "date_to": str(date_to),
+        "opening_balance": _money(opening),
+        "total_charged": _money(total_charged),
+        "total_paid": _money(total_paid),
+        "closing_balance": _money(closing),
+        "insurance_share_total": _money(insurance_total),
+        "visit_count": len(visits),
+        "rows": rows,
+        "reconciliation": {
+            "aging_due": _money(aging_due),
+            "aging_advances": _money(aging_advances),
+            "aging_net": _money(aging_due - aging_advances),
+            "difference": _money(closing - (aging_due - aging_advances)),
+            "note_ar": (
+                "مطابقة مع تقرير أعمار ذمم المرضى في تاريخ النهاية: المستحق ناقص الدفعات المقدمة. "
+                "أي فرق يعني حركة على حصة المريض لم تدخل أحد التقريرين."
+            ),
+        },
+        "note_ar": (
+            "الحركة على حصة المريض وحدها؛ حصة التأمين ذمة على شركة التأمين وتظهر في عمود "
+            "منفصل بلا أثر على الرصيد. المستندات بنفس قاعدة الفعّالية في أعمار الذمم."
+        ),
+        "read_only": True,
+        "generated_at": timezone.localtime().isoformat(),
+    }
+
+
+def project_profitability_report(company, date_to=None, branch=None) -> dict:
+    """ربحية كل المشاريع في تقرير واحد — تقرير تكلفة المشروع لكل مشروع.
+
+    لا حساب موازٍ: كل صف هو `project_cost_report` نفسه (نفس الإيراد
+    والتكاليف والهامش وEAC)، مرتبًا بالربح. الأساس تراكمي من بداية
+    المشروع حتى `date_to` (تاريخ قطع)، لا ربح فترة — تقرير تكلفة
+    المشروع لا يقرأ من تاريخ، وإضافة فترة هنا كانت ستكرر منطقًا ثانيًا.
+    """
+    from contracting.models import Project
+    from contracting.services import project_cost_report
+
+    projects = Project.objects.filter(company=company).select_related("client")
+    if branch is not None:
+        projects = projects.filter(branch=branch)
+    rows = []
+    for project in projects.order_by("name"):
+        report = project_cost_report(project, date_to=date_to)
+        rows.append(
+            {
+                "project_id": project.pk,
+                "project_name": project.name,
+                "client_name": project.client.name if project.client_id else "",
+                "status": project.status,
+                # الأرقام نصوص مالية موحّدة: تقرير تكلفة المشروع يُرجع
+                # بعضها Decimal، وDecimal في JSON يخرج رقمًا لا نصًا
+                # منسقًا كما في بقية التقارير.
+                "budget": _money(report["budget"]),
+                "contract_value": _money(report["contract_value"]),
+                "revenue": _money(report["revenue"]),
+                "total_cost": _money(report["total_cost"]),
+                "gross_profit": _money(report["gross_profit"]),
+                "profit_after_adjustments": _money(report["profit_after_adjustments"]),
+                "margin_pct": _money(report["margin_pct"]),
+                "billed_pct": _money(report["billed_pct"]),
+                "outstanding": _money(report["outstanding"]),
+                "estimate_at_completion": _money(report["estimate_at_completion"]),
+                "forecast_variance": _money(report["forecast_variance"]),
+                "over_budget": report["over_budget"],
+            }
+        )
+    rows.sort(key=lambda row: Decimal(row["gross_profit"]), reverse=True)
+    totals = {
+        "contract_value": sum((Decimal(r["contract_value"]) for r in rows), Decimal("0")),
+        "revenue": sum((Decimal(r["revenue"]) for r in rows), Decimal("0")),
+        "total_cost": sum((Decimal(r["total_cost"]) for r in rows), Decimal("0")),
+        "gross_profit": sum((Decimal(r["gross_profit"]) for r in rows), Decimal("0")),
+        "outstanding": sum((Decimal(r["outstanding"]) for r in rows), Decimal("0")),
+        "estimate_at_completion": sum((Decimal(r["estimate_at_completion"]) for r in rows), Decimal("0")),
+    }
+    return {
+        "company": company.id,
+        "date_to": str(date_to) if date_to is not None else None,
+        "count": len(rows),
+        "rows": rows,
+        "totals": {key: _money(value) for key, value in totals.items()},
+        "total_margin_pct": _money(
+            totals["gross_profit"] * Decimal("100") / totals["revenue"] if totals["revenue"] > 0 else Decimal("0")
+        ),
+        "loss_projects": sum(1 for row in rows if Decimal(row["gross_profit"]) < 0),
+        "over_budget_projects": sum(1 for row in rows if row["over_budget"]),
+        "basis_ar": (
+            "تراكمي من بداية كل مشروع حتى تاريخ التقرير — الإيراد المستخلصات المعتمدة، "
+            "والتكلفة المواد والمصروف المباشر ومقاول الباطن والعمالة والمعدات وإتلاف المواد."
+        ),
+        "read_only": True,
+        "generated_at": timezone.localtime().isoformat(),
+    }
+
+
 def dashboard_summary(company, branch=None, as_of=None) -> dict:
     """ملخص لوحة التحكم — أعداد وإجماليات فقط، بلا تحميل قوائم كاملة.
 

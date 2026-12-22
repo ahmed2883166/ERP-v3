@@ -78,7 +78,7 @@ services:
       ERP_LICENSE_FILE: /app/client-license/license.json
       ERP_MACHINE_ID: ${ERP_MACHINE_ID:-}
       DATABASE_URL: postgres://${POSTGRES_USER:-erp}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-erp_v3}
-      BACKUP_ENCRYPTION_KEY: ${BACKUP_ENCRYPTION_KEY:-}
+      BACKUP_ENCRYPTION_KEY: ${BACKUP_ENCRYPTION_KEY:?BACKUP_ENCRYPTION_KEY مطلوب في .env — النسخ الاحتياطي لا يُكتب بلا تشفير}
       BACKUP_ENCRYPTION_KEY_PREVIOUS: ${BACKUP_ENCRYPTION_KEY_PREVIOUS:-}
       # الوجهة الثانية داخل حجم دائم مستقل: بلا هذا كانت مضبوطة في الشاشة
       # لكنها تضيع داخل الحاوية مع كل إعادة إنشاء. اضبط مجلدها في الشاشة

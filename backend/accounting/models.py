@@ -585,6 +585,36 @@ class AccountingSettings(models.Model):
         verbose_name="حساب مصروف مخصص نهاية الخدمة",
         related_name="settings_eos_provision_expense",
     )
+    # مخصص الإجازات: حسابان يربطهما المشغّل من شجرته — لا يُنشئهما البرنامج.
+    # غياب الربط يوقف ترحيل المخصص برسالة تسمّي الحساب الناقص (قاعدة المالك:
+    # الحسابات تأتي من الربط، والنظام لا يكتب في شجرة الحسابات).
+    leave_provision_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب مخصص الإجازات (الالتزام)",
+        related_name="settings_leave_provision",
+        help_text="حساب الالتزام الذي يُقيَّد عليه مخصص الإجازات — عادةً حساب فرعي تحت «مصروفات مستحقة».",
+    )
+    leave_provision_expense_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب مصروف مخصص الإجازات",
+        related_name="settings_leave_provision_expense",
+        help_text="حساب المصروف التقديري للمخصص — منفصل عن حساب مصروف المرتبات النقدي.",
+    )
+    shortage_receivable_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب عجز العهدة المحمَّل على الموظف",
+        related_name="settings_shortage_receivable",
+        help_text="ذمة مدينة على الموظف عن عجز عهدة — لا يُنشأ تلقائيًا؛ يُربط من شجرة الشركة.",
+    )
     realized_fx_loss_account = models.ForeignKey(
         ChartOfAccount,
         on_delete=models.PROTECT,
@@ -633,6 +663,9 @@ class AccountingSettings(models.Model):
         "owner_payable_account": ChartOfAccount.Kind.LIABILITY,
         "accrued_expense_account": ChartOfAccount.Kind.LIABILITY,
         "trip_expense_account": ChartOfAccount.Kind.EXPENSE,
+        "leave_provision_account": ChartOfAccount.Kind.LIABILITY,
+        "leave_provision_expense_account": ChartOfAccount.Kind.EXPENSE,
+        "shortage_receivable_account": ChartOfAccount.Kind.ASSET,
     }
 
     class Meta:

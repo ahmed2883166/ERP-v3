@@ -956,7 +956,7 @@ export default function ChequesPage() {
           <EmptyState title="لا توجد شيكات مطابقة للفلاتر." />
         ) : (
           <div className="table-wrap">
-            <table className="table sticky-actions table-dense">
+            <table className="table sticky-actions table-dense table--mobile-cards">
               <thead>
                 <tr>
                   <th>الرقم</th>
@@ -1099,12 +1099,24 @@ export default function ChequesPage() {
                       )}
                     </td>
                     <td className="row-actions">
-                      <PrintDocumentButton docType="cheque" id={c.id} />{" "}
-                      <Button variant="secondary" size="sm" type="button" onClick={() => setAttachFor(attachFor?.id === c.id ? null : c)}
-                      >
-                        {attachFor?.id === c.id ? "إخفاء" : "مرفقات"}
-                      </Button>{" "}
+                      <div className="row-actions-desktop-only row-actions-desktop-only--menu">
+                        <PrintDocumentButton docType="cheque" id={c.id} />{" "}
+                        <Button variant="secondary" size="sm" type="button" onClick={() => setAttachFor(attachFor?.id === c.id ? null : c)}
+                        >
+                          {attachFor?.id === c.id ? "إخفاء" : "مرفقات"}
+                        </Button>{" "}
+                      </div>
                       <RowActions
+                        compact
+                        menuOnly
+                        mobileActions={
+                          <>
+                            <PrintDocumentButton docType="cheque" id={c.id} />
+                            <Button variant="secondary" size="sm" type="button" onClick={() => setAttachFor(attachFor?.id === c.id ? null : c)}>
+                              {attachFor?.id === c.id ? "إخفاء" : "مرفقات"}
+                            </Button>
+                          </>
+                        }
                         primary={
                           <>
                             {(c.status === "PENDING" || c.status === "DUE") && (

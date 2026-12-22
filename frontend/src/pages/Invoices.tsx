@@ -1627,7 +1627,7 @@ export default function InvoicesPage() {
             ) : (
               <div className={expandedId ? "table-wrap table-wrap--expanded" : "table-wrap"}>
                 {/* تثبيت عمود الإجراءات وعمود الحالة معًا (sticky-actions). */}
-                <table className={`table${showActions ? " sticky-actions table-dense" : ""}`}>
+                <table className={`table table--mobile-cards${showActions ? " sticky-actions table-dense" : ""}`}>
                   <thead>
                     <tr>
                       <th>الرقم</th>
@@ -1666,6 +1666,7 @@ export default function InvoicesPage() {
                           {showActions && (
                             <td className="row-actions">
                               <RowActions
+                                compact
                                 primary={
                                   <>
                                     {(inv.status === "APPROVED" ||

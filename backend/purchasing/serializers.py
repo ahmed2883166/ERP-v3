@@ -1235,7 +1235,10 @@ class GoodsReceiptNoteSerializer(DocumentNumberMixin, CompanyScopedRelatedFields
                     except ValueError:
                         factor = Decimal("1")
                 po_factor = pol.resolve_unit_factor() or Decimal("1")
+                # تكلفة الأساس بدقة ٦ منازل تُحفظ لقطةً، وسعر وحدة الاستلام
+                # للعرض/الطباعة فقط — القيمة تُقرَّب على إجمالي الاستلام.
                 base_cost = pol.unit_cost / po_factor
+                line_data["base_cost"] = base_cost.quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
                 line_data["unit_cost"] = (base_cost * factor).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
             GoodsReceiptLine.objects.create(goods_receipt=grn, **line_data)
 

@@ -160,14 +160,17 @@ class PurchaseOrderUnitTests(TestCase):
 
         # المخزون بالوحدة الأساسية: ١٢٠ قطعة
         self.assertEqual(self._stock_qty(), Decimal("120.000"))
-        # التكلفة بوحدة الاستلام: ١٠٠ للكرتونة ÷ ١٢ = ٨٫٣٣ للقطعة (حقل
-        # التكلفة بمنزلتين)، فقيمة المخزون ١٢٠ × ٨٫٣٣ = ٩٩٩٫٦٠ — والفرق
-        # ٠٫٤٠ يُسوّى على ٥١٠٠ عند وصول فاتورة المورّد (فرق سعر).
+        # التكلفة الأساسية بدقتها الكاملة: ١٠٠ ÷ ١٢ = ٨٫٣٣٣٣٣٣ للقطعة،
+        # والتقريب للقرش على إجمالي الاستلام: ١٢٠ × ٨٫٣٣٣٣٣٣ = ١٠٠٠٫٠٠
+        # بالضبط — لا ٩٩٩٫٦٠ ولا أي فرق يُرحَّل على ٥١٠٠.
+        grl = grn.lines.get()
+        self.assertEqual(grl.unit_cost, Decimal("8.33"))  # سعر العرض بوحدة الاستلام
+        self.assertEqual(grl.base_unit_cost(), Decimal("8.333333"))
         layers_total = sum(
             (layer.quantity * layer.unit_cost for layer in StockCostLayer.objects.filter(product=self.product)),
             Decimal("0"),
         ).quantize(Decimal("0.01"))
-        self.assertEqual(layers_total, Decimal("999.60"))
+        self.assertEqual(layers_total, Decimal("1000.00"))
 
         # المستلم على بند الأمر بوحدة الأمر: ١٢٠ قطعة = ١٠ كراتين
         order.refresh_from_db()

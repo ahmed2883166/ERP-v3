@@ -86,5 +86,17 @@ class Migration(migrations.Migration):
                 verbose_name="معامل الوحدة إلى الوحدة الأساسية",
             ),
         ),
+        migrations.AddField(
+            model_name="goodsreceiptline",
+            name="base_cost",
+            field=models.DecimalField(
+                blank=True,
+                decimal_places=6,
+                default=None,
+                max_digits=18,
+                null=True,
+                verbose_name="تكلفة الوحدة الأساسية عند الاستلام",
+            ),
+        ),
         migrations.RunPython(fill_base_unit, noop),
     ]

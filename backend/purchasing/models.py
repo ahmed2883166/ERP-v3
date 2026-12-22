@@ -428,7 +428,13 @@ class PurchaseInvoiceLine(UnitFactorMixin, NumberedDocumentMixin, models.Model):
         verbose_name_plural = "بنود فواتير الشراء"
 
     def base_unit_cost(self) -> Decimal:
-        """تكلفة الوحدة الأساسية = سعر وحدة الإدخال ÷ المعامل (بلا تقريب مبكر)."""
+        """تكلفة الوحدة الأساسية = سعر وحدة الإدخال ÷ المعامل (بلا تقريب مبكر).
+
+        اللقطة المحفوظة بدقة ٦ منازل تُقدَّم على القسمة، فقيمة الاستلام تبقى
+        مطابقة لقيمة بند الأمر بالقرش (١٢٠ × ٨٫٣٣٣٣٣٣ = ١٠٠٠٫٠٠).
+        """
+        if self.base_cost is not None:
+            return self.base_cost
         factor = self.resolve_unit_factor()
         return (self.unit_cost / factor) if factor else self.unit_cost
 
@@ -1017,9 +1023,16 @@ class GoodsReceiptLine(UnitFactorMixin, NumberedDocumentMixin, models.Model):
     unit_factor = models.DecimalField(
         "معامل الوحدة إلى الوحدة الأساسية", max_digits=18, decimal_places=6, null=True, blank=True, default=None
     )
-    # تكلفة الاستلام (افتراضيًا تكلفة بند أمر الشراء) — بها دخل
-    # المخزون وحساب 2020، وعليها تُقفل الفاتورة لاحقًا.
+    # تكلفة الاستلام (افتراضيًا تكلفة بند أمر الشراء) — بوحدة الاستلام،
+    # وتُعرض بها في المستند والطباعة.
     unit_cost = models.DecimalField("تكلفة الوحدة عند الاستلام", **MONEY)
+    # لقطة تكلفة الوحدة **الأساسية** بدقة ٦ منازل: الاستلام قد يكون بوحدة
+    # تخالف وحدة الأمر (١٠٠ للكرتونة يُستلم بالقطعة = ٨٫٣٣٣٣٣٣ للقطعة).
+    # التقريب للقرش يكون على قيمة الاستلام لا على سعر الوحدة، وإلا صارت
+    # ١٢٠ قطعة ٩٩٩٫٦٠ بدل ١٠٠٠٫٠٠ وتُركت فروق تتكرر مع كل استلام.
+    base_cost = models.DecimalField(
+        "تكلفة الوحدة الأساسية عند الاستلام", max_digits=18, decimal_places=6, null=True, blank=True, default=None
+    )
     # المفوتر تراكميًا على هذا البند بفواتير مرحّلة مرتبطة بالإذن.
     invoiced_quantity = models.DecimalField(
         "الكمية المفوترة (تراكمي)", max_digits=14, decimal_places=3, default=Decimal("0")
@@ -1049,6 +1062,16 @@ class GoodsReceiptLine(UnitFactorMixin, NumberedDocumentMixin, models.Model):
     def uninvoiced_quantity(self) -> Decimal:
         """المستلم غير المفوتر **بالوحدة الأساسية** (invoiced_quantity أساسية)."""
         return self.base_quantity() - self.invoiced_quantity
+
+    def save(self, *args, **kwargs):
+        # اللقطة تُحسب مرة عند الإنشاء: تغيير تكلفة الوحدة لاحقًا في شاشة
+        # الاستلام لا يغيّر قيمة استلام سابق.
+        if self.base_cost is None:
+            factor = self.resolve_unit_factor() or Decimal("1")
+            self.base_cost = (Decimal(str(self.unit_cost)) / factor).quantize(
+                Decimal("0.000001"), rounding=ROUND_HALF_UP
+            )
+        super().save(*args, **kwargs)
 
 
 class BranchPurchasePolicy(models.Model):

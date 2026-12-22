@@ -711,7 +711,10 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
         if grn is not None:
             # لا استلام مخزون هنا: القيمة التي دخلت 2020 عند إذن
             # الاستلام (تكلفة الإذن × الكمية المفوترة) هي ما يُقفل.
-            grni_clearing += (base_qty * line.goods_receipt_line.unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
+            # تكلفة الاستلام الأساسية بدقتها الكاملة: قيمة 2020 كما رُحّلت.
+            grni_clearing += (base_qty * line.goods_receipt_line.base_unit_cost()).quantize(
+                CENT, rounding=ROUND_HALF_UP
+            )
             # الضريبة غير القابلة للاسترداد تكلفة: تُضاف لقيمة
             # طبقة/متوسط الاستلام حتى يساوي دفتر المخزون 1200 —
             # في مخزن إذن الاستلام نفسه لا المخزن الافتراضي.
@@ -741,7 +744,7 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
             _rate = Decimal(str(invoice.exchange_rate)) if invoice.exchange_rate else Decimal("1")
             line.price_variance = (
                 (base_qty * base_unit_cost * _rate).quantize(CENT, rounding=ROUND_HALF_UP)
-                - (base_qty * line.goods_receipt_line.unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
+                - (base_qty * line.goods_receipt_line.base_unit_cost()).quantize(CENT, rounding=ROUND_HALF_UP)
             ).quantize(CENT, rounding=ROUND_HALF_UP)
             line.save(update_fields=["nonrec_tax_applied_to_stock", "nonrec_tax_applied_quantity", "price_variance"])
             continue
@@ -1600,7 +1603,9 @@ def _price_variance_share(invoice_line, return_quantity, prior_quantity=Decimal(
             (invoice_base_qty * invoice_line.base_unit_cost() * Decimal(str(rate))).quantize(
                 CENT, rounding=ROUND_HALF_UP
             )
-            - (invoice_base_qty * invoice_line.goods_receipt_line.unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
+            - (invoice_base_qty * invoice_line.goods_receipt_line.base_unit_cost()).quantize(
+                CENT, rounding=ROUND_HALF_UP
+            )
         ).quantize(CENT, rounding=ROUND_HALF_UP)
     if total_variance == 0 or invoice_base_qty <= 0:
         return Decimal("0")
@@ -1925,7 +1930,7 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
             # إن استلمت البضاعة بإذن وفُوترت بعده.
             if invoice_line.goods_receipt_line_id:
                 source_type, source_id = "goods_receipt_line", str(invoice_line.goods_receipt_line_id)
-                receipt_unit_cost = invoice_line.goods_receipt_line.unit_cost
+                receipt_unit_cost = invoice_line.goods_receipt_line.base_unit_cost()
             else:
                 source_type, source_id = "purchase_invoice_line", str(invoice_line.pk)
                 # طبقة الاستلام بالأساسي: سعر بند الفاتورة الأجنبي × سعرها.

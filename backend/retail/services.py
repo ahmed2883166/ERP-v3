@@ -38,6 +38,7 @@ from core.validation import MAX_LINE_TAX_RATE
 
 from .tracking import serial_units
 
+
 from .costing import (
     _NO_WAREHOUSE,
     allocate_breakdown,
@@ -100,6 +101,56 @@ from .models import (
 from core.clock import today as clock_today
 
 CENT = Decimal("0.01")
+
+
+# حارس سبب الخصم: الطول وحده كان يمرر «abc» و«خ خ خ» و«test» كسبب مكتوب،
+# فيسقط الغرض التدقيقي (ليه الخصم ده) وتبقى الصلاحية شكلية. الحدود هنا
+# مقصودة معقولة لا مشددة: ٥ أحرف بعد التشذيب، ٣ حروف مختلفة على الأقل،
+# وبلا كلمات حشو شائعة.
+OVERRIDE_REASON_MIN_CHARS = 5
+OVERRIDE_REASON_MIN_DISTINCT = 3
+OVERRIDE_REASON_FILLER = frozenset(
+    {
+        "test",
+        "testing",
+        "aaa",
+        "xxx",
+        "asd",
+        "qwe",
+        "ok",
+        "okay",
+        "خصم",
+        "خصومات",
+        "سبب",
+        "لا",
+        "تجربة",
+        "تجريبي",
+        "س",
+    }
+)
+
+
+def validate_override_reason(reason, label="تعديل السعر أو الخصم في نقطة البيع"):
+    """يتحقق أن السبب سببٌ فعلًا ويعيده مشذّبًا، أو يرفع رسالة عربية واضحة.
+
+    الشروط: ٥ أحرف على الأقل بعد التشذيب، ٣ حروف مختلفة على الأقل (فلا
+    يمر «خ خ خ» أو «ااااا»)، وكلمة واحدة على الأقل ليست حشوًا (فلا يمر
+    «test test» أو «خصم»). الرسالة تسمّي الشرط الناقص ليصحح المستخدم بنفسه.
+    """
+    text = str(reason or "").strip()
+    if len(text) < OVERRIDE_REASON_MIN_CHARS:
+        raise ValueError(f"{label} يحتاج سببًا مكتوبًا ({OVERRIDE_REASON_MIN_CHARS} أحرف على الأقل) يُسجَّل في سجل التدقيق.")
+    distinct = {char for char in text if not char.isspace()}
+    if len(distinct) < OVERRIDE_REASON_MIN_DISTINCT:
+        raise ValueError(
+            f"سبب {label} غير مقبول: {OVERRIDE_REASON_MIN_DISTINCT} حروف مختلفة على الأقل — "
+            "اكتب السبب الحقيقي (مثل: «عميل دائم» أو «بضاعة تالفة»)."
+        )
+    words = [word for word in str(text).lower().replace("،", " ").replace(",", " ").split() if word]
+    meaningful = [word for word in words if word not in OVERRIDE_REASON_FILLER and len(set(word)) >= 2]
+    if not meaningful:
+        raise ValueError(f"سبب {label} كله كلمات حشو — اكتب السبب الحقيقي (مثل: «عميل دائم» أو «بضاعة تالفة»).")
+    return text
 
 
 def _posted_return_lines_for_invoices(invoice_ids):
@@ -3841,8 +3892,8 @@ def pos_sale(
     #     في أي حقل خصم)، فيُقاس مع خصومات البنود وخصم الفاتورة على نفس
     #     حدود سياسة خصم فاتورة البيع.
     reason = str(override_reason or "").strip()
-    if overriding and len(reason) < 3:
-        raise ValueError("تعديل السعر أو الخصم في نقطة البيع يحتاج سببًا مكتوبًا (٣ أحرف على الأقل) يُسجَّل في سجل التدقيق.")
+    if overriding:
+        reason = validate_override_reason(reason)
     invoice = SalesInvoice.objects.create(
         company=company,
         branch=branch,

@@ -2,6 +2,7 @@
 
 import datetime
 import functools
+from decimal import Decimal, InvalidOperation
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import status, viewsets
@@ -94,6 +95,16 @@ def _parse_date(value, field):
         return datetime.date.fromisoformat(str(value))
     except ValueError as exc:
         raise DRFValidationError({field: "تاريخ غير صحيح."}) from exc
+
+
+def _parse_decimal(value, field):
+    """رقم عشري اختياري من الطلب — الخطأ 400 باسم الحقل لا 500 من الخدمة."""
+    if value in (None, ""):
+        return None
+    try:
+        return Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError) as exc:
+        raise DRFValidationError({field: "قيمة رقمية غير صالحة."}) from exc
 
 
 def _fresh(serializer_class, obj):
@@ -320,6 +331,13 @@ class ShipmentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewS
             invoice_date=_parse_date(request.data.get("invoice_date"), "invoice_date"),
             branch_scope=write_branch_from_request(request),
             notes=request.data.get("notes") or "",
+            # FT-11: الخصم والعملة وسعر الصرف كانت تُسقَط هنا بصمت — الخصم
+            # يخرج صفرًا فيزيد إيراد ربحية الشحنة، وطلب USD يخرج بعملة
+            # الشركة وبإجمالي غير صحيح. الخدمة تقبلها منذ البداية؛ الواجهة
+            # لم تكن تمرّرها.
+            discount_total=_parse_decimal(request.data.get("discount_total"), "discount_total"),
+            currency=request.data.get("currency") or None,
+            exchange_rate=_parse_decimal(request.data.get("exchange_rate"), "exchange_rate"),
         )
         return Response(SalesInvoiceSerializer(invoice).data, status=status.HTTP_201_CREATED)
 

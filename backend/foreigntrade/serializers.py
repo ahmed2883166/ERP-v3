@@ -84,6 +84,12 @@ class ShipmentLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
     )
     sold_quantity = serializers.DecimalField(max_digits=14, decimal_places=3, read_only=True)
     remaining_quantity = serializers.DecimalField(max_digits=14, decimal_places=3, read_only=True)
+    batch_number = serializers.CharField(
+        max_length=64,
+        required=False,
+        allow_blank=True,
+        trim_whitespace=True,
+    )
 
     class Meta:
         model = ShipmentLine
@@ -95,6 +101,9 @@ class ShipmentLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
             "description",
             "quantity",
             "unit_price",
+            "batch_number",
+            "production_date",
+            "expiry_date",
             "line_total_fc",
             "line_total_egp",
             "allocated_cost",
@@ -110,13 +119,13 @@ class ShipmentLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
             "landed_unit_cost",
             "landed_total",
         ]
-        # التلميح يظهر مع الحقل نفسه في الشاشة قبل الحفظ، لا بعد فشل الاستلام:
-        # بند الشحنة لا يحمل رقم تشغيلة ولا تاريخ صلاحية.
+        # حقول التشغيلة لا تظهر إلا للأصناف المتتبعة: تلميح الصنف يقول
+        # ذلك قبل الحفظ، والتلميح القديم كان يعلن عدم الدعم كليًا.
         extra_kwargs = {
             "product": {
                 "help_text": (
-                    "صنف غير متتبّع. الأصناف المتتبعة بالتشغيلة غير مدعومة في بنود الشحنة — "
-                    "استلمها بإيصال استلام عادي يحمل التشغيلة."
+                    "الأصناف المتتبعة بالتشغيلة تُدخل رقم تشغيلتها وتاريخ صلاحيتها في البند، "
+                    "فيُنشأ رصيد التشغيلة عند الاستلام. الأصناف العادية تترك حقول التشغيلة فارغة."
                 )
             }
         }
@@ -134,21 +143,44 @@ class ShipmentLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
             raise serializers.ValidationError("بنود الشحنة تُعدّل في المسودة فقط.")
         if product is not None and product.company_id != shipment.company_id:
             raise serializers.ValidationError({"product": "الصنف يجب أن يتبع نفس شركة الشحنة."})
-        # الرفض هنا لا عند الاستلام: المستخدم يعرف قبل ما يبني الشحنة كلها.
-        # بند الشحنة لا يحمل رقم تشغيلة ولا تاريخ صلاحية، فالاستلام يزيد
-        # المخزون العام ويترك رصيد التشغيلات صفرًا (يُرفض في receive_shipment
-        # أيضًا). الخطأ على حقل الصنف نفسه حتى يظهر تحت الحقل في الشاشة.
-        if product is not None and product.tracking_mode == Product.TrackingMode.BATCH:
+        self._validate_batch_fields(attrs, product)
+        return attrs
+
+    def _validate_batch_fields(self, attrs, product):
+        """بيانات التشغيلة تخص الأصناف المتتبعة وحدها، وكاملة لها.
+
+        بند ناقص البيانات يُرفض هنا برسالة تسمّي الصنف والناقص بعينه، فلا
+        يبني المستخدم الشحنة كلها ثم يُرفض الاستلام. الصنف غير المتتبّع
+        برقم تشغيلة مكتوب رفض أيضًا: بيانات تتبع لصنف لا يتتبع تُربك الجرد
+        وتُوهم بتتبع غير موجود.
+        """
+        if product is None:
+            return
+        instance = self.instance
+        batch_number = (attrs.get("batch_number", getattr(instance, "batch_number", "")) or "").strip()
+        production_date = attrs.get("production_date", getattr(instance, "production_date", None))
+        expiry_date = attrs.get("expiry_date", getattr(instance, "expiry_date", None))
+        if production_date and expiry_date and production_date > expiry_date:
+            raise serializers.ValidationError({"expiry_date": "تاريخ الصلاحية لا يكون قبل تاريخ الإنتاج."})
+        if product.tracking_mode == Product.TrackingMode.BATCH:
+            if not batch_number:
+                raise serializers.ValidationError(
+                    {"batch_number": f"الصنف «{product.name}» متتبّع بالتشغيلة — أدخل رقم التشغيلة."}
+                )
+            if expiry_date is None:
+                raise serializers.ValidationError(
+                    {"expiry_date": f"الصنف «{product.name}» متتبّع بالتشغيلة — أدخل تاريخ الصلاحية."}
+                )
+            return
+        if batch_number or production_date or expiry_date:
             raise serializers.ValidationError(
                 {
-                    "product": (
-                        f"الصنف «{product.name}» متتبّع بالتشغيلة — بنود شحنة الاستيراد لا تحمل رقم تشغيلة "
-                        "ولا تاريخ صلاحية، فلا يمكن استلامه من الشحنة. استخدم إيصال استلام عادي "
-                        "يحمل التشغيلة، أو اختر صنفًا غير متتبّع."
+                    "batch_number": (
+                        f"الصنف «{product.name}» غير متتبّع بالتشغيلة — اترك رقم التشغيلة وتواريخها فارغة، "
+                        "أو فعّل تتبع التشغيلة على الصنف أولًا."
                     )
                 }
             )
-        return attrs
 
     def create(self, validated_data):
         line = super().create(validated_data)

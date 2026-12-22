@@ -815,6 +815,23 @@ export async function apiDownload(
   await saveDownloadResponse(res, filename, opts?.onProgress);
 }
 
+/** رفع نموذج (multipart) ثم حفظ رد الملف نفسه — لملف أخطاء الاستيراد
+ *  الذي يُبنى من الملف المرفوع، فلا يمكن طلبه بـGET. */
+export async function apiUploadFormDownload(
+  path: string,
+  form: FormData,
+  filename: string,
+): Promise<void> {
+  const res = await fetch(`${base()}${path}`, {
+    method: "POST",
+    headers: authHeaders(),
+    credentials: "include",
+    body: form,
+  });
+  await assertDownloadOk(res);
+  await saveDownloadResponse(res, filename);
+}
+
 /** تنزيل ملف باسم يحدده الخادم (من ترويسة X-Backup-Filename) —
  *  يُستخدم للنسخة الاحتياطية التي يُنشئ الخادم اسمها. */
 export async function apiDownloadServerNamed(
@@ -4924,6 +4941,96 @@ export const importExportApi = {
     apiDownload(`/import_export/export/?entity=${entity}`, `${entity}-export.xlsx`),
   template: (entity: string) =>
     apiDownload(`/import_export/template/?entity=${entity}`, `${entity}-template.xlsx`),
+};
+
+// ---------- الأرصدة الافتتاحية: معاينة إلزامية قبل أي حفظ ----------
+export interface OpeningImportEntity {
+  key: string;
+  label_ar: string;
+  fields: ImportExportField[];
+}
+
+export interface OpeningRowMessage {
+  field: string;
+  column: string;
+  message: string;
+}
+
+export type OpeningRowStatus = "ok" | "warning" | "error";
+
+export interface OpeningPreviewRow {
+  row_no: number;
+  status: OpeningRowStatus;
+  messages: OpeningRowMessage[];
+}
+
+export interface OpeningPreview {
+  entity: string;
+  label_ar: string;
+  branch: string;
+  summary: { total: number; ok: number; warning: number; error: number };
+  rows: OpeningPreviewRow[];
+  totals: { debit: string; credit: string };
+  balancing: { code: string; amount: string; side: string; note_ar: string } | null;
+  blocking: string;
+  can_import: boolean;
+}
+
+export interface OpeningImportResult {
+  created: number;
+  rows: number[];
+  rolled_back: boolean;
+  errors: ImportRowError[];
+}
+
+function openingForm(entity: string, file: File, mapping: Record<string, number>) {
+  const form = new FormData();
+  form.append("entity", entity);
+  form.append("file", file);
+  form.append("mapping", JSON.stringify(mapping));
+  return form;
+}
+
+export const openingImportApi = {
+  entities: () =>
+    apiGet<{ entities: OpeningImportEntity[] }>("/import_export/opening/entities/"),
+  upload: (entity: string, file: File) => {
+    const form = new FormData();
+    form.append("entity", entity);
+    form.append("file", file);
+    return apiUploadForm<{
+      entity: string;
+      columns: ImportColumn[];
+      total_rows: number;
+      sample_rows: { row_no: number; values: unknown[] }[];
+    }>("/import_export/opening/upload/", form);
+  },
+  preview: (entity: string, file: File, mapping: Record<string, number>) =>
+    apiUploadForm<OpeningPreview>(
+      "/import_export/opening/preview/",
+      openingForm(entity, file, mapping),
+    ),
+  run: (
+    entity: string,
+    file: File,
+    mapping: Record<string, number>,
+    opts?: { branch?: string | null },
+  ) => {
+    const form = openingForm(entity, file, mapping);
+    // الحفظ لا يحدث إلا بتأكيد صريح بعد المعاينة — يصل للخادم كعلم
+    // مستقل، فطلب بلا تأكيد يُرفض ولا يُحفظ منه شيء.
+    form.append("confirm", "true");
+    if (opts?.branch) form.append("branch", opts.branch);
+    return apiUploadForm<OpeningImportResult>("/import_export/opening/import/", form);
+  },
+  errorsFile: (entity: string, file: File, mapping: Record<string, number>) =>
+    apiUploadFormDownload(
+      "/import_export/opening/errors-file/",
+      openingForm(entity, file, mapping),
+      `${entity}-errors.xlsx`,
+    ),
+  template: (entity: string) =>
+    apiDownload(`/import_export/opening/template/?entity=${entity}`, `${entity}-template.xlsx`),
 };
 
 // ---------- الحزمة (ب): التجارة والمخزون ----------

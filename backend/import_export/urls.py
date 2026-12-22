@@ -9,6 +9,7 @@ from .views import (
     OpeningImportView,
     OpeningPreviewView,
     OpeningTemplateView,
+    OpeningUploadView,
     PreviewView,
     TemplateView,
     UploadView,
@@ -24,6 +25,7 @@ urlpatterns = [
     # الأرصدة الافتتاحية: معاينة إلزامية، ملف أخطاء، ثم حفظ «الكل أو لا شيء».
     path("opening/entities/", OpeningEntitiesView.as_view(), name="opening-import-entities"),
     path("opening/preview/", OpeningPreviewView.as_view(), name="opening-import-preview"),
+    path("opening/upload/", OpeningUploadView.as_view(), name="opening-import-upload"),
     path("opening/import/", OpeningImportView.as_view(), name="opening-import-run"),
     path("opening/errors-file/", OpeningErrorsFileView.as_view(), name="opening-import-errors-file"),
     path("opening/template/", OpeningTemplateView.as_view(), name="opening-import-template"),

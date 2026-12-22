@@ -506,6 +506,9 @@ def validate_opening_rows(entity_key, company, mapping, rows, columns, branch=No
         "totals": {"debit": str(totals["debit"]), "credit": str(totals["credit"])},
         "balancing": balancing,
         "blocking": blocking,
+        # عدد السطور التي ستُحفظ فعليًا: السطر السليم أو التحذيري بمبلغ
+        # (السطر الصفري تحذير ولا يُنشئ قيدًا).
+        "saveable": sum(1 for r in out if r["values"] and not r["values"].get("skip")),
     }
 
 
@@ -521,16 +524,21 @@ def _summarize(rows):
 def preview_opening_import(entity_key, company, mapping, rows, columns, branch=None):
     """معاينة كاملة قبل الحفظ: حالة كل سطر + الأخطاء برقم السطر والعمود."""
     result = validate_opening_rows(entity_key, company, mapping, rows, columns, branch=branch)
+    summary = _summarize(result["rows"])
     return {
         "entity": entity_key,
         "label_ar": opening_entity_def(entity_key)["label_ar"],
         "branch": branch.name if branch is not None else "",
-        "summary": _summarize(result["rows"]),
-        "rows": result["rows"],
+        "summary": summary,
+        # القيم المحلَّلة (كائنات موديل) لا تخرج في الرد: الواجهة تحتاج
+        # الحالة والرسالة فقط، وتسريب كائنات Django يكسر تسلسل JSON.
+        "rows": [
+            {"row_no": r["row_no"], "status": r["status"], "messages": r["messages"]} for r in result["rows"]
+        ],
         "totals": result["totals"],
         "balancing": result["balancing"],
         "blocking": result["blocking"],
-        "can_import": result["summary"]["error"] == 0 and result["summary"]["ok"] + result["summary"]["warning"] > 0,
+        "can_import": summary["error"] == 0 and result["saveable"] > 0,
     }
 
 

@@ -309,6 +309,25 @@ class OpeningEntitiesView(APIView):
         return Response({"entities": opening_entities_list()})
 
 
+class OpeningUploadView(APIView):
+    """رفع ملف واكتشاف أعمدته — لبناء شاشة المطابقة قبل المعاينة."""
+
+    required_permission = ("import_export", "create")
+
+    @_service_error
+    def post(self, request):
+        _, entity_key, uploaded, _ = _parse_opening_request(request)
+        columns, rows = read_workbook(uploaded)
+        return Response(
+            {
+                "entity": entity_key,
+                "columns": columns,
+                "total_rows": len(rows),
+                "sample_rows": _jsonable_rows(rows),
+            }
+        )
+
+
 class OpeningPreviewView(APIView):
     """معاينة إلزامية: حالة كل سطر (صحيح/تحذير/خطأ) قبل أي حفظ."""
 

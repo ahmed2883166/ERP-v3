@@ -84,8 +84,15 @@ class ShortageAccountBackfillTests(TestCase):
 
         from django.apps import apps as django_apps
 
-        ChartOfAccount.objects.filter(company=self.company, code="1155").delete()
-        self._run_migration()
+        ChartOfAccount.objects.get_or_create(
+            company=self.company,
+            code="1155",
+            defaults={
+                "name_ar": "عجز عهدة محمَّل على الموظف",
+                "kind": ChartOfAccount.Kind.ASSET,
+                "control_role": "1155",
+            },
+        )
         module = importlib.import_module("accounting.migrations.0024_backfill_shortage_account_1155")
         module.drop_1155(django_apps, None)
         self.assertTrue(ChartOfAccount.objects.filter(company=self.company, code="1155").exists())

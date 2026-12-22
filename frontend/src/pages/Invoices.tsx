@@ -127,6 +127,10 @@ export default function InvoicesPage() {
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebouncedValue(search);
   const [status, setStatus] = useState("");
+  // بطاقة «فواتير متأخرة» في لوحة التحكم تفتح القائمة على المتأخر وحده.
+  const [dueFilter, setDueFilter] = useState(
+    () => new URLSearchParams(window.location.search).get("due") || "",
+  );
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [pendingRequested, setPendingOnly] = useState(false);
@@ -209,6 +213,7 @@ export default function InvoicesPage() {
     const q = new URLSearchParams({ company: String(companyId ?? "") });
     if (debouncedSearch) q.set("search", debouncedSearch);
     if (!pendingOnly && status) q.set("status", status);
+    if (dueFilter) q.set("due", dueFilter);
     if (dateFrom) q.set("date_from", dateFrom);
     if (dateTo) q.set("date_to", dateTo);
     return pendingOnly
@@ -217,7 +222,7 @@ export default function InvoicesPage() {
   };
   const invoices = useLoad<Invoice[]>(
     () => apiGet<Invoice[]>(listUrl()),
-    [companyId, pendingOnly, debouncedSearch, status, dateFrom, dateTo],
+    [companyId, pendingOnly, debouncedSearch, status, dueFilter, dateFrom, dateTo],
   );
   const customers = useLoad<Partner[]>(
     () => apiGet<Partner[]>(`/partners/customers/?company=${companyId}`),
@@ -976,6 +981,15 @@ export default function InvoicesPage() {
             : "قائمة الفواتير: ابحث، اعتمد، رحّل، أو اعكس"
         }
       />
+      {dueFilter && (
+        <p className="muted">
+          مفلتر: الفواتير المتأخرة (تجاوزت الاستحقاق وما زال عليها متبقٍّ) —{" "}
+          <Button variant="secondary" type="button" onClick={() => setDueFilter("")}>
+            إظهار الكل
+          </Button>
+        </p>
+      )}
+
       {isNew && (
         <div className="doc-hero" aria-label="حالة الفاتورة">
           <div>

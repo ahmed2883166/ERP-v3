@@ -91,7 +91,10 @@ export default function ChequesPage() {
   const today = todayISO();
   const [kindFilter, setKindFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
-  const [dueFilter, setDueFilter] = useState("");
+  // بطاقات لوحة التحكم تفتح الشاشة مفلترة: ?due=overdue أو ?due=soon.
+  const [dueFilter, setDueFilter] = useState(
+    () => new URLSearchParams(window.location.search).get("due") || "",
+  );
   // فلتر جاهز من رابط البحث العام (Ctrl+K).
   const [search, setSearch] = useState(() => searchParam());
   const debouncedSearch = useDebouncedValue(search);
@@ -949,6 +952,7 @@ export default function ChequesPage() {
               <option value="">الكل</option>
               <option value="today">يستحق اليوم</option>
               <option value="overdue">متأخر</option>
+              <option value="soon">تستحق خلال ٧ أيام</option>
             </select>
           </label>
         </div>

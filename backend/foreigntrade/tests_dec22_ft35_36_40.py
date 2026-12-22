@@ -122,9 +122,7 @@ class TradeStructuralBase(TestCase):
         )
 
     def _balance(self, account):
-        rows = JournalLine.objects.filter(entry__company=self.company, account=account).values_list(
-            "debit", "credit"
-        )
+        rows = JournalLine.objects.filter(entry__company=self.company, account=account).values_list("debit", "credit")
         return sum((debit - credit for debit, credit in rows), Decimal("0"))
 
 
@@ -144,9 +142,7 @@ class ExportPathTests(TradeStructuralBase):
             warehouse=self.warehouse,
             status=Shipment.Status.DRAFT,
         )
-        ShipmentLine.objects.create(
-            shipment=shipment, product=self.product, quantity=quantity, unit_price=price
-        )
+        ShipmentLine.objects.create(shipment=shipment, product=self.product, quantity=quantity, unit_price=price)
         ShipmentCost.objects.create(shipment=shipment, kind=ShipmentCost.Kind.FREIGHT, amount=Decimal("2000"))
         return shipment
 
@@ -257,7 +253,11 @@ class LetterOfCreditTests(TradeStructuralBase):
         self.bank.refresh_from_db()
         before = self.bank.current_balance
         open_letter_of_credit(
-            self.lc.pk, company=self.company, treasury_account=self.bank, margin_amount=Decimal("10000"), actor=self.admin
+            self.lc.pk,
+            company=self.company,
+            treasury_account=self.bank,
+            margin_amount=Decimal("10000"),
+            actor=self.admin,
         )
         self.lc.refresh_from_db()
         self.bank.refresh_from_db()
@@ -268,7 +268,11 @@ class LetterOfCreditTests(TradeStructuralBase):
 
     def test_settlement_closes_margin_against_supplier_and_bank(self):
         open_letter_of_credit(
-            self.lc.pk, company=self.company, treasury_account=self.bank, margin_amount=Decimal("10000"), actor=self.admin
+            self.lc.pk,
+            company=self.company,
+            treasury_account=self.bank,
+            margin_amount=Decimal("10000"),
+            actor=self.admin,
         )
         self.bank.refresh_from_db()
         before = self.bank.current_balance
@@ -294,7 +298,11 @@ class LetterOfCreditTests(TradeStructuralBase):
 
     def test_close_returns_remaining_margin_to_bank(self):
         open_letter_of_credit(
-            self.lc.pk, company=self.company, treasury_account=self.bank, margin_amount=Decimal("10000"), actor=self.admin
+            self.lc.pk,
+            company=self.company,
+            treasury_account=self.bank,
+            margin_amount=Decimal("10000"),
+            actor=self.admin,
         )
         self.bank.refresh_from_db()
         before = self.bank.current_balance

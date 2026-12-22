@@ -2241,7 +2241,9 @@ def settle_accrued_costs(
             shipment = _locked_shipment(shipment.pk, company)
             _require_branch_scope(branch_scope, shipment, "الشحنة")
         if customs_declaration is not None:
-            declaration = CustomsDeclaration.objects.select_related("shipment").filter(pk=customs_declaration.pk).first()
+            declaration = (
+                CustomsDeclaration.objects.select_related("shipment").filter(pk=customs_declaration.pk).first()
+            )
             if declaration is None:
                 raise ValueError("البيان الجمركي غير موجود.")
             _require_company(company, declaration.shipment, "الشحنة")

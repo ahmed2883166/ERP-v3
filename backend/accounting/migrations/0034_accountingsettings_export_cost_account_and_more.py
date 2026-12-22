@@ -5,20 +5,33 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('accounting', '0033_interest_expense_accounts'),
+        ("accounting", "0033_interest_expense_accounts"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='accountingsettings',
-            name='export_cost_account',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='settings_export_cost', to='accounting.chartofaccount', verbose_name='حساب مصروفات التصدير'),
+            model_name="accountingsettings",
+            name="export_cost_account",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="settings_export_cost",
+                to="accounting.chartofaccount",
+                verbose_name="حساب مصروفات التصدير",
+            ),
         ),
         migrations.AddField(
-            model_name='accountingsettings',
-            name='lc_margin_account',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='settings_lc_margin', to='accounting.chartofaccount', verbose_name='حساب هامش الاعتماد المستندي'),
+            model_name="accountingsettings",
+            name="lc_margin_account",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="settings_lc_margin",
+                to="accounting.chartofaccount",
+                verbose_name="حساب هامش الاعتماد المستندي",
+            ),
         ),
     ]

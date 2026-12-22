@@ -340,7 +340,6 @@ class ShipmentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewS
         )
         return Response(SalesInvoiceSerializer(invoice).data, status=status.HTTP_201_CREATED)
 
-
     @action(detail=True, methods=["post"], url_path="receive-export")
     @_trade_error
     def receive_export(self, request, pk=None):
@@ -480,7 +479,6 @@ class LetterOfCreditViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mode
     def perform_create(self, serializer):
         serializer.save(company=self.get_company(), created_by=self.request.user)
 
-
     @action(detail=True, methods=["post"])
     @_trade_error
     def open(self, request, pk=None):
@@ -616,9 +614,7 @@ class AccruedCostSettlementViewSet(BranchScopedMixin, CompanyScopedMixin, viewse
             )
         except ValueError as exc:
             raise DRFValidationError(str(exc)) from None
-        return Response(
-            AccruedCostSettlementSerializer(settlement).data, status=status.HTTP_201_CREATED
-        )
+        return Response(AccruedCostSettlementSerializer(settlement).data, status=status.HTTP_201_CREATED)
 
 
 class CustomsDeclarationViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):

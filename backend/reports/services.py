@@ -4737,12 +4737,20 @@ def inventory_turnover_report(company, date_from, date_to, branch=None) -> dict:
         ledger = stock_ledger(company, date_to=as_of, branch=branch, page_size=None, with_movements=False)
         for row in ledger["valuation"]:
             target[row["product_id"]] += Decimal(row["cost_value"] or "0")
-            if row["product_id"] not in names:
-                names[row["product_id"]] = (row["product_name"], "")
     # أساس المتوسط: نفس قاعدة شاشة النسب — بلا رصيد افتتاحي لا يُقسم على
     # صفر نصف الفترة (يضخّم الدوران)، فيُقرأ رصيد آخر الفترة. وتُطبَّق
     # القاعدة على الصنف أيضًا: صنف أول شراء له داخل الفترة ليس متوسطه صفرًا
     # ونصفًا، بل رصيد آخر الفترة.
+    # الصنف الذي ليس له بيع في الفترة لا يظهر في `sales_by_product`، فكان
+    # كوده يخرج فارغًا ولا يُعرف صفه في التقرير. الاسم والكود يُقرآن من
+    # الصنف نفسه لأي معرّف لم يأتِ من بنود البيع.
+    missing = (set(opening) | set(closing) | set(cogs_by_product)) - set(names)
+    if missing:
+        for product_id, product_name, sku in Product.objects.filter(company=company, pk__in=missing).values_list(
+            "pk", "name", "sku"
+        ):
+            names[product_id] = (product_name, sku)
+
     components = _ratio_components(company, date_from, date_to, branch=branch)
     averaging_used = components["averaging_used"]
     rows = []

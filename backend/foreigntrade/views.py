@@ -2,6 +2,7 @@
 
 import datetime
 import functools
+from decimal import Decimal, InvalidOperation
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import status, viewsets
@@ -31,6 +32,7 @@ from .serializers import (
 )
 from .services import (
     allocate_costs,
+    apply_supplier_payment_to_shipment,
     arrive_shipment,
     cancel_shipment,
     create_invoice_from_shipment,
@@ -94,6 +96,16 @@ def _parse_date(value, field):
         return datetime.date.fromisoformat(str(value))
     except ValueError as exc:
         raise DRFValidationError({field: "تاريخ غير صحيح."}) from exc
+
+
+def _parse_decimal(value, field):
+    """رقم عشري اختياري من الطلب — الخطأ 400 باسم الحقل لا 500 من الخدمة."""
+    if value in (None, ""):
+        return None
+    try:
+        return Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError) as exc:
+        raise DRFValidationError({field: "قيمة رقمية غير صالحة."}) from exc
 
 
 def _fresh(serializer_class, obj):
@@ -208,6 +220,9 @@ class ShipmentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewS
             branch_scope=branch_from_request(request),
             warehouse=warehouse,
             movement_date=_parse_date(request.data.get("movement_date"), "movement_date"),
+            # استلام جزئي (بند ٣٨): {"<line id>": "40"} — كانت الكمية
+            # المطلوبة تُتجاهل صامتًا وتُستلم الشحنة كاملة.
+            quantities=request.data.get("quantities") or None,
         )
         return _fresh(ShipmentSerializer, shipment)
 
@@ -274,6 +289,24 @@ class ShipmentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewS
         )
         return _fresh(ShipmentSerializer, shipment)
 
+    @action(detail=True, methods=["post"], url_path="apply-supplier-payment")
+    @_trade_error
+    def apply_supplier_payment(self, request, pk=None):
+        """مقدمة/شيك مورّد على الحساب يُحتسب سدادًا لهذه الشحنة (بند ١ و١٢).
+
+        بلا هذا الربط تُقفل المقدمة 2000 في الدفتر ويبقى متبقي الشحنة
+        كاملًا، فيُقبل سداد ثانٍ — سداد مزدوج فعلي.
+        """
+        apply_supplier_payment_to_shipment(
+            self.get_object().pk,
+            company=self.get_company(),
+            payment_id=_int_param(request.data.get("payment"), "payment"),
+            actor=request.user,
+            branch_scope=write_branch_from_request(request),
+            notes=(request.data.get("notes") or "").strip(),
+        )
+        return _fresh(ShipmentSerializer, self.get_object())
+
     @action(detail=True, methods=["post"], url_path="post-value-delta")
     @_trade_error
     def post_value_delta(self, request, pk=None):
@@ -320,6 +353,13 @@ class ShipmentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewS
             invoice_date=_parse_date(request.data.get("invoice_date"), "invoice_date"),
             branch_scope=write_branch_from_request(request),
             notes=request.data.get("notes") or "",
+            # FT-11: الخصم والعملة وسعر الصرف كانت تُسقَط هنا بصمت — الخصم
+            # يخرج صفرًا فيزيد إيراد ربحية الشحنة، وطلب USD يخرج بعملة
+            # الشركة وبإجمالي غير صحيح. الخدمة تقبلها منذ البداية؛ الواجهة
+            # لم تكن تمرّرها.
+            discount_total=_parse_decimal(request.data.get("discount_total"), "discount_total"),
+            currency=request.data.get("currency") or None,
+            exchange_rate=_parse_decimal(request.data.get("exchange_rate"), "exchange_rate"),
         )
         return Response(SalesInvoiceSerializer(invoice).data, status=status.HTTP_201_CREATED)
 

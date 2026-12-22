@@ -101,6 +101,7 @@ class ShipmentLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
             "description",
             "quantity",
             "unit_price",
+            "serial_numbers",
             "batch_number",
             "production_date",
             "expiry_date",
@@ -207,8 +208,14 @@ class ShipmentCostSerializer(serializers.ModelSerializer):
         if shipment is None:
             raise serializers.ValidationError({"shipment": "اختر الشحنة."})
         _assert_shipment_branch(self, shipment)
-        if shipment.received_at is not None:
-            raise serializers.ValidationError("تكاليف شحنة مستلمة لا تُعدّل — صحّح بتسوية مخزون.")
+        # بند ٣٩: تكلفة وصول تصل بعد الاستلام (شحن/جمارك/مخلّص) تُضاف كبند
+        # جديد ثم يُرحَّل فرق القيمة بـpost-value-delta. قفل **التعديل**
+        # يبقى: تعديل بند قائم بعد الاستلام يغيّر تكلفة رُحّلت فعلًا بلا
+        # مستند. الحذف مقفول في العرض.
+        if shipment.received_at is not None and self.instance is not None:
+            raise serializers.ValidationError(
+                "تكلفة شحنة مستلمة لا تُعدّل — أضف بند تكلفة جديدًا ثم رحّل فرق القيمة (post-value-delta)."
+            )
         # FT-FT7: فواتير الشحن والجمارك تصل أثناء الشحن وقبل الاستلام، فقفل
         # بنود التكلفة على المسودة كان يمنع إدخالها في وقتها. القفل عند
         # الاستلام (التكلفة الواقعة تُثبَّت فيه) أو عند الإلغاء/الإقفال.
@@ -296,7 +303,18 @@ class ShipmentSerializer(DisplayNumberMixin, CompanyScopedRelatedFieldsMixin, se
             "created_at",
             "updated_at",
         ]
-        read_only_fields = ["number", "status", "received_at", "journal_entry", "created_at", "updated_at"]
+        # company تُملأ من الطلب (perform_create) لا من الواجهة: كانت مطلوبة
+        # في السيريالايزر فترفض الشاشة كل إنشاء بـ400 «الشركة: هذا الحقل مطلوب»
+        # رغم أن العرض يمرّرها — أول خطوة في نشاط الاستيراد كانت مستحيلة.
+        read_only_fields = [
+            "company",
+            "number",
+            "status",
+            "received_at",
+            "journal_entry",
+            "created_at",
+            "updated_at",
+        ]
 
     def get_lines_count(self, obj):
         return obj.lines.count()
@@ -390,7 +408,9 @@ class LetterOfCreditSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
             "created_at",
             "updated_at",
         ]
-        read_only_fields = ["created_at", "updated_at"]
+        # نفس سبب الشحنة: الشركة تأتي من الطلب في perform_create، وطلبها من
+        # الواجهة كان يرفض إنشاء الاعتماد المستندي بـ400 «الشركة مطلوبة».
+        read_only_fields = ["company", "created_at", "updated_at"]
 
     def validate(self, attrs):
         attrs = default_branch_for_create(self, attrs)

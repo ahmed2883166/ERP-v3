@@ -211,14 +211,59 @@ def _require_batch_data(shipment: Shipment) -> None:
             + ". أكمل بيانات التشغيلة في البند ثم استلم الشحنة."
         )
     if serial_products:
-        # الصنف المتتبّع بالسيريال كان يُستلم بلا أرقام سيريال: مخزون قائم
-        # بلا سجل تتبع ولا طريقة لبيعه بعدها. الرفض الصريح أصدق من رصيد بلا تتبع.
-        raise ValueError(
-            "أصناف متتبعة بالسيريال في الشحنة ("
-            + "، ".join(serial_products[:5])
-            + "): بند الشحنة لا يحمل أرقام سيريال بعد، فالاستلام يزيد مخزونًا بلا سجل تتبع. "
-            "استلمها بإذن استلام يحمل السيريالات."
-        )
+        # بند ٣٧: الرفض المطلق صار رفضًا لبيانات ناقصة — البند يحمل أرقام
+        # سيريالاته، وعددها يجب أن يساوي الكمية، وإلا فمخزون بلا سجل تتبع.
+        problems = []
+        for line in shipment.lines.select_related("product"):
+            if line.product.tracking_mode != Product.TrackingMode.SERIAL:
+                continue
+            numbers = [str(number).strip() for number in (line.serial_numbers or []) if str(number).strip()]
+            if not numbers:
+                problems.append(f"بند «{line.product.name}» بلا أرقام سيريال")
+                continue
+            duplicates = sorted({number for number in numbers if numbers.count(number) > 1})
+            if duplicates:
+                problems.append(f"بند «{line.product.name}» فيه سيريال مكرر: {', '.join(duplicates[:3])}")
+            elif len(numbers) != line.quantity:
+                problems.append(
+                    f"بند «{line.product.name}»: عدد السيريالات ({len(numbers)}) لا يساوي الكمية ({line.quantity})"
+                )
+        if problems:
+            raise ValueError(
+                "بيانات سيريال ناقصة أو غير مطابقة في الشحنة — "
+                + "؛ ".join(problems)
+                + ". أدخل أرقام سيريال كل بند في الشحنة ثم استلمها."
+            )
+
+
+def _receipt_quantities(shipment, quantities=None) -> dict:
+    """كمية كل بند في هذا الاستلام — ورفض صريح للكمية الأكبر من المتبقي.
+
+    بلا ``quantities`` تُستلم الكمية المتبقية كاملة. المفتاح معرّف البند،
+    والقيمة الكمية المستلمة الآن (بند ٣٨).
+    """
+    requested = {}
+    for line in shipment.lines.select_related("product").order_by("id"):
+        remaining = money(line.quantity - (line.received_quantity or Decimal("0")))
+        if quantities is None or str(line.pk) not in quantities:
+            take = remaining
+        else:
+            try:
+                take = money(Decimal(str(quantities[str(line.pk)])))
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"كمية غير صحيحة لبند «{line.product.name}».") from exc
+            if take <= 0:
+                raise ValueError(f"كمية الاستلام لبند «{line.product.name}» يجب أن تكون أكبر من صفر.")
+            if take > remaining:
+                raise ValueError(
+                    f"كمية الاستلام لبند «{line.product.name}» ({take}) أكبر من المتبقي ({remaining}) — "
+                    "لا تُستلم كمية أكبر من المتبقي في الشحنة."
+                )
+        if take > 0:
+            requested[line.pk] = take
+    if not requested:
+        raise ValueError("لا كمية متبقية للاستلام في هذه الشحنة.")
+    return requested
 
 
 def receive_shipment(
@@ -229,12 +274,18 @@ def receive_shipment(
     branch_scope=None,
     warehouse=None,
     movement_date=None,
+    quantities=None,
 ) -> Shipment:
     """استلام الشحنة في المخزون بتكلفتها الواقعة، وقيد استلام واحد متوازن.
 
     المخزون يُستلم بتكلفة الوحدة الواقعة (فيحمل الشحن والجمارك داخل قيمة
     المخزون)، والمقابل: ذمم المورّد بقيمة البضاعة، ومصروفات مستحقة ببنود
     التكلفة والرسم الجمركي.
+
+    quantities: {معرّف البند: الكمية المستلمة الآن} للاستلام الجزئي (بند ٣٨).
+    بلا تمريره تُستلم الكمية المتبقية كاملة. الكمية الأكبر من المتبقي تُرفض
+    صراحةً بدل تجاهلها، والشحنة تبقى «وصلت» حتى تُستلم كل بنودها، وكل
+    استلام يقيّد نصيبه من البضاعة والتكاليف بنسبة ما استُلم.
     """
     with transaction.atomic():
         shipment = _locked_shipment(shipment_id, company)
@@ -251,6 +302,7 @@ def receive_shipment(
             )
         if shipment.received_at is not None:
             raise ValueError("هذه الشحنة استُلمت بالفعل — لا استلام ثانٍ لنفس الشحنة.")
+        requested = _receipt_quantities(shipment, quantities)
         if shipment.status not in {Shipment.Status.ARRIVED, Shipment.Status.CLEARED}:
             raise ValueError("لا يمكن الاستلام قبل وصول الشحنة — سجّل الوصول أولًا.")
         if shipment.branch_id is None:
@@ -283,7 +335,12 @@ def receive_shipment(
         inventory_by_account: dict = {}
         inventory_total = Decimal("0")
         variance_total = Decimal("0")
+        received_value_egp = Decimal("0")
+        ordered_value_egp = Decimal("0")
         for line in shipment.lines.select_related("product").order_by("id"):
+            take = requested[line.pk]
+            ordered_value_egp += money(line.line_total_egp)
+            received_value_egp += money(line.line_total_egp * (take / line.quantity))
             # التشغيلة تُحلّ قبل حركة المخزون حتى تُوسم طبقة التكلفة بها
             # (نفس مسار فاتورة الشراء وإذن الاستلام — لا مسار مخزون ثانٍ).
             receipt_batch = None
@@ -301,7 +358,7 @@ def receive_shipment(
                 company=shipment.company,
                 branch=shipment.branch,
                 product=line.product,
-                quantity=line.quantity,
+                quantity=take,
                 unit_cost=line.landed_unit_cost,
                 source_type="foreigntrade_shipment",
                 source_id=str(shipment.pk),
@@ -310,6 +367,30 @@ def receive_shipment(
                 batch=receipt_batch,
                 movement_date=movement_date or shipment.arrival_date,
             )
+            if line.product.tracking_mode == Product.TrackingMode.SERIAL:
+                # سيريالات البند تُنشأ وتُوسم بها طبقات استلام الشحنة، فتُصرف
+                # طبقة كل سيريال بعينه عند بيعه (بند ٣٧).
+                from retail.costing import bind_received_layers_to_serials
+                from retail.tracking import create_serials
+
+                numbers = [str(number).strip() for number in (line.serial_numbers or []) if str(number).strip()]
+                # استلام جزئي لبند سيريالي: أول `take` سيريال بالترتيب.
+                numbers = numbers[: int(take)]
+                create_serials(
+                    company=shipment.company,
+                    branch=shipment.branch,
+                    product=line.product,
+                    serial_numbers=numbers,
+                )
+                bind_received_layers_to_serials(
+                    company=shipment.company,
+                    branch=shipment.branch,
+                    product=line.product,
+                    serial_numbers=numbers,
+                    source_type="foreigntrade_shipment",
+                    source_id=str(shipment.pk),
+                    warehouse=target_warehouse,
+                )
             if receipt_batch is not None:
                 from retail.tracking import receive_batch
 
@@ -321,7 +402,7 @@ def receive_shipment(
                     product=line.product,
                     batch_number=line.batch_number.strip(),
                     expiry_date=line.expiry_date,
-                    quantity=line.quantity,
+                    quantity=take,
                     unit_cost=line.landed_unit_cost,
                 )
             account = resolve_product_accounts(shipment.company, product=line.product)["inventory_account"]
@@ -331,8 +412,11 @@ def receive_shipment(
             inventory_total += money(result["inventory_value"])
             variance_total += money(result.get("variance") or 0)
 
-        goods_value = totals["goods_value"]
-        costs_total = money(totals["costs_total"] + totals["customs_duty"])
+        # نصيب ما استُلم من البضاعة والتكاليف — الاستلام الجزئي لا يقيّد
+        # كامل قيمة الشحنة على المخزون وذمة المورد.
+        share = (received_value_egp / ordered_value_egp) if ordered_value_egp else Decimal("1")
+        goods_value = money(totals["goods_value"] * share)
+        costs_total = money((totals["costs_total"] + totals["customs_duty"]) * share)
         actual_total = money(goods_value + costs_total)
         difference = money(actual_total - inventory_total)
 
@@ -366,7 +450,7 @@ def receive_shipment(
             )
         # الرسم الجمركي يُقاصّ حسابه العابر (مدين وقت البيان) — لا يُدائن 2120
         # مرة ثانية، وإلا صار المستحق على المخلص ضعف الرسم.
-        duty_at_receipt = money(shipment.customs_duty)
+        duty_at_receipt = money(shipment.customs_duty * share)
         other_costs = money(costs_total - duty_at_receipt)
         if other_costs:
             lines.append(
@@ -400,16 +484,42 @@ def receive_shipment(
             created_by=actor,
             branch=shipment.branch,
         )
+        for line in shipment.lines.select_related("product"):
+            line.received_quantity = money((line.received_quantity or Decimal("0")) + requested[line.pk])
+            line.save(update_fields=["received_quantity"])
+        complete = all(money(line.received_quantity) >= money(line.quantity) for line in shipment.lines.all())
+        if not complete:
+            # استلام جزئي: الشحنة تبقى «وصلت» حتى يكتمل استلام كل بنودها،
+            # والقيد المرحّل يخص ما استُلم فقط (بند ٣٨).
+            shipment.journal_entry = entry
+            shipment.receipt_entry_ids = [*(shipment.receipt_entry_ids or []), entry.pk]
+            shipment.save(update_fields=["journal_entry", "receipt_entry_ids", "number", "warehouse", "updated_at"])
+            _log(
+                actor,
+                shipment.company,
+                "post",
+                "trade_shipment",
+                shipment,
+                f"استلام جزئي لشحنة {shipment.display_number}",
+                {
+                    "event": "trade_shipment_partially_received",
+                    "journal_entry": entry.pk,
+                    "received": {str(key): str(value) for key, value in requested.items()},
+                },
+            )
+            return shipment
         shipment.status = Shipment.Status.CLEARED
         shipment.received_at = timezone.now()
         shipment.received_by = actor if getattr(actor, "pk", None) else None
         shipment.journal_entry = entry
+        shipment.receipt_entry_ids = [*(shipment.receipt_entry_ids or []), entry.pk]
         shipment.save(
             update_fields=[
                 "status",
                 "received_at",
                 "received_by",
                 "journal_entry",
+                "receipt_entry_ids",
                 "number",
                 "warehouse",
                 "updated_at",
@@ -503,6 +613,42 @@ def post_value_delta(
             if share_stock:
                 account = accounts["inventory_account"]
                 inventory_by_account[account] = inventory_by_account.get(account, Decimal("0")) + share_stock
+                # بند ٣٩: قيد الفرق وحده كان يرفع 1200 ويترك رصيد المخزون
+                # على قيمته القديمة — نفس انفصال بند ٦. الزيادة تُرفع على
+                # طبقات استلام الشحنة نفسها فيتساوى الدفتر والمخزون.
+                from retail.costing import adjust_stock_value, reduce_stock_value
+
+                if share_stock > 0:
+                    applied = adjust_stock_value(
+                        company=shipment.company,
+                        branch=shipment.branch,
+                        product=line.product,
+                        amount=share_stock,
+                        source_type="foreigntrade_shipment",
+                        source_id=str(shipment.pk),
+                        warehouse=shipment.warehouse,
+                    )
+                else:
+                    applied = -reduce_stock_value(
+                        company=shipment.company,
+                        branch=shipment.branch,
+                        product=line.product,
+                        amount=-share_stock,
+                        source_type="foreigntrade_shipment",
+                        source_id=str(shipment.pk),
+                        warehouse=shipment.warehouse,
+                    )
+                if applied != share_stock:
+                    # ما لا يستوعبه المخزون (بضاعة اتباعت أو تكلفة وحدة
+                    # وصلت للصفر) يذهب لتكلفة المبيعات حتى يبقى 1200
+                    # مساويًا لقيمة المخزون بالقرش.
+                    inventory_by_account[account] = (
+                        inventory_by_account.get(account, Decimal("0")) + applied - share_stock
+                    )
+                    cogs_account = accounts["cogs_account"]
+                    cogs_by_account[cogs_account] = cogs_by_account.get(cogs_account, Decimal("0")) + (
+                        share_stock - applied
+                    )
             if share_sold:
                 account = accounts["cogs_account"]
                 cogs_by_account[account] = cogs_by_account.get(account, Decimal("0")) + share_sold
@@ -686,16 +832,39 @@ def post_customs_declaration(declaration_id, *, company, actor=None, branch_scop
         # مسودة إلى الأبد، واستلامها يرفض بيانًا مسودة.
         entry = None
         if lines:
-            entry = post_journal(
-                company=company,
-                entry_date=declaration.declaration_date or clock_today(),
-                description=f"بيان جمركي {declaration.declaration_no or declaration.shipment.display_number}",
-                lines=lines,
-                source_type="foreigntrade_customs",
-                source_id=str(declaration.pk),
-                created_by=actor,
-                branch=declaration.shipment.branch,
-            )
+            description = f"بيان جمركي {declaration.declaration_no or declaration.shipment.display_number}"
+            if paid_total:
+                # المدفوع للجمارك نقد حقيقي: حركة خزينة لا قيد مباشر — بلا
+                # حركة يبقى رصيد الخزينة على حاله بينما الدفتر نقص (بند ٥).
+                from treasury.models import TreasuryTransaction
+                from treasury.services import post_treasury_transaction
+
+                entry = post_treasury_transaction(
+                    company=company,
+                    treasury_account=declaration.treasury_account,
+                    kind=TreasuryTransaction.Kind.PAYMENT,
+                    amount=paid_total,
+                    transaction_date=declaration.declaration_date or clock_today(),
+                    description=description,
+                    counterpart_lines=[
+                        line for line in lines if line["account"] != declaration.treasury_account.account
+                    ],
+                    created_by=actor,
+                    branch=declaration.shipment.branch,
+                    journal_source_type="foreigntrade_customs",
+                    journal_source_id=str(declaration.pk),
+                ).journal_entry
+            else:
+                entry = post_journal(
+                    company=company,
+                    entry_date=declaration.declaration_date or clock_today(),
+                    description=description,
+                    lines=lines,
+                    source_type="foreigntrade_customs",
+                    source_id=str(declaration.pk),
+                    created_by=actor,
+                    branch=declaration.shipment.branch,
+                )
         declaration.status = CustomsDeclaration.Status.POSTED
         declaration.journal_entry = entry
         declaration.posted_at = timezone.now()
@@ -1192,6 +1361,137 @@ def shipment_supplier_balance(shipment: Shipment) -> dict:
     }
 
 
+def shipment_supplier_liabilities(company, *, branch=None, as_of_date=None) -> list[dict]:
+    """ذمم الموردين عن شحنات مستلمة لم تُسدد — مصدر واحد للمستحق والأعمار.
+
+    الشحنة ليست فاتورة شراء، فقيد استلامها يفتح 2000 دائنًا بقيمة البضاعة
+    بينما `supplier_outstanding` وأعمار الموردين يُبنيان من فواتير الشراء
+    والافتتاحي والمرتجعات فقط — فذمة أكبر التزام في شركة استيراد (107,527.20
+    في سيناريو الست سنوات) كانت صفرًا في كشف المورد. هنا تُقرأ من مستند
+    الشحنة نفسه: المتبقي بالقيمة الدفترية (`shipment_supplier_balance`)
+    وعمره من تاريخ الاستلام.
+
+    تُستثنى الشحنات الملغاة وغير المستلمة (لا ذمة على 2000 قبل الاستلام)،
+    والشحنة المسددة كاملًا (متبقٍ صفر).
+    """
+    queryset = (
+        Shipment.objects.filter(company=company, received_at__isnull=False)
+        .exclude(status=Shipment.Status.CANCELLED)
+        .select_related("supplier", "branch")
+        .order_by("received_at", "id")
+    )
+    if branch is not None:
+        queryset = queryset.filter(branch=branch)
+    if as_of_date is not None:
+        queryset = queryset.filter(received_at__date__lte=as_of_date)
+    rows = []
+    for shipment in queryset:
+        if shipment.supplier_id is None:
+            continue
+        remaining = shipment_supplier_balance(shipment)["remaining_base"]
+        if remaining <= 0:
+            continue
+        received = shipment.received_at
+        received_date = timezone.localtime(received).date() if timezone.is_aware(received) else received.date()
+        if as_of_date is not None and received_date > as_of_date:
+            continue
+        rows.append(
+            {
+                "supplier_id": shipment.supplier_id,
+                "supplier_name": shipment.supplier.name if shipment.supplier_id else "",
+                "shipment_id": shipment.pk,
+                "number": shipment.number,
+                "document_date": received_date,
+                "remaining": money(remaining),
+            }
+        )
+    return rows
+
+
+def apply_supplier_payment_to_shipment(shipment_id, *, company, payment_id, actor=None, branch_scope=None, notes=""):
+    """مقدمة/شيك مورّد صُرف على الحساب يُحتسب سدادًا لشحنة استيراد — بلا قيد جديد.
+
+    السيناريو (بند ١ حرج في تقرير الخارجي 2026-12-22): شيك مقدمة 40,000
+    صُرف للمورّد قبل الاستلام (دفعة مورّد بلا تخصيص فواتير = على الحساب)،
+    ثم استُلمت شحنة 40,000 فأقفل الدفتر 2000 (مدين المقدمة + دائن الاستلام)،
+    لكن متبقي **الشحنة** ظل كاملًا لأن `_effective_supplier_payments` تقرأ
+    سدادات الشحنة وحدها — فقُبل سداد ثانٍ 42,000: مدفوع 82,000 مقابل بضاعة
+    40,000. الربط هنا يربط دفعة المورّد القائمة بالشحنة فيُخصم مبلغها من
+    متبقّيها، ويرفضه حارس السداد القائم بعدها («أكبر من المتبقي»).
+
+    لا يُنشئ قيدًا: دفعة المورّد رحّلت قيدها (مدين 2000 / دائن الخزينة)،
+    وهذا السطر إسناد مستندي فقط. ولذلك يُشترط أن تكون الدفعة على الحساب
+    (بلا تخصيص فواتير) ومرحّلة وقيدها فعّال — وإلا فهي سداد فواتير لا مقدمة.
+    """
+    from decimal import Decimal as _Decimal
+
+    from purchasing.models import PaymentAllocation, SupplierPayment
+
+    with transaction.atomic():
+        shipment = _locked_shipment(shipment_id, company)
+        _require_branch_scope(branch_scope, shipment, "الشحنة")
+        if shipment.direction != Shipment.Direction.IMPORT:
+            raise ValueError("شحنة تصدير: مقدمة المورّد الأجنبي مسار استيراد.")
+        if shipment.received_at is None:
+            raise ValueError("لا ربط مقدمة قبل استلام الشحنة — الذمة تُثبت عند الاستلام.")
+        if shipment.status == Shipment.Status.CANCELLED:
+            raise ValueError("الشحنة ملغاة — لا ربط مقدمة بها.")
+        payment = SupplierPayment.objects.select_for_update().filter(pk=payment_id, company=company).first()
+        if payment is None:
+            raise ValueError("دفعة المورّد غير موجودة في هذه الشركة.")
+        if payment.status != SupplierPayment.Status.POSTED:
+            raise ValueError("دفعة المورّد غير مرحّلة — لا تُحتسب سدادًا.")
+        # دفعة المورّد لا تحمل قيدًا مباشرًا: قيدها على حركة الخزينة.
+        entry = payment.treasury_transaction.journal_entry if payment.treasury_transaction_id else None
+        if not journal_entry_is_effective(entry):
+            raise ValueError("قيد دفعة المورّد معكوس — لا تُحتسب سدادًا.")
+        if payment.supplier_id != shipment.supplier_id:
+            raise ValueError("دفعة المورّد لمورّد آخر — لا تُسدّد شحنة غيره.")
+        if shipment.branch_id and payment.branch_id and payment.branch_id != shipment.branch_id:
+            raise ValueError("دفعة المورّد في فرع آخر — سداد الشحنة يُقيَّد على فرعها.")
+        if PaymentAllocation.objects.filter(payment=payment).exists():
+            raise ValueError("دفعة المورّد مخصَّصة على فواتير شراء — تخصيصها لشحنة استيراد يسدد الدين مرتين.")
+        if ShipmentSupplierPayment.objects.filter(supplier_payment=payment).exists():
+            raise ValueError("دفعة المورّد مطبَّقة على شحنة بالفعل.")
+        rate = _Decimal(str(shipment.exchange_rate or "1"))
+        if rate <= 0:
+            raise ValueError("سعر صرف الشحنة غير صحيح.")
+        paid_base = money(payment.settled_carrying or payment.settled_base or payment.amount)
+        amount_fc = money(paid_base / rate)
+        if amount_fc <= 0:
+            raise ValueError("مبلغ دفعة المورّد صفر — لا شيء يُطبَّق.")
+        carrying = shipment_supplier_carrying(shipment)
+        if amount_fc > carrying["remaining_fc"]:
+            raise ValueError(
+                f"مبلغ المقدمة ({amount_fc}) أكبر من المتبقي على الشحنة ({carrying['remaining_fc']}) — "
+                "لا تُطبَّق مقدمة أكبر من الذمة."
+            )
+        applied = ShipmentSupplierPayment.objects.create(
+            shipment=shipment,
+            amount_fc=amount_fc,
+            rate=rate,
+            amount_base=paid_base,
+            carrying_settled=paid_base,
+            settled_base_original=paid_base,
+            payment_date=payment.payment_date,
+            treasury_account=payment.treasury_account,
+            journal_entry=entry,
+            supplier_payment=payment,
+            notes=notes or f"تطبيق مقدمة/شيك مورّد {payment.number or payment.pk} على الشحنة",
+            created_by=actor if getattr(actor, "pk", None) else None,
+        )
+        _log(
+            actor,
+            company,
+            "apply_advance",
+            "foreigntrade_shipment",
+            shipment,
+            f"تطبيق مقدمة مورّد {payment.number or payment.pk} على شحنة {shipment.display_number}",
+            {"payment": payment.pk, "amount_fc": str(amount_fc), "amount_base": str(paid_base)},
+        )
+        return applied
+
+
 def settle_foreign_supplier(
     shipment_id,
     *,
@@ -1276,16 +1576,26 @@ def settle_foreign_supplier(
             lines.append(
                 {"account": get_account(company, FX_GAIN_CODE), "debit": Decimal("0"), "credit": -fx_difference}
             )
-        entry = post_journal(
+        # السداد حركة نقد حقيقية: يُمرَّر على الخزينة لا على قيد مباشر —
+        # القيد المباشر كان يُنقص حساب الدليل ويترك رصيد الخزينة ومطابقة
+        # البنك كما هي (فرق 105,000 بين دفتر البنك والتشغيلي في سيناريو
+        # الست سنوات). counterpart_lines = كل أسطر القيد عدا النقد.
+        from treasury.models import TreasuryTransaction
+        from treasury.services import post_treasury_transaction
+
+        entry = post_treasury_transaction(
             company=company,
-            entry_date=entry_date or payment_date,
+            treasury_account=treasury_account,
+            kind=TreasuryTransaction.Kind.PAYMENT,
+            amount=paid,
+            transaction_date=entry_date or payment_date,
             description=f"سداد مورد أجنبي — شحنة {shipment.display_number}",
-            lines=lines,
-            source_type="trade_supplier_settlement",
-            source_id=str(shipment.pk),
+            counterpart_lines=[line for line in lines if line["account"] != treasury_account.account],
             created_by=actor,
             branch=shipment.branch,
-        )
+            journal_source_type="trade_supplier_settlement",
+            journal_source_id=str(shipment.pk),
+        ).journal_entry
         payment = ShipmentSupplierPayment.objects.create(
             shipment=shipment,
             amount_fc=money(amount_fc),
@@ -1353,9 +1663,13 @@ def reverse_shipment_receipt(
     with transaction.atomic():
         shipment = _locked_shipment(shipment_id, company)
         _require_branch_scope(branch_scope, shipment, "الشحنة")
-        if shipment.received_at is None or shipment.journal_entry_id is None:
+        receipt_entry_ids = [pk for pk in (shipment.receipt_entry_ids or []) if pk]
+        if not receipt_entry_ids and shipment.journal_entry_id:
+            # شحنة قديمة (قبل تسجيل قيود الاستلام) — قيدها الواحد هو استلامها.
+            receipt_entry_ids = [shipment.journal_entry_id]
+        if not receipt_entry_ids:
             raise ValueError("الشحنة لم تُستلم بعد — لا يوجد استلام يُعكس.")
-        if shipment.status != Shipment.Status.CLEARED:
+        if shipment.status not in {Shipment.Status.CLEARED, Shipment.Status.ARRIVED}:
             raise ValueError("لا يُعكس استلام شحنة في حالتها الحالية.")
         if shipment.sales.exists():
             raise ValueError("صدرت من الشحنة فاتورة بيع — اعكس البيع أولًا ثم اعكس الاستلام.")
@@ -1405,7 +1719,7 @@ def reverse_shipment_receipt(
                 status=JournalEntry.Status.POSTED,
                 reversal_of__isnull=True,
             )
-            .exclude(pk=shipment.journal_entry_id)
+            .exclude(pk__in=receipt_entry_ids)
             .exists()
         ):
             raise ValueError(
@@ -1415,6 +1729,9 @@ def reverse_shipment_receipt(
         movement_date = entry_date or clock_today()
         reversed_quantities = []
         for line in shipment.lines.select_related("product").order_by("id"):
+            # المستلَم فعلًا من البند: شحنة استُلمت جزئيًا لا يُرجع منها إلا
+            # ما دخل المخزون فعلًا (بند ٣٨).
+            line_received = money(line.received_quantity or Decimal("0")) or money(line.quantity)
             # تشغيلة البند تُخفَّض مع المخزون: عكس الاستلام كان يرجع الكمية
             # والطبقات ويترك رصيد التشغيلة قائمًا، فيظهر مخزون تشغيلة لم يعد
             # موجودًا ويُباع منه لاحقًا. الطبقات تُصرف من طبقات هذه التشغيلة
@@ -1433,40 +1750,51 @@ def reverse_shipment_receipt(
                     )
                     .first()
                 )
-                if batch is not None and batch.quantity < line.quantity:
+                if batch is not None and batch.quantity < line_received:
                     raise ValueError(
                         f"صُرف من تشغيلة {batch.batch_number} للصنف «{line.product.name}» — "
-                        f"لا يُعكس استلام الشحنة وهي ناقصة (المتاح {batch.quantity}، المطلوب {line.quantity})."
+                        f"لا يُعكس استلام الشحنة وهي ناقصة (المتاح {batch.quantity}، المطلوب {line_received})."
                     )
             # الصرف يرفض من نفسه إن لم يكفِ الرصيد — لا نسمح بعكس يترك مخزونًا سالبًا.
+            # صرف طبقات الشحنة **بعينها**: الصرف العام (FIFO) كان يستهلك
+            # أقدم طبقات الصنف — طبقات شحنة أخرى أرخص أو أغلى — فقيد العكس
+            # يعيد قيمة الاستلام بينما المخزون يفقد قيمة أخرى: شحنات عكس
+            # صغيرة بـ2,310 خرجت بـ3,562.70 فصار رصيد المخزون أقل من 1200
+            # بـ1,252.70 (بند ٦). strict: لا سقوط على سعر الشراء.
             consume_stock(
                 company=company,
                 branch=shipment.branch,
                 product=line.product,
-                quantity=line.quantity,
+                quantity=line_received,
                 kind=StockMovement.Kind.PURCHASE_RETURN,
                 source_type="foreigntrade_shipment_reversal",
                 source_id=str(shipment.pk),
                 created_by=actor,
                 warehouse=shipment.warehouse,
                 batch=batch,
+                layer_source=("foreigntrade_shipment", shipment.pk),
+                strict_layers=True,
                 movement_date=movement_date,
             )
             if batch is not None:
-                batch.quantity -= line.quantity
+                batch.quantity -= line_received
                 batch.save(update_fields=["quantity"])
-            reversed_quantities.append({"product": line.product_id, "quantity": str(line.quantity)})
+            reversed_quantities.append({"product": line.product_id, "quantity": str(line_received)})
         original_entry_id = shipment.journal_entry_id
-        reversal_entry = reverse_journal(
-            shipment.journal_entry,
-            created_by=actor,
-            entry_date=movement_date,
-        )
+        # كل قيود الاستلام تُعكس — الشحنة قد تكون استُلمت على دفعات.
+        reversal_entry = None
+        for receipt_entry in JournalEntry.objects.select_for_update().filter(pk__in=receipt_entry_ids).order_by("pk"):
+            reversal_entry = reverse_journal(
+                receipt_entry,
+                created_by=actor,
+                entry_date=movement_date,
+            )
         # أساس التكلفة المرحّلة يُصفَّر: الاستلام التالي يبدأ من جديد لا من
         # أساس شحنة أُلغيت.
         for line in shipment.lines.all():
             line.posted_landed_total = money(0)
-            line.save(update_fields=["posted_landed_total"])
+            line.received_quantity = money(0)
+            line.save(update_fields=["posted_landed_total", "received_quantity"])
         shipment.posted_goods_value = money(0)
         shipment.posted_costs_total = money(0)
         shipment.posted_customs_duty = money(0)
@@ -1474,12 +1802,14 @@ def reverse_shipment_receipt(
         shipment.received_at = None
         shipment.received_by = None
         shipment.journal_entry = None
+        shipment.receipt_entry_ids = []
         shipment.save(
             update_fields=[
                 "status",
                 "received_at",
                 "received_by",
                 "journal_entry",
+                "receipt_entry_ids",
                 "posted_goods_value",
                 "posted_costs_total",
                 "posted_customs_duty",

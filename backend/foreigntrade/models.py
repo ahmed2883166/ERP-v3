@@ -117,6 +117,9 @@ class Shipment(NumberedDocumentMixin, models.Model):
     notes = models.TextField("ملاحظات", blank=True)
     # أثر الاستلام: لا استلام ثانٍ لشحنة استُلمت، والقيد يُعكس لا يُعاد.
     received_at = models.DateTimeField("تاريخ الاستلام", null=True, blank=True)
+    # قيود الاستلام المرحّلة، واحد لكل استلام (بند ٣٨): الشحنة قد تُستلم على
+    # دفعات فيكون لها أكثر من قيد استلام — وعكس الاستلام يعكسها كلها.
+    receipt_entry_ids = models.JSONField("قيود الاستلام", default=list, blank=True)
     received_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
@@ -238,6 +241,14 @@ class ShipmentLine(models.Model):
     # بيانات التشغيلة: تُدخل على البند للأصناف المتتبعة بالتشغيلة فيتولّد
     # رصيد التشغيلة عند الاستلام. قبلها كان الاستلام يُرفض كله لوجود صنف
     # متتبّع، لأن البند لا يحمل رقم تشغيلة ولا تاريخ صلاحية.
+    # أرقام السيريال لبند الصنف المتتبع بالسيريال (بند ٣٧): بلا هذا الحقل
+    # كان استلام شحنة فيها صنف متتبّع بالسيريال مرفوضًا دائمًا («استلمها
+    # بإذن استلام يحمل السيريالات») — أي أن الشحنة لا تُستلم أبدًا.
+    serial_numbers = models.JSONField("أرقام السيريال", default=list, blank=True)
+    # المستلَم فعلًا من البند (بند ٣٨): الشحنة تُستلم على دفعات — 40 من 100
+    # ثم الباقي — وكل استلام يقيّد نصيبه من البضاعة والتكاليف. قبل هذا
+    # الحقل كان طلب الاستلام الجزئي يُتجاهل صامتًا وتُستلم الكمية كاملة.
+    received_quantity = models.DecimalField("المستلَم", **QTY, default=Decimal("0"))
     batch_number = models.CharField("رقم التشغيلة", max_length=64, blank=True)
     production_date = models.DateField("تاريخ الإنتاج", null=True, blank=True)
     expiry_date = models.DateField("تاريخ الصلاحية", null=True, blank=True)
@@ -679,6 +690,19 @@ class ShipmentSupplierPayment(models.Model):
         blank=True,
         verbose_name="القيد",
         related_name="trade_supplier_payments",
+    )
+    # مقدمة/شيك مورّد صُرف على الحساب (SupplierPayment بلا تخصيص فواتير)
+    # ثم يُحتسب سدادًا لشحنة: القيد موجود أصلًا في دفعة المورّد، فهذا
+    # السطر يربطها بالشحنة **بلا قيد جديد** ويُنقص متبقيها. بلا الربط
+    # كانت المقدمة تُقفل 2000 في الدفتر ويبقى متبقي الشحنة كاملًا،
+    # فيُقبل سداد ثانٍ = سداد مزدوج فعلي (بند ١ حرج في تقرير الخارجي).
+    supplier_payment = models.OneToOneField(
+        "purchasing.SupplierPayment",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="دفعة المورّد المطبَّقة",
+        related_name="applied_shipment_settlement",
     )
     notes = models.TextField("ملاحظات", blank=True)
     created_by = models.ForeignKey(

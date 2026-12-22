@@ -10026,6 +10026,55 @@ def _cfi_fx_movements(company, date_from, date_to, branch=None):
     return movements
 
 
+def _cfi_opening_movements(company, date_from, date_to, branch=None):
+    """حركة قيود الأرصدة الافتتاحية داخل الفترة لكل حساب، بالاتجاه الطبيعي.
+
+    رصيد بداية لا نشاط: قيد افتتاحي على احتجاز تأمين 2320 أو ذمم غير مفوترة
+    1230 كان يدخل «تغير رأس المال العامل» فيظهر تدفقًا تشغيليًا وهميًا
+    وفرقًا في «غير مصنف» (بند ١٨). يُستبعد بنفس منطق فروق إعادة التقييم.
+    """
+    from accounting.services import effective_journal_lines
+
+    qs = effective_journal_lines(company).filter(
+        entry__entry_date__gte=date_from,
+        entry__entry_date__lte=date_to,
+        entry__source_type__in=OPENING_SOURCE_TYPES,
+    )
+    if branch is not None:
+        from accounting.services import branch_line_q
+
+        qs = qs.filter(branch_line_q(branch))
+    movements = defaultdict(lambda: ZERO)
+    for row in qs.values("account__code", "account__kind", "debit", "credit"):
+        net = Decimal(row["debit"] or 0) - Decimal(row["credit"] or 0)
+        if row["account__kind"] in ("liability", "equity", "revenue"):
+            net = -net
+        movements[row["account__code"]] += net
+    return movements
+
+
+def _cfi_unclassified_accounts(index, claimed, company):
+    """حسابات لها رصيد ولم تدخل أي مجموعة ولا هي نقد — للتشخيص.
+
+    بند ١٨: كان الفرق يظهر كرقم في «غير مصنف» بلا بيان أي حساب سقط. هذه
+    القائمة تسمّي الحسابات الساقطة برصيدها، فمن يرى `reconciles=false`
+    يعرف فورًا أي حساب يحتاج تصنيفًا (`statement_class`) أو جذرًا في مجموعة.
+    """
+    cash_codes = _cash_codes(company)
+    rows = []
+    for code in sorted(index):
+        row = index[code]
+        if code in claimed or code in cash_codes:
+            continue
+        if row.get("kind") not in ("asset", "liability"):
+            continue
+        balance = _cfi_signed(row)
+        if balance == ZERO:
+            continue
+        rows.append({"code": code, "account": row.get("account") or "", "balance": _money(balance)})
+    return rows
+
+
 def _cfi_account_tree(company):
     """خريطة كود ← كود الأب من دليل حسابات الشركة (فراغ للجذر)."""
     from accounting.models import ChartOfAccount
@@ -10143,7 +10192,7 @@ def _cfi_other_operating(company, claimed, parents):
     return assets, liabilities
 
 
-def _cfi_period_movement(company, date_from, date_to, codes, branch=None):
+def _cfi_period_movement(company, date_from, date_to, codes, branch=None, source_prefix=None):
     """(مدين، دائن) لحركة الفترة على أكواد — **بلا قيود الإقفال**.
 
     التسويات غير النقدية كانت تُحسب **فرق رصيدين تراكميين**، وقيد الإقفال
@@ -10162,6 +10211,10 @@ def _cfi_period_movement(company, date_from, date_to, codes, branch=None):
         )
         .exclude(entry__source_type="closing")
     )
+    if source_prefix:
+        # بند ١٨: تسوية فروق العملة تقتصر على إعادة التقييم (`fx_`) لا على
+        # الفرق المحقق الذي دخل النقد فعلًا.
+        lines = lines.filter(entry__source_type__startswith=source_prefix)
     if branch is not None:
         lines = lines.filter(branch_line_q(branch))
     totals = lines.aggregate(debit=Sum("debit"), credit=Sum("credit"))
@@ -10204,8 +10257,17 @@ def cash_flow_indirect(company, date_from, date_to, branch=None):
         revenue_codes = _codes(revenue_roots)
         # الحركة داخل الفترة بلا قيود الإقفال — لا فرق رصيدين تراكميين
         # (بند #١: الإقفال يصفّر المصروف فتطلع التسوية صفرًا في كل سنة مقفلة).
-        expense_debit, expense_credit = _cfi_period_movement(company, date_from, date_to, expense_codes, branch=branch)
-        revenue_debit, revenue_credit = _cfi_period_movement(company, date_from, date_to, revenue_codes, branch=branch)
+        # بند ١٨: فرق العملة **المحقق** (من تحصيل/سداد فعلي) نقد دخل فعلًا
+        # ويُلتقط عبر تغير رأس المال العامل، فإدخاله هنا كتسوية غير نقدية
+        # يخصمه مرتين ويترك فرقًا في «غير مصنف». التسوية تقتصر على قيود
+        # إعادة التقييم (`fx_`) — أي الفرق غير المحقق وحده.
+        fx_only = "fx_" if key == "fx_differences" else None
+        expense_debit, expense_credit = _cfi_period_movement(
+            company, date_from, date_to, expense_codes, branch=branch, source_prefix=fx_only
+        )
+        revenue_debit, revenue_credit = _cfi_period_movement(
+            company, date_from, date_to, revenue_codes, branch=branch, source_prefix=fx_only
+        )
         expense_part = expense_debit - expense_credit
         revenue_part = revenue_credit - revenue_debit
         # مصروف غير نقدي يُضاف للربح، وإيراد غير نقدي يُخصم منه.
@@ -10216,6 +10278,11 @@ def cash_flow_indirect(company, date_from, date_to, branch=None):
     nrv_amount = Decimal(next(a["amount"] for a in adjustments if a["key"] == "nrv_write_down"))
 
     fx_movements = _cfi_fx_movements(company, date_from, date_to, branch=branch)
+    # بند ١٨: الرصيد الافتتاحي ليس تدفقًا. حركة قيد افتتاحي على 2320/1230
+    # داخل الفترة كانت تُقرأ «تغيرًا في رأس المال العامل» فيظهر تدفق
+    # تشغيلي وهمي (الطبية 2020: 13,080 من افتتاحيات غير نقدية). تُستبعد
+    # من التغير كما تُستبعد فروق إعادة التقييم.
+    opening_movements = _cfi_opening_movements(company, date_from, date_to, branch=branch)
     working_capital = []
     working_capital_total = ZERO
     product_accounts = _product_account_codes(company)
@@ -10231,6 +10298,8 @@ def cash_flow_indirect(company, date_from, date_to, branch=None):
         # صافي الربح، وإدخاله في التغير يحسبه مرتين. يُستبعد من الطرفين.
         asset_change -= sum((fx_movements.get(code, ZERO) for code in asset_codes), ZERO)
         liability_change -= sum((fx_movements.get(code, ZERO) for code in liability_codes), ZERO)
+        asset_change -= sum((opening_movements.get(code, ZERO) for code in asset_codes), ZERO)
+        liability_change -= sum((opening_movements.get(code, ZERO) for code in liability_codes), ZERO)
         if key == "inventory":
             # تخفيض NRV أنقص المخزون بلا نقد: يُستبعد من التغير النقدي.
             asset_change += nrv_amount
@@ -10307,6 +10376,9 @@ def cash_flow_indirect(company, date_from, date_to, branch=None):
         "fx_effect": _money(fx_effect),
         "unclassified": _money(unclassified),
         "difference": _money(unclassified),
+        # بند ١٨: الحسابات ذات الرصيد التي لم تدخل أي مجموعة ولا هي نقد.
+        # تُعرض صراحة («بنود تحتاج تصنيف») فلا يبقى الفرق رقمًا مجهولًا.
+        "unclassified_accounts": _cfi_unclassified_accounts(closing_index, claimed, company),
         "reconciles": unclassified == ZERO,
         "net_cash_flow": _money(total_net),
         "direct_net_cash_flow": _money(direct_net),

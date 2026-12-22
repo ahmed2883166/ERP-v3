@@ -22,6 +22,7 @@ from rest_framework.response import Response
 
 from . import login_security, mfa
 from .models import MfaDevice
+from .privacy_headers import no_store
 from .session_auth import MODE_SESSION, auth_mode_for, auth_payload, start_session
 from .views import _client_ip
 
@@ -36,7 +37,8 @@ def _target_user(request):
     رمز التسجيل موقَّع ومحدود بـ١٥ دقيقة، ولا يصلح رمزَ جلسة: مساراه
     الوحيدان هما setup/enable.
     """
-    raw = request.data.get("enrollment_token") or request.query_params.get("enrollment_token") or ""
+    # الجسم وحده: رمز في العنوان يُكتب في سجلات الخادم وسجل المتصفح.
+    raw = request.data.get("enrollment_token") or ""
     if raw:
         user = mfa.user_from_enrollment_token(raw)
         if user is None:
@@ -67,6 +69,7 @@ def _finish_login(user, request):
 
 @api_view(["POST"])
 @permission_classes([AllowAny])
+@no_store
 def mfa_setup(request):
     """بدء تسجيل جهاز: سر جديد + رابط otpauth + صورة QR + المفتاح اليدوي."""
     user, _via_token = _target_user(request)
@@ -90,6 +93,7 @@ def mfa_setup(request):
 
 @api_view(["POST"])
 @permission_classes([AllowAny])
+@no_store
 def mfa_enable(request):
     """تأكيد الجهاز بكود من التطبيق، وإصدار رموز الاسترجاع (تُعرض مرة واحدة)."""
     user, via_enrollment_token = _target_user(request)
@@ -118,6 +122,7 @@ def mfa_enable(request):
 
 @api_view(["POST"])
 @permission_classes([AllowAny])
+@no_store
 def mfa_verify(request):
     """الخطوة الثانية للدخول: كود TOTP صحيح → رمز جلسة."""
     try:
@@ -129,6 +134,7 @@ def mfa_verify(request):
 
 @api_view(["POST"])
 @permission_classes([AllowAny])
+@no_store
 def mfa_recovery(request):
     """الدخول برمز استرجاع (فقدان الجهاز): لمرة واحدة، ثم يُحرق."""
     try:
@@ -140,6 +146,7 @@ def mfa_recovery(request):
 
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
+@no_store
 def mfa_status(request):
     """حالة المصادقة الثنائية للمستخدم الحالي — تعرضها شاشة الإعدادات."""
     user = request.user
@@ -157,10 +164,16 @@ def mfa_status(request):
 
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
+@no_store
 def mfa_disable(request):
     """تعطيل المصادقة الثنائية: كلمة المرور + كود الجهاز الحالي."""
     try:
-        mfa.disable_mfa(request.user, request.data.get("password"), request.data.get("code"))
+        mfa.disable_mfa(
+            request.user,
+            request.data.get("password"),
+            request.data.get("code"),
+            ip=_client_ip(request),
+        )
     except mfa.MfaError as exc:
         return _error(exc)
     return Response(
@@ -174,10 +187,16 @@ def mfa_disable(request):
 
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
+@no_store
 def mfa_recovery_codes(request):
     """إعادة توليد رموز الاسترجاع (تُبطل القديمة) بكلمة المرور وكود الجهاز."""
     try:
-        codes = mfa.regenerate_recovery_codes(request.user, request.data.get("password"), request.data.get("code"))
+        codes = mfa.regenerate_recovery_codes(
+            request.user,
+            request.data.get("password"),
+            request.data.get("code"),
+            ip=_client_ip(request),
+        )
     except mfa.MfaError as exc:
         return _error(exc)
     return Response(

@@ -11,6 +11,7 @@ export { default as PayrollComponentFormPage } from "./PayrollComponentForm";
 export { default as PayslipsPage } from "./Payslips";
 export { default as RulesPage } from "./Rules";
 export { default as SettlementsPage } from "./Settlements";
+export { default as InsuranceSettlementsPage } from "./InsuranceSettlements";
 export { default as RecruitmentPage } from "./Recruitment";
 export { default as SalaryIncreasesPage } from "./SalaryIncreases";
 export { default as EndOfServicePage } from "./EndOfService";

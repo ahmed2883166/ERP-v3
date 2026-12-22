@@ -105,6 +105,7 @@ class FrontendPermissionRegistryTests(SimpleTestCase):
             "hr/rules/new": "/api/hr/payroll-rule-sets/",
             "hr/salary-increases/new": "/api/hr/salary-increase-decisions/",
             "hr/settlements/new": "/api/hr/payroll-liability-settlements/",
+            "hr/insurance-settlements/new": "/api/hr/insurance-settlements/",
             "integrations/zakat/new": "/api/integrations/zakat-returns/",
             "logistics/waybills/new": "/api/logistics/waybills/",
             "medical/appointments/new": "/api/medical/appointments/",

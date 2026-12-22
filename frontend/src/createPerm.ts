@@ -41,6 +41,7 @@ const CREATE_PERMISSIONS_BY_PATH: Readonly<Record<string, readonly string[]>> = 
   "contracting/sub-certificates/new": ["contracting:post"],
   "contracting/sub-payments/new": ["contracting:post"],
   "hr/settlements/new": ["hr:post"],
+  "hr/insurance-settlements/new": ["hr:post"],
   "hr/job-grades/new": ["hr:create", "core:branch_all"],
   "hr/job-positions/new": ["hr:create", "core:branch_all"],
   "hr/payroll/new": ["hr:create", "core:branch_all"],

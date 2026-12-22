@@ -123,6 +123,7 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/hr/payslips",
   "/hr/rules",
   "/hr/settlements",
+  "/hr/insurance-settlements",
   "/hr/loans",
   "/hr/recruitment",
   "/hr/salary-increases",

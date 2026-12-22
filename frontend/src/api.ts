@@ -3074,6 +3074,80 @@ export interface BankTransferPreview {
   currency: string;
 }
 
+
+export interface InsuranceAuthority {
+  id: number;
+  company?: number;
+  name: string;
+  code?: string;
+  is_default: boolean;
+  is_active: boolean;
+}
+
+export interface InsuranceSettlementPayment {
+  id: number;
+  settlement: number;
+  amount: number;
+  payment_date: string;
+  treasury_account: number;
+  treasury_transaction?: number | null;
+  liability_settlement?: number | null;
+  reversal_transaction?: number | null;
+  cancelled_at?: string | null;
+  cancel_reason?: string;
+  note?: string;
+  created_at?: string;
+}
+
+export interface InsuranceSettlement {
+  id: number;
+  company?: number;
+  authority: number;
+  authority_name: string;
+  period_key: string;
+  period_start: string;
+  period_end: string;
+  total_employee: number | string;
+  total_employer: number | string;
+  total_amount: number | string;
+  amount_paid: number | string;
+  remaining_amount: number | string;
+  status: string;
+  status_display?: string;
+  treasury_account?: number | null;
+  treasury_transaction?: number | null;
+  journal_entry?: number | null;
+  notes?: string;
+  settled_at?: string | null;
+  cancelled_at?: string | null;
+  cancel_reason?: string;
+  created_at?: string;
+  payments?: InsuranceSettlementPayment[];
+}
+
+export interface InsuranceSettlementPreview {
+  period_key: string;
+  authority: number | null;
+  authority_name: string;
+  period_start: string;
+  period_end: string;
+  total_amount: string;
+  total_employee: string;
+  total_employer: string;
+  has_document: boolean;
+  document_status: string;
+  document_remaining: string;
+  cycles: number[];
+}
+
+export interface InsuranceDues {
+  account_code: string;
+  ledger_due: string;
+  documented_due: string;
+  undocumented_due: string;
+  by_authority: { authority_id: number; authority_name: string; remaining: string }[];
+}
+
 export interface PayrollLiabilitySettlement {
   id: number;
   company?: number;
@@ -3325,6 +3399,22 @@ export const hrApi = {
       apiPostNoBody<PayrollLiabilitySettlement>(
         `/hr/payroll-liability-settlements/${id}/reverse/`,
       ),
+  },
+  insuranceSettlements: {
+    list: (company: number) =>
+      apiGet<InsuranceSettlement[]>(`/hr/insurance-settlements/${qs({ company })}`),
+    authorities: (company: number) =>
+      apiGet<InsuranceAuthority[]>(`/hr/insurance-authorities/${qs({ company })}`),
+    preview: (periodKey: string, authority?: number) =>
+      apiGet<InsuranceSettlementPreview>(
+        `/hr/insurance-settlements/preview/${qs({ period_key: periodKey, authority })}`,
+      ),
+    dues: () => apiGet<InsuranceDues>("/hr/insurance-settlements/dues/"),
+    create: (body: unknown) => apiPost<InsuranceSettlement>("/hr/insurance-settlements/", body),
+    pay: (id: number, body: unknown) =>
+      apiPost<InsuranceSettlement>(`/hr/insurance-settlements/${id}/pay/`, body),
+    cancel: (id: number, reason: string) =>
+      apiPost<InsuranceSettlement>(`/hr/insurance-settlements/${id}/cancel/`, { reason }),
   },
 };
 

@@ -29,6 +29,9 @@ from .models import (
     LoanInstallment,
     PayrollComponent,
     PayrollCycle,
+    InsuranceAuthority,
+    InsuranceSettlement,
+    InsuranceSettlementPayment,
     PayrollLiabilitySettlement,
     PayrollPosting,
     PayrollResult,
@@ -1329,6 +1332,93 @@ class PayrollCycleSerializer(ValidatedModelSerializer):
                     }
                 )
         return attrs
+
+
+class InsuranceAuthoritySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    class Meta:
+        model = InsuranceAuthority
+        fields = ["id", "company", "name", "code", "is_default", "is_active", "created_at"]
+        read_only_fields = ["company", "created_at"]
+
+
+class InsuranceSettlementPaymentSerializer(serializers.ModelSerializer):
+    """الدفعة تُقرأ فقط: تُنشأ بالسداد وتُلغى بالعكس، لا تُحرَّر يدويًا."""
+
+    class Meta:
+        model = InsuranceSettlementPayment
+        fields = [
+            "id",
+            "settlement",
+            "amount",
+            "payment_date",
+            "treasury_account",
+            "treasury_transaction",
+            "liability_settlement",
+            "reversal_transaction",
+            "cancelled_at",
+            "cancelled_by",
+            "cancel_reason",
+            "note",
+            "created_by",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+
+class InsuranceSettlementSerializer(serializers.ModelSerializer):
+    authority_name = serializers.CharField(source="authority.name", read_only=True)
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
+    remaining_amount = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
+    payments = InsuranceSettlementPaymentSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = InsuranceSettlement
+        fields = [
+            "id",
+            "company",
+            "authority",
+            "authority_name",
+            "period_key",
+            "period_start",
+            "period_end",
+            "total_employee",
+            "total_employer",
+            "total_amount",
+            "amount_paid",
+            "remaining_amount",
+            "status",
+            "status_display",
+            "treasury_account",
+            "treasury_transaction",
+            "journal_entry",
+            "notes",
+            "settled_at",
+            "cancelled_at",
+            "cancelled_by",
+            "cancel_reason",
+            "created_by",
+            "created_at",
+            "payments",
+        ]
+        read_only_fields = [
+            "company",
+            "period_start",
+            "period_end",
+            "total_employee",
+            "total_employer",
+            "total_amount",
+            "amount_paid",
+            "status",
+            "treasury_account",
+            "treasury_transaction",
+            "journal_entry",
+            "settled_at",
+            "cancelled_at",
+            "cancelled_by",
+            "cancel_reason",
+            "created_by",
+            "created_at",
+        ]
 
 
 class PayrollLiabilitySettlementSerializer(ValidatedModelSerializer):

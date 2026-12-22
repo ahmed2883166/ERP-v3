@@ -61,6 +61,8 @@ from .models import (
     LeaveRequest,
     PayrollComponent,
     PayrollCycle,
+    InsuranceAuthority,
+    InsuranceSettlement,
     PayrollLiabilitySettlement,
     PayrollRuleSet,
     TaxTable,
@@ -103,12 +105,22 @@ from .serializers import (
     LeaveRequestSerializer,
     PayrollComponentSerializer,
     PayrollCycleSerializer,
+    InsuranceAuthoritySerializer,
+    InsuranceSettlementSerializer,
     PayrollLiabilitySettlementSerializer,
     PayrollRuleSetSerializer,
     TaxTableSerializer,
     TaxTableVersionSerializer,
 )
 from .tax_packs import contract_types_for_country, insurance_uses_live_pack
+from .insurance_settlement import (
+    cancel_insurance_settlement,
+    cancel_insurance_settlement_payment,
+    create_insurance_settlement,
+    insurance_settlement_dues,
+    pay_insurance_settlement,
+    preview_insurance_settlement,
+)
 from .services import (
     rehire_employee,
     approve_bonus_run,
@@ -2755,6 +2767,165 @@ class PayrollLiabilitySettlementViewSet(HrAuditMixin, BranchScopedMixin, Company
         settlement = reverse_liability_settlement(
             self.get_object().pk, actor=request.user, branch=branch_from_request(request)
         )
+        return Response(self.get_serializer(settlement).data)
+
+
+class InsuranceAuthorityViewSet(HrAuditMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    """جهات التأمينات لكل شركة — جدول صغير يربطه المستند بدل النص الحر."""
+
+    audit_resource_type = "insurance_authority"
+    audit_fields = hr_audit_fields(InsuranceAuthority)
+    queryset = InsuranceAuthority.objects.all()
+    serializer_class = InsuranceAuthoritySerializer
+    permission_map = {
+        "list": HR_PAYROLL_READ,
+        "retrieve": HR_PAYROLL_READ,
+        "create": ("hr", "post"),
+        "update": ("hr", "edit"),
+        "partial_update": ("hr", "edit"),
+        "destroy": ("hr", "delete"),
+    }
+
+    def _clear_other_defaults(self, company, instance_pk=None):
+        others = InsuranceAuthority.objects.filter(company=company, is_default=True)
+        if instance_pk is not None:
+            others = others.exclude(pk=instance_pk)
+        others.update(is_default=False)
+
+    def perform_create(self, serializer):
+        company = self.get_company()
+        if company is None:
+            raise DRFValidationError("لا توجد شركة نشطة لهذا المستخدم.")
+        if serializer.validated_data.get("is_default"):
+            self._clear_other_defaults(company)
+        serializer.save(company=company)
+
+    def perform_update(self, serializer):
+        if serializer.validated_data.get("is_default"):
+            self._clear_other_defaults(serializer.instance.company, serializer.instance.pk)
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        """جهة عليها مستندات لا تُحذف: المستندات تشير إليها ويجب أن تُقرأ."""
+        if instance.settlements.exists():
+            raise DRFValidationError("هذه الجهة عليها مستندات سداد — عطّلها بدل حذفها.")
+        instance.delete()
+
+
+class InsuranceSettlementViewSet(HrAuditMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    """مستندات سداد تأمينات الموظفين للجهة: إنشاء لقطة الشهر ثم السداد.
+
+    المستند واحد لكل (شركة، جهة، شهر)، والسداد من خزينة/بنك مختار:
+    مدين ٢٢١٠ / دائن الخزينة. الإلغاء يعكس ولا يحذف.
+    """
+
+    audit_resource_type = "insurance_settlement"
+    audit_fields = hr_audit_fields(InsuranceSettlement)
+    queryset = InsuranceSettlement.objects.select_related(
+        "authority", "treasury_account", "treasury_transaction__journal_entry", "journal_entry"
+    ).prefetch_related("payments")
+    serializer_class = InsuranceSettlementSerializer
+    permission_map = {
+        "list": HR_PAYROLL_READ,
+        "retrieve": HR_PAYROLL_READ,
+        "preview": HR_PAYROLL_READ,
+        "dues": HR_PAYROLL_READ,
+        "create": ("hr", "post"),
+        "update": ("hr", "edit"),
+        "partial_update": ("hr", "edit"),
+        "pay": ("hr", "post"),
+        "cancel": ("hr", "reverse"),
+        "cancel_payment": ("hr", "reverse"),
+        "destroy": ("hr", "delete"),
+    }
+
+    def perform_update(self, serializer):
+        raise DRFValidationError("مستند سداد التأمينات لا يُعدَّل بعد إنشائه — ألغِه وأنشئ مستندًا جديدًا.")
+
+    def perform_destroy(self, instance):
+        """الحذف يمحو أثر سداد وقيوده — الإلغاء بالعكس هو المسار."""
+        raise DRFValidationError("مستند سداد التأمينات لا يُحذف — ألغِه؛ القيود تبقى في الدفتر.")
+
+    def _authority_from_request(self, company, value):
+        if value in (None, ""):
+            return None
+        try:
+            return InsuranceAuthority.objects.get(pk=value, company=company)
+        except (InsuranceAuthority.DoesNotExist, ValueError, TypeError):
+            raise DRFValidationError("الجهة غير موجودة لهذه الشركة.") from None
+
+    @_service_error
+    def create(self, request, *args, **kwargs):
+        company = self.get_company()
+        if company is None:
+            raise DRFValidationError("لا توجد شركة نشطة لهذا المستخدم.")
+        settlement = create_insurance_settlement(
+            company,
+            period_key=request.data.get("period_key") or "",
+            authority=self._authority_from_request(company, request.data.get("authority")),
+            user=request.user,
+            notes=request.data.get("notes") or "",
+        )
+        return Response(self.get_serializer(settlement).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=False, methods=["get"])
+    def preview(self, request):
+        """معاينة الشهر قبل الحفظ: حصتا الموظف وصاحب العمل والإجمالي."""
+        company = self.get_company()
+        if company is None:
+            raise DRFValidationError("لا توجد شركة نشطة لهذا المستخدم.")
+        authority = self._authority_from_request(company, request.query_params.get("authority"))
+        return Response(
+            preview_insurance_settlement(company, request.query_params.get("period_key") or "", authority=authority)
+        )
+
+    @action(detail=False, methods=["get"])
+    def dues(self, request):
+        """المتبقي للجهة: رصيد ٢٢١٠ وما يقابله مستندات مفتوحة."""
+        company = self.get_company()
+        if company is None:
+            raise DRFValidationError("لا توجد شركة نشطة لهذا المستخدم.")
+        return Response(insurance_settlement_dues(company, branch_from_request(request)))
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def pay(self, request, pk=None):
+        """سداد المستند: {amount, treasury_account, payment_date, note}."""
+        settlement = self.get_object()
+        treasury_account_id = request.data.get("treasury_account")
+        if not treasury_account_id:
+            raise DRFValidationError("حساب الخزينة مطلوب — السداد من خزينة أو بنك.")
+        treasury_account = _scoped_treasury_account(settlement.company, treasury_account_id)
+        updated = pay_insurance_settlement(
+            settlement,
+            amount=request.data.get("amount"),
+            treasury_account=treasury_account,
+            payment_date=request.data.get("payment_date"),
+            user=request.user,
+            note=request.data.get("note") or "",
+        )
+        return Response(self.get_serializer(updated).data)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def cancel(self, request, pk=None):
+        """إلغاء المستند كله: عكس دفعاته ووسمه ملغيًا — بلا حذف."""
+        settlement = cancel_insurance_settlement(
+            self.get_object(), reason=request.data.get("reason"), user=request.user
+        )
+        return Response(self.get_serializer(settlement).data)
+
+    @_service_error
+    @action(detail=True, methods=["post"], url_path="cancel-payment")
+    def cancel_payment(self, request, pk=None):
+        """إلغاء دفعة واحدة: {payment, reason}."""
+        settlement = self.get_object()
+        payment_id = request.data.get("payment")
+        payment = settlement.payments.filter(pk=payment_id).first()
+        if payment is None:
+            raise DRFValidationError("الدفعة غير موجودة على هذا المستند.")
+        cancel_insurance_settlement_payment(payment, reason=request.data.get("reason"), user=request.user)
+        settlement.refresh_from_db()
         return Response(self.get_serializer(settlement).data)
 
 

@@ -1192,6 +1192,53 @@ def shipment_supplier_balance(shipment: Shipment) -> dict:
     }
 
 
+def shipment_supplier_liabilities(company, *, branch=None, as_of_date=None) -> list[dict]:
+    """ذمم الموردين عن شحنات مستلمة لم تُسدد — مصدر واحد للمستحق والأعمار.
+
+    الشحنة ليست فاتورة شراء، فقيد استلامها يفتح 2000 دائنًا بقيمة البضاعة
+    بينما `supplier_outstanding` وأعمار الموردين يُبنيان من فواتير الشراء
+    والافتتاحي والمرتجعات فقط — فذمة أكبر التزام في شركة استيراد (107,527.20
+    في سيناريو الست سنوات) كانت صفرًا في كشف المورد. هنا تُقرأ من مستند
+    الشحنة نفسه: المتبقي بالقيمة الدفترية (`shipment_supplier_balance`)
+    وعمره من تاريخ الاستلام.
+
+    تُستثنى الشحنات الملغاة وغير المستلمة (لا ذمة على 2000 قبل الاستلام)،
+    والشحنة المسددة كاملًا (متبقٍ صفر).
+    """
+    queryset = (
+        Shipment.objects.filter(company=company, received_at__isnull=False)
+        .exclude(status=Shipment.Status.CANCELLED)
+        .select_related("supplier", "branch")
+        .order_by("received_at", "id")
+    )
+    if branch is not None:
+        queryset = queryset.filter(branch=branch)
+    if as_of_date is not None:
+        queryset = queryset.filter(received_at__date__lte=as_of_date)
+    rows = []
+    for shipment in queryset:
+        if shipment.supplier_id is None:
+            continue
+        remaining = shipment_supplier_balance(shipment)["remaining_base"]
+        if remaining <= 0:
+            continue
+        received = shipment.received_at
+        received_date = timezone.localtime(received).date() if timezone.is_aware(received) else received.date()
+        if as_of_date is not None and received_date > as_of_date:
+            continue
+        rows.append(
+            {
+                "supplier_id": shipment.supplier_id,
+                "supplier_name": shipment.supplier.name if shipment.supplier_id else "",
+                "shipment_id": shipment.pk,
+                "number": shipment.number,
+                "document_date": received_date,
+                "remaining": money(remaining),
+            }
+        )
+    return rows
+
+
 def settle_foreign_supplier(
     shipment_id,
     *,

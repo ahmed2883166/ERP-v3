@@ -2982,9 +2982,23 @@ def supplier_outstanding(company, supplier) -> Decimal:
     ).filter(effective_linked_journal_q("treasury_transaction__journal_entry")).aggregate(total=Sum("amount"))[
         "total"
     ] or Decimal("0")
-    return (supplier.opening_balance - opening_consumed + remaining - unlinked_returns + refunds).quantize(
-        CENT, rounding=ROUND_HALF_UP
+    # شحنات الاستيراد المستلمة: قيد الاستلام يفتح 2000 دائنًا بقيمة البضاعة،
+    # والشحنة ليست فاتورة شراء فلا تدخل `remaining` أعلاه — فكان المستحق
+    # صفرًا والدفتر دائنًا بمئة ألف. تُقرأ من مستند الشحنة نفسه.
+    from foreigntrade.services import shipment_supplier_liabilities
+
+    shipments_remaining = sum(
+        (row["remaining"] for row in shipment_supplier_liabilities(company) if row["supplier_id"] == supplier.pk),
+        Decimal("0"),
     )
+    return (
+        supplier.opening_balance
+        - opening_consumed
+        + remaining
+        - unlinked_returns
+        + refunds
+        + shipments_remaining
+    ).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
 # ---------------------------------------------------------------------------

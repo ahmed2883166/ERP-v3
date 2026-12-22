@@ -301,6 +301,9 @@ export default function PurchaseInvoicesPage() {
         .filter(({ remaining }) => remaining > 0)
         .map(({ l, remaining }) => ({
           product: String(l.product),
+          // المتبقي بوحدة بند الأمر: يُفوتر بنفس الوحدة، وإلا صار ١٠ كراتين
+          // ١٠ قطع في الفاتورة (المتبقي يُعرض ويُرسل بوحدة البند).
+          unit: l.unit ? String(l.unit) : undefined,
           quantity: remaining,
           unit_price: Number(l.unit_cost),
           tax_rate: Number(l.tax_rate),

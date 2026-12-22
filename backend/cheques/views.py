@@ -222,6 +222,11 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
             replaces=data.get("replaces"),
             allocations=data.get("allocations") or None,
             allocate_to_balance=bool(data.get("allocate_to_balance")),
+            party_type=data.get("party_type"),
+            medical_invoice_id=data.get("medical_invoice_id"),
+            currency=data.get("currency"),
+            exchange_rate=data.get("exchange_rate"),
+            amount_fc=data.get("amount_fc"),
         )
         return Response(ChequeSerializer(cheque).data, status=status.HTTP_201_CREATED)
 

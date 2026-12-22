@@ -323,7 +323,10 @@ function Restore-ErpSnapshotSecrets {
     if (-not $sealed) { return $false }
     $snapshotKey = [string](Get-EnvValue -Key "BACKUP_ENCRYPTION_KEY" -Path $Layout.EnvPath)
     $null = Invoke-ErpBackupHelper -Arguments @("decrypt", $sealed, $plain) -TimeoutSec 300 -BackupKey $snapshotKey
-    $copied = Join-Path $Layout.Root (if ($Layout.Shape -eq "client") { "system\.env.enc" } else { ".env.enc" })
+    # PowerShell لا تدعم `if` كتعبير: الصيغة القديمة (if ...) كانت تُنفَّذ كأمر
+    # فيفشل الرجوع عند هذه النقطة تحديدًا بعد استعادة القاعدة والكود.
+    $copiedName = if ($Layout.Shape -eq "client") { "system\.env.enc" } else { ".env.enc" }
+    $copied = Join-Path $Layout.Root $copiedName
     if (Test-Path -LiteralPath $copied -PathType Leaf) { Remove-Item -LiteralPath $copied -Force }
     foreach ($localRelative in @(
             (Join-Path (Join-Path $Version "install") ".env.local.enc"),

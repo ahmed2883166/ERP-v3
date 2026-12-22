@@ -612,6 +612,21 @@ def post_value_delta(
             if share_stock:
                 account = accounts["inventory_account"]
                 inventory_by_account[account] = inventory_by_account.get(account, Decimal("0")) + share_stock
+                # بند ٣٩: قيد الفرق وحده كان يرفع 1200 ويترك رصيد المخزون
+                # على قيمته القديمة — نفس انفصال بند ٦. الزيادة تُرفع على
+                # طبقات استلام الشحنة نفسها فيتساوى الدفتر والمخزون.
+                if share_stock > 0:
+                    from retail.costing import adjust_stock_value
+
+                    adjust_stock_value(
+                        company=shipment.company,
+                        branch=shipment.branch,
+                        product=line.product,
+                        amount=share_stock,
+                        source_type="foreigntrade_shipment",
+                        source_id=str(shipment.pk),
+                        warehouse=shipment.warehouse,
+                    )
             if share_sold:
                 account = accounts["cogs_account"]
                 cogs_by_account[account] = cogs_by_account.get(account, Decimal("0")) + share_sold

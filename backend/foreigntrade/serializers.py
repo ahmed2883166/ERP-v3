@@ -208,8 +208,14 @@ class ShipmentCostSerializer(serializers.ModelSerializer):
         if shipment is None:
             raise serializers.ValidationError({"shipment": "اختر الشحنة."})
         _assert_shipment_branch(self, shipment)
-        if shipment.received_at is not None:
-            raise serializers.ValidationError("تكاليف شحنة مستلمة لا تُعدّل — صحّح بتسوية مخزون.")
+        # بند ٣٩: تكلفة وصول تصل بعد الاستلام (شحن/جمارك/مخلّص) تُضاف كبند
+        # جديد ثم يُرحَّل فرق القيمة بـpost-value-delta. قفل **التعديل**
+        # يبقى: تعديل بند قائم بعد الاستلام يغيّر تكلفة رُحّلت فعلًا بلا
+        # مستند. الحذف مقفول في العرض.
+        if shipment.received_at is not None and self.instance is not None:
+            raise serializers.ValidationError(
+                "تكلفة شحنة مستلمة لا تُعدّل — أضف بند تكلفة جديدًا ثم رحّل فرق القيمة (post-value-delta)."
+            )
         # FT-FT7: فواتير الشحن والجمارك تصل أثناء الشحن وقبل الاستلام، فقفل
         # بنود التكلفة على المسودة كان يمنع إدخالها في وقتها. القفل عند
         # الاستلام (التكلفة الواقعة تُثبَّت فيه) أو عند الإلغاء/الإقفال.

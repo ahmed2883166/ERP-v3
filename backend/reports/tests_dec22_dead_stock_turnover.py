@@ -3,11 +3,11 @@
 الشركة الاختبارية: صنفان بمخزون من فاتورتي شراء مرحّلتين (طبقات تكلفة
 فعلية) ومبيعات مرحّلة (تكلفة بضاعة مباعة فعلية على 5000).
 
-  صنف سريع: شراء 100 × 10 = 1,000 (5 يناير) · بيع 80 (10 فبراير) و10
-            (1 يونيو) = 900 تكلفة مبيعات · الرصيد 10 وحدات = 100.
-  صنف راكد: شراء 50 × 20 = 1,000 (5 يناير) بلا أي حركة بعدها.
+  صنف سريع: شراء 100 × 10 = 1,000 (قبل 120 يومًا) · بيع 80 (قبل 20 يومًا)
+            و10 (قبل 5 أيام) = 900 تكلفة مبيعات · الرصيد 10 وحدات = 100.
+  صنف راكد: شراء 50 × 20 = 1,000 (قبل 120 يومًا) بلا أي حركة بعدها.
 
-في 30 يونيو: المخزون 1,100، الراكد 1,000 بنسبة 90.91%، ودوران الشركة
+تاريخ التقرير = اليوم: المخزون 1,100، الراكد 1,000 بنسبة 90.91%، ودوران الشركة
 900 ÷ 1,100 = 0.8182 (نفس رقم شاشة النسب: لا رصيد افتتاحي فيُقرأ رصيد
 آخر الفترة) ومجموع الأصناف يطابقه.
 """
@@ -56,11 +56,13 @@ class DeadStockAndTurnoverTests(TestCase):
             cost_method="FIFO",
             tax_rate=Decimal("0"),
         )
-        cls._receive(cls.fast, Decimal("100"), Decimal("10"), datetime.date(2026, 1, 5))
-        cls._receive(cls.dead, Decimal("50"), Decimal("20"), datetime.date(2026, 1, 5))
-        cls._sell(cls.fast, Decimal("80"), datetime.date(2026, 2, 10))
-        cls._sell(cls.fast, Decimal("10"), datetime.date(2026, 6, 1))
-        cls.as_of = datetime.date(2026, 6, 30)
+        cls.today = datetime.date.today()
+        cls._receive(cls.fast, Decimal("100"), Decimal("10"), cls.today - datetime.timedelta(days=120))
+        cls._receive(cls.dead, Decimal("50"), Decimal("20"), cls.today - datetime.timedelta(days=120))
+        cls._sell(cls.fast, Decimal("80"), cls.today - datetime.timedelta(days=20))
+        cls._sell(cls.fast, Decimal("10"), cls.today - datetime.timedelta(days=5))
+        cls.as_of = cls.today
+        cls.period_from = cls.today - datetime.timedelta(days=180)
 
     @classmethod
     def _receive(cls, product, quantity, unit_cost, on_date):
@@ -97,13 +99,13 @@ class DeadStockAndTurnoverTests(TestCase):
         self.assertEqual(row["product_name"], "صنف راكد")
         self.assertEqual(Decimal(row["quantity"]), Decimal("50"))
         self.assertEqual(row["value"], "1000.00")
-        # آخر حركة = استلام 5 يناير، والفرق حتى 30 يونيو 176 يومًا.
-        self.assertEqual(row["days_since_last_movement"], 176)
+        # آخر حركة = استلام قبل 120 يومًا.
+        self.assertEqual(row["days_since_last_movement"], 120)
         self.assertEqual(row["age_bucket"], "upto_180")
 
     def test_dead_stock_totals_and_share_tie_to_the_stock_report(self):
         report = dead_stock_report(self.company, days=90, as_of=self.as_of)
-        # المخزون كله في 30 يونيو = 1,100 (10 × 10 للصنف السريع + 50 × 20).
+        # المخزون كله اليوم = 1,100 (10 × 10 للصنف السريع + 50 × 20).
         self.assertEqual(report["inventory_value"], "1100.00")
         self.assertEqual(report["total_value"], "1000.00")
         self.assertEqual(report["share_pct"], "90.91")
@@ -111,11 +113,11 @@ class DeadStockAndTurnoverTests(TestCase):
         self.assertEqual(report["inventory_items"], 2)
 
     def test_dead_stock_threshold_is_respected(self):
-        # 176 يومًا أقل من 180: لا صنف يبلغ الحد.
+        # 120 يومًا أقل من 180: لا صنف يبلغ الحد.
         report = dead_stock_report(self.company, days=180, as_of=self.as_of)
         self.assertEqual(report["count"], 0)
         self.assertEqual(report["total_value"], "0.00")
-        # وحد 30 يومًا: الصنفان معًا (السريع آخر حركة 1 يونيو = 29 يومًا).
+        # وحد 30 يومًا: الراكد وحده (السريع تحرّك قبل 5 أيام).
         report_30 = dead_stock_report(self.company, days=30, as_of=self.as_of)
         self.assertEqual(report_30["count"], 1)
         self.assertEqual(report_30["total_value"], "1000.00")

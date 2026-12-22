@@ -615,10 +615,10 @@ def post_value_delta(
                 # بند ٣٩: قيد الفرق وحده كان يرفع 1200 ويترك رصيد المخزون
                 # على قيمته القديمة — نفس انفصال بند ٦. الزيادة تُرفع على
                 # طبقات استلام الشحنة نفسها فيتساوى الدفتر والمخزون.
-                if share_stock > 0:
-                    from retail.costing import adjust_stock_value
+                from retail.costing import adjust_stock_value, reduce_stock_value
 
-                    adjust_stock_value(
+                if share_stock > 0:
+                    applied = adjust_stock_value(
                         company=shipment.company,
                         branch=shipment.branch,
                         product=line.product,
@@ -626,6 +626,27 @@ def post_value_delta(
                         source_type="foreigntrade_shipment",
                         source_id=str(shipment.pk),
                         warehouse=shipment.warehouse,
+                    )
+                else:
+                    applied = -reduce_stock_value(
+                        company=shipment.company,
+                        branch=shipment.branch,
+                        product=line.product,
+                        amount=-share_stock,
+                        source_type="foreigntrade_shipment",
+                        source_id=str(shipment.pk),
+                        warehouse=shipment.warehouse,
+                    )
+                if applied != share_stock:
+                    # ما لا يستوعبه المخزون (بضاعة اتباعت أو تكلفة وحدة
+                    # وصلت للصفر) يذهب لتكلفة المبيعات حتى يبقى 1200
+                    # مساويًا لقيمة المخزون بالقرش.
+                    inventory_by_account[account] = (
+                        inventory_by_account.get(account, Decimal("0")) + applied - share_stock
+                    )
+                    cogs_account = accounts["cogs_account"]
+                    cogs_by_account[cogs_account] = (
+                        cogs_by_account.get(cogs_account, Decimal("0")) + (share_stock - applied)
                     )
             if share_sold:
                 account = accounts["cogs_account"]

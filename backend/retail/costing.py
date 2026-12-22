@@ -2928,6 +2928,63 @@ def adjust_stock_value(
 
 
 @transaction.atomic
+def reduce_stock_value(*, company, branch, product, amount, source_type="", source_id="", warehouse=None):
+    """تخفيض قيمة مخزون قائم بمبلغ (تكلفة وصول نقصت بعد الاستلام).
+
+    مقابل adjust_stock_value الذي يرفع فقط: تصحيح قيمة شحنة مستلمة بالنقص
+    كان يخفض 1200 ويترك رصيد المخزون على قيمته القديمة. التخفيض يوزَّع على
+    طبقات المصدر بنسبة كمياتها (FIFO) أو على المتوسط (AVG)، ولا ينزل
+    بتكلفة وحدة تحت الصفر ولا بقيمة دفترية تحت الصفر: ما لا يستوعبه
+    المخزون يعيده المستدعي ويُرحَّل على تكلفة المبيعات.
+
+    يعيد المبلغ المطبَّق فعلًا (موجب).
+    """
+    amount = Decimal(str(amount)).quantize(CENT, rounding=ROUND_HALF_UP)
+    if amount <= 0:
+        return Decimal("0")
+    method = resolve_cost_method(company, product)
+    if method == "STD":
+        return Decimal("0")
+    resolved = _resolve_warehouse(company, branch, warehouse)
+    stock = _get_stock(company, branch, product, warehouse=resolved)
+    if stock.quantity <= 0:
+        return Decimal("0")
+    target = min(amount, max(Decimal("0"), stock.book_value))
+    if target <= 0:
+        return Decimal("0")
+    if method == "AVG":
+        current = _avg_unit_cost(stock, product)
+        new_unit = current - (target / stock.quantity)
+        if new_unit < 0:
+            new_unit = Decimal("0")
+        applied = ((current - new_unit) * stock.quantity).quantize(CENT, rounding=ROUND_HALF_UP)
+        stock.average_cost = new_unit.quantize(COST4, rounding=ROUND_HALF_UP)
+        stock.average_cost_initialized = True
+        stock.save(update_fields=["average_cost", "average_cost_initialized"])
+        return applied
+    layers = list(
+        _layer_filter(company=company, branch=branch, product=product, warehouse=resolved)
+        .select_for_update()
+        .filter(source_type=source_type, source_id=str(source_id), quantity__gt=0)
+        .order_by(_layer_date_expr(), "id")
+    )
+    if not layers:
+        return Decimal("0")
+    total_qty = sum((layer.quantity for layer in layers), Decimal("0"))
+    applied = Decimal("0")
+    for layer in layers:
+        share = (target * layer.quantity / total_qty).quantize(CENT, rounding=ROUND_HALF_UP)
+        unit_delta = (share / layer.quantity).quantize(COST4, rounding=ROUND_HALF_UP)
+        new_unit = layer.unit_cost - unit_delta
+        if new_unit < 0:
+            new_unit = Decimal("0")
+        applied += ((layer.unit_cost - new_unit) * layer.quantity).quantize(CENT, rounding=ROUND_HALF_UP)
+        layer.unit_cost = new_unit
+        layer.save(update_fields=["unit_cost"])
+    return min(applied, target)
+
+
+@transaction.atomic
 def reverse_stock_value_adjustment(
     *, company, branch, product, amount, quantity, source_type="", source_id="", warehouse=None, distribution=None
 ):

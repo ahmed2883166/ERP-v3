@@ -43,3 +43,19 @@ class LateCostAfterReceiptTests(TradeBase):
         serializer = ShipmentCostSerializer(instance=cost, data={"amount": "200"}, partial=True)
         self.assertFalse(serializer.is_valid())
         self.assertIn("لا تُعدّل", str(serializer.errors))
+
+    def test_cost_decrease_after_receipt_reduces_stock_value(self):
+        cost = ShipmentCost.objects.create(
+            shipment=self.shipment, kind=ShipmentCost.Kind.FREIGHT, amount=Decimal("500")
+        )
+        post_value_delta(self.shipment.pk, company=self.company, actor=self.admin, reason="شحن")
+        self.assertEqual(stock_value(self.company, self.branch, self.product), Decimal("5500.00"))
+
+        cost.amount = Decimal("300")
+        cost.save(update_fields=["amount"])
+        post_value_delta(self.shipment.pk, company=self.company, actor=self.admin, reason="تصحيح شحن")
+
+        # النقصان ينزل بالمخزون أيضًا، لا القيد وحده.
+        self.assertEqual(stock_value(self.company, self.branch, self.product), Decimal("5300.00"))
+        self.assertEqual(_balances(self.company, "2120"), Decimal("-300.00"))
+        self.assertEqual(_balances(self.company, "1200"), Decimal("5300.00"))

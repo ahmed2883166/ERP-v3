@@ -351,7 +351,12 @@ def _validate_plan_rows(*, company, kind, customer, supplier, branch, plan, amou
                     f"الفاتورة {invoice.number} مسددة بالكامل — لا يُخصص عليها شيك؛ "
                     "الشيك الوارد على رصيد الطرف يُسجَّل بتخصيص «رصيد العميل»."
                 )
-            if row["amount"] > remaining:
+            # فاتورة أجنبية: المبلغ المحلي يزيد/يقل بفرق العملة عن متبقيها
+            # المحلي (شيك 31,000 على فاتورة 30,000 ربح محقق مشروع)، فمقارنة
+            # المبلغ المحلي بالمتبقي ترفض الحالة السليمة. الحارس هنا
+            # «ليست مسددة» فقط، وفرق العملة يُحسب في قيد الاستلام (بند ٤).
+            local_invoice = invoice.currency_id in (None, company.currency_id)
+            if local_invoice and row["amount"] > remaining:
                 raise ValueError(f"تخصيص {row['amount']} على الفاتورة {invoice.number} يتجاوز متبقيها ({remaining}).")
 
 

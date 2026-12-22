@@ -66,6 +66,15 @@ def _split_policy_changes(policy, payload):
 
     relaxing, tightening = {}, {}
     for field, value in payload.items():
+        if field == "approval_validity_mode":
+            # إطالة الصلاحية توسيع (NONE > ساعات > نفس اليوم) وتقصيرها
+            # تضييق — نفس منطق رفع الحد وخفضه.
+            rank = {"SAME_DAY": 0, "HOURS": 1, "NONE": 2}
+            new_rank = rank.get(str(value), 0)
+            old_value = getattr(policy, field, "NONE") if policy is not None else "NONE"
+            old_rank = rank.get(str(old_value), 2)
+            (relaxing if new_rank > old_rank else tightening)[field] = value
+            continue
         if field == "is_active":
             # تعطيل السياسة توسيع (يرفع ما يُمرَّر بلا اعتماد).
             (tightening if bool(value) else relaxing)[field] = value

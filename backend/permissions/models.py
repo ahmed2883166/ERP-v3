@@ -17,6 +17,10 @@ class Permission(models.Model):
         POST = "post", "ترحيل"
         REVERSE = "reverse", "عكس"
         APPROVE = "approve", "اعتماد"
+        # اعتماد فوق حد المدير: خصم يتجاوز الحد الأعلى في سياسة الخصم لا
+        # يعتمده إلا حامل هذه الصلاحية — فصل سلطة الاعتماد العادي عن
+        # الاعتماد الكبير.
+        APPROVE_HIGH = "approve_high", "اعتماد فوق حد المدير"
         MANAGE = "manage", "إدارة"
         BRANCH_ALL = "branch_all", "كل الفروع (branch:all)"
         # إجراء مستقل لتقارير الرواتب/التأمينات: بيانات أفراد، لا تُمنح

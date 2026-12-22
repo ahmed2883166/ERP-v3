@@ -390,6 +390,66 @@ def _inventory_turnover(payload):
     return Document(title="دوران المخزون", sections=[summary, table])
 
 
+def _working_capital(payload):
+    summary = _kv(
+        _pairs(
+            ("تاريخ التقرير", payload.get("as_of")),
+            ("الأصول المتداولة", payload.get("current_assets")),
+            ("الخصوم المتداولة", payload.get("current_liabilities")),
+            ("رأس المال العامل", payload.get("working_capital")),
+            ("تاريخ المقارنة", payload.get("compare_as_of")),
+            ("رأس المال العامل في تاريخ المقارنة", payload.get("prior_working_capital")),
+            ("التغير", payload.get("change")),
+            ("نسبة التداول", payload.get("current_ratio")),
+        )
+    )
+    table = Section(
+        title="بنود رأس المال العامل",
+        columns=[
+            _text("side_ar", "القسم"),
+            _text("code", "الكود"),
+            _text("name", "الحساب"),
+            _money("amount", "المبلغ"),
+            _money("prior_amount", "تاريخ المقارنة"),
+            _money("change", "التغير"),
+        ],
+        rows=list(payload.get("rows") or []),
+    )
+    return Document(title="رأس المال العامل", sections=[summary, table])
+
+
+def _period_comparison(payload):
+    period_a = payload.get("period_a") or {}
+    period_b = payload.get("period_b") or {}
+    title = f"{period_a.get('from')} ← {period_a.get('to')} مقابل {period_b.get('from')} ← {period_b.get('to')}"
+    summary = Section(
+        title=title,
+        columns=[
+            _text("label_ar", "البند"),
+            _money("period_a", "الفترة"),
+            _money("period_b", "فترة المقارنة"),
+            _money("change", "الفرق"),
+            _number("change_pct", "نسبة التغير %"),
+            _text("note_ar", "ملاحظة"),
+        ],
+        rows=list(payload.get("summary") or []),
+    )
+    detail = Section(
+        title="تفصيل الحسابات",
+        columns=[
+            _text("section_label", "القسم"),
+            _text("code", "الكود"),
+            _text("name", "الحساب"),
+            _money("period_a", "الفترة"),
+            _money("period_b", "فترة المقارنة"),
+            _money("change", "الفرق"),
+            _number("change_pct", "نسبة التغير %"),
+        ],
+        rows=list(payload.get("rows") or []),
+    )
+    return Document(title="مقارنة فترة بفترة", sections=[summary, detail])
+
+
 # ---------------------------------------------------------------------------
 # ميزان المراجعة والتدفقات النقدية والنسب
 # ---------------------------------------------------------------------------
@@ -1180,6 +1240,8 @@ REPORT_SPECS = {
     "trial-balance": ("ميزان المراجعة", _trial_balance),
     "cash-flow": ("قائمة التدفقات النقدية", _cash_flow),
     "ratios": ("النسب المالية", _ratios),
+    "working-capital": ("رأس المال العامل", _working_capital),
+    "period-comparison": ("مقارنة فترة بفترة", _period_comparison),
     "payroll-tax": ("تقرير ضريبة كسب العمل", _payroll_tax),
     "social-insurance": ("تقرير التأمينات الاجتماعية", _social_insurance),
     "sales-tax": ("تقرير ضريبة المبيعات", _sales_tax),

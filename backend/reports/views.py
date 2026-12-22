@@ -528,6 +528,68 @@ class InventoryTurnoverView(_ReportView):
         return self._respond(request, "inventory-turnover", payload)
 
 
+class WorkingCapitalView(_ReportView):
+    """رأس المال العامل كقائمة بنود — مع تاريخ مقارنة اختياري."""
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        raw_as_of = (request.query_params.get("as_of") or "").strip()
+        as_of = _parse_date(raw_as_of, clock_today())
+        if as_of is None:
+            return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
+        raw_compare = (request.query_params.get("compare_as_of") or "").strip()
+        compare_as_of = _parse_date(raw_compare, None)
+        if raw_compare and compare_as_of is None:
+            return Response(
+                {"detail": "صيغة تاريخ المقارنة غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST
+            )
+        payload = services.working_capital_report(
+            company, as_of, branch=self._branch(request), compare_as_of=compare_as_of
+        )
+        return self._respond(request, "working-capital", payload)
+
+
+class PeriodComparisonView(_ReportView):
+    """مقارنة فترة بفترة — بلا تواريخ مقارنة تُقارن بالفترة السابقة بنفس الطول."""
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        date_from, date_to, err = self._period(request)
+        if err:
+            return err
+        raw_from = (request.query_params.get("compare_from") or "").strip()
+        raw_to = (request.query_params.get("compare_to") or "").strip()
+        compare_from = _parse_date(raw_from, None)
+        compare_to = _parse_date(raw_to, None)
+        if (raw_from and compare_from is None) or (raw_to and compare_to is None):
+            return Response(
+                {"detail": "صيغة تواريخ المقارنة غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST
+            )
+        if compare_from is None or compare_to is None:
+            # الفترة السابقة مباشرة بنفس عدد الأيام — الأساس المعتاد للمقارنة.
+            length = (date_to - date_from).days + 1
+            compare_to = date_from - datetime.timedelta(days=1)
+            compare_from = compare_to - datetime.timedelta(days=length - 1)
+        if compare_from > compare_to:
+            return Response(
+                {"detail": f"فترة المقارنة معكوسة: البداية {compare_from} بعد النهاية {compare_to}."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        payload = services.period_comparison(
+            company,
+            date_from,
+            date_to,
+            compare_from,
+            compare_to,
+            branch=self._branch(request),
+        )
+        return self._respond(request, "period-comparison", payload)
+
+
 class BatchReconciliationView(_ReportView):
     """مطابقة رصيد المخزون مع مجموع أرصدة التشغيلات (أصناف متتبعة بالتشغيلة)."""
 

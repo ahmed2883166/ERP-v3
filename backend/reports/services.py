@@ -4836,6 +4836,195 @@ def inventory_turnover_report(company, date_from, date_to, branch=None) -> dict:
     }
 
 
+# ---------------------------------------------------------------------------
+# رأس المال العامل ومقارنة فترة بفترة (P1).
+# ---------------------------------------------------------------------------
+
+
+def working_capital_report(company, as_of, branch=None, compare_as_of=None) -> dict:
+    """رأس المال العامل كقائمة بنود — الأصول المتداولة ناقص الخصوم المتداولة.
+
+    المصدر مكوّنات شاشة النسب (`_ratio_components`) نفسها: نفس التصنيف
+    ونفس الأرقام، فرأس المال العامل هنا يطابق حقل `working_capital` في
+    شاشة النسب حرفيًا، وسطور البنود تُبنى بالتصنيف ذاته لا بتصنيف ثانٍ.
+
+    لماذا لا تُقرأ من أقسام الميزانية: الميزانية تُظهر «أصول/خصوم»
+    مسطّحة إذا لم يحمل دليل الحسابات تصنيفًا صريحًا، فيخرج رأس المال
+    العامل صفرًا بينما النسب تقرأ رقمًا حقيقيًا — رقمان لنفس البند.
+
+    تاريخ المقارنة افتراضيًا نفس اليوم من السنة السابقة: قائمة بلا
+    مقارنة تخفي الاتجاه.
+    """
+    prior_as_of = compare_as_of if compare_as_of is not None else _replace_year(as_of, as_of.year - 1)
+    current = _ratio_components(company, as_of, as_of, branch=branch)
+    prior = _ratio_components(company, prior_as_of, prior_as_of, branch=branch)
+    ca_total = current["closing"]["current_assets"]
+    cl_total = current["closing"]["current_liabilities"]
+    prior_ca_total = prior["closing"]["current_assets"]
+    prior_cl_total = prior["closing"]["current_liabilities"]
+    working_capital = ca_total - cl_total
+    prior_working_capital = prior_ca_total - prior_cl_total
+    prior_amounts = {
+        row["code"]: row["amount"]
+        for row in list(prior["current_asset_accounts"]) + list(prior["current_liability_accounts"])
+    }
+    rows = []
+    for side, side_ar, accounts in (
+        ("asset", "أصول متداولة", current["current_asset_accounts"]),
+        ("liability", "خصوم متداولة", current["current_liability_accounts"]),
+    ):
+        for account in accounts:
+            amount = account["amount"]
+            prior_amount = prior_amounts.get(account["code"], Decimal("0"))
+            rows.append(
+                {
+                    "side": side,
+                    "side_ar": side_ar,
+                    "code": account["code"],
+                    "name": account["name"],
+                    "level": 0,
+                    "amount": _money(amount),
+                    "prior_amount": _money(prior_amount),
+                    "change": _money(amount - prior_amount),
+                }
+            )
+    return {
+        "company": company.id,
+        "as_of": str(as_of),
+        "compare_as_of": str(prior_as_of),
+        "current_assets": _money(ca_total),
+        "current_liabilities": _money(cl_total),
+        "working_capital": _money(working_capital),
+        "prior_current_assets": _money(prior_ca_total),
+        "prior_current_liabilities": _money(prior_cl_total),
+        "prior_working_capital": _money(prior_working_capital),
+        "change": _money(working_capital - prior_working_capital),
+        # نسبة التداول من نفس الرقمين (لا تصنيف جديد)؛ النسبة السريعة
+        # تحتاج استبعاد المخزون ومكانها شاشة النسب.
+        "current_ratio": _ratio_str(_div(ca_total, cl_total)),
+        "prior_current_ratio": _ratio_str(_div(prior_ca_total, prior_cl_total)),
+        "current_assets_label_ar": "أصول متداولة",
+        "current_liabilities_label_ar": "خصوم متداولة",
+        "rows": rows,
+        "note_ar": (
+            "رأس المال العامل = الأصول المتداولة − الخصوم المتداولة في تاريخ التقرير، "
+            "بتصنيف شاشة النسب نفسه (نوع الحساب والتصنيف الصريح). البنود الحسابية "
+            "بأرصدتها، والإجماليات من مكوّنات النسب. النسبة السريعة في شاشة النسب."
+        ),
+        "read_only": True,
+        "generated_at": timezone.localtime().isoformat(),
+    }
+
+
+_PERIOD_COMPARISON_KEYS = (
+    ("activity_revenue", "إيرادات النشاط"),
+    ("cogs", "تكلفة البضاعة المباعة"),
+    ("project_costs", "تكاليف مباشرة (مشاريع وخدمات مشتراة)"),
+    ("other_revenue", "إيرادات أخرى"),
+    ("standard_cost_variance", "فروق التكلفة المعيارية"),
+    ("stock_difference", "فروق المخزون"),
+    ("other_expenses", "مصروفات أخرى"),
+    ("gross_profit", "مجمل الربح"),
+    ("net_income", "صافي الربح"),
+)
+
+
+def period_comparison(company, period_a_from, period_a_to, period_b_from, period_b_to, branch=None) -> dict:
+    """مقارنة فترة بفترة — قائمة الدخل لفترتين بأي طول، بالفرق ونسبة التغير.
+
+    الفترة (أ) هي المعروضة، والفترة (ب) هي أساس المقارنة. المصدر
+    `income_statement` للفترتين — نفس أرقام قائمة الدخل، لا حساب موازٍ.
+
+    نسبة التغير لا تُحسب على أساس صفر (لا معنى لها) ولا على أساس سالب
+    بالإشارة المقلوبة: تُقسم على القيمة المطلقة للأساس ويُعلن السبب عند
+    غياب النسبة. فرق الفترة يظهر دائمًا بالمبلغ حتى لو غابت النسبة.
+    """
+    current = income_statement(company, period_a_from, period_a_to, branch=branch)
+    prior = income_statement(company, period_b_from, period_b_to, branch=branch)
+
+    def _change(amount_a, amount_b):
+        diff = amount_a - amount_b
+        pct = None
+        note = None
+        if amount_b == 0:
+            note = "لا نسبة تغير: أساس المقارنة صفر"
+        else:
+            pct = str((diff * Decimal("100") / abs(amount_b)).quantize(CENT, rounding=ROUND_HALF_UP))
+        return diff, pct, note
+
+    summary = []
+    for key, label in _PERIOD_COMPARISON_KEYS:
+        amount_a = Decimal(current.get(key) or "0")
+        amount_b = Decimal(prior.get(key) or "0")
+        diff, pct, note = _change(amount_a, amount_b)
+        summary.append(
+            {
+                "key": key,
+                "label_ar": label,
+                "period_a": _money(amount_a),
+                "period_b": _money(amount_b),
+                "change": _money(diff),
+                "change_pct": pct,
+                "note_ar": note,
+            }
+        )
+
+    def _lines(sheet):
+        found = {}
+        for section in sheet.get("sections") or []:
+            for line in section.get("lines") or []:
+                found[(section["key"], line["code"])] = {
+                    "section_key": section["key"],
+                    "section_label": section["label"],
+                    "code": line["code"],
+                    "name": line["name"],
+                    "amount": Decimal(line["balance"]),
+                }
+        return found
+
+    lines_a = _lines(current)
+    lines_b = _lines(prior)
+    detail = []
+    for key in sorted(set(lines_a) | set(lines_b), key=lambda item: (item[0], item[1])):
+        row_a = lines_a.get(key) or {}
+        row_b = lines_b.get(key) or {}
+        amount_a = row_a.get("amount", Decimal("0"))
+        amount_b = row_b.get("amount", Decimal("0"))
+        if amount_a == 0 and amount_b == 0:
+            continue
+        diff, pct, note = _change(amount_a, amount_b)
+        source = row_a or row_b
+        detail.append(
+            {
+                "section_key": source["section_key"],
+                "section_label": source["section_label"],
+                "code": source["code"],
+                "name": source["name"],
+                "period_a": _money(amount_a),
+                "period_b": _money(amount_b),
+                "change": _money(diff),
+                "change_pct": pct,
+                "note_ar": note,
+            }
+        )
+    days_a = (period_a_to - period_a_from).days + 1
+    days_b = (period_b_to - period_b_from).days + 1
+    return {
+        "company": company.id,
+        "period_a": {"from": str(period_a_from), "to": str(period_a_to), "days": days_a},
+        "period_b": {"from": str(period_b_from), "to": str(period_b_to), "days": days_b},
+        "summary": summary,
+        "rows": detail,
+        "note_ar": (
+            "البنود من قائمة الدخل نفسها للفترتين. نسبة التغير تُقسم على القيمة المطلقة "
+            "لأساس المقارنة؛ وعند أساس صفر يظهر الفرق بالمبلغ بلا نسبة. سطور الحسابات "
+            "تشمل الحسابات الأب بأرصدة أبنائها، فالمجاميع تُقرأ من ملخص البنود لا بجمع السطور."
+        ),
+        "read_only": True,
+        "generated_at": timezone.localtime().isoformat(),
+    }
+
+
 def dashboard_summary(company, branch=None, as_of=None) -> dict:
     """ملخص لوحة التحكم — أعداد وإجماليات فقط، بلا تحميل قوائم كاملة.
 
@@ -6008,8 +6197,29 @@ def _ratio_components(company, date_from, date_to, branch=None):
             "payables": _trade_payables(balances),
         }
 
+    def _current_account_rows(balances):
+        """سطور المتداول حسابًا حسابًا بنفس تصنيف مكوّنات النسب.
+
+        رأس المال العامل كان يُبنى من أقسام الميزانية، وهي تُظهر «أصول/
+        خصوم» مسطّحة حين لا يحمل دليل الحسابات تصنيفًا صريحًا — فيخرج
+        رأس المال العامل صفرًا بينما شاشة النسب تقرأ ٢٥,٠٠٠. التصنيف هنا
+        هو نفسه المستخدم في المجاميع أعلاه، فلا رقمان لنفس البند.
+        """
+        assets = [
+            {"code": code, "name": _names.get(code) or "", "amount": balances[code]}
+            for code in sorted(balances)
+            if _is_current_asset(code) and balances[code] != ZERO
+        ]
+        liabilities = [
+            {"code": code, "name": _names.get(code) or "", "amount": balances[code]}
+            for code in sorted(balances)
+            if _kinds.get(code) == "liability" and not _is_non_current_liability(code) and balances[code] != ZERO
+        ]
+        return assets, liabilities
+
     closing = _balance_totals(closing_bal)
     opening = _balance_totals(opening_bal)
+    current_asset_accounts, current_liability_accounts = _current_account_rows(closing_bal)
     # لا رصيد افتتاحي: الشركة بدأت نشاطها داخل الفترة نفسها، فنصف
     # الفترة كان صفرًا والمتوسط يضلل النسبة (يخفضها للنصف). هنا وحده
     # يُستخدم رصيد آخر الفترة، ويُعلن ذلك في التقرير.
@@ -6071,6 +6281,8 @@ def _ratio_components(company, date_from, date_to, branch=None):
 
     credit_purchases = _doc_total(_PI, "invoice_date") - _doc_total(_PR, "return_date")
     return {
+        "current_asset_accounts": current_asset_accounts,
+        "current_liability_accounts": current_liability_accounts,
         "closing": closing,
         "opening": opening,
         "credit_purchases": credit_purchases,

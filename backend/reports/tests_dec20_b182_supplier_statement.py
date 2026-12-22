@@ -101,7 +101,9 @@ class SupplierStatementConsumptionHistoryTests(TestCase):
         self.assertIn("استهلاك دفعة مقدمة", labels)
         self.assertEqual(Decimal(str(before["closing_balance"])), Decimal("40000.00"))
 
-        reverse_journal(entry, created_by=self.user)
+        # تاريخ العكس مثبَّت صراحةً — نفس سبب b181: افتراضي `clock_today()`
+        # بتوقيت القاهرة يقدر يسبق `date.today()` بتوقيت الـrunner بساعات.
+        reverse_journal(entry, created_by=self.user, entry_date=TODAY)
         # كشف فترته (قبل تاريخ العكس) لا يتغيّر بعد العكس.
         after_reversal = partner_statement(
             self.company, "supplier", self.supplier, DAY0, TODAY - datetime.timedelta(days=1)

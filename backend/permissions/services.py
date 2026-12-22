@@ -109,9 +109,20 @@ DEFAULT_ROLES = [
         "قراءة مالية كاملة (مثل المحاسب) + تقارير الرواتب والتأمينات — بلا ترحيل ولا عكس ولا حذف.",
     ),
     (
+        "cashier",
+        "كاشير",
+        "نقطة البيع والتحصيل: إنشاء فواتير البيع وترحيلها وقبض الخزينة — بلا تعديل سعر ولا عكس ولا حذف "
+        "ولا تقارير مالية.",
+    ),
+    (
+        "medical_staff",
+        "موظف طبي",
+        "المرضى والمواعيد والزيارات والروشتات وصرفها — بلا اعتماد مطالبات التأمين ولا تقارير مالية.",
+    ),
+    (
         "viewer",
         "مشاهدة فقط",
-        "عرض في كل الموديولات، بلا بيانات الرواتب (hr:view_payroll) وبلا النسخ الاحتياطي.",
+        "عرض في كل الموديولات، بلا بيانات الرواتب (hr:view_payroll) وبلا النسخ الاحتياطي وبلا سجل التدقيق.",
     ),
 ]
 
@@ -265,6 +276,32 @@ DEFAULT_ROLE_PERMISSIONS = {
 
 # المدير المالي: كل إجراءات العرض المالية التي يملكها المحاسب (بلا ترحيل
 # ولا عكس ولا حذف) + صلاحية تقارير الرواتب/التأمينات reports:view_payroll.
+# دورا التشغيل اليومي (بند 40 من تقرير 22/12): الكاشير في المطعم/التجزئة
+# والموظف الطبي في العيادة كانا يُبنيان يدويًا في كل عميل. صلاحيات مضبوطة
+# على العمل اليومي وحده: بلا عكس ولا حذف ولا تقارير مالية ولا رواتب.
+DEFAULT_ROLE_PERMISSIONS["cashier"] = [
+    ("core", "view"),
+    ("partners", "view"),
+    ("retail", "view"),
+    ("retail", "create"),
+    ("retail", "post"),
+    ("treasury", "view"),
+    ("treasury", "create"),
+    ("cheques", "view"),
+    ("cheques", "create"),
+    ("printing", "view"),
+]
+DEFAULT_ROLE_PERMISSIONS["medical_staff"] = [
+    ("core", "view"),
+    ("partners", "view"),
+    ("medical", "view"),
+    ("medical", "create"),
+    ("medical", "edit"),
+    ("medical", "post"),
+    ("warehouses", "view"),
+    ("printing", "view"),
+]
+
 DEFAULT_ROLE_PERMISSIONS["finance_manager"] = [
     *[pair for pair in DEFAULT_ROLE_PERMISSIONS["accountant"] if pair[1] == "view"],
     # view_cost ليست إجراء "view" فتُضاف صراحةً: المدير المالي يرى التكاليف والقيم.
@@ -353,9 +390,12 @@ def seed_default_roles(company):
         roles[code] = role
 
     all_permissions = list(Permission.objects.all())
-    # «مشاهدة فقط» لا ترى المرتبات ولا النسخ الاحتياطي افتراضيًا (قرار 16/12):
-    # كلتاهما صلاحية صريحة تُمنح على حدة، لا تأتي مع بقية صلاحيات العرض.
-    view_permissions = [p for p in all_permissions if p.action == "view" and p.module.code not in ("backup",)]
+    # «مشاهدة فقط» لا ترى المرتبات ولا النسخ الاحتياطي ولا سجل التدقيق
+    # افتراضيًا (قرار 16/12 + بند 26 من تقرير 22/12): الثلاثة صلاحيات
+    # صريحة تُمنح على حدة، لا تأتي مع بقية صلاحيات العرض. سجل التدقيق
+    # يفضح من عدّل ماذا ومتى (رواتب، مستندات، إعدادات)، ودور قراءة فقط
+    # لا يحتاجه لعرض بياناته التشغيلية.
+    view_permissions = [p for p in all_permissions if p.action == "view" and p.module.code not in ("backup", "audit")]
 
     def _grant(role, permissions):
         for perm in permissions:

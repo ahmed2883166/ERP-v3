@@ -1239,6 +1239,94 @@ def shipment_supplier_liabilities(company, *, branch=None, as_of_date=None) -> l
     return rows
 
 
+def apply_supplier_payment_to_shipment(
+    shipment_id, *, company, payment_id, actor=None, branch_scope=None, notes=""
+):
+    """مقدمة/شيك مورّد صُرف على الحساب يُحتسب سدادًا لشحنة استيراد — بلا قيد جديد.
+
+    السيناريو (بند ١ حرج في تقرير الخارجي 2026-12-22): شيك مقدمة 40,000
+    صُرف للمورّد قبل الاستلام (دفعة مورّد بلا تخصيص فواتير = على الحساب)،
+    ثم استُلمت شحنة 40,000 فأقفل الدفتر 2000 (مدين المقدمة + دائن الاستلام)،
+    لكن متبقي **الشحنة** ظل كاملًا لأن `_effective_supplier_payments` تقرأ
+    سدادات الشحنة وحدها — فقُبل سداد ثانٍ 42,000: مدفوع 82,000 مقابل بضاعة
+    40,000. الربط هنا يربط دفعة المورّد القائمة بالشحنة فيُخصم مبلغها من
+    متبقّيها، ويرفضه حارس السداد القائم بعدها («أكبر من المتبقي»).
+
+    لا يُنشئ قيدًا: دفعة المورّد رحّلت قيدها (مدين 2000 / دائن الخزينة)،
+    وهذا السطر إسناد مستندي فقط. ولذلك يُشترط أن تكون الدفعة على الحساب
+    (بلا تخصيص فواتير) ومرحّلة وقيدها فعّال — وإلا فهي سداد فواتير لا مقدمة.
+    """
+    from decimal import Decimal as _Decimal
+
+    from purchasing.models import PaymentAllocation, SupplierPayment
+
+    with transaction.atomic():
+        shipment = _locked_shipment(shipment_id, company)
+        _require_branch_scope(branch_scope, shipment, "الشحنة")
+        if shipment.direction != Shipment.Direction.IMPORT:
+            raise ValueError("شحنة تصدير: مقدمة المورّد الأجنبي مسار استيراد.")
+        if shipment.received_at is None:
+            raise ValueError("لا ربط مقدمة قبل استلام الشحنة — الذمة تُثبت عند الاستلام.")
+        if shipment.status == Shipment.Status.CANCELLED:
+            raise ValueError("الشحنة ملغاة — لا ربط مقدمة بها.")
+        payment = SupplierPayment.objects.select_for_update().filter(pk=payment_id, company=company).first()
+        if payment is None:
+            raise ValueError("دفعة المورّد غير موجودة في هذه الشركة.")
+        if payment.status != SupplierPayment.Status.POSTED:
+            raise ValueError("دفعة المورّد غير مرحّلة — لا تُحتسب سدادًا.")
+        # دفعة المورّد لا تحمل قيدًا مباشرًا: قيدها على حركة الخزينة.
+        entry = payment.treasury_transaction.journal_entry if payment.treasury_transaction_id else None
+        if not journal_entry_is_effective(entry):
+            raise ValueError("قيد دفعة المورّد معكوس — لا تُحتسب سدادًا.")
+        if payment.supplier_id != shipment.supplier_id:
+            raise ValueError("دفعة المورّد لمورّد آخر — لا تُسدّد شحنة غيره.")
+        if shipment.branch_id and payment.branch_id and payment.branch_id != shipment.branch_id:
+            raise ValueError("دفعة المورّد في فرع آخر — سداد الشحنة يُقيَّد على فرعها.")
+        if PaymentAllocation.objects.filter(payment=payment).exists():
+            raise ValueError(
+                "دفعة المورّد مخصَّصة على فواتير شراء — تخصيصها لشحنة استيراد يسدد الدين مرتين."
+            )
+        if ShipmentSupplierPayment.objects.filter(supplier_payment=payment).exists():
+            raise ValueError("دفعة المورّد مطبَّقة على شحنة بالفعل.")
+        rate = _Decimal(str(shipment.exchange_rate or "1"))
+        if rate <= 0:
+            raise ValueError("سعر صرف الشحنة غير صحيح.")
+        paid_base = money(payment.settled_carrying or payment.settled_base or payment.amount)
+        amount_fc = money(paid_base / rate)
+        if amount_fc <= 0:
+            raise ValueError("مبلغ دفعة المورّد صفر — لا شيء يُطبَّق.")
+        carrying = shipment_supplier_carrying(shipment)
+        if amount_fc > carrying["remaining_fc"]:
+            raise ValueError(
+                f"مبلغ المقدمة ({amount_fc}) أكبر من المتبقي على الشحنة ({carrying['remaining_fc']}) — "
+                "لا تُطبَّق مقدمة أكبر من الذمة."
+            )
+        applied = ShipmentSupplierPayment.objects.create(
+            shipment=shipment,
+            amount_fc=amount_fc,
+            rate=rate,
+            amount_base=paid_base,
+            carrying_settled=paid_base,
+            settled_base_original=paid_base,
+            payment_date=payment.payment_date,
+            treasury_account=payment.treasury_account,
+            journal_entry=entry,
+            supplier_payment=payment,
+            notes=notes or f"تطبيق مقدمة/شيك مورّد {payment.number or payment.pk} على الشحنة",
+            created_by=actor if getattr(actor, "pk", None) else None,
+        )
+        _log(
+            actor,
+            company,
+            "apply_advance",
+            "foreigntrade_shipment",
+            shipment,
+            f"تطبيق مقدمة مورّد {payment.number or payment.pk} على شحنة {shipment.display_number}",
+            {"payment": payment.pk, "amount_fc": str(amount_fc), "amount_base": str(paid_base)},
+        )
+        return applied
+
+
 def settle_foreign_supplier(
     shipment_id,
     *,

@@ -32,6 +32,7 @@ from .serializers import (
 )
 from .services import (
     allocate_costs,
+    apply_supplier_payment_to_shipment,
     arrive_shipment,
     cancel_shipment,
     create_invoice_from_shipment,
@@ -284,6 +285,24 @@ class ShipmentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewS
             entry_date=_parse_date(request.data.get("entry_date"), "entry_date"),
         )
         return _fresh(ShipmentSerializer, shipment)
+
+    @action(detail=True, methods=["post"], url_path="apply-supplier-payment")
+    @_trade_error
+    def apply_supplier_payment(self, request, pk=None):
+        """مقدمة/شيك مورّد على الحساب يُحتسب سدادًا لهذه الشحنة (بند ١ و١٢).
+
+        بلا هذا الربط تُقفل المقدمة 2000 في الدفتر ويبقى متبقي الشحنة
+        كاملًا، فيُقبل سداد ثانٍ — سداد مزدوج فعلي.
+        """
+        apply_supplier_payment_to_shipment(
+            self.get_object().pk,
+            company=self.get_company(),
+            payment_id=_int_param(request.data.get("payment"), "payment"),
+            actor=request.user,
+            branch_scope=write_branch_from_request(request),
+            notes=(request.data.get("notes") or "").strip(),
+        )
+        return _fresh(ShipmentSerializer, self.get_object())
 
     @action(detail=True, methods=["post"], url_path="post-value-delta")
     @_trade_error

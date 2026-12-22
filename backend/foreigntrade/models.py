@@ -680,6 +680,19 @@ class ShipmentSupplierPayment(models.Model):
         verbose_name="القيد",
         related_name="trade_supplier_payments",
     )
+    # مقدمة/شيك مورّد صُرف على الحساب (SupplierPayment بلا تخصيص فواتير)
+    # ثم يُحتسب سدادًا لشحنة: القيد موجود أصلًا في دفعة المورّد، فهذا
+    # السطر يربطها بالشحنة **بلا قيد جديد** ويُنقص متبقيها. بلا الربط
+    # كانت المقدمة تُقفل 2000 في الدفتر ويبقى متبقي الشحنة كاملًا،
+    # فيُقبل سداد ثانٍ = سداد مزدوج فعلي (بند ١ حرج في تقرير الخارجي).
+    supplier_payment = models.OneToOneField(
+        "purchasing.SupplierPayment",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="دفعة المورّد المطبَّقة",
+        related_name="applied_shipment_settlement",
+    )
     notes = models.TextField("ملاحظات", blank=True)
     created_by = models.ForeignKey(
         "core.User",

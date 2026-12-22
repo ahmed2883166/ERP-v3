@@ -125,7 +125,7 @@ class DeadStockAndTurnoverTests(TestCase):
     # ————— دوران المخزون —————
 
     def test_inventory_turnover_per_item_uses_posted_cogs_and_layer_values(self):
-        report = inventory_turnover_report(self.company, datetime.date(2026, 1, 1), self.as_of)
+        report = inventory_turnover_report(self.company, self.period_from, self.as_of)
         rows = {row["sku"]: row for row in report["rows"]}
         fast = rows["RKD-FAST"]
         # 900 تكلفة مبيعات · لا رصيد افتتاحي للصنف فأساس المتوسط رصيد آخر
@@ -144,7 +144,7 @@ class DeadStockAndTurnoverTests(TestCase):
         self.assertIn("لا تكلفة مبيعات", dead["reason_ar"])
 
     def test_company_turnover_matches_the_ratios_screen_and_items_reconcile(self):
-        report = inventory_turnover_report(self.company, datetime.date(2026, 1, 1), self.as_of)
+        report = inventory_turnover_report(self.company, self.period_from, self.as_of)
         self.assertEqual(report["period_days"], 181)
         company = report["company_totals"]
         # نفس مكوّنات شاشة النسب: 900 ÷ متوسط المخزون. لا رصيد افتتاحي

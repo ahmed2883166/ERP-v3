@@ -112,13 +112,14 @@ def _invoice_code_buckets(invoice, lines, header_discount_fc: Decimal):
     البنود بنسبة كل بند (نفس قاعدة compute_doc_totals)."""
     subtotal_fc = sum((line.line_total or Decimal("0")) for line in lines)
     subtotal_fc = subtotal_fc.quantize(CENT, rounding=ROUND_HALF_UP)
+    # حصص خصم المستند توزَّع بأكبر البواقي عبر `_allocate` — نفس قاعدة
+    # compute_doc_totals. تقريب حصة كل سطر على حدة كان يجعل مجموع الحصص
+    # مختلفًا عن الخصم بقرش (٣ بنود 33.33 بخصم 1.00: 0.33 لكل سطر = 0.99)،
+    # فينحرف أساس كل كود ضريبي عن أرقام الفاتورة وإقرارها.
+    line_totals = [(line.line_total or Decimal("0")) for line in lines]
+    shares = _allocate(header_discount_fc, line_totals) if header_discount_fc else [Decimal("0.00")] * len(lines)
     buckets = {}
-    for line in lines:
-        share = (
-            (line.line_total / subtotal_fc * header_discount_fc).quantize(CENT, rounding=ROUND_HALF_UP)
-            if subtotal_fc > 0 and header_discount_fc
-            else Decimal("0")
-        )
+    for line, share in zip(lines, shares):
         base = (line.line_total or Decimal("0")) - share
         tax = (base * (line.tax_rate or Decimal("0")) / Decimal("100")).quantize(CENT, rounding=ROUND_HALF_UP)
         key = line.tax_code_id

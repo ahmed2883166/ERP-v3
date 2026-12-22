@@ -110,19 +110,17 @@ class ReversalWithClosedLaterInstallmentsTests(TestCase):
 
     def test_correction_of_a_closed_installment_lands_in_the_first_open_day(self):
         self._close(4)
-        reverse_asset_adjustment(
-            self.adjustment, user=self.user, reason="إعادة تقييم خاطئة", event_date=REVERSAL_DATE
-        )
+        reverse_asset_adjustment(self.adjustment, user=self.user, reason="إعادة تقييم خاطئة", event_date=REVERSAL_DATE)
         # قسط أبريل يبقى بتاريخه، وقيد تصحيحه وحده ينتقل لأول يوم مفتوح.
-        self.assertTrue(AssetDepreciation.objects.filter(asset=self.asset, period_date=datetime.date(2026, 4, 30)).exists())
+        self.assertTrue(
+            AssetDepreciation.objects.filter(asset=self.asset, period_date=datetime.date(2026, 4, 30)).exists()
+        )
         dates = sorted(entry.entry_date for entry in self._corrections())
         self.assertIn(datetime.date(2026, 5, 1), dates)
         self.assertNotIn(datetime.date(2026, 4, 30), dates)
 
     def test_corrections_keep_their_installment_date_when_the_month_is_open(self):
-        reverse_asset_adjustment(
-            self.adjustment, user=self.user, reason="إعادة تقييم خاطئة", event_date=REVERSAL_DATE
-        )
+        reverse_asset_adjustment(self.adjustment, user=self.user, reason="إعادة تقييم خاطئة", event_date=REVERSAL_DATE)
         dates = sorted(entry.entry_date for entry in self._corrections())
         self.assertEqual(
             dates,

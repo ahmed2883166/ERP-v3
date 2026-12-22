@@ -890,11 +890,7 @@ def _posted_reversal_date(adjustment):
     التعديل لا يُعكس مرتين، فالمستند المرحّل واحد؛ وعكس العكس يعيد الحالة
     إلى REVERSED فلا يُحتسب هنا.
     """
-    rev = (
-        adjustment.reversals.filter(status=AssetAdjustmentReversal.Status.POSTED)
-        .order_by("event_date", "id")
-        .first()
-    )
+    rev = adjustment.reversals.filter(status=AssetAdjustmentReversal.Status.POSTED).order_by("event_date", "id").first()
     return rev.event_date if rev is not None else None
 
 

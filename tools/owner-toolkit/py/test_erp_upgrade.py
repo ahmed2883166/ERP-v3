@@ -531,16 +531,18 @@ class SnapshotSecretsTests(unittest.TestCase):
         self.protect = self.protect[: self.protect.index("function Restore-ErpSnapshotSecrets")]
 
     def test_both_env_shapes_are_sealed(self):
-        self.assertIn('"install\\.env"', self.protect)
-        self.assertIn('"install\\system\\.env"', self.protect, "‏.env الحزمة المترجمة يبقى صريحًا في اللقطة")
+        # المسار يُبنى بـJoin-Path لا بنص فيه شرطة خلفية: نفس الكود على ويندوز ولينكس.
+        self.assertIn('(Join-Path "install" ".env")', self.protect)
+        self.assertIn('(Join-Path (Join-Path "install" "system") ".env")', self.protect, "‏.env الحزمة المترجمة يبقى صريحًا في اللقطة")
+        self.assertIn("-BackupKey $snapshotKey", self.protect, "التشفير بمفتاح التثبيت المستهدف لا مفتاح أداة المالك")
 
     def test_plain_env_is_deleted_after_sealing(self):
         self.assertIn("Remove-Item -LiteralPath $envFile -Force", self.protect)
 
     def test_restore_accepts_both_sealed_shapes(self):
         restore = self.ps1[self.ps1.index("function Restore-ErpSnapshotSecrets") :]
-        self.assertIn('install\\.env.enc', restore)
-        self.assertIn('install\\system\\.env.enc', restore)
+        self.assertIn('(Join-Path (Join-Path $Version "install") ".env.enc")', restore)
+        self.assertIn('(Join-Path (Join-Path (Join-Path $Version "install") "system") ".env.enc")', restore)
 
     def test_snapshot_is_protected_before_any_code_change(self):
         protect_at = self.ps1.index("Protect-ErpSnapshotSecrets -Snapshot")
@@ -621,6 +623,120 @@ class UndoDatabaseRollbackTests(unittest.TestCase):
         restore_at = self.undo.index('"restore", "--install"')
         self.assertIn('"--delete-extras"', self.undo[restore_at : restore_at + 300])
 
+
+class ZipSourceTests(unittest.TestCase):
+    """حزمة التحديث تأتي أرشيف ZIP كما ينزّلها المالك من GitHub، لا مجلدًا مفكوكًا."""
+
+    def _zip_tree(self, archive: Path, tree: Path, *, prefix: str = "") -> Path:
+        import zipfile
+
+        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as bundle:
+            for path in sorted(tree.rglob("*")):
+                if path.is_file():
+                    relative = path.relative_to(tree).as_posix()
+                    bundle.write(path, (prefix + relative) if prefix else relative)
+        return archive
+
+    def _package(self, root: Path, *, code: str = "new") -> Path:
+        root.mkdir(parents=True, exist_ok=True)
+        (root / "backend").mkdir(exist_ok=True)
+        (root / "backend" / "manage.py").write_text("# manage\n", encoding="utf-8")
+        (root / "backend" / "settings.py").write_text(f"# {code}\n", encoding="utf-8")
+        (root / "requirements.txt").write_text("Django\n", encoding="utf-8")
+        (root / "VERSION.txt").write_text(f"Admrail ERP v3 — run package {code}\n", encoding="utf-8")
+        return root
+
+    def test_zip_with_single_root_folder_updates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            install = make_source_install(base / "install", code="old")
+            package = self._package(base / "pkg", code="new")
+            archive = self._zip_tree(base / "ERP-v3-abc.zip", package, prefix="ERP-v3-abc/")
+            payload = erp_upgrade.apply_update(install, archive, delete_stale=True)
+            self.assertEqual((install / "backend" / "settings.py").read_text(encoding="utf-8").strip(), "# new")
+            self.assertEqual(payload["source_archive"], str(archive))
+            self.assertIn("SECRET_KEY=abc", (install / ".env").read_text(encoding="utf-8"))
+
+    def test_zip_without_wrapper_folder_updates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            install = make_source_install(base / "install", code="old")
+            package = self._package(base / "pkg", code="new")
+            archive = self._zip_tree(base / "package.zip", package)
+            erp_upgrade.apply_update(install, archive, delete_stale=True)
+            self.assertEqual((install / "backend" / "settings.py").read_text(encoding="utf-8").strip(), "# new")
+
+    def test_zip_leaves_no_temp_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            install = make_source_install(base / "install", code="old")
+            package = self._package(base / "pkg")
+            archive = self._zip_tree(base / "p.zip", package, prefix="ERP-v3-abc/")
+            before = set(Path(tempfile.gettempdir()).glob("erp-update-*"))
+            erp_upgrade.apply_update(install, archive)
+            after = set(Path(tempfile.gettempdir()).glob("erp-update-*"))
+            self.assertEqual(after - before, set(), "مجلد فك الأرشيف لم يُحذف بعد التحديث")
+
+    def test_corrupt_zip_is_refused_before_any_change(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            install = make_source_install(base / "install", code="old")
+            archive = base / "broken.zip"
+            archive.write_bytes(b"this is not a zip archive at all")
+            before = erp_upgrade.env_sha256(install)
+            with self.assertRaises(erp_upgrade.UpgradeError):
+                erp_upgrade.apply_update(install, archive, delete_stale=True)
+            self.assertEqual(erp_upgrade.env_sha256(install), before)
+            self.assertEqual((install / "backend" / "settings.py").read_text(encoding="utf-8").strip(), "# old")
+
+    def test_zip_without_install_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            install = make_source_install(base / "install", code="old")
+            junk = base / "junk"
+            (junk / "docs").mkdir(parents=True)
+            (junk / "docs" / "readme.txt").write_text("hello", encoding="utf-8")
+            archive = self._zip_tree(base / "junk.zip", junk)
+            with self.assertRaises(erp_upgrade.UpgradeError) as caught:
+                erp_upgrade.apply_update(install, archive)
+            self.assertIn("backend/manage.py", str(caught.exception))
+
+    def test_zip_path_traversal_is_refused(self):
+        import zipfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            install = make_source_install(base / "install", code="old")
+            archive = base / "evil.zip"
+            with zipfile.ZipFile(archive, "w") as bundle:
+                bundle.writestr("backend/manage.py", "# manage\n")
+                bundle.writestr("../../escaped.txt", "boom")
+            with self.assertRaises(erp_upgrade.UpgradeError) as caught:
+                erp_upgrade.apply_update(install, archive)
+            self.assertIn("غير آمن", str(caught.exception))
+            self.assertFalse((base / "escaped.txt").exists())
+
+    def test_non_zip_file_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            install = make_source_install(base / "install", code="old")
+            other = base / "package.rar"
+            other.write_bytes(b"rar")
+            with self.assertRaises(erp_upgrade.UpgradeError) as caught:
+                erp_upgrade.apply_update(install, other)
+            self.assertIn("ZIP", str(caught.exception))
+
+    def test_zip_between_shapes_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            install = make_source_install(base / "install", code="old")
+            client = base / "client"
+            (client / "system").mkdir(parents=True)
+            (client / "system" / "client.json").write_text('{"exe": "erp-backend.exe"}', encoding="utf-8")
+            (client / "system" / "erp-backend.exe").write_bytes(b"MZ")
+            archive = self._zip_tree(base / "client.zip", client)
+            with self.assertRaises(erp_upgrade.UpgradeError):
+                erp_upgrade.apply_update(install, archive)
 
 
 if __name__ == "__main__":

@@ -138,9 +138,10 @@ function Test-FrontendBuilt {
 }
 
 function Build-ErpFrontend {
-    <# بناء واجهة React (npm ci ثم npm run build) — يحتاج Node.js على جهاز البناء #>
-    param([scriptblock]$OnLine, [int]$TimeoutSec = 3600)
-    $appRoot = Get-AppRoot
+    <# بناء واجهة React (npm ci ثم npm run build) — يحتاج Node.js على جهاز البناء
+       $AppRoot يسمح ببناء واجهة تثبيت غير مجلد الأداة (حالة التحديث). #>
+    param([string]$AppRoot = "", [scriptblock]$OnLine, [int]$TimeoutSec = 3600)
+    $appRoot = if ($AppRoot) { $AppRoot } else { Get-AppRoot }
     $frontend = Join-Path $appRoot "frontend"
     # dist جاهز يعني لا بناء ولا Node ولا npm — نتخطى الخطوة كلها ونقولها صريحة.
     if (Test-FrontendBuilt -AppRoot $appRoot) {

@@ -40,7 +40,9 @@ import json
 import os
 import shutil
 import sys
+import tempfile
 import time
+import zipfile
 from pathlib import Path
 
 # ---------------------------------------------------------------- ثوابت الشكل
@@ -102,6 +104,93 @@ def assert_install(root: Path, *, role: str) -> str:
     if shape == "unknown":
         raise UpgradeError(f"{role}: المجلد ليس تثبيت ERP-v3 صالحًا (لا {SOURCE_MARKER} ولا {CLIENT_MARKER}): {root}")
     return shape
+
+
+def _zip_member_path(info: zipfile.ZipInfo) -> Path:
+    """مسار العضو بعد التحقق منه: لا مسار مطلق ولا `..` يخرج من مجلد الفك."""
+    name = info.filename.replace("\\", "/")
+    if not name or name.endswith("/"):
+        return Path()
+    relative = Path(name)
+    if relative.is_absolute() or any(part == ".." for part in relative.parts):
+        raise UpgradeError(f"الأرشيف يحتوي مسارًا غير آمن ({info.filename}) — أُلغي التحديث.")
+    # روابط رمزية في الأرشيف = كتابة خارج المجلد على بعض الأنظمة.
+    if (info.external_attr >> 16) & 0o170000 == 0o120000:
+        raise UpgradeError(f"الأرشيف يحتوي رابطًا رمزيًا ({info.filename}) — أُلغي التحديث.")
+    return relative
+
+
+def _extract_zip(archive: Path, target: Path) -> None:
+    """فك أرشيف الحزمة بأمان: كل عضو يُفحص قبل الكتابة."""
+    try:
+        with zipfile.ZipFile(archive) as bundle:
+            broken = bundle.testzip()
+            if broken is not None:
+                raise UpgradeError(f"الأرشيف تالف — العضو {broken} لا يُقرأ. لم يُغيَّر شيء.")
+            for info in bundle.infolist():
+                relative = _zip_member_path(info)
+                if not relative.parts:
+                    continue
+                destination = target / relative
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                with bundle.open(info) as source, open(destination, "wb") as handle:
+                    shutil.copyfileobj(source, handle)
+    except zipfile.BadZipFile as exc:
+        raise UpgradeError(f"الملف ليس أرشيف ZIP صالحًا: {archive} — {exc}") from exc
+    except OSError as exc:
+        raise UpgradeError(f"تعذّر فك الأرشيف {archive}: {exc}") from exc
+
+
+def _install_root_inside(root: Path) -> Path | None:
+    """مجلد التثبيت داخل شجرة مفكوكة: الجذر نفسه، أو مجلد واحد يغلّفه.
+
+    أرشيف GitHub يضع كل شيء داخل مجلد واحد (`ERP-v3-<sha>`)؛ أرشيف يُصنع من
+    داخل المجلد لا يغلّفه. كلاهما مقبول، والغموض (أكثر من مرشّح) يُرفض بدل
+    اختيار مجلد عشوائي.
+    """
+    if detect_shape(root) != "unknown":
+        return root
+    candidates = [child for child in sorted(root.iterdir()) if child.is_dir() and detect_shape(child) != "unknown"]
+    if len(candidates) == 1:
+        return candidates[0]
+    if len(candidates) > 1:
+        names = "، ".join(child.name for child in candidates[:5])
+        raise UpgradeError(f"الأرشيف يحتوي أكثر من تثبيت ERP-v3 ({names}) — لا يمكن تحديد أيها. فُكّه واختر المجلد.")
+    # تعميق واحد إضافي: بعض الأدوات تضيف مجلدًا وسيطًا (مثل `package/`).
+    for child in sorted(root.iterdir()):
+        if not child.is_dir():
+            continue
+        nested = [item for item in sorted(child.iterdir()) if item.is_dir() and detect_shape(item) != "unknown"]
+        if len(nested) == 1:
+            return nested[0]
+    return None
+
+
+def prepare_source(source: Path) -> tuple[Path, Path | None]:
+    """مجلد الحزمة الجديدة — من مجلد كما هو أو من ملف ZIP.
+
+    ترجع (مجلد المصدر, مجلد مؤقت يجب حذفه بعد الانتهاء أو None).
+    كل رفض يقع هنا **قبل** أي تغيير في التثبيت: أرشيف تالف أو غريب لا
+    يلمس شيئًا، فلا يحتاج rollback أصلًا.
+    """
+    if source.is_dir():
+        return source, None
+    if not source.exists():
+        raise UpgradeError(f"الحزمة الجديدة غير موجودة: {source}")
+    if source.suffix.lower() != ".zip":
+        raise UpgradeError(f"المصدر ملف وليس مجلدًا ولا أرشيف ZIP: {source}")
+    temp = Path(tempfile.mkdtemp(prefix="erp-update-"))
+    try:
+        _extract_zip(source, temp)
+        root = _install_root_inside(temp)
+        if root is None:
+            raise UpgradeError(
+                "الأرشيف لا يحتوي تثبيت ERP-v3 (لا backend/manage.py ولا system/client.json) — تأكد أنه أرشيف البرنامج لا أرشيف آخر."
+            )
+        return root, temp
+    except BaseException:
+        shutil.rmtree(temp, ignore_errors=True)
+        raise
 
 
 def _preserved(relative: Path) -> bool:
@@ -373,6 +462,36 @@ def snapshot(install: Path, versions: Path, *, keep: int = 3, label: str = "", p
 
 
 def apply_update(
+    install: Path,
+    source: Path,
+    *,
+    dry_run: bool = False,
+    delete_stale: bool = False,
+    snapshot_path: Path | None = None,
+) -> dict:
+    """نسخ كود الإصدار الجديد فوق التثبيت — من مجلد أو من أرشيف ZIP.
+
+    الأرشيف يُفكّ في مجلد مؤقت خارج التثبيت ويُحذف بعده دائمًا، فلا يبقى
+    أثر لفكّ الأرشيف ولا تُنسخ ملفات مؤقتة إلى تثبيت العميل.
+    """
+    resolved, temp = prepare_source(source)
+    try:
+        payload = _apply_update(
+            install,
+            resolved,
+            dry_run=dry_run,
+            delete_stale=delete_stale,
+            snapshot_path=snapshot_path,
+        )
+    finally:
+        if temp is not None:
+            shutil.rmtree(temp, ignore_errors=True)
+    if temp is not None:
+        payload["source_archive"] = str(source)
+    return payload
+
+
+def _apply_update(
     install: Path,
     source: Path,
     *,

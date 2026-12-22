@@ -155,6 +155,80 @@ function Invoke-ErpTargetManage {
     return (Invoke-Process -FilePath $file -Arguments $all -WorkingDirectory $workdir -Environment $environment -TimeoutSec $TimeoutSec)
 }
 
+function Get-ErpFingerprintScript {
+    return (Join-Path (Split-Path -Parent $PSScriptRoot) "py\erp_fingerprint.py")
+}
+
+function Get-ErpTrialBalance {
+    <#
+      بصمة ميزان المراجعة من كود التثبيت المستهدف نفسه (قبل التحديث وبعده).
+      لا ترمي استثناءًا أبدًا: فشلها معلومة ناقصة، وليس سببًا لإيقاف تحديث
+      سليم — لكنها حين تنجح فهي الدليل الرقمي أن أرقام العميل لم تتغيّر.
+    #>
+    param(
+        [Parameter(Mandatory = $true)]$Layout,
+        [scriptblock]$OnLine
+    )
+    function Say([string]$Text) { if ($OnLine) { & $OnLine $Text }; Write-ToolkitLog $Text }
+    if ($Layout.Shape -ne "source") { return $null }
+    try {
+        $script = Get-ErpFingerprintScript
+        if (-not (Test-Path -LiteralPath $script -PathType Leaf)) {
+            Say ("تنبيه: مساعد بصمة الميزان مفقود: " + $script)
+            return $null
+        }
+        $python = Get-PythonExe -AppRoot $Layout.AppRoot
+        if (-not $python) { Say "تنبيه: بايثون غير موجود — تعذّر حساب ميزان المراجعة."; return $null }
+        $result = Invoke-Process -FilePath $python -Arguments @($script, "--install", $Layout.Root) -Environment (Get-ErpTargetEnvironment -Layout $Layout) -TimeoutSec 600
+        if ($null -eq $result -or $result.ExitCode -ne 0) {
+            $detail = if ($result) { (($result.Error + " " + $result.Output).Trim()) } else { "لا نتيجة" }
+            Write-ToolkitLog ("تعذّر حساب ميزان المراجعة: " + $detail) "WARN"
+            return $null
+        }
+        $text = [string]$result.Output
+        if ([string]::IsNullOrWhiteSpace($text)) { return $null }
+        return ($text | ConvertFrom-Json)
+    } catch {
+        Write-ToolkitLog ("تعذّر حساب ميزان المراجعة: " + $_.Exception.Message) "WARN"
+        return $null
+    }
+}
+
+function Compare-ErpTrialBalance {
+    <# مقارنة بصمتين: هل تغيّر ميزان المراجعة، وما الحقول التي تغيّرت بالضبط #>
+    param($Before, $After)
+    if (-not $Before -or -not $After) {
+        return [pscustomobject]@{ Available = $false; Changed = $false; Detail = "بصمة ميزان المراجعة غير متاحة" }
+    }
+    $changed = ([string]$Before.digest -ne [string]$After.digest)
+    $detail = "ميزان المراجعة لم يتغيّر"
+    if ($changed) {
+        $differences = @()
+        $labels = [ordered]@{
+            entries = "عدد القيود"; posted_entries = "القيود المرحّلة"; lines = "عدد السطور"
+            debit_total = "إجمالي المدين"; credit_total = "إجمالي الدائن"; accounts = "عدد الحسابات"
+        }
+        foreach ($key in $labels.Keys) {
+            $beforeValue = $Before.PSObject.Properties[$key]
+            $afterValue = $After.PSObject.Properties[$key]
+            $b = if ($beforeValue) { [string]$beforeValue.Value } else { "" }
+            $a = if ($afterValue) { [string]$afterValue.Value } else { "" }
+            if ($b -ne $a) { $differences += ($labels[$key] + ": " + $b + " ← " + $a) }
+        }
+        $detail = "ميزان المراجعة تغيّر بعد التحديث"
+        if ($differences.Count -gt 0) { $detail = $detail + " — " + ($differences -join "؛ ") }
+    }
+    return [pscustomobject]@{
+        Available    = $true
+        Changed      = $changed
+        BeforeDigest = [string]$Before.digest
+        AfterDigest  = [string]$After.digest
+        Detail       = $detail
+        Before       = $Before
+        After        = $After
+    }
+}
+
 function Get-ErpUpgradeHistory {
     <# لقطات الإصدارات المتاحة للرجوع (وبالتثبيت: لقطات تثبيت واحد فقط) #>
     param([string]$VersionsRoot, [string]$Target = "")
@@ -181,17 +255,28 @@ function Protect-ErpSnapshotSecrets {
       صلاحيات مجلد اللقطات. لو التشفير غير متاح: تقييد صلاحيات + تحذير صريح
       أن اللقطة غير مشفّرة (بدل ادعاء حماية غير موجودة).
     #>
-    param([Parameter(Mandatory = $true)][string]$Snapshot, [scriptblock]$OnLine)
+    param([Parameter(Mandatory = $true)][string]$Snapshot, [scriptblock]$OnLine, [string]$EnvPath = "")
     function Say([string]$Text) { if ($OnLine) { & $OnLine $Text }; Write-ToolkitLog $Text }
     $result = [pscustomobject]@{ Encrypted = $false; Restricted = $false; Files = @(); Failed = @() }
+    $snapshotKey = ""
+    if (-not [string]::IsNullOrWhiteSpace($EnvPath)) { $snapshotKey = [string](Get-EnvValue -Key "BACKUP_ENCRYPTION_KEY" -Path $EnvPath) }
     # شكل المصدر: install\.env — شكل الحزمة المترجمة: install\system\.env.
     # الاثنان يُشفّران؛ الأول وحده كان يترك .env الحزمة صريحًا في اللقطة.
-    foreach ($relative in @("install\.env", "install\.env.local", "install\system\.env", "install\system\.env.local")) {
+    foreach ($relative in @(
+            (Join-Path "install" ".env"),
+            (Join-Path "install" ".env.local"),
+            (Join-Path (Join-Path "install" "system") ".env"),
+            (Join-Path (Join-Path "install" "system") ".env.local")
+        )) {
         $envFile = Join-Path $Snapshot $relative
         if (-not (Test-Path -LiteralPath $envFile -PathType Leaf)) { continue }
+        $relative = [System.IO.Path]::GetRelativePath($Snapshot, $envFile)
         try {
             $sealed = $envFile + ".enc"
-            $null = Invoke-ErpBackupHelper -Arguments @("encrypt", $envFile, $sealed) -TimeoutSec 300
+            # مفتاح التشفير من .env **التثبيت المستهدف** لا من أداة المالك: لقطة
+            # عميل تُشفَّر بمفتاح العميل، وإلا لم تُقرأ على جهازه عند الرجوع.
+            $sealed = $envFile + ".enc"
+            $null = Invoke-ErpBackupHelper -Arguments @("encrypt", $envFile, $sealed) -TimeoutSec 300 -BackupKey $snapshotKey
             if (Test-Path -LiteralPath $sealed -PathType Leaf) {
                 Remove-Item -LiteralPath $envFile -Force
                 $result.Encrypted = $true
@@ -230,14 +315,24 @@ function Restore-ErpSnapshotSecrets {
     param([Parameter(Mandatory = $true)][string]$Version, [Parameter(Mandatory = $true)]$Layout, [scriptblock]$OnLine)
     function Say([string]$Text) { if ($OnLine) { & $OnLine $Text }; Write-ToolkitLog $Text }
     $plain = if ($Layout.Shape -eq "client") { Join-Path $Layout.AppRoot ".env" } else { Join-Path $Layout.Root ".env" }
-    $candidates = @((Join-Path $Version "install\.env.enc"), (Join-Path $Version "install\system\.env.enc"))
+    $candidates = @(
+        (Join-Path (Join-Path $Version "install") ".env.enc"),
+        (Join-Path (Join-Path (Join-Path $Version "install") "system") ".env.enc")
+    )
     $sealed = $candidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
     if (-not $sealed) { return $false }
-    $null = Invoke-ErpBackupHelper -Arguments @("decrypt", $sealed, $plain) -TimeoutSec 300
-    $copied = Join-Path $Layout.Root (if ($Layout.Shape -eq "client") { "system\.env.enc" } else { ".env.enc" })
+    $snapshotKey = [string](Get-EnvValue -Key "BACKUP_ENCRYPTION_KEY" -Path $Layout.EnvPath)
+    $null = Invoke-ErpBackupHelper -Arguments @("decrypt", $sealed, $plain) -TimeoutSec 300 -BackupKey $snapshotKey
+    # PowerShell لا تدعم `if` كتعبير: الصيغة القديمة (if ...) كانت تُنفَّذ كأمر
+    # فيفشل الرجوع عند هذه النقطة تحديدًا بعد استعادة القاعدة والكود.
+    $copiedName = if ($Layout.Shape -eq "client") { "system\.env.enc" } else { ".env.enc" }
+    $copied = Join-Path $Layout.Root $copiedName
     if (Test-Path -LiteralPath $copied -PathType Leaf) { Remove-Item -LiteralPath $copied -Force }
-    foreach ($localRelative in @("install\.env.local.enc", "install\system\.env.local.enc")) {
-        $localSealed = Join-Path $Version $localRelative
+    foreach ($localRelative in @(
+            (Join-Path (Join-Path $Version "install") ".env.local.enc"),
+            (Join-Path (Join-Path (Join-Path $Version "install") "system") ".env.local.enc")
+        )) {
+        $localSealed = $localRelative
         if (Test-Path -LiteralPath $localSealed -PathType Leaf) {
             $localPlain = Join-Path (Split-Path $plain -Parent) ".env.local"
             $null = Invoke-ErpBackupHelper -Arguments @("decrypt", $localSealed, $localPlain) -TimeoutSec 300
@@ -260,12 +355,18 @@ function Update-ErpInstall {
         [int]$Keep = 0,
         [string]$Label = "",
         [string]$PgAdminPassword = "",
+        [switch]$SkipFrontendBuild,
         [scriptblock]$OnLine
     )
     function Say([string]$Text) { if ($OnLine) { & $OnLine $Text }; Write-ToolkitLog $Text }
     $layout = Get-ErpTargetLayout -Target $Target
     $sourceRoot = [System.IO.Path]::GetFullPath($Source)
-    if (-not (Test-Path -LiteralPath $sourceRoot -PathType Container)) { throw ("الحزمة الجديدة غير موجودة: " + $sourceRoot) }
+    if (-not (Test-Path -LiteralPath $sourceRoot)) { throw ("الحزمة الجديدة غير موجودة: " + $sourceRoot) }
+    $isArchive = -not (Test-Path -LiteralPath $sourceRoot -PathType Container)
+    if ($isArchive -and ([System.IO.Path]::GetExtension($sourceRoot).ToLowerInvariant() -ne ".zip")) {
+        throw ("المصدر ملف وليس مجلدًا ولا أرشيف ZIP: " + $sourceRoot)
+    }
+    if ($isArchive) { Say ("الحزمة مضغوطة: " + $sourceRoot + " — تُفكّ في مجلد مؤقت خارج التثبيت.") }
     if ($Keep -lt 1) { $Keep = Get-ErpVersionKeep }
     $versionsRoot = Get-ErpVersionRoot
     if (-not $Label) { $Label = "قبل التحديث" }
@@ -293,7 +394,7 @@ function Update-ErpInstall {
         "snapshot", "--install", $layout.Root, "--versions", $versionsRoot, "--keep", [string]$Keep, "--label", $Label
     )
     Say ("لقطة الإصدار: " + $snapshot.snapshot)
-    $protected = Protect-ErpSnapshotSecrets -Snapshot $snapshot.snapshot -OnLine $OnLine
+    $protected = Protect-ErpSnapshotSecrets -Snapshot $snapshot.snapshot -OnLine $OnLine -EnvPath $layout.EnvPath
     if (@($protected.Failed).Count -gt 0) {
         throw ("تشفير أسرار لقطة الإصدار فشل (" + ($protected.Failed -join "، ") + ") — أُلغي التحديث قبل أي تغيير حتى لا تبقى أسرار صريحة في اللقطة. اضبط مفتاح النسخ ثم أعد المحاولة.")
     }
@@ -314,7 +415,20 @@ function Update-ErpInstall {
     #    فلا يبقى التثبيت في حالة نصف محدَّثة.
     $failure = ""
     $verified = $null
+    $balanceBefore = $null
+    $balanceAfter = $null
+    $balanceReport = $null
+    $frontendBuilt = $false
     try {
+        # بصمة ميزان المراجعة قبل لمس الكود: بعد الترحيل تُقارن بها، فأي حركة
+        # قيد واحدة في دفاتر العميل تظهر رقمًا لا انطباعًا.
+        $balanceBefore = Get-ErpTrialBalance -Layout $layout -OnLine $OnLine
+        if ($balanceBefore) {
+            Say ("ميزان المراجعة قبل التحديث: " + $balanceBefore.entries + " قيد، مدين " + $balanceBefore.debit_total + " / دائن " + $balanceBefore.credit_total + " — البصمة " + $balanceBefore.digest.Substring(0, 12))
+        } else {
+            Say "تنبيه: تعذّر حساب ميزان المراجعة قبل التحديث — سيُعرض بعد التحديث فقط."
+        }
+
         Say "نسخ الكود الجديد ..."
         # بند ١٠٢: اللقطة تُسجَّل في سجل التحديث، فانقطاع في منتصف النسخ
         # يُكتشف في المحاولة التالية ويُرجَع منه بدل إكمال كود مختلط.
@@ -343,6 +457,35 @@ function Update-ErpInstall {
         if ($null -eq $migrate -or $migrate.ExitCode -ne 0) {
             $detail = if ($migrate) { (($migrate.Error + " " + $migrate.Output).Trim()) } else { "لا نتيجة" }
             throw ("فشل ترحيل قاعدة البيانات: " + $detail)
+        }
+
+        # بناء الواجهة: الكود الجديد يحمل `frontend/src` وليس `dist`، فبلا بناء
+        # تبقى الواجهة القديمة أو تظهر صفحة فارغة. حزمة العميل المترجمة تحمل
+        # `web` جاهزًا فلا تحتاج Node أصلًا.
+        if ($SkipFrontendBuild) {
+            Say "تخطّي بناء الواجهة (بطلب صريح)."
+        } elseif ($layout.Shape -eq "source" -and (Test-Path -LiteralPath (Join-Path $layout.AppRoot "frontend\package.json") -PathType Leaf)) {
+            Say "بناء الواجهة (npm ci ثم npm run build) — قد يأخذ دقائق ..."
+            Build-ErpFrontend -AppRoot $layout.AppRoot -OnLine $OnLine
+            $frontendBuilt = $true
+        } else {
+            Say "لا بناء واجهة: هذه الحزمة تحمل واجهة مبنية."
+        }
+
+        # المقارنة بعد الترحيل وقبل اعتماد التحديث: فرق في الميزان = rollback
+        $balanceAfter = Get-ErpTrialBalance -Layout $layout -OnLine $OnLine
+        # الكود الجديد لازم يقلع فعلًا: البصمة تحتاج Django كاملًا، فغيابها بعد
+        # التحديث (وكانت متاحة قبله) يعني كودًا لا يعمل — يُرجَع الإصدار السابق
+        # بدل تسليم عميل برنامجًا ميتًا و«تحديث ناجح» في السجل.
+        if ($balanceBefore -and -not $balanceAfter) {
+            throw "الكود الجديد لا يقلع: تعذّر قراءة ميزان المراجعة بعده. أُلغي التحديث ورجع الإصدار السابق."
+        }
+        $balanceReport = Compare-ErpTrialBalance -Before $balanceBefore -After $balanceAfter
+        if ($balanceReport.Available) {
+            Say ("ميزان المراجعة بعد التحديث: " + $balanceReport.Detail)
+            if ($balanceReport.Changed) { Say "تحذير: أرقام الميزان تغيّرت — راجعها قبل تسليم العميل." }
+        } else {
+            Say "تنبيه: ميزان المراجعة قبل/بعد غير متاح — لم تُجرَ المقارنة."
         }
     } catch {
         $failure = $_.Exception.Message
@@ -377,13 +520,15 @@ function Update-ErpInstall {
 
     Say ("اكتمل التحديث. الإصدار الجديد: " + $verified.version)
     return [pscustomobject]@{
-        Target    = $layout.Root
-        Shape     = $layout.Shape
-        Snapshot  = $snapshot.snapshot
-        Backup    = $backup
-        Copied    = $applied.copied
-        Version   = $verified.version
-        EnvSha256 = $verified.env_sha256
+        Target        = $layout.Root
+        Shape         = $layout.Shape
+        Snapshot      = $snapshot.snapshot
+        Backup        = $backup
+        Copied        = $applied.copied
+        Version       = $verified.version
+        EnvSha256     = $verified.env_sha256
+        FrontendBuilt = $frontendBuilt
+        TrialBalance  = $balanceReport
     }
 }
 
@@ -450,7 +595,7 @@ function Undo-ErpInstall {
         "--keep", [string](Get-ErpVersionKeep), "--label", "قبل الرجوع", "--protect", $versionLeaf
     )
     Say ("لقطة الحالة الحالية: " + $current.snapshot)
-    $protectedCurrent = Protect-ErpSnapshotSecrets -Snapshot $current.snapshot -OnLine $OnLine
+    $protectedCurrent = Protect-ErpSnapshotSecrets -Snapshot $current.snapshot -OnLine $OnLine -EnvPath $layout.EnvPath
     if (@($protectedCurrent.Failed).Count -gt 0) {
         throw ("تشفير أسرار لقطة الحالة الحالية فشل (" + ($protectedCurrent.Failed -join "، ") + ") — أُلغي الرجوع قبل أي تغيير.")
     }

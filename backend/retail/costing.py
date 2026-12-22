@@ -1234,19 +1234,28 @@ def _consume_detail(
         total = quantity * unit
 
     total = total.quantize(CENT, rounding=ROUND_HALF_UP)
-    if stock.quantity == quantity and stock.book_value and stock.book_value != total:
-        # L-040 (موسّعًا لكل الطرق): نفاد الرصيد — يُصرف ما تبقّى في القيمة
-        # الدفترية بالضبط فيُصفّى فرق التقريب بدل أن يبقى قرشًا معلّقًا.
-        #
-        # كان القيد على AVG وحده. وفي FIFO/STD تُبنى القيمة الدفترية بجمع
-        # تقريبي لكل استلام (`book_value = (book_value + qty*unit).quantize`)
-        # بينما الطبقات تحتفظ بأربع خانات، فيبقى الفرق المتراكم في 1200
-        # بعد تصفير الكمية (دفتر الأستاذ يصرف مجموع الطبقات والرصيد يصير
-        # صفرًا) — انحراف دائم بين مساعد المخزون وحساب المخزون.
-        #
+    if method == "AVG" and stock.quantity == quantity and stock.book_value != total:
+        # L-040: نفاد الرصيد — يُصرف ما تبقّى في القيمة الدفترية بالضبط
+        # فيُصفّى فرق تقريب المتوسط بدل أن يبقى قرشًا معلّقًا.
+        total = stock.book_value
+        if chunks:
+            chunks[-1]["unit_cost"] = (
+                (total / quantity).quantize(COST4, rounding=ROUND_HALF_UP) if quantity else Decimal("0")
+            )
+    elif (
+        method in ("FIFO", "STD")
+        and stock.quantity == quantity
+        and stock.book_value
+        and stock.book_value != total
+        # امتصاص فرق تقريب فقط: قرش واحد لكل طبقة مستهلكة كحد أقصى.
+        # أي فرق أكبر مبلغ حقيقي (قيمة دفترية متأخرة أو طبقة ناقصة)
+        # فلا يُحمَّل على القيمة الدفترية ولا يغيّر تكلفة الصرف.
+        and abs(stock.book_value - total) <= CENT * max(1, len(chunks))
+    ):
+        # FIFO/STD: نفاد الرصيد — يُصفّى فرق التقريب المتراكم بين القيمة
+        # الدفترية (تقريب لكل استلام) ومجموع الطبقات (أربع خانات).
         # الفرق يُحمَّل على الشريحة الأخيرة في تكلفتها وحدها حتى يبقى مجموع
-        # الشرائح مساويًا للمبلغ المصروف فعلًا، فيعيد العكس عند إعادة
-        # الإدخال القيمة الدفترية نفسها.
+        # الشرائح مساويًا للمبلغ المصروف فعلًا.
         diff = stock.book_value - total
         total = stock.book_value
         if chunks:

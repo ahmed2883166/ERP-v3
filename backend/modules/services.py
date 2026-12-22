@@ -212,6 +212,25 @@ def get_active_modules(company):
     ).distinct()
 
 
+def _module_menus_visible(company, module, purchased) -> bool:
+    """هل تظهر قوائم هذا الموديول للشركة؟
+
+    موديول قد يكون مفعّلًا كناقل بيانات لنشاط آخر لا كنشاط مشترًى: عميل
+    المطعم يحتاج المشتريات (وهي موديول نشاط «تجارة» لأنها تشتري مخزونًا)،
+    لكنه لا يشتري شاشات التجزئة نفسها (نقطة بيع/فواتير بيع/عروض أسعار).
+    فالموديول الذي يعلن hidden_for_activities تُخفى قوائمه لشركة نشاطها
+    من تلك القائمة ولم تشترِ نشاط الموديول نفسه. البيانات تعمل، والشاشات
+    لا تُعرض. والشركة التي نشاطها فارغ (بيانات قديمة) لا يُخفى عنها شيء.
+    """
+    hidden_for = (REGISTRY_BY_CODE.get(module.code) or {}).get("hidden_for_activities") or []
+    if not hidden_for or not purchased:
+        return True
+    own_activity = module.activity.code if module.activity_id else None
+    if own_activity and own_activity in purchased:
+        return True
+    return not (set(hidden_for) & purchased)
+
+
 def get_company_menus(company):
     """قوائم التنقل للشركة — من الموديولات المفعّلة فقط، وببنود بلدها وحدها.
 
@@ -219,7 +238,10 @@ def get_company_menus(company):
     الشركة لا يصل للواجهة إطلاقًا (ضريبة الزكاة لشركة مصر مثلًا).
     """
     menus = []
+    purchased = {code for code in (getattr(company, "activities", None) or []) if code}
     for module in get_active_modules(company).order_by("is_core", "code"):
+        if not _module_menus_visible(company, module, purchased):
+            continue
         for menu in visible_menus_for_company(company, module.menus or []):
             menus.append(
                 {

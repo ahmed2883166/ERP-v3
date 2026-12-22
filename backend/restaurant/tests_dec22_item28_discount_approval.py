@@ -18,7 +18,7 @@ from rest_framework.test import APIClient
 
 from approvals.models import DiscountApprovalPolicy
 from core.models import User
-from modules.services import is_module_active
+from modules.services import get_company_menus, is_module_active
 from permissions.services import assign_role, seed_default_roles
 from restaurant.models import MenuItem, RestaurantOrder
 from restaurant.tests import make_company
@@ -131,3 +131,36 @@ class RestaurantDiscountApprovalTests(TestCase):
         self.assertTrue(is_module_active(self.company, "restaurant"))
         self.assertTrue(is_module_active(self.company, "purchasing"))
         self.assertTrue(is_module_active(self.company, "retail"))
+
+
+class RestaurantMenusTests(TestCase):
+    """بند ٢٩ — قرار ٢٢/١٢: شاشات التجزئة تتخبى عن عميل المطعم، والمشتريات تفضل."""
+
+    def test_retail_screens_are_hidden_but_purchasing_stays(self):
+        company, _branch, _user = make_company()
+        # نفس ما يفعله معالج الإعداد: النشاط المشترى يُسجَّل على الشركة.
+        company.activities = ["restaurant"]
+        company.save(update_fields=["activities"])
+        paths = {menu["path"] for menu in get_company_menus(company)}
+
+        self.assertIn("/purchasing/invoices", paths)
+        self.assertIn("/purchasing/payments", paths)
+        for hidden in ("/retail/pos", "/retail/invoices", "/retail/quotations", "/retail/products"):
+            self.assertNotIn(hidden, paths)
+
+    def test_a_retail_company_still_sees_its_own_screens(self):
+        from accounting.services import seed_default_chart
+        from core.services import create_company_with_setup
+        from modules.services import activate_activity, activate_core_modules
+
+        company = create_company_with_setup(name="شركة تجارة للمنيو")
+        seed_default_chart(company)
+        activate_core_modules(company)
+        activate_activity(company, "retail")
+        company.activities = ["retail"]
+        company.save(update_fields=["activities"])
+
+        paths = {menu["path"] for menu in get_company_menus(company)}
+
+        self.assertIn("/retail/pos", paths)
+        self.assertIn("/retail/invoices", paths)

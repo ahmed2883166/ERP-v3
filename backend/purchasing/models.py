@@ -1032,6 +1032,14 @@ class GoodsReceiptLine(UnitFactorMixin, NumberedDocumentMixin, models.Model):
         verbose_name = "بند إذن استلام بضاعة"
         verbose_name_plural = "بنود أذونات استلام البضاعة"
 
+    def base_quantity(self) -> Decimal:
+        """كمية الاستلام بالوحدة الأساسية = المستلمة × المعامل.
+
+        البند هنا اسم كميته `received_quantity` لا `quantity`، فالوراثة وحدها
+        من الميكسين لا تكفي (كانت ستقرأ حقلًا غير موجود).
+        """
+        return (self.received_quantity * self.resolve_unit_factor()).quantize(BASE_QTY_Q, rounding=ROUND_HALF_UP)
+
     def base_unit_cost(self) -> Decimal:
         """تكلفة الوحدة الأساسية = سعر وحدة الإدخال ÷ المعامل (بلا تقريب مبكر)."""
         factor = self.resolve_unit_factor()

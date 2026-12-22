@@ -14,6 +14,7 @@ import {
   type Journal,
 } from "../api";
 import { useAuth } from "../auth";
+import { searchParam } from "../deepLink";
 import { usePermissions } from "../permissions";
 import { Card, CreateLink, CreatePermissionNotice, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
@@ -105,7 +106,8 @@ export default function JournalsPage() {
     { account: "", debit: 0, credit: 0 },
   ]);
 
-  const [search, setSearch] = useState("");
+  // فلتر جاهز من رابط البحث العام (Ctrl+K).
+  const [search, setSearch] = useState(() => searchParam());
   const debouncedSearch = useDebouncedValue(search);
   const [status, setStatus] = useState("");
   // فلتر المصدر المتعدد: كل نوع مصدر بتسميته وعدده من الخادم، واختيار

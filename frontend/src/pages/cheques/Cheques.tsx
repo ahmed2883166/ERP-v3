@@ -16,6 +16,7 @@ import {
   type TreasuryAccount,
 } from "../../api";
 import { useAuth } from "../../auth";
+import { searchParam } from "../../deepLink";
 import { usePermissions } from "../../permissions";
 import { Card, ChequeStatusBadge, ErrorBox, Loading, PageHeader, useLoad, CreateLink, LoadError, PaymentStatusBadge } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
@@ -91,7 +92,8 @@ export default function ChequesPage() {
   const [kindFilter, setKindFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [dueFilter, setDueFilter] = useState("");
-  const [search, setSearch] = useState("");
+  // فلتر جاهز من رابط البحث العام (Ctrl+K).
+  const [search, setSearch] = useState(() => searchParam());
   const debouncedSearch = useDebouncedValue(search);
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
@@ -956,7 +958,7 @@ export default function ChequesPage() {
           <EmptyState title="لا توجد شيكات مطابقة للفلاتر." />
         ) : (
           <div className="table-wrap">
-            <table className="table sticky-actions table-dense">
+            <table className="table sticky-actions table-dense table--mobile-cards">
               <thead>
                 <tr>
                   <th>الرقم</th>
@@ -1099,12 +1101,24 @@ export default function ChequesPage() {
                       )}
                     </td>
                     <td className="row-actions">
-                      <PrintDocumentButton docType="cheque" id={c.id} />{" "}
-                      <Button variant="secondary" size="sm" type="button" onClick={() => setAttachFor(attachFor?.id === c.id ? null : c)}
-                      >
-                        {attachFor?.id === c.id ? "إخفاء" : "مرفقات"}
-                      </Button>{" "}
+                      <div className="row-actions-desktop-only row-actions-desktop-only--menu">
+                        <PrintDocumentButton docType="cheque" id={c.id} />{" "}
+                        <Button variant="secondary" size="sm" type="button" onClick={() => setAttachFor(attachFor?.id === c.id ? null : c)}
+                        >
+                          {attachFor?.id === c.id ? "إخفاء" : "مرفقات"}
+                        </Button>{" "}
+                      </div>
                       <RowActions
+                        compact
+                        menuOnly
+                        mobileActions={
+                          <>
+                            <PrintDocumentButton docType="cheque" id={c.id} />
+                            <Button variant="secondary" size="sm" type="button" onClick={() => setAttachFor(attachFor?.id === c.id ? null : c)}>
+                              {attachFor?.id === c.id ? "إخفاء" : "مرفقات"}
+                            </Button>
+                          </>
+                        }
                         primary={
                           <>
                             {(c.status === "PENDING" || c.status === "DUE") && (

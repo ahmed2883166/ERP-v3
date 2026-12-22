@@ -28,7 +28,26 @@ export function installTableTooltips(): void {
     if (cell.title) cell.removeAttribute("title");
   };
 
+  const labelMobileCells = () => {
+    document.querySelectorAll<HTMLTableElement>(".table--mobile-cards").forEach((table) => {
+      const header = table.tHead?.rows.item((table.tHead.rows.length || 1) - 1);
+      if (!header) return;
+      const labels = Array.from(header.cells, (cell) =>
+        (cell.textContent ?? "").replace(/\s+/g, " ").trim(),
+      );
+      Array.from(table.tBodies).flatMap((body) => Array.from(body.rows)).forEach((row) => {
+        const cells = Array.from(row.cells);
+        if (cells.length !== labels.length || cells.some((cell) => cell.colSpan > 1)) return;
+        cells.forEach((cell, index) => {
+          const label = labels[index] ?? "";
+          if (cell.dataset.mobileLabel !== label) cell.dataset.mobileLabel = label;
+        });
+      });
+    });
+  };
+
   const scan = () => {
+    labelMobileCells();
     document.querySelectorAll<HTMLElement>(".table td, .table th").forEach(mark);
   };
 

@@ -6,6 +6,7 @@ import {
   apiPost,
   companyIdOf,
   fmtMoney,
+  type ProductUnit,
   type PurchaseOrder,
 } from "../api";
 import { useAuth } from "../auth";
@@ -54,6 +55,12 @@ export default function PurchaseOrdersPage() {
   const isNew = Boolean(useMatch("/purchasing/orders/new"));
   const navigate = useNavigate();
   const lookups = useLookups(companyId);
+  // وحدات الأصناف: تمريرها للمحرر يُظهر عمود «الوحدة» — بند أمر الشراء
+  // كان يُسجَّل بالوحدة الأساسية دائمًا لأن الشاشة لا تمرّر القائمة.
+  const productUnits = useLoad<ProductUnit[]>(
+    () => apiGet<ProductUnit[]>(`/retail/product-units/?company=${companyId}`),
+    [companyId],
+  );
 
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -108,6 +115,7 @@ export default function PurchaseOrdersPage() {
         notes: notes.trim() || null,
         lines: valid.map((l) => ({
           product: Number(l.product),
+          unit: l.unit ? Number(l.unit) : null,
           quantity: l.quantity,
           unit_cost: l.unit_price,
           tax_rate: l.tax_rate,
@@ -173,18 +181,23 @@ export default function PurchaseOrdersPage() {
               <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} />
             </label>
             <h3 className="sub-title">البنود</h3>
-            <PricedLinesEditor
-              lines={lines}
-              onChange={setLines}
-              products={lookups.products.data ?? []}
-              priceLabel="تكلفة الوحدة"
-              saleMode={false}
-              priceList={priceList}
-              partner={
-                supplier ? { id: supplier, kind: "supplier" } : undefined
-              }
-              onDate={orderDate}
-            />
+            <div className="purchase-invoice-lines">
+              <PricedLinesEditor
+                lines={lines}
+                onChange={setLines}
+                products={lookups.products.data ?? []}
+                priceLabel="تكلفة الوحدة"
+                saleMode={false}
+                priceList={priceList}
+                partner={
+                  supplier ? { id: supplier, kind: "supplier" } : undefined
+                }
+                onDate={orderDate}
+                tableLayout
+                showTotal={false}
+                units={productUnits.data ?? []}
+              />
+            </div>
             <p className="muted small">
               سياسة شراء الفرع (إن وُجدت) قد ترفض إنشاء الأمر: شراء معطّل في
               الفرع أو مورّد خارج المسموحين — وتظهر رسالة الرفض هنا.

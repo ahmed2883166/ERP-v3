@@ -449,7 +449,7 @@ def compute_landed_allocations(doc) -> list:
                 # بلا طبقات متبقية: تكلفة الاستلام الأصلية بالأساسي
                 # (بند الفاتورة بعملتها فيُحوَّل؛ وبند الإذن بالأساسي).
                 if line.goods_receipt_line_id:
-                    old_unit = line.goods_receipt_line.unit_cost
+                    old_unit = line.goods_receipt_line.base_unit_cost()
                 else:
                     from currency.services import convert_to_base
 

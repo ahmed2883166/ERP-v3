@@ -801,12 +801,16 @@ export function formatQty(value: number | string | null | undefined): string {
 
 /** One-line summary of document lines, e.g. "صنف أ × 2، صنف ب × 1". */
 export function linesSummary(
-  lines: { product_name?: string; quantity: number }[],
+  lines: { product_name?: string; quantity: number; unit_name?: string }[],
 ): string {
   if (!lines || lines.length === 0) return "—";
   // الكمية بلا أصفار زائدة: «2» لا «2.000» (والنقطة في سياق عربي تُقرأ فاصل آلاف).
+  // ووحدة البند تظهر بجانب الكمية إن وُجدت: «١٠ كرتونة» لا «١٠» فقط.
   return lines
-    .map((l) => `${l.product_name ?? "?"} × ${formatQty(l.quantity)}`)
+    .map(
+      (l) =>
+        `${l.product_name ?? "?"} × ${formatQty(l.quantity)}${l.unit_name ? ` ${l.unit_name}` : ""}`,
+    )
     .join("، ");
 }
 

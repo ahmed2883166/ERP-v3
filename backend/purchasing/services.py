@@ -209,7 +209,8 @@ def refresh_order_receipt_status(order: PurchaseOrder, user=None) -> None:
     lines = list(locked_lines.values())
     if not lines or order.status in (PurchaseOrder.Status.DRAFT, PurchaseOrder.Status.CANCELLED):
         return
-    if all(line.received_quantity >= line.quantity for line in lines):
+    # المقارنة بالوحدة الأساسية: بند بـ١٠ كراتين استُلم منه ١٢٠ قطعة مكتمل.
+    if all(line.base_received_quantity() >= line.base_quantity() for line in lines):
         status = PurchaseOrder.Status.RECEIVED
     elif any(line.received_quantity > 0 for line in lines):
         status = PurchaseOrder.Status.PARTIAL
@@ -514,12 +515,12 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
         ).order_by("pk")
         for candidate in candidates:
             grls = list(candidate.lines.all())
-            available = {grl.pk: grl.received_quantity - grl.invoiced_quantity for grl in grls}
+            available = {grl.pk: grl.base_quantity() - grl.invoiced_quantity for grl in grls}
             matched = {}
             for line in lines:
                 match = None
                 for grl in grls:
-                    if available[grl.pk] < line.quantity:
+                    if available[grl.pk] < line.base_quantity():
                         continue
                     if line.purchase_order_line_id and grl.purchase_order_line_id != line.purchase_order_line_id:
                         continue
@@ -530,7 +531,7 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
                 if match is None:
                     matched = None
                     break
-                available[match.pk] -= line.quantity
+                available[match.pk] -= line.base_quantity()
                 matched[line.pk] = match
             if matched is not None:
                 invoice.goods_receipt = candidate
@@ -589,13 +590,15 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
                 # الفاتورة بالأمر كاملًا قبل فحص الكمية والترحيل.
                 line.purchase_order_line_id = grl.purchase_order_line_id
                 line.save(update_fields=["purchase_order_line"])
-            total_for_grl = invoiced_by_grl.get(grl.pk, Decimal("0")) + line.quantity
+            # الكميات تُقارن بالوحدة الأساسية: بند الفاتورة قد يكون بكرتونة
+            # والإذن بقطعة، وجمع الكميات الخام كان يخلط الوحدتين.
+            total_for_grl = invoiced_by_grl.get(grl.pk, Decimal("0")) + line.base_quantity()
             invoiced_by_grl[grl.pk] = total_for_grl
-            uninvoiced = grl.received_quantity - grl.invoiced_quantity
+            uninvoiced = grl.base_quantity() - grl.invoiced_quantity
             if total_for_grl > uninvoiced:
                 raise ValueError(
                     f"الكمية المفوترة من {line.product.name} ({total_for_grl}) تتجاوز "
-                    f"المستلم غير المفوتر بإذن الاستلام ({uninvoiced} من {grl.received_quantity}) — "
+                    f"المستلم غير المفوتر بإذن الاستلام ({uninvoiced} من {grl.base_quantity()}) — "
                     "لا فوترة لما لم يُستلم."
                 )
     locked_pols = {}
@@ -648,15 +651,15 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
             line.purchase_order_line = pol
             if pol.product_id != line.product_id:
                 raise ValueError(f"بند أمر الشراء المرتبط لا يخص المنتج {line.product.name}.")
-            total_for_pol = quantity_by_pol.get(pol.pk, Decimal("0")) + line.quantity
+            total_for_pol = quantity_by_pol.get(pol.pk, Decimal("0")) + line.base_quantity()
             quantity_by_pol[pol.pk] = total_for_pol
-            if total_for_pol > pol.quantity:
+            if total_for_pol > pol.base_quantity():
                 raise ValueError(
                     f"الكمية المفوترة من {line.product.name} ({total_for_pol}) تتجاوز "
-                    f"كمية بند أمر الشراء ({pol.quantity})."
+                    f"كمية بند أمر الشراء ({pol.base_quantity()})."
                 )
             if grn is None:
-                remaining = pol.quantity - pol.received_quantity
+                remaining = pol.base_quantity() - pol.base_received_quantity()
                 if total_for_pol > remaining:
                     raise ValueError(
                         f"الكمية المستلمة من {line.product.name} تتجاوز المتبقي من أمر الشراء ({remaining})."
@@ -708,7 +711,10 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
         if grn is not None:
             # لا استلام مخزون هنا: القيمة التي دخلت 2020 عند إذن
             # الاستلام (تكلفة الإذن × الكمية المفوترة) هي ما يُقفل.
-            grni_clearing += (base_qty * line.goods_receipt_line.unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
+            # تكلفة الاستلام الأساسية بدقتها الكاملة: قيمة 2020 كما رُحّلت.
+            grni_clearing += (base_qty * line.goods_receipt_line.base_unit_cost()).quantize(
+                CENT, rounding=ROUND_HALF_UP
+            )
             # الضريبة غير القابلة للاسترداد تكلفة: تُضاف لقيمة
             # طبقة/متوسط الاستلام حتى يساوي دفتر المخزون 1200 —
             # في مخزن إذن الاستلام نفسه لا المخزن الافتراضي.
@@ -738,7 +744,7 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
             _rate = Decimal(str(invoice.exchange_rate)) if invoice.exchange_rate else Decimal("1")
             line.price_variance = (
                 (base_qty * base_unit_cost * _rate).quantize(CENT, rounding=ROUND_HALF_UP)
-                - (base_qty * line.goods_receipt_line.unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
+                - (base_qty * line.goods_receipt_line.base_unit_cost()).quantize(CENT, rounding=ROUND_HALF_UP)
             ).quantize(CENT, rounding=ROUND_HALF_UP)
             line.save(update_fields=["nonrec_tax_applied_to_stock", "nonrec_tax_applied_quantity", "price_variance"])
             continue
@@ -998,7 +1004,8 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
         for line in lines:
             if line.purchase_order_line_id:
                 pol = line.purchase_order_line
-                pol.received_quantity += line.base_quantity()
+                # التخزين بوحدة البند: ١٢٠ قطعة على أمر بالكرتونة = ١٠ كراتين.
+                pol.received_quantity += pol.to_order_unit(line.base_quantity())
                 pol.save(update_fields=["received_quantity"])
         refresh_order_receipt_status(invoice.purchase_order, user=user)
     consume_supplier_advances(invoice, user=user)
@@ -1326,7 +1333,7 @@ def reverse_purchase_invoice(
         for line in lines:
             if line.purchase_order_line_id in locked_pols:
                 pol = locked_pols[line.purchase_order_line_id]
-                pol.received_quantity -= line.base_quantity()
+                pol.received_quantity -= pol.to_order_unit(line.base_quantity())
                 pol.save(update_fields=["received_quantity"])
         invoice.purchase_order = po
         refresh_order_receipt_status(po, user=user)
@@ -1596,7 +1603,9 @@ def _price_variance_share(invoice_line, return_quantity, prior_quantity=Decimal(
             (invoice_base_qty * invoice_line.base_unit_cost() * Decimal(str(rate))).quantize(
                 CENT, rounding=ROUND_HALF_UP
             )
-            - (invoice_base_qty * invoice_line.goods_receipt_line.unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
+            - (invoice_base_qty * invoice_line.goods_receipt_line.base_unit_cost()).quantize(
+                CENT, rounding=ROUND_HALF_UP
+            )
         ).quantize(CENT, rounding=ROUND_HALF_UP)
     if total_variance == 0 or invoice_base_qty <= 0:
         return Decimal("0")
@@ -1921,7 +1930,7 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
             # إن استلمت البضاعة بإذن وفُوترت بعده.
             if invoice_line.goods_receipt_line_id:
                 source_type, source_id = "goods_receipt_line", str(invoice_line.goods_receipt_line_id)
-                receipt_unit_cost = invoice_line.goods_receipt_line.unit_cost
+                receipt_unit_cost = invoice_line.goods_receipt_line.base_unit_cost()
             else:
                 source_type, source_id = "purchase_invoice_line", str(invoice_line.pk)
                 # طبقة الاستلام بالأساسي: سعر بند الفاتورة الأجنبي × سعرها.
@@ -4326,9 +4335,11 @@ def post_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
             raise ValueError(f"بند أمر الشراء لا يخص المنتج {line.product.name}.")
         if line.received_quantity <= 0:
             raise ValueError(f"الكمية المستلمة من {line.product.name} يجب أن تكون أكبر من صفر.")
-        total_for_pol = received_by_pol.get(pol.pk, Decimal("0")) + line.received_quantity
+        # المقارنة كلها بالوحدة الأساسية: أمر بالكرتونة (١٠) واستلام بالقطعة
+        # (١٢٠) مكتمل، و١٣٠ يتجاوز المتبقي — لا خلط بين الوحدتين.
+        total_for_pol = received_by_pol.get(pol.pk, Decimal("0")) + line.base_quantity()
         received_by_pol[pol.pk] = total_for_pol
-        remaining = pol.quantity - pol.received_quantity
+        remaining = pol.base_quantity() - pol.base_received_quantity()
         if total_for_pol > remaining:
             raise ValueError(
                 f"الكمية المستلمة من {line.product.name} ({total_for_pol}) تتجاوز المتبقي من أمر الشراء ({remaining})."
@@ -4359,12 +4370,15 @@ def post_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
                 batch_number=line.batch_number.strip(),
                 expiry_date=line.expiry_date,
             )
+        # المخزون والطبقات بالوحدة الأساسية: الكمية × المعامل، والتكلفة ÷ المعامل.
+        received_base = line.base_quantity()
+        base_cost = line.base_unit_cost()
         result = receive_stock(
             company=grn.company,
             branch=grn.branch,
             product=line.product,
-            quantity=line.received_quantity,
-            unit_cost=line.unit_cost,
+            quantity=received_base,
+            unit_cost=base_cost,
             source_type="goods_receipt_line",
             source_id=str(line.pk),
             created_by=user,
@@ -4383,15 +4397,15 @@ def post_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
                 product=line.product,
                 batch_number=line.batch_number.strip(),
                 expiry_date=line.expiry_date,
-                quantity=line.received_quantity,
-                unit_cost=line.unit_cost,
+                quantity=received_base,
+                unit_cost=base_cost,
             )
         elif tracking == "SERIAL":
             serials = list(line.serial_numbers or [])
-            if len(serials) != serial_units(line.product, line.received_quantity):
+            if len(serials) != serial_units(line.product, received_base):
                 raise ValueError(
                     f"عدد السيريالات للمنتج {line.product.name} "
-                    f"({len(serials)}) لا يساوي الكمية المستلمة ({line.received_quantity})."
+                    f"({len(serials)}) لا يساوي الكمية المستلمة ({received_base})."
                 )
             create_serials(company=grn.company, branch=grn.branch, product=line.product, serial_numbers=serials)
             bind_received_layers_to_serials(
@@ -4433,7 +4447,8 @@ def post_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
     grn.save(update_fields=["number", "journal_entry", "status"])
     for line in lines:
         pol = line.purchase_order_line
-        pol.received_quantity += line.received_quantity
+        # المستلم يُخزَّن بوحدة بند الأمر: ١٢٠ قطعة = ١٠ كراتين.
+        pol.received_quantity += pol.to_order_unit(line.base_quantity())
         pol.save(update_fields=["received_quantity"])
     refresh_order_receipt_status(order, user=user)
     log_action(
@@ -4472,8 +4487,8 @@ def reverse_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
             company=grn.company,
             branch=grn.branch,
             product=line.product,
-            quantity=line.received_quantity,
-            unit_cost=line.unit_cost,
+            quantity=line.base_quantity(),
+            unit_cost=line.base_unit_cost(),
             source_type="goods_receipt_line",
             source_id=str(line.pk),
             created_by=user,
@@ -4504,9 +4519,9 @@ def reverse_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
                 batch_number=line.batch_number.strip(),
             ).first()
             if batch is not None:
-                if batch.quantity < line.received_quantity:
+                if batch.quantity < line.base_quantity():
                     raise ValueError(f"تم صرف جزء من تشغيلة {batch.batch_number} — لا يمكن عكس إذن الاستلام.")
-                batch.quantity -= line.received_quantity
+                batch.quantity -= line.base_quantity()
                 batch.save(update_fields=["quantity"])
         elif tracking == "SERIAL":
             serials = list(line.serial_numbers or [])
@@ -4533,12 +4548,13 @@ def reverse_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
         pol = locked_pols.get(line.purchase_order_line_id, line.purchase_order_line)
         # كفاية قبل الطرح: عكس مزدوج أو استلام مُعدَّل كان ينزل
         # received_quantity تحت الصفر فيسمح باستلام أكثر من المطلوب.
-        if pol.received_quantity < line.received_quantity:
+        reversal_in_order_unit = pol.to_order_unit(line.base_quantity())
+        if pol.received_quantity < reversal_in_order_unit:
             raise ValueError(
                 f"المستلم على بند الأمر ({pol.received_quantity}) أقل من كمية عكس الإذن "
-                f"({line.received_quantity}) — راجع الاستلامات أو العكس السابق."
+                f"({reversal_in_order_unit}) — راجع الاستلامات أو العكس السابق."
             )
-        pol.received_quantity -= line.received_quantity
+        pol.received_quantity -= reversal_in_order_unit
         pol.save(update_fields=["received_quantity"])
     refresh_order_receipt_status(order, user=user)
     log_action(

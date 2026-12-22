@@ -1914,6 +1914,13 @@ export interface PurchaseOrderLine {
   product: number;
   product_name?: string;
   quantity: number;
+  /** وحدة الإدخال (id) — بلا وحدة = الوحدة الأساسية. */
+  unit?: number | null;
+  unit_name?: string;
+  /** الوحدة الأساسية للصنف (للعرض والاستلام بالوحدة الأساسية). */
+  base_unit?: number | null;
+  base_unit_name?: string;
+  unit_factor?: string | number | null;
   received_quantity?: number;
   /** المفوتر تراكميًا من بنود فواتير شراء مرحّلة على هذا البند. */
   invoiced_quantity?: string;

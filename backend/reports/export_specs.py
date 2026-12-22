@@ -1223,6 +1223,77 @@ def auto_document(title, payload):
 # السجل: مفتاح التقرير ← (عنوانه، دالة البناء)
 # ---------------------------------------------------------------------------
 
+
+def _patient_statement(payload):
+    summary = _kv(
+        _pairs(
+            ("المريض", payload.get("patient_name")),
+            ("من", payload.get("date_from")),
+            ("إلى", payload.get("date_to")),
+            ("رصيد افتتاحي", payload.get("opening_balance")),
+            ("إجمالي الفواتير (حصة المريض)", payload.get("total_charged")),
+            ("إجمالي التحصيلات", payload.get("total_paid")),
+            ("رصيد ختامي", payload.get("closing_balance")),
+            ("حصة التأمين (للعلم)", payload.get("insurance_share_total")),
+        )
+    )
+    table = Section(
+        title="حركة الحساب",
+        columns=[
+            _date("date", "التاريخ"),
+            _text("kind_ar", "المستند"),
+            _text("reference", "الرقم"),
+            _text("description", "البيان"),
+            _money("debit", "مدين"),
+            _money("credit", "دائن"),
+            _money("balance", "الرصيد"),
+            _money("insurance_share", "حصة التأمين"),
+        ],
+        rows=list(payload.get("rows") or []),
+        totals={"debit": payload.get("total_charged"), "credit": payload.get("total_paid")},
+    )
+    return Document(title="كشف حساب مريض", sections=[summary, table])
+
+
+def _project_profitability(payload):
+    totals = payload.get("totals") or {}
+    summary = _kv(
+        _pairs(
+            ("عدد المشاريع", payload.get("count")),
+            ("قيمة العقود", totals.get("contract_value")),
+            ("الإيراد المعتمد", totals.get("revenue")),
+            ("إجمالي التكاليف", totals.get("total_cost")),
+            ("مجمل الربح", totals.get("gross_profit")),
+            ("هامش الربح %", payload.get("total_margin_pct")),
+            ("مشاريع خاسرة", payload.get("loss_projects")),
+            ("مشاريع تجاوزت الميزانية", payload.get("over_budget_projects")),
+        )
+    )
+    table = Section(
+        title="ربحية المشاريع",
+        columns=[
+            _text("project_name", "المشروع"),
+            _text("client_name", "العميل"),
+            _money("contract_value", "قيمة العقد"),
+            _money("revenue", "الإيراد"),
+            _money("total_cost", "التكاليف"),
+            _money("gross_profit", "مجمل الربح"),
+            _number("margin_pct", "الهامش %"),
+            _money("outstanding", "غير محصّل"),
+            _money("estimate_at_completion", "التكلفة عند الإتمام"),
+        ],
+        rows=list(payload.get("rows") or []),
+        totals={
+            "contract_value": totals.get("contract_value"),
+            "revenue": totals.get("revenue"),
+            "total_cost": totals.get("total_cost"),
+            "gross_profit": totals.get("gross_profit"),
+            "outstanding": totals.get("outstanding"),
+        },
+    )
+    return Document(title="ربحية المشاريع", sections=[summary, table])
+
+
 REPORT_SPECS = {
     "owners-aging": ("أعمار أصحاب العربيات", None),
     "dashboard-summary": ("لوحة المعلومات — ملخص إداري", _dashboard_summary),
@@ -1247,6 +1318,8 @@ REPORT_SPECS = {
     "sales-tax": ("تقرير ضريبة المبيعات", _sales_tax),
     "general-ledger": ("دفتر الأستاذ العام", _general_ledger),
     "partner-statement": ("كشف حساب شريك", _partner_statement),
+    "patient-statement": ("كشف حساب مريض", _patient_statement),
+    "project-profitability": ("ربحية المشاريع", _project_profitability),
     "analytical-expenses": ("المصروفات التحليلية", _analytical_expenses),
     "purchase-by-supplier": ("المشتريات حسب المورّد", _purchase_by_supplier),
     "purchase-by-product": ("المشتريات حسب الصنف", _purchase_by_product),

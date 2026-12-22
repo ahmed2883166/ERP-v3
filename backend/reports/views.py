@@ -590,6 +590,47 @@ class PeriodComparisonView(_ReportView):
         return self._respond(request, "period-comparison", payload)
 
 
+class PatientStatementView(_ReportView):
+    """كشف حساب مريض — زيارات وفواتير وتحصيلات ورصيد جاري."""
+
+    required_activity = "medical"
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        raw_patient = (request.query_params.get("patient") or "").strip()
+        if not raw_patient:
+            return Response({"detail": "حدد المريض (patient)."}, status=status.HTTP_400_BAD_REQUEST)
+        from medical.models import Patient
+
+        patient = Patient.objects.filter(company=company, pk=raw_patient).first()
+        if patient is None:
+            return Response({"detail": "المريض غير موجود في هذه الشركة."}, status=status.HTTP_404_NOT_FOUND)
+        date_from, date_to, err = self._period(request)
+        if err:
+            return err
+        payload = services.patient_statement(company, patient, date_from, date_to, branch=self._branch(request))
+        return self._respond(request, "patient-statement", payload)
+
+
+class ProjectProfitabilityView(_ReportView):
+    """ربحية كل المشاريع في تقرير واحد — من تقرير تكلفة المشروع نفسه."""
+
+    required_activity = "contracting"
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        raw_date_to = (request.query_params.get("date_to") or "").strip()
+        date_to = _parse_date(raw_date_to, None)
+        if raw_date_to and date_to is None:
+            return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
+        payload = services.project_profitability_report(company, date_to=date_to, branch=self._branch(request))
+        return self._respond(request, "project-profitability", payload)
+
+
 class BatchReconciliationView(_ReportView):
     """مطابقة رصيد المخزون مع مجموع أرصدة التشغيلات (أصناف متتبعة بالتشغيلة)."""
 

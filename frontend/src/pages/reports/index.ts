@@ -26,6 +26,8 @@ export { StockLedgerPage } from "./StockLedger";
 // تقريرا تحليل المخزون: المخزون الراكد ودوران المخزون لكل صنف.
 export { DeadStockPage } from "./DeadStock";
 export { InventoryTurnoverPage } from "./InventoryTurnover";
+export { PatientStatementPage } from "./PatientStatement";
+export { ProjectProfitabilityPage } from "./ProjectProfitability";
 
 // رأس المال العامل ومقارنة فترة بفترة.
 export { WorkingCapitalPage } from "./WorkingCapital";

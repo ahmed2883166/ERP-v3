@@ -222,6 +222,74 @@ def notes_receivable_account(company, cheque=None):
     return notes
 
 
+def _receipt_counterpart_lines(cheque, entry_date):
+    """سطور الطرف الدائنة في قيد استلام الشيك الوارد — بفرق العملة المحقق.
+
+    بند ٤ (عالٍ): الشيك الوارد الأجنبي المؤجل كان يُقيَّد دائنًا 1100 بمبلغ
+    الشيك كاملًا، بينما الفاتورة مدينة بالقيمة الدفترية (1,000$ × 30 =
+    30,000 مقابل شيك 31,000). فيصير 1100 دائنًا شبحيًا −1,000 و4710 صفرًا
+    رغم أن الفرق محقق — بعكس المسار الفوري الذي يعترف به في الإيصال.
+    هنا يُقيَّد 1100 بالقيمة الدفترية للفواتير الموزَّعة، والفرق في
+    4710/5710 كما في `create_customer_receipt`.
+
+    شيك بلا خطة (رصيد الطرف، أو شيك مريض/تأمين) يبقى كما كان: دائن حساب
+    الطرف بمبلغ الشيك كاملًا.
+
+    يعيد (السطور، صافي الفرق غير المحقق المنقول للمحقق).
+    """
+    allocations = list(cheque.allocations.all().order_by("id"))
+    if not allocations:
+        return (
+            [{"account": settlement_account(cheque), "debit": Decimal("0"), "credit": cheque.amount}],
+            Decimal("0"),
+        )
+    from currency.services import settled_invoice_fx
+    from retail.models import SalesInvoice
+    from retail.services import invoice_remaining_for_allocation
+
+    carrying_total = Decimal("0")
+    gains = Decimal("0")
+    losses = Decimal("0")
+    unrealized = Decimal("0")
+    allocated_total = Decimal("0")
+    for row in allocations:
+        invoice = SalesInvoice.objects.filter(pk=row.invoice_id, company=cheque.company).first()
+        allocated_total += row.amount
+        if invoice is None:
+            carrying_total += row.amount
+            continue
+        fx = settled_invoice_fx(
+            cheque.company,
+            kind="SALES",
+            invoice=invoice,
+            cash_amount=row.amount,
+            settlement_date=entry_date,
+            remaining_base_original=invoice_remaining_for_allocation(cheque.company, invoice),
+            amount_fc=row.amount_fc,
+        )
+        if fx is None:
+            carrying_total += row.amount
+            continue
+        carrying_total += fx["carrying_settled"]
+        if fx["realized_signed"] > 0:
+            gains += fx["realized_signed"]
+        elif fx["realized_signed"] < 0:
+            losses += -fx["realized_signed"]
+        unrealized += fx["carrying_settled"] - fx["settled_original_base"]
+    # الجزء غير الموزَّع من الشيك يبقى على ذمة الطرف كما كان.
+    unallocated = cheque.amount - allocated_total
+    lines = [
+        {"account": get_account(cheque.company, "1100"), "debit": Decimal("0"), "credit": carrying_total + unallocated}
+    ]
+    if gains > 0:
+        lines.append({"account": get_or_create_account(cheque.company, "4710"), "debit": Decimal("0"), "credit": gains})
+    if losses > 0:
+        lines.append(
+            {"account": get_or_create_account(cheque.company, "5710"), "debit": losses, "credit": Decimal("0")}
+        )
+    return lines, unrealized
+
+
 @transaction.atomic
 def post_receipt(cheque, *, user=None, branch=None, force=False, entry_date=None):
     """بند ٣٢: الشيك الوارد المؤجل — قيد واحد مباشر عند الاستلام.
@@ -240,23 +308,34 @@ def post_receipt(cheque, *, user=None, branch=None, force=False, entry_date=None
     if not force and not is_post_dated_received(cheque):
         return None
     notes = notes_receivable_account(cheque.company, cheque)
+    entry_date = entry_date or cheque.issue_date
+    counterpart_lines, unrealized = _receipt_counterpart_lines(cheque, entry_date)
     entry = post_journal(
         company=cheque.company,
         # خامسًا-٢ / fix3-new2: إعادة استلام بعد ارتداد تُؤرخ بتاريخ
         # إعادة التحصيل لا بتاريخ الإصدار الأصلي — الأصلي قد يقع في
         # سنة مقفلة فيُرفض أو يُرحَّل رجعيًا فيها. الاستلام الأول
         # بتاريخ الإصدار كما كان.
-        entry_date=entry_date or cheque.issue_date,
+        entry_date=entry_date,
         description=f"استلام شيك وارد مؤجل رقم {cheque.cheque_number} — {cheque.bank_name}",
-        lines=[
-            {"account": notes, "debit": cheque.amount, "credit": Decimal("0")},
-            {"account": settlement_account(cheque), "debit": Decimal("0"), "credit": cheque.amount},
-        ],
+        lines=[{"account": notes, "debit": cheque.amount, "credit": Decimal("0")}] + counterpart_lines,
         created_by=user,
         branch=branch,
         source_type="cheque_post_dated",
         source_id=cheque.pk,
     )
+    if unrealized != 0:
+        from currency.services import reclassify_settled_unrealized_fx
+
+        reclassify_settled_unrealized_fx(
+            company=cheque.company,
+            unrealized=unrealized,
+            entry_date=entry_date,
+            settlement_entry=entry,
+            user=user,
+            branch=branch,
+            label="استلام شيك وارد مؤجل",
+        )
     cheque.post_dated_receipt_entry = entry
     cheque.save(update_fields=["post_dated_receipt_entry"])
     return entry

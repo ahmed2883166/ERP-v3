@@ -494,7 +494,10 @@ def receive_shipment(
             # استلام جزئي: الشحنة تبقى «وصلت» حتى يكتمل استلام كل بنودها،
             # والقيد المرحّل يخص ما استُلم فقط (بند ٣٨).
             shipment.journal_entry = entry
-            shipment.save(update_fields=["journal_entry", "number", "warehouse", "updated_at"])
+            shipment.receipt_entry_ids = [*(shipment.receipt_entry_ids or []), entry.pk]
+            shipment.save(
+                update_fields=["journal_entry", "receipt_entry_ids", "number", "warehouse", "updated_at"]
+            )
             _log(
                 actor,
                 shipment.company,
@@ -513,12 +516,14 @@ def receive_shipment(
         shipment.received_at = timezone.now()
         shipment.received_by = actor if getattr(actor, "pk", None) else None
         shipment.journal_entry = entry
+        shipment.receipt_entry_ids = [*(shipment.receipt_entry_ids or []), entry.pk]
         shipment.save(
             update_fields=[
                 "status",
                 "received_at",
                 "received_by",
                 "journal_entry",
+                "receipt_entry_ids",
                 "number",
                 "warehouse",
                 "updated_at",
@@ -1666,9 +1671,13 @@ def reverse_shipment_receipt(
     with transaction.atomic():
         shipment = _locked_shipment(shipment_id, company)
         _require_branch_scope(branch_scope, shipment, "الشحنة")
-        if shipment.received_at is None or shipment.journal_entry_id is None:
+        receipt_entry_ids = [pk for pk in (shipment.receipt_entry_ids or []) if pk]
+        if not receipt_entry_ids and shipment.journal_entry_id:
+            # شحنة قديمة (قبل تسجيل قيود الاستلام) — قيدها الواحد هو استلامها.
+            receipt_entry_ids = [shipment.journal_entry_id]
+        if not receipt_entry_ids:
             raise ValueError("الشحنة لم تُستلم بعد — لا يوجد استلام يُعكس.")
-        if shipment.status != Shipment.Status.CLEARED:
+        if shipment.status not in {Shipment.Status.CLEARED, Shipment.Status.ARRIVED}:
             raise ValueError("لا يُعكس استلام شحنة في حالتها الحالية.")
         if shipment.sales.exists():
             raise ValueError("صدرت من الشحنة فاتورة بيع — اعكس البيع أولًا ثم اعكس الاستلام.")
@@ -1718,7 +1727,7 @@ def reverse_shipment_receipt(
                 status=JournalEntry.Status.POSTED,
                 reversal_of__isnull=True,
             )
-            .exclude(pk=shipment.journal_entry_id)
+            .exclude(pk__in=receipt_entry_ids)
             .exists()
         ):
             raise ValueError(
@@ -1728,6 +1737,9 @@ def reverse_shipment_receipt(
         movement_date = entry_date or clock_today()
         reversed_quantities = []
         for line in shipment.lines.select_related("product").order_by("id"):
+            # المستلَم فعلًا من البند: شحنة استُلمت جزئيًا لا يُرجع منها إلا
+            # ما دخل المخزون فعلًا (بند ٣٨).
+            line_received = money(line.received_quantity or Decimal("0")) or money(line.quantity)
             # تشغيلة البند تُخفَّض مع المخزون: عكس الاستلام كان يرجع الكمية
             # والطبقات ويترك رصيد التشغيلة قائمًا، فيظهر مخزون تشغيلة لم يعد
             # موجودًا ويُباع منه لاحقًا. الطبقات تُصرف من طبقات هذه التشغيلة
@@ -1746,10 +1758,10 @@ def reverse_shipment_receipt(
                     )
                     .first()
                 )
-                if batch is not None and batch.quantity < line.quantity:
+                if batch is not None and batch.quantity < line_received:
                     raise ValueError(
                         f"صُرف من تشغيلة {batch.batch_number} للصنف «{line.product.name}» — "
-                        f"لا يُعكس استلام الشحنة وهي ناقصة (المتاح {batch.quantity}، المطلوب {line.quantity})."
+                        f"لا يُعكس استلام الشحنة وهي ناقصة (المتاح {batch.quantity}، المطلوب {line_received})."
                     )
             # الصرف يرفض من نفسه إن لم يكفِ الرصيد — لا نسمح بعكس يترك مخزونًا سالبًا.
             # صرف طبقات الشحنة **بعينها**: الصرف العام (FIFO) كان يستهلك
@@ -1761,7 +1773,7 @@ def reverse_shipment_receipt(
                 company=company,
                 branch=shipment.branch,
                 product=line.product,
-                quantity=line.quantity,
+                quantity=line_received,
                 kind=StockMovement.Kind.PURCHASE_RETURN,
                 source_type="foreigntrade_shipment_reversal",
                 source_id=str(shipment.pk),
@@ -1773,20 +1785,24 @@ def reverse_shipment_receipt(
                 movement_date=movement_date,
             )
             if batch is not None:
-                batch.quantity -= line.quantity
+                batch.quantity -= line_received
                 batch.save(update_fields=["quantity"])
-            reversed_quantities.append({"product": line.product_id, "quantity": str(line.quantity)})
+            reversed_quantities.append({"product": line.product_id, "quantity": str(line_received)})
         original_entry_id = shipment.journal_entry_id
-        reversal_entry = reverse_journal(
-            shipment.journal_entry,
-            created_by=actor,
-            entry_date=movement_date,
-        )
+        # كل قيود الاستلام تُعكس — الشحنة قد تكون استُلمت على دفعات.
+        reversal_entry = None
+        for receipt_entry in JournalEntry.objects.select_for_update().filter(pk__in=receipt_entry_ids).order_by("pk"):
+            reversal_entry = reverse_journal(
+                receipt_entry,
+                created_by=actor,
+                entry_date=movement_date,
+            )
         # أساس التكلفة المرحّلة يُصفَّر: الاستلام التالي يبدأ من جديد لا من
         # أساس شحنة أُلغيت.
         for line in shipment.lines.all():
             line.posted_landed_total = money(0)
-            line.save(update_fields=["posted_landed_total"])
+            line.received_quantity = money(0)
+            line.save(update_fields=["posted_landed_total", "received_quantity"])
         shipment.posted_goods_value = money(0)
         shipment.posted_costs_total = money(0)
         shipment.posted_customs_duty = money(0)
@@ -1794,12 +1810,14 @@ def reverse_shipment_receipt(
         shipment.received_at = None
         shipment.received_by = None
         shipment.journal_entry = None
+        shipment.receipt_entry_ids = []
         shipment.save(
             update_fields=[
                 "status",
                 "received_at",
                 "received_by",
                 "journal_entry",
+                "receipt_entry_ids",
                 "posted_goods_value",
                 "posted_costs_total",
                 "posted_customs_duty",

@@ -117,6 +117,9 @@ class Shipment(NumberedDocumentMixin, models.Model):
     notes = models.TextField("ملاحظات", blank=True)
     # أثر الاستلام: لا استلام ثانٍ لشحنة استُلمت، والقيد يُعكس لا يُعاد.
     received_at = models.DateTimeField("تاريخ الاستلام", null=True, blank=True)
+    # قيود الاستلام المرحّلة، واحد لكل استلام (بند ٣٨): الشحنة قد تُستلم على
+    # دفعات فيكون لها أكثر من قيد استلام — وعكس الاستلام يعكسها كلها.
+    receipt_entry_ids = models.JSONField("قيود الاستلام", default=list, blank=True)
     received_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,

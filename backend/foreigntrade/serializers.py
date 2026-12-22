@@ -112,8 +112,12 @@ class ShipmentLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
             "landed_total",
             "sold_quantity",
             "remaining_quantity",
+            "delivered_quantity",
+            "delivered_cost_total",
         ]
         read_only_fields = [
+            "delivered_quantity",
+            "delivered_cost_total",
             "line_total_fc",
             "line_total_egp",
             "allocated_cost",

@@ -257,13 +257,14 @@ def _budget_confirm_authorized(company, user) -> bool:
         return False
     if getattr(user, "is_superuser", False):
         return True
-    if user_has_permission(user, company, "budgets", "override"):
+    codes = set(UserRole.objects.filter(company=company, user=user).values_list("role__code", flat=True))
+    if codes & {"admin", "finance_manager", "manager"}:
         return True
-    return UserRole.objects.filter(
-        company=company,
-        user=user,
-        role__code__in=("admin", "finance_manager", "manager"),
-    ).exists()
+    # المحاسب لا يعتمد تجاوزًا حتى لو حمل الدور صلاحية `budgets:override`
+    # المبذورة (قرار 22/12)؛ وغيره من الأدوار المخصّصة تبقى صلاحيتها كافية.
+    if "accountant" in codes:
+        return False
+    return user_has_permission(user, company, "budgets", "override")
 
 
 def effective_journal_lines(company=None):

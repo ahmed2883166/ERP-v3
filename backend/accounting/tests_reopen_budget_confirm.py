@@ -15,8 +15,8 @@ from unittest import mock
 from django.test import TestCase, TransactionTestCase
 
 from accounting.closing import reopen_fiscal_year
-from accounting.models import FiscalYear
 from accounting.services import get_account, post_journal, reverse_journal
+from core.models import FiscalYear
 from core.services import create_company_with_setup
 from retail.tests import make_company
 

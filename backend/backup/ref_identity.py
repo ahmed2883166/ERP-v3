@@ -244,6 +244,8 @@ EMAIL_RELATED_MODELS = {
 # حقول معرّف عادي ثابتة الهدف: (label, field) ← موديل الهدف.
 PLAIN_ID_FIXED = {
     ("cheques.Cheque", "clearance_receipt_id"): "retail.CustomerReceipt",
+    # بند ٢/٣: فاتورة الزيارة المرتبطة بشيك المريض/التأمين (رقم بلا قيد خارجي).
+    ("cheques.Cheque", "medical_invoice_id"): "medical.VisitInvoice",
     ("cheques.Cheque", "clearance_payment_id"): "purchasing.SupplierPayment",
     ("cheques.Cheque", "post_dated_issue_payment_id"): "purchasing.SupplierPayment",
 }

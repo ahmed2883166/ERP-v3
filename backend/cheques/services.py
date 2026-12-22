@@ -260,6 +260,25 @@ def _load_plan_invoice(kind, company, invoice_id):
     return PurchaseInvoice.objects.filter(pk=invoice_id, company=company).first()
 
 
+def _medical_invoice_for_cheque(company, invoice_id):
+    """فاتورة الزيارة التي يسددها شيك طبي — مرحّلة وتخص الشركة.
+
+    الاستيراد محلي مثل `_load_plan_invoice`: موديول الشيكات لا يعتمد على
+    موديولات النشاط في وقت التحميل.
+    """
+    from medical.models import VisitInvoice
+
+    invoice_id = _invoice_id(invoice_id)
+    if invoice_id is None:
+        raise ValueError("معرّف فاتورة الزيارة غير صالح.")
+    invoice = VisitInvoice.objects.filter(pk=invoice_id, company=company).first()
+    if invoice is None:
+        raise ValueError("فاتورة الزيارة غير موجودة في هذه الشركة.")
+    if invoice.status != VisitInvoice.Status.POSTED:
+        raise ValueError(f"فاتورة الزيارة {invoice.number} غير مرحّلة — لا يُسدد عليها شيك.")
+    return invoice
+
+
 def _validate_plan_rows(*, company, kind, customer, supplier, branch, plan, amount):
     """خطة التوزيع: فواتير الطرف نفسه، مرحّلة، وفي حدود مبلغ الشيك.
 
@@ -347,8 +366,15 @@ def create_cheque(
     replaces=None,
     allocations=None,
     allocate_to_balance=False,
+    party_type=None,
+    medical_invoice_id=None,
 ):
     """تسجيل شيك جديد — بلا أي قيد محاسبي (وعد فقط).
+
+    party_type/medical_invoice_id (بند ٢ و٣ — حرج طبي): شيك المريض وشيك
+    شركة التأمين. الشيك الوارد الطبي لا يخص عميلًا في `partners`، بل فاتورة
+    زيارة: المريض حصته على 1100، وشركة التأمين ذمتها على 1120. الربط
+    بالفاتورة هو ما يجعل التحصيل يسوّي المستحق ويمنع التحصيل الثاني.
 
     replaces: الشيك المرتد/الملغى الذي يحل هذا الشيك محله (M-013). الربط
     يُسجَّل على البديل، ولا يغيّر حالة الأصل: الأصل يبقى مرتدًا كما وقع
@@ -384,14 +410,31 @@ def create_cheque(
         raise ValueError("تاريخ الإصدار وتاريخ الاستحقاق مطلوبان بصيغة صحيحة.")
     if due_date < issue_date:
         raise ValueError("تاريخ الاستحقاق لا يمكن أن يكون قبل تاريخ الإصدار.")
+    # طرف الشيك: عميل افتراضيًا، أو مريض/شركة تأمين على فاتورة زيارة.
+    party_type = party_type or Cheque.PartyType.CUSTOMER
+    if party_type not in Cheque.PartyType.values:
+        raise ValueError("نوع طرف الشيك غير صحيح.")
+    medical_invoice = None
     if kind == Cheque.Kind.RECEIVED:
-        if customer is None:
-            raise ValueError("الشيك الوارد يحتاج عميلًا.")
+        if party_type == Cheque.PartyType.CUSTOMER:
+            if customer is None:
+                raise ValueError("الشيك الوارد يحتاج عميلًا.")
+            if medical_invoice_id is not None:
+                raise ValueError("شيك العميل لا يرتبط بفاتورة زيارة — اختر نوع الطرف مريضًا أو شركة تأمين.")
+        else:
+            if customer is not None:
+                raise ValueError("شيك المريض/التأمين لا يرتبط بعميل — الربط بفاتورة الزيارة.")
+            if medical_invoice_id in (None, ""):
+                raise ValueError("شيك المريض/التأمين يحتاج فاتورة زيارة مرتبطة — هي ما يسدده الشيك.")
+            medical_invoice = _medical_invoice_for_cheque(company, medical_invoice_id)
+            medical_invoice_id = medical_invoice.pk
         if supplier is not None:
             raise ValueError("الشيك الوارد لا يرتبط بمورّد.")
-        if customer.company_id != company.pk:
+        if customer is not None and customer.company_id != company.pk:
             raise ValueError("العميل لا ينتمي إلى هذه الشركة.")
     elif kind == Cheque.Kind.ISSUED:
+        if party_type != Cheque.PartyType.CUSTOMER:
+            raise ValueError("نوع الطرف المريض/التأمين للشيك الوارد فقط.")
         if supplier is None:
             raise ValueError("الشيك الصادر يحتاج مورّدًا.")
         if customer is not None:
@@ -402,6 +445,9 @@ def create_cheque(
         raise ValueError("نوع الشيك غير صحيح.")
     plan = _plan_rows(allocations)
     # بند ٢٢٧: لا سكوت على شيك وارد بلا تصنيف.
+    if medical_invoice is not None:
+        # شيك طبي مصنَّف بفاتورته — لا يحتاج خطة توزيع تجزئة.
+        allocate_to_balance = True
     if kind == Cheque.Kind.RECEIVED and not plan and not allocate_to_balance:
         raise ValueError(
             "الشيك الوارد لازم يتخصص: حدّد فواتير التوزيع (allocations)، "
@@ -473,6 +519,9 @@ def create_cheque(
                 created_by=created_by,
                 replaces=replaces,
                 allocation_mode=allocation_mode,
+                party_type=party_type,
+                medical_invoice_id=medical_invoice_id,
+                medical_invoice_number=(medical_invoice.number if medical_invoice is not None else ""),
             )
         _store_plan(cheque, plan, created_by=created_by)
     except IntegrityError as exc:
@@ -940,6 +989,33 @@ def clear_cheque(
         )
         if receipt_interim is not None:
             cheque.journal_entry = receipt_interim.journal_entry
+            receipt = None
+        elif cheque.party_type != Cheque.PartyType.CUSTOMER:
+            # بند ٢ و٣: شيك المريض/شركة التأمين يقفل ذمة الفاتورة مباشرة —
+            # مدين البنك / دائن 1100 (المريض) أو 1120 (التأمين). لا إيصال
+            # عميل: الطرف ليس عميلًا في `partners`، وذمة الزيارة تُقرأ من
+            # الشيك نفسه (`medical._cheque_settled`).
+            from treasury.services import post_treasury_transaction
+
+            party_label = "مريض" if cheque.party_type == Cheque.PartyType.PATIENT else "تأمين"
+            medical_txn = post_treasury_transaction(
+                company=cheque.company,
+                treasury_account=account,
+                kind="RECEIPT",
+                amount=cheque.amount,
+                transaction_date=clear_date,
+                description=(
+                    f"تحصيل شيك {party_label} رقم {cheque.cheque_number} — {cheque.bank_name}"
+                    f" — فاتورة زيارة {cheque.medical_invoice_number}"
+                ),
+                counterpart_account=post_dated.settlement_account(cheque),
+                created_by=user,
+                branch=branch,
+                confirm_negative_treasury=confirm_negative_treasury,
+                journal_source_type="cheque_medical",
+                journal_source_id=cheque.pk,
+            )
+            cheque.journal_entry = medical_txn.journal_entry
             receipt = None
         else:
             from retail.services import create_customer_receipt

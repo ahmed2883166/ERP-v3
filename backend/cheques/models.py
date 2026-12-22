@@ -153,6 +153,36 @@ class Cheque(models.Model):
         related_name="post_dated_received_cheques",
     )
 
+    # بند ٢ و٣ (حرج طبي): طرف الشيك. شيك المريض وشيك شركة التأمين كانا
+    # يُقيَّدان دائنًا 1100 (ذمم العملاء) دائمًا، فذمة الزيارة وذمة التأمين
+    # تبقى مفتوحة رغم التحصيل ويُقبل تحصيل ثانٍ — تحصيل مزدوج صامت.
+    # PATIENT: قيد الاستلام دائن 1100 (حصة المريض)، والتحصيل يسوّي فاتورة
+    # الزيارة. INSURANCE: قيد الاستلام دائن 1120 (ذمة شركات التأمين)،
+    # والتحصيل يسوّي المطالبة المعتمدة.
+    class PartyType(models.TextChoices):
+        CUSTOMER = "CUSTOMER", "عميل"
+        PATIENT = "PATIENT", "مريض"
+        INSURANCE = "INSURANCE", "شركة تأمين"
+
+    party_type = models.CharField(
+        "نوع الطرف",
+        max_length=12,
+        choices=PartyType.choices,
+        default=PartyType.CUSTOMER,
+    )
+    # فاتورة الزيارة المرتبطة (رقم + معرّف؛ بلا قيد خارجي حتى لا يرتبط
+    # موديول النواة هذا بموديولات النشاط، مثل related_invoice_id).
+    medical_invoice_id = models.PositiveIntegerField(
+        "معرّف فاتورة الزيارة",
+        null=True,
+        blank=True,
+    )
+    medical_invoice_number = models.CharField(
+        "رقم فاتورة الزيارة",
+        max_length=64,
+        blank=True,
+    )
+
     # بند ٢٢٧: تصنيف تخصيص الشيك الوارد — فواتير محددة أم رصيد العميل
     # المعلن. العمود يجعل النوع ظاهرًا في السجل بدل تخمينه من غياب الخطة:
     # 1100 بلا تصنيف كان يترك الأعمار والدفتر يقولان رقمين مختلفين.

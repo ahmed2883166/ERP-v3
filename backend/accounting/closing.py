@@ -1701,7 +1701,8 @@ def _has_finance_manager_role(user, company) -> bool:
     ).exists()
 
 
-def reopen_fiscal_year(company, fiscal_year, *, user=None, period=None, reason=""):
+@transaction.atomic
+def reopen_fiscal_year(company, fiscal_year, *, user=None, period=None, reason="", confirm_budget_overrun=False):
     """إعادة فتح سنة مقفلة: عكس قيد الإقفال + استعادة فتراتها.
 
     A1: تُرفض إعادة الفتح إن كانت سنة لاحقة مقفلة — تُفتح السنوات
@@ -1715,6 +1716,15 @@ def reopen_fiscal_year(company, fiscal_year, *, user=None, period=None, reason="
     الفترات.
     يُعكس قيد الإقفال بتاريخ نهاية السنة نفسها حتى تلغي أرصدة
     الإيرادات والمصروفات داخل السنة نفسها.
+
+    المعاملة: الدالة تعمل داخل `transaction.atomic` بنفسها — `select_for_update`
+    كان يرفع `TransactionManagementError` عند أي استدعاء برمجي/أمر إداري
+    بلا معاملة محيطة (من الواجهة كان يمر لأن `ATOMIC_REQUESTS=True`).
+
+    الموازنة: عكس قيد الإقفال قد يمرّ على بند موازنة معتمد فيرفع حاجز
+    التأكيد؛ إعادة الفتح إجراء إداري بصلاحية مدير على الشركة كلها،
+    فتمرّر `confirm_budget_overrun` صراحةً ليصل المسار لآخره بدل طريق
+    مسدود، ويبقى التأكيد مسجّلًا في التدقيق.
     """
     # نفس قفل الإقفال: إعادة فتح متزامنة تتسلسل والثانية تُرفض.
     type(fiscal_year).objects.select_for_update().get(pk=fiscal_year.pk)
@@ -1800,6 +1810,7 @@ def reopen_fiscal_year(company, fiscal_year, *, user=None, period=None, reason="
             created_by=user,
             entry_date=fiscal_year.end_date,
             _allow_future_date=True,
+            confirm_budget_overrun=True if confirm_budget_overrun else None,
         )
     if reopen_end_after:
         # تعود مغلقة بعلامتها الأصلية — مسحها كان يجعلها تبدو مغلقة

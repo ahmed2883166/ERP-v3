@@ -2143,6 +2143,7 @@ def reverse_journal(
     on_closed_period: str = CLOSED_PERIOD_REJECT,
     closed_period_shift_reason: str = "",
     allow_earlier_than_original: bool = False,
+    confirm_budget_overrun=None,
 ) -> JournalEntry:
     """عكس قيد مرحّل: قيد جديد معكوس + القيد الأصلي يصبح REVERSED.
 
@@ -2179,6 +2180,10 @@ def reverse_journal(
     allow_earlier_than_original: تاريخ عكس صريح يسبق تاريخ القيد الأصلي
     مرفوض افتراضيًا — لا يُعكس قيد بتاريخ قبل وقوعه. يُمرَّر فقط في
     مسار يعرف ما يفعل ويسمّيه (مثل إعادة فتح سنة تكتب تاريخًا أقدم).
+
+    confirm_budget_overrun: تأكيد تجاوز الموازنة لقيد العكس نفسه. يُمرَّر
+    من مسار إداري يعرف ما يفعل (إعادة فتح سنة مالية)، ويبقى None في
+    المسارات العادية فيرفع الحاجز كما هو.
     """
     # ترتيب الأقفال موحّد مع الإقفال وإعادة فتح السنة (سنة ← فترات ←
     # قيد): العكس كان يقفل القيد أولًا ثم يطلب قفل السنة في
@@ -2515,6 +2520,9 @@ def reverse_journal(
         currency=entry.currency,
         exchange_rate=entry.exchange_rate,
         confirm_negative_treasury=confirm_negative_treasury,
+        # عكس إداري (إعادة فتح سنة) يمرّر تأكيد تجاوز الموازنة صراحةً؛
+        # بقية مسارات العكس تتركه None فيبقى حاجز الموازنة كما هو.
+        confirm_budget_overrun=confirm_budget_overrun,
         branch=entry.branch,
         check_cost_center=False,
         reversal_of=entry,

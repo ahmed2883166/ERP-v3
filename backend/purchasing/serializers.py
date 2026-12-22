@@ -1113,6 +1113,14 @@ class GoodsReceiptLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
     uninvoiced_quantity = serializers.DecimalField(max_digits=14, decimal_places=3, read_only=True)
     # وحدة الاستلام: قد تخالف وحدة أمر الشراء (استلام بالقطعة على أمر بالكرتونة).
     unit_name = serializers.CharField(source="unit.name", read_only=True)
+    # الوحدة الأساسية وتكلفتها: شاشة الفاتورة تُفوتر المتبقي (بالأساس) بها
+    # وبسعرها، فلا تُطبَّق تكلفة وحدة الاستلام على كمية أساسية.
+    base_unit = serializers.IntegerField(source="product.base_unit_id", read_only=True)
+    base_unit_name = serializers.CharField(source="product.base_unit.name", read_only=True)
+    base_unit_cost = serializers.SerializerMethodField()
+
+    def get_base_unit_cost(self, obj):
+        return obj.base_unit_cost()
 
     class Meta:
         model = GoodsReceiptLine
@@ -1126,6 +1134,9 @@ class GoodsReceiptLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
             "unit_name",
             "unit_factor",
             "unit_cost",
+            "base_unit",
+            "base_unit_name",
+            "base_unit_cost",
             "invoiced_quantity",
             "uninvoiced_quantity",
             "batch_number",

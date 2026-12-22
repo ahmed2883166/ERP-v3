@@ -44,6 +44,10 @@ export interface GoodsReceiptLine {
   unit_name?: string;
   unit_factor?: string | number | null;
   unit_cost: string;
+  /** الوحدة الأساسية وتكلفتها — بها تُفوتر الكمية المتبقية. */
+  base_unit?: number | null;
+  base_unit_name?: string;
+  base_unit_cost?: string;
   invoiced_quantity: string;
   uninvoiced_quantity: string;
 }

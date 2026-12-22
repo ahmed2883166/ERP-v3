@@ -64,6 +64,10 @@ interface GoodsReceiptOption {
     invoiced_quantity: string;
     uninvoiced_quantity: string;
     unit_cost: string;
+    /** الوحدة الأساسية وتكلفتها — المتبقي (بالأساس) يُفوتر بها وبسعرها. */
+    base_unit?: number | null;
+    base_unit_name?: string;
+    base_unit_cost?: string;
   }[];
 }
 
@@ -333,8 +337,11 @@ export default function PurchaseInvoicesPage() {
         .filter((l) => Number(l.uninvoiced_quantity) > 0)
         .map((l) => ({
           product: String(l.product),
+          // المتبقي بالأساس (uninvoiced_quantity أساسية)، فيُفوتر بالوحدة
+          // الأساسية وبسعرها — لا سعر وحدة الاستلام على كمية أساسية.
+          unit: l.base_unit ? String(l.base_unit) : undefined,
           quantity: Number(l.uninvoiced_quantity),
-          unit_price: Number(l.unit_cost),
+          unit_price: Number(l.base_unit_cost ?? l.unit_cost),
           // ضريبة الإذن صفر لأن الإذن لا يحمل نسبة: تُؤخذ من بند أمر الشراء.
           tax_rate: poLineTax(Number(l.purchase_order_line)),
           discount_amount: 0,

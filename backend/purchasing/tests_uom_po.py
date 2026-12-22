@@ -252,13 +252,14 @@ class PurchaseOrderUnitTests(TestCase):
             number="PI-UOM-1",
             invoice_date=self.today,
         )
+        # الفاتورة تصل بسعر المورّد: ١٠ كراتين × ١٠٠ (لا ١٢٠ × ٨٫٣٣)
         invoice.lines.create(
             product=self.product,
             purchase_order_line=order.lines.get(),
             goods_receipt_line=grl,
-            quantity=Decimal("120"),
-            unit=self.piece,
-            unit_cost=Decimal("100") / Decimal("12"),
+            quantity=Decimal("10"),
+            unit=self.carton,
+            unit_cost=Decimal("100"),
             tax_rate=Decimal("0"),
         )
         resp = self.client.post(f"/api/purchasing/invoices/{invoice.pk}/post/", {}, format="json")

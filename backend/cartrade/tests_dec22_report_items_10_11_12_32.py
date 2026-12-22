@@ -30,7 +30,7 @@ from .services import (
     reverse_write_off_damaged_vehicle,
     write_off_damaged_vehicle,
 )
-from .tests_car_write_off import VehicleWriteOffTests as _WriteOffBase
+from . import tests_car_write_off as _write_off_base
 
 YEAR = 2026
 
@@ -179,7 +179,7 @@ class VehiclePurchaseReturnStatusTests(TestCase):
         self.assertEqual(self.vehicle.status, Vehicle.Status.AVAILABLE)
 
 
-class ReverseVehicleWriteOffTests(_WriteOffBase):
+class ReverseVehicleWriteOffTests(_write_off_base.VehicleWriteOffTests):
     """بند 32: عكس شطب سيارة تالفة (نفس تهيئة شطب CAR-4)."""
 
     def test_reverse_write_off_restores_the_car_stock_and_the_ledger(self):

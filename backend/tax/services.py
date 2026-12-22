@@ -112,13 +112,14 @@ def _invoice_code_buckets(invoice, lines, header_discount_fc: Decimal):
     البنود بنسبة كل بند (نفس قاعدة compute_doc_totals)."""
     subtotal_fc = sum((line.line_total or Decimal("0")) for line in lines)
     subtotal_fc = subtotal_fc.quantize(CENT, rounding=ROUND_HALF_UP)
+    # حصص خصم المستند توزَّع بأكبر البواقي عبر `_allocate` — نفس قاعدة
+    # compute_doc_totals. تقريب حصة كل سطر على حدة كان يجعل مجموع الحصص
+    # مختلفًا عن الخصم بقرش (٣ بنود 33.33 بخصم 1.00: 0.33 لكل سطر = 0.99)،
+    # فينحرف أساس كل كود ضريبي عن أرقام الفاتورة وإقرارها.
+    line_totals = [(line.line_total or Decimal("0")) for line in lines]
+    shares = _allocate(header_discount_fc, line_totals) if header_discount_fc else [Decimal("0.00")] * len(lines)
     buckets = {}
-    for line in lines:
-        share = (
-            (line.line_total / subtotal_fc * header_discount_fc).quantize(CENT, rounding=ROUND_HALF_UP)
-            if subtotal_fc > 0 and header_discount_fc
-            else Decimal("0")
-        )
+    for line, share in zip(lines, shares):
         base = (line.line_total or Decimal("0")) - share
         tax = (base * (line.tax_rate or Decimal("0")) / Decimal("100")).quantize(CENT, rounding=ROUND_HALF_UP)
         key = line.tax_code_id
@@ -1174,8 +1175,9 @@ def _open_posting_date(company, preferred):
 def _post_manual_adjustment(vat_return: VatReturn, user=None):
     """ترحيل التسوية اليدوية للإقرار على 2100 مقابل 5990 — مرة واحدة.
 
-    إشارة التسوية كما في net_payable: موجب = مستحق علينا أكثر، فمدين
-    2100 / دائن 5990؛ وسالب = تخفيض المستحق، فمدين 5990 / دائن 2100.
+    إشارة التسوية كما في net_payable: موجب = مستحق علينا أكثر، فيُضاف إلى
+    الجانب الدائن: دائن 2100 / مدين 5990؛ وسالب = تخفيض المستحق، فمدين
+    2100 / دائن 5990. (الوصف القديم كان مقلوبًا عن الترحيل الفعلي.)
     قيد بلا مصدر مستند آخر يُوسم vat_adjustment (مصدر نظامي معفى
     من حظر الترحيل داخل فترة إقرار مقدَّم، كقيد التسوية).
     """
@@ -2000,8 +2002,9 @@ def reverse_vat_settlement(vat_return: VatReturn, *, user=None) -> VatReturn:
         refund.cancel_reason = "عكس تسوية الإقرار"
         refund.reversal_entry = reversal_entry
         refund.save(update_fields=["cancelled_at", "cancelled_by", "cancel_reason", "reversal_entry"])
-    # الحالة والمسدَّد يعودان مشتقين من الدفعات الحيّة (والباقي من صافي
-    # الإقرار بعد تصفير التسوية اليدوية الذي يقع في عكس القيد).
+    # الحالة والمسدَّد يعودان مشتقين من الدفعات الحيّة. التسوية اليدوية
+    # **لا** تُصفَّر بعكس السداد: تصفيرها كان يغيّر صافي إقرار مقدَّم بأثر
+    # رجعي، وقد أُلغي ذلك عمدًا (accounting/services.py، ٢٠ ديسمبر ٢٠٢٦).
     _refresh_vat_payment_state(locked, user)
     _refresh_vat_refund_state(locked, user)
     locked.refresh_from_db()

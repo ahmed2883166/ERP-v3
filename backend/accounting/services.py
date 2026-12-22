@@ -1616,6 +1616,11 @@ def post_journal(
         credit = Decimal(str(raw.get("credit") or "0"))
         debit_fc = Decimal(str(raw.get("debit_fc") or "0"))
         credit_fc = Decimal(str(raw.get("credit_fc") or "0"))
+        # Decimal("NaN") لا يقارن بأصغر ولا بأكبر (كل المقارنات False)، فيمرّ
+        # من فحصي السالب/المدين-الدائن ثم يُفسد مجموع القيد بلا رسالة.
+        # الحارس نفسه مطبَّق في assets/services.py؛ يُوحَّد هنا للنواة.
+        if not all(value.is_finite() for value in (debit, credit, debit_fc, credit_fc)):
+            raise ValueError("مبالغ السطر يجب أن تكون أرقامًا منتهية — لا NaN ولا ما لا نهاية.")
         if debit < 0 or credit < 0 or debit_fc < 0 or credit_fc < 0:
             raise ValueError("المبالغ لا يمكن أن تكون سالبة.")
         if (debit > 0 and credit > 0) or (debit_fc > 0 and credit_fc > 0):

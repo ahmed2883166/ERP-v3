@@ -1224,7 +1224,19 @@ class GoodsReceiptNoteSerializer(DocumentNumberMixin, CompanyScopedRelatedFields
             pol = line_data["purchase_order_line"]
             line_data.setdefault("product", pol.product)
             if line_data.get("unit_cost") is None:
-                line_data["unit_cost"] = pol.unit_cost
+                # التكلفة الافتراضية تكلفة بند الأمر **بوحدة الاستلام**: أمر
+                # بـ١٠٠ للكرتونة يُستلم بالقطعة = ١٠٠ ÷ ١٢ = ٨٫٣٣ للقطعة.
+                # أخذ ١٠٠ كما هي على ١٢٠ قطعة كان يقيمة المخزون ١٢٠٠٠ بدل ١٠٠٠.
+                unit = line_data.get("unit") or pol.unit
+                factor = line_data.get("unit_factor")
+                if factor is None:
+                    try:
+                        _, factor = resolve_line_unit(pol.product, unit)
+                    except ValueError:
+                        factor = Decimal("1")
+                po_factor = pol.resolve_unit_factor() or Decimal("1")
+                base_cost = pol.unit_cost / po_factor
+                line_data["unit_cost"] = (base_cost * factor).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
             GoodsReceiptLine.objects.create(goods_receipt=grn, **line_data)
 
     @transaction.atomic

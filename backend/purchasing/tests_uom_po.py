@@ -160,13 +160,14 @@ class PurchaseOrderUnitTests(TestCase):
 
         # المخزون بالوحدة الأساسية: ١٢٠ قطعة
         self.assertEqual(self._stock_qty(), Decimal("120.000"))
-        # التكلفة بالوحدة الأساسية: ١٠٠ للكرتونة ÷ ١٢ = ٨٫٣٣٣٣٣٣ للقطعة،
-        # وقيمة الطبقات ١٠٠٠ بالضبط (لا فرق تقريب متراكم)
+        # التكلفة بوحدة الاستلام: ١٠٠ للكرتونة ÷ ١٢ = ٨٫٣٣ للقطعة (حقل
+        # التكلفة بمنزلتين)، فقيمة المخزون ١٢٠ × ٨٫٣٣ = ٩٩٩٫٦٠ — والفرق
+        # ٠٫٤٠ يُسوّى على ٥١٠٠ عند وصول فاتورة المورّد (فرق سعر).
         layers_total = sum(
             (layer.quantity * layer.unit_cost for layer in StockCostLayer.objects.filter(product=self.product)),
             Decimal("0"),
         ).quantize(Decimal("0.01"))
-        self.assertEqual(layers_total, Decimal("1000.00"))
+        self.assertEqual(layers_total, Decimal("999.60"))
 
         # المستلم على بند الأمر بوحدة الأمر: ١٢٠ قطعة = ١٠ كراتين
         order.refresh_from_db()
@@ -193,6 +194,12 @@ class PurchaseOrderUnitTests(TestCase):
         resp = self._post_grn(grn)
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(self._stock_qty(), Decimal("120.000"))
+        # بوحدة الأمر نفسها: التكلفة ١٠٠ × ١٠ = ١٠٠٠ بلا أي تقريب
+        layers_total = sum(
+            (layer.quantity * layer.unit_cost for layer in StockCostLayer.objects.filter(product=self.product)),
+            Decimal("0"),
+        ).quantize(Decimal("0.01"))
+        self.assertEqual(layers_total, Decimal("1000.00"))
         order.refresh_from_db()
         self.assertEqual(order.lines.get().received_quantity, Decimal("10.000"))
 

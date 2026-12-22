@@ -175,6 +175,9 @@ class AccountingSettingsSerializer(CompanyScopedRelatedFieldsMixin, serializers.
             # حسابات مصروف الفائدة لتغطية الفائدة (مفتاح interest_expense_accounts):
             # فارغة = مطابقة بالاسم في التقارير.
             "interest_expense_accounts",
+            "leave_provision_account",
+            "leave_provision_expense_account",
+            "shortage_receivable_account",
             "default_payment_terms_days",
             "max_line_discount_pct",
             "logistics_payout_approval_threshold",

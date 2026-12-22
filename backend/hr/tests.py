@@ -29,6 +29,22 @@ from treasury.services import post_treasury_transaction
 JAN_2027 = (datetime.date(2027, 1, 1), datetime.date(2027, 1, 31))
 
 
+def link_leave_provision_accounts(company, liability="2120", expense="6200"):
+    """ربط حسابي مخصص الإجازات للاختبارات — الإنتاج يربطهما من الشاشة.
+
+    البرنامج لا يُنشئ الحسابين ولا يفترض كودهما؛ تستات المخصص تربطهما
+    بحسابين قائمين في الدليل الافتراضي حتى تبقى اختباراتها عن منطق
+    المخصص نفسه لا عن الربط.
+    """
+    from accounting.models import AccountingSettings
+
+    settings_row, _ = AccountingSettings.objects.get_or_create(company=company)
+    settings_row.leave_provision_account = get_account(company, liability)
+    settings_row.leave_provision_expense_account = get_account(company, expense)
+    settings_row.save(update_fields=["leave_provision_account", "leave_provision_expense_account"])
+    return settings_row
+
+
 def make_company(country="EG", currency="EGP", username="admin"):
     company = create_company_with_setup(
         name=unique_company_name(),
@@ -114,6 +130,7 @@ class HrTestBase(TestCase):
             account=get_account(cls.company, "1000"),
         )
         cls.ruleset = PayrollRuleSet.objects.get(company=cls.company)
+        link_leave_provision_accounts(cls.company)
 
     def setUp(self):
         self.client = APIClient()

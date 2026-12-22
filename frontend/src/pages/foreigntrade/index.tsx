@@ -99,6 +99,10 @@ interface TradeLine {
   landed_total: string;
   sold_quantity: string;
   remaining_quantity: string;
+  // بيانات التشغيلة: تُدخل للأصناف المتتبعة بالتشغيلة، ويُنشأ منها رصيد التشغيلة عند الاستلام.
+  batch_number: string;
+  production_date: string | null;
+  expiry_date: string | null;
 }
 
 interface TradeCost {
@@ -624,9 +628,17 @@ export function TradeShipmentDetailPage() {
   const [lineProduct, setLineProduct] = useState("");
   const [lineQuantity, setLineQuantity] = useState("");
   const [linePrice, setLinePrice] = useState("");
+  const [lineBatchNumber, setLineBatchNumber] = useState("");
+  const [lineProductionDate, setLineProductionDate] = useState("");
+  const [lineExpiryDate, setLineExpiryDate] = useState("");
   const [costKind, setCostKind] = useState("FREIGHT");
   const [costAmount, setCostAmount] = useState("");
   const [costReference, setCostReference] = useState("");
+
+  // الصنف المختار في نموذج البند: حقول التشغيلة تظهر له وحده.
+  const selectedLineProduct = (products.data ?? []).find(
+    (product) => String(product.id) === lineProduct,
+  );
 
   const refresh = () => setRefreshKey((key) => key + 1);
 
@@ -645,17 +657,25 @@ export function TradeShipmentDetailPage() {
 
   const addLine = async (event: FormEvent) => {
     event.preventDefault();
+    // حقول التشغيلة تُرسل للأصناف المتتبعة فقط — الخادم يرفضها على صنف غير متتبّع.
+    const tracked = selectedLineProduct?.tracking_mode === "BATCH";
     await runAction("add-line", () =>
       apiPost("/foreigntrade/shipment-lines/", {
         shipment: shipmentId,
         product: Number(lineProduct),
         quantity: lineQuantity,
         unit_price: linePrice,
+        batch_number: tracked ? lineBatchNumber : "",
+        production_date: tracked ? lineProductionDate || null : null,
+        expiry_date: tracked ? lineExpiryDate || null : null,
       }),
     );
     setLineProduct("");
     setLineQuantity("");
     setLinePrice("");
+    setLineBatchNumber("");
+    setLineProductionDate("");
+    setLineExpiryDate("");
   };
 
   const addCost = async (event: FormEvent) => {
@@ -704,7 +724,28 @@ export function TradeShipmentDetailPage() {
   const canCancel = canEdit && !isReceived && !isCancelled;
 
   const lineColumns: DataTableColumn<TradeLine>[] = [
-    { key: "product", header: "الصنف", render: (item) => textCell(item.product_name) },
+    {
+      key: "product",
+      header: "الصنف",
+      // التشغيلة تظهر تحت اسم الصنف نفسه: الحقول الخاصة بالمتتبّع تبقى
+      // في صفّه وحده، ولا تضيف عمودين فارغين لكل بند عادي.
+      render: (item) =>
+        item.batch_number || item.expiry_date ? (
+          <div>
+            <div>{textCell(item.product_name)}</div>
+            <div className="muted">
+              {[
+                item.batch_number ? `تشغيلة ${item.batch_number}` : "",
+                item.expiry_date ? `تنتهي ${fmtDateDMY(item.expiry_date)}` : "",
+              ]
+                .filter(Boolean)
+                .join(" — ")}
+            </div>
+          </div>
+        ) : (
+          textCell(item.product_name)
+        ),
+    },
     { key: "quantity", header: "الكمية", numeric: true, render: (item) => fmtMoney(item.quantity) },
     {
       key: "unit_price",
@@ -979,6 +1020,26 @@ export function TradeShipmentDetailPage() {
                 required
               />
             </label>
+            {selectedLineProduct?.tracking_mode === "BATCH" && (
+              <>
+                <label className="field">
+                  <span>رقم التشغيلة *</span>
+                  <input
+                    value={lineBatchNumber}
+                    onChange={(e) => setLineBatchNumber(e.target.value)}
+                    required
+                  />
+                </label>
+                <label className="field">
+                  <span>تاريخ الإنتاج</span>
+                  <DateInput value={lineProductionDate} onChange={setLineProductionDate} />
+                </label>
+                <label className="field">
+                  <span>تاريخ الصلاحية *</span>
+                  <DateInput value={lineExpiryDate} onChange={setLineExpiryDate} required />
+                </label>
+              </>
+            )}
             <div className="form-actions">
               <Button type="submit" disabled={busy === "add-line"}>
                 إضافة بند

@@ -62,6 +62,8 @@ export type PrintDocType =
   | "top_suppliers"
   | "subcontractor_payables"
   | "stock_ledger"
+  | "dead_stock"
+  | "inventory_turnover"
   | "cartrade_profitability";
 
 export const PRINT_DOC_TYPE_LABELS: Record<PrintDocType, string> = {
@@ -94,6 +96,8 @@ export const PRINT_DOC_TYPE_LABELS: Record<PrintDocType, string> = {
   top_suppliers: "أكبر الموردين إنفاقًا",
   subcontractor_payables: "التزامات مقاولي الباطن",
   stock_ledger: "دفتر حركة المخزون",
+  dead_stock: "المخزون الراكد",
+  inventory_turnover: "دوران المخزون",
   cartrade_profitability: "ربحية العربيات",
   income_statement: "قائمة الدخل",
   balance_sheet: "الميزانية العمومية",

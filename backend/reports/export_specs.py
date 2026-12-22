@@ -325,6 +325,71 @@ def _stock(payload):
     return Document(title="تقرير المخزون", sections=[table])
 
 
+def _dead_stock(payload):
+    summary = _kv(
+        _pairs(
+            ("حد الركود (يوم)", payload.get("threshold_days")),
+            ("عدد الأصناف الراكدة", payload.get("count")),
+            ("كمية المخزون الراكد", payload.get("total_quantity")),
+            ("قيمة المخزون الراكد", payload.get("total_value")),
+            ("قيمة المخزون كله", payload.get("inventory_value")),
+            ("نسبة الراكد من المخزون %", payload.get("share_pct")),
+        )
+    )
+    table = Section(
+        title="الأصناف الراكدة",
+        columns=[
+            _text("product_name", "الصنف"),
+            _text("sku", "الكود"),
+            _text("branch_name", "الفرع"),
+            _text("warehouse_name", "المخزن"),
+            _number("quantity", "الكمية"),
+            _money("unit_cost", "تكلفة الوحدة"),
+            _money("value", "القيمة"),
+            _date("last_movement_date", "آخر حركة"),
+            _int("days_since_last_movement", "أيام بلا حركة"),
+        ],
+        rows=list(payload.get("rows") or []),
+        totals={"value": payload.get("total_value")},
+    )
+    return Document(title="المخزون الراكد", sections=[summary, table])
+
+
+def _inventory_turnover(payload):
+    company = payload.get("company_totals") or {}
+    items = payload.get("item_totals") or {}
+    summary = _kv(
+        _pairs(
+            ("أيام الفترة", payload.get("period_days")),
+            ("تكلفة البضاعة المباعة (قائمة الدخل)", company.get("cogs")),
+            ("متوسط المخزون (الميزانية)", company.get("average_inventory")),
+            ("معدل دوران المخزون", company.get("turnover")),
+            ("أيام المخزون", company.get("days_on_hand")),
+            ("مجموع تكلفة مبيعات الأصناف", items.get("cogs")),
+            ("مجموع متوسط مخزون الأصناف", items.get("average_inventory")),
+            ("دوران مجموع الأصناف", items.get("turnover")),
+        )
+    )
+    table = Section(
+        title="دوران المخزون لكل صنف",
+        columns=[
+            _text("product_name", "الصنف"),
+            _text("sku", "الكود"),
+            _number("quantity_sold", "الكمية المباعة"),
+            _money("cogs", "تكلفة المبيعات"),
+            _money("opening_value", "مخزون أول الفترة"),
+            _money("closing_value", "مخزون آخر الفترة"),
+            _money("average_value", "متوسط المخزون"),
+            _number("turnover", "معدل الدوران"),
+            _number("days_on_hand", "أيام المخزون"),
+            _text("reason_ar", "ملاحظة"),
+        ],
+        rows=list(payload.get("rows") or []),
+        totals={"cogs": items.get("cogs"), "average_value": items.get("average_inventory")},
+    )
+    return Document(title="دوران المخزون", sections=[summary, table])
+
+
 # ---------------------------------------------------------------------------
 # ميزان المراجعة والتدفقات النقدية والنسب
 # ---------------------------------------------------------------------------
@@ -1110,6 +1175,8 @@ REPORT_SPECS = {
     "sales-by-customer": ("المبيعات حسب العميل", _sales_by_customer),
     "sales-by-period": ("المبيعات حسب الفترة", _sales_by_period),
     "stock": ("تقرير المخزون", _stock),
+    "dead-stock": ("المخزون الراكد", _dead_stock),
+    "inventory-turnover": ("دوران المخزون", _inventory_turnover),
     "trial-balance": ("ميزان المراجعة", _trial_balance),
     "cash-flow": ("قائمة التدفقات النقدية", _cash_flow),
     "ratios": ("النسب المالية", _ratios),

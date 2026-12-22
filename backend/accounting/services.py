@@ -1593,6 +1593,7 @@ def post_journal(
     total_credit_fc = Decimal("0")
     prepared = []
     derived_base = False
+    derived_fc = False
     for raw in lines:
         account = raw["account"]
         if isinstance(account, str):

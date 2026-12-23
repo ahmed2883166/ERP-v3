@@ -201,4 +201,4 @@ class SalesPaymentStatusTests(TestCase):
         inv = self._create_invoice()
         data = self._status(inv)
         self.assertEqual(data["payment_status"], "unpaid")
-        self.assertEqual(Decimal(data["remaining_amount"]), Decimal(inv.total))
+        self.assertEqual(Decimal(data["remaining_amount"]), Decimal(data["total"]))

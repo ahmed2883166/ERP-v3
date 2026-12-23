@@ -11,7 +11,7 @@ import {
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad, CreateLink, PaymentStatusBadge } from "../components/ui";
+import { Card, DataTable, ErrorBox, Loading, PageHeader, StatusBadge, useLoad, CreateLink, PaymentStatusBadge } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { today, useLookups } from "./commercial";
 import { PrintDocumentButton } from "../components/PrintDocumentButton";
@@ -356,60 +356,89 @@ export default function CustomerReceiptsPage() {
         ) : (receipts.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد إيصالات بعد." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الرقم</th><th>التاريخ</th><th>العميل</th><th>حساب الخزينة</th><th className="num">المبلغ</th><th>الفواتير المسددة</th><th>ملاحظات</th><th>الحالة</th><th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(receipts.data ?? []).map((r) => (
-                  <tr key={r.id} {...rowLinkProps(`/retail/receipts/${r.id}`, navigate)}>
-                    <td>
-                      <Link to={`/retail/receipts/${r.id}`}>{r.number ?? r.id}</Link>
-                    </td>
-                    <td className="nowrap">{fmtDateDMY(r.receipt_date)}</td>
-                    <td>{r.customer_name ?? "—"}</td>
-                    <td>{r.treasury_account_name ?? "—"}</td>
-                    <td className="num">{fmtMoney(r.amount)}</td>
-                    <td className="num">
-                      {(r.allocations ?? []).length > 0 ? (
-                        (r.allocations ?? []).map((a, index) => (
-                          <span key={a.id ?? index}>
-                            {index > 0 ? "، " : ""}
-                            <Link to={`/retail/invoices/${a.invoice}`}>{a.invoice_number ?? a.invoice}</Link>:{" "}
-                            {fmtMoney(a.amount)}{" "}
-                            <PaymentStatusBadge status={a.invoice_payment_status} />
-                          </span>
-                        ))
-                      ) : (
-                        "—"
-                      )}
-                    </td>
-                    <td>{r.notes ?? "—"}</td>
-                    <td>
-                      {r.status === "REVERSED" ? (
-                        <StatusBadge tone="red">معكوس</StatusBadge>
-                      ) : (
-                        <StatusBadge tone="green">مرحّل</StatusBadge>
-                      )}
-                    </td>
-                    <td>
-                      <RowActions primary={<PrintDocumentButton docType="customer_receipt" id={r.id} />}>
-                        <Button variant="secondary" size="sm" type="button" onClick={() => setHistoryDoc(historyDoc?.id === r.id ? null : r)}>سجل</Button>
-                        {canReverse && r.status !== "REVERSED" && (
-                          <Button variant="outline-danger" size="sm" type="button" disabled={busyId === r.id} onClick={() => void reverseReceipt(r)}>
-                            {busyId === r.id ? "جارٍ العكس…" : "عكس"}
-                          </Button>
-                        )}
-                      </RowActions>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable<CustomerReceipt>
+            rows={receipts.data ?? []}
+            rowKey={(r) => r.id}
+            searchable={false}
+            rowProps={(r) => rowLinkProps(`/retail/receipts/${r.id}`, navigate)}
+            columns={[
+              {
+                key: "number",
+                header: "الرقم",
+                width: "8.5rem",
+                render: (r) => <Link to={`/retail/receipts/${r.id}`}>{r.number ?? r.id}</Link>,
+              },
+              {
+                key: "receipt_date",
+                header: "التاريخ",
+                date: true,
+                render: (r) => fmtDateDMY(r.receipt_date),
+              },
+              {
+                key: "customer",
+                header: "العميل",
+                emphasis: "name",
+                render: (r) => r.customer_name ?? "—",
+                // الحقول الزايدة (حساب الخزينة، الفواتير المسددة، الملاحظات)
+                // تنزل سطر تفاصيل تحت اسم العميل بدل أعمدة في الصف: معيار
+                // الجداول — الصف يبقى خمسة أعمدة وارتفاعه ثابت.
+                secondary: (r) => {
+                  const allocations = r.allocations ?? [];
+                  return (
+                    <span className="muted small">
+                      {r.treasury_account_name ?? "—"}
+                      {" · "}
+                      {allocations.length > 0
+                        ? allocations.map((a, index) => (
+                            <span key={a.id ?? index}>
+                              {index > 0 ? "، " : ""}
+                              <Link to={`/retail/invoices/${a.invoice}`}>
+                                {a.invoice_number ?? a.invoice}
+                              </Link>
+                              : {fmtMoney(a.amount)}{" "}
+                              <PaymentStatusBadge status={a.invoice_payment_status} />
+                            </span>
+                          ))
+                        : "بلا فواتير مسددة"}
+                      {r.notes ? ` — ${r.notes}` : ""}
+                    </span>
+                  );
+                },
+              },
+              {
+                key: "amount",
+                header: "المبلغ",
+                numeric: true,
+                render: (r) => fmtMoney(r.amount),
+              },
+              {
+                key: "status",
+                header: "الحالة",
+                render: (r) =>
+                  r.status === "REVERSED" ? (
+                    <StatusBadge tone="red">معكوس</StatusBadge>
+                  ) : (
+                    <StatusBadge tone="green">مرحّل</StatusBadge>
+                  ),
+              },
+              {
+                key: "actions",
+                header: "إجراءات",
+                render: (r) => (
+                  <RowActions primary={<PrintDocumentButton docType="customer_receipt" id={r.id} />}>
+                    <Button variant="secondary" size="sm" type="button" onClick={() => setHistoryDoc(historyDoc?.id === r.id ? null : r)}>
+                      سجل
+                    </Button>
+                    {canReverse && r.status !== "REVERSED" && (
+                      <Button variant="outline-danger" size="sm" type="button" disabled={busyId === r.id} onClick={() => void reverseReceipt(r)}>
+                        {busyId === r.id ? "جارٍ العكس…" : "عكس"}
+                      </Button>
+                    )}
+                  </RowActions>
+                ),
+              },
+            ]}
+          />
         )}
       </Card>
         </>

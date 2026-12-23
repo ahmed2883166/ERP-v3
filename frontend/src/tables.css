@@ -915,7 +915,10 @@ input[type="radio"]:disabled {
 
 /* ---------- الحاوية ---------- */
 .table-wrap {
-  overflow: auto;                 /* عمودي للرأس الثابت؛ أفقي فقط لو زادت الأعمدة عن المعيار */
+  /* عمودي فقط (الرأس الثابت). التمرير الأفقي ممنوع: الأعمدة الزايدة تنزل
+     صف تفاصيل تحت السجل (renderDetailRow في DataTable). */
+  overflow-y: auto;
+  overflow-x: hidden;
   max-height: min(70vh, 760px);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
@@ -966,6 +969,19 @@ table.table,
 .table col.col-status,  .table th.col-status  { width: 9.5rem; }
 .table col.col-actions, .table th.col-actions { width: 8rem; }
 .table col.col-name,    .table th.col-name    { width: auto; }
+
+/* ---------- صف التفاصيل تحت السجل ---------- */
+/* الأعمدة الزايدة تنزل هنا بدل تمرير أفقي (معيار الجداول، قسم ١.١):
+   صف واحد بعرض الجدول كامل، بخلفية هادئة وحد علوي متقطّع، والنص يلتف. */
+.table-detail-row > td {
+  background: var(--surface-muted);
+  border-top: 1px dashed var(--border-strong);
+  padding: 0.55rem 0.7rem;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.table-detail-row > td > * + * { margin-top: 0.35rem; }
 
 /* ---------- الرأس: ثابت، تباين أقوى من surface-muted على surface ---------- */
 .table thead th {
@@ -1137,9 +1153,10 @@ table.table,
 
 .cell-name__secondary {
   display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  /* السطر الثانوي هو مكان الحقول الزايدة (صف تفاصيل مصغّر) — يلتف ولا يُقص،
+     وإلا ضاع محتواه: كان nowrap + ellipsis فيُقطع «فاتورة …: المبلغ». */
+  overflow-wrap: anywhere;
+  white-space: normal;
   font-size: 0.72rem;
   font-weight: 400;
   line-height: 1.15;

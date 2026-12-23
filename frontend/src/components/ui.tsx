@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent, type HTMLAttributes, type ReactNode } from "react";
 import { Link, type LinkProps } from "react-router-dom";
 import { RowActions } from "./RowActions";
 import { TableSearch, filterRows, nodeText } from "./TableSearch";
@@ -162,6 +162,16 @@ export interface DataTableProps<T> {
   rows: T[];
   rowKey?: (row: T, index: number) => string | number;
   rowClassName?: (row: T, index: number) => string | undefined;
+  /** خصائص صف إضافية تُدمج على <tr> — مثل نقر الصف لفتح المستند
+   *  (rowLinkProps) الذي كانت الشاشات تكتبه على <tr> بإيدها. */
+  rowProps?: (row: T, index: number) => HTMLAttributes<HTMLTableRowElement>;
+  /** صف تفاصيل تحت الصف (colSpan كامل) — يعيد null فلا يُعرض شيء.
+   *  هذا هو المكان الشرعي للأعمدة الزايدة: تنزل سطر تفاصيل تحت السجل
+   *  بدل تمرير أفقي (معيار الجداول، قسم ١.١). */
+  renderDetailRow?: (row: T, index: number) => ReactNode;
+  /** كلاس إضافي على <table> نفسه، مثال "table--mobile-cards" أو
+   *  "table--statement". يبقى مع "table" و"table--dense" و"sticky-actions". */
+  tableClassName?: string;
   /** صف الإجماليات: مصفوفة بنفس عدد الأعمدة (null لخلية فارغة)،
    *  وتأخذ كل خلية كلاسات عمودها تلقائيًا (num/total). */
   footer?: ReactNode | ReactNode[];
@@ -289,6 +299,9 @@ export function DataTable<T>({
   rows,
   rowKey,
   rowClassName,
+  rowProps,
+  renderDetailRow,
+  tableClassName,
   footer,
   emptyMessage,
   empty,
@@ -320,6 +333,7 @@ export function DataTable<T>({
     "table",
     dense ? "table--dense" : undefined,
     sticky ? "sticky-actions" : undefined,
+    tableClassName,
   ]
     .filter(Boolean)
     .join(" ");
@@ -361,10 +375,17 @@ export function DataTable<T>({
         </thead>
         <tbody>
           {visibleRows.length > 0 ? (
-            visibleRows.map((row, index) => (
+            visibleRows.map((row, index) => {
+              const key = rowKey ? rowKey(row, index) : index;
+              const extra = rowProps?.(row, index);
+              const detail = renderDetailRow?.(row, index);
+              return (
+              <Fragment key={key}>
               <tr
-                key={rowKey ? rowKey(row, index) : index}
-                className={rowClassName?.(row, index)}
+                {...extra}
+                className={
+                  [rowClassName?.(row, index), extra?.className].filter(Boolean).join(" ") || undefined
+                }
               >
                 {columns.map((column) => {
                   const content = cellContent(column, row);
@@ -390,7 +411,14 @@ export function DataTable<T>({
                   );
                 })}
               </tr>
-            ))
+              {detail ? (
+                <tr className="table-detail-row">
+                  <td colSpan={columns.length}>{detail}</td>
+                </tr>
+              ) : null}
+              </Fragment>
+              );
+            })
           ) : (
             <tr>
               <td className="table-empty-cell" colSpan={columns.length}>

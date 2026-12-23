@@ -304,21 +304,21 @@ export default function AdjustmentsPage() {
         ) : (adjustments.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد تسويات بعد." />
         ) : (
-          <DataTable
+          <DataTable<StockAdjustment>
+            rows={adjustments.data ?? []}
+            rowKey={(a) => a.id}
             columns={[
+              { key: "number", header: "الرقم", render: (a) => a.number ?? a.id },
               {
-                key: "number",
-                header: "الرقم",
-                className: "nowrap",
-                width: "7rem",
-                render: (a) => a.number ?? a.id,
+                key: "adjustment_date",
+                header: "التاريخ",
+                date: true,
+                render: (a) => fmtDateDMY(a.adjustment_date),
               },
-              { key: "adjustment_date", header: "التاريخ", date: true, render: (a) => fmtDateDMY(a.adjustment_date) },
-              { key: "branch_name", header: "الفرع", width: "9rem", render: (a) => a.branch_name ?? "—" },
+              { key: "branch", header: "الفرع", render: (a) => a.branch_name ?? "—" },
               {
                 key: "status",
                 header: "الحالة",
-                width: "8rem",
                 render: (a) => <DocStatusBadge status={a.status} label={statusAr(a.status)} />,
               },
               {
@@ -343,13 +343,7 @@ export default function AdjustmentsPage() {
                       render: (a: StockAdjustment) => (
                         <>
                           {a.status === "DRAFT" && (
-                            <Button
-                              variant="outline-secondary"
-                              size="sm"
-                              type="button"
-                              disabled={actions.busy(a.id)}
-                              onClick={() => void actions.act(a.id, "post", a.number)}
-                            >
+                            <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(a.id)} onClick={() => void actions.act(a.id, "post", a.number)}>
                               ترحيل
                             </Button>
                           )}
@@ -359,8 +353,6 @@ export default function AdjustmentsPage() {
                   ]
                 : []),
             ]}
-            rows={adjustments.data ?? []}
-            rowKey={(a) => a.id}
           />
         )}
       </Card>

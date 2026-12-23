@@ -13,6 +13,7 @@ import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import {
   Card,
+  DataTable,
   DocumentStatusBadge,
   ErrorBox,
   Loading,
@@ -312,84 +313,87 @@ export default function SalesOrdersPage() {
           ) : (orders.data ?? []).length === 0 ? (
             <EmptyState title="لا توجد أوامر بيع بعد." />
           ) : (
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>الرقم</th>
-                    <th>التاريخ</th>
-                    <th>العميل</th>
-                    <th className="num">الإجمالي</th>
-                    <th>الحالة</th>
-                    <th>مرفقات</th>
-                    {showActions && <th>إجراءات</th>}
-                  </tr>
-                </thead>
-                <tbody>
-                  {(orders.data ?? []).map((o) => (
-                    <tr key={o.id}>
-                      <td className="nowrap">{o.number ?? o.id}</td>
-                      <td className="nowrap">{fmtDateDMY(o.order_date)}</td>
-                      <td>{o.customer_name ?? "—"}</td>
-                      <td className="num">{fmtMoney(o.total ?? 0)}</td>
-                      <td>
-                        <DocumentStatusBadge status={o.status} />
-                      </td>
-                      <td>
-                        <Button variant="secondary" size="sm" type="button" onClick={() => setAttachFor(attachFor?.id === o.id ? null : o)}
-                        >
-                          {attachFor?.id === o.id ? "إخفاء" : "مرفقات"}
-                        </Button>
-                        <Button variant="secondary" size="sm" type="button" onClick={() => setHistoryFor(historyFor?.id === o.id ? null : o)}
-                        >
-                          {historyFor?.id === o.id ? "إخفاء السجل" : "سجل"}
-                        </Button>
-                      </td>
-                      {showActions && (
-                        <td className="row-actions">
+            <DataTable<SalesOrder>
+              rows={orders.data ?? []}
+              rowKey={(o) => o.id}
+              searchable={false}
+              columns={[
+                { key: "number", header: "الرقم", className: "nowrap", render: (o) => o.number ?? o.id },
+                {
+                  key: "order_date",
+                  header: "التاريخ",
+                  date: true,
+                  render: (o) => fmtDateDMY(o.order_date),
+                },
+                {
+                  key: "customer",
+                  header: "العميل",
+                  emphasis: "name",
+                  render: (o) => o.customer_name ?? "—",
+                },
+                {
+                  key: "total",
+                  header: "الإجمالي",
+                  numeric: true,
+                  render: (o) => fmtMoney(o.total ?? 0),
+                },
+                {
+                  key: "status",
+                  header: "الحالة",
+                  render: (o) => <DocumentStatusBadge status={o.status} />,
+                },
+                {
+                  key: "attachments",
+                  header: "مرفقات",
+                  render: (o) => (
+                    <>
+                      <Button variant="secondary" size="sm" type="button" onClick={() => setAttachFor(attachFor?.id === o.id ? null : o)}>
+                        {attachFor?.id === o.id ? "إخفاء" : "مرفقات"}
+                      </Button>
+                      <Button variant="secondary" size="sm" type="button" onClick={() => setHistoryFor(historyFor?.id === o.id ? null : o)}>
+                        {historyFor?.id === o.id ? "إخفاء السجل" : "سجل"}
+                      </Button>
+                    </>
+                  ),
+                },
+                ...(showActions
+                  ? [
+                      {
+                        key: "actions",
+                        header: "إجراءات",
+                        render: (o: SalesOrder) => (
                           <RowActions
                             primary={
-                              canView ? (
-                                <PrintDocumentButton docType="sales_order" id={o.id} />
-                              ) : null
+                              canView ? <PrintDocumentButton docType="sales_order" id={o.id} /> : null
                             }
                           >
-                          {canEdit && o.status === "DRAFT" && (
-                            <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(o.id)} onClick={() => void actions.act(o.id, "confirm")}
-                            >
-                              تأكيد
-                            </Button>
-                          )}
-                          {canCreate && o.status === "CONFIRMED" && (
-                            <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(o.id)} onClick={() => openConvert(o)}
-                            >
-                              تحويل لفاتورة
-                            </Button>
-                          )}
-                          {canCreate && o.status === "CONFIRMED" && (
-                            <Link
-                              className="btn btn-sm btn-outline-secondary"
-                              to="/retail/delivery-notes"
-                            >
-                              تسليم
-                            </Link>
-                          )}
-                          {canEdit &&
-                            (o.status === "DRAFT" ||
-                              o.status === "CONFIRMED") && (
-                              <Button variant="outline-danger" size="sm" type="button" disabled={actions.busy(o.id)} onClick={() => void actions.act(o.id, "cancel")}
-                              >
+                            {canEdit && o.status === "DRAFT" && (
+                              <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(o.id)} onClick={() => void actions.act(o.id, "confirm")}>
+                                تأكيد
+                              </Button>
+                            )}
+                            {canCreate && o.status === "CONFIRMED" && (
+                              <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(o.id)} onClick={() => openConvert(o)}>
+                                تحويل لفاتورة
+                              </Button>
+                            )}
+                            {canCreate && o.status === "CONFIRMED" && (
+                              <Link className="btn btn-sm btn-outline-secondary" to="/retail/delivery-notes">
+                                تسليم
+                              </Link>
+                            )}
+                            {canEdit && (o.status === "DRAFT" || o.status === "CONFIRMED") && (
+                              <Button variant="outline-danger" size="sm" type="button" disabled={actions.busy(o.id)} onClick={() => void actions.act(o.id, "cancel")}>
                                 إلغاء
                               </Button>
                             )}
                           </RowActions>
-                        </td>
-                      )}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                        ),
+                      },
+                    ]
+                  : []),
+              ]}
+            />
           )}
         </Card>
       )}

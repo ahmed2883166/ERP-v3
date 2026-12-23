@@ -8,7 +8,7 @@ import {
   type ProductSerial,
 } from "../api";
 import { useAuth } from "../auth";
-import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad } from "../components/ui";
+import { Card, DataTable, ErrorBox, Loading, PageHeader, StatusBadge, useLoad } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { useLookups } from "./commercial";
 import { fmtDateDMY } from "../dates";
@@ -110,36 +110,36 @@ export default function BatchesPage() {
         ) : (batches.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد تشغيلات مطابقة." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>المنتج</th>
-                  <th>التشغيلة</th>
-                  <th>الفرع</th>
-                  <th>الكمية</th>
-                  <th>تاريخ الصلاحية</th>
-                  <th>الحالة</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(batches.data ?? []).map((b) => (
-                  <tr key={b.id}>
-                    <td>{b.product_name ?? b.product}</td>
-                    <td>{b.batch_number}</td>
-                    <td>{b.branch_name ?? "—"}</td>
-                    <td className="num">{b.quantity}</td>
-                    <td className="nowrap">{fmtDateDMY(b.expiry_date)}</td>
-                    <td>
-                      <StatusBadge tone={b.is_expired ? "red" : "green"}>
-                        {b.is_expired ? "منتهية" : "صالحة"}
-                      </StatusBadge>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable<ProductBatch>
+            rows={batches.data ?? []}
+            rowKey={(b) => b.id}
+            columns={[
+              {
+                key: "product",
+                header: "المنتج",
+                emphasis: "name",
+                render: (b) => b.product_name ?? b.product,
+              },
+              { key: "batch_number", header: "التشغيلة", className: "col-code", render: (b) => b.batch_number },
+              { key: "branch", header: "الفرع", render: (b) => b.branch_name ?? "—" },
+              { key: "quantity", header: "الكمية", numeric: true, render: (b) => b.quantity },
+              {
+                key: "expiry_date",
+                header: "تاريخ الصلاحية",
+                date: true,
+                render: (b) => fmtDateDMY(b.expiry_date),
+              },
+              {
+                key: "status",
+                header: "الحالة",
+                render: (b) => (
+                  <StatusBadge tone={b.is_expired ? "red" : "green"}>
+                    {b.is_expired ? "منتهية" : "صالحة"}
+                  </StatusBadge>
+                ),
+              },
+            ]}
+          />
         )}
       </Card>
 
@@ -168,32 +168,30 @@ export default function BatchesPage() {
         ) : (serials.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد سيريالات مطابقة." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>السيريال</th>
-                  <th>المنتج</th>
-                  <th>الفرع</th>
-                  <th>الحالة</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(serials.data ?? []).map((s) => (
-                  <tr key={s.id}>
-                    <td>{s.serial_number}</td>
-                    <td>{s.product_name ?? s.product}</td>
-                    <td>{s.branch_name ?? "—"}</td>
-                    <td>
-                      <StatusBadge tone={s.status === "AVAILABLE" ? "green" : s.status === "SOLD" ? "blue" : "grey"}>
-                        {KIND_LABEL[s.status] ?? s.status}
-                      </StatusBadge>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable<ProductSerial>
+            rows={serials.data ?? []}
+            rowKey={(s) => s.id}
+            searchable={false}
+            columns={[
+              { key: "serial_number", header: "السيريال", className: "col-code", render: (s) => s.serial_number },
+              {
+                key: "product",
+                header: "المنتج",
+                emphasis: "name",
+                render: (s) => s.product_name ?? s.product,
+              },
+              { key: "branch", header: "الفرع", render: (s) => s.branch_name ?? "—" },
+              {
+                key: "status",
+                header: "الحالة",
+                render: (s) => (
+                  <StatusBadge tone={s.status === "AVAILABLE" ? "green" : s.status === "SOLD" ? "blue" : "grey"}>
+                    {KIND_LABEL[s.status] ?? s.status}
+                  </StatusBadge>
+                ),
+              },
+            ]}
+          />
         )}
       </Card>
     </div>

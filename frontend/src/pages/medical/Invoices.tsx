@@ -111,6 +111,7 @@ export default function InvoicesPage() {
               ]}
               rows={selected.lines ?? []}
               rowKey={(l) => l.id}
+  tableClassName="table--mobile-cards"
 />
           )}
           {(selected.adjustments_detail ?? []).length > 0 && (
@@ -260,6 +261,7 @@ export default function InvoicesPage() {
           </div>
         )}
               rowKey={(inv) => inv.id}
+  tableClassName="table--mobile-cards"
 />
           </div>
         )}

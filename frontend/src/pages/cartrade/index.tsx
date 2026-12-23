@@ -717,6 +717,7 @@ export function CartradeVehiclesPage() {
             rows={filtered}
             rowKey={(v) => v.id}
             rowClassName={(v) => Number(v.id) === selected ? "selected" : undefined}
+  tableClassName="table--mobile-cards"
 />
         )}
       </Card>
@@ -1048,6 +1049,7 @@ export function CartradeExpensesPage() {
             ]}
             rows={filtered}
             rowKey={(e) => e.id}
+  tableClassName="table--mobile-cards"
 />
         )}
       </Card>
@@ -1320,6 +1322,7 @@ export function CartradeReservationsPage() {
           </div>
         )}
             rowKey={(r) => r.id}
+  tableClassName="table--mobile-cards"
 />
         )}
       </Card>
@@ -1366,7 +1369,11 @@ export function CartradeProfitabilityPage() {
       : [];
 
   // صف الإجماليات: مجموع أرقام الشاشة نفسها، فلا يُقرأ التقرير سطرًا سطرًا.
-  const num = (value: unknown) => Number(value ?? 0) || 0;
+  // أرقام الشاشة قد تصل منسّقة بفواصل آلاف — تُقرأ كرقم صحيح بدل صفر.
+  const num = (value: unknown) => {
+    const n = Number(String(value ?? 0).replace(/,/g, ""));
+    return Number.isFinite(n) ? n : 0;
+  };
   const totals = rows.reduce(
     (acc, r) => ({
       cost: acc.cost + num(r.total_cost ?? r.cost),
@@ -1415,36 +1422,18 @@ export function CartradeProfitabilityPage() {
         ) : rows.length === 0 ? (
           <EmptyState title="لا توجد بيانات في الفترة." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>العربية</th>
-                  <th className="num">التكلفة</th>
-                  <th className="num">سعر البيع</th>
-                  <th className="num">الربح</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((r, i) => (
-                  <tr key={r.id ?? i}>
-                    <td>{r.chassis_number ?? r.vehicle ?? r.label ?? "—"}</td>
-                    <td className="num">{fmtMoney(r.total_cost ?? r.cost)}</td>
-                    <td className="num">{fmtMoney(r.sale_price ?? r.revenue)}</td>
-                    <td className="num">{fmtMoney(r.profit ?? r.margin)}</td>
-                  </tr>
-                ))}
-              </tbody>
-              <tfoot>
-                <tr>
-                  <th>الإجمالي</th>
-                  <th className="num">{fmtMoney(totals.cost)}</th>
-                  <th className="num">{fmtMoney(totals.sale)}</th>
-                  <th className="num">{fmtMoney(totals.profit)}</th>
-                </tr>
-              </tfoot>
-            </table>
-          </div>
+          <DataTable
+            columns={[
+              { key: "c1", header: "العربية", text: true, render: (r) => r.chassis_number ?? r.vehicle ?? r.label ?? "—" },
+              { key: "c2", header: "التكلفة", numeric: true, render: (r) => fmtMoney(r.total_cost ?? r.cost) },
+              { key: "c3", header: "سعر البيع", numeric: true, render: (r) => fmtMoney(r.sale_price ?? r.revenue) },
+              { key: "c4", header: "الربح", numeric: true, render: (r) => fmtMoney(r.profit ?? r.margin) },
+            ]}
+            rows={rows}
+            rowKey={(r, i) => r.id ?? i}
+            footer={["الإجمالي", fmtMoney(totals.cost), fmtMoney(totals.sale), fmtMoney(totals.profit)]}
+            tableClassName="table--mobile-cards"
+          />
         )}
       </Card>
       {showPrint ? (

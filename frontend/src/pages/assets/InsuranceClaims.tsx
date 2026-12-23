@@ -231,6 +231,7 @@ export default function InsuranceClaimsPage() {
           </div>
         )}
             rowKey={(c) => c.id}
+  tableClassName="table--mobile-cards"
 />
         )}
         {!list.error && (list.data ?? []).length === 0 && <EmptyState title="لا توجد مطالبات بعد — اضغط «+ مطالبة جديدة» لتسجيل أول حادث ومطالبة." />}

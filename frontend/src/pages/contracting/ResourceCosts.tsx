@@ -394,6 +394,7 @@ export default function ResourceCostsPage() {
           </div>
         )}
                 rowKey={(it) => it.id}
+  tableClassName="table--mobile-cards"
 />
             )}
           </Card>

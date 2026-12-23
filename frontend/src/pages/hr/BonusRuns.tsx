@@ -209,6 +209,7 @@ export default function BonusRunsPage() {
             rows={runs.data ?? []}
             rowKey={(r) => r.id}
             emptyMessage="لا توجد بيانات بعد."
+  tableClassName="table--mobile-cards"
 />
         )}
         {(() => {
@@ -219,61 +220,83 @@ export default function BonusRunsPage() {
               <h3 style={{ fontSize: "0.95rem", marginBottom: "0.5rem" }}>
                 بنود دورة «{run.title}» — {run.lines.length} موظف بإجمالي {fmtMoney(run.total_amount)}
               </h3>
-              <div className="table-wrap"><table className="table">
-                <thead><tr><th>الموظف</th><th>المبلغ</th><th>الحالة</th>{run.status === "draft" && (canEdit || canDeleteLine) && <th>تعديل</th>}</tr></thead>
-                <tbody>
-                  {run.lines.map((l) => {
-                    const editable = run.status === "draft" && canEdit;
-                    const value = lineAmounts[l.id] ?? String(l.amount);
-                    return (
-                      <tr key={l.id}>
-                        <td>{l.employee_name}</td>
-                        <td>
-                          {editable ? (
-                            <input
-                              type="number"
-                              step="0.01"
-                              min="0"
-                              value={value}
-                              style={{ maxWidth: 120 }}
-                              onChange={(e) => setLineAmounts({ ...lineAmounts, [l.id]: e.target.value })}
-                            />
-                          ) : (
-                            fmtMoney(l.amount)
-                          )}
-                        </td>
-                        <td>{l.included_at ? "أُدرجت في دورة مرتبات" : l.included_cycle ? "مسحوبة بانتظار اعتماد الدورة" : "لم تُسحب بعد"}</td>
-                        {run.status === "draft" && (canEdit || canDeleteLine) && (
-                          <td className="row-actions">
-                            {editable && (<Button variant="outline-secondary" size="sm" type="button" disabled={busy || Number(value) === Number(l.amount)} onClick={() =>
-                                void performRun(async () => {
-                                  await apiPatch(`/hr/bonus-lines/${l.id}/`, { amount: Number(value) });
-                                  setLineAmounts((prev) => {
-                                    const next = { ...prev };
-                                    delete next[l.id];
-                                    return next;
-                                  });
-                                })
-                              }
-                            >
-                              حفظ
-                            </Button>)}{" "}
-                            {canDeleteLine && (
-                              <Button variant="outline-danger" size="sm" type="button" disabled={busy} onClick={() => {
-                                  if (!window.confirm(`حذف بند ${l.employee_name} من دورة «${run.title}»؟`)) return;
-                                  void performRun(() => apiDelete(`/hr/bonus-lines/${l.id}/`));
-                                }}
-                              >
-                                حذف
-                              </Button>
-                            )}
-                          </td>
-                        )}
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table></div>
+              <DataTable
+                columns={[
+                  { key: "c1", header: "الموظف", text: true, render: (l) => l.employee_name },
+                  {
+                    key: "c2",
+                    header: "المبلغ",
+                    numeric: true,
+                    render: (l) => {
+                      const editable = run.status === "draft" && canEdit;
+                      const value = lineAmounts[l.id] ?? String(l.amount);
+                      return editable ? (
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={value}
+                          style={{ maxWidth: 120 }}
+                          onChange={(e) => setLineAmounts({ ...lineAmounts, [l.id]: e.target.value })}
+                        />
+                      ) : (
+                        fmtMoney(l.amount)
+                      );
+                    },
+                  },
+                  {
+                    key: "c3",
+                    header: "الحالة",
+                    render: (l) =>
+                      l.included_at
+                        ? "أُدرجت في دورة مرتبات"
+                        : l.included_cycle
+                          ? "مسحوبة بانتظار اعتماد الدورة"
+                          : "لم تُسحب بعد",
+                  },
+                  ...(run.status === "draft" && (canEdit || canDeleteLine)
+                    ? [{
+                        key: "actions",
+                        header: "تعديل",
+                        render: (l: BonusLineRow) => {
+                          const editable = run.status === "draft" && canEdit;
+                          const value = lineAmounts[l.id] ?? String(l.amount);
+                          return (
+                            <>
+                              {editable && (
+                                <Button variant="outline-secondary" size="sm" type="button" disabled={busy || Number(value) === Number(l.amount)} onClick={() =>
+                                    void performRun(async () => {
+                                      await apiPatch(`/hr/bonus-lines/${l.id}/`, { amount: Number(value) });
+                                      setLineAmounts((prev) => {
+                                        const next = { ...prev };
+                                        delete next[l.id];
+                                        return next;
+                                      });
+                                    })
+                                  }
+                                >
+                                  حفظ
+                                </Button>
+                              )}{" "}
+                              {canDeleteLine && (
+                                <Button variant="outline-danger" size="sm" type="button" disabled={busy} onClick={() => {
+                                    if (!window.confirm(`حذف بند ${l.employee_name} من دورة «${run.title}»؟`)) return;
+                                    void performRun(() => apiDelete(`/hr/bonus-lines/${l.id}/`));
+                                  }}
+                                >
+                                  حذف
+                                </Button>
+                              )}
+                            </>
+                          );
+                        },
+                      }]
+                    : []),
+                ]}
+                rows={run.lines}
+                rowKey={(l) => l.id}
+                tableClassName="table--mobile-cards"
+              />
               {run.status === "draft" && canCreate && (
                 <div className="form-grid" style={{ marginTop: "0.75rem" }}>
                   <label className="field">

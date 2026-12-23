@@ -374,6 +374,7 @@ export default function RulesPage() {
             ]}
             rows={filtered}
             rowKey={(r) => r.id}
+  tableClassName="table--mobile-cards"
 />
         )}
       </Card>
@@ -398,6 +399,7 @@ export default function RulesPage() {
             ]}
             rows={taxTables.data ?? []}
             rowKey={(t) => t.id}
+  tableClassName="table--mobile-cards"
 />
         )}
 
@@ -433,6 +435,7 @@ export default function RulesPage() {
             ]}
             rows={taxVersions.data ?? []}
             rowKey={(v) => v.id}
+  tableClassName="table--mobile-cards"
 />
         )}
 

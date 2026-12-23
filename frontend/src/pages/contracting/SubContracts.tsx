@@ -448,6 +448,7 @@ export default function SubContractsPage() {
           </div>
         )}
             rowKey={(c) => c.id}
+  tableClassName="table--mobile-cards"
 />
         )}
       </Card>

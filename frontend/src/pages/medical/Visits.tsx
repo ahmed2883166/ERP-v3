@@ -12,6 +12,7 @@ import {
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink,
   DataTable,
+  type DataTableColumn,
 } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { AdjustmentSelection, useAdjustmentSelection } from "../../components/InvoiceAdjustments";
@@ -337,8 +338,8 @@ export default function VisitsPage() {
           <DataTable
             columns={[
               { key: "c1", header: "رقم الزيارة", render: (v) => docNumber(v) },
-              { key: "c2", header: "المريض", render: (v) => v.patient_name ?? `#${v.patient}` },
-              { key: "c3", header: "الطبيب", render: (v) => v.doctor_name ?? `#${v.doctor}` },
+              { key: "c2", header: "المريض", render: (v) => v.patient_name || (v.patient != null ? `#${v.patient}` : "—") },
+              { key: "c3", header: "الطبيب", render: (v) => v.doctor_name || (v.doctor != null ? `#${v.doctor}` : "—") },
               {
                 key: "c4",
                 header: "التاريخ",
@@ -367,6 +368,7 @@ export default function VisitsPage() {
             ]}
             rows={visits.data ?? []}
             rowKey={(v) => v.id}
+  tableClassName="table--mobile-cards"
 />
         )}
       </Card>
@@ -537,6 +539,7 @@ function VisitDetail({
           ]}
           rows={rx?.lines ?? []}
           rowKey={(l) => l.id}
+  tableClassName="table--mobile-cards"
 />
       )}
       {visit.status === "OPEN" && (canCreate || (canPost && rx?.status === "DRAFT")) && (
@@ -606,44 +609,45 @@ function VisitDetail({
 
       <h3>طلبات الفحوصات</h3>
       {labs.length > 0 && (
-        <div className="table-wrap">
-          <table className="table">
-            <thead>
-              <tr><th>النوع</th><th>الفحص</th><th>السعر</th><th>الحالة</th><th>النتيجة</th>{canEdit && <th>إجراءات</th>}</tr>
-            </thead>
-            <tbody>
-              {labs.map((l) => (
-                <tr key={l.id}>
-                  <td>{LAB_KIND_AR[l.kind] ?? l.kind}</td>
-                  <td>{l.test_name}</td>
-                  <td>{String(l.price)}</td>
-                  <td><StatusPill status={l.status} labels={LAB_STATUS_AR} /></td>
-                  <td>{l.result_text || "—"}</td>
-                  {canEdit && <td>
-                    {l.status === "ORDERED" && (
-                      <>
-                        <Button variant="outline-primary" size="sm" type="button" onClick={() => {
-                          const r = window.prompt("نص النتيجة:", "");
-                          if (r != null && r.trim()) {
-                            void wrap(() => medicalApi.labOrders.recordResult(l.id, { result_text: r.trim() }));
-                          }
-                        }}>
-                          تسجيل النتيجة
-                        </Button>{" "}
-                        <Button variant="outline-danger" size="sm" type="button" onClick={() => {
-                          if (!window.confirm("إلغاء طلب الفحص؟ لن يُسجَّل له نتيجة بعد الإلغاء.")) return;
-                          void wrap(() => medicalApi.labOrders.cancel(l.id));
-                        }} disabled={busy}>
-                          إلغاء
-                        </Button>
-                      </>
-                    )}
-                  </td>}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <DataTable
+          columns={[
+            { key: "c1", header: "النوع", render: (l) => LAB_KIND_AR[l.kind] ?? l.kind },
+            { key: "c2", header: "الفحص", text: true, render: (l) => l.test_name },
+            { key: "c3", header: "السعر", numeric: true, render: (l) => fmtMoney(Number(l.price)) },
+            { key: "c4", header: "الحالة", render: (l) => <StatusPill status={l.status} labels={LAB_STATUS_AR} /> },
+            { key: "c5", header: "النتيجة", text: true, render: (l) => l.result_text || "—" },
+            ...(canEdit
+              ? ([
+                  {
+                    key: "actions",
+                    header: "إجراءات",
+                    render: (l) =>
+                      l.status === "ORDERED" ? (
+                        <>
+                          <Button variant="outline-primary" size="sm" type="button" onClick={() => {
+                            const r = window.prompt("نص النتيجة:", "");
+                            if (r != null && r.trim()) {
+                              void wrap(() => medicalApi.labOrders.recordResult(l.id, { result_text: r.trim() }));
+                            }
+                          }}>
+                            تسجيل النتيجة
+                          </Button>{" "}
+                          <Button variant="outline-danger" size="sm" type="button" onClick={() => {
+                            if (!window.confirm("إلغاء طلب الفحص؟ لن يُسجَّل له نتيجة بعد الإلغاء.")) return;
+                            void wrap(() => medicalApi.labOrders.cancel(l.id));
+                          }} disabled={busy}>
+                            إلغاء
+                          </Button>
+                        </>
+                      ) : null,
+                  },
+                ] as DataTableColumn<LabOrder>[])
+              : []),
+          ] as DataTableColumn<typeof labs[number]>[]}
+          rows={labs}
+          rowKey={(l) => l.id}
+          tableClassName="table--mobile-cards"
+        />
       )}
       {visit.status === "OPEN" && canCreate && (
         <div className="form-grid">

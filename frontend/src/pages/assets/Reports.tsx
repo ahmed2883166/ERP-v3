@@ -256,6 +256,7 @@ export default function ReportsPage() {
           </div>
         )}
               rowKey={(r) => r.id}
+  tableClassName="table--mobile-cards"
 />
           </>
         )}
@@ -317,6 +318,7 @@ export default function ReportsPage() {
           </div>
         )}
               rowKey={(r) => `${r.asset_account}-${r.accumulated_account}`}
+  tableClassName="table--mobile-cards"
 />
             {reconciliation.data.unmapped.length > 0 && (
               <p className="muted">
@@ -365,6 +367,7 @@ export default function ReportsPage() {
               ]}
               rows={movement.rows}
               rowKey={(r) => r.code}
+  tableClassName="table--mobile-cards"
 />
           </>
         )}
@@ -399,6 +402,7 @@ export default function ReportsPage() {
                     ]}
                     rows={u.projection.slice(0, 24)}
                     rowKey={(p) => p.period}
+  tableClassName="table--mobile-cards"
 />
                   {u.projection.length > 24 && (
                     <p className="muted">
@@ -470,6 +474,7 @@ export default function ReportsPage() {
           </div>
         )}
             rowKey={(d) => d.id}
+  tableClassName="table--mobile-cards"
 />
         )}
       </Card>
@@ -527,6 +532,7 @@ export default function ReportsPage() {
           </div>
         )}
             rowKey={(r) => r.id}
+  tableClassName="table--mobile-cards"
 />
         )}
       </Card>

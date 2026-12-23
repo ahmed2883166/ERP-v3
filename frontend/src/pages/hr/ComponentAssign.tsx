@@ -254,6 +254,7 @@ export default function ComponentAssignPage() {
                   ]}
                   rows={visibleEmployees}
                   rowKey={(employee) => employee.id}
+  tableClassName="table--mobile-cards"
 />
               </div>
             )}
@@ -281,42 +282,30 @@ export default function ComponentAssignPage() {
 
             {result && (
               <>
-                <div className="table-wrap" style={{ marginTop: "0.75rem" }}>
-                  <table className="table">
-                    <thead>
-                      <tr>
-                        <th>الكود</th>
-                        <th>الموظف</th>
-                        <th>الإدارة</th>
-                        <th>الأساسي</th>
-                        <th>مبلغ البند</th>
-                        <th>الحالة</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {result.rows.map((row) => (
-                        <tr key={row.employee}>
-                          <td>{row.code}</td>
-                          <td>{row.name}</td>
-                          <td>{row.department || "—"}</td>
-                          <td className="num">{fmtMoney(row.basic_salary)}</td>
-                          <td className="num">{fmtMoney(row.amount)}</td>
-                          <td>
-                          {row.skipped ? (
+                <div style={{ marginTop: "0.75rem" }}>
+                  <DataTable
+                    columns={[
+                      { key: "c1", header: "الكود", className: "nowrap", render: (row) => row.code },
+                      { key: "c2", header: "الموظف", text: true, render: (row) => row.name },
+                      { key: "c3", header: "الإدارة", render: (row) => row.department || "—" },
+                      { key: "c4", header: "الأساسي", numeric: true, render: (row) => fmtMoney(row.basic_salary) },
+                      { key: "c5", header: "مبلغ البند", numeric: true, render: (row) => fmtMoney(row.amount) },
+                      {
+                        key: "c6",
+                        header: "الحالة",
+                        render: (row) =>
+                          row.skipped ? (
                             <StatusBadge tone="amber">{row.reason}</StatusBadge>
                           ) : (
                             <StatusBadge tone="green">سيُسند</StatusBadge>
-                          )}
-                        </td>
-                        </tr>
-                      ))}
-                      <tr>
-                        <th colSpan={4}>الإجمالي الشهري</th>
-                        <th className="num">{fmtMoney(result.total)}</th>
-                        <th>{result.rows.length} موظف</th>
-                      </tr>
-                    </tbody>
-                  </table>
+                          ),
+                      },
+                    ]}
+                    rows={result.rows}
+                    rowKey={(row) => row.employee}
+                    footer={["الإجمالي الشهري", "", "", "", fmtMoney(result.total), `${result.rows.length} موظف`]}
+                    tableClassName="table--mobile-cards"
+                  />
                 </div>
                 <p className="muted small">
                   المبالغ محسوبة على الخادم بنفس دالة الاحتساب (الأساس المختار للبند، والحد الأدنى والأقصى لأجر

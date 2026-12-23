@@ -5,7 +5,6 @@ import { ErrorBox, Loading, useLoad,
 } from "../../components/ui";
 import { todayISO, fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
-import { TableEmpty } from "../../components/TableEmpty";
 
 // أفراد الأسرة + الأحداث التأمينية + المزايا — داخل ملف الموظف (فجوة HR 10).
 
@@ -120,21 +119,27 @@ export default function EmployeeFamilyBenefits({ employee, canCreate, canDelete 
       <ErrorBox message={error} />
       <h3 className="card-subtitle">أفراد الأسرة</h3>
       {family.loading ? <Loading /> : (
-        <div className="table-wrap"><table className="table">
-          <thead><tr><th>الاسم</th><th>الصلة</th><th>الميلاد</th><th>معال</th><th>الرقم القومي (مشفّر)</th>{canDelete && <th></th>}</tr></thead>
-          <tbody>
-              {(family.data ?? []).length === 0 && (
-                <TableEmpty colSpan={6} text="لا توجد بيانات بعد." />
-              )}
-            {(family.data ?? []).map((m) => (
-              <tr key={m.id}>
-                <td>{m.full_name}</td><td>{RELATIONSHIPS[m.relationship] ?? m.relationship}</td>
-                <td className="nowrap">{fmtDateDMY(m.birth_date)}</td><td>{m.is_dependent ? "نعم" : "لا"}</td><td>{m.national_id || "—"}</td>
-                {canDelete && <td><button type="button" className="btn btn-sm" disabled={busy} onClick={() => { if (window.confirm("حذف فرد الأسرة؟ لا يمكن التراجع.")) void run(() => apiDelete(`/hr/employee-family-members/${m.id}/`)); }}>حذف</button></td>}
-              </tr>
-            ))}
-          </tbody>
-        </table></div>
+        <DataTable
+          columns={[
+            { key: "c1", header: "الاسم", text: true, render: (m) => m.full_name },
+            { key: "c2", header: "الصلة", render: (m) => RELATIONSHIPS[m.relationship] ?? m.relationship },
+            { key: "c3", header: "الميلاد", className: "nowrap", render: (m) => fmtDateDMY(m.birth_date) },
+            { key: "c4", header: "معال", render: (m) => (m.is_dependent ? "نعم" : "لا") },
+            { key: "c5", header: "الرقم القومي (مشفّر)", render: (m) => m.national_id || "—" },
+            ...(canDelete
+              ? [{
+                  key: "actions",
+                  render: (m: FamilyMember) => (
+                    <button type="button" className="btn btn-sm" disabled={busy} onClick={() => { if (window.confirm("حذف فرد الأسرة؟ لا يمكن التراجع.")) void run(() => apiDelete(`/hr/employee-family-members/${m.id}/`)); }}>حذف</button>
+                  ),
+                }]
+              : []),
+          ]}
+          rows={family.data ?? []}
+          rowKey={(m) => m.id}
+          emptyMessage="لا توجد بيانات بعد."
+          tableClassName="table--mobile-cards"
+        />
       )}
       {canCreate && (
         <form className="form-grid" onSubmit={submitFamily}>
@@ -176,6 +181,7 @@ export default function EmployeeFamilyBenefits({ employee, canCreate, canDelete 
           rows={events.data ?? []}
           rowKey={(ev) => ev.id}
           emptyMessage="لا توجد بيانات بعد."
+  tableClassName="table--mobile-cards"
 />
       )}
       {canCreate && (
@@ -192,21 +198,27 @@ export default function EmployeeFamilyBenefits({ employee, canCreate, canDelete 
 
       <h3 className="card-subtitle">المزايا</h3>
       {benefits.loading ? <Loading /> : (
-        <div className="table-wrap"><table className="table">
-          <thead><tr><th>النوع</th><th>المقدّم</th><th className="num">التكلفة الشهرية</th><th className="num">حصة الموظف</th><th>نشطة</th>{canDelete && <th></th>}</tr></thead>
-          <tbody>
-              {(benefits.data ?? []).length === 0 && (
-                <TableEmpty colSpan={6} text="لا توجد بيانات بعد." />
-              )}
-            {(benefits.data ?? []).map((b) => (
-              <tr key={b.id}>
-                <td>{BENEFIT_TYPES[b.benefit_type] ?? b.benefit_type}</td><td>{b.provider || "—"}</td>
-                <td className="num">{fmtMoney(b.monthly_cost)}</td><td className="num">{fmtMoney(b.employee_share)}</td><td>{b.is_active ? "نعم" : "لا"}</td>
-                {canDelete && <td><button type="button" className="btn btn-sm" disabled={busy} onClick={() => { if (window.confirm("حذف المزية؟ لا يمكن التراجع، والمزايا تدخل في حساب المرتب.")) void run(() => apiDelete(`/hr/employee-benefits/${b.id}/`)); }}>حذف</button></td>}
-              </tr>
-            ))}
-          </tbody>
-        </table></div>
+        <DataTable
+          columns={[
+            { key: "c1", header: "النوع", text: true, render: (b) => BENEFIT_TYPES[b.benefit_type] ?? b.benefit_type },
+            { key: "c2", header: "المقدّم", render: (b) => b.provider || "—" },
+            { key: "c3", header: "التكلفة الشهرية", numeric: true, render: (b) => fmtMoney(b.monthly_cost) },
+            { key: "c4", header: "حصة الموظف", numeric: true, render: (b) => fmtMoney(b.employee_share) },
+            { key: "c5", header: "نشطة", render: (b) => (b.is_active ? "نعم" : "لا") },
+            ...(canDelete
+              ? [{
+                  key: "actions",
+                  render: (b: Benefit) => (
+                    <button type="button" className="btn btn-sm" disabled={busy} onClick={() => { if (window.confirm("حذف المزية؟ لا يمكن التراجع، والمزايا تدخل في حساب المرتب.")) void run(() => apiDelete(`/hr/employee-benefits/${b.id}/`)); }}>حذف</button>
+                  ),
+                }]
+              : []),
+          ]}
+          rows={benefits.data ?? []}
+          rowKey={(b) => b.id}
+          emptyMessage="لا توجد بيانات بعد."
+          tableClassName="table--mobile-cards"
+        />
       )}
       {canCreate && (
         <form className="form-grid" onSubmit={submitBenefit}>

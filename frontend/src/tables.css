@@ -1052,6 +1052,9 @@ table.table,
     font-size: 0.76rem;
     font-weight: 700;
   }
+  /* خلية فاضية تمامًا (عمود إجراءات لصف مفيهوش أزرار) تختفي من الكارت
+     بدل ما تبان كسطر بعنوان وقيمة فاضية. */
+  .table-cards td:empty { display: none; }
   .table-cards td:not([data-label]) { justify-content: flex-start; }
   .table-cards td:not([data-label])::before { content: none; }
   .table-cards td > * { min-width: 0; }
@@ -1623,6 +1626,7 @@ table.table,
     border-radius: var(--radius-sm);
     background: var(--surface);
   }
+  .table--mobile-cards:not(.table-cards) tbody td:empty { display: none; }
   .table--mobile-cards:not(.table-cards) tbody td {
     display: flex;
     flex-direction: column;

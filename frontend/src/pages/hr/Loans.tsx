@@ -405,6 +405,7 @@ export default function LoansPage() {
         )}
             rowKey={(loan) => loan.id}
             emptyMessage="لا توجد سلف مطابقة للفلاتر."
+  tableClassName="table--mobile-cards"
 />
         )}
       </Card>

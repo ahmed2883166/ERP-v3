@@ -337,6 +337,7 @@ export default function LeavePage() {
         )}
             rowKey={(r) => r.id}
             emptyMessage="لا توجد طلبات مطابقة للفلاتر."
+  tableClassName="table--mobile-cards"
 />
         )}
       </Card>

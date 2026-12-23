@@ -345,6 +345,7 @@ export function TradeShipmentsPage() {
             rows={shipments.data ?? []}
             rowKey={(row) => row.id}
             emptyMessage="لا توجد شحنات بعد."
+            tableClassName="table--mobile-cards"
           />
         )}
       </Card>
@@ -983,6 +984,7 @@ export function TradeShipmentDetailPage() {
             rows={lines.data ?? []}
             rowKey={(item) => item.id}
             emptyMessage="لا توجد بنود بعد."
+            tableClassName="table--mobile-cards"
           />
         )}
         {isDraft && canEdit && (
@@ -1058,6 +1060,7 @@ export function TradeShipmentDetailPage() {
             rows={costs.data ?? []}
             rowKey={(item) => item.id}
             emptyMessage="لا توجد بنود تكلفة بعد."
+            tableClassName="table--mobile-cards"
           />
         )}
         {isDraft && canEdit && (
@@ -1306,6 +1309,7 @@ export function TradeLettersOfCreditPage() {
             rows={letters.data ?? []}
             rowKey={(row) => row.id}
             emptyMessage="لا توجد اعتمادات بعد."
+            tableClassName="table--mobile-cards"
           />
         )}
       </Card>
@@ -1559,6 +1563,7 @@ export function TradeCustomsPage() {
             rows={declarations.data ?? []}
             rowKey={(row) => row.id}
             emptyMessage="لا توجد بيانات جمركية بعد."
+            tableClassName="table--mobile-cards"
           />
         )}
         {hasPerm("foreigntrade:post") && draftRows.length > 0 && (

@@ -1,4 +1,4 @@
-import { Fragment, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
@@ -309,6 +309,7 @@ export default function PayrollPage() {
             rows={cycles.data ?? []}
             rowKey={(c) => c.id}
             rowClassName={(c) => selectedId === c.id ? "row-selected" : undefined}
+  tableClassName="table--mobile-cards"
 />
         )}
       </Card>
@@ -415,40 +416,27 @@ export default function PayrollPage() {
                   <div className="success-box" role="status">
                     أرقام المعاينة من نفس محرك الاحتساب ولم تُحفظ: لا نتائج ولا اعتماد. اضغط «احتساب» لتثبيتها.
                   </div>
-                  <div className="table-wrap">
-                    <table className="table">
-                      <thead>
-                        <tr>
-                          <th style={{ minWidth: "13rem" }}>الموظف</th>
-                          <th className="num">الأساسي</th>
-                          <th className="num">الاستحقاقات</th>
-                          <th className="num">الاستقطاعات</th>
-                          <th className="num">الصافي</th>
-                          <th className="num">تكلفة الشركة</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {preview.employees.map((row) => (
-                          <tr key={row.employee}>
-                            <td>{row.code} — {row.name}</td>
-                            <td className="num">{fmtMoney(row.basic_salary)}</td>
-                            <td className="num">{fmtMoney(row.earnings)}</td>
-                            <td className="num">{fmtMoney(row.deductions)}</td>
-                            <td className="num">{fmtMoney(row.net_pay)}</td>
-                            <td className="num">{fmtMoney(row.company_cost)}</td>
-                          </tr>
-                        ))}
-                        <tr>
-                          <th>الإجمالي ({preview.employees.length} موظف)</th>
-                          <th className="num">{fmtMoney(preview.totals.basic_salary)}</th>
-                          <th className="num">{fmtMoney(preview.totals.earnings)}</th>
-                          <th className="num">{fmtMoney(preview.totals.deductions)}</th>
-                          <th className="num">{fmtMoney(preview.totals.net_pay)}</th>
-                          <th className="num">{fmtMoney(preview.totals.company_cost)}</th>
-                        </tr>
-                      </tbody>
-                    </table>
-                  </div>
+                  <DataTable
+                    columns={[
+                      { key: "c1", header: "الموظف", text: true, width: "13rem", render: (row) => <>{row.code} — {row.name}</> },
+                      { key: "c2", header: "الأساسي", numeric: true, render: (row) => fmtMoney(row.basic_salary) },
+                      { key: "c3", header: "الاستحقاقات", numeric: true, render: (row) => fmtMoney(row.earnings) },
+                      { key: "c4", header: "الاستقطاعات", numeric: true, render: (row) => fmtMoney(row.deductions) },
+                      { key: "c5", header: "الصافي", numeric: true, render: (row) => fmtMoney(row.net_pay) },
+                      { key: "c6", header: "تكلفة الشركة", numeric: true, render: (row) => fmtMoney(row.company_cost) },
+                    ]}
+                    rows={preview.employees}
+                    rowKey={(row) => row.employee}
+                    footer={[
+                      `الإجمالي (${preview.employees.length} موظف)`,
+                      fmtMoney(preview.totals.basic_salary),
+                      fmtMoney(preview.totals.earnings),
+                      fmtMoney(preview.totals.deductions),
+                      fmtMoney(preview.totals.net_pay),
+                      fmtMoney(preview.totals.company_cost),
+                    ]}
+                    tableClassName="table--mobile-cards"
+                  />
                 </>
               )}
 
@@ -456,79 +444,61 @@ export default function PayrollPage() {
               {(cycle.results ?? []).length === 0 ? (
                 <p className="muted">لم يُحتسب بعد — اضغط «احتساب» لعرض نتائج الموظفين.</p>
               ) : (
-                <div className="table-wrap">
-                  <table className="table">
-                    <thead>
-                      <tr>
-                        <th>الموظف</th>
-                        <th className="num">الأساسي</th>
-                        <th className="num">الاستحقاقات</th>
-                        <th className="num">الاستقطاعات</th>
-                        <th className="num">حصة صاحب العمل</th>
-                        <th className="num">صافي المستحق</th>
-                        <th className="num">تكلفة الشركة</th>
-                        <th>إجراءات</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {(cycle.results ?? []).map((r) => (
-                        <Fragment key={r.id}>
-                          <tr>
-                            <td>
-                              {r.employee_code} — {r.employee_name}
-                              {r.pack_note ? <div className="muted small">{r.pack_note}</div> : null}
-                            </td>
-                            <td className="num">{fmtMoney(r.basic_salary_snapshot)}</td>
-                            <td className="num">{fmtMoney(r.earnings_total)}</td>
-                            <td className="num">{fmtMoney(r.employee_deductions_total)}</td>
-                            <td className="num">{fmtMoney(r.employer_share_total)}</td>
-                            <td className="num">{fmtMoney(r.net_pay)}</td>
-                            <td className="num">{fmtMoney(r.company_cost)}</td>
-                            <td>
-                              <Button variant="outline-secondary" size="sm" type="button" onClick={() => setExpanded((prev) => ({ ...prev, [r.id]: !prev[r.id] }))}
-                              >
-                                {expanded[r.id] ? "إخفاء التفاصيل" : "التفاصيل"}
-                              </Button>
-                            </td>
-                          </tr>
-                          {expanded[r.id] && (
-                            <tr>
-                              <td colSpan={8}>
-                                <DataTable
-                                  columns={[
-                                    {
-                                      key: "c1",
-                                      header: "العنصر",
-                                      render: (line) => <>{line.code_snapshot} — {line.name_snapshot}</>,
-                                    },
-                                    {
-                                      key: "c2",
-                                      header: "النوع",
-                                      render: (line) => KIND_LABELS[line.kind_snapshot] ?? line.kind_snapshot,
-                                    },
-                                    {
-                                      key: "c3",
-                                      header: "المبلغ",
-                                      numeric: true,
-                                      render: (line) => fmtMoney(line.amount),
-                                    },
-                                    {
-                                      key: "c4",
-                                      header: "ملاحظة",
-                                      render: (line) => line.display_only ? "عرض فقط" : "—",
-                                    },
-                                  ]}
-                                  rows={r.lines ?? []}
-                                  rowKey={(line) => line.id}
-/>
-                              </td>
-                            </tr>
-                          )}
-                        </Fragment>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                <DataTable
+                  columns={[
+                    {
+                      key: "c1",
+                      header: "الموظف",
+                      text: true,
+                      render: (r) => (
+                        <>
+                          {r.employee_code} — {r.employee_name}
+                          {r.pack_note ? <div className="muted small">{r.pack_note}</div> : null}
+                        </>
+                      ),
+                    },
+                    { key: "c2", header: "الأساسي", numeric: true, render: (r) => fmtMoney(r.basic_salary_snapshot) },
+                    { key: "c3", header: "الاستحقاقات", numeric: true, render: (r) => fmtMoney(r.earnings_total) },
+                    { key: "c4", header: "الاستقطاعات", numeric: true, render: (r) => fmtMoney(r.employee_deductions_total) },
+                    { key: "c5", header: "صافي المستحق", numeric: true, render: (r) => fmtMoney(r.net_pay) },
+                    {
+                      key: "actions",
+                      header: "إجراءات",
+                      render: (r) => (
+                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => setExpanded((prev) => ({ ...prev, [r.id]: !prev[r.id] }))}
+                        >
+                          {expanded[r.id] ? "إخفاء التفاصيل" : "التفاصيل"}
+                        </Button>
+                      ),
+                    },
+                  ]}
+                  rows={cycle.results ?? []}
+                  rowKey={(r) => r.id}
+                  renderDetailRow={(r) => (
+                    <div>
+                      <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
+                        <span>حصة صاحب العمل: <strong>{fmtMoney(r.employer_share_total)}</strong></span>
+                        <span>تكلفة الشركة: <strong>{fmtMoney(r.company_cost)}</strong></span>
+                      </div>
+                      {expanded[r.id] && (
+                        <div style={{ marginTop: "0.5rem" }}>
+                          <DataTable
+                            columns={[
+                              { key: "c1", header: "العنصر", render: (line) => <>{line.code_snapshot} — {line.name_snapshot}</> },
+                              { key: "c2", header: "النوع", render: (line) => KIND_LABELS[line.kind_snapshot] ?? line.kind_snapshot },
+                              { key: "c3", header: "المبلغ", numeric: true, render: (line) => fmtMoney(line.amount) },
+                              { key: "c4", header: "ملاحظة", render: (line) => (line.display_only ? "عرض فقط" : "—") },
+                            ]}
+                            rows={r.lines ?? []}
+                            rowKey={(line) => line.id}
+                            tableClassName="table--mobile-cards"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  tableClassName="table--mobile-cards"
+                />
               )}
             </>
           )}

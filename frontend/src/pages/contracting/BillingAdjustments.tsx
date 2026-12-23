@@ -1,5 +1,5 @@
 import { useContractingLookups } from "./shared";
-import { PageHeader } from "../../components/ui";
+import { DataTable, PageHeader } from "../../components/ui";
 import { useEffect, useState, type FormEvent } from "react";
 import { useBusyGuard } from "../../hooks/useBusyGuard";
 import {
@@ -73,22 +73,43 @@ function AdjustmentItemsCard({ companyId, customers }: { companyId: number | nul
         </select>
       </label>
       {items.length > 0 && (
-        <div className="table-wrap"><table className="table"><thead><tr><th>العميل</th><th>البند</th><th>النوع</th><th className="num">القيمة</th><th>الحساب</th><th>ضريبة %</th><th>افتراضي</th><th>نشط</th>{(canEdit || canDelete) && <th></th>}</tr></thead><tbody>
-          {items.map((item) => (
-            <tr key={item.id}>
-              <td>{item.customer_name}</td><td>{item.name}</td>
-              <td>{item.kind === "DEDUCTION" ? "خصم" : "إضافة"}</td>
-              <td className="num">{item.calc_type === "PERCENT" ? `${item.value}%` : fmtMoney(item.value)}</td>
-              <td>{item.account_name}</td><td>{item.tax_rate}</td>
-              <td>{item.apply_by_default ? "نعم" : "لا"}</td><td>{item.is_active ? "نعم" : "لا"}</td>
-              {(canEdit || canDelete) && <td style={{ whiteSpace: "nowrap" }}>
-                {canEdit && <button type="button" className="btn btn-sm btn-outline-primary" onClick={() => { setEditingId(item.id); setForm({ customer: String(item.customer), name: item.name, kind: item.kind, calc_type: item.calc_type, value: String(item.value), account: String(item.account), tax_rate: String(item.tax_rate), apply_by_default: item.apply_by_default, is_active: item.is_active, sort_order: String(item.sort_order) }); }}>تعديل</button>}{" "}
-                {canEdit && <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => void run(() => apiPatch(`/contracting/invoice-adjustment-items/${item.id}/`, { is_active: !item.is_active }))}>{item.is_active ? "إيقاف" : "تفعيل"}</button>}{" "}
-                {canDelete && <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => { if (window.confirm(`حذف بند «${item.name}»؟`)) void run(() => apiDelete(`/contracting/invoice-adjustment-items/${item.id}/`)); }}>حذف</button>}
-              </td>}
-            </tr>
-          ))}
-        </tbody></table></div>
+        <DataTable
+          columns={[
+            { key: "c1", header: "العميل", render: (item) => item.customer_name },
+            { key: "c2", header: "البند", text: true, render: (item) => item.name },
+            { key: "c3", header: "النوع", render: (item) => (item.kind === "DEDUCTION" ? "خصم" : "إضافة") },
+            {
+              key: "c4",
+              header: "القيمة",
+              numeric: true,
+              render: (item) => (item.calc_type === "PERCENT" ? `${item.value}%` : fmtMoney(item.value)),
+            },
+            { key: "c5", header: "الحساب", render: (item) => item.account_name },
+            ...(canEdit || canDelete
+              ? [{
+                  key: "actions",
+                  header: "إجراءات",
+                  render: (item: ContractingAdjustmentItem) => (
+                    <div className="row-actions">
+                      {canEdit && <button type="button" className="btn btn-sm btn-outline-primary" onClick={() => { setEditingId(item.id); setForm({ customer: String(item.customer), name: item.name, kind: item.kind, calc_type: item.calc_type, value: String(item.value), account: String(item.account), tax_rate: String(item.tax_rate), apply_by_default: item.apply_by_default, is_active: item.is_active, sort_order: String(item.sort_order) }); }}>تعديل</button>}{" "}
+                      {canEdit && <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => void run(() => apiPatch(`/contracting/invoice-adjustment-items/${item.id}/`, { is_active: !item.is_active }))}>{item.is_active ? "إيقاف" : "تفعيل"}</button>}{" "}
+                      {canDelete && <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => { if (window.confirm(`حذف بند «${item.name}»؟`)) void run(() => apiDelete(`/contracting/invoice-adjustment-items/${item.id}/`)); }}>حذف</button>}
+                    </div>
+                  ),
+                }]
+              : []),
+          ]}
+          rows={items}
+          rowKey={(item) => item.id}
+          renderDetailRow={(item) => (
+            <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
+              <span>ضريبة %: <strong>{item.tax_rate}</strong></span>
+              <span>افتراضي: <strong>{item.apply_by_default ? "نعم" : "لا"}</strong></span>
+              <span>نشط: <strong>{item.is_active ? "نعم" : "لا"}</strong></span>
+            </div>
+          )}
+          tableClassName="table--mobile-cards"
+        />
       )}
       {(editingId !== null ? canEdit : canCreate) ? (
         <>

@@ -721,6 +721,7 @@ export default function RegisterPage() {
                 </span>
               </div>
             )}
+            tableClassName="table--mobile-cards"
           />
         )}
       </Card>
@@ -1055,6 +1056,7 @@ export default function RegisterPage() {
                 ]}
                 rows={schedule.data.units}
                 rowKey={(u) => u.component ?? "base"}
+  tableClassName="table--mobile-cards"
 />
             </div>
           ) : null}
@@ -1168,6 +1170,7 @@ export default function RegisterPage() {
           </div>
         )}
                   rowKey={(r) => r.id}
+  tableClassName="table--mobile-cards"
 />
               )}
 
@@ -1340,6 +1343,7 @@ export default function RegisterPage() {
           </div>
         )}
                   rowKey={(r) => r.id}
+  tableClassName="table--mobile-cards"
 />
               )}
 
@@ -1542,11 +1546,11 @@ export function AssetCountCard({ companyId, canCreate, canPost }: { companyId: n
           columns={[
             { key: "c1", header: "التاريخ", className: "nowrap", render: (c) => fmtDateDMY(c.count_date) },
             { key: "c2", header: "الحالة", render: (c) => c.status === "COMPLETED" ? "مكتمل" : "مسودة" },
-            { key: "c3", header: "الإجمالي", render: (c) => c.lines.length },
+            { key: "c3", header: "الإجمالي", render: (c) => (c.lines ?? []).length },
             {
               key: "c4",
               header: "المفقود",
-              render: (c) => c.missing_count ?? c.lines.filter((l) => !l.found).length,
+              render: (c) => c.missing_count ?? (c.lines ?? []).filter((l) => !l.found).length,
             },
             {
               key: "actions",
@@ -1561,39 +1565,34 @@ export function AssetCountCard({ companyId, canCreate, canPost }: { companyId: n
           ]}
           rows={counts.data ?? []}
           rowKey={(c) => c.id}
+  tableClassName="table--mobile-cards"
 />
       )}
       {open && (
         <div style={{ marginTop: "1rem" }}>
           <h3 className="card-subtitle">أسطر الجرد — {fmtDateDMY(open.count_date)}</h3>
           <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الكود</th>
-                  <th>الأصل</th>
-                  <th>موجود؟</th>
-                  {open.status === "DRAFT" && canPost && <th></th>}
-                </tr>
-              </thead>
-              <tbody>
-                {open.lines.map((line) => (
-                  <tr key={line.id}>
-                    <td>{line.asset_code}</td>
-                    <td>{line.asset_name}</td>
-                    <td>{line.found ? "نعم" : "مفقود"}</td>
-                    {open.status === "DRAFT" && canPost && (
-                      <td>
+            <DataTable
+              columns={[
+                { key: "c1", header: "الكود", className: "nowrap", render: (line) => line.asset_code },
+                { key: "c2", header: "الأصل", text: true, render: (line) => line.asset_name },
+                { key: "c3", header: "موجود؟", render: (line) => (line.found ? "نعم" : "مفقود") },
+                ...(open.status === "DRAFT" && canPost
+                  ? [{
+                      key: "actions",
+                      render: (line: (typeof open.lines)[number]) => (
                         <Button variant="outline-secondary" size="sm" type="button" onClick={() => void mark(open.id, line.id, !line.found)}
                         >
                           {line.found ? "تعليم كمفقود" : "تعليم كموجود"}
                         </Button>
-                      </td>
-                    )}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                      ),
+                    }]
+                  : []),
+              ]}
+              rows={open.lines ?? []}
+              rowKey={(line) => line.id}
+              tableClassName="table--mobile-cards"
+            />
           </div>
           {open.status === "DRAFT" && canPost && (
             <div className="form-actions">

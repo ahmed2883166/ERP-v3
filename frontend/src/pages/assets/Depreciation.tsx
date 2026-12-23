@@ -149,6 +149,7 @@ export default function DepreciationPage() {
               ]}
               rows={result.posted}
               rowKey={(p) => p.asset}
+  tableClassName="table--mobile-cards"
 />
           )}
         </Card>
@@ -193,6 +194,7 @@ export default function DepreciationPage() {
             ]}
             rows={depreciations.data ?? []}
             rowKey={(d) => d.id}
+  tableClassName="table--mobile-cards"
 />
         )}
       </Card>

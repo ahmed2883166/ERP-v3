@@ -152,6 +152,7 @@ export function LeaveProvisionPage() {
             ]}
             rows={rows}
             rowKey={(row) => row.employee_code}
+  tableClassName="table--mobile-cards"
 />
           <p className="muted">
             الترحيل يقيد الفرق في 6200 مصروفًا مقابل 2120 مخصصًا (أو العكس عند نقص المخصص)، ويُوسم لكل

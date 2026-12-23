@@ -364,6 +364,7 @@ export default function AttendancePage() {
         )}
             rowKey={(r) => r.id}
             emptyMessage="لا توجد سجلات مطابقة للفلاتر."
+  tableClassName="table--mobile-cards"
 />
         )}
       </Card>

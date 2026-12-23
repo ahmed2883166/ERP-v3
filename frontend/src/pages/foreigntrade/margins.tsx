@@ -340,6 +340,7 @@ export function LcMarginsPage() {
             rows={letters.data ?? []}
             rowKey={(row) => row.id}
             emptyMessage="لا توجد اعتمادات مستندية بعد."
+            tableClassName="table--mobile-cards"
           />
         )}
       </Card>
@@ -568,6 +569,7 @@ export function ShipmentCostPaymentsPage() {
             rows={settlements.data ?? []}
             rowKey={(row) => row.id}
             emptyMessage="لا توجد سدادات مسجّلة بعد."
+            tableClassName="table--mobile-cards"
           />
         )}
       </Card>

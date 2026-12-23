@@ -237,6 +237,7 @@ export default function BusinessTripsPage() {
             rowKey={(t) => t.id}
             emptyMessage="لا توجد بيانات بعد."
             dense
+  tableClassName="table--mobile-cards"
 />
         )}
         <p className="muted small">التسوية بلا مبلغ فعلي تعتمد إجمالي البدل المستحق. الفرق الموجب مستحق للموظف على حساب المستحقات، والسالب يبقى بعهدته حتى يرده.</p>

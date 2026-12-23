@@ -1,4 +1,4 @@
-import { Fragment, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import { apiGet, apiPost, companyIdOf, fmtMoney, type Department, type Employee } from "../../api";
 import { useAuth } from "../../auth";
@@ -6,6 +6,7 @@ import { usePermissions } from "../../permissions";
 import {
   Card,
   CreateLink,
+  DataTable,
   ErrorBox,
   Loading,
   PageHeader,
@@ -15,7 +16,6 @@ import {
 } from "../../components/ui";
 import { DocumentHistoryPanel } from "../../components/DocumentHistory";
 import { Button } from "../../components/Button";
-import { TableEmpty } from "../../components/TableEmpty";
 import { ListFilters } from "../../components/ListFilters";
 import { RowActions } from "../../components/RowActions";
 import { labelOfStatus } from "../../labels";
@@ -283,30 +283,28 @@ export default function SalaryIncreasesPage() {
               {preview.blockers.map((b) => `${b.code} ${b.name}: ${b.message}`).join(" | ")}
             </div>
           )}
-          <div className="table-wrap"><table className="table">
-            <thead><tr><th>الكود</th><th>الموظف</th><th>نوع العقد</th><th>الأساسي قبل</th><th>الزيادة</th><th>الأساسي بعد</th></tr></thead>
-            <tbody>
-              {preview.rows.length === 0 && <TableEmpty colSpan={6} text="لا موظفين في نطاق هذا القرار." />}
-              {preview.rows.map((row) => (
-                <tr key={row.employee}>
-                  <td>{row.code}</td>
-                  <td>{row.name}</td>
-                  <td>{contractTypeLabel(row.contract_type)}</td>
-                  <td className="num">{fmtMoney(row.previous_salary)}</td>
-                  <td className="num">{fmtMoney(row.increase)}</td>
-                  <td className="num">{fmtMoney(row.new_salary)}</td>
-                </tr>
-              ))}
-              {preview.rows.length > 0 && (
-                <tr>
-                  <th colSpan={3}>الإجمالي</th>
-                  <th className="num">{fmtMoney(preview.totals.previous)}</th>
-                  <th className="num">{fmtMoney(preview.totals.increase)}</th>
-                  <th className="num">{fmtMoney(preview.totals.new)}</th>
-                </tr>
-              )}
-            </tbody>
-          </table></div>
+          <DataTable
+            columns={[
+              { key: "c1", header: "الكود", className: "nowrap", render: (row) => row.code },
+              { key: "c2", header: "الموظف", text: true, render: (row) => row.name },
+              { key: "c3", header: "نوع العقد", render: (row) => contractTypeLabel(row.contract_type) },
+              { key: "c4", header: "الأساسي قبل", numeric: true, render: (row) => fmtMoney(row.previous_salary) },
+              { key: "c5", header: "الزيادة", numeric: true, render: (row) => fmtMoney(row.increase) },
+              { key: "c6", header: "الأساسي بعد", numeric: true, render: (row) => fmtMoney(row.new_salary) },
+            ]}
+            rows={preview.rows}
+            rowKey={(row) => row.employee}
+            emptyMessage="لا موظفين في نطاق هذا القرار."
+            footer={[
+              "الإجمالي",
+              "",
+              "",
+              fmtMoney(preview.totals.previous),
+              fmtMoney(preview.totals.increase),
+              fmtMoney(preview.totals.new),
+            ]}
+            tableClassName="table--mobile-cards"
+          />
           <div className="small muted">معاينة فقط — لم يُحفظ شيء. الأساسي هو الراتب الساري قبل شهر السريان بيوم.</div>
         </Card>
       )}
@@ -330,85 +328,94 @@ export default function SalaryIncreasesPage() {
           }}
         />
         {decisions.loading ? <Loading /> : decisions.error ? <ErrorBox message={decisions.error} /> : (
-          <div className="table-wrap"><table className="table">
-            <thead><tr><th>العنوان</th><th className="num">الزيادة</th><th>نوع العقد</th><th>النطاق</th><th>السريان</th><th>الحالة</th><th>إجراءات</th></tr></thead>
-            <tbody>
-              {(decisions.data ?? []).length === 0 && (
-                <TableEmpty colSpan={7} text="لا توجد بيانات بعد." />
-              )}
-              {rows.length === 0 && (decisions.data ?? []).length > 0 && (
-                <TableEmpty colSpan={7} text="لا توجد قرارات مطابقة للفلاتر." />
-              )}
-              {rows.map((d) => (
-                <Fragment key={d.id}>
-                  <tr>
-                    <td>{d.title}</td>
-                    <td className="num">{d.increase_type === "percent" ? `${d.value}%` : fmtMoney(d.value)}</td>
-                    <td>{contractTypeLabel(d.contract_type)}</td>
-                    <td>{SCOPE[d.scope] ?? d.scope}</td>
-                    <td className="nowrap">{d.effective_month}/{d.effective_year}</td>
-                    <td>
-                      <StatusBadge tone={STATUS_TONE[d.status] ?? "grey"} dot>
-                        {labelOfStatus(STATUS, d.status)}
-                      </StatusBadge>
-                    </td>
-                    <td className="row-actions">
-                      <RowActions
-                        primary={
-                          d.status === "draft" && canApprove ? (
-                            <Button variant="outline-primary" size="sm" type="button" disabled={busy} onClick={() => {
-                              if (!window.confirm(`اعتماد قرار زيادة المرتبات «${d.title}»؟`)) return;
-                              void run(() => apiPost(`/hr/salary-increase-decisions/${d.id}/approve/`, {}));
-                            }}>اعتماد</Button>
-                          ) : d.status === "approved" && canPost ? (
-                            <Button variant="primary" size="sm" type="button" disabled={busy} onClick={() => { if (window.confirm("تطبيق القرار يحدّث رواتب المشمولين من شهر السريان ولا يُعاد. متابعة؟")) void run(() => apiPost(`/hr/salary-increase-decisions/${d.id}/apply/`, {})); }}>
-                              تطبيق
-                            </Button>
-                          ) : undefined
-                        }
+          <DataTable
+            columns={[
+              { key: "c1", header: "العنوان", text: true, render: (d) => d.title },
+              {
+                key: "c2",
+                header: "الزيادة",
+                numeric: true,
+                render: (d) => (d.increase_type === "percent" ? `${d.value}%` : fmtMoney(d.value)),
+              },
+              { key: "c3", header: "نوع العقد", render: (d) => contractTypeLabel(d.contract_type) ?? "—" },
+              { key: "c4", header: "السريان", className: "nowrap", render: (d) => (d.effective_month && d.effective_year ? `${d.effective_month}/${d.effective_year}` : "—") },
+              {
+                key: "c5",
+                header: "الحالة",
+                render: (d) => (
+                  <StatusBadge tone={STATUS_TONE[d.status] ?? "grey"} dot>
+                    {labelOfStatus(STATUS, d.status)}
+                  </StatusBadge>
+                ),
+              },
+              {
+                key: "actions",
+                header: "إجراءات",
+                render: (d) => (
+                  <RowActions
+                    primary={
+                      String(d.status).toLowerCase() === "draft" && canApprove ? (
+                        <Button variant="outline-primary" size="sm" type="button" disabled={busy} onClick={() => {
+                          if (!window.confirm(`اعتماد قرار زيادة المرتبات «${d.title}»؟`)) return;
+                          void run(() => apiPost(`/hr/salary-increase-decisions/${d.id}/approve/`, {}));
+                        }}>اعتماد</Button>
+                      ) : String(d.status).toLowerCase() === "approved" && canPost ? (
+                        <Button variant="primary" size="sm" type="button" disabled={busy} onClick={() => { if (window.confirm("تطبيق القرار يحدّث رواتب المشمولين من شهر السريان ولا يُعاد. متابعة؟")) void run(() => apiPost(`/hr/salary-increase-decisions/${d.id}/apply/`, {})); }}>
+                          تطبيق
+                        </Button>
+                      ) : undefined
+                    }
+                  >
+                    {(d.lines ?? []).length > 0 && (
+                      <Button
+                        variant="outline-secondary"
+                        size="sm"
+                        type="button"
+                        aria-expanded={openLines === d.id}
+                        onClick={() => setOpenLines(openLines === d.id ? null : d.id)}
                       >
-                        {d.lines.length > 0 && (
-                          <Button
-                            variant="outline-secondary"
-                            size="sm"
-                            type="button"
-                            aria-expanded={openLines === d.id}
-                            onClick={() => setOpenLines(openLines === d.id ? null : d.id)}
-                          >
-                            الأسطر ({d.lines.length})
-                          </Button>
-                        )}
-                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => setHistoryDoc(historyDoc?.id === d.id ? null : d)}>سجل</Button>
-                      </RowActions>
-                    </td>
-                  </tr>
-                  {openLines === d.id && d.lines.length > 0 && (
-                    <tr>
-                      <td colSpan={7} style={{ background: "var(--surface-muted)" }}>
-                        <div
-                          className="small"
-                          style={{
-                            display: "grid",
-                            gap: "0.25rem",
-                            textAlign: "start",
-                            color: "var(--text)",
-                            borderInlineStart: "3px solid var(--accent)",
-                            paddingInlineStart: "0.6rem",
-                          }}
-                        >
-                          {d.lines.map((l) => (
-                            <div key={l.id}>
-                              {l.employee_name}: {fmtMoney(l.previous_salary)} ← {fmtMoney(l.new_salary)}
-                            </div>
-                          ))}
-                        </div>
-                      </td>
-                    </tr>
-                  )}
-                </Fragment>
-              ))}
-            </tbody>
-          </table></div>
+                        الأسطر ({(d.lines ?? []).length})
+                      </Button>
+                    )}
+                    <Button variant="outline-secondary" size="sm" type="button" onClick={() => setHistoryDoc(historyDoc?.id === d.id ? null : d)}>سجل</Button>
+                  </RowActions>
+                ),
+              },
+            ]}
+            rows={rows}
+            rowKey={(d) => d.id}
+            renderDetailRow={(d) => (
+              <div>
+                <div className="muted small">النطاق: <strong>{SCOPE[d.scope] ?? d.scope}</strong></div>
+                {openLines === d.id && (d.lines ?? []).length > 0 && (
+                  <div
+                    className="small"
+                    style={{
+                      display: "grid",
+                      gap: "0.25rem",
+                      marginTop: "0.35rem",
+                      textAlign: "start",
+                      color: "var(--text)",
+                      borderInlineStart: "3px solid var(--accent)",
+                      paddingInlineStart: "0.6rem",
+                    }}
+                  >
+                    {(d.lines ?? []).map((l) => (
+                      <div key={l.id}>
+                        {l.employee_name}: {fmtMoney(l.previous_salary)} ← {fmtMoney(l.new_salary)}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+            emptyMessage={
+              rows.length === 0 && (decisions.data ?? []).length > 0
+                ? "لا توجد قرارات مطابقة للفلاتر."
+                : "لا توجد بيانات بعد."
+            }
+            tableClassName="table--mobile-cards"
+          />
         )}
       </Card>
         </>

@@ -370,6 +370,7 @@ function IssueReturns({ companyId, selected, issueLoading, refreshIssue }: {
           </div>
         )}
             rowKey={(row) => row.id}
+  tableClassName="table--mobile-cards"
 />
         )}
       </Card>

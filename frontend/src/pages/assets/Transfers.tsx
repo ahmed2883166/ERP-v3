@@ -372,6 +372,7 @@ export default function TransfersPage() {
           </div>
         )}
           rowKey={(m) => m.id}
+  tableClassName="table--mobile-cards"
 />
         )}
       </Card>

@@ -1110,7 +1110,11 @@ def _consume_detail(
     chunks = []
     total = Decimal("0")
 
-    if method == "FIFO":
+    if method == "FIFO" or (method == "AVG" and layer_source is not None):
+        # AVG مع مصدر مستند (استلام تحويل/عكس): البضاعة القابلة للتبادل
+        # تُصرف بتكلفتها الدفترية المختلطة، لكن شحنةً بعينها تكلفتها
+        # معروفة في طبقاتها — صرفها بمتوسط المخزن العابر كان يحمّل تكلفة
+        # شحنة على أخرى (شحنتان ١٠٠ و٥٠٠ → الثانية تستلم بـ٣٠٠).
         remaining = quantity
         layers_qs = _layer_filter(
             company=company,
@@ -1193,6 +1197,20 @@ def _consume_detail(
                 f"طبقات تكلفة التشغيلة {batch.batch_number} من {product.name} غير كافية "
                 f"(المتاح {quantity - remaining}، المطلوب {quantity})."
             )
+        if remaining > 0 and method == "AVG":
+            # AVG: الباقي بلا طبقة موسومة للمستند يُصرف بمتوسط المخزن —
+            # لا بسعر الشراء (البديل القديم خاص بالمخزون الذي لا طبقات له).
+            unit = _avg_unit_cost(stock, product)
+            chunks.append(
+                {
+                    "layer_id": None,
+                    "warehouse_id": resolved.pk if resolved else None,
+                    "quantity": remaining,
+                    "unit_cost": unit,
+                }
+            )
+            total += remaining * unit
+            remaining = Decimal("0")
         if remaining > 0:
             # مخزون قديم بلا طبقات (أُدخل يدويًا قبل نظام الطبقات):
             # يُصرَف بسعر الشراء في حدود الرصيد القديم فقط.

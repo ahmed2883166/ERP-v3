@@ -3003,6 +3003,11 @@ def _counted_at(asset, day) -> bool:
     """
     if not asset.is_acquired:
         return False
+    # إلغاء الاقتناء ليس استبعادًا بتاريخ: القيد عُكس والأصل لم يكن في
+    # الدفتر في أي يوم، فلا يدخل سجلًا ولا مطابقة في أي تاريخ (بقاء شرط
+    # ACTIVE القديم عليه كان هو الصواب؛ إسقاطه ضخّم تكلفة السجل بأصل ملغى).
+    if asset.status == Asset.Status.CANCELLED:
+        return False
     return not asset.disposed_as_of(day)
 
 

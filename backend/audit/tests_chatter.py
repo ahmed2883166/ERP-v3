@@ -167,7 +167,9 @@ class DocumentNoteTests(TestCase):
         body = {
             "branch": self.branch.pk,
             "customer": self.customer.pk,
-            "payment_method": "CASH",
+            # آجلة: الفاتورة النقدية بقت تطلب حساب خزينة صريحًا (تغيير #719)،
+            # والاختبار هنا عن ملاحظات المستند لا عن مسار النقد.
+            "payment_method": "CREDIT",
             "invoice_date": str(datetime.date.today()),
             "lines": [{"product": self.product.pk, "quantity": "1", "price": "100"}],
         }

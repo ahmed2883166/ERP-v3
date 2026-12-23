@@ -1,6 +1,6 @@
 // ميزان المراجعة بسنة المقارنة (المرحلة 7 — من النواة).
 // كل حساب بسطريه الحالي والسابق + الفرق، مع إجماليات الطرفين.
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { apiGet, companyIdOf, fmtMoney } from "../../api";
 import { useAuth } from "../../auth";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
@@ -12,6 +12,7 @@ import { DateInput } from "../../components/DateInput";
 import { fmtDateDMY } from "../../dates";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
+import { useNumericColumns } from "../../numeric-columns";
 
 interface TrialBalanceRow {
   account: string;
@@ -71,6 +72,35 @@ export function TrialBalanceComparisonPage() {
   const hasPrior = (rep.data?.rows ?? []).some(
     (r) => Number(r.prior_debit) || Number(r.prior_credit) || Number(r.prior_balance),
   );
+  // الأرقام المالية لا تُقصّ: عرض العمود من أطول رقم فعلي، وإلا صيغة مختصرة.
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const numCellRef = useRef<HTMLTableCellElement>(null);
+  const number = (value: string | number | null | undefined) => Number(value) || 0;
+  const numericValues = (rep.data?.rows ?? []).flatMap((r) => [
+    number(r.debit),
+    number(r.credit),
+    number(r.balance),
+    number(r.prior_debit),
+    number(r.prior_credit),
+    number(r.prior_balance),
+    number(r.variance),
+  ]);
+  if (rep.data?.totals) {
+    numericValues.push(
+      number(rep.data.totals.debit),
+      number(rep.data.totals.credit),
+      number(rep.data.totals.prior_debit),
+      number(rep.data.totals.prior_credit),
+    );
+  }
+  const { nameWidth, numWidth, compact, money } = useNumericColumns({
+    wrapRef,
+    cellRef: numCellRef,
+    values: numericValues,
+    fixedWidths: [92],
+    minName: 130,
+  });
+  const fmt = (value: string | number | null | undefined) => money(number(value));
   return (
     <div>
       <PageHeader
@@ -130,8 +160,15 @@ export function TrialBalanceComparisonPage() {
                 وتظهر تلقائيًا عند توفر بيانات السنة السابقة.
               </p>
             )}
-            <div className="table-wrap">
-              <table className="table">
+            <div className="table-wrap" ref={wrapRef}>
+              <table className="table trial-balance-table">
+                <colgroup>
+                  <col style={{ width: nameWidth }} />
+                  <col style={{ width: "5.75rem" }} />
+                  {Array.from({ length: 7 }).map((_, i) => (
+                    <col key={i} style={{ width: numWidth }} />
+                  ))}
+                </colgroup>
                 <thead>
                   <tr>
                     <th>الحساب</th>
@@ -150,13 +187,13 @@ export function TrialBalanceComparisonPage() {
                     <tr key={r.code}>
                       <td>{r.account}</td>
                       <td>{r.code}</td>
-                      <td className="num">{fmtMoney(r.debit)}</td>
-                      <td className="num">{fmtMoney(r.credit)}</td>
-                      <td className="num">{fmtMoney(r.balance)}</td>
-                      <td className="num">{hasPrior ? fmtMoney(r.prior_debit) : "—"}</td>
-                      <td className="num">{hasPrior ? fmtMoney(r.prior_credit) : "—"}</td>
-                      <td className="num">{hasPrior ? fmtMoney(r.prior_balance) : "—"}</td>
-                      <td className="num">{hasPrior ? fmtMoney(r.variance) : "—"}</td>
+                      <td className="num" ref={numCellRef} title={fmtMoney(r.debit)}>{fmt(r.debit)}</td>
+                      <td className="num" title={fmtMoney(r.credit)}>{fmt(r.credit)}</td>
+                      <td className="num" title={fmtMoney(r.balance)}>{fmt(r.balance)}</td>
+                      <td className="num" title={hasPrior ? fmtMoney(r.prior_debit) : undefined}>{hasPrior ? fmt(r.prior_debit) : "—"}</td>
+                      <td className="num" title={hasPrior ? fmtMoney(r.prior_credit) : undefined}>{hasPrior ? fmt(r.prior_credit) : "—"}</td>
+                      <td className="num" title={hasPrior ? fmtMoney(r.prior_balance) : undefined}>{hasPrior ? fmt(r.prior_balance) : "—"}</td>
+                      <td className="num" title={hasPrior ? fmtMoney(r.variance) : undefined}>{hasPrior ? fmt(r.variance) : "—"}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -165,24 +202,30 @@ export function TrialBalanceComparisonPage() {
                     <td colSpan={2}>
                       <strong>الإجمالي</strong>
                     </td>
-                    <td>
-                      <strong>{fmtMoney(rep.data.totals.debit)}</strong>
+                    <td className="num" title={fmtMoney(rep.data.totals.debit)}>
+                      <strong>{fmt(rep.data.totals.debit)}</strong>
                     </td>
-                    <td>
-                      <strong>{fmtMoney(rep.data.totals.credit)}</strong>
+                    <td className="num" title={fmtMoney(rep.data.totals.credit)}>
+                      <strong>{fmt(rep.data.totals.credit)}</strong>
                     </td>
-                    <td>—</td>
-                    <td>
-                      <strong>{hasPrior ? fmtMoney(rep.data.totals.prior_debit) : "—"}</strong>
+                    <td className="num">—</td>
+                    <td className="num" title={hasPrior ? fmtMoney(rep.data.totals.prior_debit) : undefined}>
+                      <strong>{hasPrior ? fmt(rep.data.totals.prior_debit) : "—"}</strong>
                     </td>
-                    <td>
-                      <strong>{hasPrior ? fmtMoney(rep.data.totals.prior_credit) : "—"}</strong>
+                    <td className="num" title={hasPrior ? fmtMoney(rep.data.totals.prior_credit) : undefined}>
+                      <strong>{hasPrior ? fmt(rep.data.totals.prior_credit) : "—"}</strong>
                     </td>
-                    <td colSpan={2}>—</td>
+                    <td className="num" colSpan={2}>—</td>
                   </tr>
                 </tfoot>
               </table>
             </div>
+            {compact && (
+              <p className="muted" style={{ marginTop: "0.5rem" }}>
+                الأرقام الطويلة معروضة مختصرة (مليار / مليون / ألف) عشان تدخل
+                الشاشة — الرقم الكامل بيظهر عند الوقوف عليه بالماوس، وفي الطباعة.
+              </p>
+            )}
           </>
         )}
       </Card>

@@ -1940,7 +1940,7 @@ def change_asset_estimate(
 
 
 # ---------------------------------------------------------------- استبعاد
-def _disposal_lines(asset: Asset, *, accumulated, cost, gain, loss, label, surplus=ZERO):
+def _disposal_lines(asset: Asset, *, accumulated, cost, gain, loss, label, surplus=ZERO, excess=ZERO):
     """أسطر قيد الاستبعاد بلا سطر النقدية: مدين مجمع الإهلاك +
     مدين خسارة الاستبعاد (أو دائن ربحها) / دائن تكلفة الأصل.
     سطر النقدية (مدين حساب الخزينة) يضيفه post_treasury_transaction
@@ -1971,6 +1971,19 @@ def _disposal_lines(asset: Asset, *, accumulated, cost, gain, loss, label, surpl
     lines.append(
         {"account": asset.asset_account, "debit": ZERO, "credit": cost, "description": f"استبعاد تكلفة {label}"}
     )
+    if excess > 0:
+        # بند ٢٥: مجمع الوحدة زاد عن تكلفتها — إهلاك سابق أكثر من اللازم.
+        # يُقفل المجمع كاملًا في القيد، ويُردّ الزائد إلى مصروف الإهلاك
+        # نفسه (لا إلى ربح بيع يوهم بمتحصلات لم تحدث) فيبقى الحساب متوازنًا
+        # ولا يبقى على 1410 رصيد بلا أصل يحمله بعد استبعاد كل الأصول.
+        lines.append(
+            {
+                "account": asset.depreciation_expense_account,
+                "debit": ZERO,
+                "credit": excess,
+                "description": f"رد إهلاك زائد عن تكلفة {label}",
+            }
+        )
     if gain > 0:
         lines.append(
             {
@@ -2070,9 +2083,15 @@ def dispose_asset(asset: Asset, disposal_date, proceeds, treasury_account_id=Non
         treasury_account = _treasury_account_or_raise(asset.company, treasury_account_id)
     # القسط الجزئي حتى تاريخ الاستبعاد — حتى لو رُحّل قسط الشهر نفسه.
     post_partial_depreciation(asset, disposal_date, user=user)
+    # بند ٢٥: قيد الاستبعاد آخر فرصة لإقفال مجمع الوحدة في دفتر الأستاذ.
+    # قصّ المجمع عند (التكلفة − التخريدية) كان يترك ما زاد عنه معلقًا على
+    # 1410 بلا أصل يحمله: بعد استبعاد كل الأصول صار 1400 صفرًا و1410
+    # −1,256.19، ومطابقة السجل تقرأ سجل 0 مقابل دفتر 1,256.19.
+    # الآن يُقفل المجمع المسجَّل كاملًا، والزائد عن التكلفة يُردّ لمصروف
+    # الإهلاك (إهلاك زائد سابق) فلا يُنسب إلى نتيجة البيع.
     accumulated = asset.accumulated_depreciation
-    accumulated = min(accumulated, asset.depreciable_amount)
-    nbv = asset.original_cost - accumulated
+    excess = max(ZERO, accumulated - asset.original_cost)
+    nbv = max(ZERO, asset.original_cost - accumulated)
     gain = max(ZERO, proceeds - nbv)
     loss = max(ZERO, nbv - proceeds)
     lines = _disposal_lines(
@@ -2082,6 +2101,7 @@ def dispose_asset(asset: Asset, disposal_date, proceeds, treasury_account_id=Non
         gain=gain,
         loss=loss,
         label=f"الأصل {asset.name_ar}",
+        excess=excess,
         surplus=sum(
             (
                 _revaluation_surplus(asset, comp)
@@ -2186,9 +2206,12 @@ def dispose_component(
     if proceeds > 0:
         treasury_account = _treasury_account_or_raise(asset.company, treasury_account_id)
     post_partial_depreciation(asset, disposal_date, user=user, component=component)
+    # نفس قاعدة بند ٢٥ في مسار المكوّن: المجمع المسجَّل يُقفل كاملًا،
+    # والزائد عن تكلفة المكوّن يُردّ لمصروف الإهلاك، فلا يبقى على 1410
+    # رصيد لمكوّن استُبعد.
     accumulated = component.accumulated_depreciation
-    accumulated = min(accumulated, max(ZERO, component.original_cost - component.salvage_value))
-    nbv = component.original_cost - accumulated
+    excess = max(ZERO, accumulated - component.original_cost)
+    nbv = max(ZERO, component.original_cost - accumulated)
     gain = max(ZERO, proceeds - nbv)
     loss = max(ZERO, nbv - proceeds)
     label = f"المكوّن {component.name_ar} من الأصل {asset.name_ar}"
@@ -2199,6 +2222,7 @@ def dispose_component(
         gain=gain,
         loss=loss,
         label=label,
+        excess=excess,
         surplus=_revaluation_surplus(asset, component),
     )
     if proceeds > 0:

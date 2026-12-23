@@ -423,9 +423,7 @@ def document_type(source_type: str) -> str:
 
 # عكس الخريطة: نوع ورقة المستند ← نوع مصدر القيد. تُستخدم من شاشة المستند
 # (‏/documents/<النوع>/<المعرّف>) لتجد قيودها هي وحدها.
-DOCUMENT_TYPE_TO_SOURCE: dict[str, str] = {
-    spec.doc_type: source_type for source_type, spec in DOCUMENT_SOURCES.items()
-}
+DOCUMENT_TYPE_TO_SOURCE: dict[str, str] = {spec.doc_type: source_type for source_type, spec in DOCUMENT_SOURCES.items()}
 
 
 def source_types_for_document(doc_type: str) -> list[str]:

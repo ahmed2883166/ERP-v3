@@ -37,12 +37,8 @@ class JournalEntryDetailTests(TestCase):
             source_type="sales_invoice",
             source_id="500",
         )
-        JournalLine.objects.create(
-            entry=self.entry, account=self.debit_account, debit=Decimal("1000.00")
-        )
-        JournalLine.objects.create(
-            entry=self.entry, account=self.credit_account, credit=Decimal("1000.00")
-        )
+        JournalLine.objects.create(entry=self.entry, account=self.debit_account, debit=Decimal("1000.00"))
+        JournalLine.objects.create(entry=self.entry, account=self.credit_account, credit=Decimal("1000.00"))
         self.other = JournalEntry.objects.create(
             company=self.company,
             entry_date=self.today,
@@ -58,8 +54,7 @@ class JournalEntryDetailTests(TestCase):
 
     def _for_document(self, doc_type, doc_id):
         response = self.client.get(
-            f"/api/accounting/journals/for-document/?doc_type={doc_type}&doc_id={doc_id}"
-            f"&company={self.company.pk}"
+            f"/api/accounting/journals/for-document/?doc_type={doc_type}&doc_id={doc_id}&company={self.company.pk}"
         )
         self.assertEqual(response.status_code, 200, response.content)
         return response.data
@@ -130,9 +125,7 @@ class JournalEntryDetailTests(TestCase):
     # --- فلتر source_id في القائمة -----------------------------------------
 
     def test_source_id_filter_narrows_the_list(self):
-        response = self.client.get(
-            f"/api/accounting/journals/?company={self.company.pk}&source_id=500"
-        )
+        response = self.client.get(f"/api/accounting/journals/?company={self.company.pk}&source_id=500")
         self.assertEqual(response.status_code, 200, response.content)
         rows = response.data["results"] if isinstance(response.data, dict) else response.data
         self.assertEqual([row["id"] for row in rows], [self.entry.pk])

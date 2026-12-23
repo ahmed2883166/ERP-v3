@@ -159,7 +159,7 @@ class Migration(migrations.Migration):
                 "indexes": [
                     models.Index(
                         fields=["company", "treasury_account", "closing_date"],
-                        name="treasury_tr_company_9f0c2a_idx",
+                        name="treasury_tr_company_943cd4_idx",
                     )
                 ],
                 "constraints": [

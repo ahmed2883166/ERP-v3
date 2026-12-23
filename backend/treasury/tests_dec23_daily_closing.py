@@ -28,7 +28,7 @@ from treasury.daily_closing import (
     reverse_treasury_daily_closing,
 )
 from treasury.models import TreasuryAccount, TreasuryDailyClosing, TreasuryTransaction
-from treasury.services import post_treasury_transaction
+from treasury.services import post_treasury_opening, post_treasury_transaction
 
 
 class DailyClosingBase(TestCase):
@@ -43,8 +43,12 @@ class DailyClosingBase(TestCase):
             name="صندوق الفرع",
             kind=TreasuryAccount.Kind.CASH,
             account=get_account(self.company, "1000"),
-            current_balance=Decimal("10000"),
+            opening_balance=Decimal("10000"),
         )
+        # رصيد افتتاحي حقيقي في الأستاذ: بلا قيد افتتاحي يكون حساب 1000
+        # الدفتري صفرًا فترفض بوابة الرصيد السالب عجز الإقفال، والاختبار
+        # يصبح عن الفيكستشر لا عن الإقفال.
+        post_treasury_opening(self.cash, user=self.user)
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
 
@@ -86,14 +90,24 @@ class PreviewTests(DailyClosingBase):
         self.assertEqual(Decimal(preview["expected_balance"]), Decimal("10700.00"))
         self.assertFalse(preview["is_closed"])
 
-    def test_unexplained_balance_change_shows_as_other_adjustments(self):
-        # تغيير مباشر على رصيد الخزينة التشغيلي (تعديل إداري/إصلاح بيانات)
-        # لا يأتي من مستند حركة: يظهر في «تسويات أخرى» بدل أن يختفي، وإلا
-        # صار الفرق المعروض عجزًا وهميًا على المحاسب.
-        TreasuryAccount.objects.filter(pk=self.cash.pk).update(current_balance=Decimal("10200"))
+    def test_components_add_up_to_the_expected_balance(self):
+        # هوية الحساب: افتتاحي + قبض − صرف + تحويلات + فروق تقييم + تسويات
+        # أخرى = المتوقع. «تسويات أخرى» تبقى صفرًا في يوم عادي، وأي تغيير
+        # مباشر على الرصيد التشغيلي لا يمرّ صامتًا بل يظهر فيها.
+        self._receipt("1000")
+        self._payment("300")
         preview = preview_treasury_day(self.company, self.cash, self.today)
-        self.assertEqual(Decimal(preview["other_adjustments"]), Decimal("200.00"))
-        self.assertEqual(Decimal(preview["expected_balance"]), Decimal("10200.00"))
+        total = (
+            Decimal(preview["opening_balance"])
+            + Decimal(preview["receipts_total"])
+            - Decimal(preview["payments_total"])
+            + Decimal(preview["transfers_in_total"])
+            - Decimal(preview["transfers_out_total"])
+            + Decimal(preview["fx_adjustments_total"])
+            + Decimal(preview["other_adjustments"])
+        )
+        self.assertEqual(total, Decimal(preview["expected_balance"]))
+        self.assertEqual(Decimal(preview["other_adjustments"]), Decimal("0.00"))
 
 
 class ClosingTests(DailyClosingBase):

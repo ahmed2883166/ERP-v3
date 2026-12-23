@@ -22,10 +22,18 @@ export function installTableTooltips(): void {
     const truncated = cell.scrollWidth > cell.clientWidth + 1;
     if (truncated) {
       const text = (cell.textContent ?? "").trim();
-      if (text && cell.title !== text) cell.title = text;
+      if (text && cell.title !== text) {
+        cell.title = text;
+        cell.dataset.autoTitle = "1";
+      }
       return;
     }
-    if (cell.title) cell.removeAttribute("title");
+    // نشيل الـ title اللي إحنا حاطينه، ومش title كتبته الشاشة بنفسها
+    // (زي الرقم الكامل لميزان المراجعة تحت الرقم المختصر).
+    if (cell.title && cell.dataset.autoTitle) {
+      cell.removeAttribute("title");
+      delete cell.dataset.autoTitle;
+    }
   };
 
   const labelMobileCells = () => {

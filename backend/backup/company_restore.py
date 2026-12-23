@@ -607,9 +607,27 @@ def _raise_counters_to_captured(company, captured):
     return raised
 
 
+def _detach_journal_reversals(company):
+    """فك ربط قيود العكس قبل حذف بيانات الشركة (بند ١٣).
+
+    `JournalEntry.reversal_of` مفتاح أجنبي على الجدول نفسه بـ`PROTECT`، فحذف
+    بيانات شركة فيها قيد عكس يرمي `ProtectedError` ويفشل استبدال الشركة
+    بنسخة أقدم كله. الربط يُفكّ قبل الحذف لأن القيدين محذوفان في الخطوة
+    التالية على أي حال، والقيد الأصلي وحده لا يمنع الحذف.
+    """
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "UPDATE accounting_journalentry SET reversal_of_id = NULL "
+            "WHERE company_id = %s AND reversal_of_id IS NOT NULL",
+            [company.pk],
+        )
+        return cursor.rowcount
+
+
 def _delete_company_data(company):
     """حذف بيانات شركة قائمة (للاستبدال) بترتيب عكسي — بلا لمس غيرها."""
     _detach_superseded_audit(company)
+    _detach_journal_reversals(company)
     scoped = company_graph.scoped_models()
     order = model_dependency_order([label for label in scoped if label != COMPANY_LABEL])
     # سجل التدقيق لا يُحذف ولا يُستبدل (قاعدة المشروع: أثر لا يُمحى).

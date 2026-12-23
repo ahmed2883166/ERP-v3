@@ -2880,17 +2880,44 @@ kbd {
   border-radius: 0.3rem;
   font-size: 0.75rem;
   background: var(--surface-muted, #f1f5f9);
+  /* Bootstrap يلوّن نص kbd بلون خلفية الصفحة (أبيض)، فيختفي على خلفية فاتحة. */
+  color: var(--text, #1e293b);
 }
+/* زر البحث في الترويسة: طريق ظاهر بلا اختصار — أيقونة عدسة + كلمة + المفتاح. */
 .global-search-hint {
   display: inline-flex;
   align-items: center;
-  gap: 0.35rem;
+  gap: 0.4rem;
+  flex: 0 0 auto;
   border: 1px solid var(--border, #cbd5e1);
-  background: transparent;
+  background: var(--surface-muted, #f1f4f9);
+  color: var(--text, #1e293b);
   border-radius: 0.5rem;
-  padding: 0.2rem 0.55rem;
-  font-size: 0.8rem;
+  padding: 0.4rem 0.65rem;
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  line-height: 1;
   cursor: pointer;
+}
+.global-search-hint:hover,
+.global-search-hint:focus-visible {
+  border-color: var(--accent, #4f46e5);
+  color: var(--accent, #4f46e5);
+}
+.global-search-icon {
+  width: 1.05rem;
+  height: 1.05rem;
+  flex: 0 0 auto;
+}
+@media (max-width: 720px) {
+  .global-search-hint-text,
+  .global-search-hint kbd {
+    display: none;
+  }
+  .global-search-hint {
+    padding: 0.5rem;
+  }
 }
 .global-search {
   background: var(--surface, #fff);

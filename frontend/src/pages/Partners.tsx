@@ -423,21 +423,24 @@ function PartnerSection({
               لا «حالة الحد»، وتثبيت عمود أقل أهمية ممنوع، وترتيب الأعمدة لا
               يتغير. الصنف يُضاف فقط حين يوجد عمود إجراءات. */}
           <DataTable
-            tableClassName={`${canEdit || canDelete ? "sticky-actions-solo table-dense" : ""}`}
+            tableClassName={`table--mobile-cards${canEdit || canDelete ? " sticky-actions-solo table-dense" : ""}`}
             columns={[
-              { key: "name", header: "الاسم", emphasis: "name", render: (p) => p.name },
+              {
+                key: "name",
+                header: "الاسم",
+                emphasis: "name",
+                text: true,
+                width: "14rem",
+                render: (p) => p.name,
+                secondary: (p) => (termName(p.payment_term) !== "—" ? termName(p.payment_term) : null),
+              },
               {
                 key: "opening_balance",
                 header: "الرصيد الافتتاحي",
                 numeric: true,
                 render: (p) => fmtMoney(p.opening_balance ?? 0),
               },
-              {
-                key: "payment_term",
-                header: "شرط السداد",
-                width: "6.5rem",
-                render: (p) => termName(p.payment_term),
-              },
+
               ...(isCustomer
                 ? [
                     {

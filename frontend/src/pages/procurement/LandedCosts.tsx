@@ -1,7 +1,7 @@
 // التكاليف الإضافية على المشتريات — Landed Cost (البند 5):
 // شحن/تخليص/جمارك تُوزَّع على بنود فاتورة شراء مرحّلة (بنسبة القيمة
 // أو الكمية) فترفع تكلفة المخزون الفعلية (FIFO/المتوسط).
-import { Fragment, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { useDefaultBranch } from "../../hooks/useDefaultBranch";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
@@ -12,7 +12,7 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import { DataTable, Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { today, useDocAction, useLookups } from "../commercial";
 import {
@@ -294,43 +294,34 @@ export default function LandedCostsPage() {
         ) : (list.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد مستندات تكاليف إضافية بعد." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الرقم</th>
-                  <th>التاريخ</th>
-                  <th>فاتورة الشراء</th>
-                  <th>المستحق له</th>
-                  <th>الأساس</th>
-                  <th>الإجمالي</th>
-                  <th>الحالة</th>
-                  <th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(list.data ?? []).map((d) => (
-                  <Fragment key={d.id}>
-                    <tr>
-                      <td>{d.number ?? d.id}</td>
-                      <td className="nowrap">{fmtDateDMY(d.document_date)}</td>
-                      <td>{d.invoice_number ?? d.purchase_invoice}</td>
-                      <td>{d.supplier_name ?? "—"}</td>
-                      <td>{d.allocation_basis === "QUANTITY" ? "بنسبة الكمية" : "بنسبة القيمة"}</td>
-                      <td className="num">{fmtMoney(d.total_amount)}</td>
-                      <td><ProcStatusBadge status={d.status} /></td>
-                      <td className="row-actions">
-                        <RowActions
+          <DataTable
+            tableClassName="table--mobile-cards"
+            rows={list.data ?? []}
+            rowKey={(r) => r.id}
+            columns={[
+              { key: "c0", header: "الرقم", width: "7.5rem", render: (r) => r.number ?? r.id },
+              { key: "c1", header: "التاريخ", date: true, render: (r) => fmtDateDMY(r.document_date) },
+              { key: "c2", header: "فاتورة الشراء", width: "7.5rem", render: (r) => r.invoice_number ?? r.purchase_invoice },
+              { key: "c3", header: "المستحق له", text: true, width: "9.5rem", render: (r) => r.supplier_name ?? "—" },
+              { key: "c4", header: "الأساس", width: "6.5rem", render: (r) => (r.allocation_basis === "QUANTITY" ? "بنسبة الكمية" : "بنسبة القيمة") },
+              { key: "c5", header: "الإجمالي", numeric: true, render: (r) => fmtMoney(r.total_amount) },
+              { key: "c6", header: "الحالة", render: (r) => <ProcStatusBadge status={r.status} /> },
+              {
+                key: "c7",
+                header: "إجراءات",
+                render: (r) => (
+                  <>
+<RowActions
                           primary={
                             <>
-                              {d.status === "DRAFT" && canPost && (
-                                <Button variant="outline-primary" size="sm" type="button" disabled={actions.busy(d.id, "post")} onClick={() => void doPost(d)}
+                              {r.status === "DRAFT" && canPost && (
+                                <Button variant="outline-primary" size="sm" type="button" disabled={actions.busy(r.id, "post")} onClick={() => void doPost(r)}
                                 >
                                   ترحيل
                                 </Button>
                               )}
-                              {d.status === "POSTED" && canReverse && (
-                                <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(d.id, "reverse")} onClick={() => actions.act(d.id, "reverse", d.number)}
+                              {r.status === "POSTED" && canReverse && (
+                                <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(r.id, "reverse")} onClick={() => actions.act(r.id, "reverse", r.number)}
                                 >
                                   عكس
                                 </Button>
@@ -338,24 +329,26 @@ export default function LandedCostsPage() {
                             </>
                           }
                         >
-                          <Button variant="outline-secondary" size="sm" type="button" onClick={() => setExpandedId(expandedId === d.id ? null : d.id)}
+                          <Button variant="outline-secondary" size="sm" type="button" onClick={() => setExpandedId(expandedId === r.id ? null : r.id)}
                           >
-                            {expandedId === d.id ? "إخفاء التوزيع" : "التوزيع"}
+                            {expandedId === r.id ? "إخفاء التوزيع" : "التوزيع"}
                           </Button>
                         </RowActions>
-                      </td>
-                    </tr>
-                    {expandedId === d.id && (
-                      <tr>
-                        <td colSpan={8}>
-                          <h4>بنود التكلفة</h4>
+                  </>
+                ),
+              },
+            ]}
+            renderDetailRow={(r) =>
+              expandedId === r.id ? (
+                <>
+<h4>بنود التكلفة</h4>
                           <p className="muted">
-                            {(d.cost_lines ?? [])
+                            {(r.cost_lines ?? [])
                               .map((c) => `${COST_KIND_AR[c.kind] ?? c.kind}: ${fmtMoney(c.amount)}`)
                               .join("، ")}
                           </p>
                           <h4>التوزيع على بنود الفاتورة</h4>
-                          {(d.allocations ?? []).length === 0 ? (
+                          {(r.allocations ?? []).length === 0 ? (
                             <p className="muted">يظهر التوزيع بعد الترحيل.</p>
                           ) : (
                             <div className="table-wrap">
@@ -370,7 +363,7 @@ export default function LandedCostsPage() {
                                 </tr>
                               </thead>
                               <tbody>
-                                {d.allocations.map((a) => (
+                                {r.allocations.map((a) => (
                                   <tr key={a.id}>
                                     <td>{a.product_name ?? a.product}</td>
                                     <td className="num">{fmtMoney(a.allocated_amount)}</td>
@@ -385,14 +378,10 @@ export default function LandedCostsPage() {
                             </table>
                             </div>
                           )}
-                        </td>
-                      </tr>
-                    )}
-                  </Fragment>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </>
+              ) : null
+            }
+          />
         )}
       </Card>
         </>

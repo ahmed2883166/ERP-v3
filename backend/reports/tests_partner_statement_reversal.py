@@ -157,4 +157,5 @@ class PartnerStatementReversalTests(TestCase):
             self.company, "supplier", self.supplier, datetime.date(2026, 3, 1), datetime.date(2026, 12, 31)
         )
         self.assertEqual(Decimal(statement["closing_balance"]), Decimal("6000.00"))
-        self.assertEqual(statement["lines"], [])
+        # فترة بلا حركات: السطر الوحيد هو الرصيد الافتتاحي (من #720).
+        self.assertEqual([line["doc_type"] for line in statement["lines"]], ["رصيد ما قبل الفترة"])

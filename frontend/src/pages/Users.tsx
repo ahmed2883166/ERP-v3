@@ -98,6 +98,7 @@ export default function UsersPage() {
   interface RoleRow {
     code: string;
     name_ar: string;
+    description?: string;
     permissions?: string[];
   }
   const roleList = useLoad<RoleRow[]>(
@@ -111,10 +112,16 @@ export default function UsersPage() {
   const roleOptions = useMemo(() => {
     const allowed = (roleList.data ?? [])
       .filter((r) => (r.permissions ?? []).every((code) => hasPerm(code)))
-      .map((r) => ({ code: r.code, label: r.name_ar }));
-    const base = allowed.length > 0 ? allowed : ROLES;
-    return base.some((r) => r.code === role) ? base : [{ code: role, label: roleLabel(role) }, ...base];
+      .map((r) => ({ code: r.code, label: r.name_ar, description: r.description }));
+    const base = allowed.length > 0 ? allowed : ROLES.map((r) => ({ ...r, description: undefined }));
+    return base.some((r) => r.code === role)
+      ? base
+      : [{ code: role, label: roleLabel(role), description: undefined }, ...base];
   }, [roleList.data, hasPerm, role]);
+
+  // وصف الدور المختار: القوالب الجاهزة بصلاحياتها — المالك يعرف من الشرح
+  // ماذا يفعل الدور وما لا يمنحه قبل الإسناد.
+  const roleHint = roleOptions.find((r) => r.code === role)?.description;
 
   const reload = async () => {
     const fresh = await apiGet<ManagedUser[] | { results: ManagedUser[] }>(
@@ -516,6 +523,7 @@ export default function UsersPage() {
                     </option>
                   ))}
                 </select>
+                {roleHint ? <small className="muted">{roleHint}</small> : null}
               </label>
             ) : (
               <label className="field">

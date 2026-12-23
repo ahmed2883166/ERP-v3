@@ -16,11 +16,10 @@ import {
 import { useAuth } from "../auth";
 import { searchParam } from "../deepLink";
 import { usePermissions } from "../permissions";
-import { DataTable, Card, CreateLink, CreatePermissionNotice, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { DataTable, Card, CreateLink, CreatePermissionNotice, DocumentStatusBadge, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { todayISO, fmtDateDMY } from "../dates";
 import { journalSideLabel } from "../journalLines";
-import { DOCUMENT_STATUS_AR, labelOf } from "../labels";
 import { DateInput } from "../components/DateInput";
 import { DocumentChatter } from "../components/DocumentChatter";
 import { Button } from "../components/Button";
@@ -623,7 +622,7 @@ export default function JournalsPage() {
                     header: "الحالة",
                     width: "8rem",
                     render: (j) => (
-                      <span className="badge">{labelOf(DOCUMENT_STATUS_AR, j.status)}</span>
+                      <DocumentStatusBadge status={j.status} />
                     ),
                   },
                   {

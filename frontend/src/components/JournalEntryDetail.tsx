@@ -6,10 +6,9 @@
 import { Link } from "react-router-dom";
 import { apiGet, fmtMoney, type Journal } from "../api";
 import { fmtDateDMY } from "../dates";
-import { DOCUMENT_STATUS_AR, labelOf } from "../labels";
+import { Card, DocumentStatusBadge, ErrorBox, Loading, useLoad } from "./ui";
 import { journalSourceText, journalTitle, journalTotals, sourceDocumentUrl } from "../journalSources";
 import { Button } from "./Button";
-import { Card, ErrorBox, Loading, useLoad } from "./ui";
 
 export function JournalEntryDetail({
   id,
@@ -54,7 +53,7 @@ export function JournalEntryDetail({
             <div className="field">
               <span>الحالة</span>
               <div>
-                <span className="badge">{labelOf(DOCUMENT_STATUS_AR, journal.status)}</span>
+                <DocumentStatusBadge status={journal.status} />
               </div>
             </div>
             <div className="field">

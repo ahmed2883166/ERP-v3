@@ -3,7 +3,7 @@
 // الورقة تُبنى في الخادم (printing/documents.py) لأن المبلغ بالحروف ونطاق
 // الشركة/الفرع ورمز QR للفاتورة الإلكترونية كلها هناك — فلا تُعاد في كل
 // شاشة نسخة ثانية من الترويسة أو من قاعدة التفقيط.
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { apiGet, companyIdOf } from "../api";
 import { useAuth } from "../auth";
 import { ErrorBox } from "./ui";
@@ -13,9 +13,13 @@ interface PrintDocumentButtonProps {
   docType: PrintDocType;
   id: number;
   label?: string;
+  /** يفتح المعاينة فورًا بلا ضغط الزر — لشاشة تفتح «طباعة» من قائمة صف. */
+  open?: boolean;
+  /** يُنادى عند إغلاق المعاينة، حتى تُصفَّر الحالة في الشاشة الأم. */
+  onClose?: () => void;
 }
 
-export function PrintDocumentButton({ docType, id, label = "طباعة" }: PrintDocumentButtonProps) {
+export function PrintDocumentButton({ docType, id, label = "طباعة", open: openOnMount, onClose }: PrintDocumentButtonProps) {
   const { user } = useAuth();
   const companyId = companyIdOf(user);
   const [sheet, setSheet] = useState<PrintDocument | null>(null);
@@ -35,13 +39,30 @@ export function PrintDocumentButton({ docType, id, label = "طباعة" }: Print
     }
   };
 
+  useEffect(() => {
+    if (openOnMount) void open();
+    // الفتح التلقائي مرة واحدة لكل (نوع، معرّف): إعادة الفتح عند كل رسم
+    // تفتح معاينة جديدة بعد إغلاقها.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openOnMount, docType, id]);
+
   return (
     <>
       <button type="button" className="btn btn-sm btn-outline-secondary" disabled={busy} onClick={() => void open()}>
         {busy ? "جارٍ التجهيز…" : label}
       </button>
       {error && <ErrorBox message={error} />}
-      {sheet && <PrintPreview docType={docType} document={sheet} title={sheet.title} onClose={() => setSheet(null)} />}
+      {sheet && (
+        <PrintPreview
+          docType={docType}
+          document={sheet}
+          title={sheet.title}
+          onClose={() => {
+            setSheet(null);
+            onClose?.();
+          }}
+        />
+      )}
     </>
   );
 }

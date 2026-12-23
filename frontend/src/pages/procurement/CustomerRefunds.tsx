@@ -271,6 +271,7 @@ export default function CustomerRefundsPage() {
           <EmptyState title="لا توجد استردادات للعملاء بعد." />
         ) : (
                     <DataTable
+            tableClassName="table--mobile-cards"
             rows={list.data ?? []}
             rowKey={(r) => r.id}
             columns={[
@@ -317,7 +318,7 @@ export default function CustomerRefundsPage() {
                 render: (r) => <ProcStatusBadge status={r.status} />,
               },
               {
-                key: "c8",
+                key: "actions",
                 header: "إجراءات",
                 render: (r) => (
                   <>

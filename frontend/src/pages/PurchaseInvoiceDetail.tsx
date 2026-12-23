@@ -194,7 +194,8 @@ export default function PurchaseInvoiceDetailPage() {
           />
 
           <DocSection title="البنود">
-            <DataTable<PurchaseInvoiceLine>
+            <DataTable
+            tableClassName="table--mobile-cards"<PurchaseInvoiceLine>
               rows={doc.lines ?? []}
               rowKey={(line, index) => line.id ?? index}
               searchable={false}

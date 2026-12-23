@@ -245,7 +245,8 @@ export default function SupplierAdvancesPage() {
             }
           />
         ) : (
-          <DataTable<SupplierAdvance>
+          <DataTable
+            tableClassName="table--mobile-cards"<SupplierAdvance>
             rows={advanceRows}
             rowKey={(adv) => adv.id}
             columns={[

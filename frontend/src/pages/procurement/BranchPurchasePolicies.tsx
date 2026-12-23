@@ -186,6 +186,7 @@ export default function BranchPurchasePoliciesPage() {
           <EmptyState title="لا توجد سياسات — شراء كل الفروع غير مقيد." />
         ) : (
                     <DataTable
+            tableClassName="table--mobile-cards"
             rows={policies.data ?? []}
             rowKey={(p) => p.id}
             columns={[
@@ -217,7 +218,7 @@ export default function BranchPurchasePoliciesPage() {
                 ),
               },
               {
-                key: "c3",
+                key: "actions",
                 header: "إجراءات",
                 render: (p) => (
                   <>

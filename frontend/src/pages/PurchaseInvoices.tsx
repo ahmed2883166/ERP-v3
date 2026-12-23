@@ -947,7 +947,8 @@ export default function PurchaseInvoicesPage() {
           ) : (invoices.data ?? []).length === 0 ? (
             <EmptyState title="لا توجد فواتير شراء بعد." />
           ) : (
-              <DataTable<PurchaseInvoice>
+              <DataTable
+            tableClassName="table--mobile-cards"<PurchaseInvoice>
                 rows={invoices.data ?? []}
                 rowKey={(inv) => inv.id}
                 searchable={false}

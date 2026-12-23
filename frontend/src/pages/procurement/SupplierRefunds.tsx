@@ -290,6 +290,7 @@ export default function SupplierRefundsPage() {
           <EmptyState title="لا توجد استردادات من الموردين بعد." />
         ) : (
                     <DataTable
+            tableClassName="table--mobile-cards"
             rows={list.data ?? []}
             rowKey={(r) => r.id}
             columns={[
@@ -338,7 +339,7 @@ export default function SupplierRefundsPage() {
                 render: (r) => <ProcStatusBadge status={r.status} />,
               },
               {
-                key: "c7",
+                key: "actions",
                 header: "إجراءات",
                 render: (r) => (
                   <>

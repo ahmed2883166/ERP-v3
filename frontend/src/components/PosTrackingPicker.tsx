@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 
 import type { ProductBatch, ProductSerial } from "../api";
 import { fmtDateDMY } from "../dates";
-import { ErrorBox, Loading } from "./ui";
+import { DataTable, ErrorBox, Loading } from "./ui";
 
 /** اختيار التتبع في نقطة البيع: تشغيلة (بالأقدم صلاحية) أو سيريالات بعدد الكمية.
 
@@ -106,45 +106,47 @@ export function PosTrackingPicker({
             <p className="muted">لا توجد تشغيلات متاحة لهذا الصنف في هذا الفرع.</p>
           ) : (
             <>
-              <div className="table-wrap">
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th>اختيار</th>
-                      <th>التشغيلة</th>
-                      <th>الصلاحية</th>
-                      <th>المتاح</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {batches.map((b) => {
-                      const usable = Number(b.quantity) > 0 && !b.is_expired;
-                      return (
-                        <tr key={b.id}>
-                          <td>
-                            <input
-                              type="radio"
-                              name="pos-batch"
-                              aria-label={`تشغيلة ${b.batch_number}`}
-                              checked={batchId === b.id}
-                              disabled={!usable}
-                              onChange={() => {
-                                setBatchId(b.id);
-                                setQuantity(1);
-                              }}
-                            />
-                          </td>
-                          <td>{b.batch_number}</td>
-                          <td className="nowrap">{b.expiry_date ? fmtDateDMY(b.expiry_date) : "—"}</td>
-                          <td className="nowrap">
-                            {Number(b.quantity)} {b.is_expired ? "(منتهية)" : ""}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+              <DataTable
+                tableClassName="table--mobile-cards"
+                rowKey={(b) => b.id}
+                searchPlaceholder="ابحث في التشغيلات…"
+                emptyMessage="لا توجد تشغيلات متاحة لهذا الصنف في هذا الفرع."
+                columns={[
+                  {
+                    key: "pick",
+                    header: "اختيار",
+                    width: "5rem",
+                    render: (b) => (
+                      <input
+                        type="radio"
+                        name="pos-batch"
+                        aria-label={`تشغيلة ${b.batch_number}`}
+                        checked={batchId === b.id}
+                        disabled={Number(b.quantity) <= 0 || b.is_expired}
+                        onChange={() => {
+                          setBatchId(b.id);
+                          setQuantity(1);
+                        }}
+                      />
+                    ),
+                  },
+                  { key: "batch", header: "التشغيلة", text: true, render: (b) => b.batch_number },
+                  {
+                    key: "expiry",
+                    header: "الصلاحية",
+                    width: "7rem",
+                    render: (b) => (b.expiry_date ? fmtDateDMY(b.expiry_date) : "—"),
+                  },
+                  {
+                    key: "available",
+                    header: "المتاح",
+                    align: "end",
+                    width: "7.5rem",
+                    render: (b) => `${Number(b.quantity)}${b.is_expired ? " (منتهية)" : ""}`,
+                  },
+                ]}
+                rows={batches}
+              />
               <label className="field" style={{ marginTop: "0.75rem", maxWidth: "12rem" }}>
                 <span>الكمية</span>
                 <input
@@ -171,31 +173,29 @@ export function PosTrackingPicker({
           <p className="muted">لا توجد سيريالات متاحة لهذا الصنف في هذا الفرع.</p>
         ) : (
           <>
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>اختيار</th>
-                    <th>السيريال</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {serials.map((s) => (
-                    <tr key={s.id}>
-                      <td>
-                        <input
-                          type="checkbox"
-                          aria-label={`سيريال ${s.serial_number}`}
-                          checked={selectedSerials.includes(s.serial_number)}
-                          onChange={() => toggleSerial(s.serial_number)}
-                        />
-                      </td>
-                      <td>{s.serial_number}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <DataTable
+                tableClassName="table--mobile-cards"
+                rowKey={(s) => s.id}
+                searchPlaceholder="ابحث في السيريالات…"
+                emptyMessage="لا توجد سيريالات متاحة لهذا الصنف في هذا الفرع."
+                columns={[
+                  {
+                    key: "pick",
+                    header: "اختيار",
+                    width: "5rem",
+                    render: (s) => (
+                      <input
+                        type="checkbox"
+                        aria-label={`سيريال ${s.serial_number}`}
+                        checked={selectedSerials.includes(s.serial_number)}
+                        onChange={() => toggleSerial(s.serial_number)}
+                      />
+                    ),
+                  },
+                  { key: "serial", header: "السيريال", text: true, render: (s) => s.serial_number },
+                ]}
+                rows={serials}
+              />
             <p className="muted small">المحدد: {selectedSerials.length}</p>
           </>
         )}

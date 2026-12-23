@@ -75,14 +75,25 @@
 .purchase-invoice-fields {
   grid-template-areas:
     "supplier branch date"
-    "currency due withholding"
-    "order receipt price-list"
+    "order receipt number"
+    "warehouse currency due"
+    "withholding price-list price-list"
     "notes notes notes";
 }
 .invoice-field-supplier { grid-area: supplier; }
 .invoice-field-order { grid-area: order; }
 .invoice-field-receipt { grid-area: receipt; }
+.invoice-field-number { grid-area: number; }
+.invoice-field-warehouse { grid-area: warehouse; }
 .invoice-field-notes { grid-area: notes; }
+/*
+ * شبكة فاتورة الشراء كانت تنهار: حقل «مخزن الاستلام» يحمل invoice-field-warehouse،
+ * وقاعدة الشكل في shape.css تعطيه grid-area: warehouse (منطقة خاصة بفاتورة البيع
+ * غير موجودة في قالب الشراء)، فكان المتصفح يخلق أعمدة ضمنية تُفرغ الأعمدة
+ * الثلاثة الأصلية في شريط ضيق وتكسر أسماء الحقول حرفًا تحت حرف.
+ * لذلك: (١) قالب الشراء يعرّف كل منطقة يستخدمها أي حقل فيه، (٢) قواعد
+ * فاتورة البيع في shape.css تُقيَّد بـ :not(.purchase-invoice-fields) حتى لا تتسرب.
+ */
 .invoice-fields-grid .muted[style*="grid-column"] { grid-column: 1 / -1; }
 
 .invoice-product-control {

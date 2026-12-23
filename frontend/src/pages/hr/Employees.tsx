@@ -851,6 +851,18 @@ export default function EmployeesPage() {
           <>
             <div className="table-wrap">
               <table className="table">
+                {/* عمود الاسم المرن، وعمود الإجراءات بعرض يكفي «التفاصيل» +
+                    «…» في سطر واحد — بلا <colgroup> كان الزر ينكسر على سطرين. */}
+                <colgroup>
+                  <col style={{ width: "5.5rem" }} />
+                  <col className="col-name" />
+                  <col style={{ width: "6rem" }} />
+                  <col style={{ width: "7rem" }} />
+                  <col style={{ width: "6rem" }} />
+                  {canViewPayroll && <col style={{ width: "7.5rem" }} />}
+                  <col style={{ width: "8rem" }} />
+                  <col style={{ width: "11.5rem" }} />
+                </colgroup>
                 <thead>
                   <tr>
                     <th>الكود</th>

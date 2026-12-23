@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { apiGet, apiPost, fmtMoney, type TreasuryAccount } from "../../api";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { DateInput } from "../../components/DateInput";
 import { fmtDateDMY, todayISO } from "../../dates";
 
@@ -339,37 +339,45 @@ export default function TreasuryDailyClosingPage() {
         {closings.loading && <Loading />}
         {closings.error && <ErrorBox message={closings.error} />}
         {closings.data && closings.data.length === 0 && <p className="muted">لا توجد إقفالات بعد.</p>}
-        {closings.data && closings.data.length > 0 && (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>التاريخ</th>
-                  <th>الخزينة</th>
-                  <th className="num">الافتتاحي</th>
-                  <th className="num">المتوقع</th>
-                  <th className="num">المعدود</th>
-                  <th className="num">الفرق</th>
-                  <th>السبب</th>
-                  <th>القيد</th>
-                  <th>الحالة</th>
-                  <th />
-                </tr>
-              </thead>
-              <tbody>
-                {closings.data.map((row) => (
-                  <tr key={row.id}>
-                    <td>{fmtDateDMY(row.closing_date)}</td>
-                    <td>{row.treasury_account_name}</td>
-                    <td className="num">{money(row.opening_balance)}</td>
-                    <td className="num">{money(row.expected_balance)}</td>
-                    <td className="num">{money(row.counted_balance)}</td>
-                    <td className="num">{money(row.difference)}</td>
-                    <td>{row.difference_reason || "—"}</td>
-                    <td>{row.journal_entry_number || "—"}</td>
-                    <td>{row.status_display}</td>
-                    <td>
-                      {canReverse && row.status === "POSTED" && (
+        <DataTable
+          tableClassName="table--mobile-cards"
+          rowKey={(row) => row.id}
+          emptyMessage="لا توجد إقفالات بعد."
+          columns={[
+            { key: "date", header: "التاريخ", width: "6.5rem", render: (row) => fmtDateDMY(row.closing_date) },
+            {
+              key: "account",
+              header: "الخزينة",
+              text: true,
+              emphasis: "name",
+              render: (row) => row.treasury_account_name,
+              secondary: (row) => row.branch_name ?? null,
+            },
+            {
+              key: "counted",
+              header: "المعدود",
+              align: "end",
+              width: "8rem",
+              render: (row) => money(row.counted_balance),
+            },
+            {
+              key: "difference",
+              header: "الفرق",
+              align: "end",
+              width: "7rem",
+              render: (row) => money(row.difference),
+            },
+            { key: "status", header: "الحالة", width: "7rem", render: (row) => row.status_display },
+            // عمود الإجراءات بيظهر بس لصاحب صلاحية العكس: عمود فاضي في كل
+            // صف أسوأ من غيابه (٢٣/١٢).
+            ...(canReverse
+              ? [
+                  {
+                    key: "actions",
+                    header: "إجراءات",
+                    width: "5rem",
+                    render: (row: TreasuryDailyClosing) =>
+                      row.status === "POSTED" ? (
                         <button
                           type="button"
                           className="btn btn-outline-secondary"
@@ -377,14 +385,29 @@ export default function TreasuryDailyClosingPage() {
                         >
                           عكس
                         </button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
+                      ) : null,
+                  },
+                ]
+              : []),
+          ]}
+          rows={closings.data ?? []}
+          renderDetailRow={(row) => (
+            <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
+              <span>
+                الافتتاحي: <strong>{money(row.opening_balance)}</strong>
+              </span>
+              <span>
+                المتوقع: <strong>{money(row.expected_balance)}</strong>
+              </span>
+              <span>
+                السبب: <strong>{row.difference_reason || "—"}</strong>
+              </span>
+              <span>
+                القيد: <strong>{row.journal_entry_number || "—"}</strong>
+              </span>
+            </div>
+          )}
+        />
       </Card>
     </>
   );

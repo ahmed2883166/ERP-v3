@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import { Link, type LinkProps } from "react-router-dom";
 import { RowActions } from "./RowActions";
+import { TableSearch, filterRows, nodeText } from "./TableSearch";
 import { apiDelete, apiGet, apiPatch, apiPost, peekApiCache } from "../api";
 import { humanizeError } from "../errors";
 import { canCreateAt } from "../createPerm";
@@ -173,6 +174,13 @@ export interface DataTableProps<T> {
   stickyActions?: boolean;
   caption?: string;
   wrapClassName?: string;
+  /** بحث محلي فوق الجدول يفلتر الصفوف المحمّلة (الافتراضي: مفعّل). */
+  searchable?: boolean;
+  searchPlaceholder?: string;
+  /** نص الصف الذي يُبحث فيه؛ بلا قيمة يُقرأ من الخلايا المعروضة نفسها. */
+  searchText?: (row: T) => string;
+  /** اسم الجدول لقارئ الشاشة في خانة البحث. */
+  searchLabel?: string;
 }
 
 function isNumeric<T>(column: DataTableColumn<T>): boolean {
@@ -288,8 +296,23 @@ export function DataTable<T>({
   stickyActions,
   caption,
   wrapClassName,
+  searchable = true,
+  searchPlaceholder,
+  searchText,
+  searchLabel,
 }: DataTableProps<T>) {
-  const emptyText = emptyMessage ?? empty ?? "لا توجد بيانات بعد.";
+  const [query, setQuery] = useState("");
+  // نص الصف للبحث: إما دالة من الشاشة، وإما ما تعرضه الخلايا فعلًا — فلا
+  // تحتاج كل شاشة تعريفًا جديدًا، وما تراه العين هو ما يُبحث فيه.
+  const rowText = (row: T) =>
+    searchText
+      ? searchText(row)
+      : columns.map((column) => nodeText(cellContent(column, row))).join(" ");
+  const visibleRows = searchable ? filterRows(rows ?? [], query, rowText) : rows ?? [];
+  const filtering = searchable && query.trim() !== "";
+  const emptyText = filtering
+    ? "لا توجد صفوف مطابقة للبحث."
+    : emptyMessage ?? empty ?? "لا توجد بيانات بعد.";
   const sticky =
     stickyActions ?? columns[columns.length - 1]?.key === "actions";
   const flexKey = flexibleKey(columns);
@@ -303,6 +326,16 @@ export function DataTable<T>({
 
   return (
     <div className={wrapClassName ? `table-wrap ${wrapClassName}` : "table-wrap"}>
+      {searchable && (
+        <TableSearch
+          value={query}
+          onChange={setQuery}
+          placeholder={searchPlaceholder}
+          shown={visibleRows.length}
+          total={(rows ?? []).length}
+          label={searchLabel ?? caption}
+        />
+      )}
       <table className={tableClass}>
         {caption ? <caption>{caption}</caption> : null}
         <colgroup>
@@ -327,8 +360,8 @@ export function DataTable<T>({
           </tr>
         </thead>
         <tbody>
-          {rows && rows.length > 0 ? (
-            rows.map((row, index) => (
+          {visibleRows.length > 0 ? (
+            visibleRows.map((row, index) => (
               <tr
                 key={rowKey ? rowKey(row, index) : index}
                 className={rowClassName?.(row, index)}
@@ -366,7 +399,9 @@ export function DataTable<T>({
             </tr>
           )}
         </tbody>
-        {footer && rows && rows.length > 0 ? (
+        {/* الإجماليات مخفية أثناء البحث: صف الإجمالي يخص كل الصفوف
+            المحمّلة، وعرضه تحت مجموعة مفلترة يقرأه المحاسب كإجماليها. */}
+        {footer && !filtering && visibleRows.length > 0 ? (
           <tfoot>
             {Array.isArray(footer) ? (
               <tr>

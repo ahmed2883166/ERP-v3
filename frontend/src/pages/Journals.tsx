@@ -1,5 +1,5 @@
-import { Fragment, useState, type FormEvent } from "react";
-import { Link, useMatch, useNavigate } from "react-router-dom";
+import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate, useSearchParams } from "react-router-dom";
 import {
   apiDelete,
   apiGet,
@@ -26,6 +26,13 @@ import { DocumentChatter } from "../components/DocumentChatter";
 import { Button } from "../components/Button";
 import { RowActions } from "../components/RowActions";
 import { EmptyState } from "../components/EmptyState";
+import { TableSearch, filterRows } from "../components/TableSearch";
+import { JournalEntryDetail } from "../components/JournalEntryDetail";
+import { journalRowText, sourceDocumentUrl, sourceFilterValue } from "../journalSources";
+
+// مُعاد التصدير لبقية الشاشات واختباراتها: الرابط والفلتر صارا في وحدة
+// مستقلة لأن مكوّن تفاصيل القيد يستخدمهما أيضًا.
+export { sourceDocumentUrl, sourceFilterValue };
 
 interface DraftLine {
   account: string;
@@ -53,19 +60,6 @@ function today(): string {
   return todayISO();
 }
 
-// القيد اليدوي يُخزَّن في الخادم بلا مصدر (`""`)، والفلتر يمرّره باسم
-// manual حتى لا تختلط قيمة فارغة في العنوان بغياب الفلتر أصلًا.
-export const sourceFilterValue = (value: string) => (value === "" ? "manual" : value);
-
-/** رابط المستند الأصلي لصف قيد — أو null إن لم يكن لنوع مصدره مستند يُفتح. */
-export function sourceDocumentUrl(row: {
-  source_document_type?: string;
-  source_id?: string;
-}): string | null {
-  if (!row.source_document_type || !row.source_id) return null;
-  return `/documents/${row.source_document_type}/${row.source_id}`;
-}
-
 const STATUS_OPTIONS = [
   { value: "DRAFT", label: "مسودة" },
   { value: "POSTED", label: "مرحّلة" },
@@ -73,7 +67,24 @@ const STATUS_OPTIONS = [
 ];
 
 export default function JournalsPage() {
-  const [openLines, setOpenLines] = useState<number | null>(null);
+  // القيد المفتوح يأتي من الرابط (?open=123): شاشة المستند الأصلي تصل
+  // إلى قيده مباشرة، والقائمة نفسها تفتحه بالضغط على الصف.
+  const [params, setParams] = useSearchParams();
+  const openParam = params.get("open");
+  const detailId = openParam && /^\d+$/.test(openParam) ? Number(openParam) : null;
+  const openEntry = (id: number) => {
+    const next = new URLSearchParams(params);
+    next.set("open", String(id));
+    setParams(next);
+  };
+  const closeEntry = () => {
+    const next = new URLSearchParams(params);
+    next.delete("open");
+    setParams(next, { replace: true });
+  };
+  // بحث محلي في الجدول: أسماء الحسابات وأرقام المستندات وأجزاء البيان،
+  // بلا رحلة للسيرفر مع كل حرف (فلتر الخادم في شريط الفلاتر كما هو).
+  const [rowSearch, setRowSearch] = useState("");
   const [historyDoc, setHistoryDoc] = useState<{ id: number; number?: string | null; display_number?: string | null } | null>(null);
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
@@ -131,6 +142,8 @@ export default function JournalsPage() {
     () => apiGet<Journal[]>(listUrl()),
     [companyId, debouncedSearch, status, sourceTypesKey, dateFrom, dateTo],
   );
+  // بحث محلي داخل الجدول: يفلتر الصفوف المحمّلة وحدها، فلا يمس طلب
+  // الخادم ولا الإجماليات التي يجلبها.
   const sourceGroups = useLoad<{
     groups: {
       key: string;
@@ -151,6 +164,9 @@ export default function JournalsPage() {
     () => costCentersApi.list(companyId ?? 0),
     [companyId],
   );
+
+  // الصفوف المعروضة بعد البحث المحلي — نفس ترتيب القادم من الخادم.
+  const visibleRows = filterRows(journals.data ?? [], rowSearch, journalRowText);
 
   const totalDebit = lines.reduce((s, l) => s + (Number(l.debit) || 0), 0);
   const totalCredit = lines.reduce((s, l) => s + (Number(l.credit) || 0), 0);
@@ -520,10 +536,25 @@ export default function JournalsPage() {
             ) : (journals.data ?? []).length === 0 ? (
               <EmptyState title="لا توجد قيود بعد." />
             ) : (
+            <>
+            <TableSearch
+              value={rowSearch}
+              onChange={setRowSearch}
+              placeholder="ابحث برقم القيد أو المستند أو اسم الحساب أو البيان…"
+              shown={visibleRows.length}
+              total={(journals.data ?? []).length}
+              label="قيود اليومية"
+            />
+            {visibleRows.length === 0 ? (
+              <EmptyState title="لا توجد قيود مطابقة للبحث." />
+            ) : (
               <div className="table-wrap">
                 {/* عمود الإجراءات مثبّت على الطرف (solo): الجدول أوسع من
                     الكارت عند ١٢٨٠/١٣٦٦ فكانت أزرار الصف تخرج عن الحافة.
-                    العمود السابق «البنود» عريض، فممنوع تثبيته معه. */}
+                    العمود السابق «البنود» عريض، فممنوع تثبيته معه.
+                    ترتيب الخلايا هنا هو ترتيب الرؤوس نفسه: الرقم، التاريخ،
+                    البيان، المصدر، الحالة، البنود، إجراءات — كان المصدر
+                    يُعرض تحت رأس «التاريخ» فاختلطت الأعمدة. */}
                 <table className="table sticky-actions-solo">
                   <thead>
                     <tr>
@@ -532,30 +563,34 @@ export default function JournalsPage() {
                       <th>البيان</th>
                       <th>المصدر</th>
                       <th>الحالة</th>
-                      <th>البنود</th>
                       <th>إجراءات</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {(journals.data ?? []).map((j) => (
-                      <Fragment key={j.id}>
-                      <tr>
+                    {visibleRows.map((j) => (
+                      <tr
+                        key={j.id}
+                        // الصف كله يفتح القيد: الشاشة كانت تعرض العمليات
+                        // بلا مدخل واحد لقراءة القيد نفسه.
+                        onClick={() => openEntry(j.id)}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter" || event.key === " ") {
+                            event.preventDefault();
+                            openEntry(j.id);
+                          }
+                        }}
+                        tabIndex={0}
+                        title="اضغط لعرض القيد كاملًا"
+                        style={{ cursor: "pointer" }}
+                      >
                         <td>{j.number ?? j.id}</td>
-                        <td className="nowrap">
-                          <div className="small">{j.source_label || "—"}</div>
-                          {sourceDocumentUrl(j) && (
-                            <Link
-                              className="small"
-                              to={sourceDocumentUrl(j) ?? ""}
-                              title="فتح المستند الأصلي"
-                            >
-                              {j.source_number || "فتح المستند"}
-                            </Link>
-                          )}
-                        </td>
                         <td className="nowrap">{fmtDateDMY(j.entry_date)}</td>
                         <td className="cell-clip" title={j.description ?? "—"}>
                           {j.description ?? "—"}
+                          {/* طرف القيد ومبلغه تحت البيان بدل عمود «البنود»
+                              الزايد: معيار الجداول — بلا تمرير أفقي، والتفاصيل
+                              تنزل تحت الصف. */}
+                          <div className="muted small">{journalSideLabel(j.lines)}</div>
                           {j.currency_code &&
                             Number(j.exchange_rate ?? 1) !== 1 && (
                               <div className="muted small">
@@ -564,41 +599,33 @@ export default function JournalsPage() {
                             )}
                         </td>
                         <td className="nowrap">
+                          <div className="small">{j.source_label || "—"}</div>
+                          {sourceDocumentUrl(j) && (
+                            <Link
+                              className="small"
+                              to={sourceDocumentUrl(j) ?? ""}
+                              title="فتح المستند الأصلي"
+                              onClick={(event) => event.stopPropagation()}
+                            >
+                              {j.source_number || "فتح المستند"}
+                            </Link>
+                          )}
+                        </td>
+                        <td className="nowrap">
                           <span className="badge">{labelOf(DOCUMENT_STATUS_AR, j.status)}</span>
                         </td>
-                        <td style={{ overflow: "hidden", maxWidth: "18rem" }}>
-                          <div className="journal-lines-cell">
-                          {/* المبلغ فقط في السطر، بلا حساب: الخانة ضيقة،
-                              وقصّ النص في RTL كان يخفي الرقم فيظهر «0.00».
-                              الحساب في التلميح وفي «البنود». */}
-                          <div
-                            className="small"
-                            title={`${journalSideLabel(j.lines)}${(j.lines ?? [])[0]?.account_name ? ` — ${(j.lines ?? [])[0]?.account_name}` : ""}`}
-                            style={{ whiteSpace: "nowrap", flex: "0 0 auto" }}
-                          >
-                            {journalSideLabel(j.lines)}
-                          </div>
-                          {(j.lines ?? []).length > 1 && (
-                            <button
-                              type="button"
-                              className="btn btn-ghost btn-sm journal-lines-toggle"
-                              aria-expanded={openLines === j.id}
-                              onClick={() => setOpenLines(openLines === j.id ? null : j.id)}
-                            >
-                              البنود ({(j.lines ?? []).length})
-                            </button>
-                          )}
-                          </div>
-                        </td>
-                        <td className="row-actions">
+                        <td className="row-actions" onClick={(event) => event.stopPropagation()}>
                           <RowActions
                             primary={
-                              <Button variant="outline-secondary" size="sm" type="button" onClick={() => setHistoryDoc(historyDoc?.id === j.id ? null : j)}
-                              >
-                                سجل
+                              <Button variant="primary" size="sm" type="button" onClick={() => openEntry(j.id)}>
+                                عرض
                               </Button>
                             }
                           >
+                            <Button variant="outline-secondary" size="sm" type="button" onClick={() => setHistoryDoc(historyDoc?.id === j.id ? null : j)}
+                            >
+                              سجل
+                            </Button>
                           {canPost && j.status === "DRAFT" && (
                             <Button variant="outline-secondary" size="sm" type="button" disabled={busyId === j.id} onClick={() => void postDraft(j)}
                             >
@@ -627,30 +654,20 @@ export default function JournalsPage() {
                           </RowActions>
                         </td>
                       </tr>
-                      {openLines === j.id && (
-                        <tr className="journal-lines-row">
-                          <td colSpan={6}>
-                            {(j.lines ?? []).map((l, i) => {
-                              const isDebit = Number(l.debit ?? 0) > 0;
-                              return (
-                                <div key={i} className="journal-lines-detail">
-                                  {isDebit ? "مدين" : "دائن"}{" "}
-                                  {isDebit ? fmtMoney(l.debit) : fmtMoney(l.credit)} —{" "}
-                                  {l.account_name ?? l.account}
-                                </div>
-                              );
-                            })}
-                          </td>
-                        </tr>
-                      )}
-                      </Fragment>
                     ))}
                   </tbody>
                 </table>
               </div>
             )}
+            </>
+            )}
           </Card>
         </>
+      )}
+      {detailId !== null && (
+        <div style={{ marginTop: "0.75rem" }}>
+          <JournalEntryDetail id={detailId} companyId={companyId} onClose={closeEntry} />
+        </div>
       )}
       {historyDoc && (
         <Card title={`سجل القيد رقم ${historyDoc.number ?? historyDoc.id}`}>

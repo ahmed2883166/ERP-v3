@@ -23,7 +23,14 @@ from core.permissions import (
     report_branch_from_request,
 )
 
-from .journal_sources import GROUP_TYPES, KNOWN_TYPES, SOURCE_GROUPS, resolve_source_numbers, source_label
+from .journal_sources import (
+    GROUP_TYPES,
+    KNOWN_TYPES,
+    SOURCE_GROUPS,
+    resolve_source_numbers,
+    source_label,
+    source_types_for_document,
+)
 from .models import ChartOfAccount, JournalEntry
 from .opening import opening_entry_status, post_opening_entry
 from .serializers import (
@@ -285,6 +292,7 @@ class JournalEntryViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanyScoped
         "list": ("accounting", "view"),
         "retrieve": ("accounting", "view"),
         "history": ("accounting", "view"),
+        "for_document": ("accounting", "view"),
         "create": ("accounting", "post"),
         "destroy": ("accounting", "delete"),
         "reverse": ("accounting", "reverse"),
@@ -325,6 +333,10 @@ class JournalEntryViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanyScoped
         القيمة المفردة تعمل كما كانت (‏?source_group=sales).
         """
         types = self._multi_values("source_type")
+        # ?source_id=123 — قيود مستند واحد بعينه (شاشة المستند تعرض قيودها).
+        source_id = (self.request.query_params.get("source_id") or "").strip()
+        if source_id:
+            qs = qs.filter(source_id=source_id)
         if types:
             # القيد اليدوي يُخزَّن بلا مصدر ("")، وتمرّره الشاشة باسم
             # manual — فيُطابق الاثنين بدل أن يختلط الفراغ بغياب الفلتر.
@@ -416,6 +428,38 @@ class JournalEntryViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanyScoped
 
     def get_company_queryset(self):
         return JournalEntry.objects.filter(company=self.get_company())
+
+    @action(detail=False, methods=["get"], url_path="for-document")
+    def for_document(self, request):
+        """قيود مستند أصلي واحد — الربط العكسي من المستند إلى قيده.
+
+        تُستدعى من صفحة المستند (‏/documents/<نوع الورقة>/<المعرّف>) بنوع
+        ورقة الطباعة نفسه؛ الخريطة «نوع الورقة ← نوع المصدر» هنا فيبقى
+        المصدر واحدًا في الخادم لا نسخة ثانية في الواجهة. مستند بلا قيد
+        (مسودة لم تُرحّل، أو ورقة ليست مستندًا محاسبيًا) يرجع قائمة فارغة.
+        """
+        doc_type = (request.query_params.get("doc_type") or "").strip()
+        doc_id = (request.query_params.get("doc_id") or "").strip()
+        source_types = source_types_for_document(doc_type)
+        if not source_types or not doc_id.isdigit():
+            return Response({"entries": [], "source_types": source_types})
+        qs = (
+            self.apply_branch_filter(self.get_company_queryset())
+            .filter(source_type__in=source_types, source_id=doc_id)
+            .order_by("entry_date", "id")
+        )
+        entries = [
+            {
+                "id": entry.pk,
+                "number": entry.number or "",
+                "entry_date": entry.entry_date,
+                "status": entry.status,
+                "source_type": entry.source_type,
+                "source_label": source_label(entry.source_type),
+            }
+            for entry in qs[:50]
+        ]
+        return Response({"entries": entries, "source_types": source_types})
 
     def create(self, request, *args, **kwargs):
         """قيد يدوي — يمر عبر post_journal (متوازن + فترة مفتوحة)."""

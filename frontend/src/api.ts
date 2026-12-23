@@ -1037,11 +1037,14 @@ export interface Account {
 
 export interface JournalLine {
   account?: number;
+  /** كود الحساب واسمه — يُعرضان معًا في تفاصيل القيد. */
+  account_code?: string;
   account_name?: string;
   debit: number | string;
   credit: number | string;
   debit_fc?: number | string;
   credit_fc?: number | string;
+  description?: string;
   cost_center?: number | null;
   cost_center_code?: string | null;
   cost_center_name?: string | null;
@@ -1063,6 +1066,13 @@ export interface Journal {
   currency?: number | null;
   currency_code?: string | null;
   exchange_rate?: string | number;
+  /** إجمالي الطرفين كما يحسبه الخادم (الشاشة تتحقق منه من السطور). */
+  total_debit?: number | string;
+  total_credit?: number | string;
+  /** القيد الذي هذا عكسه، إن كان قيد عكس. */
+  reversal_of?: number | null;
+  created_by?: number | null;
+  created_at?: string;
   lines: JournalLine[];
 }
 

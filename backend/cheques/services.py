@@ -20,7 +20,7 @@
 """
 
 import datetime
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 from django.db import IntegrityError, transaction
 from django.db.models import CharField, DecimalField, OuterRef, Subquery, Sum
@@ -260,12 +260,72 @@ def _load_plan_invoice(kind, company, invoice_id):
     return PurchaseInvoice.objects.filter(pk=invoice_id, company=company).first()
 
 
-def _validate_plan_rows(*, company, kind, customer, supplier, branch, plan, amount):
+def _resolve_cheque_currency(company, *, currency, exchange_rate, amount_fc, amount, issue_date):
+    """يتحقق من عملة الشيك وسعره وقيمته الأجنبية ويعيدها متسقة (بند ٣٣).
+
+    الشيك بالعملة المحلية لا يحمل حقولًا أجنبية. الشيك الأجنبي يحمل عملته،
+    وقيمته بعملتها، وسعرًا يجعل `amount` (المبلغ المحلي) = القيمة × السعر.
+    ما ينقص يُشتق من الاثنين الآخرين، وما يتناقض يُرفض بدل أن يُخزَّن
+    مستند يقول رقمين مختلفين عن نفس الورقة.
+    """
+    if currency is None:
+        if amount_fc not in (None, "") or exchange_rate not in (None, ""):
+            raise ValueError("المبلغ الأجنبي وسعر الصرف يحتاجان عملة شيك أجنبية — حدّد العملة أولًا.")
+        return None, None, None
+    if currency.pk == company.currency_id:
+        # عملة الشركة نفسها: لا معنى لحقول أجنبية.
+        return None, None, None
+    amount = _money(amount, label="مبلغ الشيك")
+    fc = _money(amount_fc, label="المبلغ بعملة الشيك") if amount_fc not in (None, "") else None
+    rate = Decimal(str(exchange_rate)) if exchange_rate not in (None, "") else None
+    if rate is not None and rate <= 0:
+        raise ValueError("سعر الصرف يجب أن يكون أكبر من صفر.")
+    if fc is not None and fc <= 0:
+        raise ValueError("المبلغ بعملة الشيك يجب أن يكون أكبر من صفر.")
+    if fc is None and rate is None:
+        raise ValueError("الشيك الأجنبي يحتاج المبلغ بعملة الشيك أو سعر الصرف — أحدهما على الأقل.")
+    if fc is None:
+        fc = (amount / rate).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    if rate is None:
+        rate = (amount / fc).quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
+    expected = (fc * rate).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    if abs(expected - amount) > Decimal("0.01"):
+        raise ValueError(
+            f"المبلغ المحلي ({amount}) لا يساوي قيمة الشيك بعملته ({fc} × {rate} = {expected}) — صحّح السعر أو المبلغ."
+        )
+    return currency, rate, fc
+
+
+def _medical_invoice_for_cheque(company, invoice_id):
+    """فاتورة الزيارة التي يسددها شيك طبي — مرحّلة وتخص الشركة.
+
+    الاستيراد محلي مثل `_load_plan_invoice`: موديول الشيكات لا يعتمد على
+    موديولات النشاط في وقت التحميل.
+    """
+    from medical.models import VisitInvoice
+
+    invoice_id = _invoice_id(invoice_id)
+    if invoice_id is None:
+        raise ValueError("معرّف فاتورة الزيارة غير صالح.")
+    invoice = VisitInvoice.objects.filter(pk=invoice_id, company=company).first()
+    if invoice is None:
+        raise ValueError("فاتورة الزيارة غير موجودة في هذه الشركة.")
+    if invoice.status != VisitInvoice.Status.POSTED:
+        raise ValueError(f"فاتورة الزيارة {invoice.number} غير مرحّلة — لا يُسدد عليها شيك.")
+    return invoice
+
+
+def _validate_plan_rows(*, company, kind, customer, supplier, branch, plan, amount, check_remaining=False):
     """خطة التوزيع: فواتير الطرف نفسه، مرحّلة، وفي حدود مبلغ الشيك.
 
     الفحص هنا للشكل والانتماء فقط — المتبقي الفعلي يُفحص عند التحصيل/
     الصرف لأن الفواتير قد تتغير بين الإصدار والتحصيل، فيُرفض هناك
     برسالة من خدمة الإيصال/الدفعة نفسها.
+
+    check_remaining=True (عند إنشاء الشيك — بند ١٦): يُرفض تخصيص فاتورة
+    مسددة بالكامل أو تخصيص يتجاوز متبقيها. بلا هذا كان شيك وارد يُخصص
+    على فاتورة مسددة يُقبل ويرحّل قيد استلام بلا دين يقابله (1100 دائن
+    شبحي)، وهو باب تحصيل مزدوج.
     """
     if not plan:
         return
@@ -284,6 +344,29 @@ def _validate_plan_rows(*, company, kind, customer, supplier, branch, plan, amou
             raise ValueError(f"الفاتورة {invoice.number} لا تخص المورّد {supplier.name}.")
         if branch is not None and invoice.branch_id != branch.pk:
             raise ValueError(f"فاتورة التوزيع {invoice.number} من فرع آخر — التوزيع لا يعبر الفروع.")
+        if check_remaining:
+            # بند ١٦: الفاتورة المسددة بالكامل لا تُخصص. أما تخصيص أكثر من
+            # المتبقي على فاتورة مفتوحة فمقصود: الزيادة تصير رصيدًا لصالح
+            # الطرف (`_apply_post_dated_settlements` توزّعه FIFO ثم مقدمًا)،
+            # وهي حالة معتمدة بتستات «زيادة الشيك عن المديونية». ولذلك لا
+            # تُقارن قيمة السطر بالمتبقي — المقارنة كانت ترفض الزيادة
+            # المشروعة، وتكسر الشيك الأجنبي الأكبر محليًا من فاتورته.
+            if _plan_invoice_remaining(company, kind, invoice) <= 0:
+                raise ValueError(
+                    f"الفاتورة {invoice.number} مسددة بالكامل — لا يُخصص عليها شيك؛ "
+                    "الشيك الوارد على رصيد الطرف يُسجَّل بتخصيص «رصيد العميل»."
+                )
+
+
+def _plan_invoice_remaining(company, kind, invoice):
+    """المتبقي القابل للتخصيص على فاتورة التوزيع (بند ١٦)."""
+    if kind == Cheque.Kind.RECEIVED:
+        from retail.services import invoice_remaining_for_allocation
+
+        return invoice_remaining_for_allocation(company, invoice)
+    from purchasing.services import purchase_invoice_remaining_for_allocation
+
+    return purchase_invoice_remaining_for_allocation(company, invoice)
 
 
 def _plan_primary(plan, kind, company):
@@ -347,8 +430,18 @@ def create_cheque(
     replaces=None,
     allocations=None,
     allocate_to_balance=False,
+    party_type=None,
+    medical_invoice_id=None,
+    currency=None,
+    exchange_rate=None,
+    amount_fc=None,
 ):
     """تسجيل شيك جديد — بلا أي قيد محاسبي (وعد فقط).
+
+    party_type/medical_invoice_id (بند ٢ و٣ — حرج طبي): شيك المريض وشيك
+    شركة التأمين. الشيك الوارد الطبي لا يخص عميلًا في `partners`، بل فاتورة
+    زيارة: المريض حصته على 1100، وشركة التأمين ذمتها على 1120. الربط
+    بالفاتورة هو ما يجعل التحصيل يسوّي المستحق ويمنع التحصيل الثاني.
 
     replaces: الشيك المرتد/الملغى الذي يحل هذا الشيك محله (M-013). الربط
     يُسجَّل على البديل، ولا يغيّر حالة الأصل: الأصل يبقى مرتدًا كما وقع
@@ -384,14 +477,31 @@ def create_cheque(
         raise ValueError("تاريخ الإصدار وتاريخ الاستحقاق مطلوبان بصيغة صحيحة.")
     if due_date < issue_date:
         raise ValueError("تاريخ الاستحقاق لا يمكن أن يكون قبل تاريخ الإصدار.")
+    # طرف الشيك: عميل افتراضيًا، أو مريض/شركة تأمين على فاتورة زيارة.
+    party_type = party_type or Cheque.PartyType.CUSTOMER
+    if party_type not in Cheque.PartyType.values:
+        raise ValueError("نوع طرف الشيك غير صحيح.")
+    medical_invoice = None
     if kind == Cheque.Kind.RECEIVED:
-        if customer is None:
-            raise ValueError("الشيك الوارد يحتاج عميلًا.")
+        if party_type == Cheque.PartyType.CUSTOMER:
+            if customer is None:
+                raise ValueError("الشيك الوارد يحتاج عميلًا.")
+            if medical_invoice_id is not None:
+                raise ValueError("شيك العميل لا يرتبط بفاتورة زيارة — اختر نوع الطرف مريضًا أو شركة تأمين.")
+        else:
+            if customer is not None:
+                raise ValueError("شيك المريض/التأمين لا يرتبط بعميل — الربط بفاتورة الزيارة.")
+            if medical_invoice_id in (None, ""):
+                raise ValueError("شيك المريض/التأمين يحتاج فاتورة زيارة مرتبطة — هي ما يسدده الشيك.")
+            medical_invoice = _medical_invoice_for_cheque(company, medical_invoice_id)
+            medical_invoice_id = medical_invoice.pk
         if supplier is not None:
             raise ValueError("الشيك الوارد لا يرتبط بمورّد.")
-        if customer.company_id != company.pk:
+        if customer is not None and customer.company_id != company.pk:
             raise ValueError("العميل لا ينتمي إلى هذه الشركة.")
     elif kind == Cheque.Kind.ISSUED:
+        if party_type != Cheque.PartyType.CUSTOMER:
+            raise ValueError("نوع الطرف المريض/التأمين للشيك الوارد فقط.")
         if supplier is None:
             raise ValueError("الشيك الصادر يحتاج مورّدًا.")
         if customer is not None:
@@ -400,8 +510,21 @@ def create_cheque(
             raise ValueError("المورّد لا ينتمي إلى هذه الشركة.")
     else:
         raise ValueError("نوع الشيك غير صحيح.")
+    # بند ٣٣: عملة الشيك وسعره وقيمته الأجنبية — تصف الورقة نفسها، والمبلغ
+    # المحلي (`amount`) يبقى أساس كل القيود والتقارير.
+    currency, exchange_rate, amount_fc = _resolve_cheque_currency(
+        company,
+        currency=currency,
+        exchange_rate=exchange_rate,
+        amount_fc=amount_fc,
+        amount=amount,
+        issue_date=issue_date,
+    )
     plan = _plan_rows(allocations)
     # بند ٢٢٧: لا سكوت على شيك وارد بلا تصنيف.
+    if medical_invoice is not None:
+        # شيك طبي مصنَّف بفاتورته — لا يحتاج خطة توزيع تجزئة.
+        allocate_to_balance = True
     if kind == Cheque.Kind.RECEIVED and not plan and not allocate_to_balance:
         raise ValueError(
             "الشيك الوارد لازم يتخصص: حدّد فواتير التوزيع (allocations)، "
@@ -421,6 +544,7 @@ def create_cheque(
             branch=branch,
             plan=plan,
             amount=amount,
+            check_remaining=True,
         )
         # الفاتورة الأساسية = أول سطر في الخطة، لتغذية related_invoice_id
         # القديم الذي يعتمد عليه التحصيل الافتراضي. أما related_invoice_number
@@ -473,6 +597,12 @@ def create_cheque(
                 created_by=created_by,
                 replaces=replaces,
                 allocation_mode=allocation_mode,
+                party_type=party_type,
+                medical_invoice_id=medical_invoice_id,
+                currency=currency,
+                exchange_rate=exchange_rate,
+                amount_fc=amount_fc,
+                medical_invoice_number=(medical_invoice.number if medical_invoice is not None else ""),
             )
         _store_plan(cheque, plan, created_by=created_by)
     except IntegrityError as exc:
@@ -646,6 +776,14 @@ def deposit_cheque(cheque, *, user=None, deposit_date=None, active_branch=None):
         raise ValueError("تاريخ الإيداع لا يمكن أن يكون في المستقبل.")
     if deposit_date < cheque.issue_date:
         raise ValueError(f"تاريخ الإيداع ({deposit_date}) يسبق تاريخ إصدار الشيك ({cheque.issue_date}).")
+    # بند ١٧: إعادة تقديم شيك مرتد كانت تكتفي بتغيير الحالة، فقيد الاستلام
+    # (مدين أوراق قبض / دائن 1100) الذي عكسه الارتداد لا يعود — تبقى الورقة
+    # في البنك وأوراق القبض صفرًا حتى التحصيل. يُرحَّل القيد من جديد بتاريخ
+    # الإيداع كما في الاستلام الأول.
+    if cheque.status == Cheque.Status.BOUNCED and cheque.post_dated_receipt_entry_id:
+        from . import post_dated
+
+        post_dated.ensure_receipt_entry(cheque, user=user, branch=cheque.branch, entry_date=deposit_date)
     cheque.status = Cheque.Status.UNDER_COLLECTION
     if cheque.first_deposit_date is None:
         cheque.first_deposit_date = deposit_date
@@ -940,6 +1078,33 @@ def clear_cheque(
         )
         if receipt_interim is not None:
             cheque.journal_entry = receipt_interim.journal_entry
+            receipt = None
+        elif cheque.party_type != Cheque.PartyType.CUSTOMER:
+            # بند ٢ و٣: شيك المريض/شركة التأمين يقفل ذمة الفاتورة مباشرة —
+            # مدين البنك / دائن 1100 (المريض) أو 1120 (التأمين). لا إيصال
+            # عميل: الطرف ليس عميلًا في `partners`، وذمة الزيارة تُقرأ من
+            # الشيك نفسه (`medical._cheque_settled`).
+            from treasury.services import post_treasury_transaction
+
+            party_label = "مريض" if cheque.party_type == Cheque.PartyType.PATIENT else "تأمين"
+            medical_txn = post_treasury_transaction(
+                company=cheque.company,
+                treasury_account=account,
+                kind="RECEIPT",
+                amount=cheque.amount,
+                transaction_date=clear_date,
+                description=(
+                    f"تحصيل شيك {party_label} رقم {cheque.cheque_number} — {cheque.bank_name}"
+                    f" — فاتورة زيارة {cheque.medical_invoice_number}"
+                ),
+                counterpart_account=post_dated.settlement_account(cheque),
+                created_by=user,
+                branch=branch,
+                confirm_negative_treasury=confirm_negative_treasury,
+                journal_source_type="cheque_medical",
+                journal_source_id=cheque.pk,
+            )
+            cheque.journal_entry = medical_txn.journal_entry
             receipt = None
         else:
             from retail.services import create_customer_receipt
@@ -1956,6 +2121,34 @@ def charge_bounce_fee(
 
 
 @transaction.atomic
+def _replacement_plan(cheque, new_amount):
+    """خطة توزيع الشيك البديل — مقصوصة على مبلغه (بند ١٥).
+
+    نسخ خطة الأصل حرفيًا كان يرفض البديل الأقل: «مجموع التوزيع (40,000)
+    أكبر من مبلغ الشيك (35,000)»، فتُترك الحالة بلا مسار (البديل اليدوي
+    بنفس التخصيص كان ينجح). هنا يُوزَّع بالمبلغ الجديد بالأقدم أولًا،
+    والفرق يبقى على رصيد الطرف يُسوَّى بسند قبض/صرف — وهو ما كان يفعله
+    المستخدم يدويًا.
+    """
+    rows = list(cheque.allocations.all().order_by("id"))
+    if not rows:
+        return None
+    plan = []
+    left = new_amount
+    for row in rows:
+        if left <= 0:
+            break
+        take = min(row.amount, left)
+        if take <= 0:
+            continue
+        entry = {"invoice": row.invoice_id, "amount": take}
+        if row.amount_fc and take == row.amount:
+            entry["amount_fc"] = row.amount_fc
+        plan.append(entry)
+        left -= take
+    return plan or None
+
+
 def replace_cheque(
     cheque,
     *,
@@ -2008,11 +2201,7 @@ def replace_cheque(
         # بند ٢٨: البديل ورقة أخرى للالتزام نفسه، فقيمة التخصيص الأجنبية
         # (amount_fc) تُنسخ معه — بلاها يضيع مبلغ العملة الأجنبية ويُعاد
         # حساب السداد بالعملة المحلية وحدها.
-        allocations=[
-            {"invoice": row.invoice_id, "amount": row.amount, "amount_fc": row.amount_fc}
-            for row in cheque.allocations.all().order_by("id")
-        ]
-        or None,
+        allocations=_replacement_plan(cheque, Decimal(str(amount))),
         # بند ٢٢٧: البديل يرث تصنيف الأصل — شيك وارد بلا خطة يبقى «رصيد
         # عميل» صريحًا، وإلا رُفض الاستبدال برسالة «لازم يتخصص».
         allocate_to_balance=(

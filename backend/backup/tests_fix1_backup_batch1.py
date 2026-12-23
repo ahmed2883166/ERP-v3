@@ -53,6 +53,7 @@ class RegistryCoverageTests(SimpleTestCase):
             ("audit.DocumentNote", "object_id"),
             ("cheques.Cheque", "related_invoice_id"),
             ("cheques.Cheque", "clearance_receipt_id"),
+            ("cheques.Cheque", "medical_invoice_id"),
             ("cheques.Cheque", "clearance_payment_id"),
             ("cheques.Cheque", "post_dated_issue_payment_id"),
             ("cheques.ChequeAllocation", "invoice_id"),

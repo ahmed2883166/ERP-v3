@@ -82,12 +82,17 @@ class TradeBase(TestCase):
         self.branch = self.company.branches.filter(is_main=True).first()
         # خزينة الصندوق: البيان الجمركي يسدد من حساب محدد على المستند،
         # ولا يوجد حساب سداد افتراضي مخمَّن في الخدمة.
+        # الرصيد التشغيلي يطابق قيد الرصيد الافتتاحي أعلاه: بلا تهيئته
+        # كان حارس الخزينة يرى صفرًا بينما الدفتر 100,000 — والسداد والجمارك
+        # صارا يمرّان على الخزينة (بند ٥) فيلزم أن يكون الرصيد صحيحًا.
         self.treasury = TreasuryAccount.objects.create(
             company=self.company,
             name="صندوق الجمارك",
             kind=TreasuryAccount.Kind.CASH,
             account=get_account(self.company, "1000"),
             branch=self.branch,
+            opening_balance=Decimal("100000"),
+            current_balance=Decimal("100000"),
         )
         self.admin = User.objects.create_user(
             username="trade-admin",

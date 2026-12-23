@@ -5,6 +5,7 @@ import { useAuth } from "../auth";
 import { Card, ErrorBox, Loading, PageHeader, StockStatusBadge, useLoad } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { ProductCardLink } from "../components/ProductCard";
+import { Button } from "../components/Button";
 
 // صف المخزون مع المخزن (الحقول تأتي من retail/serializers — بلا تعديل على api.ts المركزي).
 type StockRowWithWarehouse = StockRow & {
@@ -21,7 +22,10 @@ export default function StockPage() {
   const companyId = companyIdOf(user);
   const [branch, setBranch] = useState("");
   const [warehouse, setWarehouse] = useState("");
-  const [lowOnly, setLowOnly] = useState(false);
+  // بطاقات لوحة التحكم تفتح الشاشة مفلترة: ?low_stock=1 و ?slow=90.
+  const params = new URLSearchParams(window.location.search);
+  const [lowOnly, setLowOnly] = useState(params.get("low_stock") === "1");
+  const [slowOnly, setSlowOnly] = useState(params.get("slow") === "90");
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebouncedValue(search);
 
@@ -45,12 +49,13 @@ export default function StockPage() {
       if (branch) q.set("branch", branch);
       if (warehouse) q.set("warehouse", warehouse);
       if (lowOnly) q.set("low_stock", "1");
+      if (slowOnly) q.set("slow", "90");
       if (debouncedSearch) q.set("search", debouncedSearch);
       return apiGet<StockRowWithWarehouse[]>(`/retail/stock/?${q.toString()}`, {
         branch: branch || "all",
       });
     },
-    [companyId, branch, warehouse, lowOnly, debouncedSearch],
+    [companyId, branch, warehouse, lowOnly, slowOnly, debouncedSearch],
   );
   // reorder_level lives on the product, not on the stock row — join client-side.
   const products = useLoad<Product[]>(
@@ -71,6 +76,14 @@ export default function StockPage() {
   return (
     <div>
       <PageHeader title="المخزون" subtitle="أرصدة المنتجات حسب الفرع والمخزن" />
+      {slowOnly && (
+        <p className="muted">
+          مفلتر: أصناف لها رصيد ولم تتحرك منذ ٩٠ يومًا —{" "}
+          <Button variant="secondary" type="button" onClick={() => setSlowOnly(false)}>
+            إظهار الكل
+          </Button>
+        </p>
+      )}
       <Card title="تصفية">
         <div className="form-grid form-grid-inline">
           <label className="field">

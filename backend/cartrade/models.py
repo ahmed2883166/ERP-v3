@@ -18,6 +18,9 @@ class Vehicle(models.Model):
         # «ملغاة» (مستند أُلغي بلا أثر مخزون) لأن هذه سيارة موجودة فعلًا
         # تلفت بعد الاستلام.
         DAMAGED = "DAMAGED", "تالفة (مشطوبة)"
+        # مرتجعة للمورّد: مرتجع شراء مرحّل أخرجها من المخزون وأعاد سيريالها
+        # للمورّد — فلا تُحجز ولا تُباع ولا تدخل تقرير الربحية كقائمة.
+        RETURNED = "RETURNED", "مرتجعة للمورّد"
 
     company = models.ForeignKey("core.Company", on_delete=models.PROTECT, related_name="cartrade_vehicles")
     branch = models.ForeignKey("core.Branch", on_delete=models.PROTECT, related_name="cartrade_vehicles")

@@ -1301,7 +1301,15 @@ def _opening_effective_date(company, source_type, partner):
     عميل أُنشئ في ديسمبر برصيد 50,000 لا يظهر في تقرير يونيو.
 
     تاريخ القيد المساوي لبداية سنته المالية افتراضي لا صريح، فالعمر يبدأ
-    من إنشاء الملف (ولا يتقدّم على تاريخ القيد)."""
+    من إنشاء الملف (ولا يتقدّم على تاريخ القيد).
+
+    بند ٢٣: «الافتراضي» صار معروفًا من الشريك نفسه (`opening_date` يُحفظ
+    عند إدخال تاريخ صريح)، لا من مطابقة تاريخ القيد ببداية سنة مالية —
+    فافتتاحي صريح بتاريخ ١ يناير كان يسقط كله من تقرير الأعمار لأن تاريخه
+    استُبدل بتاريخ إنشاء الملف."""
+    explicit = getattr(partner, "opening_date", None)
+    if explicit is not None:
+        return explicit
     entry_date = (
         JournalEntry.objects.filter(company=company, source_type=source_type, source_id=str(partner.pk))
         .order_by("entry_date", "id")
@@ -1322,7 +1330,7 @@ def _opening_effective_date(company, source_type, partner):
     return max(entry_date, created_date)
 
 
-def _opening_data_prefetch(company, partner_type, partner_ids, as_of_date):
+def _opening_data_prefetch(company, partner_type, partner_ids, as_of_date, opening_dates=None):
     """تاريخ سريان الرصيد الافتتاحي وقيمة ما قبل التقرير لكل شريك — استعلامان.
 
     `_opening_effective_date` و`_opening_balance_as_of` تنادي استعلامًا
@@ -1347,6 +1355,21 @@ def _opening_data_prefetch(company, partner_type, partner_ids, as_of_date):
     # `_opening_effective_date`.
     fiscal_starts = _fiscal_year_starts(company)
     effective = {pk: day for pk, day in effective.items() if day not in fiscal_starts}
+    # بند ٢٣: التاريخ الصريح المحفوظ على الشريك يسبق كل استنتاج — حتى لو
+    # وافق أول سنة مالية (كان يُسقط فيسقط الرصيد من أعمار كل السنوات).
+    # الخريطة تُمرَّر من المتصل حين تكون كائنات الشركاء محمّلة عنده أصلًا
+    # (`opening_date` حقل على الشريك نفسه) — استعلام إضافي هنا كان يرفع
+    # عدّ استعلامات تقرير الأعمار فوق الميزانية المحفوظة في
+    # reports.tests_perf_payment_map بلا داع.
+    if opening_dates is None:
+        model = Customer if partner_type == "customer" else Supplier
+        opening_dates = dict(
+            model.objects.filter(company=company, pk__in=partner_ids, opening_date__isnull=False).values_list(
+                "pk", "opening_date"
+            )
+        )
+    for pk, day in opening_dates.items():
+        effective[pk] = day
     future_delta = defaultdict(Decimal)
     for row in (
         JournalEntry.objects.filter(
@@ -1797,7 +1820,15 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
     # بيانات محمّلة مرة واحدة لكل العملاء بدل استعلامات لكل عميل (N+1).
     carrying_prefetch = _carrying_prefetch(company, as_of_date=as_of_date, branch=branch)
     opening_effective, opening_future_delta = (
-        _opening_data_prefetch(company, "customer", partner_ids, as_of_date) if branch is None else ({}, {})
+        _opening_data_prefetch(
+            company,
+            "customer",
+            partner_ids,
+            as_of_date,
+            opening_dates={c.pk: c.opening_date for c in customers if c.opening_date is not None},
+        )
+        if branch is None
+        else ({}, {})
     )
     customers_by_id = {}
     for cust in customers:
@@ -2423,24 +2454,9 @@ def medical_receivables_aging(company, as_of_date, branch=None) -> dict:
             entry_status=inv.journal_entry.status if inv.journal_entry_id else None,
         )
     ]
-    if not invoices:
-        empty = {key: Decimal("0") for key in ("current", "1_30", "31_60", "61_90", "over_90")}
-        return {
-            "company": company.id,
-            "as_of": str(as_of_date),
-            "buckets": {k: _money(v) for k, v in empty.items()},
-            "total": "0.00",
-            "patient_total": "0.00",
-            "insurance_total": "0.00",
-            "overdue": "0.00",
-            "pending_claims": "0.00",
-            "advances": "0.00",
-            "patient_advances": "0.00",
-            "insurance_advances": "0.00",
-            "net_total": "0.00",
-            "patients": [],
-            "insurers": [],
-        }
+    # لا خروج مبكر عند غياب الفواتير: الذمم الافتتاحية (بند ٢٤) قد تكون
+    # وحدها كل الرصيد في سنوات الافتتاح — كان التقرير يعود صفرًا فيسقط
+    # 1120 من أعمار التأمين رغم ظهوره في الدفتر.
 
     # بند ١٤: شيكات المرضى والتأمين المرتبطة بالفاتورة سدادٌ لا يظهر في
     # VisitPayment (قيدها 1120/1100 لا حركة خزينة)، فكانت الأعمار تتجاهلها
@@ -2615,6 +2631,73 @@ def medical_receivables_aging(company, as_of_date, branch=None) -> dict:
                 insurers[name]["overdue"] += insurance_due
                 overdue += insurance_due
 
+    # بند ٢٤: ذمم التأمين الافتتاحية (`InsuranceOpeningReceivable`) — قيد
+    # مدين 1120/دائن 3100 لكل مريض وشركة، ولم تكن تدخل تقرير الأعمار
+    # إطلاقًا لأن التقرير يقرأ فواتير الزيارة وحدها. تظهر بعمرها من
+    # تاريخ رصيدها، وبالمحصَّل **حتى تاريخ التقرير** لا المحصَّل الحالي.
+    from medical.models import InsuranceOpeningReceivable
+
+    opening_rows = list(
+        InsuranceOpeningReceivable.objects.filter(
+            company=company,
+            status__in=(
+                InsuranceOpeningReceivable.Status.POSTED,
+                InsuranceOpeningReceivable.Status.PARTIALLY_COLLECTED,
+            ),
+            as_of_date__lte=as_of_date,
+            **({"branch": branch} if branch is not None else {}),
+        ).order_by("as_of_date", "id")
+    )
+    if opening_rows:
+        from treasury.models import TreasuryTransaction
+
+        row_ids = [str(row.pk) for row in opening_rows]
+        collected_by_row = {}
+        seen_rows = set()
+        for tx in TreasuryTransaction.objects.filter(
+            company=company,
+            journal_entry__source_type="medical_insurance_opening_collection",
+            journal_entry__source_id__in=row_ids,
+            journal_entry__status__in=EFFECTIVE_STATUSES,
+        ).values("journal_entry__source_id", "amount", "transaction_date"):
+            key = str(tx["journal_entry__source_id"])
+            seen_rows.add(key)
+            if tx["transaction_date"] <= as_of_date:
+                collected_by_row[key] = collected_by_row.get(key, Decimal("0")) + (tx["amount"] or Decimal("0"))
+        for row in opening_rows:
+            key = str(row.pk)
+            # تحصيلات قديمة بلا رابط بتاريخها: تُخصم كاملة (لا تاريخ يُستند
+            # إليه) بدل تجاهلها فتظهر الذمة أكبر من الواقع.
+            collected = collected_by_row.get(key, Decimal("0")) if key in seen_rows else row.collected_amount
+            remaining = (row.amount or Decimal("0")) - (collected or Decimal("0"))
+            if remaining <= 0:
+                continue
+            age = (as_of_date - row.as_of_date).days
+            bucket = _bucket(age)
+            name = row.insurance_company or "تأمين"
+            insurers.setdefault(
+                name,
+                {
+                    "partner_id": name,
+                    "partner_name": name,
+                    "current": Decimal("0"),
+                    "1_30": Decimal("0"),
+                    "31_60": Decimal("0"),
+                    "61_90": Decimal("0"),
+                    "over_90": Decimal("0"),
+                    "total": Decimal("0"),
+                    "overdue": Decimal("0"),
+                    "advances": Decimal("0"),
+                },
+            )
+            insurers[name][bucket] += remaining
+            insurers[name]["total"] += remaining
+            insurance_buckets[bucket] += remaining
+            buckets[bucket] += remaining
+            if age > 0:
+                insurers[name]["overdue"] += remaining
+                overdue += remaining
+
     def _rows(mapping):
         return [
             {
@@ -2713,10 +2796,19 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
     carrying_prefetch = _purchase_carrying_prefetch(company, as_of_date=as_of_date, branch=branch)
     # تاريخ سريان الرصيد الافتتاحي وقيمة ما قبل التقرير — استعلامان
     # لكل المورّدين بدل استعلامين لكل مورّد (مرآة ar_aging).
+    suppliers = list(Supplier.objects.filter(company=company, pk__in=partner_ids))
     opening_effective, opening_future_delta = (
-        _opening_data_prefetch(company, "supplier", partner_ids, as_of_date) if branch is None else ({}, {})
+        _opening_data_prefetch(
+            company,
+            "supplier",
+            partner_ids,
+            as_of_date,
+            opening_dates={s.pk: s.opening_date for s in suppliers if s.opening_date is not None},
+        )
+        if branch is None
+        else ({}, {})
     )
-    for sup in Supplier.objects.filter(company=company, pk__in=partner_ids):
+    for sup in suppliers:
         # تعديل افتتاحي مؤرخ بعد التقرير لا يغيّر أعمار تاريخ سابق له.
         # الدالتان المجمّعتان تعطيان فرق (مدين − دائن)؛ رصيد المورّد
         # افتتاحي دائن، فالإشارة معكوسة عن جانب العملاء.

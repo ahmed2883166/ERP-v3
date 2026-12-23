@@ -269,7 +269,7 @@ export function IncomeStatementPage() {
         <EmptyState title="لا توجد بيانات." />
       ) : (
         <div className="table-wrap">
-          <table className="table">
+          <table className="table table--statement">
             <tbody>
               <MoneyRow label="إيرادات النشاط" value={single.activity_revenue ?? single.revenue} />
               <MoneyRow label="تكلفة البضاعة المباعة" value={single.cogs} />
@@ -588,7 +588,7 @@ export function BalanceSheetPage() {
           )}
           {single.balanced && <div className="success-box">الميزانية متوازنة.</div>}
           <div className="table-wrap">
-            <table className="table">
+            <table className="table table--statement">
               <tbody>
                 <MoneyRow label="الأصول" value={single.assets} />
                 <MoneyRow label="الخصوم" value={single.liabilities} />

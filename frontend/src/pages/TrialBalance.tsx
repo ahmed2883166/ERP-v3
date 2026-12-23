@@ -13,6 +13,7 @@ import { fmtDateArLong } from "../datesAr";
 import { todayISO } from "../dates";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
+import { useNumericColumns } from "../numeric-columns";
 
 /** تاريخ محلي بصيغة YYYY-MM-DD (بلا إزاحة منطقة زمنية من toISOString). */
 function isoDate(d: Date): string {
@@ -143,6 +144,27 @@ export default function TrialBalancePage() {
     ),
   };
 
+  // عرض الأعمدة الرقمية من أطول رقم فعلي في الصفحة، والاسم ياخد الباقي.
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const numCellRef = useRef<HTMLTableCellElement>(null);
+  const numericValues = [
+    ...rows.flatMap((row) => [
+      row.openingDebit,
+      row.openingCredit,
+      row.movementDebit,
+      row.movementCredit,
+      row.closingDebit,
+      row.closingCredit,
+    ]),
+    ...Object.values(totals),
+  ];
+  const { nameWidth, numWidth, compact, money } = useNumericColumns({
+    wrapRef,
+    cellRef: numCellRef,
+    values: numericValues,
+    fixedWidths: [92, 78], // الكود + النوع
+  });
+
   return (
     <div>
       <PageHeader
@@ -185,18 +207,16 @@ export default function TrialBalancePage() {
             query={`company=${companyId}&date_from=${dateFrom}&date_to=${dateTo}`}
             onPrint={() => setShowPrint(true)}
           />
-          <div className="table-wrap">
-            <table className="table table--dense">
+          <div className="table-wrap" ref={wrapRef}>
+            <table className="table table--dense trial-balance-table">
+              {/* العرض من أطول رقم فعلي، والاسم يأخذ الباقي */}
               <colgroup>
-                <col />
-                <col className="col-code" />
-                <col className="col-status" />
-                <col className="col-num" />
-                <col className="col-num" />
-                <col className="col-num" />
-                <col className="col-num" />
-                <col className="col-num" />
-                <col className="col-num" />
+                <col style={{ width: nameWidth }} />
+                <col style={{ width: "5.75rem" }} />
+                <col style={{ width: "4.875rem" }} />
+                {Array.from({ length: 6 }).map((_, i) => (
+                  <col key={i} style={{ width: numWidth }} />
+                ))}
               </colgroup>
               <thead>
                 <tr>
@@ -233,12 +253,24 @@ export default function TrialBalancePage() {
                     </td>
                     <td>{r.code ?? "—"}</td>
                     <td>{labelOf(ACCOUNT_KIND_AR, r.kind)}</td>
-                    <td className="num nowrap">{fmtMoney(r.openingDebit)}</td>
-                    <td className="num nowrap">{fmtMoney(r.openingCredit)}</td>
-                    <td className="num nowrap">{fmtMoney(r.movementDebit)}</td>
-                    <td className="num nowrap">{fmtMoney(r.movementCredit)}</td>
-                    <td className="num nowrap">{fmtMoney(r.closingDebit)}</td>
-                    <td className="num nowrap">{fmtMoney(r.closingCredit)}</td>
+                    <td className="num nowrap" ref={numCellRef} title={fmtMoney(r.openingDebit)}>
+                      {money(r.openingDebit)}
+                    </td>
+                    <td className="num nowrap" title={fmtMoney(r.openingCredit)}>
+                      {money(r.openingCredit)}
+                    </td>
+                    <td className="num nowrap" title={fmtMoney(r.movementDebit)}>
+                      {money(r.movementDebit)}
+                    </td>
+                    <td className="num nowrap" title={fmtMoney(r.movementCredit)}>
+                      {money(r.movementCredit)}
+                    </td>
+                    <td className="num nowrap" title={fmtMoney(r.closingDebit)}>
+                      {money(r.closingDebit)}
+                    </td>
+                    <td className="num nowrap" title={fmtMoney(r.closingCredit)}>
+                      {money(r.closingCredit)}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -247,28 +279,35 @@ export default function TrialBalancePage() {
                   <td colSpan={3}>
                     <strong>الإجمالي</strong>
                   </td>
-                  <td className="num nowrap">
-                    <strong>{fmtMoney(totals.openingDebit)}</strong>
+                  <td className="num nowrap" title={fmtMoney(totals.openingDebit)}>
+                    <strong>{money(totals.openingDebit)}</strong>
                   </td>
-                  <td className="num nowrap">
-                    <strong>{fmtMoney(totals.openingCredit)}</strong>
+                  <td className="num nowrap" title={fmtMoney(totals.openingCredit)}>
+                    <strong>{money(totals.openingCredit)}</strong>
                   </td>
-                  <td className="num nowrap">
-                    <strong>{fmtMoney(totals.movementDebit)}</strong>
+                  <td className="num nowrap" title={fmtMoney(totals.movementDebit)}>
+                    <strong>{money(totals.movementDebit)}</strong>
                   </td>
-                  <td className="num nowrap">
-                    <strong>{fmtMoney(totals.movementCredit)}</strong>
+                  <td className="num nowrap" title={fmtMoney(totals.movementCredit)}>
+                    <strong>{money(totals.movementCredit)}</strong>
                   </td>
-                  <td className="num nowrap">
-                    <strong>{fmtMoney(totals.closingDebit)}</strong>
+                  <td className="num nowrap" title={fmtMoney(totals.closingDebit)}>
+                    <strong>{money(totals.closingDebit)}</strong>
                   </td>
-                  <td className="num nowrap">
-                    <strong>{fmtMoney(totals.closingCredit)}</strong>
+                  <td className="num nowrap" title={fmtMoney(totals.closingCredit)}>
+                    <strong>{money(totals.closingCredit)}</strong>
                   </td>
                 </tr>
               </tfoot>
             </table>
           </div>
+          {compact && data.rows.length > 0 && (
+            <p className="muted" style={{ marginTop: "0.5rem" }}>
+              الأرقام الطويلة معروضة مختصرة (مليار / مليون / ألف) عشان تدخل
+              الشاشة — الرقم الكامل بيظهر عند الوقوف عليه بالماوس، وفي الطباعة
+              والتصدير.
+            </p>
+          )}
           {data.rows.length === 0 && (
             <EmptyState title="لا توجد أرصدة في هذه الفترة." />
           )}

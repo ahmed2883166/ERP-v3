@@ -16,12 +16,13 @@
   --erp-table-total-text-size: 1.1rem;
   --erp-table-control-height: 34px;
   --erp-table-row-height: 48px;
-  --erp-table-quantity-column: 96px;
-  --erp-table-price-column: 112px;
-  --erp-table-tax-column: 82px;
-  --erp-table-discount-column: 88px;
-  --erp-table-total-column: 140px;
-  --erp-table-action-column: 48px;
+  /* أعمدة صف البند: ضيقة على قد المحتوى، والإجمالي هو الأوسع */
+  --erp-table-quantity-column: 4.5rem;
+  --erp-table-price-column: 5.75rem;
+  --erp-table-tax-column: 4rem;
+  --erp-table-discount-column: 5rem;
+  --erp-table-total-column: 9.5rem;
+  --erp-table-action-column: 2.75rem;
 }
 @media (max-width: 700px) {
   :root {
@@ -987,7 +988,69 @@ table.table,
 }
 
 .table thead th.col-check   { text-align: center; }
+/* زر داخل جدول لا ينكسر على سطرين: كان عمود ضيق يكسّر «التفاصيل» و«تعديل»
+   حرفًا تحت حرف (وراثة white-space: normal + overflow-wrap: anywhere من td). */
+.table .btn,
+.table button { white-space: nowrap; }
+
+/* على الشاشات الضيقة (أقل من ٧٠٠px) يتخلى الجدول عن العرض الثابت وعروض
+   الأعمدة المحسوبة، فيتوزع بالتساوي على العرض المتاح بدل ما يخرج عن الحاوية.
+   العروض الثابتة مقاسة لسطح المكتب (١٢٠٠+)، وتحتها كان مجموعها يتجاوز الشاشة
+   فيظهر تمرير أفقي خارج البطاقة. */
+@media (max-width: 700px) {
+  table.table,
+  .table { table-layout: auto; }
+  .table col { width: auto !important; }
+  .table-wrap { max-width: 100%; }
+
+  /* كروت الجداول (table-cards.ts يضيف الكلاس لجداول ٦ أعمدة أو أكتر):
+     كل صف كارت، وكل خلية سطر «عنوان: قيمة» بعنوانها من <th>. */
+  .table-cards,
+  .table-cards tbody,
+  .table-cards tfoot,
+  .table-cards tr,
+  .table-cards td { display: block; width: auto; }
+  .table-cards thead { display: none; }
+  .table-cards tr {
+    margin-bottom: 0.6rem;
+    padding: 0.15rem 0.35rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+  }
+  .table-cards td {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    height: auto;
+    padding: 0.35rem 0.2rem;
+    border-bottom: 1px solid var(--border);
+    text-align: start;
+  }
+  .table-cards td:last-child { border-bottom: 0; }
+  .table-cards td::before {
+    content: attr(data-label);
+    flex: 0 0 auto;
+    color: var(--muted);
+    font-size: 0.76rem;
+    font-weight: 700;
+  }
+  .table-cards td:not([data-label]) { justify-content: flex-start; }
+  .table-cards td:not([data-label])::before { content: none; }
+  .table-cards td > * { min-width: 0; }
+  .table-cards td.num { text-align: end; }
+}
 .table thead th.col-actions { text-align: end; }
+
+/* جدول بندين (قائمة الدخل / الميزانية العمومية): عرضه على قد محتواه
+   بدل ما يتشدّ على عرض الشاشة، فيفضل الرقم جنب البند مش على الطرف البعيد. */
+.table.table--statement {
+  width: auto;
+  min-width: min(34rem, 100%);
+  max-width: 100%;
+}
+.table.table--statement td.num.col-pin-end { min-width: 11rem; }
 
 /* ---------- الخلايا: ارتفاع واحد مدمج، يكبر فقط عند التفاف حقيقي ---------- */
 .table tbody td,
@@ -1144,6 +1207,33 @@ table.table,
 /* خلية رقمية معلّمة text-cell: الرقم في سطر والتفصيل تحته (بدل قص الرقم) */
 .table td.num.text-cell, .table td.money.text-cell { white-space: normal; }
 /* ---------- الأرقام: محاذاة يمين واحدة، أرقام جدولية، لا التفاف ---------- */
+/* الرقم المالي لا يُقصّ ولا يلتصق بجاره. عرض العمود الرقمي يتحسب من أطول
+   رقم فعلي في الصفحة (colgroup في الشاشة)، ولو الأرقام أطول من الشاشة
+   تتقصّر بصيغة (مليار/مليون/ألف) والرقم الكامل في tooltip. */
+.table.trial-balance-table {
+  /* العرض بالبكسل من أطول رقم فعلي (في الشاشة)، والاسم يأخذ الباقي */
+  table-layout: fixed;
+}
+.table.trial-balance-table th.num,
+.table.trial-balance-table td.num {
+  padding-inline: 0.85rem;
+  border-inline-start: 1px solid var(--border);
+}
+.table.trial-balance-table tfoot td {
+  border-top: 2px solid var(--border-strong, var(--border));
+  border-bottom: 1px solid var(--border-strong, var(--border));
+  padding: 0.5rem 0.85rem;
+  background: var(--surface-muted);
+  font-size: 1.02em;
+}
+@media (max-width: 700px) {
+  /* كروت على الموبايل: الحشو الرأسي بدل حدود الأعمدة */
+  .table-cards.trial-balance-table th.num,
+  .table-cards.trial-balance-table td.num {
+    padding-inline: 0.6rem;
+    border-inline-start: 0;
+  }
+}
 /* عرض الأعمدة الرقمية من colgroup (DataTable) أو من col-* في الشاشة؛
    width على th كان بيكبر الجدول فوق 100% فيسيب تمرير أفقي. */
 .table th.num,
@@ -1425,7 +1515,7 @@ table.table,
 :root {
   --erp-table-row-height: var(--row-h);
   --erp-table-product-text-size: 0.83rem;
-  --erp-table-total-text-size: 1rem;
+  --erp-table-total-text-size: 1.15rem;
   --erp-table-control-height: 32px;
 }
 .table.erp-data-table thead th {
@@ -1440,10 +1530,14 @@ table.table,
 }
 .table.erp-data-table tbody tr:nth-child(odd),
 .table.erp-data-table tbody tr:nth-child(even) { background: transparent; }
-.table.erp-data-table tbody td { padding: 0.3rem 0.5rem; }
+.table.erp-data-table tbody td { padding: 0.22rem 0.3rem; }
+/* خلية الصنف في سطر البند فيها اختيار + سطر «كود/كارت الصنف» تحته:
+   height الثابتة + overflow:hidden كانت تقص السطر التاني. */
+.table.erp-data-table tbody td { height: auto; min-height: var(--row-h); }
+.table.erp-data-table td.invoice-product-cell { overflow: visible; }
 .erp-table-product-name { font-size: 0.83rem; font-weight: 500; }
 .erp-table-total-value {
-  font-size: 1rem;
+  font-size: 1.15rem;
   font-weight: 800;
   color: var(--accent-strong);
 }

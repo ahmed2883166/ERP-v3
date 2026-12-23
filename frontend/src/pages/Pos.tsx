@@ -15,7 +15,7 @@ import {
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { statusAr, today, useLookups } from "./commercial";
 import {
   buildPosItems,
@@ -995,26 +995,46 @@ export default function PosPage() {
         ) : (sessions.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد جلسات بعد." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr><th>الفرع</th><th>الخزينة</th><th>الحالة</th><th>رصيد الافتتاح</th><th>المتوقع</th><th>المعدود</th><th>الفرق</th></tr>
-              </thead>
-              <tbody>
-                {(sessions.data ?? []).slice(0, 10).map((s) => (
-                  <tr key={s.id}>
-                    <td>{s.branch_name ?? s.branch}</td>
-                    <td>{s.treasury_account_name ?? "—"}</td>
-                    <td>{statusAr(s.status)}</td>
-                    <td className="num">{fmtMoney(s.opening_balance)}</td>
-                    <td className="num">{s.expected_cash != null ? fmtMoney(s.expected_cash) : "—"}</td>
-                    <td className="num">{s.counted_cash != null ? fmtMoney(s.counted_cash) : "—"}</td>
-                    <td className="num">{s.cash_difference != null ? fmtMoney(s.cash_difference) : "—"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable
+            tableClassName="table--mobile-cards"
+            rowKey={(s) => s.id}
+            emptyMessage="لا توجد جلسات بعد."
+            columns={[
+              { key: "branch", header: "الفرع", text: true, render: (s) => s.branch_name ?? s.branch },
+              { key: "treasury", header: "الخزينة", width: "9rem", render: (s) => s.treasury_account_name ?? "—" },
+              { key: "status", header: "الحالة", width: "7rem", render: (s) => statusAr(s.status) },
+              {
+                key: "opening",
+                header: "رصيد الافتتاح",
+                align: "end",
+                width: "8.5rem",
+                render: (s) => fmtMoney(s.opening_balance),
+              },
+              {
+                key: "expected",
+                header: "المتوقع",
+                align: "end",
+                width: "8rem",
+                render: (s) => (s.expected_cash != null ? fmtMoney(s.expected_cash) : "—"),
+              },
+              {
+                key: "counted",
+                header: "المعدود",
+                align: "end",
+                width: "8rem",
+                render: (s) => (s.counted_cash != null ? fmtMoney(s.counted_cash) : "—"),
+              },
+              {
+                key: "difference",
+                header: "الفرق",
+                align: "end",
+                width: "7.5rem",
+                emphasis: "total",
+                render: (s) => (s.cash_difference != null ? fmtMoney(s.cash_difference) : "—"),
+              },
+            ]}
+            rows={(sessions.data ?? []).slice(0, 10)}
+          />
         )}
             </Card>
       {trackingFor && (

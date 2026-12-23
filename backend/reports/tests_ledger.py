@@ -337,13 +337,16 @@ class PartnerStatementTests(LedgerBase):
         self._sell("INV-CASH", "10", self.first + datetime.timedelta(days=3), method="CASH")
         result = partner_statement(self.company, "customer", self.customer, self.first, self.today)
         self.assertEqual(Decimal(result["opening_balance"]), Decimal("400.00"))
-        self.assertEqual(len(result["lines"]), 3)
+        # الرصيد الافتتاحي سطر أول في الكشف (لا صندوق منفصل) — من #720.
+        self.assertEqual(len(result["lines"]), 4)
         self.assertEqual(
-            [line["doc_type"] for line in result["lines"]], ["فاتورة مبيعات", "مرتجع مبيعات", "إيصال تحصيل"]
+            [line["doc_type"] for line in result["lines"]],
+            ["رصيد ما قبل الفترة", "فاتورة مبيعات", "مرتجع مبيعات", "إيصال تحصيل"],
         )
-        self.assertEqual(Decimal(result["lines"][0]["balance"]), Decimal("700.00"))
-        self.assertEqual(Decimal(result["lines"][1]["balance"]), Decimal("600.00"))
-        self.assertEqual(Decimal(result["lines"][2]["balance"]), Decimal("450.00"))
+        self.assertEqual(Decimal(result["lines"][0]["balance"]), Decimal("400.00"))
+        self.assertEqual(Decimal(result["lines"][1]["balance"]), Decimal("700.00"))
+        self.assertEqual(Decimal(result["lines"][2]["balance"]), Decimal("600.00"))
+        self.assertEqual(Decimal(result["lines"][3]["balance"]), Decimal("450.00"))
         self.assertEqual(Decimal(result["totals"]["debit"]), Decimal("300.00"))
         self.assertEqual(Decimal(result["totals"]["credit"]), Decimal("250.00"))
         self.assertEqual(Decimal(result["closing_balance"]), Decimal("450.00"))
@@ -390,11 +393,15 @@ class PartnerStatementTests(LedgerBase):
         )
         result = partner_statement(self.company, "supplier", self.supplier, self.first, self.today)
         self.assertEqual(Decimal(result["opening_balance"]), Decimal("1300.00"))
-        self.assertEqual(len(result["lines"]), 3)
-        self.assertEqual([line["doc_type"] for line in result["lines"]], ["فاتورة شراء", "مرتجع مورّد", "دفعة لمورّد"])
-        self.assertEqual(Decimal(result["lines"][0]["balance"]), Decimal("1700.00"))
-        self.assertEqual(Decimal(result["lines"][1]["balance"]), Decimal("1600.00"))
-        self.assertEqual(Decimal(result["lines"][2]["balance"]), Decimal("1400.00"))
+        self.assertEqual(len(result["lines"]), 4)
+        self.assertEqual(
+            [line["doc_type"] for line in result["lines"]],
+            ["رصيد ما قبل الفترة", "فاتورة شراء", "مرتجع مورّد", "دفعة لمورّد"],
+        )
+        self.assertEqual(Decimal(result["lines"][0]["balance"]), Decimal("1300.00"))
+        self.assertEqual(Decimal(result["lines"][1]["balance"]), Decimal("1700.00"))
+        self.assertEqual(Decimal(result["lines"][2]["balance"]), Decimal("1600.00"))
+        self.assertEqual(Decimal(result["lines"][3]["balance"]), Decimal("1400.00"))
         self.assertEqual(Decimal(result["totals"]["debit"]), Decimal("300.00"))
         self.assertEqual(Decimal(result["totals"]["credit"]), Decimal("400.00"))
         self.assertEqual(Decimal(result["closing_balance"]), Decimal("1400.00"))

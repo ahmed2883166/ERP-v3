@@ -20,6 +20,11 @@ export type AccountSettings = {
   max_line_discount_pct?: string | number;
   /** حد اعتماد صرف النقل — صرف/شطب بهذا المبلغ أو أكثر يحتاج اعتمادًا معتمدًا. */
   logistics_payout_approval_threshold?: string | number;
+  /** مخصص الإجازات: حساب الالتزام وحساب المصروف التقديري — مربوطان لا مُنشآن. */
+  leave_provision_account?: number | null;
+  leave_provision_expense_account?: number | null;
+  /** عجز العهدة المحمَّل على الموظف — ذمة مدينة، لا يُنشأ حسابها تلقائيًا. */
+  shortage_receivable_account?: number | null;
 };
 
 /** الربطات التي تعتمدها عمليات النقل — الحساب يأتي من الدليل لا من الكود. */
@@ -30,6 +35,10 @@ const LINK_FIELDS: { key: keyof AccountSettings & string; label: string; kind: s
   { key: "owner_payable_account", label: "مستحق صاحب العربية", kind: "liability" },
   { key: "accrued_expense_account", label: "المصروفات المستحقة", kind: "liability" },
   { key: "trip_expense_account", label: "مصروفات الرحلات", kind: "expense" },
+  // مخصص الإجازات وعجز العهدة: تُربط من هنا، والنظام لا ينشئها في الشجرة.
+  { key: "leave_provision_account", label: "مخصص الإجازات (الالتزام)", kind: "liability" },
+  { key: "leave_provision_expense_account", label: "مصروف مخصص الإجازات", kind: "expense" },
+  { key: "shortage_receivable_account", label: "عجز العهدة المحمَّل على الموظف", kind: "asset" },
 ];
 
 /** ربط الحسابات المحاسبية — إعداد مستقل بدل أن يزاحم دليل الحسابات. */
@@ -52,6 +61,7 @@ export default function AccountMappingPage() {
   const [payoutThreshold, setPayoutThreshold] = useState<string | null>(null);
   const [saved, setSaved] = useState("");
   const [saveError, setSaveError] = useState("");
+  const missingLinks = LINK_FIELDS.filter((field) => !settings.data?.[field.key as keyof AccountSettings]);
   const linkValue = (key: string) =>
     links[key] ?? String(settings.data?.[key as keyof AccountSettings] ?? "");
   // ربط الحسابات إعداد على مستوى الشركة كلها: الخادم يطلبه بـaccounting:edit
@@ -86,13 +96,20 @@ export default function AccountMappingPage() {
 
   return (
     <div>
-      <PageHeader title="ربط الحسابات المحاسبية" subtitle="حسابات عمليات النقل والذمم غير المفوترة" />
+      <PageHeader title="ربط الحسابات المحاسبية" subtitle="حسابات العمليات: النقل، الذمم غير المفوترة، مخصص الإجازات، عجز العهدة" />
       <div style={{ marginBottom: "0.75rem" }}>
         <Link className="btn btn-outline-secondary" to="/accounting/accounts">
           ← رجوع إلى دليل الحسابات
         </Link>
       </div>
       <Card>
+        {settings.data && missingLinks.length > 0 ? (
+          <div className="alert alert-warning" role="alert">
+            <strong>حسابات غير مربوطة:</strong> {missingLinks.map((field) => field.label).join("، ")} —
+            العمليات التي تحتاجها تُرفض برسالة تسمّي الحساب الناقص، ولا يُنشئ النظام حسابًا تلقائيًا.
+            اربطها هنا قبل بدء الشغل عليها.
+          </div>
+        ) : null}
         <p className="muted">
           عمليات النقل تعترف بالإيراد عند التسليم: اربط حساب الإيراد غير المفوتر وحساب الذمم غير
           المفوترة وحساب تكلفة النقل. بدون الربط يرفض النظام تسليم البوليصة برسالة تسمّي الحساب

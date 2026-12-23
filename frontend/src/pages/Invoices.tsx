@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent, Fragment } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, Fragment } from "react";
 import { DocumentChatter } from "../components/DocumentChatter";
 import { availableByProduct, stockWarning } from "../invoiceStock";
 import { Link, useMatch, useNavigate } from "react-router-dom";
@@ -52,6 +52,9 @@ import { EmptyState } from "../components/EmptyState";
 import { DocumentTable } from "../components/DocumentTable";
 import { previewSalesInvoiceTotals } from "../invoiceTotals";
 import { ProductCardLink, ProductThumb } from "../components/ProductCard";
+import { BarcodeLineInput } from "../components/BarcodeLineInput";
+import { ShortcutsHelp } from "../components/ShortcutsHelp";
+import { focusField, useInvoiceKeyboard } from "../invoiceKeyboard";
 
 interface DraftLine {
   product: string;
@@ -113,12 +116,21 @@ export default function InvoicesPage() {
   const [showAdjustments, setShowAdjustments] = useState(false);
   const [rowError, setRowError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  // اختصارات الكيبورد: النموذج نفسه هو جذر التركيز، والمساعدة نافذة فوقه.
+  const formRef = useRef<HTMLFormElement | null>(null);
+  const [helpOpen, setHelpOpen] = useState(false);
+  // F9 يحفظ ويرحّل: الترحيل يجري بعد نجاح الحفظ فقط، وفشله يُبقي المسودة.
+  const postAfterSave = useRef(false);
   // حذف مسودة الفاتورة من القائمة (المسودة وحدها؛ ما بعدها يُعكس).
   const [deletingId, setDeletingId] = useState<number | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebouncedValue(search);
   const [status, setStatus] = useState("");
+  // بطاقة «فواتير متأخرة» في لوحة التحكم تفتح القائمة على المتأخر وحده.
+  const [dueFilter, setDueFilter] = useState(
+    () => new URLSearchParams(window.location.search).get("due") || "",
+  );
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [pendingRequested, setPendingOnly] = useState(false);
@@ -201,6 +213,7 @@ export default function InvoicesPage() {
     const q = new URLSearchParams({ company: String(companyId ?? "") });
     if (debouncedSearch) q.set("search", debouncedSearch);
     if (!pendingOnly && status) q.set("status", status);
+    if (dueFilter) q.set("due", dueFilter);
     if (dateFrom) q.set("date_from", dateFrom);
     if (dateTo) q.set("date_to", dateTo);
     return pendingOnly
@@ -209,7 +222,7 @@ export default function InvoicesPage() {
   };
   const invoices = useLoad<Invoice[]>(
     () => apiGet<Invoice[]>(listUrl()),
-    [companyId, pendingOnly, debouncedSearch, status, dateFrom, dateTo],
+    [companyId, pendingOnly, debouncedSearch, status, dueFilter, dateFrom, dateTo],
   );
   const customers = useLoad<Partner[]>(
     () => apiGet<Partner[]>(`/partners/customers/?company=${companyId}`),
@@ -418,6 +431,96 @@ export default function InvoicesPage() {
     ],
   );
 
+  // — اختصارات لوحة المفاتيح والباركود —
+  const addEmptyLine = () =>
+    setLines((prev) => [
+      ...prev,
+      { product: "", unit: "", quantity: 1, price: 0, batch: "", serial_numbers: "" },
+    ]);
+
+  const pickScannedProduct = async (code: string) => {
+    if (!companyId) return;
+    try {
+      const byBarcode = await apiGet<Product[]>(
+        `/retail/products/?company=${companyId}&barcode=${encodeURIComponent(code)}`,
+      );
+      let product = (byBarcode ?? [])[0];
+      if (!product) {
+        const bySearch = await apiGet<Product[]>(
+          `/retail/products/?company=${companyId}&search=${encodeURIComponent(code)}`,
+        );
+        product = (bySearch ?? [])[0];
+      }
+      if (!product) {
+        setFormError(`لا يوجد صنف بالباركود أو الكود «${code}».`);
+        return;
+      }
+      setFormError(null);
+      // أول سطر فارغ إن وُجد، وإلا سطر جديد — الباركود يضيف سطرًا فورًا.
+      let target = -1;
+      setLines((prev) => {
+        const emptyIndex = prev.findIndex((row) => !row.product);
+        target = emptyIndex >= 0 ? emptyIndex : prev.length;
+        const base =
+          emptyIndex >= 0
+            ? prev
+            : [...prev, { product: "", unit: "", quantity: 1, price: 0, batch: "", serial_numbers: "" }];
+        return base.map((row, idx) =>
+          idx === target
+            ? {
+                product: String(product.id),
+                unit: product.base_unit ? String(product.base_unit) : "",
+                quantity: 1,
+                price: Number(product.sale_price ?? 0),
+                batch: "",
+                serial_numbers: "",
+                price_manual: false,
+              }
+            : row,
+        );
+      });
+      if (product.base_unit || customer || priceList) {
+        const price = await resolveLinePrice(String(product.id), 1);
+        if (price != null) setLine(target, { price });
+      }
+      window.requestAnimationFrame(() => {
+        focusField("barcode", target + 1) || focusField("product", target + 1);
+      });
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر قراءة الباركود");
+    }
+  };
+
+  useInvoiceKeyboard({
+    lineCount: lines.length,
+    suspended: helpOpen,
+    onHelp: () => setHelpOpen(true),
+    onAddLine: addEmptyLine,
+    onSave: () => {
+      postAfterSave.current = true;
+      formRef.current?.requestSubmit();
+    },
+    onClearLine: (index) =>
+      setLines((prev) =>
+        prev.map((row, idx) =>
+          idx === index
+            ? { product: "", unit: "", quantity: 1, price: 0, batch: "", serial_numbers: "" }
+            : row,
+        ),
+      ),
+    onDeleteLine: (index) =>
+      setLines((prev) => (prev.length === 1 ? prev : prev.filter((_, idx) => idx !== index))),
+    onQuantityStep: (index, delta) =>
+      setLines((prev) =>
+        prev.map((row, idx) =>
+          idx === index
+            ? { ...row, quantity: Math.max(0, Number(row.quantity || 0) + delta) }
+            : row,
+        ),
+      ),
+    onBarcode: (code) => void pickScannedProduct(code),
+  });
+
   const setLine = (i: number, patch: Partial<DraftLine>) =>
     setLines((prev) =>
       prev.map((l, idx) => (idx === i ? { ...l, ...patch } : l)),
@@ -570,7 +673,7 @@ export default function InvoicesPage() {
     setFormError(null);
     setSaving(true);
     try {
-      await apiPost<Invoice>("/retail/invoices/", {
+      const created = await apiPost<Invoice>("/retail/invoices/", {
         company: companyId,
         invoice_date: invoiceDate,
         // رقم مكتوب بيد المستخدم؛ فراغه يعني الرقم التلقائي عند الترحيل.
@@ -606,6 +709,25 @@ export default function InvoicesPage() {
             .filter(Boolean),
         })),
       });
+      // F9 = حفظ وترحيل: المسودة محفوظة أولًا، ثم الترحيل. فشل الترحيل
+      // (حد ائتمان/مخزون) لا يضيّع الفاتورة: تبقى مسودة والرسالة تشرح.
+      if (postAfterSave.current) {
+        postAfterSave.current = false;
+        if (canPost && created?.id) {
+          try {
+            await apiPost(`/retail/invoices/${created.id}/post/`, { warehouse: null });
+          } catch (err) {
+            setFormError(
+              err instanceof Error
+                ? `حُفظت مسودة، وتعذّر الترحيل: ${err.message}`
+                : "حُفظت مسودة، وتعذّر الترحيل.",
+            );
+            await refresh();
+            navigate("/retail/invoices");
+            return;
+          }
+        }
+      }
       setLines([
         { product: "", unit: "", quantity: 1, price: 0, batch: "", serial_numbers: "" },
       ]);
@@ -859,6 +981,15 @@ export default function InvoicesPage() {
             : "قائمة الفواتير: ابحث، اعتمد، رحّل، أو اعكس"
         }
       />
+      {dueFilter && (
+        <p className="muted">
+          مفلتر: الفواتير المتأخرة (تجاوزت الاستحقاق وما زال عليها متبقٍّ) —{" "}
+          <Button variant="secondary" type="button" onClick={() => setDueFilter("")}>
+            إظهار الكل
+          </Button>
+        </p>
+      )}
+
       {isNew && (
         <div className="doc-hero" aria-label="حالة الفاتورة">
           <div>
@@ -888,6 +1019,14 @@ export default function InvoicesPage() {
             </div>
           </div>
           <div className="doc-hero-actions">
+            <button
+              type="button"
+              className="btn btn-outline-secondary btn-sm"
+              onClick={() => setHelpOpen(true)}
+              title="اختصارات لوحة المفاتيح (F1)"
+            >
+              ⌨ الاختصارات
+            </button>
             <span className="invoice-create-status">مسودة</span>
             <Link className="btn btn-outline-secondary" to="/retail/invoices">
               ← رجوع للقائمة
@@ -896,7 +1035,7 @@ export default function InvoicesPage() {
         </div>
       )}
       {isNew && canCreate && (
-        <form className="form-col" onSubmit={submit}>
+        <form className="form-col" onSubmit={submit} ref={formRef}>
           <div className="invoice-doc-layout">
             <div className="invoice-doc-main">
               {selectedCustomer && (
@@ -938,6 +1077,7 @@ export default function InvoicesPage() {
               <label className="field invoice-field-customer">
                 <span>العميل</span>
                 <select
+                  data-kbd="partner"
                   value={customer}
                   onChange={(e) => setCustomer(e.target.value)}
                 >
@@ -1193,6 +1333,12 @@ export default function InvoicesPage() {
                       <tr key={i}>
                         <td className="invoice-product-cell erp-table-product-cell">
                           <div className="invoice-product-control">
+                            <BarcodeLineInput
+                              companyId={companyId}
+                              lineIndex={i}
+                              onPick={(picked) => pickProduct(i, String(picked.id))}
+                              onError={setFormError}
+                            />
                             {product && (
                               <ProductThumb
                                 productId={product.id}
@@ -1202,6 +1348,8 @@ export default function InvoicesPage() {
                             )}
                             <select
                               className="erp-table-product-name"
+                              data-kbd="product"
+                              data-line={i}
                               aria-label="المنتج"
                               value={l.product}
                               title={warning ?? undefined}
@@ -1285,6 +1433,8 @@ export default function InvoicesPage() {
                         <td className="invoice-unit-cell erp-table-unit-cell">
                           <select
                             className="erp-table-unit"
+                            data-kbd="unit"
+                            data-line={i}
                             aria-label="الوحدة"
                             value={l.unit}
                             disabled={!l.product || unitOptionsFor(l.product).length <= 1}
@@ -1314,6 +1464,8 @@ export default function InvoicesPage() {
                         <td className="invoice-number-cell erp-table-number-cell">
                           <input
                             className="erp-table-numeric"
+                            data-kbd="qty"
+                            data-line={i}
                             type="number"
                             min="0"
                             step="0.001"
@@ -1333,6 +1485,8 @@ export default function InvoicesPage() {
                         <td className="invoice-number-cell erp-table-number-cell">
                           <input
                             className="erp-table-numeric"
+                            data-kbd="price"
+                            data-line={i}
                             type="number"
                             min="0"
                             step="0.01"
@@ -1514,6 +1668,7 @@ export default function InvoicesPage() {
         </form>
       )}
 
+      <ShortcutsHelp open={helpOpen} onClose={() => setHelpOpen(false)} />
       {isNew && !canCreate && (
         <Card title="لا يمكن إنشاء فاتورة">
           <p className="muted" style={{ marginBottom: "0.75rem" }}>
@@ -1627,7 +1782,7 @@ export default function InvoicesPage() {
             ) : (
               <div className={expandedId ? "table-wrap table-wrap--expanded" : "table-wrap"}>
                 {/* تثبيت عمود الإجراءات وعمود الحالة معًا (sticky-actions). */}
-                <table className={`table${showActions ? " sticky-actions table-dense" : ""}`}>
+                <table className={`table table--mobile-cards${showActions ? " sticky-actions table-dense" : ""}`}>
                   <thead>
                     <tr>
                       <th>الرقم</th>
@@ -1666,6 +1821,7 @@ export default function InvoicesPage() {
                           {showActions && (
                             <td className="row-actions">
                               <RowActions
+                                compact
                                 primary={
                                   <>
                                     {(inv.status === "APPROVED" ||

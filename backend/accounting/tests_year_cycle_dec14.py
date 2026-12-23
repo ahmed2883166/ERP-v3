@@ -92,6 +92,13 @@ class FullYearCycleTests(TestCase):
         seed_default_chart(self.company)
         activate_core_modules(self.company)
         seed_company_hr_defaults(self.company)
+        # مخصص الإجازات يحتاج حسابين مربوطين (البرنامج لا يُنشئهما).
+        from accounting.models import AccountingSettings
+
+        settings_row, _ = AccountingSettings.objects.get_or_create(company=self.company)
+        settings_row.leave_provision_account = get_account(self.company, "2120")
+        settings_row.leave_provision_expense_account = get_account(self.company, "6200")
+        settings_row.save(update_fields=["leave_provision_account", "leave_provision_expense_account"])
         activate_activity(self.company, "retail")
         roles = seed_default_roles(self.company)
         self.branch = self.company.branches.filter(is_main=True).first()

@@ -979,6 +979,35 @@ def _partner_statement(payload):
     return Document(title=f"كشف حساب {partner_label}", sections=sections)
 
 
+def _partners_movements(payload):
+    """حركات العملاء والموردين — جدول واحد لكل الأطراف."""
+    totals = payload.get("totals") or {}
+    summary = _kv(
+        _pairs(
+            ("عدد الحركات", payload.get("row_count")),
+            ("عدد الأطراف", payload.get("partners_count")),
+            ("إجمالي مدين", totals.get("debit")),
+            ("إجمالي دائن", totals.get("credit")),
+        )
+    )
+    table = Section(
+        title="حركات العملاء والموردين",
+        columns=[
+            _date("date", "التاريخ"),
+            _text("partner_name", "الطرف"),
+            _text("partner_type", "النوع"),
+            _text("doc_type", "نوع الحركة"),
+            _text("number", "المستند"),
+            _money("debit", "مدين"),
+            _money("credit", "دائن"),
+            _money("balance", "الرصيد بعد الحركة"),
+        ],
+        rows=list(payload.get("rows") or []),
+        totals={"debit": totals.get("debit"), "credit": totals.get("credit")},
+    )
+    return Document(title="حركات العملاء والموردين", sections=[summary, table])
+
+
 def _analytical_expenses(payload):
     sections = []
     for center in payload.get("centers") or []:
@@ -1318,6 +1347,7 @@ REPORT_SPECS = {
     "sales-tax": ("تقرير ضريبة المبيعات", _sales_tax),
     "general-ledger": ("دفتر الأستاذ العام", _general_ledger),
     "partner-statement": ("كشف حساب شريك", _partner_statement),
+    "partners-movements": ("حركات العملاء والموردين", _partners_movements),
     "patient-statement": ("كشف حساب مريض", _patient_statement),
     "project-profitability": ("ربحية المشاريع", _project_profitability),
     "analytical-expenses": ("المصروفات التحليلية", _analytical_expenses),

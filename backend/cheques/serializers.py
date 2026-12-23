@@ -5,6 +5,7 @@ from decimal import Decimal
 from rest_framework import serializers
 
 from accounting.models import ChartOfAccount
+from core.models import Currency
 from core.serializers import CompanyScopedRelatedFieldsMixin
 from partners.models import Customer, Supplier
 from treasury.models import TreasuryAccount
@@ -323,6 +324,17 @@ class ChequeCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serial
     allocations = serializers.ListField(child=serializers.DictField(), required=False, allow_null=True)
     # M-013: الشيك المرتد/الملغى الذي يحل هذا الشيك محله.
     replaces = serializers.PrimaryKeyRelatedField(queryset=Cheque.objects.all(), required=False, allow_null=True)
+    # بند ٢ و٣: طرف الشيك الطبي وفاتورة الزيارة المرتبطة.
+    party_type = serializers.ChoiceField(choices=Cheque.PartyType.choices, required=False)
+    medical_invoice_id = serializers.IntegerField(required=False, allow_null=True, min_value=1)
+    # بند ٣٣: عملة الشيك وسعر صرفه وقيمته بعملته (المبلغ المحلي يبقى `amount`).
+    currency = serializers.PrimaryKeyRelatedField(queryset=Currency.objects.all(), required=False, allow_null=True)
+    exchange_rate = serializers.DecimalField(
+        max_digits=18, decimal_places=6, required=False, allow_null=True, min_value=Decimal("0.000001")
+    )
+    amount_fc = serializers.DecimalField(
+        max_digits=15, decimal_places=2, required=False, allow_null=True, min_value=Decimal("0.01")
+    )
 
     def validate(self, attrs):
         if attrs["due_date"] < attrs["issue_date"]:

@@ -1330,7 +1330,7 @@ def _opening_effective_date(company, source_type, partner):
     return max(entry_date, created_date)
 
 
-def _opening_data_prefetch(company, partner_type, partner_ids, as_of_date):
+def _opening_data_prefetch(company, partner_type, partner_ids, as_of_date, opening_dates=None):
     """تاريخ سريان الرصيد الافتتاحي وقيمة ما قبل التقرير لكل شريك — استعلامان.
 
     `_opening_effective_date` و`_opening_balance_as_of` تنادي استعلامًا
@@ -1357,10 +1357,18 @@ def _opening_data_prefetch(company, partner_type, partner_ids, as_of_date):
     effective = {pk: day for pk, day in effective.items() if day not in fiscal_starts}
     # بند ٢٣: التاريخ الصريح المحفوظ على الشريك يسبق كل استنتاج — حتى لو
     # وافق أول سنة مالية (كان يُسقط فيسقط الرصيد من أعمار كل السنوات).
-    model = Customer if partner_type == "customer" else Supplier
-    for pk, day in model.objects.filter(company=company, pk__in=partner_ids, opening_date__isnull=False).values_list(
-        "pk", "opening_date"
-    ):
+    # الخريطة تُمرَّر من المتصل حين تكون كائنات الشركاء محمّلة عنده أصلًا
+    # (`opening_date` حقل على الشريك نفسه) — استعلام إضافي هنا كان يرفع
+    # عدّ استعلامات تقرير الأعمار فوق الميزانية المحفوظة في
+    # reports.tests_perf_payment_map بلا داع.
+    if opening_dates is None:
+        model = Customer if partner_type == "customer" else Supplier
+        opening_dates = dict(
+            model.objects.filter(company=company, pk__in=partner_ids, opening_date__isnull=False).values_list(
+                "pk", "opening_date"
+            )
+        )
+    for pk, day in opening_dates.items():
         effective[pk] = day
     future_delta = defaultdict(Decimal)
     for row in (
@@ -1812,7 +1820,15 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
     # بيانات محمّلة مرة واحدة لكل العملاء بدل استعلامات لكل عميل (N+1).
     carrying_prefetch = _carrying_prefetch(company, as_of_date=as_of_date, branch=branch)
     opening_effective, opening_future_delta = (
-        _opening_data_prefetch(company, "customer", partner_ids, as_of_date) if branch is None else ({}, {})
+        _opening_data_prefetch(
+            company,
+            "customer",
+            partner_ids,
+            as_of_date,
+            opening_dates={c.pk: c.opening_date for c in customers if c.opening_date is not None},
+        )
+        if branch is None
+        else ({}, {})
     )
     customers_by_id = {}
     for cust in customers:
@@ -2780,10 +2796,19 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
     carrying_prefetch = _purchase_carrying_prefetch(company, as_of_date=as_of_date, branch=branch)
     # تاريخ سريان الرصيد الافتتاحي وقيمة ما قبل التقرير — استعلامان
     # لكل المورّدين بدل استعلامين لكل مورّد (مرآة ar_aging).
+    suppliers = list(Supplier.objects.filter(company=company, pk__in=partner_ids))
     opening_effective, opening_future_delta = (
-        _opening_data_prefetch(company, "supplier", partner_ids, as_of_date) if branch is None else ({}, {})
+        _opening_data_prefetch(
+            company,
+            "supplier",
+            partner_ids,
+            as_of_date,
+            opening_dates={s.pk: s.opening_date for s in suppliers if s.opening_date is not None},
+        )
+        if branch is None
+        else ({}, {})
     )
-    for sup in Supplier.objects.filter(company=company, pk__in=partner_ids):
+    for sup in suppliers:
         # تعديل افتتاحي مؤرخ بعد التقرير لا يغيّر أعمار تاريخ سابق له.
         # الدالتان المجمّعتان تعطيان فرق (مدين − دائن)؛ رصيد المورّد
         # افتتاحي دائن، فالإشارة معكوسة عن جانب العملاء.

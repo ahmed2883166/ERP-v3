@@ -104,9 +104,30 @@ DEFAULT_ROLES = [
     ("hr", "مسؤول موارد بشرية", "الموظفين والحضور والإجازات والمرتبات — إنشاء واحتساب واعتماد وترحيل."),
     ("sales", "مبيعات", "التجزئة والشركاء — إنشاء وترحيل فواتير، بلا عكس ولا حذف."),
     (
+        "senior_accountant",
+        "محاسب أول",
+        "صلاحيات المحاسب كلها + فتح إقرار قيمة مضافة مقفل مقابل رصيد دائن — بلا حذف ولا إدارة.",
+    ),
+    (
         "finance_manager",
         "مدير مالي",
         "قراءة مالية كاملة (مثل المحاسب) + تقارير الرواتب والتأمينات — بلا ترحيل ولا عكس ولا حذف.",
+    ),
+    (
+        "cashier",
+        "كاشير",
+        "نقطة البيع: بيع وترحيل فواتير وإقفال الوردية وإضافة عميل، بلا عكس ولا حذف ولا اعتماد، "
+        "وبلا رؤية التكلفة أو التقارير المالية.",
+    ),
+    (
+        "storekeeper",
+        "أمين مخزن",
+        "المخزون: استلام وصرف وتحويل وجرد وحركات المخزن — بلا اعتماد جرد ولا عكس ولا رؤية التكلفة ولا ترحيل مشتريات.",
+    ),
+    (
+        "medical_staff",
+        "موظف طبي",
+        "العيادة: المرضى والمواعيد والزيارات وصرف الروشتة — بلا عكس ولا حذف ولا اعتماد.",
     ),
     (
         "viewer",
@@ -261,7 +282,80 @@ DEFAULT_ROLE_PERMISSIONS = {
         ("logistics", "post"),
         ("reports", "view"),
     ],
+    # الكاشير: يقف على نقطة البيع طول اليوم. البيع والترحيل وإقفال ورديته
+    # (retail:post) وإضافة عميل جديد من على الكاشير — وبلا عكس ولا حذف
+    # ولا اعتماد. ولا retail:view_cost ولا reports:view عن قصد: الكاشير
+    # لا يرى هامش الربح ولا القوائم المالية.
+    "cashier": [
+        ("core", "view"),
+        ("accounting", "view"),
+        # treasury:view لازمة لاختيار حساب درج الوردية عند فتحها.
+        ("treasury", "view"),
+        ("partners", "view"),
+        ("partners", "create"),
+        ("retail", "view"),
+        ("retail", "create"),
+        ("retail", "post"),
+        # كاشير المطعم: طلب المائدة وتغيير حالته إلى مدفوع (restaurant:edit).
+        # الموديول المعطّل يُلغي صلاحيته أصلًا (module_is_active_for_permissions)،
+        # فلا ضرر على شركة تجزئة من وجودها في القالب.
+        ("restaurant", "view"),
+        ("restaurant", "create"),
+        ("restaurant", "edit"),
+        ("price_lists", "view"),
+        ("printing", "view"),
+        ("attachments", "view"),
+        ("attachments", "create"),
+    ],
+    # أمين المخزن: حركة المخزون اليومية. retail:post هي بوابة شحن واستلام
+    # التحويل وبدء الجرد، وهي نفسها بوابة ترحيل فاتورة البيع — تقاطع مقصود
+    # في التصميم الحالي (لا صلاحية مستقلة لحركة المخزون)، ولذلك لا يأخذ
+    # اعتماد الجرد (retail:approve) ولا العكس ولا رؤية التكلفة.
+    "storekeeper": [
+        ("core", "view"),
+        ("partners", "view"),
+        ("retail", "view"),
+        ("retail", "create"),
+        ("retail", "edit"),
+        ("retail", "post"),
+        ("warehouses", "view"),
+        ("warehouses", "create"),
+        ("warehouses", "edit"),
+        ("warehouses", "post"),
+        # يجهّز إذن الاستلام كمستند، وترحيله (purchasing:post) للـمحاسب:
+        # purchasing:post تفتح أيضًا سداد الموردين، فلا تُمنح لأمين المخزن.
+        ("purchasing", "view"),
+        ("purchasing", "create"),
+        ("printing", "view"),
+        ("attachments", "view"),
+        ("attachments", "create"),
+        ("reports", "view"),
+    ],
+    # موظف طبي (استقبال/تمريض): المرضى والمواعيد والزيارات وصرف الروشتة
+    # (medical:post). بلا عكس ولا حذف ولا اعتماد.
+    "medical_staff": [
+        ("core", "view"),
+        ("partners", "view"),
+        ("partners", "create"),
+        ("retail", "view"),
+        ("medical", "view"),
+        ("medical", "create"),
+        ("medical", "edit"),
+        ("medical", "post"),
+        ("printing", "view"),
+        ("attachments", "view"),
+        ("attachments", "create"),
+    ],
 }
+
+# المحاسب الأول: صلاحيات المحاسب كلها + فتح إقرار قيمة مضافة مقفل مقابل
+# رصيد دائن — نفس القرار المسجل (٢٠/١٢) الذي منع منحها للمحاسب المبذور:
+# القرار لمحاسب أول/مدير مالي. لا حذف ولا اعتماد إضافي: تقليم المحاسب
+# (هجرة 0012/0013) مقصود ويبقى.
+DEFAULT_ROLE_PERMISSIONS["senior_accountant"] = [
+    *DEFAULT_ROLE_PERMISSIONS["accountant"],
+    ("tax", "vat_reopen_offset"),
+]
 
 # المدير المالي: كل إجراءات العرض المالية التي يملكها المحاسب (بلا ترحيل
 # ولا عكس ولا حذف) + صلاحية تقارير الرواتب/التأمينات reports:view_payroll.

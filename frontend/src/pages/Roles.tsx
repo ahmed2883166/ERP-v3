@@ -185,7 +185,7 @@ export default function RolesPage() {
             ? "عدّل الاسم أو الصلاحيات — الحفظ يرجع للقائمة"
             : isNew
               ? "اسم الدور وصلاحياته — الحفظ يرجع للقائمة"
-              : "أدوار الشركة المخصصة والصلاحيات الممنوحة لكل دور"
+              : "أدوار جاهزة بصلاحياتها — أسند الدور للموظف فيشتغل على طول، وعدّل صلاحياته من هنا"
         }
       />
       {showForm && (
@@ -310,9 +310,14 @@ export default function RolesPage() {
               <tbody>
                 {(roles.data ?? []).map((r) => (
                   <tr key={r.id}>
-                    <td>{r.name_ar}</td>
+                    <td>
+                      <div>{r.name_ar}</div>
+                      {/* الوصف يشرح لماذا هذا القالب موجود وما لا يمنحه — كان
+                          مخزَّنًا في الخادم ولا يظهر في القائمة. */}
+                      {r.description ? <small className="muted">{r.description}</small> : null}
+                    </td>
                     <td dir="ltr">{r.code}</td>
-                    <td>{r.is_default ? <span className="badge badge-core">افتراضي</span> : "مخصص"}</td>
+                    <td>{r.is_default ? <span className="badge badge-core">قالب جاهز</span> : "مخصص"}</td>
                     <td>
                       {/* كانت أكوادًا إنجليزية خام في خلية واحدة عملاقة.
                           الآن: ملخص بالموديول، وبفتحه تظهر الأسماء العربية. */}

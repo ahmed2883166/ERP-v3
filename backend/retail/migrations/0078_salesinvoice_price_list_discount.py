@@ -5,20 +5,23 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('retail', '0077_sales_invoice_default_credit'),
+        ("retail", "0077_sales_invoice_default_credit"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='salesinvoice',
-            name='price_list_discount',
-            field=models.DecimalField(decimal_places=2, default=Decimal('0'), max_digits=14, verbose_name='خصم قائمة الأسعار'),
+            model_name="salesinvoice",
+            name="price_list_discount",
+            field=models.DecimalField(
+                decimal_places=2, default=Decimal("0"), max_digits=14, verbose_name="خصم قائمة الأسعار"
+            ),
         ),
         migrations.AddField(
-            model_name='salesinvoice',
-            name='price_list_discount_fc',
-            field=models.DecimalField(decimal_places=2, default=Decimal('0'), max_digits=14, verbose_name='خصم قائمة الأسعار (عملة الفاتورة)'),
+            model_name="salesinvoice",
+            name="price_list_discount_fc",
+            field=models.DecimalField(
+                decimal_places=2, default=Decimal("0"), max_digits=14, verbose_name="خصم قائمة الأسعار (عملة الفاتورة)"
+            ),
         ),
     ]

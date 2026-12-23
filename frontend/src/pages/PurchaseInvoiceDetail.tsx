@@ -10,6 +10,7 @@ import {
   fmtMoney,
   type InvoiceSettlement,
   type PurchaseInvoice,
+  type PurchaseInvoiceLine,
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
@@ -24,7 +25,7 @@ import {
   DocViewPage,
   JournalLink,
 } from "../components/DocumentView";
-import { DocumentStatusBadge, ErrorBox, PaymentStatusBadge, useLoad } from "../components/ui";
+import { DataTable, DocumentStatusBadge, ErrorBox, PaymentStatusBadge, useLoad } from "../components/ui";
 import { fmtDateDMY } from "../dates";
 
 /** المصدر كما يقرأه المحاسب: «شيك صادر رقم …» أو «دفعة مورّد رقم …». */
@@ -193,39 +194,45 @@ export default function PurchaseInvoiceDetailPage() {
           />
 
           <DocSection title="البنود">
-            <div className="table-wrap">
-              <table className="table">
-                {/* الوحدة والضريبة في سطر تفاصيل تحت الصنف: لا تمرير أفقي. */}
-                <thead>
-                  <tr>
-                    <th>الصنف</th>
-                    <th className="num">الكمية</th>
-                    <th className="num">تكلفة الوحدة</th>
-                    <th className="num">إجمالي السطر</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(doc.lines ?? []).map((line, index) => (
-                    <tr key={line.id ?? index}>
-                      <td>
-                        {line.product_name ?? line.product}
-                        <div className="muted small">
-                          {[
-                            line.unit_name ? `الوحدة: ${line.unit_name}` : null,
-                            `ضريبة ${line.tax_rate}%`,
-                          ]
-                            .filter(Boolean)
-                            .join(" · ")}
-                        </div>
-                      </td>
-                      <td className="num">{line.quantity}</td>
-                      <td className="num">{fmtMoney(Number(line.unit_cost ?? 0))}</td>
-                      <td className="num">{fmtMoney(Number(line.line_total ?? 0))}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <DataTable<PurchaseInvoiceLine>
+              rows={doc.lines ?? []}
+              rowKey={(line, index) => line.id ?? index}
+              searchable={false}
+              columns={[
+                {
+                  key: "product",
+                  header: "الصنف",
+                  emphasis: "name",
+                  render: (line) => line.product_name ?? line.product,
+                  // الوحدة والضريبة في سطر تفاصيل تحت الصنف: لا تمرير أفقي.
+                  secondary: (line) =>
+                    [
+                      line.unit_name ? `الوحدة: ${line.unit_name}` : null,
+                      `ضريبة ${line.tax_rate}%`,
+                    ]
+                      .filter(Boolean)
+                      .join(" · "),
+                },
+                {
+                  key: "quantity",
+                  header: "الكمية",
+                  numeric: true,
+                  render: (line) => line.quantity,
+                },
+                {
+                  key: "unit_cost",
+                  header: "تكلفة الوحدة",
+                  numeric: true,
+                  render: (line) => fmtMoney(Number(line.unit_cost ?? 0)),
+                },
+                {
+                  key: "line_total",
+                  header: "إجمالي السطر",
+                  numeric: true,
+                  render: (line) => fmtMoney(Number(line.line_total ?? 0)),
+                },
+              ]}
+            />
           </DocSection>
 
           <DocTotals

@@ -11,7 +11,7 @@ import {
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
+import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import {
   draftLineError,
@@ -247,30 +247,49 @@ export default function PurchaseOrdersPage() {
         ) : (orders.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد أوامر شراء بعد." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الرقم</th><th>التاريخ</th><th>المورد</th><th>الحالة</th>
-                  <th>البنود</th><th>الإجمالي</th>
-                  <th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(orders.data ?? []).map((o) => {
-                  // الخادم يرسل الحالة بحروف صغيرة (draft/approved)؛ المقارنة
-                  // الحرفية القديمة كانت تُخفي زرّي «اعتماد/إلغاء» فيبقى عمود
-                  // الإجراءات فارغًا. التوحيد هنا يعيد الأزرار لعملها.
-                  const status = String(o.status ?? "").toUpperCase();
-                  return (
-                  <tr key={o.id}>
-                    <td className="nowrap">{o.number ?? o.id}</td>
-                    <td className="nowrap">{fmtDateDMY(o.order_date)}</td>
-                    <td>{o.supplier_name ?? "—"}</td>
-                    <td><ProcStatusBadge status={o.status} /></td>
-                    <td>{linesSummary(o.lines ?? [])}</td>
-                    <td className="num">{fmtMoney(o.total ?? 0)}</td>
-                    <td className="row-actions">
+            <DataTable<PurchaseOrder>
+              rows={orders.data ?? []}
+              rowKey={(o) => o.id}
+              columns={[
+                { key: "number", header: "الرقم", width: "8.5rem", className: "nowrap", render: (o) => o.number ?? o.id },
+                {
+                  key: "order_date",
+                  header: "التاريخ",
+                  date: true,
+                  render: (o) => fmtDateDMY(o.order_date),
+                },
+                {
+                  key: "supplier",
+                  header: "المورد",
+                  emphasis: "name",
+                  render: (o) => o.supplier_name ?? "—",
+                },
+                {
+                  key: "status",
+                  header: "الحالة",
+                  render: (o) => <ProcStatusBadge status={o.status} />,
+                },
+                {
+                  key: "lines",
+                  header: "البنود",
+                  text: true,
+                  render: (o) => linesSummary(o.lines ?? []),
+                },
+                {
+                  key: "total",
+                  header: "الإجمالي",
+                  numeric: true,
+                  render: (o) => fmtMoney(o.total ?? 0),
+                },
+                {
+                  key: "actions",
+                  header: "إجراءات",
+                  render: (o) => {
+                    // الخادم يرسل الحالة بحروف صغيرة (draft/approved)؛ المقارنة
+                    // الحرفية القديمة كانت تُخفي زرّي «اعتماد/إلغاء» فيبقى عمود
+                    // الإجراءات فارغًا. التوحيد هنا يعيد الأزرار لعملها.
+                    const status = String(o.status ?? "").toUpperCase();
+                    return (
                       <RowActions
                         primary={
                           canApprove && status === "DRAFT" ? (
@@ -294,13 +313,11 @@ export default function PurchaseOrdersPage() {
                           </Button>
                         )}
                       </RowActions>
-                    </td>
-                  </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                    );
+                  },
+                },
+              ]}
+            />
         )}
       </Card>
         </>

@@ -4,7 +4,7 @@ import { Link, useMatch, useNavigate } from "react-router-dom";
 import { apiDelete, apiGet, apiPatch, apiPost, companyIdOf } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad, CreateLink } from "../../components/ui";
+import { DataTable, Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad, CreateLink } from "../../components/ui";
 import { useLookups } from "../commercial";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
@@ -185,49 +185,59 @@ export default function BranchPurchasePoliciesPage() {
         ) : (policies.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد سياسات — شراء كل الفروع غير مقيد." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الفرع</th><th>الشراء</th><th>الموردون المسموحون</th>
-                  {(canEdit || canDelete) && <th>إجراءات</th>}
-                </tr>
-              </thead>
-              <tbody>
-                {(policies.data ?? []).map((p) => (
-                  <tr key={p.id}>
-                    <td>{p.branch_name ?? p.branch}</td>
-                    <td>
-                      <StatusBadge tone={p.purchasing_enabled ? "green" : "red"}>
-                        {p.purchasing_enabled ? "مفعّل" : "معطّل"}
-                      </StatusBadge>
-                    </td>
-                    <td>
-                      {p.allowed_supplier_names.length > 0
-                        ? p.allowed_supplier_names.join("، ")
-                        : "كل الموردين"}
-                    </td>
-                    {(canEdit || canDelete) && (
-                      <td className="row-actions">
-                        {canEdit && (
-                          <Button variant="outline-secondary" size="sm" type="button" onClick={() => void toggleEnabled(p)}
-                          >
-                            {p.purchasing_enabled ? "تعطيل الشراء" : "تفعيل الشراء"}
-                          </Button>
-                        )}
-                        {canDelete && (
-                          <Button variant="outline-secondary" size="sm" type="button" onClick={() => void remove(p)}
-                          >
-                            حذف السياسة
-                          </Button>
-                        )}
-                      </td>
-                    )}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                    <DataTable
+            rows={policies.data ?? []}
+            rowKey={(p) => p.id}
+            columns={[
+              {
+                key: "c0",
+                header: "الفرع",
+                render: (p) => p.branch_name ?? p.branch,
+              },
+              {
+                key: "c1",
+                header: "الشراء",
+                render: (p) => (
+                  <>
+  <StatusBadge tone={p.purchasing_enabled ? "green" : "red"}>
+    {p.purchasing_enabled ? "مفعّل" : "معطّل"}
+  </StatusBadge>
+                  </>
+                ),
+              },
+              {
+                key: "c2",
+                header: "الموردون المسموحون",
+                render: (p) => (
+                  <>
+  {p.allowed_supplier_names.length > 0
+    ? p.allowed_supplier_names.join("، ")
+    : "كل الموردين"}
+                  </>
+                ),
+              },
+              {
+                key: "c3",
+                header: "إجراءات",
+                render: (p) => (
+                  <>
+  {canEdit && (
+    <Button variant="outline-secondary" size="sm" type="button" onClick={() => void toggleEnabled(p)}
+    >
+      {p.purchasing_enabled ? "تعطيل الشراء" : "تفعيل الشراء"}
+    </Button>
+  )}
+  {canDelete && (
+    <Button variant="outline-secondary" size="sm" type="button" onClick={() => void remove(p)}
+    >
+      حذف السياسة
+    </Button>
+  )}
+                  </>
+                ),
+              },
+            ]}
+          />
         )}
       </Card>
         </>

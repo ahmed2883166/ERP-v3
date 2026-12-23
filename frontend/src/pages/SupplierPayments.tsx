@@ -13,7 +13,7 @@ import {
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, DocumentStatusBadge, ErrorBox, Loading, PageHeader, useLoad, CreateLink, PaymentStatusBadge } from "../components/ui";
+import { Card, DataTable, DocumentStatusBadge, ErrorBox, Loading, PageHeader, useLoad, CreateLink, PaymentStatusBadge } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { today, useLookups } from "./commercial";
 import { PrintDocumentButton } from "../components/PrintDocumentButton";
@@ -22,6 +22,7 @@ import { DateInput } from "../components/DateInput";
 import { DocumentHistoryPanel } from "../components/DocumentHistory";
 import { rowLinkProps } from "../components/DocumentView";
 import { Button } from "../components/Button";
+import { RowActions } from "../components/RowActions";
 import { EmptyState } from "../components/EmptyState";
 
 export default function SupplierPaymentsPage() {
@@ -448,72 +449,101 @@ export default function SupplierPaymentsPage() {
         ) : (payments.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد مدفوعات بعد." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الرقم</th><th>التاريخ</th><th>المورد</th><th>حساب الخزينة</th><th>المبلغ</th><th>الحالة</th><th>الفواتير المسددة</th><th>ملاحظات</th><th>طباعة / سجل</th>{canReverse && <th>إجراءات</th>}
-                </tr>
-              </thead>
-              <tbody>
-                {(payments.data ?? []).map((p) => (
-                  <tr key={p.id} {...rowLinkProps(`/purchasing/payments/${p.id}`, navigate)}>
-                    <td>
-                      <Link to={`/purchasing/payments/${p.id}`}>{p.number ?? p.id}</Link>
-                    </td>
-                    <td className="nowrap">{fmtDateDMY(p.payment_date)}</td>
-                    <td>{p.supplier_name ?? "—"}</td>
-                    <td>{p.treasury_name ?? "—"}</td>
-                    <td className="num">{fmtMoney(p.amount)}</td>
-                    <td><DocumentStatusBadge status={p.status ?? "POSTED"} /></td>
-                    <td>
-                      {(p.allocations ?? []).length > 0 ? (
-                        (p.allocations ?? []).map((a, index) => (
-                          <span key={a.id ?? index}>
-                            {index > 0 ? "، " : ""}
-                            <Link to={`/purchasing/invoices/${a.invoice}`}>
-                              {a.invoice_number ?? a.invoice}
-                            </Link>
-                            : {fmtMoney(a.amount)}{" "}
-                            <PaymentStatusBadge status={a.invoice_payment_status} />
-                          </span>
-                        ))
-                      ) : (
-                        "—"
-                      )}
-                    </td>
-                    <td>{p.notes ?? "—"}</td>
-                    <td className="row-actions">
-                      {canDelete && p.status === "DRAFT" && (
-                        <Button variant="outline-danger" size="sm" type="button" disabled={deletingId === p.id} onClick={() => void deleteDraft(p)}
-                        >
-                          {deletingId === p.id ? "جارٍ…" : "حذف المسودة"}
+          <DataTable<SupplierPayment>
+            rows={payments.data ?? []}
+            rowKey={(p) => p.id}
+            searchable={false}
+            rowProps={(p) => rowLinkProps(`/purchasing/payments/${p.id}`, navigate)}
+            columns={[
+              {
+                key: "number",
+                header: "الرقم",
+                width: "8.5rem",
+                render: (p) => <Link to={`/purchasing/payments/${p.id}`}>{p.number ?? p.id}</Link>,
+              },
+              {
+                key: "payment_date",
+                header: "التاريخ",
+                date: true,
+                render: (p) => fmtDateDMY(p.payment_date),
+              },
+              {
+                key: "supplier",
+                header: "المورد",
+                emphasis: "name",
+                render: (p) => p.supplier_name ?? "—",
+                // حساب الخزينة والفواتير المسددة والملاحظات في سطر تفاصيل تحت
+                // اسم المورد بدل أعمدة في الصف: معيار الجداول — بلا تمرير أفقي.
+                secondary: (p) => {
+                  const allocations = p.allocations ?? [];
+                  return (
+                    <span className="muted small">
+                      {p.treasury_name ?? "—"}
+                      {" · "}
+                      {allocations.length > 0
+                        ? allocations.map((a, index) => (
+                            <span key={a.id ?? index}>
+                              {index > 0 ? "، " : ""}
+                              <Link to={`/purchasing/invoices/${a.invoice}`}>
+                                {a.invoice_number ?? a.invoice}
+                              </Link>
+                              : {fmtMoney(a.amount)}{" "}
+                              <PaymentStatusBadge status={a.invoice_payment_status} />
+                            </span>
+                          ))
+                        : "بلا فواتير مسددة"}
+                      {p.notes ? ` — ${p.notes}` : ""}
+                    </span>
+                  );
+                },
+              },
+              {
+                key: "amount",
+                header: "المبلغ",
+                numeric: true,
+                render: (p) => fmtMoney(p.amount),
+              },
+              {
+                key: "status",
+                header: "الحالة",
+                render: (p) => <DocumentStatusBadge status={p.status ?? "POSTED"} />,
+              },
+              {
+                key: "actions",
+                header: "إجراءات",
+                width: "9.5rem",
+                // الطباعة والسجل وحذف المسودة جوه قائمة إجراءات الصف: عمود
+                // أزرار منفصل كان يضيّق عمود المورد ويكسر الصف.
+                render: (p) => (
+                  <RowActions
+                    primary={
+                      canReverse && p.status === "DRAFT" ? (
+                        <Button variant="primary" size="sm" type="button" disabled={reversingId === p.id} onClick={() => void post(p)}>
+                          {reversingId === p.id ? "جارٍ الترحيل…" : "ترحيل"}
                         </Button>
-                      )}
-                      <PrintDocumentButton docType="supplier_payment" id={p.id} />
-                      <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setHistoryDoc(historyDoc?.id === p.id ? null : p)}>سجل</button>
-                    </td>
-                    {canReverse && (
-                      <td>
-                        {p.status === "DRAFT" && (
-                          <Button variant="primary" size="sm" type="button" disabled={reversingId === p.id} onClick={() => void post(p)}
-                          >
-                            {reversingId === p.id ? "جارٍ الترحيل…" : "ترحيل"}
-                          </Button>
-                        )}
-                        {(p.status ?? "POSTED") === "POSTED" && (
-                          <Button variant="outline-danger" size="sm" type="button" disabled={reversingId === p.id} onClick={() => void reverse(p)}
-                          >
-                            {reversingId === p.id ? "جارٍ العكس…" : "عكس"}
-                          </Button>
-                        )}
-                      </td>
+                      ) : (
+                        <PrintDocumentButton docType="supplier_payment" id={p.id} />
+                      )
+                    }
+                  >
+                    <Button variant="outline-secondary" size="sm" type="button" onClick={() => setHistoryDoc(historyDoc?.id === p.id ? null : p)}>
+                      سجل
+                    </Button>
+                    {canReverse && (p.status ?? "POSTED") === "POSTED" && (
+                      <Button variant="outline-danger" size="sm" type="button" disabled={reversingId === p.id} onClick={() => void reverse(p)}>
+                        {reversingId === p.id ? "جارٍ العكس…" : "عكس"}
+                      </Button>
                     )}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                    {canDelete && p.status === "DRAFT" && (
+                      <Button variant="outline-danger" size="sm" type="button" disabled={deletingId === p.id} onClick={() => void deleteDraft(p)}>
+                        {deletingId === p.id ? "جارٍ…" : "حذف المسودة"}
+                      </Button>
+                    )}
+                  </RowActions>
+                ),
+              },
+            ]}
+          />
         )}
       </Card>
         </>

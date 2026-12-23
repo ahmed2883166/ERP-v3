@@ -11,7 +11,7 @@ import {
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
+import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import {
   draftLineError,
@@ -315,64 +315,70 @@ export default function PurchaseReturnsPage() {
             ) : (returns.data ?? []).length === 0 ? (
               <EmptyState title="لا توجد مرتجعات بعد." />
             ) : (
-              <div className="table-wrap">
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th>الرقم</th>
-                      <th>التاريخ</th>
-                      <th>المورد</th>
-                      <th>الحالة</th>
-                      <th>الإجمالي</th>
-                      <th>رقم القيد</th>
-                      <th>إجراءات</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(returns.data ?? []).map((r) => (
-                      <tr key={r.id}>
-                        <td>{r.number ?? r.id}</td>
-                        <td className="nowrap">{fmtDateDMY(r.return_date)}</td>
-                        <td>
-                          {r.supplier_name ?? "—"}
-                          <div className="muted small">{linesSummary(r.lines ?? [])}</div>
-                        </td>
-                        <td><ProcStatusBadge status={r.status} /></td>
-                        <td className="num">{fmtMoney(r.total ?? 0)}</td>
-                        <td>{r.journal_number ?? "—"}</td>
-                        <td className="row-actions">
-                          <RowActions
-                            primary={
-                              showActions && canPost && r.status === "DRAFT" ? (
-                                <Button variant="outline-primary" size="sm" type="button" disabled={actions.busy(r.id)} onClick={() =>
-                                    void actions.act(r.id, "post", r.number)
-                                  }
-                                >
-                                  ترحيل
-                                </Button>
-                              ) : (
-                                <Button variant="outline-secondary" size="sm" type="button" onClick={() => setHistoryDoc(historyDoc?.id === r.id ? null : r)}>
-                                  سجل
-                                </Button>
-                              )
-                            }
-                          >
-                            <PrintDocumentButton docType="purchase_return" id={r.id} />
-                            {showActions && canReverse && r.status === "POSTED" && (
-                              <Button variant="outline-danger" size="sm" type="button" disabled={actions.busy(r.id)} onClick={() =>
-                                  void actions.act(r.id, "reverse", r.number)
-                                }
-                              >
-                                عكس
-                              </Button>
-                            )}
-                          </RowActions>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <DataTable<PurchaseReturn>
+                rows={returns.data ?? []}
+                rowKey={(r) => r.id}
+                searchable={false}
+                columns={[
+                  { key: "number", header: "الرقم", render: (r) => r.number ?? r.id },
+                  {
+                    key: "return_date",
+                    header: "التاريخ",
+                    date: true,
+                    render: (r) => fmtDateDMY(r.return_date),
+                  },
+                  {
+                    key: "supplier",
+                    header: "المورد",
+                    emphasis: "name",
+                    render: (r) => r.supplier_name ?? "—",
+                    secondary: (r) => linesSummary(r.lines ?? []),
+                  },
+                  {
+                    key: "status",
+                    header: "الحالة",
+                    render: (r) => <ProcStatusBadge status={r.status} />,
+                  },
+                  {
+                    key: "total",
+                    header: "الإجمالي",
+                    numeric: true,
+                    render: (r) => fmtMoney(r.total ?? 0),
+                  },
+                  {
+                    key: "journal",
+                    header: "رقم القيد",
+                    className: "col-code",
+                    render: (r) => r.journal_number ?? "—",
+                  },
+                  {
+                    key: "actions",
+                    header: "إجراءات",
+                    render: (r) => (
+                      <RowActions
+                        primary={
+                          showActions && canPost && r.status === "DRAFT" ? (
+                            <Button variant="outline-primary" size="sm" type="button" disabled={actions.busy(r.id)} onClick={() => void actions.act(r.id, "post", r.number)}>
+                              ترحيل
+                            </Button>
+                          ) : (
+                            <Button variant="outline-secondary" size="sm" type="button" onClick={() => setHistoryDoc(historyDoc?.id === r.id ? null : r)}>
+                              سجل
+                            </Button>
+                          )
+                        }
+                      >
+                        <PrintDocumentButton docType="purchase_return" id={r.id} />
+                        {showActions && canReverse && r.status === "POSTED" && (
+                          <Button variant="outline-danger" size="sm" type="button" disabled={actions.busy(r.id)} onClick={() => void actions.act(r.id, "reverse", r.number)}>
+                            عكس
+                          </Button>
+                        )}
+                      </RowActions>
+                    ),
+                  },
+                ]}
+              />
             )}
           </Card>
         </>

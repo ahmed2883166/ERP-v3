@@ -573,6 +573,26 @@ export default function JournalsPage() {
                     render: (j) => j.number ?? j.id,
                   },
                   {
+                    key: "source",
+                    header: "المصدر",
+                    width: "9rem",
+                    render: (j) => (
+                      <>
+                        <div className="small">{j.source_label || "—"}</div>
+                        {sourceDocumentUrl(j) && (
+                          <Link
+                            className="small"
+                            to={sourceDocumentUrl(j) ?? ""}
+                            title="فتح المستند الأصلي"
+                            onClick={(event) => event.stopPropagation()}
+                          >
+                            {j.source_number || "فتح المستند"}
+                          </Link>
+                        )}
+                      </>
+                    ),
+                  },
+                  {
                     key: "entry_date",
                     header: "التاريخ",
                     date: true,
@@ -594,26 +614,6 @@ export default function JournalsPage() {
                           <div className="muted small">
                             بعملة {j.currency_code} (سعر {j.exchange_rate})
                           </div>
-                        )}
-                      </>
-                    ),
-                  },
-                  {
-                    key: "source",
-                    header: "المصدر",
-                    width: "9rem",
-                    render: (j) => (
-                      <>
-                        <div className="small">{j.source_label || "—"}</div>
-                        {sourceDocumentUrl(j) && (
-                          <Link
-                            className="small"
-                            to={sourceDocumentUrl(j) ?? ""}
-                            title="فتح المستند الأصلي"
-                            onClick={(event) => event.stopPropagation()}
-                          >
-                            {j.source_number || "فتح المستند"}
-                          </Link>
                         )}
                       </>
                     ),
@@ -643,6 +643,9 @@ export default function JournalsPage() {
                             </Button>
                           }
                         >
+                          <Button variant="outline-secondary" size="sm" type="button" onClick={() => setPrintId(j.id)}>
+                            طباعة
+                          </Button>
                           <Button
                             variant="outline-secondary"
                             size="sm"

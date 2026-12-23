@@ -1657,6 +1657,44 @@ table.table,
   .table--mobile-cards:not(.table-cards) tbody td[data-mobile-label=""]::before {
     display: none;
   }
+  /* صف الإجماليات في وضع الكروت: الجدول display:block و tfoot فضل
+     table-footer-group، فكان صف «الصافي» يتعرض فوق صفوف البيانات. بلوك
+     بعد الصفوف، وكل خلية سطر مستقل زي خلايا الجسم. */
+  .table--mobile-cards:not(.table-cards) tfoot {
+    display: block;
+    margin-top: 0.65rem;
+  }
+  .table--mobile-cards:not(.table-cards) tfoot tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.2rem 0.35rem;
+    padding: 0.35rem;
+    border: 1px dashed var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+  }
+  .table--mobile-cards:not(.table-cards) tfoot td {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+    box-sizing: border-box;
+    width: auto;
+    min-width: 0;
+    height: auto;
+    min-height: 0;
+    padding: 0.35rem 0.45rem;
+    border: 0;
+    background: transparent;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    /* tfoot td مثبتة (sticky) أسفل الحاوية في الجدول العادي؛ في وضع
+       الكروت التثبيت كان يخلي خلية الإجمالي تطفو فوق خلية الاسم. */
+    position: static;
+    z-index: auto;
+  }
+  .table--mobile-cards:not(.table-cards) tfoot td[colspan] {
+    grid-column: 1 / -1;
+  }
   .table--mobile-cards:not(.table-cards) tbody td[colspan] {
     grid-column: 1 / -1;
     display: block;

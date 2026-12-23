@@ -186,6 +186,12 @@ class ChequeSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeriali
             "cheque_number",
             "bank_name",
             "amount",
+            # بند ٣٣/٨: عملة الشيك وسعره وقيمته الأجنبية — بلا إظهارها في
+            # القارئ لا تعرف الشاشة أن الشيك أجنبي فلا تطلب سعر التحصيل.
+            "currency",
+            "exchange_rate",
+            "amount_fc",
+            "clearance_rate",
             "issue_date",
             "due_date",
             "customer",
@@ -434,6 +440,10 @@ class ChequeClearSerializer(CompanyScopedRelatedFieldsMixin, serializers.Seriali
     # تحصيل شيك وارد قبل استحقاقه: تأكيد صريح وسبب اختياري يُسجَّل.
     confirm_early_collection = serializers.BooleanField(required=False, default=False)
     early_collection_reason = serializers.CharField(required=False, allow_blank=True, max_length=300, default="")
+    # الشيك الأجنبي: سعر صرف يوم التحصيل (فارغ = سعر التسجيل، بلا فرق).
+    clearance_rate = serializers.DecimalField(
+        max_digits=18, decimal_places=6, required=False, allow_null=True, min_value=Decimal("0.000001")
+    )
 
     def validate_treasury_account(self, value):
         if value is not None and value.kind != TreasuryAccount.Kind.BANK:

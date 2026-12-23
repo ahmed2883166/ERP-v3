@@ -108,6 +108,26 @@ class Cheque(models.Model):
         null=True,
         blank=True,
     )
+    # سعر صرف التحصيل الفعلي: الشيك الأجنبي يُحصَّل بسعر يوم التحصيل لا
+    # بسعر تسجيله، والفرق بين القيمة الدفترية وما دخل البنك فعلًا فرق صرف
+    # محقق — يروح حسابه (4710/5710) لا الصندوق. فارغ = حُصّل بسعر التسجيل
+    # فلا فرق (سلوك الشيكات القديمة كما هو).
+    clearance_rate = models.DecimalField(
+        "سعر صرف التحصيل",
+        max_digits=18,
+        decimal_places=6,
+        null=True,
+        blank=True,
+    )
+    # حركة فرق الصرف المرحّلة مع التحصيل — تُعكس معه فيبقى البنك صحيحًا.
+    clearance_fx_transaction = models.ForeignKey(
+        "treasury.TreasuryTransaction",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="cheque_clearance_fx",
+        verbose_name="حركة فرق صرف التحصيل",
+    )
 
     status = models.CharField(
         "الحالة",

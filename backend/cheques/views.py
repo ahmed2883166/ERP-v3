@@ -439,6 +439,7 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
             # بلا confirm_early_collection=true يرجع 409 بتحذير.
             confirm_early_collection=bool(data.get("confirm_early_collection")),
             early_collection_reason=data.get("early_collection_reason") or "",
+            clearance_rate=data.get("clearance_rate"),
         )
         return Response(ChequeSerializer(cheque).data)
 

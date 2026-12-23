@@ -43,6 +43,7 @@ export default function CertificatesPage() {
   const [taxRate, setTaxRate] = useState("");
   const [withholdingRate, setWithholdingRate] = useState("");
   const [notes, setNotes] = useState("");
+  const [lineQty, setLineQty] = useState<Record<number, string>>({});
 
   const list = useLoad<SubcontractorCertificate[]>(
     () => contractingApi.certificates.list(companyId ?? 0),
@@ -56,12 +57,36 @@ export default function CertificatesPage() {
 
   const activeContracts = (subContracts.data ?? []).filter((c) => c.status === "ACTIVE");
   const selectedContract = activeContracts.find((c) => String(c.id) === contract);
+  // عقد مقاول الباطن ببنود: الشهادة تُعتمد ببنود مربوطة ببنود العقد لا
+  // بمبلغ إجمالي — فالكميات تُدخل هنا والمبلغ يُحسب منها.
+  // بنود العقد بمفتاح رقمي (id اختياري في نوع الـAPI): البنود بلا معرّف
+  // لا يمكن إدخال كمية لها، فتُستبعد.
+  const contractLines = (selectedContract?.lines ?? [])
+    .map((line) => ({ ...line, id: line.id ?? 0 }))
+    .filter((line) => line.id > 0);
+  const hasLines = contractLines.length > 0;
+  const lineTotal = contractLines.reduce(
+    (sum, line) => sum + Number(lineQty[line.id] || 0) * Number(line.unit_price || 0),
+    0,
+  );
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!companyId) return;
     if (!contract) return setFormError("اختر عقد مقاول الباطن.");
-    const value = Number(amount);
+    const payloadLines = hasLines
+      ? contractLines
+          .filter((line) => Number(lineQty[line.id] || 0) > 0)
+          .map((line) => ({
+            contract_line: line.id,
+            description: line.description,
+            quantity: Number(lineQty[line.id]),
+            unit_price: Number(line.unit_price || 0),
+          }))
+      : [];
+    if (hasLines && payloadLines.length === 0)
+      return setFormError("أدخل الكمية المعتمدة في بند واحد على الأقل من بنود العقد.");
+    const value = hasLines ? lineTotal : Number(amount);
     if (!Number.isFinite(value) || value <= 0)
       return setFormError("قيمة الأعمال المعتمدة يجب أن تكون أكبر من صفر.");
     setFormError(null);
@@ -75,6 +100,7 @@ export default function CertificatesPage() {
         tax_rate: taxRate ? Number(taxRate) : 0,
         withholding_rate: withholdingRate ? Number(withholdingRate) : 0,
         notes: notes.trim(),
+        ...(hasLines ? { lines: payloadLines } : {}),
       };
       await contractingApi.certificates.create(payload);
       setContract("");
@@ -83,6 +109,7 @@ export default function CertificatesPage() {
       setTaxRate("");
       setWithholdingRate("");
       setNotes("");
+      setLineQty({});
       await refresh();
       navigate("/contracting/sub-certificates");
     } catch (err) {
@@ -158,14 +185,16 @@ export default function CertificatesPage() {
                   type="number"
                   min="0"
                   step="0.01"
-                  value={amount}
+                  value={hasLines ? lineTotal : amount}
                   onChange={(e) => setAmount(e.target.value)}
+                  readOnly={hasLines}
                   required
                 />
                 {selectedContract && (
                   <small className="muted">
                     قيمة العقد: {fmtMoney(Number(selectedContract.amount))} — محجوز الضمان{" "}
                     {selectedContract.retention_rate}%
+                    {hasLines ? " — القيمة محسوبة من كميات بنود العقد" : ""}
                   </small>
                 )}
               </label>
@@ -178,6 +207,50 @@ export default function CertificatesPage() {
                 <input type="number" min="0" max="100" step="0.01" value={withholdingRate} onChange={(e) => setWithholdingRate(e.target.value)} />
               </label>
             </div>
+            {hasLines && (
+              <div className="table-wrap">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>بند العقد</th>
+                      <th>الوحدة</th>
+                      <th>كمية العقد</th>
+                      <th>سعر الوحدة</th>
+                      <th>الكمية المعتمدة</th>
+                      <th>القيمة</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {contractLines.map((line) => (
+                      <tr key={line.id}>
+                        <td>{line.description}</td>
+                        <td>{line.unit}</td>
+                        <td className="num nowrap">{line.quantity}</td>
+                        <td className="num nowrap">{fmtMoney(Number(line.unit_price || 0))}</td>
+                        <td>
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.001"
+                            value={lineQty[line.id] ?? ""}
+                            onChange={(e) =>
+                              setLineQty((prev) => ({ ...prev, [line.id]: e.target.value }))
+                            }
+                            aria-label={`الكمية المعتمدة من بند ${line.description}`}
+                          />
+                        </td>
+                        <td className="num nowrap">
+                          {fmtMoney(Number(lineQty[line.id] || 0) * Number(line.unit_price || 0))}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                <p className="muted small">
+                  بنود الشهادة تُربط ببنود العقد، والاعتماد يرفض تجاوز الكمية المتعاقد عليها في أي بند.
+                </p>
+              </div>
+            )}
             <label className="field">
               <span>ملاحظات</span>
               <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} />

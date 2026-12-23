@@ -3643,8 +3643,7 @@ class SalesOrderConvertSerializer(CompanyScopedRelatedFieldsMixin, serializers.S
             ]
             labels = "، ".join(names) if names else "، ".join(str(line_id) for line_id in duplicated)
             raise serializers.ValidationError(
-                f"بند مكرر في التحويل: الصنف {labels} مذكور في أكثر من سطر — اجمع كميته في سطر واحد "
-                "حتى لا تُفوتر مرتين."
+                f"بند مكرر في التحويل: الصنف {labels} مذكور في أكثر من سطر — اجمع كميته في سطر واحد حتى لا تُفوتر مرتين."
             )
         return value
 

@@ -60,9 +60,7 @@ class OneTransferJournalTests(TestCase):
             number="TRF-ONE-1",
             transfer_date=self.today,
         )
-        first_line = StockTransferLine.objects.create(
-            transfer=transfer, product=first, quantity=Decimal("4")
-        )
+        first_line = StockTransferLine.objects.create(transfer=transfer, product=first, quantity=Decimal("4"))
         StockTransferLine.objects.create(transfer=transfer, product=second, quantity=Decimal("6"))
 
         ship_stock_transfer(transfer, created_by=self.user)

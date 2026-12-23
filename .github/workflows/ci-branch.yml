@@ -6,12 +6,21 @@ name: CI (branches)
 # رن الفرع السابق، فلا تبقى رنات فروع ميتة محتجزة للسعة (كانت تقفل طابور
 # main ١٣ دقيقة في الليلة). main في `ci-main.yml` منفصل تمامًا ولا يتأثر.
 on:
-  push:
-    branches-ignore: [main]
-  # رنات الـPR فرعية بطبيعتها: نفس الفرع، نفس قاعدة الإلغاء.
+  # مصدر واحد للرن: الـpull_request.
+  #
+  # الـpush على فرع كان بيفتح رن تاني لنفس الـsha (push + pull_request)،
+  # والرنين بيتنافسوا ويستهلكوا ضعف السعة — فالطابور يتضاعف بلا فحص إضافي.
+  # الـpush بيفضل على main في ci-main.yml.
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
+# مجموعة لكل فرع + إلغاء مقفول على المفتوح: **رن واحد لكل فرع في أي لحظة**.
+#
+# الإلغاء المتكرر اللي شفناه (٥ من ٧ شظايا خضرا وشظيتين ملغيتين في نفس
+# الدقيقة، ٧ مرات) سببه رنّين لنفس الفرع: `push` و`pull_request` لنفس الـsha.
+# شلنا تريجر الـpush فوق، فبقى لكل دفعة رن واحد — والإلغاء بقى مفيد: دفعة
+# جديدة تلغي رنها القديم بدل ما يتنافسوا على سقف الجوبات.
 concurrency:
   group: ci-branch-${{ github.ref_name }}
   cancel-in-progress: true
@@ -236,7 +245,9 @@ jobs:
     if: needs.changes.outputs.backend == 'true'
     name: Backend tests ${{ matrix.shard }}/${{ matrix.of }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # الشظية الأتقل وصلت ٣٠:١٦ واتقصّت على المهلة (ظهرت «ملغاة» وهي timeout).
+    # ٦٠ دقيقة تغطيها بهامش من غير ما تخفي تست معلّق.
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.shard_matrix.outputs.matrix) }}

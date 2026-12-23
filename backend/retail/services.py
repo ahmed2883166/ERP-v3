@@ -1972,11 +1972,19 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None, branch=None, p
                     "returned_amount": Decimal("0"),
                 }
             elif inv.status != SalesInvoice.Status.POSTED:
+                # مستند لم يُرحَّل بعد (مسودة/بانتظار الاعتماد/معتمدة): لا
+                # دفعات ولا تخصيصات، فالمستحق هو إجمالي الفاتورة. كان صفرًا
+                # فتظهر المسودة «مستحق صافي = 0» أي كأنها مسددة قبل الترحيل.
+                unposted = inv.status in (
+                    SalesInvoice.Status.DRAFT,
+                    SalesInvoice.Status.PENDING_APPROVAL,
+                    SalesInvoice.Status.APPROVED,
+                )
                 result[inv.pk] = {
-                    "payment_status": None,
+                    "payment_status": PAYMENT_STATUS_UNPAID if unposted else None,
                     "paid_amount": Decimal("0"),
                     "discount_amount": Decimal("0"),
-                    "remaining_amount": Decimal("0"),
+                    "remaining_amount": (inv.total or Decimal("0")) if unposted else Decimal("0"),
                     "excess_amount": Decimal("0"),
                     "returned_amount": Decimal("0"),
                 }
@@ -2096,6 +2104,10 @@ def _sync_invoice_payments(invoice: SalesInvoice):
         treasury_account=invoice.treasury_account,
         method=invoice.payment_method,
         amount=invoice.total,
+        # تاريخ القبض تاريخ الفاتورة لا تاريخ الترحيل: قيد الفاتورة النقدية
+        # بتاريخها، فدفعة بتاريخ لاحق تجعل تقارير النقد والورديات تقرأ
+        # الحركة في يوم غير يومها.
+        payment_date=invoice.invoice_date,
     )
 
 

@@ -1467,16 +1467,19 @@ table.table,
 }
 
 /* Small-screen list tables become complete labeled cards instead of squeezing
-   their columns or adding horizontal scrolling. */
+   their columns or adding horizontal scrolling.
+   `:not(.table-cards)` يحمي من التطبيق المزدوج: القاعدة التلقائية
+   (`table-cards.ts`) تضيف `.table-cards` لأي جدول ٦ أعمدة أو أكتر، فلو
+   الجدول واخد الكلاس اليدوي كذلك تفضل قاعدة واحدة بس شغالة (التلقائية). */
 @media (max-width: 700px) {
-  .table-wrap:has(.table--mobile-cards) {
+  .table-wrap:has(.table--mobile-cards:not(.table-cards)) {
     overflow: visible;
     max-height: none;
     border: 0;
     background: transparent;
     border-radius: 0;
   }
-  .table--mobile-cards {
+  .table--mobile-cards:not(.table-cards) {
     display: block;
     width: 100%;
     min-width: 0;
@@ -1485,7 +1488,7 @@ table.table,
     overflow: visible;
     background: transparent;
   }
-  .table--mobile-cards thead {
+  .table--mobile-cards:not(.table-cards) thead {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -1496,11 +1499,11 @@ table.table,
     white-space: nowrap;
     border: 0;
   }
-  .table--mobile-cards tbody {
+  .table--mobile-cards:not(.table-cards) tbody {
     display: grid;
     gap: 0.65rem;
   }
-  .table--mobile-cards tbody tr {
+  .table--mobile-cards:not(.table-cards) tbody tr {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 0.2rem 0.35rem;
@@ -1509,7 +1512,7 @@ table.table,
     border-radius: var(--radius-sm);
     background: var(--surface);
   }
-  .table--mobile-cards tbody td {
+  .table--mobile-cards:not(.table-cards) tbody td {
     display: flex;
     flex-direction: column;
     align-items: stretch;
@@ -1528,22 +1531,22 @@ table.table,
     border: 0;
     background: transparent;
   }
-  .table--mobile-cards tbody td::before {
+  .table--mobile-cards:not(.table-cards) tbody td::before {
     content: attr(data-mobile-label);
     color: var(--muted);
     font-size: 0.72rem;
     font-weight: 700;
     line-height: 1.25;
   }
-  .table--mobile-cards tbody td:not([data-mobile-label])::before,
-  .table--mobile-cards tbody td[data-mobile-label=""]::before {
+  .table--mobile-cards:not(.table-cards) tbody td:not([data-mobile-label])::before,
+  .table--mobile-cards:not(.table-cards) tbody td[data-mobile-label=""]::before {
     display: none;
   }
-  .table--mobile-cards tbody td[colspan] {
+  .table--mobile-cards:not(.table-cards) tbody td[colspan] {
     grid-column: 1 / -1;
     display: block;
   }
-  .table--mobile-cards tbody td.row-actions {
+  .table--mobile-cards:not(.table-cards) tbody td.row-actions {
     grid-column: 1 / -1;
     display: flex;
     flex-direction: column;
@@ -1554,11 +1557,11 @@ table.table,
     white-space: nowrap;
     border-top: 1px solid var(--border);
   }
-  .table--mobile-cards .row-actions-menu--compact .row-actions-primary,
-  .table--mobile-cards .row-actions-desktop-only {
+  .table--mobile-cards:not(.table-cards) .row-actions-menu--compact .row-actions-primary,
+  .table--mobile-cards:not(.table-cards) .row-actions-desktop-only {
     display: none !important;
   }
-  .table--mobile-cards .row-actions-menu--compact {
+  .table--mobile-cards:not(.table-cards) .row-actions-menu--compact {
     flex-wrap: nowrap;
   }
   .row-actions-pop--compact {

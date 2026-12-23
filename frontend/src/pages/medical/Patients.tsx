@@ -288,7 +288,9 @@ export default function PatientsPage() {
           <p className="muted">لا يوجد مرضى بعد.</p>
         ) : (
           <div className="table-wrap">
-            <table className="table">
+            {/* بند ٤٥: سبعة أعمدة — تحت 700px تتحول بطاقات موسومة
+                (`.table--mobile-cards`) بدل جدول مضغوط غير مقروء. */}
+            <table className="table table--mobile-cards">
               <thead>
                 <tr>
                   <th>المريض</th>
@@ -309,7 +311,7 @@ export default function PatientsPage() {
                     <td>{p.insurance_company || "—"}</td>
                     <td className="num">{p.insurance_coverage_pct != null ? `${fmtMoney(p.insurance_coverage_pct)}%` : "—"}</td>
                     <td>{p.emergency_contact_phone || "—"}</td>
-                    <td>
+                    <td className="row-actions">
                       {canEdit && (
                         <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(p)}>
                           تعديل

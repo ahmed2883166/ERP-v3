@@ -2,6 +2,7 @@
 // Bootstrap status pills, and the common lookups (patients, doctors,
 // departments, branches, products, treasury).
 import {
+  apiGet,
   companyIdOf,
   hrApi,
   medicalApi,
@@ -149,7 +150,17 @@ export interface MedicalLookups {
 export function useMedicalLookups(): MedicalLookups {
   const { user } = useAuth();
   const companyId = companyIdOf(user);
-  const commercial = useCommercialLookups(companyId);
+  // بند ٢٧: شركة طبية بلا وحدة تجارة وتجزئة كانت كل شاشاتها تطلب أصناف
+  // التجزئة فترد 403 «الوحدة غير مفعّلة» فيظهر شريط خطأ أحمر دائم.
+  // الطلب يُوجَّه فقط عند تفعيل الوحدة؛ وأي فشل في قراءة الوحدات يعيد
+  // السلوك القديم (طلب الأصناف) حتى لا يختفي الصنف بسبب خطأ آخر.
+  const modules = useLoad<{ code: string; is_active: boolean }[]>(
+    () => apiGet<{ code: string; is_active: boolean }[]>(`/modules/available/?company=${companyId}`),
+    [companyId],
+  );
+  const retailActive =
+    modules.error != null || (modules.data ?? []).some((m) => m.code === "retail" && m.is_active);
+  const commercial = useCommercialLookups(companyId, { products: retailActive });
   const patients = useLoad<MedicalPatient[]>(
     () => medicalApi.patients.list(companyId ?? 0),
     [companyId],

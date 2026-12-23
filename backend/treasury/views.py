@@ -13,13 +13,26 @@ from audit.services import log_model_change
 from core.list_filters import filter_by_date_range, filter_by_status
 from django.db.models import Q
 
-from core.permissions import BranchScopedMixin, CompanyScopedMixin, can_view_all_branches
+from core.permissions import (
+    BranchScopedMixin,
+    CompanyScopedMixin,
+    assert_treasury_in_branch,
+    can_view_all_branches,
+)
 
 from core.confirmations import negative_treasury_confirmed
 
-from .models import TreasuryAccount, TreasuryFxTransaction, TreasuryTransaction, TreasuryTransfer
+from .models import (
+    TreasuryAccount,
+    TreasuryDailyClosing,
+    TreasuryFxTransaction,
+    TreasuryTransaction,
+    TreasuryTransfer,
+)
 from .serializers import (
     TreasuryAccountOpeningDateSerializer,
+    TreasuryDailyClosingCreateSerializer,
+    TreasuryDailyClosingSerializer,
     TreasuryAccountSerializer,
     TreasuryFxPreviewSerializer,
     UnrealizedAsOfSerializer,
@@ -30,6 +43,7 @@ from .serializers import (
     TreasuryTransferCreateSerializer,
     TreasuryFxCreateSerializer,
 )
+from .daily_closing import close_treasury_day, preview_treasury_day, reverse_treasury_daily_closing
 from .services import (
     TreasuryLinkError,
     assert_manual_counterpart_allowed,
@@ -833,3 +847,110 @@ class TreasuryFxTransactionViewSet(CompanyScopedMixin, BranchScopedMixin, viewse
         except (ValueError, TypeError) as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(result, status=status.HTTP_201_CREATED)
+
+
+class TreasuryDailyClosingViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+    """الإقفال اليومي للخزينة: معاينة اليوم، إقفال، وعكس الإقفال.
+
+    الإقفال فعل واحد (POST) لا نموذج يُحرَّر: بعد الإقفال لا تعديل إلا
+    بعكس الإقفال نفسه — وهذا ما يفرضه حارس اليوم في services.
+    """
+
+    queryset = TreasuryDailyClosing.objects.select_related(
+        "treasury_account", "treasury_account__account", "branch", "journal_entry", "reversal_entry", "created_by"
+    )
+    serializer_class = TreasuryDailyClosingSerializer
+    branch_field = "treasury_account__branch"
+    http_method_names = ["get", "post", "head", "options"]
+    permission_map = {
+        "list": ("treasury", "view"),
+        "retrieve": ("treasury", "view"),
+        "preview": ("treasury", "view"),
+        "create": ("treasury", "post"),
+        "reverse": ("treasury", "reverse"),
+    }
+
+    def get_queryset(self):
+        qs = self.apply_branch_filter(super().get_queryset())
+        qs = filter_by_status(qs, self.request, "status")
+        qs = filter_by_date_range(qs, self.request, "closing_date")
+        account = self.request.query_params.get("treasury_account")
+        if account:
+            qs = qs.filter(treasury_account_id=account)
+        return qs
+
+    def _scoped_account(self, request):
+        """حساب الخزينة من الطلب داخل شركة المستخدم وفرعه."""
+        company = self.get_company()
+        if company is None:
+            return None, None, Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        raw = request.query_params.get("treasury_account") or request.data.get("treasury_account")
+        if not raw:
+            return company, None, Response({"detail": "حساب الخزينة مطلوب."}, status=status.HTTP_400_BAD_REQUEST)
+        account = TreasuryAccount.objects.filter(company=company, pk=raw).first()
+        if account is None:
+            return (
+                company,
+                None,
+                Response({"detail": "حساب الخزينة غير موجود في هذه الشركة."}, status=status.HTTP_400_BAD_REQUEST),
+            )
+        try:
+            assert_treasury_in_branch(account, self.get_active_branch())
+        except ValidationError as exc:
+            return company, None, Response(exc.detail, status=status.HTTP_400_BAD_REQUEST)
+        return company, account, None
+
+    @action(detail=False, methods=["get"])
+    def preview(self, request):
+        """معاينة اليوم قبل الإقفال: الافتتاحي، الحركات، المتوقع، والمقفول؟"""
+        company, account, error = self._scoped_account(request)
+        if error is not None:
+            return error
+        day = request.query_params.get("date") or request.query_params.get("closing_date")
+        try:
+            return Response(preview_treasury_day(company, account, day))
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+    def create(self, request, *args, **kwargs):
+        company = self.get_company()
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        serializer = TreasuryDailyClosingCreateSerializer(data=request.data, context={"request": request})
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        account = data["treasury_account"]
+        if account.company_id != company.pk:
+            return Response({"detail": "حساب الخزينة غير موجود في هذه الشركة."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            assert_treasury_in_branch(account, self.get_active_branch())
+        except ValidationError as exc:
+            return Response(exc.detail, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            closing = close_treasury_day(
+                company=company,
+                treasury_account=account,
+                closing_date=data["closing_date"],
+                counted_balance=data["counted_balance"],
+                difference_reason=data.get("difference_reason") or "",
+                notes=data.get("notes") or "",
+                created_by=request.user,
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(TreasuryDailyClosingSerializer(closing).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        """عكس إقفال: يلغي قيد الفرق ويفتح اليوم من جديد."""
+        closing = self.get_object()
+        try:
+            reverse_treasury_daily_closing(
+                closing,
+                reason=request.data.get("reason") or "",
+                created_by=request.user,
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        closing.refresh_from_db()
+        return Response(self.get_serializer(closing).data)

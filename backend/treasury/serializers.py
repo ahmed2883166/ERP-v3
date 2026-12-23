@@ -8,7 +8,13 @@ from core.serializers import BlankableDateField, CompanyScopedRelatedFieldsMixin
 
 from core.permissions import company_from_request
 
-from .models import TreasuryAccount, TreasuryFxTransaction, TreasuryTransaction, TreasuryTransfer
+from .models import (
+    TreasuryAccount,
+    TreasuryDailyClosing,
+    TreasuryFxTransaction,
+    TreasuryTransaction,
+    TreasuryTransfer,
+)
 from .services import (
     TreasuryLinkError,
     treasury_balance_as_of,
@@ -334,3 +340,66 @@ class UnrealizedAsOfSerializer(CompanyScopedRelatedFieldsMixin, serializers.Seri
 
     as_of = BlankableDateField()
     date = BlankableDateField()
+
+
+class TreasuryDailyClosingSerializer(serializers.ModelSerializer):
+    """إقفال يوم خزينة — قراءة فقط: الإقفال فعل واحد لا نموذج يُحرَّر."""
+
+    treasury_account_name = serializers.CharField(source="treasury_account.name", read_only=True)
+    treasury_account_kind = serializers.CharField(source="treasury_account.kind", read_only=True)
+    branch_name = serializers.CharField(source="branch.name", read_only=True, default=None)
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
+    journal_entry_number = serializers.CharField(source="journal_entry.number", read_only=True, default=None)
+    reversal_entry_number = serializers.CharField(source="reversal_entry.number", read_only=True, default=None)
+    created_by_name = serializers.CharField(source="created_by.username", read_only=True, default=None)
+
+    class Meta:
+        model = TreasuryDailyClosing
+        fields = [
+            "id",
+            "company",
+            "treasury_account",
+            "treasury_account_name",
+            "treasury_account_kind",
+            "branch",
+            "branch_name",
+            "closing_date",
+            "status",
+            "status_display",
+            "opening_balance",
+            "receipts_total",
+            "payments_total",
+            "transfers_in_total",
+            "transfers_out_total",
+            "fx_adjustments_total",
+            "other_adjustments",
+            "expected_balance",
+            "counted_balance",
+            "difference",
+            "difference_reason",
+            "notes",
+            "journal_entry",
+            "journal_entry_number",
+            "reversal_entry",
+            "reversal_entry_number",
+            "reversed_at",
+            "reversal_reason",
+            "created_by_name",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+
+class TreasuryDailyClosingCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """حمولة الإقفال: الخزينة واليوم والمعدود وسبب الفرق.
+
+    المتوقع لا يُرسَل من الشاشة — يُحسب في الخادم من الأستاذ، فإقفال
+    بأرقام عميل مُلفَّقة لا يمرّ.
+    """
+
+    company = serializers.PrimaryKeyRelatedField(read_only=True)
+    treasury_account = serializers.PrimaryKeyRelatedField(queryset=TreasuryAccount.objects.all())
+    closing_date = serializers.DateField()
+    counted_balance = serializers.DecimalField(max_digits=15, decimal_places=2, min_value=Decimal("0"))
+    difference_reason = serializers.CharField(required=False, allow_blank=True, default="", max_length=500)
+    notes = serializers.CharField(required=False, allow_blank=True, default="", max_length=500)

@@ -405,3 +405,109 @@ class TreasuryFxRevaluationAdjustment(models.Model):
 
     def __str__(self):
         return f"{self.treasury_account.name}: {self.amount}"
+
+
+class TreasuryDailyClosing(models.Model):
+    """إقفال يوم خزينة واحدة: عدّ فعلي مقابل الدفاتر، والفرق يُرحَّل.
+
+    الإقفال يقفل **اليوم** لا العدّ وحده: بعده لا تُقبل حركة على هذه
+    الخزينة بتاريخه أو أقدم إلا بعكس الإقفال نفسه. المتوقع محسوب من
+    الأستاذ (افتتاحي + حركات اليوم) ومطابَق برصيد الحساب في نهاية اليوم،
+    وأي أثر مباشر على الحساب يظهر في «تسويات أخرى» بدل أن يُخفى.
+    """
+
+    class Status(models.TextChoices):
+        POSTED = "POSTED", "مقفول"
+        REVERSED = "REVERSED", "معكوس"
+
+    company = models.ForeignKey(
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
+        related_name="treasury_daily_closings",
+    )
+    treasury_account = models.ForeignKey(
+        TreasuryAccount,
+        on_delete=models.PROTECT,
+        verbose_name="حساب الخزينة",
+        related_name="daily_closings",
+    )
+    # فرع الخزينة وقت الإقفال: عزل قوائم الإقفالات كبقية مستندات الخزينة.
+    branch = models.ForeignKey(
+        "core.Branch",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الفرع",
+        related_name="treasury_daily_closings",
+    )
+    closing_date = models.DateField("تاريخ الإقفال")
+    status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.POSTED)
+    # لقطة اليوم كما كانت في الدفاتر لحظة الإقفال — لا تُعاد حسابها لاحقًا،
+    # فالإقفال شهادة على أرقام لا على استعلام متغيّر.
+    opening_balance = models.DecimalField("الرصيد الافتتاحي", max_digits=15, decimal_places=2, default=Decimal("0"))
+    receipts_total = models.DecimalField("إجمالي القبض", max_digits=15, decimal_places=2, default=Decimal("0"))
+    payments_total = models.DecimalField("إجمالي الصرف", max_digits=15, decimal_places=2, default=Decimal("0"))
+    transfers_in_total = models.DecimalField("تحويلات واردة", max_digits=15, decimal_places=2, default=Decimal("0"))
+    transfers_out_total = models.DecimalField("تحويلات صادرة", max_digits=15, decimal_places=2, default=Decimal("0"))
+    fx_adjustments_total = models.DecimalField(
+        "فروق إعادة تقييم العملة", max_digits=15, decimal_places=2, default=Decimal("0")
+    )
+    other_adjustments = models.DecimalField(
+        "تسويات أخرى على الحساب", max_digits=15, decimal_places=2, default=Decimal("0")
+    )
+    expected_balance = models.DecimalField("الرصيد المتوقع", max_digits=15, decimal_places=2, default=Decimal("0"))
+    counted_balance = models.DecimalField("المبلغ المعدود", max_digits=15, decimal_places=2, default=Decimal("0"))
+    difference = models.DecimalField("الفرق", max_digits=15, decimal_places=2, default=Decimal("0"))
+    # سبب الفرق إجباري حين يوجد فرق (يفرضه الخدمة، لا قاعدة البيانات:
+    # الإقفال بلا فرق لا سبب له أصلًا).
+    difference_reason = models.CharField("سبب الفرق", max_length=500, blank=True)
+    notes = models.CharField("ملاحظات", max_length=500, blank=True)
+    journal_entry = models.OneToOneField(
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="قيد فرق الإقفال",
+        related_name="treasury_daily_closing",
+    )
+    reversal_entry = models.OneToOneField(
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="قيد عكس الإقفال",
+        related_name="treasury_daily_closing_reversal",
+    )
+    reversed_at = models.DateTimeField("تاريخ العكس", null=True, blank=True)
+    reversal_reason = models.CharField("سبب العكس", max_length=500, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أنشأه",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "إقفال يومي لخزينة"
+        verbose_name_plural = "الإقفالات اليومية للخزائن"
+        ordering = ["-closing_date", "-id"]
+        indexes = [models.Index(fields=["company", "treasury_account", "closing_date"])]
+        constraints = [
+            # يوم واحد مقفول لكل خزينة؛ المعكوس يبقى في السجل للأثر
+            # ولا يمنع إقفالًا جديدًا لنفس اليوم.
+            models.UniqueConstraint(
+                fields=["treasury_account", "closing_date"],
+                condition=models.Q(status="POSTED"),
+                name="uniq_treasury_daily_closing_posted_day",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(counted_balance__gte=0),
+                name="ck_treasury_daily_closing_counted_non_negative",
+            ),
+        ]
+
+    def __str__(self):
+        return f"إقفال {self.treasury_account.name} — {self.closing_date} ({self.get_status_display()})"

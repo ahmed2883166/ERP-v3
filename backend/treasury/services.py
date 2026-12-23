@@ -517,6 +517,11 @@ def post_treasury_opening(account, *, user=None, entry_date=None):
     entry_date = assert_not_future(
         entry_date or clock_today(), label="تاريخ القيد الافتتاحي للخزينة", today=clock_today()
     )
+    # يوم مقفول لا يقبل قيدًا افتتاحيًا: الإقفال حُسب بلا هذا الرصيد،
+    # فإضافته بعده تكذّب أرقامه الموقّعة.
+    from .daily_closing import assert_treasury_day_open
+
+    assert_treasury_day_open(locked, entry_date)
     entry = post_journal(
         company=locked.company,
         entry_date=entry_date,
@@ -792,6 +797,11 @@ def _execute_treasury_posting(
     amount = txn.amount
     transaction_date = txn.transaction_date
     description = txn.description
+    # اليوم المقفول: الحركة المتأخرة على يوم أقفله المحاسب تُرفض من هنا —
+    # نقطة واحدة يمرّ منها كل مسار ترحيل (حركة جديدة أو مسودة قائمة).
+    from .daily_closing import assert_treasury_day_open
+
+    assert_treasury_day_open(locked, transaction_date)
     if not gate_checked:
         from approvals.models import FinancialApprovalRequest
         from approvals.services import assert_approval_gate
@@ -1108,6 +1118,12 @@ def _execute_treasury_transfer(transfer, *, confirm_negative_treasury=None, crea
     for account in (sender, receiver):
         if not account.is_active:
             raise ValueError(f"حساب الخزينة «{account.name}» غير نشط.")
+    # طرفا التحويل كلاهما لا يقبلان حركة في يوم مقفول: التحويل يخرج من
+    # صندوق مقفول ويدخل آخر، فكلا الدفترين يتغيّر.
+    from .daily_closing import assert_treasury_day_open
+
+    for account in (sender, receiver):
+        assert_treasury_day_open(account, transfer_date)
 
     confirmed_negative = None
     # رصيد الأستاذ حتى تاريخ التحويل لا الحقل المخزَّن (الذي يشمل حركات

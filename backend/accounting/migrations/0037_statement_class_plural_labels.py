@@ -5,7 +5,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("accounting", "0033_interest_expense_accounts"),
+        ("accounting", "0036_accountingsettings_export_cost_account_and_more"),
     ]
 
     operations = [

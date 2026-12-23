@@ -434,7 +434,14 @@ export function DataTable<T>({
             {Array.isArray(footer) ? (
               <tr>
                 {columns.map((column, index) => (
-                  <td key={column.key} className={columnClassName(column)}>
+                  // خلية الإجمالي تحمل عنوان عمودها: في وضع الكروت على
+                  // الموبايل الرقم بلا اسم عموده يُقرأ غلط.
+                  <td
+                    key={column.key}
+                    className={columnClassName(column)}
+                    data-label={column.header ?? column.label ?? ""}
+                    data-mobile-label={column.header ?? column.label ?? ""}
+                  >
                     {footer[index] ?? null}
                   </td>
                 ))}

@@ -172,6 +172,9 @@ class ActivationTests(TestCase):
         resp = self.client.get("/api/modules/my-menus/")
         paths = {m["path"] for m in resp.data}
         self.assertNotIn("/retail/products", paths)  # التجزئة غير مفعّلة بعد
+        trial_balance_menus = [m for m in resp.data if m["path"] == "/accounting/trial-balance"]
+        self.assertEqual(len(trial_balance_menus), 1)
+        self.assertEqual(trial_balance_menus[0]["module"], "reports")
         # الأصول الثابتة من النواة (المرحلة 5): قوائمها ظاهرة لكل شركة.
         self.assertIn("/assets/register", paths)
         self.assertIn("/assets/depreciation", paths)

@@ -15,6 +15,7 @@ MODULE_META = {
     "menus": [
         {"key": "income-statement", "label_ar": "قائمة الدخل", "path": "/reports/income-statement", "icon": "chart"},
         {"key": "balance-sheet", "label_ar": "الميزانية العمومية", "path": "/reports/balance-sheet", "icon": "chart"},
+        {"key": "trial-balance", "label_ar": "ميزان المراجعة", "path": "/accounting/trial-balance", "icon": "scale"},
         {"key": "ar-aging", "label_ar": "أعمار الذمم المدينة", "path": "/reports/ar-aging", "icon": "clock"},
         {"key": "ap-aging", "label_ar": "أعمار الذمم الدائنة", "path": "/reports/ap-aging", "icon": "clock"},
         {

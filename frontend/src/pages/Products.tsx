@@ -640,6 +640,18 @@ export default function ProductsPage() {
         ) : (
           <div className="table-wrap">
             <table className="table">
+              {/* عمود الاسم المرن يأخذ الباقي؛ بلا <colgroup> كان يقسم مع سبعة
+                  أعمدة فيضيق الاسم لثلاثة أسطر والأكواد تأخذ أضعافه. */}
+              <colgroup>
+                <col className="col-name" />
+                <col className="col-code" />
+                {hasBarcode && <col style={{ width: "9.5rem" }} />}
+                <col className="col-money" />
+                <col className="col-money" />
+                <col className="col-qty" />
+                {hasTracking && <col className="col-status" />}
+                {(canEdit || canDelete) && <col className="col-actions" />}
+              </colgroup>
               <thead>
                 <tr>
                   <th>الاسم</th>

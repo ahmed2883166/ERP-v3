@@ -192,7 +192,13 @@ class SalesPaymentStatusTests(TestCase):
         self.assertEqual(data["payment_status"], "reversed")
         self.assertEqual(Decimal(data["remaining_amount"]), Decimal("0"))
 
-    def test_draft_invoice_has_no_payment_status(self):
+    def test_draft_invoice_shows_the_full_amount_due(self):
+        """مسودة غير مرحّلة: لا دفعات ولا تخصيصات، فالمستحق إجمالي الفاتورة.
+
+        قبل #719 كانت ترجع `payment_status=None` و«مستحق صافي = 0»، أي كأن
+        المسودة مسددة قبل الترحيل — وهو عكس ما تقوله الشاشة للمستخدم.
+        """
         inv = self._create_invoice()
         data = self._status(inv)
-        self.assertIsNone(data["payment_status"])
+        self.assertEqual(data["payment_status"], "unpaid")
+        self.assertEqual(Decimal(data["remaining_amount"]), Decimal(inv.total))

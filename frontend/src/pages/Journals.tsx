@@ -23,6 +23,7 @@ import { journalSideLabel } from "../journalLines";
 import { DOCUMENT_STATUS_AR, labelOf } from "../labels";
 import { DateInput } from "../components/DateInput";
 import { DocumentChatter } from "../components/DocumentChatter";
+import { PrintDocumentButton } from "../components/PrintDocumentButton";
 import { Button } from "../components/Button";
 import { RowActions } from "../components/RowActions";
 import { EmptyState } from "../components/EmptyState";
@@ -67,6 +68,9 @@ const STATUS_OPTIONS = [
 ];
 
 export default function JournalsPage() {
+  // معاينة طباعة القيد: الحالة في الصفحة لا في قائمة الصف (القائمة تُفكَّك
+  // بأي نقرة فتغلق المعاينة التي فتحها زرها).
+  const [printId, setPrintId] = useState<number | null>(null);
   // القيد المفتوح يأتي من الرابط (?open=123): شاشة المستند الأصلي تصل
   // إلى قيده مباشرة، والقائمة نفسها تفتحه بالضغط على الصف.
   const [params, setParams] = useSearchParams();
@@ -708,6 +712,14 @@ export default function JournalsPage() {
         <div style={{ marginTop: "0.75rem" }}>
           <JournalEntryDetail id={detailId} companyId={companyId} onClose={closeEntry} />
         </div>
+      )}
+      {printId !== null && (
+        <PrintDocumentButton
+          docType="journal_entry"
+          id={printId}
+          open
+          onClose={() => setPrintId(null)}
+        />
       )}
       {historyDoc && (
         <Card title={`سجل القيد رقم ${historyDoc.number ?? historyDoc.id}`}>

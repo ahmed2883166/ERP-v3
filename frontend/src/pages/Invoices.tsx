@@ -11,13 +11,14 @@ import {
   companyIdOf,
   costCentersApi,
   fmtMoney,
-  resolvePrice,
+  resolveLinePricing,
   type Branch,
   type CostCenter,
   type Invoice,
   type Partner,
   type PaymentTerm,
   type PriceList,
+  type ResolvedLinePricing,
   type Product,
   type ProductBatch,
   type ProductUnit,
@@ -64,6 +65,8 @@ interface DraftLine {
   unit: string;
   quantity: number;
   price: number;
+  /** خصم السطر من قائمة الأسعار (خصم البند + شريحة الكمية) — يقلّل الإيراد وأساس الضريبة. */
+  discount_amount?: number;
   batch: string;
   serial_numbers: string;
   /** السعر عدّله المستخدم بيده — لا يُعاد حلّه من الكتالوج عند تغيير العميل. */
@@ -257,6 +260,7 @@ export default function InvoicesPage() {
             unit: line.unit ? String(line.unit) : "",
             quantity: Number(line.quantity),
             price: Number(line.unit_price ?? 0),
+            discount_amount: Number(line.discount_amount ?? 0),
             batch: line.batch ? String(line.batch) : "",
             serial_numbers: (line.serial_numbers ?? []).join(" "),
             price_manual: true,
@@ -547,8 +551,8 @@ export default function InvoicesPage() {
         );
       });
       if (product.base_unit || customer || priceList) {
-        const price = await resolveLinePrice(String(product.id), 1);
-        if (price != null) setLine(target, { price });
+        const pricing = await resolveLinePrice(String(product.id), 1);
+        setLine(target, pricingPatch(pricing, Number(product.sale_price ?? 0)));
       }
       window.requestAnimationFrame(() => {
         focusField("barcode", target + 1) || focusField("product", target + 1);
@@ -599,9 +603,9 @@ export default function InvoicesPage() {
   const resolveLinePrice = async (
     productId: string,
     quantity?: number,
-  ): Promise<number | null> => {
+  ): Promise<ResolvedLinePricing | null> => {
     try {
-      return await resolvePrice(
+      return await resolveLinePricing(
         "SALE",
         productId,
         priceList,
@@ -614,6 +618,12 @@ export default function InvoicesPage() {
       return null;
     }
   };
+
+  // السعر والخصم معًا من القائمة: الخصم جزء من سعر القائمة لا قرار يدوي.
+  const pricingPatch = (pricing: ResolvedLinePricing | null, fallbackPrice: number) => ({
+    price: pricing?.price ?? fallbackPrice,
+    discount_amount: pricing?.discount_amount ?? 0,
+  });
 
   const catalogPrice = (productId: string): number => {
     const p = (products.data ?? []).find((x) => String(x.id) === productId);
@@ -646,17 +656,14 @@ export default function InvoicesPage() {
   };
 
   const pickProduct = async (i: number, productId: string) => {
-    let price = catalogPrice(productId);
-    if (productId) {
-      const resolved = await resolveLinePrice(productId, lines[i]?.quantity);
-      if (resolved != null) price = resolved;
-    }
+    const base = catalogPrice(productId);
+    const pricing = productId ? await resolveLinePrice(productId, lines[i]?.quantity) : null;
     // الوحدة الأساسية تُملأ أوتوماتيك مع السعر — والبديلة يغيّرها المستخدم.
     const baseUnit = (products.data ?? []).find((p) => String(p.id) === productId)?.base_unit;
     setLine(i, {
       product: productId,
       unit: baseUnit ? String(baseUnit) : "",
-      price,
+      ...pricingPatch(pricing, base),
       batch: "",
       serial_numbers: "",
       price_manual: false,
@@ -677,16 +684,15 @@ export default function InvoicesPage() {
       const prices = await Promise.all(
         targets.map(async ({ l, i }) => ({
           i,
-          price: (await resolveLinePrice(l.product, l.quantity)) ??
-            catalogPrice(l.product),
+          patch: pricingPatch(await resolveLinePrice(l.product, l.quantity), catalogPrice(l.product)),
         })),
       );
       if (cancelled) return;
-      const byIndex = new Map(prices.map((x) => [x.i, x.price]));
+      const byIndex = new Map(prices.map((x) => [x.i, x.patch]));
       setLines((prev) =>
         prev.map((l, idx) => {
-          const price = byIndex.get(idx);
-          return price != null ? { ...l, price } : l;
+          const patch = byIndex.get(idx);
+          return patch ? { ...l, ...patch } : l;
         }),
       );
     })();
@@ -774,6 +780,9 @@ export default function InvoicesPage() {
           unit: l.unit ? Number(l.unit) : null,
           quantity: l.quantity,
           price: l.price,
+          // خصم السطر من قائمة الأسعار: يُرسل صريحًا حتى يبقى ما رآه
+          // المستخدم هو ما يُحفظ، ويُرفض أي خصم يدوي فوق الحد بلا اعتماد.
+          discount_amount: l.discount_amount ?? 0,
           batch: l.batch ? Number(l.batch) : null,
           serial_numbers: l.serial_numbers
             .split(/[\s,]+/)
@@ -1560,8 +1569,8 @@ export default function InvoicesPage() {
                               const qty = Number(e.target.value);
                               setLine(i, { quantity: qty });
                               if (l.product && !l.price_manual) {
-                                void resolveLinePrice(l.product, qty).then((price) => {
-                                  if (price != null) setLine(i, { price });
+                                void resolveLinePrice(l.product, qty).then((pricing) => {
+                                  setLine(i, pricingPatch(pricing, l.price));
                                 });
                               }
                             }}
@@ -1596,7 +1605,10 @@ export default function InvoicesPage() {
                           {product ? `${Number(product.tax_rate ?? 0)}%` : "—"}
                         </td>
                         <td className="invoice-line-total-cell erp-table-total-value erp-table-numeric">
-                          {fmtMoney(l.quantity * l.price)}
+                          {fmtMoney(l.quantity * l.price - (l.discount_amount ?? 0))}
+                          {(l.discount_amount ?? 0) > 0 && (
+                            <span className="muted small"> خصم {fmtMoney(l.discount_amount ?? 0)}</span>
+                          )}
                         </td>
                         <td className="invoice-line-action-cell erp-table-action-cell">
                           <IconButton

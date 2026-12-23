@@ -17,6 +17,7 @@ from core.permissions import default_branch_for_create
 from core.validation import line_tax_rate_error
 from partners.models import Customer
 from permissions.services import user_has_permission_in_request
+from price_lists.services import document_discount, effective_price_list
 from treasury.models import TreasuryAccount
 from warehouses.models import StorageLocation, Warehouse
 
@@ -68,15 +69,11 @@ from .uom import resolve_line_unit
 from core.clock import today as clock_today
 
 
-def _price_from_list(company, customer, price_list, product, on_date, quantity=None):
-    """سعر بند من قائمة الأسعار (صريحة → قائمة العميل → الافتراضية)،
-    وإلا سعر بيع المنتج — السعر الصريح في البند يلغيها دائمًا.
+def _line_pricing(company, customer, price_list, product, on_date, quantity=None, currency=None):
+    """حلّ سطر من قائمة الأسعار: السعر + خصم البند + خصم شريحة الكمية."""
+    from price_lists.services import resolve_line_pricing
 
-    quantity: كمية البند — بها تُطبَّق شريحة الكمية الصحيحة، لا شريحة 1
-    (فاتورة/أمر بكمية 10 كان يأخذ سعر شريحة الوحدة)."""
-    from price_lists.services import resolve_price
-
-    price = resolve_price(
+    return resolve_line_pricing(
         company=company,
         kind="SALE",
         product=product,
@@ -84,7 +81,17 @@ def _price_from_list(company, customer, price_list, product, on_date, quantity=N
         partner=customer,
         on_date=on_date,
         quantity=quantity if quantity is not None else Decimal("1"),
+        currency=currency,
     )
+
+
+def _price_from_list(company, customer, price_list, product, on_date, quantity=None):
+    """سعر بند من قائمة الأسعار (صريحة → قوائم العميل → الافتراضية)،
+    وإلا سعر بيع المنتج — السعر الصريح في البند يلغيها دائمًا.
+
+    quantity: كمية البند — بها تُطبَّق شريحة الكمية الصحيحة، لا شريحة 1
+    (فاتورة/أمر بكمية 10 كان يأخذ سعر شريحة الوحدة)."""
+    price = _line_pricing(company, customer, price_list, product, on_date, quantity=quantity).unit_price
     return price if price is not None else product.sale_price
 
 
@@ -1023,6 +1030,8 @@ class SalesInvoiceSerializer(
             "gross_line_subtotal",
             "line_discount_total",
             "discount_total",
+            "price_list_discount",
+            "price_list_discount_fc",
             "manual_price_discount",
             "tax_total",
             "total",
@@ -1065,6 +1074,8 @@ class SalesInvoiceSerializer(
         read_only_fields = [
             "company",
             "status",
+            "price_list_discount",
+            "price_list_discount_fc",
             "subtotal",
             "gross_line_subtotal",
             "line_discount_total",
@@ -1352,27 +1363,28 @@ class SalesInvoiceSerializer(
                 discount_value = Decimal(str(sent_discount or 0))
                 if discount_value < 0:
                     raise serializers.ValidationError({"lines": "خصم البند لا يكون سالبًا."})
+                pricing = _line_pricing(
+                    company,
+                    customer,
+                    price_list,
+                    line["product"],
+                    invoice_date,
+                    quantity=line.get("quantity"),
+                )
                 sent_price = line.get("unit_price")
                 price_for_check = (
                     Decimal(str(sent_price))
                     if sent_price is not None
                     else Decimal(
-                        str(
-                            _price_from_list(
-                                company,
-                                customer,
-                                price_list,
-                                line["product"],
-                                invoice_date,
-                                quantity=line.get("quantity"),
-                            )
-                            or 0
-                        )
+                        str(pricing.unit_price if pricing.unit_price is not None else line["product"].sale_price)
                     )
                 )
                 gross = Decimal(str(line.get("quantity") or 0)) * price_for_check
                 limit_pct = _max_line_discount_pct(company)
-                if gross > 0 and discount_value > (gross * limit_pct / Decimal("100")):
+                # خصم قائمة الأسعار سياسة معتمدة على القائمة نفسها — لا يدخل
+                # في حد الخصم اليدوي؛ الزائد عليه وحده هو ما يحتاج اعتمادًا.
+                list_discount = pricing.discounts_for(gross)[2]
+                if gross > 0 and (discount_value - list_discount) > (gross * limit_pct / Decimal("100")):
                     differs = True
                     reason = (
                         f"خصم بند يتجاوز {limit_pct.normalize():f}% من قيمته يحتاج صلاحية الاعتماد (retail:approve) — "
@@ -1430,8 +1442,29 @@ class SalesInvoiceSerializer(
                 total_discount += Decimal(str(line.get("discount_amount") or 0))
             except (TypeError, ValueError, ArithmeticError):
                 continue
+        # نصيب قائمة الأسعار من الخصم (خصومات البنود + خصم القائمة على
+        # المستند) سياسة معتمدة على القائمة، لا يدخل حد الخصم اليدوي.
+        list_baseline = Decimal("0")
+        for line in lines_data:
+            try:
+                quantity = Decimal(str(line.get("quantity") or 0))
+            except (TypeError, ValueError, ArithmeticError):
+                continue
+            line_price = line.get("unit_price")
+            if line_price is None:
+                line_price = _price_from_list(
+                    company, customer, price_list, line["product"], invoice_date, quantity=line.get("quantity")
+                )
+            pricing = _line_pricing(
+                company, customer, price_list, line["product"], invoice_date, quantity=line.get("quantity")
+            )
+            list_baseline += pricing.discounts_for(quantity * Decimal(str(line_price or 0)))[2]
+        effective_list = effective_price_list(
+            company=company, kind="SALE", partner=customer, on_date=invoice_date, explicit=price_list
+        )
+        list_baseline += document_discount(effective_list, gross)
         limit_pct = _max_line_discount_pct(company)
-        if gross <= 0 or total_discount <= (gross * limit_pct / Decimal("100")):
+        if gross <= 0 or (total_discount - list_baseline) <= (gross * limit_pct / Decimal("100")):
             return
         if not user_has_permission_in_request(request, company, "retail", "approve"):
             raise serializers.ValidationError(
@@ -1501,32 +1534,46 @@ class SalesInvoiceSerializer(
             invoice = SalesInvoice.objects.create(**validated_data)
             if discount_input is not None:
                 invoice.discount_total_fc = Decimal(str(discount_input))
+            price_list_discount_fc = Decimal("0")
             for line_data in lines_data:
                 product = line_data["product"]
                 serial_numbers = line_data.pop("serial_numbers", None)
+                # حلّ السطر من قائمة الأسعار: السعر والخصم (خصم البند +
+                # شريحة الكمية) معًا — الخصم جزء من السعر وليس قرارًا
+                # يدويًا من المستخدم.
+                pricing = _line_pricing(
+                    company,
+                    invoice.customer,
+                    invoice.price_list,
+                    product,
+                    invoice.invoice_date,
+                    quantity=line_data["quantity"],
+                    currency=invoice.currency,
+                )
+                if pricing.conflict:
+                    raise serializers.ValidationError({"lines": pricing.conflict})
+                if pricing.currency_mismatch:
+                    raise serializers.ValidationError({"lines": pricing.currency_mismatch})
                 resolved_price = (
                     line_data["unit_price"]
                     if line_data.get("unit_price") is not None
-                    else _price_from_list(
-                        company,
-                        invoice.customer,
-                        invoice.price_list,
-                        product,
-                        invoice.invoice_date,
-                        quantity=line_data["quantity"],
-                    )
+                    else (pricing.unit_price if pricing.unit_price is not None else product.sale_price)
                 )
                 # الخصم لا يتجاوز قيمة البند حتى حين لا ترسل الواجهة سعرًا
                 # (يُحلّ من قائمة الأسعار): فحص سطر البند لا يرى السعر حينها،
                 # فكان خصم 104 على بند 114 يمر ويُخرج فاتورة بـ10.
-                line_discount = Decimal(str(line_data.get("discount_amount") or 0))
+                gross = Decimal(str(line_data["quantity"])) * Decimal(str(resolved_price or 0))
+                list_line_discount = pricing.discounts_for(gross)[2]
+                sent_discount = line_data.get("discount_amount")
+                line_discount = list_line_discount if sent_discount is None else Decimal(str(sent_discount))
                 if line_discount < 0:
                     raise serializers.ValidationError({"lines": "خصم البند لا يكون سالبًا."})
-                gross = Decimal(str(line_data["quantity"])) * Decimal(str(resolved_price or 0))
                 if line_discount > gross:
                     raise serializers.ValidationError(
                         {"lines": "خصم البند أكبر من قيمته — قلّل الخصم أو ارفع سعر الوحدة."}
                     )
+                # نصيب قائمة الأسعار من خصم السطر: السياسة التي لا تحتاج اعتمادًا.
+                price_list_discount_fc += min(line_discount, list_line_discount)
                 line = SalesInvoiceLine.objects.create(
                     invoice=invoice,
                     product=product,
@@ -1536,7 +1583,7 @@ class SalesInvoiceSerializer(
                     description=line_data.get("description", ""),
                     tax_rate=line_data.get("tax_rate", product.tax_rate),
                     tax_code=line_data.get("tax_code"),
-                    discount_amount=line_data.get("discount_amount") or Decimal("0"),
+                    discount_amount=line_discount,
                     batch=line_data.get("batch"),
                 )
                 if serial_numbers:
@@ -1549,11 +1596,28 @@ class SalesInvoiceSerializer(
                         InvoiceLineSerial.objects.create(invoice_line=line, serial=row)
             for pay_data in payments_data:
                 SalesPayment.objects.create(invoice=invoice, **pay_data)
-            if auto_discount:
+            subtotal = sum((line.line_total for line in invoice.lines.all()), Decimal("0"))
+            effective_list = effective_price_list(
+                company=company,
+                kind="SALE",
+                partner=invoice.customer,
+                on_date=invoice.invoice_date,
+                explicit=invoice.price_list,
+            )
+            list_document_discount = document_discount(effective_list, subtotal)
+            if discount_input is not None:
+                # خصم صريح من الشاشة: نصيبه من القائمة سياسة، والزائد عليها يدوي.
+                price_list_discount_fc += min(Decimal(str(discount_input)), list_document_discount)
+            elif list_document_discount > 0:
+                # خصم القائمة على إجمالي المستند يحل محل خصم العميل التلقائي:
+                # خصمان عامّان على نفس الفاتورة يُخصمان مرتين.
+                invoice.discount_total_fc = list_document_discount
+                price_list_discount_fc += list_document_discount
+            elif auto_discount:
                 from partners.services import customer_discount_amount
 
-                subtotal = sum((line.line_total for line in invoice.lines.all()), Decimal("0"))
                 invoice.discount_total_fc = customer_discount_amount(invoice.customer, subtotal)
+            invoice.price_list_discount_fc = price_list_discount_fc
             try:
                 apply_sales_invoice_adjustments(invoice, adjustments_data)
             except ValueError as exc:
@@ -1576,6 +1640,8 @@ class SalesInvoiceSerializer(
                     "total_fc",
                     "wht_amount",
                     "wht_amount_fc",
+                    "price_list_discount_fc",
+                    "price_list_discount",
                 ]
             )
         return invoice
@@ -1689,28 +1755,49 @@ class SalesInvoiceSerializer(
                 instance.discount_total_fc = Decimal(str(discount_input))
             if lines_data is not None:
                 instance.lines.all().delete()
+                price_list_discount_fc = Decimal("0")
                 for line_data in lines_data:
                     product = line_data["product"]
                     serial_numbers = line_data.pop("serial_numbers", None)
+                    pricing = _line_pricing(
+                        instance.company,
+                        instance.customer,
+                        instance.price_list,
+                        product,
+                        instance.invoice_date,
+                        quantity=line_data["quantity"],
+                        currency=instance.currency,
+                    )
+                    if pricing.conflict:
+                        raise serializers.ValidationError({"lines": pricing.conflict})
+                    if pricing.currency_mismatch:
+                        raise serializers.ValidationError({"lines": pricing.currency_mismatch})
+                    unit_price = (
+                        line_data["unit_price"]
+                        if line_data.get("unit_price") is not None
+                        else (pricing.unit_price if pricing.unit_price is not None else product.sale_price)
+                    )
+                    gross = Decimal(str(line_data["quantity"])) * Decimal(str(unit_price or 0))
+                    list_line_discount = pricing.discounts_for(gross)[2]
+                    sent_discount = line_data.get("discount_amount")
+                    line_discount = list_line_discount if sent_discount is None else Decimal(str(sent_discount))
+                    if line_discount < 0:
+                        raise serializers.ValidationError({"lines": "خصم البند لا يكون سالبًا."})
+                    if line_discount > gross:
+                        raise serializers.ValidationError(
+                            {"lines": "خصم البند أكبر من قيمته — قلّل الخصم أو ارفع سعر الوحدة."}
+                        )
+                    price_list_discount_fc += min(line_discount, list_line_discount)
                     line = SalesInvoiceLine.objects.create(
                         invoice=instance,
                         product=product,
                         unit=line_data.get("unit"),
                         quantity=line_data["quantity"],
-                        unit_price=line_data["unit_price"]
-                        if line_data.get("unit_price") is not None
-                        else _price_from_list(
-                            instance.company,
-                            instance.customer,
-                            instance.price_list,
-                            product,
-                            instance.invoice_date,
-                            quantity=line_data["quantity"],
-                        ),
+                        unit_price=unit_price,
                         description=line_data.get("description", ""),
                         tax_rate=line_data.get("tax_rate", product.tax_rate),
                         tax_code=line_data.get("tax_code"),
-                        discount_amount=line_data.get("discount_amount") or Decimal("0"),
+                        discount_amount=line_discount,
                         batch=line_data.get("batch"),
                     )
                     if serial_numbers:
@@ -1724,6 +1811,22 @@ class SalesInvoiceSerializer(
                         )
                         for row in rows:
                             InvoiceLineSerial.objects.create(invoice_line=line, serial=row)
+                # خصم القائمة على إجمالي المستند بعد إعادة بناء البنود.
+                subtotal = sum((line.line_total for line in instance.lines.all()), Decimal("0"))
+                effective_list = effective_price_list(
+                    company=instance.company,
+                    kind="SALE",
+                    partner=instance.customer,
+                    on_date=instance.invoice_date,
+                    explicit=instance.price_list,
+                )
+                list_document_discount = document_discount(effective_list, subtotal)
+                if discount_input is not None:
+                    price_list_discount_fc += min(Decimal(str(discount_input)), list_document_discount)
+                elif list_document_discount > 0:
+                    instance.discount_total_fc = list_document_discount
+                    price_list_discount_fc += list_document_discount
+                instance.price_list_discount_fc = price_list_discount_fc
             if payments_data is not None:
                 instance.payments.all().delete()
                 for pay_data in payments_data:

@@ -412,6 +412,11 @@ def compute_invoice_totals(invoice: SalesInvoice) -> SalesInvoice:
     adj_tax_base = _converted_adjustment_total(adjustments, "signed_tax", rate)
     invoice.subtotal = split["subtotal"] + adj_signed_base
     invoice.discount_total = split["discount_total"]
+    # الجزء القادم من قائمة الأسعار بعملة الفاتورة يُحوَّل للعملة الأساسية
+    # بنفس سعر صرف الفاتورة — مثل بقية الإجماليات.
+    invoice.price_list_discount = (Decimal(str(invoice.price_list_discount_fc or 0)) * rate).quantize(
+        Decimal("0.01"), rounding=ROUND_HALF_UP
+    )
     invoice.tax_total = split["tax_total"] + adj_tax_base
     invoice.total = invoice.subtotal - invoice.discount_total + invoice.tax_total
     invoice.subtotal_fc = split["subtotal_fc"] + adj_signed
@@ -2176,6 +2181,7 @@ def copy_sales_invoice(invoice: SalesInvoice, *, user=None, invoice_date=None) -
         treasury_account=source.treasury_account,
         status=SalesInvoice.Status.DRAFT,
         discount_total_fc=source.discount_total_fc,
+        price_list_discount_fc=source.price_list_discount_fc,
         manual_price_discount=source.manual_price_discount,
         currency=source.currency,
         exchange_rate=source.exchange_rate,

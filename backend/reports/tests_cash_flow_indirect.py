@@ -92,12 +92,16 @@ class CashFlowIndirectTests(TestCase):
         # تصنيف عن قصد — نفس حال أي حساب قديم لم يُصنَّف بعد.
         from accounting.models import ChartOfAccount
 
-        ChartOfAccount.objects.create(
+        unclassified = ChartOfAccount.objects.create(
             company=self.company,
             code="3299",
             name_ar="احتياطي غير مصنّف",
             kind=ChartOfAccount.Kind.EQUITY,
         )
+        # الحساب الجديد يأخذ تصنيفًا من نوعه واسمه عند الحفظ، فالتصنيف
+        # يُمسح بعده ليُحاكي حسابًا قديمًا لم يُصنَّف (حال هجرة 0026):
+        # هذا هو الحساب الوحيد الذي يبقى خارج كل مجموعة.
+        ChartOfAccount.objects.filter(pk=unclassified.pk).update(statement_class=None, statement_class_estimated=False)
         self._entry([("1000", "500", "0"), ("3299", "0", "500")])
         payload = cash_flow_indirect(self.company, self.today, self.today, branch=self.branch)
         self.assertEqual(Decimal(payload["unclassified"]), Decimal("500.00"))

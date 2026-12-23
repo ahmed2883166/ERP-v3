@@ -1807,7 +1807,6 @@ def _return_line_invoice(lines, resolved_invoice_lines):
     return None
 
 
-@transaction.atomic
 def _invoice_unrealized_fx_balance(company, invoice):
     """صافي الفرق غير المحقق المسجَّل على 4720/5720 لهذه الفاتورة.
 
@@ -1833,6 +1832,7 @@ def _invoice_unrealized_fx_balance(company, invoice):
     return sum((row.debit - row.credit for row in rows), Decimal("0")).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
+@transaction.atomic
 def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     """ترحيل مرتجع مورّد: خصم المخزون وتخفيض الذمم بسعر الفاتورة.
 

@@ -6,6 +6,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { apiGet, apiPost, companyIdOf, fmtMoney } from "../../api";
 import { useAuth } from "../../auth";
+import { usePermissions } from "../../permissions";
 import { resolveDefaultBranch } from "../../hooks/useDefaultBranch";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
@@ -307,6 +308,11 @@ function useLookups() {
 /** السيارات: القائمة + إضافة عربية + استلام شراء + بيع. */
 export function CartradeVehiclesPage() {
   const { user } = useAuth();
+  const { hasPerm } = usePermissions();
+  // بند ٤١: «مشاهدة فقط» كان يشوف نماذج التعديل (إضافة/استلام/بيع/حجز)
+  // ويرسلها فيرتد 403. النماذج تُخفى بلا صلاحية، والـAPI يبقى الحارس.
+  const canEdit = hasPerm("cartrade:edit");
+  const canCreate = hasPerm("cartrade:create");
   const { companyId, branches, products, customers, suppliers, accounts } =
     useLookups();
   const vehicles = useLoad<Row[]>(
@@ -509,6 +515,7 @@ export function CartradeVehiclesPage() {
       <ErrorBox message={error} />
       {notice ? <div className="success-box">{notice}</div> : null}
 
+      {canCreate ? (
       <Card title="إضافة عربية">
         <div className="form-grid form-grid-4">
           <Picker
@@ -572,6 +579,7 @@ export function CartradeVehiclesPage() {
           </Button>
         </div>
       </Card>
+      ) : null}
 
       <Card title="قائمة السيارات">
         <ListFilters
@@ -620,7 +628,7 @@ export function CartradeVehiclesPage() {
               {
                 key: "actions",
                 header: "إجراءات",
-                render: (v) => (
+                render: (v) => (canEdit ? (
                   <RowActions
                     primary={
                       <Button
@@ -711,7 +719,7 @@ export function CartradeVehiclesPage() {
                       </Button>
                     ) : null}
                   </RowActions>
-                ),
+                ) : null),
               },
             ]}
             rows={filtered}
@@ -722,7 +730,7 @@ export function CartradeVehiclesPage() {
         )}
       </Card>
 
-      {current ? (
+      {current && canEdit ? (
         <>
           {reserving ? (
             <Card title={`حجز — ${current.chassis_number}`}>
@@ -838,6 +846,8 @@ export function CartradeVehiclesPage() {
 /** المصاريف: قائمة + إضافة + ترحيل. */
 export function CartradeExpensesPage() {
   const { user } = useAuth();
+  const { hasPerm } = usePermissions();
+  const canCreate = hasPerm("cartrade:create");
   const { companyId, branches } = useLookups();
   const vehicles = useLoad<Row[]>(
     () => apiGet(`/cartrade/vehicles/?company=${companyId ?? 0}`),
@@ -916,6 +926,7 @@ export function CartradeExpensesPage() {
       <ErrorBox message={error} />
       {notice ? <div className="success-box">{notice}</div> : null}
 
+      {canCreate ? (
       <Card title="مصروف جديد">
         <div className="form-grid form-grid-3">
           <Picker
@@ -974,6 +985,7 @@ export function CartradeExpensesPage() {
           </Button>
         </div>
       </Card>
+      ) : null}
 
       <Card title="المصاريف">
         <ListFilters
@@ -1059,6 +1071,9 @@ export function CartradeExpensesPage() {
 
 /** الحجوزات: حجز جديد + تحويل حجز فعّال لبيع + إلغاء. */
 export function CartradeReservationsPage() {
+  const { hasPerm } = usePermissions();
+  const canCreate = hasPerm("cartrade:create");
+  const canEdit = hasPerm("cartrade:edit");
   const { companyId, customers, accounts } = useLookups();
   const vehicles = useLoad<Row[]>(
     () => apiGet(`/cartrade/vehicles/?company=${companyId ?? 0}`),
@@ -1156,6 +1171,7 @@ export function CartradeReservationsPage() {
       <ErrorBox message={error} />
       {notice ? <div className="success-box">{notice}</div> : null}
 
+      {canCreate ? (
       <Card title="حجز جديد">
         <ReservationForm
           vehicles={vehicles.data ?? []}
@@ -1167,6 +1183,7 @@ export function CartradeReservationsPage() {
           }}
         />
       </Card>
+      ) : null}
 
       {converting ? (
         <Card
@@ -1287,7 +1304,7 @@ export function CartradeReservationsPage() {
                 key: "actions",
                 header: "إجراءات",
                 render: (r) => (
-                  r.status === "ACTIVE" ? (
+                  canEdit && r.status === "ACTIVE" ? (
                    <RowActions
                      primary={
                        <Button

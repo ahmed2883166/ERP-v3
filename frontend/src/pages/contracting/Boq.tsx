@@ -6,12 +6,15 @@ import {
   type BoqItem,
 } from "../../api";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink,
+  DataTable,
+} from "../../components/ui";
 import { useContractingLookups, useRowFilter } from "./shared";
 import { Button } from "../../components/Button";
 import { RowActions } from "../../components/RowActions";
 import { EmptyState } from "../../components/EmptyState";
 import { ListFilters } from "../../components/ListFilters";
+import { fmtQty } from "../reports/format";
 
 interface BoqForm {
   code: string;
@@ -224,57 +227,45 @@ export default function BoqPage() {
             count={filtered.length}
             onClear={() => setSearch("")}
           />
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الكود</th>
-                  <th>البيان</th>
-                  <th>الوحدة</th>
-                  <th className="num">الكمية</th>
-                  <th className="num">سعر الوحدة</th>
-                  <th className="num">الإجمالي</th>
-                  <th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filtered.map((it) => (
-                  <tr key={it.id}>
-                    <td>{it.code}</td>
-                    <td>{it.description}</td>
-                    <td>{it.unit}</td>
-                    <td>{Number(it.quantity ?? 0)}</td>
-                    <td className="num">{fmtMoney(it.unit_price)}</td>
-                    <td className="num">{fmtMoney(it.total ?? Number(it.quantity ?? 0) * Number(it.unit_price ?? 0))}</td>
-                    <td className="row-actions">
-                      <RowActions
-                        primary={
-                          canEdit ? (
-                            <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(it)}>
-                              تعديل
-                            </Button>
-                          ) : null
-                        }
-                      >
-                        {canDelete && (
-                          <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(it)}>
-                            حذف
-                          </Button>
-                        )}
-                      </RowActions>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-              <tfoot>
-                <tr>
-                  <td colSpan={5}><strong>إجمالي المقايسة</strong></td>
-                  <td className="num"><strong>{fmtMoney(projectTotal)}</strong></td>
-                  <td />
-                </tr>
-              </tfoot>
-            </table>
-          </div>
+          <DataTable
+            columns={[
+              { key: "c1", header: "الكود", render: (it) => it.code },
+              { key: "c2", header: "البيان", text: true, render: (it) => it.description },
+              { key: "c3", header: "الوحدة", render: (it) => it.unit },
+              { key: "c4", header: "الكمية", numeric: true, render: (it) => fmtQty(it.quantity) },
+              { key: "c5", header: "سعر الوحدة", numeric: true, render: (it) => fmtMoney(it.unit_price) },
+              {
+                key: "c6",
+                header: "الإجمالي",
+                numeric: true,
+                render: (it) => fmtMoney(it.total ?? Number(it.quantity ?? 0) * Number(it.unit_price ?? 0)),
+              },
+              {
+                key: "actions",
+                header: "إجراءات",
+                render: (it) => (
+                  <RowActions
+                    primary={
+                      canEdit ? (
+                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(it)}>
+                          تعديل
+                        </Button>
+                      ) : null
+                    }
+                  >
+                    {canDelete && (
+                      <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(it)}>
+                        حذف
+                      </Button>
+                    )}
+                  </RowActions>
+                ),
+              },
+            ]}
+            rows={filtered}
+            rowKey={(it) => it.id}
+            tableClassName="table--mobile-cards"
+          />
           </>
         )}
       </Card>

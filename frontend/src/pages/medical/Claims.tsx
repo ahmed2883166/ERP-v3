@@ -177,6 +177,7 @@ export default function ClaimsPage() {
             ]}
             rows={claims.data ?? []}
             rowKey={(c) => c.id}
+  tableClassName="table--mobile-cards"
 />
         )}
       </Card>

@@ -101,36 +101,42 @@ export default function AnnualLedgerPage() {
               ]}
               rows={data.salary_history}
               rowKey={(_h, i) => i}
+  tableClassName="table--mobile-cards"
 />
             <h3 className="card-subtitle">المرتبات الشهرية</h3>
-            <div className="table-wrap"><table className="table">
-              <thead><tr><th>الفترة</th><th className="num">الأساسي</th><th className="num">الاستحقاقات</th><th className="num">الاستقطاعات</th><th className="num">الصافي</th><th className="num">تكلفة الشركة</th></tr></thead>
-              <tbody>
-                {data.monthly_payroll.map((m, i) => (
-                  <tr key={i}>
-                    <td>{m.period_start} — {m.period_end}</td><td className="num">{fmtMoney(m.basic_salary)}</td>
-                    <td className="num">{fmtMoney(m.earnings)}</td><td className="num">{fmtMoney(m.deductions)}</td>
-                    <td className="num"><strong>{fmtMoney(m.net)}</strong></td><td className="num">{fmtMoney(m.company_cost)}</td>
-                  </tr>
-                ))}
-                <tr>
-                  <td><strong>الإجمالي</strong></td><td></td>
-                  <td className="num"><strong>{fmtMoney(data.payroll_totals.earnings)}</strong></td>
-                  <td className="num"><strong>{fmtMoney(data.payroll_totals.deductions)}</strong></td>
-                  <td className="num"><strong>{fmtMoney(data.payroll_totals.net)}</strong></td>
-                  <td className="num"><strong>{fmtMoney(data.payroll_totals.company_cost)}</strong></td>
-                </tr>
-              </tbody>
-            </table></div>
+            <DataTable
+              columns={[
+                { key: "c1", header: "الفترة", className: "nowrap", render: (m) => `${m.period_start} — ${m.period_end}` },
+                { key: "c2", header: "الأساسي", numeric: true, render: (m) => fmtMoney(m.basic_salary) },
+                { key: "c3", header: "الاستحقاقات", numeric: true, render: (m) => fmtMoney(m.earnings) },
+                { key: "c4", header: "الاستقطاعات", numeric: true, render: (m) => fmtMoney(m.deductions) },
+                { key: "c5", header: "الصافي", numeric: true, render: (m) => fmtMoney(m.net) },
+                { key: "c6", header: "تكلفة الشركة", numeric: true, render: (m) => fmtMoney(m.company_cost) },
+              ]}
+              rows={data.monthly_payroll}
+              rowKey={(_m, i) => i}
+              footer={[
+                "الإجمالي",
+                "",
+                fmtMoney(data.payroll_totals.earnings),
+                fmtMoney(data.payroll_totals.deductions),
+                fmtMoney(data.payroll_totals.net),
+                fmtMoney(data.payroll_totals.company_cost),
+              ]}
+              tableClassName="table--mobile-cards"
+            />
             <h3 className="card-subtitle">الإجازات</h3>
-            <div className="table-wrap"><table className="table">
-              <thead><tr><th>النوع</th><th>الاستحقاق</th><th>المستخدم</th><th>المتبقي</th></tr></thead>
-              <tbody>
-                {Object.entries(data.leave_balance).map(([kind, b]) => (
-                  <tr key={kind}><td>{LEAVE_KINDS[kind] ?? kind}</td><td>{b.entitlement}</td><td>{b.used}</td><td>{b.remaining}</td></tr>
-                ))}
-              </tbody>
-            </table></div>
+            <DataTable
+              columns={[
+                { key: "c1", header: "النوع", render: (r) => LEAVE_KINDS[r.kind] ?? r.kind },
+                { key: "c2", header: "الاستحقاق", numeric: true, render: (r) => r.entitlement },
+                { key: "c3", header: "المستخدم", numeric: true, render: (r) => r.used },
+                { key: "c4", header: "المتبقي", numeric: true, render: (r) => r.remaining },
+              ]}
+              rows={Object.entries(data.leave_balance).map(([kind, b]) => ({ kind, ...b }))}
+              rowKey={(r) => r.kind}
+              tableClassName="table--mobile-cards"
+            />
             <h3 className="card-subtitle">السلف</h3>
             <DataTable
               columns={[
@@ -166,6 +172,7 @@ export default function AnnualLedgerPage() {
               ]}
               rows={data.loans}
               rowKey={(_l, i) => i}
+  tableClassName="table--mobile-cards"
 />
             <p className="muted">مسدد خلال السنة: {fmtMoney(data.loan_repayments_total)} — إجمالي المتبقي: {fmtMoney(data.loans_outstanding_total)}</p>
             <h3 className="card-subtitle">المكافآت (الإجمالي {fmtMoney(data.bonuses_total)})</h3>
@@ -187,6 +194,7 @@ export default function AnnualLedgerPage() {
               ]}
               rows={data.bonuses}
               rowKey={(_b, i) => i}
+  tableClassName="table--mobile-cards"
 />
             <h3 className="card-subtitle">الجزاءات</h3>
             <DataTable
@@ -209,6 +217,7 @@ export default function AnnualLedgerPage() {
               ]}
               rows={data.disciplinary}
               rowKey={(_d, i) => i}
+  tableClassName="table--mobile-cards"
 />
             <h3 className="card-subtitle">استحقاق مكافأة نهاية الخدمة</h3>
             <p className="muted">

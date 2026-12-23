@@ -291,6 +291,7 @@ export default function AppointmentsPage() {
             ]}
             rows={appointments.data ?? []}
             rowKey={(a) => a.id}
+  tableClassName="table--mobile-cards"
 />
         )}
       </Card>

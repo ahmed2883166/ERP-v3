@@ -1,4 +1,4 @@
-import { Fragment, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import { apiGet, apiPost, companyIdOf, fmtMoney, type Branch } from "../../api";
 import { useAuth } from "../../auth";
@@ -179,6 +179,7 @@ export default function RecruitmentPage() {
             rows={requests.data ?? []}
             rowKey={(r) => r.id}
             rowClassName={(r) => selectedRequest === r.id ? "row-selected" : undefined}
+  tableClassName="table--mobile-cards"
 />
         )}
       </Card>
@@ -220,6 +221,7 @@ export default function RecruitmentPage() {
               rows={candidates.data ?? []}
               rowKey={(c) => c.id}
               rowClassName={(c) => selectedCandidate === c.id ? "row-selected" : undefined}
+  tableClassName="table--mobile-cards"
 />
           )}
         </Card>
@@ -229,73 +231,69 @@ export default function RecruitmentPage() {
         <Card title="مقابلات وعروض المرشح">
           <h3 className="card-subtitle">المقابلات</h3>
           {interviews.loading ? <Loading /> : (
-            <div className="table-wrap"><table className="table">
-              <thead><tr><th>الموعد</th><th>المقابِل</th><th>التقييم</th><th>الدرجة</th><th>النتيجة</th><th>إجراءات</th></tr></thead>
-              <tbody>
-                {(interviews.data ?? []).map((i) => (
-                  <Fragment key={i.id}>
-                    <tr>
-                      <td className="nowrap">{fmtDateTimeDMY(i.scheduled_at)}</td><td>{i.interviewer_name || "—"}</td>
-                      <td>{i.evaluation || "—"}</td><td>{i.score ?? "—"}</td>
-                      <td>{i.result === "passed" ? "اجتاز" : i.result === "failed" ? "لم يجتز" : "لم تُقيَّم بعد"}</td>
-                      <td>
-                        {canEdit && i.result === "pending" && (
-                          <Button variant="outline-primary" size="sm" type="button" onClick={() => {
-                              setEvaluatingId(evaluatingId === i.id ? null : i.id);
-                              setEvalScore(i.score == null ? "" : String(i.score));
-                              setEvalResult("passed");
-                              setEvalNotes(i.evaluation ?? "");
-                            }}
-                          >
-                            {evaluatingId === i.id ? "إخفاء" : "تقييم"}
-                          </Button>
-                        )}
-                      </td>
-                    </tr>
-                    {evaluatingId === i.id && (
-                      <tr>
-                        <td colSpan={6}>
-                          <div className="form-grid">
-                            <label className="field">
-                              <span>الدرجة (من 100)</span>
-                              <input type="number" min="0" max="100" step="0.01" value={evalScore} onChange={(e) => setEvalScore(e.target.value)} />
-                            </label>
-                            <label className="field">
-                              <span>النتيجة *</span>
-                              <select value={evalResult} onChange={(e) => setEvalResult(e.target.value)}>
-                                <option value="passed">اجتاز</option>
-                                <option value="failed">لم يجتز</option>
-                              </select>
-                            </label>
-                            <label className="field">
-                              <span>ملاحظات التقييم</span>
-                              <input value={evalNotes} onChange={(e) => setEvalNotes(e.target.value)} />
-                            </label>
-                            <div className="form-actions">
-                              <Button variant="primary" type="button" disabled={busy} onClick={() => {
-                                  if (!window.confirm("حفظ تقييم المقابلة؟ لا يُعدَّل التقييم بعد الحفظ.")) return;
-                                  void run(async () => {
-                                    await apiPost(`/hr/recruitment-interviews/${i.id}/evaluate/`, {
-                                      evaluation: evalNotes,
-                                      score: evalScore === "" ? null : Number(evalScore),
-                                      result: evalResult,
-                                    });
-                                    setEvaluatingId(null);
-                                    interviews.setData(await apiGet(`/hr/recruitment-interviews/?candidate=${selectedCandidate}`));
-                                  });
-                                }}
-                              >
-                                حفظ التقييم
-                              </Button>
-                            </div>
-                          </div>
-                        </td>
-                      </tr>
-                    )}
-                  </Fragment>
-                ))}
-              </tbody>
-            </table></div>
+            <DataTable
+              columns={[
+                { key: "c1", header: "الموعد", className: "nowrap", render: (i) => fmtDateTimeDMY(i.scheduled_at) },
+                { key: "c2", header: "المقابِل", render: (i) => i.interviewer_name || "—" },
+                { key: "c3", header: "التقييم", text: true, render: (i) => i.evaluation || "—" },
+                { key: "c4", header: "الدرجة", numeric: true, render: (i) => i.score ?? "—" },
+                { key: "c5", header: "النتيجة", render: (i) => (i.result === "passed" ? "اجتاز" : i.result === "failed" ? "لم يجتز" : "لم تُقيَّم بعد") },
+                {
+                  key: "actions",
+                  header: "إجراءات",
+                  render: (i) => canEdit && i.result === "pending" ? (
+                    <Button variant="outline-primary" size="sm" type="button" onClick={() => {
+                        setEvaluatingId(evaluatingId === i.id ? null : i.id);
+                        setEvalScore(i.score == null ? "" : String(i.score));
+                        setEvalResult("passed");
+                        setEvalNotes(i.evaluation ?? "");
+                      }}
+                    >
+                      {evaluatingId === i.id ? "إخفاء" : "تقييم"}
+                    </Button>
+                  ) : null,
+                },
+              ]}
+              rows={interviews.data ?? []}
+              rowKey={(i) => i.id}
+              renderDetailRow={(i) => (evaluatingId === i.id ? (
+                <div className="form-grid">
+                  <label className="field">
+                    <span>الدرجة (من 100)</span>
+                    <input type="number" min="0" max="100" step="0.01" value={evalScore} onChange={(e) => setEvalScore(e.target.value)} />
+                  </label>
+                  <label className="field">
+                    <span>النتيجة *</span>
+                    <select value={evalResult} onChange={(e) => setEvalResult(e.target.value)}>
+                      <option value="passed">اجتاز</option>
+                      <option value="failed">لم يجتز</option>
+                    </select>
+                  </label>
+                  <label className="field">
+                    <span>ملاحظات التقييم</span>
+                    <input value={evalNotes} onChange={(e) => setEvalNotes(e.target.value)} />
+                  </label>
+                  <div className="form-actions">
+                    <Button variant="primary" type="button" disabled={busy} onClick={() => {
+                        if (!window.confirm("حفظ تقييم المقابلة؟ لا يُعدَّل التقييم بعد الحفظ.")) return;
+                        void run(async () => {
+                          await apiPost(`/hr/recruitment-interviews/${i.id}/evaluate/`, {
+                            evaluation: evalNotes,
+                            score: evalScore === "" ? null : Number(evalScore),
+                            result: evalResult,
+                          });
+                          setEvaluatingId(null);
+                          interviews.setData(await apiGet(`/hr/recruitment-interviews/?candidate=${selectedCandidate}`));
+                        });
+                      }}
+                    >
+                      حفظ التقييم
+                    </Button>
+                  </div>
+                </div>
+              ) : null)}
+              tableClassName="table--mobile-cards"
+            />
           )}
           {canCreate && (
             <form className="form-grid" onSubmit={(e) => {
@@ -348,6 +346,7 @@ export default function RecruitmentPage() {
               ]}
               rows={offers.data ?? []}
               rowKey={(o) => o.id}
+  tableClassName="table--mobile-cards"
 />
           )}
           {canCreate && (

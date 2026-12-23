@@ -207,6 +207,7 @@ export default function RetentionReleasesPage() {
               ]}
               rows={filtered}
               rowKey={(row) => row.id}
+  tableClassName="table--mobile-cards"
 />
           )}
         </Card>

@@ -13,6 +13,7 @@ import { usePermissions } from "../../permissions";
 import {
   Card,
   CreateLink,
+  DataTable,
   ErrorBox,
   Loading,
   PageHeader,
@@ -20,7 +21,6 @@ import {
   type BadgeTone,
 } from "../../components/ui";
 import { Button } from "../../components/Button";
-import { TableEmpty } from "../../components/TableEmpty";
 import { ListFilters } from "../../components/ListFilters";
 import { RowActions } from "../../components/RowActions";
 
@@ -202,45 +202,40 @@ export function DepartmentsPage() {
           {loading ? (
             <Loading />
           ) : (
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>الكود</th>
-                    <th>الاسم</th>
-                    <th>الحالة</th>
-                    {canEdit && <th>إجراءات</th>}
-                  </tr>
-                </thead>
-                <tbody>
-                  {filtered.length === 0 && (
-                    <TableEmpty colSpan={canEdit ? 4 : 3} text="لا توجد إدارات بعد." />
-                  )}
-                  {filtered.map((row) => (
-                    <tr key={row.id}>
-                      <td>{row.code}</td>
-                      <td>{row.name_ar}</td>
-                      <td>
-                        <StatusBadge tone={row.is_active === false ? INACTIVE_TONE : ACTIVE_TONE} dot>
-                          {row.is_active === false ? "موقوفة" : "نشطة"}
-                        </StatusBadge>
-                      </td>
-                      {canEdit && (
-                        <td className="row-actions">
-                          <RowActions
-                            primary={
-                              <Link className="btn btn-sm btn-outline-secondary" to={`/hr/departments/${row.id}/edit`}>
-                                تعديل
-                              </Link>
-                            }
-                          />
-                        </td>
-                      )}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <DataTable
+              columns={[
+                { key: "c1", header: "الكود", className: "nowrap", render: (row) => row.code },
+                { key: "c2", header: "الاسم", text: true, render: (row) => row.name_ar },
+                {
+                  key: "c3",
+                  header: "الحالة",
+                  render: (row) => (
+                    <StatusBadge tone={row.is_active === false ? INACTIVE_TONE : ACTIVE_TONE} dot>
+                      {row.is_active === false ? "موقوفة" : "نشطة"}
+                    </StatusBadge>
+                  ),
+                },
+                ...(canEdit
+                  ? [{
+                      key: "actions",
+                      header: "إجراءات",
+                      render: (row: Department) => (
+                        <RowActions
+                          primary={
+                            <Link className="btn btn-sm btn-outline-secondary" to={`/hr/departments/${row.id}/edit`}>
+                              تعديل
+                            </Link>
+                          }
+                        />
+                      ),
+                    }]
+                  : []),
+              ]}
+              rows={filtered}
+              rowKey={(row) => row.id}
+              emptyMessage="لا توجد إدارات بعد."
+              tableClassName="table--mobile-cards"
+            />
           )}
         </Card>
       )}
@@ -408,49 +403,42 @@ export function JobGradesPage() {
           {loading ? (
             <Loading />
           ) : (
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>الكود</th>
-                    <th>الاسم</th>
-                    <th className="num">أقل راتب</th>
-                    <th className="num">أعلى راتب</th>
-                    <th>الحالة</th>
-                    {canEdit && <th>إجراءات</th>}
-                  </tr>
-                </thead>
-                <tbody>
-                  {filtered.length === 0 && (
-                    <TableEmpty colSpan={canEdit ? 6 : 5} text="لا توجد درجات بعد." />
-                  )}
-                  {filtered.map((row) => (
-                    <tr key={row.id}>
-                      <td>{row.code}</td>
-                      <td>{row.name_ar}</td>
-                      <td className="num">{row.min_salary ? fmtMoney(row.min_salary) : "—"}</td>
-                      <td className="num">{row.max_salary ? fmtMoney(row.max_salary) : "—"}</td>
-                      <td>
-                        <StatusBadge tone={row.is_active === false ? INACTIVE_TONE : ACTIVE_TONE} dot>
-                          {row.is_active === false ? "موقوفة" : "نشطة"}
-                        </StatusBadge>
-                      </td>
-                      {canEdit && (
-                        <td className="row-actions">
-                          <RowActions
-                            primary={
-                              <Link className="btn btn-sm btn-outline-secondary" to={`/hr/job-grades/${row.id}/edit`}>
-                                تعديل
-                              </Link>
-                            }
-                          />
-                        </td>
-                      )}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <DataTable
+              columns={[
+                { key: "c1", header: "الكود", className: "nowrap", render: (row) => row.code },
+                { key: "c2", header: "الاسم", text: true, render: (row) => row.name_ar },
+                { key: "c3", header: "أقل راتب", numeric: true, render: (row) => (row.min_salary ? fmtMoney(row.min_salary) : "—") },
+                { key: "c4", header: "أعلى راتب", numeric: true, render: (row) => (row.max_salary ? fmtMoney(row.max_salary) : "—") },
+                {
+                  key: "c5",
+                  header: "الحالة",
+                  render: (row) => (
+                    <StatusBadge tone={row.is_active === false ? INACTIVE_TONE : ACTIVE_TONE} dot>
+                      {row.is_active === false ? "موقوفة" : "نشطة"}
+                    </StatusBadge>
+                  ),
+                },
+                ...(canEdit
+                  ? [{
+                      key: "actions",
+                      header: "إجراءات",
+                      render: (row: JobGrade) => (
+                        <RowActions
+                          primary={
+                            <Link className="btn btn-sm btn-outline-secondary" to={`/hr/job-grades/${row.id}/edit`}>
+                              تعديل
+                            </Link>
+                          }
+                        />
+                      ),
+                    }]
+                  : []),
+              ]}
+              rows={filtered}
+              rowKey={(row) => row.id}
+              emptyMessage="لا توجد درجات بعد."
+              tableClassName="table--mobile-cards"
+            />
           )}
         </Card>
       )}
@@ -642,49 +630,42 @@ export function JobPositionsPage() {
           {loading ? (
             <Loading />
           ) : (
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>الكود</th>
-                    <th>المسمى</th>
-                    <th>الإدارة</th>
-                    <th>الدرجة</th>
-                    <th>الحالة</th>
-                    {canEdit && <th>إجراءات</th>}
-                  </tr>
-                </thead>
-                <tbody>
-                  {filtered.length === 0 && (
-                    <TableEmpty colSpan={canEdit ? 6 : 5} text="لا توجد مسميات بعد." />
-                  )}
-                  {filtered.map((row) => (
-                    <tr key={row.id}>
-                      <td>{row.code}</td>
-                      <td>{row.name_ar}</td>
-                      <td>{deptName(row.department)}</td>
-                      <td>{gradeName(row.grade)}</td>
-                      <td>
-                        <StatusBadge tone={row.is_active === false ? INACTIVE_TONE : ACTIVE_TONE} dot>
-                          {row.is_active === false ? "موقوف" : "نشط"}
-                        </StatusBadge>
-                      </td>
-                      {canEdit && (
-                        <td className="row-actions">
-                          <RowActions
-                            primary={
-                              <Link className="btn btn-sm btn-outline-secondary" to={`/hr/job-positions/${row.id}/edit`}>
-                                تعديل
-                              </Link>
-                            }
-                          />
-                        </td>
-                      )}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <DataTable
+              columns={[
+                { key: "c1", header: "الكود", className: "nowrap", render: (row) => row.code },
+                { key: "c2", header: "المسمى", text: true, render: (row) => row.name_ar },
+                { key: "c3", header: "الإدارة", render: (row) => deptName(row.department) },
+                { key: "c4", header: "الدرجة", render: (row) => gradeName(row.grade) },
+                {
+                  key: "c5",
+                  header: "الحالة",
+                  render: (row) => (
+                    <StatusBadge tone={row.is_active === false ? INACTIVE_TONE : ACTIVE_TONE} dot>
+                      {row.is_active === false ? "موقوف" : "نشط"}
+                    </StatusBadge>
+                  ),
+                },
+                ...(canEdit
+                  ? [{
+                      key: "actions",
+                      header: "إجراءات",
+                      render: (row: JobPosition) => (
+                        <RowActions
+                          primary={
+                            <Link className="btn btn-sm btn-outline-secondary" to={`/hr/job-positions/${row.id}/edit`}>
+                              تعديل
+                            </Link>
+                          }
+                        />
+                      ),
+                    }]
+                  : []),
+              ]}
+              rows={filtered}
+              rowKey={(row) => row.id}
+              emptyMessage="لا توجد مسميات بعد."
+              tableClassName="table--mobile-cards"
+            />
           )}
         </Card>
       )}

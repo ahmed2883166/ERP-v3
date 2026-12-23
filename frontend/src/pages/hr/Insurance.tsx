@@ -383,6 +383,7 @@ export default function InsurancePage() {
           </div>
         )}
               rowKey={(period) => period.id}
+  tableClassName="table--mobile-cards"
 />
           </Card>
 
@@ -416,6 +417,7 @@ export default function InsurancePage() {
               ]}
               rows={current?.components ?? []}
               rowKey={(component) => component.id}
+  tableClassName="table--mobile-cards"
 />
             <p className="muted small">
               نسبة هذين البندين لا تُكتب فيهما: تُقرأ من إعدادات التأمينات أعلاه، وأساسهما مقفول على الأجر

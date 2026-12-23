@@ -852,102 +852,81 @@ export default function EmployeesPage() {
           <ErrorBox message={employees.error} />
         ) : (
           <>
-            <div className="table-wrap">
-              <table className="table">
-                {/* عمود الاسم المرن، وعمود الإجراءات بعرض يكفي «التفاصيل» +
-                    «…» في سطر واحد — بلا <colgroup> كان الزر ينكسر على سطرين. */}
-                <colgroup>
-                  <col style={{ width: "5.5rem" }} />
-                  <col className="col-name" />
-                  <col style={{ width: "6rem" }} />
-                  <col style={{ width: "7rem" }} />
-                  <col style={{ width: "6rem" }} />
-                  {canViewPayroll && <col style={{ width: "7.5rem" }} />}
-                  <col style={{ width: "8rem" }} />
-                  <col style={{ width: "11.5rem" }} />
-                </colgroup>
-                <thead>
-                  <tr>
-                    <th>الكود</th>
-                    <th>الاسم</th>
-                    <th>الإدارة</th>
-                    <th>المسمى</th>
-                    <th>الفرع</th>
-                    {canViewPayroll && <th className="num">الراتب الأساسي</th>}
-                    <th>الحالة</th>
-                    <th>إجراءات</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {pageRows.length === 0 ? (
-                    <tr>
-                      <td colSpan={canViewPayroll ? 8 : 7}>
-                        {statusFilter || debouncedSearch
-                          ? "لا يوجد موظفون مطابقون لهذا الفلتر."
-                          : "لا يوجد موظفون بعد."}
-                      </td>
-                    </tr>
-                  ) : (
-                    pageRows.map((emp) => (
-                      <tr
-                        key={emp.id}
-                        className={selected?.id === emp.id ? "row-selected" : undefined}
+            <DataTable
+              columns={[
+                { key: "c1", header: "الكود", className: "nowrap", width: "5.5rem", render: (emp) => emp.code },
+                {
+                  key: "c2",
+                  header: "الاسم",
+                  text: true,
+                  render: (emp) => (
+                    <div className="cell-person">
+                      <span className="avatar" aria-hidden="true">{initialOf(emp.full_name_ar)}</span>
+                      <span className="cell-person-name">{emp.full_name_ar}</span>
+                    </div>
+                  ),
+                },
+                { key: "c3", header: "الإدارة", render: (emp) => emp.department_name || "—" },
+                { key: "c4", header: "المسمى", render: (emp) => emp.position_name || "—" },
+                {
+                  key: "c5",
+                  header: "الحالة",
+                  render: (emp) => (
+                    <StatusBadge tone={EMP_STATUS_TONE[statusOf(emp)] ?? "grey"} dot>
+                      {labelOfStatus(EMP_STATUS_LABELS, emp.status)}
+                    </StatusBadge>
+                  ),
+                },
+                {
+                  key: "actions",
+                  header: "إجراءات",
+                  render: (emp) => (
+                    <div className="row-actions">
+                      <RowActions
+                        primary={
+                          <Button plain type="button" onClick={() => setSelected(emp)}>
+                            التفاصيل
+                          </Button>
+                        }
                       >
-                        <td>{emp.code}</td>
-                        <td>
-                          <div className="cell-person">
-                            <span className="avatar" aria-hidden="true">
-                              {initialOf(emp.full_name_ar)}
-                            </span>
-                            <span className="cell-person-name">{emp.full_name_ar}</span>
-                          </div>
-                        </td>
-                        <td>{emp.department_name || "—"}</td>
-                        <td>{emp.position_name || "—"}</td>
-                        <td>{emp.branch_name || "—"}</td>
-                        {canViewPayroll && <td className="num">{fmtMoney(emp.basic_salary)}</td>}
-                        <td>
-                          <StatusBadge tone={EMP_STATUS_TONE[statusOf(emp)] ?? "grey"} dot>
-                            {labelOfStatus(EMP_STATUS_LABELS, emp.status)}
-                          </StatusBadge>
-                        </td>
-                        <td>
-                          <div className="row-actions">
-                            <RowActions
-                              primary={
-                                <Button plain type="button" onClick={() => setSelected(emp)}
-                                >
-                                  التفاصيل
-                                </Button>
-                              }
-                            >
-                            {canEdit && (
-                              <Button plain type="button" onClick={() => navigate(`/hr/employees/${emp.id}/edit`)}
-                              >
-                                تعديل
-                              </Button>
-                            )}
-                            {canCreate && canRehire(emp) && (
-                              <Button plain type="button" onClick={() => void rehireEmployee(emp)}
-                              >
-                                إعادة تعيين
-                              </Button>
-                            )}
-                            {canDelete && (
-                              <Button plain type="button" onClick={() => void deleteEmployee(emp)}
-                              >
-                                حذف
-                              </Button>
-                            )}
-                            </RowActions>
-                          </div>
-                        </td>
-                      </tr>
-                    ))
+                        {canEdit && (
+                          <Button plain type="button" onClick={() => navigate(`/hr/employees/${emp.id}/edit`)}>
+                            تعديل
+                          </Button>
+                        )}
+                        {canCreate && canRehire(emp) && (
+                          <Button plain type="button" onClick={() => void rehireEmployee(emp)}>
+                            إعادة تعيين
+                          </Button>
+                        )}
+                        {canDelete && (
+                          <Button plain type="button" onClick={() => void deleteEmployee(emp)}>
+                            حذف
+                          </Button>
+                        )}
+                      </RowActions>
+                    </div>
+                  ),
+                },
+              ]}
+              rows={pageRows}
+              rowKey={(emp) => emp.id}
+              rowClassName={(emp) => (selected?.id === emp.id ? "row-selected" : undefined)}
+              renderDetailRow={(emp) => (
+                <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
+                  <span>الفرع: <strong>{emp.branch_name || "—"}</strong></span>
+                  {canViewPayroll && (
+                    <span>الراتب الأساسي: <strong>{fmtMoney(emp.basic_salary)}</strong></span>
                   )}
-                </tbody>
-              </table>
-            </div>
+                </div>
+              )}
+              emptyMessage={
+                statusFilter || debouncedSearch
+                  ? "لا يوجد موظفون مطابقون لهذا الفلتر."
+                  : "لا يوجد موظفون بعد."
+              }
+              tableClassName="table--mobile-cards"
+            />
             {filteredEmployees.length > 0 && (
               <div className="pager">
                 <span className="pager-info">
@@ -1066,6 +1045,7 @@ export default function EmployeesPage() {
               ]}
               rows={empComponents.data ?? []}
               rowKey={(c) => c.id}
+  tableClassName="table--mobile-cards"
 />
           )}
           {canCreate && (
@@ -1146,6 +1126,7 @@ export default function EmployeesPage() {
               ]}
               rows={salaryHistory.data ?? []}
               rowKey={(h) => h.id}
+  tableClassName="table--mobile-cards"
 />
           )}
 
@@ -1173,6 +1154,7 @@ export default function EmployeesPage() {
               ]}
               rows={contracts.data ?? []}
               rowKey={(c) => c.id}
+  tableClassName="table--mobile-cards"
 />
           )}
           {canCreate && (
@@ -1352,30 +1334,17 @@ export function EmployeeExtras({
       ) : balance.error ? (
         <ErrorBox message={balance.error} />
       ) : balance.data ? (
-        <div className="table-wrap">
-          <table className="table">
-            <thead>
-              <tr>
-                <th>النوع</th>
-                <th>الاستحقاق</th>
-                <th>المستخدم</th>
-                <th>المتبقي</th>
-              </tr>
-            </thead>
-            <tbody>
-              {Object.entries(balance.data.balances).map(([kind, b]) => (
-                <tr key={kind}>
-                  <td>{LEAVE_KIND_LABELS[kind] ?? kind}</td>
-                  <td>{b.entitlement} يوم</td>
-                  <td>{b.used} يوم</td>
-                  <td>
-                    <strong>{b.remaining} يوم</strong>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <DataTable
+          columns={[
+            { key: "c1", header: "النوع", render: (r) => LEAVE_KIND_LABELS[r.kind] ?? r.kind },
+            { key: "c2", header: "الاستحقاق", numeric: true, render: (r) => `${r.entitlement} يوم` },
+            { key: "c3", header: "المستخدم", numeric: true, render: (r) => `${r.used} يوم` },
+            { key: "c4", header: "المتبقي", numeric: true, render: (r) => `${r.remaining} يوم` },
+          ]}
+          rows={Object.entries(balance.data.balances).map(([kind, b]) => ({ kind, ...b }))}
+          rowKey={(r) => r.kind}
+          tableClassName="table--mobile-cards"
+        />
       ) : null}
 
       {canViewPayroll && (
@@ -1401,44 +1370,33 @@ export function EmployeeExtras({
 
       <h3 className="card-subtitle">المكافآت والجزاءات (سجلات فقط)</h3>
       <ErrorBox message={error} />
-      <div className="table-wrap">
-        <table className="table">
-          <thead>
-            <tr>
-              <th>النوع</th>
-              <th>التاريخ</th>
-              <th>المبلغ/الإجراء</th>
-              <th>السبب</th>
-            </tr>
-          </thead>
-          <tbody>
-            {(bonuses.data ?? []).map((b) => (
-              <tr key={`b-${b.id}`}>
-                <td>مكافأة</td>
-                <td className="nowrap">{fmtDateDMY(b.bonus_date)}</td>
-                <td className="num">{fmtMoney(b.amount)}</td>
-                <td>{b.reason ?? "—"}</td>
-              </tr>
-            ))}
-            {(disciplinary.data ?? []).map((d) => (
-              <tr key={`d-${d.id}`}>
-                <td>جزاء</td>
-                <td className="nowrap">{fmtDateDMY(d.action_date)}</td>
-                <td>{d.action}</td>
-                <td>{d.description ?? "—"}</td>
-              </tr>
-            ))}
-            {(bonuses.data ?? []).length === 0 &&
-              (disciplinary.data ?? []).length === 0 && (
-                <tr>
-                  <td colSpan={4} className="muted">
-                    لا مكافآت ولا جزاءات مسجلة.
-                  </td>
-                </tr>
-              )}
-          </tbody>
-        </table>
-      </div>
+      <DataTable
+        columns={[
+          { key: "c1", header: "النوع", render: (r) => r.kind },
+          { key: "c2", header: "التاريخ", className: "nowrap", render: (r) => fmtDateDMY(r.date) },
+          { key: "c3", header: "المبلغ/الإجراء", numeric: true, render: (r) => r.amount },
+          { key: "c4", header: "السبب", text: true, render: (r) => r.reason },
+        ]}
+        rows={[
+          ...(bonuses.data ?? []).map((b) => ({
+            key: `b-${b.id}`,
+            kind: "مكافأة",
+            date: b.bonus_date,
+            amount: fmtMoney(b.amount),
+            reason: b.reason ?? "—",
+          })),
+          ...(disciplinary.data ?? []).map((d) => ({
+            key: `d-${d.id}`,
+            kind: "جزاء",
+            date: d.action_date,
+            amount: d.action,
+            reason: d.description ?? "—",
+          })),
+        ]}
+        rowKey={(r) => r.key}
+        emptyMessage="لا مكافآت ولا جزاءات مسجلة."
+        tableClassName="table--mobile-cards"
+      />
       {canCreate && (
         <>
           <form className="form-grid" onSubmit={submitBonus}>

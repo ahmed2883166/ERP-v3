@@ -34,6 +34,7 @@ import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
 import { resolveDefaultBranch } from "../../hooks/useDefaultBranch";
 import { TablePrintPreview } from "../../components/TablePrint";
+import { fmtQty } from "../reports/format";
 
 type Money = string | number | null | undefined;
 
@@ -784,6 +785,7 @@ export function ServiceContractsPage() {
           </div>
         )}
               rowKey={(contract) => contract.id}
+  tableClassName="table--mobile-cards"
 />
           </div>
         )}
@@ -855,6 +857,7 @@ export function ServiceContractsPage() {
                 ]}
                 rows={cycles.data ?? []}
                 rowKey={(cycle) => cycle.id}
+  tableClassName="table--mobile-cards"
 />
             )}
           </Card>
@@ -1342,71 +1345,88 @@ export function ServiceOrdersPage() {
         ) : (orders.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد أوامر شغل بعد." />
         ) : (
-          <div className="table-wrap">
-            {/* نفس السبب: ١٠ أعمدة — تثبيت عمود الإجراءات يبقي أزرار الصف ظاهرة. */}
-            <table className="table sticky-actions">
-              <thead>
-                <tr>
-                  <th>فوترة</th><th>أمر الشغل</th><th>العميل / العقد</th><th>الفني</th><th>التاريخ</th>
-                  <th>الأولوية</th><th>ساعات فعلية</th><th>قابل للفوترة</th><th>الحالة</th><th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(orders.data ?? []).map((order) => {
-                  const invoiceable =
-                    order.status === "DONE" && order.contract_billing_mode !== "MONTHLY";
-                  return (
-                    <tr key={order.id}>
-                      <td>
-                        <input
-                          type="checkbox"
-                          disabled={!invoiceable}
-                          checked={invoiceSelection.includes(order.id)}
-                          onChange={(e) =>
-                            setInvoiceSelection((prev) =>
-                              e.target.checked
-                                ? [...prev, order.id]
-                                : prev.filter((id) => id !== order.id),
-                            )
-                          }
-                        />
-                      </td>
-                      <td>{order.title}<div className="muted">{order.branch_name || ""}</div></td>
-                      <td>{order.customer_name || "—"}<div className="muted">{order.contract_title || "مستقل"}</div></td>
-                      <td>{order.technician_name || "—"}</td>
-                      <td className="nowrap">{fmtDateDMY(order.scheduled_date)}</td>
-                      <td>{order.priority_display}</td>
-                      <td>{order.actual_hours}</td>
-                      <td className="num">{money(order.billable_amount)}</td>
-                      <td>
-                        <ServiceStatus status={order.status} label={order.status_display} />
-                        {order.invoice_number && (
-                          <div className="muted">{order.invoice_number} <DocumentStatusBadge status={order.invoice_status} /></div>
-                        )}
-                      </td>
-                      <td>
-                        <div className="d-flex flex-wrap gap-1">
-                          <Button variant="outline-primary" size="sm" type="button" onClick={() => selectOrder(order)}>
-                            التنفيذ
-                          </Button>
-                          {canEdit && !["INVOICED", "CANCELLED"].includes(order.status) && (
-                            <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(order)}>
-                              تعديل
-                            </Button>
-                          )}
-                          {canDelete && order.status === "DRAFT" && (
-                            <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(order)}>
-                              حذف
-                            </Button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+          <DataTable
+            columns={[
+              {
+                key: "check",
+                header: "",
+                render: (order) => (
+                  <input
+                    type="checkbox"
+                    aria-label={`اختيار ${order.title}`}
+                    disabled={!(order.status === "DONE" && order.contract_billing_mode !== "MONTHLY")}
+                    checked={invoiceSelection.includes(order.id)}
+                    onChange={(e) =>
+                      setInvoiceSelection((prev) =>
+                        e.target.checked ? [...prev, order.id] : prev.filter((id) => id !== order.id),
+                      )
+                    }
+                  />
+                ),
+              },
+              {
+                key: "c1",
+                header: "أمر الشغل",
+                text: true,
+                render: (order) => (
+                  <>{order.title}<div className="muted">{order.branch_name || ""}</div></>
+                ),
+              },
+              {
+                key: "c2",
+                header: "العميل / العقد",
+                text: true,
+                render: (order) => (
+                  <>{order.customer_name || "—"}<div className="muted">{order.contract_title || "مستقل"}</div></>
+                ),
+              },
+              { key: "c3", header: "التاريخ", date: true, render: (order) => fmtDateDMY(order.scheduled_date) },
+              {
+                key: "c4",
+                header: "الحالة",
+                render: (order) => (
+                  <>
+                    <ServiceStatus status={order.status} label={order.status_display} />
+                    {order.invoice_number && (
+                      <div className="muted">{order.invoice_number} <DocumentStatusBadge status={order.invoice_status} /></div>
+                    )}
+                  </>
+                ),
+              },
+              {
+                key: "actions",
+                header: "إجراءات",
+                render: (order) => (
+                  <div className="d-flex flex-wrap gap-1">
+                    <Button variant="outline-primary" size="sm" type="button" onClick={() => selectOrder(order)}>
+                      التنفيذ
+                    </Button>
+                    {canEdit && !["INVOICED", "CANCELLED"].includes(order.status) && (
+                      <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(order)}>
+                        تعديل
+                      </Button>
+                    )}
+                    {canDelete && order.status === "DRAFT" && (
+                      <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(order)}>
+                        حذف
+                      </Button>
+                    )}
+                  </div>
+                ),
+              },
+            ]}
+            rows={orders.data ?? []}
+            rowKey={(order) => order.id}
+            renderDetailRow={(order) => (
+              <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
+                <span>الفني: <strong>{order.technician_name || "—"}</strong></span>
+                <span>الأولوية: <strong>{order.priority_display || "—"}</strong></span>
+                <span>ساعات فعلية: <strong>{fmtQty(order.actual_hours)}</strong></span>
+                <span>قابل للفوترة: <strong>{money(order.billable_amount)}</strong></span>
+              </div>
+            )}
+            tableClassName="table--mobile-cards"
+          />
         )}
       </Card>
 
@@ -1654,6 +1674,7 @@ export function ServiceOrdersPage() {
           </div>
         )}
                 rowKey={(material) => material.id}
+  tableClassName="table--mobile-cards"
 />
             )}
           </Card>
@@ -1871,6 +1892,7 @@ export function ServiceReportsPage() {
                   <td className="num">{fmtCount(contractInvoices)}</td>
                 </tr>
               }
+              tableClassName="table--mobile-cards"
             />
           </Card>
 
@@ -1887,6 +1909,7 @@ export function ServiceReportsPage() {
                   <td className="num">{fmtCount(customerInvoices)}</td>
                 </tr>
               }
+              tableClassName="table--mobile-cards"
             />
           </Card>
 
@@ -1902,6 +1925,7 @@ export function ServiceReportsPage() {
                   <td className="num">{money(periodRevenue)}</td>
                 </tr>
               }
+              tableClassName="table--mobile-cards"
             />
           </Card>
 
@@ -1918,6 +1942,7 @@ export function ServiceReportsPage() {
                   <td className="num">{fmtCount(overdueOrders)}</td>
                 </tr>
               }
+              tableClassName="table--mobile-cards"
             />
           </Card>
 
@@ -1934,6 +1959,7 @@ export function ServiceReportsPage() {
                   <td className="num">{money(unbilledAmount)}</td>
                 </tr>
               }
+              tableClassName="table--mobile-cards"
             />
           </Card>
 
@@ -1951,6 +1977,7 @@ export function ServiceReportsPage() {
                   <td className="num">{money(data.fixed_under_subscription_total)}</td>
                 </tr>
               }
+              tableClassName="table--mobile-cards"
             />
           </Card>
         </>

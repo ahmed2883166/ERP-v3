@@ -284,6 +284,7 @@ export default function ProjectsPage() {
           </div>
         )}
             rowKey={(p) => p.id}
+  tableClassName="table--mobile-cards"
 />
         )}
       </Card>

@@ -308,6 +308,7 @@ export default function PayslipsPage() {
                 rows={payslips.data?.payslips ?? []}
                 rowKey={(p) => p.employee.id}
                 emptyMessage="لا توجد نتائج احتساب في هذه الدورة — احسب الدورة أولًا."
+                tableClassName="table--mobile-cards"
               />
             </>
           )}
@@ -368,6 +369,7 @@ export default function PayslipsPage() {
                     <td className="num">{fmtMoney(bankTotal)}</td>
                   </tr>
                 }
+                tableClassName="table--mobile-cards"
               />
 
               {(bank.data?.problems ?? []).length > 0 && (
@@ -379,6 +381,7 @@ export default function PayslipsPage() {
                     columns={problemColumns}
                     rows={bank.data?.problems ?? []}
                     rowKey={(row) => `${row.employee_code}-${row.reason}`}
+                    tableClassName="table--mobile-cards"
                   />
                 </>
               )}

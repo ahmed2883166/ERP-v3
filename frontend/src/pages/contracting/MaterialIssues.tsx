@@ -336,6 +336,7 @@ export default function MaterialIssuesPage() {
           </div>
         )}
             rowKey={(it) => it.id}
+  tableClassName="table--mobile-cards"
 />
         )}
       </Card>

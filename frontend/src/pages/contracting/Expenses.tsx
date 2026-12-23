@@ -264,6 +264,7 @@ export default function ExpensesPage() {
             ]}
             rows={filtered}
             rowKey={(ex) => ex.id}
+  tableClassName="table--mobile-cards"
 />
         )}
       </Card>

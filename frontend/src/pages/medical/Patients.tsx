@@ -323,7 +323,8 @@ export default function PatientsPage() {
               ]}
               rows={patients.data ?? []}
               rowKey={(p) => p.id}
-/>
+              tableClassName="table--mobile-cards"
+            />
           </div>
         )}
       </Card>

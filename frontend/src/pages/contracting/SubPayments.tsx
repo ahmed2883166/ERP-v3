@@ -252,6 +252,7 @@ export default function SubPaymentsPage() {
           </div>
         )}
             rowKey={(p) => p.id}
+  tableClassName="table--mobile-cards"
 />
         )}
       </Card>

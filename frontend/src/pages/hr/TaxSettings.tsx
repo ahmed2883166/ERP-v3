@@ -443,33 +443,23 @@ export default function TaxSettingsPage() {
 
           {mode === "view" && current && (
             <Card title="شرائح الإصدار الساري">
-              <div className="table-wrap" style={{ maxHeight: "none" }}>
-                <table className="table" style={{ tableLayout: "fixed" }}>
-                  <colgroup>
-                    <col style={{ width: "30%" }} />
-                    <col style={{ width: "45%" }} />
-                    <col style={{ width: "25%" }} />
-                  </colgroup>
-                  <thead>
-                    <tr>
-                      <th>المجموعة</th>
-                      <th className="num">حتى (سنوي)</th>
-                      <th className="num">النسبة</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {current.bracket_groups.map((group, groupIndex) =>
-                      group.brackets.map((bracket, bracketIndex) => (
-                        <tr key={`${groupIndex}-${bracketIndex}`}>
-                          <td className="num">{group.income_max ? fmtMoney(group.income_max) : "أعلى من الكل"}</td>
-                          <td className="num">{bracket.up_to ? fmtMoney(bracket.up_to) : "بلا حد"}</td>
-                          <td className="num">{bracket.rate}%</td>
-                        </tr>
-                      )),
-                    )}
-                  </tbody>
-                </table>
-              </div>
+              <DataTable
+                columns={[
+                  { key: "c1", header: "المجموعة", numeric: true, width: "30%", render: (r) => (r.incomeMax ? fmtMoney(r.incomeMax) : "أعلى من الكل") },
+                  { key: "c2", header: "حتى (سنوي)", numeric: true, width: "45%", render: (r) => (r.upTo ? fmtMoney(r.upTo) : "بلا حد") },
+                  { key: "c3", header: "النسبة", numeric: true, width: "25%", render: (r) => `${r.rate}%` },
+                ]}
+                rows={current.bracket_groups.flatMap((group, groupIndex) =>
+                  group.brackets.map((bracket, bracketIndex) => ({
+                    key: `${groupIndex}-${bracketIndex}`,
+                    incomeMax: group.income_max,
+                    upTo: bracket.up_to,
+                    rate: bracket.rate,
+                  })),
+                )}
+                rowKey={(r) => r.key}
+                tableClassName="table--mobile-cards"
+              />
               <p className="muted small">
                 عمود «المجموعة» هو حد الدخل السنوي التي تنطبق عليه المجموعة: كل مجموعة تحذف الشريحة الدنيا
                 تدريجيًا مع ارتفاع الدخل (قاعدة الـ600 ألف في مصر). المجموعة المنطبقة تُختار على الخادم.
@@ -495,6 +485,7 @@ export default function TaxSettingsPage() {
               ]}
               rows={settings?.components ?? []}
               rowKey={(component) => component.id}
+  tableClassName="table--mobile-cards"
 />
             <p className="muted small">
               الضريبة تُحسب على الوعاء السنوي (الأجر الشهري الخاضع بعد التأمينات × 12 − الإعفاء)، ثم تُقسم على

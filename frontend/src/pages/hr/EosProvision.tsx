@@ -158,6 +158,7 @@ export function EosProvisionPage() {
             ]}
             rows={rows}
             rowKey={(row) => row.employee_id}
+  tableClassName="table--mobile-cards"
 />
           <p className="muted">
             الترحيل يقيد الفرق بين الهدف والمرحَّل على حسابي المخصص المرتبطين في إعدادات المحاسبة؛ غياب أي

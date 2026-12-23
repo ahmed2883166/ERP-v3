@@ -516,57 +516,46 @@ export default function BillingsPage() {
             }
           />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <colgroup>
-                <col className="col-code" />
-                <col />
-                <col className="col-date" />
-                <col className="col-money" />
-                <col className="col-money" />
-                <col className="col-money" />
-                <col className="col-status" />
-                <col className="col-actions" />
-              </colgroup>
-              <thead>
-                <tr>
-                  <th>الرقم</th>
-                  <th>المشروع</th>
-                  <th>التاريخ</th>
-                  <th className="num">الإجمالي</th>
-                  <th className="num">الصافي</th>
-                  <th className="num">المستحق</th>
-                  <th>الحالة</th>
-                  <th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filtered.map((b) => (
-                  <tr key={b.id} className={selected?.id === b.id ? "row-selected" : undefined}>
-                    <td>{b.display_number ?? b.number}</td>
-                    <td>{b.project_name ?? "—"}</td>
-                    <td className="nowrap">{fmtDateDMY(b.billing_date)}</td>
-                    <td className="num">{fmtMoney(b.amount)}</td>
-                    {/* الخلية سطرين: الصافي في سطر، والتفصيل تحته — بدل ما
-                        السطر الواحد يتقص (كان بيقص رقمًا). */}
-                    <td className="num text-cell">
-                      {fmtMoney(b.net_amount)}
-                      <div className="muted small">
-                        محجوز {fmtMoney(b.retention_amount)} · محصَّل {fmtMoney(b.collected)}
-                      </div>
-                    </td>
-                    <td className="num">{fmtMoney(b.outstanding)}</td>
-                    <td><StatusPill status={b.status} labels={BILLING_STATUS_AR} /></td>
-                    <td>
-                      <Button variant="outline-secondary" size="sm" type="button" onClick={() => setSelected(b)}>
-                        التفاصيل
-                      </Button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable
+            columns={[
+              { key: "c1", header: "الرقم", render: (b) => b.display_number ?? b.number },
+              { key: "c2", header: "المشروع", text: true, render: (b) => b.project_name ?? "—" },
+              { key: "c3", header: "التاريخ", date: true, render: (b) => fmtDateDMY(b.billing_date) },
+              {
+                key: "c5",
+                header: "الصافي",
+                numeric: true,
+                render: (b) => (
+                  <>
+                    {fmtMoney(b.net_amount)}
+                    <div className="muted small">
+                      محجوز {fmtMoney(b.retention_amount)} · محصَّل {fmtMoney(b.collected)}
+                    </div>
+                  </>
+                ),
+              },
+              { key: "c7", header: "الحالة", render: (b) => <StatusPill status={b.status} labels={BILLING_STATUS_AR} /> },
+              {
+                key: "actions",
+                header: "إجراءات",
+                render: (b) => (
+                  <Button variant="outline-secondary" size="sm" type="button" onClick={() => setSelected(b)}>
+                    التفاصيل
+                  </Button>
+                ),
+              },
+            ]}
+            rows={filtered}
+            rowKey={(b) => b.id}
+            rowClassName={(b) => (selected?.id === b.id ? "row-selected" : undefined)}
+            renderDetailRow={(b) => (
+              <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
+                <span>الإجمالي: <strong>{fmtMoney(b.amount)}</strong></span>
+                <span>المستحق: <strong>{fmtMoney(b.outstanding)}</strong></span>
+              </div>
+            )}
+            tableClassName="table--mobile-cards"
+          />
         )}
       </Card>
 
@@ -605,6 +594,7 @@ export default function BillingsPage() {
               ]}
               rows={selected.lines ?? []}
               rowKey={(l, i) => l.id ?? i}
+  tableClassName="table--mobile-cards"
 />
           )}
 
@@ -703,6 +693,7 @@ export default function BillingsPage() {
               ]}
               rows={collections.data ?? []}
               rowKey={(c) => c.id}
+  tableClassName="table--mobile-cards"
 />
           )}
 
@@ -740,6 +731,7 @@ export default function BillingsPage() {
               ]}
               rows={releases.data ?? []}
               rowKey={(r) => r.id}
+  tableClassName="table--mobile-cards"
 />
           )}
 

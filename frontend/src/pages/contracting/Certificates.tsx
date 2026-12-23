@@ -255,6 +255,7 @@ export default function CertificatesPage() {
                   ]}
                   rows={contractLines}
                   rowKey={(line) => line.id}
+  tableClassName="table--mobile-cards"
 />
                 <p className="muted small">
                   بنود الشهادة تُربط ببنود العقد، والاعتماد يرفض تجاوز الكمية المتعاقد عليها في أي بند.
@@ -357,6 +358,7 @@ export default function CertificatesPage() {
               ]}
               rows={filtered}
               rowKey={(c) => c.id}
+  tableClassName="table--mobile-cards"
 />
           )}
         </Card>

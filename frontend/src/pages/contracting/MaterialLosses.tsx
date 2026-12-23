@@ -371,6 +371,7 @@ export default function MaterialLossesPage() {
           </div>
         )}
                 rowKey={(it) => it.id}
+  tableClassName="table--mobile-cards"
 />
             )}
           </Card>

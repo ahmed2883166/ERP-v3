@@ -19,10 +19,20 @@ import { todayISO, fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
+import { labelOfStatus } from "../../labels";
 
 function today(): string {
   return todayISO();
 }
+
+const SETTLEMENT_STATUS_AR: Record<string, string> = {
+  draft: "مسودة",
+  DRAFT: "مسودة",
+  posted: "مرحّلة",
+  POSTED: "مرحّلة",
+  reversed: "معكوسة",
+  REVERSED: "معكوسة",
+};
 
 export default function SettlementsPage() {
   const { user } = useAuth();
@@ -52,6 +62,11 @@ export default function SettlementsPage() {
     () => hrApi.settlements.list(companyId ?? 0),
     [companyId],
   );
+  // عمود الإجراءات يظهر فقط لو فيه صف فعلًا ليه إجراء — عمود فاضي على الموبايل
+  // بيبان كحقل بعنوان «إجراءات» وقيمة فاضية.
+  const canAct =
+    canReverse &&
+    (settlements.data ?? []).some((row) => String(row.status).toLowerCase() === "posted");
   const cycles = useLoad<PayrollCycle[]>(
     () => hrApi.cycles.list(companyId ?? 0),
     [companyId],
@@ -127,33 +142,23 @@ export default function SettlementsPage() {
         )}
         <p className="muted small">إجمالي التزامات المرتبات المرحّلة وغير المسددة بعد.</p>
         {!entityDues.loading && !entityDues.error && entityDues.data && (
-          <div className="table-wrap" style={{ marginTop: "0.75rem" }}>
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>مستحق الجهة</th>
-                  <th>الحساب</th>
-                  <th>المستحق</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(["tax", "insurance"] as const).map((key) => {
-                  const row = entityDues.data?.[key];
-                  if (!row) return null;
-                  return (
-                    <tr key={key}>
-                      <td>{row.label_ar}</td>
-                      <td>{row.account_code}</td>
-                      <td className="num">{fmtMoney(row.due)}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+          <>
+          <DataTable
+            columns={[
+              { key: "c1", header: "مستحق الجهة", text: true, render: (row) => row.label_ar },
+              { key: "c2", header: "الحساب", render: (row) => row.account_code },
+              { key: "c3", header: "المستحق", numeric: true, render: (row) => fmtMoney(row.due) },
+            ]}
+            rows={(["tax", "insurance"] as const)
+              .map((key) => entityDues.data?.[key])
+              .filter((row): row is NonNullable<typeof row> => Boolean(row))}
+            rowKey={(row) => row.account_code}
+            tableClassName="table--mobile-cards"
+          />
             <p className="muted small">
               مستحق الجهة يُسدَّد من شاشة «تسوية جديدة» باختيار نوع الالتزام، وبسقف المستحق المعروض هنا.
             </p>
-          </div>
+          </>
         )}
       </Card>
       )}
@@ -246,23 +251,25 @@ export default function SettlementsPage() {
               {
                 key: "c5",
                 header: "الحالة",
-                render: (s) => s.status === "reversed" ? "معكوسة" : s.status === "posted" ? "مرحّلة" : s.status ?? "—",
+                render: (s) => labelOfStatus(SETTLEMENT_STATUS_AR, s.status),
               },
-              {
-                key: "actions",
-                header: "إجراءات",
-                render: (s) => (
-                  canReverse && s.status === "posted" && (
-                   <Button variant="outline-danger" size="sm" type="button" disabled={acting === s.id} onClick={() => void reverse(s)}
-                   >
-                     عكس التسوية
-                   </Button>
-                 )
-                ),
-              },
+              ...(canAct
+                ? [{
+                    key: "actions",
+                    header: "إجراءات",
+                    render: (s: PayrollLiabilitySettlement) =>
+                      String(s.status).toLowerCase() === "posted" ? (
+                        <Button variant="outline-danger" size="sm" type="button" disabled={acting === s.id} onClick={() => void reverse(s)}
+                        >
+                          عكس التسوية
+                        </Button>
+                      ) : null,
+                  }]
+                : []),
             ]}
             rows={settlements.data ?? []}
             rowKey={(s) => s.id}
+  tableClassName="table--mobile-cards"
 />
         )}
       </Card>

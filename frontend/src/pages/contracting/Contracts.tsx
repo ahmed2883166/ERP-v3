@@ -294,6 +294,7 @@ export default function ContractsPage() {
           </div>
         )}
             rowKey={(c) => c.id}
+  tableClassName="table--mobile-cards"
 />
         )}
       </Card>

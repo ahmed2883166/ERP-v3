@@ -241,6 +241,7 @@ export default function SubcontractorsPage() {
             ]}
             rows={filtered}
             rowKey={(s) => s.id}
+  tableClassName="table--mobile-cards"
 />
         )}
       </Card>

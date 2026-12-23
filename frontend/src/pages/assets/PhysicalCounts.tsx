@@ -63,6 +63,7 @@ function ScopePreview({ assets, branch }: { assets: Asset[]; branch: string }) {
             ]}
             rows={scoped.slice(0, 10)}
             rowKey={(a) => a.id}
+  tableClassName="table--mobile-cards"
 />
           {scoped.length > 10 && (
             <p className="muted">و{scoped.length - 10} أصلًا آخر في نفس النطاق.</p>
@@ -339,33 +340,17 @@ export default function PhysicalCountsPage() {
               )}
             </div>
             {expandedId === inv.id && (
-              <div className="table-wrap">
-              <table className="table" style={{ marginTop: 12 }}>
-                <thead>
-                  <tr>
-                    <th>الأصل</th>
-                    <th>المتوقع (فرع/موقع/أمين)</th>
-                    <th>المعدود (فرع/موقع/أمين)</th>
-                    <th>موجود؟</th>
-                    <th>النتيجة</th>
-                    <th>التسوية</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(inv.lines ?? []).map((line) => {
-                    const draft = drafts[line.id] ?? draftOf(line);
-                    return (
-                      <tr key={line.id}>
-                        <td>
-                          {line.asset_code} — {line.asset_name}
-                        </td>
-                        <td>
-                          {line.expected_branch_name ?? "—"} /{" "}
-                          {line.expected_location || "—"} /{" "}
-                          {line.expected_custodian || "—"}
-                        </td>
-                        <td>
-                          {inv.status === "DRAFT" ? (
+              <div style={{ marginTop: 12 }}>
+              <DataTable
+                columns={[
+                  { key: "c1", header: "الأصل", text: true, render: (line) => <>{line.asset_code} — {line.asset_name}</> },
+                  { key: "c2", header: "المتوقع (فرع/موقع/أمين)", text: true, render: (line) => <>{line.expected_branch_name ?? "—"} / {line.expected_location || "—"} / {line.expected_custodian || "—"}</> },
+                  {
+                    key: "c3",
+                    header: "المعدود (فرع/موقع/أمين)",
+                    render: (line) => {
+                      const draft = drafts[line.id] ?? draftOf(line);
+                      return (<>{inv.status === "DRAFT" ? (
                             <>
                               <select
                                 value={draft.counted_branch}
@@ -411,10 +396,15 @@ export default function PhysicalCountsPage() {
                               {line.counted_location || "—"} /{" "}
                               {line.counted_custodian || "—"}
                             </>
-                          )}
-                        </td>
-                        <td>
-                          {inv.status === "DRAFT" ? (
+                          )}</>);
+                    },
+                  },
+                  {
+                    key: "c4",
+                    header: "موجود؟",
+                    render: (line) => {
+                      const draft = drafts[line.id] ?? draftOf(line);
+                      return (<>{inv.status === "DRAFT" ? (
                             <input
                               type="checkbox"
                               checked={draft.found}
@@ -426,11 +416,14 @@ export default function PhysicalCountsPage() {
                             "نعم"
                           ) : (
                             "لا"
-                          )}
-                        </td>
-                        <td>{COUNT_RESULT_LABELS[line.result] ?? line.result}</td>
-                        <td>
-                          {inv.status === "DRAFT" ? (
+                          )}</>);
+                    },
+                  },
+                  { key: "c5", header: "النتيجة", render: (line) => COUNT_RESULT_LABELS[line.result] ?? line.result },
+                  {
+                    key: "c6",
+                    header: "التسوية",
+                    render: (line) => (<>{inv.status === "DRAFT" ? (
                             dirty[line.id] ? (
                               <Button variant="primary" size="sm" type="button" onClick={() => saveLine(inv, line)}>
                                 حفظ العدّ
@@ -494,13 +487,13 @@ export default function PhysicalCountsPage() {
                                 )}
                               </>
                             )
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+                          )}</>),
+                  },
+                ]}
+                rows={inv.lines ?? []}
+                rowKey={(line) => line.id}
+                tableClassName="table--mobile-cards"
+              />
               </div>
             )}
           </div>

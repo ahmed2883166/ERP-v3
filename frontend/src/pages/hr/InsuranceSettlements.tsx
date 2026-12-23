@@ -282,6 +282,7 @@ export default function InsuranceSettlementsPage() {
           </div>
         )}
                   rowKey={(document) => document.id}
+  tableClassName="table--mobile-cards"
 />
               </div>
             )}

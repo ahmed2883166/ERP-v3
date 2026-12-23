@@ -257,6 +257,7 @@ export default function BonusTypesPage() {
                 render: (row) => (row.is_active === false ? "موقوف" : "نشط"),
               },
             ]}
+            tableClassName="table--mobile-cards"
           />
         </Card>
       )}

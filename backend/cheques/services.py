@@ -892,6 +892,70 @@ def set_cheque_allocations(cheque, allocations, *, user=None, active_branch=None
     return cheque
 
 
+def _post_clearance_fx(cheque, *, rate, branch, user, confirm_negative_treasury=None):
+    """فرق صرف تحصيل شيك أجنبي — على حسابه لا على الصندوق.
+
+    الشيك سُجّل بعملته وسعر يومه، فقيمته الدفترية (`amount`) ثابتة. البنك
+    يستقبل فعلًا `amount_fc × سعر التحصيل`، والفرق بين الرقمين فرق صرف
+    محقق: مدين البنك/دائن 4710 أرباح، أو مدين 5710 خسائر/دائن البنك.
+    الذمة أُقفلت بقيمتها الدفترية، فتحميل الفرق على الصندوق كان يجعل
+    رصيد البنك يخالف كشفه ويخفي الربح/الخسارة في حساب النقدية.
+    """
+    from accounting.services import get_or_create_account
+    from treasury.services import post_treasury_transaction
+
+    # شيك محلي (بلا عملة أجنبية أو بعملة الشركة): لا فرق ولا سعر. غياب
+    # السعر هنا طبيعي — كل الشيكات المحلية تمرّ من هذا المسار.
+    if cheque.currency_id is None or cheque.amount_fc is None or cheque.currency_id == cheque.company.currency_id:
+        if rate in (None, ""):
+            return None
+        raise ValueError("سعر صرف التحصيل للشيك الأجنبي فقط — هذا الشيك بعملة الشركة أو بلا مبلغ أجنبي مسجَّل.")
+    effective = Decimal(str(rate)) if rate not in (None, "") else Decimal(cheque.exchange_rate or 0)
+    if effective <= 0:
+        raise ValueError("سعر صرف التحصيل يجب أن يكون أكبر من صفر.")
+    base_received = (Decimal(cheque.amount_fc) * effective).quantize(Decimal("0.01"))
+    difference = base_received - Decimal(cheque.amount)
+    cheque.clearance_rate = effective
+    if difference == 0:
+        cheque.save(update_fields=["clearance_rate"])
+        return None
+    gain = difference > 0
+    txn = post_treasury_transaction(
+        company=cheque.company,
+        treasury_account=cheque.treasury_account,
+        kind="RECEIPT" if gain else "PAYMENT",
+        amount=abs(difference),
+        transaction_date=cheque.cleared_date,
+        description=(
+            f"فرق صرف تحصيل شيك {cheque.cheque_number} — {cheque.amount_fc} {cheque.currency.code} بسعر {effective}"
+        ),
+        counterpart_account=get_or_create_account(cheque.company, "4710" if gain else "5710"),
+        created_by=user,
+        branch=branch,
+        confirm_negative_treasury=confirm_negative_treasury,
+        journal_source_type="cheque_clearance_fx",
+        journal_source_id=cheque.pk,
+    )
+    cheque.clearance_fx_transaction = txn
+    cheque.save(update_fields=["clearance_rate", "clearance_fx_transaction"])
+    return txn
+
+
+def _reverse_clearance_fx(cheque, *, user=None):
+    """عكس حركة فرق الصرف مع عكس التحصيل/الارتداد — البنك يرجع كما كان."""
+    if not cheque.clearance_fx_transaction_id:
+        return None
+    from treasury.services import reverse_treasury_transaction
+
+    txn = cheque.clearance_fx_transaction
+    if txn.journal_entry_id and txn.journal_entry.status == "POSTED":
+        # from_document: الحركة موسمة بمصدر المستند (الشيك) فحارس الخزينة
+        # يرفض عكسها مباشرة ويوجّه لشاشة المستند — ونحن في مسار عكس
+        # المستند نفسه (عكس التحصيل/الارتداد).
+        reverse_treasury_transaction(txn, created_by=user, from_document=True)
+    return txn
+
+
 @transaction.atomic
 def clear_cheque(
     cheque,
@@ -904,6 +968,7 @@ def clear_cheque(
     active_branch=None,
     confirm_early_collection=None,
     early_collection_reason="",
+    clearance_rate=None,
 ):
     """تحصيل شيك وارد / صرف شيك صادر — الإجراء الوحيد الذي يرحّل قيدًا.
 
@@ -925,6 +990,13 @@ def clear_cheque(
     # الممرَّر (لا استبداله) حتى يرى المتصل الحالة والقيد الجديدين.
     Cheque.objects.select_for_update().get(pk=cheque.pk)
     cheque.refresh_from_db()
+    # سعر صرف التحصيل يُفحص قبل أي قيد أو تغيير حالة: رفض متأخر كان يترك
+    # الشيك محصَّلًا ثم يفشل (لا معاملة ذرية حول الخدمة كلها).
+    if clearance_rate not in (None, ""):
+        if cheque.currency_id is None or cheque.amount_fc is None or cheque.currency_id == cheque.company.currency_id:
+            raise ValueError("سعر صرف التحصيل للشيك الأجنبي فقط — هذا الشيك بعملة الشركة أو بلا مبلغ أجنبي مسجَّل.")
+        if Decimal(str(clearance_rate)) <= 0:
+            raise ValueError("سعر صرف التحصيل يجب أن يكون أكبر من صفر.")
     # شيك وارد مرتد: الإيداع يعيد الورقة للبنك ويسجّل تاريخ تقديمها.
     # التحصيل مباشرة من BOUNCED كان يتخطى الإيداع الثاني، فيُحصّل الشيك
     # وتاريخ إيداعه قديم. يُقدَّم من جديد أولًا (deposit_cheque يقبل BOUNCED).
@@ -1222,6 +1294,14 @@ def clear_cheque(
             "invoice_link_mismatch",
         ]
     )
+    # بند ٨ (٢): سعر صرف يوم التحصيل للشيك الأجنبي، وفرق الصرف على 4710/5710.
+    _post_clearance_fx(
+        cheque,
+        rate=clearance_rate,
+        branch=branch,
+        user=user,
+        confirm_negative_treasury=confirm_negative_treasury,
+    )
     ChequeClearance.objects.create(cheque=cheque, journal_entry=cheque.journal_entry)
     log_action(
         user=user,
@@ -1411,6 +1491,9 @@ def bounce_cheque(cheque, *, user=None, active_branch=None, reason="", bounce_da
     # العكس عبر المستند يردّ رصيد الخزينة (reverse_journal داخل المسار)
     # ويحفظ التخصيصات، فتعود أرصدة الفواتير والذمم كما كانت.
     reversal = None
+    # فرق الصرف المرحّل مع التحصيل يُعكس أولًا، وإلا بقي البنك ناقصًا/زائدًا
+    # بعد ارتداد الشيك.
+    _reverse_clearance_fx(cheque, user=user)
     if cheque.kind == Cheque.Kind.RECEIVED and cheque.clearance_receipt_id:
         from retail.models import CustomerReceipt
         from retail.services import reverse_customer_receipt
@@ -1602,6 +1685,8 @@ def reverse_cheque_clearance(
         update_fields=["status", "cleared_at", "cleared_date", "action_date", "cancel_reason", "invoice_link_mismatch"]
     )
     reversal = None
+    # فرق الصرف المرحّل مع التحصيل يُعكس معه: البنك يرجع لرصيده قبل الفرق.
+    _reverse_clearance_fx(cheque, user=user)
     if cheque.kind == Cheque.Kind.RECEIVED and cheque.clearance_receipt_id:
         from retail.models import CustomerReceipt
         from retail.services import reverse_customer_receipt

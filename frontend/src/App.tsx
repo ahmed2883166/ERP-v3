@@ -305,6 +305,7 @@ const CustodyPage = lazy(() => import("./pages/custody").then((m) => ({ default:
 const CostCentersPage = lazy(() => import("./pages/cost_centers").then((m) => ({ default: m.CostCentersPage })));
 const ImportExportPage = lazy(() => import("./pages/import_export").then((m) => ({ default: m.ImportExportPage })));
 const TreasuryPage = lazy(() => import("./pages/Treasury"));
+const TreasuryDailyClosingPage = lazy(() => import("./pages/treasury/DailyClosing"));
 const ReconciliationPage = lazy(() => import("./pages/reconciliation/Reconciliation"));
 const ChequesPage = lazy(() => import("./pages/cheques/Cheques"));
 const TrialBalancePage = lazy(() => import("./pages/TrialBalance"));
@@ -1323,6 +1324,7 @@ export default function App() {
                   <Route path="/treasury/accounts/new" element={<TreasuryPage />} />
                   <Route path="/treasury/fx" element={<TreasuryPage />} />
                   <Route path="/treasury/fx/new" element={<TreasuryPage />} />
+                  <Route path="/treasury/daily-closing" element={<TreasuryDailyClosingPage />} />
                   <Route path="/custody" element={<CustodyPage />} />
                   <Route path="/custody/new" element={<CustodyPage />} />
                   <Route path="/accruals" element={<AccrualsPage />} />

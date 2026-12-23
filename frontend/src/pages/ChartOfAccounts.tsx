@@ -313,13 +313,13 @@ function AccountForm({
                 <option value="">— تصنيف تلقائي —</option>
                 {effectiveKind === "asset" ? (
                   <>
-                    <option value="CURRENT_ASSET">أصل متداول</option>
-                    <option value="NON_CURRENT_ASSET">أصل غير متداول</option>
+                    <option value="CURRENT_ASSET">أصول متداولة</option>
+                    <option value="NON_CURRENT_ASSET">أصول غير متداولة</option>
                   </>
                 ) : (
                   <>
-                    <option value="CURRENT_LIABILITY">خصم متداول</option>
-                    <option value="NON_CURRENT_LIABILITY">خصم غير متداول</option>
+                    <option value="CURRENT_LIABILITY">خصوم متداولة</option>
+                    <option value="NON_CURRENT_LIABILITY">خصوم طويلة الأجل</option>
                   </>
                 )}
               </select>

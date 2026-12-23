@@ -160,8 +160,10 @@ describe("جدول الشركات والفروع", () => {
     await waitFor(() => expect(screen.getByText("مصر")).toBeTruthy());
     expect(screen.getByText("جنيه مصري")).toBeTruthy();
     expect(screen.queryByText("EGP")).toBeNull();
-    // عمود الهاتف كله فارغ في الجدولين → لا رأس عمود له
-    expect(screen.queryByText("الهاتف")).toBeNull();
+    // عمود الهاتف كله فارغ في الجدولين → لا رأس عمود له. الفحص على رؤوس
+    // الأعمدة وحدها: «الهاتف» صار اسم حقل في كارت بيانات المطبوعات، وفحص
+    // نص الصفحة كلها كان يلتقط الحقل المشروع بدل رأس العمود.
+    expect(screen.queryAllByRole("columnheader", { name: "الهاتف" })).toHaveLength(0);
   });
 });
 

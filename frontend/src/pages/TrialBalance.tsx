@@ -5,9 +5,11 @@ import { useAuth } from "../auth";
 import { Card, ErrorBox, Loading, PageHeader } from "../components/ui";
 import { ACCOUNT_KIND_AR, labelOf } from "../labels";
 import { DateInput } from "../components/DateInput";
-import { PrintPreview } from "../components/PrintPreview";
+import { PrintPreview, useCompanyHeader } from "../components/PrintPreview";
+import { StatementSheet } from "../components/StatementSheet";
+import { trialBalanceRows } from "../components/statementRows";
 import { ReportToolbar } from "../components/ReportToolbar";
-import { fmtDateArLong, fmtPeriodArLong } from "../datesAr";
+import { fmtDateArLong } from "../datesAr";
 import { todayISO } from "../dates";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
@@ -50,6 +52,7 @@ export default function TrialBalancePage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showPrint, setShowPrint] = useState(false);
+  const printHeader = useCompanyHeader(showPrint);
   const autoRan = useRef(false);
 
   const load = async (e?: FormEvent) => {
@@ -317,60 +320,38 @@ export default function TrialBalancePage() {
         <PrintPreview
           docType="trial_balance"
           paper="a4-landscape"
-          title={`ميزان المراجعة — ${fmtPeriodArLong(dateFrom, dateTo)}`}
-          printDate={fmtDateArLong(todayISO())}
-          companyName={typeof user?.company === "object" ? user.company?.name : ""}
-          meta={[
-            { label: "الفترة", value: fmtPeriodArLong(dateFrom, dateTo) },
-            { label: "عدد الحسابات", value: String(rows.length) },
-          ]}
+          title="ميزان المراجعة"
+          bare
+          showTemplates={false}
           onClose={() => setShowPrint(false)}
         >
-          <div className="table-wrap">
-          <table className="table dense">
-            <thead>
-              <tr>
-                <th>الكود</th>
-                <th>الحساب</th>
-                <th>النوع</th>
-                <th>رصيد أول المدة مدين</th>
-                <th>رصيد أول المدة دائن</th>
-                <th>حركة الفترة مدين</th>
-                <th>حركة الفترة دائن</th>
-                <th>رصيد آخر المدة مدين</th>
-                <th>رصيد آخر المدة دائن</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((r, i) => (
-                <tr key={`print-${r.code ?? r.account}-${i}`}>
-                  <td className="nowrap">{r.code ?? "—"}</td>
-                  <td>{r.account}</td>
-                  <td>{labelOf(ACCOUNT_KIND_AR, r.kind)}</td>
-                  <td className="num">{fmtMoney(r.openingDebit)}</td>
-                  <td className="num">{fmtMoney(r.openingCredit)}</td>
-                  <td className="num">{fmtMoney(r.movementDebit)}</td>
-                  <td className="num">{fmtMoney(r.movementCredit)}</td>
-                  <td className="num">{fmtMoney(r.closingDebit)}</td>
-                  <td className="num">{fmtMoney(r.closingCredit)}</td>
-                </tr>
-              ))}
-            </tbody>
-            <tfoot>
-              <tr>
-                <td colSpan={3}>
-                  <strong>الإجمالي</strong>
-                </td>
-                <td className="num"><strong>{fmtMoney(totals.openingDebit)}</strong></td>
-                <td className="num"><strong>{fmtMoney(totals.openingCredit)}</strong></td>
-                <td className="num"><strong>{fmtMoney(totals.movementDebit)}</strong></td>
-                <td className="num"><strong>{fmtMoney(totals.movementCredit)}</strong></td>
-                <td className="num"><strong>{fmtMoney(totals.closingDebit)}</strong></td>
-                <td className="num"><strong>{fmtMoney(totals.closingCredit)}</strong></td>
-              </tr>
-            </tfoot>
-          </table>
-          </div>
+          <StatementSheet
+            title="ميزان المراجعة"
+            header={{
+              companyName: printHeader?.name,
+              logo: printHeader?.logo,
+              address: printHeader?.address,
+              taxNumber: printHeader?.tax_number,
+              phone: printHeader?.phone,
+              email: printHeader?.email,
+            }}
+            period={`الفترة من ${fmtDateArLong(dateFrom)} إلى ${fmtDateArLong(dateTo)}`}
+            printDate={fmtDateArLong(todayISO())}
+            paper="a4-landscape"
+            columns={[
+              { label: "الكود" },
+              { label: "الحساب" },
+              { label: "النوع" },
+              { label: "أول المدة مدين", numeric: true },
+              { label: "أول المدة دائن", numeric: true },
+              { label: "حركة مدين", numeric: true },
+              { label: "حركة دائن", numeric: true },
+              { label: "آخر المدة مدين", numeric: true },
+              { label: "آخر المدة دائن", numeric: true },
+            ]}
+            rows={trialBalanceRows(rows, totals)}
+            footerNote={`ميزان المراجعة — ${rows.length} حسابًا`}
+          />
         </PrintPreview>
       )}
     </div>

@@ -3204,12 +3204,13 @@ def seed_default_ruleset(company):
     ).first()
     if existing:
         return existing, False
-    # السريان من أول السنة المالية (أو أول يناير): مجموعة القواعد تُبذر مرة
-    # واحدة عند أول استخدام، فلو سُرّت من «اليوم» تعذّر إنشاء دورة مرتبات
-    # للشهر الجاري — الفترة تبدأ قبل تاريخ البذر دائمًا.
+    # السريان من أول سنة مالية للشركة (أو أول يناير): مجموعة القواعد تُبذر
+    # مرة واحدة عند أول استخدام، فلو سُرّت من «اليوم» تعذّر إنشاء دورة مرتبات
+    # للشهر الجاري — الفترة تبدأ قبل تاريخ البذر دائمًا. وأقدم سنة لا أحدثها:
+    # البدء من أحدث سنة كان يرفض دورات السنوات الأقدم (بند ٣٧).
     from core.models import FiscalYear
 
-    fiscal_year = FiscalYear.objects.filter(company=company).order_by("-start_date").first()
+    fiscal_year = FiscalYear.objects.filter(company=company).order_by("start_date").first()
     effective_from = fiscal_year.start_date if fiscal_year else date(clock_today().year, 1, 1)
     ruleset = PayrollRuleSet.objects.create(
         company=company,

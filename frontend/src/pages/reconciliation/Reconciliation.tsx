@@ -469,7 +469,7 @@ export default function ReconciliationPage() {
       {selected && (
         <>
           <Card
-            title={`مطابقة ${selected.treasury_account_name} — ${selected.period}`}
+            title={`مطابقة ${selected.treasury_account_name ?? "—"} — ${selected.period ?? "—"}`}
           >
             {detail.loading ? (
               <Loading />

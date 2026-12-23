@@ -207,29 +207,61 @@ export function StatementImportPanel({
               تأكيد المجموعة: {p.group_proposal.map((g) => `${g.entry_number} (${fmtMoney(g.amount)})`).join(" + ")}
             </Button>
           )}
-          <div className="table-wrap">
-            <table className="table">
-              <thead><tr><th>القيد الدفتري</th><th>تاريخه</th><th>المقترح</th><th>فرق الأيام</th><th /></tr></thead>
-              <tbody>
-                {p.candidates.map((c) => (
-                  <tr key={c.journal_entry}>
-                    <td>{c.entry_number}{c.exact_amount ? " (مبلغ مطابق)" : ""}</td>
-                    <td className="nowrap">{fmtDateDMY(c.entry_date)}</td><td className="num">{fmtMoney(c.proposed_amount)}</td><td>{c.date_distance_days}</td>
-                    <td>
-                      <button
-                        className="btn btn-ghost"
-                        type="button"
-                        disabled={!canEdit || busy}
-                        onClick={() => confirmMatch(p.statement_line, [{ journal_entry: c.journal_entry, amount: c.proposed_amount }])}
-                      >
-                        تأكيد
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable
+              tableClassName="table--mobile-cards"
+              rowKey={(c) => c.journal_entry}
+              emptyMessage="لا قيود مرشحة لهذا البند."
+              columns={[
+                {
+                  key: "entry",
+                  header: "القيد الدفتري",
+                  text: true,
+                  emphasis: "name",
+                  render: (c) => c.entry_number,
+                  secondary: (c) => (c.exact_amount ? "مبلغ مطابق" : null),
+                },
+                {
+                  key: "date",
+                  header: "تاريخه",
+                  width: "7rem",
+                  render: (c) => fmtDateDMY(c.entry_date),
+                },
+                {
+                  key: "amount",
+                  header: "المقترح",
+                  align: "end",
+                  width: "8rem",
+                  render: (c) => fmtMoney(c.proposed_amount),
+                },
+                {
+                  key: "distance",
+                  header: "فرق الأيام",
+                  align: "end",
+                  width: "6.5rem",
+                  render: (c) => c.date_distance_days,
+                },
+                {
+                  key: "actions",
+                  header: "إجراءات",
+                  width: "6rem",
+                  render: (c) => (
+                    <button
+                      className="btn btn-ghost"
+                      type="button"
+                      disabled={!canEdit || busy}
+                      onClick={() =>
+                        confirmMatch(p.statement_line, [
+                          { journal_entry: c.journal_entry, amount: c.proposed_amount },
+                        ])
+                      }
+                    >
+                      تأكيد
+                    </button>
+                  ),
+                },
+              ]}
+              rows={p.candidates}
+            />
         </div>
       ))}
     </Card>

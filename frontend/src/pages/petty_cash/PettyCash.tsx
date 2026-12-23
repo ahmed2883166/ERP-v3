@@ -622,19 +622,28 @@ export default function PettyCashPage() {
                 header: "الحالة",
                 render: (ex) => ex.status === "POSTED" ? "مرحّل" : "معكوس",
               },
-              {
-                key: "actions",
-                header: "إجراءات",
-                render: (ex) => (
-                  <>
-  {canReverse && ex.status === "POSTED" && (
-    <Button plain className="btn-small btn-danger" type="button" onClick={() => reverseExpense(ex.id)}>
-      عكس
-    </Button>
-  )}
-                  </>
-                ),
-              },
+              // عمود الإجراءات بيظهر بس لصاحب صلاحية العكس (٢٣/١٢).
+              ...(canReverse
+                ? [
+                    {
+                      key: "actions",
+                      header: "إجراءات",
+                      render: (ex: (typeof selected.expenses)[number]) =>
+                        ex.status === "POSTED" ? (
+                          <Button
+                            plain
+                            className="btn-small btn-danger"
+                            type="button"
+                            onClick={() => reverseExpense(ex.id)}
+                          >
+                            عكس
+                          </Button>
+                        ) : (
+                          "—"
+                        ),
+                    },
+                  ]
+                : []),
             ]}
           />
           {selected.expenses.length === 0 && <EmptyState title="لا مصروفات على هذا الصندوق بعد." />}
@@ -661,60 +670,80 @@ export default function PettyCashPage() {
                 header: "الحالة",
                 render: (s) => s.status === "POSTED" ? "مرحّلة" : "معكوسة",
               },
-              {
-                key: "actions",
-                header: "إجراءات",
-                render: (s) => (
-                  <>
-  {canReverse && s.status === "POSTED" && (
-    <Button plain className="btn-small btn-danger" type="button" onClick={() => reverseSettlement(s.id)}>
-      عكس
-    </Button>
-  )}
-                  </>
-                ),
-              },
+              ...(canReverse
+                ? [
+                    {
+                      key: "actions",
+                      header: "إجراءات",
+                      render: (s: (typeof selected.settlements)[number]) =>
+                        s.status === "POSTED" ? (
+                          <Button
+                            plain
+                            className="btn-small btn-danger"
+                            type="button"
+                            onClick={() => reverseSettlement(s.id)}
+                          >
+                            عكس
+                          </Button>
+                        ) : (
+                          "—"
+                        ),
+                    },
+                  ]
+                : []),
             ]}
           />
           {selected.settlements.length === 0 && <p className="muted">لا تسويات بعد.</p>}
 
           <h4 style={{ marginTop: "1rem" }}>الجرد والتسليم</h4>
-          <div className="table-wrap">
-          <table className="table">
-            <thead>
-              <tr>
-                <th>التاريخ</th>
-                <th>النوع</th>
-                <th>المعدود</th>
-                <th>المتوقع</th>
-                <th className="num">الفرق</th>
-              </tr>
-            </thead>
-            <tbody>
-              {selected.counts.map((c) => (
-                <tr key={`c-${c.id}`}>
-                  <td className="nowrap">{fmtDateDMY(c.count_date)}</td>
-                  <td>جرد</td>
-                  <td className="num">{fmtMoney(c.counted_amount)}</td>
-                  <td className="num">{fmtMoney(c.expected_amount)}</td>
-                  <td className="num">{fmtMoney(c.difference)}</td>
-                </tr>
-              ))}
-              {selected.handovers.map((h) => (
-                <tr key={`h-${h.id}`}>
-                  <td className="nowrap">{fmtDateDMY(h.handover_date)}</td>
-                  <td>تسليم: {h.from_employee_name} ← {h.to_employee_name}</td>
-                  <td className="num">{fmtMoney(h.counted_amount)}</td>
-                  <td className="num">{fmtMoney(h.expected_amount)}</td>
-                  <td className="num">{fmtMoney(h.difference)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          </div>
-          {selected.counts.length === 0 && selected.handovers.length === 0 && (
-            <p className="muted">لا جرد ولا تسليم بعد.</p>
-          )}
+          <DataTable
+            tableClassName="table--mobile-cards"
+            rowKey={(row) => row.rowKey}
+            emptyMessage="لا جرد ولا تسليم بعد."
+            columns={[
+              { key: "date", header: "التاريخ", width: "6.5rem", render: (row) => fmtDateDMY(row.date) },
+              { key: "kind", header: "النوع", text: true, render: (row) => row.kind },
+              {
+                key: "counted",
+                header: "المعدود",
+                align: "end",
+                width: "8rem",
+                render: (row) => fmtMoney(row.counted),
+              },
+              {
+                key: "expected",
+                header: "المتوقع",
+                align: "end",
+                width: "8rem",
+                render: (row) => fmtMoney(row.expected),
+              },
+              {
+                key: "difference",
+                header: "الفرق",
+                align: "end",
+                width: "7rem",
+                render: (row) => fmtMoney(row.difference),
+              },
+            ]}
+            rows={[
+              ...selected.counts.map((c) => ({
+                rowKey: `c-${c.id}`,
+                date: c.count_date,
+                kind: "جرد",
+                counted: c.counted_amount,
+                expected: c.expected_amount,
+                difference: c.difference,
+              })),
+              ...selected.handovers.map((h) => ({
+                rowKey: `h-${h.id}`,
+                date: h.handover_date,
+                kind: `تسليم: ${h.from_employee_name} ← ${h.to_employee_name}`,
+                counted: h.counted_amount,
+                expected: h.expected_amount,
+                difference: h.difference,
+              })),
+            ]}
+          />
         </Card>
       )}
         </>

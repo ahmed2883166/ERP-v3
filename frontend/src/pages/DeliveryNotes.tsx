@@ -15,7 +15,7 @@ import {
 import { readInput } from "./commercial";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
+import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { linesSummary, statusAr, today, useDocAction, useLookups } from "./commercial";
 import { fmtDateDMY } from "../dates";
@@ -318,48 +318,64 @@ export default function DeliveryNotesPage() {
         ) : (list.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد أذونات تسليم بعد." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الرقم</th>
-                  <th>التاريخ</th>
-                  <th>أمر البيع</th>
-                  <th>البنود</th>
-                  <th>الحالة</th>
-                  <th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(list.data ?? []).map((n) => (
-                  <tr key={n.id}>
-                    <td>{n.number ?? n.id}</td>
-                    <td className="nowrap">{fmtDateDMY(n.delivery_date)}</td>
-                    <td>{n.sales_order_number ?? n.sales_order}</td>
-                    <td>{linesSummary((n.lines ?? []).map((l) => ({ product_name: l.product_name, quantity: l.quantity })))}</td>
-                    <td>{statusAr(n.status)}</td>
-                    <td>
-                      {n.status === "DRAFT" && canPost && (
-                        <Button variant="primary" size="sm" type="button" disabled={actions.busy(n.id, "post")} onClick={() => actions.act(n.id, "post", n.number)}
-                        >
-                          {actions.busy(n.id, "post") ? "…" : "ترحيل"}
-                        </Button>
-                      )}{" "}
-                      {n.status === "DRAFT" && canEdit && (
-                        <Button variant="primary" size="sm" type="button" disabled={actions.busy(n.id, "cancel")} onClick={() => actions.act(n.id, "cancel")}
-                        >
-                          إلغاء
-                        </Button>
-                      )}
-                      {n.status === "POSTED" && (
-                        <span className="muted small">قيمة مسلَّمة: {fmtMoney((n.lines ?? []).reduce((s, l) => s + Number(l.unit_cost ?? 0) * Number(l.quantity), 0))}</span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable<DeliveryNote>
+            rows={list.data ?? []}
+            rowKey={(n) => n.id}
+            searchable={false}
+            columns={[
+              { key: "number", header: "الرقم", render: (n) => n.number ?? n.id },
+              {
+                key: "delivery_date",
+                header: "التاريخ",
+                date: true,
+                render: (n) => fmtDateDMY(n.delivery_date),
+              },
+              {
+                key: "sales_order",
+                header: "أمر البيع",
+                render: (n) => n.sales_order_number ?? n.sales_order,
+              },
+              {
+                key: "lines",
+                header: "البنود",
+                text: true,
+                render: (n) =>
+                  linesSummary(
+                    (n.lines ?? []).map((l) => ({ product_name: l.product_name, quantity: l.quantity })),
+                  ),
+              },
+              { key: "status", header: "الحالة", render: (n) => statusAr(n.status) },
+              {
+                key: "actions",
+                header: "إجراءات",
+                render: (n) => (
+                  <>
+                    {n.status === "DRAFT" && canPost && (
+                      <Button variant="primary" size="sm" type="button" disabled={actions.busy(n.id, "post")} onClick={() => actions.act(n.id, "post", n.number)}>
+                        {actions.busy(n.id, "post") ? "…" : "ترحيل"}
+                      </Button>
+                    )}{" "}
+                    {n.status === "DRAFT" && canEdit && (
+                      <Button variant="primary" size="sm" type="button" disabled={actions.busy(n.id, "cancel")} onClick={() => actions.act(n.id, "cancel")}>
+                        إلغاء
+                      </Button>
+                    )}
+                    {n.status === "POSTED" && (
+                      <span className="muted small">
+                        قيمة مسلَّمة:{" "}
+                        {fmtMoney(
+                          (n.lines ?? []).reduce(
+                            (s, l) => s + Number(l.unit_cost ?? 0) * Number(l.quantity),
+                            0,
+                          ),
+                        )}
+                      </span>
+                    )}
+                  </>
+                ),
+              },
+            ]}
+          />
         )}
       </Card>
       <p className="muted small">

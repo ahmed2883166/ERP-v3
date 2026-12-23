@@ -4,7 +4,7 @@
 // فلا يظهر زر «تعديل» أصلًا، وتقول الشاشة السبب بدل أن تتركه يتساءل.
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { apiGet, apiPost, companyIdOf, fmtMoney, type CustomerReceipt } from "../api";
+import { apiGet, apiPost, companyIdOf, fmtMoney, type Allocation, type CustomerReceipt } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Button } from "../components/Button";
@@ -12,6 +12,7 @@ import { PrintDocumentButton } from "../components/PrintDocumentButton";
 import { DocumentChatter } from "../components/DocumentChatter";
 import { DocFields, DocSection, DocViewPage, JournalLink } from "../components/DocumentView";
 import {
+  DataTable,
   DocumentStatusBadge,
   ErrorBox,
   PaymentStatusBadge,
@@ -116,32 +117,34 @@ export default function CustomerReceiptDetailPage() {
                 لم يُخصَّص الإيصال على فواتير — المبلغ يبقى رصيدًا دائنًا للعميل (دفعة مقدمة).
               </p>
             ) : (
-              <div className="table-wrap">
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th>الفاتورة</th>
-                      <th className="num">المبلغ المخصَّص</th>
-                      <th>حالة سداد الفاتورة</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(doc.allocations ?? []).map((row, index) => (
-                      <tr key={row.id ?? index}>
-                        <td>
-                          <Link to={`/retail/invoices/${row.invoice}`}>
-                            {row.invoice_number ?? `فاتورة #${row.invoice}`}
-                          </Link>
-                        </td>
-                        <td className="num">{fmtMoney(Number(row.amount))}</td>
-                        <td>
-                          <PaymentStatusBadge status={row.invoice_payment_status} />
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <DataTable<Allocation>
+                rows={doc.allocations ?? []}
+                searchable={false}
+                rowKey={(row, index) => row.id ?? index}
+                columns={[
+                  {
+                    key: "invoice",
+                    header: "الفاتورة",
+                    emphasis: "name",
+                    render: (row) => (
+                      <Link to={`/retail/invoices/${row.invoice}`}>
+                        {row.invoice_number ?? `فاتورة #${row.invoice}`}
+                      </Link>
+                    ),
+                  },
+                  {
+                    key: "amount",
+                    header: "المبلغ المخصَّص",
+                    numeric: true,
+                    render: (row) => fmtMoney(Number(row.amount)),
+                  },
+                  {
+                    key: "payment_status",
+                    header: "حالة سداد الفاتورة",
+                    render: (row) => <PaymentStatusBadge status={row.invoice_payment_status} />,
+                  },
+                ]}
+              />
             )}
           </DocSection>
 

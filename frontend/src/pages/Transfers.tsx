@@ -9,7 +9,7 @@ import {
 import { useAuth } from "../auth";
 import { docNumber } from "../labels";
 import { usePermissions } from "../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
+import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
 import {
   draftLineError,
   QtyLinesEditor,
@@ -411,34 +411,48 @@ export default function TransfersPage() {
                           ) : receiptsData.length === 0 ? (
                             <p className="muted small">لا استلامات مسجلة لهذا التحويل بعد.</p>
                           ) : (
-                            <div className="table-wrap">
-                              <table className="table">
-                                <thead>
-                                  <tr>
-                                    <th>رقم الاستلام</th><th>التاريخ</th><th>المستلِم</th>
-                                    <th>أغلق التحويل</th><th>الكميات المستلمة</th><th>ملاحظات</th>
-                                  </tr>
-                                </thead>
-                                <tbody>
-                                  {receiptsData.map((r) => (
-                                    <tr key={r.id}>
-                                      <td>{r.number}</td>
-                                      <td className="nowrap">{fmtDateDMY(r.receipt_date)}</td>
-                                      <td>{r.received_by_name ?? "—"}</td>
-                                      <td>{r.close_transfer ? "نعم" : "لا"}</td>
-                                      <td>
-                                        {(r.lines ?? []).length === 0
-                                          ? "—"
-                                          : (r.lines ?? [])
-                                              .map((l) => `${l.product_name ?? "?"}: ${l.quantity_received}`)
-                                              .join("، ")}
-                                      </td>
-                                      <td>{r.notes || "—"}</td>
-                                    </tr>
-                                  ))}
-                                </tbody>
-                              </table>
-                            </div>
+                            <DataTable<TransferReceipt>
+                              rows={receiptsData}
+                              searchable={false}
+                              rowKey={(r) => r.id}
+                              columns={[
+                                { key: "number", header: "رقم الاستلام", render: (r) => r.number },
+                                {
+                                  key: "receipt_date",
+                                  header: "التاريخ",
+                                  date: true,
+                                  render: (r) => fmtDateDMY(r.receipt_date),
+                                },
+                                {
+                                  key: "received_by",
+                                  header: "المستلِم",
+                                  emphasis: "name",
+                                  render: (r) => r.received_by_name ?? "—",
+                                },
+                                {
+                                  key: "close_transfer",
+                                  header: "أغلق التحويل",
+                                  render: (r) => (r.close_transfer ? "نعم" : "لا"),
+                                },
+                                {
+                                  key: "lines",
+                                  header: "الكميات المستلمة",
+                                  text: true,
+                                  render: (r) =>
+                                    (r.lines ?? []).length === 0
+                                      ? "—"
+                                      : (r.lines ?? [])
+                                          .map((l) => `${l.product_name ?? "?"}: ${l.quantity_received}`)
+                                          .join("، "),
+                                },
+                                {
+                                  key: "notes",
+                                  header: "ملاحظات",
+                                  text: true,
+                                  render: (r) => r.notes || "—",
+                                },
+                              ]}
+                            />
                           )}
                         </td>
                       </tr>

@@ -11,7 +11,7 @@ import {
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
+import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
 import {
   draftLineError,
   emptyPricedLine,
@@ -238,28 +238,36 @@ export default function QuotationsPage() {
           ) : (quotations.data ?? []).length === 0 ? (
             <EmptyState title="لا توجد عروض أسعار بعد." />
           ) : (
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>الرقم</th>
-                    <th>التاريخ</th>
-                    <th>العميل</th>
-                    <th>الإجمالي</th>
-                    <th>الحالة</th>
-                    {showActions && <th>إجراءات</th>}
-                  </tr>
-                </thead>
-                <tbody>
-                  {(quotations.data ?? []).map((q) => (
-                    <tr key={q.id}>
-                      <td>{q.number ?? q.id}</td>
-                      <td className="nowrap">{fmtDateDMY(q.quotation_date)}</td>
-                      <td>{q.customer_name ?? "—"}</td>
-                      <td className="num">{fmtMoney(q.total ?? 0)}</td>
-                      <td>{statusAr(q.status)}</td>
-                      {showActions && (
-                        <td className="row-actions">
+            <DataTable<Quotation>
+              rows={quotations.data ?? []}
+              rowKey={(q) => q.id}
+              columns={[
+                { key: "number", header: "الرقم", render: (q) => q.number ?? q.id },
+                {
+                  key: "quotation_date",
+                  header: "التاريخ",
+                  date: true,
+                  render: (q) => fmtDateDMY(q.quotation_date),
+                },
+                {
+                  key: "customer",
+                  header: "العميل",
+                  emphasis: "name",
+                  render: (q) => q.customer_name ?? "—",
+                },
+                {
+                  key: "total",
+                  header: "الإجمالي",
+                  numeric: true,
+                  render: (q) => fmtMoney(q.total ?? 0),
+                },
+                { key: "status", header: "الحالة", render: (q) => statusAr(q.status) },
+                ...(showActions
+                  ? [
+                      {
+                        key: "actions",
+                        header: "إجراءات",
+                        render: (q: Quotation) => (
                           <RowActions
                             primary={
                               canView ? (
@@ -267,40 +275,33 @@ export default function QuotationsPage() {
                               ) : null
                             }
                           >
-                          {canEdit && q.status === "DRAFT" && (
-                            <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(q.id)} onClick={() => void actions.act(q.id, "send")}
-                            >
-                              إرسال
-                            </Button>
-                          )}
-                          {canApprove &&
-                            (q.status === "SENT" || q.status === "DRAFT") && (
-                              <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(q.id)} onClick={() => void actions.act(q.id, "accept")}
-                              >
+                            {canEdit && q.status === "DRAFT" && (
+                              <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(q.id)} onClick={() => void actions.act(q.id, "send")}>
+                                إرسال
+                              </Button>
+                            )}
+                            {canApprove && (q.status === "SENT" || q.status === "DRAFT") && (
+                              <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(q.id)} onClick={() => void actions.act(q.id, "accept")}>
                                 قبول
                               </Button>
                             )}
-                          {canEdit &&
-                            (q.status === "SENT" || q.status === "DRAFT") && (
-                              <Button variant="outline-danger" size="sm" type="button" disabled={actions.busy(q.id)} onClick={() => void actions.act(q.id, "reject")}
-                              >
+                            {canEdit && (q.status === "SENT" || q.status === "DRAFT") && (
+                              <Button variant="outline-danger" size="sm" type="button" disabled={actions.busy(q.id)} onClick={() => void actions.act(q.id, "reject")}>
                                 رفض
                               </Button>
                             )}
-                          {canCreate && q.status === "ACCEPTED" && (
-                            <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(q.id)} onClick={() => void convert(q)}
-                            >
-                              تحويل لأمر بيع
-                            </Button>
-                          )}
+                            {canCreate && q.status === "ACCEPTED" && (
+                              <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(q.id)} onClick={() => void convert(q)}>
+                                تحويل لأمر بيع
+                              </Button>
+                            )}
                           </RowActions>
-                        </td>
-                      )}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                        ),
+                      },
+                    ]
+                  : []),
+              ]}
+            />
           )}
         </Card>
       )}

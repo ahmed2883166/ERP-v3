@@ -11,7 +11,7 @@ import {
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
+import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
 import { fmtDateDMY } from "../dates";
 import {
   statusAr,
@@ -304,42 +304,56 @@ export default function AdjustmentsPage() {
         ) : (adjustments.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد تسويات بعد." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الرقم</th><th>التاريخ</th><th>الفرع</th><th>الحالة</th><th>البنود</th>
-                  {canPost && <th>إجراءات</th>}
-                </tr>
-              </thead>
-              <tbody>
-                {(adjustments.data ?? []).map((a) => (
-                  <tr key={a.id}>
-                    <td>{a.number ?? a.id}</td>
-                    <td className="nowrap">{fmtDateDMY(a.adjustment_date)}</td>
-                    <td>{a.branch_name ?? "—"}</td>
-                    <td><DocStatusBadge status={a.status} label={statusAr(a.status)} /></td>
-                    <td>
-                      {(a.lines ?? []).length === 0
-                        ? "—"
-                        : (a.lines ?? [])
-                            .map((l) => `${l.product_name ?? "?"}: نظام ${l.system_quantity ?? "?"} / معدود ${l.counted_quantity} (فرق ${l.difference ?? "?"})`)
-                            .join("، ")}
-                    </td>
-                    {canPost && (
-                      <td className="row-actions">
-                        {a.status === "DRAFT" && (
-                          <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(a.id)} onClick={() => void actions.act(a.id, "post", a.number)}>
-                            ترحيل
-                          </Button>
-                        )}
-                      </td>
-                    )}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable<StockAdjustment>
+            rows={adjustments.data ?? []}
+            rowKey={(a) => a.id}
+            columns={[
+              { key: "number", header: "الرقم", render: (a) => a.number ?? a.id },
+              {
+                key: "adjustment_date",
+                header: "التاريخ",
+                date: true,
+                render: (a) => fmtDateDMY(a.adjustment_date),
+              },
+              { key: "branch", header: "الفرع", render: (a) => a.branch_name ?? "—" },
+              {
+                key: "status",
+                header: "الحالة",
+                render: (a) => <DocStatusBadge status={a.status} label={statusAr(a.status)} />,
+              },
+              {
+                key: "lines",
+                header: "البنود",
+                text: true,
+                render: (a) =>
+                  (a.lines ?? []).length === 0
+                    ? "—"
+                    : (a.lines ?? [])
+                        .map(
+                          (l) =>
+                            `${l.product_name ?? "?"}: نظام ${l.system_quantity ?? "?"} / معدود ${l.counted_quantity} (فرق ${l.difference ?? "?"})`,
+                        )
+                        .join("، "),
+              },
+              ...(canPost
+                ? [
+                    {
+                      key: "actions",
+                      header: "إجراءات",
+                      render: (a: StockAdjustment) => (
+                        <>
+                          {a.status === "DRAFT" && (
+                            <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(a.id)} onClick={() => void actions.act(a.id, "post", a.number)}>
+                              ترحيل
+                            </Button>
+                          )}
+                        </>
+                      ),
+                    },
+                  ]
+                : []),
+            ]}
+          />
         )}
       </Card>
         </>

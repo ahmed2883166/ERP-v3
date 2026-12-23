@@ -1124,6 +1124,7 @@ export default function App() {
                   <Route path="/retail/nrv-assessments/new" element={<InventoryNrvPage />} />
                   <Route path="/price-lists" element={<PriceListsPage />} />
                   <Route path="/price-lists/new" element={<PriceListsPage />} />
+                  <Route path="/price-lists/:id/edit" element={<PriceListsPage />} />
                   <Route path="/purchasing/orders" element={<PurchaseOrdersPage />} />
                   <Route path="/purchasing/orders/new" element={<PurchaseOrdersPage />} />
                   <Route path="/purchasing/invoices" element={<PurchaseInvoicesPage />} />

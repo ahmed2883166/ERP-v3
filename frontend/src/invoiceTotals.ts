@@ -7,6 +7,8 @@ export interface PreviewLine {
   product: string;
   quantity: number;
   price: number;
+  /** خصم البند (بما فيه خصم قائمة الأسعار وشريحة الكمية) — يقلّل الإيراد وأساس الضريبة. */
+  discount_amount?: number;
 }
 
 export interface PreviewCustomer {
@@ -83,7 +85,8 @@ export function previewSalesInvoiceTotals(args: {
   const lines = args.lines
     .filter((line) => line.product && Number.isFinite(line.quantity) && line.quantity > 0 && Number.isFinite(line.price) && line.price >= 0)
     .map((line) => ({
-      subtotal: cents(line.quantity * line.price * 100),
+      // نفس حساب الخادم: line_total = الكمية × السعر − خصم البند.
+      subtotal: Math.max(0, cents(line.quantity * line.price * 100) - cents(finite(line.discount_amount) * 100)),
       rate: Math.max(0, finite(productById.get(line.product)?.tax_rate)),
     }));
   const lineSubtotals = lines.map((line) => line.subtotal);

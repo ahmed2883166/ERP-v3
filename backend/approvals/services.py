@@ -220,7 +220,12 @@ def sales_invoice_discount(invoice):
     الأساسية (خصم البنود بعملة الفاتورة يُحوَّل بسعر صرفها).
     """
     gross_fc, discount_fc = invoice_discount_components(invoice)
-    pct = discount_percentage(discount_fc, gross_fc)
+    # خصم قائمة الأسعار سياسة معتمدة على القائمة نفسها (تُحرَّر بصلاحية
+    # تعديل القوائم وتُدقَّق)، لا خصمًا يدويًا على الفاتورة — يُطرح من
+    # الفحص حتى لا تحتاج كل فاتورة بخصم قائمة فوق الحد اعتمادًا ماليًا.
+    list_discount_fc = getattr(invoice, "price_list_discount_fc", None) or Decimal("0")
+    policy_discount_fc = max(Decimal("0"), discount_fc - list_discount_fc)
+    pct = discount_percentage(policy_discount_fc, gross_fc)
     rate = invoice.exchange_rate or Decimal("1")
     lines = list(invoice.lines.all())
     line_discount_fc = sum((line.discount_amount or Decimal("0")) for line in lines)
@@ -236,6 +241,9 @@ def sales_invoice_discount(invoice):
     amount_base = _to_cents(
         (invoice.discount_total or Decimal("0")) + (line_discount_fc + manual_fc + adjustment_discount_fc) * rate
     )
+    # مبلغ السياسة بعد طرح نصيب قائمة الأسعار (بالعملة الأساسية).
+    list_discount_base = (list_discount_fc * rate).quantize(CENT, rounding=ROUND_HALF_UP)
+    amount_base = max(Decimal("0"), amount_base - list_discount_base)
     return pct, amount_base
 
 

@@ -13,13 +13,13 @@ from core.permissions import CompanyScopedMixin, CompanyWideWriteMixin
 from partners.models import Customer, Supplier
 from retail.models import Product
 
-from .models import PriceList
+from .models import PriceList, PriceListTier
 from .serializers import (
     PriceListLineSerializer,
     PriceListSerializer,
     ResolvePriceSerializer,
 )
-from .services import price_list_usage, resolve_price
+from .services import document_discount, price_list_usage, resolve_line_pricing
 
 READ = ("price_lists", "view")
 
@@ -30,9 +30,25 @@ class PriceListViewSet(AuditLogMixin, CompanyWideWriteMixin, CompanyScopedMixin,
     settings_action = "تعديل قوائم الأسعار"
     # السعر المعلن للعميل: كل تغيير على القائمة أو سطورها حدث تدقيق (16 ديسمبر، ٦/٩).
     audit_resource_type = "price_list"
-    audit_fields = ("name", "kind", "is_default", "valid_from", "valid_to")
+    audit_fields = (
+        "name",
+        "kind",
+        "customer",
+        "supplier",
+        "currency",
+        "is_default",
+        "is_active",
+        "valid_from",
+        "valid_to",
+        "discount_type",
+        "discount_value",
+    )
     audit_label_field = "name"
-    queryset = PriceList.objects.prefetch_related("lines__product").all()
+    queryset = (
+        PriceList.objects.select_related("customer", "supplier", "currency")
+        .prefetch_related("lines__product", "lines__tiers")
+        .all()
+    )
     serializer_class = PriceListSerializer
     filter_backends = [SearchFilter]
     search_fields = ["name"]
@@ -54,6 +70,9 @@ class PriceListViewSet(AuditLogMixin, CompanyWideWriteMixin, CompanyScopedMixin,
         kind = self.request.query_params.get("kind")
         if kind:
             qs = qs.filter(kind=kind)
+        active = self.request.query_params.get("is_active")
+        if active in ("true", "false"):
+            qs = qs.filter(is_active=active == "true")
         return qs
 
     @action(detail=True, methods=["post"], url_path="set-default")
@@ -133,7 +152,10 @@ class PriceListViewSet(AuditLogMixin, CompanyWideWriteMixin, CompanyScopedMixin,
 
         try:
             with transaction.atomic():
+                tier_data = serializer.validated_data.pop("tiers", [])
                 line = serializer.save(price_list=price_list)
+                for tier in tier_data:
+                    PriceListTier.objects.create(line=line, **tier)
         except IntegrityError:
             return Response(
                 {"detail": "هذا المنتج مسجل في القائمة بنفس الحد الأدنى للكمية — عدّل البند القائم بدل تكراره."},
@@ -173,19 +195,62 @@ class PriceListViewSet(AuditLogMixin, CompanyWideWriteMixin, CompanyScopedMixin,
             partner = model.objects.filter(pk=data["partner"], company=company).first()
             if partner is None:
                 return Response({"detail": "الشريك غير موجود."}, status=400)
-        price = resolve_price(
+        currency = None
+        if data.get("currency"):
+            from core.models import Currency
+
+            currency = Currency.objects.filter(pk=data["currency"]).first()
+            if currency is None:
+                return Response({"detail": "العملة غير موجودة."}, status=400)
+        quantity = data.get("quantity") or Decimal("1")
+        pricing = resolve_line_pricing(
             company=company,
             kind=data["kind"],
             product=product,
             price_list=price_list,
             partner=partner,
             on_date=data.get("on_date"),
-            quantity=data.get("quantity") or Decimal("1"),
+            quantity=quantity,
+            currency=currency,
         )
+        if pricing.conflict:
+            return Response({"detail": pricing.conflict}, status=status.HTTP_400_BAD_REQUEST)
+        price = pricing.unit_price
+        # تفصيل الخصم لنفس الكمية: الواجهة تعرض الخصم الذي سيُطبَّق على
+        # السطر بدل أن تخمّنه من النسبة وحدها.
+        gross = (price if price is not None else Decimal("0")) * Decimal(str(quantity))
+        line_discount, tier_discount, total_discount = pricing.discounts_for(gross)
+
+        def money(value) -> str:
+            """اتفاق واجهات المال في البرنامج: سلسلة عشرية بخانتين."""
+            return str(Decimal(str(value or 0)).quantize(Decimal("0.01")))
+
+        tier = pricing.tier
         return Response(
             {
                 "product": product.pk,
                 "price": str(price) if price is not None else None,
                 "fallback_price": str(product.sale_price if data["kind"] == "SALE" else product.purchase_price),
+                "price_list": pricing.price_list.pk if pricing.price_list is not None else None,
+                "price_list_name": pricing.price_list.name if pricing.price_list is not None else None,
+                "line_discount": money(line_discount),
+                "tier_discount": money(tier_discount),
+                "discount_amount": money(total_discount),
+                "gross": money(gross),
+                "net": money(gross - total_discount),
+                "tier": (
+                    {
+                        "min_quantity": str(tier.min_quantity),
+                        "max_quantity": str(tier.max_quantity) if tier.max_quantity is not None else None,
+                        "discount_type": tier.discount_type,
+                        "discount_value": str(tier.discount_value),
+                    }
+                    if tier is not None
+                    else None
+                ),
+                "currency_mismatch": pricing.currency_mismatch,
+                "list_discount": (
+                    money(document_discount(pricing.price_list, gross)) if pricing.price_list is not None else "0.00"
+                ),
             }
         )

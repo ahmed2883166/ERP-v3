@@ -891,6 +891,12 @@ class SalesInvoice(NumberedDocumentMixin, models.Model):
     exchange_rate = models.DecimalField("سعر الصرف", max_digits=14, decimal_places=6, default=Decimal("1"))
     subtotal_fc = models.DecimalField("الإجمالي قبل الضريبة (عملة أجنبية)", **MONEY, default=Decimal("0"))
     discount_total_fc = models.DecimalField("خصم الفاتورة (عملة أجنبية)", **MONEY, default=Decimal("0"))
+    # الجزء من الخصم الذي جاء من قائمة الأسعار (خصم القائمة + خصم البند +
+    # شريحة الكمية) — لقطة وقت الحفظ بعملة الفاتورة. خصم سياسة معتمدة
+    # على القائمة لا يحتاج اعتماد خصم يدوي، فيُطرح من فحص سياسة الخصم
+    # عند الحفظ والترحيل بدل أن يعطّل كل فاتورة بخصم قائمة فوق الحد.
+    price_list_discount_fc = models.DecimalField("خصم قائمة الأسعار (عملة الفاتورة)", **MONEY, default=Decimal("0"))
+    price_list_discount = models.DecimalField("خصم قائمة الأسعار", **MONEY, default=Decimal("0"))
     tax_total_fc = models.DecimalField("الضريبة (عملة أجنبية)", **MONEY, default=Decimal("0"))
     total_fc = models.DecimalField("الإجمالي (عملة أجنبية)", **MONEY, default=Decimal("0"))
     # خصم المنبع الذي يخصمه العميل منا (فاتورة آجلة فقط): نسبة على

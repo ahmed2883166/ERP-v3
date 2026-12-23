@@ -5114,43 +5114,83 @@ export const openingImportApi = {
 
 // ---------- الحزمة (ب): التجارة والمخزون ----------
 
+export type PriceListDiscountType = "" | "PERCENT" | "AMOUNT";
+
+export interface PriceListTier {
+  id?: number;
+  /** بداية نطاق الكمية (شاملة). */
+  min_quantity: number | string;
+  /** نهاية النطاق (غير شاملة) — فارغة = بلا حد أعلى. */
+  max_quantity?: number | string | null;
+  discount_type: "PERCENT" | "AMOUNT";
+  discount_value: number | string;
+}
+
 export interface PriceListLine {
   id?: number;
   product: number;
   product_name?: string;
   product_sku?: string;
   price: number;
-  min_quantity?: number;
+  min_quantity?: number | string;
+  discount_type?: PriceListDiscountType;
+  discount_value?: number | string;
   valid_from?: string | null;
   valid_to?: string | null;
+  /** شرائح كمية البند: خصم لمن اشترى كمية في النطاق. */
+  tiers?: PriceListTier[];
 }
 
 export interface PriceList {
   id: number;
   name: string;
   kind: "SALE" | "PURCHASE";
+  currency?: number | null;
+  currency_code?: string | null;
   is_default?: boolean;
-  target_display?: string;
-  customer?: number | null;
-  supplier?: number | null;
   is_active?: boolean;
+  customer?: number | null;
+  customer_name?: string | null;
+  supplier?: number | null;
+  supplier_name?: string | null;
+  target_display?: string | null;
+  /** خصم مستوى القائمة: نسبة أو مبلغ على إجمالي المستند. */
+  discount_type?: PriceListDiscountType;
+  discount_value?: number | string;
+  discount_display?: string | null;
+  valid_from?: string | null;
+  valid_to?: string | null;
+  notes?: string;
   lines?: PriceListLine[];
   lines_count?: number;
   created_at?: string;
+}
+
+export interface ResolvedLinePricing {
+  /** سعر الوحدة من القائمة — null يعني لا قائمة سارية (سعر الصنف). */
+  price: number | null;
+  price_list: number | null;
+  price_list_name: string | null;
+  /** خصم السطر كاملًا (خصم البند + شريحة الكمية) للكمية المطلوبة. */
+  discount_amount: number;
+  line_discount: number;
+  tier_discount: number;
+  tier: PriceListTier | null;
+  currency_mismatch?: string | null;
 }
 
 /** حلّ سعر منتج من قوائم الأسعار (مع شريك اختياري) — يعيد السعر
  *  المحلول أو null إن لم يوجد سعر في القائمة (فيبقى سعر المنتج).
  *  بلا priceListId يحلّ الخادم من قائمة العميل ثم الافتراضية — نفس
  *  ترتيب الترحيل، فلا تخمّن الواجهة السعر. */
-export async function resolvePrice(
+export async function resolveLinePricing(
   kind: "SALE" | "PURCHASE",
   productId: string | number,
   priceListId?: string | number,
   partner?: { id: string | number; kind: "customer" | "supplier" },
   quantity?: string | number,
   onDate?: string,
-): Promise<number | null> {
+): Promise<ResolvedLinePricing | null> {
   const params = new URLSearchParams({
     kind,
     product: String(productId),
@@ -5170,13 +5210,48 @@ export async function resolvePrice(
     params.set("partner", String(partner.id));
     params.set("partner_kind", partner.kind);
   }
-  const resolved = await apiGet<{ price?: string | number }>(
-    `/price_lists/price-lists/resolve/?${params.toString()}`,
-    { cache: false },
-  );
-  if (resolved.price == null || resolved.price === "") return null;
-  const price = Number(resolved.price);
-  return Number.isFinite(price) ? price : null;
+  const resolved = await apiGet<{
+    price?: string | number | null;
+    discount_amount?: string | number | null;
+    line_discount?: string | number | null;
+    tier_discount?: string | number | null;
+    list_discount?: string | number | null;
+    price_list?: number | null;
+    price_list_name?: string | null;
+    tier?: PriceListTier | null;
+    currency_mismatch?: string | null;
+  }>(`/price_lists/price-lists/resolve/?${params.toString()}`, { cache: false });
+  const num = (value: unknown): number => {
+    const parsed = Number(value ?? 0);
+    return Number.isFinite(parsed) ? parsed : 0;
+  };
+  const price = resolved.price == null || resolved.price === "" ? null : Number(resolved.price);
+  return {
+    price: price != null && Number.isFinite(price) ? price : null,
+    price_list: resolved.price_list ?? null,
+    price_list_name: resolved.price_list_name ?? null,
+    discount_amount: num(resolved.discount_amount),
+    line_discount: num(resolved.line_discount),
+    tier_discount: num(resolved.tier_discount),
+    tier: resolved.tier ?? null,
+    currency_mismatch: resolved.currency_mismatch ?? null,
+  };
+}
+
+/** حلّ سعر منتج من قوائم الأسعار (مع شريك اختياري) — يعيد السعر
+ *  المحلول أو null إن لم يوجد سعر في القائمة (فيبقى سعر المنتج).
+ *  بلا priceListId يحلّ الخادم من قائمة العميل ثم الافتراضية — نفس
+ *  ترتيب الترحيل، فلا تخمّن الواجهة السعر. */
+export async function resolvePrice(
+  kind: "SALE" | "PURCHASE",
+  productId: string | number,
+  priceListId?: string | number,
+  partner?: { id: string | number; kind: "customer" | "supplier" },
+  quantity?: string | number,
+  onDate?: string,
+): Promise<number | null> {
+  const pricing = await resolveLinePricing(kind, productId, priceListId, partner, quantity, onDate);
+  return pricing?.price ?? null;
 }
 
 export interface ProductBatch {

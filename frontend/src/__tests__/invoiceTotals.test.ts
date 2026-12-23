@@ -40,6 +40,23 @@ describe("sales invoice totals preview", () => {
     expect(result.total).toBe(153.9);
   });
 
+  it("subtracts the price-list line discount before the document discount and tax", () => {
+    // فاتورة 2 × 90 بخصم بند 18 (10% من قائمة الأسعار) وخصم مستند 5%:
+    // الأساس 162، خصم القائمة 8.10، ضريبة 14% على 153.90 = 21.546 ⇒ 21.55
+    const result = previewSalesInvoiceTotals({
+      lines: [{ product: "1", quantity: 2, price: 90, discount_amount: 18 }],
+      products: [product],
+      customer: { discount_percent: 5 },
+      adjustments: [],
+      selectedAdjustments: {},
+      exchangeRate: 1,
+    });
+    expect(result.subtotal).toBe(162);
+    expect(result.discount).toBe(8.1);
+    expect(result.taxTotal).toBe(21.55);
+    expect(result.total).toBe(175.45);
+  });
+
   it("adds and deducts customer adjustments, including their signed tax", () => {
     const result = previewSalesInvoiceTotals({
       lines: [{ product: "1", quantity: 1, price: 100 }],

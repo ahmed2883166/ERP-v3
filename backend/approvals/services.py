@@ -257,6 +257,49 @@ def sales_return_discount(sales_return):
     return pct, max(amount, refund_cash)
 
 
+def restaurant_order_discount(order):
+    """خصم طلب المطعم: (نسبة %، مبلغ).
+
+    المطعم لا يخزّن حقل خصم: البند يُباع بأقل من سعر القائمة بسبب مكتوب
+    (``price_override_reason``)، وهذا خصم فعلي كخصم فاتورة البيع تمامًا.
+    المقياس = فرق سعر القائمة عن سعر البيع × الكمية. البند بلا صنف (سطر
+    حر قديم) لا سعر قائمة له، فلا خصم يُقاس عليه ولا يُخترع.
+    """
+    gross = Decimal("0")
+    discount = Decimal("0")
+    for line in order.lines.select_related("menu_item"):
+        if line.menu_item_id is None:
+            continue
+        quantity = line.quantity or Decimal("0")
+        listed = Decimal(line.menu_item.price or 0) * quantity
+        charged = Decimal(line.unit_price or 0) * quantity
+        gross += listed
+        if listed > charged:
+            discount += listed - charged
+    return discount_percentage(discount, gross), _to_cents(discount)
+
+
+def restaurant_order_max_line_discount_pct(order) -> Decimal:
+    """أعلى نسبة خصم على بند واحد في طلب المطعم.
+
+    نفس منطق ``invoice_max_line_discount_pct``: خصم بند واحد كبير لا
+    يمرّ لأن باقي البنود تكبر المقام. حدود الخصم للسطر هي حدود البيع.
+    """
+    best = Decimal("0")
+    for line in order.lines.select_related("menu_item"):
+        if line.menu_item_id is None:
+            continue
+        quantity = line.quantity or Decimal("0")
+        listed = Decimal(line.menu_item.price or 0) * quantity
+        charged = Decimal(line.unit_price or 0) * quantity
+        if listed <= 0 or charged >= listed:
+            continue
+        pct = discount_percentage(listed - charged, listed)
+        if pct > best:
+            best = pct
+    return best
+
+
 def _zero_discount(invoice):
     """فواتير الشراء وأوامر الشراء والمدفوعات بلا حقل خصم في النظام
     اليوم — الخصم صفر، فحد السياسة لا يحظرها أبدًا (السياسة تظل
@@ -267,6 +310,7 @@ def _zero_discount(invoice):
 _DISCOUNT_CALCULATORS = {
     DOC.SALES_INVOICE: sales_invoice_discount,
     DOC.SALES_RETURN: sales_return_discount,
+    DOC.RESTAURANT_ORDER: restaurant_order_discount,
     DOC.MANUAL_JOURNAL: _zero_discount,
     DOC.PURCHASE_INVOICE: _zero_discount,
     DOC.PURCHASE_ORDER: _zero_discount,
@@ -385,6 +429,31 @@ def resolve_document(company, doc_type: str, document_id: int):
             "total": str(doc.total),
         }
         return doc, snapshot, doc.total, pct, amount
+    if doc_type == DOC.RESTAURANT_ORDER:
+        from restaurant.models import RestaurantOrder
+
+        doc = (
+            RestaurantOrder.objects.filter(company=company, pk=document_id)
+            .select_related("branch")
+            .prefetch_related("lines__menu_item")
+            .first()
+        )
+        if doc is None:
+            raise ValueError("طلب المطعم غير موجود.")
+        pct, amount = restaurant_order_discount(doc)
+        # النسبة المحفوظة على الطلب = الأشد بين نسبة المستند وأعلى نسبة
+        # بند، وإلا اعتماد يغطي ٥٪ مستند بينما بند واحد ٥٠٪.
+        pct = max(pct, restaurant_order_max_line_discount_pct(doc))
+        snapshot = {
+            "number": f"طلب #{doc.pk}",
+            "table_number": doc.table_number,
+            "status": doc.status,
+            "subtotal": str(doc.subtotal),
+            "discount_pct": str(pct),
+            "tax_total": str(doc.tax_total),
+            "total": str(doc.total_amount),
+        }
+        return doc, snapshot, doc.total_amount, pct, amount
     if doc_type == DOC.MANUAL_JOURNAL:
         doc = JournalEntry.objects.filter(company=company, pk=document_id).prefetch_related("lines__account").first()
         if doc is None:
@@ -510,12 +579,14 @@ def _branch_sources():
     from logistics.models import InsuranceRelease, OwnerAdvance, OwnerClaim
     from accounting.models import JournalEntry
     from purchasing.models import PurchaseInvoice, PurchaseOrder, SupplierPayment
+    from restaurant.models import RestaurantOrder
     from retail.models import SalesInvoice, SalesReturn
     from treasury.models import TreasuryTransaction, TreasuryTransfer
 
     return (
         (DOC.SALES_INVOICE, SalesInvoice, "branch"),
         (DOC.SALES_RETURN, SalesReturn, "branch"),
+        (DOC.RESTAURANT_ORDER, RestaurantOrder, "branch"),
         (DOC.MANUAL_JOURNAL, JournalEntry, "branch"),
         (DOC.PURCHASE_INVOICE, PurchaseInvoice, "branch"),
         (DOC.PURCHASE_ORDER, PurchaseOrder, "branch"),
@@ -874,8 +945,13 @@ def enforce_discount_cap(invoice, doc_type: str) -> None:
     if calc is None:
         return
     pct, amount = calc(invoice)
-    # حد السطر للبيع والمرتجع فقط: بقية المستندات بلا حقل خصم سطر أصلًا.
-    line_pct = invoice_max_line_discount_pct(invoice) if doc_type in (DOC.SALES_INVOICE, DOC.SALES_RETURN) else None
+    # حد السطر للبيع والمرتجع وطلب المطعم: بقية المستندات بلا حقل خصم سطر أصلًا.
+    if doc_type in (DOC.SALES_INVOICE, DOC.SALES_RETURN):
+        line_pct = invoice_max_line_discount_pct(invoice)
+    elif doc_type == DOC.RESTAURANT_ORDER:
+        line_pct = restaurant_order_max_line_discount_pct(invoice)
+    else:
+        line_pct = None
     blocked, reason = check_discount_policy(invoice.company, doc_type, pct, amount, line_pct)
     if not blocked:
         return

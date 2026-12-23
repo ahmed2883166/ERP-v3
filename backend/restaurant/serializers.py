@@ -45,12 +45,16 @@ class RestaurantOrderLineSerializer(CompanyScopedRelatedFieldsMixin, serializers
     )
     line_subtotal = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
     line_tax = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
+    # اسم الصنف للقراءة: الشاشة كانت تعرض «صنف #١» من رقم الصنف وحده
+    # فيضعف مراجعة الطلب (بند ٤٦).
+    menu_item_name = serializers.CharField(source="menu_item.name", read_only=True, default=None)
 
     class Meta:
         model = RestaurantOrderLine
         fields = [
             "id",
             "menu_item",
+            "menu_item_name",
             "description",
             "quantity",
             "unit_price",
@@ -60,7 +64,7 @@ class RestaurantOrderLineSerializer(CompanyScopedRelatedFieldsMixin, serializers
             "line_subtotal",
             "line_tax",
         ]
-        read_only_fields = ["returned_quantity", "line_subtotal", "line_tax"]
+        read_only_fields = ["returned_quantity", "line_subtotal", "line_tax", "menu_item_name"]
 
     def validate(self, attrs):
         # RES-6: السعر والتوفر من القائمة لا من العميل. الحارس نفسه في

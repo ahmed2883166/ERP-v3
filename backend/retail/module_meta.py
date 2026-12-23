@@ -7,6 +7,10 @@ MODULE_META = {
     "version": "1.0.0",
     "is_core": False,
     "dependencies": ["accounting", "treasury", "partners"],
+    # شاشات التجزئة لا تُعرض لعميل المطعم: المشتريات مفعّلة معه (لشراء
+    # المكونات) وهي موديول نشاط «تجارة»، لكنه لم يشترِ نقطة بيع ولا
+    # فواتير بيع ولا عروض أسعار (قرار ٢٢/١٢ — بند ٢٩).
+    "hidden_for_activities": ["restaurant"],
     "description_ar": "المنتجات والباركود والمخزون وفواتير المبيعات ونقطة البيع، والمشتريات والتقارير التجارية.",
     "menus": [
         {"key": "products", "label_ar": "المنتجات", "path": "/retail/products", "icon": "box"},

@@ -50,6 +50,7 @@ const DOC_TYPE_LABELS: Record<string, string> = {
   TREASURY_MOVEMENT: "حركة خزينة",
   TREASURY_TRANSFER: "تحويل خزينة",
   ASSET_PURCHASE: "شراء أصول",
+  RESTAURANT_ORDER: "طلب مطعم",
 };
 
 const STATUS_BADGE: Record<string, { label: string; tone: "grey" | "blue" | "green" | "amber" | "red" }> = {

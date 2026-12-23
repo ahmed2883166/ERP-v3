@@ -1275,6 +1275,43 @@ function Invoke-SeedDemoUi {
     }
 }
 
+function Invoke-UpdateDefaultChartUi {
+    <# تحديث الدليل الافتراضي للشركات القائمة: معاينة أولًا، والتنفيذ بعد موافقة المستخدم #>
+    Invoke-Ui {
+        Write-Ui "معاينة تحديث الدليل الافتراضي (الخطوة دي مابتكتبش أي حاجة) ..."
+        $preview = Invoke-ErpManage -Arguments @("update_default_chart") -OnLine { param($line) Write-Ui $line }
+        if ($preview.ExitCode -ne 0) {
+            $detail = ($preview.Error + " " + $preview.Output).Trim()
+            Write-Ui "المعاينة لم تكتمل — مفيش أي تغيير اتعمل." "ERROR"
+            Write-Ui $detail
+            throw $detail
+        }
+        $previewText = ($preview.Output).Trim()
+        if ([string]::IsNullOrWhiteSpace($previewText)) { $previewText = "مفيش شركات تحتاج تحديثًا." }
+        # المعاينة في نافذة مستقلة: المستخدم يقرأها كاملة قبل أي قرار.
+        [void][System.Windows.Forms.MessageBox]::Show(
+            ($previewText + [Environment]::NewLine + [Environment]::NewLine + "دي معاينة بس — مفيش أي تغيير اتعمل. التنفيذ بيحتاج موافقتك في الخطوة اللي بعدها."),
+            "معاينة تحديث الدليل الافتراضي",
+            [System.Windows.Forms.MessageBoxButtons]::OK,
+            [System.Windows.Forms.MessageBoxIcon]::Information,
+            [System.Windows.Forms.MessageBoxDefaultButton]::Button1,
+            [System.Windows.Forms.MessageBoxOptions]::RtlReading)
+        $question = "تنفيذ تحديث الدليل الافتراضي الآن؟" + [Environment]::NewLine + [Environment]::NewLine + "هيضيف الحسابات الغائبة بس، ويربط فئات الأصول الناقصة. مفيش حساب موجود هيتغيّر اسمه أو كوده أو يتمسح، ومفيش ربط يدوي هيتلمس."
+        if (-not (Confirm-Ui $question "تحديث الدليل الافتراضي")) {
+            Write-Ui "أُلغي التحديث — مفيش أي تغيير."
+            return
+        }
+        $result = Invoke-ErpManage -Arguments @("update_default_chart", "--apply") -OnLine { param($line) Write-Ui $line }
+        if ($result.ExitCode -ne 0) {
+            $detail = ($result.Error + " " + $result.Output).Trim()
+            Write-Ui "التحديث لم يكتمل. الشركة اتلغى تعديلها مع بعضه (معاملة واحدة)، والدليل زي ما كان." "ERROR"
+            Write-Ui $detail
+            throw $detail
+        }
+        Show-UiInfo (($result.Output).Trim()) "تحديث الدليل الافتراضي"
+    }
+}
+
 function Invoke-BuildPackageUi {
     Invoke-Ui {
         $buildDir = Find-ClientBuildDir -RepoRoot (Get-AppRoot)
@@ -1870,6 +1907,9 @@ function Build-ToolkitWindowCore {
     Add-StackItem -Key 'db' -StackHost $stackDb -Gap (Get-UiScale "GroupGap") -Control ((New-GroupHeader -Text "البيانات التجريبية"))
     Add-StackItem -Key 'db' -StackHost $stackDb -Control ((New-UiButton -Text "املا البرنامج ببيانات تجريبية" -X 20 -Y 292 -W 320 -H 36 -OnClick { Invoke-SeedDemoUi }))
     Add-StackItem -Key 'db' -StackHost $stackDb -Control ((New-UiLabel -Text "بيانات العرض تشتغل على قاعدة فاضية فقط. لو فيه شركة أو قيود، ترفض ولا تلمس شيء." -X 20 -Y 336 -W 420 -H 44 -Size 9 -Color "#555555"))
+    Add-StackItem -Key 'db' -StackHost $stackDb -Gap (Get-UiScale "GroupGap") -Control ((New-GroupHeader -Text "تحديث الدليل الافتراضي"))
+    Add-StackItem -Key 'db' -StackHost $stackDb -Control ((New-UiButton -Text "تحديث الدليل الافتراضي للشركات" -X 20 -Y 380 -W 340 -H 36 -OnClick { Invoke-UpdateDefaultChartUi }))
+    Add-StackItem -Key 'db' -StackHost $stackDb -Control ((New-UiLabel -Text "الحسابات اللي اتضافت للقالب بعد إنشاء الشركة مش بتوصل للشركات القديمة، وفئات الأصول بتفضل بلا ربط فيرفض قيد الإهلاك. الزر بيعرض الناقص الأول (معاينة)، وبعد موافقتك يضيفه — بلا حذف وبلا تغيير لأي ربط يدوي." -X 20 -Y 424 -W 620 -H 60 -Size 9 -Color "#555555"))
 
     # ---------------- تبويب 4: الأدوار ----------------
     $tabRoles = New-Object System.Windows.Forms.TabPage

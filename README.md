@@ -1470,6 +1470,19 @@ python manage.py recompute_balances            # كل الشركات
 python manage.py recompute_balances --company 3 --year 2026 --month 11
 ```
 
+### تحديث الدليل الافتراضي وفئات الأصول للشركات القائمة
+`seed_default_chart` تعمل مرة واحدة عند إنشاء الشركة، فأي حساب يُضاف للقالب بعدها
+(مثل `1410` مجمع الإهلاك و`6400` مصروف الإهلاك و`6401` خسائر الاستبعاد) لا يصل
+الشركات الأقدم، وتبقى فئات أصولها بلا ربط فيرفض قيد الإهلاك. الأمر يضيف الغائب
+فقط — بلا حذف، وبلا تغيير اسم أو كود، وبلا مساس بربط يدوي أو ربط موروث من فئة أعلى:
+```bash
+python manage.py update_default_chart                        # معاينة كل الشركات (لا كتابة)
+python manage.py update_default_chart --company 3            # معاينة شركة واحدة
+python manage.py update_default_chart --company 3 --apply    # تنفيذ
+```
+نفس العملية من أداة المالك: تبويب «قاعدة البيانات» ← «تحديث الدليل الافتراضي للشركات»
+(معاينة أولًا، ثم تنفيذ بعد الموافقة). لا هجرة بيانات مطلوبة.
+
 ### 10. اختبارات الواجهة + CI (البند 3)
 Vitest + Testing Library (`npm test` في `frontend/`): اختبارات `ListFilters`، شارات الحالة
 (`StatusBadge`/`DocumentStatusBadge`/`PaymentStatusBadge`)، مساعد حلّ السعر `resolvePrice`

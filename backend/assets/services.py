@@ -153,6 +153,18 @@ def _per_unit_rate(cost, salvage, total_units) -> Decimal:
     return (Decimal(str(cost)) - Decimal(str(salvage))) / total_units
 
 
+# الحساب القياسي لكل حقل من حسابات فئة الأصل — مرجع واحد يقرأه البذر
+# (``standard_asset_accounts``) وأمر تحديث الدليل الافتراضي، فلا يختلف
+# تعريف «الحساب القياسي» بين مكانين.
+ASSET_STANDARD_ACCOUNT_CODES = {
+    "asset_account": ACCT_ASSET,
+    "accumulated_depreciation_account": ACCT_ACCUMULATED,
+    "depreciation_expense_account": ACCT_EXPENSE,
+    "disposal_gain_account": ACCT_GAIN,
+    "disposal_loss_account": ACCT_LOSS,
+}
+
+
 def standard_asset_accounts(company):
     """حسابات الأصول القياسية الموجودة فعلًا في دليل الشركة — بالكود.
 
@@ -162,13 +174,7 @@ def standard_asset_accounts(company):
     """
     from accounting.models import ChartOfAccount
 
-    wanted = {
-        "asset_account": ACCT_ASSET,
-        "accumulated_depreciation_account": ACCT_ACCUMULATED,
-        "depreciation_expense_account": ACCT_EXPENSE,
-        "disposal_gain_account": ACCT_GAIN,
-        "disposal_loss_account": ACCT_LOSS,
-    }
+    wanted = ASSET_STANDARD_ACCOUNT_CODES
     by_code = {
         account.code: account
         for account in ChartOfAccount.objects.filter(company=company, code__in=set(wanted.values()))

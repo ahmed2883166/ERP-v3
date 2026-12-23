@@ -133,7 +133,7 @@ DEFAULT_ROLES = [
     (
         "viewer",
         "مشاهدة فقط",
-        "عرض في كل الموديولات، بلا بيانات الرواتب (hr:view_payroll) وبلا النسخ الاحتياطي.",
+        "عرض في كل الموديولات، بلا بيانات الرواتب (hr:view_payroll) وبلا النسخ الاحتياطي وبلا سجل التدقيق.",
     ),
 ]
 
@@ -450,7 +450,10 @@ def seed_default_roles(company):
     all_permissions = list(Permission.objects.all())
     # «مشاهدة فقط» لا ترى المرتبات ولا النسخ الاحتياطي افتراضيًا (قرار 16/12):
     # كلتاهما صلاحية صريحة تُمنح على حدة، لا تأتي مع بقية صلاحيات العرض.
-    view_permissions = [p for p in all_permissions if p.action == "view" and p.module.code not in ("backup",)]
+    # وسجل التدقيق كذلك (بند ٢٦ من تقرير الست سنوات): كان المشاهد يقرأ
+    # /api/audit/logs/ كاملًا بـ200، وهو سجل من فعل ماذا ومتى — لا يُمنح
+    # ضمْن صلاحيات العرض العامة.
+    view_permissions = [p for p in all_permissions if p.action == "view" and p.module.code not in ("backup", "audit")]
 
     def _grant(role, permissions):
         for perm in permissions:

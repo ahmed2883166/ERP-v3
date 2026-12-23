@@ -148,7 +148,8 @@ class PartnerStatementReversalTests(TestCase):
             self.company, "supplier", self.supplier, datetime.date(2026, 2, 1), datetime.date(2026, 2, 28)
         )
         self.assertEqual(Decimal(statement["closing_balance"]), Decimal("6000.00"))
-        self.assertEqual([line["doc_type"] for line in statement["lines"]], ["دفعة لمورّد"])
+        # الرصيد الافتتاحي سطر أول (من #720) قبل حركة الفترة.
+        self.assertEqual([line["doc_type"] for line in statement["lines"]], ["رصيد ما قبل الفترة", "دفعة لمورّد"])
         self.assertEqual(Decimal(ap_aging(self.company, datetime.date(2026, 2, 28))["total"]), Decimal("6000.00"))
         self.assertEqual(_gl_2000(self.company, datetime.date(2026, 2, 28)), Decimal("6000.00"))
         # وبعد الفترة نفسها بلا عكس: الرصيد كما هو.

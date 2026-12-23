@@ -40,13 +40,15 @@ class PartnerStatementOpeningHistoryTests(TestCase):
     def _assert_history(self, partner_type, partner):
         november = partner_statement(self.company, partner_type, partner, self.nov_from, self.nov_to)
         self.assertEqual(Decimal(november["opening_balance"]), Decimal("5000.00"))
-        self.assertEqual(november["lines"], [])
+        # الرصيد الافتتاحي سطر ظاهر أول الكشف (من #720)، فشهر بلا حركات
+        # بيبقى فيه سطر واحد: «رصيد ما قبل الفترة».
+        self.assertEqual([row["doc_type"] for row in november["lines"]], ["رصيد ما قبل الفترة"])
         self.assertEqual(Decimal(november["closing_balance"]), Decimal("5000.00"))
 
         december = partner_statement(self.company, partner_type, partner, self.dec_from, self.dec_to)
         self.assertEqual(Decimal(december["opening_balance"]), Decimal("5000.00"))
-        self.assertEqual(len(december["lines"]), 1)
-        line = december["lines"][0]
+        self.assertEqual([row["doc_type"] for row in december["lines"]], ["رصيد ما قبل الفترة", "تعديل رصيد افتتاحي"])
+        line = december["lines"][1]
         self.assertEqual(line["date"], str(self.adj_date))
         self.assertEqual(line["doc_type"], "تعديل رصيد افتتاحي")
         if partner_type == "customer":

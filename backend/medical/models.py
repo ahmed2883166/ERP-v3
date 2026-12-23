@@ -19,7 +19,7 @@
 
 from core.models import NumberedDocumentMixin
 
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
@@ -447,6 +447,20 @@ class VisitInvoice(NumberedDocumentMixin, models.Model):
     total_amount = models.DecimalField("الإجمالي", **MONEY, default=Decimal("0"))
     patient_share = models.DecimalField("حصة المريض", **MONEY, default=Decimal("0"))
     insurance_share = models.DecimalField("حصة التأمين", **MONEY, default=Decimal("0"))
+    # بند ٤٧: عملة الوثيقة. المبالغ أعلاه بعملة الفاتورة — ما يراه المريض
+    # وتُقدَّم به المطالبة — والقيد والذمم (1100/1120) بالأساسي بسعر الصرف
+    # المسجَّل، وفق IAS 21.21 (المعاملة بسعر يومها، والبنود النقدية تُترجم
+    # بسعر التسوية). فارغة = العملة الأساسية وسعر الصرف 1، فمافيش تغيير في
+    # أي فاتورة قائمة ولا في رقم من أرقامها.
+    currency = models.ForeignKey(
+        "core.Currency",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="العملة",
+        related_name="visit_invoices",
+    )
+    exchange_rate = models.DecimalField("سعر الصرف", max_digits=14, decimal_places=6, default=Decimal("1"))
     journal_entry = models.OneToOneField(
         "accounting.JournalEntry",
         on_delete=models.PROTECT,
@@ -465,6 +479,32 @@ class VisitInvoice(NumberedDocumentMixin, models.Model):
         verbose_name="أنشأه",
     )
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    @property
+    def base_exchange_rate(self) -> Decimal:
+        """سعر صرف الوثيقة إلى الأساسي — 1 لكل فاتورة بعملة الشركة."""
+        rate = Decimal(str(self.exchange_rate or 1))
+        return rate if rate > 0 else Decimal("1")
+
+    def to_base(self, amount) -> Decimal:
+        """مبلغ بعملة الفاتورة → الأساسي بسعرها (قرشين، نصف لأعلى)."""
+        value = Decimal(str(amount or 0)) * self.base_exchange_rate
+        return value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+    @property
+    def base_total_amount(self) -> Decimal:
+        return self.to_base(self.total_amount)
+
+    @property
+    def base_patient_share(self) -> Decimal:
+        return self.to_base(self.patient_share)
+
+    @property
+    def base_insurance_share(self) -> Decimal:
+        # الباقي من الإجمالي الأساسي، لا حاصل ضرب الحصة: قيد الترحيل
+        # مدين 1100 + مدين 1120 = دائن الإيراد، فتقريب كل حصة على حدة
+        # يفتح فرق قرش لا يُغلق أبدًا.
+        return self.base_total_amount - self.base_patient_share
 
     class Meta:
         verbose_name = "فاتورة زيارة"
@@ -678,6 +718,12 @@ class VisitPayment(models.Model):
     kind = models.CharField("النوع", max_length=12, choices=Kind.choices, default=Kind.PATIENT)
     payment_date = models.DateField("تاريخ التحصيل")
     amount = models.DecimalField("المبلغ", **MONEY, default=Decimal("0"))
+    # بند ٤٧: تحصيل فاتورة أجنبية. المبلغ أعلاه بعملة الفاتورة (هو ما
+    # يُقاصّ من حصة المريض/التأمين)، وbase_amount هو ما دخل الخزينة
+    # بالأساسي بسعر يوم التحصيل. فارغان = تحصيل بعملة الشركة فالمبلغ
+    # نفسه بالأساسي (كل التحصيلات القائمة).
+    exchange_rate = models.DecimalField("سعر صرف التحصيل", max_digits=14, decimal_places=6, null=True, blank=True)
+    base_amount = models.DecimalField("المبلغ بالأساسي", **MONEY, null=True, blank=True)
     status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.POSTED)
     notes = models.TextField("ملاحظات", blank=True)
     created_by = models.ForeignKey(

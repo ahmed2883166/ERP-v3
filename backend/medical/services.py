@@ -1199,30 +1199,45 @@ def post_visit_invoice(invoice_id, *, company, actor=None) -> VisitInvoice:
     # نسبة مجمّعة للعرض فقط (الحصة على الإجمالي).
     pct = _money(insurance_share * Decimal("100") / total) if total > 0 else Decimal("0")
     accounts = _accounts(invoice.company)
+    # بند ٤٧: مبالغ الفاتورة بعملة الوثيقة، والقيد بالأساسي بسعر صرفها.
+    # كل سطر يُحوَّل بسعر الفاتورة نفسه، والحصتان تُقسمان على الإجمالي
+    # المحوَّل نفسه (لا حاصل ضرب كل حصة) فلا يبقى فرق قرش بين المدين
+    # والدائن. فاتورة بعملة الشركة سعرها 1 فتحويلها لا يغيّر رقمًا.
+    to_base = invoice.to_base
     lines = [
-        {"account": accounts["revenue"], "debit": Decimal("0"), "credit": lines_total},
+        {"account": accounts["revenue"], "debit": Decimal("0"), "credit": to_base(lines_total)},
     ]
     for adj in invoice.adjustments.select_related("account").all():
         if adj.amount <= 0:
             continue
         if adj.kind == MedicalInvoiceAdjustmentItem.Kind.ADDITION:
-            lines.append({"account": adj.account, "debit": Decimal("0"), "credit": adj.amount})
+            lines.append({"account": adj.account, "debit": Decimal("0"), "credit": to_base(adj.amount)})
         else:
-            lines.append({"account": adj.account, "debit": adj.amount, "credit": Decimal("0")})
+            lines.append({"account": adj.account, "debit": to_base(adj.amount), "credit": Decimal("0")})
     if invoice.tax_total != 0:
+        base_tax = to_base(invoice.tax_total)
         lines.append(
             {
                 "account": accounts["tax"],
-                "debit": -invoice.tax_total if invoice.tax_total < 0 else Decimal("0"),
-                "credit": invoice.tax_total if invoice.tax_total > 0 else Decimal("0"),
+                "debit": -base_tax if base_tax < 0 else Decimal("0"),
+                "credit": base_tax if base_tax > 0 else Decimal("0"),
             }
         )
+    base_total = _money(
+        sum((line["credit"] for line in lines), Decimal("0")) - sum((line["debit"] for line in lines), Decimal("0"))
+    )
+    base_patient_share = to_base(patient_share)
+    base_insurance_share = _money(base_total - base_patient_share)
     if patient_share > 0:
-        lines.insert(0, {"account": accounts["receivable"], "debit": patient_share, "credit": Decimal("0")})
+        lines.insert(0, {"account": accounts["receivable"], "debit": base_patient_share, "credit": Decimal("0")})
     if insurance_share > 0:
         lines.insert(
             0 if patient_share <= 0 else 1,
-            {"account": accounts["insurance_receivable"], "debit": insurance_share, "credit": Decimal("0")},
+            {
+                "account": accounts["insurance_receivable"],
+                "debit": base_insurance_share,
+                "credit": Decimal("0"),
+            },
         )
     entry = post_journal(
         company=invoice.company,
@@ -1489,7 +1504,17 @@ def insurance_outstanding(invoice: VisitInvoice) -> Decimal:
     details=payment_created,
 )
 def collect_visit_payment(
-    *, company, branch, invoice, treasury_account, payment_date, amount, kind, notes="", user=None
+    *,
+    company,
+    branch,
+    invoice,
+    treasury_account,
+    payment_date,
+    amount,
+    kind,
+    notes="",
+    user=None,
+    exchange_rate=None,
 ) -> VisitPayment:
     """تحصيل من فاتورة زيارة عبر الخزينة — مرفوض عند تجاوز المستحق.
 
@@ -1556,19 +1581,51 @@ def collect_visit_payment(
             f"إجمالي التحصيلات ({_money(total_paid + amount)}) يتجاوز إجمالي الفاتورة "
             f"({_money(invoice.total_amount)}) — اعكس تحصيل الزيادة أولًا."
         )
-    txn = post_treasury_transaction(
-        company=company,
-        treasury_account=treasury_account,
-        kind="RECEIPT",
-        amount=amount,
-        transaction_date=payment_date,
-        description=f"تحصيل فاتورة زيارة {invoice.number} ({'مريض' if kind == VisitPayment.Kind.PATIENT else 'تأمين'})",
-        counterpart_account=counterpart,
-        created_by=user,
+    # بند ٤٧: المبلغ بعملة الفاتورة (هو ما يُقاصّ من حصة المريض/التأمين)،
+    # والخزينة تُقيَّد بالأساسي بسعر يوم التحصيل. الذمة 1100/1120 سُجّلت
+    # بسعر الفاتورة، فالفرق بين السعرين فرق صرف محقق على 4710/5710 — لا
+    # إيراد ولا زيادة في الذمة: لو خُصم من الذمة ما دخل الخزينة لبقيت ذمة
+    # المريض مفتوحة بمقدار الفرق وهو سدّد بالكامل.
+    rate = invoice.base_exchange_rate if exchange_rate in (None, "") else _money(exchange_rate)
+    if rate <= 0:
+        raise ValueError("سعر الصرف يجب أن يكون أكبر من صفر.")
+    base_amount = _money(Decimal(str(amount)) * rate)
+    receivable_base = invoice.to_base(amount)
+    fx_diff = _money(base_amount - receivable_base)
+    receipt_kwargs = {
+        "company": company,
+        "treasury_account": treasury_account,
+        "kind": "RECEIPT",
+        "amount": base_amount,
+        "transaction_date": payment_date,
+        "description": f"تحصيل فاتورة زيارة {invoice.number} ({'مريض' if kind == VisitPayment.Kind.PATIENT else 'تأمين'})",
+        "created_by": user,
         # فرع المستند: خزينة عامة بلا فرع كانت تُرحّل قيد التحصيل بلا
         # فرع، فيغيب التحصيل عن ميزان فرع الفاتورة ويظهر في الشركة وحدها.
-        branch=branch,
-    )
+        "branch": branch,
+    }
+    if fx_diff == 0:
+        receipt_kwargs["counterpart_account"] = counterpart
+    else:
+        counterpart_lines = [{"account": counterpart, "debit": Decimal("0"), "credit": receivable_base}]
+        if fx_diff > 0:
+            counterpart_lines.append(
+                {
+                    "account": get_or_create_account(company, "4710"),
+                    "debit": Decimal("0"),
+                    "credit": fx_diff,
+                }
+            )
+        else:
+            counterpart_lines.append(
+                {
+                    "account": get_or_create_account(company, "5710"),
+                    "debit": -fx_diff,
+                    "credit": Decimal("0"),
+                }
+            )
+        receipt_kwargs["counterpart_lines"] = counterpart_lines
+    txn = post_treasury_transaction(**receipt_kwargs)
     return VisitPayment.objects.create(
         company=company,
         branch=branch,
@@ -1578,9 +1635,50 @@ def collect_visit_payment(
         kind=kind,
         payment_date=payment_date,
         amount=amount,
+        exchange_rate=rate,
+        base_amount=base_amount,
         notes=notes,
         created_by=user,
     )
+
+
+def _payment_fx_lines(payment, counterpart_code):
+    """أسطر الطرف المقابل لعكس تحصيل فيه فرق صرف، أو None لبلا فرق.
+
+    تُبنى من مبلغ التحصيل وسعر يومه: الذمة تُعاد بسعر الفاتورة (ما سُجّلت
+    به)، والفرق يعود إلى 4710/5710 بالعكس، فلا يبقى على الذمة رصيد.
+    """
+    if payment.base_amount is None or payment.exchange_rate is None:
+        return None
+    invoice = payment.invoice
+    receivable_base = invoice.to_base(payment.amount)
+    fx_diff = _money(Decimal(str(payment.base_amount)) - receivable_base)
+    if fx_diff == 0:
+        return None
+    lines = [
+        {
+            "account": get_or_create_account(payment.company, counterpart_code),
+            "debit": Decimal("0"),
+            "credit": receivable_base,
+        }
+    ]
+    if fx_diff > 0:
+        lines.append(
+            {
+                "account": get_or_create_account(payment.company, "4710"),
+                "debit": fx_diff,
+                "credit": Decimal("0"),
+            }
+        )
+    else:
+        lines.append(
+            {
+                "account": get_or_create_account(payment.company, "5710"),
+                "debit": Decimal("0"),
+                "credit": -fx_diff,
+            }
+        )
+    return lines
 
 
 @transaction.atomic
@@ -1611,10 +1709,18 @@ def reverse_visit_payment(payment_id, *, company, actor=None) -> VisitPayment:
         company=payment.company,
         treasury_account=payment.treasury_account,
         kind=TreasuryTransaction.Kind.PAYMENT,
-        amount=payment.amount,
+        # بند ٤٧: الخزينة خرجت بالأساسي (base_amount) لا بعملة الفاتورة،
+        # فالعكس يردّ نفس المبلغ الأساسي. والذمة تُعاد بنفس أسطر التحصيل
+        # الأصلية معكوسة (بما فيها سطر فرق الصرف) فلا تبقى ذمة بمقدار
+        # الفرق ولا يبقى فرق صرف معلقًا بعد إلغاء التحصيل.
+        amount=payment.base_amount if payment.base_amount is not None else payment.amount,
         transaction_date=max(clock_today(), payment.payment_date),
         description=f"عكس تحصيل زيارة {payment.invoice.number}",
-        counterpart_account=get_or_create_account(payment.company, counterpart_code),
+        **(
+            {"counterpart_account": get_or_create_account(payment.company, counterpart_code)}
+            if _payment_fx_lines(payment, counterpart_code) is None
+            else {"counterpart_lines": _payment_fx_lines(payment, counterpart_code)}
+        ),
         created_by=actor,
         # نفس قاعدة التحصيل: قيد العكس يتبع فرع التحصيل لا فرع الخزينة
         # (الخزينة العامة بلا فرع كانت تُخرج قيد العكس بلا فرع).

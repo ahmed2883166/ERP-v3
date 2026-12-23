@@ -141,19 +141,40 @@ def _adopt_locked(obj, locked):
     return obj
 
 
-def compute_totals(lines) -> dict:
-    """إجماليات مستند شراء من بنوده (صافي + ضريبة لكل بند)."""
+def compute_totals(lines, discount=Decimal("0")) -> dict:
+    """إجماليات مستند شراء من بنوده (صافي + ضريبة لكل بند).
+
+    discount: خصم المورّد على الفاتورة (بعملة الفاتورة). يُوزَّع على
+    البنود نسبيًا بصافي كل بند، **ثم** تُحسب ضريبته على الصافي بعد
+    الخصم — فأساس الضريبة صحيح، ومجموع البنود يظل مساويًا للمستند.
+    """
+    lines = list(lines)
     subtotal = Decimal("0")
-    tax_total = Decimal("0")
+    nets = []
     for line in lines:
         net = (line.quantity * line.unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
-        tax = (net * line.tax_rate / Decimal("100")).quantize(CENT, rounding=ROUND_HALF_UP)
+        nets.append(net)
         subtotal += net
-        tax_total += tax
+    subtotal = subtotal.quantize(CENT, rounding=ROUND_HALF_UP)
+    discount = Decimal(str(discount or "0")).quantize(CENT, rounding=ROUND_HALF_UP)
+    if discount < 0:
+        raise ValueError("خصم المورّد لا يكون سالبًا.")
+    if discount > subtotal:
+        raise ValueError(f"خصم المورّد ({discount}) أكبر من إجمالي البنود ({subtotal}).")
+    if discount:
+        shares = distribute_total(nets, discount)
+    else:
+        shares = [Decimal("0") for _ in nets]
+    tax_total = Decimal("0")
+    for line, net, share in zip(lines, nets, shares):
+        taxable = net - share
+        tax_total += (taxable * line.tax_rate / Decimal("100")).quantize(CENT, rounding=ROUND_HALF_UP)
+    tax_total = tax_total.quantize(CENT, rounding=ROUND_HALF_UP)
     return {
-        "subtotal": subtotal.quantize(CENT, rounding=ROUND_HALF_UP),
-        "tax_total": tax_total.quantize(CENT, rounding=ROUND_HALF_UP),
-        "total": (subtotal + tax_total).quantize(CENT, rounding=ROUND_HALF_UP),
+        "subtotal": subtotal,
+        "discount_total": discount,
+        "tax_total": tax_total,
+        "total": (subtotal - discount + tax_total).quantize(CENT, rounding=ROUND_HALF_UP),
     }
 
 
@@ -316,16 +337,25 @@ def apply_invoice_currency_totals(invoice: PurchaseInvoice) -> PurchaseInvoice:
     """
     from currency.services import compute_wht_amounts, split_invoice_totals
 
-    totals = compute_totals(invoice.lines.all())
+    # الخصم يُدخل بعملة الفاتورة: فاتورة بالأساسي خصمها بالأساسي نفسه،
+    # وفاتورة أجنبية خصمها بالأجنبي (والأساسي محسوب من سعر الصرف).
+    currency = invoice.currency or invoice.company.currency
+    if currency.pk == invoice.company.currency_id:
+        discount_fc = Decimal(str(invoice.discount_amount_fc or invoice.discount_amount or "0"))
+    else:
+        discount_fc = Decimal(str(invoice.discount_amount_fc or "0"))
+    totals = compute_totals(invoice.lines.all(), discount=discount_fc)
     split = split_invoice_totals(
         invoice.company,
         invoice.currency,
         invoice.exchange_rate,
         totals["subtotal"],
-        Decimal("0"),
+        totals["discount_total"],
         totals["tax_total"],
         totals["total"],
     )
+    invoice.discount_amount = split["discount_total"]
+    invoice.discount_amount_fc = split["discount_total_fc"]
     invoice.subtotal = split["subtotal"]
     invoice.tax_total = split["tax_total"]
     invoice.total = split["total"]
@@ -689,7 +719,14 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
     if grn is None:
         net_raw = [(line.quantity * line.unit_cost).quantize(CENT, rounding=ROUND_HALF_UP) * rate for line in lines]
         nonrec_raw = [line_non_recoverable_tax(line) * rate for line in lines]
-        net_costs = _allocate_base_cents(net_raw, totals["total"] - totals["tax_total"])
+        net_target = (totals["total"] - totals["tax_total"]).quantize(CENT, rounding=ROUND_HALF_UP)
+        if net_target == sum(net_raw, Decimal("0")).quantize(CENT, rounding=ROUND_HALF_UP):
+            # بلا خصم: توزيع فرق تقريب القرش كما كان.
+            net_costs = _allocate_base_cents(net_raw, net_target)
+        else:
+            # خصم المورّد: قيمة المخزون بعد الخصم تُوزَّع نسبيًا على البنود،
+            # فتنزل قيمة طبقة كل بند بنصيبها (لا يُحمَّل الخصم على بند واحد).
+            net_costs = distribute_total(net_raw, net_target)
         nonrec_costs = _allocate_base_cents(
             nonrec_raw, sum(nonrec_raw, Decimal("0")).quantize(CENT, rounding=ROUND_HALF_UP)
         )
@@ -1892,7 +1929,19 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     # يُستنتج من بنوده لو المرتجع بلا فاتورة صريحة (بند ٣).
     is_fc = bool(invoice is not None and invoice.currency_id not in (None, pr.company.currency_id))
     rate = posted_invoice_exchange_rate(invoice) if is_fc else Decimal("1")
-    totals_fc = compute_totals(lines)
+    # فاتورة أصل عليها خصم مورّد: المرتجع يخرج بنفس نسبة الخصم — وإلا
+    # رجع بسعر البند قبل الخصم فسحب من المخزون أكثر مما دخل به، وخفّض
+    # ذمة المورّد بأكثر من قيمتها.
+    discount_ratio = Decimal("1")
+    if invoice is not None and invoice.subtotal and invoice.discount_amount:
+        discount_ratio = (invoice.subtotal - invoice.discount_amount) / invoice.subtotal
+    totals_gross = compute_totals(lines)
+    totals_fc = compute_totals(
+        lines,
+        discount=(totals_gross["subtotal"] * (Decimal("1") - discount_ratio)).quantize(CENT, rounding=ROUND_HALF_UP)
+        if discount_ratio != Decimal("1")
+        else Decimal("0"),
+    )
     totals = {k: (v * rate).quantize(CENT, rounding=ROUND_HALF_UP) for k, v in totals_fc.items()}
     pr.subtotal = totals["subtotal"]
     pr.tax_total = totals["tax_total"]
@@ -1936,8 +1985,9 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
                 receipt_unit_cost = invoice_line.goods_receipt_line.base_unit_cost()
             else:
                 source_type, source_id = "purchase_invoice_line", str(invoice_line.pk)
-                # طبقة الاستلام بالأساسي: سعر بند الفاتورة الأجنبي × سعرها.
-                receipt_unit_cost = invoice_line.unit_cost * rate
+                # طبقة الاستلام بالأساسي: سعر بند الفاتورة الأجنبي × سعرها،
+                # بعد نصيب الوحدة من خصم المورّد (الطبقة سُجّلت بالصافي).
+                receipt_unit_cost = invoice_line.unit_cost * rate * discount_ratio
             # تكلفة الاستلام شاملة نصيب الوحدة من الضريبة غير القابلة
             # المطبَّقة فعليًا على المخزون — بفاتورة إذن بعد بيع جزئي
             # وُزّعت الضريبة على المتبقي، فنصيب وحدة المرتجع أكبر من
@@ -2008,7 +2058,10 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
         # وباقي الحسابات تبقى على أساس تكلفة الاستلام كما كانت.
         average_price_diff = sum((entry["amount"] for entry in price_difference), Decimal("0"))
         removed_at_receipt = removed - average_price_diff
-        line_subtotal = (line.quantity * line.unit_cost * rate).quantize(CENT, rounding=ROUND_HALF_UP)
+        # قيمة البند بسعر الفاتورة بعد نصيبه من خصم المورّد — الطبقة
+        # سُجّلت بالصافي، فمقارنتها بسعر البند قبل الخصم كانت تخلق
+        # «فرق سعر» وهميًا على 5100 في كل مرتجع من فاتورة مخصومة.
+        line_subtotal = (line.quantity * line.unit_cost * rate * discount_ratio).quantize(CENT, rounding=ROUND_HALF_UP)
         line_nonrec = (line_non_recoverable_tax(line) * rate).quantize(CENT, rounding=ROUND_HALF_UP)
         # المتوقع إزالته = الصافي + غير القابلة للاسترداد (داخلة
         # في الطبقة). طبقة قديمة بلا ضريبة: النقص يُعكَس من 1200
@@ -2140,6 +2193,11 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     # من 2100، وغير القابلة للاسترداد (كانت مرسملة على 1200) تُعكَس
     # من 1200 — لا من 2100.
     return_tax_split = split_tax_totals(lines)
+    # ضريبة المرتجع على نفس أساسه بعد الخصم (totals محسوبة بالخصم) —
+    # تقسيمها إلى قابل/غير قابل للاسترداد يبقى بنسبة الضريبة الأصلية.
+    return_tax_split = {
+        key: (value * discount_ratio).quantize(CENT, rounding=ROUND_HALF_UP) for key, value in return_tax_split.items()
+    }
     return_nonrec_base = (return_tax_split["non_recoverable"] * rate).quantize(CENT, rounding=ROUND_HALF_UP)
     return_rec_base = (totals["tax_total"] - return_nonrec_base).quantize(CENT, rounding=ROUND_HALF_UP)
     if return_rec_base > 0:

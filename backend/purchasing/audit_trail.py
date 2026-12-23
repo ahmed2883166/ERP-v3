@@ -48,6 +48,8 @@ PURCHASE_INVOICE_AUDIT_FIELDS = (
     "currency",
     "exchange_rate",
     "subtotal",
+    "discount_amount",
+    "discount_amount_fc",
     "tax_total",
     "total",
     "subtotal_fc",

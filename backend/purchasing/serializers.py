@@ -421,6 +421,8 @@ class PurchaseInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
             "due_date",
             "status",
             "subtotal",
+            "discount_amount",
+            "discount_amount_fc",
             "tax_total",
             "total",
             "currency",
@@ -572,6 +574,11 @@ class PurchaseInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
         if number_in_use(PurchaseInvoice, company.pk, manual, exclude_pk=getattr(self.instance, "pk", None)):
             raise serializers.ValidationError({"number": manual_number_error("فاتورة الشراء", manual)})
 
+    def validate_discount_amount(self, value):
+        if value is not None and Decimal(str(value)) < 0:
+            raise serializers.ValidationError("خصم المورّد لا يكون سالبًا.")
+        return value
+
     def create(self, validated_data):
         _check_purchase_policy(validated_data["company"], validated_data.get("branch"), validated_data.get("supplier"))
         lines_data = validated_data.pop("lines")
@@ -606,10 +613,15 @@ class PurchaseInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
             line.save()
         from .services import apply_invoice_currency_totals
 
-        apply_invoice_currency_totals(invoice)
+        try:
+            apply_invoice_currency_totals(invoice)
+        except ValueError as exc:
+            raise serializers.ValidationError({"discount_amount": str(exc)})
         invoice.save(
             update_fields=[
                 "subtotal",
+                "discount_amount",
+                "discount_amount_fc",
                 "tax_total",
                 "total",
                 "subtotal_fc",
@@ -657,7 +669,10 @@ class PurchaseInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
                 line.save()
         from .services import apply_invoice_currency_totals
 
-        apply_invoice_currency_totals(instance)
+        try:
+            apply_invoice_currency_totals(instance)
+        except ValueError as exc:
+            raise serializers.ValidationError({"discount_amount": str(exc)})
         instance.save()
         return instance
 

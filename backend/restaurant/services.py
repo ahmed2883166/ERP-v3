@@ -61,10 +61,22 @@ def assert_line_price_allowed(item, unit_price, reason: str = "") -> None:
         raise RestaurantLinePriceError(
             f"سعر الوحدة للصنف «{item.name}» ({unit}) أعلى من سعر القائمة ({listed}) — لا يُباع بأعلى من سعره."
         )
-    if unit < listed and not (reason or "").strip():
-        raise RestaurantLinePriceError(
-            f"سعر الوحدة للصنف «{item.name}» ({unit}) أقل من سعر القائمة ({listed}) — اكتب سبب الخصم."
-        )
+    if unit < listed:
+        text = (reason or "").strip()
+        if not text:
+            raise RestaurantLinePriceError(
+                f"سعر الوحدة للصنف «{item.name}» ({unit}) أقل من سعر القائمة ({listed}) — اكتب سبب الخصم."
+            )
+        # النص غير الفاضي وحده كان يمرر «a» و«abc» و«خ خ خ» كسبب مكتوب،
+        # فيسقط الغرض التدقيقي وتبقى الصلاحية شكلية. الحارس المشترك في
+        # نقطة البيع (نفس القائمة والحدود) يُستدعى هنا بدل تكرار المنطق،
+        # وخطؤه يُترجَم لخطأ البند نفسه ليظل شكل رد الـAPI كما هو.
+        from retail.services import validate_override_reason
+
+        try:
+            validate_override_reason(text, label="خصم سعر بند المطعم")
+        except ValueError as exc:
+            raise RestaurantLinePriceError(str(exc)) from exc
 
 
 def order_totals(order) -> tuple[Decimal, Decimal]:

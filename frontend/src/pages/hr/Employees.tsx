@@ -795,7 +795,7 @@ export default function EmployeesPage() {
         <div className="list-toolbar">
           <div className="chip-tabs" role="tablist" aria-label="تصفية الموظفين بالحالة">
             {STATUS_TABS.map((tab) => (
-              <Button plain key={tab.value || "all"} type="button" role="tab" aria-selected={statusFilter === tab.value} onClick={() => setStatusFilter(tab.value)}
+              <Button plain key={tab.value || "all"} type="button" className="chip-tab" role="tab" aria-selected={statusFilter === tab.value} onClick={() => setStatusFilter(tab.value)}
               >
                 {tab.label}
               </Button>
@@ -803,7 +803,7 @@ export default function EmployeesPage() {
           </div>
           <div className="toolbar-meta">
             <span className="result-count">عدد النتائج: {filteredEmployees.length}</span>
-            <Button plain type="button" onClick={() => void exportExcel()}
+            <Button plain type="button" className="btn btn-sm btn-outline-secondary" onClick={() => void exportExcel()}
               disabled={exporting}
             >
               {exporting ? "جارٍ التصدير…" : "تصدير Excel"}
@@ -824,7 +824,7 @@ export default function EmployeesPage() {
               aria-label="بحث في الموظفين"
             />
             {search !== "" && (
-              <Button plain type="button" onClick={() => setSearch("")}
+              <Button plain type="button" className="search-clear" onClick={() => setSearch("")}
                 aria-label="مسح البحث"
               >
                 ✕
@@ -934,18 +934,18 @@ export default function EmployeesPage() {
                   {filteredEmployees.length}
                 </span>
                 <div className="pager-buttons">
-                  <Button plain type="button" onClick={() => setPage(Math.max(1, currentPage - 1))}
+                  <Button plain type="button" className="pager-btn" onClick={() => setPage(Math.max(1, currentPage - 1))}
                     disabled={currentPage === 1}
                   >
                     السابق
                   </Button>
                   {Array.from({ length: totalPages }, (_, i) => i + 1).map((n) => (
-                    <Button plain key={n} type="button" aria-current={n === currentPage ? "page" : undefined} aria-label={`الصفحة ${n}`} onClick={() => setPage(n)}
+                    <Button plain key={n} type="button" className="pager-btn" aria-current={n === currentPage ? "page" : undefined} aria-label={`الصفحة ${n}`} onClick={() => setPage(n)}
                     >
                       {n}
                     </Button>
                   ))}
-                  <Button plain type="button" onClick={() => setPage(Math.min(totalPages, currentPage + 1))}
+                  <Button plain type="button" className="pager-btn" onClick={() => setPage(Math.min(totalPages, currentPage + 1))}
                     disabled={currentPage === totalPages}
                   >
                     التالي

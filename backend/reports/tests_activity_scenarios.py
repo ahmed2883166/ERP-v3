@@ -75,6 +75,10 @@ class ActivityScenarioBase(TestCase):
         settings_row.transport_cost_account = get_account(company, "6100")
         settings_row.owner_payable_account = get_account(company, "2000")
         settings_row.accrued_expense_account = get_account(company, "2120")
+        # مخصص الإجازات: حسابان مربوطان (البرنامج لا يُنشئهما). هنا على
+        # حسابي المستحقات والمرتبات الافتراضيين — التست عن منطق المخصص.
+        settings_row.leave_provision_account = get_account(company, "2120")
+        settings_row.leave_provision_expense_account = get_account(company, "6200")
         settings_row.save()
         activate_core_modules(company)
         for activity in activities:

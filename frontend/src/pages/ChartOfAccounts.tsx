@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { apiGet, apiPatch, apiPost, companyIdOf, type Account } from "../api";
 import { useAuth } from "../auth";
+import { searchParam } from "../deepLink";
 import { usePermissions } from "../permissions";
 import { Link } from "react-router-dom";
 import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad } from "../components/ui";
@@ -368,7 +369,8 @@ export default function ChartOfAccountsPage() {
   const { user } = useAuth();
   const companyId = companyIdOf(user);
   const { hasPerm } = usePermissions();
-  const [query, setQuery] = useState("");
+  // فلتر جاهز من رابط البحث العام (Ctrl+K).
+  const [query, setQuery] = useState(() => searchParam());
   const [kind, setKind] = useState("");
   // المطوي فقط هو ما يُخزَّن: الشجرة مفتوحة افتراضيًا على كل مستوياتها.
   const [collapsed, setCollapsed] = useState<Set<number>>(new Set());

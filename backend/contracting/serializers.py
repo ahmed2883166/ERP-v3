@@ -29,6 +29,7 @@ from .models import (
     RetentionRelease,
     Subcontractor,
     SubcontractorCertificate,
+    SubcontractorCertificateLine,
     SubcontractorContract,
     SubcontractorContractLine,
     SubcontractorPayment,
@@ -650,6 +651,32 @@ class SubcontractorRetentionReleaseSerializer(
         return str(subcontractor_retention_held(obj.contract))
 
 
+class SubcontractorCertificateLineSerializer(
+    CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
+):
+    """بند شهادة مقاول باطن — يُدخل من الشاشة/API مع الشهادة نفسها.
+
+    الخدمة (create_subcontractor_certificate) كانت تدعم البنود منذ
+    M-025، لكن السيريالايزر كان بلا حقل lines والـViewSet لا يمررها،
+    فشهادة عقد ببنود تُرفض عند الاعتماد بلا أي طريق لإدخال بنودها.
+    """
+
+    amount = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
+    contract_line_description = serializers.CharField(source="contract_line.description", read_only=True)
+
+    class Meta:
+        model = SubcontractorCertificateLine
+        fields = [
+            "id",
+            "contract_line",
+            "contract_line_description",
+            "description",
+            "quantity",
+            "unit_price",
+            "amount",
+        ]
+
+
 class SubcontractorCertificateSerializer(
     DisplayNumberMixin,
     CompanyCurrencyGuardMixin,
@@ -657,6 +684,7 @@ class SubcontractorCertificateSerializer(
     serializers.ModelSerializer,
 ):
     contract_number = serializers.CharField(source="contract.display_number", read_only=True)
+    lines = SubcontractorCertificateLineSerializer(many=True, required=False)
 
     class Meta:
         model = SubcontractorCertificate
@@ -676,6 +704,7 @@ class SubcontractorCertificateSerializer(
             "notes",
             "status",
             "journal_entry",
+            "lines",
         ]
         read_only_fields = [
             "company",
@@ -745,6 +774,7 @@ class ProgressBillingSerializer(
             "project_name",
             "contract",
             "contract_number",
+            "kind",
             "number",
             "billing_date",
             "retention_rate",
@@ -770,7 +800,6 @@ class ProgressBillingSerializer(
         ]
         read_only_fields = [
             "company",
-            "kind",
             "amount",
             "late_penalty_amount",
             "advance_deducted",
@@ -845,6 +874,7 @@ class ProgressBillingSerializer(
             locked = {
                 "project": "المشروع",
                 "contract": "العقد",
+                "kind": "نوع المستخلص",
                 "billing_date": "تاريخ المستخلص",
                 "retention_rate": "نسبة محجوز الضمان",
                 "tax_rate": "نسبة الضريبة",

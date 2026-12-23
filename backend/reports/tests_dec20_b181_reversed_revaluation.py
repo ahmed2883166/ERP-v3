@@ -60,7 +60,10 @@ class ReversedRevaluationAgingTests(TestCase):
         revalue_open_invoices(self.company, self.usd, DAY1, user=self.user)
         self.assertEqual(Decimal(ar_aging(self.company, DAY1)["total"]), Decimal("8400.00"))
         revaluation = FxInvoiceRevaluation.objects.get(company=self.company)
-        reverse_journal(revaluation.journal_entry, created_by=self.user)
+        # تاريخ العكس مثبَّت صراحةً: الافتراضي `clock_today()` بتوقيت القاهرة،
+        # وتست بيقارن بـ`date.today()` بتوقيت الـrunner (UTC) — بين ٢٢:٠٠ و٢٤:٠٠
+        # UTC اليومين يختلفوا والاختبار يفشل بلا أي عيب في الكود.
+        reverse_journal(revaluation.journal_entry, created_by=self.user, entry_date=TODAY)
         # قبل تاريخ العكس: إعادة التقييم كانت فعّالة — الأعمار 8,400 لا 8,000.
         self.assertEqual(Decimal(ar_aging(self.company, DAY1)["total"]), Decimal("8400.00"))
         # من تاريخ العكس: ترجع للقيمة الأصلية.

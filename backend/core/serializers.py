@@ -355,6 +355,9 @@ class CompanySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
             "post_dated_cheques_enabled",
             "insurance_wage_policy",
             "insurance_review_month",
+            # بند ١٣: حساب الرسوم الجمركية العابرة — يُربط افتراضيًا عند
+            # تفعيل الاستيراد، ويُغيَّر من هنا.
+            "customs_transit_account",
             "logo",
             "created_at",
         ]

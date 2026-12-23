@@ -507,6 +507,27 @@ class AccountingSettings(models.Model):
         verbose_name="حساب المصروفات المستحقة",
         related_name="settings_accrued_expense",
     )
+    # هامش الاعتماد المستندي (بند ٣٦): أصل مستقل يحمل النقد المحجوز لدى
+    # البنك عند فتح الاعتماد، ويُقفل عند التصفية. حسابه من الربط لا من كود
+    # محفور — دليل كل شركة يختلف.
+    lc_margin_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب هامش الاعتماد المستندي",
+        related_name="settings_lc_margin",
+    )
+    # مصروفات التصدير (بند ٣٥): شحن/ميناء/تأمين شحنة تصدير تُحمَّل مصروفًا
+    # وقت التسليم لا داخل تكلفة المخزون (البضاعة خرجت للبيع لا للحيازة).
+    export_cost_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب مصروفات التصدير",
+        related_name="settings_export_cost",
+    )
     input_vat_account = models.ForeignKey(
         ChartOfAccount,
         on_delete=models.PROTECT,
@@ -588,6 +609,36 @@ class AccountingSettings(models.Model):
         verbose_name="حساب مصروف مخصص نهاية الخدمة",
         related_name="settings_eos_provision_expense",
     )
+    # مخصص الإجازات: حسابان يربطهما المشغّل من شجرته — لا يُنشئهما البرنامج.
+    # غياب الربط يوقف ترحيل المخصص برسالة تسمّي الحساب الناقص (قاعدة المالك:
+    # الحسابات تأتي من الربط، والنظام لا يكتب في شجرة الحسابات).
+    leave_provision_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب مخصص الإجازات (الالتزام)",
+        related_name="settings_leave_provision",
+        help_text="حساب الالتزام الذي يُقيَّد عليه مخصص الإجازات — عادةً حساب فرعي تحت «مصروفات مستحقة».",
+    )
+    leave_provision_expense_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب مصروف مخصص الإجازات",
+        related_name="settings_leave_provision_expense",
+        help_text="حساب المصروف التقديري للمخصص — منفصل عن حساب مصروف المرتبات النقدي.",
+    )
+    shortage_receivable_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب عجز العهدة المحمَّل على الموظف",
+        related_name="settings_shortage_receivable",
+        help_text="ذمة مدينة على الموظف عن عجز عهدة — لا يُنشأ تلقائيًا؛ يُربط من شجرة الشركة.",
+    )
     realized_fx_loss_account = models.ForeignKey(
         ChartOfAccount,
         on_delete=models.PROTECT,
@@ -636,6 +687,11 @@ class AccountingSettings(models.Model):
         "owner_payable_account": ChartOfAccount.Kind.LIABILITY,
         "accrued_expense_account": ChartOfAccount.Kind.LIABILITY,
         "trip_expense_account": ChartOfAccount.Kind.EXPENSE,
+        "leave_provision_account": ChartOfAccount.Kind.LIABILITY,
+        "leave_provision_expense_account": ChartOfAccount.Kind.EXPENSE,
+        "shortage_receivable_account": ChartOfAccount.Kind.ASSET,
+        "lc_margin_account": ChartOfAccount.Kind.ASSET,
+        "export_cost_account": ChartOfAccount.Kind.EXPENSE,
     }
 
     class Meta:

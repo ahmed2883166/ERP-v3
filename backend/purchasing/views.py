@@ -1,5 +1,6 @@
 """واجهات المشتريات (REST) — كل إجراءات الترحيل محمية بالأذونات."""
 
+from django.db.models import Q
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied, ValidationError
@@ -8,7 +9,7 @@ from rest_framework.response import Response
 
 from audit.history import DocumentHistoryMixin
 from audit.services import log_action
-from core.list_filters import filter_by_date_range, filter_by_status
+from core.list_filters import filter_by_date_range, filter_by_status, filter_overdue_unpaid
 from core.numbering import display_number
 from core.permissions import (
     BranchScopedMixin,
@@ -193,6 +194,12 @@ class PurchaseInvoiceViewSet(
         supplier = self.request.query_params.get("supplier")
         if supplier:
             qs = qs.filter(supplier_id=supplier)
+        qs = filter_overdue_unpaid(
+            qs,
+            self.request,
+            allocation_related="payment_allocations",
+            allocation_scope=Q(payment_allocations__payment__status="POSTED"),
+        )
         return qs
 
     def list(self, request, *args, **kwargs):

@@ -2188,9 +2188,7 @@ class SalesReturnSerializer(
     customer_name = serializers.CharField(source="customer.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
     # رقم القيد كما يقرأه المحاسب — صفحة عرض المرتجع تفتح به قيد اليومية.
-    journal_number = serializers.CharField(
-        source="journal_entry.number", read_only=True, default=None
-    )
+    journal_number = serializers.CharField(source="journal_entry.number", read_only=True, default=None)
 
     class Meta:
         model = SalesReturn

@@ -193,7 +193,9 @@ export default function InvoicesPage() {
   // شاشة الإنشاء تبدأ بالفرع النشط من الترويسة (كانت «— اختر الفرع —»
   // فالمستخدم يختار فرعًا كل مرة، وقد يحفظ على غير الفرع الذي يعمل عليه).
   const [branch, setBranch] = useDefaultBranch();
-  const [paymentMethod, setPaymentMethod] = useState("CASH");
+  // الافتراضي آجل: فاتورة بلا اختيار صريح ليست تحصيلًا نقديًا. «نقدي»
+  // افتراضًا كان يحوّل كل مسودة تُرحَّل إلى فاتورة مسددة بدفعة كاملة.
+  const [paymentMethod, setPaymentMethod] = useState("CREDIT");
   const [treasuryAccount, setTreasuryAccount] = useState("");
   const [currency, setCurrency] = useState("");
   const [whtRate, setWhtRate] = useState("");
@@ -362,13 +364,6 @@ export default function InvoicesPage() {
       if (fallback) setWarehouse(String(fallback.id));
     }
   }, [warehouses.data, warehouse, branch]);
-  useEffect(() => {
-    if (!treasuryAccount && treasury.data?.length) {
-      const kind = paymentMethod === "BANK" ? "BANK" : "CASH";
-      const fallback = treasury.data.find((t) => t.kind === kind) ?? treasury.data[0];
-      if (fallback) setTreasuryAccount(String(fallback.id));
-    }
-  }, [treasury.data, treasuryAccount, paymentMethod]);
   useEffect(() => {
     if (!priceList && priceLists.data?.length) {
       const fallback = priceLists.data.find((pl) => pl.is_default);
@@ -633,6 +628,12 @@ export default function InvoicesPage() {
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!companyId) return;
+    // نقدي/بنكي بلا حساب خزينة: رسالة واضحة هنا بدل اختيار صامت لحساب
+    // أول في القائمة أو رفض متأخر عند الترحيل.
+    if (paymentMethod !== "CREDIT" && paymentMethod !== "MIXED" && !treasuryAccount) {
+      setFormError("اختر حساب الخزينة أو البنك الذي دخلت عليه نقود هذه الفاتورة.");
+      return;
+    }
     // السطر الناقص يُسمّى برقمه بدل إسقاطه صامتًا (FE-07): بند كتب فيه
     // المستخدم منتجًا بكمية صفر أو سعر سالب لا يُحفظ ولا يختفي بلا سبب.
     const validLines: DraftLine[] = [];
@@ -1280,7 +1281,10 @@ export default function InvoicesPage() {
                 </select>
               </label>
               <label className="field invoice-field-treasury">
-                <span>حساب الخزينة / البنك</span>
+                <span>
+                  حساب الخزينة / البنك
+                  {paymentMethod !== "CREDIT" && paymentMethod !== "MIXED" ? " *" : ""}
+                </span>
                 <select
                   value={treasuryAccount}
                   onChange={(e) => setTreasuryAccount(e.target.value)}

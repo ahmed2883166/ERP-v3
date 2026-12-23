@@ -66,6 +66,9 @@ describe("SupplierPaymentsPage — عكس الدفعة", () => {
     expect(screen.getByText("مرحّلة")).toBeTruthy();
     expect(screen.getByText("معكوسة")).toBeTruthy();
 
+    // الإجراءات بقت جوه قائمة «…» لكل صف (معيار #707: زر إجراءات واحد
+    // بدل عمود أزرار)، فالزر موجود لكن بيتفتح الأول.
+    fireEvent.click((await screen.findAllByTitle("إجراءات أخرى"))[0]);
     const buttons = screen.getAllByRole("button", { name: "عكس" });
     expect(buttons).toHaveLength(1);
     fireEvent.click(buttons[0]);
@@ -83,6 +86,7 @@ describe("SupplierPaymentsPage — عكس الدفعة", () => {
         <SupplierPaymentsPage />
       </MemoryRouter>,
     );
+    fireEvent.click((await screen.findAllByTitle("إجراءات أخرى"))[0]);
     const button = await screen.findByRole("button", { name: "عكس" });
     fireEvent.click(button);
     expect(apiPostNoBody).not.toHaveBeenCalled();

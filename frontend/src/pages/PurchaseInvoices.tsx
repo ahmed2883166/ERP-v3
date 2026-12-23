@@ -19,6 +19,7 @@ import { usePermissions } from "../permissions";
 import {
   Card,
   CreatePermissionNotice,
+  DataTable,
   DocumentStatusBadge,
   ErrorBox,
   Loading,
@@ -946,136 +947,133 @@ export default function PurchaseInvoicesPage() {
           ) : (invoices.data ?? []).length === 0 ? (
             <EmptyState title="لا توجد فواتير شراء بعد." />
           ) : (
-            <div className="table-wrap">
-              <table className="table table--mobile-cards">
-                <thead>
-                  <tr>
-                    <th>الرقم</th>
-                    <th>التاريخ</th>
-                    <th>المورد</th>
-                    <th>الإجمالي</th>
-                    <th>الحالة</th>
-                    {showActions && <th>إجراءات</th>}
-                    <th>سجل</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(invoices.data ?? []).map((inv) => (
-                    <tr key={inv.id} {...rowLinkProps(`/purchasing/invoices/${inv.id}`, navigate)}>
-                      <td className="nowrap">
-                        <Link to={`/purchasing/invoices/${inv.id}`}>{inv.number ?? inv.id}</Link>
-                      </td>
-                      <td className="nowrap">{fmtDateDMY(inv.invoice_date)}</td>
-                      <td>{inv.supplier_name ?? "—"}</td>
-                      <td className="num">
+              <DataTable<PurchaseInvoice>
+                tableClassName="table--mobile-cards"
+                rows={invoices.data ?? []}
+                rowKey={(inv) => inv.id}
+                searchable={false}
+                rowProps={(inv) => rowLinkProps(`/purchasing/invoices/${inv.id}`, navigate)}
+                columns={[
+                  {
+                    key: "number",
+                    header: "الرقم",
+                    width: "8.5rem",
+                    className: "nowrap",
+                    render: (inv) => (
+                      <Link to={`/purchasing/invoices/${inv.id}`}>{inv.number ?? inv.id}</Link>
+                    ),
+                  },
+                  {
+                    key: "invoice_date",
+                    header: "التاريخ",
+                    date: true,
+                    render: (inv) => fmtDateDMY(inv.invoice_date),
+                  },
+                  {
+                    key: "supplier",
+                    header: "المورد",
+                    emphasis: "name",
+                    render: (inv) => inv.supplier_name ?? "—",
+                  },
+                  {
+                    key: "total",
+                    header: "الإجمالي",
+                    numeric: true,
+                    render: (inv) => (
+                      <>
                         {fmtMoney(inv.total ?? 0)}
                         {inv.currency != null &&
                           inv.total_fc != null &&
                           Number(inv.exchange_rate ?? 1) !== 1 && (
-                            <div
-                              className="muted"
-                              style={{ fontSize: "0.8rem" }}
-                            >
-                              بعملة أجنبية: {fmtMoney(inv.total_fc)} (سعر{" "}
-                              {inv.exchange_rate})
+                            <div className="muted" style={{ fontSize: "0.8rem" }}>
+                              بعملة أجنبية: {fmtMoney(inv.total_fc)} (سعر {inv.exchange_rate})
                             </div>
                           )}
-                        {inv.wht_amount != null &&
-                          Number(inv.wht_amount) > 0 && (
-                            <div
-                              className="muted"
-                              style={{ fontSize: "0.8rem" }}
-                            >
-                              خصم منبع ({inv.wht_rate}%):{" "}
-                              {fmtMoney(inv.wht_amount)}
-                            </div>
-                          )}
-                      </td>
-                      <td>
+                        {inv.wht_amount != null && Number(inv.wht_amount) > 0 && (
+                          <div className="muted" style={{ fontSize: "0.8rem" }}>
+                            خصم منبع ({inv.wht_rate}%): {fmtMoney(inv.wht_amount)}
+                          </div>
+                        )}
+                      </>
+                    ),
+                  },
+                  {
+                    key: "status",
+                    header: "الحالة",
+                    width: "10.5rem",
+                    text: true,
+                    render: (inv) => (
+                      <>
                         <DocumentStatusBadge status={inv.status} />
                         <PaymentStatusBadge status={inv.payment_status} />
-                        {inv.payment_status === "partial" &&
-                          inv.remaining_amount != null && (
-                            <div
-                              className="muted"
-                              style={{ fontSize: "0.8rem" }}
-                            >
-                              المتبقي: {fmtMoney(inv.remaining_amount)}
-                            </div>
-                          )}
-                      </td>
-                      {showActions && (
-                        <td className="row-actions">
-                          <RowActions
-                            compact
-                            primary={
-                              <>
-                                {canPost && inv.status === "DRAFT" && (
-                                  <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(inv.id)} onClick={() =>
-                                      void actions.act(inv.id, "post", inv.number)
-                                    }
-                                  >
+                        {inv.payment_status === "partial" && inv.remaining_amount != null && (
+                          <div className="muted" style={{ fontSize: "0.8rem" }}>
+                            المتبقي: {fmtMoney(inv.remaining_amount)}
+                          </div>
+                        )}
+                      </>
+                    ),
+                  },
+                  ...(showActions
+                    ? [
+                        {
+                          key: "actions",
+                          header: "إجراءات",
+                          render: (inv: PurchaseInvoice) => (
+                            <RowActions
+                              compact
+                              primary={
+                                canPost && inv.status === "DRAFT" ? (
+                                  <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(inv.id)} onClick={() => void actions.act(inv.id, "post", inv.number)}>
                                     ترحيل
                                   </Button>
-                                )}
-                                {canView && (
-                                  <Button variant="outline-secondary" size="sm" type="button" onClick={() => navigate(`/purchasing/invoices/${inv.id}`)}
-                                  >
+                                ) : canView ? (
+                                  <Button variant="outline-secondary" size="sm" type="button" onClick={() => navigate(`/purchasing/invoices/${inv.id}`)}>
                                     تفاصيل
                                   </Button>
-                                )}
-                              </>
-                            }
-                          >
-                          {canReverse && inv.status === "POSTED" && (
-                            <Button variant="outline-danger" size="sm" type="button" disabled={actions.busy(inv.id)} onClick={() =>
-                                void actions.act(inv.id, "reverse", inv.number)
+                                ) : null
                               }
                             >
-                              عكس
-                            </Button>
-                          )}
-                          {canDelete && inv.status === "DRAFT" && (
-                            <Button variant="outline-danger" size="sm" type="button" disabled={deletingId === inv.id} onClick={() => void deleteDraft(inv)}
-                            >
-                              {deletingId === inv.id ? "جارٍ…" : "حذف المسودة"}
-                            </Button>
-                          )}
-                          {canCreate && (
-                            <Button variant="outline-secondary" size="sm" type="button" disabled={copyingId === inv.id} onClick={() => void copyInvoice(inv)}
-                              title="نسخ كل البنود والبيانات إلى مسودة جديدة برقم جديد وتاريخ اليوم"
-                            >
-                              {copyingId === inv.id ? "جارٍ النسخ…" : "نسخ Copy"}
-                            </Button>
-                          )}
-                          {canView && <>
-                          <Button variant="outline-secondary" size="sm" type="button" onClick={() => void openPrintSheet(inv)}
-                          >
-                            طباعة
-                          </Button>
-                          <Button variant="outline-secondary" size="sm" type="button" onClick={() =>
-                              setAttachInvoice(
-                                attachInvoice?.id === inv.id ? null : inv,
-                              )
-                            }
-                          >
-                            مرفقات
-                          </Button>
-                          </>}
-                          </RowActions>
-                        </td>
-                      )}
-                      <td>
-<Button variant="outline-secondary" size="sm" type="button" onClick={() => setHistoryDoc(historyDoc?.id === inv.id ? null : inv)}
-                      >
-                        سجل
-                      </Button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                              {canReverse && inv.status === "POSTED" && (
+                                <Button variant="outline-danger" size="sm" type="button" disabled={actions.busy(inv.id)} onClick={() => void actions.act(inv.id, "reverse", inv.number)}>
+                                  عكس
+                                </Button>
+                              )}
+                              {canDelete && inv.status === "DRAFT" && (
+                                <Button variant="outline-danger" size="sm" type="button" disabled={deletingId === inv.id} onClick={() => void deleteDraft(inv)}>
+                                  {deletingId === inv.id ? "جارٍ…" : "حذف المسودة"}
+                                </Button>
+                              )}
+                              {canCreate && (
+                                <Button variant="outline-secondary" size="sm" type="button" disabled={copyingId === inv.id} onClick={() => void copyInvoice(inv)} title="نسخ كل البنود والبيانات إلى مسودة جديدة برقم جديد وتاريخ اليوم">
+                                  {copyingId === inv.id ? "جارٍ النسخ…" : "نسخ Copy"}
+                                </Button>
+                              )}
+                              {canView && (
+                                <>
+                                  <Button variant="outline-secondary" size="sm" type="button" onClick={() => void openPrintSheet(inv)}>
+                                    طباعة
+                                  </Button>
+                                  <Button variant="outline-secondary" size="sm" type="button" onClick={() => setAttachInvoice(attachInvoice?.id === inv.id ? null : inv)}>
+                                    مرفقات
+                                  </Button>
+                                </>
+                              )}
+                              {canView && canPost && inv.status === "DRAFT" && (
+                                <Button variant="outline-secondary" size="sm" type="button" onClick={() => navigate(`/purchasing/invoices/${inv.id}`)}>
+                                  تفاصيل
+                                </Button>
+                              )}
+                              <Button variant="outline-secondary" size="sm" type="button" onClick={() => setHistoryDoc(historyDoc?.id === inv.id ? null : inv)}>
+                                سجل
+                              </Button>
+                            </RowActions>
+                          ),
+                        },
+                      ]
+                    : []),
+                ]}
+              />
           )}
         </Card>
       )}

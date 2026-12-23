@@ -9,6 +9,7 @@ import {
   apiPostNoBody,
   companyIdOf,
   fmtMoney,
+  type Allocation,
   type SupplierPayment,
 } from "../api";
 import { useAuth } from "../auth";
@@ -18,6 +19,7 @@ import { PrintDocumentButton } from "../components/PrintDocumentButton";
 import { DocumentChatter } from "../components/DocumentChatter";
 import { DocFields, DocSection, DocViewPage, JournalLink } from "../components/DocumentView";
 import {
+  DataTable,
   DocumentStatusBadge,
   ErrorBox,
   PaymentStatusBadge,
@@ -161,32 +163,35 @@ export default function SupplierPaymentDetailPage() {
                 لم تُخصَّص الدفعة على فواتير — المبلغ يبقى رصيدًا للمورّد.
               </p>
             ) : (
-              <div className="table-wrap">
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th>الفاتورة</th>
-                      <th className="num">المبلغ المخصَّص</th>
-                      <th>حالة سداد الفاتورة</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(doc.allocations ?? []).map((row, index) => (
-                      <tr key={row.id ?? index}>
-                        <td>
-                          <Link to={`/purchasing/invoices/${row.invoice}`}>
-                            {row.invoice_number ?? `فاتورة #${row.invoice}`}
-                          </Link>
-                        </td>
-                        <td className="num">{fmtMoney(Number(row.amount))}</td>
-                        <td>
-                          <PaymentStatusBadge status={row.invoice_payment_status} />
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <DataTable<Allocation>
+                tableClassName="table--mobile-cards"
+                rows={doc.allocations ?? []}
+                rowKey={(row, index) => row.id ?? index}
+                searchable={false}
+                columns={[
+                  {
+                    key: "invoice",
+                    header: "الفاتورة",
+                    emphasis: "name",
+                    render: (row) => (
+                      <Link to={`/purchasing/invoices/${row.invoice}`}>
+                        {row.invoice_number ?? `فاتورة #${row.invoice}`}
+                      </Link>
+                    ),
+                  },
+                  {
+                    key: "amount",
+                    header: "المبلغ المخصَّص",
+                    numeric: true,
+                    render: (row) => fmtMoney(Number(row.amount)),
+                  },
+                  {
+                    key: "payment_status",
+                    header: "حالة سداد الفاتورة",
+                    render: (row) => <PaymentStatusBadge status={row.invoice_payment_status} />,
+                  },
+                ]}
+              />
             )}
           </DocSection>
 

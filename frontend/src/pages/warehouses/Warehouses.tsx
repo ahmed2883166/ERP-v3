@@ -285,6 +285,7 @@ export default function WarehousesPage() {
             renderDetailRow={(r) =>
               expandedId === r.id ? (
                 <>
+<div style={{ whiteSpace: "normal", maxWidth: "100%" }}>
 <h4>مواقع التخزين — {r.name}</h4>
                           {locations.loading ? (
                             <Loading />
@@ -293,25 +294,15 @@ export default function WarehousesPage() {
                           ) : (locations.data ?? []).length === 0 ? (
                             <EmptyState title="لا توجد مواقع بعد." />
                           ) : (
-                            <div className="table-wrap">
-                              <table className="table">
-                                <thead>
-                                  <tr>
-                                    <th>المسار</th>
-                                    <th>الموقع</th>
-                                    <th>النوع</th>
-                                  </tr>
-                                </thead>
-                                <tbody>
-                                  {(locations.data ?? []).map((loc) => (
-                                    <tr key={loc.id}>
-                                      <td className="text-cell">{loc.full_path ?? loc.code}</td>
-                                      <td className="text-cell">{loc.name}</td>
-                                      <td>{KIND_AR[loc.kind] ?? loc.kind}</td>
-                                    </tr>
-                                  ))}
-                                </tbody>
-                              </table>
+                            <div>
+                              {(locations.data ?? []).map((loc) => (
+                                <div key={loc.id} style={{ padding: "0.3rem 0", overflowWrap: "anywhere" }}>
+                                  <div>{loc.full_path ?? loc.code}</div>
+                                  <div className="muted">
+                                    {loc.name} · {KIND_AR[loc.kind] ?? loc.kind}
+                                  </div>
+                                </div>
+                              ))}
                             </div>
                           )}
                           {canCreate && (
@@ -356,7 +347,8 @@ export default function WarehousesPage() {
                               </Button>
                             </form>
                           )}
-                </>
+                </div>
+</>
               ) : null
             }
           />

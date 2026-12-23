@@ -1,0 +1,228 @@
+// وضع عرض مرتجع البيع: بيانات وبنود وإجماليات وقيد الترحيل، مع أزرار
+// تناسب الحالة: ترحيل/حذف للمسودة، وعكس بقيد للمرحّل.
+//
+// بنود المرتجع لا تُعدَّل بعد الحفظ (الخادم يرفض تعديل البنود صراحةً لأنها
+// تُعيد حساب التكلفة والتتبّع): المسودة الخطأ تُحذف ويُنشأ غيرها.
+import { useState } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import {
+  apiDelete,
+  apiGet,
+  apiPost,
+  companyIdOf,
+  fmtMoney,
+  type SalesReturn,
+} from "../api";
+import { useAuth } from "../auth";
+import { usePermissions } from "../permissions";
+import { Button } from "../components/Button";
+import { PrintDocumentButton } from "../components/PrintDocumentButton";
+import { DocumentChatter } from "../components/DocumentChatter";
+import {
+  DocFields,
+  DocSection,
+  DocTotals,
+  DocViewPage,
+  JournalLink,
+} from "../components/DocumentView";
+import { DocumentStatusBadge, ErrorBox, useLoad } from "../components/ui";
+import { fmtDateDMY } from "../dates";
+
+export default function SalesReturnDetailPage() {
+  const { id } = useParams();
+  const { user } = useAuth();
+  const { hasPerm } = usePermissions();
+  const companyId = companyIdOf(user);
+  const navigate = useNavigate();
+  const canPost = hasPerm("retail:post");
+  const canReverse = hasPerm("retail:reverse");
+  const canDelete = hasPerm("retail:delete");
+  const [busy, setBusy] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
+
+  const record = useLoad<SalesReturn>(
+    () => apiGet<SalesReturn>(`/retail/returns/${id}/?company=${companyId}`),
+    [id, companyId, reloadKey],
+  );
+
+  const doc = record.data;
+  const status = doc?.status ?? "";
+
+  const run = async (work: () => Promise<unknown>, fallback: string) => {
+    setBusy(true);
+    setActionError(null);
+    try {
+      await work();
+      setReloadKey((k) => k + 1);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : fallback);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const post = () => {
+    if (
+      !window.confirm(
+        `ترحيل المرتجع ${doc?.number ?? id} بمبلغ ${fmtMoney(doc?.total ?? 0)}؟ ` +
+          "سيُعاد المخزون ويُنشأ القيد.",
+      )
+    )
+      return;
+    void run(() => apiPost(`/retail/returns/${id}/post/`, {}), "تعذّر ترحيل المرتجع");
+  };
+
+  const reverse = () => {
+    const reason = window.prompt(
+      `سبب عكس المرتجع ${doc?.number ?? id}؟ يُسجَّل في سجل التدقيق.`,
+      "",
+    );
+    if (reason === null) return;
+    if (!reason.trim()) {
+      setActionError("عكس المرتجع يحتاج سببًا مكتوبًا.");
+      return;
+    }
+    void run(
+      () => apiPost(`/retail/returns/${id}/reverse/`, { reason: reason.trim() }),
+      "تعذّر عكس المرتجع",
+    );
+  };
+
+  const removeDraft = () => {
+    if (!window.confirm("حذف مسودة المرتجع نهائيًا؟ لا يمكن التراجع.")) return;
+    setBusy(true);
+    setActionError(null);
+    apiDelete(`/retail/returns/${id}/?company=${companyId}`)
+      .then(() => navigate("/retail/returns"))
+      .catch((err) => setActionError(err instanceof Error ? err.message : "تعذّر حذف المسودة"))
+      .finally(() => setBusy(false));
+  };
+
+  return (
+    <DocViewPage
+      title={doc ? `مرتجع بيع ${doc.number ?? `مسودة #${doc.id}`}` : "مرتجع بيع"}
+      subtitle="عرض المستند — البيانات والبنود والإجماليات"
+      badge={doc ? <DocumentStatusBadge status={doc.status} /> : undefined}
+      backTo="/retail/returns"
+      backLabel="← رجوع لمرتجعات البيع"
+      actions={
+        <>
+          {status === "DRAFT" && canPost && (
+            <Button variant="primary" size="sm" type="button" disabled={busy} onClick={post}>
+              {busy ? "جارٍ التنفيذ…" : "ترحيل"}
+            </Button>
+          )}
+          {status === "DRAFT" && canDelete && (
+            <Button variant="outline-danger" size="sm" type="button" disabled={busy} onClick={removeDraft}>
+              حذف المسودة
+            </Button>
+          )}
+          {status === "POSTED" && canReverse && (
+            <Button variant="outline-danger" size="sm" type="button" disabled={busy} onClick={reverse}>
+              عكس بقيد
+            </Button>
+          )}
+          <PrintDocumentButton docType="sales_return" id={Number(id)} />
+        </>
+      }
+      loading={record.loading}
+      error={record.error}
+      missing={doc ? undefined : "المرتجع غير موجود."}
+    >
+      {doc && (
+        <>
+          <ErrorBox message={actionError} />
+          {status === "POSTED" && (
+            <p className="muted">المرتجع مرحّل: لا تُعدَّل بنوده — يُعكس بقيد ثم يُنشأ غيره.</p>
+          )}
+
+          <DocFields
+            rows={[
+              { label: "الرقم", value: doc.number ?? "— (يُمنح عند الترحيل)" },
+              { label: "التاريخ", value: fmtDateDMY(doc.return_date) },
+              { label: "العميل", value: doc.customer_name ?? "—" },
+              { label: "الفرع", value: doc.branch_name ?? "—" },
+              {
+                label: "فاتورة البيع",
+                value: doc.sales_invoice ? (
+                  <Link to={`/retail/invoices/${doc.sales_invoice}`}>فاتورة #{doc.sales_invoice}</Link>
+                ) : (
+                  "بدون فاتورة"
+                ),
+              },
+              {
+                label: "قيد الترحيل",
+                value: doc.journal_number ? (
+                  <JournalLink number={doc.journal_number} />
+                ) : (
+                  "لم يُرحَّل بعد"
+                ),
+              },
+            ]}
+          />
+
+          <DocSection title="البنود">
+            <div className="table-wrap">
+              <table className="table">
+                {/* الخصم والضريبة في سطر تفاصيل تحت الصنف: لا تمرير أفقي. */}
+                <thead>
+                  <tr>
+                    <th>الصنف</th>
+                    <th className="num">الكمية</th>
+                    <th className="num">سعر الوحدة</th>
+                    <th className="num">إجمالي السطر</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(doc.lines ?? []).map((line, index) => (
+                    <tr key={line.id ?? index}>
+                      <td>
+                        {line.product_name ?? line.product}
+                        <div className="muted small">
+                          {[
+                            Number(line.discount_amount ?? 0)
+                              ? `خصم: ${fmtMoney(Number(line.discount_amount))}`
+                              : null,
+                            `ضريبة ${line.tax_rate}%`,
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </div>
+                      </td>
+                      <td className="num">{line.quantity}</td>
+                      <td className="num">{fmtMoney(Number(line.unit_price ?? 0))}</td>
+                      <td className="num">{fmtMoney(Number(line.line_total ?? 0))}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </DocSection>
+
+          <DocTotals
+            rows={[
+              { label: "الإجمالي قبل الضريبة", value: fmtMoney(Number(doc.subtotal ?? 0)) },
+              { label: "الخصم", value: fmtMoney(Number(doc.discount_total ?? 0)) },
+              ...(Number(doc.adjustments_total ?? 0) !== 0
+                ? [
+                    { label: "تسويات", value: fmtMoney(Number(doc.adjustments_total ?? 0)) },
+                    {
+                      label: "ضريبة التسويات",
+                      value: fmtMoney(Number(doc.adjustments_tax_total ?? 0)),
+                    },
+                  ]
+                : []),
+              { label: "الضريبة", value: fmtMoney(Number(doc.tax_total ?? 0)) },
+              { label: "الإجمالي", value: fmtMoney(Number(doc.total ?? 0)), strong: true },
+            ]}
+          />
+
+          <DocSection title="السجل">
+            <DocumentChatter endpoint={`/retail/returns/${doc.id}/history/`} />
+          </DocSection>
+        </>
+      )}
+    </DocViewPage>
+  );
+}

@@ -1,5 +1,5 @@
-// صفحة تفاصيل فاتورة الشراء: كانت القائمة بلا أي طريق لفتح المستند،
-// فالمسودة لا تُرحَّل ولا تُحذف — وتمنع إقفال السنة بلا مخرج من الشاشة.
+// وضع عرض فاتورة الشراء: بيانات وبنود وإجماليات وبماذا سُدِّدت وقيد الترحيل،
+// مع أزرار تناسب الحالة: تعديل/ترحيل/حذف للمسودة، وعكس بقيد للمرحّلة.
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
@@ -13,10 +13,19 @@ import {
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, PaymentStatusBadge } from "../components/ui";
-import { fmtDateDMY } from "../dates";
-import { DOCUMENT_STATUS_AR, labelOf } from "../labels";
 import { Button } from "../components/Button";
+import { PrintDocumentButton } from "../components/PrintDocumentButton";
+import { DocumentChatter } from "../components/DocumentChatter";
+import { AttachmentsCard } from "../components/Attachments";
+import {
+  DocFields,
+  DocSection,
+  DocTotals,
+  DocViewPage,
+  JournalLink,
+} from "../components/DocumentView";
+import { DocumentStatusBadge, ErrorBox, PaymentStatusBadge, useLoad } from "../components/ui";
+import { fmtDateDMY } from "../dates";
 
 /** المصدر كما يقرأه المحاسب: «شيك صادر رقم …» أو «دفعة مورّد رقم …». */
 const SOURCE_LABEL: Record<InvoiceSettlement["source"], string> = {
@@ -38,10 +47,12 @@ export default function PurchaseInvoiceDetailPage() {
   const { hasPerm } = usePermissions();
   const companyId = companyIdOf(user);
   const navigate = useNavigate();
+  const canEdit = hasPerm("purchasing:edit");
   const canPost = hasPerm("purchasing:post");
+  const canReverse = hasPerm("purchasing:reverse");
   const canDelete = hasPerm("purchasing:delete");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
 
   const invoice = useLoad<PurchaseInvoice>(
@@ -49,163 +60,243 @@ export default function PurchaseInvoiceDetailPage() {
     [id, companyId, reloadKey],
   );
 
-  const post = async () => {
-    // الترحيل لا يُردّ إلا بقيد عكسي: ضغطة سهو تنشئ قيدًا وحركة مخزون.
-    if (
-      !window.confirm(
-        "ترحيل فاتورة الشراء؟ سيُنشأ قيد محاسبي وتُحدَّث تكلفة المخزون، ولا يمكن التراجع إلا بالعكس.",
-      )
-    )
-      return;
+  const doc = invoice.data;
+  const status = doc?.status ?? "";
+
+  const run = async (work: () => Promise<unknown>, fallback: string) => {
     setBusy(true);
-    setError(null);
+    setActionError(null);
     try {
-      await apiPost(`/purchasing/invoices/${id}/post/`, {});
+      await work();
       setReloadKey((k) => k + 1);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "تعذّر ترحيل الفاتورة");
+      setActionError(err instanceof Error ? err.message : fallback);
     } finally {
       setBusy(false);
     }
   };
 
-  const remove = async () => {
-    if (!window.confirm("حذف المسودة نهائيًا؟ لا يمكن التراجع.")) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await apiDelete(`/purchasing/invoices/${id}/`);
-      navigate("/purchasing/invoices");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "تعذّر حذف المسودة");
-      setBusy(false);
-    }
+  const post = () => {
+    // الترحيل لا يُردّ إلا بقيد عكسي: ضغطة سهو تنشئ قيدًا وحركة مخزون.
+    if (
+      !window.confirm(
+        `ترحيل فاتورة الشراء ${doc?.number ?? id} بمبلغ ${fmtMoney(doc?.total ?? 0)}؟ ` +
+          "سيُنشأ قيد محاسبي وتُحدَّث تكلفة المخزون، ولا يمكن التراجع إلا بالعكس.",
+      )
+    )
+      return;
+    void run(() => apiPost(`/purchasing/invoices/${id}/post/`, {}), "تعذّر ترحيل الفاتورة");
   };
 
-  const doc = invoice.data;
+  const reverse = () => {
+    const reason = window.prompt(
+      `سبب عكس فاتورة الشراء ${doc?.number ?? id}؟ يُسجَّل في سجل التدقيق.`,
+      "",
+    );
+    if (reason === null) return;
+    if (!reason.trim()) {
+      setActionError("عكس الفاتورة يحتاج سببًا مكتوبًا.");
+      return;
+    }
+    void run(
+      () => apiPost(`/purchasing/invoices/${id}/reverse/`, { reason: reason.trim() }),
+      "تعذّر عكس الفاتورة",
+    );
+  };
+
+  const removeDraft = () => {
+    if (!window.confirm("حذف المسودة نهائيًا؟ لا يمكن التراجع.")) return;
+    setBusy(true);
+    setActionError(null);
+    apiDelete(`/purchasing/invoices/${id}/`)
+      .then(() => navigate("/purchasing/invoices"))
+      .catch((err) =>
+        setActionError(err instanceof Error ? err.message : "تعذّر حذف المسودة"),
+      )
+      .finally(() => setBusy(false));
+  };
+
+  const actions = (
+    <>
+      {status === "DRAFT" && canEdit && (
+        <Link className="btn btn-primary btn-sm" to={`/purchasing/invoices/${id}/edit`}>
+          تعديل
+        </Link>
+      )}
+      {status === "DRAFT" && canPost && (
+        <Button variant="primary" size="sm" type="button" disabled={busy} onClick={post}>
+          {busy ? "جارٍ التنفيذ…" : "ترحيل"}
+        </Button>
+      )}
+      {status === "DRAFT" && canDelete && (
+        <Button variant="outline-danger" size="sm" type="button" disabled={busy} onClick={removeDraft}>
+          حذف المسودة
+        </Button>
+      )}
+      {status === "POSTED" && canReverse && (
+        <Button variant="outline-danger" size="sm" type="button" disabled={busy} onClick={reverse}>
+          عكس بقيد
+        </Button>
+      )}
+      <PrintDocumentButton docType="purchase_invoice" id={Number(id)} />
+    </>
+  );
 
   return (
-    <div>
-      <PageHeader title={doc ? `فاتورة شراء ${doc.number ?? `مسودة #${doc.id}`}` : "فاتورة شراء"} />
-      <div style={{ marginBottom: "0.75rem" }}>
-        <Link className="btn btn-outline-secondary" to="/purchasing/invoices">
-          ← رجوع لفواتير الشراء
-        </Link>
-      </div>
-      {invoice.loading ? (
-        <Loading />
-      ) : invoice.error ? (
-        <ErrorBox message={invoice.error} />
-      ) : !doc ? (
-        <p className="muted">الفاتورة غير موجودة.</p>
-      ) : (
-        <Card title="بيانات الفاتورة">
-          <div className="table-wrap">
-            <table className="table table--compact">
-              <tbody>
-                <tr><td>الحالة</td><td>{labelOf(DOCUMENT_STATUS_AR, doc.status ?? "")}</td></tr>
-                <tr><td>حالة السداد</td><td><PaymentStatusBadge status={doc.payment_status} /></td></tr>
-                <tr><td>المورّد</td><td>{doc.supplier_name ?? "—"}</td></tr>
-                <tr><td>الفرع</td><td>{doc.branch_name ?? "—"}</td></tr>
-                <tr><td>التاريخ</td><td className="nowrap">{fmtDateDMY(doc.invoice_date)}</td></tr>
-                {doc.due_date && <tr><td>الاستحقاق</td><td className="nowrap">{fmtDateDMY(doc.due_date)}</td></tr>}
-                <tr><td>الإجمالي قبل الضريبة</td><td className="num">{fmtMoney(doc.subtotal ?? 0)}</td></tr>
-                <tr><td>الضريبة</td><td className="num">{fmtMoney(doc.tax_total ?? 0)}</td></tr>
-                {Number(doc.wht_amount ?? 0) > 0 && (
-                  <tr><td>خصم المنبع</td><td className="num">{fmtMoney(doc.wht_amount ?? 0)}</td></tr>
-                )}
-                <tr><td className="num"><strong>الإجمالي</strong></td><td><strong>{fmtMoney(doc.total ?? 0)}</strong></td></tr>
-                {doc.journal_number && <tr><td>قيد الترحيل</td><td>{doc.journal_number}</td></tr>}
-              </tbody>
-            </table>
-          </div>
+    <DocViewPage
+      title={doc ? `فاتورة شراء ${doc.number ?? `مسودة #${doc.id}`}` : "فاتورة شراء"}
+      subtitle="عرض المستند — البيانات والبنود والإجماليات والسداد"
+      badge={
+        doc ? (
+          <span className="doc-hero-actions">
+            <DocumentStatusBadge status={doc.status} />
+            {doc.status !== "REVERSED" && <PaymentStatusBadge status={doc.payment_status} />}
+          </span>
+        ) : undefined
+      }
+      backTo="/purchasing/invoices"
+      backLabel="← رجوع لفواتير الشراء"
+      actions={actions}
+      loading={invoice.loading}
+      error={invoice.error}
+      missing={doc ? undefined : "الفاتورة غير موجودة."}
+    >
+      {doc && (
+        <>
+          <ErrorBox message={actionError} />
+          {status === "POSTED" && (
+            <p className="muted">
+              الفاتورة مرحّلة: لا تُعدَّل بعد الترحيل — تُعكس بقيد بسبب مكتوب.
+            </p>
+          )}
 
-          <h3 className="sub-title">البنود</h3>
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr><th>الصنف</th><th>الكمية</th><th>تكلفة الوحدة</th><th>الضريبة %</th><th>الإجمالي</th></tr>
-              </thead>
-              <tbody>
-                {(doc.lines ?? []).map((line, index) => (
-                  <tr key={line.id ?? index}>
-                    <td>{line.product_name ?? line.product}</td>
-                    <td>{line.quantity}</td>
-                    <td className="num">{fmtMoney(line.unit_cost)}</td>
-                    <td>{line.tax_rate}</td>
-                    <td className="num">{fmtMoney(line.line_total ?? 0)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DocFields
+            rows={[
+              { label: "الرقم", value: doc.number ?? "— (يُمنح عند الترحيل)" },
+              { label: "التاريخ", value: fmtDateDMY(doc.invoice_date) },
+              { label: "الاستحقاق", value: doc.due_date ? fmtDateDMY(doc.due_date) : "—", hideWhenEmpty: true },
+              { label: "المورّد", value: doc.supplier_name ?? "—" },
+              { label: "الفرع", value: doc.branch_name ?? "—" },
+              { label: "مخزن الاستلام", value: doc.warehouse_name ?? "—", hideWhenEmpty: true },
+              {
+                label: "العملة",
+                value:
+                  doc.currency && Number(doc.exchange_rate ?? 1) !== 1
+                    ? `أجنبية — سعر الصرف ${doc.exchange_rate}`
+                    : "عملة الشركة",
+              },
+              {
+                label: "قيد الترحيل",
+                value: doc.journal_number ? <JournalLink number={doc.journal_number} /> : "لم تُرحَّل بعد",
+              },
+            ]}
+          />
 
-          <h3 className="sub-title">بماذا سُدِّدت</h3>
-          {(doc.allocations ?? []).length === 0 ? (
-            <p className="muted">لا يوجد سداد مسجَّل على هذه الفاتورة.</p>
-          ) : (
+          <DocSection title="البنود">
             <div className="table-wrap">
-              <table className="table table--compact">
+              <table className="table">
+                {/* الوحدة والضريبة في سطر تفاصيل تحت الصنف: لا تمرير أفقي. */}
                 <thead>
                   <tr>
-                    <th>المصدر</th>
-                    <th>الرقم</th>
-                    <th>تاريخ السداد</th>
-                    <th className="num">المبلغ</th>
-                    <th>المستند</th>
+                    <th>الصنف</th>
+                    <th className="num">الكمية</th>
+                    <th className="num">تكلفة الوحدة</th>
+                    <th className="num">إجمالي السطر</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {(doc.allocations ?? []).map((row) => {
-                    const href = settlementLink(row);
-                    return (
-                      <tr key={`${row.source}-${row.source_id}`}>
-                        <td>{SOURCE_LABEL[row.source] ?? row.source}</td>
-                        <td className="nowrap">{row.number || "—"}</td>
-                        <td className="nowrap">{fmtDateDMY(row.date)}</td>
-                        <td className="num">{fmtMoney(Number(row.amount))}</td>
-                        <td>
-                          {href ? (
-                            <Link to={href}>
-                              {row.source === "cheque" ? `شيك ${row.number}` : `دفعة ${row.number}`}
-                            </Link>
-                          ) : (
-                            <span className="text-muted">—</span>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
+                  {(doc.lines ?? []).map((line, index) => (
+                    <tr key={line.id ?? index}>
+                      <td>
+                        {line.product_name ?? line.product}
+                        <div className="muted small">
+                          {[
+                            line.unit_name ? `الوحدة: ${line.unit_name}` : null,
+                            `ضريبة ${line.tax_rate}%`,
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </div>
+                      </td>
+                      <td className="num">{line.quantity}</td>
+                      <td className="num">{fmtMoney(Number(line.unit_cost ?? 0))}</td>
+                      <td className="num">{fmtMoney(Number(line.line_total ?? 0))}</td>
+                    </tr>
+                  ))}
                 </tbody>
-                <tfoot>
-                  <tr>
-                    <td colSpan={3}><strong>المتبقي</strong></td>
-                    <td className="num"><strong>{fmtMoney(Number(doc.remaining_amount ?? 0))}</strong></td>
-                    <td />
-                  </tr>
-                </tfoot>
               </table>
             </div>
-          )}
+          </DocSection>
 
-          <ErrorBox message={error} />
-          <div className="form-actions">
-            {doc.status === "DRAFT" && canPost && (
-              <Button variant="primary" type="button" disabled={busy} onClick={() => void post()}>
-                {busy ? "جارٍ التنفيذ…" : "ترحيل الفاتورة"}
-              </Button>
+          <DocTotals
+            rows={[
+              { label: "الإجمالي قبل الضريبة", value: fmtMoney(Number(doc.subtotal ?? 0)) },
+              { label: "الضريبة", value: fmtMoney(Number(doc.tax_total ?? 0)) },
+              ...(Number(doc.wht_amount ?? 0) > 0
+                ? [{ label: "خصم المنبع", value: fmtMoney(Number(doc.wht_amount ?? 0)) }]
+                : []),
+              { label: "الإجمالي", value: fmtMoney(Number(doc.total ?? 0)), strong: true },
+              { label: "المسدَّد", value: fmtMoney(Number(doc.paid_amount ?? 0)) },
+              { label: "المتبقي", value: fmtMoney(Number(doc.remaining_amount ?? 0)), strong: true },
+            ]}
+          />
+
+          <DocSection title="بماذا سُدِّدت">
+            {(doc.allocations ?? []).length === 0 ? (
+              <p className="muted">لا يوجد سداد مسجَّل على هذه الفاتورة.</p>
+            ) : (
+              <div className="table-wrap">
+                <table className="table table--compact">
+                  <thead>
+                    <tr>
+                      <th>المصدر</th>
+                      <th>الرقم</th>
+                      <th>تاريخ السداد</th>
+                      <th className="num">المبلغ</th>
+                      <th>المستند</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(doc.allocations ?? []).map((row) => {
+                      const href = settlementLink(row);
+                      return (
+                        <tr key={`${row.source}-${row.source_id}`}>
+                          <td>{SOURCE_LABEL[row.source] ?? row.source}</td>
+                          <td className="nowrap">{row.number || "—"}</td>
+                          <td className="nowrap">{fmtDateDMY(row.date)}</td>
+                          <td className="num">{fmtMoney(Number(row.amount))}</td>
+                          <td>
+                            {href ? (
+                              <Link to={href}>
+                                {row.source === "cheque" ? `شيك ${row.number}` : `دفعة ${row.number}`}
+                              </Link>
+                            ) : (
+                              <span className="text-muted">—</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                  <tfoot>
+                    <tr>
+                      <td colSpan={3}><strong>المتبقي</strong></td>
+                      <td className="num"><strong>{fmtMoney(Number(doc.remaining_amount ?? 0))}</strong></td>
+                      <td />
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
             )}
-            {doc.status === "DRAFT" && canDelete && (
-              <Button variant="outline-danger" type="button" disabled={busy} onClick={() => void remove()}>
-                حذف المسودة
-              </Button>
-            )}
-            {doc.status !== "DRAFT" && (
-              <p className="muted">الفاتورة مرحّلة — تُعكس من زر «عكس» في قائمة فواتير الشراء، لا تُحذف.</p>
-            )}
-          </div>
-        </Card>
+          </DocSection>
+
+          <AttachmentsCard model="purchasing.purchaseinvoice" objectId={doc.id} title="مرفقات الفاتورة" />
+
+          <DocSection title="السجل">
+            <DocumentChatter endpoint={`/purchasing/invoices/${doc.id}/history/`} />
+          </DocSection>
+        </>
       )}
-    </div>
+    </DocViewPage>
   );
 }

@@ -37,6 +37,9 @@ import {
 import DashboardPage from "./pages/Dashboard";
 const InvoicesPage = lazy(() => import("./pages/Invoices"));
 const InvoiceDetailPage = lazy(() => import("./pages/InvoiceDetail"));
+const SalesReturnDetailPage = lazy(() => import("./pages/SalesReturnDetail"));
+const CustomerReceiptDetailPage = lazy(() => import("./pages/CustomerReceiptDetail"));
+const SupplierPaymentDetailPage = lazy(() => import("./pages/SupplierPaymentDetail"));
 const JournalsPage = lazy(() => import("./pages/Journals"));
 const SourceDocumentPage = lazy(() => import("./pages/SourceDocument"));
 const ChartOfAccountsPage = lazy(() => import("./pages/ChartOfAccounts"));
@@ -1090,6 +1093,7 @@ export default function App() {
                   <Route path="/retail/invoices" element={<InvoicesPage />} />
                   <Route path="/retail/invoices/new" element={<InvoicesPage />} />
                   <Route path="/retail/invoices/:id" element={<InvoiceDetailPage />} />
+                  <Route path="/retail/invoices/:id/edit" element={<InvoicesPage />} />
                   <Route path="/retail/pos" element={<PosPage />} />
                   <Route path="/retail/stock" element={<StockPage />} />
                   <Route path="/retail/opening-stock" element={<OpeningStockPage />} />
@@ -1099,8 +1103,10 @@ export default function App() {
                   <Route path="/retail/orders/new" element={<SalesOrdersPage />} />
                   <Route path="/retail/returns" element={<SalesReturnsPage />} />
                   <Route path="/retail/returns/new" element={<SalesReturnsPage />} />
+                  <Route path="/retail/returns/:id" element={<SalesReturnDetailPage />} />
                   <Route path="/retail/receipts" element={<CustomerReceiptsPage />} />
                   <Route path="/retail/receipts/new" element={<CustomerReceiptsPage />} />
+                  <Route path="/retail/receipts/:id" element={<CustomerReceiptDetailPage />} />
                   <Route path="/retail/customer-advances" element={<CustomerAdvancesPage />} />
                   <Route path="/retail/customer-advances/new" element={<CustomerAdvancesPage />} />
                   <Route path="/retail/transfers" element={<TransfersPage />} />
@@ -1123,10 +1129,12 @@ export default function App() {
                   <Route path="/purchasing/invoices" element={<PurchaseInvoicesPage />} />
                   <Route path="/purchasing/invoices/new" element={<PurchaseInvoicesPage />} />
                   <Route path="/purchasing/invoices/:id" element={<PurchaseInvoiceDetailPage />} />
+                  <Route path="/purchasing/invoices/:id/edit" element={<PurchaseInvoicesPage />} />
                   <Route path="/purchasing/returns" element={<PurchaseReturnsPage />} />
                   <Route path="/purchasing/returns/new" element={<PurchaseReturnsPage />} />
                   <Route path="/purchasing/payments" element={<SupplierPaymentsPage />} />
                   <Route path="/purchasing/payments/new" element={<SupplierPaymentsPage />} />
+                  <Route path="/purchasing/payments/:id" element={<SupplierPaymentDetailPage />} />
                   <Route path="/purchasing/supplier-advances" element={<SupplierAdvancesPage />} />
                   <Route path="/purchasing/supplier-advances/new" element={<SupplierAdvancesPage />} />
                   <Route path="/purchasing/rfqs" element={<RFQsPage />} />

@@ -36,6 +36,7 @@ import { DocumentHistoryPanel } from "../components/DocumentHistory";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
 import { RowActions } from "../components/RowActions";
+import { rowLinkProps } from "../components/DocumentView";
 
 const STATUS_OPTIONS = [
   { value: "DRAFT", label: "مسودة" },
@@ -344,8 +345,10 @@ export default function SalesReturnsPage() {
                   </thead>
                   <tbody>
                     {(returns.data ?? []).map((r) => (
-                      <tr key={r.id}>
-                        <td>{r.number ?? r.id}</td>
+                      <tr key={r.id} {...rowLinkProps(`/retail/returns/${r.id}`, navigate)}>
+                        <td>
+                          <Link to={`/retail/returns/${r.id}`}>{r.number ?? r.id}</Link>
+                        </td>
                         <td className="nowrap">{fmtDateDMY(r.return_date)}</td>
                         <td>{r.customer_name ?? "—"}</td>
                         <td className="num">{fmtMoney(r.total ?? 0)}</td>

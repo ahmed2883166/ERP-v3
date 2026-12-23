@@ -4,7 +4,7 @@
 import { useState } from "react";
 import { apiGet, companyIdOf, fmtMoney, type Partner } from "../../api";
 import { useAuth } from "../../auth";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad, type DataTableColumn } from "../../components/ui";
 import { ReportEmpty } from "../../components/ReportEmpty";
 import { ReportToolbar } from "../../components/ReportToolbar";
 import { DateInput } from "../../components/DateInput";
@@ -95,6 +95,39 @@ export function PartnersMovementsPage() {
     [query],
   );
   const report = rep.data;
+  // نفس الأعمدة الثمانية وبنفس الترتيب، عبر الجدول الموحّد DataTable.
+  const columns: DataTableColumn<MovementRow>[] = [
+    { key: "date", header: "التاريخ", date: true, render: (row) => fmtDateDMY(row.date) },
+    { key: "partner_name", header: "الطرف", text: true, render: (row) => row.partner_name },
+    {
+      key: "partner_type",
+      header: "النوع",
+      width: "4.5rem",
+      render: (row) => (row.partner_type === "supplier" ? "مورّد" : "عميل"),
+    },
+    {
+      key: "doc_type",
+      header: "نوع الحركة",
+      width: "7rem",
+      render: (row) => labelOf(DOC_TYPE_AR, row.doc_type, row.doc_type),
+    },
+    {
+      key: "number",
+      header: "المستند",
+      className: "nowrap",
+      width: "9rem",
+      render: (row) => row.number || "—",
+    },
+    { key: "debit", header: "مدين", numeric: true, width: "6.5rem", render: (row) => fmtMoney(row.debit) },
+    { key: "credit", header: "دائن", numeric: true, width: "6.5rem", render: (row) => fmtMoney(row.credit) },
+    {
+      key: "balance",
+      header: "الرصيد بعد الحركة",
+      numeric: true,
+      width: "7rem",
+      render: (row) => <strong>{fmtMoney(row.balance)}</strong>,
+    },
+  ];
 
   return (
     <div>
@@ -205,38 +238,11 @@ export function PartnersMovementsPage() {
                 hint="لا حركات لهذه الفلاتر — وسّع الفترة أو غيّر الطرف."
               />
             ) : (
-              <div className="table-wrap">
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th>التاريخ</th>
-                      <th>الطرف</th>
-                      <th>النوع</th>
-                      <th>نوع الحركة</th>
-                      <th>المستند</th>
-                      <th>مدين</th>
-                      <th>دائن</th>
-                      <th>الرصيد بعد الحركة</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {report.rows.map((row, i) => (
-                      <tr key={`${row.partner_id}-${row.date}-${row.number}-${i}`}>
-                        <td className="nowrap">{fmtDateDMY(row.date)}</td>
-                        <td>{row.partner_name}</td>
-                        <td>{row.partner_type === "supplier" ? "مورّد" : "عميل"}</td>
-                        <td>{labelOf(DOC_TYPE_AR, row.doc_type, row.doc_type)}</td>
-                        <td>{row.number || "—"}</td>
-                        <td className="num">{fmtMoney(row.debit)}</td>
-                        <td className="num">{fmtMoney(row.credit)}</td>
-                        <td className="num">
-                          <strong>{fmtMoney(row.balance)}</strong>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <DataTable
+                columns={columns}
+                rows={report.rows}
+                rowKey={(row, i) => `${row.partner_id}-${row.date}-${row.number}-${i}`}
+              />
             )}
           </>
         )}

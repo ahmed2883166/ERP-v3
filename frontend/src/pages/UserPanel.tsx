@@ -15,7 +15,7 @@ import { applyTheme, THEMES, type ThemeName } from "../theme";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { groupMenus, isMenuVisible, MODULE_LABELS } from "../nav";
-import { Card, ErrorBox, Loading, PageHeader } from "../components/ui";
+import { DataTable, Card, ErrorBox, Loading, PageHeader } from "../components/ui";
 import MfaEnrollment from "../components/MfaEnrollment";
 
 import { fmtDateTimeDMY } from "../dates";
@@ -486,32 +486,33 @@ export default function UserPanelPage() {
             {permGroups.length === 0 ? (
               <EmptyState title="لا توجد صلاحيات مسجلة." />
             ) : (
-              <div className="table-wrap">
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th>الموديول</th>
-                      <th>الإجراءات المسموحة</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {permGroups.map(([mod, acts]) => (
-                      <tr key={mod}>
-                        <td>{MODULE_LABELS[mod] ?? mod}</td>
-                        <td>
-                          <div className="tag-list">
-                            {acts.map((a) => (
-                              <span key={a} className="tag">
-                                {ACTION_LABELS[a] ?? a}
-                              </span>
-                            ))}
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <DataTable
+                columns={[
+                  {
+                    key: "module",
+                    header: "الموديول",
+                    width: "12rem",
+                    render: ([mod]) => MODULE_LABELS[mod] ?? mod,
+                  },
+                  {
+                    key: "actions",
+                    header: "الإجراءات المسموحة",
+                    text: true,
+                    render: ([, acts]) => (
+                      <div className="tag-list">
+                        {acts.map((a) => (
+                          <span key={a} className="tag">
+                            {ACTION_LABELS[a] ?? a}
+                          </span>
+                        ))}
+                      </div>
+                    ),
+                  },
+                ]}
+                rows={permGroups}
+                rowKey={([mod]) => mod}
+                searchable={false}
+              />
             )}
           </Card>
         </>

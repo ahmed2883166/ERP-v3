@@ -4,7 +4,7 @@
 import { useState } from "react";
 import { apiGet, companyIdOf, fmtMoney } from "../../api";
 import { useAuth } from "../../auth";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { ReportPrint } from "../../components/ReportPrint";
 import { ReportToolbar } from "../../components/ReportToolbar";
 import { DateInput } from "../../components/DateInput";
@@ -141,33 +141,47 @@ export function DeadStockPage() {
               </div>
             </div>
 
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>الفئة العمرية</th>
-                    <th className="num">عدد الأصناف</th>
-                    <th className="num">الكمية</th>
-                    <th className="num">القيمة</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {report.buckets.map((bucket) => (
-                    <tr key={bucket.key}>
-                      <td>{bucket.label_ar}</td>
-                      <td className="num">{Number(bucket.count).toLocaleString("en-US")}</td>
-                      <td className="num">{Number(bucket.quantity).toLocaleString("en-US")}</td>
-                      <td className="num">{bucket.value == null ? "—" : fmtMoney(bucket.value)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+            <div className="sub-block">
+              <h3 className="sub-title">توزيع الفئات العمرية</h3>
+              <DataTable
+                columns={[
+                  {
+                    key: "label_ar",
+                    header: "الفئة العمرية",
+                    text: true,
+                    render: (bucket) => bucket.label_ar,
+                  },
+                  {
+                    key: "count",
+                    header: "عدد الأصناف",
+                    numeric: true,
+                    render: (bucket) => Number(bucket.count).toLocaleString("en-US"),
+                  },
+                  {
+                    key: "quantity",
+                    header: "الكمية",
+                    numeric: true,
+                    render: (bucket) => Number(bucket.quantity).toLocaleString("en-US"),
+                  },
+                  {
+                    key: "value",
+                    header: "القيمة",
+                    numeric: true,
+                    render: (bucket) => (bucket.value == null ? "—" : fmtMoney(bucket.value)),
+                  },
+                ]}
+                rows={report.buckets}
+                rowKey={(bucket) => bucket.key}
+                searchable={false}
+              />
             </div>
 
             {report.rows.length === 0 ? (
               <p className="muted">لا توجد بيانات بعد.</p>
             ) : (
-              <div className="table-wrap">
+              <div className="sub-block">
+                <h3 className="sub-title">تفاصيل الأصناف الراكدة</h3>
+                <div className="table-wrap">
                 <table className="table">
                   <thead>
                     <tr>
@@ -215,6 +229,7 @@ export function DeadStockPage() {
                     </tr>
                   </tfoot>
                 </table>
+                </div>
               </div>
             )}
             <p className="muted">{report.cost_basis_ar}</p>

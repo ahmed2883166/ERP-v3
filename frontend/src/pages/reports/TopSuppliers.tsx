@@ -3,7 +3,15 @@
 import { useState } from "react";
 import { apiGet, companyIdOf, fmtMoney } from "../../api";
 import { useAuth } from "../../auth";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import {
+  Card,
+  DataTable,
+  ErrorBox,
+  Loading,
+  PageHeader,
+  useLoad,
+  type DataTableColumn,
+} from "../../components/ui";
 import { ReportPrint } from "../../components/ReportPrint";
 import { fmtPeriodArLong } from "../../datesAr";
 import { monthStart, today } from "../commercial";
@@ -67,6 +75,35 @@ export function TopSuppliersPage() {
     ? rows.reduce((best, row) => (toCents(row.total) > toCents(best.total) ? row : best), rows[0])
     : null;
   const invoiceCount = rows.reduce((sum, row) => sum + row.invoice_count, 0);
+  // نفس الأعمدة الخمسة وبنفس الترتيب، عبر الجدول الموحّد DataTable.
+  const tableRows = rows.map((row, index) => ({
+    ...row,
+    idx: index + 1,
+    share:
+      grandCents > 0 ? Math.round((toCents(row.total) / grandCents) * 10000) / 100 : 0,
+  }));
+  const columns: DataTableColumn<(typeof tableRows)[number]>[] = [
+    { key: "idx", header: "#", numeric: true, width: "3.5rem", render: (row) => row.idx },
+    { key: "supplier_name", header: "المورد", text: true, render: (row) => row.supplier_name },
+    {
+      key: "invoice_count",
+      header: "عدد الفواتير",
+      numeric: true,
+      render: (row) => row.invoice_count,
+    },
+    {
+      key: "total",
+      header: "صافي المشتريات",
+      numeric: true,
+      render: (row) => fmtMoney(row.total),
+    },
+    {
+      key: "share",
+      header: "النسبة من الإجمالي",
+      numeric: true,
+      render: (row) => fmtShare(row.share),
+    },
+  ];
 
   return (
     <div>
@@ -146,34 +183,11 @@ export function TopSuppliersPage() {
             {rows.length === 0 ? (
               <p className="muted">لا مشتريات مرحّلة في هذه الفترة.</p>
             ) : (
-              <div className="table-wrap">
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th>#</th>
-                      <th>المورد</th>
-                      <th className="num">عدد الفواتير</th>
-                      <th className="num">صافي المشتريات</th>
-                      <th className="num">النسبة من الإجمالي</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {rows.map((row, index) => {
-                      const share =
-                        grandCents > 0 ? Math.round((toCents(row.total) / grandCents) * 10000) / 100 : 0;
-                      return (
-                        <tr key={row.supplier_id}>
-                          <td className="num">{index + 1}</td>
-                          <td>{row.supplier_name}</td>
-                          <td className="num">{row.invoice_count}</td>
-                          <td className="num">{fmtMoney(row.total)}</td>
-                          <td className="num">{fmtShare(share)}</td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+              <DataTable
+                columns={columns}
+                rows={tableRows}
+                rowKey={(row) => row.supplier_id}
+              />
             )}
           </>
         )}

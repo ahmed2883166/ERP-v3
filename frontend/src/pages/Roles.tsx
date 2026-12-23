@@ -11,7 +11,7 @@ import {
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
+import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
 
@@ -296,84 +296,95 @@ export default function RolesPage() {
         ) : (roles.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد أدوار بعد." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الاسم</th>
-                  <th>الكود</th>
-                  <th>النوع</th>
-                  <th>الصلاحيات</th>
-                  {(canEdit || canDelete) && <th>إجراءات</th>}
-                </tr>
-              </thead>
-              <tbody>
-                {(roles.data ?? []).map((r) => (
-                  <tr key={r.id}>
-                    <td>
-                      <div>{r.name_ar}</div>
-                      {/* الوصف يشرح لماذا هذا القالب موجود وما لا يمنحه — كان
-                          مخزَّنًا في الخادم ولا يظهر في القائمة. */}
-                      {r.description ? <small className="muted">{r.description}</small> : null}
-                    </td>
-                    <td dir="ltr">{r.code}</td>
-                    <td>{r.is_default ? <span className="badge badge-core">قالب جاهز</span> : "مخصص"}</td>
-                    <td>
-                      {/* كانت أكوادًا إنجليزية خام في خلية واحدة عملاقة.
-                          الآن: ملخص بالموديول، وبفتحه تظهر الأسماء العربية. */}
-                      {(r.permissions ?? []).length === 0 ? (
-                        <span className="muted">—</span>
-                      ) : (
-                        <details className="perm-summary">
-                          <summary>
-                            {(r.permissions ?? []).length} صلاحية في{" "}
-                            {
-                              new Set((r.permissions ?? []).map((p) => moduleOfPerm(p)))
-                                .size
-                            }{" "}
-                            موديول
-                          </summary>
-                          <div className="perm-summary-body">
-                            {Array.from(
-                              (r.permissions ?? []).reduce((acc, p) => {
-                                const mod = moduleOfPerm(p);
-                                const list = acc.get(mod) ?? [];
-                                list.push(p);
-                                acc.set(mod, list);
-                                return acc;
-                              }, new Map<string, string[]>()),
-                            ).map(([mod, codes]) => (
-                              <div key={mod} className="perm-summary-row">
-                                <strong>{mod}:</strong>{" "}
-                                <span>
-                                  {codes.map((c) => nameOfPerm(c)).join("، ")}
-                                </span>
-                              </div>
-                            ))}
+          <DataTable
+            columns={[
+              {
+                key: "name",
+                header: "الاسم",
+                emphasis: "name",
+                render: (r) => r.name_ar,
+                secondary: (r) => r.description,
+              },
+              {
+                key: "code",
+                header: "الكود",
+                className: "nowrap",
+                width: "8rem",
+                render: (r) => <span dir="ltr">{r.code}</span>,
+              },
+              {
+                key: "type",
+                header: "النوع",
+                width: "8rem",
+                render: (r) => (r.is_default ? <span className="badge badge-core">قالب جاهز</span> : "مخصص"),
+              },
+              {
+                key: "permissions",
+                header: "الصلاحيات",
+                text: true,
+                render: (r) =>
+                  (r.permissions ?? []).length === 0 ? (
+                    <span className="muted">—</span>
+                  ) : (
+                    <details className="perm-summary">
+                      <summary>
+                        {(r.permissions ?? []).length} صلاحية في{" "}
+                        {new Set((r.permissions ?? []).map((p) => moduleOfPerm(p))).size} موديول
+                      </summary>
+                      <div className="perm-summary-body">
+                        {Array.from(
+                          (r.permissions ?? []).reduce((acc, p) => {
+                            const mod = moduleOfPerm(p);
+                            const list = acc.get(mod) ?? [];
+                            list.push(p);
+                            acc.set(mod, list);
+                            return acc;
+                          }, new Map<string, string[]>()),
+                        ).map(([mod, codes]) => (
+                          <div key={mod} className="perm-summary-row">
+                            <strong>{mod}:</strong>{" "}
+                            <span>{codes.map((c) => nameOfPerm(c)).join("، ")}</span>
                           </div>
-                        </details>
-                      )}
-                    </td>
-                    {(canEdit || canDelete) && (
-                      <td className="row-actions">
-                        {canEdit && (
-                          <Link className="btn btn-sm btn-outline-primary" to={`/permissions/roles/${r.id}/edit`}>
-                            تعديل
-                          </Link>
-                        )}{" "}
-                        {canDelete && !r.is_default && (
-                          <Button variant="outline-danger" size="sm" type="button" disabled={busyId === r.id} onClick={() => void remove(r)}
-                          >
-                            حذف
-                          </Button>
-                        )}
-                      </td>
-                    )}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                        ))}
+                      </div>
+                    </details>
+                  ),
+              },
+              ...(canEdit || canDelete
+                ? [
+                    {
+                      key: "actions",
+                      header: "إجراءات",
+                      render: (r: Role) => (
+                        <>
+                          {canEdit && (
+                            <Link
+                              className="btn btn-sm btn-outline-primary"
+                              to={`/permissions/roles/${r.id}/edit`}
+                            >
+                              تعديل
+                            </Link>
+                          )}{" "}
+                          {canDelete && !r.is_default && (
+                            <Button
+                              variant="outline-danger"
+                              size="sm"
+                              type="button"
+                              disabled={busyId === r.id}
+                              onClick={() => void remove(r)}
+                            >
+                              حذف
+                            </Button>
+                          )}
+                        </>
+                      ),
+                    },
+                  ]
+                : []),
+            ]}
+            rows={roles.data ?? []}
+            rowKey={(r) => r.id}
+          />
         )}
       </Card>
         </>

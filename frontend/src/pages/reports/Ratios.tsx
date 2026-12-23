@@ -4,7 +4,7 @@
 import { useState } from "react";
 import { apiGet, companyIdOf, fmtMoney } from "../../api";
 import { useAuth } from "../../auth";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { ReportPrint } from "../../components/ReportPrint";
 import { fmtPeriodArLong } from "../../datesAr";
 import { monthStart, today } from "../commercial";
@@ -191,58 +191,73 @@ export default function RatiosPage() {
               return (
                 <div key={cat}>
                   <h3>{cat}</h3>
-                  <div className="table-wrap">
-                    <table className="table">
-                      <thead>
-                        <tr>
-                          <th>النسبة</th>
-                          <th>الصيغة</th>
-                          <th>الأساس</th>
-                          <th>الحالية</th>
-                          <th>السابقة</th>
-                          <th>التغير</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {items.map((r) => (
-                          <tr key={r.key}>
-                            <td>
-                              <strong>{r.label_ar}</strong>
-                            </td>
-                            <td className="muted">{r.formula_ar}</td>
-                            <td className="muted">{r.basis_ar ?? "—"}</td>
-                            <td className="num">{fmtRatio(r.value)}</td>
-                            <td className="num">{fmtRatio(r.prior_value)}</td>
-                            <td className="num">{fmtChange(r.change)}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+                  <DataTable
+                    columns={[
+                      {
+                        key: "label_ar",
+                        header: "النسبة",
+                        text: true,
+                        render: (r) => <strong>{r.label_ar}</strong>,
+                      },
+                      {
+                        key: "formula_ar",
+                        header: "الصيغة",
+                        text: true,
+                        render: (r) => <span className="muted">{r.formula_ar}</span>,
+                      },
+                      {
+                        key: "basis_ar",
+                        header: "الأساس",
+                        text: true,
+                        render: (r) => <span className="muted">{r.basis_ar ?? "—"}</span>,
+                      },
+                      {
+                        key: "value",
+                        header: "الحالية",
+                        numeric: true,
+                        render: (r) => fmtRatio(r.value),
+                      },
+                      {
+                        key: "prior_value",
+                        header: "السابقة",
+                        numeric: true,
+                        render: (r) => fmtRatio(r.prior_value),
+                      },
+                      {
+                        key: "change",
+                        header: "التغير",
+                        numeric: true,
+                        render: (r) => fmtChange(r.change),
+                      },
+                    ]}
+                    rows={items}
+                    rowKey={(r) => r.key}
+                    searchable={false}
+                  />
                 </div>
               );
             })}
             <h3>المكوّنات</h3>
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>البند</th>
-                    <th>الحالي</th>
-                    <th>السابق</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {Object.entries(COMPONENT_LABELS).map(([key, label]) => (
-                    <tr key={key}>
-                      <td>{label}</td>
-                      <td className="num">{fmtMoney(rep.data!.components[key])}</td>
-                      <td className="num">{fmtMoney(rep.data!.prior_components[key])}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <DataTable
+              columns={[
+                { key: "label", header: "البند", text: true, render: (row) => row.label },
+                {
+                  key: "current",
+                  header: "الحالي",
+                  numeric: true,
+                  render: (row) => fmtMoney(rep.data!.components[row.key]),
+                },
+                {
+                  key: "prior",
+                  header: "السابق",
+                  numeric: true,
+                  render: (row) => fmtMoney(rep.data!.prior_components[row.key]),
+                },
+              ]}
+              rows={Object.entries(COMPONENT_LABELS).map(([key, label]) => ({ key, label }))}
+              rowKey={(row) => row.key}
+              searchable={false}
+            />
             <p className="muted">
               «—» تعني أن النسبة غير محسوبة (المقام صفر — مثلًا لا خصوم متداولة أو لا إيرادات في الفترة).
             </p>
@@ -253,32 +268,36 @@ export default function RatiosPage() {
                   نسب الدوران والعائد تُحسب على متوسط أول وآخر الفترة — الرصيد الافتتاحي كما في{" "}
                   {fmtDateDMY(rep.data.averaging.opening_as_of)}. نسب السيولة والمديونية على رصيد آخر الفترة.
                 </p>
-                <div className="table-wrap">
-                  <table className="table">
-                    <thead>
-                      <tr>
-                        <th>البند</th>
-                        <th>أول الفترة</th>
-                        <th>آخر الفترة</th>
-                        <th>المتوسط</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {Object.entries(AVERAGED_LABELS).map(([key, label]) => {
-                        const row = rep.data!.averaging!.components[key];
-                        return (
-                          <tr key={key}>
-                            <td>{label}</td>
-                            <td className="num">{row ? fmtMoney(row.opening) : "—"}</td>
-                            <td className="num">{row ? fmtMoney(row.closing) : "—"}</td>
-                            <td className="num">{row ? fmtMoney(row.average) : "—"}</td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-                {rep.data.averaging.note_ar && <p className="muted">{rep.data.averaging.note_ar}</p>}
+                <DataTable
+                  columns={[
+                    { key: "label", header: "البند", text: true, render: (row) => row.label },
+                    {
+                      key: "opening",
+                      header: "أول الفترة",
+                      numeric: true,
+                      render: (row) => (row.component ? fmtMoney(row.component.opening) : "—"),
+                    },
+                    {
+                      key: "closing",
+                      header: "آخر الفترة",
+                      numeric: true,
+                      render: (row) => (row.component ? fmtMoney(row.component.closing) : "—"),
+                    },
+                    {
+                      key: "average",
+                      header: "المتوسط",
+                      numeric: true,
+                      render: (row) => (row.component ? fmtMoney(row.component.average) : "—"),
+                    },
+                  ]}
+                  rows={Object.entries(AVERAGED_LABELS).map(([key, label]) => ({
+                    key,
+                    label,
+                    component: rep.data!.averaging!.components[key],
+                  }))}
+                  rowKey={(row) => row.key}
+                  searchable={false}
+                />                {rep.data.averaging.note_ar && <p className="muted">{rep.data.averaging.note_ar}</p>}
                 {rep.data.averaging.prior_note_ar && (
                   <p className="muted">سنة المقارنة: {rep.data.averaging.prior_note_ar}</p>
                 )}

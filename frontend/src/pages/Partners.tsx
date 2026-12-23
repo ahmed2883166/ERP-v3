@@ -3,7 +3,7 @@ import { ApiFieldError, apiDelete, apiGet, apiPost, apiPut, companyIdOf, fmtMone
 import { useAuth } from "../auth";
 import { oneOfParam, searchParam } from "../deepLink";
 import { usePermissions } from "../permissions";
-import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad } from "../components/ui";
+import { DataTable, Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
@@ -546,26 +546,20 @@ function PaymentTermsCard({ companyId, terms, reload }: {
         </form>
       )}
       <ErrorBox message={error} />
-      <div className="table-wrap">
-        <table className="table">
-          <thead>
-            <tr>
-              <th>الاسم</th>
-              <th>الأيام</th>
-              <th>افتراضي</th>
-            </tr>
-          </thead>
-          <tbody>
-            {terms.map((t) => (
-              <tr key={t.id}>
-                <td>{t.name}</td>
-                <td>{t.days}</td>
-                <td>{t.is_default ? "نعم" : "—"}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+      <DataTable
+        columns={[
+          { key: "name", header: "الاسم", text: true, render: (t) => t.name },
+          { key: "days", header: "الأيام", width: "6rem", render: (t) => t.days },
+          {
+            key: "is_default",
+            header: "افتراضي",
+            width: "6rem",
+            render: (t) => (t.is_default ? "نعم" : "—"),
+          },
+        ]}
+        rows={terms}
+        rowKey={(t) => t.id}
+      />
     </Card>
   );
 }

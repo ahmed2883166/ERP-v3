@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { apiGet, companyIdOf, fmtMoney } from "../../api";
 import { useAuth } from "../../auth";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { ReportPrint } from "../../components/ReportPrint";
 import { ReportToolbar } from "../../components/ReportToolbar";
 import { DateInput } from "../../components/DateInput";
@@ -172,48 +172,36 @@ export function PatientStatementPage() {
             {report.rows.length === 0 ? (
               <p className="muted">لا توجد بيانات بعد.</p>
             ) : (
-              <div className="table-wrap">
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th>التاريخ</th>
-                      <th>المستند</th>
-                      <th>الرقم</th>
-                      <th>البيان</th>
-                      <th className="num">مدين</th>
-                      <th className="num">دائن</th>
-                      <th className="num">الرصيد</th>
-                      <th className="num">حصة التأمين</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {report.rows.map((row, index) => (
-                      <tr key={`${row.kind}-${row.reference}-${index}`}>
-                        <td className="nowrap">{fmtDateDMY(row.date)}</td>
-                        <td>{row.kind_ar}</td>
-                        <td className="nowrap">{row.reference}</td>
-                        <td>{row.description}</td>
-                        <td className="num">{fmtMoney(row.debit)}</td>
-                        <td className="num">{fmtMoney(row.credit)}</td>
-                        <td className="num">{fmtMoney(row.balance)}</td>
-                        <td className="num">{fmtMoney(row.insurance_share)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                  <tfoot>
-                    <tr>
-                      <td>الإجمالي</td>
-                      <td />
-                      <td />
-                      <td>الرصيد الختامي</td>
-                      <td className="num">{fmtMoney(report.total_charged)}</td>
-                      <td className="num">{fmtMoney(report.total_paid)}</td>
-                      <td className="num">{fmtMoney(report.closing_balance)}</td>
-                      <td className="num">{fmtMoney(report.insurance_share_total)}</td>
-                    </tr>
-                  </tfoot>
-                </table>
-              </div>
+              <DataTable
+                columns={[
+                  { key: "date", header: "التاريخ", date: true, render: (row) => fmtDateDMY(row.date) },
+                  { key: "kind_ar", header: "المستند", width: "8rem", render: (row) => row.kind_ar },
+                  { key: "reference", header: "الرقم", className: "nowrap", width: "7rem", render: (row) => row.reference },
+                  { key: "description", header: "البيان", text: true, render: (row) => row.description },
+                  { key: "debit", header: "مدين", numeric: true, render: (row) => fmtMoney(row.debit) },
+                  { key: "credit", header: "دائن", numeric: true, render: (row) => fmtMoney(row.credit) },
+                  { key: "balance", header: "الرصيد", numeric: true, render: (row) => fmtMoney(row.balance) },
+                  {
+                    key: "insurance_share",
+                    header: "حصة التأمين",
+                    numeric: true,
+                    render: (row) => fmtMoney(row.insurance_share),
+                  },
+                ]}
+                rows={report.rows}
+                rowKey={(row, index) => `${row.kind}-${row.reference}-${index}`}
+                searchable={false}
+                footer={[
+                  "الإجمالي",
+                  null,
+                  null,
+                  "الرصيد الختامي",
+                  fmtMoney(report.total_charged),
+                  fmtMoney(report.total_paid),
+                  fmtMoney(report.closing_balance),
+                  fmtMoney(report.insurance_share_total),
+                ]}
+              />
             )}
 
             <div className="notice-box">

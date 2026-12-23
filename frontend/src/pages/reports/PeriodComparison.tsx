@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { apiGet, companyIdOf, fmtMoney } from "../../api";
 import { useAuth } from "../../auth";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { ReportPrint } from "../../components/ReportPrint";
 import { ReportToolbar } from "../../components/ReportToolbar";
 import { DateInput } from "../../components/DateInput";
@@ -125,63 +125,103 @@ export function PeriodComparisonPage() {
               </div>
             </div>
 
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>البند</th>
-                    <th className="num">الفترة</th>
-                    <th className="num">فترة المقارنة</th>
-                    <th className="num">الفرق</th>
-                    <th className="num">نسبة التغير</th>
-                    <th>ملاحظة</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {report.summary.map((row) => (
-                    <tr key={row.key}>
-                      <td>{row.label_ar}</td>
-                      <td className="num">{fmtMoney(row.period_a)}</td>
-                      <td className="num">{fmtMoney(row.period_b)}</td>
-                      <td className="num">{fmtMoney(row.change)}</td>
-                      <td className="num">{fmtPct(row.change_pct)}</td>
-                      <td>{row.note_ar || "—"}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+            <div className="sub-block">
+              <h3 className="sub-title">ملخص الفترتين</h3>
+              <DataTable
+                columns={[
+                  {
+                    key: "label_ar",
+                    header: "البند",
+                    text: true,
+                    render: (row) => row.label_ar,
+                  },
+                  {
+                    key: "period_a",
+                    header: "الفترة",
+                    numeric: true,
+                    render: (row) => fmtMoney(row.period_a),
+                  },
+                  {
+                    key: "period_b",
+                    header: "فترة المقارنة",
+                    numeric: true,
+                    render: (row) => fmtMoney(row.period_b),
+                  },
+                  {
+                    key: "change",
+                    header: "الفرق",
+                    numeric: true,
+                    render: (row) => fmtMoney(row.change),
+                  },
+                  {
+                    key: "change_pct",
+                    header: "نسبة التغير",
+                    numeric: true,
+                    render: (row) => fmtPct(row.change_pct),
+                  },
+                  {
+                    key: "note_ar",
+                    header: "ملاحظة",
+                    text: true,
+                    render: (row) => row.note_ar || "—",
+                  },
+                ]}
+                rows={report.summary}
+                rowKey={(row, index) => row.key ?? `summary-${index}`}
+                searchable={false}
+              />
             </div>
 
             {report.rows.length === 0 ? (
               <p className="muted">لا توجد بيانات بعد.</p>
             ) : (
-              <div className="table-wrap">
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th>القسم</th>
-                      <th>الكود</th>
-                      <th>الحساب</th>
-                      <th className="num">الفترة</th>
-                      <th className="num">فترة المقارنة</th>
-                      <th className="num">الفرق</th>
-                      <th className="num">نسبة التغير</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {report.rows.map((row) => (
-                      <tr key={`${row.section_key}-${row.code}`}>
-                        <td>{row.section_label}</td>
-                        <td className="nowrap">{row.code}</td>
-                        <td>{row.name}</td>
-                        <td className="num">{fmtMoney(row.period_a)}</td>
-                        <td className="num">{fmtMoney(row.period_b)}</td>
-                        <td className="num">{fmtMoney(row.change)}</td>
-                        <td className="num">{fmtPct(row.change_pct)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+              <div className="sub-block">
+                <h3 className="sub-title">تفصيل الحسابات</h3>
+                <DataTable
+                  columns={[
+                    {
+                      key: "section_label",
+                      header: "القسم",
+                      width: "7rem",
+                      render: (row) => row.section_label,
+                    },
+                    {
+                      key: "code",
+                      header: "الكود",
+                      className: "nowrap",
+                      width: "6rem",
+                      render: (row) => row.code,
+                    },
+                    { key: "name", header: "الحساب", text: true, render: (row) => row.name },
+                    {
+                      key: "period_a",
+                      header: "الفترة",
+                      numeric: true,
+                      render: (row) => fmtMoney(row.period_a),
+                    },
+                    {
+                      key: "period_b",
+                      header: "فترة المقارنة",
+                      numeric: true,
+                      render: (row) => fmtMoney(row.period_b),
+                    },
+                    {
+                      key: "change",
+                      header: "الفرق",
+                      numeric: true,
+                      render: (row) => fmtMoney(row.change),
+                    },
+                    {
+                      key: "change_pct",
+                      header: "نسبة التغير",
+                      numeric: true,
+                      render: (row) => fmtPct(row.change_pct),
+                    },
+                  ]}
+                  rows={report.rows}
+                  rowKey={(row) => `${row.section_key}-${row.code}`}
+                  searchable={false}
+                />
               </div>
             )}
           </>

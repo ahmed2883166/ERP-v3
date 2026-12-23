@@ -127,8 +127,8 @@ export default function InsurancePage() {
     })();
   }, [companyId]);
 
-  const current = settings?.periods.find((period) => period.id === settings.current_id) ?? null;
-  const editing = settings?.periods.find((period) => period.id === editingId) ?? null;
+  const current = (settings?.periods ?? []).find((period) => period.id === settings?.current_id) ?? null;
+  const editing = (settings?.periods ?? []).find((period) => period.id === editingId) ?? null;
 
   const startNew = () => {
     const last = settings?.periods[0] ?? null;
@@ -230,11 +230,11 @@ export default function InsurancePage() {
                   </div>
                   <div className="field">
                     <span>نسبة حصة الموظف</span>
-                    <strong>{current.insurance.employee_rate}%</strong>
+                    <strong>{current.insurance.employee_rate ?? "—"}%</strong>
                   </div>
                   <div className="field">
                     <span>نسبة حصة صاحب العمل</span>
-                    <strong>{current.insurance.employer_rate}%</strong>
+                    <strong>{current.insurance.employer_rate ?? "—"}%</strong>
                   </div>
                   <div className="field">
                     <span>سارية من</span>
@@ -450,27 +450,25 @@ export default function InsurancePage() {
               </Button>
             </div>
             {preview && (
-              <div className="table-wrap" style={{ marginTop: "0.75rem" }}>
-                <table className="table">
-                  <tbody>
-                    <tr>
-                      <th>الأجر التأميني</th>
-                      <td className="num">{fmtMoney(preview.insurance_wage)}</td>
-                    </tr>
-                    <tr>
-                      <th>الوعاء بعد الحدين ({fmtMoney(preview.min_base)} — {fmtMoney(preview.max_base)})</th>
-                      <td className="num">{fmtMoney(preview.base)}</td>
-                    </tr>
-                    <tr>
-                      <th>حصة الموظف ({preview.employee_rate}%)</th>
-                      <td className="num">{fmtMoney(preview.employee_share)}</td>
-                    </tr>
-                    <tr>
-                      <th>حصة صاحب العمل ({preview.employer_rate}%)</th>
-                      <td className="num">{fmtMoney(preview.employer_share)}</td>
-                    </tr>
-                  </tbody>
-                </table>
+              <div style={{ marginTop: "0.75rem" }}>
+                <DataTable
+                  searchable={false}
+                  columns={[
+                    { key: "c1", header: "البند", text: true, render: (row) => row.label },
+                    { key: "c2", header: "القيمة", numeric: true, render: (row) => row.value },
+                  ]}
+                  rows={[
+                    { label: "الأجر التأميني", value: fmtMoney(preview.insurance_wage) },
+                    {
+                      label: `الوعاء بعد الحدين (${fmtMoney(preview.min_base)} — ${fmtMoney(preview.max_base)})`,
+                      value: fmtMoney(preview.base),
+                    },
+                    { label: `حصة الموظف (${preview.employee_rate ?? "—"}%)`, value: fmtMoney(preview.employee_share) },
+                    { label: `حصة صاحب العمل (${preview.employer_rate ?? "—"}%)`, value: fmtMoney(preview.employer_share) },
+                  ]}
+                  rowKey={(row) => row.label}
+                  tableClassName="table--mobile-cards"
+                />
                 {/* بند ١١: التحذير كان في الـAPI وحده — القسط المعروض هنا
                     ناقص عن التزام الشركة الحقيقي بلا أي إشارة في الشاشة. */}
                 {preview.wage_warning ? (

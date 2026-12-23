@@ -449,8 +449,8 @@ export default function SupplierPaymentsPage() {
         ) : (payments.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد مدفوعات بعد." />
         ) : (
-          <DataTable
-            tableClassName="table--mobile-cards"<SupplierPayment>
+          <DataTable<SupplierPayment>
+            tableClassName="table--mobile-cards"
             rows={payments.data ?? []}
             rowKey={(p) => p.id}
             searchable={false}

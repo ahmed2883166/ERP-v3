@@ -315,8 +315,8 @@ export default function PurchaseReturnsPage() {
             ) : (returns.data ?? []).length === 0 ? (
               <EmptyState title="لا توجد مرتجعات بعد." />
             ) : (
-              <DataTable
-            tableClassName="table--mobile-cards"<PurchaseReturn>
+              <DataTable<PurchaseReturn>
+                tableClassName="table--mobile-cards"
                 rows={returns.data ?? []}
                 rowKey={(r) => r.id}
                 searchable={false}

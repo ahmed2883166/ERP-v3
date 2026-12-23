@@ -247,8 +247,8 @@ export default function PurchaseOrdersPage() {
         ) : (orders.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد أوامر شراء بعد." />
         ) : (
-            <DataTable
-            tableClassName="table--mobile-cards"<PurchaseOrder>
+            <DataTable<PurchaseOrder>
+              tableClassName="table--mobile-cards"
               rows={orders.data ?? []}
               rowKey={(o) => o.id}
               columns={[

@@ -163,8 +163,8 @@ export default function SupplierPaymentDetailPage() {
                 لم تُخصَّص الدفعة على فواتير — المبلغ يبقى رصيدًا للمورّد.
               </p>
             ) : (
-              <DataTable
-            tableClassName="table--mobile-cards"<Allocation>
+              <DataTable<Allocation>
+                tableClassName="table--mobile-cards"
                 rows={doc.allocations ?? []}
                 rowKey={(row, index) => row.id ?? index}
                 searchable={false}

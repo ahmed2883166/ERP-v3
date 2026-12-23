@@ -1657,6 +1657,39 @@ table.table,
     grid-column: 1 / -1;
     display: block;
   }
+  /* صف التفاصيل داخل وضع الكروت: بلوك مستقل بعرض الكارت، بحدود وخلفية
+     تفصله عن الكارت اللي بعده، ومحتواه يلتف جوه بدل ما يطلع برّا.
+     الجدول نفسه كان `overflow: hidden` (لحواف الجدول) فكان بيقص المحتوى. */
+  .table--mobile-cards:not(.table-cards):has(tbody td[colspan]) {
+    overflow: visible;
+  }
+  /* الحاوية `.table-wrap` بتاخد max-height ثابت + overflow: auto في وضع
+     الكروت، فكانت بتقص صف التفاصيل. مع صف تفاصيل مفتوح: بلا ارتفاع أقصى. */
+  .table-wrap:has(tbody td[colspan]) {
+    max-height: none;
+    overflow: visible;
+  }
+  .table--mobile-cards:not(.table-cards) tbody tr:has(> td[colspan]) {
+    grid-template-columns: minmax(0, 1fr);
+    position: static;
+    float: none;
+    border-style: dashed;
+  }
+  .table--mobile-cards:not(.table-cards) tbody tr:has(> td[colspan]) > td {
+    grid-column: 1 / -1;
+    display: block;
+    position: static;
+    float: none;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+  .table--mobile-cards:not(.table-cards) tbody tr:has(> td[colspan]) > td > * {
+    max-width: 100%;
+    box-sizing: border-box;
+  }
   .table--mobile-cards:not(.table-cards) tbody td.row-actions {
     grid-column: 1 / -1;
     display: flex;
@@ -1701,4 +1734,19 @@ table.table,
   display: flex;
   align-items: center;
   gap: 0.3rem;
+}
+
+/* وضع الكروت: خلية الشارة كانت بارتفاع ثابت و overflow: hidden، فالتسمية
+   والشارة بيتداخلوا. ارتفاع تلقائي وتدفق عادي عشان الشارة تبقى سطر مستقل. */
+@media (max-width: 700px) {
+  .table-cards tbody td {
+    height: auto;
+    min-height: 0;
+    overflow: visible;
+    white-space: normal;
+  }
+  .table-cards tbody td > .badge {
+    align-self: flex-start;
+    margin-top: 0.15rem;
+  }
 }

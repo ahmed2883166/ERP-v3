@@ -1323,6 +1323,7 @@ class SupplierAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
     consumptions = SupplierAdvanceConsumptionSerializer(many=True, read_only=True)
     ledger_account_code = serializers.SerializerMethodField()
     ledger_account_name = serializers.SerializerMethodField()
+    idempotency_key = serializers.CharField(max_length=64, required=False, allow_blank=True, default="")
 
     class Meta:
         model = SupplierAdvance
@@ -1348,6 +1349,7 @@ class SupplierAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "notes",
             "created_at",
             "consumptions",
+            "idempotency_key",
         ]
         read_only_fields = [
             "company",
@@ -1381,6 +1383,7 @@ class SupplierAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             notes=validated_data.get("notes", ""),
             user=self.context["request"].user,
             ledger_account=validated_data.get("ledger_account"),
+            idempotency_key=validated_data.get("idempotency_key") or "",
         )
 
 

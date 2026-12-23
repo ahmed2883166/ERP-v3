@@ -1184,11 +1184,23 @@ class SupplierAdvance(NumberedDocumentMixin, models.Model):
     )
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
 
+    # مفتاح عدم التكرار: ضغطة مزدوجة/إعادة إرسال بنفس المفتاح = دفعة واحدة.
+    # القيد الفريد (company, key) هو الحارس الأخير أمام الطلبين المتوازيين.
+    idempotency_key = models.CharField("مفتاح عدم التكرار", max_length=64, blank=True, default="")
+    idempotency_payload_hash = models.CharField(max_length=64, blank=True, default="", editable=False)
+
     class Meta:
         verbose_name = "دفعة مقدمة لمورّد"
         verbose_name_plural = "الدفعات المقدمة للموردين"
         unique_together = [("company", "number")]
         ordering = ["-advance_date", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("company", "idempotency_key"),
+                condition=~models.Q(idempotency_key=""),
+                name="uq_supplier_advance_idempotency_key",
+            )
+        ]
 
     def __str__(self):
         return f"{self.number} — {self.amount}"

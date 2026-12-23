@@ -1,5 +1,6 @@
 """واجهات المشتريات (REST) — كل إجراءات الترحيل محمية بالأذونات."""
 
+from django.db import IntegrityError, transaction
 from django.db.models import Q
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
@@ -748,6 +749,9 @@ class SupplierAdvanceViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
             if not can_view_all_branches(user, self.get_company()):
                 raise PermissionDenied("ليس لديك صلاحية إنشاء دفعة مقدمة لفرع آخر.")
         advance = serializer.save(company=self.get_company())
+        if getattr(advance, "_idempotent_replay", False):
+            # إعادة إرسال بنفس المفتاح: لا سجل تدقيق ثانٍ ولا إنشاء مزدوج.
+            return
         log_action(
             user=self.request.user,
             company=self.get_company(),
@@ -760,12 +764,52 @@ class SupplierAdvanceViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
         )
 
     def create(self, request, *args, **kwargs):
+        from .services import supplier_advance_idempotency_payload_hash
+
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        company = self.get_company()
+        data = serializer.validated_data
+        key = (data.get("idempotency_key") or "").strip()
+
+        def replay_response(existing):
+            expected_hash = supplier_advance_idempotency_payload_hash(
+                branch=data.get("branch"),
+                supplier=data.get("supplier"),
+                treasury_account=data.get("treasury_account"),
+                amount=data.get("amount"),
+                advance_date=data.get("advance_date"),
+                notes=data.get("notes", ""),
+                ledger_account=data.get("ledger_account"),
+            )
+            if existing.idempotency_payload_hash != expected_hash:
+                return Response(
+                    {"detail": "مفتاح عدم التكرار مستخدم لدفعة مقدمة ببيانات مختلفة."},
+                    status=status.HTTP_409_CONFLICT,
+                )
+            return Response(self.get_serializer(existing).data, status=status.HTTP_200_OK)
+
+        if key:
+            existing = SupplierAdvance.objects.filter(company=company, idempotency_key=key).first()
+            if existing is not None:
+                return replay_response(existing)
         try:
-            self.perform_create(serializer)
+            # savepoint: IntegrityError من قيد المفتاح لا يفسد معاملة الطلب
+            # (ATOMIC_REQUESTS) فنقدر نقرأ السجل الذي سبقنا بعدها.
+            with transaction.atomic():
+                self.perform_create(serializer)
+        except IntegrityError:
+            # طلبان متزامنان بالمفتاح نفسه: قيد الشركة/المفتاح هو الحارس.
+            existing = (
+                SupplierAdvance.objects.filter(company=company, idempotency_key=key).first() if key else None
+            )
+            if existing is None:
+                raise
+            return replay_response(existing)
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        if getattr(serializer.instance, "_idempotent_replay", False):
+            return Response(serializer.data, status=status.HTTP_200_OK)
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 
     @action(detail=True, methods=["post"])

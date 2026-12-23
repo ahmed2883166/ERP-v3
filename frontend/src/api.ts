@@ -1268,6 +1268,11 @@ export interface Cheque {
   cheque_number: string;
   bank_name: string;
   amount: string;
+  /** بند ٣٣/٨: عملة الشيك وسعر تسجيله وقيمته بعملته، وسعر يوم التحصيل. */
+  currency?: number | null;
+  exchange_rate?: string | null;
+  amount_fc?: string | null;
+  clearance_rate?: string | null;
   issue_date: string;
   due_date: string;
   customer?: number | null;

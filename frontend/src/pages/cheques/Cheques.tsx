@@ -135,6 +135,8 @@ export default function ChequesPage() {
   // fix3-7: تاريخ التحصيل/الصرف الفعلي من الشاشة — كان يُرسل فارغًا
   // فيقع القيد بتاريخ الإدخال لا بتاريخ البنك.
   const [clearDate, setClearDate] = useState(today);
+  // سعر صرف يوم التحصيل للشيك الأجنبي (فارغ = سعر التسجيل بلا فرق).
+  const [clearRate, setClearRate] = useState<string>("");
 
   // فواتير مفتوحة (مرحّلة غير مسددة) لشريك الشيك قيد التحصيل.
   const clearInvoices = useLoad<(SalesInvoice | PurchaseInvoice)[]>(
@@ -219,6 +221,7 @@ export default function ChequesPage() {
   const openClear = (cheque: Cheque) => {
     setClearing(cheque);
     setClearDate(today);
+    setClearRate(cheque.exchange_rate ?? "");
     // نافذة التحصيل تبدأ من خطة الشيك: المستخدم يرى ما اختاره عند الإصدار
     // ويعدّله إن تغيّرت الفواتير قبل التحصيل.
     setClearAllocs(
@@ -261,6 +264,9 @@ export default function ChequesPage() {
       const updated = await clearChequeWithEarlyConfirm<Cheque>(clearing.id, {
         allocations: allocations.length > 0 ? allocations : undefined,
         clear_date: clearDate || undefined,
+        // الشيك الأجنبي: سعر يوم التحصيل — الفرق بينه وبين سعر التسجيل
+        // يُرحَّل على فروق العملة المحققة لا على البنك.
+        clearance_rate: clearing.amount_fc && clearRate.trim() ? clearRate.trim() : undefined,
       });
       // رفض المستخدم التحصيل المبكر: لا تغيير ولا رسالة خطأ.
       if (updated === null) return;
@@ -817,7 +823,26 @@ export default function ChequesPage() {
               تاريخ التحصيل/الصرف الفعلي
               <DateInput value={clearDate} onChange={setClearDate} />
             </label>
+            {clearing.amount_fc && (
+              <label>
+                سعر صرف التحصيل
+                <input
+                  type="number"
+                  step="0.000001"
+                  min="0"
+                  value={clearRate}
+                  onChange={(e) => setClearRate(e.target.value)}
+                />
+              </label>
+            )}
           </div>
+          {clearing.amount_fc && (
+            <p className="muted">
+              الشيك بعملة أجنبية: {clearing.amount_fc} بعملة الشيك، سُجّل بسعر {clearing.exchange_rate ?? "—"}.
+              القيمة الدفترية {fmtMoney(clearing.amount)}. الفرق بين سعر التحصيل وسعر التسجيل يُرحَّل على
+              فروق العملة المحققة (4710/5710) لا على البنك.
+            </p>
+          )}
           <p className="muted">
             الشيك يُحصَّل بمبلغه كاملًا — لا تحصيل جزئي؛ الورقة تُدفع أو ترتد.
             التوزيع على الفواتير اختياري وباقيه يبقى على حساب الشريك.

@@ -27,6 +27,18 @@ vi.mock("../../auth", () => ({
   }),
 }));
 
+// الشاشات بقت محروسة بصلاحيات (بند ٤١): الاختبار يمثل مديرًا بكل الصلاحيات،
+// وحالة «مشاهدة فقط» لها ملف تست مستقل.
+vi.mock("../../permissions", () => ({
+  usePermissions: () => ({
+    roles: ["admin"],
+    permissions: ["cartrade:view", "cartrade:create", "cartrade:edit"],
+    loading: false,
+    hasPerm: () => true,
+    hasCompanyPerm: () => true,
+  }),
+}));
+
 import { apiGet, apiPost } from "../../api";
 import {
   CartradeExpensesPage,

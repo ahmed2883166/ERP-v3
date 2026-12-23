@@ -455,7 +455,7 @@ export default function PettyCashPage() {
                 render: (f) => STATUS_LABELS[f.status] ?? f.status,
               },
               {
-                key: "c7",
+                key: "actions",
                 header: "إجراءات",
                 render: (f) => (
                   <>
@@ -623,7 +623,7 @@ export default function PettyCashPage() {
                 render: (ex) => ex.status === "POSTED" ? "مرحّل" : "معكوس",
               },
               {
-                key: "c5",
+                key: "actions",
                 header: "إجراءات",
                 render: (ex) => (
                   <>
@@ -662,7 +662,7 @@ export default function PettyCashPage() {
                 render: (s) => s.status === "POSTED" ? "مرحّلة" : "معكوسة",
               },
               {
-                key: "c3",
+                key: "actions",
                 header: "إجراءات",
                 render: (s) => (
                   <>

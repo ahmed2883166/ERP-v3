@@ -246,7 +246,7 @@ export default function WarehousesPage() {
               { key: "c4", header: "افتراضي", width: "6rem", render: (r) => (r.is_default ? <StatusBadge tone="green">افتراضي</StatusBadge> : "—") },
               { key: "c5", header: "المواقع", numeric: true, width: "5rem", render: (r) => r.locations_count ?? 0 },
               {
-                key: "c6",
+                key: "actions",
                 header: "إجراءات",
                 render: (r) => (
                   <>

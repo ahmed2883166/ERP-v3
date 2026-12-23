@@ -1096,7 +1096,7 @@ export default function ChequesPage() {
                 ),
               },
               {
-                key: "c8",
+                key: "actions",
                 header: "إجراءات",
                 width: "3.5rem",
                 render: (c) => (

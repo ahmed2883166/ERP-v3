@@ -1059,7 +1059,7 @@ export default function TreasuryPage() {
                 render: (t) => t.status_display ?? t.status,
               },
               {
-                key: "c5",
+                key: "actions",
                 header: "إجراءات",
                 render: (t) => (
                   <>

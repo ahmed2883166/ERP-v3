@@ -326,7 +326,7 @@ export default function RequisitionsPage() {
                 render: (r) => <ProcStatusBadge status={r.status} />,
               },
               {
-                key: "c6",
+                key: "actions",
                 header: "إجراءات",
                 render: (r) => (
                   <>

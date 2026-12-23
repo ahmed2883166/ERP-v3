@@ -3629,8 +3629,22 @@ class SalesOrderConvertSerializer(CompanyScopedRelatedFieldsMixin, serializers.S
         if not value:
             return None
         ids = [row["line"] for row in value]
-        if len(ids) != len(set(ids)):
-            raise serializers.ValidationError("بند مكرر في التحويل — اجمع كميته في سطر واحد.")
+        duplicated = sorted({line_id for line_id in ids if ids.count(line_id) > 1})
+        if duplicated:
+            # الرسالة تسمّي الصنف صراحةً: «بند مكرر» وحدها لا تقول أي بند،
+            # والمستخدم أمام عشرات البنود فيخمّن.
+            from .models import SalesOrderLine
+
+            names = [
+                name
+                for name in SalesOrderLine.objects.filter(pk__in=duplicated)
+                .order_by("pk")
+                .values_list("product__name", flat=True)
+            ]
+            labels = "، ".join(names) if names else "، ".join(str(line_id) for line_id in duplicated)
+            raise serializers.ValidationError(
+                f"بند مكرر في التحويل: الصنف {labels} مذكور في أكثر من سطر — اجمع كميته في سطر واحد حتى لا تُفوتر مرتين."
+            )
         return value
 
 

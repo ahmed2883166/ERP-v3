@@ -8604,6 +8604,8 @@ def ship_stock_transfer(transfer: StockTransfer, *, created_by=None, shipped_dat
         ):
             raise ValueError("تحويل داخل الفرع نفسه يحتاج مخزنين مختلفين للمصدر والوجهة.")
 
+    journal_total = Decimal("0")
+    journal_entries = []
     for line in lines:
         if line.product.company_id != transfer.company_id:
             raise ValueError(f"المنتج {line.product.name} لا ينتمي إلى شركة التحويل.")
@@ -8672,13 +8674,11 @@ def ship_stock_transfer(transfer: StockTransfer, *, created_by=None, shipped_dat
             )
         # التكلفة انتقلت للمخزن العابر التابع لفرع الوجهة عند
         # الشحن، فالقيد هنا؛ الاستلام داخل فرع الوجهة بلا قيد.
-        _post_transfer_journal(
-            transfer,
-            total,
-            shipped_date or transfer.transfer_date,
-            created_by,
-            entries=[(line.product, total)],
-        )
+        # القيد يُرحَّل **مرة واحدة بعد اللوب**: قيد لكل بند بنفس
+        # source_id كان يولّد عدة قيود لنفس المستند، فيصعب عكسه ويلخبط
+        # مطابقة القيد بالمستند.
+        journal_total += total
+        journal_entries.append((line.product, total))
         if tracking == Product.TrackingMode.BATCH:
             line.shipped_batches = [
                 {
@@ -8739,6 +8739,13 @@ def ship_stock_transfer(transfer: StockTransfer, *, created_by=None, shipped_dat
                 "received_serial_numbers",
             ]
         )
+    _post_transfer_journal(
+        transfer,
+        journal_total,
+        shipped_date or transfer.transfer_date,
+        created_by,
+        entries=journal_entries,
+    )
     transfer.transit_warehouse = transit
     transfer.shipped_date = shipped_date or transfer.transfer_date
     transfer.status = StockTransfer.Status.IN_TRANSIT

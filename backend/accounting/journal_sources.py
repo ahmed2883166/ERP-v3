@@ -407,6 +407,24 @@ DOCUMENT_SOURCES: dict[str, SourceDocument] = {
 }
 
 
+# طرف القيد: من مستنده الأصلي لا من سطر القيد — `JournalLine` بلا حقل
+# طرف، فالنسبة لعميل أو مورّد تُقرأ من المستند الذي أنتج القيد.
+# القيمة: (نموذج المستند، مسار اسم الطرف).
+PARTNER_SOURCES: dict[str, tuple[str, str]] = {
+    "sales_invoice": ("retail.SalesInvoice", "customer__name"),
+    "purchase_invoice": ("purchasing.PurchaseInvoice", "supplier__name"),
+    "customer_receipt": ("retail.CustomerReceipt", "customer__name"),
+    "supplier_payment": ("purchasing.SupplierPayment", "supplier__name"),
+}
+
+# تعديل الرصيد الافتتاحي يحمل رقم الشريك نفسه في source_id (لا رقم مستند)،
+# فطرفه يُقرأ من جدول العملاء/الموردين مباشرة.
+OPENING_ADJUSTMENT_PARTNERS: dict[str, str] = {
+    "customer_opening_adjustment": "partners.Customer",
+    "supplier_opening_adjustment": "partners.Supplier",
+}
+
+
 def source_label(source_type: str) -> str:
     """التسمية العربية لنوع المصدر، أو "" لنوع غير معروف.
 
@@ -465,3 +483,37 @@ def resolve_source_numbers(entries) -> dict[tuple[str, str], str]:
         for pk, number in rows:
             numbers[(source_type, str(pk))] = str(number or "").strip()
     return numbers
+
+
+def resolve_source_partners(entries) -> dict[tuple[str, str], str]:
+    """أسماء أطراف المستندات الأصلية لصفوف صفحة واحدة.
+
+    استعلام واحد لكل نوع مصدر حاضر في الصفحة (لا استعلام لكل صف)، على
+    نمط `resolve_source_numbers`. أي نوع خارج الخريطة، أو مستند بلا طرف،
+    أو معرّف لا وجود له يُترك خارج الناتج فتظهر خانته فارغة بدل اسم مخترع.
+    """
+    from django.apps import apps
+
+    wanted: dict[str, set[str]] = {}
+    for entry in entries:
+        source_type = (getattr(entry, "source_type", "") or "").strip()
+        source_id = (getattr(entry, "source_id", "") or "").strip()
+        if not source_id.isdigit():
+            continue
+        if source_type in PARTNER_SOURCES or source_type in OPENING_ADJUSTMENT_PARTNERS:
+            wanted.setdefault(source_type, set()).add(source_id)
+
+    partners: dict[tuple[str, str], str] = {}
+    for source_type, ids in wanted.items():
+        if source_type in PARTNER_SOURCES:
+            model_path, name_field = PARTNER_SOURCES[source_type]
+        else:
+            model_path, name_field = OPENING_ADJUSTMENT_PARTNERS[source_type], "name"
+        app_label, model_name = model_path.split(".")
+        model = apps.get_model(app_label, model_name)
+        rows = model.objects.filter(pk__in=[int(pk) for pk in ids]).values_list("pk", name_field)
+        for pk, name in rows:
+            name = (name or "").strip()
+            if name:
+                partners[(source_type, str(pk))] = name
+    return partners

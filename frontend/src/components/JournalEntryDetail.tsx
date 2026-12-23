@@ -75,6 +75,12 @@ export function JournalEntryDetail({
                 )}
               </div>
             </div>
+            {journal.partner_name && (
+              <div className="field">
+                <span>الطرف</span>
+                <div>{journal.partner_name}</div>
+              </div>
+            )}
             <div className="field" style={{ gridColumn: "1 / -1" }}>
               <span>البيان</span>
               <div>{journal.description || "—"}</div>

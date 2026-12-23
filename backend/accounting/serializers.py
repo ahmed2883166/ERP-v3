@@ -2,7 +2,7 @@ from rest_framework import serializers
 
 from core.serializers import CompanyScopedRelatedFieldsMixin, DisplayNumberMixin
 
-from .journal_sources import document_type, resolve_source_numbers, source_label
+from .journal_sources import document_type, resolve_source_numbers, resolve_source_partners, source_label
 from .models import AccountingSettings, ChartOfAccount, JournalEntry, JournalLine
 
 
@@ -262,6 +262,9 @@ class JournalEntrySerializer(DisplayNumberMixin, CompanyScopedRelatedFieldsMixin
     source_label = serializers.SerializerMethodField()
     source_document_type = serializers.SerializerMethodField()
     source_number = serializers.SerializerMethodField()
+    # طرف القيد (عميل/مورّد) من مستنده الأصلي: السطر لا يحمل طرفًا،
+    # والمستند هو مصدر النسبة. None حين لا مستند أو لا طرف له.
+    partner_name = serializers.SerializerMethodField()
 
     class Meta:
         model = JournalEntry
@@ -277,6 +280,7 @@ class JournalEntrySerializer(DisplayNumberMixin, CompanyScopedRelatedFieldsMixin
             "source_label",
             "source_document_type",
             "source_number",
+            "partner_name",
             "reversal_of",
             "created_by",
             "created_at",
@@ -304,6 +308,21 @@ class JournalEntrySerializer(DisplayNumberMixin, CompanyScopedRelatedFieldsMixin
         if numbers is None:
             numbers = resolve_source_numbers([obj])
         return numbers.get((obj.source_type, obj.source_id), "")
+
+    def get_partner_name(self, obj):
+        """طرف القيد من مستنده الأصلي، أو None حين لا مستند أو لا طرف له.
+
+        تُقرأ أطراف الصفحة كلها باستعلام واحد لكل نوع مصدر (نمط
+        `resolve_source_numbers`) وتُحفظ على المُسلسِل، فلا استعلام لكل صف.
+        """
+        cache = getattr(self, "_partner_names", None)
+        if cache is None:
+            parent = getattr(self, "parent", None)
+            page = parent.instance if parent is not None and getattr(parent, "many", False) else None
+            cache = resolve_source_partners(page if page is not None else [obj])
+            self._partner_names = cache
+        key = ((obj.source_type or "").strip(), (obj.source_id or "").strip())
+        return cache.get(key) or None
 
 
 class JournalLineInputSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):

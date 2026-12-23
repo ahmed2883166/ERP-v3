@@ -17,6 +17,8 @@ from accounting.journal_sources import (
 )
 from accounting.models import ChartOfAccount, JournalEntry, JournalLine
 from accounting.tests import make_company
+from partners.services import create_customer_with_opening
+from retail.models import SalesInvoice
 
 
 class JournalEntryDetailTests(TestCase):
@@ -85,6 +87,43 @@ class JournalEntryDetailTests(TestCase):
         self.assertEqual(row["source_label"], "قيد يدوي")
         self.assertEqual(row["source_document_type"], "")
         self.assertEqual(row["source_number"], "")
+
+    def test_partner_name_comes_from_the_source_document(self):
+        """الطرف يُقرأ من مستند القيد: سطر القيد نفسه بلا طرف."""
+        branch = self.company.branches.filter(is_main=True).first()
+        customer = create_customer_with_opening(company=self.company, name="عميل كشف الطرف", opening_balance=0)
+        invoice = SalesInvoice.objects.create(
+            company=self.company,
+            branch=branch,
+            customer=customer,
+            number="INV-90001",
+            invoice_date=self.today,
+            payment_method=SalesInvoice.PaymentMethod.CREDIT,
+            status=SalesInvoice.Status.DRAFT,
+            total=Decimal("100"),
+        )
+        entry = JournalEntry.objects.create(
+            company=self.company,
+            entry_date=self.today,
+            number="JE-9001",
+            status=JournalEntry.Status.POSTED,
+            description="فاتورة بيع",
+            source_type="sales_invoice",
+            source_id=str(invoice.pk),
+        )
+        JournalLine.objects.create(entry=entry, account=self.debit_account, debit=Decimal("100.00"))
+        JournalLine.objects.create(entry=entry, account=self.credit_account, credit=Decimal("100.00"))
+        row = self._detail(entry.pk)
+        self.assertEqual(row["partner_name"], "عميل كشف الطرف")
+
+    def test_partner_name_is_null_for_manual_entry(self):
+        row = self._detail(self.other.pk)
+        self.assertIsNone(row["partner_name"])
+
+    def test_partner_name_is_null_when_the_document_is_missing(self):
+        # قيد يشير إلى فاتورة غير موجودة: لا اسم مخترع، ولا خطأ.
+        row = self._detail(self.entry.pk)
+        self.assertIsNone(row["partner_name"])
 
     def test_detail_is_scoped_to_the_company(self):
         other_company, other_user = make_company(username="admin-other-company")

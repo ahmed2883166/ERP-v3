@@ -1064,6 +1064,8 @@ export interface Journal {
   source_label?: string;
   source_document_type?: string;
   source_number?: string;
+  /** طرف القيد (عميل/مورّد) من مستنده الأصلي — null إن لم يكن له طرف. */
+  partner_name?: string | null;
   /** عملة القيد (فارغة = عملة الشركة) + سعر الصرف. */
   currency?: number | null;
   currency_code?: string | null;

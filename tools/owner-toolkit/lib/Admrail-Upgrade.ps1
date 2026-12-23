@@ -356,9 +356,19 @@ function Update-ErpInstall {
         [string]$Label = "",
         [string]$PgAdminPassword = "",
         [switch]$SkipFrontendBuild,
+        [switch]$NoRestart,
+        [ref]$State,
         [scriptblock]$OnLine
     )
     function Say([string]$Text) { if ($OnLine) { & $OnLine $Text }; Write-ToolkitLog $Text }
+    # حالة منظّمة للمستدعي: في أي خطوة وقفنا، وأين اللقطة والنسخة — حتى يعرض
+    # للمالك «فشلت في كذا» ويعرض زرار رجوع يرجّع الاثنين معًا.
+    $progress = [pscustomobject]@{ Step = ""; Snapshot = ""; Backup = ""; Ok = $false; Error = ""; Restarted = $false }
+    if ($State) { $State.Value = $progress }
+    function Set-Step([string]$Name) {
+        $progress.Step = $Name
+        Say ("— " + $Name)
+    }
     $layout = Get-ErpTargetLayout -Target $Target
     $sourceRoot = [System.IO.Path]::GetFullPath($Source)
     if (-not (Test-Path -LiteralPath $sourceRoot)) { throw ("الحزمة الجديدة غير موجودة: " + $sourceRoot) }
@@ -372,6 +382,7 @@ function Update-ErpInstall {
     if (-not $Label) { $Label = "قبل التحديث" }
 
     # 1) البرنامج لازم يكون واقفًا: لا نسخ ملفات تحت عملية تعمل
+    Set-Step "إيقاف البرنامج"
     $state = Get-ErpProcessState -Name "backend"
     if ($state) {
         Say "إيقاف البرنامج قبل التحديث ..."
@@ -379,6 +390,7 @@ function Update-ErpInstall {
     }
 
     # 2) نسخة قاعدة البيانات (شبكة الأمان الأولى)
+    Set-Step "نسخة قاعدة البيانات"
     $parts = Get-DatabaseUrlParts -Url (Get-EnvValue -Key "DATABASE_URL" -Path $layout.EnvPath)
     Set-PgEndpoint -HostName $parts.Host -Port $parts.Port
     if (-not [string]::IsNullOrWhiteSpace($PgAdminPassword)) { Set-PgAdminCredential -Password $PgAdminPassword -User "postgres" }
@@ -387,12 +399,15 @@ function Update-ErpInstall {
     }
     if (-not (Test-PgAdminCredential)) { throw "كلمة سر مدير PostgreSQL غير صحيحة — لا تحديث بلا نسخة." }
     $backup = New-ErpBackup -Database $parts.Database -OnLine $OnLine
+    $progress.Backup = [string]$backup
     Say ("نسخة قاعدة البيانات: " + $backup)
 
     # 3) لقطة الإصدار الحالي (كود + .env + ترخيص) خارج مجلد البرنامج
+    Set-Step "لقطة الإصدار"
     $snapshot = Invoke-ErpUpgradeHelper -Arguments @(
         "snapshot", "--install", $layout.Root, "--versions", $versionsRoot, "--keep", [string]$Keep, "--label", $Label
     )
+    $progress.Snapshot = [string]$snapshot.snapshot
     Say ("لقطة الإصدار: " + $snapshot.snapshot)
     $protected = Protect-ErpSnapshotSecrets -Snapshot $snapshot.snapshot -OnLine $OnLine -EnvPath $layout.EnvPath
     if (@($protected.Failed).Count -gt 0) {
@@ -429,7 +444,7 @@ function Update-ErpInstall {
             Say "تنبيه: تعذّر حساب ميزان المراجعة قبل التحديث — سيُعرض بعد التحديث فقط."
         }
 
-        Say "نسخ الكود الجديد ..."
+        Set-Step "نسخ الكود الجديد"
         # بند ١٠٢: اللقطة تُسجَّل في سجل التحديث، فانقطاع في منتصف النسخ
         # يُكتشف في المحاولة التالية ويُرجَع منه بدل إكمال كود مختلط.
         $applied = Invoke-ErpUpgradeHelper -Arguments @("apply", "--install", $layout.Root, "--source", $sourceRoot, "--delete-stale", "--snapshot", [string]$snapshot.snapshot)
@@ -445,6 +460,7 @@ function Update-ErpInstall {
 
         # فحص إقلاع حقيقي للكود الجديد قبل لمس قاعدة البيانات: كسر استيراد
         # أو إعداد يظهر هنا، فيُرجَع الإصدار السابق بدل الفشل داخل migrate.
+        Set-Step "فحص الكود الجديد"
         Say "فحص إقلاع الكود الجديد ..."
         $boot = Invoke-ErpTargetManage -Layout $layout -Arguments @("check") -OnLine $OnLine
         if ($null -eq $boot -or $boot.ExitCode -ne 0) {
@@ -452,6 +468,7 @@ function Update-ErpInstall {
             throw ("فحص إقلاع الكود الجديد فشل: " + $bootDetail)
         }
 
+        Set-Step "ترحيل قاعدة البيانات (migrate)"
         Say "ترحيل قاعدة البيانات (migrate) ..."
         $migrate = Invoke-ErpTargetManage -Layout $layout -Arguments @("migrate", "--noinput") -OnLine $OnLine
         if ($null -eq $migrate -or $migrate.ExitCode -ne 0) {
@@ -462,17 +479,19 @@ function Update-ErpInstall {
         # بناء الواجهة: الكود الجديد يحمل `frontend/src` وليس `dist`، فبلا بناء
         # تبقى الواجهة القديمة أو تظهر صفحة فارغة. حزمة العميل المترجمة تحمل
         # `web` جاهزًا فلا تحتاج Node أصلًا.
+        Set-Step "بناء الواجهة"
         if ($SkipFrontendBuild) {
             Say "تخطّي بناء الواجهة (بطلب صريح)."
         } elseif ($layout.Shape -eq "source" -and (Test-Path -LiteralPath (Join-Path $layout.AppRoot "frontend\package.json") -PathType Leaf)) {
             Say "بناء الواجهة (npm ci ثم npm run build) — قد يأخذ دقائق ..."
-            Build-ErpFrontend -AppRoot $layout.AppRoot -OnLine $OnLine
+            Build-ErpFrontend -AppRoot $layout.AppRoot -OnLine $OnLine -Force
             $frontendBuilt = $true
         } else {
             Say "لا بناء واجهة: هذه الحزمة تحمل واجهة مبنية."
         }
 
         # المقارنة بعد الترحيل وقبل اعتماد التحديث: فرق في الميزان = rollback
+        Set-Step "فحص ميزان المراجعة بعد التحديث"
         $balanceAfter = Get-ErpTrialBalance -Layout $layout -OnLine $OnLine
         # الكود الجديد لازم يقلع فعلًا: البصمة تحتاج Django كاملًا، فغيابها بعد
         # التحديث (وكانت متاحة قبله) يعني كودًا لا يعمل — يُرجَع الإصدار السابق
@@ -489,9 +508,13 @@ function Update-ErpInstall {
         }
     } catch {
         $failure = $_.Exception.Message
+        $failedStep = $progress.Step
     }
 
     if ($failure) {
+        $progress.Ok = $false
+        $progress.Error = $failure
+        Say ("التحديث فشل في خطوة: " + $failedStep)
         Say "التحديث فشل — إرجاع الإصدار السابق تلقائيًا ..."
         $rolledBack = $false
         $rollbackError = ""
@@ -502,13 +525,15 @@ function Update-ErpInstall {
             $rollbackError = $_.Exception.Message
         }
         if ($rolledBack) {
-            throw ("التحديث فشل والنسخة القديمة رجعت شغالة.`n" +
+            throw ("التحديث فشل في خطوة: " + $failedStep + "`n" +
+                "والنسخة القديمة رجعت شغالة تلقائيًا.`n" +
                 "السبب: " + $failure + "`n" +
                 "لقطة الإصدار السابق: " + $snapshot.snapshot + "`n" +
                 "نسخة القاعدة قبل التحديث: " + $backup + "`n" +
                 "شغّل البرنامج وتأكد من الدخول.")
         }
-        throw ("التحديث فشل، والرجوع التلقائي فشل كذلك — التثبيت يحتاج تدخلًا يدويًا.`n" +
+        throw ("التحديث فشل في خطوة: " + $failedStep + "`n" +
+            "والرجوع التلقائي فشل كذلك — التثبيت يحتاج تدخلًا يدويًا.`n" +
             "سبب فشل التحديث: " + $failure + "`n" +
             "سبب فشل الرجوع: " + $rollbackError + "`n" +
             "خطوات يدوية مرقّمة:`n" +
@@ -518,6 +543,26 @@ function Update-ErpInstall {
             "4) ثم شغّل البرنامج وتأكد من الدخول، وراجع السجل: " + (Get-ToolkitLogPath))
     }
 
+    # 6) إعادة التشغيل: التحديث بلا تشغيل = العميل أمام برنامج واقف.
+    #    فشل التشغيل هنا **لا** يُرجِع الإصدار تلقائيًا: الكود والترحيلات تمّوا
+    #    والبيانات سليمة، وغالبًا السبب منفذ مشغول — فالمالك يقرر من زرار «رجوع».
+    if (-not $NoRestart) {
+        Set-Step "إعادة تشغيل البرنامج"
+        try {
+            Start-ErpBackend -OnLine $OnLine
+            Start-ErpFrontend -OnLine $OnLine
+            $progress.Restarted = $true
+            Say "البرنامج اشتغل بعد التحديث."
+        } catch {
+            $progress.Ok = $false
+            $progress.Error = $_.Exception.Message
+            throw ("تم تحديث الكود وتشغيل الترحيلات، لكن تشغيل البرنامج فشل: " + $_.Exception.Message + "`n" +
+                "البيانات سليمة والنسخة السابقة محفوظة: " + $snapshot.snapshot + "`n" +
+                "تقدر ترجع لها من زرار «رجوع لآخر إصدار محفوظ» في نفس التبويب.")
+        }
+    }
+
+    $progress.Ok = $true
     Say ("اكتمل التحديث. الإصدار الجديد: " + $verified.version)
     return [pscustomobject]@{
         Target        = $layout.Root
@@ -529,6 +574,8 @@ function Update-ErpInstall {
         EnvSha256     = $verified.env_sha256
         FrontendBuilt = $frontendBuilt
         TrialBalance  = $balanceReport
+        Restarted     = $progress.Restarted
+        Step          = $progress.Step
     }
 }
 

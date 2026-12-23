@@ -25,6 +25,13 @@ const STATUS_BADGE: Record<SupplierAdvance["status"], { label: string; tone: Bad
   REVERSED: { label: "معكوسة", tone: "red" },
 };
 
+/** مفتاح عدم تكرار لدفعة المورد المقدمة (ضغطتان/إعادة إرسال = دفعة واحدة). */
+function newAdvanceKey(): string {
+  const cryptoObj = globalThis.crypto as Crypto | undefined;
+  if (cryptoObj?.randomUUID) return cryptoObj.randomUUID();
+  return `sadv-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 export default function SupplierAdvancesPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
@@ -41,6 +48,9 @@ export default function SupplierAdvancesPage() {
   const debouncedSearch = useDebouncedValue(search);
   const [statusFilter, setStatusFilter] = useState("");
   const [saving, setSaving] = useState(false);
+  // المفتاح يُولَّد مع فتح الشاشة، ويثبت على إعادة الإرسال/الخطأ، ويتبدّل بعد
+  // نجاح الحفظ فقط — فدبل-كليك أو retry شبكة لا ينشئ دفعتين ولا حركتي خزينة.
+  const [advanceKey, setAdvanceKey] = useState(() => newAdvanceKey());
   const [busyId, setBusyId] = useState<number | null>(null);
   const [supplier, setSupplier] = useState("");
   const [branch, setBranch] = useDefaultBranch();
@@ -89,7 +99,10 @@ export default function SupplierAdvancesPage() {
         amount: Number(amount),
         notes: notes || undefined,
         ledger_account: ledgerAccount ? Number(ledgerAccount) : null,
+        idempotency_key: advanceKey,
       });
+      // دفعة جديدة بعد النجاح: مفتاح جديد، فلا يُعاد استخدام مفتاح محفوظ.
+      setAdvanceKey(newAdvanceKey());
       setAmount("");
       setNotes("");
       await refresh();

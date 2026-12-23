@@ -1,6 +1,9 @@
 """خدمات المشتريات — ترحيل فواتير الشراء والمرتجعات ومدفوعات الموردين."""
 
-from decimal import Decimal, ROUND_DOWN, ROUND_HALF_UP
+import datetime
+import hashlib
+import json
+from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_HALF_UP
 
 from django.db import transaction
 from django.db.models import Q
@@ -4607,6 +4610,40 @@ def _supplier_advance_status(advance) -> str:
     return SupplierAdvance.Status.PARTIALLY_CONSUMED
 
 
+def supplier_advance_idempotency_payload_hash(
+    *, branch, supplier, treasury_account, amount, advance_date=None, notes="", ledger_account=None
+):
+    """بصمة الحقول المؤثرة في الدفعة المقدمة، لمقارنة إعادة الإرسال بنفس المفتاح."""
+
+    def _pk(value):
+        return getattr(value, "pk", value)
+
+    def _money(value):
+        if value is None:
+            return None
+        try:
+            return format(Decimal(str(value)).quantize(CENT, rounding=ROUND_HALF_UP), "f")
+        except (InvalidOperation, TypeError, ValueError):
+            # البصمة لا تستبدل تحقق الخدمة: اجعل المدخل غير الصحيح قابلاً للبصم
+            # ثم دع الخدمة تعيده كخطأ طلب واضح.
+            return str(value)
+
+    day = advance_date
+    if isinstance(day, str):
+        day = datetime.date.fromisoformat(day)
+    payload = {
+        "branch": _pk(branch),
+        "supplier": _pk(supplier),
+        "treasury_account": _pk(treasury_account),
+        "ledger_account": _pk(ledger_account),
+        "amount": _money(amount),
+        "advance_date": day.isoformat() if day else None,
+        "notes": (notes or "").strip(),
+    }
+    serialized = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+
 @transaction.atomic
 def create_supplier_advance(
     *,
@@ -4620,6 +4657,7 @@ def create_supplier_advance(
     user=None,
     confirm_negative_treasury=None,
     ledger_account=None,
+    idempotency_key="",
 ) -> SupplierAdvance:
     """دفعة قبل الفاتورة: مدين 1190 / دائن الخزينة، بلا مساس بـ2000."""
     amount = Decimal(str(amount)).quantize(CENT)
@@ -4634,6 +4672,26 @@ def create_supplier_advance(
     supplier = Supplier.objects.select_for_update().get(pk=supplier.pk)
     if supplier.company_id != company.pk:
         raise ValueError("المورّد لا يتبع هذه الشركة — لا يمكن تسجيل دفعة مقدمة له عليها.")
+    # إعادة إرسال بنفس المفتاح (ضغطة مزدوجة أو retry شبكة) لا تُنشئ دفعة ثانية
+    # ولا حركة خزينة ثانية: نرجّع الدفعة القائمة إن كانت البصمة هي نفسها.
+    idempotency_key = (idempotency_key or "").strip()
+    idempotency_payload_hash = ""
+    if idempotency_key:
+        idempotency_payload_hash = supplier_advance_idempotency_payload_hash(
+            branch=branch,
+            supplier=supplier,
+            treasury_account=treasury_account,
+            amount=amount,
+            advance_date=advance_date,
+            notes=notes,
+            ledger_account=ledger_account,
+        )
+        existing = SupplierAdvance.objects.filter(company=company, idempotency_key=idempotency_key).first()
+        if existing is not None:
+            if existing.idempotency_payload_hash != idempotency_payload_hash:
+                raise ValueError("مفتاح عدم التكرار مستخدم لدفعة مقدمة ببيانات مختلفة.")
+            existing._idempotent_replay = True
+            return existing
     advance_date = advance_date or clock_today()
     number = next_number(company, "supplier_advance_counter", "SADV")
     # حساب الدفعة المقدمة داخل شجرة 1190 (المختار، وإلا الجذر).
@@ -4662,6 +4720,8 @@ def create_supplier_advance(
         amount=amount,
         notes=notes,
         created_by=user,
+        idempotency_key=idempotency_key,
+        idempotency_payload_hash=idempotency_payload_hash,
     )
     log_action(
         user=user,

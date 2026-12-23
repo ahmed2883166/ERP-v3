@@ -1087,16 +1087,30 @@ function Invoke-UpdateInstallUi {
             ("الإصدار: " + $result.Version),
             ("ملفات تغيّرت: " + $result.Copied),
             ("الواجهة: " + $(if ($result.FrontendBuilt) { "اتبنيت الآن" } else { "مبنية داخل الحزمة — لا بناء" })),
+            $(if ($result.Migrations) { [string]$result.Migrations.Line } else { "الترحيلات: تعذّر قراءة العدد" }),
             ("ميزان المراجعة: " + $(if ($result.TrialBalance -and $result.TrialBalance.Available) { $result.TrialBalance.Detail } else { "لم تتوفر المقارنة" })),
             ("التشغيل: " + $(if ($result.Restarted) { "البرنامج شغال الآن" } else { "البرنامج واقف — شغّله من «الحالة والتشغيل»" })),
             ("نسخة قاعدة البيانات: " + $result.Backup),
             ("لقطة الرجوع: " + $result.Snapshot)
         )
+        if ($result.LogPath) { $lines += ("لوج التحديث: " + $result.LogPath) }
         if ($result.TrialBalance -and $result.TrialBalance.Available -and $result.TrialBalance.Changed) {
             $lines += ""
             $lines += "تحذير: أرقام الميزان تغيّرت — راجعها قبل تسليم العميل (الرجوع متاح من نفس التبويب)."
         }
         Show-UiInfo ($lines -join "`n") "تحديث البرنامج"
+    }
+}
+
+function Show-LastUpdateReportUi {
+    <# تقرير آخر تحديث من الملف المحفوظ في مجلد الإصدارات — بلا فتح تبويب آخر #>
+    Invoke-Ui {
+        $entry = Get-LastUpdateReport
+        if (-not $entry) {
+            Show-UiInfo "مفيش تحديث محفوظ لسه. أول تحديث هيكتب تقريره هنا تلقائيًا." "آخر تحديث"
+            return
+        }
+        Show-UiInfo (Format-UpdateReport -Entry $entry) "آخر تحديث"
     }
 }
 
@@ -2009,6 +2023,7 @@ function Build-ToolkitWindowCore {
     $script:VersionsText.Size = New-Object System.Drawing.Size(900, 120)
     Add-StackItem -Key 'upgrade' -StackHost $stackUpgrade -Control ($script:VersionsText)
     Add-StackItem -Key 'upgrade' -StackHost $stackUpgrade -Control ((New-UiButton -Text "تحديث القائمة" -X 800 -Y 200 -W 220 -H 34 -OnClick { Invoke-Ui { Update-VersionsText; Write-Ui "حُدّثت قائمة الإصدارات." } }))
+    Add-StackItem -Key 'upgrade' -StackHost $stackUpgrade -Control ((New-UiButton -Text "آخر تحديث — عرض التقرير" -X 660 -Y 60 -W 280 -H 44 -OnClick { Show-LastUpdateReportUi }))
     Add-StackItem -Key 'upgrade' -StackHost $stackUpgrade -Gap (Get-UiScale "GroupGap") -Control ((New-GroupHeader -Text "الإعداد"))
     $script:VersionKeepBox = New-UiTextBox -X 0 -Y 0 -Text ([string](Get-ErpVersionKeep))
     Add-StackItem -Key 'upgrade' -StackHost $stackUpgrade -Control ((New-FormRow -Label "عدد الإصدارات المحفوظة للرجوع:" -InputBox $script:VersionKeepBox))

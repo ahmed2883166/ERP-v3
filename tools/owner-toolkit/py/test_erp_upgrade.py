@@ -520,6 +520,37 @@ class RollbackOrderTests(unittest.TestCase):
 
 
 
+class MigrationEvidenceTests(unittest.TestCase):
+    """دليل الترقية: عدد الترحيلات قبل/بعد، لوج محفوظ، وتقرير لآخر تحديث."""
+
+    def setUp(self):
+        self.ps1 = (Path(__file__).resolve().parents[1] / "lib" / "Admrail-Upgrade.ps1").read_text(
+            encoding="utf-8-sig"
+        )
+
+    def test_migration_count_read_before_and_after(self):
+        self.assertIn('"--migrations"', self.ps1, "عدد الترحيلات يُقرأ من django_migrations لا من عدد الملفات")
+        self.assertGreaterEqual(self.ps1.count("Get-ErpMigrationCount"), 3, "يُقرأ قبل الترحيل وبعده")
+
+    def test_summary_line_has_both_cases(self):
+        self.assertIn("لا توجد ترحيلات جديدة", self.ps1)
+        self.assertIn('" → "', self.ps1, "سطر «قبل → بعد» مطلوب")
+
+    def test_update_log_is_saved_and_path_reported(self):
+        self.assertIn("update.log", self.ps1)
+        self.assertIn("لوج التحديث محفوظ في", self.ps1)
+
+    def test_update_report_is_saved_for_the_button(self):
+        self.assertIn("update-report.json", self.ps1)
+        self.assertIn("function Get-LastUpdateReport", self.ps1)
+        self.assertIn("function Format-UpdateReport", self.ps1)
+
+    def test_report_includes_the_four_facts(self):
+        report = self.ps1[self.ps1.index("function Format-UpdateReport") :]
+        for phrase in ("وقت التحديث", "الترحيلات", "ميزان المراجعة", "النتيجة"):
+            self.assertIn(phrase, report, f"تقرير آخر تحديث ناقص: {phrase}")
+
+
 class SnapshotSecretsTests(unittest.TestCase):
     """بند ١٠٥: أسرار اللقطة — تشفير .env في الشكلين، وغياب المسار الصريح."""
 

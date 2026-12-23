@@ -898,6 +898,8 @@ export interface Company {
   require_cost_center_on_expense?: boolean;
   // بند ٣٢: ترحيل الشيكات الصادرة المؤجلة عند الإصدار (مطفّي افتراضيًا).
   post_dated_cheques_enabled?: boolean;
+  /** شعار الشركة (رابط الملف) — يُطبع في ترويسة كل مستند وتقرير. */
+  logo?: string;
 }
 
 export interface Activity {

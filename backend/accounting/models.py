@@ -27,13 +27,16 @@ class ChartOfAccount(models.Model):
         قبل إضافة الحقل، فالترحيل يملأ القيم بالقواعد القديمة نفسها
         ولا يتغير أي رقم في تقرير."""
 
-        CURRENT_ASSET = "CURRENT_ASSET", "أصل متداول"
-        NON_CURRENT_ASSET = "NON_CURRENT_ASSET", "أصل غير متداول"
-        CURRENT_LIABILITY = "CURRENT_LIABILITY", "خصم متداول"
-        NON_CURRENT_LIABILITY = "NON_CURRENT_LIABILITY", "خصم غير متداول"
+        # التسميات جمع مؤنث: هي التي تُطبع عناوين أقسام الميزانية
+        # («أصول متداولة»، «خصوم طويلة الأجل»)، فالمفرد كان يطلع في رأس
+        # قسم يجمع عشرات الحسابات. القيم (الأكواد) لم تتغير.
+        CURRENT_ASSET = "CURRENT_ASSET", "أصول متداولة"
+        NON_CURRENT_ASSET = "NON_CURRENT_ASSET", "أصول غير متداولة"
+        CURRENT_LIABILITY = "CURRENT_LIABILITY", "خصوم متداولة"
+        NON_CURRENT_LIABILITY = "NON_CURRENT_LIABILITY", "خصوم طويلة الأجل"
         EQUITY = "EQUITY", "حقوق ملكية"
-        REVENUE = "REVENUE", "إيراد"
-        EXPENSE = "EXPENSE", "مصروف"
+        REVENUE = "REVENUE", "إيرادات"
+        EXPENSE = "EXPENSE", "مصروفات"
 
     company = models.ForeignKey(
         "core.Company",

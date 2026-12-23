@@ -578,10 +578,12 @@ function Update-InstallMenu {
     $pick = Read-Host "اختر رقمًا"
     switch ($pick) {
         "1" {
-            $package = Read-Host "مسار مجلد الحزمة الجديدة (المجلد الذي فيه backend\manage.py)"
+            $package = Read-Host "مسار الحزمة الجديدة (ملف ZIP أو مجلد فيه backend\manage.py)"
             if ([string]::IsNullOrWhiteSpace($package)) { return }
-            $package = $package.Trim().Trim('"')
-            if (-not (Test-Path -LiteralPath $package -PathType Container)) { Write-Line "المجلد غير موجود." "Red"; return }
+            try { $resolved = Resolve-ErpPackageSource -Source $package } catch { Write-Line $_.Exception.Message "Red"; return }
+            $package = if ($resolved.Kind -eq "zip") { [string]$resolved.Path } else { [string]$resolved.Root }
+            if ($resolved.Note) { Write-Line ([string]$resolved.Note) "Yellow" }
+            Write-Line ("الحزمة: " + $package)
             if (-not (Connect-AdminConsole)) { return }
             $answer = Read-Host "قبل التحديث: نسخة قاعدة ولقطة إصدار. اكتب «تحديث» للمتابعة"
             if ($answer -ne "تحديث") { Write-Line "أُلغي." "Yellow"; return }

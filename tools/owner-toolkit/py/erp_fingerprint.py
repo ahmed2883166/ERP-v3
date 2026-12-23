@@ -162,6 +162,31 @@ def fingerprint(install: Path) -> dict:
     }
 
 
+def migration_count(install: Path) -> dict:
+    """عدد الترحيلات المطبَّقة على قاعدة التثبيت — قبل التحديث وبعده.
+
+    يُقرأ من جدول `django_migrations` نفسه، لا من عدد ملفات الهجرة: المهم
+    ما طُبِّق فعلًا على قاعدة العميل.
+    """
+    backend = _install_backend(install)
+    _setup_django(backend)
+    from django.db import connection  # noqa: PLC0415
+
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT COUNT(*) FROM django_migrations")
+        row = cursor.fetchone()
+        count = int(row[0]) if row else 0
+        latest = ""
+        try:
+            cursor.execute("SELECT app, name FROM django_migrations ORDER BY id DESC LIMIT 1")
+            last = cursor.fetchone()
+            if last:
+                latest = f"{last[0]}.{last[1]}"
+        except Exception:  # noqa: BLE001 — العدد يكفي، وآخر هجرة معلومة إضافية
+            latest = ""
+    return {"install": str(install), "migrations": count, "latest": latest}
+
+
 def compare(before: dict | None, after: dict | None) -> dict:
     """مقارنة بصمتين: ماذا تغيّر بالضبط، لا «مختلف» فقط."""
     if not before or not after:
@@ -194,9 +219,11 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="بصمة ميزان المراجعة لتثبيت ERP-v3.")
     parser.add_argument("--install", required=True, help="مجلد التثبيت (فيه backend/manage.py).")
     parser.add_argument("--json", action="store_true", help="إخراج JSON فقط (الافتراضي أيضًا).")
+    parser.add_argument("--migrations", action="store_true", help="عدد الترحيلات المطبَّقة فقط (قبل/بعد migrate).")
     args = parser.parse_args(argv)
     try:
-        payload = fingerprint(Path(args.install).expanduser().resolve())
+        install = Path(args.install).expanduser().resolve()
+        payload = migration_count(install) if args.migrations else fingerprint(install)
     except FingerprintError as exc:
         print(str(exc), file=sys.stderr)
         return 1

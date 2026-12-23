@@ -21,6 +21,7 @@
 بلا Django وبلا قاعدة بيانات: نسخ ملفات وفحصها فقط.
 
 الاستخدام:
+    python erp_upgrade.py resolve  --source <path>
     python erp_upgrade.py inspect  --install <dir>
     python erp_upgrade.py snapshot --install <dir> --versions <dir> [--keep 3] [--label v5]
     python erp_upgrade.py apply    --install <dir> --source <dir> [--dry-run]
@@ -166,6 +167,199 @@ def _install_root_inside(root: Path) -> Path | None:
     return None
 
 
+# ------------------------------------------------- مسار الحزمة كما يُدخله المستخدم
+
+# أقصى ارتفاع في شجرة المجلدات عند البحث عن جذر التثبيت: يكفي لاختيار
+# `...\backend` أو `...\backend\media`، ولا يصعد لمجلدات النظام.
+MAX_WALK_UP = 4
+
+
+def clean_user_path(raw: str) -> str:
+    r"""مسار الحزمة كما يكتبه أو ينسخه المستخدم — منظّفًا قبل أي فحص.
+
+    «نسخ كمسار» في ويندوز يعطي `"C:\...\ERP-v3-abc"` أحيانًا بعلامات تنصيص،
+    وأحيانًا بعلامة `&`، والكتابة اليدوية تترك مسافة أو شرطة أخيرة. رفض هذا
+    كله برسالة «المجلد غير موجود» كان يشوّش المالك بلا سبب.
+    """
+    text = (raw or "").strip()
+    # مسافات غير مرئية تلتقط من النسخ (مسافة غير فاصلة، علامات اتجاه، BOM).
+    for invisible in ("\u00a0", "\u200f", "\u200e", "\ufeff", "\u202f"):
+        text = text.replace(invisible, "")
+    text = text.strip()
+    # PowerShell «Copy as path» يضع `&` قبل المسار.
+    if text.startswith("&"):
+        text = text[1:].strip()
+    # علامات تنصيص حول المسار كله: إنجليزي وعربي.
+    pairs = {
+        '"': '"',
+        "'": "'",
+        "\u201c": "\u201d",
+        "\u201e": "\u201d",
+        "\u2018": "\u2019",
+        "\u00ab": "\u00bb",
+        "\u2039": "\u203a",
+    }
+    while len(text) >= 2 and text[0] in pairs and text[-1] == pairs[text[0]]:
+        text = text[1:-1].strip()
+    # بادئة المسار الطويل في ويندوز.
+    for prefix in ("\\\\?\\", "\\\\.\\"):
+        if text.startswith(prefix):
+            text = text[len(prefix) :]
+    text = os.path.expandvars(text)
+    text = os.path.expanduser(text)
+    # شرطة أخيرة زائدة (لا نلمس جذر قرص مثل `C:\`).
+    if text and text[-1] in "\\/":
+        candidate = text.rstrip("\\/")
+        if not (len(candidate) == 2 and candidate[1] == ":"):
+            text = candidate
+    return text
+
+
+def _locate_folder_root(root: Path) -> Path | None:
+    """جذر التثبيت من مجلد اختاره المستخدم — ولو اختار مجلدًا داخله أو يغلّفه.
+
+    المالك وقف عند الخطوة دي فعلًا: اختار `...\backend` فطلع له «المجلد غير
+    موجود». الاختيار الصح واحد، والتطبيق يقدر يوصله بنفسه من أي مستوى:
+      * جذر التثبيت نفسه (backend\\manage.py جوّه) — كما هو.
+      * مجلد جوّه التثبيت (backend، frontend، tools، media ...) — نصعد.
+      * مجلد بيغلّف التثبيت (ERP-v3-<sha> أو package/) — ننزل.
+    """
+    if detect_shape(root) != "unknown":
+        return root
+    # (١) اختار مجلدًا جوّه تثبيت قائم
+    for ancestor in list(root.parents)[:MAX_WALK_UP]:
+        if detect_shape(ancestor) != "unknown":
+            return ancestor
+    # (٢) اختار مجلدًا بيغلّف التثبيت
+    inside = _install_root_inside(root)
+    if inside is not None:
+        return inside
+    return None
+
+
+def _folder_hint(root: Path) -> str:
+    """أول أسماء المجلد اللي اختاره المستخدم — تدلّه على اختياره الغلط."""
+    try:
+        names = [child.name for child in sorted(root.iterdir())[:6]]
+    except OSError:
+        return ""
+    return "، ".join(names)
+
+
+def _folder_error(root: Path) -> UpgradeError:
+    hint = _folder_hint(root)
+    lines = [f"المجلد اللي اخترته مش حزمة ERP-v3: مفيش فيه {SOURCE_MARKER} ولا {CLIENT_MARKER}."]
+    if hint:
+        lines.append(f"اللي جواه: {hint}")
+    lines.append("اختار المجلد اللي جوّاه backend و frontend و tools مع بعض — مش مجلد backend نفسه.")
+    return UpgradeError("\n".join(lines))
+
+
+def _zip_install_roots(names: list[str]) -> list[tuple[str, str]]:
+    """جذر التثبيت داخل أرشيف بلا فكّه: من أسماء الأعضاء فقط.
+
+    ترجع [(الجذر النسبي, الشكل)]. الجذر `""` معناه أن التثبيت في جذر الأرشيف
+    نفسه (أرشيف صُنع من داخل المجلد).
+    """
+    found: dict[str, str] = {}
+    for name in names:
+        normalized = name.replace("\\", "/").lstrip("/")
+        for marker, shape in ((SOURCE_MARKER.as_posix(), "source"), (CLIENT_MARKER.as_posix(), "client")):
+            if normalized == marker:
+                found.setdefault("", shape)
+            elif normalized.endswith("/" + marker):
+                found.setdefault(normalized[: -len(marker) - 1].strip("/"), shape)
+    return sorted(found.items())
+
+
+def resolve_source(raw: str) -> dict:
+    """تفسير مسار الحزمة كما أدخله المستخدم وإرجاع جذر التثبيت الصحيح.
+
+    يقبل: ملف ZIP، مجلد الحزمة، مجلدًا جوّاه (`backend`)، أو المجلد الذي
+    يغلّف الحزمة. كل رفض هنا رسالة عربية تقول ما الذي اختاره وما يختار
+    بدلًا منه — لا «المجلد غير موجود» بلا سبب.
+    """
+    text = clean_user_path(raw)
+    if not text:
+        raise UpgradeError("مسار الحزمة فاضي — اختار ملف ZIP أو مجلد الحزمة.")
+    path = Path(text).expanduser()
+    if not path.is_absolute():
+        path = Path.cwd() / path
+    try:
+        path = Path(os.path.normpath(str(path)))
+    except (OSError, ValueError) as exc:
+        raise UpgradeError(f"تعذّر قراءة المسار: {text} — {exc}") from exc
+
+    if not path.exists():
+        raise UpgradeError(
+            f"المسار غير موجود: {text}\n"
+            "اتأكد إن الحزمة مفكوكة على الجهاز فعلًا — الـZIP لازم يُفكّ قبل اختيار مجلده، "
+            "وإن المسار متلصق كامل. لو نسخته من ويندوز، شيل علامات التنصيص من أوله وآخره."
+        )
+
+    if path.is_dir():
+        root = _locate_folder_root(path)
+        if root is None:
+            raise _folder_error(path)
+        note = ""
+        if root != path:
+            note = f"المجلد اللي اخترته مش جذر البرنامج — اتقرأ الجذر الصح: {root}"
+        return {
+            "input": raw,
+            "path": str(path),
+            "kind": "folder",
+            "root": str(root),
+            "shape": detect_shape(root),
+            "note": note,
+        }
+
+    # ملف: إمّا ZIP، وإمّا ملف داخل الحزمة اختاره المستخدم بالغلط.
+    if path.name.lower() in {"manage.py", "client.json"}:
+        root = _locate_folder_root(path.parent)
+        if root is not None:
+            return {
+                "input": raw,
+                "path": str(path),
+                "kind": "folder",
+                "root": str(root),
+                "shape": detect_shape(root),
+                "note": f"اخترت ملف {path.name} — اتقرأ جذر البرنامج اللي فوقه: {root}",
+            }
+    if path.suffix.lower() != ".zip":
+        raise UpgradeError(
+            f"الملف اللي اخترته مش ZIP: {path.name}\n"
+            "الحزمة بتكون ملف .zip أو مجلد مفكوك فيه backend و frontend و tools."
+        )
+    try:
+        with zipfile.ZipFile(path) as bundle:
+            names = bundle.namelist()
+    except zipfile.BadZipFile as exc:
+        raise UpgradeError(f"الملف مش أرشيف ZIP سليم: {path} — {exc}") from exc
+    except OSError as exc:
+        raise UpgradeError(f"تعذّر قراءة الأرشيف {path}: {exc}") from exc
+
+    roots = _zip_install_roots(names)
+    if not roots:
+        raise UpgradeError(
+            "الأرشيف لا يحتوي تثبيت ERP-v3 (لا backend/manage.py ولا system/client.json) — تأكد أنه أرشيف البرنامج لا أرشيف آخر."
+        )
+    if len(roots) > 1:
+        listed = "، ".join((item[0] or ".") for item in roots[:5])
+        raise UpgradeError(f"الأرشيف يحتوي أكثر من تثبيت ERP-v3 ({listed}) — لا يمكن تحديد أيها. فُكّه واختر المجلد.")
+    inner, shape = roots[0]
+    note = ""
+    if inner:
+        note = f"جذر البرنامج جوّه الأرشيف: {inner} — يتفكّ في مجلد مؤقت ويُحدَّث منه."
+    return {
+        "input": raw,
+        "path": str(path),
+        "kind": "zip",
+        "root": inner,
+        "shape": shape,
+        "note": note,
+    }
+
+
 def prepare_source(source: Path) -> tuple[Path, Path | None]:
     """مجلد الحزمة الجديدة — من مجلد كما هو أو من ملف ZIP.
 
@@ -174,7 +368,12 @@ def prepare_source(source: Path) -> tuple[Path, Path | None]:
     يلمس شيئًا، فلا يحتاج rollback أصلًا.
     """
     if source.is_dir():
-        return source, None
+        # الاختيار الصح للجذر واحد، لكن المستخدم قد يختار `backend` أو المجلد
+        # اللي يغلّف الحزمة — نوصله بنفسه بدل ما نرفض بـ«المجلد غير موجود».
+        root = _locate_folder_root(source)
+        if root is None:
+            raise _folder_error(source)
+        return root, None
     if not source.exists():
         raise UpgradeError(f"الحزمة الجديدة غير موجودة: {source}")
     if source.suffix.lower() != ".zip":
@@ -747,6 +946,9 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="تحديث تثبيت ERP-v3 والرجوع لإصدار سابق.")
     sub = parser.add_subparsers(dest="command", required=True)
 
+    p = sub.add_parser("resolve")
+    p.add_argument("--source", required=True, help="مسار الحزمة كما كتبه المستخدم: ZIP أو مجلد.")
+
     p = sub.add_parser("inspect")
     p.add_argument("--install", required=True)
 
@@ -797,7 +999,9 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
 
     try:
-        if args.command == "inspect":
+        if args.command == "resolve":
+            payload = resolve_source(args.source)
+        elif args.command == "inspect":
             payload = inspect(_resolved(Path(args.install)))
         elif args.command == "snapshot":
             payload = snapshot(

@@ -2487,7 +2487,12 @@ def medical_receivables_aging(company, as_of_date, branch=None) -> dict:
         ):
             continue
         bucket = paid.setdefault(pay.kind, {})
-        bucket[pay.invoice_id] = bucket.get(pay.invoice_id, Decimal("0")) + (pay.amount or Decimal("0"))
+        # بند ٤٧: التحصيل قد يكون بعملة الفاتورة وسُجّل في الخزينة بالأساسي
+        # (base_amount). التقرير بالأساسي ليطابق الدفتر، فما لم يُسجَّل
+        # أساسي (تحصيلات العملة الأساسية كلها) يبقى المبلغ كما هو.
+        bucket[pay.invoice_id] = bucket.get(pay.invoice_id, Decimal("0")) + (
+            pay.base_amount if pay.base_amount is not None else (pay.amount or Decimal("0"))
+        )
 
     buckets = {key: Decimal("0") for key in ("current", "1_30", "31_60", "61_90", "over_90")}
     patient_buckets = {key: Decimal("0") for key in buckets}
@@ -2511,13 +2516,17 @@ def medical_receivables_aging(company, as_of_date, branch=None) -> dict:
     for invoice in invoices:
         age = (as_of_date - invoice.invoice_date).days
         bucket = _bucket(age)
+        # بند ٤٧: الحصتان على الفاتورة بعملة الوثيقة، والذمة في الدفتر
+        # بالأساسي بسعر صرف الفاتورة — فالأعمار تُقرأ بالأساسي مثل القيد،
+        # وإلا خلطت عملتين في عمود واحد. فاتورة العملة الأساسية سعرها 1
+        # فأرقامها لا تتغير.
         patient_due = (
-            (invoice.patient_share or Decimal("0"))
+            invoice.base_patient_share
             - paid["PATIENT"].get(invoice.pk, Decimal("0"))
             - cheque_settled.get(("PATIENT", invoice.pk), Decimal("0"))
         )
         insurance_due = (
-            (invoice.insurance_share or Decimal("0"))
+            invoice.base_insurance_share
             - paid["INSURANCE"].get(invoice.pk, Decimal("0"))
             - cheque_settled.get(("INSURANCE", invoice.pk), Decimal("0"))
         )
@@ -5340,12 +5349,14 @@ def patient_statement(company, patient, date_from, date_to, branch=None) -> dict
     insurance_total = Decimal("0")
     visits = set()
     for invoice in invoices:
-        charge = invoice.patient_share or Decimal("0")
+        # بند ٤٧: الكشف بالأساسي (نفس قاعدة أعمار الذمم التي يُطابَق معها
+        # الرصيد الختامي)، وحصة التأمين للعلم بالأساسي أيضًا.
+        charge = invoice.base_patient_share
         if invoice.invoice_date < date_from:
             opening += charge
             continue
         total_charged += charge
-        insurance_total += invoice.insurance_share or Decimal("0")
+        insurance_total += invoice.base_insurance_share
         visits.add(invoice.visit_id)
         rows.append(
             {
@@ -5356,11 +5367,12 @@ def patient_statement(company, patient, date_from, date_to, branch=None) -> dict
                 "description": f"زيارة {invoice.visit.number or invoice.visit_id}",
                 "debit": _money(charge),
                 "credit": "0.00",
-                "insurance_share": _money(invoice.insurance_share or Decimal("0")),
+                "insurance_share": _money(invoice.base_insurance_share),
             }
         )
     for payment in patient_payments:
-        amount = payment.amount or Decimal("0")
+        # بند ٤٧: المبلغ اللي دخل الخزينة فعليًا (بالأساسي) لا عملة الفاتورة.
+        amount = payment.base_amount if payment.base_amount is not None else (payment.amount or Decimal("0"))
         if payment.payment_date < date_from:
             opening -= amount
             continue

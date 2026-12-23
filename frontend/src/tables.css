@@ -1695,6 +1695,21 @@ table.table,
   .table--mobile-cards:not(.table-cards) tfoot td[colspan] {
     grid-column: 1 / -1;
   }
+  .table--mobile-cards:not(.table-cards) tfoot td::before {
+    content: attr(data-mobile-label);
+    color: var(--muted);
+    font-size: 0.72rem;
+    font-weight: 700;
+    line-height: 1.25;
+  }
+  /* خلية إجمالي فاضية (عمود بلا إجمالي) تختفي بدل سطر بعنوان بلا رقم. */
+  .table--mobile-cards:not(.table-cards) tfoot td:empty {
+    display: none;
+  }
+  .table--mobile-cards:not(.table-cards) tfoot td:not([data-mobile-label])::before,
+  .table--mobile-cards:not(.table-cards) tfoot td[data-mobile-label=""]::before {
+    display: none;
+  }
   .table--mobile-cards:not(.table-cards) tbody td[colspan] {
     grid-column: 1 / -1;
     display: block;

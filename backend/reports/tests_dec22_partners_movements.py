@@ -273,3 +273,79 @@ class PartnersMovementsTests(TestCase):
         self.assertLessEqual(len(post_dated_queries), 2, len(post_dated_queries))
         self.assertLess(elapsed, 20, f"{elapsed:.1f}s for 40 partners")
         print(f"\n[perf] 40 partners: {len(captured.captured_queries)} queries, {elapsed:.2f}s")
+
+    def _cash_customer_invoice(self, customer, number, amount, day):
+        invoice = SalesInvoice.objects.create(
+            company=self.company,
+            branch=self.branch,
+            customer=customer,
+            number=number,
+            invoice_date=day,
+            payment_method=SalesInvoice.PaymentMethod.CASH,
+            status=SalesInvoice.Status.APPROVED,
+            treasury_account=self.cash,
+        )
+        SalesInvoiceLine.objects.create(
+            invoice=invoice,
+            product=self.product,
+            quantity=Decimal("1"),
+            unit_price=Decimal(amount),
+            tax_rate=Decimal("0"),
+        )
+        post_sales_invoice(invoice, created_by=self.user)
+        invoice.refresh_from_db()
+        return invoice
+
+    def test_cash_sale_customer_appears_with_paired_rows_and_zero_net(self):
+        """عميل كل مبيعاته نقدية: يظهر بسطرين متقابلين صافيهما صفر.
+
+        الفاتورة النقدية لا تمسّ 1100 فلا يعرضها الكشف، وكان العميل يختفي
+        من الشاشة تمامًا ويبدو أن العملاء لا يعملون. السطران يعرضان الحركة
+        بلا أثر على رصيد الذمة: مدين = دائن، والرصيد قبل الحركة وبعدها واحد.
+        """
+        customer = create_customer_with_opening(company=self.company, name="عميل نقدي", opening_balance=Decimal("0"))
+        self._cash_customer_invoice(customer, "CASH-1", "150", self.day + datetime.timedelta(days=20))
+
+        payload = partners_movements(self.company, None, datetime.date.today())
+        rows = [row for row in payload["rows"] if row["partner_id"] == customer.pk]
+
+        self.assertEqual([row["doc_type"] for row in rows], ["فاتورة مبيعات نقدية", "سداد فوري للفاتورة النقدية"])
+        self.assertEqual(rows[0]["debit"], "150.00")
+        self.assertEqual(rows[0]["credit"], "0.00")
+        self.assertEqual(rows[1]["debit"], "0.00")
+        self.assertEqual(rows[1]["credit"], "150.00")
+        self.assertEqual(rows[0]["balance"], rows[1]["balance"])
+        self.assertTrue(all(row["is_cash_sale"] for row in rows))
+        # صافي أثر السطرين على الذمة صفر — الرصيد لا يتغيّر.
+        self.assertEqual(sum(Decimal(row["debit"]) - Decimal(row["credit"]) for row in rows), Decimal("0"))
+        # العميل صار ظاهرًا في جدول واحد مع بقية الأطراف.
+        self.assertIn("عميل نقدي", {row["partner_name"] for row in payload["rows"]})
+        self.assertEqual(payload["partners_count"], 4)
+
+    def test_cash_sale_rows_stay_out_of_period_totals(self):
+        """إجماليا المدين/الدائن يبقيان حركة الحساب: النقدي لا يدخل الإجمالي."""
+        customer = create_customer_with_opening(
+            company=self.company, name="عميل نقدي إجمالي", opening_balance=Decimal("0")
+        )
+        self._cash_customer_invoice(customer, "CASH-2", "400", self.day + datetime.timedelta(days=20))
+
+        payload = partners_movements(self.company, None, datetime.date.today())
+        ledger_rows = [row for row in payload["rows"] if not row["is_opening"] and not row["is_cash_sale"]]
+        self.assertEqual(Decimal(payload["totals"]["debit"]), sum(Decimal(row["debit"]) for row in ledger_rows))
+        self.assertEqual(Decimal(payload["totals"]["credit"]), sum(Decimal(row["credit"]) for row in ledger_rows))
+        # الفاتورة النقدية ظاهرة كسطرين، لكنها ليست في الإجمالي.
+        cash_rows = [row for row in payload["rows"] if row["is_cash_sale"]]
+        self.assertEqual(len(cash_rows), 2)
+
+    def test_cash_sale_rows_follow_partner_type_and_doc_type_filters(self):
+        """الفلاتر تقصّ السطرين كذلك: مورد لا يحمل سطورًا نقدية، ونوع الحركة يفلترهما."""
+        customer = create_customer_with_opening(company=self.company, name="عميل فلتر", opening_balance=Decimal("0"))
+        self._cash_customer_invoice(customer, "CASH-3", "90", self.day + datetime.timedelta(days=20))
+
+        suppliers = partners_movements(self.company, None, datetime.date.today(), partner_type="supplier")
+        self.assertFalse([row for row in suppliers["rows"] if row["is_cash_sale"]])
+
+        only_settlement = partners_movements(
+            self.company, None, datetime.date.today(), doc_types=["سداد فوري للفاتورة النقدية"]
+        )
+        self.assertEqual({row["doc_type"] for row in only_settlement["rows"]}, {"سداد فوري للفاتورة النقدية"})

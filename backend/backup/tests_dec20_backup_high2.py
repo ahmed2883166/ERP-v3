@@ -30,7 +30,7 @@ ADMIN_PASSWORD = "Manager-Pass-123456"
 EXPORT_PASSWORD = "Export-Pass-123456"
 
 
-def _hold_lock(*, shared=False):
+def _hold_lock(*, shared=False, key=None):
     """يحجز قفل الصيانة من جلسة أخرى (كما تفعل استعادة جارية).
 
     القفل يُحجز على قاعدة الصيانة (`postgres`) لأن `_maintenance_conn`
@@ -47,7 +47,7 @@ def _hold_lock(*, shared=False):
         autocommit=True,
     )
     sql = "SELECT pg_try_advisory_lock_shared(hashtext(%s))" if shared else "SELECT pg_try_advisory_lock(hashtext(%s))"
-    acquired = conn.execute(sql, (services.MAINTENANCE_LOCK_KEY,)).fetchone()[0]
+    acquired = conn.execute(sql, (key or services.maintenance_lock_key(),)).fetchone()[0]
     assert acquired, "تعذّر حجز القفل في الاختبار"
     return conn
 
@@ -103,6 +103,36 @@ class MaintenanceLockTests(TestCase):
             with self.assertRaises(services.BackupError):
                 with services.maintenance_lock():
                     pass
+
+
+class MaintenanceLockPerDatabaseTests(TestCase):
+    """قفل الصيانة مربوط بقاعدة البرنامج: قاعدتان على سيرفر واحد لا تتمانعان.
+
+    القفل يُؤخذ على قاعدة الصيانة (`postgres`) المشتركة بين كل قواعد السيرفر،
+    فمفتاح بلا اسم القاعدة كان يعني أن نسخة قاعدةٍ تمنع نسخة قاعدة أخرى على
+    نفس السيرفر — وهو نفسه ما كان يُسقط عاملًا من عاملَي التشغيل المتوازي.
+    """
+
+    def test_key_carries_the_program_database_name(self):
+        self.assertTrue(
+            services.maintenance_lock_key().endswith(services.db_settings()["NAME"]),
+            services.maintenance_lock_key(),
+        )
+
+    def test_another_database_lock_does_not_block_this_one(self):
+        conn = _hold_lock(key=f"{services.MAINTENANCE_LOCK_KEY}:another-program-database")
+        self.addCleanup(conn.close)
+        # قفل قاعدة أخرى على نفس السيرفر لا يمنع صيانة هذه القاعدة.
+        with services.maintenance_lock():
+            pass
+
+    def test_same_database_lock_still_blocks(self):
+        conn = _hold_lock()
+        self.addCleanup(conn.close)
+        with self.assertRaises(services.BackupError) as ctx:
+            with services.maintenance_lock():
+                pass
+        self.assertEqual(str(ctx.exception), services.MAINTENANCE_BUSY_MESSAGE)
 
 
 class MediaRescanTests(TestCase):

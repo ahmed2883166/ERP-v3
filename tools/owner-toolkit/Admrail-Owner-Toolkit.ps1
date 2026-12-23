@@ -649,6 +649,86 @@ function Show-InputDialog {
     return $script:__inputResult
 }
 
+function Show-PackagePicker {
+    <#
+      اختيار حزمة التحديث بالنقر لا بالكتابة: خانة مسار + «اختار ملف ZIP…»
+      (OpenFileDialog) + «اختار مجلد…» (FolderBrowserDialog)، والمسار يتكتب
+      في الخانة تلقائيًا. نفس خط ونفس اتجاه واجهة الأداة.
+    #>
+    param([string]$Title = "تحديث البرنامج", [string]$Default = "")
+    $dialog = New-Object System.Windows.Forms.Form
+    $dialog.Text = $Title
+    $dialog.ClientSize = New-Object System.Drawing.Size(660, 260)
+    $dialog.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterParent
+    $dialog.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
+    $dialog.MaximizeBox = $false
+    $dialog.MinimizeBox = $false
+    $dialog.RightToLeft = [System.Windows.Forms.RightToLeft]::Yes
+    $dialog.RightToLeftLayout = $true
+    $dialog.Font = New-Object System.Drawing.Font("Segoe UI", (Get-UiScale "FontSize"))
+
+    $layout = New-Object System.Windows.Forms.TableLayoutPanel
+    $layout.Dock = [System.Windows.Forms.DockStyle]::Fill
+    $layout.ColumnCount = 1
+    $layout.RowCount = 4
+    $layout.Padding = New-Object System.Windows.Forms.Padding(16)
+    [void](Set-UiProp $layout 'RightToLeft' ([System.Windows.Forms.RightToLeft]::Yes))
+
+    $pathBox = New-UiTextBox -X 0 -Y 0 -Text $Default
+    $layout.Controls.Add((New-FormRow -Label "مسار الحزمة (ZIP أو مجلد مفكوك):" -InputBox $pathBox), 0, 0)
+
+    $pickers = New-Object System.Windows.Forms.FlowLayoutPanel
+    $pickers.Dock = [System.Windows.Forms.DockStyle]::Fill
+    $pickers.Height = 52
+    $pickers.FlowDirection = [System.Windows.Forms.FlowDirection]::RightToLeft
+    $pickers.WrapContents = $false
+    $pickers.Margin = New-Object System.Windows.Forms.Padding(0, 8, 0, 0)
+    $pickFile = New-UiButton -Text "اختار ملف ZIP…" -X 0 -Y 0 -W 200 -H 40 -BackColor "#d8f0d8"
+    $pickFile.Margin = New-Object System.Windows.Forms.Padding(0, 0, 8, 0)
+    $pickFile.Add_Click({
+            $browser = New-Object System.Windows.Forms.OpenFileDialog
+            $browser.Title = "اختر حزمة التحديث (ZIP)"
+            $browser.Filter = "حزمة التحديث (*.zip)|*.zip|كل الملفات (*.*)|*.*"
+            if ($browser.ShowDialog($dialog) -eq [System.Windows.Forms.DialogResult]::OK) { $pathBox.Text = $browser.FileName }
+        })
+    $pickFolder = New-UiButton -Text "اختار مجلد…" -X 0 -Y 0 -W 200 -H 40
+    $pickFolder.Add_Click({
+            $browser = New-Object System.Windows.Forms.FolderBrowserDialog
+            $browser.Description = "اختر مجلد الحزمة (الذي فيه backend\manage.py)"
+            if ($browser.ShowDialog($dialog) -eq [System.Windows.Forms.DialogResult]::OK) { $pathBox.Text = $browser.SelectedPath }
+        })
+    $pickers.Controls.Add($pickFile)
+    $pickers.Controls.Add($pickFolder)
+    $layout.Controls.Add($pickers, 0, 1)
+
+    $noteLabel = New-UiLabel -Text "الحزمة الجديدة لا تحتاج .env ولا ترخيصًا — بيانات التثبيت الحالي تبقى كما هي. أول خطوة في التحديث: نسخة مشفرة من قاعدة البيانات." -X 0 -Y 0 -W 620 -H 44 -Size 9 -Color "#555555"
+    $noteLabel.Dock = [System.Windows.Forms.DockStyle]::Fill
+    $noteLabel.Margin = New-Object System.Windows.Forms.Padding(0, 8, 0, 0)
+    $layout.Controls.Add($noteLabel, 0, 2)
+
+    $script:__packageResult = $null
+    $buttons = New-Object System.Windows.Forms.FlowLayoutPanel
+    $buttons.Dock = [System.Windows.Forms.DockStyle]::Fill
+    $buttons.FlowDirection = [System.Windows.Forms.FlowDirection]::RightToLeft
+    $buttons.WrapContents = $false
+    $buttons.Margin = New-Object System.Windows.Forms.Padding(0, 8, 0, 0)
+    $ok = New-UiButton -Text "تحديث" -X 0 -Y 0 -W 140 -H 40 -BackColor "#d8f0d8"
+    $ok.Margin = New-Object System.Windows.Forms.Padding(0, 0, 8, 0)
+    $ok.Add_Click({ $script:__packageResult = $pathBox.Text; $dialog.Close() })
+    $cancel = New-UiButton -Text "إلغاء" -X 0 -Y 0 -W 140 -H 40
+    $cancel.Add_Click({ $script:__packageResult = $null; $dialog.Close() })
+    $buttons.Controls.Add($ok)
+    $buttons.Controls.Add($cancel)
+    $layout.Controls.Add($buttons, 0, 3)
+
+    $dialog.Controls.Add($layout)
+    $dialog.AcceptButton = $ok
+    $dialog.CancelButton = $cancel
+    [void]$dialog.ShowDialog($script:Form)
+    $dialog.Dispose()
+    return $script:__packageResult
+}
+
 function Show-BackupKeyNoteUi {
     <#
       نافذة ملاحظة مفتاح النسخ: النص كامل (المفتاح + التحذير) في مربع للقراءة فقط،
@@ -1045,7 +1125,7 @@ function Invoke-UpdateInstallUi {
       الرجوع فورًا (كود + .env + ترخيص + قاعدة البيانات من نسخة ما قبل التحديث).
     #>
     Invoke-Ui {
-        $package = Show-InputDialog -Title "تحديث البرنامج" -Prompt "مسار حزمة التحديث: أرشيف ZIP أو مجلد فيه backend\manage.py" -Note "الخطوات بالترتيب: نسخة قاعدة إجبارية ← كود جديد ← فحص ← ترحيلات ← بناء الواجهة ← إعادة تشغيل.`nمحتاج كلمة سر postgres (مدير قاعدة البيانات) لأخذ النسخة — لو نسيتها فيه «إعادة تعيين» في نفس الرسالة.`nبياناتك (.env والترخيص والمرفقات والنسخ) مش هتتلمس."
+        $package = Show-PackagePicker -Title "تحديث البرنامج"
         if ([string]::IsNullOrWhiteSpace($package)) { return }
         $package = $package.Trim().Trim('"')
         if (-not (Test-Path -LiteralPath $package)) { throw ("المسار غير موجود: " + $package) }

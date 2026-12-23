@@ -551,6 +551,41 @@ class MigrationEvidenceTests(unittest.TestCase):
             self.assertIn(phrase, report, f"تقرير آخر تحديث ناقص: {phrase}")
 
 
+class ArchiveAndPickerTests(unittest.TestCase):
+    """أرشيف دائم للتقارير + اختيار الحزمة بالنقر لا بالكتابة."""
+
+    def setUp(self):
+        root = Path(__file__).resolve().parents[1]
+        self.ps1 = (root / "lib" / "Admrail-Upgrade.ps1").read_text(encoding="utf-8-sig")
+        self.ui = (root / "Admrail-Owner-Toolkit.ps1").read_text(encoding="utf-8-sig")
+
+    def test_reports_archive_is_used_and_named_by_date(self):
+        self.assertIn('Join-Path $ArchiveRoot "reports"', self.ps1)
+        self.assertIn('"update-" + $stamp + ".json"', self.ps1)
+        self.assertIn('"update-" + $stamp + ".log"', self.ps1)
+
+    def test_archive_is_read_before_snapshots(self):
+        reader = self.ps1[self.ps1.index("function Get-LastUpdateReport") : self.ps1.index("function Format-UpdateReport")]
+        self.assertLess(reader.index('"reports"'), reader.index("Get-ErpUpgradeHistory"), "الأرشيف الدائم يُقرأ أولًا")
+
+    def test_report_points_to_archived_log_when_snapshot_is_gone(self):
+        formatter = self.ps1[self.ps1.index("function Format-UpdateReport") :]
+        self.assertIn("ChangeExtension", formatter, "لوج داخل لقطة مدوّرة لازم يتحول لنسخة الأرشيف")
+
+    def test_package_picker_has_both_browsers(self):
+        picker = self.ui[self.ui.index("function Show-PackagePicker") :]
+        picker = picker[: picker.index("function Show-BackupKeyNoteUi")]
+        self.assertIn("OpenFileDialog", picker)
+        self.assertIn("FolderBrowserDialog", picker)
+        self.assertIn('|*.zip|', picker)
+        self.assertIn("$pathBox.Text = $browser.FileName", picker)
+        self.assertIn("$pathBox.Text = $browser.SelectedPath", picker)
+
+    def test_update_flow_uses_the_picker_not_typing(self):
+        self.assertIn("$package = Show-PackagePicker", self.ui)
+        self.assertNotIn('Show-InputDialog -Title "تحديث البرنامج"', self.ui, "المسار لا يُكتب باليد")
+
+
 class SnapshotSecretsTests(unittest.TestCase):
     """بند ١٠٥: أسرار اللقطة — تشفير .env في الشكلين، وغياب المسار الصريح."""
 

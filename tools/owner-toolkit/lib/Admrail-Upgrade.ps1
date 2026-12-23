@@ -284,6 +284,19 @@ function Get-LastUpdateReport {
     <# أحدث تقرير تحديث محفوظ في مجلد الإصدارات (مع مساره) — أو $null. #>
     param([string]$VersionsRoot)
     if (-not $VersionsRoot) { $VersionsRoot = Get-ErpVersionRoot }
+    # الأرشيف الدائم أولًا: التقرير يبقى بعد تدوير اللقطات.
+    $reports = Join-Path $VersionsRoot "reports"
+    if (Test-Path -LiteralPath $reports -PathType Container) {
+        $archived = @(Get-ChildItem -LiteralPath $reports -Filter "update-*.json" -File -ErrorAction SilentlyContinue | Sort-Object -Property Name -Descending)
+        foreach ($file in $archived) {
+            try {
+                $report = Get-Content -LiteralPath $file.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+                return [pscustomobject]@{ Report = $report; Path = $file.FullName; Folder = $reports; Archived = $true }
+            } catch {
+                continue
+            }
+        }
+    }
     $history = Get-ErpUpgradeHistory -VersionsRoot $VersionsRoot
     foreach ($version in $history.versions) {
         $path = Join-Path $version.path "update-report.json"
@@ -323,8 +336,16 @@ function Format-UpdateReport {
     if ($r.error) { $lines += ("السبب: " + [string]$r.error) }
     if ($r.rolled_back) { $lines += "الرجوع: تم إرجاع الإصدار السابق تلقائيًا" }
     if ($r.backup) { $lines += ("نسخة قاعدة البيانات: " + [string]$r.backup) }
-    $lines += ("لوج كامل: " + [string]$r.log)
+    # اللوج المذكور في التقرير قد يكون داخل لقطة انمسحت بالتدوير: نقرأ نسخة
+    # الأرشيف الدائم بنفس الاسم بدل عرض مسار غير موجود.
+    $logPath = [string]$r.log
+    if ($Entry.Path -and (-not $logPath -or -not (Test-Path -LiteralPath $logPath -PathType Leaf))) {
+        $sibling = [System.IO.Path]::ChangeExtension([string]$Entry.Path, ".log")
+        if (Test-Path -LiteralPath $sibling -PathType Leaf) { $logPath = $sibling }
+    }
+    $lines += ("لوج كامل: " + $logPath)
     $lines += ("مجلد التقرير: " + [string]$Entry.Folder)
+    if ($Entry.Archived) { $lines += "التقرير محفوظ في أرشيف دائم (مش بيتحذف مع تدوير اللقطات)." }
     return ($lines -join [Environment]::NewLine)
 }
 
@@ -468,29 +489,64 @@ function Update-ErpInstall {
         if ($OnLine) { & $OnLine $Text }
         Write-ToolkitLog $Text
     }
-    function Save-UpdateReport([string]$Directory, $Report) {
+    function Save-UpdateReport([string]$Directory, $Report, [string]$ArchiveRoot = "") {
         if ([string]::IsNullOrWhiteSpace($Directory)) { return "" }
+        $json = ($Report | ConvertTo-Json -Depth 6)
+        $path = ""
         try {
-            if (-not (Test-Path -LiteralPath $Directory -PathType Container)) { return "" }
-            $path = Join-Path $Directory "update-report.json"
-            ($Report | ConvertTo-Json -Depth 6) | Set-Content -LiteralPath $path -Encoding UTF8
-            return $path
+            if (Test-Path -LiteralPath $Directory -PathType Container) {
+                $path = Join-Path $Directory "update-report.json"
+                Set-Content -LiteralPath $path -Value $json -Encoding UTF8
+            }
         } catch {
-            Write-ToolkitLog ("تعذّر حفظ تقرير التحديث: " + $_.Exception.Message) "WARN"
-            return ""
+            Write-ToolkitLog ("تعذّر حفظ تقرير التحديث بجانب اللقطة: " + $_.Exception.Message) "WARN"
         }
+        # أرشيف دائم خارج التدوير: تقرير كل تحديث يبقى بالتاريخ حتى لو اللقطة
+        # نفسها انمسحت (اللقطات بتُدوَّر، والتقرير دليل ما يتمسحش).
+        if (-not [string]::IsNullOrWhiteSpace($ArchiveRoot)) {
+            try {
+                $reports = Join-Path $ArchiveRoot "reports"
+                if (-not (Test-Path -LiteralPath $reports -PathType Container)) {
+                    New-Item -ItemType Directory -Force -Path $reports | Out-Null
+                }
+                $stamp = if ($Directory) { Split-Path -Leaf $Directory } else { (Get-Date -Format "yyyyMMdd-HHmmss") }
+                $archived = Join-Path $reports ("update-" + $stamp + ".json")
+                Set-Content -LiteralPath $archived -Value $json -Encoding UTF8
+                if (-not $path) { $path = $archived }
+            } catch {
+                Write-ToolkitLog ("تعذّر حفظ تقرير التحديث في الأرشيف: " + $_.Exception.Message) "WARN"
+            }
+        }
+        return $path
     }
-    function Save-UpdateLog([string]$Directory) {
+    function Save-UpdateLog([string]$Directory, [string]$ArchiveRoot = "") {
         if ([string]::IsNullOrWhiteSpace($Directory)) { return "" }
+        $text = ($logLines -join [Environment]::NewLine)
+        $path = ""
         try {
-            if (-not (Test-Path -LiteralPath $Directory -PathType Container)) { return "" }
-            $path = Join-Path $Directory "update.log"
-            Set-Content -LiteralPath $path -Value ($logLines -join [Environment]::NewLine) -Encoding UTF8
-            return $path
+            if (Test-Path -LiteralPath $Directory -PathType Container) {
+                $path = Join-Path $Directory "update.log"
+                Set-Content -LiteralPath $path -Value $text -Encoding UTF8
+            }
         } catch {
-            Write-ToolkitLog ("تعذّر حفظ لوج التحديث: " + $_.Exception.Message) "WARN"
-            return ""
+            Write-ToolkitLog ("تعذّر حفظ لوج التحديث بجانب اللقطة: " + $_.Exception.Message) "WARN"
         }
+        # نسخة اللوج في الأرشيف الدائم أيضًا: اللقطة تُدوَّر، واللوج هو الدليل.
+        if (-not [string]::IsNullOrWhiteSpace($ArchiveRoot)) {
+            try {
+                $reports = Join-Path $ArchiveRoot "reports"
+                if (-not (Test-Path -LiteralPath $reports -PathType Container)) {
+                    New-Item -ItemType Directory -Force -Path $reports | Out-Null
+                }
+                $stamp = if ($Directory) { Split-Path -Leaf $Directory } else { (Get-Date -Format "yyyyMMdd-HHmmss") }
+                $archived = Join-Path $reports ("update-" + $stamp + ".log")
+                Set-Content -LiteralPath $archived -Value $text -Encoding UTF8
+                if (-not $path) { $path = $archived }
+            } catch {
+                Write-ToolkitLog ("تعذّر حفظ لوج التحديث في الأرشيف: " + $_.Exception.Message) "WARN"
+            }
+        }
+        return $path
     }
     # حالة منظّمة للمستدعي: في أي خطوة وقفنا، وأين اللقطة والنسخة — حتى يعرض
     # للمالك «فشلت في كذا» ويعرض زرار رجوع يرجّع الاثنين معًا.
@@ -667,8 +723,8 @@ function Update-ErpInstall {
         } catch {
             $rollbackError = $_.Exception.Message
         }
-        $updateLogPath = Save-UpdateLog -Directory $snapshot.snapshot
-        $null = Save-UpdateReport -Directory $snapshot.snapshot -Report ([ordered]@{
+        $updateLogPath = Save-UpdateLog -Directory $snapshot.snapshot -ArchiveRoot $versionsRoot
+        $null = Save-UpdateReport -Directory $snapshot.snapshot -ArchiveRoot $versionsRoot -Report ([ordered]@{
                 ok             = $false
                 finished_at    = (Get-Date -Format "yyyy-MM-dd HH:mm:ss")
                 install        = $layout.Root
@@ -724,8 +780,8 @@ function Update-ErpInstall {
         }
     }
 
-    $updateLogPath = Save-UpdateLog -Directory $snapshot.snapshot
-    $reportPath = Save-UpdateReport -Directory $snapshot.snapshot -Report ([ordered]@{
+    $updateLogPath = Save-UpdateLog -Directory $snapshot.snapshot -ArchiveRoot $versionsRoot
+    $reportPath = Save-UpdateReport -Directory $snapshot.snapshot -ArchiveRoot $versionsRoot -Report ([ordered]@{
             ok              = $true
             finished_at     = (Get-Date -Format "yyyy-MM-dd HH:mm:ss")
             install         = $layout.Root

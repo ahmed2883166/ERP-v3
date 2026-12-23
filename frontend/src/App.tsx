@@ -1086,7 +1086,7 @@ export default function App() {
                   <Routes>
                   <Route path="/" element={<DashboardPage />} />
                   <Route path="/me" element={<UserPanelPage />} />
-                  <Route path="/modules" element={<RequireAnyPerm perms={["core:manage", "modules:view"]}><ModulesPage /></RequireAnyPerm>} />
+                  <Route path="/modules" element={<RequireAnyPerm perms={["core:manage", "modules:view", "modules:manage"]}><ModulesPage /></RequireAnyPerm>} />
                   <Route path="/retail/products" element={<ProductsPage />} />
                   <Route path="/retail/products/new" element={<ProductsPage />} />
                   <Route path="/retail/products/:id/card" element={<ItemCardPage />} />

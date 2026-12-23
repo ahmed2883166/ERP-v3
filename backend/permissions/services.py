@@ -18,14 +18,15 @@ from .models import Permission, Role, RolePermission, UserRole
 # الإجراءات المتاحة لكل موديول
 PER_MODULE_ACTIONS = {
     "core": ["view", "create", "edit", "delete", "manage", "branch_all"],
-    # modules: **لا تُحذف** ولو لم يفحصها الخادم. الخادم يحمي شاشتها بـ
-    # core:manage (assert_company_wide_admin)، لكن بند القائمة /modules يرجع
+    # modules: **لا تُحذف** ولو لم يفحصها الخادم. بند القائمة /modules يرجع
     # من /modules/my-menus/ بـmodule="modules"، وحارس المسارات في الواجهة
     # يفحص `${module}:view` — فحذف modules:view يقفل الشاشة على الجميع.
     # (نفس سبب بقاء integrations:view أدناه.)
-    # manage حُذفت (هجرة 0020): لا مسار يفحصها — الشاشة محمية بـcore:manage،
-    # وحارس المسارات في الواجهة يفحص core:manage أو modules:view.
-    "modules": ["view"],
+    # manage: بوابة التفعيل والإيقاف الفعلية (قرار المالك ٢٣/١٢) — المسارات
+    # الثلاثة (activate/deactivate/activate-activity) تعلنها في
+    # required_permission، وview وحدها للعرض. كانت محذوفة في هجرة 0020
+    # لأن لا مسار يفحصها وقتها؛ صارت مفحوصة فلا تُحذف مرة أخرى.
+    "modules": ["view", "manage"],
     "accounting": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
     "treasury": ["view", "create", "edit", "delete", "post", "reverse"],
     # view_payroll: شاشة المرتبات صلاحية مستقلة عن بقية الموارد البشرية (قرار 16/12).
@@ -1126,6 +1127,9 @@ ADMIN_ONLY_GRANTS = frozenset(
     {
         "reports:view_payroll",
         "permissions:manage",
+        # تفعيل/إيقاف الموديولات يغيّر شاشات الشركة كلها وقواعدها المحاسبية:
+        # منحها قرار المدير العام (دور admin) وحده، كبقية صلاحيات المنح الحساسة.
+        "modules:manage",
         # L-014: صلاحيات تتجاوز نطاق الفرع أو تمسّ النظام كله — منحها
         # لدور غير دور المدير كان يمرّ، فيصير حاملها يرى كل الفروع أو
         # يستعيد نسخة على كل الشركة أو يدير الحسابات العامة.

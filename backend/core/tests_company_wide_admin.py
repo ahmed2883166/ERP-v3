@@ -35,6 +35,10 @@ BRANCH_ADMIN_PERMISSIONS = [
     ("accounting", "delete"),
     ("accounting", "post"),
     ("modules", "view"),
+    # modules:manage (٢٣/١٢): بوابة التفعيل صارت صلاحية الموديول نفسه لا
+    # core:manage. الدور هنا يملكها عمدًا ليبقى الحارس المفحوص هو نطاق الشركة
+    # (assert_company_wide_admin) ورسالته «كل الفروع».
+    ("modules", "manage"),
 ]
 
 

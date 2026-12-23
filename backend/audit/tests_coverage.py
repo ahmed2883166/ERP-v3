@@ -106,6 +106,10 @@ EXEMPT = {
     "partners.services": {
         "adjust_customer_opening_balance": "مغلّف رفيع يستدعي _adjust_opening_balance الذي يسجّل قديم ← جديد والسبب.",
         "adjust_supplier_opening_balance": "مغلّف رفيع يستدعي _adjust_opening_balance الذي يسجّل قديم ← جديد والسبب.",
+        "set_opening_balance": (
+            "مغلّف رفيع لمسار استيراد Excel يستدعي _adjust_opening_balance نفسه الذي يسجّل "
+            "قديم ← جديد والسبب — تسجيله هنا يعطي حدثين لنفس القرار."
+        ),
     },
     "services.services": {
         "generate_due_invoices": "مغلّف دفعة: كل دورة يولّدها generate_billing_cycle تسجّل حدثها بنفسها.",

@@ -14,6 +14,7 @@ import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, Notice, PageHeader, useLoad } from "../../components/ui";
 import { Button } from "../../components/Button";
+import OpeningBalances from "./OpeningBalances";
 
 /**
  * اقتراح تلقائي للمطابقة: عنوان العمود يحوي اسم الحقل أو العكس.
@@ -79,6 +80,11 @@ export default function ImportExportPage() {
   const { hasPerm, loading: permLoading } = usePermissions();
   const canCreate = hasPerm("import_export:create");
   void user;
+
+  // شاشتان تحت نفس القائمة: الاستيراد العام، واستيراد الأرصدة الافتتاحية
+  // (له معاينة إلزامية وحفظ «الكل أو لا شيء»). تبويب واحد بدل تكرار نفس
+  // منطق الرفع/المطابقة في صفحتين.
+  const [view, setView] = useState<"general" | "opening">("general");
 
   // زر «استيراد Excel» في شاشتي الفواتير يفتح الشاشة على كيانه مباشرة.
   const [entityKey, setEntityKey] = useState(
@@ -172,8 +178,40 @@ export default function ImportExportPage() {
   if (entitiesLoad.error)
     return <ErrorBox message={entitiesLoad.error} />;
 
+  // شاشتان تحت نفس القائمة: الاستيراد العام، واستيراد الأرصدة الافتتاحية
+  // (له معاينة إلزامية وحفظ «الكل أو لا شيء»). تبويب واحد بدل تكرار نفس
+  // منطق الرفع/المطابقة في صفحتين.
+  const tabs = (
+    <div className="row" style={{ marginBottom: "0.75rem" }}>
+      <Button
+        variant={view === "general" ? "primary" : "secondary"}
+        type="button"
+        onClick={() => setView("general")}
+      >
+        استيراد وتصدير عام
+      </Button>
+      <Button
+        variant={view === "opening" ? "primary" : "secondary"}
+        type="button"
+        onClick={() => setView("opening")}
+      >
+        أرصدة افتتاحية
+      </Button>
+    </div>
+  );
+
+  if (view === "opening") {
+    return (
+      <div>
+        {tabs}
+        <OpeningBalances />
+      </div>
+    );
+  }
+
   return (
     <div>
+      {tabs}
       <PageHeader
         title="استيراد وتصدير Excel"
         subtitle="ارفع ملف Excel وطابِق الأعمدة التي تحتاجها فقط — الأعمدة الزيادة تُتجاهل، وكل صف فاسد يُدرَج في تقرير الأخطاء برقمه."

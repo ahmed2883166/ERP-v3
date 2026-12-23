@@ -140,11 +140,13 @@ function Test-FrontendBuilt {
 function Build-ErpFrontend {
     <# بناء واجهة React (npm ci ثم npm run build) — يحتاج Node.js على جهاز البناء
        $AppRoot يسمح ببناء واجهة تثبيت غير مجلد الأداة (حالة التحديث). #>
-    param([string]$AppRoot = "", [scriptblock]$OnLine, [int]$TimeoutSec = 3600)
+    param([string]$AppRoot = "", [scriptblock]$OnLine, [int]$TimeoutSec = 3600, [switch]$Force)
     $appRoot = if ($AppRoot) { $AppRoot } else { Get-AppRoot }
     $frontend = Join-Path $appRoot "frontend"
     # dist جاهز يعني لا بناء ولا Node ولا npm — نتخطى الخطوة كلها ونقولها صريحة.
-    if (Test-FrontendBuilt -AppRoot $appRoot) {
+    # إلا مع -Force: التحديث ينسخ `src` جديدًا فوق `dist` قديم، فتخطي البناء
+    # هناك يعني واجهة قديمة مع باك إند جديد — وهو بالضبط ما نمنعه.
+    if (-not $Force -and (Test-FrontendBuilt -AppRoot $appRoot)) {
         if ($OnLine) { & $OnLine "الواجهة موجودة — تخطي البناء." }
         Write-ToolkitLog "الواجهة موجودة — تخطي البناء."
         $existingConfig = Get-ToolkitConfig

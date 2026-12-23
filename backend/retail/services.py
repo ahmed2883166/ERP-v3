@@ -38,6 +38,7 @@ from core.validation import MAX_LINE_TAX_RATE
 
 from .tracking import serial_units
 
+
 from .costing import (
     _NO_WAREHOUSE,
     allocate_breakdown,
@@ -100,6 +101,56 @@ from .models import (
 from core.clock import today as clock_today
 
 CENT = Decimal("0.01")
+
+
+# حارس سبب الخصم: الطول وحده كان يمرر «abc» و«خ خ خ» و«test» كسبب مكتوب،
+# فيسقط الغرض التدقيقي (ليه الخصم ده) وتبقى الصلاحية شكلية. الحدود هنا
+# مقصودة معقولة لا مشددة: ٥ أحرف بعد التشذيب، ٣ حروف مختلفة على الأقل،
+# وبلا كلمات حشو شائعة.
+OVERRIDE_REASON_MIN_CHARS = 5
+OVERRIDE_REASON_MIN_DISTINCT = 3
+OVERRIDE_REASON_FILLER = frozenset(
+    {
+        "test",
+        "testing",
+        "aaa",
+        "xxx",
+        "asd",
+        "qwe",
+        "ok",
+        "okay",
+        "خصم",
+        "خصومات",
+        "سبب",
+        "لا",
+        "تجربة",
+        "تجريبي",
+        "س",
+    }
+)
+
+
+def validate_override_reason(reason, label="تعديل السعر أو الخصم في نقطة البيع"):
+    """يتحقق أن السبب سببٌ فعلًا ويعيده مشذّبًا، أو يرفع رسالة عربية واضحة.
+
+    الشروط: ٥ أحرف على الأقل بعد التشذيب، ٣ حروف مختلفة على الأقل (فلا
+    يمر «خ خ خ» أو «ااااا»)، وكلمة واحدة على الأقل ليست حشوًا (فلا يمر
+    «test test» أو «خصم»). الرسالة تسمّي الشرط الناقص ليصحح المستخدم بنفسه.
+    """
+    text = str(reason or "").strip()
+    if len(text) < OVERRIDE_REASON_MIN_CHARS:
+        raise ValueError(f"{label} يحتاج سببًا مكتوبًا ({OVERRIDE_REASON_MIN_CHARS} أحرف على الأقل) يُسجَّل في سجل التدقيق.")
+    distinct = {char for char in text if not char.isspace()}
+    if len(distinct) < OVERRIDE_REASON_MIN_DISTINCT:
+        raise ValueError(
+            f"سبب {label} غير مقبول: {OVERRIDE_REASON_MIN_DISTINCT} حروف مختلفة على الأقل — "
+            "اكتب السبب الحقيقي (مثل: «عميل دائم» أو «بضاعة تالفة»)."
+        )
+    words = [word for word in str(text).lower().replace("،", " ").replace(",", " ").split() if word]
+    meaningful = [word for word in words if word not in OVERRIDE_REASON_FILLER and len(set(word)) >= 2]
+    if not meaningful:
+        raise ValueError(f"سبب {label} كله كلمات حشو — اكتب السبب الحقيقي (مثل: «عميل دائم» أو «بضاعة تالفة»).")
+    return text
 
 
 def _posted_return_lines_for_invoices(invoice_ids):
@@ -962,6 +1013,7 @@ def _customer_invoice_carrying_remaining(
         posted_for=lambda customer_id: posted,
         stored=stored,
         pool=pool_holder,
+        customer_id=customer.pk,
     )
     pool = pool_holder[customer.pk]
     return _carrying_from_parts(
@@ -979,7 +1031,7 @@ def _customer_invoice_carrying_remaining(
     )
 
 
-def _post_dated_received_settlements(company, as_of_date=None, branch=None, include_inactive=False):
+def _post_dated_received_settlements(company, as_of_date=None, branch=None, include_inactive=False, customer_id=None):
     """بند ٣٢: الشيك الوارد المؤجل المستلَم سدادٌ للعميل.
 
     استلام الشيك يرحّل مدين أوراق قبض / دائن 1100 بقيد مباشر (بلا إيصال
@@ -1003,6 +1055,7 @@ def _post_dated_received_settlements(company, as_of_date=None, branch=None, incl
             post_dated_receipt_entry_id__isnull=False,
             issue_date__lte=as_of_date if as_of_date is not None else datetime.date.max,
             **({"branch": branch} if branch is not None else {}),
+            **({"customer_id": customer_id} if customer_id is not None else {}),
         )
         .select_related("post_dated_receipt_entry")
         .prefetch_related("allocations")
@@ -1056,19 +1109,31 @@ def _post_dated_received_settlements(company, as_of_date=None, branch=None, incl
     return rows
 
 
-def _apply_post_dated_settlements(company, *, as_of_date, branch, posted_for, stored, pool):
+def _apply_post_dated_settlements(company, *, as_of_date, branch, posted_for, stored, pool, customer_id=None):
     """يُسقط سداد الشيكات المؤجلة على فواتير العميل — منطق واحد لمسارين.
 
     خطة الشيك فاتورةً فاتورة أولًا، والباقي غير الموزَّع (أو فاتورة خارج
     المتبقي) يُحسب نقدًا محصَّلًا فيُوزَّع FIFO في `_carrying_from_parts`.
+
+    customer_id: مسار عميل واحد (مستحق/إيصال/تحصيل/شاشة الشريك) — يُقصر
+    الشيكات على عميله. بلا التقييد كانت تسوية شيك عميل آخر تُكتب في حوض
+    فيه مفتاح عميل المسار وحده، فينهار الطلب بـKeyError: شيك مؤجل واحد
+    لأي عميل كان يُسقط حساب مستحق وقائمة العملاء ولوحة التحكم لكل الشركة
+    (بند ١ — حرج). والكتابة نفسها بلا افتراض وجود المفتاح، فأي قاموس
+    عادي يمرّ بلا انهيار.
     """
-    for settlement in _post_dated_received_settlements(company, as_of_date=as_of_date, branch=branch):
-        customer_id = settlement["customer_id"]
+    settlements = _post_dated_received_settlements(
+        company, as_of_date=as_of_date, branch=branch, customer_id=customer_id
+    )
+    for settlement in settlements:
+        settlement_customer_id = settlement["customer_id"]
+        if customer_id is not None and settlement_customer_id != customer_id:
+            continue
         invoice_id = settlement["invoice_id"]
-        invoices = {inv.pk: inv for inv in posted_for(customer_id)}
+        invoices = {inv.pk: inv for inv in posted_for(settlement_customer_id)}
         invoice = invoices.get(invoice_id) if invoice_id else None
         if invoice is None:
-            pool[customer_id] += settlement["amount"]
+            pool[settlement_customer_id] = pool.get(settlement_customer_id, Decimal("0")) + settlement["amount"]
             continue
         # الخطة لا تُسدد فوق مستحق الفاتورة: الزيادة تعود نقدًا محصَّلًا
         # فيُوزَّع FIFO على بقية فواتير العميل بدل أن تضيع.
@@ -1078,7 +1143,7 @@ def _apply_post_dated_settlements(company, *, as_of_date, branch, posted_for, st
         if take > 0:
             stored[invoice_id] = already + take
         if settlement["amount"] - take > 0:
-            pool[customer_id] += settlement["amount"] - take
+            pool[settlement_customer_id] = pool.get(settlement_customer_id, Decimal("0")) + settlement["amount"] - take
 
 
 def _carrying_prefetch(company, as_of_date=None, branch=None):
@@ -1907,11 +1972,19 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None, branch=None, p
                     "returned_amount": Decimal("0"),
                 }
             elif inv.status != SalesInvoice.Status.POSTED:
+                # مستند لم يُرحَّل بعد (مسودة/بانتظار الاعتماد/معتمدة): لا
+                # دفعات ولا تخصيصات، فالمستحق هو إجمالي الفاتورة. كان صفرًا
+                # فتظهر المسودة «مستحق صافي = 0» أي كأنها مسددة قبل الترحيل.
+                unposted = inv.status in (
+                    SalesInvoice.Status.DRAFT,
+                    SalesInvoice.Status.PENDING_APPROVAL,
+                    SalesInvoice.Status.APPROVED,
+                )
                 result[inv.pk] = {
-                    "payment_status": None,
+                    "payment_status": PAYMENT_STATUS_UNPAID if unposted else None,
                     "paid_amount": Decimal("0"),
                     "discount_amount": Decimal("0"),
-                    "remaining_amount": Decimal("0"),
+                    "remaining_amount": (inv.total or Decimal("0")) if unposted else Decimal("0"),
                     "excess_amount": Decimal("0"),
                     "returned_amount": Decimal("0"),
                 }
@@ -2031,6 +2104,10 @@ def _sync_invoice_payments(invoice: SalesInvoice):
         treasury_account=invoice.treasury_account,
         method=invoice.payment_method,
         amount=invoice.total,
+        # تاريخ القبض تاريخ الفاتورة لا تاريخ الترحيل: قيد الفاتورة النقدية
+        # بتاريخها، فدفعة بتاريخ لاحق تجعل تقارير النقد والورديات تقرأ
+        # الحركة في يوم غير يومها.
+        payment_date=invoice.invoice_date,
     )
 
 
@@ -3827,8 +3904,8 @@ def pos_sale(
     #     في أي حقل خصم)، فيُقاس مع خصومات البنود وخصم الفاتورة على نفس
     #     حدود سياسة خصم فاتورة البيع.
     reason = str(override_reason or "").strip()
-    if overriding and len(reason) < 3:
-        raise ValueError("تعديل السعر أو الخصم في نقطة البيع يحتاج سببًا مكتوبًا (٣ أحرف على الأقل) يُسجَّل في سجل التدقيق.")
+    if overriding:
+        reason = validate_override_reason(reason)
     invoice = SalesInvoice.objects.create(
         company=company,
         branch=branch,
@@ -5488,6 +5565,7 @@ def post_dated_settled_on_invoice(company, invoice) -> Decimal:
         posted_for=lambda _customer_id: posted,
         stored=stored,
         pool=pool,
+        customer_id=invoice.customer_id,
     )
     leftover = pool.get(invoice.customer_id, Decimal("0"))
     if leftover > 0:
@@ -5954,7 +6032,15 @@ def create_customer_receipt(
     if not manual_allocations and outstanding > 0:
         guard_amount = settled_total if checked_allocations else amount
         if guard_amount > outstanding:
-            raise ValueError(f"المبلغ ({amount}) أكبر من المستحق على العميل ({outstanding}).")
+            # بند ٣٤ (قرار: يفضل الرفض بلا تحويل تلقائي لدفعة مقدمة): الحركة
+            # المالية تكون بإرادة المستخدم، والرسالة تدلّه على المسار الصحيح
+            # بدل أن تتركه أمام رفض بلا حل.
+            # النص يحتفظ بعبارة «أكبر من المستحق» التي تعتمد عليها رسائل
+            # واجهات وتستات قائمة، ويضيف المتبقي والمسار الصحيح.
+            raise ValueError(
+                f"المبلغ ({amount}) أكبر من المستحق على العميل ({outstanding}). "
+                f"المتبقي {outstanding} — لو دفعة مقدمة سجّلها من شاشة الدفعات المقدمة."
+            )
     counterpart_lines = None
     settled_carrying = None
     if checked_allocations:

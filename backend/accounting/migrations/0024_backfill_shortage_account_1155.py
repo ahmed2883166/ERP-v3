@@ -1,4 +1,4 @@
-"""بذر 1155 «عجز عهدة محمَّل على الموظف» في دليل كل شركة قائمة.
+"""بذر 1155 «عجز عهدة محمَّل على الموظف» — أُلغي الفعل، انظر الشرح أدناه.
 
 التقارير تصنّف 1155 ضمن الأصول المتداولة (باتش 0045)، لكن الحساب لم يكن في
 `DEFAULT_CHART`، فشركة أنشئت قبل إضافته تُرجع `ValueError` عند بناء الميزانية.
@@ -14,14 +14,13 @@ KIND = "asset"
 
 
 def backfill_1155(apps, schema_editor):
-    Company = apps.get_model("core", "Company")
-    ChartOfAccount = apps.get_model("accounting", "ChartOfAccount")
-    for company_id in Company.objects.values_list("id", flat=True).iterator():
-        ChartOfAccount.objects.get_or_create(
-            company_id=company_id,
-            code=CODE,
-            defaults={"name_ar": NAME_AR, "kind": KIND, "control_role": CODE},
-        )
+    """لم تعد تُنشئ حسابًا: قاعدة المالك أن البرنامج لا يكتب في شجرة الشركة.
+
+    الحساب 1155 صار يُربط من إعدادات المحاسبة (`shortage_receivable_account`
+    في هجرة 0035). الهجرة تُترك بلا فعل بدل حذفها حتى لا يتغير تاريخ
+    الهجرات؛ الشركات التي أنشأت لها الحساب سابقًا تحتفظ به، ومن لا حساب له
+    يربط حسابه من الشاشة.
+    """
 
 
 def drop_1155(apps, schema_editor):

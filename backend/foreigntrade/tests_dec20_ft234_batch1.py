@@ -141,7 +141,9 @@ class ShipmentSupplierRevaluationTests(TradeBase):
             company=self.company,
             amount_fc=Decimal("1000"),
             rate=Decimal("53"),
-            payment_date=datetime.date(2026, 12, 25),
+            # تاريخ سداد ماضٍ: حركة الخزينة ترفض تاريخًا في المستقبل،
+            # والسداد صار يمرّ على الخزينة (بند ٥ من تقرير الخارجي).
+            payment_date=datetime.date(2026, 12, 20),
             treasury_account=self.treasury,
             actor=self.admin,
         )
@@ -161,7 +163,9 @@ class ShipmentSupplierRevaluationTests(TradeBase):
             company=self.company,
             amount_fc=Decimal("400"),
             rate=Decimal("53"),
-            payment_date=datetime.date(2026, 12, 25),
+            # تاريخ سداد ماضٍ: حركة الخزينة ترفض تاريخًا في المستقبل،
+            # والسداد صار يمرّ على الخزينة (بند ٥ من تقرير الخارجي).
+            payment_date=datetime.date(2026, 12, 20),
             treasury_account=self.treasury,
             actor=self.admin,
         )

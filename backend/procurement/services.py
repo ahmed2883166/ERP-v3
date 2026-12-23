@@ -543,6 +543,95 @@ def compute_landed_allocations(doc) -> list:
     return result
 
 
+def _landed_alloc_parts(alloc):
+    """(الطريقة، الزيادة للوحدة، المتبقي، المصروف، المخزن، المنتج).
+
+    يعمل على قواميس compute_landed_allocations وعلى صفوف
+    LandedCostAllocation معًا (الترحيل والعكس يقرآن نفس التفصيل).
+    """
+    if isinstance(alloc, dict):
+        return (
+            alloc["method"],
+            Decimal(str(alloc["unit_extra"])),
+            Decimal(str(alloc["remaining_quantity"])),
+            Decimal(str(alloc["consumed_quantity"])),
+            alloc["warehouse_id"],
+            alloc["product"],
+            Decimal(str(alloc["allocated_amount"])),
+        )
+    return (
+        alloc.cost_method,
+        Decimal(str(alloc.unit_extra)),
+        Decimal(str(alloc.remaining_quantity)),
+        Decimal(str(alloc.consumed_quantity)),
+        alloc.warehouse_id,
+        alloc.product,
+        Decimal(str(alloc.allocated_amount)),
+    )
+
+
+def _landed_stock_value_deltas(allocations, total_amount):
+    """أثر مستند التكاليف الإضافية على القيمة الدفترية لصفوف المخزون.
+
+    ``Stock.book_value`` رقم مرصود يزيد بما رُحّل فعليًا على حساب المخزون
+    (لا كمية × متوسط). تكاليف إضافية مرحّلة على 1200 كانت ترفع طبقات
+    التكلفة والمتوسط ولا تمسّه، فيظهر المخزون ناقصًا بقدر كل مصروف
+    مرسمل على بضاعة، وعند البيع يُخصم COGS شاملًا المصروف من
+    ``book_value`` فيتضخم الفرق (سيارات: 829,500 مقابل 1200 = 913,500).
+
+    يرجع {(warehouse_id, product_id): المبلغ} بالقروش، مع نفس تصحيح
+    التقريب المطبَّق على أجزاء القيد (الباقي في أكبر جزء).
+    """
+    inventory_portion = Decimal("0")
+    cogs_portion = Decimal("0")
+    std_portion = Decimal("0")
+    entries = []
+    for alloc in allocations:
+        method, unit_extra, remaining, consumed, warehouse_id, product, allocated = _landed_alloc_parts(alloc)
+        if method == "STD":
+            std_portion += allocated
+            continue
+        inventory_amount = (unit_extra * remaining).quantize(CENT, rounding=ROUND_HALF_UP)
+        inventory_portion += inventory_amount
+        if inventory_amount:
+            entries.append([(warehouse_id, product.pk), inventory_amount])
+        cogs_portion += (unit_extra * consumed).quantize(CENT, rounding=ROUND_HALF_UP)
+    accounted = (inventory_portion + cogs_portion + std_portion).quantize(CENT, rounding=ROUND_HALF_UP)
+    residual = Decimal(str(total_amount)) - accounted
+    if residual != 0 and entries and inventory_portion >= cogs_portion and inventory_portion >= std_portion:
+        index = max(range(len(entries)), key=lambda i: entries[i][1])
+        entries[index][1] += residual
+    deltas = {}
+    for key, amount in entries:
+        deltas[key] = deltas.get(key, Decimal("0")) + amount
+    return deltas
+
+
+def _apply_landed_stock_value(doc, allocations, *, reverse=False):
+    """زيادة/إنقاص ``Stock.book_value`` بفرق التكاليف الإضافية المُرحّل."""
+    from retail.models import Stock
+
+    deltas = _landed_stock_value_deltas(allocations, doc.total_amount)
+    for (warehouse_id, product_id), amount in deltas.items():
+        if amount == 0:
+            continue
+        stock = (
+            Stock.objects.select_for_update()
+            .filter(
+                company=doc.company,
+                branch=doc.branch,
+                warehouse_id=warehouse_id,
+                product_id=product_id,
+            )
+            .first()
+        )
+        if stock is None:
+            continue
+        delta = -amount if reverse else amount
+        stock.book_value = (stock.book_value + delta).quantize(CENT, rounding=ROUND_HALF_UP)
+        stock.save(update_fields=["book_value"])
+
+
 @transaction.atomic
 def post_landed_cost(doc, user=None):
     """ترحيل مستند تكاليف إضافية: رفع تكلفة المخزون الفعلية + قيد.
@@ -691,6 +780,9 @@ def post_landed_cost(doc, user=None):
             )
         )
     LandedCostAllocation.objects.bulk_create(created_allocations)
+    # القيمة الدفترية تتبع ما رُحّل على حساب المخزون: بلا هذا التحديث
+    # تبقى book_value أقل بقدر المصروفات المرسملة (بند سيارات 2).
+    _apply_landed_stock_value(doc, allocations)
 
     # تصحيح تقريب: مجموع الأجزاء يجب أن يساوي الإجمالي تمامًا —
     # يُمتص الباقي (قروش) في أكبر جزء.
@@ -839,6 +931,9 @@ def reverse_landed_cost(doc, user=None):
                 batch_number=alloc.batch_number,
                 unit_delta=-alloc.batch_unit_delta,
             )
+    # إنقاص القيمة الدفترية بنفس المقدار الذي زادت به عند الترحيل —
+    # وإلا بقيت book_value مرتفعة بتكاليف أُلغيت.
+    _apply_landed_stock_value(doc, allocations, reverse=True)
     reverse_journal(doc.journal_entry, created_by=user)
     doc.status = doc.Status.REVERSED
     doc.save(update_fields=["status"])

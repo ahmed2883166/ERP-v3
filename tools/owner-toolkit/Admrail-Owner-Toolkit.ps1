@@ -1039,9 +1039,13 @@ function Set-ActiveDatabase {
 }
 
 function Invoke-UpdateInstallUi {
-    <# تحديث البرنامج لإصدار جديد: نسخة قاعدة + لقطة إصدار + كود جديد + بناء + migrate #>
+    <#
+      تحديث بضغطة واحدة: نسخة قاعدة إجبارية ← لقطة إصدار ← كود جديد ← فحص ←
+      migrate ← بناء الواجهة ← إعادة تشغيل. أي فشل يقول الخطوة بالاسم ويعرض
+      الرجوع فورًا (كود + .env + ترخيص + قاعدة البيانات من نسخة ما قبل التحديث).
+    #>
     Invoke-Ui {
-        $package = Show-InputDialog -Title "تحديث البرنامج" -Prompt "مسار حزمة التحديث: أرشيف ZIP أو مجلد فيه backend\manage.py" -Note "الحزمة الجديدة لا تحتاج .env ولا ترخيصًا — بيانات التثبيت الحالي تبقى كما هي. قبل أي تغيير: نسخة مشفرة من القاعدة ولقطة إصدار، وبعد الترحيل تُقارن أرقام ميزان المراجعة قبل/بعد."
+        $package = Show-InputDialog -Title "تحديث البرنامج" -Prompt "مسار حزمة التحديث: أرشيف ZIP أو مجلد فيه backend\manage.py" -Note "الخطوات بالترتيب: نسخة قاعدة إجبارية ← كود جديد ← فحص ← ترحيلات ← بناء الواجهة ← إعادة تشغيل.`nمحتاج كلمة سر postgres (مدير قاعدة البيانات) لأخذ النسخة — لو نسيتها فيه «إعادة تعيين» في نفس الرسالة.`nبياناتك (.env والترخيص والمرفقات والنسخ) مش هتتلمس."
         if ([string]::IsNullOrWhiteSpace($package)) { return }
         $package = $package.Trim().Trim('"')
         if (-not (Test-Path -LiteralPath $package)) { throw ("المسار غير موجود: " + $package) }
@@ -1049,9 +1053,33 @@ function Invoke-UpdateInstallUi {
         if (-not $isFolder -and ([System.IO.Path]::GetExtension($package).ToLowerInvariant() -ne ".zip")) {
             throw "اختر أرشيف ZIP أو مجلد الحزمة (المجلد الذي فيه backend\manage.py)."
         }
-        if (-not (Confirm-Ui ("هيتعمل تحديث البرنامج من:`n" + $package + "`n`nقبلها: نسخة مشفرة من قاعدة البيانات ولقطة إصدار كاملة، فالرجوع متاح.`nالبرنامج هيقف أثناء التحديث، وبياناتك (.env والترخيص والمرفقات والنسخ) مش هتتلمس.`n`nنكمّل؟") "تحديث البرنامج")) { return }
+        if (-not (Confirm-Ui ("هيتعمل تحديث البرنامج من:`n" + $package + "`n`nأول خطوة: نسخة مشفرة من قاعدة البيانات — ولو فشلت، التحديث مش هيكمل.`nبعدها: كود جديد ← فحص ← ترحيلات ← بناء الواجهة ← إعادة التشغيل.`nالبرنامج هيقف أثناء التحديث، وبياناتك (.env والترخيص والمرفقات والنسخ) مش هتتلمس.`n`nنكمّل؟") "تحديث البرنامج")) { return }
         if (-not (Get-PgAdminFromUi)) { return }
-        $result = Update-ErpInstall -Target (Get-AppRoot) -Source $package -PgAdminPassword $script:PgAdminPassword -OnLine { param($line) Write-Ui $line }
+        $state = [pscustomobject]@{ Step = ""; Snapshot = ""; Backup = ""; Ok = $false; Error = ""; Restarted = $false }
+        $result = $null
+        try {
+            $result = Update-ErpInstall -Target (Get-AppRoot) -Source $package -PgAdminPassword $script:PgAdminPassword -State ([ref]$state) -OnLine { param($line) Write-Ui $line }
+        } catch {
+            $reason = $_.Exception.Message
+            $where = if ($state.Step) { $state.Step } else { "بداية التحديث" }
+            Write-Ui ("توقف التحديث في خطوة: " + $where)
+            Show-UiError ($reason) ("التحديث وقف في خطوة: " + $where)
+            if ($state.Snapshot) {
+                $answer = Confirm-Ui ("تحب ترجع للنسخة السابقة الآن؟`n`nالكود و.env والترخيص هيرجعوا من: " + $state.Snapshot + "`nوقاعدة البيانات من النسخة اللي اتاخدت قبل التحديث." + $(if ($state.Backup) { "`n" + $state.Backup } else { "" })) "رجوع للنسخة السابقة"
+                if ($answer) {
+                    try {
+                        $undo = Undo-ErpInstall -Target (Get-AppRoot) -Version $state.Snapshot -PgAdminPassword $script:PgAdminPassword -OnLine { param($line) Write-Ui $line }
+                        Update-VersionsText
+                        Show-UiInfo ("تم الرجوع للنسخة السابقة.`n`nقاعدة البيانات: " + $undo.Database + "`nالقاعدة السابقة محفوظة باسم: " + $undo.SetAsideDb + "`n`nشغّل البرنامج من تبويب «الحالة والتشغيل».") "رجوع تم"
+                    } catch {
+                        Show-UiError ($_.Exception.Message) "الرجوع لم يكتمل"
+                    }
+                }
+            } else {
+                Show-UiInfo "التحديث وقف قبل أي تغيير في البرنامج — مفيش حاجة محتاجة رجوع." "مفيش تغيير"
+            }
+            return
+        }
         Update-VersionsText
         $lines = @(
             "اكتمل التحديث.",
@@ -1060,10 +1088,9 @@ function Invoke-UpdateInstallUi {
             ("ملفات تغيّرت: " + $result.Copied),
             ("الواجهة: " + $(if ($result.FrontendBuilt) { "اتبنيت الآن" } else { "مبنية داخل الحزمة — لا بناء" })),
             ("ميزان المراجعة: " + $(if ($result.TrialBalance -and $result.TrialBalance.Available) { $result.TrialBalance.Detail } else { "لم تتوفر المقارنة" })),
+            ("التشغيل: " + $(if ($result.Restarted) { "البرنامج شغال الآن" } else { "البرنامج واقف — شغّله من «الحالة والتشغيل»" })),
             ("نسخة قاعدة البيانات: " + $result.Backup),
-            ("لقطة الرجوع: " + $result.Snapshot),
-            "",
-            "شغّل البرنامج من تبويب «الحالة والتشغيل»."
+            ("لقطة الرجوع: " + $result.Snapshot)
         )
         if ($result.TrialBalance -and $result.TrialBalance.Available -and $result.TrialBalance.Changed) {
             $lines += ""
@@ -1968,7 +1995,7 @@ function Build-ToolkitWindowCore {
     $stackUpgrade = New-StackPanel -Key 'upgrade'
     $tabUpgrade.Controls.Add($stackUpgrade)
     Reset-Stack 'upgrade'
-    Add-StackItem -Key 'upgrade' -StackHost $stackUpgrade -Control ((New-UiLabel -Text "التحديث يغيّر الكود فقط: .env والترخيص والمرفقات والنسخ الاحتياطية تبقى في مكانها. وقبل أي تغيير تُؤخذ نسخة قاعدة ولقطة إصدار، فالرجوع متاح." -X 20 -Y 12 -W 900 -H 44 -Size 9 -Color "#555555"))
+    Add-StackItem -Key 'upgrade' -StackHost $stackUpgrade -Control ((New-UiLabel -Text "زرار واحد: نسخة قاعدة إجبارية ← كود جديد ← فحص ← ترحيلات ← بناء الواجهة ← إعادة تشغيل. التحديث يغيّر الكود فقط: .env والترخيص والمرفقات والنسخ تبقى في مكانها. لو فشل أي خطوة، الرسالة تقول فشلت فين، وزرار الرجوع يرجّع الكود و.env والترخيص وقاعدة البيانات من نسخة ما قبل التحديث. هيتطلب كلمة سر postgres قبل النسخة." -X 20 -Y 12 -W 900 -H 60 -Size 9 -Color "#555555"))
     Add-StackItem -Key 'upgrade' -StackHost $stackUpgrade -Gap (Get-UiScale "GroupGap") -Control ((New-GroupHeader -Text "تحديث البرنامج"))
     Add-StackItem -Key 'upgrade' -StackHost $stackUpgrade -Control ((New-UiButton -Text "تحديث لإصدار جديد من حزمة" -X 800 -Y 60 -W 280 -H 44 -BackColor "#d8f0d8" -OnClick { Invoke-UpdateInstallUi }))
     Add-StackItem -Key 'upgrade' -StackHost $stackUpgrade -Control ((New-UiButton -Text "الرجوع لآخر إصدار محفوظ" -X 800 -Y 110 -W 280 -H 44 -BackColor "#f6dcdc" -OnClick { Invoke-UndoInstallUi }))

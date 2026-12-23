@@ -357,6 +357,9 @@ DEFAULT_CHART = [
     # أعمال تحت التنفيذ: خامة صُرفت لأمر شغل خدمة لم يُنجز بعد — أصل
     # متداول لا مصروف، وإلا تحمّلت قائمة الدخل تكلفة عمل لم يُسلَّم.
     ("1240", "أعمال تحت التنفيذ", ChartOfAccount.Kind.ASSET),
+    # هامش الاعتماد المستندي: نقد محجوز لدى البنك لصالح اعتماد مفتوح.
+    # أصل متداول لا مصروف — يُقفل عند التصفية أو يُرد عند الإلغاء.
+    ("1260", "هامش اعتماد مستندي", ChartOfAccount.Kind.ASSET),
     ("1300", "مصروفات مدفوعة مقدمًا", ChartOfAccount.Kind.ASSET),
     ("2000", "الموردون — ذمم دائنة", ChartOfAccount.Kind.LIABILITY),
     ("2100", "ضريبة مستحقة", ChartOfAccount.Kind.LIABILITY),
@@ -382,6 +385,9 @@ DEFAULT_CHART = [
     # صاحب الشركة كام يدفع للبنوك في السنة (رقم بيتفاوض عليه).
     ("6010", "مصروفات بنكية وعمولات", ChartOfAccount.Kind.EXPENSE),
     ("6100", "مصروفات النقل والشحن", ChartOfAccount.Kind.EXPENSE),
+    # مصروفات شحنة التصدير (شحن دولي/ميناء/تأمين): مصروف بيع وقت التسليم،
+    # لا تكلفة مخزون — البضاعة خرجت لعميل لا للحيازة.
+    ("6110", "مصروفات التصدير والشحن الخارجي", ChartOfAccount.Kind.EXPENSE),
     # حسابات الموارد البشرية والمرتبات (النواة).
     ("1150", "سلف الموظفين", ChartOfAccount.Kind.ASSET),
     # عجز العهدة المحمَّل على الموظف: مديونية عليه لا مصروف، ومستقل عن
@@ -410,6 +416,9 @@ DEFAULT_CHART = [
     ("6401", "خسائر استبعاد الأصول الثابتة", ChartOfAccount.Kind.EXPENSE),
     # حسابات القطاع الطبي (المرحلة 6).
     ("1120", "ذمم شركات التأمين", ChartOfAccount.Kind.ASSET),
+    # أوراق قبض: شيكات في الدرج لم تدخل البنك بعد (بند ٣٦). حساب مستقل عن
+    # ذمم شركات التأمين حتى لا يختلط رصيد الشيكات برصيد المطالبات.
+    ("1125", "أوراق قبض — شيكات تحت التحصيل", ChartOfAccount.Kind.ASSET),
     ("4310", "إيرادات الخدمات الطبية", ChartOfAccount.Kind.REVENUE),
     # حسابات العملات الأجنبية وخصم المنبع (الحزمة أ — النواة المحاسبية).
     ("1140", "ضريبة خصم منبع مدينة", ChartOfAccount.Kind.ASSET),
@@ -449,6 +458,10 @@ DEFAULT_CHART = [
 # يُربك المطابقة. السياسة المعتمدة: لا يُمنع القيد (تصحيح مكتوب قد يكون
 # مشروعًا) لكنه لا يمرّ صامتًا — يُسجَّل تحذير في سجل التدقيق باسم الحساب
 # والمبلغ والبيان، فيبقى الفرق قابلًا للتفسير عند المطابقة.
+# بند ٣٦: حساب أوراق القبض الافتراضي — مستقل عن ذمم شركات التأمين (1120)
+# حتى لا يختلط رصيد الشيكات في الدرج برصيد المطالبات التأمينية.
+NOTES_RECEIVABLE_CODE = "1125"
+
 CONTROL_ACCOUNT_CODES = {
     "1000": "الصندوق — مطابقة النقدية",
     "1010": "البنك — مطابقة كشف البنك",
@@ -519,6 +532,18 @@ def seed_default_chart(company: Company):
         if code not in existing
     ]
     ChartOfAccount.objects.bulk_create(to_create)
+    # بند ٣٦: ربط أوراق القبض جاهزًا من إنشاء الشركة. قبل هذا كان الشيك
+    # الوارد المؤجل يُرفض على شركة جديدة حتى يُربط الحساب يدويًا من
+    # «ربط الحسابات المحاسبية»، وشيك التأمين كان يُقيَّد على «ذمم شركات
+    # التأمين» (1120) نفسه. الربط الافتراضي 1125 (أوراق قبض) لا يمسّ
+    # ربطًا اختاره المستخدم: يُكتب فقط إن كان الحقل فارغًا.
+    # نفس مسار accounting_settings() بدل تكرار get_or_create محليًا.
+    settings_row = accounting_settings(company)
+    if settings_row.notes_receivable_account_id is None:
+        notes_account = ChartOfAccount.objects.filter(company=company, code=NOTES_RECEIVABLE_CODE).first()
+        if notes_account is not None:
+            settings_row.notes_receivable_account = notes_account
+            settings_row.save(update_fields=["notes_receivable_account"])
     # خريطة الزكاة تُبذر بعد الدليل: لا تُبذر إلا إذا كان الدليل مطابقًا
     # تمامًا للدليل الافتراضي (راجع integrations.services.seed_zakat_roles)،
     # فلا تُخمّن دورًا لحساب في دليل مخصص.
@@ -567,7 +592,10 @@ _KNOWN_ACCOUNTS = {
     "1155": ("عجز عهدة محمَّل على الموظف", ChartOfAccount.Kind.ASSET),
     # رسوم جمركية عابرة: أصل يُدين وقت البيان ويُصفَّر عند الاستلام بالمبلغ
     # المرحّل فعلًا — حتى لا تظهر الرسوم مصروفًا في قائمة الدخل قبل الاستلام.
-    "1230": ("رسوم جمركية عابرة (أصل)", ChartOfAccount.Kind.ASSET),
+    # رسوم جمركية عابرة: كود مستقل (1235) لا 1230 — و1230 في الدليل
+    # الافتراضي «ذمم غير مفوترة — بوالص مسلمة» (حساب رقابي)، فاستخدامه
+    # عابرًا للجمارك كان يخلط رسومًا بأصل آخر ويسمّي الحساب باسم لا يخصه.
+    "1235": ("رسوم جمركية عابرة (أصل)", ChartOfAccount.Kind.ASSET),
     # حصة التأمينات التي يتحملها الموظف في شهر بلا أجر (أو في أيام لم
     # يعملها): التزام كامل للمصلحة (2210) ومقابله مديونية عليه لا مصروف.
     "1156": ("مديونية تأمينات الموظف", ChartOfAccount.Kind.ASSET),
@@ -595,6 +623,7 @@ _KNOWN_ACCOUNTS = {
     "1420": ("ذمم تعويضات تأمين الأصول", ChartOfAccount.Kind.ASSET),
     "4220": ("تعويضات تأمين الأصول", ChartOfAccount.Kind.REVENUE),
     "1120": ("ذمم شركات التأمين", ChartOfAccount.Kind.ASSET),
+    "1125": ("أوراق قبض — شيكات تحت التحصيل", ChartOfAccount.Kind.ASSET),
     "4310": ("إيرادات الخدمات الطبية", ChartOfAccount.Kind.REVENUE),
     "3200": ("أرباح مرحلة", ChartOfAccount.Kind.EQUITY),
     "3210": ("احتياطي إعادة تقييم", ChartOfAccount.Kind.EQUITY),
@@ -649,6 +678,8 @@ ACCOUNT_SETTING_LABELS = {
     "transport_cost_account": "تكلفة النقل",
     "owner_payable_account": "مستحق صاحب العربية",
     "accrued_expense_account": "المصروفات المستحقة",
+    "lc_margin_account": "هامش الاعتماد المستندي",
+    "export_cost_account": "مصروفات التصدير",
     "trip_expense_account": "مصروفات الرحلات",
     "realized_fx_gain_account": "أرباح فروق عملة محققة",
     "realized_fx_loss_account": "خسائر فروق عملة محققة",
@@ -657,6 +688,8 @@ ACCOUNT_SETTING_LABELS = {
     "withholding_tax_account": "الخصم من المنبع",
     "eos_provision_account": "مخصص نهاية الخدمة",
     "eos_provision_expense_account": "مصروف مخصص نهاية الخدمة",
+    "leave_provision_account": "مخصص الإجازات (الالتزام)",
+    "leave_provision_expense_account": "مصروف مخصص الإجازات (تقديري)",
     "notes_receivable_account": "أوراق قبض",
 }
 

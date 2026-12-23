@@ -1,4 +1,11 @@
-"""1155 على شركة دليلها أقدم من الحساب: الميجريشن ينشئه، والتقرير لا ينشئه."""
+"""1155 بين الميجريشن والتقرير — بعد إلغاء فعل الميجريشن.
+
+سابقًا: ميجريشن 0024 كان **ينشئ** 1155 لكل شركة قديمة. المالك قرّر أن
+البرنامج لا يكتب في شجرة الشركة، فالحساب صار في `DEFAULT_CHART` ويُربط من
+إعدادات المحاسبة، والميجريشن تُرك بلا فعل (بلا حذف، حتى لا يتغيّر تاريخ
+الهجرات). الاختبارات هنا تحرس القرارين: الميجريشن لا يُنشئ، والتقرير لا
+يُنشئ، والتراجع لا يمسح حسابًا.
+"""
 
 from decimal import Decimal
 
@@ -20,12 +27,11 @@ class ShortageAccountBackfillTests(TestCase):
         module = importlib.import_module("accounting.migrations.0024_backfill_shortage_account_1155")
         module.backfill_1155(__import__("django.apps", fromlist=["apps"]).apps, None)
 
-    def test_migration_creates_the_account_on_an_older_chart(self):
+    def test_migration_no_longer_creates_the_account(self):
+        """شركة دليلها بلا 1155: الميجريشن لا ينشئه — الربط من الشاشة."""
         self.assertFalse(ChartOfAccount.objects.filter(company=self.company, code="1155").exists())
         self._run_migration()
-        account = ChartOfAccount.objects.get(company=self.company, code="1155")
-        self.assertEqual(account.kind, ChartOfAccount.Kind.ASSET)
-        self.assertEqual(account.control_role, "1155")
+        self.assertFalse(ChartOfAccount.objects.filter(company=self.company, code="1155").exists())
 
     def test_migration_is_idempotent_and_keeps_a_customised_account(self):
         ChartOfAccount.objects.create(
@@ -47,11 +53,16 @@ class ShortageAccountBackfillTests(TestCase):
         balance_sheet(self.company, self.company.fiscal_years.first().start_date, None)
         self.assertEqual(ChartOfAccount.objects.filter(company=self.company).count(), before)
 
-    def test_balance_sheet_reads_the_backfilled_account(self):
+    def test_balance_sheet_reads_the_chart_account(self):
+        """1155 في الدليل الافتراضي: قيد عليه يظهر في الميزانية."""
         from accounting.services import post_journal, get_account
         from reports.services import balance_sheet
 
-        self._run_migration()
+        ChartOfAccount.objects.get_or_create(
+            company=self.company,
+            code="1155",
+            defaults={"name_ar": "عجز عهدة محمَّل على الموظف", "kind": ChartOfAccount.Kind.ASSET, "control_role": "1155"},
+        )
         cash = get_account(self.company, "1000")
         post_journal(
             company=self.company,
@@ -73,8 +84,15 @@ class ShortageAccountBackfillTests(TestCase):
 
         from django.apps import apps as django_apps
 
-        ChartOfAccount.objects.filter(company=self.company, code="1155").delete()
-        self._run_migration()
+        ChartOfAccount.objects.get_or_create(
+            company=self.company,
+            code="1155",
+            defaults={
+                "name_ar": "عجز عهدة محمَّل على الموظف",
+                "kind": ChartOfAccount.Kind.ASSET,
+                "control_role": "1155",
+            },
+        )
         module = importlib.import_module("accounting.migrations.0024_backfill_shortage_account_1155")
         module.drop_1155(django_apps, None)
         self.assertTrue(ChartOfAccount.objects.filter(company=self.company, code="1155").exists())

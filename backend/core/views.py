@@ -58,6 +58,7 @@ from audit.services import audit_changes, audit_snapshot, audit_values, log_acti
 
 from .services import (
     build_periods,
+    rebuild_periods,
     create_company_with_full_setup,
     create_company_with_setup,
     fiscal_year_delete_blockers,
@@ -452,6 +453,7 @@ class SetupView(APIView):
                     address=company_data.get("address") or "",
                     activities=activities,
                     prevent_self_approval=prevent_self_approval,
+                    fiscal_year_start_month=company_data.get("fiscal_year_start_month") or 1,
                 )
 
                 # دليل الحسابات الافتراضي
@@ -708,6 +710,18 @@ class CompanyViewSet(viewsets.ModelViewSet):
             errors["prevent_self_approval"] = "إعداد منع اعتماد المنشئ لمستنده يجب أن يكون true أو false."
         else:
             cleaned["prevent_self_approval"] = prevent_self_approval
+
+        # شهر بداية السنة المالية: ١ يناير افتراضيًا، ويقبل ٧ (يوليو) فتُبذر
+        # السنة الأولى ١/٧–٣٠/٦ بدل سنة ميلادية تتعارض معها.
+        raw_start_month = data.get("fiscal_year_start_month", 1)
+        try:
+            start_month = int(raw_start_month if raw_start_month not in (None, "") else 1)
+        except (TypeError, ValueError):
+            start_month = None
+        if start_month is None or not 1 <= start_month <= 12:
+            errors["fiscal_year_start_month"] = "شهر بداية السنة المالية يجب أن يكون بين ١ و١٢."
+        else:
+            cleaned["fiscal_year_start_month"] = start_month
 
         from modules.services import VALID_ACTIVITIES
 
@@ -1552,7 +1566,15 @@ class FiscalYearViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         # تُقرأ من قاعدة البيانات: مسلسل السنة ينسخ القيم الجديدة على
         # `instance` أثناء التحقق، فلا تصلح قراءته لقطةً لما قبل الحفظ.
         old = audit_values(FiscalYear.objects.get(pk=serializer.instance.pk), _FISCAL_YEAR_AUDIT_FIELDS)
-        fy = serializer.save()
+        old_bounds = (old.get("start_date"), old.get("end_date"))
+        with transaction.atomic():
+            fy = serializer.save()
+            # تغيير الحدود يغيّر عدد الأشهر: بلا إعادة بناء تبقى فترات خارج
+            # السنة الجديدة (تقبل ترحيلًا لا تغطيه) أو أشهر بلا فترة (يرفض
+            # الترحيل فيها). الحارس في المسلسل يضمن ألّا قيود مرحّلة خارج
+            # الحدود الجديدة وألّا فترة مقفلة.
+            if (fy.start_date, fy.end_date) != old_bounds:
+                rebuild_periods(fy)
         changes = audit_changes(old, audit_values(fy, _FISCAL_YEAR_AUDIT_FIELDS))
         if changes:
             _log_admin_change(

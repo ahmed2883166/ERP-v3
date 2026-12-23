@@ -34,6 +34,22 @@ const COUNTRIES = [
   { code: "SA", label: "السعودية" },
 ];
 
+/** شهور بداية السنة المالية — يناير افتراضيًا، ويوليو لسنة ١/٧–٣٠/٦. */
+const FISCAL_START_MONTHS = [
+  { value: 1, label: "يناير (١/١ – ٣١/١٢)" },
+  { value: 2, label: "فبراير" },
+  { value: 3, label: "مارس" },
+  { value: 4, label: "أبريل" },
+  { value: 5, label: "مايو" },
+  { value: 6, label: "يونيو" },
+  { value: 7, label: "يوليو (١/٧ – ٣٠/٦)" },
+  { value: 8, label: "أغسطس" },
+  { value: 9, label: "سبتمبر" },
+  { value: 10, label: "أكتوبر" },
+  { value: 11, label: "نوفمبر" },
+  { value: 12, label: "ديسمبر" },
+];
+
 const COUNTRY_LABELS: Record<string, string> = Object.fromEntries(
   COUNTRIES.map((c) => [c.code, c.label]),
 );
@@ -67,6 +83,9 @@ function NewCompanyForm({ onCreated }: { onCreated: (result: CompanySetupResult)
   const [email, setEmail] = useState("");
   const [address, setAddress] = useState("");
   const [preventSelfApproval, setPreventSelfApproval] = useState(true);
+  // شهر بداية السنة المالية: تُبنى به السنة الأولى للشركة وفتراتها، فلا
+  // تُزرع سنة ميلادية تتعارض مع سنة ١/٧–٣٠/٦ يريدها العميل.
+  const [fiscalYearStartMonth, setFiscalYearStartMonth] = useState(1);
   const [selected, setSelected] = useState<string[]>([]);
   const [managerMode, setManagerMode] = useState<"new" | "existing">("new");
   const [managerUsername, setManagerUsername] = useState("");
@@ -105,6 +124,7 @@ function NewCompanyForm({ onCreated }: { onCreated: (result: CompanySetupResult)
         address: address.trim(),
         activities: selected,
         prevent_self_approval: preventSelfApproval,
+        fiscal_year_start_month: fiscalYearStartMonth,
       };
       if (managerMode === "existing") {
         body.manager = { user_id: Number(managerUserId) };
@@ -152,6 +172,23 @@ function NewCompanyForm({ onCreated }: { onCreated: (result: CompanySetupResult)
       </label>
       <p className="muted small">
         بلد الشركة يحدد حزمة الضرائب والتأمينات في المرتبات، ولا يتغيّر بعد أول قيد مرحّل.
+      </p>
+      <label className="field">
+        <span>شهر بداية السنة المالية *</span>
+        <select
+          value={fiscalYearStartMonth}
+          onChange={(e) => setFiscalYearStartMonth(Number(e.target.value))}
+        >
+          {FISCAL_START_MONTHS.map((m) => (
+            <option key={m.value} value={m.value}>
+              {m.label}
+            </option>
+          ))}
+        </select>
+      </label>
+      <p className="muted small">
+        أول سنة مالية تُبنى على الشهر ده وتغطي تاريخ الإنشاء (اختيار يوليو في ديسمبر ⇒ ١/٧ من
+        نفس السنة – ٣٠/٦ من السنة اللي بعدها). باقي السنوات تتضاف وتتعدّل من شاشة «السنوات المالية».
       </p>
       <label className="field">
         <span>الرقم الضريبي</span>

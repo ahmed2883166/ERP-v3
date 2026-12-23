@@ -222,6 +222,38 @@ describe("شاشة إضافة شركة جديدة", () => {
     expect(screen.getByText(/المدير: mgr/)).toBeTruthy();
   });
 
+  it("يرسل شهر بداية السنة المالية المختار مع الإعداد الكامل", async () => {
+    authState.user = { ...authState.user, is_superuser: true };
+    vi.mocked(apiPost).mockResolvedValue({
+      company: { id: 3, name: "شركة يوليو", currency_code: "EGP", country: "EG" },
+      branch: { id: 10, name: "الفرع الرئيسي", is_main: true },
+      manager: { id: 8, username: "mgr2", created: true },
+      fiscal_year: { id: 5, name: "2026/2027", periods: 12 },
+      accounts: 54,
+      modules: ["core"],
+      warnings: [],
+    });
+    render(
+      <MemoryRouter>
+        <PermissionsProvider>
+          <CompaniesPage />
+        </PermissionsProvider>
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByText("+ شركة جديدة"));
+
+    fireEvent.change(await screen.findByLabelText("اسم الشركة *"), { target: { value: "شركة يوليو" } });
+    fireEvent.change(screen.getByLabelText("شهر بداية السنة المالية *"), { target: { value: "7" } });
+    fireEvent.change(screen.getByLabelText("اسم المستخدم *"), { target: { value: "mgr2" } });
+    fireEvent.change(screen.getByLabelText("كلمة المرور *"), { target: { value: "Pass-1234-x" } });
+    fireEvent.click(screen.getByText("إنشاء الشركة كاملة"));
+
+    await waitFor(() => expect(apiPost).toHaveBeenCalledTimes(1));
+    const [path, body] = vi.mocked(apiPost).mock.calls[0];
+    expect(path).toBe("/core/companies/create-with-setup/");
+    expect(body).toMatchObject({ name: "شركة يوليو", fiscal_year_start_month: 7 });
+  });
+
   it("أسماء الأنشطة عربية بلا إنجليزي", async () => {
     authState.user = { ...authState.user, is_superuser: true };
     mockedGet.mockImplementation((path: string) => {

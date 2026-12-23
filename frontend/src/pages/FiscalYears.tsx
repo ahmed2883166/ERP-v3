@@ -1,6 +1,8 @@
 import { useRef, useState } from "react";
 import {
+  apiDelete,
   apiGet,
+  apiPatch,
   apiPost,
   companyIdOf,
   fmtMoney,
@@ -40,6 +42,10 @@ export default function FiscalYearsPage() {
   const canPreviewClose = hasPerm("accounting:view") && companyWide;
   const canClose = hasPerm("accounting:post") && companyWide;
   const canCreate = hasPerm("accounting:create") && companyWide;
+  // تعديل حدود سنة أو حذف سنة فاضية: صلاحيتا المحاسبة نفسيهما المستخدمتان
+  // في الخادم (accounting:edit / accounting:delete)، والخادم هو الحارس.
+  const canEdit = hasPerm("accounting:edit") && companyWide;
+  const canDelete = hasPerm("accounting:delete") && companyWide;
   const companyId = companyIdOf(user);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [preview, setPreview] = useState<ClosingPreview | null>(null);
@@ -57,6 +63,13 @@ export default function FiscalYearsPage() {
   const [createYearError, setCreateYearError] = useState<string | null>(null);
   const [createYearForm, setCreateYearForm] = useState({ name: "", start_date: "", end_date: "" });
   const [reloadKey, setReloadKey] = useState(0);
+  // تعديل سنة قائمة: الخادم يرفض التعديل لو فيه قيود مرحّلة خارج الحدود
+  // الجديدة أو فترة مقفلة، ويعيد بناء الفترات على المدى الجديد.
+  const [editId, setEditId] = useState<number | null>(null);
+  const [editForm, setEditForm] = useState({ name: "", start_date: "", end_date: "" });
+  const [editError, setEditError] = useState<string | null>(null);
+  const [editBusy, setEditBusy] = useState(false);
+  const [deletingId, setDeletingId] = useState<number | null>(null);
   // إجازات-٦: تجاوزات صريحة مسجَّلة في API (أشهر بلا مرتبات على
   // النظام، مخصص إجازات غير مرحَّل، بوالص/تأمين نقل مفتوح) — كانت
   // موجودة خادميًا وغائبة عن الشاشة، فالمانع طريق مسدود من الواجهة.
@@ -148,6 +161,76 @@ export default function FiscalYearsPage() {
       setCreateYearError(e instanceof Error ? e.message : "تعذّر إنشاء السنة المالية.");
     } finally {
       setCreatingYear(false);
+    }
+  };
+
+  const startEdit = (year: FiscalYear) => {
+    setEditId(year.id);
+    setEditError(null);
+    setEditForm({ name: year.name, start_date: year.start_date, end_date: year.end_date });
+    setActionError(null);
+    setActionMsg(null);
+  };
+
+  const saveEdit = async () => {
+    if (!canEdit || editId === null || !companyId) return;
+    const name = editForm.name.trim();
+    const { start_date, end_date } = editForm;
+    setEditError(null);
+    if (!name) {
+      setEditError("اكتب اسم السنة المالية.");
+      return;
+    }
+    if (!start_date || !end_date) {
+      setEditError("اكتب تاريخي البداية والنهاية.");
+      return;
+    }
+    if (end_date < start_date) {
+      setEditError("تاريخ النهاية يجب أن يكون في تاريخ البداية أو بعده.");
+      return;
+    }
+    const overlap = (years.data ?? []).find(
+      (year) => year.id !== editId && start_date <= year.end_date && end_date >= year.start_date,
+    );
+    if (overlap) {
+      setEditError(
+        `الفترة تتداخل مع السنة المالية «${overlap.name}» (${fmtDateDMY(overlap.start_date)} – ${fmtDateDMY(overlap.end_date)}).`,
+      );
+      return;
+    }
+    setEditBusy(true);
+    try {
+      await apiPatch(`/core/fiscal-years/${editId}/?company=${companyId}`, { name, start_date, end_date });
+      setActionMsg(`تم تعديل السنة ${name}، وأُعيد بناء فتراتها الشهرية على المدى الجديد.`);
+      setEditId(null);
+      setReloadKey((k) => k + 1);
+      setPeriodsKey((k) => k + 1);
+    } catch (e) {
+      setEditError(e instanceof Error ? e.message : "تعذّر تعديل السنة المالية.");
+    } finally {
+      setEditBusy(false);
+    }
+  };
+
+  const deleteYear = async (year: FiscalYear) => {
+    if (!canDelete || !companyId) return;
+    const ok = window.confirm(
+      `حذف السنة المالية ${year.name}؟ مسموح لسنة بلا قيود مرحّلة وبلا فترات مقفلة فقط، ولا رجعة في الحذف.`,
+    );
+    if (!ok) return;
+    setDeletingId(year.id);
+    setActionError(null);
+    setActionMsg(null);
+    try {
+      await apiDelete(`/core/fiscal-years/${year.id}/?company=${companyId}`);
+      setActionMsg(`تم حذف السنة ${year.name}.`);
+      if (editId === year.id) setEditId(null);
+      setReloadKey((k) => k + 1);
+      setPeriodsKey((k) => k + 1);
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : "تعذّر حذف السنة المالية.");
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -315,6 +398,75 @@ export default function FiscalYearsPage() {
           </form>
         </Card>
       )}
+      {editId !== null && canEdit && (
+        <Card title="تعديل سنة مالية">
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              void saveEdit();
+            }}
+          >
+            <div className="form-grid">
+              <label className="field">
+                <span>اسم السنة المالية</span>
+                <input
+                  type="text"
+                  value={editForm.name}
+                  required
+                  maxLength={32}
+                  onChange={(event) => {
+                    setEditError(null);
+                    setEditForm((form) => ({ ...form, name: event.target.value }));
+                  }}
+                />
+              </label>
+              <label className="field">
+                <span>تاريخ البداية</span>
+                <DateInput
+                  value={editForm.start_date}
+                  required
+                  onChange={(iso) => {
+                    setEditError(null);
+                    setEditForm((form) => ({ ...form, start_date: iso }));
+                  }}
+                />
+              </label>
+              <label className="field">
+                <span>تاريخ النهاية</span>
+                <DateInput
+                  value={editForm.end_date}
+                  required
+                  onChange={(iso) => {
+                    setEditError(null);
+                    setEditForm((form) => ({ ...form, end_date: iso }));
+                  }}
+                />
+              </label>
+            </div>
+            <p className="muted">
+              تُعاد فترات السنة على المدى الجديد. التعديل مرفوض لو فيه قيود مرحّلة تخرج عن الحدود الجديدة أو فترة
+              مقفلة.
+            </p>
+            <ErrorBox message={editError} />
+            <div className="form-actions">
+              <Button variant="primary" type="submit" disabled={editBusy}>
+                {editBusy ? "جارٍ الحفظ…" : "حفظ التعديل"}
+              </Button>
+              <Button
+                variant="outline-secondary"
+                type="button"
+                disabled={editBusy}
+                onClick={() => {
+                  setEditId(null);
+                  setEditError(null);
+                }}
+              >
+                إلغاء
+              </Button>
+            </div>
+          </form>
+        </Card>
+      )}
       <Card>
         {years.loading ? (
           <Loading />
@@ -378,6 +530,28 @@ export default function FiscalYearsPage() {
                         onClick={() => void doReopen(y)}
                       >
                         إعادة فتح
+                      </Button>
+                    )}
+                    {canEdit && !y.is_closed && (
+                      <Button
+                        variant="outline-secondary"
+                        size="sm"
+                        type="button"
+                        disabled={busy || editBusy}
+                        onClick={() => startEdit(y)}
+                      >
+                        تعديل
+                      </Button>
+                    )}
+                    {canDelete && (
+                      <Button
+                        variant="outline-danger"
+                        size="sm"
+                        type="button"
+                        disabled={deletingId === y.id || busy}
+                        onClick={() => void deleteYear(y)}
+                      >
+                        {deletingId === y.id ? "جارٍ الحذف…" : "حذف"}
                       </Button>
                     )}
                   </>

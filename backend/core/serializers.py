@@ -340,6 +340,9 @@ class CompanySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
             "currency",
             "currency_code",
             "country",
+            # شهر بداية السنة المالية: يُقرأ في شاشة الشركة ويُرسل مع الإنشاء
+            # لبناء أول سنة مالية على الشهر الصحيح.
+            "fiscal_year_start_month",
             "activities",
             "prevent_self_approval",
             "sales_invoice_approval_required",

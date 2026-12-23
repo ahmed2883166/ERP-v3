@@ -7,10 +7,17 @@ export function installTableTooltips(): void {
   const clamp = (cell: HTMLElement) => {
     if (cell.querySelector(":scope > .cell-clamp")) return;
     if (cell.children.length > 0) return;              // خلايا مركّبة: مش نص خالص
+    if (cell.classList.contains("text-cell")) return;  // عمود نصّي معلَّم صراحةً: يلتف كاملًا بلا قص
     if (cell.closest("tfoot, thead")) return;
     const style = window.getComputedStyle(cell);
     const line = parseFloat(style.lineHeight || "0");
-    if (!line || cell.scrollHeight <= line * 2 + 4) return;
+    if (!line) return;
+    /* قياس النص نفسه لا صندوق الخلية: الخلية بتمتد لطول أطول خلية في الصف،
+       فكانت الخلايا القصيرة (رقم/تاريخ) بتتقصّ من غير ما يكون فيها قص. */
+    const range = document.createRange();
+    range.selectNodeContents(cell);
+    const textHeight = range.getBoundingClientRect().height;
+    if (textHeight <= line * 2 + 4) return;
     const span = document.createElement("span");
     span.className = "cell-clamp";
     while (cell.firstChild) span.appendChild(cell.firstChild);

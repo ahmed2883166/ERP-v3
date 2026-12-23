@@ -61,6 +61,11 @@ class Customer(models.Model):
     opening_balance = models.DecimalField(
         "الرصيد الافتتاحي (مدين)", max_digits=15, decimal_places=2, default=Decimal("0")
     )
+    # التاريخ الذي أدخله المستخدم للرصيد الافتتاحي (بند ٢٣): تاريخ القيد
+    # وحده لا يميّز تاريخًا صريحًا من التاريخ الافتراضي (أول السنة المالية)،
+    # فكان افتتاحي مؤرخ ١ يناير يُقرأ افتراضيًا ويُستبدل بتاريخ إنشاء الملف
+    # فيسقط من تقرير الأعمار. NULL = لم يُدخَل تاريخ صريح.
+    opening_date = models.DateField("تاريخ الرصيد الافتتاحي", null=True, blank=True)
     # خصم العميل — يُطبَّق تلقائيًا على فواتيره الجديدة: النسبة أولًا،
     # وإن كانت صفرًا يُستخدم المبلغ الثابت. صفر/صفر = بلا خصم.
     discount_percent = models.DecimalField("خصم العميل %", max_digits=5, decimal_places=2, default=Decimal("0"))
@@ -124,6 +129,8 @@ class Supplier(models.Model):
     opening_balance = models.DecimalField(
         "الرصيد الافتتاحي (دائن)", max_digits=15, decimal_places=2, default=Decimal("0")
     )
+    # تاريخ الرصيد الافتتاحي الصريح — نفس قاعدة العميل (بند ٢٣).
+    opening_date = models.DateField("تاريخ الرصيد الافتتاحي", null=True, blank=True)
     payment_term = models.ForeignKey(
         PaymentTerm,
         on_delete=models.SET_NULL,

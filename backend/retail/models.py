@@ -834,11 +834,14 @@ class SalesInvoice(NumberedDocumentMixin, models.Model):
     invoice_date = models.DateField("التاريخ")
     # تاريخ الاستحقاق — من شرط سداد العميل عند الإنشاء (قابل للتجاوز).
     due_date = models.DateField("تاريخ الاستحقاق", null=True, blank=True)
+    # الافتراضي آجل لا نقدي: فاتورة تُنشأ بلا اختيار صريح ليست تحصيلًا.
+    # كانت «نقدي» افتراضًا، فترحيل مسودة بلا اختيار ينشئ دفعة كاملة على
+    # الفاتورة ويقلب حالتها «مسدد» والمستحق صفرًا بلا أي نقد دخل الخزينة.
     payment_method = models.CharField(
         "طريقة الدفع",
         max_length=8,
         choices=PaymentMethod.choices,
-        default=PaymentMethod.CASH,
+        default=PaymentMethod.CREDIT,
     )
     treasury_account = models.ForeignKey(
         "treasury.TreasuryAccount",

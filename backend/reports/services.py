@@ -8340,6 +8340,11 @@ def partners_movements(
     partner_type: customer / supplier / None (الاثنان).
     partner: طرف واحد (يُستخدم مع partner_type أو يُستنتج نوعه).
     doc_types: قائمة أسماء حركات عربية للتصفية (None = الكل).
+
+    الفاتورة النقدية/البنكية لا تمسّ الذمة فلا يعرضها الكشف، وكان عميل
+    كل مبيعاته نقدي يختفي من الشاشة تمامًا. تُعرض هنا كسطرين متقابلين
+    (الفاتورة مدين + سدادها الفوري دائن) صافيهما صفر: الرصيد يبقى مطابقًا
+    لـ1100، والإجماليان يبقيان حركة الحساب وحدها.
     """
     from partners.models import Customer, Supplier
 
@@ -8362,8 +8367,42 @@ def partners_movements(
     total_debit = Decimal("0")
     total_credit = Decimal("0")
     closing = {}
+    cash_from = date_from if date_from is not None else datetime.date(1900, 1, 1)
+    # الفواتير النقدية لكل العملاء في استعلام واحد: الاستعلام داخل حلقة
+    # الشركاء كان يضيف استعلامًا لكل عميل — تقرير على كل العملاء يصير
+    # مئات الاستعلامات لمجرد سطرين صافيهما صفر.
+    cash_sales_by_customer = {}
+    customer_ids = [party.pk for ptype, party in selected if ptype == "customer"]
+    if customer_ids:
+        from retail.models import SalesInvoice as _CashSalesInvoice
+
+        for invoice in (
+            _CashSalesInvoice.objects.filter(
+                company=company,
+                customer_id__in=customer_ids,
+                payment_method__in=(_CashSalesInvoice.PaymentMethod.CASH, _CashSalesInvoice.PaymentMethod.BANK),
+                status=_CashSalesInvoice.Status.POSTED,
+                invoice_date__gte=cash_from,
+                invoice_date__lte=date_to,
+                **({"branch": branch} if branch is not None else {}),
+            )
+            .order_by("invoice_date", "id")
+            .only("id", "customer_id", "number", "invoice_date", "total")
+        ):
+            cash_sales_by_customer.setdefault(invoice.customer_id, []).append(invoice)
     for ptype, party in selected:
         payload = partner_statement(company, ptype, party, date_from, date_to, branch=branch, shared_cache=shared_cache)
+        ledger_balances = [(line["date"], Decimal(line["balance"])) for line in payload["lines"]]
+        seq = 0
+
+        def _balance_at(day):
+            """رصيد الذمة كما هو في تاريخ الحركة — الحركة النقدية لا تغيّره."""
+            balance = Decimal("0")
+            for line_day, line_balance in ledger_balances:
+                if line_day <= day:
+                    balance = line_balance
+            return balance
+
         for line in payload["lines"]:
             opening_line = line["doc_type"] in ("رصيد افتتاحي", "رصيد ما قبل الفترة")
             if allowed is not None and line["doc_type"] not in allowed:
@@ -8380,16 +8419,56 @@ def partners_movements(
                     "credit": line["credit"],
                     "balance": line["balance"],
                     "is_opening": opening_line,
+                    "is_cash_sale": False,
+                    "_seq": seq,
                 }
             )
+            seq += 1
             # الإجماليات لحركات الفترة فقط: سطر الافتتاحي نقطة بداية لا حركة،
             # وجمعه مع الفاتورة يضاعف الرقم.
             if not opening_line:
                 total_debit += Decimal(line["debit"])
                 total_credit += Decimal(line["credit"])
+        # الفاتورة النقدية/البنكية لا تمسّ الذمة (1100) فلا يعرضها الكشف،
+        # فعميل كل مبيعاته نقدي كان يختفي من الشاشة تمامًا ويبدو أن العملاء
+        # لا يعملون. يُعرض هنا كسطرين متقابلين — الفاتورة (مدين) وسدادها
+        # الفوري (دائن) — صافيهما صفر: العميل يظهر بحركاته، والرصيد يبقى
+        # مطابقًا لرصيد 1100 بالحرف، والإجماليان لا يتأثران (حركة نقدية لا
+        # تدخل إجمالي حركة الحساب، تمامًا كسطر الرصيد الافتتاحي).
+        if ptype == "customer":
+            for invoice in cash_sales_by_customer.get(party.pk, ()):
+                amount = invoice.total
+                if amount is None or amount == 0:
+                    continue
+                balance = _money(_balance_at(str(invoice.invoice_date)))
+                for label, debit, credit in (
+                    ("فاتورة مبيعات نقدية", amount, Decimal("0")),
+                    ("سداد فوري للفاتورة النقدية", Decimal("0"), amount),
+                ):
+                    if allowed is not None and label not in allowed:
+                        continue
+                    rows.append(
+                        {
+                            "date": str(invoice.invoice_date),
+                            "partner_id": party.pk,
+                            "partner_name": party.name,
+                            "partner_type": ptype,
+                            "doc_type": label,
+                            "number": invoice.number or "",
+                            "debit": _money(debit),
+                            "credit": _money(credit),
+                            "balance": balance,
+                            "is_opening": False,
+                            "is_cash_sale": True,
+                            "_seq": seq,
+                        }
+                    )
+                    seq += 1
         closing[party.pk] = payload["closing_balance"]
 
-    rows.sort(key=lambda row: (row["date"], row["partner_name"], row["number"]))
+    rows.sort(key=lambda row: (row["date"], row["partner_name"], row["number"], row["_seq"]))
+    for row in rows:
+        row.pop("_seq", None)
     return {
         "company": company.id,
         "date_from": rows[0]["date"] if rows and date_from is None else str(date_from or ""),

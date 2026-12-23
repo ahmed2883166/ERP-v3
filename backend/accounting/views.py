@@ -529,7 +529,7 @@ class JournalEntryViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanyScoped
 class TrialBalanceView(APIView):
     """ميزان المراجعة: GET ?company=<id>&date_from=&date_to="""
 
-    required_permission = ("accounting", "view")
+    required_permission = ("reports", "view")
 
     @staticmethod
     def _date_param(value):

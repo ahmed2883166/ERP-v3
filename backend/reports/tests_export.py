@@ -111,6 +111,26 @@ class ReportExportTests(TestCase):
 
     # ————— الصلاحية —————
 
+    def test_trial_balance_is_a_financial_report_for_permission_checks(self):
+        report_role = Role.objects.create(company=self.company, code="trial_balance_report", name_ar="ميزان فقط")
+        report_permission = Permission.objects.get(module__code="reports", action="view")
+        RolePermission.objects.create(role=report_role, permission=report_permission)
+        report_user = self._user("trial_balance_report_user", self.branch_a, report_role)
+        visible = self._get(report_user, "/api/accounting/trial-balance/")
+        self.assertEqual(visible.status_code, 200, visible.content)
+
+        accounting_role = Role.objects.create(
+            company=self.company, code="trial_balance_accounting", name_ar="محاسبة فقط"
+        )
+        accounting_permission = Permission.objects.get(module__code="accounting", action="view")
+        RolePermission.objects.create(role=accounting_role, permission=accounting_permission)
+        accounting_user = self._user("trial_balance_accounting_user", self.branch_a, accounting_role)
+        hidden = self._get(accounting_user, "/api/accounting/trial-balance/")
+        self.assertEqual(hidden.status_code, 403, hidden.content)
+
+        no_permission = self._get(self.no_permission, "/api/accounting/trial-balance/")
+        self.assertEqual(no_permission.status_code, 403, no_permission.content)
+
     def test_export_requires_reports_view_permission(self):
         """من لا يملك reports:view لا يصدّر — بنفس رفض العرض على الشاشة."""
         screen = self._get(self.no_permission, "/api/reports/income-statement/")

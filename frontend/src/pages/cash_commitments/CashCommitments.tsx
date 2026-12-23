@@ -486,37 +486,56 @@ export default function CashCommitmentsPage() {
               {fmtMoney(plan.overdue_before_year_base)}{" "}
               ({plan.overdue_count} التزام)
             </p>
-            <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الشهر</th>
-                  <th>المستحق (بالأساسي)</th>
-                  <th>المدفوع</th>
-                  <th>المتبقي</th>
-                  <th>عدد الالتزامات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {plan.months.map((m) => (
-                  <tr key={m.month}>
-                    <td>{MONTH_NAMES[m.month - 1]} {plan.year}</td>
-                    <td className="num">{fmtMoney(m.due_base)}</td>
-                    <td className="num">{fmtMoney(m.paid_base)}</td>
-                    <td className="num">{fmtMoney(m.remaining_base)}</td>
-                    <td className="num">{m.commitments_count}</td>
-                  </tr>
-                ))}
-                <tr style={{ fontWeight: "bold" }}>
-                  <td>الإجمالي</td>
-                  <td className="num">{fmtMoney(plan.totals.due_base)}</td>
-                  <td className="num">{fmtMoney(plan.totals.paid_base)}</td>
-                  <td className="num">{fmtMoney(plan.totals.remaining_base)}</td>
-                  <td></td>
-                </tr>
-              </tbody>
-            </table>
-            </div>
+            <DataTable
+              tableClassName="table--mobile-cards"
+              rowKey={(m) => m.month}
+              emptyMessage="لا التزامات في هذه السنة."
+              columns={[
+                {
+                  key: "month",
+                  header: "الشهر",
+                  text: true,
+                  render: (m) => `${MONTH_NAMES[m.month - 1]} ${plan.year}`,
+                },
+                {
+                  key: "due",
+                  header: "المستحق (بالأساسي)",
+                  align: "end",
+                  width: "9.5rem",
+                  render: (m) => fmtMoney(m.due_base),
+                },
+                {
+                  key: "paid",
+                  header: "المدفوع",
+                  align: "end",
+                  width: "8rem",
+                  render: (m) => fmtMoney(m.paid_base),
+                },
+                {
+                  key: "remaining",
+                  header: "المتبقي",
+                  align: "end",
+                  width: "8rem",
+                  emphasis: "total",
+                  render: (m) => fmtMoney(m.remaining_base),
+                },
+                {
+                  key: "count",
+                  header: "عدد الالتزامات",
+                  align: "end",
+                  width: "7.5rem",
+                  render: (m) => m.commitments_count,
+                },
+              ]}
+              rows={plan.months}
+              footer={[
+                <strong key="label">الإجمالي</strong>,
+                fmtMoney(plan.totals.due_base),
+                fmtMoney(plan.totals.paid_base),
+                fmtMoney(plan.totals.remaining_base),
+                null,
+              ]}
+            />
           </>
         ) : (
           <p className="muted">تعذر تحميل التخطيط.</p>

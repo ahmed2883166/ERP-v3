@@ -3,7 +3,7 @@
 import functools
 
 from django.core.exceptions import ValidationError as DjangoValidationError
-from django.db import IntegrityError
+from django.db import IntegrityError, transaction
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError as DRFValidationError
@@ -36,7 +36,9 @@ from .serializers import (
     PrepaymentTerminateSerializer,
 )
 from .services import (
+    accrual_idempotency_payload_hash,
     accrual_installment_rows,
+    accrual_payment_idempotency_payload_hash,
     prepayments_aging,
     prepayments_reconciliation,
     amortize_prepayment,
@@ -129,31 +131,85 @@ class AccrualViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSe
 
     @_service_error
     def create(self, request, *args, **kwargs):
-        """تسجيل مصروف مستحق (مدين المصروف / دائن 2120)."""
+        """تسجيل مصروف مستحق (مدين المصروف / دائن 2120).
+
+        بمفتاح ``idempotency_key`` يُعاد السجل القائم بدل تسجيل ثانٍ: ضغطتان
+        على الزر أو إعادة إرسال بعد انقطاع كانتا تنشئان استحقاقين وقيدين —
+        مصروفًا والتزامًا مضاعفين. نفس المفتاح ببيانات مختلفة طلب آخر لا
+        إعادة إرسال، فيُرفض 409 (نمط CustomerReceipt).
+        """
         company = self.get_company()
         # الحمولة تُفحص كمسلسل قبل الخدمة: مبلغ موجب، تاريخ استحقاق مطلوب،
         # وحساب المصروف من شركة الطلب (كان get بلا تضييق).
         serializer = AccrualCreateSerializer(data=request.data, context=self.get_serializer_context())
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
-        accrual = record_accrual(
-            company=company,
-            expense_account=data["expense_account"],
-            amount=data["amount"],
-            description=data.get("description") or "",
-            due_date=data["due_date"],
-            record_date=data.get("record_date"),
-            created_by=request.user,
-            branch=_require_branch(request),
-            ledger_account=data.get("ledger_account"),
-            cost_center=data.get("cost_center"),
-        )
+        branch = _require_branch(request)
+        key = (data.get("idempotency_key") or "").strip()
+
+        def payload_hash(record_date):
+            return accrual_idempotency_payload_hash(
+                branch=branch,
+                expense_account=data["expense_account"],
+                ledger_account=data.get("ledger_account"),
+                cost_center=data.get("cost_center"),
+                amount=data["amount"],
+                description=data.get("description") or "",
+                due_date=data["due_date"],
+                record_date=record_date,
+            )
+
+        def replay_response(existing):
+            # تاريخ التسجيل الفارغ في إعادة الإرسال يعني «كما سُجّل»: الشاشة
+            # ترسل "" للحقل غير المعبأ، ومقارنته بتاريخ السجل كانت ترفض
+            # إعادة الإرسال كاذبًا بأن البيانات مختلفة.
+            if existing.idempotency_payload_hash != payload_hash(data.get("record_date") or existing.record_date):
+                return Response(
+                    {
+                        "detail": "مفتاح عدم التكرار مستخدم لاستحقاق آخر ببيانات مختلفة — "
+                        "استخدم مفتاحًا جديدًا للتسجيل الجديد، أو أعد الإرسال بنفس البيانات."
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                )
+            return Response(self.get_serializer(existing).data, status=status.HTTP_200_OK)
+
+        if key:
+            existing = Accrual.objects.filter(company=company, idempotency_key=key).first()
+            if existing is not None:
+                return replay_response(existing)
+        try:
+            # كتلة ذرية هنا لا في الخدمة: سباق المفتاح يظهر كـIntegrityError
+            # عند الالتزام، فنلتقطه ونعيد السجل الذي نجح بدل 500.
+            with transaction.atomic():
+                accrual = record_accrual(
+                    company=company,
+                    expense_account=data["expense_account"],
+                    amount=data["amount"],
+                    description=data.get("description") or "",
+                    due_date=data["due_date"],
+                    record_date=data.get("record_date"),
+                    created_by=request.user,
+                    branch=branch,
+                    ledger_account=data.get("ledger_account"),
+                    cost_center=data.get("cost_center"),
+                    idempotency_key=key,
+                    idempotency_payload_hash=payload_hash(data.get("record_date")) if key else "",
+                )
+        except IntegrityError:
+            existing = Accrual.objects.filter(company=company, idempotency_key=key).first() if key else None
+            if existing is None:
+                raise
+            return replay_response(existing)
         return Response(self.get_serializer(accrual).data, status=status.HTTP_201_CREATED)
 
     @_service_error
     @action(detail=True, methods=["post"])
     def pay(self, request, pk=None):
-        """دفع (جزئي أو كامل) من الاستحقاق — مدين 2120 / دائن الخزينة."""
+        """دفع (جزئي أو كامل) من الاستحقاق — مدين 2120 / دائن الخزينة.
+
+        بمفتاح ``idempotency_key`` يُعاد السجل القائم: ضغطتان على «دفع»
+        كانتا تصرفان المبلغ مرتين من الخزينة.
+        """
         accrual = self.get_object()
         serializer = AccrualPaySerializer(data=request.data, context=self.get_serializer_context())
         serializer.is_valid(raise_exception=True)
@@ -162,14 +218,50 @@ class AccrualViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSe
         # نطاق الفرع: مستخدم محدود بفرع لا يدفع استحقاقًا من خزينة فرع
         # آخر ولو عرف رقم حسابها (نفس قاعدة الخزينة والعهد والنثريات).
         assert_treasury_in_branch(treasury_account, branch_from_request(request))
-        payment = pay_accrual(
-            accrual,
-            treasury_account=treasury_account,
-            amount=data["amount"],
-            payment_date=data.get("payment_date"),
-            created_by=request.user,
-            branch=branch_from_request(request),
-        )
+        key = (data.get("idempotency_key") or "").strip()
+
+        def payload_hash(payment_date):
+            return accrual_payment_idempotency_payload_hash(
+                accrual=accrual.pk,
+                treasury_account=treasury_account,
+                amount=data["amount"],
+                payment_date=payment_date,
+            )
+
+        def replay_response(existing):
+            if existing.idempotency_payload_hash != payload_hash(data.get("payment_date") or existing.payment_date):
+                return Response(
+                    {
+                        "detail": "مفتاح عدم التكرار مستخدم لدفعة أخرى ببيانات مختلفة — "
+                        "استخدم مفتاحًا جديدًا، أو أعد الإرسال بنفس البيانات."
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                )
+            return Response(AccrualPaymentSerializer(existing).data, status=status.HTTP_200_OK)
+
+        if key:
+            existing = AccrualPayment.objects.filter(company=accrual.company, idempotency_key=key).first()
+            if existing is not None:
+                return replay_response(existing)
+        try:
+            with transaction.atomic():
+                payment = pay_accrual(
+                    accrual,
+                    treasury_account=treasury_account,
+                    amount=data["amount"],
+                    payment_date=data.get("payment_date"),
+                    created_by=request.user,
+                    branch=branch_from_request(request),
+                    idempotency_key=key,
+                    idempotency_payload_hash=payload_hash(data.get("payment_date")) if key else "",
+                )
+        except IntegrityError:
+            existing = (
+                AccrualPayment.objects.filter(company=accrual.company, idempotency_key=key).first() if key else None
+            )
+            if existing is None:
+                raise
+            return replay_response(existing)
         return Response(AccrualPaymentSerializer(payment).data, status=status.HTTP_201_CREATED)
 
     @_service_error

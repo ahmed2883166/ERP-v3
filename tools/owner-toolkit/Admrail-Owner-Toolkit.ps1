@@ -109,6 +109,9 @@ function ConvertTo-ArabicError {
     #>
     param([string]$Message)
     if ([string]::IsNullOrWhiteSpace($Message)) { return "خطأ غير معروف." }
+    # رسائلنا العربية تُعرض كما هي. تحويلها إلى «حدث خطأ غير متوقع» كان يخفي
+    # السبب الحقيقي عن المالك — ده اللي حصل فعلًا في خطوة اختيار الحزمة.
+    if ($Message -match "[\u0600-\u06FF]") { return $Message.Trim() }
     $rules = @(
         @{ Pattern = 'Cannot overwrite variable (\S+) because it is read-only or constant'; Arabic = 'تعذّر تخصيص قيمة لمتغيّر محجوز في PowerShell باسم {0}؛ المتغيّر ده داخلي للقراءة فقط.' },
         @{ Pattern = "The property '([^']+)' cannot be found on this object"; Arabic = 'الخاصية {0} غير موجودة على هذا العنصر في هذه النسخة من ويندوز.' },
@@ -1127,18 +1130,19 @@ function Invoke-UpdateInstallUi {
     Invoke-Ui {
         $package = Show-PackagePicker -Title "تحديث البرنامج"
         if ([string]::IsNullOrWhiteSpace($package)) { return }
-        $package = $package.Trim().Trim('"')
-        if (-not (Test-Path -LiteralPath $package)) { throw ("المسار غير موجود: " + $package) }
-        $isFolder = Test-Path -LiteralPath $package -PathType Container
-        if (-not $isFolder -and ([System.IO.Path]::GetExtension($package).ToLowerInvariant() -ne ".zip")) {
-            throw "اختر أرشيف ZIP أو مجلد الحزمة (المجلد الذي فيه backend\manage.py)."
-        }
-        if (-not (Confirm-Ui ("هيتعمل تحديث البرنامج من:`n" + $package + "`n`nأول خطوة: نسخة مشفرة من قاعدة البيانات — ولو فشلت، التحديث مش هيكمل.`nبعدها: كود جديد ← فحص ← ترحيلات ← بناء الواجهة ← إعادة التشغيل.`nالبرنامج هيقف أثناء التحديث، وبياناتك (.env والترخيص والمرفقات والنسخ) مش هتتلمس.`n`nنكمّل؟") "تحديث البرنامج")) { return }
+        # المسار كما اختاره المالك قد يكون مجلد `backend` أو عليه علامات تنصيص
+        # من «نسخ كمسار». يُفسَّر مرة واحدة (بايثون، مختبَر) ويُعرض الجذر الصح
+        # قبل التأكيد — بدل رفضه بـ«المجلد غير موجود».
+        $resolved = Resolve-ErpPackageSource -Source $package
+        $packagePath = if ($resolved.Kind -eq "zip") { [string]$resolved.Path } else { [string]$resolved.Root }
+        $detected = ""
+        if ($resolved.Note) { $detected = "`n(" + [string]$resolved.Note + ")" }
+        if (-not (Confirm-Ui ("هيتعمل تحديث البرنامج من:`n" + $packagePath + $detected + "`n`nأول خطوة: نسخة مشفرة من قاعدة البيانات — ولو فشلت، التحديث مش هيكمل.`nبعدها: كود جديد ← فحص ← ترحيلات ← بناء الواجهة ← إعادة التشغيل.`nالبرنامج هيقف أثناء التحديث، وبياناتك (.env والترخيص والمرفقات والنسخ) مش هتتلمس.`n`nنكمّل؟") "تحديث البرنامج")) { return }
         if (-not (Get-PgAdminFromUi)) { return }
         $state = [pscustomobject]@{ Step = ""; Snapshot = ""; Backup = ""; Ok = $false; Error = ""; Restarted = $false }
         $result = $null
         try {
-            $result = Update-ErpInstall -Target (Get-AppRoot) -Source $package -PgAdminPassword $script:PgAdminPassword -State ([ref]$state) -OnLine { param($line) Write-Ui $line }
+            $result = Update-ErpInstall -Target (Get-AppRoot) -Source $packagePath -PgAdminPassword $script:PgAdminPassword -State ([ref]$state) -OnLine { param($line) Write-Ui $line }
         } catch {
             $reason = $_.Exception.Message
             $where = if ($state.Step) { $state.Step } else { "بداية التحديث" }

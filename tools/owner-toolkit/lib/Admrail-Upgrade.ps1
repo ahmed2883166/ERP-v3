@@ -85,6 +85,23 @@ function Invoke-ErpUpgradeHelper {
     try { return ($text | ConvertFrom-Json) } catch { throw ("خرج مساعد التحديث غير مفهوم: " + $text) }
 }
 
+function Resolve-ErpPackageSource {
+    <#
+      مسار الحزمة كما كتبه أو اختاره المالك ← كائن منظّف:
+      Kind (zip|folder)، Path (الملف أو المجلد كما هو)، Root (جذر التثبيت
+      داخل الحزمة)، Shape (source|client)، Note (تصحيح يُعرض للمالك).
+
+      التنظيف نفسه في py\erp_upgrade.py (مختبَر): علامات تنصيص من «نسخ كمسار»،
+      مسافات وشرطة أخيرة، مجلد `backend` بدل الجذر، ملف `manage.py`، أو مجلد
+      يغلّف الحزمة. أي رفض يرجع برسالة عربية من بايثون تشرح السبب.
+    #>
+    param([Parameter(Mandatory = $true)][string]$Source)
+    $resolved = Invoke-ErpUpgradeHelper -Arguments @("resolve", "--source", $Source) -TimeoutSec 120
+    if (-not $resolved) { throw ("تعذّر قراءة مسار الحزمة: " + $Source) }
+    if (-not $resolved.Kind) { throw ("مساعد التحديث لم يرجع نوع الحزمة: " + $Source) }
+    return $resolved
+}
+
 function Get-ErpTargetLayout {
     <# شكل التثبيت المستهدف: مصدر (backend\manage.py) أو حزمة (system\client.json) #>
     param([Parameter(Mandatory = $true)][string]$Target)
@@ -557,12 +574,12 @@ function Update-ErpInstall {
         Say ("— " + $Name)
     }
     $layout = Get-ErpTargetLayout -Target $Target
-    $sourceRoot = [System.IO.Path]::GetFullPath($Source)
-    if (-not (Test-Path -LiteralPath $sourceRoot)) { throw ("الحزمة الجديدة غير موجودة: " + $sourceRoot) }
-    $isArchive = -not (Test-Path -LiteralPath $sourceRoot -PathType Container)
-    if ($isArchive -and ([System.IO.Path]::GetExtension($sourceRoot).ToLowerInvariant() -ne ".zip")) {
-        throw ("المصدر ملف وليس مجلدًا ولا أرشيف ZIP: " + $sourceRoot)
-    }
+    # مسار الحزمة يُفسَّر مرة واحدة هنا: علامات تنصيص، مسافات، مجلد `backend`
+    # بدل الجذر، أو ملف `manage.py` — كله يوصل لنفس الجذر بدل «المجلد غير موجود».
+    $package = Resolve-ErpPackageSource -Source $Source
+    $sourceRoot = if ($package.Kind -eq "zip") { [string]$package.Path } else { [string]$package.Root }
+    if ($package.Note) { Say ([string]$package.Note) }
+    $isArchive = ($package.Kind -eq "zip")
     if ($isArchive) { Say ("الحزمة مضغوطة: " + $sourceRoot + " — تُفكّ في مجلد مؤقت خارج التثبيت.") }
     if ($Keep -lt 1) { $Keep = Get-ErpVersionKeep }
     $versionsRoot = Get-ErpVersionRoot

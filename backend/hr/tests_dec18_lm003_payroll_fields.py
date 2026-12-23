@@ -288,3 +288,40 @@ class PayrollPathsClosedTests(HrTestBase):
         self._as(self.user)
         resp = self.client.get("/api/hr/eos-settlements/", {"company": self.company.pk})
         self.assertEqual(resp.status_code, 200, resp.content)
+
+    def test_audit_viewer_without_payroll_permission_sees_redacted_details(self):
+        """قارئ السجل بلا hr:view_payroll يقرأ الصفوف بلا أجر.
+
+        بعد سحب audit:view من «مشاهدة فقط» (بند ٢٦) صار اختبار المشاهد 403،
+        فحجب تفاصيل الأجر داخل الصف ما بقاش مغطى لأي دور افتراضي. الدور
+        المخصص (audit:view فقط) هو الحالة التي تثبت الحجب نفسه.
+        """
+        from permissions.models import Permission, Role, RolePermission
+        from permissions.services import assign_role
+
+        resp = self.client.post(
+            "/api/hr/employees/",
+            {
+                "code": "E-AUDIT-2",
+                "full_name_ar": "موظف تدقيق ٢",
+                "branch": self.branch.pk,
+                "hire_date": "2026-01-01",
+                "basic_salary": "13000",
+                "insurance_wage": "13000",
+                "currency": self.company.currency.pk,
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        role = Role.objects.create(company=self.company, code="auditor", name_ar="مراجع")
+        RolePermission.objects.create(role=role, permission=Permission.objects.get(module__code="audit", action="view"))
+        auditor = make_user(self.company, self.branch, "auditor-lm003", "viewer", self.roles)
+        assign_role(auditor, role, self.company, self.branch)
+        self.client.force_authenticate(user=auditor)
+        rows = self.client.get("/api/audit/logs/", {"resource_type": "employee"})
+        self.assertEqual(rows.status_code, 200, rows.content)
+        details = [json.dumps(row["details"], ensure_ascii=False) for row in rows.json()["results"] if row["details"]]
+        self.assertTrue(details, "لا صفوف تدقيق للمراجع — التست لا يغطي الحجب")
+        for row_details in details:
+            self.assertNotIn("basic_salary", row_details)
+            self.assertNotIn("insurance_wage", row_details)

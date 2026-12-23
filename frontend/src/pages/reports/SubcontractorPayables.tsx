@@ -5,6 +5,7 @@ import { apiGet, companyIdOf, fmtMoney } from "../../api";
 import { useAuth } from "../../auth";
 import {
   Card,
+  DataTable,
   ErrorBox,
   Loading,
   PageHeader,
@@ -132,47 +133,66 @@ export function SubcontractorPayablesPage() {
             {report.rows.length === 0 ? (
               <p className="muted">لا عقود مقاولي باطن.</p>
             ) : (
-              <div className="table-wrap">
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th>العقد</th>
-                      <th>المشروع</th>
-                      <th>المقاول</th>
-                      <th>حالة العقد</th>
-                      <th className="num">قيمة العقد</th>
-                      <th className="num">المعتمد</th>
-                      <th className="num">المستحق (2000)</th>
-                      <th className="num">المحجوز (2300)</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {report.rows.map((row) => (
-                      <tr key={row.contract_id}>
-                        <td>
-                          <div className="nowrap">{row.contract_number}</div>
-                          <div className="muted">{row.title}</div>
-                        </td>
-                        <td>{row.project}</td>
-                        <td>{row.subcontractor}</td>
-                        <td>
-                          <StatusBadge tone={statusTone(row.status)} dot>
-                            {statusLabel(row.status)}
-                          </StatusBadge>
-                        </td>
-                        <td className="num">
-                          {fmtMoney(row.contract_amount)}
-                        </td>
-                        <td className="num">{fmtMoney(row.certified)}</td>
-                        <td className="num">{fmtMoney(row.outstanding)}</td>
-                        <td className="num">
-                          {fmtMoney(row.retention_held)}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <DataTable
+                columns={[
+                  {
+                    key: "contract_number",
+                    header: "العقد",
+                    emphasis: "name",
+                    render: (row) => row.contract_number,
+                    secondary: (row) => row.title,
+                  },
+                  {
+                    key: "project",
+                    header: "المشروع",
+                    text: true,
+                    render: (row) => row.project,
+                  },
+                  {
+                    key: "subcontractor",
+                    header: "المقاول",
+                    text: true,
+                    render: (row) => row.subcontractor,
+                  },
+                  {
+                    key: "status",
+                    header: "حالة العقد",
+                    width: "9rem",
+                    render: (row) => (
+                      <StatusBadge tone={statusTone(row.status)} dot>
+                        {statusLabel(row.status)}
+                      </StatusBadge>
+                    ),
+                  },
+                  {
+                    key: "contract_amount",
+                    header: "قيمة العقد",
+                    numeric: true,
+                    render: (row) => fmtMoney(row.contract_amount),
+                  },
+                  {
+                    key: "certified",
+                    header: "المعتمد",
+                    numeric: true,
+                    render: (row) => fmtMoney(row.certified),
+                  },
+                  {
+                    key: "outstanding",
+                    header: "المستحق (2000)",
+                    numeric: true,
+                    render: (row) => fmtMoney(row.outstanding),
+                  },
+                  {
+                    key: "retention_held",
+                    header: "المحجوز (2300)",
+                    numeric: true,
+                    render: (row) => fmtMoney(row.retention_held),
+                  },
+                ]}
+                rows={report.rows}
+                rowKey={(row) => row.contract_id}
+                searchable={false}
+              />
             )}
           </>
         )}

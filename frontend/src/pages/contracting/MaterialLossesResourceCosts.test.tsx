@@ -136,7 +136,9 @@ describe("شاشة إتلاف/فاقد المواد", () => {
     expect(await screen.findByText("ML-0031")).toBeTruthy();
     const draftRow = screen.getByText("ML-0031").closest("tr") as HTMLElement;
     expect(within(draftRow).getByText("تلف")).toBeTruthy();
-    expect(within(draftRow).getByText("مشروع أ")).toBeTruthy();
+    // المشروع نزل سطر التفاصيل تحت الصف (معيار الجداول: ٦ أعمدة في الصف).
+    const draftDetail = draftRow.nextElementSibling as HTMLElement;
+    expect(within(draftDetail).getByText("مشروع أ")).toBeTruthy();
     const postedRow = screen.getByText("ML-0032").closest("tr") as HTMLElement;
     expect(within(postedRow).getByText("مرحّل")).toBeTruthy();
   });
@@ -183,8 +185,11 @@ describe("شاشة تكاليف العمالة والمعدات", () => {
     renderAt(costsPath);
     const row = (await screen.findByText("PRC-0041")).closest("tr") as HTMLElement;
     expect(within(row).getByText("عمالة")).toBeTruthy();
-    expect(within(row).getByText("8")).toBeTruthy();
+    // الإجمالي يبقى في الصف، والساعات وسعر الساعة ينزلوا سطر التفاصيل.
     expect(within(row).getByText("600.00")).toBeTruthy();
+    const detail = row.nextElementSibling as HTMLElement;
+    expect(within(detail).getByText("8.000")).toBeTruthy();
+    expect(within(detail).getByText("75.00")).toBeTruthy();
   });
 
   it("ترحيل التكلفة من الشاشة ينادي إجراء الترحيل", async () => {

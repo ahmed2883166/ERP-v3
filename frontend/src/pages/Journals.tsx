@@ -16,7 +16,7 @@ import {
 import { useAuth } from "../auth";
 import { searchParam } from "../deepLink";
 import { usePermissions } from "../permissions";
-import { Card, CreateLink, CreatePermissionNotice, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { DataTable, Card, CreateLink, CreatePermissionNotice, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { todayISO, fmtDateDMY } from "../dates";
 import { journalSideLabel } from "../journalLines";
@@ -548,116 +548,153 @@ export default function JournalsPage() {
             {visibleRows.length === 0 ? (
               <EmptyState title="لا توجد قيود مطابقة للبحث." />
             ) : (
-              <div className="table-wrap">
-                {/* عمود الإجراءات مثبّت على الطرف (solo): الجدول أوسع من
-                    الكارت عند ١٢٨٠/١٣٦٦ فكانت أزرار الصف تخرج عن الحافة.
-                    العمود السابق «البنود» عريض، فممنوع تثبيته معه.
-                    ترتيب الخلايا هنا هو ترتيب الرؤوس نفسه: الرقم، التاريخ،
-                    البيان، المصدر، الحالة، البنود، إجراءات — كان المصدر
-                    يُعرض تحت رأس «التاريخ» فاختلطت الأعمدة. */}
-                <table className="table sticky-actions-solo">
-                  <thead>
-                    <tr>
-                      <th>الرقم</th>
-                      <th>التاريخ</th>
-                      <th>البيان</th>
-                      <th>المصدر</th>
-                      <th>الحالة</th>
-                      <th>إجراءات</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {visibleRows.map((j) => (
-                      <tr
-                        key={j.id}
-                        // الصف كله يفتح القيد: الشاشة كانت تعرض العمليات
-                        // بلا مدخل واحد لقراءة القيد نفسه.
-                        onClick={() => openEntry(j.id)}
-                        onKeyDown={(event) => {
-                          if (event.key === "Enter" || event.key === " ") {
-                            event.preventDefault();
-                            openEntry(j.id);
-                          }
-                        }}
-                        tabIndex={0}
-                        title="اضغط لعرض القيد كاملًا"
-                        style={{ cursor: "pointer" }}
-                      >
-                        <td>{j.number ?? j.id}</td>
-                        <td className="nowrap">{fmtDateDMY(j.entry_date)}</td>
-                        <td className="cell-clip" title={j.description ?? "—"}>
-                          {j.description ?? "—"}
-                          {/* طرف القيد ومبلغه تحت البيان بدل عمود «البنود»
-                              الزايد: معيار الجداول — بلا تمرير أفقي، والتفاصيل
-                              تنزل تحت الصف. */}
-                          <div className="muted small">{journalSideLabel(j.lines)}</div>
-                          {j.currency_code &&
-                            Number(j.exchange_rate ?? 1) !== 1 && (
-                              <div className="muted small">
-                                بعملة {j.currency_code} (سعر {j.exchange_rate})
-                              </div>
-                            )}
-                        </td>
-                        <td className="nowrap">
-                          <div className="small">{j.source_label || "—"}</div>
-                          {sourceDocumentUrl(j) && (
-                            <Link
-                              className="small"
-                              to={sourceDocumentUrl(j) ?? ""}
-                              title="فتح المستند الأصلي"
-                              onClick={(event) => event.stopPropagation()}
-                            >
-                              {j.source_number || "فتح المستند"}
-                            </Link>
-                          )}
-                        </td>
-                        <td className="nowrap">
-                          <span className="badge">{labelOf(DOCUMENT_STATUS_AR, j.status)}</span>
-                        </td>
-                        <td className="row-actions" onClick={(event) => event.stopPropagation()}>
-                          <RowActions
-                            primary={
-                              <Button variant="primary" size="sm" type="button" onClick={() => openEntry(j.id)}>
-                                عرض
-                              </Button>
-                            }
+              <DataTable
+                tableClassName="sticky-actions-solo"
+                searchable={false}
+                rowProps={(j) => ({
+                  onClick: () => openEntry(j.id),
+                  onKeyDown: (event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault();
+                      openEntry(j.id);
+                    }
+                  },
+                  tabIndex: 0,
+                  role: "button",
+                  title: "اضغط لعرض القيد كاملًا",
+                  style: { cursor: "pointer" },
+                })}
+                columns={[
+                  {
+                    key: "number",
+                    header: "الرقم",
+                    className: "nowrap",
+                    width: "7rem",
+                    render: (j) => j.number ?? j.id,
+                  },
+                  {
+                    key: "entry_date",
+                    header: "التاريخ",
+                    date: true,
+                    render: (j) => fmtDateDMY(j.entry_date),
+                  },
+                  {
+                    key: "description",
+                    header: "البيان",
+                    className: "cell-clip",
+                    text: true,
+                    render: (j) => (
+                      <>
+                        {j.description ?? "—"}
+                        {/* طرف القيد ومبلغه تحت البيان بدل عمود «البنود»
+                            الزايد: معيار الجداول — بلا تمرير أفقي، والتفاصيل
+                            تنزل تحت الصف. */}
+                        <div className="muted small">{journalSideLabel(j.lines)}</div>
+                        {j.currency_code && Number(j.exchange_rate ?? 1) !== 1 && (
+                          <div className="muted small">
+                            بعملة {j.currency_code} (سعر {j.exchange_rate})
+                          </div>
+                        )}
+                      </>
+                    ),
+                  },
+                  {
+                    key: "source",
+                    header: "المصدر",
+                    width: "9rem",
+                    render: (j) => (
+                      <>
+                        <div className="small">{j.source_label || "—"}</div>
+                        {sourceDocumentUrl(j) && (
+                          <Link
+                            className="small"
+                            to={sourceDocumentUrl(j) ?? ""}
+                            title="فتح المستند الأصلي"
+                            onClick={(event) => event.stopPropagation()}
                           >
-                            <Button variant="outline-secondary" size="sm" type="button" onClick={() => setHistoryDoc(historyDoc?.id === j.id ? null : j)}
+                            {j.source_number || "فتح المستند"}
+                          </Link>
+                        )}
+                      </>
+                    ),
+                  },
+                  {
+                    key: "status",
+                    header: "الحالة",
+                    width: "8rem",
+                    render: (j) => (
+                      <span className="badge">{labelOf(DOCUMENT_STATUS_AR, j.status)}</span>
+                    ),
+                  },
+                  {
+                    key: "actions",
+                    header: "إجراءات",
+                    render: (j) => (
+                      <div onClick={(event) => event.stopPropagation()}>
+                        <RowActions
+                          primary={
+                            <Button
+                              variant="primary"
+                              size="sm"
+                              type="button"
+                              onClick={() => openEntry(j.id)}
                             >
-                              سجل
+                              عرض
                             </Button>
+                          }
+                        >
+                          <Button
+                            variant="outline-secondary"
+                            size="sm"
+                            type="button"
+                            onClick={() => setHistoryDoc(historyDoc?.id === j.id ? null : j)}
+                          >
+                            سجل
+                          </Button>
                           {canPost && j.status === "DRAFT" && (
-                            <Button variant="outline-secondary" size="sm" type="button" disabled={busyId === j.id} onClick={() => void postDraft(j)}
+                            <Button
+                              variant="outline-secondary"
+                              size="sm"
+                              type="button"
+                              disabled={busyId === j.id}
+                              onClick={() => void postDraft(j)}
                             >
                               {busyId === j.id ? "جارٍ…" : "ترحيل"}
                             </Button>
                           )}
                           {canDelete && j.status === "DRAFT" && (
-                            <Button variant="outline-danger" size="sm" type="button" disabled={busyId === j.id} onClick={() => void deleteDraft(j)}
+                            <Button
+                              variant="outline-danger"
+                              size="sm"
+                              type="button"
+                              disabled={busyId === j.id}
+                              onClick={() => void deleteDraft(j)}
                             >
                               {busyId === j.id ? "جارٍ…" : "حذف المسودة"}
                             </Button>
                           )}
                           {canReverse &&
-                            (JOURNAL_SCREEN_REVERSIBLE_SOURCES.has(
-                              j.source_type ?? "",
-                            ) ? (
-                              <Button variant="outline-danger" size="sm" type="button" disabled={busyId === j.id} onClick={() => void reverse(j)}
+                            (JOURNAL_SCREEN_REVERSIBLE_SOURCES.has(j.source_type ?? "") ? (
+                              <Button
+                                variant="outline-danger"
+                                size="sm"
+                                type="button"
+                                disabled={busyId === j.id}
+                                onClick={() => void reverse(j)}
                               >
                                 عكس
                               </Button>
                             ) : (
-                              <span className="muted small">
-                                من شاشة المستند
-                              </span>
+                              <span className="muted small">من شاشة المستند</span>
                             ))}
-                          </RowActions>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                        </RowActions>
+                      </div>
+                    ),
+                  },
+                ]}
+                rows={visibleRows}
+                rowKey={(j) => j.id}
+              />
             )}
             </>
             )}

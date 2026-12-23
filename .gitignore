@@ -37,3 +37,6 @@ install-answer.ini
 license/.license-clock.json
 test-results/
 playwright-report/
+
+# صور المراجعة البصرية (تُولَّد بـ npx playwright test e2e/shots.spec.ts)
+frontend/e2e/shots/

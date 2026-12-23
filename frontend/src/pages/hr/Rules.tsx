@@ -11,7 +11,9 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink, StatusBadge } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink, StatusBadge,
+  DataTable,
+} from "../../components/ui";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import { fmtDateDMY, todayISO } from "../../dates";
 import { DateInput } from "../../components/DateInput";
@@ -328,48 +330,51 @@ export default function RulesPage() {
         ) : (ruleSets.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد مجموعات قواعد بعد." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الاسم</th>
-                  <th>البلد</th>
-                  <th>سارية من</th>
-                  <th>سارية حتى</th>
-                  <th>سن التقاعد</th>
-                  <th>نشطة</th>
-                  <th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filtered.map((r) => (
-                  <tr key={r.id}>
-                    <td>{r.name}</td>
-                    <td>{r.country === "SA" ? "السعودية" : "مصر"}</td>
-                    <td className="nowrap">{fmtDateDMY(r.effective_from)}</td>
-                    <td className="nowrap">{r.effective_to ? fmtDateDMY(r.effective_to) : "—"}</td>
-                    <td className="num">{r.retirement_age}</td>
-                    <td>
-                      <StatusBadge tone={r.is_active ? "green" : "grey"} dot>
-                        {r.is_active ? "نشطة" : "موقوفة"}
-                      </StatusBadge>
-                    </td>
-                    <td className="row-actions">
-                      <RowActions
-                        primary={
-                          canEdit ? (
-                            <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(r)}>
-                              تعديل
-                            </Button>
-                          ) : undefined
-                        }
-                      />
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable
+            columns={[
+              { key: "c1", header: "الاسم", render: (r) => r.name },
+              { key: "c2", header: "البلد", render: (r) => r.country === "SA" ? "السعودية" : "مصر" },
+              {
+                key: "c3",
+                header: "سارية من",
+                className: "nowrap",
+                render: (r) => fmtDateDMY(r.effective_from),
+              },
+              {
+                key: "c4",
+                header: "سارية حتى",
+                className: "nowrap",
+                render: (r) => r.effective_to ? fmtDateDMY(r.effective_to) : "—",
+              },
+              { key: "c5", header: "سن التقاعد", numeric: true, render: (r) => r.retirement_age },
+              {
+                key: "c6",
+                header: "نشطة",
+                render: (r) => (
+                  <StatusBadge tone={r.is_active ? "green" : "grey"} dot>
+                    {r.is_active ? "نشطة" : "موقوفة"}
+                  </StatusBadge>
+                ),
+              },
+              {
+                key: "actions",
+                header: "إجراءات",
+                render: (r) => (
+                  <RowActions
+                    primary={
+                      canEdit ? (
+                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(r)}>
+                          تعديل
+                        </Button>
+                      ) : undefined
+                    }
+                  />
+                ),
+              },
+            ]}
+            rows={filtered}
+            rowKey={(r) => r.id}
+/>
         )}
       </Card>
 
@@ -384,28 +389,16 @@ export default function RulesPage() {
         ) : (taxTables.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد جداول ضريبية." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الكود</th>
-                  <th>البلد</th>
-                  <th>الاسم</th>
-                  <th>مرجع القانون</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(taxTables.data ?? []).map((t) => (
-                  <tr key={t.id}>
-                    <td>{t.code}</td>
-                    <td>{t.country === "SA" ? "السعودية" : "مصر"}</td>
-                    <td>{t.name_ar}</td>
-                    <td>{t.law_reference ?? "—"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable
+            columns={[
+              { key: "c1", header: "الكود", render: (t) => t.code },
+              { key: "c2", header: "البلد", render: (t) => t.country === "SA" ? "السعودية" : "مصر" },
+              { key: "c3", header: "الاسم", render: (t) => t.name_ar },
+              { key: "c4", header: "مرجع القانون", render: (t) => t.law_reference ?? "—" },
+            ]}
+            rows={taxTables.data ?? []}
+            rowKey={(t) => t.id}
+/>
         )}
 
         <h3 className="card-subtitle">إصدارات الجداول الضريبية</h3>
@@ -416,28 +409,31 @@ export default function RulesPage() {
         ) : (taxVersions.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد إصدارات بعد." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الجدول</th>
-                  <th>سارٍ من</th>
-                  <th>سارٍ حتى</th>
-                  <th>الإعفاء الشخصي السنوي</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(taxVersions.data ?? []).map((v) => (
-                  <tr key={v.id}>
-                    <td>{v.table_code ?? v.tax_table}</td>
-                    <td className="nowrap">{fmtDateDMY(v.valid_from)}</td>
-                    <td className="nowrap">{v.valid_to ? fmtDateDMY(v.valid_to) : "—"}</td>
-                    <td className="num">{fmtMoney(v.annual_personal_exemption)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable
+            columns={[
+              { key: "c1", header: "الجدول", render: (v) => v.table_code ?? v.tax_table },
+              {
+                key: "c2",
+                header: "سارٍ من",
+                className: "nowrap",
+                render: (v) => fmtDateDMY(v.valid_from),
+              },
+              {
+                key: "c3",
+                header: "سارٍ حتى",
+                className: "nowrap",
+                render: (v) => v.valid_to ? fmtDateDMY(v.valid_to) : "—",
+              },
+              {
+                key: "c4",
+                header: "الإعفاء الشخصي السنوي",
+                numeric: true,
+                render: (v) => fmtMoney(v.annual_personal_exemption),
+              },
+            ]}
+            rows={taxVersions.data ?? []}
+            rowKey={(v) => v.id}
+/>
         )}
 
       </Card>

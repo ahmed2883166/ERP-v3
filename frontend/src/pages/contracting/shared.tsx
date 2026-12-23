@@ -19,6 +19,7 @@ import { useLookups as useCommercialLookups } from "../commercial";
 import { todayISO } from "../../dates";
 import { useState } from "react";
 import { useDebouncedValue } from "../../components/ListFilters";
+import { labelOfStatus } from "../../labels";
 
 export function today(): string {
   return todayISO();
@@ -90,7 +91,7 @@ export function StatusPill({
   const cls = (PILL_CLASS[status] ?? "bg-secondary").split(" ")[0].replace("bg-", "");
   return (
     <StatusBadge tone={PILL_TONE[cls] ?? "grey"}>
-      {labels[status] ?? status}
+      {labelOfStatus(labels, status)}
     </StatusBadge>
   );
 }

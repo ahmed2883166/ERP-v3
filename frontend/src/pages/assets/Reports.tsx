@@ -10,7 +10,9 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad,
+  DataTable,
+} from "../../components/ui";
 import { ReportToolbar } from "../../components/ReportToolbar";
 import { fmtDateDMY, todayISO } from "../../dates";
 import { Button } from "../../components/Button";
@@ -223,41 +225,38 @@ export default function ReportsPage() {
               الإهلاك {fmtMoney(register.data?.totals.accumulated)} — صافي
               القيمة الدفترية {fmtMoney(register.data?.totals.net_book_value)}
             </p>
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>الكود</th>
-                    <th>الاسم</th>
-                    <th>الفئة</th>
-                    <th>التكلفة</th>
-                    <th>المجمع</th>
-                    <th>القيمة الدفترية</th>
-                    <th>الحالة</th>
-                    <th></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(register.data?.rows ?? []).map((r) => (
-                    <tr key={r.id}>
-                      <td>{r.code}</td>
-                      <td>{r.name}</td>
-                      <td>{r.category}</td>
-                      <td className="num">{fmtMoney(r.original_cost)}</td>
-                      <td className="num">{fmtMoney(r.accumulated)}</td>
-                      <td className="num">{fmtMoney(r.net_book_value)}</td>
-                      <td>{r.status === "ACTIVE" ? "نشط" : "مستبعد"}</td>
-                      <td>
-                        <Button variant="outline-primary" size="sm" type="button" onClick={() => setSelectedId(r.id)}
-                        >
-                          جدول الإهلاك
-                        </Button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <DataTable
+              columns={[
+                         { key: "c1", header: "الكود", render: (r) => r.code },
+                         { key: "c2", header: "الاسم", render: (r) => r.name },
+                         { key: "c3", header: "الفئة", render: (r) => r.category },
+                         {
+                  key: "c6",
+                  header: "القيمة الدفترية",
+                  numeric: true,
+                  render: (r) => fmtMoney(r.net_book_value),
+                },
+                         { key: "c7", header: "الحالة", render: (r) => r.status === "ACTIVE" ? "نشط" : "مستبعد" },
+                         {
+                  key: "actions",
+                  header: "",
+                  render: (r) => (
+                    <Button variant="outline-primary" size="sm" type="button" onClick={() => setSelectedId(r.id)}
+                    >
+                      جدول الإهلاك
+                    </Button>
+                  ),
+                },
+                       ]}
+              rows={register.data?.rows ?? []}
+        renderDetailRow={(r) => (
+          <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
+            <span>التكلفة: <strong>{fmtMoney(r.original_cost)}</strong></span>
+            <span>المجمع: <strong>{fmtMoney(r.accumulated)}</strong></span>
+          </div>
+        )}
+              rowKey={(r) => r.id}
+/>
           </>
         )}
       </Card>
@@ -281,33 +280,44 @@ export default function ReportsPage() {
                 ? "السجل مطابق للأستاذ في التكلفة والمجمع."
                 : "يوجد فرق بين السجل والأستاذ — راجع الصفوف المعلَّمة قبل الإقفال."}
             </p>
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>حساب الأصل / المجمع</th><th>الفئات</th><th>الأصول</th>
-                    <th>تكلفة السجل</th><th>تكلفة الأستاذ</th><th>فرق التكلفة</th>
-                    <th>مجمع السجل</th><th>مجمع الأستاذ</th><th>فرق المجمع</th><th>الحالة</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {reconciliation.data.rows.map((r) => (
-                    <tr key={`${r.asset_account}-${r.accumulated_account}`}>
-                      <td>{r.asset_account} / {r.accumulated_account}</td>
-                      <td>{r.categories.join("، ")}</td>
-                      <td className="num">{r.assets}</td>
-                      <td className="num">{fmtMoney(r.register_cost)}</td>
-                      <td className="num">{fmtMoney(r.ledger_cost)}</td>
-                      <td className="num">{fmtMoney(r.cost_difference)}</td>
-                      <td className="num">{fmtMoney(r.register_accumulated)}</td>
-                      <td className="num">{fmtMoney(r.ledger_accumulated)}</td>
-                      <td className="num">{fmtMoney(r.accumulated_difference)}</td>
-                      <td>{r.matches ? "مطابق" : <span className="badge badge-off">فرق</span>}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <DataTable
+              columns={[
+                         {
+                  key: "c1",
+                  header: "حساب الأصل / المجمع",
+                  render: (r) => <>{r.asset_account} / {r.accumulated_account}</>,
+                },
+                         { key: "c2", header: "الفئات", render: (r) => r.categories.join("، ") },
+                         { key: "c3", header: "الأصول", numeric: true, render: (r) => r.assets },
+                         {
+                  key: "c4",
+                  header: "تكلفة السجل",
+                  numeric: true,
+                  render: (r) => fmtMoney(r.register_cost),
+                },
+                         {
+                  key: "c6",
+                  header: "فرق التكلفة",
+                  numeric: true,
+                  render: (r) => fmtMoney(r.cost_difference),
+                },
+                         {
+                  key: "c10",
+                  header: "الحالة",
+                  render: (r) => r.matches ? "مطابق" : <span className="badge badge-off">فرق</span>,
+                },
+                       ]}
+              rows={reconciliation.data.rows}
+        renderDetailRow={(r) => (
+          <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
+            <span>تكلفة الأستاذ: <strong>{fmtMoney(r.ledger_cost)}</strong></span>
+            <span>مجمع السجل: <strong>{fmtMoney(r.register_accumulated)}</strong></span>
+            <span>مجمع الأستاذ: <strong>{fmtMoney(r.ledger_accumulated)}</strong></span>
+            <span>فرق المجمع: <strong>{fmtMoney(r.accumulated_difference)}</strong></span>
+          </div>
+        )}
+              rowKey={(r) => `${r.asset_account}-${r.accumulated_account}`}
+/>
             {reconciliation.data.unmapped.length > 0 && (
               <p className="muted">
                 فئات بلا حساب مربوط لم تدخل المطابقة:{" "}
@@ -345,30 +355,17 @@ export default function ReportsPage() {
               <strong>{fmtMoney(movement.total)}</strong> — {movement.units} قسطًا
               على {movement.rows.length} أصلًا — {movement.entries} قيدًا.
             </p>
-            <div className="table-wrap">
-              <table className="table table--dense">
-                <thead>
-                  <tr>
-                    <th>الكود</th>
-                    <th>الأصل</th>
-                    <th className="num">أقساط</th>
-                    <th className="num">الإهلاك</th>
-                    <th>القيود</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {movement.rows.map((r) => (
-                    <tr key={r.code}>
-                      <td>{r.code}</td>
-                      <td>{r.name}</td>
-                      <td className="num">{r.units}</td>
-                      <td className="num">{fmtMoney(r.amount)}</td>
-                      <td>{[...r.entries].join("، ") || "—"}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <DataTable
+              columns={[
+                { key: "c1", header: "الكود", render: (r) => r.code },
+                { key: "c2", header: "الأصل", render: (r) => r.name },
+                { key: "c3", header: "أقساط", numeric: true, render: (r) => r.units },
+                { key: "c4", header: "الإهلاك", numeric: true, render: (r) => fmtMoney(r.amount) },
+                { key: "c5", header: "القيود", render: (r) => [...r.entries].join("، ") || "—" },
+              ]}
+              rows={movement.rows}
+              rowKey={(r) => r.code}
+/>
           </>
         )}
       </Card>
@@ -390,24 +387,19 @@ export default function ReportsPage() {
                   <h3>
                     {u.component_name} — شهري {fmtMoney(u.monthly_amount)}
                   </h3>
-                  <div className="table-wrap">
-                    <table className="table">
-                      <thead>
-                        <tr>
-                          <th>الشهر</th>
-                          <th>القسط المتوقع</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {u.projection.slice(0, 24).map((p) => (
-                          <tr key={p.period}>
-                            <td>{fmtMonthMY(p.period)}</td>
-                            <td className="num">{fmtMoney(p.amount)}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+                  <DataTable
+                    columns={[
+                      { key: "c1", header: "الشهر", render: (p) => fmtMonthMY(p.period) },
+                      {
+                        key: "c2",
+                        header: "القسط المتوقع",
+                        numeric: true,
+                        render: (p) => fmtMoney(p.amount),
+                      },
+                    ]}
+                    rows={u.projection.slice(0, 24)}
+                    rowKey={(p) => p.period}
+/>
                   {u.projection.length > 24 && (
                     <p className="muted">
                       …و {u.projection.length - 24} شهرًا آخر حتى نفاد القيمة
@@ -432,49 +424,53 @@ export default function ReportsPage() {
         ) : (disposals.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد استبعادات بعد." />
         ) : (
-          <div className="table-wrap">
-            <table className="table sticky-actions">
-              <thead>
-                <tr>
-                  <th>الأصل</th>
-                  <th>المكوّن</th>
-                  <th>التاريخ</th>
-                  <th>المتحصلات</th>
-                  <th>القيمة الدفترية</th>
-                  <th>الربح</th>
-                  <th>الخسارة</th>
-                  <th>القيد</th>
-                  <th>الحالة</th>
-                  <th>إجراء</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(disposals.data ?? []).map((d) => (
-                  <tr key={d.id}>
-                    <td>{d.asset_code} — {d.asset_name}</td>
-                    <td>{d.component_code ?? "الأصل كله"}</td>
-                    <td className="nowrap">{fmtDateDMY(d.disposal_date)}</td>
-                    <td className="num">{fmtMoney(d.proceeds)}</td>
-                    <td className="num">{fmtMoney(d.net_book_value)}</td>
-                    <td className="num">{fmtMoney(d.gain)}</td>
-                    <td className="num">{fmtMoney(d.loss)}</td>
-                    <td>{d.journal_number ?? "—"}</td>
-                    <td>{d.reversal_journal || d.reversed_at ? "معكوس" : "ساري"}</td>
-                    <td>
-                      {d.reversal_journal || d.reversed_at ? (
-                        "—"
-                      ) : (
-                        <Button variant="outline-danger" size="sm" type="button" disabled={reversingId !== null} onClick={() => void reverseDisposal(d)}
-                        >
-                          {reversingId === d.id ? "جارٍ العكس…" : "عكس الاستبعاد"}
-                        </Button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <DataTable
+            columns={[
+                       { key: "c1", header: "الأصل", render: (d) => <>{d.asset_code} — {d.asset_name}</> },
+                       { key: "c2", header: "المكوّن", render: (d) => d.component_code ?? "الأصل كله" },
+                       {
+                key: "c3",
+                header: "التاريخ",
+                className: "nowrap",
+                render: (d) => fmtDateDMY(d.disposal_date),
+              },
+                       {
+                key: "c5",
+                header: "القيمة الدفترية",
+                numeric: true,
+                render: (d) => fmtMoney(d.net_book_value),
+              },
+                       {
+                key: "c9",
+                header: "الحالة",
+                render: (d) => d.reversal_journal || d.reversed_at ? "معكوس" : "ساري",
+              },
+                       {
+                key: "actions",
+                header: "إجراء",
+                render: (d) => (
+                  d.reversal_journal || d.reversed_at ? (
+                   "—"
+                 ) : (
+                   <Button variant="outline-danger" size="sm" type="button" disabled={reversingId !== null} onClick={() => void reverseDisposal(d)}
+                   >
+                     {reversingId === d.id ? "جارٍ العكس…" : "عكس الاستبعاد"}
+                   </Button>
+                 )
+                ),
+              },
+                     ]}
+            rows={disposals.data ?? []}
+        renderDetailRow={(d) => (
+          <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
+            <span>المتحصلات: <strong>{fmtMoney(d.proceeds)}</strong></span>
+            <span>الربح: <strong>{fmtMoney(d.gain)}</strong></span>
+            <span>الخسارة: <strong>{fmtMoney(d.loss)}</strong></span>
+            <span>القيد: <strong>{d.journal_number ?? "—"}</strong></span>
           </div>
+        )}
+            rowKey={(d) => d.id}
+/>
         )}
       </Card>
       )}
@@ -491,52 +487,47 @@ export default function ReportsPage() {
         ) : (replacements.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد استبدالات بعد." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الأصل</th>
-                  <th>القديم ← الجديد</th>
-                  <th>التاريخ</th>
-                  <th>التكلفة الجديدة</th>
-                  <th>المصدر</th>
-                  <th>قيد الشراء</th>
-                  <th>قيد التقاعد</th>
-                  <th>الحالة</th>
-                  <th></th>
-                </tr>
-              </thead>
-              <tbody>
-                {(replacements.data ?? []).map((r) => (
-                  <tr key={r.id}>
-                    <td>{r.asset_code}</td>
-                    <td>
-                      {r.old_component_code} ← {r.new_component_code}
-                    </td>
-                    <td className="nowrap">{fmtDateDMY(r.replacement_date)}</td>
-                    <td className="num">{fmtMoney(r.new_cost)}</td>
-                    <td>
-                      {SOURCE_LABELS[r.purchase_source] ?? r.purchase_source}
-                      {r.is_warranty ? " (ضمان)" : ""}
-                    </td>
-                    <td>{r.purchase_journal_number ?? "—"}</td>
-                    <td>{r.retirement_journal_number ?? "—"}</td>
-                    <td>{r.status === "REVERSED" ? "معكوس" : "مرحّل"}</td>
-                    <td>
-                      {canReverseReplacement && r.status !== "REVERSED" && (
-                        <Button variant="outline-danger" size="sm" type="button" disabled={reversingId === r.id} onClick={() => void reverseReplacement(r)}
-                        >
-                          {reversingId === r.id
-                            ? "جارٍ العكس…"
-                            : "عكس الاستبدال"}
-                        </Button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <DataTable
+            columns={[
+                       { key: "c1", header: "الأصل", render: (r) => r.asset_code },
+                       {
+                key: "c2",
+                header: "القديم ← الجديد",
+                render: (r) => <>{r.old_component_code} ← {r.new_component_code}</>,
+              },
+                       {
+                key: "c3",
+                header: "التاريخ",
+                className: "nowrap",
+                render: (r) => fmtDateDMY(r.replacement_date),
+              },
+                       { key: "c4", header: "التكلفة الجديدة", numeric: true, render: (r) => fmtMoney(r.new_cost) },
+                       { key: "c8", header: "الحالة", render: (r) => r.status === "REVERSED" ? "معكوس" : "مرحّل" },
+                       {
+                key: "actions",
+                header: "",
+                render: (r) => (
+                  canReverseReplacement && r.status !== "REVERSED" && (
+                   <Button variant="outline-danger" size="sm" type="button" disabled={reversingId === r.id} onClick={() => void reverseReplacement(r)}
+                   >
+                     {reversingId === r.id
+                       ? "جارٍ العكس…"
+                       : "عكس الاستبدال"}
+                   </Button>
+                 )
+                ),
+              },
+                     ]}
+            rows={replacements.data ?? []}
+        renderDetailRow={(r) => (
+          <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
+            <span>المصدر: <strong>{<>{SOURCE_LABELS[r.purchase_source] ?? r.purchase_source}{r.is_warranty ? " (ضمان)" : ""}</>}</strong></span>
+            <span>قيد الشراء: <strong>{r.purchase_journal_number ?? "—"}</strong></span>
+            <span>قيد التقاعد: <strong>{r.retirement_journal_number ?? "—"}</strong></span>
           </div>
+        )}
+            rowKey={(r) => r.id}
+/>
         )}
       </Card>
       )}

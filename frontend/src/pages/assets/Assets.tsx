@@ -14,7 +14,9 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink,
+  DataTable,
+} from "../../components/ui";
 import { AssetCategoryAccounts } from "../../components/CategoryAccountLinks";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import {
@@ -28,6 +30,7 @@ import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
 import { AttachmentsCard } from "../../components/Attachments";
 import { TablePrintPreview } from "../../components/TablePrint";
+import { labelOfStatus } from "../../labels";
 
 function today(): string {
   return todayISO();
@@ -676,53 +679,49 @@ export default function RegisterPage() {
         ) : (assets.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد أصول بعد — اضغط «+ أصل جديد» لإنشاء أول أصل." />
         ) : (
-          <div className="table-wrap">
-            <table className="table sticky-actions">
-              <thead>
-                <tr>
-                  <th>الكود</th>
-                  <th>الاسم</th>
-                  <th>الفئة</th>
-                  <th>التكلفة</th>
-                  <th>مجمع الإهلاك</th>
-                  <th>القيمة الدفترية</th>
-                  <th>القسط الشهري</th>
-                  <th>الاقتناء</th>
-                  <th>الحالة</th>
-                  <th></th>
-                </tr>
-              </thead>
-              <tbody>
-                {(assets.data ?? []).map((a) => (
-                  <tr key={a.id} className={selectedId === a.id ? "row-selected" : ""}>
-                    <td>{a.code}</td>
-                    <td>{a.name_ar}</td>
-                    <td>{a.category_name}</td>
-                    <td className="num">{fmtMoney(a.original_cost)}</td>
-                    <td className="num">{fmtMoney(a.accumulated_depreciation)}</td>
-                    <td className="num">{fmtMoney(a.net_book_value)}</td>
-                    <td className="num">{fmtMoney(a.monthly_amount)}</td>
-                    <td title={SOURCE_LABELS[a.acquisition_source] ?? ""}>
-                      {fmtDateDMY(a.acquisition_date)}
-                    </td>
-                    <td>{STATUS_LABELS[a.status] ?? a.status}</td>
-                    <td>
-                      <Button variant="outline-primary" size="sm" type="button" onClick={() => setSelectedId(a.id)}
-                      >
-                        التفاصيل
-                      </Button>{" "}
-                      {canEdit && (
-                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(a)}
-                        >
-                          تعديل
-                        </Button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable
+            columns={[
+              { key: "c1", header: "الكود", render: (a) => a.code },
+              { key: "c2", header: "الاسم", text: true, render: (a) => a.name_ar },
+              { key: "c3", header: "الفئة", text: true, render: (a) => a.category_name },
+              {
+                key: "c6",
+                header: "القيمة الدفترية",
+                numeric: true,
+                render: (a) => fmtMoney(a.net_book_value),
+              },
+              { key: "c9", header: "الحالة", render: (a) => labelOfStatus(STATUS_LABELS, a.status) },
+              {
+                key: "actions",
+                header: "",
+                render: (a) => (
+                  <><Button variant="outline-primary" size="sm" type="button" onClick={() => setSelectedId(a.id)}
+                  >
+                    التفاصيل
+                  </Button>{" "}{canEdit && (
+                    <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(a)}
+                    >
+                      تعديل
+                    </Button>
+                  )}</>
+                ),
+              },
+            ]}
+            rows={assets.data ?? []}
+            rowKey={(a) => a.id}
+            rowClassName={(a) => selectedId === a.id ? "row-selected" : ""}
+            renderDetailRow={(a) => (
+              <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
+                <span>التكلفة: <strong>{fmtMoney(a.original_cost)}</strong></span>
+                <span>مجمع الإهلاك: <strong>{fmtMoney(a.accumulated_depreciation)}</strong></span>
+                <span>القسط الشهري: <strong>{fmtMoney(a.monthly_amount)}</strong></span>
+                <span>
+                  الاقتناء: <strong>{fmtDateDMY(a.acquisition_date)}</strong>
+                  {SOURCE_LABELS[a.acquisition_source] ? ` — ${SOURCE_LABELS[a.acquisition_source]}` : ""}
+                </span>
+              </div>
+            )}
+          />
         )}
       </Card>
 
@@ -1036,30 +1035,27 @@ export default function RegisterPage() {
                     : "قسط ثابت"}
                 {selected.insurance_expiry ? ` — انتهاء التأمين: ${fmtDateDMY(selected.insurance_expiry)}` : ""}
               </p>
-              <div className="table-wrap">
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th>الوحدة</th>
-                      <th>التكلفة</th>
-                      <th>القسط الشهري</th>
-                      <th>المجمع</th>
-                      <th>المتبقي القابل للإهلاك</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {schedule.data.units.map((u) => (
-                      <tr key={u.component ?? "base"}>
-                        <td>{u.component_name}</td>
-                        <td className="num">{fmtMoney(u.cost)}</td>
-                        <td className="num">{fmtMoney(u.monthly_amount)}</td>
-                        <td className="num">{fmtMoney(u.accumulated)}</td>
-                        <td className="num">{fmtMoney(u.remaining_depreciable)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <DataTable
+                columns={[
+                  { key: "c1", header: "الوحدة", render: (u) => u.component_name },
+                  { key: "c2", header: "التكلفة", numeric: true, render: (u) => fmtMoney(u.cost) },
+                  {
+                    key: "c3",
+                    header: "القسط الشهري",
+                    numeric: true,
+                    render: (u) => fmtMoney(u.monthly_amount),
+                  },
+                  { key: "c4", header: "المجمع", numeric: true, render: (u) => fmtMoney(u.accumulated) },
+                  {
+                    key: "c5",
+                    header: "المتبقي القابل للإهلاك",
+                    numeric: true,
+                    render: (u) => fmtMoney(u.remaining_depreciable),
+                  },
+                ]}
+                rows={schedule.data.units}
+                rowKey={(u) => u.component ?? "base"}
+/>
             </div>
           ) : null}
 
@@ -1135,36 +1131,44 @@ export default function RegisterPage() {
                 تسجيل تغيير التقدير
               </Button>
               {(estimateChanges.data ?? []).length > 0 && (
-                <div className="table-wrap" style={{ gridColumn: "1 / -1" }}>
-                  <table className="table">
-                    <thead>
-                      <tr>
-                        <th>السريان</th>
-                        <th>الوحدة</th>
-                        <th>السبب</th>
-                        <th>التخريدية قبل/بعد</th>
-                        <th>المتبقي قبل/بعد</th>
-                        <th>القيمة الدفترية</th>
-                        <th>القسط قبل/بعد</th>
-                        <th>سجّلها</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {(estimateChanges.data ?? []).map((r) => (
-                        <tr key={r.id}>
-                          <td className="nowrap">{fmtDateDMY(r.effective_date)}</td>
-                          <td>{r.component_code ?? "الجزء الأساسي"}</td>
-                          <td>{r.reason}</td>
-                          <td className="num">{fmtMoney(r.old_salvage_value)} ← {fmtMoney(r.new_salvage_value)}</td>
-                          <td>{r.old_remaining_life_months} ← {r.new_remaining_life_months} شهر</td>
-                          <td className="num">{fmtMoney(r.book_value_at_effective)}</td>
-                          <td className="num">{fmtMoney(r.previous_monthly_amount)} ← {fmtMoney(r.new_monthly_amount)}</td>
-                          <td>{r.created_by_name ?? "—"}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                <DataTable
+                  columns={[
+                             {
+                      key: "c1",
+                      header: "السريان",
+                      className: "nowrap",
+                      render: (r) => fmtDateDMY(r.effective_date),
+                    },
+                             { key: "c2", header: "الوحدة", render: (r) => r.component_code ?? "الجزء الأساسي" },
+                             { key: "c3", header: "السبب", render: (r) => r.reason },
+                             {
+                      key: "c4",
+                      header: "التخريدية قبل/بعد",
+                      numeric: true,
+                      render: (r) => <>{fmtMoney(r.old_salvage_value)} ← {fmtMoney(r.new_salvage_value)}</>,
+                    },
+                             {
+                      key: "c6",
+                      header: "القيمة الدفترية",
+                      numeric: true,
+                      render: (r) => fmtMoney(r.book_value_at_effective),
+                    },
+                             {
+                      key: "c7",
+                      header: "القسط قبل/بعد",
+                      numeric: true,
+                      render: (r) => <>{fmtMoney(r.previous_monthly_amount)} ← {fmtMoney(r.new_monthly_amount)}</>,
+                    },
+                           ]}
+                  rows={estimateChanges.data ?? []}
+        renderDetailRow={(r) => (
+          <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
+            <span>المتبقي قبل/بعد: <strong>{<>{r.old_remaining_life_months ?? "—"} ← {r.new_remaining_life_months} شهر</>}</strong></span>
+            <span>سجّلها: <strong>{r.created_by_name ?? "—"}</strong></span>
+          </div>
+        )}
+                  rowKey={(r) => r.id}
+/>
               )}
 
               <h3>انخفاض قيمة (اضمحلال)</h3>
@@ -1256,82 +1260,87 @@ export default function RegisterPage() {
               </Button>
               </>}
               {(impairmentReversals.data ?? []).length > 0 && (
-                <div className="table-wrap" style={{ gridColumn: "1 / -1" }}>
-                  <table className="table">
-                    <thead>
-                      <tr>
-                        <th>التاريخ</th>
-                        <th>الوحدة</th>
-                        <th>القابلة للاسترداد</th>
-                        <th>قبل العكس</th>
-                        <th>الافتراضية بلا اضمحلال</th>
-                        <th>مبلغ العكس</th>
-                        <th>بعد العكس</th>
-                        <th>الحالة</th>
-                        <th>القيد</th>
-                        <th></th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {(impairmentReversals.data ?? []).map((r) => (
-                        <tr key={r.id}>
-                          <td className="nowrap">{fmtDateDMY(r.event_date)}</td>
-                          <td>{r.component_code ?? "الجزء الأساسي"}</td>
-                          <td className="num">{fmtMoney(r.recoverable_value)}</td>
-                          <td className="num">{fmtMoney(r.carrying_amount_before)}</td>
-                          <td>
-                            {fmtMoney(r.hypothetical_book_value)}
-                            {r.is_capped ? " (سقف)" : ""}
-                          </td>
-                          <td className="num">{fmtMoney(r.reversal_amount)}</td>
-                          <td className="num">{fmtMoney(r.carrying_amount_after)}</td>
-                          <td>{r.status_label ?? IMPAIRMENT_REVERSAL_STATUS_LABELS[r.status] ?? r.status}</td>
-                          <td>{r.reversal_journal_number ?? r.journal_number ?? "—"}</td>
-                          <td>
-                            {r.status === "DRAFT" && canPost && (
-                              <Button variant="primary" size="sm" type="button" onClick={() => {
-                                  if (
-                                    !window.confirm(
-                                      `ترحيل عكس الاضمحلال للأصل ${r.asset_code ?? r.asset} (${fmtDateDMY(r.event_date)})` +
-                                        ` بمبلغ ${fmtMoney(r.reversal_amount)}؟ سيُرحَّل قيد دخل بعكس الاضمحلال.`,
-                                    )
-                                  )
-                                    return;
-                                  runAction(
-                                    () => impairmentReversalsApi.post(r.id),
-                                    "تم ترحيل عكس الاضمحلال وقيد دخله.",
-                                  );
-                                }}
-                              >
-                                ترحيل
-                              </Button>
-                            )}
-                            {r.status === "POSTED" && canReverse && (
-                              <Button variant="outline-danger" size="sm" type="button" onClick={() => {
-                                  if (
-                                    !window.confirm(
-                                      `إلغاء عكس الاضمحلال للأصل ${r.asset_code ?? r.asset} (${fmtDateDMY(r.event_date)})` +
-                                        ` بمبلغ ${fmtMoney(r.reversal_amount)}` +
-                                        (r.reversal_journal_number ? ` — القيد ${r.reversal_journal_number}` : "") +
-                                        "؟ سيُرحَّل قيد عكسي.",
-                                    )
-                                  )
-                                    return;
-                                  runAction(
-                                    () => impairmentReversalsApi.reverse(r.id),
-                                    "أُلغي عكس الاضمحلال بقيد عكسي.",
-                                  );
-                                }}
-                              >
-                                إلغاء العكس
-                              </Button>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                <DataTable
+                  columns={[
+                             {
+                      key: "c1",
+                      header: "التاريخ",
+                      className: "nowrap",
+                      render: (r) => fmtDateDMY(r.event_date),
+                    },
+                             { key: "c2", header: "الوحدة", render: (r) => r.component_code ?? "الجزء الأساسي" },
+                             {
+                      key: "c3",
+                      header: "القابلة للاسترداد",
+                      numeric: true,
+                      render: (r) => fmtMoney(r.recoverable_value),
+                    },
+                             {
+                      key: "c4",
+                      header: "قبل العكس",
+                      numeric: true,
+                      render: (r) => fmtMoney(r.carrying_amount_before),
+                    },
+                             {
+                      key: "c8",
+                      header: "الحالة",
+                      render: (r) => r.status_label ?? labelOfStatus(IMPAIRMENT_REVERSAL_STATUS_LABELS, r.status),
+                    },
+                             {
+                      key: "actions",
+                      header: "",
+                      render: (r) => (
+                        <>{r.status === "DRAFT" && canPost && (
+                          <Button variant="primary" size="sm" type="button" onClick={() => {
+                              if (
+                                !window.confirm(
+                                  `ترحيل عكس الاضمحلال للأصل ${r.asset_code ?? r.asset} (${fmtDateDMY(r.event_date)})` +
+                                    ` بمبلغ ${fmtMoney(r.reversal_amount)}؟ سيُرحَّل قيد دخل بعكس الاضمحلال.`,
+                                )
+                              )
+                                return;
+                              runAction(
+                                () => impairmentReversalsApi.post(r.id),
+                                "تم ترحيل عكس الاضمحلال وقيد دخله.",
+                              );
+                            }}
+                          >
+                            ترحيل
+                          </Button>
+                        )}{r.status === "POSTED" && canReverse && (
+                          <Button variant="outline-danger" size="sm" type="button" onClick={() => {
+                              if (
+                                !window.confirm(
+                                  `إلغاء عكس الاضمحلال للأصل ${r.asset_code ?? r.asset} (${fmtDateDMY(r.event_date)})` +
+                                    ` بمبلغ ${fmtMoney(r.reversal_amount)}` +
+                                    (r.reversal_journal_number ? ` — القيد ${r.reversal_journal_number}` : "") +
+                                    "؟ سيُرحَّل قيد عكسي.",
+                                )
+                              )
+                                return;
+                              runAction(
+                                () => impairmentReversalsApi.reverse(r.id),
+                                "أُلغي عكس الاضمحلال بقيد عكسي.",
+                              );
+                            }}
+                          >
+                            إلغاء العكس
+                          </Button>
+                        )}</>
+                      ),
+                    },
+                           ]}
+                  rows={impairmentReversals.data ?? []}
+        renderDetailRow={(r) => (
+          <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
+            <span>الافتراضية بلا اضمحلال: <strong>{<>{fmtMoney(r.hypothetical_book_value)}{r.is_capped ? " (سقف)" : ""}</>}</strong></span>
+            <span>مبلغ العكس: <strong>{fmtMoney(r.reversal_amount)}</strong></span>
+            <span>بعد العكس: <strong>{fmtMoney(r.carrying_amount_after)}</strong></span>
+            <span>القيد: <strong>{r.reversal_journal_number ?? r.journal_number ?? "—"}</strong></span>
+          </div>
+        )}
+                  rowKey={(r) => r.id}
+/>
               )}
 
               {canPost && <>
@@ -1529,35 +1538,30 @@ export function AssetCountCard({ companyId, canCreate, canPost }: { companyId: n
       ) : (counts.data ?? []).length === 0 ? (
         <EmptyState title="لا توجد جردات بعد." />
       ) : (
-        <div className="table-wrap">
-          <table className="table">
-            <thead>
-              <tr>
-                <th>التاريخ</th>
-                <th>الحالة</th>
-                <th>الإجمالي</th>
-                <th>المفقود</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>
-              {(counts.data ?? []).map((c) => (
-                <tr key={c.id}>
-                  <td className="nowrap">{fmtDateDMY(c.count_date)}</td>
-                  <td>{c.status === "COMPLETED" ? "مكتمل" : "مسودة"}</td>
-                  <td>{c.lines.length}</td>
-                  <td>{c.missing_count ?? c.lines.filter((l) => !l.found).length}</td>
-                  <td>
-                    <Button variant="outline-secondary" size="sm" type="button" onClick={() => setOpenId(openId === c.id ? null : c.id)}
-                    >
-                      {openId === c.id ? "إخفاء الأسطر" : "الأسطر"}
-                    </Button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <DataTable
+          columns={[
+            { key: "c1", header: "التاريخ", className: "nowrap", render: (c) => fmtDateDMY(c.count_date) },
+            { key: "c2", header: "الحالة", render: (c) => c.status === "COMPLETED" ? "مكتمل" : "مسودة" },
+            { key: "c3", header: "الإجمالي", render: (c) => c.lines.length },
+            {
+              key: "c4",
+              header: "المفقود",
+              render: (c) => c.missing_count ?? c.lines.filter((l) => !l.found).length,
+            },
+            {
+              key: "actions",
+              header: "",
+              render: (c) => (
+                <Button variant="outline-secondary" size="sm" type="button" onClick={() => setOpenId(openId === c.id ? null : c.id)}
+                >
+                  {openId === c.id ? "إخفاء الأسطر" : "الأسطر"}
+                </Button>
+              ),
+            },
+          ]}
+          rows={counts.data ?? []}
+          rowKey={(c) => c.id}
+/>
       )}
       {open && (
         <div style={{ marginTop: "1rem" }}>

@@ -4,7 +4,7 @@
 import { useState } from "react";
 import { apiGet, companyIdOf, fmtMoney } from "../../api";
 import { useAuth } from "../../auth";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { ReportPrint } from "../../components/ReportPrint";
 import { fmtPeriodArLong } from "../../datesAr";
 import { fmtDateDMY } from "../../dates";
@@ -158,68 +158,57 @@ export function PurchasePriceVariancePage() {
             {rows.length === 0 ? (
               <p className="muted">لا بنود قابلة للمقارنة في هذه الفترة.</p>
             ) : (
-              <div className="table-wrap">
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th>أمر الشراء</th>
-                      <th>التاريخ</th>
-                      <th>المورد</th>
-                      <th>الصنف</th>
-                      <th className="num">السعر السابق</th>
-                      <th className="num">السعر الجديد</th>
-                      <th className="num">الانحراف</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {rows.map((row, index) => {
+              <DataTable
+                columns={[
+                  {
+                    key: "order_number",
+                    header: "أمر الشراء",
+                    className: "nowrap",
+                    width: "7rem",
+                    render: (row) => row.order_number,
+                  },
+                  { key: "order_date", header: "التاريخ", date: true, render: (row) => fmtDateDMY(row.order_date) },
+                  { key: "supplier_name", header: "المورد", text: true, render: (row) => row.supplier_name },
+                  { key: "product_name", header: "الصنف", text: true, render: (row) => row.product_name },
+                  { key: "old_price", header: "السعر السابق", numeric: true, render: (row) => fmtMoney(row.old_price) },
+                  { key: "new_price", header: "السعر الجديد", numeric: true, render: (row) => fmtMoney(row.new_price) },
+                  {
+                    key: "variance_percent",
+                    header: "الانحراف",
+                    numeric: true,
+                    render: (row) => {
                       const hundredths = pctHundredths(row.variance_percent);
                       return (
-                        <tr key={`${row.order_number}-${row.product_id}-${index}`}>
-                          <td className="nowrap">{row.order_number}</td>
-                          <td className="nowrap">{fmtDateDMY(row.order_date)}</td>
-                          <td>{row.supplier_name}</td>
-                          <td>{row.product_name}</td>
-                          <td className="num">{fmtMoney(row.old_price)}</td>
-                          <td className="num">{fmtMoney(row.new_price)}</td>
-                          <td className="num" style={{ color: pctTone(hundredths), fontWeight: 600 }}>
-                            {fmtPct(hundredths)}
-                          </td>
-                        </tr>
+                        <span style={{ color: pctTone(hundredths), fontWeight: 600 }}>{fmtPct(hundredths)}</span>
                       );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+                    },
+                  },
+                ]}
+                rows={rows}
+                rowKey={(row, index) => `${row.order_number}-${row.product_id}-${index}`}
+                searchable={false}
+              />
             )}
             {productAverages.length > 0 && (
               <>
                 <h4 className="sub-title">متوسط الانحراف لكل صنف</h4>
-                <div className="table-wrap">
-                  <table className="table">
-                    <thead>
-                      <tr>
-                        <th>الصنف</th>
-                        <th className="num">عدد البنود</th>
-                        <th className="num">متوسط الانحراف</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {productAverages.map((item) => (
-                        <tr key={item.name}>
-                          <td>{item.name}</td>
-                          <td className="num">{item.count}</td>
-                          <td
-                            className="num"
-                            style={{ color: pctTone(item.average), fontWeight: 600 }}
-                          >
-                            {fmtPct(item.average)}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                <DataTable
+                  columns={[
+                    { key: "name", header: "الصنف", text: true, render: (item) => item.name },
+                    { key: "count", header: "عدد البنود", numeric: true, render: (item) => item.count },
+                    {
+                      key: "average",
+                      header: "متوسط الانحراف",
+                      numeric: true,
+                      render: (item) => (
+                        <span style={{ color: pctTone(item.average), fontWeight: 600 }}>{fmtPct(item.average)}</span>
+                      ),
+                    },
+                  ]}
+                  rows={productAverages}
+                  rowKey={(item) => item.name}
+                  searchable={false}
+                />
               </>
             )}
           </>

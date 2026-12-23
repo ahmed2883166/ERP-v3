@@ -4,7 +4,7 @@
 import { useState } from "react";
 import { apiGet, companyIdOf, fmtMoney } from "../../api";
 import { useAuth } from "../../auth";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { DataTable, Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { ReportPrint } from "../../components/ReportPrint";
 import { ReportToolbar } from "../../components/ReportToolbar";
 import { DateInput } from "../../components/DateInput";
@@ -76,6 +76,15 @@ export function InventoryTurnoverPage() {
     [companyId, applied.from, applied.to],
   );
   const report = rep.data;
+  // سطر تفاصيل تحت الصف للأعمدة الزايدة (بلا تمرير أفقي).
+  const [openRows, setOpenRows] = useState<Set<number>>(new Set());
+  const toggleRow = (id: number) =>
+    setOpenRows((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
 
   return (
     <div>
@@ -141,54 +150,102 @@ export function InventoryTurnoverPage() {
             {report.rows.length === 0 ? (
               <p className="muted">لا توجد بيانات بعد.</p>
             ) : (
-              <div className="table-wrap">
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th>الصنف</th>
-                      <th>الكود</th>
-                      <th className="num">الكمية المباعة</th>
-                      <th className="num">تكلفة المبيعات</th>
-                      <th className="num">مخزون أول الفترة</th>
-                      <th className="num">مخزون آخر الفترة</th>
-                      <th className="num">متوسط المخزون</th>
-                      <th className="num">معدل الدوران</th>
-                      <th className="num">أيام المخزون</th>
-                      <th>ملاحظة</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {report.rows.map((row) => (
-                      <tr key={row.product_id}>
-                        <td>{row.product_name}</td>
-                        <td className="nowrap">{row.sku || "—"}</td>
-                        <td className="num">{Number(row.quantity_sold).toLocaleString("en-US")}</td>
-                        <td className="num">{fmtMoney(row.cogs)}</td>
-                        <td className="num">{fmtMoney(row.opening_value)}</td>
-                        <td className="num">{fmtMoney(row.closing_value)}</td>
-                        <td className="num">{fmtMoney(row.average_value)}</td>
-                        <td className="num">{fmtTimes(row.turnover)}</td>
-                        <td className="num">{fmtDays(row.days_on_hand)}</td>
-                        <td>{row.reason_ar || "—"}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                  <tfoot>
-                    <tr>
-                      <td>الإجمالي</td>
-                      <td />
-                      <td />
-                      <td className="num">{fmtMoney(report.item_totals.cogs)}</td>
-                      <td />
-                      <td />
-                      <td className="num">{fmtMoney(report.item_totals.average_inventory)}</td>
-                      <td className="num">{fmtTimes(report.item_totals.turnover)}</td>
-                      <td className="num">{fmtDays(report.item_totals.days_on_hand)}</td>
-                      <td />
-                    </tr>
-                  </tfoot>
-                </table>
-              </div>
+              <DataTable
+                searchable={false}
+                columns={[
+                  {
+                    key: "product_name",
+                    header: "الصنف",
+                    emphasis: "name",
+                    render: (row) => row.product_name,
+                    secondary: (row) => row.sku || undefined,
+                  },
+                  {
+                    key: "quantity_sold",
+                    header: "الكمية المباعة",
+                    numeric: true,
+                    render: (row) => Number(row.quantity_sold).toLocaleString("en-US"),
+                  },
+                  {
+                    key: "cogs",
+                    header: "تكلفة المبيعات",
+                    numeric: true,
+                    render: (row) => fmtMoney(row.cogs),
+                  },
+                  {
+                    key: "average_value",
+                    header: "متوسط المخزون",
+                    numeric: true,
+                    render: (row) => fmtMoney(row.average_value),
+                  },
+                  {
+                    key: "turnover",
+                    header: "معدل الدوران",
+                    numeric: true,
+                    render: (row) => fmtTimes(row.turnover),
+                  },
+                  {
+                    key: "days_on_hand",
+                    header: "أيام المخزون",
+                    numeric: true,
+                    render: (row) => fmtDays(row.days_on_hand),
+                  },
+                  {
+                    key: "reason_ar",
+                    header: "ملاحظة",
+                    text: true,
+                    render: (row) => row.reason_ar || "—",
+                  },
+                  {
+                    key: "details",
+                    header: "",
+                    width: "3.5rem",
+                    render: (row) => (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        aria-expanded={openRows.has(row.product_id)}
+                        aria-label={openRows.has(row.product_id) ? "إخفاء التفاصيل" : "تفاصيل المخزون"}
+                        onClick={() => toggleRow(row.product_id)}
+                      >
+                        {openRows.has(row.product_id) ? "▾" : "▸"}
+                      </button>
+                    ),
+                  },
+                ]}
+                rows={report.rows}
+                rowKey={(row) => row.product_id}
+                renderDetailRow={(row) =>
+                  openRows.has(row.product_id) ? (
+                    <div
+                      style={{
+                        display: "grid",
+                        gridTemplateColumns: "repeat(auto-fit, minmax(14rem, 1fr))",
+                        gap: "0.35rem 1.5rem",
+                      }}
+                    >
+                      <span>
+                        <span className="muted">مخزون أول الفترة: </span>
+                        <strong className="num">{fmtMoney(row.opening_value)}</strong>
+                      </span>
+                      <span>
+                        <span className="muted">مخزون آخر الفترة: </span>
+                        <strong className="num">{fmtMoney(row.closing_value)}</strong>
+                      </span>
+                    </div>
+                  ) : null
+                }
+                footer={[
+                  "الإجمالي",
+                  null,
+                  fmtMoney(report.item_totals.cogs),
+                  fmtMoney(report.item_totals.average_inventory),
+                  fmtTimes(report.item_totals.turnover),
+                  fmtDays(report.item_totals.days_on_hand),
+                  null,
+                  null,
+                ]}
+              />
             )}
 
             <div className="notice-box">

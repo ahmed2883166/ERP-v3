@@ -4,7 +4,7 @@ import { useAuth } from "../auth";
 import { searchParam } from "../deepLink";
 import { usePermissions } from "../permissions";
 import { Link } from "react-router-dom";
-import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad } from "../components/ui";
+import { DataTable, Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad } from "../components/ui";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
 
@@ -678,91 +678,112 @@ export default function ChartOfAccountsPage() {
             }
           />
         ) : (
-          <div className="table-wrap page-height">
-            <table className="table">
-              {/* عروض الأعمدة: بلا <colgroup> كان table-layout:fixed يقسمها بالتساوي
-                  فيضيق عمود الحساب وعمود الإجراءات، وينكسر «تعديل» و«+ فرعي»
-                  حرفًا تحت حرف. العمود المرن واحد (الحساب) والباقي بعرض ثابت. */}
-              <colgroup>
-                <col className="col-name" />
-                <col className="col-code" />
-                <col style={{ width: "11rem" }} />
-                <col style={{ width: "7rem" }} />
-                <col style={{ width: "8rem" }} />
-                <col style={{ width: "7rem" }} />
-                <col style={{ width: "10.5rem" }} />
-              </colgroup>
-              <thead>
-                <tr>
-                  <th>الحساب</th>
-                  <th>الكود</th>
-                  <th>المسار</th>
-                  <th>النوع</th>
-                  <th>مربوط بفئة</th>
-                  <th>الحالة</th>
-                  <th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map(({ account: a, depth, hasChildren }) => {
+          <DataTable
+            wrapClassName="page-height"
+            columns={[
+              {
+                key: "name_ar",
+                header: "الحساب",
+                emphasis: "name",
+                render: ({ account: a, depth, hasChildren }) => {
                   const open = forcedOpen.has(a.id) || !collapsed.has(a.id);
                   return (
-                    <tr key={a.id}>
-                      <td style={{ paddingInlineStart: `${0.4 + depth * 1.1}rem` }}>
-                        <Button
-                          plain
-                          type="button"
-                          className={`tree-toggle${hasChildren ? "" : " is-leaf"}`}
-                          aria-expanded={hasChildren ? open : undefined}
-                          aria-label={hasChildren ? (open ? "طي الفروع" : "فتح الفروع") : undefined}
-                          tabIndex={hasChildren ? 0 : -1}
-                          onClick={() => hasChildren && toggle(a.id)}
-                        >
-                          {hasChildren ? (open ? "▾" : "▸") : "•"}
-                        </Button>
-                        {a.name_ar}
-                      </td>
-                      <td className="num">{a.code}</td>
-                      <td className="tree-path">{pathOf(a, tree.byId)}</td>
-                      <td>{KIND_LABELS[a.kind ?? ""] ?? a.kind ?? "—"}</td>
-                      <td className="cell-name">
-                        {(categoryLinks.data?.[a.id] ?? []).length === 0 ? (
-                          <span className="muted">—</span>
-                        ) : (
-                          (categoryLinks.data?.[a.id] ?? []).map((link) => (
-                            <Link key={link.label} to={link.to} className="cell-sub" title={link.label}>
-                              {link.label}
-                            </Link>
-                          ))
-                        )}
-                      </td>
-                      <td>
-                        <StatusBadge tone={a.is_active === false ? "grey" : "green"}>
-                          {a.is_active === false ? "غير نشط" : "نشط"}
-                        </StatusBadge>
-                      </td>
-                      <td>
-                        <div className="d-flex gap-2">
-                          {canCreate ? (
-                            <Button variant="outline-secondary" size="sm" type="button" onClick={() => setForm({ kind: "create", parentId: a.id })}
-                            >
-                              + فرعي
-                            </Button>
-                          ) : null}
-                          {canEdit ? (
-                            <Button variant="outline-secondary" size="sm" type="button" onClick={() => setForm({ kind: "edit", account: a })}
-                            >
-                              تعديل
-                            </Button>
-                          ) : null}
-                        </div>
-                      </td>
-                    </tr>
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: "0.35rem", paddingInlineStart: `${0.4 + depth * 1.1}rem` }}>
+                      <Button
+                        plain
+                        type="button"
+                        className={`tree-toggle${hasChildren ? "" : " is-leaf"}`}
+                        aria-expanded={hasChildren ? open : undefined}
+                        aria-label={hasChildren ? (open ? "طي الفروع" : "فتح الفروع") : undefined}
+                        tabIndex={hasChildren ? 0 : -1}
+                        onClick={() => hasChildren && toggle(a.id)}
+                      >
+                        {hasChildren ? (open ? "▾" : "▸") : "•"}
+                      </Button>
+                      {a.name_ar}
+                    </span>
                   );
-                })}
-              </tbody>
-            </table>
-          </div>
+                },
+              },
+              {
+                key: "code",
+                header: "الكود",
+                numeric: true,
+                width: "6.5rem",
+                render: ({ account: a }) => a.code,
+              },
+              {
+                key: "path",
+                header: "المسار",
+                className: "tree-path",
+                width: "9rem",
+                render: ({ account: a }) => pathOf(a, tree.byId),
+              },
+              {
+                key: "kind",
+                header: "النوع",
+                width: "6rem",
+                render: ({ account: a }) => KIND_LABELS[a.kind ?? ""] ?? a.kind ?? "—",
+              },
+              {
+                key: "category",
+                header: "مربوط بفئة",
+                width: "7rem",
+                render: ({ account: a }) =>
+                  (categoryLinks.data?.[a.id] ?? []).length === 0 ? (
+                    <span className="muted">—</span>
+                  ) : (
+                    (categoryLinks.data?.[a.id] ?? []).map((link) => (
+                      <Link key={link.label} to={link.to} className="cell-sub" title={link.label}>
+                        {link.label}
+                      </Link>
+                    ))
+                  ),
+              },
+              {
+                key: "is_active",
+                header: "الحالة",
+                width: "6.5rem",
+                render: ({ account: a }) => (
+                  <StatusBadge tone={a.is_active === false ? "grey" : "green"}>
+                    {a.is_active === false ? "غير نشط" : "نشط"}
+                  </StatusBadge>
+                ),
+              },
+              {
+                key: "actions",
+                header: "إجراءات",
+                width: "9.5rem",
+                render: ({ account: a }) => (
+                  <div className="d-flex gap-2">
+                    {canCreate ? (
+                      <Button
+                        variant="outline-secondary"
+                        size="sm"
+                        type="button"
+                        onClick={() => setForm({ kind: "create", parentId: a.id })}
+                      >
+                        + فرعي
+                      </Button>
+                    ) : null}
+                    {canEdit ? (
+                      <Button
+                        variant="outline-secondary"
+                        size="sm"
+                        type="button"
+                        onClick={() => setForm({ kind: "edit", account: a })}
+                      >
+                        تعديل
+                      </Button>
+                    ) : null}
+                  </div>
+                ),
+              },
+            ]}
+            rows={rows}
+            rowKey={({ account: a }) => a.id}
+            searchable={false}
+          />
         )}
       </Card>
     </div>

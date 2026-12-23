@@ -21,6 +21,7 @@ import {
   StatusBadge,
   useLoad,
   type BadgeTone,
+  DataTable,
 } from "../../components/ui";
 import { todayISO, fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
@@ -28,7 +29,7 @@ import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
 import { ListFilters } from "../../components/ListFilters";
 import { RowActions } from "../../components/RowActions";
-import { TableEmpty } from "../../components/TableEmpty";
+import { labelOfStatus } from "../../labels";
 
 const STATUS_LABELS: Record<string, string> = {
   active: "نشطة",
@@ -313,94 +314,98 @@ export default function LoansPage() {
         ) : (loans.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد سلف بعد." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>المرجع</th>
-                  <th>الموظف</th>
-                  <th>التاريخ</th>
-                  <th className="num">الأصل</th>
-                  <th className="num">الأقساط</th>
-                  <th className="num">الرصيد المستحق</th>
-                  <th>الحالة</th>
-                  <th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.length === 0 && <TableEmpty colSpan={8} text="لا توجد سلف مطابقة للفلاتر." />}
-                {rows.map((loan) => (
-                  <tr key={loan.id}>
-                    <td>{loan.reference}</td>
-                    <td>{loan.employee_name ?? loan.employee}</td>
-                    <td className="nowrap">{fmtDateDMY(loan.issue_date)}</td>
-                    <td className="num">{fmtMoney(loan.principal)}</td>
-                    <td className="num">
-                      {loan.installment_count} × {fmtMoney(loan.installment_amount)}
-                    </td>
-                    <td className="num">{fmtMoney(loan.outstanding_balance ?? loan.principal)}</td>
-                    <td>
-                      <StatusBadge tone={STATUS_TONE[loan.status ?? ""] ?? "grey"} dot>
-                        {STATUS_LABELS[loan.status ?? ""] ?? loan.status ?? "—"}
-                      </StatusBadge>
-                    </td>
-                    <td className="row-actions">
-                      <RowActions
-                        primary={
-                          canPost && !loan.disbursed_at ? (
-                            <span className="inline-pay">
-                              <select
-                                value={disburseAccount[loan.id] ?? ""}
-                                onChange={(e) =>
-                                  setDisburseAccount((prev) => ({ ...prev, [loan.id]: e.target.value }))
-                                }
-                                aria-label="حساب الخزينة للصرف"
-                              >
-                                <option value="">— حساب الخزينة —</option>
-                                {(treasuryAccounts.data ?? []).map((a) => (
-                                  <option key={a.id} value={String(a.id)}>
-                                    {a.name}
-                                  </option>
-                                ))}
-                              </select>{" "}
-                              <Button
-                                variant="primary"
-                                size="sm"
-                                type="button"
-                                disabled={disbursing === loan.id}
-                                onClick={() => void disburse(loan)}
-                              >
-                                {disbursing === loan.id ? "جارٍ الصرف…" : "صرف"}
-                              </Button>
-                            </span>
-                          ) : loan.disbursed_at ? (
-                            <span className="muted small">تم الصرف</span>
-                          ) : undefined
-                        }
-                      >
-                        {canPost && loan.disbursed_at && loan.status !== "cancelled" && loan.status !== "settled" && (
+          <DataTable
+            columns={[
+                       { key: "c1", header: "المرجع", render: (loan) => loan.reference },
+                       { key: "c2", header: "الموظف", render: (loan) => loan.employee_name ?? loan.employee },
+                       {
+                key: "c3",
+                header: "التاريخ",
+                className: "nowrap",
+                render: (loan) => fmtDateDMY(loan.issue_date),
+              },
+                       {
+                key: "c6",
+                header: "الرصيد المستحق",
+                numeric: true,
+                render: (loan) => fmtMoney(loan.outstanding_balance ?? loan.principal),
+              },
+                       {
+                key: "c7",
+                header: "الحالة",
+                render: (loan) => (
+                  <StatusBadge tone={STATUS_TONE[loan.status ?? ""] ?? "grey"} dot>
+                    {labelOfStatus(STATUS_LABELS, loan.status)}
+                  </StatusBadge>
+                ),
+              },
+                       {
+                key: "actions",
+                header: "إجراءات",
+                render: (loan) => (
+                  <RowActions
+                    primary={
+                      canPost && !loan.disbursed_at ? (
+                        <span className="inline-pay">
+                          <select
+                            value={disburseAccount[loan.id] ?? ""}
+                            onChange={(e) =>
+                              setDisburseAccount((prev) => ({ ...prev, [loan.id]: e.target.value }))
+                            }
+                            aria-label="حساب الخزينة للصرف"
+                          >
+                            <option value="">— حساب الخزينة —</option>
+                            {(treasuryAccounts.data ?? []).map((a) => (
+                              <option key={a.id} value={String(a.id)}>
+                                {a.name}
+                              </option>
+                            ))}
+                          </select>{" "}
                           <Button
-                            variant="outline-danger"
+                            variant="primary"
                             size="sm"
                             type="button"
-                            disabled={cancelling === loan.id}
-                            onClick={() => void cancelDisbursement(loan)}
+                            disabled={disbursing === loan.id}
+                            onClick={() => void disburse(loan)}
                           >
-                            {cancelling === loan.id ? "جارٍ الإلغاء…" : "إلغاء الصرف"}
+                            {disbursing === loan.id ? "جارٍ الصرف…" : "صرف"}
                           </Button>
-                        )}
-                        {canDelete && (
-                          <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(loan)}>
-                            حذف
-                          </Button>
-                        )}
-                      </RowActions>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                        </span>
+                      ) : loan.disbursed_at ? (
+                        <span className="muted small">تم الصرف</span>
+                      ) : undefined
+                    }
+                  >
+                    {canPost && loan.disbursed_at && loan.status !== "cancelled" && loan.status !== "settled" && (
+                      <Button
+                        variant="outline-danger"
+                        size="sm"
+                        type="button"
+                        disabled={cancelling === loan.id}
+                        onClick={() => void cancelDisbursement(loan)}
+                      >
+                        {cancelling === loan.id ? "جارٍ الإلغاء…" : "إلغاء الصرف"}
+                      </Button>
+                    )}
+                    {canDelete && (
+                      <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(loan)}>
+                        حذف
+                      </Button>
+                    )}
+                  </RowActions>
+                ),
+              },
+                     ]}
+            rows={rows}
+        renderDetailRow={(loan) => (
+          <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
+            <span>الأصل: <strong>{fmtMoney(loan.principal)}</strong></span>
+            <span>الأقساط: <strong>{<>{loan.installment_count ?? "—"} × {fmtMoney(loan.installment_amount)}</>}</strong></span>
           </div>
+        )}
+            rowKey={(loan) => loan.id}
+            emptyMessage="لا توجد سلف مطابقة للفلاتر."
+/>
         )}
       </Card>
         </>

@@ -717,61 +717,74 @@ export function ServiceContractsPage() {
           <div className="table-wrap">
             {/* عمود الإجراءات مثبّت: الجدول ١٠ أعمدة فيخرج عن الشاشة عند 1366،
                 وكانت أزرار الصف تختفي خارج الحافة اليسرى. */}
-            <table className="table sticky-actions">
-              <thead>
-                <tr>
-                  <th>العقد</th><th>العميل</th><th>الفرع</th><th>الفوترة</th><th>السعر</th>
-                  <th>الفترة</th><th>أوامر مفتوحة</th><th>دورات</th><th>الحالة</th><th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(contracts.data ?? []).map((contract) => (
-                  <tr key={contract.id}>
-                    <td>{contract.title}<div className="muted">{contract.service_type} {contract.category}</div></td>
-                    <td>{contract.customer_name || "—"}</td>
-                    <td>{contract.branch_name || "—"}</td>
-                    <td>{contract.billing_mode_display}</td>
-                    <td className="num">{money(contract.price)}</td>
-                    <td className="nowrap">{fmtDateDMY(contract.start_date)} ← {contract.end_date ? fmtDateDMY(contract.end_date) : "مفتوح"}</td>
-                    <td>{contract.open_orders_count}</td>
-                    <td>{contract.cycles_count}</td>
-                    <td><ServiceStatus status={contract.status} label={contract.status_display} /></td>
-                    <td>
-                      <div className="d-flex flex-wrap gap-1">
-                        <Button variant="outline-primary" size="sm" type="button" onClick={() => setSelected(contract)}>
-                          التفاصيل
+            <DataTable
+              columns={[
+                         {
+                  key: "c1",
+                  header: "العقد",
+                  render: (contract) => <>{contract.title}<div className="muted">{contract.service_type} {contract.category}</div></>,
+                },
+                         { key: "c2", header: "العميل", render: (contract) => contract.customer_name || "—" },
+                         { key: "c5", header: "السعر", numeric: true, render: (contract) => money(contract.price) },
+                         {
+                  key: "c6",
+                  header: "الفترة",
+                  className: "nowrap",
+                  render: (contract) => <>{fmtDateDMY(contract.start_date)} ← {contract.end_date ? fmtDateDMY(contract.end_date) : "مفتوح"}</>,
+                },
+                         {
+                  key: "c9",
+                  header: "الحالة",
+                  render: (contract) => <ServiceStatus status={contract.status} label={contract.status_display} />,
+                },
+                         {
+                  key: "actions",
+                  header: "إجراءات",
+                  render: (contract) => (
+                    <div className="d-flex flex-wrap gap-1">
+                      <Button variant="outline-primary" size="sm" type="button" onClick={() => setSelected(contract)}>
+                        التفاصيل
+                      </Button>
+                      {canEdit && !["COMPLETED", "CANCELLED"].includes(contract.status) && (
+                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(contract)}>
+                          تعديل
                         </Button>
-                        {canEdit && !["COMPLETED", "CANCELLED"].includes(contract.status) && (
-                          <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(contract)}>
-                            تعديل
-                          </Button>
-                        )}
-                        {canEdit && contract.status === "DRAFT" && (
-                          <Button variant="primary" size="sm" className="btn-success" type="button" onClick={() => void action(contract, "activate")}>
-                            تفعيل
-                          </Button>
-                        )}
-                        {canEdit && contract.status === "ACTIVE" && (
-                          <Button variant="primary" size="sm" className="btn-outline-success" type="button" onClick={() => void action(contract, "complete")}>
-                            إكمال
-                          </Button>
-                        )}
-                        {canEdit && ["DRAFT", "ACTIVE"].includes(contract.status) && (
-                          <Button variant="outline-danger" size="sm" type="button" onClick={() => void action(contract, "cancel")}>
-                            إلغاء
-                          </Button>
-                        )}
-                        {canDelete && contract.status === "DRAFT" && (
-                          <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(contract)}>
-                            حذف
-                          </Button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                      )}
+                      {canEdit && contract.status === "DRAFT" && (
+                        <Button variant="primary" size="sm" className="btn-success" type="button" onClick={() => void action(contract, "activate")}>
+                          تفعيل
+                        </Button>
+                      )}
+                      {canEdit && contract.status === "ACTIVE" && (
+                        <Button variant="primary" size="sm" className="btn-outline-success" type="button" onClick={() => void action(contract, "complete")}>
+                          إكمال
+                        </Button>
+                      )}
+                      {canEdit && ["DRAFT", "ACTIVE"].includes(contract.status) && (
+                        <Button variant="outline-danger" size="sm" type="button" onClick={() => void action(contract, "cancel")}>
+                          إلغاء
+                        </Button>
+                      )}
+                      {canDelete && contract.status === "DRAFT" && (
+                        <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(contract)}>
+                          حذف
+                        </Button>
+                      )}
+                    </div>
+                  ),
+                },
+                       ]}
+              rows={contracts.data ?? []}
+        renderDetailRow={(contract) => (
+          <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
+            <span>الفرع: <strong>{contract.branch_name || "—"}</strong></span>
+            <span>الفوترة: <strong>{contract.billing_mode_display}</strong></span>
+            <span>أوامر مفتوحة: <strong>{contract.open_orders_count}</strong></span>
+            <span>دورات: <strong>{contract.cycles_count}</strong></span>
+          </div>
+        )}
+              rowKey={(contract) => contract.id}
+/>
           </div>
         )}
       </Card>
@@ -802,32 +815,47 @@ export function ServiceContractsPage() {
             ) : (cycles.data ?? []).length === 0 ? (
               <EmptyState title="لا توجد دورات فوترة لهذا العقد." />
             ) : (
-              <div className="table-wrap">
-                <table className="table">
-                  <thead>
-                    <tr><th>الفترة</th><th>الاشتراك</th><th>الفاتورة</th><th>إجمالي الفاتورة</th><th>حالة الفاتورة</th><th>حالة الدورة</th></tr>
-                  </thead>
-                  <tbody>
-                    {(cycles.data ?? []).map((cycle) => (
-                      <tr key={cycle.id}>
-                        <td className="nowrap">{fmtDateDMY(cycle.period_start)} ← {fmtDateDMY(cycle.period_end)}</td>
-                        <td className="num">
-                          {money(cycle.amount)}
-                          {cycle.is_partial ? (
-                            <div className="text-muted" style={{ fontSize: "0.75rem" }}>
-                              جزئية — متبقي {money(cycle.remaining_amount)}
-                            </div>
-                          ) : null}
-                        </td>
-                        <td>{cycle.invoice_number || "—"}</td>
-                        <td className="num">{money(cycle.invoice_total)}</td>
-                        <td><DocumentStatusBadge status={cycle.invoice_status} /></td>
-                        <td><ServiceStatus status={cycle.status} label={cycle.status_display} /></td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <DataTable
+                columns={[
+                  {
+                    key: "c1",
+                    header: "الفترة",
+                    className: "nowrap",
+                    render: (cycle) => <>{fmtDateDMY(cycle.period_start)} ← {fmtDateDMY(cycle.period_end)}</>,
+                  },
+                  {
+                    key: "c2",
+                    header: "الاشتراك",
+                    numeric: true,
+                    render: (cycle) => (
+                      <>{money(cycle.amount)}{cycle.is_partial ? (
+                        <div className="text-muted" style={{ fontSize: "0.75rem" }}>
+                          جزئية — متبقي {money(cycle.remaining_amount)}
+                        </div>
+                      ) : null}</>
+                    ),
+                  },
+                  { key: "c3", header: "الفاتورة", render: (cycle) => cycle.invoice_number || "—" },
+                  {
+                    key: "c4",
+                    header: "إجمالي الفاتورة",
+                    numeric: true,
+                    render: (cycle) => money(cycle.invoice_total),
+                  },
+                  {
+                    key: "c5",
+                    header: "حالة الفاتورة",
+                    render: (cycle) => <DocumentStatusBadge status={cycle.invoice_status} />,
+                  },
+                  {
+                    key: "c6",
+                    header: "حالة الدورة",
+                    render: (cycle) => <ServiceStatus status={cycle.status} label={cycle.status_display} />,
+                  },
+                ]}
+                rows={cycles.data ?? []}
+                rowKey={(cycle) => cycle.id}
+/>
             )}
           </Card>
           <AttachmentsCard model="services.servicecontract" objectId={selected.id} />
@@ -1577,37 +1605,56 @@ export function ServiceOrdersPage() {
             {selected.materials.length === 0 ? (
               <EmptyState title="لا توجد خامات على هذا الأمر." />
             ) : (
-              <div className="table-wrap">
-                <table className="table">
-                  <thead>
-                    <tr><th>الخامة</th><th>المخزن</th><th>الكمية</th><th>سعر العميل</th><th>القيمة</th><th>التكلفة الفعلية</th><th>الصرف</th><th></th></tr>
-                  </thead>
-                  <tbody>
-                    {selected.materials.map((material) => (
-                      <tr key={material.id}>
-                        <td>{material.product_name || material.product}<div className="muted">{material.product_sku || ""}</div></td>
-                        <td>{material.warehouse_name || "الافتراضي"}</td>
-                        <td>{material.quantity}</td>
-                        <td className="num">{material.is_billable ? money(material.unit_price) : "غير محمّلة"}</td>
-                        <td className="num">{money(material.charge_amount)}</td>
-                        <td className="num">{money(material.total_cost)}</td>
-                        <td>
-                          <StatusBadge tone={material.consumed ? "green" : "amber"}>
-                            {material.consumed ? "مصروفة" : "غير مصروفة"}
-                          </StatusBadge>
-                        </td>
-                        <td>
-                          {canDelete && !material.consumed && (
-                            <Button variant="outline-danger" size="sm" type="button" onClick={() => void removeMaterial(material)}>
-                              حذف
-                            </Button>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <DataTable
+                columns={[
+                           {
+                    key: "c1",
+                    header: "الخامة",
+                    render: (material) => <>{material.product_name || material.product}<div className="muted">{material.product_sku || ""}</div></>,
+                  },
+                           {
+                    key: "c2",
+                    header: "المخزن",
+                    render: (material) => material.warehouse_name || "الافتراضي",
+                  },
+                           { key: "c3", header: "الكمية", render: (material) => material.quantity },
+                           {
+                    key: "c4",
+                    header: "سعر العميل",
+                    numeric: true,
+                    render: (material) => material.is_billable ? money(material.unit_price) : "غير محمّلة",
+                  },
+                           {
+                    key: "c5",
+                    header: "القيمة",
+                    numeric: true,
+                    render: (material) => money(material.charge_amount),
+                  },
+                           {
+                    key: "actions",
+                    header: "",
+                    render: (material) => (
+                      canDelete && !material.consumed && (
+                       <Button variant="outline-danger" size="sm" type="button" onClick={() => void removeMaterial(material)}>
+                         حذف
+                       </Button>
+                     )
+                    ),
+                  },
+                         ]}
+                rows={selected.materials}
+        renderDetailRow={(material) => (
+          <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
+            <span>التكلفة الفعلية: <strong>{money(material.total_cost)}</strong></span>
+            <span>الصرف: <strong>{(
+                      <StatusBadge tone={material.consumed ? "green" : "amber"}>
+                        {material.consumed ? "مصروفة" : "غير مصروفة"}
+                      </StatusBadge>
+                    )}</strong></span>
+          </div>
+        )}
+                rowKey={(material) => material.id}
+/>
             )}
           </Card>
           <AttachmentsCard model="services.serviceorder" objectId={selected.id} />

@@ -2,7 +2,9 @@ import { useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import { contractingApi, fmtMoney, type MaterialLoss } from "../../api";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink,
+  DataTable,
+} from "../../components/ui";
 import { fmtDateDMY } from "../../dates";
 import { POSTED_STATUS_AR, StatusPill, today, useContractingLookups, useRowFilter } from "./shared";
 import { useDefaultBranch } from "../../hooks/useDefaultBranch";
@@ -12,6 +14,7 @@ import { RowActions } from "../../components/RowActions";
 import { DocumentChatter } from "../../components/DocumentChatter";
 import { EmptyState } from "../../components/EmptyState";
 import { ListFilters } from "../../components/ListFilters";
+import { fmtQty } from "../reports/format";
 
 /** أسباب الإتلاف/الفاقد — مطابقة لـ MaterialLoss.Reason في الخادم. */
 const REASON_AR: Record<string, string> = {
@@ -285,83 +288,90 @@ export default function MaterialLossesPage() {
             ) : filtered.length === 0 ? (
               <EmptyState title={search.trim() ? "لا نتائج مطابقة للبحث." : "لا توجد مستندات إتلاف/فاقد بعد."} />
             ) : (
-              <div className="table-wrap">
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th>الرقم</th>
-                      <th>السبب</th>
-                      <th>الصنف</th>
-                      <th className="num">الكمية</th>
-                      <th className="num">إجمالي التكلفة</th>
-                      <th>المشروع</th>
-                      <th>التاريخ</th>
-                      <th>الحالة</th>
-                      <th>إجراءات</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filtered.map((it) => (
-                      <tr key={it.id}>
-                        <td>{it.number ?? "—"}</td>
-                        <td>{it.reason_display ?? REASON_AR[it.reason] ?? it.reason}</td>
-                        <td>{it.product_name ?? it.product}</td>
-                        <td>{Number(it.quantity ?? 0)}</td>
-                        <td className="num">{fmtMoney(it.total_cost)}</td>
-                        <td>{it.project_name ?? "مستودع عام"}</td>
-                        <td className="nowrap">{fmtDateDMY(it.loss_date)}</td>
-                        <td>
-                          <StatusPill status={it.status} labels={POSTED_STATUS_AR} />
-                        </td>
-                        <td className="row-actions">
-                          <RowActions
-                            primary={
-                              <>
-                                {it.status === "DRAFT" && canPost && (
-                                  <Button
-                                    variant="outline-primary"
-                                    size="sm"
-                                    type="button"
-                                    disabled={busy(it.id, "post")}
-                                    onClick={() => void act(it, "post")}
-                                  >
-                                    {busy(it.id, "post") ? "جارٍ…" : "ترحيل"}
-                                  </Button>
-                                )}
-                                {it.status === "POSTED" && canReverse && (
-                                  <Button
-                                    variant="outline-danger"
-                                    size="sm"
-                                    type="button"
-                                    disabled={busy(it.id, "reverse")}
-                                    onClick={() => void act(it, "reverse")}
-                                  >
-                                    {busy(it.id, "reverse") ? "جارٍ…" : "عكس"}
-                                  </Button>
-                                )}
-                              </>
-                            }
-                          >
-                            {it.status === "DRAFT" && canDelete && (
-                              <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(it)}>
-                                حذف
+              <DataTable
+                columns={[
+                           { key: "c1", header: "الرقم", render: (it) => it.number ?? "—" },
+                           {
+                    key: "c2",
+                    header: "السبب",
+                    render: (it) => it.reason_display ?? REASON_AR[it.reason] ?? it.reason,
+                  },
+                           {
+                    key: "c5",
+                    header: "إجمالي التكلفة",
+                    numeric: true,
+                    render: (it) => fmtMoney(it.total_cost),
+                  },
+                           {
+                    key: "c7",
+                    header: "التاريخ",
+                    className: "nowrap",
+                    render: (it) => fmtDateDMY(it.loss_date),
+                  },
+                           {
+                    key: "c8",
+                    header: "الحالة",
+                    render: (it) => <StatusPill status={it.status} labels={POSTED_STATUS_AR} />,
+                  },
+                           {
+                    key: "actions",
+                    header: "إجراءات",
+                    render: (it) => (
+                      <RowActions
+                        primary={
+                          <>
+                            {it.status === "DRAFT" && canPost && (
+                              <Button
+                                variant="outline-primary"
+                                size="sm"
+                                type="button"
+                                disabled={busy(it.id, "post")}
+                                onClick={() => void act(it, "post")}
+                              >
+                                {busy(it.id, "post") ? "جارٍ…" : "ترحيل"}
                               </Button>
                             )}
-                            <Button
-                              variant="outline-secondary"
-                              size="sm"
-                              type="button"
-                              onClick={() => setHistoryFor(historyFor?.id === it.id ? null : it)}
-                            >
-                              {historyFor?.id === it.id ? "إخفاء السجل" : "سجل"}
-                            </Button>
-                          </RowActions>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                            {it.status === "POSTED" && canReverse && (
+                              <Button
+                                variant="outline-danger"
+                                size="sm"
+                                type="button"
+                                disabled={busy(it.id, "reverse")}
+                                onClick={() => void act(it, "reverse")}
+                              >
+                                {busy(it.id, "reverse") ? "جارٍ…" : "عكس"}
+                              </Button>
+                            )}
+                          </>
+                        }
+                      >
+                        {it.status === "DRAFT" && canDelete && (
+                          <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(it)}>
+                            حذف
+                          </Button>
+                        )}
+                        <Button
+                          variant="outline-secondary"
+                          size="sm"
+                          type="button"
+                          onClick={() => setHistoryFor(historyFor?.id === it.id ? null : it)}
+                        >
+                          {historyFor?.id === it.id ? "إخفاء السجل" : "سجل"}
+                        </Button>
+                      </RowActions>
+                    ),
+                  },
+                         ]}
+                rows={filtered}
+        renderDetailRow={(it) => (
+          <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
+            <span>الصنف: <strong>{it.product_name ?? it.product}</strong></span>
+            <span>الكمية: <strong>{fmtQty(it.quantity ?? 0)}</strong></span>
+            <span>المشروع: <strong>{it.project_name ?? "مستودع عام"}</strong></span>
+          </div>
+        )}
+                rowKey={(it) => it.id}
+/>
             )}
           </Card>
           {historyFor && (

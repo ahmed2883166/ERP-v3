@@ -10,7 +10,9 @@ import {
   type SubcontractorCertificate,
 } from "../../api";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink,
+  DataTable,
+} from "../../components/ui";
 import { fmtDateDMY } from "../../dates";
 import { StatusPill, today, useContractingLookups, useRowFilter } from "./shared";
 import { DateInput } from "../../components/DateInput";
@@ -209,43 +211,51 @@ export default function CertificatesPage() {
             </div>
             {hasLines && (
               <div className="table-wrap">
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th>بند العقد</th>
-                      <th>الوحدة</th>
-                      <th>كمية العقد</th>
-                      <th>سعر الوحدة</th>
-                      <th>الكمية المعتمدة</th>
-                      <th>القيمة</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {contractLines.map((line) => (
-                      <tr key={line.id}>
-                        <td>{line.description}</td>
-                        <td>{line.unit}</td>
-                        <td className="num nowrap">{line.quantity}</td>
-                        <td className="num nowrap">{fmtMoney(Number(line.unit_price || 0))}</td>
-                        <td>
-                          <input
-                            type="number"
-                            min="0"
-                            step="0.001"
-                            value={lineQty[line.id] ?? ""}
-                            onChange={(e) =>
-                              setLineQty((prev) => ({ ...prev, [line.id]: e.target.value }))
-                            }
-                            aria-label={`الكمية المعتمدة من بند ${line.description}`}
-                          />
-                        </td>
-                        <td className="num nowrap">
-                          {fmtMoney(Number(lineQty[line.id] || 0) * Number(line.unit_price || 0))}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                <DataTable
+                  columns={[
+                    { key: "c1", header: "بند العقد", render: (line) => line.description },
+                    { key: "c2", header: "الوحدة", render: (line) => line.unit },
+                    {
+                      key: "c3",
+                      header: "كمية العقد",
+                      numeric: true,
+                      className: "nowrap",
+                      render: (line) => line.quantity,
+                    },
+                    {
+                      key: "c4",
+                      header: "سعر الوحدة",
+                      numeric: true,
+                      className: "nowrap",
+                      render: (line) => fmtMoney(Number(line.unit_price || 0)),
+                    },
+                    {
+                      key: "c5",
+                      header: "الكمية المعتمدة",
+                      render: (line) => (
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.001"
+                          value={lineQty[line.id] ?? ""}
+                          onChange={(e) =>
+                            setLineQty((prev) => ({ ...prev, [line.id]: e.target.value }))
+                          }
+                          aria-label={`الكمية المعتمدة من بند ${line.description}`}
+                        />
+                      ),
+                    },
+                    {
+                      key: "c6",
+                      header: "القيمة",
+                      numeric: true,
+                      className: "nowrap",
+                      render: (line) => fmtMoney(Number(lineQty[line.id] || 0) * Number(line.unit_price || 0)),
+                    },
+                  ]}
+                  rows={contractLines}
+                  rowKey={(line) => line.id}
+/>
                 <p className="muted small">
                   بنود الشهادة تُربط ببنود العقد، والاعتماد يرفض تجاوز الكمية المتعاقد عليها في أي بند.
                 </p>
@@ -295,51 +305,59 @@ export default function CertificatesPage() {
               title={search.trim() ? "لا نتائج مطابقة للبحث." : "لا توجد شهادات بعد."}
             />
           ) : (
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>الرقم</th>
-                    <th>التاريخ</th>
-                    <th>العقد</th>
-                    <th>القيمة</th>
-                    <th>محجوز الضمان</th>
-                    <th>الحالة</th>
-                    <th>إجراءات</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filtered.map((c) => (
-                    <tr key={c.id}>
-                      <td>{c.number || c.id}</td>
-                      <td className="nowrap">{fmtDateDMY(c.certificate_date)}</td>
-                      <td>{c.contract_number ?? "—"}</td>
-                      <td className="num nowrap">{fmtMoney(Number(c.amount))}</td>
-                      <td className="num nowrap">{fmtMoney(Number(c.retention_amount ?? 0))}</td>
-                      <td>
-                        <StatusPill status={c.status} labels={CERT_STATUS_AR} />
-                      </td>
-                      <td className="row-actions">
-                        <RowActions
-                          primary={
-                            canApprove && c.status === "DRAFT" ? (
-                              <Button variant="outline-primary" size="sm" type="button" disabled={busyId === c.id} onClick={() => void approve(c)}
-                              >
-                                {busyId === c.id ? "جارٍ…" : "اعتماد"}
-                              </Button>
-                            ) : null
-                          }
-                        >
-                          {/* المستخلص يُطبع في كل حالاته — كان الخادم يبني
-                              مستند subcontractor_certificate بلا أي زر في الواجهة. */}
-                          <PrintDocumentButton docType="subcontractor_certificate" id={c.id} />
-                        </RowActions>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <DataTable
+              columns={[
+                { key: "c1", header: "الرقم", render: (c) => c.number || c.id },
+                {
+                  key: "c2",
+                  header: "التاريخ",
+                  className: "nowrap",
+                  render: (c) => fmtDateDMY(c.certificate_date),
+                },
+                { key: "c3", header: "العقد", render: (c) => c.contract_number ?? "—" },
+                {
+                  key: "c4",
+                  header: "القيمة",
+                  numeric: true,
+                  className: "nowrap",
+                  render: (c) => fmtMoney(Number(c.amount)),
+                },
+                {
+                  key: "c5",
+                  header: "محجوز الضمان",
+                  numeric: true,
+                  className: "nowrap",
+                  render: (c) => fmtMoney(Number(c.retention_amount ?? 0)),
+                },
+                {
+                  key: "c6",
+                  header: "الحالة",
+                  render: (c) => <StatusPill status={c.status} labels={CERT_STATUS_AR} />,
+                },
+                {
+                  key: "actions",
+                  header: "إجراءات",
+                  render: (c) => (
+                    <RowActions
+                      primary={
+                        canApprove && c.status === "DRAFT" ? (
+                          <Button variant="outline-primary" size="sm" type="button" disabled={busyId === c.id} onClick={() => void approve(c)}
+                          >
+                            {busyId === c.id ? "جارٍ…" : "اعتماد"}
+                          </Button>
+                        ) : null
+                      }
+                    >
+                      {/* المستخلص يُطبع في كل حالاته — كان الخادم يبني
+                          مستند subcontractor_certificate بلا أي زر في الواجهة. */}
+                      <PrintDocumentButton docType="subcontractor_certificate" id={c.id} />
+                    </RowActions>
+                  ),
+                },
+              ]}
+              rows={filtered}
+              rowKey={(c) => c.id}
+/>
           )}
         </Card>
       )}

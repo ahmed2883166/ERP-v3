@@ -8,6 +8,7 @@ import { todayISO, fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
+import { labelOfStatus } from "../../labels";
 
 // تسوية نهاية خدمة مسجلة ومُرحَّلة بخطوات صريحة (فجوة HR 7).
 
@@ -233,7 +234,7 @@ export default function EndOfServicePage() {
                   <td className="nowrap">{fmtMoney(s.unused_leave_amount)} عن {s.unused_leave_days} يوم</td>
                   <td className="num">{fmtMoney(s.loan_deduction)}</td>
                   <td className="num"><strong>{fmtMoney(s.net_amount)}</strong></td>
-                  <td>{STATUS[s.status] ?? s.status}</td>
+                  <td>{labelOfStatus(STATUS, s.status)}</td>
                   <td>
                     {s.status === "draft" && canPost && (
                       <Button variant="primary" size="sm" type="button" disabled={busy} onClick={() => { if (window.confirm("ترحيل التسوية ينهي خدمة الموظف ويصفّي سلفه ويرحّل القيد. متابعة؟")) void run(() => apiPost(`/hr/eos-settlements/${s.id}/post/`, {})); }}>

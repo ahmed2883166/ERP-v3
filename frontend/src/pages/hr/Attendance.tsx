@@ -17,6 +17,7 @@ import {
   StatusBadge,
   useLoad,
   type BadgeTone,
+  DataTable,
 } from "../../components/ui";
 import { todayISO, fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
@@ -24,7 +25,7 @@ import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
 import { ListFilters } from "../../components/ListFilters";
 import { RowActions } from "../../components/RowActions";
-import { TableEmpty } from "../../components/TableEmpty";
+import { labelOfStatus } from "../../labels";
 
 // ملاحظة: حالات الحضور في النظام هي حضور / غياب / إجازة / إجازة بدون راتب /
 // عطلة — ولا توجد حالة «متأخر» مستقلة؛ التأخير يُسجَّل في «دقائق التأخير».
@@ -312,62 +313,58 @@ export default function AttendancePage() {
         ) : (records.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد سجلات حضور بعد." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>التاريخ</th>
-                  <th>الموظف</th>
-                  <th>الحالة</th>
-                  <th className="num">ساعات العمل</th>
-                  <th className="num">إضافي</th>
-                  <th className="num">تأخير (دقيقة)</th>
-                  <th>جمعة</th>
-                  <th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.length === 0 && <TableEmpty colSpan={8} text="لا توجد سجلات مطابقة للفلاتر." />}
-                {rows.map((r) => (
-                  <tr key={r.id}>
-                    <td className="nowrap">{fmtDateDMY(r.work_date)}</td>
-                    <td>{r.employee_name ?? r.employee}</td>
-                    <td>
-                      <StatusBadge tone={STATUS_TONE[r.status] ?? "grey"} dot>
-                        {STATUS_LABELS[r.status] ?? r.status}
-                      </StatusBadge>
-                    </td>
-                    <td className="num">{fmtHours(r.worked_hours)}</td>
-                    <td className="num">{fmtHours(r.overtime_hours)}</td>
-                    <td className="num">{fmtHours(r.late_minutes)}</td>
-                    <td>{r.friday_worked ? "نعم" : "لا"}</td>
-                    <td className="row-actions">
-                      <RowActions
-                        primary={
-                          canEdit ? (
-                            <Button
-                              variant="outline-secondary"
-                              size="sm"
-                              type="button"
-                              onClick={() => startEdit(r)}
-                            >
-                              تعديل
-                            </Button>
-                          ) : undefined
-                        }
-                      >
-                        {canDelete && (
-                          <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(r)}>
-                            حذف
-                          </Button>
-                        )}
-                      </RowActions>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <DataTable
+            columns={[
+                       { key: "c1", header: "التاريخ", className: "nowrap", render: (r) => fmtDateDMY(r.work_date) },
+                       { key: "c2", header: "الموظف", render: (r) => r.employee_name ?? r.employee },
+                       {
+                key: "c3",
+                header: "الحالة",
+                render: (r) => (
+                  <StatusBadge tone={STATUS_TONE[r.status] ?? "grey"} dot>
+                    {labelOfStatus(STATUS_LABELS, r.status)}
+                  </StatusBadge>
+                ),
+              },
+                       { key: "c4", header: "ساعات العمل", numeric: true, render: (r) => fmtHours(r.worked_hours) },
+                       { key: "c5", header: "إضافي", numeric: true, render: (r) => fmtHours(r.overtime_hours) },
+                       {
+                key: "actions",
+                header: "إجراءات",
+                render: (r) => (
+                  <RowActions
+                    primary={
+                      canEdit ? (
+                        <Button
+                          variant="outline-secondary"
+                          size="sm"
+                          type="button"
+                          onClick={() => startEdit(r)}
+                        >
+                          تعديل
+                        </Button>
+                      ) : undefined
+                    }
+                  >
+                    {canDelete && (
+                      <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(r)}>
+                        حذف
+                      </Button>
+                    )}
+                  </RowActions>
+                ),
+              },
+                     ]}
+            rows={rows}
+        renderDetailRow={(r) => (
+          <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
+            <span>تأخير (دقيقة): <strong>{fmtHours(r.late_minutes)}</strong></span>
+            <span>جمعة: <strong>{r.friday_worked ? "نعم" : "لا"}</strong></span>
           </div>
+        )}
+            rowKey={(r) => r.id}
+            emptyMessage="لا توجد سجلات مطابقة للفلاتر."
+/>
         )}
       </Card>
         </>

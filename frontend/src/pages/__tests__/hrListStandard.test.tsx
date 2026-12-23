@@ -155,7 +155,8 @@ describe("قوائم الموارد البشرية على معيار التنا�
     await waitFor(() => expect(screen.getByText("منى إبراهيم عبد الله")).toBeInTheDocument());
     const table = screen.getByRole("table");
     expect(within(table).getByText("قيد المراجعة")).toHaveClass("badge");
-    expect(within(table).getByText("5")).toHaveClass("num");
+    // الأيام نزلت سطر التفاصيل تحت الصف (٦ أعمدة في الصف الأساسي).
+    expect(within(table).getByText(/الأيام:/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "اعتماد" })).toBeInTheDocument();
     expect(screen.getByTitle("إجراءات أخرى")).toBeInTheDocument();
   });
@@ -165,7 +166,7 @@ describe("قوائم الموارد البشرية على معيار التنا�
     await waitFor(() => expect(screen.getByText("LN-2026-004")).toBeInTheDocument());
     const table = screen.getByRole("table");
     expect(table.className).not.toMatch(/\bdense\b/);
-    expect(screen.getAllByRole("columnheader")).toHaveLength(8);
+    expect(screen.getAllByRole("columnheader")).toHaveLength(6);
     expect(screen.getByRole("columnheader", { name: "إجراءات" })).toBeInTheDocument();
     expect(within(table).getByText("نشطة")).toHaveClass("badge");
   });

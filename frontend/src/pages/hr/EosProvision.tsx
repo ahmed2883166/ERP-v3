@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { apiGet, apiPost, companyIdOf } from "../../api";
 import { useAuth } from "../../auth";
-import { Card, ErrorBox, Loading, PageHeader } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader,
+  DataTable,
+} from "../../components/ui";
 import { Button } from "../../components/Button";
 import { usePermissions } from "../../permissions";
 
@@ -148,24 +150,15 @@ export function EosProvisionPage() {
         </Card>
       ) : (
         <Card title="الالتزام لكل موظف">
-          <table className="table">
-            <thead>
-              <tr>
-                <th>الكود</th>
-                <th>الموظف</th>
-                <th>المكافأة التقديرية</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((row) => (
-                <tr key={row.employee_id}>
-                  <td>{row.employee_code}</td>
-                  <td>{row.employee_name ?? "—"}</td>
-                  <td>{row.amount}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <DataTable
+            columns={[
+              { key: "c1", header: "الكود", render: (row) => row.employee_code },
+              { key: "c2", header: "الموظف", render: (row) => row.employee_name ?? "—" },
+              { key: "c3", header: "المكافأة التقديرية", render: (row) => row.amount },
+            ]}
+            rows={rows}
+            rowKey={(row) => row.employee_id}
+/>
           <p className="muted">
             الترحيل يقيد الفرق بين الهدف والمرحَّل على حسابي المخصص المرتبطين في إعدادات المحاسبة؛ غياب أي
             ربط يوقف العملية برسالة تسمّي الربط الناقص.

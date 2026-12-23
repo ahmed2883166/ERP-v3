@@ -6,7 +6,9 @@ import {
   type ContractingProject,
 } from "../../api";
 import { usePermissions } from "../../permissions";
-import { Card, CreatePermissionNotice, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import { Card, CreatePermissionNotice, ErrorBox, Loading, PageHeader, useLoad, CreateLink,
+  DataTable,
+} from "../../components/ui";
 import {
   PROJECT_STATUS_AR,
   StatusPill,
@@ -229,69 +231,60 @@ export default function ProjectsPage() {
         ) : (projects.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد مشاريع بعد." />
         ) : (
-          <div className="table-wrap">
-            <table className="table table--dense">
-              <colgroup>
-                <col />
-                <col />
-                <col />
-                <col className="col-date" />
-                <col className="col-date" />
-                <col className="col-money" />
-                <col className="col-status" />
-                <col className="col-actions" />
-              </colgroup>
-              <thead>
-                <tr>
-                  <th>المشروع</th>
-                  <th>العميل</th>
-                  <th>الموقع</th>
-                  <th>البداية</th>
-                  <th>النهاية</th>
-                  <th className="num">الميزانية</th>
-                  <th>الحالة</th>
-                  <th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(projects.data ?? []).map((p) => (
-                  <tr key={p.id}>
-                    <td>{p.name}</td>
-                    <td>{p.client_name ?? "—"}</td>
-                    <td>{p.location || "—"}</td>
-                    <td className="nowrap">{fmtDateDMY(p.start_date)}</td>
-                    <td className="nowrap">{fmtDateDMY(p.end_date)}</td>
-                    <td className="num">{fmtMoney(p.budget)}</td>
-                    <td><StatusPill status={p.status} labels={PROJECT_STATUS_AR} /></td>
-                    <td className="row-actions">
-                      <RowActions
-                        primary={
-                          canEdit ? (
-                            <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(p)}>
-                              تعديل
-                            </Button>
-                          ) : (
-                            <Link className="btn btn-sm btn-outline-secondary" to="/contracting/cost-report">
-                              تقرير التكلفة
-                            </Link>
-                          )
-                        }
-                      >
-                        <Link className="btn btn-sm btn-outline-primary" to="/contracting/cost-report">
+          <DataTable
+            columns={[
+                       { key: "c1", header: "المشروع", render: (p) => p.name },
+                       { key: "c2", header: "العميل", render: (p) => p.client_name ?? "—" },
+                       { key: "c3", header: "الموقع", render: (p) => p.location || "—" },
+                       {
+                key: "c4",
+                header: "البداية",
+                className: "nowrap",
+                render: (p) => fmtDateDMY(p.start_date),
+              },
+                       {
+                key: "c7",
+                header: "الحالة",
+                render: (p) => <StatusPill status={p.status} labels={PROJECT_STATUS_AR} />,
+              },
+                       {
+                key: "actions",
+                header: "إجراءات",
+                render: (p) => (
+                  <RowActions
+                    primary={
+                      canEdit ? (
+                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(p)}>
+                          تعديل
+                        </Button>
+                      ) : (
+                        <Link className="btn btn-sm btn-outline-secondary" to="/contracting/cost-report">
                           تقرير التكلفة
                         </Link>
-                        {canDelete && (
-                          <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(p)}>
-                            حذف
-                          </Button>
-                        )}
-                      </RowActions>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                      )
+                    }
+                  >
+                    <Link className="btn btn-sm btn-outline-primary" to="/contracting/cost-report">
+                      تقرير التكلفة
+                    </Link>
+                    {canDelete && (
+                      <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(p)}>
+                        حذف
+                      </Button>
+                    )}
+                  </RowActions>
+                ),
+              },
+                     ]}
+            rows={projects.data ?? []}
+        renderDetailRow={(p) => (
+          <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
+            <span>النهاية: <strong>{fmtDateDMY(p.end_date)}</strong></span>
+            <span>الميزانية: <strong>{fmtMoney(p.budget)}</strong></span>
           </div>
+        )}
+            rowKey={(p) => p.id}
+/>
         )}
       </Card>
         </>

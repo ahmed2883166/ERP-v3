@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { apiGet, apiPost, companyIdOf } from "../../api";
 import { useAuth } from "../../auth";
-import { Card, ErrorBox, Loading, PageHeader } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader,
+  DataTable,
+} from "../../components/ui";
 import { Button } from "../../components/Button";
 import { usePermissions } from "../../permissions";
 
@@ -140,28 +142,17 @@ export function LeaveProvisionPage() {
         </Card>
       ) : (
         <Card title="الموظفون عليهم فرق">
-          <table className="table">
-            <thead>
-              <tr>
-                <th>الكود</th>
-                <th>الموظف</th>
-                <th>الالتزام المحسوب</th>
-                <th>المرحَّل</th>
-                <th>الفرق</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((row) => (
-                <tr key={row.employee_code}>
-                  <td>{row.employee_code}</td>
-                  <td>{row.employee_name}</td>
-                  <td>{row.target}</td>
-                  <td>{row.posted}</td>
-                  <td>{row.delta}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <DataTable
+            columns={[
+              { key: "c1", header: "الكود", render: (row) => row.employee_code },
+              { key: "c2", header: "الموظف", render: (row) => row.employee_name },
+              { key: "c3", header: "الالتزام المحسوب", render: (row) => row.target },
+              { key: "c4", header: "المرحَّل", render: (row) => row.posted },
+              { key: "c5", header: "الفرق", render: (row) => row.delta },
+            ]}
+            rows={rows}
+            rowKey={(row) => row.employee_code}
+/>
           <p className="muted">
             الترحيل يقيد الفرق في 6200 مصروفًا مقابل 2120 مخصصًا (أو العكس عند نقص المخصص)، ويُوسم لكل
             موظف حتى لا يختلط ببقية المستحقات.

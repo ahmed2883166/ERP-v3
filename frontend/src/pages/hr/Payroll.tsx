@@ -21,12 +21,14 @@ import {
   StatusBadge,
   useLoad,
   type BadgeTone,
+  DataTable,
 } from "../../components/ui";
 import { todayISO, fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
 import { RowActions } from "../../components/RowActions";
+import { labelOfStatus } from "../../labels";
 
 const STATUS_LABELS: Record<string, string> = {
   draft: "مسودة",
@@ -259,57 +261,60 @@ export default function PayrollPage() {
         ) : (cycles.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد دورات مرتبات بعد." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الفترة</th>
-                  <th>تاريخ الصرف</th>
-                  <th>الحالة</th>
-                  <th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(cycles.data ?? []).map((c) => (
-                  <tr key={c.id} className={selectedId === c.id ? "row-selected" : undefined}>
-                    <td>
-                      {/* كل تاريخ وحدة لا تتجزأ، والالتفاف عند الشرطة فقط:
-                          لا يُكسر «31/12/2026» في منتصفه على شاشة ٣٩٠. */}
-                      <span className="nowrap">{fmtDateDMY(c.period_start)}</span>
-                      {" — "}
-                      <span className="nowrap">{fmtDateDMY(c.period_end)}</span>
-                    </td>
-                    <td className="nowrap">{fmtDateDMY(c.payment_date)}</td>
-                    <td>
-                      <StatusBadge tone={STATUS_TONE[c.status] ?? "grey"} dot>
-                        {c.status_display ?? STATUS_LABELS[c.status] ?? c.status}
-                      </StatusBadge>
-                    </td>
-                    <td className="row-actions">
-                      <RowActions
-                        primary={
-                          <Button variant="outline-secondary" size="sm" type="button" onClick={() => setSelectedId(c.id)}>
-                            التفاصيل
-                          </Button>
-                        }
-                      >
-                        {canDelete && c.status === "draft" && (
-                          <Button variant="outline-danger" size="sm" type="button" onClick={() => void deleteCycle(c)}>
-                            حذف
-                          </Button>
-                        )}
-                      </RowActions>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable
+            columns={[
+              {
+                key: "c1",
+                header: "الفترة",
+                render: (c) => (
+                  <>{/* كل تاريخ وحدة لا تتجزأ، والالتفاف عند الشرطة فقط:
+                      لا يُكسر «31/12/2026» في منتصفه على شاشة ٣٩٠. */}<span className="nowrap">{fmtDateDMY(c.period_start)}</span>{" — "}<span className="nowrap">{fmtDateDMY(c.period_end)}</span></>
+                ),
+              },
+              {
+                key: "c2",
+                header: "تاريخ الصرف",
+                className: "nowrap",
+                render: (c) => fmtDateDMY(c.payment_date),
+              },
+              {
+                key: "c3",
+                header: "الحالة",
+                render: (c) => (
+                  <StatusBadge tone={STATUS_TONE[c.status] ?? "grey"} dot>
+                    {c.status_display ?? labelOfStatus(STATUS_LABELS, c.status)}
+                  </StatusBadge>
+                ),
+              },
+              {
+                key: "actions",
+                header: "إجراءات",
+                render: (c) => (
+                  <RowActions
+                    primary={
+                      <Button variant="outline-secondary" size="sm" type="button" onClick={() => setSelectedId(c.id)}>
+                        التفاصيل
+                      </Button>
+                    }
+                  >
+                    {canDelete && c.status === "draft" && (
+                      <Button variant="outline-danger" size="sm" type="button" onClick={() => void deleteCycle(c)}>
+                        حذف
+                      </Button>
+                    )}
+                  </RowActions>
+                ),
+              },
+            ]}
+            rows={cycles.data ?? []}
+            rowKey={(c) => c.id}
+            rowClassName={(c) => selectedId === c.id ? "row-selected" : undefined}
+/>
         )}
       </Card>
 
       {selectedId && cycle && (
-        <Card title={`تفاصيل الدورة ${cycle.period_start} — ${cycle.period_end} (${cycle.status_display ?? STATUS_LABELS[cycle.status] ?? cycle.status})`}>
+        <Card title={`تفاصيل الدورة ${cycle.period_start} — ${cycle.period_end} (${cycle.status_display ?? labelOfStatus(STATUS_LABELS, cycle.status)})`}>
           {detail.loading ? (
             <Loading />
           ) : detail.error ? (
@@ -489,28 +494,33 @@ export default function PayrollPage() {
                           {expanded[r.id] && (
                             <tr>
                               <td colSpan={8}>
-                                <div className="table-wrap">
-                                <table className="table">
-                                  <thead>
-                                    <tr>
-                                      <th>العنصر</th>
-                                      <th>النوع</th>
-                                      <th className="num">المبلغ</th>
-                                      <th>ملاحظة</th>
-                                    </tr>
-                                  </thead>
-                                  <tbody>
-                                    {(r.lines ?? []).map((line) => (
-                                      <tr key={line.id}>
-                                        <td>{line.code_snapshot} — {line.name_snapshot}</td>
-                                        <td>{KIND_LABELS[line.kind_snapshot] ?? line.kind_snapshot}</td>
-                                        <td className="num">{fmtMoney(line.amount)}</td>
-                                        <td>{line.display_only ? "عرض فقط" : "—"}</td>
-                                      </tr>
-                                    ))}
-                                  </tbody>
-                                </table>
-                                </div>
+                                <DataTable
+                                  columns={[
+                                    {
+                                      key: "c1",
+                                      header: "العنصر",
+                                      render: (line) => <>{line.code_snapshot} — {line.name_snapshot}</>,
+                                    },
+                                    {
+                                      key: "c2",
+                                      header: "النوع",
+                                      render: (line) => KIND_LABELS[line.kind_snapshot] ?? line.kind_snapshot,
+                                    },
+                                    {
+                                      key: "c3",
+                                      header: "المبلغ",
+                                      numeric: true,
+                                      render: (line) => fmtMoney(line.amount),
+                                    },
+                                    {
+                                      key: "c4",
+                                      header: "ملاحظة",
+                                      render: (line) => line.display_only ? "عرض فقط" : "—",
+                                    },
+                                  ]}
+                                  rows={r.lines ?? []}
+                                  rowKey={(line) => line.id}
+/>
                               </td>
                             </tr>
                           )}

@@ -15,7 +15,9 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, StatusBadge, type BadgeTone } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, StatusBadge, type BadgeTone,
+  DataTable,
+} from "../../components/ui";
 import { Button } from "../../components/Button";
 import { DateInput } from "../../components/DateInput";
 import { fmtDateDMY, todayISO } from "../../dates";
@@ -331,75 +333,90 @@ export default function InsurancePage() {
           )}
 
           <Card title="فترات التأمينات">
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>سارية من</th>
-                    <th>سارية حتى</th>
-                    <th>الحد الأدنى</th>
-                    <th>الحد الأقصى</th>
-                    <th>نسبة الموظف</th>
-                    <th>نسبة صاحب العمل</th>
-                    <th>دورات مرتبطة</th>
-                    <th>الحالة</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(settings?.periods ?? []).map((period) => (
-                    <tr key={period.id}>
-                      <td className="nowrap">{fmtDateDMY(period.effective_from)}</td>
-                      <td className="nowrap">{period.effective_to ? fmtDateDMY(period.effective_to) : "—"}</td>
-                      <td className="num">{fmtMoney(period.insurance.min_base)}</td>
-                      <td className="num">{fmtMoney(period.insurance.max_base)}</td>
-                      <td className="num">{period.insurance.employee_rate}%</td>
-                      <td className="num">{period.insurance.employer_rate}%</td>
-                      <td className="num">{period.linked_cycles}</td>
-                      <td>
-                        <StatusBadge tone={PERIOD_TONE[periodStatus(period, today)] ?? "grey"} dot>
-                          {periodStatus(period, today)}
-                        </StatusBadge>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <DataTable
+              columns={[
+                         {
+                  key: "c1",
+                  header: "سارية من",
+                  className: "nowrap",
+                  render: (period) => fmtDateDMY(period.effective_from),
+                },
+                         {
+                  key: "c2",
+                  header: "سارية حتى",
+                  className: "nowrap",
+                  render: (period) => period.effective_to ? fmtDateDMY(period.effective_to) : "—",
+                },
+                         {
+                  key: "c3",
+                  header: "الحد الأدنى",
+                  numeric: true,
+                  render: (period) => fmtMoney(period.insurance.min_base),
+                },
+                         {
+                  key: "c4",
+                  header: "الحد الأقصى",
+                  numeric: true,
+                  render: (period) => fmtMoney(period.insurance.max_base),
+                },
+                         {
+                  key: "c5",
+                  header: "نسبة الموظف",
+                  numeric: true,
+                  render: (period) => <>{period.insurance.employee_rate}%</>,
+                },
+                         {
+                  key: "c8",
+                  header: "الحالة",
+                  render: (period) => (
+                    <StatusBadge tone={PERIOD_TONE[periodStatus(period, today)] ?? "grey"} dot>
+                      {periodStatus(period, today)}
+                    </StatusBadge>
+                  ),
+                },
+                       ]}
+              rows={settings?.periods ?? []}
+        renderDetailRow={(period) => (
+          <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
+            <span>نسبة صاحب العمل: <strong>{<>{period.insurance.employer_rate ?? "—"}%</>}</strong></span>
+            <span>دورات مرتبطة: <strong>{period.linked_cycles ?? "—"}</strong></span>
+          </div>
+        )}
+              rowKey={(period) => period.id}
+/>
           </Card>
 
           <Card title="الربط ببنود المرتب">
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>البند</th>
-                    <th>طريقة الاحتساب</th>
-                    <th>يقرأ من</th>
-                    <th>الحالة</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(current?.components ?? []).map((component) => (
-                    <tr key={component.id}>
-                      <td>
-                        {component.code} — {component.name_ar}
-                      </td>
-                      <td>
-                        {component.method === "employee_insurance"
-                          ? "تأمينات الموظف حسب القواعد"
-                          : "تأمينات صاحب العمل حسب القواعد"}
-                      </td>
-                      <td>الفترة السارية في تاريخ الدورة</td>
-                      <td>
-                        <StatusBadge tone={component.is_active ? "green" : "grey"} dot>
-                          {component.is_active ? "نشط" : "موقوف"}
-                        </StatusBadge>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <DataTable
+              columns={[
+                {
+                  key: "c1",
+                  header: "البند",
+                  render: (component) => <>{component.code} — {component.name_ar}</>,
+                },
+                {
+                  key: "c2",
+                  header: "طريقة الاحتساب",
+                  render: (component) => (
+                    component.method === "employee_insurance"
+                     ? "تأمينات الموظف حسب القواعد"
+                     : "تأمينات صاحب العمل حسب القواعد"
+                  ),
+                },
+                { key: "c3", header: "يقرأ من", render: () => "الفترة السارية في تاريخ الدورة" },
+                {
+                  key: "c4",
+                  header: "الحالة",
+                  render: (component) => (
+                    <StatusBadge tone={component.is_active ? "green" : "grey"} dot>
+                      {component.is_active ? "نشط" : "موقوف"}
+                    </StatusBadge>
+                  ),
+                },
+              ]}
+              rows={current?.components ?? []}
+              rowKey={(component) => component.id}
+/>
             <p className="muted small">
               نسبة هذين البندين لا تُكتب فيهما: تُقرأ من إعدادات التأمينات أعلاه، وأساسهما مقفول على الأجر
               التأميني بعد الحدين.

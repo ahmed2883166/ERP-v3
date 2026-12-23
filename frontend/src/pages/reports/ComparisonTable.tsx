@@ -2,6 +2,7 @@
 // pages/reports/Statements.tsx مع صفحتين غير موصولتين بأي Route؛ نُقل هنا
 // وبقيت صفحة واحدة لكل قائمة (Reports.tsx)، فلا تنفيذين لنفس الشاشة.
 import { fmtMoney } from "../../api";
+import { DataTable, type DataTableColumn } from "../../components/ui";
 import { fmtPct as fmtPctShared } from "./format";
 
 export interface ComparisonLine {
@@ -61,11 +62,13 @@ function fmtPct(v: string | null): string {
   return fmtPctShared(v);
 }
 
+type ComparisonRow = { label: string; line: ComparisonLine; bold?: boolean };
+
 export function ComparisonTable({
   rows,
   showPriorColumns = false,
 }: {
-  rows: { label: string; line: ComparisonLine; bold?: boolean }[];
+  rows: ComparisonRow[];
   /** المستخدم طلب سنة مقارنة: تظهر الأعمدة حتى لو كانت فارغة. */
   showPriorColumns?: boolean;
 }) {
@@ -77,40 +80,61 @@ export function ComparisonTable({
   const priorEmpty = !showPriorColumns && rows.every((r) => !Number(r.line.prior ?? 0));
   const varianceEmpty = priorEmpty || rows.every((r) => !Number(r.line.variance ?? 0));
   const changeEmpty = priorEmpty || rows.every((r) => r.line.change_pct == null);
+  // نفس أعمدة المقارنة وبنفس الترتيب، عبر الجدول الموحّد DataTable.
+  const columns: DataTableColumn<ComparisonRow>[] = [
+    {
+      key: "label",
+      header: "البند",
+      text: true,
+      render: (r) => (r.bold ? <strong>{r.label}</strong> : r.label),
+    },
+    {
+      key: "current",
+      header: "الحالي",
+      numeric: true,
+      render: (r) =>
+        r.bold ? <strong>{fmtMoney(r.line.current)}</strong> : fmtMoney(r.line.current),
+    },
+    ...(priorEmpty
+      ? []
+      : [
+          {
+            key: "prior",
+            header: "السابق",
+            numeric: true,
+            render: (r: ComparisonRow) => fmtMoney(r.line.prior),
+          },
+        ]),
+    ...(varianceEmpty
+      ? []
+      : [
+          {
+            key: "variance",
+            header: "الفرق",
+            numeric: true,
+            render: (r: ComparisonRow) => fmtMoney(r.line.variance),
+          },
+        ]),
+    ...(changeEmpty
+      ? []
+      : [
+          {
+            key: "change_pct",
+            header: "التغير %",
+            numeric: true,
+            render: (r: ComparisonRow) => fmtPct(r.line.change_pct),
+          },
+        ]),
+  ];
   return (
-    <div className="table-wrap">
+    <div>
       {priorEmpty && (
         <p className="muted">
           لا توجد بيانات لسنة المقارنة — أعمدة «السابق» و«الفرق» و«التغير» تظهر
           تلقائيًا عند توفرها.
         </p>
       )}
-      <div className="table-wrap">
-      <table className="table">
-        <thead>
-          <tr>
-            <th>البند</th>
-            <th>الحالي</th>
-            {!priorEmpty && <th>السابق</th>}
-            {!varianceEmpty && <th>الفرق</th>}
-            {!changeEmpty && <th>التغير %</th>}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((r) => (
-            <tr key={r.label}>
-              <td>{r.bold ? <strong>{r.label}</strong> : r.label}</td>
-              <td className="num">
-                {r.bold ? <strong>{fmtMoney(r.line.current)}</strong> : fmtMoney(r.line.current)}
-              </td>
-              {!priorEmpty && <td className="num">{fmtMoney(r.line.prior)}</td>}
-              {!varianceEmpty && <td className="num">{fmtMoney(r.line.variance)}</td>}
-              {!changeEmpty && <td className="num">{fmtPct(r.line.change_pct)}</td>}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      </div>
+      <DataTable columns={columns} rows={rows} rowKey={(r) => r.label} searchable={false} />
     </div>
   );
 }

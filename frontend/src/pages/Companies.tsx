@@ -14,7 +14,7 @@ import {
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad } from "../components/ui";
+import { DataTable, type DataTableColumn, Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad } from "../components/ui";
 import { Button } from "../components/Button";
 import { useCompanyHeader } from "../components/PrintPreview";
 import { EmptyState } from "../components/EmptyState";
@@ -526,6 +526,122 @@ export default function CompaniesPage() {
   const showBranchPhone = hasAny(branchRows.map((b) => b.phone));
   const showBranchAddress = hasAny(branchRows.map((b) => b.address));
 
+  // نفس أعمدة الجدولين وبنفس الترتيب، مع إخفاء حقول الإعدادات غير المفعّلة.
+  type CompanyRow = (typeof companyRows)[number];
+  type BranchRow = (typeof branchRows)[number];
+  const companyColumns: DataTableColumn<CompanyRow>[] = [
+    {
+      key: "name",
+      header: "الشركة",
+      emphasis: "name",
+      render: (c) => `${c.name}${c.id === companyId ? " (الحالية)" : ""}`,
+    },
+    ...(showCompanyTax
+      ? [
+          {
+            key: "tax_number",
+            header: "الرقم الضريبي",
+            width: "8rem",
+            render: (c: CompanyRow) => c.tax_number || "—",
+          },
+        ]
+      : []),
+    ...(showCompanyPhone
+      ? [
+          {
+            key: "phone",
+            header: "الهاتف",
+            width: "8rem",
+            render: (c: CompanyRow) => c.phone || "—",
+          },
+        ]
+      : []),
+    ...(showCompanyEmail
+      ? [
+          {
+            key: "email",
+            header: "البريد",
+            width: "10rem",
+            render: (c: CompanyRow) => c.email || "—",
+          },
+        ]
+      : []),
+    {
+      key: "currency_code",
+      header: "العملة",
+      width: "7rem",
+      render: (c) => currencyLabel(c.currency_code),
+    },
+    { key: "country", header: "الدولة", width: "7rem", render: (c) => countryLabel(c.country) },
+    ...(showCompanyAddress
+      ? [
+          {
+            key: "address",
+            header: "العنوان",
+            text: true,
+            render: (c: CompanyRow) => c.address || "—",
+          },
+        ]
+      : []),
+  ];
+  const branchColumns: DataTableColumn<BranchRow>[] = [
+    { key: "name", header: "الفرع", text: true, render: (b) => b.name },
+    {
+      key: "is_main",
+      header: "النوع",
+      width: "7rem",
+      render: (b) => (
+        <StatusBadge tone={b.is_main ? "blue" : "grey"}>{b.is_main ? "رئيسي" : "فرع"}</StatusBadge>
+      ),
+    },
+    ...(showBranchPhone
+      ? [
+          {
+            key: "phone",
+            header: "الهاتف",
+            width: "8rem",
+            render: (b: BranchRow) => b.phone || "—",
+          },
+        ]
+      : []),
+    ...(showBranchAddress
+      ? [
+          {
+            key: "address",
+            header: "العنوان",
+            text: true,
+            render: (b: BranchRow) => b.address || "—",
+          },
+        ]
+      : []),
+    ...(canEditBranch
+      ? [
+          {
+            key: "actions",
+            header: "إجراءات",
+            render: (b: BranchRow) => (
+              <Button
+                variant="outline-secondary"
+                size="sm"
+                type="button"
+                onClick={() =>
+                  setBranchForm({
+                    id: b.id,
+                    name: b.name ?? "",
+                    phone: b.phone ?? "",
+                    address: b.address ?? "",
+                  })
+                }
+              >
+                تعديل
+              </Button>
+            ),
+          },
+        ]
+      : []),
+  ];
+
+
   return (
     <div>
       <PageHeader title="الشركات والفروع" subtitle="بيانات الشركة الحالية وفروعها" />
@@ -575,34 +691,7 @@ export default function CompaniesPage() {
             {(companies.data ?? []).length === 0 ? (
               <EmptyState title="لا توجد شركات." />
             ) : (
-              <div className="table-wrap">
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th>الشركة</th>
-                      {showCompanyTax ? <th>الرقم الضريبي</th> : null}
-                      {showCompanyPhone ? <th>الهاتف</th> : null}
-                      {showCompanyEmail ? <th>البريد</th> : null}
-                      <th>العملة</th>
-                      <th>الدولة</th>
-                      {showCompanyAddress ? <th>العنوان</th> : null}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {companyRows.map((c) => (
-                      <tr key={c.id}>
-                        <td>{c.name}{c.id === companyId ? " (الحالية)" : ""}</td>
-                        {showCompanyTax ? <td>{c.tax_number || "—"}</td> : null}
-                        {showCompanyPhone ? <td>{c.phone || "—"}</td> : null}
-                        {showCompanyEmail ? <td>{c.email || "—"}</td> : null}
-                        <td>{currencyLabel(c.currency_code)}</td>
-                        <td>{countryLabel(c.country)}</td>
-                        {showCompanyAddress ? <td>{c.address || "—"}</td> : null}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <DataTable columns={companyColumns} rows={companyRows} rowKey={(c) => c.id} />
             )}
           </Card>
           {current ? (
@@ -797,48 +886,7 @@ export default function CompaniesPage() {
             {(branches.data ?? []).length === 0 ? (
               <EmptyState title="لا توجد فروع للشركة الحالية." />
             ) : (
-              <div className="table-wrap">
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th>الفرع</th>
-                      <th>النوع</th>
-                      {showBranchPhone ? <th>الهاتف</th> : null}
-                      {showBranchAddress ? <th>العنوان</th> : null}
-                      {canEditBranch ? <th>إجراءات</th> : null}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {branchRows.map((b) => (
-                      <tr key={b.id}>
-                        <td>{b.name}</td>
-                        <td>
-                          <StatusBadge tone={b.is_main ? "blue" : "grey"}>
-                            {b.is_main ? "رئيسي" : "فرع"}
-                          </StatusBadge>
-                        </td>
-                        {showBranchPhone ? <td>{b.phone || "—"}</td> : null}
-                        {showBranchAddress ? <td>{b.address || "—"}</td> : null}
-                        {canEditBranch ? (
-                          <td>
-                            <Button variant="outline-secondary" size="sm" type="button" onClick={() =>
-                                setBranchForm({
-                                  id: b.id,
-                                  name: b.name ?? "",
-                                  phone: b.phone ?? "",
-                                  address: b.address ?? "",
-                                })
-                              }
-                            >
-                              تعديل
-                            </Button>
-                          </td>
-                        ) : null}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <DataTable columns={branchColumns} rows={branchRows} rowKey={(b) => b.id} />
             )}
           </Card>
         </>

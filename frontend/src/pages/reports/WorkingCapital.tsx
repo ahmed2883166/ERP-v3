@@ -3,7 +3,15 @@
 import { useState } from "react";
 import { apiGet, companyIdOf, fmtMoney } from "../../api";
 import { useAuth } from "../../auth";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import {
+  Card,
+  DataTable,
+  ErrorBox,
+  Loading,
+  PageHeader,
+  useLoad,
+  type DataTableColumn,
+} from "../../components/ui";
 import { ReportPrint } from "../../components/ReportPrint";
 import { ReportToolbar } from "../../components/ReportToolbar";
 import { DateInput } from "../../components/DateInput";
@@ -65,6 +73,33 @@ export function WorkingCapitalPage() {
     [companyId, applied.asOf, applied.compareAsOf],
   );
   const report = rep.data;
+  // نفس الأعمدة الستة وبنفس الترتيب، عبر الجدول الموحّد DataTable.
+  const columns: DataTableColumn<WorkingCapitalRow>[] = [
+    { key: "side_ar", header: "القسم", width: "6.5rem", render: (row) => row.side_ar },
+    {
+      key: "code",
+      header: "الكود",
+      className: "nowrap",
+      width: "6rem",
+      render: (row) => row.code,
+    },
+    {
+      key: "name",
+      header: "الحساب",
+      text: true,
+      render: (row) => (
+        <span style={{ paddingRight: `${0.6 * row.level}rem` }}>{row.name}</span>
+      ),
+    },
+    { key: "amount", header: "المبلغ", numeric: true, render: (row) => fmtMoney(row.amount) },
+    {
+      key: "prior_amount",
+      header: "تاريخ المقارنة",
+      numeric: true,
+      render: (row) => fmtMoney(row.prior_amount),
+    },
+    { key: "change", header: "التغير", numeric: true, render: (row) => fmtMoney(row.change) },
+  ];
 
   return (
     <div>
@@ -139,42 +174,20 @@ export function WorkingCapitalPage() {
             {report.rows.length === 0 ? (
               <p className="muted">لا توجد بيانات بعد.</p>
             ) : (
-              <div className="table-wrap">
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th>القسم</th>
-                      <th>الكود</th>
-                      <th>الحساب</th>
-                      <th className="num">المبلغ</th>
-                      <th className="num">تاريخ المقارنة</th>
-                      <th className="num">التغير</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {report.rows.map((row) => (
-                      <tr key={`${row.side}-${row.code}`}>
-                        <td>{row.side_ar}</td>
-                        <td className="nowrap">{row.code}</td>
-                        <td style={{ paddingRight: `${0.6 * row.level}rem` }}>{row.name}</td>
-                        <td className="num">{fmtMoney(row.amount)}</td>
-                        <td className="num">{fmtMoney(row.prior_amount)}</td>
-                        <td className="num">{fmtMoney(row.change)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                  <tfoot>
-                    <tr>
-                      <td>الإجمالي</td>
-                      <td />
-                      <td>رأس المال العامل</td>
-                      <td className="num">{fmtMoney(report.working_capital)}</td>
-                      <td className="num">{fmtMoney(report.prior_working_capital)}</td>
-                      <td className="num">{fmtMoney(report.change)}</td>
-                    </tr>
-                  </tfoot>
-                </table>
-              </div>
+              <DataTable
+                columns={columns}
+                rows={report.rows}
+                rowKey={(row) => `${row.side}-${row.code}`}
+                searchable={false}
+                footer={[
+                  "الإجمالي",
+                  null,
+                  "رأس المال العامل",
+                  fmtMoney(report.working_capital),
+                  fmtMoney(report.prior_working_capital),
+                  fmtMoney(report.change),
+                ]}
+              />
             )}
           </>
         )}

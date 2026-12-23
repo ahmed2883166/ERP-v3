@@ -18,6 +18,21 @@ export function labelOf(map: LabelMap, value: string | null | undefined, fallbac
   return map[value] ?? fallback;
 }
 
+
+/** تسمية حالة من خريطة الشاشة، بتطبيع حالة الأحرف، ثم خريطة حالات المستندات.
+ *  القيمة غير المعروفة تعرض «—» ولا تُطبع خامًا بالإنجليزية أبدًا. */
+export function labelOfStatus(map: LabelMap, value: string | null | undefined): string {
+  if (value === null || value === undefined || value === "") return "—";
+  const raw = String(value);
+  return (
+    map[raw] ??
+    map[raw.toUpperCase()] ??
+    map[raw.toLowerCase()] ??
+    DOCUMENT_STATUS_AR[raw.toUpperCase()] ??
+    "—"
+  );
+}
+
 /** رقم المستند للعرض: الرقم الفعلي، وللمسودة «مسودة #<المعرّف>».
  *
  * المسودة بلا رقم في الخادم (الرقم يُمنح وقت الترحيل/التأكيد)، وعرض
@@ -104,7 +119,34 @@ export const DOC_TYPE_AR: LabelMap = {
   PAYSLIP: "قسيمة راتب",
   STOCK_TRANSFER: "تحويل مخزون",
   STOCK_ADJUSTMENT: "تسوية مخزون",
+  // أنواع تظهر في كشوف الحساب والحركات (طلبات الاعتماد والدفعات والتحصيلات)
+  CUSTOMER_ADVANCE: "دفعة مقدمة عميل",
+  SUPPLIER_ADVANCE: "دفعة مقدمة مورّد",
+  CUSTOMER_RECEIPT: "تحصيل من عميل",
+  SUPPLIER_PAYMENT: "سداد لمورّد",
+  RECEIPT: "تحصيل",
+  PAYMENT: "سداد",
+  CHEQUE: "شيك",
+  CHEQUE_COLLECTION: "تحصيل شيك",
+  OPENING_ENTRY: "قيد افتتاحي",
+  OPENING_BALANCE: "رصيد افتتاحي",
+  CLOSING_ENTRY: "قيد إقفال",
+  FX_REVALUATION: "إعادة تقييم عملة",
+  ASSET_PURCHASE: "شراء أصل",
+  DEPRECIATION: "إهلاك",
+  STOCK_COUNT: "جرد مخزون",
+  MANUAL: "قيد يدوي",
 };
+
+/**
+ * اسم نوع مستند بالعربية — وأي نوع غير معروف يظهر «مستند آخر» بدل الكود
+ * الخام (`CUSTOMER_ADVANCE`) الذي كان يظهر بشرطة سفلية ويكسر على سطرين.
+ */
+export function docTypeAr(code?: string | null): string {
+  const key = String(code ?? "").trim();
+  if (!key) return "—";
+  return DOC_TYPE_AR[key] ?? "مستند آخر";
+}
 
 /** طريقة تقييم المخزون. */
 export const COST_METHOD_AR: LabelMap = {

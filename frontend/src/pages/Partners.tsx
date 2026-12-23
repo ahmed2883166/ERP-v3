@@ -3,7 +3,7 @@ import { ApiFieldError, apiDelete, apiGet, apiPost, apiPut, companyIdOf, fmtMone
 import { useAuth } from "../auth";
 import { oneOfParam, searchParam } from "../deepLink";
 import { usePermissions } from "../permissions";
-import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad } from "../components/ui";
+import { DataTable, Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
@@ -63,6 +63,15 @@ function PartnerSection({
 
   // فلتر جاهز من رابط البحث العام (Ctrl+K) — قيمة ابتدائية فقط.
   const [search, setSearch] = useState(() => searchParam());
+  // سطر تفاصيل تحت الصف للأعمدة الزايدة (بلا تمرير أفقي).
+  const [openRows, setOpenRows] = useState<Set<number>>(new Set());
+  const toggleRow = (id: number) =>
+    setOpenRows((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   const debouncedSearch = useDebouncedValue(search);
 
   const listUrl = () => {
@@ -409,75 +418,137 @@ function PartnerSection({
       ) : (list.data ?? []).length === 0 ? (
         <EmptyState title="لا توجد بيانات بعد." />
       ) : (
-        <div className="table-wrap">
+        <>
           {/* عمود الإجراءات مثبت وحده (sticky-actions-solo): الجار هنا «الخصم»
               لا «حالة الحد»، وتثبيت عمود أقل أهمية ممنوع، وترتيب الأعمدة لا
               يتغير. الصنف يُضاف فقط حين يوجد عمود إجراءات. */}
-          <div className="table-wrap">
-          <table className={`table${canEdit || canDelete ? " sticky-actions-solo table-dense" : ""}`}>
-            <thead>
-              <tr>
-                <th>الاسم</th>
-                <th>الهاتف</th>
-                <th className="num">الرصيد الافتتاحي</th>
-                <th>شرط السداد</th>
-                {isCustomer && (
-                  <>
-                    <th>حد الائتمان</th>
-                    <th className="num">المستحق</th>
-                    <th>حالة الحد</th>
-                    <th className="num">الخصم</th>
-                  </>
-                )}
-                {(canEdit || canDelete) && <th>إجراءات</th>}
-              </tr>
-            </thead>
-            <tbody>
-              {(list.data ?? []).map((p) => (
-                <tr key={p.id}>
-                  <td>{p.name}</td>
-                  <td className="nowrap" dir="ltr">{p.phone ?? "—"}</td>
-                  <td className="num nowrap">{fmtMoney(p.opening_balance ?? 0)}</td>
-                  <td>{termName(p.payment_term)}</td>
-                  {isCustomer && (
-                    <>
-                      <td className="num nowrap">{p.credit_limit != null && Number(p.credit_limit) > 0 ? fmtMoney(p.credit_limit) : "بلا حد"}</td>
-                      <td className="num nowrap">{fmtMoney(p.outstanding ?? 0)}</td>
-                      <td>
+          <DataTable
+            tableClassName={`${canEdit || canDelete ? "sticky-actions-solo table-dense" : ""}`}
+            columns={[
+              { key: "name", header: "الاسم", emphasis: "name", render: (p) => p.name },
+              {
+                key: "opening_balance",
+                header: "الرصيد الافتتاحي",
+                numeric: true,
+                render: (p) => fmtMoney(p.opening_balance ?? 0),
+              },
+              {
+                key: "payment_term",
+                header: "شرط السداد",
+                width: "6.5rem",
+                render: (p) => termName(p.payment_term),
+              },
+              ...(isCustomer
+                ? [
+                    {
+                      key: "credit_limit",
+                      header: "حد الائتمان",
+                      numeric: true,
+                      render: (p: Partner) =>
+                        p.credit_limit != null && Number(p.credit_limit) > 0
+                          ? fmtMoney(p.credit_limit)
+                          : "بلا حد",
+                    },
+                    {
+                      key: "outstanding",
+                      header: "المستحق",
+                      numeric: true,
+                      render: (p: Partner) => fmtMoney(p.outstanding ?? 0),
+                    },
+                    {
+                      key: "credit_status",
+                      header: "حالة الحد",
+                      width: "7rem",
+                      render: (p: Partner) => (
                         <StatusBadge tone={CREDIT_BADGE[p.credit_status ?? "ok"].tone}>
                           {CREDIT_BADGE[p.credit_status ?? "ok"].label}
                         </StatusBadge>
-                      </td>
-                      <td className="num">
+                      ),
+                    },
+                  ]
+                : []),
+              ...(canEdit || canDelete
+                ? [
+                    {
+                      key: "actions",
+                      header: "إجراءات",
+                      render: (p: Partner) => (
+                        <>
+                          {canEdit && (
+                            <Button
+                              variant="outline-secondary"
+                              size="sm"
+                              type="button"
+                              onClick={() => startEdit(p)}
+                            >
+                              تعديل
+                            </Button>
+                          )}
+                          {canDelete && (
+                            <Button
+                              variant="outline-danger"
+                              size="sm"
+                              type="button"
+                              disabled={deletingId === p.id}
+                              onClick={() => void removePartner(p)}
+                            >
+                              {deletingId === p.id ? "جارٍ…" : "حذف"}
+                            </Button>
+                          )}
+                        </>
+                      ),
+                    },
+                  ]
+                : []),
+              {
+                key: "details",
+                header: "",
+                width: "3rem",
+                render: (p: Partner) => (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    aria-expanded={openRows.has(p.id)}
+                    aria-label={openRows.has(p.id) ? "إخفاء التفاصيل" : "تفاصيل الطرف"}
+                    onClick={() => toggleRow(p.id)}
+                  >
+                    {openRows.has(p.id) ? "▾" : "▸"}
+                  </button>
+                ),
+              },
+            ]}
+            rows={list.data ?? []}
+            rowKey={(p) => p.id}
+            renderDetailRow={(p) =>
+              openRows.has(p.id) ? (
+                <div
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "repeat(auto-fit, minmax(14rem, 1fr))",
+                    gap: "0.35rem 1.5rem",
+                  }}
+                >
+                  <span>
+                    <span className="muted">الهاتف: </span>
+                    <strong dir="ltr">{p.phone || "—"}</strong>
+                  </span>
+                  {isCustomer && (
+                    <span>
+                      <span className="muted">الخصم: </span>
+                      <strong className="num">
                         {Number(p.discount_percent ?? 0) > 0
                           ? `${p.discount_percent}%`
                           : Number(p.discount_fixed ?? 0) > 0
                             ? fmtMoney(p.discount_fixed ?? 0)
                             : "—"}
-                      </td>
-                    </>
+                      </strong>
+                    </span>
                   )}
-                  {(canEdit || canDelete) && (
-                    <td className="row-actions">
-                      {canEdit && (
-                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(p)}>
-                          تعديل
-                        </Button>
-                      )}
-                      {canDelete && (
-                        <Button variant="outline-danger" size="sm" type="button" disabled={deletingId === p.id} onClick={() => void removePartner(p)}
-                        >
-                          {deletingId === p.id ? "جارٍ…" : "حذف"}
-                        </Button>
-                      )}
-                    </td>
-                  )}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          </div>
-        </div>
+                </div>
+              ) : null
+            }
+          />
+        </>
       )}
     </Card>
   );
@@ -546,26 +617,20 @@ function PaymentTermsCard({ companyId, terms, reload }: {
         </form>
       )}
       <ErrorBox message={error} />
-      <div className="table-wrap">
-        <table className="table">
-          <thead>
-            <tr>
-              <th>الاسم</th>
-              <th>الأيام</th>
-              <th>افتراضي</th>
-            </tr>
-          </thead>
-          <tbody>
-            {terms.map((t) => (
-              <tr key={t.id}>
-                <td>{t.name}</td>
-                <td>{t.days}</td>
-                <td>{t.is_default ? "نعم" : "—"}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+      <DataTable
+        columns={[
+          { key: "name", header: "الاسم", text: true, render: (t) => t.name },
+          { key: "days", header: "الأيام", width: "6rem", render: (t) => t.days },
+          {
+            key: "is_default",
+            header: "افتراضي",
+            width: "6rem",
+            render: (t) => (t.is_default ? "نعم" : "—"),
+          },
+        ]}
+        rows={terms}
+        rowKey={(t) => t.id}
+      />
     </Card>
   );
 }

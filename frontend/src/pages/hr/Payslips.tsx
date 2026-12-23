@@ -32,6 +32,7 @@ import {
 } from "../../components/ui";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
+import { labelOfStatus } from "../../labels";
 
 const STATUS_LABELS: Record<string, string> = {
   draft: "مسودة",
@@ -239,7 +240,7 @@ export default function PayslipsPage() {
                 {(cycles.data ?? []).map((c) => (
                   <option key={c.id} value={c.id}>
                     {fmtDateDMY(c.period_start)} — {fmtDateDMY(c.period_end)} (
-                    {c.status_display ?? STATUS_LABELS[c.status] ?? c.status})
+                    {c.status_display ?? labelOfStatus(STATUS_LABELS, c.status)})
                   </option>
                 ))}
               </select>
@@ -247,7 +248,7 @@ export default function PayslipsPage() {
             {selected && (
               <div className="muted" style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
                 <StatusBadge tone={STATUS_TONE[selected.status] ?? "grey"} dot>
-                  {selected.status_display ?? STATUS_LABELS[selected.status] ?? selected.status}
+                  {selected.status_display ?? labelOfStatus(STATUS_LABELS, selected.status)}
                 </StatusBadge>
                 <span>تاريخ الصرف: {fmtDateDMY(selected.payment_date)}</span>
               </div>

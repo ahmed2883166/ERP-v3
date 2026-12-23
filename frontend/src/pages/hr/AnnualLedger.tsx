@@ -1,7 +1,9 @@
 import { useState } from "react";
 import { apiGet, companyIdOf, fmtMoney, type Employee } from "../../api";
 import { useAuth } from "../../auth";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad,
+  DataTable,
+} from "../../components/ui";
 import { fmtDateDMY } from "../../dates";
 import { DOCUMENT_STATUS_AR, labelOf } from "../../labels";
 
@@ -70,14 +72,36 @@ export default function AnnualLedgerPage() {
               الراتب آخر السنة: {fmtMoney(data.salary_at_year_end)}
             </p>
             <h3 className="card-subtitle">تاريخ تغييرات الراتب</h3>
-            <div className="table-wrap"><table className="table">
-              <thead><tr><th>السريان</th><th>السابق</th><th>الجديد</th><th>السبب</th></tr></thead>
-              <tbody>
-                {data.salary_history.map((h, i) => (
-                  <tr key={i}><td className="num nowrap">{fmtDateDMY(h.effective_date)}</td><td className="num">{fmtMoney(h.previous_salary)}</td><td className="num">{fmtMoney(h.new_salary)}</td><td>{h.reason || h.change_type}</td></tr>
-                ))}
-              </tbody>
-            </table></div>
+            <DataTable
+              columns={[
+                {
+                  key: "c1",
+                  header: "السريان",
+                  numeric: true,
+                  className: "nowrap",
+                  render: (h) => fmtDateDMY(h.effective_date),
+                },
+                {
+                  key: "c2",
+                  header: "السابق",
+                  numeric: true,
+                  render: (h) => fmtMoney(h.previous_salary),
+                },
+                {
+                  key: "c3",
+                  header: "الجديد",
+                  numeric: true,
+                  render: (h) => fmtMoney(h.new_salary),
+                },
+                {
+                  key: "c4",
+                  header: "السبب",
+                  render: (h) => h.reason || h.change_type,
+                },
+              ]}
+              rows={data.salary_history}
+              rowKey={(_h, i) => i}
+/>
             <h3 className="card-subtitle">المرتبات الشهرية</h3>
             <div className="table-wrap"><table className="table">
               <thead><tr><th>الفترة</th><th className="num">الأساسي</th><th className="num">الاستحقاقات</th><th className="num">الاستقطاعات</th><th className="num">الصافي</th><th className="num">تكلفة الشركة</th></tr></thead>
@@ -108,33 +132,84 @@ export default function AnnualLedgerPage() {
               </tbody>
             </table></div>
             <h3 className="card-subtitle">السلف</h3>
-            <div className="table-wrap"><table className="table">
-              <thead><tr><th>المرجع</th><th>الصرف</th><th>الأصل</th><th>المتبقي</th><th>الحالة</th></tr></thead>
-              <tbody>
-                {data.loans.map((l, i) => (
-                  <tr key={i}><td className="num nowrap">{l.reference}</td><td>{fmtDateDMY(l.issue_date)}</td><td className="num">{fmtMoney(l.principal)}</td><td className="num">{fmtMoney(l.outstanding_balance)}</td><td>{labelOf(DOCUMENT_STATUS_AR, l.status)}</td></tr>
-                ))}
-              </tbody>
-            </table></div>
+            <DataTable
+              columns={[
+                {
+                  key: "c1",
+                  header: "المرجع",
+                  numeric: true,
+                  className: "nowrap",
+                  render: (l) => l.reference,
+                },
+                {
+                  key: "c2",
+                  header: "الصرف",
+                  render: (l) => fmtDateDMY(l.issue_date),
+                },
+                {
+                  key: "c3",
+                  header: "الأصل",
+                  numeric: true,
+                  render: (l) => fmtMoney(l.principal),
+                },
+                {
+                  key: "c4",
+                  header: "المتبقي",
+                  numeric: true,
+                  render: (l) => fmtMoney(l.outstanding_balance),
+                },
+                {
+                  key: "c5",
+                  header: "الحالة",
+                  render: (l) => labelOf(DOCUMENT_STATUS_AR, l.status),
+                },
+              ]}
+              rows={data.loans}
+              rowKey={(_l, i) => i}
+/>
             <p className="muted">مسدد خلال السنة: {fmtMoney(data.loan_repayments_total)} — إجمالي المتبقي: {fmtMoney(data.loans_outstanding_total)}</p>
             <h3 className="card-subtitle">المكافآت (الإجمالي {fmtMoney(data.bonuses_total)})</h3>
-            <div className="table-wrap"><table className="table">
-              <thead><tr><th>التاريخ</th><th className="num">المبلغ</th><th>السبب</th></tr></thead>
-              <tbody>
-                {data.bonuses.map((b, i) => (
-                  <tr key={i}><td className="nowrap">{fmtDateDMY(b.date)}</td><td className="num">{fmtMoney(b.amount)}</td><td>{b.reason}</td></tr>
-                ))}
-              </tbody>
-            </table></div>
+            <DataTable
+              columns={[
+                {
+                  key: "c1",
+                  header: "التاريخ",
+                  className: "nowrap",
+                  render: (b) => fmtDateDMY(b.date),
+                },
+                {
+                  key: "c2",
+                  header: "المبلغ",
+                  numeric: true,
+                  render: (b) => fmtMoney(b.amount),
+                },
+                { key: "c3", header: "السبب", render: (b) => b.reason },
+              ]}
+              rows={data.bonuses}
+              rowKey={(_b, i) => i}
+/>
             <h3 className="card-subtitle">الجزاءات</h3>
-            <div className="table-wrap"><table className="table">
-              <thead><tr><th>التاريخ</th><th>الإجراء</th><th>الوصف</th><th>الخصم</th></tr></thead>
-              <tbody>
-                {data.disciplinary.map((d, i) => (
-                  <tr key={i}><td className="num nowrap">{fmtDateDMY(d.date)}</td><td>{d.action}</td><td>{d.description}</td><td className="num">{d.deduction_amount ? fmtMoney(d.deduction_amount) : "—"}</td></tr>
-                ))}
-              </tbody>
-            </table></div>
+            <DataTable
+              columns={[
+                {
+                  key: "c1",
+                  header: "التاريخ",
+                  numeric: true,
+                  className: "nowrap",
+                  render: (d) => fmtDateDMY(d.date),
+                },
+                { key: "c2", header: "الإجراء", render: (d) => d.action },
+                { key: "c3", header: "الوصف", render: (d) => d.description },
+                {
+                  key: "c4",
+                  header: "الخصم",
+                  numeric: true,
+                  render: (d) => d.deduction_amount ? fmtMoney(d.deduction_amount) : "—",
+                },
+              ]}
+              rows={data.disciplinary}
+              rowKey={(_d, i) => i}
+/>
             <h3 className="card-subtitle">استحقاق مكافأة نهاية الخدمة</h3>
             <p className="muted">
               حتى {fmtDateDMY(data.eos_accrual.as_of)}: خدمة {data.eos_accrual.years_of_service} سنة —

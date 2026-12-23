@@ -7,7 +7,9 @@ import {
   type SubcontractorPayment,
 } from "../../api";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink,
+  DataTable,
+} from "../../components/ui";
 import { fmtDateDMY } from "../../dates";
 import {
   POSTED_STATUS_AR,
@@ -210,47 +212,47 @@ export default function SubPaymentsPage() {
             title={search.trim() ? "لا نتائج مطابقة للبحث." : "لا توجد مدفوعات بعد."}
           />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الرقم</th>
-                  <th>العقد</th>
-                  <th>مقاول الباطن</th>
-                  <th>التاريخ</th>
-                  <th>المبلغ النقدي</th>
-                  <th className="num">المحجوز</th>
-                  <th className="num">المعتمَد</th>
-                  <th>الحالة</th>
-                  <th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filtered.map((p) => (
-                  <tr key={p.id}>
-                    <td>{p.number ?? "—"}</td>
-                    <td>{p.contract_number ?? p.contract}</td>
-                    <td>{p.subcontractor_name ?? "—"}</td>
-                    <td className="nowrap">{fmtDateDMY(p.payment_date)}</td>
-                    <td className="num">{fmtMoney(p.amount)}</td>
-                    <td className="num">{fmtMoney(p.retention_held)}</td>
-                    <td className="num">{fmtMoney(p.certified_amount ?? Number(p.amount ?? 0) + Number(p.retention_held ?? 0))}</td>
-                    <td><StatusPill status={p.status} labels={POSTED_STATUS_AR} /></td>
-                    <td>
-                      {canReverse && p.status === "POSTED" ? (
-                        <Button variant="outline-danger" size="sm" type="button" disabled={busyId === p.id} onClick={() => void reverse(p)}
-                        >
-                          {busyId === p.id ? "جارٍ العكس…" : "عكس"}
-                        </Button>
-                      ) : (
-                        <span className="muted">—</span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <DataTable
+            columns={[
+                       { key: "c1", header: "الرقم", render: (p) => p.number ?? "—" },
+                       { key: "c2", header: "العقد", render: (p) => p.contract_number ?? p.contract },
+                       {
+                key: "c4",
+                header: "التاريخ",
+                className: "nowrap",
+                render: (p) => fmtDateDMY(p.payment_date),
+              },
+                       { key: "c5", header: "المبلغ النقدي", numeric: true, render: (p) => fmtMoney(p.amount) },
+                       {
+                key: "c8",
+                header: "الحالة",
+                render: (p) => <StatusPill status={p.status} labels={POSTED_STATUS_AR} />,
+              },
+                       {
+                key: "actions",
+                header: "إجراءات",
+                render: (p) => (
+                  canReverse && p.status === "POSTED" ? (
+                   <Button variant="outline-danger" size="sm" type="button" disabled={busyId === p.id} onClick={() => void reverse(p)}
+                   >
+                     {busyId === p.id ? "جارٍ العكس…" : "عكس"}
+                   </Button>
+                 ) : (
+                   <span className="muted">—</span>
+                 )
+                ),
+              },
+                     ]}
+            rows={filtered}
+        renderDetailRow={(p) => (
+          <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
+            <span>مقاول الباطن: <strong>{p.subcontractor_name ?? "—"}</strong></span>
+            <span>المحجوز: <strong>{fmtMoney(p.retention_held)}</strong></span>
+            <span>المعتمَد: <strong>{p.certified_amount != null ? fmtMoney(p.certified_amount) : fmtMoney(Number(p.amount ?? 0) + Number(p.retention_held ?? 0))}</strong></span>
           </div>
+        )}
+            rowKey={(p) => p.id}
+/>
         )}
       </Card>
         </>

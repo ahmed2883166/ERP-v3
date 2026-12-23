@@ -12,7 +12,9 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink,
+  DataTable,
+} from "../../components/ui";
 import { today, useLookups } from "../commercial";
 import { fmtDateDMY } from "../../dates";
 import {
@@ -24,6 +26,7 @@ import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
 import { TablePrintPreview } from "../../components/TablePrint";
+import { labelOfStatus } from "../../labels";
 
 export default function TransfersPage() {
   const { user } = useAuth();
@@ -326,60 +329,50 @@ export default function TransfersPage() {
         {(list.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد نقلات بعد — اضغط «+ نقل جديد» لتسجيل أول نقل أصل." />
         ) : (
-        <div className="table-wrap">
-        <table className="table">
-          <thead>
-            <tr>
-              <th>المستند</th>
-              <th>التاريخ</th>
-              <th>الأصل</th>
-              <th>من</th>
-              <th>إلى</th>
-              <th>السبب</th>
-              <th>الحالة</th>
-              <th>إجراءات</th>
-            </tr>
-          </thead>
-          <tbody>
-            {(list.data ?? []).map((m) => (
-              <tr key={m.id}>
-                <td>{m.document_number}</td>
-                <td className="nowrap">{fmtDateDMY(m.movement_date)}</td>
-                <td>
-                  {m.asset_code} — {m.asset_name}
-                </td>
-                <td>{placeOf(m, "from")}</td>
-                <td>{placeOf(m, "to")}</td>
-                <td>{m.reason || "—"}</td>
-                <td>{MOVEMENT_STATUS_LABELS[m.status] ?? m.status}</td>
-                <td>
-                  {m.status === "OPEN" && canPost && (
-                    <>
-                      <Button variant="primary" size="sm" type="button" onClick={() => doAction(m, "complete")}>
-                        إكمال النقل
-                      </Button>{" "}
-                      <Button variant="outline-danger" size="sm" type="button"
-                        onClick={() => {
-                          if (
-                            !window.confirm(
-                              `إلغاء نقل الأصل ${m.asset_code} — ${m.asset_name} (${m.document_number})؟` +
-                                " النقل الملغى لا يُطبَّق على الأصل ولا يمكن إعادته.",
-                            )
-                          )
-                            return;
-                          void doAction(m, "cancel");
-                        }}
-                      >
-                        إلغاء
-                      </Button>
-                    </>
-                  )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        </div>
+        <DataTable
+          columns={[
+                     { key: "c1", header: "المستند", render: (m) => m.document_number },
+                     { key: "c2", header: "التاريخ", className: "nowrap", render: (m) => fmtDateDMY(m.movement_date) },
+                     { key: "c3", header: "الأصل", render: (m) => <>{m.asset_code} — {m.asset_name}</> },
+                     { key: "c4", header: "من", render: (m) => placeOf(m, "from") },
+                     { key: "c7", header: "الحالة", render: (m) => labelOfStatus(MOVEMENT_STATUS_LABELS, m.status) },
+                     {
+              key: "actions",
+              header: "إجراءات",
+              render: (m) => (
+                m.status === "OPEN" && canPost && (
+                 <>
+                   <Button variant="primary" size="sm" type="button" onClick={() => doAction(m, "complete")}>
+                     إكمال النقل
+                   </Button>{" "}
+                   <Button variant="outline-danger" size="sm" type="button"
+                     onClick={() => {
+                       if (
+                         !window.confirm(
+                           `إلغاء نقل الأصل ${m.asset_code} — ${m.asset_name} (${m.document_number})؟` +
+                             " النقل الملغى لا يُطبَّق على الأصل ولا يمكن إعادته.",
+                         )
+                       )
+                         return;
+                       void doAction(m, "cancel");
+                     }}
+                   >
+                     إلغاء
+                   </Button>
+                 </>
+               )
+              ),
+            },
+                   ]}
+          rows={list.data ?? []}
+        renderDetailRow={(m) => (
+          <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
+            <span>إلى: <strong>{placeOf(m, "to")}</strong></span>
+            <span>السبب: <strong>{m.reason || "—"}</strong></span>
+          </div>
+        )}
+          rowKey={(m) => m.id}
+/>
         )}
       </Card>
         </>

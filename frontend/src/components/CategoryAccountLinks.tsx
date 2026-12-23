@@ -92,7 +92,7 @@ function AccountSelect({
   const options = accounts.filter((account) => account.kind === role.kind);
   const fallback = FALLBACK_CODE[role.field];
   return (
-    <span style={{ display: "inline-flex", alignItems: "center", gap: "0.35rem", width: "100%" }}>
+    <span style={{ display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: "0.35rem", width: "100%" }}>
     <select
       className={`cell-select${value ? "" : " is-empty"}`}
       value={value ? String(value) : ""}
@@ -108,14 +108,14 @@ function AccountSelect({
       ))}
     </select>
       {!value && inherited ? (
-        <span className="cell-sub" style={{ flex: "0 0 auto", whiteSpace: "nowrap" }} title={`${inherited.code} ${inherited.name_ar}`}>
+        <span className="cell-sub" style={{ flex: "1 1 100%", whiteSpace: "normal" }} title={`${inherited.code} ${inherited.name_ar}`}>
           موروث من: {inherited.from_name}
         </span>
       ) : null}
       {!value && !inherited && fallback ? (
         <span
           className="cell-sub"
-          style={{ flex: "0 0 auto", whiteSpace: "nowrap", color: "var(--danger, #b42318)" }}
+          style={{ flex: "1 1 100%", whiteSpace: "normal", color: "var(--danger, #b42318)" }}
           title="الحساب مش مربوط على الفئة ولا موروث من فئة أعلى — تسجيل أصل تحتها هيترفض"
         >
           ⚠ غير مربوط — يمنع تسجيل أصل

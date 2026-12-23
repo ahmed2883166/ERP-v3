@@ -12,7 +12,7 @@ import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { fmtDateDMY } from "../dates";
 import { plKindAr } from "../labels";
-import {
+import { DataTable,
   Card,
   DocumentStatusBadge,
   ErrorBox,
@@ -323,55 +323,70 @@ export default function FiscalYearsPage() {
         ) : (years.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد سنوات مالية بعد." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>السنة</th>
-                  <th>من</th>
-                  <th>إلى</th>
-                  <th>الحالة</th>
-                  <th>قيد الإقفال</th>
-                  <th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(years.data ?? []).map((y) => (
-                  <tr key={y.id}>
-                    <td>{y.name}</td>
-                    <td className="nowrap">{fmtDateDMY(y.start_date)}</td>
-                    <td className="nowrap">{fmtDateDMY(y.end_date)}</td>
-                    <td>
-                      <DocumentStatusBadge status={y.is_closed ? "CLOSED" : "OPEN"} />
-                    </td>
-                    <td>{y.closing_entry_number ?? "—"}</td>
-                    <td className="row-actions">
-                      {canPreviewClose && (
-                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => {
+          <DataTable
+            columns={[
+              { key: "name", header: "السنة", text: true, render: (y) => y.name },
+              { key: "start_date", header: "من", date: true, render: (y) => fmtDateDMY(y.start_date) },
+              { key: "end_date", header: "إلى", date: true, render: (y) => fmtDateDMY(y.end_date) },
+              {
+                key: "status",
+                header: "الحالة",
+                width: "8rem",
+                render: (y) => <DocumentStatusBadge status={y.is_closed ? "CLOSED" : "OPEN"} />,
+              },
+              {
+                key: "closing_entry_number",
+                header: "قيد الإقفال",
+                className: "nowrap",
+                width: "9rem",
+                render: (y) => y.closing_entry_number ?? "—",
+              },
+              {
+                key: "actions",
+                header: "إجراءات",
+                render: (y) => (
+                  <>
+                    {canPreviewClose && (
+                      <Button
+                        variant="outline-secondary"
+                        size="sm"
+                        type="button"
+                        onClick={() => {
                           setConfirmedMonths([]);
                           setConfirmLeaveProvision(false);
                           setConfirmWaybills(false);
                           setConfirmInsuranceDraft(false);
                           setPreview(null);
                           setPreviewForId(null);
-                          void loadPreview(y.id, { months: [], leaveProvision: false, waybills: false, insuranceDraft: false });
+                          void loadPreview(y.id, {
+                            months: [],
+                            leaveProvision: false,
+                            waybills: false,
+                            insuranceDraft: false,
+                          });
                         }}
-                        >
-                          معاينة الإقفال
-                        </Button>
-                      )}
-                      {y.is_closed && canClose && (
-                        <Button variant="outline-danger" size="sm" type="button" disabled={busy} onClick={() => void doReopen(y)}
-                        >
-                          إعادة فتح
-                        </Button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                      >
+                        معاينة الإقفال
+                      </Button>
+                    )}
+                    {y.is_closed && canClose && (
+                      <Button
+                        variant="outline-danger"
+                        size="sm"
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void doReopen(y)}
+                      >
+                        إعادة فتح
+                      </Button>
+                    )}
+                  </>
+                ),
+              },
+            ]}
+            rows={years.data ?? []}
+            rowKey={(y) => y.id}
+          />
         )}
       </Card>
 
@@ -398,46 +413,41 @@ export default function FiscalYearsPage() {
         ) : (periods.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد فترات." />
         ) : (
-          <div className="table-wrap">
-            <table className="table table--compact">
-              <thead>
-                <tr>
-                  <th>الفترة</th>
-                  <th>من</th>
-                  <th>إلى</th>
-                  <th>الحالة</th>
-                  <th>إجراء</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(periods.data ?? []).map((p) => (
-                  <tr key={p.id}>
-                    <td>{p.name}</td>
-                    <td className="nowrap">{fmtDateDMY(p.start_date)}</td>
-                    <td className="nowrap">{fmtDateDMY(p.end_date)}</td>
-                    <td>
-                      <DocumentStatusBadge status={p.is_closed ? "CLOSED" : "OPEN"} />
-                    </td>
-                    <td className="row-actions">
-                      {canClose && (
-                        <button type="button"
-                          className={
-                            p.is_closed
-                              ? "btn btn-sm btn-outline-danger"
-                              : "btn btn-sm btn-outline-secondary"
-                          }
-                          disabled={periodBusy}
-                          onClick={() => void togglePeriod(p, p.is_closed ? "reopen" : "close")}
-                        >
-                          {p.is_closed ? "إعادة فتح" : "قفل الفترة"}
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable
+            columns={[
+              { key: "name", header: "الفترة", text: true, render: (p) => p.name },
+              { key: "start_date", header: "من", date: true, render: (p) => fmtDateDMY(p.start_date) },
+              { key: "end_date", header: "إلى", date: true, render: (p) => fmtDateDMY(p.end_date) },
+              {
+                key: "status",
+                header: "الحالة",
+                width: "8rem",
+                render: (p) => <DocumentStatusBadge status={p.is_closed ? "CLOSED" : "OPEN"} />,
+              },
+              {
+                key: "actions",
+                header: "إجراء",
+                render: (p) => (
+                  <>
+                    {canClose && (
+                      <button
+                        type="button"
+                        className={
+                          p.is_closed ? "btn btn-sm btn-outline-danger" : "btn btn-sm btn-outline-secondary"
+                        }
+                        disabled={periodBusy}
+                        onClick={() => void togglePeriod(p, p.is_closed ? "reopen" : "close")}
+                      >
+                        {p.is_closed ? "إعادة فتح" : "قفل الفترة"}
+                      </button>
+                    )}
+                  </>
+                ),
+              },
+            ]}
+            rows={periods.data ?? []}
+            rowKey={(p) => p.id}
+          />
         )}
       </Card>
 

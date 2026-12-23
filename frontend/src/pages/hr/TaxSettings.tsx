@@ -14,7 +14,9 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader,
+  DataTable,
+} from "../../components/ui";
 import { Button } from "../../components/Button";
 import { DateInput } from "../../components/DateInput";
 import { fmtDateDMY, todayISO } from "../../dates";
@@ -476,30 +478,24 @@ export default function TaxSettingsPage() {
           )}
 
           <Card title="الربط ببند الاستقطاع">
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>البند</th>
-                    <th>طريقة الاحتساب</th>
-                    <th>يقرأ من</th>
-                    <th>الحالة</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(settings?.components ?? []).map((component) => (
-                    <tr key={component.id}>
-                      <td>
-                        {component.code} — {component.name_ar}
-                      </td>
-                      <td>ضريبة شرائح حسب القواعد</td>
-                      <td>الإصدار الساري في تاريخ الدورة</td>
-                      <td>{component.is_active ? "نشط" : "موقوف"}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <DataTable
+              columns={[
+                {
+                  key: "c1",
+                  header: "البند",
+                  render: (component) => <>{component.code} — {component.name_ar}</>,
+                },
+                { key: "c2", header: "طريقة الاحتساب", render: () => "ضريبة شرائح حسب القواعد" },
+                { key: "c3", header: "يقرأ من", render: () => "الإصدار الساري في تاريخ الدورة" },
+                {
+                  key: "c4",
+                  header: "الحالة",
+                  render: (component) => component.is_active ? "نشط" : "موقوف",
+                },
+              ]}
+              rows={settings?.components ?? []}
+              rowKey={(component) => component.id}
+/>
             <p className="muted small">
               الضريبة تُحسب على الوعاء السنوي (الأجر الشهري الخاضع بعد التأمينات × 12 − الإعفاء)، ثم تُقسم على
               12. ومكافأة خاضعة للضريبة تُحسب فرقًا سنويًا في شهر صرفها.

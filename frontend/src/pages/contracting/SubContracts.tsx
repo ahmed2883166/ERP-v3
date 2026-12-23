@@ -9,7 +9,9 @@ import {
   type SubcontractorContractLine,
 } from "../../api";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink,
+  DataTable,
+} from "../../components/ui";
 import {
   CONTRACT_STATUS_AR,
   StatusPill,
@@ -400,52 +402,53 @@ export default function SubContractsPage() {
             title={search.trim() ? "لا نتائج مطابقة للبحث." : "لا توجد عقود مقاولي باطن بعد."}
           />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الرقم</th>
-                  <th>العنوان</th>
-                  <th>مقاول الباطن</th>
-                  <th>المشروع</th>
-                  <th className="num">القيمة</th>
-                  <th className="num">المستحق المتبقي</th>
-                  <th>الحالة</th>
-                  <th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filtered.map((c) => (
-                  <tr key={c.id}>
-                    <td>{c.display_number ?? c.number}</td>
-                    <td>{c.title}</td>
-                    <td>{c.subcontractor_name ?? "—"}</td>
-                    <td>{c.project_name ?? "—"}</td>
-                    <td className="num">{fmtMoney(c.amount)}</td>
-                    <td className="num">{fmtMoney(c.outstanding)}</td>
-                    <td><StatusPill status={c.status} labels={CONTRACT_STATUS_AR} /></td>
-                    <td className="row-actions">
-                      <RowActions
-                        primary={
-                          canEdit ? (
-                            <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(c)}>
-                              تعديل
-                            </Button>
-                          ) : null
-                        }
-                      >
-                        {canDelete && (
-                          <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(c)}>
-                            حذف
-                          </Button>
-                        )}
-                      </RowActions>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <DataTable
+            columns={[
+                       { key: "c1", header: "الرقم", render: (c) => c.display_number ?? c.number },
+                       { key: "c2", header: "العنوان", render: (c) => c.title },
+                       { key: "c3", header: "مقاول الباطن", render: (c) => c.subcontractor_name ?? "—" },
+                       {
+                key: "c6",
+                header: "المستحق المتبقي",
+                numeric: true,
+                render: (c) => fmtMoney(c.outstanding),
+              },
+                       {
+                key: "c7",
+                header: "الحالة",
+                render: (c) => <StatusPill status={c.status} labels={CONTRACT_STATUS_AR} />,
+              },
+                       {
+                key: "actions",
+                header: "إجراءات",
+                render: (c) => (
+                  <RowActions
+                    primary={
+                      canEdit ? (
+                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(c)}>
+                          تعديل
+                        </Button>
+                      ) : null
+                    }
+                  >
+                    {canDelete && (
+                      <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(c)}>
+                        حذف
+                      </Button>
+                    )}
+                  </RowActions>
+                ),
+              },
+                     ]}
+            rows={filtered}
+        renderDetailRow={(c) => (
+          <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
+            <span>المشروع: <strong>{c.project_name ?? "—"}</strong></span>
+            <span>القيمة: <strong>{fmtMoney(c.amount)}</strong></span>
           </div>
+        )}
+            rowKey={(c) => c.id}
+/>
         )}
       </Card>
         </>

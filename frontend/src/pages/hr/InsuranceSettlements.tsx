@@ -12,11 +12,14 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink,
+  DataTable,
+} from "../../components/ui";
 import { todayISO, fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
+import { labelOfStatus } from "../../labels";
 
 function currentMonth(): string {
   return todayISO().slice(0, 7);
@@ -234,51 +237,52 @@ export default function InsuranceSettlementsPage() {
               <EmptyState title="لا مستندات بعد" description="أنشئ مستند الشهر بعد ترحيل دورة المرتبات." />
             ) : (
               <div className="table-responsive-none">
-                <table className="table table-sm align-middle">
-                  <thead>
-                    <tr>
-                      <th>الشهر</th>
-                      <th>الجهة</th>
-                      <th className="text-end">حصة الموظف</th>
-                      <th className="text-end">حصة صاحب العمل</th>
-                      <th className="text-end">الإجمالي</th>
-                      <th className="text-end">المسدَّد</th>
-                      <th className="text-end">المتبقي</th>
-                      <th>الحالة</th>
-                      <th />
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {documents.data.map((document) => (
-                      <tr key={document.id}>
-                        <td>{document.period_key}</td>
-                        <td>{document.authority_name}</td>
-                        <td className="text-end">{fmtMoney(document.total_employee)}</td>
-                        <td className="text-end">{fmtMoney(document.total_employer)}</td>
-                        <td className="text-end fw-bold">{fmtMoney(document.total_amount)}</td>
-                        <td className="text-end">{fmtMoney(document.amount_paid)}</td>
-                        <td className="text-end">{fmtMoney(document.remaining_amount)}</td>
-                        <td>
-                          <span className={`badge bg-${document.status === "PAID" ? "success" : document.status === "CANCELLED" ? "secondary" : "warning"}`}>
-                            {STATUS_LABEL[document.status] ?? document.status}
-                          </span>
-                        </td>
-                        <td className="text-nowrap">
-                          {canPost && (document.status === "DRAFT" || document.status === "PARTIAL") && (
-                            <Button className="btn btn-sm btn-outline-primary ms-1" onClick={() => startPay(document)}>
-                              سداد
-                            </Button>
-                          )}
-                          {canReverse && document.status !== "CANCELLED" && (
-                            <Button className="btn btn-sm btn-outline-danger ms-1" onClick={() => cancel(document)} disabled={acting === document.id}>
-                              إلغاء
-                            </Button>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                <DataTable
+                  columns={[
+                             { key: "c1", header: "الشهر", render: (document) => document.period_key },
+                             { key: "c2", header: "الجهة", render: (document) => document.authority_name },
+                             {
+                      key: "c3",
+                      header: "حصة الموظف",
+                      render: (document) => fmtMoney(document.total_employee),
+                    },
+                             { key: "c5", header: "الإجمالي", render: (document) => fmtMoney(document.total_amount) },
+                             {
+                      key: "c8",
+                      header: "الحالة",
+                      render: (document) => (
+                        <span className={`badge bg-${document.status === "PAID" ? "success" : document.status === "CANCELLED" ? "secondary" : "warning"}`}>
+                          {labelOfStatus(STATUS_LABEL, document.status)}
+                        </span>
+                      ),
+                    },
+                             {
+                      key: "actions",
+                      header: "",
+                      className: "nowrap",
+                      render: (document) => (
+                        <>{canPost && (document.status === "DRAFT" || document.status === "PARTIAL") && (
+                          <Button className="btn btn-sm btn-outline-primary ms-1" onClick={() => startPay(document)}>
+                            سداد
+                          </Button>
+                        )}{canReverse && document.status !== "CANCELLED" && (
+                          <Button className="btn btn-sm btn-outline-danger ms-1" onClick={() => cancel(document)} disabled={acting === document.id}>
+                            إلغاء
+                          </Button>
+                        )}</>
+                      ),
+                    },
+                           ]}
+                  rows={documents.data}
+        renderDetailRow={(document) => (
+          <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
+            <span>حصة صاحب العمل: <strong>{fmtMoney(document.total_employer)}</strong></span>
+            <span>المسدَّد: <strong>{fmtMoney(document.amount_paid)}</strong></span>
+            <span>المتبقي: <strong>{fmtMoney(document.remaining_amount)}</strong></span>
+          </div>
+        )}
+                  rowKey={(document) => document.id}
+/>
               </div>
             )}
           </Card>

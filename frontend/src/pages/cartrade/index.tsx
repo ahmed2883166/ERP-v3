@@ -21,10 +21,12 @@ import {
   PageHeader,
   StatusBadge,
   useLoad,
+  DataTable,
 } from "../../components/ui";
 import { DateInput } from "../../components/DateInput";
 import { isoToDMYInput } from "../../dates";
 import { useBusyGuard } from "../../hooks/useBusyGuard";
+import { labelOfStatus } from "../../labels";
 
 type Row = Record<string, any>;
 
@@ -595,132 +597,127 @@ export function CartradeVehiclesPage() {
         ) : filtered.length === 0 ? (
           <EmptyState title="لا توجد سيارات مطابقة." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الشاسيه</th>
-                  <th>الماركة/الموديل</th>
-                  <th>الحالة</th>
-                  <th className="num">التكلفة</th>
-                  <th className="num">سعر البيع المطلوب</th>
-                  <th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filtered.map((v) => (
-                  <tr
-                    key={v.id}
-                    className={Number(v.id) === selected ? "selected" : undefined}
+          <DataTable
+            columns={[
+              { key: "c1", header: "الشاسيه", className: "nowrap", render: (v) => v.chassis_number },
+              { key: "c2", header: "الماركة/الموديل", render: (v) => <>{v.make} {v.model_name}</> },
+              {
+                key: "c3",
+                header: "الحالة",
+                render: (v) => (
+                  <StatusBadge tone={VEHICLE_TONE[v.status] ?? "grey"}>
+                    {labelOfStatus(VEHICLE_STATUS, v.status)}
+                  </StatusBadge>
+                ),
+              },
+              { key: "c4", header: "التكلفة", numeric: true, render: (v) => fmtMoney(v.total_cost) },
+              {
+                key: "c5",
+                header: "سعر البيع المطلوب",
+                numeric: true,
+                render: (v) => fmtMoney(v.sale_price_asked),
+              },
+              {
+                key: "actions",
+                header: "إجراءات",
+                render: (v) => (
+                  <RowActions
+                    primary={
+                      <Button
+                        size="sm"
+                        variant="outline-secondary"
+                        onClick={() => setSelected(Number(v.id))}
+                      >
+                        اختيار
+                      </Button>
+                    }
                   >
-                    <td className="nowrap">{v.chassis_number}</td>
-                    <td>
-                      {v.make} {v.model_name}
-                    </td>
-                    <td>
-                      <StatusBadge tone={VEHICLE_TONE[v.status] ?? "grey"}>
-                        {VEHICLE_STATUS[v.status] ?? v.status}
-                      </StatusBadge>
-                    </td>
-                    <td className="num">{fmtMoney(v.total_cost)}</td>
-                    <td className="num">{fmtMoney(v.sale_price_asked)}</td>
-                    <td>
-                      <RowActions
-                        primary={
-                          <Button
-                            size="sm"
-                            variant="outline-secondary"
-                            onClick={() => setSelected(Number(v.id))}
-                          >
-                            اختيار
-                          </Button>
+                    {v.status === "AVAILABLE" ? (
+                      <Button
+                        size="sm"
+                        variant="outline-secondary"
+                        disabled={busy}
+                        onClick={() => {
+                          setSelected(Number(v.id));
+                          setReserving(true);
+                        }}
+                      >
+                        حجز
+                      </Button>
+                    ) : null}
+                    {v.status === "RESERVED" && v.active_reservation ? (
+                      <Button
+                        size="sm"
+                        variant="outline-secondary"
+                        disabled={busy}
+                        onClick={() =>
+                          void releaseReservation(
+                            Number(v.active_reservation.id),
+                          )
                         }
                       >
-                        {v.status === "AVAILABLE" ? (
-                          <Button
-                            size="sm"
-                            variant="outline-secondary"
-                            disabled={busy}
-                            onClick={() => {
-                              setSelected(Number(v.id));
-                              setReserving(true);
-                            }}
-                          >
-                            حجز
-                          </Button>
-                        ) : null}
-                        {v.status === "RESERVED" && v.active_reservation ? (
-                          <Button
-                            size="sm"
-                            variant="outline-secondary"
-                            disabled={busy}
-                            onClick={() =>
-                              void releaseReservation(
-                                Number(v.active_reservation.id),
-                              )
-                            }
-                          >
-                            تحرير الحجز
-                          </Button>
-                        ) : null}
-                        {v.status === "AVAILABLE" || v.status === "RESERVED" ? (
-                          <Button
-                            size="sm"
-                            variant="outline-secondary"
-                            disabled={busy}
-                            onClick={() => {
-                              setSelected(Number(v.id));
-                              setReserving(false);
-                              setTimeout(() => {
-                                document
-                                  .getElementById("cartrade-sell-card")
-                                  ?.scrollIntoView({
-                                    behavior: "smooth",
-                                    block: "start",
-                                  });
-                              }, 0);
-                            }}
-                          >
-                            بيع
-                          </Button>
-                        ) : null}
-                        {v.status === "AVAILABLE" ? (
-                          <Button
-                            size="sm"
-                            variant="outline-danger"
-                            disabled={busy}
-                            onClick={() => void writeOffVehicle(Number(v.id))}
-                          >
-                            شطب (تالف)
-                          </Button>
-                        ) : null}
-                        {v.status === "DAMAGED" ? (
-                          <Button
-                            size="sm"
-                            variant="outline-secondary"
-                            disabled={busy}
-                            onClick={() => void reverseWriteOffVehicle(Number(v.id))}
-                          >
-                            عكس الشطب
-                          </Button>
-                        ) : null}
-                        {v.status === "AVAILABLE" ? (
-                          <Button
-                            size="sm"
-                            variant="outline-danger"
-                            disabled={busy}
-                            onClick={() => void cancelVehicle(Number(v.id))}
-                          >
-                            إلغاء
-                          </Button>
-                        ) : null}
-                      </RowActions>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                        تحرير الحجز
+                      </Button>
+                    ) : null}
+                    {v.status === "AVAILABLE" || v.status === "RESERVED" ? (
+                      <Button
+                        size="sm"
+                        variant="outline-secondary"
+                        disabled={busy}
+                        onClick={() => {
+                          setSelected(Number(v.id));
+                          setReserving(false);
+                          setTimeout(() => {
+                            document
+                              .getElementById("cartrade-sell-card")
+                              ?.scrollIntoView({
+                                behavior: "smooth",
+                                block: "start",
+                              });
+                          }, 0);
+                        }}
+                      >
+                        بيع
+                      </Button>
+                    ) : null}
+                    {v.status === "AVAILABLE" ? (
+                      <Button
+                        size="sm"
+                        variant="outline-danger"
+                        disabled={busy}
+                        onClick={() => void writeOffVehicle(Number(v.id))}
+                      >
+                        شطب (تالف)
+                      </Button>
+                    ) : null}
+                    {v.status === "DAMAGED" ? (
+                      <Button
+                        size="sm"
+                        variant="outline-secondary"
+                        disabled={busy}
+                        onClick={() => void reverseWriteOffVehicle(Number(v.id))}
+                      >
+                        عكس الشطب
+                      </Button>
+                    ) : null}
+                    {v.status === "AVAILABLE" ? (
+                      <Button
+                        size="sm"
+                        variant="outline-danger"
+                        disabled={busy}
+                        onClick={() => void cancelVehicle(Number(v.id))}
+                      >
+                        إلغاء
+                      </Button>
+                    ) : null}
+                  </RowActions>
+                ),
+              },
+            ]}
+            rows={filtered}
+            rowKey={(v) => v.id}
+            rowClassName={(v) => Number(v.id) === selected ? "selected" : undefined}
+/>
         )}
       </Card>
 
@@ -1001,56 +998,57 @@ export function CartradeExpensesPage() {
         ) : filtered.length === 0 ? (
           <EmptyState title="لا توجد مصاريف مطابقة." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الرقم</th>
-                  <th>العربية</th>
-                  <th>النوع</th>
-                  <th className="num">المبلغ</th>
-                  <th>التاريخ</th>
-                  <th>الحالة</th>
-                  <th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filtered.map((e) => (
-                  <tr key={e.id}>
-                    <td className="nowrap">{e.display_number ?? e.number}</td>
-                    <td>
-                      {e.vehicle_code ??
-                        e.vehicle_label ??
-                        e.vehicle_chassis ??
-                        e.vehicle}
-                    </td>
-                    <td>{EXPENSE_KINDS[e.kind] ?? e.kind}</td>
-                    <td className="num">{fmtMoney(e.amount)}</td>
-                    <td className="nowrap">{isoToDMYInput(e.expense_date) || "—"}</td>
-                    <td>
-                      <DocumentStatusBadge status={e.status} />
-                    </td>
-                    <td>
-                      {e.status === "DRAFT" ? (
-                        <RowActions
-                          primary={
-                            <Button
-                              size="sm"
-                              variant="outline-secondary"
-                              disabled={busy}
-                              onClick={() => void postExpense(Number(e.id))}
-                            >
-                              ترحيل
-                            </Button>
-                          }
-                        />
-                      ) : null}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable
+            columns={[
+              {
+                key: "c1",
+                header: "الرقم",
+                className: "nowrap",
+                render: (e) => e.display_number ?? e.number,
+              },
+              {
+                key: "c2",
+                header: "العربية",
+                render: (e) => (
+                  e.vehicle_code ??
+                   e.vehicle_label ??
+                   e.vehicle_chassis ??
+                   e.vehicle
+                ),
+              },
+              { key: "c3", header: "النوع", render: (e) => EXPENSE_KINDS[e.kind] ?? e.kind },
+              { key: "c4", header: "المبلغ", numeric: true, render: (e) => fmtMoney(e.amount) },
+              {
+                key: "c5",
+                header: "التاريخ",
+                className: "nowrap",
+                render: (e) => isoToDMYInput(e.expense_date) || "—",
+              },
+              { key: "c6", header: "الحالة", render: (e) => <DocumentStatusBadge status={e.status} /> },
+              {
+                key: "actions",
+                header: "إجراءات",
+                render: (e) => (
+                  e.status === "DRAFT" ? (
+                   <RowActions
+                     primary={
+                       <Button
+                         size="sm"
+                         variant="outline-secondary"
+                         disabled={busy}
+                         onClick={() => void postExpense(Number(e.id))}
+                       >
+                         ترحيل
+                       </Button>
+                     }
+                   />
+                 ) : null
+                ),
+              },
+            ]}
+            rows={filtered}
+            rowKey={(e) => e.id}
+/>
         )}
       </Card>
     </>
@@ -1254,66 +1252,75 @@ export function CartradeReservationsPage() {
         ) : filtered.length === 0 ? (
           <EmptyState title="لا توجد حجوزات مطابقة." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الرقم</th>
-                  <th>العربية</th>
-                  <th>العميل</th>
-                  <th className="num">العربون</th>
-                  <th>من</th>
-                  <th>حتى</th>
-                  <th>الحالة</th>
-                  <th>فاتورة البيع</th>
-                  <th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filtered.map((r) => (
-                  <tr key={r.id}>
-                    <td className="nowrap">{r.display_number ?? r.number}</td>
-                    <td>{r.vehicle_code ?? r.vehicle_label ?? r.vehicle}</td>
-                    <td>{r.customer_name ?? r.customer}</td>
-                    <td className="num">{fmtMoney(r.deposit_amount)}</td>
-                    <td className="nowrap">{isoToDMYInput(r.reserved_from) || "—"}</td>
-                    <td className="nowrap">{isoToDMYInput(r.reserved_until) || "—"}</td>
-                    <td>
-                      <StatusBadge tone={RESERVATION_TONE[r.status] ?? "grey"}>
-                        {RESERVATION_STATUS[r.status] ?? r.status}
-                      </StatusBadge>
-                    </td>
-                    <td className="nowrap">{r.sale_invoice_number || "—"}</td>
-                    <td>
-                      {r.status === "ACTIVE" ? (
-                        <RowActions
-                          primary={
-                            <Button
-                              size="sm"
-                              variant="outline-primary"
-                              disabled={busy}
-                              onClick={() => startConvert(r)}
-                            >
-                              تحويل لبيع
-                            </Button>
-                          }
-                        >
-                          <Button
-                            size="sm"
-                            variant="outline-danger"
-                            disabled={busy}
-                            onClick={() => void cancel(Number(r.id))}
-                          >
-                            إلغاء
-                          </Button>
-                        </RowActions>
-                      ) : null}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <DataTable
+            columns={[
+                       {
+                key: "c1",
+                header: "الرقم",
+                className: "nowrap",
+                render: (r) => r.display_number ?? r.number,
+              },
+                       {
+                key: "c2",
+                header: "العربية",
+                render: (r) => r.vehicle_code ?? r.vehicle_label ?? r.vehicle,
+              },
+                       { key: "c3", header: "العميل", render: (r) => r.customer_name ?? r.customer },
+                       {
+                key: "c5",
+                header: "من",
+                className: "nowrap",
+                render: (r) => isoToDMYInput(r.reserved_from) || "—",
+              },
+                       {
+                key: "c7",
+                header: "الحالة",
+                render: (r) => (
+                  <StatusBadge tone={RESERVATION_TONE[r.status] ?? "grey"}>
+                    {labelOfStatus(RESERVATION_STATUS, r.status)}
+                  </StatusBadge>
+                ),
+              },
+                       {
+                key: "actions",
+                header: "إجراءات",
+                render: (r) => (
+                  r.status === "ACTIVE" ? (
+                   <RowActions
+                     primary={
+                       <Button
+                         size="sm"
+                         variant="outline-primary"
+                         disabled={busy}
+                         onClick={() => startConvert(r)}
+                       >
+                         تحويل لبيع
+                       </Button>
+                     }
+                   >
+                     <Button
+                       size="sm"
+                       variant="outline-danger"
+                       disabled={busy}
+                       onClick={() => void cancel(Number(r.id))}
+                     >
+                       إلغاء
+                     </Button>
+                   </RowActions>
+                 ) : null
+                ),
+              },
+                     ]}
+            rows={filtered}
+        renderDetailRow={(r) => (
+          <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
+            <span>العربون: <strong>{fmtMoney(r.deposit_amount)}</strong></span>
+            <span>حتى: <strong>{isoToDMYInput(r.reserved_until) || "—"}</strong></span>
+            <span>فاتورة البيع: <strong>{r.sale_invoice_number || "—"}</strong></span>
           </div>
+        )}
+            rowKey={(r) => r.id}
+/>
         )}
       </Card>
     </>

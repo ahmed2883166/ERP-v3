@@ -1,7 +1,7 @@
 // الجرد الفعلي (الحزمة ب): إنشاء جلسة ← بدء (لقطة الكميات الدفترية،
 // العدّ أعمى: العادّ لا يرى الكمية الدفترية) ← إدخال المعدود ←
 // مراجعة الفروق ← اعتماد يرحّل تسوية مخزون عبر المسار القائم.
-import { Fragment, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { useDefaultBranch } from "../hooks/useDefaultBranch";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
@@ -13,7 +13,7 @@ import {
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
+import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { statusAr, today, useDocAction, useLookups } from "./commercial";
 import { fmtDateDMY } from "../dates";
@@ -303,168 +303,206 @@ export default function StockCountsPage() {
         ) : (list.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد جلسات جرد بعد." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الرقم</th>
-                  <th>التاريخ</th>
-                  <th>الفرع</th>
-                  <th>الحالة</th>
-                  <th>البنود</th>
-                  <th>التسوية</th>
-                  <th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(list.data ?? []).map((s) => (
-                  <Fragment key={s.id}>
-                    <tr>
-                      <td>{s.number ?? s.id}</td>
-                      <td className="nowrap">{fmtDateDMY(s.count_date)}</td>
-                      <td>{s.branch_name ?? "—"}</td>
-                      <td><DocStatusBadge status={s.status} label={statusAr(s.status)} /></td>
-                      <td>{(s.lines ?? []).length}</td>
-                      <td className="nowrap">
-                        {s.adjustment ? (
-                          <>
-                            <Link
-                              to={`/retail/adjustments?search=${encodeURIComponent(s.adjustment_number ?? String(s.adjustment))}`}
-                            >
-                              {s.adjustment_number ?? s.adjustment}
-                            </Link>
-                            {s.adjustment_status ? (
-                              <span className="muted small"> — {statusAr(s.adjustment_status)}</span>
-                            ) : null}
-                          </>
-                        ) : (
-                          "—"
-                        )}
-                      </td>
-                      <td className="row-actions">
-                        <RowActions
-                          primary={
-                            <>
-                              {s.status === "DRAFT" && canPost && (
-                                <Button variant="outline-primary" size="sm" type="button" disabled={actions.busy(s.id, "start")} onClick={() => actions.act(s.id, "start")}
-                                >
-                                  بدء العدّ
-                                </Button>
-                              )}
-                              {s.status === "REVIEW" && canApprove && (
-                                <Button variant="outline-primary" size="sm" type="button" onClick={() => {
-                                    setApproveFor(s);
-                                    setApproveReason("");
-                                    setActionError(null);
-                                  }}
-                                >
-                                  اعتماد وترحيل الفروق
-                                </Button>
-                              )}
-                              {s.status === "APPROVED" && canApprove && (
-                                <Button variant="outline-danger" size="sm" type="button" onClick={() => {
-                                    setReverseFor(s);
-                                    setReverseReason("");
-                                    setActionError(null);
-                                  }}
-                                >
-                                  عكس الجرد
-                                </Button>
-                              )}
-                              {(s.status === "DRAFT" || s.status === "COUNTING" || s.status === "REVIEW") && canEdit && (
-                                <Button variant="outline-danger" size="sm" type="button" disabled={actions.busy(s.id, "cancel")} onClick={() => actions.act(s.id, "cancel")}
-                                >
-                                  إلغاء
-                                </Button>
-                              )}
-                            </>
-                          }
-                        >
-                          <Button variant="outline-secondary" size="sm" type="button" onClick={() => setExpandedId(expandedId === s.id ? null : s.id)}
+          <DataTable
+            tableClassName="table--mobile-cards"
+            rowKey={(s) => s.id}
+            emptyMessage="لا توجد جلسات جرد بعد."
+            columns={[
+              { key: "number", header: "الرقم", width: "8rem", render: (s) => s.number ?? s.id },
+              { key: "date", header: "التاريخ", width: "7rem", render: (s) => fmtDateDMY(s.count_date) },
+              { key: "branch", header: "الفرع", text: true, render: (s) => s.branch_name ?? "—" },
+              {
+                key: "status",
+                header: "الحالة",
+                width: "8rem",
+                render: (s) => <DocStatusBadge status={s.status} label={statusAr(s.status)} />,
+              },
+              {
+                key: "lines",
+                header: "البنود",
+                align: "end",
+                width: "5.5rem",
+                render: (s) => (s.lines ?? []).length,
+              },
+              {
+                key: "adjustment",
+                header: "التسوية",
+                width: "9rem",
+                render: (s) =>
+                  s.adjustment ? (
+                    <>
+                      <Link
+                        to={`/retail/adjustments?search=${encodeURIComponent(
+                          s.adjustment_number ?? String(s.adjustment),
+                        )}`}
+                      >
+                        {s.adjustment_number ?? s.adjustment}
+                      </Link>
+                      {s.adjustment_status ? (
+                        <span className="muted small"> — {statusAr(s.adjustment_status)}</span>
+                      ) : null}
+                    </>
+                  ) : (
+                    "—"
+                  ),
+              },
+              {
+                key: "actions",
+                header: "إجراءات",
+                width: "12rem",
+                render: (s) => (
+                  <RowActions
+                    primary={
+                      <>
+                        {s.status === "DRAFT" && canPost && (
+                          <Button
+                            variant="outline-primary"
+                            size="sm"
+                            type="button"
+                            disabled={actions.busy(s.id, "start")}
+                            onClick={() => actions.act(s.id, "start")}
                           >
-                            {expandedId === s.id ? "إخفاء التفاصيل" : "التفاصيل"}
+                            بدء العدّ
                           </Button>
-                        </RowActions>
-                      </td>
-                    </tr>
-                    {expandedId === s.id && (
-                      <tr key={`${s.id}-lines`}>
-                        <td colSpan={6}>
-                          <div className="table-wrap">
-                          <table className="table">
-                            <thead>
-                              <tr>
-                                <th>المنتج</th>
-                                <th>التشغيلة</th>
-                                <th>الكمية الدفترية</th>
-                                <th>الكمية المعدودة</th>
-                                <th>الفرق</th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {(s.lines ?? []).map((l) => (
-                                <tr key={l.id}>
-                                  <td>{l.product_name ?? productName(l.product)}</td>
-                                  <td>{l.batch_number ?? "—"}</td>
-                                  <td>
-                                    {s.status === "COUNTING"
-                                      ? "— (عدّ أعمى)"
-                                      : (l.system_quantity ?? "—")}
-                                  </td>
-                                  <td>
-                                    {s.status === "COUNTING" ? (
-                                      <input
-                                        type="number"
-                                        step="0.001"
-                                        min="0"
-                                        value={countInputs[l.id] ?? ""}
-                                        onChange={(e) =>
-                                          setCountInputs((prev) => ({ ...prev, [l.id]: e.target.value }))
-                                        }
-                                      />
-                                    ) : (
-                                      (l.counted_quantity ?? "—")
-                                    )}
-                                  </td>
-                                  <td>
-                                    {s.status === "COUNTING"
-                                      ? "—"
-                                      : (l.difference ?? "—")}
-                                  </td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                          </div>
-                          {s.status === "COUNTING" && (
-                            <div className="form-actions">
-                              <Button variant="primary" type="button" onClick={() => submitCounts(s)}>
-                                حفظ العدّ ونقل للمراجعة
-                              </Button>
-                            </div>
+                        )}
+                        {s.status === "REVIEW" && canApprove && (
+                          <Button
+                            variant="outline-primary"
+                            size="sm"
+                            type="button"
+                            onClick={() => {
+                              setApproveFor(s);
+                              setApproveReason("");
+                              setActionError(null);
+                            }}
+                          >
+                            اعتماد وترحيل الفروق
+                          </Button>
+                        )}
+                        {s.status === "APPROVED" && canApprove && (
+                          <Button
+                            variant="outline-danger"
+                            size="sm"
+                            type="button"
+                            onClick={() => {
+                              setReverseFor(s);
+                              setReverseReason("");
+                              setActionError(null);
+                            }}
+                          >
+                            عكس الجرد
+                          </Button>
+                        )}
+                        {(s.status === "DRAFT" || s.status === "COUNTING" || s.status === "REVIEW") &&
+                          canEdit && (
+                            <Button
+                              variant="outline-danger"
+                              size="sm"
+                              type="button"
+                              disabled={actions.busy(s.id, "cancel")}
+                              onClick={() => actions.act(s.id, "cancel")}
+                            >
+                              إلغاء
+                            </Button>
                           )}
-                          {s.status === "APPROVED" && s.adjustment && (
-                            <p className="muted small">
-                              رُحّلت الفروق في تسوية مخزون رقم{" "}
-                              <Link to={`/retail/adjustments?search=${encodeURIComponent(s.adjustment_number ?? String(s.adjustment))}`}>
-                                {s.adjustment_number ?? s.adjustment}
-                              </Link>
-                              {" — "}حالة التسوية المرتبطة: {statusAr(s.adjustment_status)}
-                            </p>
-                          )}
-                          {s.status === "REVERSED" && (
-                            <p className="muted small">
-                              جلسة معكوسة: التسوية الناتجة وأرصدة التشغيلات رجعت لحالة ما قبل الاعتماد.
-                            </p>
-                          )}
-                        </td>
-                      </tr>
-                    )}
-                  </Fragment>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                      </>
+                    }
+                  >
+                    <Button
+                      variant="outline-secondary"
+                      size="sm"
+                      type="button"
+                      onClick={() => setExpandedId(expandedId === s.id ? null : s.id)}
+                    >
+                      {expandedId === s.id ? "إخفاء التفاصيل" : "التفاصيل"}
+                    </Button>
+                  </RowActions>
+                ),
+              },
+            ]}
+            rows={list.data ?? []}
+            renderDetailRow={(s) =>
+              expandedId === s.id ? (
+                <>
+                  <DataTable
+                    tableClassName="table--mobile-cards"
+                    rowKey={(l) => l.id}
+                    searchable={false}
+                    columns={[
+                      {
+                        key: "product",
+                        header: "المنتج",
+                        text: true,
+                        render: (l) => l.product_name ?? productName(l.product),
+                      },
+                      { key: "batch", header: "التشغيلة", width: "7rem", render: (l) => l.batch_number ?? "—" },
+                      {
+                        key: "system",
+                        header: "الكمية الدفترية",
+                        align: "end",
+                        width: "8.5rem",
+                        render: (l) =>
+                          s.status === "COUNTING" ? "— (عدّ أعمى)" : (l.system_quantity ?? "—"),
+                      },
+                      {
+                        key: "counted",
+                        header: "الكمية المعدودة",
+                        align: "end",
+                        width: "9rem",
+                        render: (l) =>
+                          s.status === "COUNTING" ? (
+                            <input
+                              type="number"
+                              step="0.001"
+                              min="0"
+                              value={countInputs[l.id] ?? ""}
+                              onChange={(e) =>
+                                setCountInputs((prev) => ({ ...prev, [l.id]: e.target.value }))
+                              }
+                            />
+                          ) : (
+                            (l.counted_quantity ?? "—")
+                          ),
+                      },
+                      {
+                        key: "difference",
+                        header: "الفرق",
+                        align: "end",
+                        width: "7rem",
+                        render: (l) => (s.status === "COUNTING" ? "—" : (l.difference ?? "—")),
+                      },
+                    ]}
+                    rows={s.lines ?? []}
+                  />
+                  {s.status === "COUNTING" && (
+                    <div className="form-actions">
+                      <Button variant="primary" type="button" onClick={() => submitCounts(s)}>
+                        حفظ العدّ ونقل للمراجعة
+                      </Button>
+                    </div>
+                  )}
+                  {s.status === "APPROVED" && s.adjustment && (
+                    <p className="muted small">
+                      رُحّلت الفروق في تسوية مخزون رقم{" "}
+                      <Link
+                        to={`/retail/adjustments?search=${encodeURIComponent(
+                          s.adjustment_number ?? String(s.adjustment),
+                        )}`}
+                      >
+                        {s.adjustment_number ?? s.adjustment}
+                      </Link>
+                      {" — "}حالة التسوية المرتبطة: {statusAr(s.adjustment_status)}
+                    </p>
+                  )}
+                  {s.status === "REVERSED" && (
+                    <p className="muted small">
+                      جلسة معكوسة: التسوية الناتجة وأرصدة التشغيلات رجعت لحالة ما قبل الاعتماد.
+                    </p>
+                  )}
+                </>
+              ) : null
+            }
+          />
         )}
       </Card>
       <p className="muted small">

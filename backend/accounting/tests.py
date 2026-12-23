@@ -26,14 +26,16 @@ from modules.services import activate_core_modules
 from permissions.services import assign_role, seed_default_roles
 
 
-def make_company():
+def make_company(username="admin"):
+    """شركة + مستخدم مدير. `username` قابل للتغيير: اختبار يحتاج شركة ثانية
+    في نفس الحالة كان يصطدم بقيد «admin» المكرر (نفس نمط assets/hr)."""
     company = create_company_with_setup(name=unique_company_name())
     seed_default_chart(company)
     activate_core_modules(company)
     roles = seed_default_roles(company)
     branch = company.branches.filter(is_main=True).first()
     user = User.objects.create_user(
-        username="admin",
+        username=username,
         password="pass1234",
         role=User.Role.ADMIN,
         company=company,

@@ -87,7 +87,7 @@ class JournalEntryDetailTests(TestCase):
         self.assertEqual(row["source_number"], "")
 
     def test_detail_is_scoped_to_the_company(self):
-        other_company, other_user = make_company()
+        other_company, other_user = make_company(username="admin-other-company")
         client = APIClient()
         client.force_authenticate(user=other_user)
         response = client.get(f"/api/accounting/journals/{self.entry.pk}/?company={other_company.pk}")

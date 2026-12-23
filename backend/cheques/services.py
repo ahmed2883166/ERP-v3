@@ -905,10 +905,12 @@ def _post_clearance_fx(cheque, *, rate, branch, user, confirm_negative_treasury=
     from accounting.services import get_or_create_account
     from treasury.services import post_treasury_transaction
 
-    if cheque.currency_id is None or cheque.amount_fc is None:
-        raise ValueError("سعر صرف التحصيل للشيك الأجنبي فقط — هذا الشيك بلا عملة أجنبية أو بلا مبلغ أجنبي.")
-    if cheque.currency_id == cheque.company.currency_id:
-        raise ValueError("عملة الشيك هي عملة الشركة — لا سعر تحصيل ولا فرق صرف.")
+    # شيك محلي (بلا عملة أجنبية أو بعملة الشركة): لا فرق ولا سعر. غياب
+    # السعر هنا طبيعي — كل الشيكات المحلية تمرّ من هذا المسار.
+    if cheque.currency_id is None or cheque.amount_fc is None or cheque.currency_id == cheque.company.currency_id:
+        if rate in (None, ""):
+            return None
+        raise ValueError("سعر صرف التحصيل للشيك الأجنبي فقط — هذا الشيك بعملة الشركة أو بلا مبلغ أجنبي مسجَّل.")
     effective = Decimal(str(rate)) if rate not in (None, "") else Decimal(cheque.exchange_rate or 0)
     if effective <= 0:
         raise ValueError("سعر صرف التحصيل يجب أن يكون أكبر من صفر.")

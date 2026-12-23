@@ -6,7 +6,7 @@
 import { Link } from "react-router-dom";
 import { apiGet, fmtMoney, type Journal } from "../api";
 import { fmtDateDMY } from "../dates";
-import { Card, DocumentStatusBadge, ErrorBox, Loading, useLoad } from "./ui";
+import { Card, DataTable, DocumentStatusBadge, ErrorBox, Loading, useLoad } from "./ui";
 import { journalSourceText, journalTitle, journalTotals, sourceDocumentUrl } from "../journalSources";
 import { Button } from "./Button";
 
@@ -96,47 +96,45 @@ export function JournalEntryDetail({
           </div>
 
           <h3 className="sub-title">بنود القيد</h3>
-          <div className="table-wrap">
-            <table className="table table--dense">
-              <thead>
-                <tr>
-                  <th style={{ width: "2.5rem" }}>#</th>
-                  <th>الحساب</th>
-                  <th className="num">مدين</th>
-                  <th className="num">دائن</th>
-                  <th>البيان</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(journal.lines ?? []).map((line, index) => (
-                  <tr key={index}>
-                    <td>{index + 1}</td>
-                    <td>
-                      {line.account_code ? `${line.account_code} — ` : ""}
-                      {line.account_name ?? line.account ?? "—"}
-                      {/* مركز التكلفة سطر ثانوي تحت الحساب بدل عمود زايد. */}
-                      {(line.cost_center_name ?? line.cost_center_code) && (
-                        <div className="muted small">
-                          مركز التكلفة: {line.cost_center_name ?? line.cost_center_code}
-                        </div>
-                      )}
-                    </td>
-                    <td className="num">{Number(line.debit ?? 0) ? fmtMoney(line.debit) : "—"}</td>
-                    <td className="num">{Number(line.credit ?? 0) ? fmtMoney(line.credit) : "—"}</td>
-                    <td>{line.description || "—"}</td>
-                  </tr>
-                ))}
-              </tbody>
-              <tfoot>
-                <tr>
-                  <td colSpan={2}>الإجمالي</td>
-                  <td className="num total">{fmtMoney(totals.debit)}</td>
-                  <td className="num total">{fmtMoney(totals.credit)}</td>
-                  <td />
-                </tr>
-              </tfoot>
-            </table>
-          </div>
+          <DataTable
+            columns={[
+                { key: "line_number", header: "#", numeric: true, render: (line) => line.line_number },
+              {
+                key: "account",
+                header: "الحساب",
+                emphasis: "name",
+                render: (line) => `${line.account_code ? `${line.account_code} — ` : ""}${line.account_name ?? line.account ?? "—"}`,
+                secondary: (line) => (line.cost_center_name ?? line.cost_center_code)
+                  ? `مركز التكلفة: ${line.cost_center_name ?? line.cost_center_code}`
+                  : "",
+              },
+              {
+                key: "debit",
+                header: "مدين",
+                numeric: true,
+                render: (line) => Number(line.debit ?? 0) ? fmtMoney(line.debit) : "—",
+              },
+              {
+                key: "credit",
+                header: "دائن",
+                numeric: true,
+                render: (line) => Number(line.credit ?? 0) ? fmtMoney(line.credit) : "—",
+              },
+              { key: "description", header: "البيان", text: true, render: (line) => line.description || "—" },
+            ]}
+            rows={(journal.lines ?? []).map((line, index) => ({ ...line, line_number: index + 1 }))}
+            rowKey={(_line, index) => `${journal.id}-${index}`}
+            tableClassName="table--dense table--mobile-cards"
+            searchable={false}
+            footer={
+              <tr>
+                <td colSpan={2}>الإجمالي</td>
+                <td className="num total">{fmtMoney(totals.debit)}</td>
+                <td className="num total">{fmtMoney(totals.credit)}</td>
+                <td />
+              </tr>
+            }
+          />
           <div className={`balance-bar ${totals.balanced ? "balanced" : "unbalanced"}`}>
             مجموع المدين: {fmtMoney(totals.debit)} — مجموع الدائن: {fmtMoney(totals.credit)} —{" "}
             {totals.balanced ? "القيد متوازن ✓" : `القيد غير متوازن (فرق ${fmtMoney(totals.difference)})`}

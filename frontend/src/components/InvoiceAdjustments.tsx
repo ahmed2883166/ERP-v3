@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useBusyGuard } from "../hooks/useBusyGuard";
 import { apiDelete, apiGet, apiPatch, apiPost, fmtMoney } from "../api";
-import { Card, ErrorBox } from "./ui";
+import { Card, DataTable, ErrorBox } from "./ui";
 import { RowActions } from "./RowActions";
 
 export interface InvoiceAdjustmentItem {
@@ -208,57 +208,73 @@ export function AdjustmentItemsCard({
         </select>
       </label>
       {items.length > 0 && (
-        <div className="table-wrap">
-          <table className="table sticky-actions">
-            <thead>
-              <tr><th>{ownerLabel}</th><th>البند</th><th>النوع</th><th>القيمة</th><th>الحساب</th><th>ضريبة %</th>{showReturnPolicy && <th>عند المرتجع</th>}<th>افتراضي</th><th>نشط</th><th>إجراءات</th></tr>
-            </thead>
-            <tbody>
-              {items.map((item) => (
-                <tr key={item.id}>
-                  <td>{item.customer_name ?? item.patient_name}</td>
-                  <td>{item.name}</td>
-                  <td>{item.kind === "DEDUCTION" ? "خصم" : "إضافة"}</td>
-                  <td className="num">{item.calc_type === "PERCENT" ? `${item.value}%` : fmtMoney(item.value)}</td>
-                  <td>{item.account_name}</td>
-                  <td>{item.tax_rate}</td>
-                  {showReturnPolicy && (
-                    <td>{item.return_policy === "KEEP" ? "يبقى" : "يُعكس بنسبة المرتجع"}</td>
-                  )}
-                  <td>{item.apply_by_default ? "نعم" : "لا"}</td>
-                  <td>{item.is_active ? "نعم" : "لا"}</td>
-                  <td>
-                    {/* تعديل ظاهر، والإيقاف/الحذف في قائمة «…»: أزرار الصف
-                        كانت تدفع الجدول خارج الشاشة عند العرض الضيق. */}
-                    <RowActions
-                      primary={
-                        <button type="button" className="btn btn-sm btn-outline-primary" onClick={() => {
-                          setEditingId(item.id);
-                          setForm({
-                            owner: String(item.customer ?? item.patient ?? ""), name: item.name,
-                            kind: item.kind, calc_type: item.calc_type, value: String(item.value),
-                            account: String(item.account), tax_rate: String(item.tax_rate),
-                            return_policy: item.return_policy ?? "REVERSE_PROPORTIONALLY",
-                            apply_by_default: item.apply_by_default, is_active: item.is_active,
-                            sort_order: String(item.sort_order),
-                          });
-                        }}>تعديل</button>
-                      }
-                    >
-                      <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => void run(() => apiPatch(`${endpoint}${item.id}/`, { is_active: !item.is_active }))}>
-                        {item.is_active ? "إيقاف" : "تفعيل"}
-                      </button>
-                      <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => {
-                        if (window.confirm(`حذف بند «${item.name}»؟`))
-                          void run(() => apiDelete(`${endpoint}${item.id}/`));
-                      }}>حذف</button>
-                    </RowActions>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <DataTable<InvoiceAdjustmentItem>
+          columns={[
+            { key: "owner", header: ownerLabel, render: (item) => item.customer_name ?? item.patient_name ?? "—" },
+            { key: "name", header: "البند", emphasis: "name", render: (item) => item.name },
+            { key: "kind", header: "النوع", render: (item) => item.kind === "DEDUCTION" ? "خصم" : "إضافة" },
+            {
+              key: "value",
+              header: "القيمة",
+              numeric: true,
+              render: (item) => item.calc_type === "PERCENT" ? `${item.value}%` : fmtMoney(item.value),
+            },
+            { key: "actions", header: "إجراءات", render: (item) => (
+                <RowActions
+                  primary={
+                    <button type="button" className="btn btn-sm btn-outline-primary" onClick={() => {
+                      setEditingId(item.id);
+                      setForm({
+                        owner: String(item.customer ?? item.patient ?? ""), name: item.name,
+                        kind: item.kind, calc_type: item.calc_type, value: String(item.value),
+                        account: String(item.account), tax_rate: String(item.tax_rate),
+                        return_policy: item.return_policy ?? "REVERSE_PROPORTIONALLY",
+                        apply_by_default: item.apply_by_default, is_active: item.is_active,
+                        sort_order: String(item.sort_order),
+                      });
+                    }}>تعديل</button>
+                  }
+                >
+                  <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => void run(() => apiPatch(`${endpoint}${item.id}/`, { is_active: !item.is_active }))}>
+                    {item.is_active ? "إيقاف" : "تفعيل"}
+                  </button>
+                  <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => {
+                    if (window.confirm(`حذف بند «${item.name}»؟`))
+                      void run(() => apiDelete(`${endpoint}${item.id}/`));
+                  }}>حذف</button>
+                </RowActions>
+              ),
+            },
+          ]}
+          rows={items}
+          rowKey={(item) => item.id}
+          renderDetailRow={(item) => (
+            <div className="form-grid">
+              <div className="field"><span>الحساب</span><div>{item.account_name ?? "—"}</div></div>
+              <div className="field"><span>ضريبة %</span><div>{item.tax_rate}</div></div>
+              {showReturnPolicy && (
+                <div className="field">
+                  <span>عند المرتجع</span>
+                  <div>{item.return_policy === "KEEP" ? "يبقى" : "يُعكس بنسبة المرتجع"}</div>
+                </div>
+              )}
+              <div className="field"><span>افتراضي</span><div>{item.apply_by_default ? "نعم" : "لا"}</div></div>
+              <div className="field"><span>نشط</span><div>{item.is_active ? "نعم" : "لا"}</div></div>
+            </div>
+          )}
+          searchText={(item) => [
+            item.customer_name ?? item.patient_name ?? "",
+            item.name,
+            item.kind === "DEDUCTION" ? "خصم" : "إضافة",
+            item.value,
+            item.account_name ?? "",
+            item.tax_rate,
+            item.return_policy ?? "",
+            item.apply_by_default ? "افتراضي" : "",
+            item.is_active ? "نشط" : "غير نشط",
+          ].join(" ")}
+          tableClassName="table--mobile-cards"
+        />
       )}
       <h3 className="card-subtitle">{editingId ? "تعديل بند" : "بند جديد"}</h3>
       <form className="form-grid" onSubmit={submit}>

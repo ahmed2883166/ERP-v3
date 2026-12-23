@@ -7,7 +7,7 @@
 import { useEffect, useState } from "react";
 import { apiGet, apiPatch, apiPost, type Account, type AssetCategory, type Category } from "../api";
 import { Button } from "./Button";
-import { ErrorBox, Loading } from "./ui";
+import { DataTable, ErrorBox, Loading } from "./ui";
 import { AccountLinkBanner, type UnlinkedAccount } from "./AccountLinkBanner";
 
 /** الحساب الافتراضي لكل دور — يُعرض بخط باهت حين تكون الخلية غير مربوطة
@@ -247,64 +247,66 @@ export function ProductCategoryAccounts({ companyId, canEdit }: { companyId: num
       {state.rows.length === 0 ? (
         <p className="muted">لا توجد تصنيفات بعد.</p>
       ) : (
-        <div className="table-wrap">
-          <table className="table">
-            <thead>
-              <tr>
-                <th className="cell-name">التصنيف</th>
-                {PRODUCT_ROLES.map((role) => (
-                  <th key={role.field}>{role.label}</th>
-                ))}
-                {canEdit && <th className="cell-actions">إجراء</th>}
-              </tr>
-            </thead>
-            <tbody>
-              {state.rows.map((row) => (
-                <tr key={row.id} className={isDirty(state.drafts[row.id], rowDraft(row)) ? "row-dirty" : undefined}>
-                  <td className="cell-name">{row.name}</td>
-                  {PRODUCT_ROLES.map((role) => (
-                    <td key={role.field}>
-                      <AccountSelect
-                        accounts={accounts.data ?? []}
-                        role={role}
-                        value={
-                          Number(state.drafts[row.id]?.[role.field] ?? "") ||
-                          (row[role.field as keyof Category] as number | null) ||
-                          null
-                        }
-                        disabled={!canEdit || state.busy}
-                        onChange={(value) =>
-                          state.setDrafts((current) => ({
-                            ...current,
-                            [row.id]: { ...(current[row.id] ?? {}), [role.field]: value },
-                          }))
-                        }
-                      />
-                    </td>
-                  ))}
-                  {canEdit && (
-                    <td className="cell-actions">
-                      {isDirty(state.drafts[row.id], rowDraft(row)) && (
-                        <>
-                          <span className="dirty-dot" title="فيه تغيير غير محفوظ" />
-                          <Button
-                            variant="primary"
-                            size="sm"
-                            type="button"
-                            disabled={state.busy}
-                            onClick={() => void save(row)}
-                          >
-                            حفظ
-                          </Button>
-                        </>
-                      )}
-                    </td>
-                  )}
-                </tr>
+        <DataTable<Category>
+          columns={[
+            { key: "name", header: "التصنيف", emphasis: "name", render: (row) => row.name },
+            {
+              key: "inventory_account",
+              header: "حساب المخزون",
+              render: (row) => (
+                <AccountSelect
+                  accounts={accounts.data ?? []}
+                  role={PRODUCT_ROLES[0]}
+                  value={Number(state.drafts[row.id]?.inventory_account ?? "") || row.inventory_account || null}
+                  disabled={!canEdit || state.busy}
+                  onChange={(value) => state.setDrafts((current) => ({
+                    ...current,
+                    [row.id]: { ...(current[row.id] ?? {}), inventory_account: value },
+                  }))}
+                />
+              ),
+            },
+            ...(canEdit
+              ? [{
+                  key: "actions",
+                  header: "إجراء",
+                  render: (row: Category) =>
+                    isDirty(state.drafts[row.id], rowDraft(row)) ? (
+                      <>
+                        <span className="dirty-dot" title="فيه تغيير غير محفوظ" />
+                        <Button variant="primary" size="sm" type="button" disabled={state.busy} onClick={() => void save(row)}>
+                          حفظ
+                        </Button>
+                      </>
+                    ) : null,
+                }]
+              : []),
+          ]}
+          rows={state.rows}
+          rowKey={(row) => row.id}
+          rowClassName={(row) => isDirty(state.drafts[row.id], rowDraft(row)) ? "row-dirty" : undefined}
+          renderDetailRow={(row) => (
+            <div className="form-grid">
+              {PRODUCT_ROLES.slice(1).map((role) => (
+                <label className="field" key={role.field}>
+                  <span>{role.label}</span>
+                  <AccountSelect
+                    accounts={accounts.data ?? []}
+                    role={role}
+                    value={Number(state.drafts[row.id]?.[role.field] ?? "") || (row[role.field as keyof Category] as number | null) || null}
+                    disabled={!canEdit || state.busy}
+                    onChange={(value) => state.setDrafts((current) => ({
+                      ...current,
+                      [row.id]: { ...(current[row.id] ?? {}), [role.field]: value },
+                    }))}
+                  />
+                </label>
               ))}
-            </tbody>
-          </table>
-        </div>
+            </div>
+          )}
+          searchText={(row) => [row.name, ...PRODUCT_ROLES.map((role) => String(row[role.field as keyof Category] ?? ""))].join(" ")}
+          tableClassName="table--mobile-cards"
+        />
       )}
     </div>
   );
@@ -372,67 +374,74 @@ export function AssetCategoryAccounts({ companyId, canEdit }: { companyId: numbe
       />
       <ErrorBox message={state.error} />
       {state.notice ? <p className="muted">{state.notice}</p> : null}
-      <div className="table-wrap">
-        <table className="table">
-          <thead>
-            <tr>
-              <th className="cell-name">الفئة</th>
-              <th>حساب الدليل</th>
-              {ASSET_ROLES.slice(1).map((role) => (
-                <th key={role.field}>{role.label}</th>
-              ))}
-              {canEdit && <th className="cell-actions">إجراء</th>}
-            </tr>
-          </thead>
-          <tbody>
-            {state.rows.map((row) => (
-              <tr key={row.id} className={isDirty(state.drafts[row.id], assetRowDraft(row)) ? "row-dirty" : undefined}>
-                <td className="cell-name">
-                  {row.name_ar}
-                  <span className="cell-sub">{row.code}</span>
-                </td>
-                {ASSET_ROLES.map((role) => (
-                  <td key={role.field}>
-                    <AccountSelect
-                      accounts={accounts.data ?? []}
-                      role={role}
-                      value={Number(state.drafts[row.id]?.[role.field] ?? "") || null}
-                      disabled={!canEdit || state.busy}
-                      inherited={
-                        (row as unknown as AssetCategory).inherited_accounts?.[role.field] ?? null
-                      }
-                      onChange={(value) =>
-                        state.setDrafts((current) => ({
-                          ...current,
-                          [row.id]: { ...(current[row.id] ?? {}), [role.field]: value },
-                        }))
-                      }
-                    />
-                  </td>
-                ))}
-                {canEdit && (
-                  <td className="cell-actions">
-                    {isDirty(state.drafts[row.id], assetRowDraft(row)) && (
-                      <>
-                        <span className="dirty-dot" title="فيه تغيير غير محفوظ" />
-                        <Button
-                          variant="primary"
-                          size="sm"
-                          type="button"
-                          disabled={state.busy}
-                          onClick={() => void save(row)}
-                        >
-                          حفظ
-                        </Button>
-                      </>
-                    )}
-                  </td>
-                )}
-              </tr>
+      <DataTable<AssetCategory>
+        columns={[
+          {
+            key: "name",
+            header: "الفئة",
+            emphasis: "name",
+            render: (row) => row.name_ar,
+            secondary: (row) => row.code,
+          },
+          {
+            key: "asset_account",
+            header: "حساب الأصل",
+            render: (row) => (
+              <AccountSelect
+                accounts={accounts.data ?? []}
+                role={ASSET_ROLES[0]}
+                value={Number(state.drafts[row.id]?.asset_account ?? "") || null}
+                disabled={!canEdit || state.busy}
+                inherited={(row as unknown as AssetCategory & { inherited_accounts?: Record<string, { code: string; name_ar: string; from_name: string }> }).inherited_accounts?.asset_account ?? null}
+                onChange={(value) => state.setDrafts((current) => ({
+                  ...current,
+                  [row.id]: { ...(current[row.id] ?? {}), asset_account: value },
+                }))}
+              />
+            ),
+          },
+          ...(canEdit
+            ? [{
+                key: "actions",
+                header: "إجراء",
+                render: (row: AssetCategory) =>
+                  isDirty(state.drafts[row.id], assetRowDraft(row)) ? (
+                    <>
+                      <span className="dirty-dot" title="فيه تغيير غير محفوظ" />
+                      <Button variant="primary" size="sm" type="button" disabled={state.busy} onClick={() => void save(row)}>
+                        حفظ
+                      </Button>
+                    </>
+                  ) : null,
+              }]
+            : []),
+        ]}
+        rows={state.rows}
+        rowKey={(row) => row.id}
+        rowClassName={(row) => isDirty(state.drafts[row.id], assetRowDraft(row)) ? "row-dirty" : undefined}
+        renderDetailRow={(row) => (
+          <div className="form-grid">
+            {ASSET_ROLES.slice(1).map((role) => (
+              <label className="field" key={role.field}>
+                <span>{role.label}</span>
+                <AccountSelect
+                  accounts={accounts.data ?? []}
+                  role={role}
+                  value={Number(state.drafts[row.id]?.[role.field] ?? "") || null}
+                  disabled={!canEdit || state.busy}
+                  inherited={(row as unknown as AssetCategory & { inherited_accounts?: Record<string, { code: string; name_ar: string; from_name: string }> }).inherited_accounts?.[role.field] ?? null}
+                  onChange={(value) => state.setDrafts((current) => ({
+                    ...current,
+                    [row.id]: { ...(current[row.id] ?? {}), [role.field]: value },
+                  }))}
+                />
+              </label>
             ))}
-          </tbody>
-        </table>
-      </div>
+          </div>
+        )}
+        searchText={(row) => [row.name_ar, row.code, ...ASSET_ROLES.map((role) => String(state.drafts[row.id]?.[role.field] ?? row[role.field as keyof AssetCategory] ?? ""))].join(" ")}
+        tableClassName="table--mobile-cards"
+      />
     </div>
   );
 }

@@ -11,7 +11,7 @@ import {
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, ErrorBox, Loading, useLoad } from "../components/ui";
+import { Card, DataTable, ErrorBox, Loading, useLoad } from "../components/ui";
 
 import { fmtDateDMY } from "../dates";
 
@@ -100,39 +100,33 @@ export function AttachmentsCard({
       ) : (list.data ?? []).length === 0 ? (
         <p className="muted">لا توجد مرفقات على هذا المستند.</p>
       ) : (
-        <div className="table-wrap">
-          <table className="table">
-            <thead>
-              <tr>
-                <th>الملف</th>
-                <th>الحجم</th>
-                <th>رفعه</th>
-                <th>التاريخ</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>
-              {(list.data ?? []).map((a) => (
-                <tr key={a.id}>
-                  <td>{a.original_name}</td>
-                  <td>{a.size != null ? `${(a.size / 1024).toFixed(1)} KB` : "—"}</td>
-                  <td>{a.uploaded_by_name ?? "—"}</td>
-                  <td className="nowrap">{fmtDateDMY(a.created_at)}</td>
-                  <td>
-                    <button type="button" className="btn btn-sm" onClick={() => download(a)}>
-                      تنزيل
-                    </button>{" "}
-                    {canDelete && (
-                      <button type="button" className="btn btn-sm btn-danger" onClick={() => remove(a)}>
-                        حذف
-                      </button>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <DataTable<Attachment>
+          columns={[
+            { key: "original_name", header: "الملف", emphasis: "name", render: (attachment) => attachment.original_name },
+            { key: "size", header: "الحجم", numeric: true, render: (attachment) => attachment.size != null ? `${(attachment.size / 1024).toFixed(1)} KB` : "—" },
+            { key: "uploaded_by_name", header: "رفعه", render: (attachment) => attachment.uploaded_by_name ?? "—" },
+            { key: "created_at", header: "التاريخ", date: true, render: (attachment) => fmtDateDMY(attachment.created_at) },
+            {
+              key: "actions",
+              header: "إجراءات",
+              render: (attachment) => (
+                <>
+                  <button type="button" className="btn btn-sm" onClick={() => download(attachment)}>
+                    تنزيل
+                  </button>{" "}
+                  {canDelete && (
+                    <button type="button" className="btn btn-sm btn-danger" onClick={() => remove(attachment)}>
+                      حذف
+                    </button>
+                  )}
+                </>
+              ),
+            },
+          ]}
+          rows={list.data ?? []}
+          rowKey={(attachment) => attachment.id}
+          tableClassName="table--mobile-cards"
+        />
       )}
       {canUpload ? (
         <>

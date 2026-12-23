@@ -743,39 +743,29 @@ export default function FiscalYearsPage() {
               {preview.rows.length === 0 ? (
                 <EmptyState title="لا توجد أرصدة إيرادات أو مصروفات في هذه السنة — الإقفال سيغلق السنة دون قيد." />
               ) : (
-                <div className="table-wrap">
-                  <table className="table">
-                    <thead>
-                      <tr>
-                        <th>الحساب</th>
-                        <th>الاسم</th>
-                        <th>النوع</th>
-                        <th>الرصيد</th>
-                        <th>جهة الإقفال</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {preview.rows.map((r) => (
-                        <tr key={r.code}>
-                          <td>{r.code}</td>
-                          <td>{r.name}</td>
-                          <td>{plKindAr(r.kind)}</td>
-                          <td className="num">{fmtMoney(r.balance)}</td>
-                          <td>{r.kind?.toUpperCase() === "REVENUE" ? "مدين" : "دائن"}</td>
-                        </tr>
-                      ))}
-                      <tr>
-                        <td colSpan={3}>
-                          <strong>صافي ربح (خسارة) السنة → حساب «أرباح مرحلة» (3200)</strong>
-                        </td>
-                        <td>
-                          <strong>{fmtMoney(preview.net_profit)}</strong>
-                        </td>
-                        <td>—</td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
+              <DataTable
+                columns={[
+                  { key: "code", header: "الحساب" },
+                  { key: "name", header: "الاسم", emphasis: "name" },
+                  { key: "kind", header: "النوع", render: (row) => plKindAr(row.kind) },
+                  { key: "balance", header: "الرصيد", numeric: true, render: (row) => fmtMoney(row.balance) },
+                  { key: "closing_side", header: "جهة الإقفال", render: (row) => row.kind?.toUpperCase() === "REVENUE" ? "مدين" : "دائن" },
+                ]}
+                rows={preview.rows}
+                rowKey={(row) => row.code}
+                tableClassName="table--mobile-cards"
+                footer={
+                  <tr>
+                    <td colSpan={3}>
+                      <strong>صافي ربح (خسارة) السنة → حساب «أرباح مرحلة» (3200)</strong>
+                    </td>
+                    <td className="num">
+                      <strong>{fmtMoney(preview.net_profit)}</strong>
+                    </td>
+                    <td>—</td>
+                  </tr>
+                }
+              />
               )}
 
               <div className="form-actions">

@@ -129,6 +129,12 @@ class DiscountApprovalPolicy(models.Model):
                 self.sales_max_discount_pct,
                 self.sales_max_discount_amount,
             ),
+            # طلب المطعم بيع: خصمه (سعر بند أقل من القائمة) بنفس حدود
+            # البيع، فلا إعداد ثالث لصاحب الشركة يضبطه وحدوده.
+            FinancialApprovalRequest.DocType.RESTAURANT_ORDER: (
+                self.sales_max_discount_pct,
+                self.sales_max_discount_amount,
+            ),
         }
         return mapping.get(doc_type, (None, None))
 
@@ -137,6 +143,7 @@ class DiscountApprovalPolicy(models.Model):
         if doc_type in (
             FinancialApprovalRequest.DocType.SALES_INVOICE,
             FinancialApprovalRequest.DocType.SALES_RETURN,
+            FinancialApprovalRequest.DocType.RESTAURANT_ORDER,
         ):
             return self.sales_manager_discount_pct, self.sales_manager_discount_amount
         return None, None
@@ -146,6 +153,7 @@ class DiscountApprovalPolicy(models.Model):
         if doc_type not in (
             FinancialApprovalRequest.DocType.SALES_INVOICE,
             FinancialApprovalRequest.DocType.SALES_RETURN,
+            FinancialApprovalRequest.DocType.RESTAURANT_ORDER,
         ):
             return None
         if self.line_max_discount_pct is not None:
@@ -166,6 +174,10 @@ class FinancialApprovalRequest(models.Model):
         TREASURY_MOVEMENT = "TREASURY_MOVEMENT", "حركة خزينة"
         TREASURY_TRANSFER = "TREASURY_TRANSFER", "تحويل خزينة"
         ASSET_PURCHASE = "ASSET_PURCHASE", "شراء أصول"
+        # طلب مطعم: البند يُباع بأقل من سعر القائمة بسبب مكتوب، وهذا خصم
+        # فعلي لا يمرّ بأي بوابة اعتماد في المطعم — نفس ثغرة فاتورة البيع
+        # (بند ٢٨ في تقرير المطعم).
+        RESTAURANT_ORDER = "RESTAURANT_ORDER", "طلب مطعم"
         OWNER_CLAIM_SETTLEMENT = "OWNER_CLAIM_SETTLEMENT", "تسوية مطالبة مشحون له"
         INSURANCE_RELEASE = "INSURANCE_RELEASE", "صرف تأمين صاحب العربية"
         OWNER_ADVANCE = "OWNER_ADVANCE", "دفعة مقدمة لصاحب العربية"

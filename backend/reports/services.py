@@ -8231,7 +8231,88 @@ def _fx_revaluation_moves(company, *, partner, partner_type, branch):
     return moves
 
 
-def partner_statement(company, partner_type, partner, date_from, date_to, branch=None) -> dict:
+def partners_movements(
+    company, date_from, date_to, partner_type=None, partner=None, doc_types=None, branch=None
+) -> dict:
+    """حركات كل العملاء والموردين في جدول واحد — لا كشفًا لكل طرف.
+
+    نفس منطق `partner_statement` حرفيًا (كل الحركات، الرصيد الافتتاحي،
+    بلا فلتر حالة) لأن كل صف يُبنى من الكشف نفسه، فلا يختلف رقم الشاشة
+    المجمّعة عن كشف الطرف الواحد. الفرق أنها تجمع صفوف الأطراف كلها في
+    قائمة واحدة مرتّبة بالتاريخ.
+
+    الأداء: الشيكات المؤجلة (استعلام ثقيل على مستوى الشركة) تُحسب مرة
+    واحدة وتُشارك بين الأطراف عبر `shared_cache`، فتكلفة الطلب لا تتضاعف
+    بعدد الأطراف في هذا المصدر.
+
+    partner_type: customer / supplier / None (الاثنان).
+    partner: طرف واحد (يُستخدم مع partner_type أو يُستنتج نوعه).
+    doc_types: قائمة أسماء حركات عربية للتصفية (None = الكل).
+    """
+    from partners.models import Customer, Supplier
+
+    selected = []
+    if partner is not None:
+        ptype = partner_type if partner_type in ("customer", "supplier") else None
+        if ptype is None:
+            ptype = "customer" if isinstance(partner, Customer) else "supplier"
+        selected.append((ptype, partner))
+    else:
+        wanted = partner_type if partner_type in ("customer", "supplier") else None
+        if wanted in (None, "customer"):
+            selected += [("customer", row) for row in Customer.objects.filter(company=company).order_by("name")]
+        if wanted in (None, "supplier"):
+            selected += [("supplier", row) for row in Supplier.objects.filter(company=company).order_by("name")]
+
+    allowed = set(doc_types) if doc_types else None
+    shared_cache = {}
+    rows = []
+    total_debit = Decimal("0")
+    total_credit = Decimal("0")
+    closing = {}
+    for ptype, party in selected:
+        payload = partner_statement(company, ptype, party, date_from, date_to, branch=branch, shared_cache=shared_cache)
+        for line in payload["lines"]:
+            opening_line = line["doc_type"] in ("رصيد افتتاحي", "رصيد ما قبل الفترة")
+            if allowed is not None and line["doc_type"] not in allowed:
+                continue
+            rows.append(
+                {
+                    "date": line["date"],
+                    "partner_id": party.pk,
+                    "partner_name": party.name,
+                    "partner_type": ptype,
+                    "doc_type": line["doc_type"],
+                    "number": line["number"],
+                    "debit": line["debit"],
+                    "credit": line["credit"],
+                    "balance": line["balance"],
+                    "is_opening": opening_line,
+                }
+            )
+            # الإجماليات لحركات الفترة فقط: سطر الافتتاحي نقطة بداية لا حركة،
+            # وجمعه مع الفاتورة يضاعف الرقم.
+            if not opening_line:
+                total_debit += Decimal(line["debit"])
+                total_credit += Decimal(line["credit"])
+        closing[party.pk] = payload["closing_balance"]
+
+    rows.sort(key=lambda row: (row["date"], row["partner_name"], row["number"]))
+    return {
+        "company": company.id,
+        "date_from": rows[0]["date"] if rows and date_from is None else str(date_from or ""),
+        "date_to": str(date_to),
+        "partner_type": partner_type or "all",
+        "rows": rows,
+        "totals": {"debit": _money(total_debit), "credit": _money(total_credit)},
+        "row_count": len(rows),
+        "partners_count": len(selected),
+        "doc_types": sorted({row["doc_type"] for row in rows}),
+        "closing_balances": {str(pid): value for pid, value in closing.items()},
+    }
+
+
+def partner_statement(company, partner_type, partner, date_from, date_to, branch=None, shared_cache=None) -> dict:
     """دفتر الأستاذ المساعد — كشف حساب عميل أو مورّد.
 
     المبالغ بالقيمة الدفترية في حساب الذمم (1100/2000) لا بالنقد:
@@ -8250,6 +8331,14 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
     فلا يفسد تعديل ديسمبر كشف نوفمبر.
     """
     from currency.models import FxInvoiceRevaluation
+
+    # «كل الحركات» افتراضيًا: date_from=None يعني من أول حركة للطرف لا من
+    # أول الشهر — الفترة الافتراضية للشهر الحالي كانت تُخفي كل حركة أقدم
+    # منه فيظهر الكشف فاضي ورصيده غير صفر، ويظن المستخدم أن الكشف لا يعمل.
+    # الحد الأدنى الثابت للتصفية فقط؛ التاريخ المعروض يُحسب من الحركات نفسها.
+    full_history = date_from is None
+    if full_history:
+        date_from = datetime.date(1900, 1, 1)
 
     events = []
     advance_events = []
@@ -8483,9 +8572,18 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
         from retail.services import _post_dated_received_settlements
 
         cheque_totals = {}
-        for settlement in _post_dated_received_settlements(
-            company, as_of_date=date_to, branch=branch, include_inactive=True
-        ):
+        # استعلام واحد لشيكات الشركة كلها لا لكل طرف: شاشة حركات كل الأطراف
+        # تستدعي الكشف لكل عميل، فبلا هذا التخزين يُعاد الاستعلام الثقيل نفسه
+        # أربعين مرة في الطلب الواحد.
+        if shared_cache is not None and "post_dated" in shared_cache:
+            post_dated_rows = shared_cache["post_dated"]
+        else:
+            post_dated_rows = _post_dated_received_settlements(
+                company, as_of_date=date_to, branch=branch, include_inactive=True
+            )
+            if shared_cache is not None:
+                shared_cache["post_dated"] = post_dated_rows
+        for settlement in post_dated_rows:
             if settlement["customer_id"] != partner.pk:
                 continue
             key = settlement["cheque_id"]
@@ -9601,6 +9699,37 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                 "balance": _money(running),
             }
         )
+    # الرصيد الافتتاحي سطر أول في الكشف لا رقمًا في صندوق منفصل: المستخدم
+    # يقرأ الرصيد الجاري سطرًا سطرًا من أول حركة، ولو ضيّق الفترة يبقى
+    # مجموع ما قبلها سطرًا ظاهرًا («رصيد ما قبل الفترة») لا حركات تختفي.
+    # السطر لا يدخل في إجماليي المدين/الدائن (إجمالي حركات الفترة) ولا
+    # يغيّر الرصيد الختامي — هو نقطة البداية التي بُني عليها.
+    if full_history:
+        first_dates = [line_date for line_date, *_rest in events]
+        opening_date = min(first_dates) if first_dates else date_to
+        opening_label = "رصيد افتتاحي"
+    else:
+        opening_date = date_from
+        opening_label = "رصيد ما قبل الفترة"
+    if opening != 0:
+        if partner_type == "customer":
+            opening_debit, opening_credit = (opening, Decimal("0")) if opening > 0 else (Decimal("0"), -opening)
+        else:
+            opening_debit, opening_credit = (Decimal("0"), opening) if opening > 0 else (-opening, Decimal("0"))
+        lines.insert(
+            0,
+            {
+                "date": str(opening_date),
+                "doc_type": opening_label,
+                "number": "",
+                "debit": _money(opening_debit),
+                "credit": _money(opening_credit),
+                "balance": _money(opening),
+            },
+        )
+    # الفترة المعروضة: من أول حركة فعلية في «كل الحركات»، وإلا الحد المطلوب.
+    period_from = lines[0]["date"] if full_history and lines else str(date_from)
+
     advance_running = advance_opening.quantize(CENT)
     advance_lines = []
     for adv_date, _order, doc_type, number, delta in sorted(advance_events, key=lambda e: (e[0], e[1], e[3])):
@@ -9619,7 +9748,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
         "partner_type": partner_type,
         "partner_id": partner.id,
         "partner_name": partner.name,
-        "date_from": str(date_from),
+        "date_from": period_from,
         "date_to": str(date_to),
         "opening_balance": _money(opening),
         "lines": lines,

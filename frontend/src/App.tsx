@@ -115,6 +115,7 @@ const CashFlowIndirectPage = lazy(() => import("./pages/reports").then((m) => ({
 const EquityStatementPage = lazy(() => import("./pages/Reports").then((m) => ({ default: m.EquityStatementPage })));
 const GeneralLedgerPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.GeneralLedgerPage })));
 const PartnerStatementPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.PartnerStatementPage })));
+const PartnersMovementsPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.PartnersMovementsPage })));
 const PayrollTaxPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.PayrollTaxPage })));
 const RatiosPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.RatiosPage })));
 const SalesTaxPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.SalesTaxPage })));
@@ -1165,6 +1166,7 @@ export default function App() {
                   <Route path="/reports/sales-tax" element={<SalesTaxPage />} />
                   <Route path="/reports/general-ledger" element={<GeneralLedgerPage />} />
                   <Route path="/reports/partner-statement" element={<PartnerStatementPage />} />
+                  <Route path="/reports/partners-movements" element={<PartnersMovementsPage />} />
                   <Route path="/reports/analytical-expenses" element={<AnalyticalExpensesPage />} />
                   <Route path="/reports/fx-reclass-review" element={<FxReclassReviewPage />} />
                   <Route

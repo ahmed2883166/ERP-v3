@@ -10,6 +10,7 @@ export { SalesTaxPage } from "./SalesTax";
 // دفتر الأستاذ العام + المساعد + المصروف التحليلي.
 export { GeneralLedgerPage } from "./GeneralLedger";
 export { PartnerStatementPage } from "./PartnerStatement";
+export { PartnersMovementsPage } from "./PartnersMovements";
 export { AnalyticalExpensesPage } from "./AnalyticalExpenses";
 // أعمار الذمم الدائنة — مرآة أعمار الذمم المدينة (في Reports.tsx).
 export { ApAgingPage } from "../Reports";export { default as PurchaseAnalyticsPage } from "./PurchaseAnalytics";

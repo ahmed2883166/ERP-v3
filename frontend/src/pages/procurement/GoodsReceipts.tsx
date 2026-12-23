@@ -1,4 +1,4 @@
-import { Fragment, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import { inputValue, readInput } from "../commercial";
 import {
@@ -12,7 +12,7 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import { DataTable, Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
 import { ListFilters } from "../../components/ListFilters";
 import { EmptyState } from "../../components/EmptyState";
 import { RowActions } from "../../components/RowActions";
@@ -463,70 +463,96 @@ export default function GoodsReceiptsPage() {
             }
           />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الرقم</th><th>التاريخ</th><th>أمر الشراء</th><th>المورّد</th>
-                  <th>القيمة</th><th>الحالة</th><th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredReceipts.map((r) => (
-                  <Fragment key={r.id}>
-                  <tr>
-                    <td>{r.number ?? r.id}</td>
-                    <td className="nowrap">{fmtDateDMY(r.receipt_date)}</td>
-                    <td>{r.purchase_order_number ?? "—"}</td>
-                    <td>{r.supplier_name ?? "—"}</td>
-                    <td className="num">
-                      {fmtMoney(
-                        (r.lines ?? []).reduce(
-                          (sum, l) => sum + Number(l.received_quantity) * Number(l.unit_cost),
-                          0,
-                        ),
-                      )}
-                    </td>
-                    <td><ProcStatusBadge status={r.status} /></td>
-                    <td className="row-actions">
-                      <RowActions
-                        primary={
-                          canPost && r.status === "DRAFT" ? (
-                            <Button variant="outline-primary" size="sm" type="button" disabled={actions.busy(r.id)} onClick={() => void actions.act(r.id, "post", r.number)}
-                            >
-                              ترحيل الاستلام
-                            </Button>
-                          ) : canReverse && r.status === "POSTED" ? (
-                            <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(r.id)} onClick={() => void actions.act(r.id, "reverse", r.number)}
-                            >
-                              عكس
-                            </Button>
-                          ) : null
-                        }
-                      >
-                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => setDetailId(detailId === r.id ? null : r.id)}>
-                          {detailId === r.id ? "إخفاء التفاصيل" : "التفاصيل"}
-                        </Button>
-                        <PrintDocumentButton docType="goods_receipt" id={r.id} />
-                      </RowActions>
-                    </td>
-                  </tr>
-                  {detailId === r.id && (
-                    <tr>
-                      <td colSpan={7}>
-                        <p className="muted small">
-                          الفرع: {r.branch_name ?? "—"} · المستلِم: {r.received_by_name || "—"} · القيد:{" "}
-                          {r.journal_number ?? "—"}
-                        </p>
-                        <p className="muted small">البنود: {linesSummary(r)}</p>
-                      </td>
-                    </tr>
-                  )}
-                  </Fragment>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                    <DataTable
+            tableClassName="table--mobile-cards"
+            rows={filteredReceipts}
+            rowKey={(r) => r.id}
+            columns={[
+              {
+                key: "c0",
+                header: "الرقم",
+                width: "8.5rem",
+                render: (r) => r.number ?? r.id,
+              },
+              {
+                key: "c1",
+                header: "التاريخ",
+                render: (r) => fmtDateDMY(r.receipt_date),
+              },
+              {
+                key: "c2",
+                header: "أمر الشراء",
+                width: "9rem",
+                render: (r) => r.purchase_order_number ?? "—",
+              },
+              {
+                key: "c3",
+                header: "المورّد",
+                text: true,
+                width: "13rem",
+                render: (r) => r.supplier_name ?? "—",
+              },
+              {
+                key: "c4",
+                header: "القيمة",
+                numeric: true,
+                render: (r) => (
+                  <>
+  {fmtMoney(
+    (r.lines ?? []).reduce(
+      (sum, l) => sum + Number(l.received_quantity) * Number(l.unit_cost),
+      0,
+    ),
+  )}
+                  </>
+                ),
+              },
+              {
+                key: "c5",
+                header: "الحالة",
+                render: (r) => <ProcStatusBadge status={r.status} />,
+              },
+              {
+                key: "c6",
+                header: "إجراءات",
+                render: (r) => (
+                  <>
+  <RowActions
+    primary={
+      canPost && r.status === "DRAFT" ? (
+        <Button variant="outline-primary" size="sm" type="button" disabled={actions.busy(r.id)} onClick={() => void actions.act(r.id, "post", r.number)}
+        >
+          ترحيل الاستلام
+        </Button>
+      ) : canReverse && r.status === "POSTED" ? (
+        <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(r.id)} onClick={() => void actions.act(r.id, "reverse", r.number)}
+        >
+          عكس
+        </Button>
+      ) : null
+    }
+  >
+    <Button variant="outline-secondary" size="sm" type="button" onClick={() => setDetailId(detailId === r.id ? null : r.id)}>
+      {detailId === r.id ? "إخفاء التفاصيل" : "التفاصيل"}
+    </Button>
+    <PrintDocumentButton docType="goods_receipt" id={r.id} />
+  </RowActions>
+                  </>
+                ),
+              },
+            ]}
+            renderDetailRow={(r) =>
+              detailId === r.id ? (
+                <>
+  <p className="muted small">
+    الفرع: {r.branch_name ?? "—"} · المستلِم: {r.received_by_name || "—"} · القيد:{" "}
+    {r.journal_number ?? "—"}
+  </p>
+  <p className="muted small">البنود: {linesSummary(r)}</p>
+                </>
+              ) : null
+            }
+          />
         )}
       </Card>
         </>

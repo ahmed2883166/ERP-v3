@@ -1,12 +1,12 @@
 // طلبات الشراء الداخلية (البند 3): مسودة ← مقدَّم ← مراجَع ←
 // محوَّل إلى طلب عروض أسعار (RFQ) أو أمر شراء.
-import { Fragment, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { useDefaultBranch } from "../../hooks/useDefaultBranch";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import { companyIdOf, fmtMoney } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import { DataTable, Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import {
   linesSummary,
@@ -285,119 +285,138 @@ export default function RequisitionsPage() {
         ) : (list.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد طلبات شراء بعد." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الرقم</th>
-                  <th>التاريخ</th>
-                  <th>القسم</th>
-                  <th>الغرض</th>
-                  <th>الإجمالي التقديري</th>
-                  <th>الحالة</th>
-                  <th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(list.data ?? []).map((r) => (
-                  <Fragment key={r.id}>
-                    <tr>
-                      <td>{r.number ?? r.id}</td>
-                      <td className="nowrap">{fmtDateDMY(r.requisition_date)}</td>
-                      <td>{r.department}</td>
-                      <td>{r.purpose}</td>
-                      <td className="num">{fmtMoney(r.total)}</td>
-                      <td><ProcStatusBadge status={r.status} /></td>
-                      <td className="row-actions">
-                        <RowActions
-                          primary={
-                            <>
-                              {r.status === "DRAFT" && canApprove && (
-                                <Button variant="outline-primary" size="sm" type="button" disabled={actions.busy(r.id, "submit")} onClick={() => actions.act(r.id, "submit")}
-                                >
-                                  تقديم
-                                </Button>
-                              )}
-                              {r.status === "SUBMITTED" && canApprove && (
-                                <Button variant="outline-primary" size="sm" type="button" disabled={actions.busy(r.id, "review")} onClick={() => actions.act(r.id, "review")}
-                                >
-                                  مراجعة
-                                </Button>
-                              )}
-                              {(r.status === "DRAFT" || r.status === "SUBMITTED" || r.status === "REVIEWED") && canEdit && (
-                                <Button variant="outline-danger" size="sm" type="button" disabled={actions.busy(r.id, "cancel")} onClick={() => actions.act(r.id, "cancel")}
-                                >
-                                  إلغاء
-                                </Button>
-                              )}
-                            </>
-                          }
-                        >
-                          <Button variant="outline-secondary" size="sm" type="button" onClick={() => setExpandedId(expandedId === r.id ? null : r.id)}
-                          >
-                            {expandedId === r.id ? "إخفاء التفاصيل" : "التفاصيل"}
-                          </Button>
-                        </RowActions>
-                      </td>
-                    </tr>
-                    {expandedId === r.id && (
-                      <tr>
-                        <td colSpan={8}>
-                          <p className="muted">
-                            مقدِّم الطلب: {r.requester_name ?? "—"} | المراجِع:{" "}
-                            {r.reviewer_name ?? "—"}
-                          </p>
-                          <p className="muted">
-                            البنود:{" "}
-                            {linesSummary(
-                              (r.lines ?? []).map((l) => ({
-                                product_name: l.product_name,
-                                quantity: l.quantity,
-                              })),
-                            )}
-                          </p>
-                          {r.status === "REVIEWED" && canCreate && (
-                            <div className="form-grid">
-                              <Button variant="primary" size="sm" type="button" onClick={() => void convertToRfq(r)}
-                              >
-                                تحويل إلى طلب عروض أسعار (RFQ)
-                              </Button>
-                              <label className="field">
-                                <span>المورّد لأمر الشراء</span>
-                                <select
-                                  value={convertSupplier}
-                                  onChange={(e) => setConvertSupplier(e.target.value)}
-                                >
-                                  <option value="">— اختر المورّد —</option>
-                                  {(lookups.suppliers.data ?? []).map((s) => (
-                                    <option key={s.id} value={String(s.id)}>
-                                      {s.name}
-                                    </option>
-                                  ))}
-                                </select>
-                              </label>
-                              <Button variant="primary" size="sm" type="button" onClick={() => void convertToOrder(r)}
-                              >
-                                تحويل إلى أمر شراء
-                              </Button>
-                            </div>
-                          )}
-                          {r.status === "CONVERTED" && (
-                            <p className="muted">
-                              محوَّل إلى:{" "}
-                              {r.converted_rfq
-                                ? `طلب عروض أسعار #${r.converted_rfq}`
-                                : `أمر شراء #${r.converted_order ?? "—"}`}
-                            </p>
-                          )}
-                        </td>
-                      </tr>
-                    )}
-                  </Fragment>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                    <DataTable
+            tableClassName="table--mobile-cards"
+            rows={list.data ?? []}
+            rowKey={(r) => r.id}
+            columns={[
+              {
+                key: "c0",
+                header: "الرقم",
+                width: "9.5rem",
+                render: (r) => r.number ?? r.id,
+              },
+              {
+                key: "c1",
+                header: "التاريخ",
+                render: (r) => fmtDateDMY(r.requisition_date),
+              },
+              {
+                key: "c2",
+                header: "القسم",
+                width: "7rem",
+                render: (r) => r.department,
+              },
+              {
+                key: "c3",
+                header: "الغرض",
+                text: true,
+                width: "14rem",
+                render: (r) => r.purpose,
+              },
+              {
+                key: "c4",
+                header: "الإجمالي التقديري",
+                numeric: true,
+                render: (r) => fmtMoney(r.total),
+              },
+              {
+                key: "c5",
+                header: "الحالة",
+                render: (r) => <ProcStatusBadge status={r.status} />,
+              },
+              {
+                key: "c6",
+                header: "إجراءات",
+                render: (r) => (
+                  <>
+  <RowActions
+    primary={
+      <>
+        {r.status === "DRAFT" && canApprove && (
+          <Button variant="outline-primary" size="sm" type="button" disabled={actions.busy(r.id, "submit")} onClick={() => actions.act(r.id, "submit")}
+          >
+            تقديم
+          </Button>
+        )}
+        {r.status === "SUBMITTED" && canApprove && (
+          <Button variant="outline-primary" size="sm" type="button" disabled={actions.busy(r.id, "review")} onClick={() => actions.act(r.id, "review")}
+          >
+            مراجعة
+          </Button>
+        )}
+        {(r.status === "DRAFT" || r.status === "SUBMITTED" || r.status === "REVIEWED") && canEdit && (
+          <Button variant="outline-danger" size="sm" type="button" disabled={actions.busy(r.id, "cancel")} onClick={() => actions.act(r.id, "cancel")}
+          >
+            إلغاء
+          </Button>
+        )}
+      </>
+    }
+  >
+    <Button variant="outline-secondary" size="sm" type="button" onClick={() => setExpandedId(expandedId === r.id ? null : r.id)}
+    >
+      {expandedId === r.id ? "إخفاء التفاصيل" : "التفاصيل"}
+    </Button>
+  </RowActions>
+                  </>
+                ),
+              },
+            ]}
+            renderDetailRow={(r) =>
+              expandedId === r.id ? (
+                <>
+  <p className="muted">
+    مقدِّم الطلب: {r.requester_name ?? "—"} | المراجِع:{" "}
+    {r.reviewer_name ?? "—"}
+  </p>
+  <p className="muted">
+    البنود:{" "}
+    {linesSummary(
+      (r.lines ?? []).map((l) => ({
+        product_name: l.product_name,
+        quantity: l.quantity,
+      })),
+    )}
+  </p>
+  {r.status === "REVIEWED" && canCreate && (
+    <div className="form-grid">
+      <Button variant="primary" size="sm" type="button" onClick={() => void convertToRfq(r)}
+      >
+        تحويل إلى طلب عروض أسعار (RFQ)
+      </Button>
+      <label className="field">
+        <span>المورّد لأمر الشراء</span>
+        <select
+          value={convertSupplier}
+          onChange={(e) => setConvertSupplier(e.target.value)}
+        >
+          <option value="">— اختر المورّد —</option>
+          {(lookups.suppliers.data ?? []).map((s) => (
+            <option key={s.id} value={String(s.id)}>
+              {s.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <Button variant="primary" size="sm" type="button" onClick={() => void convertToOrder(r)}
+      >
+        تحويل إلى أمر شراء
+      </Button>
+    </div>
+  )}
+  {r.status === "CONVERTED" && (
+    <p className="muted">
+      محوَّل إلى:{" "}
+      {r.converted_rfq
+        ? `طلب عروض أسعار #${r.converted_rfq}`
+        : `أمر شراء #${r.converted_order ?? "—"}`}
+    </p>
+  )}
+                </>
+              ) : null
+            }
+          />
         )}
       </Card>
         </>

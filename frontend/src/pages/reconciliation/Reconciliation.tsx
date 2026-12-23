@@ -13,7 +13,7 @@ import {
 import { useAuth } from "../../auth";
 import { todayISO, fmtDateDMY } from "../../dates";
 import { usePermissions } from "../../permissions";
-import {
+import { DataTable,
   Card,
   DocumentStatusBadge,
   ErrorBox,
@@ -411,43 +411,56 @@ export default function ReconciliationPage() {
         ) : (recons.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد مطابقات بعد." />
         ) : (
-          <div className="table-wrap">
-          <table className="table">
-            <thead>
-              <tr>
-                <th>الحساب</th>
-                <th>الفترة</th>
-                <th>رصيد الكشف</th>
-                <th>الفرق</th>
-                <th>الحالة</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>
-              {(recons.data ?? []).map((r) => (
-                <tr key={r.id}>
-                  <td>{r.treasury_account_name}</td>
-                  <td>{r.period}</td>
-                  <td className="num">{fmtMoney(r.statement_balance)}</td>
-                  <td className="num">{r.difference != null ? fmtMoney(r.difference) : "—"}</td>
-                  <td>
-                    <DocumentStatusBadge status={r.status} />
-                  </td>
-                  <td>
-                    <Button variant="outline-secondary" size="sm" type="button" onClick={() => {
-                        setSelectedId(r.id);
-                        setError(null);
-                        setMsg(null);
-                      }}
-                    >
-                      فتح
-                    </Button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          </div>
+          <DataTable
+            tableClassName="table--mobile-cards"
+            rows={recons.data ?? []}
+            rowKey={(r) => r.id}
+            columns={[
+              {
+                key: "c0",
+                header: "الحساب",
+                render: (r) => r.treasury_account_name,
+              },
+              {
+                key: "c1",
+                header: "الفترة",
+                render: (r) => r.period,
+              },
+              {
+                key: "c2",
+                header: "رصيد الكشف",
+                numeric: true,
+                render: (r) => fmtMoney(r.statement_balance),
+              },
+              {
+                key: "c3",
+                header: "الفرق",
+                numeric: true,
+                render: (r) => r.difference != null ? fmtMoney(r.difference) : "—",
+              },
+              {
+                key: "c4",
+                header: "الحالة",
+                render: (r) => <DocumentStatusBadge status={r.status} />,
+              },
+              {
+                key: "c5",
+                header: "",
+                render: (r) => (
+                  <>
+  <Button variant="outline-secondary" size="sm" type="button" onClick={() => {
+      setSelectedId(r.id);
+      setError(null);
+      setMsg(null);
+    }}
+  >
+    فتح
+  </Button>
+                  </>
+                ),
+              },
+            ]}
+          />
         )}
       </Card>
         </>
@@ -647,76 +660,92 @@ export default function ReconciliationPage() {
             {(summary?.statement_lines ?? []).length === 0 ? (
               <EmptyState title="لا توجد بنود كشف بعد — أضف بنود الكشف يدويًا." />
             ) : (
-              <div className="table-wrap">
-          <table className="table">
-                <thead>
-                  <tr>
-                    <th>التاريخ</th>
-                    <th>البيان</th>
-                    <th>المبلغ</th>
-                    <th>القيد المطابَق</th>
-                    <th>الفواتير</th>
-                    <th></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(summary?.statement_lines ?? []).map((l) => (
-                    <tr key={l.id}>
-                      <td className="nowrap">{fmtDateDMY(l.line_date)}</td>
-                      <td>{l.description || "—"}</td>
-                      <td className="num">{fmtMoney(l.amount)}</td>
-                      <td>{l.matched_entry_number ?? "غير مطابَق"}</td>
-                      <td>
-                        {(l.invoices ?? []).length === 0 ? (
-                          "—"
-                        ) : (
-                          (l.invoices ?? []).map((inv) => (
-                            <div key={`${inv.source}-${inv.document_id}-${inv.invoice_id}`}>
-                              <Link
-                                to={
-                                  inv.invoice_side === "sales"
-                                    ? `/retail/invoices/${inv.invoice_id}`
-                                    : `/purchasing/invoices/${inv.invoice_id}`
-                                }
-                              >
-                                {inv.invoice_number || `#${inv.invoice_id}`}
-                              </Link>
-                              <span className="text-muted" style={{ fontSize: "0.75rem" }}>
-                                {" "}
-                                {INVOICE_STATUS_AR[inv.invoice_status ?? ""] ?? inv.invoice_status}
-                              </span>
-                            </div>
-                          ))
-                        )}
-                      </td>
-                      <td>
-                        {selected.status === "DRAFT" && (
-                          <>
-                            {l.matched_entry ? (
-                              <Button variant="outline-secondary" size="sm" type="button" disabled={busy} onClick={() => doUnmatch(l.id)}
-                              >
-                                فك المطابقة
-                              </Button>
-                            ) : (
-                              <>
-                                <Button variant="outline-secondary" size="sm" type="button" disabled={busy} onClick={() => doBankLineEntry(l.id, Number(l.amount))}
-                                >
-                                  {Number(l.amount) > 0 ? "إيراد بنكي" : "رسوم بنكية"}
-                                </Button>{" "}
-                                <Button variant="outline-danger" size="sm" type="button" disabled={busy} onClick={() => deleteLine(l.id)}
-                                >
-                                  حذف
-                                </Button>
-                              </>
-                            )}
-                          </>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              </div>
+          <DataTable
+            tableClassName="table--mobile-cards"
+            rows={summary?.statement_lines ?? []}
+            rowKey={(l) => l.id}
+            columns={[
+              {
+                key: "c0",
+                header: "التاريخ",
+                render: (l) => fmtDateDMY(l.line_date),
+              },
+              {
+                key: "c1",
+                header: "البيان",
+                render: (l) => l.description || "—",
+              },
+              {
+                key: "c2",
+                header: "المبلغ",
+                numeric: true,
+                render: (l) => fmtMoney(l.amount),
+              },
+              {
+                key: "c3",
+                header: "القيد المطابَق",
+                render: (l) => l.matched_entry_number ?? "غير مطابَق",
+              },
+              {
+                key: "c4",
+                header: "الفواتير",
+                render: (l) => (
+                  <>
+  {(l.invoices ?? []).length === 0 ? (
+    "—"
+  ) : (
+    (l.invoices ?? []).map((inv) => (
+      <div key={`${inv.source}-${inv.document_id}-${inv.invoice_id}`}>
+        <Link
+          to={
+            inv.invoice_side === "sales"
+              ? `/retail/invoices/${inv.invoice_id}`
+              : `/purchasing/invoices/${inv.invoice_id}`
+          }
+        >
+          {inv.invoice_number || `#${inv.invoice_id}`}
+        </Link>
+        <span className="text-muted" style={{ fontSize: "0.75rem" }}>
+          {" "}
+          {INVOICE_STATUS_AR[inv.invoice_status ?? ""] ?? inv.invoice_status}
+        </span>
+      </div>
+    ))
+  )}
+                  </>
+                ),
+              },
+              {
+                key: "c5",
+                header: "",
+                render: (l) => (
+                  <>
+  {selected.status === "DRAFT" && (
+    <>
+      {l.matched_entry ? (
+        <Button variant="outline-secondary" size="sm" type="button" disabled={busy} onClick={() => doUnmatch(l.id)}
+        >
+          فك المطابقة
+        </Button>
+      ) : (
+        <>
+          <Button variant="outline-secondary" size="sm" type="button" disabled={busy} onClick={() => doBankLineEntry(l.id, Number(l.amount))}
+          >
+            {Number(l.amount) > 0 ? "إيراد بنكي" : "رسوم بنكية"}
+          </Button>{" "}
+          <Button variant="outline-danger" size="sm" type="button" disabled={busy} onClick={() => deleteLine(l.id)}
+          >
+            حذف
+          </Button>
+        </>
+      )}
+    </>
+  )}
+                  </>
+                ),
+              },
+            ]}
+          />
             )}
             {selected.status === "DRAFT" && unmatchedLines.length > 0 && unmatchedBook.length > 0 && (
               <div className="form-grid">
@@ -765,38 +794,53 @@ export default function ReconciliationPage() {
             {(summary?.book_items ?? []).length === 0 ? (
               <EmptyState title="لا توجد قيود دفترية على الحساب في هذه الفترة." />
             ) : (
-              <div className="table-wrap">
-          <table className="table">
-                <thead>
-                  <tr>
-                    <th>القيد</th>
-                    <th>التاريخ</th>
-                    <th>البيان</th>
-                    <th>مدين</th>
-                    <th>دائن</th>
-                    <th>المطابقة</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(summary?.book_items ?? []).map((i) => (
-                    <tr key={i.entry_id}>
-                      <td>{i.number}</td>
-                      <td className="nowrap">{fmtDateDMY(i.entry_date)}</td>
-                      <td>{i.description || "—"}</td>
-                      <td className="num">{fmtMoney(i.debit)}</td>
-                      <td className="num">{fmtMoney(i.credit)}</td>
-                      <td>
-                        {i.matched
-                          ? "مطابَق"
-                          : i.carried
-                            ? "معلّق سابق — غير مطابَق"
-                            : "غير مطابَق"}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              </div>
+          <DataTable
+            tableClassName="table--mobile-cards"
+            rows={summary?.book_items ?? []}
+            rowKey={(_i, idx) => idx}
+            columns={[
+              {
+                key: "c0",
+                header: "القيد",
+                render: (i) => i.number,
+              },
+              {
+                key: "c1",
+                header: "التاريخ",
+                render: (i) => fmtDateDMY(i.entry_date),
+              },
+              {
+                key: "c2",
+                header: "البيان",
+                render: (i) => i.description || "—",
+              },
+              {
+                key: "c3",
+                header: "مدين",
+                numeric: true,
+                render: (i) => fmtMoney(i.debit),
+              },
+              {
+                key: "c4",
+                header: "دائن",
+                numeric: true,
+                render: (i) => fmtMoney(i.credit),
+              },
+              {
+                key: "c5",
+                header: "المطابقة",
+                render: (i) => (
+                  <>
+  {i.matched
+    ? "مطابَق"
+    : i.carried
+      ? "معلّق سابق — غير مطابَق"
+      : "غير مطابَق"}
+                  </>
+                ),
+              },
+            ]}
+          />
             )}
             {(selected.carried_items ?? []).length > 0 && (
               <p className="muted">

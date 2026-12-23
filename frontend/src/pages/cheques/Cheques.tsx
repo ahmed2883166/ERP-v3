@@ -18,7 +18,7 @@ import {
 import { useAuth } from "../../auth";
 import { searchParam } from "../../deepLink";
 import { usePermissions } from "../../permissions";
-import { Card, ChequeStatusBadge, ErrorBox, Loading, PageHeader, useLoad, CreateLink, LoadError, PaymentStatusBadge } from "../../components/ui";
+import { DataTable, Card, ChequeStatusBadge, ErrorBox, Loading, PageHeader, useLoad, CreateLink, LoadError,  } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { todayISO, fmtDateDMY } from "../../dates";
 import { PrintDocumentButton } from "../../components/PrintDocumentButton";
@@ -735,7 +735,7 @@ export default function ChequesPage() {
                                   onChange={(e) =>
                                     setPlan((prev) => ({ ...prev, [inv.id]: Number(e.target.value) }))
                                   }
-                                  style={{ width: "9rem" }}
+                                  style={{ width: "8.5rem" }}
                                 />
                               </td>
                             </tr>
@@ -961,303 +961,298 @@ export default function ChequesPage() {
         ) : (cheques.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد شيكات مطابقة للفلاتر." />
         ) : (
-          <div className="table-wrap">
-            <table className="table sticky-actions table-dense table--mobile-cards">
-              <thead>
-                <tr>
-                  <th>الرقم</th>
-                  <th>النوع</th>
-                  <th>الشريك</th>
-                  <th>البنك</th>
-                  <th className="num">المبلغ</th>
-                  <th>الفواتير</th>
-                  {/* تاريخان في عمود واحد ورقم القيد تحت الحالة: عشرة
-                      أعمدة + أزرار كانت تدفع الجدول 150 بكسل خارج الكارت. */}
-                  <th>الإصدار / الاستحقاق</th>
-                  <th>الحالة</th>
-                  <th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(cheques.data ?? []).map((c) => (
-                  <tr key={c.id}>
-                    <td>{c.cheque_number}</td>
-                    <td>{c.kind_display}</td>
-                    <td>{c.partner_name || "—"}</td>
-                    <td>{c.bank_name}</td>
-                    <td className="num">{fmtMoney(c.amount)}</td>
-                    <td className="nowrap">
-                      {(c.allocations ?? []).length === 0 ? (
-                        c.related_invoice_id ? (
-                          // شيك قديم بلا توزيع: الفاتورة المربوطة تظهر رابطًا
-                          // برقمها إن كان محفوظًا، وبمعرّفها إن لم يكن.
-                          <Link
-                            to={
-                              c.kind === "ISSUED"
-                                ? `/purchasing/invoices/${c.related_invoice_id}`
-                                : `/retail/invoices/${c.related_invoice_id}`
-                            }
-                          >
-                            {c.related_invoice_number || `#${c.related_invoice_id}`}
-                          </Link>
-                        ) : (
-                          "—"
+          <DataTable
+            tableClassName="table--mobile-cards"
+            rows={cheques.data ?? []}
+            rowKey={(c) => c.id}
+            columns={[
+              {
+                key: "c0",
+                header: "الرقم",
+                width: "7rem",
+                emphasis: "name",
+                render: (c) => c.cheque_number,
+                secondary: (c) => c.kind_display,
+              },
+              {
+                key: "c2",
+                header: "الشريك",
+                emphasis: "name",
+                width: "13rem",
+                render: (c) => c.partner_name || "—",
+                // عمود «الفواتير» نزل سطر تفاصيل تحت اسم الشريك بدل عمود
+                // ضيّق يقصّ الأسماء: معيار الجداول — بلا تمرير أفقي.
+                secondary: (c) =>
+                  (c.allocations ?? []).length === 0
+                    ? c.related_invoice_id
+                      ? `فاتورة #${c.related_invoice_id}`
+                      : "بلا فواتير"
+                    : (c.allocations ?? [])
+                        .map(
+                          (a) =>
+                            `${a.invoice_number ?? a.id}: ${fmtMoney(Number(a.amount))}`,
                         )
-                      ) : (
-                        (c.allocations ?? []).map((row) => (
-                          <div key={row.id}>
-                            <Link
-                              to={
-                                c.kind === "ISSUED"
-                                  ? `/purchasing/invoices/${row.invoice_id}`
-                                  : `/retail/invoices/${row.invoice_id}`
-                              }
-                            >
-                              {row.invoice_number || `#${row.invoice_id}`}
-                            </Link>{" "}
-                            {row.invoice_payment_status && (
-                              <PaymentStatusBadge status={row.invoice_payment_status} />
-                            )}
-                          </div>
-                        ))
-                      )}
-                      {c.invoice_link_mismatch && (
-                        <div style={{ fontSize: "0.75rem", color: "#b02a37" }}>
-                          التحصيل لم يقع على الفاتورة المربوطة
-                        </div>
-                      )}
-                      {c.accounting_warning_ar ? (
-                        <div style={{ fontSize: "0.75rem", color: "var(--warning, #b58100)" }}>
-                          {c.accounting_warning_ar}
-                        </div>
-                      ) : null}
-                    </td>
-                    <td className="nowrap">
-                      <div>{fmtDateDMY(c.issue_date)}</div>
-                      <div className="text-muted" style={{ fontSize: "0.75rem" }}>
-                        {fmtDateDMY(c.due_date)}
-                        {c.is_overdue ? " — متأخر" : ""}
-                      </div>
-                      {c.deposit_date && (
-                        <div className="text-muted" style={{ fontSize: "0.75rem" }}>
-                          إيداع {fmtDateDMY(c.deposit_date)}
-                          {c.first_deposit_date && c.first_deposit_date !== c.deposit_date
-                            ? ` (أول إيداع ${fmtDateDMY(c.first_deposit_date)})`
-                            : ""}
-                        </div>
-                      )}
-                      {c.first_deposit_date && c.first_deposit_date !== c.deposit_date && (
-                        <div className="text-muted" style={{ fontSize: "0.75rem" }}>
-                          أول إيداع {fmtDateDMY(c.first_deposit_date)}
-                        </div>
-                      )}
-                      {c.cleared_date && (
-                        <div className="text-muted" style={{ fontSize: "0.75rem" }}>
-                          تصفية {fmtDateDMY(c.cleared_date)}
-                        </div>
-                      )}
-                      {c.bounced_date && (
-                        <div style={{ fontSize: "0.75rem", color: "var(--danger)" }}>
-                          ارتداد {fmtDateDMY(c.bounced_date)}
-                        </div>
-                      )}
-                      <ChequeAging
-                        issueDate={c.issue_date}
-                        dueDate={c.due_date}
-                        status={c.status}
-                        today={today}
-                      />
-                      {c.action_date && (
-                        <div className="text-muted" style={{ fontSize: "0.75rem" }}>
-                          إجراء {fmtDateDMY(c.action_date)}
-                          {c.bounce_reason ? ` — ${c.bounce_reason}` : ""}
-                          {c.cancel_reason ? ` — ${c.cancel_reason}` : ""}
-                        </div>
-                      )}
-                      {(c.replaces_number || (c.replaced_by ?? []).length > 0) && (
-                        <div className="text-muted" style={{ fontSize: "0.75rem" }}>
-                          {c.replaces_number ? `بديل عن ${c.replaces_number}` : ""}
-                          {c.replaces_number && (c.replaced_by ?? []).length > 0 ? " · " : ""}
-                          {(c.replaced_by ?? []).length > 0
-                            ? `استُبدل بـ ${(c.replaced_by ?? [])
-                                .map((r) => r.cheque_number)
-                                .join("، ")}`
-                            : ""}
-                        </div>
-                      )}
-                    </td>
-                    <td>
-                      <ChequeStatusBadge status={c.status} />
-                      {c.journal_entry_number && (
-                        <div className="text-muted" style={{ fontSize: "0.75rem" }}>
-                          قيد {c.journal_entry_number}
-                        </div>
-                      )}
-                      {c.reversal_entry_number && (
-                        <div className="text-muted" style={{ fontSize: "0.75rem" }}>
-                          قيد عكسي {c.reversal_entry_number}
-                        </div>
-                      )}
-                      {Number(c.bounce_fees_total ?? 0) > 0 && (
-                        <div className="text-muted" style={{ fontSize: "0.75rem" }}>
-                          رسوم ارتداد {fmtMoney(c.bounce_fees_total)}
-                        </div>
-                      )}
-                    </td>
-                    <td className="row-actions">
-                      <div className="row-actions-desktop-only row-actions-desktop-only--menu">
-                        <PrintDocumentButton docType="cheque" id={c.id} />{" "}
-                        <Button variant="secondary" size="sm" type="button" onClick={() => setAttachFor(attachFor?.id === c.id ? null : c)}
-                        >
-                          {attachFor?.id === c.id ? "إخفاء" : "مرفقات"}
-                        </Button>{" "}
-                      </div>
-                      <RowActions
-                        compact
-                        menuOnly
-                        mobileActions={
-                          <>
-                            <PrintDocumentButton docType="cheque" id={c.id} />
-                            <Button variant="secondary" size="sm" type="button" onClick={() => setAttachFor(attachFor?.id === c.id ? null : c)}>
-                              {attachFor?.id === c.id ? "إخفاء" : "مرفقات"}
-                            </Button>
-                          </>
-                        }
-                        primary={
-                          <>
-                            {(c.status === "PENDING" || c.status === "DUE") && (
-                              <Button variant="outline-primary" size="sm" type="button" disabled={busy || !canCreate} onClick={() =>
-                                  runAction(
-                                    c,
-                                    "deposit",
-                                    `إيداع الشيك ${c.cheque_number} في البنك للتحصيل؟ لا يُرحَّل أي قيد في هذه الخطوة.`,
-                                  )
-                                }
-                              >
-                                إيداع
-                              </Button>
-                            )}
-                            {(c.status === "PENDING" || c.status === "DUE" || c.status === "UNDER_COLLECTION") && (
-                              <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canCreate} onClick={() => openEdit(c)}>
-                                تعديل
-                              </Button>
-                            )}
-                            {(c.status === "PENDING" || c.status === "DUE" || c.status === "UNDER_COLLECTION") && (
-                              <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canClear} onClick={() => openClear(c)}
-                              >
-                                تحصيل/صرف
-                              </Button>
-                            )}
-                          </>
-                        }
-                      >
-                      {(c.status === "PENDING" || c.status === "DUE") && (
-                        <>
-                          <Button variant="outline-danger" size="sm" type="button" disabled={busy || !canBounce} onClick={() =>
-                              runAction(
-                                c,
-                                "bounce",
-                                `ارتداد الشيك ${c.cheque_number}؟`,
-                              )
-                            }
-                          >
-                            ارتداد
-                          </Button>
-                          <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canCreate} onClick={() =>
-                              runAction(
-                                c,
-                                "cancel",
-                                `إلغاء الشيك ${c.cheque_number}؟`,
-                              )
-                            }
-                          >
-                            إلغاء
-                          </Button>
-                          <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canCreate} onClick={() => void editCheque(c)}>
-                            تعديل
-                          </Button>
-                        </>
-                      )}
-                      {c.status === "BOUNCED" && (
-                        <>
-                          <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canBounce} onClick={() => void chargeFee(c)}>
-                            رسوم ارتداد
-                          </Button>
-                          <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canCreate} onClick={() => void replaceCheque(c)}>
-                            استبدال
-                          </Button>
-                        </>
-                      )}
-                      {c.status === "UNDER_COLLECTION" && (
-                        <>
-                          <Button variant="outline-danger" size="sm" type="button" disabled={busy || !canBounce} onClick={() =>
-                              runAction(
-                                c,
-                                "bounce",
-                                `ارتداد الشيك المودع ${c.cheque_number}؟ لم يُرحَّل شيء بعد فلا قيد عكس.`,
-                              )
-                            }
-                          >
-                            ارتداد
-                          </Button>
-                          <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canCreate} onClick={() =>
-                              runAction(
-                                c,
-                                "cancel",
-                                `سحب/إلغاء الشيك المودع ${c.cheque_number} من البنك؟`,
-                              )
-                            }
-                          >
-                            سحب/إلغاء
-                          </Button>
-                        </>
-                      )}
-                      {(c.status === "UNDER_COLLECTION" ||
-                        c.status === "CANCELLED" ||
-                        // المرتد بعد تحصيل له قيد عكس: مساره عكس الارتداد لا عكس الإجراء.
-                        (c.status === "BOUNCED" && !c.reversal_entry_number)) && (
-                        <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canBounce} onClick={() =>
-                            runAction(
-                              c,
-                              "revert_action",
-                              `عكس إجراء الشيك ${c.cheque_number}؟ يرجّعه لحالته السابقة (انتظار الاستحقاق) بلا قيد محاسبي، بسبب مكتوب.`,
-                            )
-                          }
-                        >
-                          عكس الإجراء
-                        </Button>
-                      )}
-                      {c.status === "CLEARED" && (
-                        <>
-                        <Button variant="outline-danger" size="sm" type="button" disabled={busy || !canBounce} onClick={() =>
-                            runAction(
-                              c,
-                              "bounce",
-                              `ارتداد الشيك المحصَّل ${c.cheque_number}؟ سيُعكَس قيد التحصيل ويعود المستحق كما كان.`,
-                            )
-                          }
-                        >
-                          ارتداد
-                        </Button>
-                          <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canBounce} onClick={() =>
-                              runAction(
-                                c,
-                                "reverse_clearance",
-                                `عكس تحصيل الشيك ${c.cheque_number} لتصحيح خطأ؟ سيُعكَس القيد وتعود الذمة والأعمار كما كانت، والشيك لا يُسجَّل مرتدًا.`,
-                              )
-                            }
-                          >
-                            عكس التحصيل
-                          </Button>
-                        </>
-                      )}
-                      </RowActions>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                        .join("، "),
+              },
+              {
+                key: "c3",
+                header: "البنك",
+                text: true,
+                width: "8rem",
+                render: (c) => c.bank_name,
+              },
+              {
+                key: "c4",
+                header: "المبلغ",
+                numeric: true,
+                render: (c) => fmtMoney(c.amount),
+              },
+              {
+                key: "c6",
+                header: "الإصدار / الاستحقاق",
+                text: true,
+                width: "8.5rem",
+                render: (c) => (
+                  <>
+  <div>{fmtDateDMY(c.issue_date)}</div>
+  <div className="text-muted" style={{ fontSize: "0.75rem" }}>
+    {fmtDateDMY(c.due_date)}
+    {c.is_overdue ? " — متأخر" : ""}
+  </div>
+  {c.deposit_date && (
+    <div className="text-muted" style={{ fontSize: "0.75rem" }}>
+      إيداع {fmtDateDMY(c.deposit_date)}
+      {c.first_deposit_date && c.first_deposit_date !== c.deposit_date
+        ? ` (أول إيداع ${fmtDateDMY(c.first_deposit_date)})`
+        : ""}
+    </div>
+  )}
+  {c.first_deposit_date && c.first_deposit_date !== c.deposit_date && (
+    <div className="text-muted" style={{ fontSize: "0.75rem" }}>
+      أول إيداع {fmtDateDMY(c.first_deposit_date)}
+    </div>
+  )}
+  {c.cleared_date && (
+    <div className="text-muted" style={{ fontSize: "0.75rem" }}>
+      تصفية {fmtDateDMY(c.cleared_date)}
+    </div>
+  )}
+  {c.bounced_date && (
+    <div style={{ fontSize: "0.75rem", color: "var(--danger)" }}>
+      ارتداد {fmtDateDMY(c.bounced_date)}
+    </div>
+  )}
+  <ChequeAging
+    issueDate={c.issue_date}
+    dueDate={c.due_date}
+    status={c.status}
+    today={today}
+  />
+  {c.action_date && (
+    <div className="text-muted" style={{ fontSize: "0.75rem" }}>
+      إجراء {fmtDateDMY(c.action_date)}
+      {c.bounce_reason ? ` — ${c.bounce_reason}` : ""}
+      {c.cancel_reason ? ` — ${c.cancel_reason}` : ""}
+    </div>
+  )}
+  {(c.replaces_number || (c.replaced_by ?? []).length > 0) && (
+    <div className="text-muted" style={{ fontSize: "0.75rem" }}>
+      {c.replaces_number ? `بديل عن ${c.replaces_number}` : ""}
+      {c.replaces_number && (c.replaced_by ?? []).length > 0 ? " · " : ""}
+      {(c.replaced_by ?? []).length > 0
+        ? `استُبدل بـ ${(c.replaced_by ?? [])
+            .map((r) => r.cheque_number)
+            .join("، ")}`
+        : ""}
+    </div>
+  )}
+                  </>
+                ),
+              },
+              {
+                key: "c7",
+                header: "الحالة",
+                text: true,
+                width: "8.5rem",
+                render: (c) => (
+                  <>
+  <ChequeStatusBadge status={c.status} />
+  {c.journal_entry_number && (
+    <div className="text-muted" style={{ fontSize: "0.75rem" }}>
+      قيد {c.journal_entry_number}
+    </div>
+  )}
+  {c.reversal_entry_number && (
+    <div className="text-muted" style={{ fontSize: "0.75rem" }}>
+      قيد عكسي {c.reversal_entry_number}
+    </div>
+  )}
+  {Number(c.bounce_fees_total ?? 0) > 0 && (
+    <div className="text-muted" style={{ fontSize: "0.75rem" }}>
+      رسوم ارتداد {fmtMoney(c.bounce_fees_total)}
+    </div>
+  )}
+                  </>
+                ),
+              },
+              {
+                key: "c8",
+                header: "إجراءات",
+                width: "3.5rem",
+                render: (c) => (
+                  <>
+  <div className="row-actions-desktop-only row-actions-desktop-only--menu">
+    <PrintDocumentButton docType="cheque" id={c.id} />{" "}
+    <Button variant="secondary" size="sm" type="button" onClick={() => setAttachFor(attachFor?.id === c.id ? null : c)}
+    >
+      {attachFor?.id === c.id ? "إخفاء" : "مرفقات"}
+    </Button>{" "}
+  </div>
+  <RowActions
+    compact
+    menuOnly
+    mobileActions={
+      <>
+        <PrintDocumentButton docType="cheque" id={c.id} />
+        <Button variant="secondary" size="sm" type="button" onClick={() => setAttachFor(attachFor?.id === c.id ? null : c)}>
+          {attachFor?.id === c.id ? "إخفاء" : "مرفقات"}
+        </Button>
+      </>
+    }
+    primary={
+      <>
+        {(c.status === "PENDING" || c.status === "DUE") && (
+          <Button variant="outline-primary" size="sm" type="button" disabled={busy || !canCreate} onClick={() =>
+              runAction(
+                c,
+                "deposit",
+                `إيداع الشيك ${c.cheque_number} في البنك للتحصيل؟ لا يُرحَّل أي قيد في هذه الخطوة.`,
+              )
+            }
+          >
+            إيداع
+          </Button>
+        )}
+        {(c.status === "PENDING" || c.status === "DUE" || c.status === "UNDER_COLLECTION") && (
+          <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canCreate} onClick={() => openEdit(c)}>
+            تعديل
+          </Button>
+        )}
+        {(c.status === "PENDING" || c.status === "DUE" || c.status === "UNDER_COLLECTION") && (
+          <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canClear} onClick={() => openClear(c)}
+          >
+            تحصيل/صرف
+          </Button>
+        )}
+      </>
+    }
+  >
+  {(c.status === "PENDING" || c.status === "DUE") && (
+    <>
+      <Button variant="outline-danger" size="sm" type="button" disabled={busy || !canBounce} onClick={() =>
+          runAction(
+            c,
+            "bounce",
+            `ارتداد الشيك ${c.cheque_number}؟`,
+          )
+        }
+      >
+        ارتداد
+      </Button>
+      <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canCreate} onClick={() =>
+          runAction(
+            c,
+            "cancel",
+            `إلغاء الشيك ${c.cheque_number}؟`,
+          )
+        }
+      >
+        إلغاء
+      </Button>
+      <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canCreate} onClick={() => void editCheque(c)}>
+        تعديل
+      </Button>
+    </>
+  )}
+  {c.status === "BOUNCED" && (
+    <>
+      <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canBounce} onClick={() => void chargeFee(c)}>
+        رسوم ارتداد
+      </Button>
+      <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canCreate} onClick={() => void replaceCheque(c)}>
+        استبدال
+      </Button>
+    </>
+  )}
+  {c.status === "UNDER_COLLECTION" && (
+    <>
+      <Button variant="outline-danger" size="sm" type="button" disabled={busy || !canBounce} onClick={() =>
+          runAction(
+            c,
+            "bounce",
+            `ارتداد الشيك المودع ${c.cheque_number}؟ لم يُرحَّل شيء بعد فلا قيد عكس.`,
+          )
+        }
+      >
+        ارتداد
+      </Button>
+      <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canCreate} onClick={() =>
+          runAction(
+            c,
+            "cancel",
+            `سحب/إلغاء الشيك المودع ${c.cheque_number} من البنك؟`,
+          )
+        }
+      >
+        سحب/إلغاء
+      </Button>
+    </>
+  )}
+  {(c.status === "UNDER_COLLECTION" ||
+    c.status === "CANCELLED" ||
+    // المرتد بعد تحصيل له قيد عكس: مساره عكس الارتداد لا عكس الإجراء.
+    (c.status === "BOUNCED" && !c.reversal_entry_number)) && (
+    <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canBounce} onClick={() =>
+        runAction(
+          c,
+          "revert_action",
+          `عكس إجراء الشيك ${c.cheque_number}؟ يرجّعه لحالته السابقة (انتظار الاستحقاق) بلا قيد محاسبي، بسبب مكتوب.`,
+        )
+      }
+    >
+      عكس الإجراء
+    </Button>
+  )}
+  {c.status === "CLEARED" && (
+    <>
+    <Button variant="outline-danger" size="sm" type="button" disabled={busy || !canBounce} onClick={() =>
+        runAction(
+          c,
+          "bounce",
+          `ارتداد الشيك المحصَّل ${c.cheque_number}؟ سيُعكَس قيد التحصيل ويعود المستحق كما كان.`,
+        )
+      }
+    >
+      ارتداد
+    </Button>
+      <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canBounce} onClick={() =>
+          runAction(
+            c,
+            "reverse_clearance",
+            `عكس تحصيل الشيك ${c.cheque_number} لتصحيح خطأ؟ سيُعكَس القيد وتعود الذمة والأعمار كما كانت، والشيك لا يُسجَّل مرتدًا.`,
+          )
+        }
+      >
+        عكس التحصيل
+      </Button>
+    </>
+  )}
+  </RowActions>
+                  </>
+                ),
+              },
+            ]}
+          />
         )}
       </Card>
       {attachFor && (

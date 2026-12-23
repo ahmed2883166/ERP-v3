@@ -284,6 +284,11 @@ DATABASES = {"default": _database_config}
 # بعد أي تفريغ غير مثبَّط، فلا أثر وظيفي للاستثناء.
 TEST_NON_SERIALIZED_APPS = ["django.contrib.contenttypes", "django.contrib.auth", "modules", "permissions"]
 
+# حدّ زمني لكل تست: تست معلّق يفشل باسمه بعد ٥ دقائق بدل أن يستهلك مهلة
+# الشارد كلها (٦٠ دقيقة). التفصيل في erp_v3/test_runner.py.
+TEST_TIMEOUT_SECONDS = int(os.environ.get("ERP_TEST_TIMEOUT_SECONDS", "300"))
+TEST_RUNNER = "erp_v3.test_runner.TimeoutDiscoverRunner"
+
 AUTH_USER_MODEL = "core.User"
 
 AUTH_PASSWORD_VALIDATORS = [

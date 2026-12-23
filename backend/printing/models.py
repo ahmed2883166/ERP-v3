@@ -30,6 +30,7 @@ DOC_TYPES = [
     ("cheque", "شيك"),
     ("subcontractor_certificate", "مستخلص مقاول"),
     ("waybill", "بوليصة نقل"),
+    ("journal_entry", "قيد يومية"),
     ("payslip", "قسيمة راتب"),
     ("trial_balance", "ميزان المراجعة"),
     ("income_statement", "قائمة الدخل"),

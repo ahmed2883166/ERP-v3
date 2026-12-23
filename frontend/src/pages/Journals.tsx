@@ -22,6 +22,7 @@ import { todayISO, fmtDateDMY } from "../dates";
 import { journalSideLabel } from "../journalLines";
 import { DateInput } from "../components/DateInput";
 import { DocumentChatter } from "../components/DocumentChatter";
+import { PrintDocumentButton } from "../components/PrintDocumentButton";
 import { Button } from "../components/Button";
 import { RowActions } from "../components/RowActions";
 import { EmptyState } from "../components/EmptyState";
@@ -66,6 +67,9 @@ const STATUS_OPTIONS = [
 ];
 
 export default function JournalsPage() {
+  // معاينة طباعة القيد: الحالة في الصفحة لا في قائمة الصف (القائمة تُفكَّك
+  // بأي نقرة فتغلق المعاينة التي فتحها زرها).
+  const [printId, setPrintId] = useState<number | null>(null);
   // القيد المفتوح يأتي من الرابط (?open=123): شاشة المستند الأصلي تصل
   // إلى قيده مباشرة، والقائمة نفسها تفتحه بالضغط على الصف.
   const [params, setParams] = useSearchParams();
@@ -572,6 +576,26 @@ export default function JournalsPage() {
                     render: (j) => j.number ?? j.id,
                   },
                   {
+                    key: "source",
+                    header: "المصدر",
+                    width: "9rem",
+                    render: (j) => (
+                      <>
+                        <div className="small">{j.source_label || "—"}</div>
+                        {sourceDocumentUrl(j) && (
+                          <Link
+                            className="small"
+                            to={sourceDocumentUrl(j) ?? ""}
+                            title="فتح المستند الأصلي"
+                            onClick={(event) => event.stopPropagation()}
+                          >
+                            {j.source_number || "فتح المستند"}
+                          </Link>
+                        )}
+                      </>
+                    ),
+                  },
+                  {
                     key: "entry_date",
                     header: "التاريخ",
                     date: true,
@@ -593,26 +617,6 @@ export default function JournalsPage() {
                           <div className="muted small">
                             بعملة {j.currency_code} (سعر {j.exchange_rate})
                           </div>
-                        )}
-                      </>
-                    ),
-                  },
-                  {
-                    key: "source",
-                    header: "المصدر",
-                    width: "9rem",
-                    render: (j) => (
-                      <>
-                        <div className="small">{j.source_label || "—"}</div>
-                        {sourceDocumentUrl(j) && (
-                          <Link
-                            className="small"
-                            to={sourceDocumentUrl(j) ?? ""}
-                            title="فتح المستند الأصلي"
-                            onClick={(event) => event.stopPropagation()}
-                          >
-                            {j.source_number || "فتح المستند"}
-                          </Link>
                         )}
                       </>
                     ),
@@ -642,6 +646,9 @@ export default function JournalsPage() {
                             </Button>
                           }
                         >
+                          <Button variant="outline-secondary" size="sm" type="button" onClick={() => setPrintId(j.id)}>
+                            طباعة
+                          </Button>
                           <Button
                             variant="outline-secondary"
                             size="sm"
@@ -704,6 +711,14 @@ export default function JournalsPage() {
         <div style={{ marginTop: "0.75rem" }}>
           <JournalEntryDetail id={detailId} companyId={companyId} onClose={closeEntry} />
         </div>
+      )}
+      {printId !== null && (
+        <PrintDocumentButton
+          docType="journal_entry"
+          id={printId}
+          open
+          onClose={() => setPrintId(null)}
+        />
       )}
       {historyDoc && (
         <Card title={`سجل القيد رقم ${historyDoc.number ?? historyDoc.id}`}>

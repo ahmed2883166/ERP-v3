@@ -33,6 +33,7 @@ export type PrintDocType =
   | "subcontractor_certificate"
   | "waybill"
   | "payslip"
+  | "journal_entry"
   | "trial_balance"
   | "vat_return"
   | "income_statement"
@@ -85,6 +86,7 @@ export const PRINT_DOC_TYPE_LABELS: Record<PrintDocType, string> = {
   subcontractor_certificate: "مستخلص مقاول",
   waybill: "بوليصة نقل",
   payslip: "قسيمة راتب",
+  journal_entry: "قيد يومية",
   trial_balance: "ميزان المراجعة",
   vat_return: "إقرار ضريبة القيمة المضافة",
   cash_flow: "قائمة التدفقات النقدية",

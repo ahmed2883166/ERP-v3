@@ -892,7 +892,6 @@ def set_cheque_allocations(cheque, allocations, *, user=None, active_branch=None
     return cheque
 
 
-@transaction.atomic
 def _post_clearance_fx(cheque, *, rate, branch, user, confirm_negative_treasury=None):
     """فرق صرف تحصيل شيك أجنبي — على حسابه لا على الصندوق.
 
@@ -950,10 +949,14 @@ def _reverse_clearance_fx(cheque, *, user=None):
 
     txn = cheque.clearance_fx_transaction
     if txn.journal_entry_id and txn.journal_entry.status == "POSTED":
-        reverse_treasury_transaction(txn, created_by=user)
+        # from_document: الحركة موسمة بمصدر المستند (الشيك) فحارس الخزينة
+        # يرفض عكسها مباشرة ويوجّه لشاشة المستند — ونحن في مسار عكس
+        # المستند نفسه (عكس التحصيل/الارتداد).
+        reverse_treasury_transaction(txn, created_by=user, from_document=True)
     return txn
 
 
+@transaction.atomic
 def clear_cheque(
     cheque,
     *,

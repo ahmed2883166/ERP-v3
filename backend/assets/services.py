@@ -2162,6 +2162,10 @@ def dispose_component(
     if component.status != AssetComponent.Status.ACTIVE:
         raise ValueError("المكوّن غير نشط.")
     disposal_date = _as_date(disposal_date, "تاريخ الاستبعاد")
+    # استبعاد بتاريخ مستقبلي كان يجزّئ الإهلاك ويرحّل قيد بيع ويغلق المكوّن
+    # الآن: حدث لم يقع بعد يقلب قيمة دفترية وأرباحًا وخسائر اليوم. نفس
+    # حارس الاستبعاد الكامل — كان مفقودًا في مسار المكوّن وحده.
+    disposal_date = assert_not_future(disposal_date, label="تاريخ الاستبعاد", today=clock_today())
     # فحص finiteness قبل المقارنة: NaN يفجّر `< 0` بـInvalidOperation (500)،
     # وInfinity يمرّ إلى القيد.
     try:
@@ -2300,6 +2304,9 @@ def replace_component(
     if old.status != AssetComponent.Status.ACTIVE:
         raise ValueError("المكوّن القديم غير نشط.")
     replacement_date = _as_date(replacement_date, "تاريخ الاستبدال")
+    # استبدال بتاريخ مستقبلي: جزئية إهلاك ورجل شراء وتقاعد مكوّن — كلها
+    # أثر اليوم لحدث لم يقع. نفس حارس الاستبعاد الكامل.
+    replacement_date = assert_not_future(replacement_date, label="تاريخ الاستبدال", today=clock_today())
     # بوابة على بداية المكوّن القديم نفسه، لا الرئيسي وحده.
     old_start = old.depreciation_start_date or asset.depreciation_start_date
     if replacement_date < old_start:

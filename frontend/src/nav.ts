@@ -154,6 +154,8 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/foreigntrade/lcs",
   "/foreigntrade/lcs/new",
   "/foreigntrade/customs",
+  "/foreigntrade/lc-margins",
+  "/foreigntrade/cost-payments",
   "/foreigntrade/profitability",
   "/logistics/owner-settlements",
   "/logistics/claims",

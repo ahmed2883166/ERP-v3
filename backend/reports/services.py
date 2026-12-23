@@ -88,6 +88,7 @@ OTHER_EXPENSE_CODES = {
     "6000",
     "6010",  # مصروفات بنكية وعمولات
     "6100",
+    "6110",  # مصروفات التصدير والشحن الخارجي
     "6200",
     "6210",
     "6220",
@@ -107,6 +108,7 @@ ASSET_CODES = {
     "1020",  # صندوق النثريات (يُنشأ عند الحاجة)
     "1100",
     "1120",
+    "1125",  # أوراق قبض — شيكات تحت التحصيل (بند ٣٦)
     "1140",  # ضريبة خصم منبع مدينة
     "1150",
     "1155",  # عجز عهدة محمَّل على الموظف (حساب مستقل عن سلف الموظفين)
@@ -119,7 +121,9 @@ ASSET_CODES = {
     "1210",  # بضاعة مسلّمة لم تُفوتر
     "1220",  # تكلفة نقل مؤجلة لبوالص مسلمة لم تُفوتر
     "1230",  # ذمم غير مفوترة — بوالص مسلمة
+    "1235",  # رسوم جمركية عابرة (أصل متداول — يُصفَّر عند استلام الشحنة)
     "1240",  # أعمال تحت التنفيذ (M-101)
+    "1260",  # هامش اعتماد مستندي — أصل متداول محجوز لدى البنك
     "1300",
     "1310",
     "1400",
@@ -154,6 +158,7 @@ CURRENT_ASSET_CODES = {
     "1020",
     "1100",
     "1120",
+    "1125",  # أوراق قبض — شيكات تحت التحصيل (بند ٣٦)
     "1140",
     "1150",
     "1155",
@@ -165,7 +170,9 @@ CURRENT_ASSET_CODES = {
     "1210",
     "1220",
     "1230",  # ذمم غير مفوترة — بوالص مسلمة
+    "1235",  # رسوم جمركية عابرة (أصل متداول — يُصفَّر عند استلام الشحنة)
     "1240",  # أعمال تحت التنفيذ (M-101)
+    "1260",  # هامش اعتماد مستندي — أصل متداول
     "1300",
     "1310",
     "1420",  # ذمم تعويضات تأمين الأصول — أصل متداول
@@ -2318,6 +2325,62 @@ def control_account_gaps(company, as_of_date, branch=None) -> dict:
     }
 
 
+def _medical_cheques_as_of(company, invoices, as_of_date, branch=None):
+    """سداد شيكات المرضى/التأمين المرتبطة بفواتير الزيارة — {(نوع، فاتورة): مبلغ}.
+
+    الشيك الوارد الطبي يُسجَّل على فاتورة الزيارة: المؤجل منه يرحّل قيد
+    استلام (مدين أوراق قبض / دائن 1100 أو 1120) فيُخفض الذمة فورًا،
+    والفوري يخفضها عند التحصيل (مدين البنك / دائن الذمة). التقرير كان
+    يقرأ التحصيلات النقدية وحدها، فتبقى الذمة في الأعمار بعد سدادها
+    بالشيك — وهو جذر بند ١٤.
+    """
+    from accounting.services import entry_active_as_of
+    from cheques.models import Cheque
+
+    invoice_ids = [inv.pk for inv in invoices]
+    if not invoice_ids:
+        return {}
+    rows = list(
+        Cheque.objects.filter(
+            company=company,
+            kind=Cheque.Kind.RECEIVED,
+            medical_invoice_id__in=invoice_ids,
+            party_type__in=(Cheque.PartyType.PATIENT, Cheque.PartyType.INSURANCE),
+            **({"branch": branch} if branch is not None else {}),
+        )
+        .exclude(status=Cheque.Status.CANCELLED)
+        .select_related("post_dated_receipt_entry", "journal_entry")
+    )
+    if not rows:
+        return {}
+    entry_ids = [
+        entry_id for row in rows for entry_id in (row.post_dated_receipt_entry_id, row.journal_entry_id) if entry_id
+    ]
+    flips = journal_reversal_flips(entry_ids)
+    out = {}
+    for cheque in rows:
+        settled_on = None
+        entry = None
+        if cheque.post_dated_receipt_entry_id:
+            entry = cheque.post_dated_receipt_entry
+            settled_on = cheque.issue_date
+        elif cheque.journal_entry_id and cheque.cleared_date:
+            entry = cheque.journal_entry
+            settled_on = cheque.cleared_date
+        if settled_on is None or settled_on > as_of_date:
+            continue
+        if not entry_active_as_of(
+            entry.pk if entry is not None else None,
+            flips,
+            as_of_date,
+            entry_status=entry.status if entry is not None else None,
+        ):
+            continue
+        key = ("INSURANCE" if cheque.party_type == Cheque.PartyType.INSURANCE else "PATIENT", cheque.medical_invoice_id)
+        out[key] = out.get(key, Decimal("0")) + (cheque.amount or Decimal("0"))
+    return out
+
+
 def medical_receivables_aging(company, as_of_date, branch=None) -> dict:
     """أعمار ذمم المرضى وشركات التأمين — فاتورة الزيارة المرحّلة.
 
@@ -2379,6 +2442,11 @@ def medical_receivables_aging(company, as_of_date, branch=None) -> dict:
             "insurers": [],
         }
 
+    # بند ١٤: شيكات المرضى والتأمين المرتبطة بالفاتورة سدادٌ لا يظهر في
+    # VisitPayment (قيدها 1120/1100 لا حركة خزينة)، فكانت الأعمار تتجاهلها
+    # وتنفصل عن الدفتر بمئات الآلاف. تُحمَّل مرة واحدة وتُخصم من مستحق
+    # الفاتورة بنفس منطق `medical._cheque_settled` لكن «حتى تاريخ».
+    cheque_settled = _medical_cheques_as_of(company, invoices, as_of_date, branch)
     paid = {"PATIENT": {}, "INSURANCE": {}}
     # بند ١٨٠: تحصيل فبراير لا يُخصم من أعمار يناير — بلا فلتر التاريخ كان
     # تقرير أي تاريخ سابق للتحصيل يقرأه مسدَّدًا (حصة يناير 10,000 حُصّلت
@@ -2427,8 +2495,16 @@ def medical_receivables_aging(company, as_of_date, branch=None) -> dict:
     for invoice in invoices:
         age = (as_of_date - invoice.invoice_date).days
         bucket = _bucket(age)
-        patient_due = (invoice.patient_share or Decimal("0")) - paid["PATIENT"].get(invoice.pk, Decimal("0"))
-        insurance_due = (invoice.insurance_share or Decimal("0")) - paid["INSURANCE"].get(invoice.pk, Decimal("0"))
+        patient_due = (
+            (invoice.patient_share or Decimal("0"))
+            - paid["PATIENT"].get(invoice.pk, Decimal("0"))
+            - cheque_settled.get(("PATIENT", invoice.pk), Decimal("0"))
+        )
+        insurance_due = (
+            (invoice.insurance_share or Decimal("0"))
+            - paid["INSURANCE"].get(invoice.pk, Decimal("0"))
+            - cheque_settled.get(("INSURANCE", invoice.pk), Decimal("0"))
+        )
         # فائض سداد (12,000 على حصة 10,000) رصيد لصالح المريض/التأمين:
         # كان يختفي بشرط due>0 فيزيد صافي التقرير عن الدفتر بالفائض.
         if patient_due < 0:
@@ -2605,6 +2681,13 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
     # بند ١٨٢: مستند تكاليف عُكس لاحقًا كان يسقط من كل التواريخ، فيغيب
     # مورّده من التقرير التاريخي. القاعدة التاريخية في landed_docs_as_of.
     partner_ids |= {doc.supplier_id for doc in landed_docs_as_of(company, branch=branch, as_of_date=as_of_date)}
+    # ذمة شحنة الاستيراد المستلمة: قيد الاستلام يفتح 2000 دائنًا، والشحنة
+    # ليست فاتورة شراء فلا مورّدها يدخل القائمة أصلًا — أكبر التزام في شركة
+    # استيراد كان غائبًا عن الأعمار تمامًا (سيناريو الست سنوات: 107,527.20).
+    from foreigntrade.services import shipment_supplier_liabilities
+
+    shipment_rows = shipment_supplier_liabilities(company, branch=branch, as_of_date=as_of_date)
+    partner_ids |= {row["supplier_id"] for row in shipment_rows}
     if branch is None:
         partner_ids |= set(
             Supplier.objects.filter(company=company).exclude(opening_balance=0).values_list("pk", flat=True)
@@ -2843,6 +2926,40 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
             {
                 "supplier_id": row["supplier_id"],
                 "supplier_name": supplier.name if supplier else "",
+                "current": Decimal("0"),
+                "1_30": Decimal("0"),
+                "31_60": Decimal("0"),
+                "61_90": Decimal("0"),
+                "over_90": Decimal("0"),
+                "total": Decimal("0"),
+            },
+        )
+        entry[bucket] += bal
+        entry["total"] += bal
+
+    # ذمة شحنات الاستيراد في شريحة عمر تاريخ الاستلام — نفس قاعدة
+    # التكاليف الإضافية (PP-01): مستند بدينه وتاريخه.
+    for row in shipment_rows:
+        bal = row["remaining"]
+        if bal <= 0:
+            continue
+        age = (as_of_date - row["document_date"]).days
+        if age <= 0:
+            bucket = "current"
+        elif age <= 30:
+            bucket = "1_30"
+        elif age <= 60:
+            bucket = "31_60"
+        elif age <= 90:
+            bucket = "61_90"
+        else:
+            bucket = "over_90"
+        buckets[bucket] += bal
+        entry = per_supplier.setdefault(
+            row["supplier_id"],
+            {
+                "supplier_id": row["supplier_id"],
+                "supplier_name": row["supplier_name"],
                 "current": Decimal("0"),
                 "1_30": Decimal("0"),
                 "31_60": Decimal("0"),
@@ -10155,6 +10272,55 @@ def _cfi_fx_movements(company, date_from, date_to, branch=None):
     return movements
 
 
+def _cfi_opening_movements(company, date_from, date_to, branch=None):
+    """حركة قيود الأرصدة الافتتاحية داخل الفترة لكل حساب، بالاتجاه الطبيعي.
+
+    رصيد بداية لا نشاط: قيد افتتاحي على احتجاز تأمين 2320 أو ذمم غير مفوترة
+    1230 كان يدخل «تغير رأس المال العامل» فيظهر تدفقًا تشغيليًا وهميًا
+    وفرقًا في «غير مصنف» (بند ١٨). يُستبعد بنفس منطق فروق إعادة التقييم.
+    """
+    from accounting.services import effective_journal_lines
+
+    qs = effective_journal_lines(company).filter(
+        entry__entry_date__gte=date_from,
+        entry__entry_date__lte=date_to,
+        entry__source_type__in=OPENING_SOURCE_TYPES,
+    )
+    if branch is not None:
+        from accounting.services import branch_line_q
+
+        qs = qs.filter(branch_line_q(branch))
+    movements = defaultdict(lambda: ZERO)
+    for row in qs.values("account__code", "account__kind", "debit", "credit"):
+        net = Decimal(row["debit"] or 0) - Decimal(row["credit"] or 0)
+        if row["account__kind"] in ("liability", "equity", "revenue"):
+            net = -net
+        movements[row["account__code"]] += net
+    return movements
+
+
+def _cfi_unclassified_accounts(index, claimed, company):
+    """حسابات لها رصيد ولم تدخل أي مجموعة ولا هي نقد — للتشخيص.
+
+    بند ١٨: كان الفرق يظهر كرقم في «غير مصنف» بلا بيان أي حساب سقط. هذه
+    القائمة تسمّي الحسابات الساقطة برصيدها، فمن يرى `reconciles=false`
+    يعرف فورًا أي حساب يحتاج تصنيفًا (`statement_class`) أو جذرًا في مجموعة.
+    """
+    cash_codes = _cash_codes(company)
+    rows = []
+    for code in sorted(index):
+        row = index[code]
+        if code in claimed or code in cash_codes:
+            continue
+        if row.get("kind") not in ("asset", "liability"):
+            continue
+        balance = _cfi_signed(row)
+        if balance == ZERO:
+            continue
+        rows.append({"code": code, "account": row.get("account") or "", "balance": _money(balance)})
+    return rows
+
+
 def _cfi_account_tree(company):
     """خريطة كود ← كود الأب من دليل حسابات الشركة (فراغ للجذر)."""
     from accounting.models import ChartOfAccount
@@ -10272,7 +10438,7 @@ def _cfi_other_operating(company, claimed, parents):
     return assets, liabilities
 
 
-def _cfi_period_movement(company, date_from, date_to, codes, branch=None):
+def _cfi_period_movement(company, date_from, date_to, codes, branch=None, source_prefix=None):
     """(مدين، دائن) لحركة الفترة على أكواد — **بلا قيود الإقفال**.
 
     التسويات غير النقدية كانت تُحسب **فرق رصيدين تراكميين**، وقيد الإقفال
@@ -10291,6 +10457,10 @@ def _cfi_period_movement(company, date_from, date_to, codes, branch=None):
         )
         .exclude(entry__source_type="closing")
     )
+    if source_prefix:
+        # بند ١٨: تسوية فروق العملة تقتصر على إعادة التقييم (`fx_`) لا على
+        # الفرق المحقق الذي دخل النقد فعلًا.
+        lines = lines.filter(entry__source_type__startswith=source_prefix)
     if branch is not None:
         lines = lines.filter(branch_line_q(branch))
     totals = lines.aggregate(debit=Sum("debit"), credit=Sum("credit"))
@@ -10333,8 +10503,17 @@ def cash_flow_indirect(company, date_from, date_to, branch=None):
         revenue_codes = _codes(revenue_roots)
         # الحركة داخل الفترة بلا قيود الإقفال — لا فرق رصيدين تراكميين
         # (بند #١: الإقفال يصفّر المصروف فتطلع التسوية صفرًا في كل سنة مقفلة).
-        expense_debit, expense_credit = _cfi_period_movement(company, date_from, date_to, expense_codes, branch=branch)
-        revenue_debit, revenue_credit = _cfi_period_movement(company, date_from, date_to, revenue_codes, branch=branch)
+        # بند ١٨: فرق العملة **المحقق** (من تحصيل/سداد فعلي) نقد دخل فعلًا
+        # ويُلتقط عبر تغير رأس المال العامل، فإدخاله هنا كتسوية غير نقدية
+        # يخصمه مرتين ويترك فرقًا في «غير مصنف». التسوية تقتصر على قيود
+        # إعادة التقييم (`fx_`) — أي الفرق غير المحقق وحده.
+        fx_only = "fx_" if key == "fx_differences" else None
+        expense_debit, expense_credit = _cfi_period_movement(
+            company, date_from, date_to, expense_codes, branch=branch, source_prefix=fx_only
+        )
+        revenue_debit, revenue_credit = _cfi_period_movement(
+            company, date_from, date_to, revenue_codes, branch=branch, source_prefix=fx_only
+        )
         expense_part = expense_debit - expense_credit
         revenue_part = revenue_credit - revenue_debit
         # مصروف غير نقدي يُضاف للربح، وإيراد غير نقدي يُخصم منه.
@@ -10345,6 +10524,11 @@ def cash_flow_indirect(company, date_from, date_to, branch=None):
     nrv_amount = Decimal(next(a["amount"] for a in adjustments if a["key"] == "nrv_write_down"))
 
     fx_movements = _cfi_fx_movements(company, date_from, date_to, branch=branch)
+    # بند ١٨: الرصيد الافتتاحي ليس تدفقًا. حركة قيد افتتاحي على 2320/1230
+    # داخل الفترة كانت تُقرأ «تغيرًا في رأس المال العامل» فيظهر تدفق
+    # تشغيلي وهمي (الطبية 2020: 13,080 من افتتاحيات غير نقدية). تُستبعد
+    # من التغير كما تُستبعد فروق إعادة التقييم.
+    opening_movements = _cfi_opening_movements(company, date_from, date_to, branch=branch)
     working_capital = []
     working_capital_total = ZERO
     product_accounts = _product_account_codes(company)
@@ -10360,6 +10544,8 @@ def cash_flow_indirect(company, date_from, date_to, branch=None):
         # صافي الربح، وإدخاله في التغير يحسبه مرتين. يُستبعد من الطرفين.
         asset_change -= sum((fx_movements.get(code, ZERO) for code in asset_codes), ZERO)
         liability_change -= sum((fx_movements.get(code, ZERO) for code in liability_codes), ZERO)
+        asset_change -= sum((opening_movements.get(code, ZERO) for code in asset_codes), ZERO)
+        liability_change -= sum((opening_movements.get(code, ZERO) for code in liability_codes), ZERO)
         if key == "inventory":
             # تخفيض NRV أنقص المخزون بلا نقد: يُستبعد من التغير النقدي.
             asset_change += nrv_amount
@@ -10436,6 +10622,9 @@ def cash_flow_indirect(company, date_from, date_to, branch=None):
         "fx_effect": _money(fx_effect),
         "unclassified": _money(unclassified),
         "difference": _money(unclassified),
+        # بند ١٨: الحسابات ذات الرصيد التي لم تدخل أي مجموعة ولا هي نقد.
+        # تُعرض صراحة («بنود تحتاج تصنيف») فلا يبقى الفرق رقمًا مجهولًا.
+        "unclassified_accounts": _cfi_unclassified_accounts(closing_index, claimed, company),
         "reconciles": unclassified == ZERO,
         "net_cash_flow": _money(total_net),
         "direct_net_cash_flow": _money(direct_net),

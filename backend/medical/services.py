@@ -1417,12 +1417,41 @@ def reverse_visit_invoice(
 # ---------------------------------------------------------------------------
 
 
+def _cheque_settled(invoice, kind):
+    """ما سدّده شيك وارد مرتبط بالفاتورة (بند ٢ و٣).
+
+    الشيك الوارد الطبي يُسجَّل على فاتورة الزيارة، وقيد استلامه (أو تحصيله
+    الفوري) يخفض ذمة الطرف في الدفاتر. قبل هذا الربط كان المستحق يُحسب من
+    `VisitPayment` وحدها، فيبقى كاملًا رغم الشيك ويُقبل تحصيل نقدي ثانٍ —
+    تحصيل مزدوج صامت (24,000 في تقرير السيناريو).
+    """
+    from cheques.models import Cheque
+
+    cheques = Cheque.objects.filter(
+        company_id=invoice.company_id,
+        kind=Cheque.Kind.RECEIVED,
+        medical_invoice_id=invoice.pk,
+        party_type=Cheque.PartyType.PATIENT if kind == VisitPayment.Kind.PATIENT else Cheque.PartyType.INSURANCE,
+    ).exclude(status=Cheque.Status.CANCELLED)
+    total = Decimal("0")
+    for cheque in cheques:
+        if cheque.status == Cheque.Status.BOUNCED and cheque.reversal_entry_id is None:
+            # مرتد ولم يُعَد تقديمه: ذمته عادت، فلا يُحسب سدادًا.
+            continue
+        total += cheque.amount
+    return _money(total)
+
+
 def patient_outstanding(invoice: VisitInvoice) -> Decimal:
+    """متبقي حصة المريض = الحصة − التحصيلات النقدية − شيكات المريض المرتبطة.
+
+    الشيك الوارد على الفاتورة سدادٌ كامل بمجرد استلامه (قيد 1120/1100 كما
+    في مسار العملاء)، فخصمه هنا يمنع تحصيلًا ثانيًا لنفس الحصة."""
     paid = invoice.payments.filter(
         kind=VisitPayment.Kind.PATIENT,
         status=VisitPayment.Status.POSTED,
     ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
-    return _money(invoice.patient_share - paid)
+    return _money(invoice.patient_share - paid - _cheque_settled(invoice, VisitPayment.Kind.PATIENT))
 
 
 def insurance_outstanding(invoice: VisitInvoice) -> Decimal:
@@ -1434,7 +1463,8 @@ def insurance_outstanding(invoice: VisitInvoice) -> Decimal:
         kind=VisitPayment.Kind.INSURANCE,
         status=VisitPayment.Status.POSTED,
     ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
-    return _money(claim.approved_amount - paid)
+    # شيك شركة التأمين المرتبط بالفاتورة يسدد المطالبة المعتمدة (بند ٣).
+    return _money(claim.approved_amount - paid - _cheque_settled(invoice, VisitPayment.Kind.INSURANCE))
 
 
 @transaction.atomic

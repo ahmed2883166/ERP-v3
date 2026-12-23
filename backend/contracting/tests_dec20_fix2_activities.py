@@ -109,11 +109,11 @@ class ContractingFix2Tests(TestCase):
         self.assertEqual(gl(self.company, "1140"), D("6000.00"))
         self.assertEqual(gl(self.company, "1100"), D("202000.00"))
 
-        AccountingSettings.objects.create(
-            company=self.company,
-            input_vat_account=get_account(self.company, "1200"),
-            withholding_tax_account=get_account(self.company, "2130"),
-        )
+        # الصف موجود من seed_default_chart — نحدّث الربط بدل إنشاء صف ثانٍ.
+        _settings, _ = AccountingSettings.objects.get_or_create(company=self.company)
+        _settings.input_vat_account = get_account(self.company, "1200")
+        _settings.withholding_tax_account = get_account(self.company, "2130")
+        _settings.save(update_fields=["input_vat_account", "withholding_tax_account"])
         sub = Subcontractor.objects.create(company=self.company, name="باطن")
         sub_contract = SubcontractorContract.objects.create(
             company=self.company,

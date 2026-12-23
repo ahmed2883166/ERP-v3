@@ -1,7 +1,20 @@
+import datetime
 from decimal import Decimal
 
 from django.db import IntegrityError, transaction
-from django.db.models import Case, DecimalField, F, OuterRef, Prefetch, ProtectedError, Q, Subquery, Sum, When
+from django.db.models import (
+    Case,
+    DecimalField,
+    Exists,
+    F,
+    OuterRef,
+    Prefetch,
+    ProtectedError,
+    Q,
+    Subquery,
+    Sum,
+    When,
+)
 from rest_framework.exceptions import ValidationError as DRFValidationError
 from django.db.models.lookups import IsNull
 from rest_framework import status, viewsets
@@ -12,7 +25,7 @@ from rest_framework.views import APIView
 
 from audit.history import DocumentHistoryMixin
 from audit.services import audit_values, log_action, log_model_change
-from core.list_filters import filter_by_date_range, filter_by_status
+from core.list_filters import filter_by_date_range, filter_by_status, filter_overdue_unpaid
 from core.numbering import assign_number, display_number
 from core.models import Branch
 from core.permissions import (
@@ -499,6 +512,21 @@ class StockViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ReadOnlyModel
                 product__reorder_level__gt=0,
                 branch_quantity__lte=F("product__reorder_level"),
             )
+        # ?slow=90 — أصناف لها رصيد ولم تتحرك منذ ٩٠ يومًا (نفس تعريف بطاقة
+        # لوحة التحكم)، بتعبير فرعي واحد بدل حلقة على الأصناف.
+        slow = self.request.query_params.get("slow")
+        if slow:
+            try:
+                days = max(1, min(int(slow), 3650))
+            except (TypeError, ValueError):
+                days = 90
+            recent = StockMovement.objects.filter(
+                company_id=OuterRef("company_id"),
+                branch_id=OuterRef("branch_id"),
+                product_id=OuterRef("product_id"),
+                movement_date__gte=clock_today() - datetime.timedelta(days=days),
+            )
+            qs = qs.filter(quantity__gt=0).annotate(_has_recent=Exists(recent)).filter(_has_recent=False)
         warehouse = self.request.query_params.get("warehouse")
         if warehouse:
             qs = qs.filter(warehouse_id=warehouse)
@@ -968,6 +996,12 @@ class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScoped
         customer = self.request.query_params.get("customer")
         if customer:
             qs = qs.filter(customer_id=customer)
+        qs = filter_overdue_unpaid(
+            qs,
+            self.request,
+            allocation_related="receipt_allocations",
+            allocation_scope=Q(receipt_allocations__receipt__status="POSTED"),
+        )
         return qs
 
     def list(self, request, *args, **kwargs):

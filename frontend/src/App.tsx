@@ -22,6 +22,7 @@ import {
 import { useAuth } from "./auth";
 import { usePermissions } from "./permissions";
 import { Logo } from "./components/Logo";
+import { GlobalSearch } from "./components/GlobalSearch";
 import { humanizeError } from "./errors";
 import {
   filterNavGroups,
@@ -190,6 +191,12 @@ const TradeLettersOfCreditPage = lazy(() =>
 );
 const TradeCustomsPage = lazy(() =>
   import("./pages/foreigntrade").then((m) => ({ default: m.TradeCustomsPage })),
+);
+const LcMarginsPage = lazy(() =>
+  import("./pages/foreigntrade/margins").then((m) => ({ default: m.LcMarginsPage })),
+);
+const ShipmentCostPaymentsPage = lazy(() =>
+  import("./pages/foreigntrade/margins").then((m) => ({ default: m.ShipmentCostPaymentsPage })),
 );
 const TradeProfitabilityPage = lazy(() =>
   import("./pages/foreigntrade").then((m) => ({ default: m.TradeProfitabilityPage })),
@@ -598,6 +605,11 @@ function Shell({ children }: { children: ReactNode }) {
   );
 
   const groups = useMemo(() => groupMenus(visibleMenus), [visibleMenus]);
+  // شاشات البحث العام: نفس القوائم المرئية للمستخدم، فلا نتيجة لشاشة ممنوعة.
+  const globalSearchScreens = useMemo(
+    () => groups.flatMap((group) => group.items.map((item) => ({ label: item.label_ar, path: item.path }))),
+    [groups],
+  );
   const searchingNav = navSearch.trim().length > 0;
   const filteredGroups = useMemo(
     () => filterNavGroups(groups, navSearch),
@@ -892,6 +904,7 @@ function Shell({ children }: { children: ReactNode }) {
       </aside>
       <div className="main">
         <header className="topbar">
+          <GlobalSearch screens={globalSearchScreens} />
           <button
             type="button"
             className="sidebar-toggle"
@@ -1328,6 +1341,8 @@ export default function App() {
                   <Route path="/foreigntrade/lcs/new" element={<TradeLettersOfCreditPage />} />
                   <Route path="/foreigntrade/lcs/:id/edit" element={<TradeLettersOfCreditPage />} />
                   <Route path="/foreigntrade/customs" element={<TradeCustomsPage />} />
+                  <Route path="/foreigntrade/lc-margins" element={<LcMarginsPage />} />
+                  <Route path="/foreigntrade/cost-payments" element={<ShipmentCostPaymentsPage />} />
                   <Route path="/foreigntrade/profitability" element={<TradeProfitabilityPage />} />
                   <Route path="/logistics/owner-settlements" element={<OwnerSettlementsPage />} />
                   <Route path="/logistics/owner-settlements/new" element={<OwnerSettlementsPage />} />

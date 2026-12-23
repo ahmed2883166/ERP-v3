@@ -1703,6 +1703,7 @@ class StockTransfer(NumberedDocumentMixin, models.Model):
         PARTIALLY_RECEIVED = "PARTIALLY_RECEIVED", "مستلم جزئيًا"
         RECEIVED = "RECEIVED", "مستلم بالكامل"
         RECEIVED_WITH_DISCREPANCY = "RECEIVED_WITH_DISCREPANCY", "مستلم مع فرق (نقص مُسجَّل)"
+        REVERSED = "REVERSED", "معكوس"
 
     company = models.ForeignKey(
         "core.Company",
@@ -1763,6 +1764,17 @@ class StockTransfer(NumberedDocumentMixin, models.Model):
     # علم فرق: أُغلق الاستلام بنقص عن المشحون — النقص باقٍ في
     # المخزن العابر ومُسجَّل على بنود الاستلام، لا يُمتص بصمت.
     has_discrepancy = models.BooleanField("يوجد فرق استلام (نقص)", default=False)
+    # مستند العكس المرتبط: العكس تحويل مستقل برقمه وحركته وقيده، يشير
+    # للأصل هنا فلا يُعكس الأصل مرتين (نفس نموذج عكس التسوية M-089).
+    reversal_of = models.ForeignKey(
+        "self",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="عكس التحويل",
+        related_name="reversals",
+    )
+    reversal_reason = models.CharField("سبب العكس", max_length=255, blank=True, default="")
     notes = models.TextField("ملاحظات", blank=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -1782,6 +1794,12 @@ class StockTransfer(NumberedDocumentMixin, models.Model):
                 fields=["company", "number"],
                 condition=~models.Q(number=""),
                 name="uq_retail_stocktransfer_company_number",
+            ),
+            # تحويل واحد يُعكس مرة واحدة — قيد قاعدة لا فحص خدمة فقط.
+            models.UniqueConstraint(
+                fields=["reversal_of"],
+                condition=models.Q(reversal_of__isnull=False),
+                name="uq_retail_stocktransfer_reversal_once",
             ),
         ]
         ordering = ["-transfer_date", "-id"]

@@ -2666,6 +2666,8 @@ class StockTransferSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMix
             "shipped_date",
             "status",
             "has_discrepancy",
+            "reversal_of",
+            "reversal_reason",
             "notes",
             "lines",
             "created_at",
@@ -2676,6 +2678,8 @@ class StockTransferSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMix
             "transit_warehouse",
             "shipped_date",
             "has_discrepancy",
+            "reversal_of",
+            "reversal_reason",
             "created_at",
         ]
 
@@ -3867,6 +3871,12 @@ class StockTransferShipSerializer(CompanyScopedRelatedFieldsMixin, serializers.S
     """شحن تحويل مخزون: تاريخ الشحن اختياري ويقبل ""."""
 
     shipped_date = BlankableDateField()
+
+
+class StockTransferReverseSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """عكس تحويل مخزون: سبب العكس إلزامي — العكس حدث تدقيقي مفسَّر."""
+
+    reason = serializers.CharField(max_length=255, allow_blank=False)
 
 
 class StockTransferReceiveLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):

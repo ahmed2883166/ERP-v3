@@ -8949,6 +8949,89 @@ def receive_stock_transfer(
 
 
 @transaction.atomic
+def reverse_stock_transfer(transfer: StockTransfer, *, created_by=None, reason="") -> StockTransfer:
+    """عكس تحويل مخزون مرحّل/مستلم بمستند عكسي مرتبط (بند ٩).
+
+    العكس تحويل مستقل برقمه وحركته وقيده، اتجاهه معاكس (الوجهة ← المصدر)
+    ويشير للأصل في `reversal_of`، فالأصل لا يُعكس مرتين — قيد قاعدة
+    (`uq_retail_stocktransfer_reversal_once`) لا فحص خدمة فقط.
+
+    - تحويل مرحّل بخطوة واحدة: يُعكس بكامل كميات بنوده.
+    - تحويل مستلم (كليًا أو بفرق): يُعكس بالمستلم فقط — النقص لم يصل
+      الوجهة أصلًا فما فيش ما يُعاد منها.
+    - مسودة: تُحذف لا تُعكس. مشحون ولم يُستلم: البضاعة في الطريق، فالعكس
+      بلا معنى — يُستلم أولًا ثم يُعكس.
+    """
+    locked = StockTransfer.objects.select_for_update().get(pk=transfer.pk)
+    transfer.__dict__.update(locked.__dict__)
+    transfer._state.fields_cache.clear()
+    if locked.status == StockTransfer.Status.REVERSED:
+        raise ValueError("التحويل معكوس بالفعل.")
+    if locked.status == StockTransfer.Status.DRAFT:
+        raise ValueError("المسودة لا تُعكس — احذفها.")
+    if locked.status in (
+        StockTransfer.Status.IN_TRANSIT,
+        StockTransfer.Status.PARTIALLY_RECEIVED,
+    ):
+        raise ValueError("التحويل ما زال في الطريق — استلمه بالكامل أولًا ثم اعكسه.")
+    if StockTransfer.objects.filter(reversal_of=locked).exists():
+        raise ValueError("لهذا التحويل مستند عكس بالفعل — لا يُعكس مرتين.")
+    if not (reason or "").strip():
+        raise ValueError("سبب عكس التحويل مطلوب.")
+    source_lines = list(locked.lines.select_related("product", "batch").order_by("pk"))
+    if not source_lines:
+        raise ValueError("التحويل بلا بنود.")
+    received_path = locked.status in (
+        StockTransfer.Status.RECEIVED,
+        StockTransfer.Status.RECEIVED_WITH_DISCREPANCY,
+    )
+    reversal = StockTransfer.objects.create(
+        company=locked.company,
+        from_branch=locked.to_branch,
+        to_branch=locked.from_branch,
+        from_warehouse=locked.to_warehouse,
+        to_warehouse=locked.from_warehouse,
+        transfer_date=clock_today(),
+        status=StockTransfer.Status.DRAFT,
+        reversal_of=locked,
+        reversal_reason=reason.strip()[:255],
+        notes=reason.strip(),
+        created_by=created_by,
+    )
+    for line in source_lines:
+        quantity = line.received_quantity if received_path else line.quantity
+        if quantity is None or quantity <= 0:
+            continue
+        serials = []
+        if line.product.tracking_mode == Product.TrackingMode.SERIAL:
+            # السيريالات التي وصلت الوجهة هي التي تعود — لا سيريال آخر.
+            serials = [str(number) for number in (line.received_serial_numbers or [])][: int(quantity)]
+        StockTransferLine.objects.create(
+            transfer=reversal,
+            product=line.product,
+            quantity=quantity,
+            batch=line.batch,
+            serial_numbers=serials,
+        )
+    if not reversal.lines.exists():
+        raise ValueError("لا كمية مستلمة تُعكس في هذا التحويل.")
+    post_stock_transfer(reversal, created_by=created_by)
+    locked.status = StockTransfer.Status.REVERSED
+    locked.save(update_fields=["status"])
+    log_action(
+        user=created_by,
+        company=locked.company,
+        action="reverse",
+        resource_type="stock_transfer",
+        object_id=locked.pk,
+        branch=locked.to_branch,
+        label=display_number(locked),
+        details={"reason": reason.strip()[:255], "reversal_id": reversal.pk},
+    )
+    return reversal
+
+
+@transaction.atomic
 def post_nrv_assessment(
     assessment: InventoryValuationAssessment, *, created_by=None, branch=None
 ) -> InventoryValuationAssessment:

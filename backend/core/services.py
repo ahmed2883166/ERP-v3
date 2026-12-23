@@ -2,10 +2,11 @@
 
 import calendar
 import logging
-from datetime import date
+from datetime import date, timedelta
 
 from django.db import transaction
 from django.utils import timezone
+
 
 from .country_features import is_known_country
 from .dates_ar import fmt_date_ar
@@ -86,6 +87,61 @@ def build_periods(fy: FiscalYear) -> None:
         cursor = period_end.fromordinal(period_end.toordinal() + 1)
 
 
+def _add_years(day: date, years: int) -> date:
+    """نفس اليوم بعدد سنوات (٢٩ فبراير ← ٢٨ فبراير في سنة غير كبيسة)."""
+    try:
+        return day.replace(year=day.year + years)
+    except ValueError:
+        return day.replace(year=day.year + years, day=28)
+
+
+def fiscal_year_bounds(start_month: int, today: date) -> tuple[date, date]:
+    """حدود السنة المالية التي تغطي «اليوم» وتبدأ في الشهر المطلوب.
+
+    سنة تبدأ ١ يوليو وتنتهي ٣٠ يونيو: يوم ٢٣ ديسمبر ٢٠٢٦ يقع في السنة
+    التي بدأت ١ يوليو ٢٠٢٦، لا في سنة تبدأ يوليو ٢٠٢٧.
+    """
+    month = int(start_month or 1)
+    if not 1 <= month <= 12:
+        raise ValueError("شهر بداية السنة المالية يجب أن يكون بين ١ و١٢.")
+    start = date(today.year, month, 1) if today.month >= month else date(today.year - 1, month, 1)
+    return start, _add_years(start, 1) - timedelta(days=1)
+
+
+def rebuild_periods(fy: FiscalYear) -> None:
+    """إعادة بناء الفترات الشهرية بعد تغيير حدود السنة.
+
+    تقصير السنة يترك فترات خارج حدودها (فترات تقبل ترحيلًا بتاريخ لم تعد
+    السنة تغطيه)، وتمديدها يترك أشهرًا بلا فترة فيرفض الترحيل فيها بلا
+    سبب ظاهر. الحارس في المسار (لا قيود مرحّلة خارج الحدود الجديدة، ولا
+    فترة مقفلة) هو ما يجعل الحذف وإعادة البناء آمنين.
+    """
+    fy.periods.all().delete()
+    build_periods(fy)
+
+
+def create_fiscal_year_for_company(company, start_month: int | None = None) -> FiscalYear:
+    """أول سنة مالية للشركة: تبدأ من شهر الشركة لا من يناير افتراضيًا.
+
+    بلا شهر محدد (أو بالشهر ١) تبقى النتيجة كما كانت: ١ يناير – ٣١ ديسمبر
+    من سنة الإنشاء. ولو اختارت الشركة يوليو تُبذر سنة ١ يوليو – ٣٠ يونيو
+    التي تغطي تاريخ الإنشاء، فلا تتعارض مع سنة ميلادية مزروعة سلفًا.
+    """
+    month = int(start_month if start_month is not None else (company.fiscal_year_start_month or 1))
+    start, end = fiscal_year_bounds(month, timezone.localdate())
+    # الاسم: «2026» لسنة ميلادية، و«2026/2027» لسنة تعبر سنتين ميلاديتين —
+    # اسم واحد يقرأه المحاسب بلا سؤال عن أي سنة يقصد.
+    name = str(start.year) if (start.month, start.day) == (1, 1) else f"{start.year}/{end.year}"
+    fy, _created = FiscalYear.objects.get_or_create(
+        company=company,
+        name=name,
+        defaults={"start_date": start, "end_date": end},
+    )
+    if fy.periods.count() == 0:
+        build_periods(fy)
+    return fy
+
+
 def create_fiscal_year(company, year: int) -> FiscalYear:
     """إنشاء سنة مالية + 12 فترة شهرية."""
     fy, _created = FiscalYear.objects.get_or_create(
@@ -161,9 +217,14 @@ def create_company_with_setup(
     activities=None,
     country="EG",
     prevent_self_approval=True,
+    fiscal_year_start_month=1,
 ):
     """إنشاء شركة + فرع رئيسي + سنة مالية حالية. لا ينشئ دليل الحسابات
-    (مسؤولية accounting) ولا يفعّل الموديولات (مسؤولية modules)."""
+    (مسؤولية accounting) ولا يفعّل الموديولات (مسؤولية modules).
+
+    fiscal_year_start_month: الشهر الذي تبدأ فيه سنة الشركة (١ يناير
+    افتراضيًا، ٧ ليوليو). السنة الأولى تُبنى عليه بدل يناير المفروض.
+    """
     from django.db import IntegrityError
     from django.db.models.functions import Lower, Trim
 
@@ -173,6 +234,14 @@ def create_company_with_setup(
     clean_name = (name or "").strip()
     if not clean_name:
         raise ValueError("اسم الشركة مطلوب.")
+    # شهر البداية يُفحص قبل إنشاء أي صف: شركة تُنشأ ثم تفشل سنتها الأولى
+    # تبقى بلا سنة مالية ولا فترة تقبل ترحيلًا.
+    try:
+        start_month = int(fiscal_year_start_month or 1)
+    except (TypeError, ValueError):
+        raise ValueError("شهر بداية السنة المالية يجب أن يكون بين ١ و١٢.") from None
+    if not 1 <= start_month <= 12:
+        raise ValueError("شهر بداية السنة المالية يجب أن يكون بين ١ و١٢.")
     # فحص مبكر برسالة واضحة، والقيد الفريد في قاعدة البيانات هو الحكم عند
     # التزامن: طلبان بنفس الاسم في اللحظة نفسها يمرّان على الفحص معًا،
     # فيلتقط أحدهما IntegrityError ويُترجم لنفس الرسالة.
@@ -192,6 +261,7 @@ def create_company_with_setup(
             country=country if is_known_country(country) else "EG",
             activities=list(activities or []),
             prevent_self_approval=prevent_self_approval,
+            fiscal_year_start_month=start_month,
             # بند 44: الشركة الجديدة تبدأ بالمفتاح مشغّلًا — لا تقرير قائم
             # يتغيّر عندها، بخلاف الشركات الموجودة التي يبقى مفتاحها مقفولًا.
             post_dated_cheques_enabled=True,
@@ -207,8 +277,11 @@ def create_company_with_setup(
         raise ValueError("تعذّر إنشاء الشركة: مرجع أو بيانات مطلوبة ناقصة (تفاصيل تقنية في سجل الخادم).") from None
     Branch.objects.create(company=company, name="الفرع الرئيسي", is_main=True)
     # السنة المالية الافتراضية عند إنشاء الشركة تتبع التاريخ الحقيقي لا ساعة
-    # التشغيل: هي "السنة التي أُنشئت فيها الشركة"، لا تاريخ مستند مالي.
-    create_fiscal_year(company, timezone.localdate().year)
+    # التشغيل (TEST_TODAY): هي "السنة التي أُنشئت فيها الشركة"، لا تاريخ مستند
+    # مالي. الاختبارات اللي بتثبّت الساعة على ٢٠٢٧ بترحّل على تواريخ ٢٠٢٦،
+    # فبذر سنة ٢٠٢٧ كان بيسيب كل ترحيلاتها بلا فترة مفتوحة.
+    # وتبدأ من شهر بداية السنة الذي اختارته الشركة (يوليو مثلًا) لا من يناير.
+    create_fiscal_year_for_company(company, start_month)
     return company
 
 
@@ -224,6 +297,7 @@ def create_company_with_full_setup(
     address="",
     activities=None,
     prevent_self_approval=True,
+    fiscal_year_start_month=1,
     manager=None,
     manager_data=None,
     actor=None,
@@ -267,6 +341,7 @@ def create_company_with_full_setup(
         address=address,
         activities=activities,
         prevent_self_approval=prevent_self_approval,
+        fiscal_year_start_month=fiscal_year_start_month,
     )
     branch = company.branches.filter(is_main=True).first()
 

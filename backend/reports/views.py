@@ -265,8 +265,8 @@ class TrialBalanceComparisonView(_ReportView):
         compare_year, err = self._compare_year(request)
         if err:
             return err
-        if compare_year is None:
-            compare_year = date_to.year - 1
+        # بلا compare_year تحدد الخدمة السنة المالية السابقة نفسها؛ سنة
+        # التقويم السابقة (date_to.year - 1) كانت تعطي مدى مقلوبًا لسنة ١/٧.
         payload = services.trial_balance_comparison(
             company, date_from, date_to, compare_year, branch=self._branch(request)
         )
@@ -322,8 +322,7 @@ class RatiosView(_ReportView):
         compare_year, err = self._compare_year(request)
         if err:
             return err
-        if compare_year is None:
-            compare_year = date_from.year - 1
+        # بلا compare_year تحدد الخدمة السنة المالية السابقة نفسها.
         payload = services.financial_ratios(company, date_from, date_to, compare_year, branch=self._branch(request))
         return self._respond(request, "ratios", payload)
 

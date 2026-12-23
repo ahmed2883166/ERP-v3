@@ -892,6 +892,8 @@ export interface Company {
   address?: string;
   currency_code?: string;
   country?: string;
+  /** شهر بداية السنة المالية (١..١٢) — يُستخدم عند إنشاء الشركة فقط. */
+  fiscal_year_start_month?: number;
   prevent_self_approval?: boolean;
   sales_invoice_approval_required?: boolean;
   // بند ٨٧: إلزام مركز التكلفة على مستندات المصروف (إعداد شركة، مطفّي افتراضيًا).

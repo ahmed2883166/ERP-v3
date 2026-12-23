@@ -5699,6 +5699,50 @@ ZERO = Decimal("0")
 FOUR_PLACES = Decimal("0.0001")
 
 
+def _shift_years(d, years):
+    """نفس التاريخ بعدد سنوات (٢٩ فبراير ← ٢٨ فبراير في سنة غير كبيسة)."""
+    if d is None or not years:
+        return d
+    try:
+        return d.replace(year=d.year + years)
+    except ValueError:
+        return d.replace(year=d.year + years, day=28)
+
+
+def _prior_period(company, date_from, date_to, compare_year=None):
+    """مدى الفترة المقارنة: السنة المالية السابقة الفعلية، وإلا نفس الفترة سنة أقدم.
+
+    استبدال السنة على طرفي المدى (`_replace_year`) كان يفترض سنة ميلادية:
+    لمدى ١/٧/٢٠٢٦-٣٠/٦/٢٠٢٧ يعطي ١/٧/٢٠٢٥-٣٠/٦/٢٠٢٥ — مدى مقلوبًا، فتُقارن
+    سنة كاملة بشهرين. القاعدة الآن:
+    - إن كانت الفترة المطلوبة سنة مالية كاملة، فالمقارنة على حدود السنة
+      المالية السابقة نفسها كما هي في قاعدة البيانات (وقد تكون أقصر من ١٢
+      شهرًا في سنة انتقالية).
+    - وإلا فالمقارنة على نفس الفترة مزاحة بعدد سنوات = compare_year - سنة
+      البداية (سنة واحدة للخلف إن لم تُحدَّد)، فيبقى الطول والشهور كما هي.
+    """
+    from core.models import FiscalYear
+
+    if date_from is not None and date_to is not None and getattr(company, "pk", None):
+        fiscal_year = (
+            FiscalYear.objects.filter(company_id=company.pk, start_date=date_from, end_date=date_to)
+            .order_by("-start_date")
+            .first()
+        )
+        if fiscal_year is not None:
+            previous = (
+                FiscalYear.objects.filter(company_id=company.pk, end_date__lt=fiscal_year.start_date)
+                .order_by("-start_date")
+                .first()
+            )
+            if previous is not None and (compare_year is None or compare_year == previous.start_date.year):
+                return previous.start_date, previous.end_date
+    if date_from is None:
+        return None, None
+    shift = -1 if compare_year is None else compare_year - date_from.year
+    return _shift_years(date_from, shift), _shift_years(date_to, shift)
+
+
 def _replace_year(d, year):
     """التاريخ نفسه في سنة أخرى (29 فبراير ← 28 فبراير في سنة غير كبيسة)."""
     try:
@@ -5810,10 +5854,9 @@ def monthly_income_totals(company, start_date, end_date, branch=None):
     }
 
 
-def income_statement_comparison(company, date_from, date_to, compare_year, branch=None):
-    """قائمة الدخل مع سنة المقارنة: نفس الفترة في سنة المقارنة."""
-    prior_from = _replace_year(date_from, compare_year)
-    prior_to = _replace_year(date_to, compare_year)
+def income_statement_comparison(company, date_from, date_to, compare_year=None, branch=None):
+    """قائمة الدخل مع سنة المقارنة: السنة المالية السابقة أو نفس الفترة سنة أقدم."""
+    prior_from, prior_to = _prior_period(company, date_from, date_to, compare_year)
     current = income_statement(company, date_from, date_to, branch=branch)
     prior = income_statement(company, prior_from, prior_to, branch=branch)
     keys = (
@@ -5833,7 +5876,7 @@ def income_statement_comparison(company, date_from, date_to, compare_year, branc
         "company": company.id,
         "date_from": str(date_from),
         "date_to": str(date_to),
-        "compare_year": compare_year,
+        "compare_year": prior_from.year,
         "prior_date_from": str(prior_from),
         "prior_date_to": str(prior_to),
         "current": current,
@@ -5843,9 +5886,9 @@ def income_statement_comparison(company, date_from, date_to, compare_year, branc
     }
 
 
-def balance_sheet_comparison(company, as_of_date, compare_year, branch=None):
-    """الميزانية مع سنة المقارنة: نفس التاريخ في سنة المقارنة."""
-    prior_as_of = _replace_year(as_of_date, compare_year)
+def balance_sheet_comparison(company, as_of_date, compare_year=None, branch=None):
+    """الميزانية مع سنة المقارنة: نفس اليوم من السنة المالية السابقة."""
+    prior_as_of = _shift_years(as_of_date, -1 if compare_year is None else compare_year - as_of_date.year)
     current = balance_sheet(company, as_of_date, branch=branch)
     prior = balance_sheet(company, prior_as_of, branch=branch)
     keys = ("assets", "liabilities", "equity", "net_income", "total_equity", "difference")
@@ -5864,7 +5907,7 @@ def balance_sheet_comparison(company, as_of_date, compare_year, branch=None):
     return {
         "company": company.id,
         "as_of": str(as_of_date),
-        "compare_year": compare_year,
+        "compare_year": prior_as_of.year,
         "prior_as_of": str(prior_as_of),
         "current": current,
         "prior": prior,
@@ -5873,10 +5916,9 @@ def balance_sheet_comparison(company, as_of_date, compare_year, branch=None):
     }
 
 
-def trial_balance_comparison(company, date_from, date_to, compare_year, branch=None):
+def trial_balance_comparison(company, date_from, date_to, compare_year=None, branch=None):
     """ميزان المراجعة مع سنة المقارنة: كل حساب بسطريه الحالي والسابق + الفرق."""
-    prior_from = _replace_year(date_from, compare_year) if date_from else None
-    prior_to = _replace_year(date_to, compare_year) if date_to else None
+    prior_from, prior_to = _prior_period(company, date_from, date_to, compare_year)
     cur = trial_balance(company, date_from=date_from, date_to=date_to, branch=branch)
     pri = trial_balance(company, date_from=prior_from, date_to=prior_to, branch=branch)
     pri_by_code = {r["code"]: r for r in pri["rows"]}
@@ -5924,7 +5966,7 @@ def trial_balance_comparison(company, date_from, date_to, compare_year, branch=N
         "company": company.id,
         "date_from": str(date_from) if date_from else None,
         "date_to": str(date_to) if date_to else None,
-        "compare_year": compare_year,
+        "compare_year": prior_from.year if prior_from else compare_year,
         "prior_date_from": str(prior_from) if prior_from else None,
         "prior_date_to": str(prior_to) if prior_to else None,
         "rows": rows,
@@ -6276,10 +6318,9 @@ def cash_flow(company, date_from, date_to, branch=None):
     }
 
 
-def cash_flow_comparison(company, date_from, date_to, compare_year, branch=None):
+def cash_flow_comparison(company, date_from, date_to, compare_year=None, branch=None):
     """التدفقات النقدية مع سنة المقارنة — بنطاق الفرع نفسه للسنتين."""
-    prior_from = _replace_year(date_from, compare_year)
-    prior_to = _replace_year(date_to, compare_year)
+    prior_from, prior_to = _prior_period(company, date_from, date_to, compare_year)
     current = cash_flow(company, date_from, date_to, branch=branch)
     prior = cash_flow(company, prior_from, prior_to, branch=branch)
     keys = ("operating", "investing", "financing")
@@ -6290,7 +6331,7 @@ def cash_flow_comparison(company, date_from, date_to, compare_year, branch=None)
         "company": company.id,
         "date_from": str(date_from),
         "date_to": str(date_to),
-        "compare_year": compare_year,
+        "compare_year": prior_from.year,
         "prior_date_from": str(prior_from),
         "prior_date_to": str(prior_to),
         "current": current,
@@ -6810,7 +6851,7 @@ RATIO_UNITS = {
 }
 
 
-def financial_ratios(company, date_from, date_to, compare_year, branch=None):
+def financial_ratios(company, date_from, date_to, compare_year=None, branch=None):
     """النسب المالية — الحالية + سنة المقارنة، كلها من القيود المرحّلة.
 
     أيام التحصيل والمخزون والسداد والعائد على الأصول وحقوق الملكية تُحسب
@@ -6823,8 +6864,7 @@ def financial_ratios(company, date_from, date_to, compare_year, branch=None):
     branch: نطاق الفرع (يُمرَّر للمكوّنات كلها)؛ بلا فرع = كل الفروع
     شاملًا القيود بلا فرع، كما في الميزان.
     """
-    prior_from = _replace_year(date_from, compare_year)
-    prior_to = _replace_year(date_to, compare_year)
+    prior_from, prior_to = _prior_period(company, date_from, date_to, compare_year)
     days = Decimal((date_to - date_from).days + 1)
     cur = _ratio_components(company, date_from, date_to, branch=branch)
     pri = _ratio_components(company, prior_from, prior_to, branch=branch)
@@ -7049,7 +7089,7 @@ def financial_ratios(company, date_from, date_to, compare_year, branch=None):
         "company": company.id,
         "date_from": str(date_from),
         "date_to": str(date_to),
-        "compare_year": compare_year,
+        "compare_year": prior_from.year,
         "prior_date_from": str(prior_from),
         "prior_date_to": str(prior_to),
         "days": int(days),

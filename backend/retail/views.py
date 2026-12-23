@@ -111,6 +111,7 @@ from .serializers import (
     StockCostLayerSerializer,
     StockTransferPostSerializer,
     StockTransferReceiveSerializer,
+    StockTransferReverseSerializer,
     StockTransferShipSerializer,
     StockMovementSerializer,
     StockSerializer,
@@ -1952,6 +1953,7 @@ class StockTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Model
         "post": ("retail", "post"),
         "ship": ("retail", "post"),
         "receive": ("retail", "post"),
+        "reverse": ("retail", "reverse"),
         "receipts": RETAIL_READ,
     }
 
@@ -2049,6 +2051,24 @@ class StockTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Model
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(self.get_object()).data)
+
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        """عكس تحويل مرحّل/مستلم بمستند عكسي مرتبط (بند ٩)."""
+        transfer = self.get_object()
+        # العكس يعيد البضاعة من الوجهة إلى المصدر: من يملك الوجهة
+        # (حائز البضاعة الآن) أو كل الفروع.
+        denied = self._branch_guard(request, transfer.to_branch_id, "عكس التحويل من فرع الوجهة فقط.")
+        if denied is not None:
+            return denied
+        body = _validated(StockTransferReverseSerializer, request)
+        from .services import reverse_stock_transfer
+
+        try:
+            reversal = reverse_stock_transfer(transfer, created_by=request.user, reason=body.get("reason") or "")
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(reversal).data, status=status.HTTP_201_CREATED)
 
     @action(detail=True, methods=["post"])
     def receive(self, request, pk=None):

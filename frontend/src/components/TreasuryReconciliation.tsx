@@ -77,7 +77,7 @@ export function TreasuryReconciliation({
                       : row.name;
                     return (
                       <tr key={row.treasury_account}>
-                        <td title={row.name} style={{ whiteSpace: "nowrap" }}>
+                        <td title={row.name}>
                           {label}
                         </td>
                         <td>{row.gl_account_code}</td>

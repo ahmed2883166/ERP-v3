@@ -4,7 +4,7 @@
 // على عدة قيود دفترية. المنسّق يركّب هذا المكوّن في صفحة المطابقة.
 import { useState } from "react";
 import { apiGet, apiPost, apiUploadForm, fmtMoney } from "../../api";
-import { Card, ErrorBox } from "../../components/ui";
+import { DataTable, Card, ErrorBox } from "../../components/ui";
 import { fmtDateDMY } from "../../dates";
 import { Button } from "../../components/Button";
 
@@ -158,19 +158,38 @@ export function StatementImportPanel({
           {preview.errors.map((e) => (
             <ErrorBox key={e.row_number} message={`صف ${e.row_number}: ${e.error}`} />
           ))}
-          <div className="table-wrap">
-            <table className="table">
-              <thead><tr><th>التاريخ</th><th>البيان</th><th>المبلغ</th><th>المرجع</th><th>مكرر؟</th></tr></thead>
-              <tbody>
-                {preview.rows.map((r) => (
-                  <tr key={r.row_number}>
-                    <td className="nowrap">{fmtDateDMY(r.line_date)}</td><td>{r.description}</td><td className="num">{fmtMoney(r.amount)}</td>
-                    <td>{r.reference}</td><td>{r.duplicate ? "مكرر" : "—"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable
+            rows={preview.rows}
+            rowKey={(_r, idx) => idx}
+            columns={[
+              {
+                key: "c0",
+                header: "التاريخ",
+                render: (r) => fmtDateDMY(r.line_date),
+              },
+              {
+                key: "c1",
+                header: "البيان",
+                render: (r) => r.description,
+              },
+              {
+                key: "c2",
+                header: "المبلغ",
+                numeric: true,
+                render: (r) => fmtMoney(r.amount),
+              },
+              {
+                key: "c3",
+                header: "المرجع",
+                render: (r) => r.reference,
+              },
+              {
+                key: "c4",
+                header: "مكرر؟",
+                render: (r) => r.duplicate ? "مكرر" : "—",
+              },
+            ]}
+          />
         </>
       )}
       {proposals.map((p) => (

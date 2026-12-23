@@ -14,7 +14,7 @@ import {
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, CreatePermissionNotice, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
+import { DataTable, Card, CreatePermissionNotice, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { fmtDateDMY, fmtDateTimeDMY, todayISO } from "../dates";
 import { TREASURY_KIND_AR, labelOf } from "../labels";
@@ -673,38 +673,49 @@ export default function TreasuryPage() {
         ) : (accounts.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد حسابات بعد." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الاسم</th>
-                  <th>النوع</th>
-                  <th>حساب الدليل</th>
-                  <th>العملة</th>
-                  <th className="num">الرصيد الحالي</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(accounts.data ?? []).map((a) => (
-                  <tr key={a.id}>
-                    <td>{a.name}</td>
-                    <td>{labelOf(TREASURY_KIND_AR, a.kind)}</td>
-                    <td className="nowrap">
-                      {a.account_code ? `${a.account_code} — ${a.account_name ?? ""}` : "—"}
-                    </td>
-                    <td>
-                      {(currencies.data?.currencies ?? []).find(
-                        (c) => c.id === a.currency,
-                      )?.code ??
-                        currencies.data?.base_currency?.code ??
-                        "—"}
-                    </td>
-                    <td className="num nowrap">{fmtMoney(a.current_balance)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable
+            rows={accounts.data ?? []}
+            rowKey={(a) => a.id}
+            columns={[
+              {
+                key: "c0",
+                header: "الاسم",
+                render: (a) => a.name,
+              },
+              {
+                key: "c1",
+                header: "النوع",
+                render: (a) => labelOf(TREASURY_KIND_AR, a.kind),
+              },
+              {
+                key: "c2",
+                header: "حساب الدليل",
+                render: (a) => (
+                  <>
+  {a.account_code ? `${a.account_code} — ${a.account_name ?? ""}` : "—"}
+                  </>
+                ),
+              },
+              {
+                key: "c3",
+                header: "العملة",
+                render: (a) => (
+                  <>
+  {(currencies.data?.currencies ?? []).find(
+    (c) => c.id === a.currency,
+  )?.code ??
+    currencies.data?.base_currency?.code ??
+    "—"}
+                  </>
+                ),
+              },
+              {
+                key: "c4",
+                header: "الرصيد الحالي",
+                render: (a) => fmtMoney(a.current_balance),
+              },
+            ]}
+          />
         )}
         <ErrorBox message={accError} />
       </Card>
@@ -1015,44 +1026,57 @@ export default function TreasuryPage() {
           {(transfers.data ?? []).length === 0 ? (
             <EmptyState title="لا توجد تحويلات بعد." />
           ) : (
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>التاريخ</th>
-                    <th>من</th>
-                    <th>إلى</th>
-                    <th className="num">المبلغ</th>
-                    <th>الحالة</th>
-                    <th>إجراءات</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(transfers.data ?? []).map((t) => (
-                    <tr key={t.id}>
-                      <td className="nowrap">{fmtDateDMY(t.transfer_date)}</td>
-                      <td>{t.from_account_name ?? t.from_account}</td>
-                      <td>{t.to_account_name ?? t.to_account}</td>
-                      <td className="num">{fmtMoney(t.amount)}</td>
-                      <td>{t.status_display ?? t.status}</td>
-                      <td>
-                        {canDelete && t.status === "DRAFT" && (
-                          <Button variant="danger" type="button" onClick={() => deleteDraft(`/treasury/transfers/${t.id}/`, refreshTransfers)}>
-                            حذف المسودة
-                          </Button>
-                        )}
-                        {canReverse && t.status === "POSTED" && (
-                          <Button variant="danger" type="button" onClick={() => reverseTransfer(t.id)}
-                          >
-                            عكس
-                          </Button>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+          <DataTable
+            rows={transfers.data ?? []}
+            rowKey={(t) => t.id}
+            columns={[
+              {
+                key: "c0",
+                header: "التاريخ",
+                render: (t) => fmtDateDMY(t.transfer_date),
+              },
+              {
+                key: "c1",
+                header: "من",
+                render: (t) => t.from_account_name ?? t.from_account,
+              },
+              {
+                key: "c2",
+                header: "إلى",
+                render: (t) => t.to_account_name ?? t.to_account,
+              },
+              {
+                key: "c3",
+                header: "المبلغ",
+                numeric: true,
+                render: (t) => fmtMoney(t.amount),
+              },
+              {
+                key: "c4",
+                header: "الحالة",
+                render: (t) => t.status_display ?? t.status,
+              },
+              {
+                key: "c5",
+                header: "إجراءات",
+                render: (t) => (
+                  <>
+  {canDelete && t.status === "DRAFT" && (
+    <Button variant="danger" type="button" onClick={() => deleteDraft(`/treasury/transfers/${t.id}/`, refreshTransfers)}>
+      حذف المسودة
+    </Button>
+  )}
+  {canReverse && t.status === "POSTED" && (
+    <Button variant="danger" type="button" onClick={() => reverseTransfer(t.id)}
+    >
+      عكس
+    </Button>
+  )}
+                  </>
+                ),
+              },
+            ]}
+          />
           )}
         </Card>
       )}
@@ -1093,34 +1117,41 @@ export default function TreasuryPage() {
         ) : (transactions.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد حركات بعد." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>التاريخ</th>
-                  <th>النوع</th>
-                  <th className="num">المبلغ</th>
-                  <th>البيان</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(transactions.data ?? []).map((t) => (
-                  <tr key={t.id}>
-                    <td className="nowrap">{fmtDateDMY(t.transaction_date)}</td>
-                    <td>
-                      {t.kind === "RECEIPT"
-                        ? "قبض"
-                        : t.kind === "PAYMENT"
-                          ? "صرف"
-                          : t.kind}
-                    </td>
-                    <td className="num">{fmtMoney(t.amount)}</td>
-                    <td>{t.description ?? "—"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable
+            rows={transactions.data ?? []}
+            rowKey={(t) => t.id}
+            columns={[
+              {
+                key: "c0",
+                header: "التاريخ",
+                render: (t) => fmtDateDMY(t.transaction_date),
+              },
+              {
+                key: "c1",
+                header: "النوع",
+                render: (t) => (
+                  <>
+  {t.kind === "RECEIPT"
+    ? "قبض"
+    : t.kind === "PAYMENT"
+      ? "صرف"
+      : t.kind}
+                  </>
+                ),
+              },
+              {
+                key: "c2",
+                header: "المبلغ",
+                numeric: true,
+                render: (t) => fmtMoney(t.amount),
+              },
+              {
+                key: "c3",
+                header: "البيان",
+                render: (t) => t.description ?? "—",
+              },
+            ]}
+          />
         )}
       </Card>
       <Card title="الحركات السالبة المؤكدة — آخر أسبوع">
@@ -1131,32 +1162,44 @@ export default function TreasuryPage() {
         ) : (negativeWeekly.data?.rows ?? []).length === 0 ? (
           <p className="muted">لا حركات سالبة مؤكدة في آخر أسبوع.</p>
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>وقت التأكيد</th>
-                  <th>أكّدها</th>
-                  <th>القيد</th>
-                  <th>الحساب</th>
-                  <th className="num">الرصيد قبل</th>
-                  <th className="num">الرصيد بعد</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(negativeWeekly.data?.rows ?? []).map((r, i) => (
-                  <tr key={i}>
-                    <td className="nowrap">{fmtDateTimeDMY(r.confirmed_at)}</td>
-                    <td>{r.confirmed_by ?? "—"}</td>
-                    <td>{r.journal_label}</td>
-                    <td>{r.account_name}</td>
-                    <td className="num">{fmtMoney(r.current_balance)}</td>
-                    <td className="num">{fmtMoney(r.resulting_balance)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable
+            rows={negativeWeekly.data?.rows ?? []}
+            rowKey={(r, i) => `${r.confirmed_at}-${i}`}
+            columns={[
+              {
+                key: "c0",
+                header: "وقت التأكيد",
+                render: (r) => fmtDateTimeDMY(r.confirmed_at),
+              },
+              {
+                key: "c1",
+                header: "أكّدها",
+                render: (r) => r.confirmed_by ?? "—",
+              },
+              {
+                key: "c2",
+                header: "القيد",
+                render: (r) => r.journal_label,
+              },
+              {
+                key: "c3",
+                header: "الحساب",
+                render: (r) => r.account_name,
+              },
+              {
+                key: "c4",
+                header: "الرصيد قبل",
+                numeric: true,
+                render: (r) => fmtMoney(r.current_balance),
+              },
+              {
+                key: "c5",
+                header: "الرصيد بعد",
+                numeric: true,
+                render: (r) => fmtMoney(r.resulting_balance),
+              },
+            ]}
+          />
         )}
       </Card>
         </>
@@ -1175,63 +1218,81 @@ export default function TreasuryPage() {
             ) : (fxDocs.data ?? []).length === 0 ? (
               <EmptyState title="لا توجد حركات بعملات أجنبية بعد." />
             ) : (
-              <div className="table-wrap">
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th>التاريخ</th>
-                      <th>الحساب</th>
-                      <th>النوع</th>
-                      <th className="num">المبلغ الأجنبي</th>
-                      <th className="num">سعر الصرف</th>
-                      <th className="num">المبلغ الأساسي</th>
-                      <th>الحالة</th>
-                      <th>إجراء</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(fxDocs.data ?? []).map((d) => (
-                      <tr key={d.id}>
-                        <td className="nowrap">{fmtDateDMY(d.transaction_date)}</td>
-                        <td>{d.treasury_account_name}</td>
-                        <td>{d.kind_display}</td>
-                        <td className="nowrap">{d.amount_fc} {d.currency_code}</td>
-                        <td className="nowrap">{d.exchange_rate}</td>
-                        <td className="nowrap num">{fmtMoney(d.base_amount)}</td>
-                        <td>{d.status_display}</td>
-                        <td className="nowrap">
-                          {canDelete && d.status === "DRAFT" && (
-                            <Button variant="danger" type="button" disabled={fxBusyId === d.id} onClick={() => deleteDraft(`/treasury/fx-transactions/${d.id}/`, refreshFx)}>
-                              حذف المسودة
-                            </Button>
-                          )}
-                          {canPostTx && d.status === "DRAFT" && (
-                            <Button
-                              variant="primary"
-                              type="button"
-                              disabled={fxBusyId === d.id}
-                              onClick={() => postFxDoc(d.id)}
-                            >
-                              ترحيل
-                            </Button>
-                          )}
-                          {canReverse && d.status === "POSTED" && (
-                            <Button
-                              variant="danger"
-                              type="button"
-                              disabled={fxBusyId === d.id}
-                              onClick={() => reverseFxDoc(d.id)}
-                            >
-                              عكس
-                            </Button>
-                          )}
-                          {d.status !== "DRAFT" && d.status !== "POSTED" && "—"}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+          <DataTable
+            rows={fxDocs.data ?? []}
+            rowKey={(d) => d.id}
+            columns={[
+              {
+                key: "c0",
+                header: "التاريخ",
+                render: (d) => fmtDateDMY(d.transaction_date),
+              },
+              {
+                key: "c1",
+                header: "الحساب",
+                render: (d) => d.treasury_account_name,
+              },
+              {
+                key: "c2",
+                header: "النوع",
+                render: (d) => d.kind_display,
+              },
+              {
+                key: "c3",
+                header: "المبلغ الأجنبي",
+                render: (d) => `${d.amount_fc} ${d.currency_code}`,
+              },
+              {
+                key: "c4",
+                header: "سعر الصرف",
+                render: (d) => d.exchange_rate,
+              },
+              {
+                key: "c5",
+                header: "المبلغ الأساسي",
+                render: (d) => fmtMoney(d.base_amount),
+              },
+              {
+                key: "c6",
+                header: "الحالة",
+                render: (d) => d.status_display,
+              },
+              {
+                key: "c7",
+                header: "إجراء",
+                render: (d) => (
+                  <>
+  {canDelete && d.status === "DRAFT" && (
+    <Button variant="danger" type="button" disabled={fxBusyId === d.id} onClick={() => deleteDraft(`/treasury/fx-transactions/${d.id}/`, refreshFx)}>
+      حذف المسودة
+    </Button>
+  )}
+  {canPostTx && d.status === "DRAFT" && (
+    <Button
+      variant="primary"
+      type="button"
+      disabled={fxBusyId === d.id}
+      onClick={() => postFxDoc(d.id)}
+    >
+      ترحيل
+    </Button>
+  )}
+  {canReverse && d.status === "POSTED" && (
+    <Button
+      variant="danger"
+      type="button"
+      disabled={fxBusyId === d.id}
+      onClick={() => reverseFxDoc(d.id)}
+    >
+      عكس
+    </Button>
+  )}
+  {d.status !== "DRAFT" && d.status !== "POSTED" && "—"}
+                  </>
+                ),
+              },
+            ]}
+          />
             )}
             <ErrorBox message={fxError} />
           </Card>

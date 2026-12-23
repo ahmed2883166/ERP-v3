@@ -1374,13 +1374,36 @@ export function CartradeProfitabilityPage() {
     const n = Number(String(value ?? 0).replace(/,/g, ""));
     return Number.isFinite(n) ? n : 0;
   };
+  // صف الإجماليات (بند ٤٣): ربح البيع يُجمع على المباع وحده. إدخال تكلفة
+  // عربية لم تُبع في إجمالي التكلفة كان يعطي 2,895,000 مقابل بيع 1,080,000
+  // وربح 180,000 — صف لا يجمع حسابيًا (البيع − التكلفة ≠ الربح).
+  // تكلفة المخزون غير المباع رصيد أصول لا بند في قائمة الدخل، وخسارة شطب
+  // التالف نتيجة شطب لا بيع، فكلاهما سطر منفصل لا يدخل إجمالي البيع.
+  const rowKind = (r: Row) => {
+    if (r.status === "DAMAGED" || r.write_off_loss != null) return "writeoff";
+    // مرتجعة للمورّد (RETURNED): مرتجع الشراء عكس تكلفتها في الدفاتر،
+    // فليست مخزونًا ولا بيعًا — وإدخال تكلفتها في سطر المخزون كان يضيف
+    // رقمًا لعربية خرجت من المخزن أصلًا.
+    if (r.status === "RETURNED") return "returned";
+    if (r.sale_invoice_status === "POSTED" || num(r.sale_price ?? r.revenue) !== 0) return "sold";
+    return "inventory";
+  };
   const totals = rows.reduce(
-    (acc, r) => ({
-      cost: acc.cost + num(r.total_cost ?? r.cost),
-      sale: acc.sale + num(r.sale_price ?? r.revenue),
-      profit: acc.profit + num(r.profit ?? r.margin),
-    }),
-    { cost: 0, sale: 0, profit: 0 },
+    (acc, r) => {
+      const kind = rowKind(r);
+      const cost = num(r.total_cost ?? r.cost);
+      if (kind === "sold") {
+        acc.cost += cost;
+        acc.sale += num(r.sale_price ?? r.revenue);
+        acc.profit += num(r.profit ?? r.margin);
+      } else if (kind === "writeoff") {
+        acc.writeoff += num(r.write_off_loss ?? -num(r.profit ?? r.margin));
+      } else if (kind === "inventory") {
+        acc.inventory += cost;
+      }
+      return acc;
+    },
+    { cost: 0, sale: 0, profit: 0, inventory: 0, writeoff: 0 },
   );
   const query = new URLSearchParams({ company: String(companyId ?? 0) });
   if (from) query.set("date_from", from);
@@ -1431,10 +1454,16 @@ export function CartradeProfitabilityPage() {
             ]}
             rows={rows}
             rowKey={(r, i) => r.id ?? i}
-            footer={["الإجمالي", fmtMoney(totals.cost), fmtMoney(totals.sale), fmtMoney(totals.profit)]}
+            footer={["الإجمالي (المباعة)", fmtMoney(totals.cost), fmtMoney(totals.sale), fmtMoney(totals.profit)]}
             tableClassName="table--mobile-cards"
           />
         )}
+        {rows.length > 0 && (totals.inventory > 0 || totals.writeoff > 0) ? (
+          <p style={{ marginTop: "0.5rem" }}>
+            تكلفة المخزون غير المباع (رصيد أصول لا يدخل نتيجة البيع): {fmtMoney(totals.inventory)}
+            {totals.writeoff > 0 ? ` · خسارة شطب التالف: ${fmtMoney(totals.writeoff)}` : ""}
+          </p>
+        ) : null}
       </Card>
       {showPrint ? (
         <ReportPrint
@@ -1445,7 +1474,12 @@ export function CartradeProfitabilityPage() {
               ? `${isoToDMYInput(from) || "البداية"} ← ${isoToDMYInput(to) || "الآن"}`
               : undefined
           }
-          note="سعر البيع ناقص تكلفة العربية والمصاريف المرسملة."
+          note={
+            "سعر البيع ناقص تكلفة العربية والمصاريف المرسملة. الإجمالي للمباعة وحدها"
+            + (totals.inventory > 0 ? `؛ تكلفة المخزون غير المباع ${fmtMoney(totals.inventory)}` : "")
+            + (totals.writeoff > 0 ? `؛ خسارة شطب التالف ${fmtMoney(totals.writeoff)}` : "")
+            + "."
+          }
           sections={[
             {
               columns: ["العربية", "التكلفة", "سعر البيع", "الربح"],
@@ -1456,7 +1490,7 @@ export function CartradeProfitabilityPage() {
                 fmtMoney(r.profit ?? r.margin),
               ]),
               totalRow: [
-                "الإجمالي",
+                "الإجمالي (المباعة)",
                 fmtMoney(totals.cost),
                 fmtMoney(totals.sale),
                 fmtMoney(totals.profit),

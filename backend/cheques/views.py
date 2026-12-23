@@ -30,7 +30,10 @@ from .serializers import (
     ChequeClearSerializer,
     ChequeCreateSerializer,
     ChequeDepositSerializer,
+    ChequeLiftStopSerializer,
     ChequeReplaceSerializer,
+    ChequeStopPresentSerializer,
+    ChequeStopSerializer,
     ChequeReverseClearanceSerializer,
     ChequeSerializer,
     ChequeUpdateSerializer,
@@ -46,6 +49,8 @@ from .services import (
     create_cheque,
     deposit_cheque,
     due_cheques,
+    lift_cheque_stop,
+    record_stop_presentment,
     reverse_bounce,
     reverse_cheque_clearance,
     revert_cheque_action,
@@ -53,6 +58,7 @@ from .services import (
     with_bounce_fees,
     replace_cheque,
     set_cheque_allocations,
+    stop_cheque_payment,
 )
 from django.db import transaction
 from core.clock import today as clock_today
@@ -129,6 +135,13 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
         "revert_action": ("cheques", "reverse"),
         # CHQ-02: إلغاء الشيك يعكس أثره المحاسبي، فيحتاج صلاحية العكس لا التعديل.
         "cancel": ("cheques", "reverse"),
+        # بند ٤٩: الإيقاف يعكس قيد الإصدار المؤجل ويوقف ورقة دفع —
+        # صلاحية العكس. وإلغاء الإيقاف يُعيد الترحيل، فلها الصلاحية نفسها.
+        "stop": ("cheques", "reverse"),
+        "lift_stop": ("cheques", "reverse"),
+        # تسجيل تقديم الشيك بعد الإيقاف واقعة مصرفية (وقد تُرحّل صرفًا
+        # إن صُرف رغم الإيقاف) — صلاحية الترحيل.
+        "stop_presented": ("cheques", "post"),
     }
 
     def get_queryset(self):
@@ -146,16 +159,22 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
             qs = qs.filter(customer__name__icontains=partner) | qs.filter(supplier__name__icontains=partner)
         due = self.request.query_params.get("due")
         if due == "today":
-            qs = qs.filter(due_date=clock_today(), status__in=(Cheque.Status.PENDING, Cheque.Status.DUE))
+            qs = qs.filter(
+                due_date=clock_today(),
+                status__in=(Cheque.Status.PENDING, Cheque.Status.DUE, Cheque.Status.PARTIAL),
+            )
         elif due == "overdue":
-            qs = qs.filter(due_date__lt=clock_today(), status__in=(Cheque.Status.PENDING, Cheque.Status.DUE))
+            qs = qs.filter(
+                due_date__lt=clock_today(),
+                status__in=(Cheque.Status.PENDING, Cheque.Status.DUE, Cheque.Status.PARTIAL),
+            )
         elif due == "soon":
             # «تستحق خلال ٧ أيام» — نفس نافذة تنبيه لوحة التحكم، فلا تفتح
             # البطاقة شاشة بعدد مختلف عن عددها.
             qs = qs.filter(
                 due_date__gte=clock_today(),
                 due_date__lte=clock_today() + datetime.timedelta(days=7),
-                status__in=(Cheque.Status.PENDING, Cheque.Status.DUE),
+                status__in=(Cheque.Status.PENDING, Cheque.Status.DUE, Cheque.Status.PARTIAL),
             )
         # رسوم الارتداد لكل صف في استعلام واحد بدل استعلام لكل شيك.
         return with_bounce_fees(qs)
@@ -246,6 +265,8 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
                 Cheque.Status.PENDING,
                 Cheque.Status.DUE,
                 Cheque.Status.UNDER_COLLECTION,
+                # بند ٤٩: الموقوف عن الصرف لم يُصرف — يُعدَّل كالمنتظر.
+                Cheque.Status.STOPPED,
             ):
                 return Response(
                     {"detail": "لا يمكن تعديل شيك بعد تحصيله أو ارتداده أو إلغائه — المرتد يُستبدل بشيك جديد."},
@@ -440,6 +461,8 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
             confirm_early_collection=bool(data.get("confirm_early_collection")),
             early_collection_reason=data.get("early_collection_reason") or "",
             clearance_rate=data.get("clearance_rate"),
+            # بند ٤٩: الجزء المحصَّل الآن (فارغ = كل المتبقي).
+            amount=data.get("amount"),
         )
         return Response(ChequeSerializer(cheque).data)
 
@@ -516,6 +539,58 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
             active_branch=self.get_active_branch(),
             reason=data["reason"],
             cancel_date=data.get("cancel_date"),
+        )
+        return Response(ChequeSerializer(cheque).data)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def stop(self, request, pk=None):
+        """بند ٤٩: إيقاف صرف شيك صادر — تعليمة للمصرف بسبب مكتوب."""
+        cheque = self.get_object()
+        data = _validated(ChequeStopSerializer, request)
+        cheque = stop_cheque_payment(
+            cheque,
+            user=request.user,
+            active_branch=self.get_active_branch(),
+            reason=data["reason"],
+            stop_date=data.get("stop_date"),
+        )
+        return Response(ChequeSerializer(cheque).data)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def lift_stop(self, request, pk=None):
+        """بند ٤٩: إلغاء إيقاف الصرف وإعادة الشيك لما كان."""
+        cheque = self.get_object()
+        data = _validated(ChequeLiftStopSerializer, request)
+        cheque = lift_cheque_stop(
+            cheque,
+            user=request.user,
+            active_branch=self.get_active_branch(),
+            reason=data["reason"],
+            action_date=data.get("action_date"),
+        )
+        return Response(ChequeSerializer(cheque).data)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def stop_presented(self, request, pk=None):
+        """بند ٤٩: الشيك قُدِّم بعد الإيقاف — رُدّ، أو صُرف رغم الإيقاف."""
+        cheque = self.get_object()
+        data = _validated(ChequeStopPresentSerializer, request)
+        account = data.get("treasury_account")
+        active_branch = self.get_active_branch()
+        if account is not None:
+            assert_treasury_in_branch(account, active_branch)
+        cheque = record_stop_presentment(
+            cheque,
+            user=request.user,
+            active_branch=active_branch,
+            presented_date=data.get("presented_date"),
+            paid=bool(data.get("paid")),
+            treasury_account=account,
+            confirm_negative_treasury=True if data.get("confirm_negative_treasury") else None,
+            note=data.get("note") or "",
         )
         return Response(ChequeSerializer(cheque).data)
 

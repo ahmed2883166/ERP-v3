@@ -1324,8 +1324,15 @@ export interface Cheque {
   bounce_fees_total?: string;
   /** قيد مؤجل رُحّل عند التسجيل (مفتاح الشركة مفعّل). */
   post_dated_posted?: boolean;
-  /** لا تحصيل جزئي: الشيك يُحصَّل بمبلغه كاملًا أو يرتد. */
+  /** بند ٤٩: التحصيل الجزئي مدعوم — الجزء المحصَّل يُرحَّل والباقي يبقى. */
   partial_collection_supported?: boolean;
+  /** مجموع ما حُصّل/صُرف من الورقة، والمتبقي عليها. */
+  collected_amount?: string;
+  remaining_amount?: string;
+  /** إيقاف الصرف: تعليمة المصرف وتاريخها، وتاريخ تقديم الشيك بعدها. */
+  stop_date?: string | null;
+  stop_reason?: string;
+  stop_presented_date?: string | null;
   /** سلسلة الاستبدال: الشيك الذي حلّ محل هذا، أو البديل الذي حلّ محله. */
   replaces_number?: string | null;
   replaced_by?: { id: number; cheque_number: string; status: string; amount: string }[];

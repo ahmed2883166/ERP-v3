@@ -550,6 +550,9 @@ export const CHEQUE_STATUS_BADGE: Record<string, { label: string; tone: BadgeTon
   CLEARED: { label: "مصفّى", tone: "green" },
   BOUNCED: { label: "مرتد", tone: "red" },
   CANCELLED: { label: "ملغى", tone: "red" },
+  // بند ٤٩: إيقاف الصرف ليس إلغاءً — الالتزام قائم والورقة موجودة.
+  STOPPED: { label: "إيقاف صرف", tone: "amber" },
+  PARTIAL: { label: "محصّل جزئيًا", tone: "blue" },
 };
 
 export function ChequeStatusBadge({ status }: { status?: string | null }) {

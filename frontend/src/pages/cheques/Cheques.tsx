@@ -137,6 +137,12 @@ export default function ChequesPage() {
   const [clearDate, setClearDate] = useState(today);
   // سعر صرف يوم التحصيل للشيك الأجنبي (فارغ = سعر التسجيل بلا فرق).
   const [clearRate, setClearRate] = useState<string>("");
+  // بند ٤٩: الجزء المحصَّل الآن (فارغ = كل المتبقي على الشيك).
+  const [clearAmount, setClearAmount] = useState<string>("");
+  // شيك مفتوح لنافذة إيقاف الصرف (سبب مكتوب إلزامي).
+  const [stopping, setStopping] = useState<Cheque | null>(null);
+  const [stopReason, setStopReason] = useState("");
+  const [stopDate, setStopDate] = useState(today);
 
   // فواتير مفتوحة (مرحّلة غير مسددة) لشريك الشيك قيد التحصيل.
   const clearInvoices = useLoad<(SalesInvoice | PurchaseInvoice)[]>(
@@ -221,6 +227,8 @@ export default function ChequesPage() {
   const openClear = (cheque: Cheque) => {
     setClearing(cheque);
     setClearDate(today);
+    // فارغ = كل المتبقي؛ يكتب المحاسب مبلغًا أقل فيصير تحصيلًا جزئيًا.
+    setClearAmount("");
     setClearRate(cheque.exchange_rate ?? "");
     // نافذة التحصيل تبدأ من خطة الشيك: المستخدم يرى ما اختاره عند الإصدار
     // ويعدّله إن تغيّرت الفواتير قبل التحصيل.
@@ -257,13 +265,31 @@ export default function ChequesPage() {
       )
         return;
     }
-    if (!window.confirm(`تحصيل/صرف الشيك ${clearing.cheque_number} بمبلغ ${fmtMoney(chequeAmount)}؟ سيُرحَّل القيد فورًا.`)) return;
+    const portion = clearAmount.trim() ? Number(clearAmount) : chequeAmount;
+    if (!portion || portion <= 0) {
+      setError("المبلغ المحصَّل غير صحيح.");
+      return;
+    }
+    if (portion > chequeAmount + 0.009) {
+      setError(`المبلغ المحصَّل (${fmtMoney(portion)}) أكبر من المتبقي على الشيك (${fmtMoney(chequeAmount)}).`);
+      return;
+    }
+    if (
+      portion < chequeAmount - 0.009 &&
+      !window.confirm(
+        `تحصيل جزئي: ${fmtMoney(portion)} من ${fmtMoney(chequeAmount)}، ويبقى ${fmtMoney(chequeAmount - portion)} مستحقًا على الشيك. تكمل؟`,
+      )
+    )
+      return;
+    if (!window.confirm(`تحصيل/صرف الشيك ${clearing.cheque_number} بمبلغ ${fmtMoney(portion)}؟ سيُرحَّل القيد فورًا.`)) return;
     setBusy(true);
     setError(null);
     try {
       const updated = await clearChequeWithEarlyConfirm<Cheque>(clearing.id, {
         allocations: allocations.length > 0 ? allocations : undefined,
         clear_date: clearDate || undefined,
+        // بند ٤٩: الجزء المحصَّل الآن — فارغ يعني كل المتبقي.
+        amount: clearAmount.trim() ? clearAmount.trim() : undefined,
         // الشيك الأجنبي: سعر يوم التحصيل — الفرق بينه وبين سعر التسجيل
         // يُرحَّل على فروق العملة المحققة لا على البنك.
         clearance_rate: clearing.amount_fc && clearRate.trim() ? clearRate.trim() : undefined,
@@ -455,6 +481,70 @@ export default function ChequesPage() {
     }
   };
 
+  // بند ٤٩: إيقاف الصرف وإلغاؤه وتقديم الشيك بعده.
+  const confirmStop = async () => {
+    if (!stopping) return;
+    if (!stopReason.trim()) {
+      setError("سبب إيقاف الصرف مطلوب — يُسجَّل في سجل التدقيق.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await apiPost(`/cheques/cheques/${stopping.id}/stop/`, {
+        reason: stopReason.trim(),
+        stop_date: stopDate || undefined,
+      });
+      setMsg(`أُوقف صرف الشيك ${stopping.cheque_number} — الالتزام ما زال قائمًا على المورّد.`);
+      setStopping(null);
+      reload();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "تعذّر إيقاف الصرف.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const liftStop = async (cheque: Cheque) => {
+    const entered = window.prompt("سبب إلغاء إيقاف الصرف (مطلوب):");
+    if (entered === null) return;
+    const reason = entered.trim();
+    if (!reason) {
+      setError("السبب مطلوب — لم يُنفَّذ الإجراء.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await apiPost(`/cheques/cheques/${cheque.id}/lift_stop/`, { reason });
+      setMsg(`أُلغي إيقاف الشيك ${cheque.cheque_number} — رجع كما كان (بإعادة قيده المؤجل إن وُجد).`);
+      reload();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "تعذّر إلغاء الإيقاف.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const presentAfterStop = async (cheque: Cheque) => {
+    const paid = window.confirm(
+      `الشيك ${cheque.cheque_number} قُدّم على البنك بعد الإيقاف وصُرف رغم الإيقاف؟ ` +
+        "موافق = صُرف فعلًا (يُسجَّل صرفًا بتاريخ اليوم). إلغاء = رُدّ بلا صرف (تُسجَّل الواقعة فقط).",
+    );
+    setBusy(true);
+    setError(null);
+    try {
+      await apiPost(`/cheques/cheques/${cheque.id}/stop_presented/`, { paid });
+      setMsg(
+        paid
+          ? `سُجّل صرف الشيك ${cheque.cheque_number} رغم الإيقاف (بتاريخ اليوم).`
+          : `سُجّل تقديم الشيك ${cheque.cheque_number} بعد الإيقاف ورُدّ — لا قيد.`,
+      );
+      reload();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "تعذّر تسجيل التقديم.");
+    } finally {
+      setBusy(false);
+    }
+  };
   // fix3-4/6: رسوم ارتداد واستبدال وتعديل — كانت API فقط بلا أزرار.
   const chargeFee = async (cheque: Cheque) => {
     const entered = window.prompt(`رسوم ارتداد الشيك ${cheque.cheque_number} التي خصمها البنك:`);
@@ -811,6 +901,33 @@ export default function ChequesPage() {
           </div>
         </Card>
       )}
+      {stopping && (
+        <Card title={`إيقاف صرف الشيك ${stopping.cheque_number} — ${fmtMoney(stopping.amount)}`}>
+          <p className="muted">
+            إيقاف الصرف تعليمة للمصرف، لا إلغاء ولا صرف: الالتزام على المورّد يبقى قائمًا،
+            وقيد الإصدار المؤجل (إن وُجد) يُعكس فترجع ذمة المورّد عادية وتُعاد فاتورته مفتوحة.
+            إلغاء الإيقاف يعيد الشيك كما كان.
+          </p>
+          <div className="form-grid">
+            <label>
+              سبب إيقاف الصرف
+              <input value={stopReason} onChange={(e) => setStopReason(e.target.value)} />
+            </label>
+            <label>
+              تاريخ التعليمة
+              <DateInput value={stopDate} onChange={setStopDate} />
+            </label>
+          </div>
+          <div className="form-actions">
+            <Button variant="primary" type="button" disabled={busy || !canBounce} onClick={() => void confirmStop()}>
+              {busy ? "جارٍ الإيقاف…" : "تأكيد إيقاف الصرف"}
+            </Button>
+            <Button variant="outline-secondary" type="button" onClick={() => setStopping(null)}>
+              إلغاء
+            </Button>
+          </div>
+        </Card>
+      )}
       {clearing && (
         <Card title={`تحصيل/صرف الشيك ${clearing.cheque_number} — ${fmtMoney(clearing.amount)}`}>
           <p className="muted">
@@ -822,6 +939,17 @@ export default function ChequesPage() {
             <label>
               تاريخ التحصيل/الصرف الفعلي
               <DateInput value={clearDate} onChange={setClearDate} />
+            </label>
+            <label>
+              المبلغ المحصَّل الآن
+              <input
+                type="number"
+                min="0.01"
+                step="0.01"
+                placeholder={String(clearing.remaining_amount ?? clearing.amount)}
+                value={clearAmount}
+                onChange={(e) => setClearAmount(e.target.value)}
+              />
             </label>
             {clearing.amount_fc && (
               <label>
@@ -844,7 +972,8 @@ export default function ChequesPage() {
             </p>
           )}
           <p className="muted">
-            الشيك يُحصَّل بمبلغه كاملًا — لا تحصيل جزئي؛ الورقة تُدفع أو ترتد.
+            اترك «المبلغ المحصَّل الآن» فارغًا لتحصيل المتبقي كله. مبلغ أقل يعني تحصيلًا
+            جزئيًا: يُرحَّل قيد الجزء ويبقى الباقي مستحقًا على الشيك بحالة «محصّل جزئيًا».
             التوزيع على الفواتير اختياري وباقيه يبقى على حساب الشريك.
           </p>
           {clearing.related_invoice_id &&
@@ -916,7 +1045,13 @@ export default function ChequesPage() {
             <strong>
               {fmtMoney(Object.values(clearAllocs).reduce((s, v) => s + Number(v || 0), 0))}
             </strong>{" "}
-            من {fmtMoney(clearing.amount)}
+            من {fmtMoney(clearing.remaining_amount ?? clearing.amount)}
+            {Number(clearing.collected_amount ?? 0) > 0 && (
+              <span className="muted">
+                {" "}
+                (محصَّل سابقًا {fmtMoney(clearing.collected_amount)} من {fmtMoney(clearing.amount)})
+              </span>
+            )}
           </p>
           <div className="form-actions">
             <Button variant="primary" type="button" disabled={busy} onClick={() => void confirmClear()}>
@@ -943,6 +1078,8 @@ export default function ChequesPage() {
             { value: "DUE", label: "مستحق" },
             { value: "CLEARED", label: "مصفّى" },
             { value: "BOUNCED", label: "مرتد" },
+            { value: "STOPPED", label: "إيقاف صرف" },
+            { value: "PARTIAL", label: "محصّل جزئيًا" },
             { value: "CANCELLED", label: "ملغى" },
           ]}
           status={statusFilter}
@@ -1030,7 +1167,16 @@ export default function ChequesPage() {
                 key: "c4",
                 header: "المبلغ",
                 numeric: true,
-                render: (c) => fmtMoney(c.amount),
+                render: (c) => (
+                  <>
+                    <div>{fmtMoney(c.amount)}</div>
+                    {Number(c.collected_amount ?? 0) > 0 && (
+                      <div className="text-muted" style={{ fontSize: "0.75rem" }}>
+                        محصَّل {fmtMoney(c.collected_amount)} · الباقي {fmtMoney(c.remaining_amount ?? "0")}
+                      </div>
+                    )}
+                  </>
+                ),
               },
               {
                 key: "c6",
@@ -1112,6 +1258,12 @@ export default function ChequesPage() {
       قيد عكسي {c.reversal_entry_number}
     </div>
   )}
+  {c.stop_date && (
+    <div className="text-muted" style={{ fontSize: "0.75rem" }}>
+      إيقاف {fmtDateDMY(c.stop_date)}
+      {c.stop_presented_date ? ` · قُدّم ${fmtDateDMY(c.stop_presented_date)} ورُدّ` : ""}
+    </div>
+  )}
   {Number(c.bounce_fees_total ?? 0) > 0 && (
     <div className="text-muted" style={{ fontSize: "0.75rem" }}>
       رسوم ارتداد {fmtMoney(c.bounce_fees_total)}
@@ -1163,10 +1315,22 @@ export default function ChequesPage() {
             تعديل
           </Button>
         )}
-        {(c.status === "PENDING" || c.status === "DUE" || c.status === "UNDER_COLLECTION") && (
+        {(c.status === "PENDING" || c.status === "DUE" || c.status === "UNDER_COLLECTION" || c.status === "PARTIAL") && (
           <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canClear} onClick={() => openClear(c)}
           >
-            تحصيل/صرف
+            {c.status === "PARTIAL" ? "تحصيل الباقي" : "تحصيل/صرف"}
+          </Button>
+        )}
+        {(c.status === "PENDING" || c.status === "DUE" || c.status === "UNDER_COLLECTION" || c.status === "PARTIAL") &&
+          Number(c.remaining_amount ?? c.amount) > 0 && (
+            <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canClear} onClick={() => openClear(c)}>
+              تحصيل جزئي
+            </Button>
+          )}
+        {/* بند ٤٩: إيقاف الصرف للشيك الصادر وحده — تعليمة للمصرف لا إلغاء. */}
+        {c.kind === "ISSUED" && (c.status === "PENDING" || c.status === "DUE") && (
+          <Button variant="outline-danger" size="sm" type="button" disabled={busy || !canBounce} onClick={() => { setStopping(c); setStopReason(""); setStopDate(today); }}>
+            إيقاف صرف
           </Button>
         )}
       </>
@@ -1184,7 +1348,7 @@ export default function ChequesPage() {
       >
         ارتداد
       </Button>
-      <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canCreate} onClick={() =>
+      <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canBounce} onClick={() =>
           runAction(
             c,
             "cancel",
@@ -1196,6 +1360,16 @@ export default function ChequesPage() {
       </Button>
       <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canCreate} onClick={() => void editCheque(c)}>
         تعديل
+      </Button>
+    </>
+  )}
+  {c.status === "STOPPED" && (
+    <>
+      <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canBounce} onClick={() => void liftStop(c)}>
+        إلغاء الإيقاف
+      </Button>
+      <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canClear} onClick={() => void presentAfterStop(c)}>
+        تقديم بعد الإيقاف
       </Button>
     </>
   )}

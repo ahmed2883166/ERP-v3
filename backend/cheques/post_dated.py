@@ -177,19 +177,23 @@ def post_issue(cheque, *, user=None, branch=None, force=False, entry_date=None):
 
 
 @transaction.atomic
-def post_clearance(cheque, *, user=None, treasury_account, clear_date, confirm_negative_treasury=None, branch=None):
+def post_clearance(
+    cheque, *, user=None, treasury_account, clear_date, confirm_negative_treasury=None, branch=None, amount=None
+):
     """تصفية الشيك المؤجل عند التحصيل: مدين 2105 / دائن البنك.
 
     يعيد حركة الخزينة (وقيدها) أو None لو الشيك ليس على المسار المؤجل.
+    amount: الجزء المصروف الآن (بند ٤٩: التحصيل الجزئي يقفل الجزء وحده).
     """
     if cheque.post_dated_issue_payment_id is None:
         return None
     account = interim_account(cheque.company)
+    cleared_amount = Decimal(amount) if amount is not None else cheque.amount
     return post_treasury_transaction(
         company=cheque.company,
         treasury_account=treasury_account,
         kind=TreasuryTransaction.Kind.PAYMENT,
-        amount=cheque.amount,
+        amount=cleared_amount,
         transaction_date=clear_date,
         description=f"تحصيل شيك صادر مؤجل رقم {cheque.cheque_number} — {cheque.bank_name}",
         counterpart_account=account,
@@ -372,17 +376,28 @@ def ensure_receipt_entry(cheque, *, user=None, branch=None, entry_date=None):
 
 
 def post_receipt_clearance(
-    cheque, *, user=None, treasury_account, clear_date, confirm_negative_treasury=None, branch=None
+    cheque,
+    *,
+    user=None,
+    treasury_account,
+    clear_date,
+    confirm_negative_treasury=None,
+    branch=None,
+    amount=None,
 ):
-    """تحصيل الشيك الوارد المؤجل: مدين البنك / دائن أوراق قبض."""
+    """تحصيل الشيك الوارد المؤجل: مدين البنك / دائن أوراق قبض.
+
+    amount: الجزء المحصَّل الآن (بند ٤٩) — الباقي يبقى في أوراق القبض.
+    """
     if cheque.post_dated_receipt_entry_id is None:
         return None
     notes = notes_receivable_account(cheque.company, cheque)
+    cleared_amount = Decimal(amount) if amount is not None else cheque.amount
     return post_treasury_transaction(
         company=cheque.company,
         treasury_account=treasury_account,
         kind=TreasuryTransaction.Kind.RECEIPT,
-        amount=cheque.amount,
+        amount=cleared_amount,
         transaction_date=clear_date,
         description=f"تحصيل شيك وارد مؤجل رقم {cheque.cheque_number} — {cheque.bank_name}",
         counterpart_account=notes,

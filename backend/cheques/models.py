@@ -7,6 +7,8 @@
 يحفظان الأثر — لا شطب صامت أبدًا).
 """
 
+from decimal import Decimal
+
 from django.conf import settings
 from django.db import models
 from django.utils import timezone
@@ -29,6 +31,12 @@ class Cheque(models.Model):
         CLEARED = "CLEARED", "مصفّى"
         BOUNCED = "BOUNCED", "مرتد"
         CANCELLED = "CANCELLED", "ملغى"
+        # بند ٤٩: إيقاف صرف — الشيك الصادر لم يُصرف ولن يُصرف حتى يُلغى
+        # الإيقاف. حالة مستقلة عن الإلغاء: الالتزام قائم والورقة موجودة.
+        STOPPED = "STOPPED", "إيقاف صرف"
+        # بند ٤٩: تحصيل جزئي — جزء من قيمة الورقة حُصّل/صُرف، والباقي
+        # ما زال مستحقًا عليها.
+        PARTIAL = "PARTIAL", "محصّل جزئيًا"
 
     company = models.ForeignKey(
         "core.Company",
@@ -51,6 +59,15 @@ class Cheque(models.Model):
     cheque_number = models.CharField("رقم الشيك", max_length=64)
     bank_name = models.CharField("البنك المسحوب عليه", max_length=255)
     amount = models.DecimalField("المبلغ", max_digits=15, decimal_places=2)
+    # بند ٤٩: مجموع ما حُصّل/صُرف من هذه الورقة عبر كل إيصالاتها.
+    # `amount` يبقى قيمة الورقة نفسها (ورقة ١٠,٠٠٠ تُحصَّل ٦,٠٠٠ تبقى
+    # ١٠,٠٠٠ والفرق مستحق) — لا يُنقص المبلغ فيضيع أصل الورقة.
+    collected_amount = models.DecimalField(
+        "المبلغ المحصَّل/المصروف",
+        max_digits=15,
+        decimal_places=2,
+        default=Decimal("0"),
+    )
     issue_date = models.DateField("تاريخ الإصدار")
     due_date = models.DateField("تاريخ الاستحقاق")
     customer = models.ForeignKey(
@@ -300,6 +317,15 @@ class Cheque(models.Model):
         verbose_name="أنشأه",
         related_name="created_cheques",
     )
+    # بند ٤٩: إيقاف الصرف — تاريخ تعليمة البنك وسببها، ووقت الإدخال.
+    # الأثر المحاسبي لقيد الإصدار المؤجل يُعكس عند الإيقاف ويُعاد عند
+    # إلغائه (انظر stop_cheque_payment / lift_cheque_stop).
+    stop_date = models.DateField("تاريخ إيقاف الصرف", null=True, blank=True)
+    stop_reason = models.CharField("سبب إيقاف الصرف", max_length=255, blank=True, default="")
+    stopped_at = models.DateTimeField("وقت إيقاف الصرف", null=True, blank=True)
+    # تاريخ تقديم الشيك على البنك بعد الإيقاف (رُدّ بلا صرف) — واقعة
+    # مصرفية تُسجَّل على الورقة ولا تغيّر أثرًا محاسبيًا.
+    stop_presented_date = models.DateField("تاريخ التقديم بعد الإيقاف", null=True, blank=True)
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
 
     class Meta:
@@ -328,6 +354,11 @@ class Cheque(models.Model):
         return self.supplier.name if self.supplier else ""
 
     @property
+    def remaining_amount(self):
+        """المتبقي على الورقة = قيمتها − ما حُصّل منها (بند ٤٩)."""
+        return (self.amount or Decimal("0")) - (self.collected_amount or Decimal("0"))
+
+    @property
     def is_overdue(self):
 
         return (
@@ -342,6 +373,20 @@ class ChequeClearance(models.Model):
     cheque = models.ForeignKey(Cheque, on_delete=models.CASCADE, related_name="clearances")
     journal_entry = models.OneToOneField(
         "accounting.JournalEntry", on_delete=models.CASCADE, related_name="cheque_clearance"
+    )
+    # بند ٤٩: مبلغ هذا التحصيل وحده. الشيك الجزئي له أكثر من قيد تحصيل،
+    # وعكسه يردّ الجزء الأخير لا الورقة كلها. صفر = قيد قديم قبل الحقل
+    # (يُقرأ بمبلغ الشيك كاملًا كما كان).
+    # nullable: بيانات قديمة/Backfill تُدخل صفوفًا بلا مبلغ، وتُقرأ
+    # بمبلغ الشيك كاملًا (سلوك ما قبل بند ٤٩) — عمود إلزامي كان يُفشل
+    # إدخال الصفوف القديمة.
+    amount = models.DecimalField(
+        "المبلغ المحصَّل بهذا القيد",
+        max_digits=15,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        default=None,
     )
 
 

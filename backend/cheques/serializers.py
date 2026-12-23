@@ -168,11 +168,13 @@ class ChequeSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeriali
     # فرع الشيك هو أساس عزله (views.py)، لكنه لم يكن في الحقول فالواجهة
     # والتقارير لا تراه ولا تفلتر عليه. للقراءة فقط: الفرع يُملأ من الطلب.
     branch_name = serializers.CharField(source="branch.name", read_only=True, default=None)
-    # شيكات 8: لا تحصيل جزئي — معلن في الـAPI لا في docstring داخلي فقط.
+    # بند ٤٩: التحصيل الجزئي مدعوم — يُعلن في الـAPI فتظهر به الشاشة.
     partial_collection_supported = serializers.SerializerMethodField()
+    # المتبقي على الورقة بعد تحصيلاتها الجزئية (قيمة الشيك − المحصَّل).
+    remaining_amount = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
 
     def get_partial_collection_supported(self, obj):
-        return False
+        return True
 
     class Meta:
         model = Cheque
@@ -186,6 +188,12 @@ class ChequeSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeriali
             "cheque_number",
             "bank_name",
             "amount",
+            "collected_amount",
+            "remaining_amount",
+            # بند ٤٩: إيقاف الصرف — تعليمة المصرف وتاريخها وتقديم الشيك بعدها.
+            "stop_date",
+            "stop_reason",
+            "stop_presented_date",
             # بند ٣٣/٨: عملة الشيك وسعره وقيمته الأجنبية — بلا إظهارها في
             # القارئ لا تعرف الشاشة أن الشيك أجنبي فلا تطلب سعر التحصيل.
             "currency",
@@ -229,6 +237,11 @@ class ChequeSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeriali
             "bounce_fees_total",
             "post_dated_posted",
             "partial_collection_supported",
+            "collected_amount",
+            "remaining_amount",
+            "stop_date",
+            "stop_reason",
+            "stop_presented_date",
             "post_dated_posting_enabled",
             "accounting_warning_ar",
             "created_at",
@@ -277,6 +290,45 @@ class ChequeActionSerializer(serializers.Serializer):
     reason = serializers.CharField(max_length=255, allow_blank=False, trim_whitespace=True)
     bounce_date = serializers.DateField(required=False, allow_null=True)
     cancel_date = serializers.DateField(required=False, allow_null=True)
+
+
+class ChequeStopSerializer(serializers.Serializer):
+    """إيقاف صرف شيك صادر: سبب مكتوب إلزامي وتاريخ تعليمة اختياري.
+
+    الإيقاف يوقف ورقة دفع ويعكس قيد إصدارها المؤجل، فلا يمر بلا سبب
+    ولا بتاريخ عمل يشرحه في سجل التدقيق.
+    """
+
+    reason = serializers.CharField(max_length=255, allow_blank=False, trim_whitespace=True)
+    stop_date = serializers.DateField(required=False, allow_null=True)
+
+
+class ChequeLiftStopSerializer(serializers.Serializer):
+    """إلغاء إيقاف الصرف: سبب مكتوب وتاريخ إجراء اختياري."""
+
+    reason = serializers.CharField(max_length=255, allow_blank=False, trim_whitespace=True)
+    action_date = serializers.DateField(required=False, allow_null=True)
+
+
+class ChequeStopPresentSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """تقديم الشيك بعد الإيقاف: تاريخ التقديم، وهل صُرف رغم الإيقاف.
+
+    paid=True يعني أن المصرف صرف الورقة رغم التعليمة — تُسجَّل صرفًا
+    فعليًا، فلا بد من حساب بنك وتأكيد رصيد سالب إن لزم.
+    """
+
+    presented_date = serializers.DateField(required=False, allow_null=True)
+    paid = serializers.BooleanField(required=False, default=False)
+    treasury_account = serializers.PrimaryKeyRelatedField(
+        queryset=TreasuryAccount.objects.all(), required=False, allow_null=True
+    )
+    confirm_negative_treasury = serializers.BooleanField(required=False, allow_null=True, default=None)
+    note = serializers.CharField(required=False, allow_blank=True, max_length=300, default="")
+
+    def validate_treasury_account(self, value):
+        if value is not None and value.kind != TreasuryAccount.Kind.BANK:
+            raise serializers.ValidationError("حساب الصرف يجب أن يكون حساب بنك.")
+        return value
 
 
 class ChequeReverseClearanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
@@ -440,6 +492,10 @@ class ChequeClearSerializer(CompanyScopedRelatedFieldsMixin, serializers.Seriali
     # تحصيل شيك وارد قبل استحقاقه: تأكيد صريح وسبب اختياري يُسجَّل.
     confirm_early_collection = serializers.BooleanField(required=False, default=False)
     early_collection_reason = serializers.CharField(required=False, allow_blank=True, max_length=300, default="")
+    # بند ٤٩: الجزء المحصَّل الآن (فارغ = كل المتبقي على الشيك).
+    amount = serializers.DecimalField(
+        max_digits=15, decimal_places=2, required=False, allow_null=True, min_value=Decimal("0.01")
+    )
     # الشيك الأجنبي: سعر صرف يوم التحصيل (فارغ = سعر التسجيل، بلا فرق).
     clearance_rate = serializers.DecimalField(
         max_digits=18, decimal_places=6, required=False, allow_null=True, min_value=Decimal("0.000001")

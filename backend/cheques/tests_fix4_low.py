@@ -19,7 +19,8 @@ class Fix4ChequeLowTests(ChequeTests):
 
     def test_partial_collection_announced_in_api(self):
         cheque = self._received(number="CH-F4-PART")
-        self.assertFalse(ChequeSerializer(cheque).data["partial_collection_supported"])
+        # بند ٤٩: التحصيل الجزئي صار مدعومًا — الإعلان في الـAPI يتبعه.
+        self.assertTrue(ChequeSerializer(cheque).data["partial_collection_supported"])
 
     def test_notices_include_bounced_and_deposited_due_next_year(self):
         year = create_fiscal_year(self.company, self.today.year)

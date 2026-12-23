@@ -9,6 +9,7 @@ import { fmtDateDMY } from "../dates";
 import { DOCUMENT_STATUS_AR, labelOf } from "../labels";
 import { journalSourceText, journalTitle, journalTotals, sourceDocumentUrl } from "../journalSources";
 import { Button } from "./Button";
+import { PrintDocumentButton } from "./PrintDocumentButton";
 import { Card, ErrorBox, Loading, useLoad } from "./ui";
 
 export function JournalEntryDetail({
@@ -137,6 +138,8 @@ export function JournalEntryDetail({
             {totals.balanced ? "القيد متوازن ✓" : `القيد غير متوازن (فرق ${fmtMoney(totals.difference)})`}
           </div>
           <div className="form-actions">
+            {/* ورقة القيد المطبوعة: نفس مسار الطباعة الموحّد (printing/documents). */}
+            <PrintDocumentButton docType="journal_entry" id={journal.id} />
             <Button variant="outline-secondary" type="button" onClick={onClose}>
               إغلاق
             </Button>

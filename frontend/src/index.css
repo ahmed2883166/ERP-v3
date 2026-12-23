@@ -1676,6 +1676,28 @@ textarea:focus {
 .print-area th {
   background: #f2f2f2;
 }
+/* جدول بأعمدة ثابتة (column_widths من الخادم): لا عمود يخرج عن عرض
+   الورقة ولا تمرير أفقي، والنص الطويل يلتف داخل خانته. */
+.print-area table.print-table-fixed {
+  table-layout: fixed;
+}
+.print-area table.print-table-fixed th,
+.print-area table.print-table-fixed td {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+/* أعمدة الأرقام: عمود واحد متحاذٍ بأرقام جدولية ثابتة العرض، فلا تتزحزح
+   الفواصل العشرية من سطر لسطر (‏direction: ltr حتى لا ينقلب «1,234.50»). */
+.print-area td.num {
+  white-space: nowrap;
+  direction: ltr;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.print-area th.num {
+  text-align: center;
+  direction: rtl;
+}
 .print-totals {
   margin-top: 1rem;
   margin-inline-start: auto;

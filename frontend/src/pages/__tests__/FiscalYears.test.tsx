@@ -110,6 +110,7 @@ describe("تعديل وحذف سنة مالية", () => {
     vi.mocked(apiPatch).mockResolvedValue({ ...year, end_date: "2026-06-30" } as never);
     render(<FiscalYearsPage />);
 
+    fireEvent.click(await screen.findByTitle("إجراءات أخرى"));
     fireEvent.click(await screen.findByRole("button", { name: "تعديل" }));
     // حقلان بنفس العنوان (نموذج الإنشاء ثم نموذج التعديل): الثاني هو التعديل.
     const endInputs = screen.getAllByLabelText("تاريخ النهاية");
@@ -131,6 +132,7 @@ describe("تعديل وحذف سنة مالية", () => {
     );
     render(<FiscalYearsPage />);
 
+    fireEvent.click(await screen.findByTitle("إجراءات أخرى"));
     fireEvent.click(await screen.findByRole("button", { name: "تعديل" }));
     const startInputs = screen.getAllByLabelText("تاريخ البداية");
     fireEvent.change(startInputs[startInputs.length - 1], { target: { value: "2026-02-01" } });
@@ -144,6 +146,7 @@ describe("تعديل وحذف سنة مالية", () => {
     vi.mocked(apiDelete).mockResolvedValue(undefined as never);
     render(<FiscalYearsPage />);
 
+    fireEvent.click(await screen.findByTitle("إجراءات أخرى"));
     fireEvent.click(await screen.findByRole("button", { name: "حذف" }));
 
     await waitFor(() => expect(apiDelete).toHaveBeenCalledTimes(1));
@@ -155,11 +158,13 @@ describe("تعديل وحذف سنة مالية", () => {
     vi.spyOn(window, "confirm").mockReturnValue(false);
     render(<FiscalYearsPage />);
 
+    fireEvent.click(await screen.findByTitle("إجراءات أخرى"));
     fireEvent.click(await screen.findByRole("button", { name: "حذف" }));
     expect(apiDelete).not.toHaveBeenCalled();
 
     vi.mocked(window.confirm).mockReturnValue(true);
     vi.mocked(apiDelete).mockRejectedValue(new Error("بها 3 من القيود المرحّلة داخل مداها"));
+    fireEvent.click(screen.getByTitle("إجراءات أخرى"));
     fireEvent.click(screen.getByRole("button", { name: "حذف" }));
 
     expect(await screen.findByText(/بها 3 من القيود المرحّلة داخل مداها/)).toBeTruthy();

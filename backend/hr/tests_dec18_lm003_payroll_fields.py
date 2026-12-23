@@ -176,15 +176,12 @@ class PayrollPathsClosedTests(HrTestBase):
         ]
         self.assertTrue(any("basic_salary" in details for details in admin_details), admin_details[:2])
 
+        # بند ٢٦: «مشاهدة فقط» فقد audit:view، فالسجل كله 403 قبل أن يُقرأ صف.
+        # حجب تفاصيل الأجر داخل الصف يغطيه
+        # test_audit_viewer_without_payroll_permission_sees_redacted_details.
         self._as(self.viewer)
-        viewer_rows = self.client.get("/api/audit/logs/", {"resource_type": "employee"}).json()
-        viewer_details = [
-            json.dumps(row["details"], ensure_ascii=False) for row in viewer_rows["results"] if row["details"]
-        ]
-        self.assertTrue(viewer_details)
-        for details in viewer_details:
-            self.assertNotIn("basic_salary", details)
-            self.assertNotIn("insurance_wage", details)
+        viewer_rows = self.client.get("/api/audit/logs/", {"resource_type": "employee"})
+        self.assertEqual(viewer_rows.status_code, 403, viewer_rows.content)
 
     def test_recruitment_offer_salary_hidden_from_viewer(self):
         from hr.models import RecruitmentCandidate, RecruitmentOffer, RecruitmentRequest

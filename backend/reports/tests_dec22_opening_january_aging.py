@@ -76,9 +76,13 @@ class OpeningJanuaryAgingTests(TestCase):
         self.assertIsNone(customer.opening_date)
         self._age_file(customer)
 
-        before = ar_aging(self.company, self.file_created.date() - datetime.timedelta(days=1))
+        # تاريخ محلي لا UTC: `_opening_effective_date` يقارن بتاريخ محلي،
+        # و`timezone.now().date()` يعطي يوم الأمس بين منتصف الليل المحلي
+        # وتوقيت UTC — فيسقط الرصيد من تقرير «يوم الإنشاء» ليلًا.
+        created_date = timezone.localtime(self.file_created).date()
+        before = ar_aging(self.company, created_date - datetime.timedelta(days=1))
         self.assertEqual(before["total"], "0.00")
-        after = ar_aging(self.company, self.file_created.date())
+        after = ar_aging(self.company, created_date)
         self.assertEqual(after["total"], "5000.00")
 
     def test_explicit_date_other_than_january_is_unchanged(self):
@@ -99,7 +103,7 @@ class OpeningJanuaryAgingTests(TestCase):
         """صف قديم (عمود `opening_date` فارغ) لا يتغير حكمه."""
         customer = Customer.objects.create(company=self.company, name="عميل قديم", opening_balance=Decimal("3000"))
         self._age_file(customer)
-        as_of = self.file_created.date()
+        as_of = timezone.localtime(self.file_created).date()
         self.assertEqual(ar_aging(self.company, as_of)["total"], "3000.00")
         supplier = Supplier.objects.create(company=self.company, name="مورّد قديم", opening_balance=Decimal("2000"))
         self._age_file(supplier)

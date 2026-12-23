@@ -800,9 +800,7 @@ class SupplierAdvanceViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
                 self.perform_create(serializer)
         except IntegrityError:
             # طلبان متزامنان بالمفتاح نفسه: قيد الشركة/المفتاح هو الحارس.
-            existing = (
-                SupplierAdvance.objects.filter(company=company, idempotency_key=key).first() if key else None
-            )
+            existing = SupplierAdvance.objects.filter(company=company, idempotency_key=key).first() if key else None
             if existing is None:
                 raise
             return replay_response(existing)

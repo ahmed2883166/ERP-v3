@@ -15,7 +15,7 @@ from django.db import connection
 from django.test import TestCase, TransactionTestCase
 from rest_framework.test import APIClient
 
-from accounting.services import get_account
+from accounting.services import get_account, post_journal
 from partners.services import create_supplier_with_opening
 from purchasing.models import SupplierAdvance
 from treasury.models import TreasuryAccount, TreasuryTransaction
@@ -30,9 +30,7 @@ class _SupplierAdvanceFixture:
 
     def _setup(self):
         self.company, self.branch, self.user = make_company()
-        self.supplier = create_supplier_with_opening(
-            company=self.company, name="مورّد دفعة مقدمة", opening_balance=0
-        )
+        self.supplier = create_supplier_with_opening(company=self.company, name="مورّد دفعة مقدمة", opening_balance=0)
         self.cash = TreasuryAccount.objects.create(
             company=self.company,
             branch=self.branch,
@@ -40,6 +38,20 @@ class _SupplierAdvanceFixture:
             kind=TreasuryAccount.Kind.CASH,
             account=get_account(self.company, "1000"),
             current_balance=Decimal("50000"),
+        )
+        # الخزينة لازم تكون ممولة في الأستاذ لا في حقل الرصيد وحده: بوابة
+        # الرصيد السالب تقرأ أرصدة الحسابات، وصرف 7000 من صندوق رصيده
+        # الدفتري صفر يُرفض 409. قيد افتتاحي (مدين 1000 / دائن 3100) يجعل
+        # الصندوق ممولًا كما في الواقع بعد أول تحصيل.
+        post_journal(
+            company=self.company,
+            entry_date=datetime.date.today(),
+            description="تمويل افتتاحي لصندوق اختبار الدفعة المقدمة",
+            lines=[
+                {"account": get_account(self.company, "1000"), "debit": Decimal("50000"), "credit": Decimal("0")},
+                {"account": get_account(self.company, "3100"), "debit": Decimal("0"), "credit": Decimal("50000")},
+            ],
+            created_by=self.user,
         )
         self.today = str(datetime.date.today())
         self.client = APIClient()
@@ -74,9 +86,7 @@ class SupplierAdvanceIdempotencyTests(_SupplierAdvanceFixture, TestCase):
         self.assertEqual(second.status_code, 200, second.content)
         self.assertEqual(second.data["id"], first.data["id"])
         self.assertEqual(SupplierAdvance.objects.filter(company=self.company).count(), 1)
-        self.assertEqual(
-            TreasuryTransaction.objects.filter(company=self.company).count(), transactions_before + 1
-        )
+        self.assertEqual(TreasuryTransaction.objects.filter(company=self.company).count(), transactions_before + 1)
         self.assertEqual(TreasuryAccount.objects.get(pk=self.cash.pk).current_balance, balance)
 
     def test_same_key_with_different_amount_is_conflict_without_second_payment(self):
@@ -85,15 +95,11 @@ class SupplierAdvanceIdempotencyTests(_SupplierAdvanceFixture, TestCase):
         self.assertEqual(first.status_code, 201, first.content)
         balance = TreasuryAccount.objects.get(pk=self.cash.pk).current_balance
 
-        second = self.client.post(
-            URL, self._payload(amount="8000", idempotency_key="sadv-retry-2"), format="json"
-        )
+        second = self.client.post(URL, self._payload(amount="8000", idempotency_key="sadv-retry-2"), format="json")
         self.assertEqual(second.status_code, 409, second.content)
         self.assertIn("مفتاح عدم التكرار", second.content.decode())
         self.assertEqual(SupplierAdvance.objects.filter(company=self.company).count(), 1)
-        self.assertEqual(
-            TreasuryTransaction.objects.filter(company=self.company).count(), transactions_before + 1
-        )
+        self.assertEqual(TreasuryTransaction.objects.filter(company=self.company).count(), transactions_before + 1)
         self.assertEqual(TreasuryAccount.objects.get(pk=self.cash.pk).current_balance, balance)
 
     def test_without_key_keeps_existing_create_behavior(self):
@@ -104,9 +110,7 @@ class SupplierAdvanceIdempotencyTests(_SupplierAdvanceFixture, TestCase):
         self.assertEqual(second.status_code, 201, second.content)
         self.assertNotEqual(first.data["id"], second.data["id"])
         self.assertEqual(SupplierAdvance.objects.filter(company=self.company).count(), 2)
-        self.assertEqual(
-            TreasuryTransaction.objects.filter(company=self.company).count(), transactions_before + 2
-        )
+        self.assertEqual(TreasuryTransaction.objects.filter(company=self.company).count(), transactions_before + 2)
 
 
 class SupplierAdvanceIdempotencyRaceTests(_SupplierAdvanceFixture, TransactionTestCase):

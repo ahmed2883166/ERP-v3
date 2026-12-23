@@ -26,9 +26,7 @@ URL = "/api/retail/customer-receipts/"
 class CustomerReceiptIdempotencyRaceTests(TransactionTestCase):
     def setUp(self):
         self.company, self.branch, self.user = make_company()
-        self.customer = create_customer_with_opening(
-            company=self.company, name="عميل سباق", opening_balance=0
-        )
+        self.customer = create_customer_with_opening(company=self.company, name="عميل سباق", opening_balance=0)
         self.treasury = TreasuryAccount.objects.create(
             company=self.company,
             branch=self.branch,

@@ -22,7 +22,7 @@ import { DateInput } from "../components/DateInput";
 import { TreasuryReconciliation } from "../components/TreasuryReconciliation";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
-import { TableEmpty } from "../components/TableEmpty";
+import { RowActions } from "../components/RowActions";
 
 type FxDoc = {
   id: number;
@@ -1061,21 +1061,38 @@ export default function TreasuryPage() {
               {
                 key: "actions",
                 header: "إجراءات",
-                render: (t) => (
-                  <>
-  {canDelete && t.status === "DRAFT" && (
-    <Button variant="danger" type="button" onClick={() => deleteDraft(`/treasury/transfers/${t.id}/`, refreshTransfers)}>
-      حذف المسودة
-    </Button>
-  )}
-  {canReverse && t.status === "POSTED" && (
-    <Button variant="danger" type="button" onClick={() => reverseTransfer(t.id)}
-    >
-      عكس
-    </Button>
-  )}
-                  </>
-                ),
+                width: "9rem",
+                render: (t) => {
+                  const canDeleteRow = canDelete && t.status === "DRAFT";
+                  const canReverseRow = canReverse && t.status === "POSTED";
+                  if (!canDeleteRow && !canReverseRow) return "—";
+                  return (
+                    <RowActions
+                      primary={
+                        canDeleteRow ? (
+                          <Button
+                            variant="danger"
+                            size="sm"
+                            type="button"
+                            onClick={() => deleteDraft(`/treasury/transfers/${t.id}/`, refreshTransfers)}
+                          >
+                            حذف المسودة
+                          </Button>
+                        ) : canReverseRow ? (
+                          <Button variant="danger" size="sm" type="button" onClick={() => reverseTransfer(t.id)}>
+                            عكس
+                          </Button>
+                        ) : null
+                      }
+                    >
+                      {canDeleteRow && canReverseRow && (
+                        <Button variant="danger" size="sm" type="button" onClick={() => reverseTransfer(t.id)}>
+                          عكس
+                        </Button>
+                      )}
+                    </RowActions>
+                  );
+                },
               },
             ]}
           />
@@ -1265,36 +1282,52 @@ export default function TreasuryPage() {
               {
                 key: "c7",
                 header: "إجراء",
-                render: (d) => (
-                  <>
-  {canDelete && d.status === "DRAFT" && (
-    <Button variant="danger" type="button" disabled={fxBusyId === d.id} onClick={() => deleteDraft(`/treasury/fx-transactions/${d.id}/`, refreshFx)}>
-      حذف المسودة
-    </Button>
-  )}
-  {canPostTx && d.status === "DRAFT" && (
-    <Button
-      variant="primary"
-      type="button"
-      disabled={fxBusyId === d.id}
-      onClick={() => postFxDoc(d.id)}
-    >
-      ترحيل
-    </Button>
-  )}
-  {canReverse && d.status === "POSTED" && (
-    <Button
-      variant="danger"
-      type="button"
-      disabled={fxBusyId === d.id}
-      onClick={() => reverseFxDoc(d.id)}
-    >
-      عكس
-    </Button>
-  )}
-  {d.status !== "DRAFT" && d.status !== "POSTED" && "—"}
-                  </>
-                ),
+                width: "9rem",
+                render: (d) => {
+                  const canDeleteRow = canDelete && d.status === "DRAFT";
+                  const canPostRow = canPostTx && d.status === "DRAFT";
+                  const canReverseRow = canReverse && d.status === "POSTED";
+                  if (!canDeleteRow && !canPostRow && !canReverseRow) return "—";
+                  return (
+                    <RowActions
+                      primary={
+                        canPostRow ? (
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            type="button"
+                            disabled={fxBusyId === d.id}
+                            onClick={() => postFxDoc(d.id)}
+                          >
+                            ترحيل
+                          </Button>
+                        ) : canReverseRow ? (
+                          <Button
+                            variant="danger"
+                            size="sm"
+                            type="button"
+                            disabled={fxBusyId === d.id}
+                            onClick={() => reverseFxDoc(d.id)}
+                          >
+                            عكس
+                          </Button>
+                        ) : null
+                      }
+                    >
+                      {canDeleteRow && (
+                        <Button
+                          variant="danger"
+                          size="sm"
+                          type="button"
+                          disabled={fxBusyId === d.id}
+                          onClick={() => deleteDraft(`/treasury/fx-transactions/${d.id}/`, refreshFx)}
+                        >
+                          حذف المسودة
+                        </Button>
+                      )}
+                    </RowActions>
+                  );
+                },
               },
             ]}
           />
@@ -1323,53 +1356,82 @@ export default function TreasuryPage() {
             <ErrorBox message={unrealizedError} />
             {unrealized && (
               <>
-                <div className="table-wrap">
-                  <table className="table">
-                    <thead>
-                      <tr>
-                        <th>الحساب</th>
-                        <th>العملة</th>
-                        <th className="num">الرصيد الأجنبي</th>
-                        <th className="num">القيمة الدفترية</th>
-                        <th className="num">سعر الإقفال</th>
-                        <th className="num">القيمة المعدّلة</th>
-                        <th className="num">الفرق</th>
-                        <th>غير قابل للتقييم</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {unrealized.rows.length === 0 ? (
-                        <TableEmpty colSpan={8} text="لا أرصدة بعملات أجنبية حتى هذا التاريخ." />
-                      ) : (
-                        unrealized.rows.map((r) => (
-                          <tr key={r.treasury_account + r.currency}>
-                            <td>{r.treasury_account}</td>
-                            <td>{r.currency}</td>
-                            <td className="nowrap">{r.fc_balance}</td>
-                            <td className="nowrap num">{fmtMoney(r.book_value)}</td>
-                            <td className="nowrap">{r.rate}</td>
-                            <td className="nowrap num">{fmtMoney(r.revalued)}</td>
-                            <td className="nowrap num">{fmtMoney(r.difference)}</td>
-                            <td className="nowrap num">
-                              {Number(r.unrevalued_base ?? 0) !== 0 ? fmtMoney(r.unrevalued_base) : "—"}
-                            </td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                    <tfoot>
-                      <tr>
-                        <th colSpan={7}>الإجمالي</th>
-                        <th className="nowrap">{fmtMoney(unrealized.total_difference)}</th>
-                        <th className="nowrap">
-                          {Number(unrealized.total_unrevalued_base ?? 0) !== 0
-                            ? fmtMoney(unrealized.total_unrevalued_base)
-                            : "—"}
-                        </th>
-                      </tr>
-                    </tfoot>
-                  </table>
-                </div>
+                <DataTable
+                  tableClassName="table--mobile-cards"
+                  rowKey={(r) => `${r.treasury_account}-${r.currency}`}
+                  emptyMessage="لا أرصدة بعملات أجنبية حتى هذا التاريخ."
+                  columns={[
+                    { key: "account", header: "الحساب", width: "6rem", className: "nowrap", render: (r) => r.treasury_account },
+                    { key: "currency", header: "العملة", width: "5rem", render: (r) => r.currency },
+                    {
+                      key: "fc_balance",
+                      header: "الرصيد الأجنبي",
+                      align: "end",
+                      numeric: true,
+                      width: "8rem",
+                      render: (r) => r.fc_balance,
+                    },
+                    {
+                      key: "book_value",
+                      header: "القيمة الدفترية",
+                      align: "end",
+                      numeric: true,
+                      width: "8.5rem",
+                      render: (r) => fmtMoney(r.book_value),
+                    },
+                    {
+                      key: "rate",
+                      header: "سعر الإقفال",
+                      align: "end",
+                      width: "7rem",
+                      className: "nowrap",
+                      render: (r) => r.rate,
+                    },
+                    {
+                      key: "revalued",
+                      header: "القيمة المعدّلة",
+                      align: "end",
+                      numeric: true,
+                      width: "8.5rem",
+                      render: (r) => fmtMoney(r.revalued),
+                    },
+                    {
+                      key: "difference",
+                      header: "الفرق",
+                      align: "end",
+                      numeric: true,
+                      width: "8.5rem",
+                      render: (r) => fmtMoney(r.difference),
+                    },
+                    {
+                      key: "unrevalued",
+                      header: "غير قابل للتقييم",
+                      align: "end",
+                      numeric: true,
+                      width: "7.5rem",
+                      render: (r) =>
+                        Number(r.unrevalued_base ?? 0) !== 0 ? fmtMoney(r.unrevalued_base) : "—",
+                    },
+                  ]}
+                  rows={unrealized.rows}
+                  // صف الإجمالي كان في الجدول اليدوي بـcolSpan=7 وخلية زيادة،
+                  // فالإجماليان كانوا بيقعوا عمودًا لليمين. هنا كل إجمالي تحت
+                  // عموده: الفرق تحت «الفرق»، وغير القابل للتقييم تحته.
+                  footer={[
+                    <strong key="total-label">الإجمالي</strong>,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    <strong key="total-diff">{fmtMoney(unrealized.total_difference)}</strong>,
+                    <strong key="total-unrevalued">
+                      {Number(unrealized.total_unrevalued_base ?? 0) !== 0
+                        ? fmtMoney(unrealized.total_unrevalued_base)
+                        : "—"}
+                    </strong>,
+                  ]}
+                />
                 {unrealized.rows
                   .filter((r) => Number(r.unrevalued_base ?? 0) !== 0)
                   .map((r) => (

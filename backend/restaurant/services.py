@@ -135,6 +135,17 @@ def post_restaurant_order(order: RestaurantOrder, user=None) -> RestaurantOrder:
         raise RestaurantPostingError("عمولة الدفع يجب أن تكون صفرًا أو أكثر وأقل من إجمالي الطلب.")
     if commission > 0 and order.payment_method == RestaurantOrder.PaymentMethod.CASH:
         raise RestaurantPostingError("عمولة على دفع نقدي — العمولة للبطاقة/المنصة فقط.")
+    # بوابة الاعتماد على الخصم: بند يُباع بأقل من سعر القائمة خصم فعلي،
+    # وكان يمرّ بلا اعتماد ولو ٥٠٪ وسياسة الشركة تحدّ الخصم بـ٥٪ (بند ٢٨).
+    # البوابة هنا — في دالة الترحيل نفسها — لا في الشاشة وحدها، فأي مسار
+    # دفع (API أو استيراد) يمرّ من نفس الحارس.
+    from approvals.models import FinancialApprovalRequest
+    from approvals.services import assert_approval_gate
+
+    try:
+        assert_approval_gate(order, FinancialApprovalRequest.DocType.RESTAURANT_ORDER, total)
+    except ValueError as exc:
+        raise RestaurantPostingError(str(exc)) from exc
     treasury = _branch_treasury(order)
     revenue = get_account(order.company, "4000")
     vat = get_account(order.company, "2100")

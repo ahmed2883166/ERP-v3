@@ -43,6 +43,7 @@ export interface MenuItem {
 export interface OrderLine {
   id?: number;
   menu_item: number | null;
+  menu_item_name?: string | null;
   description?: string;
   quantity: string | number;
   unit_price: string | number;
@@ -723,7 +724,7 @@ export function RestaurantOrderDetailPage() {
                 const net = Number(l.quantity ?? 0) * Number(l.unit_price ?? 0);
                 return (
                   <tr key={l.id}>
-                    <td>{l.description || `صنف #${l.menu_item ?? "—"}`}</td>
+                    <td>{l.description || l.menu_item_name || "—"}</td>
                     <td className="num">{Number(l.quantity ?? 0)}</td>
                     <td className="num">{Number(l.returned_quantity ?? 0)}</td>
                     <td className="num">{remaining}</td>

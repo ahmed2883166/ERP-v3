@@ -2993,6 +2993,19 @@ def _accumulated_from_maps(asset, maps, suffix):
     return total
 
 
+def _counted_at(asset, day) -> bool:
+    """هل الأصل داخل سجل/دفتر **ذلك اليوم**؟ حالته كما كانت في اليوم لا كما هي الآن.
+
+    التقرير التاريخي كان يقرأ حالة الأصل الحالية: أصل استُبعد في 2024 كان
+    يخرج من سجل 2022 وإجمالياته، والأستاذ في 2022 ما زال يحمله — فينكسر
+    الطرفان بفروق التكلفة والمجمع (بند ٣٠). الاستبعاد يُقاس بتاريخه
+    (disposed_as_of) لا بحالة الصف اليوم.
+    """
+    if not asset.is_acquired:
+        return False
+    return not asset.disposed_as_of(day)
+
+
 def register_report(company, branch=None, as_of=None):
     """تقرير السجل: كل أصل بتكلفته ومجمعه وقيمته الدفترية + الإجماليات.
 
@@ -3041,7 +3054,7 @@ def register_report(company, branch=None, as_of=None):
         # يضخّم تكلفة السجل والقيمة الدفترية عن الدفتر. والملغى كذلك: إلغاء
         # الاقتناء يعكس قيد 1400 والنقد ويسقط الأصل من الدفتر، فبقاؤه في
         # الإجمالي (كان يُستثنى «مستبعد» وحده) يضخّم الأصول بأصل غير موجود.
-        if asset.status == Asset.Status.ACTIVE and asset.is_acquired:
+        if _counted_at(asset, day):
             totals["cost"] += asset.original_cost
             totals["accumulated"] += accumulated
             totals["net_book_value"] += nbv
@@ -3108,7 +3121,9 @@ def register_reconciliation(company, branch=None, as_of=None):
         # اتعمل عشان يكشفه.
         category_group[category.pk] = key
     for asset in assets:
-        if asset.status != Asset.Status.ACTIVE or not asset.is_acquired:
+        # الحالة عند تاريخ المطابقة لا اليوم: أصل مستبعد لاحقًا كان في
+        # الدفتر يومها، واستبعاده من طرف السجل يفتح فرقًا وهميًا (بند ٣٠).
+        if not _counted_at(asset, day):
             continue
         key = category_group.get(asset.category_id)
         if key is None:

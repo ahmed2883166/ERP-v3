@@ -80,8 +80,14 @@ def _activity_label(activity_code: str) -> str:
     return row.name_ar if row is not None else activity_code
 
 
-def _activate_with_deps(company, module, _seen=None):
-    """تفعيل موديول مع كل اعتماداته (تكرار آمن)."""
+def _activate_with_deps(company, module, _seen=None, *, covered_by=None):
+    """تفعيل موديول مع كل اعتماداته (تكرار آمن).
+
+    covered_by: النشاط الذي يغطي ترخيص هذه الشجرة — يُمرَّر لموديولات
+    ``bundled_modules`` وما تحتها فقط. الموديول المُحزَّم (مثل المشتريات
+    مع المطعم) يأتي ضمن نشاط النشاط المُرَخَّص نفسه، فلا يُطالب العميل
+    بترخيص نشاط آخر ليعمل نشاطه.
+    """
     _seen = _seen or set()
     if module.code in _seen:
         return
@@ -90,12 +96,20 @@ def _activate_with_deps(company, module, _seen=None):
     # موديول نشاط غير مرخّص لا يُفعّل — التفعيل المباشر للموديول طريق
     # آخر لفتح نشاط خارج الترخيص غير مسار «تفعيل النشاط».
     if module.activity_id:
-        entitlements.assert_activity_allowed(module.activity.code, label=module.activity.name_ar)
+        code = covered_by or module.activity.code
+        entitlements.assert_activity_allowed(code, label=_activity_label(code))
     _seen.add(module.code)
     for dep_code in module.dependencies:
         dep = Module.objects.filter(code=dep_code).first()
         if dep is not None:
-            _activate_with_deps(company, dep, _seen)
+            _activate_with_deps(company, dep, _seen, covered_by=covered_by)
+    # موديولات الحزمة: ما يلزم النشاط ليعمل من أول يوم (بند ٢٩ — المطعم
+    # لا يشتري مكوناته بلا مشتريات). تُفعَّل بترخيص النشاط نفسه.
+    bundle_cover = covered_by or (module.activity.code if module.activity_id else None)
+    for bundled_code in (REGISTRY_BY_CODE.get(module.code) or {}).get("bundled_modules") or []:
+        bundled = Module.objects.filter(code=bundled_code).first()
+        if bundled is not None:
+            _activate_with_deps(company, bundled, _seen, covered_by=bundle_cover)
     CompanyModule.objects.update_or_create(
         company=company,
         module=module,
@@ -217,6 +231,25 @@ def get_active_modules(company):
     ).distinct()
 
 
+def _module_menus_visible(company, module, purchased) -> bool:
+    """هل تظهر قوائم هذا الموديول للشركة؟
+
+    موديول قد يكون مفعّلًا كناقل بيانات لنشاط آخر لا كنشاط مشترًى: عميل
+    المطعم يحتاج المشتريات (وهي موديول نشاط «تجارة» لأنها تشتري مخزونًا)،
+    لكنه لا يشتري شاشات التجزئة نفسها (نقطة بيع/فواتير بيع/عروض أسعار).
+    فالموديول الذي يعلن hidden_for_activities تُخفى قوائمه لشركة نشاطها
+    من تلك القائمة ولم تشترِ نشاط الموديول نفسه. البيانات تعمل، والشاشات
+    لا تُعرض. والشركة التي نشاطها فارغ (بيانات قديمة) لا يُخفى عنها شيء.
+    """
+    hidden_for = (REGISTRY_BY_CODE.get(module.code) or {}).get("hidden_for_activities") or []
+    if not hidden_for or not purchased:
+        return True
+    own_activity = module.activity.code if module.activity_id else None
+    if own_activity and own_activity in purchased:
+        return True
+    return not (set(hidden_for) & purchased)
+
+
 def get_company_menus(company):
     """قوائم التنقل للشركة — من الموديولات المفعّلة فقط، وببنود بلدها وحدها.
 
@@ -224,7 +257,10 @@ def get_company_menus(company):
     الشركة لا يصل للواجهة إطلاقًا (ضريبة الزكاة لشركة مصر مثلًا).
     """
     menus = []
+    purchased = {code for code in (getattr(company, "activities", None) or []) if code}
     for module in get_active_modules(company).order_by("is_core", "code"):
+        if not _module_menus_visible(company, module, purchased):
+            continue
         for menu in visible_menus_for_company(company, module.menus or []):
             menus.append(
                 {

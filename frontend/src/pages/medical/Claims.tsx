@@ -5,7 +5,9 @@ import {
   type InsuranceClaim,
 } from "../../api";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad,
+  DataTable,
+} from "../../components/ui";
 import {
   CLAIM_STATUS_AR,
   StatusPill,
@@ -141,38 +143,41 @@ export default function ClaimsPage() {
         ) : (claims.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد مطالبات بعد — تُنشأ من فاتورة زيارة لها حصة تأمين." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>رقم المطالبة</th>
-                  <th>الفاتورة</th>
-                  <th>المريض</th>
-                  <th>المبلغ المطالب به</th>
-                  <th>المبلغ المعتمد</th>
-                  <th>الحالة</th>
-                  <th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(claims.data ?? []).map((c) => (
-                  <tr key={c.id}>
-                    <td>{docNumber(c)}</td>
-                    <td>{c.invoice_number || `#${c.invoice}`}</td>
-                    <td>{c.patient_name ?? "—"}</td>
-                    <td className="num">{fmtMoney(c.claimed_amount)}</td>
-                    <td className="num">{c.approved_amount != null ? fmtMoney(c.approved_amount) : "—"}</td>
-                    <td><StatusPill status={c.status} labels={CLAIM_STATUS_AR} /></td>
-                    <td>
-                      <Button variant="outline-primary" size="sm" type="button" onClick={() => setSelected(c)}>
-                        التفاصيل
-                      </Button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable
+            columns={[
+              { key: "c1", header: "رقم المطالبة", render: (c) => docNumber(c) },
+              { key: "c2", header: "الفاتورة", render: (c) => c.invoice_number || `#${c.invoice}` },
+              { key: "c3", header: "المريض", render: (c) => c.patient_name ?? "—" },
+              {
+                key: "c4",
+                header: "المبلغ المطالب به",
+                numeric: true,
+                render: (c) => fmtMoney(c.claimed_amount),
+              },
+              {
+                key: "c5",
+                header: "المبلغ المعتمد",
+                numeric: true,
+                render: (c) => c.approved_amount != null ? fmtMoney(c.approved_amount) : "—",
+              },
+              {
+                key: "c6",
+                header: "الحالة",
+                render: (c) => <StatusPill status={c.status} labels={CLAIM_STATUS_AR} />,
+              },
+              {
+                key: "actions",
+                header: "إجراءات",
+                render: (c) => (
+                  <Button variant="outline-primary" size="sm" type="button" onClick={() => setSelected(c)}>
+                    التفاصيل
+                  </Button>
+                ),
+              },
+            ]}
+            rows={claims.data ?? []}
+            rowKey={(c) => c.id}
+/>
         )}
       </Card>
     </div>

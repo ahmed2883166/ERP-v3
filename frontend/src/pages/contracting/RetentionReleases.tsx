@@ -6,7 +6,9 @@ import {
   type SubcontractorRetentionRelease,
 } from "../../api";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink,
+  DataTable,
+} from "../../components/ui";
 import { fmtDateDMY } from "../../dates";
 import { today, useContractingLookups, useRowFilter } from "./shared";
 import { DateInput } from "../../components/DateInput";
@@ -183,36 +185,29 @@ export default function RetentionReleasesPage() {
               title={search.trim() ? "لا نتائج مطابقة للبحث." : "لا يوجد صرف محتجَزات بعد."}
             />
           ) : (
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>الرقم</th>
-                    <th>العقد</th>
-                    <th>مقاول الباطن</th>
-                    <th>التاريخ</th>
-                    <th className="num">المبلغ</th>
-                    <th className="num">المحجوز القائم</th>
-                    <th>ملاحظات</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filtered.map((row) => (
-                    <tr key={row.id}>
-                      <td>{row.number || "—"}</td>
-                      <td>{row.contract_number ?? row.contract}</td>
-                      <td>{row.subcontractor_name ?? "—"}</td>
-                      <td className="nowrap">{fmtDateDMY(row.release_date)}</td>
-                      <td className="num">{fmtMoney(row.amount)}</td>
-                      <td className="num">
-                        {row.retention_held === undefined ? "—" : fmtMoney(row.retention_held)}
-                      </td>
-                      <td>{row.notes || "—"}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <DataTable
+              columns={[
+                { key: "c1", header: "الرقم", render: (row) => row.number || "—" },
+                { key: "c2", header: "العقد", render: (row) => row.contract_number ?? row.contract },
+                { key: "c3", header: "مقاول الباطن", render: (row) => row.subcontractor_name ?? "—" },
+                {
+                  key: "c4",
+                  header: "التاريخ",
+                  className: "nowrap",
+                  render: (row) => fmtDateDMY(row.release_date),
+                },
+                { key: "c5", header: "المبلغ", numeric: true, render: (row) => fmtMoney(row.amount) },
+                {
+                  key: "c6",
+                  header: "المحجوز القائم",
+                  numeric: true,
+                  render: (row) => row.retention_held === undefined ? "—" : fmtMoney(row.retention_held),
+                },
+                { key: "c7", header: "ملاحظات", render: (row) => row.notes || "—" },
+              ]}
+              rows={filtered}
+              rowKey={(row) => row.id}
+/>
           )}
         </Card>
       )}

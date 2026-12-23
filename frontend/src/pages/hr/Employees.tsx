@@ -31,7 +31,9 @@ import {
   PageHeader,
   StatusBadge,
   useLoad,
-  type BadgeTone, CreateLink } from "../../components/ui";
+  type BadgeTone, CreateLink,
+  DataTable,
+} from "../../components/ui";
 import { useDebouncedValue } from "../../components/ListFilters";
 import EmployeeFamilyBenefits from "./EmployeeFamilyBenefits";
 import { AttachmentsCard } from "../../components/Attachments";
@@ -41,6 +43,7 @@ import { Button } from "../../components/Button";
 import { RowActions } from "../../components/RowActions";
 import { EmptyState } from "../../components/EmptyState";
 import { resolveDefaultBranch } from "../../hooks/useDefaultBranch";
+import { labelOfStatus } from "../../labels";
 
 const EMP_STATUS_LABELS: Record<string, string> = {
   active: "نشط",
@@ -905,7 +908,7 @@ export default function EmployeesPage() {
                         {canViewPayroll && <td className="num">{fmtMoney(emp.basic_salary)}</td>}
                         <td>
                           <StatusBadge tone={EMP_STATUS_TONE[statusOf(emp)] ?? "grey"} dot>
-                            {EMP_STATUS_LABELS[statusOf(emp)] ?? emp.status ?? "—"}
+                            {labelOfStatus(EMP_STATUS_LABELS, emp.status)}
                           </StatusBadge>
                         </td>
                         <td>
@@ -1036,39 +1039,34 @@ export default function EmployeesPage() {
               الموظف).
             </p>
           ) : (
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>العنصر</th>
-                    <th>القيمة</th>
-                    <th>سارٍ من</th>
-                    <th>سارٍ حتى</th>
-                    <th>نشط</th>
-                    <th></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(empComponents.data ?? []).map((c) => (
-                    <tr key={c.id}>
-                      <td>{c.component_name ?? c.component}</td>
-                      <td className="num">{c.value != null ? fmtMoney(c.value) : "—"}</td>
-                      <td>{c.effective_from}</td>
-                      <td>{c.effective_to ?? "—"}</td>
-                      <td>{c.is_active ? "نعم" : "لا"}</td>
-                      <td>
-                        {canEdit && (
-                          <Button variant="outline-danger" size="sm" type="button" onClick={() => void removeComponent(c.id)}
-                          >
-                            حذف
-                          </Button>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <DataTable
+              columns={[
+                { key: "c1", header: "العنصر", render: (c) => c.component_name ?? c.component },
+                {
+                  key: "c2",
+                  header: "القيمة",
+                  numeric: true,
+                  render: (c) => c.value != null ? fmtMoney(c.value) : "—",
+                },
+                { key: "c3", header: "سارٍ من", render: (c) => c.effective_from },
+                { key: "c4", header: "سارٍ حتى", render: (c) => c.effective_to ?? "—" },
+                { key: "c5", header: "نشط", render: (c) => c.is_active ? "نعم" : "لا" },
+                {
+                  key: "actions",
+                  header: "",
+                  render: (c) => (
+                    canEdit && (
+                     <Button variant="outline-danger" size="sm" type="button" onClick={() => void removeComponent(c.id)}
+                     >
+                       حذف
+                     </Button>
+                   )
+                  ),
+                },
+              ]}
+              rows={empComponents.data ?? []}
+              rowKey={(c) => c.id}
+/>
           )}
           {canCreate && (
             <form className="form-grid" onSubmit={submitComponent}>
@@ -1119,32 +1117,36 @@ export default function EmployeesPage() {
           ) : (salaryHistory.data ?? []).length === 0 ? (
             <p className="muted">لا يوجد تاريخ رواتب بعد.</p>
           ) : (
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>تاريخ السريان</th>
-                    <th>الراتب السابق</th>
-                    <th>الراتب الجديد</th>
-                    <th>النوع</th>
-                    <th>السبب</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(salaryHistory.data ?? []).map((h) => (
-                    <tr key={h.id}>
-                      <td className="nowrap">{fmtDateDMY(h.effective_date)}</td>
-                      <td className="num">{fmtMoney(h.previous_salary)}</td>
-                      <td className="num">{fmtMoney(h.new_salary)}</td>
-                      <td>
-                        {CHANGE_TYPE_LABELS[h.change_type] ?? h.change_type}
-                      </td>
-                      <td>{h.reason ?? "—"}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <DataTable
+              columns={[
+                {
+                  key: "c1",
+                  header: "تاريخ السريان",
+                  className: "nowrap",
+                  render: (h) => fmtDateDMY(h.effective_date),
+                },
+                {
+                  key: "c2",
+                  header: "الراتب السابق",
+                  numeric: true,
+                  render: (h) => fmtMoney(h.previous_salary),
+                },
+                {
+                  key: "c3",
+                  header: "الراتب الجديد",
+                  numeric: true,
+                  render: (h) => fmtMoney(h.new_salary),
+                },
+                {
+                  key: "c4",
+                  header: "النوع",
+                  render: (h) => CHANGE_TYPE_LABELS[h.change_type] ?? h.change_type,
+                },
+                { key: "c5", header: "السبب", render: (h) => h.reason ?? "—" },
+              ]}
+              rows={salaryHistory.data ?? []}
+              rowKey={(h) => h.id}
+/>
           )}
 
           <h3 className="card-subtitle">العقود</h3>
@@ -1153,30 +1155,25 @@ export default function EmployeesPage() {
           ) : (contracts.data ?? []).length === 0 ? (
             <EmptyState title="لا توجد عقود مسجلة." />
           ) : (
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>النوع</th>
-                    <th>من</th>
-                    <th>إلى</th>
-                    <th>الراتب المتعاقد عليه</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(contracts.data ?? []).map((c) => (
-                    <tr key={c.id}>
-                      <td>
-                        {CONTRACT_LABELS[c.contract_type] ?? c.contract_type}
-                      </td>
-                      <td className="nowrap">{fmtDateDMY(c.start_date)}</td>
-                      <td className="nowrap">{fmtDateDMY(c.end_date)}</td>
-                      <td className="num">{fmtMoney(c.salary)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <DataTable
+              columns={[
+                {
+                  key: "c1",
+                  header: "النوع",
+                  render: (c) => CONTRACT_LABELS[c.contract_type] ?? c.contract_type,
+                },
+                { key: "c2", header: "من", className: "nowrap", render: (c) => fmtDateDMY(c.start_date) },
+                { key: "c3", header: "إلى", className: "nowrap", render: (c) => fmtDateDMY(c.end_date) },
+                {
+                  key: "c4",
+                  header: "الراتب المتعاقد عليه",
+                  numeric: true,
+                  render: (c) => fmtMoney(c.salary),
+                },
+              ]}
+              rows={contracts.data ?? []}
+              rowKey={(c) => c.id}
+/>
           )}
           {canCreate && (
             <form className="form-grid" onSubmit={submitContract}>

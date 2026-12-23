@@ -1,6 +1,8 @@
 import { useState, type FormEvent } from "react";
 import { apiDelete, apiGet, apiPost, fmtMoney, type Employee } from "../../api";
-import { ErrorBox, Loading, useLoad } from "../../components/ui";
+import { ErrorBox, Loading, useLoad,
+  DataTable,
+} from "../../components/ui";
 import { todayISO, fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
 import { TableEmpty } from "../../components/TableEmpty";
@@ -150,17 +152,31 @@ export default function EmployeeFamilyBenefits({ employee, canCreate, canDelete 
 
       <h3 className="card-subtitle">الأحداث التأمينية</h3>
       {events.loading ? <Loading /> : (
-        <div className="table-wrap"><table className="table">
-          <thead><tr><th>التاريخ</th><th>الإجراء</th><th>الأجر التأميني وقت الحدث</th></tr></thead>
-          <tbody>
-              {(events.data ?? []).length === 0 && (
-                <TableEmpty colSpan={3} text="لا توجد بيانات بعد." />
-              )}
-            {(events.data ?? []).map((ev) => (
-              <tr key={ev.id}><td className="num nowrap">{fmtDateDMY(ev.event_date)}</td><td>{INSURANCE_ACTIONS[ev.action] ?? ev.action}</td><td className="num">{fmtMoney(ev.insurance_wage_snapshot)}</td></tr>
-            ))}
-          </tbody>
-        </table></div>
+        <DataTable
+          columns={[
+            {
+              key: "c1",
+              header: "التاريخ",
+              numeric: true,
+              className: "nowrap",
+              render: (ev) => fmtDateDMY(ev.event_date),
+            },
+            {
+              key: "c2",
+              header: "الإجراء",
+              render: (ev) => INSURANCE_ACTIONS[ev.action] ?? ev.action,
+            },
+            {
+              key: "c3",
+              header: "الأجر التأميني وقت الحدث",
+              numeric: true,
+              render: (ev) => fmtMoney(ev.insurance_wage_snapshot),
+            },
+          ]}
+          rows={events.data ?? []}
+          rowKey={(ev) => ev.id}
+          emptyMessage="لا توجد بيانات بعد."
+/>
       )}
       {canCreate && (
         <form className="form-grid" onSubmit={submitInsurance}>

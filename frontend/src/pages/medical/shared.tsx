@@ -18,6 +18,7 @@ import { useAuth } from "../../auth";
 import { useLoad } from "../../components/ui";
 import { useLookups as useCommercialLookups } from "../commercial";
 import { todayISO } from "../../dates";
+import { labelOfStatus } from "../../labels";
 
 export function today(): string {
   return todayISO();
@@ -123,7 +124,7 @@ export function StatusPill({
   if (!status) return <>—</>;
   return (
     <span className={`badge ${PILL_CLASS[status] ?? "bg-secondary"}`}>
-      {labels[status] ?? status}
+      {labelOfStatus(labels, status)}
     </span>
   );
 }

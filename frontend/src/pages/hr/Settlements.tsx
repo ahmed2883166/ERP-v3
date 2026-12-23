@@ -12,7 +12,9 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink,
+  DataTable,
+} from "../../components/ui";
 import { todayISO, fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
@@ -230,39 +232,38 @@ export default function SettlementsPage() {
         ) : (settlements.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد تسويات بعد." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>التاريخ</th>
-                  <th className="num">المبلغ</th>
-                  <th>الدورة</th>
-                  <th>البيان</th>
-                  <th>الحالة</th>
-                  <th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(settlements.data ?? []).map((s) => (
-                  <tr key={s.id}>
-                    <td className="nowrap">{fmtDateDMY(s.settlement_date)}</td>
-                    <td className="num">{fmtMoney(s.amount)}</td>
-                    <td>{s.cycle ?? "—"}</td>
-                    <td>{s.description ?? "—"}</td>
-                    <td>{s.status === "reversed" ? "معكوسة" : s.status === "posted" ? "مرحّلة" : s.status ?? "—"}</td>
-                    <td>
-                      {canReverse && s.status === "posted" && (
-                        <Button variant="outline-danger" size="sm" type="button" disabled={acting === s.id} onClick={() => void reverse(s)}
-                        >
-                          عكس التسوية
-                        </Button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable
+            columns={[
+              {
+                key: "c1",
+                header: "التاريخ",
+                className: "nowrap",
+                render: (s) => fmtDateDMY(s.settlement_date),
+              },
+              { key: "c2", header: "المبلغ", numeric: true, render: (s) => fmtMoney(s.amount) },
+              { key: "c3", header: "الدورة", render: (s) => s.cycle ?? "—" },
+              { key: "c4", header: "البيان", render: (s) => s.description ?? "—" },
+              {
+                key: "c5",
+                header: "الحالة",
+                render: (s) => s.status === "reversed" ? "معكوسة" : s.status === "posted" ? "مرحّلة" : s.status ?? "—",
+              },
+              {
+                key: "actions",
+                header: "إجراءات",
+                render: (s) => (
+                  canReverse && s.status === "posted" && (
+                   <Button variant="outline-danger" size="sm" type="button" disabled={acting === s.id} onClick={() => void reverse(s)}
+                   >
+                     عكس التسوية
+                   </Button>
+                 )
+                ),
+              },
+            ]}
+            rows={settlements.data ?? []}
+            rowKey={(s) => s.id}
+/>
         )}
       </Card>
         </>

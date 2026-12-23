@@ -10,7 +10,9 @@ import {
   type Product,
 } from "../../api";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink,
+  DataTable,
+} from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { AdjustmentSelection, useAdjustmentSelection } from "../../components/InvoiceAdjustments";
 import { fmtDateDMY, fmtDateTimeDMY } from "../../dates";
@@ -332,43 +334,40 @@ export default function VisitsPage() {
         ) : (visits.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد زيارات بعد." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>رقم الزيارة</th>
-                  <th>المريض</th>
-                  <th>الطبيب</th>
-                  <th>التاريخ</th>
-                  <th>التشخيص</th>
-                  <th>الحالة</th>
-                  <th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(visits.data ?? []).map((v) => (
-                  <tr key={v.id}>
-                    <td>{docNumber(v)}</td>
-                    <td>{v.patient_name ?? `#${v.patient}`}</td>
-                    <td>{v.doctor_name ?? `#${v.doctor}`}</td>
-                    <td className="nowrap">{fmtDateDMY(v.visit_date)}</td>
-                    <td>{v.diagnosis || "—"}</td>
-                    <td><StatusPill status={v.status} labels={VISIT_STATUS_AR} /></td>
-                    <td>
-                      <Button variant="outline-primary" size="sm" type="button" onClick={() => setSelected(v)}>
-                        التفاصيل
-                      </Button>{" "}
-                      {v.has_invoice && (
-                        <Link className="btn btn-sm btn-outline-secondary" to="/medical/invoices">
-                          الفاتورة
-                        </Link>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable
+            columns={[
+              { key: "c1", header: "رقم الزيارة", render: (v) => docNumber(v) },
+              { key: "c2", header: "المريض", render: (v) => v.patient_name ?? `#${v.patient}` },
+              { key: "c3", header: "الطبيب", render: (v) => v.doctor_name ?? `#${v.doctor}` },
+              {
+                key: "c4",
+                header: "التاريخ",
+                className: "nowrap",
+                render: (v) => fmtDateDMY(v.visit_date),
+              },
+              { key: "c5", header: "التشخيص", render: (v) => v.diagnosis || "—" },
+              {
+                key: "c6",
+                header: "الحالة",
+                render: (v) => <StatusPill status={v.status} labels={VISIT_STATUS_AR} />,
+              },
+              {
+                key: "actions",
+                header: "إجراءات",
+                render: (v) => (
+                  <><Button variant="outline-primary" size="sm" type="button" onClick={() => setSelected(v)}>
+                    التفاصيل
+                  </Button>{" "}{v.has_invoice && (
+                    <Link className="btn btn-sm btn-outline-secondary" to="/medical/invoices">
+                      الفاتورة
+                    </Link>
+                  )}</>
+                ),
+              },
+            ]}
+            rows={visits.data ?? []}
+            rowKey={(v) => v.id}
+/>
         )}
       </Card>
         </>
@@ -512,33 +511,33 @@ function VisitDetail({
         </div>
       )}
       {(rx?.lines ?? []).length > 0 && (
-        <div className="table-wrap">
-          <table className="table">
-            <thead>
-              <tr><th>الدواء</th><th>الجرعة</th><th>المدة</th><th>الكمية</th><th>التكلفة</th><th>الحالة</th></tr>
-            </thead>
-            <tbody>
-              {(rx?.lines ?? []).map((l) => (
-                <tr key={l.id}>
-                  <td>{l.medicine_name}</td>
-                  <td>{l.dosage || "—"}</td>
-                  <td>{l.duration || "—"}</td>
-                  <td>{String(l.quantity)}</td>
-                  <td>{l.total_cost != null ? String(l.total_cost) : "—"}</td>
-                  <td>
-                    {l.dispensed ? "تم الصرف" : l.external ? "خارجي" : "لم يُصرف"}
-                    {l.has_missing_batch_layers && (
-                      <div className="text-warning small" role="status">
-                        ⚠ صُرف بلا طبقة تكلفة:{" "}
-                        {(l.batch_layers_missing ?? []).map((row) => row.batch_number).join("، ")}
-                      </div>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <DataTable
+          columns={[
+            { key: "c1", header: "الدواء", render: (l) => l.medicine_name },
+            { key: "c2", header: "الجرعة", render: (l) => l.dosage || "—" },
+            { key: "c3", header: "المدة", render: (l) => l.duration || "—" },
+            { key: "c4", header: "الكمية", render: (l) => String(l.quantity) },
+            {
+              key: "c5",
+              header: "التكلفة",
+              render: (l) => l.total_cost != null ? String(l.total_cost) : "—",
+            },
+            {
+              key: "c6",
+              header: "الحالة",
+              render: (l) => (
+                <>{l.dispensed ? "تم الصرف" : l.external ? "خارجي" : "لم يُصرف"}{l.has_missing_batch_layers && (
+                  <div className="text-warning small" role="status">
+                    ⚠ صُرف بلا طبقة تكلفة:{" "}
+                    {(l.batch_layers_missing ?? []).map((row) => row.batch_number).join("، ")}
+                  </div>
+                )}</>
+              ),
+            },
+          ]}
+          rows={rx?.lines ?? []}
+          rowKey={(l) => l.id}
+/>
       )}
       {visit.status === "OPEN" && (canCreate || (canPost && rx?.status === "DRAFT")) && (
         <div className="form-grid">

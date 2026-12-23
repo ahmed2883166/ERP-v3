@@ -3,11 +3,13 @@ import { Link, useMatch, useNavigate } from "react-router-dom";
 import { apiGet, apiPost, companyIdOf, fmtMoney, type Currency, type Employee, type TreasuryAccount } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink,
+  DataTable,
+} from "../../components/ui";
 import { DateInput } from "../../components/DateInput";
 import { fmtDateDMY } from "../../dates";
 import { Button } from "../../components/Button";
-import { TableEmpty } from "../../components/TableEmpty";
+import { labelOfStatus } from "../../labels";
 
 // مهمات العمل: بدل يومي بعملة وسعر صرف، سلفة، تسوية ورد/صرف الفرق (فجوة HR 9).
 
@@ -122,97 +124,120 @@ export default function BusinessTripsPage() {
           </label>
         </div>
         {trips.loading ? <Loading /> : trips.error ? <ErrorBox message={trips.error} /> : (
-          <div className="table-wrap"><table className="table dense">
-            <thead><tr><th>الموظف</th><th style={{ maxWidth: "4.6rem" }}>الوجهة</th><th style={{ minWidth: "11rem" }}>الفترة</th><th>البدل المستحق</th><th>السلفة</th><th>الفعلي</th><th>الفرق</th><th>الحالة</th><th>إجراءات</th></tr></thead>
-            <tbody>
-              {(trips.data ?? []).length === 0 && (
-                <TableEmpty colSpan={9} text="لا توجد بيانات بعد." />
-              )}
-              {(trips.data ?? []).map((t) => (
-                <tr key={t.id}>
-                  <td>{t.employee_name}</td><td style={{ maxWidth: "4.6rem" }}>{t.destination}</td>
-                  <td className="nowrap"><span className="nowrap">{fmtDateDMY(t.start_date)}</span> ← <span className="nowrap">{fmtDateDMY(t.end_date)}</span> <span className="nowrap">({t.days} يوم)</span></td>
-                  <td>{Number(t.exchange_rate) === 1
-                    ? <span className="nowrap">{fmtMoney(t.allowance_total)} {t.currency_code}</span>
-                    : <><span className="nowrap">{fmtMoney(t.allowance_total)} {t.currency_code}</span>{" = "}{fmtMoney(t.allowance_total_base)}</>}</td>
-                  <td className="num">{fmtMoney(t.advance_amount)}</td>
-                  <td className="num">{t.actual_amount_base ? fmtMoney(t.actual_amount_base) : "—"}</td>
-                  <td className="num">{t.difference_amount ? fmtMoney(t.difference_amount) : "—"}</td>
-                  <td>{STATUS[t.status] ?? t.status}</td>
-                  <td>
-                    {t.status === "draft" && Number(t.advance_amount) > 0 && canPost && (
-                      <Button variant="primary" size="sm" type="button" disabled={busy || !treasuryAccount} onClick={() => {
-                          const account = (treasury.data ?? []).find((x) => String(x.id) === treasuryAccount);
+          <DataTable
+            columns={[
+                       { key: "c1", header: "الموظف", render: (t) => t.employee_name },
+                       {
+                key: "c2",
+                header: "الوجهة",
+                width: "4.6rem",
+                render: (t) => t.destination,
+              },
+                       {
+                key: "c3",
+                header: "الفترة",
+                width: "11rem",
+                className: "nowrap",
+                render: (t) => <><span className="nowrap">{fmtDateDMY(t.start_date)}</span> ← <span className="nowrap">{fmtDateDMY(t.end_date)}</span> <span className="nowrap">({t.days} يوم)</span></>,
+              },
+                       {
+                key: "c7",
+                header: "الفرق",
+                numeric: true,
+                render: (t) => t.difference_amount ? fmtMoney(t.difference_amount) : "—",
+              },
+                       {
+                key: "c8",
+                header: "الحالة",
+                render: (t) => labelOfStatus(STATUS, t.status),
+              },
+                       {
+                key: "actions",
+                header: "إجراءات",
+                render: (t) => (
+                  <>{t.status === "draft" && Number(t.advance_amount) > 0 && canPost && (
+                    <Button variant="primary" size="sm" type="button" disabled={busy || !treasuryAccount} onClick={() => {
+                        const account = (treasury.data ?? []).find((x) => String(x.id) === treasuryAccount);
+                        if (
+                          !window.confirm(
+                            `صرف سلفة مهمة ${t.employee_name} — ${t.destination} بمبلغ ${fmtMoney(t.advance_amount)}` +
+                              ` من ${account?.name ?? "الخزينة"}؟ سيُرحَّل صرف من الخزينة على عهدة الموظف.`,
+                          )
+                        )
+                          return;
+                        void run(() => apiPost(`/hr/business-trips/${t.id}/pay-advance/`, { treasury_account: Number(treasuryAccount) }));
+                      }}>
+                      صرف السلفة
+                    </Button>
+                  )}{" "}{(t.status === "draft" || t.status === "advance_paid") && canPost && (
+                    <>
+                      <input type="number" step="0.01" min="0" placeholder={`الفعلي (${t.currency_code})`}
+                        value={actualByTrip[t.id] ?? ""} style={{ width: 130 }}
+                        onChange={(e) => setActualByTrip({ ...actualByTrip, [t.id]: e.target.value })} />{" "}
+                      <Button variant="primary" size="sm" type="button" disabled={busy} onClick={() => {
+                          const raw = actualByTrip[t.id];
+                          const actual = raw === undefined || raw === "" ? null : Number(raw);
                           if (
                             !window.confirm(
-                              `صرف سلفة مهمة ${t.employee_name} — ${t.destination} بمبلغ ${fmtMoney(t.advance_amount)}` +
-                                ` من ${account?.name ?? "الخزينة"}؟ سيُرحَّل صرف من الخزينة على عهدة الموظف.`,
+                              `تسوية مهمة ${t.employee_name} — ${t.destination} بالفعلي ` +
+                                (actual === null
+                                  ? `${fmtMoney(t.allowance_total)} ${t.currency_code} (إجمالي البدل المستحق)`
+                                  : `${fmtMoney(actual)} ${t.currency_code}`) +
+                                "؟ تُقفل بها مرحلة السلفة ويُحسب الفرق على عهدة الموظف.",
                             )
                           )
                             return;
-                          void run(() => apiPost(`/hr/business-trips/${t.id}/pay-advance/`, { treasury_account: Number(treasuryAccount) }));
+                          void run(() => apiPost(`/hr/business-trips/${t.id}/settle/`, {
+                            actual_amount: actual,
+                          }));
                         }}>
-                        صرف السلفة
+                        تسوية
                       </Button>
-                    )}{" "}
-                    {(t.status === "draft" || t.status === "advance_paid") && canPost && (
-                      <>
-                        <input type="number" step="0.01" min="0" placeholder={`الفعلي (${t.currency_code})`}
-                          value={actualByTrip[t.id] ?? ""} style={{ width: 130 }}
-                          onChange={(e) => setActualByTrip({ ...actualByTrip, [t.id]: e.target.value })} />{" "}
-                        <Button variant="primary" size="sm" type="button" disabled={busy} onClick={() => {
-                            const raw = actualByTrip[t.id];
-                            const actual = raw === undefined || raw === "" ? null : Number(raw);
-                            if (
-                              !window.confirm(
-                                `تسوية مهمة ${t.employee_name} — ${t.destination} بالفعلي ` +
-                                  (actual === null
-                                    ? `${fmtMoney(t.allowance_total)} ${t.currency_code} (إجمالي البدل المستحق)`
-                                    : `${fmtMoney(actual)} ${t.currency_code}`) +
-                                  "؟ تُقفل بها مرحلة السلفة ويُحسب الفرق على عهدة الموظف.",
-                              )
-                            )
-                              return;
-                            void run(() => apiPost(`/hr/business-trips/${t.id}/settle/`, {
-                              actual_amount: actual,
-                            }));
-                          }}>
-                          تسوية
-                        </Button>
-                      </>
-                    )}{" "}
-                    {t.status === "settled" && canPost && (
-                      <Button variant="primary" size="sm" type="button" disabled={busy || !treasuryAccount} onClick={() => {
-                          const account = (treasury.data ?? []).find((x) => String(x.id) === treasuryAccount);
-                          const diff = Number(t.difference_amount);
-                          if (
-                            !window.confirm(
-                              (diff > 0
-                                ? `صرف فرق مهمة ${t.employee_name} بمبلغ ${fmtMoney(Math.abs(diff))} له من ${account?.name ?? "الخزينة"}`
-                                : `استلام رد فرق مهمة ${t.employee_name} بمبلغ ${fmtMoney(Math.abs(diff))} إلى ${account?.name ?? "الخزينة"}`) +
-                                "؟ سيُرحَّل حركة خزينة نهائية.",
-                            )
+                    </>
+                  )}{" "}{t.status === "settled" && canPost && (
+                    <Button variant="primary" size="sm" type="button" disabled={busy || !treasuryAccount} onClick={() => {
+                        const account = (treasury.data ?? []).find((x) => String(x.id) === treasuryAccount);
+                        const diff = Number(t.difference_amount);
+                        if (
+                          !window.confirm(
+                            (diff > 0
+                              ? `صرف فرق مهمة ${t.employee_name} بمبلغ ${fmtMoney(Math.abs(diff))} له من ${account?.name ?? "الخزينة"}`
+                              : `استلام رد فرق مهمة ${t.employee_name} بمبلغ ${fmtMoney(Math.abs(diff))} إلى ${account?.name ?? "الخزينة"}`) +
+                              "؟ سيُرحَّل حركة خزينة نهائية.",
                           )
-                            return;
-                          void run(() => apiPost(`/hr/business-trips/${t.id}/settle-difference/`, { treasury_account: Number(treasuryAccount) }));
-                        }}>
-                        {Number(t.difference_amount) > 0 ? "صرف الفرق للموظف" : "استلام رد الفرق"}
-                      </Button>
-                    )}{" "}
-                    {(t.status === "settled" || t.status === "advance_paid") && canReverse && (
-                      <Button variant="primary" size="sm" type="button" disabled={busy} onClick={() => { if (window.confirm("عكس آخر مرحلة من المهمة؟")) void run(() => apiPost(`/hr/business-trips/${t.id}/reverse/`, {})); }}>
-                        عكس
-                      </Button>
-                    )}{" "}
-                    {t.status === "draft" && canCreate && (
-                      <Button variant="outline-danger" size="sm" type="button" disabled={busy}
-                        onClick={() => void run(() => apiPost(`/hr/business-trips/${t.id}/cancel/`, {}))}>إلغاء</Button>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table></div>
+                        )
+                          return;
+                        void run(() => apiPost(`/hr/business-trips/${t.id}/settle-difference/`, { treasury_account: Number(treasuryAccount) }));
+                      }}>
+                      {Number(t.difference_amount) > 0 ? "صرف الفرق للموظف" : "استلام رد الفرق"}
+                    </Button>
+                  )}{" "}{(t.status === "settled" || t.status === "advance_paid") && canReverse && (
+                    <Button variant="primary" size="sm" type="button" disabled={busy} onClick={() => { if (window.confirm("عكس آخر مرحلة من المهمة؟")) void run(() => apiPost(`/hr/business-trips/${t.id}/reverse/`, {})); }}>
+                      عكس
+                    </Button>
+                  )}{" "}{t.status === "draft" && canCreate && (
+                    <Button variant="outline-danger" size="sm" type="button" disabled={busy}
+                      onClick={() => void run(() => apiPost(`/hr/business-trips/${t.id}/cancel/`, {}))}>إلغاء</Button>
+                  )}</>
+                ),
+              },
+                     ]}
+            rows={trips.data ?? []}
+        renderDetailRow={(t) => (
+          <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
+            <span>البدل المستحق: <strong>{(
+                  Number(t.exchange_rate) === 1
+               ? <span className="nowrap">{fmtMoney(t.allowance_total)} {t.currency_code}</span>
+               : <><span className="nowrap">{fmtMoney(t.allowance_total)} {t.currency_code}</span>{" = "}{fmtMoney(t.allowance_total_base)}</>
+                )}</strong></span>
+            <span>السلفة: <strong>{fmtMoney(t.advance_amount)}</strong></span>
+            <span>الفعلي: <strong>{t.actual_amount_base ? fmtMoney(t.actual_amount_base) : "—"}</strong></span>
+          </div>
+        )}
+            rowKey={(t) => t.id}
+            emptyMessage="لا توجد بيانات بعد."
+            dense
+/>
         )}
         <p className="muted small">التسوية بلا مبلغ فعلي تعتمد إجمالي البدل المستحق. الفرق الموجب مستحق للموظف على حساب المستحقات، والسالب يبقى بعهدته حتى يرده.</p>
       </Card>

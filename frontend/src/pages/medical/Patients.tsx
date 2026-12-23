@@ -7,7 +7,9 @@ import {
   type MedicalPatient,
 } from "../../api";
 import { usePermissions } from "../../permissions";
-import { Card, CreatePermissionNotice, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import { Card, CreatePermissionNotice, ErrorBox, Loading, PageHeader, useLoad, CreateLink,
+  DataTable,
+} from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { BLOOD_TYPES, useMedicalLookups } from "./shared";
 import { DateInput } from "../../components/DateInput";
@@ -290,43 +292,38 @@ export default function PatientsPage() {
           <div className="table-wrap">
             {/* بند ٤٥: سبعة أعمدة — تحت 700px تتحول بطاقات موسومة
                 (`.table--mobile-cards`) بدل جدول مضغوط غير مقروء. */}
-            <table className="table table--mobile-cards">
-              <thead>
-                <tr>
-                  <th>المريض</th>
-                  <th>الهاتف</th>
-                  <th>فصيلة الدم</th>
-                  <th>شركة التأمين</th>
-                  <th>التغطية</th>
-                  <th>هاتف الطوارئ</th>
-                  <th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(patients.data ?? []).map((p) => (
-                  <tr key={p.id}>
-                    <td>{p.name}</td>
-                    <td>{p.phone || "—"}</td>
-                    <td>{p.blood_type || "—"}</td>
-                    <td>{p.insurance_company || "—"}</td>
-                    <td className="num">{p.insurance_coverage_pct != null ? `${fmtMoney(p.insurance_coverage_pct)}%` : "—"}</td>
-                    <td>{p.emergency_contact_phone || "—"}</td>
-                    <td className="row-actions">
-                      {canEdit && (
-                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(p)}>
-                          تعديل
-                        </Button>
-                      )}{" "}
-                      {canDelete && (
-                        <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(p)}>
-                          حذف
-                        </Button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <DataTable
+              columns={[
+                { key: "c1", header: "المريض", render: (p) => p.name },
+                { key: "c2", header: "الهاتف", render: (p) => p.phone || "—" },
+                { key: "c3", header: "فصيلة الدم", render: (p) => p.blood_type || "—" },
+                { key: "c4", header: "شركة التأمين", render: (p) => p.insurance_company || "—" },
+                {
+                  key: "c5",
+                  header: "التغطية",
+                  numeric: true,
+                  render: (p) => p.insurance_coverage_pct != null ? `${fmtMoney(p.insurance_coverage_pct)}%` : "—",
+                },
+                { key: "c6", header: "هاتف الطوارئ", render: (p) => p.emergency_contact_phone || "—" },
+                {
+                  key: "actions",
+                  header: "إجراءات",
+                  render: (p) => (
+                    <>{canEdit && (
+                      <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(p)}>
+                        تعديل
+                      </Button>
+                    )}{" "}{canDelete && (
+                      <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(p)}>
+                        حذف
+                      </Button>
+                    )}</>
+                  ),
+                },
+              ]}
+              rows={patients.data ?? []}
+              rowKey={(p) => p.id}
+/>
           </div>
         )}
       </Card>

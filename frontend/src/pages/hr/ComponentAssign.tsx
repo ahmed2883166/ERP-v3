@@ -13,7 +13,9 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, StatusBadge } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, StatusBadge,
+  DataTable,
+} from "../../components/ui";
 import { Button } from "../../components/Button";
 import { DateInput } from "../../components/DateInput";
 import { todayISO } from "../../dates";
@@ -227,36 +229,32 @@ export default function ComponentAssignPage() {
                   />
                   <span className="muted small">{selected.length} مختار</span>
                 </div>
-                <div className="table-wrap" style={{ maxHeight: "18rem", overflowY: "auto" }}>
-                  <table className="table">
-                    <thead>
-                      <tr>
-                        <th></th>
-                        <th>الكود</th>
-                        <th>الموظف</th>
-                        <th>الإدارة</th>
-                        <th>الأساسي</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {visibleEmployees.map((employee) => (
-                        <tr key={employee.id}>
-                          <td>
-                            <input
-                              type="checkbox"
-                              checked={selected.includes(employee.id)}
-                              onChange={() => toggleEmployee(employee.id)}
-                            />
-                          </td>
-                          <td>{employee.code}</td>
-                          <td>{employee.full_name_ar}</td>
-                          <td>{employee.department_name ?? "—"}</td>
-                          <td className="num">{fmtMoney(employee.basic_salary)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                <DataTable
+                  columns={[
+                    {
+                      key: "actions",
+                      header: "",
+                      render: (employee) => (
+                        <input
+                          type="checkbox"
+                          checked={selected.includes(employee.id)}
+                          onChange={() => toggleEmployee(employee.id)}
+                        />
+                      ),
+                    },
+                    { key: "c2", header: "الكود", render: (employee) => employee.code },
+                    { key: "c3", header: "الموظف", render: (employee) => employee.full_name_ar },
+                    { key: "c4", header: "الإدارة", render: (employee) => employee.department_name ?? "—" },
+                    {
+                      key: "c5",
+                      header: "الأساسي",
+                      numeric: true,
+                      render: (employee) => fmtMoney(employee.basic_salary),
+                    },
+                  ]}
+                  rows={visibleEmployees}
+                  rowKey={(employee) => employee.id}
+/>
               </div>
             )}
           </Card>

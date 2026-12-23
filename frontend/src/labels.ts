@@ -18,6 +18,21 @@ export function labelOf(map: LabelMap, value: string | null | undefined, fallbac
   return map[value] ?? fallback;
 }
 
+
+/** تسمية حالة من خريطة الشاشة، بتطبيع حالة الأحرف، ثم خريطة حالات المستندات.
+ *  القيمة غير المعروفة تعرض «—» ولا تُطبع خامًا بالإنجليزية أبدًا. */
+export function labelOfStatus(map: LabelMap, value: string | null | undefined): string {
+  if (value === null || value === undefined || value === "") return "—";
+  const raw = String(value);
+  return (
+    map[raw] ??
+    map[raw.toUpperCase()] ??
+    map[raw.toLowerCase()] ??
+    DOCUMENT_STATUS_AR[raw.toUpperCase()] ??
+    "—"
+  );
+}
+
 /** رقم المستند للعرض: الرقم الفعلي، وللمسودة «مسودة #<المعرّف>».
  *
  * المسودة بلا رقم في الخادم (الرقم يُمنح وقت الترحيل/التأكيد)، وعرض

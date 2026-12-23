@@ -13,10 +13,12 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink,
+  DataTable,
+} from "../../components/ui";
 import { DocumentHistoryPanel } from "../../components/DocumentHistory";
 import { Button } from "../../components/Button";
-import { TableEmpty } from "../../components/TableEmpty";
+import { labelOfStatus } from "../../labels";
 
 // دورات المكافآت المربوطة بالمرتبات (فجوة HR 8).
 
@@ -156,43 +158,58 @@ export default function BonusRunsPage() {
           <CreateLink className="btn btn-primary" to="/hr/bonus-runs/new">+ جديد</CreateLink>
         </div>
         {runs.loading ? <Loading /> : runs.error ? <ErrorBox message={runs.error} /> : (
-          <div className="table-wrap"><table className="table">
-            <thead><tr><th>العنوان</th><th>العنصر</th><th>النطاق</th><th>الإجمالي</th><th>الحالة</th><th>إجراءات</th><th>سجل</th></tr></thead>
-            <tbody>
-              {(runs.data ?? []).length === 0 && (
-                <TableEmpty colSpan={7} text="لا توجد بيانات بعد." />
-              )}
-              {(runs.data ?? []).map((r) => (
-                <tr key={r.id}>
-                  <td>{r.title}</td><td>{r.component_name}</td><td>{SCOPE[r.scope] ?? r.scope}</td>
-                  <td className="num">{fmtMoney(r.total_amount)}</td><td>{STATUS[r.status] ?? r.status}</td>
-                  <td>
-                    {r.status === "draft" && canApprove && (
-                      <Button variant="primary" size="sm" type="button" disabled={busy} onClick={() => {
-                          if (!window.confirm(
-                            `اعتماد دورة المكافآت «${r.title}» بإجمالي ${fmtMoney(r.total_amount)}؟ المعتمدة تُسحب في أول احتساب مرتبات يشمل الموظف مرة واحدة، ولا تُعدَّل بعد الاعتماد.`,
-                          )) return;
-                          void run(() => apiPost(`/hr/bonus-runs/${r.id}/approve/`, {}));
-                        }}>اعتماد</Button>
-                    )}{" "}
-                    {r.status === "approved" && canEdit && r.lines.some((l) => l.included_cycle && !l.included_at) && (
-                      <Button variant="primary" size="sm" type="button" disabled={busy} onClick={() => { if (window.confirm("فك قفل السطور المسحوبة في دورة مرتبات لم تُعتمد بعد؟")) void run(() => apiPost(`/hr/bonus-runs/${r.id}/release/`, {})); }}>
-                        فك القفل
-                      </Button>
-                    )}
-                    {r.lines.length > 0 && (
-                      <Button variant="primary" size="sm" type="button" onClick={() => setSelectedRun(selectedRun === r.id ? null : r.id)}>
-                        {selectedRun === r.id ? "إخفاء" : "التفاصيل"}
-                      </Button>
-                    )}
-                  </td>
-                  <td>
-                    <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setHistoryDoc(historyDoc?.id === r.id ? null : r)}>سجل</button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table></div>
+          <DataTable
+            columns={[
+              { key: "c1", header: "العنوان", render: (r) => r.title },
+              { key: "c2", header: "العنصر", render: (r) => r.component_name },
+              {
+                key: "c3",
+                header: "النطاق",
+                render: (r) => SCOPE[r.scope] ?? r.scope,
+              },
+              {
+                key: "c4",
+                header: "الإجمالي",
+                numeric: true,
+                render: (r) => fmtMoney(r.total_amount),
+              },
+              {
+                key: "c5",
+                header: "الحالة",
+                render: (r) => labelOfStatus(STATUS, r.status),
+              },
+              {
+                key: "actions",
+                header: "إجراءات",
+                render: (r) => (
+                  <>{r.status === "draft" && canApprove && (
+                    <Button variant="primary" size="sm" type="button" disabled={busy} onClick={() => {
+                        if (!window.confirm(
+                          `اعتماد دورة المكافآت «${r.title}» بإجمالي ${fmtMoney(r.total_amount)}؟ المعتمدة تُسحب في أول احتساب مرتبات يشمل الموظف مرة واحدة، ولا تُعدَّل بعد الاعتماد.`,
+                        )) return;
+                        void run(() => apiPost(`/hr/bonus-runs/${r.id}/approve/`, {}));
+                      }}>اعتماد</Button>
+                  )}{" "}{r.status === "approved" && canEdit && r.lines.some((l) => l.included_cycle && !l.included_at) && (
+                    <Button variant="primary" size="sm" type="button" disabled={busy} onClick={() => { if (window.confirm("فك قفل السطور المسحوبة في دورة مرتبات لم تُعتمد بعد؟")) void run(() => apiPost(`/hr/bonus-runs/${r.id}/release/`, {})); }}>
+                      فك القفل
+                    </Button>
+                  )}{r.lines.length > 0 && (
+                    <Button variant="primary" size="sm" type="button" onClick={() => setSelectedRun(selectedRun === r.id ? null : r.id)}>
+                      {selectedRun === r.id ? "إخفاء" : "التفاصيل"}
+                    </Button>
+                  )}</>
+                ),
+              },
+              {
+                key: "c7",
+                header: "سجل",
+                render: (r) => <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setHistoryDoc(historyDoc?.id === r.id ? null : r)}>سجل</button>,
+              },
+            ]}
+            rows={runs.data ?? []}
+            rowKey={(r) => r.id}
+            emptyMessage="لا توجد بيانات بعد."
+/>
         )}
         {(() => {
           const run = (runs.data ?? []).find((x) => x.id === selectedRun);

@@ -18,6 +18,7 @@ import { Button } from "../../components/Button";
 import { TableEmpty } from "../../components/TableEmpty";
 import { ListFilters } from "../../components/ListFilters";
 import { RowActions } from "../../components/RowActions";
+import { labelOfStatus } from "../../labels";
 
 // قرارات زيادة الراتب الجماعية (فجوة HR 6) — النطاق مربوط بنوع العقد.
 
@@ -348,7 +349,7 @@ export default function SalaryIncreasesPage() {
                     <td className="nowrap">{d.effective_month}/{d.effective_year}</td>
                     <td>
                       <StatusBadge tone={STATUS_TONE[d.status] ?? "grey"} dot>
-                        {STATUS[d.status] ?? d.status}
+                        {labelOfStatus(STATUS, d.status)}
                       </StatusBadge>
                     </td>
                     <td className="row-actions">

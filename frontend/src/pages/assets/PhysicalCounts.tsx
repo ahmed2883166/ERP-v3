@@ -6,7 +6,9 @@ import { Link, useMatch, useNavigate } from "react-router-dom";
 import { assetsApi, companyIdOf, type Asset } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink,
+  DataTable,
+} from "../../components/ui";
 import { today, useLookups } from "../commercial";
 import { fmtDateDMY } from "../../dates";
 import {
@@ -51,28 +53,17 @@ function ScopePreview({ assets, branch }: { assets: Asset[]; branch: string }) {
       </p>
       {scoped.length > 0 && (
         <div className="table-wrap">
-          <table className="table">
-            <thead>
-              <tr>
-                <th>الكود</th>
-                <th>الأصل</th>
-                <th>الفرع</th>
-                <th>الموقع</th>
-                <th>الأمين</th>
-              </tr>
-            </thead>
-            <tbody>
-              {scoped.slice(0, 10).map((a) => (
-                <tr key={a.id}>
-                  <td>{a.code}</td>
-                  <td>{a.name_ar}</td>
-                  <td>{a.branch_name ?? "—"}</td>
-                  <td>{a.location || "—"}</td>
-                  <td>{a.custodian || "—"}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <DataTable
+            columns={[
+              { key: "c1", header: "الكود", render: (a) => a.code },
+              { key: "c2", header: "الأصل", render: (a) => a.name_ar },
+              { key: "c3", header: "الفرع", render: (a) => a.branch_name ?? "—" },
+              { key: "c4", header: "الموقع", render: (a) => a.location || "—" },
+              { key: "c5", header: "الأمين", render: (a) => a.custodian || "—" },
+            ]}
+            rows={scoped.slice(0, 10)}
+            rowKey={(a) => a.id}
+/>
           {scoped.length > 10 && (
             <p className="muted">و{scoped.length - 10} أصلًا آخر في نفس النطاق.</p>
           )}

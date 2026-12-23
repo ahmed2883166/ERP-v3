@@ -2,7 +2,9 @@ import { useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import { contractingApi, fmtMoney, type ProjectResourceCost } from "../../api";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink,
+  DataTable,
+} from "../../components/ui";
 import { fmtDateDMY } from "../../dates";
 import { POSTED_STATUS_AR, StatusPill, today, useContractingLookups, useRowFilter } from "./shared";
 import { useDefaultBranch } from "../../hooks/useDefaultBranch";
@@ -12,6 +14,7 @@ import { RowActions } from "../../components/RowActions";
 import { DocumentChatter } from "../../components/DocumentChatter";
 import { EmptyState } from "../../components/EmptyState";
 import { ListFilters } from "../../components/ListFilters";
+import { fmtQty } from "../reports/format";
 
 const KIND_AR: Record<string, string> = { LABOR: "عمالة", EQUIPMENT: "معدات" };
 
@@ -108,7 +111,7 @@ export default function ResourceCostsPage() {
       !window.confirm(
         action === "post"
           ? `ترحيل ${it.kind_display ?? KIND_AR[it.kind] ?? it.kind} ${it.number ?? it.id}: ` +
-              `${it.description} — ${fmtMoney(it.amount)}؟ سيُصرف المبلغ من الخزينة على تكاليف المشروع.`
+              `${it.description ?? "—"} — ${fmtMoney(it.amount)}؟ سيُصرف المبلغ من الخزينة على تكاليف المشروع.`
           : `عكس التكلفة ${it.number ?? it.id}؟ ستعود الحركة عكسية إلى الخزينة.`,
       )
     )
@@ -312,85 +315,86 @@ export default function ResourceCostsPage() {
                 title={search.trim() ? "لا نتائج مطابقة للبحث." : "لا توجد تكاليف عمالة أو معدات بعد."}
               />
             ) : (
-              <div className="table-wrap">
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th>الرقم</th>
-                      <th>النوع</th>
-                      <th>البيان</th>
-                      <th>المشروع</th>
-                      <th className="num">الساعات</th>
-                      <th className="num">سعر الساعة</th>
-                      <th className="num">الإجمالي</th>
-                      <th>التاريخ</th>
-                      <th>الحالة</th>
-                      <th>إجراءات</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filtered.map((it) => (
-                      <tr key={it.id}>
-                        <td>{it.number ?? "—"}</td>
-                        <td>{it.kind_display ?? KIND_AR[it.kind] ?? it.kind}</td>
-                        <td>{it.description}</td>
-                        <td>{it.project_name ?? "—"}</td>
-                        <td className="num">{Number(it.hours ?? 0)}</td>
-                        <td className="num">{fmtMoney(it.rate)}</td>
-                        <td className="num">{fmtMoney(it.amount)}</td>
-                        <td className="nowrap">{fmtDateDMY(it.cost_date)}</td>
-                        <td>
-                          <StatusPill status={it.status} labels={POSTED_STATUS_AR} />
-                        </td>
-                        <td className="row-actions">
-                          <RowActions
-                            primary={
-                              <>
-                                {it.status === "DRAFT" && canPost && (
-                                  <Button
-                                    variant="outline-primary"
-                                    size="sm"
-                                    type="button"
-                                    disabled={busy(it.id, "post")}
-                                    onClick={() => void act(it, "post")}
-                                  >
-                                    {busy(it.id, "post") ? "جارٍ…" : "ترحيل"}
-                                  </Button>
-                                )}
-                                {it.status === "POSTED" && canReverse && (
-                                  <Button
-                                    variant="outline-danger"
-                                    size="sm"
-                                    type="button"
-                                    disabled={busy(it.id, "reverse")}
-                                    onClick={() => void act(it, "reverse")}
-                                  >
-                                    {busy(it.id, "reverse") ? "جارٍ…" : "عكس"}
-                                  </Button>
-                                )}
-                              </>
-                            }
-                          >
-                            {it.status === "DRAFT" && canDelete && (
-                              <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(it)}>
-                                حذف
+              <DataTable
+                columns={[
+                           { key: "c1", header: "الرقم", render: (it) => it.number ?? "—" },
+                           {
+                    key: "c2",
+                    header: "النوع",
+                    render: (it) => it.kind_display ?? KIND_AR[it.kind] ?? it.kind,
+                  },
+                           { key: "c7", header: "الإجمالي", numeric: true, render: (it) => fmtMoney(it.amount) },
+                           {
+                    key: "c8",
+                    header: "التاريخ",
+                    className: "nowrap",
+                    render: (it) => fmtDateDMY(it.cost_date),
+                  },
+                           {
+                    key: "c9",
+                    header: "الحالة",
+                    render: (it) => <StatusPill status={it.status} labels={POSTED_STATUS_AR} />,
+                  },
+                           {
+                    key: "actions",
+                    header: "إجراءات",
+                    render: (it) => (
+                      <RowActions
+                        primary={
+                          <>
+                            {it.status === "DRAFT" && canPost && (
+                              <Button
+                                variant="outline-primary"
+                                size="sm"
+                                type="button"
+                                disabled={busy(it.id, "post")}
+                                onClick={() => void act(it, "post")}
+                              >
+                                {busy(it.id, "post") ? "جارٍ…" : "ترحيل"}
                               </Button>
                             )}
-                            <Button
-                              variant="outline-secondary"
-                              size="sm"
-                              type="button"
-                              onClick={() => setHistoryFor(historyFor?.id === it.id ? null : it)}
-                            >
-                              {historyFor?.id === it.id ? "إخفاء السجل" : "سجل"}
-                            </Button>
-                          </RowActions>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                            {it.status === "POSTED" && canReverse && (
+                              <Button
+                                variant="outline-danger"
+                                size="sm"
+                                type="button"
+                                disabled={busy(it.id, "reverse")}
+                                onClick={() => void act(it, "reverse")}
+                              >
+                                {busy(it.id, "reverse") ? "جارٍ…" : "عكس"}
+                              </Button>
+                            )}
+                          </>
+                        }
+                      >
+                        {it.status === "DRAFT" && canDelete && (
+                          <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(it)}>
+                            حذف
+                          </Button>
+                        )}
+                        <Button
+                          variant="outline-secondary"
+                          size="sm"
+                          type="button"
+                          onClick={() => setHistoryFor(historyFor?.id === it.id ? null : it)}
+                        >
+                          {historyFor?.id === it.id ? "إخفاء السجل" : "سجل"}
+                        </Button>
+                      </RowActions>
+                    ),
+                  },
+                         ]}
+                rows={filtered}
+        renderDetailRow={(it) => (
+          <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
+            <span>البيان: <strong>{it.description}</strong></span>
+            <span>المشروع: <strong>{it.project_name ?? "—"}</strong></span>
+            <span>الساعات: <strong>{fmtQty(it.hours ?? 0)}</strong></span>
+            <span>سعر الساعة: <strong>{fmtMoney(it.rate)}</strong></span>
+          </div>
+        )}
+                rowKey={(it) => it.id}
+/>
             )}
           </Card>
           {historyFor && (

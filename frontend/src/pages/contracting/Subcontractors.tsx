@@ -5,7 +5,9 @@ import {
   type Subcontractor,
 } from "../../api";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink,
+  DataTable,
+} from "../../components/ui";
 import { useContractingLookups, useRowFilter } from "./shared";
 import { Button } from "../../components/Button";
 import { RowActions } from "../../components/RowActions";
@@ -199,54 +201,47 @@ export default function SubcontractorsPage() {
             title={search.trim() ? "لا نتائج مطابقة للبحث." : "لا يوجد مقاولو باطن بعد."}
           />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الاسم</th>
-                  <th>المورّد</th>
-                  <th>الهاتف</th>
-                  <th>التخصص</th>
-                  <th>الرقم الضريبي</th>
-                  <th>نشط</th>
-                  <th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filtered.map((s) => (
-                  <tr key={s.id}>
-                    <td>{s.name}</td>
-                    <td>{s.supplier_name ?? "—"}</td>
-                    <td>{s.phone || "—"}</td>
-                    <td>{s.specialty || "—"}</td>
-                    <td>{s.tax_number || "—"}</td>
-                    <td>
-                      <StatusBadge tone={s.is_active ? "green" : "grey"}>
-                        {s.is_active ? "نشط" : "موقوف"}
-                      </StatusBadge>
-                    </td>
-                    <td className="row-actions">
-                      <RowActions
-                        primary={
-                          canEdit ? (
-                            <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(s)}>
-                              تعديل
-                            </Button>
-                          ) : null
-                        }
-                      >
-                        {canDelete && (
-                          <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(s)}>
-                            حذف
-                          </Button>
-                        )}
-                      </RowActions>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable
+            columns={[
+              { key: "c1", header: "الاسم", render: (s) => s.name },
+              { key: "c2", header: "المورّد", render: (s) => s.supplier_name ?? "—" },
+              { key: "c3", header: "الهاتف", render: (s) => s.phone || "—" },
+              { key: "c4", header: "التخصص", render: (s) => s.specialty || "—" },
+              { key: "c5", header: "الرقم الضريبي", render: (s) => s.tax_number || "—" },
+              {
+                key: "c6",
+                header: "نشط",
+                render: (s) => (
+                  <StatusBadge tone={s.is_active ? "green" : "grey"}>
+                    {s.is_active ? "نشط" : "موقوف"}
+                  </StatusBadge>
+                ),
+              },
+              {
+                key: "actions",
+                header: "إجراءات",
+                render: (s) => (
+                  <RowActions
+                    primary={
+                      canEdit ? (
+                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(s)}>
+                          تعديل
+                        </Button>
+                      ) : null
+                    }
+                  >
+                    {canDelete && (
+                      <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(s)}>
+                        حذف
+                      </Button>
+                    )}
+                  </RowActions>
+                ),
+              },
+            ]}
+            rows={filtered}
+            rowKey={(s) => s.id}
+/>
         )}
       </Card>
         </>

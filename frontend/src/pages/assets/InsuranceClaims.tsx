@@ -14,7 +14,9 @@ import {
 import { useAuth } from "../../auth";
 import { fmtDateDMY } from "../../dates";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink, LoadError } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink, LoadError,
+  DataTable,
+} from "../../components/ui";
 import { today } from "../commercial";
 import { insuranceClaimsApi, type AssetInsuranceClaim } from "./api";
 import { DateInput } from "../../components/DateInput";
@@ -187,36 +189,49 @@ export default function InsuranceClaimsPage() {
         ) : list.error ? (
           <LoadError error={list.error} onRetry={list.retry} />
         ) : (
-          <div className="table-wrap">
-            <table className="table sticky-actions">
-              <thead>
-                <tr>
-                  <th>الأصل</th><th>الحادث</th><th className="num">القيمة الدفترية</th><th className="num">خسارة التلف</th>
-                  <th>المطالب به</th><th>المعتمد</th><th>المحصل</th><th>المتبقي</th><th>الحالة</th><th></th>
-                </tr>
-              </thead>
-              <tbody>
-                {(list.data ?? []).map((c) => (
-                  <tr key={c.id}>
-                    <td>{c.asset_code} — {c.asset_name}</td>
-                    <td className="nowrap">{c.incident_type_label} {fmtDateDMY(c.incident_date)}</td>
-                    <td className="num">{fmtMoney(c.net_book_value_at_incident)}</td>
-                    <td className="num">{fmtMoney(c.damage_loss_amount)}</td>
-                    <td className="num">{fmtMoney(c.claimed_amount)}</td>
-                    <td className="num">{c.approved_amount ? fmtMoney(c.approved_amount) : "—"}</td>
-                    <td className="num">{fmtMoney(c.collected_amount)}</td>
-                    <td className="num">{fmtMoney(c.outstanding_amount)}</td>
-                    <td>{c.status_label}</td>
-                    <td>
-                      <Button variant="outline-primary" size="sm" type="button" onClick={() => setSelected(c)}>
-                        إجراءات
-                      </Button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <DataTable
+            columns={[
+                       { key: "c1", header: "الأصل", render: (c) => <>{c.asset_code} — {c.asset_name}</> },
+                       {
+                key: "c2",
+                header: "الحادث",
+                className: "nowrap",
+                render: (c) => <>{c.incident_type_label} {fmtDateDMY(c.incident_date)}</>,
+              },
+                       {
+                key: "c3",
+                header: "القيمة الدفترية",
+                numeric: true,
+                render: (c) => fmtMoney(c.net_book_value_at_incident),
+              },
+                       {
+                key: "c4",
+                header: "خسارة التلف",
+                numeric: true,
+                render: (c) => fmtMoney(c.damage_loss_amount),
+              },
+                       { key: "c9", header: "الحالة", render: (c) => c.status_label },
+                       {
+                key: "actions",
+                header: "",
+                render: (c) => (
+                  <Button variant="outline-primary" size="sm" type="button" onClick={() => setSelected(c)}>
+                    إجراءات
+                  </Button>
+                ),
+              },
+                     ]}
+            rows={list.data ?? []}
+        renderDetailRow={(c) => (
+          <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
+            <span>المطالب به: <strong>{fmtMoney(c.claimed_amount)}</strong></span>
+            <span>المعتمد: <strong>{c.approved_amount ? fmtMoney(c.approved_amount) : "—"}</strong></span>
+            <span>المحصل: <strong>{fmtMoney(c.collected_amount)}</strong></span>
+            <span>المتبقي: <strong>{fmtMoney(c.outstanding_amount)}</strong></span>
           </div>
+        )}
+            rowKey={(c) => c.id}
+/>
         )}
         {!list.error && (list.data ?? []).length === 0 && <EmptyState title="لا توجد مطالبات بعد — اضغط «+ مطالبة جديدة» لتسجيل أول حادث ومطالبة." />}
       </Card>

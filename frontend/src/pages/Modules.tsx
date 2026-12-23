@@ -8,7 +8,8 @@ export default function ModulesPage() {
   const { user } = useAuth();
   const companyId = companyIdOf(user);
   const { hasPerm } = usePermissions();
-  const canManage = hasPerm("core:manage") && hasPerm("core:branch_all");
+  // modules:manage هي صلاحية التفعيل والإيقاف (وحدها)، وmodules:view للعرض.
+  const canManage = hasPerm("modules:manage") && hasPerm("core:branch_all");
   // قرار ترخيص لا قرار تشغيل: التفعيل والإيقاف لحساب مالك الشركة وحده
   // (أو المشرف العام). الخادم يرفض غيره بـ403، والواجهة توضّح السبب.
   const isOwner = Boolean(user?.is_owner ?? user?.is_superuser);

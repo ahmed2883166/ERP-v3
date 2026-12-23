@@ -630,7 +630,7 @@ export function isMenuVisible(
   hasPerm: (code: string) => boolean,
 ): boolean {
   if (m.path === "/modules" || m.module === "modules")
-    return hasPerm("core:manage") || hasPerm("modules:view");
+    return hasPerm("core:manage") || hasPerm("modules:view") || hasPerm("modules:manage");
   // صفحة المستخدمين للإدارة فقط (core:manage) — لا تظهر لغير المدير.
   if (m.key === "users") return hasPerm("core:manage");
   if (m.path === "/permissions/roles") return hasPerm("permissions:manage");

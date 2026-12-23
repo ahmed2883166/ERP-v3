@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { apiGet, companyIdOf, type Branch, type Product, type StockRow } from "../api";
 import { useAuth } from "../auth";
-import { Card, ErrorBox, Loading, PageHeader, StockStatusBadge, useLoad } from "../components/ui";
+import { Card, DataTable, ErrorBox, Loading, PageHeader, StockStatusBadge, useLoad } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { ProductCardLink } from "../components/ProductCard";
 import { Button } from "../components/Button";
@@ -141,47 +141,60 @@ export default function StockPage() {
         ) : (stock.data ?? []).length === 0 ? (
           <p className="muted">{lowOnly ? "لا توجد أصناف منخفضة." : "لا توجد أرصدة مخزون."}</p>
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>المنتج</th>
-                  <th>الفرع</th>
-                  {showWarehouse && <th>المخزن</th>}
-                  <th>كمية المخزن</th>
-                  <th>إجمالي الفرع</th>
-                  {hasReorder && <th>حد إعادة الطلب</th>}
-                  <th>الحالة</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(stock.data ?? []).map((r, i) => {
-                  const rl = reorderOf(r.product);
-                  return (
-                    <tr key={`${r.product ?? r.product_name}-${r.warehouse ?? "na"}-${i}`}>
-                      <td><ProductCardLink productId={r.product} name={r.product_name} /></td>
-                      <td>{r.branch_name ?? "—"}</td>
-                      {showWarehouse && (
-                        <td>
-                          {r.warehouse_name}
-                          {r.in_transit ? " (في الطريق)" : ""}
-                        </td>
-                      )}
-                      <td>{r.quantity}</td>
-                      <td>{r.branch_quantity ?? r.quantity}</td>
-                      {hasReorder && <td>{rl != null && rl > 0 ? rl : "—"}</td>}
-                      <td>
-                        <StockStatusBadge
-                          quantity={Number(r.branch_quantity ?? r.quantity)}
-                          reorderLevel={rl}
-                        />
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+          <DataTable<StockRowWithWarehouse>
+            rows={stock.data ?? []}
+            rowKey={(r, i) => `${r.product ?? r.product_name}-${r.warehouse ?? "na"}-${i}`}
+            searchable={false}
+            columns={[
+              {
+                key: "product",
+                header: "المنتج",
+                emphasis: "name",
+                render: (r) => <ProductCardLink productId={r.product} name={r.product_name} />,
+              },
+              { key: "branch", header: "الفرع", render: (r) => r.branch_name ?? "—" },
+              ...(showWarehouse
+                ? [
+                    {
+                      key: "warehouse",
+                      header: "المخزن",
+                      render: (r: StockRowWithWarehouse) =>
+                        `${r.warehouse_name ?? ""}${r.in_transit ? " (في الطريق)" : ""}`,
+                    },
+                  ]
+                : []),
+              { key: "quantity", header: "كمية المخزن", numeric: true },
+              {
+                key: "branch_quantity",
+                header: "إجمالي الفرع",
+                numeric: true,
+                render: (r) => r.branch_quantity ?? r.quantity,
+              },
+              ...(hasReorder
+                ? [
+                    {
+                      key: "reorder",
+                      header: "حد إعادة الطلب",
+                      numeric: true,
+                      render: (r: StockRowWithWarehouse) => {
+                        const rl = reorderOf(r.product);
+                        return rl != null && rl > 0 ? rl : "—";
+                      },
+                    },
+                  ]
+                : []),
+              {
+                key: "status",
+                header: "الحالة",
+                render: (r) => (
+                  <StockStatusBadge
+                    quantity={Number(r.branch_quantity ?? r.quantity)}
+                    reorderLevel={reorderOf(r.product)}
+                  />
+                ),
+              },
+            ]}
+          />
         )}
       </Card>
 

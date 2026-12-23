@@ -15,7 +15,7 @@ import {
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, CreatePermissionNotice, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
+import { Card, CreatePermissionNotice, DataTable, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
@@ -638,77 +638,99 @@ export default function ProductsPage() {
         ) : (products.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد منتجات بعد." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              {/* عمود الاسم المرن يأخذ الباقي؛ بلا <colgroup> كان يقسم مع سبعة
-                  أعمدة فيضيق الاسم لثلاثة أسطر والأكواد تأخذ أضعافه. */}
-              <colgroup>
-                <col className="col-name" />
-                <col className="col-code" />
-                {hasBarcode && <col style={{ width: "9.5rem" }} />}
-                <col className="col-money" />
-                <col className="col-money" />
-                <col className="col-qty" />
-                {hasTracking && <col className="col-status" />}
-                {(canEdit || canDelete) && <col className="col-actions" />}
-              </colgroup>
-              <thead>
-                <tr>
-                  <th>الاسم</th>
-                  <th>كود الصنف</th>
-                  {hasBarcode && <th>الباركود</th>}
-                  <th>سعر البيع</th>
-                  <th>سعر الشراء</th>
-                  <th>الضريبة %</th>
-                  {hasTracking && <th>التتبع</th>}
-                  {(canEdit || canDelete) && <th>إجراءات</th>}
-                </tr>
-              </thead>
-              <tbody>
-                {(products.data ?? []).map((p) => (
-                  <tr key={p.id}>
-                    <td>
-                      <span style={{ display: "inline-flex", gap: "0.5rem", alignItems: "center" }}>
-                        <ProductThumb productId={p.id} name={p.name} hasImage={p.has_image} />
-                        <ProductCardLink productId={p.id} name={p.name} />
-                      </span>
-                      {p.is_service ? <span className="badge">خدمة</span> : null}
-                    </td>
-                    <td>{p.sku || "—"}</td>
-                    {hasBarcode && <td>{p.barcode || "—"}</td>}
-                    <td className="num">{fmtMoney(p.sale_price)}</td>
-                    <td className="num">{fmtMoney(p.purchase_price ?? 0)}</td>
-                    <td className="num">{p.tax_rate ?? 0}</td>
-                    {hasTracking && (
-                      <td>
-                        {p.tracking_mode === "BATCH"
+          <DataTable<Product>
+            rows={products.data ?? []}
+            rowKey={(p) => p.id}
+            searchable={false}
+            columns={[
+              {
+                key: "name",
+                header: "الاسم",
+                emphasis: "name",
+                render: (p) => (
+                  <span style={{ display: "inline-flex", gap: "0.5rem", alignItems: "center" }}>
+                    <ProductThumb productId={p.id} name={p.name} hasImage={p.has_image} />
+                    <ProductCardLink productId={p.id} name={p.name} />
+                    {p.is_service ? <span className="badge">خدمة</span> : null}
+                  </span>
+                ),
+              },
+              {
+                key: "sku",
+                header: "كود الصنف",
+                className: "col-code",
+                render: (p) => p.sku || "—",
+              },
+              ...(hasBarcode
+                ? [{ key: "barcode", header: "الباركود", render: (p: Product) => p.barcode || "—" }]
+                : []),
+              {
+                key: "sale_price",
+                header: "سعر البيع",
+                numeric: true,
+                render: (p) => fmtMoney(p.sale_price),
+              },
+              {
+                key: "purchase_price",
+                header: "سعر الشراء",
+                numeric: true,
+                render: (p) => fmtMoney(p.purchase_price ?? 0),
+              },
+              {
+                key: "tax_rate",
+                header: "الضريبة %",
+                numeric: true,
+                render: (p) => p.tax_rate ?? 0,
+              },
+              ...(hasTracking
+                ? [
+                    {
+                      key: "tracking",
+                      header: "التتبع",
+                      render: (p: Product) =>
+                        p.tracking_mode === "BATCH"
                           ? "تشغيلة"
                           : p.tracking_mode === "SERIAL"
                             ? "سيريال"
-                            : "—"}
-                      </td>
-                    )}
-                    {(canEdit || canDelete) && (
-                      <td className="row-actions">
-                        {canEdit && (
-                          <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(p)}
-                          >
-                            تعديل
-                          </Button>
-                        )}
-                        {canDelete && (
-                          <Button variant="outline-danger" size="sm" type="button" disabled={deletingId === p.id} onClick={() => void removeProduct(p)}
-                          >
-                            {deletingId === p.id ? "جارٍ…" : "حذف"}
-                          </Button>
-                        )}
-                      </td>
-                    )}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                            : "—",
+                    },
+                  ]
+                : []),
+              ...((canEdit || canDelete)
+                ? [
+                    {
+                      key: "actions",
+                      header: "إجراءات",
+                      render: (p: Product) => (
+                        <>
+                          {canEdit && (
+                            <Button
+                              variant="outline-secondary"
+                              size="sm"
+                              type="button"
+                              onClick={() => startEdit(p)}
+                            >
+                              تعديل
+                            </Button>
+                          )}
+                          {canDelete && (
+                            <Button
+                              variant="outline-danger"
+                              size="sm"
+                              type="button"
+                              disabled={deletingId === p.id}
+                              onClick={() => void removeProduct(p)}
+                            >
+                              {deletingId === p.id ? "جارٍ…" : "حذف"}
+                            </Button>
+                          )}
+                        </>
+                      ),
+                    },
+                  ]
+                : []),
+            ]}
+          />
         )}
       </Card>
         </>

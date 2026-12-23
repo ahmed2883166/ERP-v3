@@ -6,9 +6,10 @@ import {
   companyIdOf,
   fmtMoney,
   type StockLedger,
+  type StockLedgerRow,
 } from "../api";
 import { useAuth } from "../auth";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { monthStart, today, useLookups } from "./commercial";
 import { fmtDateDMY } from "../dates";
 import { DateInput } from "../components/DateInput";
@@ -135,43 +136,60 @@ export default function StockMovementsPage() {
           {(ledger.data?.rows ?? []).length === 0 ? (
             <EmptyState title="لا توجد حركات في هذه الفترة." />
           ) : (
-            <div className="table-wrap">
-              <table className="table table--freeze-2">
-                <thead>
-                  <tr>
-                    <th>التاريخ</th>
-                    <th>الصنف</th>
-                    <th>النوع</th>
-                    <th>المستند</th>
-                    <th className="num">داخل</th>
-                    <th className="num">خارج</th>
-                    <th className="num">تكلفة الوحدة</th>
-                    <th className="num">التكلفة</th>
-                    <th className="num">الرصيد الجاري</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(ledger.data?.rows ?? []).map((r) => (
-                    <tr key={r.id}>
-                      <td className="nowrap">{fmtDateDMY(r.date)}</td>
-                      <td>{r.product_name ?? "—"}</td>
-                      <td>{r.kind_display ?? KIND_AR[r.kind] ?? r.kind}</td>
-                      <td>
-                        {r.source_type ?? "—"}
-                        {r.source_id ? ` #${r.source_id}` : ""}
-                      </td>
-                      <td className="num">{Number(r.quantity_in) || "—"}</td>
-                      <td className="num">{Number(r.quantity_out) || "—"}</td>
-                      <td className="num">{r.unit_cost != null ? fmtMoney(Number(r.unit_cost)) : "—"}</td>
-                      <td className="num">{r.total_cost != null ? fmtMoney(Number(r.total_cost)) : "—"}</td>
-                      <td className="num">
-                        <strong>{r.balance}</strong>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <DataTable<StockLedgerRow>
+              rows={ledger.data?.rows ?? []}
+              rowKey={(r, i) => `${r.id ?? "row"}-${i}`}
+              columns={[
+                { key: "date", header: "التاريخ", date: true, render: (r) => fmtDateDMY(r.date) },
+                {
+                  key: "product",
+                  header: "الصنف",
+                  emphasis: "name",
+                  render: (r) => r.product_name ?? "—",
+                },
+                {
+                  key: "kind",
+                  header: "النوع",
+                  render: (r) => r.kind_display ?? KIND_AR[r.kind] ?? r.kind,
+                },
+                {
+                  key: "source",
+                  header: "المستند",
+                  render: (r) => `${r.source_type ?? "—"}${r.source_id ? ` #${r.source_id}` : ""}`,
+                },
+                {
+                  key: "quantity_in",
+                  header: "داخل",
+                  numeric: true,
+                  render: (r) => Number(r.quantity_in) || "—",
+                },
+                {
+                  key: "quantity_out",
+                  header: "خارج",
+                  numeric: true,
+                  render: (r) => Number(r.quantity_out) || "—",
+                },
+                {
+                  key: "unit_cost",
+                  header: "تكلفة الوحدة",
+                  numeric: true,
+                  render: (r) => (r.unit_cost != null ? fmtMoney(Number(r.unit_cost)) : "—"),
+                },
+                {
+                  key: "total_cost",
+                  header: "التكلفة",
+                  numeric: true,
+                  render: (r) => (r.total_cost != null ? fmtMoney(Number(r.total_cost)) : "—"),
+                },
+                {
+                  key: "balance",
+                  header: "الرصيد الجاري",
+                  numeric: true,
+                  emphasis: "total",
+                  render: (r) => <strong>{r.balance}</strong>,
+                },
+              ]}
+            />
           )}
         </Card>
       )}

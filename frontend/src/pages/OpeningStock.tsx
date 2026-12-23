@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { apiGet, apiPost, companyIdOf, type Branch, type Product } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, ErrorBox, PageHeader, useLoad } from "../components/ui";
+import { Card, DataTable, ErrorBox, PageHeader, useLoad } from "../components/ui";
 import { todayISO } from "../dates";
 import { DateInput } from "../components/DateInput";
 import { Button } from "../components/Button";
@@ -284,49 +284,41 @@ export default function OpeningStockPage() {
           </>
         )}
         {(openings.data ?? []).length ? (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>المنتج</th>
-                  <th>الفرع/المخزن</th>
-                  <th>الكمية × التكلفة</th>
-                  <th>القيمة</th>
-                  <th>الحالة</th>
-                  <th></th>
-                </tr>
-              </thead>
-              <tbody>
-                {(openings.data ?? []).map((o) => (
-                  <tr key={o.id}>
-                    <td>{o.product_name}</td>
-                    <td>
-                      {o.branch_name ?? ""}
-                      {o.warehouse_name ? ` / ${o.warehouse_name}` : ""}
-                    </td>
-                    <td>
-                      {o.quantity} × {o.unit_cost}
-                    </td>
-                    <td>{o.value}</td>
-                    <td>
-                      {o.status === "REVERSED"
-                        ? `معكوس: ${o.reversal_reason ?? ""}`
-                        : "مرحّل"}
-                    </td>
-                    <td>
-                      {o.status !== "REVERSED" ? (
-                        <Button variant="primary" type="button" onClick={() => reverseOpening(o.id)}
-                          disabled={!canReverseOpening}
-                        >
-                          عكس
-                        </Button>
-                      ) : null}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable<OpeningStockRow>
+            rows={openings.data ?? []}
+            rowKey={(o) => o.id}
+            columns={[
+              { key: "product_name", header: "المنتج", emphasis: "name", render: (o) => o.product_name },
+              {
+                key: "place",
+                header: "الفرع/المخزن",
+                render: (o) => `${o.branch_name ?? ""}${o.warehouse_name ? ` / ${o.warehouse_name}` : ""}`,
+              },
+              {
+                key: "quantity",
+                header: "الكمية × التكلفة",
+                numeric: true,
+                render: (o) => `${o.quantity} × ${o.unit_cost}`,
+              },
+              { key: "value", header: "القيمة", numeric: true, render: (o) => o.value },
+              {
+                key: "status",
+                header: "الحالة",
+                render: (o) =>
+                  o.status === "REVERSED" ? `معكوس: ${o.reversal_reason ?? ""}` : "مرحّل",
+              },
+              {
+                key: "actions",
+                header: "",
+                render: (o) =>
+                  o.status !== "REVERSED" ? (
+                    <Button variant="primary" type="button" onClick={() => reverseOpening(o.id)} disabled={!canReverseOpening}>
+                      عكس
+                    </Button>
+                  ) : null,
+              },
+            ]}
+          />
         ) : null}
       </Card>
     </div>

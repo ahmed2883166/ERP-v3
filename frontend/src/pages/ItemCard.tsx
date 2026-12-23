@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { apiGet, companyIdOf, fmtMoney, type WarehouseOption } from "../api";
 import { useAuth } from "../auth";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { DateInput } from "../components/DateInput";
 import { ProductThumb } from "../components/ProductCard";
 import { fmtDateDMY } from "../dates";
@@ -80,32 +80,29 @@ function PartnerTable({ title, rows, partnerLabel }: { title: string; rows: Part
       {rows.length === 0 ? (
         <p className="muted">لا بيانات بعد.</p>
       ) : (
-        <div className="table-wrap">
-          <table className="table">
-            <thead>
-              <tr>
-                <th>{partnerLabel}</th>
-                <th className="num">الكمية</th>
-                <th className="num">المبلغ</th>
-                <th className="num">مستندات</th>
-                <th className="num">آخر سعر</th>
-                <th>آخر تاريخ</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((row) => (
-                <tr key={row.partner_name}>
-                  <td>{row.partner_name}</td>
-                  <td className="num-cell">{fmtQty(row.quantity)}</td>
-                  <td className="num-cell">{fmtMoney(row.amount)}</td>
-                  <td className="num-cell">{row.documents}</td>
-                  <td className="num-cell">{row.last_price == null ? "—" : fmtMoney(row.last_price)}</td>
-                  <td className="nowrap">{row.last_date ? fmtDateDMY(row.last_date) : "—"}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+      <DataTable<PartnerRow>
+        rows={rows}
+        searchable={false}
+        rowKey={(row) => row.partner_name}
+        columns={[
+          { key: "partner_name", header: partnerLabel, emphasis: "name", render: (row) => row.partner_name },
+          { key: "quantity", header: "الكمية", numeric: true, render: (row) => fmtQty(row.quantity) },
+          { key: "amount", header: "المبلغ", numeric: true, render: (row) => fmtMoney(row.amount) },
+          { key: "documents", header: "مستندات", numeric: true, render: (row) => row.documents },
+          {
+            key: "last_price",
+            header: "آخر سعر",
+            numeric: true,
+            render: (row) => (row.last_price == null ? "—" : fmtMoney(row.last_price)),
+          },
+          {
+            key: "last_date",
+            header: "آخر تاريخ",
+            date: true,
+            render: (row) => (row.last_date ? fmtDateDMY(row.last_date) : "—"),
+          },
+        ]}
+      />
       )}
     </Card>
   );

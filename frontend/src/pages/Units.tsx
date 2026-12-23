@@ -8,7 +8,7 @@ import { apiDelete, apiGet, apiPost, apiPut, companyIdOf, type Product, type Pro
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Button } from "../components/Button";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { EmptyState } from "../components/EmptyState";
 
 export default function UnitsPage() {
@@ -150,46 +150,47 @@ export default function UnitsPage() {
         ) : (units.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد وحدات بعد — أضف «قطعة» و«كرتونة» من الأعلى." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الوحدة</th>
-                  <th className="num">أصناف تستخدمها</th>
-                  <th>الحالة</th>
-                  <th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(units.data ?? []).map((u) => (
-                  <tr key={u.id}>
-                    <td>{u.name}</td>
-                    <td className="num">{linkedCount(u.id)}</td>
-                    <td>{u.is_active === false ? "موقوفة" : "نشطة"}</td>
-                    <td>
-                      <div className="row-actions">
-                        {canEdit && (
-                          <>
-                            <Button type="button" variant="outline-secondary" onClick={() => startEdit(u)}>
-                              تعديل
-                            </Button>
-                            <Button type="button" variant="outline-secondary" onClick={() => void toggleActive(u)}>
-                              {u.is_active === false ? "تفعيل" : "إيقاف"}
-                            </Button>
-                          </>
-                        )}
-                        {canDelete && (
-                          <Button type="button" variant="outline-secondary" onClick={() => void removeUnit(u)}>
-                            حذف
-                          </Button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable<UnitOfMeasure>
+            rows={units.data ?? []}
+            rowKey={(u) => u.id}
+            columns={[
+              { key: "name", header: "الوحدة", emphasis: "name" },
+              {
+                key: "linked",
+                header: "أصناف تستخدمها",
+                numeric: true,
+                render: (u) => linkedCount(u.id),
+              },
+              {
+                key: "status",
+                header: "الحالة",
+                render: (u) => (u.is_active === false ? "موقوفة" : "نشطة"),
+              },
+              {
+                key: "actions",
+                header: "إجراءات",
+                render: (u) => (
+                  <>
+                    {canEdit && (
+                      <>
+                        <Button type="button" variant="outline-secondary" onClick={() => startEdit(u)}>
+                          تعديل
+                        </Button>
+                        <Button type="button" variant="outline-secondary" onClick={() => void toggleActive(u)}>
+                          {u.is_active === false ? "تفعيل" : "إيقاف"}
+                        </Button>
+                      </>
+                    )}
+                    {canDelete && (
+                      <Button type="button" variant="outline-secondary" onClick={() => void removeUnit(u)}>
+                        حذف
+                      </Button>
+                    )}
+                  </>
+                ),
+              },
+            ]}
+          />
         )}
       </Card>
 
@@ -204,34 +205,41 @@ export default function UnitsPage() {
         ) : (productUnits.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد وحدات بديلة معرَّفة بعد." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الصنف</th>
-                  <th>الوحدة</th>
-                  <th className="num">المعامل</th>
-                  <th className="num">سعر الشراء</th>
-                  <th className="num">سعر البيع</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(productUnits.data ?? []).map((row) => (
-                  <tr key={row.id}>
-                    <td>
-                      <Link to={`/retail/products?search=${encodeURIComponent(productName(row.product))}`}>
-                        {productName(row.product)}
-                      </Link>
-                    </td>
-                    <td>{row.unit_name ?? row.unit}</td>
-                    <td className="num">{Number(row.factor).toLocaleString("en-US")}</td>
-                    <td className="num">{row.purchase_price ?? "—"}</td>
-                    <td className="num">{row.sale_price ?? "—"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable<ProductUnit>
+            rows={productUnits.data ?? []}
+            rowKey={(row) => row.id}
+            columns={[
+              {
+                key: "product",
+                header: "الصنف",
+                emphasis: "name",
+                render: (row) => (
+                  <Link to={`/retail/products?search=${encodeURIComponent(productName(row.product))}`}>
+                    {productName(row.product)}
+                  </Link>
+                ),
+              },
+              { key: "unit", header: "الوحدة", render: (row) => row.unit_name ?? row.unit },
+              {
+                key: "factor",
+                header: "المعامل",
+                numeric: true,
+                render: (row) => Number(row.factor).toLocaleString("en-US"),
+              },
+              {
+                key: "purchase_price",
+                header: "سعر الشراء",
+                numeric: true,
+                render: (row) => row.purchase_price ?? "—",
+              },
+              {
+                key: "sale_price",
+                header: "سعر البيع",
+                numeric: true,
+                render: (row) => row.sale_price ?? "—",
+              },
+            ]}
+          />
         )}
       </Card>
     </div>

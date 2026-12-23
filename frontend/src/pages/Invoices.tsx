@@ -15,6 +15,7 @@ import {
   type Branch,
   type CostCenter,
   type Invoice,
+  type InvoiceLine,
   type Partner,
   type PaymentTerm,
   type PriceList,
@@ -31,6 +32,7 @@ import { usePermissions } from "../permissions";
 import { AttachmentsCard } from "../components/Attachments";
 import {
   Card,
+  DataTable,
   ErrorBox,
   Loading,
   PageHeader,
@@ -2067,37 +2069,38 @@ export default function InvoicesPage() {
                                       سبب الرفض: {inv.rejection_reason}
                                     </p>
                                   )}
-                                <div className="table-wrap">
-                                <table className="table">
-                                  <thead>
-                                    <tr>
-                                      <th>المنتج</th>
-                                      <th className="num">الكمية</th>
-                                      <th className="num">السعر</th>
-                                      <th className="num">الإجمالي</th>
-                                    </tr>
-                                  </thead>
-                                  <tbody>
-                                    {(inv.lines ?? []).map((line, i) => (
-                                      <tr key={i}>
-                                        <td>
-                                          {line.product_name ??
-                                            line.product ??
-                                            "—"}
-                                        </td>
-                                        <td>{line.quantity}</td>
-                                        <td className="num">{fmtMoney(line.unit_price ?? line.price ?? 0)}</td>
-                                        <td className="num">
-                                          {fmtMoney(
-                                            line.quantity *
-                                              (line.unit_price ?? line.price ?? 0),
-                                          )}
-                                        </td>
-                                      </tr>
-                                    ))}
-                                  </tbody>
-                                </table>
-                                </div>
+                                <DataTable<InvoiceLine>
+                                  rows={inv.lines ?? []}
+                                  searchable={false}
+                                  rowKey={(line, i) => line.id ?? i}
+                                  columns={[
+                                    {
+                                      key: "product",
+                                      header: "المنتج",
+                                      emphasis: "name",
+                                      render: (line) => line.product_name ?? line.product ?? "—",
+                                    },
+                                    {
+                                      key: "quantity",
+                                      header: "الكمية",
+                                      numeric: true,
+                                      render: (line) => line.quantity,
+                                    },
+                                    {
+                                      key: "unit_price",
+                                      header: "السعر",
+                                      numeric: true,
+                                      render: (line) => fmtMoney(line.unit_price ?? 0),
+                                    },
+                                    {
+                                      key: "line_total",
+                                      header: "الإجمالي",
+                                      numeric: true,
+                                      render: (line) =>
+                                        fmtMoney(line.quantity * (line.unit_price ?? 0)),
+                                    },
+                                  ]}
+                                />
                                 {inv.status === "PENDING_APPROVAL" &&
                                   canApprove && (
                                     <div

@@ -17,7 +17,7 @@ import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { FloatingMenu } from "../components/FloatingMenu";
 import { DocumentHistoryPanel } from "../components/DocumentHistory";
-import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad, type BadgeTone, CreateLink } from "../components/ui";
+import { Card, DataTable, ErrorBox, Loading, PageHeader, StatusBadge, useLoad, type BadgeTone, CreateLink } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { today, useLookups } from "./commercial";
 import { fmtDateDMY } from "../dates";
@@ -800,81 +800,132 @@ export default function CustomerAdvancesPage() {
                             {(adv.allocations ?? []).length === 0 ? (
                               <p className="muted small">لا توجد تخصيصات على فواتير لهذه الدفعة.</p>
                             ) : (
-                              <div className="table-wrap">
-                                <table className="table">
-                                  <thead>
-                                    <tr>
-                                      <th>التاريخ</th><th>رقم الفاتورة</th><th className="num">المبلغ</th>
-                                      <th>المصدر</th><th>خصّصه</th><th>ملاحظات</th><th>الحالة</th><th>إجراءات</th>
-                                    </tr>
-                                  </thead>
-                                  <tbody>
-                                    {(adv.allocations ?? []).map((allocation) => (
-                                      <tr key={allocation.id}>
-                                        <td className="nowrap">{fmtDateDMY(allocation.allocation_date)}</td>
-                                        <td>{allocation.invoice_number ?? allocation.invoice}</td>
-                                        <td className="num">{fmtMoney(allocation.amount)}</td>
-                                        <td>
-                                          <StatusBadge tone={allocation.origin === "MANUAL" ? "amber" : "blue"}>
-                                            {allocation.origin === "MANUAL" ? "يدوي" : "تلقائي"}
-                                          </StatusBadge>
-                                        </td>
-                                        <td>{allocation.created_by_name || "—"}</td>
-                                        <td>{allocation.notes || "—"}</td>
-                                        <td>
-                                          <StatusBadge tone={allocation.reversed ? "red" : "green"}>
-                                            {allocation.reversed ? "معكوس" : "قائم"}
-                                          </StatusBadge>
-                                        </td>
-                                        <td>
-                                          {canReverse && !allocation.reversed && adv.status !== "REVERSED" && (
-                                            <Button variant="outline-danger" size="sm" type="button" disabled={busy} onClick={() => reverseAllocation(adv, allocation)}>
-                                              عكس
-                                            </Button>
-                                          )}
-                                        </td>
-                                      </tr>
-                                    ))}
-                                  </tbody>
-                                </table>
-                              </div>
+                              <DataTable<CustomerAdvanceAllocation>
+                                rows={adv.allocations ?? []}
+                                searchable={false}
+                                rowKey={(allocation) => allocation.id}
+                                columns={[
+                                  {
+                                    key: "allocation_date",
+                                    header: "التاريخ",
+                                    date: true,
+                                    render: (allocation) => fmtDateDMY(allocation.allocation_date),
+                                  },
+                                  {
+                                    key: "invoice",
+                                    header: "رقم الفاتورة",
+                                    emphasis: "name",
+                                    render: (allocation) =>
+                                      allocation.invoice_number ?? allocation.invoice,
+                                  },
+                                  {
+                                    key: "amount",
+                                    header: "المبلغ",
+                                    numeric: true,
+                                    render: (allocation) => fmtMoney(allocation.amount),
+                                  },
+                                  {
+                                    key: "origin",
+                                    header: "المصدر",
+                                    render: (allocation) => (
+                                      <StatusBadge tone={allocation.origin === "MANUAL" ? "amber" : "blue"}>
+                                        {allocation.origin === "MANUAL" ? "يدوي" : "تلقائي"}
+                                      </StatusBadge>
+                                    ),
+                                  },
+                                  {
+                                    key: "created_by",
+                                    header: "خصّصه",
+                                    render: (allocation) => allocation.created_by_name || "—",
+                                  },
+                                  {
+                                    key: "notes",
+                                    header: "ملاحظات",
+                                    text: true,
+                                    render: (allocation) => allocation.notes || "—",
+                                  },
+                                  {
+                                    key: "status",
+                                    header: "الحالة",
+                                    render: (allocation) => (
+                                      <StatusBadge tone={allocation.reversed ? "red" : "green"}>
+                                        {allocation.reversed ? "معكوس" : "قائم"}
+                                      </StatusBadge>
+                                    ),
+                                  },
+                                  {
+                                    key: "actions",
+                                    header: "إجراءات",
+                                    render: (allocation) => (
+                                      <>
+                                        {canReverse && !allocation.reversed && adv.status !== "REVERSED" && (
+                                          <Button variant="outline-danger" size="sm" type="button" disabled={busy} onClick={() => reverseAllocation(adv, allocation)}>
+                                            عكس
+                                          </Button>
+                                        )}
+                                      </>
+                                    ),
+                                  },
+                                ]}
+                              />
                             )}
                             <p className="small"><strong>الردود للعميل</strong></p>
                             {(adv.refunds ?? []).length === 0 ? (
                               <p className="muted small">لا توجد ردود للعميل من هذه الدفعة.</p>
                             ) : (
-                              <div className="table-wrap">
-                                <table className="table">
-                                  <thead className="num">
-                                    <tr>
-                                      <th>المبلغ</th><th>التاريخ</th><th>الخزينة</th>
-                                      <th>ملاحظات</th><th>الحالة</th><th>إجراءات</th>
-                                    </tr>
-                                  </thead>
-                                  <tbody>
-                                    {(adv.refunds ?? []).map((refund) => (
-                                      <tr key={refund.id}>
-                                        <td className="num">{fmtMoney(refund.amount)}</td>
-                                        <td className="nowrap">{fmtDateDMY(refund.refund_date)}</td>
-                                        <td>{refund.treasury_account_name ?? "—"}</td>
-                                        <td>{refund.notes || "—"}</td>
-                                        <td>
-                                          <StatusBadge tone={refund.reversed ? "red" : "green"}>
-                                            {refund.reversed ? "معكوس" : "قائم"}
-                                          </StatusBadge>
-                                        </td>
-                                        <td>
-                                          {canReverse && !refund.reversed && adv.status !== "REVERSED" && (
-                                            <Button variant="outline-danger" size="sm" type="button" disabled={busy} onClick={() => reverseRefund(adv, refund)}>
-                                              عكس
-                                            </Button>
-                                          )}
-                                        </td>
-                                      </tr>
-                                    ))}
-                                  </tbody>
-                                </table>
-                              </div>
+                              <DataTable<CustomerAdvanceRefund>
+                                rows={adv.refunds ?? []}
+                                searchable={false}
+                                rowKey={(refund) => refund.id}
+                                columns={[
+                                  {
+                                    key: "amount",
+                                    header: "المبلغ",
+                                    numeric: true,
+                                    render: (refund) => fmtMoney(refund.amount),
+                                  },
+                                  {
+                                    key: "refund_date",
+                                    header: "التاريخ",
+                                    date: true,
+                                    render: (refund) => fmtDateDMY(refund.refund_date),
+                                  },
+                                  {
+                                    key: "treasury",
+                                    header: "الخزينة",
+                                    emphasis: "name",
+                                    render: (refund) => refund.treasury_account_name ?? "—",
+                                  },
+                                  {
+                                    key: "notes",
+                                    header: "ملاحظات",
+                                    text: true,
+                                    render: (refund) => refund.notes || "—",
+                                  },
+                                  {
+                                    key: "status",
+                                    header: "الحالة",
+                                    render: (refund) => (
+                                      <StatusBadge tone={refund.reversed ? "red" : "green"}>
+                                        {refund.reversed ? "معكوس" : "قائم"}
+                                      </StatusBadge>
+                                    ),
+                                  },
+                                  {
+                                    key: "actions",
+                                    header: "إجراءات",
+                                    render: (refund) => (
+                                      <>
+                                        {canReverse && !refund.reversed && adv.status !== "REVERSED" && (
+                                          <Button variant="outline-danger" size="sm" type="button" disabled={busy} onClick={() => reverseRefund(adv, refund)}>
+                                            عكس
+                                          </Button>
+                                        )}
+                                      </>
+                                    ),
+                                  },
+                                ]}
+                              />
                             )}
                             {canViewAudit && (
                               <DocumentHistoryPanel

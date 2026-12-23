@@ -23,19 +23,19 @@ import {
   type IncomeStatementComparison,
 } from "./reports/ComparisonTable";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
-import { PrintPreview } from "../components/PrintPreview";
+import { PrintPreview, useCompanyHeader } from "../components/PrintPreview";
+import { StatementSheet } from "../components/StatementSheet";
+import { balanceSheetRows, incomeStatementRows, statementColumns } from "../components/statementRows";
 import { monthStart, today } from "./commercial";
 import type { ReactNode } from "react";
 import { ReportToolbar } from "../components/ReportToolbar";
 import { ReportEmpty } from "../components/ReportEmpty";
-import { ReportPrint } from "../components/ReportPrint";
-import { fmtPeriodArLong } from "../datesAr";
-import { fmtDateDMY } from "../dates";
+import { fmtDateArLong } from "../datesAr";
+import { fmtDateDMY, todayISO } from "../dates";
 import { PrintOptionsBar, usePrintOptions, type PrintOptions } from "../components/printOptions";
 import { DateInput } from "../components/DateInput";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
-import { fmtPct } from "./reports/format";
 
 function ReportShell({
   title,
@@ -215,6 +215,30 @@ export function IncomeStatementPage() {
       ]
     : [];
   const single = cmp ? null : (rep.data as IncomeStatement | null);
+  // الورقة المطبوعة قائمة بند/مبلغ (لا دفتر أستاذ): تُبنى من رد القائمة نفسه
+  // بلا سنة مقارنة، ومن رد سنة المقارنة للعمود الثاني — نفس المسار ونفس
+  // الفلاتر، فلا يظهر في الورق رقم ليس في الشاشة.
+  const plainCurrent = useLoad<IncomeStatement | null>(
+    () =>
+      showPrint
+        ? apiGet<IncomeStatement>(
+            `/reports/income-statement/?company=${companyId}&date_from=${p.applied.from}&date_to=${p.applied.to}`,
+          )
+        : Promise.resolve(null),
+    [showPrint, companyId, p.applied.from, p.applied.to],
+  );
+  const priorFrom = p.appliedYear ? p.applied.from.replace(/^\d{4}/, p.appliedYear) : "";
+  const priorTo = p.appliedYear ? p.applied.to.replace(/^\d{4}/, p.appliedYear) : "";
+  const plainPrior = useLoad<IncomeStatement | null>(
+    () =>
+      showPrint && priorFrom
+        ? apiGet<IncomeStatement>(
+            `/reports/income-statement/?company=${companyId}&date_from=${priorFrom}&date_to=${priorTo}`,
+          )
+        : Promise.resolve(null),
+    [showPrint, companyId, priorFrom, priorTo],
+  );
+  const header = useCompanyHeader(showPrint);
   return (
     <>
     <ReportShell
@@ -263,160 +287,41 @@ export function IncomeStatementPage() {
         </div>
       )}
     </ReportShell>
-    {showPrint && (cmp ? (
-      <ReportPrint
+    {showPrint && (plainCurrent.data ?? single) && (
+      <PrintPreview
         docType="income_statement"
+        paper="a4"
         title="قائمة الدخل"
-        period={fmtPeriodArLong(p.applied.from, p.applied.to)}
-        sections={[
-          {
-            columns: ["البند", "الحالي", "السابق", "الفرق", "التغير %"],
-            numericFrom: 1,
-            rows: cmpRows.map((r) => [
-              r.label,
-              fmtMoney(r.line.current),
-              fmtMoney(r.line.prior),
-              fmtMoney(r.line.variance),
-              r.line.change_pct == null ? "—" : fmtPct(r.line.change_pct),
-            ]),
-          },
-        ]}
+        bare
+        showTemplates={false}
+        optionsBar={
+          <PrintOptionsBar options={printOptions} onChange={setPrintOptions} onSaveDefault={savePrintDefault} />
+        }
         onClose={() => setShowPrint(false)}
-      />
-    ) : single ? (
-      // بلا سنة مقارنة: الورقة تعرض بنود القائمة سطرًا لكل حساب (مدين/
-      // دائن/رصيد) تحت بنودها، ثم مجمل الربح وصافي الربح.
-      single.sections && single.sections.length > 0 ? (
-        <PrintPreview
-          docType="income_statement"
+      >
+        <StatementSheet
           title="قائمة الدخل"
-          showSignatures={printOptions.signatures}
-          optionsBar={
-            <PrintOptionsBar
-              options={printOptions}
-              onChange={setPrintOptions}
-              onSaveDefault={savePrintDefault}
-            />
-          }
-          meta={[
-            { label: "الفترة", value: `${fmtDateDMY(p.applied.from)} ← ${fmtDateDMY(p.applied.to)}` },
-          ]}
-          onClose={() => setShowPrint(false)}
-        >
-          <LineSectionsPaper
-            options={printOptions}
-            sections={single.sections}
-            footer={[
-              { label: "مجمل الربح", value: fmtMoney(single.gross_profit) },
-              { label: "صافي الربح", value: fmtMoney(single.net_income) },
-            ]}
-          />
-        </PrintPreview>
-      ) : (
-        <ReportPrint
-          docType="income_statement"
-          title="قائمة الدخل"
-          period={fmtPeriodArLong(p.applied.from, p.applied.to)}
-          sections={[
-            {
-              columns: ["البند", "القيمة"],
-              numericFrom: 1,
-              rows: [
-                ["إيرادات النشاط", fmtMoney(single.activity_revenue ?? single.revenue)],
-                ["تكلفة البضاعة المباعة", fmtMoney(single.cogs)],
-                ["تكاليف المشاريع", fmtMoney(single.project_costs)],
-                ["مجمل ربح النشاط", fmtMoney(single.gross_profit)],
-                ["إيرادات أخرى", fmtMoney(single.other_revenue ?? 0)],
-                ["فروق التكلفة المعيارية", fmtMoney(single.standard_cost_variance)],
-                ["فروق المخزون", fmtMoney(single.stock_difference)],
-                ["مصروفات أخرى", fmtMoney(single.other_expenses)],
-              ],
-              totalRow: ["صافي الربح", fmtMoney(single.net_income)],
-            },
-          ]}
-          onClose={() => setShowPrint(false)}
+          header={{
+            companyName: header?.name,
+            logo: header?.logo,
+            address: header?.address,
+            taxNumber: header?.tax_number,
+            phone: header?.phone,
+            email: header?.email,
+          }}
+          period={`الفترة من ${fmtDateDMY(p.applied.from)} إلى ${fmtDateDMY(p.applied.to)}`}
+          printDate={fmtDateArLong(todayISO())}
+          columns={statementColumns(Boolean(plainPrior.data), "البيان")}
+          rows={incomeStatementRows(plainCurrent.data ?? (single as IncomeStatement), plainPrior.data, {
+            showCodes: printOptions.detail !== "totals",
+            showZeros: printOptions.showZeros,
+            detail: printOptions.detail !== "totals",
+          })}
+          footerNote="قائمة الدخل"
         />
-      )
-    ) : null)}
+      </PrintPreview>
+    )}
     </>
-  );
-}
-
-/** ورقة بنود موحّدة: كل حساب بسطر (مدين/دائن/رصيد) تحت بنده، وإجمالي
- *  كل بند، ثم إجماليات القائمة في الآخر — تُستخدم في الدخل والميزانية. */
-function LineSectionsPaper({
-  sections,
-  footer,
-  options = { detail: "lines_codes", columns: "debit_credit", showZeros: false, signatures: true },
-}: {
-  sections: BalanceSheetSection[];
-  footer?: { label: string; value: string }[];
-  options?: PrintOptions;
-}) {
-  const colSpan = options.columns === "balance" ? 2 : 4;
-  return (
-    <table className="table dense">
-      <thead>
-        <tr>
-          <th>البيان</th>
-          {options.columns === "debit_credit" && (
-            <>
-              <th className="num">مدين</th>
-              <th className="num">دائن</th>
-            </>
-          )}
-          <th className="num">الرصيد</th>
-        </tr>
-      </thead>
-      <tbody>
-        {sections.map((section) => {
-          const lines = options.showZeros ? section.lines : section.lines.filter((line) => !line.is_zero);
-          if (options.detail !== "totals" && lines.length === 0 && Number(section.total) === 0) return null;
-          return (
-            <Fragment key={section.key}>
-              <tr className="print-bs-group">
-                <td colSpan={colSpan}>{section.label}</td>
-              </tr>
-              {options.detail !== "totals" &&
-                lines.map((line) => (
-                  <tr key={`${section.key}-${line.code}`}>
-                    <td style={{ paddingRight: `${(line.level ?? 0) * 12}px` }}>
-                      {options.detail === "lines_codes" ? `${line.code} — ${line.name}` : line.name}
-                    </td>
-                    {options.columns === "debit_credit" && (
-                      <>
-                        <td className="num">{fmtMoney(line.debit)}</td>
-                        <td className="num">{fmtMoney(line.credit)}</td>
-                      </>
-                    )}
-                    <td className="num">{fmtMoney(line.balance)}</td>
-                  </tr>
-                ))}
-              <tr className="print-bs-total">
-                <td>إجمالي {section.label}</td>
-                <td colSpan={colSpan - 1} />
-                <td className="num">{fmtMoney(section.total)}</td>
-              </tr>
-            </Fragment>
-          );
-        })}
-      </tbody>
-      {footer && footer.length > 0 && (
-        <tfoot>
-          {footer.map((row) => (
-            <tr key={row.label}>
-              <td>
-                <strong>{row.label}</strong>
-              </td>
-              <td colSpan={colSpan - 1} />
-              <td className="num">
-                <strong>{row.value}</strong>
-              </td>
-            </tr>
-          ))}
-        </tfoot>
-      )}
-    </table>
   );
 }
 
@@ -589,6 +494,18 @@ export function BalanceSheetPage() {
     `/reports/balance-sheet/?company=${companyId}&as_of=${applied}${yearQuery}${branchQuery}`,
     [companyId, applied, appliedYear, appliedBranch],
   );
+  // الميزانية المطبوعة بالشكل الرسمي: عمود المقارنة يحتاج سطور سنة المقارنة
+  // نفسها (رد المقارنة يعيد إجماليات فقط)، فتُقرأ ميزانية نفس اليوم في سنة
+  // المقارنة من نفس المسار — عرض لا حساب: الأرقام من التقرير نفسه.
+  const priorAsOf = appliedYear ? applied.replace(/^\d{4}/, appliedYear) : "";
+  const priorRep = useLoad<BalanceSheet | null>(
+    () =>
+      showPrint && priorAsOf
+        ? apiGet<BalanceSheet>(`/reports/balance-sheet/?company=${companyId}&as_of=${priorAsOf}${branchQuery}`)
+        : Promise.resolve(null),
+    [showPrint, companyId, priorAsOf, appliedBranch],
+  );
+  const header = useCompanyHeader(showPrint);
   const cmp = rep.data && "comparison" in rep.data ? rep.data : null;
   const single = cmp ? null : (rep.data as BalanceSheet | null);
   const cmpRows = cmp
@@ -688,21 +605,39 @@ export function BalanceSheetPage() {
     {showPrint && single && (
       <PrintPreview
         docType="balance_sheet"
-        paper="a4-landscape"
+        paper="a4"
         title="الميزانية العمومية"
-        branchName={branchName}
-        showSignatures={options.signatures}
+        bare
+        showTemplates={false}
         optionsBar={<PrintOptionsBar options={options} onChange={setOptions} onSaveDefault={saveDefault} />}
-        meta={[
-          { label: "في تاريخ", value: fmtDateDMY(applied) },
-          {
-            label: "حالة الميزانية",
-            value: single.balanced ? "متوازنة" : `غير متوازنة — الفرق ${fmtMoney(single.difference)}`,
-          },
-        ]}
         onClose={() => setShowPrint(false)}
       >
-        <BalanceSheetPaper data={single} options={options} />
+        <StatementSheet
+          title="الميزانية العمومية"
+          header={{
+            companyName: header?.name,
+            logo: header?.logo,
+            branchName,
+            address: header?.address,
+            taxNumber: header?.tax_number,
+            phone: header?.phone,
+            email: header?.email,
+          }}
+          period={`في تاريخ ${fmtDateDMY(applied)}`}
+          printDate={fmtDateArLong(todayISO())}
+          columns={statementColumns(Boolean(priorRep.data), "البيان")}
+          rows={balanceSheetRows(single, priorRep.data, {
+            showCodes: options.detail !== "totals",
+            showZeros: options.showZeros,
+            detail: options.detail !== "totals",
+          })}
+          footerNote={`الميزانية — ${branchName}`}
+          note={
+            single.balanced
+              ? undefined
+              : `الميزانية غير متوازنة — الفرق ${fmtMoney(single.difference)}`
+          }
+        />
       </PrintPreview>
     )}
     </>

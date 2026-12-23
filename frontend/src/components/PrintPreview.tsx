@@ -203,6 +203,8 @@ interface PrintPreviewProps {
   onClose: () => void;
   /** اختيار قالب الورقة — يُخفى في صفحة عرض المستند الأصلي. */
   showTemplates?: boolean;
+  /** ورقة تبني ترويستها وتذييلها بنفسها (قوائم المالية المرقّمة). */
+  bare?: boolean;
 }
 
 /** يضبط @page للمقاس المطلوب وقت الطباعة، ويُزيله عند الإغلاق. */
@@ -216,6 +218,26 @@ function usePaperRule(paper: PrintPaper) {
       style.remove();
     };
   }, [paper]);
+}
+
+/** ترويسة الشركة (شعار + بيانات التواصل) لأي ورقة تطبع خارج PrintPreview. */
+export function useCompanyHeader(enabled: boolean) {
+  const { user } = useAuth();
+  const companyId = companyIdOf(user);
+  const [header, setHeader] = useState<PrintDocument["company"] | null>(null);
+  useEffect(() => {
+    if (!enabled || !companyId) return;
+    let active = true;
+    apiGet<PrintDocument["company"]>(`/printing/company-header/?company=${companyId}`)
+      .then((data) => {
+        if (active) setHeader(data);
+      })
+      .catch(() => setHeader(null));
+    return () => {
+      active = false;
+    };
+  }, [enabled, companyId]);
+  return header;
 }
 
 /** بيانات تواصل الشركة في الترويسة — كل حقل يظهر فقط لو معبّى. */
@@ -259,6 +281,7 @@ export function PrintPreview({
   onClose,
   paper = "a4",
   showTemplates = true,
+  bare = false,
 }: PrintPreviewProps) {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
@@ -412,7 +435,8 @@ export function PrintPreview({
         </div>
 
         {/* منطقة المستند — الوحيدة التي تُطبع (انظر @media print في index.css). */}
-        <div className={`print-area print-${template} paper-${paper}`} dir="rtl">
+        <div className={`print-area print-${template} paper-${paper}${bare ? " print-bare" : ""}`} dir="rtl">
+          {bare ? children : (<>
           <div className="print-head">
             <div className="print-company">
               {(document?.company.logo ?? header?.logo) && (
@@ -541,6 +565,7 @@ export function PrintPreview({
           <div className="print-page-foot">
             {sheetCompany || "شركتي"} — {reportBranch} — {sheetTitle}
           </div>
+          </>)}
         </div>
       </div>
     </div>

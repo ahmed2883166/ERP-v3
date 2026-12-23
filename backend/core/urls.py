@@ -1,6 +1,7 @@
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
+from .search import GlobalSearchView
 from .views import (
     BranchViewSet,
     csp_report,
@@ -22,5 +23,7 @@ router.register("periods", PeriodViewSet, basename="period")
 urlpatterns = [
     # تقارير CSP: يستقبلها المتصفح بلا مصادقة (Report-Only: تسجيل فقط).
     path("csp-report/", csp_report, name="csp-report"),
+    # بحث عام (Ctrl+K) — قراءة فقط، الصلاحيات داخل العرض لكل نوع.
+    path("global-search/", GlobalSearchView.as_view(), name="global-search"),
     path("", include(router.urls)),
 ]

@@ -792,9 +792,20 @@ class PartnerStatementView(_ReportView):
         company, err = _get_company(request)
         if err:
             return err
-        date_from, date_to, err = self._period(request)
-        if err:
-            return err
+        # الفترة هنا ليست إلزامية: غياب date_from يعني «كل حركات الطرف» من
+        # أول حركة، لا الشهر الحالي. الافتراضي القديم (أول الشهر) كان يجعل
+        # الكشف يفتح فاضيًا لمن حركاته أقدم، فيظن أن الشاشة لا تعمل.
+        raw_from = (request.query_params.get("date_from") or "").strip()
+        raw_to = (request.query_params.get("date_to") or "").strip()
+        date_to = _parse_date(raw_to, clock_today())
+        date_from = _parse_date(raw_from, None) if raw_from else None
+        if date_to is None or (raw_from and date_from is None):
+            return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
+        if date_from is not None and date_from > date_to:
+            return Response(
+                {"detail": f"الفترة معكوسة: تاريخ البداية {date_from} بعد تاريخ النهاية {date_to}."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         partner_type = request.query_params.get("partner_type")
         if partner_type not in ("customer", "supplier"):
             return Response(
@@ -813,6 +824,65 @@ class PartnerStatementView(_ReportView):
             company, partner_type, partner, date_from, date_to, branch=self._branch(request)
         )
         return self._respond(request, "partner-statement", payload)
+
+
+class PartnersMovementsView(_ReportView):
+    """حركات كل العملاء والموردين في جدول واحد.
+    GET ?company=&partner_type=customer|supplier|all&partner=<id>&date_from=&date_to=&doc_types=a,b
+    بلا date_from = كل الحركات (نفس قاعدة كشف الحساب)."""
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        raw_from = (request.query_params.get("date_from") or "").strip()
+        raw_to = (request.query_params.get("date_to") or "").strip()
+        date_to = _parse_date(raw_to, clock_today())
+        date_from = _parse_date(raw_from, None) if raw_from else None
+        if date_to is None or (raw_from and date_from is None):
+            return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
+        if date_from is not None and date_from > date_to:
+            return Response(
+                {"detail": f"الفترة معكوسة: تاريخ البداية {date_from} بعد تاريخ النهاية {date_to}."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        partner_type = (request.query_params.get("partner_type") or "all").strip()
+        if partner_type not in ("customer", "supplier", "all"):
+            return Response(
+                {"detail": "partner_type يجب أن تكون customer أو supplier أو all."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        partner = None
+        raw_partner = (request.query_params.get("partner") or "").strip()
+        if raw_partner:
+            from partners.models import Customer, Supplier
+
+            try:
+                partner_id = int(raw_partner)
+            except (TypeError, ValueError):
+                return Response({"detail": "معرّف الشريك يجب أن يكون رقمًا."}, status=status.HTTP_400_BAD_REQUEST)
+            models = []
+            if partner_type in ("customer", "all"):
+                models.append(Customer)
+            if partner_type in ("supplier", "all"):
+                models.append(Supplier)
+            for model in models:
+                partner = model.objects.filter(company=company, pk=partner_id).first()
+                if partner is not None:
+                    break
+            if partner is None:
+                return Response({"detail": "الشريك غير موجود."}, status=status.HTTP_404_NOT_FOUND)
+        doc_types = [part.strip() for part in (request.query_params.get("doc_types") or "").split(",") if part.strip()]
+        payload = services.partners_movements(
+            company,
+            date_from,
+            date_to,
+            partner_type=None if partner_type == "all" else partner_type,
+            partner=partner,
+            doc_types=doc_types or None,
+            branch=self._branch(request),
+        )
+        return self._respond(request, "partners-movements", payload)
 
 
 class AnalyticalExpensesView(_ReportView):

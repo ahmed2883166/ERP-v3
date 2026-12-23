@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { ApiFieldError, apiDelete, apiGet, apiPost, apiPut, companyIdOf, fmtMoney, type Partner, type PaymentTerm, type PriceList } from "../api";
 import { useAuth } from "../auth";
+import { oneOfParam, searchParam } from "../deepLink";
 import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
@@ -60,7 +61,8 @@ function PartnerSection({
   const [adjustReason, setAdjustReason] = useState("");
   const [adjusting, setAdjusting] = useState(false);
 
-  const [search, setSearch] = useState("");
+  // فلتر جاهز من رابط البحث العام (Ctrl+K) — قيمة ابتدائية فقط.
+  const [search, setSearch] = useState(() => searchParam());
   const debouncedSearch = useDebouncedValue(search);
 
   const listUrl = () => {
@@ -573,7 +575,9 @@ export default function PartnersPage() {
   const companyId = companyIdOf(user);
   const [reloadKey, setReloadKey] = useState(0);
   // تابات منفصلة بدل تكديس الثلاثة في شاشة واحدة: العملاء، الموردون، شروط السداد.
-  const [tab, setTab] = useState<"customers" | "suppliers" | "terms">("customers");
+  const [tab, setTab] = useState<"customers" | "suppliers" | "terms">(() =>
+    oneOfParam("tab", ["customers", "suppliers", "terms"] as const, "customers"),
+  );
   const terms = useLoad<PaymentTerm[]>(
     () => apiGet<PaymentTerm[]>(`/partners/payment-terms/?company=${companyId}`),
     [companyId, reloadKey],

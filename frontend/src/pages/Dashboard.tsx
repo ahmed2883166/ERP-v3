@@ -7,6 +7,7 @@ import {
   subscribeActiveBranch,
   type AlertsResponse,
   type ArAging,
+  type DashboardAlertCard,
   type SalesByProductRow,
   type StockReportRow,
 } from "../api";
@@ -393,6 +394,9 @@ export default function DashboardPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [data, setData] = useState<DashData | null>(null);
+  // بطاقات تنبيهات اللوحة: أعداد مجمَّعة على الخادم + لينك الشاشة المفلترة.
+  // بطاقة عددها صفر لا يرسلها الخادم أصلًا، وبطاقة بلا صلاحية شاشتها لا تظهر.
+  const [alertCards, setAlertCards] = useState<DashboardAlertCard[]>([]);
   const [reloadKey, setReloadKey] = useState(0);
   // الفرع النشط جزء من الطلب صراحةً (لا ترويسة فقط): كل مؤشرات اللوحة —
   // ومنها رصيد النقدية — تتبع الفرع المعروض في الترويسة. وكانت النقدية
@@ -470,6 +474,28 @@ export default function DashboardPage() {
     };
   }, [companyId, branch, reloadKey]);
 
+  // بطاقات التنبيهات: طلب منفصل خفيف (أعداد فقط)؛ فشله لا يُسقط اللوحة
+  // كلها — الأرقام الأساسية أهم من شريط التنبيهات.
+  useEffect(() => {
+    if (!companyId) return;
+    let alive = true;
+    (async () => {
+      try {
+        const q = new URLSearchParams({ company: String(companyId) });
+        if (branch) q.set("branch", branch);
+        const res = await apiGet<{ cards: DashboardAlertCard[] }>(
+          `/alerts/dashboard-cards/?${q.toString()}`,
+        );
+        if (alive) setAlertCards(res.cards ?? []);
+      } catch {
+        if (alive) setAlertCards([]);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [companyId, branch, reloadKey]);
+
   const money = (v: number | null) => (v == null ? "—" : fmtMoney(v));
 
   // عمود «المخزن» في تنبيهات المخزون يظهر فقط لو صف واحد على الأقل له مخزن؛
@@ -483,6 +509,45 @@ export default function DashboardPage() {
         subtitle={`مرحبًا ${user?.first_name || user?.username || ""} — نظرة عامة على نشاط الشركة`}
       />
       <ErrorBox message={error} />
+      {alertCards.length > 0 && (
+        <div style={{ marginBottom: "1.25rem" }}>
+          <h3 style={{ marginBottom: "0.6rem" }}>تنبيهات تحتاج تصرّف</h3>
+          <div className="stat-grid" style={{ gap: "0.75rem" }}>
+            {alertCards.map((c) => (
+              <Link
+                key={c.key}
+                to={c.link}
+                style={{
+                  display: "block",
+                  textDecoration: "none",
+                  color: "inherit",
+                  border: "1px solid var(--border, #d9d9d9)",
+                  borderInlineStartWidth: "4px",
+                  borderInlineStartColor: c.severity === "danger" ? "#c62828" : "#ef6c00",
+                  borderRadius: "8px",
+                  padding: "0.7rem 0.9rem",
+                  background: c.severity === "danger" ? "#fdf1f1" : "#fff8ec",
+                }}
+              >
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
+                  <span style={{ fontWeight: 600 }}>{c.title}</span>
+                  <strong
+                    style={{
+                      fontSize: "1.35rem",
+                      color: c.severity === "danger" ? "#c62828" : "#ef6c00",
+                    }}
+                  >
+                    {c.count}
+                  </strong>
+                </div>
+                <div className="muted" style={{ fontSize: "0.8rem", marginTop: "0.2rem" }}>
+                  {c.detail}
+                </div>
+              </Link>
+            ))}
+          </div>
+        </div>
+      )}
       {error && !data ? (
         // فشل التحميل كان يترك «جارٍ التحميل…» للأبد بلا زر إعادة — وهي
         // صفحة الهبوط التي يفتحها المستخدم أول ما يدخل.

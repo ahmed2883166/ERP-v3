@@ -3564,6 +3564,17 @@ export interface SubcontractorCertificate {
   notes?: string;
   status: "DRAFT" | "APPROVED";
   journal_entry?: number | null;
+  lines?: SubcontractorCertificateLine[];
+}
+
+export interface SubcontractorCertificateLine {
+  id: number;
+  contract_line?: number | null;
+  contract_line_description?: string;
+  description?: string;
+  quantity: number | string;
+  unit_price: number | string;
+  amount?: number | string;
 }
 
 export interface SubcontractorContract {
@@ -3639,6 +3650,8 @@ export interface ProgressBilling {
   contract_number?: string;
   number: string;
   display_number?: string;
+  /** نوع المستخلص: PARTIAL جزئي / FINAL ختامي (إنهاء العقد يشترط ختاميًا معتمدًا). */
+  kind?: "PARTIAL" | "FINAL";
   billing_date: string;
   retention_rate: number;
   tax_rate?: number;

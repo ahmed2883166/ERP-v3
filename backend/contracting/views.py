@@ -631,6 +631,9 @@ class SubcontractorCertificateViewSet(_ProjectDocumentBranchMixin, CompanyScoped
             certificate_date=serializer.validated_data["certificate_date"],
             amount=serializer.validated_data["amount"],
             notes=serializer.validated_data.get("notes", ""),
+            # بنود الشهادة تُمرَّر للخدمة: عقد مقاول الباطن ببنود لا تُعتمد
+            # شهادته بلا بنود، وكان لا يوجد أي مسار لإدخالها من الشاشة/API.
+            lines=serializer.validated_data.get("lines"),
             user=self.request.user,
             branch_scope=write_branch_from_request(self.request),
             tax_rate=serializer.validated_data.get("tax_rate", 0),

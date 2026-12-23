@@ -33,6 +33,8 @@ const VEHICLE_STATUS: Record<string, string> = {
   RESERVED: "محجوزة",
   SOLD: "مباعة",
   CANCELLED: "ملغاة",
+  DAMAGED: "تالفة (مشطوبة)",
+  RETURNED: "مرتجعة للمورّد",
 };
 
 const EXPENSE_KINDS: Record<string, string> = {
@@ -426,6 +428,39 @@ export function CartradeVehiclesPage() {
       }
     });
 
+  // شطب عربية تالفة: الباك إند يشترط سببًا مكتوبًا ويصرف طبقة السيريال
+  // بقيد خسارة 5200/1200 (كان الشطب مسار API بلا أي زر في الشاشة).
+  const writeOffVehicle = (id: number) =>
+    guard(async () => {
+      const reason = window.prompt("سبب شطب العربية (إلزامي)؟")?.trim();
+      if (!reason) return;
+      setError(null);
+      setNotice(null);
+      try {
+        await apiPost(`/cartrade/vehicles/${id}/write-off/`, { reason });
+        setNotice("تم شطب العربية التالفة.");
+        vehicles.retry();
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e));
+      }
+    });
+
+  // عكس الشطب: بصلاحية عكس (cartrade:reverse) وسبب مكتوب إلزامي.
+  const reverseWriteOffVehicle = (id: number) =>
+    guard(async () => {
+      const reason = window.prompt("سبب عكس الشطب (إلزامي)؟")?.trim();
+      if (!reason) return;
+      setError(null);
+      setNotice(null);
+      try {
+        await apiPost(`/cartrade/vehicles/${id}/reverse-write-off/`, { reason });
+        setNotice("تم عكس شطب العربية — عادت متاحة.");
+        vehicles.retry();
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e));
+      }
+    });
+
   // إلغاء العربية: الباك إند يرفضه لو محجوزة أو مستلمة بفاتورة مرحّلة.
   const cancelVehicle = (id: number) =>
     guard(async () => {
@@ -647,6 +682,26 @@ export function CartradeVehiclesPage() {
                             }}
                           >
                             بيع
+                          </Button>
+                        ) : null}
+                        {v.status === "AVAILABLE" ? (
+                          <Button
+                            size="sm"
+                            variant="outline-danger"
+                            disabled={busy}
+                            onClick={() => void writeOffVehicle(Number(v.id))}
+                          >
+                            شطب (تالف)
+                          </Button>
+                        ) : null}
+                        {v.status === "DAMAGED" ? (
+                          <Button
+                            size="sm"
+                            variant="outline-secondary"
+                            disabled={busy}
+                            onClick={() => void reverseWriteOffVehicle(Number(v.id))}
+                          >
+                            عكس الشطب
                           </Button>
                         ) : null}
                         {v.status === "AVAILABLE" ? (

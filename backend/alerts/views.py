@@ -78,6 +78,34 @@ class AlertsView(APIView):
         return Response(data)
 
 
+class DashboardAlertCardsView(APIView):
+    """بطاقات تنبيهات لوحة التحكم: عدد + لينك الشاشة المفلترة.
+
+    البوابة هنا `core:view` (كل دور يملكها) لأن كل بطاقة تحمل صلاحية
+    شاشتها وتُصفَّى بها: من لا يملك cheques:view لا يرى بطاقة الشيكات
+    ولو كان عددها كبيرًا، ومن لا يملك backup:view لا يرى بطاقة النسخ.
+    """
+
+    required_permission = ("core", "view")
+
+    def get(self, request):
+        from core.permissions import company_from_request
+        from permissions.services import user_has_permission_in_request
+
+        from .services import dashboard_alert_cards
+
+        company = company_from_request(request)
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        branch = branch_from_request(request)
+        data = dashboard_alert_cards(
+            company,
+            branch=branch,
+            allowed=lambda module, action: user_has_permission_in_request(request, company, module, action),
+        )
+        return Response(data)
+
+
 class TaxFilingSettingViewSet(AuditLogMixin, CompanyWideWriteMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     """إعداد التقويم الضريبي: صف واحد لكل شركة، بلا فرع.
 

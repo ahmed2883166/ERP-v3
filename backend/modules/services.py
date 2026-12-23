@@ -185,11 +185,30 @@ def activate_activity(company, activity_code: str):
     entitlements.assert_activity_allowed(activity_code, label=_activity_label(activity_code))
     _ensure_registry()
     modules = Module.objects.filter(activity__code=activity_code, is_available=True)
+    activated_codes = set()
     for module in modules:
         # نشاط فيه موديول مخصص لبلد آخر (مستقبلًا): لا يُفعّل بالخطأ.
         if not module_supports_country(company.country, REGISTRY_BY_CODE.get(module.code) or {}):
             continue
         _activate_with_deps(company, module)
+        activated_codes.add(module.code)
+    if "foreigntrade" in activated_codes:
+        _bind_foreigntrade_defaults(company)
+
+
+def _bind_foreigntrade_defaults(company):
+    """ربط حساب الرسوم الجمركية العابرة افتراضيًا عند تفعيل نشاط الاستيراد.
+
+    أول بيان جمركي لشركة جديدة كان يُرفض «اربطه من إعدادات الشركة» ولا
+    طريق في البرنامج لربطه (بند ١٣). الربط هنا على حساب أصل مخصص (1235)
+    يُنشأ إن لم يكن، ويبقى قابلًا للتغيير من إعدادات الشركة.
+    """
+    if getattr(company, "customs_transit_account_id", None):
+        return
+    from accounting.services import get_or_create_account
+
+    company.customs_transit_account = get_or_create_account(company, "1235")
+    company.save(update_fields=["customs_transit_account"])
 
 
 @transaction.atomic

@@ -31,17 +31,17 @@ class PayoutApprovalThresholdTests(TestCase):
         self.client.force_authenticate(self.admin)
 
     def test_default_threshold_is_fifty_thousand(self):
-        settings_row = AccountingSettings.objects.create(company=self.company)
+        settings_row, _ = AccountingSettings.objects.get_or_create(company=self.company)
         self.assertEqual(settings_row.logistics_payout_approval_threshold, Decimal("50000"))
 
     def test_threshold_is_exposed_by_the_api(self):
-        AccountingSettings.objects.create(company=self.company)
+        AccountingSettings.objects.get_or_create(company=self.company)
         resp = self.client.get(f"/api/accounting/account-settings/?company={self.company.pk}")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(Decimal(str(resp.data["logistics_payout_approval_threshold"])), Decimal("50000"))
 
     def test_zero_disables_the_gate(self):
-        AccountingSettings.objects.create(company=self.company)
+        AccountingSettings.objects.get_or_create(company=self.company)
         resp = self.client.patch(
             "/api/accounting/account-settings/",
             {"logistics_payout_approval_threshold": "0"},
@@ -52,7 +52,7 @@ class PayoutApprovalThresholdTests(TestCase):
         self.assertEqual(row.logistics_payout_approval_threshold, Decimal("0"))
 
     def test_negative_threshold_is_refused(self):
-        AccountingSettings.objects.create(company=self.company)
+        AccountingSettings.objects.get_or_create(company=self.company)
         resp = self.client.patch(
             "/api/accounting/account-settings/",
             {"logistics_payout_approval_threshold": "-1"},

@@ -125,6 +125,12 @@ MODULE_META = {
             "icon": "user",
         },
         {
+            "key": "partners-movements",
+            "label_ar": "حركات العملاء والموردين",
+            "path": "/reports/partners-movements",
+            "icon": "book",
+        },
+        {
             "key": "patient-statement",
             "label_ar": "كشف حساب مريض",
             "path": "/reports/patient-statement",

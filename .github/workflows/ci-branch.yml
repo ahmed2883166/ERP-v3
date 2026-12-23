@@ -6,12 +6,21 @@ name: CI (branches)
 # رن الفرع السابق، فلا تبقى رنات فروع ميتة محتجزة للسعة (كانت تقفل طابور
 # main ١٣ دقيقة في الليلة). main في `ci-main.yml` منفصل تمامًا ولا يتأثر.
 on:
-  push:
-    branches-ignore: [main]
-  # رنات الـPR فرعية بطبيعتها: نفس الفرع، نفس قاعدة الإلغاء.
+  # مصدر واحد للرن: الـpull_request.
+  #
+  # الـpush على فرع كان بيفتح رن تاني لنفس الـsha (push + pull_request)،
+  # والرنين بيتنافسوا ويستهلكوا ضعف السعة — فالطابور يتضاعف بلا فحص إضافي.
+  # الـpush بيفضل على main في ci-main.yml.
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
+# مجموعة لكل فرع + إلغاء مقفول على المفتوح: **رن واحد لكل فرع في أي لحظة**.
+#
+# الإلغاء المتكرر اللي شفناه (٥ من ٧ شظايا خضرا وشظيتين ملغيتين في نفس
+# الدقيقة، ٧ مرات) سببه رنّين لنفس الفرع: `push` و`pull_request` لنفس الـsha.
+# شلنا تريجر الـpush فوق، فبقى لكل دفعة رن واحد — والإلغاء بقى مفيد: دفعة
+# جديدة تلغي رنها القديم بدل ما يتنافسوا على سقف الجوبات.
 concurrency:
   group: ci-branch-${{ github.ref_name }}
   cancel-in-progress: true
@@ -22,6 +31,54 @@ env:
   DATABASE_URL: postgres://erp:erp_dev_local@localhost:5432/erp_v3
 
 jobs:
+  # ————— بوابة التغييرات: أي مسار اتغيّر فعلًا في هذا الرن —————
+  #
+  # لماذا: PR بيلمس `tools/` أو `frontend/` كان بيشغّل ١٣ شظية باك إند
+  # (~٢٠ دقيقة على ١٦ job) من غير أي فائدة. البوابة بتقيس التغيير الحقيقي
+  # مقابل قاعدة الـPR، وبتوقف اللي ملوش لازمة.
+  #
+  # قاعدة الأمان: **أي تغيير في `backend/` أو ملفات الاعتماديات أو ملف
+  # الـworkflow نفسه = كل التستات بتشتغل**. السكيب مسموح في اتجاه واحد
+  # بس: مفيش باك إند متغيّر ⇒ مفيش تستات باك إند.
+  changes:
+    name: Changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      backend: ${{ steps.diff.outputs.backend }}
+      frontend: ${{ steps.diff.outputs.frontend }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: diff
+        run: |
+          set -eu
+          base="${{ github.event.pull_request.base.sha }}"
+          if [ -z "$base" ]; then
+            # dispatch/دفعة بلا قاعدة: نعتبر كل حاجة متغيّرة — الأمان أولًا.
+            echo "backend=true" >> "$GITHUB_OUTPUT"
+            echo "frontend=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git fetch --no-tags --depth=1 origin "$base" || true
+          changed="$(git diff --name-only "$base" HEAD || true)"
+          echo "المسارات المتغيّرة:"
+          echo "$changed"
+          backend=false
+          frontend=false
+          while IFS= read -r path; do
+            [ -z "$path" ] && continue
+            case "$path" in
+              backend/*|requirements*.txt|pyproject.toml|.github/workflows/*) backend=true ;;
+            esac
+            case "$path" in
+              frontend/*|.github/workflows/*) frontend=true ;;
+            esac
+          done <<< "$changed"
+          echo "backend=$backend" >> "$GITHUB_OUTPUT"
+          echo "frontend=$frontend" >> "$GITHUB_OUTPUT"
+
   # ————— فحص ساكن: لا يحتاج قاعدة بيانات —————
   lint:
     name: Ruff (lint + format)
@@ -50,6 +107,8 @@ jobs:
   # ————— فحوصات Django والهجرات —————
   checks:
     name: Django checks + migrations
+    needs: changes
+    if: needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
@@ -92,6 +151,8 @@ jobs:
   # مجاميع تشتغل مع بعض. الشظايا الخمس بتدمج نفس التطبيقات بلا ازدواج ولا نقص.
   shard_matrix:
     name: Shard matrix
+    needs: changes
+    if: needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -99,23 +160,31 @@ jobs:
     steps:
       - id: build
         run: |
-          python3 - "${{ github.event.inputs.shards || '13' }}" >> "$GITHUB_OUTPUT" <<'PY'
+          python3 - "${{ github.event.inputs.shards || '16' }}" >> "$GITHUB_OUTPUT" <<'PY'
           import json, sys
 
+          # ١٦ شظية مقاسة بالزمن الحقيقي لكل رن: الشظايا اللي عدّت ١٨ دقيقة
+          # (backup ١٨:١٧ · assets/custody/tax ١٨:٠٥ · cheques/import_export/
+          # medical/purchasing ١٨:٢٥ · attachments/procurement/retail/cartrade
+          # ١٨:٣٥) اتقسمت، والخفيفة اتجمعت — أقصى شظية بقت ~١٠–١٢ دقيقة
+          # بدل ١٨:٣٥. الشظايا الخمس والتلاتة باقية للاستخدام اليدوي.
           full = [
-              {"shard": 1, "of": 12, "apps": "accounting"},
-              {"shard": 2, "of": 12, "apps": "modules treasury"},
-              {"shard": 3, "of": 12, "apps": "approvals audit budgets"},
-              {"shard": 4, "of": 12, "apps": "backup"},
-              {"shard": 5, "of": 12, "apps": "foreigntrade notifications partners reports"},
-              {"shard": 6, "of": 12, "apps": "alerts contracting currency services"},
-              {"shard": 7, "of": 12, "apps": "cost_centers hr price_lists restaurant"},
-              {"shard": 8, "of": 12, "apps": "accruals cash_commitments petty_cash printing"},
-              {"shard": 9, "of": 12, "apps": "integrations logistics warehouses"},
-              {"shard": 10, "of": 12, "apps": "core permissions reconciliation"},
-              {"shard": 11, "of": 12, "apps": "assets custody tax"},
-              {"shard": 12, "of": 12, "apps": "cheques import_export medical purchasing"},
-              {"shard": 13, "of": 13, "apps": "attachments procurement retail cartrade"},
+              {"shard": 1, "of": 16, "apps": "accounting"},
+              {"shard": 2, "of": 16, "apps": "modules treasury"},
+              {"shard": 3, "of": 16, "apps": "approvals audit budgets"},
+              {"shard": 4, "of": 16, "apps": "backup"},
+              {"shard": 5, "of": 16, "apps": "foreigntrade notifications partners reports"},
+              {"shard": 6, "of": 16, "apps": "alerts contracting currency services"},
+              {"shard": 7, "of": 16, "apps": "cost_centers hr price_lists restaurant"},
+              {"shard": 8, "of": 16, "apps": "accruals cash_commitments petty_cash printing"},
+              {"shard": 9, "of": 16, "apps": "integrations logistics warehouses"},
+              {"shard": 10, "of": 16, "apps": "core permissions reconciliation"},
+              {"shard": 11, "of": 16, "apps": "assets"},
+              {"shard": 12, "of": 16, "apps": "custody tax"},
+              {"shard": 13, "of": 16, "apps": "cheques import_export"},
+              {"shard": 14, "of": 16, "apps": "medical purchasing"},
+              {"shard": 15, "of": 16, "apps": "attachments procurement"},
+              {"shard": 16, "of": 16, "apps": "retail cartrade"},
           ]
           # دمج الشظايا الاثنتي عشرة في خمس متوازنة بالزمن المقاس لكل تطبيق.
           five = [
@@ -154,9 +223,9 @@ jobs:
           # عدد التطبيقات الكلي: أي تطبيق جديد لازم يتحدّث هنا، وإلا فحص
           # الاكتمال هيفشل البناء — وده المقصود، عشان تطبيق ما يختفيش بصمت.
           total_apps = 40
-          want = (sys.argv[1] or "13").strip()
+          want = (sys.argv[1] or "16").strip()
           # 12 مرادف للـ13: نفس المصفوفة الكاملة بعد ما backup بقى لوحده.
-          matrix = {"3": three, "5": five, "12": full, "13": full}.get(want, full)
+          matrix = {"3": three, "5": five, "12": full, "13": full, "16": full}.get(want, full)
           for entry in matrix:
               entry["parallel"] = min(workers.get(app, 2) for app in entry["apps"].split())
           # الترقيم والعدد من المصفوفة نفسها، مش من رقم مكتوب
@@ -172,10 +241,13 @@ jobs:
           PY
 
   backend:
-    needs: shard_matrix
+    needs: [changes, shard_matrix]
+    if: needs.changes.outputs.backend == 'true'
     name: Backend tests ${{ matrix.shard }}/${{ matrix.of }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # الشظية الأتقل وصلت ٣٠:١٦ واتقصّت على المهلة (ظهرت «ملغاة» وهي timeout).
+    # ٦٠ دقيقة تغطيها بهامش من غير ما تخفي تست معلّق.
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.shard_matrix.outputs.matrix) }}
@@ -241,6 +313,8 @@ jobs:
   # ————— الواجهة: بناء + Vitest —————
   frontend:
     name: Frontend (build + Vitest)
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

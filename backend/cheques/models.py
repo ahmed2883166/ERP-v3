@@ -81,6 +81,34 @@ class Cheque(models.Model):
         max_length=64,
         blank=True,
     )
+    # بند ٣٣: عملة الشيك وسعر صرفه وقيمته الأجنبية. الشيك الأجنبي كان
+    # يُسجَّل بمبلغ محلي فقط، والمبلغ الأجنبي يعيش على سطر التوزيع وحده —
+    # فلا يعرف مستند الشيك عملته ولا سعره، ولا يمكن تسجيل شيك بلا فاتورة
+    # أجنبية تحمل قيمته. `amount` يبقى القيمة بالعملة المحلية (أساس كل
+    # التقارير والقيود)، وهذه الحقول تصف الورقة نفسها.
+    currency = models.ForeignKey(
+        "core.Currency",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="عملة الشيك",
+        related_name="cheques",
+    )
+    exchange_rate = models.DecimalField(
+        "سعر الصرف",
+        max_digits=18,
+        decimal_places=6,
+        null=True,
+        blank=True,
+    )
+    amount_fc = models.DecimalField(
+        "المبلغ بعملة الشيك",
+        max_digits=15,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
+
     status = models.CharField(
         "الحالة",
         max_length=16,
@@ -151,6 +179,36 @@ class Cheque(models.Model):
         blank=True,
         verbose_name="قيد استلام الشيك الوارد المؤجل",
         related_name="post_dated_received_cheques",
+    )
+
+    # بند ٢ و٣ (حرج طبي): طرف الشيك. شيك المريض وشيك شركة التأمين كانا
+    # يُقيَّدان دائنًا 1100 (ذمم العملاء) دائمًا، فذمة الزيارة وذمة التأمين
+    # تبقى مفتوحة رغم التحصيل ويُقبل تحصيل ثانٍ — تحصيل مزدوج صامت.
+    # PATIENT: قيد الاستلام دائن 1100 (حصة المريض)، والتحصيل يسوّي فاتورة
+    # الزيارة. INSURANCE: قيد الاستلام دائن 1120 (ذمة شركات التأمين)،
+    # والتحصيل يسوّي المطالبة المعتمدة.
+    class PartyType(models.TextChoices):
+        CUSTOMER = "CUSTOMER", "عميل"
+        PATIENT = "PATIENT", "مريض"
+        INSURANCE = "INSURANCE", "شركة تأمين"
+
+    party_type = models.CharField(
+        "نوع الطرف",
+        max_length=12,
+        choices=PartyType.choices,
+        default=PartyType.CUSTOMER,
+    )
+    # فاتورة الزيارة المرتبطة (رقم + معرّف؛ بلا قيد خارجي حتى لا يرتبط
+    # موديول النواة هذا بموديولات النشاط، مثل related_invoice_id).
+    medical_invoice_id = models.PositiveIntegerField(
+        "معرّف فاتورة الزيارة",
+        null=True,
+        blank=True,
+    )
+    medical_invoice_number = models.CharField(
+        "رقم فاتورة الزيارة",
+        max_length=64,
+        blank=True,
     )
 
     # بند ٢٢٧: تصنيف تخصيص الشيك الوارد — فواتير محددة أم رصيد العميل

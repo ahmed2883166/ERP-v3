@@ -55,7 +55,7 @@ class Warehouse(models.Model):
     class Meta:
         verbose_name = "مخزن"
         verbose_name_plural = "المخازن"
-        unique_together = [("company", "code")]
+        unique_together = [("company", "branch", "code")]
         ordering = ["branch__name", "name"]
 
     def __str__(self):

@@ -46,11 +46,12 @@ class CertificateVatWithholdingTests(TestCase):
             retention_rate=D("10"),
             status=SubcontractorContract.Status.ACTIVE,
         )
-        self.settings = AccountingSettings.objects.create(
-            company=self.company,
-            input_vat_account=get_account(self.company, "1200"),
-            withholding_tax_account=get_account(self.company, "2100"),
-        )
+        # seed_default_chart ينشئ صف الإعدادات فارغًا (وربط 1125)، فالتست
+        # يحدّث الربط بدل ما ينشئ صفًا ثانيًا فيقع على قيد الشركة الفريد.
+        self.settings, _ = AccountingSettings.objects.get_or_create(company=self.company)
+        self.settings.input_vat_account = get_account(self.company, "1200")
+        self.settings.withholding_tax_account = get_account(self.company, "2100")
+        self.settings.save(update_fields=["input_vat_account", "withholding_tax_account"])
 
     def _certificate(self, **rates):
         return create_subcontractor_certificate(

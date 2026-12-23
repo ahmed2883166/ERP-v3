@@ -63,6 +63,9 @@ export default function BillingsPage() {
   const [billingDate, setBillingDate] = useState(today());
   const [retentionRate, setRetentionRate] = useState("5");
   const [taxRate, setTaxRate] = useState("0");
+  // نوع المستخلص: بوابة إنهاء العقد تشترط مستخلصًا ختاميًا معتمدًا، وكان
+  // الحقل غير موجود في الشاشة ولا في السيريالايزر فبقي PARTIAL دائمًا.
+  const [kind, setKind] = useState<"PARTIAL" | "FINAL">("PARTIAL");
   const [lines, setLines] = useState<BillingLineDraft[]>([EMPTY_LINE]);
   const [adjItems, setAdjItems] = useState<ContractingAdjustmentItem[]>([]);
   const [adjSelected, setAdjSelected] = useState<Record<number, string>>({});
@@ -197,6 +200,7 @@ export default function BillingsPage() {
         billing_date: billingDate,
         retention_rate: Number(retentionRate || 0),
         tax_rate: Number(taxRate || 0),
+        kind,
         lines: payloadLines,
         adjustments: Object.entries(adjSelected).map(([item, amount]) => ({
           item: Number(item),
@@ -371,6 +375,16 @@ export default function BillingsPage() {
             <label className="field">
               <span>نسبة ضريبة القيمة المضافة %</span>
               <input type="number" step="0.01" min="0" max="100" value={taxRate} onChange={(e) => setTaxRate(e.target.value)} />
+            </label>
+            <label className="field">
+              <span>نوع المستخلص</span>
+              <select value={kind} onChange={(e) => setKind(e.target.value === "FINAL" ? "FINAL" : "PARTIAL")}>
+                <option value="PARTIAL">جزئي (تنفيذ)</option>
+                <option value="FINAL">ختامي (إنهاء العقد)</option>
+              </select>
+              {kind === "FINAL" && (
+                <small className="muted">مستخلص ختامي واحد لكل عقد، وإنهاء العقد يشترطه معتمدًا.</small>
+              )}
             </label>
             <div className="form-actions">
               <Button variant="primary" type="submit" disabled={saving || !project}>

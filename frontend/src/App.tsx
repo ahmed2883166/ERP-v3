@@ -22,6 +22,7 @@ import {
 import { useAuth } from "./auth";
 import { usePermissions } from "./permissions";
 import { Logo } from "./components/Logo";
+import { GlobalSearch } from "./components/GlobalSearch";
 import { humanizeError } from "./errors";
 import {
   filterNavGroups,
@@ -114,6 +115,7 @@ const CashFlowIndirectPage = lazy(() => import("./pages/reports").then((m) => ({
 const EquityStatementPage = lazy(() => import("./pages/Reports").then((m) => ({ default: m.EquityStatementPage })));
 const GeneralLedgerPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.GeneralLedgerPage })));
 const PartnerStatementPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.PartnerStatementPage })));
+const PartnersMovementsPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.PartnersMovementsPage })));
 const PayrollTaxPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.PayrollTaxPage })));
 const RatiosPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.RatiosPage })));
 const SalesTaxPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.SalesTaxPage })));
@@ -189,6 +191,12 @@ const TradeLettersOfCreditPage = lazy(() =>
 );
 const TradeCustomsPage = lazy(() =>
   import("./pages/foreigntrade").then((m) => ({ default: m.TradeCustomsPage })),
+);
+const LcMarginsPage = lazy(() =>
+  import("./pages/foreigntrade/margins").then((m) => ({ default: m.LcMarginsPage })),
+);
+const ShipmentCostPaymentsPage = lazy(() =>
+  import("./pages/foreigntrade/margins").then((m) => ({ default: m.ShipmentCostPaymentsPage })),
 );
 const TradeProfitabilityPage = lazy(() =>
   import("./pages/foreigntrade").then((m) => ({ default: m.TradeProfitabilityPage })),
@@ -597,6 +605,11 @@ function Shell({ children }: { children: ReactNode }) {
   );
 
   const groups = useMemo(() => groupMenus(visibleMenus), [visibleMenus]);
+  // شاشات البحث العام: نفس القوائم المرئية للمستخدم، فلا نتيجة لشاشة ممنوعة.
+  const globalSearchScreens = useMemo(
+    () => groups.flatMap((group) => group.items.map((item) => ({ label: item.label_ar, path: item.path }))),
+    [groups],
+  );
   const searchingNav = navSearch.trim().length > 0;
   const filteredGroups = useMemo(
     () => filterNavGroups(groups, navSearch),
@@ -891,6 +904,7 @@ function Shell({ children }: { children: ReactNode }) {
       </aside>
       <div className="main">
         <header className="topbar">
+          <GlobalSearch screens={globalSearchScreens} />
           <button
             type="button"
             className="sidebar-toggle"
@@ -1152,6 +1166,7 @@ export default function App() {
                   <Route path="/reports/sales-tax" element={<SalesTaxPage />} />
                   <Route path="/reports/general-ledger" element={<GeneralLedgerPage />} />
                   <Route path="/reports/partner-statement" element={<PartnerStatementPage />} />
+                  <Route path="/reports/partners-movements" element={<PartnersMovementsPage />} />
                   <Route path="/reports/analytical-expenses" element={<AnalyticalExpensesPage />} />
                   <Route path="/reports/fx-reclass-review" element={<FxReclassReviewPage />} />
                   <Route
@@ -1326,6 +1341,8 @@ export default function App() {
                   <Route path="/foreigntrade/lcs/new" element={<TradeLettersOfCreditPage />} />
                   <Route path="/foreigntrade/lcs/:id/edit" element={<TradeLettersOfCreditPage />} />
                   <Route path="/foreigntrade/customs" element={<TradeCustomsPage />} />
+                  <Route path="/foreigntrade/lc-margins" element={<LcMarginsPage />} />
+                  <Route path="/foreigntrade/cost-payments" element={<ShipmentCostPaymentsPage />} />
                   <Route path="/foreigntrade/profitability" element={<TradeProfitabilityPage />} />
                   <Route path="/logistics/owner-settlements" element={<OwnerSettlementsPage />} />
                   <Route path="/logistics/owner-settlements/new" element={<OwnerSettlementsPage />} />

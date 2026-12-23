@@ -76,6 +76,12 @@ class Accrual(models.Model):
     amount = models.DecimalField("مبلغ الاستحقاق", **MONEY)
     due_date = models.DateField("تاريخ الاستحقاق")
     record_date = models.DateField("تاريخ التسجيل")
+    # مفتاح عدم التكرار (بند ٢٧ في مسار الاستحقاق): ضغطتان على «تسجيل» أو
+    # إعادة إرسال بعد انقطاع كانتا تنشئان استحقاقين وقيدين — مصروفًا
+    # والتزامًا مضاعفين في الدفاتر. البصمة تفرّق إعادة الإرسال الحقيقية عن
+    # طلب آخر وصل بالمفتاح نفسه (نفس نمط CustomerReceipt في المبيعات).
+    idempotency_key = models.CharField("مفتاح عدم التكرار", max_length=64, blank=True, default="")
+    idempotency_payload_hash = models.CharField("بصمة حمولة المفتاح", max_length=64, blank=True, default="")
     status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.OPEN)
     record_journal = models.ForeignKey(
         "accounting.JournalEntry",
@@ -100,6 +106,13 @@ class Accrual(models.Model):
         ordering = ["-record_date", "-id"]
         constraints = [
             models.CheckConstraint(condition=Q(amount__gt=0), name="ck_accrual_amount_positive"),
+            # المفتاح فريد داخل الشركة؛ الفارغ (طلب قديم أو عميل لا يرسل
+            # مفتاحًا) لا يدخل في القيد فلا يمنع أي سجل قائم.
+            models.UniqueConstraint(
+                fields=["company", "idempotency_key"],
+                condition=~Q(idempotency_key=""),
+                name="uniq_accrual_idempotency_key",
+            ),
         ]
 
     def __str__(self):
@@ -148,6 +161,10 @@ class AccrualPayment(models.Model):
     )
     amount = models.DecimalField("المبلغ", **MONEY)
     payment_date = models.DateField("تاريخ الدفع")
+    # مفتاح عدم التكرار للدفعة: ضغطتان على «دفع» كانتا تصرفان المبلغ مرتين
+    # من الخزينة وتخفضان الالتزام مرتين.
+    idempotency_key = models.CharField("مفتاح عدم التكرار", max_length=64, blank=True, default="")
+    idempotency_payload_hash = models.CharField("بصمة حمولة المفتاح", max_length=64, blank=True, default="")
     transaction = models.OneToOneField(
         "treasury.TreasuryTransaction",
         on_delete=models.PROTECT,
@@ -180,6 +197,11 @@ class AccrualPayment(models.Model):
         ordering = ["-payment_date", "-id"]
         constraints = [
             models.CheckConstraint(condition=Q(amount__gt=0), name="ck_accrual_payment_positive"),
+            models.UniqueConstraint(
+                fields=["company", "idempotency_key"],
+                condition=~Q(idempotency_key=""),
+                name="uniq_accrual_payment_idempotency_key",
+            ),
         ]
 
     def __str__(self):

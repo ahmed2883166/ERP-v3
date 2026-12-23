@@ -10,6 +10,7 @@
 """
 
 import calendar
+import hashlib
 from calendar import monthrange
 import logging
 import traceback
@@ -71,6 +72,59 @@ def _money(value) -> Decimal:
     if amount.as_tuple().exponent < -2:
         raise ValidationError("المبلغ بمنزلتين عشريتين على الأكثر.")
     return amount
+
+
+def _idempotency_digest(parts) -> str:
+    """بصمة sha256 لحقول الطلب — تُقارن في replay فتميّز إعادة الإرسال عن طلب آخر."""
+    payload = "|".join(str(part) for part in parts)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _hash_pk(value):
+    return getattr(value, "pk", value) or ""
+
+
+def _hash_date(value):
+    """تاريخ للبصمة: كائن أو نص ISO، والفارغ يبقى فارغًا (لا يُفترض اليوم)."""
+    if value in (None, ""):
+        return ""
+    if isinstance(value, datetime):
+        return value.date().isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    return str(value).strip()[:10]
+
+
+def accrual_idempotency_payload_hash(
+    *, branch, expense_account, ledger_account, cost_center, amount, description, due_date, record_date
+) -> str:
+    """بصمة الحقول المؤثرة في تسجيل الاستحقاق (نمط CustomerReceipt)."""
+    return _idempotency_digest(
+        [
+            "accrual",
+            _hash_pk(branch),
+            _hash_pk(expense_account),
+            _hash_pk(ledger_account),
+            _hash_pk(cost_center),
+            _money(amount),
+            (description or "").strip(),
+            _hash_date(due_date),
+            _hash_date(record_date),
+        ]
+    )
+
+
+def accrual_payment_idempotency_payload_hash(*, accrual, treasury_account, amount, payment_date) -> str:
+    """بصمة الحقول المؤثرة في دفعة الاستحقاق."""
+    return _idempotency_digest(
+        [
+            "accrual_payment",
+            _hash_pk(accrual),
+            _hash_pk(treasury_account),
+            _money(amount),
+            _hash_date(payment_date),
+        ]
+    )
 
 
 def _as_date(value, label):
@@ -249,6 +303,8 @@ def record_accrual(
     branch=None,
     ledger_account=None,
     cost_center=None,
+    idempotency_key="",
+    idempotency_payload_hash="",
 ) -> Accrual:
     """تسجيل مصروف مستحق: مدين المصروف / دائن 2120.
 
@@ -330,6 +386,8 @@ def record_accrual(
         record_journal=journal,
         cost_center=cost_center,
         created_by=created_by,
+        idempotency_key=(idempotency_key or "").strip(),
+        idempotency_payload_hash=idempotency_payload_hash or "",
     )
     log_action(
         user=created_by,
@@ -344,7 +402,17 @@ def record_accrual(
 
 
 @transaction.atomic
-def pay_accrual(accrual, *, treasury_account, amount, payment_date, created_by=None, branch=None) -> AccrualPayment:
+def pay_accrual(
+    accrual,
+    *,
+    treasury_account,
+    amount,
+    payment_date,
+    created_by=None,
+    branch=None,
+    idempotency_key="",
+    idempotency_payload_hash="",
+) -> AccrualPayment:
     """دفع (جزئي أو كامل) من مصروف مستحق: مدين 2120 / دائن الخزينة."""
     locked = Accrual.objects.select_for_update().get(pk=accrual.pk)
     if locked.status in (Accrual.Status.PAID, Accrual.Status.REVERSED):
@@ -387,6 +455,8 @@ def pay_accrual(accrual, *, treasury_account, amount, payment_date, created_by=N
         payment_date=payment_date,
         transaction=txn,
         created_by=created_by,
+        idempotency_key=(idempotency_key or "").strip(),
+        idempotency_payload_hash=idempotency_payload_hash or "",
     )
     _allocate_payment_to_installments(payment)
     locked.status = Accrual.Status.PAID if amount == remaining else Accrual.Status.PARTIALLY_PAID

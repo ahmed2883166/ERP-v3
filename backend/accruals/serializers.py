@@ -210,6 +210,8 @@ class AccrualCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Seria
     description = serializers.CharField(required=False, allow_blank=True, allow_null=True, default="", max_length=1000)
     due_date = BlankableDateField()
     record_date = BlankableDateField()
+    # مفتاح من الواجهة يمنع التسجيل المكرر (ضغطتان أو إعادة إرسال).
+    idempotency_key = serializers.CharField(required=False, allow_blank=True, allow_null=True, max_length=64)
 
     def validate(self, attrs):
         if attrs.get("due_date") is None:
@@ -224,6 +226,7 @@ class AccrualPaySerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializ
     treasury_account = serializers.PrimaryKeyRelatedField(queryset=TreasuryAccount.objects.all())
     amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
     payment_date = BlankableDateField()
+    idempotency_key = serializers.CharField(required=False, allow_blank=True, allow_null=True, max_length=64)
 
 
 class AccrualReverseSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):

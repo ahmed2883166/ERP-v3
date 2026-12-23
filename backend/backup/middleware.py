@@ -54,10 +54,10 @@ class MaintenanceWriteGateMiddleware:
     def __call__(self, request):
         if request.method in SAFE_METHODS or request.path.endswith(EXEMPT_SUFFIXES):
             return self.get_response(request)
-        from .services import MAINTENANCE_LOCK_KEY
+        from .services import maintenance_lock_key
 
         try:
-            acquired = _try_shared_lock(MAINTENANCE_LOCK_KEY)
+            acquired = _try_shared_lock(maintenance_lock_key())
         except Exception:
             # تعذّر فحص القفل (قاعدة لا ترد) لا يحوّل كل كتابة إلى 503
             # مضلل؛ الطلب نفسه سيفشل بخطأ القاعدة الحقيقي إن كانت ميتة.
@@ -76,7 +76,7 @@ class MaintenanceWriteGateMiddleware:
             return self.get_response(request)
         finally:
             try:
-                _gate_conn().execute("SELECT pg_advisory_unlock_shared(hashtext(%s))", (MAINTENANCE_LOCK_KEY,))
+                _gate_conn().execute("SELECT pg_advisory_unlock_shared(hashtext(%s))", (maintenance_lock_key(),))
             except Exception:
                 # إغلاق الاتصال يحرر قفل الجلسة؛ لا نحجب الرد بخطأ تحرير.
                 _local.conn = None

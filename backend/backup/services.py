@@ -2133,6 +2133,19 @@ def _maintenance_conn(dbname="postgres"):
 # قفل الاستعادة العام وأسماء القواعد الفريدة
 # ---------------------------------------------------------------------------
 
+
+def _lock_key(base):
+    """مفتاح القفل مربوط بقاعدة البرنامج لا بالسيرفر كله.
+
+    الأقفال الاستشارية تُؤخذ على قاعدة «الصيانة» (postgres) المشتركة بين كل
+    قواعد السيرفر، فنسختان على قاعدتين مختلفتين كانتا تتمانعان بلا سبب —
+    وكذلك عاملان متوازيان في الاختبارات، لكل منهما قاعدة اختبار، كان أحدهما
+    يسقط عشوائيًا برسالة «عملية صيانة أخرى جارية». إضافة اسم قاعدة البرنامج
+    تُبقي القفل واحدًا لكل قاعدة (وهو المقصود) وتفصل القواعد المختلفة.
+    """
+    return f"{base}:{db_settings().get('NAME', '')}"
+
+
 # مفتاح واحد ثابت لكل عمليات الاستعادة: استعادتان لا تتزامنان أبدًا،
 # حتى لو جاءتا من جلستين مختلفتين أو من عملية أخرى على نفس السيرفر.
 RESTORE_SYSTEM_LOCK_KEY = "erp-v3-restore-system-wide"
@@ -2144,6 +2157,17 @@ RESTORE_BUSY_MESSAGE = (
 # (حصرية). مفتاح مستقل عن مفتاح الاستعادة كي تبقى رسالة «استعادة أخرى
 # جارية» دقيقة لاستعادتين متزامنتين، ويظهر للنسخ/التصفير سببها الصحيح.
 MAINTENANCE_LOCK_KEY = "erp-v3-maintenance-system-wide"
+
+
+def maintenance_lock_key():
+    """مفتاح قفل الصيانة لهذه القاعدة — يستخدمه وسيط بوابة الكتابة أيضًا.
+
+    المفتاح مربوط باسم قاعدة البرنامج (`_lock_key`)، فأي مستخدم للقفل لازم
+    يبني المفتاح بنفس الطريقة، وإلا أخذ قفلًا آخر لا يتعارض مع قفل الصيانة.
+    """
+    return _lock_key(MAINTENANCE_LOCK_KEY)
+
+
 MAINTENANCE_BUSY_MESSAGE = (
     "عملية صيانة أخرى جارية الآن (نسخة كاملة أو استعادة أو تصفير) — انتظر انتهاءها ثم أعد المحاولة. لم يُمسّ شيء."
 )
@@ -2161,7 +2185,9 @@ def _restore_only_lock():
     """قفل الاستعادة الأصلي: استعادتان متزامنتان لا تتصادمان أبدًا."""
     conn = _maintenance_conn()
     try:
-        acquired = conn.execute("SELECT pg_try_advisory_lock(hashtext(%s))", (RESTORE_SYSTEM_LOCK_KEY,)).fetchone()[0]
+        acquired = conn.execute(
+            "SELECT pg_try_advisory_lock(hashtext(%s))", (_lock_key(RESTORE_SYSTEM_LOCK_KEY),)
+        ).fetchone()[0]
         if not acquired:
             logger.warning("رُفضت استعادة ثانية — استعادة أخرى جارية الآن")
             raise BackupError(RESTORE_BUSY_MESSAGE)
@@ -2169,7 +2195,7 @@ def _restore_only_lock():
             yield
         finally:
             try:
-                conn.execute("SELECT pg_advisory_unlock(hashtext(%s))", (RESTORE_SYSTEM_LOCK_KEY,))
+                conn.execute("SELECT pg_advisory_unlock(hashtext(%s))", (_lock_key(RESTORE_SYSTEM_LOCK_KEY),))
             except Exception:
                 # إغلاق الاتصال يحرر قفل الجلسة تلقائيًا في PostgreSQL.
                 logger.warning("تعذّر تحرير قفل الاستعادة صراحة", exc_info=True)
@@ -2197,7 +2223,7 @@ def maintenance_lock(*, shared=False):
     )
     conn = _maintenance_conn()
     try:
-        acquired = conn.execute(acquire_sql, (MAINTENANCE_LOCK_KEY,)).fetchone()[0]
+        acquired = conn.execute(acquire_sql, (_lock_key(MAINTENANCE_LOCK_KEY),)).fetchone()[0]
         if not acquired:
             logger.warning("رُفضت عملية صيانة (%s) — عملية أخرى جارية", "مشتركة" if shared else "حصرية")
             raise BackupError(MAINTENANCE_BUSY_MESSAGE)
@@ -2205,7 +2231,7 @@ def maintenance_lock(*, shared=False):
             yield
         finally:
             try:
-                conn.execute(release_sql, (MAINTENANCE_LOCK_KEY,))
+                conn.execute(release_sql, (_lock_key(MAINTENANCE_LOCK_KEY),))
             except Exception:
                 logger.warning("تعذّر تحرير قفل الصيانة صراحة", exc_info=True)
     finally:

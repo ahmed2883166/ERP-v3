@@ -29,7 +29,7 @@ import {
   DocViewPage,
   JournalLink,
 } from "../components/DocumentView";
-import { DocumentStatusBadge, ErrorBox, PaymentStatusBadge, useLoad } from "../components/ui";
+import { DataTable, DocumentStatusBadge, ErrorBox, PaymentStatusBadge, useLoad } from "../components/ui";
 import { fmtDateDMY } from "../dates";
 import { PAYMENT_METHOD_AR, labelOf } from "../labels";
 
@@ -289,43 +289,53 @@ export default function SalesInvoiceDetailPage() {
           />
 
           <DocSection title="البنود">
-            <div className="table-wrap">
-              <table className="table">
-                {/* أربعة أعمدة فقط: الوحدة والخصم والضريبة تنزل سطر تفاصيل
-                    تحت اسم الصنف — لا تمرير أفقي في الشاشة (قرار ٢٣/١٢). */}
-                <thead>
-                  <tr>
-                    <th>الصنف</th>
-                    <th className="num">الكمية</th>
-                    <th className="num">السعر</th>
-                    <th className="num">إجمالي السطر</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(doc.lines ?? []).map((line, index) => (
-                    <tr key={line.id ?? index}>
-                      <td>
-                        {line.product_name ?? line.product}
-                        <div className="muted small">
-                          {[
-                            line.unit_name ? `الوحدة: ${line.unit_name}` : null,
-                            Number(line.discount_amount ?? 0)
-                              ? `خصم: ${fmtMoney(Number(line.discount_amount))}`
-                              : null,
-                            `ضريبة ${line.tax_rate}%`,
-                          ]
-                            .filter(Boolean)
-                            .join(" · ")}
-                        </div>
-                      </td>
-                      <td className="num">{line.quantity}</td>
-                      <td className="num">{fmtMoney(Number(line.unit_price ?? 0))}</td>
-                      <td className="num">{fmtMoney(Number(line.line_total ?? 0))}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <DataTable
+                tableClassName="table--mobile-cards table--compact"
+                rowKey={(line, index) => line.id ?? index}
+                emptyMessage="لا بنود في هذه الفاتورة."
+                columns={[
+                  {
+                    key: "product",
+                    header: "الصنف",
+                    text: true,
+                    emphasis: "name",
+                    render: (line) => line.product_name ?? line.product,
+                    secondary: (line) =>
+                      [
+                        line.unit_name ? `الوحدة: ${line.unit_name}` : null,
+                        Number(line.discount_amount ?? 0)
+                          ? `خصم: ${fmtMoney(Number(line.discount_amount))}`
+                          : null,
+                        `ضريبة ${line.tax_rate}%`,
+                      ]
+                        .filter(Boolean)
+                        .join(" · "),
+                  },
+                  {
+                    key: "qty",
+                    header: "الكمية",
+                    align: "end",
+                    width: "6rem",
+                    render: (line) => line.quantity,
+                  },
+                  {
+                    key: "price",
+                    header: "السعر",
+                    align: "end",
+                    width: "7.5rem",
+                    render: (line) => fmtMoney(Number(line.unit_price ?? 0)),
+                  },
+                  {
+                    key: "total",
+                    header: "إجمالي السطر",
+                    align: "end",
+                    width: "8.5rem",
+                    emphasis: "total",
+                    render: (line) => fmtMoney(Number(line.line_total ?? 0)),
+                  },
+                ]}
+                rows={doc.lines ?? []}
+              />
           </DocSection>
 
           <DocTotals
@@ -347,52 +357,60 @@ export default function SalesInvoiceDetailPage() {
             {settlements.length === 0 ? (
               <p className="muted">لا يوجد سداد مسجَّل على هذه الفاتورة.</p>
             ) : (
-              <div className="table-wrap">
-                <table className="table table--compact">
-                  <thead>
-                    <tr>
-                      <th>المصدر</th>
-                      <th>الرقم</th>
-                      <th>تاريخ السداد</th>
-                      <th className="num">المبلغ</th>
-                      <th>المستند</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {settlements.map((row) => {
+              <DataTable
+                tableClassName="table--mobile-cards"
+                rowKey={(row) => `${row.source}-${row.source_id}`}
+                emptyMessage="لا يوجد سداد مسجَّل على هذه الفاتورة."
+                columns={[
+                  {
+                    key: "source",
+                    header: "المصدر",
+                    width: "7rem",
+                    render: (row) => SOURCE_LABEL[row.source] ?? row.source,
+                  },
+                  { key: "number", header: "الرقم", width: "8.5rem", render: (row) => row.number || "—" },
+                  {
+                    key: "date",
+                    header: "تاريخ السداد",
+                    width: "7.5rem",
+                    render: (row) => fmtDateDMY(row.date),
+                  },
+                  {
+                    key: "amount",
+                    header: "المبلغ",
+                    align: "end",
+                    width: "8rem",
+                    emphasis: "total",
+                    render: (row) => fmtMoney(Number(row.amount)),
+                  },
+                  {
+                    key: "document",
+                    header: "المستند",
+                    text: true,
+                    render: (row) => {
                       const href = settlementLink(row);
+                      if (!href) return "—";
                       return (
-                        <tr key={`${row.source}-${row.source_id}`}>
-                          <td>{SOURCE_LABEL[row.source] ?? row.source}</td>
-                          <td className="nowrap">{row.number || "—"}</td>
-                          <td className="nowrap">{fmtDateDMY(row.date)}</td>
-                          <td className="num">{fmtMoney(Number(row.amount))}</td>
-                          <td>
-                            {href ? (
-                              <Link to={href}>
-                                {row.source === "cheque"
-                                  ? `شيك ${row.number}`
-                                  : row.source === "receipt"
-                                    ? `سند ${row.number}`
-                                    : `دفعة ${row.number}`}
-                              </Link>
-                            ) : (
-                              <span className="text-muted">—</span>
-                            )}
-                          </td>
-                        </tr>
+                        <Link to={href}>
+                          {row.source === "cheque"
+                            ? `شيك ${row.number}`
+                            : row.source === "receipt"
+                              ? `سند ${row.number}`
+                              : `دفعة ${row.number}`}
+                        </Link>
                       );
-                    })}
-                  </tbody>
-                  <tfoot>
-                    <tr>
-                      <td colSpan={3}><strong>المتبقي</strong></td>
-                      <td className="num"><strong>{fmtMoney(remaining)}</strong></td>
-                      <td />
-                    </tr>
-                  </tfoot>
-                </table>
-              </div>
+                    },
+                  },
+                ]}
+                rows={settlements}
+                footer={[
+                  <strong key="label">المتبقي</strong>,
+                  null,
+                  null,
+                  <strong key="value">{fmtMoney(remaining)}</strong>,
+                  null,
+                ]}
+              />
             )}
           </DocSection>
 

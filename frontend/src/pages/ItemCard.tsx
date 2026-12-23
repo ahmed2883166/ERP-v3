@@ -215,34 +215,38 @@ export default function ItemCardPage() {
           </div>
 
           <Card title="المخزون في كل مخزن">
-            {data.stock_by_warehouse.length === 0 ? (
-              <p className="muted">لا رصيد مخزون لهذا الصنف بعد.</p>
-            ) : (
-              <div className="table-wrap">
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th>المخزن</th>
-                      <th>الفرع</th>
-                      <th className="num">المتبقي</th>
-                      <th className="num">متوسط التكلفة</th>
-                      <th className="num">القيمة</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {data.stock_by_warehouse.map((row, index) => (
-                      <tr key={`${row.warehouse_id ?? "none"}-${index}`}>
-                        <td>{row.warehouse_name}</td>
-                        <td>{row.branch_name}</td>
-                        <td className="num-cell">{fmtQty(row.quantity)}</td>
-                        <td className="num-cell">{row.average_cost == null ? "—" : fmtMoney(row.average_cost)}</td>
-                        <td className="num-cell">{row.value == null ? "—" : fmtMoney(row.value)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
+            <DataTable
+              tableClassName="table--mobile-cards"
+              rowKey={(row, index) => `${row.warehouse_id ?? "none"}-${index}`}
+              emptyMessage="لا رصيد مخزون لهذا الصنف بعد."
+              columns={[
+                { key: "warehouse", header: "المخزن", text: true, render: (row) => row.warehouse_name },
+                { key: "branch", header: "الفرع", width: "8rem", render: (row) => row.branch_name ?? "—" },
+                {
+                  key: "qty",
+                  header: "المتبقي",
+                  align: "end",
+                  width: "7rem",
+                  render: (row) => fmtQty(row.quantity),
+                },
+                {
+                  key: "cost",
+                  header: "متوسط التكلفة",
+                  align: "end",
+                  width: "8rem",
+                  render: (row) => (row.average_cost == null ? "—" : fmtMoney(row.average_cost)),
+                },
+                {
+                  key: "value",
+                  header: "القيمة",
+                  align: "end",
+                  width: "8rem",
+                  emphasis: "total",
+                  render: (row) => (row.value == null ? "—" : fmtMoney(row.value)),
+                },
+              ]}
+              rows={data.stock_by_warehouse}
+            />
           </Card>
 
           <Card title="حركات الوارد والصادر">
@@ -299,45 +303,50 @@ export default function ItemCardPage() {
                 </button>
               )}
             </div>
-            {data.movements.length === 0 ? (
-              <p className="muted">لا حركات مطابقة للفلاتر.</p>
-            ) : (
-              <div className="table-wrap">
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th>التاريخ</th>
-                      <th>الحركة</th>
-                      <th>المستند</th>
-                      <th>عميل / مورد</th>
-                      <th>المخزن</th>
-                      <th className="num">الكمية</th>
-                      <th className="num">السعر</th>
-                      <th className="num">الرصيد بعد</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {data.movements.map((mv) => (
-                      <tr key={mv.id}>
-                        <td className="nowrap">{fmtDateDMY(mv.date)}</td>
-                        <td>{mv.kind_display}</td>
-                        <td className="nowrap">
-                          {mv.document_label} {mv.document}
-                        </td>
-                        <td>{mv.partner_name ?? "—"}</td>
-                        <td>{mv.warehouse_name}</td>
-                        <td className={`num-cell ${mv.direction === "in" ? "qty-in" : "qty-out"}`}>
-                          {mv.direction === "in" ? "+" : mv.direction === "out" ? "−" : ""}
-                          {fmtQty(mv.quantity)}
-                        </td>
-                        <td className="num-cell">{fmtMoney(mv.unit_price)}</td>
-                        <td className="num-cell">{fmtQty(mv.balance_after)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
+            <DataTable
+              tableClassName="table--mobile-cards"
+              rowKey={(mv) => mv.id}
+              emptyMessage="لا حركات مطابقة للفلاتر."
+              columns={[
+                { key: "date", header: "التاريخ", width: "6.5rem", render: (mv) => fmtDateDMY(mv.date) },
+                { key: "kind", header: "الحركة", width: "7rem", render: (mv) => mv.kind_display },
+                {
+                  key: "document",
+                  header: "المستند",
+                  width: "9.5rem",
+                  render: (mv) => `${mv.document_label} ${mv.document}`,
+                },
+                { key: "partner", header: "عميل / مورد", text: true, render: (mv) => mv.partner_name ?? "—" },
+                { key: "warehouse", header: "المخزن", width: "7rem", render: (mv) => mv.warehouse_name },
+                {
+                  key: "qty",
+                  header: "الكمية",
+                  align: "end",
+                  width: "6.5rem",
+                  render: (mv) => (
+                    <span className={mv.direction === "in" ? "qty-in" : "qty-out"}>
+                      {mv.direction === "in" ? "+" : mv.direction === "out" ? "−" : ""}
+                      {fmtQty(mv.quantity)}
+                    </span>
+                  ),
+                },
+                {
+                  key: "price",
+                  header: "السعر",
+                  align: "end",
+                  width: "7rem",
+                  render: (mv) => fmtMoney(mv.unit_price),
+                },
+                {
+                  key: "balance",
+                  header: "الرصيد بعد",
+                  align: "end",
+                  width: "7rem",
+                  render: (mv) => fmtQty(mv.balance_after),
+                },
+              ]}
+              rows={data.movements}
+            />
           </Card>
 
           <PartnerTable title="مين اشترى" rows={data.buyers} partnerLabel="العميل" />

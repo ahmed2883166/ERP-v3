@@ -25,6 +25,7 @@ import { DataTable,
 import { DateInput } from "../components/DateInput";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
+import { RowActions } from "../components/RowActions";
 
 /**
  * السنوات المالية وإقفال السنة:
@@ -496,70 +497,82 @@ export default function FiscalYearsPage() {
               {
                 key: "actions",
                 header: "إجراءات",
-                render: (y) => (
-                  <>
-                    {canPreviewClose && (
-                      <Button
-                        variant="outline-secondary"
-                        size="sm"
-                        type="button"
-                        onClick={() => {
-                          setConfirmedMonths([]);
-                          setConfirmLeaveProvision(false);
-                          setConfirmWaybills(false);
-                          setConfirmInsuranceDraft(false);
-                          setPreview(null);
-                          setPreviewForId(null);
-                          void loadPreview(y.id, {
-                            months: [],
-                            leaveProvision: false,
-                            waybills: false,
-                            insuranceDraft: false,
-                          });
-                        }}
-                      >
-                        معاينة الإقفال
-                      </Button>
-                    )}
-                    {y.is_closed && canClose && (
-                      <Button
-                        variant="outline-danger"
-                        size="sm"
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void doReopen(y)}
-                      >
-                        إعادة فتح
-                      </Button>
-                    )}
-                    {canEdit && !y.is_closed && (
-                      <Button
-                        variant="outline-secondary"
-                        size="sm"
-                        type="button"
-                        disabled={busy || editBusy}
-                        onClick={() => startEdit(y)}
-                      >
-                        تعديل
-                      </Button>
-                    )}
-                    {canDelete && (
-                      <Button
-                        variant="outline-danger"
-                        size="sm"
-                        type="button"
-                        disabled={deletingId === y.id || busy}
-                        onClick={() => void deleteYear(y)}
-                      >
-                        {deletingId === y.id ? "جارٍ الحذف…" : "حذف"}
-                      </Button>
-                    )}
-                  </>
-                ),
+                width: "9rem",
+                // إجراءات الصف: الأساسي ظاهر، والباقي في «…». صف بلا أي
+                // إجراء متاح لصلاحيات المستخدم يعرض «—» بدل خانة فاضية.
+                render: (y) => {
+                  const canReopenRow = y.is_closed && canClose;
+                  const canEditRow = canEdit && !y.is_closed;
+                  if (!canPreviewClose && !canReopenRow && !canEditRow && !canDelete) return "—";
+                  return (
+                    <RowActions
+                      primary={
+                        canPreviewClose ? (
+                          <Button
+                            variant="outline-secondary"
+                            size="sm"
+                            type="button"
+                            onClick={() => {
+                              setConfirmedMonths([]);
+                              setConfirmLeaveProvision(false);
+                              setConfirmWaybills(false);
+                              setConfirmInsuranceDraft(false);
+                              setPreview(null);
+                              setPreviewForId(null);
+                              void loadPreview(y.id, {
+                                months: [],
+                                leaveProvision: false,
+                                waybills: false,
+                                insuranceDraft: false,
+                              });
+                            }}
+                          >
+                            معاينة الإقفال
+                          </Button>
+                        ) : null
+                      }
+                    >
+                      {canReopenRow && (
+                        <Button
+                          variant="outline-danger"
+                          size="sm"
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void doReopen(y)}
+                        >
+                          إعادة فتح
+                        </Button>
+                      )}
+                      {canEditRow && (
+                        <Button
+                          variant="outline-secondary"
+                          size="sm"
+                          type="button"
+                          disabled={busy || editBusy}
+                          onClick={() => startEdit(y)}
+                        >
+                          تعديل
+                        </Button>
+                      )}
+                      {canDelete && (
+                        <Button
+                          variant="outline-danger"
+                          size="sm"
+                          type="button"
+                          disabled={deletingId === y.id || busy}
+                          onClick={() => void deleteYear(y)}
+                        >
+                          {deletingId === y.id ? "جارٍ الحذف…" : "حذف"}
+                        </Button>
+                      )}
+                    </RowActions>
+                  );
+                },
               },
             ]}
             rows={years.data ?? []}
             rowKey={(y) => y.id}
+            tableClassName="table--mobile-cards"
           />
         )}
       </Card>
@@ -601,26 +614,26 @@ export default function FiscalYearsPage() {
               {
                 key: "actions",
                 header: "إجراء",
-                render: (p) => (
-                  <>
-                    {canClose && (
-                      <button
-                        type="button"
-                        className={
-                          p.is_closed ? "btn btn-sm btn-outline-danger" : "btn btn-sm btn-outline-secondary"
-                        }
-                        disabled={periodBusy}
-                        onClick={() => void togglePeriod(p, p.is_closed ? "reopen" : "close")}
-                      >
-                        {p.is_closed ? "إعادة فتح" : "قفل الفترة"}
-                      </button>
-                    )}
-                  </>
-                ),
+                width: "8rem",
+                render: (p) =>
+                  canClose ? (
+                    <Button
+                      variant={p.is_closed ? "outline-danger" : "outline-secondary"}
+                      size="sm"
+                      type="button"
+                      disabled={periodBusy}
+                      onClick={() => void togglePeriod(p, p.is_closed ? "reopen" : "close")}
+                    >
+                      {p.is_closed ? "إعادة فتح" : "قفل الفترة"}
+                    </Button>
+                  ) : (
+                    "—"
+                  ),
               },
             ]}
             rows={periods.data ?? []}
             rowKey={(p) => p.id}
+            tableClassName="table--mobile-cards"
           />
         )}
       </Card>
@@ -743,29 +756,38 @@ export default function FiscalYearsPage() {
               {preview.rows.length === 0 ? (
                 <EmptyState title="لا توجد أرصدة إيرادات أو مصروفات في هذه السنة — الإقفال سيغلق السنة دون قيد." />
               ) : (
-              <DataTable
-                columns={[
-                  { key: "code", header: "الحساب" },
-                  { key: "name", header: "الاسم", emphasis: "name" },
-                  { key: "kind", header: "النوع", render: (row) => plKindAr(row.kind) },
-                  { key: "balance", header: "الرصيد", numeric: true, render: (row) => fmtMoney(row.balance) },
-                  { key: "closing_side", header: "جهة الإقفال", render: (row) => row.kind?.toUpperCase() === "REVENUE" ? "مدين" : "دائن" },
-                ]}
-                rows={preview.rows}
-                rowKey={(row) => row.code}
-                tableClassName="table--mobile-cards"
-                footer={
-                  <tr>
-                    <td colSpan={3}>
-                      <strong>صافي ربح (خسارة) السنة → حساب «أرباح مرحلة» (3200)</strong>
-                    </td>
-                    <td className="num">
-                      <strong>{fmtMoney(preview.net_profit)}</strong>
-                    </td>
-                    <td>—</td>
-                  </tr>
-                }
-              />
+                <DataTable
+                  tableClassName="table--mobile-cards"
+                  searchable={false}
+                  rowKey={(r) => r.code}
+                  columns={[
+                    { key: "code", header: "الحساب", width: "7rem", className: "nowrap", render: (r) => r.code },
+                    { key: "name", header: "الاسم", text: true, render: (r) => r.name },
+                    { key: "kind", header: "النوع", width: "7rem", render: (r) => plKindAr(r.kind) },
+                    {
+                      key: "balance",
+                      header: "الرصيد",
+                      align: "end",
+                      width: "9rem",
+                      numeric: true,
+                      render: (r) => fmtMoney(r.balance),
+                    },
+                    {
+                      key: "side",
+                      header: "جهة الإقفال",
+                      width: "6rem",
+                      render: (r) => (r.kind?.toUpperCase() === "REVENUE" ? "مدين" : "دائن"),
+                    },
+                  ]}
+                  rows={preview.rows}
+                  footer={[
+                    <strong key="net-label">الصافي</strong>,
+                    <strong key="net-text">صافي ربح (خسارة) السنة → حساب «أرباح مرحلة» (3200)</strong>,
+                    null,
+                    <strong key="net-value">{fmtMoney(preview.net_profit)}</strong>,
+                    "—",
+                  ]}
+                />
               )}
 
               <div className="form-actions">

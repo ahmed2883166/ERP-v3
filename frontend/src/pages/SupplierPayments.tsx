@@ -53,6 +53,26 @@ export default function SupplierPaymentsPage() {
   const [outstandingError, setOutstandingError] = useState<string | null>(null);
   // سداد مجموعة فواتير (الحزمة ب): تخصيص مخزَّن على فواتير محددة.
   const [allocations, setAllocations] = useState<Record<number, number>>({});
+  // المبلغ الأجنبي المسدد من كل فاتورة أجنبية (amount_fc): الخادم يبني به
+  // القيمة الدفترية للجزء المسدد؛ بلا إرساله يُقيَّم السداد بسعر تاريخ
+  // الدفع لا بسعر الفاتورة.
+  const [allocationsFc, setAllocationsFc] = useState<Record<number, string>>({});
+  const currencies = useLoad<{
+    base_currency: { id: number; code: string };
+    currencies: { id: number; code: string }[];
+  }>(
+    () =>
+      apiGet<{ base_currency: { id: number; code: string }; currencies: { id: number; code: string }[] }>(
+        `/currency/list/?company=${companyId}`,
+      ),
+    [companyId],
+  );
+  const baseCurrencyId = currencies.data?.base_currency?.id ?? null;
+  const currencyCode = (id: number | null | undefined) =>
+    (currencies.data?.currencies ?? []).find((c) => Number(c.id) === Number(id))?.code ?? "";
+  /** فاتورة بعملة غير عملة الشركة — تحتاج المبلغ الأجنبي مع التخصيص. */
+  const isForeignInvoice = (inv: PurchaseInvoice) =>
+    baseCurrencyId != null && inv.currency != null && Number(inv.currency) !== Number(baseCurrencyId);
 
   const openInvoices = useLoad<PurchaseInvoice[]>(
     () =>
@@ -74,6 +94,18 @@ export default function SupplierPaymentsPage() {
       const next = { ...prev };
       if (checked) {
         next[inv.id] = Number(inv.remaining_amount ?? 0);
+      } else {
+        delete next[inv.id];
+      }
+      return next;
+    });
+    setAllocationsFc((prev) => {
+      const next = { ...prev };
+      if (checked && isForeignInvoice(inv)) {
+        const total = Number(inv.total ?? 0);
+        const totalFc = Number(inv.total_fc ?? 0);
+        const remaining = Number(inv.remaining_amount ?? 0);
+        next[inv.id] = total > 0 ? (totalFc * remaining / total).toFixed(2) : "";
       } else {
         delete next[inv.id];
       }
@@ -162,6 +194,7 @@ export default function SupplierPaymentsPage() {
     // تخصيصات الفواتير تخص المورد المختار: تغييره يمسحها، وإلا بقيت
     // تخصيصات فواتير المورد السابق مخفية عن العين ومُرسلة مع الدفعة.
     setAllocations({});
+    setAllocationsFc({});
     if (!supplier || !companyId) {
       setOutstanding(null);
       setOutstandingError(null);
@@ -208,6 +241,12 @@ export default function SupplierPaymentsPage() {
     if (exceeds && !hasAllocations) {
       return setFormError(`المبلغ أكبر من المستحق على المورد (${fmtMoney(outstanding ?? 0)}).`);
     }
+    const missingFc = openList.find(
+      (inv) => inv.id in allocations && isForeignInvoice(inv) && !(Number(allocationsFc[inv.id]) > 0),
+    );
+    if (missingFc) {
+      return setFormError(`أدخل المبلغ الأجنبي المسدد من الفاتورة ${missingFc.number ?? missingFc.id}.`);
+    }
     setFormError(null);
     setSaving(true);
     try {
@@ -224,6 +263,7 @@ export default function SupplierPaymentsPage() {
           ? Object.entries(allocations).map(([invoice, amt]) => ({
               invoice: invoice ? Number(invoice) : null,
               amount: amt,
+              amount_fc: allocationsFc[Number(invoice)] ? Number(allocationsFc[Number(invoice)]) : null,
             }))
           : undefined,
         // المستخدم وزّع بنفسه: الباقي على حساب المورّد لا FIFO صامت.
@@ -232,6 +272,7 @@ export default function SupplierPaymentsPage() {
       setAmount("");
       setNotes("");
       setAllocations({});
+      setAllocationsFc({});
       setOutstanding(null);
       payments.setData(await apiGet<SupplierPayment[]>(listUrl()));
     } catch (err) {
@@ -362,19 +403,38 @@ export default function SupplierPaymentsPage() {
                               <td className="num">{fmtMoney(Number(inv.remaining_amount ?? 0))}</td>
                               <td>
                                 {checked && (
-                                  <input
-                                    type="number"
-                                    step="0.01"
-                                    min="0"
-                                    max={Number(inv.remaining_amount ?? 0)}
-                                    value={allocations[inv.id] ?? ""}
-                                    onChange={(e) =>
-                                      setAllocations((prev) => ({
-                                        ...prev,
-                                        [inv.id]: Number(e.target.value),
-                                      }))
-                                    }
-                                  />
+                                  <div style={{ display: "grid", gap: "0.25rem" }}>
+                                    <input
+                                      type="number"
+                                      step="0.01"
+                                      min="0"
+                                      max={Number(inv.remaining_amount ?? 0)}
+                                      value={allocations[inv.id] ?? ""}
+                                      onChange={(e) =>
+                                        setAllocations((prev) => ({
+                                          ...prev,
+                                          [inv.id]: Number(e.target.value),
+                                        }))
+                                      }
+                                    />
+                                    {isForeignInvoice(inv) && (
+                                      <input
+                                        type="number"
+                                        step="0.01"
+                                        min="0"
+                                        required
+                                        aria-label={`المبلغ الأجنبي للفاتورة ${inv.number ?? inv.id}`}
+                                        placeholder={`المبلغ بالأجنبي ${currencyCode(inv.currency)} *`}
+                                        value={allocationsFc[inv.id] ?? ""}
+                                        onChange={(e) =>
+                                          setAllocationsFc((prev) => ({
+                                            ...prev,
+                                            [inv.id]: e.target.value,
+                                          }))
+                                        }
+                                      />
+                                    )}
+                                  </div>
                                 )}
                               </td>
                             </tr>

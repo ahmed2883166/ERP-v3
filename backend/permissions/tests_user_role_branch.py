@@ -91,7 +91,9 @@ class PerBranchAssignmentTests(TestCase):
         )
         # الفرع الثاني صار له دور فعلي، لا إسناد مبتلَع.
         in_second = get_user_permissions(self.clerk, self.company, self.second)
-        self.assertIn("audit:view", in_second)
+        # بند ٢٦ سحب audit:view من «مشاهدة فقط»، فالتست يعتمد على صلاحية عرض
+        # أخرى باقية في الدور — الغرض هنا إسناد الفرع لا محتوى الصلاحيات.
+        self.assertIn("partners:view", in_second)
         self.assertNotIn("accounting:post", in_second)
 
     def test_same_branch_assignment_stays_idempotent(self):

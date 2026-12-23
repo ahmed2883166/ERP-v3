@@ -177,14 +177,10 @@ class PayrollPathsClosedTests(HrTestBase):
         self.assertTrue(any("basic_salary" in details for details in admin_details), admin_details[:2])
 
         self._as(self.viewer)
-        viewer_rows = self.client.get("/api/audit/logs/", {"resource_type": "employee"}).json()
-        viewer_details = [
-            json.dumps(row["details"], ensure_ascii=False) for row in viewer_rows["results"] if row["details"]
-        ]
-        self.assertTrue(viewer_details)
-        for details in viewer_details:
-            self.assertNotIn("basic_salary", details)
-            self.assertNotIn("insurance_wage", details)
+        # بند ٢٦: «مشاهدة فقط» لم يعد يقرأ سجل التدقيق أصلًا، فالفحص صار
+        # على بوابة الصلاحية (403) لا على حجب تفاصيل الأجر داخل الصف.
+        viewer_response = self.client.get("/api/audit/logs/", {"resource_type": "employee"})
+        self.assertEqual(viewer_response.status_code, 403, viewer_response.content)
 
     def test_recruitment_offer_salary_hidden_from_viewer(self):
         from hr.models import RecruitmentCandidate, RecruitmentOffer, RecruitmentRequest

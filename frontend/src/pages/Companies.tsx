@@ -1,8 +1,10 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import {
+  apiDelete,
   apiGet,
   apiPatch,
   apiPost,
+  apiUploadForm,
   companyIdOf,
   type Activity,
   type Branch,
@@ -14,6 +16,7 @@ import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad } from "../components/ui";
 import { Button } from "../components/Button";
+import { useCompanyHeader } from "../components/PrintPreview";
 import { EmptyState } from "../components/EmptyState";
 
 /** العملات المعروضة في نموذج الشركة — نفس قائمة الإعداد الأولي. */
@@ -390,6 +393,86 @@ export default function CompaniesPage() {
       setSaving(false);
     }
   };
+  // بيانات الشركة التي تظهر في ترويسة كل مطبوع + شعارها. الشعار يُرفع من
+  // مسار الشركة نفسه (POST core/companies/<id>/logo/، الحقل file) ويُقرأ
+  // في الطباعة من الخادم base64 — فلا رابط عام ولا صلاحية ملف إضافية.
+  const [brand, setBrand] = useState({ name: "", tax_number: "", phone: "", email: "", address: "" });
+  const [brandError, setBrandError] = useState<string | null>(null);
+  const [brandSaving, setBrandSaving] = useState(false);
+  const [logoBusy, setLogoBusy] = useState(false);
+  // معاينة الشعار من نفس مصدر الطباعة (ترويسة الشركة base64) لا من رابط
+  // /media/ — فما يراه المستخدم هنا هو ما يُطبع حرفيًا.
+  const [logoPreview, setLogoPreview] = useState<string>("");
+  const printHeader = useCompanyHeader(true);
+  useEffect(() => {
+    setLogoPreview(printHeader?.logo ?? "");
+  }, [printHeader?.logo]);
+  useEffect(() => {
+    if (!current) return;
+    setBrand({
+      name: current.name ?? "",
+      tax_number: current.tax_number ?? "",
+      phone: current.phone ?? "",
+      email: current.email ?? "",
+      address: current.address ?? "",
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [current?.id]);
+
+  const saveBrand = async () => {
+    if (!current || !canEditCompany) return;
+    setBrandSaving(true);
+    setBrandError(null);
+    try {
+      const updated = await apiPatch<Company>(`/core/companies/${current.id}/`, {
+        name: brand.name.trim(),
+        tax_number: brand.tax_number.trim(),
+        phone: brand.phone.trim(),
+        email: brand.email.trim(),
+        address: brand.address.trim(),
+      });
+      companies.setData((prev) => (prev ?? []).map((c) => (c.id === current.id ? { ...c, ...updated } : c)));
+    } catch (e) {
+      setBrandError(e instanceof Error ? e.message : "تعذر حفظ بيانات الشركة.");
+    } finally {
+      setBrandSaving(false);
+    }
+  };
+
+  const uploadLogo = async (file: File) => {
+    if (!current || !canEditCompany) return;
+    setLogoBusy(true);
+    setBrandError(null);
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      const result = await apiUploadForm<{ logo: string | null }>(`/core/companies/${current.id}/logo/`, form);
+      companies.setData((prev) => (prev ?? []).map((c) => (c.id === current.id ? { ...c, logo: result.logo ?? "" } : c)));
+      // المعاينة تُقرأ من ترويسة الطباعة بعد الرفع مباشرة.
+      const header = await apiGet<{ logo?: string }>(`/printing/company-header/?company=${current.id}`);
+      setLogoPreview(header.logo ?? "");
+    } catch (e) {
+      setBrandError(e instanceof Error ? e.message : "تعذر رفع الشعار.");
+    } finally {
+      setLogoBusy(false);
+    }
+  };
+
+  const clearLogo = async () => {
+    if (!current || !canEditCompany) return;
+    setLogoBusy(true);
+    setBrandError(null);
+    try {
+      await apiDelete(`/core/companies/${current.id}/logo/`);
+      companies.setData((prev) => (prev ?? []).map((c) => (c.id === current.id ? { ...c, logo: "" } : c)));
+      setLogoPreview("");
+    } catch (e) {
+      setBrandError(e instanceof Error ? e.message : "تعذر مسح الشعار.");
+    } finally {
+      setLogoBusy(false);
+    }
+  };
+
   const canManageAllBranches = hasPerm("core:branch_all");
   const canCreateBranch = canManageAllBranches && hasPerm("core:create");
   const canEditBranch = canManageAllBranches && hasPerm("core:edit");
@@ -523,6 +606,90 @@ export default function CompaniesPage() {
             )}
           </Card>
           {current ? (
+            <>
+            <Card title="بيانات الشركة في المطبوعات">
+              <p className="muted">
+                تُطبع في ترويسة كل مستند وتقرير: اسم الشركة والشعار والرقم الضريبي والهاتف والعنوان
+                والفرع والفترة. غياب الشعار لا يمنع الطباعة.
+              </p>
+              <div className="form-grid">
+                <label className="field">
+                  <span>اسم الشركة</span>
+                  <input
+                    value={brand.name}
+                    disabled={!canEditCompany || brandSaving}
+                    onChange={(e) => setBrand({ ...brand, name: e.target.value })}
+                  />
+                </label>
+                <label className="field">
+                  <span>الرقم الضريبي</span>
+                  <input
+                    value={brand.tax_number}
+                    disabled={!canEditCompany || brandSaving}
+                    onChange={(e) => setBrand({ ...brand, tax_number: e.target.value })}
+                  />
+                </label>
+                <label className="field">
+                  <span>الهاتف</span>
+                  <input
+                    value={brand.phone}
+                    disabled={!canEditCompany || brandSaving}
+                    onChange={(e) => setBrand({ ...brand, phone: e.target.value })}
+                  />
+                </label>
+                <label className="field">
+                  <span>البريد الإلكتروني</span>
+                  <input
+                    value={brand.email}
+                    disabled={!canEditCompany || brandSaving}
+                    onChange={(e) => setBrand({ ...brand, email: e.target.value })}
+                  />
+                </label>
+                <label className="field" style={{ gridColumn: "1 / -1" }}>
+                  <span>العنوان</span>
+                  <input
+                    value={brand.address}
+                    disabled={!canEditCompany || brandSaving}
+                    onChange={(e) => setBrand({ ...brand, address: e.target.value })}
+                  />
+                </label>
+              </div>
+              <div className="logo-field">
+                {logoPreview ? (
+                  <img className="logo-preview" src={logoPreview} alt={`شعار ${current.name}`} />
+                ) : (
+                  <span className="muted">لا يوجد شعار بعد — الطباعة تعمل بدونه.</span>
+                )}
+                <div className="form-actions">
+                  <label className="btn btn-outline-secondary">
+                    رفع شعار
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      hidden
+                      disabled={!canEditCompany || logoBusy}
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (file) void uploadLogo(file);
+                        e.target.value = "";
+                      }}
+                    />
+                  </label>
+                  {logoPreview && (
+                    <Button type="button" variant="outline-secondary" disabled={logoBusy} onClick={() => void clearLogo()}>
+                      مسح الشعار
+                    </Button>
+                  )}
+                </div>
+              </div>
+              <p className="muted small">PNG أو JPG أو WEBP، بحد أقصى 1 ميجابايت.</p>
+              <ErrorBox message={brandError} />
+              <div className="form-actions">
+                <Button variant="primary" type="button" disabled={!canEditCompany || brandSaving} onClick={() => void saveBrand()}>
+                  حفظ بيانات الشركة
+                </Button>
+              </div>
+            </Card>
             <Card title="إعدادات الاعتماد">
               {canEditCompany ? (
                 <>
@@ -596,6 +763,7 @@ export default function CompaniesPage() {
                 </p>
               )}
             </Card>
+            </>
           ) : null}
           <Card title={`الفروع (${(branches.data ?? []).length})`}>
             {(branchForm.id ? canEditBranch : canCreateBranch) && (

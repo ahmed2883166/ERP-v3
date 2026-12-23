@@ -5,12 +5,21 @@
  * - الخادم يرجّع النتائج مجمّعة بالنوع وبصلاحية المستخدم؛ الشاشات تُرشَّح
  *   هنا من قوائم المستخدم نفسها (لا شاشة لا يملك صلاحيتها).
  * - أسهم + Enter تنقّل، Esc يقفل، وكل نتيجة تفتح شاشتها ومعها الرقم.
+ * - الاختصار يُقرأ بموضع المفتاح (`code`) لا بحرفه: لوحة المفاتيح العربية
+ *   تعطي «ن» مكان K، فكان الاختصار يسقط ويفتح المتصفح بحثه هو.
+ * - بديلان: Ctrl+Shift+K، و«/» حين لا يكون المؤشر في خانة كتابة.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { apiGet, companyIdOf } from "../api";
 import { useAuth } from "../auth";
 import { navSearchMatches } from "../nav";
+import {
+  isSearchShortcut,
+  isSlashShortcut,
+  isTypingTarget,
+  keyboardScreenActive,
+} from "../searchShortcut";
 
 export type GlobalSearchItem = {
   kind: string;
@@ -22,6 +31,28 @@ type Group = { key: string; label: string; items: GlobalSearchItem[] };
 export type SearchScreen = { label: string; path: string };
 
 const DEBOUNCE_MS = 200;
+
+function SearchIcon() {
+  return (
+    <svg
+      className="global-search-icon"
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" strokeWidth="2" />
+      <line
+        x1="16.4"
+        y1="16.4"
+        x2="21"
+        y2="21"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
 
 /** مسار كل نتيجة — معرفة المسارات تبقى في الواجهة وحدها. */
 export function routeForItem(item: GlobalSearchItem): string {
@@ -60,16 +91,38 @@ export function GlobalSearch({ screens }: { screens: SearchScreen[] }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const requestId = useRef(0);
 
+  // الالتقاط في مرحلة capture على document: يسبق أي خطّاف آخر على الشاشة،
+  // ويوقف انتشار المفتاح فلا يراه المتصفح ولا شاشة الفاتورة.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+      if (isSearchShortcut(event)) {
         event.preventDefault();
+        event.stopPropagation();
         setOpen((value) => !value);
+        return;
+      }
+      if (open) {
+        // اللوحة مفتوحة: Esc يقفلها وحدها، وبقية المفاتيح للخانة كما هي.
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          setOpen(false);
+        }
+        return;
+      }
+      if (
+        isSlashShortcut(event) &&
+        !isTypingTarget(event.target) &&
+        !keyboardScreenActive()
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        setOpen(true);
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => document.removeEventListener("keydown", onKeyDown, true);
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -141,8 +194,11 @@ export function GlobalSearch({ screens }: { screens: SearchScreen[] }) {
         className="global-search-hint"
         onClick={() => setOpen(true)}
         aria-label="بحث عام (Ctrl+K)"
+        title="بحث عام — Ctrl+K أو Ctrl+Shift+K أو /"
       >
-        بحث <kbd>Ctrl K</kbd>
+        <SearchIcon />
+        <span className="global-search-hint-text">بحث</span>
+        <kbd>Ctrl K</kbd>
       </button>
     );
   }
@@ -228,6 +284,7 @@ export function GlobalSearch({ screens }: { screens: SearchScreen[] }) {
           <span>↑ ↓ تنقّل</span>
           <span>Enter فتح</span>
           <span>Esc إغلاق</span>
+          <span>Ctrl+K أو / للفتح</span>
         </div>
       </div>
     </div>

@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -520,6 +521,72 @@ class RollbackOrderTests(unittest.TestCase):
 
 
 
+class MigrationEvidenceTests(unittest.TestCase):
+    """دليل الترقية: عدد الترحيلات قبل/بعد، لوج محفوظ، وتقرير لآخر تحديث."""
+
+    def setUp(self):
+        self.ps1 = (Path(__file__).resolve().parents[1] / "lib" / "Admrail-Upgrade.ps1").read_text(
+            encoding="utf-8-sig"
+        )
+
+    def test_migration_count_read_before_and_after(self):
+        self.assertIn('"--migrations"', self.ps1, "عدد الترحيلات يُقرأ من django_migrations لا من عدد الملفات")
+        self.assertGreaterEqual(self.ps1.count("Get-ErpMigrationCount"), 3, "يُقرأ قبل الترحيل وبعده")
+
+    def test_summary_line_has_both_cases(self):
+        self.assertIn("لا توجد ترحيلات جديدة", self.ps1)
+        self.assertIn('" → "', self.ps1, "سطر «قبل → بعد» مطلوب")
+
+    def test_update_log_is_saved_and_path_reported(self):
+        self.assertIn("update.log", self.ps1)
+        self.assertIn("لوج التحديث محفوظ في", self.ps1)
+
+    def test_update_report_is_saved_for_the_button(self):
+        self.assertIn("update-report.json", self.ps1)
+        self.assertIn("function Get-LastUpdateReport", self.ps1)
+        self.assertIn("function Format-UpdateReport", self.ps1)
+
+    def test_report_includes_the_four_facts(self):
+        report = self.ps1[self.ps1.index("function Format-UpdateReport") :]
+        for phrase in ("وقت التحديث", "الترحيلات", "ميزان المراجعة", "النتيجة"):
+            self.assertIn(phrase, report, f"تقرير آخر تحديث ناقص: {phrase}")
+
+
+class ArchiveAndPickerTests(unittest.TestCase):
+    """أرشيف دائم للتقارير + اختيار الحزمة بالنقر لا بالكتابة."""
+
+    def setUp(self):
+        root = Path(__file__).resolve().parents[1]
+        self.ps1 = (root / "lib" / "Admrail-Upgrade.ps1").read_text(encoding="utf-8-sig")
+        self.ui = (root / "Admrail-Owner-Toolkit.ps1").read_text(encoding="utf-8-sig")
+
+    def test_reports_archive_is_used_and_named_by_date(self):
+        self.assertIn('Join-Path $ArchiveRoot "reports"', self.ps1)
+        self.assertIn('"update-" + $stamp + ".json"', self.ps1)
+        self.assertIn('"update-" + $stamp + ".log"', self.ps1)
+
+    def test_archive_is_read_before_snapshots(self):
+        reader = self.ps1[self.ps1.index("function Get-LastUpdateReport") : self.ps1.index("function Format-UpdateReport")]
+        self.assertLess(reader.index('"reports"'), reader.index("Get-ErpUpgradeHistory"), "الأرشيف الدائم يُقرأ أولًا")
+
+    def test_report_points_to_archived_log_when_snapshot_is_gone(self):
+        formatter = self.ps1[self.ps1.index("function Format-UpdateReport") :]
+        self.assertIn("ChangeExtension", formatter, "لوج داخل لقطة مدوّرة لازم يتحول لنسخة الأرشيف")
+
+    def test_package_picker_has_both_browsers(self):
+        picker = self.ui[self.ui.index("function Show-PackagePicker") :]
+        picker = picker[: picker.index("function Show-BackupKeyNoteUi")]
+        self.assertIn("OpenFileDialog", picker)
+        self.assertIn("FolderBrowserDialog", picker)
+        self.assertIn('|*.zip|', picker)
+        self.assertIn("$pathBox.Text = $browser.FileName", picker)
+        self.assertIn("$pathBox.Text = $browser.SelectedPath", picker)
+
+    def test_update_flow_uses_the_picker_not_typing(self):
+        self.assertIn("$package = Show-PackagePicker", self.ui)
+        self.assertNotIn('Show-InputDialog -Title "تحديث البرنامج"', self.ui, "المسار لا يُكتب باليد")
+
+
 class SnapshotSecretsTests(unittest.TestCase):
     """بند ١٠٥: أسرار اللقطة — تشفير .env في الشكلين، وغياب المسار الصريح."""
 
@@ -737,6 +804,212 @@ class ZipSourceTests(unittest.TestCase):
             archive = self._zip_tree(base / "client.zip", client)
             with self.assertRaises(erp_upgrade.UpgradeError):
                 erp_upgrade.apply_update(install, archive)
+
+
+class PackagePathResolutionTests(unittest.TestCase):
+    """مسار الحزمة كما يُدخله المالك: علامات تنصيص، مسافات، مجلد backend، أو ZIP.
+
+    المالك وقف عند الخطوة دي: اختار `...\backend` فطلع له «المجلد غير موجود»،
+    وبعدها ظهر «حدث خطأ غير متوقع» بدل السبب. الاختيار الصح واحد، والأداة
+    توصل له بنفسها وتقول ما فعلت.
+    """
+
+    def test_install_root_is_accepted_as_is(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            install = make_source_install(Path(tmp) / "ERP-v3-abc")
+            resolved = erp_upgrade.resolve_source(str(install))
+            self.assertEqual(resolved["kind"], "folder")
+            self.assertEqual(Path(resolved["root"]), install)
+            self.assertEqual(resolved["shape"], "source")
+            self.assertEqual(resolved["note"], "")
+
+    def test_backend_folder_finds_the_root_above_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            install = make_source_install(Path(tmp) / "ERP-v3-abc")
+            resolved = erp_upgrade.resolve_source(str(install / "backend"))
+            self.assertEqual(Path(resolved["root"]), install)
+            self.assertIn("الجذر الصح", resolved["note"], "الأداة تقول إنها صحّحت المسار")
+
+    def test_manage_py_file_finds_the_root_above_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            install = make_source_install(Path(tmp) / "ERP-v3-abc")
+            resolved = erp_upgrade.resolve_source(str(install / "backend" / "manage.py"))
+            self.assertEqual(Path(resolved["root"]), install)
+            self.assertEqual(resolved["kind"], "folder")
+
+    def test_deep_folder_inside_the_install_still_resolves(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            install = make_source_install(Path(tmp) / "ERP-v3-abc")
+            resolved = erp_upgrade.resolve_source(str(install / "backend" / "media"))
+            self.assertEqual(Path(resolved["root"]), install)
+
+    def test_wrapper_folder_containing_the_install_resolves(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            install = make_source_install(base / "downloads" / "ERP-v3-abc")
+            resolved = erp_upgrade.resolve_source(str(base / "downloads"))
+            self.assertEqual(Path(resolved["root"]), install)
+            self.assertIn("الجذر الصح", resolved["note"])
+
+    def test_quotes_and_spaces_are_cleaned(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            install = make_source_install(Path(tmp) / "ERP-v3-abc")
+            for raw in (f'"{install}"', f"  {install}  ", f"{install}\\", f"& '{install}'", f"\u00a0{install}\u200f"):
+                resolved = erp_upgrade.resolve_source(raw)
+                self.assertEqual(Path(resolved["root"]), install, f"لم يُنظَّف: {raw!r}")
+
+    def test_clean_user_path_keeps_a_drive_root(self):
+        self.assertEqual(erp_upgrade.clean_user_path("  C:\\  "), "C:\\")
+
+    def test_missing_path_says_what_to_check(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = Path(tmp) / "missing-folder"
+            with self.assertRaises(erp_upgrade.UpgradeError) as caught:
+                erp_upgrade.resolve_source(str(missing))
+            message = str(caught.exception)
+            self.assertIn("المسار غير موجود", message)
+            self.assertIn("ZIP", message, "الرسالة تقول إن الـZIP لازم يُفكّ أولًا")
+
+    def test_folder_that_is_not_a_package_lists_what_it_found(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            junk = Path(tmp) / "junk"
+            (junk / "docs").mkdir(parents=True)
+            with self.assertRaises(erp_upgrade.UpgradeError) as caught:
+                erp_upgrade.resolve_source(str(junk))
+            message = str(caught.exception)
+            self.assertIn("backend", message)
+            self.assertIn("docs", message, "الرسالة تعرض اللي جوه المجلد فعلًا")
+
+    def test_non_zip_file_is_refused_with_a_plain_reason(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            other = Path(tmp) / "package.rar"
+            other.write_bytes(b"rar")
+            with self.assertRaises(erp_upgrade.UpgradeError) as caught:
+                erp_upgrade.resolve_source(str(other))
+            self.assertIn("مش ZIP", str(caught.exception))
+
+    def test_zip_resolves_without_extracting(self):
+        import zipfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            archive = base / "ERP-v3-abc.zip"
+            with zipfile.ZipFile(archive, "w") as bundle:
+                bundle.writestr("ERP-v3-abc/backend/manage.py", "# manage\n")
+                bundle.writestr("ERP-v3-abc/backend/settings.py", "# new\n")
+            before = set(Path(tempfile.gettempdir()).glob("erp-update-*"))
+            resolved = erp_upgrade.resolve_source(f'"{archive}"')
+            after = set(Path(tempfile.gettempdir()).glob("erp-update-*"))
+            self.assertEqual(resolved["kind"], "zip")
+            self.assertEqual(resolved["root"], "ERP-v3-abc")
+            self.assertEqual(resolved["shape"], "source")
+            self.assertEqual(after - before, set(), "القراءة لا تفك الأرشيف")
+
+    def test_zip_with_install_at_its_root(self):
+        import zipfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "package.zip"
+            with zipfile.ZipFile(archive, "w") as bundle:
+                bundle.writestr("backend/manage.py", "# manage\n")
+            self.assertEqual(erp_upgrade.resolve_source(str(archive))["root"], "")
+
+    def test_zip_with_two_installs_is_refused(self):
+        import zipfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "two.zip"
+            with zipfile.ZipFile(archive, "w") as bundle:
+                bundle.writestr("a/backend/manage.py", "# a\n")
+                bundle.writestr("b/backend/manage.py", "# b\n")
+            with self.assertRaises(erp_upgrade.UpgradeError) as caught:
+                erp_upgrade.resolve_source(str(archive))
+            self.assertIn("أكثر من تثبيت", str(caught.exception))
+
+    def test_zip_without_an_install_is_refused(self):
+        import zipfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "junk.zip"
+            with zipfile.ZipFile(archive, "w") as bundle:
+                bundle.writestr("docs/readme.txt", "hello")
+            with self.assertRaises(erp_upgrade.UpgradeError) as caught:
+                erp_upgrade.resolve_source(str(archive))
+            self.assertIn("backend/manage.py", str(caught.exception))
+
+    def test_update_accepts_the_backend_folder_as_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            install = make_source_install(base / "install", code="old")
+            package = base / "ERP-v3-new"
+            (package / "backend").mkdir(parents=True)
+            (package / "backend" / "manage.py").write_text("# manage\n", encoding="utf-8")
+            (package / "backend" / "settings.py").write_text("# new\n", encoding="utf-8")
+            erp_upgrade.apply_update(install, package / "backend", delete_stale=True)
+            self.assertEqual((install / "backend" / "settings.py").read_text(encoding="utf-8").strip(), "# new")
+            self.assertIn("SECRET_KEY=abc", (install / ".env").read_text(encoding="utf-8"))
+
+    def test_cli_resolve_prints_the_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            install = make_source_install(Path(tmp) / "ERP-v3-abc")
+            completed = subprocess.run(
+                [sys.executable, str(Path(erp_upgrade.__file__)), "resolve", "--source", str(install / "backend")],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            )
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            payload = json.loads(completed.stdout)
+            self.assertEqual(Path(payload["root"]), install)
+            self.assertEqual(payload["kind"], "folder")
+
+    def test_cli_resolve_fails_with_an_arabic_reason(self):
+        completed = subprocess.run(
+            [sys.executable, str(Path(erp_upgrade.__file__)), "resolve", "--source", "/no/such/package"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        self.assertEqual(completed.returncode, 1)
+        self.assertIn("المسار غير موجود", completed.stderr)
+
+
+class PackagePathWiringTests(unittest.TestCase):
+    """توصيل PowerShell: المسار يُفسَّر قبل التأكيد، والرسائل العربية تظهر كما هي.
+
+    العيب اللي وصل للمالك كان في التوصيل لا في المنطق: رسالته العربية
+    («المسار غير موجود») كانت تتحول إلى «حدث خطأ غير متوقع».
+    """
+
+    def setUp(self):
+        root = Path(__file__).resolve().parents[1]
+        self.ui = (root / "Admrail-Owner-Toolkit.ps1").read_text(encoding="utf-8-sig")
+        self.upgrade = (root / "lib" / "Admrail-Upgrade.ps1").read_text(encoding="utf-8-sig")
+        self.console = (root / "Admrail-Console.ps1").read_text(encoding="utf-8-sig")
+
+    def test_arabic_errors_are_not_replaced_with_a_generic_message(self):
+        function = self.ui[self.ui.index("function ConvertTo-ArabicError") : self.ui.index("function Show-UiError")]
+        self.assertIn(r'if ($Message -match "[\u0600-\u06FF]") { return $Message.Trim() }', function)
+        self.assertLess(function.index("u0600"), function.index("$rules"), "فحص العربي يسبق قواعد الترجمة")
+
+    def test_update_dialog_resolves_the_path_before_confirming(self):
+        flow = self.ui[self.ui.index("function Invoke-UpdateInstallUi") :]
+        flow = flow[: flow.index("function Show-LastUpdateReportUi")]
+        self.assertIn("Resolve-ErpPackageSource -Source $package", flow)
+        self.assertIn("-Source $packagePath", flow)
+        self.assertNotIn('throw ("المسار غير موجود: " + $package)', flow)
+
+    def test_update_install_resolves_the_source_once(self):
+        function = self.upgrade[self.upgrade.index("function Update-ErpInstall") :]
+        self.assertIn("$package = Resolve-ErpPackageSource -Source $Source", function)
+        self.assertIn('if ($package.Kind -eq "zip")', function)
+        self.assertNotIn("الحزمة الجديدة غير موجودة", function)
+
+    def test_console_accepts_zip_and_resolves_the_path(self):
+        menu = self.console[self.console.index("function Update-InstallMenu") :]
+        self.assertIn("Resolve-ErpPackageSource", menu)
+        self.assertIn("ملف ZIP", menu)
+        self.assertNotIn('"المجلد غير موجود."', menu)
 
 
 if __name__ == "__main__":

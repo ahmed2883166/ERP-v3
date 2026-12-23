@@ -85,6 +85,23 @@ function Invoke-ErpUpgradeHelper {
     try { return ($text | ConvertFrom-Json) } catch { throw ("خرج مساعد التحديث غير مفهوم: " + $text) }
 }
 
+function Resolve-ErpPackageSource {
+    <#
+      مسار الحزمة كما كتبه أو اختاره المالك ← كائن منظّف:
+      Kind (zip|folder)، Path (الملف أو المجلد كما هو)، Root (جذر التثبيت
+      داخل الحزمة)، Shape (source|client)، Note (تصحيح يُعرض للمالك).
+
+      التنظيف نفسه في py\erp_upgrade.py (مختبَر): علامات تنصيص من «نسخ كمسار»،
+      مسافات وشرطة أخيرة، مجلد `backend` بدل الجذر، ملف `manage.py`، أو مجلد
+      يغلّف الحزمة. أي رفض يرجع برسالة عربية من بايثون تشرح السبب.
+    #>
+    param([Parameter(Mandatory = $true)][string]$Source)
+    $resolved = Invoke-ErpUpgradeHelper -Arguments @("resolve", "--source", $Source) -TimeoutSec 120
+    if (-not $resolved) { throw ("تعذّر قراءة مسار الحزمة: " + $Source) }
+    if (-not $resolved.Kind) { throw ("مساعد التحديث لم يرجع نوع الحزمة: " + $Source) }
+    return $resolved
+}
+
 function Get-ErpTargetLayout {
     <# شكل التثبيت المستهدف: مصدر (backend\manage.py) أو حزمة (system\client.json) #>
     param([Parameter(Mandatory = $true)][string]$Target)
@@ -194,6 +211,57 @@ function Get-ErpTrialBalance {
     }
 }
 
+function Get-ErpMigrationCount {
+    <#
+      عدد الترحيلات المطبَّقة على قاعدة التثبيت (من django_migrations) — قبل
+      الترحيل وبعده، فيظهر للمالك رقم لا كلمة. لا ترمي استثناءًا: غياب الرقم
+      لا يوقف تحديثًا سليمًا.
+    #>
+    param(
+        [Parameter(Mandatory = $true)]$Layout,
+        [scriptblock]$OnLine
+    )
+    function Say([string]$Text) { if ($OnLine) { & $OnLine $Text }; Write-ToolkitLog $Text }
+    if ($Layout.Shape -ne "source") { return $null }
+    try {
+        $script = Get-ErpFingerprintScript
+        if (-not (Test-Path -LiteralPath $script -PathType Leaf)) { return $null }
+        $python = Get-PythonExe -AppRoot $Layout.AppRoot
+        if (-not $python) { return $null }
+        $result = Invoke-Process -FilePath $python -Arguments @($script, "--install", $Layout.Root, "--migrations") -Environment (Get-ErpTargetEnvironment -Layout $Layout) -TimeoutSec 300
+        if ($null -eq $result -or $result.ExitCode -ne 0) {
+            Write-ToolkitLog ("تعذّر قراءة عدد الترحيلات: " + (($result.Error + " " + $result.Output).Trim())) "WARN"
+            return $null
+        }
+        $text = [string]$result.Output
+        if ([string]::IsNullOrWhiteSpace($text)) { return $null }
+        return ($text | ConvertFrom-Json)
+    } catch {
+        Write-ToolkitLog ("تعذّر قراءة عدد الترحيلات: " + $_.Exception.Message) "WARN"
+        return $null
+    }
+}
+
+function Get-ErpMigrationSummary {
+    <# سطر الترحيلات الذي يراه المالك: «الترحيلات: 519 → 536» أو «لا توجد ترحيلات جديدة». #>
+    param($Before, $After)
+    if (-not $Before -or -not $After) {
+        return [pscustomobject]@{ Available = $false; Changed = $false; Line = "الترحيلات: تعذّر قراءة العدد" }
+    }
+    $beforeCount = [int]$Before.migrations
+    $afterCount = [int]$After.migrations
+    if ($afterCount -eq $beforeCount) {
+        return [pscustomobject]@{
+            Available = $true; Changed = $false; Before = $beforeCount; After = $afterCount
+            Line = ("الترحيلات: " + $afterCount + " — لا توجد ترحيلات جديدة، قاعدة البيانات محدّثة.")
+        }
+    }
+    return [pscustomobject]@{
+        Available = $true; Changed = $true; Before = $beforeCount; After = $afterCount
+        Line = ("الترحيلات: " + $beforeCount + " → " + $afterCount + " (جديد: " + ($afterCount - $beforeCount) + ")")
+    }
+}
+
 function Compare-ErpTrialBalance {
     <# مقارنة بصمتين: هل تغيّر ميزان المراجعة، وما الحقول التي تغيّرت بالضبط #>
     param($Before, $After)
@@ -227,6 +295,75 @@ function Compare-ErpTrialBalance {
         Before       = $Before
         After        = $After
     }
+}
+
+function Get-LastUpdateReport {
+    <# أحدث تقرير تحديث محفوظ في مجلد الإصدارات (مع مساره) — أو $null. #>
+    param([string]$VersionsRoot)
+    if (-not $VersionsRoot) { $VersionsRoot = Get-ErpVersionRoot }
+    # الأرشيف الدائم أولًا: التقرير يبقى بعد تدوير اللقطات.
+    $reports = Join-Path $VersionsRoot "reports"
+    if (Test-Path -LiteralPath $reports -PathType Container) {
+        $archived = @(Get-ChildItem -LiteralPath $reports -Filter "update-*.json" -File -ErrorAction SilentlyContinue | Sort-Object -Property Name -Descending)
+        foreach ($file in $archived) {
+            try {
+                $report = Get-Content -LiteralPath $file.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+                return [pscustomobject]@{ Report = $report; Path = $file.FullName; Folder = $reports; Archived = $true }
+            } catch {
+                continue
+            }
+        }
+    }
+    $history = Get-ErpUpgradeHistory -VersionsRoot $VersionsRoot
+    foreach ($version in $history.versions) {
+        $path = Join-Path $version.path "update-report.json"
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
+        try {
+            $report = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
+            return [pscustomobject]@{ Report = $report; Path = $path; Folder = $version.path }
+        } catch {
+            continue
+        }
+    }
+    return $null
+}
+
+function Format-UpdateReport {
+    <# نص التقرير الذي يقرأه المالك: وقت، ترحيلات قبل/بعد، ميزان المراجعة، النتيجة. #>
+    param($Entry)
+    if (-not $Entry -or -not $Entry.Report) { return "مفيش تقرير تحديث محفوظ لسه." }
+    $r = $Entry.Report
+    $lines = @()
+    $lines += ("وقت التحديث: " + [string]$r.finished_at)
+    if ($r.ok) { $lines += "النتيجة: نجح" } else { $lines += ("النتيجة: فشل" + $(if ($r.step) { " في خطوة «" + [string]$r.step + "»" } else { "" })) }
+    if ($r.migrations) {
+        if ($r.migrations.Available) {
+            if ($r.migrations.Changed) { $lines += ("الترحيلات: " + $r.migrations.Before + " → " + $r.migrations.After + " (جديد: " + ([int]$r.migrations.After - [int]$r.migrations.Before) + ")") }
+            else { $lines += ("الترحيلات: " + $r.migrations.After + " — لا توجد ترحيلات جديدة، قاعدة البيانات محدّثة.") }
+        } else { $lines += "الترحيلات: تعذّر قراءة العدد" }
+    }
+    if ($r.trial_balance) {
+        if ($r.trial_balance.Available) {
+            $lines += ("ميزان المراجعة: " + [string]$r.trial_balance.Detail)
+            if ($r.trial_balance.After) { $lines += ("  مدين " + $r.trial_balance.After.debit_total + " / دائن " + $r.trial_balance.After.credit_total + " — " + $r.trial_balance.After.entries + " قيد") }
+        } else { $lines += "ميزان المراجعة: لم تتوفر المقارنة" }
+    }
+    if ($null -ne $r.frontend_built) { $lines += ("الواجهة: " + $(if ($r.frontend_built) { "اتبنيت في هذا التحديث" } else { "مبنية داخل الحزمة" })) }
+    if ($null -ne $r.restarted) { $lines += ("التشغيل بعد التحديث: " + $(if ($r.restarted) { "البرنامج اشتغل" } else { "لم يشتغل" })) }
+    if ($r.error) { $lines += ("السبب: " + [string]$r.error) }
+    if ($r.rolled_back) { $lines += "الرجوع: تم إرجاع الإصدار السابق تلقائيًا" }
+    if ($r.backup) { $lines += ("نسخة قاعدة البيانات: " + [string]$r.backup) }
+    # اللوج المذكور في التقرير قد يكون داخل لقطة انمسحت بالتدوير: نقرأ نسخة
+    # الأرشيف الدائم بنفس الاسم بدل عرض مسار غير موجود.
+    $logPath = [string]$r.log
+    if ($Entry.Path -and (-not $logPath -or -not (Test-Path -LiteralPath $logPath -PathType Leaf))) {
+        $sibling = [System.IO.Path]::ChangeExtension([string]$Entry.Path, ".log")
+        if (Test-Path -LiteralPath $sibling -PathType Leaf) { $logPath = $sibling }
+    }
+    $lines += ("لوج كامل: " + $logPath)
+    $lines += ("مجلد التقرير: " + [string]$Entry.Folder)
+    if ($Entry.Archived) { $lines += "التقرير محفوظ في أرشيف دائم (مش بيتحذف مع تدوير اللقطات)." }
+    return ($lines -join [Environment]::NewLine)
 }
 
 function Get-ErpUpgradeHistory {
@@ -360,22 +497,89 @@ function Update-ErpInstall {
         [ref]$State,
         [scriptblock]$OnLine
     )
-    function Say([string]$Text) { if ($OnLine) { & $OnLine $Text }; Write-ToolkitLog $Text }
+    # كل سطر يظهر للمالك يُحفظ أيضًا في ملف لوج داخل مجلد الإصدارات، فيبقى
+    # دليل الترقية بعد إغلاق النافذة.
+    $logLines = New-Object System.Collections.ArrayList
+    function Say([string]$Text) {
+        $stamped = "[" + (Get-Date -Format "yyyy-MM-dd HH:mm:ss") + "] " + $Text
+        [void]$logLines.Add($stamped)
+        if ($OnLine) { & $OnLine $Text }
+        Write-ToolkitLog $Text
+    }
+    function Save-UpdateReport([string]$Directory, $Report, [string]$ArchiveRoot = "") {
+        if ([string]::IsNullOrWhiteSpace($Directory)) { return "" }
+        $json = ($Report | ConvertTo-Json -Depth 6)
+        $path = ""
+        try {
+            if (Test-Path -LiteralPath $Directory -PathType Container) {
+                $path = Join-Path $Directory "update-report.json"
+                Set-Content -LiteralPath $path -Value $json -Encoding UTF8
+            }
+        } catch {
+            Write-ToolkitLog ("تعذّر حفظ تقرير التحديث بجانب اللقطة: " + $_.Exception.Message) "WARN"
+        }
+        # أرشيف دائم خارج التدوير: تقرير كل تحديث يبقى بالتاريخ حتى لو اللقطة
+        # نفسها انمسحت (اللقطات بتُدوَّر، والتقرير دليل ما يتمسحش).
+        if (-not [string]::IsNullOrWhiteSpace($ArchiveRoot)) {
+            try {
+                $reports = Join-Path $ArchiveRoot "reports"
+                if (-not (Test-Path -LiteralPath $reports -PathType Container)) {
+                    New-Item -ItemType Directory -Force -Path $reports | Out-Null
+                }
+                $stamp = if ($Directory) { Split-Path -Leaf $Directory } else { (Get-Date -Format "yyyyMMdd-HHmmss") }
+                $archived = Join-Path $reports ("update-" + $stamp + ".json")
+                Set-Content -LiteralPath $archived -Value $json -Encoding UTF8
+                if (-not $path) { $path = $archived }
+            } catch {
+                Write-ToolkitLog ("تعذّر حفظ تقرير التحديث في الأرشيف: " + $_.Exception.Message) "WARN"
+            }
+        }
+        return $path
+    }
+    function Save-UpdateLog([string]$Directory, [string]$ArchiveRoot = "") {
+        if ([string]::IsNullOrWhiteSpace($Directory)) { return "" }
+        $text = ($logLines -join [Environment]::NewLine)
+        $path = ""
+        try {
+            if (Test-Path -LiteralPath $Directory -PathType Container) {
+                $path = Join-Path $Directory "update.log"
+                Set-Content -LiteralPath $path -Value $text -Encoding UTF8
+            }
+        } catch {
+            Write-ToolkitLog ("تعذّر حفظ لوج التحديث بجانب اللقطة: " + $_.Exception.Message) "WARN"
+        }
+        # نسخة اللوج في الأرشيف الدائم أيضًا: اللقطة تُدوَّر، واللوج هو الدليل.
+        if (-not [string]::IsNullOrWhiteSpace($ArchiveRoot)) {
+            try {
+                $reports = Join-Path $ArchiveRoot "reports"
+                if (-not (Test-Path -LiteralPath $reports -PathType Container)) {
+                    New-Item -ItemType Directory -Force -Path $reports | Out-Null
+                }
+                $stamp = if ($Directory) { Split-Path -Leaf $Directory } else { (Get-Date -Format "yyyyMMdd-HHmmss") }
+                $archived = Join-Path $reports ("update-" + $stamp + ".log")
+                Set-Content -LiteralPath $archived -Value $text -Encoding UTF8
+                if (-not $path) { $path = $archived }
+            } catch {
+                Write-ToolkitLog ("تعذّر حفظ لوج التحديث في الأرشيف: " + $_.Exception.Message) "WARN"
+            }
+        }
+        return $path
+    }
     # حالة منظّمة للمستدعي: في أي خطوة وقفنا، وأين اللقطة والنسخة — حتى يعرض
     # للمالك «فشلت في كذا» ويعرض زرار رجوع يرجّع الاثنين معًا.
-    $progress = [pscustomobject]@{ Step = ""; Snapshot = ""; Backup = ""; Ok = $false; Error = ""; Restarted = $false }
+    $progress = [pscustomobject]@{ Step = ""; Snapshot = ""; Backup = ""; Ok = $false; Error = ""; Restarted = $false; Migrations = ""; LogPath = "" }
     if ($State) { $State.Value = $progress }
     function Set-Step([string]$Name) {
         $progress.Step = $Name
         Say ("— " + $Name)
     }
     $layout = Get-ErpTargetLayout -Target $Target
-    $sourceRoot = [System.IO.Path]::GetFullPath($Source)
-    if (-not (Test-Path -LiteralPath $sourceRoot)) { throw ("الحزمة الجديدة غير موجودة: " + $sourceRoot) }
-    $isArchive = -not (Test-Path -LiteralPath $sourceRoot -PathType Container)
-    if ($isArchive -and ([System.IO.Path]::GetExtension($sourceRoot).ToLowerInvariant() -ne ".zip")) {
-        throw ("المصدر ملف وليس مجلدًا ولا أرشيف ZIP: " + $sourceRoot)
-    }
+    # مسار الحزمة يُفسَّر مرة واحدة هنا: علامات تنصيص، مسافات، مجلد `backend`
+    # بدل الجذر، أو ملف `manage.py` — كله يوصل لنفس الجذر بدل «المجلد غير موجود».
+    $package = Resolve-ErpPackageSource -Source $Source
+    $sourceRoot = if ($package.Kind -eq "zip") { [string]$package.Path } else { [string]$package.Root }
+    if ($package.Note) { Say ([string]$package.Note) }
+    $isArchive = ($package.Kind -eq "zip")
     if ($isArchive) { Say ("الحزمة مضغوطة: " + $sourceRoot + " — تُفكّ في مجلد مؤقت خارج التثبيت.") }
     if ($Keep -lt 1) { $Keep = Get-ErpVersionKeep }
     $versionsRoot = Get-ErpVersionRoot
@@ -432,12 +636,17 @@ function Update-ErpInstall {
     $verified = $null
     $balanceBefore = $null
     $balanceAfter = $null
+    $migrationsBefore = $null
+    $migrationsAfter = $null
+    $migrationSummary = $null
+    $updateLogPath = ""
     $balanceReport = $null
     $frontendBuilt = $false
     try {
         # بصمة ميزان المراجعة قبل لمس الكود: بعد الترحيل تُقارن بها، فأي حركة
         # قيد واحدة في دفاتر العميل تظهر رقمًا لا انطباعًا.
         $balanceBefore = Get-ErpTrialBalance -Layout $layout -OnLine $OnLine
+        $migrationsBefore = Get-ErpMigrationCount -Layout $layout -OnLine $OnLine
         if ($balanceBefore) {
             Say ("ميزان المراجعة قبل التحديث: " + $balanceBefore.entries + " قيد، مدين " + $balanceBefore.debit_total + " / دائن " + $balanceBefore.credit_total + " — البصمة " + $balanceBefore.digest.Substring(0, 12))
         } else {
@@ -475,6 +684,13 @@ function Update-ErpInstall {
             $detail = if ($migrate) { (($migrate.Error + " " + $migrate.Output).Trim()) } else { "لا نتيجة" }
             throw ("فشل ترحيل قاعدة البيانات: " + $detail)
         }
+
+        # دليل الترقية بالأرقام: كم ترحيلًا كان قبل، وكم صار بعد — من جدول
+        # django_migrations نفسه لا من عدد ملفات الهجرة.
+        $migrationsAfter = Get-ErpMigrationCount -Layout $layout -OnLine $OnLine
+        $migrationSummary = Get-ErpMigrationSummary -Before $migrationsBefore -After $migrationsAfter
+        Say $migrationSummary.Line
+        $progress.Migrations = $migrationSummary.Line
 
         # بناء الواجهة: الكود الجديد يحمل `frontend/src` وليس `dist`، فبلا بناء
         # تبقى الواجهة القديمة أو تظهر صفحة فارغة. حزمة العميل المترجمة تحمل
@@ -524,6 +740,25 @@ function Update-ErpInstall {
         } catch {
             $rollbackError = $_.Exception.Message
         }
+        $updateLogPath = Save-UpdateLog -Directory $snapshot.snapshot -ArchiveRoot $versionsRoot
+        $null = Save-UpdateReport -Directory $snapshot.snapshot -ArchiveRoot $versionsRoot -Report ([ordered]@{
+                ok             = $false
+                finished_at    = (Get-Date -Format "yyyy-MM-dd HH:mm:ss")
+                install        = $layout.Root
+                version        = ""
+                source         = $sourceRoot
+                copied         = 0
+                migrations     = $migrationSummary
+                trial_balance  = $balanceReport
+                frontend_built = $frontendBuilt
+                restarted      = $progress.Restarted
+                backup         = $backup
+                snapshot       = $snapshot.snapshot
+                log            = $updateLogPath
+                step           = $failedStep
+                error          = $failure
+                rolled_back    = $rolledBack
+            })
         if ($rolledBack) {
             throw ("التحديث فشل في خطوة: " + $failedStep + "`n" +
                 "والنسخة القديمة رجعت شغالة تلقائيًا.`n" +
@@ -562,7 +797,26 @@ function Update-ErpInstall {
         }
     }
 
+    $updateLogPath = Save-UpdateLog -Directory $snapshot.snapshot -ArchiveRoot $versionsRoot
+    $reportPath = Save-UpdateReport -Directory $snapshot.snapshot -ArchiveRoot $versionsRoot -Report ([ordered]@{
+            ok              = $true
+            finished_at     = (Get-Date -Format "yyyy-MM-dd HH:mm:ss")
+            install         = $layout.Root
+            version         = $verified.version
+            source          = $sourceRoot
+            copied          = $applied.copied
+            migrations      = $migrationSummary
+            trial_balance   = $balanceReport
+            frontend_built  = $frontendBuilt
+            restarted       = $progress.Restarted
+            backup          = $backup
+            snapshot        = $snapshot.snapshot
+            log             = $updateLogPath
+            error           = ""
+        })
+    if ($updateLogPath) { Say ("لوج التحديث محفوظ في: " + $updateLogPath) }
     $progress.Ok = $true
+    $progress.LogPath = $updateLogPath
     Say ("اكتمل التحديث. الإصدار الجديد: " + $verified.version)
     return [pscustomobject]@{
         Target        = $layout.Root
@@ -576,6 +830,9 @@ function Update-ErpInstall {
         TrialBalance  = $balanceReport
         Restarted     = $progress.Restarted
         Step          = $progress.Step
+        Migrations    = $migrationSummary
+        LogPath       = $updateLogPath
+        ReportPath    = $reportPath
     }
 }
 

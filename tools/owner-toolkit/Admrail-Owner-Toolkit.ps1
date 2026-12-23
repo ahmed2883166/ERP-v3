@@ -109,6 +109,9 @@ function ConvertTo-ArabicError {
     #>
     param([string]$Message)
     if ([string]::IsNullOrWhiteSpace($Message)) { return "خطأ غير معروف." }
+    # رسائلنا العربية تُعرض كما هي. تحويلها إلى «حدث خطأ غير متوقع» كان يخفي
+    # السبب الحقيقي عن المالك — ده اللي حصل فعلًا في خطوة اختيار الحزمة.
+    if ($Message -match "[\u0600-\u06FF]") { return $Message.Trim() }
     $rules = @(
         @{ Pattern = 'Cannot overwrite variable (\S+) because it is read-only or constant'; Arabic = 'تعذّر تخصيص قيمة لمتغيّر محجوز في PowerShell باسم {0}؛ المتغيّر ده داخلي للقراءة فقط.' },
         @{ Pattern = "The property '([^']+)' cannot be found on this object"; Arabic = 'الخاصية {0} غير موجودة على هذا العنصر في هذه النسخة من ويندوز.' },
@@ -649,6 +652,86 @@ function Show-InputDialog {
     return $script:__inputResult
 }
 
+function Show-PackagePicker {
+    <#
+      اختيار حزمة التحديث بالنقر لا بالكتابة: خانة مسار + «اختار ملف ZIP…»
+      (OpenFileDialog) + «اختار مجلد…» (FolderBrowserDialog)، والمسار يتكتب
+      في الخانة تلقائيًا. نفس خط ونفس اتجاه واجهة الأداة.
+    #>
+    param([string]$Title = "تحديث البرنامج", [string]$Default = "")
+    $dialog = New-Object System.Windows.Forms.Form
+    $dialog.Text = $Title
+    $dialog.ClientSize = New-Object System.Drawing.Size(660, 260)
+    $dialog.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterParent
+    $dialog.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
+    $dialog.MaximizeBox = $false
+    $dialog.MinimizeBox = $false
+    $dialog.RightToLeft = [System.Windows.Forms.RightToLeft]::Yes
+    $dialog.RightToLeftLayout = $true
+    $dialog.Font = New-Object System.Drawing.Font("Segoe UI", (Get-UiScale "FontSize"))
+
+    $layout = New-Object System.Windows.Forms.TableLayoutPanel
+    $layout.Dock = [System.Windows.Forms.DockStyle]::Fill
+    $layout.ColumnCount = 1
+    $layout.RowCount = 4
+    $layout.Padding = New-Object System.Windows.Forms.Padding(16)
+    [void](Set-UiProp $layout 'RightToLeft' ([System.Windows.Forms.RightToLeft]::Yes))
+
+    $pathBox = New-UiTextBox -X 0 -Y 0 -Text $Default
+    $layout.Controls.Add((New-FormRow -Label "مسار الحزمة (ZIP أو مجلد مفكوك):" -InputBox $pathBox), 0, 0)
+
+    $pickers = New-Object System.Windows.Forms.FlowLayoutPanel
+    $pickers.Dock = [System.Windows.Forms.DockStyle]::Fill
+    $pickers.Height = 52
+    $pickers.FlowDirection = [System.Windows.Forms.FlowDirection]::RightToLeft
+    $pickers.WrapContents = $false
+    $pickers.Margin = New-Object System.Windows.Forms.Padding(0, 8, 0, 0)
+    $pickFile = New-UiButton -Text "اختار ملف ZIP…" -X 0 -Y 0 -W 200 -H 40 -BackColor "#d8f0d8"
+    $pickFile.Margin = New-Object System.Windows.Forms.Padding(0, 0, 8, 0)
+    $pickFile.Add_Click({
+            $browser = New-Object System.Windows.Forms.OpenFileDialog
+            $browser.Title = "اختر حزمة التحديث (ZIP)"
+            $browser.Filter = "حزمة التحديث (*.zip)|*.zip|كل الملفات (*.*)|*.*"
+            if ($browser.ShowDialog($dialog) -eq [System.Windows.Forms.DialogResult]::OK) { $pathBox.Text = $browser.FileName }
+        })
+    $pickFolder = New-UiButton -Text "اختار مجلد…" -X 0 -Y 0 -W 200 -H 40
+    $pickFolder.Add_Click({
+            $browser = New-Object System.Windows.Forms.FolderBrowserDialog
+            $browser.Description = "اختر مجلد الحزمة (الذي فيه backend\manage.py)"
+            if ($browser.ShowDialog($dialog) -eq [System.Windows.Forms.DialogResult]::OK) { $pathBox.Text = $browser.SelectedPath }
+        })
+    $pickers.Controls.Add($pickFile)
+    $pickers.Controls.Add($pickFolder)
+    $layout.Controls.Add($pickers, 0, 1)
+
+    $noteLabel = New-UiLabel -Text "الحزمة الجديدة لا تحتاج .env ولا ترخيصًا — بيانات التثبيت الحالي تبقى كما هي. أول خطوة في التحديث: نسخة مشفرة من قاعدة البيانات." -X 0 -Y 0 -W 620 -H 44 -Size 9 -Color "#555555"
+    $noteLabel.Dock = [System.Windows.Forms.DockStyle]::Fill
+    $noteLabel.Margin = New-Object System.Windows.Forms.Padding(0, 8, 0, 0)
+    $layout.Controls.Add($noteLabel, 0, 2)
+
+    $script:__packageResult = $null
+    $buttons = New-Object System.Windows.Forms.FlowLayoutPanel
+    $buttons.Dock = [System.Windows.Forms.DockStyle]::Fill
+    $buttons.FlowDirection = [System.Windows.Forms.FlowDirection]::RightToLeft
+    $buttons.WrapContents = $false
+    $buttons.Margin = New-Object System.Windows.Forms.Padding(0, 8, 0, 0)
+    $ok = New-UiButton -Text "تحديث" -X 0 -Y 0 -W 140 -H 40 -BackColor "#d8f0d8"
+    $ok.Margin = New-Object System.Windows.Forms.Padding(0, 0, 8, 0)
+    $ok.Add_Click({ $script:__packageResult = $pathBox.Text; $dialog.Close() })
+    $cancel = New-UiButton -Text "إلغاء" -X 0 -Y 0 -W 140 -H 40
+    $cancel.Add_Click({ $script:__packageResult = $null; $dialog.Close() })
+    $buttons.Controls.Add($ok)
+    $buttons.Controls.Add($cancel)
+    $layout.Controls.Add($buttons, 0, 3)
+
+    $dialog.Controls.Add($layout)
+    $dialog.AcceptButton = $ok
+    $dialog.CancelButton = $cancel
+    [void]$dialog.ShowDialog($script:Form)
+    $dialog.Dispose()
+    return $script:__packageResult
+}
+
 function Show-BackupKeyNoteUi {
     <#
       نافذة ملاحظة مفتاح النسخ: النص كامل (المفتاح + التحذير) في مربع للقراءة فقط،
@@ -1045,20 +1128,21 @@ function Invoke-UpdateInstallUi {
       الرجوع فورًا (كود + .env + ترخيص + قاعدة البيانات من نسخة ما قبل التحديث).
     #>
     Invoke-Ui {
-        $package = Show-InputDialog -Title "تحديث البرنامج" -Prompt "مسار حزمة التحديث: أرشيف ZIP أو مجلد فيه backend\manage.py" -Note "الخطوات بالترتيب: نسخة قاعدة إجبارية ← كود جديد ← فحص ← ترحيلات ← بناء الواجهة ← إعادة تشغيل.`nمحتاج كلمة سر postgres (مدير قاعدة البيانات) لأخذ النسخة — لو نسيتها فيه «إعادة تعيين» في نفس الرسالة.`nبياناتك (.env والترخيص والمرفقات والنسخ) مش هتتلمس."
+        $package = Show-PackagePicker -Title "تحديث البرنامج"
         if ([string]::IsNullOrWhiteSpace($package)) { return }
-        $package = $package.Trim().Trim('"')
-        if (-not (Test-Path -LiteralPath $package)) { throw ("المسار غير موجود: " + $package) }
-        $isFolder = Test-Path -LiteralPath $package -PathType Container
-        if (-not $isFolder -and ([System.IO.Path]::GetExtension($package).ToLowerInvariant() -ne ".zip")) {
-            throw "اختر أرشيف ZIP أو مجلد الحزمة (المجلد الذي فيه backend\manage.py)."
-        }
-        if (-not (Confirm-Ui ("هيتعمل تحديث البرنامج من:`n" + $package + "`n`nأول خطوة: نسخة مشفرة من قاعدة البيانات — ولو فشلت، التحديث مش هيكمل.`nبعدها: كود جديد ← فحص ← ترحيلات ← بناء الواجهة ← إعادة التشغيل.`nالبرنامج هيقف أثناء التحديث، وبياناتك (.env والترخيص والمرفقات والنسخ) مش هتتلمس.`n`nنكمّل؟") "تحديث البرنامج")) { return }
+        # المسار كما اختاره المالك قد يكون مجلد `backend` أو عليه علامات تنصيص
+        # من «نسخ كمسار». يُفسَّر مرة واحدة (بايثون، مختبَر) ويُعرض الجذر الصح
+        # قبل التأكيد — بدل رفضه بـ«المجلد غير موجود».
+        $resolved = Resolve-ErpPackageSource -Source $package
+        $packagePath = if ($resolved.Kind -eq "zip") { [string]$resolved.Path } else { [string]$resolved.Root }
+        $detected = ""
+        if ($resolved.Note) { $detected = "`n(" + [string]$resolved.Note + ")" }
+        if (-not (Confirm-Ui ("هيتعمل تحديث البرنامج من:`n" + $packagePath + $detected + "`n`nأول خطوة: نسخة مشفرة من قاعدة البيانات — ولو فشلت، التحديث مش هيكمل.`nبعدها: كود جديد ← فحص ← ترحيلات ← بناء الواجهة ← إعادة التشغيل.`nالبرنامج هيقف أثناء التحديث، وبياناتك (.env والترخيص والمرفقات والنسخ) مش هتتلمس.`n`nنكمّل؟") "تحديث البرنامج")) { return }
         if (-not (Get-PgAdminFromUi)) { return }
         $state = [pscustomobject]@{ Step = ""; Snapshot = ""; Backup = ""; Ok = $false; Error = ""; Restarted = $false }
         $result = $null
         try {
-            $result = Update-ErpInstall -Target (Get-AppRoot) -Source $package -PgAdminPassword $script:PgAdminPassword -State ([ref]$state) -OnLine { param($line) Write-Ui $line }
+            $result = Update-ErpInstall -Target (Get-AppRoot) -Source $packagePath -PgAdminPassword $script:PgAdminPassword -State ([ref]$state) -OnLine { param($line) Write-Ui $line }
         } catch {
             $reason = $_.Exception.Message
             $where = if ($state.Step) { $state.Step } else { "بداية التحديث" }
@@ -1087,16 +1171,30 @@ function Invoke-UpdateInstallUi {
             ("الإصدار: " + $result.Version),
             ("ملفات تغيّرت: " + $result.Copied),
             ("الواجهة: " + $(if ($result.FrontendBuilt) { "اتبنيت الآن" } else { "مبنية داخل الحزمة — لا بناء" })),
+            $(if ($result.Migrations) { [string]$result.Migrations.Line } else { "الترحيلات: تعذّر قراءة العدد" }),
             ("ميزان المراجعة: " + $(if ($result.TrialBalance -and $result.TrialBalance.Available) { $result.TrialBalance.Detail } else { "لم تتوفر المقارنة" })),
             ("التشغيل: " + $(if ($result.Restarted) { "البرنامج شغال الآن" } else { "البرنامج واقف — شغّله من «الحالة والتشغيل»" })),
             ("نسخة قاعدة البيانات: " + $result.Backup),
             ("لقطة الرجوع: " + $result.Snapshot)
         )
+        if ($result.LogPath) { $lines += ("لوج التحديث: " + $result.LogPath) }
         if ($result.TrialBalance -and $result.TrialBalance.Available -and $result.TrialBalance.Changed) {
             $lines += ""
             $lines += "تحذير: أرقام الميزان تغيّرت — راجعها قبل تسليم العميل (الرجوع متاح من نفس التبويب)."
         }
         Show-UiInfo ($lines -join "`n") "تحديث البرنامج"
+    }
+}
+
+function Show-LastUpdateReportUi {
+    <# تقرير آخر تحديث من الملف المحفوظ في مجلد الإصدارات — بلا فتح تبويب آخر #>
+    Invoke-Ui {
+        $entry = Get-LastUpdateReport
+        if (-not $entry) {
+            Show-UiInfo "مفيش تحديث محفوظ لسه. أول تحديث هيكتب تقريره هنا تلقائيًا." "آخر تحديث"
+            return
+        }
+        Show-UiInfo (Format-UpdateReport -Entry $entry) "آخر تحديث"
     }
 }
 
@@ -2009,6 +2107,7 @@ function Build-ToolkitWindowCore {
     $script:VersionsText.Size = New-Object System.Drawing.Size(900, 120)
     Add-StackItem -Key 'upgrade' -StackHost $stackUpgrade -Control ($script:VersionsText)
     Add-StackItem -Key 'upgrade' -StackHost $stackUpgrade -Control ((New-UiButton -Text "تحديث القائمة" -X 800 -Y 200 -W 220 -H 34 -OnClick { Invoke-Ui { Update-VersionsText; Write-Ui "حُدّثت قائمة الإصدارات." } }))
+    Add-StackItem -Key 'upgrade' -StackHost $stackUpgrade -Control ((New-UiButton -Text "آخر تحديث — عرض التقرير" -X 660 -Y 60 -W 280 -H 44 -OnClick { Show-LastUpdateReportUi }))
     Add-StackItem -Key 'upgrade' -StackHost $stackUpgrade -Gap (Get-UiScale "GroupGap") -Control ((New-GroupHeader -Text "الإعداد"))
     $script:VersionKeepBox = New-UiTextBox -X 0 -Y 0 -Text ([string](Get-ErpVersionKeep))
     Add-StackItem -Key 'upgrade' -StackHost $stackUpgrade -Control ((New-FormRow -Label "عدد الإصدارات المحفوظة للرجوع:" -InputBox $script:VersionKeepBox))

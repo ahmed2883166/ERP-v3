@@ -12,6 +12,7 @@ export const INVOICE_SHORTCUTS: { keys: string; label: string }[] = [
   { keys: "Esc", label: "إلغاء السطر الحالي (تفريغه)" },
   { keys: "F9", label: "حفظ الفاتورة وترحيلها" },
   { keys: "F1", label: "هذه القائمة" },
+  { keys: "Ctrl+K", label: "البحث العام من أي شاشة (أو / حين لا تكتب في خانة)" },
 ];
 
 export function ShortcutsHelp({ open, onClose }: { open: boolean; onClose: () => void }) {

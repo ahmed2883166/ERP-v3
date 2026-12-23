@@ -421,6 +421,17 @@ def document_type(source_type: str) -> str:
     return spec.doc_type if spec else ""
 
 
+# عكس الخريطة: نوع ورقة المستند ← نوع مصدر القيد. تُستخدم من شاشة المستند
+# (‏/documents/<النوع>/<المعرّف>) لتجد قيودها هي وحدها.
+DOCUMENT_TYPE_TO_SOURCE: dict[str, str] = {spec.doc_type: source_type for source_type, spec in DOCUMENT_SOURCES.items()}
+
+
+def source_types_for_document(doc_type: str) -> list[str]:
+    """أنواع مصادر القيود التي تنتج عن ورقة مستند، أو قائمة فارغة."""
+    source_type = DOCUMENT_TYPE_TO_SOURCE.get((doc_type or "").strip())
+    return [source_type] if source_type else []
+
+
 def resolve_source_numbers(entries) -> dict[tuple[str, str], str]:
     """أرقام المستندات الأصلية لصفوف صفحة واحدة.
 
